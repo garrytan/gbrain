@@ -26,7 +26,7 @@
  */
 
 import type { Action } from '../../agent-output.ts';
-import type { BrainEngine, FactRow } from '../../engine.ts';
+import type { BrainEngine, FactRow, TakeBatchInput } from '../../engine.ts';
 import type { PhaseResult } from '../../cycle.ts';
 import { cosineSimilarity } from '../../facts/classify.ts';
 import { claimsDiverge, EXPLICIT_DUPLICATE_THRESHOLD } from '../../facts/capture-dedup.ts';
@@ -49,11 +49,11 @@ import { decideTakeWrite, recordFlaggedRow, recordWriteGateHold, type GatedRowDe
 import type { TaintInput, WriteTrust } from '../../trust/tier.ts';
 import { factOriginAllowedOnTargetSql, readersSourcedFactSql } from '../../access/member-facts.ts';
 import { rethrowCapabilityRefusal } from '../../engine-capability-refusal.ts';
-import { fenceTakeIdentity, highestTakeNumber, storedTakesFences } from '../../generations/fence-evidence.ts';
+import { fenceTakeIdentity, highestTakeNumber, storedTakesFences, takesSections } from '../../generations/fence-evidence.ts';
 import { takeRowIdentity } from '../../generations/fence.ts';
 import { parseMarkdown } from '../../markdown.ts';
-import { parseTakesFence } from '../../takes-fence.ts';
 import { lockTakeNumbers, readTakesFile } from '../../takes-write.ts';
+import { databaseOnlyPage } from '../../extract-takes-from-pages.ts';
 import { projectionEligibleSql } from '../../eligibility/sql.ts';
 import { ownerOnlyPageSql, ownerOnlySourceSql } from '../../access/owner-only.ts';
 import { currentOwnerOnlyForm, folderRestrictedSql, namesReadersSql } from '../../search/private-visibility.ts';
@@ -351,7 +351,7 @@ export async function runPhaseConsolidate(
       const start = managed ? { next: 1 } : await engine.transaction(async tx => await lockTakeNumbers(tx, page) ? takeNumbering(tx, page) : null);
       if (!start) continue;
       if ('unstored' in start) { leaveAlone(b, start.unstored); continue; }
-      let nextRowNum = start.next, unstored: UnstoredTakes | null = null;
+      let nextRowNum = start.next;
       const recordsTies = !dryRun && !maintenance;
       if (recordsTies) await clearConsolidationTies(engine, b.source_id, b.entity_slug);
 
@@ -424,14 +424,7 @@ export async function runPhaseConsolidate(
         // resurrect a claim the user retired. `ORDER BY id` keeps the choice
         // deterministic if a page already holds more than one matching row
         // (duplicates minted by the pre-fix since_date lookup).
-        const promoted = (db: BrainEngine, lock = '') => db.executeRaw<{ id: number; resolved_at: Date | null }>(
-          `SELECT id, resolved_at FROM takes
-           WHERE page_id = $1 AND claim = $2 AND kind = 'fact' AND holder = 'self'
-           ORDER BY id
-           LIMIT 1${lock}`,
-          [pageId, best.fact],
-        );
-        const found = await promoted(engine);
+        const known = (await promotedTake(engine, pageId, best.fact)).length > 0;
 
         // #5575: the take, its source refresh, the consolidation marks and the
         // valid_until writeback are one maintenance transaction at the cluster's
@@ -441,53 +434,11 @@ export async function runPhaseConsolidate(
         // Write gate on a new take: reject skips the cluster; hold records it for review and leaves the facts unconsolidated.
         const takeRow = { page_id: pageId, row_num: nextRowNum, claim: best.fact, kind: 'fact', holder: 'self', weight: clamp01(avgWeight),
           since_date: sinceISO, source: sources.slice(0, 200), active: true };
-        const gate = found.length ? null : await gateNewTake(engine, derivation, takeRow, { sourceId: b.source_id, slug: b.entity_slug, pageId },
+        const gate = known ? null : await gateNewTake(engine, derivation, takeRow, { sourceId: b.source_id, slug: b.entity_slug, pageId },
           gateConfig ??= (await loadImportSanityConfig(engine)).writeGate ?? DEFAULT_WRITE_GATE_CONFIG);
         if (gate && gate.action !== 'insert') { if (gate.action === 'hold') clustersGateHeld++; else clustersGateRejected++; continue; }
-        const written = await derivedMaintenanceTransaction<{ created: boolean; takeId: number | null } | null>(engine, derivation, async tx => {
-          let takeId: number;
-          let created = false;
-          // #12365: another writer may have stored a take since the lookup, a second consolidate this same claim, removed the
-          // take the lookup found, or deleted the page: all are read again under the lock every numbering writer holds.
-          if (!await lockTakeNumbers(tx, page)) return { result: null, rows: [] };
-          const at = await takeNumbering(tx, page);
-          if ('unstored' in at) { unstored = at.unstored; return { result: null, rows: [] }; }
-          const existing = await promoted(tx, ' FOR UPDATE');
-          // The facts stay open: the next run promotes them again through the write gate this pass skipped.
-          if (found.length > 0 && existing.length === 0) return { result: null, rows: [] };
-          takeRow.row_num = at.next;
-          if (existing.length > 0) {
-            // Re-promotion of a cluster we already wrote a take for. Refresh
-            // the source-aggregation string (new fact rows may carry new
-            // source_session values that the prior run didn't see); leave
-            // row_num + weight untouched to keep the take's identity stable.
-            takeId = existing[0].id;
-            // A resolved take is immutable everywhere else (the engines throw
-            // TAKE_RESOLVED_IMMUTABLE / TAKE_ALREADY_RESOLVED); this raw UPDATE
-            // would bypass that guard. Reuse its id so the facts still consolidate
-            // into it, but leave the row untouched.
-            if (existing[0].resolved_at === null) {
-              await tx.executeRaw(`UPDATE takes SET source = $1, updated_at = now() WHERE id = $2`, [sources.slice(0, 200), takeId]);
-            }
-          } else {
-            const inserted = await tx.addTakesBatch([takeRow]);
-            if (inserted < 1) return { result: null, rows: [] };
-            // Stamped with the time under the lock: `now()` is when this transaction began, which can be before a fence
-            // that never held this take was dropped (prepareCanonicalProjections compares the two).
-            const idRows = await tx.executeRaw<{ id: number }>(
-              `UPDATE takes SET created_at = clock_timestamp() WHERE page_id = $1 AND row_num = $2 RETURNING id`,
-              [pageId, takeRow.row_num],
-            );
-            if (idRows.length === 0) return { result: { created: true, takeId: null }, rows: [] };
-            takeId = idRows[0].id;
-            created = true;
-            if (gate) await recordFlaggedRow(tx, gate, { table: 'takes', id: takeId, sourceId: b.source_id });
-          }
-
-          await closeCluster(tx, b, cluster, takeId);
-          return { result: { created, takeId }, rows: [{ table: 'takes' as const, id: Number(takeId), sourceId: b.source_id }] };
-        });
-        if (unstored) { leaveAlone(b, unstored); break; }
+        const written = await derivedMaintenanceTransaction(engine, derivation, tx => writeClusterTake(tx, page, b, cluster, takeRow, gate, known));
+        if (written && 'unstored' in written) { leaveAlone(b, written.unstored); break; }
         if (written?.created) nextRowNum = takeRow.row_num + 1;
         if (!written?.takeId) continue;
         if (written.created) takesWritten += 1;
@@ -539,6 +490,65 @@ export async function runPhaseConsolidate(
   };
 }
 
+/** The take of this phase that states `claim` on the page (the match consolidate promotes a cluster into again). */
+const promotedTake = (db: BrainEngine, pageId: number, claim: string, lock = '') => db.executeRaw<{ id: number; resolved_at: Date | null }>(
+  `SELECT id, resolved_at FROM takes
+   WHERE page_id = $1 AND claim = $2 AND kind = 'fact' AND holder = 'self'
+   ORDER BY id
+   LIMIT 1${lock}`,
+  [pageId, claim],
+);
+
+/**
+ * Stores a cluster's take, or refreshes the one it was promoted into before, and links its facts, in the caller's transaction.
+ * #12365: another writer may have stored a take since the phase looked, a second consolidate this same claim, removed the
+ * take it found (`known`), moved or forgotten a fact, or deleted the page: all are read again under the lock every numbering
+ * writer holds. Null when nothing was written: the facts stay open for the next run.
+ */
+async function writeClusterTake(tx: BrainEngine, page: { id: number; source_id: string; slug: string }, bucket: { source_id: string; entity_slug: string }, cluster: FactRow[],
+  takeRow: TakeBatchInput, gate: GatedRowDecision | null, known: boolean): Promise<{ result: { created: boolean; takeId: number | null } | { unstored: UnstoredTakes } | null; rows: Array<{ table: 'takes'; id: number; sourceId: string }> }> {
+  const nothing = { result: null, rows: [] };
+  if (!await lockTakeNumbers(tx, page)) return nothing;
+  const at = await takeNumbering(tx, page);
+  if ('unstored' in at) return { result: at, rows: [] };
+  const [existing] = await promotedTake(tx, page.id, takeRow.claim, ' FOR UPDATE');
+  // A take removed since the lookup is promoted again by the next run, through the write gate this one skipped.
+  if (known && !existing) return nothing;
+  const open = await tx.executeRaw(`SELECT 1 FROM facts WHERE id = ANY($1::bigint[]) AND source_id = $2 AND entity_slug = $3 AND consolidated_at IS NULL AND expired_at IS NULL FOR UPDATE`,
+    [cluster.map(f => f.id), bucket.source_id, bucket.entity_slug]);
+  if (open.length < cluster.length) return nothing;
+  takeRow.row_num = at.next;
+  let takeId: number;
+  if (existing) {
+    // Re-promotion of a cluster we already wrote a take for. Refresh
+    // the source-aggregation string (new fact rows may carry new
+    // source_session values that the prior run didn't see); leave
+    // row_num + weight untouched to keep the take's identity stable.
+    takeId = existing.id;
+    // A resolved take is immutable everywhere else (the engines throw
+    // TAKE_RESOLVED_IMMUTABLE / TAKE_ALREADY_RESOLVED); this raw UPDATE
+    // would bypass that guard. Reuse its id so the facts still consolidate
+    // into it, but leave the row untouched.
+    if (existing.resolved_at === null) {
+      await tx.executeRaw(`UPDATE takes SET source = $1, updated_at = now() WHERE id = $2`, [takeRow.source, takeId]);
+    }
+  } else {
+    const inserted = await tx.addTakesBatch([takeRow]);
+    if (inserted < 1) return nothing;
+    // Stamped with the time under the lock: `now()` is when this transaction began, which can be before a fence
+    // generation or a page version that never held this take (takesFenceHeld compares them).
+    const idRows = await tx.executeRaw<{ id: number }>(
+      `UPDATE takes SET created_at = clock_timestamp() WHERE page_id = $1 AND row_num = $2 RETURNING id`,
+      [page.id, takeRow.row_num],
+    );
+    if (idRows.length === 0) return { result: { created: true, takeId: null }, rows: [] };
+    takeId = idRows[0].id;
+    if (gate) await recordFlaggedRow(tx, gate, { table: 'takes', id: takeId, sourceId: bucket.source_id });
+  }
+  await closeCluster(tx, bucket, cluster, takeId);
+  return { result: { created: !existing, takeId }, rows: [{ table: 'takes', id: Number(takeId), sourceId: bucket.source_id }] };
+}
+
 interface UnstoredTakes { where: 'file' | 'database'; rows: number[] }
 
 /**
@@ -550,9 +560,9 @@ async function takeNumbering(db: BrainEngine, page: { id: number; source_id: str
   const stored = new Map((await db.executeRaw<{ row_num: number; claim: string; kind: string; holder: string }>(
     'SELECT row_num, claim, kind, holder FROM takes WHERE page_id = $1', [page.id])).map(row => [Number(row.row_num), takeRowIdentity(row)]));
   const file = await readTakesFile(db, page.slug, page.source_id);
-  const written = file?.includes('gbrain:takes:') ? parseMarkdown(file) : null;
-  const fences = { file: written ? [written.compiled_truth, written.timeline].map(section => parseTakesFence(section)) : [], database: await storedTakesFences(db, page) };
-  for (const where of ['file', 'database'] as const) {
+  const fences = { file: file?.includes('gbrain:takes:') ? (await takesSections(db, { ...parseMarkdown(file), ...page })).map(read => read.parsed) : [], database: await storedTakesFences(db, page) };
+  // With write-through off the file can lag behind the database for good: its numbers count, what it lists does not have to be stored.
+  for (const where of await databaseOnlyPage(db, page.slug, page.source_id) ? ['database'] as const : ['file', 'database'] as const) {
     const rows = fences[where].flatMap(fence => fence.takes).filter(take => stored.get(take.rowNum) !== fenceTakeIdentity(take)).map(take => take.rowNum);
     if (rows.length || fences[where].some(fence => fence.warnings.some(warning => !warning.startsWith('TAKES_HOLDER_INVALID')))) return { unstored: { where, rows } };
   }

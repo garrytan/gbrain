@@ -338,6 +338,14 @@ for (const backend of testBackends()) {
       expect({ claims: await claims(brain), open: await openFacts(brain.engine) }).toEqual({ claims: [], open: 3 });
     }), 180_000);
 
+    test('consolidate with write-through off promotes on a page whose old file lists takes the page no longer has, and numbers past them', () => promotedBrain(databaseUrl, async brain => {
+      await databaseOnly(brain);
+      writeFileSync(brain.path, readFileSync(brain.path, 'utf8').replace(/^\| 2 \|.*$/m, '| 7 | Alice Example once sailed | bet | world | 0.6 |  | notes |'));
+      await seedSecond(brain.engine);
+      expect((await runPhaseConsolidate(brain.engine, {})).details).toMatchObject({ takes_written: 1 });
+      expect(await claims(brain)).toEqual([...FENCED, [3, PROMOTED], [8, SECOND]]);
+    }), 180_000);
+
     test('removing the takes section and putting it back, twice, keeps every take stored only in the database', () => promotedBrain(databaseUrl, async brain => {
       await databaseOnly(brain);
       await dropTakes(brain.engine);
@@ -386,6 +394,15 @@ for (const backend of testBackends()) {
       await runPhaseConsolidate(brain.engine, {});
       expect({ lost: await lostLinks(brain.engine), claims: await claims(brain) }).toEqual({ lost: 0, claims: [...FENCED, [3, PROMOTED]] });
       expect(await brain.engine.executeRaw('SELECT t.claim, count(*)::int AS n FROM facts f JOIN takes t ON t.id = f.consolidated_into GROUP BY 1')).toEqual([{ claim: PROMOTED, n: 3 }]);
+    }), 180_000);
+
+    test('consolidate links no fact that moved to another page while it runs', () => promotedBrain(databaseUrl, async brain => {
+      await seedSecond(brain.engine);
+      const engine = afterStatement(brain.engine, /FROM takes\s+WHERE page_id = \$1 AND claim = \$2/, async () => {
+        await brain.engine.executeRaw("UPDATE facts SET entity_slug = 'concepts/bob-example-outlook' WHERE consolidated_into IS NULL");
+      });
+      expect((await runPhaseConsolidate(engine, {})).details).toMatchObject({ facts_consolidated: 0, takes_written: 0 });
+      expect({ open: await openFacts(brain.engine), claims: await claims(brain) }).toEqual({ open: 3, claims: [...FENCED, [3, PROMOTED]] });
     }), 180_000);
 
     test('consolidate leaves a page stored in segments alone until the takes its section lists are stored', () => promotedBrain(databaseUrl, async brain => {

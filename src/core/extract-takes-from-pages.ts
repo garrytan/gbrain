@@ -159,7 +159,7 @@ interface PageRow {
 }
 
 /** Whether an unmanaged page's database body is its copy of record: write-through off, or its target in a storage.db_only directory. */
-async function databaseOnlyPage(engine: BrainEngine, slug: string, sourceId: string): Promise<boolean> {
+export async function databaseOnlyPage(engine: BrainEngine, slug: string, sourceId: string): Promise<boolean> {
   if (await isWriteThroughDisabled(engine)) return true;
   const target = await resolvePageWriteTarget(engine, slug, sourceId);
   if (!target.ok) return false;

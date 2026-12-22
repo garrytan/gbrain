@@ -11,7 +11,6 @@
 # A new whole-body reader never gets a row: use the segment reader, a bounded
 # lead (boundedBodyPrefixSql), body_bytes or content_hash instead.
 # docs/ci-guards.md#page-body-readers
-src/core/cycle/phases/consolidate.ts	nextUnusedTakeRow	field	INLINE	inline arm; a segmented page has no body string here and numbers past its stored takes only, as before
 src/core/engine-sql/belief-purge-ledger.ts	listPageVersionFenceBodies	sql	STREAM	pure move from the belief purge reader; segmented versions return no inline body and the caller keeps scanning events
 src/core/engine-sql/belief-purge-ledger.ts	listPurgeCarrierVersions	sql	STREAM	pure move from the belief purge reader; segmented versions return no inline body to the carrier scan
 src/core/engine-sql/chronicle-executor.ts	CHRONICLE_EXECUTOR_SQL	sql	STREAM	the chronicle executor's discovery batch; a segmented page answers its truth_lead, and the whole-body column still waits for the segment reader
@@ -154,7 +153,6 @@ src/core/cycle/extract-facts.ts	canonicalCacheState	field	INLINE	inline arm; a s
 src/core/cycle/extract-facts.ts	expireDeletedPageFacts	sql	INLINE	reads the deleted page's stored fence through readFenceBlocks, which reads a segmented page as segmented: no fence proof, so its rows expire only when a live generation recorded them (GBRA-161 PR 2)
 src/core/cycle/extract-facts.ts	planFenceReconcile	field	NONE	view.timeline is the parsed facts fence of the timeline section (FactsFenceView); a segmented page reads it from its marker segments (segmentedFactsFenceView)
 src/core/cycle/extract-facts.ts	sameBody	field	INLINE	inline arm; segmented pages compare content_hash and body_bytes
-src/core/cycle/extract-takes.ts	readPageTakes	field	INLINE	inline arm; a segmented page streams through parseTakesFenceBlocks (page-body/segment-takes.ts)
 src/core/cycle/grade-takes.ts	GradeTakesPhase.process	field	STREAM	
 src/core/cycle/link-manifest.ts	buildLinkManifest	field	STREAM	
 src/core/cycle/pattern-claim-sources.ts	dedupePatternClaimSources	call:serializePageToMarkdown	SEGW	
@@ -388,7 +386,7 @@ src/core/generations/adapters/single-page.ts	writePage	field	INLINE	passes the p
 src/core/generations/fence-evidence.ts	factsFenceHeld	sql	INLINE	tests page_versions for a version without a body copy (a segmented page's), which marks the evidence incomplete
 src/core/generations/fence-evidence.ts	fenceVersions	sql	INLINE	page_versions bodies that hold the fence's marker; a segmented version has no body copy and is not read
 src/core/generations/fence-evidence.ts	fenceRowKeys	field	INLINE	inline arm only: a segmented body yields no rows here (pageFenceRowKeys reads it from its marker segments)
-src/core/generations/fence-evidence.ts	highestTakeNumber	field	INLINE	inline arm; a segmented page streams both regions through parseTakesFenceBlocks (page-body/segment-takes.ts)
+src/core/generations/fence-evidence.ts	takesSections	field	INLINE	inline arm; a segmented page streams both regions through parseTakesFenceBlocks (page-body/segment-takes.ts)
 src/core/generations/fence-evidence.ts	pageFenceRowKeys	field	INLINE	inline arm; a segmented page reads its fence from its marker segments (segmentedFactsFenceView)
 src/core/generations/fence-evidence.ts	takesFenceHeld	field	INLINE	inline arm; a segmented page or version has no body string here, so it proves nothing and its stored takes are kept
 src/core/generations/fence-restore.ts	planFenceRestore	call:serializePageToMarkdown	INLINE	a segmented page is refused segmented_unsupported before the page is serialized for the guarded restore write

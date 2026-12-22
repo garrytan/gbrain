@@ -298,6 +298,52 @@ for (const backend of testBackends()) {
       expect(await takes(engine)).toEqual([[1, SHIPS], [2, HIRES], [3, PROMOTED]]);
     }), 180_000);
 
+    for (const from of ['database', 'file'] as const) test(`a page with a second takes section in its timeline keeps the takes of both when it is reconciled from its ${from}`, brain(async engine => {
+      const second = body([[4, CARRIED]]).slice(body([]).indexOf('## Takes'));
+      await engine.createVersion(SLUG, { sourceId: 'default' });
+      await engine.putPage(SLUG, { type: 'person', title: 'Alice Example', compiled_truth: body([[1, SHIPS], [2, HIRES]]), timeline: second });
+      const repoPath = mkdtempSync(join(tmpdir(), 'gbrain-rebuild-sections-'));
+      try {
+        mkdirSync(join(repoPath, 'people'));
+        writeFileSync(join(repoPath, `${SLUG}.md`), `---\ntype: person\ntitle: Alice Example\n---\n${body([[1, SHIPS], [2, HIRES]])}\n<!-- timeline -->\n${second}`);
+        const run = () => extractTakes(engine, from === 'file' ? { source: 'fs', repoPath, rebuild: true } : { source: 'db', slugs: [SLUG], rebuild: true });
+        for (let i = 0; i < 2; i++) expect(await run()).toMatchObject({ warnings: [], takesUpserted: 3, takesKept: 1 });
+      } finally { rmSync(repoPath, { recursive: true, force: true }); }
+      expect({ takes: await takes(engine), linked: await linked(engine) }).toEqual({ takes: [[1, SHIPS], [2, HIRES], [3, PROMOTED], [4, CARRIED]], linked: 3 });
+      expect((await runPhaseConsolidate(engine, {})).details.pages_takes_unstored).toBeUndefined();
+    }), 180_000);
+
+    test('a take added to the section after a rebuild looked the page up is kept', brain(async engine => {
+      const context = { engine, config: { engine: engine.kind }, logger: { info() {}, warn() {}, error() {} }, dryRun: false, remote: false, sourceId: 'default' } as never;
+      let added = false;
+      const slow = new Proxy(engine, {
+        get(inner, key) {
+          if (key === 'transaction') return async (fn: (tx: BrainEngine) => Promise<unknown>) => {
+            if (!added) { added = true; await operationsByName.takes_add!.handler(context, { page_slug: SLUG, slug: SLUG, claim: LEAVES, kind: 'bet', holder: 'world', weight: 0.6 }); }
+            return inner.transaction(fn);
+          };
+          const value = Reflect.get(inner, key, inner);
+          return typeof value === 'function' ? value.bind(inner) : value;
+        },
+      });
+      await extractTakes(slow, { source: 'db', slugs: [SLUG], rebuild: true });
+      expect(added).toBe(true);
+      expect({ takes: await takes(engine), linked: await linked(engine) }).toEqual({ takes: [[1, SHIPS], [2, HIRES], [3, PROMOTED], [4, LEAVES]], linked: 3 });
+    }), 180_000);
+
+    test('a page renamed onto the name of a page whose section listed the same take keeps its promoted take', brain(async engine => {
+      const listed = body([[3, PROMOTED]]).replace(`${PROMOTED} | bet | world`, `${PROMOTED} | fact | self`);
+      await engine.putPage(OTHER, { type: 'person', title: 'Bob Example', compiled_truth: listed, timeline: '' });
+      await rebuild(engine, OTHER);
+      await engine.updateSlug(OTHER, 'people/carol-example', { sourceId: 'default' });
+      await engine.updateSlug(SLUG, OTHER, { sourceId: 'default' });
+      expect(await rebuild(engine, OTHER)).toMatchObject({ warnings: [], takesKept: 1 });
+      expect({ takes: await takes(engine, OTHER), linked: await linked(engine) }).toEqual({ takes: [[1, SHIPS], [2, HIRES], [3, PROMOTED]], linked: 3 });
+      await edit(engine, [[1, SHIPS]], OTHER);
+      await rebuild(engine, OTHER);
+      expect(await takes(engine, OTHER)).toEqual([[1, SHIPS], [3, PROMOTED]]);
+    }), 180_000);
+
     for (const from of ['database', 'file'] as const) test(`a page stored in segments keeps database-only takes and gives section rows their numbers when it is reconciled from its ${from}`, brain(async engine => {
       await engine.setConfig('pages.segmented_storage', 'on');
       const text = `${body([[2, HIRES], [3, LEAVES], [4, SHIPS]])}\n${'A long line of notes that is kept on the page.\n'.repeat(26_000)}`;

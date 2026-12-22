@@ -34,10 +34,10 @@ import { isQuarantined, QUARANTINE_KEY } from '../quarantine.ts';
 import { readFileSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import type { BrainEngine, TakeBatchInput } from '../engine.ts';
-import { parseTakesFence, TAKES_FENCE_BEGIN, type ParsedTake, type ParseResult } from '../takes-fence.ts';
+import type { ParsedTake, ParseResult } from '../takes-fence.ts';
+import { parseMarkdown } from '../markdown.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
-import { bodyBlocks } from '../page-body/segment-blocks.ts';
-import { parseTakesFenceBlocks, type StreamedTakes } from '../page-body/segment-takes.ts';
+import type { StreamedTakes } from '../page-body/segment-takes.ts';
 import type { BodyStorage } from '../page-body/types.ts';
 import { walkEngineMarkdownFiles } from '../../commands/extract-tree.ts';
 import { takesPreparation } from '../takes-write.ts';
@@ -59,7 +59,7 @@ import { maintenancePreflight, submitDatabaseMaintenanceIntent, type Maintenance
 import { opError, OperationError } from '../ops/contract.ts';
 import { publishFenceGeneration, readFenceBlocks, takeRowIdentity, TAKE_FENCE_KIND, type FenceRead } from '../generations/fence.ts';
 import { takeFenceItems, takeItem, takePreimages } from '../generations/adapters/take-rows.ts';
-import { fenceTakeIdentity, highestTakeNumber, STORED_TAKE_COLUMNS, takesFenceHeld, type StoredTakeRef } from '../generations/fence-evidence.ts';
+import { fenceTakeIdentity, highestTakeNumber, joinTakesSections, STORED_TAKE_COLUMNS, takesFenceHeld, takesSections, type StoredTakeRef } from '../generations/fence-evidence.ts';
 
 export interface ExtractTakesOpts {
   /** Brain repo root. Required for source='fs'. */
@@ -194,7 +194,7 @@ async function moveTakes(tx: BrainEngine, pageId: number, moves: ReadonlyArray<{
 async function reconcileTakesGeneration(tx: BrainEngine, page: { id: number; slug: string; source_id: string }, read: FenceRead, parsed: ParseResult,
   rebuild: boolean, dryRun: boolean, hasBegin: boolean, result: ExtractTakesResult): Promise<ParsedTake[]> {
   const { takes, warnings } = parsed;
-  if (!dryRun) await tx.executeRaw('SELECT 1 FROM pages WHERE id = $1 FOR UPDATE', [page.id]);
+  if (!dryRun) await lockPage(tx, page.id);
   const stored = hasBegin ? await tx.executeRaw<StoredTakeRef>(`SELECT ${STORED_TAKE_COLUMNS} FROM takes WHERE page_id = $1`, [page.id]) : [];
   const { left, kept, moves } = await unlistedTakes(tx, page, stored, parsed);
   if (kept.length) result.takesKept = (result.takesKept ?? 0) + kept.length;
@@ -282,6 +282,9 @@ async function writePageTakes(tx: BrainEngine, page: { id: number; slug: string;
   return dryRun ? takes.length : upsertProjectedTakes(tx, takes.map(t => takesPreparation.toCanonicalBatchInput(page.id, t)), result);
 }
 
+/** Holds the page row until the transaction ends, so no other write changes the page or numbers a take of it in between. */
+const lockPage = (tx: BrainEngine, pageId: number) => tx.executeRaw('SELECT 1 FROM pages WHERE id = $1 FOR UPDATE', [pageId]);
+
 const inPageTransaction = <T>(engine: BrainEngine, dryRun: boolean, run: (tx: BrainEngine) => Promise<T>): Promise<T> => dryRun ? run(engine) : maintenanceTransaction(engine, run);
 
 /**
@@ -314,7 +317,8 @@ export async function extractTakesFromFs(
       continue;
     }
 
-    const parsed = parseTakesFence(body), { takes, warnings } = parsed;
+    const sections = { ...parseMarkdown(body), id: 0, slug, source_id: sourceId };
+    const { parsed, hasBegin } = joinTakesSections(await takesSections(engine, sections)), { takes, warnings } = parsed;
     if (warnings.length) {
       for (const w of warnings) {
         result.warnings.push(`${slug}: ${w}`);
@@ -323,7 +327,7 @@ export async function extractTakesFromFs(
         }
       }
     }
-    if (takes.length === 0 && !body.includes(TAKES_FENCE_BEGIN)) continue;
+    if (takes.length === 0 && !hasBegin) continue;
 
     const page = await getPageIdForSlug(engine, slug, sourceId);
     if (page === null) {
@@ -332,7 +336,7 @@ export async function extractTakesFromFs(
     }
     // #6259: the stored page decides (the gate stamps quarantine on it); a quarantined page projects no takes.
     if (page.quarantined) continue;
-    const target = { id: page.id, slug, source_id: sourceId }, read = readFenceBlocks({ compiled_truth: body, timeline: '' }, 'takes'), hasBegin = body.includes(TAKES_FENCE_BEGIN);
+    const target = { id: page.id, slug, source_id: sourceId }, read = readFenceBlocks(sections, 'takes');
     const count = await inPageTransaction(engine, dryRun, tx => writePageTakes(tx, target, read, parsed, opts.rebuild === true, dryRun, hasBegin, result));
     if (count === null) continue;
     result.pagesWithTakes++;
@@ -382,20 +386,25 @@ export async function extractTakesFromDb(
     if (!page) continue;
     // #6259: a quarantined page projects no takes (its existing rows are left as they are).
     if (isQuarantined(page.frontmatter as Record<string, unknown> | null)) continue;
-    const read = await readPageTakes(engine, page);
     if (coordinated) {
       // A page with no takes marker at all yields no prune, no upsert and no
       // warning; near-miss and unbalanced markers still reach the parser.
-      if (read.hasMarker) await reextractCoordinated(engine, authorityFor, slug, source_id, rebuild, result);
+      if ((await readPageTakes(engine, page)).hasMarker) await reextractCoordinated(engine, authorityFor, slug, source_id, rebuild, result);
       continue;
     }
+    // Read again under the lock, so a take another write adds to the section meanwhile does not read as removed.
+    const reconcile = async (tx: BrainEngine): Promise<number> => {
+      if (!dryRun) await lockPage(tx, page.id);
+      const current = dryRun ? page : await tx.getPage(slug, { sourceId: source_id });
+      return current && current.id === page.id ? reconcilePageTakes(tx, current, await readPageTakes(tx, current), slug, rebuild, dryRun, result) : 0;
+    };
     if (covered.has(source_id)) {
       await withUnmanagedBeliefs(engine, source_id, [slug], 'takes_reextract', run => maintenanceTransaction(engine, tx => run(tx, async () => {
-        result.takesUpserted += await reconcilePageTakes(tx, page, read, slug, rebuild, false, result);
+        result.takesUpserted += await reconcile(tx);
       })));
       continue;
     }
-    result.takesUpserted += await inPageTransaction(engine, dryRun, tx => reconcilePageTakes(tx, page, read, slug, rebuild, dryRun, result));
+    result.takesUpserted += await inPageTransaction(engine, dryRun, reconcile);
   }
   tellMoves();
   return result;
@@ -404,12 +413,7 @@ export async function extractTakesFromDb(
 type TakesPage = { id: number; slug: string; source_id: string; body_storage?: BodyStorage | null; compiled_truth: string | null; timeline: string | null };
 const TAKES_PAGE_COLUMNS = 'id, slug, source_id, body_storage, compiled_truth, timeline';
 
-/** parseTakesFence over the page's `${compiled_truth}\n${timeline}`; a segmented body is read block by block (page-body/segment-takes.ts). */
-async function readPageTakes(engine: BrainEngine, page: TakesPage): Promise<StreamedTakes> {
-  if (isSegmentedPage(page)) return parseTakesFenceBlocks(bodyBlocks(engine, page), page);
-  const body = `${page.compiled_truth ?? ''}\n${page.timeline ?? ''}`;
-  return { parsed: parseTakesFence(body), hasBegin: body.includes(TAKES_FENCE_BEGIN), hasMarker: body.includes('gbrain:takes:') };
-}
+const readPageTakes = async (engine: BrainEngine, page: TakesPage): Promise<StreamedTakes> => joinTakesSections(await takesSections(engine, page));
 
 /**
  * Record one page's takes warnings, then write its takes (writePageTakes). Returns how many it upserted.

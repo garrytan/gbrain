@@ -9,13 +9,14 @@
 import type { BrainEngine } from '../engine.ts';
 import { scanCanonicalFences } from '../fence-repair/refusal.ts';
 import { extractFactsFromFenceText } from '../facts/extract-from-fence.ts';
-import { parseTakesFence, type ParsedTake, type ParseResult } from '../takes-fence.ts';
+import { parseTakesFence, TAKES_FENCE_BEGIN, type ParsedTake, type ParseResult } from '../takes-fence.ts';
 import { factRowIdentity, fenceOwnerKey, fenceRowKey, FACT_FENCE_KIND, takeRowIdentity, TAKE_FENCE_KIND } from './fence.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
 import { bodyUnread, isSegmentedPage } from '../page-body/page-shape.ts';
 import { bodyBlocks } from '../page-body/segment-blocks.ts';
 import { segmentedFactsFenceView } from '../page-body/segment-facts.ts';
-import { parseTakesFenceBlocks } from '../page-body/segment-takes.ts';
+import { parseTakesFenceBlocks, type StreamedTakes } from '../page-body/segment-takes.ts';
+import type { BodyStorage } from '../page-body/types.ts';
 
 export interface FenceRowRef { id: number; row_num: number | null; fact: string; visibility: string }
 export interface FenceBody { id?: number | string | null; compiled_truth?: string | null; timeline?: string | null; body_storage?: string | null }
@@ -116,7 +117,7 @@ export async function takesFenceHeld(db: BrainEngine, input: { sourceId: string;
   let open = rows.map(row => ({ ...row, identity: takeRowIdentity(row) })).filter(row => !recorded.has(Number(row.id)));
   /** Reads one body for the takes that were already stored when it was replaced. */
   const read = (body: { compiled_truth?: string | null; timeline?: string | null }, replacedAt = Infinity) => {
-    const { takes } = parseTakesFence(`${body.compiled_truth ?? ''}\n${body.timeline ?? ''}`), listed = new Set(takes.map(fenceTakeIdentity));
+    const takes = [body.compiled_truth, body.timeline].flatMap(section => parseTakesFence(section ?? '').takes), listed = new Set(takes.map(fenceTakeIdentity));
     open = open.filter(row => row.stored_at >= replacedAt || !(listed.has(row.identity) || (replacedAt === Infinity && row.with_page && takes.some(t => t.rowNum === Number(row.row_num)))));
   };
   const page = open.length ? await db.getPage(slug, { sourceId }) : null;
@@ -144,12 +145,27 @@ export async function highestTakeNumber(db: BrainEngine, page: { id: number; slu
   return Math.max(Number(row!.highest), ...fences.flatMap(fence => [...fence.takes.map(t => t.rowNum), ...fence.reservedRowNums]));
 }
 
-/** The takes fence of each section of a page's stored body; a segmented body is read block by block. */
+/** The takes fence of each section of a page's stored body. */
 export async function storedTakesFences(db: BrainEngine, page: { id: number; slug: string; source_id: string }): Promise<ParseResult[]> {
   const stored = await db.getPage(page.slug, { sourceId: page.source_id });
-  if (!stored) return [];
-  if (!isSegmentedPage(stored)) return [stored.compiled_truth, stored.timeline ?? ''].map(section => parseTakesFence(section));
-  return [(await parseTakesFenceBlocks(bodyBlocks(db, page, { regions: ['truth'] }), page)).parsed, (await parseTakesFenceBlocks(bodyBlocks(db, page, { regions: ['timeline'] }), page)).parsed];
+  return stored ? (await takesSections(db, stored)).map(read => read.parsed) : [];
+}
+
+/** The takes fence of the body and of the timeline of a page; a segmented body is read block by block (page-body/segment-takes.ts). */
+export async function takesSections(db: BrainEngine, page: { id: number; slug: string; source_id: string; body_storage?: BodyStorage | null; compiled_truth: string | null; timeline?: string | null }): Promise<StreamedTakes[]> {
+  if (isSegmentedPage(page)) return [await parseTakesFenceBlocks(bodyBlocks(db, page, { regions: ['truth'] }), page), await parseTakesFenceBlocks(bodyBlocks(db, page, { regions: ['timeline'] }), page)];
+  return [page.compiled_truth ?? '', page.timeline ?? ''].map(text => ({ parsed: parseTakesFence(text), hasBegin: text.includes(TAKES_FENCE_BEGIN), hasMarker: text.includes('gbrain:takes:') }));
+}
+
+/** The takes of every section of a page as one read; a number both sections list is a collision, and the first row keeps it. */
+export function joinTakesSections(reads: readonly StreamedTakes[]): StreamedTakes {
+  const takes = new Map<number, ParsedTake>(), warnings = reads.flatMap(read => read.parsed.warnings);
+  for (const take of reads.flatMap(read => read.parsed.takes)) {
+    if (takes.has(take.rowNum)) warnings.push(`TAKES_ROW_NUM_COLLISION: duplicate row_num ${take.rowNum}`);
+    else takes.set(take.rowNum, take);
+  }
+  return { parsed: { takes: [...takes.values()], warnings, reservedRowNums: reads.flatMap(read => read.parsed.reservedRowNums) },
+    hasBegin: reads.some(read => read.hasBegin), hasMarker: reads.some(read => read.hasMarker) };
 }
 
 /** takeRowIdentity of a fence row as the takes table stores it. */

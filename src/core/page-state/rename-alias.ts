@@ -122,12 +122,15 @@ async function moveBindings(tx: Pick<BrainEngine, 'transaction' | 'executeRaw'>,
     // The page's attachments bound by page_id (a row bound to another page never moves by slug).
     sql(`UPDATE files SET page_slug = $3 WHERE source_id = $1 AND page_slug = $2
        AND page_id IN (SELECT id FROM pages WHERE source_id = $1 AND slug IN ($2, $3))`),
+    // #13212: a takes fence recorded at the new slug belongs to the page that had it before, so it says nothing about this page's takes.
+    savepoint => savepoint.executeRaw(`UPDATE derived_generations SET state = 'superseded', updated_at = now()
+      WHERE source_id = $1 AND kind = 'take_fence' AND owner_key = 'page:' || $2::text AND state = 'live'`, [sourceId, newSlug]),
   ];
   for (const statement of statements) {
     try {
       await tx.transaction(savepoint => statement(savepoint));
     } catch (error) {
-      if (!isMissingSchemaObject(error, 'table', ['facts', 'page_aliases', 'secret_store_occurrence', 'files']) && !isMissingSchemaObject(error, 'column', ['dimension', 'value_hash'])) throw error;
+      if (!isMissingSchemaObject(error, 'table', ['facts', 'page_aliases', 'secret_store_occurrence', 'files', 'derived_generations']) && !isMissingSchemaObject(error, 'column', ['dimension', 'value_hash'])) throw error;
     }
   }
 }
