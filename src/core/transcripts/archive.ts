@@ -262,6 +262,7 @@ export interface ArchiveRunResult {
 
 export interface ArchiveRunOpts {
   mode: 'run' | 'backfill';
+  catchUp?: boolean; // a backfill of the days since the last pass: a session first seen now is archived whole, like in a run
   from?: string;
   to?: string;
   dryRun?: boolean;
@@ -892,7 +893,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
     batchBytes = 0;
   };
   try {
-  const entries = await readReaders(engine, readers, { sinceMs, minMtimeMs, dayOf, ...(maxBytes !== undefined ? { maxBytes } : {}), ...(includeGuardian ? { includeGuardian: true } : {}), snapshotPool, pinDays: s => pinLedgerDays(engine, ledger, sourceId, s, async row => { if (!dryRun) await writeLedger(engine, row); }, time => opts.mode === 'run' && dayOf(time) < from) }, { sourceId, mode: opts.mode, dryRun, at: now.toISOString(), result, pastDeadline });
+  const entries = await readReaders(engine, readers, { sinceMs, minMtimeMs, dayOf, ...(maxBytes !== undefined ? { maxBytes } : {}), ...(includeGuardian ? { includeGuardian: true } : {}), snapshotPool, pinDays: s => pinLedgerDays(engine, ledger, sourceId, s, async row => { if (!dryRun) await writeLedger(engine, row); }, time => (opts.mode === 'run' || opts.catchUp === true) && dayOf(time) < from) }, { sourceId, mode: opts.mode, dryRun, at: now.toISOString(), result, pastDeadline });
   // A Gateway conversation and the session files of the same session id are one conversation: a reset in place leaves
   // the earlier messages only in the .jsonl.reset.* file, so the file messages merge in, each message once.
   const filesBySession = new Map<string, ArchiveScanEntry[]>();

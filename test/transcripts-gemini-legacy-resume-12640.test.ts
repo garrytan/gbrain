@@ -4,11 +4,13 @@
  * One file of the pair is now read: the `.jsonl`, unless a resume cut short left it with fewer messages than the
  * `.json` and nothing of its own. PGLite, and Postgres with DATABASE_URL; synthetic sessions only.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { runTranscripts } from '../src/commands/transcripts.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { geminiCliAdapter } from '../src/core/transcripts/gemini-cli.ts';
 import { runTranscriptsIngest } from '../src/core/transcripts/ingest.ts';
 import { ARCHIVE_TIMEZONE_KEY, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
 import { fileArchiveReaders } from '../src/core/transcripts/archive-readers.ts';
@@ -68,6 +70,38 @@ for (const backend of testBackends()) describe(`[${backend}] a Gemini CLI sessio
   test('selecting only a .jsonl cut short imports the session from the .json beside it', async () => {
     writeFileSync(jsonl, line(header) + line(before[0]));
     expect(await ingest([jsonl])).toMatchObject({ sessionsSeen: 1, sessionsImported: 1, cleanScan: true });
+    expect((await bodies()).join('\n')).toContain('Milestone 1 ships next week.');
+  }, 120_000);
+
+  const cut = line(header) + line(before[0]);
+  const copied = line(header) + before.map(line).join('');
+
+  for (const only of [false, true]) test(`a copy that finishes between the two reads imports the session${only ? ' when only the .jsonl was named' : ''}`, async () => {
+    writeFileSync(jsonl, cut);
+    const result = await runTranscriptsIngest(engine, { paths: only ? [jsonl] : [jsonl, json], sourceId: 'default', onFileDone: n => { if (n === 1) writeFileSync(jsonl, copied); } });
+    expect(result).toMatchObject({ sessionsSeen: 1, sessionsImported: 1, cleanScan: true });
+    expect((await bodies()).join('\n')).toContain('Milestone 1 ships next week.');
+  }, 120_000);
+
+  test('a pair that never settles during a run is read again by the next --since last run', async () => {
+    writeFileSync(join(json, '..', 'session-2026-12-09T09-00-ab123456.jsonl'), line({ ...header, sessionId: 'ab123456-1111-4222-8333-444455556666' }) + line({ ...before[0], timestamp: '2026-12-09T09:00:00.000Z' }));
+    const sinceLast = async () => {
+      const log = spyOn(console, 'log').mockImplementation(() => {});
+      try {
+        await runTranscripts(engine, ['ingest', join(base, '.gemini', 'tmp'), '--format', 'gemini-cli', '--source-id', 'default', '--since', 'last', '--json', '--quiet']);
+        return JSON.parse(String(log.mock.calls.at(-1)![0])) as { sessionsImported: number; cleanScan: boolean };
+      } finally { log.mockRestore(); }
+    };
+    writeFileSync(jsonl, cut);
+    const parse = geminiCliAdapter.parse.bind(geminiCliAdapter);
+    const unsettled = spyOn(geminiCliAdapter, 'parse').mockImplementation((path, opts) => {
+      if (path === json || path === jsonl) writeFileSync(jsonl, path === json ? copied : cut);
+      return parse(path, opts);
+    });
+    try { expect(await sinceLast()).toMatchObject({ sessionsImported: 1, cleanScan: false }); } finally { unsettled.mockRestore(); }
+    expect((await bodies()).join('\n')).not.toContain('Milestone 1 ships next week.');
+    writeFileSync(jsonl, copied);
+    expect(await sinceLast()).toMatchObject({ cleanScan: true });
     expect((await bodies()).join('\n')).toContain('Milestone 1 ships next week.');
   }, 120_000);
 

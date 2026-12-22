@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { ARCHIVE_TIMEZONE_KEY, readArchiveLedger, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
+import { runArchiveMaintenance } from '../src/core/transcripts/archive-maintenance.ts';
 import { fileArchiveReaders } from '../src/core/transcripts/archive-readers.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { archivedPages, openTranscriptEngine } from './helpers/transcript-archive.ts';
@@ -240,6 +241,19 @@ for (const backend of testBackends()) describe(`[${backend}] conversation archiv
     expect((await turns()).filter(t => t === 'yes')).toHaveLength(2);
   }, 120_000);
 
+  test('a reply an earlier release archived on its second day stays there when the first day held it twice', async () => {
+    writeFileSync(log, SYSTEM + assistant('yes') + user('day one question') + assistant('yes') + assistant('day one answer'));
+    summary('2026-11-10T10:00:00Z', '2026-11-10T11:00:00Z');
+    await run('2026-11-10T12:00:00Z');
+    appendFileSync(log, assistant('yes'));
+    summary('2026-11-10T10:00:00Z', '2026-11-11T11:00:00Z');
+    await run('2026-11-11T12:00:00Z');
+    await asEarlierRelease([['assistant', '2026-11-10T10:00:00.000Z', 'yes'], ['user', '2026-11-10T10:00:00.000Z', 'day one question'], ['assistant', '2026-11-10T11:00:00.000Z', 'day one answer']], [['assistant', '2026-11-11T11:00:00.000Z', 'yes']]);
+    appendFileSync(log, user('day three question'));
+    summary('2026-11-10T10:00:00Z', '2026-11-12T13:00:00Z');
+    expect((await statuses('2026-11-12T14:00:00Z')).map(([day, , messages]) => [day, messages])).toEqual([['2026-11-10', 4], ['2026-11-11', 1], ['2026-11-12', 1]]);
+  }, 120_000);
+
   test('new turns of a session whose summary has no activity time are dated by the log', async () => {
     const createdOnly = (writtenAt: string) => {
       writeFileSync(join(dir, 'summary.json'), JSON.stringify({ info: { id: SESSION, cwd: '/home/alice-example/project' }, created_at: '2026-11-10T10:00:00Z' }));
@@ -267,6 +281,48 @@ for (const backend of testBackends()) describe(`[${backend}] conversation archiv
     summary('2026-11-01T10:00:00Z', '2026-11-10T11:00:00Z');
     expect(await statuses('2026-11-10T12:00:00Z')).toEqual([['2026-11-10', 'written', 4]]);
     expect((await backfill('2026-10-01', '2026-11-09', '2026-11-10T12:30:00Z')).days).toEqual([]);
+  }, 120_000);
+
+  /** A maintenance pass: a forward run, then a catch-up from the day the last pass reached. */
+  const pass = async (now: string) => expect((await runArchiveMaintenance(engine, {
+    runner: 'test', now: new Date(now), readers: fileArchiveReaders([{ format: 'grok', root: sessions, extension: '.jsonl' }]).filter(r => r.harness === 'grok'),
+  })).record).toMatchObject({ status: 'ok', errors: [] });
+
+  test('a session created before the last pass and first used in the gap after it is caught up whole', async () => {
+    await pass('2026-11-10T09:00:00Z');
+    writeFileSync(log, SYSTEM + user('first question') + assistant('first answer') + user('second question') + assistant('second answer'));
+    summary('2026-11-08T10:00:00Z', '2026-11-12T11:00:00Z');
+    await pass('2026-11-20T09:00:00Z');
+    expect(await turns()).toEqual(['first answer', 'first question', 'second answer', 'second question']);
+    const caughtUp = await archive();
+    await pass('2026-11-20T19:00:00Z');
+    expect(await archive()).toBe(caughtUp);
+  }, 120_000);
+
+  test('a session partly archived before the gap is caught up with each turn once', async () => {
+    writeFileSync(log, SYSTEM + user('first question') + assistant('first answer'));
+    summary('2026-11-08T10:00:00Z', '2026-11-08T11:00:00Z');
+    await pass('2026-11-08T12:00:00Z');
+    await pass('2026-11-10T09:00:00Z');
+    appendFileSync(log, user('second question') + assistant('second answer'));
+    summary('2026-11-08T10:00:00Z', '2026-11-12T11:00:00Z');
+    await pass('2026-11-20T09:00:00Z');
+    await pass('2026-11-20T19:00:00Z');
+    expect(await turns()).toEqual(['first answer', 'first question', 'second answer', 'second question']);
+    expect(await page('2026-11-08')).toContain('first answer');
+    expect(await page('2026-11-12')).toContain('second question');
+  }, 120_000);
+
+  test('a session whose last turn alone was archived gets no turn twice from a catch-up, and the rest from a backfill of its first day', async () => {
+    await pass('2026-11-10T09:00:00Z');
+    writeFileSync(log, SYSTEM + user('first question') + assistant('first answer') + user('second question') + assistant('second answer'));
+    summary('2026-11-08T10:00:00Z', '2026-11-12T11:00:00Z');
+    await backfill('2026-11-12', '2026-11-12', '2026-11-19T12:00:00Z');
+    expect(await turns()).toEqual(['second answer']);
+    await pass('2026-11-20T09:00:00Z');
+    expect(await turns()).toEqual(['second answer']);
+    await backfill('2026-11-08', '2026-11-12', '2026-11-20T12:00:00Z');
+    expect(await turns()).toEqual(['first answer', 'first question', 'second answer', 'second question']);
   }, 120_000);
 
   test('a kept day does not use up a one-day backfill', async () => {

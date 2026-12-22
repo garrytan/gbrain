@@ -7,7 +7,7 @@ import { transcriptFullId, type ParsedSession } from './types.ts';
  * #12639: a session whose format records no time per message (TranscriptMessage.position) is dated as a whole, by times
  * that move while it grows. A message therefore keeps the day and time it was first archived with (its ledger row), and
  * the messages written after the newest archived one get the session's latest time, so nothing archived ever moves to
- * another day. A run passes `isBehind`, whether a time falls before its window: a session it sees for the first time
+ * another day. A run, and a catch-up, passes `isBehind`, whether a time falls before its window: a session it sees for the first time
  * (created days ago, first used now) has those messages dated to its last one, or no run would reach them.
  */
 export async function pinLedgerDays(engine: BrainEngine, ledger: Map<string, ArchiveLedgerEntry>, sourceId: string, session: ParsedSession, save: (row: ArchiveLedgerEntry) => Promise<void>, isBehind: (time: string) => boolean): Promise<void> {
@@ -19,13 +19,18 @@ export async function pinLedgerDays(engine: BrainEngine, ledger: Map<string, Arc
   const pin = (row: ArchiveLedgerEntry) => row.times?.forEach((time, i) => pinned.set(row.ids![i]!, time));
   const rows = [...ledger].filter(([key]) => key.startsWith(prefix)).sort(([a], [b]) => (a < b ? -1 : 1));
   for (const [, row] of rows) pin(row);
+  // A day holds only messages after those of the days before it, so a reply given twice is matched past them.
+  let after = -1;
+  const passed = (row: ArchiveLedgerEntry) => { after = Math.max(after, ids.findLastIndex(id => row.ids!.includes(id))); };
   for (const [key, row] of rows) {
+    if (row.times) passed(row);
     if (row.times || !row.hash || !row.slug || !row.ids) continue;
-    const times = await legacyDayTimes(engine, sourceId, row as ArchiveLedgerEntry & { slug: string; ids: string[] }, session, i => pinned.has(ids[i]!));
+    const times = await legacyDayTimes(engine, sourceId, row as ArchiveLedgerEntry & { slug: string; ids: string[] }, session, i => i <= after || pinned.has(ids[i]!));
     if (!times) continue;
     const held = [...times.keys()].map(i => ids[i]!);
     const migrated = { ...row, ids: held, times: [...times.values()], source: daySignature(held) };
     pin(migrated);
+    passed(migrated);
     ledger.set(key, migrated);
     await save(migrated);
   }

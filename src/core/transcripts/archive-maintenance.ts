@@ -73,7 +73,8 @@ function parseBackfillState(raw: string | null): ArchiveBackfillState | null {
 function backfillFrom(state: ArchiveBackfillState | null, today: string): string {
   if (!state) return ARCHIVE_BACKFILL_EARLIEST;
   if (state.through && state.through <= today) return state.through;
-  return validDay(state.at.slice(0, 10)) ? addDays(state.at.slice(0, 10), -1) : ARCHIVE_BACKFILL_EARLIEST;
+  const finished = state.at.slice(0, 10);
+  return validDay(finished) && finished <= addDays(today, 1) ? addDays(finished, -1) : ARCHIVE_BACKFILL_EARLIEST;
 }
 
 /** How far a forward run reached: its earliest day not settled yet, today when all are, null when a reader or the clock cut it short. */
@@ -187,7 +188,7 @@ export async function runArchiveMaintenance(engine: BrainEngine, opts: ArchiveMa
         const behind = !state || from < forward.from;
         if (forward.stopped_at_deadline) record.stopped_at_deadline = true;
         if (behind && forward.from && !record.stopped_at_deadline && Date.now() < deadlineAtMs) {
-          const backfill = await run(engine, { mode: 'backfill', from, to: addDays(forward.from, -1), now, deadlineAtMs, makeContext, ...(readers ? { readers } : {}) });
+          const backfill = await run(engine, { mode: 'backfill', catchUp: true, from, to: addDays(forward.from, -1), now, deadlineAtMs, makeContext, ...(readers ? { readers } : {}) });
           if (backfill.stopped_at_deadline) record.stopped_at_deadline = true;
           const errors = resultErrors(backfill);
           record.written += backfill.written;

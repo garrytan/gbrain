@@ -269,6 +269,7 @@ export async function runTranscriptsIngest(
 
   const includeGuardian = opts.includeGuardian ?? await isCodexGuardianIncluded(engine);
   const paths = [...opts.paths];
+  const deferred = new Set<string>();
   let done = 0;
   let newWorkSessions = 0;
 
@@ -414,7 +415,13 @@ export async function runTranscriptsIngest(
       }
       if (step.done && step.value) {
         applyFileDiagnostics(step.value, fileOutcome, result);
-        if (step.value.readFrom && !paths.includes(step.value.readFrom)) paths.push(step.value.readFrom);
+        const { readFrom } = step.value;
+        if (readFrom) {
+          // A pair whose copy finishes between the two reads can send each file to the other, so one more read settles it.
+          deferred.add(path);
+          if (!paths.includes(readFrom) || (deferred.has(readFrom) && paths.indexOf(readFrom) === paths.lastIndexOf(readFrom))) paths.push(readFrom);
+          else if (deferred.has(readFrom)) result.cleanScan = false;
+        }
       }
     } catch (err) {
       if (classifyItemFailure(err).scope === 'run') throw err;

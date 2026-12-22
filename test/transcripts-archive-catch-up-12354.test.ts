@@ -119,4 +119,11 @@ for (const backend of testBackends()) describe(`[${backend}] archive maintenance
     expect(await archivedDays()).toEqual(['2026-11-02', '2026-11-05']);
     expect((await state()).through).toBe('2026-11-16');
   }, 120_000);
+
+  test('a first backfill finished by a clock that was ahead does not hide a gap', async () => {
+    await pass('2026-11-02T09:00:00Z', daily(['2026-11-02']));
+    await engine.setConfig(ARCHIVE_BACKFILL_STATE_KEY, JSON.stringify({ done: true, at: '2027-11-02T09:00:00.000Z', through: '2027-11-02' }));
+    await pass(MONDAY, daily(['2026-11-02', '2026-11-05']));
+    expect(await archivedDays()).toEqual(['2026-11-02', '2026-11-05']);
+  }, 120_000);
 });
