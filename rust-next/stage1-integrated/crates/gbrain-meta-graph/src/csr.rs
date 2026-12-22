@@ -884,7 +884,13 @@ impl PackedCsrGraph {
         off_file.read_exact_at(&mut off_buf, u64::from(node) * 4)?;
         let start = u32::from_le_bytes([off_buf[0], off_buf[1], off_buf[2], off_buf[3]]) as usize;
         let end = u32::from_le_bytes([off_buf[4], off_buf[5], off_buf[6], off_buf[7]]) as usize;
-        if end <= start {
+        if end < start {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("corrupt CSR inverted offset range for node {node}: start={start} > end={end}"),
+            ));
+        }
+        if end == start {
             return Ok(Vec::new());
         }
         let edge_file_len = edge_file.metadata()?.len();

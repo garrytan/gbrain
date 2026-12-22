@@ -2,8 +2,10 @@
 
 use gbrain_contract::{ConsistentSnapshot, DurableFs, WalOp};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, HashSet};
 use rustix::fs::{Mode, OFlags};
+use std::collections::hash_map::RandomState;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{BuildHasher, Hasher};
 use std::fs::{DirBuilder, File};
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, FileExt, PermissionsExt};
@@ -212,6 +214,22 @@ struct MetaGenPointer {
     bodies: String,
     #[serde(default)]
     slug_hash: Option<String>,
+    #[serde(default)]
+    meta_dicts: Option<String>,
+    #[serde(default)]
+    slug_deltas: Option<String>,
+    #[serde(default)]
+    chunks_auth: Option<String>,
+    #[serde(default)]
+    meta_acl_policies: Option<String>,
+}
+
+struct MetaSidecarNames {
+    meta_dicts: String,
+    meta_dicts_required: bool,
+    slug_deltas: String,
+    chunks_auth: String,
+    meta_acl_policies: String,
 }
 
 fn validate_meta_gen_filename(name: &str) -> io::Result<()> {
@@ -249,10 +267,56 @@ fn load_meta_gen_pointer(root: &Path) -> io::Result<Option<MetaGenPointer>> {
     for name in [&ptr.meta_fixed, &ptr.slug_pool, &ptr.bodies] {
         validate_meta_gen_filename(name)?;
     }
-    if let Some(ref sh) = ptr.slug_hash {
-        validate_meta_gen_filename(sh)?;
+    for name in [
+        &ptr.slug_hash,
+        &ptr.meta_dicts,
+        &ptr.slug_deltas,
+        &ptr.chunks_auth,
+        &ptr.meta_acl_policies,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        validate_meta_gen_filename(name)?;
     }
     Ok(Some(ptr))
+}
+
+fn sidecar_names_from_ptr(ptr: Option<&MetaGenPointer>) -> MetaSidecarNames {
+    if let Some(p) = ptr {
+        MetaSidecarNames {
+            meta_dicts_required: p.meta_dicts.is_some(),
+            meta_dicts: p
+                .meta_dicts
+                .clone()
+                .unwrap_or_else(|| "meta_dicts.json".to_string()),
+            slug_deltas: p
+                .slug_deltas
+                .clone()
+                .unwrap_or_else(|| "slug_deltas.bin".to_string()),
+            chunks_auth: p
+                .chunks_auth
+                .clone()
+                .unwrap_or_else(|| "chunks_auth.json".to_string()),
+            meta_acl_policies: p
+                .meta_acl_policies
+                .clone()
+                .unwrap_or_else(|| "meta_acl_policies.json".to_string()),
+        }
+    } else {
+        MetaSidecarNames {
+            meta_dicts: "meta_dicts.json".to_string(),
+            meta_dicts_required: false,
+            slug_deltas: "slug_deltas.bin".to_string(),
+            chunks_auth: "chunks_auth.json".to_string(),
+            meta_acl_policies: "meta_acl_policies.json".to_string(),
+        }
+    }
+}
+
+fn active_meta_sidecar_names(root: &Path) -> io::Result<MetaSidecarNames> {
+    let ptr = load_meta_gen_pointer(root)?;
+    Ok(sidecar_names_from_ptr(ptr.as_ref()))
 }
 
 /// Returns active crash-atomic `(meta_fixed, slug_pool, bodies)` paths for `root`.
@@ -348,8 +412,9 @@ impl DemandMetaStore {
 
     pub fn open_or_empty(root: impl AsRef<Path>) -> io::Result<Self> {
         let root = root.as_ref().to_path_buf();
-        ensure_dir_0700(&root)?;
+        ensure_dir_for_open(&root)?;
         let meta_gen_ptr = load_meta_gen_pointer(&root)?;
+        let sidecars = sidecar_names_from_ptr(meta_gen_ptr.as_ref());
         let has_meta_gen = meta_gen_ptr.is_some();
         let slug_hash_required = meta_gen_ptr
             .as_ref()
@@ -436,8 +501,20 @@ impl DemandMetaStore {
 
         let mut type_names = HashMap::new();
         let mut source_names = HashMap::new();
-        let dict_path = root.join("meta_dicts.json");
-        let dict_raw = read_regular_optional_file(&dict_path)?;
+        let dict_path = root.join(&sidecars.meta_dicts);
+        let dict_raw = match read_regular_optional_file(&dict_path)? {
+            Some(raw) => Some(raw),
+            None if sidecars.meta_dicts_required => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "missing required meta_dicts generation file: {}",
+                        dict_path.display()
+                    ),
+                ));
+            }
+            None => None,
+        };
         let dict_exists = dict_raw.is_some();
         if let Some(raw) = dict_raw {
             let (t, s) =
@@ -445,14 +522,14 @@ impl DemandMetaStore {
                     .map_err(|e| {
                         io::Error::new(
                             io::ErrorKind::InvalidData,
-                            format!("corrupt meta_dicts.json: {e}"),
+                            format!("corrupt {}: {e}", sidecars.meta_dicts),
                         )
                     })?;
             type_names = t;
             source_names = s;
         }
 
-        let mut acl_policy_public = Self::load_acl_policies(&root)?;
+        let mut acl_policy_public = Self::load_acl_policies_file(&root.join(&sidecars.meta_acl_policies))?;
         if path_exists_no_symlink(&root.join("acl_state.bin"))? {
             let acl_map = crate::roaring_idx::Policy5AclCache::load_policy_public_map(&root)?;
             for (acl_ref, is_pub) in acl_map {
@@ -460,8 +537,8 @@ impl DemandMetaStore {
             }
         }
 
-        let slot_by_slug = Self::load_slug_deltas(&root.join("slug_deltas.bin"))?;
-        let authoritative_chunks = Self::load_authoritative_chunks(&root)?;
+        let slot_by_slug = Self::load_slug_deltas(&root.join(&sidecars.slug_deltas))?;
+        let authoritative_chunks = Self::load_authoritative_chunks_file(&root.join(&sidecars.chunks_auth))?;
 
         Ok(Self {
             root,
@@ -538,20 +615,20 @@ impl DemandMetaStore {
         let next_slug_name = format!("slug_pool.gen{next_gen}.bin");
         let next_bodies_name = format!("bodies.gen{next_gen}.bin");
         let next_slug_hash_name = format!("slug_hash.gen{next_gen}.bin");
+        let next_dicts_name = format!("meta_dicts.gen{next_gen}.json");
+        let next_slug_deltas_name = format!("slug_deltas.gen{next_gen}.bin");
+        let next_chunks_auth_name = format!("chunks_auth.gen{next_gen}.json");
+        let next_acl_policies_name = format!("meta_acl_policies.gen{next_gen}.json");
 
         let mut fixed_buf = vec![0_u8; (max_slot as usize) * FixedPageMeta::ENCODED_BYTES];
         let mut hash_buf = vec![0_u8; (cap as usize) * 16];
-        let tmp_seq = ATOMIC_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let slug_tmp_path = root.join(format!(
-            "{next_slug_name}.tmp.{}.{tmp_seq}",
-            std::process::id()
-        ));
-        let bodies_tmp_path = root.join(format!(
-            "{next_bodies_name}.tmp.{}.{tmp_seq}",
-            std::process::id()
-        ));
-        let mut slug_pool = io::BufWriter::new(create_new_0600_nofollow(&slug_tmp_path)?);
-        let mut bodies_out = io::BufWriter::new(create_new_0600_nofollow(&bodies_tmp_path)?);
+        let (slug_tmp_path, slug_file) = create_unique_tmp_0600_nofollow(root, &next_slug_name)?;
+        let mut slug_guard = TmpFileGuard::new(slug_tmp_path);
+        let (bodies_tmp_path, bodies_file) =
+            create_unique_tmp_0600_nofollow(root, &next_bodies_name)?;
+        let mut bodies_guard = TmpFileGuard::new(bodies_tmp_path);
+        let mut slug_pool = io::BufWriter::new(slug_file);
+        let mut bodies_out = io::BufWriter::new(bodies_file);
 
         let mut slug_pos: u32 = 0;
         let mut body_pos: u64 = 0;
@@ -621,12 +698,13 @@ impl DemandMetaStore {
 
         write_atomic_file_synced(root, &next_meta_name, &fixed_buf)?;
         write_atomic_file_synced(root, &next_slug_hash_name, &hash_buf)?;
-        std::fs::rename(&slug_tmp_path, root.join(&next_slug_name))?;
-        std::fs::rename(&bodies_tmp_path, root.join(&next_bodies_name))?;
-        sync_dir_path(root)?;
+        std::fs::rename(slug_guard.path(), root.join(&next_slug_name))?;
+        slug_guard.disarm();
+        std::fs::rename(bodies_guard.path(), root.join(&next_bodies_name))?;
+        bodies_guard.disarm();
         let dict_json = serde_json::to_vec(&(type_names, source_names))
             .map_err(|e| io::Error::other(e.to_string()))?;
-        write_atomic_file_synced(root, "meta_dicts.json", &dict_json)?;
+        write_atomic_file_synced(root, &next_dicts_name, &dict_json)?;
 
         let next_ptr = MetaGenPointer {
             generation: next_gen,
@@ -634,12 +712,17 @@ impl DemandMetaStore {
             slug_pool: next_slug_name.clone(),
             bodies: next_bodies_name.clone(),
             slug_hash: Some(next_slug_hash_name.clone()),
+            meta_dicts: Some(next_dicts_name.clone()),
+            slug_deltas: Some(next_slug_deltas_name.clone()),
+            chunks_auth: Some(next_chunks_auth_name.clone()),
+            meta_acl_policies: Some(next_acl_policies_name.clone()),
         };
         let ptr_json =
             serde_json::to_vec(&next_ptr).map_err(|e| io::Error::other(e.to_string()))?;
         write_atomic_file_synced(root, "meta_gen.json", &ptr_json)?;
 
         for stale in [
+            "meta_dicts.json",
             "slug_deltas.bin",
             "chunks_auth.json",
             "meta_acl_policies.json",
@@ -648,19 +731,27 @@ impl DemandMetaStore {
             "bodies.bin",
             "slug_hash.bin",
         ] {
-            let _ = remove_file_if_exists(&root.join(stale));
+            remove_file_if_exists(&root.join(stale))?;
         }
         if let Some(prev) = prev_gen_ptr {
             for old_name in [prev.meta_fixed, prev.slug_pool, prev.bodies]
                 .into_iter()
                 .chain(prev.slug_hash)
+                .chain(prev.meta_dicts)
+                .chain(prev.slug_deltas)
+                .chain(prev.chunks_auth)
+                .chain(prev.meta_acl_policies)
             {
                 if old_name != next_meta_name
                     && old_name != next_slug_name
                     && old_name != next_bodies_name
                     && old_name != next_slug_hash_name
+                    && old_name != next_dicts_name
+                    && old_name != next_slug_deltas_name
+                    && old_name != next_chunks_auth_name
+                    && old_name != next_acl_policies_name
                 {
-                    let _ = remove_file_if_exists(&root.join(old_name));
+                    remove_file_if_exists(&root.join(old_name))?;
                 }
             }
         }
@@ -1083,41 +1174,52 @@ impl DemandMetaStore {
         Ok(String::from_utf8_lossy(&s_b).into_owned())
     }
 
-    fn load_acl_policies(root: &Path) -> io::Result<HashMap<u32, bool>> {
-        let p = root.join("meta_acl_policies.json");
-        let Some(raw) = read_regular_optional_file(&p)? else {
+    fn load_acl_policies_file(p: &Path) -> io::Result<HashMap<u32, bool>> {
+        let Some(raw) = read_regular_optional_file(p)? else {
             return Ok(HashMap::new());
         };
         serde_json::from_slice(&raw).map_err(|e| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("corrupt meta_acl_policies.json: {e}"),
+                format!("corrupt {}: {e}", p.display()),
             )
         })
     }
 
     fn persist_acl_policies(&self, policies: &HashMap<u32, bool>) -> io::Result<()> {
+        let name = active_meta_sidecar_names(&self.root)?.meta_acl_policies;
         let bytes = serde_json::to_vec(policies).map_err(|e| io::Error::other(e.to_string()))?;
-        write_atomic_file_synced(&self.root, "meta_acl_policies.json", &bytes)
+        write_atomic_file_synced(&self.root, &name, &bytes)
+    }
+
+    fn load_authoritative_chunks_file(
+        p: &Path,
+    ) -> io::Result<HashMap<u32, Vec<AuthoritativeChunkRecord>>> {
+        let Some(raw) = read_regular_optional_file(p)? else {
+            return Ok(HashMap::new());
+        };
+        serde_json::from_slice(&raw).map_err(|e| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("corrupt {}: {e}", p.display()),
+            )
+        })
     }
 
     pub fn load_authoritative_chunks(
         root: &Path,
     ) -> io::Result<HashMap<u32, Vec<AuthoritativeChunkRecord>>> {
-        let p = root.join("chunks_auth.json");
-        let Some(raw) = read_regular_optional_file(&p)? else {
-            return Ok(HashMap::new());
-        };
-        serde_json::from_slice(&raw)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("corrupt chunks_auth.json: {e}")))
+        let sidecars = active_meta_sidecar_names(root)?;
+        Self::load_authoritative_chunks_file(&root.join(&sidecars.chunks_auth))
     }
 
     fn persist_authoritative_chunks(
         &self,
         chunks: &HashMap<u32, Vec<AuthoritativeChunkRecord>>,
     ) -> io::Result<()> {
+        let name = active_meta_sidecar_names(&self.root)?.chunks_auth;
         let bytes = serde_json::to_vec(chunks).map_err(|e| io::Error::other(e.to_string()))?;
-        write_atomic_file_synced(&self.root, "chunks_auth.json", &bytes)
+        write_atomic_file_synced(&self.root, &name, &bytes)
     }
 
     /// Verifies that a historical disk `slug_hash` hit for `dense_slot` still matches the slot's
@@ -1459,7 +1561,8 @@ impl DemandMetaStore {
     }
 
     fn persist_slug_deltas(&self, snapshot: &BTreeMap<String, u32>, sync_dir: bool) -> io::Result<()> {
-        let dst = self.root.join("slug_deltas.bin");
+        let name = active_meta_sidecar_names(&self.root)?.slug_deltas;
+        let dst = self.root.join(&name);
         if snapshot.is_empty() {
             if remove_file_if_exists(&dst)? && sync_dir {
                 sync_dir_path(&self.root)?;
@@ -1475,7 +1578,7 @@ impl DemandMetaStore {
             buf.extend_from_slice(&slen.to_le_bytes());
             buf.extend_from_slice(&sb[..slen as usize]);
         }
-        write_atomic_file(&self.root, "slug_deltas.bin", &buf)?;
+        write_atomic_file(&self.root, &name, &buf)?;
         if sync_dir {
             sync_dir_path(&self.root)?;
         }
@@ -1496,9 +1599,19 @@ impl DemandMetaStore {
         purge_slot: Option<u32>,
     ) -> io::Result<bool> {
         let prev_ptr = load_meta_gen_pointer(&self.root)?;
+        let has_meta_gen = prev_ptr.is_some();
         let (meta_path, slug_pool_path, bodies_path) = active_meta_paths(&self.root)?;
         let old_slug_hash_path = active_slug_hash_path(&self.root)?;
         let Some(meta_raw) = read_regular_optional_file(&meta_path)? else {
+            if has_meta_gen {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "missing required meta_fixed referenced by meta_gen.json: {}",
+                        meta_path.display()
+                    ),
+                ));
+            }
             return Ok(false);
         };
         if !meta_raw.len().is_multiple_of(FixedPageMeta::ENCODED_BYTES) {
@@ -1513,8 +1626,32 @@ impl DemandMetaStore {
             ));
         }
         let n_slots = meta_raw.len() / FixedPageMeta::ENCODED_BYTES;
-        let old_slug_f = open_regular_optional_file(&slug_pool_path)?;
-        let old_body_f = open_regular_optional_file(&bodies_path)?;
+        let old_slug_f = match open_regular_optional_file(&slug_pool_path)? {
+            Some(f) => Some(f),
+            None if has_meta_gen => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "missing required slug_pool referenced by meta_gen.json: {}",
+                        slug_pool_path.display()
+                    ),
+                ));
+            }
+            None => None,
+        };
+        let old_body_f = match open_regular_optional_file(&bodies_path)? {
+            Some(f) => Some(f),
+            None if has_meta_gen => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "missing required bodies referenced by meta_gen.json: {}",
+                        bodies_path.display()
+                    ),
+                ));
+            }
+            None => None,
+        };
         let old_slug_len = match old_slug_f.as_ref() {
             Some(sf) => sf.metadata()?.len(),
             None => 0,
@@ -1641,6 +1778,10 @@ impl DemandMetaStore {
             slug_pool: next_slug_name.clone(),
             bodies: next_bodies_name.clone(),
             slug_hash: next_slug_hash_name.clone(),
+            meta_dicts: prev_ptr.as_ref().and_then(|p| p.meta_dicts.clone()),
+            slug_deltas: prev_ptr.as_ref().and_then(|p| p.slug_deltas.clone()),
+            chunks_auth: prev_ptr.as_ref().and_then(|p| p.chunks_auth.clone()),
+            meta_acl_policies: prev_ptr.as_ref().and_then(|p| p.meta_acl_policies.clone()),
         };
         let ptr_json =
             serde_json::to_vec(&next_ptr).map_err(|e| io::Error::other(e.to_string()))?;
@@ -1694,8 +1835,9 @@ impl DemandMetaStore {
         dense_slot: u32,
         only_if_still_purged: bool,
     ) -> io::Result<bool> {
-        let slug_deltas_on_disk = path_exists_no_symlink(&self.root.join("slug_deltas.bin"))?;
-        let chunks_auth_on_disk = path_exists_no_symlink(&self.root.join("chunks_auth.json"))?;
+        let sidecars = active_meta_sidecar_names(&self.root)?;
+        let slug_deltas_on_disk = path_exists_no_symlink(&self.root.join(&sidecars.slug_deltas))?;
+        let chunks_auth_on_disk = path_exists_no_symlink(&self.root.join(&sidecars.chunks_auth))?;
         let (slug_snap, removed_chunks, reused_overlay_state) = {
             let mut ov = self.overlay.write().unwrap();
             if only_if_still_purged && !ov.purged_disk_slots.contains(&dense_slot) {
@@ -2140,9 +2282,10 @@ impl DemandMetaStore {
         sync_dir_path(&self.root)?;
 
         if let Some((_, ref type_names, ref source_names)) = dicts_snap_opt {
+            let dicts_name = active_meta_sidecar_names(&self.root)?.meta_dicts;
             let dict_json = serde_json::to_vec(&(type_names, source_names))
                 .map_err(|e| io::Error::other(e.to_string()))?;
-            write_atomic_file_synced(&self.root, "meta_dicts.json", &dict_json)?;
+            write_atomic_file_synced(&self.root, &dicts_name, &dict_json)?;
         }
 
         if let Some((_, ref ss)) = slug_snap_opt {
@@ -2231,10 +2374,31 @@ impl DemandMetaStore {
     }
 
     pub fn count_page_states_at(root: &Path) -> io::Result<(u64, u64, u64, Vec<u32>)> {
+        let has_meta_gen = load_meta_gen_pointer(root)?.is_some();
         let (meta_path, _, _) = active_meta_paths(root)?;
         let Some(raw) = read_regular_optional_file(&meta_path)? else {
+            if has_meta_gen {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "missing required meta_fixed referenced by meta_gen.json: {}",
+                        meta_path.display()
+                    ),
+                ));
+            }
             return Ok((0, 0, 0, Vec::new()));
         };
+        if !raw.len().is_multiple_of(FixedPageMeta::ENCODED_BYTES) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "corrupt meta_fixed file {}: length {} not aligned to {} bytes",
+                    meta_path.display(),
+                    raw.len(),
+                    FixedPageMeta::ENCODED_BYTES
+                ),
+            ));
+        }
         let n = raw.len() / FixedPageMeta::ENCODED_BYTES;
         let mut live = 0_u64;
         let mut deleted = 0_u64;
@@ -2269,8 +2433,18 @@ impl DemandMetaStore {
         F: FnMut(u32, FixedPageMeta, String, String, String),
     {
         use std::collections::HashSet;
+        let has_meta_gen = load_meta_gen_pointer(root)?.is_some();
         let (meta_path, slug_pool_path, bodies_path) = active_meta_paths(root)?;
         let Some(meta_raw) = read_regular_optional_file(&meta_path)? else {
+            if has_meta_gen {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "missing required meta_fixed referenced by meta_gen.json: {}",
+                        meta_path.display()
+                    ),
+                ));
+            }
             return Ok((0, HashSet::new()));
         };
         if !meta_raw.len().is_multiple_of(FixedPageMeta::ENCODED_BYTES) {
@@ -2285,8 +2459,32 @@ impl DemandMetaStore {
             ));
         }
         let num_slots = (meta_raw.len() / FixedPageMeta::ENCODED_BYTES) as u32;
-        let slug_file = open_regular_optional_file(&slug_pool_path)?;
-        let bodies_file = open_regular_optional_file(&bodies_path)?;
+        let slug_file = match open_regular_optional_file(&slug_pool_path)? {
+            Some(f) => Some(f),
+            None if has_meta_gen => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "missing required slug_pool referenced by meta_gen.json: {}",
+                        slug_pool_path.display()
+                    ),
+                ));
+            }
+            None => None,
+        };
+        let bodies_file = match open_regular_optional_file(&bodies_path)? {
+            Some(f) => Some(f),
+            None if has_meta_gen => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "missing required bodies referenced by meta_gen.json: {}",
+                        bodies_path.display()
+                    ),
+                ));
+            }
+            None => None,
+        };
         let slug_file_len = match slug_file.as_ref() {
             Some(sf) => sf.metadata()?.len(),
             None => 0,
@@ -2403,7 +2601,8 @@ impl DemandMetaStore {
             .and_then(|s| s.to_str())
             .unwrap_or("slug_hash.bin");
         write_atomic_file_synced(root, slug_hash_name, &hash_buf)?;
-        let slug_deltas_path = root.join("slug_deltas.bin");
+        let slug_deltas_name = active_meta_sidecar_names(root)?.slug_deltas;
+        let slug_deltas_path = root.join(&slug_deltas_name);
         if remove_file_if_exists(&slug_deltas_path)? {
             sync_dir_path(root)?;
         }
@@ -2438,25 +2637,104 @@ fn decompress_body_bounded(raw: &[u8], slot: u32) -> io::Result<Vec<u8>> {
 
 static ATOMIC_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-pub(crate) fn ensure_dir_0700(root: &Path) -> io::Result<()> {
-    match std::fs::symlink_metadata(root) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    format!("refusing symlink or non-directory store root: {}", root.display()),
-                ));
-            }
-            std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700))?;
-            Ok(())
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            DirBuilder::new().recursive(true).mode(0o700).create(root)?;
-            std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700))?;
-            Ok(())
-        }
-        Err(e) => Err(e),
+fn map_dir_open_errno(root: &Path, err: rustix::io::Errno) -> io::Error {
+    if err == rustix::io::Errno::LOOP
+        || (err == rustix::io::Errno::NOTDIR
+            && std::fs::symlink_metadata(root).is_ok_and(|m| m.file_type().is_symlink()))
+    {
+        return io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("refusing symlink store root: {}", root.display()),
+        );
     }
+    io::Error::from(err)
+}
+
+fn ensure_dir_impl(root: &Path, enforce_mode_on_existing: bool) -> io::Result<()> {
+    let dir_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    match rustix::fs::open(root, dir_flags, Mode::empty()) {
+        Ok(fd) => {
+            if enforce_mode_on_existing {
+                rustix::fs::fchmod(&fd, Mode::RUSR | Mode::WUSR | Mode::XUSR)
+                    .map_err(io::Error::from)?;
+            }
+            Ok(())
+        }
+        Err(rustix::io::Errno::NOENT) => {
+            match DirBuilder::new().recursive(true).mode(0o700).create(root) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e),
+            }
+            let fd = rustix::fs::open(root, dir_flags, Mode::empty())
+                .map_err(|e| map_dir_open_errno(root, e))?;
+            rustix::fs::fchmod(&fd, Mode::RUSR | Mode::WUSR | Mode::XUSR)
+                .map_err(io::Error::from)?;
+            Ok(())
+        }
+        Err(e) => Err(map_dir_open_errno(root, e)),
+    }
+}
+
+pub(crate) fn ensure_dir_for_open(root: &Path) -> io::Result<()> {
+    ensure_dir_impl(root, false)
+}
+
+pub(crate) fn ensure_dir_0700(root: &Path) -> io::Result<()> {
+    ensure_dir_impl(root, true)
+}
+
+struct TmpFileGuard {
+    path: Option<PathBuf>,
+}
+
+impl TmpFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path: Some(path) }
+    }
+
+    fn path(&self) -> &Path {
+        self.path.as_ref().expect("tmp path present")
+    }
+
+    fn disarm(&mut self) {
+        self.path = None;
+    }
+}
+
+impl Drop for TmpFileGuard {
+    fn drop(&mut self) {
+        if let Some(p) = self.path.take() {
+            let _ = remove_file_if_exists(&p);
+        }
+    }
+}
+
+fn next_tmp_nonce(attempt: u32) -> u64 {
+    let seq = ATOMIC_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut h = RandomState::new().build_hasher();
+    h.write_u32(std::process::id());
+    h.write_u64(seq);
+    h.write_u32(attempt);
+    h.finish()
+}
+
+pub(crate) fn create_unique_tmp_0600_nofollow(root: &Path, name: &str) -> io::Result<(PathBuf, File)> {
+    const MAX_ATTEMPTS: u32 = 64;
+    let pid = std::process::id();
+    for attempt in 0..MAX_ATTEMPTS {
+        let nonce = next_tmp_nonce(attempt);
+        let candidate = root.join(format!("{name}.tmp.{pid}.{nonce:016x}"));
+        match create_new_0600_nofollow(&candidate) {
+            Ok(f) => return Ok((candidate, f)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        format!("exhausted {MAX_ATTEMPTS} unique temp file attempts for {name}"),
+    ))
 }
 
 fn map_open_errno(path: &Path, err: rustix::io::Errno) -> io::Error {
@@ -2530,20 +2808,14 @@ pub(crate) fn open_regular_required_file(path: &Path) -> io::Result<File> {
 
 pub(crate) fn write_atomic_file(root: &Path, name: &str, data: &[u8]) -> io::Result<()> {
     ensure_dir_0700(root)?;
-    let seq = ATOMIC_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp = root.join(format!("{name}.tmp.{}.{seq}", std::process::id()));
+    let (tmp_path, mut f) = create_unique_tmp_0600_nofollow(root, name)?;
+    let mut guard = TmpFileGuard::new(tmp_path);
+    f.write_all(data)?;
+    gbrain_wal::fs::sync_file_strict(&f)?;
+    drop(f);
     let dst = root.join(name);
-    let write_res: io::Result<()> = (|| {
-        let mut f = create_new_0600_nofollow(&tmp)?;
-        f.write_all(data)?;
-        gbrain_wal::fs::sync_file_strict(&f)?;
-        Ok(())
-    })();
-    if let Err(e) = write_res {
-        let _ = remove_file_if_exists(&tmp);
-        return Err(e);
-    }
-    std::fs::rename(&tmp, &dst)?;
+    std::fs::rename(guard.path(), &dst)?;
+    guard.disarm();
     Ok(())
 }
 

@@ -150,6 +150,8 @@ struct FactStoreDisk {
     purges: HashSet<WithdrawalKey>,
     #[serde(default)]
     deleted_slots: HashSet<u32>,
+    #[serde(default)]
+    active_page_by_slot: HashMap<u32, u64>,
 }
 
 pub struct FactStore {
@@ -202,13 +204,15 @@ impl FactStore {
             1024 => FactVectorState::Valid1024,
             d => FactVectorState::MismatchedModel { dim: d },
         };
+        let mut st = self.inner.write().unwrap();
+        let origin_page_id = origin_dense_slot.and_then(|s| st.active_page_by_slot.get(&s).copied());
         let rec = FactRecord {
             fact_id,
             source_id: source_id.to_string(),
             entity_slug,
             source_markdown_slug,
             origin_dense_slot,
-            origin_page_id: None,
+            origin_page_id,
             claim_text: claim_text.to_string(),
             fingerprint_v2: fact_fingerprint_v2(claim_text),
             fingerprint_v1: fact_fingerprint_v1(claim_text),
@@ -216,7 +220,7 @@ impl FactStore {
             vector_space_id,
             is_v2_structured: false,
         };
-        self.inner.write().unwrap().facts.push(rec);
+        st.facts.push(rec);
         self.dirty_gen.fetch_add(1, Ordering::AcqRel);
         self.dirty.store(true, Ordering::Release);
         vector_state
@@ -228,13 +232,16 @@ impl FactStore {
         match op {
             WalOp::AssertStructuredFact { record, .. } => {
                 if !st.facts.iter().any(|f| f.fact_id == record.assertion_id) {
+                    let origin_page_id = record
+                        .origin_dense_slot
+                        .and_then(|s| st.active_page_by_slot.get(&s).copied());
                     st.facts.push(FactRecord {
                     fact_id: record.assertion_id,
                     source_id: record.source_id.clone(),
                     entity_slug: record.entity_slug.clone(),
                     source_markdown_slug: record.source_markdown_slug.clone(),
                     origin_dense_slot: record.origin_dense_slot,
-                    origin_page_id: None,
+                    origin_page_id,
                     claim_text: record.claim_text.clone(),
                     fingerprint_v2: record.fingerprint_v2,
                     fingerprint_v1: record.fingerprint_v1,
@@ -315,6 +322,8 @@ impl FactStore {
                 ..
             } => {
                 let was_deleted = st.deleted_slots.remove(dense_slot);
+                let prev_page_id = st.active_page_by_slot.insert(*dense_slot, *page_id);
+                let page_changed = prev_page_id.is_some_and(|prev| prev != *page_id);
                 let before = st.facts.len();
                 st.facts.retain(|f| {
                     if f.origin_dense_slot != Some(*dense_slot) {
@@ -328,21 +337,38 @@ impl FactStore {
                     if f.source_id != *source_id {
                         return false;
                     }
+                    if (was_deleted || page_changed) && f.origin_page_id != Some(*page_id) {
+                        return false;
+                    }
                     match f.source_markdown_slug.as_deref() {
                         Some(existing_slug) => existing_slug == slug.as_str(),
-                        None => !was_deleted && f.origin_page_id == Some(*page_id),
+                        None => true,
                     }
                 });
-                mutated = was_deleted || st.facts.len() != before;
+                mutated = was_deleted || prev_page_id != Some(*page_id) || st.facts.len() != before;
             }
-            WalOp::DeletePage { dense_slot, .. } => {
-                mutated = st.deleted_slots.insert(*dense_slot);
+            WalOp::DeletePage {
+                page_id,
+                dense_slot,
+                ..
+            } => {
+                let ins_del = st.deleted_slots.insert(*dense_slot);
+                let prev_page = st.active_page_by_slot.insert(*dense_slot, *page_id);
+                let mut bound_any = false;
+                for f in &mut st.facts {
+                    if f.origin_dense_slot == Some(*dense_slot) && f.origin_page_id.is_none() {
+                        f.origin_page_id = Some(*page_id);
+                        bound_any = true;
+                    }
+                }
+                mutated = ins_del || prev_page != Some(*page_id) || bound_any;
             }
             WalOp::PurgePage { dense_slot, .. } => {
                 let before = st.facts.len();
                 st.facts.retain(|f| f.origin_dense_slot != Some(*dense_slot));
                 let rem_del = st.deleted_slots.remove(dense_slot);
-                mutated = st.facts.len() != before || rem_del;
+                let rem_active = st.active_page_by_slot.remove(dense_slot).is_some();
+                mutated = st.facts.len() != before || rem_del || rem_active;
             }
             _ => {
                 mutated = false;
@@ -376,7 +402,9 @@ impl FactStore {
             }
             true
         });
-        if st.facts.len() != before {
+        let rem_del = st.deleted_slots.remove(&dense_slot);
+        let rem_active = st.active_page_by_slot.remove(&dense_slot).is_some();
+        if st.facts.len() != before || rem_del || rem_active {
             self.dirty_gen.fetch_add(1, Ordering::AcqRel);
             self.dirty.store(true, Ordering::Release);
         }

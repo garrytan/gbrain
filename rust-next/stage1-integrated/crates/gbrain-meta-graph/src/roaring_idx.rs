@@ -157,11 +157,11 @@ fn load_roaring_gen_pointer(root: &Path) -> io::Result<Option<RoaringGenPointer>
     Ok(Some(ptr))
 }
 
-fn active_roaring_tags_filename(root: &Path) -> io::Result<Option<String>> {
+fn active_roaring_tags_filename(root: &Path) -> io::Result<Option<(String, bool)>> {
     if let Some(ptr) = load_roaring_gen_pointer(root)? {
-        return Ok(ptr.tags_auth);
+        return Ok(ptr.tags_auth.map(|name| (name, true)));
     }
-    Ok(Some("page_tags_auth.json".to_string()))
+    Ok(Some(("page_tags_auth.json".to_string(), false)))
 }
 
 /// Demand-paged Roaring bitmap index: `open()` reads ONLY the compact TOC (~8-16 KiB -> <2 ms),
@@ -196,21 +196,24 @@ impl DemandRoaringIndex {
     pub fn open_or_empty(root: impl AsRef<Path>) -> io::Result<Self> {
         let root = root.as_ref().to_path_buf();
         let gen_ptr = load_roaring_gen_pointer(&root)?;
-        let (path, pc_path, deltas_filename, require_gen_files) = if let Some(ptr) = gen_ptr {
-            (
-                root.join(ptr.roaring_idx),
-                root.join(ptr.page_chunks),
-                ptr.roaring_deltas,
-                true,
-            )
-        } else {
-            (
-                root.join("roaring_idx.bin"),
-                root.join("page_chunks.bin"),
-                "roaring_deltas.bin".to_string(),
-                false,
-            )
-        };
+        let (path, pc_path, deltas_filename, required_tags_path, require_gen_files) =
+            if let Some(ptr) = gen_ptr {
+                (
+                    root.join(ptr.roaring_idx),
+                    root.join(ptr.page_chunks),
+                    ptr.roaring_deltas,
+                    ptr.tags_auth.map(|name| root.join(name)),
+                    true,
+                )
+            } else {
+                (
+                    root.join("roaring_idx.bin"),
+                    root.join("page_chunks.bin"),
+                    "roaring_deltas.bin".to_string(),
+                    None,
+                    false,
+                )
+            };
         let mut toc = HashMap::new();
         let opened_idx = if require_gen_files {
             Some(open_regular_required_file(&path)?)
@@ -265,6 +268,9 @@ impl DemandRoaringIndex {
         } else {
             open_regular_optional_file(&pc_path)?.map(Arc::new)
         };
+        if let Some(ref tags_path) = required_tags_path {
+            let _ = open_regular_required_file(tags_path)?;
+        }
 
         let mut deltas = Self::load_deltas_file(&root.join(&deltas_filename))?;
         if path_exists_no_symlink(&root.join("acl_state.bin"))? {
@@ -391,7 +397,7 @@ impl DemandRoaringIndex {
             "roaring_deltas.bin",
             "page_tags_auth.json",
         ] {
-            let _ = remove_file_if_exists(&root.join(legacy));
+            remove_file_if_exists(&root.join(legacy))?;
         }
         if let Some(prev) = prev_ptr {
             for old_name in [prev.roaring_idx, prev.page_chunks, prev.roaring_deltas]
@@ -403,7 +409,7 @@ impl DemandRoaringIndex {
                     && old_name != next_deltas_name
                     && next_tags_name.as_deref() != Some(old_name.as_str())
                 {
-                    let _ = remove_file_if_exists(&root.join(old_name));
+                    remove_file_if_exists(&root.join(old_name))?;
                 }
             }
         }
@@ -414,12 +420,20 @@ impl DemandRoaringIndex {
 
     /// Loads persisted authoritative `by_tag` mappings for derived index rebuilds.
     pub fn load_authoritative_tags(root: &Path) -> io::Result<HashMap<u32, RoaringBitmap>> {
-        let Some(tags_name) = active_roaring_tags_filename(root)? else {
+        let Some((tags_name, required)) = active_roaring_tags_filename(root)? else {
             return Ok(HashMap::new());
         };
         let p = root.join(&tags_name);
-        let Some(raw) = read_regular_optional_file(&p)? else {
-            return Ok(HashMap::new());
+        let raw = if required {
+            let mut f = open_regular_required_file(&p)?;
+            let mut buf = Vec::new();
+            io::Read::read_to_end(&mut f, &mut buf)?;
+            buf
+        } else {
+            match read_regular_optional_file(&p)? {
+                Some(raw) => raw,
+                None => return Ok(HashMap::new()),
+            }
         };
         let map: BTreeMap<u32, Vec<u32>> = serde_json::from_slice(&raw).map_err(|e| {
             io::Error::new(
@@ -440,12 +454,20 @@ impl DemandRoaringIndex {
 
     /// Removes a physically purged slot from the active authoritative tags file if present.
     pub fn purge_slot_from_authoritative_tags(root: &Path, dense_slot: u32) -> io::Result<()> {
-        let Some(tags_name) = active_roaring_tags_filename(root)? else {
+        let Some((tags_name, required)) = active_roaring_tags_filename(root)? else {
             return Ok(());
         };
         let p = root.join(&tags_name);
-        let Some(raw) = read_regular_optional_file(&p)? else {
-            return Ok(());
+        let raw = if required {
+            let mut f = open_regular_required_file(&p)?;
+            let mut buf = Vec::new();
+            io::Read::read_to_end(&mut f, &mut buf)?;
+            buf
+        } else {
+            match read_regular_optional_file(&p)? {
+                Some(raw) => raw,
+                None => return Ok(()),
+            }
         };
         let mut map: BTreeMap<u32, Vec<u32>> = serde_json::from_slice(&raw).map_err(|e| {
             io::Error::new(
@@ -471,6 +493,16 @@ impl DemandRoaringIndex {
     }
 
     pub fn disk_bytes(&self) -> u64 {
+        if let Some(f) = self.file.read().unwrap().as_ref()
+            && let Ok(m) = f.metadata()
+        {
+            return m.len();
+        }
+        if let Ok(Some(ptr)) = load_roaring_gen_pointer(&self.root) {
+            return std::fs::metadata(self.root.join(ptr.roaring_idx))
+                .map(|m| m.len())
+                .unwrap_or(0);
+        }
         let p = self.root.join("roaring_idx.bin");
         std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0)
     }
@@ -1380,6 +1412,12 @@ impl Policy5AclCache {
         ) = if let Some(raw) = read_regular_optional_file(&path)? {
             let disk: AclStateDisk = serde_json::from_slice(&raw)
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+            if disk.version != 1 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("unsupported acl_state.bin version {}", disk.version),
+                ));
+            }
             (
                 disk.policies,
                 disk.caller_grants,
@@ -2083,6 +2121,12 @@ impl Policy5AclCache {
         if let Some(raw) = read_regular_optional_file(&path)? {
             let disk: AclStateDisk = serde_json::from_slice(&raw)
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+            if disk.version != 1 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("unsupported acl_state.bin version {}", disk.version),
+                ));
+            }
             for (k, v) in disk.policies {
                 out.insert(k, v.is_public_world);
             }

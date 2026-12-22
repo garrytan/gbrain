@@ -244,6 +244,11 @@ fn meta_generation_atomic_swap_and_versioned_slug_hash() {
         DemandMetaStore::build_from_entries(&dir, &entries, &type_names, &source_names).unwrap(),
     );
 
+    assert!(
+        dir.join("slug_hash.gen0.bin").exists(),
+        "initial build_from_entries must materialize slug_hash.gen0.bin"
+    );
+
     // Concurrent readers continuously lookup surviving slugs + read bodies while purges swap generations.
     let done = Arc::new(AtomicBool::new(false));
     let reader_store = Arc::clone(&store);
@@ -285,6 +290,12 @@ fn meta_generation_atomic_swap_and_versioned_slug_hash() {
     );
     assert!(active_sh.exists());
     assert!(!dir.join("slug_hash.bin").exists());
+    for old_gen in 0..8_u64 {
+        assert!(
+            !dir.join(format!("slug_hash.gen{old_gen}.bin")).exists(),
+            "superseded slug_hash.gen{old_gen}.bin must be removed after swap"
+        );
+    }
 
     // Reopen cleanly from meta_gen.json and verify purged vs surviving pages.
     drop(store);
@@ -2466,6 +2477,49 @@ fn meta_rebuild_and_compaction_fail_closed_on_corrupt_companions_and_oversized_b
         "failed purge must not extend bodies file past EOF"
     );
     let _ = std::fs::remove_dir_all(&dir_c);
+
+    // D. Corrupt 2 GiB body_len on SURVIVING slot 1 while purging slot 0 hits compact_active_generation_locked.
+    let dir_d = unique_tmp_dir("meta-compact-surviving-oversized-body-len");
+    let store_d = DemandMetaStore::open_or_empty(&dir_d).unwrap();
+    store_d.apply_wal_op(&custom_put_op(1, 0, "notes/slot-zero", "zero body", 1));
+    store_d.apply_wal_op(&custom_put_op(2, 1, "notes/slot-one", "one body", 1));
+    store_d.checkpoint_flush(&sim).unwrap();
+    drop(store_d);
+    let (mp_d, _sp_d, _bp_d) = gbrain_meta_graph::meta::active_meta_paths(&dir_d).unwrap();
+    let mut raw_meta_d = std::fs::read(&mp_d).unwrap();
+    // Corrupt surviving slot 1's body_len (record offset 64 + field offset 40..44).
+    raw_meta_d[64 + 40..64 + 44].copy_from_slice(&(0x8000_0000_u32).to_le_bytes());
+    std::fs::write(&mp_d, &raw_meta_d).unwrap();
+    let reopened_d = DemandMetaStore::open_or_empty(&dir_d).unwrap();
+    let err_d = reopened_d
+        .physical_purge_slot(0)
+        .expect_err("corrupt surviving slot body_len must fail closed in compact_active_generation_locked");
+    assert_eq!(err_d.kind(), std::io::ErrorKind::InvalidData);
+    let _ = std::fs::remove_dir_all(&dir_d);
+
+    // E. Unaligned trailing byte in meta_fixed fails closed in rebuild, count_page_states_at, and compaction.
+    let dir_e = unique_tmp_dir("meta-unaligned-fixed");
+    let store_e = DemandMetaStore::open_or_empty(&dir_e).unwrap();
+    store_e.apply_wal_op(&custom_put_op(1, 0, "notes/aligned", "aligned body", 1));
+    store_e.checkpoint_flush(&sim).unwrap();
+    drop(store_e);
+    let (mp_e, _sp_e, _bp_e) = gbrain_meta_graph::meta::active_meta_paths(&dir_e).unwrap();
+    let mut unaligned = std::fs::read(&mp_e).unwrap();
+    unaligned.push(0xAB);
+    std::fs::write(&mp_e, &unaligned).unwrap();
+    assert_eq!(
+        DemandMetaStore::rebuild_slug_hash_and_scan_authoritative(&dir_e, |_, _, _, _, _| {})
+            .expect_err("unaligned meta_fixed must fail rebuild")
+            .kind(),
+        std::io::ErrorKind::InvalidData
+    );
+    assert_eq!(
+        DemandMetaStore::count_page_states_at(&dir_e)
+            .expect_err("unaligned meta_fixed must fail count_page_states_at")
+            .kind(),
+        std::io::ErrorKind::InvalidData
+    );
+    let _ = std::fs::remove_dir_all(&dir_e);
 }
 
 #[test]
@@ -2802,6 +2856,535 @@ fn roaring_generation_rebuild_ignores_stale_legacy_deltas_after_pointer_swap() {
             .unwrap()
             .contains(7)
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn fact_store_put_page_preserves_slugless_live_facts_and_evicts_same_slug_new_page_id() {
+    let dir = unique_tmp_dir("facts-slugless-and-same-slug-reuse");
+    let facts = FactStore::open_or_empty(&dir).unwrap();
+    let snap = empty_snap();
+
+    // 1. Live PutPage on slot 5 preserves a slugless fact bound to the same active page_id.
+    facts.apply_wal_op(&WalOp::PutPage {
+        page_id: 101,
+        dense_slot: 5,
+        source_id: "default".into(),
+        slug: "notes/shared-slot".into(),
+        title: "First".into(),
+        page_type: "note".into(),
+        body: "body v1".into(),
+        acl_ref: 9,
+        is_public_world: false,
+        member_owner_id: None,
+        effective_date_us: 100,
+        revision: 1,
+        chunks: vec![],
+        edge_deltas: vec![],
+        request_id: None,
+        payload_sha256: None,
+    });
+    facts.insert_fact(
+        1,
+        "default",
+        Some("alice-example".into()),
+        None,
+        Some(5),
+        "live slugless canary phrase",
+        1024,
+        1,
+    );
+    facts.insert_fact(
+        2,
+        "default",
+        Some("alice-example".into()),
+        Some("notes/shared-slot".into()),
+        Some(5),
+        "private same-slug canary phrase",
+        1024,
+        1,
+    );
+
+    // Same page_id live update must keep BOTH slugless and matching-slug facts.
+    facts.apply_wal_op(&WalOp::PutPage {
+        page_id: 101,
+        dense_slot: 5,
+        source_id: "default".into(),
+        slug: "notes/shared-slot".into(),
+        title: "First rev 2".into(),
+        page_type: "note".into(),
+        body: "body v2".into(),
+        acl_ref: 9,
+        is_public_world: false,
+        member_owner_id: None,
+        effective_date_us: 150,
+        revision: 2,
+        chunks: vec![],
+        edge_deltas: vec![],
+        request_id: None,
+        payload_sha256: None,
+    });
+    let mut allowed = RoaringBitmap::new();
+    allowed.insert(5);
+    assert_eq!(
+        facts
+            .lexical_search("live slugless canary phrase", &snap, Some(&allowed))
+            .len(),
+        1,
+        "live PutPage on same page_id must preserve slugless facts"
+    );
+
+    // 2. Soft-delete page_id=101 on slot 5, then reuse the exact same (source_id, slug, slot)
+    //    for a new public page_id=202; prior private page facts MUST be evicted.
+    facts.apply_wal_op(&WalOp::DeletePage {
+        page_id: 101,
+        dense_slot: 5,
+        deleted_at_us: 200,
+        request_id: None,
+    });
+    facts.apply_wal_op(&WalOp::PutPage {
+        page_id: 202,
+        dense_slot: 5,
+        source_id: "default".into(),
+        slug: "notes/shared-slot".into(),
+        title: "Public Replacement".into(),
+        page_type: "note".into(),
+        body: "public replacement".into(),
+        acl_ref: 0,
+        is_public_world: true,
+        member_owner_id: None,
+        effective_date_us: 300,
+        revision: 1,
+        chunks: vec![],
+        edge_deltas: vec![],
+        request_id: None,
+        payload_sha256: None,
+    });
+    assert!(
+        facts
+            .lexical_search("private same-slug canary phrase", &snap, Some(&allowed))
+            .is_empty(),
+        "new public page reusing same (source_id, slug, slot) must evict prior soft-deleted page facts"
+    );
+    assert!(
+        facts
+            .lexical_search("live slugless canary phrase", &snap, Some(&allowed))
+            .is_empty(),
+        "new public page reusing slot must evict prior slugless page facts"
+    );
+
+    // 3. Even without DeletePage, a live PutPage with a NEW page_id=303 on slot 5 must evict page 202's facts.
+    facts.insert_fact(
+        3,
+        "default",
+        Some("acme-example".into()),
+        Some("notes/shared-slot".into()),
+        Some(5),
+        "page 202 bound fact",
+        1024,
+        1,
+    );
+    facts.apply_wal_op(&WalOp::PutPage {
+        page_id: 303,
+        dense_slot: 5,
+        source_id: "default".into(),
+        slug: "notes/shared-slot".into(),
+        title: "Third Page".into(),
+        page_type: "note".into(),
+        body: "third body".into(),
+        acl_ref: 0,
+        is_public_world: true,
+        member_owner_id: None,
+        effective_date_us: 400,
+        revision: 1,
+        chunks: vec![],
+        edge_deltas: vec![],
+        request_id: None,
+        payload_sha256: None,
+    });
+    assert!(
+        facts
+            .lexical_search("page 202 bound fact", &snap, Some(&allowed))
+            .is_empty(),
+        "live slot overwrite by a different page_id must evict prior page facts"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn meta_build_from_iter_versions_sidecars_and_ignores_stale_legacy_files_after_swap() {
+    let dir = unique_tmp_dir("meta-versioned-sidecars");
+    let sim = gbrain_wal::fs::SimDiskFs::new();
+
+    // Seed legacy unversioned store with stale acl policy (acl_ref=9 public), slug_deltas, chunks_auth, and dicts.
+    let store = DemandMetaStore::open_or_empty(&dir).unwrap();
+    store.apply_wal_op(&WalOp::UpdatePolicy {
+        acl_ref: 9,
+        policy_json: "{}".into(),
+        is_public_world: true,
+        affected_slots: vec![],
+        new_policy_epoch: 1,
+    });
+    store.apply_wal_op(&WalOp::PutPage {
+        page_id: 1,
+        dense_slot: 0,
+        source_id: "default".into(),
+        slug: "legacy/old-slug".into(),
+        title: "Legacy".into(),
+        page_type: "legacy_type".into(),
+        body: "legacy body".into(),
+        acl_ref: 9,
+        is_public_world: true,
+        member_owner_id: None,
+        effective_date_us: 100,
+        revision: 1,
+        chunks: vec![gbrain_contract::WalChunkPayload {
+            chunk_id: 1,
+            section_id: 0,
+            emb_state: 0,
+            text: "legacy chunk canary".into(),
+        }],
+        edge_deltas: vec![],
+        request_id: None,
+        payload_sha256: None,
+    });
+    store.checkpoint_flush(&sim).unwrap();
+    let legacy_dicts = std::fs::read(dir.join("meta_dicts.json")).unwrap();
+    let legacy_slugs = std::fs::read(dir.join("slug_deltas.bin")).unwrap();
+    let legacy_chunks = std::fs::read(dir.join("chunks_auth.json")).unwrap();
+    let legacy_acl = std::fs::read(dir.join("meta_acl_policies.json")).unwrap();
+    drop(store);
+
+    // Also persist authoritative acl_state.bin marking acl_ref=9 private.
+    let acl = Policy5AclCache::open_or_empty(&dir).unwrap();
+    acl.upsert_policy(AclPolicyRule {
+        acl_ref: 9,
+        is_public_world: false,
+        allowed_principals: ["alice-example".to_string()].into_iter().collect(),
+    });
+    acl.persist(2, 0).unwrap();
+
+    // Rebuild generation 0 with fresh private page on slot 0 and fresh dicts.
+    let mut type_names = HashMap::new();
+    type_names.insert("fresh_type".to_string(), 0);
+    let mut source_names = HashMap::new();
+    source_names.insert("default".to_string(), 0);
+    let fresh = vec![MetaBuildEntry {
+        dense_slot: 0,
+        page_id: 2,
+        revision: 1,
+        effective_date_us: 200,
+        deleted_at_us: 0,
+        acl_ref: 9,
+        first_chunk_id: 0,
+        type_id: 0,
+        source_id: 0,
+        chunk_count: 0,
+        flags: 0,
+        slug: "fresh/private-page".into(),
+        title: "Fresh".into(),
+        body: "fresh private body".into(),
+    }];
+    let _rebuilt =
+        DemandMetaStore::build_from_entries(&dir, &fresh, &type_names, &source_names).unwrap();
+
+    // Simulate a crash right after meta_gen.json swap before legacy sidecars were unlinked.
+    std::fs::write(dir.join("meta_dicts.json"), &legacy_dicts).unwrap();
+    std::fs::write(dir.join("slug_deltas.bin"), &legacy_slugs).unwrap();
+    std::fs::write(dir.join("chunks_auth.json"), &legacy_chunks).unwrap();
+    std::fs::write(dir.join("meta_acl_policies.json"), &legacy_acl).unwrap();
+
+    let reopened = DemandMetaStore::open_or_empty(&dir).unwrap();
+    let snap = empty_snap();
+    assert_eq!(reopened.lookup_slug("legacy/old-slug").unwrap(), None);
+    assert_eq!(reopened.lookup_slug("fresh/private-page").unwrap(), Some(0));
+    let pv = reopened.get_page_by_slot(0, &snap).unwrap().unwrap();
+    assert!(
+        !pv.is_public_world,
+        "stale legacy meta_acl_policies.json must not shadow acl_state.bin"
+    );
+    assert!(
+        DemandMetaStore::load_authoritative_chunks(&dir)
+            .unwrap()
+            .is_empty(),
+        "stale legacy chunks_auth.json must be ignored by versioned meta_gen.json"
+    );
+    assert_eq!(reopened.intern_type("fresh_type"), 0);
+    assert_ne!(reopened.intern_type("legacy_type"), 0);
+
+    // Missing required meta_dicts.gen0.json must fail closed on open_or_empty.
+    drop(reopened);
+    std::fs::remove_file(dir.join("meta_dicts.gen0.json")).unwrap();
+    assert_eq!(
+        DemandMetaStore::open_or_empty(&dir)
+            .err()
+            .expect("missing versioned meta_dicts must fail closed")
+            .kind(),
+        std::io::ErrorKind::InvalidData
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[cfg(unix)]
+fn meta_open_or_empty_preserves_readonly_dir_mode_and_refuses_symlink_root() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let parent = unique_tmp_dir("meta-readonly-dir-and-symlink");
+    let ro_dir = parent.join("ro-store");
+    let sim = gbrain_wal::fs::SimDiskFs::new();
+    let store = DemandMetaStore::open_or_empty(&ro_dir).unwrap();
+    store.apply_wal_op(&custom_put_op(1, 0, "notes/ro", "ro body", 1));
+    store.checkpoint_flush(&sim).unwrap();
+    drop(store);
+
+    // Make store root read+execute only (0o500); open_or_empty must succeed without mutating mode.
+    std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let reopened = DemandMetaStore::open_or_empty(&ro_dir).unwrap();
+    assert_eq!(reopened.lookup_slug("notes/ro").unwrap(), Some(0));
+    let after_mode = std::fs::metadata(&ro_dir).unwrap().permissions().mode() & 0o777;
+    assert_eq!(
+        after_mode, 0o500,
+        "open_or_empty must not mutate existing 0o500 directory permissions"
+    );
+    drop(reopened);
+
+    // Symlinked store root must fail closed with PermissionDenied without modifying target mode.
+    let target_dir = parent.join("outside-target");
+    std::fs::create_dir(&target_dir).unwrap();
+    std::fs::set_permissions(&target_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let sym_root = parent.join("symlink-root");
+    std::os::unix::fs::symlink(&target_dir, &sym_root).unwrap();
+    let err = DemandMetaStore::open_or_empty(&sym_root)
+        .err()
+        .expect("symlinked store root must be rejected");
+    assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+    assert_eq!(
+        std::fs::metadata(&target_dir).unwrap().permissions().mode() & 0o777,
+        0o755,
+        "symlink target directory permissions must remain untouched"
+    );
+
+    // Restore write permission so cleanup succeeds.
+    std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let _ = std::fs::remove_dir_all(&parent);
+}
+
+#[test]
+fn meta_rebuild_count_and_compaction_fail_closed_when_meta_gen_target_missing() {
+    let dir = unique_tmp_dir("meta-missing-gen-target");
+    let mut type_names = HashMap::new();
+    type_names.insert("note".to_string(), 0);
+    let mut source_names = HashMap::new();
+    source_names.insert("default".to_string(), 0);
+    let entries = vec![MetaBuildEntry {
+        dense_slot: 0,
+        page_id: 1,
+        revision: 1,
+        effective_date_us: 100,
+        deleted_at_us: 0,
+        acl_ref: 0,
+        first_chunk_id: 0,
+        type_id: 0,
+        source_id: 0,
+        chunk_count: 0,
+        flags: FLAG_PUBLIC_WORLD,
+        slug: "notes/gen-target".into(),
+        title: "Gen".into(),
+        body: "gen body".into(),
+    }];
+    let store = DemandMetaStore::build_from_entries(&dir, &entries, &type_names, &source_names).unwrap();
+    let (mp, _sp, _bp) = gbrain_meta_graph::meta::active_meta_paths(&dir).unwrap();
+    std::fs::remove_file(&mp).unwrap();
+
+    assert_eq!(
+        DemandMetaStore::rebuild_slug_hash_and_scan_authoritative(&dir, |_, _, _, _, _| {})
+            .expect_err("missing meta_gen target must fail rebuild")
+            .kind(),
+        std::io::ErrorKind::InvalidData
+    );
+    assert_eq!(
+        DemandMetaStore::count_page_states_at(&dir)
+            .expect_err("missing meta_gen target must fail count_page_states_at")
+            .kind(),
+        std::io::ErrorKind::InvalidData
+    );
+    // Purging an existing disk slot calls physical_purge_slot_locked -> fails closed on missing meta_fixed.
+    assert!(
+        store.physical_purge_slot(0).is_err(),
+        "physical_purge_slot must fail closed when active meta_fixed is missing"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn write_atomic_and_build_survive_preexisting_tmp_files_without_deleting_unowned() {
+    let dir = unique_tmp_dir("meta-preexisting-tmp");
+    let pid = std::process::id();
+    // Simulate orphaned PID-1 temp files from a prior crash (both legacy sequential and arbitrary).
+    let orphan_meta = dir.join(format!("meta_gen.json.tmp.{pid}.1"));
+    let orphan_slug = dir.join(format!("slug_pool.gen0.bin.tmp.{pid}.1"));
+    std::fs::write(&orphan_meta, b"preexisting-orphan-meta").unwrap();
+    std::fs::write(&orphan_slug, b"preexisting-orphan-slug").unwrap();
+
+    let mut type_names = HashMap::new();
+    type_names.insert("note".to_string(), 0);
+    let mut source_names = HashMap::new();
+    source_names.insert("default".to_string(), 0);
+    let entries = vec![MetaBuildEntry {
+        dense_slot: 0,
+        page_id: 1,
+        revision: 1,
+        effective_date_us: 100,
+        deleted_at_us: 0,
+        acl_ref: 0,
+        first_chunk_id: 0,
+        type_id: 0,
+        source_id: 0,
+        chunk_count: 0,
+        flags: FLAG_PUBLIC_WORLD,
+        slug: "notes/orphan-safe".into(),
+        title: "Safe".into(),
+        body: "safe body".into(),
+    }];
+    let built =
+        DemandMetaStore::build_from_entries(&dir, &entries, &type_names, &source_names).unwrap();
+    assert_eq!(built.lookup_slug("notes/orphan-safe").unwrap(), Some(0));
+    assert_eq!(
+        std::fs::read(&orphan_meta).unwrap(),
+        b"preexisting-orphan-meta",
+        "unowned pre-existing tmp file must never be deleted"
+    );
+    assert_eq!(
+        std::fs::read(&orphan_slug).unwrap(),
+        b"preexisting-orphan-slug",
+        "unowned pre-existing slug tmp file must never be deleted"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn roaring_disk_bytes_gen_pointer_validation_tags_fail_closed_and_acl_version() {
+    let dir = unique_tmp_dir("roaring-gen-tags-disk-bytes");
+    let mut input = RoaringBuildInput::default();
+    input.live_pages.insert(0);
+    input.live_pages.insert(1);
+    input.public_pages.insert(0);
+    input.public_pages.insert(1);
+    input.by_tag.entry(77).or_default().insert(0);
+    input.by_tag.entry(77).or_default().insert(1);
+    let idx = DemandRoaringIndex::build(&dir, &input).unwrap();
+    assert!(
+        idx.disk_bytes() > 0,
+        "disk_bytes() must report active versioned roaring_idx_gN.bin size"
+    );
+
+    // Versioned tags round-trip + purge_slot_from_authoritative_tags.
+    let tags_before = DemandRoaringIndex::load_authoritative_tags(&dir).unwrap();
+    assert!(tags_before.get(&77).unwrap().contains(0));
+    assert!(tags_before.get(&77).unwrap().contains(1));
+    DemandRoaringIndex::purge_slot_from_authoritative_tags(&dir, 0).unwrap();
+    let tags_after = DemandRoaringIndex::load_authoritative_tags(&dir).unwrap();
+    assert!(!tags_after.get(&77).unwrap().contains(0));
+    assert!(tags_after.get(&77).unwrap().contains(1));
+
+    // Missing generation-pinned tags_auth fails closed across open_or_empty, load, and purge.
+    drop(idx);
+    std::fs::remove_file(dir.join("page_tags_auth_g1.json")).unwrap();
+    assert_eq!(
+        DemandRoaringIndex::open_or_empty(&dir)
+            .err()
+            .expect("missing pinned tags_auth must fail open_or_empty")
+            .kind(),
+        std::io::ErrorKind::NotFound
+    );
+    assert_eq!(
+        DemandRoaringIndex::load_authoritative_tags(&dir)
+            .expect_err("missing pinned tags_auth must fail load_authoritative_tags")
+            .kind(),
+        std::io::ErrorKind::NotFound
+    );
+    assert_eq!(
+        DemandRoaringIndex::purge_slot_from_authoritative_tags(&dir, 1)
+            .expect_err("missing pinned tags_auth must fail purge_slot_from_authoritative_tags")
+            .kind(),
+        std::io::ErrorKind::NotFound
+    );
+
+    // Path-traversal in roaring_gen.json fails closed with InvalidData.
+    std::fs::write(
+        dir.join("roaring_gen.json"),
+        r#"{"generation":1,"roaring_idx":"../escape.bin","page_chunks":"page_chunks_g1.bin","tags_auth":null,"roaring_deltas":"roaring_deltas_g1.bin"}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        DemandRoaringIndex::open_or_empty(&dir)
+            .err()
+            .expect("traversal filename in roaring_gen.json must fail closed")
+            .kind(),
+        std::io::ErrorKind::InvalidData
+    );
+
+    // Missing roaring_idx_g1.bin fails closed with NotFound.
+    std::fs::write(
+        dir.join("roaring_gen.json"),
+        r#"{"generation":1,"roaring_idx":"roaring_idx_g1.bin","page_chunks":"page_chunks_g1.bin","tags_auth":null,"roaring_deltas":"roaring_deltas_g1.bin"}"#,
+    )
+    .unwrap();
+    std::fs::remove_file(dir.join("roaring_idx_g1.bin")).unwrap();
+    assert_eq!(
+        DemandRoaringIndex::open_or_empty(&dir)
+            .err()
+            .expect("missing roaring_idx_g1.bin must fail closed")
+            .kind(),
+        std::io::ErrorKind::NotFound
+    );
+
+    // Unsupported AclStateDisk version fails closed in both open_or_empty and load_policy_public_map.
+    let acl_dir = unique_tmp_dir("acl-unsupported-version");
+    std::fs::write(
+        acl_dir.join("acl_state.bin"),
+        r#"{"version":99,"policy_epoch":1,"caller_grant_epoch":1,"policies":{},"caller_grants":{},"revoked_principals":[],"revoked_policy_denials":[]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        Policy5AclCache::open_or_empty(&acl_dir)
+            .err()
+            .expect("unsupported acl_state.bin version must fail open_or_empty")
+            .kind(),
+        std::io::ErrorKind::InvalidData
+    );
+    assert_eq!(
+        Policy5AclCache::load_policy_public_map(&acl_dir)
+            .expect_err("unsupported acl_state.bin version must fail load_policy_public_map")
+            .kind(),
+        std::io::ErrorKind::InvalidData
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&acl_dir);
+}
+
+#[test]
+fn csr_read_disk_range_rejects_inverted_offsets() {
+    let dir = unique_tmp_dir("csr-inverted-offsets");
+    let _graph = PackedCsrGraph::build(&dir, 2, &[(0, 1, LinkKind::Mention)]).unwrap();
+    // Corrupt active out_offsets file from csr_gen.json so node 0 has start=2, end=1 (inverted).
+    let gen_json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("csr_gen.json")).unwrap()).unwrap();
+    let off_name = gen_json["fwd_off"].as_str().unwrap();
+    let off_path = dir.join(off_name);
+    let mut off_bytes = std::fs::read(&off_path).unwrap();
+    off_bytes[0..4].copy_from_slice(&2_u32.to_le_bytes());
+    off_bytes[4..8].copy_from_slice(&1_u32.to_le_bytes());
+    std::fs::write(&off_path, &off_bytes).unwrap();
+
+    let reopened = PackedCsrGraph::open_or_empty(&dir).unwrap();
+    let err = reopened
+        .outlinks(0, None, &empty_snap())
+        .expect_err("inverted CSR offset range (end < start) must fail closed");
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
