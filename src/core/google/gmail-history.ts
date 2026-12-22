@@ -5,9 +5,10 @@
  * version unless it records which messages it shows and the page shows all of them, and every version at all with
  * `google.gmail.redact_credentials` on, because earlier text can hold a value redaction now takes out.
  * The owner clears them with `gbrain pages prune-history`. The recorded events of a closed version become private with it,
- * so an older gbrain on the same database, which judges a recorded-time read by them alone, doesn't show it either.
+ * and the brain is marked as holding lists of readers, so an older gbrain on the same database doesn't show it either.
  */
 import type { BrainEngine } from '../engine.ts';
+import { ACCESS_RESTRICTIONS_KEY } from '../search/private-visibility.ts';
 import { gmailRedactionOn } from './gmail-redact.ts';
 import { pageLabelIds } from './loops-exclusion.ts';
 import { hasExcludedGmailPageLabel } from './types.ts';
@@ -37,6 +38,8 @@ export async function settleGmailHistory(tx: BrainEngine, sourceId: string, slug
   if (ids.length === 0) return;
   // An empty readers list is read by no remote caller, one with access to private pages included.
   await tx.executeRaw(`UPDATE page_versions SET frontmatter = COALESCE(frontmatter, '{}'::jsonb) || '{"visibility":"private","readable_by":[]}'::jsonb WHERE page_id = $1 AND id = ANY($2::bigint[])`, [pageId, ids]);
+  // The relaxed `search.remote_private_pages` skips readers on a brain without this mark; with it, private pages stay open there and only lists of readers bind.
+  await tx.executeRaw(`INSERT INTO config (key, value) VALUES ('${ACCESS_RESTRICTIONS_KEY}', '1') ON CONFLICT (key) DO UPDATE SET value = '1' WHERE config.value IS DISTINCT FROM '1'`);
   await tx.executeRaw(`UPDATE belief_events e SET visibility = 'private' FROM belief_page_lifetimes l
     WHERE l.page_id = $1 AND e.page_lifetime = l.page_lifetime AND e.source_id = $3 AND e.subject_kind = 'page' AND e.visibility = 'world'
       AND (SELECT c.value->>'revision_after' FROM belief_events c WHERE c.page_lifetime = e.page_lifetime AND c.subject_kind = 'page' AND c.origin <> 'backfill' AND c.id <= e.id

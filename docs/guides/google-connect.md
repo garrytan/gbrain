@@ -545,7 +545,10 @@ calendar pages."*
   prints the command that opens it again. It stays open once you opened it, until
   another message is removed. A brain with members and no owner closes it to every
   agent, because it can't tell which one is yours. A brain with one user leaves it
-  open and prints how to close it.
+  open and prints how to close it. If you cleared the page's history and remove a
+  message before the next sync writes the page, gbrain can't tell your text from
+  that message. It then keeps both under your notes, closes the page on every
+  brain, and tells you to delete the message first.
 - **Links and timelines.** Every autopilot or dream cycle extracts links and
   timeline entries for connector pages straight from the database (a connector
   source has no checkout), source-scoped and bounded by the cycle's 3-minute

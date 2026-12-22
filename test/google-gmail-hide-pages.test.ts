@@ -716,6 +716,18 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     expect(open).toContain('Foxgloves');
   }), 120_000);
 
+  test('closing a version marks the brain as holding lists of readers, which an older gbrain asks when private pages are open', () => each(mode, async (engine) => {
+    const box = await mailbox(engine, mode, [m1({ to: OWNER }), m2({ to: OWNER }), PEER]);
+    await box.sync();
+    const { slug } = await box.only();
+    await box.addToPage(slug);
+    await engine.unsetConfig('access.restrictions_present');
+    await box.sync([m1({ to: OWNER }), m2({ to: OWNER }), reply2, PEER]);
+    expect(await engine.getConfig('access.restrictions_present')).toBeNull();
+    await box.sync([m2({ to: OWNER }), reply2, PEER]);
+    expect(await engine.getConfig('access.restrictions_present')).toBe('1');
+  }), 120_000);
+
   test('an older gbrain that clears old records from the same database does not free a hidden page', () => each(mode, async (engine) => {
     const box = await mailbox(engine, mode, [starred(), PEER], { tiers: true });
     await box.sync();
@@ -951,6 +963,38 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
       }
       expect((await box.only()).compiled_truth).not.toContain('Marigolds');
       await box.expectAdditions(slug);
+    }
+  }), 240_000);
+
+  test('a page is closed on every brain when a removed message can not be told from the text a person saved', () => each(mode, async (engine) => {
+    try {
+      for (const members of [false, true]) {
+        if (members) { await addMember(engine, 'alice-example'); await addMember(engine, 'bob-example'); await setOwner(engine, 'alice-example'); }
+        const box = await mailbox(engine, mode, [m1({ to: OWNER }), m2({ to: OWNER }), PEER]);
+        await box.sync();
+        const { slug } = await box.only();
+        await write(engine, box, slug);
+        const page = (await engine.getPage(slug, { sourceId: box.id }))!;
+        if (mode === 'unmanaged') writeFileSync(join(box.dir, page.source_path!), serializePageToMarkdown(page, []));
+        await direct(engine, async () => {
+          await engine.executeRaw('DELETE FROM page_versions WHERE page_id = (SELECT id FROM pages WHERE source_id = $1 AND slug = $2)', [box.id, slug]);
+          await engine.executeRaw('UPDATE pages SET version_history_gap_at = now() WHERE source_id = $1 AND slug = $2', [box.id, slug]);
+        });
+        const result = await box.sync([m2({ to: OWNER }), PEER]);
+        expect(result).toMatchObject({ removed_mail_on_page: [{ slug, where: 'message', closed: true, owner: members ? 'alice-example' : null }] });
+        const lines: string[] = [];
+        printSyncResult(result as never, { write: (line: string) => lines.push(line) } as never);
+        expect(lines.join('')).toContain('is still on it, in full');
+        expect((await box.only()).compiled_truth).toContain('My note: ask about the wall first.');
+        const reads = async (member?: string) => withCallerAccess(await remoteCallerAccess(engine, undefined, [box.id], 'stdio', null, member, true), () => shows(box, slug, 'Marigolds', currentCallerAccess()));
+        for (const member of members ? ['bob-example', undefined] : [undefined]) expect(await reads(member)).toEqual([]);
+        if (members) expect(await reads('alice-example')).toContain('get_page');
+        await box.sync([m2({ to: OWNER }), reply2, PEER]);
+        for (const member of members ? ['bob-example', undefined] : [undefined]) expect(await reads(member)).toEqual([]);
+      }
+    } finally {
+      await engine.unsetConfig('access.owner_member');
+      await engine.executeRaw('DELETE FROM access_members');
     }
   }), 240_000);
 

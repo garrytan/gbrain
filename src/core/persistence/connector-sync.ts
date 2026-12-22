@@ -1413,7 +1413,7 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
   const storedFence = snapshot && !hasFence(parsed.compiled_truth) && (hasFence(snapshot.page.compiled_truth) || hasFence(snapshot.page.timeline));
   const hold = storedFence ? conceptPreservationHold(snapshot!.page) : null;
   if (hold) throw connectorFenceRefusal(row.source_id, row.slug, hold);
-  const own = p.connector === 'google' ? await ownTextOf(engine, snapshot?.page ?? null, { ...parsed, timeline: carried.timeline }) : '';
+  const own = p.connector === 'google' ? (await ownTextOf(engine, snapshot?.page ?? null, { ...parsed, timeline: carried.timeline })).text : '';
   const fenced = withOwnText(storedFence && hasFence(snapshot!.page.compiled_truth) ? preserveCanonicalFences(snapshot!.page, parsed.compiled_truth) : parsed.compiled_truth, own);
   const content = carryOwnerTranscriptFence(p.connector === 'published-works' ? (snapshot?.page ?? null) : null, (carried.materialized || fenced !== parsed.compiled_truth) && snapshot
     ? serializePageToMarkdown({ ...snapshot.page, ...parsed, compiled_truth: fenced, timeline: carried.timeline, type: parsed.typeExplicit ? parsed.type : snapshot.page.type }, parsed.tags)

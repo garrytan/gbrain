@@ -331,7 +331,7 @@ export async function importRendered(
   markdown = await carryStoredFences(deps.sourceId, slug, relPath, existing, markdown, 'Google connector fence carry');
   if (existing) markdown = await carryTimeline(deps, slug, relPath, existing, snapshot, markdown);
   const parsed = parseMarkdown(markdown, relPath);
-  const own = await ownTextOf(deps.engine, existing, parsed);
+  const { text: own } = await ownTextOf(deps.engine, existing, parsed);
   if (own) markdown = serializePageToMarkdown({ ...existing!, ...parsed, compiled_truth: withOwnText(parsed.compiled_truth, own) }, parsed.tags);
   // #8644: content the owner purged is skipped before any file is touched, as the managed connector skips it (#6831).
   if (await intentCarriesPurgedContent(deps.engine, { source_id: deps.sourceId, slug, intent: { content: markdown } }, { facts: false, pages: true, activePack })) {

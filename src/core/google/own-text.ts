@@ -92,9 +92,12 @@ async function lastRender(engine: BrainEngine, page: { id: number; source_id: st
   return body && { sure: v.sure, text: { compiled_truth: body.compiled_truth ?? '', timeline: body.timeline ?? '', title: v.title ?? '', frontmatter: (typeof v.frontmatter === 'string' ? JSON.parse(v.frontmatter) : v.frontmatter ?? {}) as Record<string, unknown> } };
 }
 
-/** What a person wrote on the stored page (its body whole), or an empty string. `render` is what the page is about to become. */
-export async function ownTextOf(engine: BrainEngine, page: Page | null, render: Rendered): Promise<string> {
-  if (!page) return '';
+/**
+ * What a person wrote on the stored page (its body whole), or an empty text. `render` is what the page is about to become.
+ * `mixed`: the last render is not known, so the text also holds every line of a message that is gone from the page.
+ */
+export async function ownTextOf(engine: BrainEngine, page: Page | null, render: Rendered): Promise<{ text: string; mixed: boolean }> {
+  if (!page) return { text: '', mixed: false };
   const { mail, section } = split(page.compiled_truth ?? '');
   const [row] = await engine.executeRaw<{ rendered: boolean }>(`SELECT ${renderedSql('p')} OR COALESCE(content_author = $2 AND content_author_hash = content_hash, false) AS rendered FROM pages p WHERE id = $1`, [page.id, ORIGIN]);
   const found: string[] = [];
@@ -107,7 +110,7 @@ export async function ownTextOf(engine: BrainEngine, page: Page | null, render: 
     found.push(timeline.split('\n').filter((line) => !DATED_RE.test(line.trim())).join('\n').trim());
   }
   const kept = [section.trim(), ...found].filter(Boolean).join('\n\n').split('\n').filter((line) => line.trim() !== BEGIN && line.trim() !== END).join('\n').trim();
-  return kept && await gmailRedactionOn(engine) ? redactMailSecrets(kept) : kept;
+  return { text: kept && await gmailRedactionOn(engine) ? redactMailSecrets(kept) : kept, mixed: last === null && found.some(Boolean) };
 }
 
 /** The origin of a render, for a write the managed gate does not stamp. */

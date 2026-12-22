@@ -18,6 +18,7 @@ important: data-loss
 ### Changed
 - When a removed message stays in a page's version history, only you can read that version, on the command line, and the sync result names the page (`removed_mail_in_history`). `gbrain pages prune-history <slug> --source <id> --keep 0` clears it. `search.remote_private_pages` does not open such a version.
 - A page can keep the subject of a removed message in its address, or text of yours that quotes the message. Such a page is closed to everyone but the brain's owner (`gbrain access owner set`), and the sync result names it and says how to open it again (`removed_mail_on_page`). A brain with members and no owner closes it to every agent until you open it. A brain with one user leaves it open, names it, and says how to close it.
+- After you clear a page's history with `gbrain pages prune-history`, gbrain can't tell your text on it from a message you remove before the next sync writes the page. The message then stays under your notes, the page is closed on every brain, and the sync result says to delete the message before you open the page again.
 - With `google.gmail.redact_credentials` on, a sync that writes a page closes all its earlier versions to other readers, because they can hold values that redaction now takes out. No version is deleted.
 
 ### Not covered yet

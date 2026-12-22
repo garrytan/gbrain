@@ -2005,6 +2005,7 @@
         "members": [
           "effective_after?: string | undefined",
           "effective_before?: string | undefined",
+          "excludeGoogleHidden?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "excludeSlugPrefixes?: string[] | undefined",
           "includeDeleted?: boolean | undefined",
@@ -14849,6 +14850,7 @@
         "members": [
           "effective_after?: string | undefined",
           "effective_before?: string | undefined",
+          "excludeGoogleHidden?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "excludeSlugPrefixes?: string[] | undefined",
           "includeDeleted?: boolean | undefined",

@@ -151,9 +151,9 @@ const ADDRESS_MARK = 'address_names_removed_mail';
 
 /**
  * A page that still shows part of a removed message: its subject in the `address`, or in the `text` a person changed, which
- * a sync keeps whole. `readers`: the list it had, null when it had none. `owner`: who can still read it over MCP.
+ * a sync keeps whole; `message` when that text holds the message itself, because the last render is not known. `readers`: the list it had, null when it had none. `owner`: who can still read it over MCP.
  */
-export interface RemovedMailOnPage { source_id: string; slug: string; where: 'address' | 'text'; closed: boolean; readers: string[] | null; owner: string | null }
+export interface RemovedMailOnPage { source_id: string; slug: string; where: 'address' | 'text' | 'message'; closed: boolean; readers: string[] | null; owner: string | null }
 
 const wholePage = async (engine: BrainEngine, slug: string, sourceId: string) =>
   (await materializedSnapshot(engine, await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true })))?.page ?? null;
@@ -167,21 +167,23 @@ export function addressNamesRemovedMail(path: string, thread: GmailThreadData): 
 
 /**
  * Closes a page that still shows part of a removed message, so only the brain's owner can read it. A brain with one user
- * (no owner set, no members, `access.serves` not `several`) has no other reader, so the page is named and stays open.
+ * (no owner set, no members, `access.serves` not `several`) has no other reader, so the page is named and stays open,
+ * unless it holds the message itself.
  * With members and no owner set, the owner's own agent can't be told apart, and the page is closed to every reader over MCP.
  */
 export async function closeForRemovedMail(engine: BrainEngine, sourceId: string, markdown: string, path: string, pages: readonly ThreadPage[], thread: GmailThreadData): Promise<{ markdown: string; found?: RemovedMailOnPage }> {
   const page = pages.find((p) => (p.source_path ?? `${p.slug}.md`) === path);
   const inAddress = addressNamesRemovedMail(path, thread);
-  const inText = !!page && showsRemovedMail(page, thread) && await ownTextOf(engine, await wholePage(engine, page.slug, sourceId), parseMarkdown(markdown, path)) !== '';
+  const own = page && showsRemovedMail(page, thread) ? await ownTextOf(engine, await wholePage(engine, page.slug, sourceId), parseMarkdown(markdown, path)) : { text: '', mixed: false };
+  const inText = own.text !== '';
   if (!inAddress && !inText) return { markdown };
   const { owner } = await readersOwner(engine);
-  const alone = !owner && !await brainShared(engine) && (await brainServes(engine)).serves === 'one';
+  const alone = !own.mixed && !owner && !await brainShared(engine) && (await brainServes(engine)).serves === 'one';
   const mark = page ? frontmatterOf(page)[ADDRESS_MARK] : undefined;
   const marked = inAddress ? withFrontmatterLine(markdown, ADDRESS_MARK, alone ? 'open' : 'closed') : markdown;
   if (!inText && (mark === 'closed' || (alone && mark === 'open'))) return { markdown: marked };
   const readers = page ? normalizeReaders(page.frontmatter) : null;
-  const found = { source_id: sourceId, slug: path.slice(0, -'.md'.length), where: inText ? 'text' as const : 'address' as const, readers };
+  const found = { source_id: sourceId, slug: path.slice(0, -'.md'.length), where: own.mixed ? 'message' as const : inText ? 'text' as const : 'address' as const, readers };
   if (alone || readers?.[0] === NOBODY) return { markdown: marked, found: { ...found, closed: !alone, owner: null } };
   const groups = owner ? await memberIdentity(engine, owner).then((m) => m.identity, () => []) : [];
   const ownerReads = owner !== null && (readers === null || readers.some((r) => r === `member:${owner}` || groups.includes(r)));
