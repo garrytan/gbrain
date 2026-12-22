@@ -14,7 +14,6 @@ import { isNullLikeEntity } from '../facts/write-single.ts';
 import { isFactWithdrawn, planFactWithdrawal } from '../facts/withdrawal.ts';
 import { inferFactSubject, isEntityInferenceEnabled, type InferredVia } from '../facts/subject-infer.ts';
 import { isHoldingSlug, parseFactsFence, UNATTRIBUTED_MEMORY_SLUG } from '../facts-fence.ts';
-import { fenceRewriteWarnings } from '../fence-shared.ts';
 import { isSegmentedPage, withoutBody } from '../page-body/page-shape.ts';
 import { segmentedRememberRefusal, type RememberCarry } from './verb-errors.ts';
 import { materializedPage, segmentedOverCeiling } from './segmented-apply.ts';
@@ -126,7 +125,7 @@ async function planRememberTarget(ctx: OperationContext, sourceId: string, sourc
   }
   const whole = inferred && snapshot && isSegmentedPage(snapshot.page) ? await materializedPage(ctx.engine, snapshot.page) : snapshot?.page;
   if (inferred && (await isFactWithdrawn(ctx.engine, sourceId, inferred.visibility, inferred.fact, slug)
-    || fenceRewriteWarnings(parseFactsFence(whole!.compiled_truth)).length)) throw new InferredTargetRejected('ENTITY_LINK_FAILED');
+    || parseFactsFence(whole!.compiled_truth).warnings.length)) throw new InferredTargetRejected('ENTITY_LINK_FAILED');
   // Preserve the stub guard: a fallback name remains DB-only until a real
   // entity page exists. No placeholder entity page is created by remember; a
   // fact without an entity is a row of memory/unattributed, created on first use (GBRA-190 G4),
@@ -531,10 +530,11 @@ function withRememberTarget<T>(row: WriteRequest, reply: () => T): T {
  * named: its fact keeps the slug it was given (#13121); a folder-less one must resolve to exactly one readable
  * entity page by identity evidence, else the call is refused with the pages
  * it could mean instead of keying the fact under a bare slug no page carries.
- * A name no page resembles keeps its slugified key, as a fact about an entity
- * with no page yet always has.
+ * `./notes.md` has no folder either. A name no page resembles keeps its
+ * slugified key, as a fact about an entity with no page yet always has.
  */
-async function resolveRememberEntity(ctx: OperationContext, sourceId: string, entity: string): Promise<{ slug: string }> {
+async function resolveRememberEntity(ctx: OperationContext, sourceId: string, given: string): Promise<{ slug: string }> {
+  const entity = given.trim().replace(/^(?:\.?\/)+(?=[^\s/]+\.mdx?$)/i, '');
   const { entityReferenceCandidates, resolveEntityForCaller, resolveEntitySlugWithSource, resolveStrictEntityReference } = await import('../entities/resolve.ts');
   const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
   if (entity.includes('/')) return (await resolveEntityForCaller(ctx.engine, sourceId, entity, { excludePrivate, acceptRename: slug => !slugOutsideCallerFence(ctx, slug) }))!;

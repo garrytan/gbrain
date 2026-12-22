@@ -27,6 +27,7 @@ import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
 import { resolveRepairScope, type RepairKind } from '../src/core/repair/core.ts';
 import { repairRunner } from '../src/core/repair/registry.ts';
 import { durableGitRepo, git } from './helpers/git-publication.ts';
+import { resolveEntityForCaller } from '../src/core/entities/resolve.ts';
 import { managedBrain, settleManagedGitEffects, type ManagedBrain } from './helpers/managed-brain.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
@@ -189,6 +190,8 @@ for (const backend of testBackends()) describe(`[${backend}] a remembered fact i
     expect(byName.entity_slug).toBe('robert-example');
     expect(JSON.stringify([saved, byName, notices])).not.toContain('bob-example');
     expect(await fact(engine, claim)).toMatchObject({ entity_slug: OLD, fenced: false });
+    expect((await resolveEntityForCaller(engine, 'default', 'bob-example.md', { excludePrivate: true }))?.slug).toBe('bob-example-md');
+    expect((await resolveEntityForCaller(engine, 'default', 'bob-example.md', { excludePrivate: false }))?.slug).toBe(NEW);
   }), 240_000);
 
   test('a remote recall under the old slug finds the caller\'s own fact and never names the private page', () => managed(async ({ engine, ctx, root }) => {
