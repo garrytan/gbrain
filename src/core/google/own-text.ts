@@ -29,6 +29,11 @@ const ORIGIN = `${CONNECTOR_AUTHOR_PREFIX}google`;
 /** SQL: `alias` (a page or a version) has the text of a render. A receipts patch changes only the frontmatter, so it says nothing about the text. */
 const renderedSql = (alias: string) => `COALESCE(starts_with(${alias}.write_origin->>'channel', '${CONNECTOR_AUTHOR_PREFIX}') AND strpos(${alias}.write_origin->>'channel', 'receipts') = 0, false)`;
 
+/** SQL: a version `v` shows the same messages as the page `p`. */
+const sameMailSql = (v: string, p: string) => ['message_ids', 'message_id', 'message_count'].map((key) => `${v}.frontmatter->'${key}' IS NOT DISTINCT FROM ${p}.frontmatter->'${key}'`).join(' AND ');
+/** SQL: no writer is recorded for the text of `p`, and its whole history has no other text for the same messages: it is as gbrain rendered it before origins were recorded. */
+export const untouchedRenderSql = (p: string) => `(${p}.write_origin IS NULL AND ${p}.version_history_gap_at IS NULL AND NOT EXISTS (SELECT 1 FROM page_versions pv WHERE pv.page_id = ${p}.id AND ${sameMailSql('pv', p)}))`;
+
 type Text = Pick<Page, 'compiled_truth' | 'timeline' | 'title'> & { frontmatter: Record<string, unknown> };
 type Rendered = Pick<ParsedMarkdown, 'compiled_truth' | 'timeline' | 'title' | 'frontmatter'>;
 
@@ -77,13 +82,12 @@ function addedFields(page: Text, known: Rendered, render: Rendered): string[] {
 
 /** The page's last render, `sure` when its origin says so. 'page': the page is it. Null when no version is known to be it. */
 async function lastRender(engine: BrainEngine, page: { id: number; source_id: string }): Promise<{ text: Rendered; sure: boolean } | 'page' | null> {
-  const same = ['message_ids', 'message_id', 'message_count'].map((key) => `v.frontmatter->'${key}' IS NOT DISTINCT FROM p.frontmatter->'${key}'`).join(' AND ');
   const [v] = await engine.executeRaw<Rendered & { id: number | null; untouched: boolean; sure: boolean; frontmatter: unknown; segmented: boolean; body_generation: number | string | null }>(
-    `SELECT v.id, p.version_history_gap_at IS NULL AND p.write_origin IS NULL AS untouched, ${renderedSql('v')} AS sure, v.compiled_truth, v.timeline, v.title, v.frontmatter, v.body_storage = 'segmented' AS segmented, v.body_generation
-       FROM pages p LEFT JOIN page_versions v ON v.page_id = p.id AND (${renderedSql('v')} OR (p.version_history_gap_at IS NULL AND ${same}))
+    `SELECT v.id, ${untouchedRenderSql('p')} AS untouched, ${renderedSql('v')} AS sure, v.compiled_truth, v.timeline, v.title, v.frontmatter, v.body_storage = 'segmented' AS segmented, v.body_generation
+       FROM pages p LEFT JOIN page_versions v ON v.page_id = p.id AND (${renderedSql('v')} OR (p.version_history_gap_at IS NULL AND ${sameMailSql('v', 'p')}))
       WHERE p.id = $1 ORDER BY ${renderedSql('v')} DESC, CASE WHEN ${renderedSql('v')} THEN -v.id ELSE v.id END LIMIT 1`, [page.id]);
-  if (!v) return null;
-  if (v.id === null) return v.untouched ? 'page' : null;
+  if (v?.untouched) return 'page';
+  if (!v || v.id === null) return null;
   const body = v.segmented ? await materializeSegmentedBody(engine, page.id, page.source_id, { generation: Number(v.body_generation) }).catch(() => null) : v; // silent-read-ok: an unreadable version is no known render, so more is kept
   return body && { sure: v.sure, text: { compiled_truth: body.compiled_truth ?? '', timeline: body.timeline ?? '', title: v.title ?? '', frontmatter: (typeof v.frontmatter === 'string' ? JSON.parse(v.frontmatter) : v.frontmatter ?? {}) as Record<string, unknown> } };
 }

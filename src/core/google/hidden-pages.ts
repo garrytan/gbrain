@@ -21,7 +21,7 @@ import { memberIdentity } from '../access/members.ts';
 import { readersOwner } from '../access/owner.ts';
 import { brainServes, brainShared } from '../access/serves.ts';
 import { parseMarkdown } from '../markdown.ts';
-import { ownTextOf } from './own-text.ts';
+import { ownTextOf, untouchedRenderSql } from './own-text.ts';
 import { materializedSnapshot } from '../persistence/segmented-apply.ts';
 import { SYNC_DELETE_TOMBSTONE_OP } from '../persistence/sync-delete-tombstones.ts';
 import { GOOGLE_HIDDEN_OP, googleHiddenPageSql, googleHiddenRecordSql } from '../engine-sql/google-hidden.ts';
@@ -106,7 +106,7 @@ export async function threadPages(engine: Pick<BrainEngine, 'executeRaw'>, sourc
     `SELECT q.slug, q.source_path, q.type, q.frontmatter, q.state, q.added, q.rules FROM (
       SELECT p.id, p.slug, p.source_path, p.type, p.frontmatter,
         CASE WHEN p.deleted_at IS NULL THEN 'live' WHEN ${googleHiddenPageSql('p')} THEN 'hidden' ELSE 'deleted' END AS state,
-        (p.content_author IS DISTINCT FROM 'connector:google'
+        ((p.content_author IS DISTINCT FROM 'connector:google' AND NOT ${untouchedRenderSql('p')})
           OR CASE WHEN p.body_storage = 'segmented' THEN p.body_flags->>'has_protected' IS DISTINCT FROM 'false' ELSE strpos(p.compiled_truth, $3) > 0 OR strpos(p.compiled_truth, $4) > 0 END
           OR btrim(COALESCE(p.timeline, p.timeline_lead, '')) <> ''
           OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = p.source_id AND f.source_markdown_slug = p.slug)
