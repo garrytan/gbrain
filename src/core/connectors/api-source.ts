@@ -26,7 +26,7 @@ import type { Page } from '../types.ts';
 import type { SyncOpts, SyncResult } from '../../commands/sync.ts';
 import { OperationError } from '../ops/contract.ts';
 import type { ManagedConnectorSync } from '../persistence/connector-sync.ts';
-import { carryStoredFences, carryStoredTimeline } from './fence-carry.ts';
+import { carryStoredFences } from './fence-carry.ts';
 import { readersLeftBehind } from '../access/policy.ts';
 import { carryPrivacyIntoMarkdown, retireMovedUnmanagedPage, withReadersLeftBehind } from './page-move.ts';
 import { ConnectorAccessDeniedError, ConnectorAuthError, ConnectorRateLimitedError, ConnectorRunLimitError } from './client.ts';
@@ -354,8 +354,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
     const existing = await engine.getPage(slug, { sourceId });
     const carryPage = await carrySource(existing);
     if (carryPage) assertInlineBody(carryPage, `${ctx.tag} staged connector publish`);
-    markdown = await carryStoredFences(sourceId, slug, relPath, carryPage, markdown, `${ctx.tag} connector fence carry`);
-    markdown = await carryStoredTimeline(engine, sourceId, slug, relPath, carryPage, markdown);
+    markdown = await carryStoredFences(engine, sourceId, slug, relPath, carryPage, markdown, `${ctx.tag} connector fence carry`);
     const parsed = parseMarkdown(markdown, relPath);
     const folderRestr = await folderRestricted(engine, sourceId, slug);
     const hasPrivateFence = hasPrivateFactsRow(parsed.compiled_truth) || hasPrivateFactsRow(parsed.timeline)
@@ -453,8 +452,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
     const existing = await engine.getPage(slug, { sourceId });
     const carryPage = await carrySource(existing);
     markdown = carryPrivacyIntoMarkdown(carryPage, markdown);
-    markdown = await carryStoredFences(sourceId, slug, relPath, carryPage, markdown, `${ctx.tag} connector fence carry`);
-    markdown = await carryStoredTimeline(engine, sourceId, slug, relPath, carryPage, markdown);
+    markdown = await carryStoredFences(engine, sourceId, slug, relPath, carryPage, markdown, `${ctx.tag} connector fence carry`);
     if (markdown !== rawMarkdown && await intentCarriesPurgedContent(engine, { source_id: sourceId, slug, intent: { content: markdown } }, { facts: false, pages: true })) {
       return 'unchanged';
     }

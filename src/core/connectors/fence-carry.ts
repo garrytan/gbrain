@@ -34,9 +34,12 @@ export function carryLinksFenceText(
  * `extract_facts` expired its facts. Carry them the same way: a render that brings its own fence owns it, and a stored
  * fence the render cannot carry verbatim (below the timeline sentinel, duplicated, unbalanced, unparseable) refuses
  * `connector_fence_below_timeline` instead of expiring its rows.
+ * #13087: a moved page's stored timeline rows are written in too, as the managed connector does (connector-sync-move.ts).
+ * Without them the next extraction reads the moved page_versions, finds the entries missing from the text and retracts
+ * their rows. A page re-rendered in place keeps the entries an earlier move wrote back.
  * Also carries GBrain owner-attached transcript fences (`owner-transcript`) with strict precedence over provider captions.
  */
-export async function carryStoredFences(sourceId: string, slug: string, relPath: string, existing: Page | null, markdown: string, label: string): Promise<string> {
+export async function carryStoredFences(engine: BrainEngine, sourceId: string, slug: string, relPath: string, existing: Page | null, markdown: string, label: string): Promise<string> {
   if (!existing) return markdown;
   assertInlineBody(existing, label);
   let out = markdown;
@@ -61,6 +64,16 @@ export async function carryStoredFences(sourceId: string, slug: string, relPath:
   if (hasOwnerTranscriptFence(existing.compiled_truth)) {
     out = carryOwnerTranscriptFence(existing, out, relPath);
   }
+  const moved = existing.slug !== slug;
+  if (!moved && !materializedHistoryRanges(`${existing.compiled_truth}\n${existing.timeline ?? ''}`).length) return out;
+  const prior = await engine.readPageSnapshot(existing.slug, { sourceId });
+  if (!prior) return out;
+  assertInlineBody(prior.page, label);
+  const parsed = parseMarkdown(out, relPath);
+  const { timeline, materialized } = await materializeTimeline(engine, parsed, slug, prior, 'preserving', moved ? movedTimelinePolicy(parsed, slug) : undefined);
+  if (materialized) {
+    out = serializePageToMarkdown({ ...existing, ...parsed, timeline, type: parsed.typeExplicit ? parsed.type : existing.type }, parsed.tags);
+  }
   return out;
 }
 
@@ -70,22 +83,4 @@ export async function carryStoredFences(sourceId: string, slug: string, relPath:
  */
 export function movedTimelinePolicy(render: Parameters<typeof bodyHasTimelineEntries>[0], slug: string): TimelineWritePolicy | undefined {
   return bodyHasTimelineEntries(render, slug) ? undefined : { section: 'omitted', drop: false, preserveOmitted: true };
-}
-
-/**
- * #13087: writes the stored timeline rows a moved page holds into the unmanaged re-render, as the managed connector does
- * (connector-sync-move.ts). Without them the next extraction reads the moved page_versions, finds the entries missing from
- * the text and retracts their rows. A page re-rendered in place keeps the entries an earlier move wrote back.
- */
-export async function carryStoredTimeline(engine: BrainEngine, sourceId: string, slug: string, relPath: string, existing: Page | null, markdown: string): Promise<string> {
-  if (!existing) return markdown;
-  const moved = existing.slug !== slug;
-  if (!moved && !materializedHistoryRanges(`${existing.compiled_truth}\n${existing.timeline ?? ''}`).length) return markdown;
-  const prior = await engine.readPageSnapshot(existing.slug, { sourceId });
-  if (!prior) return markdown;
-  assertInlineBody(prior.page, 'connector timeline carry');
-  const parsed = parseMarkdown(markdown, relPath);
-  const { timeline, materialized } = await materializeTimeline(engine, parsed, slug, prior, 'preserving', moved ? movedTimelinePolicy(parsed, slug) : undefined);
-  if (!materialized) return markdown;
-  return serializePageToMarkdown({ ...existing, ...parsed, timeline, type: parsed.typeExplicit ? parsed.type : existing.type }, parsed.tags);
 }
