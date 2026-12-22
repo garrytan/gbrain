@@ -25,7 +25,8 @@ export async function loadBrainTimeZone(engine: ConfigReader): Promise<string | 
 /** `brain.date_order`; unset or invalid leaves dots day first and slashes month first. */
 async function loadDateOrder(engine: ConfigReader): Promise<DateOrder | undefined> {
   const configured = (await engine.getConfig('brain.date_order').catch(() => null))?.trim();
-  if (!configured || isDateOrder(configured)) return configured || undefined;
+  if (!configured) return undefined;
+  if (isDateOrder(configured)) return configured;
   warnOnce(`invalid brain.date_order "${configured}" (expected ${DATE_ORDERS.join(' or ')}); reading dots day first and slashes month first`);
   return undefined;
 }
