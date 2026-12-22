@@ -1438,7 +1438,7 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
   // #9552: the publication outbox queues the page's fact extraction, as it does for a page write.
   const update = await connectorPublicationUpdate(engine, p.connector, row.source_id, snapshot?.page, ready.parsedPage);
   const facts = ready.noop || p.noExtract || !factsConnector(p.connector) ? undefined
-    : await prepareFactsBackstop(engine, row, ready.parsedPage, update.becamePrivate ? null : snapshot, ready.segmented !== undefined).catch((): FactsBackstopStatus => ({ skipped: 'backstop_error' }));
+    : await prepareFactsBackstop(engine, row, ready.parsedPage, update.becamePrivate || update.restored ? null : snapshot, ready.segmented !== undefined).catch((): FactsBackstopStatus => ({ skipped: 'backstop_error' }));
   const tags = [...new Set([...(snapshot?.tags ?? []), ...ready.parsedPage.tags])].sort();
   const page: Page = { ...(snapshot?.page ?? { id: 0, slug: row.slug, source_id: row.source_id, created_at: new Date(row.created_at), updated_at: new Date(row.created_at) }), ...ready.parsedPage };
   // #10629: a no-op never rewrites the file, so its target keeps the stored marker (or its absence, on a page imported

@@ -29,14 +29,16 @@
  * with each format's count): nothing was extracted or collected there until the operator chooses the format with
  * gbrain extract-conversation-facts --slug <slug> --grammar <format|none> (preview with --dry-run). Such a page's
  * receipts are listed there, not here, so a stale window receipt never offers a spend cap for it; an operator choice
- * (`grammar_chosen`) is not a truncation and is not listed, nor is an edited connector page that waits to be read again
- * (`unread`): facts_extraction_health names its job when that has failed.
+ * (`grammar_chosen`) is not a truncation and is not listed. An edited connector page lost the facts of its earlier text:
+ * one read at both ends only (`middle`), or whose new read nothing will retry (`unread`), is listed with the command that
+ * reads it whole; while a read is due it is not, and facts_extraction_health names its job when that has failed.
  */
 import type { Check } from '../../doctor.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { agentFix, checkError } from '../check-fix.ts';
 import { EXTRACT_MAX_INPUT_CHARS_KEY } from '../../../core/cycle/extract-atoms-input.ts';
 import { PAGE_DERIVATION_CAP_KEY } from '../../../core/page-spend.ts';
+import { rereadCommand } from '../../../core/facts/retire.ts';
 
 interface ReceiptGroup { pipeline: string; kind: string; pages: number; samples: string[] }
 
@@ -57,8 +59,13 @@ const NO_MESSAGES_REMEDY = 'the page reads as a transcript format over its whole
 const AMBIGUOUS = 'detection_ambiguous';
 const CHOSEN = 'grammar_chosen';
 const UNREAD = 'unread';
+const MIDDLE = 'middle';
+const editedRemedy = (g: ReceiptGroup) => {
+  const [, source, slug] = /^([^:]+):(\S+)/.exec(g.samples[0] ?? '') ?? [];
+  return { argv: rereadCommand(source ?? '<source>', slug ?? '<slug>').split(' '), text: `edited upstream, and ${g.kind === UNREAD ? 'not read again to the end' : 'the middle was not read again'}, so facts of these pages are missing; this reads one whole (paid): ${rereadCommand(source ?? '<source>', slug ?? '<slug>')}` };
+};
 const remedy = (g: ReceiptGroup): string | null => g.kind === PURGE_SWEEP ? PURGE_SWEEP_REMEDY : g.kind === UNREAD_WINDOWS ? UNREAD_REMEDY : g.kind === FAILED_WINDOWS ? FAILED_REMEDY
-  : g.kind === NO_MESSAGES ? NO_MESSAGES_REMEDY : REMEDY[g.pipeline] ?? null;
+  : g.kind === NO_MESSAGES ? NO_MESSAGES_REMEDY : g.kind === UNREAD || g.kind === MIDDLE ? editedRemedy(g).text : REMEDY[g.pipeline] ?? null;
 
 const describe = (g: ReceiptGroup): string =>
   `${g.pipeline}/${g.kind}: ${g.pages} page(s) (e.g. ${g.samples.join(', ')}); ${remedy(g) ?? 'see the receipt in page_extraction_state'}`;
@@ -94,8 +101,9 @@ async function runExtractionInputTruncatedCheck(ctx: DoctorContext): Promise<Che
   try {
     const rows = await connectedEngine(ctx).executeRaw<{ pipeline: string; kind: string; pages: number; samples: string[] }>(
       `WITH receipts AS (
-         SELECT s.page_id, s.pipeline, COALESCE(s.input_truncated->>'kind', 'unknown') AS kind, s.updated_at, NULL::text AS detail
-           FROM page_extraction_state s WHERE s.input_truncated IS NOT NULL AND COALESCE(s.input_truncated->>'kind', '') NOT IN ('${AMBIGUOUS}', '${CHOSEN}', '${UNREAD}')
+         SELECT s.page_id, s.pipeline, COALESCE(s.input_truncated->>'kind', 'unknown') AS kind, s.updated_at, CASE WHEN s.input_truncated->>'stop' = 'cap_reached' THEN ' (stopped at its spending limit)' END AS detail
+           FROM page_extraction_state s WHERE s.input_truncated IS NOT NULL AND COALESCE(s.input_truncated->>'kind', '') NOT IN ('${AMBIGUOUS}', '${CHOSEN}')
+            AND NOT (COALESCE(s.input_truncated->>'kind', '') = '${UNREAD}' AND COALESCE(s.outcome, '') IN ('pending', 'deferred', 'failed', 'uncertain_reconciling'))
          UNION ALL
          SELECT d.page_id, d.pipeline, CASE WHEN d.receipt->>'reason' = '${PURGE_SWEEP}' THEN '${PURGE_SWEEP}' ELSE COALESCE(d.receipt->>'kind', 'unknown') END AS kind,
                 max(d.updated_at) AS updated_at,
@@ -115,7 +123,7 @@ async function runExtractionInputTruncatedCheck(ctx: DoctorContext): Promise<Che
       return checks;
     }
     const summary = `Page extractions that read only part of their input: ${groups.map(describe).join('. ')}.`;
-    const actionable = groups.filter(g => g.pipeline !== 'facts_backstop' || g.kind === UNREAD_WINDOWS || g.kind === PURGE_SWEEP);
+    const actionable = groups.filter(g => g.pipeline !== 'facts_backstop' || [UNREAD_WINDOWS, PURGE_SWEEP, UNREAD, MIDDLE].includes(g.kind));
     if (!actionable.length) {
       checks.push({ name: 'extraction_input_truncated', status: 'ok', severity: 'info', readiness_state: 'degraded', message: summary, details });
       return checks;
@@ -123,8 +131,11 @@ async function runExtractionInputTruncatedCheck(ctx: DoctorContext): Promise<Che
     const atoms = actionable.find(g => g.pipeline === 'extract_atoms');
     const capped = actionable.some(g => g.kind === UNREAD_WINDOWS);
     const sweeping = actionable.some(g => g.kind === PURGE_SWEEP);
+    const edited = actionable.find(g => g.kind === UNREAD || g.kind === MIDDLE);
     checks.push({ name: 'extraction_input_truncated', status: 'warn', message: summary, details,
-      ...(atoms
+      ...(edited
+        ? { fix: agentFix(editedRemedy(edited).argv, 'Reads the edited page whole and saves the facts it still states; it makes paid model calls, so it is the user\'s call.', 'extraction_input_truncated', { ask_user: true, consent: ['paid'] }) }
+        : atoms
         ? { fix: agentFix(['gbrain', 'config', 'set', EXTRACT_MAX_INPUT_CHARS_KEY, '<n>'],
           'A higher cap lets the next extract_atoms cycle read more of each cut page; it raises model spend, so the value is the user\'s call.', 'extraction_input_truncated',
           { ask_user: true, consent: ['paid'], inputs: [{ name: 'n', how: 'a character count above the cut pages\' sizes, chosen with the user' }] }) }

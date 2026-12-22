@@ -19,7 +19,7 @@
  * the body and the watermark prefix and keeps only the head and the newest
  * window of the appended tail.
  */
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { BrainEngine } from './engine.ts';
 import { truncateUtf8 } from './text-safe.ts';
 import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
@@ -74,6 +74,10 @@ export interface InputTruncated {
   version_token?: string;
   /** `unread`: the newest fact when the page was edited; the page's facts up to it came from the text before the edit. */
   facts_through?: number;
+  /** `unread`: this edit's own id. A read removes the mark only when it began under the same one. */
+  token?: string;
+  /** `unread`: why the last read of the edited page stopped before its end. */
+  stop?: string;
 }
 
 export interface StoredWatermark { pipelineVersion: number; bytes: number; sha256: string }
@@ -113,7 +117,7 @@ export function planExtraction(body: string, stored: StoredWatermark | null,
   const buf = Buffer.from(body, 'utf8');
   const next = { bytes: buf.length, sha256: sha256(buf) };
   const full: ExtractionPlan = { pipeline, mode: 'full', text: body, truncated: null, next };
-  if (body.length <= cap && !opts.appendOnly) return full;
+  if (body.length <= cap && (!opts.appendOnly || stored?.bytes === 0)) return full;
   const head = (reason: HeadFallbackReason): ExtractionPlan => body.length <= cap ? full : ({ pipeline, mode: 'head', text: truncateUtf8(body, cap), next,
     truncated: { kind: 'head', pipeline, processed_chars: Math.min(cap, body.length), total_chars: body.length, reason } });
   if (!stored) return head('no_watermark');
@@ -220,6 +224,8 @@ export async function commitExtractionPlan(
     attemptId?: string | null;
     readRevision?: string | null;
     allowSelfFenceRevisionDrift?: boolean;
+    /** The page's `unread` mark when the read began (readUnreadMark): another edit's mark is left as it is. */
+    unreadToken?: string | null;
   } = {},
 ): Promise<boolean> {
   const receipt = plan.truncated ? JSON.stringify(plan.truncated) : null;
@@ -235,6 +241,7 @@ export async function commitExtractionPlan(
         attemptId: opts.attemptId,
         readRevision: opts.readRevision,
         allowSelfFenceRevisionDrift: opts.allowSelfFenceRevisionDrift,
+        unreadToken: opts.unreadToken ?? null,
         args,
       });
     }
@@ -246,8 +253,9 @@ export async function commitExtractionPlan(
            watermark_bytes = EXCLUDED.watermark_bytes, watermark_sha256 = EXCLUDED.watermark_sha256,
            input_truncated = CASE WHEN $7 THEN page_extraction_state.input_truncated ELSE EXCLUDED.input_truncated END,
            watermark_updated_at = now(),
-           updated_at = now()`,
-        args);
+           updated_at = now()
+         WHERE ${notReadSince('page_extraction_state.input_truncated', '$8')}`,
+        [...args, opts.unreadToken ?? null]);
     } catch (firstErr) {
       rethrowCapabilityRefusal(firstErr);
       if (!isMissingSchemaObject(firstErr, 'column', 'watermark_updated_at')) throw firstErr;
@@ -262,20 +270,78 @@ export async function commitExtractionPlan(
   }
 }
 
-/** A connector page was edited: none of its text counts as read, and the facts it has so far came from the earlier text. */
-export async function markPageUnread(db: BrainEngine, pageId: number, sourceId: string): Promise<void> {
+/** SQL: the receipt is not the `unread` mark of an edit made after the read that holds `token` began. */
+export const notReadSince = (receipt: string, token: string) => `(${receipt}->>'kind' IS DISTINCT FROM 'unread' OR ${receipt}->>'token' IS NOT DISTINCT FROM ${token}::text)`;
+
+/**
+ * A connector page was edited: none of its text counts as read, and the facts it has so far came from the earlier text.
+ * The parts of a segmented page that were read count as unread too. A read in flight keeps its lease and is thrown away.
+ */
+export async function markPageUnread(db: BrainEngine, pageId: number, sourceId: string): Promise<string> {
+  const token = randomUUID();
   await db.executeRaw(`INSERT INTO page_extraction_state (page_id, pipeline, pipeline_version, watermark_bytes, watermark_sha256, input_truncated, updated_at)
-    SELECT $1, 'facts_backstop', $2, 0, $3, jsonb_build_object('kind', 'unread', 'pipeline', 'facts_backstop', 'processed_chars', 0, 'facts_through', COALESCE(max(id), 0)), now() FROM facts WHERE source_id=$4
+    SELECT $1, 'facts_backstop', $2, 0, $3, jsonb_build_object('kind', 'unread', 'pipeline', 'facts_backstop', 'processed_chars', 0, 'facts_through', COALESCE(max(id), 0), 'token', $5::text), now() FROM facts WHERE source_id=$4
     ON CONFLICT (page_id, pipeline) DO UPDATE SET pipeline_version = GREATEST(page_extraction_state.pipeline_version, EXCLUDED.pipeline_version),
-      watermark_bytes = EXCLUDED.watermark_bytes, watermark_sha256 = EXCLUDED.watermark_sha256, input_truncated = EXCLUDED.input_truncated, updated_at = now()`,
-  [pageId, EXTRACTION_PIPELINE_VERSION.facts_backstop, sha256(Buffer.alloc(0)), sourceId]);
+      watermark_bytes = EXCLUDED.watermark_bytes, watermark_sha256 = EXCLUDED.watermark_sha256, input_truncated = EXCLUDED.input_truncated,
+      covered_revision = NULL, covered_extractable_hash = NULL, updated_at = now(),
+      outcome = CASE WHEN page_extraction_state.outcome IN ('covered_populated', 'covered_empty', 'partial_truncated') THEN NULL ELSE page_extraction_state.outcome END`,
+  [pageId, EXTRACTION_PIPELINE_VERSION.facts_backstop, sha256(Buffer.alloc(0)), sourceId, token]);
+  await db.executeRaw(`DELETE FROM page_segment_derivations WHERE page_id = $1 AND pipeline = 'facts_backstop'`, [pageId]);
+  return token;
 }
 
-export async function readUnreadMark(engine: BrainEngine, sourceId: string, slug: string): Promise<{ pageId: number; segmented: boolean; factsThrough: number } | null> {
-  const [row] = await engine.executeRaw<{ id: number; segmented: boolean; through: string }>(`SELECT p.id, p.body_storage = 'segmented' AS segmented, s.input_truncated->>'facts_through' AS through
+/**
+ * markPageUnread before the edited text is stored, so a stop before its facts are settled leaves the page marked. Returns
+ * the way back for an import that stored nothing: one statement, which a newer mark or a fact retired meanwhile refuses.
+ */
+export async function markBeforeImport(db: BrainEngine, page: { id: number; slug: string }, sourceId: string, session: string): Promise<() => Promise<void>> {
+  const active = `(SELECT count(*) FROM facts WHERE source_id = $3 AND source_session = $4 AND expired_at IS NULL)`;
+  const [prior] = await db.executeRaw<{ row: unknown; facts: string }>(`SELECT (SELECT to_jsonb(s) FROM page_extraction_state s WHERE s.page_id = $1 AND s.pipeline = $2) AS row, ${active} AS facts`,
+    [page.id, 'facts_backstop', sourceId, session]);
+  const token = await markPageUnread(db, page.id, sourceId);
+  return async () => {
+    await db.executeRaw(`UPDATE page_extraction_state s SET watermark_bytes = r.watermark_bytes, watermark_sha256 = r.watermark_sha256, input_truncated = r.input_truncated,
+        covered_revision = r.covered_revision, covered_extractable_hash = r.covered_extractable_hash, outcome = r.outcome, updated_at = now()
+      FROM jsonb_populate_record(NULL::page_extraction_state, $5::text::jsonb) r
+      WHERE s.page_id = $1 AND s.pipeline = $2 AND s.input_truncated->>'token' = $6 AND ${active} = $7::bigint`,
+    [page.id, 'facts_backstop', sourceId, session, typeof prior!.row === 'string' ? prior!.row : JSON.stringify(prior!.row ?? {}), token, prior!.facts]);
+  };
+}
+
+export interface UnreadMark { pageId: number; factsThrough: number; token: string | null; pagePrivate: boolean }
+
+export async function readUnreadMark(engine: BrainEngine, sourceId: string, slug: string): Promise<UnreadMark | null> {
+  const [row] = await engine.executeRaw<{ id: number; through: string; token: string | null; private: boolean }>(`SELECT p.id, s.input_truncated->>'facts_through' AS through, s.input_truncated->>'token' AS token,
+      COALESCE(p.frontmatter->>'visibility', '') = 'private' AS private
     FROM pages p JOIN page_extraction_state s ON s.page_id = p.id AND s.pipeline = 'facts_backstop'
     WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL AND s.input_truncated->>'kind' = 'unread'`, [sourceId, slug]);
-  return row ? { pageId: Number(row.id), segmented: row.segmented === true, factsThrough: Number(row.through) } : null;
+  return row ? { pageId: Number(row.id), factsThrough: Number(row.through), token: row.token, pagePrivate: row.private === true } : null;
+}
+
+/**
+ * The end of a read of a segmented page: `keep` stores its parts, and the page's mark goes with a finished read or says why
+ * an unfinished one stopped. An edit made since the read began wins: nothing is stored.
+ */
+export async function settleSegmentedRead(engine: BrainEngine, pageId: number, token: string | null, stop: string | null, keep: (tx: BrainEngine) => Promise<void>): Promise<void> {
+  await engine.transaction(async tx => {
+    const [row] = await tx.executeRaw<{ current: boolean; marked: boolean }>(`SELECT ${notReadSince('input_truncated', '$2')} AS current, COALESCE(input_truncated->>'kind' = 'unread', false) AS marked
+      FROM page_extraction_state WHERE page_id = $1 AND pipeline = 'facts_backstop' FOR UPDATE`, [pageId, token]);
+    if (row && !row.current) return;
+    await keep(tx);
+    if (row?.marked && stop) await tx.executeRaw(`UPDATE page_extraction_state SET input_truncated = input_truncated || jsonb_build_object('stop', $2::text), updated_at = now() WHERE page_id = $1 AND pipeline = 'facts_backstop'`, [pageId, stop]);
+    else if (stop !== 'interrupted') await setExtractionReceipt(tx, pageId, 'facts_backstop', null);
+  });
+}
+
+/** `gbrain extract-conversation-facts` read the whole page as it stands: what the sync's own reads left out is no longer missing. */
+export async function markPageRead(db: BrainEngine, sourceId: string, slug: string, extractable: (body: string) => string): Promise<void> {
+  const [row] = await db.executeRaw<{ id: number; body: string | null }>(`SELECT p.id, CASE WHEN p.body_storage = 'segmented' THEN NULL ELSE p.compiled_truth END AS body FROM pages p JOIN page_extraction_state s ON s.page_id = p.id
+    WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL AND s.pipeline = 'facts_backstop' AND s.input_truncated->>'kind' IN ('unread', 'middle')`, [sourceId, slug]);
+  if (!row) return;
+  await setExtractionReceipt(db, row.id, 'facts_backstop', null);
+  if (row.body === null) return;
+  const text = Buffer.from(extractable(row.body), 'utf8');
+  await db.executeRaw(`UPDATE page_extraction_state SET watermark_bytes = $2, watermark_sha256 = $3 WHERE page_id = $1 AND pipeline = 'facts_backstop'`, [row.id, text.length, sha256(text)]);
 }
 
 /** Items were added inside the text already read: reading starts again at the line where `after` first differs from `before`. */

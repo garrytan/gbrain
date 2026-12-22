@@ -495,6 +495,7 @@ export async function commitFencedExtractionWatermarkSql(
     attemptId: string;
     readRevision?: string | null;
     allowSelfFenceRevisionDrift?: boolean;
+    unreadToken?: string | null;
     args: unknown[];
   },
 ): Promise<boolean> {
@@ -542,8 +543,9 @@ export async function commitFencedExtractionWatermarkSql(
               updated_at = now()
         WHERE page_id = $1::integer
           AND pipeline = $2::text
-          AND in_flight_attempt_id = $8::uuid`,
-      [...params.args, params.attemptId],
+          AND in_flight_attempt_id = $8::uuid
+          AND (input_truncated->>'kind' IS DISTINCT FROM 'unread' OR input_truncated->>'token' IS NOT DISTINCT FROM $9::text)`,
+      [...params.args, params.attemptId, params.unreadToken ?? null],
     );
     return true;
   });

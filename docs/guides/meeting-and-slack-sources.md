@@ -232,11 +232,16 @@ path.
 ### What an edit does to facts
 
 When a message is edited or deleted, or the channel becomes private, the sync
-retires every fact extracted from that day, including facts filed on no page, and
-the day is queued to be read again. What is still said comes back with that read.
-Until it has run, the day has no facts. Several edits in one sync cause one read. A
-read that began before the edit is thrown away. Facts you saved with `remember` are
-never touched.
+retires every fact read from that day, whatever the day's length. That includes facts
+filed on no page and facts read by `gbrain extract-conversation-facts`. The day is
+then queued to be read again, and what is still said comes back with that read. Until
+it has run, the day has no facts. Several edits in one sync cause one read. A read
+that began before the edit is thrown away.
+
+**Your own facts stay.** A fact you confirmed or saved with `remember` is never removed
+by an edit, a deletion or a new read. When the day becomes private, a confirmed fact
+that was read from it becomes private too; a fact you saved with `remember` keeps the
+visibility you gave it.
 
 A failed read is retried. When the retries stop, `gbrain doctor` names the day and
 the command that reads it again, `gbrain jobs retry <id>`.
@@ -245,18 +250,22 @@ A claim made on two days is stored once, filed under the first. Editing that day
 retires it even though the other day still says it; it comes back when the other day
 is next read again whole.
 
-Text the new read does not cover keeps no facts, and the sync output says so:
+A day written before this release counts as edited at its first update, so it is read
+again once.
+
+What the new read does not cover keeps no facts. The sync output names the day and
+gives the command that reads it, `gbrain extract-conversation-facts --source-id <id>
+--slug <slug>` (paid model calls). `gbrain doctor` does the same for a day whose read
+stopped partway or that nothing will read again on its own.
 
 - **Extraction is off** (`--no-extract` or `facts.extraction_enabled`), or more than
   50 pages changed in the run: the old facts are retired and the day is not read in
   that run.
-- **Days over 128,000 characters:** the first 8,000 characters and the newest 15
-  parts of that size are read (at most 16 model calls); the middle is not.
-- **Days over 1 MiB, managed brain:** facts of parts that did not change stay. The
-  changed parts are read, newest first, up to the page's spending limit
-  (`derive.max_usd_per_page`, $2 by default over the page's life). An edit that makes
-  a message longer or shorter can move the parts after it, and those are read again
-  too.
+- **Days over about 128,000 characters:** the first part and the newest 15 parts of up
+  to 8,000 characters are read (at most 16 model calls); the middle is not.
+- **Days over 1 MiB, managed brain:** the day is read again up to its spending limit
+  (`derive.max_usd_per_page`, $2 by default over the page's life), and the facts of
+  whatever the limit leaves unread are missing until you run that command.
 - **Days over 1 MiB, unmanaged brain:** a day that passes 1 MiB is not read for
   facts. Its page cannot be updated after that: the sync reports the day as failed,
   and the page and its facts keep the old text.

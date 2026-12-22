@@ -476,7 +476,7 @@ src/core/extract-timeline-from-meetings.ts	execute_raw	4
 src/core/extract/receipt-writer.ts	execute_raw	2
 src/core/extract/rollup-writer.ts	execute_raw	3
 src/core/extraction-lag.ts	execute_raw	2
-src/core/extraction-watermark.ts	execute_raw	8	#13133: marks an edited connector page unread, reads that mark and moves a watermark back; page_extraction_state is read and written only by this file's raw statements and converts with them
+src/core/extraction-watermark.ts	execute_raw	15	#13133: marks an edited connector page unread before and after its import, takes that mark back, reads and settles it, and moves a watermark back; page_extraction_state is read and written only by this file's raw statements and converts with them
 src/core/facts/absorb-log.ts	execute_raw	1
 src/core/facts/bulk-days.ts	execute_raw	1
 src/core/facts/capture-dedup.ts	execute_raw	4
@@ -498,7 +498,7 @@ src/core/facts/facts-home.ts	execute_raw	2
 src/core/facts/fence-fact-append.ts	execute_raw	2
 src/core/facts/fence-write.ts	execute_raw	1
 src/core/facts/file-body-guard.ts	execute_raw	1
-src/core/facts/forget.ts	execute_raw	3	#11568: under the page lock, before a supersession or retirement strikes its row, forget re-reads the row FOR UPDATE so an expiry a racing reconcile undid is reasserted, or reported as already_expired or not_found (one SELECT; converts with the facts forget path)
+src/core/facts/forget.ts	execute_raw	4	#13133: one UPDATE makes a confirmed fact private with the page it came from, and runs again under the page lock. #11568: under the page lock, before a supersession or retirement strikes its row, forget re-reads the row FOR UPDATE so an expiry a racing reconcile undid is reasserted, or reported as already_expired or not_found (one SELECT; converts with the facts forget path)
 src/core/facts/fts-index.ts	execute_raw	3
 src/core/facts/held-fact-move.ts	execute_raw	9
 src/core/facts/meta-hook.ts	execute_raw	1

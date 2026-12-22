@@ -68,7 +68,7 @@ import { readTaintInputs, derivedWriteTrust, recordTaintEdges } from '../trust/t
 import { applyGateDecision, derivedGateConfig, derivedGateInput, emptyGateTally, mergeGateTally, type GateTally } from '../trust/derived-gate.ts';
 import { decideFactWrite } from '../write-gate-store.ts';
 import { commitExtractionPlan, planExtraction, readPageWatermark, readUnreadMark, type ExtractionPlan, type InputTruncated } from '../extraction-watermark.ts';
-import { connectorFactsSession, retireFactsFromPage } from './retire.ts';
+import { beginConnectorPageRead, connectorFactsSession } from './retire.ts';
 import { readManagedMode } from '../persistence/managed-mode.ts';
 import { offRulePage } from '../rules/admission.ts';
 import { normalizeSlug } from '../utils.ts';
@@ -262,7 +262,7 @@ interface PipelineInput {
 }
 
 /** One page or turn pipeline run's counts (runPipelineWithBody). */
-interface PipelineResult { inserted: number; duplicate: number; superseded: number; fact_ids: number[]; entity_slugs: string[]; skipped_reason?: import('./extract.ts').ExtractFailureReason | 'page_changed'; write_gate?: GateTally; fence_refused?: number; would_dedup_same_page?: number; dedup_vetoed?: number; withdrawn_skipped?: number; refused?: ManagedFactsRefusal[]; segmented_stop?: 'cap_reached' | 'purge_sweep_pending' | 'interrupted' | 'skipped'; noop_settled?: boolean }
+interface PipelineResult { inserted: number; duplicate: number; superseded: number; fact_ids: number[]; inserted_ids?: number[]; entity_slugs: string[]; skipped_reason?: import('./extract.ts').ExtractFailureReason | 'page_changed'; write_gate?: GateTally; fence_refused?: number; would_dedup_same_page?: number; dedup_vetoed?: number; withdrawn_skipped?: number; refused?: ManagedFactsRefusal[]; segmented_stop?: 'cap_reached' | 'purge_sweep_pending' | 'interrupted' | 'skipped'; noop_settled?: boolean }
 
 interface ParsedPageInput {
   slug: string;
@@ -517,10 +517,8 @@ export async function runFactsBackstop(
             return { mode: 'queue', enqueued: false, queueDepth: 0, skipped: marked.noopAdvanced ? 'body_unchanged' : 'held' };
           }
         }
-        const contentHash = createHash('sha256')
-          .update(liveBodyForHash)
-          .digest('hex')
-          .slice(0, 16);
+        const edit = ctx.sessionId === connectorFactsSession(ctx.sourceId, parsedPage.slug) ? await readUnreadMark(ctx.engine, ctx.sourceId, parsedPage.slug) : null;
+        const contentHash = createHash('sha256').update(liveBodyForHash).update(edit?.token ?? '').digest('hex').slice(0, 16);
         await minions.add(
           'facts-absorb',
           {
@@ -535,8 +533,8 @@ export async function runFactsBackstop(
           },
           {
             queue: 'default',
-            // Content-hash key: re-submits after edits, dedups rapid
-            // identical writes (idempotent ON CONFLICT returns existing row).
+            // Content-hash key: re-submits after edits (a connector page's edit counts even when
+            // the text comes back), dedups rapid identical writes (idempotent ON CONFLICT returns existing row).
             idempotency_key: `facts-absorb:${ctx.sourceId}:${parsedPage.slug}:${contentHash}`,
             // 5 attempts at a 60s exponential base (not the 3×1s default):
             // execution-time chat_unavailable is config drift the operator
@@ -764,9 +762,8 @@ async function runPipeline(
     }
     return { inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], entity_slugs: [], ...(noopSettled ? { noop_settled: true } : {}) };
   }
-  // A read that began before an edit is thrown away: on a managed brain its publication refuses it, elsewhere this check does.
-  const checkPage = connectorPage && !await readManagedMode(ctx.engine);
-  const stillSaid = async () => (await ctx.engine.getPage(parsedPage.slug, { sourceId: ctx.sourceId }))?.compiled_truth.startsWith(parsedPage.compiled_truth) === true;
+  const pageRead = connectorPage ? await beginConnectorPageRead(ctx.engine, ctx.sourceId, parsedPage.slug, parsedPage.compiled_truth) : null;
+  if (pageRead && !await pageRead.current()) return { inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], entity_slugs: [], skipped_reason: 'page_changed' };
   const read = (text: string, windowKey?: string) => runPipelineWithBody(
     {
       turnText: parsedPage.compiled_truth,
@@ -779,7 +776,7 @@ async function runPipeline(
       pageFrontmatter: parsedPage.frontmatter,
       observationDate: resolveObservationDate({ slug: parsedPage.slug, frontmatter: parsedPage.frontmatter }),
     },
-    { ...ctx, ...(checkPage ? { stillSaid } : {}), ...(windowKey ? { segmentedWindowKey: windowKey } : {}) },
+    { ...ctx, ...(pageRead ? { stillSaid: pageRead.current } : {}), ...(windowKey ? { segmentedWindowKey: windowKey } : {}) },
     abortSignal,
   );
   const complete = (r: PipelineResult) => !r.skipped_reason && !abortSignal?.aborted && !r.refused?.length && !r.fence_refused;
@@ -789,8 +786,8 @@ async function runPipeline(
     if (!complete(results.at(-1)!)) break;
   }
   const result = whole ? sumPipelineResults(results) : results[0]!;
-  if (checkPage && result.inserted && !await stillSaid()) {
-    await retireFactsFromPage(ctx.engine, { sourceId: ctx.sourceId, slug: parsedPage.slug, reason: 'changed upstream', managed: false, only: result.fact_ids });
+  if (pageRead && result.inserted && !await pageRead.current()) {
+    await pageRead.discard(result.inserted_ids ?? []);
     return { ...result, inserted: 0, fact_ids: [], skipped_reason: 'page_changed' };
   }
   if (pageId !== null && complete(result)) {
@@ -798,7 +795,7 @@ async function runPipeline(
       strict: ctx.strictCoverage,
       attemptId: ctx.attemptId ?? null,
       readRevision: ctx.readRevision ?? null,
-      allowSelfFenceRevisionDrift: result.entity_slugs.includes(parsedPage.slug),
+      allowSelfFenceRevisionDrift: result.entity_slugs.includes(parsedPage.slug), unreadToken: pageRead?.token,
     });
   }
   return plan.truncated ? { ...result, input_truncated: plan.truncated } : result;
@@ -813,7 +810,7 @@ async function runSegmentedPipeline(parsedPage: ParsedPageInput, pageId: number,
   const { getFactsExtractionModel } = await import('./extract.ts');
   const { runSegmentedBackstop } = await import('./backstop-segments.ts');
   const { results, stop } = await runSegmentedBackstop<PipelineResult>({ engine: ctx.engine, page: { id: pageId, body_storage: 'segmented' },
-    edited: await readUnreadMark(ctx.engine, ctx.sourceId, parsedPage.slug) !== null,
+    unreadToken: (await readUnreadMark(ctx.engine, ctx.sourceId, parsedPage.slug))?.token ?? null,
     model: ctx.model ?? await getFactsExtractionModel(ctx.engine), observation: observationDate ? JSON.stringify(observationDate) : null, signal: abortSignal,
     extract: (text, meta) => runPipelineWithBody({ turnText: text, isDreamGenerated: false, ref: parsedPage.slug, pageSlug: parsedPage.slug, pageFrontmatter: parsedPage.frontmatter, observationDate }, { ...ctx, segmentedWindowKey: meta.windowKey }, abortSignal) });
   const reduced = sumPipelineResults(results);
@@ -824,7 +821,7 @@ function sumPipelineResults(results: readonly PipelineResult[]): PipelineResult 
   const sum = (a?: number, b?: number) => a === undefined && b === undefined ? undefined : (a ?? 0) + (b ?? 0);
   return results.reduce<PipelineResult>((a, b) => ({
     inserted: a.inserted + b.inserted, duplicate: a.duplicate + b.duplicate, superseded: a.superseded + b.superseded,
-    fact_ids: [...a.fact_ids, ...b.fact_ids], entity_slugs: [...new Set([...a.entity_slugs, ...b.entity_slugs])],
+    fact_ids: [...a.fact_ids, ...b.fact_ids], inserted_ids: [...a.inserted_ids ?? [], ...b.inserted_ids ?? []], entity_slugs: [...new Set([...a.entity_slugs, ...b.entity_slugs])],
     skipped_reason: a.skipped_reason ?? b.skipped_reason, write_gate: mergeGateTally(a.write_gate, b.write_gate),
     fence_refused: sum(a.fence_refused, b.fence_refused), would_dedup_same_page: sum(a.would_dedup_same_page, b.would_dedup_same_page), dedup_vetoed: sum(a.dedup_vetoed, b.dedup_vetoed),
     withdrawn_skipped: sum(a.withdrawn_skipped, b.withdrawn_skipped), refused: a.refused || b.refused ? [...a.refused ?? [], ...b.refused ?? []] : undefined,
@@ -885,7 +882,7 @@ async function runPipelineWithBody(
 }
 
 /** The unmanaged pipeline's running counters; `withdrawn_skipped` rides along only once a forgotten claim was skipped. */
-interface PipelineCounts { inserted: number; duplicate: number; superseded: number; fact_ids: number[]; withdrawn_skipped?: number }
+interface PipelineCounts { inserted: number; duplicate: number; superseded: number; fact_ids: number[]; inserted_ids: number[]; withdrawn_skipped?: number }
 
 /** #6506: the unmanaged pipeline counts a skipped forgotten claim the way the managed publisher does (B-10 kept it silent). */
 function countWithdrawnSkip(counts: PipelineCounts): void {
@@ -899,7 +896,7 @@ function countWithdrawnSkip(counts: PipelineCounts): void {
  * source text. `counts` accumulates the run's insert counters.
  */
 async function derivedFactWriter(ctx: FactsBackstopCtx, input: PipelineInput, derivation: Awaited<ReturnType<typeof factsDerivation>>,
-  counts: { inserted: number; duplicate: number; superseded: number; fact_ids: number[] },
+  counts: PipelineCounts,
   originalDedup: OriginalDedupContext) {
   const gateCfg = await derivedGateConfig(ctx.engine);
   const gateInput = derivedGateInput(derivation.trust, ctx.persistenceRequestId);
@@ -917,7 +914,7 @@ async function derivedFactWriter(ctx: FactsBackstopCtx, input: PipelineInput, de
       if (origDup !== null) { counts.duplicate += 1; counts.fact_ids.push(origDup); return null; }
       const result = await tx.insertFact(newFact, { source_id: ctx.sourceId }); // gbrain-allow-direct-insert: the facts backstop's DB-only fallbacks (unparented / thin-client facts, stub-guard or unresolvable targets, a declined fence lane)
       counts.fact_ids.push(result.id);
-      if (result.status === 'inserted') counts.inserted += 1;
+      if (result.status === 'inserted') { counts.inserted += 1; counts.inserted_ids.push(result.id); }
       else if ((result.status as FactInsertStatus) === 'duplicate') { counts.duplicate += 1; return null; }
       else counts.superseded += 1;
       await recordTaintEdges(tx, { table: 'facts', id: result.id, sourceId: ctx.sourceId }, derivation.inputs);
@@ -1229,7 +1226,7 @@ async function runPipelineBodyInner(
       visibility, input.pageSlug, { withdrawn: 'skip', originalSubjects: binding.originalSubjects }) : null);
   }
 
-  const counts: PipelineCounts = { inserted: 0, duplicate: dropped.length, superseded: 0, fact_ids: [...dropped] };
+  const counts: PipelineCounts = { inserted: 0, duplicate: dropped.length, superseded: 0, fact_ids: [...dropped], inserted_ids: [] };
   let wouldDedupSamePageCount = 0, dedupVetoedCount = 0; const dedupVetoMode = await readDedupVetoMode(ctx.engine);
   const originalDedup = await resolveBackstopOriginalDedup(ctx, dedupVetoMode);
   const writer = await derivedFactWriter(ctx, input, derivation, counts, originalDedup);
@@ -1491,7 +1488,7 @@ async function runPipelineBodyInner(
     counts.inserted += result.inserted;
     if (result.withdrawnSkipped) counts.withdrawn_skipped = (counts.withdrawn_skipped ?? 0) + result.withdrawnSkipped;
     if (result.duplicateIds?.length) { counts.duplicate += result.duplicateIds.length; counts.fact_ids.push(...result.duplicateIds); }
-    counts.fact_ids.push(...result.ids);
+    counts.fact_ids.push(...result.ids); counts.inserted_ids.push(...result.ids);
     if (result.inserted > 0) fencedSlugs.add(slug);
   }
 

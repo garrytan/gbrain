@@ -120,7 +120,7 @@ src/core/connectors/api-source.ts	markdownContentHash	call:contentHash	INLINE	GS
 src/core/connectors/api-source.ts	publishConnectorPage	call:serializePageToMarkdown	INLINE	GST-5495: staged unmanaged-Git publish calls assertInlineBody before preserving private/readable_by frontmatter into an inline DB-only page
 src/core/connectors/api-source.ts	publishConnectorPage	field	INLINE	GST-5495: staged unmanaged-Git publish calls assertInlineBody before scanning existing compiled_truth/timeline for private fences
 src/core/connectors/api-source.ts	reportUnreadEdits	field	INLINE	#13133: counts the windows of an edited page to say what is not read again; a segmented page gets its own line before its body is read
-src/core/connectors/api-source.ts	settleUpdatedFacts	field	INLINE	#13133: the parsed render about to be published (Markdown the connector built), never a stored page
+src/core/connectors/api-source.ts	updateOf	field	INLINE	#13133: the parsed render about to be published (Markdown the connector built), never a stored page
 src/core/connectors/fence-carry.ts	carryStoredFences	call:serializePageToMarkdown	INLINE	moved from google/sweep-shared.ts: asserts inline (assertInlineBody); importRendered refuses a segmented page first
 src/core/connectors/fence-carry.ts	carryStoredFences	field	INLINE	moved from google/sweep-shared.ts: asserts inline (assertInlineBody); importRendered refuses a segmented page first
 src/core/content-repair/judgment.ts	judgmentParticipant	field	STREAM	
@@ -299,6 +299,7 @@ src/core/extract-takes-from-pages.ts	extractTakesFromPages	sql	STREAM	length(COA
 src/core/extract-timeline-from-meetings.ts	extractTimelineFromMeetings	field	STREAM	
 src/core/extract-timeline-from-meetings.ts	extractTimelineFromMeetings	sql	STREAM	
 src/core/extract/receipt-writer.ts	writeReceipt	call:putPage	INLINE	
+src/core/extraction-watermark.ts	markPageRead	sql	SEGW	#13133: reads NULL for a segmented page; an inline page's text is hashed so the next read starts after it
 src/core/facts-fence.ts	factsFenceSection	field	SEGW	
 src/core/facts-fence.ts	factsFenceSections	field	SEGW	
 src/core/facts-fence.ts	factsFenceView	field	INLINE	inline arm; a segmented page reads its fences from its marker segments (segmentedFactsFenceView)
@@ -341,6 +342,8 @@ src/core/facts/relink-publish.ts	prepareRelinkMutation	call:serializePageToMarkd
 src/core/facts/relink-publish.ts	prepareRelinkMutation	field	SEGW	
 src/core/facts/retire.ts	connectorPublicationUpdate	field	INLINE	#13133: the parsed page a managed publication installs, never a stored page
 src/core/facts/retire.ts	recordConnectorUpdate	field	INLINE	#13133: compares the page a publication replaced with its new text; a managed snapshot holds a segmented page's stored text whole, and an unmanaged import refuses to update a segmented page first
+src/core/facts/retire.ts	rewrites	field	INLINE	#13133: compares the page an update replaces with its new text; a managed snapshot holds a segmented page's stored text whole, and an unmanaged import refuses to update a segmented page first
+src/core/facts/retire.ts	beginConnectorPageRead	field	INLINE	#13133: checks that the page still says the text an extraction read; a segmented page is read in parts by facts-maintenance.ts, which checks its revision
 src/core/facts/subject-infer-write.ts	targetFenceClean	field	INLINE	the body materializedSnapshot read back within PAGE_MAX_BYTES on the managed path; a segmented page over the ceiling or on the unmanaged path is refused before any read
 src/core/facts/unfenced-facts.ts	auditUnadoptableFacts	call:serializePageToMarkdown	SEGW	
 src/core/facts/unfenced-facts.ts	fenceDatabaseOnlyPage	call:serializePageToMarkdown	SEGW	

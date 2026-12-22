@@ -188,12 +188,14 @@ export async function forgetFactInFence(
      * re-extraction of the current source may assert the claim again.
      */
     retired?: string;
+    /** Not a forget: the fact stays active and becomes private, in its row and in its fence, with the page it came from. */
+    makePrivate?: true;
   } = {},
 ): Promise<ForgetFactResult> {
   const reason = opts.reason ?? 'forgotten';
   const today = todayUtc();
   const supersession = opts.supersededBy;
-  const strike = (fact: ParsedFact) => supersession
+  const strike = (fact: ParsedFact): ParsedFact => opts.makePrivate ? { ...fact, visibility: 'private' } : supersession
     ? supersededFact(fact, today, supersession.rowNum, supersession.validUntil && formatFenceDate(supersession.validUntil))
     : opts.retired !== undefined ? retiredFact(fact, today, opts.retired) : withdrawnFact(fact, today, reason);
 
@@ -220,9 +222,14 @@ export async function forgetFactInFence(
   // page lock before the strike still reads the row as active and reactivates it, so `reassertExpiry` runs first under
   // that lock: it restores this call's expiry, or reports the lost race (another forget expired the reactivated row
   // first, or the row left a world-only call's scope) and the strike does not run.
-  const expiresOnly = supersession !== undefined || opts.retired !== undefined;
+  const expiresOnly = supersession !== undefined || opts.retired !== undefined || opts.makePrivate === true;
   let reassertExpiry = async (): Promise<ReassertOutcome> => true;
-  if (expiresOnly) {
+  if (opts.makePrivate) {
+    // Under the page lock it runs again: a reconcile of the page as it was would have made the row public again.
+    const hide = () => maintenanceTransaction(engine, tx => tx.executeRaw(`UPDATE facts SET visibility = 'private' WHERE id = $1 AND source_id = $2 AND expired_at IS NULL RETURNING id`, [factId, row.source_id]));
+    if (!(await hide()).length) return { ok: false, path: 'already_expired', reason };
+    reassertExpiry = async () => (await hide()).length ? true : 'already_expired';
+  } else if (expiresOnly) {
     const expire = (tx: BrainEngine, validUntil: string | null) => tx.executeRaw<{ valid_until: Date | string; token: string }>(
       `UPDATE facts SET valid_until = COALESCE($2::timestamptz, GREATEST(valid_from, LEAST(COALESCE(valid_until, now()), now()))), expired_at = now()
         WHERE id = $1 AND source_id = $3 AND ($4::boolean = false OR visibility = 'world') AND expired_at IS NULL
