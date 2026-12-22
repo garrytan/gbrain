@@ -76,9 +76,10 @@ describe('CI runner routing', () => {
     expect(load('scale-tier.yml').jobs.scale!['runs-on']).toBe(pooled);
     expect(load('production-soak.yml').jobs.plan!['runs-on']).toBe('ubuntu-latest');
     expect(load('production-soak.yml').jobs.soak!['runs-on']).toBe(normal);
-    // rust-engine.yml keeps the short/planning Linux jobs on free ubuntu-latest and pins linux-addon to free
+    // rust-engine.yml keeps the short Linux jobs nothing waits long for on free ubuntu-latest and pins linux-addon to free
     // ubuntu-24.04 so its dynamically linked .node cdylib matches the Ubuntu 24.04 / glibc 2.39 Ubicloud consumers.
-    // Only the 3 long Linux jobs (addon linux-x64-glibc, shadow-follow, shadow-follow-pg) use fork-guarded Ubicloud 8-core expressions.
+    // The 4 long Linux jobs (checks, addon linux-x64-glibc, shadow-follow, shadow-follow-pg) use fork-guarded Ubicloud 8-core
+    // expressions; scope, reuse-join and rust-engine-tree, which start and end a run, use 2-core ones.
     const rustJobs = load('rust-engine.yml').jobs;
     const staticRustJobs: Record<string, string> = {};
     for (const [name, job] of Object.entries(rustJobs)) {
@@ -87,13 +88,9 @@ describe('CI runner routing', () => {
       staticRustJobs[name] = runner;
     }
     expect(staticRustJobs).toEqual({
-      checks: 'ubuntu-latest',
       'keyword-goldens': 'ubuntu-latest',
       'linux-addon': 'ubuntu-24.04',
-      'reuse-join': 'ubuntu-latest',
       'rust-engine-reused': 'ubuntu-latest',
-      'rust-engine-tree': 'ubuntu-latest',
-      scope: 'ubuntu-latest',
       'without-rust': 'ubuntu-latest',
     });
     // Push-triggered workflows with cancel-in-progress: true key push runs by github.sha so master pushes never cancel each other.
@@ -185,7 +182,7 @@ describe('CI runner routing', () => {
     expect(load('e2e.yml').jobs['coverage-full-report']!['runs-on']).toBe(report);
   });
 
-  test('rust-engine.yml routes only the 3 long Linux jobs to ubicloud-standard-8 on trusted garrytan/gbrain runs and fails closed to ubuntu-latest on forks', () => {
+  test('rust-engine.yml routes its long, first and last Linux jobs to Ubicloud on trusted garrytan/gbrain runs and fails closed to ubuntu-latest on forks', () => {
     const rustJobs = load('rust-engine.yml').jobs;
     const ghaNullSafe = (expr: string, ctx: Record<string, unknown>) => {
       const jsExpr = expr
@@ -245,11 +242,12 @@ describe('CI runner routing', () => {
       { label: 'pull_request_target event', github: { repository: 'garrytan/gbrain', event_name: 'pull_request_target', event: {} } },
     ];
 
-    for (const jobName of ['shadow-follow', 'shadow-follow-pg'] as const) {
+    const routed = { checks: pooled, 'shadow-follow': pooled, 'shadow-follow-pg': pooled, scope: small, 'reuse-join': small, 'rust-engine-tree': small };
+    for (const [jobName, runner] of Object.entries(routed)) {
       const expr = rustJobs[jobName]!['runs-on']!;
       expect(expr.startsWith('${{'), jobName).toBe(true);
       for (const tc of trustedContexts) {
-        expect(ghaNullSafe(expr, { github: tc.github }), `${jobName}: ${tc.label}`).toBe(pooled);
+        expect(ghaNullSafe(expr, { github: tc.github }), `${jobName}: ${tc.label}`).toBe(runner);
       }
       for (const tc of untrustedContexts) {
         expect(ghaNullSafe(expr, { github: tc.github }), `${jobName}: ${tc.label}`).toBe('ubuntu-latest');
