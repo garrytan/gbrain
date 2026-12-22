@@ -28,6 +28,7 @@ import { runEngineInstall } from '../src/commands/engine-install.ts';
 import { configuredBrainUsesRust, warnRustEngineRetiredAfterUpgrade } from '../src/commands/rust-addon-upgrade.ts';
 import type { EngineConfig } from '../src/core/types.ts';
 import { VERSION as GBRAIN_VERSION } from '../src/version.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 const VERSION = '9.9.9.9';
 const TARGET = 'linux-x64-glibc';
@@ -68,9 +69,7 @@ const versionParts = (v: string) => v.split('.').map(Number);
 describe('gbrain engine install rust', () => {
   test('refuses, names the last release and the way back, and changes nothing', async () => {
     const home = tmp();
-    const saved = process.env.GBRAIN_HOME;
-    process.env.GBRAIN_HOME = home;
-    try {
+    await withEnv({ GBRAIN_HOME: home }, async () => {
       const plain = await install(['rust']);
       expect(plain).toMatchObject({ exit: 1, out: '' });
       for (const said of ['rust_engine_retired', RELEASE, 'Nothing was opened, downloaded or changed', 'gbrain init --pglite', 'gbrain import', 'archive/legacy-rust-engine', 'scripts/recover-rust-brain.ts']) expect(plain.err).toContain(said);
@@ -81,9 +80,7 @@ describe('gbrain engine install rust', () => {
       expect(doc.message).toContain(RELEASE);
       expect(doc.suggestion).toContain('gbrain init --pglite');
       expect(existsSync(join(home, '.gbrain'))).toBe(false);
-    } finally {
-      if (saved === undefined) delete process.env.GBRAIN_HOME; else process.env.GBRAIN_HOME = saved;
-    }
+    });
   });
 
   test('--from is refused the same way; another engine is a usage error; --help explains', async () => {
