@@ -56,12 +56,18 @@ export function hidesText(body: string): boolean {
   return hiddenText(body).length > 0;
 }
 
+/** #13053: a new page over a soft-deleted one would replace text only restore_page can bring back. */
+function deletedPageRefusal(slug: string) {
+  return opError('invalid_params', `A deleted page named ${slug} can still be restored, and it holds text that remote reads hide. Writing here would lose that text for good. Restore it with restore_page and then edit it, save under another name, or wait until the deleted page is purged (72 hours after the delete by default). If you cannot restore pages, ask the owner to do it.`,
+    'Restore the page with restore_page and edit it, or write to another slug.');
+}
+
 /**
  * #13053: what a remote replacement of one page section stores. Every piece of text the read hid is still there, in
  * order, each with its own copy, still quoted or still live as it was; otherwise the write is refused. A live takes
  * fence the replacement omits is put back (preserveProtectedTakes), and live facts rows are merged by the import.
  */
-export function preserveHiddenText(incoming: string, stored: string, page: { slug: string; source_id: string }): string {
+export function preserveHiddenText(incoming: string, stored: string, page: { slug: string; source_id: string; deleted_at?: unknown }): string {
   const sent = sanitizeText(incoming);
   const kept = preserveProtectedTakes(sent, stored);
   if (fence(kept)?.read !== fence(stored)?.read) {
@@ -73,6 +79,7 @@ export function preserveHiddenText(incoming: string, stored: string, page: { slu
     let have = pieces.shift();
     while (have && !(want.tail ? have.tail && have.text.startsWith(want.text) && have.marks.startsWith(want.marks) : have.text === want.text && have.marks === want.marks)) have = pieces.shift();
     if (have) continue;
+    if (page.deleted_at != null) throw deletedPageRefusal(page.slug);
     if (want.marks.startsWith('r')) throw unparsedFenceRefusal({ compiled_truth: stored }, 'facts', page.slug, page.source_id);
     throw opError('invalid_params', 'This page quotes a facts fence marker inside markdown code, and this write would drop text that remote reads hide. Use edit_page with edits to change the text you can read.',
       'Use edit_page with edits, or ask the user to replace the page locally on the brain host (gbrain put).',
@@ -87,8 +94,9 @@ export async function hasSplitFactsFence(engine: Pick<BrainEngine, 'readManifest
 }
 
 /** #13053: no remote read holds the whole of such a page, so text a caller sends to replace it cannot keep that fence. */
-export async function assertNoSplitFacts(engine: BrainEngine, page: { id: number; slug: string; body_storage?: string | null } | null | undefined): Promise<void> {
+export async function assertNoSplitFacts(engine: BrainEngine, page: { id: number; slug: string; body_storage?: string | null; deleted_at?: unknown } | null | undefined): Promise<void> {
   if (page?.body_storage !== 'segmented' || !await hasSplitFactsFence(engine, Number(page.id))) return;
+  if (page.deleted_at != null) throw deletedPageRefusal(page.slug);
   throw opError('invalid_params', `The facts table of ${page.slug} is too large for one read window, so remote reads leave it out and sending the whole page back would delete it. Use edit_page to change the text around it, or append_page to add text.`,
     'Use edit_page or append_page, or ask the user to replace the page locally on the brain host (gbrain put).');
 }

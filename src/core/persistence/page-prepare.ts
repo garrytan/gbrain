@@ -1231,7 +1231,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
     // #13053: only these store text from the caller; every other write composes the page from the stored text and keeps what reads hide.
     const sent=!preparedIntent && ['put_page','capture','edit_page','revert_version'].includes(row.operation);
     if (sent && row.operation!=='edit_page') await assertNoSplitFacts(engine,snapshot?.page);
-    const keep=(next:string,prior:string)=>sent ? preserveHiddenText(next,prior,row) : preserveProtectedTakes(next,prior);
+    const keep=(next:string,prior:string)=>sent ? preserveHiddenText(next,prior,snapshot?.page ?? row) : preserveProtectedTakes(next,prior);
     const compiled_truth=keep(parsed.compiled_truth,snapshot?.page.compiled_truth??''), timeline=keep(parsed.timeline??'',snapshot?.page.timeline??'');
     if (compiled_truth!==parsed.compiled_truth || timeline!==(parsed.timeline??'')) content=serializePageToMarkdown({
       ...(snapshot?.page??{id:0,source_id:row.source_id,created_at:new Date(),updated_at:new Date()}),...parsed,compiled_truth,timeline},parsed.tags);

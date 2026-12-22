@@ -674,6 +674,42 @@ for (const backend of testBackends()) {
       }, 60_000);
     });
 
+    test('a write over a deleted page with hidden text says how to get it back, only to a caller who could read it', async () => {
+      const large = paragraphs('Intro.', facts(factRow(1, 'Hidden claim').replace('| note |  |', `| note | ${'context words '.repeat(78_500)} |`)));
+      await engine.setConfig('pages.segmented_storage', 'true');
+      await engine.setConfig('pages.segment_threshold_bytes', String(512 * 1024));
+      for (const [slug, body] of [['notes/deleted-quoted-example', HIDING_PAGES['inline mention above prose']!], ['notes/deleted-split-example', large]] as const) {
+        expect((await upload(slug, doc(body), 'create', false)).ok).toBe(true);
+        const before = await stored(slug);
+        await succeed('delete_page', { slug, expected_revision: await revision(slug) });
+        const deleted = async () => {
+          const { page, revision: rev } = (await engine.readPageSnapshot(slug, { sourceId: 'default', includeDeleted: true }))!;
+          return { id: page.id, revision: rev, deleted: page.deleted_at != null };
+        };
+        const tombstone = await deleted();
+        expect(tombstone.deleted).toBe(true);
+        for (const op of ['put_page', 'capture']) {
+          const out = await call(op, { slug, content: doc('New page.'), expected_revision: tombstone.revision });
+          expect({ op, ok: out.ok, code: out.code }).toEqual({ op, ok: false, code: 'invalid_params' });
+          expect(String(out.json.message)).toMatch(/can still be restored.*restore_page.*another name.*purged.*ask the owner/);
+          expect(out.text).not.toContain('edit_page with edits');
+        }
+        expect(await deleted()).toEqual(tombstone);
+        await succeed('restore_page', { slug, expected_revision: tombstone.revision });
+        expect((await stored(slug)).truth).toBe(before.truth);
+      }
+
+      const hidden = 'notes/deleted-private-example';
+      await seed(hidden, doc(HIDING_PAGES['inline mention above prose']!).replace('type: note', 'type: note\nvisibility: private'));
+      await succeed('delete_page', { slug: hidden, expected_revision: await revision(hidden) }, false);
+      const tombstone = (await engine.readPageSnapshot(hidden, { sourceId: 'default', includeDeleted: true }))!;
+      for (const op of ['put_page', 'capture']) for (const expected_revision of [undefined, tombstone.revision]) {
+        const out = await call(op, { slug: hidden, content: doc('New page.'), ...(expected_revision ? { expected_revision } : {}) });
+        expect({ op, ok: out.ok, code: out.code }).toEqual({ op, ok: false, code: 'page_not_found' });
+        expect(out.text).not.toMatch(/deleted|restore/i);
+      }
+    }, 120_000);
+
     test('every remote write operation gives its listed answer on a page with hidden text', async () => {
       expect([...new Set([...PAGE_WRITES.map(write => write.op), ...Object.values(OTHER_MUTATIONS).flat()])].sort())
         .toEqual(operations.filter(op => op.mutating && !op.localOnly).map(op => op.name).sort());

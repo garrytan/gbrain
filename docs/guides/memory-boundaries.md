@@ -477,7 +477,8 @@ readers. A remote write that sends a page's text and would drop hidden
 text (that tail, or a facts example quoted in code) is refused with `invalid_params` (`upload_protected_content` over 24 MiB).
 Remote `append_page` keeps it, and `edit_page` with `edits` still changes the
 text above a quoted facts marker. Writes that send no page text (tags, links,
-timeline entries, facts, restore) keep it too. Sync applies the file as its author left it. The boundary only ever changes toward hiding more; a
+timeline entries, facts, restore) keep it too. A soft-deleted page with hidden text
+refuses a new page under its name until it is restored or purged. Sync applies the file as its author left it. The boundary only ever changes toward hiding more; a
 remote reader that cannot see the tail of a page that quotes the marker is
 seeing that rule, not a bug. To publish such a page remotely, write the marker
 in a form the scanner does not match (split it, or describe it) or move the
