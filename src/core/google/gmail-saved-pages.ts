@@ -76,8 +76,11 @@ export function savedPagesRewriteTier(pages: SourceEmailPage[], thread: GmailThr
   return duplicates || pages.some((p) => holdsRemovedMessage(p, thread)) ? (listed ? 'private' : 'record') : null;
 }
 
-/** A rendered message starts at its heading and citation. A body cannot forge that pair: `neutralizeOutsideText` escapes `[Source:`. */
-const MESSAGE_START = /^(?=\\?## .*\n\n\[Source: email ")/m;
+/**
+ * A rendered message starts at its heading (more than one line on a page saved while a sender could break it) and its
+ * citation. A body cannot forge a citation: `neutralizeOutsideText` escapes `[Source:`.
+ */
+const MESSAGE_START = /^(?=\\?## .*\n(?:.+\n)*\n(?:\[Source: email "|Gmail message link unavailable\.$))/m;
 
 /** The saved section of each message gbrain.io left the body out of (`omitted`), so a re-render keeps text the answer does not carry. */
 export async function savedMessageSections(deps: GoogleSyncDeps, pages: SourceEmailPage[], thread: GmailThreadData): Promise<Map<string, string>> {
@@ -88,7 +91,7 @@ export async function savedMessageSections(deps: GoogleSyncDeps, pages: SourceEm
     const saved = await wholeBodySnapshot(deps.engine, await deps.engine.readPageSnapshot(slug, { sourceId: deps.sourceId }), 'Gmail saved message sections');
     const body = stripTakesFence(stripFactsFence(saved?.page.compiled_truth ?? '')).replace(/(?:\n## (?:Facts|Takes)\s*)+$/, '\n');
     for (const section of body.split(MESSAGE_START)) {
-      const cite = section.split('\n', 3)[2] ?? '';
+      const cite = /^\[Source: email ".*$/m.exec(section)?.[0] ?? '';
       const message = omitted.find((m) => cite.endsWith(`#inbox/${m.id})`));
       // A section that swallowed the message after it is not used: that message may be the removed one.
       const single = section.split('\n[Source: email "').length === 2 && !section.includes(GMAIL_NO_LINK_LINE);

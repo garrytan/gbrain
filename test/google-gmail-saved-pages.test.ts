@@ -292,24 +292,26 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     expect((await box.only()).compiled_truth).toContain('Foxgloves');
     await box.sync([cut({ omitted: true }), { ...second, labels: ['TRASH'] }, cut({ id: '18ffb00000000003', ms: NOW - 3_600_000, body: 'Another offer.' })]);
     const page = await box.only();
-    expect(page.compiled_truth).toContain('Another offer.');
+    for (const text of ['Marigolds', 'Another offer.']) expect(page.compiled_truth).toContain(text);
     await box.expectTextGone(page, 'Foxgloves');
   }), 120_000);
 
-  test('a trashed message leaves a page that records no message ids, in a conversation gbrain.io cut to fit', () => each(mode, async (engine) => {
+  test('a trashed message leaves a page saved with a two-line heading and no message ids, in a conversation gbrain.io cut to fit', () => each(mode, async (engine) => {
     const promo = ['INBOX', 'CATEGORY_PROMOTIONS'];
+    const second = m2({ from: 'Shop Deals <deals@shop.example.invalid>' });
     const newest = cut({ id: '18ffb00000000003', ms: NOW - 3 * DAY, body: 'Another offer.', labels: [...promo, 'STARRED'] });
     const peer = m2({ tid: '17ffb000000000ff', id: '18ffb000000000ff', to: OWNER, ms: NOW - 2 * DAY, body: 'Hello.' });
-    const box = await mailbox(engine, mode, [cut(), m2({ labels: promo }), newest, peer], { access: 'gbrainio' });
+    const box = await mailbox(engine, mode, [cut(), { ...second, labels: promo }, newest, peer], { access: 'gbrainio' });
     await box.sync();
     const { slug } = await box.only();
     await disposePersistenceConsumer(engine);
     await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
-    await engine.executeRaw("UPDATE pages SET frontmatter = frontmatter - 'message_ids' WHERE source_id=$1 AND slug=$2", [box.id, slug]);
+    await engine.executeRaw("UPDATE pages SET compiled_truth = replace(compiled_truth, 'Shop Deals', E'Shop\\nDeals'), frontmatter = frontmatter - 'message_ids' WHERE source_id=$1 AND slug=$2", [box.id, slug]);
     const stored = (await engine.readPageSnapshot(slug, { sourceId: box.id }))!;
     writeFileSync(join(box.dir, `${slug}.md`), serializePageToMarkdown(stored.page, stored.tags));
     if (mode === 'managed') await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
-    await box.sync([cut({ omitted: true }), m2({ labels: ['TRASH'] }), { ...newest, labels: promo }, cut({ id: '18ffb00000000004', ms: NOW - 1_800_000, body: 'A last offer.' }), peer]);
+    expect((await box.only()).compiled_truth).toContain('## Shop\nDeals');
+    await box.sync([cut({ omitted: true }), { ...second, labels: ['TRASH'] }, { ...newest, labels: promo }, cut({ id: '18ffb00000000004', ms: NOW - 1_800_000, body: 'A last offer.' }), peer]);
     const page = await box.only();
     expect(page.compiled_truth).toContain('Marigolds');
     await box.expectTextGone(page, 'Foxgloves');
