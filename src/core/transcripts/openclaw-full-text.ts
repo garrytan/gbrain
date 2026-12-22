@@ -39,6 +39,8 @@ export interface ArchiveGap {
 export const HISTORY_MAX_CHARS = 500_000;
 const MESSAGE_MAX_CHARS = 8_000_000;
 const LOG_LIMIT = 1000;
+/** A listed text shorter than this is the whole message; a longer one can be only its opening. */
+const SHORT_PREVIEW = 200;
 const SEARCH_LIMIT = 25;
 /** A row OpenClaw shows in no chat is stored at most this long after the time it carries. */
 const STORED_WITHIN_MS = 5_000;
@@ -169,9 +171,9 @@ export async function readEarlierStretches(opts: {
   const said = new Map<string, number>();
   const heard = (rows: GatewayRow[]) => { for (const r of rows.filter(spoken)) { const key = at({ role: r.role, at: timeOf(r) }); said.set(key, (said.get(key) ?? 0) + 1); } };
   heard(view);
-  /** The different texts listed with one role and time: a reset can stand between two of them. */
+  /** The different messages listed with one role and time: a reset can stand between two of them. Two long ones can share their preview. */
   const listedAt = new Map<string, Set<string>>();
-  for (const e of listed) listedAt.set(at(e), (listedAt.get(at(e)) ?? new Set()).add(e.text));
+  listed.forEach((e, i) => listedAt.set(at(e), (listedAt.get(at(e)) ?? new Set()).add(e.text.length < SHORT_PREVIEW ? e.text : String(i))));
   const spans = view.length ? [view] : [];
   const stretches: GatewayRow[][] = [];
   const hidden = new Set<LogEntry>();

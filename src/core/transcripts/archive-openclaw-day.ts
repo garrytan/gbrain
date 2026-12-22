@@ -283,8 +283,10 @@ async function settle(engine: BrainEngine, opts: OpenClawDayOpts, source: DaySou
       if (p.others || (!p.ours && sum !== part.was.sum)) changed.add(p.slug);
       return 'old';
     }
+    // The write reached this page, so any other text is a person's, the one from before the write too.
+    if (part.was?.sum) return p.ours && sum !== part.was.sum ? 'new' : 'edited';
     if (p.others) return 'edited';
-    if (part.was?.sum !== undefined) return p.ours || (sum !== null && sum === part.was.sum) ? 'old' : 'edited';
+    if (part.was?.sum === null) return p.ours ? 'old' : 'edited';
     return p.ours ? 'new' : 'edited';
   });
   const present = states.every(s => s === 'new' || s === 'edited');

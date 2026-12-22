@@ -345,6 +345,20 @@ for (const backend of testBackends()) for (const mode of ['database', 'coordinat
       expect((await archive()).written).toBe(0);
     });
 
+    if (mode === 'database') test('a page put back to its text from before an interrupted write stays that way', async () => {
+      const s = sim.session();
+      sim.say(s, '2026-11-10T08:00:00Z', 'user', 'apples');
+      await archive();
+      const [before] = await dayPages();
+      sim.say(s, '2026-11-10T09:00:00Z', 'user', 'berries');
+      await crash();
+      await said('apples', 'berries');
+      await engine.executeRaw('UPDATE pages SET compiled_truth = $1 WHERE slug = $2', [before!.body, before!.slug]);
+      sim.say(s, '2026-11-10T10:00:00Z', 'user', 'cherries');
+      for (let i = 0; i < 2; i++) expect((await archive()).errors).toEqual([]);
+      await said('apples', 'cherries');
+    });
+
     test('an edited page is left alone when a hold on its day ends, and by a release that knows nothing of further parts', async () => {
       const s = sim.session();
       sim.say(s, '2026-11-10T08:00:00Z', 'user', 'apples');
@@ -786,15 +800,15 @@ describe('the reader against other Gateways', () => {
     hidden.hidden.add(hidden.say(s, '2026-11-10T08:00:02Z', 'user', 'call me internally'));
     hidden.say(s, '2026-11-10T08:00:03Z', 'user', 'about something else');
     expect(await read(hidden)).toEqual({ gaps: ['archive_messages_unread'], texts: ['about something else'] });
-    for (const lost of [true, false]) {
+    for (const opening of ['', 'shared opening '.repeat(150)]) for (const lost of [true, false]) {
       const sim = new OpenClawSim();
       const same = sim.session();
-      const first = sim.say(same, '2026-11-10T08:00:00Z', 'user', 'plan the garden');
+      const first = sim.say(same, '2026-11-10T08:00:00Z', 'user', opening + 'plan the garden');
       if (lost) sim.unreadable.add(first);
       sim.say(same, '2026-11-10T08:00:00Z', 'reset');
-      sim.say(same, '2026-11-10T08:00:00Z', 'user', 'book the train');
+      sim.say(same, '2026-11-10T08:00:00Z', 'user', opening + 'book the train');
       const { gaps, texts } = await read(sim);
-      expect(texts).toEqual([...(lost ? [] : ['plan the garden']), 'book the train']);
+      expect(texts).toEqual([...(lost ? [] : [opening + 'plan the garden']), opening + 'book the train']);
       expect(gaps.length > 0).toBe(lost);
     }
   });
