@@ -312,6 +312,8 @@ run retries. Checked against OpenClaw 2026.10.9, 2026.11.3 and 2026.12.17.
 - **What was said before `/new` or `/reset`.** Both keep the session id, and the history then starts at the reset.
   gbrain finds the earlier messages with `sessions.usage.logs` and `sessions.search` and reads their part of the history
   too. OpenClaw lists the newest 1,000 messages of a session this way.
+  A search carries up to twelve words of a message on the `openclaw` command line, where other programs on the machine can
+  see them; anything that looks like a secret is left out.
 
 When OpenClaw has text it doesn't return, the run archives everything else and exits 1: `archive_message_cut` names a
 day that holds only the opening of a long message, and `archive_messages_unread` a day with messages gbrain could not
@@ -322,7 +324,7 @@ reach. An OpenClaw that refuses to list its archived sessions gets a note in `ru
 newest first within the usual limits, and writes the missing text into their pages, each message once. New text waits for
 the same approval as any backfill before it is embedded (`gbrain embed --held`), so nothing is paid for on its own. To do
 it now, run `gbrain transcripts archive backfill --from <day>`. If OpenClaw could not answer in full, the pass asks again
-once a day, up to seven times. What OpenClaw no longer has can't come back.
+once a day, and after a week once a week. What OpenClaw no longer has can't come back.
 
 **Pages you changed stay yours.** A day whose page you deleted is not written again; restore the page to go on archiving
 that day. If you edited a page, the archive leaves it as it is, and later messages of that day follow in a further
@@ -330,7 +332,7 @@ part (`-p2`, `-p3`), each written once and not changed again. The same happens w
 the page has. Such a day reports `kept` until there is something new to add.
 
 A run that stopped halfway through a day is finished by the next one. It reads the pages first, so what you changed or
-deleted in between stays that way.
+deleted in between stays that way. In a git checkout, a file you changed is yours to commit.
 
 Each `openclaw gateway call` is a new process, and starting one takes far longer than the Gateway takes to answer,
 so gbrain asks for the largest history page the Gateway gives (1,000 messages within 4 MiB; OpenClaw before 2026.11

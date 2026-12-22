@@ -3,6 +3,7 @@
 import type { Action } from '../agent-output.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { ArchiveRunResult } from './archive.ts';
+import { thisMachine } from './archive-day-pages.ts';
 import { SESSIONS_UNLISTED } from './openclaw-gateway.ts';
 
 /** What the last run that read each reader found, per source: status and doctor report it without reading again. */
@@ -16,8 +17,8 @@ export interface ArchiveReadRecord {
   conversations?: number;
   newest?: string;
   error?: { at: string; code: string; message: string; fix?: Action };
-  /** When a run last archived everything this reader has for it: what was said before then needs no second look. */
-  clean_at?: string;
+  /** By machine (thisMachine), when a run last archived everything this reader has for it: what was said before then needs no second look. */
+  clean_at?: Record<string, string>;
 }
 
 export async function readArchiveReads(engine: BrainEngine, sourceId: string): Promise<Record<string, ArchiveReadRecord>> {
@@ -36,5 +37,5 @@ export async function recordCleanRead(engine: BrainEngine, result: ArchiveRunRes
   const record = await readArchiveReads(engine, result.source_id);
   const read = record['openclaw-gateway'];
   if (read?.at !== now.toISOString()) return;
-  await engine.setConfig(LAST_READ_PREFIX + result.source_id, JSON.stringify({ ...record, 'openclaw-gateway': { ...read, clean_at: read.at } }));
+  await engine.setConfig(LAST_READ_PREFIX + result.source_id, JSON.stringify({ ...record, 'openclaw-gateway': { ...read, clean_at: { ...read.clean_at, [thisMachine()]: read.at } } }));
 }

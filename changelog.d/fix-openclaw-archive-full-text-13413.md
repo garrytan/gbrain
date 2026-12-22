@@ -9,6 +9,6 @@
 - A run that stopped halfway through an OpenClaw day is finished by the next run, without writing over what you changed in between.
 
 ### Changed
-- After the upgrade, upkeep reads older OpenClaw days once more and adds the missing text to their pages, each message once; if OpenClaw could not answer in full, upkeep tries again once a day, up to seven times. The new text is not embedded until you approve it with `gbrain embed --held`. To do it now, run `gbrain transcripts archive backfill --from <day>`.
+- After the upgrade, upkeep reads older OpenClaw days once more and adds the missing text to their pages, each message once; if OpenClaw could not answer in full, upkeep tries again once a day, and after a week once a week. The new text is not embedded until you approve it with `gbrain embed --held`. To do it now, run `gbrain transcripts archive backfill --from <day>`.
 
 <!-- behavior-change: openclaw_archive_full_text_13413 -->

@@ -20,6 +20,7 @@ import { disposePersistenceConsumer, startPersistenceConsumer } from '../src/cor
 import { ARCHIVE_BACKFILL_CAP_KEY, ARCHIVE_TIMEZONE_KEY, readArchiveLedger, runTranscriptArchive, setArchiveEnabled, type ArchiveReader, type ArchiveRunOpts } from '../src/core/transcripts/archive.ts';
 import { ARCHIVE_BACKFILL_STATE_KEY, ARCHIVE_MAINTENANCE_FLOOR_KEY, runArchiveMaintenance } from '../src/core/transcripts/archive-maintenance.ts';
 import { openclawGatewayReader } from '../src/core/transcripts/openclaw-gateway.ts';
+import { readEarlierStretches } from '../src/core/transcripts/openclaw-full-text.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { OpenClawSim, type SimSession } from './helpers/openclaw-gateway-sim.ts';
 import { isolatedPersistencePostgres, persistencePostgresTemplate } from './helpers/persistence-postgres.ts';
@@ -322,6 +323,64 @@ for (const backend of testBackends()) for (const mode of ['database', 'coordinat
       expect((await archive()).written).toBe(0);
     });
 
+    test('a page edited after a write to it was announced and never made keeps the edit, and what the write was to add follows', async () => {
+      const s = sim.session();
+      sim.say(s, '2026-11-10T08:00:00Z', 'user', 'apples');
+      await archive();
+      sim.say(s, '2026-11-10T09:00:00Z', 'user', 'berries');
+      const setConfig = engine.setConfig;
+      let dead = false;
+      engine.setConfig = async function (this: BrainEngine, key: string, value: string) {
+        if (!dead) await setConfig.call(this, key, value);
+        dead ||= key.startsWith('transcripts.archive.ledger.') && !!(JSON.parse(value) as { writing?: unknown }).writing;
+        if (dead) throw new Error('crashed before the page');
+      } as typeof engine.setConfig;
+      try { await archive().catch(() => {}); } finally { delete (engine as { setConfig?: unknown }).setConfig; }
+      await said('apples');
+      await edit((await dayPages())[0]!.slug, body => body + '\n\nmy own note');
+      sim.say(s, '2026-11-10T10:00:00Z', 'user', 'cherries');
+      expect((await archive()).errors).toEqual([]);
+      await said('apples', 'berries', 'cherries');
+      expect(await text()).toContain('my own note');
+      expect((await archive()).written).toBe(0);
+    });
+
+    test('an edited page is left alone when a hold on its day ends, and by a release that knows nothing of further parts', async () => {
+      const s = sim.session();
+      sim.say(s, '2026-11-10T08:00:00Z', 'user', 'apples');
+      sim.say(s, '2026-11-10T08:01:00Z', 'user', 'berries');
+      await archive();
+      await edit((await dayPages())[0]!.slug, body => body.replace('berries', 'my own note'));
+      await archive(undefined, { redact: () => { throw new Error('no redaction today'); } });
+      expect((await readArchiveLedger(engine, 'conversations'))[0]!.held?.code).toBe('archive_redaction_failed');
+      expect((await archive()).days.map(d => d.status)).toEqual(['unchanged']);
+      await said('apples');
+      const [row] = await readArchiveLedger(engine, 'conversations');
+      expect(row!.held).toBeUndefined();
+      sim.say(s, '2026-11-10T09:00:00Z', 'user', 'cherries');
+      await archive();
+      await said('apples', 'cherries');
+      // Releases before kept write no day whose row names a message the source lacks.
+      const [{ value }] = await engine.executeRaw<{ value: string }>("SELECT value FROM config WHERE key LIKE 'transcripts.archive.ledger.%'") as [{ value: string }];
+      const stored = (JSON.parse(value) as { ids: string[] }).ids;
+      expect(stored.length).toBe((await readArchiveLedger(engine, 'conversations'))[0]!.ids!.length + 1);
+      expect(stored).toContain('kept');
+    });
+
+    test('a page edited after a write to it was made and not recorded keeps the edit, and what was removed stays gone', async () => {
+      const s = sim.session();
+      sim.say(s, '2026-11-10T08:00:00Z', 'user', 'apples');
+      await archive();
+      sim.say(s, '2026-11-10T09:00:00Z', 'user', 'berries');
+      await crash();
+      await said('apples', 'berries');
+      await edit((await dayPages())[0]!.slug, body => body.replace(/\n\n\*\*User\*\* [^\n]*berries/, '\n\nmy own note'));
+      sim.say(s, '2026-11-10T10:00:00Z', 'user', 'cherries');
+      expect((await archive()).errors).toEqual([]);
+      await said('apples', 'cherries');
+      expect(await text()).toContain('my own note');
+    });
+
     if (mode === 'database') test('a page edited after a write to it failed keeps the edit, and what the write was to add follows', async () => {
       const s = sim.session();
       sim.say(s, '2026-11-10T08:00:00Z', 'user', 'apples');
@@ -486,12 +545,13 @@ for (const backend of testBackends()) for (const mode of ['database', 'coordinat
       expect(body).not.toContain('long0');
     });
 
-    test('a message OpenClaw returns shorter than before does not come back after it was removed', async () => {
+    for (const left of ['owner edit', '']) test(`a message OpenClaw returns shorter than before does not come back after it was removed ${left ? 'for a note' : 'without a trace'}`, async () => {
       const s = sim.session();
       sim.say(s, '2026-11-10T08:00:00Z', 'user', 'keep this line');
       const id = sim.say(s, '2026-11-10T08:01:00Z', 'assistant', LONG);
       await archive();
-      await localEdit('2026-11-10', LONG, 'owner edit');
+      const block = (await text()).match(/\n\n\*\*Assistant\*\* \([^)]*\): /)![0];
+      await localEdit('2026-11-10', left ? LONG : block + LONG, left);
       sim.refuses.add('chat.history.maxChars');
       sim.unreadable.add(id);
       expect((await archive()).errors.map(e => e.code)).toEqual(['archive_message_cut']);
@@ -500,7 +560,8 @@ for (const backend of testBackends()) for (const mode of ['database', 'coordinat
       sim.unreadable.clear();
       expect((await archive()).errors).toEqual([]);
       expect(await text()).not.toContain('long0');
-      expect(await text()).toContain('owner edit');
+      expect(await text()).toContain('keep this line');
+      expect(await text()).toContain(left);
     });
 
     test('of two long messages named alike in one minute, removing one brings neither back', async () => {
@@ -550,6 +611,32 @@ for (const backend of testBackends()) for (const mode of ['database', 'coordinat
       sim.calls = [];
       expect((await upkeep()).backfill).toBeUndefined();
       expect(sim.calls.filter(([m]) => m === 'sessions.list').length).toBe(2);
+    });
+
+    test('a page embedded before is held before its new text is there, also while the write waits', async () => {
+      await seed();
+      const states = () => engine.executeRaw<{ state: string }>("SELECT DISTINCT b.state FROM page_embedding_budget b JOIN pages p ON p.id = b.page_id WHERE p.slug LIKE 'conversations/openclaw/%'").then(rows => rows.map(r => r.state));
+      await engine.executeRaw("UPDATE page_embedding_budget SET state = 'open', reason = NULL");
+      expect(await states()).toEqual(['open']);
+      const consumer = mode === 'coordinator' ? startPersistenceConsumer(engine, { engine: engine.kind } as never) as unknown as { doTick?: () => Promise<void> } : null;
+      if (consumer) consumer.doTick = async () => {};
+      const result = await archive(undefined, { mode: 'backfill', from: '2026-10-01', to: '2026-10-02', ...(consumer ? { deadlineAtMs: Date.now() + 1_500 } : {}) });
+      expect(result.days.some(d => d.status === (consumer ? 'accepted' : 'written'))).toBe(true);
+      if (!consumer) expect(await states()).toEqual(['held']);
+      else {
+        const waiting = result.days.filter(d => d.status === 'accepted').map(d => d.slug!);
+        expect(await engine.executeRaw('SELECT b.state FROM page_embedding_budget b JOIN pages p ON p.id = b.page_id WHERE p.slug = ANY($1::text[])', [waiting])).toEqual(waiting.map(() => ({ state: 'held' })));
+        delete consumer.doTick;
+      }
+    });
+
+    test('each machine asks its own OpenClaw once', async () => {
+      await seed();
+      await engine.setConfig(ARCHIVE_BACKFILL_STATE_KEY, JSON.stringify({ done: true, at: '2026-10-05T00:00:00.000Z', openclaw_text: { another: 1 }, openclaw_retry: { third: { tries: 2, at: NOW.toISOString() } } }));
+      expect((await upkeep()).backfill?.written).toBe(2);
+      const state = JSON.parse((await engine.getConfig(ARCHIVE_BACKFILL_STATE_KEY))!) as { openclaw_text: Record<string, number>; openclaw_retry: Record<string, unknown> };
+      expect([Object.keys(state.openclaw_text).length, Object.keys(state.openclaw_retry)]).toEqual([2, ['third']]);
+      expect((await upkeep()).backfill).toBeUndefined();
     });
 
     test('a missing Gateway leaves the refetch for later', async () => {
@@ -612,9 +699,11 @@ for (const backend of testBackends()) for (const mode of ['database', 'coordinat
       const record = await upkeep();
       expect(record.backfill?.done).toBe(false);
       expect(record.errors.map(e => e.code)).toContain('archive_messages_unread');
+      for (let day = 11; day <= 18; day++) await upkeep(undefined, `2026-11-${day}T23:00:00Z`);
       sim.refuses.clear();
       sim.unknown.clear();
-      expect((await upkeep(undefined, '2026-11-12T23:00:00Z')).backfill?.done).toBe(true);
+      expect((await upkeep(undefined, '2026-11-19T23:00:00Z')).backfill).toBeUndefined();
+      expect((await upkeep(undefined, '2026-11-26T23:00:00Z')).backfill?.done).toBe(true);
       expect(await text('2026-10-03')).toContain('said in a session put away');
       expect(count(await text('2026-10-02'), HUGE)).toBe(1);
     });
@@ -687,6 +776,48 @@ describe('the reader against other Gateways', () => {
       sim.say(s, '2026-11-10T08:00:02Z', 'user', 'call me about something else');
       expect(await read(sim)).toEqual({ gaps: ['archive_messages_unread'], texts: ['call me about something else'] });
     }
+  });
+
+  test('a hidden message soon after the reset, or one said in the same millisecond, does not stand in for an unread one', async () => {
+    const hidden = new OpenClawSim();
+    const s = hidden.session();
+    hidden.unreadable.add(hidden.say(s, '2026-11-10T08:00:00Z', 'user', 'call me'));
+    hidden.say(s, '2026-11-10T08:00:01Z', 'reset');
+    hidden.hidden.add(hidden.say(s, '2026-11-10T08:00:02Z', 'user', 'call me internally'));
+    hidden.say(s, '2026-11-10T08:00:03Z', 'user', 'about something else');
+    expect(await read(hidden)).toEqual({ gaps: ['archive_messages_unread'], texts: ['about something else'] });
+    for (const lost of [true, false]) {
+      const sim = new OpenClawSim();
+      const same = sim.session();
+      const first = sim.say(same, '2026-11-10T08:00:00Z', 'user', 'plan the garden');
+      if (lost) sim.unreadable.add(first);
+      sim.say(same, '2026-11-10T08:00:00Z', 'reset');
+      sim.say(same, '2026-11-10T08:00:00Z', 'user', 'book the train');
+      const { gaps, texts } = await read(sim);
+      expect(texts).toEqual([...(lost ? [] : ['plan the garden']), 'book the train']);
+      expect(gaps.length > 0).toBe(lost);
+    }
+  });
+
+  test('a search names no secret, and windows that go in a circle end', async () => {
+    const sim = new OpenClawSim();
+    const s = sim.session();
+    const secret = 'sk-' + 'ant-api03-' + 'Zx9'.repeat(12);
+    sim.say(s, '2026-11-10T08:00:00Z', 'user', 'the key for the greenhouse is ' + secret + ' keep it');
+    sim.say(s, '2026-11-10T08:01:00Z', 'reset');
+    sim.say(s, '2026-11-10T08:02:00Z', 'user', 'now');
+    expect((await read(sim)).gaps).toEqual([]);
+    const searches = sim.calls.filter(c => c[0] === 'sessions.search').map(c => String(c[1].query));
+    expect(searches).toEqual(['the key for the greenhouse is']);
+
+    const row = (id: string, seq: number) => ({ role: 'user', content: 'said ' + id, timestamp: 1000, __openclaw: { id, seq } });
+    let calls = 0;
+    const circle = await readEarlierStretches({
+      sessionKey: 'k', view: [{ role: 'system', content: 'reset', timestamp: 3000, __openclaw: { id: 'r', seq: 1, kind: 'reset' } }],
+      call: async method => (method === 'sessions.usage.logs' ? { logs: [{ timestamp: 1000, role: 'user', content: 'said a' }] } : { results: [{ messageId: 'a', role: 'user', timestamp: 1000 }] }),
+      around: async id => { if (++calls > 20) throw new Error('goes on forever'); return id === 'a' ? [row('b', 2), row('a', 3)] : [row('a', 3), row('b', 2)]; },
+    });
+    expect(circle.rows.length).toBe(2);
   });
 
   test('a message OpenClaw hides from the chat on purpose is no gap', async () => {
@@ -782,7 +913,9 @@ for (const backend of testBackends()) describe(`openclaw full text in a git chec
     for (let i = 0; i < 2; i++) expect((await run()).errors).toEqual([]);
     expect(files(slug)).toEqual([['apples'], ['berries'], ['cherries'], null]);
     expect(readFileSync(join(root, slug + '-p4.md'), 'utf8')).toContain('my own note');
-    expect(git('status', '--porcelain')).toBe('');
+    // What a person wrote into a file is theirs to commit.
+    expect(git('status', '--porcelain')).toBe('?? ' + slug + '-p4.md\n');
+    await commit([slug + '-p4.md']);
   });
 
   for (const [name, stop] of [['before its commit', 'commit'], ['after its commit', 'ledger']] as const) test(`a run stopped ${name}: what was said since follows in the same run, and a file deleted since stays deleted`, async () => {
@@ -823,6 +956,67 @@ for (const backend of testBackends()) describe(`openclaw full text in a git chec
     git('commit', '-qm', 'person', '--allow-empty');
     for (let i = 0; i < 2; i++) expect((await run()).days.filter(d => d.status === 'kept').length).toBeGreaterThan(0);
     expect(said()).toEqual(['apples', 'berries']);
+  });
+
+  test('another checkout does not take files that were never committed for deleted ones', async () => {
+    const sim = new OpenClawSim();
+    let halt = true;
+    const run = () => withEnv({ GBRAIN_HOME: root + '-home', DATABASE_URL: databaseUrl, GBRAIN_DATABASE_URL: databaseUrl }, () => runTranscriptArchive(engine, {
+      mode: 'run', readers: [newReader(sim)], now: NOW, commitPaths: (_root, paths) => { if (halt) throw new Error('halted'); return commit(paths); } }));
+    sim.say(sim.session('agent:main:two', 'two-1'), '2026-11-10T08:00:00Z', 'user', 'written elsewhere');
+    const slug = (await run()).days[0]!.slug!;
+    rmSync(join(root, slug + '.md'));
+    const key = (await engine.executeRaw<{ key: string }>("SELECT key FROM config WHERE key LIKE 'transcripts.archive.ledger.%' AND value LIKE $1", ['%' + slug + '%']))[0]!.key;
+    const row = JSON.parse((await engine.getConfig(key))!) as { writing: { filed: string } };
+    expect(row.writing.filed).toBeTruthy();
+    row.writing.filed = 'another:checkout';
+    await engine.setConfig(key, JSON.stringify(row));
+    halt = false;
+    expect((await run()).errors).toEqual([]);
+    expect(readFileSync(join(root, slug + '.md'), 'utf8')).toContain('written elsewhere');
+  });
+
+  test('a secret the session shows elsewhere does not make an untouched page look edited', async () => {
+    const sim = new OpenClawSim();
+    const s = sim.session('agent:main:echo', 'echo-1');
+    const token = 'tok_synth_' + '99887766554433221100';
+    const run = (reader: ArchiveReader) => withEnv({ GBRAIN_HOME: root + '-home', DATABASE_URL: databaseUrl, GBRAIN_DATABASE_URL: databaseUrl }, () => runTranscriptArchive(engine, {
+      mode: 'run', readers: [reader], now: NOW, commitPaths: (_root, paths) => commit(paths) }));
+    sim.say(s, '2026-11-10T08:00:00Z', 'user', 'Authorization: Bearer ' + token);
+    sim.say(s, '2026-11-10T08:01:00Z', 'reset');
+    sim.say(s, '2026-11-10T08:02:00Z', 'assistant', 'Using ' + token + ' for it. ' + LONG);
+    const slug = (await run(oldReader(sim))).days[0]!.slug!;
+    const key = (await engine.executeRaw<{ key: string }>("SELECT key FROM config WHERE key LIKE 'transcripts.archive.ledger.%' AND value LIKE $1", ['%' + slug + '%']))[0]!.key;
+    expect(readFileSync(join(root, slug + '.md'), 'utf8')).toContain(token);
+    // An earlier release did not record its pages' fingerprints.
+    const { sums: _, ...row } = JSON.parse((await engine.getConfig(key))!) as Record<string, unknown>;
+    await engine.setConfig(key, JSON.stringify(row));
+    expect((await run(newReader(sim))).errors).toEqual([]);
+    const body = readFileSync(join(root, slug + '.md'), 'utf8');
+    expect([body.includes(token), body.includes('long2999'), existsSync(join(root, slug + '-p2.md'))]).toEqual([false, true, false]);
+    expect(await engine.getConfig(key)).not.toContain('kept');
+  });
+
+  test('a day from before the archive recorded its messages: an edited file stays, an untouched one gets the whole text', async () => {
+    const sim = new OpenClawSim();
+    const run = (reader: ArchiveReader) => withEnv({ GBRAIN_HOME: root + '-home', DATABASE_URL: databaseUrl, GBRAIN_DATABASE_URL: databaseUrl }, () => runTranscriptArchive(engine, {
+      mode: 'run', readers: [reader], now: NOW, commitPaths: (_root, paths) => commit(paths) }));
+    for (const name of ['removed', 'noted', 'untouched']) {
+      const s = sim.session('agent:main:older-' + name, 'older-' + name);
+      sim.say(s, '2026-11-10T08:00:00Z', 'user', name + ' question');
+      sim.say(s, '2026-11-10T08:01:00Z', 'assistant', name + ' ' + LONG);
+    }
+    const files = new Map((await run(oldReader(sim))).days.map(d => { const file = join(root, d.slug! + '.md'); return [readFileSync(file, 'utf8').match(/removed|noted|untouched/)![0], file]; }));
+    for (const { key, value } of await engine.executeRaw<{ key: string; value: string }>("SELECT key, value FROM config WHERE key LIKE 'transcripts.archive.ledger.%' AND value LIKE '%2026-11-10%'")) {
+      const { ids: _, sums: __, ...row } = JSON.parse(value) as Record<string, unknown>;
+      if ([...files.values()].some(f => f.endsWith(String(row.slug) + '.md'))) await engine.setConfig(key, JSON.stringify(row));
+    }
+    writeFileSync(files.get('removed')!, readFileSync(files.get('removed')!, 'utf8').replace(/\n\n\*\*Assistant\*\*[\s\S]*$/, '\n'));
+    writeFileSync(files.get('noted')!, readFileSync(files.get('noted')!, 'utf8') + '\nmy own note\n');
+    expect((await run(newReader(sim))).errors).toEqual([]);
+    expect(readFileSync(files.get('removed')!, 'utf8')).not.toContain('long0');
+    expect(readFileSync(files.get('noted')!, 'utf8')).toContain('my own note');
+    expect(readFileSync(files.get('untouched')!, 'utf8')).toContain('long2999');
   });
 
   test('a day archived before the source had a checkout goes on in the checkout', async () => {

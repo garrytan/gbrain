@@ -21,7 +21,7 @@
 
 import type { BrainEngine } from '../engine.ts';
 import { archiveMessageId } from './archive-message-id.ts';
-import { compareDayText, readDayPages, storedText, textBlocks, textSum, type DayPage, type DayText, type PagePlace } from './archive-day-pages.ts';
+import { ARCHIVE_AUTHOR, compareDayText, readDayPages, storedText, textBlocks, textSum, checkoutId, type DayPage, type DayText, type PagePlace } from './archive-day-pages.ts';
 import { archivePartSlug, dayPartSlugs, renderArchiveDay, type ArchiveDayInput, type DaySlice } from './archive-day.ts';
 import { OMITTED, type ArchiveGap } from './openclaw-full-text.ts';
 import type { RedactedSession, RenderedPart } from './render.ts';
@@ -106,10 +106,12 @@ export interface ArchiveAttempt {
   stale: Array<{ slug: string; sum: string | null }>;
   /** A person deleted one of these since. */
   deleted?: string[];
-  /** Checkout only: every file is written, so one that is missing now was deleted. */
-  filed?: true;
-  /** The write failed after this many parts; the others were not written. */
+  /** Checkout only: every file is written in this checkout (checkoutId), so one that is missing there now was deleted. */
+  filed?: string;
+  /** Written to the database directly: this many parts are written, recorded together with the page. */
   wrote?: number;
+  /** Written through the coordinator: the newest request in its journal before this write. */
+  after?: string;
   /** Checkout only: files of an interrupted write that this one commits as they are. */
   again?: string[];
 }
@@ -130,7 +132,10 @@ export async function beginArchiveDay(engine: BrainEngine, place: PagePlace, opt
   const sums = parts.map(p => textSum(storedText(p.body)));
   const known = first > 1 ? Array.from({ length: first - 1 }, (_, i) => before?.sums?.[i] ?? null) : [];
   const { source_id, harness, conversation_key_hash, day, ...row } = next;
-  const confirmed: Confirmed = { ...row, sums: [...known, ...sums] };
+  // Part numbers between the day's own parts and this one belong to pages the archive did not write.
+  const skipped = first > 1 ? Array.from({ length: first - 1 - (before?.parts ?? 1) }, (_, i) => (before?.parts ?? 1) + 1 + i) : [];
+  const holes = [...(row.holes ?? []), ...skipped];
+  const confirmed: Confirmed = { ...row, sums: [...known, ...sums], ...(holes.length ? { holes } : {}) };
   const was = await readDayPages(engine, place, parts.map(p => p.slug));
   const stale = await readDayPages(engine, place, opts.stale);
   const { writing: _, pending: __, held: ___, ...kept } = before ?? { source_id, harness, conversation_key_hash, day, slug: next.slug };
@@ -139,13 +144,21 @@ export async function beginArchiveDay(engine: BrainEngine, place: PagePlace, opt
   return {
     ...again,
     ledger: { source_id, harness, conversation_key_hash, day, ...confirmed },
-    begin: { ...kept, writing: {
+    begin: { ...kept, slug: kept.slug ?? next.slug, writing: {
       next: confirmed, first,
       parts: parts.map((p, i) => ({ sum: sums[i]!, ids: (p.messages ?? []).map(opts.ids), ...(was[i]!.live ? { was: { sum: sumOf(was[i]!) } } : was[i]!.deleted ? { was: { deleted: was[i]!.deleted } } : {}) })),
       stale: stale.filter(p => p.live).map(p => ({ slug: p.slug, sum: sumOf(p) })),
       ...again,
     } },
   };
+}
+
+/** The row of a write under way, with what is known about it now. */
+export const attemptRow = (row: ArchiveLedgerEntry, known: Partial<ArchiveAttempt>): ArchiveLedgerEntry => ({ ...row, writing: { ...row.writing!, ...known } });
+
+/** The newest request in the coordinator's journal. */
+export async function newestRequest(engine: BrainEngine): Promise<string> {
+  return (await engine.executeRaw<{ newest: string }>('SELECT COALESCE(max(sequence), 0)::text AS newest FROM persistence_requests'))[0]!.newest;
 }
 
 export type OpenClawDayPlan = {
@@ -209,20 +222,30 @@ function daySource({ conv, before, dayInput, raw, redact }: OpenClawDayOpts) {
 }
 type DaySource = ReturnType<typeof daySource>;
 
-/** The text of these pages under today's redaction rules, so that a rule added since does not read as an edit. */
-function pageTexts({ conv, redact, redactionVersion }: OpenClawDayOpts, row: Confirmed | undefined, pages: DayPage[]): string[] {
+/** The text of these pages under today's redaction rules and beside the whole session, so that a rule added since, or a secret the session shows elsewhere, does not read as an edit. */
+function pageTexts({ conv, redact }: OpenClawDayOpts, pages: DayPage[]): string[] {
   const texts = pages.map(p => p.body ?? '');
-  if (!row || row.redaction === redactionVersion || !texts.some(Boolean)) return texts;
+  if (!texts.some(Boolean)) return texts;
   const at = conv.session.messages[0]!.timestamp;
   const redacted = redact({ ...conv.session, messages: [...conv.session.messages, ...texts.map(text => ({ role: 'user' as const, timestamp: at, text }))] });
   return redacted.session.messages.slice(-texts.length).map(m => m.text);
 }
 
-/** Someone changed these pages: the database names another writer, or, where nobody vouches for a text, a message is gone from it or something was added. */
+/** Someone changed these pages: the database names another writer, or, where nobody vouches for a text, a message is gone from it, may be gone from it, or something was added. */
 function dayEdited(opts: OpenClawDayOpts, row: Confirmed, pages: DayPage[], source: DaySource): { edited: boolean; text: DayText } {
-  const text = compareDayText(pageTexts(opts, row, pages), row.ids ?? [], source.blocks);
+  const text = compareDayText(pageTexts(opts, pages), row.ids ?? [], source.blocks);
   const vouched = (p: DayPage, i: number) => p.ours || (p.body !== null && textSum(p.body) === row.sums?.[i]);
-  return { text, edited: pages.some(p => p.others) || (!pages.every(vouched) && text.changed) };
+  // The text of a message the source dropped can't be looked for, so a page that changed may have lost it.
+  const unknown = (row.ids ?? []).some(id => !source.blocks(id).length);
+  return { text, edited: pages.some(p => p.others) || (!pages.every(vouched) && (text.changed || unknown)) };
+}
+
+/** The same for a row that does not say which messages the day holds: the source has all of them, and the pages show as many and nothing else. */
+function changedWithoutIds(opts: OpenClawDayOpts, row: ArchiveLedgerEntry, pages: DayPage[], source: DaySource): boolean {
+  if (pages.some(p => p.others)) return true;
+  if (pages.every(p => p.ours)) return false;
+  const text = compareDayText(pageTexts(opts, pages), opts.dayInput.slice.indexes.map(i => archiveMessageId(opts.raw[i]!)), source.blocks);
+  return text.count < (row.messages ?? 0) || text.rest.some(r => !r.endsWith('...(truncated)...') && !r.endsWith(OMITTED));
 }
 
 type Settled = { row: ArchiveLedgerEntry | undefined; stale?: string[]; commit?: string[]; result?: OpenClawDayPlan };
@@ -236,27 +259,30 @@ async function settle(engine: BrainEngine, opts: OpenClawDayOpts, source: DaySou
   if (!w) return pending && !before.hash ? settleOlderReceipt(engine, before, opts) : { row: confirmed };
 
   const slugs = attemptSlugs(w);
-  const requests = await engine.executeRaw<{ slug: string; state: string }>('SELECT slug, state FROM persistence_requests WHERE source_id = $1 AND slug = ANY($2::text[]) AND (state IN (\'queued\', \'running\', \'recovering\') OR request_id::text = ANY($3::text[]))',
-    [place.sourceId, [...new Set([...slugs, ...w.stale.map(s => s.slug), ...holdsParts(rest)])], pending?.requests ?? []]);
-  if (requests.some(r => ['queued', 'running', 'recovering'].includes(r.state))) return { row: before, result: { action: 'wait', before } };
+  const requests = await engine.executeRaw<{ slug: string; open: boolean }>(`SELECT slug, state <> 'committed' AS open FROM persistence_requests WHERE source_id = $1 AND slug = ANY($2::text[]) AND (state IN ('queued', 'running', 'recovering')
+    OR (state = 'committed' AND operation = 'put_page' AND sequence > $3::bigint AND principal_kind NOT IN ('oauth_client', 'legacy_token') AND COALESCE(intent->>'ingested_via', $4) = $4))`,
+    [place.sourceId, [...new Set([...slugs, ...w.stale.map(s => s.slug), ...holdsParts(rest)])], w.after ?? null, ARCHIVE_AUTHOR]);
+  if (requests.some(r => r.open)) return { row: before, result: { action: 'wait', before } };
 
   const pages = await readDayPages(engine, place, slugs);
   const stale = await readDayPages(engine, place, w.stale.map(s => s.slug));
   const sumOf = (p: DayPage) => (p.body === null ? null : textSum(p.body));
-  /** This part of the write is known not to have reached its page. */
-  const missed = (i: number) => (w.wrote !== undefined && i >= w.wrote) || requests.some(r => r.slug === slugs[i] && r.state !== 'committed');
+  /** This part reached its page, whatever happened to the page since. Undefined for a checkout whose files were still being written. */
+  const reached = (i: number) => (w.filed && w.filed === checkoutId(place.checkout) ? true : w.wrote !== undefined ? i < w.wrote : w.after !== undefined ? requests.some(r => r.slug === slugs[i]) : undefined);
+  /** A page a person edited still holds one of the messages this part added. */
+  const shows = (p: DayPage, ids: string[]) => { const text = pageTexts(opts, [p]).flatMap(textBlocks); return ids.some(id => !confirmed?.ids?.includes(id) && source.blocks(id).some(b => text.some(t => t === b || t.startsWith(b + ' ')))); };
   /** Pages the write did not reach and a person changed. */
   const changed = new Set<string>();
   const states = pages.map((p, i) => {
     const part = w.parts[i]!;
-    if (p.live && part.was?.sum && missed(i)) {
-      if (p.others || (!p.ours && sumOf(p) !== part.was.sum)) changed.add(p.slug);
+    if (!p.live) return part.was?.sum !== undefined || (p.deleted && p.deleted !== part.was?.deleted) || reached(i) || w.deleted?.includes(p.slug) ? 'deleted' : 'absent';
+    const sum = sumOf(p);
+    if (!p.others && sum === part.sum) return 'new';
+    if (part.was?.sum && !(reached(i) ?? shows(p, part.ids))) {
+      if (p.others || (!p.ours && sum !== part.was.sum)) changed.add(p.slug);
       return 'old';
     }
-    if (!p.live) return part.was?.sum !== undefined || (p.deleted && p.deleted !== part.was?.deleted) || w.filed || w.deleted?.includes(p.slug) ? 'deleted' : 'absent';
     if (p.others) return 'edited';
-    const sum = sumOf(p);
-    if (sum === part.sum) return 'new';
     if (part.was?.sum !== undefined) return p.ours || (sum !== null && sum === part.was.sum) ? 'old' : 'edited';
     return p.ours ? 'new' : 'edited';
   });
@@ -272,8 +298,9 @@ async function settle(engine: BrainEngine, opts: OpenClawDayOpts, source: DaySou
 
   const known = [...new Set([...(confirmed?.ids ?? []), ...(w.next.ids ?? [])])];
   const untouched = !states.includes('edited') && !changed.size && stale.every((p, i) => !p.live || p.ours || sumOf(p) === w.stale[i]!.sum);
-  const unsynced = (list: DayPage[]) => list.filter(p => p.live && !p.synced).map(p => p.slug);
-  const owed = unsynced(await readDayPages(engine, place, w.again ?? []));
+  // Only files that hold what the archive wrote are committed for it; one a person changed is theirs to commit.
+  const own = dayPartSlugs(confirmed?.slug ?? '', 1, confirmed?.parts ?? 0);
+  const owed = (await readDayPages(engine, place, w.again ?? [])).filter(p => p.live && !p.synced && sumOf(p) === confirmed?.sums?.[own.indexOf(p.slug)]).map(p => p.slug);
   const asBefore: Settled = { row: confirmed, ...(owed.length ? { commit: owed } : {}) };
   const again: Settled = { ...asBefore, stale: [...slugs, ...w.stale.map(s => s.slug)] };
   if (w.first === 1) again.result = { action: 'whole', before: confirmed, stale: again.stale };
@@ -282,7 +309,7 @@ async function settle(engine: BrainEngine, opts: OpenClawDayOpts, source: DaySou
   // Files of a checkout may not be committed yet, so there the write is made again while the source has all of it.
   if (redo && (!written || place.checkout)) return again;
   const done = async (row: ArchiveLedgerEntry): Promise<Settled> => {
-    const commit = [...new Set([...owed, ...unsynced(pages)])];
+    const commit = [...new Set([...owed, ...pages.filter((p, i) => states[i] === 'new' && !p.synced).map(p => p.slug)])];
     if (!commit.length) await save?.(row);
     return { row, ...(commit.length ? { commit } : {}) };
   };
@@ -301,7 +328,7 @@ async function settle(engine: BrainEngine, opts: OpenClawDayOpts, source: DaySou
   const sameDay = w.first === 1 ? [...pages, ...stale.filter(p => p.live && confirmed?.slug === w.next.slug)] : [...await readDayPages(engine, place, dayPartSlugs(w.next.slug!, 1, w.first - 1)), ...pages];
   const live = sameDay.filter(p => p.live);
   if (!live.length) return asBefore;
-  const text = compareDayText(pageTexts(opts, confirmed, live), known, source.blocks);
+  const text = compareDayText(pageTexts(opts, live), known, source.blocks);
   const anyEdited = states.includes('edited') || changed.size > 0 || live.some(p => p.others);
   const on = (id: string, ok: (s: string) => boolean) => w.parts.map((p, i) => (p.ids.includes(id) ? states[i]! : null)).filter(s => s !== null).every(ok);
   const inAttempt = new Set(w.parts.flatMap(p => p.ids));
@@ -352,9 +379,13 @@ async function planSettledDay(engine: BrainEngine, opts: OpenClawDayOpts, source
   // A row from before the archive recorded which messages a day holds.
   if (!before.ids) {
     const fewer = (before.messages ?? 0) > dayInput.slice.messages.length;
-    return fewer || pages.some(p => p.others) ? { action: 'leave', before, message: (fewer ? 'OpenClaw no longer shows every message of this day' : 'a page of this day was edited') + ', so its pages stay as they are' } : { action: 'whole', before, stale };
+    return fewer || changedWithoutIds(opts, before, pages, source) ? { action: 'leave', before, message: (fewer ? 'OpenClaw no longer shows every message of this day' : 'a page of this day was edited') + ', so its pages stay as they are' } : { action: 'whole', before, stale };
   }
-  if (before.hash === opts.contentHash && !before.kept) return { action: 'whole', before, stale };
+  if (before.hash === opts.contentHash && !before.kept) {
+    // The pages are there, edited or not, and there is nothing new: a hold that ended is no reason to write them again.
+    const { held: _, ...same } = before;
+    return { action: 'whole', before: same, stale };
+  }
 
   const lost = before.ids.some(id => !source.has(id));
   const { edited, text } = dayEdited(opts, before, pages, source);

@@ -17,6 +17,8 @@
  */
 
 import { archiveMessageId } from './archive-message-id.ts';
+import { redactSession } from './render.ts';
+import type { ParsedSession } from './types.ts';
 
 export type GatewayRow = Record<string, unknown>;
 export type GatewayCall = (method: string, params: Record<string, unknown>) => Promise<unknown>;
@@ -118,8 +120,10 @@ function logEntries(answer: unknown): LogEntry[] {
     .filter(l => l.text && !/^(NO_REPLY|HEARTBEAT_OK)$/i.test(l.text));
 }
 
-/** The first words of a preview, as a literal search; a word the slice cut in two is left out. */
-function searchWords(text: string): string {
+/** The first words of a preview, as a literal search; a word the slice cut in two is left out. The search is an argument of the openclaw command, which other programs on the machine can see, so nothing secret goes in: it holds the longest stretch of words without any. */
+function searchWords(preview: string): string {
+  const { session } = redactSession({ sessionId: 'search', messages: [{ role: 'user', timestamp: new Date(0).toISOString(), text: preview }], meta: {} } as unknown as ParsedSession);
+  const text = session.messages[0]!.text.split(/\S*<REDACTED[^>]*>\S*/).map(t => t.trim()).sort((a, b) => Math.min(b.length, 240) - Math.min(a.length, 240))[0] ?? '';
   const slice = text.slice(0, 240).replace(/…$/, '');
   const words = slice.split(/\s+/).filter(Boolean);
   if (text.length > slice.length && words.length > 1) words.pop();
@@ -161,15 +165,22 @@ export async function readEarlierStretches(opts: {
 
   const known = new Map(view.map(r => [idOf(r), r]));
   const spoken = (r: GatewayRow) => r.role === 'user' || r.role === 'assistant';
-  const said = new Set(view.filter(spoken).map(r => r.role + ' ' + timeOf(r)));
+  const at = (m: { role?: unknown; at: number }) => m.role + ' ' + m.at;
+  const said = new Map<string, number>();
+  const heard = (rows: GatewayRow[]) => { for (const r of rows.filter(spoken)) { const key = at({ role: r.role, at: timeOf(r) }); said.set(key, (said.get(key) ?? 0) + 1); } };
+  heard(view);
+  /** The different texts listed with one role and time: a reset can stand between two of them. */
+  const listedAt = new Map<string, Set<string>>();
+  for (const e of listed) listedAt.set(at(e), (listedAt.get(at(e)) ?? new Set()).add(e.text));
   const spans = view.length ? [view] : [];
   const stretches: GatewayRow[][] = [];
   const hidden = new Set<LogEntry>();
   /** Its row was read; or it lies between rows that were, and OpenClaw leaves it out of the chat on purpose. */
-  const isRead = (e: LogEntry) => said.has(e.role + ' ' + e.at) || hidden.has(e) || spans.some(s => e.at > timeOf(s[0]!) && e.at < timeOf(s[s.length - 1]!));
+  const isRead = (e: LogEntry) => (said.get(at(e)) ?? 0) >= listedAt.get(at(e))!.size || hidden.has(e) || spans.some(s => e.at > timeOf(s[0]!) && e.at < timeOf(s[s.length - 1]!));
 
   const readStretch = async (messageId: string): Promise<GatewayRow[]> => {
     let rows = await around(messageId);
+    const seen = new Set(rows.map(idOf));
     // A long stretch comes in windows: read on from each end until it stops growing.
     for (const older of [true, false]) {
       for (;;) {
@@ -178,8 +189,9 @@ export async function readEarlierStretches(opts: {
         if (!edge || !edgeId || (older ? marks(edge).seq === 1 || timeOf(edge) < since : isReset(edge))) break;
         const window = await around(edgeId);
         const i = window.findIndex(r => idOf(r) === edgeId);
-        const more = i < 0 ? [] : older ? window.slice(0, i) : window.slice(i + 1);
+        const more = (i < 0 ? [] : older ? window.slice(0, i) : window.slice(i + 1)).filter(r => !idOf(r) || !seen.has(idOf(r)));
         if (!more.length) break;
+        for (const r of more) seen.add(idOf(r));
         rows = older ? [...more, ...rows] : [...rows, ...more];
       }
     }
@@ -189,7 +201,9 @@ export async function readEarlierStretches(opts: {
   const inRange = listed.filter(e => e.at >= since);
   const failed = new Map<LogEntry, { retry?: true }>();
   const search = async (entry: LogEntry): Promise<void> => {
-    const hits = asRecord(await call('sessions.search', { query: searchWords(entry.text), sessionKeys: [sessionKey], limit: SEARCH_LIMIT })).results;
+    const query = searchWords(entry.text);
+    if (!query) return;
+    const hits = asRecord(await call('sessions.search', { query, sessionKeys: [sessionKey], limit: SEARCH_LIMIT })).results;
     const near = (Array.isArray(hits) ? hits : []).map(asRecord)
       // A hit already read is another message: this one's time is not among the ones read.
       .filter(h => typeof h.messageId === 'string' && h.role === entry.role && !known.has(h.messageId))
@@ -199,9 +213,13 @@ export async function readEarlierStretches(opts: {
       const fresh = rows.filter(r => !known.has(idOf(r)));
       if (fresh.length) stretches.push(fresh);
       if (rows.length) spans.push(rows);
-      for (const r of fresh) { known.set(idOf(r), r); if (spoken(r)) said.add(r.role + ' ' + timeOf(r)); }
-      const later = Number(hit.timestamp) - entry.at;
-      if (rows.length && !rows.some(r => idOf(r) === hit.messageId) && later >= 0 && later <= STORED_WITHIN_MS) hidden.add(entry);
+      for (const r of fresh) known.set(idOf(r), r);
+      heard(fresh);
+      // The hit is the entry itself, and not a hidden message soon after it, when no entry in between fits it better.
+      const stored = Number(hit.timestamp);
+      const later = stored - entry.at;
+      const closest = !listed.some(e => e !== entry && e.role === entry.role && e.at >= entry.at && e.at <= stored);
+      if (closest && rows.length && !rows.some(r => idOf(r) === hit.messageId) && later >= 0 && later <= STORED_WITHIN_MS) hidden.add(entry);
       if (isRead(entry)) break;
     }
   };

@@ -1220,8 +1220,8 @@ src/core/timeline-write-through.ts	execute_raw	1
 src/core/token-mint.ts	execute_raw	3
 src/core/token-mint.ts	sql_template	1
 src/core/transcripts/archive-day-pages.ts	execute_raw	1	#13415: which pages of an archived day are live and who wrote them last (content_author against content_hash), one read for the slugs of one day; converts with src/core/transcripts/archive.ts
-src/core/transcripts/archive-openclaw-day.ts	execute_raw	2	#13415: whether the coordinator still has a write for an interrupted OpenClaw day (persistence_requests by slug or request id); converts with src/core/transcripts/archive.ts
-src/core/transcripts/archive.ts	execute_raw	15
+src/core/transcripts/archive-openclaw-day.ts	execute_raw	3	#13415: whether the coordinator still has, or published, a write for an interrupted OpenClaw day (persistence_requests by slug or request id, and its newest sequence); converts with src/core/transcripts/archive.ts
+src/core/transcripts/archive.ts	execute_raw	16	#13413: the pages a backfill is about to write over, so that their embedding is held first
 src/core/transcripts/discover.ts	execute_raw	2
 src/core/transcripts/fence-acceptance.ts	execute_raw	5	#9427: the outside-fences scan moved here from doctor/checks/outside-content-fences.ts (its row moves with it) under a UTC session time zone so its fingerprint is stable, the brain id the plan_hash binds, and the apply row lock (insert-if-missing, SELECT FOR UPDATE) that keeps two applies from dropping each other; the transcripts area is still raw SQL and converts with it
 src/core/transcripts/ingest.ts	execute_raw	3

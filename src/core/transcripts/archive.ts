@@ -67,7 +67,8 @@ import { isCodexGuardianIncluded } from './codex.ts';
 import { createHermesSnapshotPool, type HermesSnapshotPool } from './hermes-snapshot.ts';
 import { transcriptFullId, type ParsedSession, type TranscriptFormat } from './types.ts';
 import { archiveMessageId } from './archive-message-id.ts';
-import { beginArchiveDay, gapErrors, mergeOpenClawEntries, planOpenClawDay, type ArchiveAttempt } from './archive-openclaw-day.ts';
+import { attemptRow, beginArchiveDay, gapErrors, mergeOpenClawEntries, newestRequest, planOpenClawDay, type ArchiveAttempt } from './archive-openclaw-day.ts';
+import { checkoutId, thisMachine } from './archive-day-pages.ts';
 import { LAST_READ_PREFIX, readArchiveReads, recordCleanRead } from './archive-reads.ts';
 import type { ArchiveGap, CutCopy } from './openclaw-full-text.ts';
 import {
@@ -345,13 +346,18 @@ export async function readArchiveLedger(engine: BrainEngine, sourceId: string): 
     if (!harness || !hash || !day) continue;
     let value: Record<string, unknown> = {};
     try { value = JSON.parse(row.value) as Record<string, unknown>; } catch { /* an unreadable row reads as empty and is rewritten */ }
+    if (value.kept && Array.isArray(value.ids)) value.ids = value.ids.filter(id => id !== KEPT_ID);
     out.push({ ...value, source_id: sourceId, harness, conversation_key_hash: hash, day } as ArchiveLedgerEntry);
   }
   return out;
 }
 
+/** No source has this message, so a release that does not know kept leaves such a day alone too: it writes no day that would lose a message. */
+const KEPT_ID = 'kept';
+
 async function writeLedger(engine: BrainEngine, entry: ArchiveLedgerEntry): Promise<void> {
   const { source_id, harness, conversation_key_hash, day, ...value } = entry;
+  if (value.kept) value.ids = [...(value.ids ?? []), KEPT_ID];
   await engine.setConfig(ledgerKey(source_id, harness, conversation_key_hash, day), JSON.stringify({ ...value, updated_at: new Date().toISOString() }));
 }
 
@@ -427,7 +433,7 @@ async function reconcileAudience(engine: BrainEngine, sourceId: string, privacy:
     const pageFolders = await engine.executeRaw<{ folder: string }>(
       "SELECT DISTINCT regexp_replace(slug, '[^/]+$', '') AS folder FROM pages WHERE source_id = $1 AND slug LIKE 'conversations/%'", [sourceId]);
     const ledger = await readArchiveLedger(engine, sourceId);
-    const folders = [...new Set([...pageFolders.map(r => r.folder), ...ledger.flatMap(e => e.slug ? [folderOf(e.slug)] : []), ...(ledger.length ? ['conversations/days/'] : [])])].sort();
+    const folders = [...new Set([...pageFolders.map(r => r.folder), ...ledger.flatMap(e => [e.slug, e.writing?.next.slug].flatMap(s => s ? [folderOf(s)] : [])), ...(ledger.length ? ['conversations/days/'] : [])])].sort();
     const current = await policy.appliedRules(engine, sourceId);
     const capped = current.filter(r => !folders.includes(r.prefix)).length + folders.length > MAX_RULES;
     const rules = (capped ? ['conversations/'] : folders).map(folder => {
@@ -656,7 +662,7 @@ async function readReaders(engine: BrainEngine, readers: ArchiveReader[], scanOp
     try {
       let found = 0;
       let newest: string | undefined;
-      const cleanAt = record[reader.name]?.clean_at;
+      const cleanAt = record[reader.name]?.clean_at?.[thisMachine()];
       for await (const entry of scanReader(reader, cleanAt && scanOpts.sinceMs !== undefined ? { ...scanOpts, archivedUntilMs: Date.parse(cleanAt) } : scanOpts)) {
         entries.push(entry);
         found++;
@@ -1012,10 +1018,10 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
         }
         if (states.length === before.pending.requests.length && states.every(s => s === 'committed' || !isTerminalWriteState(s as WriteRequestState))) { outcome.status = 'accepted'; continue; }
       }
-      if (before?.hash === contentHash && plan?.action !== 'extend' && !before.held && await pageExists(engine, sourceId, rendered.baseSlug)) {
+      if (before?.hash === contentHash && plan?.action !== 'extend' && !before.held && !plan?.stale?.length && (plan || await pageExists(engine, sourceId, rendered.baseSlug))) {
         if (voiceLinks.length > 0) await upsertPageVoiceRefLinks(engine, { sourceId, slug: rendered.baseSlug, links: voiceLinks });
         outcome.status = 'unchanged';
-        if (before.redaction !== redactionVersion) await writeLedger(engine, { ...before, redaction: redactionVersion });
+        if (before.redaction !== redactionVersion || recorded?.held) await writeLedger(engine, { ...before, redaction: redactionVersion });
         if (hold === 'release') await releaseOpenDayHold(engine, sourceId, rendered.parts.map(p => p.slug));
         if (embedLive) for (const part of rendered.parts) embedSlugs.add(part.slug);
         continue;
@@ -1077,7 +1083,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       await flushWrites(engine, opts, { sourceId, writeMode, root: source.local_path, context, shared: privacy.shared }, indexWrites);
     }
   }
-  if (!dryRun && touched.size) await engine.setConfig(pendingKey, JSON.stringify(indexWrites.filter(w => w.outcome.status !== 'written' && w.outcome.status !== 'accepted' && w.outcome.status !== 'unchanged').map(w => w.outcome.day).sort()));
+  if (!dryRun && indexWrites.length) await engine.setConfig(pendingKey, JSON.stringify(indexWrites.filter(w => w.outcome.status !== 'written' && w.outcome.status !== 'accepted' && w.outcome.status !== 'unchanged').map(w => w.outcome.day).sort()));
   recordArchiveOutcomes(result, pending, indexWrites);
   pastDeadline();
   if (result.stopped_at_deadline) result.info.push('the run reached its time limit; the conversations it did not reach wait for the next run');
@@ -1243,12 +1249,15 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
   const { sourceId, writeMode } = target;
   const recheck = opts.recheckAudienceEachDay && !opts.dryRun ? () => assertAudienceUnchanged(engine, sourceId, target.shared === true) : null;
   const provenance = (harness: string) => ({ source_kind: 'transcript:' + harness, source_uri: 'archive:' + harness, ingested_via: INGESTED_VIA });
+  // A page embedded before keeps its budget row, so its hold has to stand before the new text does.
+  const older = writes.filter(w => w.hold === 'backfill').flatMap(w => w.parts.map(p => p.slug));
+  if (older.length) for (const { id } of await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL', [sourceId, older])) await holdPageEmbedding(engine, id, ARCHIVE_BACKFILL_HOLD_REASON);
   if (writeMode === 'repo') {
     if (recheck) await recheck();
     const root = target.root!;
     const paths: string[] = [];
-    for (const w of writes) if (w.begin) await writeLedger(engine, w.begin);
     for (const w of writes) {
+      if (w.begin) await writeLedger(engine, w.begin);
       for (const slug of w.again ?? []) paths.push(slug + '.md');
       for (const part of w.parts) {
         const file = join(root, part.slug + '.md');
@@ -1260,8 +1269,8 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
         const file = join(root, stale + '.md');
         if (existsSync(file)) { rmSync(file); paths.push(relative(root, file).split(sep).join('/')); }
       }
+      if (w.begin) await writeLedger(engine, w.begin = attemptRow(w.begin, { filed: checkoutId(root) }));
     }
-    for (const w of writes) if (w.begin?.writing) await writeLedger(engine, { ...w.begin, writing: { ...w.begin.writing, filed: true } });
     try {
       await (opts.commitPaths ?? defaultCommit)(root, paths, 'gbrain: archive ' + writes.filter(w => w.ledger).length + ' conversation day(s)');
       await (opts.syncSource ?? defaultSync)(engine, sourceId, root);
@@ -1289,12 +1298,10 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
       if (writeMode === 'coordinator' && deadline !== undefined && w.harness !== 'index' && submitted && Date.now() >= deadline) break;
       if (recheck) await recheck();
       if (w.harness !== 'index') submitted++;
-      let wrote = 0;
       try {
-        if (w.begin) await writeLedger(engine, w.begin);
+        if (w.begin) await writeLedger(engine, w.begin = attemptRow(w.begin, writeMode === 'coordinator' ? { after: await newestRequest(engine) } : { wrote: 0 }));
         const accepted: string[] = [];
         for (const part of w.parts) {
-          wrote = w.parts.indexOf(part);
           if (writeMode === 'coordinator') {
             accepted.push(...await coordinated(async ctx => {
               const r = await submitTranscriptPart(ctx, engine, sourceId, part, provenance(w.harness));
@@ -1302,10 +1309,15 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
             }));
             continue;
           }
-          const r = await importFromContent(engine, part.slug, part.content, { sourceId, noEmbed: true, ...provenance(w.harness) });
-          if (r.status === 'error') throw new Error('the page write for ' + part.slug + ' returned an error');
+          const write = async (on: BrainEngine) => {
+            const r = await importFromContent(on, part.slug, part.content, { sourceId, noEmbed: true, ...provenance(w.harness) });
+            if (r.status === 'error') throw new Error('the page write for ' + part.slug + ' returned an error');
+          };
+          if (!w.begin) { await write(engine); continue; }
+          const begun = attemptRow(w.begin, { wrote: w.parts.indexOf(part) + 1 });
+          await engine.transaction(async tx => { await write(tx); await writeLedger(tx, begun); });
+          w.begin = begun;
         }
-        wrote = w.parts.length;
         for (const stale of w.staleSlugs) {
           if (writeMode === 'coordinator') accepted.push(...await coordinated(ctx => deleteStaleTranscriptPart(ctx, engine, sourceId, stale)));
           else await engine.deletePages([stale], { sourceId });
@@ -1314,7 +1326,6 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
         if (accepted.length && w.ledger) w.pending = accepted;
       } catch (err) {
         if (classifyItemFailure(err).scope === 'run') throw err;
-        if (w.begin?.writing) await writeLedger(engine, { ...w.begin, writing: { ...w.begin.writing, wrote } });
         const e = err as { code?: string; message?: string };
         Object.assign(w.outcome, { status: 'error', code: e.code ?? classifyItemFailure(err).code, message: (e.message ?? String(err)).slice(0, 300) });
       }

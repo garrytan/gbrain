@@ -9,14 +9,16 @@
 
 import { existsSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
+import { hostname } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { splitBody } from '../markdown.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { LEGACY_AUTHOR_PREFIX } from '../persistence/content-author-schema.ts';
+import { readMachineId } from '../persistence/identity.ts';
 
 /** The author of a page the archive wrote and nobody changed since (pages.content_author). */
-const ARCHIVE_AUTHOR = 'cli:transcripts-archive';
+export const ARCHIVE_AUTHOR = 'cli:transcripts-archive';
 
 /** Where the archive's pages are: a source, and the checkout when git is their parent (a page there can be ahead of its row, or not synced yet). */
 export interface PagePlace { sourceId: string; checkout?: string }
@@ -35,6 +37,12 @@ export interface DayPage {
   /** Checkout only: the database holds the same text as the file. */
   synced: boolean;
 }
+
+/** Which machine this is: files and an OpenClaw are of one machine, while the archive's records can be shared by several. */
+export const thisMachine = (): string => createHash('sha256').update(readMachineId() ?? hostname()).digest('hex').slice(0, 16);
+
+/** This checkout on this machine. */
+export const checkoutId = (checkout: string | null | undefined): string => thisMachine() + ':' + textSum(checkout ?? '');
 
 const squash = (text: string) => text.replace(/\s+/g, ' ').trim();
 const joined = (page: { compiled_truth?: string | null; timeline?: string | null }) => [page.compiled_truth, page.timeline].filter(Boolean).join('\n\n');
@@ -85,6 +93,8 @@ export interface DayText {
   changed: boolean;
   /** Text on the pages that is none of these messages. */
   rest: string[];
+  /** How many blocks the pages have, each repeated one once. */
+  count: number;
 }
 
 /** The pages' text against the messages they should hold. blocks gives the blocks a message is written as, none when the source no longer has it. */
@@ -101,5 +111,5 @@ export function compareDayText(bodies: string[], ids: readonly string[], blocks:
   /** A block with a note written after it still holds its message. */
   const noted = (block: string) => rest.filter(r => r.startsWith(block + ' ')).length;
   const holds = (id: string) => { const own = blocks(id); return own.length > 0 && own.every(b => (found.get(b) ?? 0) + noted(b) >= (expected.get(b) ?? 1)); };
-  return { holds, rest, changed: rest.length > 0 || [...expected].some(([block, n]) => (found.get(block) ?? 0) < n) };
+  return { holds, rest, count: [...found.values()].reduce((a, b) => a + b, 0), changed: rest.length > 0 || [...expected].some(([block, n]) => (found.get(block) ?? 0) < n) };
 }

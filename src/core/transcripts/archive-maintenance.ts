@@ -23,6 +23,7 @@
  * and a managed brain's write coordinator embed new pages as they arrive), and backfilled days stay held.
  */
 
+import { thisMachine } from './archive-day-pages.ts';
 import type { BrainEngine } from '../engine.ts';
 import { tryAcquireDbLock } from '../db-lock.ts';
 import type { OperationContext } from '../ops/contract.ts';
@@ -51,10 +52,9 @@ export const ARCHIVE_RETRYABLE_CODES: readonly string[] = ['archive_run_busy', '
 
 /** Text a source has and did not return: reported, and asking again now would not change it, so backfill still finishes. */
 const ARCHIVE_GAP_CODES: readonly string[] = ['archive_message_cut', 'archive_messages_unread'];
-/** A refetch that OpenClaw refused part of is made again after this long, and this often at most; what is still missing then was reported each time. */
-const OPENCLAW_RETRY_MS = 20 * 3_600_000;
-const OPENCLAW_RETRIES = 7;
-/** backfill_state.openclaw_text once every OpenClaw day was read with the reader that returns whole messages (openclaw-full-text.ts). */
+/** A refetch that OpenClaw refused part of is made again a day later, and after a week of that once a week, until OpenClaw answers. */
+const openclawRetryMs = (tries: number) => (tries < 7 ? 20 : 7 * 24 - 4) * 3_600_000;
+/** backfill_state.openclaw_text of a machine once every day of its OpenClaw was read with the reader that returns whole messages (openclaw-full-text.ts). */
 const OPENCLAW_TEXT_VERSION = 1;
 
 export interface ArchiveMaintenanceError { code: string; message: string }
@@ -158,12 +158,14 @@ export async function runArchiveMaintenance(engine: BrainEngine, opts: ArchiveMa
         record.held += forward.held;
         record.errors.push(...resultErrors(forward));
         const state = await engine.getConfig(ARCHIVE_BACKFILL_STATE_KEY).catch(() => null);
-        const backfilled = (state ? JSON.parse(state) : {}) as { done?: boolean; openclaw_text?: number; openclaw_retry?: { tries: number; at: string } };
+        const backfilled = (state ? JSON.parse(state) : {}) as { done?: boolean; openclaw_text?: Record<string, number>; openclaw_retry?: Record<string, { tries: number; at: string }> };
         const done = backfilled.done === true;
+        const machine = thisMachine();
+        const { [machine]: retried, ...retries } = backfilled.openclaw_retry ?? {};
         // Days archived before gbrain read long OpenClaw messages whole and past a reset are read once more, from
         // OpenClaw alone; with no Gateway to ask, that waits until there is one.
-        const available = done && backfilled.openclaw_text === OPENCLAW_TEXT_VERSION ? [] : readers ?? await (await import('./archive.ts')).defaultArchiveReaders();
-        const resting = done && backfilled.openclaw_retry && now.getTime() - Date.parse(backfilled.openclaw_retry.at) < OPENCLAW_RETRY_MS;
+        const available = done && backfilled.openclaw_text?.[machine] === OPENCLAW_TEXT_VERSION ? [] : readers ?? await (await import('./archive.ts')).defaultArchiveReaders();
+        const resting = done && retried && now.getTime() - Date.parse(retried.at) < openclawRetryMs(retried.tries);
         const gateway = !resting && available.some(r => r.name === 'openclaw-gateway' && !r.unavailable);
         const again = done && gateway ? available.filter(r => r.harness === 'openclaw') : undefined;
         if (forward.stopped_at_deadline) record.stopped_at_deadline = true;
@@ -177,10 +179,12 @@ export async function runArchiveMaintenance(engine: BrainEngine, opts: ArchiveMa
           record.errors.push(...errors);
           record.backfill = { written: backfill.written, deferred: backfill.deferred_days.length, done: backfill.deferred_days.length === 0 && !errors.some(e => !ARCHIVE_GAP_CODES.includes(e.code)) && !backfill.stopped_at_deadline && backfill.held === 0 && !backfill.accepted };
           if (record.backfill.done) {
-            const tries = (backfilled.openclaw_retry?.tries ?? 0) + 1;
-            const retry = gateway && backfill.errors.some(e => e.retry) && tries < OPENCLAW_RETRIES;
+            const tries = (retried?.tries ?? 0) + 1;
+            const retry = gateway && backfill.errors.some(e => e.retry);
             if (retry) record.backfill.done = false;
-            await engine.setConfig(ARCHIVE_BACKFILL_STATE_KEY, JSON.stringify({ done: true, at, ...(retry ? { openclaw_retry: { tries, at } } : gateway ? { openclaw_text: OPENCLAW_TEXT_VERSION } : {}) }));
+            await engine.setConfig(ARCHIVE_BACKFILL_STATE_KEY, JSON.stringify({ done: true, at,
+              openclaw_text: { ...backfilled.openclaw_text, ...(gateway && !retry ? { [machine]: OPENCLAW_TEXT_VERSION } : {}) },
+              openclaw_retry: { ...retries, ...(retry ? { [machine]: { tries, at } } : {}) } }));
           }
         }
         if (record.errors.length) {
