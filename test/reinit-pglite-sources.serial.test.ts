@@ -2,7 +2,7 @@
  * #13323: `gbrain reinit-pglite` rebuilds from the note folders the old brain knew. The list lives only in the brain it
  * moves aside, so each test seeds an old brain, runs the real command with its bound approval, and reads the new one.
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs';
@@ -10,13 +10,13 @@ import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { runReinitPglite } from '../src/commands/reinit-pglite.ts';
 import { __setEmbedTransportForTests } from '../src/core/ai/gateway.ts';
+import { performSync } from '../src/commands/sync.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const homes: string[] = [];
-beforeAll(() => {
-  __setEmbedTransportForTests((async ({ values }: { values: string[] }) => ({ embeddings: values.map(() => Array(1536).fill(0.01)), usage: { tokens: 1 } })) as never);
-});
+const embedded: string[] = [];
+const fakeEmbed = (async ({ values }: { values: string[] }) => { embedded.push(...values); return { embeddings: values.map(() => Array(1536).fill(0.01)), usage: { tokens: 1 } }; }) as never;
 afterAll(() => {
   __setEmbedTransportForTests(null);
   for (const home of homes) rmSync(home, { recursive: true, force: true });
@@ -43,7 +43,8 @@ function digest(dir: string): string {
 
 interface Result { exits: number[]; json: Record<string, any>; text: string; errors: string; sources: Array<{ id: string; local_path: string | null; config: Record<string, unknown> }>; pages: string[]; settings: Record<string, string>; managed: boolean; bak: string }
 
-async function rebuild(seed: (old: PGLiteEngine, home: string) => Promise<void>, opts: { args?: string[]; damage?: (brain: string) => void; env?: Record<string, string | undefined>; text?: boolean } = {}): Promise<Result> {
+async function rebuild(seed: (old: PGLiteEngine, home: string) => Promise<void>, opts: { args?: string[]; damage?: (brain: string) => void | Promise<void>; env?: Record<string, string | undefined>; text?: boolean; realEmbeds?: boolean; refused?: 'asked' | 'approved' } = {}): Promise<Result> {
+  __setEmbedTransportForTests(opts.realEmbeds ? null : fakeEmbed);
   const home = mkdtempSync(join(tmpdir(), 'reinit sources-'));
   homes.push(home);
   const brain = join(home, '.gbrain', 'brain.pglite');
@@ -56,7 +57,7 @@ async function rebuild(seed: (old: PGLiteEngine, home: string) => Promise<void>,
     await old.initSchema();
     await seed(old, home);
     await old.disconnect();
-    opts.damage?.(brain);
+    await opts.damage?.(brain);
     const before = digest(brain);
     const run = async (args: string[]) => {
       const exits: number[] = [];
@@ -72,7 +73,13 @@ async function rebuild(seed: (old: PGLiteEngine, home: string) => Promise<void>,
     };
     const extra = opts.args ?? [];
     const asked = await run(['--json', ...extra]);
-    expect(asked.exits).toEqual([3]);
+    if (!opts.refused || opts.refused === 'approved') expect(asked.exits).toEqual([3]);
+    if (opts.refused) {
+      const refused = opts.refused === 'asked' ? asked : await run(['--json', ...extra, '--yes', '--expect', JSON.parse(asked.text).plan_hash]);
+      expect(digest(brain)).toBe(before);
+      expect(readdirSync(join(home, '.gbrain')).filter(f => f.includes('.bak') || f.startsWith('.reinit-read-'))).toEqual([]);
+      return { exits: refused.exits, text: refused.text, errors: refused.errors, json: JSON.parse(refused.text), sources: [], pages: [], settings: {}, managed: false, bak: '' };
+    }
     const done = await run([...(opts.text ? [] : ['--json']), ...extra, '--yes', '--expect', JSON.parse(asked.text).plan_hash]);
     expect(digest(`${brain}.bak`)).toBe(before);
     expect(readdirSync(join(home, '.gbrain')).filter(f => f.startsWith('.reinit-read-'))).toEqual([]);
@@ -83,7 +90,7 @@ async function rebuild(seed: (old: PGLiteEngine, home: string) => Promise<void>,
       const pages = (await next.executeRaw<{ p: string }>("SELECT source_id||':'||slug AS p FROM pages WHERE deleted_at IS NULL ORDER BY 1")).map(r => r.p);
       const settings = Object.fromEntries((await next.executeRaw<{ key: string; value: string }>("SELECT key,value FROM config WHERE key LIKE 'sync.%'")).map(r => [r.key, r.value]));
       const [persistence] = await next.executeRaw<{ enabled: boolean }>('SELECT enabled FROM persistence_brain');
-      return { exits: done.exits, text: done.text, errors: done.errors, json: opts.text ? {} : JSON.parse(done.text.trim().split('\n').at(-1)!), sources, pages, settings, managed: persistence?.enabled === true, bak: `${brain}.bak` };
+      return { exits: done.exits, text: done.text, errors: done.errors, json: opts.text ? {} : JSON.parse(done.text), sources, pages, settings, managed: persistence?.enabled === true, bak: `${brain}.bak` };
     } finally { await next.disconnect(); }
   }) as Promise<Result>;
 }
@@ -101,6 +108,7 @@ describe('reinit-pglite imports the folders the old brain knew', () => {
     expect(r.pages).toEqual(['default:widget-plan']);
     expect(r.sources.find(s => s.id === 'default')!.local_path).toBe(notes);
     expect(r.managed).toBe(false);
+    expect(r.json).not.toHaveProperty('embeddings_pending');
   }, 240_000);
 
   test('a default folder kept only in sync.repo_path is found', async () => {
@@ -124,6 +132,19 @@ describe('reinit-pglite imports the folders the old brain knew', () => {
     expect(r.settings['sync.exclude']).toBe('drafts/');
   }, 240_000);
 
+  for (const ids of [['work'], ['home', 'play', 'work']]) test(`${ids.length} folder(s) that each cost less than the floor are embedded only if together they do too`, async () => {
+    embedded.length = 0;
+    const r = await rebuild(async (old, home) => {
+      for (const id of ids) await addSource(old, id, repo(home, id, { [`${id}-plan.md`]: `${id} plan` }));
+      await old.setConfig('sync.cost_gate_min_usd', '0.000005');
+    });
+    expect(r.exits).toEqual([]);
+    expect(r.pages).toEqual(ids.map(id => `${id}:${id}-plan`));
+    expect(r.json.synced).toBe(true);
+    expect(r.json.embeddings_pending ?? false).toBe(ids.length > 1);
+    expect(embedded.filter(text => text.includes('widget plan')).length).toBe(ids.length === 1 ? 1 : 0);
+  }, 240_000);
+
   test('--no-sync registers the folders, imports nothing and says so', async () => {
     const r = await rebuild(async (old, home) => { await setDefault(old, repo(home, 'notes', { 'widget-plan.md': 'Widget plan' })); }, { args: ['--no-sync'] });
     expect(r.exits).toEqual([]);
@@ -140,8 +161,30 @@ describe('reinit-pglite imports the folders the old brain knew', () => {
 });
 
 describe('reinit-pglite without an embedding key', () => {
+  test('imports a small folder that is not a Git checkout too', async () => {
+    const r = await rebuild(async (old, home) => {
+      mkdirSync(join(home, 'plain'));
+      writeFileSync(join(home, 'plain', 'widget-plan.md'), '# Widget plan\n\nThe widget plan.\n');
+      await addSource(old, 'plain', join(home, 'plain'));
+    }, { realEmbeds: true, env: { OPENAI_API_KEY: undefined } });
+    expect(r.exits).toEqual([]);
+    expect(r.pages).toEqual(['plain:widget-plan']);
+    expect(r.json).toMatchObject({ synced: true, embeddings_pending: true });
+  }, 240_000);
+
+  test('a source of code keeps importing code when its folder is not a Git checkout', async () => {
+    const r = await rebuild(async (old, home) => {
+      mkdirSync(join(home, 'app'));
+      writeFileSync(join(home, 'app', 'widget.ts'), 'export function widget(): number {\n  return 1;\n}\n');
+      writeFileSync(join(home, 'app', 'notes.md'), '# Notes\n\nNot code.\n');
+      await addSource(old, 'app', join(home, 'app'), { strategy: 'code' });
+    });
+    expect(r.exits).toEqual([]);
+    expect(r.pages).toEqual(['app:widget-ts']);
+  }, 240_000);
+
   test('imports the folder and names the embeddings still to do', async () => {
-    const r = await rebuild(async (old, home) => { await setDefault(old, repo(home, 'notes', { 'widget-plan.md': 'Widget plan' })); }, { env: { OPENAI_API_KEY: undefined } });
+    const r = await rebuild(async (old, home) => { await setDefault(old, repo(home, 'notes', { 'widget-plan.md': 'Widget plan' })); }, { realEmbeds: true, env: { OPENAI_API_KEY: undefined } });
     expect(r.pages).toEqual(['default:widget-plan']);
     expect(r.exits).toEqual([]);
     expect(r.json).toMatchObject({ synced: true, embeddings_pending: true, embed_command: 'gbrain embed --stale' });
@@ -160,19 +203,69 @@ describe('reinit-pglite says what it could not bring back and exits 1', () => {
     expect(r.pages).toEqual(['default:widget-plan']);
   }, 240_000);
 
-  test('connectors, access rules and archived sources are listed, never registered', async () => {
+  test('a connector and a source with no folder are listed, never registered', async () => {
     const r = await rebuild(async (old, home) => {
       await setDefault(old, repo(home, 'notes', { 'widget-plan.md': 'Widget plan' }));
-      const ruled = repo(home, 'ruled', { 'closed.md': 'Closed' });
       await addSource(old, 'mail', null, { kind: 'google' });
-      await addSource(old, 'ruled', ruled, { access_store: 'db' });
-      await addSource(old, 'old', join(home, 'old'), {}, true);
+      await addSource(old, 'loose', null);
     });
     expect(r.exits).toEqual([1]);
     expect(r.json).toMatchObject({ status: 'error', reason: 'sync_incomplete', synced: false });
-    expect(r.json.not_added.map((s: any) => [s.source_id, s.reason])).toEqual([['mail', 'connector'], ['old', 'archived'], ['ruled', 'access_rules']]);
+    expect(r.json.not_added.map((s: any) => [s.source_id, s.reason])).toEqual([['loose', 'no_folder'], ['mail', 'connector']]);
     expect(r.sources.map(s => s.id)).toEqual(['default']);
     expect(r.pages).toEqual(['default:widget-plan']);
+  }, 240_000);
+
+  const decisions: Array<[string, (old: PGLiteEngine) => Promise<unknown>]> = [
+    ['a member', old => old.executeRaw("INSERT INTO access_members(id,display_name) VALUES('alice-example','Alice Example')")],
+    ['a source with its own access rules', old => addSource(old, 'ruled', '/nowhere/ruled', { access_store: 'db' })],
+    ['a source bound to one member', async old => { await addSource(old, 'dm', '/nowhere/dm'); await old.executeRaw("INSERT INTO access_members(id,display_name) VALUES('alice-example','Alice Example')"); await old.executeRaw("INSERT INTO access_member_sources(member_id,source_id) VALUES('alice-example','dm')"); }],
+    ['several people named only in its settings', old => old.setConfig('access.serves', 'several')],
+    ['local MCP bound to one member', old => old.setConfig('mcp.stdio_member', 'alice-example')],
+    ['an owner-only connector', old => addSource(old, 'mail', null, { kind: 'apple-contacts', owner_only: true })],
+  ];
+  for (const [what, decide] of decisions) test(`a brain with ${what} is refused before anything is moved`, async () => {
+    const r = await rebuild(async (old, home) => { await setDefault(old, repo(home, 'notes', { 'widget-plan.md': 'Widget plan' })); await decide(old); }, { refused: 'approved' });
+    expect(r.exits).toEqual([1]);
+    expect(r.json).toMatchObject({ status: 'error', reason: 'access_rules_present' });
+    expect(r.json.message).toContain('gbrain migrate embeddings --to openai:text-embedding-3-large --dim 1536');
+  }, 240_000);
+
+  test('an embedding width the model does not have is refused before anything is moved', async () => {
+    const r = await rebuild(async (old, home) => { await setDefault(old, repo(home, 'notes', { 'widget-plan.md': 'Widget plan' })); }, { refused: 'asked', args: ['--embedding-dimensions', '16001'] });
+    expect(r.exits).toEqual([1]);
+    expect(r.json.reason).toBe('invalid_embedding_target');
+  }, 240_000);
+
+  test('--no-sync exits 1 too when a source could not be added again, and keeps the exclude rules', async () => {
+    const r = await rebuild(async old => { await addSource(old, 'mail', null, { kind: 'google' }); await old.setConfig('sync.exclude', 'drafts/'); await old.setConfig('sync.repo_path', 'relative/notes'); }, { args: ['--no-sync'] });
+    expect(r.exits).toEqual([1]);
+    expect(r.json).toMatchObject({ status: 'error', reason: 'sync_incomplete', synced: false });
+    expect(r.settings['sync.exclude']).toBe('drafts/');
+    expect(r.settings).not.toHaveProperty('sync.repo_path');
+  }, 240_000);
+
+  test('a page the user purged stays out although its file is still there', async () => {
+    const r = await rebuild(async (old, home) => {
+      const notes = repo(home, 'notes', { 'widget-plan.md': 'Widget plan', 'secret.md': 'Secret' });
+      await setDefault(old, notes);
+      await performSync(old, { sourceId: 'default', noPull: true, noEmbed: true });
+      const [page] = await old.executeRaw<{ content_hash: string }>("SELECT content_hash FROM pages WHERE slug='secret'");
+      await old.executeRaw("INSERT INTO page_purges(source_id,content_hash,slug) VALUES('default',$1,'secret')", [page!.content_hash]);
+    });
+    expect(r.pages).toEqual(['default:widget-plan']);
+  }, 240_000);
+
+  test('a folder that lost its Git checkout is not imported, since files Git ignored would come in', async () => {
+    const r = await rebuild(async (old, home) => {
+      const notes = repo(home, 'notes', { 'widget-plan.md': 'Widget plan' });
+      await setDefault(old, notes);
+      await old.executeRaw("UPDATE sources SET last_commit='0123456789012345678901234567890123456789' WHERE id='default'");
+      rmSync(join(notes, '.git'), { recursive: true });
+    });
+    expect(r.exits).toEqual([1]);
+    expect(r.json.sources[0]).toMatchObject({ status: 'failed', error: expect.stringContaining('Git checkout') });
+    expect(r.pages).toEqual([]);
   }, 240_000);
 
   test('an archived source alone is reported but is no failure', async () => {
@@ -184,11 +277,20 @@ describe('reinit-pglite says what it could not bring back and exits 1', () => {
     expect(r.json).toMatchObject({ status: 'success', synced: true, not_added: [{ source_id: 'old', reason: 'archived' }] });
   }, 240_000);
 
-  const damages: Array<[string, (brain: string) => void]> = [
+  const damages: Array<[string, (brain: string) => void | Promise<void>]> = [
     ['with no PG_VERSION', brain => rmSync(join(brain, 'PG_VERSION'))],
     ['with torn table files', brain => { for (const f of readdirSync(join(brain, 'base'), { recursive: true }) as string[]) { const p = join(brain, 'base', f); if (statSync(p).isFile()) truncateSync(p, Math.floor(statSync(p).size / 3)); } }],
     ['with no control file', brain => rmSync(join(brain, 'global', 'pg_control'))],
   ];
+  /** The files of one table, cut to nothing: a plain read then answers with no rows and no error. */
+  const emptied = (table: string): ((brain: string) => Promise<void>) => async brain => {
+    const probe = new PGLiteEngine();
+    await probe.connect({ engine: 'pglite', database_path: brain });
+    const [row] = await probe.executeRaw<{ path: string }>('SELECT pg_relation_filepath($1) AS path', [table]);
+    await probe.disconnect();
+    truncateSync(join(brain, row!.path), 0);
+  };
+  damages.push(['whose list of members is emptied', async brain => { const p = new PGLiteEngine(); await p.connect({ engine: 'pglite', database_path: brain }); await p.executeRaw("INSERT INTO access_members(id,display_name) VALUES('alice-example','Alice Example')"); await p.disconnect(); await emptied('access_members')(brain); }], ['whose sources table is emptied', emptied('sources')], ['whose config table is emptied', emptied('config')]);
   for (const [name, damage] of damages) test(`an old brain ${name} registers no folder and names the next steps`, async () => {
     const r = await rebuild(async (old, home) => { await setDefault(old, repo(home, 'notes', { 'widget-plan.md': 'Widget plan' })); }, { damage });
     expect(r.exits).toEqual([1]);
