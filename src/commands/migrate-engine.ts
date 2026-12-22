@@ -35,7 +35,7 @@ import { normalizeAliasList } from '../core/search/alias-normalize.ts';
 import { normalizeSlug, withStoredSlug } from '../core/utils.ts';
 import { withReservedConfigWrite } from '../core/config-snapshot.ts';
 import { copyMigrationEventTimeline, copyMigrationNeedsRederive } from './migrate-needs-rederive.ts';
-import { assertTakesCanMove, changedSinceCopied, clearCopyRun, clearForcedTarget, COPIED_TAKES_KEY, COPY_RUN_KEY, copyMigrationTakes, markCopyRun, occupiedTargetTable, reportTakesFailure, resumeConflict, takesSummary, type MigrateTakesResult } from './migrate-takes.ts';
+import { assertCopyUnchanged, assertTakesCanMove, changedSinceCopied, clearCopyRun, clearForcedTarget, COPIED_TAKES_KEY, COPY_RUN_KEY, copyMigrationTakes, markCopyRun, occupiedTargetTable, pageDigest, reportTakesFailure, resumeConflict, takesSummary, type MigrateTakesResult } from './migrate-takes.ts';
 import {
   copyMigrationFiles,
   countMigrationFiles,
@@ -102,6 +102,8 @@ export interface MigrateManifest {
   schema_version?: number;
   /** Also stored on the target (`markCopyRun`), so a retry knows it is the database this move was filling. */
   run?: string;
+  /** What each copied page held on the target right after its copy, so a retry can tell which side changed since. */
+  page_digests?: Record<string, string>;
   started_at: string;
 }
 
@@ -708,12 +710,17 @@ export async function copyMigrationPages(
       if (!page) {
         vanished.push(ref);
       } else {
-        const counts = await copyPageToTarget(sourceEngine, targetEngine, page);
+        const key = makeManifestKey(page.source_id, page.slug), digests = manifest.page_digests ??= {};
+        const { counts, digest } = await targetEngine.transaction(async tx => {
+          await assertCopyUnchanged(sourceEngine, tx, page, digests[key]);
+          return { counts: await copyPageToTarget(sourceEngine, tx, page), digest: await pageDigest(tx, page) };
+        });
         rowCounts.chunks += counts.chunks;
         rowCounts.tags += counts.tags;
         rowCounts.timeline_entries += counts.timeline_entries;
         rowCounts.raw_data += counts.raw_data;
-        manifest.completed_slugs.push(makeManifestKey(page.source_id, page.slug));
+        manifest.completed_slugs.push(key);
+        if (digest) digests[key] = digest;
         saveManifest(manifest);
         migrated++;
       }
@@ -1163,7 +1170,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     // is read in the copy loop, so memory holds refs, not the whole brain.
     sourceStats = await sourceEngine.getStats();
     const allPages = await sourceEngine.listAllPageRefs();
-    pagesToMigrate = await filterRemainingMigrationPages(targetEngine, allPages, completedSet, await changedSinceCopied(sourceEngine, targetEngine, completedSet, makeManifestKey));
+    pagesToMigrate = await filterRemainingMigrationPages(targetEngine, allPages, completedSet, await changedSinceCopied(sourceEngine, targetEngine, completedSet, manifest.page_digests ?? {}, makeManifestKey));
 
     forgetCopied(manifest, pagesToMigrate);
 
