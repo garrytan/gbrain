@@ -31,6 +31,7 @@ import { scheduleCheckpointHarvest, type HarvestAck } from '../core/context/chec
 import { parseWbFileName } from '../core/context/corpus-segments.ts';
 import { freezeSessionSource, resolveCorpusFileSource } from '../core/context/corpus-source.ts';
 import { corpusScans, sessionCorpusDirs } from '../core/context/session-corpus-dirs.ts';
+import { brainOfEngine } from '../core/host-brain.ts';
 import { loadCoreBlock } from '../core/core-memory.ts';
 import { opError } from '../core/ops/contract.ts';
 import { atRiskLineFromEngine, coreTrustIdentity, isV2CoreIdentity, learnedLineFromEngine } from '../core/context/openclaw-core.ts';
@@ -165,6 +166,12 @@ export function makeContextPackIpcHandler(
         for (const dir of await sessionCorpusDirs(engine)) freezeSessionSource(dir, sessionId, sessionSource, 'serve', { onlyExisting: true });
       } catch { /* best effort */ }
     }
+    // #13376: the hooks of this computer bank its own conversations. An added brain, or one a database URL in the
+    // environment put in the main brain's place, answers from its pages and keeps nothing of the conversation.
+    const banksConversations = brainOfEngine(engine) === 'host';
+    if (req.bankOnly === true && !banksConversations) {
+      return { text: '', pointers: [], factsCount: 0, mode: 'pack' as const, ...(req.flushCorpusFile ? { checkpointFlush: { status: 'skipped' as const, reason: 'not_this_computers_brain' } } : {}) };
+    }
     if (req.bankOnly === true) {
       const bankState = sessionId
         ? await getSessionContextState(engine, sessionSource, null, sessionId)
@@ -229,7 +236,7 @@ export function makeContextPackIpcHandler(
     // cold assembly that runs past the budget still delivers it; it counts only after the hook's receipt, as before.
     const [sessionRead, first] = await Promise.all([
       sessionId ? getSessionContextStateWithManifest(engine, sessionSource, null, sessionId) : Promise.resolve(null),
-      wantsSections && req.sections!.includes('first_session')
+      wantsSections && banksConversations && req.sections!.includes('first_session')
         ? firstSessionFor(engine, req, sessionSource, sessionId, opts.firstSessionLane).then((f) => {
             if (progress && f && !progress.timedOut && !progress.assembled) {
               const seededSections = f.section ? fitSessionStartSections([f.section]).kept : [];
@@ -292,7 +299,7 @@ export function makeContextPackIpcHandler(
     // known at-most-once edge of the push path; the pull `delta` verb is
     // the lossless channel.) The cursor upsert is monotonic (GREATEST), so
     // an interleaved delta advance is never rewound.
-    const upsertPromise = sessionId
+    const upsertPromise = sessionId && banksConversations
       ? upsertSessionContextState(engine, sessionSource, null, sessionId, {
           standingEntities: entities.slice(0, PUSH_PACK_MAX_ENTITIES * 2),
           ...(result.degradedReason ? {} : { lastWakeAt: new Date().toISOString() }),

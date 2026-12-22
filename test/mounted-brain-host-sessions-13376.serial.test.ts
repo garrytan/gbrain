@@ -14,16 +14,20 @@ import { join } from 'node:path';
 import { buildMemoryWritebackCheck } from '../src/commands/doctor/checks/memory-writeback.ts';
 import { runHook } from '../src/commands/hook.ts';
 import { __setChatTransportForTests, resetGateway, type ChatOpts, type ChatResult } from '../src/core/ai/gateway.ts';
-import { BrainRegistry, loadMounts } from '../src/core/brain-registry.ts';
+import { BrainRegistry, HOST_BRAIN_ID, loadMounts } from '../src/core/brain-registry.ts';
 import { resolveBrainId } from '../src/core/brain-resolver.ts';
 import type { CapabilityReport } from '../src/core/capability.ts';
 import { resolveSocketPathForConfig, socketHasLiveListener } from '../src/core/context/resolve-ipc.ts';
 import { __drainCheckpointHarvestForTests, __resetCheckpointHarvestForTests } from '../src/core/context/checkpoint-harvest.ts';
+import { awaitPendingVolunteerEventWrites } from '../src/core/context/volunteer-events.ts';
 import { atomTranscriptDirs, sessionCorpusDirs } from '../src/core/context/session-corpus-dirs.ts';
 import { runPhaseExtractAtoms } from '../src/core/cycle/extract-atoms.ts';
 import { connectEngineForServe } from '../src/core/engine-connect.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { __resetFactsQueueForTests } from '../src/core/facts/queue.ts';
+import { brainOfEngine, markEngineBrain } from '../src/core/host-brain.ts';
+import { FIRST_SESSION_KEY } from '../src/core/onboard/first-session.ts';
+import { INSTALL_RECEIPT_KEY } from '../src/core/onboard/setup-history.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { runMaintenanceSweep } from '../src/core/sweep.ts';
 import { bindResolveIpcForServe } from '../src/mcp/resolve-ipc-binding.ts';
@@ -137,6 +141,41 @@ describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))(
       stdin: JSON.stringify({ session_id: id, transcript_path: transcript, cwd: tmp }), cwd: tmp, transcriptRoot: join(tmp, 'claude', 'projects'),
     })).toBe(0);
   }
+  /** The hooks read `target` as their own brain, as they do when only they inherit its database URL. */
+  const pointHooksAtTarget = () => hostSettings({ ...target, ...(target.engine === 'postgres' ? { database_path: undefined } : {}) });
+  /** A whole host session through the hooks: it starts, talks about someone the brain knows, compacts and resumes. */
+  async function hostSession(): Promise<string> {
+    let shown = '';
+    const io = { cwd: tmp, transcriptRoot: join(tmp, 'claude', 'projects'), write: (text: string) => { shown += text; }, turnRule: null, userPromptDeadlineMs: 20_000 };
+    const fire = async (event: string, body: Record<string, unknown>) =>
+      expect(await runHook([event], { ...io, stdin: JSON.stringify({ session_id: 'host-private', cwd: tmp, ...body }) })).toBe(0);
+    await fire('session-start', { source: 'startup' });
+    await fire('user-prompt', { prompt: 'What did Alice Example say about the offer?' });
+    await compact('host-private');
+    await fire('session-start', { source: 'compact' });
+    await __drainCheckpointHarvestForTests();
+    await awaitPendingVolunteerEventWrites(10_000);
+    return shown;
+  }
+  /** Everything the brain keeps of that session: its state, the pages that came up in it, facts, first-session record. */
+  const kept = async (engine: BrainEngine) => ({
+    state: await engine.executeRaw('SELECT session_id, standing_entities FROM session_context_state'),
+    cameUp: await engine.executeRaw('SELECT slug, session_id FROM context_volunteer_events'),
+    facts: await engine.executeRaw('SELECT fact FROM facts'),
+    firstSession: await engine.executeRaw('SELECT key FROM config WHERE key = $1', [FIRST_SESSION_KEY]),
+  });
+  const forget = async (engine: BrainEngine) => {
+    await engine.executeRaw('DELETE FROM context_volunteer_events');
+    for (const key of [INSTALL_RECEIPT_KEY, FIRST_SESSION_KEY]) await engine.unsetConfig(key);
+  };
+  /** A freshly set up brain with one person in it. */
+  const knowsAlice = async (engine: BrainEngine) => {
+    await forget(engine);
+    await engine.putPage('people/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'Alice Example runs hiring at Acme Example.', timeline: '' });
+    await engine.setConfig(INSTALL_RECEIPT_KEY, JSON.stringify({
+      version: 1, install_id: crypto.randomUUID(), created_at: new Date().toISOString(), created_by: 'setup', harness: 'claude-code', eligible: true, stages: {},
+    }));
+  };
   const banked = (engine: BrainEngine) => engine.executeRaw<{ session_id: string }>('SELECT session_id FROM session_context_state');
 
   for (const [change, apply] of [
@@ -187,6 +226,34 @@ describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))(
     } finally { binding.close(); }
   }, 60_000);
 
+  test("a serve on it never takes the host's socket, also when the project selects the host brain by then", async () => {
+    writeFileSync(join(project, '.gbrain-mount'), 'host\n');
+    const binding = await bindResolveIpcForServe(team, 'default');
+    try {
+      expect(binding.socketPath).toBeNull();
+      expect(await socketHasLiveListener(resolveSocketPathForConfig({ engine: 'pglite', database_path: join(home, 'brain.pglite') })!)).toBe(false);
+    } finally { binding.close(); }
+  });
+
+  for (const kind of ['mounted', 'replaced'] as const) {
+    test(`hooks that reach the socket of a ${kind} brain get its pages and leave nothing of the session in it`, async () => {
+      if (kind === 'replaced') {
+        process.env.GBRAIN_DATABASE_URL = 'postgresql://owner:first@db.example.com:5432/notes';
+        markEngineBrain(team, HOST_BRAIN_ID);
+        delete process.env.GBRAIN_DATABASE_URL;
+      }
+      expect(brainOfEngine(team)).toBe(kind);
+      await knowsAlice(team);
+      const binding = await bindResolveIpcForServe(team, 'default', undefined, { firstSessionLane: 'owner' });
+      try {
+        pointHooksAtTarget();
+        expect(await hostSession()).toContain('people/alice-example');
+        expect(await kept(team)).toEqual({ state: [], cameUp: [], facts: [], firstSession: [] });
+        expect(read).toEqual([]);
+      } finally { binding.close(); await forget(team); }
+    }, 60_000);
+  }
+
   describe("control: the host's own brain", () => {
     let host: BrainEngine;
     beforeEach(async () => {
@@ -208,6 +275,18 @@ describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))(
       await extractAtoms(host);
       expect(read).toHaveLength(2);
       expect((await sweep(host)).corpusIngested).toBe(1);
+    }, 60_000);
+
+    test('it keeps what its own sessions leave', async () => {
+      await knowsAlice(host);
+      const binding = await bindResolveIpcForServe(host, 'default', undefined, { firstSessionLane: 'owner' });
+      try {
+        expect(await hostSession()).toContain('people/alice-example');
+        const left = await kept(host);
+        expect(JSON.stringify(left.state)).toContain('Alice Example');
+        expect(left.cameUp).toContainEqual({ slug: 'people/alice-example', session_id: 'host-private' });
+        expect(left.firstSession).toHaveLength(1);
+      } finally { binding.close(); await forget(host); }
     }, 60_000);
 
     test('its serve answers the session hooks', async () => {
@@ -234,6 +313,21 @@ describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))(
         expect(await dirs()).toEqual([]);
       });
     }
+
+    test('settings that cannot be read keep the folders out too', async () => {
+      process.env.GBRAIN_DATABASE_URL = elsewhere;
+      hostSettings({ engine: 'postgres', database_path: undefined });
+      expect(await dirs()).toEqual([personal]);
+      mkdirSync(join(home, '.env'));
+      expect(await dirs()).toEqual([]);
+      const opened = { kind: 'postgres' };
+      markEngineBrain(opened, HOST_BRAIN_ID);
+      expect(brainOfEngine(opened)).toBe('replaced');
+      rmSync(join(home, '.env'), { recursive: true });
+      writeFileSync(join(home, 'config.json'), '{"engine": "postgres", ');
+      markEngineBrain(opened, HOST_BRAIN_ID);
+      expect(brainOfEngine(opened)).toBe('replaced');
+    });
 
     test('control: the same database, or the only one configured, is the host brain', async () => {
       process.env.GBRAIN_DATABASE_URL = elsewhere;
