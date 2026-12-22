@@ -24,3 +24,19 @@ export async function replaceVersionChangeReasons(raw: EngineRawRead, sourceId: 
     [replacement, sourceId, rows.map(row => row.id), rows.map(row => row.reason)]);
   return set.map(row => Number(row.id)).sort((a, b) => a - b);
 }
+
+/**
+ * Marks every saved version of `pageId` as `visibility: private` so deleted text archived before
+ * hiding cannot become readable again through `get_versions` or dated `get_page` reads if the page
+ * later returns to public visibility.
+ */
+export async function markPageVersionsPrivate(tx: Raw, pageId: number): Promise<number> {
+  const updated = await tx.executeRaw<{ id: number }>(
+    `UPDATE page_versions
+        SET frontmatter = jsonb_set(COALESCE(frontmatter, '{}'::jsonb), '{visibility}', '"private"', true)
+      WHERE page_id = $1 AND COALESCE(frontmatter->>'visibility', '') <> 'private'
+      RETURNING id`,
+    [pageId],
+  );
+  return updated.length;
+}

@@ -143,7 +143,8 @@ for (const kind of backends) describe(`repo-less brain (record: database, ${kind
     const rows = await pages(id);
     expect(rows.find(r => r.slug === emptied)?.visibility).toBe('private');
     expect(result.slackKeptUnverified?.map(k => k.slug)).toEqual([emptied]);
-    expect(result.slackKeptUnverified?.[0]?.command).toBe(`gbrain delete ${emptied} --source ${id}`);
+    const snap = await engine.readPageSnapshot(emptied, { sourceId: id });
+    expect(result.slackKeptUnverified?.[0]?.command).toBe(`gbrain delete ${emptied} --source ${id} --expected-revision ${snap!.revision}`);
     expect(rows.find(r => r.slug === edited)!.body).toContain('Pricing moves to annual plans. _(edited)_');
   });
 

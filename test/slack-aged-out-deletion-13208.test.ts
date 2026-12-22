@@ -19,8 +19,10 @@ import { connectorFactsSession } from '../src/core/facts/retire.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
 import type { AuthInfo } from '../src/core/ops/contract.ts';
+import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { operations } from '../src/core/operations.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
 import { slackApi } from '../src/core/slack/client.ts';
 import { slackPagePath } from '../src/core/slack/render.ts';
@@ -31,6 +33,8 @@ import { slugifyPath } from '../src/core/sync.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { connectTemplateBrain } from './helpers/brain-template.ts';
 import { options, settleConnectorWrites } from './helpers/connector-fixture.ts';
+import { durableGitRepo } from './helpers/git-publication.ts';
+import { settleManagedGitEffects } from './helpers/managed-brain.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { slackFetch, slackTestToken, slackTs, type FakeSlack } from './helpers/slack-fixture.ts';
 import { testBackends, type TestBackend } from './helpers/test-backends.ts';
@@ -246,11 +250,12 @@ function registerSuite(backend: TestBackend) {
       expect(afterSearch.text).not.toContain(target);
       const afterRecall = await bob.call('recall', { query: SECRET_PHRASE, source_id: id });
       expect(afterRecall.text).not.toContain(SECRET_PHRASE);
-      const afterVersions = await bob.call('get_versions', { slug: target, source_id: id });
+      const afterVersions = await bob.call('get_versions', { slug: target, source_id: id, include_body: true });
       expect(afterVersions.text).not.toContain(SECRET_PHRASE);
 
-      // Printed notice names exact command without --brain on default host brain.
-      const expectedCmd = `gbrain delete ${target} --source ${id}`;
+      // Printed notice names exact command without --brain on default host brain, with --expected-revision.
+      const snap = await engine.readPageSnapshot(target, { sourceId: id });
+      const expectedCmd = `gbrain delete ${target} --source ${id} --expected-revision ${snap!.revision}`;
       expect(res.slackKeptUnverified).toEqual([{ slug: target, channelId: 'CGENERAL01', day: dayOf(1), command: expectedCmd }]);
       expect(stderr).toContain(expectedCmd);
       expect(capturePrint(res)).toContain(expectedCmd);
@@ -260,7 +265,9 @@ function registerSuite(backend: TestBackend) {
       expect(next.deleted).toBe(0);
       expect(next.slackKeptUnverified).toBeUndefined();
 
-      // If messages appear again on that day in Slack, sync restores the page as public/world and Bob reads it again.
+      // If messages appear again on that day in Slack, sync restores public visibility on unmanaged brains,
+      // while prior versions holding deleted text MUST stay hidden from Bob (N2 / RT-1).
+      const beforeRestoreIso = new Date().toISOString();
       fake.channels[0]!.messages.push({ ts: slackTs(at(1, 11)), user: 'UALICE0001', text: 'Restored message after outage.' });
       const restored = await sync(BASE + 3 * 3_600_000);
       expect(restored.deleted).toBe(0);
@@ -271,6 +278,10 @@ function registerSuite(backend: TestBackend) {
       const bobRestored = await bob.call('get_page', { slug: target, source_id: id });
       expect(bobRestored.isError).toBe(false);
       expect(bobRestored.text).toContain('Restored message after outage.');
+      const bobVersionsAfterRestore = await bob.call('get_versions', { slug: target, source_id: id, include_body: true });
+      expect(bobVersionsAfterRestore.text).not.toContain(SECRET_PHRASE);
+      const bobDatedAfterRestore = await bob.call('get_page', { slug: target, source_id: id, known_as_of: beforeRestoreIso });
+      expect(bobDatedAfterRestore.text).not.toContain(SECRET_PHRASE);
     });
 
     test('Condition 2 (--brain): printed command omits --brain on default host brain and includes --brain <id> on non-default brain', async () => {
@@ -294,7 +305,8 @@ function registerSuite(backend: TestBackend) {
       try {
         setCliOptions({ ...prevCli, brain: 'work-brain' });
         const { value: res, stderr } = await captureStderr(() => sync(BASE + 3_600_000));
-        const expected = `gbrain delete ${target} --source ${id} --brain work-brain`;
+        const snap1 = await engine.readPageSnapshot(target, { sourceId: id });
+        const expected = `gbrain delete ${target} --source ${id} --brain work-brain --expected-revision ${snap1!.revision}`;
         expect(res.slackKeptUnverified).toEqual([{ slug: target, channelId: 'CGENERAL01', day: dayOf(1), command: expected }]);
         expect(stderr).toContain(expected);
         expect(capturePrint(res)).toContain(expected);
@@ -318,7 +330,8 @@ function registerSuite(backend: TestBackend) {
       fake2.channels[0]!.messages = [];
       await withEnv({ GBRAIN_BRAIN_ID: 'team-acme' }, async () => {
         const res2 = await s2.sync(BASE + 3_600_000);
-        expect(res2.slackKeptUnverified?.[0]?.command).toBe(`gbrain delete ${target} --source ${s2.id} --brain team-acme`);
+        const snap2 = await engine.readPageSnapshot(target, { sourceId: s2.id });
+        expect(res2.slackKeptUnverified?.[0]?.command).toBe(`gbrain delete ${target} --source ${s2.id} --brain team-acme --expected-revision ${snap2!.revision}`);
       });
     });
 
@@ -496,6 +509,143 @@ function registerSuite(backend: TestBackend) {
       expect(mRow?.body).toContain('Managed Slack day text.');
       await disposePersistenceConsumer(engine);
       await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+    });
+
+    test('N1/RT-2: segmented Slack day page over 1 MiB is hidden as private on unmanaged and managed brains', async () => {
+      const token = `seg-secret-${randomUUID().slice(0, 8)}`;
+      const bigBody = `${token} ` + 'a'.repeat(1_250_000);
+      const fakeBig: FakeSlack = {
+        teamId: 'T01',
+        users: { UALICE0001: { name: 'Alice Example' } },
+        calls: [],
+        channels: [{
+          id: 'CSEG000001',
+          name: 'big-chan',
+          messages: [{ ts: slackTs(at(1, 9)), user: 'UALICE0001', text: bigBody }],
+        }],
+      };
+      const su = await makeSource(fakeBig);
+      await su.sync(BASE);
+      const segSlug = daySlug('CSEG000001', 1);
+      const [beforeRow] = await engine.executeRaw<{ body_storage: string; visibility: string | null }>(
+        `SELECT body_storage, frontmatter->>'visibility' AS visibility FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL`,
+        [su.id, segSlug],
+      );
+      expect(beforeRow?.body_storage).toBe('segmented');
+      expect(beforeRow?.visibility).toBeNull();
+
+      fakeBig.channels[0]!.messages = [];
+      const resU = await su.sync(BASE + 3_600_000);
+      expect(resU.deleted).toBe(0);
+      expect(resU.failedFiles ?? 0).toBe(0);
+      expect(resU.slackKeptUnverified?.[0]?.slug).toBe(segSlug);
+      const [afterRow] = await engine.executeRaw<{ visibility: string | null }>(
+        `SELECT frontmatter->>'visibility' AS visibility FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL`,
+        [su.id, segSlug],
+      );
+      expect(afterRow?.visibility).toBe('private');
+
+      const fakeBigM: FakeSlack = {
+        teamId: 'T01',
+        users: { UALICE0001: { name: 'Alice Example' } },
+        calls: [],
+        channels: [{
+          id: 'CSEG000002',
+          name: 'big-managed',
+          messages: [{ ts: slackTs(at(1, 9)), user: 'UALICE0001', text: bigBody }],
+        }],
+      };
+      const sm = await makeSource(fakeBigM, { managed: true });
+      await sm.sync(BASE);
+      await settleConnectorWrites(engine, sm.id);
+      const segSlugM = daySlug('CSEG000002', 1);
+      const [beforeM] = await engine.executeRaw<{ body_storage: string }>(
+        `SELECT body_storage FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL`,
+        [sm.id, segSlugM],
+      );
+      expect(beforeM?.body_storage).toBe('segmented');
+      fakeBigM.channels[0]!.messages = [];
+      const resM = await sm.sync(BASE + 3_600_000);
+      await settleConnectorWrites(engine, sm.id);
+      expect(resM.deleted).toBe(0);
+      expect(resM.failedFiles ?? 0).toBe(0);
+      expect(resM.slackKeptUnverified?.[0]?.slug).toBe(segSlugM);
+      const [afterM] = await engine.executeRaw<{ visibility: string | null }>(
+        `SELECT frontmatter->>'visibility' AS visibility FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL`,
+        [sm.id, segSlugM],
+      );
+      expect(afterM?.visibility).toBe('private');
+      await disposePersistenceConsumer(engine);
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+    });
+
+    test('N3: managed Git-recorded Slack source without canonical:git removes file from worktree and HEAD when hidden', async () => {
+      const repoDir = join(home, `managed-mixed-git-${++seq}`);
+      mkdirSync(repoDir, { recursive: true });
+      writeFileSync(join(repoDir, '.gitkeep'), '');
+      durableGitRepo(repoDir, ['.gitkeep']);
+      const git = (...args: string[]) => execFileSync('git', args, { cwd: repoDir, encoding: 'utf8' });
+      const fakeMixed: FakeSlack = {
+        teamId: 'T01',
+        users: { UALICE0001: { name: 'Alice Example' } },
+        calls: [],
+        channels: [{
+          id: 'CMIXED0001',
+          name: 'mixed-git',
+          messages: [{ ts: slackTs(at(1, 9)), user: 'UALICE0001', text: 'Mixed-mode secret Slack note.' }],
+        }],
+      };
+      const sm = await makeSource(fakeMixed, { dir: repoDir, managed: true });
+      await claimWorktree(engine, sm.id, repoDir);
+      await sm.sync(BASE);
+      await settleConnectorWrites(engine, sm.id);
+      await settleManagedGitEffects(engine, sm.id);
+      const relPath = slackPagePath('CMIXED0001', dayOf(1));
+      const slug = slugifyPath(relPath);
+      expect(existsSync(join(repoDir, relPath))).toBe(true);
+      expect(git('ls-tree', '-r', '--name-only', 'HEAD')).toContain(relPath);
+
+      fakeMixed.channels[0]!.messages = [];
+      const rMixed = await sm.sync(BASE + 3_600_000);
+      await settleConnectorWrites(engine, sm.id);
+      await settleManagedGitEffects(engine, sm.id);
+      expect(rMixed.deleted).toBe(0);
+      expect(existsSync(join(repoDir, relPath))).toBe(false);
+      expect(git('ls-tree', '-r', '--name-only', 'HEAD')).not.toContain(relPath);
+      const row = (await sm.liveRows()).find(r => r.slug === slug);
+      expect(row?.visibility).toBe('private');
+      expect(row?.body).toContain('Mixed-mode secret Slack note.');
+      await disposePersistenceConsumer(engine);
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+    });
+
+    test('Condition 2 execution: printed delete command includes --expected-revision and executes cleanly without --force', async () => {
+      const fakeExec: FakeSlack = {
+        teamId: 'T01',
+        users: { UALICE0001: { name: 'Alice Example' } },
+        calls: [],
+        channels: [{
+          id: 'CEXEC00001',
+          name: 'exec-del',
+          messages: [{ ts: slackTs(at(1, 9)), user: 'UALICE0001', text: 'To delete via printed command.' }],
+        }],
+      };
+      const se = await makeSource(fakeExec);
+      await se.sync(BASE);
+      fakeExec.channels[0]!.messages = [];
+      const res = await se.sync(BASE + 3_600_000);
+      const cmd = res.slackKeptUnverified?.[0]?.command ?? '';
+      const revMatch = /--expected-revision ([0-9a-f-]+)/.exec(cmd);
+      expect(revMatch).not.toBeNull();
+      const target = daySlug('CEXEC00001', 1);
+      expect(cmd).toBe(`gbrain delete ${target} --source ${se.id} --expected-revision ${revMatch![1]}`);
+      const deleteOp = operations.find(o => o.name === 'delete_page')!;
+      const delRes = await deleteOp.handler(
+        { engine, config: { engine: engine.kind }, remote: false, dryRun: false, sourceId: se.id, logger: { info: () => {}, warn: () => {}, error: () => {} } } as never,
+        { slug: target, source_id: se.id, expected_revision: revMatch![1] },
+      );
+      expect(JSON.stringify(delRes)).not.toContain('revision_required');
+      expect(await se.liveRows()).toEqual([]);
     });
   });
 }

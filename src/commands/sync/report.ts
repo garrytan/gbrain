@@ -226,7 +226,7 @@ export function printSyncResult(result: SyncResult, sink: NodeJS.WriteStream = p
   if (holds) write(`  ${holds.held} connector item(s) held after repeated failures${holds.newly_held ? ` (${holds.newly_held} new)` : ''}; they do not block freshness. See them with '${holds.status_command}', re-attempt with '${holds.retry_command}'.`);
   if (result.slackKeptUnverified?.length) {
     for (const kept of result.slackKeptUnverified) {
-      write(`  Kept Slack page ${kept.slug} hidden as private (Slack returned no messages for ${kept.channelId} ${kept.day}); delete permanently with '${kept.command}'.`);
+      write(`  Kept Slack page ${kept.slug} hidden as private (Slack returned no messages for ${kept.channelId} ${kept.day}); delete with '${kept.command}'.`);
     }
   }
   printManagedSyncNotes(result, write);

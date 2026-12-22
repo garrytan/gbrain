@@ -207,11 +207,16 @@ the lookback) is rebuilt whole, and the facts extracted from the old page are
 retired. When Slack returns no messages for a previously synced day (whether
 deleted upstream or aged out under workspace, custom, or Slack Connect
 retention), gbrain never deletes the page automatically: it keeps the page in
-the database for the brain owner, hides it from other readers as
-`visibility: private` (removing its working-tree file on Git-recorded sources
-and retiring its extracted facts), and prints `gbrain delete <slug> --source
-<id>` (with `--brain <id>` on non-default brains) if you want to remove it
-permanently. If messages appear for that day again, sync restores it. Renaming
+the database, marks the page and its prior `page_versions` `visibility: private`
+(hiding deleted text from ordinary second readers, removing its Git copy on
+Git-recorded sources, and retiring its extracted facts), and prints `gbrain
+delete <slug> --source <id> [--brain <id>] --expected-revision <rev>` to
+soft-delete it (recoverable for 72 hours via `gbrain restore`). If messages
+appear for that day again, an unmanaged brain restores public visibility for
+the new messages while prior hidden versions remain private; a managed brain
+keeps `visibility: private` until changed explicitly. Days where only some
+messages aged out are still rebuilt from the messages Slack returns (earlier
+revisions stay in `page_versions` for the owner). Renaming
 a channel changes the title of pages rebuilt after the rename, never their
 path.
 

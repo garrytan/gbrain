@@ -3,7 +3,7 @@ import { FACTS_FENCE_BEGIN } from '../facts-fence.ts';
 import { TAKES_FENCE_BEGIN } from '../takes-fence.ts';
 import { conceptPreservationHold, preserveCanonicalFences } from '../cycle/concept-publication.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
-import { assertInlineBody } from '../page-body/page-shape.ts';
+import { assertInlineBody, bodyUnread } from '../page-body/page-shape.ts';
 import { carryOwnerTranscriptFence, hasOwnerTranscriptFence } from '../published-works/transcript-fence.ts';
 import type { Page } from '../types.ts';
 
@@ -20,7 +20,7 @@ export const hasFence = (text: string | null | undefined) => [FACTS_FENCE_BEGIN,
  */
 export async function carryStoredFences(sourceId: string, slug: string, relPath: string, existing: Page | null, markdown: string, label: string): Promise<string> {
   if (!existing) return markdown;
-  assertInlineBody(existing, label);
+  if (bodyUnread(existing)) assertInlineBody(existing, label);
   let out = markdown;
   if (hasFence(existing.compiled_truth) || hasFence(existing.timeline)) {
     const parsed = parseMarkdown(out, relPath);

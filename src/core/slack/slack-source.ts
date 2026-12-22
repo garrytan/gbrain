@@ -20,6 +20,8 @@
  * extracted from it retired (T23).
  */
 import { randomUUID } from 'node:crypto';
+import { existsSync, rmSync } from 'node:fs';
+import { join, relative } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { SyncOpts, SyncResult } from '../../commands/sync.ts';
 import { OperationError } from '../ops/contract.ts';
@@ -32,7 +34,7 @@ import { connectorAccountPinKey, connectorDbCursorKey, readConnectorDbCursor, wr
 import { resolveApiToken } from '../connectors/credentials.ts';
 import { connectorRender } from '../connectors/connector-text.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
-import { assertInlineBody } from '../page-body/page-shape.ts';
+import { assertInlineBody, bodyUnread } from '../page-body/page-shape.ts';
 import { ConnectorAccessDeniedError, ConnectorAuthError, ConnectorRateLimitedError, ConnectorRunLimitError } from '../connectors/client.ts';
 import {
   afterConnectorPublish, closeCoverageWindow, connectorDryRunResult, openCoverageWindow, publishConnectorPage, recordRateLimit, runScoped,
@@ -41,7 +43,11 @@ import {
 import { HOST_BRAIN_ID } from '../brain-registry.ts';
 import { resolveBrainId } from '../brain-resolver.ts';
 import { getCliOptions } from '../cli-options.ts';
+import { markPageVersionsPrivate } from '../engine-sql/version-reasons.ts';
 import { retireFactsFromPage } from '../facts/retire.ts';
+import { isWriteTargetContained } from '../path-confine.ts';
+import { maintenanceTransaction } from '../persistence/attribution.ts';
+import { materializedPage } from '../persistence/segmented-apply.ts';
 import { slugifyPath } from '../sync.ts';
 import { VERSION } from '../../version.ts';
 import { SlackChannelUnavailableError, slackApi, type SlackApi } from './client.ts';
@@ -237,17 +243,19 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
       return '';
     }
   })();
-  const noteKeptHidden = (channelId: string, day: string, slug: string) => {
+  const noteKeptHidden = (channelId: string, day: string, slug: string, revision: string | null) => {
     if (keptUnverified.some(k => k.slug === slug)) return;
-    const command = `gbrain delete ${slug} --source ${sourceId}${brainArg}`;
+    const revArg = revision ? ` --expected-revision ${revision}` : '';
+    const command = `gbrain delete ${slug} --source ${sourceId}${brainArg}${revArg}`;
     keptUnverified.push({ slug, channelId, day, command });
-    process.stderr.write(`[slack] ${sourceId}: kept ${slug} hidden as private (Slack returned no messages for ${channelId} ${day}; delete permanently with: ${command})\n`);
+    process.stderr.write(`[slack] ${sourceId}: kept ${slug} hidden as private (Slack returned no messages for ${channelId} ${day}; delete with: ${command})\n`);
   };
 
   /**
    * #13208: Slack does not distinguish retention expiry from message deletion, so sync never deletes an emptied day
-   * automatically. It hides the page as visibility: private (removing any Git copy and retiring its facts so other
-   * readers cannot see deleted text), keeps the row for the brain owner, and prints the explicit delete command.
+   * automatically. It hides the page as visibility: private (including segmented pages > 1 MiB, marking prior
+   * page_versions private so deleted text cannot return via get_versions/known_as_of if messages arrive later,
+   * removing any Git copy, and retiring its facts), keeps the row for the brain owner, and prints the delete command.
    */
   const hideEmptyDay = async (channelId: string, day: string) => {
     const entry = state.channels[channelId]!.days[day];
@@ -261,8 +269,9 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
     }
     const alreadyPrivate = (page.frontmatter as Record<string, unknown> | null)?.visibility === 'private';
     if (!alreadyPrivate) {
-      assertInlineBody(page, 'slack empty-day hide');
-      const markdown = serializePageToMarkdown(page, await engine.getTags(slug, { sourceId }), { frontmatterOverrides: { visibility: 'private' } });
+      const loaded = await materializedPage(engine, page);
+      if (bodyUnread(loaded)) assertInlineBody(loaded, 'slack empty-day hide');
+      const markdown = serializePageToMarkdown(loaded, await engine.getTags(slug, { sourceId }), { frontmatterOverrides: { visibility: 'private' } });
       await publishConnectorPage(ctx, {
         relPath,
         markdown: connectorRender(markdown, { path: relPath, slack_channel_id: channelId }),
@@ -273,12 +282,27 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
       const idx = summary.pagesAffected.lastIndexOf(slug);
       if (idx !== -1) summary.pagesAffected.splice(idx, 1);
     } else {
+      if (!managed && ctx.record === 'git' && ctx.dir) {
+        const filePath = join(ctx.dir, relPath);
+        if (isWriteTargetContained(filePath, ctx.dir) && existsSync(filePath)) {
+          const { git } = await import('../git/git-run.ts');
+          const { commitPathsLocked } = await import('../git/commit-push.ts');
+          const top = git(ctx.dir, ['rev-parse', '--show-toplevel']);
+          if (top.code === 0 && top.stdout.trim()) {
+            rmSync(filePath);
+            commitPathsLocked(ctx.dir, [relative(top.stdout.trim(), filePath)], `slack(${sourceId}): ${channelId} ${day} has no messages upstream; database only`, { lockWaitMs: 30_000 });
+          }
+        }
+      }
       const retired = await retireFactsFromPage(engine, { sourceId, slug, reason: 'the Slack day has no messages upstream', managed: !!managed });
       summary.factsRetired += retired.retired;
     }
+    if (managed) await maintenanceTransaction(engine, tx => markPageVersionsPrivate(tx, Number(page.id)));
+    else await markPageVersionsPrivate(engine, Number(page.id));
+    const snap = await engine.readPageSnapshot(slug, { sourceId });
     delete state.channels[channelId]!.days[day];
     holds.drop(`${channelId}/${day}`);
-    noteKeptHidden(channelId, day, slug);
+    noteKeptHidden(channelId, day, slug, snap?.revision ?? null);
   };
 
   /**
