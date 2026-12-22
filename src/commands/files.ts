@@ -700,14 +700,14 @@ async function syncFiles(engine: BrainEngine, args: string[]) {
 
     const recorded = await readFileUploadOwner(engine, storagePath);
     let staleStoredPicture = false;
-    if (recorded && isOwnImagePageRow(recorded, storagePath) && (!sourceNamed || recorded.source_id === runSourceId)) {
+    if (recorded && isOwnImagePageRow(recorded, storagePath) && (!sourceNamed || recorded.owner_page_source_id === runSourceId)) {
       const storedPicture = await inspectStoredPicture(engine, storage, recorded, storagePath);
       if (storedPicture === 'unknown') {
         console.error(`  CONFLICT ${storagePath}: storage holds other bytes at this path, or could not be read, and nothing shows they are an earlier copy of this picture. Nothing was overwritten. Rename the picture or move the stored object, then run the command again.`);
         conflicts++;
         continue;
       }
-      staleStoredPicture = storedPicture === 'earlier';
+      staleStoredPicture = storedPicture === 'stale';
       // An image page's picture lives in the repo and may never have been uploaded, so an unchanged one has nothing to do.
       if (!staleStoredPicture && normalizeFileHash(recorded.content_hash) === hash) {
         skipped++;
@@ -719,7 +719,7 @@ async function syncFiles(engine: BrainEngine, args: string[]) {
       engine,
       recorded,
       { storagePath, sourceId: runSourceId, pageSlug: folderSlug, targetPageId: runPageId, filename, remote: false },
-      { syncRoot, sourceNamed, sourcePinned },
+      { syncRoot, sourceNamed },
     );
     const { sourceId, pageSlug, targetPageId } = target;
     const ownership = classifyFileUploadOwnership(recorded, target);

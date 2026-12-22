@@ -27,6 +27,7 @@ export interface FileUploadOwnerRow {
   storage_lane: string | null;
   /** The folder `gbrain files sync` uploaded a page-less file from; null on rows from before #13280 and on every other lane. */
   synced_from: string | null;
+  owner_page_source_id: string | null;
   owner_page_slug: string | null;
   owner_page_deleted_at: unknown;
   slug_page_id: number | null;
@@ -60,6 +61,7 @@ const FILE_UPLOAD_OWNER_SQL = `SELECT
   f.content_hash,
   f.metadata->>'storage' AS storage_lane,
   f.metadata->>'synced_from' AS synced_from,
+  p.source_id AS owner_page_source_id,
   p.slug AS owner_page_slug,
   p.deleted_at AS owner_page_deleted_at,
   slug_p.id AS slug_page_id,
@@ -282,16 +284,16 @@ export async function inspectFileUploadOwnership(exec: RawExec, target: FileUplo
  *   - a page-less row. Under another source than the run's it must be a `default` row that does not name the folder it
  *     was synced from, or come from this same folder (`syncRoot`); a run that names its source (`sourceNamed`) never
  *     takes a row that another source than `default` recorded.
- *   - an image page's own picture, when the run reaches the page's source.
+ *   - an image page's own picture, when the run's source is the page's source.
  * Every other row is judged against the run's own target.
  */
 export async function resolveSyncedFileTarget(
   exec: RawExec,
   row: FileUploadOwnerRow | null,
   target: FileUploadTarget,
-  run: { syncRoot: string; sourceNamed: boolean; sourcePinned: boolean },
+  run: { syncRoot: string; sourceNamed: boolean },
 ): Promise<FileUploadTarget> {
-  if (!row || !(await syncContinuesRow(exec, row, target, run))) return target;
+  if (!row || !syncContinuesRow(row, target, run)) return target;
   const folder = target.pageSlug;
   const spellings = folder === null ? [] : [...new Set([folder, normalizeSlug(folder), slugifyPath(folder)])];
   const held = await exec.executeRaw(SYNCED_FILE_HELD_SQL, [spellings, target.sourceId, row.source_id]);
@@ -299,17 +301,12 @@ export async function resolveSyncedFileTarget(
   return { ...target, sourceId: row.source_id, pageSlug: row.owner_page_slug ?? row.page_slug, targetPageId: row.page_id };
 }
 
-async function syncContinuesRow(
-  exec: RawExec,
+function syncContinuesRow(
   row: FileUploadOwnerRow,
   target: FileUploadTarget,
-  run: { syncRoot: string; sourceNamed: boolean; sourcePinned: boolean },
-): Promise<boolean> {
-  if (row.page_id !== null) {
-    if (!isOwnImagePageRow(row, target.storagePath)) return false;
-    if (row.source_id === target.sourceId) return true;
-    return !run.sourcePinned && (await readUniqueActivePageForSlug(exec, row.owner_page_slug))?.pageId === row.page_id;
-  }
+  run: { syncRoot: string; sourceNamed: boolean },
+): boolean {
+  if (row.page_id !== null) return isOwnImagePageRow(row, target.storagePath) && row.owner_page_source_id === target.sourceId;
   if (row.storage_lane === 'git') return false;
   const folderUnrecorded = row.page_slug === null && target.pageSlug !== null;
   if (!folderUnrecorded && (row.page_slug !== target.pageSlug || target.targetPageId !== null)) return false;
@@ -329,17 +326,19 @@ export function isOwnImagePageRow(row: FileUploadOwnerRow, storagePath: string):
  * What storage holds for an image page's own picture. Importing a changed picture replaces the row's hash and drops
  * its upload record without storing any bytes, so only a row that still names its storage lane vouches for the object.
  * An unrecorded object counts as an earlier copy when a version of the page recorded a picture of that many bytes.
+ * `stale` needs an upload: storage has an earlier copy, or lost the recorded one. `unsent` was never uploaded.
  */
 export async function inspectStoredPicture(
   exec: RawExec,
   storage: StorageBackend,
   row: FileUploadOwnerRow,
   storagePath: string,
-): Promise<'current' | 'absent' | 'earlier' | 'unknown'> {
-  if (row.storage_lane !== null) return 'current';
+): Promise<'current' | 'unsent' | 'stale' | 'unknown'> {
+  if (row.storage_lane === 'git') return 'current';
   let stored: Awaited<ReturnType<typeof hashStoredObject>>;
   try {
-    if (!(await storage.exists(storagePath))) return 'absent';
+    if (!(await storage.exists(storagePath))) return row.storage_lane === null ? 'unsent' : 'stale';
+    if (row.storage_lane !== null) return 'current';
     stored = await hashStoredObject(storage, storagePath);
   } catch { // silent-read-ok: an object that cannot be read is reported as a conflict, never overwritten
     return 'unknown';
@@ -349,7 +348,7 @@ export async function inspectStoredPicture(
     `SELECT 1 FROM page_versions WHERE page_id = $1 AND frontmatter->>'bytes' = $2 LIMIT 1`,
     [row.page_id, String(stored.size)],
   );
-  return earlier.length > 0 ? 'earlier' : 'unknown';
+  return earlier.length > 0 ? 'stale' : 'unknown';
 }
 
 export async function claimUnboundFileOwner(

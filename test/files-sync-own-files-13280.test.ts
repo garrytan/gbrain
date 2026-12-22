@@ -222,9 +222,70 @@ for (const backend of testBackends()) {
       expect(await row('Photos/Harbor.png')).toEqual({ ...before!, content_hash: sha256('harbor, retouched') });
 
       await engine.setConfig('sources.default', '');
-      put(media, 'Photos/Harbor.png', 'harbor, cropped');
-      expect(await sync()).toEqual(clean(1, 0));
       expect(await sync({ cwd: folders.work! })).toEqual(clean(0, 1));
+      put(media, 'Photos/Harbor.png', 'harbor, cropped');
+      expect(await sync()).toEqual(refused('Photos/Harbor.png'));
+      expect(stored('Photos/Harbor.png')).toBe('harbor, retouched');
+
+      rmSync(join(store, 'Photos/Harbor.png'));
+      put(media, 'Photos/Harbor.png', 'harbor, retouched');
+      expect(await sync({ cwd: folders.notes! })).toEqual(clean(1, 0));
+      expect(stored('Photos/Harbor.png')).toBe('harbor, retouched');
+    }, 60_000);
+
+    test('row 4: a picture an earlier release uploaded under default keeps syncing after it became an image page', async () => {
+      const path = 'photos/harbor.png';
+      const picture = readFileSync('test/fixtures/images/tiny.avif');
+      await uploadedByOldRelease(path, '');
+      writeFileSync(join(store, path), picture);
+      await importPicture(path, 'notes');
+      expect(await row(path)).toMatchObject({ source_id: 'default', page_slug: path });
+      expect(await sync({ cwd: folders.notes! })).toEqual(clean(0, 1));
+      put(media, path, 'harbor, retouched');
+      expect(await sync({ cwd: folders.notes! })).toEqual(clean(1, 0));
+      expect(stored(path)).toBe('harbor, retouched');
+    }, 60_000);
+
+    for (const folder of ['photos', 'Photos']) test(`a run of default never overwrites the picture of another source, also when default has a page for ${folder}`, async () => {
+      const path = `${folder}/harbor.png`;
+      await importPicture(path, 'notes');
+      put(media, path, 'harbor of notes');
+      expect(await sync({ cwd: folders.notes! })).toEqual(clean(1, 0));
+      const before = await row(path);
+      await makePage('photos', 'default');
+      put(media, path, 'harbor of default');
+      expect(await sync()).toEqual(refused(path));
+      expect(await sync({ flags: ['--source', 'default'] })).toEqual(refused(path));
+      expect(stored(path)).toBe('harbor of notes');
+      expect(await row(path)).toEqual(before!);
+    }, 60_000);
+
+    test('a source never records its picture on the image page another source has for the same path', async () => {
+      const path = 'photos/harbor.png';
+      await importPicture(path, 'notes');
+      await importPicture(path, 'work', Buffer.from([0]));
+      const before = await row(path);
+      put(media, path, 'harbor of notes');
+      expect(await sync({ cwd: folders.notes! })).toEqual(refused(path));
+      expect(existsSync(join(store, path))).toBe(false);
+      expect(await row(path)).toEqual(before!);
+    }, 60_000);
+
+    test('a picture whose stored object cannot be read is refused', async () => {
+      const path = 'photos/harbor.png';
+      await importPicture(path, 'notes');
+      mkdirSync(join(store, path), { recursive: true });
+      put(media, path, 'harbor, retouched');
+      expect(await sync({ cwd: folders.notes! })).toEqual(refused(path));
+    }, 60_000);
+
+    test('a file kept in the brain repo is not continued under another source', async () => {
+      const path = 'media/2026/logo.png';
+      await uploadedByOldRelease(path, 'logo v1');
+      await engine.executeRaw(`UPDATE files SET metadata = '{"storage":"git"}'::jsonb WHERE storage_path = $1`, [path]);
+      put(media, path, 'logo v2');
+      expect(await sync({ cwd: folders.notes! })).toEqual(refused(path));
+      expect(stored(path)).toBe('logo v1');
     }, 60_000);
 
     test('a picture edited and imported again before the sync replaces its stored copy', async () => {
