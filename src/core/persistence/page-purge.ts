@@ -32,12 +32,14 @@
  * scans only the tail past that sweep's ceiling (the source's watermark).
  */
 
+import { lstatSync } from 'node:fs';
+import { resolve, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { isEmbeddedEngine } from '../embedded-engine.ts';
-import { isRepoOnlyFileMetadata } from '../engine-sql/image-files.ts';
+import { isGitLaneFileMetadata, isRepoOnlyFileMetadata } from '../engine-sql/image-files.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import type { WriteRequest } from './model.ts';
 import { enterClaimStep, type ClaimPhaseClock } from './claim-phase.ts';
@@ -430,7 +432,7 @@ type SweptStore = typeof PURGE_SWEEP_STORES[number];
  * add_timeline_entry receipts), its Git effects' commit notes, its file records and the generation ledger. Returns the
  * rows removed per store, the file blobs to delete after commit and whether the journal sweep covered every request.
  */
-export async function sweepPurgedPage(tx: BrainEngine, input: PurgedPageSweep): Promise<{ removed: Record<string, number>; blobs: string[]; missingCaches: string[]; complete: boolean }> {
+export async function sweepPurgedPage(tx: BrainEngine, input: PurgedPageSweep): Promise<{ removed: Record<string, number>; blobs: string[]; repoBlobs: string[]; missingCaches: string[]; complete: boolean }> {
   const { sourceId, slug, pageId, requestId, factIds, takeIds, needles, reasons } = input;
   const allFactIds = input.derivedFactIds?.length ? [...new Set([...factIds, ...input.derivedFactIds])] : factIds;
   const lookup = input.lookup ?? (<T>(_point: PurgeLookupPoint, fn: () => Promise<T>) => fn());
@@ -505,7 +507,13 @@ export async function sweepPurgedPage(tx: BrainEngine, input: PurgedPageSweep): 
     removed.derived_generation_items = (removed.derived_generation_items ?? 0) + gen.derived_generation_items;
     removed.derived_generations = (removed.derived_generations ?? 0) + gen.derived_generations;
   }
-  return { removed, blobs: files.filter(f => !isRepoOnlyFileMetadata(f.metadata)).map(f => f.storage_path).filter(Boolean), missingCaches, complete };
+  return {
+    removed,
+    blobs: files.filter(f => !isRepoOnlyFileMetadata(f.metadata)).map(f => f.storage_path).filter(Boolean),
+    repoBlobs: files.filter(f => isGitLaneFileMetadata(f.metadata)).map(f => f.storage_path).filter(Boolean),
+    missingCaches,
+    complete,
+  };
 }
 
 /**
@@ -623,7 +631,7 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
   const sweptSet = new Set(prepared.needles);
   const lateNeedles = needles.filter(n => !sweptSet.has(n));
   let recheck: JournalRecheck = { targets: [], tail: 0, pendingRechecked: 0, complete: true };
-  const { removed, blobs, missingCaches, complete } = await sweepPurgedPage(tx, { sourceId, slug, pageId: page.id, requestId: row.id, factIds, takeIds, needles, reasons, lookup,
+  const { removed, blobs, repoBlobs, missingCaches, complete } = await sweepPurgedPage(tx, { sourceId, slug, pageId: page.id, requestId: row.id, factIds, takeIds, needles, reasons, lookup,
     derivedFactIds: derivedScrub.tombstonedFactIds,
     derivedTombstonedClaims: derivedScrub.tombstonedClaims,
     derivedTombstonedHashes: derivedScrub.tombstonedHashes,
@@ -670,7 +678,7 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
       ...(missingCaches.length ? { missing_caches: missingCaches } : {}),
       ...(ledger ? { ledger: { purged_events: ledger.purged_events, redacted_fields: ledger.redacted_fields.length, live_carriers: ledger.live_carriers.length, derived_hidden: ledger.derived_hidden, derived_walk: ledger.derived_walk } } : {}),
       derived: { ...derived, truncated: derivedFrom.truncated },
-      blobs } };
+      blobs, ...(repoBlobs.length ? { repo_blobs: repoBlobs } : {}) } };
   // Validate target count and terminal_reservation BEFORE writing the out-of-transaction purge mirror intent.
   if (derivedScrub.rewrittenPages.length) {
     assertDerivedPurgeEffectsFit(row, derivedScrub.rewrittenPages, retention, derivedScrub.strippedRows, outcome);
@@ -706,29 +714,57 @@ export async function finishPagePurge(ctx: Pick<OperationContext, 'engine' | 'co
   // A same-id replay in this process returns what the purge call returned (blobs and verification are not re-run).
   const finished = purgeReceipts.get(key);
   if (finished) return { ...result, ...finished };
-  const purge = (result.purge ?? {}) as { blobs?: string[]; removed?: Record<string, number> };
-  const remaining: string[] = [];
-  if (purge.blobs?.length) {
+  const purge = (result.purge ?? {}) as { blobs?: string[]; repo_blobs?: string[]; removed?: Record<string, number> };
+  const backendBlobs = purge.blobs ?? [];
+  const repoBlobs = purge.repo_blobs ?? [];
+  const backendRemaining: string[] = [];
+  if (backendBlobs.length) {
     try {
       const { createStorage, settingsStorage } = await import('../storage.ts');
       const embedded = isEmbeddedEngine(ctx.engine);
       const storage = embedded ? await settingsStorage(ctx.engine)
         : await createStorage((ctx.config as { storage?: unknown } | undefined)?.storage as never);
       if (!storage) throw new Error('This engine was opened with no settings.storage.');
-      for (const path of purge.blobs) {
+      for (const path of backendBlobs) {
         try {
-          if (embedded && !(await storage.exists(path))) { remaining.push(path); continue; }
+          if (embedded && !(await storage.exists(path))) { backendRemaining.push(path); continue; }
           await storage.delete(path);
-        } catch { remaining.push(path); }
+        } catch { backendRemaining.push(path); }
       }
-    } catch { remaining.push(...purge.blobs); }
+    } catch { backendRemaining.push(...backendBlobs); }
   }
+  const repoRemaining: string[] = [];
+  if (repoBlobs.length) {
+    const localPath = typeof ctx.engine.readPurgeReceiptSourcePath === 'function'
+      ? await ctx.engine.readPurgeReceiptSourcePath(sourceId)
+      : null;
+    const localRoot = localPath ? resolve(localPath) : null;
+    for (const path of repoBlobs) {
+      if (!localRoot || !path || path.startsWith('/') || path.includes('\\') || path.includes('\0')) {
+        repoRemaining.push(path);
+        continue;
+      }
+      // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- confined immediately below to localRoot + sep before lstatSync
+      const resolved = resolve(localRoot, path);
+      if (resolved !== localRoot && !resolved.startsWith(localRoot + sep)) {
+        repoRemaining.push(path);
+        continue;
+      }
+      try {
+        lstatSync(resolved);
+        repoRemaining.push(path);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') repoRemaining.push(path);
+      }
+    }
+  }
+  const remaining = [...backendRemaining, ...repoRemaining];
   const { verifyPagePurge } = await import('../facts/purge-verify.ts');
   const receipt = await verifyPagePurge(ctx.engine, { sourceId, slug, requestId: String(result.request_id), removed: purge.removed ?? {},
-    blobsTotal: purge.blobs?.length ?? 0, blobsRemaining: remaining, context: purgeContext.get(key) ?? null });
+    blobsTotal: backendBlobs.length + repoRemaining.length, blobsRemaining: remaining, context: purgeContext.get(key) ?? null });
   purgeContext.delete(key);
   // `residuals` stays the delete_page prose string; the store-by-store receipt (same shape as purge_fact's) rides as `receipt`.
-  const extra = { receipt, purge: { ...purge, blobs_deleted: (purge.blobs?.length ?? 0) - remaining.length, blobs_remaining: remaining } };
+  const extra = { receipt, purge: { ...purge, blobs_deleted: backendBlobs.length - backendRemaining.length, blobs_remaining: remaining } };
   purgeReceipts.set(key, extra);
   while (purgeReceipts.size > PURGE_CONTEXT_LIMIT) purgeReceipts.delete(purgeReceipts.keys().next().value!);
   return { ...result, ...extra };

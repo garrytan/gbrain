@@ -1299,5 +1299,153 @@ for (const backend of testBackends()) {
         expect(reRow?.frontmatter?.pinned_question).toBe(true);
         expect(reRow?.page_readers).toEqual(['member:alice-example']);
       }), 240_000);
+
+    test('page purge reports surviving git-lane (.raw) attachments as incomplete residuals without deleting unrelated backend objects', () =>
+      withEnv(env(), async () => {
+        const tag = randomUUID().slice(0, 6);
+        const slugNoStore = `notes/git-raw-nostore-${tag}`;
+        const gitRelNoStore = `notes/.raw/git-raw-nostore-${tag}/secret.pdf`;
+        const { sourceId: src1, root: root1 } = await setupManagedSource({
+          [`${slugNoStore}.md`]: '---\ntype: note\ntitle: Git Raw Scrub\n---\n# Git Raw Scrub\n\nSensitive note.\n',
+        });
+        expect((await performManagedSync(engine, { sourceId: src1, noPull: true })).status).toBe('first_sync');
+        const page1 = (await engine.getPage(slugNoStore, { sourceId: src1 }))!;
+        const secretBytes = Buffer.from(`private-git-raw-${tag}`);
+        writeRepoFile(root1, gitRelNoStore, secretBytes);
+        await engine.upsertFile({
+          source_id: src1,
+          page_slug: slugNoStore,
+          page_id: page1.id,
+          filename: 'secret.pdf',
+          storage_path: gitRelNoStore,
+          mime_type: 'application/pdf',
+          size_bytes: secretBytes.length,
+          content_hash: sha(secretBytes),
+          metadata: { storage: 'git' },
+        });
+        const snap1 = await engine.readPageSnapshot(slugNoStore, { sourceId: src1, includeDeleted: true });
+        // Explicitly purge with NO storage backend configured (the typical upload-raw setup).
+        const ctxNoStorage: OperationContext = {
+          engine,
+          config: { engine: backend, embedding_disabled: true } as never,
+          logger: { info() {}, warn() {}, error() {} },
+          dryRun: false,
+          remote: false,
+          sourceId: src1,
+        };
+        const purged1 = await withEnv(env(), () =>
+          operationsByName.delete_page!.handler(ctxNoStorage, {
+            slug: slugNoStore,
+            purge: true,
+            request_id: randomUUID(),
+            expected_revision: snap1!.revision,
+          }),
+        ) as Record<string, any>;
+        expect(purged1.status).toBe('purged');
+        expect(purged1.purge.removed.files).toBe(1);
+        expect(purged1.purge.blobs_deleted).toBe(0);
+        expect(purged1.purge.blobs_remaining).toEqual([gitRelNoStore]);
+        const stores1 = (purged1.receipt?.stores ?? []) as Array<{ store: string; status: string; items?: string[] }>;
+        expect(stores1.find(s => s.store === 'file_blobs')).toMatchObject({
+          store: 'file_blobs',
+          status: 'incomplete',
+          items: [gitRelNoStore],
+        });
+        expect(purged1.receipt?.completion).toBe('incomplete');
+        expect(purged1.receipt?.exit_code).toBe(75);
+        expect(readFileSync(join(root1, gitRelNoStore))).toEqual(secretBytes);
+
+        // Mixed page: 1 real backend blob + 1 surviving git-lane attachment on disk + unrelated backend blob at git-lane key.
+        const slugMixed = `notes/git-raw-mixed-${tag}`;
+        const gitRelMixed = `notes/.raw/git-raw-mixed-${tag}/private.pdf`;
+        const { sourceId: src2, root: root2 } = await setupManagedSource({
+          [`${slugMixed}.md`]: '---\ntype: note\ntitle: Mixed Attachments\n---\n# Mixed Attachments\n\nBody.\n',
+        });
+        expect((await performManagedSync(engine, { sourceId: src2, noPull: true })).status).toBe('first_sync');
+        const page2 = (await engine.getPage(slugMixed, { sourceId: src2 }))!;
+        const localUpload = join(home, `upload-mixed-${tag}.pdf`);
+        writeFileSync(localUpload, Buffer.from(`backend-pdf-${tag}`));
+        const uploaded = await callOp('file_upload', src2, { path: localUpload, page_slug: slugMixed });
+        expect(uploaded.status).toBe('uploaded');
+        const backendStoragePath = String(uploaded.storage_path);
+        const mixedGitBytes = Buffer.from(`mixed-git-raw-${tag}`);
+        writeRepoFile(root2, gitRelMixed, mixedGitBytes);
+        await engine.upsertFile({
+          source_id: src2,
+          page_slug: slugMixed,
+          page_id: page2.id,
+          filename: 'private.pdf',
+          storage_path: gitRelMixed,
+          mime_type: 'application/pdf',
+          size_bytes: mixedGitBytes.length,
+          content_hash: sha(mixedGitBytes),
+          metadata: { storage: 'git' },
+        });
+        // Put an unrelated object in the local storage backend at the exact same key as the git-lane file.
+        const unrelatedBackendObj = Buffer.from(`unrelated-backend-at-git-key-${tag}`);
+        mkdirSync(join(storageDir, gitRelMixed, '..'), { recursive: true });
+        writeFileSync(join(storageDir, gitRelMixed), unrelatedBackendObj);
+
+        const snap2 = await engine.readPageSnapshot(slugMixed, { sourceId: src2, includeDeleted: true });
+        const purged2 = await callOp('delete_page', src2, {
+          slug: slugMixed,
+          purge: true,
+          request_id: randomUUID(),
+          expected_revision: snap2!.revision,
+        });
+        expect(purged2.status).toBe('purged');
+        expect(purged2.purge.removed.files).toBe(2);
+        expect(purged2.purge.blobs_deleted).toBe(1);
+        expect(purged2.purge.blobs_remaining).toEqual([gitRelMixed]);
+        const stores2 = (purged2.receipt?.stores ?? []) as Array<{ store: string; status: string; items?: string[] }>;
+        expect(stores2.find(s => s.store === 'file_blobs')).toMatchObject({
+          store: 'file_blobs',
+          status: 'incomplete',
+          items: [gitRelMixed],
+        });
+        expect(purged2.receipt?.completion).toBe('incomplete');
+        expect(purged2.receipt?.exit_code).toBe(75);
+        expect(existsSync(join(storageDir, backendStoragePath))).toBe(false);
+        expect(readFileSync(join(storageDir, gitRelMixed))).toEqual(unrelatedBackendObj);
+        expect(readFileSync(join(root2, gitRelMixed))).toEqual(mixedGitBytes);
+
+        // Fail-closed: if the git-lane path cannot be verified (escaping path), report it as incomplete without touching storage.
+        const slugBad = `notes/git-raw-escape-${tag}`;
+        const badGitPath = `../escape-${tag}.pdf`;
+        const { sourceId: src3 } = await setupManagedSource({
+          [`${slugBad}.md`]: '---\ntype: note\ntitle: Escape Path\n---\n# Escape Path\n\nBody.\n',
+        });
+        expect((await performManagedSync(engine, { sourceId: src3, noPull: true })).status).toBe('first_sync');
+        const page3 = (await engine.getPage(slugBad, { sourceId: src3 }))!;
+        await engine.upsertFile({
+          source_id: src3,
+          page_slug: slugBad,
+          page_id: page3.id,
+          filename: `escape-${tag}.pdf`,
+          storage_path: badGitPath,
+          mime_type: 'application/pdf',
+          size_bytes: 5,
+          content_hash: sha('escape'),
+          metadata: { storage: 'git' },
+        });
+        const snap3 = await engine.readPageSnapshot(slugBad, { sourceId: src3, includeDeleted: true });
+        const purged3 = await callOp('delete_page', src3, {
+          slug: slugBad,
+          purge: true,
+          request_id: randomUUID(),
+          expected_revision: snap3!.revision,
+        });
+        expect(purged3.status).toBe('purged');
+        expect(purged3.purge.blobs_deleted).toBe(0);
+        expect(purged3.purge.blobs_remaining).toEqual([badGitPath]);
+        const stores3 = (purged3.receipt?.stores ?? []) as Array<{ store: string; status: string; items?: string[] }>;
+        expect(stores3.find(s => s.store === 'file_blobs')).toMatchObject({
+          store: 'file_blobs',
+          status: 'incomplete',
+          items: [badGitPath],
+        });
+        expect(purged3.receipt?.completion).toBe('incomplete');
+        expect(purged3.receipt?.exit_code).toBe(75);
+      }), 180_000);
   });
 }
