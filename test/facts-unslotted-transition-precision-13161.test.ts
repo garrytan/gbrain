@@ -29,6 +29,9 @@ const BOSS: Saved = { entity: PERSON, dimension: 'manager', value: 'Bob Example'
 const TEAM: Saved = { entity: PERSON, dimension: 'team', value: 'Growth', fact: 'Alice Example is on the Growth team.' };
 const VENDOR: Saved = { entity: COMPANY, dimension: 'vendor', value: 'Stripe', fact: 'Stripe is the main vendor of Acme Example.' };
 const CLOUD: Saved = { entity: COMPANY, dimension: 'vendor:cloud', value: 'Azure', fact: 'Azure is the cloud vendor of Acme Example.' };
+const OPS_LEAD: Saved = { entity: COMPANY, dimension: 'lead:ops', value: 'Dana Example', fact: 'Dana Example is the operations lead of Acme Example.' };
+const NAMED_LIKE_A_DAY: Saved = { entity: PERSON, dimension: 'employer', value: 'Monday.com', fact: 'Alice Example works at Monday.com.' };
+const NAMED_LIKE_A_COMPASS: Saved = { entity: COMPANY, dimension: 'location', value: 'South San Francisco', fact: 'Acme Example is based in South San Francisco.' };
 const LEAD: Saved = { entity: COMPANY, dimension: 'lead', value: 'Bob Example', fact: 'Bob Example leads Acme Example.' };
 
 const UNRELATED: Array<[Saved, string[]]> = [
@@ -58,6 +61,12 @@ const UNRELATED: Array<[Saved, string[]]> = [
     "Alice Example's nephew's band joined Globex.",
     'Alice Example said Bob Example joined Globex.',
     'A friend of Alice Example joined Globex.',
+    "Alice Example's brother said he joined Globex.",
+    'Bob Example said he joined Globex.',
+    'Bob Example told Alice Example that he joined Globex.',
+    'Alice Example left Monday and Tuesday for Porto.',
+    'Alice Example left Paris and stayed for Christmas.',
+    'Alice Example now works at 5pm on Fridays.',
   ]],
   [ROLE, [
     'Alice Example was named Employee of the Year.',
@@ -65,6 +74,7 @@ const UNRELATED: Array<[Saved, string[]]> = [
     'Alice Example was named Best Speaker at the offsite.',
     'Alice Example was named President of the book club.',
     'Alice Example took on the role of host for the evening.',
+    'Alice Example took on the lead and manager role for the evening.',
     'Alice Example took on the role of director in the school play.',
     'Alice Example became a senior member of the chess club.',
     'Alice Example became a partner in crime for the weekend.',
@@ -88,6 +98,9 @@ const UNRELATED: Array<[Saved, string[]]> = [
     "Alice Example's cousin's shop moved to Lisbon.",
     'Alice Example said Bob Example moved to Lisbon.',
     'The dinner with Alice Example moved to Lisbon.',
+    'Bob Example said he moved to Lisbon.',
+    'Alice Example reported that the server moved to Virginia.',
+    'Her flight moved to Lisbon.',
   ]],
   [BASED, [
     'Acme Example moved to Google Workspace.',
@@ -97,6 +110,9 @@ const UNRELATED: Array<[Saved, string[]]> = [
     'Acme Example moved from Slack to Teams.',
     'Acme Example moved from Postgres to Snowflake.',
     "Acme Example's wiki now lives in Notion.",
+    'Acme Example moved from Jira and Confluence to Google Workspace.',
+    'Acme Example moved from Seed and Series A to Series B.',
+    'Globex said it relocated to Lisbon.',
   ]],
   [PLAN, [
     'Acme Example switched to free shipping.',
@@ -134,6 +150,9 @@ const UNRELATED: Array<[Saved, string[]]> = [
     'Acme Example now runs on Kubernetes.',
     'Acme Example now leads the market.',
   ]],
+  [OPS_LEAD, ['Acme Example now leads operations software.']],
+  [NAMED_LIKE_A_DAY, ['Alice Example left Monday for Porto.']],
+  [NAMED_LIKE_A_COMPASS, ['Acme Example moved from South to North.']],
 ];
 
 const CHANGES: Array<[Saved, string[]]> = [
@@ -166,6 +185,11 @@ const CHANGES: Array<[Saved, string[]]> = [
     'Alice Example started a new job at a hospital.',
     'Alice Example took a new job with Globex.',
     'Alice Example now works at Globex.',
+    'Alice Example now works at 3M.',
+    'Alice Example said she joined Globex.',
+    'User said that she joined Globex.',
+    'It was announced that she joined Globex.',
+    'The user joined Globex.',
     'Alice Example now works for a startup.',
     'Alice Example is now working at Globex.',
     'Alice Example switched jobs to Globex.',
@@ -173,6 +197,7 @@ const CHANGES: Array<[Saved, string[]]> = [
   ]],
   [ROLE, [
     'Alice Example was promoted to CRO.',
+    'Alice Example was promoted to Director at Best Labs.',
     'Alice Example was promoted to Principal Architect.',
     'Alice Example was named Chief Revenue Officer.',
     'Alice Example was named Head of Partnerships.',
@@ -205,11 +230,13 @@ const CHANGES: Array<[Saved, string[]]> = [
     'Alice Example moved her family to Porto.',
     "Alice Example's family moved to Porto.",
     'Alice Example announced she moved to Porto.',
+    "Alice Example's school moved to London and Alice Example moved to Lisbon.",
   ]],
   [BASED, [
     'Acme Example moved its headquarters to Lisbon.',
     'Acme Example moved from Berlin to Lisbon.',
     'Acme Example relocated to Lisbon.',
+    'The company relocated to Lisbon.',
     'Acme Example is now based in Lisbon.',
     'Acme Example is now headquartered in Lisbon.',
     "Acme Example's headquarters moved to Lisbon.",
@@ -253,6 +280,13 @@ const CHANGES: Array<[Saved, string[]]> = [
     'Carol Example now leads Acme Example.',
     'Carol Example took over as lead of Acme Example.',
   ]],
+  [OPS_LEAD, [
+    'Carol Example took over as operations lead.',
+    'Carol Example said she now leads operations.',
+    'Carol Example from Acme Example took over as operations lead.',
+    'Carol Example at Acme Example now leads operations.',
+    "Acme Example's VP took over as operations lead.",
+  ]],
 ];
 
 const endOf = (saved: Saved, later: string): string | undefined => deriveSlotEnds(
@@ -269,6 +303,22 @@ describe('#13161 deriveSlotEnds: a later sentence without a slot', () => {
   for (const [saved, sentences] of CHANGES) for (const later of sentences) {
     test('that states the change ends ' + saved.dimension + ': ' + later, () => { expect(endOf(saved, later)).toBe('2026-03-10'); });
   }
+});
+
+describe('#13161 deriveSlotEnds stays cheap on hostile text', () => {
+  const hostile: Array<[string, Saved, string]> = [
+    ['spaces', WORKS, 'Alice Example joined Slack to lead' + ' '.repeat(20_000) + '1.'],
+    ['words', WORKS, 'Alice Example joined Slack to lead ' + 'a '.repeat(10_000) + '1.'],
+    ['auxiliaries', LIVES, 'Alice Example ' + 'now '.repeat(4_000) + 'x ' + 'moved to Lisbon for dinner, '.repeat(16)],
+    ['short auxiliaries', LIVES, 'Alice Example ' + 'now '.repeat(120) + 'x ' + 'moved to Lisbon for dinner, '.repeat(16)],
+    ['possessives', LIVES, "Alice Example's x ".repeat(2_000) + '1 moved to Lisbon'],
+    ['reports', WORKS, 'Alice Example said '.repeat(2_000) + 'she joined Globex'],
+  ];
+  for (const [name, saved, text] of hostile) test(name, () => {
+    const started = performance.now();
+    endOf(saved, text);
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
 });
 
 for (const backend of testBackends()) {

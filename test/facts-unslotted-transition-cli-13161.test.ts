@@ -77,7 +77,8 @@ for (const backend of testBackends()) {
 
     async function gbrain(args: string[], stdin?: string) {
       const r = await runCli(args, { home, cwd: home, timeoutMs: 120_000, stdin, env: { LITELLM_BASE_URL: 'http://127.0.0.1:' + model.port + '/v1' } });
-      expect(r.exitCode, args.join(' ') + '\n' + r.stderr).toBe(0);
+      const diagnostics = postgres ? r.stderr.replaceAll(postgres.databaseUrl, '<database>') : r.stderr;
+      expect(r.exitCode, args[0] + '\n' + diagnostics).toBe(0);
       return r;
     }
 
