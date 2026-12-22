@@ -34,7 +34,7 @@
  * Pure: no engine, no I/O. Offsets are UTF-16 code units into the input.
  */
 import { stripCodeBlocks } from './markdown-code.ts';
-import { inSuppressedRange, rolePriorSuppressedRanges } from './machine-sections.ts';
+import { rangeTester, rolePriorSuppressedRanges } from './machine-sections.ts';
 
 export type GrammarReason =
   | 'prose_tail' | 'two_links' | 'stoplist_type' | 'undeclared_type'
@@ -104,7 +104,7 @@ const SEPARATOR_CLAIM_RE = /^(?:[–—|=>]|[-/](?=\s|$))/;
 const PLACEHOLDER_CLAIM_RE = /^(?:\.{3,}|…|tbd|tba|tbc|x{3,}|_{3,}|<[^<>]*>|\?{2,})$/i;
 const DECORATED_TYPE_RE = /^(\*\*|__|`)?([A-Za-z][A-Za-z0-9_-]{0,39}?)(\*\*|__|`)?(:)?$/;
 const TYPE_STOPLIST = new Set(['see', 'also', 'cf', 'via', 'and', 'or', 'with', 'from', 're', 'by', 'to', 'per', 'and/or']);
-const LIST_ITEM_RE = /^([ \t]*)(?:[-*+]|\d{1,9}[.)])[ \t]+(.*)$/;
+const LIST_ITEM_RE = /^([ \t]*)(?:[-*+]|\d{1,9}[.)])[ \t]+(?![ \t])(.*)$/;
 // Neither date group may contain a comma: with n commas and no closer, a group
 // that could also eat commas made the engine retry every comma as the
 // separator (quadratic on the page-write path, #6186).
@@ -117,29 +117,31 @@ const LINE_TEXT_MAX = 160;
 // before a line is read.
 // Same language as /\[Source:(?:[^\][]|\[[^\]]*\]\([^)]*\))*\]\s*$/i, scanned by hand: on a long
 // unclosed body the regex left JSC's JIT for its backtracking interpreter, a 20x cost step at ~100k chars.
-function citationBodyEnd(text: string, from: number): number {
-  let i = from;
-  while (i < text.length) {
-    const c = text[i];
-    if (c === ']') return i;
-    if (c !== '[') { i++; continue; }
-    const close = text.indexOf(']', i + 1);
-    if (close < 0 || text[close + 1] !== '(') return -1;
-    const paren = text.indexOf(')', close + 2);
-    if (paren < 0) return -1;
-    i = paren + 1;
-  }
-  return -1;
-}
-
+// Read once from the end: `reaches[i]` says that a citation body going on at `i` closes at the last character.
 /** `text` without a trailing `[Source: ...]` citation (plain or wrapping a markdown link). */
 export function stripTrailingCitation(text: string): string {
-  const lower = text.toLowerCase();
-  for (let at = lower.indexOf('[source:'); at >= 0; at = lower.indexOf('[source:', at + 1)) {
-    const end = citationBodyEnd(text, at + 8);
-    if (end >= 0 && text.slice(end + 1).trim() === '') return text.slice(0, at);
+  const last = text.trimEnd().length - 1;
+  if (text[last] !== ']') return text;
+  // Found on the text itself: lower-casing it first can change its length ('İ'), and with it every position.
+  const openers = [...text.matchAll(/\[source:/gi)].map(m => m.index);
+  const first = openers[0];
+  if (first === undefined) return text;
+  const reaches = new Uint8Array(last + 1);
+  reaches[last] = 1;
+  let paren = -1;
+  // Where a body goes on after the link that the next `]` belongs to; 0 when it belongs to none.
+  let afterLink = 0;
+  for (let i = last - 1; i >= first; i--) {
+    const c = text[i];
+    if (c === ']') afterLink = text[i + 1] === '(' ? paren + 1 : 0;
+    else if (c === '[') reaches[i] = afterLink > 0 ? reaches[afterLink]! : 0;
+    else {
+      if (c === ')') paren = i;
+      reaches[i] = reaches[i + 1]!;
+    }
   }
-  return text;
+  const at = openers.find(open => reaches[open + 8]);
+  return at === undefined ? text : text.slice(0, at);
 }
 
 /** Index of the first char at or after each position that is in `stops`, or `text.length`. */
@@ -288,7 +290,7 @@ export function parseLineGrammar(text: string, opts: { declaredTypes?: ReadonlyS
   const guarded: GrammarDiagnostic[] = [];
   if (!text.includes('- ') && !text.includes('* ') && !text.includes('+ ') && !/\d[.)] /.test(text)) return result;
   const masked = stripCodeBlocks(text, { onHtmlComment: () => {} });
-  const excluded = excludedRanges(text);
+  const isExcluded = rangeTester(excludedRanges(text));
   let offset = 0;
   let lineNo = 0;
   for (const rawLine of text.split('\n')) {
@@ -297,7 +299,7 @@ export function parseLineGrammar(text: string, opts: { declaredTypes?: ReadonlyS
     offset += rawLine.length + 1;
     const line = rawLine.replace(/\r$/, '');
     const visible = masked.slice(start, start + line.length);
-    if (!visible.trim() || /^\s*>/.test(visible) || inSuppressedRange(excluded, start)) continue;
+    if (!visible.trim() || /^\s*>/.test(visible) || isExcluded(start)) continue;
     const item = LIST_ITEM_RE.exec(visible);
     if (!item) continue;
     // Masking keeps offsets, so the item's content sits at the same place in
@@ -532,5 +534,15 @@ export function statedRelationTypes(text: string, opts: { enabled?: boolean; all
   const declaredTypes = !opts.allowUndeclaredTypes && opts.declaredVerbs?.length ? new Set(opts.declaredVerbs) : null;
   const lines = parseLineGrammar(text, { declaredTypes }).relations;
   if (!lines.length) return () => undefined;
-  return index => index === undefined || index < 0 ? undefined : lines.find(line => index >= line.start && index < line.end)?.type;
+  return index => {
+    if (index === undefined || index < 0) return undefined;
+    let low = 0;
+    let high = lines.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (lines[middle]!.start <= index) low = middle + 1; else high = middle;
+    }
+    const line = lines[low - 1];
+    return line && index < line.end ? line.type : undefined;
+  };
 }

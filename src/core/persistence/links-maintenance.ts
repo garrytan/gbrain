@@ -143,6 +143,7 @@ export async function extractManagedStaleLinks(engine: BrainEngine,
     if (!snapshot || isQuarantined(snapshot.page.frontmatter)) return;
     read.revision = snapshot.revision;
     const prepared = await prepareAutomaticLinks(settings, slug, snapshot.page, sourceId);
+    if (prepared.unfinished) throw prepared.unfinished;
     const canonical = await storedCanonicalTimeline(engine, snapshot.page, slug);
     const outcome = await engine.transaction(async tx => withCoordinatedWrite(tx, [sourceId], async () => {
       await tx.lockPageKeys(prepared.pageKeys);

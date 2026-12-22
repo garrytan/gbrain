@@ -20,6 +20,7 @@ import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { extractSegmentedPageLinks } from '../page-body/segment-links.ts';
 import { inlineRegions } from '../page-body/tail-digest.ts';
 import { validateSlug } from '../utils.ts';
+import { TextScanLimitError } from '../text-scan.ts';
 import { isRemoteWantedPagesEnabled, isTranscriptOriginForWantedLinks, replaceWantedLinks } from '../wanted-links.ts';
 import { isGuestWrite, skipsGuestNote } from '../guests/derived.ts';
 import { writerReadPolicy } from './page-visibility.ts';
@@ -54,6 +55,12 @@ async function mentionTargets(engine: BrainEngine, snapshot: PageSnapshot, sourc
     : await extractPageLinks(page.slug, page.compiled_truth, {}, page.type, resolver, opts);
   return mentionCandidates(candidates, page.slug, sourceId);
 }
+
+/** Null for a page whose text took too long to read (text-scan.ts): the effect then says its links are unfinished. */
+const finished = <T>(extraction: Promise<T>): Promise<T | null> => extraction.catch((error: unknown) => {
+  if (error instanceof TextScanLimitError) return null;
+  throw error;
+});
 
 /** #10101: the per-source basename index write preparation keeps (freshness-checked), so a page effect never lists every slug of its source. */
 const liveResolver = (engine: BrainEngine, sourceId: string) => makeResolver(engine, { mode: 'live', sourceId, basenameIndex: () => sourceBasenameIndex(engine, sourceId) });
@@ -121,7 +128,9 @@ export async function runLinksEffect(engine: BrainEngine, effect: PersistenceEff
   const snapshot = await engine.readPageSnapshot(effect.data.slug, { sourceId });
   if (!snapshot || snapshot.page.id !== effect.data.page_id || snapshot.revision !== effect.revision) return skip(engine, 'superseded');
   if (!await isAutoLinkEnabled(engine) || !await isRemoteAutoLinksEnabled(engine)) return skip(engine, 'disabled');
-  const { targets, skipped, authoredGroups } = await mentionTargets(engine, snapshot, sourceId);
+  const found = await finished(mentionTargets(engine, snapshot, sourceId));
+  if (!found) return skip(engine, 'link_extraction_unfinished');
+  const { targets, skipped, authoredGroups } = found;
   const beliefs = unmanagedBeliefPoint(sourceId, [snapshot.page.slug], 'remote_auto_links');
   await engine.transaction(async tx => {
     const live = await lockedPage(tx, effect, row, snapshot, targets, hostId);
@@ -176,8 +185,9 @@ async function runAppendLinksEffect(engine: BrainEngine, effect: PersistenceEffe
   const text = await appendedText(engine, snapshot, range, snapshot.revision !== effect.revision, audience);
   if (text === null) return skip(engine, 'superseded');
   const { page } = snapshot;
-  const { candidates } = await extractPageLinks(page.slug, text, {}, page.type, liveResolver(engine, sourceId), await mentionOptions(engine));
-  const { targets, skipped } = mentionCandidates(candidates, page.slug, sourceId);
+  const found = await finished(extractPageLinks(page.slug, text, {}, page.type, liveResolver(engine, sourceId), await mentionOptions(engine)));
+  if (!found) return skip(engine, 'link_extraction_unfinished');
+  const { targets, skipped } = mentionCandidates(found.candidates, page.slug, sourceId);
   const beliefs = unmanagedBeliefPoint(sourceId, [page.slug], 'remote_auto_links');
   await engine.transaction(async tx => {
     const live = await lockedPage(tx, effect, row, snapshot, targets, hostId);

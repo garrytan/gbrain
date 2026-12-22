@@ -57,6 +57,9 @@ import type { CapabilityReport } from './capability.ts';
 import { maintenanceTransaction } from './persistence/attribution.ts';
 import { managedPersistenceEnabled } from './persistence/ownership.ts';
 import { isSegmentedPage } from './page-body/page-shape.ts';
+import { TextScanLimitError } from './text-scan.ts';
+import { recordLinkExtractionFailures } from './persistence/links-extraction-holds.ts';
+import { effectiveLinkExtractorWatermark } from './link-extraction-watermark.ts';
 import { speakerOf } from './context/session-speaker.ts';
 
 /** Delay before the serve-startup sweep fires (post-connect settle). */
@@ -334,16 +337,17 @@ interface PassCtx {
 type FreshBudget = { budgetLeft: () => number };
 
 /**
- * Segmented pages whose links/timeline pass did not fit a whole sweep budget, `source\0slug` to the page's updated_at
+ * Pages whose text took too long to read (text-scan.ts), and
+ * segmented pages whose links/timeline pass did not fit a whole sweep budget, `source\0slug` to the page's updated_at
  * then: later sweeps in this process leave them out of the pass's page query until the page changes, so one page too
  * large for any budget cannot take every sweep's budget, nor the batch slots of the pages behind it.
  * `gbrain extract --stale` extracts them.
  */
-const deferredSegmentedPages = new Map<string, string>();
+const deferredPages = new Map<string, string>();
 
 /** Test seam: forget deferred segmented pages. */
 export function _resetDeferredSegmentedPagesForTests(): void {
-  deferredSegmentedPages.clear();
+  deferredPages.clear();
 }
 
 /**
@@ -398,7 +402,7 @@ async function runLinksTimelinePass(
         AND p.deleted_at IS NULL
         AND p.updated_at >= $2::timestamptz
         AND (p.links_extracted_at IS NULL OR p.updated_at > p.links_extracted_at)
-        AND NOT (p.slug = ANY($4::text[]))
+        AND NOT (p.slug = ANY($4::text[])) AND NOT COALESCE(p.links_extract_failure->>'state' = 'held' AND p.links_extract_failure->>'revision' = p.knowledge_revision::text, false)
       ORDER BY p.updated_at DESC
       LIMIT $3`,
     [sourceId, cutoffIso, batchLimit, deferred],
@@ -469,8 +473,9 @@ async function runLinksTimelinePass(
       if (linksEnabled) {
         // skipFrontmatter matches user-invoked `gbrain extract links`
         // (frontmatter backfill stays a migration-orchestrator concern).
-        const extracted = await linksOf(snapshot, { skipFrontmatter: true, ...(skipBodyLinks ? { skipBodyLinks: true } : {}), globalBasename, pack, temporal: segmented,
-          ...(segmented && timelineEnabled ? { onBlock: timelineOf } : {}) });
+        const extracted = await finishedLinks(engine, ctx, slug, recent[i].updated_at_iso, linksOf(snapshot, { skipFrontmatter: true, ...(skipBodyLinks ? { skipBodyLinks: true } : {}), globalBasename, pack, temporal: segmented,
+          ...(segmented && timelineEnabled ? { onBlock: timelineOf } : {}) }));
+        if (!extracted) continue;
         if (extracted.temporalBody) temporalBodies.set(slug, extracted.temporalBody);
         if (extracted.candidates.length > 0) {
           pageCandidates.push({ slug, candidates: extracted.candidates });
@@ -541,17 +546,17 @@ async function runLinksTimelinePass(
       ]);
       let crossSourceDrops = 0;
       for (const { slug } of pageCandidates) {
-        const { candidates, attendanceComplete } = await linksOf(snapshots.get(slug)!,
+        const finished = await finishedLinks(engine, ctx, slug, processedRefs.find(ref => ref.slug === slug)!.extractedAt, linksOf(snapshots.get(slug)!,
           { skipFrontmatter: true, globalBasename, pack, lineGrammar, targetType: (targetSlug, targetSourceId) => {
             const resolved = resolveCandidateSources({ targetSlug, targetSourceId, linkType: '', context: '' }, slug,
               sourceId, allSlugs, slugToSources, allowCrossSource, { crossSource, defaultSourceId: linkDefaultSourceId });
             return resolved.ok ? endpointMetadata.get(`${resolved.toSourceId}\0${targetSlug}`)?.type : undefined;
-          } });
-        if (!attendanceComplete) {
-          incomplete.add(slug);
-          skip('attendance_resolution_incomplete');
+          } }));
+        if (!finished?.attendanceComplete) {
+          incomplete.add(slug); if (finished) skip('attendance_resolution_incomplete');
           continue;
         }
+        const { candidates } = finished;
         if (wantedEnabled && !isTranscriptOriginForWantedLinks(snapshots.get(slug)!.page)) {
           wantedBySlug.set(slug, collectWantedLinks({ candidates, originSourceId: sourceId,
             crossSourceAllowed: allowCrossSource || crossSource, resolve: c => resolveCandidateSources(c, slug, sourceId,
@@ -655,12 +660,27 @@ async function runLinksTimelinePass(
 }
 
 /**
+ * `links`, or null for a page whose text takes too long to read: it stays unstamped with its earlier links, and is not
+ * read again until it changes. The failure is recorded, so a one-shot sweep stops reading it too once it is held.
+ */
+async function finishedLinks<T>(engine: BrainEngine, ctx: Pick<PassCtx, 'sourceId' | 'skip'> & { log: (msg: string) => void }, slug: string, updatedAtIso: string, links: Promise<T>): Promise<T | null> {
+  try { return await links; } catch (error) {
+    if (!(error instanceof TextScanLimitError)) throw error;
+    deferredPages.set(`${ctx.sourceId}\0${slug}`, updatedAtIso);
+    await recordLinkExtractionFailures(engine, await effectiveLinkExtractorWatermark(engine), [{ slug, source_id: ctx.sourceId, revision: null, code: error.code, message: error.message }]);
+    ctx.skip('link_extraction_unfinished');
+    ctx.log(`[sweep] links/timeline: ${slug}: ${error.message}`);
+    return null;
+  }
+}
+
+/**
  * The slugs of this source's deferred segmented pages that are still stale and unchanged since they were deferred;
  * an entry whose page changed, was stamped or left the recency window is forgotten.
  */
 async function liveDeferredPages(engine: BrainEngine, sourceId: string, cutoffIso: string): Promise<string[]> {
   const prefix = `${sourceId}\0`;
-  const entries = [...deferredSegmentedPages].filter(([key]) => key.startsWith(prefix));
+  const entries = [...deferredPages].filter(([key]) => key.startsWith(prefix));
   if (entries.length === 0) return [];
   const rows = await engine.executeRaw<{ slug: string; updated_at_iso: string }>(
     `SELECT slug, to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at_iso
@@ -672,8 +692,8 @@ async function liveDeferredPages(engine: BrainEngine, sourceId: string, cutoffIs
         AND slug = ANY($3::text[])`,
     [sourceId, cutoffIso, entries.map(([key]) => key.slice(prefix.length))],
   );
-  const live = new Set(rows.filter(row => deferredSegmentedPages.get(prefix + row.slug) === row.updated_at_iso).map(row => row.slug));
-  for (const [key] of entries) if (!live.has(key.slice(prefix.length))) deferredSegmentedPages.delete(key);
+  const live = new Set(rows.filter(row => deferredPages.get(prefix + row.slug) === row.updated_at_iso).map(row => row.slug));
+  for (const [key] of entries) if (!live.has(key.slice(prefix.length))) deferredPages.delete(key);
   return [...live];
 }
 
@@ -712,7 +732,7 @@ async function runLinksTimelineBatches(
         skip('budget_exhausted:links_timeline');
         continue;
       }
-      deferredSegmentedPages.set(`${sourceId}\0${row.slug}`, row.updated_at_iso);
+      deferredPages.set(`${sourceId}\0${row.slug}`, row.updated_at_iso);
       skip('budget_deferred:segmented_page');
       log(`[sweep] links/timeline: ${row.slug} (${row.body_bytes ?? '?'} bytes, segmented) does not fit the sweep budget; deferred until it changes. \`gbrain extract --stale --source-id ${sourceId}\` extracts it.`);
     }

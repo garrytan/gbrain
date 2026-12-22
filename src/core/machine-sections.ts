@@ -43,11 +43,23 @@ export function rolePriorSuppressedRanges(content: string): Array<[number, numbe
   return ranges;
 }
 
-export function inSuppressedRange(ranges: Array<[number, number]>, idx: number): boolean {
-  for (const [start, end] of ranges) {
-    if (idx >= start && idx < end) return true;
+/** Whether a position is inside any of `ranges`, which may overlap and be in any order. */
+export function rangeTester(ranges: ReadonlyArray<readonly [number, number]>): (idx: number) => boolean {
+  const merged: Array<[number, number]> = [];
+  for (const [start, end] of [...ranges].sort((a, b) => a[0] - b[0])) {
+    const last = merged.at(-1);
+    if (last && start <= last[1]) last[1] = Math.max(last[1], end);
+    else merged.push([start, end]);
   }
-  return false;
+  return idx => {
+    let low = 0;
+    let high = merged.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (merged[middle]![0] <= idx) low = middle + 1; else high = middle;
+    }
+    return low > 0 && idx < merged[low - 1]![1];
+  };
 }
 
 /**

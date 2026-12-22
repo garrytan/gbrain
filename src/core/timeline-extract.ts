@@ -12,6 +12,7 @@
  */
 
 import { parseInlineCitationTimelineEntries, findTimelineSourceDelimiter, parseTimelineEntries } from './link-extraction.ts';
+import { finder } from './text-scan.ts';
 import { isDatedTimelineLine, isValidDate, supersededInlineCitationEntries } from './timeline-citations.ts';
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from './engine.ts';
@@ -65,16 +66,15 @@ export function extractTimelineFromContent(content: string, slug: string): Extra
   }
 
   // Format 2: Header — ### YYYY-MM-DD — Title
+  const nextHeader = finder(content, '\n### ');
+  const nextSection = finder(content, '\n## ');
   const headerPattern = /^###\s+(\d{4}-\d{2}-\d{2})\s*[—–-]\s*(.+)$/gm;
-  while ((match = headerPattern.exec(content)) !== null) {
+  const headers = [...content.matchAll(headerPattern)];
+  for (const [i, match] of headers.entries()) {
     if (!isValidDate(match[1])) continue;
     const afterIdx = match.index + match[0].length;
-    const nextHeader = content.indexOf('\n### ', afterIdx);
-    const nextSection = content.indexOf('\n## ', afterIdx);
-    const endIdx = Math.min(
-      nextHeader >= 0 ? nextHeader : content.length,
-      nextSection >= 0 ? nextSection : content.length,
-    );
+    // The next dated header ends the entry too when it isn't written as `\n### ` (a tab after the hashes, a bare `\r`).
+    const endIdx = Math.min(nextHeader(afterIdx), nextSection(afterIdx), headers[i + 1]?.index ?? content.length);
     // #5567: a materialized bullet appended after this header is its own entry.
     const section = content.slice(afterIdx, endIdx);
     const marker = firstMaterializedMarkerIndex(section);
