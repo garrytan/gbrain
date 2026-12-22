@@ -27,6 +27,8 @@ export interface ArchivePendingLedger {
   partial_commit?: boolean;
   /** True when flushWrites aborted mid-day before submitting every part and stale delete; a committed subset stays partial_commit. */
   incomplete?: boolean;
+  /** Unfinished stale slugs from prior parts or a rename that still need deletion if this pending write settles incomplete or fails. */
+  stale_slugs?: string[];
 }
 
 export interface ArchiveLedgerEntry {
@@ -103,6 +105,9 @@ export function pendingSnapshot(entry: ArchiveLedgerEntry): ArchivePendingSnapsh
     ids: p.ids ?? (legacy ? entry.ids : undefined),
     source: p.source ?? (legacy ? entry.source : undefined),
     redaction: p.redaction ?? (legacy ? entry.redaction : undefined),
+    ...(Array.isArray(p.stale_slugs) && p.stale_slugs.length > 0
+      ? { stale_slugs: p.stale_slugs.filter((s): s is string => typeof s === 'string' && s.length > 0) }
+      : {}),
   };
 }
 
@@ -229,6 +234,7 @@ export function computeStaleArchiveSlugs(
   const priorSlugs = new Set<string>([
     ...ledgerSlugs(effectiveBefore, []),
     ...(pendingState === 'partial_commit' ? ledgerSlugs(pendingSnap ?? undefined, []) : []),
+    ...(pendingState === 'partial_commit' || pendingState === 'failed' ? (pendingSnap?.stale_slugs ?? []) : []),
   ]);
   return [...priorSlugs].filter(s => !renderedSlugs.has(s));
 }
@@ -290,6 +296,7 @@ export function buildAcceptedLedgerEntry(
   priorLedger: ArchiveLedgerEntry | undefined,
   partialCommit: boolean | undefined,
   incomplete?: boolean,
+  staleSlugs?: readonly string[],
 ): ArchiveLedgerEntry {
   const pendingEntry: ArchivePendingLedger = {
     requests: pendingIds ?? [],
@@ -303,6 +310,7 @@ export function buildAcceptedLedgerEntry(
     ...(ledger.redaction !== undefined ? { redaction: ledger.redaction } : {}),
     ...(partialCommit ? { partial_commit: true } : {}),
     ...(incomplete ? { incomplete: true } : {}),
+    ...(staleSlugs?.length ? { stale_slugs: [...new Set(staleSlugs)] } : {}),
   };
   const base: ArchiveLedgerEntry = priorLedger?.hash
     ? (({ pending: _p, held: _h, updated_at: _u, ...confirmed }) => confirmed)(priorLedger)

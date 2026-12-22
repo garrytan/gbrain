@@ -1089,5 +1089,64 @@ for (const kind of testBackends()) {
       expect((await dayIndex())!.body).toContain('[[' + newSlug + ']] (codex, 4 messages)');
       expect(await engine.getConfig('transcripts.archive.index_pending.conversations')).toBe('[]');
     }, 180_000);
+
+    test('(p) failed stale-slug delete after partial commit + rename preserves stale_slugs in pending and deletes old slug on retry', async () => {
+      // Seed a live page at slug A with a partial_commit pending ledger row and NO top-level confirmed hash
+      // (same state produced by a first write whose part 1 committed and part 2 failed, or a pre-fix legacy row)
+      expect((await runArchive([M1])).errors).toEqual([]);
+      const slugA = (await conversationDayPage())!.slug;
+      const seeded = (await ledgerEntry())!;
+      const cfgKey = 'transcripts.archive.ledger.conversations.codex.' + seeded.conversation_key_hash + '.' + DAY;
+      await engine.setConfig(cfgKey, JSON.stringify({
+        pending: {
+          requests: [randomUUID()],
+          hash: seeded.hash,
+          complete: false,
+          slug: slugA,
+          parts: 2,
+          messages: seeded.messages,
+          ids: seeded.ids,
+          source: seeded.source,
+          redaction: seeded.redaction,
+          partial_commit: true,
+        },
+      }));
+
+      // Channel metadata changes so the next run renders slug B; B commits, then deleteStaleTranscriptPart(slugA) fails
+      const groupChannel: ArchiveChannel = { chatType: 'group', verified: true };
+      const origReadSnap = engine.readPageSnapshot;
+      let failedDeleteA = false;
+      engine.readPageSnapshot = (async function (this: BrainEngine, slugArg: string, optsArg?: Parameters<BrainEngine['readPageSnapshot']>[1]) {
+        if (!failedDeleteA && slugArg === slugA && (new Error().stack ?? '').includes('deleteStaleTranscriptPart')) {
+          failedDeleteA = true;
+          throw new Error('stale part ' + slugA + ' was not deleted: simulated revision_conflict');
+        }
+        return origReadSnap.call(this, slugArg, optsArg);
+      }) as typeof engine.readPageSnapshot;
+      try {
+        const renameFail = await runArchive([M1, M2], { channel: groupChannel });
+        expect(renameFail.days.map(d => [d.day, d.status])).toEqual([[DAY, 'error']]);
+      } finally {
+        engine.readPageSnapshot = origReadSnap;
+      }
+      expect(failedDeleteA).toBe(true);
+
+      // Both slugA and slugB temporarily exist, and the persisted pending entry must carry stale_slugs: [slugA]
+      const pagesMid = (await archivedPages(engine)).filter(p => p.slug.startsWith('conversations/codex/' + DAY + '/'));
+      const slugB = pagesMid.find(p => p.slug !== slugA)?.slug;
+      expect(slugB).toBeDefined();
+      expect(pagesMid.map(p => p.slug).sort()).toEqual([slugA, slugB!].sort());
+      const afterFail = (await ledgerEntry())!;
+      expect(afterFail.pending?.incomplete).toBe(true);
+      expect(afterFail.pending?.stale_slugs).toContain(slugA);
+
+      // Retry must delete slugA, confirm slugB with no pending, and leave zero duplicate day pages
+      const retry = await runArchive([M1, M2], { channel: groupChannel });
+      expect(retry.errors).toEqual([]);
+      expect(retry.days.map(d => [d.day, d.status])).toEqual([[DAY, 'written']]);
+      expect((await ledgerEntry())?.pending).toBeUndefined();
+      const pagesFinal = (await archivedPages(engine)).filter(p => p.slug.startsWith('conversations/codex/' + DAY + '/'));
+      expect(pagesFinal.map(p => p.slug)).toEqual([slugB!]);
+    }, 180_000);
   });
 }

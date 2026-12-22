@@ -1292,6 +1292,7 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
         if (recheck) await recheck();
         if (w.harness !== 'index') submitted++;
         const accepted: string[] = [];
+        const pendingStale = new Set(w.staleSlugs);
         let committedPart = false;
         try {
           for (const part of w.parts) {
@@ -1309,22 +1310,13 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
             committedPart = true;
           }
           for (const stale of w.staleSlugs) {
-            if (writeMode === 'coordinator') accepted.push(...await coordinated(ctx => deleteStaleTranscriptPart(ctx, engine, sourceId, stale)));
-            else await engine.deletePages([stale], { sourceId });
+            if (writeMode === 'coordinator') { const reqIds = await coordinated(ctx => deleteStaleTranscriptPart(ctx, engine, sourceId, stale)); if (reqIds.length) accepted.push(...reqIds); else pendingStale.delete(stale); }
+            else { await engine.deletePages([stale], { sourceId }); pendingStale.delete(stale); }
           }
           w.outcome.status = accepted.length ? 'accepted' : 'written';
-          if (accepted.length && w.ledger) {
-            w.pending = accepted;
-            if (committedPart) w.partialCommit = true;
-            w.hasProgress = true;
-          }
+          if (accepted.length && w.ledger) { w.pending = accepted; w.staleSlugs = [...pendingStale]; if (committedPart) w.partialCommit = true; w.hasProgress = true; }
         } catch (err) {
-          if (w.ledger && (accepted.length > 0 || committedPart)) {
-            w.pending = accepted;
-            if (committedPart) w.partialCommit = true;
-            w.incomplete = true;
-            w.hasProgress = true;
-          }
+          if (w.ledger && (accepted.length > 0 || committedPart)) { w.pending = accepted; w.staleSlugs = [...pendingStale]; if (committedPart) w.partialCommit = true; w.incomplete = true; w.hasProgress = true; }
           if (classifyItemFailure(err).scope === 'run') throw err;
           const e = err as { code?: string; message?: string };
           Object.assign(w.outcome, { status: 'error', code: e.code ?? classifyItemFailure(err).code, message: (e.message ?? String(err)).slice(0, 300) });
@@ -1338,7 +1330,7 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
   for (const w of writes) {
     const persistOne = async () => {
       if (w.ledger && w.hasProgress && w.outcome.status !== 'written') {
-        w.persistedLedger = buildAcceptedLedgerEntry(w.ledger, w.pending, w.priorLedger, w.partialCommit, w.incomplete);
+        w.persistedLedger = buildAcceptedLedgerEntry(w.ledger, w.pending, w.priorLedger, w.partialCommit, w.incomplete, w.staleSlugs);
         await writeLedger(engine, w.persistedLedger);
       }
       if (w.outcome.status !== 'written') return;
