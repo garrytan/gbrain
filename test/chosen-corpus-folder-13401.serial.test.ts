@@ -50,7 +50,7 @@ function read(path: string): string {
   return path;
 }
 
-async function endSession(sessionId = 'sess-new', question = 'a new question'): Promise<void> {
+async function endSession(sessionId = 'sess-new', question = 'a new question', env?: Record<string, string>): Promise<void> {
   const projects = join(tmp, 'claude', 'projects', 'p1');
   mkdirSync(projects, { recursive: true });
   const transcript = join(projects, 's.jsonl');
@@ -60,7 +60,13 @@ async function endSession(sessionId = 'sess-new', question = 'a new question'): 
   ].join('\n') + '\n');
   expect(await runHook(['session-end'], {
     stdin: JSON.stringify({ session_id: sessionId, transcript_path: transcript, cwd: join(tmp, 'ws') }),
-    transcriptRoot: join(tmp, 'claude', 'projects'), spawnBackupCheck: () => {},
+    transcriptRoot: join(tmp, 'claude', 'projects'), spawnBackupCheck: () => {}, ...(env ? { env } : {}),
+  })).toBe(0);
+}
+async function compactSession(sessionId: string): Promise<void> {
+  const transcript = join(tmp, 'claude', 'projects', 'p1', 's.jsonl');
+  expect(await runHook(['compact'], {
+    stdin: JSON.stringify({ session_id: sessionId, transcript_path: transcript, cwd: join(tmp, 'ws') }), transcriptRoot: join(tmp, 'claude', 'projects'),
   })).toBe(0);
 }
 
@@ -161,6 +167,62 @@ describe('ending a session in a folder the user chose', () => {
     expect(readdirSync(join(chosen, 'sourced')).filter(name => name.startsWith('other.source.lock')).map(name => readFileSync(join(chosen, 'sourced', name), 'utf8'))).toEqual(['874255\n']);
   });
 
+  test('a number, an empty record or the wrong record under the name of a mark is theirs too', async () => {
+    const at = (name: string) => join(chosen, 'sourced', name);
+    const now = new Date().toISOString();
+    const mine: Array<[string, string]> = [
+      ['page.source.json', '147\n'], ['page.src-_unresolved.txt.ingested', '147\n'], ['page.src-_unresolved.txt.in-progress', '147\n'],
+      ['bare.source.json', '{}\n'], ['bare.src-_unresolved.txt.in-progress', '{}\n'], ['bare.source.lock', '{}\n'],
+      ['swap.source.json', JSON.stringify({ ingested_at: now })], ['swap.src-_unresolved.txt.ingested', JSON.stringify({ claimed_at: now })],
+      ['swap.source.lock', JSON.stringify({ version: 1, session_id: 'swap' })],
+    ];
+    for (const [name, text] of mine) aged(at(name), 1, text);
+    for (const id of ['page', 'bare', 'swap']) await endSession(id);
+    expect(mine.map(([name]) => [name, readFileSync(at(name), 'utf8')])).toEqual(mine);
+  });
+
+  test("a session's seat, speaker and segment records replace no file of theirs", async () => {
+    const at = (name: string) => join(chosen, 'sourced', name);
+    const mine: Array<[string, string]> = [
+      ['novel.seat.json', '{"row":"C","seat":12}\n'], ['novel.speaker.json', '"keynote notes"\n'], ['novel.ledger.json', '[{"rent":900}]\n'],
+    ];
+    for (const [name, text] of mine) aged(at(name), 1, text);
+    await endSession('novel');
+    await endSession('novel', 'a new question', { GBRAIN_SESSION_AGENT: 'worker' });
+    await compactSession('novel');
+    expect(mine.map(([name]) => [name, readFileSync(at(name), 'utf8')])).toEqual(mine);
+    await endSession('plain');
+    await compactSession('plain');
+    expect(JSON.parse(readFileSync(at('plain.ledger.json'), 'utf8'))).toHaveLength(1); // control: a free name is used
+  });
+
+  test('text they saved in another encoding is compared by its bytes', async () => {
+    await endSession('sess-latin');
+    const file = join(chosen, 'sourced', 'sess-latin.src-_unresolved.txt');
+    const copies = () => readdirSync(dirname(file)).filter(name => name.includes('.replaced-')).map(name => join(dirname(file), name));
+    const [first, second] = [Buffer.from('disse \xe0\n', 'latin1'), Buffer.from('disse \xe8\n', 'latin1')];
+    writeFileSync(file, first);
+    await endSession('sess-latin');
+    expect(copies()).toHaveLength(1);
+    writeFileSync(file, first);
+    writeFileSync(copies()[0]!, second);
+    await endSession('sess-latin');
+    expect(copies().map(path => readFileSync(path).toString('latin1')).sort()).toEqual(['disse \xe0\n', 'disse \xe8\n']);
+  });
+
+  test('a copy that became a link to the transcript is not taken for the text', async () => {
+    await endSession('sess-link');
+    const file = join(chosen, 'sourced', 'sess-link.src-_unresolved.txt');
+    writeFileSync(file, 'only here\n');
+    await endSession('sess-link');
+    const [copy] = readdirSync(dirname(file)).filter(name => name.includes('.replaced-'));
+    writeFileSync(file, 'only here\n');
+    rmSync(join(dirname(file), copy!));
+    symlinkSync(file, join(dirname(file), copy!));
+    await endSession('sess-link');
+    expect(readFileSync(join(dirname(file), `${copy}-2`), 'utf8')).toBe('only here\n');
+  });
+
   test('control: a session that only grew leaves no second copy and is read again', async () => {
     await endSession('sess-grows', 'a new question');
     const file = join(chosen, 'sourced', 'sess-grows.src-_unresolved.txt');
@@ -255,10 +317,13 @@ test('a sweep replaces no file that only has the name of its marks', async () =>
     for (const name of ['novel.txt.ingested', 'novel.txt.progress']) theirs.push(aged(join(chosen, name), 3, 'my notes\n'));
     for (const path of theirs.slice(-2)) aged(path, 3, '{"chapter":7}\n');
     for (const name of ['ordinary.txt', 'poem.txt', 'free.txt', 'novel.txt']) aged(join(chosen, name), 2, text);
+    const numbers = [['book.txt.progress', '147\n'], ['play.txt.in-progress', '147\n'], ['song.txt.progress.lock', '{}\n'], ['trip.txt.receipt.json', '{"merchant":"coffee shop","total":5.5}\n']] as const;
+    for (const [name, content] of numbers) { aged(join(chosen, name), 3, content); aged(join(chosen, name.slice(0, name.indexOf('.txt') + 4)), 9, text); }
     const report = await runMaintenanceSweep(engine, { sourceId: 'default', capabilities: { embeddings: { available: false }, extraction: { available: false }, search: 'keyword-only', mode: 'keyless' } });
     expect(readFileSync(personal, 'utf8')).toBe('my diary\n');
     expect(theirs.map(path => readFileSync(path, 'utf8'))).toEqual(theirs.map((_, i) => i < 5 ? 'my notes\n' : '{"chapter":7}\n'));
-    expect(report.skipped).toContainEqual({ reason: 'corpus_mark_not_ours', count: 4 });
+    expect(numbers.map(([name]) => [name, readFileSync(join(chosen, name), 'utf8')])).toEqual(numbers.map(([name, content]) => [name, content]));
+    expect(report.skipped).toContainEqual({ reason: 'corpus_mark_not_ours', count: 8 });
     aged(join(chosen, 'ordinary.txt.in-progress'), 1, 'my notes\n');
     expect(await acquireCorpusClaim(join(chosen, 'ordinary.txt.in-progress'))).toBe(false);
     expect(readFileSync(join(chosen, 'ordinary.txt.in-progress'), 'utf8')).toBe('my notes\n');

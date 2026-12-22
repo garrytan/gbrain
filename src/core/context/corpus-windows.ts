@@ -41,7 +41,7 @@ import {
   CORPUS_DETERMINISTIC_FAILURE_CODES, CORPUS_FAILURE_SUFFIX, corpusFailureHeld, CORPUS_NON_TERMINAL_SKIPS, CORPUS_PROGRESS_LOCK_SUFFIX, CORPUS_PROGRESS_SUFFIX, CORPUS_WINDOW_FAILURE_CAP,
   corpusFileCompletion, corpusFileFinished, parseCorpusProgress, parseWbFileName, readCorpusFailure, type CorpusFailureRecord,
 } from './corpus-segments.ts';
-import { breakStaleLock, corpusLockText, corpusMarksAreOwn } from './corpus-source.ts';
+import { breakStaleLock, corpusLockText, corpusMarksAreOwn } from './corpus-marks.ts';
 
 export { parseCorpusTurns, type CorpusTurn };
 

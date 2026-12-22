@@ -32,6 +32,7 @@
 import { createHash } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
+import { isOwnMark } from './corpus-marks.ts';
 import type { WindowTurn } from './entity-salience.ts';
 import type { CorpusFileStat, CorpusProgress } from './corpus-windows.ts';
 import { toCorpusText, type ToolCallRecord } from '../transcripts/claude-code-jsonl.ts';
@@ -273,11 +274,12 @@ export function readSegmentLedger(dir: string, sessionId: string): SegmentLedger
  * Throws only on write failure — callers treat that as a degraded segment.
  */
 export function appendSegmentLedger(dir: string, sessionId: string, hash: string): number {
+  const p = join(dir, ledgerFileName(sessionId));
+  if (!isOwnMark(p)) throw new Error('the user has a file with this name'); // #13401
   const entries = readSegmentLedger(dir, sessionId);
   const existing = entries.findIndex((e) => e.hash === hash);
   if (existing !== -1) return existing + 1;
   entries.push({ hash, ts: new Date().toISOString() });
-  const p = join(dir, ledgerFileName(sessionId));
   const tmp = `${p}.tmp-${process.pid}`;
   writeFileSync(tmp, JSON.stringify(entries) + '\n', { mode: 0o600 });
   renameSync(tmp, p);
