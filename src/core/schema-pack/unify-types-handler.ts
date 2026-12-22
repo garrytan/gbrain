@@ -18,8 +18,8 @@
 //   9. Audit JSONL.
 //   10. Resume via per-batch op_checkpoint (deferred: v0.43+; v0.42 ships
 //       the lifecycle but resume is best-effort via the primitives' own
-//       idempotency — retype skips already-retyped rows; page-to-alias
-//       ON CONFLICT DO NOTHING; page-to-link soft-delete idempotent).
+//       idempotency — retype skips already-retyped rows; page-to-link and
+//       page-to-alias each replace a page in one transaction).
 //
 // PROTECTED (joins src/core/minions/protected-names.ts). manual_only via
 // src/core/onboard/render.ts:MANUAL_ONLY_PROTECTED_JOBS allowlist.
@@ -30,8 +30,9 @@
 
 import type { OperationContext } from '../operations.ts';
 import { runRetypeCore, type RetypeRule, UNKNOWN_TYPE_SENTINEL, ORIGINAL_TYPE_SENTINEL } from './retype.ts';
-import { runPageToLinkCore, type PageToLinkRule } from './page-to-link.ts';
-import { runPageToAliasCore, type PageToAliasRule } from './page-to-alias.ts';
+import { runPageToLinkCore, type PageToLinkKeptReason, type PageToLinkRule } from './page-to-link.ts';
+import { runPageToAliasCore, type PageToAliasKeptReason, type PageToAliasRule } from './page-to-alias.ts';
+import { pageRef, type KeptPage } from './page-conversion.ts';
 import { loadActivePack } from './load-active.ts';
 import { runStatsCore } from './stats.ts';
 import { runSyncCore } from './sync.ts';
@@ -63,8 +64,9 @@ export interface UnifyTypesResult {
   per_phase: {
     retype_explicit: { rules: number; would_apply: number; applied: number };
     retype_catch_all: { synthesized_rules: number; would_apply: number; applied: number };
-    page_to_link: { rules: number; would_convert: number; converted: number };
-    page_to_alias: { rules: number; would_alias: number; aliased: number };
+    /** `kept`: pages of these types that have no replacement and so stay (#13393). */
+    page_to_link: { rules: number; would_convert: number; converted: number; kept: KeptPage<PageToLinkKeptReason>[] };
+    page_to_alias: { rules: number; would_alias: number; aliased: number; kept: KeptPage<PageToAliasKeptReason>[] };
     final_sync: { total_would_apply: number; total_applied: number };
   };
   active_pack_flipped: boolean;
@@ -123,6 +125,38 @@ async function flipActivePack(ctx: OperationContext, targetPack: string, warning
   const activeAfter = await loadActivePack({ cfg: { schema_pack: targetPack } as never, remote: false });
   onProgress(`[unify-types] active pack flipped: ${identityBefore} → ${activeAfter.identity}`);
   return activeAfter.identity;
+}
+
+const KEPT_BECAUSE: Record<PageToLinkKeptReason | PageToAliasKeptReason, string> = {
+  no_source: 'it does not say which page the link starts from',
+  no_target: 'it does not say which page the link goes to',
+  cycle: 'it links a page to itself',
+  parse_failed: 'its frontmatter cannot be read',
+  source_missing: 'the page its link starts from does not exist in its source',
+  target_missing: 'the page its link goes to does not exist in its source',
+  source_converted: 'the page its link starts from is itself of a type this upgrade replaces',
+  target_converted: 'the page its link goes to is itself of a type this upgrade replaces',
+  link_not_stored: 'its link was not stored',
+  canonical_unreachable: 'it does not say which page it redirects to',
+  canonical_missing: 'the page it redirects to does not exist in its source',
+  canonical_converted: 'the page it redirects to is itself of a type this upgrade replaces',
+  self_reference: 'it redirects to itself',
+  alias_taken: 'its name already redirects to a different page',
+  page_changed: 'it changed while the job ran',
+};
+
+const KEPT_NAMED = 20;
+
+/** What the link and alias phases leave alone: the pages kept, each with its reason, and a rule that reached its per-run limit. */
+function keptWarnings(phase: 'page_to_link' | 'page_to_alias', apply: boolean,
+  perRule: ReadonlyArray<{ from_type: string; unresolved: ReadonlyArray<KeptPage<PageToLinkKeptReason | PageToAliasKeptReason>>; limited: boolean }>): string[] {
+  const kept = perRule.flatMap(rule => rule.unresolved);
+  const named = kept.slice(0, KEPT_NAMED).map(page => `${pageRef(page)} (${KEPT_BECAUSE[page.reason]})`).join('; ');
+  const rest = kept.length > KEPT_NAMED ? `; and ${kept.length - KEPT_NAMED} more, all listed under per_phase.${phase}.kept in the job's result` : '';
+  return [
+    ...(kept.length ? [`${kept.length} page(s) ${apply ? 'were' : 'would be'} kept, not turned into ${phase === 'page_to_link' ? 'links' : 'aliases'}: ${named}${rest}. Correct them, or create the page they need, and run the job again.`] : []),
+    ...perRule.filter(rule => rule.limited).map(rule => `There are more '${rule.from_type}' pages than one run converts; run the job again for the rest.`),
+  ];
 }
 
 /**
@@ -308,17 +342,21 @@ export async function runUnifyTypes(
       }
     }
 
+    const replacedTypes = new Set([...pageToLinkRules, ...pageToAliasRules].map(rule => rule.from_type));
+
     // 4c. page_to_link rules
     onProgress(`[unify-types] phase: page-to-link (${pageToLinkRules.length} rules)`);
     const pageToLink = pageToLinkRules.length === 0
-      ? { total_would_convert: 0, total_converted: 0 }
-      : await runPageToLinkCore(ctx, { rules: pageToLinkRules, apply, sourceId });
+      ? { per_rule: [], total_convertible: 0, total_converted: 0 }
+      : await runPageToLinkCore(ctx, { rules: pageToLinkRules, apply, sourceId, replacedTypes });
+    warnings.push(...keptWarnings('page_to_link', apply, pageToLink.per_rule));
 
     // 4d. page_to_alias rules
     onProgress(`[unify-types] phase: page-to-alias (${pageToAliasRules.length} rules)`);
     const pageToAlias = pageToAliasRules.length === 0
-      ? { total_would_alias: 0, total_aliased: 0 }
-      : await runPageToAliasCore(ctx, { rules: pageToAliasRules, apply, sourceId });
+      ? { per_rule: [], total_convertible: 0, total_aliased: 0 }
+      : await runPageToAliasCore(ctx, { rules: pageToAliasRules, apply, sourceId, replacedTypes });
+    warnings.push(...keptWarnings('page_to_alias', apply, pageToAlias.per_rule));
 
     // 5. Final sync — typing residual UNTYPED rows by path prefix.
     onProgress(`[unify-types] phase: final-sync (path-prefix typing for untyped rows)`);
@@ -367,7 +405,7 @@ export async function runUnifyTypes(
         '═══════════════════════════════════════════════════════════',
         '',
       ];
-      for (const line of summaryLines) onProgress(line);
+      for (const line of [...summaryLines, ...warnings.map(warning => `  Warning: ${warning}`)]) onProgress(line);
     }
 
     return {
@@ -391,13 +429,15 @@ export async function runUnifyTypes(
         },
         page_to_link: {
           rules: pageToLinkRules.length,
-          would_convert: pageToLink.total_would_convert,
+          would_convert: pageToLink.total_convertible,
           converted: pageToLink.total_converted,
+          kept: pageToLink.per_rule.flatMap(rule => rule.unresolved),
         },
         page_to_alias: {
           rules: pageToAliasRules.length,
-          would_alias: pageToAlias.total_would_alias,
+          would_alias: pageToAlias.total_convertible,
           aliased: pageToAlias.total_aliased,
+          kept: pageToAlias.per_rule.flatMap(rule => rule.unresolved),
         },
         final_sync: {
           total_would_apply: finalSync.total_would_apply,

@@ -2,19 +2,12 @@
 //
 // Reads pages whose body+frontmatter ARE edges (atom-partner-link, symlink),
 // extracts source+target slugs via the rule's resolver, inserts a real
-// link row via engine.addLinksBatch (using ON CONFLICT DO NOTHING for
-// idempotency), then soft-deletes the source page.
+// link row via engine.addLinksBatch, then soft-deletes the source page.
 //
-// Codex F7: per-page atomicity. The parse → extract → insert → soft-delete
-// sequence wraps in a per-page rollback-safe loop: each page either fully
-// succeeds (link inserted + soft-deleted) or is recorded as unresolved
-// (no half-applied state). v0.42 does NOT use a SQL transaction wrap
-// because BrainEngine doesn't expose one across the cross-call mix
-// (addLinksBatch + softDeletePage); instead the soft-delete is the LAST
-// step so a crash between insert + soft-delete leaves the link present
-// + the source page still present, which a retry can resume idempotently
-// (alias/link insert is ON CONFLICT DO NOTHING; soft-delete is idempotent
-// on already-deleted rows).
+// Per page, in one transaction (#13393): both ends are live pages of the page's
+// own source, the link is inserted and read back, and only then is the page
+// soft-deleted. Any other page is kept and listed in `unresolved`. The preview
+// makes the same decision without writing.
 //
 // D15 does NOT apply here: page-to-link is the WHOLE-PAGE conversion case
 // (the source page is going away). Inbound `[[atom-partner-link-XYZ]]`
@@ -22,14 +15,13 @@
 // existing dead-link detector surfaces them. The alias-table-as-resolver
 // principle is for page-to-alias only.
 
-import type { BrainEngine, LinkBatchInput } from '../engine.ts';
+import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../operations.ts';
-import { parseMarkdown } from '../markdown.ts';
 import { stripFactsFence } from '../facts-fence.ts';
 import { stripTakesFence } from '../takes-fence.ts';
 import { loadActivePackBestEffort } from './best-effort.ts';
 import type { PackResolverSpec } from './manifest-v1.ts';
-import { maintenanceTransaction } from '../persistence/attribution.ts';
+import { pageRef, readConversionPages, readLivePageTypes, replacePage, type ConversionPage, type KeptPage } from './page-conversion.ts';
 
 export interface PageToLinkRule {
   from_type: string;
@@ -48,25 +40,36 @@ export interface PageToLinkRule {
 export interface PageToLinkOpts {
   rules: PageToLinkRule[];
   apply?: boolean;
+  /** One source; omit for every source, each page within its own. */
   sourceId?: string;
+  /** Every page type this migration converts and deletes: a link to such a page would go with it. Default: the rules' own. */
+  replacedTypes?: ReadonlySet<string>;
   /** Per-rule cap on pages processed per invocation. Default 5000 (covers
    *  the 65-page production case 80x over without runaway). */
   perRuleLimit?: number;
   onProgress?: (info: { rule_index: number; convertedSoFar: number }) => void;
 }
 
+export type PageToLinkKeptReason =
+  | 'no_source' | 'no_target' | 'cycle' | 'parse_failed'
+  | 'source_missing' | 'target_missing' | 'source_converted' | 'target_converted'
+  | 'link_not_stored' | 'page_changed';
+
 export interface PerPageToLinkResult {
   rule_index: number;
   from_type: string;
   link_type: string;
+  /** Pages of the rule's type that were looked at. */
   would_convert: number;
+  /** Those that can be replaced by a link: the pages an apply run converts. */
+  convertible: number;
   sample_slugs: string[];
   converted: number;
   soft_deleted: number;
-  unresolved: Array<{
-    slug: string;
-    reason: 'no_source' | 'no_target' | 'cycle' | 'parse_failed';
-  }>;
+  /** Pages kept as they are, and why. */
+  unresolved: KeptPage<PageToLinkKeptReason>[];
+  /** More pages of the type exist than the per-rule limit. */
+  limited: boolean;
 }
 
 export interface PageToLinkResult {
@@ -75,6 +78,7 @@ export interface PageToLinkResult {
   pack_identity: string | null;
   per_rule: PerPageToLinkResult[];
   total_would_convert: number;
+  total_convertible: number;
   total_converted: number;
 }
 
@@ -113,9 +117,59 @@ function resolveSlug(
   return undefined;
 }
 
+interface PlannedLink { page: ConversionPage; from: string; to: string }
+
+/** Which of `pages` can become links and which must stay; read-only, so the preview and the run decide alike. */
+async function planLinks(engine: BrainEngine, rule: PageToLinkRule, pages: ConversionPage[], replacedTypes: ReadonlySet<string>) {
+  const planned: PlannedLink[] = [];
+  const kept: KeptPage<PageToLinkKeptReason>[] = [];
+  const keep = ({ slug, source_id }: ConversionPage, reason: PageToLinkKeptReason) => { kept.push({ slug, source_id, reason }); };
+  for (const page of pages) {
+    if (!page.frontmatter) { keep(page, 'parse_failed'); continue; }
+    const view = { ...page, frontmatter: page.frontmatter };
+    const from = resolveSlug(rule.source_slug_from, view);
+    const to = resolveSlug(rule.target_slug_from, view);
+    if (!from) keep(page, 'no_source');
+    else if (!to) keep(page, 'no_target');
+    else if (from === to) keep(page, 'cycle');
+    else planned.push({ page, from, to });
+  }
+  const live = await readLivePageTypes(engine, planned.flatMap(({ page: { source_id }, from, to }) => [{ source_id, slug: from }, { source_id, slug: to }]));
+  const convertible = planned.filter(({ page, from, to }) => {
+    const fromType = live.get(pageRef({ source_id: page.source_id, slug: from }));
+    const toType = live.get(pageRef({ source_id: page.source_id, slug: to }));
+    const reason = fromType === undefined ? 'source_missing' : toType === undefined ? 'target_missing'
+      : replacedTypes.has(fromType) ? 'source_converted' : replacedTypes.has(toType) ? 'target_converted' : null;
+    if (reason) keep(page, reason);
+    return !reason;
+  });
+  return { convertible, kept };
+}
+
+/** Stores the link that replaces `page` and reads it back; returns why the page must stay, or null. */
+async function storeLink(tx: BrainEngine, rule: PageToLinkRule, page: ConversionPage, replacedTypes: ReadonlySet<string>): Promise<PageToLinkKeptReason | null> {
+  const { convertible: [link], kept } = await planLinks(tx, rule, [page], replacedTypes);
+  if (!link) return kept[0]!.reason;
+  await tx.addLinksBatch([{ // gbrain-allow-direct-insert: page-to-link mapping_rules under unify-types convert edge-shaped pages to canonical link rows; PROTECTED Minion handler, source-scoped, atomic per page
+    from_slug: link.from,
+    to_slug: link.to,
+    link_type: rule.link_type,
+    context: rule.preserve_notes ? stripTakesFence(stripFactsFence(page.compiled_truth)).slice(0, 240) : undefined,
+    link_source: 'manual',
+    from_source_id: page.source_id,
+    to_source_id: page.source_id,
+  }]);
+  const stored = await tx.executeRaw(
+    `SELECT 1 FROM links l JOIN pages f ON f.id = l.from_page_id JOIN pages t ON t.id = l.to_page_id
+     WHERE f.source_id = $1 AND f.slug = $2 AND t.source_id = $1 AND t.slug = $3 AND l.link_type = $4 AND l.link_source = 'manual' LIMIT 1`,
+    [page.source_id, link.from, link.to, rule.link_type],
+  );
+  return stored.length ? null : 'link_not_stored';
+}
+
 /**
  * Pure core for the unify-types Minion handler's page-to-link phase.
- * Per-rule iteration; per-page unresolved tracking; source-scoped throughout.
+ * Per-rule iteration; every page is converted or listed as kept, within its own source.
  */
 export async function runPageToLinkCore(
   ctx: OperationContext,
@@ -123,120 +177,50 @@ export async function runPageToLinkCore(
 ): Promise<PageToLinkResult> {
   const apply = opts.apply === true;
   const limit = Math.max(1, Math.min(50000, opts.perRuleLimit ?? 5000));
-  const sourceId = opts.sourceId;
+  const replacedTypes = opts.replacedTypes ?? new Set(opts.rules.map(rule => rule.from_type));
   const pack = await loadActivePackBestEffort(ctx);
 
   const per_rule: PerPageToLinkResult[] = [];
-  let total_would_convert = 0;
-  let total_converted = 0;
+  const taken = new Set<string>();
 
   for (let i = 0; i < opts.rules.length; i++) {
     const rule = opts.rules[i];
-    const where = sourceId
-      ? `WHERE deleted_at IS NULL AND type = $1 AND source_id = $2`
-      : `WHERE deleted_at IS NULL AND type = $1`;
-    const params: unknown[] = [rule.from_type];
-    if (sourceId) params.push(sourceId);
-    // Load pages with body+frontmatter for the resolver.
-    const rows = await ctx.engine.executeRaw<{
-      slug: string;
-      compiled_truth: string;
-      frontmatter: Record<string, unknown> | string | null;
-    }>(
-      `SELECT slug, compiled_truth, frontmatter FROM pages ${where} ORDER BY slug LIMIT ${limit}`,
-      params,
-    );
-    const would_convert = rows.length;
-    const sample_slugs = rows.slice(0, 10).map((r) => r.slug);
-    const unresolved: PerPageToLinkResult['unresolved'] = [];
+    const read = await readConversionPages(ctx.engine, rule.from_type, opts.sourceId, limit);
+    // A page an earlier rule converts is gone by this rule's turn; the preview leaves it out too.
+    const pages = read.pages.filter(page => !taken.has(pageRef(page)));
+    const { convertible, kept: unresolved } = await planLinks(ctx.engine, rule, pages, replacedTypes);
     let converted = 0;
-    let soft_deleted = 0;
-
-    if (apply && would_convert > 0) {
-      // Batched insert into links table; per-page soft-delete.
-      const linksBuffer: LinkBatchInput[] = [];
-      const pagesToSoftDelete: string[] = [];
-      for (const r of rows) {
-        // Parse frontmatter from JSONB (Postgres) or string (PGLite/raw).
-        let fm: Record<string, unknown> = {};
-        if (r.frontmatter && typeof r.frontmatter === 'object') {
-          fm = r.frontmatter as Record<string, unknown>;
-        } else if (typeof r.frontmatter === 'string') {
-          try {
-            fm = JSON.parse(r.frontmatter);
-          } catch {
-            // Some engines/rows store as YAML in compiled_truth header. We
-            // can fall through to parseMarkdown for a fuller parse.
-            try {
-              const parsed = parseMarkdown(`---\n${r.frontmatter}\n---\n${r.compiled_truth ?? ''}`);
-              fm = parsed.frontmatter;
-            } catch {
-              unresolved.push({ slug: r.slug, reason: 'parse_failed' });
-              continue;
-            }
-          }
-        }
-        const pageView = {
-          slug: r.slug,
-          compiled_truth: r.compiled_truth ?? '',
-          frontmatter: fm,
-        };
-        const sourceSlug = resolveSlug(rule.source_slug_from, pageView);
-        const targetSlug = resolveSlug(rule.target_slug_from, pageView);
-        if (!sourceSlug) {
-          unresolved.push({ slug: r.slug, reason: 'no_source' });
-          continue;
-        }
-        if (!targetSlug) {
-          unresolved.push({ slug: r.slug, reason: 'no_target' });
-          continue;
-        }
-        if (sourceSlug === targetSlug) {
-          unresolved.push({ slug: r.slug, reason: 'cycle' });
-          continue;
-        }
-        linksBuffer.push({
-          from_slug: sourceSlug,
-          to_slug: targetSlug,
-          link_type: rule.link_type,
-          context: rule.preserve_notes ? stripTakesFence(stripFactsFence(r.compiled_truth)).slice(0, 240) : undefined,
-          link_source: 'manual',
-          from_source_id: sourceId ?? 'default',
-          to_source_id: sourceId ?? 'default',
-        });
-        pagesToSoftDelete.push(r.slug);
-      }
-      if (linksBuffer.length > 0) {
-        await ctx.engine.addLinksBatch(linksBuffer); // gbrain-allow-direct-insert: page-to-link mapping_rules under unify-types convert edge-shaped pages to canonical link rows; PROTECTED Minion handler, source-scoped, atomic per-rule
-        converted = linksBuffer.length;
-      }
-      for (const slug of pagesToSoftDelete) {
-        const result = await maintenanceTransaction(ctx.engine, tx => tx.softDeletePage(slug, { sourceId }));
-        if (result) soft_deleted++;
-      }
-      opts.onProgress?.({ rule_index: i, convertedSoFar: converted });
+    for (const { page } of convertible) {
+      taken.add(pageRef(page));
+      if (!apply) continue;
+      const reason = await replacePage(ctx.engine, page, rule.from_type, (tx, current) => storeLink(tx, rule, current, replacedTypes));
+      if (reason) unresolved.push({ slug: page.slug, source_id: page.source_id, reason });
+      else converted++;
     }
+    if (apply && pages.length > 0) opts.onProgress?.({ rule_index: i, convertedSoFar: converted });
 
     per_rule.push({
       rule_index: i,
       from_type: rule.from_type,
       link_type: rule.link_type,
-      would_convert,
-      sample_slugs,
+      would_convert: pages.length,
+      convertible: convertible.length,
+      sample_slugs: pages.slice(0, 10).map(page => page.slug),
       converted,
-      soft_deleted,
+      soft_deleted: converted,
       unresolved,
+      limited: read.limited,
     });
-    total_would_convert += would_convert;
-    total_converted += converted;
   }
 
+  const total = (count: (rule: PerPageToLinkResult) => number) => per_rule.reduce((sum, rule) => sum + count(rule), 0);
   return {
     schema_version: 1,
     apply,
     pack_identity: pack ? pack.identity : null,
     per_rule,
-    total_would_convert,
-    total_converted,
+    total_would_convert: total(rule => rule.would_convert),
+    total_convertible: total(rule => rule.convertible),
+    total_converted: total(rule => rule.converted),
   };
 }

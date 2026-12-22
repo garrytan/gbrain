@@ -4,7 +4,26 @@
 import type { BrainEngine } from '../../engine.ts';
 import type { MinionHandler } from '../types.ts';
 import { UnrecoverableError } from '../errors.ts';
+import { isValidSourceId } from '../../source-id.ts';
 import { OperationError } from '../../ops/contract.ts';
+
+/**
+ * The source the job is limited to, or undefined for every source. A setting this job does not know, or a source that
+ * does not exist, stops the job: running without the limit would change every source (#13393).
+ */
+async function jobSource(engine: BrainEngine, data: Record<string, unknown>): Promise<string | undefined> {
+  // The queue's own fields (`__param_hash`) travel in the same object.
+  const unknown = Object.keys(data).filter(key => !key.startsWith('__') && !['target_pack', 'apply', 'source_id', 'sourceId'].includes(key));
+  if (unknown.length) throw new UnrecoverableError(`unify-types: unknown setting ${unknown.map(key => `'${key}'`).join(', ')}; it takes target_pack, apply and source_id. No page was changed.`);
+  const named = [data.source_id, data.sourceId].filter(value => value !== undefined);
+  if (!named.length) return undefined;
+  const [source] = named;
+  if (named.some(value => value !== source)) throw new UnrecoverableError('unify-types: source_id and sourceId name different sources; pass source_id only. No page was changed.');
+  if (!isValidSourceId(source) || !await engine.getSource(source)) {
+    throw new UnrecoverableError(`unify-types: no source ${JSON.stringify(source)}; run \`gbrain sources list\` for the names, or leave source_id out to migrate every source. No page was changed.`);
+  }
+  return source;
+}
 
 /**
  * v0.42 type-unification (T10): unify-types PROTECTED handler. Pack-upgrade
@@ -14,6 +33,7 @@ import { OperationError } from '../../ops/contract.ts';
  * Dry-run preview: `gbrain jobs submit unify-types --params
  * '{"target_pack":"gbrain-base-v2"}' --follow` (`jobs submit` opts protected
  * names in itself); apply with '{"target_pack":"gbrain-base-v2","apply":true}'.
+ * `source_id` limits the job to one source.
  */
 export function makeUnifyTypesHandler(engine: BrainEngine): MinionHandler {
   return async (job) => {
@@ -21,11 +41,11 @@ export function makeUnifyTypesHandler(engine: BrainEngine): MinionHandler {
     const data = (job.data ?? {}) as {
       target_pack?: string;
       apply?: boolean;
-      sourceId?: string;
     };
     if (!data.target_pack) {
       throw new Error(`unify-types: missing required 'target_pack' parameter`);
     }
+    const sourceId = await jobSource(engine, data);
     const ctx = {
       engine,
       cfg: null,
@@ -40,7 +60,7 @@ export function makeUnifyTypesHandler(engine: BrainEngine): MinionHandler {
       // with apply:true (the onboard remediation + the printed migration
       // command both carry it explicitly).
       apply: data.apply ?? false,
-      sourceId: data.sourceId,
+      sourceId,
       onProgress: (msg: string) => {
         job.updateProgress({ phase: 'unify-types', message: msg }).catch(() => {});
         process.stderr.write(msg + '\n');
