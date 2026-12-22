@@ -5,7 +5,8 @@ import { assertManagedFilesystemWrite } from '../core/persistence/filesystem-gua
  *
  * Last-resort width change on PGLite (PGLite cannot `ALTER COLUMN TYPE
  * vector(N)` — pgvector ships as WASM): moves the datastore aside to
- * `<path>.bak`, re-inits at the new width and re-syncs the brain repo.
+ * `<path>.bak`, re-inits at the new width, registers the old brain's note
+ * folders again and imports them (reinit-sources.ts).
  * DB-only pages and `remember` facts are NOT carried over (they live only in
  * the moved-aside datastore). Turning embeddings on for a keyless brain never
  * needs this: readiness's `embeddingEnablement` enables in place and keeps
@@ -21,7 +22,9 @@ import { existsSync, statSync, rmSync } from 'fs';
 import { dirname } from 'path';
 import { loadConfig, loadConfigFileOnly, gbrainPath } from '../core/config.ts';
 import { computePlanHash, type PlanSelection } from '../core/consent.ts';
+import { shellQuote } from '../core/shell-quote.ts';
 import { consentGateOrExit } from '../core/consent-cli.ts';
+import { importFolder, readOldBrain, restoreFolders, type FolderReport } from './reinit-sources.ts';
 
 interface ReinitOpts {
   embeddingModel: string;
@@ -82,7 +85,8 @@ export async function runReinitPglite(args: string[]): Promise<void> {
     console.log('  Re-sync after init:  ' + (opts.noSync ? 'NO (--no-sync)' : 'YES'));
     console.log('');
     console.log('This is destructive: every page, chunk, and embedding in the');
-    console.log('brain is wiped. The .bak file lets you roll back by `mv`.');
+    console.log('brain is wiped, then the note folders it knew are imported again.');
+    console.log('The .bak folder keeps the old brain; the rollback command is printed at the end.');
     console.log('');
   }
 
@@ -92,6 +96,7 @@ export async function runReinitPglite(args: string[]): Promise<void> {
   // Non-TTY without --yes refuses with exit 3 and the consent payload; --json
   // never implies consent; EOF/timeout at the TTY prompt is a decline.
   const bakPath = dbPath + '.bak';
+  const rollback = `mv ${shellQuote(dbPath)} ${shellQuote(`${dbPath}.new`)} && mv ${shellQuote(bakPath)} ${shellQuote(dbPath)}`;
   // Refuse before asking: the user's last rollback target is more valuable than this attempt's.
   if (existsSync(bakPath)) {
     fail(
@@ -111,7 +116,8 @@ export async function runReinitPglite(args: string[]): Promise<void> {
     what: `Wipe and re-create the PGLite brain at ${dbPath}`,
     why: `PGLite cannot change the vector width in place, so the brain is moved aside and re-initialized at ${opts.embeddingDimensions} dimensions for ${opts.embeddingModel}.`,
     risk: `Every page, chunk and embedding is removed from the active brain; DB-only pages and remember facts are NOT carried over `
-      + `(they stay only in the backup). The brain is first moved to ${bakPath}; restore with: mv ${bakPath} ${dbPath}. `
+      + `(they stay only in the backup). The brain is first moved to ${bakPath}; restore with: ${rollback}. `
+      + `The note folders it knew are imported again; if it cannot be read, you add them again by hand. `
       + `To keep everything instead, use gbrain migrate embeddings --to <model> --dim <N>.`,
     user_message: `Wipe and re-create your brain (${sizeMb > 0 ? `${sizeMb} MB, ` : ''}${dbPath}) for ${opts.embeddingModel}? `
       + `DB-only pages and remembered facts are not carried over; a backup is kept at ${bakPath}.`,
@@ -147,67 +153,98 @@ export async function runReinitPglite(args: string[]): Promise<void> {
 
   if (!opts.jsonOutput) console.log(`Backed up brain to ${bakPath}`);
 
-  // Step 2: re-init with the new model/dimensions. Delegate to runInit
-  // so we go through the full Lane B precedence chain + dim-mismatch
-  // detector + saveConfig merge.
+  // Step 2 (#13323): the list of note folders lives only in the brain just moved aside. A private copy is read, never the
+  // backup; an unreadable one registers nothing, since a guessed folder would import the wrong files.
+  const old = await readOldBrain(bakPath);
+  const folders = old.readable ? old.folders : [], leftOut = old.readable ? old.left_out : [];
+
+  // Step 3: re-init with the new model/dimensions through runInit (the full Lane B precedence chain + dim-mismatch
+  // detector + saveConfig merge). `--db-only` keeps init from binding the default source to a new empty folder; a
+  // GBRAIN_SOURCE naming a source the new brain does not have yet would refuse the init.
   const initArgs = [
     '--pglite',
     '--embedding-model', opts.embeddingModel,
     '--embedding-dimensions', String(opts.embeddingDimensions),
   ];
+  if (!old.readable || folders.length + leftOut.length > 0) initArgs.push('--db-only');
   if (opts.customPath) {
     initArgs.push('--path', opts.customPath);
   }
   if (opts.jsonOutput) initArgs.push('--json');
 
   const { runInit } = await import('./init.ts');
-  await runInit(initArgs);
+  const ambientSource = process.env.GBRAIN_SOURCE;
+  process.env.GBRAIN_SOURCE = 'default';
+  try {
+    await runInit(initArgs);
+  } finally {
+    if (ambientSource === undefined) delete process.env.GBRAIN_SOURCE; else process.env.GBRAIN_SOURCE = ambientSource;
+  }
 
-  // Step 3: re-sync (unless --no-sync). Best-effort because the user
-  // already has a working brain; sync failure shouldn't roll back.
-  if (!opts.noSync) {
-    if (!opts.jsonOutput) console.log('');
-    if (!opts.jsonOutput) console.log('Re-syncing brain repo...');
+  // Step 4: register the folders again and import each one (`--no-sync` registers only).
+  let reports: FolderReport[] = folders.map(f => ({ source_id: f.id, path: f.path, status: 'not_synced', next: `gbrain sync --source ${f.id}` }));
+  let restoreError: string | null = null, embeddingsPending = false;
+  if (old.readable && folders.length) {
+    const { createEngine } = await import('../core/engine-factory.ts');
+    const engine = await createEngine({ engine: 'pglite' });
     try {
-      // Need an engine handle to call runSync. Open one against the
-      // freshly-init'd brain.
-      const { createEngine } = await import('../core/engine-factory.ts');
-      const newCfg = loadConfig();
-      if (!newCfg) {
-        if (!opts.jsonOutput) console.error('Warning: no config after reinit; skipping sync. Run `gbrain sync` manually.');
-        return;
-      }
-      const engine = await createEngine({ engine: 'pglite' });
-      await engine.connect({ database_path: newCfg.database_path || dbPath, engine: 'pglite' });
-      try {
-        const { runSync } = await import('./sync.ts');
-        await runSync(engine, []);
-      } finally {
-        try { await engine.disconnect(); } catch { /* best-effort */ }
+      await engine.connect({ database_path: dbPath, engine: 'pglite' });
+      await restoreFolders(engine, old);
+      if (!opts.noSync) {
+        reports = [];
+        for (const folder of folders) {
+          if (!opts.jsonOutput) console.log(`Importing ${folder.id} from ${folder.path}...`);
+          reports.push(await importFolder(engine, folder, opts.jsonOutput));
+        }
+        embeddingsPending = await engine.countStaleChunks().then(n => n > 0, () => true);
       }
     } catch (e: unknown) {
-      if (!opts.jsonOutput) {
-        console.error('');
-        console.error(`Warning: sync after reinit failed (${e instanceof Error ? e.message : String(e)}).`);
-        console.error('The brain is initialized but empty. Run \`gbrain sync\` to populate it.');
-      }
+      restoreError = e instanceof Error ? e.message : String(e);
+    } finally {
+      try { await engine.disconnect(); } catch { /* best-effort */ }
     }
   }
 
+  const failed = reports.filter(r => r.status === 'failed');
+  const missing = leftOut.filter(s => s.reason !== 'archived');
+  const problem = !old.readable
+    ? { reason: 'old_brain_unreadable', message: `The new brain is empty. The old one could not be read (${old.error}), so gbrain cannot tell which note folders it had. Add each one yourself; settings such as sync.exclude are lost too, so set those before you sync.`,
+      next: ['gbrain sources set-path default <your main notes folder>', 'gbrain sources add <id> --path <folder>', 'gbrain sync --all'] }
+    : restoreError
+      ? { reason: 'restore_failed', message: `The new brain is empty. Registering the old brain's note folders again failed: ${restoreError}. Settings such as sync.exclude were not carried over either, so set those before you sync.`,
+        next: folders.map(f => f.id === 'default' ? `gbrain sources set-path default ${shellQuote(f.path)}` : `gbrain sources add ${f.id} --path ${shellQuote(f.path)}`).concat('gbrain sync --all') }
+      : !opts.noSync && (failed.length || missing.length)
+        ? { reason: 'sync_incomplete', message: `The new brain is missing pages the old one had: ${failed.length} folder(s) did not import whole and ${missing.length} source(s) were not added again.`,
+          next: failed.flatMap(r => r.next ? [r.next] : []) }
+        : null;
+  const synced = !opts.noSync && !problem && folders.length > 0;
+
   if (opts.jsonOutput) {
     console.log(JSON.stringify({
-      status: 'success',
+      status: problem ? 'error' : 'success',
+      ...(problem ? { reason: problem.reason, message: problem.message, next: problem.next } : {}),
       brain_path: dbPath,
       backup_path: bakPath,
+      rollback,
       embedding_model: opts.embeddingModel,
       embedding_dimensions: opts.embeddingDimensions,
-      synced: !opts.noSync,
+      synced,
+      sources: reports,
+      not_added: leftOut,
+      ...(embeddingsPending ? { embeddings_pending: true, embed_command: 'gbrain embed --stale' } : {}),
     }));
   } else {
     console.log('');
-    console.log('Reinit complete. To roll back:');
-    console.log(`  mv ${bakPath} ${dbPath}`);
+    for (const r of reports) console.log(`  ${r.source_id} (${r.path}): ${r.status === 'synced' ? `imported, ${r.added ?? 0} page(s) added` : r.status === 'failed' ? `not imported whole: ${r.error}` : 'registered, not imported'}`);
+    for (const s of leftOut) console.log(`  ${s.source_id}: not added again. ${s.message}`);
+    if (!problem && !folders.length) console.log('  The old brain had no note folders, so nothing was imported.');
+    if (embeddingsPending) console.log('  Some pages have no embeddings yet. Run: gbrain embed --stale');
+    if (problem) console.error(`\n${problem.message}${problem.next.length ? `\nNext:\n${problem.next.map(c => `  ${c}`).join('\n')}` : ''}`);
+    else if (opts.noSync && folders.length) console.log('\nNothing was imported (--no-sync). Run: gbrain sync --all');
+    console.log(`\n${problem ? 'The new brain is incomplete.' : 'Reinit complete.'} To go back to the old brain:`);
+    console.log(`  ${rollback}`);
   }
+  if (problem) process.exit(1);
 }
 
 function parseArgs(args: string[]): ReinitOpts {
@@ -308,7 +345,7 @@ Optional:
   --path <path>                        Active brain path (default: ~/.gbrain/brain.pglite).
   --yes --expect <plan_hash>           Authorize the wipe without a prompt, only after the user
                                        approved it (the refusal prints the exact command).
-  --no-sync                            Skip the post-init \`gbrain sync\`.
+  --no-sync                            Register the old brain's folders but import nothing.
   --json                               Emit structured JSON output on stdout.
 
 Examples:
@@ -323,7 +360,12 @@ Examples:
   # the plan and asks; non-interactive callers get the approved command):
   gbrain reinit-pglite
 
-The old brain is preserved as \`<path>.bak\`. To roll back, mv it back.
+The note folders the old brain knew are registered again and imported. Connector
+sources, and folders with their own access rules or approval, are listed instead of
+added. If any folder is not imported whole, or the old brain cannot be read, the
+command says what to run next and exits 1.
+
+The old brain is preserved as \`<path>.bak\`; the command prints how to go back to it.
 
 See also:
   gbrain doctor                        Diagnose dim mismatches before/after.
