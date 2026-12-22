@@ -4,7 +4,7 @@ use gbrain_contract::crc32c;
 use gbrain_wal::fs::{sync_dir_strict, sync_file_strict};
 use std::fs::{DirBuilder, File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind};
-use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -27,6 +27,8 @@ pub type Watch = Arc<dyn Fn(&Path, &Step) -> io::Result<()> + Send + Sync>;
 #[derive(Clone)]
 pub struct Dir {
     path: PathBuf,
+    /// The directory that was at `path` when this was opened.
+    this: Arc<File>,
     watch: Option<Watch>,
     written: Arc<AtomicU64>,
 }
@@ -38,18 +40,21 @@ impl Dir {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             sync_dir_strict(parent)?;
         }
-        Ok(Self { path: path.to_path_buf(), watch, written: Arc::default() })
+        Ok(Self { path: path.to_path_buf(), this: Arc::new(File::open(path)?), watch, written: Arc::default() })
     }
 
-    /// Takes the directory until the file returned is dropped. Fails at once if it's taken. The lock is on the directory itself, so nobody can
-    /// delete a file to get around it.
-    pub fn lock(&self) -> io::Result<File> {
-        let dir = File::open(&self.path)?;
-        match dir.try_lock() {
+    /// Takes the directory until this and what it returns are dropped. Fails at once if it's taken. There are two locks: nobody can delete the
+    /// one on the directory itself, and on a network drive only the one on a file reaches other machines.
+    pub fn lock(&self) -> io::Result<Handle> {
+        let lock = |file: &File| match file.try_lock() {
             Err(TryLockError::WouldBlock) => Err(io::Error::new(ErrorKind::ResourceBusy, format!("{} is already open, here or in another process", self.path.display()))),
             Err(TryLockError::Error(e)) => Err(e),
-            Ok(()) => Ok(dir),
-        }
+            Ok(()) => Ok(()),
+        };
+        lock(&self.this)?;
+        let file = self.file("lock")?;
+        lock(&file.file)?;
+        Ok(file)
     }
 
     /// A directory inside this one, counted together with it.
@@ -65,8 +70,16 @@ impl Dir {
     }
 
     fn step(&self, name: &str, step: &Step) -> io::Result<()> {
-        if let Step::Write { data, .. } = step {
-            self.written.fetch_add(data.len() as u64, Relaxed);
+        match step {
+            Step::Write { data, .. } => drop(self.written.fetch_add(data.len() as u64, Relaxed)),
+            Step::Sync => {}
+            // These go by name. If the directory was moved or deleted, another index can be at its place by now.
+            _ => {
+                let (now, this) = (std::fs::metadata(&self.path)?, self.this.metadata()?);
+                if (now.dev(), now.ino()) != (this.dev(), this.ino()) {
+                    return Err(io::Error::other(format!("{} was moved or deleted while it was open", self.path.display())));
+                }
+            }
         }
         self.watch.as_ref().map_or(Ok(()), |w| w(&self.path.join(name), step))
     }

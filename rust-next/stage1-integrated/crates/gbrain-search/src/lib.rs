@@ -21,11 +21,10 @@ mod segment;
 pub mod vectors;
 pub mod words;
 
-use files::{Dir, Watch};
+use files::{Dir, Handle, Watch};
 use keywords::Keywords;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashSet};
-use std::fs::File;
 use std::io::{self, ErrorKind};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
@@ -62,8 +61,8 @@ pub struct Indexes {
     text: Keywords,
     columns: BTreeMap<String, Vectors>,
     checked: AtomicBool,
-    /// The directory, locked for as long as the indexes are open.
-    _lock: File,
+    /// Held for as long as the indexes are open.
+    _lock: Handle,
 }
 
 impl Indexes {

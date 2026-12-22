@@ -166,14 +166,43 @@ fn only_one_can_have_the_indexes_open() {
         assert_eq!(Indexes::open(&temp.0, brain, &[]).err().unwrap().kind(), ErrorKind::ResourceBusy);
     }
     assert!(temp.0.join("vectors-chunks").exists());
-    // There is no file to delete that would let a second one in.
-    let files = std::fs::read_dir(&temp.0).unwrap().filter(|e| e.as_ref().unwrap().path().is_file()).count();
-    assert_eq!(files, 0);
+    // Someone takes the lock's file for a leftover.
+    std::fs::remove_file(temp.0.join("lock")).unwrap();
+    assert_eq!(Indexes::open(&temp.0, 1, &columns).err().unwrap().kind(), ErrorKind::ResourceBusy);
     index.purge(&[2]).unwrap();
     drop(index);
     let index = Indexes::open(&temp.0, 1, &columns).unwrap();
     assert_eq!(index.text().pages(), [1].into());
     assert!(!holds(&all_bytes(&temp.0), &words::count("secret").1[0].0.to_le_bytes()));
+    drop(index);
+    // On a network drive another machine's lock shows on the file alone.
+    let other = std::fs::File::open(temp.0.join("lock")).unwrap();
+    other.lock().unwrap();
+    assert_eq!(Indexes::open(&temp.0, 1, &columns).err().unwrap().kind(), ErrorKind::ResourceBusy);
+}
+
+/// Someone deletes or moves the index to have it built anew, while the old process still runs.
+#[test]
+fn an_index_whose_directory_is_gone_writes_nothing_where_it_was() {
+    let secret = words::count("secret").1[0].0.to_le_bytes();
+    for moved in [false, true] {
+        let (temp, aside) = (Temp::new(), Temp::new());
+        let old = Indexes::open(&temp.0, 1, &[("chunks", DIMS)]).unwrap();
+        for (page, text) in [(1, "keep"), (2, "secret")] {
+            old.put_text(page, 1, &[(0, text)]).unwrap();
+        }
+        old.flush().unwrap();
+        if moved { std::fs::rename(&temp.0, aside.0.join("old")) } else { std::fs::remove_dir_all(&temp.0) }.unwrap();
+        assert!(old.purge(&[1]).is_err());
+        let new = Indexes::open(&temp.0, 1, &[("chunks", DIMS)]).unwrap();
+        new.put_text(1, 1, &[(0, "keep")]).unwrap();
+        new.flush().unwrap();
+        old.put_text(3, 1, &[(0, "late")]).unwrap();
+        assert!(old.purge(&[1]).is_err() && old.flush().is_err());
+        assert!(!holds(&all_bytes(&temp.0), &secret));
+        drop((old, new));
+        assert_eq!(Indexes::open(&temp.0, 1, &[("chunks", DIMS)]).unwrap().text().pages(), [1].into());
+    }
 }
 
 /// Someone names the wrong directory, keeps something of their own in it, or has a link there.
