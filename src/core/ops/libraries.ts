@@ -19,7 +19,7 @@ import { STDIO_MEMBER_KEY, boundIdentity, memberIdentityFor, resolveAudienceIden
 import { readConfigRows } from '../config-values.ts';
 import { currentReadMode } from '../access/scope-read.ts';
 import { appliesRemoteReadPolicy, currentCallerAccess, readRemotePolicyNow, withCallerAccess } from '../search/private-visibility.ts';
-import { resolveAuthorizedLibraries, resolveLibraryCaller, visibilityScopeOf } from '../libraries/grants.ts';
+import { resolveAuthorizedLibraries, resolveLibraryCaller, visibilityScopeOf, type LibraryCallerDescriptor } from '../libraries/grants.ts';
 import { parseSinceParam } from '../facts/since-parse.ts';
 import { redactCredentialText } from '../creds/redact.ts';
 import { resolveReadEligibility } from '../eligibility/policy.ts';
