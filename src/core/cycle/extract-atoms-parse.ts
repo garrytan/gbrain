@@ -60,20 +60,28 @@ export function parseAtomsOutcome(raw: string, stopReason?: string): AtomsParseO
   return outcome;
 }
 
+const ATOM_ANSWER_KEY_RE = /"(?:title|atom_type|body)"\s*:/;
+
+function guardEmptyAtoms(raw: string, outcome: AtomsParseOutcome): AtomsParseOutcome {
+  if (outcome.ok && outcome.atoms.length === 0 && ATOM_ANSWER_KEY_RE.test(stripReasoningBlocks(raw))) {
+    return { ok: false, reason: 'empty array matched while reply contained atom fields' };
+  }
+  return outcome;
+}
+
 function parseAtomsText(raw: string): AtomsParseOutcome {
   const direct = parseAtomsOutcomeInner(raw);
   if (direct.ok && direct.atoms.length > 0) return direct;
   // Same reasoning-block hazard as the facts extractor: a bracket or fenced `[]`
   // inside <think> can either fail the parse or shadow real atoms after </think>.
-  // Ladder, not a pre-filter: raw first, stripped on failure or empty result —
-  // keeping the original outcome when the retry fails or adds no atoms.
+  // Ladder, not a pre-filter: raw first, stripped on failure or empty result.
   const stripped = stripReasoningBlocks(raw);
   if (stripped && stripped !== raw.trim()) {
     const retry = parseAtomsOutcomeInner(stripped);
-    if (direct.ok) return retry;
-    if (retry.ok) return retry;
+    if (direct.ok) return guardEmptyAtoms(raw, retry);
+    if (retry.ok) return guardEmptyAtoms(raw, retry);
   }
-  return direct;
+  return guardEmptyAtoms(raw, direct);
 }
 
 /**

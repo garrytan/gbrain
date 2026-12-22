@@ -226,6 +226,53 @@ describe('quoted code blocks in JSON replies (#13394)', () => {
     expect(parseJudgeJson(`${fence('[]')}\nSee [1].`)).toEqual([]);
   });
 
+  test('B1 (S1-S5): [] outside the answer never causes silent empty, and S2/S4/S5 recover the real answer', () => {
+    const atomJson = JSON.stringify(ATOM_ORDINARY_CODE);
+    const eventJson = JSON.stringify(EVENT_ORDINARY_CODE);
+
+    // S1: malformed fenced answer followed by ts fence with [] -> refused (never silent [])
+    const s1Atom = `${fence(`[${atomJson},]`)}\n\nFrom:\n${TICKS}ts\nconst seen = [];\n${TICKS}`;
+    expect(parseAtomsOutcome(s1Atom).ok).toBe(false);
+    const s1Event = `${fence(`[${eventJson},]`)}\n\nFrom:\n${TICKS}ts\nconst seen = [];\n${TICKS}`;
+    expect(parseJudgeJson(s1Event)).toBeNull();
+
+    // S2: lead-in line inside json fence followed by json object fence -> extracts atom/event
+    const s2Atom = `${fence(`Atoms:\n[${atomJson}]`)}\n\nFrom:\n${fence('{"seen": []}')}`;
+    const s2AtomOut = parseAtomsOutcome(s2Atom);
+    expect(s2AtomOut.ok).toBe(true);
+    if (s2AtomOut.ok) expect(s2AtomOut.atoms).toHaveLength(1);
+    const s2Event = `${fence(`Events:\n[${eventJson}]`)}\n\nFrom:\n${fence('{"seen": []}')}`;
+    expect(parseJudgeJson(s2Event)).toEqual([EVENT_ORDINARY_CODE]);
+
+    // S3: quoted json object before cut-off fenced answer -> refused (never silent [])
+    const s3Atom = `Q:\n${fence('{"seen": []}')}\n\n${TICKS}json\n[${atomJson},{"title":"T","atom_ty`;
+    expect(parseAtomsOutcome(s3Atom).ok).toBe(false);
+    const s3Event = `Q:\n${fence('{"seen": []}')}\n\n${TICKS}json\n[${eventJson},{"when":"2026`;
+    expect(parseJudgeJson(s3Event)).toBeNull();
+
+    // S4: markdown checklist fence [ ] before real json fence -> extracts atom/event
+    const s4Atom = `Q:\n${TICKS}\n[ ] buy milk\n[x] done\n${TICKS}\n\n${fence(`[${atomJson}]`)}`;
+    const s4AtomOut = parseAtomsOutcome(s4Atom);
+    expect(s4AtomOut.ok).toBe(true);
+    if (s4AtomOut.ok) expect(s4AtomOut.atoms).toHaveLength(1);
+    const s4Event = `Q:\n${TICKS}\n[ ] buy milk\n[x] done\n${TICKS}\n\n${fence(`[${eventJson}]`)}`;
+    expect(parseJudgeJson(s4Event)).toEqual([EVENT_ORDINARY_CODE]);
+
+    // S5: unfenced answer followed by json object fence -> extracts atom/event
+    const s5Atom = `[${atomJson}]\n\nFrom:\n${fence('{"seen": []}')}`;
+    const s5AtomOut = parseAtomsOutcome(s5Atom);
+    expect(s5AtomOut.ok).toBe(true);
+    if (s5AtomOut.ok) expect(s5AtomOut.atoms).toHaveLength(1);
+    const s5Event = `[${eventJson}]\n\nFrom:\n${fence('{"seen": []}')}`;
+    expect(parseJudgeJson(s5Event)).toEqual([EVENT_ORDINARY_CODE]);
+
+    // Honest empty control: <think> drafts atom/event keys, then real answer is []
+    const thinkDraftAtomThenEmpty = '<think>draft {"title":"X","atom_type":"insight","body":"B"} — nothing worth saving</think>\n[]';
+    expect(parseAtomsOutcome(thinkDraftAtomThenEmpty)).toEqual({ ok: true, atoms: [] });
+    const thinkDraftEventThenEmpty = '<think>draft {"when":"2026-12-10","what":"X"} — not a real event</think>\n[]';
+    expect(parseJudgeJson(thinkDraftEventThenEmpty)).toEqual([]);
+  });
+
   test('D3: parseLlmJson handles citation preamble, malformed trailing comma, and prose code before answer', () => {
     const msgs = [{ speaker: 'Alice Example', timestamp: '2024-03-15T18:37:00Z', text: `${TICKS}ts\nconst seen = [];\n${TICKS}` }];
     const withCitation = `Parsed [Source: chat]:\n${JSON.stringify(msgs)}`;

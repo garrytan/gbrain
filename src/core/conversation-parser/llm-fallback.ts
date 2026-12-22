@@ -21,6 +21,7 @@
  */
 
 import { runLlmCall, parseLlmJson, type ChatTransport } from './llm-base.ts';
+import { stripReasoningBlocks } from '../llm-json.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { MatchedMessage } from './types.ts';
 
@@ -185,6 +186,7 @@ export async function runLlmFallback(
       parse: (text) => {
         const parsed = parseLlmJson<unknown[]>(text, { array: true });
         if (parsed === null) return null;
+        if (parsed.length === 0 && /"(?:speaker|timestamp)"\s*:/.test(stripReasoningBlocks(text))) return null;
         const out: Array<{ message: MatchedMessage; epochMs: number }> = [];
         for (const item of parsed) {
           if (

@@ -434,6 +434,15 @@ function parseJudgeJsonInner(text: string): ChronicleEventProposal[] | null {
   }
 }
 
+const CHRONICLE_ANSWER_KEY_RE = /"(?:when|what)"\s*:/;
+
+function guardEmptyEvents(text: string, result: ChronicleEventProposal[] | null): ChronicleEventProposal[] | null {
+  if (result !== null && result.length === 0 && CHRONICLE_ANSWER_KEY_RE.test(stripReasoningBlocks(text))) {
+    return null;
+  }
+  return result;
+}
+
 export function parseJudgeJson(text: string): ChronicleEventProposal[] | null {
   if (!text) return null;
   const direct = parseJudgeJsonInner(text);
@@ -441,8 +450,8 @@ export function parseJudgeJson(text: string): ChronicleEventProposal[] | null {
   const stripped = stripReasoningBlocks(text);
   if (stripped && stripped !== text.trim()) {
     const retry = parseJudgeJsonInner(stripped);
-    if (direct !== null) return retry;
-    if (retry !== null) return retry;
+    if (direct !== null) return guardEmptyEvents(text, retry);
+    if (retry !== null) return guardEmptyEvents(text, retry);
   }
-  return direct;
+  return guardEmptyEvents(text, direct);
 }

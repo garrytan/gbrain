@@ -196,15 +196,18 @@ function firstFence(text: string): ParsedFence | null {
 
 function isJsonFenceBody(f: ParsedFence): boolean {
   const trimmed = f.body.trim();
-  if (!/^[[{]/.test(trimmed)) return false;
+  if (!trimmed) return false;
   const lang = f.lang.toLowerCase();
-  if (lang === '' || lang === 'json' || lang === 'js' || lang === 'javascript') return true;
-  try {
-    const parsed: unknown = JSON.parse(trimmed);
-    return parsed !== null && typeof parsed === 'object';
-  } catch {
-    return false;
+  if (lang === 'json') return /^[[{]/.test(trimmed) || hasNonEmptyStructuredJson(trimmed);
+  if (lang === 'js' || lang === 'javascript') return /^[[{]/.test(trimmed);
+  if (/^[[{]/.test(trimmed)) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (parsed !== null && typeof parsed === 'object') return true;
+    } catch { /* fall through */ }
+    return lang === '' && hasNonEmptyStructuredJson(trimmed);
   }
+  return false;
 }
 
 function isEmptyJsonValue(trimmed: string): boolean {
@@ -251,7 +254,7 @@ export function jsonReplyText(raw: string, depth = 0): string {
   if (openLeading !== -1) return text.slice(openLeading);
 
   const trimmed = first.body.trim();
-  if (/^[[{]/.test(trimmed)) {
+  if (/^[[{]/.test(trimmed) || (first.lang.toLowerCase() === 'json' && nextJsonOpener(trimmed, 0) !== -1)) {
     const spannedInner = valueAcrossTick(text, first.bodyStart, first.bodyEnd);
     if (spannedInner !== null) return spannedInner;
     const openInner = unclosedJsonBefore(text, first.bodyEnd, first.bodyStart);
@@ -269,6 +272,8 @@ export function jsonReplyText(raw: string, depth = 0): string {
       const later = jsonReplyText(rest, depth + 1);
       if (later && hasNonEmptyStructuredJson(later, trimmed.startsWith('{'))) return later;
     }
+    const before = stripReasoningBlocks(text.slice(0, first.fenceStart)).trim();
+    if (before && hasNonEmptyStructuredJson(before, true)) return before;
   }
   return trimmed;
 }
@@ -320,7 +325,7 @@ function parseLlmJsonInner<T>(raw: string, opts: { array?: boolean } = {}, depth
     if (unclosedJsonBefore(raw, first.fenceStart) !== -1) return null;
 
     const bodyTrim = first.body.trim();
-    if (/^[[{]/.test(bodyTrim)) {
+    if (/^[[{]/.test(bodyTrim) || (first.lang.toLowerCase() === 'json' && nextJsonOpener(bodyTrim, 0) !== -1)) {
       const spannedInner = valueAcrossTick(raw, first.bodyStart, first.bodyEnd, opts.array ? '[' : undefined);
       if (spannedInner !== null) {
         const decoded = decodeShape<T>(spannedInner, opts);
