@@ -57,6 +57,8 @@ interface World {
   scheduled?: boolean;
   /** The published stable.json; default: a record naming the current stable. null: none published yet. */
   published?: string | null;
+  /** Fetching stable-record fails; the checkout's own copy stays readable. */
+  failFetch?: boolean;
   /** Commit statuses on each release's commit, by version; 'error' fails the read. Default: the install canary passed it. */
   canary?: Record<string, CommitStatus[] | 'error'>;
 }
@@ -141,6 +143,7 @@ function world(w: World) {
       if (head) record.head = head.split(':')[0];
       return ok();
     }
+    if (cmd === 'fetch' && rest.join(' ').includes('stable-record') && w.failFetch) return fail;
     if (cmd === 'fetch') return ok();
     return fail;
   };
@@ -919,10 +922,12 @@ describe('stable moves forward at most once in 23 hours', () => {
     expect([...running.w.posts, ...failed.w.posts]).toEqual([]);
   });
 
-  test('a record without a readable promoted_at stops the check instead of promoting', async () => {
+  test('a record without a readable promoted_at, or one that cannot be fetched, stops the check instead of promoting', async () => {
     const w = world(base({ stable: { version: '1.0.1', commit: 1, message: stableMessage('1.0.1', '-') }, importantPrs: [{ number: 30, merge: 3 }], runs: [soak(9, 3)] }));
     await expect(daily(w.deps)).rejects.toThrow(/has no readable version and promoted_at/);
-    expect(w.pushes).toEqual([]);
+    const unfetched = world(base({ failFetch: true, importantPrs: [{ number: 30, merge: 3 }], runs: [soak(9, 3)] }));
+    await expect(daily(unfetched.deps)).rejects.toThrow(/stable-record branch could not be fetched although stable is v1\.0\.1/);
+    expect([...w.pushes, ...unfetched.pushes]).toEqual([]);
   });
 });
 

@@ -1126,6 +1126,13 @@ and keeps stable between one day and one week behind what matters:
   too soon waits, and the first check after the limit chooses again, newest first; until
   then the check still starts a missing soak on the newest release. A `stable.json` in that history without a
   readable `version` and `promoted_at` refuses the promotion.
+- **Missing record branch.** While `stable` exists but `stable-record` is missing or
+  cannot be fetched, every forward move is refused, `rollback=true` on a newer release
+  included; a rollback to an older release still works. If the branch was deleted, push
+  its last commit back with `git push origin <commit>:refs/heads/stable-record`. The
+  repository's Activity page and any clone's `origin/stable-record` still name that
+  commit. Do it before the next daily check, which otherwise starts a new record from
+  the stable tag without the withdrawn releases.
 - **Who.** A schedule event runs only the workflow file as merged on the
   default branch, so a scheduled run promotes by rule without a maintainer. A
   manual dispatch defaults to `dry_run` (report only); `dry_run=false` needs an

@@ -276,7 +276,7 @@ export async function daily(deps: DailyDeps): Promise<DailyResult> {
   let failedSoak: { version: string; run: SoakRunRow } | null = null;
   let canaryBlock = null as { version: string; state: 'failure' | 'untested'; why: string } | null;
   let newestSoaked = false;
-  const limit = await promotionLimit(deps, published.commit, deps.now());
+  const limit = await promotionLimit(deps, published, current.version, deps.now());
   let held = null as { version: string; why: string } | null;
   for (const rel of releases) {
     if (!weekly && oldestImportant && compareVersions(rel.version, oldestImportant) < 0) break;
