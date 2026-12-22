@@ -96,7 +96,7 @@ export function planGeneration(input: PlanInput): Plan {
 function planApprovedRetirement(input: PlanInput, approved: readonly string[], expect?: Readonly<Record<string, string>>): Plan {
   const recorded = [...(input.live?.items.keys() ?? [])].filter(key => input.rows.get(key)?.live);
   const retires = [...new Set(approved)].filter(key => { const row = input.rows.get(key);
-    return row?.live && (row.owned || recorded.includes(key)) && (!expect || expect[key] === row.identityHash); }).sort();
+    return row?.live && (recorded.includes(key) || (row.owned && input.evidence.has(key))) && (!expect || expect[key] === row.identityHash); }).sort();
   const protectedKeys = [...input.rows.values()].filter(row => row.owned && row.live && !recorded.includes(row.key) && !retires.includes(row.key)).map(row => row.key).sort();
   if (retires.some(key => input.rows.get(key)?.segmented)) return { kind: 'held', reason: 'segmented_unsupported', context: { retires: retires.length } };
   if (!retires.length) return { kind: 'unchanged', protectedKeys };

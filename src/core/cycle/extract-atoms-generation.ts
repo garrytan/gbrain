@@ -19,7 +19,7 @@ import { publishGeneration } from '../generations/publish.ts';
 import { originGone } from '../generations/proofs.ts';
 import { throwIfAborted } from '../abort-check.ts';
 import type { ExtractAtomsItem } from './extract-atoms-input.ts';
-import { renamedOriginSlugs, withdrawnQuoteAtoms } from './extract-atoms-page-state.ts';
+import { renamedOriginSlugs, withdrawnQuoteAtomCandidates, type WithdrawnQuoteAtomCandidate } from './extract-atoms-page-state.ts';
 import { relativeEscapesRoot } from '../path-confine.ts';
 
 /**
@@ -118,13 +118,76 @@ export async function publishManagedAtomsWithRename(engine: BrainEngine, sourceI
   return generation.receipts;
 }
 
+export interface EmptyRescanRetirement {
+  retired: string[];
+  deferred: boolean;
+}
+
 export async function retireOnEmptyRescan(engine: BrainEngine, sourceId: string, item: Extract<ExtractAtomsItem, { kind: 'page' }>, promptContent: string,
-  visibility: string, opts: { runId: string; originLabel: string; signal?: AbortSignal; omitRows?: ReadonlySet<number>; managed?: { session: ManagedAtomSession; origin: AtomOrigin } }): Promise<string[]> {
+  visibility: string, opts: { runId: string; originLabel: string; signal?: AbortSignal; omitRows?: ReadonlySet<number>; managed?: { session: ManagedAtomSession; origin: AtomOrigin } }): Promise<EmptyRescanRetirement> {
   const retired = visibility === 'private' ? await retireRenamedOriginAtoms(engine, sourceId, item, opts) : [];
-  const quoted = await withdrawnQuoteAtoms(engine, sourceId, item, promptContent, opts.managed !== undefined, opts.omitRows);
-  retired.push(...await retireApprovedAtoms(engine, atomGenerationOrigin(sourceId, item).key, quoted,
-    { retiredBy: ATOM_RETIRED_BY_EXTRACT, runId: opts.runId, managed: opts.managed }));
-  return retired;
+  const quoted = await withdrawnQuoteAtomCandidates(engine, sourceId, item, promptContent, opts.omitRows);
+  const quotedOutcome = await retireApprovedAtomCandidates(engine, atomGenerationOrigin(sourceId, item).key, quoted,
+    { retiredBy: ATOM_RETIRED_BY_EXTRACT, runId: opts.runId, managed: opts.managed });
+  retired.push(...quotedOutcome.retired);
+  return { retired, deferred: quotedOutcome.deferred };
+}
+
+/**
+ * Retire pre-selected atom candidates bound to the `identityHash` captured at selection time (never re-read before
+ * planning). Any live candidate whose identity changed before lock/admission is skipped and marked `deferred` so
+ * the caller leaves the source page unsettled for the next run without deleting the edited atom.
+ */
+export async function retireApprovedAtomCandidates(
+  engine: BrainEngine,
+  key: GenerationKey,
+  candidates: readonly WithdrawnQuoteAtomCandidate[],
+  opts: {
+    retiredBy: DerivedRetiredBy;
+    runId: string;
+    expectedGeneration?: number;
+    managed?: { session: ManagedAtomSession; origin: AtomOrigin; replacement?: { activationId?: string; generationKey?: GenerationKey; origin: AtomOrigin } };
+  },
+): Promise<EmptyRescanRetirement> {
+  if (!candidates.length) return { retired: [], deferred: false };
+  const slugs = candidates.map(candidate => candidate.slug);
+  const expect = Object.fromEntries(candidates.map(candidate => [candidate.slug, candidate.identityHash]));
+  const approved = { retire: slugs, retiredBy: opts.retiredBy, expect };
+  let retired: string[];
+  let pending = false;
+  try {
+    if (opts.managed) {
+      const outcome = await publishManagedAtomGeneration(engine, opts.managed.session, opts.managed.origin, [],
+        { key, content: null, approved, runId: opts.runId, expectedGeneration: opts.expectedGeneration, replacement: opts.managed.replacement });
+      if (outcome.state === 'held') return { retired: [], deferred: true };
+      if (outcome.state === 'admitted') {
+        const allCommitted = outcome.receipts.every(receipt => receipt.state === 'committed');
+        retired = allCommitted ? outcome.retired : [];
+        pending = !allCommitted;
+      } else {
+        retired = [];
+      }
+    } else {
+      const outcome = await publishGeneration(engine, atomGenerationAdapter, { key, items: [], input: await readAtomInput(engine, key), approved,
+        runId: opts.runId, expectedGeneration: opts.expectedGeneration, context: { postCommit: [] } });
+      if (outcome.state === 'held') return { retired: [], deferred: true };
+      retired = outcome.state === 'published' ? outcome.retired : [];
+    }
+  } catch (err) {
+    if (err instanceof OperationError && (err.code === 'generation_live_conflict' || err.code === 'page_identity_changed' || err.code === 'revision_conflict')) {
+      return { retired: [], deferred: true };
+    }
+    throw err;
+  }
+  const retiredSet = new Set(retired);
+  const remaining = candidates.filter(candidate => !retiredSet.has(candidate.slug));
+  if (!remaining.length) return { retired, deferred: pending };
+  const afterRows = await atomGenerationAdapter.readItems(engine, key, remaining.map(candidate => candidate.slug));
+  const changed = remaining.some(candidate => {
+    const current = afterRows.get(candidate.slug);
+    return Boolean(current?.live && current.identityHash !== candidate.identityHash);
+  });
+  return { retired, deferred: pending || changed };
 }
 
 /**
@@ -143,7 +206,7 @@ export async function retireApprovedAtoms(engine: BrainEngine, key: GenerationKe
   if (opts.managed) {
     const outcome = await publishManagedAtomGeneration(engine, opts.managed.session, opts.managed.origin, [],
       { key, content: null, approved, runId: opts.runId, expectedGeneration: opts.expectedGeneration, replacement: opts.managed.replacement });
-    return outcome.state === 'admitted' && outcome.receipts.every(receipt => receipt.state === 'committed') ? live : [];
+    return outcome.state === 'admitted' && outcome.receipts.every(receipt => receipt.state === 'committed') ? outcome.retired : [];
   }
   const outcome = await publishGeneration(engine, atomGenerationAdapter, { key, items: [], input: await readAtomInput(engine, key), approved,
     runId: opts.runId, expectedGeneration: opts.expectedGeneration, context: { postCommit: [] } });

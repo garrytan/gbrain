@@ -37,6 +37,7 @@ import { derivedGateInput } from '../../trust/derived-gate.ts';
 import { storedPageTier } from '../../trust/page-write.ts';
 import { deriveTrust, lowerDerivedPageIn } from '../../trust/taint.ts';
 import type { GenerationAdapter, GenerationKey, InputState, ProposedItem } from '../contract.ts';
+import { readAtomWriteOriginEvidence, readLiveGenerationRow } from '../../engine-sql/derived-generations.ts';
 import { importPageItem, markdownItem, pageItemRow, pageVersionEvidence, preimageIdentity, preimageMarkdown, readPageRows } from './page.ts';
 
 export const ATOM_KIND = 'atom';
@@ -193,7 +194,11 @@ export const atomGenerationAdapter: GenerationAdapter<AtomGenerationContext> = {
   },
   async legacyEvidence(engine, key, rows) {
     const versions = await pageVersionEvidence(engine, key.sourceId, rows, "v.frontmatter->>'extracted_by' LIKE 'extract\\_atoms%'");
-    return new Set([...versions, ...await receiptEvidence(engine, key.sourceId, rows.filter(row => !versions.has(row.key)))]);
+    const afterVersions = rows.filter(row => !versions.has(row.key));
+    const receipts = await receiptEvidence(engine, key.sourceId, afterVersions);
+    const afterReceipts = afterVersions.filter(row => !receipts.has(row.key));
+    const origins = await readAtomWriteOriginEvidence(engine.executeRaw.bind(engine), key.sourceId, afterReceipts.map(row => row.key));
+    return new Set([...versions, ...receipts, ...origins]);
   },
   async publishItems(tx, key, items, context, opts) {
     const origin = originOf(key, context);
@@ -279,6 +284,21 @@ async function receiptEvidence(engine: BrainEngine, sourceId: string, rows: read
     [sourceId, rows.map(row => row.key)]);
   const wanted = new Map(rows.map(row => [row.key, row.identityHash]));
   return new Set(receipts.filter(receipt => markdownItem(receipt.slug, receipt.content).identityHash === wanted.get(receipt.slug)).map(receipt => receipt.slug));
+}
+
+/** True when at least one candidate slug is a live recorded or provenance-verified atom of `key`. */
+export async function hasRetirableAtomCandidate(engine: BrainEngine, key: GenerationKey, slugs: readonly string[]): Promise<boolean> {
+  if (!slugs.length) return false;
+  const [live, rows] = await Promise.all([
+    readLiveGenerationRow(engine.executeRaw.bind(engine), key),
+    atomGenerationAdapter.readItems(engine, key, slugs),
+  ]);
+  const recordedKeys = new Set(live?.items.map(item => item.item_key) ?? []);
+  if (slugs.some(slug => rows.get(slug)?.live && recordedKeys.has(slug))) return true;
+  const unrecorded = slugs.map(slug => rows.get(slug)).filter((row): row is NonNullable<typeof row> => Boolean(row?.live && row.owned && !recordedKeys.has(row.key)));
+  if (!unrecorded.length) return false;
+  const evidence = await atomGenerationAdapter.legacyEvidence(engine, key, unrecorded);
+  return unrecorded.some(row => evidence.has(row.key));
 }
 
 export async function readAtomInput(engine: BrainEngine, key: GenerationKey): Promise<InputState | null> {

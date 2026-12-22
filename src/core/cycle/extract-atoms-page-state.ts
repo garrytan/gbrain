@@ -9,6 +9,7 @@ import { pageSnapshotKey } from '../page-snapshot-batch.ts';
 import { privatePagesFilterFragment } from '../search/private-visibility.ts';
 import { extractorOwnedAtomSql } from '../persistence/atom-preservation.ts';
 import { bodyBeforeWithdrawals, claimWithdrawalHashes, withdrawnClaimsMatchingHashes } from '../remote-body.ts';
+import { pageIdentityHash } from '../generations/adapters/page.ts';
 
 /**
  * gbrain#4148: consecutive same-content failures of a content-deterministic
@@ -236,18 +237,45 @@ export function renamedPrivateReofferSql(): string {
  * call counts; with no scan, after the atom was written), and the atom's verified quote is no longer in the complete model
  * input `promptContent` (the withdrawal took it out). An atom with no verified quote stays.
  */
+export interface WithdrawnQuoteAtomCandidate {
+  slug: string;
+  identityHash: string;
+}
+
 export async function withdrawnQuoteAtoms(engine: SqlEngine, sourceId: string, item: AtomPageInput, promptContent: string,
-  managed: boolean, omitRows?: ReadonlySet<number>): Promise<string[]> {
+  managed: boolean, omitRows?: ReadonlySet<number>): Promise<string[]>;
+export async function withdrawnQuoteAtoms(engine: SqlEngine, sourceId: string, item: AtomPageInput, promptContent: string,
+  managed: boolean | undefined, omitRows: ReadonlySet<number> | undefined, withIdentity: true): Promise<WithdrawnQuoteAtomCandidate[]>;
+export async function withdrawnQuoteAtoms(engine: SqlEngine, sourceId: string, item: AtomPageInput, promptContent: string,
+  managed: boolean | undefined, omitRows?: ReadonlySet<number>, withIdentity?: boolean): Promise<string[] | WithdrawnQuoteAtomCandidate[]> {
   if (!item.identity) return [];
-  const rows = await engine.executeRaw<{ slug: string; quote: string; cutoff_us: string; cutoff_at: string }>(
-    `SELECT a.slug, a.frontmatter->>'source_quote' AS quote,
+  const managedClause = managed === undefined
+    ? ''
+    : "AND (COALESCE(a.frontmatter->>'managed_extraction', '') = 'true') = $5::boolean";
+  const params: unknown[] = [sourceId, item.slug, item.identity.sourceIncarnation, item.identity.pageId];
+  if (managed !== undefined) params.push(managed);
+  const rows = await engine.executeRaw<{
+    slug: string;
+    type: string;
+    title: string;
+    compiled_truth: string | null;
+    timeline: string | null;
+    frontmatter: Record<string, unknown> | null;
+    tags: string[] | null;
+    quote: string;
+    cutoff_us: string;
+    cutoff_at: string;
+  }>(
+    `SELECT a.slug, a.type, a.title, a.compiled_truth, a.timeline, a.frontmatter,
+            COALESCE((SELECT jsonb_agg(t.tag ORDER BY t.tag) FROM tags t WHERE t.page_id = a.id), '[]'::jsonb) AS tags,
+            a.frontmatter->>'source_quote' AS quote,
             (floor(extract(epoch FROM COALESCE((SELECT max(st.updated_at) FROM extract_atoms_page_state st
               WHERE st.source_incarnation=$3::uuid AND st.page_id=$4 AND st.tombstoned), a.updated_at)) * 1000000)::bigint)::text AS cutoff_us,
             COALESCE((SELECT max(st.updated_at) FROM extract_atoms_page_state st
               WHERE st.source_incarnation=$3::uuid AND st.page_id=$4 AND st.tombstoned), a.updated_at)::text AS cutoff_at
        FROM pages a
       WHERE a.source_id=$1 AND a.type='atom' AND a.deleted_at IS NULL AND a.frontmatter->>'source_slug'=$2
-        AND (COALESCE(a.frontmatter->>'managed_extraction', '') = 'true') = $5::boolean
+        ${managedClause}
         AND a.frontmatter->>'source_quote_verified' = 'true' AND COALESCE(a.frontmatter->>'source_quote', '') <> ''
         AND EXISTS (SELECT 1 FROM (
             SELECT source_id, visibility, subject, withdrawn_at AS at FROM fact_withdrawals
@@ -256,13 +284,28 @@ export async function withdrawnQuoteAtoms(engine: SqlEngine, sourceId: string, i
           AND w.at > COALESCE((SELECT max(st.updated_at) FROM extract_atoms_page_state st
             WHERE st.source_incarnation=$3::uuid AND st.page_id=$4 AND st.tombstoned), a.updated_at))
       ORDER BY a.slug`,
-    [sourceId, item.slug, item.identity.sourceIncarnation, item.identity.pageId, managed]);
+    params);
   const missing = rows.filter(row => !promptContent.includes(row.quote));
   if (!missing.length) return [];
+  const format = (matched: ReadonlySet<string>): string[] | WithdrawnQuoteAtomCandidate[] => {
+    const selected = rows.filter(row => matched.has(row.slug));
+    if (!withIdentity) return selected.map(row => row.slug);
+    return selected.map(row => ({
+      slug: row.slug,
+      identityHash: pageIdentityHash({
+        type: row.type,
+        title: row.title,
+        compiled_truth: row.compiled_truth,
+        timeline: row.timeline,
+        frontmatter: row.frontmatter,
+        tags: row.tags ?? [],
+      }),
+    }));
+  };
   const before = bodyBeforeWithdrawals(item.content, omitRows);
   const matched = new Set<string>(before !== null ? missing.filter(row => before.includes(row.quote)).map(row => row.slug) : []);
   const unmatched = missing.filter(row => !matched.has(row.slug));
-  if (!unmatched.length) return [...matched];
+  if (!unmatched.length) return format(matched);
   // Fallback when a withdrawn or purged facts-fence row was already removed from the current page body before rescan:
   // fetch the latest withdrawal/purge timestamp per hash and require latest_us > each atom's own cutoff_us so an older
   // atom's cutoff never lets a newer atom match a withdrawal recorded before the newer atom existed.
@@ -275,7 +318,7 @@ export async function withdrawnQuoteAtoms(engine: SqlEngine, sourceId: string, i
         AND w.at > $3::timestamptz
       GROUP BY w.fact_hash`,
     [sourceId, item.slug, earliest.cutoff_at]);
-  if (!hashRows.length) return [...matched];
+  if (!hashRows.length) return format(matched);
   const latestUsByHash = new Map(hashRows.map(r => [r.fact_hash, BigInt(r.latest_us)]));
   const hashes = [...latestUsByHash.keys()];
   const hashSet = new Set(hashes);
@@ -285,7 +328,7 @@ export async function withdrawnQuoteAtoms(engine: SqlEngine, sourceId: string, i
     if (hashAfterCutoff(claimWithdrawalHashes(row.quote), BigInt(row.cutoff_us))) matched.add(row.slug);
   }
   const remaining = unmatched.filter(row => !matched.has(row.slug));
-  if (!remaining.length) return rows.filter(row => matched.has(row.slug)).map(row => row.slug);
+  if (!remaining.length) return format(matched);
   const [factRows, priorVersions] = await Promise.all([
     engine.executeRaw<{ fact: string; fp: string; fp_v1: string }>(
       `SELECT fact, gbrain_fact_fingerprint(fact) AS fp, gbrain_fact_fingerprint_v1(fact) AS fp_v1
@@ -305,7 +348,22 @@ export async function withdrawnQuoteAtoms(engine: SqlEngine, sourceId: string, i
     const cutoffUs = BigInt(row.cutoff_us);
     if (evidence.some(e => e.text.includes(row.quote) && hashAfterCutoff(e.matchedHashes, cutoffUs))) matched.add(row.slug);
   }
-  return rows.filter(row => matched.has(row.slug)).map(row => row.slug);
+  return format(matched);
+}
+
+/**
+ * Live atoms of `item` whose verified quote a world withdrawal removed, each bound to its `pageIdentityHash`
+ * captured from the same query row. Spans both unmanaged and managed atoms so provenance-verified retirement
+ * works across unmanaged<->managed mode switches without deleting hand-written user atoms.
+ */
+export function withdrawnQuoteAtomCandidates(
+  engine: SqlEngine,
+  sourceId: string,
+  item: AtomPageInput,
+  promptContent: string,
+  omitRows?: ReadonlySet<number>,
+): Promise<WithdrawnQuoteAtomCandidate[]> {
+  return withdrawnQuoteAtoms(engine, sourceId, item, promptContent, undefined, omitRows, true);
 }
 
 // GST-4020: a page's state row for its current content settles it only while it is the page's newest row (a revert to
@@ -338,7 +396,18 @@ export const PAGE_ATOMS_CURRENT_EXCLUSION_SQL = `AND (NOT EXISTS (
     JOIN fact_withdrawals w ON w.source_id=p.source_id AND w.visibility='world' AND w.subject IN ('*', p.slug) AND w.withdrawn_at > done.updated_at
     WHERE done.source_incarnation=(SELECT s.incarnation FROM sources s WHERE s.id=p.source_id)
       AND done.page_id=p.id AND done.content_hash=p.content_hash
-  ))`;
+  ) OR (NOT EXISTS (
+    SELECT 1 FROM extract_atoms_page_state done
+    WHERE done.source_incarnation=(SELECT s.incarnation FROM sources s WHERE s.id=p.source_id)
+      AND done.page_id=p.id AND done.content_hash=p.content_hash AND done.tombstoned
+  ) AND EXISTS (
+    SELECT 1 FROM pages atom
+    JOIN fact_withdrawals w ON w.source_id=p.source_id AND w.visibility='world' AND w.subject IN ('*', p.slug) AND w.withdrawn_at > atom.updated_at
+    WHERE atom.type = 'atom' AND atom.source_id = p.source_id
+      AND atom.frontmatter->>'source_hash' = substring(p.content_hash from 1 for 16)
+      AND COALESCE(atom.frontmatter->>'managed_extraction', '') <> 'true'
+      AND atom.deleted_at IS NULL
+  )))`;
 
 /** Canonical page snapshots discovery reads per statement. */
 const PAGE_SNAPSHOT_BATCH = 50;

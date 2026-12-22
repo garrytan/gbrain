@@ -37,6 +37,31 @@ export async function clearTieHeldGenerationRows(raw: EngineRawRead, sourceId: s
   await raw(CLEAR_TIES_SQL, [sourceId, kind, ownerPrefix]);
 }
 
+const ATOM_WRITE_ORIGIN_EVIDENCE_SQL = `SELECT p.slug FROM pages p
+  WHERE p.source_id = $1 AND p.type = 'atom' AND p.deleted_at IS NULL
+    AND p.body_storage = 'inline'
+    AND p.slug = ANY($2::text[])
+    AND p.write_origin->>'channel' = 'derive:atoms'
+    AND p.trust_tier NOT IN ('operator_curated', 'user_confirmed')
+    AND COALESCE(p.frontmatter->>'extracted_by', '') LIKE 'extract\\_atoms%'
+    AND NULLIF(btrim(COALESCE(p.frontmatter->>'imported_from', '')), '') IS NULL
+    AND NOT (p.frontmatter ? 'readable_by')
+    AND NOT (p.frontmatter ? 'pinned_question')
+    AND NOT EXISTS (SELECT 1 FROM facts f WHERE f.source_id = p.source_id AND f.source_markdown_slug = p.slug)
+    AND NOT EXISTS (SELECT 1 FROM takes t WHERE t.page_id = p.id)
+    AND NOT EXISTS (SELECT 1 FROM timeline_entries te WHERE te.page_id = p.id)
+    AND NOT EXISTS (SELECT 1 FROM tags tg WHERE tg.page_id = p.id AND tg.tag_source = 'added')`;
+
+/**
+ * Unrecorded inline atom rows whose live revision was stamped directly by the `derive:atoms` trust trigger
+ * (`v226`+) with `extract_atoms` provenance and no user/owner additions. Any user edit replaces `write_origin`.
+ */
+export async function readAtomWriteOriginEvidence(raw: EngineRawRead, sourceId: string, slugs: readonly string[]): Promise<Set<string>> {
+  if (!slugs.length) return new Set();
+  const rows = await raw<{ slug: string }>(ATOM_WRITE_ORIGIN_EVIDENCE_SQL, [sourceId, [...slugs]]);
+  return new Set(rows.map(row => row.slug));
+}
+
 /** The held row `recordHeldGenerationRow` keeps. `context` and `proposal` are JSON text; a null `proposal` keeps no copy. */
 export interface HeldGenerationRow {
   holdId: string;

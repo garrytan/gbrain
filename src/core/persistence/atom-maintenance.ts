@@ -21,14 +21,15 @@ import { STORAGE_ROLE } from '../storage-manifest/door.ts';
 import type { PreparedMutation } from './coordinator.ts';
 import type { WriteAuthority, WriteRequest } from './model.ts';
 import type { WriteReceipt } from './types.ts';
-import { MAX_DETERMINISTIC_FAILURES, renamedFromSql, sameInstant, withdrawnQuoteAtoms, writeAtomPageState, type AtomPageInput } from '../cycle/extract-atoms-page-state.ts';
+import { MAX_DETERMINISTIC_FAILURES, renamedFromSql, sameInstant, withdrawnQuoteAtomCandidates, writeAtomPageState, type AtomPageInput } from '../cycle/extract-atoms-page-state.ts';
 import { effectiveVisibility, withFolderRestricted } from '../search/private-visibility.ts';
 import { storedPageTier } from '../trust/page-write.ts';
 import { declareDerivation, deriveTrust, lowerToDerivedTier, recordTaintEdges } from '../trust/taint.ts';
 import { stampDerivedRetirement, type DerivedRetiredBy } from './derived-retirement-hold.ts';
 import type { GenerationKey, HeldReason } from '../generations/contract.ts';
-import { atomGenerationAdapter, atomOwnerKey, atomPagePin, type AtomGenerationContext } from '../generations/adapters/atoms.ts';
-import { markdownItem } from '../generations/adapters/page.ts';
+import { atomGenerationAdapter, atomOwnerKey, atomPagePin, hasRetirableAtomCandidate, type AtomGenerationContext } from '../generations/adapters/atoms.ts';
+import { markdownItem, pageIdentityHash } from '../generations/adapters/page.ts';
+import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { assertMemberPending, GENERATION_ACTIVATE_SLUG, listPendingMembers, memberRequestId, planManagedGeneration,
   recordActivation, settleMember, type ActivationIntent } from '../generations/managed.ts';
 import { generationFenced, generationKeyLock, lockGeneration } from '../generations/publish.ts';
@@ -365,7 +366,7 @@ export interface ManagedAtomGeneration {
 
 export type ManagedAtomPublication =
   | { state: 'held'; reason: string; holdId: string; receipts: WriteReceipt[] }
-  | { state: 'admitted' | 'unchanged'; receipts: WriteReceipt[]; activationId?: string };
+  | { state: 'admitted' | 'unchanged'; receipts: WriteReceipt[]; activationId?: string; retired: string[] };
 
 /**
  * GBRA-161 PR 1b: publishes one origin's atoms as a managed generation (generations/managed.ts). A held result admits
@@ -409,7 +410,7 @@ export async function publishManagedAtomGeneration(engine: BrainEngine, session:
     const unchangedRunKey = generation.release ? digest(['managed-atoms-release-unchanged', generation.key.sourceId, generation.key.ownerKey, generation.release.holdId]) : undefined;
     const releaseHold = generation.release && !generation.approved ? { key: generation.key, holdId: generation.release.holdId } : undefined;
     const receipts = generation.approved ? [] : await publishManagedAtoms(engine, session, effectiveOrigin, [], undefined, undefined, undefined, preparedAtoms.length > 0 ? generation.key : undefined, unchangedRunKey, releaseHold);
-    return { state: 'unchanged', receipts };
+    return { state: 'unchanged', receipts, retired: [] };
   }
   // #9079: a release is its own run; under the drain's key its completion collides with the drain's for this input.
   const runKey = generation.approved ? digest(['managed-atoms-approved', plan.intent.activationId])
@@ -426,8 +427,10 @@ export async function publishManagedAtomGeneration(engine: BrainEngine, session:
     const requestId = memberRequestId(activationId, member.slug, member.action);
     const shared = { runKey, origin: effectiveOrigin, activationId, generationKey: generation.key, ...advance };
     if (member.action === 'retire') {
-      if (!snapshot || snapshot.page.deleted_at) throw opError('page_identity_changed', 'An atom the generation retires changed before admission.',
-        `Atom ${member.slug} in source ${session.sourceId} was removed after the generation was planned; nothing was admitted. Run the producer again.`, { fix: pageFix(session.sourceId, member.slug) });
+      if (!snapshot || snapshot.page.deleted_at || isSegmentedPage(snapshot.page) || (member.before && pageIdentityHash({ ...snapshot.page, tags: snapshot.tags }) !== member.before)) {
+        throw opError('page_identity_changed', 'An atom the generation retires changed before admission.',
+          `Atom ${member.slug} in source ${session.sourceId} changed after the generation was planned; nothing was admitted. Run the producer again.`, { fix: pageFix(session.sourceId, member.slug) });
+      }
       later.push({ slug: member.slug, pageId: snapshot.page.id, requestId, child: true, intent: { kind: 'managed_atom_delete', ...shared,
         expected_revision: snapshot.revision, retiredBy: plan.intent.retiredBy,
         ...(generation.replacement?.activationId ? { replacementActivationId: generation.replacement.activationId } : {}),
@@ -463,7 +466,8 @@ export async function publishManagedAtomGeneration(engine: BrainEngine, session:
     }
     return accepted;
   });
-  return { state: 'admitted', activationId, receipts: await waitAtomReceipts(engine, session, rows) };
+  const retired = plan.members.filter(member => member.action === 'retire').map(member => member.slug);
+  return { state: 'admitted', activationId, receipts: await waitAtomReceipts(engine, session, rows), retired };
 }
 
 async function waitAtomReceipts(engine: BrainEngine, session: ManagedAtomSession, rows: WriteRequest[]): Promise<WriteReceipt[]> {
@@ -1339,7 +1343,7 @@ export async function reuseManagedAtomCompletion(engine: BrainEngine, session: M
       return 'stale_session';
     }
     if (!state.last_k) return false;
-    if ((await withdrawnQuoteAtoms(tx, session.sourceId, pinnedItem, promptContent, true, page.omitRows)).length) return false;
+    if (await hasRetirableAtomCandidate(tx, genKey, (await withdrawnQuoteAtomCandidates(tx, session.sourceId, pinnedItem, promptContent, page.omitRows)).map(c => c.slug))) return false;
 
     const k = parseJsonb<Record<string, unknown>>(state.last_k);
     const lastContentHash = typeof k.contentHash === 'string' ? k.contentHash : null;

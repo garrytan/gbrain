@@ -1170,11 +1170,12 @@ export async function runPhaseExtractAtoms(
         // file re-eligibilizes it — which is what makes the permanence safe.
         if (!opts.dryRun) {
           // GST-4020, GST-4061: an empty result retires only what retireOnEmptyRescan names (GBRA-161 D4), before the completion.
-          const retired = item.kind === 'page' && !truncated ? await retireOnEmptyRescan(engine, sourceId, item, promptContent, visibility,
-            { runId, originLabel, signal: opts.signal, omitRows, managed: managed && origin ? { session: managed, origin } : undefined }) : [];
+          const emptyRetirement = item.kind === 'page' && !truncated ? await retireOnEmptyRescan(engine, sourceId, item, promptContent, visibility,
+            { runId, originLabel, signal: opts.signal, omitRows, managed: managed && origin ? { session: managed, origin } : undefined }) : { retired: [], deferred: false };
+          if (emptyRetirement.retired.length && !origin) await atomFiles?.write([], emptyRetirement.retired);
+          if (emptyRetirement.deferred) continue;
           const published = managed && origin ? await publishManagedAtoms(engine, managed, origin, []) : [];
           writeRequests.push(...published);
-          if (retired.length && !origin) await atomFiles?.write([], retired);
           if (!origin && truncated) await recordPartialDisposition(engine, sourceId, item, maxInputChars);
           else if (!origin && item.kind === 'page') await stampAtomsScanHash(item, input.inputSha256);
           else if (!origin && item.kind === 'transcript') await stampTranscriptTombstone(engine, sourceId, item.filePath, item.contentHash);

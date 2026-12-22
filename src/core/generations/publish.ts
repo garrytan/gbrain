@@ -241,14 +241,14 @@ export async function planPublication<C>(db: BrainEngine, adapter: GenerationAda
   live: LiveGeneration | null, extraKeys: readonly string[] = [], opts: { prepared?: boolean; managed?: boolean } = {}): Promise<{ input: InputState | null; rows: Map<string, ItemRow>; plan: Plan; proposal: readonly ProposedItem[] }> {
   const { key } = request;
   const itemKeys = [...new Set([...request.items.map(item => item.key), ...(request.approved?.retire ?? []), ...(live?.items.keys() ?? []), ...extraKeys])];
-  const named = new Set([...request.items.map(item => item.key), ...(request.approved?.retire ?? [])]);
+  const proposedKeys = new Set(request.items.map(item => item.key));
   const input = await adapter.readInput(db, key, request.context);
   const liveItemKeys = live ? new Set(live.items.keys()) : undefined;
   const proposal = !opts.prepared && adapter.prepareItems
     ? await adapter.prepareItems(db, key, request.items, request.context, { managed: opts.managed, liveLocator: live?.locator ?? null, liveItemKeys })
     : request.items;
   const rows = await adapter.readItems(db, key, itemKeys, request.context);
-  const unrecorded = [...rows.values()].filter(row => row.owned && row.live && !live?.items.has(row.key) && !named.has(row.key));
+  const unrecorded = [...rows.values()].filter(row => row.owned && row.live && !live?.items.has(row.key) && !proposedKeys.has(row.key));
   const evidence = unrecorded.length ? await adapter.legacyEvidence(db, key, unrecorded) : new Set<string>();
   const valve = await readValve(db, key, request.runId);
   const proven = request.proof?.kind === 'originIneligible' ? await adapter.proofHolds?.(db, key, request.proof) === true
@@ -338,7 +338,7 @@ export async function publishGeneration<C>(engine: BrainEngine, adapter: Generat
       if (request.input && input?.pin !== request.input.pin) throw generationFenced('pin_moved', key, 'its input changed after the producer read it');
       if (plan.kind === 'held') return recordHeld(tx, key, config, effectiveRequest, effectiveSetHash, plan.reason, plan.context);
       if (plan.kind === 'unchanged') {
-        if (!request.partial) await adapter.completeItems?.(tx, key, itemKeys, request.context);
+        if (!request.partial && !request.approved) await adapter.completeItems?.(tx, key, itemKeys, request.context);
         if (request.release) {
           const { clearHeldGenerationRow } = await import('../engine-sql/generation-holds.ts');
           if (!await clearHeldGenerationRow(tx.executeRaw.bind(tx), key, request.release.holdId)) {
@@ -351,7 +351,7 @@ export async function publishGeneration<C>(engine: BrainEngine, adapter: Generat
       if (plan.puts.length) await adapter.publishItems(tx, key, plan.puts, request.context, { liveLocator: live?.locator ?? null, liveItemKeys, rawItems, ...(request.release ? { releaseHeld: true } : {}) });
       await faultPoint('generation:published', { sourceId: key.sourceId, operation: key.kind });
       const current = [...plan.puts.map(item => [item.key, item.identityHash] as const), ...[...plan.kept, ...plan.adopted].map(itemKey => [itemKey, rows.get(itemKey)!.identityHash] as const)];
-      if (!request.partial) await adapter.completeItems?.(tx, key, current.map(([itemKey]) => itemKey), request.context);
+      if (!request.partial && !request.approved) await adapter.completeItems?.(tx, key, current.map(([itemKey]) => itemKey), request.context);
       await assertItemsLive(tx, adapter as GenerationAdapter<unknown>, key, new Map(current), request.context);
       await adapter.retireItems(tx, key, plan.retires, request.approved?.retiredBy ?? adapter.retiredBy);
       if (plan.retires.length) await request.onRetired?.(tx, plan.retires);

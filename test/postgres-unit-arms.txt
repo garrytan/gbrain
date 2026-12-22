@@ -477,6 +477,7 @@ test/extract-atoms-input-truncated-6503.test.ts
 test/extract-atoms-raised-cap-drain-7391.test.ts
 test/extract-atoms-scan-input-gst4020.test.ts
 test/extract-atoms-withdrawal-rename-gst4061.test.ts
+test/extract-atoms-withdrawal-retirement.test.ts
 test/extract-atoms-world-fence-rows.test.ts
 test/extract-endpoint-revision.serial.test.ts
 test/extract-entities-managed.test.ts
