@@ -3158,8 +3158,9 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
    * `pages.content_hash` for a single slug+source. NO chunking, NO embedding,
    * NO link reconcile, NO `updated_at` advance beyond the trivial bump.
    *
-   * Used by a writer that just rewrote a page's `.md` on disk: the DB body
-   * must match before the next reconcile reads
+   * Used by the phantom-redirect pass in `extract_facts` after appending
+   * migrated fact rows to a canonical page's disk fence: we just rewrote the
+   * `.md` on disk, so the DB body must match before the next reconcile reads
    * stale state. content_hash is included so the next `gbrain sync` sees the
    * canonical as unchanged and skips re-import (round-14 + codex #7 — the
    * "second cycle is a no-op" premise depends on all three columns moving
@@ -3202,8 +3203,7 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
 
   /**
    * v0.35.5 — lossless DB-side migration of fact rows from one slug to
-   * another within a single source. The nightly duplicate merge that used it
-   * is gone (#13156) and nothing else calls it. UPDATEs `entity_slug` and
+   * another within a single source. UPDATEs `entity_slug` and
    * `source_markdown_slug` on every active fact row keyed on the phantom
    * slug, and offsets `row_num` past the canonical page's current
    * MAX(row_num) — all rows incl. expired, since partial idx_facts_fence_key
