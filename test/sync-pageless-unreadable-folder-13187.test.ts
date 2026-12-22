@@ -42,8 +42,8 @@ test('#13187 every slug a file can get inside a folder may come from that folder
   const files = folders.flatMap(folder => names.flatMap(name => [`${name}`, `${name}/note`]).flatMap(name => kinds.map(([pageKind, ending]) => ({ folder, pageKind, path: `${folder}/${name}${ending}` }))));
   expect(files.filter(({ folder, pageKind, path }) => !slugMayComeFrom(folder, pathToSlug(path, undefined, { pageKind }), pageKind === 'code')).map(file => file.path)).toEqual([]);
   // An image, and a page that names its own slug, keep the spaces and accents of the path.
-  expect([slugMayComeFrom('Data Dump', 'data dump/photo.png'), slugMayComeFrom('Équipe', 'équipe/note'), slugMayComeFrom('📌/data', '📌/data/note'), slugMayComeFrom('data.md', 'data.md')]).toEqual([true, true, true, true]);
-  expect([slugMayComeFrom('data', 'database'), slugMayComeFrom('data', 'people/data'), slugMayComeFrom('db-data', 'db-notes-ts', true)]).toEqual([false, false, false]);
+  expect([slugMayComeFrom('Data Dump', 'data dump/photo.png'), slugMayComeFrom('Équipe', 'équipe/note'), slugMayComeFrom('📌/data', '📌/data/note'), slugMayComeFrom('data.md', 'data.md')]).toEqual(['inside', 'inside', 'inside', 'unspelled']);
+  expect([slugMayComeFrom('data', 'database'), slugMayComeFrom('data', 'people/data'), slugMayComeFrom('db-data', 'db-notes-ts', true)]).toEqual([null, null, null]);
 });
 
 for (const backend of testBackends()) {
@@ -451,10 +451,13 @@ for (const backend of testBackends()) {
     for (const [name, ignored, stored] of [
       ['imported as a single file, which records only its name', '📌', { slug: 'topic-example', path: 'topic-example.md' }],
       ['whose folder was renamed since', 'data-dump', { slug: 'data-dump/topic-example', path: 'Data Dump/topic-example.md' }],
+      ['whose folder was renamed since, with another note at its old path', 'data-dump', { slug: 'data-dump/topic-example', path: 'Data Dump/topic-example.md', another: true }],
+      ['imported from an .mdx file, which no link pass reads', 'data-dump', { slug: 'data-dump/topic-example', path: 'Data Dump/topic-example.mdx', another: true }],
+      ['with the slug of the folder, imported from an .mdx file', 'data', { slug: 'data', path: 'data.mdx', file: '📌.md', another: true }],
     ] as const) testChmod(`control: a page ${name}, stops extraction at its folder, and its link stays`, async () => {
       const b = await brain(`${ignored}/\n`);
       mkdirSync(join(b.repo, ignored));
-      writeFileSync(join(b.repo, ignored, 'topic-example.md'), page('Topic Example', 'A synthetic note.'));
+      writeFileSync(join(b.repo, ignored, 'file' in stored ? stored.file : 'topic-example.md'), page('Topic Example', 'A synthetic note.'));
       appendFileSync(b.alice, `Met [[${stored.slug}]].\n`);
       b.commit('people');
       await b.sync({ includeGitignored: true });
@@ -462,6 +465,10 @@ for (const backend of testBackends()) {
       const extract = () => runExtractCore(engine, { dir: b.repo, mode: 'links', sourceId: b.sourceId, quiet: true } as never);
       await extract();
       expect(await b.links('people/alice-example')).toEqual([stored.slug]);
+      if ('another' in stored) {
+        mkdirSync(dirname(join(b.repo, stored.path)), { recursive: true });
+        writeFileSync(join(b.repo, stored.path), page('Other Example', 'A synthetic note.'));
+      }
       b.lock(ignored);
       await expect(extract()).rejects.toThrow('Cannot read');
       expect(await b.links('people/alice-example')).toEqual([stored.slug]);

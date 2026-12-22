@@ -141,15 +141,17 @@ function belowScope(folder: string, scope: string): string | null {
 }
 
 /**
- * Whether some file below `folder` could have `slug`: `pathToSlug` drops a name it cannot spell, so `data/📌.md` is
- * `data`, and `📌/topic.md` is `topic`, which leaves any slug possible below `📌/`. An image, or a page that names its
- * own slug, keeps spaces and accents, so the slug is respelled first.
+ * How a file below `folder` could have `slug`. 'inside' when the slug names the folder, as `data/note` does. `pathToSlug`
+ * drops a name it cannot spell, so `data/📌.md` is `data`, and `📌/topic.md` is `topic`: 'unspelled' then, because a file
+ * beside the folder can have that slug too. An image, or a page that names its own slug, keeps spaces and accents, so
+ * both spellings of the slug count.
  */
-export function slugMayComeFrom(folder: string, slug: string, code = false): boolean {
+export function slugMayComeFrom(folder: string, slug: string, code = false): 'inside' | 'unspelled' | null {
   const between = code ? '-' : '/', marker = code ? '-x-ts' : '/x';
   const inside = `${between}${pathToSlug(code ? `${folder}/x.ts` : `${folder}/x.md`, undefined, { pageKind: code ? 'code' : 'markdown' })}`;
-  const prefix = inside.slice(1, -marker.length);
-  return prefix === '' || [slug, pathToSlug(slug)].some(spelled => spelled === prefix || spelled.startsWith(`${prefix}${between}`));
+  const prefix = inside.slice(1, -marker.length), spellings = [slug, pathToSlug(slug)];
+  if (prefix !== '' && spellings.some(spelled => spelled.startsWith(`${prefix}${between}`))) return code ? 'unspelled' : 'inside';
+  return prefix === '' || spellings.includes(prefix) ? 'unspelled' : null;
 }
 
 /** Whether `path`, recorded from one of `roots`, still names a file in `sourceRoot` that this account can see, reached without a symlink. */
@@ -163,10 +165,10 @@ function fileStillAt(path: string, roots: string[], sourceRoot: string): boolean
 }
 
 /**
- * Which of `folders` (relative to `root`) a live page came from. A recorded path decides when it gives the page its slug
- * and its file is still there: `postgres.md` lies beside `postgres/`. Otherwise the file may have moved into the folder,
- * or the path was written from another root (`gbrain import 📌/topic.md` records `topic.md`), so any slug a file in the
- * folder could have counts.
+ * Which of `folders` (relative to `root`) a live page came from. A slug that names the folder always counts, whatever path
+ * the page records: its file may have moved there. For a slug a file beside the folder can have too, the recorded path
+ * decides if it gives the page that slug and its file is still there, as `postgres.md` is beside `postgres/`. The path
+ * alone proves nothing: `gbrain import 📌/topic.md` records `topic.md`.
  */
 async function foldersWithPages(engine: Pick<BrainEngine, 'executeRaw'>, root: string, folders: string[], opts: { sourceId?: string; scope?: string }): Promise<Set<string>> {
   const rows = await engine.executeRaw<{ slug: string; page_kind: string | null; source_id: string; source_path: string | null; local_path: string | null }>(
@@ -197,11 +199,11 @@ async function foldersWithPages(engine: Pick<BrainEngine, 'executeRaw'>, root: s
     const stored = row.source_path ? [row.source_path, row.source_path.trim()].map(path => normalize(path)) : [], recorded = stored.map(folded), code = row.page_kind === 'code';
     const slugOf = (path: string) => pathToSlug(path, undefined, { pageKind: code ? 'code' : 'markdown' });
     let explained: boolean | undefined;
-    const isExplained = () => explained ??= stored.some(path => !isAbsolute(path) && slugOf(path) === pathToSlug(row.slug)
+    const isExplained = () => explained ??= stored.some(path => !isAbsolute(path) && (code || row.page_kind === 'image' || path.endsWith('.md')) && slugOf(path) === pathToSlug(row.slug)
       && fileStillAt(path, recordedFrom(row.local_path), row.local_path && existsSync(row.local_path) && !apartFrom(root, row.local_path) ? row.local_path : join(root, opts.scope ?? '')));
     for (const { folder, wholeSource, paths, bases } of names.get(row.source_id)!) {
       if (wholeSource || recorded.some(path => paths.includes(path) || below(path, paths))
-        || bases.some(base => slugMayComeFrom(base, row.slug, code)) && !isExplained()) found.add(folder);
+        || bases.some(base => { const how = slugMayComeFrom(base, row.slug, code); return how === 'inside' || how === 'unspelled' && !isExplained(); })) found.add(folder);
     }
   }
   return found;
