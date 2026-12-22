@@ -27,6 +27,7 @@ import { OperationError } from '../core/ops/contract.ts';
 import type { RustAddonStatus } from '../core/rust-engine/addon-install.ts';
 
 import {
+  dotenvValuesForKey,
   envShadowDetected,
   getDbUrlSource,
   gbrainPath,
@@ -301,6 +302,8 @@ export async function runEngineStatus(args: string[]): Promise<number> {
 
   const brainId = resolveBrainId(opts.brain);
   const shadowed = envShadowDetected();
+  // gbrain does not load a folder's DATABASE_URL, so the one it set aside comes from the file.
+  const seenUrl = process.env.DATABASE_URL || (shadowed ? [...dotenvValuesForKey('DATABASE_URL')][0] : undefined);
 
   let report: EngineStatusReport;
 
@@ -376,7 +379,7 @@ export async function runEngineStatus(args: string[]): Promise<number> {
       env: {
         shadowed,
         gbrain_database_url: process.env.GBRAIN_DATABASE_URL ? redactPgUrl(process.env.GBRAIN_DATABASE_URL) : null,
-        database_url: process.env.DATABASE_URL ? redactPgUrl(process.env.DATABASE_URL) : null,
+        database_url: seenUrl ? redactPgUrl(seenUrl) : null,
         note:
           process.env.GBRAIN_DATABASE_URL && process.env.DATABASE_URL
             ? 'both env URLs set — GBRAIN_DATABASE_URL wins'
