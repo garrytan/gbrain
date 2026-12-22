@@ -35,8 +35,8 @@ import { normalizeAliasList } from '../core/search/alias-normalize.ts';
 import { normalizeSlug, withStoredSlug } from '../core/utils.ts';
 import { withReservedConfigWrite } from '../core/config-snapshot.ts';
 import { copyMigrationEventTimeline, copyMigrationNeedsRederive } from './migrate-needs-rederive.ts';
-export { copyMigrationEventTimeline };
-export { copyMigrationNeedsRederive };
+import { copyMigrationTakes, occupiedTargetTable, reportTakesFailure, takesSummary, type MigrateTakesResult } from './migrate-takes.ts';
+export { copyMigrationEventTimeline, copyMigrationNeedsRederive, copyMigrationTakes };
 
 interface MigrateOpts {
   targetEngine: 'postgres' | 'pglite';
@@ -193,23 +193,6 @@ export interface MigrateFactsResult {
   table_missing: boolean;
 }
 
-/**
- * Non-empty-target guard, facts leg: `getStats().page_count` can't see a
- * facts-only brain (a DB-only remember corpus — conversation facts with zero
- * pages), so the page guard alone would let `copyMigrationFacts`'s
- * delete-and-recopy destroy the target's only copy of its hot memory.
- * Bounded single-row probe; a target schema that predates the facts table
- * has nothing to protect, so probe failure returns false.
- */
-async function targetHasFactRows(target: BrainEngine): Promise<boolean> {
-  try {
-    const rows = await target.executeRaw<{ one: number }>('SELECT 1 AS one FROM facts LIMIT 1');
-    return rows.length > 0;
-  } catch {
-    return false;
-  }
-}
-
 /** A table's columns; none when the table is absent. A failed probe throws: read as "absent" it would skip every row of the table. */
 async function tableColumns(engine: BrainEngine, table: string): Promise<string[]> {
   const rows = await engine.executeRaw<{ column_name: string }>(
@@ -246,13 +229,6 @@ async function tableColumns(engine: BrainEngine, table: string): Promise<string[
  *   beats losing the fact.
  * - The id sequence is bumped past MAX(id) so post-migration inserts don't
  *   collide with copied rows.
- *
- * Takes are deliberately NOT copied here: they're fence-canonical (markdown-
- * mirrored) and keyed on page_id, which the target reassigns — the next
- * extract cycle rebuilds them from the migrated pages. Facts'
- * `consolidated_into` take-pointers therefore dangle until that rebuild;
- * `consolidated_at` still marks the rows as promoted, so the consolidate
- * phase won't double-promote them.
  */
 /**
  * v0.47 open-loop engine: open_loops + loop_suppressions carry
@@ -1117,20 +1093,24 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     return;
   } else if (targetStats.page_count > 0 && resumingMatchingManifest) {
     console.log(`Resuming previous migration: ${manifest!.completed_slugs.length} page(s) already copied.`);
-  } else if (!resumingMatchingManifest && await targetHasFactRows(targetEngine)) {
-    // Facts leg of the non-empty guard: a facts-only foreign target (zero
-    // pages, so the page_count check above passed) would lose its hot memory
-    // to copyMigrationFacts's DELETE FROM facts. A matching manifest means
-    // those rows came from OUR OWN in-progress run (delete-and-recopy
-    // converges them), so only a manifest-less target refuses. Same refusal
-    // shape as the page guard.
-    console.error('Target brain is not empty (its facts table has rows, though no pages).');
-    console.error('Run with --force to overwrite, or migrate to an empty brain.');
-    await targetEngine.disconnect();
-    // Not process.exit: the resume must run (see the quiesce block above).
-    setCliExitVerdict(1);
-    resumeAutopilot();
-    return;
+  } else if (!resumingMatchingManifest) {
+    // The page count can't see a brain that only holds facts, or takes on deleted pages, and the copy clears those
+    // tables. A matching manifest means the rows came from our own unfinished run. A failed check stops the run.
+    let occupied: string | null;
+    try { occupied = await occupiedTargetTable(targetEngine); }
+    catch (error) { // capability-refusal-ok: always rethrows after releasing the target and autopilot
+      try { await targetEngine.disconnect(); } finally { resumeAutopilot(); }
+      throw error;
+    }
+    if (occupied) {
+      console.error(`Target brain is not empty (its ${occupied} table has rows, though no pages).`);
+      console.error('Run with --force to overwrite, or migrate to an empty brain.');
+      await targetEngine.disconnect();
+      // Not process.exit: the resume must run (see the quiesce block above).
+      setCliExitVerdict(1);
+      resumeAutopilot();
+      return;
+    }
   }
 
   // v0.32.8 F8: manifest keys are now `${source_id}::${slug}` so multi-source
@@ -1194,7 +1174,8 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
   let factsResult: MigrateFactsResult = { copied: 0, failed: [], embeddings_dropped: 0, table_missing: false };
   let openLoopsResult: MigrateSimpleTableResult = { copied: 0, failed: [], table_missing: true };
   let loopSuppressionsResult: MigrateSimpleTableResult = { copied: 0, failed: [], table_missing: true };
-  let loopRowsFailed = 0, configSwitched = false;
+  let takesResult: MigrateTakesResult = { copied: 0, linked: 0, on_deleted_pages: 0, embeddings_dropped: 0, failed: [] };
+  let loopRowsFailed = 0, takesFailed = 0, configSwitched = false, copyFinished = false;
   let configResult: { copied: number; skipped: string[] } = { copied: 0, skipped: [] };
   try {
     sourcesCopied = await copyMigrationSources(sourceEngine, targetEngine);
@@ -1259,8 +1240,10 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     factsResult = await copyMigrationFacts(sourceEngine, targetEngine, () => progress.tick(1));
     openLoopsResult = await copyMigrationSimpleTable(sourceEngine, targetEngine, 'open_loops', () => progress.tick(1));
     loopSuppressionsResult = await copyMigrationSimpleTable(sourceEngine, targetEngine, 'loop_suppressions', () => progress.tick(1));
-    await copyMigrationNeedsRederive(sourceEngine, targetEngine);
+    takesResult = await copyMigrationTakes(sourceEngine, targetEngine, () => progress.tick(1));
     progress.finish();
+    takesFailed = reportTakesFailure(takesResult);
+    if (takesFailed > 0) setCliExitVerdict(1);
     loopRowsFailed = reportLoopRowFailures({ open_loops: openLoopsResult, loop_suppressions: loopSuppressionsResult }, opts);
     if (factsResult.failed.length > 0) {
       console.error(`\n${factsResult.failed.length} fact row(s) FAILED to copy:`);
@@ -1304,7 +1287,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     // calls), before the flip and while autopilot is paused, so the new active brain starts sealed and its first sync
     // does not replace chunks. A page whose rebuild fails blocks the flip like a page that failed to copy.
     let projectionsFailed = 0;
-    if (failures.length === 0 && factsResult.failed.length === 0 && loopRowsFailed === 0) {
+    if (failures.length === 0 && factsResult.failed.length === 0 && takesFailed === 0 && loopRowsFailed === 0) {
       console.log('Rebuilding text projections on the target...');
       const drained = await drainProjections(targetEngine, { reasons: MIGRATION_PROJECTION_REASONS });
       projectionsFailed = drained.failed.length;
@@ -1315,7 +1298,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
         setCliExitVerdict(1);
       }
     }
-    if (failures.length === 0 && factsResult.failed.length === 0 && loopRowsFailed === 0 && projectionsFailed === 0) {
+    if (failures.length === 0 && factsResult.failed.length === 0 && takesFailed === 0 && loopRowsFailed === 0 && projectionsFailed === 0) {
       const existingFile = (await import('../core/config.ts')).loadConfigFileOnly() ?? ({} as GBrainConfig);
       const newConfig: GBrainConfig = {
         ...existingFile,
@@ -1335,8 +1318,9 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
       }
       clearManifest(); configSwitched = true;
     }
+    copyFinished = true;
   } finally {
-    resumeAutopilot();
+    try { if (!copyFinished) await targetEngine.disconnect(); } finally { resumeAutopilot(); }
   }
 
   // Per-table copied-count summary (#4350): every table the migration
@@ -1363,6 +1347,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     ].filter(Boolean).join('; ');
     summaryRow('facts', factsNotes ? `${factsResult.copied} (${factsNotes})` : String(factsResult.copied));
   }
+  summaryRow('takes', takesSummary(takesResult));
   const loopsRow = (label: string, r: MigrateSimpleTableResult) =>
     summaryRow(label, r.table_missing
       ? '0 (source schema predates the open-loop tables)'
@@ -1373,11 +1358,12 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     ? `${configResult.copied} (skipped engine-local: ${configResult.skipped.join(', ')})`
     : String(configResult.copied));
 
-  const cleanRun = configSwitched && failures.length === 0 && factsResult.failed.length === 0 && loopRowsFailed === 0;
+  const cleanRun = configSwitched && failures.length === 0 && factsResult.failed.length === 0 && takesFailed === 0 && loopRowsFailed === 0;
   if (!cleanRun) {
     const parts = [
       failures.length > 0 ? `${migrated} of ${pagesToMigrate.length} pages copied, ${failures.length} failed (${completedSet.size} already done from a prior run)` : '',
       factsResult.failed.length > 0 ? `${factsResult.failed.length} fact row(s) failed` : '',
+      takesFailed > 0 ? 'no takes copied' : '',
       loopRowsFailed > 0 ? `${loopRowsFailed} open-loop row(s) failed` : '',
     ].filter(Boolean).join('; ');
     console.log(`\nMigration completed with errors. ${parts}. See failure list above.`);

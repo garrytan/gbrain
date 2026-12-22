@@ -82,7 +82,11 @@ export async function copyMigrationNeedsRederive(source: BrainEngine, target: Br
         affectedPages.set(key, { slug: tp.slug, source_id: tp.source_id });
       }
       if (batch.size > 0) {
-        await tx.addTakesBatch([...batch.values()]);
+        // A take the copy already brought over keeps its grade and trust; only a missing one is seeded.
+        for (const t of await tx.executeRaw<{ page_id: number; row_num: number }>('SELECT page_id, row_num FROM takes WHERE page_id = ANY($1::int[])', [[...new Set([...batch.values()].map(t => t.page_id))]])) {
+          batch.delete(`${t.page_id}:${t.row_num}`);
+        }
+        if (batch.size > 0) await tx.addTakesBatch([...batch.values()]);
         if (typeof tx.setEmotionalWeightBatch === 'function') {
           await tx.setEmotionalWeightBatch([...affectedPages.values()].map(p => ({ ...p, weight: 0 })));
         }

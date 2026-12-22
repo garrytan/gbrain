@@ -1,0 +1,74 @@
+/** #13003: `gbrain migrate` keeps takes to and from a real Postgres. The PGLite-only cases are in test/migrate-engine-takes-13003.serial.test.ts. */
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { runMigrateEngine } from '../../src/commands/migrate-engine.ts';
+import { configureGateway, resetGateway } from '../../src/core/ai/gateway.ts';
+import { _resetCliExitVerdictForTests, currentExitCode } from '../../src/core/cli-force-exit.ts';
+import { loadConfigFileOnly, saveConfig } from '../../src/core/config.ts';
+import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
+import { LEGACY_EMBEDDING_CONFIG } from '../helpers/legacy-embedding-config.ts';
+import { seedTakes, takeRows } from '../helpers/migrate-takes-fixture.ts';
+import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
+import { hasDatabase } from './helpers.ts';
+
+const DB_URL = process.env.DATABASE_URL ?? '';
+const ENV = ['GBRAIN_HOME', 'DATABASE_URL', 'GBRAIN_DATABASE_URL'] as const;
+
+(hasDatabase() ? describe : describe.skip)('gbrain migrate keeps takes on Postgres (#13003)', () => {
+  const saved = Object.fromEntries(ENV.map(k => [k, process.env[k]]));
+  let base: string;
+
+  beforeAll(() => {
+    base = mkdtempSync(join(tmpdir(), 'gbrain-migrate-takes-pg-'));
+    for (const k of ENV) delete process.env[k];
+    configureGateway({ ...LEGACY_EMBEDDING_CONFIG, env: {} });
+  });
+  afterAll(() => {
+    resetGateway();
+    _resetCliExitVerdictForTests();
+    for (const k of ENV) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
+    rmSync(base, { recursive: true, force: true });
+  });
+
+  test('PGLite to Postgres', async () => {
+    process.env.GBRAIN_HOME = join(base, 'to-postgres');
+    saveConfig({ engine: 'pglite', database_path: join(base, 'unused.pglite'), ...LEGACY_EMBEDDING_CONFIG });
+    const source = new PGLiteEngine();
+    await source.connect({});
+    const target = await isolatedPersistencePostgres(DB_URL);
+    try {
+      await source.initSchema();
+      await seedTakes(source);
+      const before = await takeRows(source);
+      await runMigrateEngine(source, ['--to', 'postgres', '--url', target.databaseUrl]);
+      expect(currentExitCode()).toBe(0);
+      expect(loadConfigFileOnly()?.engine).toBe('postgres');
+      expect(await takeRows(target.engine)).toEqual(before);
+    } finally {
+      await source.disconnect();
+      await target.close();
+    }
+  }, 150_000);
+
+  test('Postgres to PGLite', async () => {
+    process.env.GBRAIN_HOME = join(base, 'to-pglite');
+    const source = await isolatedPersistencePostgres(DB_URL);
+    const targetPath = join(base, 'target.pglite');
+    const target = new PGLiteEngine();
+    try {
+      saveConfig({ engine: 'postgres', database_url: source.databaseUrl, ...LEGACY_EMBEDDING_CONFIG });
+      await seedTakes(source.engine);
+      const before = await takeRows(source.engine);
+      await runMigrateEngine(source.engine, ['--to', 'pglite', '--path', targetPath]);
+      expect(currentExitCode()).toBe(0);
+      expect(loadConfigFileOnly()?.engine).toBe('pglite');
+      await target.connect({ database_path: targetPath });
+      expect(await takeRows(target)).toEqual(before);
+    } finally {
+      await target.disconnect();
+      await source.close();
+    }
+  }, 150_000);
+});
