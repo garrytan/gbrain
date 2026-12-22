@@ -157,6 +157,12 @@ export interface BudgetTrackerOpts {
   capSource?: CapSource;
   /** Caller's transport, for the no_pricing fix's actor (default `cli`). */
   transport?: Transport;
+  /**
+   * #13159: runs after `admitReservation` admits a call and before the provider sees it, with the most this run can owe
+   * once the call is sent (recorded spend plus every open reservation). A rejection releases the reservation and
+   * refuses the call, so a caller that persists the amount never has more in flight than it wrote down.
+   */
+  beforeDispatch?: (worstCaseUsd: number) => Promise<void>;
 }
 
 /**
@@ -374,8 +380,8 @@ export class BudgetTracker {
    * When maxCostUsd is unset, missing pricing warns-once but does not throw
    * (legacy behavior preserved for non-priced providers).
    *
-   * Returns the reservation id when the projection is held against the cap
-   * (a cap is set and the model is priced); undefined when nothing is held.
+   * Returns the reservation id when the projection is held (a cap or
+   * `beforeDispatch` is set and the model is priced); undefined when nothing is held.
    * The caller settles it with `record({ reservation })` or `release()`.
    */
   reserve(estimate: BudgetEstimate): BudgetReservation | undefined {
@@ -477,7 +483,7 @@ export class BudgetTracker {
     // settles this id, so parallel reserve() calls can't all admit against the
     // same cumulative, and a small call settling first can't free a large
     // in-flight call's hold.
-    const reservation = this.opts.maxCostUsd !== undefined
+    const reservation = this.opts.maxCostUsd !== undefined || this.opts.beforeDispatch
       ? `r${++this.nextReservation}` as BudgetReservation
       : undefined;
     if (reservation) {
@@ -511,6 +517,30 @@ export class BudgetTracker {
    * block each other. The check and the hold run in one synchronous step.
    */
   async admitReservation(estimate: BudgetEstimate, opts: { allowSplit?: boolean; signal?: AbortSignal } = {}): Promise<BudgetAdmission> {
+    const admission = await this.admitWhenItFits(estimate, opts);
+    if (admission.kind === 'admitted' && this.opts.beforeDispatch) {
+      try {
+        await this.opts.beforeDispatch(this.cumulativeUsd + this.outstandingUsd);
+      } catch (error) {
+        this.release(admission.reservation);
+        throw error;
+      }
+    }
+    return admission;
+  }
+
+  /**
+   * Whether `reserve()` would admit this call now. Unlike `reserve()` a refusal fires and logs nothing, for a caller
+   * that has another answer to give (a retry that does not fit surfaces the provider's own error).
+   */
+  hasRoomFor(estimate: BudgetEstimate): boolean {
+    if (this.opts.maxRuntimeMs !== undefined && Date.now() - this.startedAt > this.opts.maxRuntimeMs) return false;
+    if (this.opts.maxCostUsd === undefined) return true;
+    const projected = reservationCostUsd(estimate.modelId, estimate.kind, estimate.estimatedInputTokens, estimate.maxOutputTokens, this.opts.pricingOverrides, estimate);
+    return projected === null ? this.capSource !== 'user' : this.cumulativeUsd + this.outstandingUsd + projected <= this.opts.maxCostUsd;
+  }
+
+  private async admitWhenItFits(estimate: BudgetEstimate, opts: { allowSplit?: boolean; signal?: AbortSignal }): Promise<BudgetAdmission> {
     for (;;) {
       this.assertRuntime(estimate.modelId);
       const projected = reservationCostUsd(estimate.modelId, estimate.kind, estimate.estimatedInputTokens, estimate.maxOutputTokens, this.opts.pricingOverrides, estimate);

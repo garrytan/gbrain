@@ -238,7 +238,7 @@ export async function admitEmbedReservation(
   opts?: { allowSplit?: boolean; signal?: AbortSignal },
 ): Promise<BudgetAdmission> {
   if (!tracker) return { kind: 'admitted', reservation: undefined };
-  return tracker.cap !== undefined ? tracker.admitReservation(hold, opts) : { kind: 'admitted', reservation: tracker.reserve(hold) };
+  return tracker.admitReservation(hold, opts);
 }
 
 /** Admit an embedding sub-batch under `tracker`, splitting recursively across input boundaries when a cap needs smaller requests. */

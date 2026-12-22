@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from './engine.ts';
-import { BACKFILL_LEDGER_SQL, freezeInactiveBackfills, keepBackfillEvidence, reserveBackfill, saveBackfill } from './engine-sql/embed-backfill-spend.ts';
+import { BACKFILL_LEDGER_SQL, freezeInactiveBackfills, keepBackfillEvidence, raiseBackfillHold, reserveBackfill, saveBackfill } from './engine-sql/embed-backfill-spend.ts';
 import type { MinionJobContext } from './minions/types.ts';
 import { lockTokenForJob } from './minions/job-context.ts';
 import { parseUsdLimit } from './spend-posture.ts';
@@ -8,6 +8,8 @@ import { parseUsdLimit } from './spend-posture.ts';
 export const EMBED_BACKFILL_ADVISORY_LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtext('embed-backfill:' || $1))";
 export const DEFAULT_JOB_CAP_USD = 10;
 const DAY = 86_400_000;
+/** The most an attempt holds beyond what its sent calls can cost, so a run writes its hold once per this much spend. */
+const HOLD_AHEAD_USD = 0.1;
 const LIVE = new Set(['waiting', 'active', 'delayed', 'paused', 'waiting-children']);
 
 export interface EmbedBackfillSpendAttempt {
@@ -165,9 +167,17 @@ export async function readEmbedBackfill24hLedger(tx: Pick<BrainEngine, 'executeR
     nextRecheckAt: Number.isFinite(earliest) ? new Date(earliest).toISOString() : null };
 }
 
+/**
+ * Admit one attempt of a backfill job and open its durable hold. An attempt that never settles counts its hold as
+ * spent, against the job's cap and the source's 24-hour cap.
+ *
+ * With `holdAsSpent` the hold starts at $0 and the caller awaits `raiseHold(worstCaseUsd)` before each provider call,
+ * so a worker that stops leaves what it could have spent, not the whole cap (#13159). Without it the attempt holds
+ * its whole cap from the start.
+ */
 export async function beginBackfillAttempt(engine: BrainEngine, job: MinionJobContext, sourceId: string,
-  jobCap: number | undefined, dailyCap: number, defaultJobCapUsd: number, opts: { ignorePersistedCap?: boolean } = {}) {
-  const { progress, attempt, capUsd, token } = await engine.transaction(async tx => {
+  jobCap: number | undefined, dailyCap: number, defaultJobCapUsd: number, opts: { ignorePersistedCap?: boolean; holdAsSpent?: boolean } = {}) {
+  const { progress, attempt, capUsd, token, holdAheadUsd } = await engine.transaction(async tx => {
     await tx.executeRaw(EMBED_BACKFILL_ADVISORY_LOCK_SQL, [sourceId]);
     const [row] = await tx.executeRaw<Pick<Job, 'progress' | 'status' | 'lock_token' | 'started_at' | 'finished_at' | 'updated_at' | 'created_at'>>(
       'SELECT progress, status, lock_token, started_at, finished_at, updated_at, created_at FROM minion_jobs WHERE id = $1 FOR UPDATE', [job.id]);
@@ -213,7 +223,7 @@ export async function beginBackfillAttempt(engine: BrainEngine, job: MinionJobCo
     const capUsd = minFiniteUsd(remainingJobCap, remainingPersistedCap, Math.max(0, dailyCap - live.totalAccountedUsd));
     const attempt: EmbedBackfillSpendAttempt = {
       attempt: job.attempts_made + 1, execution_id: randomUUID(), started_at: now, updated_at: now, charged_at: now,
-      spent_usd: 0, reserved_usd: capUsd ?? null, settled: false, charges: [],
+      spent_usd: 0, reserved_usd: opts.holdAsSpent ? 0 : capUsd ?? null, settled: false, charges: [],
     };
     const progress: Progress = { ...row?.progress, spentUsd: 0, spend_attempts: [...priorAttempts, attempt] };
     if (row) {
@@ -223,14 +233,38 @@ export async function beginBackfillAttempt(engine: BrainEngine, job: MinionJobCo
           : `UPDATE minion_jobs SET progress=$2::jsonb, updated_at=now() WHERE id=$1 AND status='active' AND lock_token IS NOT DISTINCT FROM $3 RETURNING id`,
         [job.id, progress, claimToken ?? row.lock_token ?? null]);
       if (updated.length !== 1) throw new Error(`embed-backfill: job ${job.id} claim lost during spend admission`);
-      await reserveBackfill(tx, sourceId, job.id, attempt, capUsd ?? fallbackCap);
+      await reserveBackfill(tx, sourceId, job.id, attempt, opts.holdAsSpent ? 0 : capUsd ?? fallbackCap);
     } else {
       await job.updateProgress(progress);
     }
-    return { progress, attempt, capUsd, token: row ? claimToken ?? row.lock_token ?? null : undefined };
+    return { progress, attempt, capUsd, token: row ? claimToken ?? row.lock_token ?? null : undefined,
+      holdAheadUsd: Math.min(HOLD_AHEAD_USD, (capUsd ?? fallbackCap) / 100) };
   });
   let tail = Promise.resolve();
   let savedCents = 0;
+  let heldUsd = 0;
+  let requestedUsd = 0;
+  let holdWrite = Promise.resolve();
+  /** Resolves once the durable hold covers `worstCaseUsd`; rejects when it cannot be written or the claim moved on. */
+  async function raiseHold(worstCaseUsd: number): Promise<void> {
+    if (token === undefined || worstCaseUsd <= heldUsd) return;
+    if (worstCaseUsd > requestedUsd) {
+      const target = Math.ceil(Math.min(worstCaseUsd + holdAheadUsd, Math.max(worstCaseUsd, capUsd ?? Infinity)) * 1e6) / 1e6;
+      requestedUsd = attempt.reserved_usd = target;
+      holdWrite = tail = tail.catch(() => undefined).then(async () => {
+        try {
+          if (!await raiseBackfillHold(engine, job.id, token, attempt.execution_id, target)) {
+            throw new Error(`embed-backfill: job ${job.id} is no longer claimed by this worker; refusing to spend`);
+          }
+          heldUsd = target;
+        } catch (error) {
+          requestedUsd = heldUsd;
+          throw error;
+        }
+      });
+    }
+    return holdWrite;
+  }
   function save(spentUsd: number, extra: Progress = {}, outcome?: string) {
     const now = new Date().toISOString();
     const delta = spentUsd - (attempt.spent_usd ?? 0);
@@ -247,5 +281,5 @@ export async function beginBackfillAttempt(engine: BrainEngine, job: MinionJobCo
     });
     return tail;
   }
-  return { capUsd, save };
+  return { capUsd, save, raiseHold };
 }
