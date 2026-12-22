@@ -63,10 +63,11 @@ const pass = (n: number, extra: { budgetMs?: number } = {}) => withEnv({ GBRAIN_
 const requests = () => engine.executeRaw<{ slug: string; state: string; principal_kind: string; principal_id: string }>(
   "SELECT slug, state, principal_kind, principal_id FROM persistence_requests WHERE operation = 'put_page' ORDER BY slug");
 
-/** The coordinator stops publishing: this process's consumer ticks do nothing until restored. */
-function stallCoordinator(): () => void {
+/** The coordinator stops publishing, from the start or once `when` says so: this process's consumer ticks do nothing until restored. */
+function stallCoordinator(when?: () => Promise<boolean>): () => void {
   const consumer = startPersistenceConsumer(engine, { engine: 'pglite' }) as unknown as { doTick(): Promise<void> };
-  consumer.doTick = async () => {};
+  const tick = consumer.doTick.bind(consumer);
+  consumer.doTick = async () => { if (when && !await when()) await tick(); };
   return () => { delete (consumer as { doTick?: unknown }).doTick; (consumer as unknown as { wake(now: boolean): void }).wake(true); };
 }
 
@@ -220,46 +221,76 @@ describe('accepted writes on a writer-claimed brain (review fixes)', () => {
     await settledRequests();
     await maintainGrok('2026-11-09T17:00:00Z');
     expect(await grokPage(day)).toContain('second answer');
-    expect((await readArchiveLedger(engine, 'conversations')).find(e => e.harness === 'grok')).toMatchObject({ messages: 4, hash: expect.any(String) });
+    expect((await readArchiveLedger(engine, 'conversations')).find(e => e.harness === 'grok')).toMatchObject({ messages: end === 'cancel' ? 5 : 4, hash: expect.any(String) });
   }, 240_000);
 
-  for (const day of ['2026-11-09', '2026-10-01']) test(`a Grok day of ${day} published in part is not shortened after the log was reset, and is completed from a whole log`, async () => {
+  const long = (turns: string[]) => turns.map(text => text + ' ' + 'word '.repeat(1_200));
+  for (const day of ['2026-11-09', '2026-10-01']) for (const earlier of [false, true]) for (const firstPart of ['later', 'at once']) test(
+    `a Grok day of ${day} whose ${earlier ? 'update' : 'first write'} was published in part (part one ${firstPart}) is not shortened after a reset`, async () => {
+      await engine.setConfig('pages.max_bytes', '32768');
+      const six = long([...FOUR, 'third question', 'third answer']);
+      if (earlier) {
+        writeGrok(six.slice(0, 2), day, '2026-11-09T11:00:00Z');
+        expect((await maintainGrok('2026-11-09T12:00:00Z')).record).toMatchObject({ written: 1, errors: [] });
+      }
+      writeGrok(six, day, '2026-11-09T13:00:00Z');
+      const restore = stallCoordinator(firstPart === 'at once' ? async () => (await requests()).some(r => r.slug.endsWith('-p2')) : undefined);
+      try {
+        expect((await maintainGrok('2026-11-09T14:00:00Z', 8_000)).record?.accepted).toBeGreaterThanOrEqual(1);
+        await cancelWaiting(slug => slug.endsWith('-p2'));
+      } finally { restore(); }
+      const row = (await readArchiveLedger(engine, 'conversations')).find(e => e.harness === 'grok' && e.day === day);
+      expect(row?.pending?.requests).toHaveLength(firstPart === 'at once' ? 1 : 2);
+      await settledRequests();
+      const page = await grokPage(day);
+      expect(page).toContain('second answer');
+      expect(page).not.toContain('third answer');
+      writeGrok(six.slice(0, 3), day, '2026-11-09T15:00:00Z');
+      await maintainGrok('2026-11-09T17:00:00Z');
+      expect(await grokPage(day)).toBe(page);
+      expect((await maintainGrok('2026-11-09T19:00:00Z')).record?.backfill).toBeUndefined();
+      expect(await grokPage(day)).toBe(page);
+    }, 240_000);
+
+  for (const day of ['2026-11-09', '2026-10-01']) test(`a Grok day of ${day} published in part is completed by the next pass`, async () => {
     await engine.setConfig('pages.max_bytes', '32768');
-    const six = [...FOUR, 'third question', 'third answer'].map(text => text + ' ' + 'word '.repeat(1_200));
-    writeGrok(six, day, '2026-11-09T11:00:00Z');
+    writeGrok(long([...FOUR, 'third question', 'third answer']), day, '2026-11-09T13:00:00Z');
     const restore = stallCoordinator();
-    try {
-      expect((await maintainGrok('2026-11-09T14:00:00Z', 1_500)).record?.accepted).toBeGreaterThanOrEqual(1);
-      await cancelWaiting(slug => slug.endsWith('-p2'));
-    } finally { restore(); }
+    try { expect((await maintainGrok('2026-11-09T14:00:00Z', 1_500)).record?.accepted).toBeGreaterThanOrEqual(1); await cancelWaiting(slug => slug.endsWith('-p2')); } finally { restore(); }
     await settledRequests();
-    const partly = await grokPage(day);
-    expect(partly).toContain('second answer');
-    expect(partly).not.toContain('third answer');
-    writeGrok(six.slice(0, 2), day, '2026-11-09T15:00:00Z');
+    expect(await grokPage(day)).not.toContain('third answer');
     await maintainGrok('2026-11-09T17:00:00Z');
-    expect(await grokPage(day)).toBe(partly);
-    writeGrok(six, day, '2026-11-09T18:00:00Z');
-    await maintainGrok('2026-11-09T20:00:00Z');
     expect(await grokPage(day)).toContain('third answer');
   }, 240_000);
 
-  test('an update an earlier release had accepted, and that was cancelled, leaves the published Grok day whole after a reset', async () => {
+  test('an older Grok day still waiting for the coordinator keeps its catch-up open after a reset', async () => {
     const day = '2026-10-01';
     writeGrok(FOUR, day, '2026-11-09T11:00:00Z');
-    expect((await maintainGrok('2026-11-09T12:00:00Z')).record).toMatchObject({ written: 1, errors: [] });
-    writeGrok([...FOUR, 'third question'], day, '2026-11-09T13:00:00Z');
+    const restore = stallCoordinator();
+    try {
+      expect((await maintainGrok('2026-11-09T14:00:00Z', 1_500)).record?.accepted).toBeGreaterThanOrEqual(1);
+      writeGrok(FOUR.slice(0, 2), day, '2026-11-09T15:00:00Z');
+      expect((await maintainGrok('2026-11-09T16:00:00Z', 1_500)).record).toMatchObject({ accepted: expect.any(Number), backfill: { done: false } });
+    } finally { restore(); }
+    await settledRequests();
+    await maintainGrok('2026-11-09T17:00:00Z');
+    expect(await grokPage(day)).toContain('second answer');
+  }, 240_000);
+
+  for (const legacy of [false, true]) test(`an older Grok day whose only write was cancelled is archived from ${legacy ? 'the whole log, though an earlier release recorded it' : 'what the log still holds'}`, async () => {
+    const day = '2026-10-01';
+    writeGrok(FOUR, day, '2026-11-09T11:00:00Z');
     const restore = stallCoordinator();
     try { expect((await maintainGrok('2026-11-09T14:00:00Z', 1_500)).record?.accepted).toBeGreaterThanOrEqual(1); await cancelWaiting(); } finally { restore(); }
     await settledRequests();
-    const [row] = await engine.executeRaw<{ key: string; value: string }>("SELECT key, value FROM config WHERE key LIKE 'transcripts.archive.ledger.%.grok.%'");
-    const ledger = JSON.parse(row!.value) as { pending: { replaces?: unknown } };
-    expect(ledger.pending.replaces).toBeTruthy();
-    delete ledger.pending.replaces;
-    await engine.setConfig(row!.key, JSON.stringify(ledger));
-    writeGrok(FOUR.slice(0, 2), day, '2026-11-09T15:00:00Z');
+    expect(await grokPage(day)).toBe('');
+    if (legacy) {
+      const [row] = await engine.executeRaw<{ key: string; value: string }>("SELECT key, value FROM config WHERE key LIKE 'transcripts.archive.ledger.%.grok.%'");
+      const { times: _times, ...value } = JSON.parse(row!.value) as Record<string, unknown>;
+      await engine.setConfig(row!.key, JSON.stringify({ ...value, ids: ['0000000000000001', '0000000000000002', '0000000000000003', '0000000000000004'] }));
+    } else writeGrok(FOUR.slice(0, 2), day, '2026-11-09T15:00:00Z');
     await maintainGrok('2026-11-09T17:00:00Z');
-    expect(await grokPage(day)).toContain('second answer');
+    expect(await grokPage(day)).toContain(legacy ? 'second answer' : 'first answer');
   }, 240_000);
 
   test('a day still queued when the brain becomes shared gets an owner-only rule', async () => {
