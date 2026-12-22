@@ -25,9 +25,9 @@ const REFERENCE_HELP =
   '  <name>              Read-only diff of gbrain\'s bundle against your local copy.\n' +
   '  --update-untouched  Replace whole skills you never edited with gbrain\'s version,\n' +
   '                      journaled and restorable (gbrain skillpack restore <id>).\n' +
-  '  --apply-clean-hunks Two-way merge: align non-conflicting hunks of ONE skill to\n' +
-  '                      gbrain. Local edits in those hunks are overwritten; pass the\n' +
-  '                      exact --dry-run flag to preview without writing.\n' +
+  '  --apply-clean-hunks Two-way merge: align each file of ONE skill to gbrain.\n' +
+  '                      Local edits are overwritten; a file with a conflict is left\n' +
+  '                      as it was. Pass the exact --dry-run flag to preview.\n' +
   '  --all               Sweep over every bundled skill (read-only; never applies).\n' +
   '  --since <version>   With --all, restrict the sweep to skills whose source\n' +
   '                      changed in gbrain between <version> and HEAD. Useful\n' +
@@ -131,7 +131,7 @@ export async function cmdReference(args: string[]): Promise<void> {
         }
         if (result.summary.totalHunksConflicted > 0) {
           console.log(
-            '\nConflicts left in place. Run `gbrain skillpack reference ' + name + '` to inspect\nthe unified diffs and patch by hand. The conflict_missing / conflict_ambiguous\nlabels above indicate WHY the hunk could not be applied automatically.',
+            '\nA file with a conflict was not changed at all. Run `gbrain skillpack reference ' + name + '` to inspect\nthe unified diffs and patch by hand. The conflict_missing / conflict_ambiguous\nlabels above indicate WHY the hunk could not be applied automatically.',
           );
         }
       }

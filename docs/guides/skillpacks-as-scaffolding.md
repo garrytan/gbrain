@@ -75,8 +75,9 @@ gbrain skillpack reference book-mirror
 `reference --all` sweeps the whole bundle (one-line-per-skill summary).
 
 `reference <name> --apply-clean-hunks` is the auto-apply path. It
-parses the diff between gbrain's bundle and your local copy, applies
-every hunk whose pre-change context matches uniquely. **It is a
+diffs your local copy against gbrain's bundle and brings each file fully
+to gbrain's version (`applied_clean`). If any hunk matches in more than one
+place, that file isn't changed at all (`conflict`). **It is a
 destructive two-way apply**: it compares only your copy and gbrain's
 current bundle, so it cannot tell "gbrain changed X" from "you changed
 X," and applied hunks align everything to gbrain. Preview with
