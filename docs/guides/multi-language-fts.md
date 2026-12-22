@@ -122,7 +122,7 @@ command runs, or Postgres will reject the trigger recreation with
   recorded in, for every process, and re-tokenizes no page. It prints a notice,
   and `gbrain doctor` fails with `fts_reindex_incomplete` until you run
   `gbrain reindex-search-vector` in the language you want.
-- `gbrain engine graduate` builds the Postgres index in the language of the
+- `gbrain migrate --to postgres` builds the Postgres index in the language of the
   PGLite brain it copies, whatever the variable or an initialized target says.
 - A host that embeds gbrain with `openEngine` still has to set the variable.
 - To go back to English, set the variable:

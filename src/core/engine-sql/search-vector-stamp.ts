@@ -15,3 +15,9 @@ export async function readPageSearchVectorFunctionSource(exec: Pick<SqlExecutor,
   );
   return rows[0]?.source ?? null;
 }
+
+/** Whether any page is in the keyword index. Reads only the column that function maintains, so it also runs on a schema that is about to be upgraded. */
+export async function anyPageHasSearchVector(exec: Pick<SqlExecutor, 'executeRaw'>): Promise<boolean> {
+  const rows = await exec.executeRaw<{ indexed: boolean }>('SELECT EXISTS (SELECT 1 FROM pages WHERE search_vector IS NOT NULL) AS indexed');
+  return rows[0]?.indexed === true;
+}

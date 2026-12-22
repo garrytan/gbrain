@@ -7,20 +7,16 @@
  */
 import { checkpointKey } from './backfill-base.ts';
 import type { BrainEngine } from './engine.ts';
+import { anyPageHasSearchVector } from './engine-sql/search-vector-stamp.ts';
 import { readFtsLanguageStamp } from './fts-language-stamp.ts';
 import { FTS_REINDEX_CHECKPOINT, FTS_REINDEX_MARKER_KEY, ftsLanguageIsPinned, getFtsLanguage } from './fts-language.ts';
-
-/** The migration that first stamps a language; on an older brain it rebuilds the rows itself. */
-const STAMPING_VERSION = 123;
 
 /** Call under the schema lock, right before the replay. Writes nothing unless the replay is about to split the index. */
 export async function markFtsReindexBeforeReplay(engine: BrainEngine): Promise<void> {
   const lang = getFtsLanguage();
   const stamped = await readFtsLanguageStamp(engine);
   if (!stamped || stamped === lang || ftsLanguageIsPinned()) return;
-  if (!(parseInt(await engine.getConfig('version') ?? '', 10) >= STAMPING_VERSION)) return;
-  const [{ indexed } = { indexed: false }] = await engine.executeRaw<{ indexed: boolean }>('SELECT EXISTS (SELECT 1 FROM pages) AS indexed');
-  if (!indexed) return;
+  if (!await anyPageHasSearchVector(engine)) return;
   // A checkpoint belongs to the run that saved it; the rebuild this asks for starts at the first row.
   for (const name of Object.values(FTS_REINDEX_CHECKPOINT)) await engine.unsetConfig(checkpointKey(name));
   await engine.setConfig(FTS_REINDEX_MARKER_KEY, lang);

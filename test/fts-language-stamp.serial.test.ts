@@ -150,7 +150,7 @@ for (const backend of testBackends()) {
   });
 }
 
-test('opening the source of gbrain engine graduate fixes its language, also over a set variable', async () => {
+test('opening the source of gbrain migrate --to postgres fixes its language, also over a set variable', async () => {
   const path = mkdtempSync(join(tmpdir(), 'gbrain-fts-graduate-'));
   try {
     await withEnv(PORTUGUESE, async () => {
@@ -167,7 +167,7 @@ test('opening the source of gbrain engine graduate fixes its language, also over
   } finally { rmSync(path, { recursive: true, force: true }); }
 }, 120_000);
 
-if (testBackends().includes('postgres')) test('gbrain engine graduate gives an initialized target of another language the language of the source', async () => {
+if (testBackends().includes('postgres')) test('gbrain migrate --to postgres gives an initialized target of another language the language of the source', async () => {
   const path = mkdtempSync(join(tmpdir(), 'gbrain-fts-graduate-'));
   const deps = defaultGraduationDeps();
   try {
