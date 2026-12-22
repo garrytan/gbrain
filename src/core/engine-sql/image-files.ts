@@ -13,7 +13,8 @@ import type { BrainEngine, FileRow, FileSpec } from '../engine.ts';
 import { hasCapability } from '../engine-capabilities.ts';
 import type { Page } from '../types.ts';
 import { executeRawJsonb } from '../sql-query.ts';
-import { privatePagesFilterFragment } from '../search/private-visibility.ts';
+import { ownerOnlyForm, ownerOnlyPageSql } from '../access/owner-only.ts';
+import { schemaVersionSeen } from '../migrate-pending.ts';
 
 export const IMAGE_IMPORT_STORAGE_ORIGIN = 'image_import';
 
@@ -80,32 +81,24 @@ export function isRepoOnlyFileMetadata(metadata: unknown): boolean {
 
 export interface LegacyImageSourceFileContext {
   isImagePage: boolean;
-  pageSlug?: string | null;
-  pageSourcePath?: string | null;
-  historicalSourcePaths?: readonly string[];
-  pageContentHash?: string | null;
-  fileContentHash?: string | null;
   fileSourceId?: string | null;
   pageSourceId?: string | null;
 }
 
 /**
- * True when a purged page's `files` row is an unmarked legacy image-source row
- * (or belongs to a different source after a pre-upgrade cross-source collision)
- * whose storage key must not be sent to `storage.delete`:
- *   - Any row whose `source_id` belongs to a different source than the purged page.
- *   - Any row on an image page (`page_kind = 'image'` or `type = 'image'`) with
- *     no explicit backend `metadata.storage` lane whose normalized `storage_path`
- *     matches the page's current `source_path`, its `slug` (pre-0.60.182 NULL
- *     `source_path` image pages), any historical `source_path` in `page_versions`
- *     (renamed image pages), or whose `content_hash` matches the image page's
- *     `content_hash` (classic renames without version history).
- * Explicit backend attachments (`metadata.storage` set) on the page's own source
- * continue to return false so backend deletion remains intact.
+ * True when a purged page's `files` row lacks an explicit `metadata.storage`
+ * lane and must not be sent to `storage.delete`:
+ *   - Any unmarked row whose `source_id` differs from the purged page's source
+ *     (pre-upgrade cross-source collision).
+ *   - Any unmarked row on an image page (`page_kind = 'image'` or image-path
+ *     `type = 'image'`), where pre-upgrade image imports wrote `metadata = {}`
+ *     and classic renames + edits or capped version history can leave the old
+ *     key unmatched by current path or hash.
+ * Explicit backend attachments (`metadata.storage` set to a non-git lane)
+ * always return false so backend deletion remains intact.
  */
 export function isLegacyUnmarkedImageSourceFile(
   metadata: unknown,
-  storagePath: string,
   ctx: LegacyImageSourceFileContext,
 ): boolean {
   if (metadata && typeof metadata === 'object' && !Array.isArray(metadata)) {
@@ -115,19 +108,7 @@ export function isLegacyUnmarkedImageSourceFile(
   if (ctx.fileSourceId && ctx.pageSourceId && ctx.fileSourceId !== ctx.pageSourceId) {
     return true;
   }
-  if (!ctx.isImagePage) return false;
-  const normStorage = normalizeImageStoragePath(storagePath).toLowerCase();
-  const candidates = [
-    ctx.pageSourcePath,
-    ctx.pageSlug,
-    ...(ctx.historicalSourcePaths ?? []),
-  ];
-  for (const candidate of candidates) {
-    if (candidate && normalizeImageStoragePath(candidate).toLowerCase() === normStorage) {
-      return true;
-    }
-  }
-  return !!(ctx.fileContentHash && ctx.pageContentHash && ctx.fileContentHash === ctx.pageContentHash);
+  return ctx.isImagePage;
 }
 
 const UPSERT_IMAGE_ASSET_FILE_SQL = `
@@ -299,15 +280,18 @@ export async function rebindRenamedImageSlugAttachments(
 }
 
 /**
- * True when moving a restricted image page off `oldSlug` would leave a foreign-source
- * slug-only (`page_id IS NULL`) attachment at `oldSlug` without any remaining
- * restricted page guarding that slug under `fileReadableSql`.
+ * True when moving a restricted image page off `oldSlug` would remove its
+ * read-policy guard from a foreign-source slug-only (`page_id IS NULL`)
+ * attachment at `oldSlug` under `fileReadableSql`. Refuses fail-closed whenever
+ * the moving page carries any restriction (without assuming another source's
+ * page at `oldSlug` grants no broader reader set).
  */
 export async function hasExposedForeignSlugAttachments(
   exec: Pick<BrainEngine, 'executeRaw'>,
   sourceId: string,
   oldSlug: string,
 ): Promise<boolean> {
+  const ownerOnly = ownerOnlyPageSql('mp', ownerOnlyForm(schemaVersionSeen(exec)));
   const rows = await exec.executeRaw<{ n: number }>(
     `SELECT count(*)::int AS n
        FROM files f
@@ -316,9 +300,98 @@ export async function hasExposedForeignSlugAttachments(
         AND f.page_slug = $2
         AND f.source_id IS NOT NULL
         AND f.source_id <> $1
-        AND NOT ${privatePagesFilterFragment('mp')}
-        AND NOT EXISTS (SELECT 1 FROM pages fp WHERE fp.slug = $2 AND fp.id <> mp.id AND NOT ${privatePagesFilterFragment('fp')})`,
+        AND (
+          mp.page_readers IS NOT NULL
+          OR mp.frontmatter ? 'readable_by'
+          OR mp.folder_rule_ids IS NOT NULL
+          OR gbrain_access_pending_covers(mp.source_id, mp.slug)
+          OR gbrain_access_state_unreadable()
+          OR mp.frontmatter ? 'pinned_question'
+          OR mp.frontmatter ? 'derived_from'
+          OR mp.type IN ('atom', 'question', 'concept', 'event')
+          OR (mp.frontmatter ? 'visibility' AND COALESCE(lower(btrim(mp.frontmatter->>'visibility')), '') <> 'world')
+          OR (mp.frontmatter->>'visibility' IS NULL AND (mp.frontmatter ? 'access' OR mp.frontmatter ? 'confidentiality'))
+          OR ${ownerOnly}
+        )`,
     [sourceId, oldSlug],
   );
   return Number(rows[0]?.n ?? 0) > 0;
+}
+
+export interface ImageFolderAccessState {
+  folderRuleIds: string[];
+  pendingCovered: boolean;
+  stateUnreadable: boolean;
+}
+
+/**
+ * True when moving an image page drops any applied folder access rule, leaves a
+ * pending/invalid folder-policy coverage prefix, or encounters unreadable access state.
+ */
+export function folderAccessWidened(
+  before: ImageFolderAccessState,
+  after: ImageFolderAccessState,
+): boolean {
+  if (before.stateUnreadable || after.stateUnreadable) return true;
+  if (before.pendingCovered && !after.pendingCovered) return true;
+  if (before.folderRuleIds.length === 0) return false;
+  const afterSet = new Set(after.folderRuleIds);
+  return before.folderRuleIds.some((id) => !afterSet.has(id));
+}
+
+export async function readImageFolderAccessState(
+  exec: Pick<BrainEngine, 'executeRaw'>,
+  sourceId: string,
+  slug: string,
+  opts?: { stampedOnly?: boolean },
+): Promise<ImageFolderAccessState | null> {
+  const rows = await exec.executeRaw<{
+    folder_rule_ids: string[] | null;
+    derived_rule_ids: string[] | null;
+    pending_covered: boolean;
+    state_unreadable: boolean;
+  }>(
+    `SELECT p.folder_rule_ids,
+            gbrain_access_folder_rules(p.source_id, p.slug) AS derived_rule_ids,
+            gbrain_access_pending_covers(p.source_id, p.slug) AS pending_covered,
+            gbrain_access_state_unreadable() AS state_unreadable
+       FROM pages p
+      WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL`,
+    [sourceId, slug],
+  );
+  const row = rows[0];
+  if (!row) return null;
+  const stamped = Array.isArray(row.folder_rule_ids) ? row.folder_rule_ids : [];
+  const derived = Array.isArray(row.derived_rule_ids) ? row.derived_rule_ids : [];
+  return {
+    folderRuleIds: opts?.stampedOnly ? stamped : [...new Set([...stamped, ...derived])],
+    pendingCovered: Boolean(row.pending_covered),
+    stateUnreadable: Boolean(row.state_unreadable),
+  };
+}
+
+export async function previewImageRenameWidensFolderAccess(
+  exec: Pick<BrainEngine, 'executeRaw'>,
+  sourceId: string,
+  oldSlug: string,
+  newSlug: string,
+): Promise<boolean> {
+  if (oldSlug === newSlug) return false;
+  const before = await readImageFolderAccessState(exec, sourceId, oldSlug);
+  if (!before) return false;
+  const [dest] = await exec.executeRaw<{
+    derived_rule_ids: string[] | null;
+    pending_covered: boolean;
+    state_unreadable: boolean;
+  }>(
+    `SELECT gbrain_access_folder_rules($1, $2) AS derived_rule_ids,
+            gbrain_access_pending_covers($1, $2) AS pending_covered,
+            gbrain_access_state_unreadable() AS state_unreadable`,
+    [sourceId, newSlug],
+  );
+  return folderAccessWidened(before, {
+    folderRuleIds: Array.isArray(dest?.derived_rule_ids) ? dest.derived_rule_ids : [],
+    pendingCovered: Boolean(dest?.pending_covered),
+    stateUnreadable: Boolean(dest?.state_unreadable),
+  });
 }

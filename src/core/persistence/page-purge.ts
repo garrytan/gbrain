@@ -38,6 +38,7 @@ import { opError, type OperationError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { isEmbeddedEngine } from '../embedded-engine.ts';
 import { isLegacyUnmarkedImageSourceFile, isRepoOnlyFileMetadata, normalizeImageStoragePath } from '../engine-sql/image-files.ts';
+import { isImageFilePath } from '../sync.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import type { WriteRequest } from './model.ts';
 import { enterClaimStep, type ClaimPhaseClock } from './claim-phase.ts';
@@ -415,9 +416,6 @@ export interface PurgedPageSweep {
   derivedTombstonedHashes?: string[];
   derivedNeedlesTruncated?: boolean;
   isImagePage?: boolean;
-  pageSourcePath?: string | null;
-  historicalSourcePaths?: readonly string[];
-  pageContentHash?: string | null;
 }
 
 /** The stores the shared sweep touches that an older restored archive may not have yet. */
@@ -515,13 +513,8 @@ export async function sweepPurgedPage(tx: BrainEngine, input: PurgedPageSweep): 
     if (!f.storage_path) continue;
     if (
       isRepoOnlyFileMetadata(f.metadata)
-      || isLegacyUnmarkedImageSourceFile(f.metadata, f.storage_path, {
+      || isLegacyUnmarkedImageSourceFile(f.metadata, {
         isImagePage: input.isImagePage === true,
-        pageSlug: slug,
-        pageSourcePath: input.pageSourcePath,
-        historicalSourcePaths: input.historicalSourcePaths,
-        pageContentHash: input.pageContentHash,
-        fileContentHash: f.content_hash,
         fileSourceId: f.source_id,
         pageSourceId: sourceId,
       })
@@ -565,7 +558,7 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
   const actor = `${row.principal_kind}:${row.principal_id}`;
   const [stored] = await tx.executeRaw<{ content_hash: string | null; body_generation: number | string; page_kind: string | null }>('SELECT content_hash,body_generation,page_kind FROM pages WHERE id=$1', [page.id]);
   const storedHash = stored?.content_hash ?? null;
-  const isImagePage = stored?.page_kind === 'image' || page.type === 'image';
+  const isImagePage = stored?.page_kind === 'image' || (page.type === 'image' && isImageFilePath(page.source_path ?? slug));
   const lookup = <T>(point: PurgeLookupPoint, fn: () => Promise<T>) => journalLookup(row, point, prepared.slugIndex, fn);
   const retention = prepared.retention;
   const ledgerPresent = !retention && await sourceHasBeliefEvents(tx, sourceId);
@@ -654,9 +647,6 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
   let recheck: JournalRecheck = { targets: [], tail: 0, pendingRechecked: 0, complete: true };
   const { removed, blobs, repoBlobs, missingCaches, complete } = await sweepPurgedPage(tx, { sourceId, slug, pageId: page.id, requestId: row.id, factIds, takeIds, needles, reasons, lookup,
     isImagePage,
-    pageSourcePath: page.source_path,
-    historicalSourcePaths,
-    pageContentHash: storedHash,
     derivedFactIds: derivedScrub.tombstonedFactIds,
     derivedTombstonedClaims: derivedScrub.tombstonedClaims,
     derivedTombstonedHashes: derivedScrub.tombstonedHashes,

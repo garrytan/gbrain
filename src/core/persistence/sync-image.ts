@@ -28,7 +28,10 @@ import { bindOrigin } from './origin-guard.ts';
 import {
   attachRenamedImagePage,
   deleteRenamedImageAssetFile,
+  folderAccessWidened,
   hasExposedForeignSlugAttachments,
+  previewImageRenameWidensFolderAccess,
+  readImageFolderAccessState,
   rebindRenamedImageSlugAttachments,
 } from '../engine-sql/image-files.ts';
 
@@ -97,6 +100,22 @@ export async function prepareManagedSyncImage(engine: BrainEngine, row: WriteReq
     throw refuse('revision_conflict', 'The renamed page changed after sync admission.',
       `Page ${ctx.renamedFrom.slug}, which this file was renamed from, changed or was deleted after the sync was admitted.`);
   }
+  if (ctx.renamedFrom) {
+    if (await hasExposedForeignSlugAttachments(engine, row.source_id, ctx.renamedFrom.slug)) {
+      throw refuse(
+        'invalid_params',
+        'Renaming this restricted image would leave an unbound attachment in another source without access protection.',
+        `Another source has a slug-only attachment at ${ctx.renamedFrom.slug} that relied on this restricted image's slug for read protection. Bind or remove that attachment first, then sync again.`,
+      );
+    }
+    if (await previewImageRenameWidensFolderAccess(engine, row.source_id, ctx.renamedFrom.slug, row.slug)) {
+      throw refuse(
+        'invalid_params',
+        'Renaming this image leaves a restricted folder policy and would widen access to retained data.',
+        `Moving ${ctx.renamedFrom.slug} to ${row.slug} drops folder-level access coverage on its retained attachments and raw data. Keep the image under the same folder policy or adjust access rules first, then sync again.`,
+      );
+    }
+  }
   let prepared: Omit<PreparedContentImport, 'parsedPage'> | undefined;
   enterClaimStep(ctx.clock, 'image_import', undefined, 'db');
   const importOpts = { sourceId: row.source_id, noEmbed: ctx.noEmbed, bytes,
@@ -121,9 +140,18 @@ export async function prepareManagedSyncImage(engine: BrainEngine, row: WriteReq
             `Another source has a slug-only attachment at ${ctx.renamedFrom.slug} that relied on this restricted image's slug for read protection. Bind or remove that attachment first, then sync again.`,
           );
         }
+        const beforeFolderAccess = await readImageFolderAccessState(tx, row.source_id, ctx.renamedFrom.slug);
         if (await tx.updateSlug(ctx.renamedFrom.slug, row.slug, source) !== 1) {
           throw refuse('page_identity_changed', 'The renamed page could not move to its new slug.',
             `Page ${ctx.renamedFrom.slug} could not move to ${row.slug}.`);
+        }
+        const afterFolderAccess = await readImageFolderAccessState(tx, row.source_id, row.slug, { stampedOnly: true });
+        if (!beforeFolderAccess || !afterFolderAccess || folderAccessWidened(beforeFolderAccess, afterFolderAccess)) {
+          throw refuse(
+            'invalid_params',
+            'Renaming this image leaves a restricted folder policy and would widen access to retained data.',
+            `Moving ${ctx.renamedFrom.slug} to ${row.slug} drops folder-level access coverage on its retained attachments and raw data. Keep the image under the same folder policy or adjust access rules first, then sync again.`,
+          );
         }
         movedPreimage = await tx.readPageSnapshot(row.slug, { ...source, includeDeleted: true });
         if (!movedPreimage || movedPreimage.page.deleted_at != null) {

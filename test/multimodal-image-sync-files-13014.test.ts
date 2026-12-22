@@ -1429,6 +1429,142 @@ for (const backend of testBackends()) {
         expect(await engine.getPage(foreignOld, { sourceId: foreignImgSrc })).not.toBeNull();
         expect(await callOp('file_list', foreignAttSrc, { slug: foreignOld }, true)).toEqual([]);
         await expect(callOp('file_url', foreignAttSrc, { storage_path: foreignAttPath }, true)).rejects.toThrow(/File not found/);
+
+        // Disjoint multi-source reader sets: source A allows Alice, source B allows Bob, source C holds an unbound
+        // page_id=NULL upload at that slug. Removing A would let Bob pass B alone and read C's attachment, so refuse.
+        const multiOld = `notes/multi-reader-${tag}.png`;
+        const multiNew = `notes/multi-reader-new-${tag}.png`;
+        const { sourceId: multiSrcA, root: multiRootA } = await setupManagedSource({
+          [multiOld]: pngWithTag(`multi-a-${tag}`),
+        });
+        const { sourceId: multiSrcB } = await setupManagedSource({
+          [multiOld]: pngWithTag(`multi-b-${tag}`),
+        });
+        const { sourceId: multiSrcC } = await setupManagedSource({ 'README.md': '# Source C\n' });
+        expect((await performManagedSync(engine, { sourceId: multiSrcA, noPull: true })).status).toBe('first_sync');
+        expect((await performManagedSync(engine, { sourceId: multiSrcB, noPull: true })).status).toBe('first_sync');
+        expect((await performManagedSync(engine, { sourceId: multiSrcC, noPull: true })).status).toBe('first_sync');
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        await executeRawJsonb(
+          engine,
+          'UPDATE pages SET frontmatter = frontmatter || $3::jsonb WHERE source_id = $1 AND slug = $2',
+          [multiSrcA, multiOld],
+          [{ readable_by: ['alice-example'] }],
+        );
+        await executeRawJsonb(
+          engine,
+          'UPDATE pages SET frontmatter = frontmatter || $3::jsonb WHERE source_id = $1 AND slug = $2',
+          [multiSrcB, multiOld],
+          [{ readable_by: ['bob-example'] }],
+        );
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        const multiSnapA = (await engine.readPageSnapshot(multiOld, { sourceId: multiSrcA, includeDeleted: true }))!;
+        await engine.executeRaw(
+          "UPDATE op_checkpoints SET completed_keys = jsonb_set(completed_keys, '{0,revision}', to_jsonb($2::text)) WHERE op = 'sync-import-provenance' AND (completed_keys->0->>'page_id')::bigint = $1",
+          [multiSnapA.page.id, multiSnapA.revision],
+        );
+        const multiPdf = join(home, `multi-c-${tag}.pdf`);
+        writeFileSync(multiPdf, Buffer.from(`multi-c-secret-${tag}`));
+        const multiUp = await callOp('file_upload', multiSrcC, { path: multiPdf, page_slug: multiOld });
+        const multiAttPath = String(multiUp.storage_path);
+        expect(await withCallerAccess(bobAccess, () => callOp('file_list', multiSrcC, { slug: multiOld }, true))).toEqual([]);
+        await expect(withCallerAccess(bobAccess, () => callOp('file_url', multiSrcC, { storage_path: multiAttPath }, true))).rejects.toThrow(/File not found/);
+        git(multiRootA, 'mv', multiOld, multiNew);
+        commit(multiRootA, 'rename source A image off shared slug');
+        const multiSync = await performManagedSync(engine, { sourceId: multiSrcA, noPull: true });
+        expect(multiSync.status).toBe('blocked_by_failures');
+        expect(await engine.getPage(multiOld, { sourceId: multiSrcA })).not.toBeNull();
+        expect(await withCallerAccess(bobAccess, () => callOp('file_list', multiSrcC, { slug: multiOld }, true))).toEqual([]);
+        await expect(withCallerAccess(bobAccess, () => callOp('file_url', multiSrcC, { storage_path: multiAttPath }, true))).rejects.toThrow(/File not found/);
+
+      }), 240_000);
+
+    test('renaming an image out of a folder access rule or pending coverage is refused so retained attachments and raw_data stay protected', () =>
+      withEnv(env(), async () => {
+        const tag = randomUUID().slice(0, 6);
+        const bobAccess = { identity: ['member:bob-example'], restricted: true, hidePrivate: true, privateReadableSources: [] as string[], satisfiedRuleIds: [] as string[] };
+        const aliceAccess = { identity: ['member:alice-example'], restricted: true, hidePrivate: true, privateReadableSources: [] as string[], satisfiedRuleIds: [] as string[] };
+        // Moving an image out of a folder access rule or pending coverage would drop folder_rule_ids via the v283 trigger
+        // and widen access to retained DB attachments and raw_data; moving within the same rule succeeds, moving out is refused.
+        const folderRel = `restricted/folder-img-${tag}.png`;
+        const folderSubRel = `restricted/sub/folder-img-${tag}.png`;
+        const publicRel = `public/folder-img-${tag}.png`;
+        const { sourceId: folderSrc, root: folderRoot } = await setupManagedSource({
+          [folderRel]: pngWithTag(`folder-rule-img-${tag}`),
+        });
+        await engine.executeRaw('INSERT INTO access_policy_state (source_id) VALUES ($1) ON CONFLICT (source_id) DO NOTHING', [folderSrc]);
+        await engine.executeRaw(
+          "INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision) VALUES ($1, 'restricted-only', 'restricted/', ARRAY['member:alice-example']::text[], 1)",
+          [folderSrc],
+        );
+        expect((await performManagedSync(engine, { sourceId: folderSrc, noPull: true })).status).toBe('first_sync');
+        const folderPage = (await engine.getPage(folderRel, { sourceId: folderSrc }))!;
+        const [stampedFolder] = await engine.executeRaw<{ folder_rule_ids: string[] | null }>(
+          'SELECT folder_rule_ids FROM pages WHERE id = $1',
+          [folderPage.id],
+        );
+        expect(stampedFolder?.folder_rule_ids).toEqual([`${folderSrc}:restricted-only`]);
+        const folderPdf = join(home, `folder-secret-${tag}.pdf`);
+        writeFileSync(folderPdf, Buffer.from(`folder-secret-pdf-${tag}`));
+        const folderUp = await callOp('file_upload', folderSrc, { path: folderPdf, page_slug: folderRel });
+        const folderAttPath = String(folderUp.storage_path);
+        await engine.putRawData(folderRel, 'image-meta', { secret: `folder-raw-${tag}` }, { sourceId: folderSrc });
+        const aliceFolderAccess = {
+          ...aliceAccess,
+          restricted: true,
+          satisfiedRuleIds: [`${folderSrc}:restricted-only`],
+        };
+        expect(await withCallerAccess(bobAccess, () => callOp('file_list', folderSrc, { slug: folderRel }, true))).toEqual([]);
+        await expect(withCallerAccess(bobAccess, () => callOp('file_url', folderSrc, { storage_path: folderAttPath }, true))).rejects.toThrow(/File not found/);
+        expect(await withCallerAccess(bobAccess, () => callOp('get_raw_data', folderSrc, { slug: folderRel }, true))).toEqual([]);
+        expect((await withCallerAccess(aliceFolderAccess, () => callOp('file_url', folderSrc, { storage_path: folderAttPath }, true))).storage_path).toBe(folderAttPath);
+        expect(await withCallerAccess(aliceFolderAccess, () => callOp('get_raw_data', folderSrc, { slug: folderRel }, true))).toHaveLength(1);
+
+        // Moving within the same restricted/ folder keeps the rule and succeeds.
+        mkdirSync(join(folderRoot, 'restricted', 'sub'), { recursive: true });
+        git(folderRoot, 'mv', folderRel, folderSubRel);
+        commit(folderRoot, 'rename image within restricted folder');
+        const withinSync = await performManagedSync(engine, { sourceId: folderSrc, noPull: true });
+        expect(withinSync.status).toBe('synced');
+        expect(withinSync.renamed).toBe(1);
+        expect(await withCallerAccess(bobAccess, () => callOp('file_list', folderSrc, { slug: folderSubRel }, true))).toEqual([]);
+        expect(await withCallerAccess(bobAccess, () => callOp('get_raw_data', folderSrc, { slug: folderSubRel }, true))).toEqual([]);
+        expect((await withCallerAccess(aliceFolderAccess, () => callOp('file_url', folderSrc, { storage_path: folderAttPath }, true))).storage_path).toBe(folderAttPath);
+        expect(await withCallerAccess(aliceFolderAccess, () => callOp('get_raw_data', folderSrc, { slug: folderSubRel }, true))).toHaveLength(1);
+
+        // Moving out of restricted/ into public/ must be refused so retained attachments and raw_data are never exposed.
+        mkdirSync(join(folderRoot, 'public'), { recursive: true });
+        git(folderRoot, 'mv', folderSubRel, publicRel);
+        commit(folderRoot, 'attempt moving restricted image to public');
+        const outSync = await performManagedSync(engine, { sourceId: folderSrc, noPull: true });
+        expect(outSync.status).toBe('blocked_by_failures');
+        expect(await engine.getPage(folderSubRel, { sourceId: folderSrc })).not.toBeNull();
+        expect(await engine.getPage(publicRel, { sourceId: folderSrc })).toBeNull();
+        expect(await withCallerAccess(bobAccess, () => callOp('file_list', folderSrc, { slug: folderSubRel }, true))).toEqual([]);
+        expect(await withCallerAccess(bobAccess, () => callOp('file_list', folderSrc, { slug: publicRel }, true))).toEqual([]);
+        await expect(withCallerAccess(bobAccess, () => callOp('file_url', folderSrc, { storage_path: folderAttPath }, true))).rejects.toThrow(/File not found/);
+        expect(await withCallerAccess(bobAccess, () => callOp('get_raw_data', folderSrc, { slug: folderSubRel }, true))).toEqual([]);
+        expect(await withCallerAccess(bobAccess, () => callOp('get_raw_data', folderSrc, { slug: publicRel }, true))).toEqual([]);
+
+        // Pending coverage refusal: moving an image out of a prefix under access_pending_coverage is also refused.
+        const pendRel = `pending/cov-img-${tag}.png`;
+        const pendOutRel = `public/cov-img-${tag}.png`;
+        const { sourceId: pendSrc, root: pendRoot } = await setupManagedSource({
+          [pendRel]: pngWithTag(`pending-cov-img-${tag}`),
+        });
+        await engine.executeRaw('INSERT INTO access_policy_state (source_id) VALUES ($1) ON CONFLICT (source_id) DO NOTHING', [pendSrc]);
+        await engine.executeRaw(
+          "INSERT INTO access_pending_coverage (source_id, prefix, reason, revision) VALUES ($1, 'pending/', 'pending', 1)",
+          [pendSrc],
+        );
+        expect((await performManagedSync(engine, { sourceId: pendSrc, noPull: true })).status).toBe('first_sync');
+        mkdirSync(join(pendRoot, 'public'), { recursive: true });
+        git(pendRoot, 'mv', pendRel, pendOutRel);
+        commit(pendRoot, 'attempt moving pending-covered image to public');
+        const pendSync = await performManagedSync(engine, { sourceId: pendSrc, noPull: true });
+        expect(pendSync.status).toBe('blocked_by_failures');
+        expect(await engine.getPage(pendRel, { sourceId: pendSrc })).not.toBeNull();
+        expect(await engine.getPage(pendOutRel, { sourceId: pendSrc })).toBeNull();
       }), 240_000);
 
     test('page purge reports surviving git-lane (.raw) attachments as incomplete residuals without deleting unrelated backend objects', () =>
@@ -2040,6 +2176,60 @@ for (const backend of testBackends()) {
         expect(await engine.getFile(crossSrcA, preGitKey)).toBeNull();
         expect(preGitPurged.receipt?.completion).toBe('incomplete');
         expect(preGitPurged.receipt?.exit_code).toBe(75);
+
+        // 7. Classic rename + byte edit with NULL-origin page_versions leaving a legacy {} image files row whose
+        // storage_path and content_hash no longer match the current page: purging must NEVER delete an unrelated
+        // backend object at that key and must report it in blobs_remaining.
+        const classicOldKey = `notes/classic-ren-old-${tag}.png`;
+        const classicNewKey = `notes/classic-ren-new-${tag}.png`;
+        const { sourceId: classicRenSrc } = await setupManagedSource({
+          [classicOldKey]: pngWithTag(`classic-ren-v1-${tag}`),
+        });
+        expect((await performManagedSync(engine, { sourceId: classicRenSrc, noPull: true })).status).toBe('first_sync');
+        const classicRenPage = (await engine.getPage(classicOldKey, { sourceId: classicRenSrc }))!;
+        const unrelatedClassicBytes = Buffer.from(`unrelated-backend-at-classic-old-${tag}`);
+        mkdirSync(join(storageDir, classicOldKey, '..'), { recursive: true });
+        writeFileSync(join(storageDir, classicOldKey), unrelatedClassicBytes);
+        await executeRawJsonb(engine, 'UPDATE files SET metadata = $2::jsonb WHERE storage_path = $1', [classicOldKey], [{}]);
+        // Simulate classic rename + byte edit: slug, source_path, and content_hash all change while page_versions records NULL source_path.
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        await engine.executeRaw(
+          'UPDATE pages SET slug = $2, source_path = $2, content_hash = $3 WHERE id = $1',
+          [classicRenPage.id, classicNewKey, sha(`classic-ren-v2-${tag}`)],
+        );
+        await engine.executeRaw('UPDATE page_versions SET source_path = NULL WHERE page_id = $1', [classicRenPage.id]);
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        const classicRenSnap = await engine.readPageSnapshot(classicNewKey, { sourceId: classicRenSrc, includeDeleted: true });
+        const classicRenPurged = await callOp('delete_page', classicRenSrc, {
+          slug: classicNewKey,
+          purge: true,
+          request_id: randomUUID(),
+          expected_revision: classicRenSnap!.revision,
+        });
+        expect(classicRenPurged.status).toBe('purged');
+        expect(existsSync(join(storageDir, classicOldKey))).toBe(true);
+        expect(readFileSync(join(storageDir, classicOldKey))).toEqual(unrelatedClassicBytes);
+        expect(classicRenPurged.purge.blobs_deleted).toBe(0);
+        expect(new Set(classicRenPurged.purge.blobs_remaining)).toEqual(new Set([classicOldKey, classicNewKey]));
+        expect(classicRenPurged.receipt?.completion).toBe('incomplete');
+        expect(classicRenPurged.receipt?.exit_code).toBe(75);
+
+        // 8. A hand-written Markdown page with type='image' (page_kind='markdown', .md source_path) must not falsely
+        // add its .md path to repo_blobs on purge.
+        const mdTypeImgSlug = `notes/md-type-image-${tag}`;
+        const { sourceId: mdTypeImgSrc } = await setupManagedSource({
+          [`${mdTypeImgSlug}.md`]: '---\ntype: image\ntitle: Hand Written Gallery Note\n---\n# Gallery\n',
+        });
+        expect((await performManagedSync(engine, { sourceId: mdTypeImgSrc, noPull: true })).status).toBe('first_sync');
+        const mdTypeImgSnap = await engine.readPageSnapshot(mdTypeImgSlug, { sourceId: mdTypeImgSrc, includeDeleted: true });
+        const mdTypeImgPurged = await callOp('delete_page', mdTypeImgSrc, {
+          slug: mdTypeImgSlug,
+          purge: true,
+          request_id: randomUUID(),
+          expected_revision: mdTypeImgSnap!.revision,
+        });
+        expect(mdTypeImgPurged.status).toBe('purged');
+        expect(mdTypeImgPurged.purge.blobs_remaining).toEqual([]);
       }), 240_000);
   });
 }
