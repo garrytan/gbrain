@@ -279,7 +279,7 @@ for (const backend of backends) for (const managed of [true, false]) {
       expect(out).toContain(`proposal ${id}: undo refused (new_fact_changed)`);
       expect(out).toContain(`old #${b.oldId}: Alice leads research [people/alice-example, source ${b.sourceId}, private]`);
       expect(out).toContain(`new #${b.newId}: Alice leads design [people/bob-example, source ${b.sourceId}, private]`);
-      expect(out).toContain('gbrain remember --visibility private --brain work-brain.');
+      expect(out).toContain('gbrain remember --brain work-brain --visibility private.');
     }), 60_000);
 
     test('accept refuses when the owner confirms the old fact before commit, or did since the last prompt', () => withBrain(backend, managed, async b => {

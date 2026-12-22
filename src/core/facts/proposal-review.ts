@@ -297,13 +297,17 @@ export async function rejectReviewProposal(engine: BrainEngine, id: number): Pro
   return { id: ref, action: 'reject', status: 'rejected' };
 }
 
+/** The `gbrain remember` a refused undo suggests: on the brain this ran on, and private, because remember's default can share a private fact. */
+export const rememberPrivately = (args = ''): string => `${pinRouting(['gbrain', 'remember'], { brain: cliRenderContext().routing?.brain }).map(shellQuote).join(' ')}${args} --visibility private`;
+export const SHARED_IF_READABLE = 'Use --visibility world instead only if everyone who can read that source may see it.';
+
 export async function undoReviewProposal(engine: BrainEngine, id: number): Promise<ReviewActionResult> {
   const ref = `r${id}`;
   const p = await getReviewProposal(engine, id);
   if (!p) return { id: ref, action: 'undo', status: 'not_found' };
   if (p.kind === 'withdraw') {
     return { id: ref, action: 'undo', status: 'refused', reason: 'withdrawal_is_durable',
-      fix: 'The withdrawal ledger is durable by design. To state the claim again, remember a corrected wording with new provenance (gbrain remember "<corrected claim>" --provenance "<source>").' };
+      fix: `The withdrawal ledger is durable by design. To state the claim again, remember a corrected wording with new provenance (${rememberPrivately(' "<corrected claim>" --provenance "<source>"')}). ${SHARED_IF_READABLE}` };
   }
   return { id: ref, action: 'undo', status: 'refused', reason: 'undo_unsupported', fix: 'Duplicate verdicts have no undo here; reverse the merge or link with the subsystem that applied it.' };
 }

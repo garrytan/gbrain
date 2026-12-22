@@ -17,7 +17,7 @@ import { PROPOSAL_STATUSES, getProposal, listProposals, proposalIdsFromSweep, ty
 import { runConflictSweep, type ConflictSweepResult } from '../../core/ai/decide/sweep.ts';
 import { applyProposalAction, loadPairFact, pendingProposalActionResult, rejectProposal, type ConfirmedTiers, type ProposalActionResult } from '../../core/facts/proposal-supersede.ts';
 import { listReviewProposals, reviewProposalIdsFromSweep, runReviewLanes, REVIEW_PROPOSAL_STATUSES, type ReviewLaneResult, type ReviewProposalRow } from '../../core/ai/decide/review-lane.ts';
-import { acceptReviewProposal, pendingReviewAcceptResult, rejectReviewProposal, undoReviewProposal, type ReviewActionResult } from '../../core/facts/proposal-review.ts';
+import { SHARED_IF_READABLE, acceptReviewProposal, pendingReviewAcceptResult, rejectReviewProposal, rememberPrivately, undoReviewProposal, type ReviewActionResult } from '../../core/facts/proposal-review.ts';
 import { flagValue } from '../decide.ts';
 import { isConsentRefusal, printConsentRefusal, requireConsent } from '../../core/consent.ts';
 import { PENDING_WRITE_EXIT_CODE } from '../../core/exit-codes.ts';
@@ -27,7 +27,8 @@ import { acceptPendingCovers, currentCliWriteWait, pendingReceiptOf } from '../.
 import { confirmTierCrossingAccepts, reportTrustCliError } from '../trust.ts';
 
 /** A command the reader runs next, on the brain this one ran on: the same proposal id names another proposal on another brain. */
-const sameBrain = (...argv: string[]) => pinRouting(['gbrain', ...argv], { brain: cliRouting()?.brain }).map(shellQuote).join(' ');
+const onSameBrain = (...argv: string[]) => pinRouting(['gbrain', ...argv], { brain: cliRouting()?.brain });
+const sameBrain = (...argv: string[]) => onSameBrain(...argv).map(shellQuote).join(' ');
 
 function sweepLine(r: ConflictSweepResult): string {
   if (r.mode === 'off') return `${r.source_id}: the contradiction slot is off; nothing was swept (turn it on: gbrain decide enable conflict).`;
@@ -116,8 +117,7 @@ async function withAdvice(engine: BrainEngine, r: ProposalActionResult): Promise
     return `${label} #${id}: ${f ? `${f.fact} [${f.entity_slug ?? 'no entity'}, source ${f.source_id}, ${f.visibility}]` : '(fact missing)'}`;
   };
   return { ...r, fix: `Nothing was changed: a fact or its page changed since the accept, so undo could bring back the wrong fact. `
-    + `${await show('old', proposal.old_fact_id)}; ${await show('new', proposal.new_fact_id)}. If the old fact still holds, save it again for the right person and source with ${sameBrain('remember', '--visibility', 'private')}. `
-    + `Use --visibility world instead only if everyone who can read that source may see it.` };
+    + `${await show('old', proposal.old_fact_id)}; ${await show('new', proposal.new_fact_id)}. If the old fact still holds, save it again for the right person and source with ${rememberPrivately()}. ${SHARED_IF_READABLE}` };
 }
 
 const LIST_STATUSES = [...new Set([...PROPOSAL_STATUSES, ...REVIEW_PROPOSAL_STATUSES])] as const;
@@ -236,7 +236,7 @@ async function actionCommand(engine: BrainEngine, action: 'accept' | 'reject' | 
   const confirmed = new Map<number, ConfirmedTiers>();
   if (action === 'accept') {
     // #5575 CEO-9/DX-7: a tier-crossing supersession needs the owner's typed confirmation; others are unchanged.
-    try { await confirmTierCrossingAccepts(engine, ids, ['gbrain', 'decide', 'proposals', 'accept', ...args], confirmed); }
+    try { await confirmTierCrossingAccepts(engine, ids, onSameBrain('decide', 'proposals', 'accept', ...args), confirmed); }
     catch (error) { if (await reportTrustCliError(error, json)) return 3; throw error; }
   }
   const results: ProposalActionResult[] = [];

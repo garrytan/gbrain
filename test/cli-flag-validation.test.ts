@@ -239,6 +239,14 @@ describe('#2185 red-team regressions', () => {
     expect(CLI_FLAG_REGISTRY['backfill']).toContain('--dry-run');
   });
 
+  test('decide refuses the source selectors it only prints for other commands', () => {
+    // Accepted and ignored, the first would withdraw r7 for good and the second would sweep every source.
+    expect(validateCommandFlags('decide', ['proposals', 'accept', '12', '--source-id', 'r7', '--yes'])).toBe('--source-id');
+    expect(validateCommandFlags('decide', ['sweep', '--slot', 'conflict', '--source-id', 'work'])).toBe('--source-id');
+    for (const flag of ['--sources', '--all-sources', '--visibility']) expect(validateCommandFlags('decide', ['sweep', '--slot', 'conflict', flag])).toBe(flag);
+    expect(validateCommandFlags('decide', ['sweep', '--slot', 'conflict', '--source', 'work'])).toBeNull();
+  });
+
   test('the internal run-child argv builder does not legalise its flags for importers', () => {
     // autopilot imports job-isolation.ts only to resolve the child CLI; the
     // module's `jobs run-child --job-id N [--allow-shell-jobs]` literals are

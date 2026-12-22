@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
+import { setRowTier } from '../../src/core/trust/page-handlers.ts';
 
 const REPO = fileURLToPath(new URL('../..', import.meta.url)).replace(/\/$/, '');
 const MOUNT = 'work-brain';
@@ -42,15 +43,15 @@ const state = (brain: keyof typeof db) => open(brain, async engine => ({
   reviews: (await engine.executeRaw<{ status: string }>('SELECT status FROM decide_review_proposals ORDER BY id')).map(p => p.status),
 }));
 
-async function shell(command: string, opts: { cwd?: string; brain?: string } = {}): Promise<string> {
+async function shell(command: string, opts: { cwd?: string; brain?: string; exits?: number } = {}): Promise<string> {
   const proc = Bun.spawn(['sh', '-c', command], {
     cwd: opts.cwd ?? elsewhere, stdout: 'pipe', stderr: 'pipe',
     env: { ...process.env as Record<string, string>, PATH: `${bin}${delimiter}${process.env.PATH}`, HOME: root, GBRAIN_HOME: root, GBRAIN_MOUNTS_PATH: join(root, '.gbrain', 'mounts.json'),
       GBRAIN_SKIP_STARTUP_HOOKS: '1', GBRAIN_BRAIN_ID: opts.brain ?? '', GBRAIN_SOURCE: '', GBRAIN_DATABASE_URL: '', DATABASE_URL: '' },
   });
   const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
-  if (code !== 0) throw new Error(`${command} exited ${code}\n${out}\n${err}`);
-  return out;
+  if (code !== (opts.exits ?? 0)) throw new Error(`${command} exited ${code}\n${out}\n${err}`);
+  return opts.exits ? `${out}\n${err}` : out;
 }
 const printed = (out: string, pattern: RegExp, id: string) => {
   const command = pattern.exec(out)?.[1];
@@ -92,4 +93,20 @@ test('the Accept, Reverse with, WITHDRAW and Resume commands act on the brain th
 
   const byFlag = await shell(`gbrain decide proposals list --status accepting --brain ${MOUNT}`);
   await run(printed(byFlag, /^Resume accepting rows: (gbrain .*? r<id>)/m, '2'), { ended: [3, 4, 5], reviews: ['accepted', 'accepted'] });
+}, 240_000);
+
+test('the commands a refused accept or undo prints name the brain, and suggest saving a withdrawn claim privately', async () => {
+  await open('mount', async engine => {
+    await engine.executeRaw(`INSERT INTO facts(source_id, entity_slug, fact, source, visibility) VALUES ('default','people/alice-example','mount: Alice keeps goats','chat','private'), ('default','people/alice-example','mount: Alice sold the goats','chat','private')`);
+    await engine.executeRaw(`INSERT INTO decide_proposals(source_id, sweep_id, pair_index, new_fact_id, old_fact_id, p_supersede, proposal_floor) VALUES ('default','s2',0,7,6,0.9,0.5)`);
+    await engine.executeRaw(`INSERT INTO decide_review_proposals(kind, source_id, sweep_id, a_ref, b_ref, p_action, status) VALUES ('withdraw','default','r2','3','7',0.97,'pending')`);
+    expect(await setRowTier(engine, { table: 'facts', id: 6, sourceId: 'default', tier: 'operator_curated', ceiling: 'user_confirmed' })).toBe(true);
+  });
+  const commands = (out: string) => [...out.matchAll(/gbrain (?:decide proposals (?:accept|reject|undo) r?\d|remember)[^\n]*/g)].map(m => m[0]);
+  for (const [command, exits, count] of [['accept 2', 3, 1], ['accept 2 --json', 3, 2], ['accept r3', 1, 1], ['accept r3 --json', 1, 1], ['undo r1', 1, 1], ['undo r1 --json', 1, 1]] as const) {
+    const found = commands(await shell(`gbrain decide proposals ${command}`, { brain: MOUNT, exits }));
+    expect({ command, enough: found.length >= count, found }).toMatchObject({ command, enough: true });
+    for (const c of found) expect(c).toContain(`--brain ${MOUNT}`);
+    if (command.startsWith('undo')) expect(found[0]).toContain('--visibility private');
+  }
 }, 240_000);
