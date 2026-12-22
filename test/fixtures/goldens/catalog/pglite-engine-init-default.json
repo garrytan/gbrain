@@ -1591,7 +1591,7 @@
       "idx_code_edges_symbol_from_symbol": "CREATE INDEX idx_code_edges_symbol_from_symbol ON public.code_edges_symbol USING btree (from_symbol_qualified)",
       "idx_code_edges_symbol_resolver": "CREATE INDEX idx_code_edges_symbol_resolver ON public.code_edges_symbol USING btree (source_id, to_symbol_qualified)",
       "idx_code_edges_symbol_to": "CREATE INDEX idx_code_edges_symbol_to ON public.code_edges_symbol USING btree (to_symbol_qualified, edge_type)",
-      "idx_content_chunks_claim_key": "CREATE INDEX idx_content_chunks_claim_key ON public.content_chunks USING btree ((\nCASE\n    WHEN ((strpos(chunk_text, '|'::text) > 0) AND (chunk_text ~ '\\|[^\\n]*\\|'::text)) THEN ''::text\n    ELSE \"left\"(regexp_replace(lower(\"left\"(chunk_text, 150)), '[^[:alnum:]]+|·'::text, ''::text, 'g'::text), 32)\nEND), id)",
+      "idx_content_chunks_claim_key": "CREATE INDEX idx_content_chunks_claim_key ON public.content_chunks USING btree ((\nCASE\n    WHEN ((strpos(chunk_text, '|'::text) > 0) AND (chunk_text ~ '\\|[^\\n]*\\|'::text)) THEN ''::text\n    ELSE \"left\"(regexp_replace(\"left\"(lower(chunk_text), 150), '[^[:alnum:]]+|·'::text, ''::text, 'g'::text), 32)\nEND) COLLATE \"C\", id)",
       "idx_content_chunks_edges_backfill": "CREATE INDEX idx_content_chunks_edges_backfill ON public.content_chunks USING btree (edges_backfilled_at) WHERE (edges_backfilled_at IS NULL)",
       "idx_content_chunks_symbol_lookup": "CREATE INDEX idx_content_chunks_symbol_lookup ON public.content_chunks USING btree (page_id, symbol_name_qualified) WHERE (symbol_name_qualified IS NOT NULL)",
       "idx_conversation_parser_llm_cache_created": "CREATE INDEX idx_conversation_parser_llm_cache_created ON public.conversation_parser_llm_cache USING btree (created_at)",
