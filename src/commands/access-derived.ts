@@ -1,7 +1,7 @@
 /**
  * GST-7149: `gbrain access derived`, the read-only list of the pages only the owner reads because of a page they were
  * derived from (hiddenByLineageSql, src/core/search/private-visibility.ts), each with the way to the private page and
- * why that one is private. `newly_hidden` marks the pages the rule before migration v360 left readable
+ * why that one is private. `newly_hidden` marks the pages that joined with migration v360's wider rule
  * (hiddenBeforeLineageWalkSql); doctor's derived_pages_owner_only counts them.
  */
 import type { BrainEngine } from '../core/engine.ts';
@@ -48,7 +48,7 @@ async function nearestPrivateOrigin(engine: BrainEngine, sourceId: string, named
 const countsSql = (hidden: string) => `SELECT count(*)::int AS total, (count(*) FILTER (WHERE NOT ${hiddenBeforeLineageWalkSql('p')}))::int AS newly_hidden
   FROM pages p WHERE p.deleted_at IS NULL AND ($1::text[] IS NULL OR p.source_id = ANY($1::text[])) AND ${hidden}`;
 
-/** How many live pages of `sources` (default every source) a page they were made from keeps to the owner, and how many of them the rule before migration v360 left readable. */
+/** How many live pages of `sources` (default every source) a page they were made from keeps to the owner, and how many of them joined with migration v360's wider rule. */
 export async function countDerivedHidden(engine: BrainEngine, sources?: readonly string[], timeoutMs?: number): Promise<Pick<DerivedHiddenReport, 'total' | 'newly_hidden'>> {
   await readHonorAliases(engine);
   return withoutCallerAccess(() => withEngineScope(engine, async () => {
@@ -85,7 +85,7 @@ export function parseDerivedLimit(value: string | undefined): number | undefined
 export function derivedHiddenLines(report: DerivedHiddenReport): string[] {
   if (!report.total) return ['No page is kept to the owner because of a page it was derived from.'];
   return [
-    `${report.total} page(s) only the owner reads because of a page they were derived from, ${report.newly_hidden} of them readable by others before gbrain followed origins the whole way (marked new):`,
+    `${report.total} page(s) only the owner reads because of a page they were derived from, ${report.newly_hidden} of them new since gbrain follows origins the whole way (marked new):`,
     ...report.pages.map(p => `  ${p.source_id}:${p.slug}  ${p.path.length ? `<- ${p.path.join(' <- ')}  (${REASONS[p.reason]})` : `(${REASONS[p.reason]})`}${p.newly_hidden ? '  new' : ''}`),
     ...(report.truncated ? [`  ... ${report.total - report.pages.length} more: raise --limit (up to ${MAX_LIMIT}) or name one --source.`] : []),
     'To open one, check that its text holds nothing from the private page, then take the first page shown after it out of its derived_from. An extracted atom or synthesized page has no such field: it opens when its source page does.',

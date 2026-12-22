@@ -834,7 +834,7 @@ export function hiddenByLineageSql(p: string): string {
 
 /**
  * The lineage part of the rule before migration v360: only an origin with `visibility: private`, one step back, and a
- * rename followed for atoms alone. It decides no read; hiddenByLineageSql pages that it leaves open are what the wider rule hides.
+ * rename followed for atoms alone. It decides no read; it only marks the hiddenByLineageSql pages that the wider rule added.
  */
 export function hiddenBeforeLineageWalkSql(p: string): string {
   const declared = (d: string) => `(CASE WHEN jsonb_typeof(${d}.frontmatter->'derived_from') IN ('array', 'string') THEN EXISTS (

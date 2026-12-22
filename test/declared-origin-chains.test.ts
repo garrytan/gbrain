@@ -7,14 +7,18 @@
  *    Life Chronicle events and synthesized concepts. Loops end, and a lineage past LINEAGE_NAME_LIMIT names is private.
  *    A purge of a renamed origin labels the derived page first, on an explicit purge and on expiry. Clearing a label
  *    names every page down the chain that the clear would expose, and a page in Git keeps its place class. `gbrain access
- *    derived` lists the pages the owner alone reads for this reason. The SQL function and the inline rule agree.
+ *    derived` lists the pages the owner alone reads for this reason, and doctor counts them on the brain host only. The SQL function and the inline rule agree.
  * 2. Fails when: one of those reads opens, a page whose origins are all public (or never existed) is hidden, the owner's
  *    local reads change, or the visibility.honor_aliases opt-out is ignored.
  * 3. Real seams: dispatchToolCall with remote: true, the sync rename (renamePageOntoSlug), delete_page and the expiry
  *    purge, privacyClass, windowDependents; PGLite and (with DATABASE_URL) Postgres.
  */
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import { countDerivedHidden } from '../src/commands/access-derived.ts';
 import { runAccess } from '../src/commands/access.ts';
+import type { Check } from '../src/commands/doctor.ts';
+import { derivedPagesOwnerOnlyEntry } from '../src/commands/doctor/checks/derived-pages-owner-only.ts';
+import type { DoctorContext } from '../src/commands/doctor/context.ts';
 import { renamePageOntoSlug } from '../src/commands/sync/rename-collision.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
@@ -175,6 +179,16 @@ for (const backend of testBackends()) {
       expect(JSON.parse(await run('--json'))).toEqual({ total: 5, newly_hidden: 4, pages: all, truncated: false });
       expect(JSON.parse(await run('--json', '--limit', '2'))).toEqual({ total: 5, newly_hidden: 4, pages: all.slice(0, 2), truncated: true });
       expect(await run()).toContain(`${s}:notes/from-moved  <- notes/moved <- archive/moved  (visibility: private)  new`);
+      const doctor = async (remote: boolean) => (await derivedPagesOwnerOnlyEntry.run({ engine, remote } as unknown as DoctorContext) as Check[])[0]!;
+      const { total, newly_hidden } = await countDerivedHidden(engine);
+      expect([total >= 5, newly_hidden >= 4]).toEqual([true, true]);
+      const local = await doctor(false);
+      expect(local).toMatchObject({ name: 'derived_pages_owner_only', status: 'ok', details: { total, newly_hidden } });
+      expect(local.message).toContain(`${total} page(s) are read only by the owner`);
+      expect(local.message).toContain('gbrain access derived');
+      const far = await doctor(true);
+      expect(far.message).not.toMatch(/\d/);
+      expect(far.details?.total).toBeUndefined();
     }, 120_000);
 
     test('the SQL function (v360) and the inline form hide the same pages', async () => {
