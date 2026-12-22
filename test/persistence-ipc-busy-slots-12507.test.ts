@@ -1,0 +1,150 @@
+/**
+ * #12507: the owner socket's slots. A request waiting for its own commit must not use up the slots new callers need to be
+ * read, and a caller the listener cannot take gets a typed refusal that proves it was not admitted, never a bare close
+ * (which a client can only report as an unknown submission).
+ */
+import { afterEach, expect, test } from 'bun:test';
+import { once } from 'node:events';
+import { mkdtempSync, rmSync } from 'node:fs';
+import net, { type Socket } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  PERSISTENCE_IPC_MAX_CONNECTIONS, PERSISTENCE_LISTENER_CAPACITY, PersistenceIpcTransportError, requestPersistenceCapabilities, requestPersistenceOperation,
+  requestPersistenceProjectionStatus, startPersistenceIpcServer, type PersistenceIpcBinding, type PersistenceIpcRequest,
+} from '../src/core/persistence/ipc.ts';
+import { OperationError, provesNotAdmitted } from '../src/core/ops/contract.ts';
+
+const BRAIN = '10000000-0000-4000-8000-000000000001';
+const uuid = (n: number) => `20000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const dirs: string[] = [];
+const bindings: PersistenceIpcBinding[] = [];
+
+afterEach(async () => {
+  for (const binding of bindings.splice(0)) {
+    const closed = binding.server.listening ? once(binding.server, 'close') : Promise.resolve();
+    binding.close();
+    await closed;
+  }
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+function socketPath(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'gbrain-ipc-slots-'));
+  dirs.push(dir);
+  return join(dir, 'write.sock');
+}
+const write = (n: number, extra: Partial<PersistenceIpcRequest> = {}): PersistenceIpcRequest => ({
+  version: 1, kind: 'operation', brain_id: BRAIN, operation: 'put_page', params: { request_id: uuid(n), slug: 'example', content: 'Example' },
+  registration: { id: '30000000-0000-4000-8000-000000000001', credential: 'a'.repeat(64), lane: 'cli' }, routing: { source: null, cwd: tmpdir() }, ...extra,
+});
+
+/** An owner whose requests run until released, with what it dispatched in order. */
+async function heldOwner() {
+  const path = socketPath();
+  const dispatched: PersistenceIpcRequest[] = [];
+  const release: Array<() => void> = [];
+  let holding = true;
+  const binding = await startPersistenceIpcServer(path, {
+    brainId: BRAIN, projectionStatus: async () => ({ pending: 0, failed: 0, oldest_age_seconds: null }),
+    dispatch: async request => {
+      dispatched.push(request);
+      if (holding) await new Promise<void>(resolve => release.push(resolve));
+      return { id: request.params.request_id };
+    },
+  });
+  bindings.push(binding!);
+  const full = Array.from({ length: PERSISTENCE_IPC_MAX_CONNECTIONS }, (_, i) => requestPersistenceOperation(path, write(i)));
+  while (dispatched.length < PERSISTENCE_IPC_MAX_CONNECTIONS) await Bun.sleep(5);
+  return { path, dispatched, full, releaseOne: () => release.shift()!(), releaseAll: () => { holding = false; for (const done of release.splice(0)) done(); } };
+}
+
+test('with every request slot running, a capabilities probe is answered and a ninth write waits for a slot and runs once', async () => {
+  const owner = await heldOwner();
+  expect((await requestPersistenceCapabilities(owner.path)).brain_id).toBe(BRAIN);
+  let settled = false;
+  const ninth = requestPersistenceOperation(owner.path, write(9), 10_000).finally(() => { settled = true; });
+  await Bun.sleep(150);
+  expect(settled).toBe(false);
+  expect(owner.dispatched).toHaveLength(PERSISTENCE_IPC_MAX_CONNECTIONS);
+  owner.releaseOne();
+  while (owner.dispatched.length === PERSISTENCE_IPC_MAX_CONNECTIONS) await Bun.sleep(5);
+  owner.releaseAll();
+  expect(await ninth).toEqual({ id: uuid(9) });
+  await Promise.all(owner.full);
+  expect(owner.dispatched.filter(r => r.params.request_id === uuid(9))).toHaveLength(1);
+});
+
+test('when no slot frees, the write ends with a typed refusal that proves it was not admitted', async () => {
+  const owner = await heldOwner();
+  const error = await requestPersistenceOperation(owner.path, write(9), 600).then(() => null, e => e);
+  expect(error).toBeInstanceOf(OperationError);
+  expect(provesNotAdmitted(error)).toBe(true);
+  expect((error as OperationError).toJSON()).toMatchObject({ error: 'queue_capacity', detail: PERSISTENCE_LISTENER_CAPACITY, not_admitted: true, retryable: true, request_id: uuid(9) });
+  const status = await requestPersistenceProjectionStatus(owner.path, 600).then(() => null, e => e);
+  expect(status).toMatchObject({ code: 'queue_capacity', detail: PERSISTENCE_LISTENER_CAPACITY });
+  owner.releaseAll();
+  await Promise.all(owner.full);
+  expect(owner.dispatched.some(r => r.params.request_id === uuid(9))).toBe(false);
+});
+
+test('a write admitted late asks the owner to wait only for what is left of its deadline', async () => {
+  const owner = await heldOwner();
+  const ninth = requestPersistenceOperation(owner.path, write(9, { write_wait_ms: 5_000 }), 20_000);
+  await Bun.sleep(1_200);
+  owner.releaseAll();
+  await ninth;
+  await Promise.all(owner.full);
+  const wait = owner.dispatched.find(r => r.params.request_id === uuid(9))!.write_wait_ms!;
+  expect(wait).toBeLessThan(4_500);
+  expect(wait).toBeGreaterThan(0);
+});
+
+test('more callers at once than the listener reads all get an answer', async () => {
+  const path = socketPath();
+  let running = 0;
+  let most = 0;
+  bindings.push((await startPersistenceIpcServer(path, { brainId: BRAIN, dispatch: async request => {
+    most = Math.max(most, ++running);
+    await Bun.sleep(10);
+    running--;
+    return { id: request.params.request_id };
+  } }))!);
+  const answers = await Promise.all(Array.from({ length: 60 }, (_, i) => requestPersistenceOperation(path, write(i))));
+  expect(answers).toEqual(Array.from({ length: 60 }, (_, i) => ({ id: uuid(i) })));
+  expect(most).toBeLessThanOrEqual(PERSISTENCE_IPC_MAX_CONNECTIONS);
+});
+
+test('an answer lost after admission is still unknown and is never sent again', async () => {
+  const path = socketPath();
+  let dispatches = 0;
+  bindings.push((await startPersistenceIpcServer(path, { brainId: BRAIN, dispatch: async () => { dispatches++; bindings[0]!.close(); return {}; } }))!);
+  const error = await requestPersistenceOperation(path, write(1), 2_000).then(() => null, e => e);
+  expect(error).toBeInstanceOf(PersistenceIpcTransportError);
+  expect((error as PersistenceIpcTransportError).toJSON()).toMatchObject({ submission_status: 'unknown', request_id: uuid(1) });
+  expect(dispatches).toBe(1);
+});
+
+test('a caller past the unread-frame slots reads the refusal even though its own frame is never read', async () => {
+  const path = socketPath();
+  bindings.push((await startPersistenceIpcServer(path, { brainId: BRAIN, dispatch: async () => ({}) }))!);
+  const slow: Socket[] = [];
+  for (let i = 0; i < PERSISTENCE_IPC_MAX_CONNECTIONS; i++) {
+    const socket = net.createConnection(path);
+    slow.push(socket);
+    await once(socket, 'connect');
+    socket.write('{"version":1');
+  }
+  const refused = net.createConnection({ path, allowHalfOpen: true });
+  let answer = '';
+  refused.on('error', () => {});
+  refused.on('data', data => { answer += data; });
+  await once(refused, 'connect');
+  refused.write('x'.repeat(4096)); // and never ends its side
+  const closedInTime = await Promise.race([once(refused, 'end').then(() => true), Bun.sleep(10_000).then(() => false)]);
+  expect(closedInTime).toBe(true);
+  expect(slow.every(socket => !socket.destroyed)).toBe(true);
+  refused.destroy();
+  for (const socket of slow) socket.destroy();
+  expect(JSON.parse(answer)).toMatchObject({ ok: false, error: { error: 'queue_capacity', not_admitted: true } });
+}, 15_000);

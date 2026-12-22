@@ -1318,7 +1318,12 @@ export async function runForget(engine: BrainEngine | (() => Promise<BrainEngine
       similar_active?: { candidates?: Array<{ fact_id: string; similarity: number }>; next?: string };
       stale_compiled_views?: Array<{ path: string; command: string; cwd: string }>;
     };
-    if (delegated.handled) result = delegated.result as typeof result;
+    let notices: string | undefined;
+    if (delegated.handled) {
+      const shown = (await import('../cli/op-notices.ts')).withCommandNotices('forget', delegated.result, json, delegated.meta);
+      result = shown.result as typeof result;
+      notices = shown.stderr;
+    }
     else {
       const connected = typeof engine === 'function' ? await engine() : engine;
       const sourceId = await resolveSourceId(connected, source);
@@ -1342,6 +1347,7 @@ export async function runForget(engine: BrainEngine | (() => Promise<BrainEngine
         process.stderr.write(formatStaleCompiledViewsWarning(result.stale_compiled_views));
       }
     }
+    if (notices) process.stderr.write(notices);
   } catch (error) {
     if (await reportPersistenceCliError(error, json)) return;
     throw error;

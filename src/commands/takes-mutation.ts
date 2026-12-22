@@ -11,6 +11,7 @@ import { parseMutationPrecondition } from '../core/persistence/preconditions.ts'
 import { isWriteReceipt } from '../core/persistence/types.ts';
 import { currentCliWriteWait } from '../core/persistence/write-wait.ts';
 import { maybeDelegateLocalOperation } from '../core/persistence/local-client.ts';
+import { withCommandNotices } from '../cli/op-notices.ts';
 import { resolveSourceId } from '../core/source-resolver.ts';
 import { callRemoteTool, unpackToolResult } from '../core/mcp-client.ts';
 import { setCliExitVerdict, writeStdoutFinal } from '../core/cli-force-exit.ts';
@@ -107,6 +108,7 @@ export async function runTakesMutation(engine: BrainEngine | (() => Promise<Brai
     requestId = params.request_id as string;
     const config = configOverride ?? loadConfig(), cli = getCliOptions();
     let result: Record<string, unknown>;
+    let notices: string | undefined;
     if (isThinClient(config)) {
       if (operation === 'takes_remove') throw invalid('takes remove runs only on the brain host.',
         'Run gbrain takes remove on the brain host; a remote connection cannot remove takes.');
@@ -121,7 +123,11 @@ export async function runTakesMutation(engine: BrainEngine | (() => Promise<Brai
       const delegated = await maybeDelegateLocalOperation(operation, params, config, {
         brain: cli.brain, source: parsed.sourceId ?? null, timeoutMs: cli.timeoutMs ?? undefined,
       });
-      if (delegated.handled) result = delegated.result as Record<string, unknown>;
+      if (delegated.handled) {
+        const shown = withCommandNotices(operation, delegated.result, parsed.json, delegated.meta);
+        result = shown.result as Record<string, unknown>;
+        notices = shown.stderr;
+      }
       else {
         const connected = typeof engine === 'function' ? await engine() : engine;
         const { operations } = await import('../core/operations.ts');
@@ -146,6 +152,7 @@ export async function runTakesMutation(engine: BrainEngine | (() => Promise<Brai
       else if (operation === 'takes_remove') console.log(`Removed take #${row} from ${params.slug}.`);
       else console.log(`Resolved take #${row} on ${params.slug}: quality=${params.quality}.`);
     }
+    if (notices) process.stderr.write(notices);
   } catch (error) {
     if (!await reportPersistenceCliError(error, args.includes('--json'))) {
       console.error(error instanceof Error ? error.message : String(error)); setCliExitVerdict(1);
@@ -180,7 +187,12 @@ export async function runTakesRebuild(engine: BrainEngine | (() => Promise<Brain
       brain: cli.brain, source: sourceId ?? null, timeoutMs: cli.timeoutMs ?? undefined,
     });
     let result: { source_id: string; pagesScanned: number; takesUpserted: number; warnings: string[] };
-    if (delegated.handled) result = delegated.result as typeof result;
+    let notices: string | undefined;
+    if (delegated.handled) {
+      const shown = withCommandNotices('takes_rebuild', delegated.result, json, delegated.meta);
+      result = shown.result as typeof result;
+      notices = shown.stderr;
+    }
     else {
       const connected = typeof engine === 'function' ? await engine() : engine;
       const { operations } = await import('../core/operations.ts');
@@ -196,6 +208,7 @@ export async function runTakesRebuild(engine: BrainEngine | (() => Promise<Brain
       for (const warning of result.warnings) console.error(`[takes rebuild] ${warning}`);
       console.log(`Rebuilt ${result.takesUpserted} take row(s) on ${slug} from its takes fence.`);
     }
+    if (notices) process.stderr.write(notices);
     if (result.pagesScanned === 0 || result.warnings.length) setCliExitVerdict(1);
   } catch (error) {
     if (!await reportPersistenceCliError(error, json)) {

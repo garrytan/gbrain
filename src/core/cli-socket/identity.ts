@@ -214,11 +214,22 @@ export function cliSocketIdentityMismatch(serve: CliSocketIdentity, cli: CliSock
 
 /** Null when two read-behavior environments answer a read alike; otherwise the first variable or provider key that differs, named without its value. */
 export function behaviorEnvMismatch(serve: BehaviorEnv, cli: BehaviorEnv): string | null {
-  const names = [...new Set([...Object.keys(serve.values), ...Object.keys(cli.values)])].sort();
-  for (const name of names) if (serve.values[name] !== cli.values[name]) return `env ${name}`;
-  const keys = [...new Set([...serve.credentials, ...cli.credentials])].sort();
-  for (const name of keys) if (serve.credentials.includes(name) !== cli.credentials.includes(name)) return `provider key ${name}`;
-  return null;
+  const [first] = behaviorEnvDifferences(serve, cli);
+  return first ? `${first.credential ? 'provider key' : 'env'} ${first.name}` : null;
+}
+
+/** One variable two read-behavior environments disagree on, and which side sets it. */
+export interface BehaviorEnvDifference { name: string; credential: boolean; inServe: boolean; inCli: boolean }
+
+/** Every difference, settings before provider keys; `providers: false` (a read that calls no provider, #12508) compares READ_BEHAVIOR_ENV alone. */
+export function behaviorEnvDifferences(serve: BehaviorEnv, cli: BehaviorEnv, opts: { providers?: boolean } = {}): BehaviorEnvDifference[] {
+  const providers = opts.providers !== false;
+  const names = [...new Set([...Object.keys(serve.values), ...Object.keys(cli.values)])].sort()
+    .filter(name => serve.values[name] !== cli.values[name] && (providers || READ_BEHAVIOR_ENV.includes(name)));
+  const keys = providers ? [...new Set([...serve.credentials, ...cli.credentials])].sort()
+    .filter(name => serve.credentials.includes(name) !== cli.credentials.includes(name)) : [];
+  return [...names.map(name => ({ name, credential: false, inServe: serve.values[name] !== undefined, inCli: cli.values[name] !== undefined })),
+    ...keys.map(name => ({ name, credential: true, inServe: serve.credentials.includes(name), inCli: cli.credentials.includes(name) }))];
 }
 
 /** True when `value` has the shape of a CliSocketIdentity (the request validator's check). */

@@ -40,6 +40,7 @@ import { detectBinaryNullByte, detectBinarySignature } from '../../core/capture-
 import { readStdinPayload } from '../../core/stdin-read.ts';
 import { finishCliTeardown, jsonRequested, setCliExitVerdict, writeStdoutFinal } from '../../core/cli-force-exit.ts';
 import { usageError, writeCliError } from '../cli-error.ts';
+import { captureOpNotice, withCommandNotices } from '../op-notices.ts';
 import { callRemoteTool, stringUploadBody, toolCallFrameBytes, unpackToolResult, uploadPageBody, type UploadBody, type UploadToolCall } from '../../core/mcp-client.ts';
 
 /** The smallest inbound cap any transport has (legacy HTTP, 1 MiB) less the 4 KiB envelope reserve: a request this size reaches every brain. */
@@ -52,6 +53,8 @@ export interface PageWriteCaller {
   thin: boolean;
   call: UploadToolCall;
   transient(error: unknown): boolean;
+  /** Puts the last call's notices on the receipt this command prints (withCommandNotices); a thin client's stay as its host sent them. */
+  withNotices(tool: string, doc: unknown, json: boolean): { result: unknown; stderr?: string };
   close(): Promise<void>;
 }
 
@@ -70,6 +73,7 @@ export function pageWriteCaller(connect: () => Promise<BrainEngine>, source: str
   if (isThinClient(cfg)) {
     return {
       thin: true,
+      withNotices: (_tool, doc) => ({ result: doc }),
       call: async (tool, args) => {
         const raw = await callRemoteTool(cfg!, tool, { ...args, ...(source ? { source_id: source } : {}) }, { timeoutMs: cli.timeoutMs ?? 120_000, writeWaitMs });
         return unpackToolResult<Record<string, unknown>>(raw);
@@ -81,12 +85,14 @@ export function pageWriteCaller(connect: () => Promise<BrainEngine>, source: str
   let engine: BrainEngine | undefined;
   let resolvedSource: { sourceId: string; localSourceImplicit: boolean; localSourceFromCheckout: boolean } | undefined;
   let canonicalChecked = false;
+  let meta: Record<string, unknown> | undefined;
   return {
     thin: false,
+    withNotices: (tool, doc, json) => withCommandNotices(tool, doc, json, meta),
     call: async (tool, args) => {
       const wire = { ...args };
       const delegated = await maybeDelegateLocalOperation(tool, wire, cfg, { brain: cli.brain, source, timeoutMs: cli.timeoutMs ?? undefined, writeWaitMs });
-      if (delegated.handled) return delegated.result as Record<string, unknown>;
+      if (delegated.handled) { meta = delegated.meta; return delegated.result as Record<string, unknown>; }
       engine ??= await connect();
       const enforced = process.env.GBRAIN_ENFORCED_MEMBER !== undefined;
       if (resolvedSource === undefined) {
@@ -107,6 +113,7 @@ export function pageWriteCaller(connect: () => Promise<BrainEngine>, source: str
       return await replayWhilePending(() => handleToolCall(engine!, tool, wire, {
         sourceId: resolvedSource!.sourceId,
         writeWaitMs,
+        emitNotice: captureOpNotice,
         ...(!enforced && resolvedSource!.localSourceImplicit ? { localSourceImplicit: true } : {}),
         ...(!enforced && resolvedSource!.localSourceFromCheckout ? { localSourceFromCheckout: true } : {}),
       }) as Promise<Record<string, unknown>>, writeWaitMs);
@@ -351,7 +358,9 @@ export async function run(args: string[], ctx: CliDispatchContext): Promise<void
         result = await upload(body, begun);
       }
     }
-    await printAppendReceipt(result, parsed.json);
+    const { result: receipt, stderr } = caller.withNotices('append_page', result, parsed.json);
+    await printAppendReceipt(receipt as Record<string, unknown>, parsed.json);
+    if (stderr) process.stderr.write(stderr);
   } catch (error) {
     await reportFailure(error, 'append', parsed.json, requestId);
   } finally {
@@ -447,8 +456,10 @@ export async function runPutFile(op: { name: string; cliHints?: { stdin?: string
       wait_ms: typeof params.wait_ms === 'number' ? params.wait_ms : Math.min(currentCliWriteWait().waitMs, 30_000),
       ...(typeof params.content_origin === 'string' ? { content_origin: params.content_origin } : {}),
     });
-    const output = opts.format('put_page', result, params);
+    const { result: receipt, stderr } = caller.withNotices('put_page', result, params.json === true);
+    const output = opts.format('put_page', receipt, params);
     if (output) await writeStdoutFinal(output);
+    if (stderr) process.stderr.write(stderr);
   } catch (error) {
     const json = params.json === true || (params.json === undefined && (jsonRequested(['put', ...args]) || jsonRequested(process.argv.slice(2))));
     await reportFailure(error, 'put', json, typeof params.request_id === 'string' ? params.request_id : undefined);

@@ -306,6 +306,7 @@ async function serveBrain(
   // verifyAccessToken with legacy access_tokens fallback (so v0.22.7 callers
   // that used `gbrain auth create` keep working unchanged).
   const isHttp = args.includes('--http');
+  if (engine.kind === 'pglite') (await import('../core/pglite-event-loop.ts')).shareEventLoop(engine);
   // Wakeshift (docs/guides/wakeshift.md): the 5 s wake drainer for stdio and HTTP alike; a no-op tick while reporting back is off.
   const wakeDrain = (await import('../core/wakeshift/drain.ts')).startWakeDrain(engine);
   // #7082: a keyword statement that timed out is re-run in the background so its skip ends once the cache is warm.

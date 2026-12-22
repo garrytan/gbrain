@@ -1,0 +1,35 @@
+/**
+ * #12377: PGlite runs each statement on the main thread and settles it in a microtask, so a call that awaits statements
+ * one after another never returns to the event loop: in `gbrain serve`, no other client is read, no timer fires and
+ * /health waits until it ends. A shared engine gives the loop one turn between statements once it has been held for
+ * EVENT_LOOP_HOLD_MS. A single long statement still holds the thread for its own duration.
+ */
+import { engineKey } from './engine-key.ts';
+
+export const EVENT_LOOP_HOLD_MS = 25;
+
+const shared = new WeakSet<object>();
+
+/** `gbrain serve` only: a CLI command has no second caller to let in. */
+export function shareEventLoop(engine: object): void { shared.add(engineKey(engine)); }
+
+/**
+ * The wait before one statement of `owner`, or undefined for none. Call it while holding PGlite's transaction mutex: a
+ * wait before the mutex would let a later statement overtake a queued one. None inside an open transaction: a caller
+ * that sent its own BEGIN does not hold the mutex between statements, so a request let in here would run, and roll back,
+ * inside that transaction.
+ */
+export function eventLoopTurns(owner: object, inTransaction: () => boolean): () => Promise<void> | undefined {
+  let heldSince: number | undefined;
+  return () => {
+    if (!shared.has(owner)) return undefined;
+    const now = performance.now();
+    if (heldSince === undefined) {
+      heldSince = now;
+      setTimeout(() => { heldSince = undefined; }, 0).unref(); // the loop turned by itself: nothing is being starved
+      return undefined;
+    }
+    if (now - heldSince < EVENT_LOOP_HOLD_MS || inTransaction()) return undefined;
+    return new Promise(resolve => setTimeout(() => { heldSince = undefined; resolve(); }, 0));
+  };
+}
