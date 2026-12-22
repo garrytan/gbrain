@@ -29,8 +29,29 @@ const REDACTED_MARKER_AT_START_RE = /^<REDACTED:[A-Za-z0-9_-]{1,64}(?::ss_[0-9a-
  * else, is still redacted.
  */
 export function exemptGuestWriter<T extends object>(guest: T): T {
-  (guest as Record<symbol, unknown>)[GUEST_STAMP] = true;
+  Object.defineProperty(guest, GUEST_STAMP, { value: true, enumerable: false, configurable: true });
   return guest;
+}
+
+/**
+ * Re-applies module-private guest-writer stamps across a structural clone
+ * (such as `structuredClone` in room marking, which strips symbols).
+ */
+export function preserveGuestStamps(source: unknown, clone: unknown, depth = 0): void {
+  if (depth > MAX_DEPTH || !source || typeof source !== 'object' || !clone || typeof clone !== 'object') return;
+  if ((source as Record<symbol, unknown>)[GUEST_STAMP] === true) {
+    Object.defineProperty(clone, GUEST_STAMP, { value: true, enumerable: false, configurable: true });
+  }
+  if (Array.isArray(source) && Array.isArray(clone)) {
+    const len = Math.min(source.length, clone.length);
+    for (let i = 0; i < len; i++) preserveGuestStamps(source[i], clone[i], depth + 1);
+    return;
+  }
+  for (const key of Object.keys(source)) {
+    if (Object.prototype.hasOwnProperty.call(clone, key)) {
+      preserveGuestStamps((source as Record<string, unknown>)[key], (clone as Record<string, unknown>)[key], depth + 1);
+    }
+  }
 }
 
 export interface RetrievalRedactionOpts {
@@ -95,7 +116,7 @@ export function redactRetrievalOutput<T, M>(results: T[], meta: M, opts: Retriev
       Object.defineProperty(out, key, { value: next, enumerable: true, writable: true, configurable: true });
     }
     if ((value as Record<symbol, unknown>)[GUEST_STAMP] === true) {
-      (out as Record<symbol, unknown>)[GUEST_STAMP] = true;
+      Object.defineProperty(out, GUEST_STAMP, { value: true, enumerable: false, configurable: true });
     }
     copyDeliveredLineMeta(value, out);
     return out;
@@ -155,12 +176,39 @@ export function redactQueryForDiagnostics(query: string): string {
   return plan.claimed.length > 0 ? '' : nfc;
 }
 
+const LOWERCASED_ALIAS_SECRET_PATTERNS: ReadonlyArray<{ name: string; re: RegExp }> = [
+  { name: 'aws_access_key', re: /(^|[^A-Za-z0-9_])((?:AKIA|ASIA)[0-9A-Z]{16})(?![0-9A-Za-z])/gi },
+  { name: 'google_api_key', re: /(^|[^A-Za-z0-9_])(AIza[0-9A-Za-z_-]{35})(?![0-9A-Za-z_-])/gi },
+  { name: 'sendgrid', re: /(^|[^A-Za-z0-9_])(SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,})/gi },
+  { name: 'twilio', re: /(^|[^A-Za-z0-9_])((?:AC|SK)[0-9a-f]{32})(?![0-9A-Za-z])/gi },
+  { name: 'openai', re: /(^|[^A-Za-z0-9_])(sk-None-[A-Za-z0-9_-]{20,})/gi },
+  { name: 'jwt', re: /(^|[^A-Za-z0-9_-])(eyJ[A-Za-z0-9_-]{8,4096}\.[A-Za-z0-9_-]{8,4096}\.[A-Za-z0-9_-]{8,4096})/gi },
+];
+
 /**
- * The registration-time wrapper behind `Operation.outputRedaction`: a
- * retrieval op's whole response (early returns included) passes through the
- * uncapped redactor; `localVerbatim` keys stay raw for the trusted local CLI.
- * Every other policy returns the handler unchanged.
+ * Case-insensitive secret scan restricted to lowercased alias and cursor fields
+ * where uppercase vendor prefixes (e.g. AKIA/ASIA/AIza/SG./AC/SK/eyJ) were
+ * lowercased at storage time. Never applied to ordinary prose or page bodies.
  */
+export function redactLowercasedAliasText(text: string): string {
+  let out = text;
+  for (const { name, re } of LOWERCASED_ALIAS_SECRET_PATTERNS) {
+    re.lastIndex = 0;
+    out = out.replace(re, (_m, lead: string) => `${lead}<REDACTED:${name}>`);
+  }
+  return out;
+}
+
+export function redactLowercasedAliasValue<T>(value: T, depth = 0): T {
+  if (depth > MAX_DEPTH) return value;
+  if (typeof value === 'string') return redactLowercasedAliasText(value) as T;
+  if (!value || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map(item => redactLowercasedAliasValue(item, depth + 1)) as T;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value)) out[k] = redactLowercasedAliasValue(v, depth + 1);
+  return out as T;
+}
+
 /** True when an operation's policy routes stored-text outputs through retrieval redaction. */
 export function isRetrievalRedactedPolicy(
   policy: Operation['outputRedaction'],
@@ -174,6 +222,19 @@ export function redactionAltersValue(value: unknown): boolean {
   return JSON.stringify(redacted) !== JSON.stringify(value);
 }
 
+/** True when standard redaction OR lowercased alias-pattern redaction alters the value. */
+export function redactionAltersAliasValue(value: unknown): boolean {
+  if (redactionAltersValue(value)) return true;
+  const aliasRedacted = redactLowercasedAliasValue(value);
+  return JSON.stringify(aliasRedacted) !== JSON.stringify(value);
+}
+
+/**
+ * The registration-time wrapper behind `Operation.outputRedaction`: a
+ * retrieval op's whole response (early returns included) passes through the
+ * uncapped redactor; `localVerbatim` keys stay raw for the trusted local CLI.
+ * Every other policy returns the handler unchanged.
+ */
 export function withOutputRedaction(op: Pick<Operation, 'handler' | 'outputRedaction'>): Operation['handler'] {
   const { handler, outputRedaction: policy } = op;
   if (!isRetrievalRedactedPolicy(policy)) return handler;

@@ -675,5 +675,83 @@ for (const kind of testBackends()) {
         engine.readLinkContextOriginPages = origRead2;
       }
     });
+
+    test('p5:adversarial-native#4: long typed-chain traverse_graph pages losslessly under 50k chars via cursor and rejects mismatched cursors', async () => {
+      const tag = randomUUID().slice(0, 8);
+      const anchor = `people/chain-anchor-${tag}`;
+      const anchorLines: string[] = ['# Chain Anchor', ''];
+      const expectedTargets = new Set<string>();
+      const chainLinks: Array<Record<string, unknown>> = [];
+      for (let h = 0; h < 4; h++) {
+        const fund = `companies/chain-fund-${tag}-${h}`;
+        const fundCtx = `chain-fund-ctx-${h} ` + 'partner-affiliation-context-summary '.repeat(10) + `[[${fund}]]`;
+        anchorLines.push(fundCtx);
+        const portfolioLines: string[] = [`# Chain Fund ${h}`, ''];
+        chainLinks.push({ from_slug: anchor, to_slug: fund, link_type: 'works_at', context: fundCtx, link_source: 'markdown', from_source_id: 'default', to_source_id: 'default' });
+        for (let c = 0; c < 30; c++) {
+          const idx = h * 30 + c;
+          const company = `companies/chain-co-${tag}-${String(idx).padStart(3, '0')}`;
+          expectedTargets.add(company);
+          const coCtx = `chain-invested-ctx-${idx} ` + 'series-a-investment-memo-detail '.repeat(12) + `[[${company}]]`;
+          portfolioLines.push(coCtx);
+          await engine.putPage(company, { title: `Chain Co ${idx}`, type: 'company' as never, compiled_truth: `# Chain Co ${idx}\n`, timeline: '', frontmatter: {}, source_path: `${company}.md` });
+          chainLinks.push({ from_slug: fund, to_slug: company, link_type: 'invested_in', context: coCtx, link_source: 'markdown', from_source_id: 'default', to_source_id: 'default' });
+        }
+        await engine.putPage(fund, { title: `Chain Fund ${h}`, type: 'company' as never, compiled_truth: portfolioLines.join('\n') + '\n', timeline: '', frontmatter: {}, source_path: `${fund}.md` });
+      }
+      await engine.putPage(anchor, { title: 'Chain Anchor', type: 'person' as never, compiled_truth: anchorLines.join('\n') + '\n', timeline: '', frontmatter: {}, source_path: `${anchor}.md` });
+      await engine.addLinksBatch(chainLinks as never);
+
+      const hops = [
+        { link_type: 'works_at', toward: 'object' },
+        { link_type: 'invested_in', toward: 'object' },
+      ];
+      const collected: string[] = [];
+      let cursor: string | undefined;
+      let firstCursor: string | undefined;
+      let pages = 0;
+      do {
+        pages++;
+        expect(pages).toBeLessThanOrEqual(12);
+        const res = await callRaw('bob', 'traverse_graph', { slug: anchor, hops, ...(cursor ? { cursor } : {}) });
+        expect(res.isError).not.toBe(true);
+        expect(totalVisibleChars(res)).toBeLessThan(MCP_COMPACT_CUTOFF_CHARS);
+        const body = JSON.parse(res.content[0]!.text) as {
+          answers: Array<{ slug: string }>;
+          paths: Array<{ nodes: string[]; edges: Array<{ context: string | null }> }>;
+          truncated?: boolean;
+          next_cursor?: string;
+        };
+        expect(body.answers.length).toBeGreaterThan(0);
+        expect(body.paths.length).toBe(body.answers.length);
+        for (const a of body.answers) collected.push(a.slug);
+        cursor = body.next_cursor;
+        if (pages === 1) {
+          expect(body.truncated).toBe(true);
+          expect(typeof cursor).toBe('string');
+          firstCursor = cursor;
+        }
+      } while (cursor);
+
+      expect(pages).toBeGreaterThanOrEqual(2);
+      expect(collected.length).toBe(expectedTargets.size);
+      expect(new Set(collected).size).toBe(expectedTargets.size);
+      for (const slug of expectedTargets) expect(collected).toContain(slug);
+
+      // Explicit limit paging also works and mismatched hops cursor fails with link_cursor_invalid
+      const limited = await callRaw('bob', 'traverse_graph', { slug: anchor, hops, limit: 10 });
+      expect(limited.isError).not.toBe(true);
+      const limitedBody = JSON.parse(limited.content[0]!.text) as { answers: unknown[]; next_cursor?: string };
+      expect(limitedBody.answers.length).toBe(10);
+      expect(typeof limitedBody.next_cursor).toBe('string');
+
+      const mismatch = await callRaw('bob', 'traverse_graph', {
+        slug: anchor,
+        hops: [{ link_type: 'invested_in', toward: 'object' }],
+        cursor: firstCursor!,
+      });
+      expect(mismatch.isError).toBe(true);
+      expect(JSON.parse(mismatch.content[0]!.text).code).toBe('link_cursor_invalid');
+    });
   });
 }

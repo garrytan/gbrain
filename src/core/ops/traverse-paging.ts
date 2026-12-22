@@ -10,6 +10,14 @@
 import { createHash } from 'node:crypto';
 import type { Action } from '../agent-output.ts';
 import type { GraphPath, PageReadPolicy } from '../types.ts';
+import {
+  chainStoredEdge,
+  presentEdgeContext,
+  type ChainDiagnostics,
+  type ChainEvidenceEdge,
+  type ChainHop,
+  type RelationalChainRow,
+} from '../search/relational-chain.ts';
 import { LINK_READ_REMOTE_MAX_CHARS, TRAVERSE_PATH_ROW_CAP } from '../engine-constants.ts';
 import {
   LINK_CONTEXT_PAGE_BOUND,
@@ -283,36 +291,224 @@ function finalizeTraversePage(
   return [...rows.slice(0, -1), { ...rows[rows.length - 1]!, truncated: true, next_cursor: nextCursor }];
 }
 
-/** Keep remote `traverse_graph` `hops` chain replies cleanly under 50,000 UTF-16 chars. */
-export function capTraverseChainResult<T extends { answers: unknown[]; paths: unknown[] }>(
+function chainBindingOf(
+  slug: string,
+  hops: readonly ChainHop[],
+  policy: PageReadPolicy,
+  temporalKey: string,
+): string {
+  const scope = [policy.sourceId ?? null, policy.sourceIds ?? null, policy.excludePrivate === true];
+  return createHash('sha256')
+    .update(JSON.stringify(['traverse_graph:chain', slug, hops, temporalKey, ...scope]))
+    .digest('hex')
+    .slice(0, 16);
+}
+
+function chainRestartArgs(p: Record<string, unknown>, slug: string): Record<string, unknown> {
+  return {
+    slug,
+    hops: p.hops,
+    ...(p.source_id !== undefined ? { source_id: p.source_id } : {}),
+    ...(p.all_sources === true ? { all_sources: true } : {}),
+    ...(p.status !== undefined ? { status: p.status } : {}),
+    ...(p.as_of !== undefined ? { as_of: p.as_of } : {}),
+    ...(p.during !== undefined ? { during: p.during } : {}),
+    ...(p.limit !== undefined ? { limit: p.limit } : {}),
+  };
+}
+
+/** Validate optional `limit` and `cursor` parameters for typed-chain `traverse_graph` (`hops`). */
+export function parseTraverseChainListing(
   ctx: OperationContext,
-  result: T,
-): T {
-  if (ctx.remote === false || ctx.thinClient === true || isEnforcedMemberContext(ctx)) return result;
-  if (JSON.stringify(result).length + result.answers.length * ROOM_OVERHEAD_PER_ROW <= LINK_READ_REMOTE_MAX_CHARS) {
-    return result;
+  p: Record<string, unknown>,
+  opts: {
+    slug: string;
+    hops: readonly ChainHop[];
+    policy: PageReadPolicy;
+    temporalKey: string;
+  },
+): TraverseListing {
+  let limit: number | undefined;
+  if (p.limit !== undefined && p.limit !== null) {
+    const n = typeof p.limit === 'string' ? Number(p.limit) : p.limit;
+    if (!(typeof n === 'number' && Number.isSafeInteger(n) && n >= 1 && n <= TRAVERSE_PATH_ROW_CAP)) {
+      throw invalidParam(
+        ctx,
+        'traverse_graph',
+        'limit',
+        `traverse_graph: limit must be an integer from 1 to ${TRAVERSE_PATH_ROW_CAP}.`,
+        { example: 100 },
+      );
+    }
+    limit = n;
   }
-  const answers = [...result.answers];
-  const paths = [...result.paths];
-  while (answers.length > 1) {
-    answers.pop();
-    paths.pop();
-    const candidate = { ...result, answers, paths };
-    if (JSON.stringify(candidate).length + answers.length * ROOM_OVERHEAD_PER_ROW <= LINK_READ_REMOTE_MAX_CHARS) {
-      ctx.emitNotice?.({
-        code: 'listing_truncated',
-        kind: 'info',
-        why: `traverse_graph returned ${answers.length} of ${result.answers.length} chain answers to stay under the 50,000-char MCP inline limit.`,
-      });
-      return candidate;
+  const binding = chainBindingOf(opts.slug, opts.hops, opts.policy, opts.temporalKey);
+  if (p.cursor === undefined || p.cursor === null) {
+    return { limit, offset: 0, binding };
+  }
+  const offset = decodeCursor(p.cursor, binding);
+  if (offset === null) {
+    throw opError(
+      'link_cursor_invalid',
+      'traverse_graph: cursor is not one this typed chain returned (different slug, hops, filters, or source scope).',
+      'Restart traverse_graph with the same hops and parameters and no cursor, then pass each next_cursor unchanged.',
+      {
+        legacy_error: 'invalid_params',
+        fix: {
+          mcp: { tool: 'traverse_graph', arguments: chainRestartArgs(p, opts.slug) },
+          consent: [],
+          actor: 'agent',
+          requires_exclusive: false,
+          why: 'Restarts the typed chain from its first page with the same parameters and no cursor; pass each next_cursor unchanged.',
+        },
+      },
+    );
+  }
+  return { limit, offset, binding };
+}
+
+function sortChainAnswersDeterministically(answers: readonly RelationalChainRow[]): RelationalChainRow[] {
+  return [...answers].sort((a, b) =>
+    (b.score - a.score)
+    || (b.path_count - a.path_count)
+    || compareCodeUnits(a.source_id, b.source_id)
+    || compareCodeUnits(a.slug, b.slug),
+  );
+}
+
+/**
+ * Verify edge contexts in bounded <= LINK_CONTEXT_PAGE_BOUND batches and pack
+ * typed-chain answers/paths in one linear pass under the remote MCP 50k limit,
+ * returning cursor continuation so callers can reach every chain answer.
+ */
+export async function pageAndVerifyTraverseChain(
+  ctx: OperationContext,
+  p: Record<string, unknown>,
+  rawAnswers: readonly RelationalChainRow[],
+  opts: {
+    slug: string;
+    policy: PageReadPolicy;
+    listing: TraverseListing;
+    diagnostics: ChainDiagnostics;
+    ignored: readonly string[];
+    remote: boolean;
+  },
+): Promise<Record<string, unknown>> {
+  const { slug, policy, listing, diagnostics, ignored, remote } = opts;
+  const sorted = sortChainAnswersDeterministically(rawAnswers);
+  const maxAnswers = listing.limit ?? sorted.length;
+  const enforceCharBudget = remote && ctx.thinClient !== true && !isEnforcedMemberContext(ctx);
+  const allowedSources = allowedSourcesOf(policy);
+
+  const setAside = ignored.length
+    ? {
+        ignored: [...ignored],
+        note: `Walked the hops chain; ignored ${ignored.length > 1 ? `${ignored.slice(0, -1).join(', ')} and ${ignored[ignored.length - 1]}` : ignored[0]}: each hop names its link type and direction (toward), and the chain length is the number of hops.`,
+      }
+    : undefined;
+  const baseShell: Record<string, unknown> = {
+    anchor: slug,
+    answers: [],
+    paths: [],
+    diagnostics,
+    ...(setAside ? { set_aside: setAside } : {}),
+  };
+  const baseOverhead = JSON.stringify(baseShell).length + CURSOR_SUFFIX_OVERHEAD + 64;
+
+  const keptAnswers: Array<{ slug: string; source_id: string; path_count: number; score: number }> = [];
+  const keptPaths: Array<{ nodes: string[]; edges: ChainEvidenceEdge[] }> = [];
+  let usedChars = baseOverhead;
+  let idx = listing.offset;
+  let incomplete = false;
+  let budgetFull = false;
+
+  while (idx < sorted.length && keptAnswers.length < maxAnswers && !budgetFull) {
+    // Accumulate a candidate batch whose total edges stay <= LINK_CONTEXT_PAGE_BOUND
+    // (each batch touches at most 200 distinct origin pages).
+    const batch: RelationalChainRow[] = [];
+    let batchEdges = 0;
+    while (idx < sorted.length && batch.length + keptAnswers.length < maxAnswers) {
+      const candidate = sorted[idx]!;
+      const edgeCount = Math.max(1, candidate.best_path.edges.length);
+      if (batch.length > 0 && batchEdges + edgeCount > VERIFY_STEP_EDGES) break;
+      batch.push(candidate);
+      batchEdges += edgeCount;
+      idx++;
+    }
+    const flatEdges = batch.flatMap(r => r.best_path.edges.map(e => ({ ...e, source_id: r.source_id })));
+    const verified = await worldLinkContextsDetailed(ctx.engine, ctx.remote, flatEdges, chainStoredEdge, { allowedSources });
+    if (verified.incomplete) incomplete = true;
+    const contexts = verified.rows.map(e => e.context);
+    let edgeCursor = 0;
+
+    for (let b = 0; b < batch.length; b++) {
+      const r = batch[b]!;
+      const answerObj = { slug: r.slug, source_id: r.source_id, path_count: r.path_count, score: r.score };
+      const pathEdges: ChainEvidenceEdge[] = r.best_path.edges.map(e => ({
+        ...e,
+        context: presentEdgeContext(contexts[edgeCursor++] ?? null, remote),
+      }));
+      let pathObj = { nodes: r.best_path.nodes, edges: pathEdges };
+      let entryCost = JSON.stringify(answerObj).length + JSON.stringify(pathObj).length + ROOM_OVERHEAD_PER_ROW + 4;
+
+      if (enforceCharBudget && keptAnswers.length > 0 && usedChars + entryCost > LINK_READ_REMOTE_MAX_CHARS) {
+        budgetFull = true;
+        break;
+      }
+      if (enforceCharBudget && keptAnswers.length === 0 && usedChars + entryCost > LINK_READ_REMOTE_MAX_CHARS) {
+        const overflow = usedChars + entryCost - LINK_READ_REMOTE_MAX_CHARS;
+        const trimmedEdges = pathEdges.map(e => {
+          if (typeof e.context !== 'string' || e.context.length <= 256) return e;
+          const keepLen = Math.max(128, e.context.length - Math.ceil(overflow / Math.max(1, pathEdges.length)) - 64);
+          return { ...e, context: e.context.slice(0, safeSplitIndex(e.context, keepLen)) + '…' };
+        });
+        pathObj = { nodes: r.best_path.nodes, edges: trimmedEdges };
+        entryCost = JSON.stringify(answerObj).length + JSON.stringify(pathObj).length + ROOM_OVERHEAD_PER_ROW + 4;
+      }
+
+      keptAnswers.push(answerObj);
+      keptPaths.push(pathObj);
+      usedChars += entryCost;
     }
   }
-  if (answers.length < result.answers.length) {
+
+  if (incomplete) ctx.emitNotice?.(linkContextVerificationIncompleteNotice());
+
+  const nextOffset = listing.offset + keptAnswers.length;
+  const hasMore = nextOffset < sorted.length;
+  const nextCursor = hasMore ? encodeCursor(nextOffset, listing.binding) : undefined;
+  const shouldEmitPagination = listing.offset > 0 || listing.limit !== undefined || nextCursor !== undefined;
+  if (shouldEmitPagination) {
+    ctx.emitResponseMeta?.('pagination', {
+      offset: listing.offset,
+      ...(listing.limit !== undefined ? { limit: listing.limit } : {}),
+      returned: keptAnswers.length,
+      truncated: hasMore,
+      ...(nextCursor ? { next_cursor: nextCursor } : {}),
+    });
+  }
+  if (nextCursor && ctx.remote !== false) {
+    const nextArgs = { ...chainRestartArgs(p, slug), cursor: nextCursor };
     ctx.emitNotice?.({
       code: 'listing_truncated',
       kind: 'info',
-      why: `traverse_graph returned ${answers.length} of ${result.answers.length} chain answers to stay under the 50,000-char MCP inline limit.`,
+      why: `traverse_graph returned ${keptAnswers.length} chain answers and more match; continue with cursor to read the remaining answers.`,
+      fix: {
+        mcp: { tool: 'traverse_graph', arguments: nextArgs },
+        consent: [],
+        actor: 'agent',
+        requires_exclusive: false,
+        why: 'Fetches the next chain answers for the same hops query; keep paging until no next_cursor is returned.',
+      },
     });
   }
-  return { ...result, answers, paths };
+
+  return {
+    anchor: slug,
+    answers: keptAnswers,
+    paths: keptPaths,
+    diagnostics,
+    ...(setAside ? { set_aside: setAside } : {}),
+    ...(nextCursor ? { truncated: true, next_cursor: nextCursor } : {}),
+  };
 }

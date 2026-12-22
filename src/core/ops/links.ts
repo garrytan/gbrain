@@ -8,7 +8,7 @@ import { MANAGED_LINK_SOURCES } from '../links-fence.ts';
 import { backlinkTypeFilter, parseBacklinkType, readBacklinkPage, withLinkPageStatus } from './backlinks-paged.ts';
 import { cutLinkPage, finishLinkPage, linkId, parseLinkListing, reportLinkPage, trimLinksToCharBudget } from './link-paging.ts';
 import { isEnforcedMemberContext } from './read-paging.ts';
-import { capTraverseChainResult, pageAndVerifyTraversePaths, parseTraverseListing } from './traverse-paging.ts';
+import { pageAndVerifyTraverseChain, pageAndVerifyTraversePaths, parseTraverseChainListing, parseTraverseListing } from './traverse-paging.ts';
 /**
  * Links + graph operation cluster — pure move from operations.ts (v0.46.x
  * tranche 1). MANAGED_LINK_SOURCES stays exported (test suite + operations.ts
@@ -624,30 +624,19 @@ async function traverseChain(ctx: OperationContext, p: Record<string, unknown>, 
   const { policy } = await resolveLinkReadScope(ctx, p, 'traverse_graph');
   const temporal = await resolveEdgeTemporal(ctx, p, 'traverse_graph');
   reportTemporal(ctx, 'traverse_graph', p, temporal, null);
+  const temporalKey = temporal.disabled ? 'off' : JSON.stringify([temporal.status ?? null, temporal.asOf ?? null, temporal.during ?? null]);
+  const listing = parseTraverseChainListing(ctx, p, { slug, hops: parsed.hops, policy, temporalKey });
   const anchors = await resolveChainAnchors(ctx.engine, slug, policy);
   const plan: ChainPlan = { hops: parsed.hops, excludeAnchor: false };
   const { rows, diagnostics } = await runRelationalChain(ctx.engine, anchors, plan, temporal.disabled ? policy : { ...policy, temporal });
   const remote = appliesRemoteReadPolicy(ctx.remote);
-  const edge = (e: ChainEvidenceEdge) => ({ ...e, context: presentEdgeContext(e.context, remote) });
   const answers = rows.filter(r => r.role === 'answer');
-  const allowedSources = policy.sourceIds?.length ? policy.sourceIds : policy.sourceId ? [policy.sourceId] : undefined;
-  const verified = await worldLinkContextsDetailed(ctx.engine, ctx.remote,
-    answers.flatMap(r => r.best_path.edges.map(e => ({ ...e, source_id: r.source_id }))), chainStoredEdge, { allowedSources });
-  if (verified.incomplete) ctx.emitNotice?.(linkContextVerificationIncompleteNotice());
-  const contexts = verified.rows.map(e => e.context);
-  let next = 0;
   const rawHops = p.hops as Array<Record<string, unknown>>;
   const status = diagnostics.status;
   const fix = chainFix(slug, status, rawHops, readScopeArgs(p), diagnostics.empty_hop);
   if (status !== 'fired' && fix) ctx.emitNotice?.({ code: 'relational_chain', kind: 'degraded', why: fix.why, fix });
   const ignored = (['depth', 'link_type', 'direction'] as const).filter(k => p[k] !== undefined);
-  return capTraverseChainResult(ctx, {
-    anchor: slug,
-    answers: answers.map(r => ({ slug: r.slug, source_id: r.source_id, path_count: r.path_count, score: r.score })),
-    paths: answers.map(r => ({ nodes: r.best_path.nodes, edges: r.best_path.edges.map(e => edge({ ...e, context: contexts[next++] ?? null })) })),
-    diagnostics,
-    ...(ignored.length ? { set_aside: { ignored, note: `Walked the hops chain; ignored ${ignored.length > 1 ? `${ignored.slice(0, -1).join(', ')} and ${ignored[ignored.length - 1]}` : ignored[0]}: each hop names its link type and direction (toward), and the chain length is the number of hops.` } } : {}),
-  });
+  return pageAndVerifyTraverseChain(ctx, p, answers, { slug, policy, listing, diagnostics, ignored, remote });
 }
 
 /** A CLI flag token built at runtime (the flag-registry generator scans literal flag strings per command). */

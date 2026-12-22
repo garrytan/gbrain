@@ -27,11 +27,9 @@ import {
   widenQuoteFence,
   type UnwrappedProtectedText,
 } from './search-inline-budget.ts';
-import { WHOLE_READ_MAX_RESULT_CHARS } from './tool-defs.ts';
+import { WHOLE_READ_BODY_MAX_CHARS } from '../core/engine-constants.ts';
+export { WHOLE_READ_BODY_MAX_CHARS };
 export { isRetrievalRedactedPolicy, prepareRedactedEgress, sweepRedactedToolBlocks } from './egress-redaction.ts';
-
-/** Body ceiling for multiline whole-read JSON, leaving headroom for notices and room marks under 300,000 chars. */
-export const WHOLE_READ_BODY_MAX_CHARS = WHOLE_READ_MAX_RESULT_CHARS - 20_000;
 
 const ALWAYS_MULTILINE_WHOLE_READ_OPS: ReadonlySet<string> = new Set([
   'get_page',

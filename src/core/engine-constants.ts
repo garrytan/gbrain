@@ -69,3 +69,6 @@ export const LINK_READ_CONTEXT_MAX_CHARS = 2000;
  * notices and room marks attach, keeping total model-visible chars < 50,000.
  */
 export const LINK_READ_REMOTE_MAX_CHARS = 44_000;
+
+/** Body ceiling for multiline whole-read JSON, leaving headroom for notices and room marks under 300,000 chars. */
+export const WHOLE_READ_BODY_MAX_CHARS = 280_000;

@@ -428,6 +428,7 @@ export interface ExcerptResult {
 }
 
 const EXTERNAL_DATA_ENVELOPE_RE = /^((?:\[(?:fence|outside guest|guest|observed|quarantined)[^\n]{0,240}\]\n){0,2})(<external-data\b[^>]{1,240}>\n)([\s\S]*?)(\n<\/external-data>)$/i;
+const EXTERNAL_DATA_OPEN_START_RE = /^(?:\[(?:fence|outside guest|guest|observed|quarantined)[^\n]{0,240}\]\n){0,2}<external-data\b[^>]{1,240}>\n/i;
 const EXTERNAL_DATA_TAG_RE = /<\/?external-data\b/i;
 
 export interface UnwrappedProtectedText {
@@ -497,16 +498,18 @@ export function unwrapProtectedText(
   let hadFence = false;
   let fenceTicks: number | undefined;
 
-  const tryEnvelope = (): boolean => {
+  const tryEnvelope = (): 'matched' | 'corrupt' | 'none' => {
     const envMatch = EXTERNAL_DATA_ENVELOPE_RE.exec(body);
-    if (!envMatch) return false;
+    if (!envMatch) {
+      return EXTERNAL_DATA_OPEN_START_RE.test(body) ? 'corrupt' : 'none';
+    }
     const [, prefixLines, envOpen, inner, envClose] = envMatch;
-    if (EXTERNAL_DATA_TAG_RE.test(inner!)) return false;
+    if (EXTERNAL_DATA_TAG_RE.test(inner!)) return 'corrupt';
     open += (prefixLines ?? '') + envOpen!;
     close = envClose! + close;
     body = inner!;
     hadEnvelope = true;
-    return true;
+    return 'matched';
   };
 
   const tryFence = (): 'matched' | 'corrupt' | 'none' => {
@@ -522,7 +525,9 @@ export function unwrapProtectedText(
   };
 
   // Order A: outer <external-data> wrapping optional inner [quoted ...] fence (projectGetPage / projectFetchText).
-  if (tryEnvelope()) {
+  const outerEnv = tryEnvelope();
+  if (outerEnv === 'corrupt') return null;
+  if (outerEnv === 'matched') {
     const f = tryFence();
     if (f === 'corrupt') return null;
   } else {
@@ -536,12 +541,12 @@ export function unwrapProtectedText(
   body = rest;
 
   if (!hadEnvelope) {
-    tryEnvelope();
+    if (tryEnvelope() === 'corrupt') return null;
   }
 
   if (opts.isQuoted && !hadFence) return null;
   if (opts.isEnveloped && !hadEnvelope) return null;
-  if (EXTERNAL_DATA_TAG_RE.test(body)) return null;
+  if ((hadEnvelope || opts.isEnveloped) && EXTERNAL_DATA_TAG_RE.test(body)) return null;
 
   return { open, body, close, hadEnvelope, hadFence, fenceTicks };
 }
@@ -726,7 +731,13 @@ function compactSearchRow(
       row: {
         ...baseRow,
         chunk_text: '',
-        delivered: { ...restDelivered, truncated: true },
+        evidence_omitted: true,
+        delivered: {
+          ...restDelivered,
+          truncated: true,
+          excerpt_omitted: true,
+          excerpt_omitted_reason: 'protection_wrapper_unrecognized',
+        },
       },
     };
   }

@@ -42,7 +42,7 @@ import { trackSearchArm } from './outcome-telemetry.ts';
 import { loadConfigWithEngine } from '../config.ts';
 import { resolveCjkKeywordDeadlineMs } from './cjk-keyword-deadline.ts';
 import { resolveSearchDateBounds } from './date-bounds.ts';
-import { redactionAltersValue } from './output-redaction.ts';
+import { redactionAltersAliasValue } from './output-redaction.ts';
 import { requestSignal, withRequestSignal } from '../request-signal.ts';
 
 export type SearchMatch = 'hybrid' | 'keyword';
@@ -583,7 +583,7 @@ export async function readKeywordPage(engine: BrainEngine, p: Record<string, unk
       const value = carriedParamValue(key, p[key]);
       if (value !== undefined) out[key] = value;
     }
-    if (redactionAltersValue(out) || (names !== null && redactionAltersValue(names))) return undefined;
+    if (redactionAltersAliasValue(out) || (names !== null && redactionAltersAliasValue(names))) return undefined;
     out.cursor = encodeCursor({ score: row.score, page_id: row.page_id }, shownTo, p, names);
     return out;
   };
