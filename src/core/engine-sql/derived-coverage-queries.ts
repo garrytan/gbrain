@@ -7,12 +7,14 @@ import { inlineRegions } from '../page-body/tail-digest.ts';
 import {
   DERIVED_COVERAGE_PIPELINE_VERSION,
   isContentCoveredOutcome,
-  offerCoversBody,
+  offerMatches,
+  offeredText,
   SKIPPED_CUT_C,
   type DerivedCoverageOutcome,
   type DerivedCoverageRow,
   type DerivedCoverageWritePolicy,
   type DerivedPipeline,
+  type FactsOffer,
 } from './derived-coverage-state.ts';
 
 export const FACTS_DURABLE_SINCE_KEY = 'derived.facts_durable_since_at';
@@ -579,26 +581,38 @@ export async function probeCutCFactsReceiptsSql(
   };
 }
 
+/** A fact job no write request authorizes: the policy and the text it was queued for. */
+export interface UnmanagedFactsJob extends FactsOffer {
+  revision: string | null;
+  /** `offeredText` at queue time; absent on a job from before it was recorded. */
+  text: string | null;
+  hashExtractable: (truth: string) => string;
+}
+
 /**
- * Whether an unmanaged page still has the text it was last offered with. Only then may a job from before a tag edit release
- * it: the edit moved the revision, not the text, and the claim checks the job's visibility against the offer.
+ * Whether a retried job may release its page's hold: the job must stand for the page's current offer. A tag edit moves the
+ * revision but not the text, so there the text decides, and a job queued for an earlier text never releases a later one.
  */
-async function textStillOffered(tx: BrainEngine, pageId: number, pipeline: DerivedPipeline, hashExtractable: (truth: string) => string): Promise<boolean> {
-  const [row] = await tx.executeRaw<{ rev: string; body_storage: string | null; body_generation: number | string | null; write_policy: unknown }>(
-    `SELECT p.knowledge_revision::text AS rev, p.body_storage, p.body_generation, s.write_policy
-       FROM pages p JOIN page_extraction_state s ON s.page_id = p.id AND s.pipeline = $2::text
-      WHERE p.id = $1::integer AND s.authority_request_id IS NULL`,
+async function jobHoldsCurrentOffer(tx: BrainEngine, pageId: number, pipeline: DerivedPipeline, liveRev: string | null, job: UnmanagedFactsJob): Promise<boolean> {
+  const [state] = await tx.executeRaw<{ write_policy: unknown }>(
+    'SELECT write_policy FROM page_extraction_state WHERE page_id = $1::integer AND pipeline = $2::text FOR UPDATE',
     [pageId, pipeline],
   );
-  const policy = parseWritePolicy(row?.write_policy);
-  if (!row || !policy || policy.authority_revision) return false;
-  const segmented = row.body_storage === 'segmented';
-  if (segmented ? policy.authority_body_generation == null : policy.authority_extractable_hash == null) return false;
-  return offerCoversBody(policy, {
-    revision: row.rev,
-    extractableHash: segmented ? null : hashExtractable((await inlineRegions(tx, pageId)).truth),
-    bodyGeneration: segmented && row.body_generation != null ? Number(row.body_generation) : null,
-  });
+  const policy = parseWritePolicy(state?.write_policy);
+  const sameRevision = job.revision === null || job.revision === liveRev;
+  if (!policy) return sameRevision;
+  if (!offerMatches(policy, job)) return false;
+  if (sameRevision) return true;
+  const [page] = await tx.executeRaw<{ body_storage: string | null; body_generation: number | string | null }>('SELECT body_storage, body_generation FROM pages WHERE id = $1::integer', [pageId]);
+  const segmented = page?.body_storage === 'segmented';
+  const live = {
+    extractableHash: segmented ? null : job.hashExtractable((await inlineRegions(tx, pageId)).truth),
+    bodyGeneration: segmented && page.body_generation != null ? Number(page.body_generation) : null,
+  };
+  const text = offeredText(live);
+  return text !== undefined
+    && text === offeredText({ extractableHash: segmented ? null : policy.authority_extractable_hash, bodyGeneration: segmented ? policy.authority_body_generation : null })
+    && (job.text === text || job.revision === policy.pending_revision);
 }
 
 export async function resetHeldDerivedCoverageForRetrySql(
@@ -611,8 +625,7 @@ export async function resetHeldDerivedCoverageForRetrySql(
     pipeline?: DerivedPipeline;
     mode?: 'all' | 'transient_budget_only';
     jobId?: number | string | null;
-    /** Set for a job no write request authorizes: it runs only on the page's current offer. */
-    unmanaged?: { hashExtractable: (truth: string) => string };
+    unmanaged?: UnmanagedFactsJob;
   },
 ): Promise<number> {
   const pipeline = params.pipeline ?? 'facts_backstop';
@@ -640,10 +653,10 @@ export async function resetHeldDerivedCoverageForRetrySql(
       liveRev = live.rev;
     }
     if (targetPageId == null) return 0;
-    if (expectedRev !== null && liveRev !== expectedRev) {
-      if (!params.unmanaged || !(await textStillOffered(tx, targetPageId, pipeline, params.unmanaged.hashExtractable))) return 0;
-      expectedRev = null;
-    }
+    if (params.unmanaged) {
+      if (!(await jobHoldsCurrentOffer(tx, targetPageId, pipeline, liveRev, params.unmanaged))) return 0;
+      if (liveRev !== expectedRev) expectedRev = null;
+    } else if (expectedRev !== null && liveRev !== expectedRev) return 0;
 
     const rows = await tx.executeRaw<{ page_id: number }>(
       `UPDATE page_extraction_state

@@ -24,6 +24,7 @@ import {
   markDerivedDispatchedSql,
   markDerivedPendingSql,
   offerCoversBody,
+  offeredText,
   offerWithdrawn,
   probeCutCFactsReceiptsSql,
   readDerivedCoverageRowSql,
@@ -56,6 +57,7 @@ import { sanitizeText } from '../batch-rows.ts';
 import { PROTECTED_PAIRS } from '../remote-body.ts';
 import { isFactsBackstopEligible } from './eligibility.ts';
 import { isFactsExtractionEnabled } from './extract.ts';
+import { coerceNotabilityFilter } from './notability-filter.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { guestSourceSkip, isGuestWrite, skipsGuestNote } from '../guests/derived.ts';
 import { readManagedMode } from '../persistence/managed-mode.ts';
@@ -801,7 +803,14 @@ export async function resetHeldDerivedCoverageForJobRetry(
   const sourceId = typeof data.sourceId === 'string' ? data.sourceId : 'default';
   const expectedRevision = typeof data.revision === 'string' && data.revision.length > 0 ? data.revision : null;
   const jobId = priorJob.id != null ? String(priorJob.id) : null;
-  const unmanaged = typeof data.persistence_request_id === 'string' ? undefined : { hashExtractable: computeExtractableContentHash };
+  const unmanaged = typeof data.persistence_request_id === 'string' ? undefined : {
+    visibility: data.visibility === 'world' ? 'world' : 'private',
+    notabilityFilter: coerceNotabilityFilter(data.notabilityFilter),
+    remoteWrite: data.remote_write === true,
+    revision: expectedRevision,
+    text: typeof data.offered_text === 'string' ? data.offered_text : null,
+    hashExtractable: computeExtractableContentHash,
+  };
   return resetHeldDerivedCoverageForRetrySql(tx, { pageId, sourceId, slug, expectedRevision, mode, jobId, unmanaged }).catch((err) => {
     if (!isMissingDerivedCoverageSchemaError(err)) throw err;
     return 0;
@@ -1006,6 +1015,7 @@ export async function reconcileDueFactsPages(
         res.skippedPolicy++;
         continue;
       }
+      let offered: string | undefined;
       if (!managed && row.write_policy) {
         const segmented = isSegmentedPage(snap.page);
         const body = {
@@ -1018,6 +1028,7 @@ export async function reconcileDueFactsPages(
           res.skippedPolicy++;
           continue;
         }
+        offered = offeredText(body);
       }
 
       const reconcileKey = `derived-facts-reconcile:${row.page_id}:${row.knowledge_revision}`;
@@ -1034,6 +1045,7 @@ export async function reconcileDueFactsPages(
           visibility,
           page_id: row.page_id,
           revision: row.knowledge_revision,
+          ...(offered ? { offered_text: offered } : {}),
           ...(persistenceRequestId ? { persistence_request_id: persistenceRequestId } : {}),
           ...(remoteWrite ? { remote_write: true } : {}),
         },

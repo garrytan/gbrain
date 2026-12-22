@@ -135,7 +135,7 @@ export function policyScopeRevision(wp: DerivedCoverageWritePolicy | null | unde
 /** The policy an unmanaged extraction is about to publish under. */
 export interface FactsOffer {
   visibility: string;
-  notabilityFilter: string;
+  notabilityFilter: NonNullable<DerivedCoverageWritePolicy['notability_filter']>;
   remoteWrite: boolean;
 }
 
@@ -159,7 +159,12 @@ export function offerWithdrawn(row: Pick<DerivedCoverageRow, 'write_policy' | 'o
     && (isTerminalCoveredOutcome(row.outcome) || row.last_error_code?.startsWith(SKIPPED_CUT_C) === true);
 }
 
-function offerMatches(policy: DerivedCoverageWritePolicy, offer: FactsOffer): boolean {
+/** Names the text a fact job was queued for: its extractable hash, or the generation of a segmented body. */
+export function offeredText(body: { extractableHash?: string | null; bodyGeneration?: number | null }): string | undefined {
+  return body.extractableHash ?? (body.bodyGeneration != null ? `generation:${body.bodyGeneration}` : undefined);
+}
+
+export function offerMatches(policy: DerivedCoverageWritePolicy, offer: FactsOffer): boolean {
   return (policy.visibility ?? offer.visibility) === offer.visibility
     && (policy.notability_filter ?? offer.notabilityFilter) === offer.notabilityFilter
     && (policy.remote_write === true) === offer.remoteWrite;

@@ -834,6 +834,48 @@ for (const backend of testBackends()) {
       };
       const retry = (page: { id: number }, revision: string, mode: 'all' | 'transient_budget_only' = 'all') =>
         resetHeldDerivedCoverageForJobRetry(engine, { id: 1, data: { page_id: page.id, sourceId: 'default', revision } }, mode);
+      const holdNext = async (pageId: number) => {
+        await interruptedRun();
+        await interruptedRun();
+        answering();
+        await runNextJob();
+        expect((await coverage(pageId)).outcome).toBe('ambiguous_held');
+      };
+      const setAside = () => engine.executeRaw("UPDATE minion_jobs SET status = 'paused'");
+
+      test('a job queued for an earlier text, or under an earlier visibility, never releases the hold on a newer one', async () => {
+        const page = await insertPage('meetings/stale-retry-example');
+        await publish(page.slug);
+        await saveUnoffered(page.id);
+        await underDefault('world', () => publish(page.slug));
+        await setAside();
+        await publish(page.slug);
+        const [earlierText, earlierVisibility, current] = await jobs();
+        await holdNext(page.id);
+        const held = await coverage(page.id);
+        for (const stale of [earlierText!, earlierVisibility!]) for (const mode of ['all', 'transient_budget_only'] as const) {
+          expect(await resetHeldDerivedCoverageForJobRetry(engine, stale, mode)).toBe(0);
+        }
+        expect(await coverage(page.id)).toEqual(held);
+        expect(await resetHeldDerivedCoverageForJobRetry(engine, current!)).toBe(1);
+      });
+
+      test('a job releases its text after several tag edits and offers of the same text', async () => {
+        const page = await insertPage('meetings/tag-retry-example');
+        await publish(page.slug);
+        const [job] = await jobs();
+        await holdNext(page.id);
+        for (let i = 0; i < 2; i++) {
+          await tagEdit(page.id);
+          await publish(page.slug);
+        }
+        expect((await jobs()).length).toBe(1);
+        expect((await coverage(page.id)).outcome).toBe('ambiguous_held');
+        expect(await resetHeldDerivedCoverageForJobRetry(engine, job!)).toBe(1);
+        await tagEdit(page.id);
+        expect((await runNextJob()).error).toBeNull();
+        expect(calls).toBe(3);
+      });
 
       for (const mode of ['all', 'transient_budget_only'] as const) test(`releases a held page after tag edits, each time it is asked (${mode})`, async () => {
         const page = await queuedPage('notes/tag-edit-held');

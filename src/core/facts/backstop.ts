@@ -490,12 +490,15 @@ export async function runFactsBackstop(
         const resolvedVis = ctx.visibility ?? (await resolveDefaultVisibility(ctx.engine));
         const pageRow = await ctx.engine.readPageSnapshot(parsedPage.slug, { sourceId: ctx.sourceId });
         let liveBodyForHash = parsedPage.compiled_truth;
+        let offered: string | undefined;
         if (pageRow && !pageRow.page.deleted_at) {
-          const { computeFactsPolicyHash, isMissingDerivedCoverageSchemaError, markFactsPending } = await import('./durable-coverage.ts');
+          const { computeExtractableContentHash, computeFactsPolicyHash, isMissingDerivedCoverageSchemaError, markFactsPending } = await import('./durable-coverage.ts');
+          const { offeredText } = await import('../engine-sql/derived-coverage-state.ts');
           const { isSegmentedPage } = await import('../page-body/page-shape.ts');
           const seg = isSegmentedPage(pageRow.page);
           const liveCompiledTruth = seg ? null : pageRow.page.compiled_truth;
           if (liveCompiledTruth !== null) liveBodyForHash = liveCompiledTruth;
+          offered = offeredText(liveCompiledTruth === null ? { bodyGeneration: pageRow.bodyGeneration } : { extractableHash: computeExtractableContentHash(liveCompiledTruth) });
           const marked = await markFactsPending(ctx.engine, {
             pageId: Number(pageRow.page.id),
             revision: pageRow.revision,
@@ -533,6 +536,7 @@ export async function runFactsBackstop(
             sessionId: ctx.sessionId,
             notabilityFilter: ctx.notabilityFilter ?? 'all',
             visibility: resolvedVis,
+            ...(offered ? { offered_text: offered } : {}),
             ...(ctx.model ? { model: ctx.model } : {}),
             ...(ctx.remote === true ? { remote_write: true } : {}),
           },
