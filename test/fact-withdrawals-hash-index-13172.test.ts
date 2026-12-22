@@ -22,7 +22,7 @@ const FACTS = 200, WITHDRAWALS = 5_000;
 /** Two index probes, one per fingerprint form, with room to spare; reading every withdrawal of the source takes dozens. */
 const MAX_BLOCKS = 10;
 
-interface PlanNode { 'Relation Name'?: string; 'Index Name'?: string; 'Actual Loops'?: number; 'Shared Hit Blocks'?: number; 'Shared Read Blocks'?: number; Plans?: PlanNode[] }
+interface PlanNode { 'Relation Name'?: string; 'Index Name'?: string; 'Index Cond'?: string; 'Actual Loops'?: number; 'Shared Hit Blocks'?: number; 'Shared Read Blocks'?: number; Plans?: PlanNode[] }
 const nodesOf = (n: PlanNode): PlanNode[] => [n, ...(n.Plans ?? []).flatMap(nodesOf)];
 
 test('the migration builds one index online and touches no row', () => {
@@ -100,6 +100,20 @@ for (const backend of testBackends()) describe(`withdrawn-fact checks read only 
     await migration.handler!(engine);
     expect((await indexState())?.oid).toBe(built!.oid);
   }, 120_000);
+
+  test('a claim withdrawn for thousands of entities is one probe for a lookup that names its entity', async () => {
+    await engine.executeRaw(`INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash) SELECT $1, 'world', 'companies/company-example-' || g, 'shared-claim' FROM generate_series(1, 3000) g`, [SOURCE]);
+    await engine.executeRaw('ANALYZE fact_withdrawals');
+    const node = await engine.transaction(async tx => {
+      await tx.executeRaw('SET LOCAL enable_seqscan = off');
+      await tx.executeRaw('SET LOCAL enable_bitmapscan = off');
+      const [row] = await tx.executeRaw<{ 'QUERY PLAN': unknown }>(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT 1 FROM fact_withdrawals WHERE source_id = $1 AND visibility = 'world' AND fact_hash = 'shared-claim' AND subject = ANY(ARRAY['*', 'companies/company-example-7'])`, [SOURCE]);
+      const raw = row!['QUERY PLAN'];
+      return nodesOf(((typeof raw === 'string' ? JSON.parse(raw) : raw) as Array<{ Plan: PlanNode }>)[0]!.Plan).find(n => n['Index Name'])!;
+    });
+    expect(node['Index Cond']).toContain('subject');
+    expect((node['Shared Hit Blocks'] ?? 0) + (node['Shared Read Blocks'] ?? 0)).toBeLessThan(MAX_BLOCKS);
+  }, 60_000);
 
   if (backend === 'postgres') test('an invalid index left by an interrupted build is replaced', async () => {
     await engine.executeRaw(`UPDATE pg_index SET indisvalid = false WHERE indexrelid = '${INDEX}'::regclass`);

@@ -86,7 +86,7 @@ test('the shortlist folds each candidate chunk once while exact verification sti
   const claim = 'the example user prefers project updates by email on weekday mornings';
   const count = 8;
   for (let n = 0; n < count; n++) {
-    await page(`notes/folding-${n}`, '', n === 0 ? claim.toUpperCase() : claim + ' synthetic padding'.repeat(64), foldSource);
+    await page(`notes/folding-${n}`, '', n === 0 ? claim.toUpperCase() : `| ${claim}${' synthetic padding'.repeat(64)} |`, foldSource);
   }
   const [key] = await engine.executeRaw<{ hash: string }>('SELECT gbrain_fact_fingerprint($1) AS hash', [claim]);
   await engine.executeRaw('CREATE TABLE public.withdrawal_fold_counter(folds integer NOT NULL)');

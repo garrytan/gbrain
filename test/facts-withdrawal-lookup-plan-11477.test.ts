@@ -8,8 +8,8 @@
  *   key (Hash Cond, Merge Cond, or Index Cond), never an OR Join Filter that
  *   compares every incoming fence row with every withdrawal of the source.
  * - With a non-null subject, the index path keeps (source_id, visibility, fact_hash)
- *   in Index Cond: on idx_fact_withdrawals_hash, which checks the subject on the few
- *   rows of that fingerprint, or on `fact_withdrawals_pkey` with the subject as well.
+ *   in Index Cond: on `fact_withdrawals_pkey` with the subject as well, or on
+ *   idx_fact_withdrawals_hash, where the planner may check the subject, its last column, on that fingerprint's few entries.
  * - Result equivalence with the legacy OR query across v2/v1 hashes, earliest
  *   withdrawal date, visibility, subject vs '*' vs null subject, purges, empty
  *   fences, and already-struck rows.
@@ -217,7 +217,7 @@ for (const backend of testBackends()) describe(`withdrawal lookup plan #11477 ($
         expect(scan!['Index Cond']).toContain('source_id');
         expect(scan!['Index Cond']).toContain('visibility');
         expect(scan!['Index Cond']).toContain('fact_hash');
-        expect(scan![scan!['Index Name'] === 'fact_withdrawals_pkey' ? 'Index Cond' : 'Filter']).toContain('subject');
+        expect(scan!['Index Name'] === 'fact_withdrawals_pkey' ? scan!['Index Cond'] : `${scan!['Index Cond']} ${scan!['Filter']}`).toContain('subject');
       }
 
       if (backend === 'postgres') {

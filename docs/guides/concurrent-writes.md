@@ -508,7 +508,9 @@ punctuation and whitespace into token boundaries. The database shortlists
 candidate pages and chunks that contain every token, and discovery streams the
 shortlist in batches of 128 and verifies each row exactly. A subject-scoped withdrawal reads
 only that entity's page plus the provenance of that entity's matching facts;
-a subjectless (`*`) withdrawal shortlists across the source. Recorded
+a subjectless (`*`) withdrawal shortlists across the source, reading through
+`idx_content_chunks_claim_key` only the chunks that hold a table row or open like
+the claim, and through `idx_pages_facts_fence` only pages with a facts fence. Recorded
 provenance uses the fact fingerprint index.
 
 The limits are 256 affected pages in a target manifest no larger than 1 MiB, a
@@ -536,8 +538,10 @@ When the claim itself is carried by more than 256 pages, the refusal names the
 matched count and up to 20 matched pages. Reduce the matched set, then retry:
 forget the entity-scoped copies of the fact first (each withdrawal changes only
 its own entity's pages), or edit the claim out of pages that should not carry
-it. Time-budget refusals on a common claim need host-operator investigation,
-not an unchanged retry, source deletion or a forced cursor reset. There is no
+it. A refusal that names a time limit leaves the fact active: retry when the
+database is less busy, or save the same text with `--entity <an existing page>`,
+which replaces the old fact, and forget the new one. Never delete the source or
+force a cursor reset. There is no
 override that trades away complete discovery.
 
 Queued legacy `source_scan` effects upgrade through the same discovery, keyed

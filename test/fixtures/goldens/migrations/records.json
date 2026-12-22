@@ -1,6 +1,6 @@
 {
   "golden": {
-    "count": 354,
+    "count": 355,
     "gaps": [
       17,
       18,
@@ -23,6 +23,7 @@
       "FACT_PURGES_SUBJECT_INDEX": "f4fba07082f2e26da3fa51b0b689f3fe78a3d09afd20c1924dbc2fbe6b1560f1",
       "FACT_RELINK_TABLE_SQL": "1fdde4b99d0077365274096f294be64a992961c7b4544af794224de238b03630",
       "FACT_UNLINKED_INDEX_SQL": "87dcf23c3fa570d93bfb214b6bbb024faa9ff9bff227aa78869a29580be03298",
+      "FACT_WITHDRAWALS_HASH_INDEX": "4ea13bcd4321e479775803dd33b9ff7759d025d394b444d76efc05e1292349d7",
       "FTS_CJK_BOUNDARY_REGEX": "e8605bc0f2c6f3ecd2b451cbc8a4fe27ae0974d048f0bea655533cf37e0ff88d",
       "FTS_INPUT_FUNCTION_SQL": "66e1b0698e456974839b80fa07d18a530048633a4f0e31ec9633ef0449d3eb58",
       "INGEST_LOG_MARKED_INDEX": "1099f19af7873878974239a9a6f1a627827221eebd75aea01896246e0809e91c",
@@ -72,6 +73,7 @@
       "TABLES": "3fc77a0fccb525f9b791098f9eae27b19adaa3f5dadbabcff2a719137cbc3ef8",
       "TOKEN_TTL_MAX_SECONDS": "f4a45bec6ec0bacc859dc57732ceb76cec7eb72f242b5a6c89d47190d0525ab4",
       "TOKEN_TTL_MIN_SECONDS": "441d8ce6bd21f753de90abd3013eaa9992a469ea60c590f1005533618199aa25",
+      "WITHDRAWAL_DISCOVERY_INDEXES": "ab91a185efcdb68dda6ef9073a83ca1a5a090a216546e47ed8ac1787a57f3f5a",
       "analyzeAfterIndexBuild": "8d627df6b496e1c197a244f8519aeaf3aebcd23e3f7cf514576d453a4270e33a",
       "analyzeDeferred": "e627ca5e77ce0b79cf5eae7c749a0c9275f04bc186704e3f3a6e05121bb78442",
       "analyzeYieldingToVacuum": "edba1beff1547ea5c2e9f902efe44ab24e8d7016b2253603dcbba92d4137ca9a",
@@ -129,7 +131,7 @@
       "widenIdentityIndex": "86a6176bd7637d964dbc1d3cd3b1bdfa3ca0161e1ee248c37d7380a1471282e6",
       "withSchemaLockTimeout": "95605bd3004955e11e936c7a4aa6889319b401098abf9db18ef3e48da2c3fc59"
     },
-    "latest": 359,
+    "latest": 360,
     "records": [
       {
         "handler": {
@@ -5971,6 +5973,38 @@
         "transaction": false,
         "verify": "absent",
         "version": 359
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "FACT_WITHDRAWALS_HASH_INDEX",
+            "PLANNER_REPAIR_TABLES",
+            "WITHDRAWAL_DISCOVERY_INDEXES",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "buildIndexesOnlineOrStop",
+            "dropInvalidConcurrentIndex",
+            "indexBuildingError",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "quietMigrationNotices",
+            "tableRows"
+          ],
+          "sha256": "c346e075d1f8778aa4024121a5508f355c34a5dcdc87fcb11bd85e82a424f1e9"
+        },
+        "idempotent": true,
+        "name": "fact_withdrawals_hash_index",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 360
       }
     ],
     "versions": [
@@ -6327,7 +6361,8 @@
       356,
       357,
       358,
-      359
+      359,
+      360
     ]
   },
   "normalizer": "migrations-record-v1"

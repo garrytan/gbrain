@@ -6735,6 +6735,12 @@ CREATE INDEX idx_code_edges_symbol_resolver ON public.code_edges_symbol USING bt
 
 CREATE INDEX idx_code_edges_symbol_to ON public.code_edges_symbol USING btree (to_symbol_qualified, edge_type);
 
+CREATE INDEX idx_content_chunks_claim_key ON public.content_chunks USING btree ((
+CASE
+    WHEN ((strpos(chunk_text, '|'::text) > 0) AND (chunk_text ~ '\\|[^\\n]*\\|'::text)) THEN ''::text
+    ELSE "left"(regexp_replace(lower("left"(chunk_text, 150)), '[^[:alnum:]]+|·'::text, ''::text, 'g'::text), 32)
+END), id);
+
 CREATE INDEX idx_content_chunks_edges_backfill ON public.content_chunks USING btree (edges_backfilled_at) WHERE (edges_backfilled_at IS NULL);
 
 CREATE INDEX idx_content_chunks_symbol_lookup ON public.content_chunks USING btree (page_id, symbol_name_qualified) WHERE (symbol_name_qualified IS NOT NULL);
@@ -6763,7 +6769,7 @@ CREATE INDEX idx_eval_capture_failures_ts ON public.eval_capture_failures USING 
 
 CREATE INDEX idx_extract_rollup_7d_day ON public.extract_rollup_7d USING btree (day);
 
-CREATE INDEX idx_fact_withdrawals_hash ON public.fact_withdrawals USING btree (source_id, visibility, fact_hash);
+CREATE INDEX idx_fact_withdrawals_hash ON public.fact_withdrawals USING btree (source_id, visibility, fact_hash, subject);
 
 CREATE INDEX idx_facts_belief_stream ON public.facts USING btree (source_id, source_markdown_slug) WHERE (expired_at IS NULL);
 
@@ -6890,6 +6896,8 @@ CREATE INDEX idx_oauth_tokens_client ON public.oauth_tokens USING btree (client_
 CREATE INDEX idx_oauth_tokens_expiry ON public.oauth_tokens USING btree (expires_at);
 
 CREATE INDEX idx_oauth_tokens_family ON public.oauth_tokens USING btree (family_id) WHERE (family_id IS NOT NULL);
+
+CREATE INDEX idx_pages_facts_fence ON public.pages USING btree (source_id, id) WHERE ((strpos(compiled_truth, 'gbrain:facts:'::text) > 0) OR (strpos(timeline, 'gbrain:facts:'::text) > 0));
 
 CREATE INDEX idx_pages_frontmatter ON public.pages USING gin (frontmatter);
 
