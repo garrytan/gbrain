@@ -21,7 +21,7 @@
  */
 
 /** Bump whenever deterministic noise-skip rules narrow so prior noise_skipped incremental records reopen automatically. */
-export const AGENT_NOISE_SCRUBBER_RULES_VERSION = 1;
+export const AGENT_NOISE_SCRUBBER_RULES_VERSION = 2;
 
 export type AgentNoiseScrubberMode = 'on' | 'off' | 'shadow';
 
@@ -135,6 +135,9 @@ const CLAUDE_HARNESS_TAGS: readonly string[] = [
   'command-message',
   'command-args',
 ];
+
+const COMMAND_ARGS_OPEN = '<command-args>';
+const COMMAND_ARGS_CLOSE = '</command-args>';
 
 const IMAGE_BOILERPLATE_PREFIX = 'To send an image back, prefer the message tool';
 const IMAGE_BOILERPLATE_END = 'Keep caption in the text body.';
@@ -420,6 +423,19 @@ export function findEnvelopeExclusionSpans(text: string, opts?: EnvelopeScrubOpt
       matchClaudeHarnessTagAt(text, pos);
     if (!match || match.end <= pos) break;
     const spanStart = spans.length === 0 && probe > 0 ? 0 : pos;
+    if (match.kind === 'claude_harness_tag' && text.startsWith(COMMAND_ARGS_OPEN, pos)) {
+      const argsStart = pos + COMMAND_ARGS_OPEN.length;
+      const argsEnd = text.indexOf(COMMAND_ARGS_CLOSE, argsStart);
+      if (argsEnd >= argsStart && text.slice(argsStart, argsEnd).trim().length > 0) {
+        const afterClose = argsEnd + COMMAND_ARGS_CLOSE.length;
+        const closeEnd = match.end < text.length ? afterClose : match.end;
+        spans.push(
+          { start: spanStart, end: argsStart, kind: match.kind },
+          { start: argsEnd, end: closeEnd, kind: match.kind },
+        );
+        break;
+      }
+    }
     spans.push({ start: spanStart, end: match.end, kind: match.kind });
     pos = match.end;
   }
