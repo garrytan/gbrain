@@ -15,7 +15,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -40,6 +40,7 @@ import { operations, type OperationContext } from '../src/core/operations.ts';
 import { runCycle } from '../src/core/cycle.ts';
 import { listRevisions } from '../src/core/access/policy.ts';
 import { decisionId, decisionPath, serializeDecision } from '../src/core/entities/identity-decisions.ts';
+import { _resetForTests as resetCleanupRegistry, triggerCleanupAndExit } from '../src/core/process-cleanup.ts';
 import { readUpstreamBaseline, readUpstreamDivergence } from '../src/core/sync-upstream-rewrite.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -982,5 +983,261 @@ describe('#13100: multi-host classic sync guard against stale-host fallback & re
       'notes/from-c2': 'Commit C2 ahead of host A bookmark.',
       'notes/from-a-c3': 'Unpushed C3 on host A.',
     });
+  }), 120_000);
+
+  test('13. p4/red-team#1: different local checkout path on Host B (cross-OS macOS/Linux) never bypasses default bookmark guard across cycle, minion, and MCP', eachEngine(async (engine) => {
+    const base = mkdtempSync(join(home, 'cross-os-13100-'));
+    const seed = join(base, 'seed');
+    mkdirSync(seed, { recursive: true });
+    writeRel(seed, 'notes/doc.md', noteDoc('Doc', 'V1 initial.'));
+    writeRel(seed, 'notes/deleted-then-restored.md', noteDoc('Restored', 'Restored page.'));
+    git(seed, 'init', '-q');
+    const c0 = commitAll(seed, 'c0 seed');
+
+    const origin = join(base, 'origin.git');
+    execFileSync('git', ['clone', '-q', '--bare', seed, origin], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+
+    // Host A lives at a macOS-style path; Host B lives at a distinct Linux-style path.
+    const dirA = join(base, 'Users-alice-brain');
+    const dirB = join(base, 'home-bob-brain');
+    execFileSync('git', ['clone', '-q', origin, dirA], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    execFileSync('git', ['clone', '-q', origin, dirB], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+
+    // Stale/diverged Host B checkout deletes notes/deleted-then-restored.md and edits notes/doc.md to V1.5.
+    rmSync(join(dirB, 'notes/deleted-then-restored.md'));
+    writeRel(dirB, 'notes/doc.md', noteDoc('Doc', 'Stale V1.5 from host B.'));
+    commitAll(dirB, 'c1 stale on host B');
+
+    await engine.executeRaw("DELETE FROM pages WHERE source_id = 'default'");
+    await engine.executeRaw(
+      'INSERT INTO sources (id, name, local_path, config) VALUES ($1, $1, $2, $3) ON CONFLICT (id) DO UPDATE SET local_path = EXCLUDED.local_path, last_commit = NULL, config = EXCLUDED.config',
+      ['default', dirA, '{}'],
+    );
+    await engine.setConfig('sync.last_commit', '');
+
+    // Host A syncs c0, then commits & syncs c2 into default (sources['default'].last_commit = c2, syncer_host_id = HOST_A).
+    setEngineHostId(engine, HOST_A);
+    await withEnv({ GBRAIN_HOME: home, GBRAIN_SYNC_FAILURES_DIR: home }, () =>
+      performSync(engine, { repoPath: dirA, sourceId: 'default', noPull: true, noEmbed: true, noExtract: true, concurrency: 1 }),
+    );
+    writeRel(dirA, 'notes/doc.md', noteDoc('Doc', 'Host A V2 canonical.'));
+    const c2 = commitAll(dirA, 'c2 canonical on host A');
+    const syncA = await withEnv({ GBRAIN_HOME: home, GBRAIN_SYNC_FAILURES_DIR: home }, () =>
+      performSync(engine, { repoPath: dirA, sourceId: 'default', noPull: true, noEmbed: true, noExtract: true, concurrency: 1 }),
+    );
+    expect(syncA.status).toBe('synced');
+    await engine.executeRaw(
+      'UPDATE sources SET upstream_commit = $2, upstream_behind = 0, upstream_checked_at = now() WHERE id = $1',
+      ['default', c2],
+    );
+    await engine.executeRaw('DELETE FROM config WHERE key = $1', ['sync.last_commit']);
+    await engine.executeRaw('DELETE FROM sync_wanted_markers WHERE source_id = $1', ['default']);
+    const pullMarker = await upsertMarker(engine, {
+      sourceId: 'default',
+      intent: 'pull',
+      wantedHead: null,
+      requestedBy: 'webhook',
+    });
+
+    const readDefaultPages = async () => {
+      const rows = await engine.executeRaw<{ slug: string; compiled_truth: string }>(
+        "SELECT slug, compiled_truth FROM pages WHERE source_id = 'default' AND deleted_at IS NULL ORDER BY slug",
+      );
+      return Object.fromEntries(rows.map(r => [r.slug, r.compiled_truth.trim()]));
+    };
+    const expectedPages = {
+      'notes/deleted-then-restored': 'Restored page.',
+      'notes/doc': 'Host A V2 canonical.',
+    };
+    expect(await readDefaultPages()).toEqual(expectedPages);
+
+    // Switch to Host B operating on distinct path dirB (misses sources.local_path = dirA).
+    setEngineHostId(engine, HOST_B);
+
+    // 13a: runCycle with explicit sourceId='default' AND without sourceId (both with config.sync.last_commit=null).
+    const cycleWithSource = await withEnv({ GBRAIN_HOME: home, GBRAIN_SYNC_FAILURES_DIR: home }, () =>
+      runCycle(engine, { brainDir: dirB, phases: ['sync'], pull: false, sourceId: 'default' }),
+    );
+    expect(cycleWithSource.phases.find(p => p.phase === 'sync')?.status).toBe('warn');
+    expect(cycleWithSource.phases.find(p => p.phase === 'sync')?.details?.syncReason).toBe('behind_other_host');
+    expect(await readDefaultPages()).toEqual(expectedPages);
+
+    const cycleNoSource = await withEnv({ GBRAIN_HOME: home, GBRAIN_SYNC_FAILURES_DIR: home }, () =>
+      runCycle(engine, { brainDir: dirB, phases: ['sync'], pull: false }),
+    );
+    expect(cycleNoSource.phases.find(p => p.phase === 'sync')?.status).toBe('warn');
+    expect(cycleNoSource.phases.find(p => p.phase === 'sync')?.details?.syncReason).toBe('behind_other_host');
+    expect(await readDefaultPages()).toEqual(expectedPages);
+
+    // 13b: makeSyncHandler with repoPath=dirB (no sourceId) and null config.sync.last_commit.
+    const minionNull = await withEnv({ GBRAIN_HOME: home, GBRAIN_SYNC_FAILURES_DIR: home }, () =>
+      makeSyncHandler(engine)({
+        id: 131013,
+        name: 'sync',
+        data: { repoPath: dirB, pull: false, auto_embed_backfill: false },
+        signal: new AbortController().signal,
+        updateProgress: async () => {},
+        log: async () => {},
+      } as never),
+    ) as Record<string, unknown>;
+    expect(minionNull.status).toBe('partial');
+    expect(minionNull.reason).toBe('behind_other_host');
+    expect(await readDefaultPages()).toEqual(expectedPages);
+
+    // 13c: MCP sync_brain (remote: true) with repo=dirB and no source_id.
+    const syncBrainOp = operations.find(o => o.name === 'sync_brain')!;
+    const mcpCtx = {
+      engine,
+      config: { engine: engine.kind },
+      logger: { info() {}, warn() {}, error() {}, debug() {} },
+      dryRun: false,
+      remote: true,
+    } as unknown as OperationContext;
+    const mcpRes = await withEnv({ GBRAIN_HOME: home, GBRAIN_SYNC_FAILURES_DIR: home }, () =>
+      syncBrainOp.handler(mcpCtx, { repo: dirB, no_pull: true, no_embed: true }),
+    ) as SyncResult;
+    expect(mcpRes.status).toBe('partial');
+    expect(mcpRes.reason).toBe('behind_other_host');
+    expect(await readDefaultPages()).toEqual(expectedPages);
+
+    // 13d: Legacy pre-v0.18 config.sync.last_commit=c0 (ancestor of Host B's c1) MUST NOT let Host B diff c0..c1 into default.
+    await engine.setConfig('sync.last_commit', c0);
+    const minionLegacy = await withEnv({ GBRAIN_HOME: home, GBRAIN_SYNC_FAILURES_DIR: home }, () =>
+      makeSyncHandler(engine)({
+        id: 131014,
+        name: 'sync',
+        data: { repoPath: dirB, pull: false, auto_embed_backfill: false },
+        signal: new AbortController().signal,
+        updateProgress: async () => {},
+        log: async () => {},
+      } as never),
+    ) as Record<string, unknown>;
+    expect(minionLegacy.status).toBe('partial');
+    expect(minionLegacy.reason).toBe('behind_other_host');
+    expect(await readDefaultPages()).toEqual(expectedPages);
+    const [srcRow] = await engine.executeRaw<{ last_commit: string | null; upstream_commit: string | null }>(
+      "SELECT last_commit, upstream_commit FROM sources WHERE id = 'default'",
+    );
+    expect(srcRow?.last_commit).toBe(c2);
+    expect(srcRow?.upstream_commit).toBe(c2);
+    expect((await readMarkers(engine, ['default'])).map(m => [m.intent, m.generation])).toEqual([
+      ['pull', pullMarker.generation],
+    ]);
+    await engine.executeRaw("DELETE FROM pages WHERE source_id = 'default'");
+    await engine.executeRaw("DELETE FROM sync_wanted_markers WHERE source_id = 'default'");
+    await engine.executeRaw('DELETE FROM config WHERE key = $1', ['sync.last_commit']);
+  }), 120_000);
+
+  test('14. p4/specialist-batched#1: pull_timeout during shallow deepen preserves Host A identity decisions, links, and upstream_commit', eachEngine(async (engine) => {
+    const f = await createTwoHostFixture(
+      engine,
+      {
+        'people/alice-a.md': '---\ntitle: Alice Alpha\ntype: person\n---\n\nAlice alpha profile.\n',
+        'people/alice-b.md': '---\ntitle: Alice Beta\ntype: person\n---\n\nAlice beta profile.\n',
+      },
+      { sourceId: 'default' },
+    );
+
+    f.mount(HOST_A);
+    await f.sync();
+
+    const members = [
+      { source_id: 'default', slug: 'people/alice-a' },
+      { source_id: 'default', slug: 'people/alice-b' },
+    ];
+    const id = decisionId(members);
+    const entityId = 'ent-alice-timeout-13100';
+    writeRel(
+      f.brain,
+      decisionPath(id),
+      serializeDecision({
+        verdict: 'same',
+        members,
+        group_id: null,
+        entity_id: entityId,
+        canonical: members[0]!,
+        decided_by: 'alice-example',
+        decided_at: '2026-12-21T00:00:00.000Z',
+      }),
+    );
+    const commitL = commitAll(f.brain, 'L commits identity decision on host A');
+    expect(['synced', 'up_to_date']).toContain((await f.sync()).status);
+    await engine.executeRaw(
+      'UPDATE sources SET upstream_commit = $2, upstream_behind = 0, upstream_checked_at = now() WHERE id = $1',
+      ['default', commitL],
+    );
+
+    // Replace Host B checkout with a --depth=1 shallow clone at c0, wired to a local ssh stub that
+    // fails fast on call #1 (pullRepo) and hangs on call #2 (deepenShallowRepo) until cleanup pass stops it.
+    f.mount(HOST_B);
+    rmSync(f.brain, { recursive: true, force: true });
+    execFileSync('git', ['clone', '-q', '--depth=1', `file://${f.origin}`, f.brain], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const stubDir = mkdtempSync(join(home, 'deepen-timeout-stub-'));
+    const callCounter = join(stubDir, 'calls');
+    const deepenStarted = join(stubDir, 'deepen-started');
+    const sshStub = join(stubDir, 'ssh-stub.sh');
+    writeFileSync(
+      sshStub,
+      [
+        '#!/usr/bin/env bash',
+        `if [ ! -f "${callCounter}" ]; then`,
+        `  echo 1 > "${callCounter}"`,
+        '  echo "fatal: simulated pull failure before deepen" >&2',
+        '  exit 128',
+        'fi',
+        `echo $$ > "${deepenStarted}"`,
+        'sleep 25',
+      ].join('\n') + '\n',
+      'utf8',
+    );
+    chmodSync(sshStub, 0o755);
+    git(f.brain, 'remote', 'set-url', 'origin', 'ssh://fixture.invalid/repo.git');
+    git(f.brain, 'config', 'ssh.variant', 'simple');
+    git(f.brain, 'config', 'core.sshCommand', sshStub);
+
+    const realExit = process.exit;
+    process.exit = (() => {}) as typeof process.exit;
+    try {
+      const running = withEnv({ GBRAIN_HOME: home, GBRAIN_SYNC_FAILURES_DIR: home }, () =>
+        performSync(engine, {
+          repoPath: f.brain,
+          sourceId: 'default',
+          noPull: false,
+          noEmbed: true,
+          noExtract: true,
+          concurrency: 1,
+        }),
+      );
+      const deadline = Date.now() + 20_000;
+      while (!existsSync(deepenStarted) && Date.now() < deadline) {
+        await Bun.sleep(25);
+      }
+      expect(existsSync(deepenStarted)).toBe(true);
+      await triggerCleanupAndExit(143);
+      const res = await running;
+      expect(res.status).toBe('partial');
+      expect(res.reason).toBe('pull_timeout');
+    } finally {
+      process.exit = realExit;
+      resetCleanupRegistry();
+    }
+
+    // Host A's identity decisions, dedupe:confirm links, and upstream_commit MUST survive pull_timeout untouched.
+    const afterDecisions = await engine.listIdentityDecisions();
+    expect(afterDecisions.decisions.map(d => d.decision_id)).toContain(id);
+    const afterLinks = await engine.executeRaw<{ entity_id: string; established_by: string }>(
+      "SELECT entity_id, established_by FROM entity_identities WHERE entity_id = $1 AND established_by = 'dedupe:confirm'",
+      [entityId],
+    );
+    expect(afterLinks).toHaveLength(2);
+    const [srcAfter] = await engine.executeRaw<{ last_commit: string | null; upstream_commit: string | null; upstream_behind: number | null }>(
+      "SELECT last_commit, upstream_commit, upstream_behind FROM sources WHERE id = 'default'",
+    );
+    expect(srcAfter?.last_commit).toBe(commitL);
+    expect(srcAfter?.upstream_commit).toBe(commitL);
+    expect(srcAfter?.upstream_behind).toBe(0);
   }), 120_000);
 });

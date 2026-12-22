@@ -79,18 +79,28 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
   const head = await pullAndResolveHead(engine, opts, company, repoPath, gitContextRoot);
   if ('done' in head) return head;
   const { detachedHead, lastCommit, pullAttempted, pullFailed, preFetchUpstream, headCommit, originRemotePresent } = head;
-  const otherHostStop = await guardAgainstOtherHostBookmark(engine, {
-    sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID,
-    gitContextRoot,
-    lastCommit,
-    headCommit,
-    company,
-    dryRun: opts.dryRun === true,
-    noPull: opts.noPull === true,
-    originRemotePresent,
-    signal: opts.signal,
-  });
-  if (otherHostStop) return { done: otherHostStop };
+  const bookmarkCommits: string[] = [];
+  if (!opts.full) {
+    if (!opts.sourceId) {
+      const defaultLastCommit = await readSyncAnchor(engine, DEFAULT_SOURCE_ID, 'last_commit');
+      if (defaultLastCommit) bookmarkCommits.push(defaultLastCommit);
+    }
+    if (lastCommit && !bookmarkCommits.includes(lastCommit)) bookmarkCommits.push(lastCommit);
+  }
+  for (const bookmark of bookmarkCommits) {
+    const otherHostStop = await guardAgainstOtherHostBookmark(engine, {
+      sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID,
+      gitContextRoot,
+      lastCommit: bookmark,
+      headCommit,
+      company,
+      dryRun: opts.dryRun === true,
+      noPull: opts.noPull === true,
+      originRemotePresent,
+      signal: opts.signal,
+    });
+    if (otherHostStop) return { done: otherHostStop };
+  }
   await persistDeferredUpstreamPull(engine, {
     sourceId: opts.sourceId, gitContextRoot, pullAttempted, pullFailed, preFetchUpstream,
   });
