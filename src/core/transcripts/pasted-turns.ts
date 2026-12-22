@@ -16,7 +16,6 @@ import { MESSAGE_ANCHOR_RE } from '../outside-content.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { bodyBlocks } from '../page-body/segment-blocks.ts';
 import { pasteContinuationEnd, splitPastedContent } from './pasted-content.ts';
-import { PART_TARGET_BYTES } from './render.ts';
 
 const OPEN = '<pasted_content';
 const CLOSE = '</pasted_content';
@@ -98,47 +97,43 @@ export function typedPageText(body: string, carry: PasteCarry | null = null): st
   return carry === null && !body.includes(OPEN) ? body : typedBlocks(body, typedTurnReader(carry));
 }
 
-interface LastTurn { key: string; text: string; at: number; partBytes: number }
+interface Turn { key: string; text: string }
+interface LastTurn extends Turn { at: number; previous: Turn | null }
 
-/** A page's last message, how many messages come before it, and the size its part was cut at; null for a missing page or one without messages. */
+/** A page's last message, how many messages come before it, and the one right before it; null for a missing page or one without messages. */
 async function lastTurn(engine: BrainEngine, slug: string, sourceId: string): Promise<LastTurn | null> {
   const page = await engine.getPage(slug, { sourceId });
   if (!page) return null;
-  const imported = page.frontmatter?.transcript_import as { part_bytes?: unknown } | undefined;
-  const partBytes = typeof imported?.part_bytes === 'number' ? imported.part_bytes : PART_TARGET_BYTES;
   if (!isSegmentedPage(page)) {
     const { blocks } = turnBlocks(readSummaryBody(page));
     const last = blocks.at(-1);
-    return last ? { key: last.key, text: last.text, at: blocks.length - 1, partBytes } : null;
+    return last ? { key: last.key, text: last.text, at: blocks.length - 1, previous: blocks.at(-2) ?? null } : null;
   }
-  let key = '';
   let at = -1;
+  let previous: Turn | null = null;
+  let key = '';
   let text: string[] = [];
   for await (const block of bodyBlocks(engine, page, { regions: ['truth'] })) {
-    const starts = turnStarts(block.text);
-    const last = starts.at(-1);
-    at += starts.length;
-    if (last) { key = last.key; text = [block.text.slice(last.textAt)]; } else text.push(block.text);
+    const { lead, blocks } = turnBlocks(block.text);
+    text.push(blocks.length ? lead : block.text);
+    for (const next of blocks) {
+      if (at >= 0) previous = { key, text: text.join('').trimEnd() };
+      at++;
+      key = next.key;
+      text = [next.text + next.trailing];
+    }
   }
-  return at < 0 ? null : { key, text: text.join('').trimEnd(), at, partBytes };
-}
-
-/** Bytes a piece may lack of its part's size: the whitespace storage drops from its end. */
-const CUT_SLACK_BYTES = 64;
-
-/**
- * Whether render.ts cut `last` and went on with `text`: it cuts a message only where the next line does not fit its part.
- * A new message of the same minute whose first line would not fit either reads as the rest of `last`.
- */
-function continuesIn(last: LastTurn, text: string): boolean {
-  const line = text.split('\n', 1)[0]!;
-  return Buffer.byteLength(`${last.key} ${last.text}\n${line}\n\n`, 'utf8') + CUT_SLACK_BYTES > last.partBytes;
+  return at < 0 ? null : { key, text: text.join('').trimEnd(), at, previous };
 }
 
 /**
  * What an earlier part's paste (or a tag cut in two) means for a part page whose text starts with `body`; null when its
  * messages read the same without the parts before it. One read of the part before settles every page whose first
  * messages do not continue that part's last one.
+ *
+ * Old parts do not say whether a message was cut or a new one was sent in the same minute, and storage drops whitespace
+ * that would tell. After an open paste it is read as the paste: words left out stay on the page to be read again, while a
+ * pasted claim saved as the user's does not go away.
  */
 export async function pasteCarriedInto(engine: BrainEngine, page: { slug: string; source_id?: string }, body: string): Promise<PasteCarry | null> {
   const slug = PART_SLUG_RE.exec(page.slug);
@@ -156,9 +151,10 @@ export async function pasteCarriedInto(engine: BrainEngine, page: { slug: string
       if (closed && pasteContinuationEnd(before + closed.text) >= 0) { piece = closed; before = `${OPEN} id="">${before}`; }
       break;
     }
-    const next = (piece ? [{ ...piece, text: before }] : pieces).find(p => p.key === last.key && continuesIn(last, p.text));
-    if (!next) break;
-    piece ??= next;
+    if (piece && piece.key !== last.key) break;
+    // Before the piece, render.ts may repeat the whole message that came before it.
+    piece ??= pieces.find(p => p.key === last.key && !(p.at === 0 && blocks.length > 1 && last.previous?.key === p.key && last.previous.text === p.text));
+    if (!piece) return null;
     before = joinPieces(last.text, before);
     if (last.at >= CARRY_POSITIONS) break;
   }

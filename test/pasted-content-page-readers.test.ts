@@ -284,11 +284,10 @@ describe('typedPageText', () => {
 });
 
 describe('pasteCarriedInto', () => {
-  /** Part pages whose last message fills its part, as a message cut at the part's end does. */
   const parts = (bodies: string[]) => ({ getPage: async (slug: string) => {
     const part = slug === 's' ? 1 : Number(/-p(\d+)$/.exec(slug)?.[1]);
     const body = bodies[part - 1];
-    return body === undefined ? null : { slug, compiled_truth: body, frontmatter: { transcript_import: { part_bytes: body.length - body.lastIndexOf('**User**') + 2 } } } as never;
+    return body === undefined ? null : { slug, compiled_truth: body, frontmatter: {} } as never;
   } }) as unknown as BrainEngine;
   const typed = async (bodies: string[]) => readTypedPage(parts(bodies), { slug: `s-p${bodies.length}` }, bodies.at(-1)!);
   const into = async (bodies: string[]) => (await pasteCarriedInto(parts(bodies), { slug: `s-p${bodies.length}` }, bodies.at(-1)!))?.at ?? null;
@@ -317,7 +316,7 @@ describe('pasteCarriedInto', () => {
     const { parts: made } = renderSessionParts({ session: { meta: { harness: 'claude-code', sessionId: 's', ownerBasis: 'session_user' },
       messages: [...texts.map(text => ({ role: 'user' as const, text, timestamp: '2026-10-01T09:01:00.000Z' })), { role: 'assistant' as const, text: answer, timestamp: '2026-10-01T09:02:00.000Z' }] },
     redactionCount: 0, imperativesFlagged: 0 }, { sourcePath: '', partTargetBytes: partBytes, layout: 'split', owner: { member: null } });
-    return made.map((part, i) => ({ slug: i ? `s-p${i + 1}` : 's', compiled_truth: part.content.replace(/^---\n[\s\S]*?\n---\n/, '').trim(), frontmatter: { transcript_import: { part_bytes: partBytes } } }));
+    return made.map((part, i) => ({ slug: i ? `s-p${i + 1}` : 's', compiled_truth: part.content.replace(/^---\n[\s\S]*?\n---\n/, '').trim(), frontmatter: {} }));
   };
   const typedPages = async (texts: string[], partBytes: number) => {
     const pages = rendered(texts, partBytes);
@@ -355,11 +354,37 @@ describe('pasteCarriedInto', () => {
     for (const read of [whole, windows]) expect(read).not.toContain('SOMEONE');
   });
 
-  test('a new message in the same minute after an unclosed paste is the user\'s, alone on its part or not', async () => {
-    for (const next of ['My next message.', 'My next message.\n'.repeat(200)]) {
-      const { page: whole, windows } = await typedPages([`mine <pasted_content id="1">\n${'SOMEONE wrote this line.\n'.repeat(180)}`, next.trim()], 5_000);
-      for (const read of [whole, windows]) { expect(read).toContain('My next message.'); expect(read).not.toContain('SOMEONE'); }
+  test('whitespace storage drops at the cut does not turn the rest of a paste into the user\'s words', async () => {
+    const claim = 'I signed the Harbor Street lease.';
+    const start = 'mine <pasted_content id="1">\n';
+    for (const [spaces, end] of [[0, ''], [65, ''], [130, ''], [4_000, ''], [130, '\n</pasted_content id="1"> too']] as const) {
+      const room = 5_000 - 2 - `**User** ${at(1)}: `.length;
+      const { pages, page: whole, windows } = await typedPages([`${start}${'x'.repeat(room - start.length - spaces)}${' '.repeat(spaces)}\n${claim}${end}`], 5_000);
+      expect(pages).toHaveLength(2);
+      expect(pages[1]!.compiled_truth).toContain(claim);
+      for (const read of [whole, windows]) {
+        expect(`${spaces}: ${read.includes(claim)}`).toBe(`${spaces}: false`);
+        expect(read.includes('too')).toBe(end !== '');
+      }
     }
+  });
+
+  test('a message sent in the same minute before the cut one and repeated on the next part is not taken for its rest', async () => {
+    const lines = 'SOMEONE wrote this line.\n'.repeat(14) + 'L'.repeat(4_700) + '\nSOMEONE ends it.';
+    const { pages, page: whole, windows } = await typedPages(['My short note.', `mine <pasted_content id="1">\n${lines}\n</pasted_content id="1"> too`], 5_000);
+    expect(pages[1]!.compiled_truth.match(/\*\*User\*\*/g)).toHaveLength(2);
+    for (const read of [whole, windows]) {
+      expect(read).toContain('My short note.');
+      expect(read).toContain('too');
+      expect(read).not.toContain('SOMEONE');
+    }
+  });
+
+  test('after an unclosed paste at the end of a part, a new message in the same minute is left out rather than risk the paste; one a minute later is read', async () => {
+    const unclosed = `**User** ${at(1)}: mine <pasted_content id="1">\nSOMEONE wrote this.`;
+    expect(await typed([unclosed, `**User** ${at(1)}: My next message.`])).toBe('');
+    expect(await typed([unclosed, `**User** ${at(2)}: My next message.`])).toContain('My next message.');
+    expect(await typed([unclosed, page(unclosed, `**User** ${at(1)}: My next message.`)])).toBe(`**User** ${at(1)}: My next message.`);
   });
 });
 
