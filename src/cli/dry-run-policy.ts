@@ -15,6 +15,8 @@
  */
 import { opError, type OperationError } from '../core/ops/contract.ts';
 import { CLI_FLAG_REGISTRY } from '../core/cli-flag-registry.generated.ts';
+import { exitCliError } from './cli-error.ts';
+import { routeCommand } from './command-route.ts';
 
 /** One form of a command that reads `--dry-run` and changes nothing under it. */
 export interface PreviewForm {
@@ -181,4 +183,11 @@ export function dryRunRefusal(command: string, args: readonly string[]): Operati
   const previews = !forms.length ? '' : forms.length > 5 ? ` Other forms of this command do preview: gbrain ${command} --help.` : ` What does preview: ${forms.join('; ')}.`;
   return opError('invalid_params', `${asked} has no dry run, so nothing was run or changed (unknown flag: --dry-run).`,
     `To run it for real, leave out --dry-run; ask the user first if it deletes, revokes or overwrites anything.${previews}`);
+}
+
+/** main()'s call: the command as typed, aliases included. Exits 2 on a refusal. */
+export function refuseIgnoredDryRun(command: string, args: string[]): void {
+  const asked = routeCommand(command === 'ask' ? 'query' : command, args);
+  const refusal = dryRunRefusal(asked.command, asked.subArgs);
+  if (refusal) exitCliError(refusal, asked.command);
 }

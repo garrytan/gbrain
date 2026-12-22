@@ -188,19 +188,27 @@ describe('the reported commands change nothing', () => {
   }, 60_000);
 });
 
-test('sources restore refuses --dry-run on a brain without managed writes, and the source stays archived', async () => {
-  const home = mkdtempSync(join(tmpdir(), 'gbrain-dry-run-restore-'));
-  await withEnv({ GBRAIN_HOME: home, GBRAIN_PGLITE_SNAPSHOT: undefined }, async () => {
-    const engine = new PGLiteEngine();
-    await engine.connect({});
-    try {
+describe('sources restore on a brain without managed writes', () => {
+  let home: string;
+  let engine: PGLiteEngine;
+  beforeAll(async () => {
+    home = mkdtempSync(join(tmpdir(), 'gbrain-dry-run-restore-'));
+    engine = new PGLiteEngine();
+    await withEnv({ GBRAIN_HOME: home, GBRAIN_PGLITE_SNAPSHOT: undefined }, async () => {
+      await engine.connect({});
       await engine.initSchema();
-      await engine.executeRaw("INSERT INTO sources (id, name, config, archived, archived_at, archive_expires_at) VALUES ('old', 'old', '{}'::jsonb, true, now(), now() + interval '71 hours')");
-      await expect(runSources(engine, ['restore', 'old', '--dry-run'])).rejects.toThrow('nothing was restored');
-      expect(await engine.executeRaw<{ archived: boolean }>("SELECT archived FROM sources WHERE id = 'old'")).toEqual([{ archived: true }]);
-    } finally {
-      await engine.disconnect();
-    }
+    });
+  }, 180_000);
+  afterAll(async () => {
+    await engine.disconnect();
+    rmSync(home, { recursive: true, force: true });
   });
-  rmSync(home, { recursive: true, force: true });
-}, 180_000);
+
+  test('refuses --dry-run and the source stays archived', async () => {
+    await engine.executeRaw("INSERT INTO sources (id, name, config, archived, archived_at, archive_expires_at) VALUES ('old', 'old', '{}'::jsonb, true, now(), now() + interval '71 hours')");
+    await withEnv({ GBRAIN_HOME: home }, async () => {
+      await expect(runSources(engine, ['restore', 'old', '--dry-run'])).rejects.toThrow('nothing was restored');
+    });
+    expect(await engine.executeRaw<{ archived: boolean }>("SELECT archived FROM sources WHERE id = 'old'")).toEqual([{ archived: true }]);
+  }, 60_000);
+});
