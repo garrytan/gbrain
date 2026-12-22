@@ -184,6 +184,7 @@ describe('stdio serve wiring', () => {
 
 describe('#13122: a job queued in this process is drained soon', () => {
   const wait = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
+  const until = async (done: () => boolean) => { while (!done()) await wait(2); };
   const start = (over: Partial<Parameters<typeof startFactsDrainScheduler>[1]> = {}, kind: SqlEngineKind = 'pglite') => {
     const runs: unknown[] = [];
     const lock = new AsyncLocalStorage<string>();
@@ -198,22 +199,24 @@ describe('#13122: a job queued in this process is drained soon', () => {
   test('a burst of signals starts one run, outside the async context of the sync that queued the jobs', async () => {
     const { s, runs, lock, signal } = start();
     lock.run('worktree-lock', () => { signal(); signal(); });
-    await wait(60);
+    await until(() => runs.length > 0);
+    await wait(40);
     expect(runs).toEqual([null]);
     signal();
-    await wait(60);
+    await until(() => runs.length > 1);
     expect(runs).toEqual([null, null]);
     await s.stop();
   });
 
   test('a vetoed nudge waits for the veto to clear', async () => {
     let syncRunning = true;
-    const { s, runs, signal } = start({ canRun: () => !syncRunning });
+    let vetoed = 0;
+    const { s, runs, signal } = start({ canRun: () => { if (syncRunning) vetoed++; return !syncRunning; } });
     signal();
-    await wait(40);
+    await until(() => vetoed > 1);
     expect(runs).toEqual([]);
     syncRunning = false;
-    await wait(60);
+    await until(() => runs.length > 0);
     expect(runs).toEqual([null]);
     await s.stop();
   });
@@ -238,7 +241,8 @@ describe('#13122: a job queued in this process is drained soon', () => {
     const a = start();
     const b = start();
     signalFactsJobQueued(Object.create(a.engine) as BrainEngine);
-    await wait(60);
+    await until(() => a.runs.length > 0);
+    await wait(40);
     expect([a.runs, b.runs]).toEqual([[null], []]);
     await a.s.stop();
     await b.s.stop();

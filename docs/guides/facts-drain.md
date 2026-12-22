@@ -60,8 +60,9 @@ facts usually land within a minute. The spend caps below apply to it too.
 
 On shutdown the in-flight job is stopped and returned to the queue without
 counting an attempt. If its model call had already been sent, the next run sends
-it once more, because the answer was lost with the process. That is at
-most one repeated paid call. If that repeat is also cut off, or the process was killed outright
+it once more, because the answer was lost with the process. That is one
+automatic extraction retry per page version, under the usual provider retries and
+spend caps. If that repeat is also cut off, or the process was killed outright
 (`kill -9`, power loss) during a call, the page is held instead of paid for
 again, and `gbrain doctor --only facts_extraction_health` names it with the
 `gbrain jobs retry <id>` that releases it.

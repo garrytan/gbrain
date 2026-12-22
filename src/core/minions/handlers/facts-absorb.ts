@@ -10,6 +10,7 @@ import { JobDeferredError, JobRefusedError, UnrecoverableError } from '../errors
 import { attemptsStartedForJob } from '../job-context.ts';
 import { jobRefusal } from '../refusal.ts';
 import { ERROR_CATALOGUE } from '../../error-catalogue.ts';
+import { connectorFactsSession } from '../../facts/retire.ts';
 import { readManagedMode } from '../../persistence/managed-mode.ts';
 import { withRemoteCaller } from '../../remote-caller.ts';
 import { rethrowCapabilityRefusal } from '../../engine-capability-refusal.ts';
@@ -435,6 +436,7 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
           engine, config: await loadConfigWithEngine(engine, loadConfig() ?? { engine: engine.kind }) ?? { engine: engine.kind },
           sourceId,
           sessionId: typeof job.data.sessionId === 'string' ? job.data.sessionId : null,
+          ...(job.data.sessionId === connectorFactsSession(sourceId, page.slug) ? { sourceSlug: page.slug } : {}),
           persistenceRequestId: typeof job.data.persistence_request_id === 'string' ? job.data.persistence_request_id : undefined,
           source,
           mode: 'inline',

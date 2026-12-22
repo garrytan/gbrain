@@ -500,7 +500,7 @@ export async function runFactsDrain(engine: BrainEngine, opts: FactsDrainRunOpts
       let thrown: unknown = null;
       try {
         const authority = await authorizeJobExecution(engine, job);
-        const ctx = buildJobContext(engine, queue, job, lockToken, abort.signal, opts.signal ?? abort.signal);
+        const ctx = buildJobContext(engine, queue, job, lockToken, abort.signal, opts.signal ?? new AbortController().signal);
         value = await withBudgetTracker(tracker, () => withSubmissionAuthority(authority, () => withChatPhase(`job:${job.name}`, () => handler(ctx)), abort.signal));
       } catch (e) {
         thrown = e ?? new Error('facts-absorb failed');

@@ -1118,7 +1118,7 @@ export async function reconcileDueFactsPages(
         readRevision: row.knowledge_revision,
         outcome: hasCutC ? 'uncertain_reconciling' : 'deferred',
         policyHash: row.policy_hash,
-        errorCode: `reconcile_${errCode}`,
+        errorCode: row.last_error_code === SHUTDOWN_POST_DISPATCH ? SHUTDOWN_POST_DISPATCH : `reconcile_${errCode}`,
         retryDelayMs: 60_000,
         budgetDelta: 0,
         preserveDispatchedAt: true,

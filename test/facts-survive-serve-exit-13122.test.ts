@@ -9,7 +9,7 @@
  *   row's and the job's request ids are probed
  * - jobs retry still finds a held page after a tag or timeline edit moved its revision
  */
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
@@ -40,6 +40,7 @@ import {
   reconcileDueFactsPages,
 } from '../src/core/facts/durable-coverage.ts';
 import { __resetShortLivedCliForTests } from '../src/core/facts/cli-process-mode.ts';
+import { retireFactsFromPage } from '../src/core/facts/retire.ts';
 import { startFactsDrainScheduler } from '../src/core/facts/drain-scheduler.ts';
 import { getFactsQueue, __resetFactsQueueForTests } from '../src/core/facts/queue.ts';
 import { runFactsDrain, __resetFactsDrainNoticesForTests } from '../src/core/facts/drain.ts';
@@ -271,6 +272,26 @@ for (const backend of testBackends()) {
       expect(await harborFacts()).toBe(1);
     });
 
+    test('a connector fact written to an entity page still names the connector page, so deleting the item retires it after a fence rebuild', async () => {
+      const { repo, sourceId } = await sourceWithPeople();
+      await sync(repo, sourceId);
+      await engine.executeRaw("DELETE FROM minion_jobs WHERE name = 'facts-absorb'");
+      const slug = 'meetings/connector-example';
+      await engine.executeRaw(
+        `INSERT INTO pages (source_id, slug, type, title, compiled_truth, body_storage, knowledge_revision) VALUES ($1, $2, 'note', $2, $3, 'inline', $4::uuid)`,
+        [sourceId, slug, BODY, randomUUID()]);
+      await withEnv({ GBRAIN_HOME: home }, () => afterConnectorPublish(
+        { engine, sourceId, managed: false, tag: 'example', summary: { pagesAffected: [slug] } } as never, { noEmbed: true } as never));
+      expect((await runNextJob()).error).toBeNull();
+      expect(await engine.executeRaw("SELECT source_markdown_slug, context FROM facts WHERE source_id = $1 AND fact LIKE '%harbor report%'", [sourceId]))
+        .toEqual([{ source_markdown_slug: 'people/alice-example', context: slug }]);
+      // A fence row has no session column, so rows rebuilt from the page come back without one.
+      await engine.executeRaw('UPDATE facts SET source_session = NULL WHERE source_id = $1', [sourceId]);
+      const retired = await withEnv({ GBRAIN_HOME: home }, () => retireFactsFromPage(engine, { sourceId, slug, reason: 'deleted upstream', managed: false }));
+      expect([retired.retired, retired.failed]).toEqual([1, 0]);
+      expect(await aliceFacts(sourceId)).toBe(0);
+    }, 60_000);
+
     test('with nothing to run a job, the process extracts itself and the facts land after the sync released its checkout lock', async () => {
       stopWorker();
       const drain = (sweep: string) => startFactsDrainScheduler(engine, { owner: 'serve', env: { GBRAIN_SWEEP: sweep }, setInterval: () => 0, clearInterval: () => {} }).stop();
@@ -370,6 +391,46 @@ for (const backend of testBackends()) {
       expect(calls).toBe(2);
     });
 
+    test('marking the same content again keeps the used retry; a content edit gives a new one', async () => {
+      const page = await queuedPage('notes/shutdown-remark');
+      await interruptedRun();
+      await interruptedRun();
+      const used = async () => (await coverage(page.id)).write_policy?.shutdown_retry_used;
+      expect(await used()).toBe(true);
+      const mark = async (body: string) => {
+        const revision = randomUUID();
+        await engine.executeRaw('UPDATE pages SET compiled_truth = $2, knowledge_revision = $3::uuid WHERE id = $1', [page.id, body, revision]);
+        await markFactsPending(engine, {
+          pageId: page.id, revision, compiledTruth: body, policyHash: (await coverage(page.id)).policy_hash!,
+          writePolicy: { origin_kind: 'mcp:put_page', notability_filter: 'all', visibility: 'private', remote_write: false },
+        });
+      };
+      await mark(BODY);
+      expect(await used()).toBe(true);
+      await mark(`${BODY} Bob Example joined the project.`);
+      expect(await used()).toBeUndefined();
+    });
+
+    test('a shutdown retry survives a failed re-queue', async () => {
+      const page = await queuedPage('notes/shutdown-requeue-fails');
+      await interruptedRun();
+      const due = () => engine.executeRaw("UPDATE page_extraction_state SET next_retry_at = now() - interval '1 minute' WHERE page_id = $1", [page.id]);
+      await engine.executeRaw('DELETE FROM minion_jobs');
+      await due();
+      const add = spyOn(MinionQueue.prototype, 'add').mockRejectedValue(new Error('queue unavailable'));
+      try {
+        expect((await reconcileDueFactsPages(engine)).errors).toBe(1);
+      } finally {
+        add.mockRestore();
+      }
+      await due();
+      expect((await reconcileDueFactsPages(engine)).enqueued).toBe(1);
+      answering();
+      expect((await runNextJob()).error).toBeNull();
+      expect(calls).toBe(2);
+      expect((await coverage(page.id)).outcome).toBe('covered_populated');
+    });
+
     test('new content, and an operator retry, each get their own shutdown retry', async () => {
       const page = await queuedPage('notes/shutdown-retry-reset');
       await interruptedRun();
@@ -416,6 +477,25 @@ for (const backend of testBackends()) {
     });
 
     if (backend === 'pglite') {
+      test('a drain that loses its job lock mid-call is not our own shutdown: no extra paid retry', async () => {
+        const page = await queuedPage('notes/drain-lock-lost');
+        __setChatTransportForTests((opts: ChatOpts) => new Promise((_, reject) => {
+          calls++;
+          opts.abortSignal!.addEventListener('abort', () => reject(new DOMException('The operation was aborted.', 'AbortError')), { once: true });
+        }));
+        const renew = spyOn(MinionQueue.prototype, 'renewLock').mockResolvedValue(false);
+        const real = globalThis.setInterval;
+        const interval = spyOn(globalThis, 'setInterval').mockImplementation(((fn: () => void, ms?: number) => real(fn, Math.min(ms ?? 0, 50))) as never);
+        try {
+          await runFactsDrain(engine, { owner: 'serve', log: () => {}, yieldMs: 0 });
+        } finally {
+          interval.mockRestore();
+          renew.mockRestore();
+        }
+        expect(calls).toBe(1);
+        expect((await coverage(page.id)).last_error_code).toBe('aborted_post_dispatch');
+      }, 30_000);
+
       test('serve shutdown during a drain run: the next drain extracts the page without a manual jobs retry', async () => {
         const page = await queuedPage('notes/drain-stop');
         const stop = new AbortController();
