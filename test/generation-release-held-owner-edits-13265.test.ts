@@ -332,6 +332,34 @@ for (const backend of testBackends()) {
       expect(execFileSync('git', ['-C', root, 'show', `:${OLD[0]}.md`], { encoding: 'utf8' })).toContain(NOTE);
     }), 180_000);
 
+    test('an edit staged while a refused removal is put back is not lost', () => unmanaged(databaseUrl, async (engine, home) => {
+      const root = join(home, 'brain'), bin = join(home, 'bin');
+      await heldSynthesis(engine, { root });
+      const file = join(root, `${OLD[0]}.md`);
+      const hash = (await release(engine, 'synthesis')).preview_hash!;
+      writeFileSync(join(root, '.git/hooks/pre-commit'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+      mkdirSync(bin);
+      writeFileSync(join(bin, 'git'), `#!/bin/sh
+export PATH="\${PATH#*:}"
+case " $* " in *" --index-info "*)
+  if [ ! -e '${home}/staged' ]; then
+    touch '${home}/staged'
+    cp '${file}' '${home}/keep'
+    printf '%s\\n' '${NOTE}' >> '${file}'
+    (unset GIT_INDEX_FILE; git -C '${root}' add '${file}') && cp '${home}/keep' '${file}'
+  fi;;
+esac
+exec git "$@"
+`, { mode: 0o755 });
+      await withEnv({ PATH: `${bin}:${process.env.PATH}` }, () => release(engine, 'synthesis', hash));
+      expect(existsSync(join(home, 'staged'))).toBe(true);
+      const indexed = execFileSync('git', ['-C', root, 'show', `:${OLD[0]}.md`], { encoding: 'utf8' });
+      expect(`${indexed}${readFileSync(file, 'utf8')}`).toContain(NOTE);
+      expect(readdirSync(join(root, '.git')).filter(name => /^index\./.test(name))).toEqual([]);
+      for (const slug of OLD) expect(existsSync(join(root, `${slug}.md`))).toBe(true);
+      expect(execFileSync('git', ['-C', root, 'diff', '--cached', '--name-only', '--diff-filter=D'], { encoding: 'utf8' })).toBe('');
+    }), 180_000);
+
     test('a partial release names the edited atoms too', () => atomBrain(false, databaseUrl, async brain => {
       await heldAtoms(brain);
       await brain.engine.executeRaw(`UPDATE derived_generations SET held_context = held_context || '{"partial": true}'::jsonb WHERE state='held'`);
