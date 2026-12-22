@@ -352,7 +352,8 @@ The autopilot daemon is HEAD-driven and an idle `gbrain jobs work` wakes on a qu
 
 ### What Gets Synced
 
-Sync only indexes "syncable" markdown files. These are excluded by design:
+Sync only indexes "syncable" markdown files: `.md` and `.mdx`, whatever the case
+of the extension (`plan.MD` is the page `plan`). These are excluded by design:
 - Hidden paths (`.git/`, `.raw/`, etc.) and vendored/generated trees
   (`node_modules/`, `dist/`, `build/`, `venv/`)
 - Retired and staging underscore-prefixed paths under `atoms/` (`atoms/_culled/`,
@@ -360,7 +361,18 @@ Sync only indexes "syncable" markdown files. These are excluded by design:
   `atoms/**/_*`); excluding them skips new imports without deleting already-indexed
   pages or files on disk
 - Meta files: `README.md`, `index.md`, `schema.md`, `log.md`, `RESOLVER.md` at any depth
-  (and `AGENTS.md`, `CLAUDE.md` at the source root), unless the file is a typed page (below)
+  (and `AGENTS.md`, `CLAUDE.md` at the source root), unless the file is a typed page (below).
+  `README.MD` counts as `README.md`
+
+Older versions skipped `.MD` and `.MDX` files, and renaming `plan.md` to
+`plan.MD` deleted the page. The first sync after the upgrade imports the skipped
+files once and restores a page lost that way with its records, as long as the
+72-hour purge has not removed it; after the purge the file comes back as a new page.
+
+`plan.md` and `plan.MD` in one folder name the same page, so only one can be it.
+Managed sync holds them for you to decide
+([page_identity_changed](write-refusals.md#page_identity_changed-spelling)); otherwise
+`plan.md` is the page and sync names both files in a warning. Rename one to keep both.
 
 A meta-named file below the source root whose frontmatter has a `type:` or
 `title:` (for example `projects/acme-example/index.md` starting with

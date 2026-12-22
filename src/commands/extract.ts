@@ -80,7 +80,7 @@ import { managedPersistenceEnabled } from '../core/persistence/ownership.ts';
 import { addProjectedPageTimeline, addProjectedTimelineBatch } from '../core/trust/timeline-projection.ts';
 import { createProgress } from '../core/progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../core/cli-options.ts';
-import { pathToSlug, slugifyPath, slugifySegment, readMetafilePagesMode, DEFAULT_METAFILE_PAGES_MODE, type MetafilePagesMode } from '../core/sync.ts';
+import { pathToSlug, slugifyPath, slugifySegment, stripMarkdownExtension, readMetafilePagesMode, DEFAULT_METAFILE_PAGES_MODE, type MetafilePagesMode } from '../core/sync.ts';
 import { indexEngineMarkdownTree, indexSlugPath, isRegularNoSymlinkPath, linkTargetSlugs, markdownWalk, seedPageTypes, walkEngineMarkdownFiles, withEndpointPageTypes, withPreservedLinkTargets, type MarkdownTree, type PageTypeLookup } from './extract-tree.ts';
 // v0.41.18.0: withRetry + isRetryableConnError + WithRetryOpts moved to
 // src/core/retry.ts as the canonical primitive. Engine methods
@@ -330,7 +330,7 @@ export function buildSlugPathIndex(
  * Resolve one requested slug to its on-disk relPath: the index first, then
  * the legacy `slug + '.md'` reconstruction. The index only covers what
  * `walkMarkdownFiles` emits, but sync ADMITS files the walker never emits —
- * `_`-prefixed names, and dot-dirs waived via `sync.include_hidden` — and
+ * dot-dirs waived via `sync.include_hidden` — and
  * those slugs still round-trip to their real path. Without the fallback the
  * per-slug extractors treated every such page as deleted and it imported
  * with no edges. Only a miss on BOTH means "no file behind this slug".
@@ -361,7 +361,7 @@ export function resolveSlugRelPath(
  * Returns null when no matching slug is found (dangling link).
  */
 export function resolveSlug(fileDir: string, relTarget: string, allSlugs: Set<string>): string | null {
-  const targetNoExt = relTarget.endsWith('.md') ? relTarget.slice(0, -3) : relTarget;
+  const targetNoExt = stripMarkdownExtension(relTarget);
 
   // Issue #1964: wikilinks carry raw Obsidian paths (`[[llm-wiki/entities/AI 3.0]]`)
   // but allSlugs holds sync-slugified slugs (`llm-wiki/entities/ai-3.0`). Try the
@@ -431,7 +431,7 @@ export function resolveSlugAll(
   // Strip .md suffix + dirname so `[[struktura]]` (relTarget=`struktura.md`)
   // and `[[notes/struktura]]` (relTarget=`notes/struktura.md`) both query
   // for the basename `struktura`.
-  const targetNoExt = relTarget.endsWith('.md') ? relTarget.slice(0, -3) : relTarget;
+  const targetNoExt = stripMarkdownExtension(relTarget);
   const basename = targetNoExt.includes('/')
     ? targetNoExt.slice(targetNoExt.lastIndexOf('/') + 1)
     : targetNoExt;
@@ -556,7 +556,7 @@ export async function extractLinksFromFile(
       let inferred = stated && !(stated === 'attended' && isAttendancePage) ? stated
         : pack ? inferLinkTypeFromPack(pack, guessedPageType, evidence, packBudget, targetType) : null;
       if (inferred === 'attended' && isAttendancePage && !packOwnsAttendance) inferred = null;
-      const bareTarget = relTarget.endsWith('.md') ? relTarget.slice(0, -3) : relTarget;
+      const bareTarget = stripMarkdownExtension(relTarget);
       const ambiguousAttendance = !inferred && isAttendancePage && targetType === 'person'
         && !bareTarget.includes('/') && new Set([slugifyPath(bareTarget), normalizeBasename(bareTarget)]
         .map(form => join(dirname(target), form)).filter(candidate => allSlugs.has(candidate)
@@ -1629,7 +1629,7 @@ async function extractTimelineFromDir(
 ): Promise<{ created: number; pages: number; processed: string[] }> {
   const processed: string[] = [];
   const stdoutQuiet = jsonMode || quiet;
-  const files = await walkEngineMarkdownFiles(engine, brainDir);
+  const files = await walkEngineMarkdownFiles(engine, brainDir, sourceId ?? 'default');
   const quarantined = await quarantinedSlugs(engine, sourceId ?? 'default');
 
   const progress = createProgress(cliOptsToProgressOptions(getCliOptions()));
@@ -1813,7 +1813,7 @@ export async function extractTimelineForSlugs(
 ): Promise<ExtractForSlugsResult> {
   // Real-path resolution, same as extractLinksForSlugs. Both halves come off
   // one `links_extracted_at` stamp, so both must agree on what was read.
-  const slugToPath = (opts?.tree ?? await indexEngineMarkdownTree(engine, repoPath, { includePreserved: false })).slugToPath;
+  const slugToPath = (opts?.tree ?? await indexEngineMarkdownTree(engine, repoPath, { sourceId: opts?.sourceId ?? 'default', includePreserved: false })).slugToPath;
   // v0.18.0+ multi-source: source-qualify so timeline rows don't fan out
   // across every source containing the slug (Data R1's HIGH 2).
   const sourceId = opts?.sourceId ?? 'default';

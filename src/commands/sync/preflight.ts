@@ -47,11 +47,12 @@ import {
   unsyncableReason,
   isPoisonedPath,
   sanitizePathForDisplay,
+  hasUppercaseMarkdownExtension,
   isNestedSkipMetafile,
   readMetafilePagesMode,
 } from '../../core/sync.ts';
 import type { MetafilePagesMode, SyncManifest } from '../../core/sync.ts';
-import { diskMetafileHeads, firstMetafileHead, gitMetafileHeads, listMetafileNamedBlobs, metafileBackfillDue, metafilePagePredicate } from '../../core/sync-metafile-pages.ts';
+import { diskMetafileHeads, firstMetafileHead, gitMetafileHeads, listTreeBlobs, metafilePagePredicate, skippedFileBackfillDue, type SkippedFileBackfill } from '../../core/sync-metafile-pages.ts';
 import type { SyncResult, SyncOpts } from '../sync.ts';
 import { syncCheckpointKeys, resolveSyncCheckpointEvery } from './checkpoint.ts';
 import { runConnectorSync } from './connector.ts';
@@ -172,9 +173,9 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
 
   const { ckpt, checkpointEvery, pin, completedPaths } = await resolveCheckpointPin(engine, opts, company, gitContextRoot, lastCommit, headCommit);
 
-  // GBRA-150: a typed nested metafile is a page; the source backfills its existing ones once per mode it has not applied.
+  // GBRA-150/#13036: files an earlier sync skipped (typed nested metafiles, `.MD` files) are visited once per source.
   const metafilePages = await readMetafilePagesMode(engine);
-  const metafileBackfill = !company && await metafileBackfillDue(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, metafilePages);
+  const skippedFiles = company ? null : await skippedFileBackfillDue(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, metafilePages);
   const {
     storedVersion, currentVersion, versionMismatch, versionNeverSet, importWorkingTree, workingTreeManifest, workingTreeBytes,
     workingTreeUncheckable, hasWorkingTreeChanges, uncommittedDrift, inScope, scopeRel, isSelectedForRun, excluded, syncOpts,
@@ -208,7 +209,7 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
     }
   };
 
-  if (lastCommit === headCommit && !versionMismatch && !versionNeverSet && !(importWorkingTree && hasWorkingTreeChanges) && !holdWork && !metafileBackfill) {
+  if (lastCommit === headCommit && !versionMismatch && !versionNeverSet && !(importWorkingTree && hasWorkingTreeChanges) && !holdWork && !skippedFiles) {
     // #3068: the pull failed and nothing local advanced — this run imported
     // NOTHING and the remote may hold commits we could not fetch. Reporting
     // `up_to_date` here (and bumping the heartbeat below) is exactly the
@@ -279,7 +280,7 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
     } };
   }
 
-  const hasIncrementalWork = (importWorkingTree && hasWorkingTreeChanges) || holdWork || metafileBackfill;
+  const hasIncrementalWork = (importWorkingTree && hasWorkingTreeChanges) || holdWork || skippedFiles !== null;
   let upgradeRechunk: ChunkerUpgradeRechunkSummary | undefined;
   if ((versionMismatch || versionNeverSet) && lastCommit === headCommit) {
     // #13056: re-chunk eligible pages from canonical DB state instead of calling
@@ -308,7 +309,7 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
   const delta = await computeFilteredDelta(engine, opts, {
     company, gitContextRoot, syncScopeRoot, lastCommit, headCommit, pin, fullSyncRoots, importWorkingTree,
     workingTreeManifest, workingTreeBytes, detachedHead, scoped, slugRootMode, inScope, scopeRel, excluded, isSelectedForRun, syncOpts, holds,
-    metafileBackfill, syncScopeRelPath,
+    skippedFiles, syncScopeRelPath,
   });
   if ('done' in delta) return delta;
   const { manifest, filtered, malformedSkipped, syncImportRoot, modePath, heldRenames, bytePaths } = delta;
@@ -1114,6 +1115,15 @@ async function resolveWorkingTreeScope(
   };
 }
 
+/** #13036: the `paths` whose page slug already has a live page. Their files were never imported, so the page came from another file or a direct write. */
+async function pathsWithLivePage(engine: BrainEngine, sourceId: string, paths: string[], modePath: (path: string) => string): Promise<Set<string>> {
+  if (!paths.length) return new Set();
+  const slugOf = new Map(paths.map(path => [path, resolveSlugForPath(modePath(path))]));
+  const rows = await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND slug = ANY($2::text[])', [sourceId, [...new Set(slugOf.values())]]);
+  const live = new Set(rows.map(row => row.slug));
+  return new Set(paths.filter(path => live.has(slugOf.get(path)!)));
+}
+
 /** The pinned delta, filtered to what this source syncs (or a full-sync fallback when it is unavailable). */
 async function computeFilteredDelta(
   engine: BrainEngine,
@@ -1138,8 +1148,8 @@ async function computeFilteredDelta(
     isSelectedForRun: SyncPlan['isSelectedForRun'];
     syncOpts: SyncPlan['syncOpts'];
     holds: LegacyHolds | null;
-    /** GBRA-150: the source has not applied `sync.metafile_pages typed`: its tree's metafile-named files join the delta once. */
-    metafileBackfill: boolean;
+    /** Files of the tree an earlier sync skipped, which join the delta once. */
+    skippedFiles: SkippedFileBackfill | null;
     syncScopeRelPath: string;
   },
 ): Promise<
@@ -1150,7 +1160,7 @@ async function computeFilteredDelta(
   const {
     company, gitContextRoot, syncScopeRoot, lastCommit, headCommit, pin, fullSyncRoots, importWorkingTree,
     workingTreeManifest, workingTreeBytes, detachedHead, scoped, slugRootMode, inScope, scopeRel, excluded, isSelectedForRun, syncOpts, holds,
-    metafileBackfill, syncScopeRelPath,
+    skippedFiles, syncScopeRelPath,
   } = input;
   // Diff using git diff (net result, not per-commit). v0.42.x (#1794): diff
   // against the PINNED target, not live HEAD. With a fixed (lastCommit, pin)
@@ -1186,12 +1196,21 @@ async function computeFilteredDelta(
     manifest.deleted.push(...manifest.renamed.map(rename => rename.from));
     manifest.renamed = [];
   }
-  if (metafileBackfill) {
-    // A Git delta never names an unchanged file, so the nested metafiles already in the tree join it once; the filters
-    // below keep the typed ones, and an unchanged page re-imports as a content-hash no-op.
+  // #4342 'source-root' mode names pages by SOURCE-relative paths, the way `gbrain import <local_path>` would; under
+  // 'git-root' (or an unscoped sync) the Git-root relative manifest paths stand.
+  const sourceRootMode = scoped && slugRootMode === 'source-root';
+  /** Manifest path → the mode's canonical page path (slug/source_path base). */
+  const modePath = (p: string): string => (sourceRootMode ? scopeRel(p) : p);
+  if (skippedFiles) {
+    // A Git delta never names an unchanged file, so the ones an earlier sync skipped join it once; the filters below keep
+    // the typed metafiles, and an unchanged page re-imports as a content-hash no-op.
     const named = new Set([...manifest.added, ...manifest.modified, ...manifest.deleted, ...manifest.renamed.flatMap(rename => [rename.from, rename.to])]);
-    manifest.added.push(...listMetafileNamedBlobs(gitContextRoot, pin, scoped ? syncScopeRelPath : '')
-      .map(blob => blob.path).filter(path => !named.has(path) && isNestedSkipMetafile(scopeRel(path))));
+    const unnamed = listTreeBlobs(gitContextRoot, pin, scoped ? syncScopeRelPath : '', path => !named.has(path)
+      && ((skippedFiles.metafiles && isNestedSkipMetafile(scopeRel(path))) || (skippedFiles.uppercaseExtensions && hasUppercaseMarkdownExtension(path)))).map(blob => blob.path);
+    const taken = await pathsWithLivePage(engine, opts.sourceId ?? DEFAULT_SOURCE_ID,
+      unnamed.filter(path => hasUppercaseMarkdownExtension(path) && inScope(path) && !excluded(path) && isSelectedForRun(path, syncOpts)), modePath);
+    manifest.added.push(...unnamed.filter(path => !taken.has(path)));
+    if (taken.size) serr(`[sync] ${taken.size} file(s) were not imported because another page already has their name: ${[...taken].slice(0, 5).map(sanitizePathForDisplay).join(', ')}${taken.size > 5 ? ', …' : ''}. Rename each file to import it.`);
   }
 
   // Scope/exclude/isSyncable filter lambdas (`inScope`/`scopeRel`/`excluded`/
@@ -1252,10 +1271,7 @@ async function computeFilteredDelta(
   // no-op and the pre-#4342 behavior is byte-for-byte. The file-join base
   // below (`syncImportRoot`) moves with it so `join(base, path)` still lands
   // on the same file.
-  const sourceRootMode = scoped && slugRootMode === 'source-root';
   const syncImportRoot = sourceRootMode ? syncScopeRoot : gitContextRoot;
-  /** Manifest path → the mode's canonical page path (slug/source_path base). */
-  const modePath = (p: string): string => (sourceRootMode ? scopeRel(p) : p);
   if (sourceRootMode) {
     filtered.added = filtered.added.map(scopeRel);
     filtered.modified = filtered.modified.map(scopeRel);

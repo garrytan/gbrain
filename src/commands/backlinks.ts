@@ -16,6 +16,7 @@ import { extractEntityRefs as canonicalExtractEntityRefs } from '../core/link-ex
 import { createProgress, startHeartbeat } from '../core/progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../core/cli-options.ts';
 import { parseMarkdown, frontmatterBodyOffset, findTimelineSplitIndex, validatorFrontmatterFence } from '../core/markdown.ts';
+import { isMarkdownFilePath, stripMarkdownExtension } from '../core/sync.ts';
 import { atomicWriteFileSync } from '../core/atomic-write.ts';
 import { withPageLock } from '../core/page-lock.ts';
 import { callerCwd, resolveCallerPath } from '../core/caller-path.ts';
@@ -87,21 +88,20 @@ export function buildBacklinkEntry(sourceTitle: string, sourcePath: string): str
   // can credit those rows — stripping `.md` there would make fix→check
   // non-idempotent (duplicate rows on every run).
   const bare = sourcePath.replace(/^(?:\.\.\/)+/, '');
-  const linkPath = bare.includes('/') ? sourcePath.replace(/\.md$/, '') : sourcePath;
+  const linkPath = bare.includes('/') ? stripMarkdownExtension(sourcePath) : sourcePath;
   return `- Referenced in [${sourceTitle}](${linkPath})`;
 }
 
 /**
- * Pages the walker visits: every `.md` under `brainDir`, skipping dot
- * entries and `_`-prefixed files, in readdir order (the order the gap list
- * follows). Symlinks are not followed as directories (lstat).
+ * Pages the walker visits: every Markdown file under `brainDir`, skipping dot
+ * entries, in readdir order (the order the gap list follows). Symlinks are not followed as directories (lstat).
  */
 function* walkMarkdownFiles(brainDir: string, dir = brainDir): Generator<{ full: string; relPath: string }> {
   for (const entry of readdirSync(dir)) {
     if (entry.startsWith('.')) continue;
     const full = join(dir, entry);
     if (lstatSync(full).isDirectory()) yield* walkMarkdownFiles(brainDir, full);
-    else if (entry.endsWith('.md') && !entry.startsWith('_')) yield { full, relPath: relative(brainDir, full) };
+    else if (isMarkdownFilePath(entry)) yield { full, relPath: relative(brainDir, full) };
   }
 }
 
@@ -141,7 +141,8 @@ interface GapCandidate {
  * progress heartbeat and the minion RSS watchdog run mid-scan.
  */
 class BacklinkGapScan {
-  private readonly existingSlugs = new Set<string>();
+  /** slug -> the file it is read from (`<slug>.md` when several files share the slug) */
+  private readonly existing = new Map<string, string>();
   private readonly candidates: GapCandidate[] = [];
   /** target slug -> candidate indexes that mention it */
   private readonly referrers = new Map<string, number[]>();
@@ -156,7 +157,8 @@ class BacklinkGapScan {
       try {
         content = readFileSync(full, 'utf-8');
       } catch { continue; /* skip unreadable */ }
-      this.existingSlugs.add(relPath.replace('.md', ''));
+      const sourceSlug = stripMarkdownExtension(relPath);
+      if (!this.existing.has(sourceSlug) || relPath === `${sourceSlug}.md`) this.existing.set(sourceSlug, relPath);
       const refs = projectPeopleCompaniesRefs(canonicalExtractEntityRefs(content));
       if (refs.length > 0) {
         const seen = new Set<string>();
@@ -170,7 +172,7 @@ class BacklinkGapScan {
         const index = this.candidates.length;
         this.candidates.push({
           relPath,
-          sourceSlug: relPath.replace(/\.md$/, ''),
+          sourceSlug,
           sourceFilename: basename(relPath),
           title: detach(extractPageTitle(content)),
           refs: unique,
@@ -187,10 +189,11 @@ class BacklinkGapScan {
 
   *pass2(): Generator<void> {
     for (const [targetSlug, indexes] of this.referrers) {
-      if (!this.existingSlugs.has(targetSlug)) continue;
+      const targetPath = this.existing.get(targetSlug);
+      if (targetPath === undefined) continue;
       let content: string;
       try {
-        content = readFileSync(join(this.brainDir, `${targetSlug}.md`), 'utf-8');
+        content = readFileSync(join(this.brainDir, targetPath), 'utf-8');
       } catch { continue; /* vanished since pass 1: not a target */ }
       const outgoing = new Set(canonicalExtractEntityRefs(content).map(r => r.slug));
       const credits = new Set<number>();
@@ -210,7 +213,7 @@ class BacklinkGapScan {
         const credits = this.credited.get(ref.targetSlug);
         if (!credits) continue; // target page doesn't exist
         if (credits.has(i)) continue;
-        gaps.push({ sourcePage: c.relPath, targetPage: ref.targetSlug + '.md', entityName: ref.name, sourceTitle: c.title });
+        gaps.push({ sourcePage: c.relPath, targetPage: this.existing.get(ref.targetSlug)!, entityName: ref.name, sourceTitle: c.title });
       }
     });
     return gaps;
@@ -342,7 +345,7 @@ export async function fixBacklinkGaps(
     const targetPath = join(brainDir, targetPage);
     if (!existsSync(targetPath)) continue;
 
-    const lockKey = targetPage.replace(/\.md$/, '');
+    const lockKey = stripMarkdownExtension(targetPage);
     try {
       await withPageLock(lockKey, async () => {
         let content = readFileSync(targetPath, 'utf-8');

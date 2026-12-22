@@ -8,7 +8,7 @@ import { parseMarkdownHead } from './markdown.ts';
 import { isValidSourceId } from './source-id.ts';
 import { exactSupersedesCandidates, RESOLVER_EXACT_SUPERSEDES } from './exact-slug-candidates.ts';
 export { exactSupersedesCandidates, RESOLVER_EXACT_SUPERSEDES };
-import { slugifyPath } from './sync.ts';
+import { slugifyPath, stripMarkdownExtension } from './sync.ts';
 import { buildSourceLocalReferenceIndex } from './source-local-reference-index.ts';
 import { collectWantedLinks, isTranscriptOriginForWantedLinks, isWantedPagesEnabled, wantedReadAt } from './wanted-links.ts';
 import { readLineGrammarSettings } from './line-grammar.ts';
@@ -245,7 +245,7 @@ export async function reconcileSourceLinks(
 }
 
 function resolveFileBodySlug(fileDir: string, relTarget: string, allSlugs: Set<string>): string | null {
-  const targetNoExt = relTarget.endsWith('.md') ? relTarget.slice(0, -3) : relTarget;
+  const targetNoExt = stripMarkdownExtension(relTarget);
   const hit = (candidate: string): string | null => {
     if (allSlugs.has(candidate)) return candidate;
     const slugified = slugifyPath(candidate);
@@ -292,7 +292,7 @@ function explicitBodyMarkdownTargets(
       continue;
     }
     if (!globalBasename) continue;
-    const targetNoExt = relTarget.endsWith('.md') ? relTarget.slice(0, -3) : relTarget;
+    const targetNoExt = stripMarkdownExtension(relTarget);
     const basename = targetNoExt.includes('/')
       ? targetNoExt.slice(targetNoExt.lastIndexOf('/') + 1)
       : targetNoExt;

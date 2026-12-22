@@ -28,5 +28,11 @@
     "targetPage": "companies/acme.md",
     "entityName": "companies/acme",
     "sourceTitle": "Idea"
+  },
+  {
+    "sourcePage": "notes/_draft.md",
+    "targetPage": "people/alice.md",
+    "entityName": "Alice",
+    "sourceTitle": "Draft"
   }
 ]

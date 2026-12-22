@@ -25,7 +25,7 @@ import { attachResolverBatch, bodyLookup, createLinkTargetMetadataLoader, frontm
   hintedSlugCandidates, preloadBodyTargets, preloadFrontmatterTargets, rethrowInterruptedLinkRead } from './link-target-metadata.ts';
 import { isDatedTimelineLine, parseInlineCitationTimelineEntries, TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN } from './timeline-citations.ts';
 import { isMaterializedMarkerLine } from './timeline-marker.ts';
-import { slugifyPath, slugifySegment } from './sync.ts';
+import { isMarkdownFilePath, slugifyPath, slugifySegment, stripMarkdownExtension } from './sync.ts';
 import { exactSlugCandidates, RESOLVER_EXACT_SUPERSEDES, resolveExactSupersedesTarget, type ExactSupersedesFn } from './exact-slug-candidates.ts';
 export { EXACT_SLUG_SHAPE_RE, exactSlugCandidates } from './exact-slug-candidates.ts';
 import { SLUG_WORD_CHARS, SLUG_VARIATION_SELECTORS_RE } from './cjk.ts';
@@ -237,7 +237,7 @@ const ANY_DIR_SEGMENT = '[a-z0-9][a-z0-9_-]*';
  * are dropped by the callers' existence checks, exactly as before.
  */
 const ENTITY_REF_RE = new RegExp(
-  `\\[([^\\]]+)\\]\\((?:/|(?:\\.\\.\\/)*)(${ANY_DIR_SEGMENT}\\/[^)\\s#]+?)(?:\\.md)?(?:#[^)]*)?\\)`,
+  `\\[([^\\]]+)\\]\\((?:/|(?:\\.\\.\\/)*)(${ANY_DIR_SEGMENT}\\/[^)\\s#]+?)(?:\\.[mM][dD][xX]?)?(?:#[^)]*)?\\)`,
   'g',
 );
 
@@ -320,7 +320,7 @@ const MARKDOWN_LABEL_WIKILINK_RE = /\[[^\]\n]*\[\[[^\]\n]+\]\][^\]\n]*\]\([^)\n]
  * linking page's directory happens in extractPageLinks (this module has no
  * page context here).
  */
-const SAME_DIR_MD_RE = /\[([^\]]+)\]\((?:((?:\.{1,2}\/)+)([^):#\s]+?)|([^)/:#\s]+?))\.md(?:#[^)]*)?\)/g;
+const SAME_DIR_MD_RE = /\[([^\]]+)\]\((?:((?:\.{1,2}\/)+)([^):#\s]+?)|([^)/:#\s]+?))\.[mM][dD][xX]?(?:#[^)]*)?\)/g;
 
 /**
  * A code-reference found in markdown prose. Created by extractCodeRefs and
@@ -502,7 +502,7 @@ export function entityRefPasses(content: string): EntityRef[][] {
     const sourceId = match[1];
     let slug = stripEscapedPipeTail(match[2].trim());
     if (!slug || slug.includes('://')) continue;
-    if (slug.endsWith('.md')) slug = slug.slice(0, -3);
+    slug = stripMarkdownExtension(slug);
     const displayName = (match[3] || slug).trim();
     const dir = slug.split('/')[0];
     refs.push({ name: displayName, slug, dir, sourceId, index: match.index });
@@ -518,7 +518,7 @@ export function entityRefPasses(content: string): EntityRef[][] {
   while ((match = wikiPattern.exec(unmasked)) !== null) {
     let slug = stripEscapedPipeTail(match[1].trim());
     if (!slug || slug.includes('://')) continue;
-    if (slug.endsWith('.md')) slug = slug.slice(0, -3);
+    slug = stripMarkdownExtension(slug);
     const displayName = (match[2] || slug).trim();
     const dir = slug.split('/')[0];
     refs.push({ name: displayName, slug, dir, index: match.index });
@@ -549,7 +549,7 @@ export function entityRefPasses(content: string): EntityRef[][] {
   while ((match = genericPattern.exec(genericMasked)) !== null) {
     let slug = stripEscapedPipeTail(match[1].trim());
     if (!slug || slug.includes('://') || slug.includes(':')) continue;
-    if (slug.endsWith('.md')) slug = slug.slice(0, -3);
+    slug = stripMarkdownExtension(slug);
     const displayName = (match[2] || slug).trim();
     const dir = slug.includes('/') ? slug.split('/')[0] : '';
     refs.push({ name: displayName, slug, dir, needsResolution: true, index: match.index });
@@ -624,7 +624,7 @@ function resolveSameDirSlug(pageSlug: string, ref: EntityRef): string {
  */
 export function pageRelativeMarkdownSlugs(pageSlug: string, href: string): string[] {
   const target = href.trim().replace(/#.*$/, '');
-  if (!/\.md$/i.test(target) || /^[./]/.test(target)) return [];
+  if (!isMarkdownFilePath(target) || /^[./]/.test(target)) return [];
   const ref = extractEntityRefs(`[link](${href.trim()})`)[0];
   if (!ref || ref.sameDir || ref.upLevels) return [];
   const dirs = pageSlug.split('/').slice(0, -1);
@@ -1183,7 +1183,7 @@ export function orientCanonicalAttendance<T extends LinkBatchInput>(row: T): T {
 export function extractMarkdownLinks(content: string, positions = false): { name: string; relTarget: string; index?: number }[] {
   const results: { name: string; relTarget: string; index?: number }[] = [];
 
-  const mdPattern = /\[([^\]]+)\]\(([^)#]+\.md)(?:#[^)]*)?\)/g;
+  const mdPattern = /\[([^\]]+)\]\(([^)#]+\.[mM][dD][xX]?)(?:#[^)]*)?\)/g;
   let match;
   while ((match = mdPattern.exec(content)) !== null) {
     let target = match[2];
@@ -1204,7 +1204,7 @@ export function extractMarkdownLinks(content: string, positions = false): { name
     const hashIdx = rawPath.indexOf('#');
     const pagePath = stripEscapedPipeTail(hashIdx >= 0 ? rawPath.slice(0, hashIdx) : rawPath);
     if (!pagePath) continue;
-    const relTarget = pagePath.endsWith('.md') ? pagePath : pagePath + '.md';
+    const relTarget = isMarkdownFilePath(pagePath) ? pagePath : pagePath + '.md';
     const pipeIdx = match[0].indexOf('|');
     const displayName = pipeIdx >= 0 ? match[0].slice(pipeIdx + 1, -2).trim() : rawPath;
     results.push({ name: displayName, relTarget, ...(positions ? { index: match.index } : {}) });

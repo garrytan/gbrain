@@ -125,7 +125,7 @@ function cuesFor(linkType: string): CueSet | null {
 
 /** Normalize a link target to a slug: strip ./ ../ prefixes, a .md suffix and an #anchor. */
 export function normalizeLinkTarget(raw: string): string {
-  let s = raw.trim().replace(/[#?].*$/, '').replace(/\.md$/i, '');
+  let s = raw.trim().replace(/[#?].*$/, '').replace(/\.mdx?$/i, '');
   while (s.startsWith('../') || s.startsWith('./')) s = s.replace(/^\.\.?\//, '');
   return s.replace(/^\/+/, '');
 }

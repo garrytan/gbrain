@@ -8,6 +8,7 @@ import { basename, resolve, sep } from 'path';
 import type { BrainEngine } from './engine.ts';
 import type { Page } from './types.ts';
 import { slugifyPath } from './sync.ts';
+import { OperationError } from './ops/contract.ts';
 
 export interface ImportIdentityInput {
   sourceId: string;
@@ -139,19 +140,42 @@ function canonicalPath(path: string): string {
 }
 
 /**
- * The live file that already owns `slug`, when it is not the file being
- * imported. Two files that slugify to one slug (`notes/Foo Bar.md`,
- * `notes/foo-bar.md`) would otherwise overwrite each other on every edit. The
- * file named exactly like the slug owns it (the file the link extractor reads
- * for that slug); otherwise the current owner keeps it. An owner path that is
- * gone, or resolves to the same file (a case-only rename on a case-insensitive
- * filesystem), is no collision.
+ * Two files that slugify to one slug (`notes/Foo Bar.md` and `notes/foo-bar.md`, or `x.MD` and `x.md`) would otherwise
+ * overwrite each other on every edit. The file named exactly like the slug owns the page (the file the link extractor
+ * reads for that slug); otherwise the current owner keeps it. True when this import must be skipped. Both files are
+ * named on stderr either way, so a page is never replaced in silence (#13036).
  */
-export function collidingSlugOwner(existing: Pick<Page, 'source_path' | 'deleted_at'> | null, slug: string,
+export function skipForSlugCollision(existing: Pick<Page, 'source_path' | 'deleted_at'> | null, slug: string, sourceId: string,
+  sourceRoot: string | undefined, sourcePath: string | undefined): boolean {
+  const owner = otherLiveOwner(existing, slug, sourceRoot, sourcePath);
+  if (owner === null) return false;
+  const skip = sourcePath !== `${slug}.md`;
+  process.stderr.write(`[import] slug collision: ${sourcePath} and ${owner} both map to ${slug} in source ${sourceId}; ` +
+    `${skip ? `keeping ${owner}` : `the page now holds ${sourcePath}`}. Rename one file to import both.\n`);
+  return skip;
+}
+
+/**
+ * Runs an import again when another file took its slug while it was prepared: parallel workers importing `x.md` and
+ * `x.MD` race for one page, and the loser must see the winner's page to settle the collision.
+ */
+export async function retrySlugRace<T>(run: () => Promise<T>): Promise<T> {
+  for (let retries = 2; ; retries--) {
+    try { return await run(); } catch (error) {
+      if (retries === 0 || !(error instanceof OperationError) || !['page_identity_changed', 'revision_conflict'].includes(error.code)) throw error;
+    }
+  }
+}
+
+/**
+ * The live file that owns `slug`, when it is not the file being imported. An owner path that is gone, or resolves to
+ * the same file (a case-only rename on a case-insensitive filesystem), is no collision.
+ */
+function otherLiveOwner(existing: Pick<Page, 'source_path' | 'deleted_at'> | null, slug: string,
   sourceRoot: string | undefined, sourcePath: string | undefined): string | null {
   const owner = existing?.source_path;
   if (!owner || existing?.deleted_at || sourceRoot === undefined || sourcePath === undefined) return null;
-  if (owner === sourcePath || sourcePath === `${slug}.md` || slugifyPath(owner) !== slug) return null;
+  if (owner === sourcePath || slugifyPath(owner) !== slug) return null;
   const ownerFile = pathUnderRoot(sourceRoot, owner);
   const candidateFile = pathUnderRoot(sourceRoot, sourcePath);
   if (ownerFile === null || candidateFile === null) return null;

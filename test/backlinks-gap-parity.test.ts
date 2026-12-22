@@ -51,6 +51,8 @@ describe('findBacklinkGaps parity with the pre-streaming walker', () => {
     expect(gaps.some(g => g.entityName === 'Alice again' || g.entityName === 'ACME Inc' || g.entityName === 'Bobby')).toBe(true);
     expect(gaps.filter(g => g.sourcePage === 'meetings/standup.md' && g.targetPage === 'people/alice.md')).toHaveLength(1);
     expect(gaps.some(g => g.targetPage === 'people/ghost.md')).toBe(false);
-    expect(gaps.some(g => g.sourcePage.startsWith('notes/_draft') || g.sourcePage.startsWith('.hidden'))).toBe(false);
+    expect(gaps.some(g => g.sourcePage.startsWith('.hidden'))).toBe(false);
+    // #12407: sync imports `_`-prefixed files as pages, so their links count like any other page's.
+    expect(gaps.filter(g => g.sourcePage === 'notes/_draft.md')).toEqual([{ sourcePage: 'notes/_draft.md', targetPage: 'people/alice.md', entityName: 'Alice', sourceTitle: 'Draft' }]);
   });
 });

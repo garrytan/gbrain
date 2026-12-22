@@ -299,7 +299,7 @@ export function isDelegatedRelativeClause(pageType: string | null | undefined, c
   if (pageType && ORG_SOURCE_TYPES.has(pageType)) {
     const m = ORG_LINK_REL_RE.exec(trimmed);
     if (!m) return false;
-    const raw = (m[1] ?? m[2] ?? '').replace(/^(?:\.{1,2}\/)+/, '').replace(/\.md$/i, '').toLowerCase();
+    const raw = (m[1] ?? m[2] ?? '').replace(/^(?:\.{1,2}\/)+/, '').replace(/\.mdx?$/i, '').toLowerCase();
     return !pageSlug || (!!raw && raw !== pageSlug && !pageSlug.endsWith('/' + raw));
   }
   return false;
@@ -322,7 +322,7 @@ export function isPrevOrgDirectlyBeforeVerb(beforeVerb: string): boolean {
 
 const TRAILING_APPOSITIVE_RE = /\s*,\s*(?:a|an|the)\s+[^,.;\n]{1,40},\s*$/i;
 const TRAILING_POSSESSIVE_ORG_RE = new RegExp("(?:'s|’s)\\s+(?:[\\w-]+\\s+){0,2}?" + ORG_NOUN_WORDS + 's?\\s*$', 'i');
-const slugToName = (raw: string) => raw.replace(/\.md$/i, '').split('/').pop()!.replace(/-/g, ' ');
+const slugToName = (raw: string) => raw.replace(/\.mdx?$/i, '').split('/').pop()!.replace(/-/g, ' ');
 
 /**
  * The clause before a verb ends with an org the page already named (typed NER reports each org once, so a later
