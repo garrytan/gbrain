@@ -1425,6 +1425,7 @@ export function uninstallDaemon() {
   // --target linux-cron` on a different machine that now has the crontab).
   let left: string | null = null;
   let found = false;
+  let unread = false;
   try {
     updateCrontab(process.env, (table) => {
       const kept = withoutCronLines(table, l => autopilotCronLineOf(l, job) === 'written');
@@ -1434,14 +1435,15 @@ export function uninstallDaemon() {
     });
   } catch (e) {
     const why = e instanceof Error ? e.message : e;
-    if (found) {
-      console.error(`Autopilot is still in your crontab: ${why}. Run \`gbrain autopilot --uninstall\` again, or remove the line with \`crontab -e\`.`);
-    } else {
-      console.error(`  [warn] ${why}. If it has a gbrain autopilot line, that line is still there: check with \`crontab -l\`.`);
-      console.error('The uninstall is not finished. Run `gbrain autopilot --uninstall` again once `crontab -l` works.');
+    // An account that may not use `crontab` never passes this read, and a gbrain line runs nothing without the wrapper.
+    unread = !found && (removed > 0 || !existsSync(wrapperPath));
+    if (found) console.error(`Autopilot is still in your crontab: ${why}. Run \`gbrain autopilot --uninstall\` again, or remove the line with \`crontab -e\`.`);
+    else console.error(`  [warn] ${why}. If it has a gbrain autopilot line, that line ${unread ? 'stays but runs nothing without its script' : 'is still there: check with `crontab -l`'}.`);
+    if (!unread) {
+      if (!found) console.error('The uninstall is not finished. Run `gbrain autopilot --uninstall` again once `crontab -l` works.');
+      setCliExitVerdict(1);
+      return;
     }
-    setCliExitVerdict(1);
-    return;
   }
   if (found) {
     console.log('Removed crontab entry for gbrain autopilot');
@@ -1453,10 +1455,15 @@ export function uninstallDaemon() {
   if (existsSync(wrapperPath)) {
     try {
       unlinkSync(wrapperPath);
-    } catch { /* best-effort */ }
+    } catch { /* best-effort; checked below when a crontab line may still run it */ }
+  }
+  if (unread && existsSync(wrapperPath)) {
+    console.error(`Could not remove ${wrapperPath}. Delete it, then run \`gbrain autopilot --uninstall\` again.`);
+    setCliExitVerdict(1);
+    return;
   }
 
-  if (removed === 0 && !left) {
+  if (removed === 0 && !left && !unread) {
     console.log('No autopilot install found for this brain. Nothing to uninstall.');
   }
 

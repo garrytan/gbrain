@@ -356,6 +356,24 @@ cat "$1" > '${table}'
     expect(readFileSync(table, 'utf-8')).toBe(`${BACKUP}\n`);
   }, 240_000);
 
+  test('an account that may never use crontab can uninstall its systemd job, and a second uninstall still succeeds', () => {
+    mkdirSync(join(home, '.gbrain'));
+    mkdirSync(join(home, '.config', 'systemd', 'user'), { recursive: true });
+    const wrapper = join(home, '.gbrain', 'autopilot-run.sh');
+    const unit = join(home, '.config', 'systemd', 'user', 'gbrain-autopilot.service');
+    const disabled = join(home, '.gbrain', 'autopilot-disabled');
+    writeFileSync(wrapper, '#!/bin/bash\n', { mode: 0o755 });
+    writeFileSync(disabled, 'repo path gone\n');
+    writeFileSync(unit, `[Service]\nExecStart=${wrapper}\n`);
+    for (let i = 0; i < 2; i++) {
+      const result = run(['autopilot', '--uninstall'], { CRONTAB_READ_FAILS: '1' });
+      expect(result.status).toBe(0);
+      expect(result.stderr).toContain('that line stays but runs nothing without its script');
+      expect(result.stdout).not.toContain('Nothing to uninstall');
+      expect([wrapper, unit, disabled].filter(path => existsSync(path))).toEqual([]);
+    }
+  }, 240_000);
+
   test('an uninstall whose crontab write fails says so and keeps autopilot paused', () => {
     const line = `*/5 * * * * '${home}/.gbrain/autopilot-run.sh' >> '${home}/.gbrain/autopilot.log' 2>&1`;
     writeFileSync(table, `${BACKUP}\n${line}\n`);

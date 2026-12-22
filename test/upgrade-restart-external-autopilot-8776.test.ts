@@ -168,6 +168,14 @@ describe('autopilotLauncher', () => {
     expect(autopilotLauncher(() => null, 'external', null)).toEqual({ kind: 'declared', wait_ms: 360_000, pid: null });
   });
 
+  test('#12798: gbrain\'s line still starts autopilot again with a command or variable the user put before the wrapper', () => {
+    const job = resolveAutopilotJob();
+    const line = (before: string, schedule = '*/5 * * * *') => `${schedule} ${before}'${join(job.homeDir, 'autopilot-run.sh')}' >> '${job.logPath}' 2>&1${job.cronMarker ? ` ${job.cronMarker}` : ''}`;
+    const found = (text: string) => autopilotLauncher(() => `MAILTO=""\n${text}\n`, undefined, 30);
+    for (const before of ['', 'nice -n 10 ', 'flock -n /tmp/autopilot.lock ', 'TZ=UTC ']) expect(found(line(before))).toEqual(CRON);
+    for (const other of [`# ${line('nice ')}`, line('nice ', '0 3 * * *'), line('nice ').replaceAll(job.homeDir, '/srv/other/.gbrain')]) expect(found(other)).toBeNull();
+  });
+
   test('the plan reads the crontab only when an autopilot is running: none, no read and no launcher; one, the cron line is read and the hand-off plans', () => {
     const job = resolveAutopilotJob();
     const line = `*/5 * * * * '${join(job.homeDir, 'autopilot-run.sh')}' >> '${job.logPath}' 2>&1${job.cronMarker ? ` ${job.cronMarker}` : ''}`;

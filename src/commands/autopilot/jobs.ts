@@ -103,6 +103,15 @@ export function cronLineBelongsToBrain(line: string, job: AutopilotJob): boolean
   return autopilotCronLineOf(line, job) !== null;
 }
 
+/**
+ * Does this crontab line run this brain's wrapper, whatever the user put around
+ * it (`nice`, `flock`, a variable)? Enough to know that cron starts autopilot
+ * again after an upgrade, never to replace or delete the line.
+ */
+export function cronLineNamesWrapper(line: string, job: AutopilotJob): boolean {
+  return autopilotWrapperOwner(scriptWrapperPath(splitCronLine(line)?.command ?? ''), job.homeDir).owner === 'own';
+}
+
 /** The crontab `--install` leaves, what to tell the user first, and, when it changes nothing, the line already there. Throws when a line could not run this brain. */
 export function autopilotCronInstall(table: string, job: AutopilotJob): { table: string; notes: string[]; exists: { line: number; rescheduled: boolean } | null } {
   const cronLine = autopilotCronLine(job);

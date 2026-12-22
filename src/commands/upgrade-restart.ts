@@ -21,7 +21,7 @@ import { SERVE_LAUNCHD_LABEL, SERVE_SYSTEMD_UNIT, serveServiceRestartArgv, serve
 import { detectRuntimeInstallMethod } from '../core/macos-removable-volume.ts';
 import { checkUpgradeMacOsRemovableVolumeRisk } from './macos-removable-volume-host.ts';
 import { autopilotLockPath, resolveAutopilotJob } from '../core/autopilot-paths.ts';
-import { cronLineBelongsToBrain, plistPath, scriptWrapperPath, systemdUnitPath } from './autopilot/jobs.ts';
+import { cronLineNamesWrapper, plistPath, systemdUnitPath } from './autopilot/jobs.ts';
 import { readSupervisorBuild, readSupervisorPid } from '../core/minions/supervisor-pid.ts';
 import { parseEtimeToMs, readWorkers } from '../core/minions/worker-registry.ts';
 import { installedVersion, runtimeInstallRoot } from '../core/runtime-build.ts';
@@ -180,15 +180,16 @@ function readCrontab(): string | null {
 }
 
 /**
- * #8776: what starts autopilot again when it exits, for an autopilot launchd or systemd does not run: this brain's own
- * gbrain cron line (`gbrain autopilot --install` on Linux without a user systemd bus: its wrapper every 5 minutes or more often), else a launcher the operator
- * declared with `self_upgrade.autopilot_launcher external`; null when neither, so the upgrade refuses as before.
+ * #8776: what starts autopilot again when it exits, for an autopilot launchd or systemd does not run: a cron line that
+ * runs this brain's wrapper every 5 minutes or more often (`gbrain autopilot --install` writes one on Linux without a user
+ * systemd bus, and the user may have put `nice` or `flock` in it), else a launcher the operator declared with
+ * `self_upgrade.autopilot_launcher external`; null when neither, so the upgrade refuses as before.
  * `pid` is the daemon this brain's autopilot lock names, the only one the hand-off may stop.
  */
 export function autopilotLauncher(crontab: () => string | null = readCrontab, declared: string | undefined = loadConfig()?.self_upgrade?.autopilot_launcher,
   lockPid: number | null = readAutopilotLockPid()): AutopilotLauncher | null {
   const job = resolveAutopilotJob();
-  const relaunches = (line: string) => /^\*(?:\/[1-5])?\s+\*\s+\*\s+\*\s+\*\s/.test(line.trim()) && scriptWrapperPath(line) !== null && cronLineBelongsToBrain(line, job);
+  const relaunches = (line: string) => /^\*(?:\/[1-5])?\s+\*\s+\*\s+\*\s+\*\s/.test(line.trim()) && cronLineNamesWrapper(line, job);
   if (crontab()?.split('\n').some(relaunches)) return { kind: 'cron', wait_ms: HANDOFF_WAIT_MS, pid: lockPid };
   return declared === 'external' ? { kind: 'declared', wait_ms: HANDOFF_WAIT_MS, pid: lockPid } : null;
 }
