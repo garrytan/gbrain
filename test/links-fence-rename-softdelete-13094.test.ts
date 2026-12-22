@@ -37,6 +37,7 @@ import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/privat
 import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { loadEffectiveScopedSlugAliases, loadScopedLiveSlugAliases, resolveLinksFenceTargets, resolveLinkTargetWithAliases, retireStaleSlugAlias } from '../src/core/engine-sql/links-fence-targets.ts';
 import { prepareManualLinkMutation } from '../src/core/persistence/manual-links.ts';
+import { remoteWriteTargetHidden } from '../src/core/persistence/page-visibility.ts';
 import { maintenanceAttribution } from '../src/core/persistence/attribution.ts';
 import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
 import { projectLinksFence } from '../src/core/links-fence-projection.ts';
@@ -916,6 +917,136 @@ for (const backend of testBackends()) {
         _resetPackCacheForTests();
         rmSync(packDir, { recursive: true, force: true });
       }
+    }, 120_000);
+
+    test('p3 security fix: private soft-deleted twin aliased to public survivor stays hidden on unmanaged & managed remove_link/add_link, remoteWriteTargetHidden works outside withEngineScope with owner_only sources, and OV3/mid-prep soft-delete execute directly', async () => {
+      // 1. Unmanaged brain: soft-deleted private twin aliased to live public survivor must NOT be mutable via remote remove_link.
+      const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
+      const { engine: rawEngine, close: rawClose } = await isolatedSharedSkillsEngine(databaseUrl);
+      try {
+        const PUB = 'people/pub-twin-example';
+        const SURVIVOR = 'companies/public-survivor-example';
+        const PRIV_TWIN = 'companies/private-twin-example';
+        await rawEngine.putPage(PUB, { type: 'person', title: 'Pub Twin', compiled_truth: 'Public person.', frontmatter: {} }, { sourceId: 'default' });
+        await rawEngine.putPage(SURVIVOR, { type: 'company', title: 'Public Survivor', compiled_truth: 'Public survivor.', frontmatter: {} }, { sourceId: 'default' });
+        await rawEngine.putPage(PRIV_TWIN, { type: 'company', title: 'Private Twin', compiled_truth: 'Private twin.', frontmatter: { visibility: 'private' } }, { sourceId: 'default' });
+        await rawEngine.executeRaw("UPDATE pages SET created_at = now() - interval '10 seconds' WHERE source_id = 'default' AND slug = $1", [PRIV_TWIN]);
+        await rawEngine.addLink(PUB, PRIV_TWIN, 'private twin edge', 'advises', 'manual', undefined, undefined, { fromSourceId: 'default', toSourceId: 'default' });
+        await rawEngine.softDeletePage(PRIV_TWIN, { sourceId: 'default' });
+        await rawEngine.executeRaw("INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug, notes) VALUES ('default', $1, $2, 'twin_merge')", [PRIV_TWIN, SURVIVOR]);
+        await rawEngine.executeRaw("INSERT INTO access_members (id) VALUES ('bob-example') ON CONFLICT DO NOTHING");
+        const bobTok = await mintLegacyToken(rawEngine, { name: 'bob-unmanaged', scopes: ['read', 'write'], takesHolders: ['world'] });
+        await rawEngine.executeRaw("UPDATE access_tokens SET member_id = 'bob-example' WHERE id = $1::uuid", [bobTok.id]);
+        const provider = new GBrainOAuthProvider({ sql: sqlQueryForEngine(rawEngine), transaction: fn => rawEngine.transaction(tx => fn(sqlQueryForEngine(tx))) });
+        const bobAuth = await provider.verifyAccessToken(bobTok.token) as unknown as AuthInfo;
+        __resetPrivateVisibilityCacheForTests();
+
+        const unmOut = await dispatchToolCall(rawEngine, 'remove_link', { from: PUB, to: PRIV_TWIN, link_type: 'advises' }, {
+          remote: true, transport: 'http', auth: bobAuth, sourceId: 'default', config: { engine: backend, embedding_disabled: true } as never, takesHoldersAllowList: ['world'],
+        });
+        expect(JSON.parse(unmOut.content.map(c => c.text).join('\n'))).toEqual({ status: 'ok', removed: 0 });
+        const twinEdges = await rawEngine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM links l JOIN pages f ON f.id=l.from_page_id JOIN pages t ON t.id=l.to_page_id WHERE f.slug=$1 AND t.slug=$2', [PUB, PRIV_TWIN]);
+        expect(Number(twinEdges[0]?.n ?? 0)).toBe(1);
+
+        // 2. remoteWriteTargetHidden outside withEngineScope with an owner_only source (imessage) must NOT hide public default-source target.
+        await rawEngine.executeRaw("INSERT INTO sources (id, name, config) VALUES ('imessage-13094', 'iMessage', '{\"kind\":\"imessage\"}'::jsonb) ON CONFLICT (id) DO NOTHING");
+        __resetPrivateVisibilityCacheForTests();
+        const bobAuthority = {
+          remote: true,
+          principal: { kind: 'legacy_token' as const, id: bobTok.id },
+          scopes: ['read', 'write'],
+          sourceId: 'default',
+          sourceIncarnation: 'inc-1',
+          slug: PUB,
+          excludePrivate: true,
+        };
+        expect(await remoteWriteTargetHidden(rawEngine, bobAuthority as never, 'default', SURVIVOR)).toBe(false);
+        expect(await remoteWriteTargetHidden(rawEngine, bobAuthority as never, 'default', PRIV_TWIN)).toBe(true);
+      } finally {
+        await rawClose();
+      }
+
+      // 3. Managed brain: private soft-deleted twin aliased to public survivor + direct OV3 linkTargetReadable + mid-prepare soft-delete in validate(tx).
+      await withManagedGitBrain(backend, async ({ engine, env, git, sync, writeAndCommit }) => {
+        await engine.executeRaw("INSERT INTO access_members (id) VALUES ('bob-example') ON CONFLICT DO NOTHING");
+        const bobMinted = await mintLegacyToken(engine, { name: 'bob-managed', scopes: ['read', 'write'], takesHolders: ['world'] });
+        await engine.executeRaw("UPDATE access_tokens SET member_id = 'bob-example' WHERE id = $1::uuid", [bobMinted.id]);
+        __resetPrivateVisibilityCacheForTests();
+
+        const PUB = 'people/pub-managed-twin-example';
+        const SURVIVOR = 'companies/pub-survivor-managed-example';
+        const PRIV_TWIN = 'companies/priv-twin-managed-example';
+        const OV3_OLD = 'companies/ov3-old-example';
+        const OV3_NEW = 'companies/ov3-new-example';
+        const MID_DEL = 'companies/mid-del-example';
+        const ctx = ctxFor(engine);
+        const config = ctx.config;
+
+        writeAndCommit(PUB, note('Pub Managed', 'Public.', ['type: person']), 'add pub managed');
+        writeAndCommit(SURVIVOR, note('Pub Survivor', 'Public.', ['type: company']), 'add survivor');
+        writeAndCommit(PRIV_TWIN, note('Priv Twin', 'Private.', ['type: company', 'visibility: private']), 'add priv twin');
+        writeAndCommit(OV3_OLD, note('OV3 Target', 'Public OV3.', ['type: company']), 'add ov3 target');
+        writeAndCommit(MID_DEL, note('Mid Del', 'Public target.', ['type: company']), 'add mid del');
+        await sync();
+
+        await addLink.handler(ctx, { from: PUB, to: SURVIVOR, link_type: 'advises', context: 'survivor edge' });
+        await settleManagedGitEffects(engine);
+        const privSnap = (await engine.readPageSnapshot(PRIV_TWIN, { sourceId: 'default' }))!;
+        await deletePage.handler(ctx, { slug: PRIV_TWIN, expected_revision: privSnap.revision });
+        await settleManagedGitEffects(engine);
+        const attr = await maintenanceAttribution(engine);
+        await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], async () => {
+          await tx.executeRaw("UPDATE pages SET created_at = now() - interval '10 seconds' WHERE source_id = 'default' AND slug = $1", [PRIV_TWIN]);
+          await tx.executeRaw("INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug, notes) VALUES ('default', $1, $2, 'twin_merge') ON CONFLICT DO NOTHING", [PRIV_TWIN, SURVIVOR]);
+        }, attr));
+
+        const pubSnap = (await engine.readPageSnapshot(PUB, { sourceId: 'default' }))!;
+        const makeRow = (operation: 'add_link' | 'remove_link', to: string, extraAuth: Record<string, unknown> = {}): WriteRequest => ({
+          request_id: randomUUID(),
+          operation,
+          source_id: 'default',
+          source_incarnation: 'inc-1',
+          slug: PUB,
+          page_id: pubSnap.page.id,
+          intent: { slug: PUB, to, link_type: 'advises', ...(operation === 'add_link' ? { context: 'queued' } : {}) },
+          authority: {
+            remote: true,
+            principal: { kind: 'legacy_token', id: bobMinted.id },
+            scopes: ['read', 'write'],
+            sourceId: 'default',
+            sourceIncarnation: 'inc-1',
+            slug: PUB,
+            excludePrivate: true,
+            ...extraAuth,
+          },
+        } as unknown as WriteRequest);
+
+        // Managed prepareManualLinkMutation must hide PRIV_TWIN even though it aliases to public SURVIVOR.
+        const twinRmPrep = await prepareManualLinkMutation(engine, makeRow('remove_link', PRIV_TWIN), config);
+        expect(twinRmPrep.noop).toBe(true);
+        expect(await twinRmPrep.apply(engine)).toEqual({ status: 'ok', removed: 0 });
+        await expect(prepareManualLinkMutation(engine, makeRow('add_link', PRIV_TWIN), config)).rejects.toMatchObject({ code: 'page_not_found' });
+
+        // Direct OV3 linkTargetReadable on a renamed-then-soft-deleted PUBLIC target (remoteWriteTargetHidden returns false).
+        git('mv', `${OV3_OLD}.md`, `${OV3_NEW}.md`);
+        git('-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '-m', 'rename ov3 target');
+        await sync();
+        const ov3Snap = (await engine.readPageSnapshot(OV3_NEW, { sourceId: 'default' }))!;
+        await deletePage.handler(ctx, { slug: OV3_NEW, expected_revision: ov3Snap.revision });
+        await settleManagedGitEffects(engine);
+        await expect(prepareManualLinkMutation(engine, makeRow('add_link', OV3_OLD, {
+          attestedOp: 'memory_propose',
+          actingFor: ['member:bob-example'],
+        }), config)).rejects.toThrow(/was removed or is no longer readable/);
+
+        // Mid-prepare soft-delete of a live public add_link target rejected inside validate(tx).
+        const midPrep = await prepareManualLinkMutation(engine, makeRow('add_link', MID_DEL), config);
+        const midSnap = (await engine.readPageSnapshot(MID_DEL, { sourceId: 'default' }))!;
+        await deletePage.handler(ctx, { slug: MID_DEL, expected_revision: midSnap.revision });
+        await settleManagedGitEffects(engine);
+        await expect(engine.transaction(tx => midPrep.validate!(tx))).rejects.toMatchObject({ code: 'page_not_found' });
+        void env;
+      });
     }, 120_000);
   });
 }

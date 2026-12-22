@@ -118,7 +118,10 @@ export async function prepareManualLinkMutation(engine: BrainEngine, row: WriteR
   const resolvedTarget = await resolveLinkTargetWithAliases(engine, row.source_id, to);
   const canonicalTo = resolvedTarget?.slug ?? to;
   const targetAliases = resolvedTarget?.aliases ?? [];
-  if (row.authority.remote && await remoteWriteTargetHidden(engine, row.authority, row.source_id, canonicalTo)) {
+  const targetHidden = async (ex: BrainEngine, resolvedSlug: string) =>
+    await remoteWriteTargetHidden(ex, row.authority, row.source_id, resolvedSlug)
+    || (resolvedSlug !== to && await remoteWriteTargetHidden(ex, row.authority, row.source_id, to));
+  if (row.authority.remote && await targetHidden(engine, canonicalTo)) {
     if (row.operation === 'remove_link') {
       return { observedRevision: snapshot.revision, noop: true, apply: async () => ({ status: 'ok', removed: 0 }) };
     }
@@ -196,7 +199,7 @@ export async function prepareManualLinkMutation(engine: BrainEngine, row: WriteR
         ? pageNotVisibleError()
         : opError('page_not_found', `Page not found: ${to}`, `Submit add_link again after verifying ${to}.`);
     }
-    if (row.authority.remote && await remoteWriteTargetHidden(tx, row.authority, row.source_id, liveCanonical)) {
+    if (row.authority.remote && await targetHidden(tx, liveCanonical)) {
       if (row.operation === 'remove_link') {
         throw opError('revision_conflict', `Link target ${to} visibility changed during preparation.`,
           'Submit remove_link again with a new request_id.');

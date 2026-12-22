@@ -18,6 +18,8 @@ import { noGrantFloorReads } from '../source-resolver.ts';
 import { hasScope } from '../scope.ts';
 import { viewedEngine } from './switches.ts';
 import { ownerOnlyPresentSql, ownerOnlySourceSql, ownerOnlySourcesPresent, sourceIsOwnerOnly } from '../access/owner-only.ts';
+import { withEngineScope } from '../engine-scope.ts';
+import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 import { renderWriterReadPolicy, type WriterReadPolicy } from '../engine-sql/remote-links.ts';
 
 /** An engine that also reads a stored writer's slug fence (storedOwnerSpeaksForItself and the checks that call it). */
@@ -513,7 +515,8 @@ export async function remoteWriteTargetHidden(
   const baseAccess = await storedMemberCallerAccess(engine, authority, excludePrivate);
   if (baseAccess.hidePrivate) await readHonorAliases(viewedEngine(engine), { onError: 'fail_closed' });
   const access: Partial<CallerAccess> = { ...baseAccess, strictScopedPrivacy: baseAccess.hidePrivate };
-  return withCallerAccess(access, () => remoteTargetHidden(engine, true, sourceId, slug));
+  if (schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
+  return withEngineScope(engine, () => withCallerAccess(access, () => remoteTargetHidden(engine, true, sourceId, slug)));
 }
 
 /** The one refusal a remote writer gets for a target it may not see; other visibility refusals reuse it verbatim. */
