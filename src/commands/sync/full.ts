@@ -60,6 +60,8 @@ import { heldRenameOrigins, holdClassicFile, holdRefusedImport, moveHeldRenames,
 import { sweepOrphanedRenameSentinels } from './rename-reconcile.ts';
 import { classifyItemFailure } from '../../core/item-failure.ts';
 import { fileHistory, scanClassicReasons, withReasonNotices } from './reasons.ts';
+import { noteWorkingTreePaths, openWorkingTreePaths, settleWorkingTreePaths, type WorkingTreePaths } from './working-tree-paths.ts';
+import { buildLosslessWorkingTreeManifest } from '../../core/sync-delta.ts';
 import { OperationError } from '../../core/ops/contract.ts';
 
 /** GBRA-287: one DB-only page a full sync kept but could not re-export: its source path, the failure and what to do. */
@@ -124,6 +126,8 @@ export async function performFullSync(
   serr(`[gbrain phase] sync.fullsync.import start strategy=${opts.strategy ?? 'markdown'}`);
   opts.onProgress?.({ phase: 'full_import' });
   await moveHeldRenames(engine, holds, holdRoot, gitContextRoot);
+  const workingTreePaths = company ? null : await openFullSyncWorkingTreePaths(engine, opts, { gitContextRoot, syncScopeRoot, slugRoot, metafilePages, commits: [headCommit, previousCommit] });
+  if (workingTreePaths) await noteWorkingTreePaths(engine, workingTreePaths, workingTreePaths.uncommitted);
   // GBRA-217: a re-import of a source that already has pages reads its reasons from the whole history (a first sync creates
   // every page, so it archives no snapshot to annotate and runs no scan).
   const [known] = await engine.executeRaw<{ any: boolean }>('SELECT EXISTS (SELECT 1 FROM pages WHERE source_id = $1) AS any', [opts.sourceId ?? 'default']);
@@ -213,7 +217,7 @@ export async function performFullSync(
   class UnreadablePathsAbort extends Error {}
   let reconcileResult: { deleted: number; reexportFailures: ReexportFailure[]; uncheckable: UncheckablePath[] } | null = null;
   const advanceFull = async (): Promise<void> => {
-    reconcileResult = await reconcileFullSyncDeletes(engine, opts, { company, gitContextRoot, syncScopeRoot, slugRoot, metafilePages, previousCommit, holds });
+    reconcileResult = await reconcileFullSyncDeletes(engine, opts, { company, gitContextRoot, syncScopeRoot, slugRoot, metafilePages, previousCommit, holds, discarded: new Set(workingTreePaths?.gone) });
     // #12104: abort before advancing last_commit (and before applySyncFailureGate
     // acknowledges/auto-skips failures) when unreadable paths prevented checking
     // live pages or walking non-excluded directories.
@@ -227,6 +231,7 @@ export async function performFullSync(
     await writeSyncAnchor(engine, opts.sourceId, 'repo_path', anchorPath);
     await writeChunkerVersion(engine, opts.sourceId, chunkerStamp());
     await recordMetafilePagesApplied(engine, fullSourceId, metafilePages);
+    if (workingTreePaths) await settleWorkingTreePaths(engine, workingTreePaths, fullFailureSet);
   };
 
   let fullGate: Awaited<ReturnType<typeof applySyncFailureGate>>;
@@ -517,13 +522,32 @@ async function preserveNonDeletableStalePages(
   return remaining;
 }
 
+/** #12483: a full sync walks the files on disk, so it leaves every selected uncommitted path at its uncommitted state. */
+async function openFullSyncWorkingTreePaths(engine: BrainEngine, opts: SyncOpts, input: { gitContextRoot: string; syncScopeRoot: string; slugRoot: string | undefined;
+  metafilePages: MetafilePagesMode; commits: Array<string | null> }): Promise<WorkingTreePaths> {
+  const { gitContextRoot, syncScopeRoot, slugRoot, metafilePages, commits } = input;
+  const manifest = await buildLosslessWorkingTreeManifest(gitContextRoot).then(tree => tree.manifest, () => {
+    serr('[sync] the working tree could not be compared with HEAD: a later discard of its uncommitted changes is not tracked by this run.');
+    return null;
+  });
+  const scope = gitRelativePath(gitContextRoot, syncScopeRoot);
+  const inScope = (path: string) => !scope || path.startsWith(`${scope}/`);
+  const scopeRel = (path: string) => scope && inScope(path) ? path.slice(scope.length + 1) : path;
+  const metafilePage = metafilePagePredicate(metafilePages, firstMetafileHead(diskMetafileHeads(gitContextRoot), gitMetafileHeads(gitContextRoot, commits).read), scopeRel);
+  const syncable = { strategy: opts.strategy, includeHidden: opts.includeHidden, metafilePage, ...(scope ? { scopeRel } : {}) };
+  return openWorkingTreePaths(engine, { sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID, gitRoot: gitContextRoot, manifest, pagePath: slugRoot ? path => path : scopeRel,
+    selected: path => inScope(path) && !(opts.exclude?.length && matchesAnyGlob(scopeRel(path), opts.exclude)) && isSyncable(path, syncable) });
+}
+
 async function reconcileFullSyncDeletes(
   engine: BrainEngine,
   opts: SyncOpts,
   input: { company: ReturnType<typeof currentCompanyBrainSync>; gitContextRoot: string; syncScopeRoot: string; slugRoot: string | undefined;
-    metafilePages: MetafilePagesMode; previousCommit: string | null; holds: LegacyHolds | null },
+    metafilePages: MetafilePagesMode; previousCommit: string | null; holds: LegacyHolds | null;
+    /** #12483: never-committed files an earlier sync imported that were removed since: their pages go too, instead of being re-exported. */
+    discarded: ReadonlySet<string> },
 ): Promise<{ deleted: number; reexportFailures: ReexportFailure[]; uncheckable: UncheckablePath[] }> {
-  const { company, gitContextRoot, syncScopeRoot, slugRoot, metafilePages, previousCommit, holds } = input;
+  const { company, gitContextRoot, syncScopeRoot, slugRoot, metafilePages, previousCommit, holds, discarded } = input;
   // #1970 (F-A): runImport is import-only — it never purges pages whose backing
   // file was deleted since the last sync. A full re-import is authoritative for
   // the whole tree, so reconcile deletes here too (this is what makes the
@@ -681,7 +705,7 @@ async function reconcileFullSyncDeletes(
         deletableSlugs = [];
         for (const slug of plan.staleSlugs) {
           const sp = pathBySlug.get(slug);
-          if (sp && !everCommitted.has(toGitPath(sp))) dbOnlySlugs.push(slug);
+          if (sp && !everCommitted.has(toGitPath(sp)) && !discarded.has(toGitPath(sp))) dbOnlySlugs.push(slug);
           else deletableSlugs.push(slug);
         }
       } else if (!company) {

@@ -60,6 +60,7 @@ import { performChunkerUpgradeRechunk, type ChunkerUpgradeRechunkSummary } from 
 import { applyHoldsToManifest, holdUnreadableRenames, planHoldRescreen, redecideUnreadableRenames, wouldHoldFields, type LegacyHolds } from './holds.ts';
 import { sweepOrphanedRenameSentinels } from './rename-reconcile.ts';
 import type { SyncPlan, SyncActivePack } from './sync-run.ts';
+import { deletableGonePaths, manifestPaths, openWorkingTreePaths, type WorkingTreePaths } from './working-tree-paths.ts';
 import { holdUnsupportedPaths, NO_BYTE_PATHS, selectBytePaths, type BytePaths } from './unsupported-paths.ts';
 import { formatUrlClonePullBlock, urlClonePullBlock } from '../../core/url-clone.ts';
 import { syncAccessPolicyAt } from '../../core/access/policy-git.ts';
@@ -177,13 +178,17 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
   const metafileBackfill = !company && await metafileBackfillDue(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, metafilePages);
   const {
     storedVersion, currentVersion, versionMismatch, versionNeverSet, importWorkingTree, workingTreeManifest, workingTreeBytes,
-    workingTreeUncheckable, hasWorkingTreeChanges, uncommittedDrift, inScope, scopeRel, isSelectedForRun, excluded, syncOpts,
+    workingTreeUncheckable, hasWorkingTreeChanges, uncommittedDrift, inScope, scopeRel, isSelectedForRun, excluded, syncOpts, workingTreeRead,
   } = await resolveWorkingTreeScope(engine, opts, { company, gitContextRoot, detachedHead, scoped, syncScopeRelPath, holdUnreadable: !!holds?.active,
     metafilePages, commits: [pin, lastCommit] });
 
   // #5988: held files re-screen even when Git did not touch them; a run with
   // nothing else to do still re-screens them, and clears holds of gone files.
   const sourceRootMode = scoped && slugRootMode === 'source-root';
+  const workingTreePaths = company ? null : await openWorkingTreePaths(engine, { sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID, gitRoot: gitContextRoot,
+    manifest: workingTreeRead ? workingTreeManifest : null, pagePath: path => sourceRootMode ? scopeRel(path) : path,
+    selected: path => inScope(path) && !excluded(path) && isSelectedForRun(path, syncOpts) });
+  const discarded = !!workingTreePaths && workingTreePaths.present.length + workingTreePaths.gone.length > 0;
   if (holds) {
     const holdUnreadableDirs = sourceRootMode
       ? workingTreeUncheckable.map(u => {
@@ -208,7 +213,7 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
     }
   };
 
-  if (lastCommit === headCommit && !versionMismatch && !versionNeverSet && !(importWorkingTree && hasWorkingTreeChanges) && !holdWork && !metafileBackfill) {
+  if (lastCommit === headCommit && !versionMismatch && !versionNeverSet && !(importWorkingTree && hasWorkingTreeChanges) && !holdWork && !metafileBackfill && !discarded) {
     // #3068: the pull failed and nothing local advanced — this run imported
     // NOTHING and the remote may hold commits we could not fetch. Reporting
     // `up_to_date` here (and bumping the heartbeat below) is exactly the
@@ -279,7 +284,7 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
     } };
   }
 
-  const hasIncrementalWork = (importWorkingTree && hasWorkingTreeChanges) || holdWork || metafileBackfill;
+  const hasIncrementalWork = (importWorkingTree && hasWorkingTreeChanges) || holdWork || metafileBackfill || discarded;
   let upgradeRechunk: ChunkerUpgradeRechunkSummary | undefined;
   if ((versionMismatch || versionNeverSet) && lastCommit === headCommit) {
     // #13056: re-chunk eligible pages from canonical DB state instead of calling
@@ -308,7 +313,7 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
   const delta = await computeFilteredDelta(engine, opts, {
     company, gitContextRoot, syncScopeRoot, lastCommit, headCommit, pin, fullSyncRoots, importWorkingTree,
     workingTreeManifest, workingTreeBytes, detachedHead, scoped, slugRootMode, inScope, scopeRel, excluded, isSelectedForRun, syncOpts, holds,
-    metafileBackfill, syncScopeRelPath,
+    metafileBackfill, syncScopeRelPath, workingTreePaths,
   });
   if ('done' in delta) return delta;
   const { manifest, filtered, malformedSkipped, syncImportRoot, modePath, heldRenames, bytePaths } = delta;
@@ -337,12 +342,16 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
     } };
   }
   await holdUnsupportedPaths(engine, holds, bytePaths);
+  // A path an interrupted run already drained at its uncommitted state is drained again now that it changed back.
+  const changedBack = new Set(workingTreePaths ? [...workingTreePaths.present, ...workingTreePaths.gone].map(workingTreePaths.pagePath) : []);
+  const undrained = changedBack.size ? completedPaths.filter(path => !changedBack.has(path)) : completedPaths;
 
   return {
     plan: {
       opts, company, repoPath, gitContextRoot, anchorPath, syncImportRoot, syncActivePack, lastCommit, headCommit, pin,
-      pullFailed, ckpt, completedPaths, checkpointEvery, manifest, filtered, malformedSkipped, totalChanges,
+      pullFailed, ckpt, completedPaths: undrained, checkpointEvery, manifest, filtered, malformedSkipped, totalChanges,
       uncommittedDrift, inScope, scopeRel, excluded, syncScopeRelPath, isSelectedForRun, syncOpts, modePath, holds, gitlinks: bytePaths.gitlinks, metafilePages,
+      ...(workingTreePaths ? { workingTreePaths } : {}),
       ...(importWorkingTree && workingTreeUncheckable.length > 0 ? { workingTreeUncheckable } : {}),
       ...(upgradeRechunk ? { upgradeRechunk } : {}),
     },
@@ -1016,6 +1025,7 @@ async function resolveWorkingTreeScope(
   let workingTreeManifest: ConfirmedManifest;
   let workingTreeBytes: BytePaths = NO_BYTE_PATHS;
   let rawWorkingTreeUncheckable: UncheckablePath[] = [];
+  let workingTreeRead = true;
   try {
     const tree: LosslessDelta = company ? { manifest: { added: [], modified: [], deleted: [], renamed: [] }, ...NO_BYTE_PATHS } : await buildLosslessWorkingTreeManifest(gitContextRoot);
     workingTreeManifest = tree.manifest;
@@ -1030,6 +1040,7 @@ async function resolveWorkingTreeScope(
     }
     serr('[sync] working-tree drift probe failed — drift counting skipped this run.');
     workingTreeManifest = { added: [], modified: [], deleted: [], renamed: [] };
+    workingTreeRead = false;
   }
 
   // #753/#774 scope filter (hoisted above the up_to_date gate so the drift
@@ -1110,7 +1121,7 @@ async function resolveWorkingTreeScope(
   }
   return {
     storedVersion, currentVersion, versionMismatch, versionNeverSet, importWorkingTree, workingTreeManifest, workingTreeBytes,
-    workingTreeUncheckable, hasWorkingTreeChanges, uncommittedDrift, inScope, scopeRel, isSelectedForRun, excluded, syncOpts,
+    workingTreeUncheckable, hasWorkingTreeChanges, uncommittedDrift, inScope, scopeRel, isSelectedForRun, excluded, syncOpts, workingTreeRead,
   };
 }
 
@@ -1141,6 +1152,8 @@ async function computeFilteredDelta(
     /** GBRA-150: the source has not applied `sync.metafile_pages typed`: its tree's metafile-named files join the delta once. */
     metafileBackfill: boolean;
     syncScopeRelPath: string;
+    /** #12483: earlier uncommitted imports; the ones back at their committed state join the delta. */
+    workingTreePaths: WorkingTreePaths | null;
   },
 ): Promise<
   | { done: SyncResult }
@@ -1181,6 +1194,12 @@ async function computeFilteredDelta(
   }
   const confirmed = await confirmRenameIdentities(engine, gitContextRoot, lastCommit, pin, delta.manifest, { sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID, sourcePathOf: scopeRel, holdUnreadable: !!holds?.active });
   const manifest = importWorkingTree ? mergeSyncManifests(confirmed, workingTreeManifest) : confirmed;
+  if (input.workingTreePaths) {
+    const named = new Set(manifestPaths(manifest));
+    const unnamed = (paths: readonly string[]) => paths.filter(path => !named.has(path));
+    manifest.modified.push(...unnamed(input.workingTreePaths.present));
+    manifest.deleted.push(...unnamed(importWorkingTree ? input.workingTreePaths.gone : await deletableGonePaths(engine, input.workingTreePaths)));
+  }
   if (company) {
     manifest.added.push(...manifest.renamed.map(rename => rename.to));
     manifest.deleted.push(...manifest.renamed.map(rename => rename.from));

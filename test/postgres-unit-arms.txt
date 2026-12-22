@@ -465,6 +465,7 @@ test/engine-sql-facts-keyset.test.ts
 test/engine-swap-managed-storage.test.ts
 test/engine-swap-refresh-drain.test.ts
 test/enrich-owner-contact.test.ts
+test/enrichment-live-page-over-alias.test.ts
 test/entity-company-auto-link.test.ts
 test/entity-dedupe-decisions.test.ts
 test/entity-dedupe-person-confirm.test.ts
@@ -714,6 +715,8 @@ test/large-pages/segmented-search-dedup.test.ts
 test/large-pages/segmented-semantic-writes-near-ceiling.slow.test.ts
 test/large-pages/segmented-semantic-writes.test.ts
 test/large-pages/segmented-shrink-below-ceiling.test.ts
+test/large-pages/segmented-splice-over-ceiling.slow.test.ts
+test/large-pages/segmented-splice-round-trip.test.ts
 test/large-pages/segmented-storage-visibility.test.ts
 test/large-pages/segmented-sweep-budget.test.ts
 test/large-pages/segmented-sweep-deferral.test.ts
@@ -1208,6 +1211,7 @@ test/sync-checkpoint-moved-6834.test.ts
 test/sync-classic-drift-7199.test.ts
 test/sync-concurrent-write-deleted-hold-8751.test.ts
 test/sync-disabled-cycle-window.test.ts
+test/sync-discarded-working-tree.test.ts
 test/sync-discovery-legacy-origin-7130.test.ts
 test/sync-drain-claims.test.ts
 test/sync-drain-effect-recovery-blocked.test.ts
