@@ -53,7 +53,7 @@ import {
   syncDeleteTrip,
   syncDeleteTripText,
 } from '../../core/sync-reconcile.ts';
-import { formatUncheckableWarning, isPrunedUnreadableDir, isSubtreeExcludedDir, matchUnreadableDir, probeUncheckablePath, type UncheckablePath } from './uncheckable.ts';
+import { formatUncheckableWarning, isIgnoredUnreadablePath, matchUnreadableDir, probeUncheckablePath, type UncheckablePath } from './uncheckable.ts';
 import type { SyncOpts, SyncResult } from '../sync.ts';
 import { classifyPreservedSourcePath } from '../../core/classic-file-holds.ts';
 import { heldRenameOrigins, holdClassicFile, holdRefusedImport, moveHeldRenames, noteScreenedImport, settleFullSyncHolds, wouldHoldFields, type LegacyHolds } from './holds.ts';
@@ -142,15 +142,7 @@ export async function performFullSync(
       includeHidden: opts.includeHidden,
       includeGitignored: opts.includeGitignored,
       slugRoot,
-      onUnreadable: (entry) => {
-        if (entry.isDir === true && isPrunedUnreadableDir(entry.path, opts.includeHidden)) return;
-        const excludedDir = opts.exclude?.length
-          ? (entry.isDir === true
-            ? isSubtreeExcludedDir(entry.path, p => matchesAnyGlob(p, opts.exclude!))
-            : matchesAnyGlob(entry.path, opts.exclude))
-          : false;
-        if (!excludedDir) importUnreadable.push(entry);
-      },
+      onUnreadable: (entry) => { if (!isIgnoredUnreadablePath(entry, opts)) importUnreadable.push(entry); },
       // issue #1939: performFullSync owns the failure ledger + bookmark via the
       // shared gate below; don't let runImport double-record or write its own.
       managedBookmark: true,

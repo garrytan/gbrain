@@ -376,8 +376,9 @@ The reserved status file starts with `GBRAIN EXPORT INCOMPLETE`. Its final line 
 the current run did not produce a complete new export; an occupied-path refusal
 leaves an earlier completed export unchanged. A missing completion line or malformed
 status marks newly published output as incomplete: preserve it for inspection and
-retry into a **fresh** directory. Do not import a partial
-export. Interruption or I/O failure can leave complete individual files plus the
+retry into a **fresh** directory. `gbrain import` and a plain-directory source
+sync refuse a directory whose status file is not complete; a single file of it can
+still be imported by path. Interruption or I/O failure can leave complete individual files plus the
 incomplete marker; retry never deletes these or tries to guess ownership. Only a
 completed run prints `Exported N pages` (or `Restored N pages`).
 

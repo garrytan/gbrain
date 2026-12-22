@@ -47,6 +47,7 @@ import { embedMultimodal, currentEmbeddingSignature } from './embedding.ts';
 import { embedBatchKeepingUsable, embedBatchWithBackoff } from './embed-retry.ts';
 import { isEmbeddingZeroNormError, type EmbeddingZeroNormError } from './ai/embedding-guard.ts';
 import { slugifyPath, slugifyCodePath, isCodeFilePath, hasMalformedPathSegment } from './sync.ts';
+import { exportedCodePage } from './exported-code-page.ts';
 import { addCodeReferenceLinks } from './engine-sql/links.ts';
 import type { ChunkInput, Page, PageInput, PageType } from './types.ts';
 import { assertPageRevision, type PageSnapshot } from './page-state/types.ts';
@@ -1062,11 +1063,11 @@ export async function importFromFile(
     };
   }
 
-  // Route code files through the code import path
-  if (isCodeFilePath(relativePath)) {
-    return importCodeFile(engine, relativePath, content, tagImportOriginUri({
-      noEmbed: opts.noEmbed,
-      sourceId: opts.sourceId, history: opts.history,
+  // Route code files, and the code pages an export wrote as Markdown (#12572), through the code import path
+  const exported = isCodeFilePath(relativePath) ? null : exportedCodePage(content, relativePath);
+  if (exported || isCodeFilePath(relativePath)) {
+    return importCodeFile(engine, exported?.file ?? relativePath, exported?.page.compiled_truth ?? content, tagImportOriginUri({
+      noEmbed: opts.noEmbed, sourceId: opts.sourceId, history: opts.history, ...(exported ? { exported: { sourcePath: relativePath, page: exported.page } } : {}),
     }, pathToFileURL(realpathOrResolve(filePath)).href));
   }
 
@@ -1225,7 +1226,8 @@ export async function importCodeFile(
   relativePath: string,
   content: string,
   opts: { noEmbed?: boolean; force?: boolean; sourceId?: string; history?: import('./page-state/versions.ts').VersionHistory;
-    prepare?: (prepared: import('./persistence/prepared-import.ts').PreparedContentImport) => Promise<ImportResult> } = {},
+    prepare?: (prepared: import('./persistence/prepared-import.ts').PreparedContentImport) => Promise<ImportResult>;
+    /** #12572: the page as the Markdown file at `sourcePath` holds it (exported-code-page.ts); that file, not the code path, is the page's source. */ exported?: { sourcePath: string; page: ParsedPage } } = {},
 ): Promise<ImportResult> {
   if (needsEngineScope(engine)) return withEngineScope(engine, () => importCodeFile(engine, relativePath, content, opts));
   const originUri = getImportOriginUri(opts);
@@ -1256,7 +1258,7 @@ export async function importCodeFile(
     metadata: {
       slug,
       source_id: sourceId ?? 'default',
-      source_path: relativePath,
+      source_path: opts.exported?.sourcePath ?? relativePath,
       source_kind: 'code',
       content_type: 'code',
       language: lang,
@@ -1272,14 +1274,13 @@ export async function importCodeFile(
     .update(JSON.stringify({ title, type: 'code', content, lang, chunker_version: CHUNKER_VERSION, ...(grammarRevision ? { grammar_revision: grammarRevision } : {}) }))
     .digest('hex');
 
-  // Scoped to the exact (source_id, slug) row the writes below target —
-  // engine.putPage defaults to 'default' when sourceId is unset, so the read
-  // mirrors that default instead of matching the slug in ANY source (the
-  // unscoped-check/scoped-write bug class).
+  // Scoped to the exact (source_id, slug) row the writes below target, never the slug in ANY source.
   const existing = await engine.getPage(slug, { sourceId: sourceId ?? 'default', includeDeleted: true });
   const parsedPage: ParsedPage = { type: 'code', title, compiled_truth: storageContent, timeline: '',
-    frontmatter: { ...existing?.frontmatter, language: lang, file: relativePath }, tags: ['code', lang] };
-  if (!opts.force && existing?.content_hash === hash && !existing.deleted_at && existing.text_projection_revision === existing.knowledge_revision) {
+    frontmatter: { ...existing?.frontmatter, language: lang, file: relativePath }, tags: ['code', lang], ...(opts.exported ? { frontmatter: opts.exported.page.frontmatter, tags: opts.exported.page.tags } : {}) };
+  // The hash covers the code only; an exported file also carries the page's frontmatter and tags.
+  const metadataCurrent = !opts.exported || !!existing && sameCanonicalImport({ page: existing, tags: await engine.getTags(slug, txOpts) } as PageSnapshot, parsedPage);
+  if (metadataCurrent && !opts.force && existing?.content_hash === hash && !existing.deleted_at && existing.text_projection_revision === existing.knowledge_revision) {
     // #5247: an unchanged code page chunked before the safe-chunk fence is
     // re-sealed projection-only, as markdown is.
     const reseal = await projectionBelowSafeFence(engine, existing.id);
@@ -1292,7 +1293,7 @@ export async function importCodeFile(
     const resealed = reseal ? await resealSafeChunks(engine, slug, sourceId ?? 'default') : null;
     return { slug, status: 'skipped', chunks: 0, ...(resealed ? { resealed } : {}) };
   }
-  if (existing?.content_hash === hash && !existing.deleted_at && opts.noEmbed) {
+  if (metadataCurrent && existing?.content_hash === hash && !existing.deleted_at && opts.noEmbed) {
     const snapshot = await readProjectionSnapshot(engine, slug, txOpts.sourceId, { allowUnsealed: true });
     if (!snapshot || snapshot.snapshot.revision !== existing.knowledge_revision) throw new Error('Code changed during import preparation. Retry the import.');
     const projection = await preparePageProjection(snapshot);
@@ -1375,17 +1376,15 @@ export async function importCodeFile(
       // deleted file's page by matching `source_path` against the git tree;
       // with the column NULL the page is invisible to it and is served
       // forever. Markdown pages already set it, which is why only the code
-      // walk grew ghosts. Written on every import, not just the first:
-      // putPage COALESCEs, so a NULL here would never overwrite a good value
-      // but would also never backfill a row imported before this line existed.
-      source_path: relativePath,
+      // walk grew ghosts. putPage keeps a stored path over NULL, which is how a metadata-only
+      // import of an exported page keeps the file its unchanged code came from.
+      source_path: opts.exported ? (existing?.content_hash === hash && existing.source_path ? null : opts.exported.sourcePath) : relativePath,
       ...(originUri && (!existing?.source_uri || existing.source_uri.startsWith('file:')) ? { source_uri: originUri } : {}),
       // `content` is authoritative source text (disk file, or the row's own
       // body via reindex-code): an emptied file is a deliberate clear.
     }, { ...txOpts, allowEmptyOverwrite: true });
 
-    await tx.addTag(slug, 'code', txOpts);
-    await tx.addTag(slug, lang, txOpts);
+    for (const tag of parsedPage.tags) await tx.addTag(slug, tag, txOpts);
 
     await tx.deleteChunks(slug, txOpts);
     if (chunks.length > 0) {

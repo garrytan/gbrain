@@ -438,6 +438,10 @@ export function screenNormalized(result: ImportScreenResult): boolean {
   return result.status === 'importable' && !!result.fences?.fixes.length;
 }
 
+export function purgedContentRefusal(path: string, purgedAs: string): ContentRefusal {
+  return { code: 'purged_content', message: `${path} carries the content of page ${purgedAs}, which the owner purged; it was not imported.` };
+}
+
 export function screenImportContent(input: ImportScreenInput): ImportScreenResult {
   if (input.published?.()) return { status: 'published' };
   const codeFile = isCodeFilePath(input.path);
@@ -449,8 +453,7 @@ export function screenImportContent(input: ImportScreenInput): ImportScreenResul
     ?? (input.holdNoncanonicalPrivate ? noncanonicalPrivateHold(input.content, parsed.frontmatter) ?? noncanonicalReadersHold(input.content, parsed.frontmatter) : null);
   if (hold) return { status: 'refused', refusal: hold };
   const purgedAs = input.purgedPages?.size ? input.purgedPages.get(contentHash(parsed)) : undefined;
-  if (purgedAs !== undefined) return { status: 'refused', refusal: { code: 'purged_content',
-    message: `${input.path} carries the content of page ${purgedAs}, which the owner purged; it was not imported.` } };
+  if (purgedAs !== undefined) return { status: 'refused', refusal: purgedContentRefusal(input.path, purgedAs) };
   let fences: FenceScreen | undefined;
   if (input.fences) {
     const before = { compiled_truth: parsed.compiled_truth, timeline: parsed.timeline ?? '' };

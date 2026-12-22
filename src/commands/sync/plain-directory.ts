@@ -24,6 +24,8 @@ import { belongsToGitCheckout, enclosingRepoHasCommit, hasOwnGitFile } from '../
 import { classifyRemovableVolumeTccFailure, removableVolumeTccOpError } from '../../core/macos-removable-volume.ts';
 import { hostMacOsVolumeProbe } from '../macos-removable-volume-host.ts';
 import { assertHostRemovableVolumeReadable } from '../macos-removable-volume-host.ts';
+import { incompleteExportRefusal } from '../import-source-refusal.ts';
+import { collectUnreadablePaths } from '../import-unreadable.ts';
 
 
 /**
@@ -78,9 +80,13 @@ export async function performPlainDirectorySync(engine: BrainEngine, opts: SyncO
   serr(`[sync] ${root} is a plain directory, not a Git checkout, so sync imports its files into source ${sourceId}; a file removed from it keeps its page.`);
   const { runImport, collectSyncableFiles, ImportAbortError } = await import('../import.ts');
   if (opts.dryRun) {
-    const files = collectSyncableFiles(root, { strategy: opts.strategy ?? 'markdown', includeHidden: opts.includeHidden, metafilePages: await readMetafilePagesMode(engine) })
+    const partialExport = incompleteExportRefusal(root);
+    if (partialExport) throw new ImportAbortError(partialExport.message, 1, undefined, partialExport);
+    const unreadable = collectUnreadablePaths({ exclude, includeHidden: opts.includeHidden, managed });
+    const files = collectSyncableFiles(root, { strategy: opts.strategy ?? 'markdown', includeHidden: opts.includeHidden, metafilePages: await readMetafilePagesMode(engine), onUnreadable: unreadable.onUnreadable })
       .map(abs => relative(root, abs)).filter(path => !matchesAnyGlob(path, exclude) && !(managed && isReservedSkillBundlePath(path)));
     slog(`Plain-directory dry run: ${files.length} file(s) would be imported from ${root}.`);
+    if (unreadable.report() > 0) return { ...empty, status: 'blocked_by_failures', added: files.length, failedFiles: unreadable.failures.length };
     return { ...empty, status: 'dry_run', added: files.length };
   }
   const firstSync = (await engine.getSource(sourceId))?.last_sync_at == null;

@@ -94,7 +94,7 @@ export async function buildConfigMarkdownWalkFilter(
  * read errors on nested metafiles (e.g. chmod 000 `companies/index.md`) to `onUnreadable`
  * so typed metafile pages are never silently dropped from `allSlugs`.
  */
-function strictDiskMetafileHeads(root: string, onUnreadable: (entry: UncheckablePath) => void): MetafileHeadReader {
+export function strictDiskMetafileHeads(root: string, onUnreadable: (entry: UncheckablePath) => void): MetafileHeadReader {
   return relPath => {
     // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- relPath comes from relative(dir, full) inside markdownWalkDir under root, never caller input
     const absolute = join(root, relPath);
