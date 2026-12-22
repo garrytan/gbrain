@@ -511,11 +511,20 @@ export async function readDirectionEvidence(engine: BrainEngine, input: { source
       const blobs = await readBlobs(root, chunk);
       for (const subject of inline) {
         const i = read.current.indexOf(subject), page = read.snapshots[i]!.page;
+        const storedDigests = new Set((byPage.get(subject.id) ?? []).map(row => read.digests.get(String(row.id))));
         for (const blob of chunk) {
           const key = `${subject.id}:${blob.oid}`;
           if (fileDigests.has(key) || !blobs?.has(blob.oid)) continue;
           if (blob.oid !== subject.blob.oid && !older(subject).list.some(entry => entry.oid === blob.oid)) continue;
-          const reading = (retypeStamp: boolean) => { const file = canonicalFile(blobs.get(blob.oid)!, subject.importPath, page, retypeStamp); return file.state === 'parsed' ? digest(file.canonical) : null; };
+          const reading = (retypeStamp: boolean) => {
+            const file = canonicalFile(blobs.get(blob.oid)!, subject.importPath, page, retypeStamp);
+            if (file.state !== 'parsed') return null;
+            const exact = digest(file.canonical);
+            if (storedDigests.has(exact)) return exact;
+            // #11933: a version stored without its first line's indentation is the file that still has it.
+            const flush = digest({ ...file.canonical, compiled_truth: file.canonical.compiled_truth.trimStart(), timeline: file.canonical.timeline.trimStart() });
+            return storedDigests.has(flush) ? flush : exact;
+          };
           const written = reading(false), stamped = stateOf(subject.id, reading(true));
           fileDigests.set(key, written);
           const ownState = stateOf(subject.id, written);

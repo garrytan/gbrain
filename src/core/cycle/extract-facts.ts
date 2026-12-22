@@ -120,7 +120,8 @@ import {
 import { embed, getEmbeddingDimensions, getEmbeddingModel, isAvailable } from '../ai/gateway.ts';
 import { embeddingSendBlocked } from '../embedding-disabled.ts';
 import { isAborted } from '../abort-check.ts';
-import { parseMarkdown } from '../markdown.ts';
+import { parseMarkdown, trimBody } from '../markdown.ts';
+import { keepStoredFlushStart } from '../persistence/align-stored.ts';
 import { isWriteThroughDisabled, resolvePageWriteTarget } from '../write-through.ts';
 import { readOnlyCheckout } from '../persistence/mirror-read-only.ts';
 import { acquirePageLock } from '../page-lock.ts';
@@ -215,9 +216,10 @@ async function canonicalCacheState(
   if (!target.ok || !existsSync(target.filePath)) return 'unavailable';
   try {
     if (isSegmentedPage(cached)) return await segmentedBodyMatchesFile(engine, cached, target.filePath);
-    const canonical = parseMarkdown(readFileSync(target.filePath, 'utf-8'), target.filePath);
-    return canonical.compiled_truth === (cached.compiled_truth ?? '').trim()
-      && canonical.timeline === (cached.timeline ?? '').trim()
+    const body = { compiled_truth: trimBody(cached.compiled_truth ?? ''), timeline: trimBody(cached.timeline ?? '') };
+    const canonical = keepStoredFlushStart(parseMarkdown(readFileSync(target.filePath, 'utf-8'), target.filePath), body);
+    return canonical.compiled_truth === body.compiled_truth
+      && canonical.timeline === body.timeline
       ? 'fresh'
       : 'stale';
   } catch {

@@ -9,11 +9,26 @@ import { inferTypeFromPack, resolveParsedSubtype, type ParsedMarkdown } from '..
  * content a caller writes with no file behind it (import-file.ts without `sourcePath`: `put_page`) passes `retypeStamp` false and is
  * read as written, so an explicit type there still wins.
  */
-export function alignWithStored(parsed: ParsedMarkdown, stored: { type: string; frontmatter?: Record<string, unknown> | null }, inferred: boolean, retypeStamp = true, write = false): void {
+export function alignWithStored(parsed: ParsedMarkdown, stored: { type: string; frontmatter?: Record<string, unknown> | null; compiled_truth?: string | null; timeline?: string | null }, inferred: boolean, retypeStamp = true, write = false): void {
   if (!(retypeStamp && (keepRetypeStamp(parsed, stored) || keepPackRenamedType(parsed, stored, write))) && (inferred || !parsed.typeExplicit)) parsed.type = stored.type as ParsedMarkdown['type'];
   resolveParsedSubtype(parsed, stored);
   keepStoredOnlyStamps(parsed, stored, retypeStamp);
+  if (!write) keepStoredFlushStart(parsed, stored);
 }
+
+/**
+ * #11933: an import before this fix stored a body without the indentation of its first line, and the file kept it. A file
+ * that differs from the stored body by that indentation only still holds the page, so no comparison reads an upgraded
+ * brain's untouched file as an edit. Only the import itself (`write`) reads the file as written, which stores the indentation.
+ */
+export function keepStoredFlushStart<T extends { compiled_truth: string; timeline?: string | null }>(parsed: T, stored?: { compiled_truth?: string | null; timeline?: string | null } | null): T {
+  for (const region of ['compiled_truth', 'timeline'] as const) {
+    const file = parsed[region], kept = stored?.[region];
+    if (typeof kept === 'string' && typeof file === 'string' && kept !== file && isIndented(file) && kept === file.trimStart()) parsed[region] = kept;
+  }
+  return parsed;
+}
+const isIndented = (text: string) => text[0] === ' ' || text[0] === '\t';
 
 /** Sync's reading of a file over the stored page (sync-prepare.ts): the retype stamp, the subtype and the database-only stamps kept as `alignWithStored` keeps them; an explicit file type is otherwise read as written. */
 export function keepStoredStamps(parsed: ParsedMarkdown, stored?: { type: string; frontmatter?: Record<string, unknown> | null } | null): void {
