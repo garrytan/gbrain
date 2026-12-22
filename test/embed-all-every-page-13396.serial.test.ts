@@ -379,7 +379,7 @@ for (const kind of ['pglite', 'postgres']) {
       await engine.executeRaw('ALTER TABLE content_chunks ADD COLUMN IF NOT EXISTS embedding_two vector(1536)');
       await engine.setConfig('embedding_columns', JSON.stringify({ embedding_two: { provider: SMALL, dimensions: 1536, type: 'vector' } }));
       try {
-        onText = async () => { if (sent.length === 2) await engine.setConfig('search_embedding_column', 'embedding_two'); };
+        onText = async () => { if (sent.length >= 2) await engine.setConfig('search_embedding_column', 'embedding_two'); };
         const result = await embedAll(engine);
         expect(result.failures).toBeGreaterThan(0);
         expect(result.all_run?.column_moved_to).toBe('embedding_two');
