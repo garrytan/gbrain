@@ -22,6 +22,7 @@ describe('engine-free local persistence routing', () => {
     const mounts = [{ id: 'example-brain', alias: 'example', engine: 'pglite' as const, path: '/mount', database_path: '/mount/db' }];
     expect(persistenceConfigForBrain(host, 'host', mounts)).toBe(host);
     expect(persistenceConfigForBrain(host, 'example', mounts)?.database_path).toBe('/mount/db');
+    expect(persistenceConfigForBrain(host, 'example', [...mounts, { ...mounts[0], id: 'example', alias: undefined, database_path: '/other/db' }])?.database_path).toBe('/other/db');
     expect(() => persistenceConfigForBrain(host, 'absent', mounts)).toThrow('not an enabled mount');
     expect(() => persistenceConfigForBrain(host, 'example-brain', [{ ...mounts[0], enabled: false }])).toThrow('not an enabled mount');
   });

@@ -40,6 +40,7 @@ import { cliOps } from './op-manifest.ts';
 import { openRequestConfigSnapshot, withoutRequestConfigSnapshot } from '../core/config-snapshot.ts';
 import { resolveSourceIdEngineFree } from '../core/source-resolver.ts';
 import { installCliRoutingFor } from './fix-routing-provider.ts';
+import { noteResolvedBrain } from '../core/fix-routing.ts';
 import type { Operation, OperationContext } from '../core/operations.ts';
 import { currentCliWriteWait } from '../core/persistence/write-wait.ts';
 import { isScopeErrorCode } from '../core/error-catalogue.ts';
@@ -2734,6 +2735,7 @@ async function connectEngine(opts?: EngineConnectOptions): Promise<BrainEngine> 
   // and the search-dashboard path), so routing lands here once.
   const { resolveBrainId } = await import('../core/brain-resolver.ts');
   const cliOpts = getCliOptions(), brainId = resolveBrainId(cliOpts.brain);
+  noteResolvedBrain(brainId);
   if (brainId !== 'host') { const mountKind = (await import('../core/brain-registry.ts')).loadMounts().find((m) => m.id === brainId)?.engine; const mOpts = withCliReadOnlyConnectOpts(opts, dispatchedCommand, dispatchedArgs, cliOpts.rawDryRun, mountKind); if (!mOpts?.oneShotRead && !mOpts?.readOnly) (await import('./capacity-shared-cache.ts')).enableCliSharedCapacityCache(); return exitOnRepairFailed(() => connectMountEngine(brainId, mOpts)); }
 
   const config = loadConfig();

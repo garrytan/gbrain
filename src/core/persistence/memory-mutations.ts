@@ -580,8 +580,8 @@ export async function submitForgetMutation(ctx: OperationContext, operation: 'fo
     ? `Fact #${rawId} is one this credential reads but cannot withdraw. Nothing was forgotten.`
     : `Fact #${rawId} is not on your member page ${ownPage}, so this credential cannot withdraw it. Nothing was forgotten.`,
   ownerSpeaksForItself(ctx)
-    ? `The brain owner's credential withdraws shared facts, facts on its member page and other facts it reads on pages it can write. The brain host withdraws this one with gbrain forget ${rawId}.`
-    : `A member credential withdraws the facts on its own member page and the shared facts about itself (its people/${member} page). The brain host withdraws this one with gbrain forget ${rawId}.`);
+    ? `The brain owner's credential withdraws shared facts, facts on its member page and other facts it reads on pages it can write. The brain host withdraws this one with gbrain forget ${rawId} (with more than one brain there, add --brain with this brain's id).`
+    : `A member credential withdraws the facts on its own member page and the shared facts about itself (its people/${member} page). The brain host withdraws this one with gbrain forget ${rawId} (with more than one brain there, add --brain with this brain's id).`);
   let ownerReach = false;
   if (ownPage && !mine) {
     // #9101: a fact the caller reads (one it shared, or a teammate's shared fact) is refused by name; a fact it cannot read stays not_found.

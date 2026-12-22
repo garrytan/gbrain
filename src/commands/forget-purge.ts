@@ -18,6 +18,8 @@
 
 import type { BrainEngine } from '../core/engine.ts';
 import { loadConfig, isThinClient } from '../core/config.ts';
+import { commandOnThisBrain, onThisBrain } from '../core/agent-output.ts';
+export { commandOnThisBrain } from '../core/agent-output.ts';
 import { opError } from '../core/ops/contract.ts';
 import { isInteractive, readLine } from '../core/interaction.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
@@ -114,7 +116,7 @@ export async function runForgetPurge(engine: BrainEngine | (() => Promise<BrainE
     const idArg = (await forgetFactIds(args))[0];
     if (!args.includes('--purge')) {
       throw opError('invalid_params', '--dry-run previews a purge only; a plain forget has no dry run, so nothing was forgotten.',
-        idArg ? `Run gbrain forget ${idArg} --purge --dry-run to preview a purge, or gbrain forget ${idArg} to forget the fact.` : 'Run gbrain forget --help for the forget and purge forms.');
+        idArg ? `Run ${commandOnThisBrain('forget', idArg, '--purge', '--dry-run')} to preview a purge, or ${commandOnThisBrain('forget', idArg)} to forget the fact.` : 'Run gbrain forget --help for the forget and purge forms.');
     }
     const cfg = loadConfig();
     if (isThinClient(cfg)) throw purgeHostOnly(idArg);
@@ -131,7 +133,7 @@ export async function runForgetPurge(engine: BrainEngine | (() => Promise<BrainE
     if (match !== undefined) {
       const found = await invoke({ match });
       const rows = (found.candidates as Array<{ id: number; entity_slug: string | null; visibility: string; expired: boolean; fact: string }>) ?? [];
-      out(found, rows.length ? `${rows.map(c => `  #${c.id} ${c.entity_slug ?? '(no entity)'} [${c.visibility}${c.expired ? ', expired' : ''}] ${c.fact}`).join('\n')}\nPick one id: gbrain forget <id> --purge\n` : 'No fact in this source contains that text.\n');
+      out(found, rows.length ? `${rows.map(c => `  #${c.id} ${c.entity_slug ?? '(no entity)'} [${c.visibility}${c.expired ? ', expired' : ''}] ${c.fact}`).join('\n')}\nPick one id: ${onThisBrain(['gbrain', 'forget', '<id>', '--purge']).join(' ')}\n` : 'No fact in this source contains that text.\n');
       return;
     }
     if (!idArg) { process.stderr.write(USAGE); setCliExitVerdict(1); return; }
@@ -153,7 +155,7 @@ export async function runForgetPurge(engine: BrainEngine | (() => Promise<BrainE
       }
     } else if (!args.includes('--yes') || !requestId) {
       throw opError('confirmation_required', 'A purge without a terminal needs --yes and --request-id.',
-        `Show the user the dry run (gbrain forget ${idArg} --purge --dry-run), then, with their agreement, run gbrain forget ${idArg} --purge --yes --request-id <new uuid>. Reuse that request id to retry.`,
+        `Show the user the dry run (${commandOnThisBrain('forget', idArg, '--purge', '--dry-run')}), then, with their agreement, run ${commandOnThisBrain('forget', idArg, '--purge', '--yes')} --request-id <new uuid>. Reuse that request id to retry.`,
         { fix: { argv: ['gbrain', 'forget', idArg, '--purge', '--dry-run', '--json'], consent: [], actor: 'agent', requires_exclusive: false,
           why: 'Prints what the purge would remove, residuals first, without changing anything.' } });
     }

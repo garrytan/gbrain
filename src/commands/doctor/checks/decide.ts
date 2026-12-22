@@ -8,7 +8,6 @@
  * accepting proposals report ok.
  */
 import type { BrainEngine } from '../../../core/engine.ts';
-import { onThisBrain } from '../../../core/agent-output.ts';
 import type { Check } from '../../doctor.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
 
@@ -45,10 +44,9 @@ async function inspectAcceptingReviewProposals(engine: BrainEngine): Promise<Stu
     for (const r of stuck) if (r.ageMs > maxAgeMs) maxAgeMs = r.ageMs;
     const oldestMinutes = Math.max(1, Math.round(maxAgeMs / 60_000));
     const sweeps = [...new Set(stuck.map((r) => r.sweep_id))];
-    const proposals = (...args: string[]) => onThisBrain(['gbrain', 'decide', 'proposals', ...args]).join(' ');
     const resumeCmd = stuck.length === 1
-      ? proposals('accept', `r${stuck[0]!.id}`)
-      : `${proposals('list', '--status', 'accepting')} (then accept each id with ${proposals('accept', 'r<id>')})`;
+      ? `gbrain decide proposals accept r${stuck[0]!.id}`
+      : `gbrain decide proposals list --status accepting (then accept each id with gbrain decide proposals accept r<id>)`;
     stuckWarn = `${stuck.length} review proposal(s) stuck in accepting (${sample(stuck.map((r) => r.id))}, oldest ${oldestMinutes} min): resume with ${resumeCmd}`;
     stuckDetails = { count: stuck.length, oldest_minutes: oldestMinutes, ids: stuck.map((r) => `r${r.id}`), sweeps };
   }

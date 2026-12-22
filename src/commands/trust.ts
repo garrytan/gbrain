@@ -31,7 +31,7 @@ import { trustLabel } from '../core/trust/tier.ts';
 import { PENDING_WRITE_EXIT_CODE } from '../core/exit-codes.ts';
 import { acceptPendingCovers, acceptPendingRequested, pendingReceiptOf, pollCommand } from '../core/persistence/write-wait.ts';
 import { getCliOptions } from '../core/cli-options.ts';
-import { cliRenderContext, onThisBrain } from '../core/agent-output.ts';
+import { cliRenderContext, noteResolvedBrain, onThisBrain } from '../core/agent-output.ts';
 import { reportPersistenceCliError } from './persistence-delegate.ts';
 import { writeCliError } from '../cli/cli-error.ts';
 
@@ -196,7 +196,7 @@ async function acceptAll(backend: TrustBackend, args: string[], json: boolean): 
   const filter = reviewFilter(args);
   if (!filter.sourceId && !filter.kind && !filter.since) {
     throw opError('invalid_params', 'review --accept-all needs at least one filter: --from <source>, --kind <kind> or --since <when>.',
-      'Narrow it first, e.g. gbrain trust review --accept-all --from default --since 7d; run gbrain trust review to see what would match.');
+      `Narrow it first, e.g. ${runNext('trust', 'review', '--accept-all', '--from', 'default', '--since', '7d')}; run ${runNext('trust', 'review')} to see what would match.`);
   }
   const review = await backend.review(filter);
   // A contradiction has no single accept: each of its commands decides it differently, so --accept-all leaves it for the owner.
@@ -326,6 +326,7 @@ export async function maybeDelegateTrust(hostConfig: GBrainConfig | null, args: 
   const { maybeDelegateLocalAdministration, persistenceConfigForBrain } = await import('../core/persistence/local-client.ts');
   const { inspectLockHolder } = await import('../core/pglite-lock.ts');
   const brainId = resolveBrainId(getCliOptions().brain, process.cwd());
+  noteResolvedBrain(brainId);
   const config = persistenceConfigForBrain(hostConfig, brainId, brainId === 'host' ? [] : loadMounts());
   const { inspectPgliteDatabasePath } = await import('../core/pglite-path-inspect.ts');
   if (config?.engine !== 'pglite' || typeof config.database_path !== 'string' || config.database_url || inspectPgliteDatabasePath(config.database_path) !== null || !inspectLockHolder(config.database_path.trim()).held) return false;
@@ -374,7 +375,7 @@ export async function confirmTierCrossingAccepts(engine: BrainEngine, ids: reado
   console.error(`[decide] accepting ${refs.join(', ')} lets a less trusted fact supersede a more trusted one; the same check as gbrain trust confirm applies (gbrain trust review lists every trust decision).`);
   const token = crossing.length === 1 ? `s9-${Number(crossing[0]!.id)}` : `s9-${createHash('sha256').update(refs.join(',')).digest('hex').slice(0, 8)}`;
   await requireOwnerConfirmation(LOCAL_CTX, {
-    ref: refs.join(', '), token, command: command.filter(a => a !== '--yes' && a !== '--json'),
+    ref: refs.join(', '), token, command: onThisBrain(command.filter(a => a !== '--yes' && a !== '--json')),
     summary: crossing.map(r => `Accept ${`#${Number(r.id)}`}: a "${trustLabel(storedTrustTier(r.new_tier))}" fact supersedes a "${trustLabel(storedTrustTier(r.old_tier))}" one`).join('\n'),
   });
   return crossing.map(r => Number(r.id));

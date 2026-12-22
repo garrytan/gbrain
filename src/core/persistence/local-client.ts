@@ -23,6 +23,7 @@ import {
 import type { PersistenceAdminOperation } from './admin-contract.ts';
 import { currentCliWriteWait, replayWhilePending, writeExchangeBudget } from './write-wait.ts';
 import { persistenceResidentOwner } from './resident-owner.ts';
+import { noteResolvedBrain } from '../fix-routing.ts';
 
 function noDiscoveryPath(message: string, holder: LockHolderInfo, brainId?: string): OperationError {
   const who = holder.pid ? `process ${holder.pid}${holder.subcommand ? ` (gbrain ${holder.subcommand})` : ''}` : 'another process';
@@ -38,7 +39,7 @@ export function persistenceConfigForBrain(
   mounts: readonly MountEntry[],
 ): GBrainConfig | null {
   if (brainId === 'host') return hostConfig;
-  const mount = mounts.find(candidate => candidate.id === brainId || candidate.alias === brainId);
+  const mount = mounts.find(candidate => candidate.id === brainId) ?? mounts.find(candidate => candidate.alias === brainId);
   if (!mount || mount.enabled === false) {
     throw opError('invalid_params', `Brain '${brainId}' is not an enabled mount.`,
       'Pass --brain host or the id or alias of an enabled mount (`gbrain mounts list --json` shows them); re-enabling a disabled mount is the user\'s call.',
@@ -183,6 +184,7 @@ export async function maybeDelegateLocalOperation(
   }
   const cwd = options.cwd ?? process.cwd();
   const brainId = resolveBrainId(options.brain, cwd);
+  noteResolvedBrain(brainId);
   let config: GBrainConfig | null;
   try { config = persistenceConfigForBrain(hostConfig, brainId, brainId === 'host' ? [] : loadMounts()); }
   catch (error) {

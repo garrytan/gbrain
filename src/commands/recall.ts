@@ -1233,7 +1233,7 @@ export async function runForget(engine: BrainEngine | (() => Promise<BrainEngine
     const { opError } = await import('../core/operations.ts');
     const { reportPersistenceCliError } = await import('./persistence-delegate.ts');
     const error = opError('invalid_params', `gbrain forget takes one fact id per run, and ${ids.length} were given (${ids.join(', ')}), so nothing was forgotten.`,
-      `Run gbrain forget once for each fact id, e.g. gbrain forget ${ids[0]}.`);
+      `Run gbrain forget once for each fact id, e.g. ${purge.commandOnThisBrain('forget', ids[0]!)}.`);
     if (await reportPersistenceCliError(error, args.includes('--json'))) return;
     throw error;
   }
@@ -1265,7 +1265,7 @@ export async function runForget(engine: BrainEngine | (() => Promise<BrainEngine
   try {
     if (requestIndex >= 0 && (!requestValue || requestValue.startsWith('--'))) {
       throw opError('invalid_params', '--request-id requires a UUID.',
-        `Give --request-id the UUID an earlier attempt of this forget printed, or omit it and gbrain forget ${id} generates one.`);
+        `Give --request-id the UUID an earlier attempt of this forget printed, or omit it and ${purge.commandOnThisBrain('forget', String(id))} generates one.`);
     }
     if (sourceIndex >= 0 && (!sourceValue || sourceValue.startsWith('--'))) {
       throw opError('invalid_params', '--source requires a source ID.', `Give --source the id of the source that holds fact ${id}, e.g. --source default, or omit it to use the default source.`,

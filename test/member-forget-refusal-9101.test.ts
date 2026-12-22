@@ -75,6 +75,7 @@ for (const kind of testBackends()) {
       const id = await saved('alice', 'Acme renewed for 40 seats canaryaliceshared', { share: true });
       const out = await call('alice', 'forget', { id });
       expect(out.isError).toBe(true);
+      expect(out.text).toContain("add --brain with this brain's id");
       expect(out.json.error).toBe('scope_denied');
       expect(out.text).toContain('brain host');
       expect(out.text).toContain(`gbrain forget ${id}`);
