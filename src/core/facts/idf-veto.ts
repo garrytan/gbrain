@@ -377,9 +377,18 @@ function normalizeSignedNumber(raw: string): string {
   return noPlus;
 }
 
+/** Give the signed and unsigned amount scanners the same spelling for Arabic-Indic and ASCII numbers. */
+export function normalizeArabicIndicNumbers(text: string): string {
+  return text.replace(/[\u0660-\u0669\u066b\u066c]/g, ch => {
+    if (ch === '\u066b') return '.'; // decimal separator
+    if (ch === '\u066c') return ','; // thousands separator
+    return String(ch.charCodeAt(0) - 0x0660);
+  });
+}
+
 /** Count normalized negative numeric tokens preserving occurrence multiplicity (normalizing `+` and `-0` away). */
 export function countNegativeNumbers(text: string): Map<string, number> {
-  const norm = text.normalize('NFKC').toLowerCase().replace(/\u2212/g, '-');
+  const norm = normalizeArabicIndicNumbers(text.normalize('NFKC')).toLowerCase().replace(/\u2212/g, '-');
   const counts = new Map<string, number>();
   SIGNED_NUMBER_CORE_RE.lastIndex = 0;
   let m: RegExpExecArray | null;

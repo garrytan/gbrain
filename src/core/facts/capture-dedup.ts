@@ -42,7 +42,7 @@ import { cosineSimilarity } from './classify.ts';
 import { onOwnedMemoryPageSql } from '../access/member-facts.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import {
-  evaluateDedupVeto, readDedupVetoMode,
+  evaluateDedupVeto, normalizeArabicIndicNumbers, readDedupVetoMode,
   type DedupVetoContext, type DedupVetoMode, type DedupVetoResult,
 } from './idf-veto.ts';
 
@@ -84,7 +84,8 @@ function trimTrailingDotComma(s: string): string {
   return end === s.length ? s : s.slice(0, end);
 }
 
-function extractNumberTokens(t: string): string[] {
+function extractNumberTokens(text: string): string[] {
+  const t = normalizeArabicIndicNumbers(text);
   const out: string[] = [];
   NUMBER_CORE_RE.lastIndex = 0;
   let m: RegExpExecArray | null;
