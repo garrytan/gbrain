@@ -16,6 +16,7 @@ import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../src/core/facts-fence.ts';
 import { withTrustPromotion } from '../src/core/persistence/context.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { prepareAppendMutation } from '../src/core/persistence/page-append.ts';
+import { preparePageMutation } from '../src/core/persistence/page-prepare.ts';
 import { assertToolCallsKept } from '../src/core/persistence/read-quote-guard.ts';
 import { prepareStreamedUpload } from '../src/core/persistence/upload-streamed.ts';
 import { registerLocalWriter, withVerifiedLocalRegistration, type LocalRegistration } from '../src/core/persistence/identity.ts';
@@ -665,13 +666,15 @@ for (const backend of testBackends()) {
           await seed(slug, doc(i ? 'Body.' : `Body.\n\n${fenceTranscriptText('Body.', slug)}`).replace('---\n', '---\nvisibility: private\n'));
           await promote(slug);
           const { id, ref } = await stage(slug, [fenceTranscriptText('', slug)], 'append', false);
-          await engine.executeRaw(`UPDATE page_body_stagings SET state = 'sealed' WHERE id = $1::uuid`, [id]);
+          await engine.executeRaw(`UPDATE page_body_stagings SET state = 'sealed', principal_kind = 'oauth_client', principal_id = 'agent-example' WHERE id = $1::uuid`, [id]);
           const { page } = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
           const write = { id: randomUUID(), operation: 'append_page', source_id: 'default', slug, page_id: page.id, principal_kind: 'oauth_client', principal_id: 'agent-example',
             authority: { ...auth, remote: true }, intent: { slug, region: 'truth', separator: 'auto', body_ref: ref } };
-          queued.push(await prepareAppendMutation(engine, write as never, { engine: backend } as never).then(() => 'stored', (error: { code?: string; message: string }) => `${error.code} ${error.message}`));
+          for (const prepare of [() => prepareAppendMutation(engine, write as never, { engine: backend } as never), () => preparePageMutation(engine, { ...write, operation: 'put_page', intent: { slug, body_ref: ref } } as never, { engine: backend } as never)]) {
+            queued.push(await prepare().then(() => 'stored', (error: { code?: string; message: string }) => `${error.code} ${error.message}`));
+          }
         }
-        expect(queued).toEqual(['page_not_found Page not found.', 'page_not_found Page not found.']);
+        expect(queued).toEqual(Array(4).fill('page_not_found Page not found.'));
       } finally { rmSync(join(home, '.gbrain', 'config.json'), { force: true }); }
     }, 90_000);
 
