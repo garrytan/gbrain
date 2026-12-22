@@ -15,6 +15,7 @@ import { runImport } from '../../src/commands/import.ts';
 import { defaultDocumentConverterRegistry } from '../../src/core/converters/index.ts';
 import type { ConversionBudgetLimits } from '../../src/core/converters/types.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
+import { disposePersistenceConsumer } from '../../src/core/persistence/service.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
 import { resetPgliteState, resetPgliteStateNarrow } from '../helpers/reset-pglite.ts';
@@ -135,8 +136,8 @@ describe('XLSX dates, times, durations and percentages', () => {
   });
 
   test('control: a value Excel cannot show as a date stays as stored', async () => {
-    expect(await cellsOf([[14, -5], [14, 2958466], [14, 1e300], [14, 'n/a']]))
-      .toEqual(['-5', '2958466', '1e+300', 'n/a']);
+    expect(await cellsOf([[14, -5], [14, 2958466], [14, 1e300], [14, 'n/a'], [9, '1e307']]))
+      .toEqual(['-5', '2958466', '1e+300', 'n/a', '1e307']);
   });
 
   test('text, booleans, errors, ISO dates and formulas in date-formatted cells are not numbers', async () => {
@@ -202,6 +203,7 @@ describe('CSV delimiter', () => {
 
   test('a file without a header, where the comma also cuts evenly', async () => {
     expect(await csv('1,50;2,50\n3,00;4,10\n')).toEqual(['| 1,50 | 2,50 |', '| 3,00 | 4,10 |']);
+    expect(await csv('A;"1,50"\nB;"2,50"\n')).toEqual(['| A | 1,50 |', '| B | 2,50 |']);
     expect(await csv('"Doe, Jane";1,50\n"Roe, Max";2,75\n')).toEqual(['| Doe, Jane | 1,50 |', '| Roe, Max | 2,75 |']);
   });
 
@@ -215,6 +217,13 @@ describe('CSV delimiter', () => {
   test('a `sep=` first line names the delimiter and is not a row', async () => {
     expect(await csv('sep=;\r\nItem;Price\r\nA;1,50\r\n')).toEqual(['| Item | Price |', '| A | 1,50 |']);
     expect(await csv('sep=,\nItem,Tags\nA,x;y\n')).toEqual(['| Item | Tags |', '| A | x;y |']);
+  });
+
+  test('more columns than the output keeps', async () => {
+    const row = Array.from({ length: 150 }, (_, i) => `${i},5`).join(';');
+    const { markdown, truncatedReason } = await convert(Buffer.from(`${row}\n${row}\n`), 'wide.csv');
+    expect(truncatedReason).toBe('max_cols (100)');
+    expect(markdown).toStartWith('| 0,5 | 1,5 |');
   });
 
   test('a file longer than the sampled part', async () => {
@@ -310,7 +319,7 @@ describe('PPTX SmartArt', () => {
   });
 
   test('a diagram whose data part is missing or outside the archive is reported', async () => {
-    for (const diagrams of [[{ relId: 'rIdD1' }], []]) {
+    for (const diagrams of [[{ relId: 'rIdD1' }], [], [{ relId: 'rIdD1', dataXml: `<dgm:dataModel xmlns:dgm="${DGM_NS}"/>` }]]) {
       const { markdown, truncated, truncatedReason } = await convert(buildSyntheticPptx({
         slides: [
           { id: 1, slideXml: slideXml('Broken', smartArtFrame('rIdD1')), diagrams },
@@ -436,10 +445,12 @@ for (const kind of testBackends()) describe(`capture and import store what the d
     fs.writeFileSync(path.join(dir, 'plan.docx'), docxWithStyles(style('berschrift1', '<w:name w:val="heading 1"/>'), styled('berschrift1', 'Project plan')));
   }, 240_000);
   afterAll(async () => {
+    await disposePersistenceConsumer(engine);
     if (close) await close(); else await engine.disconnect();
     fs.rmSync(dir, { recursive: true, force: true });
   }, 60_000);
   beforeEach(async () => {
+    await disposePersistenceConsumer(engine);
     if (engine instanceof PGLiteEngine) await resetPgliteState(engine);
     else await resetPgliteStateNarrow(engine, ['sources', 'config']);
   });

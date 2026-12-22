@@ -17,14 +17,15 @@ interface DiagramLink {
 /**
  * Renders the text of a SmartArt data model (`ppt/diagrams/dataN.xml`) as a nested Markdown list.
  * `parOf` connections give the hierarchy and sibling order; a point no connection reaches is still
- * listed, so no text is lost to an unusual model. Text typed on an arrow follows its item.
+ * listed, so no text is lost to an unusual model. Text typed on an arrow follows its item. Returns
+ * undefined when the part holds no point list and so is no data model.
  */
 export function renderSmartArtLines(
   dataModel: XmlElement,
   readTextLines: (textBody: XmlElement) => string[],
-): string[] {
+): string[] | undefined {
   const ptLst = findChild(dataModel, 'ptLst');
-  if (!ptLst) return [];
+  if (!ptLst) return undefined;
 
   const textByPoint = new Map<string, string[]>();
   const itemIds: string[] = [];

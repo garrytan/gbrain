@@ -237,8 +237,10 @@ function resolveDiagrams(
       let result = read.get(path);
       if (result === undefined) {
         const part = readAuxiliaryPart(zip, path, limits, { budgetShare: 1 });
-        if (part.status === 'ok') result = renderSmartArtLines(part.root, extractTxBodyLines);
-        else result = part.status === 'absent' ? 'missing_part (SmartArt)' : 'xml_budget (SmartArt)';
+        result = part.status === 'over_budget'
+          ? 'xml_budget (SmartArt)'
+          : ((part.status === 'ok' ? renderSmartArtLines(part.root, extractTxBodyLines) : undefined) ??
+            'missing_part (SmartArt)');
         read.set(path, result);
       }
       if (typeof result === 'string') incomplete ??= result;

@@ -209,7 +209,10 @@ export function renderXlsxNumber(
   const section = sectionForValue(format, value);
   if (!section) return stored;
 
-  if (section.kind === 'percent') return `${Number((value * 100).toPrecision(15))}%`;
+  if (section.kind === 'percent') {
+    const percent = Number((value * 100).toPrecision(15));
+    return Number.isFinite(percent) ? `${percent}%` : stored;
+  }
   if (section.kind !== 'duration' && section.kind !== 'moment') return stored;
 
   const unit = section.fraction ? 1 : 1_000;
