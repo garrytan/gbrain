@@ -1171,7 +1171,7 @@ async function computeFilteredDelta(
   // #6729: inexact renames keep their page identity only when confirmed, before the company fold, the unsyncable fold
   // and the hold replay read the manifest; the already-confirmed working-tree manifest merges after.
   // GBRA-133: read as bytes (diff --raw -z), so a name is exactly Git's; names that are not page paths and gitlinks ride beside the manifest.
-  const delta = await computeLosslessSyncDelta(gitContextRoot, lastCommit, pin);
+  const delta = await computeLosslessSyncDelta(gitContextRoot, lastCommit, pin, company ? '' : syncScopeRelPath);
   if (delta.status === 'unavailable') {
     serr(
       `[sync] delta ${lastCommit.slice(0, 8)}..${pin.slice(0, 8)} unavailable ` +
