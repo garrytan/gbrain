@@ -8,7 +8,7 @@
  * so doctor and serve agree on what "missing" means.
  */
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { getMountsPath, loadMounts } from '../../core/brain-registry.ts';
 import { configPath, gbrainPath, isThinClient, loadConfigFileOnly } from '../../core/config.ts';
@@ -127,7 +127,7 @@ function readConfiguredBrains(): void {
   for (const m of mounts) if (m.enabled !== false) add({ config_path: getMountsPath(), brain_path: localFolder(m.engine, m.database_path), mount: m.id });
 }
 
-/** This home's record that the datastore at `dir` was opened: one small file per path, so an unmounted drive cannot take it along. */
+/** This home's record that the datastore at `dir` was opened: one small file per path outside the home, so an unmounted drive cannot take it along. */
 function openedRecord(dir: string): string {
   return gbrainPath('opened-datastores', createHash('sha256').update(dir).digest('hex').slice(0, 32));
 }
@@ -136,6 +136,10 @@ function recordOpened(dir: string): void {
   const record = openedRecord(dir);
   if (existsSync(record)) return;
   try {
+    const home = dirname(configPath());
+    mkdirSync(home, { recursive: true, mode: 0o700 }); // a first init records the brain before it saves a config
+    // Directly in this home, the marker beside the datastore cannot go away without the home itself.
+    if (dirname(dir) === realpathSync(home)) return;
     mkdirSync(dirname(record), { recursive: true, mode: 0o700 });
     writeFileSync(record, `${dir}\n`, { mode: 0o600 });
   } catch { /* silent-read-ok: a home that cannot be written still has the marker beside the datastore to go by */ }

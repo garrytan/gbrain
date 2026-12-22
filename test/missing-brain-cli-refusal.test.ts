@@ -286,5 +286,11 @@ describe('#12353 controls', () => {
     const r = await runCli(['stats'], { home: fresh, cwd: fresh, timeoutMs: 120_000 });
     expect(r.exitCode, r.stderr).toBe(0);
     expect(existsSync(join(path, 'PG_VERSION'))).toBe(true);
+    // In the home itself the owner marker is record enough: once opened, a brain removed from there is refused too.
+    expect(existsSync(join(fresh, '.gbrain', 'opened-datastores'))).toBe(false);
+    renameSync(path, join(fresh, 'moved'));
+    const gone = await runCli(['stats'], { home: fresh, cwd: fresh, timeoutMs: 120_000 });
+    expect(gone.stdout + gone.stderr).toContain('brain_missing');
+    expect(existsSync(path)).toBe(false);
   });
 });
