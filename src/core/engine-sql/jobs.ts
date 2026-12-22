@@ -104,6 +104,14 @@ async function releaseIdempotencyKey(tx: Raw, row: JobRow, key: string): Promise
   );
 }
 
+/** Frees `keys` held by completed `name` jobs whose result has no `field`, so each can be queued again (#13113). */
+export async function releaseCompletedKeysWithoutResult(tx: Raw, name: string, keys: readonly string[], field: string): Promise<void> {
+  await tx.executeRaw(
+    `UPDATE minion_jobs SET idempotency_key = NULL, data = data || jsonb_build_object('__released_idempotency_key', idempotency_key)
+      WHERE name = $1 AND status = 'completed' AND idempotency_key = ANY($2::text[]) AND result->>$3::text IS NULL`,
+    [name, keys, field]);
+}
+
 /** The row holding `key`, when `decide` coalesces onto it; null once a releasable key was freed (or none exists). */
 export async function coalesceOnIdempotencyKey(tx: BrainEngine, key: string, decide: AdmitJobPolicy['decide']): Promise<JobRow | null> {
   const [existing] = await tx.executeRaw<JobRow>(KEYED_ROW_SQL, [key]);

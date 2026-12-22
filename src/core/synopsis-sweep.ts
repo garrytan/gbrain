@@ -31,6 +31,7 @@ import { reservationCostUsd } from './budget/reservation-cost.ts';
 import { thinkingOffOutputCap } from './ai/gateway.ts';
 import type { CRMode } from './types.ts';
 import { requireLegacyPart5Sql } from './legacy-part5-surface.ts';
+import { releaseCompletedKeysWithoutResult } from './engine-sql/jobs.ts';
 
 export const SYNOPSIS_SWEEP_JOB = 'contextual_reindex_per_chunk';
 export const SYNOPSIS_SWEEP_ARGV = ['gbrain', 'reindex', '--synopsis'] as const;
@@ -251,10 +252,7 @@ export function synopsisSweepKey(page: Pick<SynopsisSweepPage, 'source_id' | 'sl
  * tier. A job that ran before the kind was recorded may have been spend pressure, and a skipped one paid for nothing.
  */
 export async function releaseUnsettledSweepKeys(engine: BrainEngine, pages: readonly SynopsisSweepPage[]): Promise<void> {
-  await engine.executeRaw(
-    `UPDATE minion_jobs SET idempotency_key = NULL, data = data || jsonb_build_object('__released_idempotency_key', idempotency_key)
-      WHERE name = $1 AND status = 'completed' AND idempotency_key = ANY($2::text[]) AND result->>'fallback_kind' IS NULL`,
-    [SYNOPSIS_SWEEP_JOB, pages.map(synopsisSweepKey)]);
+  await releaseCompletedKeysWithoutResult(engine, SYNOPSIS_SWEEP_JOB, pages.map(synopsisSweepKey), 'fallback_kind');
 }
 
 /** The newest finished sweep job and how many ever ran (null when the queue table is unreadable). */
