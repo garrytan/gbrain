@@ -6,7 +6,7 @@ import { applyDbPlaneReadSideMerge, type DbPlaneEngineReader } from './config-db
 import { loadConfigSnapshot } from './config-snapshot.ts';
 import { loadGbrainEnvFile } from './gbrain-env-file.ts';
 import { assertValidGbrainHomeForWrite, readConfigFileStrict } from './gbrain-home-guard.ts';
-import { assertValidPgliteDatabasePathForConfig } from './pglite-path-inspect.ts';
+import { assertValidPgliteDatabasePathForConfig } from './pglite-path-inspect.ts'; import { namesDefaultPglitePath } from './pglite-default-path.ts';
 import { dotenvValuesForKey } from './env-trust.ts';
 import { REMOTE_PRIVATE_PAGES_KEY } from './search/private-visibility.ts';
 import { RUNTIME_READER_CONFIG_KEYS } from './config-runtime-keys.ts';
@@ -763,7 +763,7 @@ export function loadConfig(): GBrainConfig | null {
     ...fileConfig,
     engine: inferredEngine,
     ...(dbUrl ? { database_url: dbUrl } : {}),
-    ...(dbUrl ? { database_path: undefined } : inferredEngine === 'pglite' && fileConfig?.database_path === undefined && !fileConfig?.database_url && !isThinClient(fileConfig) ? { database_path: gbrainPath('brain.pglite') } : {}),
+    ...(dbUrl ? { database_path: undefined } : namesDefaultPglitePath(fileConfig) ? { database_path: gbrainPath('brain.pglite') } : {}),
     ...(process.env.OPENAI_API_KEY ? { openai_api_key: process.env.OPENAI_API_KEY } : {}),
     ...(process.env.ANTHROPIC_API_KEY ? { anthropic_api_key: process.env.ANTHROPIC_API_KEY } : {}),
     ...(process.env.OPENROUTER_API_KEY ? { openrouter_api_key: process.env.OPENROUTER_API_KEY } : {}),
@@ -2055,7 +2055,7 @@ export function getDbUrlSource(): DbUrlSource {
     const raw = readFileSync(cfgPath, 'utf-8');
     const parsed = JSON.parse(raw) as Partial<GBrainConfig>;
     if (parsed.database_url) return 'config-file';
-    if (parsed.database_path) return 'config-file-path';
+    if (parsed.database_path || namesDefaultPglitePath(parsed)) return 'config-file-path';
     return null;
   } catch {
     // Config file exists but is unreadable/malformed — treat as null source.

@@ -134,7 +134,7 @@ export function getPgliteKernelLockPath(dataDir: string | undefined): string | u
 }
 /** Orchestration lock for `gbrain apply-migrations`; separate from the datastore lock above. */
 export function getPgliteMigrationLockPath(dataDir: string): string {
-  return `${canonicalPath(dataDir)}.gbrain-migrations.lock`;
+  return `${canonicalPath(dataDir.trim())}.gbrain-migrations.lock`;
 }
 function getLockDir(dataDir: string | undefined): string {
   if (typeof dataDir !== 'string' || inspectPgliteDatabasePath(dataDir) !== null) return '';
@@ -506,7 +506,7 @@ export async function acquireKernelLockOnly(dataDir: string, opts: { lockDir: st
 
 /** The metadata dir `acquireLock` uses for `dataDir`; a held handle for that datastore carries it as `lockDir`. */
 export function pgliteLockDirFor(dataDir: string): string {
-  return getLockDir(canonicalPath(dataDir));
+  return getLockDir(canonicalPath(dataDir.trim()));
 }
 
 /** Metadata removal is optional; kernel release is mandatory and never unlinks. */

@@ -35,6 +35,15 @@ describe('#12401 a PGLite config without a database_path', () => {
     expect(get.stdout).toContain('synthetic project');
     expect((await cli(['stats'])).stdout).toMatch(/Pages:\s+1\b/);
     expect(existsSync(join(home, '.gbrain', 'brain.pglite', 'PG_VERSION'))).toBe(true);
+    // The commands that read config.json themselves find the same brain.
+    const archive = join(home, 'backup.tar');
+    const backup = await cli(['backup', 'create', '--output', archive]);
+    expect(backup.exitCode, backup.stdout + backup.stderr).toBe(0);
+    expect(existsSync(archive)).toBe(true);
+    const fast = await cli(['doctor', '--fast', '--json']);
+    expect(fast.stdout).not.toContain('No database configured');
+    const embeddings = await cli(['embeddings', 'enable', '--embedding-model', 'openai:text-embedding-3-large', '--json']);
+    expect(embeddings.stdout + embeddings.stderr).not.toContain('No PGLite brain exists');
   }, 300_000);
 
   test('loadConfig names the default path for the engine open', async () => {

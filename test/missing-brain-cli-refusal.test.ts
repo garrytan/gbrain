@@ -253,12 +253,38 @@ describe('#12353 the first run after an upgrade, when this home has no record of
     });
   });
 
+  test('apply-migrations refuses when spaces surround the configured path', async () => {
+    const { h, mountPoint, unmounted, run, path } = await upgradedHome();
+    const config = join(h, '.gbrain', 'config.json');
+    writeFileSync(config, JSON.stringify({ ...JSON.parse(readFileSync(config, 'utf8')), database_path: `  ${path} ` }));
+    renameSync(mountPoint, unmounted);
+    const before = readdirSync(h).sort();
+    const r = await run(['apply-migrations', '--force-schema', '--json']);
+    expect(r.stdout + r.stderr).toContain('brain_missing');
+    expect(readdirSync(h).sort()).toEqual(before);
+  });
+
+  test('attendance repair does not rebuild the brain when the drive goes during the wait for its lock', async () => {
+    const { h, mountPoint, path, unmounted, run } = await upgradedHome();
+    const holder = await acquireLock(path);
+    const repair = run(['extract', 'links', '--source', 'db', '--repair-attendance', '--source-id', 'default', '--dry-run']);
+    // The command records the brain just before it waits; without the check it records nothing, so the wait is bounded.
+    for (let i = 0; i < 100 && !existsSync(join(h, '.gbrain', 'opened-datastores')); i++) await Bun.sleep(100);
+    renameSync(mountPoint, unmounted);
+    await releaseLock(holder);
+    const r = await repair;
+    expect(r.exitCode).not.toBe(0);
+    expect(existsSync(path)).toBe(false);
+    expect(r.stdout + r.stderr).toContain('did not open it');
+  });
+
   test('init --prefer-postgres falling back to PGLite leaves the same record as init --pglite', async () => {
     const h = newRoot();
     const mountPoint = join(h, 'drive'), path = join(mountPoint, 'brain.pglite');
-    const run = (args: string[]) => runCli(args, { home: h, cwd: h, timeoutMs: 120_000, env: { SUPABASE_ACCESS_TOKEN: undefined } });
+    const run = (args: string[]) => runCli(args, { home: h, cwd: h, timeoutMs: 120_000, env: { SUPABASE_ACCESS_TOKEN: undefined, PGHOST: undefined, PGPORT: undefined, PGUSER: undefined, PGPASSWORD: undefined } });
     const init = await run(['init', '--prefer-postgres', '--no-embedding', '--db-only', '--path', path]);
     expect(init.exitCode, init.stderr).toBe(0);
+    expect(init.stderr).toContain('no PG* env vars');
     renameSync(mountPoint, join(h, 'unmounted'));
     mkdirSync(mountPoint);
     const r = await run(['stats']);

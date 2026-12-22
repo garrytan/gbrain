@@ -336,7 +336,7 @@ async function main() {
   }
 
   // #6114: decided once, before startup side effects; help never runs the command (grammar: cli/subcommands.ts).
-  const helpRequested = cliHelpRequested(command, args.slice(1));
+  const helpRequested = cliHelpRequested(command, args.slice(1)); setProcessPgliteCreateGuard(async (dir, locked) => (await import('../commands/doctor/missing-brain.ts')).guardDatastoreOpen(dir, command, locked)); // #12353, before the first command that opens a brain
 
   if (command === 'extract' && !args.some(arg => arg === '--help' || arg === '-h')
     && args.some(arg => ['--repair-attendance', '--apply-preview', '--backup-verified', '--confirm', '--checkpoint'].includes(arg.split('=')[0]))) {
@@ -365,7 +365,7 @@ async function main() {
   const routed = routeCommand(command, args.slice(1));
   command = routed.command;
   let subArgs = routed.subArgs;
-  dispatchedCommand = command; dispatchedArgs = subArgs; setProcessPgliteCreateGuard(async (dir, locked) => (await import('../commands/doctor/missing-brain.ts')).guardDatastoreOpen(dir, command, locked)); // #12353
+  dispatchedCommand = command; dispatchedArgs = subArgs;
   if (cliOpts.as !== undefined && !helpRequested) (await import('./as-preview.ts')).refuseAsOutsideOperations(command, subArgs, !CLI_ONLY.has(command) && (cliOps.has(command) || cliAliases.has(command))); // GBRA-218
   if (cliOpts.room !== undefined && !helpRequested && (CLI_ONLY.has(command) || !(cliOps.has(command) || cliAliases.has(command)))) process.stderr.write((await import('./room.ts')).roomNotMarkedLine(command)); // GBRA-498: never refused
   {
