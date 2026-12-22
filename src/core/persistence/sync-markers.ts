@@ -14,10 +14,12 @@
  * - `sync-deletes-withheld`, fingerprint `<source>:<incarnation>`: a round's tripped mass-delete valve (#2828),
  *   refreshed each pass while the trip lasts and cleared when it clears.
  */
-import { existsSync, realpathSync } from 'node:fs';
-import { relative, resolve, sep } from 'node:path';
+import { lstatSync, realpathSync } from 'node:fs';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { hardenedGitSync } from '../hardened-git.ts';
+import { opError } from '../ops/contract.ts';
+import { readFix } from '../ops/op-fix.ts';
 import { companyBrainProfile } from '../company-brain/policy.ts';
 import { sha256 } from './digest.ts';
 import { faultPoint } from './fault-points.ts';
@@ -31,6 +33,7 @@ import { syncDeleteOrigin } from './sync-delete-tombstones.ts';
 import { relativeEscapesRoot } from '../path-confine.ts';
 
 type Exec = Pick<BrainEngine, 'executeRaw'>;
+type OriginGitState = 'committed' | 'absent' | 'unreadable';
 
 export interface OriginDeletedMarker {
   source_id: string;
@@ -76,32 +79,61 @@ function originGitPaths(root: string | null, slugMode: string | null, sourcePath
   return { gitRoot, scope, candidates };
 }
 
-/** Whether one of the origin's paths is in `lastCommit`'s tree; a tree that cannot be read counts as present. */
-function originInTree(origin: { gitRoot: string; candidates: Set<string> }, lastCommit: string | null): boolean {
-  if (!lastCommit || origin.candidates.size === 0) return false;
-  const tree = hardenedGitSync(origin.gitRoot, ['ls-tree', '-z', '--full-tree', lastCommit, '--', ...origin.candidates], TREE_READ_LIMITS);
-  return !tree.ok || tree.stdout.length > 0;
+/** Whether one of the origin's paths is in `commit`'s tree. */
+function originTreeState(origin: { gitRoot: string; candidates: Set<string> }, commit: string | null): OriginGitState {
+  if (!commit || origin.candidates.size === 0) return 'absent';
+  const tree = hardenedGitSync(origin.gitRoot, ['ls-tree', '-z', '--full-tree', commit, '--', ...origin.candidates], TREE_READ_LIMITS);
+  return !tree.ok ? 'unreadable' : tree.stdout.length > 0 ? 'committed' : 'absent';
+}
+
+/** `originTreeState` for a caller that keeps the file when the tree cannot be read. */
+const originInTree = (origin: { gitRoot: string; candidates: Set<string> }, commit: string | null): boolean => originTreeState(origin, commit) !== 'absent';
+
+/** Whether nothing is at `path`. Only a missing path counts: a path that cannot be read throws, so it is never taken for a deleted file. */
+function pathGone(path: string): boolean {
+  try { lstatSync(path); return false; } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return true;
+    throw error;
+  }
+}
+
+/** Whether `root` is a readable folder outside any Git repository, so Git has nothing to say about its files. */
+function outsideGit(root: string): boolean {
+  try {
+    if (pathGone(root)) return false;
+    for (let dir = resolve(root); ; dir = dirname(dir)) {
+      if (!pathGone(join(dir, '.git'))) return false;
+      if (dirname(dir) === dir) return true;
+    }
+  } catch { return false; }
 }
 
 /**
  * GST-2201: whether a page's file is committed at its source's `last_commit` or at the checkout's HEAD (a commit sync has not
- * read yet), so a retention purge must not remove it. False on an unmanaged brain, for a source with no worktree binding (a
- * repo-less brain), a company-brain source or a checkout with no commit yet; a checkout or tree that cannot be read counts as committed (fail closed: the
- * file stays).
+ * read yet), so a retention purge must not remove it. `absent` on an unmanaged brain, for a source with no worktree binding (a
+ * repo-less brain), a company-brain source or a checkout with no commit yet; `committed` for a checkout outside Git (the file
+ * stays). `unreadable` when the checkout or a tree cannot be read: the file stays, and one off disk stops the purge (#13019).
  */
-export async function originCommitted(engine: BrainEngine, sourceId: string, sourcePath: string | null | undefined): Promise<boolean> {
-  if (!sourcePath || !await managedPersistenceEnabled(engine)) return false;
+async function originGitState(engine: BrainEngine, sourceId: string, sourcePath: string | null | undefined): Promise<OriginGitState> {
+  if (!sourcePath || !await managedPersistenceEnabled(engine)) return 'absent';
   const [source] = await engine.executeRaw<{ last_commit: string | null; config: Record<string, unknown> | null }>('SELECT last_commit, config FROM sources WHERE id=$1', [sourceId]);
-  if (!source || companyBrainProfile(source.config) !== null) return false;
+  if (!source || companyBrainProfile(source.config) !== null) return 'absent';
   const binding = await getWorktreeBinding(engine, sourceId);
-  if (!binding) return false;
+  if (!binding) return 'absent';
   const root = binding.local_path ? resolve(binding.local_path, binding.relative_path) : null;
   const origin = originGitPaths(root, typeof source.config?.slug_root_mode === 'string' ? source.config.slug_root_mode : null, sourcePath);
-  if (!origin) return true;
-  if (originInTree(origin, source.last_commit)) return true;
+  if (!origin) return root === null || outsideGit(root) ? 'committed' : 'unreadable';
+  const synced = originTreeState(origin, source.last_commit);
+  if (synced === 'committed') return synced;
   const head = hardenedGitSync(origin.gitRoot, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], TREE_READ_LIMITS);
-  if (!head.ok) return !(head.reason === 'exit' && head.status === 1);
-  return originInTree(origin, head.stdout.toString('utf8').trim());
+  const current = head.ok ? originTreeState(origin, head.stdout.toString('utf8').trim()) : head.reason === 'exit' && head.status === 1 ? 'absent' : 'unreadable';
+  return current === 'absent' ? synced : current;
+}
+
+/** `originGitState` for a caller that keeps the file unless Git was read and does not have it. */
+export async function originCommitted(engine: BrainEngine, sourceId: string, sourcePath: string | null | undefined): Promise<boolean> {
+  return await originGitState(engine, sourceId, sourcePath) !== 'absent';
 }
 
 /**
@@ -322,14 +354,29 @@ export interface RetentionPurgeFileDecision {
   syncCommittedRefusal: boolean;
 }
 
+/** Whether the purge's file is on disk. A file that only looks missing, because the disk or Git cannot be read, stops the purge until a later run can read them. */
+function retentionFileOnDisk(input: RetentionPurgeFileInput, git: OriginGitState): boolean {
+  if (!input.filePath) return false;
+  let unread: string | null = null;
+  try {
+    if (!pathGone(input.filePath)) return true;
+    if (git === 'unreadable') unread = 'its Git repository';
+  } catch { unread = 'its folder'; }
+  if (unread === null) return false;
+  throw opError('revision_conflict', 'The retention purge could not tell whether the page\'s file still exists, so it left the page and the file alone; the next run checks again.',
+    `Page ${input.slug} of source ${input.sourceId} is not visible in its checkout and ${unread} could not be read. Check the checkout's permissions, disk and Git state.`,
+    { fix: readFix(`Reads source ${input.sourceId}'s writer status, read-only.`, { argv: ['gbrain', 'sources', 'writer', 'status', '--json'] }) });
+}
+
 /**
  * Decides whether a retention purge must keep the target file on disk and whether it should skip writing an
  * origin-deletion marker (GST-2201 committed files; #13019 uncommitted user-restored files after a prior soft-delete
  * already removed the file on disk or a sync-made tombstone, and files that are gone from disk and Git).
  */
 export async function evaluateRetentionPurgeFile(engine: BrainEngine, input: RetentionPurgeFileInput): Promise<RetentionPurgeFileDecision> {
-  const originInGit = await originCommitted(engine, input.sourceId, input.sourcePath);
-  const filePresentOnDisk = !!input.filePath && existsSync(input.filePath);
+  const git = await originGitState(engine, input.sourceId, input.sourcePath);
+  const originInGit = git !== 'absent';
+  const filePresentOnDisk = retentionFileOnDisk(input, git);
   if (!originInGit && !filePresentOnDisk) {
     const absentFile = !!input.filePath;
     return { committedFile: false, restoredFile: false, absentFile, keepFile: false, keepOrigin: absentFile, syncCommittedRefusal: false };
@@ -352,8 +399,9 @@ export async function detectRetentionPurgeFileRace(
 ): Promise<'committed' | 'restored' | 'hold' | null> {
   const seam = { sourceId: input.sourceId, slug: input.slug, operation: 'delete_page' };
   if (input.absentFile) await faultPoint('publication:prepared', seam);
-  const committed = await originCommitted(tx, input.sourceId, input.sourcePath);
-  const restoredNow = !input.restoredFile && !!input.filePath && existsSync(input.filePath);
+  const git = await originGitState(tx, input.sourceId, input.sourcePath);
+  const committed = git !== 'absent';
+  const restoredNow = retentionFileOnDisk(input, git) && !input.restoredFile;
   if (input.absentFile) {
     if (committed || restoredNow) return committed ? 'committed' : 'restored';
     await faultPoint('publication:before_publication', seam);

@@ -12,7 +12,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -425,6 +425,56 @@ for (const backend of testBackends()) {
         expect(live!.page.deleted_at).toBeNull();
         expect(await syncHolds(engine)).toEqual({});
         expect(readFileSync(join(root, rel), 'utf8')).toBe(ROADMAP_NOTE);
+      }, { databaseUrl, setup: repoSetup }), 240_000);
+    }
+
+    for (const broken of ['checkout folder', 'checkout folder at the last check', 'Git repository'] as const) {
+      test(`a file that looks missing because the ${broken} cannot be read stops the purge instead of counting as gone`, () => managedBrain(async ({ engine, ctx, root }) => {
+        expect(process.getuid?.()).not.toBe(0);
+        const rel = 'notes/unreadable.md';
+        const slug = 'notes/unreadable';
+        mkdirSync(join(root, 'notes'), { recursive: true });
+        writeFileSync(join(root, rel), ROADMAP_NOTE);
+        await commitAll(root, 'add unreadable note');
+        await performManagedSync(engine, SYNC_OPTS);
+        const snap = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+        await submitPageMutation(ctx, { operation: 'delete_page', params: { slug, expected_revision: snap.revision, request_id: randomUUID() } });
+        await settleManagedGitEffects(engine);
+        await commitAll(root, 'commit unreadable deletion');
+        await performManagedSync(engine, SYNC_OPTS);
+        mkdirSync(join(root, 'notes'), { recursive: true });
+        const folder = join(root, 'notes'), head = join(root, '.git', 'HEAD');
+        if (broken === 'checkout folder') await restoreUncommittedFromHistory(root, rel);
+        const headRef = readFileSync(head, 'utf8');
+
+        let first: Awaited<ReturnType<typeof purgeDeletedPagesCoordinated>>;
+        if (broken === 'checkout folder') chmodSync(folder, 0o000);
+        else if (broken === 'Git repository') writeFileSync(head, 'unreadable');
+        else installFaultHook(async (point, detail) => {
+          if (point !== 'publication:prepared' || detail.operation !== 'delete_page') return;
+          installFaultHook(undefined);
+          await restoreUncommittedFromHistory(root, rel);
+          chmodSync(folder, 0o000);
+        });
+        try { first = await purgeDeletedPagesCoordinated(engine, 0); } finally {
+          installFaultHook(undefined);
+          chmodSync(folder, 0o755);
+          writeFileSync(head, headRef);
+        }
+        expect(first.slugs).toEqual([]);
+        // An unreadable folder already fails preparation (storage_error); the other two defer to the next run.
+        if (broken !== 'checkout folder') expect([first.deferred, first.failed]).toEqual([1, 0]);
+        expect((await engine.readPageSnapshot(slug, { sourceId: 'default', includeDeleted: true }))?.page.deleted_at).not.toBeNull();
+        expect(await engine.executeRaw(`SELECT 1 FROM persistence_requests WHERE source_id = 'default' AND state = 'recovering'`)).toEqual([]);
+
+        // Readable again: the next run decides from what is really there.
+        const second = await purgeDeletedPagesCoordinated(engine, 0);
+        expect(second.slugs).toEqual([slug]);
+        expect(existsSync(join(root, rel))).toBe(broken !== 'Git repository');
+        if (broken !== 'Git repository') {
+          expect(readFileSync(join(root, rel), 'utf8')).toBe(ROADMAP_NOTE);
+          expect(await latestPurgeSkippedReason(engine, slug)).toBe('restored_file');
+        }
       }, { databaseUrl, setup: repoSetup }), 240_000);
     }
 
