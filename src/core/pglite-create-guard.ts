@@ -4,9 +4,6 @@
  * a datastore that went missing while it waited for the lock is refused instead of built empty
  * (src/commands/doctor/missing-brain.ts). One slot, not a registry: only one doctor runs per process.
  */
-import { existsSync } from 'node:fs';
-import { join } from 'node:path';
-
 export type PgliteCreateGuard = (canonicalDataDir: string) => void;
 
 let installed: PgliteCreateGuard | null = null;
@@ -39,11 +36,6 @@ export function setProcessPgliteCreateGuard(guard: ProcessPgliteCreateGuard | nu
  */
 export async function runProcessPgliteCreateGuard(canonicalDataDir: string, stage: PgliteLockStage, writtenPath: string): Promise<boolean | undefined> {
   return processGuard?.(canonicalDataDir, stage, writtenPath);
-}
-
-/** Whether PGlite would find a datastore in `dir` rather than build one: its own test. */
-export function holdsDatastore(dir: string): boolean {
-  return existsSync(join(dir, 'PG_VERSION'));
 }
 
 /**
