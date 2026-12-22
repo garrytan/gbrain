@@ -800,7 +800,7 @@ src/core/persistence/coordinator.ts	execute_raw	9
 src/core/persistence/core-guard.ts	execute_raw	2
 src/core/persistence/database-write.ts	execute_raw	2
 src/core/persistence/deactivation.ts	execute_raw	21
-src/core/persistence/derived-facts.ts	execute_raw	6	FF-3 canonical derived-fact support_evidence locking/re-anchoring persistence (ORDER BY id FOR UPDATE reads, target-withdrawal/slot check, single canonical UPDATE facts, and derivation_inputs edge transfer; converts with conversation-publication area)
+src/core/persistence/derived-facts.ts	execute_raw	7	FF-3 canonical derived-fact support_evidence locking/re-anchoring persistence (Level 1.5 advisory lock, ORDER BY id FOR UPDATE reads, target-withdrawal/slot check, single canonical UPDATE facts, and derivation_inputs edge transfer; converts with conversation-publication area)
 src/core/persistence/derived-origin-hold.ts	execute_raw	10
 src/core/persistence/derived-retirement-hold.ts	execute_raw	1
 src/core/persistence/detached-pages.ts	execute_raw	4

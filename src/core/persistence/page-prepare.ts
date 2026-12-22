@@ -107,7 +107,7 @@ import { POLICY_KEYS } from './reconcile-additive.ts';
 import { readLabelEdit, spliceLabelLines, type LabelEdit } from './label-edit.ts';
 import { protectedReconcileKey } from './reconcile-merge.ts';
 import { PROTECTED_FRONTMATTER_KEYS } from '../frontmatter-recovery.ts';
-import { reanchorSurvivingSupports } from './derived-facts.ts';
+import { lockConversationSupportScope, reanchorSurvivingSupports } from './derived-facts.ts';
 import { deletePagePurgeHooks, preparePagePurge, purgePageInTransaction, type PreparedPagePurge } from './page-purge.ts';
 import { originCommitted } from './sync-markers.ts';
 import { syncDeleteOrigin } from './sync-delete-tombstones.ts';
@@ -900,6 +900,7 @@ async function prepareDeletePageMutation(engine: BrainEngine, row: WriteRequest,
   const prepared: PreparedMutation = { observedRevision, noop, file: committedFile ? undefined : file, ...await pageDatabaseOnlyPublication(engine, row, committedFile ? undefined : file),
     ...(purge && !preparedPurge?.retention ? { sourceExclusive: true } : {}),
     ...purgeHooks,
+    prePageLockValidate: async tx => { await lockConversationSupportScope(tx, [row.source_id]); },
     ...(excludedPath !== null ? { databaseOnlyReason: 'sync_excluded' as const } : {}), ...(shared ? { databaseOnlyReason: 'shared_origin' as const } : {}),
     ...(committedFile ? { databaseOnlyReason: 'committed_file' as const } : {}),
     ...(shared || (retentionFile && !committedFile) || verifyAbsentOverlong || purgeHooks.validate ? { validate: async (tx: BrainEngine) => {

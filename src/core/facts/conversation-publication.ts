@@ -85,7 +85,7 @@ import { catalogueError } from '../error-catalogue.ts';
 import { AUDIT_ROW_SOURCES, CONVERSATION_EXTRACTOR_VERSION, CONVERSATION_FACTS_SOURCE_PREFIX, NON_EXTRACTABLE_AUDIT_SOURCE, outcomeMarkerSql, TERMINAL_AUDIT_SOURCE, stampExtractorVersion } from './audit-sources.ts';
 import { ALLOWED_TYPES, pageTypesForAllowed, type AllowedType } from './conversation-types.ts';
 import { withWriteTrust } from '../persistence/context.ts';
-import { conversationDerivation, moveSupportEvidenceWindows, pruneSupportEvidenceForPage, reanchorSurvivingSupports, recordSupportEvidence } from '../persistence/derived-facts.ts';
+import { conversationDerivation, lockConversationSupportScope, moveSupportEvidenceWindows, pruneSupportEvidenceForPage, reanchorSurvivingSupports, recordSupportEvidence } from '../persistence/derived-facts.ts';
 import { inheritRelinkedEntities, type RelinkCarryActiveScope } from './conversation-relink-carry.ts';
 import { ownerOf, sourceIdentity } from './conversation-owner-guard.ts';
 import { recordOwnerEntityChoice } from '../identity/owner-entity-record.ts';
@@ -1151,6 +1151,7 @@ export async function prepareConversationFactsPublication(engine: BrainEngine, r
   };
   await authorize(engine);
   return { observedRevision: null, noop: true, additionalPageKeys: p.pages.map(entry => ({ sourceId: row.source_id, slug: entry.slug })),
+    prePageLockValidate: async tx => { await lockConversationSupportScope(tx, [row.source_id]); },
     validate: authorize,
     apply: async tx => {
       const signature = p.pages.some(entry => entry.rows?.some(fact => fact.embedding)) ? await resolveManagedFactsEmbedding(tx, config, true) : null;

@@ -88,14 +88,14 @@ export async function findDuplicateFacts(engine: BrainEngine, sourceIds: string[
          AND f.superseded_by IS NULL AND COALESCE(f.source, '') <> ALL($2::text[])
     ) d WHERE d.n > 1
     ORDER BY d.source_id, d.visibility, d.fp, d.speaker, d.fenced DESC, d.created_at, d.id`, [sourceIds, [...AUDIT_ROW_SOURCES]]);
-  const clusters: Array<{ rowKey: string; keptRow: typeof rows[number]; group: DuplicateGroup }> = [];
+  const clusters: Array<{ rowKey: string; members: Array<typeof rows[number]>; group: DuplicateGroup }> = [];
   for (const row of rows) {
     const dup: DuplicateRow = { id: Number(row.id), entity_slug: row.entity_slug, fence_page: row.fenced ? row.source_markdown_slug : null,
       row_num: row.row_num === null ? null : Number(row.row_num) };
     const rowKey = JSON.stringify([row.source_id, row.visibility, row.fp, row.speaker]);
     let matched: typeof clusters[number] | undefined;
     for (let i = clusters.length - 1; i >= 0 && clusters[i]!.rowKey === rowKey; i--) {
-      if (evaluateExactDedupGuard(row, clusters[i]!.keptRow, { vetoMode }).allowed) {
+      if (clusters[i]!.members.every(member => evaluateExactDedupGuard(row, member, { vetoMode }).allowed)) {
         matched = clusters[i];
         break;
       }
@@ -103,11 +103,12 @@ export async function findDuplicateFacts(engine: BrainEngine, sourceIds: string[
     if (!matched) {
       clusters.push({
         rowKey,
-        keptRow: row,
+        members: [row],
         group: { source_id: row.source_id, visibility: row.visibility, fingerprint: row.fp, claim: row.fact, class: 'same_entity', kept: dup, retire: [], held: [], segmented: [], repeated_fence: [] },
       });
       continue;
     }
+    matched.members.push(row);
     const group = matched.group;
     if (dup.entity_slug !== group.kept.entity_slug) group.class = 'cross_entity';
     const strikable = dup.fence_page === null || (group.kept.fence_page === dup.fence_page && group.kept.row_num !== null);

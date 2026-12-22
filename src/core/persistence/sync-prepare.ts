@@ -27,7 +27,7 @@ import { sameCanonicalImport } from '../page-state/import-guard.ts';
 import { assertPageRevision } from '../page-state/types.ts';
 import { sealImportedPage, sealPageTextProjection } from '../page-state/projections.ts';
 import { abortSegmentedStaging, materializedSnapshot, sealSegmentedPage } from './segmented-apply.ts';
-import { reanchorSurvivingSupports } from './derived-facts.ts';
+import { lockConversationSupportScope, reanchorSurvivingSupports } from './derived-facts.ts';
 import { prepareManagedSyncStreamed, type SyncBodyRef } from './sync-streamed.ts';
 import { bodyUnread, fenceBody, withoutBody } from '../page-body/page-shape.ts';
 import { hasManagedFenceMarker, preserveDbOnlyBodyFences } from '../page-state/db-only-fences.ts';
@@ -900,7 +900,9 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
       `A canonical file now occupies the path of page ${row.slug}, written while ${row.source_id} was unbound; neither copy was overwritten. Rename or remove the file and commit, or copy what you need into the page first.`);
   }
   if (p.kind === 'managed_sync_delete') return { observedRevision: snapshot?.revision ?? null, noop: !snapshot || snapshot.page.deleted_at != null,
-    trust: await ownerImportTrust(engine, row, snapshot?.page.frontmatter, p.sourcePath), validate, apply: async (tx, preimage) => {
+    trust: await ownerImportTrust(engine, row, snapshot?.page.frontmatter, p.sourcePath),
+    prePageLockValidate: async tx => { await lockConversationSupportScope(tx, [row.source_id]); },
+    validate, apply: async (tx, preimage) => {
       if (snapshot && snapshot.page.deleted_at == null) {
         await tx.createVersion(row.slug, preimage ? { ...source, preimage } : source); await tx.softDeletePage(row.slug, source);
         await reanchorSurvivingSupports(tx, row.source_id, row.slug, { mode: 'full' });

@@ -86,9 +86,24 @@ for (const backend of testBackends()) {
     }, 120_000);
 
     beforeEach(async () => {
-      await engine.executeRaw(
-        `TRUNCATE learning_items, fact_withdrawals, fact_purges, derivation_inputs, facts, page_segment_derivations, page_versions, content_chunks, pages RESTART IDENTITY CASCADE`,
-      );
+      // Ordered DELETE inside a transaction avoids TRUNCATE ... CASCADE's AccessExclusiveLock across 30+ FK tables
+      // (preventing PostgreSQL 40P01 AccessExclusiveLock/AccessShareLock deadlocks against autovacuum/ANALYZE under stress).
+      await engine.transaction(async tx => {
+        for (const table of [
+          'learning_items',
+          'needs_rederive',
+          'fact_withdrawals',
+          'fact_purges',
+          'derivation_inputs',
+          'facts',
+          'page_segment_derivations',
+          'page_versions',
+          'content_chunks',
+          'pages',
+        ]) {
+          await tx.executeRaw(`DELETE FROM ${table}`);
+        }
+      });
       await engine.executeRaw(`INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT DO NOTHING`, [SRC_B]);
       await importFromContent(engine, ALICE, '---\ntype: person\ntitle: Alice Example\n---\n\nAlice Example works on engineering.\n', { noEmbed: true, sourceId: SRC });
       await importFromContent(engine, BOB, '---\ntype: person\ntitle: Bob Example\n---\n\nBob Example works on design.\n', { noEmbed: true, sourceId: SRC });
@@ -1528,6 +1543,156 @@ for (const backend of testBackends()) {
         [SRC, deferredOwnedClaim],
       );
       expect(deferredOwnedAfter?.source_markdown_slug).toBe('conversations/p3-rt2-deferred');
+    });
+
+    test('P4-RT-1 (cross-page re-anchor scrubs source_session and context while preserving OWNER_FALLBACK_NOTE so purge never leaks origin slug)', async () => {
+      await seedConversationPage('conversations/p4-rt1-secret', 'Secret origin conversation.');
+      await seedConversationPage('conversations/p4-rt1-public', 'Public corroborating conversation.');
+      const claimWithNote = 'Alice Example launched project Orion.';
+      const claimWithExcerpt = 'Alice Example speaks fluent Japanese.';
+      const secretSession = `${CONV_SOURCE}:conversations/p4-rt1-secret`;
+
+      await publishConv(SRC, 'conversations/p4-rt1-secret', [
+        {
+          entity_slug: ALICE,
+          fact: claimWithNote,
+          kind: 'fact',
+          visibility: 'world',
+          source: CONV_SOURCE,
+          source_session: secretSession,
+          context: 'from conversations/p4-rt1-secret segment 2025-03-15T10:00Z..10:05Z; owner bound from speaker_owner',
+        },
+        {
+          entity_slug: ALICE,
+          fact: claimWithExcerpt,
+          kind: 'fact',
+          visibility: 'world',
+          source: CONV_SOURCE,
+          source_session: secretSession,
+          context: 'Confidential origin excerpt from conversations/p4-rt1-secret',
+        },
+      ], { scope: 'full' });
+
+      await publishConv(SRC, 'conversations/p4-rt1-public', [
+        { entity_slug: ALICE, fact: claimWithNote, kind: 'fact', visibility: 'world', source: CONV_SOURCE },
+        { entity_slug: ALICE, fact: claimWithExcerpt, kind: 'fact', visibility: 'world', source: CONV_SOURCE },
+      ], { scope: 'full' });
+
+      const purgeRes = await dispatchToolCall(engine, 'delete_page', {
+        slug: 'conversations/p4-rt1-secret',
+        purge: true,
+        force: true,
+      }, { remote: false, sourceId: SRC });
+      expect(purgeRes.isError).toBeFalsy();
+
+      const rows = await engine.executeRaw<{ fact: string; source_markdown_slug: string | null; source_session: string | null; context: string | null }>(
+        `SELECT fact, source_markdown_slug, source_session, context FROM facts
+          WHERE source_id = $1 AND entity_slug = $2 AND expired_at IS NULL AND superseded_by IS NULL ORDER BY id`,
+        [SRC, ALICE],
+      );
+      const rowNote = rows.find(r => r.fact === claimWithNote);
+      const rowExcerpt = rows.find(r => r.fact === claimWithExcerpt);
+      expect(rowNote?.source_markdown_slug).toBe('conversations/p4-rt1-public');
+      expect(rowNote?.source_session).toBe(`${CONV_SOURCE}:conversations/p4-rt1-public`);
+      expect(rowNote?.context).toBe('from conversations/p4-rt1-public — owner bound from speaker_owner');
+      expect(rowExcerpt?.source_markdown_slug).toBe('conversations/p4-rt1-public');
+      expect(rowExcerpt?.source_session).toBe(`${CONV_SOURCE}:conversations/p4-rt1-public`);
+      expect(rowExcerpt?.context).toBe('from conversations/p4-rt1-public');
+
+      const recalled = await dispatchToolCall(engine, 'recall', { entity: ALICE }, { remote: false, sourceId: SRC });
+      expect(recalled.isError).toBeFalsy();
+      const recalledText = (recalled.content[0] as { text: string }).text;
+      expect(recalledText).not.toContain('p4-rt1-secret');
+      expect(recalledText).not.toContain('Confidential origin excerpt');
+    });
+
+    test('P4-RT-2 (concurrent mutually-supporting deletes and concurrent delete vs re-extraction serialize without 40P01 deadlock or phantom active fact)', async () => {
+      // Sub-case A: concurrent soft-delete of mutually supporting pages A and B never deadlocks.
+      await seedConversationPage('conversations/p4-rt2-a', 'Mutual A.');
+      await seedConversationPage('conversations/p4-rt2-b', 'Mutual B.');
+      const claimAB = 'Alice Example co-founded Northwind Labs.';
+      const claimBA = 'Bob Example leads platform architecture.';
+      await publishConv(SRC, 'conversations/p4-rt2-a', [
+        { entity_slug: ALICE, fact: claimAB, kind: 'fact', visibility: 'world', source: CONV_SOURCE },
+      ], { scope: 'full' });
+      await publishConv(SRC, 'conversations/p4-rt2-b', [
+        { entity_slug: ALICE, fact: claimAB, kind: 'fact', visibility: 'world', source: CONV_SOURCE },
+        { entity_slug: BOB, fact: claimBA, kind: 'fact', visibility: 'world', source: CONV_SOURCE },
+      ], { scope: 'full' });
+      await publishConv(SRC, 'conversations/p4-rt2-a', [
+        { entity_slug: ALICE, fact: claimAB, kind: 'fact', visibility: 'world', source: CONV_SOURCE },
+        { entity_slug: BOB, fact: claimBA, kind: 'fact', visibility: 'world', source: CONV_SOURCE },
+      ], { scope: 'full' });
+
+      const [delA, delB] = await Promise.all([
+        dispatchToolCall(engine, 'delete_page', { slug: 'conversations/p4-rt2-a', force: true }, { remote: false, sourceId: SRC }),
+        dispatchToolCall(engine, 'delete_page', { slug: 'conversations/p4-rt2-b', force: true }, { remote: false, sourceId: SRC }),
+      ]);
+      expect(delA.isError).toBeFalsy();
+      expect(delB.isError).toBeFalsy();
+
+      // Sub-case B: concurrent delete_page(A) + publishConversationFacts(B, full) retiring shared claim leaves 0 phantom active facts.
+      await seedConversationPage('conversations/p4-rt2-pa', 'Phantom race A.');
+      await seedConversationPage('conversations/p4-rt2-pb', 'Phantom race B.');
+      const sharedRaceClaim = 'Northwind Example closed series C in Austin.';
+      await publishConv(SRC, 'conversations/p4-rt2-pa', [
+        { entity_slug: NORTHWIND, fact: sharedRaceClaim, kind: 'fact', visibility: 'world', source: CONV_SOURCE },
+      ], { scope: 'full' });
+      await publishConv(SRC, 'conversations/p4-rt2-pb', [
+        { entity_slug: NORTHWIND, fact: sharedRaceClaim, kind: 'fact', visibility: 'world', source: CONV_SOURCE },
+      ], { scope: 'full' });
+
+      const [delPA, pubPB] = await Promise.all([
+        dispatchToolCall(engine, 'delete_page', { slug: 'conversations/p4-rt2-pa', force: true }, { remote: false, sourceId: SRC }),
+        publishConv(SRC, 'conversations/p4-rt2-pb', [
+          { entity_slug: NORTHWIND, fact: 'Northwind Example moved headquarters to Denver.', kind: 'fact', visibility: 'world', source: CONV_SOURCE },
+        ], { scope: 'full' }),
+      ]);
+      expect(delPA.isError).toBeFalsy();
+      expect(pubPB.facts_inserted).toBe(1);
+      expect((await recallActive(NORTHWIND)).facts.map(f => f.fact)).not.toContain(sharedRaceClaim);
+      const phantomRows = await engine.executeRaw<{ id: number }>(
+        `SELECT id FROM facts WHERE source_id = $1 AND fact = $2 AND source_markdown_slug = $3 AND expired_at IS NULL AND superseded_by IS NULL`,
+        [SRC, sharedRaceClaim, 'conversations/p4-rt2-pb'],
+      );
+      expect(phantomRows).toHaveLength(0);
+    });
+
+    test('P4-RT-3 (findDuplicateFacts transitive clustering preserves distinct dated kind=event rows when an older undated/fact copy shares the fingerprint)', async () => {
+      const claim = 'Alice Example spoke at the annual summit.';
+      await seedConversationPage('conversations/p4-rt3-a', 'Summit history.');
+      const ins = await engine.insertFacts([
+        { entity_slug: ALICE, fact: claim, kind: 'fact', visibility: 'world', source: CONV_SOURCE, source_markdown_slug: 'conversations/p4-rt3-a', row_num: 1, valid_from: null },
+        { entity_slug: ALICE, fact: claim, kind: 'event', visibility: 'world', source: CONV_SOURCE, source_markdown_slug: 'conversations/p4-rt3-a', row_num: 2, valid_from: new Date('2025-03-15T12:00:00Z') },
+        { entity_slug: ALICE, fact: claim, kind: 'event', visibility: 'world', source: CONV_SOURCE, source_markdown_slug: 'conversations/p4-rt3-a', row_num: 3, valid_from: new Date('2026-03-15T12:00:00Z') },
+      ], { source_id: SRC });
+      expect(ins.ids).toHaveLength(3);
+      const [idUndated, id2025, id2026] = ins.ids;
+
+      const groups = await findDuplicateFacts(engine, [SRC]);
+      const retiredIds = groups.flatMap(g => g.retire.map(r => r.id));
+      // Older undated/fact row may cluster with at most ONE of the two distinct dated events — NEVER both 2025 and 2026!
+      expect(retiredIds.includes(id2025!) && retiredIds.includes(id2026!)).toBe(false);
+
+      const scope = { brain_id: 'test-brain', source_ids: [SRC] };
+      const preview = await duplicateFactsRepair.plan(engine, scope, null, { apply: false });
+      const applyPlan = await duplicateFactsRepair.plan(engine, scope, null, { apply: true, expect: preview.preview_hash });
+      const repairCtx = {
+        engine,
+        dryRun: false,
+        sourceId: SRC,
+        sourceIds: [SRC],
+        remote: false,
+        config: {},
+      } as unknown as Parameters<typeof duplicateFactsRepair.apply>[0];
+      for (const entry of applyPlan.items) {
+        await duplicateFactsRepair.apply(repairCtx, entry);
+      }
+      const surviving = (await activeFactsFor(ALICE)).filter(f => f.fact === claim);
+      // At least 2 rows MUST survive (the 2025 and 2026 distinct dated occurrences cannot both be retired into idUndated).
+      expect(surviving.length).toBeGreaterThanOrEqual(2);
+      expect(surviving.some(f => f.id === id2026)).toBe(true);
+      expect(surviving.some(f => f.id === idUndated || f.id === id2025)).toBe(true);
     });
   });
 }

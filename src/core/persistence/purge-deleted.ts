@@ -59,7 +59,7 @@ import { scrubPurgedSlugs } from '../feedback/store.ts';
 import { keptReason, readHeldConcepts, type RebuildKept } from './concept-rebuild.ts';
 import { scrubPurgedNameStores } from './purge-name-stores.ts';
 import { pageSecretOccurrences, scrubPurgedSlugHolds, scrubPurgedSlugStores } from './purge-slug-stores.ts';
-import { pruneSupportEvidenceForPage, reanchorSurvivingSupports } from './derived-facts.ts';
+import { lockConversationSupportScope, pruneSupportEvidenceForPage, reanchorSurvivingSupports } from './derived-facts.ts';
 import { expireGonePageFacts } from '../facts/gone-page-facts.ts';
 import { declarePersistenceProtocol } from './protocol.ts';
 import { maintenanceTransaction } from './attribution.ts';
@@ -329,6 +329,7 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
       const rebuiltTargets: { slugs: string[]; unsealed: string[]; pages: RewrittenDerivedPage[]; scrubbedBySlug: Record<string, ScrubbedFactMarker[]> } = { slugs: [], unsealed: [], pages: [], scrubbedBySlug: {} };
       const deleted = await maintenanceTransaction(engine, async tx => {
         await declarePersistenceProtocol(tx);
+        await lockConversationSupportScope(tx, [row.source_id]);
         const preRefInputs = await readReferencedPageDerivationInputs(tx, row.source_id, row.slug, row.id, { includeUnfencedAbout: true });
         const preInputs: DerivationRef[] = [{ table: 'pages', id: row.id }, ...preRefInputs.inputs];
         const derivedTargets = await listDerivedFactTargetSlugs(tx, row.source_id, preInputs, new Set([row.slug]), { includeUnfencedAbout: true });
@@ -941,6 +942,7 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
     let deferredFailed = 0;
     const result = await maintenanceTransaction(engine, async tx => {
       await declarePersistenceProtocol(tx);
+      await lockConversationSupportScope(tx, 'all');
       const hoursStr = String(Math.max(0, Math.floor(olderThanHours)));
       // #12022: pre-discover doomed pages and their derived target slugs and lock all page keys in sorted order
       // BEFORE taking FOR UPDATE row locks so target pages B stay serialized with concurrent writers.

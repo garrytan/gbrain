@@ -1377,7 +1377,7 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
       `Page ${row.slug} in ${row.source_id} changed after this connector write was admitted.`);
   }
   const deleteFile = p.kind === 'connector_v2_delete' ? await prepareFileTarget(engine, row, snapshot, null) : undefined;
-  if (p.kind === 'connector_v2_delete') return { observedRevision: snapshot?.revision ?? null, sourceExclusive: true, validate,
+  if (p.kind === 'connector_v2_delete') return { observedRevision: snapshot?.revision ?? null, sourceExclusive: true, validate, prePageLockValidate: async tx => { await (await import('./derived-facts.ts')).lockConversationSupportScope(tx, [row.source_id]); },
     file: deleteFile, ...databaseOnlyPublication(row, deleteFile),
     noop: !snapshot || snapshot.page.deleted_at != null, apply: async tx => {
       if (snapshot && snapshot.page.deleted_at == null) {

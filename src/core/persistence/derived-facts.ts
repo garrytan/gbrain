@@ -7,6 +7,8 @@ import { deriveTrust, recordTaintEdges } from '../trust/taint.ts';
 import { applyGateDecision, derivedGateConfig, derivedGateInput, emptyGateTally, type GateTally } from '../trust/derived-gate.ts';
 import { decideFactWrite, recordFlaggedRow } from '../write-gate-store.ts';
 import { inheritRelinkedEntities } from '../facts/conversation-relink-carry.ts';
+import { OWNER_FALLBACK_NOTE } from '../facts/conversation-owner-guard.ts';
+import { appendContextNote } from '../facts/subject-infer.ts';
 import { AUDIT_ROW_SOURCES, CONVERSATION_FACTS_SOURCE_PREFIX } from '../facts/audit-sources.ts';
 import { recordDerivationInputs } from '../facts/derivation-inputs.ts';
 import { unbackedEntitySql, withdrawalCoversRowSql } from '../facts/withdrawal-schema.ts';
@@ -91,7 +93,35 @@ export async function writeDerivedFacts<T>(engine: BrainEngine, sourceId: string
       `The derived facts of ${slug} in source ${sourceId} were not written: a managed brain publishes them through the coordinator, which this caller bypassed. Run the extraction command again; report this if it repeats.`);
   }
   const { trust, inputs } = await conversationDerivation(engine, sourceId, slug);
-  return maintenanceTransaction(engine, async db => { const result = await fn(db); await recordInsertedEdges(db, sourceId, result, inputs); return result; }, trust);
+  return maintenanceTransaction(engine, async db => {
+    await lockConversationSupportScope(db, [sourceId]);
+    const result = await fn(db);
+    await recordInsertedEdges(db, sourceId, result, inputs);
+    return result;
+  }, trust);
+}
+
+/**
+ * Serialize cross-page conversation support re-anchoring, deletion, purge, and
+ * publication within a source at Level 1.5 (before page_write_guards, pages,
+ * and facts locks) via transaction-scoped advisory locks in sorted source order.
+ * Prevents both phantom active facts across concurrent re-anchor/re-extraction
+ * and AB-BA 40P01 deadlocks between concurrent deletes of mutually supporting pages.
+ */
+export async function lockConversationSupportScope(
+  tx: BrainEngine,
+  sourceIds: readonly string[] | 'all',
+): Promise<void> {
+  const unique = sourceIds === 'all' ? null : [...new Set(sourceIds)].sort();
+  if (unique && !unique.length) return;
+  await tx.executeRaw(
+    unique
+      ? `SELECT count(pg_advisory_xact_lock(hashtextextended('gbrain:conversation-support:' || s, 0)))
+           FROM unnest($1::text[]) AS s`
+      : `SELECT count(pg_advisory_xact_lock(hashtextextended('gbrain:conversation-support:' || id, 0)))
+           FROM (SELECT id FROM sources ORDER BY id) s`,
+    unique ? [unique] : undefined,
+  );
 }
 
 interface DerivedFactSupportPatch {
@@ -104,6 +134,10 @@ interface DerivedFactSupportPatch {
   visibility?: FactVisibility;
   trustTier?: string;
   clearSlot?: boolean;
+  updateSourceSession?: boolean;
+  sourceSession?: string | null;
+  updateContext?: boolean;
+  context?: string | null;
 }
 
 /**
@@ -145,7 +179,9 @@ async function applyDerivedFactSupportRowUpdate(
             dimension = CASE WHEN $10::boolean THEN NULL ELSE dimension END,
             value = CASE WHEN $10::boolean THEN NULL ELSE value END,
             value_hash = CASE WHEN $10::boolean THEN NULL ELSE value_hash END,
-            dim_status = CASE WHEN $10::boolean THEN NULL ELSE dim_status END
+            dim_status = CASE WHEN $10::boolean THEN NULL ELSE dim_status END,
+            source_session = CASE WHEN $11::boolean THEN $12 ELSE source_session END,
+            context = CASE WHEN $13::boolean THEN $14 ELSE context END
       WHERE source_id = $1 AND id = $2
         AND expired_at IS NULL AND superseded_by IS NULL
         AND (valid_until IS NULL OR valid_until > now())
@@ -162,6 +198,10 @@ async function applyDerivedFactSupportRowUpdate(
       patch.visibility ?? null,
       patch.trustTier ?? null,
       patch.clearSlot === true,
+      patch.updateSourceSession === true,
+      patch.sourceSession ?? null,
+      patch.updateContext === true,
+      patch.context ?? null,
     ],
   );
   return updated.length > 0;
@@ -281,8 +321,10 @@ export async function reanchorSurvivingSupports(
     source_window: unknown;
     trust_tier: string | null;
     write_origin: unknown;
+    source_session: string | null;
+    context: string | null;
   }>(
-    `SELECT id, fact, visibility, entity_slug, dimension, value_hash, valid_from, source_window, trust_tier, write_origin
+    `SELECT id, fact, visibility, entity_slug, dimension, value_hash, valid_from, source_window, trust_tier, write_origin, source_session, context
        FROM facts
       WHERE source_id = $1 AND source_markdown_slug = $2
         AND source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%'
@@ -429,6 +471,15 @@ export async function reanchorSurvivingSupports(
                   visibility: nextVisibility,
                   trustTier: lowerTrustTier(row.trust_tier, chosenPage!.trustTier) ?? row.trust_tier ?? 'unknown',
                   clearSlot: Boolean(meta?.slot_collision),
+                  updateSourceSession: Boolean(
+                    row.source_session
+                    && (row.source_session.startsWith(`${CONVERSATION_FACTS_SOURCE_PREFIX}:`) || row.source_session.includes(slug)),
+                  ),
+                  sourceSession: `${CONVERSATION_FACTS_SOURCE_PREFIX}:${chosen.slug}`,
+                  updateContext: true,
+                  context: row.context?.includes(OWNER_FALLBACK_NOTE)
+                    ? appendContextNote(`from ${chosen.slug}`, OWNER_FALLBACK_NOTE)
+                    : `from ${chosen.slug}`,
                 }));
             return applied ? 'applied' : 'row_gone';
           });
