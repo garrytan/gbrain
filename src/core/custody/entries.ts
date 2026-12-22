@@ -9,7 +9,7 @@ import { DocumentError, finishDocument, isSafeFilename, newDocumentText, readDoc
 import { EnvelopeError, authKeyOf, newId, openEnvelope, recoveryCheck, sealEnvelope, sealRaw, sealedDigest } from './envelope.ts';
 import { custodyError, invalid, isCustodyError } from './errors.ts';
 import { openMachineKey, newMachineKey, newRecoveryKey, writeKeyFile, type OpenKey } from './keys.ts';
-import { matchKeyOf, matchOf, neverReadable, sealMatchKey } from './recognition.ts';
+import { newMatchKey, neverReadable, openMatchKeys, sealMatchKeys, turnMatchKeys, type MatchKey } from './recognition.ts';
 import {
   currentPath, finishInterrupted, keyFilesPresent, nearlyFull, openStore, publishNewStore, readSealed, readState, requireRoom, storedFiles, storeStatus,
   versionPath, whyUnprotected, withStore, withStoreLock, type Session, type UnprotectedReason,
@@ -125,12 +125,12 @@ export function readInputFile(path: string, type: CredentialType): InputFile {
 const sourceStat = (stat: BigIntStats): SourceStat => ({ ino: String(stat.ino), size: Number(stat.size), mtime_ns: String(stat.mtimeNs), ctime_ns: String(stat.ctimeNs) });
 
 /** Prepares keys, a random test value and an empty record, but writes only the two key files. */
-export async function prepareStore(input: { recovery: OpenKey; machineKeyPath: string | null; rules: DestinationRules; autoBackup?: boolean }): Promise<{ state: CustodyState; machine: OpenKey; authKey: Buffer; matchKey: Buffer; keyPath: string }> {
+export async function prepareStore(input: { recovery: OpenKey; machineKeyPath: string | null; rules: DestinationRules; autoBackup?: boolean }): Promise<{ state: CustodyState; machine: OpenKey; authKey: Buffer; matchKey: MatchKey; keyPath: string }> {
   const machine = await newMachineKey();
-  const keyPath = checkDestination(input.machineKeyPath ?? machine.defaultPath, 'key', input.rules);
+  const keyPath = checkDestination(input.machineKeyPath ?? machine.defaultPath, 'machine_key', input.rules);
   if (keyPath.existing) throw custodyError('custody_destination_exists', 'A file already exists where the machine key would go.');
   const authKey = authKeyOf(input.recovery.identity);
-  const matchKey = await matchKeyOf(null);
+  const matchKey = newMatchKey();
   const at = now();
   const state: CustodyState = {
     version: 1,
@@ -140,8 +140,8 @@ export async function prepareStore(input: { recovery: OpenKey; machineKeyPath: s
       check: recoveryCheck(authKey, input.recovery.recipient), confirmed_at: null, written_to: null, restore_proofs: [], known_key_files: [],
     },
     machine_key: { id: machine.id, recipient: machine.recipient, path: keyPath.path },
-    origin_id: newId('om'), managed_inventory: 'known', never_readable: [],
-    match_key_sealed_b64: await sealMatchKey(matchKey, [machine.recipient, input.recovery.recipient]),
+    origin_id: newId('om'), managed_inventory: 'known', never_readable: [], managed_ok: [],
+    match_keys: await sealMatchKeys([matchKey], [machine.recipient, input.recovery.recipient]),
     auto_backup: input.autoBackup ?? true, credentials: [], unverified: [], drafts: [], accepting: [], pending_bundles: [], applying: null, live_pending: [], keys_still_needed: [], receipts: [],
   };
   const meta = { version_id: newId('cu'), filename: null, size: 32, created_at: at, updated_at: at };
@@ -247,11 +247,11 @@ export async function putCredential(dirs: CustodyDirs, input: PutInput): Promise
     if (lost.length > 0 && !input.acceptLoss) {
       throw custodyError('custody_unprotected_loss', 'The stored version has no proven backup, and a later replacement would delete it.', { detail: { id: input.id, versions: lost.map(old => ({ version_id: old.version_id, reason: whyUnprotected(state, old) })) } });
     }
-    const matchKey = await matchKeyOf(state, session.machine.identity);
+    const [matchKey] = await openMatchKeys(state, session.machine.identity);
     const next: CustodyState = {
       ...state,
       credentials: [...state.credentials.filter(entry => entry.id !== input.id), { id: input.id, current: record, previous: existing ? [{ ...existing.current, role: 'previous' as const }] : [] }].sort((a, b) => a.id < b.id ? -1 : 1),
-      never_readable: neverReadable(state, [{ path: input.file?.path ?? '', stat: input.file?.stat ?? null, size: input.bytes.length, match: matchOf(matchKey, input.bytes) }]),
+      never_readable: neverReadable(state, matchKey!, [{ id: input.id, path: input.file?.path ?? null, stat: input.file?.stat ?? null, bytes: input.bytes }]),
     };
     requireRoom(next);
     const files: PlannedFile[] = [
@@ -347,7 +347,8 @@ export async function removeCredential(dirs: CustodyDirs, id: string, version: s
 }
 
 /** Seals every stored file again. A damaged one is named, left as it is, and the key it still needs is recorded. */
-async function resealAll(session: Session | { dirs: CustodyDirs; state: CustodyState; authKey: Buffer }, open: string, to: { authKey: Buffer; recipients: readonly [string, string]; prove: string }): Promise<{ digests: Map<string, string>; files: PlannedFile[]; damaged: string[] }> {
+async function resealAll(session: Session | { dirs: CustodyDirs; state: CustodyState; authKey: Buffer }, open: string, to: { authKey: Buffer; recipients: readonly [string, string]; prove: string }): Promise<{ digests: Map<string, string>; files: PlannedFile[]; damaged: string[]; values: Buffer[] }> {
+  const values: Buffer[] = [];
   const digests = new Map<string, string>();
   const files: PlannedFile[] = [];
   const damagedIds: string[] = [];
@@ -355,11 +356,12 @@ async function resealAll(session: Session | { dirs: CustodyDirs; state: CustodyS
     let document: CredentialDocument;
     try { ({ document } = await openVersion(session, open, record, path)); }
     catch (error) { if (!isCustodyError(error, 'custody_entry_damaged')) throw error; damagedIds.push(record.version_id); continue; }
+    if (document.value) values.push(document.value);
     const sealed = await sealDocument(document, to.authKey, to.recipients, to.prove);
     digests.set(record.version_id, sealed.digest);
     files.push({ target: path, bytes: sealed.bytes, old: record.sealed_sha256 });
   }
-  return { digests, files, damaged: damagedIds };
+  return { digests, files, damaged: damagedIds, values };
 }
 
 function withDigests(state: CustodyState, digests: ReadonlyMap<string, string>): CustodyState {
@@ -375,16 +377,16 @@ export async function replaceMachineKey(dirs: CustodyDirs, input: { given: Given
     const authKey = authKeyOf(input.given.key.identity);
     if (recoveryCheck(authKey, state.recovery.recipient) !== state.recovery.check) throw custodyError('custody_state_unusable', 'The store\'s recovery setting was changed or is damaged.', { reason: 'check_failed' });
     const machine = await newMachineKey();
-    const out = checkDestination(input.machineKeyPath ?? machine.defaultPath, 'key', input.rules);
+    const out = checkDestination(input.machineKeyPath ?? machine.defaultPath, 'machine_key', input.rules);
     if (out.existing) throw custodyError('custody_destination_exists', 'A file already exists where the machine key would go.');
     const recipients: [string, string] = [machine.recipient, state.recovery.recipient];
     const resealed = await resealAll({ dirs, state, authKey }, input.given.key.identity, { authKey, recipients, prove: machine.identity });
-    const matchKey = await matchKeyOf(state, input.given.key.identity);
+    const list = await turnMatchKeys(state, input.given.key.identity, recipients, resealed.values);
     writeKeyFile(out.path, machine.identity);
     applyChange(dirs, 'machine-key', recordKeyFile({
       ...withDigests(state, resealed.digests),
       recovery: { ...state.recovery, auth_key_sealed_b64: (await sealRaw(authKey, [machine.recipient])).toString('base64') },
-      match_key_sealed_b64: await sealMatchKey(matchKey, recipients),
+      ...list,
       machine_key: { id: machine.id, recipient: machine.recipient, path: out.path },
       keys_still_needed: resealed.damaged.length || state.drafts.length
         ? [...state.keys_still_needed, { key_id: state.machine_key.id, path: state.machine_key.path, for: [...resealed.damaged, ...state.drafts.map(draft => draft.draft_id)] }] : state.keys_still_needed,
@@ -404,7 +406,7 @@ export async function rotateRecoveryKey(dirs: CustodyDirs, input: { given: Given
     const authKey = authKeyOf(recovery.identity);
     const recipients: [string, string] = [session.machine.recipient, recovery.recipient];
     const resealed = await resealAll(session, session.machine.identity, { authKey, recipients, prove: recovery.identity });
-    const matchKey = await matchKeyOf(state, session.machine.identity);
+    const list = await turnMatchKeys(state, session.machine.identity, recipients, resealed.values);
     writeKeyFile(out.path, recovery.identity);
     const recorded = recordKeyFile(state, input.given);
     applyChange(dirs, 'rotate', {
@@ -414,7 +416,7 @@ export async function rotateRecoveryKey(dirs: CustodyDirs, input: { given: Given
         check: recoveryCheck(authKey, recovery.recipient), confirmed_at: null, written_to: out.path,
         known_key_files: [...recorded.recovery.known_key_files, { path: out.path, recovery_id: recovery.id }],
       },
-      match_key_sealed_b64: await sealMatchKey(matchKey, recipients),
+      ...list,
       keys_still_needed: resealed.damaged.length ? [...state.keys_still_needed, { key_id: state.recovery.recovery_id, path: null, for: resealed.damaged }] : state.keys_still_needed,
     }, resealed.files);
     return { recovery_id: recovery.id, previous_recovery_id: state.recovery.recovery_id, entries: resealed.files.length, damaged: resealed.damaged };

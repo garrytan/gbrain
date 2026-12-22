@@ -29,7 +29,12 @@ async function get(m: Machine, id: string, key: string, more: string[] = []): Pr
   const done = await m.run(['get', id, '--recovery-key-stdin', '--out', out, ...more], piped(key));
   return done.exit === 0 ? readFileSync(out, 'latin1') : done.json.code;
 }
-const leftovers = (m: Machine): string[] => [...readdirSync(m.gbrain), ...readdirSync(m.creds)].filter(name => /^(custody\.new-|\.staged-|custody-switch)/.test(name));
+/** Unfinished work, and any encrypted file that no record names. */
+const leftovers = (m: Machine): string[] => {
+  const { credentials, unverified } = m.state();
+  const kept = new Set([...credentials.flatMap((entry: any) => entry.previous), ...unverified].map((record: any) => `${record.version_id}.age`));
+  return [...readdirSync(m.gbrain), ...readdirSync(m.custody), ...readdirSync(m.creds)].filter(name => /^(custody\.new-|\.staged-|custody-switch|staged$|set-aside$)/.test(name)).concat(readdirSync(join(m.custody, 'versions')).filter(name => !kept.has(name)));
+};
 
 describe('a real kill at every step', () => {
   test('put --replace keeps the old version or the new one, and never loses a byte', async () => {

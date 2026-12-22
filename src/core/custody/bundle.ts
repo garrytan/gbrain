@@ -12,16 +12,17 @@ import type { StorageBackend } from '../storage.ts';
 import { mkdirPrivate } from '../atomic-write.ts';
 import { applyChange, digestAt, writeState, type CustodyDirs, type PlannedFile } from './change.ts';
 import { checkContent } from './content.ts';
-import { checkDestination, resolveReal, type DestinationRules } from './destination.ts';
+import { checkDestination, nativePath, resolveReal, type DestinationRules } from './destination.ts';
 import { DocumentError, readDocument, type CredentialDocument } from './document.ts';
 import {
   confirmation, openVersion, prepareStore, previewHash, recordKeyFile, requireRecoveryKey, sealDocument, type GivenKey, type Notice,
 } from './entries.ts';
 import { authKeyOf, EnvelopeError, MAX_BUNDLE_BYTES, newId, openEnvelope, sealEnvelope, sealedDigest } from './envelope.ts';
 import { custodyError, invalid, isCustodyError } from './errors.ts';
+import type { Missing, Unreadable } from './folder.ts';
 import { writeKeyFile, type OpenKey } from './keys.ts';
 import { writeOutput } from './output.ts';
-import { matchKeyOf, matchOf, neverReadable } from './recognition.ts';
+import { neverReadable, openMatchKeys } from './recognition.ts';
 import {
   currentPath, openStore, publishNewStore, readState, requireRoom, storeStatus, storedFiles, versionPath, whyUnprotected,
   withStore, withStoreLock, type Session, type UnprotectedReason,
@@ -228,8 +229,13 @@ function changedIds(before: string, after: string): string[] {
 /** Keeps every receipt that some stored version still relies on, and the newest twenty besides. */
 const pruneReceipts = (receipts: Receipt[]): Receipt[] => receipts.slice(-200);
 
-export interface OpenedEntry { entry: BundleEntry; document: CredentialDocument; digest: string }
-export interface OpenedBundle { body: BundleBody; sha256: string; entries: OpenedEntry[] }
+/** `digests` are of every encrypted file these bytes were found in. */
+export interface OpenedEntry { entry: BundleEntry; document: CredentialDocument; digests: string[] }
+/** What is being restored. A folder has no id, date or origin of its own, and no hash that could prove it. */
+export interface OpenedBundle {
+  body: Omit<BundleBody, 'bundle_id' | 'created_at' | 'origin_id'> & { bundle_id: string | null; created_at: string | null; origin_id: string | null };
+  sha256: string; entries: OpenedEntry[]; folder?: { unreadable: Unreadable[]; missing: Missing[]; record_read: boolean };
+}
 
 const isOrigin = (value: unknown): value is Origin => {
   const origin = value as Origin;
@@ -268,7 +274,7 @@ export async function openBundle(bytes: Buffer, key: OpenKey, expectedRecoveryId
       const sealed = Buffer.from(entry.sealed_b64, 'base64');
       const document = readDocument((await openEnvelope('credential', sealed, authKey, key.identity)).toString('utf8'), entry.id);
       if (document.meta?.version_id !== entry.version_id || document.meta.size !== (document.value?.length ?? 0)) return broken();
-      entries.push({ entry, document, digest: sealedDigest(sealed) });
+      entries.push({ entry, document, digests: [sealedDigest(sealed)] });
     } catch (error) { if (error instanceof EnvelopeError || error instanceof DocumentError) return broken(); throw error; }
   }
   return { body, sha256: sealedDigest(bytes), entries };
@@ -293,7 +299,7 @@ export interface RestoreInput {
   writeFiles: string | null; machineKeyPath: string | null; rules: DestinationRules;
 }
 export interface RestorePlan {
-  hash: string; bundle_id: string; origin_id: string; created_at: string; partial: boolean; entry_count: number; recovery_id: string;
+  hash: string; source: 'bundle' | 'folder'; bundle_id: string | null; origin_id: string | null; created_at: string | null; partial: boolean; entry_count: number; recovery_id: string; unreadable: Unreadable[]; missing: Missing[]; record_read: boolean | null;
   new: string[]; existing: string[]; conflicts: Array<{ id: string; reason: string }>; replaced: string[]; active: string[]; unverified: string[];
   files: Array<{ id: string; described_path: string | null }>; granted: string[]; notices: Notice[];
 }
@@ -304,11 +310,15 @@ interface Group { id: string; items: OpenedEntry[]; verdict: 'new' | 'existing' 
 export function describedPathTaken(document: CredentialDocument): boolean {
   const path = document.descriptor.path;
   if (!path || !document.value) return false;
-  const full = path.startsWith('~/') ? join(process.env.HOME ?? '', path.slice(2)) : path;
+  const full = nativePath(path);
   try { return !lstatSync(full).isFile() || !readFileSync(full).equals(document.value); } catch (error) { return (error as NodeJS.ErrnoException).code !== 'ENOENT'; }
 }
 
 export function provenBy(input: Pick<RestoreInput, 'bundle' | 'bundleSha256'>, state: CustodyState | null): 'own_receipt' | 'bundle_hash' | null {
+  if (input.bundle.folder) {
+    if (input.bundleSha256 !== null) throw invalid('A folder has no backup hash that could prove it.', { next: 'Leave out --bundle-sha256, and prove each credential with gbrain custody accept.', detail: { field: 'bundle-sha256' } });
+    return null;
+  }
   if (input.bundleSha256 !== null) {
     if (!/^[0-9a-f]{64}$/.test(input.bundleSha256)) throw invalid('--bundle-sha256 takes the 64 characters that the backup command printed.', { detail: { field: 'bundle-sha256' } });
     if (input.bundleSha256 !== input.bundle.sha256) throw invalid('That is not the hash of this backup, so nothing was imported.', { next: 'Use the hash that was saved when this backup was made, or leave the option out to import the credentials as unverified.', reason: 'origin_mismatch', detail: { field: 'bundle-sha256' } });
@@ -333,23 +343,30 @@ async function planGroups(input: RestoreInput, session: Session | null): Promise
     const active = proof ? items.filter(item => !isUnverified(item.entry.from)) : [];
     const group: Group = { id, items, verdict: 'new', reason: null, active, waiting: items.filter(item => !active.includes(item)) };
     groups.push(group);
-    let known = 0;
-    for (const item of items) {
-      const found = here.get(item.entry.version_id);
-      if (!found) continue;
-      const same = found.record.id === id && sameKey && (await openVersion(session!, session!.machine.identity, found.record, found.path).then(open => open.document.text === item.document.text, () => false));
-      if (!same) { group.verdict = 'conflict'; group.reason = 'version_id_in_use'; break; }
-      known++;
+    const conflict = (reason: string): void => { group.verdict = 'conflict'; group.reason = reason; };
+    const accepted = state?.credentials.some(entry => entry.id === id) ?? false;
+    const waitingHere = state?.unverified.some(record => record.id === id) ?? false;
+    const texts = new Map<string, string>();
+    try {
+      for (const { record, path } of here.values()) if (record.id === id) texts.set(record.version_id, (await openVersion(session!, session!.machine.identity, record, path)).document.text);
+    } catch (error) { if (!isCustodyError(error, 'custody_entry_damaged')) throw error; conflict('damaged_here'); continue; }
+    if (session && (!accepted && digestAt(currentPath(session.dirs, id)) !== null || items.some(item => !here.has(item.entry.version_id) && digestAt(versionPath(session.dirs, item.entry.version_id)) !== null))) { conflict('unknown_copy_here'); continue; }
+    const known = items.filter(item => here.has(item.entry.version_id));
+    if (known.some(item => texts.get(item.entry.version_id) !== item.document.text || accepted && !sameKey && !input.bundle.folder)) { conflict('version_id_in_use'); continue; }
+    // Copies that nobody accepted can gather from several sources, because no single one may hold every version.
+    if (!accepted && waitingHere) {
+      group.active = [];
+      group.waiting = items.filter(item => !here.has(item.entry.version_id));
+      if (group.waiting.length === 0) group.verdict = 'existing';
+      continue;
     }
-    if (group.verdict === 'conflict') continue;
     // The same name counts as already here only when the backup's newest version is the one in use here, not merely an older one.
     const newest = here.get(items[0]!.entry.version_id)?.record;
-    const inUse = newest !== undefined && (newest.role === 'current' || isUnverified(newest.origin));
-    if (inUse && (known === items.length || !input.replace)) { group.verdict = 'existing'; continue; }
-    const taken = state && (state.credentials.some(entry => entry.id === id) || state.unverified.some(record => record.id === id));
-    if (taken) {
-      if (input.replace && proof === 'own_receipt' && sameKey && active.length > 0) group.verdict = 'replace';
-      else { group.verdict = 'conflict'; group.reason = 'name_in_use'; }
+    const inUse = input.bundle.folder ? known.length === items.length : newest !== undefined && (newest.role === 'current' || isUnverified(newest.origin));
+    if (inUse && (known.length === items.length || !input.replace)) { group.verdict = 'existing'; continue; }
+    if (accepted) {
+      if (input.replace && proof === 'own_receipt' && sameKey && active.length > 0 && !waitingHere) group.verdict = 'replace';
+      else conflict('name_in_use');
       continue;
     }
     if (active.length > 0 && describedPathTaken(active[0]!.document)) { group.waiting = items; group.active = []; group.reason = 'described_path_in_use'; }
@@ -359,23 +376,37 @@ async function planGroups(input: RestoreInput, session: Session | null): Promise
 
 const planHash = (input: RestoreInput, groups: Group[], proof: string | null, state: CustodyState | null): string => previewHash({
   restore: input.bundle.sha256, only: input.only, replace: input.replace, acceptLoss: input.acceptLoss, proof, writeFiles: input.writeFiles,
-  groups: groups.map(group => [group.id, group.verdict, group.items.map(item => [item.entry.version_id, item.digest]), group.active.length]),
+  groups: groups.map(group => [group.id, group.verdict, group.items.map(item => [item.entry.version_id, item.digests]), group.active.length, group.waiting.length]), missing: input.bundle.folder ?? null,
   here: state ? groups.map(group => state.credentials.find(entry => entry.id === group.id)?.current.sealed_sha256 ?? null) : null, recovery: state?.recovery.recovery_id ?? null,
 });
+
+/** The way back when an encrypted file here is damaged: nothing is repaired in place, and the old store is kept whole. */
+const wayBack = (ids: readonly string[]): string => [
+  `The encrypted files here for ${ids.join(', ')} are damaged, and a restore never writes over them. These steps bring back everything, and delete nothing. Each asks for the recovery key; in a script, add --recovery-key-stdin.`,
+  '1. gbrain custody init --start-over --use-existing. It moves this whole store aside, unchanged, and prints the folder.',
+  '2. gbrain custody restore <that folder>, then again with the options it prints. It brings back everything there that still opens, also what is newer than your backup. It ends with exit 1, because the damaged ones are missing.',
+  `3. gbrain custody restore <your backup> --only ${ids.join(',')}, then again with the options it prints.`,
+  '4. gbrain custody accept <name> for each one. With more than one version, it lists them, and you choose with --version.',
+].join('\n');
 
 function planOf(input: RestoreInput, groups: Group[], proof: string | null, state: CustodyState | null): RestorePlan {
   const by = (verdict: Group['verdict']) => groups.filter(group => group.verdict === verdict);
   const arriving = [...by('new'), ...by('replace')];
+  const damaged = by('conflict').filter(group => group.reason === 'damaged_here').map(group => group.id);
   const rclone = arriving.filter(group => group.items[0]!.document.descriptor.type === 'rclone_config').map(group => group.id);
   const { body } = input.bundle;
   return {
-    hash: planHash(input, groups, proof, state), bundle_id: body.bundle_id, origin_id: body.origin_id, created_at: body.created_at, partial: body.partial,
+    hash: planHash(input, groups, proof, state), source: input.bundle.folder ? 'folder' : 'bundle', unreadable: input.bundle.folder?.unreadable ?? [], missing: input.bundle.folder?.missing ?? [], record_read: input.bundle.folder?.record_read ?? null, bundle_id: body.bundle_id, origin_id: body.origin_id, created_at: body.created_at, partial: body.partial,
     entry_count: body.entries.length, recovery_id: body.recovery_id, new: by('new').map(group => group.id), existing: by('existing').map(group => group.id),
     conflicts: by('conflict').map(group => ({ id: group.id, reason: group.reason! })), replaced: by('replace').map(group => group.id),
     active: arriving.filter(group => group.active.length > 0).map(group => group.id), unverified: arriving.filter(group => group.waiting.length > 0).map(group => group.id),
     files: arriving.map(group => ({ id: group.id, described_path: group.items[0]!.document.descriptor.path })), granted: [],
     notices: [
-      ...(body.partial ? [{ code: 'custody_bundle_partial', message: 'This backup was made with something left out by a fault.' }] : []),
+      ...(input.bundle.folder ? [{ code: 'custody_from_folder', message: 'This reads the files alone, without the record beside them. Everything found waits for the owner to accept it.' }] : []),
+      ...(input.bundle.folder && body.partial ? [{ code: 'custody_folder_partial', message: 'Something that belongs in this folder is missing or did not open. Keep every other backup until you have found it.' }] : []),
+      ...(input.bundle.folder && !input.bundle.folder.record_read ? [{ code: 'custody_folder_no_record', message: 'This folder has no readable record, so gbrain cannot tell whether anything is missing from it. Compare the names with what you expect.' }] : []),
+      ...(damaged.length ? [{ code: 'custody_damaged_here', message: wayBack(damaged), ids: damaged }] : []),
+      ...(body.partial && !input.bundle.folder ? [{ code: 'custody_bundle_partial', message: 'This backup was made with something left out by a fault.' }] : []),
       ...(body.entries.length === 0 ? [{ code: 'custody_bundle_empty', message: 'This backup holds no credentials.' }] : []),
       ...(rclone.length ? [{ code: 'custody_old_tokens', message: 'rclone renews its tokens, so the tokens in an older backup may no longer work. A grant for one of these covers every remote in the file.', ids: rclone }] : []),
       ...(input.given.source === 'file' ? [{ code: 'custody_key_on_machine', message: 'The recovery key file is on this machine. It will be recorded when this is applied, and nothing counts as protected until it is gone.' }] : []),
@@ -399,6 +430,7 @@ export async function previewRestore(dirs: CustodyDirs, input: RestoreInput): Pr
 }
 
 export interface RestoreResult {
+  source: 'bundle' | 'folder'; unreadable: Unreadable[]; missing: Missing[]; record_read: boolean | null;
   active: string[]; machine_key: { id: string; path: string }; restored: string[]; existing: string[]; replaced: string[];
   written: Array<{ id: string; path: string; described_path: string | null; mode: string }>; outstanding: string[]; unverified: string[]; recovery_id: string; bundle_recovery_id: string; confirmed: boolean; own: boolean;
 }
@@ -421,31 +453,38 @@ export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expec
     const { groups, proof } = await planGroups(input, session);
     const plan = planOf(input, groups, proof, session?.state ?? null);
     if (plan.hash !== expect) throw custodyError('custody_preview_changed', 'The backup or this store is not what the preview showed.');
+    const damaged = plan.conflicts.filter(item => item.reason === 'damaged_here').map(item => item.id);
+    if (damaged.length > 0) throw custodyError('custody_restore_conflict', 'Some encrypted files here are damaged, so nothing was restored.', { reason: 'damaged_here', next: wayBack(damaged), detail: { conflicts: plan.conflicts } });
     if (plan.conflicts.length > 0) throw custodyError('custody_restore_conflict', 'A name or version in this backup is already used here with different content.', { detail: { conflicts: plan.conflicts } });
     if (plan.replaced.length > 0 && !safeToReplace && !input.acceptLoss) throw custodyError('custody_unprotected_loss', 'Replacing these credentials would delete a version with no proven backup.', { detail: { ids: plan.replaced } });
     const fresh = session ? null : await prepareStore({ recovery: input.given.key, machineKeyPath: input.machineKeyPath, rules: input.rules, autoBackup: false });
     const base = session?.state ?? fresh!.state;
     const machine = session?.machine ?? fresh!.machine;
     const authKey = session?.authKey ?? fresh!.authKey;
-    const matchKey = fresh?.matchKey ?? await matchKeyOf(base, machine.identity);
+    const matchKey = fresh?.matchKey ?? (await openMatchKeys(base, machine.identity))[0]!;
     const at = now();
     const credentials: IndexEntry[] = base.credentials.filter(entry => !plan.replaced.includes(entry.id));
-    const unverified: VersionRecord[] = [...base.unverified];
+    // A name that gathers versions from another source has no newest one that gbrain can vouch for, so the owner chooses.
+    const gathering = new Set(groups.filter(group => group.verdict === 'new').map(group => group.id));
+    const unverified: VersionRecord[] = base.unverified.map(record => gathering.has(record.id) ? { ...record, role: 'previous' as const } : record);
+    // Left out for one version of a name or path means left out for all of them: an older copy can lack the mark.
+    const left = [...new Set(input.bundle.entries.filter(item => !item.document.descriptor.backup && item.document.value !== null).flatMap(item => [item.entry.id, item.document.descriptor.path]))];
+    const isExcluded = (item: OpenedEntry): boolean => item.document.value !== null && (left.includes(item.entry.id) || item.document.descriptor.path !== null && left.includes(item.document.descriptor.path) || base.unverified.some(record => record.id === item.entry.id && record.excluded));
     const files: PlannedFile[] = [];
-    const seen: Parameters<typeof neverReadable>[1][number][] = [];
+    const seen: Parameters<typeof neverReadable>[2][number][] = [];
     for (const group of groups.filter(item => item.verdict === 'new' || item.verdict === 'replace')) {
       const make = async (item: OpenedEntry, role: 'current' | 'previous', origin: Origin): Promise<{ record: VersionRecord; bytes: Buffer }> => {
         const { document } = item;
         const facts = document.value ? checkContent(document.descriptor.type, document.value, document.descriptor.remote) : null;
         const sealed = await sealDocument(document, authKey, [base.machine_key.recipient, base.recovery.recipient], machine.identity);
-        if (document.value) seen.push({ path: document.descriptor.path ?? '', stat: null, size: document.value.length, match: matchOf(matchKey, document.value) });
+        if (document.value) seen.push({ id: group.id, path: document.descriptor.path, stat: null, bytes: document.value });
         return { bytes: sealed.bytes, record: {
           id: group.id, version_id: item.entry.version_id, type: document.descriptor.type, size: document.meta!.size, created_at: document.meta!.created_at, updated_at: document.meta!.updated_at,
           public_fingerprint: origin.status === 'unverified' ? null : facts?.fingerprint ?? null, ssh_passphrase_protected: facts ? facts.passphrase : null, sealed_sha256: sealed.digest, source_stat: null, source_path: null,
-          described_path: document.descriptor.path, role, contested: item.entry.role === 'contested', excluded: !document.descriptor.backup && document.value !== null, origin,
+          described_path: document.descriptor.path, role, contested: item.entry.role === 'contested', excluded: isExcluded(item), origin,
         } };
       };
-      const from = { bundle_id: input.bundle.body.bundle_id, bundle_sha256: input.bundle.sha256, source_origin_id: input.bundle.body.origin_id, bundle_created_at: input.bundle.body.created_at, at };
+      const from = { bundle_id: input.bundle.body.bundle_id, bundle_sha256: input.bundle.folder ? null : input.bundle.sha256, source_origin_id: input.bundle.body.origin_id, bundle_created_at: input.bundle.body.created_at, at };
       const old = base.credentials.find(entry => entry.id === group.id);
       if (group.active.length > 0) {
         const made = [];
@@ -456,20 +495,22 @@ export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expec
         const kept = new Set([...made.slice(1).map(item => item.record.version_id), ...group.waiting.map(item => item.entry.version_id)]);
         for (const record of old?.previous ?? []) if (!kept.has(record.version_id)) files.push({ target: versionPath(dirs, record.version_id), bytes: null, old: digestAt(versionPath(dirs, record.version_id)) });
       }
+      const alone = group.active.length === 0 && !unverified.some(record => record.id === group.id);
       for (const [index, item] of group.waiting.entries()) {
-        if (base.unverified.some(record => record.version_id === item.entry.version_id)) continue;
+        if (unverified.some(record => record.version_id === item.entry.version_id)) continue;
         // Whoever packed a copy that was already unverified proves nothing about it, so no hash of this bundle may ever approve it.
-        const made = await make(item, index === 0 && group.active.length === 0 ? 'current' : 'previous', { status: 'unverified', ...from, bundle_sha256: isUnverified(item.entry.from) ? null : from.bundle_sha256 });
+        const made = await make(item, alone && (input.bundle.folder ? item.entry.role === 'current' : index === 0) ? 'current' : 'previous', { status: 'unverified', ...from, bundle_sha256: isUnverified(item.entry.from) ? null : from.bundle_sha256 });
         unverified.push(made.record);
         files.push({ target: versionPath(dirs, made.record.version_id), bytes: made.bytes, old: digestAt(versionPath(dirs, made.record.version_id)) });
       }
     }
     credentials.sort((a, b) => a.id < b.id ? -1 : 1);
-    let next: CustodyState = recordKeyFile({ ...base, credentials, unverified, never_readable: neverReadable(base, seen), pending_bundles: base.pending_bundles.filter(item => item.bundle_id !== input.bundle.body.bundle_id) }, input.given);
+    let next: CustodyState = recordKeyFile({ ...base, credentials, unverified, never_readable: neverReadable(base, matchKey, seen), pending_bundles: base.pending_bundles.filter(item => item.bundle_id !== input.bundle.body.bundle_id) }, input.given);
     let confirmed = Boolean(next.recovery.confirmed_at);
     if (!session) {
       ({ confirmed } = confirmation(next, input.given));
-      next = { ...next, recovery: { ...next.recovery, confirmed_at: confirmed ? at : null } };
+      // The copied folder's own list of files that held a credential was not trusted, so a new home can't claim to know it.
+      next = { ...next, managed_inventory: input.bundle.folder ? 'unknown' : next.managed_inventory, recovery: { ...next.recovery, confirmed_at: confirmed ? at : null } };
     }
     requireRoom(next);
     if (folder) mkdirPrivate(join(folder.path, 'files'), folder.path);
@@ -483,6 +524,7 @@ export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expec
       });
     }
     return {
+      source: plan.source, unreadable: plan.unreadable, missing: plan.missing, record_read: plan.record_read,
       active: plan.active, machine_key: { id: base.machine_key.id, path: base.machine_key.path }, restored: [...plan.new, ...plan.replaced], existing: plan.existing, replaced: plan.replaced,
       written: [], outstanding: [], unverified: plan.unverified, recovery_id: base.recovery.recovery_id, bundle_recovery_id: input.bundle.body.recovery_id, confirmed, own: proof === 'own_receipt',
     };
@@ -506,7 +548,7 @@ export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expec
     }
   }
   const kept = join(dirs.home, 'custody-pending', `${input.bundle.body.bundle_id}.age`);
-  if (input.only === null && existsSync(kept) && sealedDigest(readFileSync(kept)) === input.bundle.sha256) unlinkSync(kept);
+  if (input.only === null && !input.bundle.folder && existsSync(kept) && sealedDigest(readFileSync(kept)) === input.bundle.sha256) unlinkSync(kept);
   return result;
 }
 

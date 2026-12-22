@@ -44,9 +44,10 @@ export interface VersionRecord {
 /** `previous` is newest first. */
 export interface IndexEntry { id: string; current: VersionRecord; previous: VersionRecord[] }
 
-export interface NeverReadable { path: string; dev: string; ino: string; birthtime_ns: string | null; size: number; match: string | null }
+/** `size` and `match` are of the content without its final line endings; `match_key` names the key that made `match`. */
+export interface NeverReadable { id: string | null; path: string | null; dev: string | null; ino: string | null; birthtime_ns: string | null; size: number; match: string; match_key: string }
 
-export interface ChangeFile { staged: string | null; target: string; keep_as: string | null; old_sha256: string | null; new_sha256: string | null }
+export interface ChangeFile { staged: string | null; target: string; old_sha256: string | null; new_sha256: string | null }
 export interface PendingChange { op: string; kind: string; files: ChangeFile[] }
 
 export interface Receipt {
@@ -77,7 +78,10 @@ export interface CustodyState {
   origin_id: string;
   managed_inventory: 'known' | 'unknown';
   never_readable: NeverReadable[];
-  match_key_sealed_b64: string;
+  /** Ordinary files whose exact bytes equal a tiny credential, freed one at a time by a person. */
+  managed_ok: Array<{ path: string; match: string; match_key: string }>;
+  /** Newest first. Each key change adds one; an older one stays only while a row still needs it. */
+  match_keys: Array<{ id: string; sealed_b64: string }>;
   auto_backup: boolean;
   credentials: IndexEntry[];
   unverified: VersionRecord[];

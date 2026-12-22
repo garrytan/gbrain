@@ -36,7 +36,7 @@ export const recipientOf = (identity: string): Promise<string> => identityToReci
 export const recoveryIdOf = (recipient: string): string => `rk_${sha256Hex(recipient).slice(0, 16)}`;
 export const machineKeyIdOf = (recipient: string): string => `mk_${sha256Hex(recipient).slice(0, 16)}`;
 export const sealedDigest = (sealed: Uint8Array): string => sha256Hex(sealed);
-export const newId = (prefix: 'cu' | 'cb' | 'om' | 'd'): string => `${prefix}_${randomBytes(8).toString('hex')}`;
+export const newId = (prefix: 'cu' | 'cb' | 'om' | 'd' | 'hk'): string => `${prefix}_${randomBytes(8).toString('hex')}`;
 
 export const authKeyOf = (recoveryIdentity: string): Buffer =>
   Buffer.from(hkdfSync('sha256', Buffer.from(recoveryIdentity, 'utf8'), Buffer.alloc(0), 'gbrain-custody-auth-v1', 32));

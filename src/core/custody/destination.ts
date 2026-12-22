@@ -55,21 +55,27 @@ export function gitRootOf(path: string): string | null {
   return null;
 }
 
-export const inHomeFolder = (path: string): boolean => isInside(resolveReal(path), homedir());
+const home = (): string => process.env.HOME || homedir();
+export const inHomeFolder = (path: string): boolean => isInside(resolveReal(path), home());
+/** Where a path that a credential describes is on this machine. */
+export const nativePath = (path: string): string => path.startsWith('~/') ? join(home(), path.slice(2)) : path;
+
+/** `/dev/shm` is memory-backed storage, not a device, so secrets that are meant to be short-lived may go there. */
+const systemFolder = (path: string, kind: string): boolean => /^\/(?:dev|proc|sys)(?:\/|$)/.test(path) && !(kind !== 'backup' && kind !== 'machine_key' && /^\/dev\/shm\/./.test(path));
 
 /**
  * `kind` decides which exceptions apply: neither key may ever go into a Git checkout, whatever the owner allows.
  * The caller creates missing parents 0700 and creates the file exclusively, so nothing is overwritten between check and write.
  */
-export function checkDestination(path: string, kind: 'secret' | 'key' | 'folder' | 'backup', rules: DestinationRules): Destination {
+export function checkDestination(path: string, kind: 'secret' | 'key' | 'machine_key' | 'folder' | 'backup', rules: DestinationRules): Destination {
   if (!path || path === '-' || path.includes('\0')) unsafe('The output has to be a file path.', 'not_a_path');
   const absolute = resolve(path);
-  if (/^\/(?:dev|proc|sys)(?:\/|$)/.test(absolute)) unsafe('The output is in a system folder.', 'system_folder');
+  if (systemFolder(absolute, kind)) unsafe('The output is in a system folder. Choose a new private path, for example in /dev/shm or in your home folder.', 'system_folder');
   const last = statOrNull(absolute, false);
   if (last?.isSymbolicLink()) unsafe('The output path is a symlink.', 'symlink');
   if (last && (kind === 'folder' ? !last.isDirectory() : !last.isFile())) unsafe('The output path is not a regular file.', 'not_regular');
   const real = join(resolveReal(dirname(absolute)), basename(absolute));
-  if (/^\/(?:dev|proc|sys)(?:\/|$)/.test(real)) unsafe('The output is in a system folder.', 'system_folder');
+  if (systemFolder(real, kind)) unsafe('The output is in a system folder. Choose a new private path, for example in /dev/shm or in your home folder.', 'system_folder');
   if (kind === 'backup') {
     for (const key of rules.keyFiles) {
       if (existsSync(key) && dirname(resolveReal(key)) === dirname(real)) throw custodyError('custody_key_beside_backup', 'A recovery key file is in the folder where this backup would go.');
@@ -84,7 +90,7 @@ export function checkDestination(path: string, kind: 'secret' | 'key' | 'folder'
   for (const folder of rules.reserved) if (isInside(real, folder)) unsafe('The output is inside a folder that gbrain reads, copies or manages.', 'managed_folder');
   const git = gitRootOf(real);
   if (git !== null) {
-    if (kind === 'key') unsafe('A key can never be written inside a Git checkout. Choose a path outside it; for the machine key use --machine-key <path>.', 'git_checkout');
+    if (kind === 'key' || kind === 'machine_key') unsafe('A key can never be written inside a Git checkout. Choose a path outside it; for the machine key use --machine-key <path>.', 'git_checkout');
     if (!rules.allowGit) unsafe('The output is inside a Git checkout, where it could be committed.', 'git_checkout');
   }
   if (!rules.sourcesKnown && !rules.allowUnchecked) {

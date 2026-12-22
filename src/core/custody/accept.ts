@@ -5,10 +5,9 @@
  * writing command finishes what a crash left. An id whose surroundings changed since the preview stays inactive.
  */
 import { lstatSync, readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
 import { applyChange, writeState, type CustodyDirs, type PlannedFile } from './change.ts';
 import { inspectSshKey } from './content.ts';
+import { nativePath } from './destination.ts';
 import type { CredentialDocument } from './document.ts';
 import { openVersion, previewHash, requireId, requireRecoveryKey, type GivenKey } from './entries.ts';
 import { custodyError, invalid } from './errors.ts';
@@ -18,16 +17,17 @@ import type { CustodyState, Origin, SourceStat, VersionRecord } from './types.ts
 export type Proof = { kind: 'bundle_hash'; sha256: string } | { kind: 'fingerprint'; fingerprint: string } | { kind: 'owner_checked' } | null;
 export interface AcceptInput { ids: readonly string[]; version: string | null; previous: boolean; proof: Proof; given: GivenKey | null }
 
+/** An accepted version is the one in use when none is, and joins the older ones otherwise. */
+export type Place = 'current' | 'previous';
 export interface AcceptRow {
   id: string; version_id: string; type: string; size: number; described_path: string | null; remote: string | null; target: string | null; backup: boolean;
-  description: string | null; created_at: string; origin_id: string | null; bundle_id: string | null; conflict: string | null; existing_grant: null;
+  description: string | null; created_at: string; origin_id: string | null; bundle_id: string | null; becomes: Place; newer_waiting: string | null; conflict: string | null; existing_grant: null;
 }
-export interface AcceptPlan { hash: string; credentials: AcceptRow[]; left_unverified: Array<{ id: string; version_id: string }>; fingerprint_checked: Record<string, 'from_private_key' | 'from_public_part'> }
+export interface AcceptPlan { hash: string; credentials: AcceptRow[]; left_unverified: Array<{ id: string; version_id: string }> }
 
 /** Until the policy file exists there is nothing that could already grant an id. */
 const POLICY_MODE = 'not_in_use';
 
-const nativePath = (path: string): string => path.startsWith('~/') ? join(homedir(), path.slice(2)) : path;
 const statOf = (path: string | null): SourceStat | null => {
   if (path === null) return null;
   try {
@@ -37,12 +37,12 @@ const statOf = (path: string | null): SourceStat | null => {
 };
 const sameStat = (a: SourceStat | null, b: SourceStat | null): boolean => JSON.stringify(a) === JSON.stringify(b);
 
-interface Chosen { shown: VersionRecord; document: CredentialDocument; covered: VersionRecord[]; proof: Origin['status']; conflict: string | null; fingerprint: 'from_private_key' | 'from_public_part' | null }
+interface Chosen { shown: VersionRecord; document: CredentialDocument; covered: VersionRecord[]; proof: Origin['status']; becomes: Place; newer: string | null; conflict: string | null }
 
-/** The older copies of an id can only join the version that came from the same backup. */
+/** Restored versions can only wait beside an accepted one of the same credential. A different kind under that name is something else. */
 function idConflict(state: CustodyState, record: VersionRecord): string | null {
   const entry = state.credentials.find(item => item.id === record.id);
-  return entry && entry.current.origin.bundle_id !== record.origin.bundle_id ? 'name_in_use' : null;
+  return entry && entry.current.type !== record.type ? 'name_in_use' : null;
 }
 
 async function choose(session: Session, input: AcceptInput, id: string, applying: boolean): Promise<Chosen> {
@@ -50,34 +50,46 @@ async function choose(session: Session, input: AcceptInput, id: string, applying
   const waiting = state.unverified.filter(record => record.id === requireId(id));
   if (waiting.length === 0) throw custodyError('custody_not_found', 'No restored credential with that name is waiting to be accepted.', { detail: { id } });
   const older = waiting.filter(record => record.role === 'previous');
+  const listed = waiting.map(record => ({ version_id: record.version_id, created_at: record.updated_at }));
   let shown: VersionRecord | undefined;
   if (input.version !== null) shown = waiting.find(record => record.version_id === input.version);
   else if (input.previous) {
     if (older.length > 1) throw invalid('There is more than one older version. Choose one with --version.', { detail: { field: 'previous', id, versions: older.map(record => record.version_id) } });
     shown = older[0];
-  } else shown = waiting.find(record => record.role === 'current') ?? (waiting.length === 1 ? waiting[0] : undefined);
+  } else {
+    shown = waiting.find(record => record.role === 'current') ?? (waiting.length === 1 ? waiting[0] : undefined);
+    if (!shown) throw invalid(`${id} has ${waiting.length} restored versions, and gbrain cannot tell which one was in use.`, { next: `Preview each one that could be right with gbrain custody accept ${id} --version <version_id>.`, detail: { field: 'version', id, versions: listed } });
+  }
   if (!shown) throw custodyError('custody_not_found', 'That version is not waiting to be accepted.', { detail: { id, versions: waiting.map(record => record.version_id) } });
   const { document } = await openVersion(session, session.machine.identity, shown, versionPath(dirs, shown.version_id));
 
   const receipt = (record: VersionRecord) => record.origin.bundle_sha256 !== null && state.receipts.some(item => item.bundle_sha256 === record.origin.bundle_sha256 && item.bundle_id === record.origin.bundle_id);
-  const sameBundle = (test: (record: VersionRecord) => boolean) => input.version === null && !input.previous ? waiting.filter(test) : [shown!];
+  const sameBundle = (test: (record: VersionRecord) => boolean) => input.version === null && !input.previous ? [shown!, ...waiting.filter(record => record !== shown && test(record))] : [shown!];
   let proof: Origin['status'] = 'unverified';
   let covered: VersionRecord[] = [shown];
-  let fingerprint: Chosen['fingerprint'] = null;
   if (input.proof?.kind === 'bundle_hash') {
     const { sha256 } = input.proof;
     if (shown.origin.bundle_sha256 !== sha256) throw invalid('That hash does not prove this credential.', { reason: 'origin_mismatch', next: 'Use the hash that was saved when its original backup was made, or prove it with --fingerprint or --owner-checked.', detail: { field: 'bundle-sha256', id } });
     proof = 'bundle_hash'; covered = sameBundle(record => record.origin.bundle_sha256 === sha256);
   } else if (input.proof?.kind === 'fingerprint') {
     const facts = shown.type === 'ssh_private_key' ? inspectSshKey(document.value!) : null;
+    if (facts && !facts.derived) {
+      throw invalid(facts.passphrase ? 'This key has a passphrase, so gbrain cannot open it to work out its fingerprint. The public part stored beside it proves nothing.' : 'gbrain cannot work out a fingerprint from this kind of private key.', {
+        reason: 'fingerprint_not_provable', next: 'Use --bundle-sha256 with the hash saved when the backup was made, or --owner-checked after using the key.', detail: { field: 'fingerprint', id },
+      });
+    }
     if (!facts?.fingerprint || facts.fingerprint !== input.proof.fingerprint) throw invalid('That fingerprint does not match this credential.', { reason: 'origin_mismatch', next: 'Get the fingerprint from the server or service that uses the key.', detail: { field: 'fingerprint', id } });
-    proof = 'fingerprint'; fingerprint = facts.derived ? 'from_private_key' : 'from_public_part';
+    proof = 'fingerprint';
   } else if (input.proof?.kind === 'owner_checked') proof = 'owner_checked';
   else if (receipt(shown)) { proof = 'own_receipt'; covered = sameBundle(receipt); }
   else if (applying) throw invalid('Say how the origin was checked: --bundle-sha256, --fingerprint or --owner-checked.', { detail: { field: 'proof', id } });
 
   let conflict = idConflict(state, shown);
-  const taken = statOf(document.descriptor.path);
+  const becomes: Place = state.credentials.some(entry => entry.id === id) ? 'previous' : 'current';
+  // Within one backup the order is part of what it proves. Across sources only the dates inside can be compared.
+  const isNewer = (record: VersionRecord): boolean => record.origin.bundle_id !== null && record.origin.bundle_id === shown!.origin.bundle_id ? waiting.indexOf(record) < waiting.indexOf(shown!) : record.updated_at > shown!.updated_at;
+  const newer = becomes === 'current' ? waiting.find(record => !covered.includes(record) && isNewer(record))?.version_id ?? null : null;
+  const taken = becomes === 'current' ? statOf(document.descriptor.path) : null;
   if (!conflict && taken) {
     if (!input.given) throw custodyError('custody_recovery_key_required', 'A file is already at the path that this credential describes, and comparing them needs the recovery key.', { detail: { id, described_path: document.descriptor.path } });
     requireRecoveryKey(state, input.given.key);
@@ -85,13 +97,13 @@ async function choose(session: Session, input: AcceptInput, id: string, applying
     try { same = readFileSync(nativePath(document.descriptor.path!)).equals(document.value ?? Buffer.alloc(0)); } catch { same = false; }
     if (!same) conflict = 'described_path_in_use';
   }
-  return { shown, document, covered, proof, conflict, fingerprint };
+  return { shown, document, covered, proof, becomes, newer, conflict };
 }
 
-const rowOf = ({ shown, document: { descriptor }, conflict }: Chosen): AcceptRow => ({
+const rowOf = ({ shown, document: { descriptor }, becomes, newer, conflict }: Chosen): AcceptRow => ({
   id: shown.id, version_id: shown.version_id, type: shown.type, size: shown.size, described_path: descriptor.path, remote: descriptor.remote,
   target: descriptor.vault ?? (descriptor.harness ? `${descriptor.harness}:${descriptor.grant}` : null), backup: descriptor.backup, description: descriptor.description,
-  created_at: shown.created_at, origin_id: shown.origin.source_origin_id, bundle_id: shown.origin.bundle_id, conflict, existing_grant: null,
+  created_at: shown.created_at, origin_id: shown.origin.source_origin_id, bundle_id: shown.origin.bundle_id, becomes, newer_waiting: newer, conflict, existing_grant: null,
 });
 
 async function plan(session: Session, input: AcceptInput, applying: boolean): Promise<{ chosen: Chosen[]; plan: AcceptPlan }> {
@@ -105,7 +117,6 @@ async function plan(session: Session, input: AcceptInput, applying: boolean): Pr
     plan: {
       hash: previewHash({ accept: chosen.map(item => [rowOf(item), item.shown.sealed_sha256, item.covered.map(record => record.version_id), item.proof, statOf(item.document.descriptor.path)]), policy: POLICY_MODE, recovery: session.state.recovery.recovery_id }),
       credentials: chosen.map(rowOf), left_unverified: left,
-      fingerprint_checked: Object.fromEntries(chosen.flatMap(item => item.fingerprint ? [[item.shown.id, item.fingerprint]] : [])),
     },
   };
 }
@@ -114,7 +125,7 @@ export async function previewAccept(dirs: CustodyDirs, input: AcceptInput): Prom
   return (await plan(await openStore(dirs), input, false)).plan;
 }
 
-export interface Accepted { id: string; proof: Origin['status']; version_id: string; described_path: string | null }
+export interface Accepted { id: string; proof: Origin['status']; version_id: string; described_path: string | null; becomes: Place }
 export async function applyAccept(dirs: CustodyDirs, input: AcceptInput, expect: string): Promise<{ accepted: Accepted[]; left_unverified: AcceptPlan['left_unverified'] }> {
   return withStore(dirs, async session => {
     const { chosen, plan: shown } = await plan(session, input, true);
@@ -124,12 +135,12 @@ export async function applyAccept(dirs: CustodyDirs, input: AcceptInput, expect:
     const at = new Date().toISOString();
     const accepting: CustodyState['accepting'] = chosen.flatMap(item => item.covered.map(record => ({
       id: record.id, version_id: record.version_id, origin: { ...record.origin, status: item.proof, at }, policy_mode: POLICY_MODE, reviewed_grants: [],
-      described_path: item.document.descriptor.path, precheck_stat: statOf(item.document.descriptor.path),
+      ...(item.becomes === 'current' ? { described_path: item.document.descriptor.path, precheck_stat: statOf(item.document.descriptor.path) } : { described_path: null, precheck_stat: null }),
     })));
     session.state = { ...session.state, accepting };
     writeState(dirs, session.state);
     const { published, held } = await publishAccepted(session);
-    const accepted = published.map(record => ({ id: record.id, proof: record.origin.status, version_id: record.version_id, described_path: record.described_path }));
+    const accepted = published.map(record => ({ id: record.id, proof: record.origin.status, version_id: record.version_id, described_path: record.described_path, becomes: record.role }));
     if (held.length > 0) throwHeld(accepted.map(item => item.id), held);
     return { accepted, left_unverified: shown.left_unverified };
   });
@@ -167,7 +178,7 @@ async function publishAccepted(session: Session): Promise<{ published: VersionRe
     const gone = new Set(made.map(record => record.version_id));
     session.state = applyChange(dirs, 'accept', {
       ...state, accepting: rest, unverified: state.unverified.filter(record => !gone.has(record.version_id)),
-      credentials: [...state.credentials.filter(item => item.id !== id), entry ? { ...entry, previous: [...entry.previous, ...made] } : { id, current: made[0]!, previous: made.slice(1) }].sort((a, b) => a.id < b.id ? -1 : 1),
+      credentials: [...state.credentials.filter(item => item.id !== id), entry ? { ...entry, previous: records[0]!.record.role === 'current' ? [...made, ...entry.previous] : [...entry.previous, ...made] } : { id, current: made[0]!, previous: made.slice(1) }].sort((a, b) => a.id < b.id ? -1 : 1),
     }, files);
     published.push(...made);
   }

@@ -6,6 +6,7 @@ import { writeState, type CustodyDirs } from './change.ts';
 import { listStoredBundles, proveRestore, readStoredBundle, receiptHolds, notProtected, keptBundles, type StoreTarget } from './bundle.ts';
 import type { DestinationRules } from './destination.ts';
 import { confirmation, openAllWithRecoveryKey, recordKeyFile, requireRecoveryKey, type GivenKey, type Notice } from './entries.ts';
+import { sealedDigest } from './envelope.ts';
 import { custodyError } from './errors.ts';
 import { keyFilesPresent, readState, whyUnprotected, withStore } from './state.ts';
 import type { CustodyState } from './types.ts';
@@ -21,16 +22,22 @@ export async function confirmRecovery(dirs: CustodyDirs, given: GivenKey, target
   const { opened, damaged } = await openAllWithRecoveryKey(dirs, before, given.key);
   let object: string | null = null, bundleId: string | null = null, proven = false, failed = false;
   if (target) {
-    const newest = (await listStoredBundles(target)).find(item => item.recovery_id === given.key.id && item.origin_id === before.origin_id);
+    // The one this machine recorded, not merely the newest name in storage: anyone who can write there can add another.
+    const own = (await listStoredBundles(target)).filter(item => item.recovery_id === given.key.id && item.origin_id === before.origin_id);
+    const receipts = new Map(before.receipts.filter(item => item.destination === target.destination && item.object !== null && item.recovery_id === given.key.id).map(item => [item.object, item.bundle_sha256]));
+    const newest = receipts.size > 0 ? own.find(item => receipts.has(item.object)) : own[0];
+    if (receipts.size > 0 && !newest) { failed = true; object = [...receipts.keys()].at(-1)!; }
     if (newest) {
       object = newest.object;
       const temporary = mkdtempSync(join(tmpdir(), 'gbrain-custody-proof-'));
       try {
         const { bytes } = await readStoredBundle(target, newest.object);
         bundleId = /cb_[0-9a-f]{16}/.exec(newest.object)![0];
-        proven = (await proveRestore(bytes, given, temporary, rules)).complete;
+        const done = await proveRestore(bytes, given, temporary, rules);
+        if (done.complete && done.entries === 0) object = null;
+        else proven = done.complete && sealedDigest(bytes) === (receipts.get(newest.object) ?? sealedDigest(bytes));
       } catch { proven = false; } finally { rmSync(temporary, { recursive: true, force: true }); }
-      failed = !proven;
+      failed = object !== null && !proven;
     }
   }
   return withStore(dirs, async session => {
@@ -60,7 +67,7 @@ export async function confirmRecovery(dirs: CustodyDirs, given: GivenKey, target
   });
 }
 
-export interface ProtectionCheck { ok: boolean; unprotected: Array<{ id: string; reason: string }>; excluded: Array<{ id: string; reason: string }>; pending_bundles: string[]; drafts: string[] }
+export interface ProtectionCheck { ok: boolean; unprotected: Array<{ id: string; reason: string }>; excluded: Array<{ id: string; reason: string }>; pending_bundles: string[]; drafts: string[]; unfinished_change: boolean }
 
 /** Downloads every backup it relies on again. Covers credentials only, and never says that a machine is safe to retire. */
 export async function checkProtected(dirs: CustodyDirs, target: StoreTarget | null): Promise<ProtectionCheck> {
@@ -85,6 +92,6 @@ export async function checkProtected(dirs: CustodyDirs, target: StoreTarget | nu
   if (essentials(after) !== essentials(state)) throw custodyError('custody_not_protected', 'The store changed during the check, so nothing is known about it.', { next: 'Run the check again when no other custody command is running.', reason: 'changed_during_check' });
   const pending = keptBundles(dirs).map(item => item.bundle_id);
   const drafts = state.drafts.map(draft => draft.draft_id);
-  return { ok: unprotected.length === 0 && pending.length === 0 && drafts.length === 0 && state.live_pending.length === 0, unprotected, pending_bundles: pending, drafts, excluded: state.credentials.filter(entry => entry.current.excluded).map(entry => ({ id: entry.id, reason: 'backup_false' })) };
+  return { ok: after.applying === null && unprotected.length === 0 && pending.length === 0 && drafts.length === 0 && state.live_pending.length === 0, unprotected, pending_bundles: pending, drafts, unfinished_change: after.applying !== null, excluded: state.credentials.filter(entry => entry.current.excluded).map(entry => ({ id: entry.id, reason: 'backup_false' })) };
 }
 const essentials = (state: CustodyState): string => JSON.stringify([state.recovery.recovery_id, state.credentials, state.unverified, state.drafts, state.live_pending]);

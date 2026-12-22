@@ -5,7 +5,8 @@
  * back, that every other field and every value byte is what it was.
  */
 import { isDeepStrictEqual } from 'node:util';
-import yaml from 'js-yaml';
+import { CORE_SCHEMA, dump } from 'js-yaml';
+import { loadBoundedYaml } from '../data-frontmatter.ts';
 import { scanText } from '../secret-scan.ts';
 import { maxBytesOf } from './content.ts';
 import { CREDENTIAL_ID, CREDENTIAL_TYPES, FILE_TYPES, VERSION_ID, type CredentialType } from './types.ts';
@@ -99,7 +100,7 @@ export function readDocument(text: string, expectedId: string | null): Credentia
     if (isValue(section) ? /^[a-z_0-9]+:[ \t]+[&*!]/.test(own) : FORBIDDEN_NODE.test(own)) throw new DocumentError('bad_yaml', section.line);
   }
   let raw: Record<string, unknown>;
-  try { raw = yaml.load(text, { schema: yaml.CORE_SCHEMA }) as Record<string, unknown>; }
+  try { raw = loadBoundedYaml(text, { schema: CORE_SCHEMA }) as Record<string, unknown>; }
   catch (error) {
     const at = (error as { mark?: { line?: number } }).mark?.line;
     throw new DocumentError('bad_yaml', typeof at === 'number' ? at + 1 : null);
@@ -160,11 +161,11 @@ export function renderValue(bytes: Buffer): string {
   const readable = `value: |${/^[ \n]/.test(text) ? '2' : ''}${trailing === 0 ? '-' : trailing === 1 ? '' : '+'}\n`
     + `${body.split('\n').map(line => line ? `  ${line}` : '').join('\n')}${'\n'.repeat(Math.max(1, trailing))}`;
   if (Buffer.byteLength(readable) > encoded.length) return encoded;
-  try { if ((yaml.load(readable, { schema: yaml.CORE_SCHEMA }) as { value: unknown }).value === text) return readable; } catch { /* encoded below */ }
+  try { if ((loadBoundedYaml(readable, { schema: CORE_SCHEMA }) as { value: unknown }).value === text) return readable; } catch { /* encoded below */ }
   return encoded;
 }
 
-const scalar = (value: unknown): string => yaml.dump(value, { schema: yaml.CORE_SCHEMA, lineWidth: -1, forceQuotes: typeof value === 'string' && /^\d/.test(value) }).trimEnd();
+const scalar = (value: unknown): string => dump(value, { schema: CORE_SCHEMA, lineWidth: -1, forceQuotes: typeof value === 'string' && /^\d/.test(value) }).trimEnd();
 
 export type SectionChange = Partial<Record<'mode' | 'value' | 'gbrain' | 'backup' | 'description', string>>;
 

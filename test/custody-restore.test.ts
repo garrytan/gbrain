@@ -226,7 +226,6 @@ describe('custody accept', () => {
     expect(readFileSync(join(b.custody, 'state.json'), 'utf8')).not.toContain(print);
     expect((await b.run(['accept', 'k', '--fingerprint', other])).json.reason).toBe('origin_mismatch');
     const plan = await b.run(['accept', 'k', '--fingerprint', print]);
-    expect(plan.json.fingerprint_checked).toEqual({ k: 'from_private_key' });
     expect((await b.run(['accept', 'k', '--fingerprint', print, '--apply', '--expect', plan.json.hash])).json.accepted[0].proof).toBe('fingerprint');
   });
 

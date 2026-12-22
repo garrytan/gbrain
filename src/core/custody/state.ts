@@ -10,7 +10,7 @@ import { basename, dirname, join } from 'node:path';
 import { gbrainPath } from '../config.ts';
 import { flushDirectory } from '../fs-durable.ts';
 import { acquireNativeLock } from '../persistence/native-lock.ts';
-import { digestAt, finishChange, locateSealed, reachedStep, statePath, sweepStaging, writeNewPrivateFile, writeState, type CustodyDirs } from './change.ts';
+import { ChangeConflictError, digestAt, finishChange, locateSealed, reachedStep, statePath, sweepStaging, writeNewPrivateFile, writeState, type CustodyDirs } from './change.ts';
 import { EnvelopeError, isRecipient, machineKeyIdOf, openRaw, recoveryCheck, recoveryIdOf, sameHex } from './envelope.ts';
 import { custodyError } from './errors.ts';
 import { openMachineKey, type OpenKey } from './keys.ts';
@@ -42,6 +42,8 @@ export function* storedFiles(dirs: CustodyDirs, state: CustodyState): Generator<
 const listFolder = (path: string): string[] => {
   try { return readdirSync(path); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error; }
 };
+/** Folders of a change that has not finished. They belong to the store that made them. */
+export const stagedFoldersIn = (dirs: CustodyDirs): string[] => listFolder(dirs.creds).filter(name => /^\.staged-[0-9a-f]{16}$/.test(name));
 export const sealedFilesIn = (dirs: CustodyDirs): string[] => listFolder(dirs.creds).filter(name => name.endsWith('.yaml.age'));
 
 export const switchPath = (dirs: CustodyDirs): string => join(dirs.home, 'custody-switch.json');
@@ -101,10 +103,10 @@ function isVersionRecord(value: unknown): value is VersionRecord {
 }
 
 /** Checks the shape that later code relies on, so a damaged or hand-edited file stops here and not half-way through a write. */
-function isState(value: unknown): value is CustodyState {
+export function isState(value: unknown): value is CustodyState {
   const state = value as CustodyState;
   if (typeof state !== 'object' || state === null || state.version !== 1) return false;
-  const lists = [state.credentials, state.unverified, state.drafts, state.accepting, state.pending_bundles, state.live_pending, state.keys_still_needed, state.receipts, state.never_readable, state.recovery?.restore_proofs, state.recovery?.known_key_files];
+  const lists = [state.credentials, state.unverified, state.drafts, state.accepting, state.pending_bundles, state.live_pending, state.keys_still_needed, state.receipts, state.never_readable, state.managed_ok, state.match_keys, state.recovery?.restore_proofs, state.recovery?.known_key_files];
   if (!lists.every(Array.isArray) || typeof state.machine_key?.path !== 'string' || typeof state.auto_backup !== 'boolean') return false;
   if (!state.credentials.every(entry => CREDENTIAL_ID.test(entry.id) && entry.current?.id === entry.id && Array.isArray(entry.previous) && [entry.current, ...entry.previous].every(isVersionRecord))) return false;
   if (!state.unverified.every(isVersionRecord) || !state.pending_bundles.every(bundle => BUNDLE_ID.test(bundle.bundle_id))) return false;
@@ -148,16 +150,18 @@ export async function withStoreLock<T>(dirs: CustodyDirs, work: () => Promise<T>
   try { finishSwitch(dirs); return await work(); } finally { await lock.release(); }
 }
 
+/** Finishes a committed change, or says which file the owner has to look at first. */
+export function finishOrExplain(dirs: CustodyDirs, state: CustodyState): CustodyState {
+  try { return finishChange(dirs, state); }
+  catch (error) {
+    if (!(error instanceof ChangeConflictError)) throw error;
+    throw custodyError('custody_entry_damaged', 'A file that this store did not write is in the way of an unfinished change, so nothing was done.', { reason: 'file_in_the_way', next: `Move ${error.path} to another private folder, and keep it until you know what it is. Then run the same command again.`, detail: { path: error.path } });
+  }
+}
+
 /** Finishes file moves that a crash interrupted. Needs no key. Call only under the lock. */
 export function finishInterrupted(dirs: CustodyDirs): CustodyState {
-  let state = readState(dirs);
-  if (state.applying) {
-    const finished = finishChange(dirs, state);
-    state = finished.state;
-    if (finished.foreign.length > 0) {
-      throw custodyError('custody_entry_damaged', 'An encrypted file was changed while an earlier command was unfinished. It was kept, not overwritten.', { reason: 'altered', changed: 'partial', detail: { files: finished.foreign.map(path => basename(path)) } });
-    }
-  }
+  const state = finishOrExplain(dirs, readState(dirs));
   sweepStaging(dirs, state);
   return state;
 }
@@ -198,7 +202,7 @@ export function publishNewStore(dirs: CustodyDirs, state: CustodyState, files: {
     const next: CustodyState = {
       ...state,
       applying: files.current.length === 0 ? null : {
-        op, kind: 'create', files: files.current.map(file => ({ staged: join(staging, `${file.id}.age`), target: currentPath(dirs, file.id), keep_as: null, old_sha256: null, new_sha256: file.digest })),
+        op, kind: 'create', files: files.current.map(file => ({ staged: join(staging, `${file.id}.age`), target: currentPath(dirs, file.id), old_sha256: null, new_sha256: file.digest })),
       },
     };
     writeState({ ...dirs, custody: building }, next);
@@ -206,7 +210,7 @@ export function publishNewStore(dirs: CustodyDirs, state: CustodyState, files: {
     renameSync(building, dirs.custody);
     flushDirectory(dirs.home);
     reachedStep('new_published');
-    return finishChange(dirs, next).state;
+    return finishChange(dirs, next);
   } catch (error) {
     rmSync(building, { recursive: true, force: true });
     throw error;

@@ -44,9 +44,9 @@ export function readPrivateKeyFile(path: string): Buffer | KeyFileProblem {
   } finally { closeSync(fd); }
 }
 
-/** Trims only the whitespace around the key. A key with one wrong character fails its own checksum here. */
+/** Trims only the whitespace around the key and ignores letter case, because it may be typed from paper. One wrong character fails its own checksum. */
 async function parseKey(bytes: Buffer): Promise<{ identity: string; recipient: string } | null> {
-  const identity = bytes.toString('latin1').trim();
+  const identity = bytes.toString('latin1').trim().toUpperCase();
   if (!isIdentity(identity)) return null;
   try { return { identity, recipient: await recipientOf(identity) }; } catch { return null; }
 }

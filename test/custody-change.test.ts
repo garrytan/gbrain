@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  __setChangeStepForTest, applyChange, ChangeConflictError, digestAt, finishChange, locateSealed, statePath, sweepStaging, writeState, type CustodyDirs, type PlannedFile,
+  __setChangeStepForTest, applyChange, ChangeConflictError, digestAt, finishChange, locateSealed, statePath, sweepStaging, writeState, type CustodyDirs, type PlannedFile, fileInTheWay,
 } from '../src/core/custody/change.ts';
 import { sealedDigest } from '../src/core/custody/envelope.ts';
 import type { CustodyState } from '../src/core/custody/types.ts';
@@ -65,27 +65,32 @@ describe('custody change engine', () => {
       const want = state.origin_id === 'old' ? [['a', s.old.a], ['gone', s.old.gone]] as const : [['a', s.next.a], ['b', s.next.b]] as const;
       for (const [id, bytes] of want) expect(locateSealed(state, s.at(id), sealedDigest(bytes))?.equals(bytes)).toBe(true);
       const after = finishChange(s.dirs, state);
-      sweepStaging(s.dirs, after.state);
-      expect(after.foreign).toEqual([]);
+      sweepStaging(s.dirs, after);
       expect(load(s.dirs).applying).toBeNull();
       expect(readdirSync(s.dirs.creds).sort()).toEqual(want.map(([id]) => `${id}.yaml.age`));
       for (const [id, bytes] of want) expect(readFileSync(s.at(id)).equals(bytes)).toBe(true);
-      if (state.origin_id === 'new') expect(readFileSync(s.keepAs).equals(s.old.a)).toBe(true);
+      expect(existsSync(s.keepAs) && readFileSync(s.keepAs).equals(s.old.a)).toBe(state.origin_id === 'new');
     }
     expect([...seen].sort()).toEqual(['new', 'old']);
   });
 
-  test('a file that is neither the old nor the new one is kept and named', () => {
+  test('a file that is neither the old nor the new one stops it before anything moves, and both stay readable', () => {
     const s = store();
     __setChangeStepForTest(step => { if (step === 'committed') throw new Error('killed'); });
     expect(() => applyChange(s.dirs, 'test', stateNamed('new'), s.planned)).toThrow('killed');
     __setChangeStepForTest(null);
     const other = randomBytes(300);
     writeFileSync(s.at('a'), other);
-    const after = finishChange(s.dirs, load(s.dirs));
-    expect(after.foreign).toEqual([s.at('a')]);
+    const before = load(s.dirs);
+    expect(fileInTheWay(before)).toBe(s.at('a'));
+    expect(() => finishChange(s.dirs, before)).toThrow(ChangeConflictError);
+    expect(load(s.dirs)).toEqual(before);
     expect(readFileSync(s.at('a')).equals(other)).toBe(true);
-    expect(readFileSync(s.at('b')).equals(s.next.b)).toBe(true);
+    expect(existsSync(s.at('b')) || existsSync(s.keepAs)).toBe(false);
+    for (const [id, bytes] of [['a', s.next.a], ['b', s.next.b]] as const) expect(locateSealed(before, s.at(id), sealedDigest(bytes))?.equals(bytes)).toBe(true);
+    rmSync(s.at('a'));
+    expect(finishChange(s.dirs, before).applying).toBeNull();
+    expect([readFileSync(s.at('a')).equals(s.next.a), readFileSync(s.at('b')).equals(s.next.b), readFileSync(s.keepAs).equals(s.old.a)]).toEqual([true, true, true]);
   });
 
   test('a file that changed before the change, or a symlink in its place, stops it with nothing written', () => {

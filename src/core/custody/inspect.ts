@@ -1,10 +1,10 @@
 /** Reading the store for `list`, `status` and the doctor. Takes no lock, needs no recovery key and changes nothing. */
 import { lstatSync } from 'node:fs';
 import { keptBundles, notProtected } from './bundle.ts';
-import type { CustodyDirs } from './change.ts';
+import { fileInTheWay, type CustodyDirs } from './change.ts';
 import { keyFileStatus, openVersion, summaryOf, type Notice } from './entries.ts';
 import { custodyError, isCustodyError } from './errors.ts';
-import { isInside } from './destination.ts';
+import { isInside, nativePath } from './destination.ts';
 import { currentPath, keyFilesPresent, nearlyFull, openStore, readSealed, readState, storeStatus, strayFiles, usageOf, versionPath, whyUnprotected, type Session, type StoreUsage } from './state.ts';
 import type { CustodyState, VersionRecord } from './types.ts';
 
@@ -15,7 +15,7 @@ export interface ListRow {
 
 const liveState = (path: string | null): ListRow['live'] => {
   if (path === null) return 'none';
-  try { lstatSync(path.startsWith('~/') ? `${process.env.HOME ?? ''}${path.slice(1)}` : path); return 'plaintext'; } catch { return 'missing'; }
+  try { lstatSync(nativePath(path)); return 'plaintext'; } catch { return 'missing'; }
 };
 
 async function rowOf(dirs: CustodyDirs, state: CustodyState, session: Session | null, record: VersionRecord, waiting: boolean): Promise<ListRow> {
@@ -101,8 +101,10 @@ export async function examineStore(dirs: CustodyDirs): Promise<Finding[]> {
     if (!isCustodyError(error, 'custody_machine_key_missing')) return found;
     state = readState(dirs);
   }
+  const blocked = fileInTheWay(state);
+  if (blocked) found.push(finding('custody_entry_damaged', `A file that this store did not write is in the way of an unfinished change. Move ${blocked} to another private folder, and keep it until you know what it is. Then run gbrain custody backup or any other command that writes.`, { path: blocked }));
   for (const row of await listCredentials(dirs)) {
-    if (row.reason === 'damaged') found.push(finding('custody_entry_damaged', 'Keep this machine and every backup. Try the previous version or an older bundle.', { id: row.id }));
+    if (row.reason === 'damaged') found.push(finding('custody_entry_damaged', 'Keep this machine and every backup. Preview gbrain custody restore with a backup that holds it: it changes nothing and prints the exact steps.', { id: row.id }));
     if (row.reason === 'unknown_copy') found.push(finding('custody_unknown_copy', 'This store does not know that encrypted file, so it is never used. Move it out of the folder once you know where it came from.', { id: row.id }));
   }
   for (const stray of strayFiles(dirs, state)) if (stray.reason === 'older_copy') found.push(finding('custody_older_copy', 'An older copy was put in place of the current one. Restore the current file, or read the older version with --previous.', { id: stray.id }));

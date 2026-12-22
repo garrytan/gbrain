@@ -56,8 +56,10 @@ function derivePublic(reader: Reader): Buffer | null {
     return packed(kind, Buffer.from(spki.subarray(-32)));
   }
   if (name === 'ssh-rsa') {
-    const [n, e, , , p, q] = Array.from({ length: 6 }, () => reader.string());
-    return number(p!) * number(q!) === number(n!) ? packed(kind, e!, n!) : Buffer.alloc(0);
+    const parts = Array.from({ length: 6 }, () => reader.string());
+    const [n, e, d, inverse, p, q] = parts.map(number) as [bigint, bigint, bigint, bigint, bigint, bigint];
+    const real = p > 1n && q > 1n && p * q === n && (e * d - 1n) % (p - 1n) === 0n && (e * d - 1n) % (q - 1n) === 0n && (inverse * q - 1n) % p === 0n;
+    return real ? packed(kind, parts[1]!, parts[0]!) : Buffer.alloc(0);
   }
   if (name.startsWith('ecdsa-sha2-')) {
     const curve = reader.string();

@@ -2,15 +2,16 @@
  * The one way custody changes its files. A change names every encrypted file it writes, keeps or removes; one atomic
  * replacement of `state.json` commits all of it, and the file moves that follow need no key.
  *
- *   1. stage   new files are written beside their targets, synced and read back; files to keep are copied to `versions/`
+ *   1. stage   new files, and copies of old files to keep, are written to staging folders, synced and read back
  *   2. commit  `state.json` is replaced and its folder synced, listing each move with the digest before and after
- *   3. place   each file is renamed over its target, or removed; then the list is cleared
+ *   3. place   kept files go to their new place, then each new file is renamed over its target, or removed; then the list is cleared
  *
  * A crash before 2 leaves the old set untouched. After it, the next writing command repeats 3: every move is checked by
- * digest, so repeating one is harmless, and a file that matches neither digest is kept and named, never overwritten.
+ * digest, so repeating one is harmless. A file that matches neither digest stops it before anything moves: the owner has to
+ * look at it, and the new bytes stay staged and readable until then.
  */
 import { randomBytes } from 'node:crypto';
-import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, unlinkSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { atomicWriteFileSync } from '../atomic-write.ts';
 import { flushDirectory } from '../fs-durable.ts';
@@ -25,7 +26,7 @@ export interface PlannedFile {
   bytes: Buffer | null;
   /** Digest the target must have now, or null when it must not exist. */
   old: string | null;
-  /** Where the old file is copied before the commit, when it is still needed. */
+  /** Where the old file goes when the change is committed, when it is still needed. */
   keepAs?: string;
 }
 
@@ -72,6 +73,7 @@ const stagingFolder = (dirs: CustodyDirs, target: string, op: string): string =>
 function removeStaging(dirs: CustodyDirs, op: string): void {
   rmSync(join(dirs.creds, `.staged-${op}`), { recursive: true, force: true });
   rmSync(join(dirs.custody, 'staged', op), { recursive: true, force: true });
+  try { rmdirSync(join(dirs.custody, 'staged')); } catch { /* absent, or another change is staged there */ }
 }
 
 /** Deletes what an interrupted change staged before it was committed. Call only under the lock. */
@@ -83,20 +85,31 @@ export function sweepStaging(dirs: CustodyDirs, state: CustodyState): void {
   for (const op of ops) if (op !== live) removeStaging(dirs, op);
 }
 
-/** Step 3. Returns the state with nothing left to apply, and the files that were neither the old nor the new bytes. */
-export function finishChange(dirs: CustodyDirs, state: CustodyState): { state: CustodyState; foreign: string[] } {
+/** The first file standing where an unfinished change has to write, when it is neither the old nor the new one. */
+export function fileInTheWay(state: CustodyState): string | null {
+  for (const file of state.applying?.files ?? []) {
+    let now: string | null;
+    try { now = digestAt(file.target); } catch (error) { if (error instanceof ChangeConflictError) return file.target; throw error; }
+    if (now !== null && now !== file.new_sha256 && now !== file.old_sha256) return file.target;
+  }
+  return null;
+}
+
+/** Step 3. Returns the state with nothing left to apply. */
+export function finishChange(dirs: CustodyDirs, state: CustodyState): CustodyState {
   const pending = state.applying;
-  if (!pending) return { state, foreign: [] };
-  const foreign: string[] = [];
+  if (!pending) return state;
+  const blocked = fileInTheWay(state);
+  if (blocked) throw new ChangeConflictError(blocked);
   const touched = new Set<string>();
   for (const file of pending.files) {
     const now = digestAt(file.target);
     if (now !== file.new_sha256) {
-      if (now !== file.old_sha256 && now !== null) { foreign.push(file.target); continue; }
       onStep(`place ${file.target}`);
       if (file.staged === null) unlinkSync(file.target);
       else {
         if (digestAt(file.staged) !== file.new_sha256) throw new ChangeConflictError(file.staged);
+        mkdirSync(dirname(file.target), { recursive: true, mode: 0o700 });
         renameSync(file.staged, file.target);
       }
     }
@@ -108,8 +121,8 @@ export function finishChange(dirs: CustodyDirs, state: CustodyState): { state: C
   onStep('clear');
   writeState(dirs, done);
   onStep('sweep');
-  if (foreign.length === 0) removeStaging(dirs, pending.op);
-  return { state: done, foreign };
+  removeStaging(dirs, pending.op);
+  return done;
 }
 
 /** Runs one change. `next` is the state the store should have; its `applying` is filled in here. */
@@ -117,28 +130,28 @@ export function applyChange(dirs: CustodyDirs, kind: string, next: CustodyState,
   const op = randomBytes(8).toString('hex');
   const files: ChangeFile[] = [];
   const folders = new Set<string>();
+  const stage = (target: string, bytes: Buffer): string => {
+    const folder = stagingFolder(dirs, target, op);
+    if (!existsSync(folder)) { mkdirSync(folder, { recursive: true, mode: 0o700 }); folders.add(dirname(folder)); }
+    const staged = join(folder, `${files.length}.age`);
+    onStep(`stage ${target}`);
+    writeNewPrivateFile(staged, bytes);
+    folders.add(folder);
+    return staged;
+  };
   try {
-    for (const [index, plan] of planned.entries()) {
+    for (const plan of planned) {
       if (digestAt(plan.target) !== plan.old) throw new ChangeConflictError(plan.target);
-      if (plan.keepAs) {
-        const kept = digestAt(plan.keepAs);
-        if (kept === null) {
-          onStep(`keep ${plan.keepAs}`);
-          writeNewPrivateFile(plan.keepAs, readFileSync(plan.target));
-          if (digestAt(plan.keepAs) !== plan.old) throw new ChangeConflictError(plan.target);
-        } else if (kept !== plan.old) throw new ChangeConflictError(plan.keepAs);
-        folders.add(dirname(plan.keepAs));
-      }
-      let staged: string | null = null;
-      if (plan.bytes) {
-        const folder = stagingFolder(dirs, plan.target, op);
-        if (!existsSync(folder)) { mkdirSync(folder, { recursive: true, mode: 0o700 }); folders.add(dirname(folder)); }
-        staged = join(folder, `${index}.age`);
-        onStep(`stage ${plan.target}`);
-        writeNewPrivateFile(staged, plan.bytes);
-        folders.add(folder);
-      }
-      files.push({ staged, target: plan.target, keep_as: plan.keepAs ?? null, old_sha256: plan.old, new_sha256: plan.bytes ? sealedDigest(plan.bytes) : null });
+      if (!plan.keepAs) continue;
+      const there = digestAt(plan.keepAs);
+      if (there === plan.old) continue;
+      if (there !== null) throw new ChangeConflictError(plan.keepAs);
+      const bytes = readFileSync(plan.target);
+      if (sealedDigest(bytes) !== plan.old) throw new ChangeConflictError(plan.target);
+      files.push({ staged: stage(plan.keepAs, bytes), target: plan.keepAs, old_sha256: null, new_sha256: plan.old });
+    }
+    for (const plan of planned) {
+      files.push({ staged: plan.bytes ? stage(plan.target, plan.bytes) : null, target: plan.target, old_sha256: plan.old, new_sha256: plan.bytes ? sealedDigest(plan.bytes) : null });
     }
     onStep('sync staged');
     for (const folder of folders) flushDirectory(folder);
@@ -150,7 +163,7 @@ export function applyChange(dirs: CustodyDirs, kind: string, next: CustodyState,
   onStep('commit');
   writeState(dirs, { ...next, applying });
   onStep('committed');
-  return finishChange(dirs, { ...next, applying }).state;
+  return finishChange(dirs, { ...next, applying });
 }
 
 /** Where a recorded file is right now: at its final path, or still staged by a change that has not finished. */

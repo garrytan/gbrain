@@ -192,7 +192,15 @@ function readGlobalValues(argv: readonly string[]): { command: string | undefine
 const keyTakingCommandNamed = (argv: readonly string[]): boolean => KEY_TAKING_COMMANDS.has(readGlobalValues(argv).command ?? '');
 const unreadableGlobalFlag = (argv: readonly string[]): string | null => readGlobalValues(argv).values.find(([flag, value]) => !GLOBAL_VALUE_FLAGS[flag]!(value))?.[0] ?? null;
 
+/** `custody` checks its own words and answers in its own shape, so only what is read here is checked for it. */
+function refuseKeysIn(argv: readonly string[]): void {
+  const { command, values } = readGlobalValues(argv);
+  const { refuseTypedKeys } = require('./custody/typed-key.ts') as typeof import('./custody/typed-key.ts');
+  refuseTypedKeys(command === 'custody' ? values.flat() : argv);
+}
+
 export function parseGlobalFlags(argv: string[]): { cliOpts: CliOptions; rest: string[] } {
+  if (keyTakingCommandNamed(argv)) refuseKeysIn(argv);
   const unread = keyTakingCommandNamed(argv) ? unreadableGlobalFlag(argv) : null;
   if (unread) throw opError('invalid_params', `${unread} was given a value it does not take. The value is not shown, because this command handles keys.`, `Correct ${unread}, or leave it out. Keys are only read from a file or from standard input. If what you typed was a secret, it is now in your shell history: treat it as exposed.`);
   const cliOpts: CliOptions = { ...DEFAULT_CLI_OPTIONS };
