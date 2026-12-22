@@ -109,6 +109,20 @@ describe('trimQuotedReply keeps the sender\'s words around a quote (#13075)', ()
     }
   });
 
+  test('with nothing written above the header, an unmarked quote that holds an older reply is left out', () => {
+    for (const older of [`On Sun, Dec 20, 2026 at 9:00 AM Bob Example wrote:\n> First draft.`, '-----Original Message-----\nFrom: Bob\n> First draft.', '>', `-----Original Message-----\n> First draft.\n\n-- \nOwner`]) {
+      expect(trimQuotedReply(`${HEADER}\nCan you sign?\n\n${older}`)).toBe('');
+    }
+    expect(trimQuotedReply(`${HEADER}\nYes, approved.\n\n> On Sun, Dec 20, 2026 at 9:00 AM Bob Example wrote:\n>> Can you sign?`)).toBe('Yes, approved.');
+    expect(trimQuotedReply(`${HEADER}\nCan you sign?\n\n-----Original Message-----\nFrom: Bob\n> First draft.\n\nSigned and attached.`)).toContain('Signed and attached.');
+  });
+
+  test('a header with a date in a mail client\'s format and no time', () => {
+    expect(trimQuotedReply('Answers below.\n\nOn Mon, Dec 21, 2026, Alice Example wrote:\n> Can you sign?\n\nSigned today.')).toBe('Answers below.\n\nSigned today.');
+    const own = 'On Mon, Dec 21, 2026, I wrote:\n> I approve.\n\nI withdraw that approval.';
+    expect(trimQuotedReply(own)).toBe(own);
+  });
+
   test('a quote mark with nothing in it does not let an unmarked quote through', () => {
     expect(trimQuotedReply(`Sounds good!\n\n${HEADER}\nCan you send the contract?\n>`)).toBe('Sounds good!');
     expect(trimQuotedReply(`Sounds good!\n\n${HEADER}\n>\nApproved.`)).toBe('Sounds good!\n\nApproved.');
@@ -197,6 +211,13 @@ describe('HTML-only replies (#13075)', () => {
       expect(read(`<div>Sounds good!</div><div>${HTML_HEADER}</div><div>Can you send the contract?</div><blockquote class="gmail_quote">${empty}</blockquote>`)).toBe('Sounds good!');
     }
     expect(read(`<div>Thanks.</div><div>${HTML_HEADER}</div><blockquote type="cite"><img src="cid:1"></blockquote><div>Approved.</div>`)).toBe('Thanks.\n\nApproved.');
+    expect(read(`<div>${HTML_HEADER}</div><div>Approved.</div><blockquote type="cite"><img src="cid:1"></blockquote>`)).toBe('Approved.');
+    expect(read(`<div>${HTML_HEADER}</div><div>Can you sign?</div><blockquote type="cite"></blockquote>`)).toBe('');
+    expect(read('<p>One</p><blockquote><img src="cid:1"></blockquote><blockquote type="cite"><img src="cid:2"></blockquote><p>Two</p>')).toBe('One\n\nTwo');
+  });
+
+  test('Gmail: a header with a date and no time', () => {
+    expect(read(`<div>Answers below.</div><div class="gmail_attr">On Mon, Dec 21, 2026, Alice Example wrote:</div><blockquote class="gmail_quote">Can you sign?</blockquote><div>Signed today.</div>`)).toBe('Answers below.\n\nSigned today.');
   });
 
   test('CRLF line ends', () => {

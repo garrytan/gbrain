@@ -218,20 +218,23 @@ export function textAboveForward(text: string): string {
 }
 
 /**
- * Quoted lines start with this mark while a body is read. Both are
- * noncharacters, dropped from what a sender wrote before any line is marked, as
+ * Quoted lines start with this mark while a body is read, and a quoted picture
+ * leaves one of its own. All are noncharacters, dropped from what a sender wrote before any line is marked, as
  * is NUL, which page storage strips.
  */
 const QUOTED = '\uFDD0';
 const QUOTE_END = '\uFDD1';
-const withoutQuoteMarks = (text: string): string => text.replace(/[\0\uFDD0\uFDD1]/g, '');
+const PICTURE = '\uFDD2';
+const withoutQuoteMarks = (text: string): string => text.replace(/[\0\uFDD0-\uFDD2]/g, '');
 const isQuoted = (line: string): boolean => line.startsWith(QUOTED);
 
 const REPLY_HEADER = /^On .{4,80} wrote:$/;
-/** A mail client's reply header has at least two of a date, a time and an address; "On page 3 the auditor wrote:" has none. */
+/** A mail client's reply header has at least two of a date, a time, an address and a client's date format; "On page 3 the auditor wrote:" has none. */
 const HEADER_PARTS = [
   /\b(?:19|20)\d{2}\b|\d[/.-]\d{1,2}[/.-]\d|\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* \d{1,2}\b/,
   /\d:\d{2}/, /\S@\S/,
+  // "On Mon, Dec 21, 2026, Alice wrote:", as a client writes a date with no time.
+  /^On (?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), (?:[A-Z][a-z]{2} \d{1,2}|\d{1,2} [A-Z][a-z]{2}),? \d{4}\b(?!.* I wrote:$)/,
 ];
 const namesSender = (line: string): boolean => HEADER_PARTS.filter((part) => part.test(line)).length >= 2;
 const ORIGINAL_MESSAGE = /^-{2,}\s*Original Message\s*-{2,}$/i;
@@ -325,12 +328,12 @@ function quoteBlocksOnOwnLine(line: string): string[] {
 /** One HTML piece as text whose quoted lines are marked: those that start inside a quote block, and one that opens a block with no text. */
 function htmlPieceToLines(html: string, block: { open: boolean }): string {
   const read = (marks: string) => { for (const c of marks) block.open = c === QUOTED ? true : c === QUOTE_END ? false : block.open; };
-  const lines = tagsToText(html).split('\n').flatMap(quoteBlocksOnOwnLine).map((line) => {
+  const lines = tagsToText(html.replace(/<img\b/gi, `${PICTURE}<img`)).split('\n').flatMap(quoteBlocksOnOwnLine).map((line) => {
     const at = line.search(/[^\s\uFDD0\uFDD1]/);
     read(at < 0 ? line : line.slice(0, at));
     const mark = (at >= 0 ? block.open : line.includes(QUOTED)) ? QUOTED : '';
     if (at >= 0) read(line.slice(at));
-    return mark + withoutQuoteMarks(line).replace(/^[ \t]+/, '');
+    return mark + (mark && line.includes(PICTURE) ? PICTURE : '') + withoutQuoteMarks(line).replace(/^[ \t]+/, '');
   });
   return markPlainQuotes(collapseWhitespace(lines.join('\n')));
 }
@@ -412,36 +415,41 @@ function withoutReplyQuote(text: string): string {
 
 /** The lines without their marks. A mark alone on a line stood for a block with no text: no second blank line. */
 function unmarked(lines: string[]): string {
-  return lines.filter((l, i) => l !== QUOTED || (lines[i - 1]?.trim() !== '' && lines[i + 1]?.trim() !== '')).map(withoutQuoteMarks).join('\n').trim();
+  return lines.filter((l, i) => !isQuoted(l) || withoutQuoteMarks(l) !== '' || (lines[i - 1]?.trim() !== '' && lines[i + 1]?.trim() !== '')).map(withoutQuoteMarks).join('\n').trim();
 }
 
 /**
- * The unquoted lines under a reply header, blank runs folded. When the reply
- * was written above the quote, none if they are not the sender's: a signature,
- * which Gmail puts there, or a message whose client marked no quote but which
- * holds an older one that is marked.
+ * The unquoted lines under a reply header, blank runs folded: none when they are
+ * the signature Gmail puts below a quote, or a message whose client did not mark
+ * it as quoted. Text between the header and the first quoted line is such a
+ * message when an older header or separator follows it, or when nothing is
+ * quoted at all. With no text above the header it stays if an answer follows the
+ * last quoted line: then it may be the sender's too.
  */
 function ownLinesBelowHeader(tail: string[], repliedAbove: boolean): string[] {
+  const isOwn = (l: string): boolean => l.trim() !== '' && !isQuoted(l);
+  const last = tail.findLastIndex(isQuoted);
+  const answer = tail.slice(last + 1).find(isOwn);
+  const answered = answer !== undefined && !SIGNATURE_LINE.test(answer);
   const own: string[] = [];
-  for (const line of tail) {
+  for (const [i, line] of tail.entries()) {
     if (isQuoted(line)) continue;
-    if (ORIGINAL_MESSAGE.test(line.trim())) break;
+    if (ORIGINAL_MESSAGE.test(line.trim()) && !(i < last && answered)) break;
     if (line.trim() === '' && (own.at(-1) ?? '').trim() === '') continue;
     own.push(line);
   }
-  if (!repliedAbove || own.length === 0) return own;
+  if (own.length === 0 || (repliedAbove && SIGNATURE_LINE.test(own[0]!))) return [];
   const first = tail.findIndex((l) => isQuoted(l) && /[^\s>\uFDD0]/.test(l));
-  const isOwn = (l: string): boolean => l.trim() !== '' && !isQuoted(l);
-  // Text above a quote mark with nothing in it is the quote. Right under the header, such a mark stands for a picture.
-  if (first < 0 && tail.slice(0, Math.max(0, tail.findIndex(isQuoted))).some(isOwn)) return [];
   const direct = (first < 0 ? tail : tail.slice(0, first)).filter(isOwn);
   const olderHeader = (line: string | undefined): boolean => {
     const l = withoutQuoteMarks(line ?? '').replace(/^[\s>]+/, '').trim();
     if (ORIGINAL_MESSAGE.test(l) || isForwardSeparator(l) || /^From: .*\S@\S/.test(l)) return true;
     return namesSender(l) && (REPLY_HEADER.test(l) || (l.endsWith(':') && /\S@\S/.test(l)));
   };
-  if (SIGNATURE_LINE.test(own[0]!) || direct.some(olderHeader) || (direct.length > 0 && olderHeader(tail[first]))) return [];
-  return own;
+  // An empty mark right under the header quotes nothing, so the text below it is the sender's.
+  const nothingQuoted = first < 0 && tail.slice(0, Math.max(0, tail.findIndex(isQuoted))).some(isOwn);
+  const isUnmarkedQuote = nothingQuoted || direct.some(olderHeader) || (repliedAbove && direct.length > 0 && olderHeader(tail[first]));
+  return isUnmarkedQuote && (repliedAbove || !answered) ? [] : own;
 }
 
 // ── Message length ───────────────────────────────────────────────────────────
