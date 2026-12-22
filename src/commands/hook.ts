@@ -36,8 +36,6 @@
 
 import {
   chmodSync,
-  constants,
-  copyFileSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -78,7 +76,8 @@ import {
   segmentHash,
   sessionCorpusFileName,
 } from '../core/context/corpus-segments.ts';
-import { isOwnCorpusFolder, isOwnFolder, isOwnMark, openSessionCorpus } from '../core/context/corpus-source.ts';
+import { isOwnMark, keepCopy } from '../core/context/corpus-marks.ts';
+import { isOwnCorpusFolder, isOwnFolder, openSessionCorpus } from '../core/context/corpus-source.ts';
 import { hookLaneLabel, resolveSeat, seatReasonHint, writeSeatSidecar } from '../core/context/seat.ts';
 import { hookSpeakerDecision, type AncestorProcess } from '../core/context/session-speaker.ts';
 import { gateWritebackTurn, WRITEBACK_SKIP_REASONS } from '../core/facts/writeback-gate.ts';
@@ -1701,19 +1700,12 @@ function gcOldFiles(dir: string, maxAgeMs: number): void {
  * new version doesn't start with stays beside it under a name no sweep reads.
  */
 function keepReplacedText(file: string, next: string): void {
-  let current: string;
-  try { current = readFileSync(file, 'utf8'); } catch (e) {
+  let current: Buffer;
+  try { current = readFileSync(file); } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') return;
     throw e;
   }
-  if (next.startsWith(current)) return;
-  for (let n = 1; ; n++) {
-    const copy = `${file}.replaced-${segmentHash(current).slice(0, 12)}${n > 1 ? `-${n}` : ''}`;
-    try { copyFileSync(file, copy, constants.COPYFILE_EXCL); return; } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
-    }
-    if (readFileSync(copy, 'utf8') === current) return; // that copy may have been edited since
-  }
+  if (!Buffer.from(next).subarray(0, current.length).equals(current)) keepCopy(file, 'replaced');
 }
 
 // ── session-end [S3#2, G3, G15] ─────────────────────────────────────────────

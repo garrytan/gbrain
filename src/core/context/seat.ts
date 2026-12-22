@@ -24,6 +24,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
+import { isOwnMark } from './corpus-marks.ts';
 import { seatFileName } from './corpus-segments.ts';
 
 const SEAT_LABEL_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
@@ -169,6 +170,7 @@ export function writeSeatSidecar(
     first_seen: new Date().toISOString(),
   };
   const file = join(dir, seatFileName(sessionId));
+  if (!isOwnMark(file)) return reasons; // #13401: the user's own file has this name
   const tmp = `${file}.tmp-${process.pid}`;
   writeFileSync(tmp, JSON.stringify(record) + '\n', { mode: 0o600 });
   renameSync(tmp, file);
