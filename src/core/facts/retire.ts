@@ -25,11 +25,11 @@ export interface RetireFactsResult { retired: number; pages: string[]; failed: n
 export const connectorFactsSession = (sourceId: string, slug: string) => `connector:${sourceId}:${slug}`;
 
 /**
- * Whether the facts of a page about to be published as `markdown` still stand: messages were only added to it, and it is
- * longer than one extraction reads, so the coming extraction reads the added text alone (extraction-watermark.ts) and
- * would not bring back a retired fact. An edited or deleted line, or another visibility, retires them all.
+ * Whether the facts of a stored page still stand once `markdown` replaces it: items were only added (`onlyGrew`), and
+ * the page is longer than one extraction reads, so the coming extraction reads the added text alone
+ * (extraction-watermark.ts) and would not bring back a retired fact.
  */
-export async function factsOutliveUpdate(engine: BrainEngine, input: { sourceId: string; slug: string; relPath: string; markdown: string }): Promise<boolean> {
+export async function factsOutliveUpdate(engine: BrainEngine, input: { sourceId: string; slug: string; relPath: string; markdown: string; onlyGrew: (before: string, after: string) => boolean }): Promise<boolean> {
   const [{ MAX_TURN_TEXT_CHARS }, { stripProtectedFencesForLlmExtraction }, { parseMarkdown }] = await Promise.all([
     import('./extract.ts'), import('./durable-coverage.ts'), import('../markdown.ts')]);
   if (input.markdown.length <= MAX_TURN_TEXT_CHARS) return false;
@@ -37,12 +37,15 @@ export async function factsOutliveUpdate(engine: BrainEngine, input: { sourceId:
   if (!stored || isSegmentedPage(stored)) return false;
   const incoming = parseMarkdown(input.markdown, input.relPath);
   if (stored.frontmatter?.visibility !== incoming.frontmatter.visibility) return false;
-  const before = stripProtectedFencesForLlmExtraction(stored.compiled_truth ?? '').trimEnd();
   const after = stripProtectedFencesForLlmExtraction(incoming.compiled_truth);
-  if (after.length <= MAX_TURN_TEXT_CHARS || after.trimEnd().length <= before.length) return false;
-  const lines = after.split('\n');
-  let from = 0;
-  return before.split('\n').every(line => (from = lines.indexOf(line, from) + 1) > 0);
+  return after.length > MAX_TURN_TEXT_CHARS && input.onlyGrew(stripProtectedFencesForLlmExtraction(stored.compiled_truth), after);
+}
+
+/** After a page's facts were retired, its next extraction reads from the start again, even when the page still begins as it did. */
+export async function readFactsFromStart(engine: BrainEngine, sourceId: string, slug: string): Promise<void> {
+  const { readPageWatermark, setExtractionReceipt } = await import('../extraction-watermark.ts');
+  const { pageId } = await readPageWatermark(engine, sourceId, slug, 'facts_backstop');
+  if (pageId !== null) await setExtractionReceipt(engine, pageId, 'facts_backstop', null);
 }
 
 interface FactRow { id: number; row_num: number | null; source_markdown_slug: string | null; entity_slug: string | null }

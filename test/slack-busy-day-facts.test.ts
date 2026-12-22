@@ -171,9 +171,54 @@ for (const kind of testBackends()) describe(`a busy Slack day (${kind})`, () => 
     await sync();
     channel.messages.push(...talk(20, 40), say(40, LATE));
     await sync();
-    channel.messages[5] = { ...channel.messages[5]!, replies: [{ ...say(42, 'Thanks, noted.') }] };
+    channel.messages[5] = { ...channel.messages[5]!, replies: [{ ...say(42, 'Thanks, noted.\nI will tell the others.') }] };
     await sync();
     expect(await active()).toEqual([EARLY, LATE]);
+  });
+
+  scenario('unmanaged: a second edit that inserts a line inside a late message takes its old fact with it', async () => {
+    const { channel, sync, active } = await slackBrain(false);
+    channel.messages.push(say(0, EARLY), ...talk(1, 20));
+    await sync();
+    const late = (text: string, at: number): Message => ({ ...say(40, text), edited: { ts: slackTs(at) } });
+    channel.messages.push(...talk(20, 40), late(`${LATE}\nThat is final.`, NOW));
+    await sync();
+    expect(await active()).toEqual([EARLY, LATE]);
+    channel.messages[40] = late(`${LATE}\nThis was a mistake.\nThat is final.`, NOW + 60_000);
+    await sync();
+    expect(await active()).toEqual([EARLY]);
+  });
+
+  for (const managed of [true, false]) scenario(`${managed ? 'managed' : 'unmanaged'}: the last message is extended in the same sync that adds new ones, and the facts of the morning are read again`, async () => {
+    const { channel, sync, active } = await slackBrain(managed, { entityPage: managed });
+    channel.messages.push(say(0, EARLY), ...talk(1, 20));
+    await sync();
+    channel.messages[19] = { ...say(19, `${note(19)} Correction to follow.`), edited: { ts: slackTs(NOW) } };
+    channel.messages.push(...talk(20, 41));
+    const sent = await sync();
+    expect(sent.join('')).toContain(EARLY);
+    expect(await active()).toEqual([EARLY]);
+  });
+
+  scenario('unmanaged: a message ending in spaces does not make the next ones look like an edit', async () => {
+    const { channel, sync, active } = await slackBrain(false);
+    channel.messages.push(say(0, EARLY), ...talk(1, 19), say(19, 'Hello.  '));
+    await sync();
+    channel.messages.push(...talk(20, 41), say(41, LATE));
+    const sent = await sync();
+    expect(sent.join('')).not.toContain(EARLY);
+    expect(await active()).toEqual([EARLY, LATE]);
+  });
+
+  scenario('unmanaged: a channel that becomes private during a long day has the day read again from the start', async () => {
+    const { channel, sync, active } = await slackBrain(false);
+    channel.messages.push(say(0, EARLY), ...talk(1, 41));
+    await sync();
+    channel.isPrivate = true;
+    channel.messages.push(...talk(41, 43));
+    const sent = await sync();
+    expect(sent.join('')).toContain(EARLY);
+    expect(await active()).toEqual([EARLY]);
   });
 
   scenario('unmanaged: a day page written before this release reads on from where it stopped after its first update', async () => {

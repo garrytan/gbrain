@@ -337,7 +337,7 @@ src/core/facts/purge.ts	rewriteVersionBodies	sql	SEGW	lane 1e: segmented version
 src/core/facts/reconcile-watermark.ts	readFactsReconcileBacklog	sql	STREAM	
 src/core/facts/relink-publish.ts	prepareRelinkMutation	call:serializePageToMarkdown	SEGW	
 src/core/facts/relink-publish.ts	prepareRelinkMutation	field	SEGW	
-src/core/facts/retire.ts	factsOutliveUpdate	field	INLINE	#13176: compares a stored connector page with its next render to see that text was only added; a segmented page returns before its body is read, and its facts are retired as before
+src/core/facts/retire.ts	factsOutliveUpdate	field	INLINE	#13176: compares a stored Slack day page with its next render to see that messages were only added; a segmented page returns before its body is read, and its facts are retired as before
 src/core/facts/retire.ts	retireFactsFromPage	call:serializePageToMarkdown	INLINE	a segmented page is skipped (its rows counted failed) before its body is read
 src/core/facts/retire.ts	retireFactsFromPage	field	INLINE	a segmented page is skipped (its rows counted failed) before its body is read
 src/core/facts/subject-infer-write.ts	targetFenceClean	field	INLINE	the body materializedSnapshot read back within PAGE_MAX_BYTES on the managed path; a segmented page over the ceiling or on the unmanaged path is refused before any read

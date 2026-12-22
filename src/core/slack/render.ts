@@ -151,6 +151,18 @@ function messageLines(m: SlackMessage, users: Readonly<Record<string, SlackUser>
   return [`**${speaker}** (${anchorTime(m.ts)}): ${text}`, ...lines.slice(0, -1), `${lines.at(-1)}${edited}`];
 }
 
+/** A line break before a message this renderer wrote; a pasted line of the same shape is escaped (messageLines). */
+const MESSAGE_BREAK = /\n(?=\*\*.+?\*\* \(\d{4}-\d{2}-\d{2} \d{1,2}:\d{2} [AP]M\): )/;
+
+/** Whether a day's body `after` is `before` with whole messages added: every message of `before` is still there, unchanged and in order. */
+export function slackDayOnlyGrew(before: string, after: string): boolean {
+  const messages = (body: string) => body.split(MESSAGE_BREAK).map(message => message.trimEnd());
+  const old = messages(before);
+  const current = messages(after);
+  let from = 0;
+  return current.length > old.length && old.every(message => (from = current.indexOf(message, from) + 1) > 0);
+}
+
 export function renderSlackDay(input: SlackDayInput): string {
   const { channel, day } = input;
   const isPrivate = input.privateOnly || channel.isPrivate;
