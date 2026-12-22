@@ -108,6 +108,8 @@ const YEAR_RE = /^((?:circa|ca|c|about|around|approx|approximately)\.?\s*)?(\d{4
 const TIME_ON_PREFIX_RE = /^\d{1,2}:\d{2}\s*(?:am|pm)?\s+on\s+/i;
 /** A clock time in or after the date, with the offset or US zone name that may follow it. */
 const CLOCK_RE = /(?:^|[\s,T])(?:at\s+)?(\d{1,2}):(\d{2})(?::(\d{2})(\.\d+)?)?\s*(am|pm)?\s*(z|(?:utc|gmt)(?:[+-]\d{2}:?\d{2})?|[ecmp][sd]t|[+-]\d{2}:?\d{2})?(?=$|\s)/i;
+/** A zone after a date with no clock time ("May 1, 2026 PDT"): the day starts at that zone's midnight. */
+const ZONE_RE = /\s(utc|gmt|[ecmp][sd]t)$/i;
 const US_ZONES: Record<string, string> = { est: '-0500', edt: '-0400', cst: '-0600', cdt: '-0500', mst: '-0700', mdt: '-0600', pst: '-0800', pdt: '-0700' };
 
 type Day = Omit<WrittenDate, 'date' | 'other'> & { date: Date; other?: Date };
@@ -184,7 +186,13 @@ export function readWrittenDate(text: string, { timeZone, dateOrder }: DateReadi
   }
   const dated = trimmed.replace(TIME_ON_PREFIX_RE, '').replace(/\s*\([^()]*\)\s*$/, '');
   const clock = CLOCK_RE.exec(dated);
-  if (!clock) return readDay(dated, dateOrder);
+  if (!clock) {
+    const zone = ZONE_RE.exec(dated);
+    const day = zone && readDay(dated.slice(0, zone.index), dateOrder);
+    if (!day?.wholeDay) return readDay(dated, dateOrder);
+    const offset = US_ZONES[zone![1]!.toLowerCase()] ?? 'z';
+    return { ...day, date: at(day.date, offset), ...(day.other ? { other: at(day.other, offset) } : {}), settled: false };
+  }
   const day = readDay(`${dated.slice(0, clock.index)} ${dated.slice(clock.index + clock[0].length)}`.trim().replace(/,$/, ''), dateOrder);
   if (!day?.wholeDay) return day;
   const [, h, mi, sec, frac, half, zone] = clock;

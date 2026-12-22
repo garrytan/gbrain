@@ -75,6 +75,7 @@ describe('one reader for written dates', () => {
     expect(parseDateLoose('05.06.2024 10:30', 'Europe/Paris')?.toISOString()).toBe('2024-06-05T08:30:00.000Z');
     expect(parseDateLoose('June 5, 2024 10:30 PM', 'Europe/Paris')?.toISOString()).toBe('2024-06-05T20:30:00.000Z');
     expect(parseDateLoose('Wed Jun 05 2024 10:30:00 GMT+0200 (CEST)')?.toISOString()).toBe('2024-06-05T08:30:00.000Z');
+    expect(parseDateLoose('June 5, 2024 PDT', 'Europe/Rome')?.toISOString()).toBe('2024-06-05T07:00:00.000Z');
     expect(parseDateLoose('2024-06-05 10:30:00.123+00')?.toISOString()).toBe('2024-06-05T10:30:00.123Z');
   });
 
