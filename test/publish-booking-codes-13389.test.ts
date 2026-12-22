@@ -54,6 +54,16 @@ describe('a labelled booking code is masked and its label stays', () => {
     ['Invoice INV20231 is paid. Confirmation: QX7RT2', 'Invoice INV20231 is paid. Confirmation: on file'],
     ['| Confirmation | QX7RT2 |', '| Confirmation | on file |'],
     ['| Hotel | Confirmation | Nights |\n|---|---|---|\n| Alpha | QX7RT2 | 3 |\n| Beta | pending | 2 |', '| Hotel | Confirmation | Nights |\n|---|---|---|\n| Alpha | on file | 3 |\n| Beta | pending | 2 |'],
+    ['Confirmation: 123abc', 'Confirmation: on file'],
+    ['Confirmation: 12-abcd', 'Confirmation: on file'],
+    ['Confirmation: 12MARQ', 'Confirmation: on file'],
+    ['Confirmation: MARQ12', 'Confirmation: on file'],
+    ['Confirmation: 649st', 'Confirmation: on file'],
+    ['Confirmation: 1234-56', 'Confirmation: on file'],
+    ['| Confirmation | Notes |\n|---|---|\n| QX7RT2 | Confirmation: XK12PL |', '| Confirmation | Notes |\n|---|---|\n| on file | Confirmation: on file |'],
+    ['| Confirmation | Notes | Flight |\n|---|---|---|\n| QX7RT2 (confirmation number) | confirmation emailed | UA1234 |', '| Confirmation | Notes | Flight |\n|---|---|---|\n| on file (confirmation number) | confirmation emailed | UA1234 |'],
+    ['| Confirmation | Notes |\n|---|---|\n| QX7RT2 | conf123456 |\nConfirmation: XK12PL', '| Confirmation | Notes |\n|---|---|\n| on file | conf on file |\nConfirmation: on file'],
+    ['| Confirmation: QX7RT2 | Notes |\n|---|---|\n| Alpha | paid |', '| Confirmation: on file | Notes |\n|---|---|\n| Alpha | paid |'],
     ['Hotel booked, conf # ab12cd34.', 'Hotel booked, conf # on file.'],
     ['Hotel booked, conf 123456.', 'Hotel booked, conf on file.'],
     ['conf123456', 'conf on file'],
@@ -75,6 +85,11 @@ describe('ordinary words are not codes', () => {
     'CONFIRMATION LETTER',
     'The order confirmation arrived on Monday.',
     'The confirmation number arrived on Monday.',
+    'Confirmation required: 24-hour notice',
+    'Confirmation: OpenTable',
+    'Confirmation: 12MAR',
+    'Confirmation: phone 5550100123',
+    '| CONFIRMATION | ADDRESS |\n|---|---|\n| pending | 1 Alpha Street |',
     'Confirmation of the 3-night stay for $12500.',
     'Confirmation of GPT-5 results.',
     'Conf call at 10:30 with 12 people.',
@@ -85,6 +100,11 @@ describe('ordinary words are not codes', () => {
 describe('a line whose code is not certain stops the command', () => {
   for (const text of [
     'Confirmation: qxkrtm',
+    'Confirmation: QxKrTm',
+    'XKQPLM (confirmation number)',
+    'Confirmation via 7234567890',
+    '| Confirmation | QX7RT2 |\n|---|---|\n| Hotel | Alpha |',
+    '| Confirmation | Notes |\n|---|---|\n| pending | https://air.example/confirmation/QX7RT2 |',
     'Confirmation for Alice Example QX7RT2',
     'CONFIRMATION XKQPLM',
     'QX7RT2 is my confirmation number',
@@ -97,7 +117,7 @@ describe('a line whose code is not certain stops the command', () => {
       const error = refusal(text);
       expect(error.code).toBe('confirmation_required');
       expect(error.message).toMatch(/line \d+/);
-      expect(error.message).not.toMatch(/QX7RT2|XK12PL|XKQPLM|qxkrtm/);
+      expect(error.message).not.toMatch(/QX7RT2|XK12PL|XKQPLM|qxkrtm|7234567890/i);
     });
   }
 
@@ -132,7 +152,7 @@ describe('gbrain publish', () => {
     return { text: readFileSync(join(dir, name), 'utf8'), stderr: stderr.join('\n') };
   }
   const unlocked = (html: string) => {
-    const value = (key: string) => JSON.parse(new RegExp(`window\\.${key} = (.*);`).exec(html)![1]!) as string;
+    const value = (key: string) => JSON.parse(html.split(`window.${key} = `)[1]!.split(';\n')[0]!) as string;
     return decryptContent({ version: Number(value('__ENC_V')), iterations: Number(value('__PBKDF2_ITER')), salt: value('__SALT'), iv: value('__IV'), ciphertext: value('__CT') }, 'invented-pass');
   };
 

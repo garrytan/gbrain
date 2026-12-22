@@ -34,15 +34,22 @@ const URL = /\b(?:https?:\/\/|www\.)[^\s<>"')\]]+/gi;
 const ITEM = /(?<url>\b(?:https?:\/\/|www\.)[^\s<>"')\]]+)|(?<skip>[\w.+-]+@[\w-]+\.[\w.-]+|&#?\w+;)|(?<tag><\/?[A-Za-z][^<>]*>)|(?<token>[A-Za-z0-9]+(?:\\?[-–_.][A-Za-z0-9]+)*)/g;
 const SPACED_CODE = /[A-Z0-9]{2,}(?:[ \u00a0][A-Z0-9]{2,})+(?![A-Za-z0-9-])/y;
 
-const MONTH = '(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*';
-const NOT_A_CODE = [
-  /^\d{4}[-–.]\d{1,2}(?:[-–.]\d{1,2}(?:T\d{2})?)?$/, /^\d{1,2}[-–.]\d{1,2}[-–.](?:\d{2}|\d{4})$/, new RegExp(`^\\d{1,2}[-–.]?${MONTH}(?:[-–.]?\\d{2,4})?$`, 'i'),
-  new RegExp(`^${MONTH}[-–.]?\\d{1,2}$`, 'i'), /^v?\d+(?:\.\d+)+$/i, /^\d{1,3}(?:[a-z]{1,4})?(?:-[a-z]+)*$/, /^\d{1,2}[-–]\d{1,2}$/,
-];
+const MONTH = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
+const DAY = '(?:0?[1-9]|[12]\\d|3[01])';
+const UNIT = '(?:am|pm|x|k|m|km|mi|h|hrs?|hours?|mins?|minutes?|secs?|seconds?|d|days?|nights?|w|wks?|weeks?|months?|y|yrs?|years?|persons?|people|guests?|adults?|pax|stars?|ways?|beds?|rooms?|stops?|pages?|parts?|steps?|digits?|characters?|chars?)';
+const NOT_A_CODE = new RegExp(`^(?:${[
+  `(?:19|20)\\d{2}[-–.]\\d{1,2}(?:[-–.]${DAY}(?:T\\d{2})?)?`, `${DAY}[-–.]${DAY}[-–.](?:\\d{2}|\\d{4})`, `${DAY}[-–.]?${MONTH}(?:[-–.]?\\d{2,4})?`,
+  `${MONTH}[-–.]?${DAY}`, 'v?\\d+(?:\\.\\d+)+', `\\d{1,3}(?:-?${UNIT}(?:-[a-z]+)*)?`, '\\d{1,2}(?:st|nd|rd|th)(?:-[a-z]+)*', '\\d{1,2}[-–]\\d{1,2}',
+].join('|')})$`, 'i');
 /** "flight UA1234", "room 1204": a number that has its own name. */
 const NAMED_NUMBER = /\b(?:flight|flights|train|seat|room|suite|gate|terminal|table|phone|tel|floor|unit|zip|page|on|via)\s*[:#]?\s*$/i;
-const NUMBER_SHAPE = /^(?:[A-Z]{0,2}\d{1,5}[A-Z]?|\d{6,})$/;
+const NUMBER_SHAPE = /^[A-Z]{0,2}\d{1,5}[A-Z]?$/;
 const FLIGHT_SHAPE = /^[A-Z]{2}\d{1,4}$/;
+
+/** "Marriott", "OpenTable": a name. "QxRtPl" is not written like one. */
+const BRAND = /^(?:[A-Z][a-z]{2,})+$/;
+/** What follows a code written as "QXRTPL (confirmation number)". */
+const IN_BRACKETS = /^conf(?:irmation)?\b[.\s#]*(?:numbers?|codes?|no\.?)?\s*\)/i;
 
 /** The text between two words says that the second is the value of the first. */
 const LABELLED = /[:#=]\s*[`*_"'([]*$/;
@@ -54,8 +61,9 @@ const isCapitals = (token: string) => /^[A-Z]+(?:\\?[-–_.][A-Z]+)*$/.test(toke
 const holdsCode = (text: string) => text.split(/[^A-Za-z0-9]+/).some(part => /^\d{6,}$/.test(part) || /^[A-Z]{6,}$/.test(part) || (part.length >= 5 && /\d/.test(part) && /[A-Za-z]/.test(part)));
 
 function isNamedOrPlainNumber(token: string, before: string, after: string): boolean {
-  if (NOT_A_CODE.some(shape => shape.test(token))) return true;
+  if (NOT_A_CODE.test(token)) return true;
   if (NUMBER_SHAPE.test(token) && NAMED_NUMBER.test(before)) return true;
+  if (/^[\d-]{6,}$/.test(token) && /\b(?:phone|tel)\s*[:#]?\s*$/i.test(before)) return true;
   return /^\d+$/.test(token) && (/[$€£¥]\s*[\d,]*$/.test(before) || /^(?:[,.]\d+)*\s*(?:%|usd\b|eur\b|gbp\b)/i.test(after));
 }
 
@@ -137,7 +145,7 @@ class Line {
       if (/^(?:is|was|are|numbers?|codes?|references?)$/i.test(token)) state.explicit = true;
       return;
     }
-    if (state.mode === 'direct' && size >= 5 && /^[a-z]+$/.test(token) && !isOrdinary(token) && (state.below ? alone : state.explicit)) this.unsure(at);
+    if (state.mode === 'direct' && size >= 5 && /^[A-Za-z]+$/.test(token) && !BRAND.test(token) && !isOrdinary(token) && (state.below ? alone : state.explicit)) this.unsure(at);
     if (state.mode === 'direct' && ORDINARY.has(token.toLowerCase()) && /^\s*:/.test(this.text.slice(at + token.length))) return;
     state.mode = 'far';
   }
@@ -161,34 +169,57 @@ class Line {
   }
 
   /** A code can stand before its label in the same sentence: "QX7RT2 is my confirmation number". */
-  scanBefore(to: number, masked: boolean): void {
+  scanBefore(to: number, masked: boolean, from = 0): void {
     const segment = this.text.slice(0, to);
-    const sentence = [...segment.matchAll(/[.!?;]\s/g)].at(-1)?.index ?? 0;
+    const sentence = Math.max(from, [...segment.matchAll(/[.!?;]\s/g)].at(-1)?.index ?? 0);
     for (const item of segment.matchAll(ITEM)) {
       const token = item.groups!.token;
       if (!token || item.index < sentence) continue;
       const at = item.index;
+      if (this.edits.some(edit => at >= edit.start && at < edit.end)) continue;
       const rest = segment.slice(at + token.length);
       if (lettersOnly(token)) {
-        if (isCapitals(token) && alnum(token).length >= 5 && /^[`*_"')\]]*\s+(?:is|was)\b/.test(rest)) this.unsure(at);
+        if (isCapitals(token) && alnum(token).length >= 5 && (/^[`*_"')\]]*\s+(?:is|was)\b/.test(rest) || (/^[`*_"')\]]*\s*\($/.test(rest) && IN_BRACKETS.test(this.text.slice(to))))) this.unsure(at);
       } else if (alnum(token).length >= 5 && !(masked && FLIGHT_SHAPE.test(token)) && !isNamedOrPlainNumber(token, segment.slice(Math.max(0, at - 24), at), rest.slice(0, 8))) this.unsure(at);
+    }
+  }
+
+  /** A column title beside "Confirmation" that reads like a code: the first row of a list of facts written as a table. */
+  scanTitle(from: number, to: number): void {
+    for (const item of this.text.slice(from, to).matchAll(ITEM)) {
+      const token = item.groups!.token;
+      if (!token || alnum(token).length < 5) continue;
+      if (lettersOnly(token) ? isCapitals(token) && !/\bCONF/.test(this.text) : !isNamedOrPlainNumber(token, this.text.slice(from, from + item.index), '')) this.unsure(from + item.index);
     }
   }
 }
 
 const isTableRule = (line: string | undefined) => line !== undefined && line.includes('|') && line.includes('-') && /^[\s|:-]+$/.test(line);
 
+interface Cell { start: number; end: number }
 /** The cells of a table row as offsets, without its outer pipes. */
-function cells(row: string): { start: number; end: number }[] {
+function cells(row: string): Cell[] {
   const pipes = [...row.matchAll(/(?<!\\)\|/g)].map(match => match.index);
   const edges = [...(row.trimStart().startsWith('|') ? [] : [-1]), ...pipes, ...(row.trimEnd().endsWith('|') ? [] : [row.length])];
   return edges.slice(1).map((end, i) => ({ start: edges[i]! + 1, end }));
+}
+
+/** Where `code` stands in `text` as a word of its own, or -1. Capitals matter only in a code of letters. */
+function positionOf(code: string, text: string): number {
+  const fold = (value: string) => /\d/.test(code) ? value.replace(/[A-Z]+/g, capitals => capitals.toLowerCase()) : value;
+  const [needle, haystack] = [fold(code), fold(text)];
+  for (let at = haystack.indexOf(needle); at >= 0; at = haystack.indexOf(needle, at + 1)) {
+    if (!/[A-Za-z0-9]/.test((haystack[at - 1] ?? '') + (haystack[at + needle.length] ?? ''))) return at;
+  }
+  return -1;
 }
 
 export function maskBookingCodes(text: string): MaskedBookingCodes {
   if (!/conf/i.test(text)) return { text, uncertain: [] };
   const lines = text.split('\n').map(line => new Line(line));
   let carried: { state: Scan; skipBlank: boolean } | null = null;
+  /** The confirmation columns of the table being read. */
+  let columns: number[] | null = null;
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
@@ -200,16 +231,17 @@ export function maskBookingCodes(text: string): MaskedBookingCodes {
       return { start: match.index, end: match.index + match[0].length + designator.length, designator };
     }).filter((label, n, all) => !urls.some(url => label.start >= url.start && label.start < url.end) && (n === 0 || label.start >= all[n - 1]!.end));
 
-    if (labels.length && line.text.includes('|') && isTableRule(lines[i + 1]?.text)) {
-      const columns = cells(line.text).flatMap((cell, n) => labels.some(label => label.start >= cell.start && label.start < cell.end) ? [n] : []);
-      for (i += 2; i < lines.length && lines[i]!.text.includes('|'); i++) {
-        const row = cells(lines[i]!.text);
-        for (const n of columns) if (row[n]) lines[i]!.scan(row[n].start, row[n].end, { mode: 'direct', explicit: true, below: false, masked: false });
-      }
-      i--;
-      carried = null;
-      continue;
+    const heads = labels.length > 0 && line.text.includes('|') && isTableRule(lines[i + 1]?.text);
+    if (columns && !heads && !line.text.includes('|')) columns = null;
+    const row: Cell[] | null = heads || columns ? cells(line.text) : null;
+    const cellOf = (at: number): Cell | undefined => row?.find(cell => at >= cell.start && at < cell.end);
+    if (row && heads) {
+      columns = row.flatMap((cell, n) => labels.some(label => cellOf(label.start) === cell) ? [n] : []);
+      row.forEach((cell, n) => { if (!columns!.includes(n)) line.scanTitle(cell.start, cell.end); });
+    } else if (row) {
+      for (const n of columns!) if (row[n]) line.scan(row[n].start, row[n].end, { mode: 'direct', explicit: true, below: false, masked: false });
     }
+    if (row) carried = null;
 
     if (carried) {
       if (!line.text.trim()) {
@@ -224,11 +256,15 @@ export function maskBookingCodes(text: string): MaskedBookingCodes {
       let masked = false;
       let state!: Scan;
       labels.forEach((label, n) => {
-        state = line.scan(label.end, labels[n + 1]?.start ?? line.text.length, { mode: 'direct', explicit: label.designator !== '', below: false, masked: false });
+        const cell = cellOf(label.start);
+        const alone = cell && !heads && !/[A-Za-z0-9]/.test(line.text.slice(label.end, cell.end));
+        const to = Math.min(labels[n + 1]?.start ?? line.text.length, cell && !alone ? cell.end : line.text.length);
+        state = line.scan(label.end, to, { mode: 'direct', explicit: label.designator !== '', below: false, masked: false });
         masked ||= state.masked;
+        if (cell) line.scanBefore(label.start, state.masked, Math.max(cell.start, labels[n - 1]?.end ?? 0));
       });
-      line.scanBefore(labels[0]!.start, masked);
-      if (state.mode === 'direct') {
+      if (!row) line.scanBefore(labels[0]!.start, masked);
+      if (!row && state.mode === 'direct') {
         const bare = !/[A-Za-z0-9]/.test(line.text.slice(0, labels[0]!.start));
         carried = { state: { ...state, below: true }, skipBlank: bare || /[:#=]\W*$/.test(line.text) };
       }
@@ -245,8 +281,7 @@ export function maskBookingCodes(text: string): MaskedBookingCodes {
   const shown = lines.map(line => line.shown());
   // A code masked in one place must not stay readable in another.
   for (const code of new Set(codes)) {
-    const elsewhere = new RegExp(`(?<![A-Za-z0-9])${code.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9])`, /\d/.test(code) ? 'i' : '');
-    shown.forEach((line, i) => { if (elsewhere.test(line)) lines[i]!.unsure(elsewhere.exec(lines[i]!.text)!.index); });
+    shown.forEach((text, i) => { if (positionOf(code, text) >= 0) lines[i]!.unsure(positionOf(code, lines[i]!.text)); });
   }
   return { text: shown.join('\n'), uncertain: lines.filter(line => line.doubt !== null).map(line => ({ line: line.text, before: line.shown(line.doubt!) })) };
 }
