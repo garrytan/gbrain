@@ -10,6 +10,7 @@
 ### Known limits
 - One read of new messages covers the first 8,000 characters from the first new line and the newest 8,000. Text between them is not read.
 - A reply in an earlier thread of a long day sends the messages after it to the model again, in at most two calls.
+- A day whose earlier text was not fully read, for example after a sync with `--no-extract`, is read again whole at its next message, in at most 16 calls.
 - A day first imported at more than 8,000 characters is read at its start only.
 - An edited day over about 128,000 characters is read at its start and its newest part.
 - A Slack day written before this release counts as edited at its first update, so it is read again once.

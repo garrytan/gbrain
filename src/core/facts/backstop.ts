@@ -773,7 +773,10 @@ async function runPipeline(
       pageFrontmatter: parsedPage.frontmatter,
       observationDate: resolveObservationDate({ slug: parsedPage.slug, frontmatter: parsedPage.frontmatter }),
     },
-    { ...ctx, ...(slackDay ? { stillSaid: async () => (await readPageWatermark(ctx.engine, ctx.sourceId, parsedPage.slug, 'facts_backstop')).movedAt === movedAt } : {}), ...(windowKey ? { segmentedWindowKey: windowKey } : {}) },
+    { ...ctx, ...(slackDay ? { stillSaid: async () => {
+      const now = await ctx.engine.getPage(parsedPage.slug, { sourceId: ctx.sourceId });
+      return now !== null && stripProtectedFencesForLlmExtraction(now.compiled_truth) === extractableBody && (now.frontmatter.visibility !== 'private' || parsedPage.frontmatter?.visibility === 'private');
+    } } : {}), ...(windowKey ? { segmentedWindowKey: windowKey } : {}) },
     abortSignal,
   );
   const complete = (r: PipelineResult) => !r.skipped_reason && !abortSignal?.aborted && !r.refused?.length && !r.fence_refused;

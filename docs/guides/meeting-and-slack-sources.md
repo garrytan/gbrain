@@ -230,6 +230,10 @@ rename, never their path.
   text from the first new line on is read. That takes at most two model calls: the
   first 8,000 characters from that line, and the newest 8,000 when there is more.
   Text between those two is not read.
+  Two cases count as an edit instead, so the whole day is read again (next point). One is
+  a day whose earlier text was not fully read, for example after a sync with
+  `--no-extract`. The other is a day with public facts that a new read would store as
+  private, for example after `facts.default_visibility` changed.
 - **Longer days with an edited or deleted message:** the day's facts are retired as
   for a short day, and the whole day is read again, one model call for each part of up
   to 8,000 characters and at most 16. Beyond about 128,000 characters, the first part

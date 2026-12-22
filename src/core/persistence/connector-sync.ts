@@ -1436,7 +1436,7 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
   if (ready.observedRevision !== (snapshot?.revision ?? null)) throw connectorPublicationRefusal('revision_conflict', 'The connector page changed during preparation.', row,
     `Page ${row.slug} in ${row.source_id} changed while this connector write was being prepared.`);
   const project = await prepareCanonicalProjections(engine, ready.parsedPage, row.slug, row.source_id, snapshot, 'preserving');
-  const slackDay = p.connector === 'slack' && !ready.noop && snapshot ? await planSlackDayFacts(engine, snapshot.page, ready.parsedPage) : null;
+  const slackDay = p.connector === 'slack' && !ready.noop && snapshot ? await planSlackDayFacts(engine, snapshot.page, ready.parsedPage, true) : null;
   // #9552: the publication outbox queues the page's fact extraction, as it does for a page write.
   const facts = ready.noop || p.noExtract || !factsConnector(p.connector) ? undefined
     : await prepareFactsBackstop(engine, row, ready.parsedPage, snapshot, ready.segmented !== undefined).catch((): FactsBackstopStatus => ({ skipped: 'backstop_error' }));

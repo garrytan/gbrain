@@ -13,25 +13,32 @@ import { slackDayOnlyGrew } from './render.ts';
 export interface SlackDayFacts {
   /** The day's facts still stand. */
   stay: boolean;
-  /** The source's newest fact before the update; a managed worker may read the new text before the old facts are retired. */
-  newestFact: number;
   /** Says where the next extraction starts. A managed brain runs it in the publication, any other right after the import. */
   record(db: BrainEngine): Promise<void>;
 }
 
 /** Call it before the update is stored. Null when the source has no such day yet. */
-export async function planSlackDayFacts(engine: BrainEngine, before: Page | null, after: Pick<Page, 'compiled_truth' | 'frontmatter'>): Promise<SlackDayFacts | null> {
-  const [{ probeDerivedCoverageSchemaSql }, { readPageWatermark, restartFactsReadAfter }, { stripProtectedFencesForLlmExtraction: strip }, { MAX_TURN_TEXT_CHARS }] = await Promise.all([
-    import('../engine-sql/derived-coverage.ts'), import('../extraction-watermark.ts'), import('../facts/durable-coverage.ts'), import('../facts/extract.ts')]);
+export async function planSlackDayFacts(engine: BrainEngine, before: Page | null, after: Pick<Page, 'compiled_truth' | 'frontmatter' | 'type'>, managed: boolean): Promise<SlackDayFacts | null> {
+  const [{ probeDerivedCoverageSchemaSql }, { readPageWatermark, restartFactsReadAfter }, { stripProtectedFencesForLlmExtraction: strip }, { MAX_TURN_TEXT_CHARS }, { originAccessRestricted, resolveDefaultVisibility, tightenToStoredPage }, { hasWiderFactFromPage }] = await Promise.all([
+    import('../engine-sql/derived-coverage.ts'), import('../extraction-watermark.ts'), import('../facts/durable-coverage.ts'), import('../facts/extract.ts'),
+    import('../facts/visibility.ts'), import('../facts/retire.ts')]);
   if (!before || !await probeDerivedCoverageSchemaSql(engine).catch(() => false)) return null;
-  const [{ newest }] = await engine.executeRaw<{ newest: string }>('SELECT COALESCE(max(id), 0) AS newest FROM facts WHERE source_id = $1', [before.source_id]) as [{ newest: string }];
   const old = strip(before.compiled_truth ?? ''), text = strip(after.compiled_truth);
   const { stored } = await readPageWatermark(engine, before.source_id, before.slug, 'facts_backstop');
   const wasRead = stored?.sha256 === createHash('sha256').update(old, 'utf8').digest('hex');
   const becamePrivate = after.frontmatter.visibility === 'private' && before.frontmatter?.visibility !== 'private';
+  // Facts stay only while a new read would show them to as many readers. A restriction the owner set is on the stored page only.
+  const narrower = async () => {
+    let bound = false, isPrivate = await resolveDefaultVisibility(engine) === 'private';
+    for (const { type, frontmatter } of [before, after]) {
+      bound ||= await originAccessRestricted(engine, before.source_id, before.slug, frontmatter ?? {});
+      isPrivate ||= bound || await tightenToStoredPage(engine, before.source_id, 'world', { slug: before.slug, type, frontmatter }) === 'private';
+    }
+    return hasWiderFactFromPage(engine, before.source_id, before.slug, { private: isPrivate, bound, managed });
+  };
   const stay = wasRead && !before.deleted_at && !becamePrivate && !isSegmentedPage(before) && Buffer.byteLength(after.compiled_truth, 'utf8') <= PAGE_INLINE_MAX_BYTES
-    && text.length > MAX_TURN_TEXT_CHARS && slackDayOnlyGrew(old, text);
-  return { stay, newestFact: Number(newest), record: db => restartFactsReadAfter(db, Number(before.id), stay ? sharedLines(old, text) : '') };
+    && text.length > MAX_TURN_TEXT_CHARS && slackDayOnlyGrew(old, text) && !await narrower();
+  return { stay, record: db => restartFactsReadAfter(db, Number(before.id), stay ? sharedLines(old, text) : '') };
 }
 
 /** What both texts begin with: `before` itself when the new messages all follow it, else the lines up to the first new one. */

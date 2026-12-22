@@ -23,6 +23,7 @@ import { factsExtractionEntry } from '../src/commands/doctor/checks/knowledge-he
 import { MinionQueue } from '../src/core/minions/queue.ts';
 import { makeFactsAbsorbHandler } from '../src/core/minions/handlers/facts-absorb.ts';
 import { operationsByName } from '../src/core/operations.ts';
+import { ManagedConnectorSync } from '../src/core/persistence/connector-sync.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { slackApi } from '../src/core/slack/client.ts';
 import { runSlackSync } from '../src/core/slack/slack-source.ts';
@@ -424,6 +425,132 @@ for (const kind of testBackends()) describe(`a busy Slack day (${kind})`, () => 
     expect(await active()).toEqual([EARLY, HIRED, LATE].sort());
   });
 
+  scenario('managed: a read of the old text that ends just before its channel becomes private leaves no filed fact open', async () => {
+    const { id, channel, sync, runJobs } = await slackBrain(true, { entityPage: true });
+    channel.messages.push(say(0, EARLY), ...talk(1, 5));
+    await sync({ hold: true });
+    channel.isPrivate = true;
+    let ran = 0;
+    const importMarkdown = ManagedConnectorSync.prototype.importMarkdown;
+    restore.push(() => { ManagedConnectorSync.prototype.importMarkdown = importMarkdown; });
+    ManagedConnectorSync.prototype.importMarkdown = async function (...args) {
+      ManagedConnectorSync.prototype.importMarkdown = importMarkdown;
+      await runJobs();
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+      await engine.executeRaw(`UPDATE facts SET visibility='world' WHERE source_id=$1`, [id]);
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+      ran = (await engine.executeRaw('SELECT id FROM facts WHERE source_id=$1 AND expired_at IS NULL', [id])).length;
+      return importMarkdown.apply(this, args);
+    };
+    await sync({ noExtract: true });
+    expect(ran).toBe(1);
+    expect(await engine.executeRaw(`SELECT fact FROM facts WHERE source_id=$1 AND expired_at IS NULL AND visibility='world'`, [id])).toEqual([]);
+  });
+
+  for (const managed of [true, false]) scenario(`${managed ? 'managed' : 'unmanaged'}: public facts of a long day do not outlive a change of the default to private`, async () => {
+    const { id, channel, sync, active } = await slackBrain(managed, { entityPage: true });
+    await engine.setConfig('facts.default_visibility', 'world');
+    try {
+      channel.messages.push(say(0, EARLY), ...talk(1, 41));
+      await sync();
+      expect(await engine.executeRaw(`SELECT visibility FROM facts WHERE source_id=$1 AND expired_at IS NULL`, [id])).toEqual([{ visibility: 'world' }]);
+      await engine.setConfig('facts.default_visibility', 'private');
+      channel.messages.push(say(41, LATE));
+      await sync();
+      expect(await active()).toEqual([EARLY, LATE]);
+      expect(await engine.executeRaw(`SELECT DISTINCT visibility FROM facts WHERE source_id=$1 AND expired_at IS NULL`, [id])).toEqual([{ visibility: 'private' }]);
+    } finally {
+      await engine.setConfig('facts.default_visibility', 'private');
+    }
+  });
+
+  scenario('managed: public facts of a long day do not outlive a page the owner made private', async () => {
+    const { id, channel, sync } = await slackBrain(true, { entityPage: true });
+    await engine.setConfig('facts.default_visibility', 'world');
+    try {
+      channel.messages.push(say(0, EARLY), ...talk(1, 41));
+      await sync();
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+      await engine.executeRaw(`UPDATE pages SET frontmatter=frontmatter || '{"visibility":"private"}' WHERE source_id=$1 AND type='slack'`, [id]);
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+      channel.messages.push(say(41, LATE));
+      await sync();
+      expect(await engine.executeRaw(`SELECT fact FROM facts WHERE source_id=$1 AND expired_at IS NULL AND visibility='world'`, [id])).toEqual([]);
+    } finally {
+      await engine.setConfig('facts.default_visibility', 'private');
+    }
+  });
+
+  scenario('unmanaged: public facts of a long day do not outlive a change to private that stopped before it retired them', async () => {
+    const { id, channel, sync, intercept } = await slackBrain(false);
+    await engine.setConfig('facts.default_visibility', 'world');
+    try {
+      channel.messages.push(say(0, EARLY), ...talk(1, 41));
+      await sync();
+      channel.isPrivate = true;
+      const stop = intercept(sql => sql.includes('SELECT id,row_num,source_markdown_slug,entity_slug FROM facts'), () => { throw new Error('stopped'); }, Infinity);
+      await sync({ noExtract: true }).catch(() => {});
+      stop();
+      expect(await engine.executeRaw(`SELECT fact FROM facts WHERE source_id=$1 AND expired_at IS NULL AND visibility='world'`, [id])).toHaveLength(1);
+      channel.messages.push(say(41, LATE));
+      await sync();
+      expect(await engine.executeRaw(`SELECT fact FROM facts WHERE source_id=$1 AND expired_at IS NULL AND visibility='world'`, [id])).toEqual([]);
+    } finally {
+      await engine.setConfig('facts.default_visibility', 'private');
+    }
+  });
+
+  scenario('unmanaged: when the start of the next read cannot be stored, the old facts are still retired', async () => {
+    const { channel, sync, active, intercept } = await slackBrain(false);
+    channel.messages.push(say(0, EARLY), ...talk(1, 41));
+    await sync();
+    channel.messages[0] = { ...say(0, CORRECTED), edited: { ts: slackTs(NOW) } };
+    intercept(sql => sql.startsWith('INSERT INTO page_extraction_state') && sql.includes('clock_timestamp()'), () => { throw new Error('synthetic storage failure'); }, 1);
+    await sync().catch(() => {});
+    await sync();
+    expect(await active()).not.toContain(EARLY);
+  });
+
+  scenario('managed: a read that starts while the old facts are being retired stores what it finds', async () => {
+    const { id, channel, sync, active, intercept, model, runJobs } = await slackBrain(true, { entityPage: true });
+    channel.messages.push(say(0, EARLY), ...talk(1, 5));
+    await sync();
+    channel.messages[0] = { ...say(0, CORRECTED), edited: { ts: slackTs(NOW) } };
+    let release = () => {};
+    const retired = new Promise<void>(done => { release = done; });
+    let reading: Promise<void> | undefined;
+    intercept(sql => sql.includes('SELECT id,row_num,source_markdown_slug,entity_slug FROM facts'), async () => {
+      await new Promise<void>(asked => { model.during = async () => { asked(); await retired; }; reading = runJobs(); });
+    }, 1, 'after');
+    await sync({ hold: true });
+    release();
+    expect(reading).toBeDefined();
+    await reading!;
+    expect(await active()).toEqual([CORRECTED]);
+    expect(await engine.executeRaw(`SELECT s.outcome, s.watermark_bytes::int AS bytes FROM page_extraction_state s JOIN pages p ON p.id=s.page_id AND p.type='slack' WHERE p.source_id=$1 AND s.pipeline='facts_backstop'`, [id]))
+      .toEqual([{ outcome: 'covered_populated', bytes: 0 }]);
+  });
+
+  for (const managed of [true, false]) scenario(`${managed ? 'managed' : 'unmanaged'}: long messages after a short start are all read`, async () => {
+    const { channel, sync, active } = await slackBrain(managed);
+    const long = (i: number) => say(i, `Item ${i}. ${'The usual weekly numbers were read out. '.repeat(108)}`);
+    channel.messages.push(say(0, note(0)));
+    await sync();
+    channel.messages.push(long(1), say(2, EARLY), long(3), long(4));
+    await sync();
+    expect(await active()).toEqual([EARLY]);
+  });
+
+  for (const managed of [true, false]) scenario(`${managed ? 'managed' : 'unmanaged'}: a long edited day made of long messages is read whole`, async () => {
+    const { channel, sync, active } = await slackBrain(managed);
+    const long = (i: number) => say(i, `Item ${i}. ${'The usual weekly numbers were read out. '.repeat(108)}`);
+    channel.messages.push(long(0), say(1, EARLY), ...Array.from({ length: 16 }, (_, i) => long(i + 2)), say(18, LATE));
+    await sync();
+    channel.messages[3] = { ...long(3), text: 'Never mind.', edited: { ts: slackTs(NOW) } };
+    expect((await sync()).length).toBeLessThanOrEqual(FULL_READ_WINDOW_LIMIT);
+    expect(await active()).toEqual([EARLY, LATE].sort());
+  });
+
   scenario('unmanaged: an edited day over 128,000 characters is read at both ends, its middle keeps no facts', async () => {
     const { channel, sync, active, bodyLength } = await slackBrain(false);
     const long = (i: number) => say(i, `${i}: ${'the harbor office asked again for the numbers. '.repeat(75)}`);
@@ -652,7 +779,7 @@ for (const kind of testBackends()) describe(`a busy Slack day (${kind})`, () => 
     await sync();
     channel.messages[0] = edited(0, CORRECTED);
     let stopped = 0;
-    const stop = intercept(sql => sql.startsWith('INSERT INTO page_extraction_state') && sql.includes('clock_timestamp()'), () => { stopped++; throw new Error('stopped'); }, Infinity);
+    const stop = intercept(sql => sql.includes('SELECT id,row_num,source_markdown_slug,entity_slug FROM facts'), () => { stopped++; throw new Error('stopped'); }, Infinity);
     await sync({ noExtract: true }).catch(() => {});
     stop();
     expect(stopped).toBeGreaterThan(0);

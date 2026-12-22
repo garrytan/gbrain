@@ -34,15 +34,15 @@ const records = (row: SegmentDerivationRow | undefined): WindowRecord[] => {
 const sha = (text: string) => createHash('sha256').update(text).digest('hex');
 const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString('hex');
 
-/** Consecutive windows of at most \`cap\` characters covering \`text\`, cut after a newline when one falls in the window, never inside a surrogate pair. */
-export function lineWindows(text: string, cap: number): string[] {
+/** Consecutive windows of at most \`cap\` characters covering \`text\`, cut after a newline when one falls in the window (past its first \`fill\` characters), never inside a surrogate pair. */
+export function lineWindows(text: string, cap: number, fill = 0): string[] {
   const out: string[] = [];
   let start = 0;
   while (start < text.length) {
     let end = Math.min(text.length, start + cap);
     if (end < text.length) {
       const newline = text.lastIndexOf('\n', end - 1);
-      if (newline >= start) end = newline + 1;
+      if (newline >= start + fill) end = newline + 1;
       else if (text.charCodeAt(end - 1) >= 0xd800 && text.charCodeAt(end - 1) <= 0xdbff) end--;
     }
     out.push(text.slice(start, end));
@@ -62,11 +62,15 @@ export const NEW_TEXT_WINDOW_LIMIT = 2;
 export function slackDayParts(body: string, readBytes: number, planned: ExtractionPlan): { texts: string[]; plan: ExtractionPlan } | null {
   if (planned.mode !== 'tail' || !planned.truncated) return null;
   const text = Buffer.from(body, 'utf8').subarray(readBytes).toString('utf8');
-  const [first, ...rest] = lineWindows(text, MAX_TURN_TEXT_CHARS).filter(part => part.trim());
   const whole = readBytes === 0;
-  const skipped = rest.length > (whole ? FULL_READ_WINDOW_LIMIT : NEW_TEXT_WINDOW_LIMIT) - 1;
+  const limit = whole ? FULL_READ_WINDOW_LIMIT : NEW_TEXT_WINDOW_LIMIT;
+  const windows = (fill?: number) => lineWindows(text, MAX_TURN_TEXT_CHARS, fill).filter(part => part.trim());
+  const byLine = windows();
+  // Long messages leave parts cut at a line end half empty; when that takes too many, each part is filled.
+  const [first, ...rest] = byLine.length > limit ? windows(MAX_TURN_TEXT_CHARS) : byLine;
+  const skipped = rest.length > limit - 1;
   // After new text only the planned newest part follows: the last part counted from the start can be a few lines.
-  const texts = [first!, ...(!skipped ? rest : whole ? rest.slice(1 - FULL_READ_WINDOW_LIMIT) : [planned.text])];
+  const texts = [first!, ...(!skipped ? rest : whole ? rest.slice(1 - limit) : [planned.text])];
   const read = texts.join('');
   return { texts, plan: { ...planned, mode: whole ? 'full' : 'tail', text: read, truncated: skipped ? { ...planned.truncated, processed_chars: read.length, total_chars: text.length } : null } };
 }

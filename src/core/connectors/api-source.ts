@@ -369,7 +369,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   const { relPath } = page;
   const slug = slugifyPath(relPath);
   let markdown = page.markdown;
-  const slackDay = ctx.tag === 'slack' ? await planSlackDayFacts(engine, await engine.getPage(slug, { sourceId }), parseMarkdown(markdown, relPath)) : null;
+  const slackDay = ctx.tag === 'slack' ? await planSlackDayFacts(engine, await engine.getPage(slug, { sourceId }), parseMarkdown(markdown, relPath), !!managed) : null;
   let status: 'imported' | 'skipped';
   let created: boolean;
   let unchangedContent = false;
@@ -544,13 +544,12 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
 
 /** What an update means for the page's facts: they are retired, but a Slack day that only gained messages keeps them. */
 async function settleUpdatedFacts(ctx: ConnectorPublishCtx, slug: string, reason: string, slackDay: SlackDayFacts | null): Promise<void> {
-  // A managed publication recorded it itself (connector-sync.ts).
-  if (!ctx.managed) await slackDay?.record(ctx.engine);
-  if (slackDay?.stay) return;
-  const retired = await retireFactsFromPage(ctx.engine, { sourceId: ctx.sourceId, slug, reason, managed: !!ctx.managed, ...(ctx.managed && slackDay ? { through: slackDay.newestFact } : {}) });
+  // A managed publication recorded where the next read starts (connector-sync.ts).
+  if (slackDay?.stay) return ctx.managed ? undefined : slackDay.record(ctx.engine);
+  const retired = await retireFactsFromPage(ctx.engine, { sourceId: ctx.sourceId, slug, reason, managed: !!ctx.managed });
   ctx.summary.factsRetired += retired.retired;
-  // A worker may have read the new text meanwhile and stored no copy of a fact it still found: the day is read once more.
-  if (ctx.managed && retired.retired) await slackDay?.record(ctx.engine);
+  // A worker that read the new text meanwhile may have dropped a fact as a copy of one retired here: the day's next update reads it whole.
+  if (!ctx.managed || retired.retired) await slackDay?.record(ctx.engine);
 }
 
 /**
@@ -630,7 +629,7 @@ export async function flushStagedConnectorGit(
   const { importFromContent } = await import('../import-file.ts');
   for (const w of writes) {
     await w.onStage?.('committed');
-    const slackDay = ctx.tag === 'slack' ? await planSlackDayFacts(ctx.engine, await ctx.engine.getPage(w.slug, { sourceId: ctx.sourceId }), parseMarkdown(w.markdown, w.relPath)) : null;
+    const slackDay = ctx.tag === 'slack' ? await planSlackDayFacts(ctx.engine, await ctx.engine.getPage(w.slug, { sourceId: ctx.sourceId }), parseMarkdown(w.markdown, w.relPath), false) : null;
     const result = await importFromContent(ctx.engine, w.slug, w.markdown, {
       noEmbed: true,
       sourceId: ctx.sourceId,
