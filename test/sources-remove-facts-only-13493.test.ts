@@ -172,6 +172,18 @@ for (const backend of backends) describe(`[${backend}] sources_remove on a sourc
     expect(await count('sources')).toBe(0);
   });
 
+  test('a folder that holds only its OWNER.json and README needs the confirmation, so they are not left behind', async () => {
+    await engine().executeRaw(`UPDATE sources SET config = '{"kind":"imessage"}'::jsonb WHERE id = $1`, [SOURCE]);
+    const [{ incarnation }] = await engine().executeRaw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources WHERE id = $1', [SOURCE]) as [{ incarnation: string }];
+    await writeOwnedState(engine(), SOURCE, 'imessage', { incarnation, push_urls: [], files: { 'OWNER.json': 'blob-example', 'README.md': 'blob-example' } });
+    const { body } = await call(false);
+    expect(await count('sources')).toBe(1);
+    expect(body).toMatchObject({ code: 'confirmation_required' });
+    expect(body.message).toContain('2 files in its folder');
+    expect((await call(false, { confirm_destructive: true })).isError).toBe(false);
+    expect(await count('sources')).toBe(0);
+  });
+
   test('contact facts on people\'s pages need the confirmation', async () => {
     await engine().executeRaw(`UPDATE sources SET config = '{"kind":"apple-contacts"}'::jsonb WHERE id = $1`, [SOURCE]);
     const { id } = await engine().insertFact({ fact: 'Works at widget-co.', kind: 'fact', entity_slug: 'people/bob-example', source: `apple-contacts:${SOURCE}`, visibility: 'world' }, { source_id: 'default' });

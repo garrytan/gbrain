@@ -1027,7 +1027,7 @@ async function countRemoval(engine: BrainEngine, id: string): Promise<{ pages: n
  * facts on people's pages. Those pages can lie outside a remote caller's sources, so it learns that there are facts, not how many.
  */
 async function countRemovalElsewhere(engine: BrainEngine, id: string, opts: { keepStorage?: boolean; remote?: boolean }): Promise<string | null> {
-  const files = opts.keepStorage ? 0 : await (await import('./owned-folder/remove.ts')).previewOwnedRemoval(engine, id);
+  const files = opts.keepStorage ? 0 : await (await import('./owned-folder/remove.ts')).countOwnedFiles(engine, id);
   const [src] = await engine.executeRaw<{ kind: string | null }>("SELECT config->>'kind' AS kind FROM sources WHERE id = $1", [id]);
   const facts = src?.kind === 'apple-contacts' ? await (await import('./apple-contacts/person-facts.ts')).countPersonFacts(engine, id) : 0;
   return [files && `${files} files in its folder`, facts && `${opts.remote === false ? `${facts} ` : ''}contact facts on people's pages`].filter(Boolean).join(', ') || null;

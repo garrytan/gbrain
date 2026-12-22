@@ -93,6 +93,11 @@ export async function previewOwnedRemoval(engine: Exec, sourceId: string): Promi
   return record ? dayFiles(record.owned) : 0;
 }
 
+/** Every file recorded in the source's folder, its OWNER.json and README included: left behind, they block a later source with the same id. */
+export async function countOwnedFiles(engine: Exec, sourceId: string): Promise<number> {
+  return Object.keys((await ownedRecord(engine, sourceId))?.owned.files ?? {}).length;
+}
+
 /**
  * A page write through the page door (put_page, edit_page, append_page, delete_page, restore_page, tags, timeline,
  * takes, links) into a source whose pages are files in its owned folder is refused: the next sync would put the
