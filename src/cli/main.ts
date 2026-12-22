@@ -2856,7 +2856,7 @@ export function printOpHelp(op: OperationMeta, invokedName?: string) {
       const prefix = isPos ? `  <${key}>` : `  --${key.replace(/_/g, '-')}`;
       console.log(`${prefix.padEnd(28)} ${def.description || ''}${req}`);
     }
-    if (op.name === 'put_page') console.log(require('./help/put-input.ts').PUT_INPUT_HELP);
+    if (op.name === 'put_page') console.log(require('./put-input-help.ts').PUT_INPUT_HELP);
     if (op.name === 'edit_page') console.log("  --edits-file               Read edits JSON array from file or '-' for stdin.\n  --section-file             Read section JSON object from file or '-' for stdin.");
   }
   const examples = OP_HELP_EXAMPLES[op.name];

@@ -7,3 +7,5 @@
 - `idempotency_conflict` on a `put_page` or `capture` tells the caller who made the first write which revision it saved, while the page is still at that revision. On the brain host it prints the command that replaces a cut page with the whole text, and that command stops if anyone has changed the page since. Two different writes under one request ID are still refused (#13374).
 - `gbrain put` and `gbrain capture` refuse UTF-8 text that stops in the middle of a character, which used to be saved with a replacement character. Text in other encodings is handled as before (#13374).
 - The webhook runner in the `webhook-transforms` skill passes the hash of each page it saves, and the `perplexity-research` and `research-compendium` skills save pages from a file instead of a pipe (#13374).
+
+<!-- behavior-change: put_refuses_cut_text_13374 -->
