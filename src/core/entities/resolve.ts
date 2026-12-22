@@ -179,11 +179,17 @@ async function referenceText(engine: BrainEngine, source_id: string, raw: string
   if (!/^(?:\S*[^/\s])\.mdx?$/i.test(trimmed)) return trimmed;
   const base = trimmed.replace(/\.mdx?$/i, '').replace(/^(?:\.?\/)+/, '');
   if (base.includes('/')) return base;
-  const names = [...new Set([slugify(base), fallbackSlugify(base) ?? '', normalizeSlug(base)])].filter(name => name.includes('-'));
+  const names = [...new Set([fallbackSlugify(base) ?? '', normalizeSlug(base)])].filter(name => name.includes('-'));
   const own = [base, ...names.flatMap(name => NAME_KEY_PAGE_DIRS.map(dir => `${dir}/${name}`))];
   const found = await selectLiveSlugs(engine, source_id, own, ctx);
   if (found.length === 1) return found[0].slug;
-  return found.length > 1 && slugify(base) === fallbackSlugify(base) ? base : trimmed;
+  return found.length > 1 && matchToken(`${base}.md`) ? base : trimmed;
+}
+
+/** The ASCII token names are matched by. Empty for a markdown file name that loses letters in it (`設計.md`, `김-min.md`): what is left names something else. */
+function matchToken(raw: string): string {
+  const token = slugify(raw);
+  return /\.mdx?$/i.test(raw) && token !== fallbackSlugify(raw) ? '' : token;
 }
 
 /**
@@ -642,11 +648,11 @@ async function tryAliasExact(engine: BrainEngine, source_id: string, raw: string
  * this gate only fires for short first-name-shaped tokens.
  */
 function isBareName(raw: string): boolean {
-  if (raw.includes('/') || /\.mdx?$/i.test(raw)) return false;
+  if (raw.includes('/')) return false;
   // One-token input. Whitespace-tokenize: "Alice" → 1, "Alice Example" → 2.
   const tokens = raw.trim().split(/\s+/).filter(Boolean);
   if (tokens.length !== 1) return false;
-  const slug = slugify(raw);
+  const slug = matchToken(raw);
   if (!slug) return false;
   // Reject hyphenated multi-token slugs like "alice-example" — those
   // should hit the exact-slug or fuzzy path, not prefix expansion.
@@ -662,7 +668,7 @@ async function findExactBasenameCandidates(
   raw: string,
   ctx: NormalizedResolveCtx = normalizeResolveOpts(),
 ): Promise<Array<{ slug: string }>> {
-  const token = slugify(raw);
+  const token = matchToken(raw);
   if (raw.includes('/') || !token.includes('-')) return [];
   let rows: Array<{ slug: string }>;
   assertCutoffSqlCapable(engine, ctx.beforeDate);
@@ -827,7 +833,7 @@ export async function resolveStrictEntityReference(
   const token = slugify(trimmed);
   // #12451: a one-word name matches a page's whole basename only when the caller explicitly named the entity;
   // inferred subjects keep the multi-word rule so bare prose words never attach to a page.
-  if (!trimmed.includes('/') && (token.includes('-') || (opts.wholeWordBasename === true && token !== ''))) {
+  if (!trimmed.includes('/') && matchToken(trimmed) && (token.includes('-') || (opts.wholeWordBasename === true && token !== ''))) {
     const basename = await pick(await live(BASENAME_DIRS.map(dir => `${dir}/${token}`)), 'basename');
     if (basename) return basename;
   }
@@ -881,7 +887,7 @@ export async function entityReferenceCandidates(
   const ctx = normalizeResolveOpts(opts, false);
   assertCutoffSqlCapable(engine, ctx.beforeDate);
   const trimmed = await referenceText(engine, source_id, raw, ctx);
-  const token = slugify(trimmed);
+  const token = matchToken(trimmed);
   if (!token) return [];
   const aliases = await aliasHitSlugs(engine, source_id, trimmed, ctx).catch(err => { rethrowCapabilityRefusal(err); return [] as string[]; });
   const prefixed = (await findPrefixCandidates(engine, source_id, token, ctx)).map(c => c.slug);

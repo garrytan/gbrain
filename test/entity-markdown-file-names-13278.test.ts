@@ -146,8 +146,24 @@ for (const backend of testBackends()) describe(`an entity named by a markdown fi
       expect((await resolveStrictEntityReference(engine, sourceId, name, { sameName: true, wholeWordBasename: true })).slug).toBe(slug);
       expect(await remember(`${name} moved to the archive`, name)).toMatchObject({ entity_slug: slug });
     }
+  });
+
+  test('letters a file name would lose are never dropped to match another page', async () => {
+    await page('companies/md', 'MD', 'company');
+    await page('people/min-md', 'Min MD', 'person');
+    await page('people/김-min', '김 Min', 'person');
     await page('projects/김-min', '김 Min', 'project');
-    expect((await resolveEntitySlugWithSource(engine, sourceId, '김-min.md'))?.slug).not.toBe('people/min-example');
+    await savedFact('Acme Example ships in May', 'orgs/acme-example');
+    for (const name of ['東京-acme-example.md', '김-min.md', './김-min.md', '設計.md', '김-md.md', '東京-alice-example.mdx']) {
+      const found = await resolveEntitySlugWithSource(engine, sourceId, name);
+      expect(found).toEqual({ slug: found!.slug, source: 'fallback_slugify' });
+      expect(await resolveEntitySlug(engine, sourceId, name)).toBe(found!.slug);
+      expect((await resolveStrictEntityReference(engine, sourceId, name, { sameName: true, wholeWordBasename: true })).slug).toBeNull();
+      expect((await recall(name)).filter(f => f !== `${name.replace(/^\.\//, '')} was printed`)).toEqual([]);
+      const fact = `${name} was printed`;
+      const saved = await remember(fact, name);
+      if (!saved.refused) expect(await keysOf(fact)).toEqual([found!.slug]);
+    }
   });
 
   test('a page a remote caller cannot read never changes what recall by file name returns', async () => {
