@@ -5,7 +5,7 @@ important: security
 **A restored backup keeps each source's `owner_only` setting.**
 
 ### Fixed
-- `gbrain backup restore` keeps `owner_only` on every source it detaches, iMessage and Apple Contacts sources included, and keeps an `extract_atoms` opt-out. Releases up to v0.60.881.0 dropped both. The detached connector still stays off, on PGLite and on the Rust engine.
+- `gbrain backup restore` keeps `owner_only` on every source it detaches, iMessage and Apple Contacts sources included, and keeps an `extract_atoms` opt-out. Releases up to v0.60.881.0 dropped both. Before this fix, anyone else with access to the restored brain could read those pages. The detached connector still stays off, on PGLite and on the Rust engine.
 - `gbrain sources add` with an id that is already taken no longer suggests removing the source first, which deletes its pages.
 
 ### Do this if you restored a backup with an earlier release
