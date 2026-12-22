@@ -1754,9 +1754,9 @@ More: [docs/guides/repair.md#managed-sync-orphans](../../docs/guides/repair.md#m
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| One encrypted credential file is missing or altered. Other credentials keep working. | A file is used only when it is exactly the one this store recorded. | Keep this machine and every backup. Try the previous version or an older bundle. | host_admin | `gbrain doctor --json` | 1 | no |
+| One encrypted credential file is missing or altered. Other credentials keep working. | A file is used only when it is exactly the one this store recorded. | Keep this machine and every backup. Preview gbrain custody restore with a backup that holds it: it changes nothing and prints the exact steps. | host_admin | `gbrain doctor --json` | 1 | no |
 
-Reasons: `missing`, `altered`, `older_copy`, `unknown_copy`.
+Reasons: `missing`, `altered`, `older_copy`, `unknown_copy`, `file_in_the_way`.
 
 <a id="custody_exists"></a>
 ### custody_exists
@@ -1856,7 +1856,9 @@ Reasons: `missing`, `unsafe_permissions`, `not_regular`, `other_owner`, `mismatc
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| The credentials were restored, but some output files were not written. | The encrypted copies are committed before any plain file is written. | The encrypted copies are safe. Run the get command shown for each outstanding file. | host_admin | `gbrain doctor --json` | 1 | no |
+| Credentials were restored, but something is still missing: the readable files, or part of the folder or backup they came from. | Everything that opens is saved first, and what is missing is named. | What was restored is safe. Run the get command shown for each outstanding file. | host_admin | `gbrain doctor --json` | 1 | no |
+
+Reasons: `readable_files`, `folder_incomplete`, `source_incomplete`.
 
 <a id="custody_restore_unproven"></a>
 ### custody_restore_unproven
@@ -1870,9 +1872,9 @@ Reasons: `missing`, `unsafe_permissions`, `not_regular`, `other_owner`, `mismatc
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| The credential store's record is missing, damaged or not private. | gbrain stops rather than treat a damaged store as an empty one. | Restore into a fresh GBRAIN_HOME, and keep the damaged folder. | host_admin | `gbrain doctor --json` | 1 | no |
+| The credential store's record is missing, damaged or not private. | gbrain stops rather than treat a damaged store as an empty one. | Run gbrain custody init --start-over --use-existing. It moves the damaged store aside, unchanged, and prints the folder to restore from. | host_admin | `gbrain doctor --json` | 1 | no |
 
-Reasons: `unsafe_permissions`, `missing`, `malformed`, `check_failed`.
+Reasons: `unsafe_permissions`, `missing`, `malformed`, `check_failed`, `other_credentials_folder`.
 
 <a id="custody_stdin_tty"></a>
 ### custody_stdin_tty
