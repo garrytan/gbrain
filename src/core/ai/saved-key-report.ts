@@ -187,9 +187,10 @@ export async function providerKeyReport(provider: string, env: Env, engine?: Bra
   const source = sourceOf(p, env, cfg);
   const status = savedKeyStatuses().find(s => s.provider === provider)!;
   const used_for = await usesOf(p, cfg, engine);
+  const saved_key = SWITCH[status.state];
   return {
     provider, display_name: p.name, key_in_use: IN_USE[source.kind], env_var_name: source.kind === 'env' ? source.variable : null,
-    saved_key: SWITCH[status.state], saved_key_note: noteFor(status, source),
+    saved_key, saved_key_note: noteFor(status, source),
     used_for, background_jobs: jobsOf(used_for), sources: 'all', spending_limits: await limitsOf(used_for, engine),
   };
 }

@@ -2,7 +2,7 @@
  * A saved provider key stops everywhere when its owner stops it, goes only to an address its owner set, and stays out of
  * error text: the paths outside the plain gateway call. Made-up keys and a stand-in provider on localhost only.
  */
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, setSystemTime, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -114,12 +114,14 @@ describe('an expiry date', () => {
   test('stops a running process when it passes, with no change to the file', async () => {
     await withEnv(env(), async () => {
       writeConfig({ ...VOYAGE, provider_base_urls: { voyage: `${url()}/v1` } });
-      await save('voyage', KEY_A, new Date(Date.now() + 1500).toISOString());
+      await save('voyage', KEY_A, new Date(Date.now() + 60_000).toISOString());
       configureGateway(buildGatewayConfig(loadConfig()!));
       await embed(['garden']);
       expect(sent()).toEqual([KEY_A]);
-      await Bun.sleep(1600);
-      await expect(embed(['meadow'])).rejects.toThrow('is past the expiry date');
+      setSystemTime(new Date(Date.now() + 61_000));
+      try {
+        await expect(embed(['meadow'])).rejects.toThrow('is past the expiry date');
+      } finally { setSystemTime(); }
       expect(sent()).toEqual([]);
     });
   });
