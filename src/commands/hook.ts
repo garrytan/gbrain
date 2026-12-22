@@ -76,7 +76,7 @@ import {
   segmentHash,
   sessionCorpusFileName,
 } from '../core/context/corpus-segments.ts';
-import { openSessionCorpus } from '../core/context/corpus-source.ts';
+import { capturedCorpusFiles, openSessionCorpus } from '../core/context/corpus-source.ts';
 import { hookLaneLabel, resolveSeat, seatReasonHint, writeSeatSidecar } from '../core/context/seat.ts';
 import { hookSpeakerDecision, type AncestorProcess } from '../core/context/session-speaker.ts';
 import { gateWritebackTurn, WRITEBACK_SKIP_REASONS } from '../core/facts/writeback-gate.ts';
@@ -1949,9 +1949,10 @@ async function hookSessionEnd(io: HookIo): Promise<number> {
           }
         }
         const retentionMs = corpusRetentionDays(cfg) * 24 * 60 * 60 * 1000;
+        const captured = capturedCorpusFiles(root, await resolveHome()); // #13401: a folder the user chose holds their files too
         for (const gcDir of [dir, root]) { // the spool and the legacy top level
-          gcCorpusTurnFiles(gcDir, retentionMs); // [G15]; un-ingested turns kept longer (E-N1)
-          gcCorpusArtifacts(gcDir, retentionMs, [CORPUS_INGESTED_SUFFIX, CORPUS_CLAIM_SUFFIX, CORPUS_PROGRESS_SUFFIX, CORPUS_PROGRESS_LOCK_SUFFIX, HARVEST_RECEIPT_SUFFIX, CORPUS_FAILURE_SUFFIX], [dir, root]); // #6611
+          gcCorpusTurnFiles(gcDir, retentionMs, Date.now(), captured); // [G15]; un-ingested turns kept longer (E-N1)
+          gcCorpusArtifacts(gcDir, retentionMs, [CORPUS_INGESTED_SUFFIX, CORPUS_CLAIM_SUFFIX, CORPUS_PROGRESS_SUFFIX, CORPUS_PROGRESS_LOCK_SUFFIX, HARVEST_RECEIPT_SUFFIX, CORPUS_FAILURE_SUFFIX], [dir, root], captured); // #6611
         }
       }
     }

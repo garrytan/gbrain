@@ -30,7 +30,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import type { WindowTurn } from './entity-salience.ts';
 import type { CorpusFileStat, CorpusProgress } from './corpus-windows.ts';
@@ -149,6 +149,9 @@ export const SESSION_SOURCE_LOCK_SUFFIX = '.source.lock';
 export function sessionSourceFileName(sessionId: string): string {
   return `${safeIdComponent(sessionId)}${SESSION_SOURCE_SUFFIX}`;
 }
+
+/** Every file that belongs to a session rather than to one of its corpus files. */
+export const SESSION_SIDECAR_SUFFIXES = [SEAT_SIDECAR_SUFFIX, SPEAKER_SIDECAR_SUFFIX, SESSION_SOURCE_SUFFIX, SESSION_SOURCE_LOCK_SUFFIX, '.ledger.json'];
 
 /** A seat sidecar written ahead of its corpus file is never reaped inside
  * this window (the writer renames the corpus file within seconds). */
@@ -862,16 +865,18 @@ export function corpusBacklog(dir: string, retentionMs: number, now = Date.now()
  * extracting (no sidecar, a non-terminal skip such as `chat_unavailable`
  * #6786, windows still pending, or rewritten since) stays until
  * `CORPUS_UNINGESTED_RETENTION_FACTOR` x `retentionMs` (E-N1); one held by a deterministic failure
- * (corpusFailureHeld, #9279) is never extracted until a retry, so it stays. Best-effort per file; never throws.
+ * (corpusFailureHeld, #9279) is never extracted until a retry, so it stays. `captured` (capturedCorpusFiles, corpus-source.ts) limits
+ * it to files the capture wrote, in a folder that also holds the user's own. Best-effort per file; never throws.
  */
-export function gcCorpusTurnFiles(dir: string, retentionMs: number, now = Date.now()): void {
+export function gcCorpusTurnFiles(dir: string, retentionMs: number, now = Date.now(), captured?: (dir: string, name: string) => boolean): void {
   try {
     for (const name of readdirSync(dir)) {
-      if (!name.endsWith('.txt')) continue;
+      if (!name.endsWith('.txt') || captured?.(dir, name) === false) continue;
       const p = join(dir, name);
       try {
-        const age = now - statSync(p).mtimeMs;
-        if (age <= retentionMs) continue;
+        const stat = lstatSync(p);
+        const age = now - stat.mtimeMs;
+        if (age <= retentionMs || !stat.isFile()) continue; // a capture is never a link
         const finished = corpusFileFinished(corpusFileCompletion(p, name));
         const ageLimit = finished ? retentionMs : retentionMs * CORPUS_UNINGESTED_RETENTION_FACTOR;
         if (age > ageLimit && (finished || !corpusFailureHeld(readCorpusFailure(p)))) rmSync(p, { force: true });
@@ -893,13 +898,14 @@ export function gcCorpusTurnFiles(dir: string, retentionMs: number, now = Date.n
  * #6611: a session is live while a `.txt` of it exists in ANY of
  * `liveSessionDirs` (the hook passes the spool and the legacy top level: the
  * source record is always frozen into the spool, a legacy session's `.txt`
- * lives in the top level).
+ * lives in the top level). `captured` as for gcCorpusTurnFiles.
  */
 export function gcCorpusArtifacts(
   dir: string,
   maxAgeMs: number,
   sidecarSuffixes: string[],
   liveSessionDirs: string[] = [dir],
+  captured?: (dir: string, name: string) => boolean,
 ): void {
   try {
     const cutoff = Date.now() - maxAgeMs;
@@ -908,6 +914,7 @@ export function gcCorpusArtifacts(
       try { return d === dir ? names : readdirSync(d); } catch { return []; }
     }).filter((n) => n.endsWith('.txt')).map(corpusFileSessionId));
     for (const name of names) {
+      if (captured?.(dir, name) === false) continue;
       const p = join(dir, name);
       try {
         const perSession = [SEAT_SIDECAR_SUFFIX, SPEAKER_SIDECAR_SUFFIX, SESSION_SOURCE_SUFFIX].find((suffix) => name.endsWith(suffix));

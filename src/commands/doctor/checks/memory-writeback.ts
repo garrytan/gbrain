@@ -41,7 +41,7 @@ import { readVerbUsage } from '../../../core/verbs/usage-log.ts';
 import { readClientOpUsage } from '../../../core/mcp-usage.ts';
 import { OPENCLAW_COMPACT_EVENT, readHeartbeatTail } from '../../../core/context/hook-heartbeat.ts';
 import { CORPUS_UNINGESTED_RETENTION_FACTOR, CORPUS_UNRESOLVED_STAMP, CORPUS_WINDOW_FAILURE_CAP, corpusBacklog, corpusFileAwaitsExtraction, corpusFileSessionId, corpusFileStamp, corpusFailureHeld, corpusSpoolDir, isCorpusSourceStamp, listCorpusFailures, parseWbFileName, readCorpusFailure } from '../../../core/context/corpus-segments.ts';
-import { listCorpusSourceHolds, readSessionSource, type SessionSourceRecord } from '../../../core/context/corpus-source.ts';
+import { capturedCorpusFiles, listCorpusSourceHolds, readSessionSource, type SessionSourceRecord } from '../../../core/context/corpus-source.ts';
 import { readHarnessReceiptState } from '../../../core/bootstrap/format.ts';
 import { mutedFirstRunDecisionsNotice } from '../../../core/onboard/mcp-onboarding.ts';
 import {
@@ -223,6 +223,10 @@ function missingSourceFiles(
   return out;
 }
 
+function corpusFileNames(dir: string): string[] {
+  try { return readdirSync(dir); } catch { return []; }
+}
+
 /** #10105: computes extractable corpus backlog excluding files whose recorded source was removed (counted separately under source_missing). */
 function filteredCorpusBacklog(
   dir: string,
@@ -272,13 +276,19 @@ async function corpusBacklogProblem(engine: BrainEngine, fileCfg: ReturnType<typ
   const spoolGone = missingSourceFiles(knownSourceIds, dir, 'spool', days * DAY_MS, now, sessionCache);
   const top = filteredCorpusBacklog(dir, days * DAY_MS, now, topGone.names);
   const spool = filteredCorpusBacklog(spoolDir, days * DAY_MS, now, spoolGone.names);
+  // #13401: in a folder the user chose, only the files the capture wrote are ever deleted.
+  const captured = capturedCorpusFiles(dir, resolveGbrainHome());
+  const own = captured ? [dir, spoolDir].reduce((count, scan) => {
+    const written = new Set(corpusFileNames(scan).filter(name => captured(scan, name)));
+    return count + filteredCorpusBacklog(scan, days * DAY_MS, now, new Set([...written, ...topGone.names, ...spoolGone.names])).pastRetention;
+  }, 0) : 0;
   const sourceMissing = topGone.pastRetention + spoolGone.pastRetention;
   const sourceMissingHeld = topGone.held + spoolGone.held;
   const oldest = [top.oldestPendingMtimeMs, spool.oldestPendingMtimeMs].filter((m): m is number => m !== null);
   const backlog = { pending: top.pending + spool.pending, pastRetention: top.pastRetention + spool.pastRetention, held: top.held + spool.held, oldestPendingMtimeMs: oldest.length ? Math.min(...oldest) : null };
   const oldestDays = backlog.oldestPendingMtimeMs === null ? null : Math.floor((now - backlog.oldestPendingMtimeMs) / DAY_MS);
   const purgeDays = days * CORPUS_UNINGESTED_RETENTION_FACTOR;
-  details.corpus_backlog = { pending: backlog.pending, oldest_pending_days: oldestDays, past_retention: backlog.pastRetention, held: backlog.held, source_missing: knownSourceIds ? sourceMissing : null, ...(sourceMissingHeld ? { source_missing_held: sourceMissingHeld } : {}), retention_days: days, deleted_after_days: purgeDays };
+  details.corpus_backlog = { pending: backlog.pending, oldest_pending_days: oldestDays, past_retention: backlog.pastRetention, held: backlog.held, ...(own ? { own_files_past_retention: own } : {}), source_missing: knownSourceIds ? sourceMissing : null, ...(sourceMissingHeld ? { source_missing_held: sourceMissingHeld } : {}), retention_days: days, deleted_after_days: purgeDays };
   const goneDisposition = sourceMissingHeld === 0
     ? `, so they are deleted at ${purgeDays}d`
     : sourceMissingHeld === sourceMissing
@@ -287,8 +297,11 @@ async function corpusBacklogProblem(engine: BrainEngine, fileCfg: ReturnType<typ
   const gone = sourceMissing ? `${sourceMissing} captured session file(s) older than the ${days}-day corpus retention name a source that is no longer in this brain (corpus_source_missing): a sweep skips them and nothing re-maps them${goneDisposition}` : '';
   if (backlog.pastRetention === 0) return gone || null;
   const kept = backlog.held ? ` (${backlog.held} held by a refusal that retrying cannot change are kept until extracted)` : '';
-  return `${backlog.pastRetention} of ${backlog.pending} captured session file(s) are older than the ${days}-day corpus retention and were never extracted `
-    + `(oldest ${oldestDays}d); they are deleted at ${purgeDays}d${kept}. Extract them now: gbrain sweep --once --budget-ms 600000`
+  const fate = own === 0 ? `they are deleted at ${purgeDays}d${kept}`
+    : own === backlog.pastRetention ? 'gbrain did not capture them, so it never deletes them'
+      : `${own} of them gbrain did not capture and never deletes; the others are deleted at ${purgeDays}d${kept}`;
+  return `${backlog.pastRetention} of ${backlog.pending} ${own ? '' : 'captured '}session file(s) are older than the ${days}-day corpus retention and were never extracted `
+    + `(oldest ${oldestDays}d); ${fate}. Extract them now: gbrain sweep --once --budget-ms 600000`
     + (gone ? `. Separately, ${gone}` : '');
 }
 

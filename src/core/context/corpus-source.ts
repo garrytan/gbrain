@@ -35,12 +35,13 @@
  * argument and lazy-imports the resolver.
  */
 
-import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, type Dirent } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, type Dirent } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { pruneDir } from '../sync.ts';
 import {
   CORPUS_UNRESOLVED_STAMP,
+  SESSION_SIDECAR_SUFFIXES,
   SESSION_SOURCE_LOCK_SUFFIX,
   SESSION_SOURCE_SUFFIX,
   corpusFileSessionId,
@@ -48,6 +49,8 @@ import {
   corpusSpoolDir,
   ensureCorpusSpoolDir,
   isCorpusSourceStamp,
+  parseSegmentFileName,
+  parseSessionCorpusFileName,
   parseWbFileName,
   sessionSourceFileName,
 } from './corpus-segments.ts';
@@ -309,6 +312,39 @@ export async function resolveCorpusFileSource(
     if (bound !== incarnation) return { ok: false, reason: 'corpus_source_incarnation_changed' };
   }
   return { ok: true, sourceId: candidate, incarnation, via };
+}
+
+/**
+ * Which files under `corpusDir` the capture wrote, for the cleanup that deletes old ones (#13401). Undefined for gbrain's
+ * own default folder under `gbrainHome`, where only captures live. A folder the user chose also holds their files, so
+ * there a file counts only by what no one else writes: the content hash in a segment's or writeback turn's name, or, in
+ * the spool, the record its capture left for the session. A bare `<session>.txt` from before the spool does not count.
+ */
+export function capturedCorpusFiles(corpusDir: string, gbrainHome: string): ((dir: string, name: string) => boolean) | undefined {
+  try {
+    if (realpathSync(corpusDir) === join(realpathSync(gbrainHome), 'transcripts', 'corpus')) return undefined;
+  } catch { /* not provably gbrain's own folder */ }
+  const spool = corpusSpoolDir(corpusDir);
+  const recorded = new Map<string, boolean>();
+  const captured = (sessionId: string): boolean => {
+    if (!recorded.has(sessionId)) {
+      const record = readSessionSource(spool, sessionId);
+      // An operator mapping also leaves a record, for any file name: it knows no harness.
+      recorded.set(sessionId, record !== null && record.harness !== 'unknown' && sessionSourceFileName(record.session_id) === sessionSourceFileName(sessionId));
+    }
+    return recorded.get(sessionId)!;
+  };
+  return (dir, fileName) => {
+    const name = fileName.replace(/\.tmp-\d+$/, '');
+    const text = /^.+?\.txt(?=$|\.[a-z])/.exec(name)?.[0];
+    if (text) {
+      if (parseSegmentFileName(text) || parseWbFileName(text)) return true;
+      const session = parseSessionCorpusFileName(text);
+      return dir === spool && session !== null && captured(session.sessionId);
+    }
+    const suffix = SESSION_SIDECAR_SUFFIXES.find(ending => name.endsWith(ending));
+    return dir === spool && suffix !== undefined && captured(name.slice(0, -suffix.length));
+  };
 }
 
 export interface CorpusSourceHolds {
