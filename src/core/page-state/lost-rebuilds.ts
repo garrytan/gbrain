@@ -1,0 +1,95 @@
+/**
+ * #13556: before queuePageProjectionJob unsealed the page it queued, any later update of that page's row deleted the
+ * job, so the page kept the chunks made before a fence row's tier changed. This scan finds those pages and queues them
+ * again under LOST_REBUILD; the ordinary rebuild does the rest. It reads and queues, calls no provider, and keeps every
+ * vector whose chunk text stands.
+ *
+ * It walks `pages` by id in windows of SCAN_WINDOW, each its own short read, and takes a page's guard only to queue it.
+ * The position is stored after every window, so a run stopped anywhere continues there. A brain is scanned twice, the
+ * second time at least RESCAN_AFTER_MS after the first ended: a process of an older version still running after the
+ * upgrade can lose a rebuild behind the first scan.
+ */
+import type { BrainEngine } from '../engine.ts';
+import { chunkFenceMarker, FENCE_TRUST_ORIGIN, loadFenceChunkOverlay } from '../eligibility/fence-overlay.ts';
+import { markedFenceChunkTexts } from '../markdown-chunks.ts';
+import { chunkGenerationFilter, currentTextProjectionFilter } from '../search/safe-chunks.ts';
+import { trustRankSql } from '../trust/tier.ts';
+import { isQuarantined } from '../quarantine.ts';
+import { yieldToEventLoop } from '../persistence/journal.ts';
+import { queuePageProjection } from './projections.ts';
+
+export const LOST_REBUILD = 'lost_rebuild';
+export const LOST_REBUILD_SCAN_KEY = 'projections.lost_rebuild_scan';
+export const RESCAN_AFTER_MS = 24 * 60 * 60 * 1000;
+const SCANS = 2;
+const SCAN_WINDOW = 500;
+
+export interface LostRebuildScan { scans: number; after: number; ended_at: string | null; queued: number }
+
+export async function readLostRebuildScan(engine: Pick<BrainEngine, 'getConfig'>): Promise<LostRebuildScan> {
+  try {
+    const stored = JSON.parse(await engine.getConfig(LOST_REBUILD_SCAN_KEY) ?? '{}') as Partial<LostRebuildScan>;
+    return { scans: Number(stored.scans) || 0, after: Number(stored.after) || 0, ended_at: stored.ended_at ?? null, queued: Number(stored.queued) || 0 };
+  } catch { return { scans: 0, after: 0, ended_at: null, queued: 0 }; }
+}
+
+const MARKED = `starts_with(c.chunk_text, '[') AND position('${FENCE_TRUST_ORIGIN}' IN left(c.chunk_text, 100)) > 0`;
+const CANDIDATE = `p.deleted_at IS NULL AND p.page_kind = 'markdown' AND p.body_storage IS DISTINCT FROM 'segmented' AND ${currentTextProjectionFilter('p')}
+  AND EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND NOT s.archived)
+  AND EXISTS (SELECT 1 FROM facts f WHERE f.source_id = p.source_id AND f.source_markdown_slug = p.slug AND f.row_num IS NOT NULL)
+  AND (EXISTS (SELECT 1 FROM facts f WHERE f.source_id = p.source_id AND f.source_markdown_slug = p.slug AND f.row_num IS NOT NULL
+      AND ${trustRankSql('f.trust_tier')} < ${trustRankSql('p.trust_tier')})
+    OR EXISTS (SELECT 1 FROM content_chunks c WHERE c.page_id = p.id AND ${MARKED}))`;
+
+async function lostItsRebuild(engine: BrainEngine, pageId: number, sourceId: string, slug: string): Promise<boolean> {
+  const [page] = await engine.executeRaw<{ compiled_truth: string | null; timeline: string | null; frontmatter: Record<string, unknown> | null }>(
+    'SELECT compiled_truth, timeline, frontmatter FROM pages WHERE id = $1', [pageId]);
+  if (!page || isQuarantined(page.frontmatter)) return false;
+  const body = { compiled_truth: page.compiled_truth ?? '', timeline: page.timeline ?? '' };
+  const expected = markedFenceChunkTexts(body, await loadFenceChunkOverlay(engine, { sourceId, slug, ...body }));
+  const stored = (await engine.executeRaw<{ chunk_text: string }>(`SELECT c.chunk_text FROM content_chunks c JOIN pages p ON p.id = c.page_id
+    WHERE c.page_id = $1 AND ${chunkGenerationFilter('p', 'c')} AND ${MARKED}`, [pageId])).map(row => row.chunk_text).filter(chunkFenceMarker);
+  return JSON.stringify([...expected].sort()) !== JSON.stringify([...stored].sort());
+}
+
+/**
+ * Continues the scan until it ends, `budgetMs` has passed or `stop` says so, and returns how many pages it queued.
+ * A brain whose scans are done answers from one config read.
+ */
+export async function queueLostRebuilds(engine: BrainEngine, opts: { budgetMs?: number; stop?: () => boolean; now?: () => number } = {}): Promise<{ queued: number; done: boolean }> {
+  const now = opts.now ?? Date.now;
+  const startedAt = now();
+  const spent = () => opts.stop?.() === true || (opts.budgetMs !== undefined && now() - startedAt >= opts.budgetMs);
+  const state = await readLostRebuildScan(engine);
+  if (state.scans >= SCANS) return { queued: 0, done: true };
+  if (state.after === 0 && state.ended_at && startedAt - Date.parse(state.ended_at) < RESCAN_AFTER_MS) return { queued: 0, done: true };
+  const save = () => engine.setConfig(LOST_REBUILD_SCAN_KEY, JSON.stringify(state));
+  let queued = 0;
+  while (!spent()) {
+    const rows = await engine.executeRaw<{ id: number; source_id: string; slug: string; candidate: boolean }>(
+      `SELECT p.id, p.source_id, p.slug, (${CANDIDATE}) AS candidate
+        FROM pages p WHERE p.id > $1 ORDER BY p.id LIMIT ${SCAN_WINDOW}`, [state.after]);
+    for (const row of rows) {
+      if (row.candidate) {
+        if (spent()) { await save(); return { queued, done: false }; }
+        if (await lostItsRebuild(engine, Number(row.id), row.source_id, row.slug)) {
+          await engine.transaction(async tx => {
+            await tx.lockPageKeys([{ sourceId: row.source_id, slug: row.slug }]);
+            await queuePageProjection(tx, row.source_id, row.slug, LOST_REBUILD);
+          });
+          queued++;
+          state.queued++;
+        }
+      }
+      state.after = Number(row.id);
+    }
+    if (rows.length < SCAN_WINDOW) {
+      Object.assign(state, { scans: state.scans + 1, after: 0, ended_at: new Date(now()).toISOString() });
+      await save();
+      return { queued, done: true };
+    }
+    await save();
+    await yieldToEventLoop();
+  }
+  return { queued, done: false };
+}
