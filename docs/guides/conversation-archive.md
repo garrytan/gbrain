@@ -15,6 +15,7 @@ gbrain transcripts archive run --quiet-minutes 0       # release today's open-da
 gbrain transcripts archive run --max-bytes 2gb         # raise the Hermes SQLite store cap for one run (up to 16gb)
 gbrain transcripts archive run --include-guardian      # also archive Codex guardian_review rollouts
 gbrain transcripts archive backfill --from 2026-09-01  # older history, newest days first
+gbrain transcripts archive allow <slug>                # save a day again whose page you deleted
 gbrain transcripts archive status                      # readers as of the last run, timezone, archived and held days
 gbrain doctor --only transcript_archive_freshness      # is it keeping up?
 ```
@@ -118,6 +119,23 @@ the day is complete) beside the usual `transcript_import` block. Archived transc
 
 Running the archive again on the same input changes nothing. A day still in progress is rewritten in place as it
 grows, and closes once its last message is older than `transcripts.archive.quiet_minutes` (default 180; set to `0` or pass `--quiet-minutes 0` to release open-day holds immediately, or pass `--embed` on `run` to release open-day holds and embed touched pages right away while keeping backfill approval unchanged).
+
+## Deleting a saved chat
+
+Delete the page of a day, for good or for the restore window, and the archive never saves that day of that chat again
+by itself: not on a later run, not on a backfill, and not when you go on with the chat that same day. A later day of the
+chat is saved as usual.
+
+```bash
+gbrain delete <slug> --source-id conversations --force            # gbrain restore brings it back for 72 hours
+gbrain delete <slug> --source-id conversations --force --purge    # for good
+gbrain transcripts archive allow <slug>                           # let the archive save that day again
+```
+
+`run` reports such a day with the status `deleted`. A restored page goes on growing. gbrain remembers only which chat
+and day it was, never what the page said. It does not touch the chat's own file, a session you imported with `gbrain
+transcripts ingest`, or facts taken from the page. A chat that its own tool shortened, a page you moved, and a part
+gbrain itself no longer needs do not count as deleted.
 
 ## Days and timezone
 

@@ -66,3 +66,20 @@ test('archive commits only its day files, pushes them, and the synced database m
   expect(again.written).toBe(0);
   expect(git(root, 'rev-parse', 'HEAD')).toBe(head);
 }, 180_000);
+
+test('a day page the user removed from the checkout is not written again, before or after the next sync', async () => {
+  await engine.setConfig(ARCHIVE_TIMEZONE_KEY, 'UTC');
+  await setArchiveEnabled(engine, true);
+  const env = { ...identity, GBRAIN_JOB_CHILD_CLI: cli, GBRAIN_HOME: join(dir, 'home') };
+  const run = (at: string, turns: Parameters<typeof conversation>[2]) => withEnv(env, () => runTranscriptArchive(engine, { mode: 'run', now: new Date(at), readers: [staticReader('codex', [conversation('codex', 'codex-repo-removed', turns)])] }));
+  const first: Parameters<typeof conversation>[2] = [['user', '2026-11-20T08:00:00.000Z', 'the seed supplier is acme-example']];
+  const later: Parameters<typeof conversation>[2] = [...first, ['user', '2026-11-20T10:00:00.000Z', 'thanks']];
+  const slug = (await run('2026-11-20T09:00:00Z', first)).days[0]!.slug!;
+  expect(existsSync(join(root, slug + '.md'))).toBe(true);
+  git(root, 'rm', '-q', '--', slug + '.md'); git(root, 'commit', '-qm', 'remove a chat'); git(root, 'push', '-q');
+  for (const at of ['2026-11-20T11:00:00Z', '2026-11-20T12:00:00Z', '2026-11-21T09:00:00Z']) {
+    expect((await run(at, later)).days.map(d => d.status)).toEqual(['deleted']);
+    expect(existsSync(join(root, slug + '.md'))).toBe(false);
+  }
+  expect((await archivedPages(engine)).map(p => p.slug)).not.toContain(slug);
+}, 180_000);

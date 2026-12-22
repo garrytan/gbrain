@@ -5,6 +5,7 @@
  *   backfill --from D [--to D]   archive a date range, newest first, capped per run; embedding held for approval
  *   status                       readers as of the last run, pinned timezone, archived and held days (reads no session)
  *   adopt-legacy --dir <folder>  list the days an old archive folder covers (--apply records them so backfill skips them)
+ *   allow <slug>                 let the archive save a day again whose page was deleted
  *   on | off                     turn the archive on or off for this brain
  *   setup-import ...             the history import gbrain setup offers on a new personal install (transcripts-archive-setup-import.ts)
  *
@@ -20,6 +21,7 @@ const HELP = `Usage:
   gbrain transcripts archive backfill --from YYYY-MM-DD [--to YYYY-MM-DD] [--dry-run] [--include-guardian] [--max-bytes N] [--source S] [--json]
   gbrain transcripts archive status [--source S] [--json]
   gbrain transcripts archive adopt-legacy --dir <folder> [--dry-run | --apply] [--source S] [--json]
+  gbrain transcripts archive allow <slug> [--source S] [--json]   (save a day again whose page you deleted)
   gbrain transcripts archive on | off [--json]
   gbrain transcripts archive setup-import receipt|preview|run|decline|card ...   (the history import gbrain setup offers; --help)
 
@@ -82,6 +84,25 @@ export async function runTranscriptsArchive(engine: BrainEngine, args: string[],
       if (upkeepOff) console.log('  maintenance.auto is false, so free upkeep does not archive by itself (an installed autopilot still does); archive now with "gbrain transcripts archive run"');
     });
     if (status.errors.length) setCliExitVerdict(1);
+    return;
+  }
+
+  if (sub === 'allow') {
+    const slug = rest.find((arg, i) => !arg.startsWith('--') && rest[i - 1] !== '--source');
+    const { exitCliError, usageError } = await import('../cli/cli-error.ts');
+    if (!slug) {
+      exitCliError(usageError('allow needs the slug of the deleted page.', 'Run gbrain transcripts archive allow <slug>.'), 'transcripts', { json });
+      return;
+    }
+    const { loadConfig } = await import('../core/config.ts');
+    const ctx = { engine, config: loadConfig() ?? { engine: engine.kind }, remote: false as const, dryRun: false, logger: { info: console.log, warn: console.warn, error: console.error } };
+    const { allowDeletedDay } = await import('../core/transcripts/archive-deleted.ts');
+    const allowed = await allowDeletedDay(ctx, { slug, sourceId });
+    if (!allowed) {
+      exitCliError(usageError('The archive has no deleted day with the page ' + slug + ', so nothing changed.', 'Pass the slug of an archive page you deleted, such as conversations/<harness>/<day>/...'), 'transcripts', { json });
+      return;
+    }
+    out(allowed, () => console.log('The archive may save ' + allowed.slug + ' again. Save it now with "gbrain transcripts archive backfill --from ' + allowed.day + ' --to ' + allowed.day + '"; the chat\'s session file has to be there still.'));
     return;
   }
 

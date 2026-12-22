@@ -1,0 +1,185 @@
+/**
+ * A conversation day the user deleted or purged stays gone: the archive never saves it again by itself, on a later run,
+ * after a new message that day, or on a backfill. What gbrain or the chat tool takes away itself does not count as
+ * deleted. `gbrain restore` and `gbrain transcripts archive allow` bring the day back. Synthetic sessions; PGLite, and
+ * Postgres with DATABASE_URL.
+ */
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { makeContext } from '../src/cli/main.ts';
+import { addMember } from '../src/core/access/members.ts';
+import { setOwner } from '../src/core/access/owner.ts';
+import { operations } from '../src/core/operations.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { registerLocalWriter } from '../src/core/persistence/identity.ts';
+import { disposePersistenceConsumer, startPersistenceConsumer, stopPersistenceConsumer } from '../src/core/persistence/service.ts';
+import { allowDeletedDay } from '../src/core/transcripts/archive-deleted.ts';
+import { ARCHIVE_TIMEZONE_KEY, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { resetPgliteState, truncateCascade } from './helpers/reset-pglite.ts';
+import { testBackends } from './helpers/test-backends.ts';
+import { archivedPages, conversation, ledgerRows, staticReader, type Turn } from './helpers/transcript-archive.ts';
+import { waitFor } from './helpers/wait-for.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+const KEY = 'session-widget-plan';
+const SECRET = 'the widget code is marigold';
+const morning: Turn[] = [['user', '2026-11-10T08:00:00.000Z', SECRET], ['assistant', '2026-11-10T08:01:00.000Z', 'Marigold it is.']];
+const noon: Turn = ['user', '2026-11-10T12:00:00.000Z', 'Thanks, that is all for today.'];
+const nextDay: Turn = ['user', '2026-11-11T08:00:00.000Z', 'Now the launch date.'];
+
+for (const backend of testBackends()) for (const managed of [false, true]) describe(`[${backend}] ${managed ? 'a writer-claimed' : 'an unclaimed'} brain`, () => {
+  let engine: BrainEngine;
+  let close: () => Promise<void>;
+  let home: string;
+
+  beforeAll(async () => {
+    if (backend === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
+    else {
+      const lite = new PGLiteEngine();
+      await lite.connect({});
+      await lite.initSchema();
+      engine = lite;
+      close = () => lite.disconnect();
+    }
+  }, 180_000);
+  afterAll(async () => { await disposePersistenceConsumer(engine); await close(); }, 120_000);
+  beforeEach(async () => {
+    await stopPersistenceConsumer(engine);
+    await disposePersistenceConsumer(engine);
+    if (engine instanceof PGLiteEngine) await resetPgliteState(engine);
+    else {
+      await engine.executeRaw('UPDATE persistence_brain SET enabled = false WHERE singleton = 1');
+      await truncateCascade(engine, ['sources', 'op_checkpoints']);
+      await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('default', 'default', '{"federated": true}'::jsonb) ON CONFLICT (id) DO NOTHING`);
+      await engine.executeRaw("DELETE FROM config WHERE key LIKE 'transcripts.%' OR key LIKE 'brain.%'");
+      await engine.executeRaw('DELETE FROM page_purges');
+    }
+    home = mkdtempSync(join(tmpdir(), 'gbrain-archive-deleted-'));
+    await engine.setConfig(ARCHIVE_TIMEZONE_KEY, 'UTC');
+    await setArchiveEnabled(engine, true);
+    await engine.executeRaw(`UPDATE persistence_brain SET enabled = ${managed} WHERE singleton = 1`);
+    if (managed) await withEnv({ GBRAIN_HOME: home }, () => registerLocalWriter(engine, 'cli'));
+    return () => rmSync(home, { recursive: true, force: true });
+  });
+
+  const local = <T>(run: () => Promise<T>) => withEnv({ GBRAIN_HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, run);
+  const ctx = () => makeContext(engine, { source: 'conversations', dry_run: false });
+  const archive = (at: string, turns: Turn[], opts: { harness?: 'claude-code' | 'codex' | 'gemini-cli'; backfill?: boolean } = {}) => {
+    const harness = opts.harness ?? 'claude-code';
+    return local(() => runTranscriptArchive(engine, { ...(opts.backfill ? { mode: 'backfill' as const, from: '2026-11-09', to: at.slice(0, 10) } : { mode: 'run' as const }),
+      readers: [staticReader(harness, [conversation(harness, KEY, turns)])], now: new Date(`${at}:00:00Z`), makeContext: source => makeContext(engine, { source, dry_run: false }) }));
+  };
+  const pages = async () => (await archivedPages(engine)).filter(p => !p.slug.startsWith('conversations/days/'));
+  const op = (name: string, params: Record<string, unknown>) => local(async () => operations.find(o => o.name === name)!.handler(await ctx(), { source_id: 'conversations', ...params }));
+  const remove = async (slug: string, purge: boolean) => {
+    const revision = (await engine.readPageSnapshot(slug, { sourceId: 'conversations' }))?.revision;
+    await op('delete_page', { slug, ...(purge ? { purge: true } : {}), expected_revision: revision });
+    expect((await pages()).map(p => p.slug)).not.toContain(slug);
+  };
+  const save = async (harness?: 'claude-code' | 'codex' | 'gemini-cli') => {
+    expect(await archive('2026-11-10T09', morning, { harness })).toMatchObject({ errors: [], written: 1 });
+    return (await pages())[0]!.slug;
+  };
+
+  for (const harness of ['claude-code', 'codex', 'gemini-cli'] as const) test.each([['deleted', false], ['purged', true]] as const)(`a ${harness} day the user %s stays gone on every later run`, async (_, purge) => {
+    const slug = await save(harness);
+    await remove(slug, purge);
+    const stays = async (at: string, turns: Turn[], backfill = false) => {
+      const run = await archive(at, turns, { harness, backfill });
+      expect(run).toMatchObject({ errors: [], held: 0 });
+      expect(run.days.find(d => d.day === '2026-11-10')?.status).toBe('deleted');
+      expect(run.info.join()).toContain('1 conversation day(s) you deleted were not saved again');
+      for (const page of await archivedPages(engine)) expect(JSON.stringify(page)).not.toMatch(/marigold|\/2026-11-10\//i);
+      return run;
+    };
+    await stays('2026-11-10T09', morning);
+    await stays('2026-11-10T13', [...morning, noon]);
+    expect(await stays('2026-11-11T09', [...morning, noon, nextDay])).toMatchObject({ written: 1 });
+    expect((await pages()).map(p => p.frontmatter.date)).toEqual(['2026-11-11']);
+    await stays('2026-11-12T09', [...morning, noon, nextDay]);
+    await stays('2026-11-13T09', [...morning, noon, nextDay], true);
+    expect(JSON.stringify(await ledgerRows(engine))).not.toMatch(/marigold/i);
+  }, 120_000);
+
+  test('a restored day goes on growing', async () => {
+    const slug = await save();
+    await remove(slug, false);
+    await archive('2026-11-10T13', [...morning, noon]);
+    await op('restore_page', { slug, force: true });
+    expect(await archive('2026-11-10T14', [...morning, noon])).toMatchObject({ errors: [], written: 1 });
+    expect((await pages()).map(p => p.body).join()).toContain('that is all for today');
+    expect((await archivedPages(engine)).find(p => p.slug.startsWith('conversations/days/'))!.body).toContain(slug);
+    expect((await archive('2026-11-11T09', [...morning, noon])).days.map(d => d.status)).not.toContain('deleted');
+  }, 120_000);
+
+  test.each([['deleted', false], ['purged', true]] as const)('the owner can allow a %s day again; nothing else is allowed by it', async (_, purge) => {
+    const slug = await save();
+    const allow = (name: string) => local(async () => allowDeletedDay(await ctx(), { slug: name }));
+    expect(await allow(slug)).toBeNull();
+    await remove(slug, purge);
+    await archive('2026-11-10T13', [...morning, noon]);
+    expect(await allow('conversations/claude-code/2026-11-10/other-0000')).toBeNull();
+    expect(await allow(slug)).toEqual({ slug, harness: 'claude-code', day: '2026-11-10', source_id: 'conversations' });
+    expect(await archive('2026-11-10T14', morning)).toMatchObject({ errors: [], written: 1 });
+    expect((await pages()).map(p => p.body).join()).toContain(SECRET);
+  }, 120_000);
+
+  test('a day the chat tool shortened keeps its page, and does not count as deleted', async () => {
+    await save();
+    expect((await archive('2026-11-10T13', [noon])).days.map(d => d.status)).toContain('kept');
+    expect((await archive('2026-11-10T14', [...morning, noon])).written).toBe(1);
+    expect((await pages()).map(p => p.body).join()).toContain(SECRET);
+  }, 120_000);
+
+  test('deleting one part of a long day keeps the day from being written over what is left', async () => {
+    const slug = await save();
+    const [row] = (await ledgerRows(engine)).filter(r => r.key.includes('.ledger.'));
+    await engine.setConfig(row!.key, JSON.stringify({ ...JSON.parse(row!.value), parts: 2 }));
+    expect((await archive('2026-11-10T13', [...morning, noon])).days.map(d => d.status)).toEqual(['deleted']);
+    expect((await pages()).map(p => [p.slug, p.body.includes('that is all for today')])).toEqual([[slug, false]]);
+  }, 120_000);
+
+  test.skipIf(!managed).each([['deleted', false], ['purged', true]] as const)('a day %s after a queued update of it stays gone', async (_, purge) => {
+    const slug = await save();
+    const consumer = startPersistenceConsumer(engine, { engine: 'pglite' }) as unknown as { doTick?: () => Promise<void>; wake(now: boolean): void };
+    consumer.doTick = async () => {};
+    const queued = await local(() => runTranscriptArchive(engine, { mode: 'run', readers: [staticReader('claude-code', [conversation('claude-code', KEY, [...morning, noon])])], now: new Date('2026-11-10T13:00:00Z'),
+      deadlineAtMs: Date.now() + 1_500, makeContext: source => makeContext(engine, { source, dry_run: false }) }));
+    expect(queued.accepted).toBeGreaterThanOrEqual(1);
+    delete consumer.doTick;
+    consumer.wake(true);
+    await waitFor(async () => (await engine.executeRaw("SELECT 1 FROM persistence_requests WHERE state NOT IN ('committed', 'failed', 'cancelled', 'conflict')")).length === 0, { timeoutMs: 30_000, label: 'the queued update ends' });
+    await remove(slug, purge);
+    expect((await archive('2026-11-10T14', [...morning, noon])).days.map(d => d.status)).toEqual(['deleted']);
+    expect((await archive('2026-11-11T09', [...morning, noon])).days.map(d => d.status)).toEqual(['deleted']);
+    expect(await pages()).toEqual([]);
+  }, 120_000);
+
+  test.skipIf(managed)('a day deleted while the brain was personal stays gone when it becomes shared and archives into the owner\'s source', async () => {
+    await engine.setConfig('brain.audience', 'personal');
+    await engine.executeRaw('INSERT INTO sources (id, name, local_path) VALUES ($1, $1, $2)', ['conversations', home]);
+    const slug = await save();
+    await remove(slug, false);
+    await engine.setConfig('brain.audience', 'shared');
+    for (const id of ['alice-example', 'bob-example']) await addMember(engine, id);
+    await setOwner(engine, 'alice-example');
+    const run = await archive('2026-11-10T13', [...morning, noon]);
+    expect(run).toMatchObject({ source_id: 'conversations-owner', errors: [] });
+    expect(run.days.map(d => d.status)).toEqual(['deleted']);
+    expect(await archivedPages(engine, 'conversations-owner')).toEqual([]);
+    expect(await local(async () => allowDeletedDay(await ctx(), { slug }))).toMatchObject({ slug });
+    expect((await archive('2026-11-10T14', [...morning, noon])).written).toBe(1);
+    expect((await archivedPages(engine, 'conversations-owner')).map(p => p.body).join()).toContain(SECRET);
+  }, 120_000);
+
+  test.skipIf(managed)('a page the user moved was not deleted: the archive goes on saving the day', async () => {
+    const slug = await save();
+    await engine.updateSlug(slug, 'notes/widget-plan', { sourceId: 'conversations' });
+    expect(await archive('2026-11-10T13', [...morning, noon])).toMatchObject({ errors: [], written: 1 });
+    expect((await pages()).map(p => p.body).join()).toContain('that is all for today');
+  }, 120_000);
+});
