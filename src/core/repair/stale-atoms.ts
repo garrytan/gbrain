@@ -40,12 +40,13 @@ import { opError, OperationError, type OperationContext } from '../ops/contract.
 import { readFix } from '../ops/op-fix.ts';
 import { authorizeWrite } from '../persistence/authority.ts';
 import { preparePageMutation } from '../persistence/page-prepare.ts';
+import { gucMilliseconds, resolveSessionTimeouts } from '../db.ts';
 import { bumpAtomGeneration, managedAtomCompletedSql, managedAtomSession, publishManagedAtomGeneration, type AtomOrigin } from '../persistence/atom-maintenance.ts';
 import { atomGenerationAdapter, atomOwnerKey, readAtomInput } from '../generations/adapters/atoms.ts';
-import { atomOriginSlugSql } from '../persistence/atom-origin.ts';
 import { stampDerivedRetirement } from '../persistence/derived-retirement-hold.ts';
 import { publishGeneration } from '../generations/publish.ts';
 import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, saveApprovedSet } from '../persistence/preview-approval.ts';
+import { currentStatementDeadline, deadlineBoundEngine, deadlineFailure, withStatementDeadline } from '../statement-deadline.ts';
 import { afterCursor, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairPlan, type RepairScope } from './core.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 
@@ -76,49 +77,200 @@ interface StaleAtomItem extends RepairItem { atom: StaleAtom; hash: string; last
 /** An approved atom carries the preview's source selection, so an apply under another `--source` refuses. */
 interface ApprovedStaleAtom extends StaleAtom { selection: string[] }
 
-/** Live stale atoms of these sources, in (class, id) order; `atomId` narrows to one atom for the apply recheck. */
+const DEFAULT_STALE_ATOMS_TIMEOUT_MS = 5 * 60_000;
+const UNBOUNDED_STALE_ATOMS_TIMEOUT_MS = 30 * 60_000;
+
+/**
+ * #13092: transaction-local statement timeout for `staleAtoms` full scans so `GBRAIN_STATEMENT_TIMEOUT` (and the
+ * 5 min default) take effect via `SET LOCAL statement_timeout` even behind transaction-mode poolers like Supavisor :6543
+ * that drop startup parameters and enforce a 120 s default.
+ */
+function staleAtomsStatementTimeoutMs(): number {
+  const configured = resolveSessionTimeouts().statement_timeout;
+  if (configured === undefined) return UNBOUNDED_STALE_ATOMS_TIMEOUT_MS;
+  const parsed = gucMilliseconds(configured);
+  return parsed !== null ? Math.max(1, Math.ceil(parsed)) : DEFAULT_STALE_ATOMS_TIMEOUT_MS;
+}
+
+/**
+ * Live stale atoms of these sources, in (class, id) order; `atomId` narrows to one atom for the apply recheck.
+ *
+ * #13086/#13092: full-brain scans use a set-based O(N) hash-join pipeline (one pass over live atoms, one index lookup
+ * per distinct origin page, and one indexed `op_checkpoints` lookup per distinct changed origin with a replacement atom)
+ * instead of a per-atom correlated `EXISTS` over `pages`. Single-atom rechecks (`atomId !== undefined`) probe the atom
+ * by PK and match replacement hashes via `IN (h16, 'pending:' || h16)` so Postgres uses `pages_atom_source_hash_idx`.
+ */
 export async function staleAtoms(db: BrainEngine, sourceIds: string[], atomId?: number): Promise<Array<StaleAtom & { chars: number }>> {
   requireLegacyPart5Sql(db, 'listStaleAtoms');
-  const rows = await db.executeRaw<StaleAtom & { chars: number }>(`
-    WITH atom AS (
-      SELECT a.id, a.source_id, (SELECT s.incarnation::text FROM sources s WHERE s.id=a.source_id) AS incarnation,
+  const fullSql = `
+    WITH live_atoms AS MATERIALIZED (
+      SELECT a.id, a.source_id, a.slug, a.knowledge_revision::text AS revision,
+             a.frontmatter->>'source_slug' AS origin_slug,
+             COALESCE(a.frontmatter->>'managed_extraction', '') = 'true' AS managed,
+             a.frontmatter->>'source_hash' AS raw_hash,
+             regexp_replace(COALESCE(a.frontmatter->>'source_hash', ''), '^pending:', '') AS atom_hash,
+             NULLIF(a.frontmatter->>'imported_from', '') IS NOT NULL AS imported,
+             length(COALESCE(a.compiled_truth, '')) AS chars
+        FROM pages a
+       WHERE a.source_id = ANY($1::text[]) AND a.type = 'atom' AND a.deleted_at IS NULL
+         AND NULLIF(a.frontmatter->>'source_slug', '') IS NOT NULL
+    ),
+    replacement_index AS MATERIALIZED (
+      SELECT source_id, origin_slug AS ref_slug, atom_hash AS ref_hash,
+             true AS has_any_atom,
+             MIN(id) FILTER (WHERE NOT managed AND raw_hash = atom_hash) AS min_unmanaged_id
+        FROM live_atoms
+       GROUP BY source_id, origin_slug, atom_hash
+    ),
+    origin_summary AS MATERIALIZED (
+      SELECT source_id, origin_slug,
+             bool_or(managed) AS has_managed,
+             MIN(atom_hash) FILTER (WHERE managed) AS min_managed_hash,
+             MAX(atom_hash) FILTER (WHERE managed) AS max_managed_hash
+        FROM live_atoms
+       WHERE NOT imported
+       GROUP BY source_id, origin_slug
+    ),
+    origin_pages AS MATERIALIZED (
+      SELECT d.source_id, d.origin_slug, s.incarnation::text AS incarnation,
+             d.has_managed, d.min_managed_hash, d.max_managed_hash,
+             COALESCE(o_direct.id, o_renamed.id) AS origin_page_id,
+             COALESCE(o_direct.slug, o_renamed.slug) AS origin_live_slug,
+             COALESCE(o_direct.source_id, o_renamed.source_id) AS origin_source_id,
+             COALESCE(o_direct.content_hash, o_renamed.content_hash) AS origin_hash,
+             substring(COALESCE(o_direct.content_hash, o_renamed.content_hash) from 1 for 16) AS origin_hash16,
+             CASE
+               WHEN o_direct.id IS NOT NULL THEN o_direct.deleted_at IS NOT NULL
+               ELSE o_renamed.deleted_at IS NOT NULL
+             END AS origin_deleted
+        FROM origin_summary d
+        JOIN sources s ON s.id = d.source_id
+        LEFT JOIN pages o_direct
+          ON o_direct.source_id = d.source_id AND o_direct.slug = d.origin_slug
+        LEFT JOIN slug_aliases sa
+          ON o_direct.id IS NULL AND sa.source_id = d.source_id AND sa.alias_slug = d.origin_slug AND sa.notes = 'rename'
+        LEFT JOIN pages o_renamed
+          ON o_direct.id IS NULL AND sa.canonical_slug IS NOT NULL AND o_renamed.source_id = d.source_id AND o_renamed.slug = sa.canonical_slug
+    ),
+    resolved_origins AS MATERIALIZED (
+      SELECT o.source_id, o.origin_slug, o.incarnation,
+             o.origin_page_id, o.origin_hash, o.origin_hash16, o.origin_deleted,
+             CASE
+               WHEN o.origin_page_id IS NOT NULL AND NOT o.origin_deleted
+                AND o.origin_hash IS NOT NULL
+                AND o.has_managed
+                AND (o.min_managed_hash <> o.origin_hash16 OR o.max_managed_hash <> o.origin_hash16)
+                AND (r1.has_any_atom IS TRUE OR r2.has_any_atom IS TRUE)
+               THEN (
+                 SELECT ac.fingerprint FROM op_checkpoints ac
+                  WHERE ${managedAtomCompletedSql({ sourceId: 'o.origin_source_id', pageId: 'o.origin_page_id', contentHash: 'o.origin_hash' })}
+                  ORDER BY ac.fingerprint LIMIT 1
+               )
+             END AS managed_evidence,
+             CASE
+               WHEN LEAST(r1.min_unmanaged_id, r2.min_unmanaged_id) IS NOT NULL
+               THEN 'unmanaged:' || LEAST(r1.min_unmanaged_id, r2.min_unmanaged_id)::text
+             END AS unmanaged_evidence
+        FROM origin_pages o
+        LEFT JOIN replacement_index r1
+          ON o.origin_page_id IS NOT NULL AND NOT o.origin_deleted AND o.origin_hash IS NOT NULL
+         AND r1.source_id = o.source_id AND r1.ref_slug = o.origin_slug AND r1.ref_hash = o.origin_hash16
+        LEFT JOIN replacement_index r2
+          ON o.origin_page_id IS NOT NULL AND NOT o.origin_deleted AND o.origin_hash IS NOT NULL
+         AND o.origin_live_slug IS NOT NULL AND o.origin_live_slug <> o.origin_slug
+         AND r2.source_id = o.source_id AND r2.ref_slug = o.origin_live_slug AND r2.ref_hash = o.origin_hash16
+    )
+    SELECT a.id, a.source_id, o.incarnation, a.slug, a.revision,
+           CASE WHEN o.origin_page_id IS NULL OR o.origin_deleted THEN 'origin_gone' ELSE 'origin_changed' END AS class,
+           a.managed, a.origin_slug, o.origin_page_id,
+           CASE WHEN o.origin_page_id IS NULL OR o.origin_deleted THEN NULL ELSE o.origin_hash END AS origin_hash,
+           CASE WHEN o.origin_page_id IS NULL OR o.origin_deleted THEN NULL
+                WHEN a.managed THEN o.managed_evidence
+                ELSE o.unmanaged_evidence END AS evidence,
+           a.chars
+      FROM live_atoms a
+      JOIN resolved_origins o ON o.source_id = a.source_id AND o.origin_slug = a.origin_slug
+     WHERE NOT a.imported
+       AND (
+         o.origin_page_id IS NULL OR o.origin_deleted
+         OR (
+           o.origin_hash IS NOT NULL
+           AND a.atom_hash <> o.origin_hash16
+           AND (CASE WHEN a.managed THEN o.managed_evidence ELSE o.unmanaged_evidence END) IS NOT NULL
+         )
+       )
+     ORDER BY CASE WHEN o.origin_page_id IS NULL OR o.origin_deleted THEN 1 ELSE 2 END, a.id`;
+
+  const singleSql = `
+    WITH atom AS MATERIALIZED (
+      SELECT a.id, a.source_id, (SELECT s.incarnation::text FROM sources s WHERE s.id = a.source_id) AS incarnation,
              a.slug, a.knowledge_revision::text AS revision,
              a.frontmatter->>'source_slug' AS origin_slug,
-             COALESCE(a.frontmatter->>'managed_extraction','')='true' AS managed,
-             regexp_replace(COALESCE(a.frontmatter->>'source_hash',''),'^pending:','') AS atom_hash,
-             length(COALESCE(a.compiled_truth,'')) AS chars,
+             COALESCE(a.frontmatter->>'managed_extraction', '') = 'true' AS managed,
+             regexp_replace(COALESCE(a.frontmatter->>'source_hash', ''), '^pending:', '') AS atom_hash,
+             length(COALESCE(a.compiled_truth, '')) AS chars,
              o.id AS origin_page_id, o.slug AS origin_live_slug, o.source_id AS origin_source_id,
              o.content_hash AS origin_hash, o.deleted_at IS NOT NULL AS origin_deleted
         FROM pages a
-        LEFT JOIN pages o ON o.source_id=a.source_id AND o.slug=${atomOriginSlugSql('a')}
-       WHERE a.source_id=ANY($1::text[]) AND a.type='atom' AND a.deleted_at IS NULL
-         AND NULLIF(a.frontmatter->>'source_slug','') IS NOT NULL
-         AND NULLIF(a.frontmatter->>'imported_from','') IS NULL
-         AND ($2::int IS NULL OR a.id=$2::int)
-    ), classified AS (
-      SELECT atom.*, CASE
-          WHEN origin_page_id IS NULL OR origin_deleted THEN 'origin_gone'
-          WHEN origin_hash IS NOT NULL AND atom_hash<>substring(origin_hash from 1 for 16) THEN 'origin_changed'
-        END AS class,
-        CASE WHEN managed THEN (SELECT ac.fingerprint FROM op_checkpoints ac WHERE ${managedAtomCompletedSql({ sourceId: 'atom.origin_source_id',
-            pageId: 'atom.origin_page_id', contentHash: 'atom.origin_hash' })}
-            AND EXISTS (SELECT 1 FROM pages r WHERE r.source_id=atom.source_id AND r.type='atom' AND r.deleted_at IS NULL
-              AND r.frontmatter->>'source_slug' IN (atom.origin_slug, atom.origin_live_slug)
-              AND regexp_replace(COALESCE(r.frontmatter->>'source_hash',''),'^pending:','')=substring(atom.origin_hash from 1 for 16))
-            ORDER BY ac.fingerprint LIMIT 1)
-          ELSE (SELECT 'unmanaged:'||e.id FROM pages e WHERE e.source_id=atom.source_id AND e.type='atom' AND e.deleted_at IS NULL
-            AND COALESCE(e.frontmatter->>'managed_extraction','')<>'true' AND e.frontmatter->>'source_slug' IN (atom.origin_slug, atom.origin_live_slug)
-            AND e.frontmatter->>'source_hash'=substring(atom.origin_hash from 1 for 16) ORDER BY e.id LIMIT 1)
-        END AS completion
+        LEFT JOIN LATERAL (
+          SELECT p.id, p.slug, p.source_id, p.content_hash, p.deleted_at
+            FROM pages p
+           WHERE p.source_id = a.source_id AND p.slug = a.frontmatter->>'source_slug'
+          UNION ALL
+          SELECT p.id, p.slug, p.source_id, p.content_hash, p.deleted_at
+            FROM slug_aliases sa
+            JOIN pages p ON p.source_id = sa.source_id AND p.slug = sa.canonical_slug
+           WHERE sa.source_id = a.source_id AND sa.alias_slug = a.frontmatter->>'source_slug' AND sa.notes = 'rename'
+             AND NOT EXISTS (SELECT 1 FROM pages d WHERE d.source_id = a.source_id AND d.slug = a.frontmatter->>'source_slug')
+          LIMIT 1
+        ) o ON true
+       WHERE a.id = $2::int AND a.source_id = ANY($1::text[]) AND a.type = 'atom' AND a.deleted_at IS NULL
+         AND NULLIF(a.frontmatter->>'source_slug', '') IS NOT NULL
+         AND NULLIF(a.frontmatter->>'imported_from', '') IS NULL
+    ),
+    classified AS MATERIALIZED (
+      SELECT atom.*,
+             CASE
+               WHEN origin_page_id IS NULL OR origin_deleted THEN 'origin_gone'
+               WHEN origin_hash IS NOT NULL AND atom_hash <> substring(origin_hash from 1 for 16) THEN 'origin_changed'
+             END AS class,
+             CASE
+               WHEN origin_page_id IS NULL OR origin_deleted OR origin_hash IS NULL OR atom_hash = substring(origin_hash from 1 for 16) THEN NULL
+               WHEN managed THEN (
+                 SELECT ac.fingerprint FROM op_checkpoints ac
+                  WHERE ${managedAtomCompletedSql({ sourceId: 'atom.origin_source_id', pageId: 'atom.origin_page_id', contentHash: 'atom.origin_hash' })}
+                    AND EXISTS (
+                      SELECT 1 FROM pages r
+                       WHERE r.source_id = atom.source_id AND r.type = 'atom' AND r.deleted_at IS NULL
+                         AND r.frontmatter->>'source_hash' IN (substring(atom.origin_hash from 1 for 16), 'pending:' || substring(atom.origin_hash from 1 for 16))
+                         AND r.frontmatter->>'source_slug' IN (atom.origin_slug, atom.origin_live_slug)
+                    )
+                  ORDER BY ac.fingerprint LIMIT 1
+               )
+               ELSE (
+                 SELECT 'unmanaged:' || MIN(r.id)::text FROM pages r
+                  WHERE r.source_id = atom.source_id AND r.type = 'atom' AND r.deleted_at IS NULL
+                    AND COALESCE(r.frontmatter->>'managed_extraction', '') <> 'true'
+                    AND r.frontmatter->>'source_hash' = substring(atom.origin_hash from 1 for 16)
+                    AND r.frontmatter->>'source_slug' IN (atom.origin_slug, atom.origin_live_slug)
+               )
+             END AS completion
         FROM atom
     )
     SELECT id, source_id, incarnation, slug, revision, class, managed, origin_slug,
            origin_page_id,
-           CASE WHEN class='origin_gone' THEN NULL ELSE origin_hash END AS origin_hash,
-           CASE WHEN class='origin_gone' THEN NULL ELSE completion END AS evidence, chars
+           CASE WHEN class = 'origin_gone' THEN NULL ELSE origin_hash END AS origin_hash,
+           CASE WHEN class = 'origin_gone' THEN NULL ELSE completion END AS evidence, chars
       FROM classified
-     WHERE class='origin_gone' OR (class='origin_changed' AND completion IS NOT NULL)
-     ORDER BY CASE class WHEN 'origin_gone' THEN 1 ELSE 2 END, id`, [sourceIds, atomId ?? null]);
+     WHERE class = 'origin_gone' OR (class = 'origin_changed' AND completion IS NOT NULL)`;
+
+  const hasActiveDeadline = currentStatementDeadline()?.deadlineAt != null;
+  const execOpts = atomId === undefined && !hasActiveDeadline ? { timeoutMs: staleAtomsStatementTimeoutMs() } : undefined;
+  const rows = await db.executeRaw<StaleAtom & { chars: number }>(
+    atomId === undefined ? fullSql : singleSql,
+    atomId === undefined ? [sourceIds] : [sourceIds, atomId],
+    execOpts,
+  );
   return rows.map(row => ({ ...row, id: Number(row.id), managed: row.managed === true,
     origin_page_id: row.origin_page_id === null ? null : Number(row.origin_page_id), chars: Number(row.chars) }));
 }
@@ -155,7 +307,43 @@ export const staleAtomsRepair: RepairHandler = {
   async plan(engine, scope, after, opts): Promise<RepairPlan> {
     const command = previewCommand(scope);
     if (!opts?.apply) {
-      const atoms = (await staleAtoms(engine, scope.source_ids)).map(({ chars: _chars, ...atom }) => atom);
+      const budgetMs = staleAtomsStatementTimeoutMs();
+      const existingDeadline = currentStatementDeadline();
+      const bounded = deadlineBoundEngine(engine);
+      let rawAtoms: Array<StaleAtom & { chars: number }>;
+      try {
+        rawAtoms = existingDeadline
+          ? await staleAtoms(bounded, scope.source_ids)
+          : await withStatementDeadline(
+              { startedAt: Date.now(), deadlineAt: Date.now() + budgetMs, expired: false },
+              () => staleAtoms(bounded, scope.source_ids),
+            );
+      } catch (error) {
+        if (!deadlineFailure(error)) throw error;
+        const configuredTimeout = resolveSessionTimeouts().statement_timeout;
+        const limitLabel = existingDeadline?.deadlineAt != null
+          ? `statement deadline (${Math.max(1, existingDeadline.deadlineAt - existingDeadline.startedAt)} ms)`
+          : `transaction-local statement_timeout (${budgetMs} ms, from ${configuredTimeout ? `GBRAIN_STATEMENT_TIMEOUT=${configuredTimeout}` : '30min cap'})`;
+        const argv = ['gbrain', 'repair', 'stale-atoms', ...(scope.source_ids.length === 1 ? ['--source', scope.source_ids[0]!] : []), '--json'];
+        throw opError('repair_preview_timeout',
+          `The stale-atoms preview stopped after hitting the ${limitLabel}. Nothing was saved and no page changed.`,
+          `Retry with a larger transaction-local timeout, e.g. GBRAIN_STATEMENT_TIMEOUT=15min ${command} --json.`,
+          {
+            why: `The stale-atoms preview did not finish within the ${limitLabel}.`,
+            fix: {
+              argv,
+              consent: [],
+              actor: 'host_admin',
+              requires_exclusive: false,
+              why: `Re-runs the read-only stale-atoms preview with a larger transaction-local SET LOCAL statement_timeout (effective even behind transaction-mode poolers).`,
+              user_message: `The stale-atoms preview hit the ${limitLabel}. On the brain host, run GBRAIN_STATEMENT_TIMEOUT=15min ${command}.`,
+              verify: { argv },
+              docs: 'docs/guides/troubleshooting.md#repair-preview-timeout',
+            },
+            docs: 'docs/guides/troubleshooting.md#repair-preview-timeout',
+          });
+      }
+      const atoms = rawAtoms.map(({ chars: _chars, ...atom }) => atom);
       const hash = previewHash(await hashParts(engine, scope, atoms));
       if (atoms.length) await saveApprovedSet<ApprovedStaleAtom>(engine, { command: 'stale-atoms', hash }, atoms.map(atom => ({ ...atom, selection: scope.source_ids })));
       return { items: atoms.map((atom, index) => item(atom, hash, index === atoms.length - 1)), preview_hash: hash,
