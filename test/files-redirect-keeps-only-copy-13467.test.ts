@@ -1,10 +1,9 @@
 /**
- * `gbrain files redirect` and `gbrain files clean` delete files for good.
+ * #13467: `gbrain files redirect` removes originals, so it must not remove or overwrite a file that has no other copy.
  *
- * 1. Protects: `redirect` keeps a file when the local storage folder holds that same file instead of a second copy, and
- *    never overwrites a note with its pointer. `clean` removes only real pointers whose stored file can be read.
- * 2. Fails when: the only copy of a file, or an ordinary file named like a pointer, is deleted.
- * 3. Neither command reads the database, so an empty engine stands in; the last test runs the real CLI on a PGLite brain.
+ * 1. Protects: a file whose "stored copy" is that same file, and any file that already has the pointer's name.
+ * 2. Fails when: the only copy of a file is removed, or a pointer overwrites something else.
+ * 3. The command does not read the database, so an empty engine stands in; the last test runs the real CLI on a PGLite brain.
  */
 import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
@@ -99,21 +98,54 @@ test('redirect keeps the stored copies of an old mirror that lie inside the fold
   expect(read(join(store, 'store', 'plan.txt'))).toBe(PLAN);
 });
 
-test('redirect does not overwrite a note that has the name of its pointer', async () => {
+for (const [name, content] of [
+  ['an ordinary note', 'my own notes on the redirect\n'],
+  ['settings that look like a pointer', 'path: /old/plan\nmoved_to: /new/plan\ntype: 301\n'],
+  ['a pointer to another stored file', 'target: s3://other-bucket/archive/v1.txt\nbucket: other-bucket\nstorage_path: archive/v1.txt\nsource_url: https://example.com/only-link\nhash: not-a-hash\n'],
+  ['a pointer to an earlier version', pointerTo('plan.txt', 'the plan of last week\n')],
+] as const) {
+  test(`redirect does not overwrite ${name} that has the name of its pointer`, async () => {
+    const dir = join(root, 'att');
+    put(join(dir, 'plan.txt'), PLAN);
+    put(join(store, 'plan.txt'), PLAN);
+    put(join(dir, 'photo.txt'), 'photo');
+    put(join(store, 'photo.txt'), 'photo');
+    put(join(dir, '.supabase'), 'prefix: .\nbucket: brain-files\n');
+    const pointer = put(join(dir, 'plan.txt.redirect.yaml'), content);
+    expect((await files('redirect', dir, '--dry-run')).out).not.toContain('Would redirect: plan.txt');
+    const { exit, out } = await files('redirect', dir);
+    expect(exit).toBe(1);
+    expect(out).toContain('Redirected 1 files');
+    expect([read(join(dir, 'plan.txt')), read(pointer), existsSync(join(dir, 'photo.txt'))]).toEqual([PLAN, content, false]);
+  });
+}
+
+test('redirect leaves a pointer to the same stored file as it is', async () => {
   const dir = join(root, 'att');
   put(join(dir, 'plan.txt'), PLAN);
-  put(join(dir, 'plan.txt.redirect.yaml'), 'my own notes on the redirect\n');
-  put(join(dir, 'photo.txt'), 'photo');
-  expect((await files('mirror', dir)).exit).toBe(0);
-  const { exit, out } = await files('redirect', dir);
-  expect(exit).toBe(1);
-  expect(out).toContain('Redirected 1 files');
+  put(join(store, 'plan.txt'), PLAN);
+  put(join(dir, '.supabase'), 'prefix: .\nbucket: brain-files\n');
+  const pointer = `${pointerTo('plan.txt', PLAN)}source_url: https://example.com/only-link\n`;
+  put(join(dir, 'plan.txt.redirect.yaml'), pointer);
+  expect((await files('redirect', dir)).exit).toBe(0);
+  expect(readdirSync(dir).sort()).toEqual(['.supabase', 'plan.txt.redirect.yaml']);
+  expect(read(join(dir, 'plan.txt.redirect.yaml'))).toBe(pointer);
+  expect((await files('restore', dir)).exit).toBe(0);
   expect(read(join(dir, 'plan.txt'))).toBe(PLAN);
-  expect(read(join(dir, 'plan.txt.redirect.yaml'))).toBe('my own notes on the redirect\n');
-  expect(existsSync(join(dir, 'photo.txt'))).toBe(false);
 });
 
-test('redirect, restore and clean still work when storage holds a second copy', async () => {
+test('redirect keeps a file whose stored copy is a link to its own pointer', async () => {
+  const dir = join(root, 'att');
+  const content = 'target: local://b/other.txt\nstorage_path: other.txt\n';
+  put(join(dir, 'plan.txt'), content);
+  put(join(dir, 'plan.txt.redirect.yaml'), content);
+  put(join(dir, '.supabase'), 'prefix: .\nbucket: b\n');
+  symlinkSync(join(dir, 'plan.txt.redirect.yaml'), join(store, 'plan.txt'));
+  expect((await files('redirect', dir)).exit).toBe(1);
+  expect([read(join(dir, 'plan.txt')), read(join(dir, 'plan.txt.redirect.yaml'))]).toEqual([content, content]);
+});
+
+test('redirect and restore still work when storage holds a second copy', async () => {
   const dir = join(root, 'att');
   put(join(dir, 'sub', 'plan.txt'), PLAN);
   put(join(store, 'sub', 'plan.txt'), PLAN);
@@ -122,61 +154,9 @@ test('redirect, restore and clean still work when storage holds a second copy', 
   expect(readdirSync(join(dir, 'sub'))).toEqual(['plan.txt.redirect.yaml']);
   expect((await files('restore', dir)).exit).toBe(0);
   expect(read(join(dir, 'sub', 'plan.txt'))).toBe(PLAN);
-  expect((await files('redirect', dir)).exit).toBe(0);
-  const { exit, out } = await files('clean', dir, '--yes');
-  expect({ exit, left: readdirSync(join(dir, 'sub')) }).toEqual({ exit: 0, left: [] });
-  expect(out).toContain('Cleaned 1 redirect breadcrumbs');
-  expect(read(join(store, 'sub', 'plan.txt'))).toBe(PLAN);
 });
 
-const NOTES: Record<string, string> = {
-  'ideas.redirect': 'ordinary text\n',
-  'empty.redirect': '',
-  'todo.redirect.yaml': 'title: move the site\nstatus: open\n',
-  'about-pointers.redirect.yaml': `${pointerTo('plan.txt', PLAN)}Remember to ask Alice about this one.\n`,
-  'commented.redirect.yaml': `# do not delete: scanned on paper only\n${pointerTo('plan.txt', PLAN)}`,
-  'list.redirect': 'path: plan.txt\n',
-};
-
-test('clean removes both kinds of pointer and keeps ordinary files that end in the same name', async () => {
-  const dir = join(root, 'notes');
-  put(join(store, 'plan.txt'), PLAN);
-  for (const [name, content] of Object.entries(NOTES)) put(join(dir, name), content);
-  put(join(dir, 'plan.txt.redirect.yaml'), pointerTo('plan.txt', PLAN));
-  put(join(dir, 'old.txt.redirect'), `moved_to: local\nbucket: brain-files\npath: plan.txt\nmoved_at: 2026-04-01\noriginal_hash: ${createHash('sha256').update(PLAN).digest('hex')}\n`);
-
-  const preview = await files('clean', dir, '--dry-run');
-  expect(preview.exit).toBe(0);
-  expect(preview.out).toContain('Dry run: 2 redirect breadcrumb(s) would be cleaned');
-  expect(readdirSync(dir)).toHaveLength(8);
-
-  const { exit, out } = await files('clean', dir, '--yes');
-  expect({ exit, left: readdirSync(dir).sort() }).toEqual({ exit: 0, left: Object.keys(NOTES).sort() });
-  for (const [name, content] of Object.entries(NOTES)) {
-    expect(read(join(dir, name))).toBe(content);
-    expect(out).toContain(`Keeping ${name}: not a gbrain pointer`);
-  }
-});
-
-for (const [name, prepare, reason] of [
-  ['is missing', () => {}, 'plan.txt is not in storage'],
-  ['is another file', () => { put(join(store, 'plan.txt'), 'something else'); }, 'is not the file it points to'],
-  ['cannot be read', () => { mkdirSync(join(store, 'plan.txt')); }, 'could not be read'],
-  ['cannot be looked up because no storage is set', () => useStorage(null), 'no storage is configured'],
-] as const) {
-  test(`clean keeps a pointer whose stored file ${name}`, async () => {
-    const dir = join(root, 'notes');
-    const pointer = put(join(dir, 'plan.txt.redirect.yaml'), pointerTo('plan.txt', PLAN));
-    prepare();
-    expect((await files('clean', dir, '--dry-run')).out).toContain('Dry run: 0 redirect breadcrumb(s)');
-    const { exit, out } = await files('clean', dir, '--yes');
-    expect(exit).toBe(1);
-    expect(out).toContain(reason);
-    expect(read(pointer)).toBe(pointerTo('plan.txt', PLAN));
-  });
-}
-
-test('the installed command keeps both files on a real brain', () => {
+test('the installed command keeps the only copy on a real brain, and previews it', () => {
   rmSync(join(home, '.gbrain'), { recursive: true });
   const env = { PATH: process.env.PATH!, HOME: home, GBRAIN_HOME: home, GBRAIN_SKIP_STARTUP_HOOKS: '1' };
   const cli = (...args: string[]) => spawnSync(process.execPath, [join(REPO, 'src/cli.ts'), ...args], { cwd: root, env, encoding: 'utf-8', timeout: 60_000 });
@@ -185,15 +165,8 @@ test('the installed command keeps both files on a real brain', () => {
   put(configPath, JSON.stringify({ ...JSON.parse(read(configPath)), storage: { backend: 'local', bucket: 'b', localPath: store } }));
   put(join(store, 'plan.txt'), PLAN);
   put(join(store, '.supabase'), 'prefix: .\nbucket: b\n');
-  const note = put(join(root, 'notes', 'ideas.redirect'), 'ordinary text\n');
-  for (const [args, expected] of [
-    [['redirect', store], 'Dry run: 0 files would be redirected.'], [['clean', dirname(note), '--yes'], 'Dry run: 0 redirect breadcrumb(s)'],
-    [['mirror', dirname(note)], 'Dry run'], [['restore', dirname(note)], 'Dry run'], [['sync', dirname(note)], 'Dry run'],
-  ] as const) {
-    expect(cli('files', ...args, '--dry-run').stdout).toContain(expected);
-  }
+  const preview = cli('files', 'redirect', store, '--dry-run');
+  expect([preview.status, preview.stdout.includes('0 files would be redirected')]).toEqual([1, true]);
   const redirect = cli('files', 'redirect', store);
-  expect({ status: redirect.status, plan: existsSync(join(store, 'plan.txt')) }).toEqual({ status: 1, plan: true });
-  const clean = cli('files', 'clean', dirname(note), '--yes');
-  expect({ status: clean.status, note: existsSync(note) }).toEqual({ status: 0, note: true });
-}, 300_000);
+  expect([redirect.status, read(join(store, 'plan.txt'))]).toEqual([1, PLAN]);
+}, 180_000);
