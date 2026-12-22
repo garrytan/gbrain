@@ -162,6 +162,29 @@ for (const backend of testBackends()) {
         expect((await target.getSource('vault'))?.last_sync_at ?? null).toBeNull();
       }, 60_000);
 
+      test('a source that synced before takes its new notes past a stopped restore, and is not reported synced until it is dealt with', async () => {
+        const dir = tempDir('notes');
+        write(dir, 'ideas/first.md', note('First'));
+        await target.executeRaw("INSERT INTO sources(id,name,local_path,config) VALUES('notes','notes',$1,'{}')", [dir]);
+        const sync = (dryRun = false) => isolated(() => performSync(target, { sourceId: 'notes', noEmbed: true, noPull: true, dryRun }));
+        const stamp = async () => String((await target.getSource('notes'))?.last_sync_at);
+        expect((await sync()).status).toBe('synced');
+        const synced = await stamp();
+        writeFileSync(join(dir, '.gbrain-export-status'), 'GBRAIN EXPORT INCOMPLETE\n');
+        write(dir, 'ideas/second.md', note('Second'));
+        for (const dryRun of [true, false]) {
+          err = [];
+          expect(await sync(dryRun)).toMatchObject({ status: 'blocked_by_failures', failedFiles: 1 });
+          expect(err.join('\n')).toContain(`delete ${join(dir, '.gbrain-export-status')}`);
+          expect(err.join('\n')).not.toContain('restore read access');
+        }
+        expect(await slugs(target)).toEqual(['ideas/first', 'ideas/second']);
+        expect(await stamp()).toBe(synced);
+        rmSync(join(dir, '.gbrain-export-status'));
+        expect((await sync()).status).toBe('synced');
+        expect(await stamp()).not.toBe(synced);
+      }, 60_000);
+
       test('a complete export, a folder without the status file and one file of a partial export still import', async () => {
         const dir = await exported();
         expect(readFileSync(join(dir, '.gbrain-export-status'), 'utf8')).toBe('GBRAIN EXPORT INCOMPLETE\nCOMPLETE\n');

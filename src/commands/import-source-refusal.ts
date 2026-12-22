@@ -45,6 +45,19 @@ export function ownedFolderImportRefusal(dir: string): OperationError | null {
  * Null, after printing nothing, for a completed export, a directory without the status file and a single file.
  */
 export function incompleteExportRefusal(dir: string): OperationError | null {
+  const problem = incompleteExportProblem(dir);
+  if (!problem) return null;
+  const refusal = problem.unreadable
+    ? opError('invalid_params', `${EXPORT_MARKER} in ${dir} could not be read (${problem.unreadable}), so the import cannot tell whether that folder is an incomplete gbrain export. Nothing was imported.`,
+      'Restore read access to the folder and that file, then run the same command again.')
+    : opError('invalid_params', `${dir} is an incomplete gbrain export: its status file has no final COMPLETE line. It may hold only part of the snapshot, so nothing was imported.`,
+      `Run gbrain export again into a fresh, empty directory and import that one. If this is your own folder of notes, and an export or restore into it stopped half way, delete ${problem.marker} and run the same command again. See docs/storage-tiering.md#safe-export.`);
+  console.error(`Error [${refusal.code}]: ${refusal.message}\nFix: ${refusal.suggestion}`);
+  return refusal;
+}
+
+/** Why `dir` is not known to be whole: its status file is not a completed export's, or could not be read (the errno). Null when it is whole. */
+export function incompleteExportProblem(dir: string): { marker: string; unreadable?: string } | null {
   const marker = join(dir, EXPORT_MARKER);
   let stat: Stats | undefined;
   let unreadable: string | undefined;
@@ -56,13 +69,7 @@ export function incompleteExportRefusal(dir: string): OperationError | null {
   try {
     if (stat?.isFile() && readFileSync(marker, 'utf8').replaceAll('\r\n', '\n').trimEnd() === EXPORT_COMPLETE_STATUS) return null;
   } catch (e) { unreadable = errnoCodeOf(e); }
-  const refusal = unreadable
-    ? opError('invalid_params', `${EXPORT_MARKER} in ${dir} could not be read (${unreadable}), so the import cannot tell whether that folder is an incomplete gbrain export. Nothing was imported.`,
-      'Restore read access to the folder and that file, then run the same command again.')
-    : opError('invalid_params', `${dir} is an incomplete gbrain export: its status file has no final COMPLETE line. It may hold only part of the snapshot, so nothing was imported.`,
-      'Run gbrain export again into a fresh, empty directory and import that one. See docs/storage-tiering.md#safe-export.');
-  console.error(`Error [${refusal.code}]: ${refusal.message}\nFix: ${refusal.suggestion}`);
-  return refusal;
+  return { marker, unreadable };
 }
 
 /** True only when the directory was listed and holds no status file. */

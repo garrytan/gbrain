@@ -378,7 +378,9 @@ leaves an earlier completed export unchanged. A missing completion line or malfo
 status marks newly published output as incomplete: preserve it for inspection and
 retry into a **fresh** directory. `gbrain import` and a plain-directory source
 sync refuse a directory whose status file is not complete; a single file of it can
-still be imported by path. Interruption or I/O failure can leave complete individual files plus the
+still be imported by path. A source that has synced before still takes its new files,
+but each sync fails until you deal with the status file. If the folder is your own
+notes and only a restore into it stopped, delete `.gbrain-export-status`. Interruption or I/O failure can leave complete individual files plus the
 incomplete marker; retry never deletes these or tries to guess ownership. Only a
 completed run prints `Exported N pages` (or `Restored N pages`).
 

@@ -287,7 +287,7 @@ export async function runImport(
     strategy?: SyncStrategy;
     sourceId?: string;
     managedBookmark?: boolean; /** #8079: managed plain-directory sync, whose imports never replace a database-only edit. */ plainDirectorySync?: boolean;
-    /** GST-2462: the run the privacy_label_ignored notice names. */ noticeRun?: 'sync'; noExtract?: boolean; onImportedSlugs?: (slugs: string[]) => void; onUnreadable?: (entry: UncheckablePath) => void;
+    /** GST-2462: the run the privacy_label_ignored notice names. */ noticeRun?: 'sync'; /** #12504: see collectUnreadablePaths. */ syncedBefore?: boolean; noExtract?: boolean; onImportedSlugs?: (slugs: string[]) => void; onUnreadable?: (entry: UncheckablePath) => void;
     /** Paths the caller keeps out of this run (#5988 holds, #8620 reserved skill paths); skipped without importing, not failures. */
     heldPaths?: Pick<ReadonlySet<string>, 'has'>;
     /** #5988: each file's outcome (a throw arrives as `{ status: 'error', error }`); `'held'` = the caller held it, not a failure. */
@@ -531,7 +531,7 @@ export async function runImport(
     console.error(`Import target is not readable: ${dirArg} (${e instanceof Error ? e.message : String(e)})`); throw new ImportAbortError(`import target not readable: ${dirArg}`);
   }
   // #12504: full Git sync (managedBookmark) reads the checkout's own history, so a stray export status file there never blocks it.
-  const folderRefusal = ownedFolderImportRefusal(dir) ?? (opts.managedBookmark ? null : incompleteExportRefusal(dir)); if (folderRefusal) throw new ImportAbortError(folderRefusal.message, 1, undefined, folderRefusal);
+  const folderRefusal = ownedFolderImportRefusal(dir) ?? (opts.managedBookmark || opts.syncedBefore ? null : incompleteExportRefusal(dir)); if (folderRefusal) throw new ImportAbortError(folderRefusal.message, 1, undefined, folderRefusal);
   if (!args.includes('--allow-noncanonical-root') && !opts.managedBookmark) { const dup = await duplicateOriginImportRefusal(engine, lstatSync(dir).isFile() ? dirname(dir) : dir); if (dup) throw new ImportAbortError(dup.message, 1, undefined, dup); }
   if (args.includes('--calls')) return (await import('./import-calls.ts')).runCallImport(engine, dir, args, { sourceId, json: jsonOutput });
 
@@ -595,7 +595,7 @@ export async function runImport(
   const _walkT0 = Date.now();
   console.error(`[gbrain phase] import.collect_files start dir=${dir} strategy=${strategy}`);
   const malformedExcluded: string[] = [];
-  const company = currentCompanyBrainSync(sourceId), unreadable = collectUnreadablePaths({ root: dir, onUnreadable: opts.onUnreadable, exclude: opts.exclude, includeHidden: opts.includeHidden, heldPaths: opts.heldPaths, managed: managedImport });
+  const company = currentCompanyBrainSync(sourceId), unreadable = collectUnreadablePaths({ root: dir, onUnreadable: opts.onUnreadable, exclude: opts.exclude, includeHidden: opts.includeHidden, heldPaths: opts.heldPaths, managed: managedImport, syncedBefore: opts.syncedBefore });
   let allFiles = company ? company.plan.manifest.filter(entry => entry.disposition === 'included').map(entry => join(dir, entry.path))
     : singleFile ? [dir] : mergeConvertibleDocuments(collectSyncableFiles(dir, {
     strategy, includeGitignored,
