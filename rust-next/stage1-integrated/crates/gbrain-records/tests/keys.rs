@@ -791,6 +791,53 @@ fn a_backup_never_lands_on_a_brain() {
     e.store.backup(&d.join("rows/r.redb")).unwrap();
 }
 
+/// A link that leads back to the brain's own keys is no copy of them, whether it is there from the start or takes a copy's place later.
+#[test]
+fn a_link_to_the_brains_own_keys_is_no_copy() {
+    let d = folder("links");
+    let (live, own) = (d.join("live"), d.join("live/keys.bin"));
+    let e = open(&live);
+    std::fs::create_dir(d.join("c")).unwrap();
+    save(&e, "p", "one", json!({}), &[]);
+    std::os::unix::fs::symlink(&own, d.join("a/keys.bin")).unwrap();
+    std::fs::hard_link(&own, d.join("b/keys.bin")).unwrap();
+    let before = bytes(&own);
+    for (copy, says) in [("a", "is a link"), ("b", "own files")] {
+        let said = why(e.store.add_key_copy(&d.join(copy).join("keys.bin")));
+        assert!(said.contains(says) && e.store.copies().is_empty(), "{said}");
+    }
+    assert!(
+        why(e.store.backup(&d.join("rows/r"))).starts_with("no_key_copy") && bytes(&own) == before
+    );
+    // Two names of one copy count once.
+    let copy = d.join("c/keys.bin");
+    e.store.add_key_copy(&copy).unwrap();
+    std::fs::hard_link(&copy, d.join("c/again.bin")).unwrap();
+    assert!(why(e.store.add_key_copy(&d.join("c/again.bin"))).contains("known already"));
+    assert_eq!(
+        e.store.backup(&d.join("rows/r")).unwrap().keys.len(),
+        1,
+        "control"
+    );
+    for link in [
+        std::os::unix::fs::symlink::<&Path, &Path>,
+        std::fs::hard_link,
+    ] {
+        std::fs::remove_file(&copy).unwrap();
+        link(&own, &copy).unwrap();
+        let said = why(e.store.backup(&d.join("rows/r")));
+        assert!(
+            said.starts_with("no_current_key_copy") && said.contains("own files"),
+            "{said}"
+        );
+    }
+    // Also when the whole folder has become a link to the brain's.
+    std::fs::remove_dir_all(d.join("c")).unwrap();
+    std::os::unix::fs::symlink(&live, d.join("c")).unwrap();
+    assert!(why(e.store.backup(&d.join("rows/r"))).contains("own files"));
+    assert!(bytes(&own)[160..] == before[160..] && text(&e, 1).is_some_and(|t| t == "one"));
+}
+
 /// Whoever asks for a purge, the old backup opens neither the page nor the fact with any copy of the keys the brain knows.
 #[test]
 fn after_a_purge_by_any_kind_of_caller_an_old_backup_does_not_open_what_was_purged() {

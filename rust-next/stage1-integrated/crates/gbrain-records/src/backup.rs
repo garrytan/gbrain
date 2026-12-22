@@ -75,6 +75,9 @@ impl Copies {
     }
 }
 
+fn same_file(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
+    (a.dev(), a.ino()) == (b.dev(), b.ino())
+}
 fn text(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
@@ -110,6 +113,22 @@ impl Store {
         Ok(std::fs::canonicalize(parent(&self.keys.path)?)?)
     }
 
+    /// A copy is of use only while it is another file than the brain's own, outside its folder. A link can point back there, also one put in place later.
+    fn apart(&self, copy: &KeyFile) -> io::Result<()> {
+        let inside = || {
+            Ok::<_, io::Error>(
+                std::fs::canonicalize(&copy.path)?
+                    .starts_with(std::fs::canonicalize(parent(&self.keys.path)?)?),
+            )
+        };
+        if same_file(&copy.file.metadata()?, &self.keys.file.metadata()?) || inside()? {
+            return Err(io::Error::other(
+                "leads to the brain's own files, so it is lost with them",
+            ));
+        }
+        Ok(())
+    }
+
     /// Makes a copy of the keys at `path` and keeps it up to date from then on. Returns what is wrong with the place, if anything.
     pub fn add_key_copy(&self, path: &Path) -> Result<Option<String>> {
         let _one = self.copying.lock().unwrap();
@@ -124,13 +143,29 @@ impl Store {
         if folder.starts_with(self.dir()?) {
             return refuse("a copy of the keys inside the brain's own folder is lost with it");
         }
-        if self.copies().iter().any(|c| c.path == path) {
+        if path.is_symlink() {
+            return refuse(format!(
+                "{} is a link. Name the file itself",
+                path.display()
+            ));
+        }
+        let there = std::fs::metadata(&path).ok();
+        if self.copies().iter().any(|c| {
+            c.path == path
+                || there
+                    .as_ref()
+                    .zip(std::fs::metadata(&c.path).ok())
+                    .is_some_and(|(a, b)| same_file(a, &b))
+        }) {
             return refuse("this copy is known already");
         }
         let header = self.keys.whole_header()?;
-        if path.exists() {
+        if there.is_some() {
             // One that an earlier call made, or that was forgotten, is taken up again. Anything else stays as it is.
             let old = KeyFile::open(&path, self.io.clone())?;
+            if let Err(e) = self.apart(&old) {
+                return refuse(format!("{} {e}", path.display()));
+            }
             if old
                 .header()?
                 .is_none_or(|h| !h.is_of(header) || h.purges > header.purges)
@@ -206,6 +241,7 @@ impl Store {
         let (header, changed) = self.keys.changes()?;
         for c in self.copies() {
             let done = KeyFile::open(&c.path, self.io.clone()).and_then(|to| {
+                self.apart(&to)?;
                 match to.header()? {
                     Some(h) if h.is_of(header) && h.purges <= header.purges => {}
                     Some(h) if h.is_of(header) => return Err(io::Error::other("has followed purges this brain hasn't made")),
