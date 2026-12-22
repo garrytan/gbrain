@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { runFiles } from '../src/commands/files.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { createStorage } from '../src/core/storage.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const REPO = resolve(import.meta.dir, '..');
@@ -216,6 +217,15 @@ test('a dangling link in the storage folder does not stop clean', async () => {
   put(join(dir, 'plan.txt.redirect.yaml'), pointer());
   symlinkSync(join(root, 'gone'), join(store, 'dangling'));
   expect({ ...(await files('clean', dir, '--yes')), out: '', left: readdirSync(dir) }).toEqual({ exit: 0, out: '', left: [] });
+});
+
+test.skipIf(process.platform === 'win32')('storage set to private in any truthy way stays private', async () => {
+  for (const privateMode of [true, 'true', 1]) {
+    const localPath = join(root, `private-${typeof privateMode}`);
+    const storage = await createStorage({ backend: 'local', bucket: 'brain-files', localPath, privateMode: privateMode as boolean });
+    await storage.upload('plan.txt', Buffer.from(PLAN));
+    expect([localPath, join(localPath, 'plan.txt')].map(path => statSync(path).mode & 0o777)).toEqual([0o700, 0o600]);
+  }
 });
 
 test.skipIf(process.platform === 'win32')('clean leaves the permissions of a private storage folder alone', async () => {

@@ -291,7 +291,7 @@ export async function createStorage(config: StorageConfig, opts?: { readOnly?: b
       }
       return new LocalStorage(
         config.localPath || '/tmp/gbrain-storage',
-        { privateMode: config.privateMode === true, readOnly: opts?.readOnly === true },
+        { privateMode: Boolean(config.privateMode), readOnly: opts?.readOnly === true },
       );
     }
     default:
