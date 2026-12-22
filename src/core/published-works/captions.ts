@@ -54,7 +54,7 @@ export function captionTurns(raw: string): SpeakerTurn[] {
     afterBlank = false;
     if (skipping || isCueId) continue;
     const words = (s: string) => s.replace(WORD_TIME_RE, '').replace(CUE_STYLE_TAG_RE, '').trim();
-    if (automatic && line.search(VOICE_RE) === -1) {
+    if (automatic && !speaker && line.search(VOICE_RE) === -1) {
       const whole = words(line), timed = line.search(WORD_TIME_RE) !== -1, again = !timed && before.has(whole);
       rolls ||= again;
       if (timed || rolls) rolling.add(whole);

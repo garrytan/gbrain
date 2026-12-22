@@ -60,6 +60,8 @@ describe('#13206: transcripts keep who is speaking', () => {
     expect(parseCaptionsToText('WEBVTT\n\n' + lines.map((l, i) => cue(i, l)).join(''), 'text/vtt')).toBe('First line No. No. I went. I I stayed.');
     const voices = cue(0, '<v Host>Did<00:00:00.500> you keep the shares?\n</v><v Guest>\nNo.</v>') + cue(1, '<v Host>What happened?\n</v><v Guest>\nI sold them.</v>');
     expect(parseCaptionsToText('WEBVTT\n\n' + voices, 'text/vtt').split('\n\n')).toEqual(['Host: Did you keep the shares?', 'Guest: No.', 'Host: What happened?', 'Guest: I sold them.']);
+    const same = cue(0, '<v Host>\nYes<00:00:00.500> indeed.\n</v>') + cue(1, '<v Guest>\nYes indeed.\n</v>');
+    expect(parseCaptionsToText('WEBVTT\n\n' + same, 'text/vtt').split('\n\n')).toEqual(['Host: Yes indeed.', 'Guest: Yes indeed.']);
     const music = cue(0, ' \n[Music]') + cue(1, '[Music]\n ') + cue(2, '[Music]\nhello<00:00:02.300><c> there</c>') + cue(3, 'hello there\n ');
     expect(parseCaptionsToText('WEBVTT\n\n' + music, 'text/vtt')).toBe('[Music] hello there');
   });
@@ -134,6 +136,7 @@ describe('#13206: a "<" shown as text keeps the words after it', () => {
     const key = (guid: string) => parseItem(`<?xml version="1.0"?><rss version="2.0"><channel><title>T</title><item><guid>${guid}</guid><title>x</title></item></channel></rss>`).work_key;
     expect(key('<![CDATA[tag:a&b<c>]]>')).not.toBe(key('tag:a&amp;b&lt;c&gt;'));
     expect(KNOWN_KEYS).toEqual([key('<![CDATA[tag:a&b<c>]]>'), key('tag:a&amp;b')]);
+    expect(key('opaque\uFDD0value')).not.toBe(key('<![CDATA[opaque&value]]>'));
     const link = parseItem('<rss><channel><title>T</title><item><link>https://widget-co-example.com/p?a=1&#x26;amp;b=2</link><title>x</title></item></channel></rss>');
     expect(KNOWN_REF_KEYS).toEqual([key('opaque&#x000026;value'), link.work_key]);
     expect(link.display_url).toBe('https://widget-co-example.com/p?a=1&b=2');
@@ -198,6 +201,8 @@ for (const backend of testBackends()) describe(`[${backend}] #13206: the synced 
     const feedItem = (n: string) => `<podcast:transcript url="${SITE}/transcript" type="text/plain"/><podcast:transcript url="${SITE}/${n}" type="application/json"/>`;
     const work = await publish('podcastFeed', feedItem('missing.json'), { body: 'Guest: I sold my shares.', type: 'text/plain' });
     expect((await work.page()).compiled_truth).toContain('Guest: I sold my shares.');
+    const subrip = `<podcast:transcript url="${SITE}/missing.srt" type="application/x-subrip"/><podcast:transcript url="${SITE}/transcript" type="text/plain"/>`;
+    expect((await (await publish('podcastFeed', subrip, { body: 'Guest: I sold my shares.', type: 'text/plain' })).page()).compiled_truth).toContain('Guest: I sold my shares.');
   });
 
   test('a caption file the owner attaches keeps its speakers', async () => {

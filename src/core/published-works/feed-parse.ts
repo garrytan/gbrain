@@ -26,10 +26,10 @@ const xmlParser = new XMLParser({
 });
 
 /**
- * CDATA is literal text: its markup characters are held as noncharacters, which no feed holds, until the entities around it are
+ * CDATA is literal text: its markup characters are held as runs of noncharacters, which no feed holds, until the entities around it are
  * decoded. So a node with both is decoded once throughout.
  */
-const CDATA_CHARS: ReadonlyArray<readonly [string, string]> = [['&', '\uFDD0'], ['<', '\uFDD1'], ['>', '\uFDD2']];
+const CDATA_CHARS: ReadonlyArray<readonly [string, string]> = [['&', '\uFDD0\uFDD1\uFDD0'], ['<', '\uFDD0\uFDD2\uFDD0'], ['>', '\uFDD0\uFDD3\uFDD0']];
 const holdCdata = (xml: string): string => replaceSpans(xml, /<!\[CDATA\[/g, /\]\]>/g,
   text => CDATA_CHARS.reduce((t, [char, held]) => t.replaceAll(char, held), text));
 const releaseCdata = (text: string): string => CDATA_CHARS.reduce((t, [char, held]) => t.replaceAll(held, char), text);
@@ -128,21 +128,24 @@ function extractPodcastPeople(item: Record<string, unknown>): StructuredPerson[]
 }
 
 /**
- * The first transcript in a format that can name its speakers, and the first readable one when that is another file (SubRip
- * and plain text have no place for a name).
+ * The first transcript in a format that can name its speakers, else the first readable one, and the next best to read when
+ * that one gives no text. SubRip and plain text have no place for a name; SubRip under its standard type comes last, since
+ * releases before #13206 passed over it.
  */
 function podcastTranscripts(item: Record<string, unknown>): Pick<NormalizedWorkItem, 'transcript_url' | 'transcript_fallback_url'> {
-  let first: string | null = null;
+  const best: Array<string | undefined> = [undefined, undefined, undefined];
   for (const node of asArray(item['podcast:transcript'])) {
     if (!node || typeof node !== 'object') continue;
     const obj = node as Record<string, unknown>;
     const url = typeof obj['@_url'] === 'string' ? obj['@_url'].trim() : '';
     const type = String(obj['@_type'] ?? '').toLowerCase();
     if (!url) continue;
-    if (!type || type.includes('vtt') || type.includes('text/html') || type.includes('json')) return { transcript_url: url, ...(first ? { transcript_fallback_url: first } : {}) };
-    if (type.includes('srt') || type.includes('subrip') || type.includes('text/plain')) first ??= url;
+    if (!type || type.includes('vtt') || type.includes('text/html') || type.includes('json')) best[0] ??= url;
+    else if (type.includes('srt') || type.includes('text/plain')) best[1] ??= url;
+    else if (type.includes('subrip')) best[2] ??= url;
   }
-  return { transcript_url: first };
+  const [url, fallback] = best.filter(u => u !== undefined);
+  return { transcript_url: url ?? null, ...(fallback ? { transcript_fallback_url: fallback } : {}) };
 }
 
 export interface RejectedFeedItem {
