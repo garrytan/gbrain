@@ -254,6 +254,13 @@ for (const backend of testBackends()) describe(`[${backend}] the person a promis
         FROM generate_series(0, 501) i`, [SRC]);
     const named = await json<{ count: number; truncated: boolean; loops: Array<{ summary: string }> }>('open_loops', { group_by: 'none', counterparty: 'people/private-zed' });
     expect(named).toMatchObject({ count: 1, truncated: false, loops: [{ summary: 'bulk 0' }] });
+    await engine.executeRaw(`INSERT INTO sources (id, name) VALUES ('second-13293', 'Second')`);
+    await engine.putPage('people/private-zed', { type: 'person', title: 'Zed Again', compiled_truth: 'A synthetic page.' }, { sourceId: 'second-13293' });
+    await engine.executeRaw(`UPDATE open_loops SET counterparty_source_id = 'second-13293' WHERE dedup_key = 'bulk-1'`);
+    await engine.executeRaw(`INSERT INTO open_loops (source_id, dedup_key, loop_type, counterparty_slug, counterparty_source_id, summary, detector, status, last_activity_at)
+      VALUES ($1, 'bulk-502', 'commitment_owed_by_me', 'people/private-zed', $1, 'bulk 502', 'llm_extract', 'open', now() + interval '502 minutes')`, [SRC]);
+    expect(await json('open_loops', { group_by: 'none', counterparty: 'people/private-zed' })).toMatchObject({ count: 2, truncated: false, loops: [{ summary: 'bulk 1' }, { summary: 'bulk 0' }] });
+    await engine.executeRaw(`DELETE FROM pages WHERE source_id = 'second-13293'`);
     await engine.executeRaw(`DELETE FROM open_loops WHERE dedup_key LIKE 'bulk-%'`);
     await engine.updateSlug('people/private-zed', 'people/private-zed-renamed', { sourceId: SRC });
     for (const counterparty of ['people/private-zed', 'people/private-zed-renamed', undefined]) {

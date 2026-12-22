@@ -36,6 +36,7 @@ import {
   listOpenLoops,
   removeSuppression,
   requeueMutedLoops,
+  type ListLoopsOpts,
   type LoopStatus,
   type LoopType,
   type OpenLoopRow,
@@ -285,6 +286,17 @@ async function readableSources(ctx: OperationContext, slug: string): Promise<str
   const ids = (await ctx.engine.listAllSources()).map((s) => s.id);
   const { readable } = await remotePageAccess(ctx.engine, ids.map((source_id) => ({ source_id, slug })));
   return ids.filter((id) => readable.has(pageKey(id, slug)));
+}
+
+/** The newest loops whose counterparty page is in one of `sources`, one read per source so that no other source's loops use up the limit. */
+async function loopsNamingPageIn(ctx: OperationContext, query: ListLoopsOpts & { limit: number }, sources: string[]): Promise<OpenLoopRow[]> {
+  const byId = new Map<number, OpenLoopRow>();
+  for (const counterpartySourceId of sources) {
+    for (const l of await listOpenLoops(ctx.engine, { ...query, counterpartySourceId })) byId.set(l.id, l);
+  }
+  return [...byId.values()]
+    .sort((a, b) => Date.parse(b.last_activity_at) - Date.parse(a.last_activity_at) || b.id - a.id)
+    .slice(0, query.limit);
 }
 
 /**
@@ -545,16 +557,16 @@ const open_loops: Operation = {
     // A slug the caller cannot open answers like one that does not exist, before the row cap can tell them apart.
     const filter = (p.counterparty as string | undefined) || undefined;
     const filterSources = trusted || filter === undefined || filter.includes('@') ? null : await readableSources(ctx, filter);
-    const found = filterSources?.length === 0 ? [] : await listOpenLoops(ctx.engine, {
+    const query = {
       ...(scope.sourceIds ? { sourceIds: scope.sourceIds } : {}),
       ...(scope.sourceId ? { sourceIds: [scope.sourceId] } : {}),
       status,
       ...(p.loop_type ? { loopType: p.loop_type as LoopType } : {}),
       ...(filter ? { counterparty: filter } : {}),
-      ...(filterSources?.length === 1 ? { counterpartySourceId: filterSources[0]! } : {}),
       ...(loopId === undefined ? {} : { loopId }),
       limit: OPEN_LOOPS_ROW_CAP + 1,
-    });
+    };
+    const found = filterSources === null ? await listOpenLoops(ctx.engine, query) : await loopsNamingPageIn(ctx, query, filterSources);
     const capped = found.length > OPEN_LOOPS_ROW_CAP;
     if (capped) found.length = OPEN_LOOPS_ROW_CAP;
     const loops = trusted ? found : await withoutHiddenCounterparties(ctx, found, filter);
