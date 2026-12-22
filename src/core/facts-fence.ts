@@ -552,6 +552,16 @@ export function normalizeClaimWhitespace(text: string): string {
 }
 
 /**
+ * #13216, #13167: whether two claims are the same statement. An embedding puts "leaves before breakfast" and "leaves
+ * after breakfast" as close together as two rewordings, in every language, and a merge drops one of the two for good, so
+ * only equal text counts. No smaller difference is safe: "No, more tests are needed" is not "No more tests are needed",
+ * `x²` is not `x2`, and "is in the red" is not "is in red".
+ */
+export function sameClaimText(a: string, b: string): boolean {
+  return normalizeClaimWhitespace(a) === normalizeClaimWhitespace(b);
+}
+
+/**
  * #6650: why a parsed fence cell does not read back as the legacy fact the
  * fact-fence adoption assigns to it, or null when it does. The planner runs it
  * on the whole fence it renders and the publisher re-checks it before

@@ -1071,7 +1071,7 @@ for (const kind of testBackends()) {
 
     test('original subject dedup: drop-only cosine match never mutates or supersedes target even when supersede is true', async () => {
       const BASE_CLAIM = 'Target Example operates harbor crane unit alpha.';
-      const NEAR_CLAIM = 'Target Example operates “harbor crane unit alpha”'; // the same words (#13216)
+      const NEAR_CLAIM = 'Target Example operates harbor crane unit alpha.\u00a0'; // the same text (#13216)
       const emb = new Float32Array(vectorFor(BASE_CLAIM));
       const model = 'openai:text-embedding-3-small';
       const priorModel = await engine.getConfig('embedding_model');

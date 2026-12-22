@@ -123,9 +123,9 @@ describe('#5363 typed claims only cluster when metric, unit and period agree', (
 
   test('a typed claim never clusters with untyped prose', async () => {
     await seedPage('acme-example');
-    const typed = await seedFact('acme-example', 'Acme revenue is growing', vecAt(1), 40, { metric: 'mrr', unit: 'USD', period: 'monthly' });
+    const typed = await seedFact('acme-example', 'acme revenue is growing', vecAt(1), 40, { metric: 'mrr', unit: 'USD', period: 'monthly' });
     const proseA = await seedFact('acme-example', 'acme revenue is growing', vecAt(1), 39);
-    const proseB = await seedFact('acme-example', 'acme revenue is growing.', vecAt(1), 38);
+    const proseB = await seedFact('acme-example', 'acme revenue is growing', vecAt(1), 38);
     const r = await runPhaseConsolidate(engine, {});
     expect(r.details.facts_consolidated).toBe(2);
     const done = await consolidatedIds();

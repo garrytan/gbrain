@@ -1,7 +1,7 @@
 /**
  * #13216, #13167: a page save and the nightly consolidate merged two different facts whose embeddings were close, and one
  * was lost: "leaves before breakfast" and "leaves after breakfast", or two people swapped, in every language. They now
- * merge only the same wording. The cost is that rewordings stay as two facts; a last test records how many.
+ * merge only the same text. The cost is that rewordings stay as two facts; a last test records how many.
  *
  * Seam: the embedding transport puts every claim at cosine 0.99 of the others, as voyage-4 does for these pairs.
  * `test/fixtures/facts/close-pairs.tsv` is made up.
@@ -13,7 +13,7 @@ import { __setChatTransportForTests, __setEmbedTransportForTests, configureGatew
 import { runPhaseConsolidate } from '../../src/core/cycle/phases/consolidate.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { checkFactAgainstSaved, runFactsBackstop } from '../../src/core/facts/backstop.ts';
-import { sameWording } from '../../src/core/facts/same-wording.ts';
+import { sameClaimText } from '../../src/core/facts-fence.ts';
 import { decideSingleFact } from '../../src/core/facts/single-prepare.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
@@ -39,16 +39,17 @@ const DIFFERENT: ReadonlyArray<readonly [string, readonly string[]]> = [
   ['mixed languages', ['Alice Example has the Vertrag signed vor Friday.', 'Alice Example has the Vertrag signed nach Friday.']],
   ['short', ['Likes tea.', 'Likes coffee.']],
 ];
+/** The same text; the third form has a space at the end that the save's exact-text lookup does not strip. */
 const SAME: ReadonlyArray<readonly [string, string, string]> = [
-  ['punctuation and case', 'Alice Example runs the “Berlin” office.', 'alice example runs the Berlin office'],
-  ['German, spacing', 'Alice Beispiel arbeitet  zu Hause.', 'Alice Beispiel arbeitet zu Hause'],
+  ['English', 'Alice Example runs the “Berlin” office.', 'Alice Example runs the “Berlin” office.'],
+  ['German', 'Alice Beispiel arbeitet zu Hause.', ' Alice Beispiel arbeitet zu Hause.\u00a0'],
 ];
 
-describe('sameWording', () => {
+describe('sameClaimText', () => {
   for (const [name, claims] of DIFFERENT) test(`keeps apart: ${name}`, () => {
-    for (const a of claims) for (const b of claims) expect([a, b, sameWording(a, b)]).toEqual([a, b, a === b]);
+    for (const a of claims) for (const b of claims) expect([a, b, sameClaimText(a, b)]).toEqual([a, b, a === b]);
   });
-  for (const [name, a, b] of SAME) test(`the same: ${name}`, () => { expect([sameWording(a, b), sameWording(b, a)]).toEqual([true, true]); });
+  for (const [name, a, b] of SAME) test(`the same: ${name}`, () => { expect([sameClaimText(a, b), sameClaimText(b, a)]).toEqual([true, true]); });
 
   test('a word that changes the claim is never dropped or moved', () => {
     for (const [a, b] of [
@@ -61,15 +62,19 @@ describe('sameWording', () => {
       ['In maggio Alice ha negato di partire.', 'Alice ha negato di partire in maggio.'],
       ['Alice Example is in the red.', 'Alice Example is in red.'],
       ['The team uses C++.', 'The team uses C.'],
+      ['No, more tests are needed.', 'No more tests are needed.'],
+      ['The model accepts x².', 'The model accepts x2.'],
+      ['Alice Example wants to polish the table.', 'Alice Example wants to Polish the table.'],
+      ['Alice Example is a re-former.', 'Alice Example is a reformer.'],
       ['', '.'],
-    ] as const) expect([a, sameWording(a, b), sameWording(b, a)]).toEqual([a, false, false]);
+    ] as const) expect([a, sameClaimText(a, b), sameClaimText(b, a)]).toEqual([a, false, false]);
   });
 
   test('no pair of different facts in the comparison set is the same wording, and what that costs is known', () => {
     const count = (label: string, english: boolean) => PAIRS.filter(([lang, kind]) => kind === label && (lang === 'en') === english);
-    expect(PAIRS.filter(([, kind, a, b]) => kind === 'different' && (sameWording(a, b) || sameWording(b, a)))).toEqual([]);
+    expect(PAIRS.filter(([, kind, a, b]) => kind === 'different' && (sameClaimText(a, b) || sameClaimText(b, a)))).toEqual([]);
     expect([count('different', true).length, count('different', false).length]).toEqual([46, 72]);
-    const stillMerged = (rows: typeof PAIRS) => rows.filter(([, , a, b]) => sameWording(a, b)).length;
+    const stillMerged = (rows: typeof PAIRS) => rows.filter(([, , a, b]) => sameClaimText(a, b)).length;
     expect([stillMerged(count('reworded', true)), stillMerged(count('reworded', false))]).toEqual([0, 0]);
   });
 });
@@ -155,8 +160,25 @@ for (const backend of testBackends()) describe(`#13216 a saved fact is never mer
     await insert(UNRELATED, 96);
     await insert(a, 48);
     await insert(b, 24);
+    expect((await runPhaseConsolidate(engine, {})).details).toMatchObject({ facts_consolidated: 2, takes_written: 1 });
+    expect(await active()).toEqual([UNRELATED, a, b]);
+  }, 60_000);
+
+  // Three claims in a row where the outer two are close to the middle one and not to each other: keeping the middle one
+  // must not give the third something to merge into.
+  const near = (angle: number) => [Math.cos(angle), Math.sin(angle), ...new Array<number>(DIMS - 2).fill(0)];
+  const MIDDLE = 'Alice Example wrote “No more tests are needed.”';
+  for (const [name, claims, angles] of [
+    ['a comma', ['Alice Example wrote “No, more tests are needed.”', MIDDLE, 'Alice Example wrote “No more tests are required.”'], [-0.02, 0, Math.acos(0.952)]],
+    ['a superscript', ['The model allows x2.', 'The model accepts x2.', 'The model accepts x².'], [Math.acos(0.952), 0, -0.02]],
+  ] as const) test(`a kept rewording gives the next fact nothing to merge into: ${name}`, async () => {
+    for (const [i, claim] of claims.entries()) vectors.set(claim, near(angles[i]!));
+    for (const claim of claims) await savePage(claim);
+    if (name === 'a superscript') expect(await active()).toEqual([...claims]);
+    await engine.executeRaw('DELETE FROM facts');
+    for (const [i, claim] of claims.entries()) await insert(claim, 72 - i);
     await runPhaseConsolidate(engine, {});
-    expect(await active()).toEqual([UNRELATED, b]);
+    expect(await active()).toEqual([...claims]);
   }, 60_000);
 
   test('control: facts.dedup_veto = off still merges by closeness alone', async () => {

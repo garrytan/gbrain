@@ -27,7 +27,7 @@ export interface DedupVetoReasonCounts {
   structural: number;
   proper_noun: number;
   rare_word: number;
-  /** #13216: close in embedding space and nothing else wrong, but not the same words (same-wording.ts). */
+  /** #13216: close in embedding space and nothing else wrong, but not the same text (`sameClaimText`). */
   wording: number;
 }
 

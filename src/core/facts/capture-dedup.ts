@@ -39,7 +39,7 @@ import { lacksRawSql } from '../engine-capabilities.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { cutoffTimestampMs } from '../search/date-bounds.ts';
 import { cosineSimilarity } from './classify.ts';
-import { sameWording } from './same-wording.ts';
+import { sameClaimText } from '../facts-fence.ts';
 import { onOwnedMemoryPageSql } from '../access/member-facts.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import {
@@ -154,7 +154,7 @@ export interface CosineVerdictOptions {
   /**
    * 'default': preserves existing explicit-lane behavior (remember same-kind supersession under B1).
    * 'drop_only': an explicit lane that would silently drop the claim. Beyond the threshold it needs the divergence +
-   * discriminator veto to pass and the same wording (#13216, #13167).
+   * discriminator veto to pass and the same text (#13216, #13167).
    */
   mode?: 'default' | 'drop_only';
   veto?: DedupVetoContext;
@@ -188,7 +188,7 @@ export function cosineVerdict(
         } else if (claimsDiverge(claim, existing)) {
           opts.veto?.onVeto?.({ vetoed: true, reason: 'symbol', tokens: [] });
           if (vetoMode === 'on') return 'distinct';
-        } else if (!sameWording(claim, existing)) {
+        } else if (!sameClaimText(claim, existing)) {
           opts.veto?.onVeto?.({ vetoed: true, reason: 'wording', tokens: [] });
           if (vetoMode === 'on') return 'distinct';
         }
