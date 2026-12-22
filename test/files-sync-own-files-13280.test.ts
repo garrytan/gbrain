@@ -200,9 +200,9 @@ for (const backend of testBackends()) {
       }
     }
 
-    const importPicture = async (path: string, sourceId: string) => {
+    const importPicture = async (path: string, sourceId: string, appended = Buffer.alloc(0)) => {
       mkdirSync(dirname(join(media, path)), { recursive: true });
-      copyFileSync('test/fixtures/images/tiny.avif', join(media, path));
+      writeFileSync(join(media, path), Buffer.concat([readFileSync('test/fixtures/images/tiny.avif'), appended]));
       const result = await withEnv({ GBRAIN_HOME: homeDir }, () => importImageFile(engine, join(media, path), path, { noEmbed: true, sourceId }));
       expect(result.status).toBe('imported');
     };
@@ -227,6 +227,34 @@ for (const backend of testBackends()) {
       expect(await sync({ cwd: folders.work! })).toEqual(clean(0, 1));
     }, 60_000);
 
+    test('a picture edited and imported again before the sync replaces its stored copy', async () => {
+      const path = 'photos/harbor.png';
+      put(media, path, '');
+      copyFileSync('test/fixtures/images/tiny.avif', join(media, path));
+      expect(await sync({ cwd: folders.notes! })).toEqual(clean(1, 0));
+      await importPicture(path, 'notes');
+      expect(await sync({ cwd: folders.notes! })).toEqual(clean(0, 1));
+
+      await importPicture(path, 'notes', Buffer.from([0]));
+      const edited = readFileSync(join(media, path));
+      expect((await row(path))!.content_hash).toBe(sha256(edited));
+      expect(readFileSync(join(store, path)).equals(edited)).toBe(false);
+
+      expect(await sync({ cwd: folders.notes! })).toEqual(clean(1, 0));
+      expect(readFileSync(join(store, path)).equals(edited)).toBe(true);
+      expect(await sync({ cwd: folders.notes! })).toEqual(clean(0, 1));
+    }, 60_000);
+
+    test('a picture never overwrites stored bytes that nothing shows to be its earlier copy', async () => {
+      const path = 'photos/harbor.png';
+      await importPicture(path, 'notes');
+      put(store, path, 'bytes nobody recorded');
+      expect(await sync({ cwd: folders.notes! })).toEqual(refused(path));
+      put(media, path, 'harbor, retouched');
+      expect(await sync({ cwd: folders.notes! })).toEqual(refused(path));
+      expect(stored(path)).toBe('bytes nobody recorded');
+    }, 60_000);
+
     test('a picture stays refused when its image page was renamed, deleted, or belongs to another source than the run changes', async () => {
       for (const name of ['moved', 'deleted', 'other']) await importPicture(`photos/${name}.png`, 'notes');
       await engine.updateSlug('photos/moved.png', 'photos/kept.png', { sourceId: 'notes' });
@@ -244,6 +272,7 @@ for (const backend of testBackends()) {
       await makePage('people/alice-example', 'notes');
       await importPicture(path, 'notes');
       put(store, path, 'the attachment of alice-example');
+      await engine.executeRaw(`UPDATE files SET metadata = '{"storage":"local"}'::jsonb WHERE storage_path = $1`, [path]);
       await engine.updateSlug('people/alice-example', 'people/alice-renamed', { sourceId: 'notes' });
       put(media, path, 'another portrait');
       expect(await sync({ cwd: folders.notes! })).toEqual(refused(path));

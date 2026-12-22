@@ -324,6 +324,15 @@ export function isOwnImagePageRow(row: FileUploadOwnerRow, storagePath: string):
     && row.owner_page_slug === normalizeSlug(storagePath);
 }
 
+/** True when an earlier version of the image page recorded a picture of exactly this many bytes (importImageFile). */
+export async function isEarlierPictureSize(exec: RawExec, pageId: number | null, sizeBytes: number): Promise<boolean> {
+  const rows = await exec.executeRaw(
+    `SELECT 1 FROM page_versions WHERE page_id = $1 AND frontmatter->>'bytes' = $2 LIMIT 1`,
+    [pageId, String(sizeBytes)],
+  );
+  return rows.length > 0;
+}
+
 export async function claimUnboundFileOwner(
   exec: RawExec,
   params: {
