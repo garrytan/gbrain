@@ -210,6 +210,9 @@ function isJsonFenceBody(f: ParsedFence): boolean {
   return false;
 }
 
+const EMPTY_ANSWER_WRAPPER_RE = /^\{\s*"(?:atoms|events|items|messages|results|takes)"\s*:\s*\[\s*\]\s*\}$/;
+const LEADING_EMPTY_ANSWER_RE = /^\s*(?:\[\s*\]|\{\s*"(?:atoms|events|items|messages|results|takes)"\s*:\s*\[\s*\]\s*\})/;
+
 function isEmptyJsonValue(trimmed: string): boolean {
   return trimmed === '[]' || trimmed === '{}';
 }
@@ -252,7 +255,7 @@ export function jsonReplyText(raw: string, depth = 0): string {
   if (spannedLeading !== null) return spannedLeading;
   const openLeading = unclosedJsonBefore(text, first.fenceStart);
   if (openLeading !== -1) return text.slice(openLeading);
-  if (/^\[\s*\]/.test(text.slice(0, first.fenceStart)) && hasNonEmptyStructuredJson(text.slice(first.fenceStart), true)) {
+  if (LEADING_EMPTY_ANSWER_RE.test(text.slice(0, first.fenceStart)) && hasNonEmptyStructuredJson(text.slice(first.fenceStart), true)) {
     return '';
   }
 
@@ -269,7 +272,7 @@ export function jsonReplyText(raw: string, depth = 0): string {
     return rest ? jsonReplyText(rest, depth + 1) : '';
   }
 
-  if (trimmed === '[]') {
+  if (trimmed === '[]' || EMPTY_ANSWER_WRAPPER_RE.test(trimmed)) {
     const rest = text.slice(first.fenceEnd).trim();
     if (rest && hasNonEmptyStructuredJson(rest, true)) return '';
     return trimmed;
@@ -304,15 +307,6 @@ function findClosingThinkTag(
     }
   }
   return { closeStart: -1, closeEnd: -1, sawAny };
-}
-
-function hasOuterOpenThinkTag(text: string, from: number, end: number): boolean {
-  const openRe = /<(?:think|thinking)>/gi;
-  openRe.lastIndex = from;
-  for (let m = openRe.exec(text); m !== null && m.index < end; m = openRe.exec(text)) {
-    if (!hasJsonValueSpanning(text, from, m.index)) return true;
-  }
-  return false;
 }
 
 export function startsWithJsonAnswer(text: string): boolean {
@@ -394,10 +388,7 @@ export function stripLeadingReasoning(raw: string): { text: string; matched: boo
         const afterOpenStart = tagStart + open[0].length;
         const found = findClosingThinkTag(cur, afterOpenStart, open[1]!);
         if (found.closeStart !== -1) {
-          if (
-            !hasOuterOpenThinkTag(cur, afterOpenStart, found.closeStart)
-            && unclosedJsonBefore(cur, found.closeStart, afterOpenStart) === -1
-          ) {
+          if (unclosedJsonBefore(cur, found.closeStart, afterOpenStart) === -1) {
             const afterClose = cur.slice(found.closeEnd).trimStart();
             if (afterClose || !/^\[[\d\s,.-]+\]/.test(cur)) {
               cur = afterClose;
@@ -472,7 +463,7 @@ function parseLlmJsonInner<T>(raw: string, opts: { array?: boolean } = {}, depth
       }
     }
     if (unclosedJsonBefore(raw, first.fenceStart) !== -1) return null;
-    if (opts.array && /^\s*\[\s*\]/.test(raw.slice(0, first.fenceStart)) && hasNonEmptyStructuredJson(raw.slice(first.fenceStart), true)) {
+    if (opts.array && LEADING_EMPTY_ANSWER_RE.test(raw.slice(0, first.fenceStart)) && hasNonEmptyStructuredJson(raw.slice(first.fenceStart), true)) {
       return null;
     }
 
@@ -491,7 +482,7 @@ function parseLlmJsonInner<T>(raw: string, opts: { array?: boolean } = {}, depth
       return rest ? parseLlmJsonInner<T>(rest, opts, depth + 1) : null;
     }
 
-    if (isEmptyJsonValue(bodyTrim)) {
+    if (isEmptyJsonValue(bodyTrim) || (opts.array && EMPTY_ANSWER_WRAPPER_RE.test(bodyTrim))) {
       const rest = raw.slice(first.fenceEnd).trim();
       if (rest && hasNonEmptyStructuredJson(rest, Boolean(opts.array))) return null;
     } else if (opts.array && bodyTrim.startsWith('{')) {

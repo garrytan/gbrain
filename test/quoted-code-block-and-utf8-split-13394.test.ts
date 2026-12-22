@@ -333,6 +333,17 @@ describe('quoted code blocks in JSON replies (#13394)', () => {
     expect(parseAtomsOutcome(bareEmptyThenExcludedAtom).ok).toBe(false);
     const bareEmptyThenExcludedMsg = `[]\nThe following example was excluded:\n${fence(JSON.stringify(hypotheticalMsg))}`;
     expect(parseLlmJson<unknown[]>(bareEmptyThenExcludedMsg, { array: true })).toBeNull();
+
+    // Red Team 2b: fenced or bare empty answer wrapper ({"items":[]}, {"atoms":[]}, {"events":[]}) + excluded example is rejected
+    for (const wrapper of ['{"items":[]}', '{"atoms":[]}', '{"events":[]}']) {
+      expect(parseJudgeJson(`${fence(wrapper)}\nExcluded as hypothetical:\n${fence(JSON.stringify(hypotheticalEvent))}`)).toBeNull();
+      expect(parseAtomsOutcome(`${fence(wrapper)}\nExcluded as hypothetical:\n${fence(JSON.stringify(hypotheticalAtom))}`).ok).toBe(false);
+      expect(parseLlmJson<unknown[]>(`${fence(wrapper)}\nExcluded as hypothetical:\n${fence(JSON.stringify(hypotheticalMsg))}`, { array: true })).toBeNull();
+      expect(parseJudgeJson(`${wrapper}\nExcluded as hypothetical:\n${fence(JSON.stringify(hypotheticalEvent))}`)).toBeNull();
+      expect(parseAtomsOutcome(`${wrapper}\nExcluded as hypothetical:\n${fence(JSON.stringify(hypotheticalAtom))}`).ok).toBe(false);
+    }
+    // Control: {"atoms":[]} alone stays honest empty
+    expect(parseAtomsOutcome(fence('{"atoms":[]}'))).toEqual({ ok: true, atoms: [] });
   });
 
   test('Red Team 1b + Outside Voice T1 (A-D): prose-prefixed <think> stripped without altering literal <think> tags inside answers', () => {
@@ -574,6 +585,24 @@ describe('quoted code blocks in JSON replies (#13394)', () => {
     const t5Event = { when: '2026-12-10', who: [], what: 'F <think>y</think> x', kind: 'decision' as const };
     const t5Reply = `[Source: a]\n<think>draft [{"what":"cut </think> tail\n</think>\n${fence(JSON.stringify([t5Event]))}`;
     expect(parseJudgeJson(t5Reply)).toEqual([t5Event]);
+
+    // T6: prose mentioning <think> before a real <think>draft</think> block must strip the draft and return the final answer
+    const t6DraftAtom = { ...ATOM_ORDINARY_CODE, title: 'T6 draft atom' };
+    const t6FinalAtom = { ...ATOM_ORDINARY_CODE, title: 'T6 final atom', source_quote: 'Real final quote' };
+    const t6AtomReply = `The page covers <think> tags.\n<think>draft ${JSON.stringify([t6DraftAtom])}</think>\n${JSON.stringify([t6FinalAtom])}`;
+    const t6AtomOut = parseAtomsOutcome(t6AtomReply);
+    expect(t6AtomOut.ok).toBe(true);
+    if (t6AtomOut.ok) expect(t6AtomOut.atoms.map((a) => a.title)).toEqual(['T6 final atom']);
+
+    const t6DraftEvent = {
+      when: '2026-12-10',
+      who: [],
+      what: `Draft: ${TICKS}ts\nconst x = 1;\n${TICKS}`,
+      kind: 'decision' as const,
+    };
+    const t6FinalEvent = { when: '2026-12-10', who: [], what: 'T6 final event', kind: 'decision' as const };
+    const t6EventReply = `The page covers <think> tags.\n<think>draft ${JSON.stringify([t6DraftEvent])}</think>\n${JSON.stringify([t6FinalEvent])}`;
+    expect(parseJudgeJson(t6EventReply)).toEqual([t6FinalEvent]);
   });
 
   test('D3: parseLlmJson handles citation preamble, malformed trailing comma, and prose code before answer', () => {
