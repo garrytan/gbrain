@@ -375,6 +375,10 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   let status: 'imported' | 'skipped';
   let created: boolean;
   let unchangedContent = false;
+  // A page that turns private leaves the checkout and its public facts go with it, whatever another page's file allows.
+  // While its file is still in the checkout the change is not finished (an interrupted run, a folder restricted later).
+  let becamePrivate = false;
+  const fileLeft = () => ctx.record === 'git' && !!ctx.dir && existsSync(join(ctx.dir, relPath));
   if (managed) {
     if (ctx.record === 'git' && !managed.bound) throw connectorBindingMissing(ctx.label, sourceId);
     const result = await managed.importMarkdown(relPath, markdown);
@@ -386,11 +390,12 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
     markdown = await carryStoredFences(sourceId, slug, relPath, existing, markdown, `${ctx.tag} connector fence carry`);
     const parsed = parseMarkdown(markdown, relPath);
     const folderRestr = await folderRestricted(engine, sourceId, slug);
-    const hasPrivateFence = hasPrivateFactsRow(parsed.compiled_truth) || hasPrivateFactsRow(parsed.timeline)
-      || (existing ? (hasPrivateFactsRow(existing.compiled_truth) || hasPrivateFactsRow(existing.timeline)) : false);
-    const isPrivate = hasPrivateFence
+    const wasPrivate = !!existing && (hasPrivateFactsRow(existing.compiled_truth) || hasPrivateFactsRow(existing.timeline)
+      || isDerivationPrivate({ type: existing.type, frontmatter: existing.frontmatter, folder_restricted: folderRestr }));
+    const isPrivate = hasPrivateFactsRow(parsed.compiled_truth) || hasPrivateFactsRow(parsed.timeline)
       || isDerivationPrivate({ type: parsed.type, frontmatter: parsed.frontmatter, folder_restricted: folderRestr })
-      || (existing ? isDerivationPrivate({ type: existing.type, frontmatter: existing.frontmatter, folder_restricted: folderRestr }) : false);
+      || wasPrivate;
+    becamePrivate = isPrivate && (!wasPrivate || fileLeft());
 
     const { importFromContent } = await import('../import-file.ts');
     const existingFm = (existing?.frontmatter ?? {}) as Record<string, unknown>;
@@ -428,6 +433,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
     if (screenRes.status === 'error' || screenRes.error) throw new Error(screenRes.error ?? `Import failed for ${relPath}`);
     const quarantined = screenRes.quarantined === true;
     const isNoop = prepared ? prepared.noop : screenRes.status === 'skipped';
+    if (existing && !isNoop && !becamePrivate) await assertFactsRetirable(engine, { sourceId, slug });
 
     if (ctx.record === 'git') {
       const root = await gitCheckoutOf(ctx.dir);
@@ -445,7 +451,6 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
       } else if (isNoop) {
         return 'unchanged';
       } else {
-        if (existing) await assertFactsRetirable(engine, { sourceId, slug });
         const idx = ctx.stagedGit.writes.findIndex((w) => w.slug === slug);
         const removalIdx = ctx.stagedGit.removals.findIndex((r) => r.relPath === relPath);
         let expectedFileSha: string | null;
@@ -468,7 +473,6 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
       }
     } else {
       if (isNoop) return 'unchanged';
-      if (existing && !isPrivate) await assertFactsRetirable(engine, { sourceId, slug });
       const dbRes = await importFromContent(engine, slug, markdown, { ...importOpts, holdNoncanonicalPrivate: true });
       if (dbRes.status === 'error' || dbRes.error) throw new Error(dbRes.error ?? `Import failed for ${relPath}`);
       status = dbRes.status === 'imported' ? 'imported' : 'skipped';
@@ -480,7 +484,8 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
     const existing = await engine.getPage(slug, { sourceId });
     markdown = await carryStoredFences(sourceId, slug, relPath, existing, markdown, `${ctx.tag} connector fence carry`);
     const isPrivate = /^visibility: private$/m.test(markdown.split('\n---\n')[0] ?? '');
-    if (existing && !isPrivate && !await isIncomingUnchanged(engine, sourceId, existing, markdown, relPath)) await assertFactsRetirable(engine, { sourceId, slug });
+    becamePrivate = isPrivate && !!existing && (fileLeft() || !isDerivationPrivate({ type: existing.type, frontmatter: existing.frontmatter, folder_restricted: false }));
+    if (existing && !becamePrivate && !await isIncomingUnchanged(engine, sourceId, existing, markdown, relPath)) await assertFactsRetirable(engine, { sourceId, slug });
     if (ctx.record === 'git') {
       const root = await gitCheckoutOf(ctx.dir);
       if (!root || !ctx.dir) throw connectorBindingMissing(ctx.label, sourceId);
@@ -545,7 +550,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   if (created) { summary.added++; return 'added'; }
   summary.modified++;
   if (!unchangedContent) {
-    const retired = await retireFactsFromPage(engine, { sourceId, slug, reason: page.retireReason, managed: !!managed, gone: /^visibility: private$/m.test(markdown.split('\n---\n')[0] ?? '') });
+    const retired = await retireFactsFromPage(engine, { sourceId, slug, reason: page.retireReason, managed: !!managed, gone: becamePrivate });
     summary.factsRetired += retired.retired;
   }
   return 'modified';

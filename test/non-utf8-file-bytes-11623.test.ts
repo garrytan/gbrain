@@ -349,19 +349,20 @@ each('unmanaged: a fact on a page whose file is not UTF-8 is superseded or retir
 
 each('unmanaged: a fact on another page whose file is not UTF-8 holds the connector item it came from, and goes with a deleted one', async engine => {
   for (const staged of [true, false]) {
-    const f = await fixture(engine, false, { menu: note('Menu'), item: note('Item', 'The kitchen opens at noon.') });
+    const f = await fixture(engine, false, { menu: note('Menu'), attic: note('Attic'), bar: note('Bar'), item: note('Item', 'The kitchen opens at noon.') });
     const fact = await factOnResavedNote(f, 'menu', 'The kitchen opens at noon');
     const own = () => engine.executeRaw('UPDATE facts SET source_session=$2 WHERE source_id=$1', [f.id, connectorFactsSession(f.id, 'item')]);
     await own();
     const ctx = (): ConnectorPublishCtx => ({ engine, sourceId: f.id, managed: null, label: 'Example', tag: 'example', record: 'git', dir: f.root,
       summary: { added: 0, modified: 0, deleted: 0, chunksCreated: 0, embedded: 0, pagesAffected: [], factsRetired: 0 }, ...(staged ? { stagedGit: createStagedConnectorGitBatch() } : {}) });
-    const publish = async (body: string) => {
+    const publish = async (body: string, front = '') => {
       const c = ctx();
-      await publishConnectorPage(c, { relPath: 'item.md', markdown: note('Item', body), commitMessage: 'update', privateMessage: 'remove', retireReason: 'changed upstream' });
+      await publishConnectorPage(c, { relPath: 'item.md', markdown: note('Item', body).replace('type: note\n', `type: note\n${front}`), commitMessage: 'update', privateMessage: 'remove', retireReason: 'changed upstream' });
       if (staged) await flushStagedConnectorGit(c, 'example: update');
       return c.summary.factsRetired;
     };
     const active = async () => (await engine.executeRaw('SELECT id FROM facts WHERE source_id=$1 AND expired_at IS NULL', [f.id])).length;
+    const withdrawn = async () => (await engine.executeRaw('SELECT 1 FROM fact_withdrawals WHERE source_id=$1', [f.id])).length;
     const before = f.bytes('item');
     await expect(publish('The kitchen opens at one.')).rejects.toMatchObject({ code: 'file_not_utf8', message: expect.stringContaining('menu') });
     expect([f.bytes('item').equals(before), f.bytes('menu').equals(fact.original), await active()]).toEqual([true, true, 1]);
@@ -369,13 +370,27 @@ each('unmanaged: a fact on another page whose file is not UTF-8 holds the connec
     expect(await publish('The kitchen opens at one.')).toBe(1);
     expect(await active()).toBe(0);
 
+    // A page that turns private takes its facts along; one that already was private is held like any other.
+    await factOnResavedNote(f, 'attic', 'The attic opens at two');
+    const secret = await factOnResavedNote(f, 'menu', 'The cellar opens at ten');
+    await engine.executeRaw('UPDATE facts SET source_session=$2 WHERE id=$1', [secret.id, connectorFactsSession(f.id, 'item')]);
+    const hidden = (body: string) => publish(body, staged ? '' : 'visibility: private\n');
+    // A staged source always renders public pages: there it is the owner who marks the page private.
+    if (staged) await engine.executeRaw(`UPDATE pages SET frontmatter=frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id=$1 AND slug='item'`, [f.id]);
+    expect(await withdrawn()).toBe(0);
+    expect(await hidden('The cellar opens at ten.')).toBe(1);
+    expect([await active(), await withdrawn(), f.bytes('menu').equals(secret.original)]).toEqual([1, 1, true]);
+    await own();
+    await expect(hidden('The cellar opens at ten. More.')).rejects.toMatchObject({ code: 'file_not_utf8' });
+    expect([await active(), await withdrawn()]).toEqual([1, 1]);
+
     // The upstream item is gone: its page is removed, and the claim stays out when the other file is saved as UTF-8.
-    const again = await factOnResavedNote(f, 'menu', 'The bar opens at six'); await own();
+    const again = await factOnResavedNote(f, 'bar', 'The bar opens at six'); await own();
     await deleteConnectorPage(ctx(), 'item.md', 'remove', 'deleted upstream');
     expect(await active()).toBe(0);
-    expect(f.bytes('menu').equals(again.original)).toBe(true);
-    writeFileSync(f.path('menu'), again.original.toString('latin1')); commit(f.root); await f.sync();
-    await runExtractFacts(engine, { sourceId: f.id, slugs: ['menu'] });
+    expect(f.bytes('bar').equals(again.original)).toBe(true);
+    writeFileSync(f.path('bar'), again.original.toString('latin1')); commit(f.root); await f.sync();
+    await runExtractFacts(engine, { sourceId: f.id, slugs: ['bar'] });
     expect(await active()).toBe(0);
   }
 });
