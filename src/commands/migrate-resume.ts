@@ -92,6 +92,9 @@ const REFILLED_BY_PAGE = {
            WHERE te.event_page_id IS NOT NULL OR te.source LIKE 'life-chronicle:event:%'`,
 };
 
+/** Set by the target itself: its page ids, the time of its own last write, and vectors, which can have another size there. Every other column is copied as it is. */
+const TARGET_OWN_COLUMNS: ReadonlySet<string> = new Set(['page_id', 'last_written_at', 'embedding']);
+
 const plain = (value: unknown) => value === null || value === undefined ? null : value instanceof Date ? value.toISOString() : typeof value === 'object' ? JSON.stringify(value) : String(value);
 
 /** What the target would lose if the copier refilled its tables now: the first kind of row that the source does not have in the same form. */
@@ -100,8 +103,7 @@ async function targetOnlyRows(source: BrainEngine, target: BrainEngine): Promise
   const message = (table: string, rows: number) => `the target's ${table} table has ${rows} row(s) that are not on the source or differ from it.`;
   for (const table of ['facts', 'open_loops', 'loop_suppressions', 'files']) {
     const onSource = new Set(await tableColumns(source, table));
-    // A page id and a vector are the target's own; every other column is copied as it is.
-    const columns = (await tableColumns(target, table)).filter((column) => onSource.has(column) && column !== 'page_id' && column !== 'embedding');
+    const columns = (await tableColumns(target, table)).filter((column) => onSource.has(column) && !TARGET_OWN_COLUMNS.has(column));
     if (columns.length === 0) continue;
     const read = async (engine: BrainEngine) => (await engine.executeRaw<Record<string, unknown>>(`SELECT ${columns.map((column) => `"${column}"`).join(', ')} FROM ${table}`))
       .map((row) => JSON.stringify(columns.map((column) => plain(row[column]))));

@@ -53,6 +53,23 @@ const originals = { pglite: PGLiteEngine.prototype.getRawData, postgres: Postgre
   const seed = async (source: BrainEngine) => {
     for (const slug of ['notes/kept', 'notes/edited', 'notes/deleted', 'notes/fails-once']) await source.putPage(slug, note(`first ${slug}`));
   };
+  /** One row of everything else the copier carries, with the column types that the two drivers read differently. */
+  const seedOtherRows = async (source: BrainEngine) => {
+    const older = await source.insertFact({ fact: 'synthetic older fact', kind: 'fact', source: 'test', visibility: 'world', valid_from: new Date('2026-01-02T03:04:05.678Z') }, { source_id: 'default' });
+    const newer = await source.insertFact({ fact: 'synthetic newer fact', kind: 'fact', source: 'test' }, { source_id: 'default' });
+    await source.executeRaw('UPDATE facts SET superseded_by = $1, expired_at = now() WHERE id = $2', [newer.id, older.id]);
+    await source.executeRaw("INSERT INTO loop_suppressions (source_id, kind, value) VALUES ('default', 'sender', 'alice@example.com')");
+    await source.executeRaw(`INSERT INTO open_loops (source_id, dedup_key, loop_type, summary, evidence, detector, confidence) VALUES ('default', 'k1', 'decision_pending', 'synthetic loop', '[{"b": 1.50, "a": "x"}]', 'manual', 0.7)`);
+    await source.executeRaw(`INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, mime_type, size_bytes, content_hash, metadata)
+      SELECT source_id, slug, id, 'scan.pdf', 'notes/kept/scan.pdf', 'application/pdf', 10, 'sha256:synthetic', '{"b": 1, "a": [1, 2]}' FROM pages WHERE slug = 'notes/kept'`);
+    await source.addLink('notes/kept', 'notes/edited', 'why', 'mentions', 'manual');
+    await source.executeRaw(`INSERT INTO timeline_entries (page_id, event_page_id, date, source, summary, detail)
+      SELECT k.id, e.id, '2026-01-02', 'life-chronicle:event:notes/edited', 'Event', '' FROM pages k, pages e WHERE k.slug = 'notes/kept' AND e.slug = 'notes/edited'`);
+    await source.addTimelineEntry('notes/kept', { date: '2026-01-03', source: 'test', summary: 'Plain', detail: 'x' });
+    await source.addTag('notes/kept', 'tagged');
+    await source.putRawData('notes/kept', 'test', { b: 1.5, a: ['x', null] }, { sourceId: 'default' });
+    await source.upsertChunks('notes/kept', [{ chunk_index: 0, chunk_text: 'chunk', chunk_source: 'compiled_truth' }]);
+  };
   const failOnce = (slug: string) => { if (slug === 'notes/fails-once') throw new Error('simulated interruption'); };
   const changeSource = async (source: BrainEngine) => {
     await source.putPage('notes/edited', note('second version'));
@@ -82,18 +99,31 @@ const originals = { pglite: PGLiteEngine.prototype.getRawData, postgres: Postgre
     await brain.engine.executeRaw('DELETE FROM pages');
   }, 240_000);
 
-  test('PGLite to Postgres: nothing changed, so the retry copies only the page that failed', async () => {
+  test.each(['Postgres to PGLite', 'PGLite to Postgres'])('%s: nothing changed, so the retry copies only the page that failed', async (direction) => {
     newHome();
-    const args = ['--to', 'postgres', '--url', brain.databaseUrl], from = { engine: 'pglite' as const, database_path: join(root, 'unused') };
-    await seed(local);
+    const down = direction === 'Postgres to PGLite', path = join(root, 'target', 'brain.pglite'), source: BrainEngine = down ? brain.engine : local;
+    const args = down ? ['--to', 'pglite', '--path', path] : ['--to', 'postgres', '--url', brain.databaseUrl];
+    const from = down ? { engine: 'postgres' as const, database_url: brain.databaseUrl } : { engine: 'pglite' as const, database_path: join(root, 'unused') };
+    await seed(source);
+    await seedOtherRows(source);
     PGLiteEngine.prototype.getRawData = async function (this: PGLiteEngine, ...call) { failOnce(call[0]); return originals.pglite.apply(this, call); };
-    expect(await run(local, from, args)).toEqual({ exit: 1, engine: 'pglite' });
+    PostgresEngine.prototype.getRawData = async function (this: PostgresEngine, ...call) { failOnce(call[0]); return originals.postgres.apply(this, call); };
+    expect(await run(source, from, args)).toEqual({ exit: 1, engine: from.engine });
     PGLiteEngine.prototype.getRawData = originals.pglite;
-    const [kept] = await brain.engine.executeRaw<{ id: number }>("SELECT id FROM pages WHERE slug = 'notes/kept'");
-    expect(await run(local, from, args)).toEqual({ exit: 0, engine: 'postgres' });
-    expect((await brain.engine.listAllPageRefs()).length).toBe(4);
-    expect(await brain.engine.executeRaw<{ id: number }>("SELECT id FROM pages WHERE slug = 'notes/kept'")).toEqual([kept]);
-    await brain.engine.executeRaw('DELETE FROM pages');
+    PostgresEngine.prototype.getRawData = originals.postgres;
+    const target: BrainEngine = down ? new PGLiteEngine() : brain.engine, kept = "SELECT id FROM pages WHERE slug = 'notes/kept'";
+    if (down) await target.connect({ database_path: path });
+    const before = await target.executeRaw(kept);
+    if (down) await target.disconnect();
+    expect(await run(source, from, args)).toEqual({ exit: 0, engine: down ? 'pglite' : 'postgres' });
+    if (down) await target.connect({ database_path: path });
+    try {
+      expect(before).toHaveLength(1);
+      expect(await target.executeRaw(kept)).toEqual(before);
+      expect(await target.executeRaw('SELECT (SELECT count(*)::int FROM pages) AS pages, (SELECT count(*)::int FROM facts) AS facts, (SELECT count(*)::int FROM open_loops) AS loops, (SELECT count(*)::int FROM loop_suppressions) AS mutes, (SELECT count(*)::int FROM files) AS files, (SELECT count(*)::int FROM links) AS links, (SELECT count(*)::int FROM timeline_entries) AS entries'))
+        .toEqual([{ pages: 4, facts: 2, loops: 1, mutes: 1, files: 1, links: 1, entries: 2 }]);
+    } finally { if (down) await target.disconnect(); }
+    for (const table of ['pages', 'facts', 'open_loops', 'loop_suppressions', 'files']) await brain.engine.executeRaw(`DELETE FROM ${table}`);
   }, 240_000);
 
   test('PGLite to Postgres: a note written into the target and pages changed since are refused, and --force copies the source as it is now', async () => {
