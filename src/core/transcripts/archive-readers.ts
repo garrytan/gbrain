@@ -119,7 +119,7 @@ export async function loadSession(
 ): Promise<ArchiveConversation | null> {
   let meta: ParsedSession['meta'] | undefined;
   let metaNewest = '';
-  const bases = new Set<string | undefined>();
+  const bases = new Set<ParsedSession['meta']['ownerBasis']>(), savedBases: typeof bases = new Set();
   const seen = new Map<string, TranscriptMessage>();
   const seenIdx = new Map<string, number>();
   const turns: ScanOnlyTurns = new Map();
@@ -141,6 +141,7 @@ export async function loadSession(
         allMutableClean = false;
       }
       bases.add(session.meta.ownerBasis);
+      savedBases.add(session.meta.savedOwnerBasis ?? session.meta.ownerBasis);
       const last = session.messages[session.messages.length - 1]?.timestamp ?? '';
       if (!meta || last > metaNewest) { meta = session.meta; metaNewest = last; }
       for (const m of session.messages) {
@@ -174,7 +175,11 @@ export async function loadSession(
   }
   if (!meta || messages.length === 0) return null;
   // GST-3216: the user turns are the owner's only when every file of the session says so on the same signal.
-  if (bases.size !== 1) { const { ownerBasis: _mixed, ...rest } = meta; meta = rest; }
+  // A Claude Code file that holds only a teammate's messages takes nothing from one the owner typed in (#12768).
+  const { ownerBasis: _own, savedOwnerBasis: _saved, ...rest } = meta;
+  const saved = savedBases.size === 1 ? [...savedBases][0] : undefined;
+  const basis = bases.size === 1 ? [...bases][0] : harness === 'claude-code' ? saved : undefined;
+  meta = { ...rest, ...(basis ? { ownerBasis: basis } : {}), ...(saved && saved !== basis ? { savedOwnerBasis: saved } : {}) };
   if (!allMutableClean && meta.raw && 'mutable_clean_parse' in meta.raw) {
     meta = { ...meta, raw: { ...meta.raw, mutable_clean_parse: false } };
   }

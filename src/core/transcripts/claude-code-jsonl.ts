@@ -622,9 +622,9 @@ function isSkippedTurnEntry(e: Record<string, unknown>): boolean {
 
 /**
  * #12768: an agent-team teammate's message. Claude Code records it with no `origin`, with the lead-in of a message from
- * another session or without one.
+ * another session or without one. Without it, the tag must name its sender or be closed: a prompt may open by naming the tag.
  */
-const TEAM_MESSAGE_RE = /^\s*(?:Another Claude session sent a message(?: while you were working)?:\s*)?<(?:teammate|agent)-message[\s>]/;
+const TEAM_MESSAGE_RE = /^\s*(?:Another Claude session sent a message(?: while you were working)?:\s*<(?:teammate|agent)-message[\s>]|<(teammate|agent)-message(?:\s+[\w-]+=|>[\s\S]*<\/\1-message>))/;
 
 /** Whether a text is a message Claude Code relayed from another session or a teammate. */
 export function isRelayedMessageText(text: string): boolean {

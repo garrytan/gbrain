@@ -27,7 +27,7 @@ import { claudeCodeAdapter } from '../src/core/transcripts/claude-code.ts';
 import { parseClaudeSessionFile, parseTranscript } from '../src/core/transcripts/claude-code-jsonl.ts';
 import { codexAdapter } from '../src/core/transcripts/codex.ts';
 import { runTranscriptsIngest } from '../src/core/transcripts/ingest.ts';
-import { renderSessionParts } from '../src/core/transcripts/render.ts';
+import { redactSession, renderSessionParts } from '../src/core/transcripts/render.ts';
 import type { ParsedSession, TranscriptAdapter } from '../src/core/transcripts/types.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -112,6 +112,12 @@ describe('#12768: a teammate\'s message is not the owner\'s', () => {
     const path = jsonl('typed.jsonl', [...typed.map((t, i) => claudeLine('user', at(i), t)), claudeLine('user', at(8), pasted, { origin: { kind: 'human' } })]);
     expect(parseTranscript(path).turns.map(t => t.text)).toEqual([...typed, pasted]);
     expect(parseClaudeSessionFile(path)).toMatchObject({ excludedUserLines: 0, interactive: true });
+  });
+
+  test('a prompt that opens by naming the tag, without an envelope, stays the owner\'s', () => {
+    const prompt = '<agent-message> is the XML element I want to rename. Can you show me how?';
+    const path = jsonl('names-tag.jsonl', [claudeLine('user', at(0), prompt), claudeLine('assistant', at(1), 'Yes.')]);
+    expect(parseTranscript(path)).toMatchObject({ genuineUserTurnIndexes: [0], turns: [{ role: 'user' }, {}] });
   });
 
   test('a cross-session message still needs its lead-in', () => {
@@ -282,6 +288,34 @@ for (const backend of testBackends()) describe(`[${backend}] pages (repo-less)`,
     expect(after.body).toContain('**Another agent**');
   });
 
+  test('importing again does not bring back a page purged under its old speakers', async () => {
+    const files = [jsonl('purge-lead.jsonl', leadLines), jsonl('purge-plugin.jsonl', codexLines('plugin', { source: 'vscode', originator: 'Claude Code' }))];
+    const saved = [
+      { meta: { harness: 'claude-code' as const, sessionId: 'team-lead', cwd: '/tmp/example', startedAt: at(0), ownerBasis: 'session_user' as const },
+        messages: [{ role: 'user' as const, timestamp: at(0), text: PROMPT }, { role: 'user' as const, timestamp: at(1), text: LEAD + TEAMMATE }, { role: 'assistant' as const, timestamp: at(2), text: 'Both finished.' }] },
+      { ...(await parsed(codexAdapter, files[1]!))! },
+    ];
+    saved[1] = { ...saved[1]!, meta: { ...saved[1]!.meta, ownerBasis: 'session_user' as const } };
+    for (const session of saved) for (const part of renderSessionParts(redactSession(session), { sourcePath: '', owner: { member: 'alice-example' } }).parts) {
+      await importFromContent(engine, part.slug, part.content, { noEmbed: true, sourceId: 'default', ingested_via: 'cli:transcripts-ingest' });
+      await engine.executeRaw("INSERT INTO page_purges(source_id, content_hash, slug) SELECT source_id, content_hash, slug FROM pages WHERE slug = $1 AND source_id = 'default'", [part.slug]);
+      await engine.deletePage(part.slug, { sourceId: 'default' });
+    }
+    const run = await ingest(files);
+    expect(run.files.flatMap(f => f.sessions.map(s => s.code))).toEqual(['purged_content', 'purged_content']);
+    expect(await engine.executeRaw("SELECT slug FROM pages WHERE source_id = 'default' AND deleted_at IS NULL")).toEqual([]);
+    await engine.executeRaw('DELETE FROM page_purges');
+  });
+
+  test('a fact with no named subject stays the owner\'s when only a teammate spoke beside them', async () => {
+    await importFromContent(engine, 'people/alice-example', '---\ntype: person\ntitle: Alice Example\nemails: [alice@example.com]\n---\n\nBrain owner.\n', { noEmbed: true, sourceId: 'default' });
+    await ingest([jsonl('lead.jsonl', leadLines)]);
+    const { slug } = await page('team-lead');
+    await runExtractConversationFactsCore(engine, { sourceId: 'default', slugs: [slug], sleepMs: 0, overrideDisabled: true,
+      extractor: async () => [{ fact: 'Wants the work split', kind: 'preference', confidence: 0.9, entity_slug: null, attributed_to: 'user', source: 'test', notability: 'high' } as unknown as ExtractedFact] });
+    expect(await engine.executeRaw("SELECT entity_slug FROM facts WHERE source_markdown_slug = $1 AND fact = 'Wants the work split'", [slug])).toEqual([{ entity_slug: 'people/alice-example' }]);
+  });
+
   test('facts already filed on the owner from such a thread leave the owner at the next extraction', async () => {
     await importFromContent(engine, 'people/alice-example', '---\ntype: person\ntitle: Alice Example\nemails: [alice@example.com]\n---\n\nBrain owner.\n', { noEmbed: true, sourceId: 'default' });
     await ingest([jsonl('plugin.jsonl', codexLines('plugin', { source: 'vscode' }))]);
@@ -428,6 +462,19 @@ for (const backend of testBackends()) describe(`[${backend}] pages (repo-less)`,
       write([0, 2, 1]);
       expect((await sameDay([root('late', 'claude-code')])).written).toBe(1);
       expect((await day('claude-code'))!.body).not.toContain(SECRET);
+    });
+
+    test('a session kept in two files, one with only a teammate\'s messages, stays the owner\'s and its saved day unchanged', async () => {
+      const turns: Turn[] = [['user', at(0, OLD), TEAMMATE], ['user', at(1, OLD), PROMPT]];
+      expect((await backfill([owned('claude-code', 'team-lead', turns)])).written).toBe(1);
+      const before = await archivedPages(engine);
+      turns.forEach(([type, ts, text], i) => jsonl(`two/-tmp-example/part-${i}.jsonl`, [claudeLine(type, ts, text)]));
+      const readers = [root('two', 'claude-code')];
+      expect(await nextDay(readers)).toMatchObject({ written: 0, unchanged: 1, errors: [] });
+      expect(await archivedPages(engine)).toEqual(before);
+      await engine.executeRaw("DELETE FROM config WHERE key LIKE 'transcripts.archive.ledger.%'");
+      expect((await backfill(readers)).written).toBe(1);
+      expect((await day('claude-code'))!.frontmatter.speaker_owner).toMatchObject({ turns: 1 });
     });
 
     test('a day with a teammate\'s message closes the next day like any other', async () => {

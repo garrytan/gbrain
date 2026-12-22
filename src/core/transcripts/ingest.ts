@@ -43,7 +43,8 @@ import { IMPORTER_INGESTED_VIA, importerWroteLiveTextSql } from './importer-prov
 import type { BrainEngine } from '../engine.ts';
 import { randomUUID } from 'node:crypto';
 import { importFromContent } from '../import-file.ts';
-import type { OperationContext } from '../ops/contract.ts';
+import { opError, type OperationContext } from '../ops/contract.ts';
+import { parseMarkdown } from '../markdown.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { initializeLocalPersistence, pendingAwareResponse, requestPrincipalForContext, submitPageMutation } from '../persistence/page-mutations.ts';
 import { waitForWrite } from '../persistence/service.ts';
@@ -70,12 +71,13 @@ import {
   type RenderedPart,
   type RenderSessionResult,
   type TranscriptLayout,
+  withSavedSpeakers,
 } from './render.ts';
 import { readPageBodyPolicy } from '../page-body/limits.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { effectiveBytesBlock } from '../import-screen.ts';
 import { RECONCILE_SAFETY_KEYS } from '../persistence/reconcile-safety.ts';
-import { ATOMS_SCAN_HASH_KEY } from '../utils.ts';
+import { ATOMS_SCAN_HASH_KEY, contentHash } from '../utils.ts';
 
 export interface IngestActivePack {
   page_types: ReadonlyArray<{ name: string; path_prefixes: ReadonlyArray<string> }>;
@@ -367,8 +369,10 @@ export async function runTranscriptsIngest(
             ? { layout: 'single' as const, partTargetBytes: pageCeiling, existingSlug: null, titleOverCap: false, unmarked: false }
             : await storedTranscriptLayout(engine, opts.sourceId ?? 'default', session.meta, pageCeiling, opts.provider);
           if (ownerStamp === undefined) ownerStamp = opts.dryRun ? { member: null } : await sourceSpeakerOwnerStamp(engine, opts.sourceId ?? 'default');
-          const rendered = renderSessionParts(redacted, { sourcePath: path, layout: stored.layout, partTargetBytes: stored.partTargetBytes, existing: stored.titleOverCap, provider: opts.provider,
-            ...(stored.unmarked || !ownerStamp ? {} : { owner: ownerStamp }) });
+          const renderOpts = { sourcePath: path, layout: stored.layout, partTargetBytes: stored.partTargetBytes, existing: stored.titleOverCap, provider: opts.provider,
+            ...(stored.unmarked || !ownerStamp ? {} : { owner: ownerStamp }) };
+          const rendered = renderSessionParts(redacted, renderOpts);
+          if (!opts.dryRun) await refusePurgedSession(engine, opts.sourceId ?? 'default', redacted, renderOpts);
           if (stored.existingSlug) adoptExistingBaseSlug(rendered, stored.existingSlug);
           outcome.baseSlug = rendered.baseSlug;
           outcome.parts = rendered.parts.length;
@@ -437,6 +441,19 @@ async function releaseOwnerFacts(engine: BrainEngine, sourceId: string, parts: R
   const rows = await engine.executeRaw<{ id: number }>(
     `SELECT id FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL AND (frontmatter->'${SPEAKER_OWNER_KEY}') IS NOT NULL`, [sourceId, unmarked]);
   for (const { id } of rows) await engine.retireSegmentDerivations(id, [], { kind: 'conversation_facts' });
+}
+
+/**
+ * #5575: a purge blocks a page by its content, and other speaker labels are other content. A session whose labels changed
+ * with #12768 or #12725 is refused when the page it was saved as was purged, as an unchanged one is.
+ */
+async function refusePurgedSession(engine: BrainEngine, sourceId: string, redacted: RedactedSession, renderOpts: Parameters<typeof renderSessionParts>[1]): Promise<void> {
+  const session = withSavedSpeakers(redacted.session);
+  if (!session) return;
+  const hashes = renderSessionParts({ ...redacted, session }, renderOpts).parts.map(p => contentHash(parseMarkdown(p.content, p.slug)));
+  const [purged] = await engine.executeRaw<{ slug: string }>('SELECT slug FROM page_purges WHERE source_id = $1 AND content_hash = ANY($2::text[]) LIMIT 1', [sourceId, hashes]);
+  if (purged) throw opError('purged_content', `purged_content: ${purged.slug} was purged from this source and cannot be saved again.`,
+    `Leave it out, or run gbrain pages unpurge ${purged.slug} to allow it again.`);
 }
 
 /**

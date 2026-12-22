@@ -177,8 +177,7 @@ export function parseCodexHookTranscript(
       skippedLines++; // includes head/tail torn join lines
       // A header longer than the head window: the client's name is written before the instructions that make it long.
       if (parsedLines === 0 && skippedLines === 1 && t.includes('"session_meta"')) {
-        const field = (name: string) => new RegExp(`"${name}"\\s*:\\s*"([^"\\\\]*)"`).exec(t)?.[1];
-        openedByOtherClient = field('source') === 'vscode' && isOtherCodexClient(field('originator'));
+        openedByOtherClient = /"source"\s*:\s*"vscode"/.test(t) && isOtherCodexClient(/"originator"\s*:\s*"([^"\\]*)"/.exec(t)?.[1]);
       }
       continue;
     }

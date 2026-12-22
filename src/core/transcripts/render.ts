@@ -334,6 +334,14 @@ function speakerLabel(m: TranscriptMessage): string {
   return cleaned || (m.role === 'user' ? 'User' : 'Assistant');
 }
 
+/** The session labelled as releases before #12768 and #12725 saved it, or null when they saved it the same. */
+export function withSavedSpeakers(session: ParsedSession): ParsedSession | null {
+  const { savedOwnerBasis } = session.meta;
+  if (!savedOwnerBasis && !session.messages.some(m => m.fromAgent)) return null;
+  return { ...session, meta: { ...session.meta, ...(savedOwnerBasis ? { ownerBasis: savedOwnerBasis } : {}) },
+    messages: session.messages.map(m => (m.fromAgent ? { ...m, speaker: undefined, fromAgent: undefined } : m)) };
+}
+
 /** GST-3216: the speaker_owner marker for one page's messages, when the adapter showed the user-role turns are the owner's. */
 function speakerOwnerOf(messages: readonly TranscriptMessage[], basis: NonNullable<TranscriptSessionMeta['ownerBasis']>, member: string | null): SpeakerOwnerMarker | null {
   return speakerOwnerFromTurns(messages.map((m) => ({ label: speakerLabel(m), owner: m.role === 'user' && !m.fromAgent })), basis, member);

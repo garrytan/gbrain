@@ -19,7 +19,7 @@ import { createHash } from 'node:crypto';
 import { slugifySegment } from '../sync.ts';
 import type { TranscriptFormat, TranscriptMessage } from './types.ts';
 import { transcriptFullId, transcriptSlugId } from './types.ts';
-import { renderPartContent, renderSessionParts, type ImportRedactionPattern, type RedactedSession, type RenderedPart, type SpeakerOwnerStamp } from './render.ts';
+import { renderPartContent, renderSessionParts, withSavedSpeakers, type ImportRedactionPattern, type RedactedSession, type RenderedPart, type SpeakerOwnerStamp } from './render.ts';
 import { SPEAKER_OWNER_KEY } from '../identity/speaker-owner.ts';
 import { TRANSCRIPT_LANE_SCAN_OPTS, redactFindings, type EchoDictionary } from '../secret-scan.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
@@ -163,12 +163,11 @@ export interface ArchiveDayInput {
 export interface ArchiveDayRender { baseSlug: string; parts: RenderedPart[]; messages: number }
 
 export function renderArchiveDay(input: ArchiveDayInput): ArchiveDayRender {
-  const { harness, conversationKey, day, redacted } = input;
-  const slice = input.savedSpeakers ? { ...input.slice, messages: input.slice.messages.map(m => (m.fromAgent ? { ...m, speaker: undefined, fromAgent: undefined } : m)) } : input.slice;
-  const ownerBasis = (input.savedSpeakers && redacted.session.meta.savedOwnerBasis) || redacted.session.meta.ownerBasis;
+  const { harness, conversationKey, day, slice, redacted } = input;
   const flags = redacted.imperativeFlags;
+  const session = { meta: { ...redacted.session.meta, startedAt: slice.messages.find(m => m.timestamp)?.timestamp }, messages: slice.messages };
   const sub: RedactedSession = {
-    session: { meta: { ...redacted.session.meta, ownerBasis, startedAt: slice.messages.find(m => m.timestamp)?.timestamp }, messages: slice.messages },
+    session: (input.savedSpeakers && withSavedSpeakers(session)) || session,
     redactionCount: 0,
     imperativesFlagged: flags ? slice.indexes.filter(i => flags[i]).length : 0,
     ...(flags ? { imperativeFlags: slice.indexes.map(i => flags[i] === true) } : {}),

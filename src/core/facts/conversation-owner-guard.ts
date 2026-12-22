@@ -22,6 +22,7 @@ import type { ConversationSegment } from './conversation-types.ts';
 import type { FactAttribution } from '../engine.ts';
 import { appendContextNote } from './subject-infer.ts';
 import { getMember } from '../access/members.ts';
+import { OTHER_AGENT_SPEAKER } from '../transcripts/types.ts';
 
 export const SPEAKER_UNKNOWN_NOTE = 'speaker unknown';
 export const OWNER_MENTION_UNVERIFIED_NOTE = 'owner mention unverified';
@@ -95,7 +96,7 @@ export async function ownerCardNames(engine: BrainEngine, sourceId: string, iden
 }
 
 const GENERIC_OWNER_SELF_REFS = new Set(['user', 'owner', 'self', 'me', 'the user', 'the owner']);
-const ASSISTANT_SPEAKER_LABELS = new Set(['assistant', 'ai', 'system', 'claude', 'codex', 'chatgpt', 'gemini', 'model', 'bot']);
+const ASSISTANT_SPEAKER_LABELS = new Set(['assistant', 'ai', 'system', 'claude', 'codex', 'chatgpt', 'gemini', 'model', 'bot', OTHER_AGENT_SPEAKER.toLowerCase()]);
 
 /** True when a speaker label is a known 1-on-1 AI assistant display label (only admitted on session_user/export_user pages). */
 export function isAssistantSpeakerLabel(speaker: string): boolean {

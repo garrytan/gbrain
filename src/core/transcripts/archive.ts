@@ -71,7 +71,7 @@ import {
   upsertPageVoiceRefLinks,
   type VoiceRefLinkInput,
 } from '../voice-ref/index.ts';
-import { loadImportRedactionPatterns, PAGE_CEILING_FILL, redactSession, type RedactedSession, type RenderedPart, type SpeakerOwnerStamp } from './render.ts';
+import { loadImportRedactionPatterns, PAGE_CEILING_FILL, redactSession, withSavedSpeakers, type RedactedSession, type RenderedPart, type SpeakerOwnerStamp } from './render.ts';
 import { deleteStaleTranscriptPart, submitTranscriptPart, transcriptPageCeiling } from './ingest.ts';
 import {
   addDays, assertTimeZone, localDay, renderArchiveDay, renderDayIndex, sliceSessionByDay, conversationHash8,
@@ -782,7 +782,7 @@ function maybeKeepPlainArchiveDay(
 ): { rendered: ReturnType<typeof renderArchiveDay>; contentHash: string } {
   const hasOwner = rendered.parts.some(p => p.frontmatter[SPEAKER_OWNER_KEY]);
   const hasCron = Boolean(dayInput.channel?.verified && dayInput.channel?.cronJob);
-  const relabelled = Boolean(dayInput.redacted.session.meta.savedOwnerBasis) || dayInput.slice.messages.some(m => m.fromAgent);
+  const relabelled = !!withSavedSpeakers({ meta: dayInput.redacted.session.meta, messages: dayInput.slice.messages });
   if (!beforeHash || beforeHash === contentHash || (!hasOwner && !hasCron && !relabelled)) return { rendered, contentHash };
   const variants = [
     ...(hasCron ? [{ omitCronJobStamp: true as const }] : []),
