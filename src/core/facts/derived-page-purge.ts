@@ -1175,7 +1175,7 @@ export async function queueDerivedPurgeEffects(
     [row.id],
   );
   const upgradeSingle = existingGit && typeof existingGit.data?.relative_path === 'string';
-  const mergeMultiDeleted = !upgradeSingle && existingGit && existingGit.data?.version === 2 && Array.isArray(existingGit.data.deleted_targets);
+  const mergeMultiDeleted = !upgradeSingle && existingGit && (existingGit.data?.version === 2 || existingGit.data?.version === 3) && Array.isArray(existingGit.data.deleted_targets);
   if (upgradeSingle || mergeMultiDeleted) {
     await assertDerivedPurgeGitConsumers(tx, existingGit.worktree_id);
     if (mergeMultiDeleted) await assertDerivedPagePurgeGitConsumers(tx, existingGit.worktree_id);
@@ -1199,7 +1199,7 @@ export async function queueDerivedPurgeEffects(
         ? existingGit.data.head_pins as Record<string, unknown>
         : undefined;
       const { push_only: _pushOnly, ...existingData } = existingGit.data;
-      merged = { ...existingData, ...payload, ...(existingPins ? { head_pins: existingPins } : {}) };
+      merged = { ...existingData, ...payload, version: 3, ...(existingPins ? { head_pins: existingPins } : {}) };
     }
     await tx.executeRaw('UPDATE persistence_effects SET data=$2::text::jsonb, updated_at=now() WHERE id=$1::bigint',
       [existingGit.id, JSON.stringify(merged)]);

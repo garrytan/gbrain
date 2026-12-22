@@ -47,7 +47,7 @@ import { gitDurabilityPolicy } from './git-durability-policy.ts';
 import { EFFECT_FAULT_POINTS, faultPoint } from './fault-points.ts';
 import { dispatchFactsBackstopEffect } from './effect-facts.ts';
 import { runLinksEffect } from './effect-links.ts';
-import { isGitHeadPin, PARK_AFTER_FAILURES, sameGitHeadPin, WITHHELD_BY_MIRROR, type EffectRecovery, type GitCommitNote, type GitHeadPin, type PersistenceEffect, type SkippedTarget } from './effect-model.ts';
+import { isGitHeadPin, PARK_AFTER_FAILURES, sameGitHeadPin, WITHHELD_BY_MIRROR, type DeletedGitTarget, type EffectRecovery, type GitCommitNote, type GitHeadPin, type PersistenceEffect, type SkippedTarget } from './effect-model.ts';
 import { readFreshGitHeadPins, stampGitEffectHeadPin } from '../facts/derived-page-purge.ts';
 import { visibleCommitNote } from './change-reason.ts';
 import { fileContentHash } from './large-file.ts';
@@ -502,6 +502,22 @@ async function publishGitPage(engine: BrainEngine, effect: PersistenceEffect, bi
     await completeEffect(engine, effect, commits.has(target) ? { ...outcome, commit: commits.get(target) } : outcome);
     return;
   }
+  const persistDeletedDone = async (donePatch: Record<string, unknown>, hadRetry: boolean, remainingRetry: string[]): Promise<void> => {
+    await engine.transaction(async tx => {
+      await declarePersistenceProtocol(tx);
+      await tx.executeRaw(
+        `UPDATE persistence_effects
+            SET data = CASE
+                  WHEN $3::boolean AND $4::int > 0 THEN jsonb_set(data || $6::text::jsonb, '{retry_slugs}', $5::text::jsonb, true)
+                  WHEN $3::boolean THEN (data - 'retry_slugs') || $6::text::jsonb
+                  ELSE data || $6::text::jsonb
+                END,
+                updated_at = now()
+          WHERE id = $1 AND execution_token = $2::uuid`,
+        [effect.id, effect.execution_token, hadRetry, remainingRetry.length, JSON.stringify(remainingRetry), JSON.stringify(donePatch)],
+      );
+    });
+  };
   const runDeletedGitTarget = async (dt: NonNullable<PersistenceEffect['data']['deleted_target']>, key: string, retrying: boolean, doneKey: 'deleted_target_done' | 'deleted_targets_done', nextDone: unknown): Promise<'done' | 'durability_not_enabled'> => {
     attempt.target = key;
     attempt.deletedTarget = true;
@@ -524,22 +540,8 @@ async function publishGitPage(engine: BrainEngine, effect: PersistenceEffect, bi
         }
       }
     }
-    const remainingRetry = retrying ? (effect.data.retry_slugs ?? []).filter(s => s !== key) : undefined;
-    const donePatch = JSON.stringify({ [doneKey]: nextDone });
-    await engine.transaction(async tx => {
-      await declarePersistenceProtocol(tx);
-      await tx.executeRaw(
-        `UPDATE persistence_effects
-            SET data = CASE
-                  WHEN $3::boolean AND $4::int > 0 THEN jsonb_set(data || $6::text::jsonb, '{retry_slugs}', $5::text::jsonb, true)
-                  WHEN $3::boolean THEN (data - 'retry_slugs') || $6::text::jsonb
-                  ELSE data || $6::text::jsonb
-                END,
-                updated_at = now()
-          WHERE id = $1 AND execution_token = $2::uuid`,
-        [effect.id, effect.execution_token, retrying, remainingRetry?.length ?? 0, JSON.stringify(remainingRetry ?? []), donePatch],
-      );
-    });
+    const remainingRetry = retrying ? (effect.data.retry_slugs ?? []).filter(s => s !== key) : [];
+    await persistDeletedDone({ [doneKey]: nextDone }, retrying, remainingRetry);
     if (doneKey === 'deleted_target_done') effect.data.deleted_target_done = true;
     else effect.data.deleted_targets_done = nextDone as string[];
     if (retrying) {
@@ -560,20 +562,94 @@ async function publishGitPage(engine: BrainEngine, effect: PersistenceEffect, bi
       return;
     }
   }
-  // #13108: commit multiple deleted canonical files (purged source + cascade-hidden derived pages) ahead of any
-  // v2 target-page walk, persisting per-target completion so a failure on one target parks only that target.
+  // #13108: commit multiple deleted canonical files (purged source + cascade-hidden derived pages) in one Git commit
+  // ahead of any target-page walk, persisting done markers + commit SHA before pushing once so a transient push failure
+  // retries push directly without false git_target_unsafe on sibling removals.
   if (Array.isArray(effect.data.deleted_targets) && effect.data.deleted_targets.length) {
     const doneSet = new Set(Array.isArray(effect.data.deleted_targets_done) ? effect.data.deleted_targets_done : []);
-    for (const dt of effect.data.deleted_targets) {
+    const pending = effect.data.deleted_targets.filter(dt => {
       const key = dt.slug ?? dt.relative_path;
-      const retrying = (effect.data.retry_slugs ?? []).includes(key);
-      if (doneSet.has(key) && !retrying) continue;
-      const nextDone = doneSet.has(key) ? [...doneSet] : [...doneSet, key];
-      if (await runDeletedGitTarget(dt, key, retrying, 'deleted_targets_done', nextDone) === 'durability_not_enabled') {
+      return !doneSet.has(key) || (effect.data.retry_slugs ?? []).includes(key);
+    });
+    if (pending.length) {
+      const durable = hardened ?? (await gitDurabilityPolicy(binding, root)).durable;
+      if (!durable) {
         await completeEffect(engine, effect, { ...DURABILITY_NOT_ENABLED });
         return;
       }
-      doneSet.add(key);
+      const sourceRoot = join(root, binding.relative_path);
+      const toCommit: Array<{ dt: DeletedGitTarget; key: string; target: string; expected: string | null; headPin?: GitHeadPin }> = [];
+      const skippedKeys: string[] = [];
+      for (const dt of pending) {
+        const key = dt.slug ?? dt.relative_path;
+        attempt.target = key;
+        attempt.deletedTarget = true;
+        if (dt.push_only) { skippedKeys.push(key); continue; }
+        let dtPath = join(root, dt.relative_path);
+        if (!isWriteTargetContained(dtPath, sourceRoot)) throw gitTargetEscaped(effect);
+        dtPath = nativeFileTarget(root, dtPath, 'git_target_unsafe');
+        if (!isWriteTargetContained(dtPath, sourceRoot)) throw gitTargetEscaped(effect);
+        const dtExpected = dt.expected_hash ?? null;
+        const dtDbOnly = typeof dt.slug === 'string' && isSourceDbOnlySlug(sourceRoot, dt.slug, 'not_db_only');
+        if (dtDbOnly || persistenceFileHash(dtPath) !== dtExpected) { skippedKeys.push(key); continue; }
+        toCommit.push({
+          dt,
+          key,
+          target: relative(root, dtPath).split(sep).join('/'),
+          expected: dtExpected,
+          headPin: isGitHeadPin(dt.head_pin) ? dt.head_pin : undefined,
+        });
+      }
+      const commits = new Map<string, string>();
+      const succeededKeys = new Set<string>(skippedKeys);
+      let firstError: { key: string; error: OperationError } | null = null;
+      if (toCommit.length) {
+        const note = await gitCommitNote(engine, effect);
+        const notes = note ? new Map(toCommit.map(item => [item.target, note])) : undefined;
+        const expected = new Map<string, string | null>(toCommit.map(item => [item.target, item.expected]));
+        const headPins = new Map<string, GitHeadPin>();
+        for (const item of toCommit) if (item.headPin) headPins.set(item.target, item.headPin);
+        const results = await commitGitTargets(
+          root,
+          toCommit.map(item => item.target),
+          opts.signal,
+          notes,
+          owner,
+          expected,
+          commits,
+          headPins.size ? headPins : undefined,
+        );
+        for (const item of toCommit) {
+          const outcome = results.get(item.target);
+          if (outcome instanceof OperationError) {
+            if (!firstError) firstError = { key: item.key, error: outcome };
+          } else {
+            succeededKeys.add(item.key);
+          }
+        }
+      }
+      const nextDone = [...new Set([...doneSet, ...succeededKeys])];
+      const committedSha = [...commits.values()].at(-1) ?? (typeof effect.data.deleted_targets_commit === 'string' ? effect.data.deleted_targets_commit : undefined);
+      const remainingRetry = (effect.data.retry_slugs ?? []).filter(s => !succeededKeys.has(s));
+      const hadRetry = (effect.data.retry_slugs ?? []).some(s => succeededKeys.has(s));
+      await persistDeletedDone(
+        { deleted_targets_done: nextDone, ...(committedSha ? { deleted_targets_commit: committedSha } : {}) },
+        hadRetry,
+        remainingRetry,
+      );
+      effect.data.deleted_targets_done = nextDone;
+      if (committedSha) effect.data.deleted_targets_commit = committedSha;
+      if (hadRetry) {
+        if (remainingRetry.length) effect.data.retry_slugs = remainingRetry;
+        else delete effect.data.retry_slugs;
+      }
+      if (firstError) {
+        attempt.target = firstError.key;
+        attempt.deletedTarget = true;
+        throw firstError.error;
+      }
+      attempt.target = undefined;
+      attempt.deletedTarget = false;
     }
   }
   // Only a page walk reads snapshots; a single-file effect completes by its recorded hash.
@@ -584,7 +660,8 @@ async function publishGitPage(engine: BrainEngine, effect: PersistenceEffect, bi
     const durable = hardened ?? (await gitDurabilityPolicy(binding, root)).durable;
     const pushed = durable && await gitRootAhead(root, opts.signal) ? await pushGitRoot(root, opts.signal) : {};
     await (await import('../git/redact-finish.ts')).settleIfRedacted(engine, root, pushed);
-    await completeEffect(engine, effect, pushed);
+    const savedCommit = typeof effect.data.deleted_targets_commit === 'string' ? effect.data.deleted_targets_commit : undefined;
+    await completeEffect(engine, effect, savedCommit ? { ...pushed, commit: savedCommit } : pushed);
     return;
   }
   attempt.target = snapshot.page.slug;

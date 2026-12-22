@@ -31,7 +31,7 @@ function canonicalTargetPath(path: string): string {
   return absentCanonicalPath(path);
 }
 
-async function verifyDerivedHeadPinForRemoval(
+export async function verifyDerivedHeadPinForRemoval(
   engine: BrainEngine,
   dSnap: PageSnapshot,
   dFile: PageMutationFile,
@@ -87,6 +87,22 @@ function estimateDeletedTargetBytes(file: PageMutationFile, slug: string): numbe
     expected_hash: null,
     ...(file.expectedHeadPin ? { head_pin: file.expectedHeadPin } : {}),
   }), 'utf8') + 16;
+}
+
+export async function checkCascadeRetentionHeadPin(
+  engine: BrainEngine,
+  row: WriteRequest,
+  snapshot: PageSnapshot,
+  file: PageMutationFile | undefined,
+  activePack?: ParseOpts['activePack'],
+): Promise<boolean> {
+  if (!file || !(await isCascadeHiddenUnremovedPage(engine, row.source_id, row.slug, Number(snapshot.page.id)))) return false;
+  const relToRoot = relative(file.root, file.path).split(sep).join('/');
+  const rootMode = await scannerSlugRootMode(engine, row.source_id, file.root);
+  const headCheck = await verifyDerivedHeadPinForRemoval(engine, snapshot, file, relToRoot, rootMode, activePack);
+  if (!headCheck.allow) return false;
+  if (headCheck.headPin) file.expectedHeadPin = headCheck.headPin;
+  return true;
 }
 
 export async function isCascadeHiddenUnremovedPage(

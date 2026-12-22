@@ -126,7 +126,7 @@ export interface PersistenceEffect {
   source_id: string;
   source_incarnation: string;
   worktree_id: string | null;
-  data: { version?: 2; targets?: WithdrawalTarget[]; slug?: string; page_id?: number; relative_path?: string; expected_hash?: string | null; after_slug?: string; source_id?: string; source_scan?: boolean; visibility?: 'private' | 'world'; embedding_attempt_base?: number; embedding_retry_base?: number;
+  data: { version?: 2 | 3; targets?: WithdrawalTarget[]; slug?: string; page_id?: number; relative_path?: string; expected_hash?: string | null; after_slug?: string; source_id?: string; source_scan?: boolean; visibility?: 'private' | 'world'; embedding_attempt_base?: number; embedding_retry_base?: number;
     /** Wave B: the occurrences a segmented write added; its embedding effect embeds only their chunk rows. */
     occurrence_ids?: number[];
     /** #7122: an append's `links` effect mines only these appended truth bytes and never removes an edge. */
@@ -145,6 +145,7 @@ export interface PersistenceEffect {
     /** #13108: multiple deleted canonical files (purged source + cascade-hidden derived pages) committed ahead of any v2 target-page walk. */
     deleted_targets?: DeletedGitTarget[];
     deleted_targets_done?: string[];
+    deleted_targets_commit?: string;
     /** #12022: text-free hashes of non-tombstoned derived fence rows stripped from target pages B so withdrawal-mirror matches clean pre-scrub files (inline and segmented, including mixed tombstoned + multi-input). */
     stripped_rows?: Record<string, Array<{ row_num: number; claim_sha256: string; visibility: string }>>;
     /** #10357: coordinated multi-file Git target for a shared-skill bundle publication. */

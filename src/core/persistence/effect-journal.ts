@@ -161,7 +161,7 @@ export async function queuePublicationEffects(tx: BrainEngine, row: EffectReques
       }
       deletedTargets.sort((a, b) => (a.slug ?? a.relative_path) < (b.slug ?? b.relative_path) ? -1 : (a.slug ?? a.relative_path) > (b.slug ?? b.relative_path) ? 1 : 0);
       queue('git', {
-        version: 2,
+        version: 3,
         targets: [],
         deleted_targets: deletedTargets,
         ...(opts.pushOnly ? { push_only: true } : {}),
@@ -198,7 +198,7 @@ export async function queuePublicationEffects(tx: BrainEngine, row: EffectReques
       }).sort((a, b) => (a.slug ?? a.relative_path) < (b.slug ?? b.relative_path) ? -1 : (a.slug ?? a.relative_path) > (b.slug ?? b.relative_path) ? 1 : 0);
     }
     queue('git', {
-      version: 2,
+      version: deletedTargets?.length ? 3 : 2,
       targets: opts.pageTargets,
       ...(deletedTargets?.length ? { deleted_targets: deletedTargets } : {}),
       ...(opts.pushOnly ? { push_only: true } : {}),
@@ -733,7 +733,7 @@ export async function findOldestUnresolvedGitEffectPin(
          OR (
            NOT (e.data ? 'deleted_target')
            AND NOT (e.data ? 'deleted_targets')
-           AND COALESCE(e.data->>'version', '') <> '2'
+           AND COALESCE(e.data->>'version', '') NOT IN ('2', '3')
            AND (r.slug = $5 OR ($6::int IS NOT NULL AND r.page_id = $6::int))
          )
          OR (
@@ -767,7 +767,7 @@ export async function findOldestUnresolvedGitEffectPin(
              )
            )
          )
-         OR (e.data->>'version' = '2' AND (
+         OR (e.data->>'version' IN ('2', '3') AND (
            NOT (e.data ? 'targets') OR jsonb_typeof(e.data->'targets') IS DISTINCT FROM 'array'
            OR e.data->'targets' @> jsonb_build_array(jsonb_build_object('slug', $5))
            OR ($6::int IS NOT NULL AND e.data->'targets' @> jsonb_build_array(jsonb_build_object('page_id', $6::int)))
@@ -778,7 +778,7 @@ export async function findOldestUnresolvedGitEffectPin(
   );
   if (!rows.length) return { status: 'none' };
   const data = rows[0]!.data;
-  if (data.version === 2) {
+  if (data.version === 2 || data.version === 3) {
     const dt = data.deleted_target;
     const dtKey = dt ? (dt.slug ?? dt.relative_path) : undefined;
     const dtRetrying = dtKey !== undefined && Array.isArray(data.retry_slugs) && data.retry_slugs.includes(dtKey);

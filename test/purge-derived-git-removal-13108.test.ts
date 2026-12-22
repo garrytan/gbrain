@@ -23,6 +23,7 @@ import { localHostId } from '../src/core/persistence/identity.ts';
 import { declarePersistenceProtocol } from '../src/core/persistence/protocol.ts';
 import { CONSUMER_CAPABILITIES } from '../src/core/persistence/consumer-heartbeat.ts';
 import { findOldestUnresolvedGitEffectPin } from '../src/core/persistence/effect-journal.ts';
+import { targetedWithdrawalEffect } from '../src/core/persistence/effect-targets.ts';
 import { retryParkedEffects } from '../src/core/persistence/effect-retry.ts';
 import { resetWriteSwitches } from '../src/core/persistence/switches.ts';
 import { hasUnexportedDbMutation } from '../src/core/persistence/drift-classify.ts';
@@ -948,6 +949,14 @@ for (const backend of testBackends()) {
         expect(await gitTracked(root, `${abDer}.md`)).toBe(true);
         expect(await gitAsync(root, 'show', `HEAD:${abDer}.md`)).toContain('Newer unimported v2 body in Git HEAD.');
 
+        // Second pass (72h retention purge): abDer becomes the primary target while worktree is absent and HEAD holds v2 -> MUST keep v2!
+        await ageTombstone(engine, abDer, 100);
+        const abRet = await purgeDeletedPagesCoordinated(engine, 72, { automatic: true });
+        expect(abRet.slugs).toContain(abDer);
+        await drainEffects(engine);
+        expect(await gitTracked(root, `${abDer}.md`)).toBe(true);
+        expect(await gitAsync(root, 'show', `HEAD:${abDer}.md`)).toContain('Newer unimported v2 body in Git HEAD.');
+
         // 2. Present stale worktree copy matching DB v1 while Git HEAD holds newer unimported v2 (even with three_way_head_fence OFF)
         const stSrc = 'notes/unimported-stale-src-13108';
         const stDer = 'wiki/reflections/unimported-stale-der-13108';
@@ -972,6 +981,14 @@ for (const backend of testBackends()) {
         expect(stPurged.status).toBe('purged');
         await drainEffects(engine);
         expect(await gitTracked(root, `${stSrc}.md`)).toBe(false);
+        expect(await gitTracked(root, `${stDer}.md`)).toBe(true);
+        expect(await gitAsync(root, 'show', `HEAD:${stDer}.md`)).toContain('Newer unimported v2 on stale worktree test.');
+
+        // Second pass (72h retention purge): stDer becomes the primary target while worktree holds stale v1 and HEAD holds v2 -> MUST keep v2!
+        await ageTombstone(engine, stDer, 100);
+        const stRet = await purgeDeletedPagesCoordinated(engine, 72, { automatic: true });
+        expect(stRet.slugs).toContain(stDer);
+        await drainEffects(engine);
         expect(await gitTracked(root, `${stDer}.md`)).toBe(true);
         expect(await gitAsync(root, 'show', `HEAD:${stDer}.md`)).toContain('Newer unimported v2 on stale worktree test.');
 
@@ -1029,5 +1046,173 @@ for (const backend of testBackends()) {
         expect(await gitTracked(root, `${rcDer}.md`)).toBe(true);
         expect(await gitAsync(root, 'show', `HEAD:${rcDer}.md`)).toContain('Post-prepare unimported v2 in HEAD.');
       }, { setup: setupDurableGit, databaseUrl }), 300_000);
+
+    test('version: 3 multi-file deleted_targets gates older workers, batches removals into one commit, survives transient push failure, and records outcome.commit', () =>
+      managedBrain(async ({ engine, root, ctx }) => {
+        // Place both source and derived files in the same directory to verify a failed push never causes false git_target_unsafe on retry.
+        const src = 'notes/batch-src-13108';
+        const der = 'notes/batch-der-13108';
+        await putManaged(ctx, src, md('Batch Src', 'note', 'Origin for batched removal.'));
+        await putManaged(ctx, der, md('Batch Der', 'reflection', 'Derived in same directory.'));
+        await drainEffects(engine);
+        await recordDerivationInputs(engine, { table: 'pages', id: await pageIdOf(engine, der), sourceId: 'default' }, [{ table: 'pages', id: await pageIdOf(engine, src) }]);
+
+        const { mkdtempSync: mkdtemp } = await import('node:fs');
+        const { tmpdir: osTmp } = await import('node:os');
+        const bareRemote = mkdtemp(join(osTmp(), 'gbrain-bare-13108-'));
+        await gitAsync(bareRemote, 'init', '--bare');
+        const branch = (await gitAsync(root, 'rev-parse', '--abbrev-ref', 'HEAD')).trim();
+        await gitAsync(root, 'remote', 'add', 'origin', bareRemote);
+        await gitAsync(root, 'push', '-u', 'origin', branch);
+        const headBefore = (await gitAsync(root, 'rev-parse', 'HEAD')).trim();
+        const originUrl = bareRemote;
+
+        const snap = await engine.readPageSnapshot(src, { sourceId: 'default' });
+        const purged = await submitPageMutation(ctx, {
+          operation: 'delete_page',
+          params: { slug: src, source_id: 'default', purge: true, expected_revision: snap!.revision, request_id: randomUUID() },
+        });
+        expect(purged.status).toBe('purged');
+
+        // Verify queued Git effect uses version: 3 so an older origin/master worker (which requires version === 2)
+        // rejects it with withdrawal_provenance instead of silently completing an empty v2 walk.
+        const [queued] = await engine.executeRaw<{ id: string; request_id: string; kind: 'git'; revision: string | null; source_id: string; source_incarnation: string; worktree_id: string | null; data: Record<string, unknown> }>(
+          "SELECT id::text, request_id::text, kind, revision, source_id, source_incarnation::text, worktree_id::text, data FROM persistence_effects WHERE kind='git' AND data ? 'deleted_targets' ORDER BY id DESC LIMIT 1",
+        );
+        expect(queued?.data.version).toBe(3);
+        expect(queued?.data.relative_path).toBeUndefined();
+        expect(targetedWithdrawalEffect(queued as never)).toBe(true);
+        // Malformed version: 3 without deleted_targets must still throw withdrawal_provenance.
+        expect(() => targetedWithdrawalEffect({ ...queued, data: { version: 3, targets: [] } } as never)).toThrow(/withdrawal target manifest is invalid/i);
+        // Simulate older origin/master worker check (effect.data.version !== 2) -> refuses rather than silently completing.
+        expect(queued!.data.version !== 2).toBe(true);
+
+        // Break origin remote so first drain commits locally in ONE commit and fails push transiently.
+        await disposePersistenceConsumer(engine);
+        await gitAsync(root, 'remote', 'set-url', 'origin', join(root, 'nonexistent-remote-13108.git'));
+        await runPersistenceEffects(engine, { engine: engine.kind, embedding_disabled: true }, { hostId: localHostId(), limit: 10 });
+        const [dbg] = await engine.executeRaw<{ state: string; error_code: string | null; data: unknown }>('SELECT state, error_code, data FROM persistence_effects WHERE id=$1::bigint', [queued!.id]);
+        if (dbg?.state === 'queued' && !dbg.error_code) {
+          await runPersistenceEffects(engine, { engine: engine.kind, embedding_disabled: true }, { hostId: localHostId(), limit: 20 });
+        }
+
+        // Both files must already be removed in ONE single local Git commit, with NO parked targets and NO git_target_unsafe.
+        const revCount = Number((await gitAsync(root, 'rev-list', '--count', `${headBefore}..HEAD`)).trim());
+        expect(revCount).toBe(1);
+        expect(await gitTracked(root, `${src}.md`)).toBe(false);
+        expect(await gitTracked(root, `${der}.md`)).toBe(false);
+        const [afterFail] = await engine.executeRaw<{ state: string; data: { deleted_targets_done?: string[]; deleted_targets_commit?: string; parked?: unknown[] }; error_code: string | null }>(
+          'SELECT state, data, error_code FROM persistence_effects WHERE id=$1::bigint',
+          [queued!.id],
+        );
+        expect(afterFail?.state).not.toBe('committed');
+        expect(afterFail?.data.parked).toBeUndefined();
+        expect(afterFail?.error_code ?? '').not.toContain('git_target_unsafe');
+        expect(afterFail?.data.deleted_targets_done?.length).toBe(2);
+        const expectedCommit = (await gitAsync(root, 'rev-parse', 'HEAD')).trim();
+        expect(afterFail?.data.deleted_targets_commit).toBe(expectedCommit);
+
+        // Restore origin remote, make effect immediately due, and drain -> pushes once cleanly and records outcome.commit.
+        await gitAsync(root, 'remote', 'set-url', 'origin', originUrl);
+        await engine.transaction(async tx => {
+          await declarePersistenceProtocol(tx);
+          await tx.executeRaw('UPDATE persistence_effects SET next_attempt_at = now() - interval \'1 second\' WHERE id=$1::bigint', [queued!.id]);
+        });
+        await drainEffects(engine);
+        const [afterOk] = await engine.executeRaw<{ state: string; outcome: { commit?: string; push?: string } | null }>(
+          'SELECT state, outcome FROM persistence_effects WHERE id=$1::bigint',
+          [queued!.id],
+        );
+        expect(afterOk?.state).toBe('committed');
+        expect(afterOk?.outcome?.commit).toBe(expectedCommit);
+        expect(Number((await gitAsync(root, 'rev-list', '--count', `${headBefore}..HEAD`)).trim())).toBe(1);
+        rmSync(bareRemote, { recursive: true, force: true });
+      }, { setup: setupDurableGit, databaseUrl }), 300_000);
+
+    test('unmanaged brain afterCommit unlinks clean cascade-hidden derived files while preserving local edits, live claimants, and read-only mirrors', async () => {
+      const { mkdtempSync } = await import('node:fs');
+      const { tmpdir } = await import('node:os');
+      const { isolatedSharedSkillsEngine } = await import('./helpers/shared-skills-engine.ts');
+      const { deletePagePurgeHooks } = await import('../src/core/persistence/page-purge.ts');
+      const root = mkdtempSync(join(tmpdir(), 'gbrain-unmanaged-13108-'));
+      const { engine, close: cleanup } = await isolatedSharedSkillsEngine(databaseUrl);
+      try {
+        await engine.executeRaw("UPDATE sources SET local_path=$1 WHERE id='default'", [root]);
+        mkdirSync(join(root, 'notes'), { recursive: true });
+        mkdirSync(join(root, 'wiki/reflections'), { recursive: true });
+
+        const { importFromContent } = await import('../src/core/import-file.ts');
+        const putClassic = async (slug: string, content: string) => {
+          const rel = `${slug}.md`;
+          writeFileSync(join(root, rel), content);
+          await importFromContent(engine, slug, content, { noEmbed: true, sourceId: 'default', sourcePath: rel });
+          return await pageIdOf(engine, slug);
+        };
+
+        const srcId = await putClassic('notes/unm-src', md('Unm Src', 'note', 'Unmanaged source.'));
+        const cleanBody = md('Unm Clean', 'reflection', 'Clean derived body.');
+        const cleanId = await putClassic('wiki/reflections/unm-clean', cleanBody);
+        const editedBody = md('Unm Edited', 'reflection', 'Initial derived body.');
+        const editedId = await putClassic('wiki/reflections/unm-edited', editedBody);
+        const claimedBody = md('Unm Claimed', 'reflection', 'Shared derived body.');
+        const claimedId = await putClassic('wiki/reflections/unm-claimed', claimedBody);
+        const roBody = md('Unm Readonly', 'reflection', 'Readonly mirror body.');
+        const roId = await putClassic('wiki/reflections/unm-ro', roBody);
+        // Soft-delete the derived pages as cascade-hidden tombstones, then add a live claimant for unm-claimed.md and edit unm-edited.md on disk
+        for (const slug of ['wiki/reflections/unm-clean', 'wiki/reflections/unm-edited', 'wiki/reflections/unm-claimed', 'wiki/reflections/unm-ro']) {
+          await engine.softDeletePage(slug, { sourceId: 'default' });
+        }
+        await importFromContent(engine, 'notes/unm-live-claimant', claimedBody, {
+          noEmbed: true, sourceId: 'default', sourcePath: 'wiki/reflections/unm-claimed.md',
+        });
+        writeFileSync(join(root, 'wiki/reflections/unm-edited.md'), md('Unm Edited', 'reflection', 'User edited locally!'));
+
+        const mkHidden = (id: number, slug: string) => ({
+          id,
+          slug,
+          writeTarget: { ok: true as const, scanRoot: root, writeRoot: root, filePath: join(root, `${slug}.md`) },
+        });
+        const baseRow = {
+          id: randomUUID(),
+          source_id: 'default',
+          slug: 'notes/unm-src',
+          worktree_id: null,
+          authority: { version: 1, remote: false, principal: { kind: 'local_cli', id: 'local' }, sourceId: 'default', sourceIncarnation: randomUUID() },
+        } as never;
+
+        // 1. Read-only mirror keeps ALL files untouched.
+        await engine.executeRaw("UPDATE sources SET config = COALESCE(config, '{}'::jsonb) || '{\"mirror_read_only\": true}'::jsonb WHERE id = 'default'");
+        const roHooks = deletePagePurgeHooks(engine, baseRow, {
+          retention: false,
+          derivedSlugs: ['wiki/reflections/unm-ro'],
+          hiddenDerivedPages: [mkHidden(roId, 'wiki/reflections/unm-ro')],
+          committedHiddenDerivedIds: new Set([roId]),
+        } as never);
+        await roHooks.afterCommit!();
+        expect(existsSync(join(root, 'wiki/reflections/unm-ro.md'))).toBe(true);
+
+        // 2. Writable unmanaged mirror unlinks clean file, preserves locally edited file and live-claimed file.
+        await engine.executeRaw("UPDATE sources SET config = COALESCE(config, '{}'::jsonb) || '{\"mirror_read_only\": false}'::jsonb WHERE id = 'default'");
+        const rwHooks = deletePagePurgeHooks(engine, baseRow, {
+          retention: false,
+          derivedSlugs: ['wiki/reflections/unm-clean', 'wiki/reflections/unm-edited', 'wiki/reflections/unm-claimed'],
+          hiddenDerivedPages: [
+            mkHidden(cleanId, 'wiki/reflections/unm-clean'),
+            mkHidden(editedId, 'wiki/reflections/unm-edited'),
+            mkHidden(claimedId, 'wiki/reflections/unm-claimed'),
+          ],
+          committedHiddenDerivedIds: new Set([cleanId, editedId, claimedId]),
+        } as never);
+        await rwHooks.afterCommit!();
+        expect(existsSync(join(root, 'wiki/reflections/unm-clean.md'))).toBe(false);
+        expect(existsSync(join(root, 'wiki/reflections/unm-edited.md'))).toBe(true);
+        expect(readFileSync(join(root, 'wiki/reflections/unm-edited.md'), 'utf8')).toContain('User edited locally!');
+        expect(existsSync(join(root, 'wiki/reflections/unm-claimed.md'))).toBe(true);
+        expect(srcId).toBeGreaterThan(0);
+      } finally {
+        await cleanup();
+        rmSync(root, { recursive: true, force: true });
+      }
+    }, 120_000);
   });
 }
