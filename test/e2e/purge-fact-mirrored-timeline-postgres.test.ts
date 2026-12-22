@@ -211,7 +211,7 @@ describe.skipIf(!DB_URL)('purge_fact mirrored timeline_entries cascade (Native P
       const items = [{ slug: 'notes/pg-marker' }, { slug: 'notes/pg-segmented' }];
       expect(done).toMatchObject({ completion: 'incomplete', exit_code: 75 });
       expect(done.stores.find((s) => s.store === 'page_fact_markers')).toMatchObject({ status: 'incomplete', remaining: 2, items });
-      expect(await callOp(engine, tempRoot, 'purge_fact', { status: true, request_id: requestId })).toMatchObject({ completion: 'incomplete', exit_code: 75, fact_markers: { status: 'incomplete', items } });
+      expect(await callOp(engine, tempRoot, 'purge_fact', { status: true, request_id: requestId })).toMatchObject({ completion: 'incomplete', exit_code: 75, fact_markers: [{ store: 'mirrored_timeline_entries', status: 'not_present' }, { store: 'page_fact_markers', status: 'incomplete', items }] });
     });
   }, 60_000);
 });

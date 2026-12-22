@@ -909,7 +909,10 @@ id, recorded time), so reading them leaks nothing.
    another subject's text cannot be found without the text (for example, an
    archive older than the claim's own fact, holding only another subject's
    quote of it). A partial outcome raises the same restore warning and doctor
-   finding as an unreadable mirror, naming the purge request ids. An intent
+   finding as an unreadable mirror, naming the purge request ids. `incomplete`
+   means a restored page's text still carries the purged fact's timeline
+   entry (`fact_id=<id>`); it names the pages, and a later replay checks them
+   again. An intent
    line with no `committed` line may belong to a purge that rolled back, so
    it is not replayed automatically: restore reports it as `unverified`,
    with the same warning, and the doctor finding asks the user whether to

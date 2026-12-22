@@ -164,7 +164,7 @@ function mkStatus(overall: 'ok' | 'warn', checkedAt: string): BackupStatus {
 async function run(
   args: string[],
   connect: () => Promise<BrainEngine>,
-): Promise<{ exitCode: 0 | 1 | 2; stdout: string; log: string; stderr: string }> {
+): Promise<{ exitCode: 0 | 1 | 2 | 75; stdout: string; log: string; stderr: string }> {
   const out: string[] = [];
   const log: string[] = [];
   const errs: string[] = [];

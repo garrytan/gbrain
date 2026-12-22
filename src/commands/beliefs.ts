@@ -130,8 +130,9 @@ export async function runBeliefs(engine: BrainEngine, args: string[]): Promise<v
       return;
     }
     if (sub === 'replay-purges') {
-      const { value, text } = await replayPurgesCli(engine, args);
+      const { value, text, exitCode } = await replayPurgesCli(engine, args);
       await report(args, value, text);
+      if (exitCode) setCliExitVerdict(exitCode);
       return;
     }
     const sources = named ? [named] : await coveredSources(engine);

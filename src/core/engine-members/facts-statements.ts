@@ -180,8 +180,8 @@ export interface FactsStatementMembers {
   listPageChangeReasons(sourceId: string, slug: string, pageId: number): Promise<Array<{ reason: string | null }>>;
   /** The slug's requests whose intent or outcome records a reason, oldest first (10000 at most). Reads persistence_requests. */
   listRequestsRecordingReasons(sourceId: string, slug: string): Promise<FactsPurgeSql.IntentRedactionTarget[]>;
-  /** The source's live pages stored in segments, in id order, `limit` of them. Reads pages. */
-  listSegmentedPageBodies(sourceId: string, limit: number): Promise<Array<{ page_id: number; slug: string; generation: null; version_id: null }>>;
+  /** The source's live pages stored in segments with an id above `after` (0 by default), in id order, `limit` of them. Reads pages. */
+  listSegmentedPageBodies(sourceId: string, limit: number, after?: number): Promise<Array<{ page_id: number; slug: string; generation: null; version_id: null }>>;
   /** The source's retained versions stored in segments, in id order, `limit` of them. Reads page_versions and pages. */
   listSegmentedVersionBodies(sourceId: string, limit: number): Promise<Array<{ page_id: number; slug: string; generation: number; version_id: number }>>;
   /** Bounds the statements of the transaction it runs in to `ms` milliseconds (set_config, local). */

@@ -1029,6 +1029,7 @@ test/purge-cross-source-rederive-10924.test.ts
 test/purge-deleted-overlong-filename-11404.test.ts
 test/purge-derived-facts-resurrection-12022.test.ts
 test/purge-expires-page-facts.test.ts
+test/purge-fact-markers-matrix.test.ts
 test/purge-fact.test.ts
 test/purge-global-marker.test.ts
 test/purge-mirror-fact-replay-12501.test.ts

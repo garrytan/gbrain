@@ -50,7 +50,7 @@ import { buildSegmentedProjection } from '../page-body/projection.ts';
 import { liveStagingSql, stagingNeedsTextSql } from '../page-body/schema.ts';
 import { escapeFenceCell } from '../fence-shared.ts';
 import { holdingSlugSql } from '../facts-fence.ts';
-import { PURGE_MARKER_FACTS, carriesClaimSql, claimNeedles, purgeCompletion, reasonNeedle, verifyFactPurge, type PurgeReceipt, type StoreCount } from './purge-verify.ts';
+import { carriesClaimSql, claimNeedles, purgeCompletion, reasonNeedle, verifyFactPurge, type PurgeReceipt, type StoreCount } from './purge-verify.ts';
 import { noteBelief, withBeliefBatch } from '../belief/ledger.ts';
 import { markBeliefCommits } from '../belief/append.ts';
 import { appendPurgeCommitted, appendPurgeIntent } from '../belief/purge-mirror.ts';
@@ -595,7 +595,7 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
     await lockCounters(tx, ['brain', principalKey(principal), ...redactionCounterKeys([...committedPlan.requests, ...committedPlan.held])]);
     const authority = await submissionAuthority({ ...ctx, engine: tx }, PURGE_OPERATION, p.sourceId, source.incarnation, slug);
     const admitted = await admitWriteInTransaction(tx, { principal, operation: PURGE_OPERATION, sourceId: p.sourceId, sourceIncarnation: source.incarnation,
-      slug, requestId: p.requestId, callerIntent, intent: { ...callerIntent, fact_hash: current.fact_hash }, authority, terminalReservation: PURGE_TERMINAL_RESERVATION });
+      slug, requestId: p.requestId, callerIntent, intent: { ...callerIntent, fact_hash: current.fact_hash }, authority, terminalReservation: PURGE_TERMINAL_RESERVATION + 24 * committedPlan.factIds.length });
     if (isTerminal(admitted)) return admitted;
     return withCoordinatedWrite(tx, [p.sourceId], async () => {
       const plan = committedPlan;
@@ -697,7 +697,7 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
       counts.belief_events = ledger ? ledger.purged_events + ledger.redacted_fields.length : 0;
       appendPurgeIntent({ request: admitted.id, request_id: p.requestId, source_id: p.sourceId, source_incarnation: source.incarnation, scope: 'fact',
         purge_epoch: epoch, facts: [{ fact_hash: current.fact_hash, visibility: current.visibility, subject: plan.subject }], takes: [], lifetimes: [] });
-      return completeWrite(tx, admitted, 'committed', { purge: { fact_id: p.id, fact_ids: plan.factIds.slice(0, PURGE_MARKER_FACTS + 1), hash8: token, fact_hash: current.fact_hash, subject: plan.subject,
+      return completeWrite(tx, admitted, 'committed', { purge: { fact_id: p.id, fact_ids: plan.factIds, hash8: token, fact_hash: current.fact_hash, subject: plan.subject,
         visibility: current.visibility, removed: counts, derived: { ...derivedHidden, truncated: plan.derived.truncated }, pages: rewritten.length,
         ...(ledger ? { ledger: { purged_events: ledger.purged_events, redacted_fields: ledger.redacted_fields.length, live_carriers: ledger.live_carriers.length, version_carriers: ledger.version_carriers?.length ?? 0, derived_hidden: ledger.derived_hidden, derived_walk: ledger.derived_walk } } : {}) },
         persistence: { mode: 'database' } });

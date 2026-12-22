@@ -75,7 +75,8 @@ export function backupFailureMessage(error: unknown): string {
 }
 
 export interface BackupCliResult {
-  exitCode: 0 | 1 | 2;
+  /** 75: restored, but the purge replay is `incomplete` (page text still carries a purged entry). */
+  exitCode: 0 | 1 | 2 | 75;
 }
 
 const HELP =
@@ -239,6 +240,7 @@ export async function runBackupCli(
           confirmAuthorityReviewed: confirmations.has('--confirm-authority-reviewed'), ...(values['--purge-mirror'] ? { purgeMirror: values['--purge-mirror'] } : {}) });
         if (json) console.log(JSON.stringify({ ok: true, ...result }));
         else console.log(`Restored memory: ${result.root}\n${result.quarantined_jobs} unfinished jobs quarantined; no automation started.\n${result.reconnect_required.join('\n')}\n${'brain_id' in result ? 'Then' : 'Run setup-in-agent.sh for this root to restore its runtime, then'} reconnect excluded credentials/services and verify memory.`);
+        if (result.purge_replay.replays.some(r => r.outcome === 'incomplete')) return { exitCode: 75 };
       }
       return { exitCode: 0 };
     } catch (error) {

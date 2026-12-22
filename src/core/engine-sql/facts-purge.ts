@@ -540,10 +540,10 @@ export async function readHeldVersionsEdited(raw: EngineRawRead, requestId: stri
 // purge-verify.ts: the probes of a purge receipt
 // ---------------------------------------------------------------------------------------------------------------------
 
-/** segmentedProse: the live pages stored in segments, in id order, `limit` of them. */
-export async function listSegmentedPageBodies(raw: EngineRawRead, sourceId: string, limit: number): Promise<Array<{ page_id: number; slug: string; generation: null; version_id: null }>> {
+/** segmentedProse, searchFactMarkers: the live pages stored in segments with an id above `after`, in id order, `limit` of them. */
+export async function listSegmentedPageBodies(raw: EngineRawRead, sourceId: string, limit: number, after = 0): Promise<Array<{ page_id: number; slug: string; generation: null; version_id: null }>> {
   return raw<{ page_id: number; slug: string; generation: null; version_id: null }>(`SELECT id AS page_id,slug,NULL AS generation,NULL AS version_id FROM pages
-      WHERE source_id=$1 AND deleted_at IS NULL AND body_storage='segmented' ORDER BY id LIMIT $2`, [sourceId, limit]);
+      WHERE source_id=$1 AND deleted_at IS NULL AND body_storage='segmented' AND id>$3 ORDER BY id LIMIT $2`, [sourceId, limit, after]);
 }
 
 /** segmentedProse: the retained versions stored in segments, in id order, `limit` of them. */
@@ -633,7 +633,7 @@ export async function vacuumPurgedTables(raw: EngineRawRead, withQueryCache: boo
 /** The page text stores a purge receipt searches: for a purged page's claims, or (`page_fact_markers`) for a purged fact's `fact_id=<id>` lines. */
 export type PageProseStore = 'pages' | 'content_chunks' | 'page_versions' | 'timeline_entries' | 'page_fact_markers';
 
-/** `$1` the source, `$2` the lowered needles (`page_fact_markers`: pageFactMarkerPattern); each lists the live pages whose own text in that store states one. */
+/** `$1` the source, `$2` the lowered needles (`page_fact_markers`: pageFactMarkerPatterns); each lists the live pages whose own text in that store states one. */
 const PROSE_IN: Record<PageProseStore, string> = {
   pages: `SELECT * FROM (SELECT DISTINCT p.slug FROM pages p WHERE p.source_id=$1 AND p.deleted_at IS NULL
         AND EXISTS (SELECT 1 FROM unnest($2::text[]) n WHERE strpos(lower(p.compiled_truth),n)>0 OR strpos(lower(COALESCE(p.timeline,'')),n)>0)) q ORDER BY slug COLLATE "C" LIMIT 20`,
@@ -647,8 +647,14 @@ const PROSE_IN: Record<PageProseStore, string> = {
         AND ((strpos(p.compiled_truth,'fact_id=')>0 AND p.compiled_truth ~ ANY($2::text[])) OR (strpos(p.timeline,'fact_id=')>0 AND p.timeline ~ ANY($2::text[])))) q ORDER BY slug COLLATE "C" LIMIT 20`,
 };
 
-/** The PostgreSQL pattern of a whole line that reads one of the `fact_id=<id>` markers, blanks around it apart. */
-export const pageFactMarkerPattern = (markers: readonly string[]): string => `(^|\\n)\\s*(${markers.join('|')})\\s*(\\n|$)`;
+/** The blanks String.prototype.trim removes and PostgreSQL's \\s may not: the timeline parser trims them around a detail line. */
+const MARKER_BLANKS = '[\\s\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*';
+/** PostgreSQL patterns of a whole line that reads one of the `fact_id=<id>` markers, blanks around it apart; 500 markers each. */
+export function pageFactMarkerPatterns(markers: readonly string[]): string[] {
+  const patterns: string[] = [];
+  for (let start = 0; start < markers.length; start += 500) patterns.push(`(^|\\n)${MARKER_BLANKS}(${markers.slice(start, start + 500).join('|')})${MARKER_BLANKS}(\\n|$)`);
+  return patterns;
+}
 
 /** purgePageReceipt: the first 20 slugs, in order, of the source's live pages whose text in `store` states one of the lowered needles. */
 export async function listPageProseHits(raw: EngineRawRead, store: PageProseStore, sourceId: string, loweredNeedles: string[]): Promise<Array<{ slug: string }>> {

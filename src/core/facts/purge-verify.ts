@@ -41,7 +41,7 @@ import { carriesClaimSql } from './claim-match-sql.ts';
 import { NAMED_ROW_PROBES, purgeProbeSelect, type PurgeProbe } from './purge-plan-statements.ts';
 import { holdResidueOfDeletedPageSql } from '../write-gate-binding.ts';
 import { checkChunkFtsReadability } from '../postgres-engine/chunk-fts-readiness.ts';
-import { mirroredFactTimelineDetails, pageFactMarkerPattern } from '../engine-sql/facts-purge.ts';
+import { listPurgeMirroredTimelineEntries, mirroredFactTimelineDetails, pageFactMarkerPatterns } from '../engine-sql/facts-purge.ts';
 
 function isPostgresEngine(engine: BrainEngine): boolean {
   const kind = engine.kind;
@@ -123,12 +123,12 @@ async function withSegmentedProse(engine: BrainEngine, report: StoreReport, sour
 }
 
 /** Whether a line of the segmented body reads one of `markers`, blanks around it apart; a line split by a segment cut is joined, one split by a region is not. */
-async function segmentedBodyHasMarkerLine(engine: BrainEngine, pageId: number, sourceId: string, markers: ReadonlySet<string>, deadline: number): Promise<boolean | 'deadline'> {
+async function segmentedBodyHasMarkerLine(engine: BrainEngine, pageId: number, sourceId: string, markers: ReadonlySet<string>, inTime: () => void): Promise<boolean> {
   const longest = Math.max(...[...markers].map(m => m.length));
   const utf8 = new TextDecoder();
   let open = '', region: string | null = null;
   for await (const part of readSegmentedBody(engine, pageId, sourceId)) {
-    if (performance.now() > deadline) return 'deadline';
+    inTime();
     if (part.region !== region) {
       if (markers.has(open.trim())) return true;
       open = '';
@@ -138,51 +138,84 @@ async function segmentedBodyHasMarkerLine(engine: BrainEngine, pageId: number, s
     const last = lines.pop()!;
     if (lines.some(line => markers.has(line.trim()))) return true;
     // An unfinished line keeps only what can still decide it, so a body without line breaks stays bounded.
-    open = last.trim().length > longest ? '#'.repeat(longest + 1) : last.trimStart();
+    const kept = last.trim();
+    open = kept.length > longest ? '#'.repeat(longest + 1) : kept && /\s$/.test(last) ? `${kept} ` : kept;
   }
   return markers.has(open.trim());
 }
 
-/** The purged facts a request's outcome names for `--status`; a purge of more facts leaves the page-text check unverified. */
-export const PURGE_MARKER_FACTS = 2000;
+/** The marker search decides completion, so it has its own budget, large enough to read a whole source; past it the search is unverified. */
+export const PURGE_MARKER_LIMITS = { statementMs: 60_000, totalMs: 600_000 } as const;
+let markerLimits: { statementMs: number; totalMs: number } = { ...PURGE_MARKER_LIMITS };
+/** Test seam: shrink the marker search's budget (null restores it). */
+export function __setPurgeMarkerLimitsForTests(limits: Partial<typeof markerLimits> | null): void {
+  markerLimits = limits ? { ...markerLimits, ...limits } : { ...PURGE_MARKER_LIMITS };
+}
+class MarkerSearchStopped extends Error { constructor(readonly reason: string) { super(reason); } }
+const SEGMENTED_PAGES_PER_READ = 500;
+
+export interface FactMarkerSearch { rows: string[]; pages: string[]; stopped: string | null }
 
 /**
- * Live pages whose own text still carries a purged fact's mirrored timeline entry: a line reading `fact_id=<id>`. The
- * purge deletes the timeline row, not the page's bullet, and the next timeline write or extract of that page files the
- * row again, so a hit is `incomplete`. Needs only the fact ids, so `--status` runs it too.
+ * What still carries a purged fact's mirrored timeline entry (`fact_id=<id>`): `rows`, the page of each timeline row with
+ * that detail, and `pages`, the live pages whose own text, inline or segmented, has a line reading it. The purge deletes
+ * the row, not the page's bullet, and the next timeline write or extract of that page files the row again. Every page is
+ * read, however many there are; `stopped` names what cut the search short, and then its answer is not proof of absence.
+ * Needs only the fact ids. `restore` runs it whole inside the caller's transaction, reading only the stores that archive's
+ * schema has.
  */
-async function pageFactMarkerReport(engine: BrainEngine, sourceId: string, factIds: readonly number[], deadline: number, dryRun = false): Promise<StoreReport> {
-  const store = 'page_fact_markers';
-  const markers = new Set(mirroredFactTimelineDetails(factIds.slice(0, PURGE_MARKER_FACTS)));
-  const slugs = new Set<string>();
-  let stopped = factIds.length > PURGE_MARKER_FACTS ? 'row_bound' : null;
-  if (markers.size) {
+export async function searchFactMarkers(engine: BrainEngine, sourceId: string, factIds: readonly number[], restore?: { rows: boolean; segmented: boolean }): Promise<FactMarkerSearch> {
+  const bounded = !restore;
+  const markers = mirroredFactTimelineDetails(factIds);
+  const rows: string[] = [], pages = new Set<string>();
+  const deadline = performance.now() + markerLimits.totalMs;
+  const inTime = () => { if (bounded && performance.now() >= deadline) throw new MarkerSearchStopped('verification_deadline'); };
+  const read = async <T>(fn: (tx: BrainEngine) => Promise<T>): Promise<T> => {
+    inTime();
+    if (!bounded) return fn(engine);
+    return engine.transaction(async tx => { await tx.setPurgeProbeTimeout(markerLimits.statementMs); return fn(tx); });
+  };
+  let stopped: string | null = null;
+  if (markers.length) {
     try {
-      const rows = await engine.transaction(async tx => {
-        await tx.setPurgeProbeTimeout(probeLimits.statementMs);
-        return tx.listPageProseHits(store, sourceId, [pageFactMarkerPattern([...markers])]);
-      });
-      for (const row of rows) slugs.add(row.slug);
+      if (restore?.rows !== false) for (const row of await read(tx => listPurgeMirroredTimelineEntries(tx.executeRaw.bind(tx), sourceId, factIds))) rows.push(row.slug);
+      for (const row of await read(tx => tx.listPageProseHits('page_fact_markers', sourceId, pageFactMarkerPatterns(markers)))) pages.add(row.slug);
+      const wanted = new Set(markers);
+      for (let after = 0; restore?.segmented !== false;) {
+        const bodies = await read(tx => tx.listSegmentedPageBodies(sourceId, SEGMENTED_PAGES_PER_READ, after));
+        for (const body of bodies) {
+          await faultPoint('purge:marker_page', { sourceId, slug: body.slug });
+          inTime();
+          if (await segmentedBodyHasMarkerLine(engine, Number(body.page_id), sourceId, wanted, inTime)) pages.add(body.slug);
+        }
+        if (bodies.length < SEGMENTED_PAGES_PER_READ) break;
+        after = Number(bodies.at(-1)!.page_id);
+      }
     } catch (error) {
-      if (getCode(error) !== '57014') throw error;
-      stopped = 'statement_deadline';
-    }
-    const bodies = await engine.listSegmentedPageBodies(sourceId, probeLimits.rows + 1);
-    if (bodies.length > probeLimits.rows) stopped ??= 'row_bound';
-    for (const body of bodies.slice(0, probeLimits.rows)) {
-      const found = performance.now() > deadline ? 'deadline' : await segmentedBodyHasMarkerLine(engine, Number(body.page_id), sourceId, markers, deadline);
-      if (found === 'deadline') { stopped ??= 'verification_deadline'; break; }
-      if (found) slugs.add(body.slug);
+      if (error instanceof MarkerSearchStopped) stopped = error.reason;
+      else if (bounded && getCode(error) === '57014') stopped = 'statement_deadline';
+      else throw error;
     }
   }
-  if (slugs.size) {
-    const named = [...slugs].sort().slice(0, 20);
-    return { store, status: dryRun ? 'out_of_scope' : 'incomplete', reason: 'source_prose', remaining: slugs.size, items: named.map(slug => ({ slug })), ...(stopped ? { probe: stopped } : {}),
-      detail: `The text of ${named.join(', ')} still carries a timeline entry of the purged fact (a line reading fact_id=<id>; up to 20 pages are named). Purge does not edit that text: edit the entry out of each page, ${dryRun ? 'or the purge ends incomplete.' : 'then run --status again.'}` };
-  }
-  return stopped
-    ? { store, status: 'unverified', reason: stopped, detail: `The search of page text for timeline entries of the purged fact stopped before it finished (${stopped}), so completion does not cover page text.` }
-    : { store, status: 'not_present' };
+  return { rows: rows.sort(), pages: [...pages].sort(), stopped };
+}
+
+/** The two receipt stores of a marker search: `mirrored_timeline_entries` and `page_fact_markers`. A stopped search leaves both `unverified` unless it found something. */
+export function factMarkerReports(search: FactMarkerSearch, opts: { dryRun?: boolean; removed?: number } = {}): StoreReport[] {
+  const named = (slugs: readonly string[]) => [...new Set(slugs)].slice(0, 20);
+  const stop = search.stopped ? { probe: search.stopped } : {};
+  const unverified = { status: 'unverified' as const, reason: search.stopped ?? undefined,
+    detail: `The search for timeline entries of the purged fact stopped before it finished (${search.stopped}), so the purge is not proven complete. Run --status again.` };
+  const removed = opts.removed === undefined ? {} : { removed: opts.removed };
+  const rows: StoreReport = { store: 'mirrored_timeline_entries', ...removed, ...(search.rows.length
+    ? { status: 'incomplete', remaining: search.rows.length, items: named(search.rows).map(slug => ({ slug })), ...stop,
+      detail: `Timeline rows of ${named(search.rows).join(', ')} still carry the purged fact (detail fact_id=<id>). Remove the entry from the page's text if it is there, then run gbrain extract timeline --prune-orphans.` }
+    : search.stopped ? unverified : { status: opts.removed ? 'deleted' : 'not_present' }) };
+  const pages: StoreReport = { store: 'page_fact_markers', ...(search.pages.length
+    ? { status: opts.dryRun ? 'out_of_scope' : 'incomplete', reason: 'source_prose', remaining: search.pages.length, items: named(search.pages).map(slug => ({ slug })), ...stop,
+      detail: `The text of ${named(search.pages).join(', ')} still carries a timeline entry of the purged fact (a line reading fact_id=<id>; up to 20 pages are named). Purge does not edit that text: edit the entry out of each page${opts.dryRun ? ', or the purge ends incomplete.' : ', then check again.'}` }
+    : search.stopped ? unverified : { status: 'not_present' }) };
+  return [rows, pages];
 }
 
 /**
@@ -552,17 +585,8 @@ export async function verifyFactPurge(engine: BrainEngine, input: { target: Purg
     [src, target.visibility, target.fact_hash, plan.subject], plan.factIds.length, removed.facts);
   await swept('takes', `SELECT 1 FROM takes k JOIN pages p ON p.id=k.page_id WHERE p.source_id=$1 AND gbrain_fact_fingerprint(k.claim)=$2 AND ($3='*' OR p.slug=$3)`,
     [src, target.fact_hash, plan.subject], plan.takes.length, removed.takes);
-  const mirroredTimelineDetails = mirroredFactTimelineDetails(plan.factIds);
-  if (mirroredTimelineDetails.length) {
-    await swept(
-      'mirrored_timeline_entries',
-      `SELECT 1 FROM timeline_entries t JOIN pages p ON p.id=t.page_id WHERE p.source_id=$1 AND btrim(COALESCE(t.detail,''))=ANY($2::text[])`,
-      [src, mirroredTimelineDetails],
-      plan.mirroredTimeline?.length ?? 0,
-      removed.mirrored_timeline_entries,
-    );
-  }
-  stores.push(await pageFactMarkerReport(engine, src, plan.factIds, deadline, dryRun));
+  const [mirroredRows, pageMarkers] = factMarkerReports(await searchFactMarkers(engine, src, plan.factIds), { dryRun, removed: removed.mirrored_timeline_entries ?? 0 });
+  stores.push(dryRun ? { store: 'mirrored_timeline_entries', status: plan.mirroredTimeline?.length ? 'would_remove' : 'not_present', removed: plan.mirroredTimeline?.length ?? 0 } : mirroredRows!, pageMarkers!);
   const prose = { status: 'out_of_scope' as const, reason: 'source_prose', detail: 'The claim text survives outside a facts fence (page prose, title or frontmatter); purge the page or edit it to remove it.' };
   await swept('pages', `SELECT 1 FROM pages p WHERE p.source_id=$1 AND p.deleted_at IS NULL AND ${carriesClaimSql('p', 2)}`,
     [src, ...claimNeedles(claim)], plan.pages.length, removed.pages, prose);
@@ -859,17 +883,20 @@ export async function verifyPagePurge(engine: BrainEngine, input: { sourceId: st
       why: 'Deleted rows stay in Postgres table pages and WAL until VACUUM and WAL recycling; the operator runs it (gbrain does not on Postgres).' } } : {}) };
 }
 
+const FACT_MARKER_STORES = new Set(['mirrored_timeline_entries', 'page_fact_markers']);
+
 /**
  * DX-12: `committed` once the transaction committed and effects are pending,
  * `complete` once every effect committed and no swept store reported a
  * residual, `incomplete` when an effect failed or parked or a swept store
  * still holds the claim. Out-of-reach residuals never make it incomplete.
- * Without a receipt (`--status`, a replay) page text is searched again for the
- * purged facts' timeline entries (`fact_markers`).
+ * A marker search (searchFactMarkers) that found an entry of the purged facts, or
+ * stopped before it finished, is `incomplete` too; without a receipt (`--status`,
+ * a replay) it runs again here (`fact_markers`).
  */
 export async function purgeCompletion(engine: BrainEngine, row: Pick<WriteRequest, 'id' | 'request_id' | 'state' | 'source_id' | 'outcome'>, receipt?: Pick<PurgeReceipt, 'stores'>):
   Promise<{ completion: PurgeCompletion; effects: Array<{ kind: string; state: string; error_code: string | null }>; exit_code: number; fingerprint_probe?: Record<string, number>;
-    derivation_sweep?: DerivationSweepState; derivation_sweep_reason?: DerivationStallReason | DerivationPendingReason; fact_markers?: StoreReport; next?: string[] }> {
+    derivation_sweep?: DerivationSweepState; derivation_sweep_reason?: DerivationStallReason | DerivationPendingReason; fact_markers?: StoreReport[]; next?: string[] }> {
   if (row.state !== 'committed') return { completion: 'incomplete', effects: [], exit_code: 75 };
   const effects = await engine.listPurgeEffects(row.id);
   const purge = (row.outcome as { purge?: { fact_id?: number; fact_ids?: number[]; fact_hash?: string; subject?: string } } | null)?.purge;
@@ -879,15 +906,18 @@ export async function purgeCompletion(engine: BrainEngine, row: Pick<WriteReques
   }
   const failed = effects.some(e => e.state === 'failed' || e.parked);
   const sweep = await derivationPurgeState(engine, row.id);
-  const markers = receipt || !purge?.fact_id ? undefined
-    : await pageFactMarkerReport(engine, row.source_id, purge.fact_ids ?? [purge.fact_id], performance.now() + probeLimits.totalMs);
-  const sweptResidual = sweep || markers?.status === 'incomplete' || receipt?.stores.some(s => s.status === 'incomplete') || (fingerprint && (fingerprint.facts || fingerprint.takes));
+  // Page text and timeline rows gate completion: what the receipt found, or a new search when there is no receipt.
+  const markers = receipt ? receipt.stores.filter(s => FACT_MARKER_STORES.has(s.store))
+    : purge?.fact_id ? factMarkerReports(await searchFactMarkers(engine, row.source_id, purge.fact_ids ?? [purge.fact_id])) : [];
+  const unproven = markers.filter(s => s.status === 'incomplete' || s.status === 'unverified');
+  const sweptResidual = sweep || unproven.length > 0 || receipt?.stores.some(s => s.status === 'incomplete') || (fingerprint && (fingerprint.facts || fingerprint.takes));
+  const markerNext = receipt ? [] : [...new Set(unproven.map(s => s.detail!))];
   const pending = effects.some(e => e.state !== 'committed');
   const completion: PurgeCompletion = failed || sweptResidual ? 'incomplete' : pending ? 'committed' : 'complete';
   return { completion, effects: effects.map(({ kind, state, error_code }) => ({ kind, state, error_code })),
     exit_code: completion === 'complete' ? 0 : completion === 'committed' ? 10 : 75, ...(fingerprint ? { fingerprint_probe: fingerprint } : {}),
-    ...(markers ? { fact_markers: markers, ...(markers.detail ? { next: [markers.detail] } : {}) } : {}),
-    ...(sweep ? { derivation_sweep: sweep.state, ...(sweep.reason ? { derivation_sweep_reason: sweep.reason } : {}), next: [...(markers?.detail ? [markers.detail] : []), sweep.reason === 'scope_lock_busy'
+    ...(!receipt && markers.length ? { fact_markers: markers } : {}), ...(markerNext.length ? { next: markerNext } : {}),
+    ...(sweep ? { derivation_sweep: sweep.state, ...(sweep.reason ? { derivation_sweep_reason: sweep.reason } : {}), next: [...markerNext, sweep.reason === 'scope_lock_busy'
       ? `The sweep of stored derivation results has walked to its end, but a write in the source that brings stored results into its scope (an import, sync or page edit) is still open and held the source's scope lock past the sweep's wait (derivation_sweep: pending, scope_lock_busy). Let that write finish, then continue the sweep with gbrain forget --purge --status --request-id ${row.request_id} --continue.`
       : sweep.state === 'pending'
       ? `Stored derivation results are still being swept for the claim (derivation_sweep: pending). Continue the sweep with gbrain forget --purge --status --request-id ${row.request_id} --continue until completion is complete.`

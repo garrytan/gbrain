@@ -599,6 +599,10 @@ the bullet such an entry left in a page's text, which would file the row again.
 A live page with a line reading `fact_id=<id>` is reported as `page_fact_markers`
 with its slug, and the purge stays `incomplete`. Edit the entry out of each named
 page, then run `--status` again. Saved versions of the page can still hold it.
+`--status` also looks for the timeline rows again, so one filed later from an old
+copy of the page turns it back to `incomplete`. The search reads every page of
+the source, and one that stops early (`unverified`, with the reason) leaves the
+purge `incomplete`; run `--status` again.
 
 **The receipt lists residuals first.** Purge removes content from live stores;
 it is not physical erasure. Out of its reach, and named in every receipt: the
@@ -657,6 +661,11 @@ live purge. A host that runs each gbrain writer in a home directory it removes
 after the run loses that mirror, so run every writer with `GBRAIN_HOME` set to
 one durable directory. `gbrain doctor --only purge_mirror` warns when a purge
 from the last 30 days has no line in the mirror this process uses.
+A replayed fact purge is `incomplete`, never `complete`, while a restored page's
+text still carries the fact's timeline entry: `gbrain backup restore` and
+`gbrain beliefs replay-purges --apply` exit 75 and name the pages, and
+`gbrain doctor --only belief_ledger_coverage` keeps warning. Edit the entry out
+of each page, then run the replay again to clear it.
 
 ## Verify in the actual harness
 

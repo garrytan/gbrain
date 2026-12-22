@@ -413,7 +413,7 @@ describe('purge_fact mirrored timeline_entries cascade (PGLite)', () => {
   }, 30_000);
 
   type Purged = PurgeReceipt & { completion: string; exit_code: number; request_id: string };
-  type Status = { completion: string; exit_code: number; fact_markers?: { status: string; items?: unknown[] }; next?: string[] };
+  type Status = { completion: string; exit_code: number; fact_markers?: Array<{ store: string; status: string; items?: unknown[] }>; next?: string[] };
 
   async function purgeMirrored(id: number): Promise<{ dry: PurgeReceipt; done: Purged; again: () => Promise<Status>; status: () => Promise<Status> }> {
     const dry = await callOp(engine, 'purge_fact', { id, dry_run: true }) as unknown as PurgeReceipt & { confirm_token: string; expected_revision: string };
@@ -438,14 +438,14 @@ describe('purge_fact mirrored timeline_entries cascade (PGLite)', () => {
       expect(done.stores.find((s) => s.store === 'mirrored_timeline_entries')).toMatchObject({ status: 'deleted', removed: 1 });
       expect(done.residuals.find((r) => r.store === 'page_fact_markers')).toMatchObject({ status: 'incomplete', reason: 'source_prose', remaining: 1, items: [{ slug: 'people/bob-example' }] });
       for (const later of [await status(), await again()]) {
-        expect(later).toMatchObject({ completion: 'incomplete', exit_code: 75, fact_markers: { status: 'incomplete', items: [{ slug: 'people/bob-example' }] } });
+        expect(later).toMatchObject({ completion: 'incomplete', exit_code: 75, fact_markers: [{ store: 'mirrored_timeline_entries' }, { store: 'page_fact_markers', status: 'incomplete', items: [{ slug: 'people/bob-example' }] }] });
         expect(later.next?.join('\n')).toContain('people/bob-example');
       }
 
       const page = await callOp<{ revision: string }>(engine, 'get_page', { slug: 'people/bob-example', include_content: true });
       await callOp(engine, 'edit_page', { slug: 'people/bob-example', edits: [{ old_text: bullet!, new_text: '' }], expected_revision: page.revision, request_id: randomUUID() });
       const after = await status();
-      expect(after.fact_markers).toMatchObject({ status: 'not_present' });
+      expect(after.fact_markers).toMatchObject([{ status: 'not_present' }, { status: 'not_present' }]);
       expect(after.completion).not.toBe('incomplete');
       expect(after.exit_code).not.toBe(75);
     });
