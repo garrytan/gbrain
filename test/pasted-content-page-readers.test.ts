@@ -23,6 +23,7 @@ import { importFromContent } from '../src/core/import-file.ts';
 import { isSegmentedPage } from '../src/core/page-body/page-shape.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { pasteCarriedInto, readTypedPage, pastedSpans, pastedTextRule, typedLead, typedPageText } from '../src/core/transcripts/pasted-turns.ts';
+import { parseConversation } from '../src/core/conversation-parser/parse.ts';
 import { splitIntoSegments, keepQuietClaimsForMessages, ownerHasSurvivingTextInSegment } from '../src/core/facts/conversation-windows.ts';
 import { renderSessionParts } from '../src/core/transcripts/render.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -283,9 +284,11 @@ describe('typedPageText', () => {
 });
 
 describe('pasteCarriedInto', () => {
+  /** Part pages whose last message fills its part, as a message cut at the part's end does. */
   const parts = (bodies: string[]) => ({ getPage: async (slug: string) => {
     const part = slug === 's' ? 1 : Number(/-p(\d+)$/.exec(slug)?.[1]);
-    return bodies[part - 1] === undefined ? null : { slug, compiled_truth: bodies[part - 1] } as never;
+    const body = bodies[part - 1];
+    return body === undefined ? null : { slug, compiled_truth: body, frontmatter: { transcript_import: { part_bytes: body.length - body.lastIndexOf('**User**') + 2 } } } as never;
   } }) as unknown as BrainEngine;
   const typed = async (bodies: string[]) => readTypedPage(parts(bodies), { slug: `s-p${bodies.length}` }, bodies.at(-1)!);
   const into = async (bodies: string[]) => (await pasteCarriedInto(parts(bodies), { slug: `s-p${bodies.length}` }, bodies.at(-1)!))?.at ?? null;
@@ -300,7 +303,6 @@ describe('pasteCarriedInto', () => {
     expect(await into([`**User** ${at(1)}: ${paste('x')} typed`, middle])).toBeNull();
     expect(await into([middle, middle])).toBeNull();
     expect(await into([open, `**User** ${at(2)}: a new message`])).toBeNull();
-    expect(await into([open, page(open, `**User** ${at(1)}: a new message in the same minute`)])).toBeNull();
   });
   test('without the part before it, a closing tag alone still marks a piece', async () => {
     expect(await pasteCarriedInto(parts([]), { slug: 's-p2' }, `**User** ${at(1)}: y </pasted_content id="1"> mine`)).toEqual({ at: 0, before: '<pasted_content id="">' });
@@ -309,8 +311,55 @@ describe('pasteCarriedInto', () => {
     expect(await typed([open, page(`**User** ${at(1)}:     indented();\n</pasted_content id="1"> mine`)])).toBe(`**User** ${at(1)}: mine`);
     expect(await typed([`${open}\n</pasted_c`, `**User** ${at(1)}: ontent id="1"> mine`])).toBe(`**User** ${at(1)}: mine`);
     expect(await typed([`**User** ${at(1)}: mine <pasted_con`, `**User** ${at(1)}: tent id="1">\ny\n</pasted_content id="1"> too`])).toBe(`**User** ${at(1)}: too`);
-    const next = page(`**User** ${at(1)}: my next message`, `**Assistant** ${at(2)}: ok`);
-    expect(await typed([open, next])).toBe(next);
+  });
+
+  const rendered = (texts: string[], partBytes: number, answer = 'ok') => {
+    const { parts: made } = renderSessionParts({ session: { meta: { harness: 'claude-code', sessionId: 's', ownerBasis: 'session_user' },
+      messages: [...texts.map(text => ({ role: 'user' as const, text, timestamp: '2026-10-01T09:01:00.000Z' })), { role: 'assistant' as const, text: answer, timestamp: '2026-10-01T09:02:00.000Z' }] },
+    redactionCount: 0, imperativesFlagged: 0 }, { sourcePath: '', partTargetBytes: partBytes, layout: 'split', owner: { member: null } });
+    return made.map((part, i) => ({ slug: i ? `s-p${i + 1}` : 's', compiled_truth: part.content.replace(/^---\n[\s\S]*?\n---\n/, '').trim(), frontmatter: { transcript_import: { part_bytes: partBytes } } }));
+  };
+  const typedPages = async (texts: string[], partBytes: number) => {
+    const pages = rendered(texts, partBytes);
+    const engine = { getPage: async (slug: string) => pages.find(p => p.slug === slug) ?? null } as unknown as BrainEngine;
+    const read = [];
+    for (const p of pages) {
+      const carry = await pasteCarriedInto(engine, p, p.compiled_truth);
+      read.push({ page: await readTypedPage(engine, p, p.compiled_truth),
+        windows: splitIntoSegments(parseConversation(p.compiled_truth).messages, { pasteCarry: carry }).flatMap(segment => segment.messages.map(m => m.text)).join('\n') });
+    }
+    return { pages, page: read.map(r => r.page).join('\n'), windows: read.map(r => r.windows).join('\n') };
+  };
+
+  test('a cut at any character of either tag, read from the page and from its conversation windows', async () => {
+    const text = `Before it. ${paste('SOMEONE wrote this. '.repeat(30), '7')} After it, typed.`;
+    const head = `**User** ${at(1)}: `.length + 2;
+    const opens = text.indexOf('<pasted_content');
+    const closes = text.indexOf('</pasted_content');
+    for (const [from, to] of [[opens, opens + 25], [closes, closes + 27]] as const) for (let cut = from; cut <= to; cut++) {
+      const padded = 'x'.repeat(Math.max(0, 1_200 - cut)) + text.replace(/\n/g, ' ');
+      const { pages, page: whole, windows } = await typedPages([padded], head + Math.max(1_200, cut));
+      expect(pages).toHaveLength(2);
+      for (const read of [whole, windows]) {
+        expect(`${cut}: ${read.includes('SOMEONE')}`).toBe(`${cut}: false`);
+        expect(`${cut}: ${read.includes('it, typed.')}`).toBe(`${cut}: true`);
+      }
+    }
+  });
+
+  test('the last piece of an unclosed paste with a reply after it is still the paste', async () => {
+    const { pages, page: whole, windows } = await typedPages([`mine <pasted_content id="1">\n${'SOMEONE wrote this line.\n'.repeat(300)}`], 5_000);
+    expect(pages).toHaveLength(2);
+    expect(pages[1]!.compiled_truth).toContain('**Assistant**');
+    expect(whole).toContain('mine');
+    for (const read of [whole, windows]) expect(read).not.toContain('SOMEONE');
+  });
+
+  test('a new message in the same minute after an unclosed paste is the user\'s, alone on its part or not', async () => {
+    for (const next of ['My next message.', 'My next message.\n'.repeat(200)]) {
+      const { page: whole, windows } = await typedPages([`mine <pasted_content id="1">\n${'SOMEONE wrote this line.\n'.repeat(180)}`, next.trim()], 5_000);
+      for (const read of [whole, windows]) { expect(read).toContain('My next message.'); expect(read).not.toContain('SOMEONE'); }
+    }
   });
 });
 

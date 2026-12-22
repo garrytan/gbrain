@@ -16,6 +16,7 @@ import { MESSAGE_ANCHOR_RE } from '../outside-content.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { bodyBlocks } from '../page-body/segment-blocks.ts';
 import { pasteContinuationEnd, splitPastedContent } from './pasted-content.ts';
+import { PART_TARGET_BYTES } from './render.ts';
 
 const OPEN = '<pasted_content';
 const CLOSE = '</pasted_content';
@@ -28,9 +29,12 @@ const isAssistant = (speaker: string) => speaker.trim().toLowerCase() === 'assis
 /** A page that starts inside a message an earlier part began: which of its messages continues it, and that message's text so far. */
 export interface PasteCarry { at: number; before: string }
 
+/** Two pieces of one message as one text. Storage and the message parser drop the space of a tag cut before its id. */
+const joinPieces = (before: string, text: string) => /<\/?pasted_content$/.test(before) && /^id=/.test(text) ? `${before} ${text}` : before + text;
+
 /** What was typed in `text`, the next part of a message that so far reads `before`: a paste or a tag may run over the cut. */
 function typedAfter(before: string, text: string): string {
-  const typed = splitPastedContent(before + text).text;
+  const typed = splitPastedContent(joinPieces(before, text)).text;
   if (!before) return typed;
   const earlier = splitPastedContent(before).text;
   let shared = 0;
@@ -94,14 +98,18 @@ export function typedPageText(body: string, carry: PasteCarry | null = null): st
   return carry === null && !body.includes(OPEN) ? body : typedBlocks(body, typedTurnReader(carry));
 }
 
-/** A page's last message, and how many messages come before it; null for a missing page or one without messages. */
-async function lastTurn(engine: BrainEngine, slug: string, sourceId: string): Promise<{ key: string; text: string; at: number } | null> {
+interface LastTurn { key: string; text: string; at: number; partBytes: number }
+
+/** A page's last message, how many messages come before it, and the size its part was cut at; null for a missing page or one without messages. */
+async function lastTurn(engine: BrainEngine, slug: string, sourceId: string): Promise<LastTurn | null> {
   const page = await engine.getPage(slug, { sourceId });
   if (!page) return null;
+  const imported = page.frontmatter?.transcript_import as { part_bytes?: unknown } | undefined;
+  const partBytes = typeof imported?.part_bytes === 'number' ? imported.part_bytes : PART_TARGET_BYTES;
   if (!isSegmentedPage(page)) {
     const { blocks } = turnBlocks(readSummaryBody(page));
     const last = blocks.at(-1);
-    return last ? { key: last.key, text: last.text, at: blocks.length - 1 } : null;
+    return last ? { key: last.key, text: last.text, at: blocks.length - 1, partBytes } : null;
   }
   let key = '';
   let at = -1;
@@ -112,7 +120,19 @@ async function lastTurn(engine: BrainEngine, slug: string, sourceId: string): Pr
     at += starts.length;
     if (last) { key = last.key; text = [block.text.slice(last.textAt)]; } else text.push(block.text);
   }
-  return at < 0 ? null : { key, text: text.join('').trimEnd(), at };
+  return at < 0 ? null : { key, text: text.join('').trimEnd(), at, partBytes };
+}
+
+/** Bytes a piece may lack of its part's size: the whitespace storage drops from its end. */
+const CUT_SLACK_BYTES = 64;
+
+/**
+ * Whether render.ts cut `last` and went on with `text`: it cuts a message only where the next line does not fit its part.
+ * A new message of the same minute whose first line would not fit either reads as the rest of `last`.
+ */
+function continuesIn(last: LastTurn, text: string): boolean {
+  const line = text.split('\n', 1)[0]!;
+  return Buffer.byteLength(`${last.key} ${last.text}\n${line}\n\n`, 'utf8') + CUT_SLACK_BYTES > last.partBytes;
 }
 
 /**
@@ -136,19 +156,15 @@ export async function pasteCarriedInto(engine: BrainEngine, page: { slug: string
       if (closed && pasteContinuationEnd(before + closed.text) >= 0) { piece = closed; before = `${OPEN} id="">${before}`; }
       break;
     }
-    if (!piece) {
-      piece = pieces.find(p => p.key === last.key);
-      if (piece && piece.text === last.text && last.text.includes(OPEN)) return null; // a whole message repeated as overlap
-    } else if (last.key !== piece.key) break;
-    if (!piece) return null;
-    before = last.text + before;
+    const next = (piece ? [{ ...piece, text: before }] : pieces).find(p => p.key === last.key && continuesIn(last, p.text));
+    if (!next) break;
+    piece ??= next;
+    before = joinPieces(last.text, before);
     if (last.at >= CARRY_POSITIONS) break;
   }
-  if (!piece) return null;
+  if (!piece || !before) return null;
   const earlier = splitPastedContent(before);
-  const joined = splitPastedContent(before + piece.text);
-  // A piece in the middle of a message fills its page, so text after which another message follows is the user's next message.
-  if (earlier.tail !== null && joined.blocks.length === earlier.blocks.length && piece.at < blocks.length - 1) return null;
+  const joined = splitPastedContent(joinPieces(before, piece.text));
   return earlier.tail === null && joined.text === earlier.text + splitPastedContent(piece.text).text ? null : { at: piece.at, before };
 }
 
