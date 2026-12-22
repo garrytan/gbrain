@@ -338,11 +338,11 @@ test/reindex-code-recovery.test.ts	CLI help line (#3970 surface 1)	1	source-surf
 test/relay-v2-native-drivers.test.ts	Relay v2 PR 4 — DriverRegistry, End-to-End Worker Daemon, Polish & Security Guards	7	readFileSync
 test/release-mldsa65.test.ts	scripts/release-keygen-mldsa65.ts & scripts/release-sign-mldsa65.ts	2	readFileSync
 test/release-workflow.test.ts	production soak cadence and sizing (GST-5050 / R148)	3	readFileSync
-test/release-workflow.test.ts	release.yml addon_dry_run publishes nothing	4	readFileSync
+test/release-workflow.test.ts	release.yml dry_run publishes nothing	4	readFileSync
 test/release-workflow.test.ts	release.yml publish-template skip is visible (D-10)	1	readFileSync
+test/release-workflow.test.ts	release.yml ships no Rust engine addon	1	readFileSync
 test/release-workflow.test.ts	release.yml ↔ ML-DSA-65 offline release signing (GST-5003)	4	readFileSync
 test/release-workflow.test.ts	release.yml ↔ binary-self-update asset contract	14	readFileSync
-test/release-workflow.test.ts	release.yml ↔ gbrain engine install rust	3	readFileSync
 test/release-workflow.test.ts	which release GitHub calls Latest	3	readFileSync
 test/remediation-command-resolution.test.ts	#3697 — remediation text resolves against the live CLI surface	5	readFileSync
 test/reranker-default-seam.test.ts	DEFAULT_RERANKER_MODEL seam (#3657, flipped v0.48.2)	3	readFileSync

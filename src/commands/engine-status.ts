@@ -24,7 +24,7 @@ import type { GraduationPathState } from '../core/persistence/engine-graduation.
 import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { OperationError } from '../core/ops/contract.ts';
-import type { RustAddonStatus } from '../core/rust-engine/addon-install.ts';
+import type { RustAddonStatus } from '../core/rust-engine/addon-status.ts';
 
 import {
   envShadowDetected,
@@ -405,7 +405,7 @@ export async function runEngineStatus(args: string[]): Promise<number> {
     if (graduation) report.graduation = graduation;
     const { configuredBrainUsesRust } = await import('./rust-addon-upgrade.ts');
     if (configuredBrainUsesRust(cfg as import('../core/types.ts').EngineConfig | null)) {
-      report.rust_addon = (await import('../core/rust-engine/addon-install.ts')).rustAddonStatus(process.env);
+      report.rust_addon = (await import('../core/rust-engine/addon-status.ts')).rustAddonStatus(process.env);
     }
 
     if (!cfg && !thin) {
@@ -510,7 +510,7 @@ function printHuman(r: EngineStatusReport): void {
   }
   if (r.rust_addon) {
     const a = r.rust_addon;
-    lines.push(`Addon:   ${a.override ? 'GBRAIN_RUST_ENGINE_ADDON override' : a.installed ? `installed ${a.path} (${a.target})` : `not installed for ${a.target ?? 'this platform'}${a.preview_target ? ' (run gbrain engine install rust)' : ' (no release addon for this platform)'}`}`);
+    lines.push(`Addon:   ${a.override ? 'GBRAIN_RUST_ENGINE_ADDON override' : a.installed ? `installed ${a.path} (${a.target})` : `not installed for ${a.target ?? 'this platform'}${a.preview_target ? ' (the Rust engine is retired; this release ships no addon)' : ' (no release addon for this platform)'}`}`);
   }
   if (r.config_diagnosis) {
     lines.push(`Status:  ${r.config_diagnosis.reason} — ${r.config_diagnosis.remediation}`);

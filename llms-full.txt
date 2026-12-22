@@ -3697,15 +3697,14 @@ Refused writes a caller never saw land (`lost_caller_writes`) have their own rep
 
 A running sync is not one of these: `gbrain repair fences` now runs during a catch-up for every candidate the sync does not still name ([fence repair during a sync](repair.md#fence-repair-during-a-sync)), and a candidate it does name is `sync_in_progress`, not `owner_unavailable`.
 
-<a id="rust-addon-install"></a>**Rust addon refused?** The installed addon is kept.
+<a id="rust-addon-install"></a>**Rust engine refused (`rust_engine_retired`, `rust_engine_addon_missing`)?** The first Rust engine is retired. It was an experiment that was off by default, and releases no longer carry its addon. The refusal names the last release that can open a brain on it. Nothing was opened or changed: your Markdown notes, any PGLite or Postgres brain, and the old Rust brain directory are as they were.
 
-| reason | Meaning | Next |
-|---|---|---|
-| `not_installed` | None for this version | `gbrain engine install rust` |
-| `unsupported_target` | Platform not covered | Keep PGLite/Postgres |
-| `not_published` | This release has none | Upgrade |
-| `fetch_failed` | Download failed | Retry later |
-| `verification_failed` | Checksum/attestation mismatch, deleted | Report it |
+To go back to a supported engine:
+
+1. `gbrain init --pglite` (or `gbrain init --url <postgres url>`) points the config at PGLite or Postgres.
+2. `gbrain import <notes folder>` loads your notes.
+
+Shadow mode only kept a copy of a PGLite or Postgres brain. Turn it off with `gbrain engine shadow stop`; the brain it copied is unaffected.
 
 `engine status --json` `rust_addon`: `target`, `preview_target`, `override`, `installed`, `path`, `sha256`, `pinned_sha256`, `engine_build`.
 

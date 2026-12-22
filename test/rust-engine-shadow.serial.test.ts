@@ -85,7 +85,7 @@ describe('gbrain engine shadow', () => {
     });
   });
 
-  test('start with no addon installed refuses with the install command and keeps shadow mode off', async () => {
+  test('start with no addon installed says the engine is retired and keeps shadow mode off', async () => {
     await inHome(async (_home, config) => {
       const plan = capture();
       await runEngineShadow(['start', '--plan'], { ...plan.deps, config: () => config, ...unmanagedBrain });
@@ -93,7 +93,7 @@ describe('gbrain engine shadow', () => {
       const go = capture();
       expect(await runEngineShadow(['start', '--yes', '--expect', hash], { ...go.deps, config: () => config, ...unmanagedBrain })).toBe(1);
       expect(go.err[0]).toStartWith('engine shadow: rust_engine_addon_missing (');
-      expect(go.err[0]).toContain('gbrain engine install rust');
+      expect(go.err[0]).toContain('is the last release that can open a brain on it');
       expect(existsSync(shadowDirFor(shadowBrainKey(config)!))).toBe(false);
     });
   });
