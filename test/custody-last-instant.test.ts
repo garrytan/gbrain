@@ -415,7 +415,7 @@ describe('a database whose newest rows are in a file beside it', () => {
 
 describe('a disk that can\'t say who has a file open', () => {
   test.each(process.platform === 'linux' ? ['network_disk', 'no_leases'] : ['network_disk'])('%s: what would have to delete there is refused before it writes, and reading works', async reason => {
-    const off = (): void => { if (reason === 'network_disk') __setNetworkDiskForTest(() => true); else __setLeasesForTest(false); };
+    const off = (): void => { if (reason === 'network_disk') { __setNetworkDiskForTest(() => true); __setUnnamedForTest(false); } else __setLeasesForTest(false); };
     const { m, key, out, get } = await stored(), { m: other, key: second, folder, apply } = await ready(), empty = machine(), target = memoryStorage().target; writeFileSync(out, 'what was there before');
     const all = (): string[] => [m, other, empty].map(one => tree(one.root).split('\n').filter(row => !/custody-unfinished/.test(row)).join('\n')), before = all(); off();
     const cases: Array<[Machine, string[]]> = [[empty, ['init', '--recovery-out', join(empty.root, 'r.key')]], [m, ['put', 'two', '--type', 'secret_file', '--stdin']], [m, ['auto-backup', 'off']], [m, ['backup', '--to-storage']], [m, ['machine-key', 'new', '--recovery-key-stdin']],
@@ -424,7 +424,7 @@ describe('a disk that can\'t say who has a file open', () => {
     expect([all(), existsSync(folder)]).toEqual([before, false]);
     for (const words of [['list'], ['status']]) expect([words, (await m.run(words)).exit]).toEqual([words, 0]);
     if (reason === 'no_leases') return;
-    __setNetworkDiskForTest(path => path.startsWith(m.gbrain)); expect([(await m.run(get, piped(key))).exit, readFileSync(out, 'utf8')]).toEqual([0, 'readable text of one']);
+    __setUnnamedForTest(true); __setNetworkDiskForTest(path => path.startsWith(m.gbrain)); expect([(await m.run(get, piped(key))).exit, readFileSync(out, 'utf8')]).toEqual([0, 'readable text of one']);
   }, 60_000);
 
   test('a store that is already on a network disk can be read there and moved, with its old versions, leftover and machine key', async () => {

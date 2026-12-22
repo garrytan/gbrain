@@ -368,8 +368,8 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
     if (!given) await requireOwnerOrKey(run, `Write the secret ${id} to a file?`);
     const target = checkDestination(resolve(out), 'secret', await rulesFor(run));
     if (target.existing && !parsed.has('replace')) throw custodyError('custody_destination_exists', 'A file already exists at the output path.');
-    requireUnnamed(dirname(target.path), 1);
     requireOwnerOnly(target.path, 'out');
+    requireUnnamed(dirname(target.path), 1);
     const read = await readCredential(dirs, id, { version: parsed.value('version'), previous: parsed.has('previous') }, given?.key ?? null);
     if (read.unverified && parsed.has('replace')) throw custodyError('custody_restore_conflict', 'This copy was restored and is not accepted yet, so it can never replace a file.', { next: `Write it to a new path to check it, then run gbrain custody accept ${id}.` });
     const mode = parsed.has('exact-mode') ? read.mode : read.mode & 0o700;

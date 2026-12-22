@@ -103,7 +103,7 @@ const available = (): boolean => !off && (process.platform === 'linux' || proces
 const SPARE = 32;
 
 export const noUnnamedFiles = (): Error => custodyError('custody_destination_unsafe', 'The disk of that folder cannot hold a file without a name while it is written. A command that is stopped there could leave a hidden part of a secret, so nothing was written.', {
-  reason: 'no_unnamed_files', next: 'Choose a folder on another disk of this computer. Its own disk usually works. Network folders, most USB drives and the own disk of a container often do not. Inside a container, use a mounted volume. On Linux, a new folder in /dev/shm works too, and is gone after a restart.', detail: { field: 'out' },
+  reason: 'no_unnamed_files', next: 'Choose a folder on another disk of this computer. Its own disk usually works. Most USB drives and the own disk of a container often do not. Inside a container, use a mounted volume. On Linux, a new folder in /dev/shm works too, and is gone after a restart.', detail: { field: 'out' },
 });
 /** How many files this command may hold open, counted up to the number that it wants. */
 export function mostOpen(count: number): number {
