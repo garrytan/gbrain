@@ -124,6 +124,7 @@ describe('facts taken from saved text', () => {
     expect(withoutLibraryText(`before\n${fenced}\nafter`)).toBe('before\n\nafter');
     expect(withoutLibraryText(`before\n${JSON.stringify({ text: EXCERPT })}\nafter`)).toBe('before\nafter');
     expect(withoutLibraryText(`before\n${EXCERPT.slice(0, -4)}`)).not.toContain('tents');
+    expect(withoutLibraryText(`before\r\n${EXCERPT.replaceAll('\n', '\r\n')}\r\nafter`)).toBe('before\r\n\r\nafter');
     expect(withoutLibraryText('```text\nplain\n```')).toBe('```text\nplain\n```');
   });
 });

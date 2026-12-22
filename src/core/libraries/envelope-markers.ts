@@ -24,7 +24,7 @@ export function containsLibraryQuoteEnvelope(text: string): boolean {
 }
 export const hasLibraryQuoteFence = containsLibraryQuoteEnvelope;
 
-const LIBRARY_QUOTE_BLOCK_RE = /\[gbrain-library-quote\s+library=[^\]\n]*\]\n(`{3,})text\n[\s\S]*?(?:\n\1(?!`)|$(?![\s\S]))/g;
+const LIBRARY_QUOTE_BLOCK_RE = /\[gbrain-library-quote\s+library=[^\]\n]*\]\r?\n(`{3,})text\r?\n[\s\S]*?(?:\r?\n\1(?!`)|$(?![\s\S]))/g;
 const LIBRARY_TEXT_LINE_RE = /^.*(?:\[gbrain-library-quote\s+library=|\bcit:v1:[a-z0-9]).*$\n?/gm;
 
 /** The text without quoted library excerpts and without the lines that cite one, so nothing an archive says is read as a fact about the user. */

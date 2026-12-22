@@ -922,7 +922,7 @@ export class ContextFoldStore {
   private libraryFoldLimit(state: SessionFoldState, messages: ReadonlyArray<FoldableMessage>): LibraryFoldLimit {
     const tracker = new LibraryMarkTracker();
     // An excerpt the reader lost access to was already replaced by the note.
-    const first = messages.findIndex((m) => (tracker.observe(m), tracker.marked || holdsRemovalNote(m.content)));
+    const first = messages.findIndex((m) => (tracker.observe(m), tracker.marked || holdsRemovalNote(m.content) || holdsRemovalNote(m.summary)));
     const sessionDir = this.sessionPath(state.dirKey);
     const onDisk = isOwnedSessionDir(sessionDir) && isRegularFileSafe(join(sessionDir, LIBRARY_USED_FILE));
     if (first >= 0 && !onDisk) {
