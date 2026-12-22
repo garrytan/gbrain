@@ -106,6 +106,33 @@ produce either one. Each uploads `full-suite-tree` / `e2e-full-suite-tree`,
 a `tree.json` recording the tested tree (`scripts/ci-full-suite-tree.sh`).
 Pushes to master, the merge queue and schedules always run the full profile.
 
+## Release notes only
+
+A pull request that changes nothing but `changelog.d/*.md` may land without the
+full-ci dispatch. `bun scripts/release-notes-only.ts --head <sha>` decides, at
+landing time:
+
+- It merges the head into current master in memory and lists every path that
+  would differ from master, so the whole change counts and not the last push.
+  Every path must be a plain-file fragment. A different file, a rename out of
+  the folder, a symlink, `changelog.d/README.md`, a conflict or a git error
+  prints `FULL_SUITES` (exit 3).
+- `behavior-changes.d/` is not a release note: its text is generated into
+  `src/core/behavior-changes.generated.ts` and ships.
+- The head's tree must equal the merged tree, so its checks read what lands.
+- Every check the master ruleset names, `cheap-tier (full suite not run)` and
+  every enumeration and census shard must have succeeded on the head. A
+  skipped, running, failed or missing one prints `NOTES_ONLY_NOT_READY`
+  (exit 4). Those are the checks that read fragments: `verify` builds the
+  notice table from them, and the census tests resolve each `gbrain` command
+  they name.
+
+Nothing is dispatched and nothing is skipped, so there is no green run for
+tests that did not execute and [master-push reuse](#master-push-reuse) has
+nothing to mistake for a full run. The landing's push to master runs the full
+suites on the new tree, and the release gate still needs that run.
+`test/scripts/release-notes-only.test.ts` covers both directions.
+
 ## macOS runners
 
 GitHub's macOS runners are scarce. In busy hours of 2026-11-16 to 11-17 a
