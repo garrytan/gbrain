@@ -26,8 +26,11 @@ const CARRY_POSITIONS = 2;
 
 const isAssistant = (speaker: string) => speaker.trim().toLowerCase() === 'assistant';
 
-/** A page that starts inside a message an earlier part began: which of its messages continues it, and that message's text so far. */
-export interface PasteCarry { at: number; before: string }
+/**
+ * A page that starts inside a message an earlier part began: which of its messages continues it, and that message's text
+ * so far. A reader that has only the page's newest window sets `from` to 0: the message may stand anywhere up to `at`.
+ */
+export interface PasteCarry { at: number; before: string; from?: number }
 
 /** Two pieces of one message as one text. Storage and the message parser drop the space of a tag cut before its id. */
 const joinPieces = (before: string, text: string) => /<\/?pasted_content$/.test(before) && /^id=/.test(text) ? `${before} ${text}` : before + text;
@@ -49,7 +52,8 @@ function typedAfter(before: string, text: string): string {
 export function typedTurnReader(carry: PasteCarry | null = null): (speaker: string, text: string) => string {
   let position = 0;
   return (speaker, text) => {
-    const before = position++ === carry?.at ? carry.before : '';
+    const at = position++;
+    const before = carry && at >= (carry.from ?? carry.at) && at <= carry.at ? carry.before : '';
     if (isAssistant(speaker)) return text;
     const typed = typedAfter(before, text);
     return typed === text ? text : typed.trim();

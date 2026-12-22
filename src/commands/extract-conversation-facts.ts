@@ -965,7 +965,8 @@ async function processPage(
   // a frontmatter conversation_segment_gap_minutes still wins.
   const gapMinutes = pageSegmentGapMinutes(page) ??
     (parseResult.matched_pattern_id === 'email-thread-heading' ? MAX_PAGE_SEGMENT_GAP_MINUTES : undefined);
-  const pasteCarry = await pasteCarriedInto(state.engine, page, body);
+  const carried = await pasteCarriedInto(state.engine, page, body);
+  const pasteCarry = carried && snapshot.window ? { ...carried, from: 0 } : carried;
   const allSegments = splitIntoSegments(messages, { gapMinutes, pageTitle: page.title || page.slug, pasteCarry });
   const segments = splitIntoSegments(messages, { gapMinutes, sinceIso, pageTitle: page.title || page.slug, pasteCarry });
   if (segments.length === 0) {

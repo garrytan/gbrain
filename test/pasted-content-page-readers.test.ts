@@ -402,6 +402,20 @@ describe('pasteCarriedInto', () => {
     }
   });
 
+  test('read from the page\'s newest window, the rest of a paste is found wherever the window starts', () => {
+    const carry = { at: 1, before: 'mine <pasted_content id="1">\nx', from: 0 };
+    const note = `**User** ${at(1)}: My short note.`;
+    const rest = `**User** ${at(1)}: SOMEONE wrote this.\n</pasted_content id="1"> too`;
+    const later = `**User** ${at(3)}: My next message.`;
+    for (const window of [page(note, rest, later), page('the end of the note', rest, later), page(rest, later)]) {
+      for (const read of [typedPageText(window, carry), splitIntoSegments(parseConversation(window).messages, { pasteCarry: carry }).flatMap(segment => segment.messages.map(m => m.text)).join('\n')]) {
+        expect(read).toContain('too');
+        expect(read).not.toContain('SOMEONE');
+      }
+    }
+    expect(typedPageText(page(note, rest, later), carry)).toContain('My next message.');
+  });
+
   test('after an unclosed paste at the end of a part, a new message in the same minute is left out rather than risk the paste; one a minute later is read', async () => {
     const unclosed = `**User** ${at(1)}: mine <pasted_content id="1">\nSOMEONE wrote this.`;
     expect(await typed([unclosed, `**User** ${at(1)}: My next message.`])).toBe('');
