@@ -27,7 +27,7 @@ const mocked = {
 mock.module('node:fs', () => mocked);
 mock.module('fs', () => mocked);
 const { runFiles } = await import('../src/commands/files.ts');
-const { removeCheckedFile } = await import('../src/core/remove-checked-file.ts');
+const { removeCheckedFile } = await import('../src/commands/files-redirect-checks.ts');
 
 const PLAN = 'the plan\n';
 const POINTER = `target: local://brain-files/plan.txt\nbucket: brain-files\nstorage_path: plan.txt\nsize: 9\nsize_human: 9 B\nhash: sha256:${createHash('sha256').update(PLAN).digest('hex')}\nmime: text/plain\nuploaded: 2026-04-11T00:00:00.000Z\n`;
