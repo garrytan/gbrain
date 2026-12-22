@@ -10,9 +10,13 @@
  * page of its source holds the same content (a live twin); the consented `gbrain pages purge-deleted` purges it and
  * says how many of its set these are. A tombstone made before records existed is recognized by its uncompacted
  * committed `managed_sync_delete` receipt; once that receipt is compacted it is no longer recognized.
+ *
+ * A page a Google sync hid has such a record too (google/hidden-pages.ts), only for an older gbrain on the same
+ * database; here its own record decides.
  */
 import type { BrainEngine } from '../engine.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
+import { googleHiddenPageSql } from '../engine-sql/google-hidden.ts';
 
 export const SYNC_DELETE_TOMBSTONE_OP = 'sync-delete-tombstone';
 
@@ -32,13 +36,13 @@ export async function recordSyncDeleteTombstone(tx: Pick<BrainEngine, 'executeRa
 
 /**
  * SQL: the tombstone `alias` (a soft-deleted `pages` row) was made by a managed sync deletion: its open record, or the
- * uncompacted committed `managed_sync_delete` receipt that deleted it (completed at or after its `deleted_at`).
+ * uncompacted committed `managed_sync_delete` receipt that deleted it (completed at or after its `deleted_at`). Never a page a Google sync hid.
  */
-export const syncDeleteOrigin = (alias: string): string => `(EXISTS (SELECT 1 FROM op_checkpoints sdt WHERE sdt.op = '${SYNC_DELETE_TOMBSTONE_OP}'
+export const syncDeleteOrigin = (alias: string): string => `(NOT ${googleHiddenPageSql(alias)} AND (EXISTS (SELECT 1 FROM op_checkpoints sdt WHERE sdt.op = '${SYNC_DELETE_TOMBSTONE_OP}'
       AND sdt.fingerprint = ${alias}.id::text AND ${alias}.deleted_at = (sdt.completed_keys->0->>'deleted_at')::timestamptz)
     OR EXISTS (SELECT 1 FROM persistence_requests sdr WHERE sdr.source_id = ${alias}.source_id AND sdr.slug = ${alias}.slug AND sdr.page_id = ${alias}.id
       AND sdr.intent IS NOT NULL AND NOT sdr.compacted AND sdr.state = 'committed' AND sdr.intent->>'kind' = 'managed_sync_delete'
-      AND sdr.completed_at >= ${alias}.deleted_at))`;
+      AND sdr.completed_at >= ${alias}.deleted_at)))`;
 
 /**
  * Every tombstone a managed sync made whose content no live page of its source holds (`expired`: older than the cutoff),

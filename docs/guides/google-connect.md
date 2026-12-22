@@ -513,8 +513,6 @@ calendar pages."*
   - With `--access gbrainio`, sync sees a star only on the messages of the
     period it reads, so a new message can hide a thread whose star is on an
     older one. Star the newest message to get the page back.
-  - Text you wrote into the page yourself isn't kept this way. New mail
-    replaces the page's text, and yours then stays in its version history only.
   - When a thread has several saved pages, hidden ones included, new mail is
     only readable by people who may read all of them. To open such a thread,
     change the limits on the hidden page too, or purge it.
@@ -523,18 +521,30 @@ calendar pages."*
   - `gbrain restore <slug> --source-id <id>` brings a hidden page back
     earlier. Without the managed writer add `--detach`: the page then lives in
     the database only.
-  - An older gbrain on the same database purges hidden pages after 72 hours
-    even while their mail is in Gmail. Upgrade every machine, or run
-    `gbrain config set purge.retention_hours 876000` until you have.
+  - An older gbrain on the same database leaves a hidden page alone while its
+    mail is in Gmail. It still deletes pages itself, and can show a removed
+    message from a page's earlier versions, so upgrade every machine.
+- **Text you write into a Google page is kept.** When a sync writes the page of
+  an email, event or contact again, your text moves below it, under "Notes added
+  to this page", together with a title or field you changed. Edit or delete it
+  there. It isn't sent to the model that looks for open loops.
 - **A message you removed can stay in the page's history.** When a page has
   additions, sync writes the remaining mail onto it, so the removed message
   leaves the page, its file and search. The page's earlier version still has
   it, and only you can read that version, on the command line. The
-  date and subject of a removed first message stay in the page's address. The
   sync result lists these pages (`removed_mail_in_history`). To clear them,
   preview `gbrain pages prune-history <slug> --source <id> --keep 0`, then
   apply its `plan_hash` ([Removing saved versions](page-history.md#removing-saved-versions)).
   Restore a hidden page first.
+- **A page can still show part of a removed message.** Its address keeps the
+  date and subject of the first message, and text you wrote may quote the mail.
+  When that subject is in no other message of the thread, or the page holds text
+  of yours, sync closes the page to everyone but the brain's owner
+  (`gbrain access owner set <member>`), names it (`removed_mail_on_page`) and
+  prints the command that opens it again. It stays open once you opened it, until
+  another message is removed. A brain with members and no owner closes it to every
+  agent, because it can't tell which one is yours. A brain with one user leaves it
+  open and prints how to close it.
 - **Links and timelines.** Every autopilot or dream cycle extracts links and
   timeline entries for connector pages straight from the database (a connector
   source has no checkout), source-scoped and bounded by the cycle's 3-minute

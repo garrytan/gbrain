@@ -15,7 +15,15 @@ import { TAKES_FENCE_BEGIN } from '../takes-fence.ts';
 import { hasExcludedGmailPageLabel, isExcludedGmailMessage, type GmailThreadData } from './types.ts';
 import { pageLabelIds } from './loops-exclusion.ts';
 import { ruleCovers, ruleCoversSql } from '../access/folder-rules.ts';
-import { withStoredAccess } from './google-render.ts';
+import { withFrontmatterLine, withStoredAccess } from './google-render.ts';
+import { NOBODY, normalizeReaders } from '../access/principals.ts';
+import { memberIdentity } from '../access/members.ts';
+import { readersOwner } from '../access/owner.ts';
+import { brainServes, brainShared } from '../access/serves.ts';
+import { parseMarkdown } from '../markdown.ts';
+import { ownTextOf } from './own-text.ts';
+import { materializedSnapshot } from '../persistence/segmented-apply.ts';
+import { SYNC_DELETE_TOMBSTONE_OP } from '../persistence/sync-delete-tombstones.ts';
 import { GOOGLE_HIDDEN_OP, googleHiddenPageSql, googleHiddenRecordSql } from '../engine-sql/google-hidden.ts';
 
 /**
@@ -25,6 +33,19 @@ import { GOOGLE_HIDDEN_OP, googleHiddenPageSql, googleHiddenRecordSql } from '..
  */
 const KEPT_UNTIL = "now() + interval '100 years'";
 
+/**
+ * An older gbrain on the same database does not know these records and would purge the page 72 hours after it was hidden.
+ * It does leave a page alone that has a `sync-delete-tombstone` record, so every page whose mail is in Gmail has one too.
+ * It stays when the mail leaves Gmail later: this gbrain purges the page then, by its own record.
+ */
+async function keepFromOlderPurge(exec: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slugs: string[]): Promise<void> {
+  await exec.executeRaw(`INSERT INTO op_checkpoints (op, fingerprint, completed_keys, updated_at)
+    SELECT '${SYNC_DELETE_TOMBSTONE_OP}', p.id::text, jsonb_build_array(jsonb_build_object('source_id', p.source_id, 'page_id', p.id, 'slug', p.slug, 'source_path', p.source_path, 'deleted_at', p.deleted_at)), now()
+      FROM pages p JOIN op_checkpoints ghp ON ${googleHiddenRecordSql('p')} WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND ghp.completed_keys->0->>'removed_at' IS NULL
+    ON CONFLICT (op, fingerprint) DO UPDATE SET completed_keys = EXCLUDED.completed_keys, updated_at = now()
+      WHERE op_checkpoints.completed_keys->0->>'deleted_at' IS DISTINCT FROM EXCLUDED.completed_keys->0->>'deleted_at'`, [sourceId, slugs]);
+}
+
 /** Records the pages a Google sync soft-deleted in this transaction (`deleted_at = now()`), contacts and calendar events included. */
 export async function recordHiddenGooglePages(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slugs: string[], mailInGmail: boolean): Promise<void> {
   if (slugs.length === 0) return;
@@ -33,6 +54,7 @@ export async function recordHiddenGooglePages(tx: Pick<BrainEngine, 'executeRaw'
         || CASE WHEN $3::boolean THEN '{}'::jsonb ELSE jsonb_build_object('removed_at', now()) END), ${KEPT_UNTIL}
       FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND p.deleted_at = now()
     ON CONFLICT (op, fingerprint) DO UPDATE SET completed_keys = EXCLUDED.completed_keys, updated_at = EXCLUDED.updated_at`, [sourceId, slugs, mailInGmail]);
+  await keepFromOlderPurge(tx, sourceId, slugs);
 }
 
 /** The mail of these hidden pages has left Gmail: they are purged a retention window after it was first seen gone. */
@@ -47,6 +69,7 @@ export async function holdHiddenGmailPages(engine: Pick<BrainEngine, 'executeRaw
   if (slugs.length === 0) return;
   await engine.executeRaw(`UPDATE op_checkpoints ghp SET completed_keys = ghp.completed_keys #- '{0,removed_at}', updated_at = ${KEPT_UNTIL}
      FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND ${googleHiddenRecordSql('p')} AND ghp.completed_keys->0->>'removed_at' IS NOT NULL`, [sourceId, slugs]);
+  await keepFromOlderPurge(engine, sourceId, slugs);
 }
 
 /** The pages among `ids` a Gmail sync hid. */
@@ -121,6 +144,48 @@ const escapesRule = (pages: readonly ThreadPage[], path: string): boolean =>
  */
 export function withThreadAccess(markdown: string, path: string, pages: readonly ThreadPage[]): string {
   return withStoredAccess(markdown, escapesRule(pages, path) ? [...pages, { type: 'email', frontmatter: { visibility: 'private', readable_by: [] } }] : pages);
+}
+
+/** Frontmatter of a page whose address names a removed message: `closed` once a sync closed it, so one the owner opened again stays open; `open` while the brain has one user. */
+const ADDRESS_MARK = 'address_names_removed_mail';
+
+/**
+ * A page that still shows part of a removed message: its subject in the `address`, or in the `text` a person changed, which
+ * a sync keeps whole. `readers`: the list it had, null when it had none. `owner`: who can still read it over MCP.
+ */
+export interface RemovedMailOnPage { source_id: string; slug: string; where: 'address' | 'text'; closed: boolean; readers: string[] | null; owner: string | null }
+
+const wholePage = async (engine: BrainEngine, slug: string, sourceId: string) =>
+  (await materializedSnapshot(engine, await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true })))?.page ?? null;
+
+/** Whether the subject in a page's address is in no message the thread still has. */
+export function addressNamesRemovedMail(path: string, thread: GmailThreadData): boolean {
+  const subject = /\/\d{4}-\d{2}-\d{2}-(.+)-[0-9a-f]{8}\.md$/.exec(path)?.[1];
+  return subject !== undefined && subject !== 'no-subject' && !thread.messages.some((m) => !isExcludedGmailMessage(m.labelIds)
+    && `-${m.subject.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`.includes(`-${subject}`));
+}
+
+/**
+ * Closes a page that still shows part of a removed message, so only the brain's owner can read it. A brain with one user
+ * (no owner set, no members, `access.serves` not `several`) has no other reader, so the page is named and stays open.
+ * With members and no owner set, the owner's own agent can't be told apart, and the page is closed to every reader over MCP.
+ */
+export async function closeForRemovedMail(engine: BrainEngine, sourceId: string, markdown: string, path: string, pages: readonly ThreadPage[], thread: GmailThreadData): Promise<{ markdown: string; found?: RemovedMailOnPage }> {
+  const page = pages.find((p) => (p.source_path ?? `${p.slug}.md`) === path);
+  const inAddress = addressNamesRemovedMail(path, thread);
+  const inText = !!page && showsRemovedMail(page, thread) && await ownTextOf(engine, await wholePage(engine, page.slug, sourceId), parseMarkdown(markdown, path)) !== '';
+  if (!inAddress && !inText) return { markdown };
+  const { owner } = await readersOwner(engine);
+  const alone = !owner && !await brainShared(engine) && (await brainServes(engine)).serves === 'one';
+  const mark = page ? frontmatterOf(page)[ADDRESS_MARK] : undefined;
+  const marked = inAddress ? withFrontmatterLine(markdown, ADDRESS_MARK, alone ? 'open' : 'closed') : markdown;
+  if (!inText && (mark === 'closed' || (alone && mark === 'open'))) return { markdown: marked };
+  const readers = page ? normalizeReaders(page.frontmatter) : null;
+  const found = { source_id: sourceId, slug: path.slice(0, -'.md'.length), where: inText ? 'text' as const : 'address' as const, readers };
+  if (alone || readers?.[0] === NOBODY) return { markdown: marked, found: { ...found, closed: !alone, owner: null } };
+  const groups = owner ? await memberIdentity(engine, owner).then((m) => m.identity, () => []) : [];
+  const ownerReads = owner !== null && (readers === null || readers.some((r) => r === `member:${owner}` || groups.includes(r)));
+  return { markdown: withFrontmatterLine(marked, 'readable_by', JSON.stringify(ownerReads ? [`member:${owner}`] : [])), found: { ...found, closed: true, owner: ownerReads ? owner : null } };
 }
 
 /** `showsRemovedMail`, or an older page that does not record which messages it shows. */

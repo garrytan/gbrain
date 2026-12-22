@@ -1,6 +1,6 @@
 import { type ManagedSyncFailure } from '../core/persistence/sync-failures.ts';
 import { startMemoryTrace } from '../core/memory-trace.ts';
-import type { BrainEngine } from '../core/engine.ts';
+import type { BrainEngine } from '../core/engine.ts'; import type { RemovedMailOnPage } from '../core/google/hidden-pages.ts';
 import { DEFAULT_PARALLEL_SOURCES } from '../core/sync-concurrency.ts';
 import { withHumanLogsToStderr, withSourcePrefix } from '../core/console-prefix.ts';
 import { msysToNativePath } from '../core/path-confine.ts';
@@ -49,7 +49,7 @@ export interface SyncResult {
   /** Pages re-embedded during this sync's auto-embed step. 0 if --no-embed or skipped. */
   embedded: number;
   embedDeferralReason?: 'large_sync'; /** GST-3452: a partial connector run stopped at a provider usage or rate limit; beside a `reason` (writer_pending, timeout) its writes were still pending. */ stopped_on?: 'usage_limit';
-  pagesAffected: string[]; /** #5867: a Google sweep's loops_extract enqueue (sweep plus managed catch-up). */ loops_enqueue?: { enqueued: number; deferred: number; skipped_reason: string | null }; /** The deleted pages of this run were erased, not soft-deleted. */ deletes_permanent?: true; /** Email pages whose version history still holds a message that was removed from Gmail; `gbrain pages prune-history` clears it. */ removed_mail_in_history?: string[];
+  pagesAffected: string[]; /** #5867: a Google sweep's loops_extract enqueue (sweep plus managed catch-up). */ loops_enqueue?: { enqueued: number; deferred: number; skipped_reason: string | null }; /** The deleted pages of this run were erased, not soft-deleted. */ deletes_permanent?: true; /** Email pages whose version history still holds a message that was removed from Gmail; `gbrain pages prune-history` clears it. */ removed_mail_in_history?: string[]; /** Email pages that still show part of a removed message, and whether they were closed for it. */ removed_mail_on_page?: RemovedMailOnPage[];
   /** count of parse failures (Bug 9) */ failedFiles?: number; /** a partial connector run's causes, one line each (Google sweeps) */ partial_causes?: string[];
   /**
    * #3875: code breakdown of the blocking failures (set on

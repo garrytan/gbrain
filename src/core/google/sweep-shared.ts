@@ -25,8 +25,9 @@ import { isWriteThroughDisabled } from '../write-through.ts';
 import { isSourceDbOnlySlug } from '../persistence/source-storage.ts';
 import { intentCarriesPurgedContent } from '../persistence/purged-intent.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
-import { recordHiddenGooglePages } from './hidden-pages.ts';
+import { recordHiddenGooglePages, type RemovedMailOnPage } from './hidden-pages.ts';
 import { settleGmailHistory } from './gmail-history.ts';
+import { markRendered, ownTextOf, withOwnText } from './own-text.ts';
 import { parseMarkdown, serializePageToMarkdown, type ParseOpts } from '../markdown.ts';
 import { materializeTimeline } from '../persistence/canonical-projections.ts';
 import type { Page } from '../types.ts';
@@ -149,6 +150,8 @@ export interface GoogleSyncSummary {
   ingestTiers?: Record<string, number>;
   /** Pages whose version history still holds a message this sweep saw had left Gmail (gmail-history.ts). */
   removedMailInHistory?: string[];
+  /** Pages that still show part of a removed message (hidden-pages.ts closeForRemovedMail). */
+  removedMailOnPage?: RemovedMailOnPage[];
 }
 
 /** GST-3452: a provider usage or rate limit (gbrain.io's allowance, Google's quota); the next sync resumes. */
@@ -293,10 +296,11 @@ export async function importRendered(
   // A hidden page is written again with its limits: what a person added to it comes back with it.
   const stored = await deps.engine.executeRaw<{ type: string; frontmatter: unknown }>(
     'SELECT type, frontmatter FROM pages WHERE source_id = $1 AND slug = $2', [deps.sourceId, slug]);
-  markdown = withStoredAccess(markdown, stored);
+  const access = [...stored, { type: '', frontmatter: parseMarkdown(markdown, relPath).frontmatter }];
+  markdown = withStoredAccess(markdown, access);
   if (legacyPurgeCheckMarkdown) {
     let legacy = connectorRender(legacyPurgeCheckMarkdown, { path: relPath, account: deps.cfg.account, ...identity });
-    legacy = withStoredAccess(legacy, stored);
+    legacy = withStoredAccess(legacy, access);
     const privateLegacy = withPrivateVisibility(legacy);
     const legacyVariants = privateLegacy === legacy ? [legacy] : [legacy, privateLegacy];
     for (const candidate of legacyVariants) {
@@ -326,6 +330,9 @@ export async function importRendered(
   const { page: existing, snapshot } = await storedPage(deps, slug);
   markdown = await carryStoredFences(deps.sourceId, slug, relPath, existing, markdown, 'Google connector fence carry');
   if (existing) markdown = await carryTimeline(deps, slug, relPath, existing, snapshot, markdown);
+  const parsed = parseMarkdown(markdown, relPath);
+  const own = await ownTextOf(deps.engine, existing, parsed);
+  if (own) markdown = serializePageToMarkdown({ ...existing!, ...parsed, compiled_truth: withOwnText(parsed.compiled_truth, own) }, parsed.tags);
   // #8644: content the owner purged is skipped before any file is touched, as the managed connector skips it (#6831).
   if (await intentCarriesPurgedContent(deps.engine, { source_id: deps.sourceId, slug, intent: { content: markdown } }, { facts: false, pages: true, activePack })) {
     deps.log(`[google] skipped ${slug}: its content matches a page purge tombstone; the rest of the sync continues. To let it back in: gbrain pages unpurge ${slug} --source ${deps.sourceId}`);
@@ -352,7 +359,7 @@ export async function importRendered(
       noEmbed: true, // embeds handled by the size gate below, like sync
       sourceId: deps.sourceId,
       ...(activePack ? { activePack } : {}),
-      content_author: `${CONNECTOR_AUTHOR_PREFIX}google`,
+      content_author: own ? null : `${CONNECTOR_AUTHOR_PREFIX}google`,
     };
     // One transaction with the history step: the text a write takes off the page is never readable as a version in between.
     const result = await maintenanceTransaction(deps.engine, async (tx) => {
@@ -363,6 +370,7 @@ export async function importRendered(
         throw new Error(done.error ?? `Import failed for ${relPath}`);
       }
       if (edited()) throw drift();
+      await markRendered(tx, deps.sourceId, done.slug);
       await settleGmailHistory(tx, deps.sourceId, done.slug);
       if (out?.hide) await hideInTransaction(tx, deps.sourceId, [{ slug: done.slug, mailInGmail: true }]);
       return done;

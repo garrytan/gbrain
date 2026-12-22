@@ -60,7 +60,7 @@ import { applyTierFrontmatter, classifyThreadTier, entryHash, isPrivateThread, t
 import { renderThreadPage, threadRelPath } from './google-render.ts';
 import { gmailRedactionOn, redactThreadBodies } from './gmail-redact.ts';
 import { googleHiddenPageSql } from '../engine-sql/google-hidden.ts';
-import { holdHiddenGmailPages, mayShowRemovedMail, releaseHiddenGmailPages, showsRemovedMail, threadPagePath, threadPages, withThreadAccess, type ThreadPage } from './hidden-pages.ts';
+import { closeForRemovedMail, holdHiddenGmailPages, mayShowRemovedMail, releaseHiddenGmailPages, showsRemovedMail, threadPagePath, threadPages, withThreadAccess, type ThreadPage } from './hidden-pages.ts';
 import { OperationError } from '../ops/contract.ts';
 import {
   ALL_GOOGLE_SERVICES,
@@ -235,7 +235,7 @@ async function hideThreadPages(deps: GoogleSyncDeps, thread: GmailThreadData, fe
   await holdHiddenGmailPages(deps.engine, deps.sourceId, hidden.filter((p) => !left(p)).map((p) => p.slug));
   const redacted = thread.messages.some((m, i) => m.bodyText !== fetched.messages[i]?.bodyText);
   for (const p of [...live, ...hidden]) {
-    if (left(p) || !(redacted || mayShowRemovedMail(p, thread)) || !await rewriteForHiding(deps, thread, p, saved, activePack)) continue;
+    if (left(p) || !(redacted || mayShowRemovedMail(p, thread)) || !await rewriteForHiding(deps, thread, p, saved, activePack, summary)) continue;
     noteRemovedMail(summary, p, thread);
   }
   return hidePages(deps, live.map((p) => ({ ...p, mailInGmail: !left(p) })));
@@ -245,12 +245,19 @@ function noteRemovedMail(summary: GoogleSyncSummary, page: ThreadPage | undefine
   if (page && showsRemovedMail(page, thread)) (summary.removedMailInHistory ??= []).push(page.slug);
 }
 
+/** `closeForRemovedMail`, noted for the sync result. */
+async function withRemovedMailClosed(deps: GoogleSyncDeps, markdown: string, path: string, pages: ThreadPage[], thread: GmailThreadData, summary: GoogleSyncSummary): Promise<string> {
+  const { markdown: out, found } = await closeForRemovedMail(deps.engine, deps.sourceId, withThreadAccess(markdown, path, pages), path, pages, thread);
+  if (found) (summary.removedMailOnPage ??= []).push(found);
+  return out;
+}
+
 /** Writes the thread's current mail over `page`, at the tier that opts out of every model read. A hidden page stays hidden. False when the page can't take it. */
-async function rewriteForHiding(deps: GoogleSyncDeps, thread: GmailThreadData, page: ThreadPage, saved: ThreadPage[], activePack: ActivePack): Promise<boolean> {
+async function rewriteForHiding(deps: GoogleSyncDeps, thread: GmailThreadData, page: ThreadPage, saved: ThreadPage[], activePack: ActivePack, run: GoogleSyncSummary): Promise<boolean> {
   const rendered = renderThreadPage(thread, undefined, { noise: true });
   if (!rendered) return false;
   const path = page.source_path ?? `${page.slug}.md`;
-  const markdown = withThreadAccess(applyTierFrontmatter(rendered.markdown, 'record'), path, saved);
+  const markdown = await withRemovedMailClosed(deps, applyTierFrontmatter(rendered.markdown, 'record'), path, saved, thread, run);
   const summary = { pagesAffected: [] as string[], added: 0, modified: 0, chunksCreated: 0 } as unknown as GoogleSyncSummary;
   try {
     return await importRendered(deps, path, markdown, activePack, summary, new Set(),
@@ -331,7 +338,7 @@ async function processThread(
     markdown = applyTierFrontmatter(markdown, tier);
   }
   const relPath = threadPagePath(saved, rendered.relPath, thread);
-  markdown = withThreadAccess(markdown, relPath, saved);
+  markdown = await withRemovedMailClosed(deps, markdown, relPath, saved, thread, summary);
   const importOut: { pendingWriteId?: string } = {};
   const slug = await importRendered(deps, relPath, markdown, activePack, summary, countedSlugs,
     { thread_id: thread.threadId, message_ids: thread.messages.map((m) => m.id) }, undefined, importOut);
@@ -1469,6 +1476,7 @@ async function runGoogleSyncInner(engine: BrainEngine, sourceId: string, cfg: Go
       ...(summary.status === 'partial' && summary.partialCauses?.length ? { partial_causes: summary.partialCauses } : {}),
       ...(loopsEnqueue ? { loops_enqueue: loopsEnqueue } : {}),
       ...(summary.removedMailInHistory ? { removed_mail_in_history: [...new Set(summary.removedMailInHistory)] } : {}),
+      ...(summary.removedMailOnPage ? { removed_mail_on_page: summary.removedMailOnPage } : {}),
       ...connectorHoldsResult(sourceId, holds.summary()),
     };
   } finally {

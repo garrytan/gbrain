@@ -110,6 +110,14 @@ export function printSyncResult(result: SyncResult, sink: NodeJS.WriteStream = p
     write(`  NOTE: ${result.removed_mail_in_history.length} email page(s) keep a message that was removed from Gmail in their version history, which only you can read, on the command line: ${result.removed_mail_in_history.join(', ')}. `
       + "'gbrain pages prune-history <slug> --keep 0' previews clearing it (gbrain restore a hidden page first).");
   }
+  for (const { source_id, slug, where, closed, readers, owner } of result.removed_mail_on_page ?? []) {
+    const set = (list: string) => `gbrain repair visibility --source ${source_id} --slug ${slug} --readers ${list}`;
+    const edit = `change the readable_by line yourself: gbrain get ${slug} --source ${source_id} > page.md, then gbrain put ${slug} --source-id ${source_id} < page.md`;
+    const why = where === 'address' ? 'its address still names a message that was removed from Gmail' : 'the text you added may quote a message that was removed from Gmail';
+    write(!closed ? `  NOTE: ${slug} stays open: ${why}. Everyone with a key to this brain can see that. To close it to everyone but you: gbrain access member add <you>, gbrain access owner set <you>, gbrain auth rescope --token <your agent's token> --member <you>, then ${set('<you>')}`
+      : `  NOTE: ${slug} was closed to ${owner ? `everyone but you (${owner})` : 'every agent, yours included, because gbrain knows members and no owner (gbrain access owner set <member>)'}: ${why}. `
+        + `To open it again${readers?.length ? ' to the same readers' : ''}: ${set(readers?.length ? readers.map(r => r.replace(/^member:/, '')).join(',') : 'none')} (if it declines the page, ${edit}).`);
+  }
   switch (result.status) {
     case 'up_to_date':
       write('Already up to date.');

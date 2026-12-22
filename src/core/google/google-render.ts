@@ -384,7 +384,7 @@ export function withStoredAccess(markdown: string, pages: ReadonlyArray<{ type: 
   return pages.some((p) => isPrivacyPrivatePage(p)) ? withPrivateVisibility(limited) : limited;
 }
 
-function withFrontmatterLine(markdown: string, key: string, value: string): string {
+export function withFrontmatterLine(markdown: string, key: string, value: string): string {
   const match = /^---\n([\s\S]*?)\n---(\n|$)/.exec(markdown);
   if (!match) return `---\n${key}: ${value}\n---\n${markdown}`;
   const lines = match[1]!.split('\n').filter((line) => !(line.startsWith(key) && /^\s*:/.test(line.slice(key.length))));

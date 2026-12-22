@@ -58,7 +58,7 @@ import { intentCarriesPurgedContent } from './purged-intent.ts';
 import { PERSISTENCE_IPC_MAX_BYTES } from './ipc.ts';
 import { prepareFactsBackstop, type FactsBackstopStatus } from './effect-facts.ts';
 import { CONNECTOR_FACTS_PAGE_LIMIT } from '../connectors/api-source.ts';
-import type { GoogleSourceConfig } from '../google/types.ts'; import { recordHiddenGooglePages } from '../google/hidden-pages.ts'; import { settleGmailHistory, versionsToClose } from '../google/gmail-history.ts';
+import type { GoogleSourceConfig } from '../google/types.ts'; import { recordHiddenGooglePages } from '../google/hidden-pages.ts'; import { settleGmailHistory, versionsToClose } from '../google/gmail-history.ts'; import { ownTextOf, withOwnText } from '../google/own-text.ts';
 import { isTrustTier, minTrust } from '../trust/tier.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from './content-author-schema.ts';
 import { carryOwnerTranscriptFence } from '../published-works/transcript-fence.ts';
@@ -1413,15 +1413,15 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
   const storedFence = snapshot && !hasFence(parsed.compiled_truth) && (hasFence(snapshot.page.compiled_truth) || hasFence(snapshot.page.timeline));
   const hold = storedFence ? conceptPreservationHold(snapshot!.page) : null;
   if (hold) throw connectorFenceRefusal(row.source_id, row.slug, hold);
-  const fenced = storedFence && hasFence(snapshot!.page.compiled_truth)
-    ? preserveCanonicalFences(snapshot!.page, parsed.compiled_truth) : parsed.compiled_truth;
+  const own = p.connector === 'google' ? await ownTextOf(engine, snapshot?.page ?? null, { ...parsed, timeline: carried.timeline }) : '';
+  const fenced = withOwnText(storedFence && hasFence(snapshot!.page.compiled_truth) ? preserveCanonicalFences(snapshot!.page, parsed.compiled_truth) : parsed.compiled_truth, own);
   const content = carryOwnerTranscriptFence(p.connector === 'published-works' ? (snapshot?.page ?? null) : null, (carried.materialized || fenced !== parsed.compiled_truth) && snapshot
     ? serializePageToMarkdown({ ...snapshot.page, ...parsed, compiled_truth: fenced, timeline: carried.timeline, type: parsed.typeExplicit ? parsed.type : snapshot.page.type }, parsed.tags)
     : p.content, p.sourcePath);
   let prepared: PreparedContentImport | undefined;
   const tier = 'external_untrusted';
   const result = await importFromContent(engine, row.slug, content, { sourceId: row.source_id, sourcePath: p.sourcePath,
-    filename: basename(p.sourcePath).replace(/\.mdx?$/i, ''), noEmbed: true, allowEmptyOverwrite: true, activePack, content_author: `${CONNECTOR_AUTHOR_PREFIX}${p.connector}`,
+    filename: basename(p.sourcePath).replace(/\.mdx?$/i, ''), noEmbed: true, allowEmptyOverwrite: true, activePack, content_author: own ? null : `${CONNECTOR_AUTHOR_PREFIX}${p.connector}`,
     // #5575 A3: connector free text (mail bodies, invite descriptions, issue text) is external and gated.
     writeGate: { tier, origin: { channel: `connector:${p.connector}`, connector: String(p.connector), source_uri: p.sourcePath }, requestId: row.id },
     prepareFrontmatter: page => {

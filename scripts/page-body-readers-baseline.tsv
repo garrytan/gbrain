@@ -397,8 +397,13 @@ src/core/generations/fence.ts	storedBlocks	field	NONE	reads the fence block stri
 src/core/generations/repair.ts	releaseManaged	field	INLINE	assertInlineBody refuses a segmented origin page before the managed release reads its body to bind the origin
 src/core/google/hidden-pages.ts	threadPages	sql	INLINE	only tests for a facts or takes fence; a segmented page (no body string) counts as holding additions
 src/core/google/loops-extract.ts	runLoopsExtract	field	STREAM	tail slice(-12000) of a getPage body; per-job: segmented page: getter throws page_body_segmented
+src/core/google/own-text.ts	lastRender	sql	STREAM	one saved version of a Google page being written again; a segmented version is read from its segments (materializeSegmentedBody)
+src/core/google/own-text.ts	lastRender	field	STREAM	the same version's text, from its segments when it is segmented
+src/core/google/own-text.ts	ownTextOf	field	STREAM	the stored page as its caller already read it whole (storedPage, wholePage, prepareConnectorMutation), to keep what a person wrote on it
 src/core/google/sweep-shared.ts	carryTimeline	call:serializePageToMarkdown	INLINE	asserts inline (assertInlineBody); importRendered refuses a segmented page first
 src/core/google/sweep-shared.ts	carryTimeline	field	INLINE	asserts inline (assertInlineBody); importRendered refuses a segmented page first
+src/core/google/sweep-shared.ts	importRendered	call:serializePageToMarkdown	NONE	serializes the new render, whole in memory, with the text a person saved
+src/core/google/sweep-shared.ts	importRendered	field	NONE	reads the new render's text, never a stored page body
 src/core/google/sweep-shared.ts	withStoredAdditions	field	INLINE	asserts inline (assertInlineBody); importRendered refuses a segmented page first
 src/core/guests/promote.ts	promoteGuestNote	call:serializeMarkdown	INLINE	assertInlineBody refuses a guest note stored in segments (page_body_segmented) before its body is copied into the owner page
 src/core/guests/promote.ts	promoteGuestNote	field	INLINE	assertInlineBody before the body is read

@@ -62,7 +62,7 @@ export async function authorizePageVisibility(engine: VisibilityEngine, authorit
       WHERE source_id=$1 AND slug=$2 AND NOT (${readPolicyFragment('pages', [], true)}) LIMIT 1`;
   // The owner-only tests (access/owner-only.ts) ride on the same read, so a write on a brain with no owner-only source
   // costs no extra statement; an unreadable probe reads them live, and an unreadable live read counts as owner-only.
-  let probe: { any_labelled?: boolean; identity_may_open: boolean | null; owner_only_source?: boolean; owner_only_any?: boolean; google_hidden?: boolean } | undefined;
+  let probe: { any_labelled?: boolean; identity_may_open: boolean | null; owner_only_source?: boolean; owner_only_any?: boolean } | undefined;
   if (excludePrivate) {
     try {
       probe = await engine.readWriteVisibilityProbe(authority.sourceId, slug);
@@ -76,7 +76,7 @@ export async function authorizePageVisibility(engine: VisibilityEngine, authorit
     throw pageNotVisibleError();
   }
   // A page a Google sync hid reads as missing to everyone but the owner (syncHiddenPagesClosed), and so does a write to it.
-  const googleHidden = probe?.google_hidden ?? (await engine.executeRaw(`SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND ${googleHiddenPageSql('pages')} LIMIT 1`, [authority.sourceId, slug])).length > 0;
+  const googleHidden = (await engine.executeRaw(`SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND ${googleHiddenPageSql('pages')} LIMIT 1`, [authority.sourceId, slug])).length > 0;
   if (googleHidden && !await storedOwnerSpeaksForItself(engine, authority)) throw pageNotVisibleError();
   const ownerOnlyPresent = probe?.owner_only_any;
   const anyLabelled = excludePrivate ? probe?.any_labelled ?? true : await anyLabelledOnlyMember(engine);
