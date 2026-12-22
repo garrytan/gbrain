@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const CLI = join(import.meta.dir, '..', 'src', 'cli.ts');
-const CLOSED_URL = 'postgresql://gbrain:gbrain@127.0.0.1:9/gbrain_kept';
+const CLOSED_URL = 'postgresql://postgres:postgres@127.0.0.1:9/gbrain_kept';
 const homes: string[] = [];
 const test = (name: string, fn: () => Promise<void>) => testRaw(name, fn, 240_000);
 afterAll(() => { for (const home of homes) rmSync(home, { recursive: true, force: true }); });

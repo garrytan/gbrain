@@ -37,7 +37,7 @@ async function gbrain(home: string, args: string[], opts: { cwd?: string; env?: 
   return { stdout, stderr, code };
 }
 
-const URL = 'postgresql://synthetic:synthetic-pw@127.0.0.1:9/team_db';
+const URL = 'postgresql://postgres:postgres@127.0.0.1:9/team_db';
 
 describe('#12788 config set of a host connection key with a mount selected', () => {
   for (const [key, value] of [['database_path', '/synthetic/elsewhere.pglite'], ['database_url', URL]] as const) {
