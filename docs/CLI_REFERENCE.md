@@ -5,7 +5,7 @@
 <!-- Regenerate: bun run build:cli-reference (or bun run regen:all) -->
 <!-- Freshness-guarded by bun run check:cli-reference (scripts/ci-doc-checks.sh and bun run verify). -->
 
-Contracted CLI surface generated from [`docs/contracts/public-surface.json`](contracts/public-surface.json): **280 commands**, **804 flags**, **4 `--json` fields**, **598 config keys**, and **1035 registered error exit codes** (see [stability policy](STABILITY.md#what-stays-the-same-on-stable)).
+Contracted CLI surface generated from [`docs/contracts/public-surface.json`](contracts/public-surface.json): **280 commands**, **804 flags**, **4 `--json` fields**, **598 config keys**, and **1036 registered error exit codes** (see [stability policy](STABILITY.md#what-stays-the-same-on-stable)).
 
 Run `gbrain <command> --help` for full usage, subcommands, and examples. For MCP tools, see [MCP tool reference](mcp/TOOL_REFERENCE.md) (starter surface) and [MCP tool catalog](TOOL_CATALOG.md) (full MCP catalog).
 
@@ -81,7 +81,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | `gbrain conversation-parser` | — | Run `gbrain conversation-parser --help`. |
 | `gbrain core` | — | Subcommands: list, show, status, add, remove — Always-loaded core memory (also diff\|ack\|init\|suggest) |
 | `gbrain correct` | — | Save the user's correction as a standing rule and fix the fact |
-| `gbrain creds` | — | Subcommands: list, set, status, remove, export, import — Generic credential vault (redacted output; encrypted bundles) |
+| `gbrain creds` | — | Subcommands: list, set, status, use, remove, export, +1 more — Generic credential vault (redacted output; encrypted bundles) |
 
 ### D
 
@@ -521,13 +521,13 @@ All 598 contracted configuration keys grouped by namespace (read/write via `gbra
 
 ## Exit codes
 
-Summary of all 1035 registered error codes in [`docs/contracts/public-surface.json`](contracts/public-surface.json). See [error codes guide](guides/error-codes.md) and [error codes catalog](reference/error-codes-catalog.md) for per-code recovery guidance.
+Summary of all 1036 registered error codes in [`docs/contracts/public-surface.json`](contracts/public-surface.json). See [error codes guide](guides/error-codes.md) and [error codes catalog](reference/error-codes-catalog.md) for per-code recovery guidance.
 
 | Exit code | Count | Registered codes |
 | ---: | ---: | --- |
 | 0 | 3 | `maintenance_disabled`, `maintenance_owned_by_autopilot`, `maintenance_owned_by_serve` |
 | 1 | 949 | `absent_from_worktree`, `access_command_failed`, `access_denied_test_user`, `access_env_missing`, `access_identity_unavailable`, +944 more |
-| 2 | 39 | `creds_already_exists`, `creds_env_missing`, `creds_input_invalid`, `creds_secret_empty`, `creds_stdin_tty`, +34 more |
+| 2 | 40 | `creds_already_exists`, `creds_env_missing`, `creds_input_invalid`, `creds_secret_empty`, `creds_stdin_tty`, +35 more |
 | 3 | 22 | `access_labelled_only_owner`, `bulk_purge_aborted`, `confirmation_required`, `downgrade_blocked_deferred_writes`, `enforced_member_refused`, +17 more |
 | 4 | 1 | `push_unconfirmed` |
 | 10 | 1 | `write_pending` |

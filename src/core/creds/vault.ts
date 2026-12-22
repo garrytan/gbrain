@@ -30,6 +30,7 @@ import { dirname } from 'node:path';
 import { atomicWriteFileSync } from '../atomic-write.ts';
 import { gbrainPath } from '../config.ts';
 import { CredentialError } from './errors.ts';
+import { assertSecretFileUncommitted } from './git-guard.ts';
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -74,6 +75,8 @@ export interface CredentialMetaFields {
   /** Set when a refresh confirmed the stored access token is read-only (GST-3849); a cached token is trusted only then, or when the grant holds no write scope. */
   access_token_read_only?: boolean;
   connected_at: string;
+  /** When this key's owner allowed GBrain to call the provider with it; a provider key without this is used by nothing (ai/saved-provider-keys.ts). */
+  use_allowed_at?: string;
   last_refresh_ok_at?: string;
   /** Gmail send-as aliases — the "my addresses" identity set. */
   sendas_aliases?: string[];
@@ -261,6 +264,8 @@ export interface VaultFileShape {
   credentials: Record<string, CredentialEntry>;
   /** Last generation per credential id, kept past a disconnect so a reconnect never reuses a number. */
   grant_generations?: Record<string, number>;
+  /** When a provider key GBrain was allowed to call with was removed or switched off, by id; cleared when it is allowed again. Keeps default models from moving to another provider (ai/saved-provider-keys.ts). */
+  stopped_provider_keys?: Record<string, string>;
 }
 
 export function credentialsPath(): string {
@@ -296,6 +301,7 @@ export function parseVaultFile(raw: string): VaultFileShape {
         ? (parsed.credentials as Record<string, CredentialEntry>)
         : {},
     ...(generations ? { grant_generations: generations } : {}),
+    ...(parsed.stopped_provider_keys && typeof parsed.stopped_provider_keys === 'object' ? { stopped_provider_keys: parsed.stopped_provider_keys } : {}),
   };
 }
 
@@ -626,6 +632,13 @@ async function acquireRefreshLease(vaultPath: string, id: string, generation: nu
   }
 }
 
+/** Writes `entry` (or, null, removes `id`). One GBrain was allowed to call its provider with and no longer is leaves a mark. */
+function setEntry(shape: VaultFileShape, id: string, entry: CredentialEntry | null): void {
+  if (shape.credentials[id]?.meta.use_allowed_at && !entry?.meta.use_allowed_at) shape.stopped_provider_keys = { ...(shape.stopped_provider_keys ?? {}), [id]: new Date().toISOString() };
+  if (entry) shape.credentials[id] = entry;
+  else delete shape.credentials[id];
+}
+
 export class FileVaultBackend implements GrantVault {
   constructor(readonly path: string = credentialsPath()) {}
 
@@ -663,7 +676,8 @@ export class FileVaultBackend implements GrantVault {
    */
   private write(shape: VaultFileShape): void {
     mkdirSync(dirname(this.path), { recursive: true });
-    const out: VaultFileShape = { ...shape, version: vaultVersionFor(shape) };
+    const stopped = Object.fromEntries(Object.entries(shape.stopped_provider_keys ?? {}).filter(([id]) => !shape.credentials[id]?.meta.use_allowed_at));
+    const out: VaultFileShape = { ...shape, version: vaultVersionFor(shape), stopped_provider_keys: Object.keys(stopped).length > 0 ? stopped : undefined };
     atomicWriteFileSync(this.path, JSON.stringify(out, null, 2) + '\n', { mode: 0o600 });
   }
 
@@ -672,9 +686,10 @@ export class FileVaultBackend implements GrantVault {
   }
 
   async put(entry: CredentialEntry): Promise<void> {
+    assertSecretFileUncommitted(this.path);
     await withVaultLockAsync(this.path, () => {
       const shape = this.read();
-      shape.credentials[entry.id] = entry;
+      setEntry(shape, entry.id, entry);
       this.write(shape);
     });
   }
@@ -701,7 +716,7 @@ export class FileVaultBackend implements GrantVault {
       const existing = shape.credentials[id];
       if (!existing) return false;
       shape.grant_generations = { ...(shape.grant_generations ?? {}), [id]: Math.max(existing.meta.grant_generation ?? 0, shape.grant_generations?.[id] ?? 0) };
-      delete shape.credentials[id];
+      setEntry(shape, id, null);
       this.write(shape);
       return true;
     });
@@ -724,6 +739,7 @@ export class FileVaultBackend implements GrantVault {
 
   /** Stores `rec` without dropping provider-wide clients still referenced by existing credentials or other accounts' clients. */
   async putClient(rec: ProviderClientRecord): Promise<void> {
+    assertSecretFileUncommitted(this.path);
     await withVaultLockAsync(this.path, () => {
       const shape = this.read();
       upsertClientRecord(shape, rec);
@@ -794,7 +810,7 @@ export class FileVaultBackend implements GrantVault {
           ...(shape.grant_generations ?? {}),
           [id]: Math.max(removed.meta.grant_generation ?? 0, shape.grant_generations?.[id] ?? 0),
         };
-        delete shape.credentials[id];
+        setEntry(shape, id, null);
       }
       let purgedClient = false;
       if (purgeClient) {
@@ -831,6 +847,7 @@ export class FileVaultBackend implements GrantVault {
   }
 
   async commitGrant(input: { entry: CredentialEntry; client?: ProviderClientRecord; expectedGeneration: number | null }): Promise<CredentialEntry> {
+    assertSecretFileUncommitted(this.path);
     return withVaultLockAsync(this.path, () => {
       const shape = this.read();
       const current = shape.credentials[input.entry.id] ?? null;
@@ -843,7 +860,7 @@ export class FileVaultBackend implements GrantVault {
       if (input.client) {
         upsertClientRecord(shape, input.client);
       }
-      shape.credentials[entry.id] = entry;
+      setEntry(shape, entry.id, entry);
       shape.grant_generations = { ...(shape.grant_generations ?? {}), [entry.id]: next };
       this.write(shape);
       return entry;
@@ -856,6 +873,7 @@ export class FileVaultBackend implements GrantVault {
    * enforces compare-and-swap identically to `commitGrant`.
    */
   async upsertGrant(input: { entry: CredentialEntry; expectedGeneration?: number | null }): Promise<CredentialEntry> {
+    assertSecretFileUncommitted(this.path);
     return withVaultLockAsync(this.path, () => {
       const shape = this.read();
       const current = shape.credentials[input.entry.id] ?? null;
@@ -868,7 +886,7 @@ export class FileVaultBackend implements GrantVault {
       }
       const next = Math.max(currentGen ?? 0, shape.grant_generations?.[input.entry.id] ?? 0) + 1;
       const entry: CredentialEntry = { ...input.entry, meta: { ...input.entry.meta, grant_generation: next } };
-      shape.credentials[entry.id] = entry;
+      setEntry(shape, entry.id, entry);
       shape.grant_generations = { ...(shape.grant_generations ?? {}), [entry.id]: next };
       this.write(shape);
       return entry;
@@ -895,7 +913,7 @@ export class FileVaultBackend implements GrantVault {
         ...(shape.grant_generations ?? {}),
         [id]: Math.max(existing.meta.grant_generation ?? 0, shape.grant_generations?.[id] ?? 0),
       };
-      delete shape.credentials[id];
+      setEntry(shape, id, null);
       this.write(shape);
       return { deleted: true, removed: existing };
     });
@@ -903,6 +921,26 @@ export class FileVaultBackend implements GrantVault {
 
   async deleteCas(id: string, expectedGeneration?: number | null): Promise<boolean> {
     return (await this.deleteCasWithEntry(id, expectedGeneration)).deleted;
+  }
+
+  /** True when the owner had a provider key in use and switched it off (a key that was never allowed is false). */
+  async isProviderKeySwitchedOff(id: string): Promise<boolean> {
+    const shape = this.read();
+    return !!shape.credentials[id] && !!shape.stopped_provider_keys?.[id];
+  }
+
+  /** Lets GBrain call the provider with a saved key, or stops it and keeps the key. Returns null when there is no such entry. */
+  async setProviderKeyUse(id: string, allowed: boolean): Promise<CredentialEntry | null> {
+    return withVaultLockAsync(this.path, () => {
+      const shape = this.read();
+      const current = shape.credentials[id];
+      if (!current) return null;
+      const { use_allowed_at: _was, ...meta } = current.meta;
+      const entry: CredentialEntry = { ...current, meta: allowed ? { ...meta, use_allowed_at: new Date().toISOString() } : meta };
+      setEntry(shape, id, entry);
+      this.write(shape);
+      return entry;
+    });
   }
 
   async casUpdateTokens(id: string, expectedGeneration: number, patch: { secret: Partial<CredentialSecret>; meta: Partial<CredentialMetaFields> }): Promise<CredentialEntry> {

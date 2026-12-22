@@ -263,11 +263,11 @@ describe('/admin/api/v1/connections/:id/secret verify_first, save_unverified, pr
       body: JSON.stringify({ secret: 'ff-working-secret-0001', save_mode: 'verify_first' }),
     });
     expect(first.status).toBe(200);
-    const firstJson = await first.json() as { verified: boolean; connection: { status: string; grant_generation: number; fingerprint_last4: string } };
+    const firstJson = await first.json() as { verified: boolean; connection: { status: string; grant_generation: number; fingerprint_last4: null } };
     expect(firstJson.verified).toBe(true);
     expect(firstJson.connection.status).toBe('ready');
     expect(firstJson.connection.grant_generation).toBe(1);
-    expect(firstJson.connection.fingerprint_last4).toBe('0001');
+    expect(firstJson.connection.fingerprint_last4).toBeNull();
     expect(statSync(credentialPath('fireflies', h.home)).mode & 0o777).toBe(0o600);
     expect(loadCredential('fireflies', h.home)?.accessToken).toBe('ff-working-secret-0001');
 

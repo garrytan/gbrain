@@ -24,9 +24,13 @@
  *   - Azure OpenAI (keyless/Entra): non-secret endpoint/deployment + the
  *     Entra opt-in fold so the azure-openai recipe works in any shell. The
  *     bearer token is minted at request time via `az`; no secret stored.
+ *   - Keys saved in the credential vault (saved-provider-keys.ts) fill what
+ *     neither the env nor config.json supplies. An injected `env` stays
+ *     hermetic: the vault is read only for this process's own environment.
  */
 
 import type { GBrainConfig } from '../config.ts';
+import { savedKeyId, savedProviderKeys, SAVED_KEY_PROVIDERS } from './saved-provider-keys.ts';
 
 /**
  * File-plane API keys and the env variable each fills. The GEMINI_API_KEY
@@ -62,6 +66,9 @@ function suppliedBy(env: Record<string, string | undefined>, name: string): stri
   return name === 'GOOGLE_GENERATIVE_AI_API_KEY' && !realEnv(env, name) && realEnv(env, 'GEMINI_API_KEY') ? 'GEMINI_API_KEY' : name;
 }
 
+/** The usable saved keys, for this process's own environment only. */
+const savedFor = (env: Record<string, string | undefined>): Record<string, string> => env === process.env ? savedProviderKeys() : {};
+
 export function mergedProviderEnv(
   cfg: GBrainConfig | null,
   env: Record<string, string | undefined> = process.env,
@@ -78,7 +85,7 @@ export function mergedProviderEnv(
   const envReal = Object.fromEntries(
     Object.entries(env).filter(([, v]) => v !== undefined && v !== ''),
   ) as Record<string, string>;
-  const merged = { ...fromConfig, ...envReal };
+  const merged = { ...savedFor(env), ...fromConfig, ...envReal };
   if (!envReal.GOOGLE_GENERATIVE_AI_API_KEY && envReal.GEMINI_API_KEY) {
     merged.GOOGLE_GENERATIVE_AI_API_KEY = envReal.GEMINI_API_KEY;
   }
@@ -115,12 +122,14 @@ export function providerKeyShadows(
 export type ProviderKeySource =
   | { kind: 'env'; variable: string; config_key?: string; shadows_config: boolean }
   | { kind: 'config'; variable: string; config_key: string }
+  | { kind: 'saved'; variable: string; config_key?: string; credential_id: string }
   | { kind: 'missing'; variable: string; config_key?: string };
 
 export function providerKeySource(
   fileCfg: GBrainConfig | null,
   env: Record<string, string | undefined>,
   name: string,
+  saved: Record<string, string> = savedFor(env),
 ): ProviderKeySource {
   const configKey = CONFIG_API_KEY_ENV.find(([, envName]) => envName === name)?.[0];
   const variable = suppliedBy(env, name);
@@ -128,5 +137,7 @@ export function providerKeySource(
   const fromConfig = configKey ? fileCfg?.[configKey] : undefined;
   if (fromEnv) return { kind: 'env', variable, ...(configKey ? { config_key: configKey } : {}), shadows_config: !!fromConfig && fromConfig !== fromEnv };
   if (configKey && fromConfig) return { kind: 'config', variable, config_key: configKey };
+  const vault = saved[name] ? SAVED_KEY_PROVIDERS.find(p => p.env === name) : undefined;
+  if (vault) return { kind: 'saved', variable, ...(configKey ? { config_key: configKey } : {}), credential_id: savedKeyId(vault.provider) };
   return { kind: 'missing', variable, ...(configKey ? { config_key: configKey } : {}) };
 }

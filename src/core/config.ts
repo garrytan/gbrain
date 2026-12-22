@@ -1973,9 +1973,8 @@ export function saveConfig(config: GBrainConfig): void {
  * The doctor check `home_dir_in_worktree` surfaces these vectors at audit
  * time so the user can act on them.
  */
-export function ensureGitignore(): void {
+export function ensureGitignore(dir: string = configDir()): void {
   try {
-    const dir = configDir();
     const file = join(dir, '.gitignore');
     mkdirSync(dir, { recursive: true });
     if (existsSync(file)) {

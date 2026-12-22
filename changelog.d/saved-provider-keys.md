@@ -1,0 +1,19 @@
+**GBrain now uses the OpenAI, Anthropic, Gemini and Voyage keys you save.** A key saved on the Connections page or with `gbrain creds set` was stored and never used, so calls failed as if you had no key.
+
+### Added
+- Saved keys work for search, chat and background jobs. Saving, replacing or removing one applies to a running server at once.
+- `gbrain creds use <provider> on|off` starts or stops GBrain's use of a saved key and keeps the key. The Connections API has the same switch.
+- The Connections API lists each provider with the key in use, the jobs that may call it, and the spending limits that apply.
+
+### Changed
+- Keys saved before this release stay off until you switch them on, because background jobs can spend money with them. `gbrain doctor` lists them.
+- Environment variables and `config.json` still win over a saved key, and saving a key now tells you when one does.
+- After you remove or switch off a saved key, GBrain stops calling that provider. It doesn't move the work to another provider.
+- The Connections API no longer returns the last four characters of a key. Its test button always tests the saved key.
+- Audio transcription also accepts an OpenAI key from `config.json`.
+
+### Fixed
+- Saving a key is refused when Git would commit the file it is stored in. Before, a first save in a new folder wrote no `.gitignore`.
+- The Connections page no longer treats `GOOGLE_API_KEY` as the Gemini key in use. GBrain never read it.
+
+<!-- behavior-change: saved_provider_keys_used_13461 -->

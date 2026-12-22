@@ -9,6 +9,9 @@
 import { statSync, readFileSync, rmSync } from 'fs';
 import { basename, extname, join } from 'path';
 import { invokeAI } from './ai/invocation-guard.ts';
+import { mergedProviderEnv } from './ai/provider-env.ts';
+import { savedKeyNote } from './ai/saved-provider-keys.ts';
+import { loadConfig } from './config.ts';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -70,7 +73,8 @@ export async function transcribe(
     const envVar = provider === 'groq' ? 'GROQ_API_KEY' : 'OPENAI_API_KEY';
     throw new Error(
       `${provider} API key not set. Set ${envVar} environment variable. ` +
-      (provider === 'groq' ? 'Or set OPENAI_API_KEY to use OpenAI Whisper as fallback.' : '')
+      (provider === 'groq' ? 'Or set OPENAI_API_KEY to use OpenAI Whisper as fallback.' : '') +
+      savedKeyNote('OPENAI_API_KEY')
     );
   }
 
@@ -87,16 +91,23 @@ export async function transcribe(
 // Provider detection
 // ---------------------------------------------------------------------------
 
+/** The same OpenAI key every other OpenAI call uses: environment, then config.json, then the saved one. */
+function openAiKey(): string | undefined {
+  let cfg: ReturnType<typeof loadConfig> = null;
+  try { cfg = loadConfig(); } catch { /* silent-read-ok: an unreadable config supplies no key; the environment still counts */ }
+  return mergedProviderEnv(cfg, process.env).OPENAI_API_KEY;
+}
+
 function detectProvider(): 'groq' | 'openai' {
   if (process.env.GROQ_API_KEY) return 'groq';
-  if (process.env.OPENAI_API_KEY) return 'openai';
+  if (openAiKey()) return 'openai';
   return 'groq'; // default, will fail with clear error if no key
 }
 
 function getApiKey(provider: string): string | undefined {
   switch (provider) {
     case 'groq': return process.env.GROQ_API_KEY;
-    case 'openai': return process.env.OPENAI_API_KEY;
+    case 'openai': return openAiKey();
     case 'deepgram': return process.env.DEEPGRAM_API_KEY;
     default: return undefined;
   }

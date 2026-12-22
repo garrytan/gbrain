@@ -29,6 +29,7 @@ import { embeddedSettingsRecord, isEmbeddedEngine } from './embedded-engine.ts';
 import { embeddedEngineInScope, unscopedInEmbeddedProcess } from './engine-scope.ts';
 import { engineGatewayInput } from './ai/engine-gateway.ts';
 import { mergedProviderEnv } from './ai/provider-env.ts';
+import { savedKeyStopped } from './ai/saved-provider-keys.ts';
 import { getRecipe, RECIPES } from './ai/recipes/index.ts';
 import { latestOpenAITiers, rankOpenAIChatModels } from './ai/openai-latest.ts';
 
@@ -219,7 +220,7 @@ export function resolveTierDefaultDetailed(
   // Check primary keyed defaults (anthropic, openai) first so keyed routing stays unchanged (#3813).
   for (const entry of PROVIDER_TIER_DEFAULTS) {
     if (entry.provider === 'deepseek') continue;
-    if (merged[entry.envKey]) return { model: entry.tiers(tier), fromFilePin: false };
+    if (merged[entry.envKey] || savedKeyStopped(entry.envKey)) return { model: entry.tiers(tier), fromFilePin: false };
   }
   // #3813: when no anthropic/openai key is present, honor a servable file-plane
   // pin before falling back to secondary provider defaults (e.g. deepseek) or the Anthropic floor.
