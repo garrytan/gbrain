@@ -101,6 +101,48 @@ function parseDelimitedRows(
   return { rows, ...(truncatedReason ? { truncatedReason } : {}) };
 }
 
+const DELIMITER_SAMPLE_CHARS = 64 * 1024;
+const DELIMITER_SAMPLE_ROWS = 100;
+
+/**
+ * Picks the field delimiter of a `.csv` file. Spreadsheet programs write `;` where the decimal
+ * separator is a comma, so splitting such a file on commas cuts every amount in two. `;` is chosen only
+ * when it divides the first records more regularly than the comma does; a tie goes to `;` only when
+ * every unquoted comma sits between digits.
+ */
+function detectCsvDelimiter(text: string, maxCols: number): ',' | ';' {
+  if (!text.includes(';')) return ',';
+  const clipped = text.length > DELIMITER_SAMPLE_CHARS;
+  const sample = clipped ? text.slice(0, DELIMITER_SAMPLE_CHARS) : text;
+
+  /** Share of records that have the most common field count, where that count is two or more. */
+  const measure = (delimiter: string): { rows: string[][]; share: number } => {
+    const parsed = parseDelimitedRows(sample, delimiter, DELIMITER_SAMPLE_ROWS, maxCols);
+    const lastIsPartial = clipped && !parsed.truncatedReason?.startsWith('max_rows');
+    const rows = (lastIsPartial ? parsed.rows.slice(0, -1) : parsed.rows)
+      .filter((row) => row.length > 1 || row[0]!.trim().length > 0);
+    const counts = new Map<number, number>();
+    for (const row of rows) if (row.length > 1) counts.set(row.length, (counts.get(row.length) ?? 0) + 1);
+    return { rows, share: rows.length > 0 ? Math.max(0, ...counts.values()) / rows.length : 0 };
+  };
+
+  const semicolon = measure(';');
+  const comma = measure(',');
+  if (semicolon.share === 1 && comma.share === 1) {
+    const unquoted = sample.replace(/"[^"]*"/g, '""');
+    return /,/.test(unquoted) && !/(?<!\d),|,(?!\d)/.test(unquoted) ? ';' : ',';
+  }
+  if (semicolon.share === 1) return ';';
+  if (semicolon.share <= comma.share) return ',';
+  // Neither is regular (a title line, a short total row): require a decimal comma as evidence.
+  return semicolon.rows.some((row) => row.length > 1 && row.some((field) => /^[^,]*\d,\d[^,]*$/.test(field)))
+    ? ';'
+    : ',';
+}
+
+/** The `sep=;` first line that tells a spreadsheet program the delimiter; it is not part of the table. */
+const SEPARATOR_DIRECTIVE_RE = /^"?sep=([,;|\t])"?(?:\r\n|\r|\n)/i;
+
 export class CsvConverter implements DocumentConverter {
   readonly id = 'csv';
   readonly priority = PRIORITY_SPECIFIC_FORMAT;
@@ -163,9 +205,11 @@ export class CsvConverter implements DocumentConverter {
     const isTsv =
       info.extension?.toLowerCase() === '.tsv' ||
       info.mimetype?.toLowerCase() === MIME_TSV;
-    const delimiter = isTsv ? '\t' : ',';
+    const directive = isTsv ? null : SEPARATOR_DIRECTIVE_RE.exec(text);
+    const table = directive ? text.slice(directive[0].length) : text;
+    const delimiter = isTsv ? '\t' : (directive?.[1] ?? detectCsvDelimiter(table, limits.maxCsvCols));
     const { rows, truncatedReason } = parseDelimitedRows(
-      text,
+      table,
       delimiter,
       limits.maxCsvRows,
       limits.maxCsvCols,

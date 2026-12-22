@@ -91,6 +91,65 @@ export function parseOoxmlRelationships(
   return out;
 }
 
+export type AuxiliaryPart =
+  | { readonly status: 'ok'; readonly root: XmlElement }
+  | { readonly status: 'absent' | 'over_budget' };
+
+/** Upper bound on the XML elements in `raw`: every `<` that does not open a closing tag, comment or declaration. */
+function countXmlElements(raw: Buffer, end: number): number {
+  let count = 0;
+  for (let at = raw.indexOf(0x3c); at !== -1 && at < end; at = raw.indexOf(0x3c, at + 1)) {
+    const next = raw[at + 1];
+    if (next !== 0x2f && next !== 0x21 && next !== 0x3f) count++;
+  }
+  return count;
+}
+
+/**
+ * Reads a part that gives meaning to the main content (styles, a diagram) without letting it use up
+ * the XML budget the content itself needs: a part with more than `nodeShare` of the remaining nodes is
+ * reported as `over_budget`, which the caller must surface as truncation. Malformed XML stays terminal.
+ */
+export function readAuxiliaryPart(
+  zip: SafeZipReader,
+  path: string,
+  limits: ConversionBudgetLimits,
+  opts: { readonly nodeShare: number; readonly stopBefore?: { parent: string; child: string } },
+): AuxiliaryPart {
+  const raw = zip.readEntryIfPresent(path);
+  if (!raw) return { status: 'absent' };
+  const remaining = currentConversionBudget()?.remainingXmlNodes() ?? limits.maxXmlNodes;
+  const stopAt = opts.stopBefore ? raw.indexOf(`<${opts.stopBefore.child}`) : -1;
+  if (countXmlElements(raw, stopAt === -1 ? raw.length : stopAt) > remaining * opts.nodeShare) {
+    return { status: 'over_budget' };
+  }
+  const root = parseXmlSafe(raw, limits, opts.stopBefore
+    ? {
+        stopAfterChild: {
+          parentLocalName: opts.stopBefore.parent,
+          childLocalName: opts.stopBefore.child,
+          maxChildren: 0,
+        },
+      }
+    : {});
+  return { status: 'ok', root };
+}
+
+/** The archive path of the part a main document names through a relationship type, or its usual path. */
+export function resolvePartByType(
+  rels: ReadonlyMap<string, OoxmlRelationship>,
+  baseDir: string,
+  typeSuffix: string,
+  usualPath: string,
+): string {
+  for (const rel of rels.values()) {
+    if (rel.external || !rel.type.toLowerCase().endsWith(typeSuffix)) continue;
+    const path = resolveOoxmlInternalTarget(baseDir, rel.target);
+    if (path) return path;
+  }
+  return usualPath;
+}
+
 /**
  * Reads optional `docProps/core.xml` <dc:title>. Always calls `budget.check()`
  * so a tripped budget error inside ZIP/XML parsing can never be masked.

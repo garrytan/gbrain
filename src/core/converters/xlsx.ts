@@ -13,9 +13,12 @@ import {
 import {
   getRelIdAttr,
   parseOoxmlRelationships,
+  readAuxiliaryPart,
   readOoxmlCoreTitle,
   resolveOoxmlInternalTarget,
+  resolvePartByType,
 } from './ooxml-common.ts';
+import { readXlsxCellFormats, renderXlsxNumber, type XlsxNumberFormat } from './xlsx-number-format.ts';
 import {
   DocumentConversionError,
   MIME_XLSX,
@@ -77,6 +80,8 @@ function readSharedStrings(
 function resolveCellValue(
   cell: XmlElement,
   sharedStrings: readonly string[],
+  cellFormats: ReadonlyArray<XlsxNumberFormat | undefined>,
+  date1904: boolean,
 ): string {
   const type = getAttr(cell, 't') ?? '';
   if (type === 's') {
@@ -103,7 +108,11 @@ function resolveCellValue(
   }
   const v = findChild(cell, 'v');
   const cached = v ? collectElementText(v) : '';
-  if (cached.length > 0) return cached;
+  if (cached.length > 0) {
+    // A cell without `s` uses style 0; only a number is formatted, never text, an error or an ISO date.
+    const format = type === '' || type === 'n' ? cellFormats[Number(getAttr(cell, 's') ?? 0)] : undefined;
+    return renderXlsxNumber(cached, format, date1904);
+  }
   const f = findChild(cell, 'f');
   if (f) {
     const formula = collectElementText(f).trim();
@@ -146,6 +155,14 @@ export class XlsxConverter implements DocumentConverter {
     const title = readOoxmlCoreTitle(zip, limits);
     const rels = parseOoxmlRelationships(zip, 'xl/_rels/workbook.xml.rels', limits);
     const sharedStrings = readSharedStrings(zip, limits);
+    const stylesPath = resolvePartByType(rels, 'xl', '/styles', 'xl/styles.xml');
+    const styles = readAuxiliaryPart(zip, stylesPath, limits, {
+      nodeShare: 0.5,
+      stopBefore: { parent: 'styleSheet', child: 'cellStyles' },
+    });
+    const cellFormats = styles.status === 'ok' ? readXlsxCellFormats(styles.root) : [];
+    const workbookPr = findChild(wbRoot, 'workbookPr');
+    const date1904 = /^(?:1|true)$/i.test((workbookPr ? getAttr(workbookPr, 'date1904') : '')?.trim() ?? '');
     const writer = new BoundedMarkdownWriter({ maxBytes: limits.maxOutputBytes, onOverflow: 'truncate' });
 
     const sheetNodes = findChildren(sheetsEl, 'sheet');
@@ -245,7 +262,7 @@ export class XlsxConverter implements DocumentConverter {
             continue;
           }
           if (colIdx < activeCols) {
-            const val = resolveCellValue(c, sharedStrings);
+            const val = resolveCellValue(c, sharedStrings, cellFormats, date1904);
             if (val.length > 0) hasAnyValue = true;
             rowValues[colIdx] = val;
           }
@@ -275,6 +292,8 @@ export class XlsxConverter implements DocumentConverter {
         writer.appendLine();
       }
     }
+
+    if (styles.status === 'over_budget') writer.markTruncated('xml_node_limit (number formats)');
 
     const finished = writer.finish();
     return {

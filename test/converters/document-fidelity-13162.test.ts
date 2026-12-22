@@ -1,0 +1,457 @@
+/**
+ * #13162: a converted document keeps the values and text a person sees in it.
+ *
+ * XLSX: a date cell stores a serial number; only its number format in `xl/styles.xml` says it is a date.
+ * CSV: spreadsheet programs separate fields with `;` where the decimal separator is a comma.
+ * PPTX: SmartArt text sits in `ppt/diagrams/dataN.xml`, not in the slide.
+ * DOCX: the id of a heading style is localized; its name in `word/styles.xml` is not.
+ */
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { runCapture } from '../../src/commands/capture.ts';
+import { runImport } from '../../src/commands/import.ts';
+import { defaultDocumentConverterRegistry } from '../../src/core/converters/index.ts';
+import type { ConversionBudgetLimits } from '../../src/core/converters/types.ts';
+import type { BrainEngine } from '../../src/core/engine.ts';
+import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
+import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
+import { resetPgliteState, resetPgliteStateNarrow } from '../helpers/reset-pglite.ts';
+import {
+  buildSyntheticDocx,
+  buildSyntheticPptx,
+  buildSyntheticXlsx,
+} from '../helpers/synthetic-documents.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+
+const HEAD = '<?xml version="1.0" encoding="UTF-8"?>';
+const S_NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+const W_NS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+const P_NS = 'http://schemas.openxmlformats.org/presentationml/2006/main';
+const A_NS = 'http://schemas.openxmlformats.org/drawingml/2006/main';
+const DGM_NS = 'http://schemas.openxmlformats.org/drawingml/2006/diagram';
+const R_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+
+const convert = (bytes: Buffer, filename: string, limits?: Partial<ConversionBudgetLimits>) =>
+  defaultDocumentConverterRegistry.convert(bytes, { filename }, limits);
+const bodyLines = (markdown: string): string[] => markdown.split('\n').filter((l) => l.trim().length > 0);
+
+/** A cell format: a built-in id, or a custom format code. */
+type CellFormat = number | string;
+
+const xmlAttr = (value: string): string =>
+  value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+function stylesXml(formats: readonly CellFormat[], extra = ''): string {
+  const ids = formats.map((f, i) => (typeof f === 'number' ? f : 164 + i));
+  const numFmts = formats
+    .map((f, i) => (typeof f === 'string' ? `<numFmt numFmtId="${ids[i]}" formatCode="${xmlAttr(f)}"/>` : ''))
+    .join('');
+  // cellStyleXfs comes first in a real file and must not be mistaken for the cell formats.
+  return `${HEAD}<styleSheet xmlns="${S_NS}"><numFmts>${numFmts}</numFmts><fonts><font/></fonts>`
+    + `<cellStyleXfs><xf numFmtId="14"/><xf numFmtId="9"/></cellStyleXfs>`
+    + `<cellXfs>${ids.map((id) => `<xf numFmtId="${id}" applyNumberFormat="1"/>`).join('')}</cellXfs>`
+    + `<cellStyles><cellStyle name="Normal" xfId="0"/></cellStyles>${extra}</styleSheet>`;
+}
+
+function workbookOf(
+  cells: ReadonlyArray<readonly [CellFormat, number | string]>,
+  opts: { workbookPrXml?: string; stylesPath?: string } = {},
+): Buffer {
+  const cellXml = cells.map(([, v], i) => `<c s="${i + 1}"><v>${v}</v></c>`).join('');
+  return buildSyntheticXlsx({
+    ...opts,
+    stylesXml: stylesXml([0, ...cells.map(([f]) => f)]),
+    sheets: [{ name: 'Data', rowsXml: `<row r="1"><c t="inlineStr"><is><t>acme-example</t></is></c>${cellXml}</row>` }],
+  });
+}
+
+async function cellsOf(...args: Parameters<typeof workbookOf>): Promise<string[]> {
+  const { markdown, truncated } = await convert(workbookOf(...args), 'data.xlsx');
+  expect(truncated).toBe(false);
+  const row = markdown.split('\n').find((line) => line.includes('acme-example'))!;
+  return row.split('|').map((cell) => cell.trim()).slice(2, -1);
+}
+
+const DATE_1904 = { workbookPrXml: '<workbookPr date1904="1"/>' };
+
+describe('XLSX dates, times, durations and percentages', () => {
+  test('dates in the 1900 system, from built-in and custom formats', async () => {
+    expect(await cellsOf([
+      [14, 46098], ['yyyy\\-mm\\-dd', 46098], ['[$-409]d\\-mmm\\-yy;@', 45992], ['dd/mm/yyyy;;', 46098],
+      ['[$-F800]dddd\\,\\ mmmm\\ dd\\,\\ yyyy', 46098], ['yyyy"年"m"月"d"日"', 46098], [31, 46098], [17, 46082],
+    ])).toEqual([
+      '2026-03-17', '2026-03-17', '2025-12-01', '2026-03-17', '2026-03-17', '2026-03-17', '2026-03-17', '2026-03-01',
+    ]);
+  });
+
+  test('the 1900 system counts a 29 February that never was, and day 0 is no date', async () => {
+    expect(await cellsOf([[14, 1], [14, 59], [14, 60], [14, 61], [14, 0], [14, 2958465]]))
+      .toEqual(['1900-01-01', '1900-02-28', '1900-02-29', '1900-03-01', '0', '9999-12-31']);
+  });
+
+  test('dates in the 1904 system', async () => {
+    expect(await cellsOf([[14, 44636], [22, 44636.60416666666], [14, 0], [14, 60], [20, 0.375]], DATE_1904))
+      .toEqual(['2026-03-17', '2026-03-17 14:30', '1904-01-01', '1904-03-01', '09:00']);
+    expect(await cellsOf([[14, 44636]], { workbookPrXml: '<workbookPr date1904="true"/>' })).toEqual(['2026-03-17']);
+    expect(await cellsOf([[14, 46098]], { workbookPrXml: '<workbookPr date1904="0"/>' })).toEqual(['2026-03-17']);
+  });
+
+  test('date with time, time of day, and seconds only when there are any', async () => {
+    expect(await cellsOf([
+      [22, 46098.60416666666], ['yyyy\\-mm\\-dd\\ hh:mm:ss', 46098.60420138889], [22, 46098], [14, 46098.60416666666],
+      [20, 0.375], [18, 0.75], ['h:mm AM/PM', 0.5], [21, 0.99999999],
+    ])).toEqual([
+      '2026-03-17 14:30', '2026-03-17 14:30:03', '2026-03-17 00:00', '2026-03-17 14:30',
+      '09:00', '18:00', '12:00', '1900-01-01 00:00',
+    ]);
+  });
+
+  test('durations run past 24 hours, and minutes with seconds are never read as hours', async () => {
+    expect(await cellsOf([
+      [46, 1.09375], ['[hh]:mm', 5.5], ['[m]:ss', 0.0625], [45, 0.010416666666666666],
+      [47, 0.0007164351851851852], ['[h]:mm;@', -0.0625], ['[h]:mm;[Red]-[h]:mm', -0.0625],
+    ])).toEqual(['26:15', '132:00', '01:30:00', '00:15:00', '00:01:01.9', '-01:30', '-01:30']);
+  });
+
+  test('percentages keep the stored precision', async () => {
+    expect(await cellsOf([
+      [9, 0.25], ['0.0%', 0.175], [10, 0.29], ['0%', 0.07], ['0.0%;[Red]\\-0.0%', -0.125], ['0%;"n/a"', -0.5], [9, 1.5], [9, 0],
+    ])).toEqual(['25%', '17.5%', '29%', '7%', '-12.5%', '-50%', '150%', '0%']);
+  });
+
+  test('a condition picks the section that applies to the value', async () => {
+    const format = '[<1]0%;[>=40000]yyyy\\-mm\\-dd;General';
+    expect(await cellsOf([[format, 0.5], [format, 46098], [format, 12]])).toEqual(['50%', '2026-03-17', '12']);
+  });
+
+  test('control: plain numbers stay as stored', async () => {
+    const plain: CellFormat[] = [
+      0, 1, 4, 11, 12, 49, 'General', '#,##0.00" days"', '[Red]0.00', '0.00E+00', '0\\%', '0" % of plan"',
+      '_-* #,##0.00\\ "€"_-;\\-* #,##0.00\\ "€"_-', '0.0 h', 'Standard', '[$USD]\\ 0.00', '@',
+    ];
+    expect(await cellsOf(plain.map((f) => [f, 46098.5] as const))).toEqual(plain.map(() => '46098.5'));
+  });
+
+  test('control: a value Excel cannot show as a date stays as stored', async () => {
+    expect(await cellsOf([[14, -5], [14, 2958466], [14, 1e300], [14, 'n/a']]))
+      .toEqual(['-5', '2958466', '1e+300', 'n/a']);
+  });
+
+  test('text, booleans, errors, ISO dates and formulas in date-formatted cells are not numbers', async () => {
+    const bytes = buildSyntheticXlsx({
+      stylesXml: stylesXml([14]),
+      sharedStrings: ['46098'],
+      sheets: [{
+        name: 'Data',
+        rowsXml: '<row r="1"><c t="s"><v>0</v></c><c t="str"><v>46098</v></c><c t="b"><v>1</v></c><c t="e"><v>#REF!</v></c>'
+          + '<c t="d"><v>2026-03-17</v></c><c><f>TODAY()</f></c><c><f>A1+1</f><v>46098</v></c><c t="n" s="99"><v>7</v></c></row>',
+      }],
+    });
+    const { markdown } = await convert(bytes, 'data.xlsx');
+    expect(markdown).toContain('| 46098 | 46098 | TRUE | #REF! | 2026-03-17 | =TODAY() | 2026-03-17 | 7 |');
+  });
+
+  test('the styles part is found through its relationship', async () => {
+    expect(await cellsOf([[14, 46098]], { stylesPath: 'xl/custom/formats.xml' })).toEqual(['2026-03-17']);
+  });
+
+  test('styles that would use up the XML budget are skipped and reported, and every row survives', async () => {
+    const bytes = buildSyntheticXlsx({
+      stylesXml: stylesXml([0, ...Array.from({ length: 700 }, () => 14)]),
+      sheets: [{ name: 'Data', rowsXml: '<row r="1"><c s="1"><v>46098</v></c></row><row r="2"><c><v>12</v></c></row>' }],
+    });
+    const result = await convert(bytes, 'data.xlsx', { maxXmlNodes: 1_000 });
+    expect(result.truncated).toBe(true);
+    expect(result.truncatedReason).toBe('xml_node_limit (number formats)');
+    expect(result.markdown).toContain('| 46098 |');
+    expect(result.markdown).toContain('| 12 |');
+  });
+
+  test('named styles after the cell formats cost no XML budget', async () => {
+    const bytes = buildSyntheticXlsx({
+      stylesXml: stylesXml([0, 14], `<dxfs>${'<dxf/>'.repeat(5_000)}</dxfs>`),
+      sheets: [{ name: 'Data', rowsXml: '<row r="1"><c s="1"><v>46098</v></c></row>' }],
+    });
+    const result = await convert(bytes, 'data.xlsx', { maxXmlNodes: 1_000 });
+    expect(result.truncated).toBe(false);
+    expect(result.markdown).toContain('| 2026-03-17 |');
+  });
+
+  test('a DOCTYPE in the styles part is refused', async () => {
+    const bytes = buildSyntheticXlsx({
+      stylesXml: `${HEAD}<!DOCTYPE x [<!ENTITY a "b">]><styleSheet xmlns="${S_NS}"/>`,
+      sheets: [{ name: 'Data', rowsXml: '<row r="1"><c><v>1</v></c></row>' }],
+    });
+    await expect(convert(bytes, 'data.xlsx')).rejects.toMatchObject({ code: 'document_unreadable' });
+  });
+});
+
+describe('CSV delimiter', () => {
+  const csv = async (text: string, filename = 'prices.csv') => {
+    const { markdown, truncated } = await convert(Buffer.from(text, 'utf8'), filename);
+    expect(truncated).toBe(false);
+    return bodyLines(markdown).filter((line) => !/^\| ---/.test(line));
+  };
+
+  test('semicolon fields keep their decimal commas', async () => {
+    expect(await csv('Product;Net price;Tax\r\nWidget A;12,50;2,50\r\nWidget B;8,00;1,60\r\n'))
+      .toEqual(['| Product | Net price | Tax |', '| Widget A | 12,50 | 2,50 |', '| Widget B | 8,00 | 1,60 |']);
+  });
+
+  test('a file without a header, where the comma also cuts evenly', async () => {
+    expect(await csv('1,50;2,50\n3,00;4,10\n')).toEqual(['| 1,50 | 2,50 |', '| 3,00 | 4,10 |']);
+    expect(await csv('"Doe, Jane";1,50\n"Roe, Max";2,75\n')).toEqual(['| Doe, Jane | 1,50 |', '| Roe, Max | 2,75 |']);
+  });
+
+  test('quoted semicolons, blank lines, a title line and a short total row', async () => {
+    expect(await csv('Report 2026\n\nProduct;Net;Tax\n"Widget; blue";12,50;2,50\nWidget B;8,00;1,60\nTotal;20,50\n')).toEqual([
+      '| Report 2026 |  |  |', '|  |  |  |', '| Product | Net | Tax |', '| Widget; blue | 12,50 | 2,50 |',
+      '| Widget B | 8,00 | 1,60 |', '| Total | 20,50 |  |',
+    ]);
+  });
+
+  test('a `sep=` first line names the delimiter and is not a row', async () => {
+    expect(await csv('sep=;\r\nItem;Price\r\nA;1,50\r\n')).toEqual(['| Item | Price |', '| A | 1,50 |']);
+    expect(await csv('sep=,\nItem,Tags\nA,x;y\n')).toEqual(['| Item | Tags |', '| A | x;y |']);
+  });
+
+  test('a file longer than the sampled part', async () => {
+    const lines = await csv(`Name;Price\n${'Widget;12,50\n'.repeat(9_000)}`);
+    expect(lines).toHaveLength(9_001);
+    expect(new Set(lines.slice(1))).toEqual(new Set(['| Widget | 12,50 |']));
+  });
+
+  test('control: comma-separated files with semicolons in their text still split on commas', async () => {
+    expect(await csv('Product,Notes\nWidget A,red; blue; green\nWidget B,"plain; matte, new"\n'))
+      .toEqual(['| Product | Notes |', '| Widget A | red; blue; green |', '| Widget B | plain; matte, new |']);
+    expect(await csv('A,red;blue\nB,black;white\n')).toEqual(['| A | red;blue |', '| B | black;white |']);
+    expect(await csv('Team,Members (a;b)\nCore,x;y\n')).toEqual(['| Team | Members (a;b) |', '| Core | x;y |']);
+  });
+
+  test('control: one column of prose and tab-separated files are not split on semicolons', async () => {
+    expect(await csv('Notes\nred; blue\ngreen; yellow\n')).toEqual(['| Notes |', '| red; blue |', '| green; yellow |']);
+    expect(await csv('Item\tPrice\nA;B\t1,50\n', 'prices.tsv')).toEqual(['| Item | Price |', '| A;B | 1,50 |']);
+  });
+});
+
+const slideXml = (title: string, frames: string): string =>
+  `${HEAD}<p:sld xmlns:p="${P_NS}" xmlns:a="${A_NS}" xmlns:r="${R_NS}"><p:cSld><p:spTree>`
+  + `<p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>${title}</a:t></a:r></a:p></p:txBody></p:sp>`
+  + `${frames}</p:spTree></p:cSld></p:sld>`;
+const smartArtFrame = (relId: string, y = 900): string =>
+  `<p:graphicFrame><p:xfrm><a:off x="0" y="${y}"/></p:xfrm><a:graphic><a:graphicData uri="${DGM_NS}">`
+  + `<dgm:relIds xmlns:dgm="${DGM_NS}" r:dm="${relId}" r:lo="rIdLo" r:qs="rIdQs" r:cs="rIdCs"/></a:graphicData></a:graphic></p:graphicFrame>`;
+const textShape = (text: string, y: number): string =>
+  `<p:sp><p:spPr><a:xfrm><a:off x="0" y="${y}"/></a:xfrm></p:spPr><p:txBody><a:p><a:r><a:t>${text}</a:t></a:r></a:p></p:txBody></p:sp>`;
+const point = (id: string, text: string, type?: string): string =>
+  `<dgm:pt modelId="${id}"${type ? ` type="${type}"` : ''}><dgm:prSet/><dgm:t><a:bodyPr/><a:p>${text ? `<a:r><a:t>${text}</a:t></a:r>` : '<a:endParaRPr/>'}</a:p></dgm:t></dgm:pt>`;
+const link = (from: string, to: string, order: number, extra = ''): string =>
+  `<dgm:cxn modelId="c-${from}-${to}" srcId="${from}" destId="${to}" srcOrd="${order}" destOrd="0"${extra}/>`;
+const dataModel = (points: string, links = ''): string =>
+  `${HEAD}<dgm:dataModel xmlns:dgm="${DGM_NS}" xmlns:a="${A_NS}"><dgm:ptLst>${points}</dgm:ptLst><dgm:cxnLst>${links}</dgm:cxnLst><dgm:bg/></dgm:dataModel>`;
+
+describe('PPTX SmartArt', () => {
+  test('diagram text is a nested list in the order the diagram shows it', async () => {
+    const dataXml = dataModel(
+      point('doc', 'Layout only', 'doc') + point('b', 'Ship') + point('a', 'Plan') + point('a2', 'Fix blockers')
+      + point('a1', 'Collect feedback') + point('lead', 'Alice Example', 'asst') + point('t1', '', 'parTrans')
+      + point('s1', 'then', 'sibTrans') + point('p1', 'Presentation only', 'pres'),
+      link('doc', 'b', 1) + link('doc', 'a', 0, ' parTransId="t1" sibTransId="s1"') + link('a', 'a2', 1) + link('a', 'a1', 0)
+      + link('b', 'lead', 0) + link('a', 'p1', 0, ' type="presOf"'),
+    );
+    const { markdown, truncated } = await convert(buildSyntheticPptx({
+      slides: [{
+        id: 1,
+        slideXml: slideXml('Launch steps', textShape('After the diagram', 2_000) + smartArtFrame('rIdD1', 900) + textShape('Before it', 100)),
+        notesXml: `${HEAD}<p:notes xmlns:p="${P_NS}" xmlns:a="${A_NS}"><p:cSld><p:spTree>${textShape('Speak slowly', 0)}</p:spTree></p:cSld></p:notes>`,
+        diagrams: [{ relId: 'rIdD1', dataXml }],
+      }],
+    }), 'launch.pptx');
+    expect(truncated).toBe(false);
+    expect(bodyLines(markdown)).toEqual([
+      '## Slide 1: Launch steps', 'Before it', '- Plan', '- then', '  - Collect feedback', '  - Fix blockers', '- Ship',
+      '  - Alice Example', 'After the diagram', '### Speaker Notes', 'Speak slowly',
+    ]);
+  });
+
+  test('a grouped diagram, points no connection reaches, and a connection cycle lose no text', async () => {
+    const deck = buildSyntheticPptx({
+      slides: [
+        {
+          id: 1,
+          slideXml: slideXml('Unlinked', `<p:grpSp>${smartArtFrame('rIdD1')}</p:grpSp>`),
+          diagrams: [{ relId: 'rIdD1', dataXml: dataModel(point('1', 'First') + point('2', 'Second')) }],
+        },
+        {
+          id: 2,
+          slideXml: slideXml('Cycle', smartArtFrame('rIdD2')),
+          diagrams: [{ relId: 'rIdD2', dataXml: dataModel(point('1', 'Build') + point('2', 'Measure'), link('1', '2', 0) + link('2', '1', 0)) }],
+        },
+      ],
+    });
+    const { markdown, truncated } = await convert(deck, 'deck.pptx');
+    expect(truncated).toBe(false);
+    expect(bodyLines(markdown)).toEqual([
+      '## Slide 1: Unlinked', '- First', '- Second', '## Slide 2: Cycle', '- Build', '  - Measure',
+    ]);
+  });
+
+  test('a very deep diagram is walked without recursion', async () => {
+    const n = 20_000;
+    const points = Array.from({ length: n }, (_, i) => point(String(i), `Item ${i}.`)).join('');
+    const links = Array.from({ length: n - 1 }, (_, i) => link(String(i), String(i + 1), 0)).join('');
+    const { markdown, truncated } = await convert(buildSyntheticPptx({
+      slides: [{ id: 1, slideXml: slideXml('Deep', smartArtFrame('rIdD1')), diagrams: [{ relId: 'rIdD1', dataXml: dataModel(points, links) }] }],
+    }), 'deep.pptx');
+    expect(truncated).toBe(false);
+    expect(bodyLines(markdown)).toHaveLength(n + 1);
+  });
+
+  test('a diagram whose data part is missing or outside the archive is reported', async () => {
+    for (const diagrams of [[{ relId: 'rIdD1' }], []]) {
+      const { markdown, truncated, truncatedReason } = await convert(buildSyntheticPptx({
+        slides: [
+          { id: 1, slideXml: slideXml('Broken', smartArtFrame('rIdD1')), diagrams },
+          { id: 2, slideXml: slideXml('Still here', '') },
+        ],
+      }), 'broken.pptx');
+      expect(truncated).toBe(true);
+      expect(truncatedReason).toBe('missing_part (SmartArt)');
+      expect(markdown).toContain('## Slide 2: Still here');
+    }
+  });
+
+  test('a diagram over the remaining XML budget is reported, and later slides survive', async () => {
+    const big = dataModel(Array.from({ length: 200 }, (_, i) => point(String(i), `Item ${i}`)).join(''));
+    const small = dataModel(point('1', 'Small diagram'));
+    const { markdown, truncated, truncatedReason } = await convert(buildSyntheticPptx({
+      slides: [
+        { id: 1, slideXml: slideXml('Big', smartArtFrame('rIdD1')), diagrams: [{ relId: 'rIdD1', dataXml: big }] },
+        { id: 2, slideXml: slideXml('Later', smartArtFrame('rIdD2')), diagrams: [{ relId: 'rIdD2', dataXml: small }] },
+      ],
+    }), 'big.pptx', { maxXmlNodes: 300 });
+    expect(truncated).toBe(true);
+    expect(truncatedReason).toBe('xml_node_limit (SmartArt)');
+    expect(markdown).toContain('## Slide 2: Later\n\n- Small diagram');
+  });
+});
+
+const style = (id: string, inner: string, type = 'paragraph'): string =>
+  `<w:style w:type="${type}" w:styleId="${id}">${inner}</w:style>`;
+const styled = (id: string, text: string, pPr = ''): string =>
+  `<w:p><w:pPr><w:pStyle w:val="${id}"/>${pPr}</w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
+const docxWithStyles = (styles: string, bodyXml: string): Buffer =>
+  buildSyntheticDocx({
+    bodyXml,
+    extraEntries: [{ name: 'word/styles.xml', data: `${HEAD}<w:styles xmlns:w="${W_NS}"><w:docDefaults/><w:latentStyles/>${styles}</w:styles>` }],
+  });
+
+describe('DOCX localized heading styles', () => {
+  test('a heading style is known by its name, its outline level, or the style it is based on', async () => {
+    const { markdown, truncated } = await convert(docxWithStyles(
+      style('Standard', '<w:name w:val="Normal"/>')
+      + style('Titel', '<w:name w:val="Title"/><w:basedOn w:val="Standard"/><w:pPr><w:outlineLvl w:val="9"/></w:pPr>')
+      + style('Untertitel', '<w:name w:val="Subtitle"/>')
+      + style('berschrift1', '<w:name w:val="heading 1"/><w:basedOn w:val="Standard"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr>')
+      + style('Nummeriert', '<w:name w:val="Numbered"/><w:basedOn w:val="berschrift2"/>')
+      + style('berschrift2', '<w:name w:val="heading 2"/>')
+      + style('Titre3', '<w:name w:val="heading 3"/>')
+      + style('Kapitel', '<w:name w:val="Chapter"/><w:pPr><w:outlineLvl w:val="3"/></w:pPr>'),
+      styled('Titel', 'Annual report') + styled('Untertitel', 'Draft') + styled('berschrift1', 'Project plan')
+      + styled('Nummeriert', 'Milestones') + styled('Titre3', 'Budget') + styled('Kapitel', 'Appendix') + styled('Standard', 'Ship the beta.'),
+    ), 'plan.docx');
+    expect(truncated).toBe(false);
+    expect(bodyLines(markdown)).toEqual([
+      '# Annual report', '## Draft', '# Project plan', '## Milestones', '### Budget', '#### Appendix', 'Ship the beta.',
+    ]);
+  });
+
+  test('control: body text stays body text', async () => {
+    const { markdown } = await convert(docxWithStyles(
+      style('berschrift1', '<w:name w:val="heading 1"/>')
+      + style('Inhalt', '<w:name w:val="TOC Heading"/><w:basedOn w:val="berschrift1"/><w:pPr><w:outlineLvl w:val="9"/></w:pPr>')
+      + style('Titel', '<w:name w:val="Title"/>') + style('Autor', '<w:name w:val="Author"/><w:basedOn w:val="Titel"/>')
+      + style('Zeichen', '<w:name w:val="heading 1"/>', 'character')
+      + style('LoopA', '<w:name w:val="A"/><w:basedOn w:val="LoopB"/>') + style('LoopB', '<w:name w:val="B"/><w:basedOn w:val="LoopA"/>'),
+      styled('Inhalt', 'Contents') + styled('Autor', 'Alice Example') + styled('Zeichen', 'Character style')
+      + styled('LoopA', 'Loop') + styled('Unknown', 'Unknown style') + styled('berschrift1', 'Demoted', '<w:outlineLvl w:val="9"/>')
+      + styled('berschrift1', 'Real heading'),
+    ), 'plan.docx');
+    expect(bodyLines(markdown)).toEqual([
+      'Contents', 'Alice Example', 'Character style', 'Loop', 'Unknown style', 'Demoted', '# Real heading',
+    ]);
+  });
+
+  test('a long basedOn chain resolves', async () => {
+    const n = 5_000;
+    const chain = Array.from({ length: n }, (_, i) => style(`s${i}`, `<w:name w:val="Custom ${i}"/><w:basedOn w:val="s${i + 1}"/>`)).join('');
+    const { markdown } = await convert(
+      docxWithStyles(chain + style(`s${n}`, '<w:name w:val="heading 2"/>'), styled('s0', 'Deep heading')), 'plan.docx');
+    expect(markdown).toBe('## Deep heading');
+  });
+
+  test('styles that would use up the XML budget are skipped and reported', async () => {
+    const styles = Array.from({ length: 400 }, (_, i) => style(`x${i}`, `<w:name w:val="X ${i}"/>`)).join('');
+    const { markdown, truncated, truncatedReason } = await convert(
+      docxWithStyles(styles, styled('Heading1', 'Known id') + styled('x1', 'Body text')), 'plan.docx', { maxXmlNodes: 1_000 });
+    expect(truncated).toBe(true);
+    expect(truncatedReason).toBe('xml_node_limit (heading styles)');
+    expect(bodyLines(markdown)).toEqual(['# Known id', 'Body text']);
+  });
+});
+
+for (const kind of testBackends()) describe(`capture and import store what the document shows (${kind})`, () => {
+  let engine: BrainEngine;
+  let close: (() => Promise<void>) | undefined;
+  let dir: string;
+
+  beforeAll(async () => {
+    dir = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'gbrain-fidelity-13162-'));
+    if (kind === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
+    else { engine = new PGLiteEngine(); await engine.connect({}); await engine.initSchema(); }
+    fs.writeFileSync(path.join(dir, 'renewals.xlsx'), workbookOf([[14, 46098], [22, 46098.60416666666], [46, 1.09375], [9, 0.25]]));
+    fs.writeFileSync(path.join(dir, 'renewals-mac.xlsx'), workbookOf([[14, 44636]], DATE_1904));
+    fs.writeFileSync(path.join(dir, 'prices.csv'), 'Product;Net price;Tax\nWidget A;12,50;2,50\n');
+    fs.writeFileSync(path.join(dir, 'launch.pptx'), buildSyntheticPptx({
+      slides: [{ id: 1, slideXml: slideXml('Launch steps', smartArtFrame('rIdD1')), diagrams: [{ relId: 'rIdD1', dataXml: dataModel(point('1', 'Collect feedback')) }] }],
+    }));
+    fs.writeFileSync(path.join(dir, 'plan.docx'), docxWithStyles(style('berschrift1', '<w:name w:val="heading 1"/>'), styled('berschrift1', 'Project plan')));
+  }, 240_000);
+  afterAll(async () => {
+    if (close) await close(); else await engine.disconnect();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }, 60_000);
+  beforeEach(async () => {
+    if (engine instanceof PGLiteEngine) await resetPgliteState(engine);
+    else await resetPgliteStateNarrow(engine, ['sources', 'config']);
+  });
+
+  const expected: Array<[file: string, slug: string, text: string]> = [
+    ['renewals.xlsx', 'renewals-xlsx', '| acme-example | 2026-03-17 | 2026-03-17 14:30 | 26:15 | 25% |'],
+    ['renewals-mac.xlsx', 'renewals-mac-xlsx', '| acme-example | 2026-03-17 |'],
+    ['prices.csv', 'prices-csv', '| Widget A | 12,50 | 2,50 |'],
+    ['launch.pptx', 'launch-pptx', '- Collect feedback'],
+    ['plan.docx', 'plan-docx', '# Project plan'],
+  ];
+
+  test.each(expected)('gbrain capture --file %s', async (file, slug, text) => {
+    await runCapture(engine, ['--file', path.join(dir, file), '--slug', `inbox/${slug}`, '--json']);
+    const page = await engine.getPage(`inbox/${slug}`, { sourceId: 'default' });
+    expect(page?.compiled_truth.split('\n')).toContain(text);
+    expect((page?.frontmatter as Record<string, unknown>).truncated).toBeUndefined();
+  });
+
+  test('gbrain import --convert-documents, and the date is searchable', async () => {
+    const run = await runImport(engine, [dir, '--convert-documents', '--no-embed']);
+    expect(run.imported).toBe(expected.length);
+    expect(run.errors).toBe(0);
+    for (const [, slug, text] of expected) {
+      const page = await engine.getPage(slug, { sourceId: 'default' });
+      expect(page?.compiled_truth.split('\n')).toContain(text);
+    }
+    const hits = await engine.searchKeyword('2026-03-17', { limit: 10 });
+    expect(hits.map((h) => h.slug).sort()).toEqual(['renewals-mac-xlsx', 'renewals-xlsx']);
+  });
+});

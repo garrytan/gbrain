@@ -12,7 +12,9 @@ import {
 import {
   getRelIdAttr,
   parseOoxmlRelationships,
+  readAuxiliaryPart,
   readOoxmlCoreTitle,
+  resolvePartByType,
   sanitizeExternalHyperlink,
   type OoxmlRelationship,
 } from './ooxml-common.ts';
@@ -170,7 +172,50 @@ function parseNumberingKinds(
   return numOrdered;
 }
 
-function headingLevelForParagraph(p: XmlElement): number {
+/**
+ * Heading level of each paragraph style in `word/styles.xml`; 0 for a style that is not a heading.
+ * A style id is localized (`berschrift1`, `Titre1`) while a built-in style keeps its English name.
+ * A custom style inherits the outline level of the style it is based on, unless it sets its own.
+ */
+function readHeadingLevels(stylesRoot: XmlElement): Map<string, number> {
+  const valueOf = (el: XmlElement | undefined, child: string): string | undefined => {
+    const found = el ? findChild(el, child) : undefined;
+    return found ? getAttr(found, 'val')?.trim() : undefined;
+  };
+  const levels = new Map<string, number>();
+  const inherited = new Map<string, number>();
+  const basedOn = new Map<string, string>();
+  for (const style of findChildren(stylesRoot, 'style')) {
+    const id = getAttr(style, 'styleId')?.trim();
+    if (!id || (getAttr(style, 'type') ?? 'paragraph') !== 'paragraph') continue;
+    const name = valueOf(style, 'name')?.split(',')[0]!.trim().toLowerCase() ?? '';
+    const outline = valueOf(findChild(style, 'pPr'), 'outlineLvl');
+    const parent = valueOf(style, 'basedOn');
+    const heading = /^heading ([1-6])$/.exec(name);
+    if (name === 'title' || name === 'subtitle') levels.set(id, name === 'title' ? 1 : 2);
+    if (heading) inherited.set(id, Number(heading[1]));
+    else if (outline !== undefined) inherited.set(id, /^[0-5]$/.test(outline) ? Number(outline) + 1 : 0);
+    if (parent) basedOn.set(id, parent);
+  }
+  for (const start of basedOn.keys()) {
+    const chain: string[] = [];
+    let id: string | undefined = start;
+    while (id !== undefined && !inherited.has(id)) {
+      chain.push(id);
+      inherited.set(id, 0);
+      id = basedOn.get(id);
+    }
+    const level = id === undefined ? 0 : inherited.get(id)!;
+    for (const link of chain) inherited.set(link, level);
+  }
+  for (const [id, level] of inherited) if (!levels.has(id)) levels.set(id, level);
+  return levels;
+}
+
+function headingLevelForParagraph(
+  p: XmlElement,
+  styleLevels: ReadonlyMap<string, number>,
+): number {
   const pPr = findChild(p, 'pPr');
   if (!pPr) return 0;
   const pStyle = findChild(pPr, 'pStyle');
@@ -185,7 +230,8 @@ function headingLevelForParagraph(p: XmlElement): number {
   if (lvlVal !== undefined && /^[0-5]$/.test(lvlVal)) {
     return Number.parseInt(lvlVal, 10) + 1;
   }
-  return 0;
+  // An explicit body-text level on the paragraph overrides the level of its style.
+  return lvlVal === undefined ? (styleLevels.get(styleVal) ?? 0) : 0;
 }
 
 function listInfoForParagraph(
@@ -773,6 +819,9 @@ export class DocxConverter implements DocumentConverter {
     const title = readOoxmlCoreTitle(zip, limits);
     const rels = parseOoxmlRelationships(zip, 'word/_rels/document.xml.rels', limits);
     const numOrdered = parseNumberingKinds(zip, limits);
+    const stylesPath = resolvePartByType(rels, 'word', '/styles', 'word/styles.xml');
+    const styles = readAuxiliaryPart(zip, stylesPath, limits, { nodeShare: 0.5 });
+    const styleLevels = styles.status === 'ok' ? readHeadingLevels(styles.root) : new Map<string, number>();
     const writer = new BoundedMarkdownWriter({ maxBytes: limits.maxOutputBytes, onOverflow: 'truncate' });
     const state = createTraversalState();
 
@@ -793,7 +842,7 @@ export class DocxConverter implements DocumentConverter {
           const rendered = renderParagraphContent(child, rels, writer, state, depth);
           const text = rendered.text.trim();
           if (text) {
-            const heading = headingLevelForParagraph(child);
+            const heading = headingLevelForParagraph(child, styleLevels);
             if (heading > 0) {
               if (prevWasList) writer.appendLine();
               prevWasList = false;
@@ -943,6 +992,7 @@ export class DocxConverter implements DocumentConverter {
     if (state.depthLimitHit && !writer.truncated) {
       writer.markTruncated('nesting_depth_limit');
     }
+    if (styles.status === 'over_budget') writer.markTruncated('xml_node_limit (heading styles)');
 
     const finished = writer.finish();
     return {
