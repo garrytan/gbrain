@@ -69,11 +69,18 @@ gbrain import ~/old-brain-export/pages/work --source work
 
 ### Pages in `owner-only-pages/`
 
-The script puts a page in `pages/` only when the brain proves that people you share it with could read it: the page, its source and
-everything it was made from are still in the brain, and none of them is private. Every other page goes to `owner-only-pages/`. Some of
-those were never private. For example, the page they were made from is gone, or their source had folder rules or notes from guests.
-`manifest.json` counts these under `pages.unproven`, and in `records/pages.jsonl` they have `"owner_only": "unknown"`. The pages known
-to be private have `"owner_only": true`.
+The script puts a page in `pages/` only when the brain proves that people you share it with could read all of it:
+
+- Someone wrote or imported the page, and nothing in the brain says that it, or a fact, take or timeline entry on it, was made from
+  something else.
+- Its source is open to others, with no folder rules and no notes from guests.
+- The page is not marked private, and its tables hold no private or withdrawn fact and no take.
+
+Every other page goes to `owner-only-pages/`, so many pages there were never private. For example, most pages about people and most
+pages gbrain wrote by itself end up there. Nothing is lost: `manifest.json` counts them under `pages.unproven`, and in
+`records/pages.jsonl` they have `"owner_only": "unknown"`. The pages known to be private have `"owner_only": true`.
+
+A page in `pages/` can still link to a private page by name. The link was part of the page's text, so it stays.
 
 `gbrain import` does not know which folder a page came from. If nobody else reads the new brain, import the folder as it is. If
 someone does, look at each page first, and add the line `visibility: private` to the frontmatter of every page they must not see:
@@ -83,6 +90,10 @@ gbrain import ~/old-brain-export/owner-only-pages/default --source default
 ```
 
 For another source, register it first, as above.
+
+A fact that was withdrawn in the brain can still be in a page's facts table. The script strikes it through in the Markdown, or leaves
+it out if it was purged, so that the import does not bring it back. `manifest.json` lists those pages under `withdrawn_facts_struck`,
+and `records/pages.jsonl` has their text as it was stored.
 
 ### Pages in `_by-id/`
 
@@ -117,12 +128,11 @@ Before you do, look at two labels on each line:
   replaced, past its end date or from a deleted page. `inactive` means the take had been replaced or closed. `unconfirmed` means the
   script could not tell, because a page it names or something it was made from is gone or no longer current; check it yourself.
   `status_reason` says why.
-- `owner_only` on every line. `false` means the brain proves that people you share it with could read the record. Only pages, facts, takes
-  and timeline entries can have it. `true` means they could not: the record, its source or something it was made from was private.
-  `"unknown"` means the script cannot prove either. Treat `true` and `"unknown"` as private until you have read the record.
+- `owner_only` on every line. `true` means people you share the brain with could not see the record: it, its source or something it was
+  made from was private. `false` means the brain proves they could, and only a page can have it. Everything else says `"unknown"`. Treat
+  `true` and `"unknown"` as private until you have read the record.
 
 The labels come from the marks, the source settings and the lineage saved in the brain, including source settings a restore kept aside.
-A page in `pages/` can still have private rows in its facts table. They are marked `private` there, and gbrain goes on hiding them.
 
 If you had limited folders to some members, those rules come out only as JSON (`access_folder_rules.jsonl` and the files beside
 it). Set them again before anyone else can read the new brain. Pages under `memory/members/` belong to one member each.
