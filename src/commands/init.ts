@@ -292,7 +292,7 @@ const INIT_VALUE_FLAGS = new Set([
 function validateInitFlags(args: string[]) {
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
-    if (!arg.startsWith('-')) continue;
+    if (!arg.startsWith('-')) failInitFlag('gbrain init takes no positional arguments. Pass a database URL with --url <connection_string>.', args.includes('--json'));
 
     if (INIT_BOOLEAN_FLAGS.has(arg)) continue;
 
