@@ -51,6 +51,7 @@ import { isWriteTargetContained } from './path-confine.ts';
 import { createProgress, startHeartbeat } from './progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from './cli-options.ts';
 import { replaceableFile } from './facts/file-body-guard.ts';
+import { fileWithoutPage, removePageFile } from './connectors/page-file-removal.ts';
 import { assertInlineBody } from './page-body/page-shape.ts';
 import { OperationError } from './ops/contract.ts';
 import { isWriteThroughDisabled } from './write-through.ts';
@@ -955,7 +956,7 @@ async function materializePage(deps: GitHubSyncDeps, filePath: string, content: 
   const drift = () => new OperationError('file_database_drift',
     `${slug}: the checkout file has an edit not retained in the database, or changed during import. The file was not replaced. If the file is newer, run gbrain sync --source ${deps.sourceId}; if the database is newer, re-save its page with write-through on; if both changed, ask the user which version to keep before retrying.`,
     'Import the newer file with gbrain sync, or ask the user which version to keep; the item is held until then.');
-  if (!guard.ok) throw drift();
+  if (!guard.ok) throw existing ? drift() : fileWithoutPage(slug, filePath, deps.sourceId);
   const created = guard.expectedFileBytes === null;
   mkdirSync(dirname(filePath), { recursive: true });
   const tmpPath = `${filePath}.tmp`;
@@ -1001,6 +1002,9 @@ async function importPage(
   return { slug: result.slug, chunks: result.chunks, status: result.status === 'imported' ? 'imported' : 'skipped' };
 }
 
+const removeItemFile = (deps: GitHubSyncDeps, relPath: string, slug: string) =>
+  removePageFile({ engine: deps.engine, sourceId: deps.sourceId, dir: deps.cfg.dir, tag: 'github', log: line => deps.client.log?.(line) }, relPath, [slug]);
+
 async function deleteStalePages(
   deps: GitHubSyncDeps,
   keepPaths: Set<string>,
@@ -1042,17 +1046,13 @@ async function deleteStalePages(
   const batchSize = 500;
   for (let i = 0; i < plan.staleSlugs.length; i += batchSize) {
     const batch = plan.staleSlugs.slice(i, i + batchSize);
-    await deps.engine.deletePages(batch, { sourceId: deps.sourceId });
     // We own these files (unlike git sources): remove them so a re-add of
     // the same number starts from a clean page.
     for (const slug of batch) {
       const rel = bySlug.get(slug);
-      if (!rel) continue;
-      try {
-        const { rmSync } = await import('node:fs');
-        rmSync(join(deps.cfg.dir, rel), { force: true });
-      } catch { /* best-effort */ }
+      if (rel) await removeItemFile(deps, rel, slug);
     }
+    await deps.engine.deletePages(batch, { sourceId: deps.sourceId });
   }
   summary.deleted += plan.staleSlugs.length;
 }
@@ -1421,11 +1421,11 @@ async function refreshSingleItem(
       for (const row of rows) if (await deps.managed.delete(row.slug, relative(deps.cfg.dir, filePath).replace(/\\/g, '/'))) summary.deleted++;
       return;
     }
+    await removeItemFile(deps, relative(deps.cfg.dir, filePath).replace(/\\/g, '/'), slug);
     if (rows.length > 0) {
       await deps.engine.deletePages([slug], { sourceId: deps.sourceId });
       summary.deleted += rows.length;
     }
-    rmSync(filePath, { force: true });
     return;
   }
   const data = await fetchItemData(repo, item.number, item.kind, deps.client, { signal: deps.opts.signal });

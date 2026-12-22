@@ -84,6 +84,17 @@ Three layers, fastest to cheapest:
    that vanished. Backed by the same mass-delete guard as git sources.
    It is the audit that catches anything the webhook or sweeps missed.
 
+### When an item is deleted on GitHub
+
+Its page leaves the brain; facts saved about it stay. The page's file goes with
+the page, unless it holds text of your own. On a brain without managed writes,
+such a file stays on disk and the sync names it:
+
+`[github] the page of gh/acme-example/app/12.md left the brain. Its file … stays: it holds text that did not come from the sync.`
+
+Delete the file yourself once you no longer need it. If the item comes back,
+the sync leaves the file alone and asks you to move or delete it first.
+
 Every page carries `synced_at` and the API `updated_at` in frontmatter, so
 staleness is measurable and the next sweep skips fresh pages.
 

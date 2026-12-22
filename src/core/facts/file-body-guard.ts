@@ -134,18 +134,22 @@ function fileHeldBy(fileBytes: string, slug: string, state: StoredState): boolea
  * connector passes the file with that state's `## Facts` fence put back: that fence is gbrain's own content, which the
  * provider's render never had, so a file that lacks only it holds no edit the database lacks. Per state (#8645): the
  * live row stores the fence without the withdrawal overlay a page read adds, while versions store the overlaid view.
+ *
+ * `pageLeaves` (#13395): the page and its versions are about to be deleted for good, so text someone saved into the page
+ * themselves is no reason to delete the file that holds it too; such a state does not count.
  */
 export async function replaceableFile(engine: BrainEngine, sourceId: string, slug: string, filePath: string,
-  alsoHeldAs?: (fileBytes: string, state: StoredBody) => string | null): Promise<{ ok: true; expectedFileBytes: string | null } | { ok: false }> {
+  alsoHeldAs?: (fileBytes: string, state: StoredBody) => string | null, opts: { pageLeaves?: boolean } = {}): Promise<{ ok: true; expectedFileBytes: string | null } | { ok: false }> {
   if (!existsSync(filePath)) return { ok: true, expectedFileBytes: null };
   const bytes = readFileSync(filePath, 'utf-8');
+  const counts = (at: string) => opts.pageLeaves ? `AND NOT EXISTS (SELECT 1 FROM persistence_requests r WHERE r.id = ${at} AND r.operation IN ('put_page', 'edit_page', 'append_page', 'capture'))` : '';
   const states = await engine.executeRaw<StoredState>(
     `(SELECT p.compiled_truth, p.timeline, p.frontmatter, p.title, p.type,
              to_jsonb(ARRAY(SELECT t.tag FROM tags t WHERE t.page_id = p.id)) AS tags
-        FROM pages p WHERE p.source_id = $1 AND p.slug = $2)
+        FROM pages p WHERE p.source_id = $1 AND p.slug = $2 ${counts('p.revision_write_request_id')})
      UNION ALL
      (SELECT v.compiled_truth, v.timeline, v.frontmatter, v.title, v.type, v.tags FROM page_versions v JOIN pages p ON p.id = v.page_id
-       WHERE p.source_id = $1 AND p.slug = $2 AND v.compiled_truth IS NOT NULL ORDER BY v.id DESC LIMIT ${HISTORY_ROWS})`,
+       WHERE p.source_id = $1 AND p.slug = $2 AND v.compiled_truth IS NOT NULL ${counts('v.write_request_id')} ORDER BY v.id DESC LIMIT ${HISTORY_ROWS})`,
     [sourceId, slug]);
   return states.some(state => {
     if (fileHeldBy(bytes, slug, state)) return true;
