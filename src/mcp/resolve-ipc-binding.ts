@@ -30,7 +30,6 @@ import {
   CONTEXT_PACK_SERVER_BUDGET_MS,
   REMOTE_CONTEXT_PACK_SERVER_BUDGET_MS,
   REMOTE_TURN_CONTEXT_SERVER_BUDGET_MS,
-  RESOLVE_CLIENT_TIMEOUT_MS,
   TURN_CONTEXT_CLIENT_TIMEOUT_MS,
   TURN_CONTEXT_SERVER_BUDGET_MS,
   isRemotePostgresConfig,
@@ -150,6 +149,9 @@ import { persistenceSocketPathForConfig, startPersistenceIpcServer, type Persist
 import { residentPersistenceConfig } from '../core/persistence/local-client.ts';
 import { findIpcPathTooLong, ipcPathTooLongMessage } from '../core/context/ipc-path-too-long.ts';
 import { rustOwnerServesPersistence } from '../core/rust-engine/owner-ipc/client.ts';
+
+/** The resolve hook's client timeout (resolve-ipc.ts CLIENT_TIMEOUT_MS). */
+const RESOLVE_CLIENT_TIMEOUT_MS = 250;
 
 export interface ResolveIpcBinding {
   /** The bound listener for this serve's own resolve socket, or null while it is not bound (best-effort). */
