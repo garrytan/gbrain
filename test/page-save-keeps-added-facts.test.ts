@@ -112,7 +112,7 @@ for (const { backend, databaseUrl } of pathologicalArms()) describe(`[${backend}
         await b.save(PAGE('Report text.'), remote);
         await remember(b);
         const reply = await b.save(content, remote);
-        const [{ id }] = await b.engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE fact=$1', [OWNER]) as [{ id: number }];
+        const [{ id }] = await b.engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE fact=$1 ORDER BY id', [OWNER]) as [{ id: number }];
         expect(reply.facts_kept.facts).toEqual([expect.objectContaining({ id: String(id), fact: OWNER })]);
         if (remote) expect(reply.facts_kept.facts[0].forget.mcp).toEqual({ tool: 'forget', arguments: { id: String(id), source_id: b.sourceId } });
         else expect(reply.facts_kept.facts[0].forget.argv).toEqual(['gbrain', 'forget', String(id), '--source', b.sourceId]);
@@ -494,7 +494,7 @@ for (const { backend, databaseUrl } of pathologicalArms()) describe(`[${backend}
     const mine = ROW(2, OWNER, 'private');
     for (const [confirmed, sent, active, force] of [[true, mine, 1], [true, mine, 2, true], [false, mine, 2], [true, '', 2], [true, mine.replace('| fact |', '| preference |'), 2], [true, mine.replace(OWNER, `~~${OWNER}~~`), 1]] as Array<[boolean, string, number, boolean?]>) await brain(databaseUrl, async b => {
       await b.save(PAGE('Text.', `${ROW(1, 'Program value 1')}\n${ROW(2, OWNER, 'private')}`));
-      const trust = (tier: string) => b.engine.transaction(tx => withCoordinatedWrite(tx, [b.sourceId], () => withTrustPromotion(tx, 'user_confirmed', () => tx.executeRaw('UPDATE facts SET trust_tier=$1 WHERE fact=$2', [tier, OWNER])), TEST_WRITE_ATTRIBUTION));
+      const trust = (tier: 'user_confirmed' | 'operator_curated') => b.engine.transaction(tx => withCoordinatedWrite(tx, [b.sourceId], () => withTrustPromotion(tx, 'user_confirmed', async () => tx.setRowTrustTier('facts', Number((await tx.executeRaw<{ id: number }>('SELECT id FROM facts WHERE fact=$1 ORDER BY id', [OWNER]))[0]!.id), tier, JSON.stringify({ tier }))), TEST_WRITE_ATTRIBUTION));
       await trust('user_confirmed');
       await b.op('remember', { fact: OWNER, entity: SLUG, provenance: 'chat', visibility: 'world', request_id: randomUUID() }, true);
       expect((await b.engine.executeRaw('SELECT visibility FROM facts WHERE fact=$1 AND expired_at IS NULL ORDER BY row_num', [OWNER]))).toEqual([{ visibility: 'private' }, { visibility: 'private' }]);
