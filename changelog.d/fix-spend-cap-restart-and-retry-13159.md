@@ -11,4 +11,5 @@ important: regression
 - A chat call under a spend cap makes up to two more attempts after a 429, a 5xx or a lost connection, waits as long as the provider asks (up to a minute) and reserves each attempt separately. Before, one refusal failed the call and the nightly atoms phase stopped after 1 of 12 transcripts. When the cap has no room for another attempt the provider's error surfaces and nothing more is sent.
 
 ### Notes
+- A model whose price gbrain does not know keeps the old limits, because its calls may bill. Its backfill attempts hold the whole job cap, and its capped chat calls are sent once. Register its rate with `gbrain pricing set` to change that.
 - A backfill attempt interrupted before this upgrade keeps its full hold until 24 hours after it stopped, so a paid model can meet the old behavior once more.

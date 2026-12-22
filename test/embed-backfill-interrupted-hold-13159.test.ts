@@ -12,7 +12,8 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { __setEmbedTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
+import { __setEmbedTransportForTests, configureGateway, embed, resetGateway, withBudgetTracker } from '../src/core/ai/gateway.ts';
+import { BudgetTracker } from '../src/core/budget/budget-tracker.ts';
 import { beginBackfillAttempt, readEmbedBackfill24hLedger } from '../src/core/embed-backfill-spend.ts';
 import { submitEmbedBackfill } from '../src/core/embed-backfill-submit.ts';
 import { makeEmbedBackfillHandler } from '../src/core/minions/handlers/embed-backfill.ts';
@@ -24,6 +25,7 @@ import { testBackends } from './helpers/test-backends.ts';
 
 const PRICED = 'openai:text-embedding-3-large'; // $0.13 per million tokens
 const FREE = 'ollama:nomic-embed-text';
+const UNPRICED = 'openai:example-embed-without-a-price';
 const PAGES = 4;
 /** A first run on fresh pages also probes the embedder once before it seals their projections. */
 const CALLS = PAGES + 1;
@@ -181,7 +183,7 @@ for (const kind of testBackends()) describe(`embed-backfill after its worker wen
     async function stoppedAfterSpending(source: string, spentUsd: number) {
       await submit(source);
       const { job, token, ctx } = await claim();
-      const attempt = await beginBackfillAttempt(engine, ctx, source, 10, 25, 10, { holdAsSpent: true });
+      const attempt = await beginBackfillAttempt(engine, ctx, source, 10, 25, 10, { embeddingRateUsd: 0.13 });
       await attempt.save(spentUsd);
       expect(await releaseShutdownClaim(engine, job.id, token)).toBe(true);
     }
@@ -190,7 +192,7 @@ for (const kind of testBackends()) describe(`embed-backfill after its worker wen
       const source = await staleSource();
       await stoppedAfterSpending(source, 6);
       const { ctx } = await claim();
-      const next = await beginBackfillAttempt(engine, ctx, source, 10, 25, 10, { holdAsSpent: true });
+      const next = await beginBackfillAttempt(engine, ctx, source, 10, 25, 10, { embeddingRateUsd: 0.13 });
       expect(next.capUsd!).toBeLessThanOrEqual(4);
       expect(next.capUsd!).toBeGreaterThan(3.8);
     });
@@ -243,29 +245,68 @@ for (const kind of testBackends()) describe(`embed-backfill after its worker wen
       const source = await staleSource();
       await submit(source);
       const { job, token, ctx } = await claim();
-      const gone = await beginBackfillAttempt(engine, ctx, source, 10, 25, 10, { holdAsSpent: true });
+      const gone = await beginBackfillAttempt(engine, ctx, source, 10, 25, 10, { embeddingRateUsd: 0.13 });
       await gone.raiseHold(1);
       await releaseShutdownClaim(engine, job.id, token);
       const { ctx: nextCtx } = await claim();
-      const next = await beginBackfillAttempt(engine, nextCtx, source, 10, 25, 10, { holdAsSpent: true });
+      const next = await beginBackfillAttempt(engine, nextCtx, source, 10, 25, 10, { embeddingRateUsd: 0.13 });
       await gone.raiseHold(1.05); // within what the hold already covers
       await expect(gone.raiseHold(5)).rejects.toThrow(/no longer claimed/);
       expect(next.capUsd!).toBeCloseTo(10 - 1.1, 6);
     });
 
-    test('a hold that cannot be written stops the call, and a later write recovers', async () => {
+    test('a model without a known price keeps the whole cap held, since its calls may bill', async () => {
+      useModel(UNPRICED);
       const source = await staleSource();
       await submit(source);
-      const { ctx } = await claim();
-      let failures = 1;
+      await queue.cancelJob(await workerGoesAway('restart', 1));
+      expect((await ledger(source)).unknownCostUsd).toBeCloseTo(10, 6);
+    }, 60_000);
+
+    test('an attempt without a cap keeps the default hold, since its calls reserve an estimate', async () => {
+      await engine.setConfig('embed.backfill_max_usd', 'off');
+      await engine.setConfig('embed.backfill_max_usd_per_source_24h', 'off');
+      const source = await staleSource();
+      await submit(source);
+      await queue.cancelJob(await workerGoesAway('restart', 1));
+      expect((await ledger(source)).unknownCostUsd).toBeGreaterThanOrEqual(10);
+    }, 60_000);
+
+    /** An attempt whose next `failures` hold writes fail. */
+    async function attemptWithFailingHolds(source: string, failures: number) {
+      const { job, token, ctx } = await claim();
       const flaky = new Proxy(engine, { get(target, key) {
         const value = Reflect.get(target, key);
         if (key !== 'executeRaw') return typeof value === 'function' ? value.bind(target) : value;
         return (sql: string, params?: unknown[]) => sql.includes('GREATEST(estimated_cents') && failures-- > 0
           ? Promise.reject(new Error('connection lost')) : target.executeRaw(sql, params);
       } });
-      const attempt = await beginBackfillAttempt(flaky, ctx, source, 10, 25, 10, { holdAsSpent: true });
+      return { job, token, attempt: await beginBackfillAttempt(flaky, ctx, source, 10, 25, 10, { embeddingRateUsd: 0.13 }) };
+    }
+
+    test('a hold that was never written does not count against the next worker', async () => {
+      const source = await staleSource();
+      await submit(source);
+      const { job, token, attempt } = await attemptWithFailingHolds(source, 1);
       await expect(attempt.raiseHold(1)).rejects.toThrow('connection lost');
+      await attempt.save(0);
+      await releaseShutdownClaim(engine, job.id, token);
+      const { ctx } = await claim();
+      expect((await beginBackfillAttempt(engine, ctx, source, 10, 25, 10, { embeddingRateUsd: 0.13 })).capUsd).toBe(10);
+    });
+
+    test('a hold that cannot be written stops the call, and a later write recovers', async () => {
+      const source = await staleSource();
+      await submit(source);
+      const { attempt } = await attemptWithFailingHolds(source, 1);
+      const tracker = new BudgetTracker({ label: 'example', maxCostUsd: 0.002, beforeDispatch: attempt.raiseHold });
+      const send = () => withBudgetTracker(tracker, () => embed(['example']));
+      await expect(send()).rejects.toThrow('connection lost');
+      expect(calls).toBe(0);
+      expect(tracker.hasRoomFor({ modelId: PRICED, kind: 'embed', estimatedInputTokens: 15_000, maxOutputTokens: 0 })).toBe(true);
+      await send();
+      expect(calls).toBe(1);
+
       await attempt.raiseHold(1);
       expect((await engine.executeRaw<{ usd: number }>(`SELECT (estimated_cents / 100)::float AS usd FROM mcp_spend_reservations
         WHERE budget_key = $1 AND status = 'pending'`, [`embed-backfill:${source}`]))[0]!.usd).toBeCloseTo(1.1, 6);

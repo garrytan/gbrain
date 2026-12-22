@@ -57,12 +57,12 @@ import { loadPricingOverrides, type PricingOverrides } from './budget/budget-tra
 import { priceFor } from './budget/reservation-cost.ts';
 import { parseUsdLimit, resolveSpendPosture, type SpendPosture } from './spend-posture.ts';
 
-/** Whether the configured embedding model costs $0 (local inference or a $0 rate): a USD cap has nothing to stop there. */
-export function embeddingIsFree(overrides: PricingOverrides | undefined): boolean {
+/** What the configured embedding model costs per million tokens. $0 (local inference or a $0 rate) means a USD cap has nothing to stop; null means the price is unknown, never that it is free. */
+export function embeddingRateUsd(overrides: PricingOverrides | undefined): number | null {
   try {
-    return priceFor(getEmbeddingModel(), 'embed', overrides)?.pricing.input === 0;
-  } catch { // silent-read-ok: no configured model, so nothing shows the run is free
-    return false;
+    return priceFor(getEmbeddingModel(), 'embed', overrides)?.pricing.input ?? null;
+  } catch { // silent-read-ok: no configured model, so its price is unknown
+    return null;
   }
 }
 
@@ -261,7 +261,7 @@ async function checkBackfillAdmission(engine: BrainEngine, sourceId: string, opt
     : { settled24hUsd: settled, reservedUsd: 0, unknownCostUsd: 0, unknownCostJobs: 0, totalAccountedUsd: settled, nextRecheckAt: null };
   const spent = ledger.totalAccountedUsd;
   if (posture === 'tokenmax') return { status: 'allowed', bypassed: spent >= spendCap ? spent : undefined };
-  if (Number.isFinite(spendCap) && spent >= spendCap && !embeddingIsFree(await loadPricingOverrides(engine))) {
+  if (Number.isFinite(spendCap) && spent >= spendCap && embeddingRateUsd(await loadPricingOverrides(engine)) !== 0) {
     return { ...ledger, status: 'spend_capped', spend24hUsd: spent, spendCapUsd: spendCap, remainingUsd: 0,
       jobStarted: false, inspectCommand: `gbrain jobs list --finished-since ${new Date(now - 86_400_000).toISOString()} --name embed-backfill --json` };
   }

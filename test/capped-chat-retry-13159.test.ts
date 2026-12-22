@@ -16,28 +16,29 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 
 const PAID = 'anthropic:claude-haiku-5-5';
 const LOCAL = 'ollama:llama3';
+const UNPRICED = 'litellm:example-model-without-a-price';
 const HOST = 'http://fake-offline.invalid';
 const realFetch = globalThis.fetch;
 
 type Reply = { status: number; headers?: Record<string, string>; message?: string };
 let requests = 0;
 
-function serve(model: string, text: string, reply: (nth: number) => Reply): void {
+function serve(model: string, text: string, reply: (nth: number, body: string) => Reply): void {
   requests = 0;
   gateway.resetGateway();
   gateway.configureGateway({ chat_model: model,
     env: { ANTHROPIC_API_KEY: 'example-not-a-key', ANTHROPIC_BASE_URL: `${HOST}/anthropic/v1` },
-    base_urls: { ollama: `${HOST}/ollama/v1` } } as Parameters<typeof gateway.configureGateway>[0]);
+    base_urls: { ollama: `${HOST}/ollama/v1`, litellm: `${HOST}/litellm/v1` } } as Parameters<typeof gateway.configureGateway>[0]);
   const answer = model === PAID
     ? { id: 'msg_1', type: 'message', role: 'assistant', model: 'claude-haiku-5-5', content: [{ type: 'text', text }],
         stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 20, output_tokens: 5 } }
     : { id: 'cmpl_1', object: 'chat.completion', created: 1_767_225_600, model: 'llama3',
         choices: [{ index: 0, message: { role: 'assistant', content: text }, finish_reason: 'stop' }],
         usage: { prompt_tokens: 20, completion_tokens: 5, total_tokens: 25 } };
-  globalThis.fetch = (async (input: string | URL | Request) => {
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = input instanceof Request ? input.url : String(input);
     if (!url.startsWith(HOST)) throw new Error('request left the fake provider');
-    const { status, headers = { 'retry-after-ms': '1' }, message = 'synthetic refusal' } = reply(++requests);
+    const { status, headers = { 'retry-after-ms': '1' }, message = 'synthetic refusal' } = reply(++requests, String(init?.body));
     return new Response(JSON.stringify(status === 200 ? answer : { type: 'error', error: { type: 'api_error', message } }),
       { status, headers: { 'content-type': 'application/json', ...headers } });
   }) as typeof fetch;
@@ -132,6 +133,10 @@ describe('a chat call under a spend cap', () => {
     await expect(ask(new BudgetTracker({ label: 'example', maxCostUsd: 1, providerRetries: 0 }))).rejects.toThrow();
     expect(requests).toBe(1);
 
+    serve(UNPRICED, 'ready', refuse(9, 503));
+    await expect(ask(new BudgetTracker({ label: 'example', maxCostUsd: 1, capSource: 'default' }), { model: UNPRICED })).rejects.toThrow(/synthetic refusal/);
+    expect(requests).toBe(1);
+
     serve(PAID, 'ready', refuse(9, 503));
     await expect(withAIInvocationGuard(async () => ({ settle: async () => {} }), () => ask(capped(1)))).rejects.toThrow();
     expect(requests).toBe(1);
@@ -172,13 +177,12 @@ describe('the nightly atoms phase under its default cap', () => {
   beforeAll(async () => { engine = new PGLiteEngine(); await engine.connect({}); await engine.initSchema(); }, 120_000);
   afterAll(async () => { await engine?.disconnect(); });
 
-  for (const model of [LOCAL, PAID]) test(`reads all 12 transcripts from a provider that admits one request per window (${model})`, async () => {
-    let opensAt = 0;
-    serve(model, '{"atoms":[]}', () => {
-      const early = opensAt - Date.now();
-      if (early > 0) return { status: 429, headers: { 'retry-after-ms': String(early + 5) } };
-      opensAt = Date.now() + 200;
-      return { status: 200 };
+  for (const model of [LOCAL, PAID]) test(`reads all 12 transcripts from a provider that refuses each one once (${model})`, async () => {
+    const seen = new Set<string>();
+    serve(model, '{"atoms":[]}', (_nth, body) => {
+      const known = seen.has(body);
+      seen.add(body);
+      return { status: known ? 200 : 429 };
     });
     await engine.setConfig('models.dream.extract_atoms', model);
     const tag = model === LOCAL ? 'a' : 'b';
@@ -188,5 +192,6 @@ describe('the nightly atoms phase under its default cap', () => {
         contentHash: `${tag}${i.toString(16)}`.padStart(64, '0') })) });
     console.log(`[atoms ${model}] ${result.status} read=${result.details?.transcripts_processed}/12 requests=${requests}`, JSON.stringify(result.details?.estimated_spend_usd ?? result.details?.budget ?? null));
     expect(result.details?.transcripts_processed).toBe(12);
+    expect(requests).toBe(24);
   }, 60_000);
 });

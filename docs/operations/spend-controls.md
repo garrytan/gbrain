@@ -586,8 +586,10 @@ cent of daily headroom.
   part of that hold it never recorded, as unknown cost for 24 hours from the
   stop; the next worker continues the job with the rest of the cap. A worker
   whose job was handed to another one cannot raise its hold, so it cannot
-  spend past what was already counted. Attempts interrupted by a release
-  before this rule still hold their whole job cap until it expires.
+  spend past what was already counted. An attempt with an unpriced model or
+  no cap cannot know the most a call may cost, so it holds its whole job cap
+  from the start (register the model's rate with `gbrain pricing set`). So does an
+  attempt interrupted by a release before this rule, until it expires.
 - **Free models are never capped.** When the configured embedding model costs
   $0 (local inference, or a $0 rate you registered), its attempts hold
   nothing, and a daily or per-job cap that is already used up neither refuses
@@ -631,9 +633,10 @@ lost connection), after the provider's `retry-after`, else 2 s and then 4 s.
 
 - Each attempt reserves its worst case and is booked once. A failed attempt
   that reports no usage stays charged at its full reservation.
-- When the cap has no room for another attempt, the provider asks for more
-  than a minute, the wait would pass the call's own timeout, or the provider
-  account is out of credit, the call fails at once with the provider's error.
+- When the cap has no room for another attempt (a model without a known price
+  never has), the provider asks for more than a minute, the wait would pass the
+  call's own timeout, or the provider account is out of credit, the call fails
+  at once with the provider's error.
 - Callers that set `maxRetries` and calls inside a job's spend approval keep
   their own attempt count.
 
