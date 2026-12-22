@@ -3,7 +3,7 @@
  * baseline-commit self-heal, and path-containment guards. Peeled out of
  * src/commands/sync.ts (containment sprint C13-C14) as a pure move.
  */
-import { lstatSync, realpathSync } from 'fs';
+import { existsSync, lstatSync, realpathSync } from 'fs';
 import { execFileSync } from './spawn.ts';
 import { execFileBounded } from './bounded-child-exec.ts';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'path';
@@ -69,9 +69,19 @@ export interface RemovedPathSlugResolution {
   refused: RefusedSlugResolution[];
 }
 
-/** Separator-normalize for source_path comparisons. Only on Windows: elsewhere a backslash is part of the file's name, so `a\b.ts` is not `a/b.ts` (#12522). */
+/** Separator-normalize for source_path comparisons (mirrors sync-reconcile.ts). */
 function normalizeOriginPath(p: string): string {
-  return sep === '\\' ? p.replace(/\\/g, '/') : p;
+  return p.replace(/\\/g, '/');
+}
+
+/**
+ * True when a page's recorded origin is the removed file. Another separator spelling is the same file (a row recorded on
+ * Windows) unless a file of that very name is still under `importRoot`: outside Windows `a\b.ts` and `a/b.ts` are two files (#12522).
+ */
+function isRemovedOrigin(origin: string, removed: string, importRoot: string | undefined): boolean {
+  if (origin === removed) return true;
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- an existence check on a recorded origin; nothing is read or written through it
+  return normalizeOriginPath(origin) === normalizeOriginPath(removed) && !(importRoot !== undefined && existsSync(join(importRoot, origin)));
 }
 
 /** One-line operator warning for a refused resolution (#3942). */
@@ -118,6 +128,7 @@ export async function resolveSlugsForRemovedPaths(
   engine: BrainEngine,
   paths: string[],
   sourceId: string | undefined,
+  importRoot?: string,
 ): Promise<RemovedPathSlugResolution> {
   const slugs = new Map<string, string>();
   const refused: RefusedSlugResolution[] = [];
@@ -216,9 +227,7 @@ export async function resolveSlugsForRemovedPaths(
     // live row that records the removed path itself as its origin. Refuse
     // only when every live row positively names a DIFFERENT origin file.
     const anyNullOrigin = origins.some(o => o == null);
-    const anyMatch = origins.some(
-      o => o != null && normalizeOriginPath(o) === normalizeOriginPath(f.path),
-    );
+    const anyMatch = origins.some(o => o != null && isRemovedOrigin(o, f.path, importRoot));
     if (origins.length > 0 && !anyNullOrigin && !anyMatch) {
       // All origins are non-null mismatches; origins[0] is source_id-ordered,
       // so the reported path is deterministic.
@@ -240,8 +249,9 @@ export async function resolveRemovedPathSlug(
   path: string,
   sourceId: string | undefined,
   warn: (msg: string) => void,
+  importRoot?: string,
 ): Promise<string | undefined> {
-  const res = await resolveSlugsForRemovedPaths(engine, [path], sourceId);
+  const res = await resolveSlugsForRemovedPaths(engine, [path], sourceId, importRoot);
   for (const r of res.refused) warn(refusedRemovedPathMessage(r));
   return res.slugs.get(path);
 }

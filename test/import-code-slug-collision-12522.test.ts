@@ -181,6 +181,20 @@ for (const kind of ['pglite', ...(process.env.DATABASE_URL ? ['postgres'] : [])]
       commit('delete the copy');
       await sync();
       expect((await pages()).filter(page => page.slug === SLUG)).toEqual(held);
+
+      rmSync(join(root, NESTED));
+      write(literal, 'export const literal = 4;\n');
+      commit('the copy takes the page over');
+      await sync();
+      const taken = (await pages()).filter(page => page.slug === SLUG);
+      expect(taken).toEqual([expect.objectContaining({ source_path: literal, body: 'export const literal = 4;\n' })]);
+      write(NESTED, 'export const nested = 5;\n');
+      commit('the other file is now the skipped one');
+      await sync();
+      rmSync(join(root, NESTED));
+      commit('delete the skipped file');
+      await sync();
+      expect((await pages()).filter(page => page.slug === SLUG)).toEqual(taken);
     }, 120_000);
 
     test('a rename onto a held slug merges nothing into the page that holds it and keeps the renamed page', async () => {
