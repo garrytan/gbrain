@@ -693,4 +693,63 @@ describe('managed connector per-page owner-file refusal holds and advances (#131
       expect(await engine.executeRaw(`SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND compiled_truth LIKE '%${OLD_AGED_OUT}%'`, [id])).toHaveLength(1);
     }
   }), 180_000);
+
+  test('Slack retry-held and sync --full preserve a restored held day that aged out past lookbackDays', async () => withEnv(env, async () => {
+    for (const mode of ['retry-held', 'full'] as const) {
+      for (const engine of engines) {
+        const msg = (at: number, text: string, seq = 1) => ({ ts: slackTs(at, seq), user: 'UALICE0001', text });
+        const HELD_BODY = 'UNIQUE_HELD_AGED_OUT_SLACK_DAY_13154';
+        const channel = {
+          id: 'CGENERAL01',
+          name: 'general',
+          messages: [msg(DAY_NOON - 10 * DAY, HELD_BODY, 1)],
+        };
+        const fake: FakeSlack = {
+          teamId: 'TACME00001',
+          users: { UALICE0001: { name: 'Alice Example' } },
+          calls: [],
+          channels: [channel],
+        };
+        const cfgFn = (dir: string) => ({ kind: 'slack', s_channels: ['CGENERAL01'], s_record: 'git', s_dir: dir, s_history_days: 30, s_lookback_days: 7, federated: false });
+        const { id, dir, cfg } = await initGitBoundSource(engine, cfgFn);
+        const parsed = parseSlackSourceConfig(cfg, '');
+        const syncAt = (nowMs: number, extra: { full?: boolean } = {}) => {
+          const now = () => nowMs;
+          return runSlackSync(engine, id, parsed, { ...options, ...extra }, {
+            now,
+            api: slackApi({ token: slackTestToken(), userAgent: 'gbrain-test', fetchImpl: slackFetch(fake) as never, sleep: async () => {}, now }),
+          });
+        };
+
+        await syncAt(DAY_NOON - 9 * DAY);
+        await settleConnectorWrites(engine, id);
+        const [pageRow] = await engine.executeRaw<{ source_path: string }>('SELECT source_path FROM pages WHERE source_id=$1 AND deleted_at IS NULL', [id]);
+        const fullPath = join(dir, pageRow!.source_path);
+        const original = readFileSync(fullPath, 'utf8');
+        writeFileSync(fullPath, original + OWNER_NOTE, 'utf8');
+        channel.messages.push(msg(DAY_NOON - 10 * DAY + 2000, 'Upstream edit before retention drop.', 2));
+
+        // 3 runs hold the day, 4th run skips it cleanly.
+        for (let i = 0; i < 4; i++) {
+          await syncAt(DAY_NOON + i * DAY);
+          await settleConnectorWrites(engine, id);
+        }
+        const held = (await readAllSourceHolds(engine, { sourceIds: [id] }))[0]?.held ?? [];
+        expect(held).toHaveLength(1);
+
+        // Slack retention drops the -10d day upstream, and the owner restores the file later (+20d).
+        channel.messages = [];
+        writeFileSync(fullPath, original, 'utf8');
+        if (mode === 'retry-held') {
+          const [srcRow] = await engine.executeRaw<{ incarnation: string }>('SELECT incarnation FROM sources WHERE id=$1', [id]);
+          await requestHoldRetry(engine, id, srcRow!.incarnation, [held[0]!.key]);
+        }
+        const res = await syncAt(DAY_NOON + 20 * DAY, mode === 'full' ? { full: true } : {});
+        await settleConnectorWrites(engine, id);
+        expect(res.deleted).toBe(0);
+        expect(await engine.executeRaw(`SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND compiled_truth LIKE '%${HELD_BODY}%'`, [id])).toHaveLength(1);
+        expect(readFileSync(fullPath, 'utf8')).toContain(HELD_BODY);
+      }
+    }
+  }), 180_000);
 });

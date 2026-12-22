@@ -290,9 +290,15 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
       const day = key.startsWith(`${channelId}/`) ? key.slice(channelId.length + 1) : null;
       if (day && /^\d{4}-\d{2}-\d{2}$/.test(day)) dueHeld.add(day);
     }
+    const syncRetryDays = () => {
+      if (retryDays.size) ch.retry_days = [...retryDays].sort();
+      else delete ch.retry_days;
+    };
+    syncRetryDays();
     const track = (day: string, ok: boolean) => {
       if (ok || holds.isHeld(`${channelId}/${day}`)) retryDays.delete(day);
       else retryDays.add(day);
+      syncRetryDays();
     };
     const attemptedDays = new Set<string>();
     for (const [day, messages] of [...byDay].sort(([a], [b]) => a.localeCompare(b))) {
@@ -310,15 +316,14 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
       track(day, await handle(`${channelId}/${day}`, () => deleteDay(channelId, day), slugifyPath(ch.days[day]!.path)));
     }
     // Held or previously failing days now outside the window are read again on their own without reopening older days to deletion.
+    const deleteFloor = Math.max(from, runStart - cfg.lookbackDays * 86_400_000);
     for (const day of [...new Set([...dueHeld, ...retryDays])].sort()) {
       if (attemptedDays.has(day)) continue;
       const key = `${channelId}/${day}`;
-      if (!holds.shouldAttempt(key)) { retryDays.delete(day); continue; }
-      const allowDelete = dueHeld.has(day) || slackDayStartMs(day, cfg.timezone) >= from;
+      if (!holds.shouldAttempt(key)) { retryDays.delete(day); syncRetryDays(); continue; }
+      const allowDelete = slackDayStartMs(day, cfg.timezone) >= deleteFloor;
       track(day, await handle(key, () => rebuildDay(info, day, allowDelete), slugifyPath(slackPagePath(channelId, day))));
     }
-    if (retryDays.size) ch.retry_days = [...retryDays].sort();
-    else delete ch.retry_days;
     const horizon = closeCoverageWindow(ch, cfg.lookbackDays);
     for (const day of Object.keys(ch.days)) if (slackDayStartMs(nextSlackDay(day), cfg.timezone) <= horizon) delete ch.days[day];
   };

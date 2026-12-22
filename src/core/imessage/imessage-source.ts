@@ -200,7 +200,6 @@ async function runIMessageSyncInner(engine: BrainEngine, sourceId: string, cfg: 
   const signal = opts.signal;
   const { source, cursorKey, state } = await readSyncState(engine, sourceId, managed);
   const holds = await ConnectorHoldSession.open(engine, sourceId, managed, emptyState(), state.item_holds, { full: opts.full });
-  const heldDueDays = heldDaysByChat(holds.dueHeldKeys());
   const dueDays = heldDaysByChat([...holds.dueHeldKeys(), ...pendingRetryKeys(state.chats, key => holds.shouldAttempt(key))]);
   const activeSince = earliestWindowStart(state, cfg, runStart, opts.full, dueDays.values());
   const { helper, threads, complete, unreachable } = await readChatCatalog(engine, sourceId, cfg, activeSince, opts, deps.helper);
@@ -332,7 +331,6 @@ async function runIMessageSyncInner(engine: BrainEngine, sourceId: string, cfg: 
     // lastMessageAt as proof of absence.
     const recent = !!thread && (!complete || thread.lastMessageAt === null || Date.parse(thread.lastMessageAt) >= from);
     const retries = dueDays.get(chatKey);
-    const heldRetries = heldDueDays.get(chatKey);
     const byDay = new Map<string, IMessageMessage[]>();
     for (const m of recent ? await readMessages(thread!, window.from) : []) {
       const at = Date.parse(m.timestamp);
@@ -356,10 +354,11 @@ async function runIMessageSyncInner(engine: BrainEngine, sourceId: string, cfg: 
       if (byDay.has(day) || retries?.has(day) || start < from || start >= to) continue;
       deleteDay(chatKey, day, !!thread || complete);
     }
+    const deleteFloor = Math.max(from, runStart - cfg.lookbackDays * 86_400_000);
     for (const day of retries ?? []) {
       const key = `${chatKey}/${day}`;
       if (attemptedDays.has(day) || !holds.shouldAttempt(key)) continue;
-      const allowDelete = !!heldRetries?.has(day) || slackDayStartMs(day, cfg.timezone) >= from;
+      const allowDelete = slackDayStartMs(day, cfg.timezone) >= deleteFloor;
       const ok = await handle(key, () => thread ? rebuildDay(thread, chatKey, day, allowDelete) : allowDelete ? deleteDayIfPresent(chatKey, day, complete) : Promise.resolve(),
         slugifyPath(imessagePagePath(chatKey, day)));
       markRetryDay(chatKey, day, ok);
