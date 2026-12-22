@@ -9,7 +9,7 @@ import { mkdirSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } f
 import { join } from 'node:path';
 import { gbrainPath, loadConfig } from '../core/config.ts';
 import { getDirectPostgresEngine, isPostgres } from '../core/context/reflex.ts';
-import { IPC_UNAVAILABLE, readIpcSecretForConfig, requestContextPack, resolveSocketPathForConfig } from '../core/context/resolve-ipc.ts';
+import { hookResolveSocketForConfig, IPC_UNAVAILABLE, readIpcSecretForConfig, requestContextPack } from '../core/context/resolve-ipc.ts';
 import { readHostLibrarySlugs } from '../core/libraries/host-access.ts';
 import { isSummaryRole, librarySlugsInMessages, removeRevokedLibraryText, type ScrubMessage, writtenAt } from '../core/libraries/prompt-scrub.ts';
 
@@ -30,17 +30,18 @@ export type ReadLibrarySlugs = () => Promise<ReadonlySet<string> | null>;
 export async function readLibrarySlugsForHost(): Promise<ReadonlySet<string> | null> {
   const lookup = async (): Promise<ReadonlySet<string> | null> => {
     const cfg = loadConfig();
-    if (isPostgres(cfg)) {
-      const engine = await getDirectPostgresEngine(cfg);
-      const enforcedMember = process.env.GBRAIN_ENFORCED_MEMBER;
-      return engine ? new Set(await readHostLibrarySlugs(engine, enforcedMember === undefined ? {} : { enforcedMember })) : null;
+    const member = process.env.GBRAIN_ENFORCED_MEMBER;
+    const enforced = member === undefined ? {} : { enforcedMember: member };
+    // The running serve goes first on both engines: only it knows the member it was started for (--stdio-member).
+    const secret = readIpcSecretForConfig(cfg);
+    const socket = secret ? await hookResolveSocketForConfig(cfg, process.env.GBRAIN_SOURCE) : null;
+    if (secret && socket) {
+      const res = await requestContextPack(socket, { secret, librarySlugsOnly: true, ...enforced });
+      if (res !== IPC_UNAVAILABLE && 'ok' in res && res.ok && res.block?.librarySlugs) return new Set(res.block.librarySlugs);
     }
-    const secret = cfg ? readIpcSecretForConfig(cfg) : null;
-    const socket = cfg ? resolveSocketPathForConfig(cfg) : null;
-    if (!secret || !socket) return null;
-    const res = await requestContextPack(socket, { secret, librarySlugsOnly: true });
-    if (res === IPC_UNAVAILABLE || !('ok' in res) || !res.ok || !res.block?.librarySlugs) return null;
-    return new Set(res.block.librarySlugs);
+    if (!isPostgres(cfg)) return null;
+    const engine = await getDirectPostgresEngine(cfg);
+    return engine ? new Set(await readHostLibrarySlugs(engine, enforced)) : null;
   };
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {

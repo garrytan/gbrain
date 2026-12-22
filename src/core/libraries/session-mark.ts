@@ -23,7 +23,7 @@ const GAP = String.raw`(?:[ \t]|\\\r?\n)+`;
 const WORD = String.raw`(?:\\?"[^"]*"|\\?'[^']*'|\\(?!["'])[^\r\n]|[^\s;|&"'\\])+`;
 const DASH = String.raw`\\?["']?-`;
 /** gbrain, or its source entry point, then a reading verb; only global flags and their values can come between. */
-const GBRAIN_COMMAND_RE = new RegExp(
+const LIBRARY_COMMAND_RE = new RegExp(
   String.raw`(?:^|[^\w.-])(?:gbrain|cli\.ts)\\?["']?(?:${GAP}(?=${DASH})${WORD}(?:${GAP}(?!${DASH})${WORD})?){0,16}?${GAP}\\?["']?(?:query|search|recall|ask|library|call|tools)(?=$|[\s"';|&)\\])`,
 );
 const CALL_TYPE_RE = /(?:^|_)(?:tool_?use|tool_?call|function_?call)$/i;
@@ -67,6 +67,14 @@ function collectParts(value: unknown, calls: ToolPart[], results: ToolPart[], de
   if (RESULT_TYPE_RE.test(type) || role === 'tool' || role === 'toolresult') {
     const invocation = isRec(value.invocation) ? value.invocation : null;
     results.push({ id: partId(value), name: name ?? (invocation ? str(invocation.tool) : null), payload: value });
+    return;
+  }
+  // Codex 0.153+ records a finished tool run as one item holding both the call and its output.
+  if (/^(?:CommandExecution|\w*ToolCall)$/.test(type) && (value.command !== undefined || str(value.tool))) {
+    const id = partId(value) ?? type;
+    const ran = value.command !== undefined ? 'shell' : str(value.tool);
+    calls.push({ id, name: ran, payload: value.command ?? value.arguments });
+    results.push({ id, name: ran, payload: value.aggregated_output ?? value.result ?? value.content_items ?? value });
     return;
   }
   if (isRec(value.functionResponse)) {
@@ -127,7 +135,7 @@ function parsedArguments(payload: unknown): unknown {
 
 function servesLibraryText(name: string | null, payload: unknown): boolean {
   if (!name) return false;
-  if (SHELL_TOOL_RE.test(name)) return GBRAIN_COMMAND_RE.test(commandText(payload));
+  if (SHELL_TOOL_RE.test(name)) return LIBRARY_COMMAND_RE.test(commandText(payload));
   return LIBRARY_SERVING_TOOL_RE.test(name);
 }
 

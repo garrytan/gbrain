@@ -107,7 +107,10 @@ export function makeContextPackIpcHandler(
 
     if (req.librarySlugsOnly === true) {
       const { readHostLibrarySlugs } = await import('../core/libraries/host-access.ts');
-      return { text: '', pointers: [], factsCount: 0, mode: 'pack' as const, librarySlugs: await readHostLibrarySlugs(engine, opts.stdioMember ? { stdioMember: opts.stdioMember } : {}) };
+      return { text: '', pointers: [], factsCount: 0, mode: 'pack' as const, librarySlugs: await readHostLibrarySlugs(engine, {
+        ...(opts.stdioMember ? { stdioMember: opts.stdioMember } : {}),
+        ...(typeof req.enforcedMember === 'string' ? { enforcedMember: req.enforcedMember } : {}),
+      }) };
     }
 
     // Cathedral 5 — read-only manifest poll (OpenClaw assemble): no assembly,

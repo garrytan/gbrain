@@ -15,7 +15,7 @@ import { fenceLibraryExcerpt } from '../../src/core/libraries/envelope.ts';
 import { readHostLibrarySlugs } from '../../src/core/libraries/host-access.ts';
 import { LIBRARY_TEXT_REMOVED } from '../../src/core/libraries/prompt-scrub.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
-import { createLibraryPromptGate } from '../../src/libraries/openclaw-library-gate.ts';
+import { createLibraryPromptGate, readLibrarySlugsForHost } from '../../src/libraries/openclaw-library-gate.ts';
 import { attachLibraryHost, disconnectLibraryHost, grantLibraryHost, revokeLibraryHost } from '../../src/libraries/runtime.ts';
 import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
 import { bindResolveIpcForServe } from '../../src/mcp/resolve-ipc-binding.ts';
@@ -82,14 +82,19 @@ for (const backend of testBackends()) {
         const database_path = join(home, 'db');
         mkdirSync(database_path, { recursive: true });
         writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path }));
-        const binding = await withLocalScope(() => bindResolveIpcForServe(engine, 'default', undefined, { lean: true }));
-        closeServe = async () => {
-          const closed = [binding.server, binding.persistence?.server].filter(Boolean).map((s) => once(s!, 'close'));
-          binding.close();
-          await Promise.all(closed);
-        };
+        await serve();
       }
     }, 240_000);
+
+    const serve = async (opts: { stdioMember?: string } = {}) => {
+      const binding = await withLocalScope(() => bindResolveIpcForServe(engine, 'default', undefined, { lean: true, ...opts }));
+      closeServe = async () => {
+        const closed = [binding.server, binding.persistence?.server].filter(Boolean).map((s) => once(s!, 'close'));
+        binding.close();
+        await Promise.all(closed);
+        closeServe = async () => {};
+      };
+    };
 
     afterAll(async () => {
       await closeServe();
@@ -212,6 +217,33 @@ for (const backend of testBackends()) {
       expect(await readHostLibrarySlugs(engine)).not.toContain('members-only');
       expect(await readHostLibrarySlugs(engine, { enforcedMember: 'owner-example' })).toEqual([]);
       expect(await readHostLibrarySlugs(engine, { enforcedMember: '' })).toEqual([]);
+    }, 60_000);
+
+    test('the prompt gate reads as the member OpenClaw runs under, or the one its serve was started for', async () => {
+      await attach('for-member', 'grant_only');
+      await attach('for-owner');
+      await engine.executeRaw(`INSERT INTO access_members (id) VALUES ('bob-example'), ('host-owner') ON CONFLICT DO NOTHING`);
+      await grantLibraryHost(engine, 'for-member', 'member:bob-example');
+      await engine.setConfig('access.owner_member', 'host-owner');
+      await engine.setConfig('access.restrictions_present', '1');
+      await engine.setConfig('mcp.stdio_member', 'host-owner');
+      const read = async () => [...(await readLibrarySlugsForHost())!].filter((s) => s.startsWith('for-'));
+      const hadServe = backend === 'pglite';
+      try {
+        expect(await read()).toEqual(['for-owner']);
+        process.env.GBRAIN_ENFORCED_MEMBER = 'bob-example';
+        expect(await read()).toEqual(['for-member']);
+        process.env.GBRAIN_ENFORCED_MEMBER = '';
+        expect(await read()).toEqual([]);
+        delete process.env.GBRAIN_ENFORCED_MEMBER;
+        await closeServe();
+        await serve({ stdioMember: 'bob-example' });
+        expect(await read()).toEqual(['for-member']);
+      } finally {
+        delete process.env.GBRAIN_ENFORCED_MEMBER;
+        await closeServe();
+        if (hadServe) await serve();
+      }
     }, 60_000);
   });
 }

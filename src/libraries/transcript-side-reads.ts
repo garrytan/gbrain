@@ -23,10 +23,8 @@ export function sessionSideFileReader(transcriptPath: string): (path: string) =>
       if (!real.startsWith(root + sep)) return null;
       const st = statSync(real);
       return st.isFile() && st.size <= SIDE_FILE_MAX_BYTES ? readFileSync(real, 'utf8') : null;
-    } catch (err) {
-      const code = (err as { code?: string } | null)?.code;
-      if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'ENAMETOOLONG') return null; // the harness removed it: the inline text is the only signal left
-      throw err;
+    } catch { // silent-read-ok: the path came out of ordinary tool output, so it can be anything; null leaves the inline text to decide, and never costs the user the session
+      return null;
     }
   };
 }

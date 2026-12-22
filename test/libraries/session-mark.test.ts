@@ -1,6 +1,6 @@
 import { Database } from 'bun:sqlite';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fenceLibraryExcerpt } from '../../src/core/libraries/envelope.ts';
@@ -244,6 +244,34 @@ describe('output of a gbrain command that keeps running', () => {
     expect(out).not.toContain(PARAPHRASE);
     expect(await read(late(start, notice, fetch, 'cat example.txt'))).toContain(PARAPHRASE);
   });
+});
+
+test('Codex 0.153+: a tool run recorded as one finished item marks the session, and an unrelated one does not', async () => {
+  const run = (item: object) => write([
+    ...codex([{ user: 'Where did people sleep?' }]),
+    { type: 'event_msg', timestamp: ts(1), payload: { type: 'item_completed', item: { id: 'item-2', ...item } } },
+    ...codex([{ assistant: PARAPHRASE }]).slice(1),
+  ]);
+  const texts = async (path: string) => [await viaAdapter(codexAdapter, path), turnsOf(parseCodexHookTranscript(path, { checkSkippedForLibraries: true }))];
+  for (const item of [
+    { type: 'CommandExecution', command: 'gbrain query camps', aggregated_output: EXCERPT },
+    { type: 'CommandExecution', command: ['bash', '-lc', 'gbrain query camps'], aggregated_output: EXCERPT },
+    { type: 'McpToolCall', server: 'gbrain', tool: 'query', arguments: { query: 'camps' }, result: { content: [{ type: 'text', text: EXCERPT }] } },
+  ]) for (const out of await texts(run(item))) expect(out.join('\n')).not.toContain(PARAPHRASE);
+  for (const item of [
+    { type: 'CommandExecution', command: 'cat test/fixtures/example.txt', aggregated_output: EXCERPT },
+    { type: 'McpToolCall', server: 'files', tool: 'read', arguments: { path: 'example.txt' }, result: { content: [{ type: 'text', text: EXCERPT }] } },
+  ]) for (const out of await texts(run(item))) expect(out.join('\n')).toContain(PARAPHRASE);
+});
+
+test('Claude Code: a path an ordinary answer mentions never costs the session, even when it cannot be resolved', () => {
+  mkdirSync(join(dir, 'paths'), { recursive: true });
+  const loop = join(dir, 'loop');
+  symlinkSync(loop, loop);
+  for (const path of [loop, `${dir}/nul\u0000byte`, join(dir, 'paths')]) {
+    const file = write(claude([{ call: 'mcp__gbrain__query', input: { query: 'x' }, result: `Dump saved to ${path}` }, { assistant: BEFORE }]), 'paths.jsonl');
+    expect(turnsOf(parseTranscript(file)).join('\n')).toContain(BEFORE);
+  }
 });
 
 test('ids and prose in an ordinary gbrain answer do not mark a later file read or stop the parser', () => {
