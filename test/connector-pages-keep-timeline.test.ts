@@ -215,8 +215,8 @@ for (const backend of testBackends()) describe(`a connector page keeps the notes
     expect(result.failedFiles ?? 0).toBe(0);
     const after = await page();
     expect(after.compiled_truth).toContain(source.marker);
-    expect(after.timeline).toBe(noted.timeline);
     if (remembered) expect(after.compiled_truth).toContain(remembered);
+    expect(after.timeline).toBe(noted.timeline);
     if (source.root && existsSync(join(source.root, `${slug}.md`))) for (const text of [source.marker, COMMAND_NOTE, HAND_NOTE, LOOSE_NOTE]) expect(file()).toContain(text);
     const entries = await engine.getTimeline(slug, { sourceId: source.id });
     expect(entries.map(entry => entry.summary).sort()).toEqual([COMMAND_NOTE, 'Prefers mornings'].sort());
