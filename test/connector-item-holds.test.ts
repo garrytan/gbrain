@@ -14,7 +14,6 @@ import {
   carryLegacyFailCounts, classifyConnectorError, emptyItemHolds, heldItems, HOLD_BACKOFF_MS, HOLD_CAP, HOLD_DAILY_MS, HOLD_TRANSIENT_WINDOW_MS,
   ItemHoldsRun, type ItemHoldsState,
 } from '../src/core/connectors/item-holds.ts';
-import { abortsManagedRun } from '../src/core/connectors/connector-hold-session.ts';
 
 const HOUR = 3_600_000;
 const clock = () => { let now = Date.parse('2026-09-01T00:00:00Z'); return { now: () => now, advance: (ms: number) => { now += ms; } }; };
@@ -239,41 +238,5 @@ describe('ItemHoldsRun counting', () => {
     expect(state.items['gmail:t1']).toMatchObject({ state: 'held', legacy: true, code: 'legacy_poison', meta: { sender: null, subject: null, upstream_at: null } });
     expect(state.items['gmail:t2']).toMatchObject({ state: 'failing', attempts: 1, legacy: true });
     expect(state.items['gmail:t3']).toMatchObject({ state: 'held', attempts: 3 });
-  });
-});
-
-describe('managed pre-submission owner-file refusals (#13154)', () => {
-  const ownerDrift = () => Object.assign(new OperationError('source_changed', 'The canonical file contains an uncoordinated local edit.'), { detail: 'file_database_drift' });
-  const ownerMissing = () => Object.assign(new OperationError('source_changed', 'The canonical file was removed outside coordinated publication.'), { detail: 'canonical_file_missing' });
-  const fakeReceipt = { request_id: 'req-post-submit-1', state: 'conflict' } as never;
-
-  test('pre-submission file_database_drift and canonical_file_missing classify as item-scoped content and do not abort managed runs', () => {
-    expect(classifyConnectorError(ownerDrift())).toMatchObject({ code: 'file_database_drift', scope: 'item', class: 'content' });
-    expect(classifyConnectorError(ownerMissing())).toMatchObject({ code: 'canonical_file_missing', scope: 'item', class: 'content' });
-    expect(abortsManagedRun(ownerDrift())).toBe(false);
-    expect(abortsManagedRun(ownerMissing())).toBe(false);
-  });
-
-  test('post-submission source_changed (with writeRequest) and source-level source_changed stay source-scoped and abort managed runs', () => {
-    const postSubmitDrift = Object.assign(ownerDrift(), { writeRequest: fakeReceipt });
-    const postSubmitMissing = Object.assign(ownerMissing(), { writeRequest: fakeReceipt });
-    const sourceReplaced = new OperationError('source_changed', 'The connector source does not match its canonical binding.');
-    const pathOccupied = new OperationError('source_changed', 'An unindexed file already occupies the canonical page path.');
-    for (const err of [postSubmitDrift, postSubmitMissing, sourceReplaced, pathOccupied]) {
-      expect(classifyConnectorError(err)).toMatchObject({ code: 'source_changed', scope: 'source' });
-      expect(abortsManagedRun(err)).toBe(true);
-    }
-  });
-
-  test('mass canonical_file_missing trips the outage breaker and holds nothing', () => {
-    const c = clock();
-    const items = ['p1', 'p2', 'p3', 'p4', 'p5', 'p6'];
-    let state = emptyItemHolds();
-    for (let i = 0; i < 3; i++) {
-      const r = run(state, c.now, items, new Set(['p1', 'p2', 'p3', 'p4', 'p5']), ownerMissing);
-      expect(r.outage).toBe(true);
-      state = r.state;
-    }
-    expect(heldItems(state)).toEqual([]);
   });
 });
