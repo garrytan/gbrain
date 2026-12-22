@@ -26,24 +26,27 @@ export function readUppercaseMarkdown(gitRoot: string): UppercaseMarkdown {
   const listed = [...git(['ls-files', '-z', '--', ...PATHSPECS]).split('\0'),
     ...git(['diff', '--cached', '--name-only', '--no-renames', '--diff-filter=D', '-z', 'HEAD', '--', ...PATHSPECS]).split('\0')];
   const files = [...new Set(listed.filter(hasUppercaseMarkdownExtension))].sort();
-  const name = (path: string) => slugifyPath(path) || path.replace(/\.mdx?$/i, '');
   const tracked = new Set(files.map(name));
   const onDisk = new Map<string, string[] | null>();
-  const siblings = (dir: string): string[] | null => {
-    let found = onDisk.get(dir);
-    if (found === undefined) {
-      try { found = readdirSync(join(gitRoot, dir)).filter(hasUppercaseMarkdownExtension); } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
-        found = code === 'ENOENT' || code === 'ENOTDIR' ? [] : null;
-      }
-      onDisk.set(dir, found);
-    }
-    return found;
-  };
   return { files, holds: gitPath => {
     if (!/\.mdx?$/.test(gitPath)) return false;
     if (tracked.has(name(gitPath))) return true;
-    const dir = dirname(gitPath), beside = siblings(dir);
-    return beside === null || beside.some(file => name(file) === name(basename(gitPath)));
+    return besideOnDisk(join(gitRoot, gitPath), onDisk);
   } };
+}
+
+const name = (path: string) => slugifyPath(path) || path.replace(/\.mdx?$/i, '');
+
+/** Whether the note once at the absolute path `file` is on disk under such an extension. A folder that cannot be read counts as yes. */
+export function besideOnDisk(file: string, seen = new Map<string, string[] | null>()): boolean {
+  const dir = dirname(file);
+  let beside = seen.get(dir);
+  if (beside === undefined) {
+    try { beside = readdirSync(dir).filter(hasUppercaseMarkdownExtension); } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      beside = code === 'ENOENT' || code === 'ENOTDIR' ? [] : null;
+    }
+    seen.set(dir, beside);
+  }
+  return beside === null || beside.some(other => name(other) === name(basename(file)));
 }

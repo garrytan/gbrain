@@ -644,15 +644,18 @@ async function reconcileFullSyncDeletes(
         sid, rowRoot, gitContextRoot, staleSlugs, pathBySlug: pathBySlugAll, holds,
       });
     }
-    // #13036: a note renamed to `.MD` is skipped from then on, not gone: its page stays.
-    if (!company && staleSlugs.length > 0) {
+    // #13036: a note renamed to `.MD` is skipped from then on, not gone: its page stays. The delete limits below still
+    // count it, so sparing it never lets another delete through.
+    const missing = staleSlugs.length;
+    if (!company && missing > 0) {
       const uppercase = readUppercaseMarkdown(gitContextRoot);
       staleSlugs = staleSlugs.filter(slug => !uppercase.holds(toGitPath(pathBySlugAll.get(slug)!)));
     }
+    const spared = missing - staleSlugs.length;
     const plan = {
       ...rawPlan,
       staleSlugs,
-      massDelete: rawPlan.reconcilableCount > MASS_RECONCILE_MIN_PAGES && staleSlugs.length > rawPlan.reconcilableCount * MASS_RECONCILE_RATIO,
+      massDelete: rawPlan.reconcilableCount > MASS_RECONCILE_MIN_PAGES && staleSlugs.length + spared > rawPlan.reconcilableCount * MASS_RECONCILE_RATIO,
     };
     if (plan.staleSlugs.length > 0 && plan.massDelete && !massReconcileAllowed()) {
       // #2828 mass-delete safety valve: a reconcile that would sweep more than
@@ -698,7 +701,7 @@ async function reconcileFullSyncDeletes(
       }
       // #7130: the absolute caps (sync.max_deletes, sync.max_delete_ratio) brake a full reconcile below the 50% valve too.
       const caps = await readSyncDeleteCaps(engine, sid);
-      const trip = syncDeleteTrip(deletableSlugs.length, plan.reconcilableCount, caps);
+      const trip = deletableSlugs.length > 0 ? syncDeleteTrip(deletableSlugs.length + spared, plan.reconcilableCount, caps) : null;
       if (trip && !massReconcileAllowed()) {
         serr(`\n  WARNING: refusing to reconcile-delete ${deletableSlugs.length} of ${plan.reconcilableCount} file-backed page(s) for source '${sid}' (${syncDeleteTripText(trip, caps)}). ` +
           `No pages were deleted. Check the checkout first; if the removal is intended, raise the cap (gbrain config set ${trip === 'max_deletes' ? 'sync.max_deletes' : 'sync.max_delete_ratio'}.source.${sid} <value>) or re-run with GBRAIN_ALLOW_MASS_RECONCILE=1.`);

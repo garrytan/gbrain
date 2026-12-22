@@ -31,6 +31,7 @@ import { HARDENED_GIT_ARGS, NO_LAZY_FETCH_ENV } from '../hardened-git.ts';
 import type { GhostPage } from '../ghost-pages.ts';
 import { ghostFileBacked, ghostMoveVeto, primeGhostMoveVetoes } from '../repair/ghost-pages.ts';
 import { loadActivePackForEngine } from '../schema-pack/engine-resolution.ts';
+import { readUppercaseMarkdown } from '../uppercase-markdown.ts';
 import { fileMatchesSnapshot } from './page-prepare.ts';
 import type { ManagedSyncContext } from './sync-discovery.ts';
 import { readBlobs } from './sync-git-stream.ts';
@@ -78,7 +79,9 @@ export async function applyHeldDeletions(engine: BrainEngine, level: ShadowLevel
   const resting = level.paths.filter(entry => entry.result.cls === 'held' && entry.result.settled && entry.state.level === null && !entry.state.present && page(entry));
   if (!resting.length) return;
   const holds = new Map((await readGitSourceHolds(engine, { sourceIds: [level.sourceId] })).flatMap(source => source.incarnation === level.incarnation ? source.holds : []).map(hold => [hold.path, hold]));
+  const uppercase = readUppercaseMarkdown(level.gitRoot);
   const held = resting.filter(entry => {
+    if (uppercase.holds(entry.path)) return false;
     const hold = holds.get(holdPath(entry));
     return hold?.code === 'file_drift' && hold.meta.state === 'file_gone' && !hold.meta.reason && hold.run_id !== passId && hold.meta.held_deletion?.page_revision !== entry.revision;
   });

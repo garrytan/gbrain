@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import { serr } from '../../core/console-prefix.ts';
 import { currentCompanyBrainSync, getCompanyBrainProfile } from '../../core/company-brain/profile.ts';
 import type { BrainEngine } from '../../core/engine.ts';
@@ -15,14 +16,17 @@ export async function noteSkippedUppercaseMarkdown(engine: BrainEngine, opts: Sy
   try {
     const sourceId = opts.sourceId ?? DEFAULT_SOURCE_ID;
     if (currentCompanyBrainSync(sourceId) || await getCompanyBrainProfile(engine, sourceId)) return;
-    const root = opts.repoPath ?? await readSyncAnchor(engine, opts.sourceId, 'repo_path');
-    if (!root) return;
+    const base = opts.repoPath ?? await readSyncAnchor(engine, opts.sourceId, 'repo_path');
+    if (!base) return;
+    const root = opts.srcSubpath ? join(base, opts.srcSubpath) : base;
     const gitRoot = discoverGitRoot(root), { files } = readUppercaseMarkdown(gitRoot);
     if (files.length === 0) return;
     const [source] = await engine.executeRaw<{ config: Record<string, unknown> | null; last_commit: string | null }>('SELECT config, last_commit FROM sources WHERE id=$1', [sourceId]);
-    const { eligible } = await loadSyncEligibility(engine, { root, gitRoot, sourceId, source: source as never }, opts);
-    const skipped = files.filter(path => eligible(path.replace(/\.mdx?$/i, extension => extension.toLowerCase())));
+    const { eligible, excluded } = await loadSyncEligibility(engine, { root, gitRoot, sourceId, source: source as never }, opts);
+    const skipped = files.filter(path => !excluded(path) && eligible(path.replace(/\.mdx?$/i, extension => extension.toLowerCase())));
     if (skipped.length === 0) return;
+    // A dry run may promise redacted paths (`--redact-paths`), so it gives the count alone.
+    if (opts.dryRun) { serr(`  A sync would skip ${skipped.length} Markdown file(s) because the extension has a capital letter; it names them.`); return; }
     const more = skipped.length > NAMED ? `, … (+${skipped.length - NAMED} more)` : '';
     serr(`  Skipped ${skipped.length} Markdown file(s) because the extension has a capital letter: ${skipped.slice(0, NAMED).map(sanitizePathForDisplay).join(', ')}${more}. ` +
       'Rename each to .md or .mdx and commit to import it. A page such a file already had stays, with its old text.');

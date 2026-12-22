@@ -111,6 +111,8 @@ export interface SyncPathState {
    * for those paths; undefined until read. Anything but `committed` is no deletion evidence, so the page is held.
    */
   originEvidence?: 'committed' | 'never_committed' | 'ignored' | 'unknown';
+  /** #13036: the file is gone, but its note is still there with a capital letter in the extension (`plan.MD`), which sync skips. */
+  uppercaseNamed?: true;
 }
 
 export interface SyncClassified {
@@ -213,6 +215,7 @@ function afterHold(s: SyncPathState): Matched {
   }
   if (s.mode === 'committed' && s.tree === null && !live) return { cls: 'untracked', settled: true, action: 'none' };
   if (live && s.level === null) {
+    if (s.uppercaseNamed) return { cls: 'kept', settled: true, action: 'none' };
     if (s.mode === 'committed' && s.present) return { cls: 'kept', settled: true, action: 'none' };
     if (!s.present) {
       if (s.dbOnly === true) return { cls: 'kept', settled: true, action: 'none' };

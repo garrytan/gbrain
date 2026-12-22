@@ -248,14 +248,16 @@ async function applyDeleteValve(engine: BrainEngine, level: ShadowLevel, input: 
   };
   const deletes = await filterYielding(level.paths, entry => entry.result.action === 'delete' && !entry.result.settled && !entry.result.inFlight && !moving(entry));
   // The valve plans over every live page only when the round deletes something (no delete never trips it).
+  // #13036: a page spared because its note is now named `.MD` still counts here, so sparing it never lets another delete through.
+  const spared = deletes.length ? await filterYielding(level.paths, entry => entry.result.cls === 'kept' && entry.state.uppercaseNamed === true) : [];
   const plan = deletes.length ? await (async () => {
-    const deleting = new Set(deletes.map(entry => entry.path));
+    const deleting = new Set([...deletes, ...spared].map(entry => entry.path));
     const live = await filterYielding(level.paths, entry => (isCompactMatched(entry) || entry.state.page?.live === true) && !!entry.slug);
     return planReconcileDeletes(live.map(entry => ({ slug: entry.slug!, source_path: entry.path })), live.filter(entry => !deleting.has(entry.path)).map(entry => entry.path), () => true);
   })() : null;
   // #7130: the absolute caps (sync.max_deletes, sync.max_delete_ratio) withhold too, below the 50% valve.
   const caps = plan ? await readSyncDeleteCaps(engine, level.sourceId) : null;
-  const trip = plan && caps ? (plan.massDelete ? 'mass_ratio' as const : syncDeleteTrip(deletes.length, plan.reconcilableCount, caps)) : null;
+  const trip = plan && caps ? (plan.massDelete ? 'mass_ratio' as const : syncDeleteTrip(deletes.length + spared.length, plan.reconcilableCount, caps)) : null;
   const tripped = trip !== null && (input.remote || !massReconcileAllowed());
   state.withheldCount = tripped ? deletes.length : 0;
   if (tripped) {

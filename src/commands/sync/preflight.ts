@@ -1221,8 +1221,11 @@ async function computeFilteredDelta(
   // #13036: a note renamed to `.MD` is skipped from then on, not gone: its page stays.
   let uppercase: UppercaseMarkdown | undefined;
   const renamedToUppercase = (p: string) => !company && (uppercase ??= readUppercaseMarkdown(gitContextRoot)).holds(p);
+  // Git can pair the old name with another new file, a copy; that file then gets its own page.
+  const renames = manifest.renamed.filter(r => inScope(r.to) && !excluded(r.to) && isSelectedForRun(r.to, syncOpts));
   const filtered: SyncManifest = {
-    added: manifest.added.filter(p => inScope(p) && !excluded(p) && isSelectedForRun(p, syncOpts)),
+    added: unique([...manifest.added.filter(p => inScope(p) && !excluded(p) && isSelectedForRun(p, syncOpts)),
+      ...renames.filter(r => renamedToUppercase(r.from)).map(r => r.to)]),
     modified: manifest.modified.filter(p => inScope(p) && !excluded(p) && isSelectedForRun(p, syncOpts)),
     deleted: unique([
       // 'malformed-path' deletions MUST still process: the classifier makes
@@ -1233,9 +1236,13 @@ async function computeFilteredDelta(
       ...manifest.deleted.filter(p => inScope(p) &&
         (isSelectedForRun(p, syncOpts) || kept(p) || unsyncableReason(p, syncOpts) === 'malformed-path')),
       ...renamedToUnsyncable,
-    ]).filter(p => !renamedToUppercase(p)),
-    renamed: manifest.renamed.filter(r => inScope(r.to) && !excluded(r.to) && isSelectedForRun(r.to, syncOpts)),
+    ]),
+    renamed: renames.filter(r => !renamedToUppercase(r.from)),
   };
+  const missing = filtered.deleted.length;
+  filtered.deleted = filtered.deleted.filter(p => !renamedToUppercase(p));
+  // The delete limits below still count a spared page, so sparing it never lets another delete through.
+  const spared = missing - filtered.deleted.length;
 
   // Surface malformed-filename skips: they were silently dropped from the
   // `filtered` manifest above, and a skip nobody can see reads as "synced".
@@ -1288,12 +1295,12 @@ async function computeFilteredDelta(
     }
     const { pageCount, caps } = 'error' in read ? { pageCount: 0, caps: null } : read;
     // The absolute caps apply on a detached HEAD too.
-    const trip = caps ? syncDeleteTrip(filtered.deleted.length, pageCount, caps) : null;
+    const trip = caps ? syncDeleteTrip(filtered.deleted.length + spared, pageCount, caps) : null;
     if (trip && caps) {
       serr(`\n  WARNING: refusing to delete ${filtered.deleted.length} page(s) from a working-tree sync (${syncDeleteTripText(trip, caps)}). ` +
         `Commit the deletions and sync again, raise the cap (gbrain config set ${trip === 'max_deletes' ? 'sync.max_deletes' : 'sync.max_delete_ratio'}.source.${sid} <value>), or re-run with GBRAIN_ALLOW_MASS_RECONCILE=1. Adds/modifies still import.\n`);
       filtered.deleted = [];
-    } else if (!detachedHead && filtered.deleted.length >= 10 && pageCount > 0 && filtered.deleted.length > pageCount * MASS_RECONCILE_RATIO) {
+    } else if (!detachedHead && filtered.deleted.length + spared >= 10 && pageCount > 0 && filtered.deleted.length + spared > pageCount * MASS_RECONCILE_RATIO) {
       serr(
         `\n  WARNING: refusing to delete ${filtered.deleted.length} page(s) from a working-tree ` +
         `sync (> ${Math.round(MASS_RECONCILE_RATIO * 100)}% of ${pageCount} file-backed page(s)). An uncommitted ` +

@@ -5,7 +5,7 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -145,6 +145,75 @@ for (const kind of testBackends()) describe(`renaming to .MD (${kind})`, () => {
       await s.sync(); await same();
       expect((await s.page('notes/y')).body).toContain('Edited.');
       await s.sync({ full: true }); await same();
+    });
+
+    it('a rename that is not committed yet keeps the page in a working-tree sync, staged or not', async () => {
+      const s = await source(mode, { 'notes/staged.md': note('Staged', text), 'notes/moved.md': note('Moved', 'Moved on disk only.'), 'notes/other.md': note('Other', 'Other.') });
+      await s.sync();
+      for (const slug of ['notes/staged', 'notes/moved']) await s.dbTake(slug);
+      const before = [await s.page('notes/staged'), await s.page('notes/moved')];
+      const same = async () => expect([await s.page('notes/staged'), await s.page('notes/moved')]).toEqual(before);
+      git(s.root, 'mv', 'notes/staged.md', 'notes/staged.MD'); renameSync(join(s.root, 'notes/moved.md'), join(s.root, 'notes/moved.MD'));
+      await s.sync({ workingTree: true }); await same();
+      await s.sync({ workingTree: true, full: true }); await same();
+      commit(s.root);
+      await s.sync(); await same();
+    });
+
+    it('a copy that Git pairs with the old name gets its own page; deleting the copy leaves the page of the note', async () => {
+      const s = await source(mode, { 'notes/plan.md': note('Plan', text), 'notes/other.md': note('Other', 'Other.') });
+      await s.sync();
+      await s.dbTake('notes/plan');
+      const before = await s.page('notes/plan');
+      git(s.root, 'mv', 'notes/plan.md', 'notes/plan.MD'); write(s.root, 'notes/a-copy.md', note('Plan', text)); commit(s.root);
+      expect(git(s.root, 'show', '--name-status', '-M', '--format=', 'HEAD')).toContain('notes/plan.md\tnotes/a-copy.md');
+      await s.sync();
+      expect(await s.page('notes/plan')).toEqual(before);
+      expect(await s.page('notes/a-copy')).toMatchObject({ deleted: false, takes: 0 });
+      unlinkSync(join(s.root, 'notes/a-copy.md')); commit(s.root);
+      await s.sync();
+      expect(await s.page('notes/plan')).toEqual(before);
+    });
+
+    for (const [what, body] of [['the same text', text], ['edited text', `${text} Edited in the copy.`]] as const) it(`a copy with the same frontmatter id and ${what} does not take the page of the note`, async () => {
+      const withId = (words: string) => note('Plan', words).replace('type: note', 'type: note\nid: plan-0001');
+      const s = await source(mode, { 'notes/plan.md': withId(text), 'notes/other.md': note('Other', 'Other.') });
+      await s.sync();
+      await s.dbTake('notes/plan');
+      const before = await s.page('notes/plan');
+      git(s.root, 'mv', 'notes/plan.md', 'notes/plan.MD'); write(s.root, 'notes/a-copy.md', withId(body)); commit(s.root);
+      await s.sync();
+      expect(await s.page('notes/plan')).toEqual(before);
+      await s.sync({ full: true });
+      expect(await s.page('notes/plan')).toEqual(before);
+      unlinkSync(join(s.root, 'notes/a-copy.md')); commit(s.root);
+      await s.sync();
+      expect(await s.page('notes/plan')).toEqual(before);
+    });
+
+    it('sparing pages does not let another deletion under the delete limit', async () => {
+      const s = await source(mode, { 'notes/one.md': note('One', text), 'notes/two.md': note('Two', 'Second.'), 'notes/gone.md': note('Gone', 'Gone.'), 'notes/other.md': note('Other', 'Other.') });
+      await s.sync();
+      await engine.setConfig('sync.max_deletes', '2');
+      try {
+        for (const name of ['one', 'two']) git(s.root, 'mv', `notes/${name}.md`, `notes/${name}.MD`);
+        git(s.root, 'rm', '-q', 'notes/gone.md');
+        await s.sync({ workingTree: true });
+        for (const slug of ['notes/one', 'notes/two', 'notes/gone']) expect([slug, (await s.page(slug)).deleted]).toEqual([slug, false]);
+        commit(s.root);
+        await s.sync({ full: true });
+        for (const slug of ['notes/one', 'notes/two', 'notes/gone']) expect([slug, (await s.page(slug)).deleted]).toEqual([slug, false]);
+      } finally { await engine.unsetConfig('sync.max_deletes'); }
+    });
+
+    it('names no file outside the folder being synced or excluded from it, and none at all on a dry run', async () => {
+      const s = await source('classic', { 'notes/here.MD': note('Here', 'Here.'), 'notes/omit.MD': note('Omit', 'Omit.'), 'private/elsewhere.MD': note('Elsewhere', 'Elsewhere.'), 'notes/other.md': note('Other', 'Other.') });
+      const said = await s.sync({ srcSubpath: 'notes', exclude: ['omit.MD'] });
+      expect(said).toContain('Skipped 1 Markdown file(s)');
+      expect(said).toContain('notes/here.MD');
+      const dry = await s.sync({ dryRun: true });
+      expect(dry).toContain('would skip 3 Markdown file(s)');
+      expect(dry).not.toContain('.MD');
     });
 
     it('names the skipped files, not scaffolding or a file sync leaves out anyway, and still deletes the page of a deleted note', async () => {
