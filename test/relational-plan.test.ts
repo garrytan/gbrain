@@ -194,6 +194,28 @@ describe('type nouns and entity names', () => {
     } });
   });
 
+  test('a portfolio complement type constrains the first investment hop', () => {
+    const r = parseRelationalPlan('Who invested in the companies in the portfolio of Alice Example?');
+    expect(r).toMatchObject({ kind: 'plan', plan: {
+      anchor: 'Alice Example',
+      hops: [
+        { linkTypes: ['invested_in', 'led_round'], toward: 'object', nodeType: 'company' },
+        { linkTypes: ['invested_in', 'led_round'], toward: 'subject' },
+      ],
+    } });
+  });
+
+  test('a co-investor complement type constrains the folded first hop', () => {
+    const r = parseRelationalPlan('Who are the co-investors in the companies Erin Example has invested in?');
+    expect(r).toMatchObject({ kind: 'plan', plan: {
+      anchor: 'Erin Example',
+      hops: [
+        { linkTypes: ['invested_in', 'led_round'], toward: 'object', nodeType: 'company' },
+        { linkTypes: ['invested_in', 'led_round'], toward: 'subject' },
+      ],
+    } });
+  });
+
   test('an entity-final type word before a marked passive remains part of the anchor', () => {
     const r = parseRelationalPlan('Acme Company formerly advised by whom, which companies did they found?');
     expect(r).toMatchObject({ kind: 'plan', plan: {

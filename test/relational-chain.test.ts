@@ -137,6 +137,29 @@ describe('runRelationalChain', () => {
     expect(fund.score).toBeLessThan(dave.score);
   });
 
+  test('a company nodeType on the first investment hop excludes shared deals', async () => {
+    for (const [slug, type] of [
+      ['people/eve-example', 'person'], ['people/frank-example', 'person'], ['people/gail-example', 'person'],
+      ['companies/isolated-example', 'company'], ['deals/shared-deal-example', 'deal'],
+    ] as const) {
+      await eng.putPage(slug, { type: type as never, title: slug.split('/')[1], compiled_truth: `${slug} body`, timeline: '' });
+    }
+    await eng.addLink('people/eve-example', 'companies/isolated-example', 'eve backed isolated', 'invested_in', 'markdown');
+    await eng.addLink('people/gail-example', 'companies/isolated-example', 'gail backed isolated', 'invested_in', 'markdown');
+    await eng.addLink('people/eve-example', 'deals/shared-deal-example', 'eve backed the deal', 'invested_in', 'markdown');
+    await eng.addLink('people/frank-example', 'deals/shared-deal-example', 'frank backed the deal', 'invested_in', 'markdown');
+    const firstHop = { linkTypes: linkFamily('invested_in'), toward: 'object' as const };
+    const secondHop = { linkTypes: linkFamily('invested_in'), toward: 'subject' as const };
+    const seed = [await anchor('people/eve-example')];
+    const unconstrained = await runRelationalChain(eng, seed, { hops: [firstHop, secondHop], excludeAnchor: true }, {});
+    const constrained = await runRelationalChain(eng, seed, { hops: [{ ...firstHop, nodeType: 'company' }, secondHop], excludeAnchor: true }, {});
+    const answers = (rows: typeof unconstrained.rows) => rows.filter(r => r.role === 'answer').map(r => r.slug);
+    expect(answers(unconstrained.rows)).toContain('people/frank-example');
+    expect(answers(unconstrained.rows)).toContain('people/gail-example');
+    expect(answers(constrained.rows)).not.toContain('people/frank-example');
+    expect(answers(constrained.rows)).toContain('people/gail-example');
+  });
+
   test('the anchor can be an answer when the plan does not exclude it', async () => {
     const plan: ChainPlan = {
       hops: [{ linkTypes: ['founded'], toward: 'object' }, { linkTypes: linkFamily('invested_in'), toward: 'subject' }],

@@ -318,6 +318,7 @@ export function parseRelationalPlan(query: string, opts: { signatures?: ChainSig
   // Classify every non-relation token; leftovers form the anchor.
   let headType: string | null = null;
   let excludeAnchor = false;
+  const complementTypes: string[] = [];
   const leftover: number[] = [];
   for (let i = 0; i < toks.length; i++) {
     if (used[i] || tenseTok.has(i)) continue;
@@ -357,7 +358,12 @@ export function parseRelationalPlan(query: string, opts: { signatures?: ChainSig
         leftover.push(i);
         continue;
       }
-      if (headType === null && leading) headType = headTypes[l];
+      const explicitHeadNoun = (toks[i - 1]?.lower === 'which' || toks[i - 1]?.lower === 'what') && DO_AUX.has(toks[i + 1]?.lower ?? '');
+      if (explicitHeadNoun && headType !== null && headType !== headTypes[l]) {
+        return { kind: 'unsupported', reason: 'the question has multiple answer types' };
+      }
+      if ((leading || explicitHeadNoun) && headType === null) headType = headTypes[l];
+      else if (!explicitHeadNoun && !complementTypes.includes(headTypes[l])) complementTypes.push(headTypes[l]);
       continue;
     }
     leftover.push(i);
@@ -426,13 +432,36 @@ export function parseRelationalPlan(query: string, opts: { signatures?: ChainSig
   if (prev && last.linkTypes[0] === prev.linkTypes[0] && last.toward !== prev.toward) excludeAnchor = true;
 
   // Type coherence along the chain, then the head noun on the last hop.
+  const landingTypes = (h: ChainHop): Set<string> | null => {
+    const sig = signatures[h.linkTypes[0]];
+    return sig ? new Set(h.toward === 'object' ? sig.object : sig.subject) : null;
+  };
+
+  // A complement noun ("the companies Alice invested in") constrains the
+  // intermediate node it names. Two-hop chains have exactly one intermediate;
+  // in longer chains apply a complement only when exactly one intermediate hop
+  // can produce that type rather than guessing the nested noun phrase order.
+  for (const complementType of complementTypes) {
+    const compatible: number[] = [];
+    for (let i = 0; i < hops.length - 1; i++) {
+      if (landingTypes(hops[i])?.has(complementType)) compatible.push(i);
+    }
+    if (compatible.length === 0) return { kind: 'unsupported', reason: `the question names ${complementType} pages but no chain step returns them` };
+    const index = hops.length === 2 ? 0 : (compatible.length === 1 ? compatible[0] : null);
+    if (index === null) continue;
+    if (hops[index].nodeType && hops[index].nodeType !== complementType) {
+      return { kind: 'unsupported', reason: `the question names both ${hops[index].nodeType} and ${complementType} for one chain step` };
+    }
+    hops[index] = { ...hops[index], nodeType: complementType };
+  }
+
   let types: Set<string> | null = null;
   for (const h of hops) {
     const sig = signatures[h.linkTypes[0]];
     if (!sig) return { kind: 'unsupported', reason: `the relation ${h.linkTypes[0]} has no chain signature` };
     const entry = new Set(h.toward === 'object' ? sig.subject : sig.object);
     if (types && ![...types].some(t => entry.has(t))) return { kind: 'unsupported', reason: 'the relations do not chain (page types disagree)' };
-    types = new Set(h.toward === 'object' ? sig.object : sig.subject);
+    types = h.nodeType ? new Set([h.nodeType]) : new Set(h.toward === 'object' ? sig.object : sig.subject);
   }
   if (headType) {
     if (!types!.has(headType)) return { kind: 'unsupported', reason: `the question asks for ${headType} pages but the last relation returns ${[...types!].join('/')}` };
