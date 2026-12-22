@@ -326,7 +326,7 @@ export async function proveReceiptDescribesReturnedRow(engine: BrainEngine, pref
   const q = <T = Record<string, unknown>>(sql: string, params: unknown[] = []) => engine.executeRaw<T>(sql, params);
   const addSource = async (name: string, commit: string | null = 'rev-row-1'): Promise<string> => {
     const id = `${prefix}-${name}`;
-    await q(`INSERT INTO sources (id, name, local_path, last_commit, last_sync_at) VALUES ($1, $1, '/tmp/' || $1, $2, now())`, [id, commit]);
+    await q(`INSERT INTO sources (id, name, local_path, last_commit, last_sync_at) VALUES ($1, $1, CASE WHEN $2::text IS NOT NULL THEN '/tmp/' || $1 END, $2, now())`, [id, commit]);
     return id;
   };
   const addPage = async (source: string, slug: string, sourcePath: string | null, state: 'live' | 'unindexed' | 'deleted' = 'live'): Promise<number> => {

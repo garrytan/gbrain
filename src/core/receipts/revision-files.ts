@@ -2,13 +2,14 @@
  * What a source's files say at one Git revision, compared with what the brain holds now. A receipt may tie a page to a
  * revision only when the committed file carries the page's current text, and a deletion only when the file is gone from it.
  */
-import { join, relative } from 'node:path';
+import { existsSync, readdirSync } from 'node:fs';
+import { dirname, join, relative } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { readExportPages, readExportWithdrawals, type ExportSnapshot, type ExportWithdrawal } from '../export-snapshot.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { compareInlineExportFile, compareSegmentedExportBlob, isGitCheckout, readBlobs, readHeadTree, type HeadTree, type TreeBlob } from '../persistence/git-gap.ts';
 import { existingHostIdFor } from '../persistence/identity.ts';
-import { getWorktreeBinding } from '../persistence/ownership.ts';
+import { getWorktreeBinding, type WorktreeBinding } from '../persistence/ownership.ts';
 import { SYNC_READ_BOUND } from '../persistence/sync-blobs.ts';
 import { loadSyncEligibility, type SyncEligibility } from '../persistence/sync-discovery.ts';
 import { sameImageBytes } from '../persistence/sync-image.ts';
@@ -25,10 +26,12 @@ export type FileMismatch =
   | 'file_not_comparable'
   /** The brain dropped the page, but the revision still holds its file. */
   | 'file_still_in_revision'
-  /** This machine has no checkout of the source. */
+  /** This machine has no checkout of the source, and nothing shows that the source has no Git. */
   | 'no_checkout'
   /** The source has a Git checkout, but no commit of it has been synced. */
   | 'no_synced_commit'
+  /** The source has no Git, and gbrain left the page's file with other text because it held an edit of its own. */
+  | 'file_not_written'
   /** The checkout does not have the commit. */
   | 'revision_not_readable';
 
@@ -37,6 +40,25 @@ type PageFile = Pick<PageReceiptRow, 'id' | 'slug' | 'source_path'>;
 const BATCH_PAGES = 256;
 const BATCH_BYTES = 64 * 1024 * 1024;
 const MARKDOWN = /\.mdx?$/i;
+
+/** Settings that say a source came from Git, or that a restore cut it off from its files. */
+const FILES_ELSEWHERE = ['remote_url', 'managed_clone', 'url_clone', 'restore_detached'] as const;
+
+/** Whether a source that never synced a commit clearly has no Git: a plain folder with files in it, or a source that names no folder and shows no sign of having had one. */
+function hasNoGit(root: string | null, config: Record<string, unknown>, binding: WorktreeBinding | null): boolean {
+  if (config.canonical === 'git' || binding?.git_durability === 'enabled' || FILES_ELSEWHERE.some((key) => config[key])) return false;
+  if (!root) return binding === null && !config.slug_root_mode;
+  for (let dir = root; ; dir = dirname(dir)) {
+    if (existsSync(join(dir, '.git'))) return false;
+    if (dirname(dir) === dir) break;
+  }
+  try {
+    return readdirSync(root).length > 0;
+  } catch {
+    // silent-read-ok: a folder that is missing or cannot be read proves nothing, and the receipt says no_checkout.
+    return false;
+  }
+}
 
 export class RevisionFiles {
   private withdrawals: ExportWithdrawal[] | undefined;
@@ -55,9 +77,13 @@ export class RevisionFiles {
   static async open(engine: BrainEngine, source: SourceReceiptRow): Promise<RevisionFiles | FileMismatch | null> {
     const binding = await getWorktreeBinding(engine, source.id, existingHostIdFor(engine));
     const root = binding?.local_path ? join(binding.local_path, binding.relative_path ?? '') : source.local_path;
-    const checkout = Boolean(root) && isGitCheckout(root!);
-    if (source.last_commit === null) return checkout ? 'no_synced_commit' : null;
-    if (!root || !checkout) return 'no_checkout';
+    if (source.last_commit === null) {
+      // The default source may record no folder of its own and use the brain's.
+      const folder = root || (source.id === 'default' ? await engine.getConfig('sync.repo_path') : null);
+      if (folder && isGitCheckout(folder)) return 'no_synced_commit';
+      return hasNoGit(folder, source.config ?? {}, binding) ? null : 'no_checkout';
+    }
+    if (!root || !isGitCheckout(root)) return 'no_checkout';
     const tree = await readHeadTree(root, source.last_commit);
     if (!tree?.commit) return 'revision_not_readable';
     const eligibility = await loadSyncEligibility(engine, { root, gitRoot: tree.gitRoot, sourceId: source.id, source: { last_commit: tree.commit, config: source.config ?? {} } });

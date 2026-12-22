@@ -1,5 +1,5 @@
 /**
- * SQL read primitives for Revision Delivery Receipt v1.2 (engine-sql module).
+ * SQL read primitives for Revision Delivery Receipt v1.3 (engine-sql module).
  * Zero schema migrations: probes existing pages, sources, content_chunks,
  * timeline_entries, links, takes, facts, raw_data, page_purges, op_checkpoints,
  * write_gate_holds, persistence_requests, persistence_effects, page_generation_clock,
@@ -47,8 +47,10 @@ export interface ChunkEvidenceRow {
   embedded_chunks: number;
   /** Those whose vector came from other text. */
   stale_embedded_chunks: number;
-  /** Those whose vector is not shown to come from the current model; an image vector records no model, so it is always one. */
+  /** Those whose vector is not shown to come from the current model: an image vector records no model, and one with no date was cleared or replaced in another column. */
   other_model_chunks: number;
+  /** Text chunks that also have a vector in a built-in image column, so their model may describe that one. */
+  other_column_chunks: number;
   latest_model: string | null;
   stale_embed_hash: string | null;
 }
@@ -232,16 +234,23 @@ export async function readSourcePagesForReceiptSql(
   return { rows, totalMatching };
 }
 
+const DROPPED_COLUMN = 'a dropped column';
+
 /**
  * The columns that keep a brain from proving its embeddings. A chunk records one model for all its text vectors, so only
  * the built-in column can be tied to a model, and only while no other text column exists, searches read it and nothing
- * redefines it. `local` is what this process loaded; the brain's own settings are read here.
+ * redefines it. A column dropped after the built-in one was made counts too: Postgres keeps its place, storage and width
+ * but not its type or name. A restore from a database dump loses that trace. `local` is what this process loaded; the
+ * brain's own settings are read here.
  */
 export async function readCustomEmbeddingColumnsSql(engine: BrainEngine, local: { search_embedding_column?: string; embedding_columns?: Record<string, unknown> } | undefined): Promise<string[]> {
   const rows = await engine.executeRaw<{ kind: string; value: string }>(
     `SELECT 'column' AS kind, a.attname::text AS value FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid
      WHERE a.attrelid = 'content_chunks'::regclass AND NOT a.attisdropped AND t.typname IN ('vector', 'halfvec')
        AND a.attname NOT IN ('embedding', 'embedding_image', 'embedding_multimodal')
+     UNION ALL SELECT 'column', '${DROPPED_COLUMN}' WHERE EXISTS (
+       SELECT 1 FROM pg_attribute a WHERE a.attrelid = 'content_chunks'::regclass AND a.attisdropped AND a.attlen = -1 AND (a.attstorage = 'e' OR a.atttypmod > 0)
+         AND a.attnum > (SELECT e.attnum FROM pg_attribute e WHERE e.attrelid = a.attrelid AND e.attname = 'embedding'))
      UNION ALL SELECT key, value FROM config WHERE key IN ('search_embedding_column', 'embedding_columns')`,
   );
   const names = new Set<string>();
@@ -279,7 +288,8 @@ export async function readChunkEvidenceByPageIdsSql(
             count(*) FILTER (WHERE (cc.embedding IS NOT NULL OR ${image})
               AND (cc.embedded_text_hash <> md5(cc.chunk_text) OR (cc.embedded_text_hash IS NULL AND cc.modality <> 'image')))::text AS stale_embedded_chunks,
             count(*) FILTER (WHERE (cc.embedding IS NOT NULL OR ${image})
-              AND NOT (cc.modality <> 'image' AND ${current}))::text AS other_model_chunks,
+              AND NOT (cc.modality <> 'image' AND cc.embedded_at IS NOT NULL AND ${current}))::text AS other_model_chunks,
+            count(*) FILTER (WHERE cc.modality <> 'image' AND (cc.embedding_image IS NOT NULL OR cc.embedding_multimodal IS NOT NULL))::text AS other_column_chunks,
             max(cc.model) AS latest_model,
             min(cc.embedded_text_hash) FILTER (
               WHERE cc.embedded_text_hash IS NOT NULL AND cc.embedded_text_hash <> md5(cc.chunk_text)
@@ -299,6 +309,7 @@ export async function readChunkEvidenceByPageIdsSql(
         embedded_chunks: Number(r.embedded_chunks),
         stale_embedded_chunks: Number(r.stale_embedded_chunks),
         other_model_chunks: Number(r.other_model_chunks),
+        other_column_chunks: Number(r.other_column_chunks),
         latest_model: r.latest_model ?? null,
         stale_embed_hash: r.stale_embed_hash ?? null,
       },
@@ -318,6 +329,15 @@ export async function readNeedsRederivePageIdsSql(
   );
   for (const r of rows) out.add(Number(r.derived_id));
   return out;
+}
+
+/** Those of a source's pages whose chunks gbrain will rebuild: one queued after a change that leaves the page's text alone, such as its trust tier, included. */
+export async function readPagesAwaitingRebuildSql(engine: BrainEngine, sourceIncarnation: string, pageIds: number[]): Promise<Set<number>> {
+  const queued = await engine.executeRaw<{ id: number }>(
+    `SELECT p.id FROM pages p JOIN page_projection_jobs j ON j.source_incarnation = $1::uuid AND j.slug = p.slug WHERE p.id = ANY($2::int[])`,
+    [sourceIncarnation, pageIds],
+  );
+  return new Set([...(await readNeedsRederivePageIdsSql(engine, pageIds)), ...queued.map((row) => Number(row.id))]);
 }
 
 /**
@@ -397,6 +417,21 @@ export interface PageFileRow {
 
 export async function readSourcePageFilesSql(engine: BrainEngine, sourceId: string): Promise<PageFileRow[]> {
   return engine.executeRaw<PageFileRow>(`SELECT id, slug, source_path, deleted_at IS NOT NULL AS deleted FROM pages WHERE source_id = $1 ORDER BY id`, [sourceId]);
+}
+
+/**
+ * Those of the given pages whose file gbrain left alone while it changed their text, because the file held an edit of its
+ * own, and which have not changed since. An effect lists at most 100 such pages; one with a full list may have left any
+ * of its pages.
+ */
+export async function readUnwrittenFilePageIdsSql(engine: BrainEngine, sourceId: string, sourceIncarnation: string, pageIds: number[]): Promise<number[]> {
+  const q = renderFragment(sqlFragment`SELECT DISTINCT p.id FROM persistence_effects pe JOIN persistence_requests pr ON pr.id = pe.request_id
+       JOIN pages p ON p.source_id = pr.source_id AND p.id = ANY(${pageIds}::int[])
+     WHERE pr.source_id = ${sourceId} AND pr.source_incarnation = ${sourceIncarnation}::uuid AND jsonb_typeof(pe.data->'skipped') = 'array'
+       AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(${EFFECT_TARGETS}) t WHERE t->>'slug' = p.slug AND t->>'revision' <> p.knowledge_revision::text)
+       AND (EXISTS (SELECT 1 FROM jsonb_array_elements(pe.data->'skipped') k WHERE k->>'slug' = p.slug)
+         OR (jsonb_array_length(pe.data->'skipped') >= 100 AND EXISTS (SELECT 1 FROM jsonb_array_elements(${EFFECT_TARGETS}) t WHERE t->>'slug' = p.slug)))`);
+  return (await engine.executeRaw<{ id: number }>(q.text, q.params)).map((row) => Number(row.id));
 }
 
 /** Those of `slugs` whose latest Git effect ended without a commit, newest first, with the reason gbrain recorded. */
@@ -479,7 +514,7 @@ export async function probeDeletedDerivedViewsSql(
   };
 }
 
-const UNBOUND_HOLD_PATH = 'unbound-hold';
+export const UNBOUND_HOLD_PATH = 'unbound-hold';
 
 /** The pages a sync hold's details name beside its own path and slug: the claimants, twins or rename source it is about. */
 function pagesNamedBySyncHold(meta: Record<string, unknown> | null): { ids: unknown[]; slugs: string[]; paths: string[] } {
@@ -492,6 +527,17 @@ function pagesNamedBySyncHold(meta: Record<string, unknown> | null): { ids: unkn
     slugs: [...strings(meta?.canonical_slug), ...strings(meta?.identity_slugs), ...strings(meta?.legacy_slugs), ...claimants.flatMap((c) => strings(c.slug)), ...renames.flatMap((r) => strings(r.slug))],
     paths: [...strings(meta?.identity_paths), ...renames.flatMap((r) => strings(r.sourcePath))],
   };
+}
+
+/** Where the rename record leads from each slug a connector holds: the slugs, its own included, and the pages now at them. */
+export async function readHeldSlugReachSql(engine: BrainEngine, sourceId: string, slugs: string[]): Promise<Map<string, { slugs: string[]; page_ids: string[] }>> {
+  if (slugs.length === 0) return new Map();
+  const q = renderFragment(sqlFragment`SELECT h.slug,
+            ARRAY(${trustedSql(holdReachCte('h'))} SELECT s FROM reach) AS slugs,
+            ARRAY(${trustedSql(holdReachCte('h'))} SELECT p.id::text FROM reach r JOIN pages p ON p.source_id = h.source_id AND p.slug = r.s) AS page_ids
+     FROM (SELECT ${sourceId}::text AS source_id, unnest(${slugs}::text[]) AS slug) h`);
+  const rows = await engine.executeRaw<{ slug: string; slugs: string[]; page_ids: string[] }>(q.text, q.params);
+  return new Map(rows.map((row) => [row.slug, row]));
 }
 
 export async function readSourceHoldsSql(
@@ -633,24 +679,27 @@ export async function readWriteRequestAndEffectsSql(
   return { request: req, effects, ambiguous: false };
 }
 
+/** The pages an effect covers beside its request's own page: a fact withdrawn or purged from several pages is one effect. */
+const EFFECT_TARGETS = trustedSql(`CASE WHEN jsonb_typeof(pe.data->'targets') = 'array' THEN pe.data->'targets' ELSE '[]'::jsonb END`);
+
 export async function readSourcePendingOrFailedEffectsSql(
   engine: BrainEngine,
   sourceId: string,
   sourceIncarnation: string,
   slugs: string[] | null,
 ): Promise<PersistenceEffectRow[]> {
-  return engine.executeRaw<PersistenceEffectRow>(
-    `SELECT pe.kind, pe.state, pe.revision::text AS revision, pe.error_code, pe.updated_at::text AS updated_at
+  const named = slugs && slugs.length > 0 ? slugs : null;
+  const q = renderFragment(sqlFragment`SELECT pe.kind, pe.state, pe.revision::text AS revision, pe.error_code, pe.updated_at::text AS updated_at
      FROM persistence_effects pe
      JOIN persistence_requests pr ON pr.id = pe.request_id
-     WHERE pr.source_id = $1
-       AND pr.source_incarnation = $2::uuid
+     WHERE pr.source_id = ${sourceId}
+       AND pr.source_incarnation = ${sourceIncarnation}::uuid
        AND pe.state <> 'committed'
        AND NOT (pe.data ? 'settled')
-       AND ($3::text[] IS NULL OR pr.slug = ANY($3::text[]))
-     ORDER BY pe.updated_at DESC`,
-    [sourceId, sourceIncarnation, slugs && slugs.length > 0 ? slugs : null],
-  );
+       AND (${named}::text[] IS NULL OR pr.slug = ANY(${named}::text[]) OR pe.data ? 'source_scan' OR EXISTS (
+         SELECT 1 FROM jsonb_array_elements(${EFFECT_TARGETS}) t WHERE t->>'slug' = ANY(${named}::text[])))
+     ORDER BY pe.updated_at DESC`);
+  return engine.executeRaw<PersistenceEffectRow>(q.text, q.params);
 }
 
 export interface ReplayTarget {

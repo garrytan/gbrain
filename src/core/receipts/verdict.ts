@@ -1,6 +1,6 @@
 /**
  * Pure fail-closed validator and verdict evaluator for gbrain.revision_receipt.v1
- * (contract_revision '1.2'). Zero I/O or engine dependencies.
+ * (contract_revision '1.3'). Zero I/O or engine dependencies.
  */
 import {
   REVISION_RECEIPT_CONTRACT_REVISION,
@@ -11,6 +11,7 @@ import {
   type RevisionEffectName,
   type RevisionReceipt,
   type RevisionReceiptPathEntry,
+  type RevisionReceiptPathSet,
 } from './types.ts';
 
 const EFFECT_NAMES: readonly RevisionEffectName[] = [
@@ -199,6 +200,14 @@ export function validateRevisionReceiptShape(
   return violations;
 }
 
+/**
+ * Whether what a receipt says it covers cannot be what its entries list. A receipt for a whole source lists the pages it
+ * found, so it never has an absent one: that is a name somebody asked for. One for named paths names at least one.
+ */
+function coversContradictsPaths(receipt: Pick<RevisionReceipt, 'path_set' | 'paths'>): boolean {
+  return receipt.path_set?.covers === 'whole_source' ? receipt.paths.some((entry) => entry.status === 'absent') : receipt.paths.length === 0;
+}
+
 export interface VerdictEvaluation {
   verdict: ReceiptVerdict;
   verified_complete: boolean;
@@ -206,10 +215,12 @@ export interface VerdictEvaluation {
 }
 
 /**
- * Deterministic fail-closed verdict evaluation matching v1.2 canonical contract.
+ * Deterministic fail-closed verdict evaluation matching the v1.3 canonical contract. A reader passes the coverage it asked
+ * for, and a receipt that speaks for something else is refused.
  */
 export function evaluateRevisionReceipt(
   receipt: Omit<RevisionReceipt, 'verdict' | 'verified_complete'> | RevisionReceipt,
+  askedFor?: RevisionReceiptPathSet['covers'],
 ): VerdictEvaluation {
   const failClosedReasons: string[] = [];
   const incompleteReasons: string[] = [];
@@ -218,6 +229,12 @@ export function evaluateRevisionReceipt(
     failClosedReasons.push(`shape_violation: ${v}`);
   }
 
+  if (askedFor !== undefined && receipt.path_set?.covers !== askedFor) {
+    failClosedReasons.push('path_set_covers_mismatch');
+  }
+  if (coversContradictsPaths(receipt)) {
+    failClosedReasons.push('path_set_covers_contradicts_paths');
+  }
   if (receipt.expected_brain_id !== null && receipt.brain_id !== receipt.expected_brain_id) {
     failClosedReasons.push('brain_id_mismatch');
   }
@@ -350,5 +367,5 @@ export function evaluateRevisionReceipt(
  * for those paths only. A copy that lost `path_set.covers` on the way proves nothing.
  */
 export function provesWholeSource(receipt: RevisionReceipt): boolean {
-  return receipt.path_set.covers === 'whole_source' && evaluateRevisionReceipt(receipt).verified_complete;
+  return evaluateRevisionReceipt(receipt, 'whole_source').verified_complete;
 }

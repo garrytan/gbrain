@@ -1,11 +1,11 @@
 /**
  * Engine-neutral Revision Delivery Receipt contract (gbrain.revision_receipt.v1,
- * contract_revision '1.2') and idempotent effect replay types.
+ * contract_revision '1.3') and idempotent effect replay types.
  */
 import type { GBrainConfig } from '../config.ts';
 
 export const REVISION_RECEIPT_SCHEMA_VERSION = 'gbrain.revision_receipt.v1' as const;
-export const REVISION_RECEIPT_CONTRACT_REVISION = '1.2' as const;
+export const REVISION_RECEIPT_CONTRACT_REVISION = '1.3' as const;
 
 export type CallerRole = 'owner' | 'member' | 'collaborator' | 'world' | 'service';
 export type AuthorityMode = 'read_only' | 'mutate';

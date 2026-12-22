@@ -6,10 +6,12 @@
 import { describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
-import type { OperationContext } from '../src/core/operations.ts';
+import { runSchemaTransition } from '../src/core/embedding-migration.ts';
+import { operationsByName, type OperationContext } from '../src/core/operations.ts';
+import { drainProjections } from '../src/core/page-state/projections.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
@@ -17,6 +19,7 @@ import { replayRevisionEffects } from '../src/core/receipts/replay-plan.ts';
 import { buildReceiptWithPages, buildRevisionReceipt } from '../src/core/receipts/sql-adapter.ts';
 import type { RevisionReceiptRequest } from '../src/core/receipts/types.ts';
 import { provesWholeSource } from '../src/core/receipts/verdict.ts';
+import { setRowTier } from '../src/core/trust/page-handlers.ts';
 import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 
@@ -463,6 +466,93 @@ for (const backend of testBackends()) {
         expect([(await replay('docs/plan')).executed_count, await jobs()]).toEqual([1, [{ slug: 'docs/plan' }]]);
       }, 'docs', async ({ engine }) => void (await engine.executeRaw(`UPDATE sources SET config = config || '{"slug_root_mode":"git-root"}'::jsonb WHERE id = 'default'`))), 120_000);
 
+    test('a source that never synced a commit counts as having no Git only when that is clear', () =>
+      brain({ 'docs/plan.md': note('Outer', 'The outer plan.'), 'docs/docs/plan.md': note('Inner', 'The inner plan.') }, async ({ engine, root }) => {
+        const jobs = () => engine.executeRaw(`SELECT slug FROM page_projection_jobs`);
+        const replay = (path: string) => replayRevisionEffects(engine, { source_id: 'default', paths: [path], effects: ['index'], dry_run: false, caller: { principals: ['owner:local'], role: 'owner', remote: false } });
+        const [{ config: kept }] = (await engine.executeRaw<{ config: object }>(`SELECT config FROM sources WHERE id = 'default'`)) as [{ config: object }];
+        const set = (local_path: string | null, config: object = {}) => direct(engine, `UPDATE sources SET last_commit = NULL, local_path = $1, config = $2::text::jsonb WHERE id = 'default'`, [local_path, JSON.stringify(config)]);
+        const unproven: Awaited<ReturnType<typeof summary>> = { verdict: 'incomplete', git: ['pending', 'no_checkout'], paths: [['docs/plan.md', 'indexed', false, 'no_checkout']] };
+        const proven: typeof unproven = { verdict: 'pass', git: ['not_applicable', null], paths: [['docs/plan.md', 'indexed', true, null]] };
+        const ask = () => summary(engine, ['docs/plan.md']);
+        const folder = join(root, 'docs');
+
+        await set(folder, kept);
+        renameSync(root, `${root}-moved`);
+        expect(await ask()).toEqual(unproven);
+        await direct(engine, `UPDATE pages SET text_projection_revision = NULL`);
+        const refused = await replay('docs/plan.md');
+        expect([refused.refusal_reason, refused.executed_count, await jobs()]).toEqual(['path_unchecked_use_slug', 0, []]);
+        mkdirSync(folder, { recursive: true });
+        expect(await ask()).toMatchObject({ verdict: 'incomplete', git: ['pending', 'no_checkout'] });
+        rmSync(root, { recursive: true });
+        renameSync(`${root}-moved`, root);
+        await direct(engine, `UPDATE pages SET text_projection_revision = knowledge_revision`);
+
+        await set(null);
+        expect(await ask()).toEqual({ ...unproven, git: ['pending', 'no_synced_commit'], paths: [['docs/plan.md', 'indexed', false, 'no_synced_commit']] });
+        await direct(engine, `DELETE FROM persistence_source_bindings WHERE source_id = 'default'`);
+        await set(null);
+        expect(await ask()).toEqual(proven);
+        for (const sign of [{ canonical: 'git' }, { remote_url: 'https://example.invalid/notes.git' }, { restore_detached: 'restore-1' }, { slug_root_mode: 'git-root' }]) {
+          await set(null, sign);
+          expect(await ask()).toEqual(unproven);
+        }
+        await set(null);
+        await engine.setConfig('sync.repo_path', folder);
+        expect((await ask()).git).toEqual(['pending', 'no_synced_commit']);
+        await engine.unsetConfig('sync.repo_path');
+
+        const plain = `${root}-plain`;
+        write(plain, 'docs/plan.md', PLAIN['notes/plan.md']);
+        await set(plain);
+        expect(await ask()).toEqual(proven);
+        mkdirSync(join(plain, '.git'));
+        expect(await ask()).toEqual(unproven);
+      }, 'docs', async ({ engine }) => void (await engine.executeRaw(`UPDATE sources SET config = config || '{"slug_root_mode":"git-root"}'::jsonb WHERE id = 'default'`))), 120_000);
+
+    test('a page whose chunks are queued to be rebuilt is not proven until they are', () =>
+      brain(PLAIN, async ({ engine }) => {
+        const [page] = await engine.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE slug = 'notes/plan'`);
+        const proven = [['notes/plan.md', 'indexed', true, null]];
+        expect(await summary(engine, ['notes/plan.md'])).toMatchObject({ verdict: 'pass', paths: proven });
+        await setRowTier(engine, { table: 'pages', id: Number(page!.id), sourceId: 'default', tier: 'external_untrusted', note: { reason: 'example' } });
+        expect(await engine.executeRaw(`SELECT slug, reason FROM page_projection_jobs`)).toEqual([{ slug: 'notes/plan', reason: 'trust_tier_changed' }]);
+        expect(await summary(engine, ['notes/plan.md'])).toMatchObject({ verdict: 'incomplete', paths: [['notes/plan.md', 'embedding_pending', true, 'index_stale']] });
+        expect((await summary(engine, ['notes/kept.md'])).verdict).toBe('pass');
+        await drainProjections(engine, { limit: 10 });
+        expect(await summary(engine, ['notes/plan.md'])).toMatchObject({ verdict: 'pass', paths: proven });
+      }), 120_000);
+
+    test('a page that a purge of a shared fact also changed waits for its file, and stays unproven when gbrain leaves that file alone', async () => {
+      const person = (title: string) => `---\ntype: person\ntitle: ${title}\n---\n\n${title} body.\n\n## Facts\n\n<!--- gbrain:facts:begin -->
+| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | Keeps a synthetic blue bicycle | fact | 1.0 | world | high | 2026-01-01 |  | test |  |
+<!--- gbrain:facts:end -->\n`;
+      const [alice, bob] = ['people/alice-example', 'people/bob-example'] as const;
+      await managedBrain(async ({ engine, ctx, root }) => {
+        for (const [slug, title] of [[alice, 'Alice Example'], [bob, 'Bob Example']] as const) {
+          const out = await submitPageMutation(ctx, { operation: 'put_page', params: { slug, content: person(title), request_id: randomUUID() }, waitMs: 30_000 });
+          expect(out.state).toBe('committed');
+        }
+        await settle(engine);
+        expect((await summary(engine, [bob])).verdict).toBe('pass');
+        appendFileSync(join(root, `${bob}.md`), '\nA note its owner added.\n');
+        const [fact] = await engine.executeRaw<{ id: number }>(`SELECT id FROM facts WHERE source_markdown_slug = $1`, [alice]);
+        const purge = (params: Record<string, unknown>) => operationsByName.purge_fact!.handler(ctx, { id: Number(fact!.id), source_id: 'default', all_subjects: true, ...params }) as Promise<{ confirm_token: string; expected_revision: string }>;
+        const preview = await purge({ dry_run: true });
+        await purge({ confirm: preview.confirm_token, expected_revision: preview.expected_revision, request_id: randomUUID() });
+        await drainProjections(engine, {});
+        await direct(engine, `UPDATE persistence_effects SET state = 'queued' WHERE kind = 'git' AND data ? 'targets'`);
+        for (const slug of [alice, bob]) expect(await summary(engine, [slug])).toMatchObject({ verdict: 'incomplete', git: ['pending', null] });
+        await settle(engine);
+        expect(readFileSync(join(root, `${bob}.md`), 'utf8')).toContain('blue bicycle');
+        expect(await summary(engine, [bob])).toMatchObject({ verdict: 'incomplete', paths: [[bob, 'indexed', false, 'file_not_written']] });
+        expect((await summary(engine, [alice])).verdict).toBe('pass');
+      }, { databaseUrl: backend === 'postgres' ? requirePostgresTestDatabase() : undefined });
+    }, 120_000);
+
     test('two live pages recorded for one file are refused by path, and only a caller who may see them learns their slugs', () =>
       brain(PLAIN, async ({ engine }) => {
         const [index] = await engine.executeRaw<{ def: string }>(`SELECT indexdef AS def FROM pg_indexes WHERE indexname = 'pages_live_origin_key'`);
@@ -524,7 +614,43 @@ for (const backend of testBackends()) {
         } finally {
           await engine.executeRaw(`ALTER TABLE content_chunks DROP COLUMN embedding_next`);
         }
+        expect(await embed(signature)).toEqual(custom);
+        await engine.executeRaw(`ALTER TABLE content_chunks RENAME COLUMN embedding TO embedding_old`);
+        await engine.executeRaw(`ALTER TABLE content_chunks ADD COLUMN embedding vector(${dims})`);
+        await direct(engine, `UPDATE content_chunks SET embedding = embedding_old`);
+        await engine.executeRaw(`ALTER TABLE content_chunks DROP COLUMN embedding_old`);
         expect(await embed(signature)).toEqual(current);
+      }), 120_000);
+
+    test('a vector does not count once text vectors went to a built-in image column', () =>
+      brain(PLAIN, async ({ engine }) => {
+        const [{ dims }] = (await engine.executeRaw<{ dims: number }>(`SELECT atttypmod AS dims FROM pg_attribute WHERE attrelid = 'content_chunks'::regclass AND attname = 'embedding_multimodal'`)) as [{ dims: number }];
+        for (const index of await runSchemaTransition(engine, dims)) await engine.executeRaw(index.def);
+        const [older, newer] = ['provider-a:model-a', 'provider-b:model-b'] as const;
+        const embed = async (model: string) => {
+          const { receipt: r, notes } = await buildReceiptWithPages(engine, { source_id: 'default', paths: ['notes/plan.md'], embedding_enabled: true, embedding_signature: `${model}:${dims}`, caller: { principals: ['owner:local'], role: 'owner', remote: false } });
+          return [r.verdict, r.paths[0]!.status, r.paths[0]!.reason_code, r.effects.embed.error_code, r.paths[0]!.replay_eligible, notes.map((n) => n.split(':')[0])];
+        };
+        const store = async (model: string) => {
+          const chunks = await engine.getChunks('notes/plan', { sourceId: 'default' });
+          const embedding = new Float32Array(dims).fill(model === older ? 1 : 2);
+          await engine.upsertChunks('notes/plan', chunks.map(({ chunk_index, chunk_text, chunk_source }) => ({ chunk_index, chunk_text, chunk_source, model, embedding })), { sourceId: 'default' });
+          await direct(engine, `UPDATE pages SET text_projection_revision = knowledge_revision WHERE slug = 'notes/plan'`);
+        };
+        await store(older);
+        expect(await embed(older)).toEqual(['pass', 'embedding_complete', null, null, false, ['Embedding evidence relies on the current table layout']]);
+        const inImageColumn = async (run: () => Promise<unknown>) => {
+          await engine.setConfig('embedding_columns', JSON.stringify({ embedding_multimodal: { provider: newer, dimensions: dims, type: 'vector' } }));
+          await engine.setConfig('search_embedding_column', 'embedding_multimodal');
+          await run();
+          await engine.unsetConfig('search_embedding_column');
+          await engine.unsetConfig('embedding_columns');
+        };
+        await inImageColumn(() => store(newer));
+        expect(await embed(newer)).toEqual(['incomplete', 'embedding_pending', 'custom_embedding_column', 'custom_embedding_column', false, ['Embeddings cannot be proven for pages whose text also has a vector in embedding_image or embedding_multimodal']]);
+        await direct(engine, `UPDATE pages SET embedding_signature = $1 WHERE slug = 'notes/plan'`, [`${newer}:${dims}`]);
+        await inImageColumn(() => engine.invalidateStaleSignatureEmbeddings({ signature: `provider-c:model-c:${dims}` }));
+        expect(await embed(newer)).toEqual(['incomplete', 'embedding_pending', 'embed_model_not_current', null, true, []]);
       }), 120_000);
   });
 }

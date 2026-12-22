@@ -1,7 +1,7 @@
 /**
- * Revision delivery receipt v1.2 contract + PGLite SQL adapter + idempotent replay tests.
+ * Revision delivery receipt v1.3 contract + PGLite SQL adapter + idempotent replay tests.
  * Covers T-RC-1 through T-RC-5:
- * - T-RC-1: Canonical v1.2 verdict & shape validation (all 10 positive/negative cases + version/zero-oracle guardrails)
+ * - T-RC-1: Canonical v1.3 verdict & shape validation (all 10 positive/negative cases + version/zero-oracle guardrails)
  * - T-RC-2: Live PGLite SQL adapter (indexed keyless vs embedding_complete vs stale embed vs pending)
  * - T-RC-3: Authorized deletion proof with all 6 derived_views_cleared flags incl. raw_data
  * - T-RC-4: Unauthorized / cross-scope fail-closed zero-oracle (applied_evidence=null, deletion_proof=null, write_request_id=null)
@@ -141,7 +141,7 @@ function basePassReceipt(overrides: Partial<RevisionReceipt> = {}): RevisionRece
   };
 }
 
-describe('T-RC-1: v1.2 canonical receipt verdict and structural invariants', () => {
+describe('T-RC-1: v1.3 canonical receipt verdict and structural invariants', () => {
   test('POS-1: exhaustive live pass with nested applied_evidence and loops=not_applicable', () => {
     const r = basePassReceipt();
     expect(validateRevisionReceiptShape(r)).toEqual([]);
@@ -216,6 +216,26 @@ describe('T-RC-1: v1.2 canonical receipt verdict and structural invariants', () 
         expect(evaluateRevisionReceipt(copy)).toMatchObject({ verdict: 'fail_closed', verified_complete: false });
         expect(provesWholeSource(copy)).toBe(false);
       }
+    }
+  });
+
+  test('NEG-1d: a receipt that covers something other than was asked for, contradicts its own list, or follows the previous contract is refused', () => {
+    const named = basePassReceipt();
+    const whole = basePassReceipt({ path_set: { ...named.path_set, covers: 'whole_source' } });
+    expect([evaluateRevisionReceipt(named, 'named_paths').verdict, evaluateRevisionReceipt(whole, 'whole_source').verdict]).toEqual(['pass', 'pass']);
+    for (const ev of [evaluateRevisionReceipt(named, 'whole_source'), evaluateRevisionReceipt(whole, 'named_paths')]) {
+      expect([ev.verdict, ev.reasons]).toEqual(['fail_closed', ['path_set_covers_mismatch']]);
+    }
+
+    const empty = { ...named.path_set, requested_count: 0, returned_count: 0 };
+    const absent = { ...named.paths[0]!, status: 'absent' as const, page_id: null, revision_matched: false, applied_evidence: null };
+    expect(evaluateRevisionReceipt(basePassReceipt({ path_set: empty, paths: [] }))).toMatchObject({ verdict: 'fail_closed', reasons: ['path_set_covers_contradicts_paths'] });
+    expect(evaluateRevisionReceipt(basePassReceipt({ path_set: whole.path_set, paths: [absent] }))).toMatchObject({ verdict: 'fail_closed', reasons: ['path_set_covers_contradicts_paths'] });
+    expect(evaluateRevisionReceipt(basePassReceipt({ paths: [absent] })).verdict).toBe('incomplete');
+
+    for (const contract_revision of ['1.2', '1.4', null, undefined]) {
+      const ev = evaluateRevisionReceipt({ ...named, contract_revision } as unknown as RevisionReceipt);
+      expect([ev.verdict, ev.reasons]).toEqual(['fail_closed', ["shape_violation: contract_revision must be '1.3'"]]);
     }
   });
 

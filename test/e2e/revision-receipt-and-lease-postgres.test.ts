@@ -1,5 +1,5 @@
 /**
- * T-PG-1: Live PostgreSQL E2E proving revision receipts (v1.2), deletion proofs
+ * T-PG-1: Live PostgreSQL E2E proving revision receipts (v1.3), deletion proofs
  * with all 6 derived views incl. raw_data, unauthorized zero-oracle, MonotonicLease
  * split-brain fencing under concurrency, JobEffectCheckpoint crash recovery, and
  * MinionQueue claim_generation + child_done deduplication.
@@ -10,6 +10,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { hasDatabase, setupDB, teardownDB } from './helpers.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
+import { runSchemaTransition } from '../../src/core/embedding-migration.ts';
 import { buildRevisionReceipt, replayRevisionEffects } from '../helpers/committed-source.ts';
 import { MonotonicLease } from '../../src/core/work-lease/monotonic-lease.ts';
 import { JobEffectCheckpoint } from '../../src/core/work-lease/effect-checkpoint.ts';
@@ -24,6 +25,9 @@ describe.skipIf(!hasDatabase)('T-PG-1: live Postgres revision receipts and monot
 
   beforeAll(async () => {
     engine = await setupDB();
+    // Files that share this database add and drop vector columns, and a dropped one leaves embeddings unprovable. Remaking the built-in column clears that trace.
+    const [{ dims }] = (await engine.executeRaw<{ dims: number }>(`SELECT atttypmod AS dims FROM pg_attribute WHERE attrelid = 'content_chunks'::regclass AND attname = 'embedding'`)) as [{ dims: number }];
+    for (const index of await runSchemaTransition(engine, dims)) await engine.executeRaw(index.def);
     await engine.executeRaw(`UPDATE sources SET last_commit = 'rev-pg-500', last_sync_at = now() WHERE id = 'default'`);
     brainId = (await engine.readPersistenceBrainId()) ?? '';
     expect(brainId.length).toBeGreaterThan(0);
