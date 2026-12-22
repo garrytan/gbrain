@@ -195,6 +195,20 @@ for (const backend of testBackends()) for (const shape of ['managed', 'classic']
     expect(await b.recalled()).toEqual([NEW, MOVED, TRIP].sort());
   });
 
+  if (shape === 'managed') brain('a purge and a correction that land together leave no purged text in the group that is saved again', async b => {
+    await corrected(b);
+    await b.note(MARCH, `${HOME}. Later.`, [HOME]);
+    await b.engine.setConfig('facts.default_visibility', 'private');
+    const bikes = 'Alice Example keeps two old bicycles', cello = 'Alice Example plays the cello';
+    await b.whileSaving(async () => {
+      await b.correctedRow(HOME, MOVED);
+      await b.tombstone(bikes, randomUUID(), 'purge', 'world');
+      await b.tombstone(cello, null, 'retention purge', 'world');
+    }, () => b.note(MARCH, `${HOME}. ${bikes}. ${cello}. ${TRIP}.`, [HOME, bikes, cello, TRIP], { visibility: 'world' }));
+    expect(await b.recalled()).toEqual([NEW, MOVED, TRIP].sort());
+    expect((await holding(b, MARCH, cello)).filter(request => (request as { state: string }).state === 'committed')).toEqual([]);
+  });
+
   if (shape === 'managed') brain('a purged claim is not stored when its group is refused for another reason', async b => {
     await b.tombstone(OLD, null, 'retention purge');
     const file = join((await b.engine.executeRaw<{ local_path: string }>("SELECT local_path FROM sources WHERE id='default'"))[0]!.local_path, `${ALICE}.md`);
