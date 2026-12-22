@@ -5,17 +5,18 @@
  * then runs, so a command always starts from a whole set.
  */
 import { randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, unlinkSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { gbrainPath } from '../config.ts';
 import { flushDirectory } from '../fs-durable.ts';
 import { acquireNativeLock } from '../persistence/native-lock.ts';
-import { ChangeConflictError, digestAt, finishChange, locateSealed, reachedStep, statePath, sweepStaging, writeNewPrivateFile, writeState, type CustodyDirs } from './change.ts';
+import { ChangeConflictError, digestAt, finishChange, fromRecord, locateSealed, STORED_PATH, reachedStep, statePath, sweepStaging, writeNewPrivateFile, writeState, type CustodyDirs } from './change.ts';
 import { EnvelopeError, isRecipient, machineKeyIdOf, openRaw, recoveryCheck, recoveryIdOf, sameHex } from './envelope.ts';
 import { custodyError } from './errors.ts';
 import { openMachineKey, writeKeyFile, type OpenKey } from './keys.ts';
 import { shellPath } from './shown.ts';
-import { BUNDLE_ID, CREDENTIAL_ID, CREDENTIAL_TYPES, isText, VERSION_ID, type CustodyState, type VersionRecord } from './types.ts';
+import { holdStops } from './stop.ts';
+import { BUNDLE_ID, CREDENTIAL_ID, CREDENTIAL_TYPES, isText, VERSION_ID, type CustodyState, type Receipt, type VersionRecord } from './types.ts';
 
 export const MAX_STORED_BYTES = 64 * 1024 * 1024;
 export const MAX_STORED_VERSIONS = 1000;
@@ -170,7 +171,10 @@ export function isState(value: unknown): value is CustodyState {
   const state = value as CustodyState;
   if (typeof state !== 'object' || state === null || state.version !== 1) return false;
   const lists = [state.credentials, state.unverified, state.drafts, state.accepting, state.pending_bundles, state.live_pending, state.keys_still_needed, state.receipts, state.never_readable, state.managed_ok, state.match_keys, state.settled_sets, state.recovery?.restore_proofs, state.recovery?.known_key_files];
-  if (state.creds_dir !== null && typeof state.creds_dir !== 'string' || typeof state.readable_pending !== 'object') return false;
+  if (state.creds_dir !== null && typeof state.creds_dir !== 'string') return false;
+  if (state.readable_pending !== null && !(typeof state.readable_pending === 'object' && typeof state.readable_pending.folder === 'string' && Array.isArray(state.readable_pending.files) && state.readable_pending.files.every(file => isText(CREDENTIAL_ID, file.id) && isText(VERSION_ID, file.version_id)))) return false;
+  const { applying } = state;
+  if (applying !== null && !(typeof applying === 'object' && isText(/^[0-9a-f]{16}$/, applying.op) && Array.isArray(applying.files) && applying.files.every(file => isText(STORED_PATH, file.target) && (file.staged === null || isText(STORED_PATH, file.staged))))) return false;
   if (!lists.every(Array.isArray) || typeof state.machine_key?.path !== 'string' || typeof state.auto_backup !== 'boolean') return false;
   if (!state.credentials.every(entry => isText(CREDENTIAL_ID, entry.id) && entry.current?.id === entry.id && Array.isArray(entry.previous) && [entry.current, ...entry.previous].every(isVersionRecord))) return false;
   if (!state.unverified.every(isVersionRecord) || !state.pending_bundles.every(bundle => isText(BUNDLE_ID, bundle.bundle_id))) return false;
@@ -194,7 +198,7 @@ export function readState(dirs: CustodyDirs): CustodyState {
     || !isRecipient(parsed.machine_key.recipient) || machineKeyIdOf(parsed.machine_key.recipient) !== parsed.machine_key.id) {
     return unusable('check_failed', 'A key setting in the store\'s record does not match its own id.');
   }
-  return parsed;
+  return fromRecord(dirs, parsed);
 }
 
 /** Opens the store with this machine's key and proves the recovery setting before anything relies on it. */
@@ -218,7 +222,7 @@ export async function withStoreLock<T>(dirs: CustodyDirs, work: () => Promise<T>
   mkdirSync(dirs.home, { recursive: true, mode: 0o700 });
   const lock = await acquireNativeLock(join(dirs.home, 'custody.lock'), { timeoutMs: LOCK_WAIT_MS });
   if (!lock) throw custodyError('custody_lock_busy', 'Another custody command is still running after 10 seconds.');
-  try { finishSwitch(dirs); await sweepUnpublished(dirs); keepPrivate(dirs.creds); return await work(); } finally { await lock.release(); }
+  try { return await holdStops('change', async () => { finishSwitch(dirs); await sweepUnpublished(dirs); keepPrivate(dirs.creds); return work(); }); } finally { await lock.release(); }
 }
 
 /** Deletes a store that was being made when its command died, with the machine key it had made. That key opens nothing else. */
@@ -232,32 +236,20 @@ export async function sweepUnpublished(dirs: CustodyDirs): Promise<void> {
   if (storeStatus(dirs) === 'absent') for (const name of stagedFoldersIn(dirs)) rmSync(join(dirs.creds, name), { recursive: true, force: true });
 }
 
-/** Deletes the readable files of a `--write-files` run that did not finish. Anything else in that folder stays. */
-export function dropReadable(dirs: CustodyDirs, state: CustodyState): CustodyState {
-  const pending = state.readable_pending;
-  if (!pending) return state;
-  const stat = lstatSync(pending.folder, { bigint: true, throwIfNoEntry: false });
-  if (stat?.isDirectory() && String(stat.dev) === pending.dev && String(stat.ino) === pending.ino) {
-    for (const file of pending.files) if (file === basename(file)) rmSync(join(pending.folder, 'files', file), { force: true });
-    for (const path of [join(pending.folder, 'files'), pending.folder]) try { rmdirSync(path); } catch { /* holds something gbrain did not write */ }
-  }
-  const next = { ...state, readable_pending: null };
-  writeState(dirs, next);
-  return next;
-}
+const inTheWay = (path: string): never => { throw custodyError('custody_entry_damaged', 'A file that this store did not write is where the change would write or delete, so nothing was done.', { reason: 'file_in_the_way', next: `Move ${shellPath(path)} to another private folder, and keep it until you know what it is. Then run the same command again.`, detail: { path } }); };
 
 /** Finishes a committed change, or says which file the owner has to look at first. */
 export function finishOrExplain(dirs: CustodyDirs, state: CustodyState): CustodyState {
   try { return finishChange(dirs, state); }
   catch (error) {
     if (!(error instanceof ChangeConflictError)) throw error;
-    throw custodyError('custody_entry_damaged', 'A file that this store did not write is in the way of an unfinished change, so nothing was done.', { reason: 'file_in_the_way', next: `Move ${shellPath(error.path)} to another private folder, and keep it until you know what it is. Then run the same command again.`, detail: { path: error.path } });
+    return inTheWay(error.path);
   }
 }
 
 /** Finishes file moves that a crash interrupted. Needs no key. Call only under the lock. */
 export function finishInterrupted(dirs: CustodyDirs): CustodyState {
-  const state = noteSettled(dirs, dropReadable(dirs, finishOrExplain(dirs, readState(dirs))));
+  const state = noteSettled(dirs, finishOrExplain(dirs, readState(dirs)));
   sweepStaging(dirs, state);
   return state;
 }
@@ -267,6 +259,7 @@ export async function withStore<T>(dirs: CustodyDirs, work: (session: Session) =
   return withStoreLock(dirs, async () => {
     finishInterrupted(dirs);
     const session = await openStore(dirs);
+    if (session.state.readable_pending) session.state = await (await import('./readable.ts')).clearReadable(session);
     if (session.state.accepting.length > 0) await (await import('./accept.ts')).finishAccepting(session);
     return work(session);
   });
@@ -366,20 +359,37 @@ export function nearlyFull(state: CustodyState): { limit: string; percent: numbe
   return { limit, percent: Math.floor(share * 100), largest: sizes.sort((a, b) => b.size - a.size).slice(0, 5) };
 }
 
-export type UnprotectedReason = 'custody_not_backed_up' | 'custody_backup_location_unknown' | 'custody_backup_not_discoverable' | 'custody_restore_unproven' | 'custody_recovery_unconfirmed' | 'custody_unverified' | 'excluded';
+export type UnprotectedReason = 'custody_not_backed_up' | 'custody_backup_location_unknown' | 'custody_backup_not_discoverable' | 'custody_restore_unproven' | 'custody_recovery_unconfirmed' | 'custody_unverified' | 'custody_entry_damaged' | 'excluded';
 
 export const keyFilesPresent = (state: CustodyState): string[] =>
   state.recovery.known_key_files.filter(file => file.recovery_id === state.recovery.recovery_id && existsSync(file.path)).map(file => file.path);
 
-/** Why this exact version is not protected yet, or null when it is. Uses local records only, and never a clock. */
-export function whyUnprotected(state: CustodyState, record: VersionRecord): UnprotectedReason | null {
-  if (record.excluded) return 'excluded';
+/** One upload that a trial restore from the same place, with the recovery key in use, has proved. */
+export const provenAt = (state: CustodyState, receipt: Receipt): boolean => receipt.state === 'uploaded' && receipt.recovery_id === state.recovery.recovery_id
+  && state.recovery.restore_proofs.some(proof => proof.recovery_id === state.recovery.recovery_id && proof.destination === receipt.destination);
+
+/** Versions whose encrypted file is missing or altered. Needs no key. */
+export const damagedVersions = (dirs: CustodyDirs, state: CustodyState): Set<string> => new Set([...storedFiles(dirs, state)].filter(({ record, path }) => !Buffer.isBuffer(readSealed(dirs, state, record, path))).map(({ record }) => record.version_id));
+
+/**
+ * Why this exact version is not protected yet, or null when it is. Uses local records only, and never a clock. Whoever is
+ * about to delete something asks `cover.ts` instead. `destination` counts only what is in that storage.
+ */
+export function whyUnprotected(state: CustodyState, record: VersionRecord, more: { damaged?: ReadonlySet<string>; destination?: string } = {}): UnprotectedReason | null {
+  if (more.damaged?.has(record.version_id)) return 'custody_entry_damaged';
   if (state.unverified.includes(record) || record.origin.status === 'unverified') return 'custody_unverified';
-  const holding = state.receipts.filter(receipt => receipt.recovery_id === state.recovery.recovery_id && receipt.versions[record.version_id] === record.sealed_sha256);
+  if (record.excluded) return 'excluded';
+  const holding = state.receipts.filter(receipt => receipt.recovery_id === state.recovery.recovery_id && receipt.versions[record.version_id] === record.sealed_sha256 && (more.destination === undefined || receipt.destination === more.destination));
   if (holding.length === 0) return 'custody_not_backed_up';
   const uploaded = holding.filter(receipt => receipt.state === 'uploaded');
   if (uploaded.length === 0) return 'custody_backup_location_unknown';
   if (!state.recovery.confirmed_at || keyFilesPresent(state).length > 0) return 'custody_recovery_unconfirmed';
-  const proven = uploaded.some(receipt => state.recovery.restore_proofs.some(proof => proof.recovery_id === state.recovery.recovery_id && proof.destination === receipt.destination));
-  return proven ? null : 'custody_restore_unproven';
+  return uploaded.some(receipt => provenAt(state, receipt)) ? null : 'custody_restore_unproven';
+}
+
+/** The digest of a recorded file that is about to go, or null when it is not there. Other bytes at its path are never deleted. */
+export function recordedDigest(record: VersionRecord, path: string): string | null {
+  let now: string | null;
+  try { now = digestAt(path); } catch (error) { if (!(error instanceof ChangeConflictError)) throw error; return inTheWay(path); }
+  return now === null || now === record.sealed_sha256 ? now : inTheWay(path);
 }

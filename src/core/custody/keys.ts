@@ -57,11 +57,25 @@ export async function parseRecoveryKey(bytes: Buffer): Promise<OpenKey> {
   return { ...parsed, id: recoveryIdOf(parsed.recipient) };
 }
 
+/** Which of these files hold this very key now. Permissions don't matter here: a key that others can read is still the key. */
+export async function filesHolding(paths: readonly string[], recoveryId: string): Promise<{ held: string[]; other: string[] }> {
+  const held: string[] = [], other: string[] = [];
+  for (const path of paths) {
+    let parsed: { recipient: string } | null = null;
+    try {
+      const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      try { const stat = fstatSync(fd); if (stat.isFile() && stat.size <= MAX_KEY_FILE_BYTES) parsed = await parseKey(readFileSync(fd)); } finally { closeSync(fd); }
+    } catch { /* silent-read-ok: a file that can't be read is named as one that gbrain can't vouch for */ }
+    (parsed && recoveryIdOf(parsed.recipient) === recoveryId ? held : other).push(path);
+  }
+  return { held, other };
+}
+
 export async function readRecoveryKeyFile(path: string): Promise<OpenKey> {
   const read = readPrivateKeyFile(path);
   if (Buffer.isBuffer(read)) return parseRecoveryKey(read);
   const next = read.problem === 'unsafe_permissions' ? `Run chmod 600 on the key file (its mode is ${read.mode}, and it has to be 0600).` : 'Give a regular private file that this user owns, or pipe the key with --recovery-key-stdin.';
-  throw invalid(read.problem === 'unsafe_permissions' ? 'Other users can read the recovery key file.' : 'The recovery key file is missing or is not a private regular file of this user.', { next, reason: read.problem, detail: { field: 'recovery_key_file' } });
+  throw invalid(read.problem === 'missing' ? 'There is no file at the path given with --recovery-key-file.' : read.problem === 'unsafe_permissions' ? 'Other users can read the recovery key file.' : 'The path given with --recovery-key-file is not a private regular file of this user.', { next, reason: read.problem, detail: { field: 'recovery_key_file' } });
 }
 
 export async function openMachineKey(expected: { id: string; path: string }): Promise<OpenKey> {

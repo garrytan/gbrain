@@ -2,16 +2,18 @@
 import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, rmSync, type BigIntStats } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
-import { applyChange, digestAt, type PlannedFile } from './change.ts';
+import { applyChange, type PlannedFile } from './change.ts';
 import { checkContent, maxBytesOf } from './content.ts';
+import { isCovered, ownerAcceptsLoss, sealedAgain, type Cover } from './cover.ts';
 import { checkDestination, resolveReal, type DestinationRules } from './destination.ts';
 import { DocumentError, finishDocument, isSafeFilename, newDocumentText, readDocument, type CredentialDocument } from './document.ts';
 import { EnvelopeError, authKeyOf, newId, openEnvelope, recoveryCheck, sealEnvelope, sealRaw, sealedDigest } from './envelope.ts';
 import { custodyError, invalid, isCustodyError } from './errors.ts';
-import { openMachineKey, newMachineKey, newRecoveryKey, writeKeyFile, type OpenKey } from './keys.ts';
+import { filesHolding, openMachineKey, newMachineKey, newRecoveryKey, writeKeyFile, type OpenKey } from './keys.ts';
 import { newMatchKey, neverReadable, openMatchKeys, sealMatchKeys, turnMatchKeys, type MatchKey } from './recognition.ts';
+import { shellPath } from './shown.ts';
 import {
-  currentPath, finishInterrupted, keyFilesPresent, nearlyFull, openStore, publishNewStore, readSealed, readState, requireRoom, storedFiles, storeStatus,
+  currentPath, finishInterrupted, keyFilesPresent, nearlyFull, openStore, publishNewStore, readSealed, readState, recordedDigest, requireRoom, storedFiles, storeStatus,
   versionPath, whyUnprotected, withStore, withStoreLock, type Session, type UnprotectedReason,
 } from './state.ts';
 import type { CustodyDirs } from './change.ts';
@@ -36,8 +38,18 @@ export const EXPLAIN_UNPROTECTED: Record<UnprotectedReason, string> = {
   custody_restore_unproven: 'it was uploaded, but no independent restore has succeeded yet',
   custody_recovery_unconfirmed: 'the recovery key is not confirmed from a saved copy, or its first file is still on this machine',
   custody_unverified: 'it was restored and nobody has accepted it yet',
+  custody_entry_damaged: 'its encrypted file here is missing or altered',
   excluded: 'its owner left it out of backups',
 };
+
+/** Only a file that holds this very key is ever named for deletion. Something else at the same path was put there since. */
+export async function keyFileNotices(state: CustodyState): Promise<Notice[]> {
+  const { held, other } = await filesHolding(keyFilesPresent(state), state.recovery.recovery_id);
+  return [
+    ...(held.length ? [{ code: 'custody_key_on_machine', message: 'A recovery key file is still on this machine. Save the key in two other places first, then delete only that file.', detail: { files: held } }] : []),
+    ...(other.length ? [{ code: 'custody_other_file_at_key_path', message: `The recovery key was once at ${other.map(shellPath).join(' and ')}. What is there now is not that key, or cannot be read, so do not delete it for this. Move it to another place, and confirm the recovery key again.`, detail: { files: other } }] : []),
+  ];
+}
 
 export function summaryOf(state: CustodyState, record: VersionRecord): EntrySummary {
   const { sealed_sha256: digest, source_stat: _stat, role: _role, origin: { bundle_sha256: _hash, ...origin }, ...rest } = record;
@@ -47,12 +59,12 @@ export function summaryOf(state: CustodyState, record: VersionRecord): EntrySumm
 }
 
 /** Said after every command that stores something, until the version is protected. */
-export function safetyNotices(state: CustodyState, record: VersionRecord): Notice[] {
+export async function safetyNotices(state: CustodyState, record: VersionRecord): Promise<Notice[]> {
   const why = whyUnprotected(state, record);
   const full = nearlyFull(state);
   return [
     ...(why && why !== 'excluded' ? [{ code: why, message: `Not backed up: ${EXPLAIN_UNPROTECTED[why]}.`, ids: [record.id] }] : []),
-    ...(keyFilesPresent(state).length > 0 ? [{ code: 'custody_key_on_machine', message: 'A recovery key file is still on this machine. Save the key in two other places first, then delete only that file.', detail: { files: keyFilesPresent(state) } }] : []),
+    ...await keyFileNotices(state),
     ...(full ? [{ code: 'custody_store_nearly_full', message: `The store has used ${full.percent}% of its ${full.limit} limit. Preview gbrain custody remove for a credential the owner no longer needs.`, detail: full }] : []),
   ];
 }
@@ -209,11 +221,18 @@ export function requireRecoveryKey(state: CustodyState, key: OpenKey): void {
 export interface PutInput {
   id: string; type: CredentialType; bytes: Buffer; filename: string | null; mode: number | null; remote: string | null;
   file: InputFile | null; replace: boolean; acceptLoss: boolean;
+  /** Reads a backup of these versions back, because their files are about to go. */
+  heldElsewhere: HeldElsewhere;
 }
+export type HeldElsewhere = (state: CustodyState, records: readonly VersionRecord[]) => Promise<Cover | null>;
 
 export async function putCredential(dirs: CustodyDirs, input: PutInput): Promise<{ entry: EntrySummary; replaced: boolean; notices: Notice[]; recovery_id: string }> {
   requireId(input.id);
   if (input.filename !== null && !isSafeFilename(input.filename)) throw invalid('The file name has to be one plain name of at most 255 bytes, with no slash.', { detail: { field: 'filename' } });
+  // A replacement ends every older version, so a backup of those is read back first. No transfer happens under the lock.
+  const before = input.replace && !input.acceptLoss ? readState(dirs) : null;
+  const going = before?.credentials.find(entry => entry.id === input.id)?.previous ?? [];
+  const cover = input.acceptLoss ? ownerAcceptsLoss() : going.length > 0 ? await input.heldElsewhere(before!, going) : null;
   return withStore(dirs, async session => {
     const { state } = session;
     const existing = state.credentials.find(entry => entry.id === input.id) ?? null;
@@ -223,7 +242,8 @@ export async function putCredential(dirs: CustodyDirs, input: PutInput): Promise
     if (existing && !input.replace) throw custodyError('custody_exists', 'A credential with this name already exists.', { detail: { id: input.id } });
     if (existing && existing.current.type !== input.type) throw invalid(`This credential is stored as ${existing.current.type}.`, { detail: { field: 'type' } });
     const base = existing ? (await openVersion(session, session.machine.identity, existing.current, currentPath(dirs, input.id))).document : null;
-    const facts = checkContent(input.type, input.bytes, input.remote ?? base?.descriptor.remote ?? null);
+    if (base && input.remote !== null && input.remote !== base.descriptor.remote) throw invalid('This credential is stored for another remote, and a replacement keeps that one.', { next: 'Leave out --remote, or store the new file under another name.', detail: { field: 'remote' } });
+    const facts = checkContent(input.type, input.bytes, base ? base.descriptor.remote : input.remote);
     const at = now();
     let document: CredentialDocument;
     try {
@@ -245,6 +265,8 @@ export async function putCredential(dirs: CustodyDirs, input: PutInput): Promise
     if (lost.length > 0 && !input.acceptLoss) {
       throw custodyError('custody_unprotected_loss', 'The stored version has no proven backup, and a later replacement would delete it.', { detail: { id: input.id, versions: lost.map(old => ({ version_id: old.version_id, reason: whyUnprotected(state, old) })) } });
     }
+    const unread = (existing?.previous ?? []).filter(old => !isCovered(cover, old.sealed_sha256));
+    if (unread.length > 0) throw custodyError('custody_unprotected_loss', 'This would delete an older version, and no backup of it could be read back just now.', { reason: 'stored_backup_missing_or_changed', next: 'Run gbrain custody backup, then try again. Ask the owner before accepting a loss.', detail: { id: input.id, versions: unread.map(old => ({ version_id: old.version_id, reason: 'stored_backup_missing_or_changed' })) } });
     const [matchKey] = await openMatchKeys(state, session.machine.identity);
     const next: CustodyState = {
       ...state,
@@ -254,10 +276,10 @@ export async function putCredential(dirs: CustodyDirs, input: PutInput): Promise
     requireRoom(next);
     const files: PlannedFile[] = [
       { target: currentPath(dirs, input.id), bytes: sealed.bytes, old: existing?.current.sealed_sha256 ?? null, ...(existing ? { keepAs: versionPath(dirs, existing.current.version_id) } : {}) },
-      ...(existing?.previous ?? []).map(old => ({ target: versionPath(dirs, old.version_id), bytes: null, old: digestAt(versionPath(dirs, old.version_id)) })).filter(file => file.old !== null),
+      ...(existing?.previous ?? []).map(old => ({ target: versionPath(dirs, old.version_id), bytes: null, old: recordedDigest(old, versionPath(dirs, old.version_id)) })).filter(file => file.old !== null),
     ];
-    const done = applyChange(dirs, existing ? 'replace' : 'put', next, files);
-    return { entry: summaryOf(done, record), replaced: existing !== null, notices: safetyNotices(done, record), recovery_id: state.recovery.recovery_id };
+    const done = applyChange(dirs, existing ? 'replace' : 'put', next, files, cover);
+    return { entry: summaryOf(done, record), replaced: existing !== null, notices: await safetyNotices(done, record), recovery_id: state.recovery.recovery_id };
   });
 }
 
@@ -320,46 +342,47 @@ function planRemove(state: CustodyState, id: string, version: string | null, acc
 
 export const previewRemove = (dirs: CustodyDirs, id: string, version: string | null, acceptLoss: boolean): RemovePlan => planRemove(readState(dirs), requireId(id), version, acceptLoss).plan;
 
-/** `stillStored` downloads the backup again and compares it, because these bytes are about to be deleted. */
-export async function removeCredential(dirs: CustodyDirs, id: string, version: string | null, options: { acceptLoss: boolean; expect: string; stillStored: (state: CustodyState, records: VersionRecord[]) => Promise<boolean> }): Promise<string[]> {
+export async function removeCredential(dirs: CustodyDirs, id: string, version: string | null, options: { acceptLoss: boolean; expect: string; heldElsewhere: HeldElsewhere }): Promise<string[]> {
   requireId(id);
   const before = readState(dirs);
   const first = planRemove(before, id, version, options.acceptLoss);
   if (first.plan.hash !== options.expect) throw custodyError('custody_preview_changed', 'The credential is not what the preview showed.');
-  const safe = first.plan.protected && await options.stillStored(before, first.records);
-  if (!safe && !options.acceptLoss) throw custodyError('custody_unprotected_loss', 'At least one of these versions has no proven backup.', { detail: { id, versions: first.plan.versions } });
+  const cover = options.acceptLoss ? ownerAcceptsLoss() : first.plan.protected ? await options.heldElsewhere(before, first.records) : null;
+  if (!cover) throw custodyError('custody_unprotected_loss', 'At least one of these versions has no proven backup.', { detail: { id, versions: first.plan.versions } });
   return withStore(dirs, async session => {
     const { plan, records } = planRemove(session.state, id, version, options.acceptLoss);
     if (plan.hash !== options.expect) throw custodyError('custody_preview_changed', 'The credential changed since the preview.');
     const gone = new Set(records.map(record => record.version_id));
     const planned = [...storedFiles(dirs, session.state)].filter(file => gone.has(file.record.version_id))
-      .map(file => ({ target: file.path, bytes: null, old: digestAt(file.path) })).filter(file => file.old !== null);
+      .map(file => ({ target: file.path, bytes: null, old: recordedDigest(file.record, file.path) })).filter(file => file.old !== null);
     applyChange(dirs, 'remove', {
       ...session.state,
       credentials: session.state.credentials.filter(entry => !gone.has(entry.current.version_id)).map(entry => ({ ...entry, previous: entry.previous.filter(record => !gone.has(record.version_id)) })),
       unverified: session.state.unverified.filter(record => !gone.has(record.version_id)),
       accepting: session.state.accepting.filter(item => !gone.has(item.version_id)),
-    }, planned);
+    }, planned, cover);
     return [...gone];
   });
 }
 
 /** Seals every stored file again. A damaged one is named, left as it is, and the key it still needs is recorded. */
-async function resealAll(session: Session | { dirs: CustodyDirs; state: CustodyState; authKey: Buffer }, open: string, to: { authKey: Buffer; recipients: readonly [string, string]; prove: string }): Promise<{ digests: Map<string, string>; files: PlannedFile[]; damaged: string[]; values: Buffer[] }> {
+async function resealAll(session: Session | { dirs: CustodyDirs; state: CustodyState; authKey: Buffer }, open: string, to: { authKey: Buffer; recipients: readonly [string, string]; prove: string }): Promise<{ digests: Map<string, string>; files: PlannedFile[]; damaged: string[]; values: Buffer[]; cover: Cover }> {
   const values: Buffer[] = [];
   const digests = new Map<string, string>();
   const files: PlannedFile[] = [];
   const damagedIds: string[] = [];
+  const again: Array<{ old: string; text: string; bytes: Buffer }> = [];
   for (const { record, path } of storedFiles(session.dirs, session.state)) {
     let document: CredentialDocument;
     try { ({ document } = await openVersion(session, open, record, path)); }
     catch (error) { if (!isCustodyError(error, 'custody_entry_damaged')) throw error; damagedIds.push(record.version_id); continue; }
     if (document.value) values.push(document.value);
-    const sealed = await sealDocument(document, to.authKey, to.recipients, to.prove);
-    digests.set(record.version_id, sealed.digest);
-    files.push({ target: path, bytes: sealed.bytes, old: record.sealed_sha256 });
+    const bytes = await sealEnvelope('credential', Buffer.from(document.text, 'utf8'), to.authKey, to.recipients);
+    digests.set(record.version_id, sealedDigest(bytes));
+    files.push({ target: path, bytes, old: record.sealed_sha256 });
+    again.push({ old: record.sealed_sha256, text: document.text, bytes });
   }
-  return { digests, files, damaged: damagedIds, values };
+  return { digests, files, damaged: damagedIds, values, cover: await sealedAgain(again, to.authKey, to.prove) };
 }
 
 function withDigests(state: CustodyState, digests: ReadonlyMap<string, string>): CustodyState {
@@ -389,7 +412,7 @@ export async function replaceMachineKey(dirs: CustodyDirs, input: { given: Given
         ? [...state.keys_still_needed, { key_id: state.machine_key.id, path: state.machine_key.path, for: [...resealed.damaged, ...state.drafts.map(draft => draft.draft_id)] }] : state.keys_still_needed,
     }, input.given);
     writeKeyFile(out.path, machine.identity);
-    try { applyChange(dirs, 'machine-key', next, resealed.files); }
+    try { applyChange(dirs, 'machine-key', next, resealed.files, resealed.cover); }
     catch (error) { if (readState(dirs).machine_key.id !== machine.id) rmSync(out.path, { force: true }); throw error; }
     return { machine_key: { id: machine.id, path: out.path }, previous_id: state.machine_key.id, resealed: resealed.files.length, damaged: resealed.damaged };
   });
@@ -418,7 +441,7 @@ export async function rotateRecoveryKey(dirs: CustodyDirs, input: { given: Given
       },
       ...list,
       keys_still_needed: resealed.damaged.length ? [...state.keys_still_needed, { key_id: state.recovery.recovery_id, path: null, for: resealed.damaged }] : state.keys_still_needed,
-    }, resealed.files);
+    }, resealed.files, resealed.cover);
     return { recovery_id: recovery.id, previous_recovery_id: state.recovery.recovery_id, entries: resealed.files.length, damaged: resealed.damaged };
   });
 }

@@ -482,6 +482,11 @@ export function doctorCheckNames(): Set<string> {
   return new Set(DOCTOR_CHECK_REGISTRY.flatMap((e) => e.emits));
 }
 
+/** What a remote caller may ask for and be told about: not the checks that only the owner of this machine ever gets. */
+export function remoteCheckNames(): Set<string> {
+  return new Set(DOCTOR_CHECK_REGISTRY.filter((e) => !e.ownerOnly).flatMap((e) => e.emits));
+}
+
 /** #6696 B1: every check an ops-tier entry can emit (what `--tier ops` and `run_doctor` `tier: ops` report). */
 export function opsCheckNames(): Set<string> {
   return new Set(DOCTOR_CHECK_REGISTRY.filter((e) => e.tier === 'ops').flatMap((e) => e.emits));

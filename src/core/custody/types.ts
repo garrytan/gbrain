@@ -81,7 +81,7 @@ export interface CustodyState {
   /** Null for the usual folder beside this record, so a moved home still works. */
   creds_dir: string | null;
   /** The folder of `--write-files` while it is being filled. What a crash leaves in it is deleted by the next command. */
-  readable_pending: { folder: string; dev: string; ino: string; files: string[] } | null;
+  readable_pending: { folder: string; dev: string; ino: string; files: Array<{ id: string; version_id: string }>; /** Someone changed what is left, so gbrain keeps it. */ changed: boolean } | null;
   /** Stores moved aside whose whole content was stored here again. They never count as waiting again, whatever is dropped later. */
   settled_sets: string[];
   managed_inventory: 'known' | 'unknown';

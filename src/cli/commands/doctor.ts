@@ -26,12 +26,12 @@ export async function run(args: string[], ctx: CliDispatchContext): Promise<void
   const cfgForDoctor = tryLoadConfig();
   if (isThinClient(cfgForDoctor)) {
     // #6696 B2: --tier, or --only naming brain checks, asks the serve (run_doctor / get_brain_health) or hands off; never the full report.
-    const { parseOnlyChecks, doctorCheckNames } = await import('../../commands/doctor/registry.ts');
+    const { parseOnlyChecks, remoteCheckNames } = await import('../../commands/doctor/registry.ts');
     const only = parseOnlyChecks(args);
     const tier = args.find((a, i) => args[i - 1] === '--tier') ?? args.find((a) => a.startsWith('--tier='))?.slice('--tier='.length);
     const { parseDoctorPriority } = await import('../../commands/doctor/budget.ts');
     const priority = parseDoctorPriority(args);
-    if (tier !== undefined || priority !== 'all' || (only && only.size > 0 && [...only].every((n) => doctorCheckNames().has(n)))) {
+    if (tier !== undefined || priority !== 'all' || (only && only.size > 0 && [...only].every((n) => remoteCheckNames().has(n)))) {
       const { runScopedRemoteDoctor } = await import('../../core/doctor-remote-tier.ts');
       await runScopedRemoteDoctor(cfgForDoctor!, { tier, only, json: args.includes('--json'), label: args.filter((a) => a !== '--json').join(' '), alert, priority });
       return;

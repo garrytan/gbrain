@@ -4,8 +4,9 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  __setChangeStepForTest, applyChange, ChangeConflictError, digestAt, finishChange, locateSealed, statePath, sweepStaging, writeState, type CustodyDirs, type PlannedFile, fileInTheWay,
+  __setChangeStepForTest, applyChange, ChangeConflictError, digestAt, finishChange, fromRecord, locateSealed, statePath, sweepStaging, writeState, type CustodyDirs, type PlannedFile, fileInTheWay,
 } from '../src/core/custody/change.ts';
+import { ownerAcceptsLoss } from '../src/core/custody/cover.ts';
 import { sealedDigest } from '../src/core/custody/envelope.ts';
 import type { CustodyState } from '../src/core/custody/types.ts';
 
@@ -14,7 +15,7 @@ afterEach(() => { __setChangeStepForTest(null); for (const home of homes.splice(
 
 /** The engine never looks inside the state it commits, so a label stands in for the real one. */
 const stateNamed = (label: string) => ({ version: 1, origin_id: label, applying: null }) as unknown as CustodyState;
-const load = (dirs: CustodyDirs): CustodyState => JSON.parse(readFileSync(statePath(dirs), 'utf8'));
+const load = (dirs: CustodyDirs): CustodyState => fromRecord(dirs, JSON.parse(readFileSync(statePath(dirs), 'utf8')));
 
 function store() {
   const home = mkdtempSync(join(tmpdir(), 'custody-change-')); homes.push(home);
@@ -37,7 +38,7 @@ function store() {
 describe('custody change engine', () => {
   test('writes, keeps and removes files with private modes and leaves no staging behind', () => {
     const s = store();
-    const done = applyChange(s.dirs, 'test', stateNamed('new'), s.planned);
+    const done = applyChange(s.dirs, 'test', stateNamed('new'), s.planned, ownerAcceptsLoss());
     expect(done.applying).toBeNull();
     expect(load(s.dirs)).toEqual(done);
     expect(readFileSync(s.at('a')).equals(s.next.a)).toBe(true);
@@ -51,14 +52,14 @@ describe('custody change engine', () => {
   test('a crash at any step leaves the whole old set or the whole new set, and the next command finishes it', () => {
     let steps = 0;
     __setChangeStepForTest(() => { steps++; });
-    { const s = store(); applyChange(s.dirs, 'test', stateNamed('new'), s.planned); }
+    { const s = store(); applyChange(s.dirs, 'test', stateNamed('new'), s.planned, ownerAcceptsLoss()); }
     expect(steps).toBeGreaterThan(8);
     const seen = new Set<string>();
     for (let stop = 1; stop <= steps; stop++) {
       const s = store();
       let count = 0;
       __setChangeStepForTest(step => { if (++count === stop) throw new Error(`killed at ${step}`); });
-      expect(() => applyChange(s.dirs, 'test', stateNamed('new'), s.planned)).toThrow('killed at');
+      expect(() => applyChange(s.dirs, 'test', stateNamed('new'), s.planned, ownerAcceptsLoss())).toThrow('killed at');
       __setChangeStepForTest(null);
       const state = load(s.dirs);
       seen.add(state.origin_id);
@@ -77,7 +78,7 @@ describe('custody change engine', () => {
   test('a file that is neither the old nor the new one stops it before anything moves, and both stay readable', () => {
     const s = store();
     __setChangeStepForTest(step => { if (step === 'committed') throw new Error('killed'); });
-    expect(() => applyChange(s.dirs, 'test', stateNamed('new'), s.planned)).toThrow('killed');
+    expect(() => applyChange(s.dirs, 'test', stateNamed('new'), s.planned, ownerAcceptsLoss())).toThrow('killed');
     __setChangeStepForTest(null);
     const other = randomBytes(300);
     writeFileSync(s.at('a'), other);
@@ -96,7 +97,7 @@ describe('custody change engine', () => {
   test('a file that changed before the change, or a symlink in its place, stops it with nothing written', () => {
     const s = store();
     writeFileSync(s.at('a'), 'changed');
-    expect(() => applyChange(s.dirs, 'test', stateNamed('new'), s.planned)).toThrow(ChangeConflictError);
+    expect(() => applyChange(s.dirs, 'test', stateNamed('new'), s.planned, ownerAcceptsLoss())).toThrow(ChangeConflictError);
     expect(load(s.dirs).origin_id).toBe('old');
     expect(existsSync(s.at('b'))).toBe(false);
     rmSync(s.at('a')); symlinkSync(s.at('gone'), s.at('a'));

@@ -33,6 +33,7 @@ export async function openFolder(folder: string, key: OpenKey): Promise<OpenedBu
   const authKey = authKeyOf(key.identity);
   const unreadable: Unreadable[] = [];
   const found = new Map<string, OpenedEntry & { inUse: boolean }>();
+  const conflicting = new Set<string>();
   const files = filesIn(folder);
   if (files.length === 0) throw invalid('That folder holds no encrypted credentials.', { next: 'Name the copied .gbrain folder itself, the one that holds creds and custody.', detail: { field: 'file' } });
   for (const { path, id, version } of files) {
@@ -42,8 +43,9 @@ export async function openFolder(folder: string, key: OpenKey): Promise<OpenedBu
       const document = readDocument((await openEnvelope('credential', sealed, authKey, key.identity)).toString('utf8'), id);
       const { meta } = document;
       if (!meta || meta.size !== (document.value?.length ?? 0) || (version ?? meta.version_id) !== meta.version_id) return 'damaged';
+      if (conflicting.has(meta.version_id)) return 'two_contents';
       const same = found.get(meta.version_id);
-      if (same) { if (same.document.text !== document.text) return 'two_contents'; same.digests.push(sealedDigest(sealed)); return null; }
+      if (same) { if (same.document.text !== document.text) { conflicting.add(meta.version_id); found.delete(meta.version_id); return 'two_contents'; } same.digests.push(sealedDigest(sealed)); return null; }
       const from = { status: 'unverified' as const, bundle_id: null, bundle_sha256: null, source_origin_id: null, bundle_created_at: null, at: meta.updated_at };
       found.set(meta.version_id, { entry: { id: document.descriptor.id, version_id: meta.version_id, role: 'previous', from, type: document.descriptor.type, path: document.descriptor.path, value_b64: null, before: '', after: '' }, document, digests: [sealedDigest(sealed)], inUse: id !== null });
       return null;
@@ -53,7 +55,6 @@ export async function openFolder(folder: string, key: OpenKey): Promise<OpenedBu
       throw error;
     });
     if (reason) unreadable.push({ file: relative(folder, path), reason });
-    if (reason === 'two_contents') found.delete(version!);
   }
   if (found.size === 0 && unreadable.some(item => item.reason === 'wrong_key')) {
     throw invalid(`The key ${key.id} opens none of the files in that folder.`, { reason: 'wrong_key', next: 'Try another saved recovery key. A folder copied while the key was being changed can need the older one.', detail: { field: 'recovery_key' } });

@@ -73,7 +73,8 @@ export function checkDestination(path: string, kind: 'secret' | 'key' | 'machine
   if (systemFolder(absolute, kind)) unsafe('The output is in a system folder. Choose a new private path, for example in /dev/shm or in your home folder.', 'system_folder');
   const last = statOrNull(absolute, false);
   if (last?.isSymbolicLink()) unsafe('The output path is a symlink.', 'symlink');
-  if (last && (kind === 'folder' ? !last.isDirectory() : !last.isFile())) unsafe('The output path is not a regular file.', 'not_regular');
+  if (last && kind === 'folder' && !last.isDirectory()) unsafe('A file is at the path where the new folder would go. Name a folder that does not exist yet.', 'not_a_folder');
+  if (last && kind !== 'folder' && !last.isFile()) unsafe('Something other than a regular file is at the output path.', 'not_regular');
   const real = join(resolveReal(dirname(absolute)), basename(absolute));
   if (systemFolder(real, kind)) unsafe('The output is in a system folder. Choose a new private path, for example in /dev/shm or in your home folder.', 'system_folder');
   if (kind === 'backup') {

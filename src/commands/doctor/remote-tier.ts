@@ -11,7 +11,7 @@ import { localFederatedScope, sourceScopeOpts } from '../../core/ops/context.ts'
 import { appliesRemoteReadPolicy } from '../../core/search/private-visibility.ts';
 import { invalidParam } from '../../core/ops/op-fix.ts';
 import { computeDoctorReport, doctorReportRemote, buildChecks, type DoctorReport } from '../doctor.ts';
-import { doctorCheckNames, opsCheckNames } from './registry.ts';
+import { opsCheckNames, remoteCheckNames } from './registry.ts';
 import { accessReachEntry } from './checks/access-reach.ts';
 import { startDoctorDeadline } from './budget.ts';
 import { ALERT_BUDGET_MS_DEFAULT, alertRanChecks } from './alert.ts';
@@ -24,7 +24,7 @@ export async function runRemoteDoctorTier(ctx: OperationContext, p: Record<strin
   }
   const only = p.only === undefined ? null : Array.isArray(p.only) && p.only.every((n) => typeof n === 'string' && n.length > 0) ? p.only as string[] : undefined;
   if (only === undefined || (only && only.length === 0)) throw invalidParam(ctx, 'run_doctor', 'only', 'run_doctor: only must be a non-empty array of check names.', { example: ['persistence_capacity'] });
-  const known = doctorCheckNames();
+  const known = remoteCheckNames();
   const unknown = (only ?? []).filter((n) => !known.has(n));
   if (unknown.length) throw invalidParam(ctx, 'run_doctor', 'only', `run_doctor: unknown check ${unknown.join(', ')}. Valid names: ${[...known].sort().join(', ')}.`, { example: ['persistence_capacity'] });
   const hostOnly = (only ?? []).filter((n) => accessReachEntry.emits!.includes(n));

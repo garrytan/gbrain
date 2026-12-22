@@ -6,27 +6,30 @@
  * credentials stay apart and inactive until their origin is proved: anyone who copied a machine's record and key could
  * have forged the bundle around them.
  */
-import { existsSync, lstatSync, readFileSync, readdirSync, rmdirSync, statSync, unlinkSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync, rmdirSync, statSync } from 'node:fs';
 import { hostname, networkInterfaces } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import type { StorageBackend } from '../storage.ts';
 import { mkdirPrivate } from '../atomic-write.ts';
 import { applyChange, digestAt, reachedStep, writeState, type CustodyDirs, type PlannedFile } from './change.ts';
 import { checkContent } from './content.ts';
-import { checkDestination, nativePath, resolveReal, type DestinationRules } from './destination.ts';
+import { allStoredHere, both, discard, ownerAcceptsLoss, sealedAgain, type Cover } from './cover.ts';
+import { checkDestination, isInside, nativePath, resolveReal, type DestinationRules } from './destination.ts';
 import { aroundValue, DocumentError, readDocument, renderValue, type CredentialDocument } from './document.ts';
 import {
-  confirmation, openVersion, prepareStore, previewHash, recordKeyFile, requireRecoveryKey, sealDocument, type GivenKey, type Notice,
+  confirmation, openVersion, prepareStore, previewHash, recordKeyFile, requireRecoveryKey, sealDocument, type GivenKey, type HeldElsewhere, type Notice,
 } from './entries.ts';
 import { authKeyOf, EnvelopeError, MAX_BUNDLE_BYTES, newId, openEnvelope, sealEnvelope, sealedDigest } from './envelope.ts';
 import { custodyError, invalid, isCustodyError } from './errors.ts';
 import type { Missing, Unreadable } from './folder.ts';
 import { writeKeyFile, type OpenKey } from './keys.ts';
 import { writeOutput } from './output.ts';
+import { dropReadable } from './readable.ts';
+import { holdStops, throwIfStopped } from './stop.ts';
 import { neverReadable, openMatchKeys } from './recognition.ts';
 import {
-  currentPath, openStore, publishNewStore, readState, requireRoom, storeStatus, storedFiles, versionPath, whyUnprotected,
-  dropReadable, oldStores, withStore, withStoreLock, type OldStore, type Session, type UnprotectedReason,
+  currentPath, damagedVersions, openStore, publishNewStore, readState, recordedDigest, requireRoom, storeStatus, storedFiles, versionPath, whyUnprotected,
+  oldStores, withStore, withStoreLock, type OldStore, type Session, type UnprotectedReason,
 } from './state.ts';
 import { BUNDLE_ID, CREDENTIAL_ID, FILE_TYPES, isText, VERSION_ID, type CredentialType, type CustodyState, type IndexEntry, type Origin, type Receipt, type VersionRecord } from './types.ts';
 
@@ -139,21 +142,6 @@ export async function receiptHolds(target: StoreTarget | null, receipt: Receipt)
   } catch { return false; } // silent-read-ok: a copy that can't be read back never counts as protection
 }
 
-/** Checked again right before bytes are deleted because a backup is said to hold them. */
-export async function stillStored(target: StoreTarget | null, state: CustodyState, records: readonly VersionRecord[]): Promise<boolean> {
-  const checked = new Map<string, boolean>();
-  for (const record of records) {
-    let held = false;
-    for (const receipt of state.receipts) {
-      if (receipt.state !== 'uploaded' || receipt.recovery_id !== state.recovery.recovery_id || receipt.versions[record.version_id] !== record.sealed_sha256) continue;
-      if (!checked.has(receipt.bundle_id)) checked.set(receipt.bundle_id, await receiptHolds(target, receipt));
-      if (checked.get(receipt.bundle_id)) { held = true; break; }
-    }
-    if (!held) return false;
-  }
-  return true;
-}
-
 export interface BackupResult {
   bundle_id: string; bundle_sha256: string; recovery_id: string; entries: number; destination: string; state: 'exported' | 'uploaded'; object: string | null;
   verified: boolean; partial: boolean; omitted: BuiltBundle['omitted']; excluded: BuiltBundle['excluded']; blocked: string[]; pending_bundles: string[]; old_stores: OldStore[];
@@ -163,9 +151,11 @@ export interface BackupResult {
 /** What a snapshot covers: compared again after the transfer, so nothing added meanwhile is missed. */
 const inventory = (state: CustodyState): string => JSON.stringify([state.recovery.recovery_id, ...[...state.credentials.flatMap(entry => [entry.current, ...entry.previous]), ...state.unverified].map(record => [record.id, record.version_id, record.sealed_sha256, record.excluded]).sort()]);
 
-export const notProtected = (state: CustodyState): Array<{ id: string; reason: UnprotectedReason }> => {
-  const rows = [...state.credentials.map(entry => entry.current), ...state.unverified].flatMap(record => {
-    const reason = whyUnprotected(state, record);
+/** `destination` counts only backups in that storage. Every summary and the strict check use this one list. */
+export const notProtected = (dirs: CustodyDirs, state: CustodyState, destination?: string): Array<{ id: string; reason: UnprotectedReason }> => {
+  const damaged = damagedVersions(dirs, state);
+  const rows = [...state.credentials.flatMap(entry => [entry.current, ...entry.previous.filter(record => damaged.has(record.version_id))]), ...state.unverified].flatMap(record => {
+    const reason = whyUnprotected(state, record, { damaged, destination });
     return reason && reason !== 'excluded' ? [{ id: record.id, reason }] : [];
   });
   return rows.filter((row, index) => rows.findIndex(other => other.id === row.id) === index);
@@ -189,7 +179,7 @@ export async function backupStore(dirs: CustodyDirs, to: { out: string; rules: D
     if ('out' in to) {
       const { path } = checkDestination(to.out, 'backup', { ...to.rules, keyFiles: readState(dirs).recovery.known_key_files.map(file => file.path) });
       destination = `file:${path}`;
-      writeOutput(dirs, path, built.bytes);
+      await writeOutput(dirs, path, built.bytes);
     } else {
       ({ destination } = to.target);
       object = objectName(built.body);
@@ -218,7 +208,7 @@ export async function backupStore(dirs: CustodyDirs, to: { out: string; rules: D
     }
     if (!recorded.complete && attempt < 3 && !('out' in to)) continue;
     const omitted = [...built.omitted, ...(recorded.complete ? [] : changedIds(snapshot, inventory(recorded.state)).map(id => ({ id, version_id: null, reason: 'changed_during_backup' })))];
-    const open = notProtected(recorded.state);
+    const open = notProtected(dirs, recorded.state, 'target' in to && to.target.remote && discoverable ? to.target.destination : undefined);
     return {
       bundle_id: built.body.bundle_id, bundle_sha256: built.sha256, recovery_id: built.body.recovery_id, entries: built.body.entries.length, destination, state, object,
       verified: true, partial: built.body.partial || !recorded.complete, omitted, excluded: built.excluded, blocked: [], pending_bundles: keptBundles(dirs).map(item => item.bundle_id), old_stores: oldStores(dirs),
@@ -291,9 +281,11 @@ export async function openBundle(bytes: Buffer, key: OpenKey, expectedRecoveryId
 }
 
 export function readBundleFile(path: string): Buffer {
-  const missing = (): never => { throw invalid('The backup file cannot be read.', { detail: { field: 'file' } }); };
-  let size: number;
-  try { const stat = statSync(path); if (!stat.isFile()) return missing(); size = stat.size; } catch { return missing(); }
+  const refuse = (message: string): never => { throw invalid(message, { detail: { field: 'file' } }); };
+  const stat = statSync(path, { throwIfNoEntry: false });
+  if (!stat) return refuse('There is no file or folder at the path given for the backup.');
+  if (!stat.isFile()) return refuse('The path given for the backup is not a file.');
+  const { size } = stat;
   if (size > bundleLimit) throw custodyError('custody_damaged', 'The file is larger than any backup that gbrain writes.', { detail: { size, maximum: bundleLimit } });
   return readFileSync(path);
 }
@@ -308,20 +300,35 @@ export interface RestoreInput {
   bundle: OpenedBundle; /** The name it had in storage, when it came from there. */ object?: string | null; given: GivenKey; only: readonly string[] | null; replace: boolean; acceptLoss: boolean; bundleSha256: string | null;
   writeFiles: string | null; machineKeyPath: string | null; rules: DestinationRules;
 }
+export interface Older { id: string; version_ids: string[]; /** `--previous` is only exact when there is one, and nothing else of that name is here. */ option: '--previous' | '--version' }
 export interface RestorePlan {
   hash: string; source: 'bundle' | 'folder'; bundle_id: string | null; origin_id: string | null; created_at: string | null; partial: boolean; omitted: BundleBody['omitted']; excluded: BundleBody['excluded']; entry_count: number; recovery_id: string; unreadable: Unreadable[]; unreadable_total: number; missing: Missing[]; record_read: boolean | null;
+  /** What `get --previous` or `get --version` writes: versions of a name besides the one in use. */ older: Older[];
+  /** Older versions of a name that is already here, which stay out unless it is replaced. */ not_restored: Array<{ id: string; version_ids: string[] }>;
   new: string[]; existing: string[]; conflicts: Array<{ id: string; reason: string }>; replaced: string[]; active: string[]; unverified: string[];
   files: Array<{ id: string; described_path: string | null }>; granted: string[]; notices: Notice[];
 }
 
-interface Group { id: string; items: OpenedEntry[]; verdict: 'new' | 'existing' | 'conflict' | 'replace'; reason: string | null; active: OpenedEntry[]; waiting: OpenedEntry[] }
+interface Group { id: string; items: OpenedEntry[]; verdict: 'new' | 'existing' | 'conflict' | 'replace'; reason: string | null; active: OpenedEntry[]; waiting: OpenedEntry[]; /** Older versions that are not here and are not brought back. */ left: OpenedEntry[] }
+
+/**
+ * Whether a regular file holds exactly these bytes. The path can come from a forged backup, so a link, a device or a pipe is
+ * never followed or waited on, and a file of another size is never read.
+ */
+export function holdsExactly(path: string, expected: Buffer): boolean {
+  let fd: number;
+  try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch { return false; } // silent-read-ok: a file that can't be opened counts as different, which is a named conflict
+  try { const stat = fstatSync(fd); return stat.isFile() && stat.size === expected.length && readFileSync(fd).equals(expected); }
+  catch { return false; } // silent-read-ok: the same
+  finally { closeSync(fd); }
+}
 
 /** Whether a different file is already where this credential says its native file lives. */
 export function describedPathTaken(document: CredentialDocument): boolean {
   const path = document.descriptor.path;
   if (!path || !document.value) return false;
   const full = nativePath(path);
-  try { return !lstatSync(full).isFile() || !readFileSync(full).equals(document.value); } catch (error) { return (error as NodeJS.ErrnoException).code !== 'ENOENT'; }
+  return lstatSync(full, { throwIfNoEntry: false }) !== undefined && !holdsExactly(full, document.value);
 }
 
 export function provenBy(input: Pick<RestoreInput, 'bundle' | 'bundleSha256' | 'object'>, state: CustodyState | null): 'own_receipt' | 'bundle_hash' | null {
@@ -351,7 +358,7 @@ async function planGroups(input: RestoreInput, session: Session | null): Promise
     if (wanted && !wanted.has(id)) continue;
     const items = input.bundle.entries.filter(item => item.entry.id === id);
     const active = proof ? items.filter(item => !isUnverified(item.entry.from)) : [];
-    const group: Group = { id, items, verdict: 'new', reason: null, active, waiting: items.filter(item => !active.includes(item)) };
+    const group: Group = { id, items, verdict: 'new', reason: null, active, waiting: items.filter(item => !active.includes(item)), left: [] };
     groups.push(group);
     const conflict = (reason: string): void => { group.verdict = 'conflict'; group.reason = reason; };
     const accepted = state?.credentials.some(entry => entry.id === id) ?? false;
@@ -373,7 +380,7 @@ async function planGroups(input: RestoreInput, session: Session | null): Promise
     // The same name counts as already here only when the backup's newest version is the one in use here, not merely an older one.
     const newest = here.get(items[0]!.entry.version_id)?.record;
     const inUse = input.bundle.folder ? known.length === items.length : newest !== undefined && (newest.role === 'current' || isUnverified(newest.origin));
-    if (inUse && (known.length === items.length || !input.replace)) { group.verdict = 'existing'; continue; }
+    if (inUse && (known.length === items.length || !input.replace)) { group.verdict = 'existing'; group.left = items.filter(item => !known.includes(item)); continue; }
     if (accepted) {
       if (input.replace && proof === 'own_receipt' && sameKey && active.length > 0 && !waitingHere) group.verdict = 'replace';
       else conflict('name_in_use');
@@ -386,7 +393,7 @@ async function planGroups(input: RestoreInput, session: Session | null): Promise
 
 const planHash = (input: RestoreInput, groups: Group[], proof: string | null, state: CustodyState | null): string => previewHash({
   restore: input.bundle.sha256, only: input.only, replace: input.replace, acceptLoss: input.acceptLoss, proof, writeFiles: input.writeFiles,
-  groups: groups.map(group => [group.id, group.verdict, group.items.map(item => [item.entry.version_id, item.digests]), group.active.length, group.waiting.length]), missing: input.bundle.folder ?? null,
+  groups: groups.map(group => [group.id, group.verdict, group.items.map(item => [item.entry.version_id, item.digests]), group.active.length, group.waiting.length, group.left.length]), missing: input.bundle.folder ?? null,
   here: state ? groups.map(group => state.credentials.find(entry => entry.id === group.id)?.current.sealed_sha256 ?? null) : null, recovery: state?.recovery.recovery_id ?? null,
 });
 
@@ -399,6 +406,8 @@ const wayBack = (ids: readonly string[]): string => [
   '4. gbrain custody accept <name> for each one. With more than one version, it lists them, and you choose with --version.',
 ].join('\n');
 
+const olderIn = (groups: Group[]): Older[] => groups.filter(group => group.verdict !== 'conflict' && group.items.length > 1 && group.left.length === 0).map(group => ({ id: group.id, version_ids: group.items.slice(1).map(item => item.entry.version_id), option: group.verdict === 'new' && group.items.length === 2 && group.active.length !== 1 ? '--previous' : '--version' }));
+
 function planOf(input: RestoreInput, groups: Group[], proof: string | null, state: CustodyState | null): RestorePlan {
   const by = (verdict: Group['verdict']) => groups.filter(group => group.verdict === verdict);
   const arriving = [...by('new'), ...by('replace')];
@@ -408,13 +417,14 @@ function planOf(input: RestoreInput, groups: Group[], proof: string | null, stat
   return {
     hash: planHash(input, groups, proof, state), source: input.bundle.folder ? 'folder' : 'bundle', unreadable: input.bundle.folder?.unreadable ?? [], unreadable_total: input.bundle.folder?.unreadable_total ?? 0, missing: input.bundle.folder?.missing ?? [], record_read: input.bundle.folder?.record_read ?? null, bundle_id: body.bundle_id, origin_id: body.origin_id, created_at: body.created_at, partial: body.partial,
     omitted: body.omitted, excluded: body.excluded, entry_count: body.entries.length, recovery_id: body.recovery_id, new: by('new').map(group => group.id), existing: by('existing').map(group => group.id),
-    conflicts: by('conflict').map(group => ({ id: group.id, reason: group.reason! })), replaced: by('replace').map(group => group.id),
+    older: olderIn(groups), not_restored: groups.filter(group => group.left.length > 0).map(group => ({ id: group.id, version_ids: group.left.map(item => item.entry.version_id) })), conflicts: by('conflict').map(group => ({ id: group.id, reason: group.reason! })), replaced: by('replace').map(group => group.id),
     active: arriving.filter(group => group.active.length > 0).map(group => group.id), unverified: arriving.filter(group => group.waiting.length > 0).map(group => group.id),
     files: arriving.map(group => ({ id: group.id, described_path: group.items[0]!.document.descriptor.path })), granted: [],
     notices: [
       ...(input.bundle.folder ? [{ code: 'custody_from_folder', message: 'This reads the files alone, without the record beside them. Everything found waits for the owner to accept it.' }] : []),
       ...(input.bundle.folder && body.partial ? [{ code: 'custody_folder_partial', message: 'Something that belongs in this folder is missing or did not open. Keep every other backup until you have found it.' }] : []),
       ...(input.bundle.folder && !input.bundle.folder.record_read ? [{ code: 'custody_folder_no_record', message: 'This folder has no readable record, so gbrain cannot tell whether anything is missing from it. Compare the names with what you expect.' }] : []),
+      ...(groups.some(group => group.left.length > 0) ? [{ code: 'custody_older_not_restored', message: 'This backup also holds older versions of names that are already here. They are not brought back, because the newest one is already in use. To bring them back, add --replace.', ids: groups.filter(group => group.left.length > 0).map(group => group.id) }] : []),
       ...(damaged.length ? [{ code: 'custody_damaged_here', message: wayBack(damaged), ids: damaged }] : []),
       ...(body.partial && !input.bundle.folder ? [{ code: 'custody_bundle_partial', message: `This backup was made with something left out by a fault: ${body.omitted.map(item => `${item.id} (${item.reason})`).join(', ')}. Look for it in another backup.` }] : []),
       ...(input.object && !input.bundle.folder && input.object !== objectName(body as BundleBody) ? [{ code: 'custody_object_mismatch', message: `This backup is not the one that its name in storage says. The backup itself says ${body.created_at} from ${body.origin_id}. Someone may have put an older backup there.` }] : []),
@@ -442,24 +452,25 @@ export async function previewRestore(dirs: CustodyDirs, input: RestoreInput): Pr
 
 export interface RestoreResult {
   source: 'bundle' | 'folder'; unreadable: Unreadable[]; unreadable_total: number; missing: Missing[]; record_read: boolean | null; omitted: BundleBody['omitted']; excluded: BundleBody['excluded'];
-  active: string[]; machine_key: { id: string; path: string }; restored: string[]; existing: string[]; replaced: string[];
+  active: string[]; older: Older[]; not_restored: RestorePlan['not_restored']; machine_key: { id: string; path: string }; restored: string[]; existing: string[]; replaced: string[];
   /** Two separate outcomes: the encrypted copies, and the readable files of `--write-files`. */
   encrypted_recovery: 'complete' | 'partial'; readable_export: 'not_requested' | 'complete' | 'failed';
   written: Array<{ id: string; path: string; described_path: string | null; mode: string }>; outstanding: string[]; unverified: string[]; recovery_id: string; bundle_recovery_id: string; confirmed: boolean; own: boolean;
 }
 
 /** Imports a bundle: everything is sealed again to this machine's keys, and one commit makes the whole set appear. */
-export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expect: string, stillHeld: (state: CustodyState, records: VersionRecord[]) => Promise<boolean>): Promise<RestoreResult> {
+export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expect: string, heldElsewhere: HeldElsewhere): Promise<RestoreResult> {
   const folder = input.writeFiles === null ? null : checkDestination(input.writeFiles, 'folder', input.rules);
   if (folder?.existing) throw custodyError('custody_destination_exists', 'The folder for --write-files already exists.');
+  if (folder && input.machineKeyPath !== null && isInside(resolveReal(input.machineKeyPath), folder.path)) throw invalid('The machine key cannot go into the folder for --write-files. That folder is for readable copies that you delete.', { detail: { field: 'machine-key' } });
   const kind = requireRestorableHome(dirs);
-  let safeToReplace = false;
-  if (kind === 'existing' && input.replace) {
+  let held: Cover | null = input.acceptLoss ? ownerAcceptsLoss() : null;
+  if (kind === 'existing' && input.replace && !held) {
     const state = readState(dirs);
     const ids = new Set(input.bundle.body.entries.map(entry => entry.id));
     const coming = new Set(input.bundle.body.entries.map(entry => entry.version_id));
     const old = state.credentials.filter(entry => ids.has(entry.id)).flatMap(entry => [entry.current, ...entry.previous]).filter(record => !coming.has(record.version_id));
-    safeToReplace = old.every(record => whyUnprotected(state, record) === null) && await stillHeld(state, old);
+    if (old.every(record => whyUnprotected(state, record) === null)) held = await heldElsewhere(state, old);
   }
   const work = async (session: Session | null): Promise<RestoreResult> => {
     if (session?.state.recovery.recovery_id === input.given.key.id) requireRecoveryKey(session.state, input.given.key);
@@ -469,7 +480,7 @@ export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expec
     const damaged = plan.conflicts.filter(item => item.reason === 'damaged_here').map(item => item.id);
     if (damaged.length > 0) throw custodyError('custody_restore_conflict', 'Some encrypted files here are damaged, so nothing was restored.', { reason: 'damaged_here', next: wayBack(damaged), detail: { conflicts: plan.conflicts } });
     if (plan.conflicts.length > 0) throw custodyError('custody_restore_conflict', 'A name or version in this backup is already used here with different content.', { detail: { conflicts: plan.conflicts } });
-    if (plan.replaced.length > 0 && !safeToReplace && !input.acceptLoss) throw custodyError('custody_unprotected_loss', 'Replacing these credentials would delete a version with no proven backup.', { detail: { ids: plan.replaced } });
+    if (plan.replaced.length > 0 && !held) throw custodyError('custody_unprotected_loss', 'Replacing these credentials would delete a version with no proven backup.', { detail: { ids: plan.replaced } });
     const fresh = session ? null : await prepareStore({ recovery: input.given.key, machineKeyPath: input.machineKeyPath, rules: input.rules, autoBackup: false });
     const base = session?.state ?? fresh!.state;
     const machine = session?.machine ?? fresh!.machine;
@@ -485,6 +496,8 @@ export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expec
     const marked = (item: OpenedEntry): boolean => item.document.value !== null && (!item.document.descriptor.backup || (input.bundle.folder?.excluded.includes(item.entry.id) ?? false));
     const isExcluded = (group: Group, item: OpenedEntry): boolean => (group.active.includes(item) ? group.active : group.items).some(marked);
     const files: PlannedFile[] = [];
+    const again: Array<{ old: string; text: string; bytes: Buffer }> = [];
+    const recorded = new Map((session ? [...storedFiles(dirs, base)] : []).map(file => [file.record.version_id, file.record]));
     const seen: Parameters<typeof neverReadable>[2][number][] = [];
     for (const group of groups.filter(item => item.verdict === 'new' || item.verdict === 'replace')) {
       const make = async (item: OpenedEntry, role: 'current' | 'previous', origin: Origin): Promise<{ record: VersionRecord; bytes: Buffer }> => {
@@ -492,6 +505,8 @@ export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expec
         const facts = document.value ? checkContent(document.descriptor.type, document.value, document.descriptor.remote) : null;
         const sealed = await sealDocument(document, authKey, [base.machine_key.recipient, base.recovery.recipient], machine.identity);
         if (document.value) seen.push({ id: group.id, path: document.descriptor.path, stat: null, bytes: document.value });
+        const before = recorded.get(item.entry.version_id);
+        if (before) again.push({ old: before.sealed_sha256, text: document.text, bytes: sealed.bytes });
         return { bytes: sealed.bytes, record: {
           id: group.id, version_id: item.entry.version_id, type: document.descriptor.type, size: document.meta!.size, created_at: document.meta!.created_at, updated_at: document.meta!.updated_at,
           public_fingerprint: origin.status === 'unverified' ? null : facts?.fingerprint ?? null, ssh_passphrase_protected: facts ? facts.passphrase : null, sealed_sha256: sealed.digest, source_stat: null, source_path: null,
@@ -507,7 +522,7 @@ export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expec
         files.push({ target: currentPath(dirs, group.id), bytes: made[0]!.bytes, old: old?.current.sealed_sha256 ?? null });
         for (const item of made.slice(1)) files.push({ target: versionPath(dirs, item.record.version_id), bytes: item.bytes, old: digestAt(versionPath(dirs, item.record.version_id)) });
         const kept = new Set([...made.slice(1).map(item => item.record.version_id), ...group.waiting.map(item => item.entry.version_id)]);
-        for (const record of old?.previous ?? []) if (!kept.has(record.version_id)) files.push({ target: versionPath(dirs, record.version_id), bytes: null, old: digestAt(versionPath(dirs, record.version_id)) });
+        for (const record of old?.previous ?? []) if (!kept.has(record.version_id)) files.push({ target: versionPath(dirs, record.version_id), bytes: null, old: recordedDigest(record, versionPath(dirs, record.version_id)) });
       }
       const alone = group.active.length === 0 && !unverified.some(record => record.id === group.id);
       for (const [index, item] of group.waiting.entries()) {
@@ -527,13 +542,13 @@ export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expec
       next = { ...next, managed_inventory: input.bundle.folder ? 'unknown' : next.managed_inventory, recovery: { ...next.recovery, confirmed_at: confirmed ? at : null } };
     }
     requireRoom(next);
-    const readable = folder ? groups.flatMap(group => { const item = group.verdict === 'conflict' ? undefined : group.items[0]; return item?.document.value ? [{ id: group.id, document: item.document, value: item.document.value }] : []; }) : [];
+    const readable = folder ? groups.flatMap(group => { const item = group.verdict === 'conflict' ? undefined : group.items[0]; return item?.document.value ? [{ id: group.id, version_id: item.entry.version_id, document: item.document, value: item.document.value }] : []; }) : [];
     if (folder) {
       mkdirPrivate(join(folder.path, 'files'), folder.path);
       const stat = lstatSync(folder.path, { bigint: true });
-      next = { ...next, readable_pending: { folder: folder.path, dev: String(stat.dev), ino: String(stat.ino), files: readable.map(item => item.id) } };
+      next = { ...next, readable_pending: { folder: folder.path, dev: String(stat.dev), ino: String(stat.ino), files: readable.map(item => ({ id: item.id, version_id: item.version_id })), changed: false } };
     }
-    if (session) next = applyChange(dirs, 'restore', next, files.filter(file => file.bytes !== null || file.old !== null));
+    if (session) next = applyChange(dirs, 'restore', next, files.filter(file => file.bytes !== null || file.old !== null), both(held, await sealedAgain(again, authKey, machine.identity)));
     else {
       const prefix = join(dirs.custody, 'versions');
       next = publishNewStore(dirs, next, machine.identity, {
@@ -542,19 +557,26 @@ export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expec
       });
     }
     const written: RestoreResult['written'] = [];
-    try {
-      for (const { id, document, value } of readable) {
-        reachedStep('readable');
-        const path = join(folder!.path, 'files', id);
-        writeOutput(dirs, path, value);
-        written.push({ id, path, described_path: document.descriptor.path, mode: `0${(document.descriptor.mode ?? 0o600).toString(8)}` });
+    if (folder) await holdStops('files', async () => {
+      try {
+        for (const { id, document, value } of readable) {
+          reachedStep('readable');
+          const path = join(folder.path, 'files', id);
+          await writeOutput(dirs, path, value);
+          written.push({ id, path, described_path: document.descriptor.path, mode: `0${(document.descriptor.mode ?? 0o600).toString(8)}` });
+        }
+        await throwIfStopped();
+        writeState(dirs, { ...next, readable_pending: null });
+      } catch {
+        written.length = 0;
+        const values = new Map(readable.map(item => [item.version_id, item.value]));
+        try { await dropReadable(dirs, next, async id => values.get(id) ?? null); } catch { /* silent-read-ok: what is left stays on the record, and every command names it */ }
       }
-      if (folder) writeState(dirs, { ...next, readable_pending: null });
-    } catch { written.length = 0; dropReadable(dirs, next); }
+    });
     return {
       source: plan.source, unreadable: plan.unreadable, unreadable_total: plan.unreadable_total, missing: plan.missing, record_read: plan.record_read, omitted: plan.omitted, excluded: plan.excluded,
-      active: plan.active, machine_key: { id: base.machine_key.id, path: base.machine_key.path }, restored: [...plan.new, ...plan.replaced], existing: plan.existing, replaced: plan.replaced,
-      encrypted_recovery: plan.partial ? 'partial' : 'complete', readable_export: !folder ? 'not_requested' : written.length === readable.length ? 'complete' : 'failed',
+      active: plan.active, older: plan.older, not_restored: plan.not_restored, machine_key: { id: base.machine_key.id, path: base.machine_key.path }, restored: [...plan.new, ...plan.replaced], existing: plan.existing, replaced: plan.replaced,
+      encrypted_recovery: plan.partial || plan.not_restored.length > 0 ? 'partial' : 'complete', readable_export: !folder ? 'not_requested' : written.length === readable.length ? 'complete' : 'failed',
       written, outstanding: written.length ? [] : readable.map(item => item.id), unverified: plan.unverified, recovery_id: base.recovery.recovery_id, bundle_recovery_id: input.bundle.body.recovery_id, confirmed, own: proof === 'own_receipt',
     };
   };
@@ -565,7 +587,10 @@ export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expec
     throw error;
   }
   const kept = join(dirs.home, 'custody-pending', `${input.bundle.body.bundle_id}.age`);
-  if (input.only === null && !input.bundle.folder && existsSync(kept) && sealedDigest(readFileSync(kept)) === input.bundle.sha256) unlinkSync(kept);
+  if (!input.bundle.folder && existsSync(kept) && sealedDigest(readFileSync(kept)) === input.bundle.sha256) {
+    const cover = await allStoredHere(await openStore(dirs), input.bundle.entries, input.bundle.sha256);
+    if (cover) discard(kept, cover);
+  }
   return result;
 }
 
@@ -575,7 +600,7 @@ export async function proveRestore(bytes: Buffer, given: GivenKey, temporary: st
   const bundle = await openBundle(bytes, given.key);
   const input: RestoreInput = { bundle, given: { ...given, path: null }, only: null, replace: false, acceptLoss: false, bundleSha256: bundle.sha256, writeFiles: null, machineKeyPath: join(temporary, 'key', 'machine.key'), rules: { ...sourceRules, gbrainHome: dirs.home, reserved: [], sourcesKnown: true } };
   const plan = await previewRestore(dirs, input);
-  await applyRestore(dirs, input, plan.hash, async () => false);
+  await applyRestore(dirs, input, plan.hash, async () => null);
   const session = await openStore(dirs);
   let opened = 0;
   for (const { record, path } of storedFiles(dirs, session.state)) {

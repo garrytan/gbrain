@@ -30,4 +30,4 @@ async function runCustodyCheck(ctx: DoctorContext): Promise<Check[]> {
   return checks;
 }
 
-export const custodyEntry: DoctorEntry = { name: 'custody', emits: ['custody'], tier: 'quick', unrecorded: true, appliesTo: forOwner, run: runCustodyCheck };
+export const custodyEntry: DoctorEntry = { name: 'custody', emits: ['custody'], tier: 'quick', unrecorded: true, ownerOnly: true, appliesTo: forOwner, run: runCustodyCheck };

@@ -224,7 +224,8 @@ describe('a store that was moved aside', () => {
     expect((await m.run(['remove', '--old-set', name, '--apply', '--expect', plain.json.hash])).json.code).toBe('custody_unprotected_loss');
     expect((await m.run(['remove', '--old-set', name, '--accept-loss', '--apply', '--expect', plain.json.hash])).json.code).toBe('custody_preview_changed');
     expect(tree(m.gbrain)).toBe(before);
-    const line = (await m.text(['remove', '--old-set', name])).out.split('\n').find(item => item.includes('gbrain custody'))!.trim().split(' ').slice(2);
+    expect((await m.text(['remove', '--old-set', name])).out).toContain('preview again with --accept-loss');
+    const line = (await m.text(['remove', '--old-set', name, '--accept-loss'])).out.split('\n').find(item => item.includes('gbrain custody'))!.trim().split(' ').slice(2);
     expect((await m.run(line)).json.removed).toEqual([name]);
     expect([existsSync(folder), existsSync(m.custody)]).toEqual([false, true]);
   });

@@ -4,12 +4,13 @@
  * One commit records the proof for every id. Each id is then published on its own, never over anything, and the next
  * writing command finishes what a crash left. An id whose surroundings changed since the preview stays inactive.
  */
-import { lstatSync, readFileSync } from 'node:fs';
+import { lstatSync } from 'node:fs';
+import { holdsExactly } from './bundle.ts';
 import { applyChange, writeState, type CustodyDirs, type PlannedFile } from './change.ts';
 import { inspectSshKey } from './content.ts';
 import { nativePath } from './destination.ts';
 import type { CredentialDocument } from './document.ts';
-import { openVersion, previewHash, requireId, requireRecoveryKey, type GivenKey } from './entries.ts';
+import { openVersion, previewHash, recordKeyFile, requireId, requireRecoveryKey, type GivenKey } from './entries.ts';
 import { custodyError, invalid } from './errors.ts';
 import { currentPath, openStore, versionPath, withStore, type Session } from './state.ts';
 import type { CustodyState, Origin, SourceStat, VersionRecord } from './types.ts';
@@ -97,9 +98,7 @@ async function choose(session: Session, input: AcceptInput, id: string, applying
   if (!conflict && taken) {
     if (!input.given) throw custodyError('custody_recovery_key_required', 'A file is already at the path that this credential describes, and comparing them needs the recovery key.', { detail: { id, described_path: document.descriptor.path } });
     requireRecoveryKey(state, input.given.key);
-    let same = false;
-    try { same = readFileSync(nativePath(document.descriptor.path!)).equals(document.value ?? Buffer.alloc(0)); } catch { same = false; } // silent-read-ok: a file that can't be read counts as different, which is a named conflict
-    if (!same) conflict = 'described_path_in_use';
+    if (!document.value || !holdsExactly(nativePath(document.descriptor.path!), document.value)) conflict = 'described_path_in_use';
   }
   return { shown, document, covered, proof, becomes, newer, stops: shown.excluded ? stopsBackup(state, id, shown.described_path) : [], conflict };
 }
@@ -141,7 +140,7 @@ export async function applyAccept(dirs: CustodyDirs, input: AcceptInput, expect:
       id: record.id, version_id: record.version_id, origin: { ...record.origin, status: item.proof, at }, policy_mode: POLICY_MODE, reviewed_grants: [],
       ...(item.becomes === 'current' ? { described_path: item.document.descriptor.path, precheck_stat: statOf(item.document.descriptor.path) } : { described_path: null, precheck_stat: null }),
     })));
-    session.state = { ...session.state, accepting };
+    session.state = { ...recordKeyFile(session.state, input.given), accepting };
     writeState(dirs, session.state);
     const { published, held } = await publishAccepted(session);
     const accepted = published.map(record => ({ id: record.id, proof: record.origin.status, version_id: record.version_id, described_path: record.described_path, becomes: record.role }));

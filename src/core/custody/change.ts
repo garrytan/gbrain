@@ -12,10 +12,12 @@
  */
 import { randomBytes } from 'node:crypto';
 import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, unlinkSync, writeSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative, sep } from 'node:path';
 import { atomicWriteFileSync } from '../atomic-write.ts';
 import { flushDirectory } from '../fs-durable.ts';
+import { isCovered, type Cover } from './cover.ts';
 import { sealedDigest } from './envelope.ts';
+import { custodyError } from './errors.ts';
 import type { ChangeFile, CustodyState, PendingChange } from './types.ts';
 
 export interface CustodyDirs { home: string; custody: string; creds: string }
@@ -53,18 +55,27 @@ export function digestAt(path: string): string | null {
   return sealedDigest(readFileSync(path));
 }
 
+const WRITE_BYTES = 256 * 1024;
 /** Creates a private file that must not exist, syncs it, and proves that the disk returns the same bytes. */
 export function writeNewPrivateFile(path: string, bytes: Uint8Array): void {
   const fd = openSync(path, 'wx', 0o600);
   try {
-    for (let offset = 0; offset < bytes.length;) offset += writeSync(fd, bytes, offset, bytes.length - offset);
+    for (let offset = 0; offset < bytes.length;) { onStep(`write ${path}`); offset += writeSync(fd, bytes, offset, Math.min(WRITE_BYTES, bytes.length - offset)); }
     fsyncSync(fd);
   } finally { closeSync(fd); }
   if (!readFileSync(path).equals(bytes)) throw new Error('A staged file did not read back as written.');
 }
 
+/** The record names files from the store itself, so a copied store finishes its own moves and never touches the original. */
+const eachPath = (state: CustodyState, turn: (path: string) => string): CustodyState => !state.applying ? state : {
+  ...state, applying: { ...state.applying, files: state.applying.files.map(file => ({ ...file, target: turn(file.target), staged: file.staged && turn(file.staged) })) },
+};
+export const fromRecord = (dirs: CustodyDirs, state: CustodyState): CustodyState => eachPath(state, path => path.startsWith('creds/') ? join(dirs.creds, path.slice(6)) : join(dirs.custody, path.slice(8)));
+export const STORED_PATH = /^(?:creds\/(?:[a-z0-9][a-z0-9._-]{0,63}\.yaml\.age|\.staged-[0-9a-f]{16}\/[a-z0-9._-]+\.age)|custody\/(?:versions\/cu_[0-9a-f]{16}\.age|staged\/[0-9a-f]{16}\/\d+\.age))$/;
+
 export function writeState(dirs: CustodyDirs, state: CustodyState): void {
-  atomicWriteFileSync(statePath(dirs), `${JSON.stringify(state, null, 1)}\n`, { mode: 0o600, durable: true });
+  const stored = eachPath(state, path => path.startsWith(`${dirs.creds}${sep}`) ? `creds/${relative(dirs.creds, path)}` : `custody/${relative(dirs.custody, path)}`);
+  atomicWriteFileSync(statePath(dirs), `${JSON.stringify(stored, null, 1)}\n`, { mode: 0o600, durable: true });
 }
 
 const stagingFolder = (dirs: CustodyDirs, target: string, op: string): string =>
@@ -125,8 +136,15 @@ export function finishChange(dirs: CustodyDirs, state: CustodyState): CustodySta
   return done;
 }
 
-/** Runs one change. `next` is the state the store should have; its `applying` is filled in here. */
-export function applyChange(dirs: CustodyDirs, kind: string, next: CustodyState, planned: readonly PlannedFile[]): CustodyState {
+/**
+ * Runs one change. `next` is the state the store should have; its `applying` is filled in here. A copy that this would end
+ * has to be covered: `cover.ts` says how. One that is kept elsewhere, or placed again with the same bytes, doesn't end.
+ */
+export function applyChange(dirs: CustodyDirs, kind: string, next: CustodyState, planned: readonly PlannedFile[], cover: Cover | null = null): CustodyState {
+  const placed = new Set(planned.flatMap(plan => plan.bytes ? [sealedDigest(plan.bytes)] : []));
+  if (planned.some(plan => plan.old !== null && !plan.keepAs && !placed.has(plan.old) && !isCovered(cover, plan.old))) {
+    throw custodyError('custody_unprotected_loss', 'Nothing was changed, because no other copy was read back first.');
+  }
   const op = randomBytes(8).toString('hex');
   const files: ChangeFile[] = [];
   const folders = new Set<string>();

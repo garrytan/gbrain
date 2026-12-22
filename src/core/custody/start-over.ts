@@ -11,11 +11,18 @@ import { atomicWriteFileSync } from '../atomic-write.ts';
 import { writeState, type CustodyDirs } from './change.ts';
 import { checkDestination, type DestinationRules } from './destination.ts';
 import { confirmation, prepareStore, recordKeyFile, type GivenKey } from './entries.ts';
-import { custodyError } from './errors.ts';
+import { custodyError, isCustodyError } from './errors.ts';
 import { newRecoveryKey, openMachineKey, writeKeyFile } from './keys.ts';
+import { clearReadable } from './readable.ts';
 import { turnMatchKeys, type MatchList } from './recognition.ts';
-import { finishOrExplain, finishSwitch, readState, sealedFilesIn, stagedFoldersIn, storeStatus, sweepUnpublished, switchPath, withStoreLock, type SwitchRecord } from './state.ts';
+import { finishOrExplain, finishSwitch, openStore, readState, sealedFilesIn, stagedFoldersIn, storeStatus, sweepUnpublished, switchPath, withStoreLock, type SwitchRecord } from './state.ts';
 import type { CustodyState } from './types.ts';
+
+/** A copied folder can lack a file that its unfinished change had staged. Then the change stays as it is and moves aside with the rest. */
+function finishOrLeave(dirs: CustodyDirs, old: CustodyState): CustodyState {
+  try { return finishOrExplain(dirs, old); }
+  catch (error) { if (isCustodyError(error) && old.applying?.files.some(file => file.staged !== null && file.staged === error.facts.path)) return old; throw error; }
+}
 
 export interface StartOverResult { recovery_id: string; recovery_out: string | null; machine_key: { id: string; path: string }; confirmed: boolean; previous_folder: string; previous_folders: string[]; auto_backup: boolean; managed_inventory: 'known' | 'unknown' }
 
@@ -24,7 +31,8 @@ export async function startOver(dirs: CustodyDirs, input: { recoveryOut: string;
     if (storeStatus(dirs) === 'absent') throw custodyError('custody_not_initialized', 'There is no store here to start over from.', { next: 'Run gbrain custody init --recovery-out <file>.' });
     let old: CustodyState | null = null;
     try { old = readState(dirs); } catch { old = null; } // silent-read-ok: starting over is the way out of a record that can't be read, and the old store is kept whole
-    if (old) old = finishOrExplain(dirs, old);
+    if (old) old = finishOrLeave(dirs, old);
+    if (old?.readable_pending) try { old = await clearReadable(await openStore(dirs)); } catch { /* silent-read-ok: without the old key nothing can be compared, so the new record names what is left */ }
     const out = input.given ? null : checkDestination(input.recoveryOut, 'key', input.rules);
     if (out?.existing) throw custodyError('custody_destination_exists', 'A file already exists where the recovery key would go.');
     const recovery = input.given ? input.given.key : await newRecoveryKey();
@@ -33,7 +41,7 @@ export async function startOver(dirs: CustodyDirs, input: { recoveryOut: string;
     let kept: MatchList = { match_keys: made.state.match_keys, never_readable: old?.never_readable ?? [], managed_ok: [], managed_inventory: 'unknown' };
     if (old) try { kept = await turnMatchKeys(old, input.given?.key.id === old.recovery.recovery_id ? input.given.key.identity : (await openMachineKey(old.machine_key)).identity, [made.machine.recipient, recovery.recipient], []); } catch { /* the old machine key is gone */ }
     let state: CustodyState = {
-      ...made.state, ...kept,
+      ...made.state, ...kept, readable_pending: old?.readable_pending ?? null,
       recovery: { ...made.state.recovery, written_to: out?.path ?? null, known_key_files: [...(old?.recovery.known_key_files ?? []), ...(out ? [{ path: out.path, recovery_id: recovery.id }] : [])] },
     };
     const confirmed = input.given !== undefined && confirmation(state = recordKeyFile(state, input.given), input.given).confirmed;

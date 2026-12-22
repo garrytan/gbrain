@@ -153,7 +153,9 @@ export function readDocument(text: string, expectedId: string | null): Credentia
 
 /** The value as readable YAML when that gives back the same bytes and is no larger; otherwise encoded on one line. */
 export function renderValue(bytes: Buffer): string {
-  const encoded = `value_base64: ${bytes.toString('base64')}\n`;
+  const base64 = bytes.toString('base64');
+  // Without quotes YAML would read some of these as a number, a yes or no, or nothing at all.
+  const encoded = `value_base64: ${/^(?:\+?\d|(?:null|true|false)$)/i.test(base64) ? `"${base64}"` : base64}\n`;
   const text = bytes.toString('utf8');
   if (!Buffer.from(text, 'utf8').equals(bytes) || /[\r\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029\ufeff]/.test(text)) return encoded;
   const body = text.replace(/\n+$/, '');

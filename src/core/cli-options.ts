@@ -173,10 +173,15 @@ const GLOBAL_VALUE_FLAGS: Readonly<Record<string, (value: string) => boolean>> =
   '--as': value => value.length > 0 && !value.startsWith('-'),
   '--room': () => true,
 };
-/** Each global flag written with a value, and the first word that is neither a flag nor such a value. */
-function readGlobalValues(argv: readonly string[]): { command: string | undefined; values: Array<[flag: string, value: string]> } {
+const GLOBAL_SWITCHES: ReadonlySet<string> = new Set(['--quiet', '--progress-json', '--explain', '--timings', '--accept-pending', '--no-accept-pending']);
+/**
+ * Each global flag written with a value, and the first word that is neither a flag nor such a value. After an unknown
+ * option in front, a command that takes a key counts wherever it stands: no other reading runs, and the words before it
+ * may be a secret. `before` is how many words come before the command, and `unknown` says that one of them is unknown.
+ */
+function readGlobalValues(argv: readonly string[]): { command: string | undefined; values: Array<[flag: string, value: string]>; before: number; unknown: boolean } {
   const values: Array<[string, string]> = [];
-  let command: string | undefined;
+  let command: string | undefined, before = argv.length, unknown = false;
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i]!;
     const at = token.indexOf('=');
@@ -185,18 +190,27 @@ function readGlobalValues(argv: readonly string[]): { command: string | undefine
       if (at >= 0) values.push([flag, token.slice(at + 1)]);
       else if (argv[i + 1] !== undefined && !argv[i + 1]!.startsWith('-')) values.push([flag, argv[++i]!]);
       else if (flag !== '--room') values.push([flag, '']);
-    } else if (command === undefined && !token.startsWith('-')) command = token;
+    } else if (command === undefined && token.startsWith('-')) unknown ||= !GLOBAL_SWITCHES.has(token);
+    else if (command === undefined && (!unknown || KEY_TAKING_COMMANDS.has(token))) { command = token; before = i; }
   }
-  return { command, values };
+  return { command, values, before, unknown };
 }
 const keyTakingCommandNamed = (argv: readonly string[]): boolean => KEY_TAKING_COMMANDS.has(readGlobalValues(argv).command ?? '');
 const unreadableGlobalFlag = (argv: readonly string[]): string | null => readGlobalValues(argv).values.find(([flag, value]) => !GLOBAL_VALUE_FLAGS[flag]!(value))?.[0] ?? null;
 
 /** `custody` checks its own words and answers in its own shape, so only what is read here is checked for it. */
 function refuseKeysIn(argv: readonly string[]): void {
-  const { command, values } = readGlobalValues(argv);
+  const { command, values, before, unknown } = readGlobalValues(argv);
   const { refuseTypedKeys } = require('./custody/typed-key.ts') as typeof import('./custody/typed-key.ts');
-  refuseTypedKeys(command === 'custody' ? values.flat() : argv);
+  refuseTypedKeys(command === 'custody' ? [...argv.slice(0, before), ...values.flat()] : argv);
+  if (unknown) throw opError('invalid_params', `An option before ${command} is not one that gbrain has. It is not shown, because this command handles keys.`, `Put the options of ${command} after it. Keys are only read from a file or from standard input. If what you typed was a secret, it is now in your shell history: treat it as exposed.`);
+}
+
+/** A command word as it may be shown and recorded. Anything that isn't a plain word may be a secret in the wrong place. */
+export function shownCommand(word: string): string {
+  const plain = /^(-{0,2}[a-z][a-z0-9_-]{0,47})(?:=|$)/i.exec(word)?.[1];
+  const { looksLikeKey } = require('./custody/typed-key.ts') as typeof import('./custody/typed-key.ts');
+  return plain && !looksLikeKey(word) ? plain : '(not shown: it could be a secret)';
 }
 
 export function parseGlobalFlags(argv: string[]): { cliOpts: CliOptions; rest: string[] } {
