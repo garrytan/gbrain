@@ -2,6 +2,7 @@ import { chmodSync, closeSync, constants as fsConstants, createReadStream, creat
 import { pipeline } from 'stream/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import { createHash, randomBytes } from 'crypto';
+import { copyStagedExclusiveFallback, isHardlinkUnsupportedCode } from '../atomic-write.ts';
 import {
   fileChangedDuringUpload,
   StorageAlreadyExistsError,
@@ -329,10 +330,15 @@ export class LocalStorage implements StorageBackend {
         } catch (err) {
           const code = (err as NodeJS.ErrnoException).code;
           if (code === 'EEXIST') throw new StorageAlreadyExistsError(path);
-          if (code === 'EPERM' || code === 'ENOTSUP' || code === 'ENOSYS') {
-            throw new Error(`LocalStorage.uploadFile(exclusive) requires filesystem hardlink support (${code}): ${path}`);
+          if (isHardlinkUnsupportedCode(code)) {
+            copyStagedExclusiveFallback(partial, full, {
+              mode: this.privateMode ? 0o600 : null,
+              strictMode: this.privateMode,
+              alreadyExistsKey: path,
+            });
+          } else {
+            throw err;
           }
-          throw err;
         }
       } else {
         renameSync(partial, full);
