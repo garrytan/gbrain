@@ -32,7 +32,7 @@ import { factEntitySlugs } from '../mentions/siblings.ts';
 import { NAME_KEY_PAGE_DIRS } from '../entities/basename-dirs.ts';
 import { namedEntity } from './entity-anchor.ts';
 import { pageReadFilter } from './read-policy-sql.ts';
-import { factRecency, matchUnbackedKey, queryTerms, readEntityDatedFacts, readMentionedEntityDatedFacts, readSlotRows, readUnslottedTransitionRows, type FactCandidate, type FactPoolScope } from './fact-relevance.ts';
+import { FACT_WORD_RE, factRecency, matchUnbackedKey, NAME_BREAK_RE, queryTerms, readEntityDatedFacts, readMentionedEntityDatedFacts, readSlotRows, readUnslottedTransitionRows, type FactCandidate, type FactPoolScope } from './fact-relevance.ts';
 import { extractTemporalWindows, hasHistoryCue, isCurrentValueQuery } from './facts-arm.ts';
 import type { DayRange } from '../temporal-grammar.ts';
 
@@ -221,7 +221,6 @@ const HISTORY_FRAME_WORDS = new Set([
 
 const SLUG_DIR_WORDS = new Set(['people', 'person', 'companies', 'company', 'orgs', 'org', 'projects', 'project', 'teams', 'team', 'concepts', 'notes', 'memory']);
 const DATE_OR_NUMBER_RE = /^\d{4}(-\d{2}(-\d{2})?)?$|^\d+$/;
-const FACT_WORD_RE = /[\p{L}\p{N}][\p{L}\p{N}'-]+/gu;
 
 function hasExplicitHistoryCue(query: string, asOf?: string): boolean {
   return ORDER_LIST_CUE.test(query)
@@ -349,7 +348,7 @@ function stemToken(raw: string): string {
 function entityTokens(keys: EntityKeys, entityTitle: string | null): Set<string> {
   const out = new Set<string>();
   const addText = (s: string) => {
-    for (const part of s.toLowerCase().split(/[^\p{L}\p{N}]+/u)) {
+    for (const part of s.toLowerCase().split(NAME_BREAK_RE)) {
       if (part.length >= 2 && !SLUG_DIR_WORDS.has(part)) {
         out.add(part);
         out.add(stemToken(part));

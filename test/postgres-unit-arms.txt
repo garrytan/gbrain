@@ -490,6 +490,7 @@ test/fact-embedding-oversized-7211.test.ts
 test/fact-fence-adoption-exits.test.ts
 test/fact-fingerprint-corpus.test.ts
 test/fact-purge-lookup-timeout-6511.test.ts
+test/fact-question-indic-scripts.test.ts
 test/fact-reads-page-access.test.ts
 test/facts-absorb-defer-contention-6991.test.ts
 test/facts-absorb-destination-doctor-6991.test.ts

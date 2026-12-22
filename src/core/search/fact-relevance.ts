@@ -52,7 +52,17 @@ import { SCOPED_SLOT_BASES, type SlotRow, type UnslottedTransitionRow } from '..
 
 const STOPWORDS = new Set(['the', 'and', 'for', 'who', 'what', 'when', 'where', 'which', 'with', 'from', 'that', 'this', 'are', 'was', 'were', 'our', 'your', 'their',
   'now', 'current', 'currently', 'should', 'does', 'did', 'has', 'have', 'how', 'any', 'all', 'about', 'into', 'its', 'next', 'use', 'uses', 'tell']);
-const WORD_RE = /[\p{L}\p{N}][\p{L}\p{N}'-]+/gu;
+/**
+ * One vowel sign, virama or nasal sign of an Indic script. These are \p{M}, not \p{L}, and sit inside almost every word:
+ * without them दुकान is cut into single letters, while Postgres' parser keeps it whole. Not all of \p{M}: Arabic and Latin
+ * marks are optional spelling, Thai puts no space between words, and emoji selectors are marks too, so keeping those
+ * would lose matches found today.
+ */
+const INDIC_MARK = String.raw`(?=[\p{Script=Devanagari}\p{Script=Bengali}\p{Script=Gurmukhi}\p{Script=Gujarati}\p{Script=Oriya}\p{Script=Tamil}\p{Script=Telugu}\p{Script=Kannada}\p{Script=Malayalam}\p{Script=Sinhala}])\p{M}`;
+/** The words of a question or a fact, two characters and up. */
+export const FACT_WORD_RE = new RegExp(String.raw`[\p{L}\p{N}](?:[\p{L}\p{N}'-]|${INDIC_MARK})+`, 'gu');
+/** What separates the words of an entity name, over the same letters. */
+export const NAME_BREAK_RE = new RegExp(String.raw`(?:(?!${INDIC_MARK})[^\p{L}\p{N}])+`, 'u');
 /** Words that frame a question's time or tense, never its subject: they count toward neither side of the term share. */
 const DATE_TOKEN = /^\d{4}(-\d{2}(-\d{2})?)?$/;
 const AUXILIARIES = new Set(['had', 'been', 'being', 'having', 'will', 'would', 'could', 'might', 'must', 'shall']);
@@ -62,7 +72,7 @@ const neutralWord = (w: string) => DATE_TOKEN.test(w) || AUXILIARIES.has(w);
 export const MAX_QUERY_TERMS = 12;
 /** The content terms such a question is searched on: its last ones, where a provider puts the turn after its preamble. */
 const SEARCH_TERMS = 24;
-const contentTerms = (query: string) => [...new Set(query.toLowerCase().match(WORD_RE) ?? [])].filter(t => t.length >= 3 && !STOPWORDS.has(t));
+const contentTerms = (query: string) => [...new Set(query.toLowerCase().match(FACT_WORD_RE) ?? [])].filter(t => t.length >= 3 && !STOPWORDS.has(t));
 
 /** The question's content terms: distinct words of 3+ characters, stopwords dropped, at most 12. */
 export function queryTerms(query: string): string[] {
@@ -73,7 +83,7 @@ export function queryTerms(query: string): string[] {
 export const literalQuestion = (query: string) => !contentTerms(query).some(t => !neutralWord(t));
 /** Such a question's terms as written: its distinct words, stopwords dropped, at most 12 (recall's `literalFallback`). */
 export function literalTerms(query: string): string[] {
-  return [...new Set(query.toLowerCase().match(WORD_RE) ?? [])].filter(t => !STOPWORDS.has(t)).slice(0, MAX_QUERY_TERMS);
+  return [...new Set(query.toLowerCase().match(FACT_WORD_RE) ?? [])].filter(t => !STOPWORDS.has(t)).slice(0, MAX_QUERY_TERMS);
 }
 
 export const DATED_BONUS = 0.1;
@@ -856,7 +866,7 @@ export async function laterRetractions(engine: BrainEngine, scope: FactPoolScope
   const time = (v: Date | string | null) => (v == null ? Number.NaN : new Date(v).getTime());
   const calledOff = (text: string) => [...text.matchAll(CALL_OFF_WORDS)].some(m => !NEGATED.test(text.slice(0, m.index)));
   const terms = (slug: string, text: string) => {
-    const name = new Set(slug.toLowerCase().split(/[^\p{L}\p{N}]+/u));
+    const name = new Set(slug.toLowerCase().split(NAME_BREAK_RE));
     return new Set(contentTerms(text).flatMap(w => w.replace(/'s$/, '').split('-')).filter(w => w.length >= 3 && !STOPWORDS.has(w) && !neutralWord(w) && !name.has(w)));
   };
   for (const f of keyed) {
@@ -895,7 +905,7 @@ export interface ScoredFact {
 
 const wordsOf = (c: FactCandidate) => {
   const slug = c.entity_slug ?? '';
-  return new Set(`${c.fact} ${slug} ${slug.replace(/-/g, ' ')}`.toLowerCase().match(WORD_RE) ?? []);
+  return new Set(`${c.fact} ${slug} ${slug.replace(/-/g, ' ')}`.toLowerCase().match(FACT_WORD_RE) ?? []);
 };
 
 export const isDatedFact = (f: Pick<FactCandidate, 'valid_from' | 'created_at'>) =>
