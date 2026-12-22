@@ -73,7 +73,7 @@ describe('gbrain engine install rust', () => {
     try {
       const plain = await install(['rust']);
       expect(plain).toMatchObject({ exit: 1, out: '' });
-      for (const said of ['rust_engine_retired', RELEASE, 'Nothing was opened, downloaded or changed', 'gbrain init --pglite', 'gbrain import']) expect(plain.err).toContain(said);
+      for (const said of ['rust_engine_retired', RELEASE, 'Nothing was opened, downloaded or changed', 'gbrain init --pglite', 'gbrain import', 'archive/legacy-rust-engine', 'scripts/recover-rust-brain.ts']) expect(plain.err).toContain(said);
       const json = await install(['rust', '--json']);
       expect({ exit: json.exit, err: json.err }).toEqual({ exit: 1, err: '' });
       const doc = JSON.parse(json.out);
