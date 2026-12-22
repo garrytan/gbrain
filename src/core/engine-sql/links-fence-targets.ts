@@ -10,8 +10,11 @@
  * `a.alias_slug`, OR a page created AFTER the alias was recorded
  * (`created_at > a.created_at`) reused `a.alias_slug` and was later
  * soft-deleted. Twin-merge / page-to-alias soft-deleted redirects
- * (`created_at <= a.created_at`) remain active aliases.
+ * (`created_at <= a.created_at`) remain active aliases. Purging the reused page removes that evidence, so the purge
+ * dates the redirect `REUSED_NAME_DATE`, which every query here skips.
  */
+import { REUSED_NAME_DATE } from './rename-alias-rows.ts';
+
 export type LinksTargetExecutor = {
   executeRaw<R = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<R[]>;
 };
@@ -68,26 +71,18 @@ async function deleteSlugAlias(tx: LinksTargetExecutor, sourceId: string, slug: 
 }
 
 /**
- * Before the pages `pageIds` are hard-deleted: retire each redirect that is older than the page holding its slug, when
- * another page links to that page. The page reused the name, and its row is all that disables the redirect, so without
- * this the purge would send those links to the renamed page. A redirect no link depends on stays (#6619), and so does one
- * newer than the page, which is where the page was merged.
+ * Before the pages `pageIds` are hard-deleted: disable, for links, each redirect older than the page holding its slug.
+ * The page reused the name, and its row is all that disables the redirect, so without this the purge would send links
+ * written to that page to the renamed one. The redirect itself stays, so reading the old name still opens the renamed
+ * page (#6619), and its `notes`, which privacy checks of derived pages read, are unchanged. A redirect newer than the
+ * page is where the page was merged, and stays enabled.
  */
-export async function retireAliasesReusedByPages(tx: LinksTargetExecutor, pageIds: readonly number[]): Promise<void> {
-  const [tables] = await tx.executeRaw<{ present: boolean }>(
-    `SELECT to_regclass('slug_aliases') IS NOT NULL AND to_regclass('slug_rename_history') IS NOT NULL AS present`,
-  );
-  if (!tables?.present) return;
+export async function disableRedirectsReusedByPages(tx: LinksTargetExecutor, pageIds: readonly number[]): Promise<void> {
+  if (!pageIds.length) return;
+  if (!await hasSlugAliasesTable(tx)) return;
   await tx.executeRaw(
-    `WITH retired AS (
-       DELETE FROM slug_aliases a USING pages p
-        WHERE p.id = ANY($1::int[]) AND a.source_id = p.source_id AND a.alias_slug = p.slug AND a.created_at < p.created_at
-          AND EXISTS (SELECT 1 FROM links l WHERE l.to_page_id = p.id AND l.from_page_id <> p.id)
-       RETURNING a.source_id, a.alias_slug, a.canonical_slug
-     )
-     INSERT INTO slug_rename_history (source_id, old_slug, new_slug)
-     SELECT source_id, alias_slug, canonical_slug FROM retired
-     ON CONFLICT DO NOTHING`,
+    `UPDATE slug_aliases a SET created_at = ${REUSED_NAME_DATE} FROM pages p
+      WHERE p.id = ANY($1::int[]) AND a.source_id = p.source_id AND a.alias_slug = p.slug AND a.created_at < p.created_at`,
     [[...pageIds]],
   );
 }
@@ -130,6 +125,7 @@ export async function resolveLinksFenceTargets(
            FROM slug_aliases a
            JOIN pages p ON p.source_id = a.source_id AND p.slug = a.canonical_slug
           WHERE a.source_id = $1 AND a.alias_slug = ANY($2::text[])
+            AND a.created_at > ${REUSED_NAME_DATE}
             AND NOT EXISTS (
               SELECT 1 FROM pages s
                WHERE s.source_id = a.source_id AND s.slug = a.alias_slug
@@ -181,6 +177,7 @@ export async function resolveLinkTargetWithAliases(
       `SELECT a.alias_slug
          FROM slug_aliases a
         WHERE a.source_id = $1 AND a.canonical_slug = $2
+          AND a.created_at > ${REUSED_NAME_DATE}
           AND NOT EXISTS (
             SELECT 1 FROM pages s
              WHERE s.source_id = a.source_id AND s.slug = a.alias_slug
@@ -225,6 +222,7 @@ export async function loadScopedLiveSlugAliases(
        JOIN unnest($1::text[], $2::text[]) AS q(source_id, alias_slug)
          ON a.source_id = q.source_id AND a.alias_slug = q.alias_slug
       WHERE (a.source_id = $3 OR s.archived IS NOT TRUE)
+        AND a.created_at > ${REUSED_NAME_DATE}
         AND NOT EXISTS (
           SELECT 1 FROM pages s
            WHERE s.source_id = a.source_id AND s.slug = a.alias_slug
@@ -254,6 +252,7 @@ export async function loadEffectiveScopedSlugAliases(
        FROM slug_aliases a
        JOIN sources s ON s.id = a.source_id
       WHERE (a.source_id = $1 OR ($2::boolean AND s.archived IS NOT TRUE))
+        AND a.created_at > ${REUSED_NAME_DATE}
         AND NOT EXISTS (
           SELECT 1 FROM pages s
            WHERE s.source_id = a.source_id AND s.slug = a.alias_slug

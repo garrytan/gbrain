@@ -9,6 +9,13 @@
 import type { BrainEngine } from '../engine.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 
+/**
+ * `slug_aliases.created_at` of a redirect whose slug another page reused before it was purged
+ * (disableRedirectsReusedByPages, links-fence-targets.ts): older than any page, so links never follow it while reads
+ * still do. A later rename away from the slug dates it again.
+ */
+export const REUSED_NAME_DATE = "'epoch'::timestamptz";
+
 /** Records `old -> new` in the rename history and the slug aliases, inside the caller's transaction (a savepoint per half). */
 export async function recordRenameAliasRows(
   tx: Pick<BrainEngine, 'transaction'>,
@@ -38,7 +45,8 @@ export async function recordRenameAliasRows(
         [sourceId, oldSlug, newSlug]);
       await savepoint.executeRaw(`INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug, notes)
         VALUES ($1, $2, $3, 'rename')
-        ON CONFLICT (source_id, alias_slug) DO UPDATE SET canonical_slug = EXCLUDED.canonical_slug`,
+        ON CONFLICT (source_id, alias_slug) DO UPDATE SET canonical_slug = EXCLUDED.canonical_slug,
+          created_at = CASE WHEN slug_aliases.created_at = ${REUSED_NAME_DATE} THEN now() ELSE slug_aliases.created_at END`,
       [sourceId, oldSlug, newSlug]);
     });
   } catch (error) {

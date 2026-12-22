@@ -77,6 +77,7 @@ export async function submissionAuthority(ctx: OperationContext, operation: stri
     // GST-363: a stdio server started with --stdio-member stamps that member, so preparation and publication re-resolve
     // the same member (live) instead of whatever config mcp.stdio_member names then.
     ...(principal.kind === 'local_stdio' && ctx.stdioMember !== undefined ? { stdioMember: ctx.stdioMember } : {}),
+    ...(ctx.remote === false && ctx.enforcedWriteMember !== undefined && (operation === 'add_link' || operation === 'remove_link') ? { enforcedMember: ctx.enforcedWriteMember } : {}),
     ...(access?.actor && ctx.attestedOp ? { attestedOp: ctx.attestedOp } : {}),
     ...(perCallWriteSource(ctx, sourceId, slug) ? { attestedSource: sourceId } : {}),
     autoLinkTrusted: ctx.remote === false || ctx.viaSubagent === true && !ctx.auth && !!ctx.allowedSlugPrefixes?.length,

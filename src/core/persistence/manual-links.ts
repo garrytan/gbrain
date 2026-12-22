@@ -14,6 +14,7 @@ import { linksFenceProjectionRows, projectLinksFence } from '../links-fence-proj
 import { removeManualTransitions } from '../link-temporal-apply.ts';
 import { refreshRelationships, type RelationshipKey } from '../link-relationships.ts';
 import { executeRawJsonb } from '../sql-query.ts';
+import { enforcedMemberReadsEnds } from '../access/enforced-view.ts';
 import { authorizePageVisibility, pageNotVisibleError, remoteWriteTargetHidden } from './page-visibility.ts';
 
 const optional = (value: unknown) => typeof value === 'string' && value ? value : undefined;
@@ -121,6 +122,11 @@ export async function prepareManualLinkMutation(engine: BrainEngine, row: WriteR
   const targetHidden = async (ex: BrainEngine, resolvedSlug: string) =>
     await remoteWriteTargetHidden(ex, row.authority, row.source_id, resolvedSlug)
     || (resolvedSlug !== to && await remoteWriteTargetHidden(ex, row.authority, row.source_id, to));
+  const enforcedMember = row.authority.enforcedMember;
+  const assertEnforcedEnds = async (ex: BrainEngine) => {
+    if (enforcedMember !== undefined && !await enforcedMemberReadsEnds(ex, enforcedMember, row.source_id, [row.slug, String(p.to)])) throw pageNotVisibleError();
+  };
+  await assertEnforcedEnds(engine);
   if (row.authority.remote && await targetHidden(engine, canonicalTo)) {
     if (row.operation === 'remove_link') {
       return { observedRevision: snapshot.revision, noop: true, apply: async () => ({ status: 'ok', removed: 0 }) };
@@ -187,6 +193,7 @@ export async function prepareManualLinkMutation(engine: BrainEngine, row: WriteR
   const additionalPageKeys = [...(prepared.additionalPageKeys ?? []), ...targetKeys];
   const validate = async (tx: BrainEngine) => {
     await prepared.validate?.(tx);
+    await assertEnforcedEnds(tx);
     const liveTarget = await resolveLinkTargetWithAliases(tx, row.source_id, to);
     const liveCanonical = liveTarget?.slug ?? to;
     const liveAliases = liveTarget?.aliases ?? [];

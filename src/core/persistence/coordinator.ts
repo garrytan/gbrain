@@ -460,8 +460,8 @@ export async function publicationPostimage(tx: BrainEngine, row: WriteRequest, p
  * Runs after every publication's apply. When it brought back the deleted page at `slug` (`prior` is the locked snapshot
  * from before), the redirect a rename or merge left under the slug is retired, so deleting the page again cannot send a
  * link written to it to another page, and its relationships, hidden while it was deleted, are derived again. A new page
- * needs neither: its row is newer than the redirect, which disables it, and purging the page while
- * others link to it retires the redirect (retireAliasesReusedByPages).
+ * needs neither: its row is newer than the redirect, which disables it, and purging the page leaves the
+ * redirect disabled for links (disableRedirectsReusedByPages).
  */
 export async function settlePublishedSlug(tx: BrainEngine, sourceId: string, slug: string, prior: PageSnapshot | null): Promise<void> {
   if (prior?.page.deleted_at == null) return;

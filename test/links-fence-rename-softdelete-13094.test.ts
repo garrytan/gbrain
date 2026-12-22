@@ -1190,8 +1190,9 @@ for (const backend of testBackends()) {
           await settleManagedGitEffects(engine);
           expect((await rawEdgesFrom(engine, 'default')).map(e => e.to_slug)).toEqual([ACME]);
           expect(await rawTransitionsFrom(engine, 'default')).toEqual([]);
+          expect(await engine.resolveSlugWithAlias(ZEBRA, 'default')).toBe(ALPHA_CO);
           // The next round starts from the same redirect.
-          await write(tx => tx.executeRaw("INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug, notes) VALUES ('default', $1, $2, 'rename')", [ZEBRA, ALPHA_CO]));
+          await write(tx => tx.executeRaw("UPDATE slug_aliases SET created_at = now() WHERE alias_slug = $1", [ZEBRA]));
         }
         await write(tx => tx.executeRaw('DELETE FROM slug_aliases WHERE alias_slug = $1', [ZEBRA]));
 
@@ -1202,6 +1203,107 @@ for (const backend of testBackends()) {
         await write(tx => tx.executeRaw("UPDATE pages SET deleted_at = now() - interval '80 hours' WHERE source_id = 'default' AND slug = $1", [BETA]));
         expect((await purgeDeletedPagesCoordinated(engine, 72)).slugs).toEqual([BETA]);
         expect((await resolveLinksFenceTargets(engine, 'default', [BETA])).get(BETA)).toMatchObject({ slug: ALPHA_CO, rank: 1 });
+      });
+    }, 180_000);
+
+    test('a dated row the database had not stored when its page was purged is left unlinked, and a later rename links it again', async () => {
+      await withManagedGitBrain(backend, async ({ engine, git, sync, file, writeAndCommit }) => {
+        await renameZebra(git, sync);
+        const reuse = async (title: string) => {
+          await putManagedPage(engine, 'default', ZEBRA, note(title, `Another company, ${title}.`, ['type: company']));
+          await settleManagedGitEffects(engine);
+          writeAndCommit(ZEBRA, file(ZEBRA), title);
+          await sync();
+        };
+        await reuse('Second Zebra');
+        const live = (await engine.readPageSnapshot(ZEBRA, { sourceId: 'default' }))!;
+        await deletePage.handler(ctxFor(engine), { slug: ZEBRA, expected_revision: live.revision, purge: true });
+        await settleManagedGitEffects(engine);
+        writeAndCommit(ALICE, twoPeriods([`| ${ZEBRA} | works_at | manual | 2021-03-04 | | second company |`]), 'a row written before the purge arrives after it');
+        await sync();
+        expect(await rawEdgesFrom(engine, 'default')).toEqual([]);
+        expect(await rawTransitionsFrom(engine, 'default')).toEqual([]);
+
+        const THIRD = 'companies/third-zebra-example';
+        await reuse('Third Zebra');
+        git('mv', `${ZEBRA}.md`, `${THIRD}.md`);
+        git('-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '-qm', 'rename the third page of the name');
+        expect((await sync()).renamed).toBe(1);
+        await putManagedPage(engine, 'default', ALICE, twoPeriods([`| ${ZEBRA} | works_at | manual | 2021-03-04 | | third company |`]));
+        await settleManagedGitEffects(engine);
+        expect((await rawTransitionsFrom(engine, 'default')).map(t => `${t.to_slug} ${t.kind} ${t.occurred_on}`)).toEqual([`${THIRD} start 2021-03-04`]);
+      });
+    }, 180_000);
+
+    test('retention on an unmanaged brain disables the redirect too', async () => {
+      const { engine, close } = await isolatedSharedSkillsEngine(backend === 'postgres' ? requirePostgresTestDatabase() : undefined);
+      try {
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        const put = (slug: string) => engine.putPage(slug, { type: 'company', title: slug, compiled_truth: 'Text.', frontmatter: {} }, { sourceId: 'default' });
+        await put(ZEBRA);
+        expect(await engine.updateSlug(ZEBRA, ALPHA_CO, { sourceId: 'default' })).toBe(1);
+        await put(ZEBRA);
+        await engine.executeRaw("UPDATE pages SET deleted_at = now() - interval '80 hours' WHERE source_id = 'default' AND slug = $1", [ZEBRA]);
+        expect((await purgeDeletedPagesCoordinated(engine, 72)).slugs).toEqual([ZEBRA]);
+        expect((await resolveLinksFenceTargets(engine, 'default', [ZEBRA])).size).toBe(0);
+        expect(await engine.executeRaw('SELECT notes FROM slug_aliases WHERE alias_slug = $1', [ZEBRA])).toEqual([{ notes: 'rename' }]);
+        expect(await engine.resolveSlugWithAlias(ZEBRA, 'default')).toBe(ALPHA_CO);
+      } finally {
+        await close();
+      }
+    }, 60_000);
+
+    test("an enforced member's link or unlink is refused when a page it leads to is hidden after the check", async () => {
+      await withManagedGitBrain(backend, async ({ engine, git, sync, file, writeAndCommit }) => {
+        const SECRET = 'companies/secret-example', member = 'alice-example';
+        const trusted = ctxFor(engine), asMember = { ...trusted, enforcedWriteMember: member };
+        const restrict = (slug: string) => file(slug).replace('---\n', '---\nreadable_by: [bob-example]\n');
+        const state = async () => ({ edges: await rawEdgesFrom(engine, 'default'), dates: await rawTransitionsFrom(engine, 'default'), text: file(ALICE) });
+        const refused = { code: 'page_not_found', message: 'Page not found.' };
+        await engine.executeRaw('INSERT INTO access_members (id) VALUES ($1)', [member]);
+        await renameZebra(git, sync);
+        for (const to of [BETA, ALPHA_CO]) {
+          expect(await addLink.handler(trusted, { from: ALICE, to, link_type: 'works_at', valid_from: '2021-03-04' })).toEqual({ status: 'ok' });
+          await settleManagedGitEffects(engine);
+        }
+        const row = (operation: 'add_link' | 'remove_link', page: { id: number | string }, to: string) => ({
+          request_id: randomUUID(), source_id: 'default', slug: ALICE, page_id: page.id, operation, intent: { slug: ALICE, to, link_type: 'works_at', context: '' },
+          authority: { version: 1, remote: false, principal: { kind: 'local_cli', id: 'local' }, enforcedMember: member, scopes: [], operations: null, slugPrefixes: null, sourceId: 'default', sourceIncarnation: 'inc-1' },
+        }) as unknown as WriteRequest;
+        const alice = (await engine.getPage(ALICE, { sourceId: 'default' }))!;
+        const prepared = await Promise.all((['add_link', 'remove_link'] as const).map(op => prepareManualLinkMutation(engine, row(op, alice, ZEBRA), trusted.config)));
+
+        // The page the old name leads to is restricted between preparation and publication.
+        writeAndCommit(ALPHA_CO, restrict(ALPHA_CO), 'restrict alpha');
+        await sync();
+        const before = await state();
+        expect(before.edges.map(e => e.to_slug)).toEqual([ALPHA_CO, BETA]);
+        for (const p of prepared) await expect(engine.transaction(tx => p.validate!(tx))).rejects.toMatchObject(refused);
+        await expect(removeLink.handler(asMember, { from: ALICE, to: ZEBRA })).rejects.toMatchObject(refused);
+
+        // The named page is renamed and restricted, then another is merged into a page the member never read.
+        git('mv', `${ACME}.md`, `${SECRET}.md`);
+        writeAndCommit(SECRET, restrict(SECRET), 'rename and restrict acme');
+        await sync();
+        await expect(submitPageMutation(asMember, { operation: 'add_link', params: { slug: ALICE, to: ACME, link_type: 'works_at', link_source: 'manual', context: '', request_id: randomUUID() } }))
+          .rejects.toMatchObject(refused);
+        await putManagedPage(engine, 'default', 'companies/open-twin-example', note('Open Twin', 'Readable.', ['type: company']));
+        await settleManagedGitEffects(engine);
+        const twin = (await engine.getPage('companies/open-twin-example', { sourceId: 'default' }))!, survivor = (await engine.getPage(ALPHA_CO, { sourceId: 'default' }))!;
+        const [source] = await engine.executeRaw<{ incarnation: string }>("SELECT incarnation::text AS incarnation FROM sources WHERE id='default'");
+        const attribution = await maintenanceAttribution(engine);
+        await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], () => mergeTwinInto(tx, { sourceId: 'default', incarnation: source!.incarnation,
+          survivor: { page_id: Number(survivor.id), slug: ALPHA_CO }, twin: { page_id: Number(twin.id), slug: twin.slug } }), attribution));
+        await expect(removeLink.handler(asMember, { from: ALICE, to: twin.slug })).rejects.toMatchObject(refused);
+        // A page that is gone gives the same answer as a hidden one.
+        await expect(removeLink.handler(asMember, { from: ALICE, to: 'companies/never-existed-example' })).rejects.toMatchObject(refused);
+        await settleManagedGitEffects(engine);
+        expect(await state()).toEqual(before);
+
+        expect(await removeLink.handler(asMember, { from: ALICE, to: BETA })).toMatchObject({ status: 'ok', removed: 1 });
+        await settleManagedGitEffects(engine);
+        await engine.executeRaw("UPDATE access_members SET disabled_at = now() WHERE id = $1", [member]);
+        await expect(addLink.handler(asMember, { from: ALICE, to: BETA, link_type: 'works_at' })).rejects.toMatchObject(refused);
       });
     }, 180_000);
 

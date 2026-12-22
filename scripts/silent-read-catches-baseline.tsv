@@ -7,8 +7,6 @@
 # finding (docs/research/gbrain-behavior-audit.md "The silent-failure class") that the fix for the row deletes.
 # Counts only fall; a raise edits the row in the same PR with a note saying why. --prune lowers stale rows.
 src/cli/commands/notability-eval.ts#run	catch_empty	1
-src/cli/enforced-member.ts#enforcedAccess	capability_refusal_swallowed	1
-src/cli/enforced-member.ts#enforcedAccess	catch_empty	1
 src/cli/enforced-member.ts#ownEnforcedReceipt	catch_empty	1
 src/cli/enforced-member.ts#recordEnforcedReceipts	catch_empty	1
 src/cli/fix-routing-provider.ts#cliRoutingProvider<anon@1>	catch_empty	2

@@ -4,7 +4,7 @@
 # Generated from the tree at its own commit (`bun scripts/check-engine-raw-sql-ratchet.ts --print`).
 # Counts fall; a raise edits the row in the same PR with a note saying why. --prune lowers stale rows. docs/ci-guards.md#engine-raw-sql-ratchet
 src/cli/enforced-commit-push.ts	execute_raw	1
-src/cli/enforced-member.ts	execute_raw	6
+src/cli/enforced-member.ts	execute_raw	3
 src/commands/access-read-by-nobody.ts	execute_raw	2
 src/commands/access-read-log.ts	execute_raw	4	GST-2476 gap 1: the access read log readers (access log, who-read) over the new access_read_log table (v331); the access area is still raw SQL (access.ts, access-rules.ts) and converts with it
 src/commands/access-rules.ts	execute_raw	4
@@ -286,6 +286,7 @@ src/commands/wakeshift.ts	execute_raw	6
 src/core/access/actor.ts	execute_raw	6
 src/core/access/attest-sources.ts	sql_template	8
 src/core/access/caller.ts	execute_raw	1
+src/core/access/enforced-view.ts	execute_raw	3	#13094: moved unchanged from src/cli/enforced-member.ts (6 to 3), so publication can run the member check the CLI runs
 src/core/access/federation-exposure.ts	execute_raw	1
 src/core/access/handover.ts	execute_raw	14	GBRA-582 item 9 (handover PR 2): the new access_handovers record (v322) and the planner reads of pages, sources, access_group_members and credentials; writes go through the label and rule doors
 src/core/access/implicit-placement.ts	execute_raw	1	came from master #9625 (shared company brains: owner setup, member keys), which landed after this ratchet was cut

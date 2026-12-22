@@ -403,6 +403,9 @@ for (const kind of testBackends()) {
       const relinked = await cli(['link', HUB, OPEN_NEW, '--link-type', 'mentions']);
       expect({ exit: relinked.exitCode, err: relinked.exitCode === 0 ? '' : relinked.stderr }).toEqual({ exit: 0, err: '' });
       expect((await state()).links).toEqual(before.links);
+      const stamped = await withBrain(engine => engine.executeRaw<{ operation: string; member: string | null }>(
+        "SELECT DISTINCT operation, authority->>'enforcedMember' AS member FROM persistence_requests WHERE operation IN ('add_link', 'remove_link') AND slug = $1 AND authority->>'enforcedMember' IS NOT NULL ORDER BY 1", [HUB]));
+      expect(stamped).toEqual([{ operation: 'add_link', member: MEMBER }, { operation: 'remove_link', member: MEMBER }]);
     }, 600_000);
   });
 }

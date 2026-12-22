@@ -8,7 +8,7 @@
  * Guide: docs/guides/enforced-member.md.
  */
 import type { BrainEngine } from '../core/engine.ts';
-import type { CallerAccess } from '../core/search/private-visibility.ts';
+import { enforcedAccessFor, linkEndReadable, memberPageView, type EnforcedAccess } from '../core/access/enforced-view.ts';
 import { ACCESS_ID_RE } from '../core/access/principals.ts';
 import { normalizeSlug } from '../core/utils.ts';
 import { opError } from '../core/ops/contract.ts';
@@ -151,12 +151,7 @@ export async function enforcedGate(input: EnforcedGateInput): Promise<EnforcedCl
   return cls;
 }
 
-export interface EnforcedAccess {
-  member: string;
-  access: Partial<CallerAccess> & { identity: string[]; satisfiedRuleIds: string[] };
-  /** Other members' personal sources: outside this member's reads and writes. */
-  hiddenSources: Set<string>;
-}
+export { memberPageView, type EnforcedAccess };
 
 const ACCESS_CACHE = new WeakMap<BrainEngine, EnforcedAccess>();
 
@@ -170,20 +165,7 @@ export async function enforcedAccess(engine: BrainEngine, command: string): Prom
   const member = enforcedMemberValue() ?? '';
   let resolved: EnforcedAccess | null = null;
   try {
-    if (member && ACCESS_ID_RE.test(member)) {
-      const [{ memberIdentity }, { ownerMemberId }, { remoteCallerAccess }, { hiddenPersonalSources }] = await Promise.all([
-        import('../core/access/members.ts'), import('../core/access/owner.ts'), import('../core/access/caller.ts'), import('../core/access/member-sources.ts')]);
-      const { member: id } = await memberIdentity(engine, member);
-      if (id === member && await ownerMemberId(engine) !== member) {
-        const base = await remoteCallerAccess(engine, undefined, [], 'stdio', null, member);
-        const sources = await engine.executeRaw<{ id: string }>('SELECT id FROM sources');
-        resolved = {
-          member,
-          access: { ...base, identity: [...base.identity ?? []], satisfiedRuleIds: [...base.satisfiedRuleIds ?? []], hidePrivate: true, owner: false, privateReadableSources: [], applyRemoteReadPolicy: false },
-          hiddenSources: await hiddenPersonalSources(engine, sources.map(s => s.id), member, false),
-        };
-      }
-    }
+    resolved = member ? await enforcedAccessFor(engine, member) : null;
   } catch { resolved = null; }
   if (!resolved) return refuseEnforced(command, 'member_not_usable', { engine });
   ACCESS_CACHE.set(engine, resolved);
@@ -358,31 +340,6 @@ function withoutCoverageCounts(value: unknown, depth = 0): unknown {
   return Object.fromEntries(entries.filter(([k]) => !(coverage && k === 'pending_pages')).map(([k, v]) => [k, withoutCoverageCounts(v, depth + 1)]));
 }
 
-type PageView = 'readable' | 'hidden' | 'missing';
-
-/**
- * Whether the member reads a page: an existing row under the member's full read policy, a new slug under the folder rules it
- * would sit under. GBRA-108 design 1: a labelled-only member reads an existing row only when it names the member, and a
- * new slug only under a rule that lists it (the mode refuses label changes, so a rule is the only way a create names it).
- */
-export async function memberPageView(engine: BrainEngine, ea: EnforcedAccess, sourceId: string, slug: string): Promise<PageView> {
-  if (ea.hiddenSources.has(sourceId)) return 'hidden';
-  const { withCallerAccess, readPolicyFragment, folderRulesAllowedSql, labelledOnlyForSql } = await import('../core/search/private-visibility.ts');
-  const { access } = ea;
-  const labelled = access.labelledOnly ? ' AND ' + labelledOnlyForSql('p', [access.identity], access.satisfiedRuleIds) : '';
-  let view: PageView = 'missing';
-  for (const candidate of [...new Set([slug, slug.toLowerCase(), normalizeSlug(slug)])]) { // the op writes normalizeSlug(slug)
-    const policy = withCallerAccess(access, () => readPolicyFragment('p', access.identity, true, access.satisfiedRuleIds)) + labelled;
-    const [row] = await engine.executeRaw<{ ok: boolean }>('SELECT (' + policy + ') AS ok FROM pages p WHERE p.source_id = $1 AND p.slug = $2 LIMIT 1', [sourceId, candidate]);
-    if (row) { if (!row.ok) return 'hidden'; view = 'readable'; continue; }
-    const folder = withCallerAccess(access, () => folderRulesAllowedSql('p', access.satisfiedRuleIds))
-      + (access.labelledOnly ? ' AND ' + labelledOnlyForSql('p', [access.identity], access.satisfiedRuleIds, false) : '');
-    const [rule] = await engine.executeRaw<{ ok: boolean }>('SELECT (' + folder + ') AS ok FROM (SELECT $1::text AS source_id, $2::text AS slug, gbrain_access_folder_rules($1, $2) AS folder_rule_ids) p', [sourceId, candidate]);
-    if (!rule?.ok) return 'hidden';
-  }
-  return view;
-}
-
 const LABEL_KEYS = ['visibility', 'readable_by', 'access', 'confidentiality', 'pinned_question', 'derived_from'] as const;
 /** A gbrain fence marker (<!--- gbrain:takes:begin -->, three dashes; any dash count and spacing). */
 const FENCE_MARKER_RE = /<!--+\s*gbrain\s*:/i;
@@ -430,21 +387,6 @@ async function storedPage(engine: BrainEngine, sourceId: string, slug: string) {
 }
 
 const LINK_ENDS_WHY = 'Both ends of a link must be pages this member may read. A page that does not exist gets this same answer; check the slugs with gbrain find.';
-
-/**
- * Whether the member reads one end of an add_link or remove_link. Both operations follow an old slug (slug_aliases) to
- * the page it names now, so the slug as given and every page it leads to must be readable. A missing page is not, which
- * keeps its refusal identical to a hidden one's.
- */
-async function linkEndReadable(engine: BrainEngine, ea: EnforcedAccess, sourceId: string, slug: string): Promise<boolean> {
-  if (await memberPageView(engine, ea, sourceId, slug) === 'hidden') return false;
-  const { resolveLinksFenceTargets } = await import('../core/engine-sql/links-fence-targets.ts');
-  const resolved = await resolveLinksFenceTargets(engine, sourceId, [slug, slug.toLowerCase(), normalizeSlug(slug)]);
-  for (const target of new Set([...resolved.values()].map(t => t.slug))) {
-    if (await memberPageView(engine, ea, sourceId, target) !== 'readable') return false;
-  }
-  return resolved.size > 0;
-}
 
 /**
  * The checks a write-checked operation passes before it runs as a trusted local write: its source and every target page

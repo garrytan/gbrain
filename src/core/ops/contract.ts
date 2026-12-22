@@ -607,6 +607,11 @@ export interface OperationContext {
    */
   stdioMember?: string;
   /**
+   * The member a local CLI write was checked for (GBRAIN_ENFORCED_MEMBER). Set only by src/cli/main.ts after
+   * checkEnforcedWrite; trust stays local. add_link and remove_link store it (WriteAuthority.enforcedMember).
+   */
+  enforcedWriteMember?: string;
+  /**
    * GBRA-504: the guest attribution channels a remote call carried (the X-Gbrain-Guest header, request-level
    * _meta.guest), set by dispatch from the transport; never from tool arguments. Read only for a write to a guest
    * source (guests/admission.ts), and stored nowhere for any other write.
