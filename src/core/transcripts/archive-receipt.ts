@@ -24,20 +24,20 @@ export async function settleAcceptedDays(engine: BrainEngine, ledger: Map<string
   return settled;
 }
 
-const HELD_DAY = 'held:';
+const ORDINARY_DAY = 'run:';
 
 /**
- * The days whose list page (conversations/days/<day>) still has to be written, kept in a config row. A day a backfill
- * touched is stored a second time as `held:<day>` (an older gbrain skips that entry), so the run that writes the page
- * later still holds its embedding for approval.
+ * The days whose list page (conversations/days/<day>) still has to be written, kept in a config row. A day only an
+ * ordinary run touched is stored a second time as `run:<day>` (an older gbrain skips that entry). Any other may come from
+ * a backfill, also one of an older gbrain, so the run that writes its page later holds the embedding for approval.
  */
 export function readIndexDays(value: string | null): { days: string[]; held: Set<string> } {
   let stored: unknown;
   try { stored = JSON.parse(value ?? '[]'); } catch { stored = []; }
-  const entries = (Array.isArray(stored) ? stored : []).filter((d): d is string => typeof d === 'string');
-  const daysOf = (prefix: string) => entries.filter(d => d.startsWith(prefix)).map(d => d.slice(prefix.length)).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d));
-  return { days: daysOf(''), held: new Set(daysOf(HELD_DAY)) };
+  const entries = new Set(Array.isArray(stored) ? stored : []);
+  const days = [...entries].filter((d): d is string => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d));
+  return { days, held: new Set(days.filter(day => !entries.has(ORDINARY_DAY + day))) };
 }
 
 export const storeIndexDays = (days: Iterable<string>, held: (day: string) => boolean): string =>
-  JSON.stringify([...days].sort().flatMap(day => (held(day) ? [day, HELD_DAY + day] : [day])));
+  JSON.stringify([...days].sort().flatMap(day => (held(day) ? [day] : [day, ORDINARY_DAY + day])));

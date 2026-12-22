@@ -193,6 +193,21 @@ describe('GST-5928: live-session archive embedding option & quiet_minutes=0', ()
     expect(await planPageEmbedding(engine, page, [{ chunk_index: 0, chunk_text: 'x' }])).toEqual({ kind: 'held', reason: 'archive_backfill' });
   }, 60_000);
 
+  for (const [mode, held] of [['backfill', true], ['run', false]] as const) test(`a list page a stopped ${mode} left unwritten ${held ? 'waits for approval' : 'needs no approval'} when the next run, whose window still has that day, writes it`, async () => {
+    const readers = [staticReader('gemini-cli', [conversation('gemini-cli', 'gem-index-window', [['user', '2026-12-08T10:00:00.000Z', 'Acme-example notes.']])])];
+    const setConfig = engine.setConfig.bind(engine);
+    const stop = spyOn(engine, 'setConfig').mockImplementation(async (key, value) => {
+      if (!key.startsWith('transcripts.archive.index_pending.')) return setConfig(key, value);
+      await setConfig(key, held ? JSON.stringify(['2026-12-08']) : value); // an earlier release stored the day alone
+      throw new Error('synthetic stop');
+    });
+    try { await runTranscriptArchive(engine, { mode, ...(held ? { from: '2026-12-08' } : {}), readers, now: new Date('2026-12-09T10:00:00.000Z') }).catch(() => {}); } finally { stop.mockRestore(); }
+    expect(await engine.getPage('conversations/days/2026-12-08', { sourceId: 'conversations' })).toBeNull();
+    await runTranscriptArchive(engine, { mode: 'run', readers, now: new Date('2026-12-09T12:00:00.000Z') });
+    const page = (await engine.getPage('conversations/days/2026-12-08', { sourceId: 'conversations' }))!;
+    expect(await planPageEmbedding(engine, page, [{ chunk_index: 0, chunk_text: 'x' }])).toMatchObject(held ? { kind: 'held', reason: 'archive_backfill' } : { kind: 'unmetered' });
+  }, 60_000);
+
   test('a deleted day already open for embedding stays held when a backfill brings it back', async () => {
     const reader = (more: boolean) => [staticReader('codex', [conversation('codex', 'back', [['user', '2026-12-08T10:00:00.000Z', 'first question'], ...(more ? [['user', '2026-12-08T18:00:00.000Z', 'a turn the pass missed'] as ['user', string, string]] : [])], undefined, { origin: 'synthetic' })])];
     for (const at of ['2026-12-08T10:05:00.000Z', '2026-12-09T09:00:00.000Z']) await runTranscriptArchive(engine, { mode: 'run', readers: reader(false), now: new Date(at) });

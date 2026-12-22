@@ -1,7 +1,7 @@
 import type { BrainEngine } from '../engine.ts';
 import type { ArchiveLedgerEntry, ArchiveScanEntry } from './archive.ts';
 import { archiveMessageId, daySignature } from './archive-message-id.ts';
-import { transcriptFullId, type ParsedSession } from './types.ts';
+import { transcriptFullId, type ParsedSession, type TranscriptMessage } from './types.ts';
 
 /**
  * #12639: a session whose format records no time per message (TranscriptMessage.position) is dated as a whole, by times
@@ -74,12 +74,11 @@ async function legacyDayTimes(engine: BrainEngine, sourceId: string, row: { slug
     const time = stamps.find(timestamp => (!own || timestamp === m.timestamp) && missing.delete(archiveMessageId({ role: m.role, timestamp, text: m.text })));
     if (time) times.set(i, time);
   });
-  // `ids` names a reply given twice at one time once, while `messages` counts both.
+  // `ids` names a reply given twice at one time once, while `messages` counts both: they are the day's only while its
+  // messages still stand in one run. In a log that was shortened, a reply with that text can be a new one.
   const named = new Set(row.ids);
-  if (missing.size === 0) session.messages.forEach((m, i) => {
-    if (times.size >= (row.messages ?? 0) || taken(i) || times.has(i)) return;
-    const time = stamps.find(timestamp => named.has(archiveMessageId({ role: m.role, timestamp, text: m.text })));
-    if (time) times.set(i, time);
-  });
+  const stamp = (m: TranscriptMessage) => stamps.find(timestamp => named.has(archiveMessageId({ role: m.role, timestamp, text: m.text })));
+  const run = [...session.messages.keys()].filter(i => !taken(i)).slice(0, row.messages ?? 0).map(i => [i, times.get(i) ?? stamp(session.messages[i]!)] as const);
+  if (missing.size === 0 && run.length === row.messages && run.every(([, time]) => time)) for (const [i, time] of run) times.set(i, time!);
   return missing.size === 0 ? new Map([...times].sort(([a], [b]) => a - b)) : null;
 }

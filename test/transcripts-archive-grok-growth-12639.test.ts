@@ -271,6 +271,20 @@ for (const backend of testBackends()) describe(`[${backend}] conversation archiv
     expect((await turns()).filter(t => t === 'Confirmed the deployment.')).toHaveLength(3);
   }, 120_000);
 
+  test('a new reply after a reset is not taken for the second of two equal ones an earlier release archived', async () => {
+    const [Q, A] = [user('Is it deployed?'), assistant('Confirmed the deployment.')];
+    writeFileSync(log, SYSTEM + Q + A + Q + A);
+    summary('2026-11-10T10:00:00Z', '2026-11-10T10:00:00Z');
+    await run('2026-11-10T12:00:00Z');
+    await asEarlierRelease([['user', '2026-11-10T10:00:00.000Z', 'Is it deployed?'], ['assistant', '2026-11-10T10:00:00.000Z', 'Confirmed the deployment.']]);
+    writeFileSync(log, SYSTEM + Q + A + user('And the other one?') + A);
+    summary('2026-11-10T10:00:00Z', '2026-11-12T13:00:00Z');
+    await run('2026-11-12T14:00:00Z');
+    expect((await page('2026-11-10')).split('Confirmed the deployment.')).toHaveLength(3);
+    expect(await page('2026-11-10')).not.toContain('And the other one?');
+    for (const text of ['And the other one?', 'Confirmed the deployment.']) expect(await page('2026-11-12')).toContain(text);
+  }, 120_000);
+
   test('new turns of a session whose summary has no activity time are dated by the log', async () => {
     const createdOnly = (writtenAt: string) => {
       writeFileSync(join(dir, 'summary.json'), JSON.stringify({ info: { id: SESSION, cwd: '/home/alice-example/project' }, created_at: '2026-11-10T10:00:00Z' }));
