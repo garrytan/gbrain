@@ -36,8 +36,8 @@ interface OccurrenceRecord {
   added?: Array<{ from: number; at: string }>;
   /** The retired occurrence this one grew from. */
   grew?: number;
-  /** The newest occurrence the page had then: one with a higher id and no row came later. */
-  seen?: number;
+  /** Occurrences without a row that the run did not reach and that may hold text read before. Any other one without a row came later. */
+  left?: number[];
 }
 
 const recordOf = (row: SegmentDerivationRow | undefined) => (row?.output ?? {}) as OccurrenceRecord;
@@ -69,18 +69,18 @@ type Addition = Required<Pick<OccurrenceRecord, 'text' | 'added'>> & Pick<Occurr
 
 /**
  * The new occurrences that hold only text added since the last run, on its own or after the whole text of a retired one
- * (#13259). None when the page may have been edited instead: a retired text no new occurrence starts with, or one whose
- * row does not record it.
+ * (#13259). None when the page may have been edited instead: a retired text no new occurrence starts with, or one no row
+ * records.
  */
-async function readAdditions(prior: readonly SegmentDerivationRow[], retired: readonly SegmentDerivationRow[], fresh: readonly number[], at: string | null | undefined,
+async function readAdditions(prior: readonly SegmentDerivationRow[], retired: readonly SegmentDerivationRow[], live: ReadonlySet<number>, at: string | null | undefined,
   read: (occurrenceId: number) => Promise<string>): Promise<Map<number, Addition>> {
   const found = new Map<number, Addition>();
-  const seen = Math.max(0, ...prior.map(row => recordOf(row).seen ?? 0));
+  const rows = new Set(prior.map(row => row.occurrenceId)), left = new Set(prior.flatMap(row => recordOf(row).left ?? []));
   const followed = new Set(prior.map(row => recordOf(row).grew));
   let open = retired.filter(row => !followed.has(row.occurrenceId)).map(row => ({ id: row.occurrenceId, ...recordOf(row) }));
-  if (!at || !seen || open.some(row => !row.text)) return found;
+  if (!at || !prior.some(row => recordOf(row).left) || open.some(row => !row.text) || [...left].some(id => !live.has(id) && !rows.has(id))) return found;
   open.sort((a, b) => b.text!.chars - a.text!.chars);
-  for (const occurrenceId of fresh.filter(id => id > seen)) {
+  for (const occurrenceId of [...live].filter(id => !rows.has(id) && !left.has(id))) {
     const text = await read(occurrenceId);
     const from = open.find(({ text: was }) => was!.chars <= text.length && sha(text.slice(0, was!.chars)) === was!.sha);
     open = open.filter(row => row !== from);
@@ -138,22 +138,26 @@ export async function runSegmentedBackstop<R extends { inserted: number; skipped
   let unpricedModel: string | null = null;
   const byId = new Map(occurrences.map(occurrence => [occurrence.row.occurrenceId, occurrence]));
   const textOf = (occurrenceId: number) => readOccurrenceExtractableText(engine, body, byId.get(occurrenceId)!);
-  const additions = await readAdditions(prior, plan.retired, plan.todo.flatMap(s => priorRow.has(s.occurrenceId) ? [] : [s.occurrenceId]), run.writtenAt, textOf);
-  const seen = Math.max(0, ...byId.keys());
+  const additions = await readAdditions(prior, plan.retired, new Set(byId.keys()), run.writtenAt, textOf);
   const rowOf = (segment: (typeof plan.todo)[number], state: 'done' | 'partial', output: OccurrenceRecord, receipt: unknown): SegmentDerivationInput => ({
     pageId: page.id, kind: KIND, occurrenceId: segment.occurrenceId, version: FACTS_BACKSTOP_DERIVATION_VERSION,
-    segmentSha256: segment.sha256, contextHash: segment.contextHash, state, output: { ...output, seen }, receipt });
-  const rowsOf = (): SegmentDerivationInput[] => [...touched.map(({ segment, windows, done, starts, record }) => {
-    const kept = windows.flatMap((text, ordinal) => done.get(ordinal)?.sha === sha(text) ? [done.get(ordinal)!] : []);
-    const finished = kept.length === windows.length;
-    // A finished occurrence is read again only where it grows: its last window.
-    const added = finished ? record.added?.filter((_, i, all) => (all[i + 1]?.from ?? Infinity) > (starts.at(-1) ?? 0)) : record.added;
-    return rowOf(segment, finished ? 'done' : 'partial', { ...record, ...(added ? { added } : {}), windows: kept },
-      unpricedModelReceipt(KIND, unpricedModel, stop, finished ? null : { windows_read: kept.length, windows_total: windows.length }));
-  }), ...plan.todo.flatMap(segment => {
-    const addition = touched.some(t => t.segment === segment) ? undefined : additions.get(segment.occurrenceId);
-    return addition ? [rowOf(segment, 'partial', { windows: [], ...addition }, null)] : [];
-  })];
+    segmentSha256: segment.sha256, contextHash: segment.contextHash, state, output: { left: [], ...output }, receipt });
+  const rowsOf = (): SegmentDerivationInput[] => {
+    const unreached = plan.todo.filter(segment => !touched.some(t => t.segment === segment) && !priorRow.has(segment.occurrenceId));
+    const left = unreached.flatMap(({ occurrenceId }) => additions.has(occurrenceId) ? [] : [occurrenceId]);
+    return [...touched.map(({ segment, windows, done, starts, record }, at) => {
+      const kept = windows.flatMap((text, ordinal) => done.get(ordinal)?.sha === sha(text) ? [done.get(ordinal)!] : []);
+      const finished = kept.length === windows.length;
+      // A finished occurrence is read again only where it grows: its last window.
+      const added = finished ? record.added?.filter((_, i, all) => (all[i + 1]?.from ?? Infinity) > (starts.at(-1) ?? 0)) : record.added;
+      return rowOf(segment, finished ? 'done' : 'partial', { ...record, ...(added ? { added } : {}), windows: kept, left: at ? [] : left },
+        unpricedModelReceipt(KIND, unpricedModel, stop, finished ? null : { windows_read: kept.length, windows_total: windows.length }));
+    }), ...unreached.flatMap(segment => {
+      const addition = additions.get(segment.occurrenceId);
+      return addition ? [rowOf(segment, 'partial', { windows: [], ...addition }, null)] : [];
+    }), ...prior.filter(row => byId.has(row.occurrenceId) && recordOf(row).left?.length && !touched.some(t => t.segment.occurrenceId === row.occurrenceId))
+      .map(row => ({ ...row, output: { ...recordOf(row), left: [] } }))];
+  };
   const todo = new Map(plan.todo.map(segment => [segment.occurrenceId, segment]));
   try {
     for (const occurrence of [...occurrences].reverse()) {

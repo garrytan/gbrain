@@ -327,6 +327,15 @@ for (const backend of testBackends()) describe(`${backend}, segmented page`, () 
     expect(await b.active()).toEqual([NEW]);
   }, 12_000), 240_000);
 
+  test('an old claim edited twice while the budget was out stays replaced', large(async b => {
+    await b.edit(`${OLD}.`, `${OLD}. The minutes are signed.`);
+    await b.append(lines('Added', 3));
+    await b.read({ cap: '0.000001' });
+    await b.edit(`${OLD}. The minutes are signed.`, `${OLD}. The minutes are signed and filed.`);
+    expect(await b.read()).toMatchObject({ inserted: 0, skipped_claims: [replaced()] });
+    expect(await b.active()).toEqual([NEW]);
+  }, 12_000), 240_000);
+
   test('added text the budget left unread stays new when a second append moves it to another window', large(async b => {
     const before = await b.lastSegment();
     const texts = Array.from({ length: 8_000 }, (_, pad) => `${lines('Added', 200)}\n${'x'.repeat(pad + 1)}\n${OLD}.`);
