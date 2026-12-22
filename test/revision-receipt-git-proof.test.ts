@@ -6,7 +6,7 @@
 import { describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { runSchemaTransition } from '../src/core/embedding-migration.ts';
@@ -506,6 +506,8 @@ for (const backend of testBackends()) {
         const plain = `${root}-plain`;
         write(plain, 'docs/plan.md', PLAIN['notes/plan.md']);
         await set(plain);
+        expect(await ask()).toMatchObject({ verdict: 'incomplete', paths: [['docs/plan.md', 'indexed', false, 'text_not_in_file']] });
+        write(plain, 'docs/plan.md', note('Outer', 'The outer plan.'));
         expect(await ask()).toEqual(proven);
         mkdirSync(join(plain, '.git'));
         expect(await ask()).toEqual(unproven);
@@ -548,10 +550,59 @@ for (const backend of testBackends()) {
         for (const slug of [alice, bob]) expect(await summary(engine, [slug])).toMatchObject({ verdict: 'incomplete', git: ['pending', null] });
         await settle(engine);
         expect(readFileSync(join(root, `${bob}.md`), 'utf8')).toContain('blue bicycle');
-        expect(await summary(engine, [bob])).toMatchObject({ verdict: 'incomplete', paths: [[bob, 'indexed', false, 'file_not_written']] });
+        expect(await summary(engine, [bob])).toMatchObject({ verdict: 'incomplete', paths: [[bob, 'indexed', false, 'text_not_in_file']] });
         expect((await summary(engine, [alice])).verdict).toBe('pass');
       }, { databaseUrl: backend === 'postgres' ? requirePostgresTestDatabase() : undefined });
     }, 120_000);
+
+    test('in a source without Git, a page passes only while its file on disk carries its text, and the source as a whole never passes', () =>
+      brain({ 'notes/plan.md': note('Plan', 'The first plan.'), 'notes/kept.md': note('Kept', 'The kept body.') }, async ({ engine, root }) => {
+        const plain = `${root}-files`;
+        const file = join(plain, 'notes/plan.md');
+        const restore = () => {
+          write(plain, 'notes/plan.md', note('Plan', 'The first plan.'));
+          write(plain, 'notes/kept.md', note('Kept', 'The kept body.'));
+        };
+        restore();
+        await direct(engine, `UPDATE sources SET last_commit = NULL, local_path = $1, config = '{}'::jsonb, created_at = clock_timestamp() WHERE id = 'default'`, [plain]);
+        await direct(engine, `DELETE FROM persistence_source_bindings WHERE source_id = 'default'`);
+        const ask = async (paths?: string[]) => {
+          const r = await receipt(engine, paths);
+          return [r.verdict, r.effects.worktree.state, r.effects.worktree.error_code, r.effects.git.state, r.effects.git.error_code, r.paths.map((p) => [p.path, p.revision_matched, p.reason_code])];
+        };
+        const kept = ['notes/kept.md', true, null];
+        const plan = (reason: string | null) => ['notes/plan.md', reason === null, reason];
+        const whole = (reason: string | null) => ['incomplete', reason ? 'pending' : 'complete', reason, 'not_applicable', 'source_not_versioned', [kept, plan(reason)]];
+        expect(await ask(['notes/plan.md'])).toEqual(['pass', 'complete', null, 'not_applicable', null, [plan(null)]]);
+        expect(await ask()).toEqual(whole(null));
+
+        write(plain, 'notes/new.md', note('New', 'Never imported.'));
+        expect(await ask()).toEqual(whole(null));
+        expect((await ask(['notes/new.md']))[0]).toBe('incomplete');
+        for (const [change, reason] of [
+          [() => writeFileSync(file, note('Plan', 'The second plan.')), 'text_not_in_file'],
+          [() => writeFileSync(file, note('Another title', 'The first plan.')), 'text_not_in_file'],
+          [() => rmSync(file), 'file_not_in_folder'],
+          [() => { rmSync(file); symlinkSync(join(plain, 'notes/kept.md'), file); }, 'file_not_comparable'],
+          [() => { rmSync(file); mkdirSync(file); }, 'file_not_comparable'],
+        ] as Array<[() => void, string]>) {
+          restore();
+          change();
+          expect(await ask(['notes/plan.md'])).toEqual(['incomplete', 'pending', reason, 'not_applicable', null, [plan(reason)]]);
+          expect(await ask(['notes/kept.md'])).toEqual(['pass', 'complete', null, 'not_applicable', null, [kept]]);
+          expect(await ask()).toEqual(whole(reason));
+          rmSync(file, { recursive: true, force: true });
+        }
+        restore();
+        renameSync(plain, `${plain}-moved`);
+        for (const paths of [undefined, ['notes/plan.md']]) {
+          const [verdict, worktree, , git, code] = await ask(paths);
+          expect([verdict, worktree, git, code]).toEqual(['incomplete', 'not_applicable', 'pending', 'no_checkout']);
+        }
+        await direct(engine, `UPDATE sources SET local_path = NULL WHERE id = 'default'`);
+        expect((await ask(['notes/plan.md'])).slice(0, 2)).toEqual(['pass', 'not_applicable']);
+        expect((await ask()).slice(0, 5)).toEqual(['incomplete', 'not_applicable', null, 'not_applicable', 'source_not_versioned']);
+      }), 120_000);
 
     test('two live pages recorded for one file are refused by path, and only a caller who may see them learns their slugs', () =>
       brain(PLAIN, async ({ engine }) => {

@@ -46,7 +46,9 @@ for (const bound of [false, true]) {
           await drainProjections(engine, {});
         };
         await run();
-        expect(await receipt(engine, f.id, [issue(1)])).toEqual({ verdict: 'pass', paths: [[issue(1), 'indexed', null]], holds: [] });
+        // An unclaimed source keeps its pages in the brain only, so there is no file to prove them with.
+        const settled = (n: number): Awaited<ReturnType<typeof receipt>> => ({ verdict: bound ? 'pass' : 'incomplete', paths: [[issue(n), 'indexed', bound ? null : 'file_not_in_folder']], holds: [] });
+        expect(await receipt(engine, f.id, [issue(1)])).toEqual(settled(1));
         changed = true;
         for (let failures = 1; failures <= 4; failures++) {
           await run();
@@ -54,7 +56,7 @@ for (const bound of [false, true]) {
             expect(await receipt(engine, f.id, [path])).toEqual({ verdict: 'incomplete', paths: [[path, 'held', 'http_4xx']], holds: [[path, 'http_4xx']] });
           }
         }
-        expect((await receipt(engine, f.id, [issue(2)])).verdict).toBe('pass');
+        expect(await receipt(engine, f.id, [issue(2)])).toEqual(settled(2));
         expect((await receipt(engine, f.id)).holds).toEqual([[`${issue(1)}.md`, 'http_4xx']]);
       }
     }), 180_000);

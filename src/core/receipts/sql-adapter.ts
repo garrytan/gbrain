@@ -24,7 +24,6 @@ import {
   readSkippedGitCommitsSql,
   readSourceContentVersionSql,
   readSourceHoldsSql,
-  readUnwrittenFilePageIdsSql,
   readSourcePagesForReceiptSql,
   readSourcePendingOrFailedEffectsSql,
   readSourceReceiptMetaSql,
@@ -51,8 +50,8 @@ import {
   type RevisionReceiptRequest,
 } from './types.ts';
 import { readConnectorHolds } from './connector-holds.ts';
-import { RevisionFiles, type FileMismatch } from './revision-files.ts';
-import { evaluateRevisionReceipt } from './verdict.ts';
+import { PlainFolder, RevisionFiles, type FileMismatch } from './revision-files.ts';
+import { judgeEvidence } from './verdict.ts';
 
 function normalizePath(p: string): string {
   return p.replace(/\\/g, '/').replace(/^\/+/, '').trim();
@@ -120,7 +119,7 @@ function parseCursorOffset(cursor: string | null | undefined): { offset: number;
 }
 
 function finalizeReceipt(base: Omit<RevisionReceipt, 'verdict' | 'verified_complete'>): RevisionReceipt {
-  const ev = evaluateRevisionReceipt(base);
+  const ev = judgeEvidence(base);
   return { ...base, verified_complete: ev.verified_complete, verdict: ev.verdict };
 }
 
@@ -204,6 +203,8 @@ type RevisionMismatch = 'revision_not_head' | FileMismatch;
 export type CoverageGap =
   /** There is no page to check. */
   | 'no_pages_to_check'
+  /** The source has no Git, so no revision says which files it should have. */
+  | 'source_not_versioned'
   /** Pages may have been removed from the source without a record. */
   | 'removals_not_recorded';
 
@@ -437,6 +438,8 @@ function buildReceiptEffects(args: {
   wreqEffects: PersistenceEffectRow[];
   sourcePendingEffects: PersistenceEffectRow[];
   mismatch: RevisionMismatch | null;
+  /** What comparing the pages with a plain folder found, or null when no file on disk was read. */
+  folder: { mismatch: RevisionMismatch | null } | null;
   coverageGap: CoverageGap | null;
   skippedCommit: { reason: string | null; updated_at: string } | undefined;
 }): RevisionReceiptEffects {
@@ -470,7 +473,7 @@ function buildReceiptEffects(args: {
               applied_version: null,
               covered_revision: resolvedRevision,
               updated_at: args.skippedCommit ? new Date(args.skippedCommit.updated_at).toISOString() : nowIso,
-              error_code: args.skippedCommit?.reason ?? args.mismatch,
+              error_code: (args.mismatch === null ? args.coverageGap : null) ?? args.skippedCommit?.reason ?? args.mismatch,
             }
           : {
               state: gitCommit === null ? 'not_applicable' : 'complete',
@@ -488,7 +491,11 @@ function buildReceiptEffects(args: {
         updated_at: new Date(wreqRequest.updated_at).toISOString(),
         error_code: wreqRequest.error_code ?? `write_request_${wreqRequest.state}`,
       }
-    : defaultEffect('complete', resolvedRevision, `wt-${resolvedRevision}`, nowIso);
+    : args.folder === null
+      ? defaultEffect('not_applicable', resolvedRevision, null, nowIso)
+      : args.folder.mismatch
+        ? { ...defaultEffect('pending', resolvedRevision, null, nowIso), error_code: args.folder.mismatch }
+        : defaultEffect('complete', resolvedRevision, `wt-${resolvedRevision}`, nowIso);
 
   const auxRow = pickWorstEffectRow(allEffects, ['withdrawal-mirror', 'links']);
   const auxState = auxRow ? mapPersistenceEffectState(auxRow.state) : 'complete';
@@ -881,6 +888,7 @@ const NO_EVIDENCE = { pages: new Map<string, PageReceiptRow>(), otherReadings: n
 
 const COVERAGE_NOTES: Record<CoverageGap, string> = {
   no_pages_to_check: 'This source has no pages, so the receipt checked nothing.',
+  source_not_versioned: 'This source has no Git, so nothing says which files it should have, and the receipt cannot speak for the whole source. Name the paths you need checked.',
   removals_not_recorded: 'Pages may have been removed from this source before gbrain recorded removals, so the receipt cannot speak for the whole source. Name the paths you need checked.',
 };
 
@@ -919,7 +927,7 @@ async function buildReceiptInSnapshot(
   pageClock: PageClock,
 ): Promise<ReceiptWithPages> {
   const nowIso = new Date().toISOString();
-  const requestedPaths = req.paths ?? [];
+  const requestedPaths = [...new Set(req.paths ?? [])];
   const requestedRevision = req.revision && req.revision.trim().length > 0 ? req.revision.trim() : 'HEAD';
   const callerPrincipals = req.caller.principals.length > 0 ? [...req.caller.principals] : ['anonymous'];
 
@@ -1007,8 +1015,8 @@ async function buildReceiptInSnapshot(
     readSourcePendingOrFailedEffectsSql(engine, req.source_id, sourceMeta.incarnation, sourceWide ? null : slugs),
   ]);
 
-  const mismatches = readable ? await readable.compare(engine, targets.flatMap(({ live }) => (live ? [live] : []))) : new Map<number, RevisionMismatch>();
-  if (files === null && revisionMatchesHead) for (const id of await readUnwrittenFilePageIdsSql(engine, req.source_id, sourceMeta.incarnation, livePageIds)) mismatches.set(id, 'file_not_written');
+  const livePages = targets.flatMap(({ live }) => (live ? [live] : []));
+  const mismatches: Map<number, RevisionMismatch> = files === null || typeof files === 'string' ? new Map() : await files.compare(engine, livePages);
   const uncommitted = new Map<string, RevisionMismatch>();
   const pathEntries: RevisionReceiptPathEntry[] = [];
   const described: DescribedPage[] = [];
@@ -1103,7 +1111,7 @@ async function buildReceiptInSnapshot(
   const checkedForSkip = sourceMeta.last_commit === null ? slugs : unreadable ? [] : [...uncommitted.keys()];
   const [skippedCommit] = checkedForSkip.length > 0 ? await readSkippedGitCommitsSql(engine, req.source_id, sourceMeta.incarnation, checkedForSkip) : [];
 
-  const coverageGap: CoverageGap | null = !sourceWide ? null : totalTargets === 0 ? 'no_pages_to_check' : (await readRemovalsRecordedSql(engine, req.source_id)) ? null : 'removals_not_recorded';
+  const coverageGap: CoverageGap | null = !sourceWide ? null : totalTargets === 0 ? 'no_pages_to_check' : unreadable === null && readable === null ? 'source_not_versioned' : (await readRemovalsRecordedSql(engine, req.source_id)) ? null : 'removals_not_recorded';
   const effects = buildReceiptEffects({
     sourceMeta,
     resolvedRevision,
@@ -1114,7 +1122,8 @@ async function buildReceiptInSnapshot(
     wreqRequest: reqRow,
     wreqEffects: wreqLookup.effects,
     sourcePendingEffects,
-    mismatch: unreadable ?? [...uncommitted.values()][0] ?? null,
+    mismatch: unreadable ?? (files instanceof PlainFolder ? null : ([...uncommitted.values()][0] ?? null)),
+    folder: files instanceof PlainFolder && livePages.length > 0 ? { mismatch: [...mismatches.values()][0] ?? null } : null,
     coverageGap,
     skippedCommit,
   });
@@ -1167,6 +1176,7 @@ async function buildReceiptInSnapshot(
         holdsAndSkips.length === 0 &&
         (reqRow === null || reqRow.state === 'committed') &&
         (effects.git.state === 'complete' || effects.git.state === 'not_applicable') &&
+        (effects.worktree.state === 'complete' || effects.worktree.state === 'not_applicable') &&
         effects.facts_backstop.state === 'complete',
       as_of_utc: coverageAsOfUtc,
     },

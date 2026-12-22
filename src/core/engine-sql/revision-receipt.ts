@@ -419,21 +419,6 @@ export async function readSourcePageFilesSql(engine: BrainEngine, sourceId: stri
   return engine.executeRaw<PageFileRow>(`SELECT id, slug, source_path, deleted_at IS NOT NULL AS deleted FROM pages WHERE source_id = $1 ORDER BY id`, [sourceId]);
 }
 
-/**
- * Those of the given pages whose file gbrain left alone while it changed their text, because the file held an edit of its
- * own, and which have not changed since. An effect lists at most 100 such pages; one with a full list may have left any
- * of its pages.
- */
-export async function readUnwrittenFilePageIdsSql(engine: BrainEngine, sourceId: string, sourceIncarnation: string, pageIds: number[]): Promise<number[]> {
-  const q = renderFragment(sqlFragment`SELECT DISTINCT p.id FROM persistence_effects pe JOIN persistence_requests pr ON pr.id = pe.request_id
-       JOIN pages p ON p.source_id = pr.source_id AND p.id = ANY(${pageIds}::int[])
-     WHERE pr.source_id = ${sourceId} AND pr.source_incarnation = ${sourceIncarnation}::uuid AND jsonb_typeof(pe.data->'skipped') = 'array'
-       AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(${EFFECT_TARGETS}) t WHERE t->>'slug' = p.slug AND t->>'revision' <> p.knowledge_revision::text)
-       AND (EXISTS (SELECT 1 FROM jsonb_array_elements(pe.data->'skipped') k WHERE k->>'slug' = p.slug)
-         OR (jsonb_array_length(pe.data->'skipped') >= 100 AND EXISTS (SELECT 1 FROM jsonb_array_elements(${EFFECT_TARGETS}) t WHERE t->>'slug' = p.slug)))`);
-  return (await engine.executeRaw<{ id: number }>(q.text, q.params)).map((row) => Number(row.id));
-}
-
 /** Those of `slugs` whose latest Git effect ended without a commit, newest first, with the reason gbrain recorded. */
 export async function readSkippedGitCommitsSql(engine: BrainEngine, sourceId: string, sourceIncarnation: string, slugs: string[]): Promise<Array<{ slug: string; reason: string | null; updated_at: string }>> {
   return engine.executeRaw(

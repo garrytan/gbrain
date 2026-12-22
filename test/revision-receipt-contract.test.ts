@@ -230,13 +230,99 @@ describe('T-RC-1: v1.3 canonical receipt verdict and structural invariants', () 
     const empty = { ...named.path_set, requested_count: 0, returned_count: 0 };
     const absent = { ...named.paths[0]!, status: 'absent' as const, page_id: null, revision_matched: false, applied_evidence: null };
     expect(evaluateRevisionReceipt(basePassReceipt({ path_set: empty, paths: [] }))).toMatchObject({ verdict: 'fail_closed', reasons: ['path_set_covers_contradicts_paths'] });
-    expect(evaluateRevisionReceipt(basePassReceipt({ path_set: whole.path_set, paths: [absent] }))).toMatchObject({ verdict: 'fail_closed', reasons: ['path_set_covers_contradicts_paths'] });
-    expect(evaluateRevisionReceipt(basePassReceipt({ paths: [absent] })).verdict).toBe('incomplete');
+    expect(evaluateRevisionReceipt(basePassReceipt({ path_set: { ...whole.path_set, requested_count: 1, returned_count: 1 }, paths: [absent] }))).toMatchObject({ verdict: 'fail_closed', reasons: ['path_set_covers_contradicts_paths'] });
+    expect(evaluateRevisionReceipt(basePassReceipt({ path_set: { ...named.path_set, requested_count: 1, returned_count: 1 }, paths: [absent] })).verdict).toBe('incomplete');
 
     for (const contract_revision of ['1.2', '1.4', null, undefined]) {
       const ev = evaluateRevisionReceipt({ ...named, contract_revision } as unknown as RevisionReceipt);
-      expect([ev.verdict, ev.reasons]).toEqual(['fail_closed', ["shape_violation: contract_revision must be '1.3'"]]);
+      expect([ev.verdict, ev.reasons]).toEqual(['fail_closed', ['shape_violation: contract_revision is missing or holds a value this contract does not define']]);
     }
+  });
+
+  test('NEG-1e: a field that is missing, empty or unknown refuses the receipt, whichever field it is', () => {
+    const base = basePassReceipt();
+    const held = { ...base.paths[1]!, path: 'notes/held.md', status: 'held' as const, hold_or_skip: { kind: 'held' as const, reason_code: 'write_gate_hold', recoverable: true } };
+    const deleted = {
+      ...base.paths[1]!, path: 'notes/old.md', status: 'deleted' as const, content_sha256: null, applied_evidence: null,
+      deletion_proof: {
+        kind: 'physical_purge' as const, deleted_at_revision: 'rev-1042', deleted_at_utc: T0, tombstone_id: 'tomb-1', purge_receipt_id: 'purge-1', prior_page_id: 'pg-9', prior_content_sha256: HASH_9, proof_sha256: HASH_3,
+        derived_views_cleared: { chunks: true, timeline_entries: true, links_csr: true, vectors: true, takes_and_facts: true, raw_data: true }, verified_absent: true,
+      },
+    };
+    const three = { ...base.path_set, requested_count: 3, returned_count: 3 };
+    const receipts: Array<[RevisionReceipt, string]> = [
+      [base, 'pass'],
+      [basePassReceipt({ path_set: { ...base.path_set, covers: 'whole_source' } }), 'pass'],
+      [basePassReceipt({ path_set: three, paths: [...base.paths, deleted] }), 'pass'],
+      [basePassReceipt({ path_set: three, paths: [...base.paths, held], holds_and_skips: [{ path: held.path, ...held.hold_or_skip }] }), 'incomplete'],
+    ];
+    /** Fields the contract lets be null, by their last name. */
+    const nullable = new Set(['expected_brain_id', 'expected_write_request_id', 'expected_source_incarnation', 'expected_min_generation_seq', 'git_published_rev', 'cursor', 'error_code', 'reason_code', 'hold_or_skip', 'applied_evidence', 'deletion_proof',
+      'applied_version', 'covered_revision', 'updated_at', 'page_id', 'bound_revision', 'content_sha256', 'expected_content_sha256', 'applied_content_sha256', 'model_id', 'deleted_at_utc', 'purge_receipt_id', 'prior_page_id', 'prior_content_sha256', 'write_request_id', 'resolved_revision', 'head_revision', 'covered_through_revision']);
+    const isTime = (v: unknown) => typeof v === 'string' && /^\d{4}-.*Z$/.test(v);
+    const closed = new Set(['schema_version', 'contract_revision', 'caller_role', 'authority_mode', 'covers', 'completeness', 'state', 'status', 'kind', 'verdict']);
+    const places = (value: unknown, at: Array<string | number> = []): Array<Array<string | number>> =>
+      typeof value === 'object' && value !== null ? Object.entries(value).flatMap(([key, inner]) => { const next = [...at, Array.isArray(value) ? Number(key) : key]; return [next, ...places(inner, next)]; }) : [];
+    const REMOVED = Symbol('removed');
+    const passed: string[] = [];
+    let tried = 0;
+    for (const [receipt, verdict] of receipts) {
+      expect(evaluateRevisionReceipt({ ...receipt, verdict: verdict as 'pass', verified_complete: verdict === 'pass' }).verdict).toBe(verdict as 'pass');
+      for (const place of places(receipt)) {
+        const field = place.at(-1)!;
+        const current = place.reduce<unknown>((v, key) => (v as Record<string | number, unknown>)[key], receipt);
+        const open = (current === null || typeof current === 'string') && !closed.has(String(field)) && !isTime(current) && !/(?<!applied_content_)sha256$|^hold_or_skip$|^applied_evidence$|^deletion_proof$|_seq$/.test(String(field));
+        const values: unknown[] = ['', {}, 7.5, ...(typeof field === 'number' ? [] : [REMOVED]), ...(nullable.has(String(field)) ? [] : [null]), ...(open ? [] : ['not-a-known-value', '1']), ...(field === 'holds_and_skips' ? [] : [[]]), ...(typeof current === 'boolean' ? [1, 'true'] : [true])];
+        for (const value of values) {
+          const copy = structuredClone(receipt);
+          const parent = place.slice(0, -1).reduce<unknown>((v, key) => (v as Record<string | number, unknown>)[key], copy) as Record<string | number, unknown>;
+          if (value === REMOVED) delete parent[field];
+          else parent[field] = value;
+          tried++;
+          const ev = evaluateRevisionReceipt(copy);
+          const emptied = field === 'paths' && copy.path_set.covers === 'whole_source';
+          if (ev.verdict !== 'fail_closed' && !emptied) passed.push(`${place.join('.')} = ${String(value === REMOVED ? 'removed' : JSON.stringify(value))}: ${ev.verdict}`);
+        }
+      }
+    }
+    expect(passed).toEqual([]);
+    expect(tried).toBeGreaterThan(2000);
+    for (const nothing of [null, undefined, [], {}, 'receipt', 7]) expect(evaluateRevisionReceipt(nothing as unknown as RevisionReceipt).verdict).toBe('fail_closed');
+  });
+
+  test('NEG-1f: null where the contract allows it, an empty source, a repeated path or a doubtful entry never passes for proof', () => {
+    const base = basePassReceipt();
+    const [first, second] = [base.paths[0]!, base.paths[1]!];
+    const git = base.effects.git;
+    const weaker: Array<[Partial<RevisionReceipt>, string]> = [
+      [{ paths: [], path_set: { ...base.path_set, covers: 'whole_source', requested_count: 0, returned_count: 0 } }, 'incomplete'],
+      [{ paths: [first, first] }, 'incomplete'],
+      [{ paths: [first, { ...second, page_id: null }] }, 'incomplete'],
+      [{ paths: [first, { ...second, reason_code: 'text_not_in_file' }] }, 'incomplete'],
+      [{ paths: [first, { ...second, applied_evidence: null }] }, 'incomplete'],
+      [{ paths: [first, { ...second, hold_or_skip: { kind: 'held', reason_code: 'write_gate_hold', recoverable: true } }] }, 'incomplete'],
+      [{ paths: [first, { ...second, content_sha256: null }] }, 'fail_closed'],
+      [{ paths: [first, { ...second, bound_revision: null }] }, 'fail_closed'],
+      [{ paths: [{ ...first, applied_evidence: { ...first.applied_evidence!, embed: { ...first.applied_evidence!.embed, model_id: null } } }, second] }, 'incomplete'],
+      [{ path_set: { ...base.path_set, requested_count: 1, omitted_count: -1 } }, 'fail_closed'],
+      [{ path_set: { ...base.path_set, cursor: 'offset:2' } }, 'fail_closed'],
+      [{ requested_revision: 'a'.repeat(40) }, 'fail_closed'],
+      [{ checkpoint_coverage: { ...base.checkpoint_coverage, head_revision: null } }, 'fail_closed'],
+      [{ checkpoint_coverage: { ...base.checkpoint_coverage, git_published_rev: null } }, 'fail_closed'],
+      [{ checkpoint_coverage: { ...base.checkpoint_coverage, head_revision: 'rev-other' } }, 'fail_closed'],
+      [{ checkpoint_coverage: { ...base.checkpoint_coverage, covered_through_revision: 'rev-other' } }, 'fail_closed'],
+      [{ checkpoint_coverage: { ...base.checkpoint_coverage, head_revision: 'rev-other', complete: false } }, 'incomplete'],
+      [{ effects: { ...base.effects, git: { ...git, error_code: 'some_error' } } }, 'incomplete'],
+      ...(['git', 'index', 'embed'] as const).map((name): [Partial<RevisionReceipt>, string] => [{ effects: { ...base.effects, [name]: { ...base.effects.loops } } }, 'fail_closed']),
+      [{ resolved_revision: null }, 'fail_closed'],
+      [{ write_request_id: null }, 'fail_closed'],
+      [{ effects: { ...base.effects, git: { ...git, applied_version: null } } }, 'fail_closed'],
+      [{ effects: { ...base.effects, git: { ...git, covered_revision: 'rev-other' } } }, 'fail_closed'],
+      [{ effects: { ...base.effects, git: { ...git, updated_at: null } } }, 'fail_closed'],
+      [{ verdict: 'incomplete', verified_complete: false }, 'fail_closed'],
+      [{ verified_complete: false }, 'fail_closed'],
+    ];
+    expect(weaker.map(([change]) => evaluateRevisionReceipt(basePassReceipt(change)).verdict)).toEqual(weaker.map(([, verdict]) => verdict as 'incomplete'));
   });
 
   test('NEG-5b: a generation_seq that is not an exact integer fails closed', () => {
