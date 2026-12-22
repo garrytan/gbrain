@@ -212,6 +212,12 @@ function qmAudienceRefusal(req: Request, body: { method?: string; params?: any; 
   return method === 'tools/call' ? { log: `tools/call:${op}`, body: { jsonrpc: '2.0', id, result: refused.result } } : { log: op, body: { jsonrpc: '2.0', id, error: refused.rpc } };
 }
 
+/** A work-only login is refused every MCP resource. Null otherwise. */
+function workResourceRefusal({ method, id }: { method?: string; id?: any }, auth: AuthInfo): { log: string; body: Record<string, unknown> } | null {
+  if ((method !== 'resources/list' && method !== 'resources/read') || !isWorkOnly(auth)) return null;
+  return { log: method, body: { jsonrpc: '2.0', id, error: { code: -32600, message: WORK_ONLY_INSTRUCTIONS } } };
+}
+
 function filterWorkTools<T extends { name: string }>(ops: readonly T[], auth: AuthInfo): T[] {
   return ops.filter(op => !workScopeRefusal(op.name, auth));
 }
@@ -462,7 +468,7 @@ export async function startHttpTransport(opts: HttpTransportOptions) {
       }
 
       const { method, params, id } = body;
-      const audienceRefused = qmAudienceRefusal(req, body, auth.auth!); if (audienceRefused) { logRequest(auth.tokenName!, audienceRefused.log, 'error', Date.now() - startedMs); return Response.json(audienceRefused.body, { headers: corsHeaders(origin) }); }
+      const refused = qmAudienceRefusal(req, body, auth.auth!) ?? workResourceRefusal(body, auth.auth!); if (refused) { logRequest(auth.tokenName!, refused.log, 'error', Date.now() - startedMs); return Response.json(refused.body, { headers: corsHeaders(origin) }); }
       // initialize
       if (method === 'initialize') {
         logRequest(auth.tokenName!, 'initialize', 'success', Date.now() - startedMs);
@@ -500,10 +506,6 @@ export async function startHttpTransport(opts: HttpTransportOptions) {
         return new Response(null, { status: 204, headers: corsHeaders(origin) });
       }
 
-      if ((method === 'resources/list' || method === 'resources/read') && isWorkOnly(auth.auth)) {
-        logRequest(auth.tokenName!, method, 'error', Date.now() - startedMs);
-        return Response.json({ jsonrpc: '2.0', id, error: { code: -32600, message: WORK_ONLY_INSTRUCTIONS } }, { headers: corsHeaders(origin) });
-      }
       if (method === 'resources/list' || method === 'resources/read') {
         const resources = createSkillResources(engine, async () => ({ remote: true, transport: 'http',
           auth: auth.auth!, sourceId: auth.sourceId ?? 'default', allowedOps: surfaceAllowedOps, surface, config: operationConfig }));

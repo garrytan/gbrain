@@ -21,11 +21,14 @@ import { startHttpTransport } from '../src/mcp/http-transport.ts';
 import { authorizeAsOwner, TEST_PKCE_CHALLENGE, TEST_PKCE_VERIFIER } from './helpers/oauth.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
+import { envForFile } from './helpers/with-env.ts';
 
 const MARK = 'zanzibar-lighthouse-7731';
 const IDENTITY = 'Example Works deployment 4417';
 const CALLBACK = 'http://127.0.0.1:8989/oauth/callback';
 const MIXES = ['read work_read', 'read write work_claim', 'admin work_verify', 'read write admin work_report'];
+
+envForFile({ GBRAIN_MCP_INSTRUCTIONS: IDENTITY, GBRAIN_OAUTH_TOKEN_RATE_LIMIT_MAX: '500' });
 
 for (const kind of testBackends()) {
   describe(`work scopes never reach memory over HTTP (${kind}, repo-less)`, () => {
@@ -37,15 +40,12 @@ for (const kind of testBackends()) {
     let bearerServer: Awaited<ReturnType<typeof startHttpTransport>>;
     let bearerBase: string;
     let n = 0;
-    const ENV = { GBRAIN_MCP_INSTRUCTIONS: IDENTITY, GBRAIN_OAUTH_TOKEN_RATE_LIMIT_MAX: '500' };
-    const envBefore = Object.fromEntries(Object.keys(ENV).map(k => [k, process.env[k]]));
 
     beforeAll(async () => {
       if (kind === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
       else { engine = new PGLiteEngine(); await engine.connect({ engine: 'pglite' } as never); await engine.initSchema(); close = () => engine.disconnect(); }
       await engine.putPage('people/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: `Alice Example keeps the ${MARK} note.`, timeline: '', frontmatter: {} } as never);
       provider = new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))) });
-      Object.assign(process.env, ENV);
       const app = express();
       await buildServeHttpApp(app, engine, { port: 0, tokenTtl: 3600, enableDcr: false, surface: 'full' } as never);
       server = await new Promise<Server>(resolve => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
@@ -55,7 +55,6 @@ for (const kind of testBackends()) {
       bearerBase = `http://127.0.0.1:${bearerServer.port}`;
     }, 120_000);
     afterAll(async () => {
-      for (const [k, v] of Object.entries(envBefore)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
       bearerServer?.stop(true);
       server?.closeAllConnections();
       await new Promise<void>(resolve => server ? server.close(() => resolve()) : resolve());
