@@ -5,6 +5,7 @@ import { basename, extname, resolve } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
 import { importFromContent, type ImportResult } from '../core/import-file.ts';
 import { opError, type OperationContext } from '../core/ops/contract.ts';
+import { verifiedContentAuthor } from '../core/persistence/content-author-schema.ts';
 import { reservedSkillPathRefusal } from '../core/persistence/import-prepare.ts';
 import { managedPersistenceEnabled } from '../core/persistence/ownership.ts';
 import { submitPageMutation } from '../core/persistence/page-mutations.ts';
@@ -27,6 +28,9 @@ export const CONVERTIBLE_DOCUMENT_EXTENSIONS: ReadonlySet<string> = new Set([
   '.tsv',
   '.svg',
 ]);
+
+/** The write channel of a document import, recorded as the author of the text it writes. */
+const DOCUMENT_IMPORT_CHANNEL = 'import-document';
 
 export function isConvertibleDocumentPath(filePath: string): boolean {
   const ext = extname(filePath).toLowerCase();
@@ -201,6 +205,23 @@ export async function admitConvertedDocumentFile(
       return { slug: targetSlug, status: 'skipped', chunks: 0, error: 'unchanged' };
     }
 
+    // The page's author is this importer only while its text is still what the last import wrote.
+    const author = observedRevision === null ? null : await verifiedContentAuthor(engine, existing.id, observedRevision);
+    if (author !== DOCUMENT_IMPORT_CHANNEL) {
+      if (existingOriginalSha !== serialized.originalSha256) {
+        throw opError(
+          'slug_conflict',
+          `The note "${targetSlug}" was edited after "${serialized.originalFilename}" was imported. The note was kept, and the new version of the document was not imported. To have both, import the document again with --slug <new slug>. To replace the note instead, copy what you need from it, run gbrain delete ${targetSlug} and import again.`,
+          'Ask the user whether to import the new version into a second note with gbrain import <file> --slug <new slug>, or to delete the edited note first.',
+          { reason: 'note_edited' },
+        );
+      }
+      process.stderr.write(
+        `[import-document] Kept the note "${targetSlug}": it was edited after "${serialized.originalFilename}" was imported, and the document has not changed.\n`,
+      );
+      return { slug: targetSlug, status: 'skipped', chunks: 0, error: 'unchanged' };
+    }
+
     expectedRevision = observedRevision ?? undefined;
   }
 
@@ -226,7 +247,7 @@ export async function admitConvertedDocumentFile(
         content_origin: 'tool_output',
         source_kind: 'document-import',
         source_uri: serialized.originalFilename,
-        ingested_via: 'import-document',
+        ingested_via: DOCUMENT_IMPORT_CHANNEL,
         ...(opts.noEmbed ? { defer_embedding: true } : {}),
         ...(expectedRevision ? { expected_revision: expectedRevision } : {}),
         request_id: randomUUID(),
@@ -246,7 +267,7 @@ export async function admitConvertedDocumentFile(
     sourceId: opts.sourceId,
     source_kind: 'document-import',
     source_uri: serialized.originalFilename,
-    ingested_via: 'import-document',
+    ingested_via: DOCUMENT_IMPORT_CHANNEL,
     remote: false,
     expectedBaseRevision: observedRevision,
     holdNoncanonicalPrivate: true,

@@ -7327,7 +7327,7 @@ More: [docs/guides/skill-development.md#skills_subcommand_unavailable](../../doc
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| Document admission refused to overwrite an existing unrelated page at the target slug, so nothing was written. | Converted documents only replace pages they own by matching document provenance and never overwrite hand-written notes or another document's page. | Pass an explicit --slug that does not collide with an existing note, or rename the source document before importing. | agent | `repeat the read that failed` | 1 | no |
+| Document admission refused to overwrite an unrelated page at the target slug, or the document's own note after someone edited it, so nothing was written. | Converted documents only replace pages they own by matching document provenance and never overwrite hand-written notes, edits to a converted note, or another document's page. | Pass an explicit --slug that does not collide with an existing note, or rename the source document before importing. For an edited note, ask the user whether to import beside it or to delete it first. | agent | `repeat the read that failed` | 1 | no |
 
 <a id="slug_page_mismatch"></a>
 ### slug_page_mismatch
