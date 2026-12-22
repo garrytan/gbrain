@@ -437,7 +437,7 @@ src/core/db-lock.ts	execute_raw	2
 src/core/db.ts	driver_call	2
 src/core/db.ts	sql_template	4
 src/core/derived-links.ts	execute_raw	10
-src/core/destructive-guard.ts	execute_raw	16
+src/core/destructive-guard.ts	execute_raw	18	#13493: +2 count what a source still holds before it is deleted (which of the four tables exist, then one COUNT per table); the file's other counts are raw SQL and convert with it
 src/core/eligibility/activation.ts	execute_raw	1
 src/core/eligibility/explain.ts	execute_raw	3
 src/core/eligibility/generation.ts	execute_raw	1
@@ -1182,7 +1182,7 @@ src/core/source-delete.ts	execute_raw	2
 src/core/source-health.ts	execute_raw	6
 src/core/sources-load.ts	execute_raw	4
 src/core/sources-not-readable.ts	execute_raw	1
-src/core/sources-ops.ts	execute_raw	16	#9634, pre-ratchet: +1 is the INSERT that registers a database-only api source row (imessage); no typed engine method exists yet
+src/core/sources-ops.ts	execute_raw	19	#9634, pre-ratchet: +1 is the INSERT that registers a database-only api source row (imessage); no typed engine method exists yet; #13493: +3 are the source's kind, its row lock (SELECT ... FOR UPDATE) and the per-table count behind the refusal of an unconfirmed removal; they convert with the area
 src/core/spend-log.ts	sql_template	2
 src/core/sql-query.ts	execute_raw	2
 src/core/storage-manifest/adopt.ts	execute_raw	4
