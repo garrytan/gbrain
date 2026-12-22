@@ -423,6 +423,7 @@ export function extractBody(part: RawGmailPart | undefined): { text: string; isH
     }
     if (p.mimeType === 'text/plain' && p.body?.data) {
       const plain = decodeB64Url(p.body.data);
+      if (!plain.trim()) continue;
       // A text/plain part that is itself an HTML document is markup: flag it so
       // the caller strips it instead of storing raw tags and CSS as the body.
       return { text: plain, isHtml: /^\s*(<!doctype\s|<html[\s>]|<head[\s>])/i.test(plain) };
