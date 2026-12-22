@@ -989,6 +989,77 @@ function registerSuite(backend: TestBackend) {
         }
         expect(readPendingWriteThrough(dir).map(e => e.path)).not.toContain(relPriv);
       });
+
+      test('B5/RT-5: pending-ledger drop tombstones and failed connector commits never queue the private file for an older gbrain parser', async () => {
+        const parseOldPending = (repoDir: string): string[] => {
+          const out = new Map<string, string>();
+          for (const name of ['brain-writethrough-pending.log', 'brain-writethrough-pending.log.settle']) {
+            const p = join(repoDir, '.git', name);
+            if (!existsSync(p)) continue;
+            for (const line of readFileSync(p, 'utf8').split('\n')) {
+              const tab = line.indexOf('\t');
+              if (tab === -1) continue;
+              let val: unknown;
+              try { val = JSON.parse(line.slice(tab + 1)); } catch { continue; }
+              const since = line.slice(0, tab);
+              if (typeof val === 'string' && val && (!out.has(val) || since < out.get(val)!)) out.set(val, since);
+            }
+          }
+          return [...out.keys()];
+        };
+
+        for (const priorFailedPublicCommit of [false, true]) {
+          const dir = join(home, `git-rt5-${priorFailedPublicCommit ? 'prior' : 'clean'}-${++seq}`);
+          initRepo(dir);
+          const fake: FakeSlack = {
+            teamId: 'TACME00001',
+            users: { UALICE0001: { name: 'Alice Example' } },
+            calls: [],
+            channels: [{ id: CH, name: 'rt5-chan', isPrivate: false, messages: [{ ts: slackTs(at(1, 9)), user: 'UALICE0001', text: 'Initial.' }] }],
+          };
+          const config = { kind: 'slack', s_channels: CH, s_record: 'git', s_dir: dir, federated: false };
+          const id = await makeSource(config, dir);
+          const sync = (nowMs: number) => runSlackSync(
+            engine,
+            id,
+            parseSlackSourceConfig(config, ''),
+            { ...options },
+            { now: () => nowMs, api: slackApi({ token: slackTestToken(), userAgent: 'gbrain-test', minDelayMs: 0, sleep: async () => {}, now: () => nowMs, fetchImpl: slackFetch(fake) }) },
+          );
+          await sync(NOW);
+          const relPath = slackPagePath(CH, dayOf(1));
+          const filePath = join(dir, relPath);
+          if (priorFailedPublicCommit) {
+            const hook = join(dir, '.git', 'hooks', 'pre-commit');
+            writeFileSync(hook, '#!/bin/sh\nexit 1\n');
+            chmodSync(hook, 0o755);
+            fake.channels[0]!.messages.push({ ts: slackTs(at(1, 10)), user: 'UALICE0001', text: 'Second.' });
+            expect((await sync(NOW + 1_800_000)).status).toBe('partial');
+            rmSync(hook);
+          }
+          writeFileSync(filePath, readFileSync(filePath, 'utf8') + '\nLOCAL NOTE NEVER FOR OLD PARSER\n');
+          const mergeHead = join(dir, '.git', 'MERGE_HEAD');
+          writeFileSync(mergeHead, spawnSync('git', ['rev-parse', 'HEAD'], { cwd: dir, encoding: 'utf8' }).stdout);
+          fake.channels[0]!.isPrivate = true;
+          expect((await sync(NOW + 3_600_000)).status).toBe('partial');
+          rmSync(mergeHead);
+
+          // Older gbrain parser must NOT queue relPath from the pending log.
+          expect(parseOldPending(dir)).not.toContain(relPath);
+          // Every drop line in the pending log must parse to a non-string JSON value.
+          const logPath = join(dir, '.git', 'brain-writethrough-pending.log');
+          if (existsSync(logPath)) {
+            for (const line of readFileSync(logPath, 'utf8').split('\n').filter(Boolean)) {
+              const tab = line.indexOf('\t');
+              if (tab !== -1 && line.slice(0, tab) === 'drop') {
+                expect(typeof JSON.parse(line.slice(tab + 1))).not.toBe('string');
+              }
+            }
+          }
+          // New parser also sees no pending entry.
+          expect(readPendingWriteThrough(dir).map(e => e.path)).not.toContain(relPath);
+        }
+      });
     });
   });
 }

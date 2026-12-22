@@ -737,7 +737,7 @@ function readPendingFile(file: string, into: Map<string, string>): void {
     let path: unknown;
     try { path = JSON.parse(line.slice(tab + 1)); } catch { continue; }
     const since = line.slice(0, tab);
-    if (typeof path === 'string' && path) { if (since === 'drop') into.delete(path); else if (!into.has(path) || since < into.get(path)!) into.set(path, since); }
+    if (since === 'drop' && Array.isArray(path) && typeof path[0] === 'string' && path[0]) into.delete(path[0]); else if (typeof path === 'string' && path && (!into.has(path) || since < into.get(path)!)) into.set(path, since);
   }
 }
 
@@ -768,7 +768,7 @@ export function pendingWriteThroughStillDirty(repo: string): PendingWriteThrough
  * it (#8073), so a crash before its commit leaves the file for the next locked commit to sweep.
  */
 export function notePending(root: string, paths: string[], kind?: 'drop'): void {
-  try { appendFileSync(absGitPath(root, PENDING_NAME), paths.map(p => `${kind ?? new Date().toISOString()}\t${JSON.stringify(p)}\n`).join('')); } catch { /* best-effort */ }
+  try { appendFileSync(absGitPath(root, PENDING_NAME), paths.map(p => `${kind ? `drop\t${JSON.stringify([p])}` : `${new Date().toISOString()}\t${JSON.stringify(p)}`}\n`).join('')); } catch { /* best-effort */ }
 }
 
 /** Which of `paths` differ from HEAD in the index or the working tree. */
@@ -818,7 +818,7 @@ export function settlePending(root: string, drop?: readonly string[]): void {
  * commit, or null when the paths had no change. A named path git left out fails
  * `commit_paths_skipped` after the rest is committed (GST-2116).
  */
-export function commitPathsLocked(repo: string, rel: string[], message: string, opts: { lockWaitMs: number; beforeCommit?: () => void; untrack?: boolean }): string | null {
+export function commitPathsLocked(repo: string, rel: string[], message: string, opts: { lockWaitMs: number; beforeCommit?: () => void; untrack?: boolean; noQueue?: boolean }): string | null {
   const root = checkoutRoot(repo);
   assertManagedFilesystemWrite(root);
   const paths = scopePaths(root, rel, root); if (opts.untrack) notePending(root, paths, 'drop');
@@ -827,7 +827,7 @@ export function commitPathsLocked(repo: string, rel: string[], message: string, 
   const roots = [relativeEscapesRoot(own) ? '' : own];
   let lock: CommitLock;
   try { lock = acquireCommitLock(root, opts.lockWaitMs); } catch (e) {
-    if (!opts.untrack && PENDING_NOTED.has((e as { code?: string }).code ?? '')) notePending(root, paths);
+    if (!opts.untrack && !opts.noQueue && PENDING_NOTED.has((e as { code?: string }).code ?? '')) notePending(root, paths);
     throw e;
   }
   try { opts.beforeCommit?.(); if (opts.untrack) settlePending(root, paths);
@@ -850,7 +850,7 @@ export function commitPathsLocked(repo: string, rel: string[], message: string, 
     }
     return commit.sha;
   } catch (e) {
-    if (!opts.untrack && PENDING_NOTED.has((e as { code?: string }).code ?? '')) notePending(root, paths);
+    if (!opts.untrack && !opts.noQueue && PENDING_NOTED.has((e as { code?: string }).code ?? '')) notePending(root, paths);
     throw e;
   } finally {
     lock.release();

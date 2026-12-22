@@ -489,7 +489,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
         mkdirSync(join(filePath, '..'), { recursive: true, mode: 0o700 });
         atomicWriteFileSync(filePath, markdown, { mode: 0o600 });
         try {
-          commitPathsLocked(ctx.dir, [checkoutPath(root, ctx.dir, relPath)], page.commitMessage, { lockWaitMs: 30_000 });
+          commitPathsLocked(ctx.dir, [checkoutPath(root, ctx.dir, relPath)], page.commitMessage, { lockWaitMs: 30_000, noQueue: true });
         } catch (error) {
           if (readWorkingFile(filePath)?.text === markdown) {
             if (disk) atomicWriteFileSync(filePath, disk.text, { mode: 0o600 });
