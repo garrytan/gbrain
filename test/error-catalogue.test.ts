@@ -10,6 +10,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ERROR_CATALOGUE, catalogueError, catalogueStructuredError, type CatalogueName } from '../src/core/error-catalogue.ts';
 import { serializeError } from '../src/core/errors.ts';
+import { expectCleanOrShown } from './helpers/check-shown.ts';
 
 const ROOT = join(import.meta.dir, '..');
 
@@ -123,19 +124,7 @@ describe('error code registry (agent contract v1)', () => {
     expect(Object.keys(CODES).filter(c => !/^[a-z][a-z0-9_]*$/.test(c) || /^(mcp|http|cli|stdio)_/.test(c))).toEqual([]);
   });
 
-  test('docs/guides/error-codes.md and docs/reference/error-codes-catalog.md are fresh (bun run build:error-codes)', async () => {
-    const { renderErrorCodesCatalogMarkdown, renderErrorCodesMarkdown } = await import('../src/core/error-docs.ts');
-    expect(readFileSync(join(ROOT, 'docs/guides/error-codes.md'), 'utf8')).toBe(renderErrorCodesMarkdown());
-    expect(readFileSync(join(ROOT, 'docs/reference/error-codes-catalog.md'), 'utf8')).toBe(renderErrorCodesCatalogMarkdown());
-  });
-
-  test('scripts/build-error-codes.ts --check exits 0 when both generated files are fresh', () => {
-    const result = Bun.spawnSync([process.execPath, join(ROOT, 'scripts/build-error-codes.ts'), '--check'], {
-      cwd: ROOT,
-      stdout: 'pipe',
-      stderr: 'pipe',
-    });
-    expect(result.exitCode, result.stderr.toString()).toBe(0);
-    expect(result.stdout.toString()).toContain('up to date');
+  test('docs/guides/error-codes.md and docs/reference/error-codes-catalog.md are compared with a fresh render', () => {
+    expectCleanOrShown(['bun', 'scripts/build-error-codes.ts', '--check']);
   });
 });

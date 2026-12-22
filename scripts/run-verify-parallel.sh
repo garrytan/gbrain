@@ -25,14 +25,20 @@
 #   GBRAIN_TEST_RECEIPT_DIR     also write the verify receipt (X2): one JUnit
 #                               testcase per check with its real outcome
 #
-# Outcomes: every check is recorded as pass, fail, timeout or skip in
+# Outcomes: every check is recorded as pass, shown, fail, timeout or skip in
 # <log dir>/outcomes.tsv and in the receipt. A check that exits 0 without
 # checking anything (its subject is absent) must print a line starting with
 # `GBRAIN_CHECK_SKIPPED: <reason>`; the recorder reads that marker, so a
 # self-skip is never counted as a pass.
 #
+# Shown, not blocking: a check named in SHOWN_CHECKS that found only problems
+# we can undo exits 1 and prints `GBRAIN_CHECK_SHOWN: <fix>` as its last line.
+# The run lists it with its fix at the end and goes on. Every other nonzero
+# exit stops the run: a crash, a timeout, an input the check could not read, a
+# missing marker, or a marker from a check that is not in SHOWN_CHECKS.
+#
 # Exit codes:
-#   0   all checks passed
+#   0   no check failed (shown and skipped checks are listed)
 #   1   one or more checks failed (full details in stderr)
 #   2   usage error / no checks defined
 
@@ -293,6 +299,53 @@ SOLO_CHECKS=(
   # Budget: 30 s wall clock (scripts/guard-self-test.sh BUDGET_SECONDS).
   "check:guard-self-test"
 )
+
+# ──────────────────────────────────────────────────────────────────────────
+# Checks whose findings are shown instead of stopping the run, because being
+# wrong about them loses nothing for good: wording, sizes, counts, generated
+# docs, test hygiene. A check that guards data, access, money, releases or
+# anything else with no way back never goes here (docs/ci-guards.md#shown-checks).
+# ──────────────────────────────────────────────────────────────────────────
+SHOWN_CHECKS=(
+  "check:fuzz-purity"
+  "check:error-codes"
+  "check:skill-brain-first"
+  "check:skill-health"
+  "check:resolver"
+  "check:test-fragment-reads"
+  "check:test-isolation"
+  "check:test-expiry-clocks"
+  "check:no-committed-shard-weights"
+  "check:progress"
+  "check:eval-glossary"
+  "check:tool-catalog"
+  "check:cli-reference"
+  "check:tool-reference"
+  "check:moved-skills"
+  "check:doc-history"
+  "check:docs-repo-paths"
+  "check:no-double-retry"
+  "check:batch-audit-site"
+  "check:engine-dynamic-import"
+  "check:file-url-pathname"
+  "check:newlines"
+  "check:module-size"
+  "check:function-size"
+  "check:item-allowlist-catches"
+  "check:windows-hide"
+  "check:engine-sql-ratchet"
+  "check:engine-raw-sql-ratchet"
+  "check:engine-kind-branches"
+  "check:core-world-reads"
+  "check:retired-phrases"
+  "check:behavior-since"
+  "check:changelog-headings"
+  "check:readme-append"
+  "check:structural-manifest"
+  # Shown only when every stale artifact is itself a shown one (mayShow in scripts/regen-all.ts).
+  "check:regen-all"
+)
+
 if [ "${GBRAIN_VERIFY_SKIP_TYPECHECK:-}" = "1" ]; then
   KEPT=()
   for c in "${CHECKS[@]}"; do [ "$c" = "typecheck" ] || KEPT+=("$c"); done
@@ -449,13 +502,30 @@ ELAPSED=$((END_TS - START_TS))
 PASS=0
 FAIL=0
 SKIP=0
+SHOWN=0
 FAIL_NAMES=()
 SKIP_REPORT=""
+SHOWN_LIST=""
+SHOWN_REPORT=""
 FAIL_REPORT=""
 OUTCOMES="$LOG_DIR/outcomes.tsv"
 printf 'check\toutcome\trc\tdetail\tseconds\n' > "$OUTCOMES"
 xml_escape() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g'; }
 JUNIT_CASES=""
+ESC=$(printf '\033')
+
+# Print the fix a check asks for when its result is only shown; fail otherwise.
+# Same rule as shownFix in scripts/lib/check-shown.ts. The `error: script` line
+# is `bun run`'s own report of the check's exit code.
+shown_fix() {
+  local name="$1" rc="$2" log="$3" last
+  [ "$rc" = "1" ] && [ -f "$log" ] || return 1
+  case " ${SHOWN_CHECKS[*]} " in *" $name "*) ;; *) return 1 ;; esac
+  last=$(sed -e "s/$ESC\[[0-9;]*m//g" -e 's/[[:space:]]*$//' "$log" |
+    grep -vE '^$|^error: script "[^"]+" exited with code 1$' | tail -1)
+  case "$last" in "GBRAIN_CHECK_SHOWN: "?*) ;; *) return 1 ;; esac
+  printf '%s' "${last#GBRAIN_CHECK_SHOWN: }" | tr '\t' ' '
+}
 
 for i in "${!ALL_CHECKS[@]}"; do
   c="${ALL_CHECKS[$i]}"
@@ -482,6 +552,12 @@ for i in "${!ALL_CHECKS[@]}"; do
     PASS=$((PASS + 1))
     printf '%s\tpass\t0\t\t%s\n' "$c" "$secs" >> "$OUTCOMES"
     JUNIT_CASES+="    <testcase name=\"$c\" classname=\"verify\" file=\"verify\" />"$'\n'
+  elif fix=$(shown_fix "$c" "$rc" "$LOG_FILE"); then
+    SHOWN=$((SHOWN + 1))
+    SHOWN_LIST+="  $c: $fix"$'\n'
+    SHOWN_REPORT+=$'\n--- '"$c"' (shown, not blocking) ---'$'\n'"$(tail -30 "$LOG_FILE")"$'\n'
+    printf '%s\tshown\t%s\t%s\t%s\n' "$c" "$rc" "$fix" "$secs" >> "$OUTCOMES"
+    JUNIT_CASES+="    <testcase name=\"$c\" classname=\"verify\" file=\"verify\"><system-out>shown, not blocking: $(printf '%s' "$fix" | xml_escape)</system-out></testcase>"$'\n'
   else
     outcome=fail
     [ "$rc" = "124" ] && outcome=timeout
@@ -519,6 +595,23 @@ if [ -n "$SKIP_REPORT" ]; then
   fi
 fi
 
+print_shown() {
+  [ "$SHOWN" -gt 0 ] || return 0
+  echo ""
+  echo "[verify-parallel] $SHOWN check(s) found something to fix that does not block this change. Fix:"
+  printf '%s' "$SHOWN_LIST"
+}
+if [ "$SHOWN" -gt 0 ]; then
+  printf '%s' "$SHOWN_REPORT" >&2
+  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+    {
+      echo "### bun run verify: $SHOWN check(s) shown (not blocking)"
+      echo
+      printf '%s' "$SHOWN_LIST" | sed 's/^  /- /'
+    } >> "$GITHUB_STEP_SUMMARY"
+  fi
+fi
+
 receipt_begin primary all "" "" "" verify
 if [ -n "$RECEIPT_ID" ]; then
   {
@@ -543,11 +636,14 @@ if [ "$FAIL" -gt 0 ]; then
     printf '%s' "$FAIL_REPORT"
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
     echo "Generated artifact, golden or manifest drift? Run: bun run regen:all (offline, keyless; prints what changed)."
-    echo "[verify-parallel] elapsed=${ELAPSED}s | pass=$PASS fail=$FAIL skip=$SKIP"
+    print_shown
+    echo "[verify-parallel] elapsed=${ELAPSED}s | pass=$PASS fail=$FAIL skip=$SKIP shown=$SHOWN"
     echo "[verify-parallel] per-check logs kept in $LOG_DIR (outcomes.tsv lists every check)"
   } >&2
   exit 1
 fi
 
-echo "[verify-parallel] elapsed=${ELAPSED}s | pass=$PASS fail=0 skip=$SKIP | all checks green" >&2
+print_shown >&2
+if [ "$SHOWN" -gt 0 ]; then verdict="nothing blocks, $SHOWN to fix"; else verdict="all checks green"; fi
+echo "[verify-parallel] elapsed=${ELAPSED}s | pass=$PASS fail=0 skip=$SKIP shown=$SHOWN | $verdict" >&2
 exit 0

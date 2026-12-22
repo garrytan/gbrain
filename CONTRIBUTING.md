@@ -188,7 +188,9 @@ patterns (`scripts/check-jsonb-pattern.sh`), `\r` progress bleed to stdout
 loop" below), silent fallback to recursive chunking in the compiled binary
 (`scripts/check-wasm-embedded.sh`), stale admin-dashboard build artifacts
 (`scripts/check-admin-build.sh`), resolver drift on bundled skills
-(`bun run check:resolver`), and typecheck. The guard REGISTRY is
+(`bun run check:resolver`), and typecheck. Findings we can always undo (docs,
+sizes, counts, test hygiene) are listed with their fix and
+[don't block](docs/ci-guards.md#shown-checks). The guard REGISTRY is
 `scripts/guards-manifest.tsv`, and `scripts/guard-self-test.sh` (also in
 `verify`) proves each self-tested scanner guard (`selftest=yes` in the
 manifest; coverage ratchets up from the `todo` rows) can actually fail by

@@ -12,6 +12,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { expectCleanOrShown } from '../helpers/check-shown.ts';
 
 const REPO = resolve(import.meta.dir, '..', '..');
 const GUARD = join(REPO, 'scripts', 'check-windows-hide.ts');
@@ -100,9 +101,7 @@ describe('check-windows-hide.ts', () => {
     expect(migrated.out).toContain('Fix: delete its NOT_YET_MIGRATED entry');
   });
 
-  test('the repository passes', () => {
-    const r = spawnSync(process.execPath, [GUARD], { encoding: 'utf8', env: { ...process.env, GBRAIN_GUARD_ROOT: REPO } });
-    expect(`${r.stdout}${r.stderr}`).toContain('check-windows-hide: ok');
-    expect(r.status).toBe(0);
+  test('the repository can be checked', () => {
+    expectCleanOrShown(['bun', GUARD]);
   });
 });

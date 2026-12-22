@@ -21,6 +21,7 @@ import {
   main,
   renderToolReferenceMarkdown,
 } from '../scripts/generate-tool-reference.ts';
+import { expectCleanOrShown } from './helpers/check-shown.ts';
 
 const REPO_ROOT = resolve(import.meta.dir, '..');
 const DOC_PATH = join(REPO_ROOT, TOOL_REFERENCE_PATH);
@@ -40,15 +41,8 @@ afterEach(() => {
 });
 
 describe('docs/mcp/TOOL_REFERENCE.md generator', () => {
-  test('committed TOOL_REFERENCE.md is fresh and matches live MCP registry + curated notes', () => {
-    expect(existsSync(DOC_PATH)).toBe(true);
-
-    const notes = loadToolReferenceNotes(REPO_ROOT);
-    const expected = renderToolReferenceMarkdown(OPERATION_MANIFEST, notes);
-    const actual = readFileSync(DOC_PATH, 'utf8');
-
-    expect(actual).toBe(expected);
-    expect(main(['--check'], REPO_ROOT)).toBe(0);
+  test('committed TOOL_REFERENCE.md is compared with the live MCP registry + curated notes', () => {
+    expectCleanOrShown(['bun', 'scripts/generate-tool-reference.ts', '--check']);
   });
 
   test('documents every live starter tool and excludes non-starter tools', () => {

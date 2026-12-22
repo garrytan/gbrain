@@ -29,6 +29,8 @@ check-privacy.sh	scanner	todo
 check-progress-to-stdout.sh	scanner	todo
 check-proposal-pii.sh	scanner	todo
 check-search-path.sh	scanner	yes	GBRAIN_GUARD_ROOT seam; schema base files incl. the generated PGLite template (pglite-schema.generated.ts, refactor wave 1)
+check-resolver.ts	scanner	yes	runs this checkout's check-resolvable --strict over <root>/skills; issues are shown by verify, a missing report stops it; GBRAIN_GUARD_ROOT seam
+check-docs-repo-paths.ts	scanner	yes	documented scripts/ and test/ paths exist (current-state docs and .github/); GBRAIN_GUARD_ROOT seam
 check-skill-brain-first.sh	scanner	yes	runs this checkout's doctor skill_brain_first over <root>/skills; GBRAIN_GUARD_ROOT seam
 check-skill-publication.ts	scanner	yes	A-NEW-3: bundled SKILL.md files (skills/, plugin/, plugin-variants/) through normalizeSkillFiles + skillMetadata; GBRAIN_GUARD_ROOT seam
 check-skill-refs.mjs	scanner	todo

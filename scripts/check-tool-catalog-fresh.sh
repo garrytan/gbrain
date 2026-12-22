@@ -17,14 +17,15 @@ COMMITTED="$REPO_ROOT/docs/TOOL_CATALOG.md"
 TMP="$(mktemp)"
 trap 'rm -f "$TMP"' EXIT
 
+cd "$REPO_ROOT"
+bun -e "import { renderToolCatalogMarkdown } from './src/mcp/tool-catalog.ts'; process.stdout.write(renderToolCatalogMarkdown() + '\n');" > "$TMP"
+
 if [ ! -f "$COMMITTED" ]; then
   echo "ERROR: $COMMITTED not found." >&2
   echo "Run: bun run scripts/generate-tool-catalog.ts" >&2
+  echo "GBRAIN_CHECK_SHOWN: bun run scripts/generate-tool-catalog.ts"
   exit 1
 fi
-
-cd "$REPO_ROOT"
-bun -e "import { renderToolCatalogMarkdown } from './src/mcp/tool-catalog.ts'; process.stdout.write(renderToolCatalogMarkdown() + '\n');" > "$TMP"
 
 if ! diff -q "$COMMITTED" "$TMP" >/dev/null 2>&1; then
   echo "ERROR: docs/TOOL_CATALOG.md is stale." >&2
@@ -34,6 +35,7 @@ if ! diff -q "$COMMITTED" "$TMP" >/dev/null 2>&1; then
   diff -u "$COMMITTED" "$TMP" >&2 || true
   echo "" >&2
   echo "To regenerate: bun run scripts/generate-tool-catalog.ts" >&2
+  echo "GBRAIN_CHECK_SHOWN: bun run scripts/generate-tool-catalog.ts"
   exit 1
 fi
 

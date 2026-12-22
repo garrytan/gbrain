@@ -170,6 +170,7 @@ if (import.meta.main) {
     metrics: METRICS,
     why: 'a third engine must never fall into a two-way pglite/postgres branch; these branches fall, and a raise needs a written reason (D6, docs/designs/RUST_ENGINE.md "Engine selection").',
     riseFix: 'ask a capability question (engine.capabilities) or switch over every engine kind with a default clause whose first statement is a never check on the switched value (`const unreachable: never = kind;`; that switch never counts) instead of comparing with \'pglite\' / \'postgres\'; a moved file carries its row with it in the same PR',
+    shownFix: 'ask engine.capabilities instead, or bun scripts/check-engine-kind-branches.ts --prune for stale rows',
     scan: scanTree,
   }, ROOT, process.argv);
 }

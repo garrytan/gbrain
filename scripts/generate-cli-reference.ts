@@ -15,6 +15,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { MANIFEST, type PublicSurface } from './build-public-surface.ts';
+import { shownLine } from './lib/check-shown.ts';
 import { OPERATION_MANIFEST } from '../src/core/operation-manifest.generated.ts';
 import { CLI_COMMANDS } from '../src/cli/command-table.ts';
 
@@ -383,6 +384,7 @@ export async function main(argv: string[], root = resolve(import.meta.dir, '..')
     }
     console.error(`FAIL: ${CLI_REFERENCE_PATH} is stale or missing.`);
     console.error('Fix:  bun run build:cli-reference (or bun run regen:all), then commit it.');
+    console.error(shownLine('bun run build:cli-reference'));
     return 1;
   }
 

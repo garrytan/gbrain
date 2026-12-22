@@ -56,6 +56,7 @@ if [ -n "$matches" ]; then
     echo " --progress-json / --progress-interval). If you genuinely"
     echo "need a \\r on stdout, add the file to the ALLOWLIST at the"
     echo "top of this script and explain why at the call site."
+    echo "GBRAIN_CHECK_SHOWN: send the progress through src/core/progress.ts, then bun run check:progress"
     exit 1
   fi
 fi

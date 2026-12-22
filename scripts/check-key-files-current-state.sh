@@ -143,6 +143,7 @@ for rel in "${REFERENCE_DOCS[@]}"; do
 done
 
 if [ "$fail" -ne 0 ]; then
+  echo "GBRAIN_CHECK_SHOWN: trim or merge the entries named above, then bun run check:doc-history"
   exit 1
 fi
 echo "check-key-files-current-state: ok (reference docs history-free; entry and subsystem docs within caps)"

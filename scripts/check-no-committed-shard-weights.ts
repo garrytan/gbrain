@@ -12,6 +12,7 @@
 import { existsSync, lstatSync, readdirSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { shownLine } from "./lib/check-shown.ts";
 
 const DEFAULT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -47,6 +48,7 @@ if (import.meta.main) {
     console.error("  Why: shard weights belong in CI cache / .context/shard-weights (gitignored), not git history.");
     console.error("  Fix: delete these files from git; CI refreshes weights automatically on green master runs.");
     console.error("  Docs: docs/TESTING.md#keeping-ci-partitions-balanced");
+    console.error(shownLine("git rm --cached <each file above>, then bun run check:no-committed-shard-weights"));
     process.exit(1);
   }
   console.log("ok: no committed shard-weight JSON files under scripts/");

@@ -29,6 +29,7 @@ import { join } from 'node:path';
 import { deriveNext, type Action, type RenderContext, type Transport } from '../src/core/agent-output.ts';
 import { renderConsentRefusal, type ConfirmationPayload } from '../src/core/consent.ts';
 import { BUNDLED_PROTOCOL, renderBundledProtocol, repoBlobBase } from './portable-skill-links.ts';
+import { shownLine } from './lib/check-shown.ts';
 
 const ROOT = join(import.meta.dir, '..');
 const GOLDENS = join(ROOT, 'test', 'fixtures', 'agent-contract', 'v1');
@@ -293,6 +294,7 @@ if (import.meta.main) {
     ];
     if (stale.length) {
       console.error(`${stale.join(', ')}: generated agent-protocol regions are stale. Run: bun run build:agent-protocol`);
+      console.error(shownLine('bun run build:agent-protocol'));
       process.exit(1);
     }
     console.log('agent protocol docs: up to date');

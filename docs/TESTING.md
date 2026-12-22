@@ -212,10 +212,10 @@ cells that run one lane and file (the OpenClaw versions) stay separate
 identities. `bun run test` writes receipts to `.context/test-receipts/` by
 default, cleared per run.
 
-`bun run verify` records each check as pass, fail, timeout or skip in
-`<log dir>/outcomes.tsv` and in a JUnit receipt. A check that skips itself
-prints `GBRAIN_CHECK_SKIPPED: <reason>` and exits 0; the recorder counts it as
-a skip, never a pass. Verify keeps its per-check logs when a check fails.
+`bun run verify` records each check as pass, [shown](ci-guards.md#shown-checks), fail, timeout or skip in
+`<log dir>/outcomes.tsv` and a JUnit receipt. A check that skips itself
+prints `GBRAIN_CHECK_SKIPPED: <reason>` and exits 0; that counts as
+a skip, never a pass. Verify keeps its logs when a check fails.
 
 `scripts/ci-executed-counts.ts` is the ledger. It accounts for every executed
 test by identity, (lane, file, test name, backend arm); repeated names inside

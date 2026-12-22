@@ -101,6 +101,7 @@ TMP_BUNDLE_DIR=$(mktemp -d -t gbrain-fuzz-purity-XXXXXX)
 trap 'rm -rf "$TMP_BUNDLE_DIR"' EXIT
 
 violations=0
+cannot_check=0
 
 for target in "${TARGET_FILES[@]}"; do
   if [ ! -f "$target" ]; then
@@ -117,6 +118,7 @@ for target in "${TARGET_FILES[@]}"; do
   if ! bun build --target=bun "$target" --outdir="$SUB" >"$SUB/build.log" 2>&1; then
     echo "[check-fuzz-purity] FAIL: $target failed to bundle." >&2
     sed 's/^/  /' "$SUB/build.log" >&2
+    cannot_check=1
     violations=$((violations + 1))
     continue
   fi
@@ -134,6 +136,7 @@ for target in "${TARGET_FILES[@]}"; do
   BUNDLE_JS="$SUB/$(basename "$target" .ts).js"
   if [ ! -f "$BUNDLE_JS" ]; then
     echo "[check-fuzz-purity] FAIL: $target bundle produced no .js output." >&2
+    cannot_check=1
     violations=$((violations + 1))
     continue
   fi
@@ -161,6 +164,9 @@ if [ "$violations" -gt 0 ]; then
   echo "" >&2
   echo "[check-fuzz-purity] $violations violation(s). Move impure validators to" >&2
   echo "  test/fuzz/filesystem-validators.test.ts (no purity guard there)." >&2
+  if [ "$cannot_check" -eq 0 ]; then
+    echo "GBRAIN_CHECK_SHOWN: move the impure validator to test/fuzz/filesystem-validators.test.ts, then bun run check:fuzz-purity"
+  fi
   exit 1
 fi
 

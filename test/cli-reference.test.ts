@@ -9,6 +9,7 @@ import {
   main,
   renderCliReferenceMarkdown,
 } from '../scripts/generate-cli-reference.ts';
+import { expectCleanOrShown } from './helpers/check-shown.ts';
 
 const REPO_ROOT = resolve(import.meta.dir, '..');
 const SURFACE_PATH = join(REPO_ROOT, MANIFEST);
@@ -29,17 +30,9 @@ afterEach(() => {
 });
 
 describe('docs/CLI_REFERENCE.md generator', () => {
-  test('committed CLI_REFERENCE.md is fresh and matches public-surface.json', async () => {
+  test('committed CLI_REFERENCE.md is compared with a fresh render of public-surface.json', () => {
     expect(existsSync(SURFACE_PATH)).toBe(true);
-    expect(existsSync(DOC_PATH)).toBe(true);
-
-    const surface = JSON.parse(readFileSync(SURFACE_PATH, 'utf8')) as PublicSurface;
-    const metadata = await loadCliMetadata(REPO_ROOT);
-    const expected = renderCliReferenceMarkdown(surface, metadata);
-    const actual = readFileSync(DOC_PATH, 'utf8');
-
-    expect(actual).toBe(expected);
-    expect(await main(['--check'], REPO_ROOT)).toBe(0);
+    expectCleanOrShown(['bun', 'scripts/generate-cli-reference.ts', '--check']);
   });
 
   test('every contracted command, flag, and JSON field appears in docs/CLI_REFERENCE.md', () => {

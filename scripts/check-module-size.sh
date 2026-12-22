@@ -41,6 +41,7 @@ if [ ! -f "$TSV" ]; then
 fi
 
 fail=0
+cannot_check=0
 
 listed_paths=""
 
@@ -61,6 +62,7 @@ while IFS=$'\t' read -r path max policy note; do
       ;;
     *)
       echo "FAIL: $TSV row for $path has unknown policy '$policy' (ratchet)." >&2
+      cannot_check=1
       fail=1
       continue
       ;;
@@ -93,6 +95,9 @@ while IFS= read -r f; do
 done < <(find src -name '*.ts' -not -name '*.generated.ts' -not -name '*.test.ts' 2>/dev/null | sort)
 
 if [ "$fail" -ne 0 ]; then
+  if [ "$cannot_check" -eq 0 ]; then
+    echo "GBRAIN_CHECK_SHOWN: move the new code to a sibling module or set the row in $TSV to the measured size, then bun run check:module-size"
+  fi
   exit 1
 fi
 

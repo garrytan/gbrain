@@ -52,6 +52,7 @@ if grep -rEn "$PATTERN" "$SCAN_ROOT" --include='*.ts' 2>/dev/null; then
   echo "       Audit JSONL records the retries silently at "
   echo "       ~/.gbrain/audit/batch-retry-YYYY-Www.jsonl; check"
   echo "       \`gbrain doctor\` for the batch_retry_health surface."
+  echo "GBRAIN_CHECK_SHOWN: delete the outer withRetry wrap, then bun run check:no-double-retry"
   exit 1
 fi
 
@@ -74,6 +75,7 @@ if [ -n "$MULTILINE_MATCHES" ]; then
   echo "$MULTILINE_MATCHES"
   echo
   echo "ERROR: Multi-line withRetry(...engine.batch...) wrap found in $SCAN_ROOT. See above."
+  echo "GBRAIN_CHECK_SHOWN: delete the outer withRetry wrap, then bun run check:no-double-retry"
   exit 1
 fi
 

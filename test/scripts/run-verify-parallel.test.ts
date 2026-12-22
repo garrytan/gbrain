@@ -27,6 +27,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { parseJUnit } from "../../scripts/ci-executed-counts.ts";
 
 const SCRIPT = "scripts/run-verify-parallel.sh";
 
@@ -272,6 +273,7 @@ name="\${2:-}"
 [ -n "\${STUB_LOG:-}" ] && echo "start $name" >> "$STUB_LOG"
 if [ -n "\${STUB_SLOW_CHECK:-}" ] && [ "$name" = "\${STUB_SLOW_CHECK}" ]; then sleep 2; fi
 [ -n "\${STUB_LOG:-}" ] && echo "end $name" >> "$STUB_LOG"
+[ -z "\${STUB_HOOK:-}" ] || . "$STUB_HOOK"
 echo "stub check OK: $name"
 if [ -n "\${STUB_SKIP_CHECK:-}" ] && [ "$name" = "\${STUB_SKIP_CHECK}" ]; then
   echo "GBRAIN_CHECK_SKIPPED: subject absent in this checkout"
@@ -444,6 +446,109 @@ exit 0
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  // ── Shown, not blocking (docs/ci-guards.md#shown-checks) ──
+
+  /** Every check verify may show. A name joins this list only when being wrong about it loses nothing for good. */
+  const SHOWN = [
+    "fuzz-purity", "error-codes", "skill-brain-first", "skill-health", "resolver", "test-fragment-reads", "test-isolation",
+    "test-expiry-clocks", "no-committed-shard-weights", "progress", "eval-glossary", "tool-catalog", "cli-reference",
+    "tool-reference", "moved-skills", "doc-history", "docs-repo-paths", "no-double-retry", "batch-audit-site",
+    "engine-dynamic-import", "file-url-pathname", "newlines", "module-size", "function-size", "item-allowlist-catches",
+    "windows-hide", "engine-sql-ratchet", "engine-raw-sql-ratchet", "engine-kind-branches", "core-world-reads",
+    "retired-phrases", "behavior-since", "changelog-headings", "readme-append", "structural-manifest", "regen-all",
+  ].map((n) => `check:${n}`);
+
+  /** Runs the real dispatcher with `hook` sourced inside each stubbed check (`$name` is the check). */
+  function runHooked(hook: string, extra: Record<string, string> = {}, timeoutSecs?: string) {
+    const { root, env } = makeFallbackHarness(timeoutSecs);
+    try {
+      const hookPath = join(root, "hook.sh");
+      writeFileSync(hookPath, `${hook}\n`);
+      const summary = join(root, "summary.md");
+      writeFileSync(summary, "");
+      const receipts = join(root, "receipts");
+      const r = spawnSync("bash", [join(root, "scripts", "run-verify-parallel.sh")], {
+        encoding: "utf8",
+        env: { ...env, GBRAIN_VERIFY_MAX_PARALLEL: "8", STUB_HOOK: hookPath, STUB_SHOWN: ` ${SHOWN.join(" ")} `, GITHUB_STEP_SUMMARY: summary, GBRAIN_TEST_RECEIPT_DIR: receipts, ...extra },
+      });
+      const outcomes = new Map(readFileSync(join(root, "logs", "outcomes.tsv"), "utf8").trim().split("\n").slice(1).map((l) => [l.split("\t")[0]!, l.split("\t")[1]!]));
+      return { r, outcomes, summary: readFileSync(summary, "utf8"), junit: readFileSync(join(receipts, "verify--all--primary.junit.xml"), "utf8") };
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+  const withOutcome = (outcomes: Map<string, string>, want: string) => [...outcomes].filter(([, o]) => o === want).map(([c]) => c).sort();
+  const isShown = 'case "$STUB_SHOWN" in *" $name "*)';
+
+  it("SHOWN_CHECKS is exactly the reviewed list, and every name is a check that runs", () => {
+    const block = /^SHOWN_CHECKS=\(\n([\s\S]*?)^\)/m.exec(readFileSync(SCRIPT, "utf8"))![1]!;
+    expect([...block.matchAll(/^\s*"([^"]+)"/gm)].map((m) => m[1]!).sort()).toEqual([...SHOWN].sort());
+    const dry = new Set(spawnSync("bash", [SCRIPT, "--dry-list"], { encoding: "utf8" }).stdout.trim().split("\n"));
+    expect(SHOWN.filter((c) => !dry.has(c))).toEqual([]);
+  });
+
+  it("an undoable finding in every shown check does not stop the run; each is listed at the end with its fix", () => {
+    const { r, outcomes, summary, junit } = runHooked(
+      `${isShown} echo "finding in $name"; echo "GBRAIN_CHECK_SHOWN: fix <$name>"; echo "error: script \\"$name\\" exited with code 1" >&2; exit 1 ;; esac`,
+    );
+    expect(r.status, r.stderr).toBe(0);
+    expect(withOutcome(outcomes, "shown")).toEqual([...SHOWN].sort());
+    expect(withOutcome(outcomes, "fail")).toEqual([]);
+    const list = r.stderr.slice(r.stderr.indexOf("found something to fix that does not block this change"));
+    for (const c of SHOWN) {
+      expect(r.stderr).toContain(`finding in ${c}`);
+      expect(list).toContain(`  ${c}: fix <${c}>`);
+      expect(summary).toContain(`- ${c}: fix <${c}>`);
+    }
+    expect(r.stderr.trim().split("\n").at(-1)).toMatch(new RegExp(`fail=0 skip=0 shown=${SHOWN.length} \\| nothing blocks, ${SHOWN.length} to fix$`));
+    expect(junit).toContain('<testcase name="check:newlines" classname="verify" file="verify"><system-out>shown, not blocking: fix &lt;check:newlines&gt;</system-out></testcase>');
+    expect(junit).not.toContain("<failure");
+    expect(parseJUnit(junit).every((c) => c.status === "pass")).toBe(true);
+  }, 60_000);
+
+  it("a finding in any check that is not on the list stops the run, marker or not", () => {
+    const { r, outcomes } = runHooked(`${isShown} ;; *) echo "GBRAIN_CHECK_SHOWN: ignore me"; exit 1 ;; esac`);
+    expect(r.status).toBe(1);
+    expect(withOutcome(outcomes, "shown")).toEqual([]);
+    expect(withOutcome(outcomes, "pass")).toEqual([...SHOWN].sort());
+    for (const c of ["check:privacy", "check:source-id-projection", "check:search-path", "check:vendor-postgres", "typecheck", "check:guard-self-test"]) expect(outcomes.get(c), c).toBe("fail");
+  }, 60_000);
+
+  it("a shown check that crashes (exit 1 with no marker) stops the run", () => {
+    const { r, outcomes } = runHooked(`${isShown} echo "TypeError: undefined is not a function" >&2; exit 1 ;; esac`);
+    expect(r.status).toBe(1);
+    expect(withOutcome(outcomes, "fail")).toEqual([...SHOWN].sort());
+  }, 60_000);
+
+  it("the marker counts only as the last line of an exit 1: not after another exit code, output that follows it, or a timeout", () => {
+    const { r, outcomes } = runHooked([
+      'M="GBRAIN_CHECK_SHOWN: fix it"',
+      'case "$name" in',
+      '  check:newlines) echo "$M"; exit 1 ;;',
+      '  check:module-size) echo "$M"; exit 2 ;;',
+      '  check:function-size) echo "$M"; echo "Segmentation fault"; exit 1 ;;',
+      '  check:resolver) echo "GBRAIN_CHECK_SHOWN:"; exit 1 ;;',
+      '  check:windows-hide) echo "found: $M"; exit 1 ;;',
+      '  check:doc-history) echo "$M"; exit 137 ;;',
+      '  check:progress) echo "$M"; sleep 30; exit 1 ;;',
+      '  check:tool-catalog) echo "GBRAIN_CHECK_SKIPPED: x"; echo "$M"; exit 1 ;;',
+      "esac",
+    ].join("\n"), {}, "4");
+    expect(r.status).toBe(1);
+    expect(withOutcome(outcomes, "shown")).toEqual(["check:newlines", "check:tool-catalog"]);
+    expect([...withOutcome(outcomes, "fail"), ...withOutcome(outcomes, "timeout")].sort()).toEqual(
+      ["check:doc-history", "check:function-size", "check:module-size", "check:progress", "check:resolver", "check:windows-hide"]);
+  }, 60_000);
+
+  it("a blocking failure beside a shown finding still exits 1 and names both", () => {
+    const { r, outcomes } = runHooked('[ "$name" != "check:newlines" ] || { echo "GBRAIN_CHECK_SHOWN: add a newline"; exit 1; }', { STUB_FAIL_CHECK: "check:privacy" });
+    expect(r.status).toBe(1);
+    expect(outcomes.get("check:newlines")).toBe("shown");
+    expect(r.stderr).toContain("Failed: check:privacy\n");
+    expect(r.stderr).toContain("  check:newlines: add a newline");
+    expect(r.stderr).toMatch(/fail=1 skip=0 shown=1$/m);
+  }, 60_000);
 
   it("the watchdog never outlives its check: no orphaned sleep holds the caller's pipes", () => {
     const timeoutSecs = "47";

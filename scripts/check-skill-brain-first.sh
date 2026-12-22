@@ -83,6 +83,7 @@ case "$STATUS" in
     echo "  1. Add 'brain_first: exempt' to frontmatter (declarative opt-out)"
     echo "  2. Add a > **Convention:** see [conventions/brain-first.md] callout"
     echo "  3. Run 'gbrain doctor --fix' to auto-add the canonical callout"
+    echo "GBRAIN_CHECK_SHOWN: GBRAIN_SKILLS_DIR=\"\$(pwd)/skills\" bun run src/cli.ts doctor --fix"
     exit 1
     ;;
   fail)

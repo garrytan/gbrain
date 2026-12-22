@@ -16,6 +16,7 @@ import { join } from 'node:path';
 import {
   AGENTS_PATH, BUNDLED_PROTOCOL_PATH, PROTOCOL_PATH, TRANSCRIPTS, quickContract, renderAgentProtocolDocs,
 } from '../scripts/build-agent-protocol.ts';
+import { expectCleanOrShown } from './helpers/check-shown.ts';
 
 const ROOT = join(import.meta.dir, '..');
 const REGEN = 'Regenerate: bun run build:agent-protocol';
@@ -24,17 +25,8 @@ describe('AGENT_OPERATOR_v1.md generated regions', () => {
   const protocol = readFileSync(PROTOCOL_PATH, 'utf8');
   const agents = readFileSync(AGENTS_PATH, 'utf8');
 
-  test('transcripts match the goldens (next recomputed, never stored)', () => {
-    expect(renderAgentProtocolDocs(protocol, agents).protocol, REGEN).toBe(protocol);
-  });
-
-  test('AGENTS.md carries the quick contract verbatim', () => {
-    expect(renderAgentProtocolDocs(protocol, agents).agents, REGEN).toBe(agents);
-    expect(agents).toContain(quickContract(protocol));
-  });
-
-  test('the skills tree carries a fresh bundled copy of the page', () => {
-    expect(renderAgentProtocolDocs(protocol, agents).bundled, REGEN).toBe(readFileSync(BUNDLED_PROTOCOL_PATH, 'utf8'));
+  test('the transcripts, the AGENTS.md copy and the bundled page are compared with a fresh render', () => {
+    expectCleanOrShown(['bun', 'scripts/build-agent-protocol.ts', '--check']);
   });
 
   test('the quick contract is at most 10 lines', () => {

@@ -48,6 +48,7 @@ if [ -n "$missing" ]; then
   echo >&2
   echo "Fix: append a newline. e.g. \`printf '\\n' >> <file>\` or your editor's" >&2
   echo "'final newline' setting (most editors do this automatically)." >&2
+  echo "GBRAIN_CHECK_SHOWN: printf '\\n' >> <file> for each file above, then bun run check:newlines"
   exit 1
 fi
 

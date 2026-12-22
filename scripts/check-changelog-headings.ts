@@ -15,6 +15,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { shownLine } from './lib/check-shown.ts';
 
 const versionParts = (v: string): number[] | null => (/^\d+(\.\d+){2,3}$/.test(v) ? v.split('.').map(Number) : null);
 const compareParts = (a: number[], b: number[]): number => {
@@ -60,6 +61,7 @@ export function main(opts: { cwd?: string; env?: Record<string, string | undefin
   log('Why:  release history never leaves the changelog; a missing heading means the file was cut or an entry was deleted.');
   log(`Fix:  restore it from the base (git show ${ref}:CHANGELOG.md > CHANGELOG.md), put this branch\'s entry back on top, then rerun bun run check:changelog-headings.`);
   log('See:  docs/RELEASING.md#release-restamp');
+  log(shownLine(`restore the missing entries from git show ${ref}:CHANGELOG.md, then bun run check:changelog-headings`));
   return 1;
 }
 

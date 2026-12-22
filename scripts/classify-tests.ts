@@ -36,6 +36,7 @@
  */
 import { readFileSync, writeFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
+import { shownLine } from './lib/check-shown.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..');
 const OUT_TSV = join(REPO_ROOT, 'scripts', 'structural-suites.tsv');
@@ -244,11 +245,13 @@ if (import.meta.main) {
       committed = readFileSync(OUT_TSV, 'utf-8');
     } catch {
       console.error(`FAIL: ${relative(REPO_ROOT, OUT_TSV)} missing. Run: bun scripts/classify-tests.ts`);
+      console.error(shownLine('bun scripts/classify-tests.ts'));
       process.exit(1);
     }
     if (committed !== res.tsv) {
       console.error('FAIL: scripts/structural-suites.tsv is stale (test suites changed shape).');
       console.error('      Regenerate and commit: bun scripts/classify-tests.ts');
+      console.error(shownLine('bun scripts/classify-tests.ts'));
       process.exit(1);
     }
     console.log(`OK: structural-suites.tsv fresh (${summary})`);

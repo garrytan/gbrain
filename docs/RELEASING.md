@@ -66,8 +66,8 @@ catalog, skills manifest, metric glossary, CLI flag registry, plugin tree and
 persona variants, structural-suites manifest, then `llms.txt`/`llms-full.txt`
 last) and lists the files it changed. Run it before pushing whenever a
 freshness gate could fail; a second run changes nothing. `bun run verify`
-runs the read-only half, `check:regen-all`, whose failure names each stale
-artifact and the same fix. Contract goldens (export surface, CLI goldens, SQL
+runs the read-only half, `check:regen-all`, which names each stale artifact and
+the same fix; stale docs are [shown, not blocking](ci-guards.md#shown-checks). Contract goldens (export surface, CLI goldens, SQL
 text) are behavior pins, so `regen:all` leaves them alone unless you pass
 `--goldens`, and each changed golden needs a reason in the PR body. Goldens
 that need Postgres are named in its output with their own command.

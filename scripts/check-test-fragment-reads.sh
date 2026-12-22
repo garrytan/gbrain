@@ -23,6 +23,7 @@ if [ -n "$hits" ]; then
   echo "FAIL: a test reads a changelog.d fragment from the repository; the next release deletes it and the test breaks:"
   echo "$hits"
   echo "Fix:  read the entry from CHANGELOG.md (it holds the text once the release folds it), or write the fragment into a temporary fixture."
+  echo "GBRAIN_CHECK_SHOWN: read the entry from CHANGELOG.md or a temporary fixture, then bun run check:test-fragment-reads"
   exit 1
 fi
 echo "OK: no test reads a changelog.d fragment from the repository."

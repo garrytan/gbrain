@@ -76,6 +76,7 @@ done <<< "$RETIRED"
 if [ "$fail" -ne 0 ]; then
   echo "" >&2
   echo "✗ retired phrases: $hits hit(s) in CLAUDE.md / AGENTS.md / CONTRIBUTING.md / docs / skills" >&2
+  echo "GBRAIN_CHECK_SHOWN: rewrite each sentence as its Fix line says, then bun run check:retired-phrases"
   exit 1
 fi
 echo "✓ retired phrases: none in CLAUDE.md, AGENTS.md, CONTRIBUTING.md, docs/ or skills/ (historical records exempt)"

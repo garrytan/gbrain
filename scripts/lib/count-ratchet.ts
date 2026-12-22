@@ -17,6 +17,7 @@
  */
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { shownLine } from './check-shown.ts';
 
 export interface CountRatchet {
   /** Guard name used in output, e.g. `check-engine-raw-sql-ratchet`. */
@@ -30,6 +31,8 @@ export interface CountRatchet {
   why: string;
   /** What to do instead of adding a new site. */
   riseFix: string;
+  /** Set when every finding is undoable: the fix printed after them, so `bun run verify` shows them without stopping. */
+  shownFix?: string;
   scan(root: string): Map<string, number>;
 }
 
@@ -142,6 +145,7 @@ export function runCountRatchet(guard: CountRatchet, root: string, argv: string[
     console.error('Why:  ' + guard.why);
     console.error('See:  ' + guard.anchor);
     console.error(guard.name + ': ' + violations.length + ' violation(s)');
+    if (guard.shownFix) console.error(shownLine(guard.shownFix));
     process.exit(1);
   }
   const t = totals(actual, guard.metrics);

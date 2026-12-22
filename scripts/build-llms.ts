@@ -9,8 +9,10 @@
  *   - llms-full.txt  — concatenated full content of non-optional entries.
  *
  * Deterministic: no timestamps, sorted within categories by config order.
- * Warns (does not fail) if llms-full.txt exceeds FULL_SIZE_BUDGET. CI catches
- * drift via test/build-llms.test.ts.
+ * Warns (does not fail) if llms-full.txt exceeds FULL_SIZE_BUDGET.
+ *
+ * `--check` writes nothing and exits 1 when a committed file is stale; verify
+ * shows that without stopping (scripts/lib/check-shown.ts).
  *
  * Fork override: set LLMS_REPO_BASE to regenerate with a different URL base.
  */
@@ -27,6 +29,7 @@ import {
   type DocEntry,
   type DocSection,
 } from "./llms-config";
+import { shownLine } from "./lib/check-shown.ts";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -186,6 +189,18 @@ function main(): void {
 
   const llmsPath = join(repoRoot, "llms.txt");
   const llmsFullPath = join(repoRoot, "llms-full.txt");
+
+  if (process.argv.includes("--check")) {
+    const committed = (path: string) => (existsSync(path) ? readFileSync(path, "utf8") : "");
+    if (committed(llmsPath) === llmsTxt && committed(llmsFullPath) === llmsFullTxt) {
+      console.log("llms.txt + llms-full.txt: up to date");
+      return;
+    }
+    console.error("FAIL: llms.txt or llms-full.txt is stale or missing.");
+    console.error("Fix:  bun run build:llms, then commit both files.");
+    console.error(shownLine("bun run build:llms"));
+    process.exit(1);
+  }
 
   writeFileSync(llmsPath, llmsTxt);
   writeFileSync(llmsFullPath, llmsFullTxt);

@@ -9,6 +9,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { renderErrorCodesCatalogMarkdown, renderErrorCodesMarkdown } from '../src/core/error-docs.ts';
+import { shownLine } from './lib/check-shown.ts';
 
 const ROOT = join(import.meta.dir, '..');
 const OUTPUTS: Array<{ rel: string; render: () => string }> = [
@@ -25,6 +26,7 @@ if (process.argv.includes('--check')) {
   }
   if (stale.length) {
     console.error(`${stale.join(', ')} is stale. Run: bun run build:error-codes`);
+    console.error(shownLine('bun run build:error-codes'));
     process.exit(1);
   }
   console.log('error-codes docs: up to date');
