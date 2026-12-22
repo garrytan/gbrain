@@ -52,6 +52,9 @@ import filingRulesDoc from '../../skills/_brain-filing-rules.json';
 import { GIT_PATHSPEC_ENV_VARS, gitChildEnv } from './git-env.ts';
 import { commitAndPush, commitPathsLocked, readCredentialRefusal, readIntegrateConflict, SOURCE_ROOT_CONFIG } from './git/commit-push.ts';
 import { isHostAbsolutePath, relativeEscapesRoot } from './path-confine.ts';
+import { acquireNativeLockSync } from './persistence/native-lock.ts';
+import { generateBrainPullPlist, hasCronMarker, plistMatchesWrapper, saysNoCrontab } from './brain-pull-schedule.ts';
+export { generateBrainPullPlist, plistMatchesWrapper };
 
 export { execFileBounded, type BoundedExecOptions } from './bounded-child-exec.ts';
 
@@ -1030,24 +1033,31 @@ function writeCronWrapper(sourceId: string, repoPath: string, branch: string): s
   return wrapper;
 }
 
-const xmlEsc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-
-export function generateBrainPullPlist(label: string, wrapperPath: string, gbrainDir: string, intervalSec: number): string {
-  return `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>${xmlEsc(label)}</string>
-  <key>ProgramArguments</key><array><string>${xmlEsc(wrapperPath)}</string></array>
-  <key>StartInterval</key><integer>${intervalSec}</integer>
-  <key>StandardOutPath</key><string>${xmlEsc(gbrainDir)}/brain-pull.log</string>
-  <key>StandardErrorPath</key><string>${xmlEsc(gbrainDir)}/brain-pull.err</string>
-</dict>
-</plist>`;
+/** This user's crontab, '' when there is none. Throws on any other failure, and never quotes the table, which can hold credentials. */
+function readCrontab(env: NodeJS.ProcessEnv): string {
+  try { return execFileSync('crontab', ['-l'], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 15_000, env: { ...env, LC_ALL: 'C' } }); }
+  catch (err) {
+    const { status, stdout, stderr } = err as { status?: number | null; stdout?: Buffer | string; stderr?: Buffer | string };
+    if (saysNoCrontab(status, String(stdout ?? ''), String(stderr ?? ''))) return '';
+    throw new Error(`crontab -l failed (${String(stderr ?? '').trim().slice(0, 80) || `exit ${status ?? 'by signal'}`}), so the crontab was left unchanged`);
+  }
 }
 
-export const plistMatchesWrapper = (plistBody: string, wrapperPath: string): boolean =>
-  plistBody.includes(`<string>${xmlEsc(wrapperPath)}</string>`);
+/**
+ * Replace this user's crontab with `change(table)`. Writing replaces the whole table, so nothing is written unless it was
+ * just read (#13202), and one lock keeps two gbrain processes from dropping each other's line. The environment is passed
+ * explicitly: Bun otherwise finds `crontab` on the PATH the process started with.
+ */
+export function updateCrontab(change: (table: string) => string): void {
+  const env = process.env;
+  const lock = acquireNativeLockSync(join(ensureGbrainHome(), 'crontab.lock'), { timeoutMs: 30_000 });
+  if (!lock) throw new Error('another gbrain process is still changing the crontab, so it was left unchanged; retry once it finishes');
+  try {
+    const table = readCrontab(env);
+    const next = change(table);
+    if (next !== table) execFileSync('crontab', ['-'], { input: next, stdio: ['pipe', 'ignore', 'ignore'], env });
+  } finally { lock.release(); }
+}
 
 export function installDurabilityCron(
   sourceId: string,
@@ -1071,9 +1081,9 @@ export function installDurabilityCron(
     };
   }
   if (platform !== 'darwin' && /[\r\n]/.test(cronWrapperPath(sourceId))) return { status: 'needs_attention', detail: 'crontab install refused: wrapper path contains a newline' };
-  const wrapper = dryRun ? cronWrapperPath(sourceId) : writeCronWrapper(sourceId, repoPath, branch);
-  const runtimeEnv = process.env;
   if (platform === 'darwin') {
+    const runtimeEnv = process.env;
+    const wrapper = dryRun ? cronWrapperPath(sourceId) : writeCronWrapper(sourceId, repoPath, branch);
     const plistPath = launchdPlistPath(sourceId);
     if (dryRun) return { status: 'fixed', detail: `would install launchd ${cronLabel(sourceId)} every ${intervalSec}s (dry-run)` };
     mkdirSync(dirname(plistPath), { recursive: true });
@@ -1085,31 +1095,17 @@ export function installDurabilityCron(
   // Linux: crontab line, deduped on the label marker.
   const minutes = Math.max(1, Math.round(intervalSec / 60));
   const marker = `# ${cronLabel(sourceId)}`;
-  const cronLine = `*/${minutes} * * * * ${shq(wrapper).replace(/%/g, '\\%')} ${marker}`;
+  const cronLine = `*/${minutes} * * * * ${shq(cronWrapperPath(sourceId)).replace(/%/g, '\\%')} ${marker}`;
   if (dryRun) return { status: 'fixed', detail: `would install crontab (every ${minutes}m) (dry-run)` };
-  // env: runtimeEnv on both calls — Bun otherwise resolves `crontab` against
-  // the STARTUP env snapshot, making runtime PATH changes (and PATH-shimmed
-  // test fakes) invisible (the workspace-push.ts / status.ts precedent).
-  let existingCron = '';
-  try { existingCron = execFileSync('crontab', ['-l'], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'], env: runtimeEnv }); } catch { /* none */ }
-  const kept = existingCron.split('\n').filter(l => l && !hasCronMarker(l, marker));
-  const next = [...kept, cronLine, ''].join('\n');
   try {
-    execFileSync('crontab', ['-'], { input: next, stdio: ['pipe', 'ignore', 'ignore'], env: runtimeEnv });
+    updateCrontab((table) => {
+      writeCronWrapper(sourceId, repoPath, branch);
+      return [...table.split('\n').filter(l => l && !hasCronMarker(l, marker)), cronLine, ''].join('\n');
+    });
     return { status: 'fixed', detail: `crontab every ${minutes}m` };
   } catch (e) {
-    return { status: 'needs_attention', detail: `crontab install failed: ${(e as Error).message.slice(0, 120)}` };
+    return { status: 'needs_attention', detail: `crontab install failed: ${(e as Error).message.slice(0, 160)}` };
   }
-}
-
-function hasCronMarker(line: string, marker: string): boolean {
-  let idx = line.indexOf(marker);
-  while (idx !== -1) {
-    const end = idx + marker.length;
-    if (end === line.length || /\s/.test(line[end]!)) return true;
-    idx = line.indexOf(marker, end);
-  }
-  return false;
 }
 
 function parseSingleQuotedShellArg(line: string, flag: string): string | null {
@@ -1199,18 +1195,19 @@ export function removeDurabilityCron(sourceId: string, dryRun = false, expectedR
     }
   } else {
     const marker = `# ${cronLabel(sourceId)}`;
-    let cur = '';
-    try { cur = execFileSync('crontab', ['-l'], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'], env: runtimeEnv }); } catch { // silent-read-ok: crontab -l exits non-zero when no user crontab exists
-    }
     const matchesCronLine = (l: string) => hasCronMarker(l, marker) && (expectedRepoPath === undefined || l.includes(shq(wrapper).replace(/%/g, '\\%')) || l.includes(wrapper));
-    const lines = cur.split('\n');
-    if (lines.some(l => l && matchesCronLine(l))) {
-      if (!dryRun) {
-        const kept = lines.filter(l => l && !matchesCronLine(l));
-        const next = kept.length > 0 ? kept.join('\n') + '\n' : '';
-        try { execFileSync('crontab', ['-'], { input: next, stdio: ['pipe', 'ignore', 'ignore'], env: runtimeEnv }); } catch (err) { defangWrapper(); throw err; }
+    const without = (table: string): string => {
+      const kept = table.split('\n').filter(l => l && !matchesCronLine(l));
+      removed = table.split('\n').some(l => l && matchesCronLine(l));
+      return !removed ? table : kept.length > 0 ? kept.join('\n') + '\n' : '';
+    };
+    if (binaryOnPath('crontab')) {
+      try { if (dryRun) without(readCrontab(runtimeEnv)); else updateCrontab(without); }
+      catch (err) {
+        if (removed) defangWrapper();
+        // Without the script, a line that could not be read runs nothing.
+        if (removed || existsSync(wrapper)) throw err;
       }
-      removed = true;
     }
   }
   if (existsSync(wrapper)) {
