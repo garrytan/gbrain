@@ -1059,7 +1059,7 @@ export async function runSyncPass(engine: BrainEngine, input: SyncPassInput): Pr
       const roundInput = { passId, observedAt: startedAt, remote, admission, fullRound: kind === 'full', obligations: value.obligations, context, processingOptions, grantPrefixes: remote ? authority.writer.slugPrefixes : null, onSwept, heldDeletions };
       await applyPassRound(engine, level, roundInput, applied);
       assertActive();
-      if (!remote) value.obligations.deletes_withheld = applied.withheld?.set_hash ?? null;
+      if (!remote && applied.passed !== null) value.obligations.deletes_withheld = applied.withheld?.set_hash ?? null;
       const { deletes, imports, inFlight, mismatch, owed } = await triageRound(level, { S, legacyWaived, readmitted, admission, remote, counts, consumeRetry });
       sliceBase.pages += await creditCarried(engine, value, counts);
       lastMismatch = mismatch;

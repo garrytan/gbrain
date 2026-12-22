@@ -5,7 +5,8 @@
  *    (Git pairs it and its identity is confirmed), or respelled at the same slug (`Note.md` to `note.md`), is one page that
  *    moves: same id, new content, no duplicate, however many move together.
  * 2. Fails when: such a sync leaves old copies beside the new pages, drops the edits, replaces the pages (new ids), or when
- *    a deletion escapes the valve because other files moved, new unrelated files arrived, or its new file did not land.
+ *    a deletion escapes the valve because other files moved, new unrelated files arrived, or its new file did not land, or
+ *    because it came in a later round of the same sync; or when a withheld deletion keeps the sync from finishing.
  * 3. Existing coverage: test/sync-inexact-rename-6729.test.ts pins which edited renames are confirmed; exact renames and
  *    plain mass deletions have their own suites (sync-pass-completion-6712, sync-reconcile-mass-delete).
  * 4. Real seams: performSync on a managed Git checkout, PGLite and Postgres.
@@ -16,6 +17,7 @@ import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
 import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
+import { installFaultHook } from '../src/core/persistence/fault-points.ts';
 import { performSync } from '../src/commands/sync.ts';
 import { durableGitRepo, git } from './helpers/git-publication.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
@@ -33,6 +35,13 @@ const move = (root: string, from: string, to: string) => {
   const text = readFileSync(file(root, from), 'utf8');
   renameSync(file(root, from), file(root, to)); writeFileSync(file(root, to), `${text}${EDIT}\n`);
 };
+/** Runs `change` when the sync's second round starts, as another writer would. */
+const atRoundTwo = async <T>(change: () => void, run: () => Promise<T>): Promise<T> => {
+  let seen = false;
+  installFaultHook(async (point, detail) => { if (point === 'sync:round_start' && (detail as { round?: number }).round === 2 && !seen) { seen = true; change(); } });
+  try { return await run(); } finally { installFaultHook(undefined); expect(seen).toBe(true); }
+};
+const unrelated = (root: string, i: number) => writeFileSync(file(root, `other-${i}.md`), `---\ntitle: Other ${i}\ntype: note\n---\nSomething else entirely about fund-a, number ${i}.\n`);
 const commit = (root: string) => { git(root, 'add', '-A'); git(root, 'commit', '-qm', 'change'); };
 
 for (const backend of testBackends()) describe(`[${backend}] renames with edits and the mass-delete valve (#13107)`, () => {
@@ -91,7 +100,7 @@ for (const backend of testBackends()) describe(`[${backend}] renames with edits 
     expect(await sync(engine, root)).toMatchObject({ renamed: 4, deleted: 0, deletes_withheld: { count: 4 } });
     expect(await ids(engine)).toEqual(before);
 
-    for (let i = 8; i < 12; i++) { rmSync(file(root, `Note${i}.md`)); writeFileSync(file(root, `other-${i}.md`), `---\ntitle: Other ${i}\ntype: note\n---\nSomething else entirely about fund-a, number ${i}.\n`); }
+    for (let i = 8; i < 12; i++) { rmSync(file(root, `Note${i}.md`)); unrelated(root, i); }
     commit(root);
     expect(await sync(engine, root)).toMatchObject({ added: 4, deleted: 0, deletes_withheld: { count: 8 } });
     expect(await ids(engine)).toEqual(expect.arrayContaining(before));
@@ -112,5 +121,40 @@ for (const backend of testBackends()) describe(`[${backend}] renames with edits 
     expect(result.deleted).toBe(0);
     expect(result.deletes_withheld?.count).toBe(8);
     expect(await ids(engine)).toEqual(expect.arrayContaining(before));
+  }, 2), 240_000);
+
+  test('the caps hold for the whole sync, not for each of its rounds', () => brain(8, async ({ engine, root }) => {
+    for (let i = 0; i < 2; i++) rmSync(file(root, `Note${i}.md`));
+    commit(root);
+    const result = await atRoundTwo(() => { for (let i = 2; i < 4; i++) rmSync(file(root, `Note${i}.md`)); commit(root); }, () => sync(engine, root));
+    expect(result).toMatchObject({ deleted: 2, deletes_withheld: { count: 2 } });
+    expect((await pages(engine)).length).toBe(6);
+  }, 2), 240_000);
+
+  test('a page moved onto a slug another file already has is withheld with the rest, and the sync finishes', () => brain(6, async ({ engine, root }) => {
+    for (let i = 0; i < 4; i++) writeFileSync(file(root, `taken-${i}.md`), body(i, `Taken ${i}`));
+    commit(root);
+    await sync(engine, root);
+    const before = await ids(engine);
+    // Same bytes, and a new name that folds onto the slug of `taken-<i>.md`.
+    for (let i = 0; i < 4; i++) renameSync(file(root, `Note${i}.md`), file(root, `taken--${i}.md`));
+    commit(root);
+    const result = await sync(engine, root);
+    expect(result).toMatchObject({ deleted: 0, deletes_withheld: { count: 4 } });
+    expect(result.status).not.toBe('partial');
+    expect(await ids(engine)).toEqual(before);
+    expect((await sync(engine, root)).status).not.toBe('partial');
+    expect(await ids(engine)).toEqual(before);
+  }, 2), 240_000);
+
+  test('new names staged while the sync runs still keep their pages', () => brain(6, async ({ engine, root }) => {
+    const before = await ids(engine);
+    const texts = [0, 1, 2, 3].map(i => readFileSync(file(root, `Note${i}.md`), 'utf8'));
+    for (let i = 0; i < 4; i++) rmSync(file(root, `Note${i}.md`));
+    unrelated(root, 0);
+    git(root, 'add', '-A');
+    await atRoundTwo(() => { texts.forEach((text, i) => writeFileSync(file(root, `moved-${i}.md`), `${text}${EDIT}\n`)); git(root, 'add', '-A'); }, () => sync(engine, root, { workingTree: true }));
+    expect((await pages(engine)).filter(p => p.edited).map(p => p.id).sort((a, b) => a - b)).toEqual(before.slice(0, 4));
+    expect((await pages(engine)).length).toBe(7);
   }, 2), 240_000);
 });
