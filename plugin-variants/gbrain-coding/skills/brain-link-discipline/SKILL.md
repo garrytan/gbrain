@@ -155,8 +155,9 @@ to the ref-update evidence from the push. When in doubt, don't send the token.
 3. **`gbrain publish` output as an attachable HTML ARTIFACT.** `gbrain
    publish <page-path>` emits a self-contained LOCAL HTML file (its output
    line is `Published: <local-path>`). Offer to attach or send that file —
-   NEVER present it as a URL, because it isn't one. Use `--password` for
-   sensitive content.
+   NEVER present it as a URL, because it isn't one. For sensitive
+   content, publish with a password the way the `publish` skill says, which
+   keeps the password out of the chat.
 
 ## Subagent-relay rewrite rule
 
