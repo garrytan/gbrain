@@ -132,7 +132,6 @@ export interface ChronicleJudgeContext {
   attendees: string[];
   /** The instants that date the page itself: its own date (eligibility's), a meeting's end, a conversation's last message. */
   pageDates: Date[];
-  lastMessage: Date | null;
 }
 
 /** A date-only value (YYYY-MM-DD, stored as midnight UTC) is its own day; an instant is its day in `tz`. */
@@ -229,6 +228,12 @@ function asDate(value: unknown): Date | null {
   return Number.isNaN(d.getTime()) ? null : d;
 }
 
+/** The page's own date (eligibility's). */
+function pageOwnDate(page: { effective_date?: unknown; effective_date_source?: string | null; frontmatter?: Record<string, unknown> | null }): Date | null {
+  return chroniclePageDate({ effectiveDate: page.effective_date as Date | string | null | undefined,
+    effectiveDateSource: page.effective_date_source ?? null, frontmatter: page.frontmatter ?? {} });
+}
+
 /**
  * The judge input for one immutable depth snapshot (E5: the judge never re-reads the page). `lastMessage` is the
  * body's last message time when the caller read the body itself (a segmented page, block by block); `compiled_truth`
@@ -246,12 +251,11 @@ export function chronicleJudgeContext(page: { slug: string; type: string; title:
     : null;
   const attendees = collectAttendees(fm);
   const body = page.compiled_truth ?? '';
-  const own = chroniclePageDate({ effectiveDate: page.effective_date as Date | string | null | undefined,
-    effectiveDateSource: page.effective_date_source ?? null, frontmatter: fm });
+  const own = pageOwnDate(page);
   const last = lastMessage !== undefined ? lastMessage : lastMessageAt(body, own?.toISOString().slice(0, 10));
   const pageDates = [own, asDate(fm.end), last].filter((d): d is Date => d !== null);
   return {
-    effectiveDate, attendees, pageDates, lastMessage: last,
+    effectiveDate, attendees, pageDates,
     input: { slug: page.slug, type: page.type, title: page.title, body, effectiveDate, attendees },
   };
 }
@@ -266,7 +270,7 @@ export async function typedJudgePage(engine: BrainEngine, stored: Page): Promise
   const typed = await readTypedPage(engine, stored);
   const bodyTruncated = typed.length > JUDGE_BODY_CHARS;
   if (typed === body) return { page: stored, lastMessage: undefined, bodyTruncated };
-  return { page: { ...stored, compiled_truth: typed }, lastMessage: chronicleJudgeContext(stored).lastMessage, bodyTruncated };
+  return { page: { ...stored, compiled_truth: typed }, lastMessage: lastMessageAt(body, pageOwnDate(stored)?.toISOString().slice(0, 10)), bodyTruncated };
 }
 
 /** Proposals → event pages for one depth snapshot; proposals the page cannot support, then those past the cap, are dropped first. */
