@@ -40,7 +40,7 @@ export type LiveTakesFence = { takes: readonly ParsedTake[]; reservedRowNums: re
 export interface CarryPageTakesOptions {
   /** Reads the surviving page's fence when its body is segmented (this module stays loadable without the segment readers, #6906); null when it can't be read. */
   liveFence?: () => Promise<LiveTakesFence | null>;
-  /** The body the surviving page is about to import, when the stored one is still the old text. */
+  /** The body the surviving page is about to import, when the stored one is an older copy of the same file. */
   liveFenceText?: string;
 }
 
@@ -64,6 +64,8 @@ const isResolved = (take: StoredTake): boolean => take.resolved_at != null || ta
 type Bet = Pick<StoredTake, 'claim' | 'kind' | 'holder' | 'weight' | 'source' | 'active' | 'since_date' | 'until_date'>;
 /** Everything a fence row states about a take. A grade scores all of it, so two takes are one bet only when all of it agrees. */
 const betKey = (t: Bet) => JSON.stringify([t.claim, t.kind, t.holder, t.weight, t.source || null, Boolean(t.active), t.since_date || null, t.until_date || null]);
+/** What makes a stored take the section's row with its number (`takeRowIdentity`, generations/fence.ts). */
+const takeIdentity = (t: Bet) => JSON.stringify([t.claim, t.kind, t.holder]);
 /** A fence row as extraction stores it. */
 const fenceBet = (f: ParsedTake): Bet => ({ claim: f.claim, kind: f.kind, holder: f.holder, weight: normalizeWeightForStorage(f.weight).weight,
   source: f.source ?? null, active: f.active, since_date: f.sinceDate ?? null, until_date: f.untilDate ?? null });
@@ -290,15 +292,18 @@ interface OwnTake { row_num: number; graded: boolean; trust_tier: string | null 
 
 /**
  * The surviving page's takes by what they state, as they will stand once its section is indexed: a stored take, or the
- * section's row where that is not stored yet or says something else; such a row gets its file's trust level, which the
- * old page's stands for (`fileTier`). `listed`: the section holds it, or holds no takes.
+ * section's row where that is not stored yet or rates the same claim another way; such a row gets its file's trust level,
+ * which the old page's stands for (`fileTier`). A stored take with another claim, kind or holder keeps its number, so the
+ * section's row with that number may not be stored (#13283) and nothing is left to it, unless the section is the page's
+ * own, edited (`edited`). `listed`: the section holds the take, or holds no takes.
  */
-function survivorTakes(stored: readonly StoredTake[], fence: LiveTakesFence | null, inPlace: ReadonlySet<number>, fileTier: string): Map<string, Array<OwnTake & { listed: boolean }>> {
-  const rows = new Map(stored.map(t => [t.row_num, { bet: betKey(t), row_num: t.row_num, graded: isResolved(t), trust_tier: t.trust_tier, listed: !fence?.takes.length }]));
+function survivorTakes(stored: readonly StoredTake[], fence: LiveTakesFence | null, inPlace: ReadonlySet<number>, fileTier: string, edited: boolean): Map<string, Array<OwnTake & { listed: boolean }>> {
+  const rows = new Map(stored.map(t => [t.row_num, { bet: betKey(t), identity: takeIdentity(t), row_num: t.row_num, graded: isResolved(t), trust_tier: t.trust_tier, listed: !fence?.takes.length }]));
   for (const f of fence?.takes ?? []) {
     if (inPlace.has(f.rowNum)) continue;
-    const bet = betKey(fenceBet(f)), own = rows.get(f.rowNum);
-    rows.set(f.rowNum, own?.bet === bet ? { ...own, listed: true } : { bet, row_num: f.rowNum, graded: f.resolvedQuality !== undefined, trust_tier: fileTier, listed: true });
+    const stated = fenceBet(f), bet = betKey(stated), identity = takeIdentity(stated), own = rows.get(f.rowNum);
+    if (own && own.identity !== identity && !edited) continue;
+    rows.set(f.rowNum, own?.bet === bet ? { ...own, listed: true } : { bet, identity, row_num: f.rowNum, graded: f.resolvedQuality !== undefined, trust_tier: fileTier, listed: true });
   }
   return Map.groupBy(rows.values(), r => r.bet);
 }
@@ -334,16 +339,22 @@ export async function carryPageTakes(tx: RawExec, fromPageId: number, toPageId: 
   const oldTakes = present.takes ? await lockOldTakes(tx, fromPageId, toPageId) : [];
   const allowed = oldTakes.filter(t => !t.purged_at_dest);
   const stored = allowed.length ? await loadTakes(tx, toPageId) : [];
-  const [page] = await tx.executeRaw<{ segmented: boolean; file_tier: string | null }>(`SELECT p.body_storage = 'segmented' AS segmented, o.trust_tier AS file_tier
+  const [page] = await tx.executeRaw<{ segmented: boolean; file_tier: string | null; versions: boolean }>(`SELECT p.body_storage = 'segmented' AS segmented, o.trust_tier AS file_tier,
+      EXISTS (SELECT 1 FROM page_versions v WHERE v.page_id = $2) AS versions
     FROM pages p LEFT JOIN pages o ON o.id = $2 WHERE p.id = $1`, [toPageId, fromPageId]);
   const fence = allowed.length ? await readLiveFence(tx, toPageId, page?.segmented === true, opts) : null;
   const inPlace = statedInPlace(allowed, new Set(stored.map(t => t.row_num)), fence);
-  const own = survivorTakes(stored, fence, new Set(allowed.filter(t => inPlace.has(t.id)).map(t => t.row_num)), page?.file_tier ?? 'unknown');
+  const own = survivorTakes(stored, fence, new Set(allowed.filter(t => inPlace.has(t.id)).map(t => t.row_num)), page?.file_tier ?? 'unknown', opts.liveFenceText !== undefined && page?.versions !== true);
   const bareCopyOf = (t: OldTake) => inPlace.has(t.id) || isResolved(t) || t.referenced ? undefined : own.get(betKey(t))?.find(o => o.listed && o.trust_tier === t.trust_tier);
   const moving = allowed.filter(t => !bareCopyOf(t));
 
-  const fresh = freshRowNumbers(new Set([...stored, ...oldTakes].map(t => t.row_num).concat((fence?.takes ?? []).map(f => f.rowNum), fence?.reservedRowNums ?? [], fence ? [] : [UNREAD_FENCE_ROW_FLOOR])));
+  // A number the section listed when it was last recorded would let the next write take the moved take for that row (highestTakeNumber).
+  const [recorded] = moving.length ? await tx.executeRaw<{ highest: number | null }>(`SELECT max(split_part(i.item_key, ':', 2)::int) AS highest FROM pages p
+      JOIN derived_generations g ON g.source_id = p.source_id AND g.kind = 'take_fence' AND g.owner_key = 'page:' || p.slug AND g.state = 'live'
+      JOIN derived_generation_items i ON i.generation_id = g.id AND i.item_key LIKE 'row:%' WHERE p.id = $1`, [toPageId]) : [];
+  const fresh = freshRowNumbers(new Set([...stored, ...oldTakes].map(t => t.row_num).concat(Number(recorded?.highest ?? 0), (fence?.takes ?? []).map(f => f.rowNum), fence?.reservedRowNums ?? [], fence ? [] : [UNREAD_FENCE_ROW_FLOOR])));
   const rowOf = new Map(moving.map(t => [t.row_num, inPlace.has(t.id) ? t.row_num : fresh.next().value!]));
+  // `updated_at` is new, so no older version of the surviving page counts as proof that its section held a moved take (takesFenceHeld).
   // A take left behind as a copy is named through the surviving page's own row.
   const pointers = new Map(allowed.map(t => [t.row_num, rowOf.get(t.row_num) ?? bareCopyOf(t)!.row_num]));
 
@@ -355,7 +366,7 @@ export async function carryPageTakes(tx: RawExec, fromPageId: number, toPageId: 
     const rows = moving.map(t => ({ id: t.id, row_num: rowOf.get(t.row_num), superseded_by: t.superseded_by == null ? null : pointers.get(t.superseded_by) ?? null,
       source: t.active ? t.source : t.source?.replace(SUPERSEDED_TEXT, (_, n: string) => pointers.has(Number(n)) ? `superseded by #${pointers.get(Number(n))}` : 'superseded') ?? null }));
     const statements: Statement[] = [
-      [`UPDATE takes t SET page_id = $2, row_num = m.row_num, superseded_by = m.superseded_by, source = m.source
+      [`UPDATE takes t SET page_id = $2, row_num = m.row_num, superseded_by = m.superseded_by, source = m.source, updated_at = clock_timestamp()
           FROM jsonb_to_recordset($1::text::jsonb) AS m(id bigint, row_num int, superseded_by int, source text) WHERE t.id = m.id`, [JSON.stringify(rows), toPageId]],
       ...pageLineageStatements(ids, fromPageId, toPageId),
       ...ownerOnlyStatements(await resolveOwnerOnlyCarry(tx), ids, fromPageId, toPageId),

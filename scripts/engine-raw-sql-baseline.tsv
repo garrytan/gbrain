@@ -412,7 +412,7 @@ src/core/cycle/extract-atoms-page-state.ts	execute_raw	15	GST-4020: latest-scan 
 src/core/cycle/extract-atoms-stamp.ts	execute_raw	1
 src/core/cycle/extract-atoms.ts	execute_raw	6
 src/core/cycle/extract-facts.ts	execute_raw	11	#12022: filterPurgedExtractedFacts, filterRederiveHiddenInserts, and locked writeFenceReconcile re-check against fact_purges and needs_rederive until extract-facts moves behind typed engine methods
-src/core/cycle/extract-takes.ts	execute_raw	11	#13212: the stored takes of one page a rebuild compares with its takes section, read under the page lock before any is removed
+src/core/cycle/extract-takes.ts	execute_raw	10	#13212: the stored takes of one page a rebuild compares with its takes section, read under the page lock before any is removed
 src/core/cycle/grade-takes.ts	execute_raw	4
 src/core/cycle/inline-drain.ts	execute_raw	3
 src/core/cycle/pattern-claim-sources.ts	execute_raw	1
@@ -544,7 +544,7 @@ src/core/generations/adapters/page.ts	execute_raw	2
 src/core/generations/adapters/single-page.ts	execute_raw	1
 src/core/generations/adapters/synthesis.ts	execute_raw	1
 src/core/generations/adapters/take-rows.ts	execute_raw	2
-src/core/generations/fence-evidence.ts	execute_raw	5	#13212/#12365: which stored takes a takes section of the page once held, and the highest number its stored takes and live fence generation use
+src/core/generations/fence-evidence.ts	execute_raw	8	#13212/#12365: which stored takes a takes section of the page once held, and the highest number its stored takes and live fence generation use
 src/core/generations/fence-restore.ts	execute_raw	3
 src/core/generations/fence.ts	execute_raw	4
 src/core/generations/ledger-scrub.ts	execute_raw	6
@@ -749,7 +749,7 @@ src/core/page-state/materialize.ts	execute_raw	5
 src/core/page-state/projection-status.ts	execute_raw	1
 src/core/page-state/projections.ts	execute_raw	19
 src/core/page-state/rebuild-estimate.ts	execute_raw	1
-src/core/page-state/carry-page-takes.ts	execute_raw	11	#13003/#12746: moves a page's takes and the rows recorded against them to the surviving page in the caller's transaction, over the executeRaw-only view the rename and twin-merge callers hold
+src/core/page-state/carry-page-takes.ts	execute_raw	12	#13003/#12746: moves a page's takes and the rows recorded against them to the surviving page in the caller's transaction, over the executeRaw-only view the rename and twin-merge callers hold
 src/core/page-state/rename-alias.ts	execute_raw	12	#13212: retires the takes-fence generation the page that had the new slug left there
 src/core/page-state/revision-backfill-schema.ts	execute_raw	12
 src/core/page-state/tags.ts	execute_raw	3
@@ -772,7 +772,7 @@ src/core/persistence/atom-preservation.ts	execute_raw	3	GST-6951: readTranscript
 src/core/persistence/authority.ts	execute_raw	4
 src/core/persistence/blocking-effects.ts	execute_raw	2
 src/core/persistence/bounded-reads.ts	execute_raw	10
-src/core/persistence/canonical-projections.ts	execute_raw	15
+src/core/persistence/canonical-projections.ts	execute_raw	17	#13283: which stored takes belong to the page's takes section, read under the page lock
 src/core/persistence/capacity-forecast.ts	execute_raw	1
 src/core/persistence/capacity-view.ts	execute_raw	1
 src/core/persistence/capture-scrub.ts	execute_raw	3	the page purge removes the purged page's copies from the Postgres write capture's side tables (they exist only while a shadow runs, with no migration): one catalog read for the tables and the role's privileges, then the delete and its gap rows; review pass 4 added the source removal sweep (the read of the source's captured page slugs, after the same privilege check)
@@ -981,7 +981,7 @@ src/core/persistence/sync-tail-record.ts	execute_raw	3
 src/core/persistence/sync-tail.ts	execute_raw	2
 src/core/persistence/sync-waivers.ts	execute_raw	8
 src/core/persistence/sync-window.ts	execute_raw	2
-src/core/persistence/takes-prepare.ts	execute_raw	14	#12355: the stored-grade check that refuses to change a take graded only in the database, and the takes_remove check that another row states the same take
+src/core/persistence/takes-prepare.ts	execute_raw	17	#12355: the stored-grade check that refuses to change a take graded only in the database, and the takes_remove check that another row states the same take
 src/core/persistence/terminal-failures.ts	execute_raw	5
 src/core/persistence/topology-clone.ts	execute_raw	19
 src/core/persistence/topology-locks.ts	execute_raw	20
@@ -1211,7 +1211,7 @@ src/core/takes-quality-eval/receipt-write.ts	execute_raw	1
 src/core/takes-quality-eval/replay.ts	execute_raw	1
 src/core/takes-quality-eval/runner.ts	execute_raw	1
 src/core/takes-quality-eval/trend.ts	execute_raw	1
-src/core/takes-write.ts	execute_raw	5
+src/core/takes-write.ts	execute_raw	6	#13283: which stored takes belong to the page's takes section, read under the page lock
 src/core/think/index.ts	execute_raw	2
 src/core/think/persist-take.ts	execute_raw	1
 src/core/timeline-dedup-repair.ts	execute_raw	11
@@ -1234,7 +1234,7 @@ src/core/trust/claim.ts	execute_raw	9
 src/core/trust/derived-gate.ts	execute_raw	1
 src/core/trust/fence-append.ts	execute_raw	3
 src/core/trust/fence-guard.ts	execute_raw	8
-src/core/trust/held-removals.ts	execute_raw	4
+src/core/trust/held-removals.ts	execute_raw	5	#13283: which stored takes belong to the page's takes section, read under the page lock
 src/core/trust/hold-page.ts	execute_raw	1	reads the page a bound hold belongs to by id for the owner release; the held-write page binding (v333): the holds follow their page by id; no typed engine member is added (no new BrainEngine member in this change), the Rust engine's own hold store and rename paths take the contract in the PR description
 src/core/trust/label-lowerings.ts	execute_raw	1
 src/core/trust/marker-repair.ts	execute_raw	4

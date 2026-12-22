@@ -11,7 +11,7 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { extractTakesFromDb } from '../src/core/cycle/extract-takes.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { carryPageTakes, repeatedTakesNote, type CarryPageTakesOptions } from '../src/core/page-state/carry-page-takes.ts';
-import { movePageIdReferences } from '../src/core/page-state/rename-alias.ts';
+import { movePageIdReferences, moveSlugBindings } from '../src/core/page-state/rename-alias.ts';
 import { maintenanceTransaction } from '../src/core/persistence/attribution.ts';
 import { registerLocalWriter, withVerifiedLocalRegistration, type LocalRegistration } from '../src/core/persistence/identity.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
@@ -44,7 +44,7 @@ for (const kind of testBackends()) {
     const right = { outcome: true, quality: 'correct' as const, source: 'audit', resolvedBy: 'operator' };
     const rowsOf = async (pageId: number) => (await engine.executeRaw<{ row_num: number; claim: string; since_date: string; resolved_quality: string | null }>(
       'SELECT row_num, claim, since_date, resolved_quality FROM takes WHERE page_id=$1 ORDER BY row_num', [pageId])).map(t => [Number(t.row_num), t.claim, t.since_date, t.resolved_quality]);
-    const whole = (pageId: number) => engine.executeRaw('SELECT to_jsonb(t) AS row FROM takes t WHERE t.page_id=$1 ORDER BY t.row_num', [pageId]);
+    const whole = (pageId: number) => engine.executeRaw("SELECT to_jsonb(t) - 'updated_at' AS row FROM takes t WHERE t.page_id=$1 ORDER BY t.row_num", [pageId]);
     const idAt = async (pageId: number, row: number) => Number((await engine.executeRaw<{ id: number }>('SELECT id FROM takes WHERE page_id=$1 AND row_num=$2', [pageId, row]))[0]!.id);
 
     async function pages(toBody = 'New', fromBody = 'Old') {
@@ -135,13 +135,33 @@ for (const kind of testBackends()) {
       expect(extracted.find(t => t[0] === 4)?.[1]).toBe('Other grade');
     });
 
-    test('a take the section now states under another number: a graded one is named twice, an ungraded copy is left to the section', async () => {
-      const { from, to, move, extract } = await pages(fenceBody([line(1, 'Ungraded', '2026-01'), line(2, 'Graded', '2026-01')]));
-      await engine.addTakesBatch([bet(to.id, 1, 'Written over by the section'), bet(from.id, 1, 'Graded'), bet(from.id, 2, 'Ungraded')]);
+    test('a take the section now states under another number: a graded one is named twice, an ungraded copy is left to the section unless another take has that number', async () => {
+      const { from, to, move, extract } = await pages(fenceBody([line(1, 'Blocked', '2026-01'), line(2, 'Graded', '2026-01'), line(3, 'Ungraded', '2026-01')]));
+      await engine.addTakesBatch([bet(to.id, 1, 'Its own take'), bet(from.id, 1, 'Graded'), bet(from.id, 2, 'Ungraded'), bet(from.id, 3, 'Blocked')]);
       await engine.resolveTake(from.id, 1, right);
       expect((await move()).repeated).toEqual([{ row_num: 100_001, own_row_num: 2, graded: true, own_graded: false }]);
       await extract();
-      expect(await rowsOf(to.id)).toEqual([[1, 'Ungraded', '2026-01', null], [2, 'Graded', '2026-01', null], [100_001, 'Graded', '2026-01', 'correct']]);
+      expect(await rowsOf(to.id)).toEqual([[1, 'Its own take', '2026-01', null], [2, 'Graded', '2026-01', null], [3, 'Ungraded', '2026-01', null],
+        [100_001, 'Graded', '2026-01', 'correct'], [100_002, 'Blocked', '2026-01', null]]);
+    });
+
+    for (const versions of [false, true]) test(`the surviving page keeps its graded take when a rename replaces its text${versions ? ' and brings versions along' : ''}`, async () => {
+      const own = fenceBody([line(1, 'Its own bet', '2026-01')]), text = fenceBody([line(1, 'Renamed bet', '2026-01')]);
+      const { source, from, to, put, move, extract } = await pages(own, text);
+      await extractTakesFromDb(engine, { sourceId: source });
+      await engine.resolveTake(to.id, 1, wrong);
+      await engine.resolveTake(from.id, 1, right);
+      if (versions) await engine.createVersion('notes/bet-old', { sourceId: source });
+      await engine.createVersion('notes/bet-new', { sourceId: source });
+      await put('notes/bet-new', text);
+      await maintenanceTransaction(engine, tx => moveSlugBindings(tx, source, 'notes/bet-old', 'notes/bet-new'));
+      await move();
+      const result = await extract();
+      const kept = [[1, 'Its own bet', '2026-01', 'incorrect'], [100_001, 'Renamed bet', '2026-01', 'correct']];
+      expect(await rowsOf(to.id)).toEqual(kept);
+      expect(JSON.stringify(result)).toContain('100002');
+      await extract();
+      expect(await rowsOf(to.id)).toEqual(kept);
     });
 
     test('extracted takes land on their own rows again, leaving no duplicates', async () => {

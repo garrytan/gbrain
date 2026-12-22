@@ -426,7 +426,7 @@ for (const kind of testBackends()) {
         const synced = await performSync(engine, { repoPath: root, sourceId: source, noPull: true, noEmbed: true, noExtract: true, concurrency: 1 });
         expect(synced.status).toBe('synced');
 
-        // Now run gbrain extract takes: the file's section takes rows 1 and 2 over from bob's old text, and alice's graded take keeps its grade and child rows under its own number
+        // Now run gbrain extract takes: bob's takes and alice's stay, each with its own grade and child rows, and the file's rows 1 and 2 wait for a free number
         await extractTakesFromDb(engine, { sourceId: source });
 
         const bobTakes = await engine.executeRaw<{ id: number; row_num: number; claim: string; resolved_quality: string | null }>(
@@ -434,9 +434,10 @@ for (const kind of testBackends()) {
           [bob.id],
         );
         expect(bobTakes.map(t => ({ id: Number(t.id), row_num: Number(t.row_num), claim: t.claim, quality: t.resolved_quality }))).toEqual([
-          { id: Number(bobT1!.id), row_num: 1, claim: 'Acme hits plan', quality: null },
-          { id: expect.any(Number), row_num: 2, claim: 'Alice prefers email', quality: null },
+          { id: Number(bobT1!.id), row_num: 1, claim: 'Widget ships late', quality: 'incorrect' },
+          { id: expect.any(Number), row_num: 2, claim: 'Bob prefers phone', quality: null },
           { id: aliceTakeId, row_num: 100_001, claim: 'Acme hits plan', quality: 'correct' },
+          { id: expect.any(Number), row_num: 100_002, claim: 'Alice prefers email', quality: null },
         ]);
         expect(await engine.executeRaw('SELECT take_id FROM take_grade_cache WHERE take_id=$1', [aliceTakeId])).toHaveLength(1);
         expect(await engine.executeRaw('SELECT take_id FROM take_horizons WHERE take_id=$1', [aliceTakeId])).toHaveLength(1);
