@@ -102,13 +102,14 @@ export async function acquireMonotonicLeaseTxSql(
   const [lockRow] = await tx.executeRaw<{ acquired_at: string; ttl_expires_at: string }>(
     `INSERT INTO gbrain_cycle_locks (id, holder_pid, holder_host, acquired_at, ttl_expires_at, last_refreshed_at, acquisition_token)
      VALUES ($1, $2, $3, now(), now() + ($4::double precision * interval '1 millisecond'), now(), $5::uuid)
-     ON CONFLICT (id) DO UPDATE SET
-       holder_pid = EXCLUDED.holder_pid,
-       holder_host = EXCLUDED.holder_host,
-       acquired_at = EXCLUDED.acquired_at,
-       ttl_expires_at = EXCLUDED.ttl_expires_at,
-       last_refreshed_at = EXCLUDED.last_refreshed_at,
-       acquisition_token = EXCLUDED.acquisition_token
+     ON CONFLICT (id) DO UPDATE
+       SET id = EXCLUDED.id,
+           acquisition_token = EXCLUDED.acquisition_token,
+           holder_pid = EXCLUDED.holder_pid,
+           holder_host = EXCLUDED.holder_host,
+           acquired_at = EXCLUDED.acquired_at,
+           ttl_expires_at = EXCLUDED.ttl_expires_at,
+           last_refreshed_at = EXCLUDED.last_refreshed_at
      RETURNING acquired_at::text AS acquired_at, ttl_expires_at::text AS ttl_expires_at`,
     [args.leaseKey, args.holderPid, args.holderId, ttlMs, args.token],
   );
