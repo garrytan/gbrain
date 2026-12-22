@@ -831,7 +831,7 @@ describe('daily: the install canary gates stable', () => {
   });
 });
 
-describe('stable moves forward at most once in 23 hours', () => {
+describe('stable moves forward at most once per UTC day, at least 23 hours apart', () => {
   const HOUR = 3_600_000;
   /** 1.0.3 qualifies now; ready4() makes 1.0.4 qualify too, so after the first move only the limit can stop a second. */
   const busy = (over: Partial<World> = {}) => {
@@ -854,6 +854,20 @@ describe('stable moves forward at most once in 23 hours', () => {
     expect(w.posts).toEqual([]);
     expect(await at(23)).toMatchObject({ action: 'promoted', promotion: { version: '1.0.4' } });
     expect(w.pushes.length).toBe(2);
+  });
+
+  test('the 05:17 check can move stable every day, an hour late included; the 13:17 check of the same day waits', async () => {
+    const qualifies = (moved: string, now: string) => {
+      const w = world(base({ releases: { '1.0.1': 1, '1.0.2': 2, '1.0.3': 3 }, stable: { version: '1.0.1', commit: 1, message: stableMessage('1.0.1', moved) }, importantPrs: [{ number: 30, merge: 3 }], runs: [soak(9, 3)] }));
+      w.deps.now = () => new Date(now);
+      return daily(w.deps);
+    };
+    for (const started of ['05:17:00', '05:24:14', '06:17:00']) {
+      expect(await qualifies(`2026-12-22T${started}Z`, '2026-12-22T13:17:00Z')).toMatchObject({ action: 'waiting', version: '1.0.3' });
+      expect(await qualifies(`2026-12-22T${started}Z`, '2026-12-23T05:17:00Z')).toMatchObject({ action: 'promoted', promotion: { version: '1.0.3' } });
+    }
+    expect(await qualifies('2026-12-22T13:17:00Z', '2026-12-23T05:17:00Z')).toMatchObject({ action: 'waiting' });
+    expect(await qualifies('2026-12-22T13:17:00Z', '2026-12-23T13:17:00Z')).toMatchObject({ action: 'promoted' });
   });
 
   test('two runs that both read the old stable: one push lands, the other is refused, and a fresh retry waits', async () => {

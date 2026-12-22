@@ -29,7 +29,7 @@
  *    commit (a trusted gbrain/install-canary commit status; scripts/stable-canary.ts
  *    judgeCanary); a failed or untested release is refused, except that a
  *    maintainer may promote it with a canary_waiver reason, which the record keeps;
- * 4d. a forward promotion comes at least MIN_HOURS_BETWEEN_PROMOTIONS after the last one, whoever starts it
+ * 4d. a forward promotion comes on a later UTC day than the last one and at least MIN_HOURS_BETWEEN_PROMOTIONS after it, whoever starts it
  *    (promotionLimit), read from the stable-record history, which must be fetchable; a rollback is exempt;
  * 5. the version is strictly newer than the current stable, unless this is a
  *    rollback with a reason; promoting the current stable again moves no
@@ -409,11 +409,12 @@ export async function readPriorRecord(deps: PromoteDeps): Promise<PriorRecord | 
   };
 }
 
-/** Stable moves forward at most once in this many hours, whoever starts it and whatever the fix. 23, not 24, so the 05:17 check can move it every day although its start time drifts by minutes. */
+/** Stable moves forward at most once per UTC day and at least this many hours apart, whoever starts it and whatever the fix. 23, not 24, so the 05:17 check can move it every day although its start time drifts by minutes. */
 export const MIN_HOURS_BETWEEN_PROMOTIONS = 23;
 
 /**
- * The last time stable moved forward when that is under MIN_HOURS_BETWEEN_PROMOTIONS ago, or null. Every move commits its
+ * The last time stable moved forward, while the next move is still closed, or null. It opens at the later of
+ * MIN_HOURS_BETWEEN_PROMOTIONS after that move and the start of the next UTC day after it. Every move commits its
  * own stable.json, so the history behind `record` (what readPriorRecord returned) shows them all, newest first: a rollback
  * hides neither the promotion before it nor a restore. A move to an older release never counts; rollback=true on a newer one
  * does. A history that starts with a rollback has lost the promotion before it, so its first record counts instead.
@@ -430,7 +431,7 @@ export async function promotionLimit(deps: PromoteDeps, record: Pick<PriorRecord
     const at = typeof r.promoted_at === 'string' && /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/.test(r.promoted_at) ? r.promoted_at : '';
     const ms = Date.parse(at);
     if (typeof r.version !== 'string' || !VERSION_RE.test(r.version) || !Number.isFinite(ms)) throw new Refusal(`The stable record ${commit}:${RECORD_FILE} has no readable version and promoted_at, so the time since stable last moved is unknown; repair the stable-record branch by hand (${DOCS}).`);
-    const opens = ms + MIN_HOURS_BETWEEN_PROMOTIONS * 3_600_000;
+    const opens = Math.max(ms + MIN_HOURS_BETWEEN_PROMOTIONS * 3_600_000, new Date(ms).setUTCHours(24, 0, 0, 0));
     if (now.getTime() >= opens) return null;
     first = { version: r.version, at, opens: new Date(opens).toISOString().replace('.000Z', 'Z') };
     const back = r.rollback === true && typeof r.previous === 'string' && VERSION_RE.test(r.previous) && compareVersions(r.version, r.previous) < 0;
@@ -566,7 +567,7 @@ export async function promote(deps: PromoteDeps, inputs: PromoteInputs): Promise
   // after this moves both leased refs, so the push below refuses. Only a move to an older release, or back to one that was
   // stable before, is exempt; those need rollback=true.
   const limit = wasStableOrOlder ? null : await promotionLimit(deps, prior, current?.version ?? null, now);
-  if (limit) throw new Refusal(`stable moved to v${limit.version} at ${limit.at} and moves forward at most once in ${MIN_HOURS_BETWEEN_PROMOTIONS} hours, whatever the fix; promote v${version} at or after ${limit.opens}. A rollback is not limited.`);
+  if (limit) throw new Refusal(`stable moved to v${limit.version} at ${limit.at} and moves forward at most once per UTC day, at least ${MIN_HOURS_BETWEEN_PROMOTIONS} hours apart, whatever the fix; promote v${version} at or after ${limit.opens}. A rollback is not limited.`);
   const recordCommit = await commitRecord(deps, fields, knownBad, notPromotable, priorRecordCommit);
 
   if (!recordExists) {

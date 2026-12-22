@@ -432,16 +432,41 @@ describe('promote', () => {
   test('a forward promotion waits 23 hours after the last one, a maintainer included; a rollback neither waits nor counts', async () => {
     for (const hours of [-1, 0, 23 - 1 / 3600]) {
       const h = movedTo(harness(), '0.60.360.0', hours);
-      await refusedAsync(promote(h.deps, inputs()), /stable moved to v0\.60\.360\.0 at .* at most once in 23 hours.* A rollback is not limited/);
+      await refusedAsync(promote(h.deps, inputs()), /stable moved to v0\.60\.360\.0 at .* at most once per UTC day, at least 23 hours apart.* A rollback is not limited/);
       expect(h.calls.filter(c => c.startsWith('tag -a') || c.startsWith('push'))).toEqual([]);
     }
     expect(await promote(movedTo(harness(), '0.60.360.0', 23).deps, inputs())).toMatchObject({ version: '0.60.361.0' });
     // The rollback is the first record left, so the promotion before it is unknown: its own time counts instead.
     const cut = { rollback: true, previous: '0.60.362.0' };
-    await refusedAsync(promote(movedTo(harness(), '0.60.360.0', 23 - 1 / 3600, cut).deps, inputs()), /stable moved to v0\.60\.360\.0 at .* at most once in 23 hours/);
+    await refusedAsync(promote(movedTo(harness(), '0.60.360.0', 23 - 1 / 3600, cut).deps, inputs()), /stable moved to v0\.60\.360\.0 at .* at most once per UTC day, at least 23 hours apart/);
     expect(await promote(movedTo(harness(), '0.60.360.0', 23, cut).deps, inputs())).toMatchObject({ version: '0.60.361.0' });
     for (const unreadable of [{ promoted_at: undefined }, { promoted_at: 'yesterday' }, { promoted_at: 0 }, { promoted_at: [2026, 1, 1] }, { promoted_at: '1' }, { version: undefined }]) {
       await refusedAsync(promote(movedTo(harness(), '0.60.360.0', 48, unreadable).deps, inputs()), /has no readable version and promoted_at/);
+    }
+  });
+
+  test('stable moves at most once per UTC day: the limit opens at the later of 23 hours and the next UTC day, from a rollback that starts a new history too', async () => {
+    const cases: Array<[moved: string, opens: string]> = [
+      ['2026-10-21T00:00:00Z', '2026-10-22T00:00:00Z'],
+      ['2026-10-21T00:10:00Z', '2026-10-22T00:00:00Z'],
+      ['2026-10-21T01:00:00Z', '2026-10-22T00:00:00Z'],
+      ['2026-10-21T05:17:00Z', '2026-10-22T04:17:00Z'],
+      ['2026-10-21T23:50:00Z', '2026-10-22T22:50:00Z'],
+      ['2026-12-31T00:10:00Z', '2027-01-01T00:00:00Z'],
+    ];
+    for (const over of [{}, { rollback: true, previous: '0.60.362.0' }]) {
+      for (const [promoted_at, opens] of cases) {
+        const at = (now: number) => {
+          const h = movedTo(harness(), '0.60.360.0', 0, { promoted_at, ...over });
+          h.deps.now = () => new Date(now);
+          return promote(h.deps, inputs());
+        };
+        await refusedAsync(at(Date.parse(opens) - 1_000), new RegExp(`stable moved to v0\\.60\\.360\\.0 at ${promoted_at} .* at or after ${opens}`));
+        expect(await at(Date.parse(opens))).toMatchObject({ version: '0.60.361.0' });
+      }
+      const sameDay = movedTo(harness(), '0.60.360.0', 0, { promoted_at: '2026-10-21T00:10:00Z', ...over });
+      sameDay.deps.now = () => new Date('2026-10-21T23:10:00Z');
+      await refusedAsync(promote(sameDay.deps, inputs()), /at most once per UTC day/);
     }
   });
 
@@ -453,7 +478,7 @@ describe('promote', () => {
     const crossing = movedTo(harness(), '0.60.360.0', 23 - 1 / 3600);
     let reads = 0;
     crossing.deps.now = () => new Date(NOW.getTime() + reads++ * 5_000);
-    await refusedAsync(promote(crossing.deps, inputs()), /at most once in 23 hours/);
+    await refusedAsync(promote(crossing.deps, inputs()), /at most once per UTC day, at least 23 hours apart/);
     expect([...unreadable.calls, ...crossing.calls].filter(c => c.startsWith('push'))).toEqual([]);
   });
 
@@ -486,7 +511,7 @@ describe('promote', () => {
   test('rollback=true on a newer release that was never stable is a forward move, so it waits; restoring one that was stable before does not', async () => {
     const h = movedTo(harness(), '0.60.360.0', 1);
     const labelled = inputs({ rollback: true, reason: 'labelled a rollback' });
-    await refusedAsync(promote(h.deps, labelled), /stable moved to v0\.60\.360\.0 at .* at most once in 23 hours/);
+    await refusedAsync(promote(h.deps, labelled), /stable moved to v0\.60\.360\.0 at .* at most once per UTC day, at least 23 hours apart/);
     expect(h.calls.filter(c => c.startsWith('push'))).toEqual([]);
     h.repo.tags['stable-v0.60.361.0'] = { commit: sha('b'), object: 'tagobj-record-361' };
     expect(await promote(h.deps, labelled)).toMatchObject({ version: '0.60.361.0', recordCreated: false });
@@ -711,7 +736,7 @@ describe('promote against real git', () => {
         const results = await Promise.allSettled(racers);
         expect(results.map(r => r.status).sort()).toEqual(['fulfilled', 'rejected']);
         const refused = results.find(r => r.status === 'rejected') as PromiseRejectedResult;
-        expect(String(refused.reason)).toMatch(meetAtPush ? /nothing changed on the remote/ : /stable moved to v1\.0\.1 at .* at most once in 23 hours/);
+        expect(String(refused.reason)).toMatch(meetAtPush ? /nothing changed on the remote/ : /stable moved to v1\.0\.1 at .* at most once per UTC day, at least 23 hours apart/);
         const records = git(dir, '--git-dir', origin, 'for-each-ref', '--format=%(refname:short)', 'refs/tags/stable-v*').split('\n');
         const winner = (results.find(r => r.status === 'fulfilled') as PromiseFulfilledResult<{ version: string }>).value.version;
         expect(records.sort()).toEqual(['stable-v1.0.0', `stable-v${winner}`]);
@@ -754,7 +779,7 @@ describe('promote against real git', () => {
       });
 
       await promote(deps('1.0.0'), inputs({ version: '1.0.0' }));
-      await refusedAsync(promote(deps('1.0.1'), inputs({ version: '1.0.1' })), /stable moved to v1\.0\.0 at .* at most once in 23 hours/);
+      await refusedAsync(promote(deps('1.0.1'), inputs({ version: '1.0.1' })), /stable moved to v1\.0\.0 at .* at most once per UTC day, at least 23 hours apart/);
       await promote({ ...deps('1.0.1'), now: () => new Date(NOW.getTime() + 23 * 3_600_000) }, inputs({ version: '1.0.1' }));
       expect(git(work, 'ls-remote', origin, 'refs/tags/stable^{}').split('\t')[0]).toBe(head);
       expect(git(work, 'cat-file', '-t', 'refs/tags/stable')).toBe('tag');
@@ -796,7 +821,7 @@ describe('promote against real git', () => {
       writeFileSync(join(work, 'VERSION'), '1.0.3\n');
       git(work, 'commit', '-qam', 'release 1.0.3');
       git(work, 'tag', 'v1.0.3');
-      await refusedAsync(promote({ ...deps('1.0.3'), now: later(72 - 1 / 3600) }, inputs({ version: '1.0.3' })), /stable moved to v1\.0\.1 at .* at most once in 23 hours/);
+      await refusedAsync(promote({ ...deps('1.0.3'), now: later(72 - 1 / 3600) }, inputs({ version: '1.0.3' })), /stable moved to v1\.0\.1 at .* at most once per UTC day, at least 23 hours apart/);
       expect(await promote({ ...deps('1.0.3'), now: later(72) }, inputs({ version: '1.0.3' }))).toMatchObject({ version: '1.0.3' });
     } finally {
       rmSync(dir, { recursive: true, force: true });
