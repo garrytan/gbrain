@@ -17,6 +17,7 @@ const STAGES = ['links', 'names', 'time', 'beliefs'];
 const DEFAULT_LIMIT = 10;
 const LIMIT_MOST = 100;
 const EMBED_MS = 8_000;
+const RERANK_MS = 5_000;
 const PARAMS = ['query', 'limit', 'offset', 'types', 'fields', 'explain', 'include_meta', 'token_budget', 'snippet_chars', 'expand'];
 
 interface Vote { arm: 'vector' | 'keyword'; [k: string]: unknown }
@@ -29,7 +30,7 @@ interface Row {
 /** For a question that asks for a list. Without a `set` that was checked to the end, nothing can say that these are all. */
 interface List { set?: string; total?: number; shown?: number; why?: string[] }
 interface Answer {
-  mode: Arms | 'none'; asked: Arms; degraded: Array<{ stage: string; reason: string }>; results: Row[]; steps?: object;
+  mode: Arms | 'none'; asked: Arms; degraded: Array<{ stage: string; reason: string }>; results: Row[]; steps?: object; rerank: object;
   /** The search ran to its end. It doesn't say that everything asked for is here: `complete` does, and only a question for a list has it. */
   finished: boolean; complete?: boolean; list?: List;
 }
@@ -56,6 +57,17 @@ export function stagesOf(config: GBrainConfig): string[] | undefined {
   const unknown = names.find(n => !STAGES.includes(n) && n !== 'none');
   if (unknown !== undefined || (names.includes('none') && names.length > 1)) throw opError('config_error', `search_stages must be none, or some of ${STAGES.join(', ')}.`, 'Correct search_stages in config.json, or GBRAIN_SEARCH_STAGES.');
   return names.filter(n => n !== 'none');
+}
+
+const RERANKER = 'llama-server-reranker:';
+
+/** `search_rerank` in config.json or GBRAIN_SEARCH_RERANK names a model that this machine serves, and it reads the first results again. Off if unset. */
+export function rerankOf(config: GBrainConfig): { url: string; name: string; wait_ms: number } | undefined {
+  const given = process.env.GBRAIN_SEARCH_RERANK || (config as { search_rerank?: string }).search_rerank;
+  if (given === undefined || given === 'none') return undefined;
+  if (typeof given !== 'string' || !given.startsWith(RERANKER) || given === RERANKER) throw opError('config_error', `search_rerank must be none, or ${RERANKER} and the name of a model.`, 'Correct search_rerank in config.json, or GBRAIN_SEARCH_RERANK.');
+  const base = process.env.LLAMA_SERVER_RERANKER_BASE_URL || config.provider_base_urls?.['llama-server-reranker'] || 'http://127.0.0.1:8081/v1';
+  return { url: `${base.replace(/\/+$/, '')}/rerank`, name: given.slice(RERANKER.length), wait_ms: RERANK_MS };
 }
 
 /** The moments at which the zone's offset changed, as [seconds since 1970, minutes ahead of UTC]. */
@@ -194,10 +206,11 @@ export async function runRustNextQuery(config: GBrainConfig, caller: Caller, par
   const arms = armsOf(config);
   const stages = stagesOf(config);
   const when = clock(config);
+  const rerank = rerankOf(config);
   const question: Embedded = arms === 'keyword' ? { column: '' } : await embedded(config, p.text);
   const embeddedAt = performance.now();
   const reply = await ask(engine, { op: 'query', caller, ask: {
-    text: p.text, mode: arms, limit: p.limit, offset: p.offset, kinds: p.types, column: question.column, ...when, ...(stages ? { stages } : {}),
+    text: p.text, mode: arms, limit: p.limit, offset: p.offset, kinds: p.types, column: question.column, ...when, ...(stages ? { stages } : {}), ...(rerank ? { rerank } : {}),
     ...(question.vector ? { vector: question.vector } : {}), ...(question.missing ? { vector_missing: question.missing } : {}),
   } });
   const answer = reply.answer as Answer;
@@ -237,7 +250,7 @@ export async function runRustNextQuery(config: GBrainConfig, caller: Caller, par
   const timings: SearchTimingsMeta = { total_ms: total, stages_ms: took_ms, other_ms: Math.max(0, total - Object.values(took_ms).reduce((a, b) => a + b, 0)) };
   return { rows, limit: p.limit, callerKnown: reply.caller_known === true, timings, meta: {
     engine: from, asked: answer.asked, mode: answer.mode, finished: answer.finished, ...list, degraded, vector_enabled: status('vector') === 'ok',
-    ...(answer.steps ? { steps: answer.steps } : {}),
+    ...(answer.steps ? { steps: answer.steps } : {}), rerank: answer.rerank,
     ...(p.meta ? { arm_statuses: { vector: status('vector'), keyword: status('keyword') }, rrf: { arms: counts }, returned_count: rows.length,
       ...(question.receipt ? { query_vector: question.receipt } : {}), ...(budget ? { token_budget: budget } : {}) } : {}),
   } };

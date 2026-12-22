@@ -2144,6 +2144,9 @@ other command refuses a `rust-next` brain with `engine_capability_missing`.
   first; `_meta.retrieval.steps` has the evidence. `GBRAIN_SEARCH_STAGES` or `search_stages` lists the stages that may run (`links`, `names`,
   `time`, `beliefs`, or `none`).
 - **Switching a search off.** `GBRAIN_SEARCH_ARMS` or `search_arms` in the config: `hybrid`, `keyword` or `vector`.
+- **Reranking, off unless it is named.** `GBRAIN_SEARCH_RERANK` or `search_rerank`: `llama-server-reranker:<model>`. The model reads the first 25 passages
+  again. It must run on the same machine (`LLAMA_SERVER_RERANKER_BASE_URL`), or the question is refused. If it fails, the order stays as it was and
+  `_meta.retrieval.rerank` says why.
 
 What it does differently from the PostgreSQL engine today:
 

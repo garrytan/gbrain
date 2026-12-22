@@ -56,7 +56,7 @@ enum Request {
     Query {
         #[serde(default)]
         caller: Who,
-        ask: Ask,
+        ask: Box<Ask>,
     },
     Save {
         change: Box<Change>,

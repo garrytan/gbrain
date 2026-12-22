@@ -7,7 +7,8 @@ use std::time::Duration;
 
 /// A local model that says how well each text answers the question. Higher is better.
 pub trait Reranker: Send + Sync + 'static {
-    fn scores(&self, question: &str, texts: &[String]) -> Result<Vec<f64>, String>;
+    /// One score for each text, or in a word why there are none.
+    fn scores(&self, question: &str, texts: &[String]) -> Result<Vec<f64>, &'static str>;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -15,7 +16,7 @@ pub enum Reranked {
     Off,
     Done,
     /// The earlier order was kept, and why.
-    Kept(String),
+    Kept(&'static str),
 }
 
 /// The new order of `texts`, as positions, and what happened. Only the first `depth` can move. Equal scores keep their order.
@@ -28,27 +29,25 @@ pub fn order(model: Option<&Arc<dyn Reranker>>, question: &str, texts: &[String]
     };
     let head = texts[..depth.min(texts.len())].to_vec();
     if head.len() < 2 {
-        return (order, Reranked::Kept("fewer than two results".into()));
+        return (order, Reranked::Kept("too_few"));
     }
     let count = head.len();
     let (send, receive) = mpsc::channel();
     let (model, question) = (Arc::clone(model), question.to_owned());
     // A model that hangs keeps this thread, not the caller.
     let started = thread::Builder::new().name("rerank".into()).spawn(move || drop(send.send(model.scores(&question, &head))));
-    let kept = |why: String| ((0..texts.len()).collect(), Reranked::Kept(why));
-    if let Err(e) = started {
-        return kept(format!("the reranker didn't start: {e}"));
+    let kept = |why: &'static str| ((0..texts.len()).collect(), Reranked::Kept(why));
+    if started.is_err() {
+        return kept("provider_error");
     }
     let scores = match receive.recv_timeout(wait) {
         Ok(Ok(scores)) => scores,
         Ok(Err(why)) => return kept(why),
-        Err(mpsc::RecvTimeoutError::Timeout) => {
-            return kept(format!("no answer within {} ms", wait.as_millis()));
-        }
-        Err(mpsc::RecvTimeoutError::Disconnected) => return kept("the reranker stopped".into()),
+        Err(mpsc::RecvTimeoutError::Timeout) => return kept("timeout"),
+        Err(mpsc::RecvTimeoutError::Disconnected) => return kept("provider_error"),
     };
     if scores.len() != count || scores.iter().any(|s| !s.is_finite()) {
-        return kept(format!("{} usable scores for {count} results", scores.iter().filter(|s| s.is_finite()).count()));
+        return kept("malformed_shape");
     }
     order[..count].sort_by(|a, b| scores[*b].total_cmp(&scores[*a]));
     (order, Reranked::Done)
@@ -58,12 +57,12 @@ pub fn order(model: Option<&Arc<dyn Reranker>>, question: &str, texts: &[String]
 mod tests {
     use super::*;
 
-    struct Model(Result<Vec<f64>, String>, u64);
+    struct Model(Result<Vec<f64>, &'static str>, u64);
 
     impl Reranker for Model {
-        fn scores(&self, _: &str, _: &[String]) -> Result<Vec<f64>, String> {
+        fn scores(&self, _: &str, _: &[String]) -> Result<Vec<f64>, &'static str> {
             thread::sleep(Duration::from_millis(self.1));
-            assert!(self.0 != Err("panic".into()), "the model crashed, as this test wants");
+            assert!(self.0 != Err("panic"), "the model crashed, as this test wants");
             self.0.clone()
         }
     }
@@ -77,8 +76,8 @@ mod tests {
         };
         assert_eq!(run(Model(Ok(vec![0.1, 0.9, 0.9]), 0)), (vec![1, 2, 0, 3], Reranked::Done));
         for bad in [
-            Model(Err("no".into()), 0),
-            Model(Err("panic".into()), 0),
+            Model(Err("no"), 0),
+            Model(Err("panic"), 0),
             Model(Ok(vec![0.1, 0.9, 0.9]), 400),
             Model(Ok(vec![]), 0),
             Model(Ok(vec![0.1, f64::NAN, 0.9]), 0),
