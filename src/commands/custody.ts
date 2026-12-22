@@ -438,7 +438,7 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
     const { parsed } = run;
     const object = parsed.value('from-storage');
     const file = parsed.positionals[0];
-    if ((object === null) === (file === undefined)) throw invalid('Name one backup file or one copied .gbrain folder, or one stored backup with --from-storage.', { detail: { field: 'file' } });
+    if ((object === null) === (file === undefined)) throw invalid('Name one backup file, one copied folder (.gbrain), or one stored backup with --from-storage.', { detail: { field: 'file' } });
     if (parsed.has('accept-loss') && !parsed.has('replace')) throw invalid('--accept-loss only applies with --replace.', { detail: { field: 'accept-loss' } });
     const expect = expected(parsed);
     const dirs = custodyDirs();
