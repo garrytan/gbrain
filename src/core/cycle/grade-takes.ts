@@ -1091,6 +1091,7 @@ class GradeTakesPhase extends BaseCyclePhase {
             await maybeWriteGstackCoupling(take, recordedVerdict, result.warnings);
           }
         } catch (err) {
+          rethrowCapabilityRefusal(err);
           const msg = err instanceof Error ? err.message : String(err);
           result.warnings.push(`auto-apply failed on take ${take.id}: ${msg}`);
           // Managed, or a take that moved or changed while it was judged: drop the cached verdict so the next run
