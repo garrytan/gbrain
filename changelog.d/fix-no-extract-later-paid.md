@@ -9,5 +9,10 @@ important: security
 - A running `gbrain serve` or `gbrain jobs work` no longer starts a queued extraction after the page was saved with `--no-extract`, and `gbrain tag` no longer revives an extraction that such a save ended (#13452).
 
 ### Changed
-- Fact extractions still waiting from a version before v0.60.880.0 end without a model call, because they don't say which version of the page they were queued for. The pages are unchanged. Each is offered again at its next change, or with `gbrain jobs submit facts-absorb` (#13452).
 - The help text for `gbrain sync --no-extract` says that the flag skips fact extraction too.
+- Fact extractions still waiting from a version before v0.60.880.0 end without a model call, because they don't say which version of the page they were queued for. The pages are unchanged. Each is offered again at its next change, or with `gbrain jobs submit facts-absorb` (#13452).
+
+### Known limits
+- When an ordinary `gbrain sync` and a `gbrain import` from another folder write the same page within seconds, the sync can still offer the imported text for extraction (#13452).
+
+<!-- behavior-change: no_extract_ends_older_offers_13452 -->

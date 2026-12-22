@@ -323,23 +323,34 @@ for (const backend of testBackends()) {
       expect(sent).toHaveLength(1);
     }, 60_000);
 
-    test('a job submitted by hand survives a failed first call', async () => {
-      await save(OFFERED, { noExtract: true });
-      let calls = 0;
-      const answer = { text: '{"facts":[]}', model: 'gpt-4o-mini', stopReason: 'end' as const, blocks: [], providerId: 'test',
-        usage: { input_tokens: 40, output_tokens: 5, cache_read_tokens: 0, cache_creation_tokens: 0 } };
-      __setChatTransportForTests(async (request) => {
-        sent.push(JSON.stringify(request));
-        if (++calls === 1) throw new Error('connection reset');
-        return answer;
-      });
-      await new MinionQueue(engine).add('facts-absorb', { slug: 'notes/plan' }, { queue: 'default', max_attempts: 1 });
-      await drain();
-      expect(sent).toHaveLength(1);
-      await engine.executeRaw('UPDATE page_extraction_state SET next_retry_at = NULL');
-      await drain();
-      expect(sent).toHaveLength(2);
-    }, 60_000);
+    for (const attempts of [3, 1]) {
+      test(`a job submitted by hand keeps its model and visibility after a failed call (${attempts === 1 ? 'retried by hand' : 'retried by the queue'})`, async () => {
+        await save(OFFERED, { noExtract: true });
+        let calls = 0;
+        const models: string[] = [];
+        __setChatTransportForTests(async (request) => {
+          models.push(String(request.model));
+          if (++calls === 1) throw new Error('connection reset');
+          return { text: '{"facts":[]}', model: 'gpt-4.1-mini', stopReason: 'end', blocks: [], providerId: 'test',
+            usage: { input_tokens: 40, output_tokens: 5, cache_read_tokens: 0, cache_creation_tokens: 0 } };
+        });
+        const queue = new MinionQueue(engine);
+        const job = await queue.add('facts-absorb', { slug: 'notes/plan', model: 'openai:gpt-4.1-mini', visibility: 'private' },
+          { queue: 'default', max_attempts: attempts, backoff_delay: 1 });
+        await drain();
+        await engine.executeRaw('UPDATE page_extraction_state SET next_retry_at = NULL');
+        await engine.executeRaw("UPDATE minion_jobs SET delay_until = now() WHERE status = 'delayed'");
+        await drainTwice();
+        if (attempts === 1) {
+          expect(models).toHaveLength(1);
+          await queue.retryJob(job.id);
+          await drainTwice();
+        }
+        expect(models).toEqual(['openai:gpt-4.1-mini', 'openai:gpt-4.1-mini']);
+        expect(await engine.executeRaw("SELECT data->>'model' AS model, data->>'visibility' AS visibility FROM minion_jobs WHERE name = 'facts-absorb'"))
+          .toEqual([{ model: 'openai:gpt-4.1-mini', visibility: 'private' }]);
+      }, 60_000);
+    }
 
     test('the lost job of an unchanged page is still recovered', async () => {
       await offer();

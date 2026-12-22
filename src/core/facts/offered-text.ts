@@ -22,7 +22,7 @@ export function jobStillOffered(snapshot: PageSnapshot, data: Record<string, unk
   return data.revision === snapshot.revision;
 }
 
-/** Whether the page is still the revision its waiting mark was made for. A mark without a write policy was made by an attempt, which only runs for an offered revision. */
-export function markStillOffered(snapshot: PageSnapshot, row: Pick<DueDerivedPageRow, 'write_policy' | 'last_attempted_revision'>): boolean {
-  return (row.write_policy?.authority_revision ?? row.write_policy?.pending_revision ?? row.last_attempted_revision) === snapshot.revision;
+/** Whether the page is still the revision its waiting mark was made for. A mark without a write policy comes from a job submitted by hand; only that job knows the model and visibility it was given, so no other job may replace it. */
+export function markStillOffered(snapshot: PageSnapshot, { write_policy: offer }: Pick<DueDerivedPageRow, 'write_policy'>): boolean {
+  return (offer?.authority_revision ?? offer?.pending_revision) === snapshot.revision;
 }
