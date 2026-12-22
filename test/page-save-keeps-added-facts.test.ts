@@ -366,7 +366,7 @@ for (const { backend, databaseUrl } of pathologicalArms()) describe(`[${backend}
       const reply = await put('notes/readable', 3);
       b.engine.getConfig = async key => { if (key === 'trust.read_policy') throw new Error('unreadable'); return getConfig(key); };
       general(await b.op('get_write_request', { request_id: reply.request_id }, true));
-      b.engine.getConfig = getConfig;
+      delete (b.engine as { getConfig?: unknown }).getConfig;
       await b.engine.setConfig('access.serves', 'several');
       await b.engine.setConfig('access.serves_since', '2020-01-01T00:00:00Z');
       await b.engine.setConfig('access.requester_scope_enforce', 'true');

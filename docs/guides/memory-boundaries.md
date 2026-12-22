@@ -103,14 +103,16 @@ which also writes a page as given.
 automatic extraction adds them, and so do `remember` and edits to the file.
 
 - **Automatic facts** go when the text they were extracted from goes. A page saved again without a `## Facts` table
-  drops the ones whose sentence or number is no longer in it. The next extraction adds the new ones.
+  drops the ones whose sentence or number is no longer in it, except those more trusted than the writer. The next
+  extraction adds the new ones.
 - **Facts someone added** are removed only by a writer that had them in front of it. When a save brings its own table
   without them, gbrain puts them back on their old row numbers, and the reply says so in `facts_kept`. It gives each
-  fact's text, id and `forget` command, or only a message when the caller may not read the fact.
+  fact's text, id and `forget` command, or only a message when the caller may not read the fact. Secrets in it are redacted as in every other read.
 
 A writer counts as having seen the page's facts when its table is empty (the section with no rows) or still states a
 row that automatic extraction, `remember` or a file edit put there: the same words with the same `source`, whatever its
-row number. If the only such row is the one you removed, it comes back with the notice. A row whose `source` label also
+row number. If the only such row is the one you removed, it comes back with the notice. With `force: true` only an empty
+table counts, because the writer's read may be old. A row whose `source` label also
 appears in the sent table counts as that program's own and is replaced as before, unless `remember` or a file edit
 added it.
 
