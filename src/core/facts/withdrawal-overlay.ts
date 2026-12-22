@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFence, parseFactsFenceFor, renderFactsTable, type ParsedFact } from '../facts-fence.ts';
-import { editTableRows } from '../fence-shared.ts';
+import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, HOLDING_FACTS_COLUMNS, factsHeaderLayout, factsRowProblem, parseFactsFence, parseFactsFenceFor, renderFactsTable, type FactsFenceColumn, type ParsedFact } from '../facts-fence.ts';
+import { editTableRows, escapeFenceCell, isSeparatorRow, parseRowCells } from '../fence-shared.ts';
 import type { PageWithdrawal } from '../page-state/types.ts';
 import { OperationError } from '../ops/contract.ts';
 import { normalizeLoweredClaim } from './withdrawal-schema.ts';
@@ -182,7 +182,94 @@ export function partialFenceRuns(text: string, entryOpen: boolean): { head: numb
 
 /** One complete facts fence without the rows in `rowNums`; every other line stays as it is. The fence must parse without warnings. */
 export function dropFactsFenceRows(fence: string, rowNums: ReadonlySet<number>): string {
-  return FACTS_FENCE_BEGIN + editTableRows(fence.slice(FACTS_FENCE_BEGIN.length, -FACTS_FENCE_END.length), rowNums, header => header.indexOf('#')) + FACTS_FENCE_END;
+  return FACTS_FENCE_BEGIN + editTableRows(fence.slice(FACTS_FENCE_BEGIN.length, -FACTS_FENCE_END.length), rowNums, header => header.findIndex(cell => cell.trim() === '#')) + FACTS_FENCE_END;
+}
+
+/**
+ * Strike the rows in `strikeRows` inside a facts fence that parses without warnings but holds other lines,
+ * such as a person's note, keeping every other line byte for byte.
+ */
+export function strikeFactsFenceRows(blockText: string, strikeRows: ReadonlyMap<number, ParsedFact>): string {
+  const inner = blockText.slice(FACTS_FENCE_BEGIN.length, blockText.length - FACTS_FENCE_END.length);
+  const lines = inner.split('\n');
+  let sawHeader = false;
+  let separatorLine = -1;
+  let layout: FactsFenceColumn[] = [];
+  let named = 0;
+  let rowNumCol = 0;
+  let claimCol = -1;
+  let validUntilCol = -1;
+  let contextCol = -1;
+  const kept: string[] = [];
+  for (const [at, line] of lines.entries()) {
+    if (!line.trim()) { kept.push(line); continue; }
+    const cells = parseRowCells(line);
+    if (!cells) { kept.push(line); continue; }
+    if (!sawHeader) {
+      const lower = cells.map(c => c.toLowerCase());
+      if (lower.includes('claim') && lower.includes('kind')) {
+        sawHeader = true;
+        const header = factsHeaderLayout(cells, HOLDING_FACTS_COLUMNS);
+        if (!('problem' in header)) {
+          ({ layout, named } = header);
+          rowNumCol = layout.indexOf('#');
+          claimCol = layout.indexOf('claim');
+          validUntilCol = layout.indexOf('valid_until');
+          contextCol = layout.indexOf('context');
+          if (contextCol === -1) {
+            const cr = line.endsWith('\r') ? '\r' : '';
+            contextCol = layout.length;
+            layout = [...layout, 'context'];
+            named += 1;
+            separatorLine = at + 1;
+            kept.push(`| ${[...cells.map(c => escapeFenceCell(c)), 'context'].join(' | ')} |${cr}`);
+            continue;
+          }
+        }
+      }
+      kept.push(line);
+      continue;
+    }
+    if (isSeparatorRow(cells)) {
+      if (at === separatorLine) {
+        const cr = line.endsWith('\r') ? '\r' : '';
+        kept.push(`| ${[...cells, '---'].join(' | ')} |${cr}`);
+      } else {
+        kept.push(line);
+      }
+      continue;
+    }
+    if (!layout.length || factsRowProblem(layout, named, cells)) {
+      kept.push(line);
+      continue;
+    }
+    const rowNum = parseInt(cells[rowNumCol] ?? '', 10);
+    if (!Number.isFinite(rowNum)) { kept.push(line); continue; }
+    const struck = strikeRows.get(rowNum);
+    if (!struck) { kept.push(line); continue; }
+    const cr = line.endsWith('\r') ? '\r' : '';
+    const escaped = cells.map(c => escapeFenceCell(c));
+    if (claimCol >= 0 && claimCol < escaped.length) escaped[claimCol] = `~~${escapeFenceCell(struck.claim)}~~`;
+    if (validUntilCol >= 0 && validUntilCol < escaped.length) escaped[validUntilCol] = escapeFenceCell(struck.validUntil ?? '');
+    if (contextCol >= 0 && struck.context !== undefined) {
+      while (escaped.length <= contextCol) escaped.push('');
+      escaped[contextCol] = escapeFenceCell(struck.context);
+    }
+    kept.push(`| ${escaped.join(' | ')} |${cr}`);
+  }
+  return FACTS_FENCE_BEGIN + kept.join('\n') + FACTS_FENCE_END;
+}
+
+/**
+ * One complete facts fence with the rows in `drop` removed and those in `strikeRows` struck; `facts` are the rows that
+ * stay. A table that holds only rows is rendered from them when a row is struck, as every other writer does. One that
+ * holds other lines keeps each of them: this text replaces the stored page, so a note lost here is lost for good (#13031).
+ */
+export function overlayFactsFence(fence: string, facts: ParsedFact[], drop: ReadonlySet<number>, strikeRows: ReadonlyMap<number, ParsedFact>): string {
+  const kept = drop.size ? dropFactsFenceRows(fence, drop) : fence;
+  if (!strikeRows.size) return kept;
+  const otherLines = fence.slice(FACTS_FENCE_BEGIN.length, -FACTS_FENCE_END.length).split('\n').some(line => line.trim() && !parseRowCells(line));
+  return otherLines ? strikeFactsFenceRows(kept, strikeRows) : renderFactsTable(facts);
 }
 
 /** Apply hashes from DB-normalized companion text to the original Markdown. */
@@ -199,7 +286,7 @@ export function overlayWithdrawalBody(body: string, normalizedBody: string, with
     if (!norm || block.parsed.warnings.length || norm.parsed.warnings.length) continue;
     const claims = new Map(norm.parsed.facts.map(f => [f.rowNum, f.claim]));
     const drop = new Set<number>();
-    let struck = false;
+    const strikeRows = new Map<number, ParsedFact>();
     // A purge tombstone drops the row (the claim leaves the canonical text); a withdrawal strikes it.
     const facts = block.parsed.facts.flatMap(f => {
       const claim = claims.get(f.rowNum);
@@ -211,11 +298,11 @@ export function overlayWithdrawalBody(body: string, normalizedBody: string, with
         drop.add(f.rowNum);
         return [];
       }
-      struck = true;
-      return [withdrawnFact(f, new Date(entry.withdrawn_at).toISOString().slice(0, 10))];
+      const struck = withdrawnFact(f, new Date(entry.withdrawn_at).toISOString().slice(0, 10));
+      strikeRows.set(f.rowNum, struck);
+      return [struck];
     });
-    if (struck) body = body.slice(0, block.start) + renderFactsTable(facts) + body.slice(block.end);
-    else if (drop.size) body = body.slice(0, block.start) + dropFactsFenceRows(body.slice(block.start, block.end), drop) + body.slice(block.end);
+    if (drop.size || strikeRows.size) body = body.slice(0, block.start) + overlayFactsFence(body.slice(block.start, block.end), facts, drop, strikeRows) + body.slice(block.end);
   }
   return body;
 }

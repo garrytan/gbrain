@@ -1,8 +1,8 @@
 import type { BrainEngine } from '../engine.ts';
-import { renderFactsTable, type ParsedFact } from '../facts-fence.ts';
+import type { ParsedFact } from '../facts-fence.ts';
 import { OperationError, opError, type WithdrawnDetail } from '../ops/contract.ts';
 import { fenceOperationError } from '../fence-repair/refusal.ts';
-import { withdrawnFact, withdrawalFenceBlocks } from './withdrawal-overlay.ts';
+import { overlayFactsFence, withdrawnFact, withdrawalFenceBlocks } from './withdrawal-overlay.ts';
 import { ambiguousFenceClaims, discoverWithdrawalTargets, withdrawalDiscoveryFailure, withdrawalMatchBatches } from './withdrawal-discovery.ts';
 import { dropPurgedFenceRows } from './purge-overlay.ts';
 import { remoteProvenanceFloorSql } from '../search/private-visibility.ts';
@@ -289,11 +289,15 @@ export async function preserveWithdrawnFenceRows(engine: BrainEngine, sourceId: 
     if (block.parsed.warnings.length) continue;
     const dates = await withdrawalDates(engine, sourceId, block.parsed.facts, subject ?? null);
     if (!dates.size) continue;
+    const strikeRows = new Map<number, ParsedFact>();
     const facts = block.parsed.facts.map(f => {
       const date = dates.get(f.rowNum);
-      return date ? withdrawnFact(f, date) : f;
+      if (!date) return f;
+      const struck = withdrawnFact(f, date);
+      strikeRows.set(f.rowNum, struck);
+      return struck;
     });
-    body = body.slice(0, block.start) + renderFactsTable(facts) + body.slice(block.end);
+    body = body.slice(0, block.start) + overlayFactsFence(body.slice(block.start, block.end), facts, new Set(), strikeRows) + body.slice(block.end);
   }
   return body;
 }
