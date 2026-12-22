@@ -5,6 +5,8 @@
  */
 import { CODE_FILE_MAX_BYTES } from './page-size-policy.ts';
 import { isCodeFilePath, slugifyCodePath } from './sync.ts';
+import { isEmbedSkipped } from './embed-skip.ts';
+import { hasProtectedBody } from './search/safe-chunks.ts';
 import { bodyStorageOf } from './persistence/segmented-apply.ts';
 import type { BrainEngine } from './engine.ts';
 import type { ParsedPage } from './import-file.ts';
@@ -16,25 +18,26 @@ export interface ImportCodePageOptions {
 }
 
 /**
- * The code path `page` was synced from when it is an exported code page at its own slug, else null. A page with a
- * timeline is not code, and one over the code size limit is never parsed as code.
+ * The code path `page` was synced from when it is an exported code page at its own slug, else null. These stay
+ * Markdown: a page with a timeline, one over the code size limit, one with a managed facts or takes table (its held rows
+ * are kept out of the index by the Markdown chunker), and one marked `embed_skip` (as code it would have no chunks at all).
  */
 export function exportedCodeFile(page: Pick<ParsedPage, 'type' | 'compiled_truth' | 'timeline' | 'frontmatter'>, slug: string): string | null {
   const { file, language } = page.frontmatter;
   if (page.type !== 'code' || page.timeline || typeof file !== 'string' || typeof language !== 'string') return null;
   if (!isCodeFilePath(file) || slugifyCodePath(file) !== slug) return null;
+  if (hasProtectedBody(page.compiled_truth) || isEmbedSkipped(page.frontmatter)) return null;
   return Buffer.byteLength(page.compiled_truth, 'utf-8') > CODE_FILE_MAX_BYTES ? null : file;
 }
 
 /**
- * Whether a write of `page` builds a code index: `codeFile` is the code path when it does. A file importer asks for it
- * (`restore`); any other write keeps the kind the stored page has. `becomesCode`: the stored page is not code yet, so
- * identical content is still a write.
+ * The code path when a write of `page` builds a code index, else null. A file importer asks for it (`restore`); any other
+ * write keeps the kind the stored page has. A page stored as Markdown becomes code only together with a new body: the
+ * kind is trust-guarded content (trust/schema.ts), so changing it alone would restamp a page nobody edited.
  */
-export async function codeIndexOf(engine: Pick<BrainEngine, 'readPageIndexingState'>, page: ParsedPage, slug: string, existing: Page | null, restore: boolean):
-  Promise<{ codeFile: string | null; becomesCode: boolean }> {
+export async function codeIndexOf(engine: Pick<BrainEngine, 'readPageIndexingState'>, page: ParsedPage, slug: string, existing: Page | null, restore: boolean): Promise<string | null> {
   const file = existing && bodyStorageOf(existing) === 'segmented' ? null : exportedCodeFile(page, slug);
-  const storedAsCode = file !== null && existing !== null && (await engine.readPageIndexingState(existing.id))?.page_kind === 'code';
-  const codeFile = storedAsCode || restore ? file : null;
-  return { codeFile, becomesCode: codeFile !== null && !storedAsCode };
+  if (file === null || existing === null) return restore ? file : null;
+  if (restore && (existing.deleted_at || existing.compiled_truth !== page.compiled_truth)) return file;
+  return (await engine.readPageIndexingState(existing.id))?.page_kind === 'code' ? file : null;
 }

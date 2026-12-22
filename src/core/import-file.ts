@@ -526,7 +526,7 @@ export async function importFromContent(
       tags: parsed.tags,
     };
 
-    const { codeFile, becomesCode } = await codeIndexOf(engine, parsedPage, slug, existing, opts.restoreCodePages === true); // #12572
+    const codeFile = await codeIndexOf(engine, parsedPage, slug, existing, opts.restoreCodePages === true); // #12572
     const originUri = fileOriginUri(existing?.source_uri, opts.sourceRoot, opts.sourcePath);
     const persistUnchanged = async (refreshBody = false) => {
       return maintenanceTransaction(engine, async tx => {
@@ -551,7 +551,7 @@ export async function importFromContent(
     // the content is unchanged — stamp the canonical hash via the narrow
     // refreshPageBody UPDATE (no chunk churn, no re-embed, no version snapshot)
     // and skip. The next import then hits the fast path below.
-    const legacyHashMatch = !!existing && !becomesCode && !existing.deleted_at && !opts.prepare && !opts.forceRechunk && !needsProjectionRebuild && !embedSkipChanged
+    const legacyHashMatch = !!existing && !existing.deleted_at && !opts.prepare && !opts.forceRechunk && !needsProjectionRebuild && !embedSkipChanged
       && typeof engine.refreshPageBody === 'function' && existing.content_hash === contentHashLegacy({
         title: parsed.title,
         type: parsed.type,
@@ -559,7 +559,7 @@ export async function importFromContent(
         timeline: parsed.timeline,
         frontmatter: parsed.frontmatter,
       });
-    const unchangedAs = async (page: ParsedPage) => !!existing && !becomesCode && !existing.deleted_at && !opts.forceRechunk && !needsProjectionRebuild && !embedSkipChanged
+    const unchangedAs = async (page: ParsedPage) => !!existing && !existing.deleted_at && !opts.forceRechunk && !needsProjectionRebuild && !embedSkipChanged
       && !trustMarkerChanged(existing.frontmatter, page.frontmatter) && (existing.content_hash === hash
         ? !opts.prepare || sameCanonicalImport(existingSnapshot, page)
         : !legacyHashMatch && await sameContentAnyKeyOrder(engine, existing, existingSnapshot?.tags ?? null, page, sourceId ?? 'default'));
@@ -674,7 +674,7 @@ export async function importFromContent(
     const noEmbed = opts.noEmbed || isEmbedSkipped(parsed.frontmatter) || await embeddingSendBlocked(engine);
     const largePage = isLargePageBytes(bodyBytes) || segmented !== null;
     const postCommitEmbedding = largePage ? undefined : opts.onPostCommitEmbedding;
-    const reusable = !!existing && !becomesCode && !existing.deleted_at && !opts.forceRechunk && !postCommitEmbedding && chunks.length > 0 && bodyStorageOf(existing) !== 'segmented'
+    const reusable = !!existing && !existing.deleted_at && !opts.forceRechunk && !postCommitEmbedding && chunks.length > 0 && bodyStorageOf(existing) !== 'segmented'
       && !(opts.prepare && modeRequiresSynopsis(effectiveCRMode));
     const reuseCtx = { slug, sourceId: sourceId ?? 'default', title: parsed.title, corpusGeneration, tier: effectiveCRMode === 'title' ? 'title' as const : 'none' as const, requireRecordedInput: reusable && (hasProtectedBody(`${existing.compiled_truth}\n${existing.timeline ?? ''}`) || hasProtectedBody(`${parsed.compiled_truth}\n${parsed.timeline ?? ''}`)) };
     const reuseStoredVectors = (exec: BrainEngine, into: ChunkInput[], keepUnembedded = false) => reuseStoredChunkVectors(exec, into, { ...reuseCtx, prepared: !!opts.prepare, keepUnembedded });
