@@ -169,8 +169,7 @@ function stripSqlCommentsAndLiterals(sql: string): string | null {
   return out;
 }
 
-/** Conservative fail-closed classifier: true only for a single plain read statement safe inside BEGIN READ ONLY. */
-/** `sql` without comments and literals when it is one plain read (no write, no lock, no second statement), else null. */
+/** `sql` without comments and literals when it is one plain read, safe inside BEGIN READ ONLY (no write, no lock, no second statement); null when that is not certain. */
 export function plainReadText(sql: string): string | null {
   const stripped = stripSqlCommentsAndLiterals(sql);
   if (stripped === null) return null;
