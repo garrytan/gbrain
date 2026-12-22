@@ -699,12 +699,6 @@ async function embedPage(engine: BrainEngine, config: GBrainConfig, effect: Pers
   if (grant) pending = pending.filter(chunk => grant.chunkIndexes.has(chunk.chunk_index));
   if (grant && !pending.length) { await grant.settle({ ok: true }); await completeEffect(engine, effect, { embedding: 'skipped', reason: 'budget_capped' }); return; }
   if (pending.length) {
-    await assertEmbeddingEffectEnabled(engine, config);
-    if (effect.attempts - (effect.data.embedding_retry_base ?? effect.data.embedding_attempt_base ?? 0) > MAX_RATE_LIMIT_RETRIES) {
-      await exhaustEmbedding(engine, effect, snapshot.page.slug); return;
-    }
-    if (!opts.embedding) validateEmbeddingCreds();
-    opts.signal?.throwIfAborted();
     const lease = new AbortController();
     const signal = opts.signal ? AbortSignal.any([opts.signal, lease.signal]) : lease.signal;
     let renewing: Promise<void> | undefined;
@@ -721,6 +715,13 @@ async function embedPage(engine: BrainEngine, config: GBrainConfig, effect: Pers
     // #4616: a degenerate vector refuses only its own chunk; the usable vectors still install.
     let refused: EmbeddingZeroNormError | undefined;
     try {
+      await assertEmbeddingEffectEnabled(engine, config);
+      if (effect.attempts - (effect.data.embedding_retry_base ?? effect.data.embedding_attempt_base ?? 0) > MAX_RATE_LIMIT_RETRIES) {
+        await grant?.settle({ ok: false });
+        await exhaustEmbedding(engine, effect, snapshot.page.slug); return;
+      }
+      if (!opts.embedding) validateEmbeddingCreds();
+      opts.signal?.throwIfAborted();
       await renew();
       signal.throwIfAborted();
       vectors = await providerCall(attempt, async () => {
@@ -731,6 +732,7 @@ async function embedPage(engine: BrainEngine, config: GBrainConfig, effect: Pers
       }, () => (opts.embedding?.embed ?? embedBatch)(wrapChunkTextsForStoredMode(prepared.snapshot.page, pending), { abortSignal: signal, maxRetries: 0 }));
       await grant?.settle({ ok: true });
     } catch (error) {
+      if (grant) await awaitLostDatabase(engine, attempt, error, opts.signal);
       await grant?.settle({ ok: isEmbeddingZeroNormError(error) }).catch(() => {});
       if (!isEmbeddingZeroNormError(error) || error.vectors.length !== pending.length) throw error;
       refused = error;
@@ -816,9 +818,10 @@ async function embedSegmentedEffect(engine: BrainEngine, config: GBrainConfig, e
     whileWaiting: async () => { if (!await renewPersistenceEffectClaim(engine, effect, { direct: true })) throw claimLost(); },
     embedFn: (texts, o) => providerCall(attempt, async () => {
       opts.signal?.throwIfAborted();
-      if (!await renewPersistenceEffectClaim(engine, effect, { direct: true })) throw claimLost();
+      if (!await renewPersistenceEffectClaim(engine, effect, { direct: true }).catch(error => { throw embeddingStorageFailure(error); })) throw claimLost();
       await assertEmbeddingEffectEnabled(engine, config);
-    }, async () => (await embed(texts, { abortSignal: o.abortSignal, maxRetries: 0 })) as Float32Array[]),
+    }, async () => (await embed(texts, { abortSignal: o.abortSignal, maxRetries: 0 })) as Float32Array[])
+      .catch(async error => { await awaitLostDatabase(engine, attempt, error, opts.signal); throw error; }),
     beforeInstall: async tx => {
       await guardEffectSource(tx, effect, opts.hostId);
       const claim = await tx.lockEffectClaimRow(effect.id);
@@ -879,6 +882,17 @@ function databaseWentAway(error: unknown): boolean {
   return transientDatabaseFailure(source) && (source as { code?: unknown }).code !== '57014';
 }
 
+/** True while no provider call of this embedding attempt was sent. */
+const neverSent = (provider: EffectAttempt['provider']) => provider === undefined || provider === 'checking';
+
+/**
+ * #12167: an attempt the provider never saw repeats without limit, so its spend reservation has to be given back each time. A release
+ * sent to the database that just went away is lost with it; this waits for the database first.
+ */
+async function awaitLostDatabase(engine: BrainEngine, attempt: EffectAttempt, error: unknown, signal?: AbortSignal): Promise<void> {
+  if (neverSent(attempt.provider) && databaseWentAway(error)) await whenDatabaseAnswers(() => engine.executeRaw('SELECT 1'), signal).catch(() => {});
+}
+
 async function recordFailure(engine: BrainEngine, effect: PersistenceEffect, error: unknown, signal?: AbortSignal, target?: string, derived?: DerivedFailures, deletedTarget?: boolean, provider?: EffectAttempt['provider']): Promise<void> {
   const code = error instanceof OperationError ? error.code : isLockOpenFailure(error) ? error.code : 'effect_unavailable';
   // Source replacement is final only without recovery. Unknown physical bytes
@@ -896,7 +910,7 @@ async function recordFailure(engine: BrainEngine, effect: PersistenceEffect, err
       await failEffect(engine, effect, 'embedding_configuration'); return;
     }
     // #12167: the attempts bound provider calls. A database that went away before one was made spends none: the base moves with the claim.
-    if ((provider === undefined || provider === 'checking') && !signal?.aborted && databaseWentAway(error)) {
+    if (neverSent(provider) && !signal?.aborted && databaseWentAway(error)) {
       const base = effect.data.embedding_retry_base === undefined ? 'embedding_attempt_base' : 'embedding_retry_base';
       await whenDatabaseAnswers(() => requeueEffect(engine, effect, { ...effect.data, [base]: (effect.data[base] ?? 0) + 1 }, code, UNPAID_RETRY_MS), signal);
       return;
@@ -1078,13 +1092,13 @@ async function releaseAfterConnectionLoss(engine: BrainEngine, effects: Persiste
   }, signal).catch(() => {});
 }
 
-/** Runs `settle` once the database answers again, trying for 30 s; past that it throws and the claims are left to their lease, as on abort. */
-async function whenDatabaseAnswers(settle: (live: () => boolean) => Promise<void>, signal?: AbortSignal): Promise<void> {
+/** Runs `settle` once the database answers again, trying for 30 s; past that, or on abort, it throws the last failure and the claims are left to their lease. */
+async function whenDatabaseAnswers(settle: (live: () => boolean) => Promise<unknown>, signal?: AbortSignal): Promise<void> {
   const deadline = Date.now() + 30_000;
   const live = () => !signal?.aborted && Date.now() < deadline;
-  for (let attempt = 0; live(); attempt++) {
+  for (let attempt = 0; ; attempt++) {
     try { await settle(live); return; }
-    catch (error) { if (!transientDatabaseFailure(error) || Date.now() >= deadline) throw error; }
+    catch (error) { if (!transientDatabaseFailure(error) || !live()) throw error; }
     await new Promise(resolve => setTimeout(resolve, Math.min(2000, 250 * 2 ** attempt)));
   }
 }

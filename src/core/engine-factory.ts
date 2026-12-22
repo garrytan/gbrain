@@ -26,8 +26,10 @@ export async function createEngine(config: EngineConfig): Promise<BrainEngine> {
   const usageSink = makeEngineChatUsageSink(engine);
   let deregisterUsageSink: (() => void) | undefined = registerChatUsageSink(usageSink, engine);
   let connected = false;
+  let closes = 0;
   const origConnect = engine.connect.bind(engine);
   engine.connect = async (...args: Parameters<BrainEngine['connect']>): Promise<void> => {
+    const opened = closes;
     try {
       await origConnect(...args);
     } catch (error) {
@@ -37,6 +39,8 @@ export async function createEngine(config: EngineConfig): Promise<BrainEngine> {
       }
       throw error;
     }
+    // A disconnect that ran meanwhile closed the engine this connect opened.
+    if (closes !== opened) return;
     connected = true;
     deregisterUsageSink ??= registerChatUsageSink(usageSink, engine);
   };
@@ -45,6 +49,7 @@ export async function createEngine(config: EngineConfig): Promise<BrainEngine> {
     deregisterUsageSink?.();
     deregisterUsageSink = undefined;
     connected = false;
+    closes++;
     await usageSink.drain();
     await origDisconnect();
   };

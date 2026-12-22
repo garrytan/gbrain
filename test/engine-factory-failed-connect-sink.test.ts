@@ -16,9 +16,20 @@ test('engines whose connect failed leave the chat-usage sink stack', async () =>
   expect(__chatUsageSinkCountForTests()).toBe(before);
 });
 
-test('an engine takes its place on connect, once, and gives it up on disconnect', async () => {
+test('an engine that connects holds one place, and gives it up on disconnect', async () => {
   const before = __chatUsageSinkCountForTests();
   const engine = await createEngine({ engine: 'pglite' });
+  await engine.connect({});
+  expect(__chatUsageSinkCountForTests()).toBe(before + 1);
+  await engine.disconnect();
+  expect(__chatUsageSinkCountForTests()).toBe(before);
+});
+
+test('a disconnect that overlaps the open leaves the previous sink active; a later connect takes the place back', async () => {
+  const before = __chatUsageSinkCountForTests();
+  const engine = await createEngine({ engine: 'pglite' });
+  await Promise.all([engine.connect({}), engine.disconnect()]);
+  expect(__chatUsageSinkCountForTests()).toBe(before);
   await engine.connect({});
   expect(__chatUsageSinkCountForTests()).toBe(before + 1);
   await engine.disconnect();

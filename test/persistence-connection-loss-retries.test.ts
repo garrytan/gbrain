@@ -16,6 +16,9 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { invokeAI } from '../src/core/ai/invocation-guard.ts';
 import { MAX_RATE_LIMIT_RETRIES } from '../src/core/embed-retry.ts';
 import { installPageProjection, readProjectionSnapshot } from '../src/core/page-state/projections.ts';
+import { estimateCostFromChars } from '../src/core/embedding-pricing.ts';
+import { PAGE_EMBED_CAP_KEY } from '../src/core/page-embedding-budget.ts';
+import { PAGE_INLINE_MAX_BYTES } from '../src/core/page-size-policy.ts';
 import { publishMutation } from '../src/core/persistence/coordinator.ts';
 import { runPersistenceEffects } from '../src/core/persistence/effects.ts';
 import { localHostId } from '../src/core/persistence/identity.ts';
@@ -31,10 +34,12 @@ const driverError = (code: string) => Object.assign(new Error(`write ${code} 192
 const LOST: Array<[string, () => Error]> = [
   ...['ECONNRESET', 'CONNECTION_CLOSED', 'ECONNABORTED', 'CONNECTION_DESTROYED', 'CONNECT_TIMEOUT', 'CONNECTION_STUCK', 'CONNECTION_DESYNC'].map((code): [string, () => Error] => [code, () => driverError(code)]),
   ['EPIPE', () => Object.defineProperties(Object.assign(new Error('write EPIPE'), { code: 'EPIPE', syscall: 'write' }), { query: { value: 'SELECT 1' } })],
+  ['a vanished local socket', () => Object.assign(new Error('connect ENOENT /tmp/.s.PGSQL.5432'), { code: 'ENOENT', syscall: 'connect' })],
   ['EAI_AGAIN', () => Object.assign(new Error('getaddrinfo EAI_AGAIN db.example.invalid'), { code: 'EAI_AGAIN', syscall: 'getaddrinfo' })],
 ];
 
-test('a pipe closed by a child process and a name that does not resolve are not lost database connections', () => {
+test('a pipe closed by a child process, a missing file and a name that does not resolve are not lost database connections', () => {
+  expect(transientDatabaseFailure(Object.assign(new Error('ENOENT: no such file or directory, open'), { code: 'ENOENT', syscall: 'open' }))).toBe(false);
   expect(transientDatabaseFailure(Object.assign(new Error('write EPIPE'), { code: 'EPIPE', syscall: 'write' }))).toBe(false);
   expect(transientDatabaseFailure(Object.assign(new Error('getaddrinfo ENOTFOUND db.example.invalid'), { code: 'ENOTFOUND', syscall: 'getaddrinfo' }))).toBe(false);
 });
@@ -65,39 +70,58 @@ for (const kind of testBackends()) describe(`a lost database connection [${kind}
   });
 
   /** A committed page with one due embedding effect; `pass` runs one effect pass over it. */
-  async function embeddingEffect(engine: BrainEngine, segmented = false) {
+  async function embeddingEffect(engine: BrainEngine, shape: 'inline' | 'segmented' | 'large' | 'large-segmented' = 'inline') {
+    const segmented = shape.endsWith('segmented'), large = shape.startsWith('large'), text = large ? 'alice-example met acme-example '.repeat(1000) : 'page';
     const requests = await requestFixture(engine);
     const row = await requests.publish(await requests.admit('page'));
     const [column] = await engine.executeRaw<{ dims: number }>("SELECT atttypmod::int AS dims FROM pg_attribute WHERE attrelid='content_chunks'::regclass AND attname='embedding'");
-    if (segmented) {
-      await segmentPage(engine, 'page', { sourceId: requests.sourceId, generation: 1, title: 'Example', occurrences: [{ id: 1, byteStart: 0, genFrom: 1, chunks: [{ text: 'page' }] }] });
+    const bytes = PAGE_INLINE_MAX_BYTES + 4096;
+    if (segmented) await segmentPage(engine, 'page', { sourceId: requests.sourceId, generation: 1, title: 'Example', occurrences: [{ id: 1, byteStart: 0, genFrom: 1, chunks: [{ text }] }], ...(large ? { bodyBytes: bytes } : {}) });
+    else {
+      if (large) await engine.putPage('page', { type: 'note', title: 'Example', compiled_truth: 'Notes from the acme-example weekly sync with alice-example. '.repeat(Math.ceil(bytes / 60)), timeline: '', frontmatter: {} }, { sourceId: requests.sourceId });
+      await installPageProjection(engine, (await readProjectionSnapshot(engine, 'page', requests.sourceId, { allowUnsealed: true }))!,
+        [{ chunk_index: 0, chunk_source: 'compiled_truth', chunk_text: text }], { seal: true });
+    }
+    if (segmented || large) {
       await engine.executeRaw(`UPDATE persistence_effects e SET revision=p.knowledge_revision, data=jsonb_set(e.data,'{page_id}',to_jsonb(p.id))
         FROM pages p WHERE p.slug='page' AND p.source_id=$2 AND e.request_id=$1::uuid AND e.kind='embedding'`, [row.id, requests.sourceId]);
-    } else await installPageProjection(engine, (await readProjectionSnapshot(engine, 'page', requests.sourceId, { allowUnsealed: true }))!,
-      [{ chunk_index: 0, chunk_source: 'compiled_truth', chunk_text: 'page' }], { seal: true });
+    }
+    if (large) await engine.setConfig(PAGE_EMBED_CAP_KEY, String(estimateCostFromChars(text.length, 0.13) * 1.5));
     const read = async () => (await engine.executeRaw<{ state: string; error_code: string | null }>(
       "SELECT state,error_code FROM persistence_effects WHERE request_id=$1::uuid AND kind='embedding'", [row.id]))[0]!;
-    const pass = async (opts: { drop?: () => Error; dropChecks?: () => Error; dropPolicy?: () => Error; provider?: () => void } = {}) => {
+    const spend = async () => (await engine.executeRaw<{ spent_usd: number; reserved_usd: number }>(
+      'SELECT b.spent_usd::float8 AS spent_usd, b.reserved_usd::float8 AS reserved_usd FROM page_embedding_budget b JOIN pages p ON p.id=b.page_id WHERE p.source_id=$1', [requests.sourceId]))[0]!;
+    const pass = async (opts: { drop?: () => Error; dropChecks?: () => Error; dropPolicy?: () => Error; outageAfterReserve?: boolean; dropBetween?: () => Error; provider?: () => void } = {}) => {
       await engine.executeRaw("UPDATE persistence_effects SET next_attempt_at=CASE WHEN kind='embedding' THEN now() ELSE now()+interval '1 hour' END WHERE request_id=$1::uuid", [row.id]);
-      let embedding = false;
+      let embedding = false, calls = 0;
+      // An outage that starts right after the page's spend is reserved: every statement fails until it was asked three times.
+      let down = -1;
       const flaky = new Proxy(engine, { get(target, prop) {
         if (prop === 'readPageSnapshot' && opts.drop) return async () => { throw opts.drop!(); };
         if (prop === 'getConfig' && opts.dropPolicy) return async (key: string) => { if (key === 'embedding_disabled') throw opts.dropPolicy!(); return target.getConfig(key); };
         // The claim renewal the invocation guard runs right before the request is sent.
         if (prop === 'renewEffectClaim' && opts.dropChecks && embedding) return async () => { throw opts.dropChecks!(); };
+        if (prop === 'renewEffectClaim' && opts.dropBetween && calls === 1) return async () => { throw opts.dropBetween!(); };
         const value = Reflect.get(target, prop, target);
+        if (opts.outageAfterReserve && typeof value === 'function' && prop !== 'withReservedConnection') return async (...args: unknown[]) => {
+          if (down > 0) { down--; throw dropped(); }
+          const out = await value.apply(target, args);
+          if (prop === 'reservePageEmbedding') down = 3;
+          return out;
+        };
         return typeof value === 'function' ? value.bind(target) : value;
       } });
-      let calls = 0;
       await runPersistenceEffects(flaky, { engine: engine.kind, embedding_disabled: false }, { hostId: localHostId(), limit: 1,
         embedding: { signature: `test:model:${column!.dims}`, model: 'test:model',
           embed: async (texts: string[]) => {
             embedding = true;
-            return invokeAI({ operation: 'embed', kind: 'embedding', model: 'test:model' }, async () => { calls++; opts.provider?.(); return texts.map(() => new Float32Array(column!.dims).fill(0.1)); }, () => null);
+            const send = () => invokeAI({ operation: 'embed', kind: 'embedding', model: 'test:model' }, async () => { calls++; opts.provider?.(); return texts.map(() => new Float32Array(column!.dims).fill(0.1)); }, () => null);
+            if (opts.dropBetween) await send();
+            return send();
           } } });
       return { calls, ...await read() };
     };
-    return { pass };
+    return { pass, spend };
   }
   const dropped = () => driverError('CONNECTION_CLOSED');
 
@@ -107,9 +131,25 @@ for (const kind of testBackends()) describe(`a lost database connection [${kind}
     expect(await pass()).toEqual({ calls: 1, state: 'committed', error_code: null });
   });
 
-  for (const segmented of [false, true]) check(`drops in the checks right before the request are not charged either (${segmented ? 'segmented' : 'inline'} page)`, async engine => {
-    const { pass } = await embeddingEffect(engine, segmented);
+  for (const shape of ['inline', 'segmented'] as const) check(`drops in the checks right before the request are not charged either (${shape} page)`, async engine => {
+    const { pass } = await embeddingEffect(engine, shape);
     for (let i = 0; i < MAX_RATE_LIMIT_RETRIES + 2; i++) expect(await pass({ dropChecks: dropped })).toMatchObject({ calls: 0, state: 'queued' });
+    expect(await pass()).toEqual({ calls: 1, state: 'committed', error_code: null });
+  });
+
+  for (const shape of ['large', 'large-segmented'] as const) check(`an outage after the page's spend was reserved gives the reservation back each time (${shape} page)`, async engine => {
+    const { pass, spend } = await embeddingEffect(engine, shape);
+    for (let i = 0; i < MAX_RATE_LIMIT_RETRIES + 2; i++) {
+      expect(await pass({ outageAfterReserve: true })).toMatchObject({ calls: 0, state: 'queued' });
+      expect(await spend()).toEqual({ spent_usd: 0, reserved_usd: 0 });
+    }
+    expect(await pass()).toEqual({ calls: 1, state: 'committed', error_code: null });
+    expect((await spend()).spent_usd).toBeGreaterThan(0);
+  });
+
+  check('a drop between two requests of one page is charged and retried, never a refused budget', async engine => {
+    const { pass } = await embeddingEffect(engine, 'segmented');
+    expect(await pass({ dropBetween: dropped })).toMatchObject({ calls: 1, state: 'queued', error_code: 'embedding_storage_unavailable' });
     expect(await pass()).toEqual({ calls: 1, state: 'committed', error_code: null });
   });
 
