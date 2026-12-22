@@ -485,7 +485,7 @@ const get_backlinks: Operation = {
   mutating: false,
   idempotent: true,
   outputRedaction: 'retrieval',
-  description: `Links to a page, ≤${LINK_READ_REMOTE_DEFAULT_LIMIT}/call; group:"page" by referrer, newest first.`,
+  description: `Links to a page (≤${LINK_READ_REMOTE_DEFAULT_LIMIT} remote, ≤${LINK_READ_DEFAULT_LIMIT} local); group:"page" newest first.`,
   params: {
     slug: { type: 'string', description: 'Page slug.', required: true },
     status: STARTER_STATUS_PARAM,

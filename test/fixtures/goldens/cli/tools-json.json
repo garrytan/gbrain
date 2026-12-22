@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 362888,
-    "stdoutSha256": "6f04b103da12460d921907322a4513bd9c5113006dfa0a501f46a82cfd0219ab",
+    "stdoutBytes": 362892,
+    "stdoutSha256": "9fa55e1a78fa749e0ce82e4983d6263f962e68ac916513381d1c65c1e665f3ed",
     "toolNames": [
       "remember",
       "entity",
@@ -2837,7 +2837,7 @@
         "scope": "read"
       },
       {
-        "description": "Links to a page, ≤100/call; group:\"page\" by referrer, newest first.",
+        "description": "Links to a page (≤100 remote, ≤500 local); group:\"page\" newest first.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,

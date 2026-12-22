@@ -518,7 +518,7 @@
       },
       {
         "name": "get_backlinks",
-        "description": "Links to a page, ≤100/call; group:\"page\" by referrer, newest first.",
+        "description": "Links to a page, ≤500/call; group:\"page\" by referrer, newest first.",
         "scope": "read",
         "mutating": false,
         "input_schema": {

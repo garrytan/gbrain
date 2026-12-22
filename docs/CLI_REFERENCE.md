@@ -41,7 +41,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | Command | Flags | Summary |
 | --- | --- | --- |
 | `gbrain backfill` | — | v0.30.1: run a registered backfill (effective-date, ...) |
-| `gbrain backlinks` | `--all`, `--all-sources`, `--as-of`, `--cursor`, `--group`, `--limit`, `--slug`, `--source-id`, `--status`, `--type` | Links to a page, ≤100/call; group:"page" by referrer, newest first. |
+| `gbrain backlinks` | `--all`, `--all-sources`, `--as-of`, `--cursor`, `--group`, `--limit`, `--slug`, `--source-id`, `--status`, `--type` | Links to a page (≤100 remote, ≤500 local); group:"page" newest first. |
 | `gbrain backup` | — | Run `gbrain backup --help`. |
 | `gbrain batch` | — | Subcommands: status, pickup, release, allow — Opt-in Anthropic batches for atom extraction (half the per-token price) |
 | `gbrain beliefs` | — | Belief ledger coverage: enable, disable, status, reconcile, backfill |

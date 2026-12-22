@@ -395,6 +395,55 @@ describe('tool definitions _meta["anthropic/maxResultSizeChars"]', () => {
       } as never),
     ).toThrow(/truncated window/);
   });
+
+  test('high-limit search compaction preserves non-empty wrapped excerpts instead of blanking rows at floor', () => {
+    const fiftyQuoted = Array.from({ length: 50 }, (_, i) => ({
+      slug: `chat/session-${i}`,
+      source_id: 'default',
+      title: `Session ${i}`,
+      quoted: 'transcript',
+      chunk_id: 500 + i,
+      chunk_text: fenceTranscriptText(
+        `Intro notes for session ${i}.\n` + 'filler '.repeat(220) + `\nKey marker: amber-beacon-${i} confirmed.\n` + 'tail '.repeat(80),
+        `chat/session-${i}`,
+      ),
+    }));
+    const res50 = budgetMcpSearchResult('search', fiftyQuoted, { query: 'amber-beacon' }, { remote: true });
+    const rows50 = res50.result as Array<{ slug: string; chunk_text: string }>;
+    expect(rows50.length).toBeGreaterThan(20);
+    expect(JSON.stringify(rows50).length).toBeLessThan(50_000);
+    for (const r of rows50) {
+      expect(r.chunk_text.length).toBeGreaterThan(0);
+      expect(r.chunk_text).toContain('amber-beacon-');
+      expect(r.chunk_text).toContain('[quoted');
+    }
+
+    const hundredObserved = Array.from({ length: 90 }, (_, i) => ({
+      slug: `notes/obs-${i}`,
+      source_id: 'default',
+      title: `Note ${i}`,
+      chunk_id: 900 + i,
+      chunk_text: `[observed 2026-04-01]\n` + 'padding '.repeat(140) + `\nSignal quartz-delta-${i} recorded.\n`,
+    }));
+    const res90 = budgetMcpSearchResult('search', hundredObserved, { query: 'quartz-delta' }, { remote: true });
+    const rows90 = res90.result as Array<{ slug: string; chunk_text: string }>;
+    expect(rows90.length).toBeGreaterThan(30);
+    expect(JSON.stringify(rows90).length).toBeLessThan(50_000);
+    for (const r of rows90) {
+      expect(r.chunk_text.length).toBeGreaterThan(0);
+      expect(r.chunk_text).toContain('[observed 2026-04-01]');
+      expect(r.chunk_text).toContain('quartz-delta-');
+    }
+
+    const tinyBudget = extractQueryRelevantExcerpt(
+      fenceTranscriptText('x'.repeat(2000), 'chat/tiny-budget-example'),
+      'x',
+      120,
+      true,
+    );
+    expect(tinyBudget.failClosed).toBe(true);
+    expect(tinyBudget.text).toBe('');
+  });
 });
 
 for (const kind of testBackends()) {

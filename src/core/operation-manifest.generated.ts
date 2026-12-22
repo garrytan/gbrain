@@ -2475,7 +2475,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "mutating": false,
     "idempotent": true,
     "outputRedaction": "retrieval",
-    "description": "Links to a page, ≤100/call; group:\"page\" by referrer, newest first.",
+    "description": "Links to a page (≤100 remote, ≤500 local); group:\"page\" newest first.",
     "params": {
       "slug": {
         "type": "string",

@@ -24,6 +24,7 @@ export const MCP_COMPACT_TOTAL_MAX_CHARS = 49_500;
 export const MCP_SEARCH_INLINE_BODY_CHARS = 42_000;
 
 const MIN_EXCERPT_CHARS = 280;
+const MIN_INNER_EXCERPT_CHARS = 64;
 const SINGLE_HIT_MAX_EXCERPT_CHARS = 18_000;
 const MULTI_HIT_TOP_MAX_EXCERPT_CHARS = 7_500;
 const WINDOW_STRIDE_CHARS = 180;
@@ -214,7 +215,7 @@ function buildWindowedExcerpt(
   const primary = anchors[0]!;
   const ordered = [...anchors].sort((a, b) => a.center - b.center);
   const overhead = LEAD_OMISSION.length + TRAIL_OMISSION.length + (ordered.length - 1) * OMISSION.length;
-  const usable = Math.max(80, budget - overhead);
+  const usable = Math.max(40, budget - overhead);
   const perSpan = Math.floor(usable / ordered.length);
 
   const ranges: Array<{ start: number; end: number }> = [];
@@ -527,7 +528,7 @@ export function extractQueryRelevantExcerpt(
   const bodyOffset = open.length;
   const wrapperLen = bodyOffset + close.length;
   const available = maxTotalChars - wrapperLen;
-  if (available < MIN_EXCERPT_CHARS) return { text: '', compacted: true, failClosed: true };
+  if (available < MIN_INNER_EXCERPT_CHARS) return { text: '', compacted: true, failClosed: true };
   const innerBudget = available;
   if (rest.length <= innerBudget) return { text, compacted: false };
 

@@ -78,6 +78,7 @@ export const V5_TOOL_TEXT: Record<string, { description?: string; params: Record
     },
   },
   volunteer_context: { params: { source_ids: V5_SOURCE_IDS_DESC } },
+  get_backlinks: { description: 'Links to a page, ≤500/call; group:"page" by referrer, newest first.', params: {} },
   get_page: { params: { grep: 'Only the paragraphs containing this text (case-insensitive substring, not a regex), with line numbers and total_matches.', section: 'Only the section under this heading (case-insensitive, first match), with its heading_path.', context: 'Applies only with grep (ignored without it): paragraphs of context either side (default 1, max 5).' } },
   context_pack: {
     description: 'Core memory, budget-packed cards, open threads and hot facts for up to 8 entities, zero LLM. Call at session start and after compaction.',
