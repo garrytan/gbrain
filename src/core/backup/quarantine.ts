@@ -2,6 +2,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { BULK_CONFIG_EXCLUDED_WHERE } from '../config-snapshot.ts';
 import { parseSourceConfig } from '../sources-load.ts';
+import { settingsKeptOnRestore } from './restored-sources.ts';
 import { AgentInstallError, checkedRelativePath, confinedPath } from '../agent-install/state.ts';
 import { posix, win32 } from 'node:path';
 
@@ -57,6 +58,7 @@ export async function quarantineRestoredExecution(tx: BrainEngine, options: {
         ...(typeof config.federated === 'boolean' ? { federated: config.federated } : {}),
         ...(typeof config.strategy === 'string' ? { strategy: config.strategy } : {}),
         ...(config.qm_scope === true ? { qm_scope: true } : {}),
+        ...settingsKeptOnRestore(config),
         syncEnabled: false, restore_detached: options.restoreId,
       };
       await tx.executeRaw('UPDATE sources SET local_path = NULL, config = $1::text::jsonb WHERE id = $2', [JSON.stringify(detached), row.id]);
@@ -91,6 +93,7 @@ export async function quarantineRestoredExecution(tx: BrainEngine, options: {
     else await tx.executeRaw('UPDATE config SET value = $1 WHERE key = $2', [next, setting.key]);
     inventory.reconnect.push(`Database setting ${setting.key}: ${next === null ? 'detached' : paths.has(setting.key) ? 'rebased to restored managed files' : 'disabled'}; prior value retained in the private restore inventory.`);
   }
-  await tx.executeRaw('INSERT INTO config (key, value) VALUES ($1, $2)', [`restore.${options.restoreId}.detached_execution`, JSON.stringify(inventory)]);
+  // settings_kept tells this restore from the earlier ones that dropped the settings of settingsKeptOnRestore.
+  await tx.executeRaw('INSERT INTO config (key, value) VALUES ($1, $2)', [`restore.${options.restoreId}.detached_execution`, JSON.stringify({ ...inventory, settings_kept: true })]);
   return inventory;
 }

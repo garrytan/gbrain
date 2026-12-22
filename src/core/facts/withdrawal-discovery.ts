@@ -46,26 +46,11 @@ async function refuseAffected(engine: BrainEngine, sourceId: string, affected: S
 
 export function ambiguousFenceClaims(body: string): Array<{ claim: string; visibility: string | null }> {
   const claims: Array<{ claim: string; visibility: string | null }> = [];
-  for (const segment of ambiguousWithdrawalFenceSegments(body)) {
-    let sawHeader = false;
-    let claimIdx = 1;
-    let visIdx = 4;
-    for (const line of segment.split('\n')) {
-      const cells = parseRowCells(line);
-      if (!cells || isSeparatorRow(cells)) continue;
-      const lower = cells.map(c => c.trim().toLowerCase());
-      if (!sawHeader && !/^\d+$/.test(lower[0] ?? '') && lower.includes('claim') && lower.includes('kind')) {
-        sawHeader = true;
-        claimIdx = lower.indexOf('claim');
-        visIdx = lower.indexOf('visibility');
-        continue;
-      }
-      if (/^\d+$/.test(lower[0] ?? '')) sawHeader = true;
-      if (lower[claimIdx] === 'claim') continue;
-      const { text, struck } = stripStrikethrough((cells[claimIdx] ?? '').trim());
-      const rawVis = visIdx >= 0 ? cells[visIdx]?.toLowerCase() : undefined;
-      if (!struck && text) claims.push({ claim: text, visibility: rawVis && ['private', 'world'].includes(rawVis) ? rawVis : null });
-    }
+  for (const segment of ambiguousWithdrawalFenceSegments(body)) for (const line of segment.split('\n')) {
+    const cells = parseRowCells(line);
+    if (!cells || isSeparatorRow(cells) || cells[1]?.trim().toLowerCase() === 'claim') continue;
+    const { text, struck } = stripStrikethrough((cells[1] ?? '').trim());
+    if (!struck && text) claims.push({ claim: text, visibility: ['private', 'world'].includes(cells[4]?.toLowerCase()) ? cells[4].toLowerCase() : null });
   }
   return claims;
 }
@@ -188,6 +173,7 @@ export async function discoverWithdrawalTargets(engine: BrainEngine, sourceId: s
     }
     return rows;
   }));
+  // chunk-visibility-ok: a withdrawal must find every stored copy of the claim, staged and retired rows too; only page ids leave this file
   const chunkSql = (which: string) => `SELECT c.id,c.page_id,p.slug,c.chunk_text FROM content_chunks c JOIN pages p ON p.id=c.page_id
       WHERE p.source_id=$1 AND ${which}`;
   if (subjects !== null || keyed.some(k => k.norm === null)) for (let after = 0; ;) {
@@ -203,8 +189,10 @@ export async function discoverWithdrawalTargets(engine: BrainEngine, sourceId: s
     // One pass names the chunks that hold every token of a claim, then each is read and matched once. It covers all of a
     // small source's chunks, and only those a claim can sit in (claimChunkKeySql) on a large one. OFFSET 0 keeps each
     // lookup on its index, whatever the planner knows about the keys.
+    // chunk-visibility-ok: a withdrawal must find every stored copy of the claim, staged and retired rows too; only page ids leave this file
     const large = (await engine.executeRaw(`SELECT 1 FROM pages p CROSS JOIN LATERAL (SELECT 1 FROM content_chunks WHERE page_id=p.id OFFSET 0) c
       WHERE p.source_id=$1 OFFSET $2 LIMIT 1`, [sourceId, WITHDRAWAL_LIMITS.smallSourceChunks])).length > 0;
+    // chunk-visibility-ok: a withdrawal must find every stored copy of the claim, staged and retired rows too; only page ids leave this file
     const covered = large ? `(SELECT '' AS key UNION SELECT left(h.key,n)
         FROM jsonb_to_recordset($2::text::jsonb) k(norm text) CROSS JOIN LATERAL (SELECT ${claimKeySql('k.norm')} AS key) h CROSS JOIN LATERAL generate_series(1,length(h.key)) n) r
       CROSS JOIN LATERAL (SELECT id,page_id,chunk_text FROM content_chunks WHERE ${claimChunkKeySql('chunk_text')}=r.key OFFSET 0) c`
