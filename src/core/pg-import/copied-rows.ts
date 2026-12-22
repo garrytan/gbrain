@@ -14,18 +14,19 @@ const UUID = 2950;
 const keyColumns = (relation: ImportRelation): ImportColumn[] => relation.key.map(k => relation.columns.find(c => c.name === k)!);
 /** Numbers and uuids sort by their own type, so the primary key's index gives the order; everything else by the bytes of its text. */
 const native = (column: ImportColumn): boolean => NUMERIC.has(column.typeOid) || column.typeOid === UUID;
-const literal = (text: string): string => `'${text.replace(/'/g, "''")}'`;
 const orderOf = (column: ImportColumn): string => (native(column) ? quoteIdent(column.name) : `${quoteIdent(column.name)}::text COLLATE "C"`);
-const valueOf = (column: ImportColumn, value: string): string => `${literal(value)}::${native(column) ? column.type : 'text'}`;
 
-/** The SQL for the same order as `compareKeys`. */
+/**
+ * The SQL for the same order as `compareKeys`. A key is passed as the statement's parameters, because it can be private and the
+ * server logs the text of a statement that fails.
+ */
 export const keyOrder = (relation: ImportRelation): string => keyColumns(relation).map(orderOf).join(', ');
-export const keyAfter = (relation: ImportRelation, key: readonly string[]): string => {
+export const keyAfter = (relation: ImportRelation): string => {
   const columns = keyColumns(relation);
-  return `(${columns.map(orderOf).join(', ')}) > (${columns.map((c, i) => valueOf(c, key[i]!)).join(', ')})`;
+  return `(${columns.map(orderOf).join(', ')}) > (${columns.map((c, i) => `$${i + 1}::text${native(c) ? `::${c.type}` : ''}`).join(', ')})`;
 };
-export const keyEquals = (relation: ImportRelation, key: readonly string[]): string =>
-  keyColumns(relation).slice(0, key.length).map((c, i) => `${quoteIdent(c.name)} = ${literal(key[i]!)}::${c.type}`).join(' AND ');
+export const keyEquals = (relation: ImportRelation, length: number): string =>
+  keyColumns(relation).slice(0, length).map((c, i) => `${quoteIdent(c.name)} = $${i + 1}::text::${c.type}`).join(' AND ');
 
 /** A key that is only the start of another sorts before it. */
 export function compareKeys(relation: ImportRelation, a: readonly string[], b: readonly string[]): number {

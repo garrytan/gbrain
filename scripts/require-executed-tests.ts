@@ -11,13 +11,14 @@
  * Reads the receipts scripts/run-with-receipt.sh writes
  * (docs/TESTING.md#executed-test-receipts).
  *
- * Usage: bun scripts/require-executed-tests.ts <receipt-dir> <lane>
+ * Usage: bun scripts/require-executed-tests.ts <receipt-dir> <lane> [test-file...]
+ * Each test file named must have a test that passed: other files' tests do not make up for an empty or missing one.
  * Exit: 0 at least one test ran and every test passed; 1 otherwise; 2 usage.
  */
 import { existsSync } from 'node:fs';
 import { loadReceiptDir } from './ci-executed-counts.ts';
 
-export function executedProblems(dir: string, lane: string): string[] {
+export function executedProblems(dir: string, lane: string, files: readonly string[] = []): string[] {
   const receipts = existsSync(dir) ? loadReceiptDir(dir).filter(r => r.lane === lane) : [];
   if (!receipts.length) return [`no ${lane} receipt in ${dir}: the test step did not run`];
   const problems: string[] = [];
@@ -30,16 +31,18 @@ export function executedProblems(dir: string, lane: string): string[] {
     }
   }
   if (passed === 0) problems.unshift(`${lane} ran 0 tests`);
+  const ran = new Set(receipts.flatMap(r => r.cases.filter(c => c.status === 'pass').map(c => c.file)));
+  for (const file of files) if (!ran.has(file)) problems.push(`${file}: no test of this file passed`);
   return problems;
 }
 
 if (import.meta.main) {
-  const [dir, lane] = process.argv.slice(2);
+  const [dir, lane, ...files] = process.argv.slice(2);
   if (!dir || !lane) {
-    console.error('usage: bun scripts/require-executed-tests.ts <receipt-dir> <lane>');
+    console.error('usage: bun scripts/require-executed-tests.ts <receipt-dir> <lane> [test-file...]');
     process.exit(2);
   }
-  const problems = executedProblems(dir, lane);
+  const problems = executedProblems(dir, lane, files);
   if (problems.length) {
     console.error(`::error::${lane}: not every test ran and passed, so this run is not coverage`);
     for (const p of problems) console.error(`  ${p}`);

@@ -16,6 +16,8 @@ export interface DiffSide {
   rows(relation: string): AsyncIterable<{ key: readonly string[]; values: RowValues }> | Iterable<{ key: readonly string[]; values: RowValues }>;
   /** Whether this side knows that the row was deleted. */
   wasDeleted?(relation: string, key: readonly string[]): boolean;
+  /** Data next to these relations that no import copies, by name. */
+  notCopied?: readonly string[];
 }
 
 export type DifferenceKind =
@@ -33,12 +35,17 @@ export interface Difference {
   actual?: string;
 }
 export interface DiffReport {
-  /** `nothing_compared`: neither side had a row, which proves nothing. */
-  verdict: 'same' | 'different' | 'nothing_compared';
+  /**
+   * `copied_rows_same`: every row matches, but `notCopied` names data the import leaves out, which someone has to move by hand.
+   * `nothing_compared`: neither side had a row, which proves nothing.
+   */
+  verdict: 'same' | 'copied_rows_same' | 'different' | 'nothing_compared';
   engines: { expected: string; actual: string };
   rows: number;
   /** Relations compared in full, with a digest over every key and value. */
   relations: { relation: string; rows: number; sha256: string }[];
+  /** What either side names as not copied. */
+  notCopied: string[];
   first?: Difference;
 }
 
@@ -88,7 +95,7 @@ function compareValues(relation: ImportRelation, expected: RowValues, actual: Ro
 
 /** Stops at the first difference, in relation, key and column order. */
 export async function canonicalDiff(expected: DiffSide, actual: DiffSide): Promise<DiffReport> {
-  const report: DiffReport = { verdict: 'different', engines: { expected: expected.engine, actual: actual.engine }, rows: 0, relations: [] };
+  const report: DiffReport = { verdict: 'different', engines: { expected: expected.engine, actual: actual.engine }, rows: 0, relations: [], notCopied: [...new Set([...expected.notCopied ?? [], ...actual.notCopied ?? []])].sort() };
   const [wanted, found] = [expected, actual].map(side => new Map(side.relations.map(r => [r.relation, r]))) as [Map<string, ImportRelation>, Map<string, ImportRelation>];
   for (const relation of [...new Set([...wanted.keys(), ...found.keys()])].sort()) {
     const [want, have] = [wanted.get(relation), found.get(relation)];
@@ -119,7 +126,7 @@ export async function canonicalDiff(expected: DiffSide, actual: DiffSide): Promi
       await right.close();
     }
   }
-  return { ...report, verdict: report.rows ? 'same' : 'nothing_compared' };
+  return { ...report, verdict: !report.rows ? 'nothing_compared' : report.notCopied.length ? 'copied_rows_same' : 'same' };
 }
 
 type Rows = ReturnType<DiffSide['rows']>;
@@ -146,5 +153,6 @@ export async function bundleSide(bundle: ImportBundle): Promise<DiffSide> {
   return {
     engine: 'import bundle', relations: state.plan.relations,
     rows: relation => bundle.rows(relation), wasDeleted: (relation, key) => bundle.wasDeleted(relation, key),
+    notCopied: bundle.end()!.notCopied,
   };
 }

@@ -6,10 +6,10 @@
  * A sealed bundle holds no text of a row that was deleted or changed. `secure_delete` overwrites most of it at once, but
  * SQLite can leave a copy in the unused part of a page when it moves rows between pages, and the progress of the copy names
  * keys. So `complete` drops that progress, and `seal` rewrites the file from its live rows. That takes up to the bundle's size again
- * in the temporary directory, and once more beside the bundle.
+ * in the temporary directory, and once more beside the bundle; `seal` checks for both before it starts.
  */
 import { Database } from 'bun:sqlite';
-import { chmodSync, existsSync, lstatSync, mkdirSync } from 'node:fs';
+import { accessSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, statfsSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
 import {
   decodeKey, describeKey, encodeKey, hashKey, ImportError,
@@ -21,11 +21,17 @@ const PAGE_ROWS = 500;
 
 export interface BundleRow { key: string[]; keyBytes: Buffer; values: (string | null)[] }
 
+const freeBytesIn = (dir: string): number => { const { bavail, bsize } = statfsSync(dir); return bavail * bsize; };
+/** Where SQLite puts temporary files: the first of these that is a directory it can write to. */
+const sqliteTemporaryDirectory = (): string => [process.env.SQLITE_TMPDIR, process.env.TMPDIR, '/var/tmp', '/usr/tmp', '/tmp'].find(dir => {
+  try { accessSync(dir!, constants.W_OK | constants.X_OK); return statSync(dir!).isDirectory(); } catch { return false; /* silent-read-ok: SQLite passes over it too */ }
+}) ?? '.';
+
 export class ImportBundle implements ImportDestination {
   private readonly ids = new Map<string, number>();
   private readonly relations = new Map<string, ImportRelation>();
 
-  private constructor(private readonly db: Database) { this.loadRelations(); }
+  private constructor(private readonly db: Database, private readonly path: string) { this.loadRelations(); }
 
   /** Opens the bundle file, creating an empty one. One process at a time: the file stays locked until `close`. */
   static open(path: string): ImportBundle {
@@ -53,7 +59,7 @@ export class ImportBundle implements ImportDestination {
         db.run('CREATE TABLE deleted (relation INTEGER NOT NULL, key_sha256 BLOB NOT NULL, PRIMARY KEY (relation, key_sha256)) WITHOUT ROWID');
         db.run(`PRAGMA user_version = ${BUNDLE_VERSION}`);
       }).immediate();
-      return new ImportBundle(db);
+      return new ImportBundle(db, path);
     } catch (error) {
       db.close();
       const code = (error as { code?: string }).code ?? '';
@@ -126,11 +132,23 @@ export class ImportBundle implements ImportDestination {
     })();
   }
 
-  async seal(): Promise<void> {
+  async seal(freeBytes: (dir: string) => number = freeBytesIn): Promise<void> {
     if (this.meta('phase') !== 'complete') throw new ImportError('bundle_invalid', 'the bundle holds no complete import');
     if (this.sealed) return;
+    this.checkSpace(freeBytes);
     this.db.run('VACUUM');
     this.setMeta('sealed', '1');
+  }
+
+  /** The rewrite puts the new file in SQLite's temporary directory, and every old page in the journal beside the bundle. */
+  private checkSpace(freeBytes: (dir: string) => number): void {
+    const { pages, free, size } = this.db.query('SELECT page_count AS pages, freelist_count AS free, page_size AS size FROM pragma_page_count, pragma_freelist_count, pragma_page_size').get() as { pages: number; free: number; size: number };
+    const [temporary, beside] = [sqliteTemporaryDirectory(), dirname(this.path)];
+    const [rewritten, journal] = [(pages - free) * size, pages * (size + 8)];
+    const needs = statSync(temporary).dev === statSync(beside).dev ? [{ dir: beside, bytes: rewritten + journal }] : [{ dir: temporary, bytes: rewritten }, { dir: beside, bytes: journal }];
+    const short = needs.map(({ dir, bytes }) => ({ dir, bytes, missing: bytes - freeBytes(dir) })).filter(n => n.missing > 0);
+    if (!short.length) return;
+    throw new ImportError('disk_full', `every row is copied, but the last step rewrites the bundle and ${short.map(n => `needs ${n.bytes} bytes free in ${n.dir}, ${n.missing} more than there are`).join(', and ')}; free the space and finish again`);
   }
 
   get sealed(): boolean { return this.meta('sealed') !== null; }

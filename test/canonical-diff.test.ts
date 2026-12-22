@@ -4,7 +4,7 @@
  */
 import { createHash } from 'node:crypto';
 import { Database } from 'bun:sqlite';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, test } from 'bun:test';
@@ -91,7 +91,7 @@ describe('canonical diff', () => {
       const left = () => (readFileSync(path, 'latin1').match(/marker-\d+-end/g) ?? []).filter(marker => markers.has(marker)).length;
       await bundle.apply(ops, '0/2');
       const before = left();
-      await bundle.complete({ sequences: [], floors: {} });
+      await bundle.complete({ sequences: [], floors: {}, notCopied: [] });
       await bundle.seal();
       expect({ before: before > 0, after: left() }).toEqual({ before: true, after: 0 });
       expect(new Map([...bundle.rows('access_groups')].map(r => [r.key[0]!, r.values[1]!]))).toEqual(new Map(live.map(r => [r.key, r.value])));
@@ -114,7 +114,7 @@ describe('canonical diff', () => {
       await bundle.apply([{ kind: 'reread', relation, key: ['gone-reread'], rows: [{ key: ['gone-reread'], values: ['gone-reread', 'v'] }], snapshot: '3:3:' }], '0/2');
       await bundle.apply(['gone-boundary', 'gone-reread'].map(key => ({ kind: 'delete', relation, key: [key] })), '0/3');
       await expect(bundle.seal()).rejects.toMatchObject({ code: 'bundle_invalid' });
-      await bundle.complete({ sequences: [], floors: {} });
+      await bundle.complete({ sequences: [], floors: {}, notCopied: [] });
       await bundle.seal();
       expect(readFileSync(path, 'latin1')).not.toContain('gone-');
       bundle.close();
@@ -134,6 +134,34 @@ describe('canonical diff', () => {
       expect(readFileSync(path, 'latin1')).not.toContain('gone-');
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('a bundle whose final rewrite has no room says how much is missing, stays unsealed and can be sealed later', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pg17-bundle-'));
+    const bundle = ImportBundle.open(join(dir, 'import.sqlite'));
+    try {
+      await bundle.begin({ source: { systemIdentifier: '1', database: 'd', brainId: 'b', schemaVersion: 1, serverVersion: 170000 }, slot: 's', publication: 's', relations: [GROUPS] });
+      await bundle.opened('0/1');
+      await bundle.writeBase('access_groups', [{ key: ['a'], values: ['a', 'x'.repeat(100_000)] }], { through: null, snapshot: '1:1:' });
+      await bundle.complete({ sequences: [], floors: {}, notCopied: [] });
+      const refused = await bundle.seal(() => 1000).catch(e => e as Error & { code: string });
+      expect(refused).toMatchObject({ code: 'disk_full' });
+      const [, needed, missing] = /needs (\d+) bytes free in \S+, (\d+) more than there are/.exec(refused!.message)!;
+      expect({ enough: Number(needed) >= statSync(join(dir, 'import.sqlite')).size, missing: Number(missing) }).toEqual({ enough: true, missing: Number(needed) - 1000 });
+      expect(bundle.sealed).toBe(false);
+      await bundle.seal();
+      expect((await canonicalDiff(await bundleSide(bundle), await bundleSide(bundle))).verdict).toBe('same');
+    } finally {
+      bundle.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('equal rows are not called the same when either side names data that is not copied', async () => {
+    for (const [expected, actual] of [[['table other.t'], undefined], [undefined, ['table other.t']]] as const) {
+      const { verdict, notCopied } = await canonicalDiff(side(base(), { notCopied: expected }), side(base(), { notCopied: actual }));
+      expect({ verdict, notCopied }).toEqual({ verdict: 'copied_rows_same', notCopied: ['table other.t'] });
     }
   });
 

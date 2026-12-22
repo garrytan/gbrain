@@ -13,6 +13,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, te
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { inspect } from 'node:util';
 import postgres from '#postgres';
 import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -122,7 +123,7 @@ describe.skipIf(!SERVER)('import of a PostgreSQL 17 brain in use', () => {
     load.truncate = false;
     await reader.copyBase();
     load.truncate = true;
-    expect({ relations: Object.keys(relations).length, pages: relations.pages! >= 60, chunks: relations.content_chunks! >= 60 }).toEqual({ relations: 182, pages: true, chunks: true });
+    expect({ relations: Object.keys(relations).length, pages: relations.pages! >= 60, chunks: relations.content_chunks! >= 60 }).toEqual({ relations: 185, pages: true, chunks: true });
 
     const world: World = { engine, config: { engine: 'postgres', embedding_disabled: true } as GBrainConfig, remotes: [], auth: new Map(), observations: new Map() };
     try {
@@ -133,6 +134,9 @@ describe.skipIf(!SERVER)('import of a PostgreSQL 17 brain in use', () => {
     } finally {
       await disposePersistenceConsumer(engine);
     }
+    const [from, to] = await engine.executeRaw<{ id: number }>('SELECT id FROM content_chunks ORDER BY id LIMIT 2') as [{ id: number }, { id: number }];
+    await engine.executeRaw("INSERT INTO code_edges_chunk (from_chunk_id, to_chunk_id, from_symbol_qualified, to_symbol_qualified, edge_type) VALUES ($1, $2, 'a.one', 'b.two', 'calls')", [from.id, to.id]);
+    await engine.executeRaw("INSERT INTO code_edges_symbol (from_chunk_id, from_symbol_qualified, to_symbol_qualified, edge_type) VALUES ($1, 'a.one', 'c.three', 'calls')", [from.id]);
     await load.run(150);
     expect(await reader.catchUp()).toBeGreaterThan(150);
     await load.run(40);
@@ -141,10 +145,11 @@ describe.skipIf(!SERVER)('import of a PostgreSQL 17 brain in use', () => {
     const report = await compare(url, bundle);
     expect(summary(report)).toEqual(SAME);
     expect(report.engines).toEqual({ expected: expect.stringMatching(/^PostgreSQL 17\./), actual: 'import bundle' });
-    expect({ relations: report.relations.length, rows: report.rows > 300 }).toEqual({ relations: 182, rows: true });
+    expect({ relations: report.relations.length, rows: report.rows > 300 }).toEqual({ relations: 185, rows: true });
     for (const kind of ['insert', 'edit', 'rename', 'soft_delete', 'purge', 'access', 'embed', 'key_change', 'rolled_back', 'truncate']) expect({ kind, ran: (load.counts[kind] ?? 0) > 0 }).toEqual({ kind, ran: true });
     expectPurged(bundlePath, load);
     expect([...bundle.rows('pages')].some(r => r.values.some(v => v?.includes('Written through the write path.')))).toBe(true);
+    expect(['code_edges_chunk', 'code_edges_symbol', 'git_canonical_brain'].filter(t => [...bundle.rows(t)].length === 0)).toEqual([]);
     const settings = [...bundle.rows('config')].map(r => r.key[0]);
     expect({ empty: settings[0], version: settings.includes('version') }).toEqual({ empty: '', version: false });
 
@@ -470,7 +475,7 @@ describe.skipIf(!SERVER)('import of a PostgreSQL 17 brain in use', () => {
   }
 
   const KILLS: [event: ReaderEvent['kind'], count: number][] = [
-    ['slot_created', 1], ['base_batch', 1], ['base_batch', 15], ['relation_done', 1], ['relation_done', 110], ['relation_done', 182],
+    ['slot_created', 1], ['base_batch', 1], ['base_batch', 15], ['relation_done', 1], ['relation_done', 110], ['relation_done', 185],
     ['batch_applied', 1], ['batch_applied', 4], ['slot_advanced', 1], ['slot_advanced', 3], ['completed', 1],
   ];
   test.each(KILLS)('SIGKILL at %s number %i loses nothing and repeats nothing', async (event, count) => {
@@ -511,8 +516,8 @@ describe.skipIf(!SERVER)('import of a PostgreSQL 17 brain in use', () => {
       await writer;
     }
     console.log(`killed at: ${phases.join(' ')}; source transactions: ${JSON.stringify(s.load.counts)}; seed ${SEED}`);
-    expect(phases).toContain('open/182');
-    expect(phases.filter(p => p !== 'open/182').length).toBeGreaterThan(3);
+    expect(phases).toContain('open/185');
+    expect(phases.filter(p => p !== 'open/185').length).toBeGreaterThan(3);
     await finishAndCompare(s);
   });
 
@@ -539,6 +544,43 @@ describe.skipIf(!SERVER)('import of a PostgreSQL 17 brain in use', () => {
       await moved.load.run(5);
       await moved.engine.executeRaw('SELECT pg_replication_slot_advance($1, pg_current_wal_flush_lsn())', [moved.slot]);
       await expect(Pg17SourceReader.open(moved.url, moved.bundle)).rejects.toMatchObject(refusal('slot_ahead_of_destination'));
+    });
+
+    test('a slot that another import moved after its position was checked and before it was read', async () => {
+      const s = await copied();
+      // A run that stored a batch and died before it moved the slot: the next one moves it first, then reads.
+      await s.load.run(5);
+      const died = await openReader(s.url, s.bundle, { onEvent: event => { if (event.kind === 'batch_applied') throw new Error('the process ran into trouble'); } });
+      await expect(died.catchUp()).rejects.toMatchObject(refusal('interrupted'));
+      await s.load.run(5);
+      const [{ lsn }] = await s.engine.executeRaw<{ lsn: string }>('SELECT pg_current_wal_flush_lsn()::text AS lsn') as [{ lsn: string }];
+      let moved = false;
+      const reader = await openReader(s.url, s.bundle, { onEvent: async event => {
+        if (event.kind !== 'slot_advanced' || moved) return;
+        moved = true;
+        await s.engine.executeRaw('SELECT pg_replication_slot_advance($1, $2::text::pg_lsn)', [s.slot, lsn]);
+      } });
+      await expect(reader.catchUp()).rejects.toMatchObject(refusal('slot_ahead_of_destination'));
+      expect(moved).toBe(true);
+    });
+
+    test('a database URL it cannot read and a version that is not a number, without repeating either', async () => {
+      const s = await source();
+      const bundle = openBundle(s.bundlePath);
+      for (const attempt of [() => Pg17SourceReader.open('postgresql://u:pass#word@127.0.0.1:x/d', bundle), () => withPostgresSide('postgresql://u:pass#word@127.0.0.1:x/d', async () => null)]) {
+        const error = await attempt().then(() => null, (e: Error) => e);
+        expect(error).toMatchObject(refusal('invalid_url'));
+        expect(inspect(error, { depth: 9, showHidden: true })).not.toContain('pass#word');
+      }
+      await s.engine.executeRaw("UPDATE config SET value = 'private-setting' WHERE key = 'version'");
+      const error = await Pg17SourceReader.open(s.url, bundle).then(() => null, (e: Error) => e);
+      expect(error).toMatchObject(refusal('schema_version_mismatch'));
+      expect(error!.message).not.toContain('private-setting');
+      const later = await copied();
+      await later.engine.executeRaw("UPDATE config SET value = 'private-setting' WHERE key = 'version'");
+      const changed = await Pg17SourceReader.open(later.url, later.bundle).then(() => null, (e: Error) => e);
+      expect(changed).toMatchObject(refusal('schema_changed'));
+      expect(changed!.message).not.toContain('private-setting');
     });
 
     test('a publication that lost a table, a kind of change or rows, also when it was put back', async () => {
@@ -575,6 +617,25 @@ describe.skipIf(!SERVER)('import of a PostgreSQL 17 brain in use', () => {
       await later.engine.executeRaw('DROP TABLE from_elsewhere');
       await reader.finish();
       expect(summary(await compare(later.url, later.bundle))).toEqual(SAME);
+    });
+
+    test('a copied table with a child table, whose rows would count as its own', async () => {
+      const s = await source();
+      await s.engine.executeRaw('CREATE SCHEMA elsewhere');
+      await s.engine.executeRaw('CREATE TABLE elsewhere.more_config () INHERITS (public.config)');
+      await expect(Pg17SourceReader.open(s.url, openBundle(s.bundlePath))).rejects.toMatchObject({ ...refusal('table_not_replicable'), message: expect.stringContaining('config shares its rows with elsewhere.more_config') });
+      await expectNothingLeft(s.engine);
+    });
+
+    test('a copied table whose definition was written again, and says what to do', async () => {
+      for (const again of ['VACUUM FULL', 'ALTER']) {
+        const s = await copied();
+        // VACUUM FULL writes the columns again only where one was added with a default after the table was made.
+        const [grown] = await s.engine.executeRaw<{ name: string }>(`SELECT attrelid::regclass::text AS name FROM pg_attribute
+          WHERE atthasmissing AND attrelid::regclass::text = ANY($1::text[]) ORDER BY 1 LIMIT 1`, [(await s.bundle.state())!.plan.relations.map(r => r.relation)]);
+        await s.engine.executeRaw(again === 'ALTER' ? 'ALTER TABLE tags ALTER COLUMN tag SET STATISTICS 200' : `VACUUM FULL ${grown!.name}`);
+        await expect(Pg17SourceReader.open(s.url, s.bundle)).rejects.toMatchObject({ ...refusal('schema_changed'), message: expect.stringContaining('discard this import, start a new one') });
+      }
     });
 
     test('a column added, resized or rewritten during the import, with or without later writes', async () => {
@@ -692,6 +753,7 @@ describe.skipIf(!SERVER)('import of a PostgreSQL 17 brain in use', () => {
       ['ownership but no REPLICATION', '', create, 'self', ['REPLICATION attribute']],
       ['ownership but no CREATE', 'REPLICATION', () => [], 'self', ['CREATE on the database']],
       ['a policy forced on the owner', 'REPLICATION', (r, d) => [...create(r, d), 'ALTER TABLE pages FORCE ROW LEVEL SECURITY'], 'self', ['row-level security, as the owner of a table without FORCE ROW LEVEL SECURITY or with BYPASSRLS: pages']],
+      ['one sequence it may not read', 'REPLICATION', (r, d) => [...create(r, d), `REVOKE SELECT ON SEQUENCE pages_id_seq FROM ${r}`], 'self', ['SELECT on pages_id_seq']],
       ['one table it may not read', 'REPLICATION', (r, d) => [...create(r, d), `REVOKE SELECT ON page_versions FROM ${r}`], 'self', ['SELECT on page_versions']],
     ];
     test.each(REFUSED)('is refused with %s, and the error names what is missing', async (_name, attributes, grants, owner, missing) => {
@@ -767,6 +829,40 @@ describe.skipIf(!SERVER)('import of a PostgreSQL 17 brain in use', () => {
       }
     });
 
+    test('the same names and statements, when a killed start is resumed by a role that lost its rights', async () => {
+      const s = await source();
+      expect(await (await child(s, ['slot_created', '1'])).ended).toMatchObject({ signal: 'SIGKILL' });
+      const bundle = openBundle(s.bundlePath);
+      expect((await bundle.state())!.phase).toBe('starting');
+      const role = `import_test_${crypto.randomUUID().slice(0, 8)}`;
+      const admin = postgres(SERVER!, { max: 1, prepare: false });
+      try {
+        await admin.unsafe(`CREATE ROLE ${role} LOGIN PASSWORD 'synthetic' NOREPLICATION IN ROLE pg_read_all_data`);
+        const url = new URL(s.url);
+        [url.username, url.password] = [role, 'synthetic'];
+        await s.engine.executeRaw(`GRANT EXECUTE ON FUNCTION pg_control_system() TO ${role}`);
+        const error = await Pg17SourceReader.open(url.toString(), bundle).then(() => null, (e: ImportError) => e);
+        expect(error).toMatchObject(refusal('missing_rights'));
+        await expectNamedAndRemovable(s, error);
+      } finally {
+        await s.engine.executeRaw(`DROP OWNED BY ${role}`);
+        await admin.unsafe(`DROP ROLE ${role}`);
+        await admin.end();
+      }
+    });
+
+    test('nothing, when an import that was cut short after its last row is opened again', async () => {
+      const s = await source();
+      const bundle = openBundle(s.bundlePath);
+      const cut = await openReader(s.url, bundle, { onEvent: event => { if (event.kind === 'completed') throw new Error('the process ran into trouble'); } });
+      await cut.copyBase();
+      await expect(cut.finish()).rejects.toMatchObject(refusal('interrupted'));
+      expect({ phase: (await bundle.state())!.phase, sealed: bundle.sealed }).toEqual({ phase: 'complete', sealed: false });
+      await openReader(s.url, bundle);
+      await expectNothingLeft(s.engine);
+      expect(summary(await compare(s.url, bundle))).toEqual(SAME);
+    });
+
     test('the same names and statements, when a later step is refused', async () => {
       const s = await source();
       const bundle = openBundle(s.bundlePath);
@@ -779,6 +875,54 @@ describe.skipIf(!SERVER)('import of a PostgreSQL 17 brain in use', () => {
       const gone = await Pg17SourceReader.open(s.url, bundle).then(() => null, (e: ImportError) => e);
       expect({ code: gone!.code, remains: gone!.remains }).toEqual({ code: 'slot_lost', remains: undefined });
     });
+  });
+
+  test('text arrives whole through a connection that asks for another encoding', async () => {
+    const { url, engine, bundlePath } = await source();
+    await engine.executeRaw("INSERT INTO config (key, value) VALUES ('clé', 'café \\ 茶')");
+    const other = new URL(url);
+    other.searchParams.set('client_encoding', 'LATIN1');
+    other.searchParams.set('standard_conforming_strings', 'off');
+    const bundle = openBundle(bundlePath);
+    const reader = await openReader(other.toString(), bundle);
+    await reader.copyBase();
+    await engine.executeRaw("UPDATE config SET value = value || ' ü' WHERE key = 'clé'");
+    await reader.finish();
+    expect([...bundle.rows('config')].find(r => r.key[0] === 'clé')!.values).toContain('café \\ 茶 ü');
+    expect(summary(await compare(url, bundle))).toEqual(SAME);
+    expect(summary(await compare(other.toString(), bundle))).toEqual(SAME);
+  });
+
+  test('a comparison holds off a TRUNCATE that would empty a table under its snapshot', async () => {
+    const { url, load, bundlePath } = await source();
+    const bundle = openBundle(bundlePath);
+    const reader = await openReader(url, bundle);
+    await reader.copyBase();
+    await reader.finish();
+    await load.sql`INSERT INTO context_volunteer_events(session_id, source_id, slug, match_arm, confidence, rationale) VALUES ('late', 'default', 'x', 'alias', 0.5, 'late')`;
+    const actual = await bundleSide(bundle);
+    const report = await withPostgresSide(url, async side => {
+      await expect(load.sql.begin(async tx => { await tx`SET LOCAL lock_timeout = '300ms'`; await tx`TRUNCATE context_volunteer_events`; })).rejects.toMatchObject({ code: '55P03' });
+      return canonicalDiff(side, actual);
+    });
+    expect(report.first).toMatchObject({ relation: 'context_volunteer_events', kind: 'missing_row' });
+  });
+
+  test('data the import leaves out is named in the bundle and keeps a comparison from saying the same', async () => {
+    const { url, engine, bundlePath } = await source();
+    const bundle = openBundle(bundlePath);
+    const reader = await openReader(url, bundle);
+    await reader.copyBase();
+    for (const create of [
+      'CREATE SCHEMA elsewhere', 'CREATE TABLE elsewhere.notes (id SERIAL PRIMARY KEY)', 'CREATE SEQUENCE loose_seq',
+      'CREATE MATERIALIZED VIEW page_titles AS SELECT id, title FROM pages', 'CREATE VIEW plain_view AS SELECT id FROM pages',
+    ]) await engine.executeRaw(create);
+    await engine.executeRaw("SELECT lo_from_bytea(0, 'x')");
+    await reader.finish();
+    const notCopied = ['large objects: 1', 'materialized view public.page_titles', 'sequence public.loose_seq', 'table elsewhere.notes'];
+    expect(bundle.end()!.notCopied).toEqual(notCopied);
+    const report = await compare(url, bundle);
+    expect({ ...summary(report), notCopied: report.notCopied }).toEqual({ verdict: 'copied_rows_same', first: undefined, notCopied });
   });
 
   test('the diff names each fault put into a finished import', async () => {

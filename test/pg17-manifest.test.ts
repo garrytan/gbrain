@@ -42,13 +42,22 @@ describe('import table manifest', () => {
       rebuildableSkipped: count(e => e.disposition === 'rebuildable' && !e.copied),
       retired: count(e => e.disposition === 'retired' && !e.copied),
       postgres: count(e => e.engines.postgres), pglite: count(e => e.engines.pglite), all: IMPORT_MANIFEST.length,
-    }).toEqual({ authoritative: 173, rebuildableCopied: 9, rebuildableSkipped: 13, retired: 19, postgres: 212, pglite: 212, all: 214 });
+    }).toEqual({ authoritative: 176, rebuildableCopied: 9, rebuildableSkipped: 11, retired: 18, postgres: 212, pglite: 212, all: 214 });
     expect(IMPORT_MANIFEST.filter(e => FLOOR_TABLES.some(t => t === e.table)).map(e => e.copied)).toEqual(FLOOR_TABLES.map(() => false));
   });
 
   test('covers exactly the tables the graduation inventory names, and skips no access table but the one-time sign-in codes', () => {
     expect(IMPORT_MANIFEST.map(e => e.table)).toEqual(GRADUATION_INVENTORY.entries.filter(e => e.kind === 'table').map(e => e.relation).sort());
     expect(IMPORT_MANIFEST.filter(e => e.security && !e.copied).map(e => e.table)).toEqual(['oauth_codes']);
+  });
+
+  test('copies all user data and security state the inventory carries, and skips only these operational tables of it', () => {
+    const copied = new Map(IMPORT_MANIFEST.map(e => [e.table, e.copied]));
+    const kept = GRADUATION_INVENTORY.entries.filter(e => e.kind === 'table' && (e.class === 'carry' || e.class === 'rebind'));
+    expect(kept.filter(e => !copied.get(e.relation)).map(e => [e.relation, e.lossKind]).sort()).toEqual([
+      'extract_rollup_7d', 'mention_gazetteer_entries', 'mention_index_status', 'page_facts_reconcile', 'page_generation_clock', 'page_mention_state',
+      'page_projection_jobs', 'page_write_guards', 'persistence_counters', 'persistence_writer_protocols',
+    ].map(name => [name, 'operational']));
   });
 
   test('covers a fresh schema on each engine', async () => {

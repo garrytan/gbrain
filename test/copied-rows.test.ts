@@ -27,8 +27,8 @@ describe('rows copied under several snapshots', () => {
 
   test('the SQL asks for the same order and quotes what it is given', () => {
     expect(keyOrder(TEXTS)).toBe('"a"::text COLLATE "C", "n"');
-    expect(keyAfter(TEXTS, ["it's", '4'])).toBe(`("a"::text COLLATE "C", "n") > ('it''s'::text, '4'::integer)`);
-    expect(keyEquals(GENERATED, ['5'])).toBe(`"page" = '5'::integer`);
+    expect(keyAfter(TEXTS)).toBe('("a"::text COLLATE "C", "n") > ($1::text, $2::text::integer)');
+    expect(keyEquals(GENERATED, 1)).toBe('"page" = $1::text::integer');
   });
 
   test('a key belongs to the first range that reaches it, unless its row was read again', () => {

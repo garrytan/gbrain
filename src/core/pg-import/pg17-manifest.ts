@@ -7,6 +7,9 @@
  * - rebuildable, copied: derived rows that cost money to recreate (embeddings, model answers).
  * - rebuildable, skipped: derived rows the target recreates from the copied ones.
  * - retired, skipped: locks, leases, planner and migration bookkeeping of the SQL engines.
+ *
+ * Everything the inventory carries between the SQL engines as user data or security state is copied here too. Some operational
+ * tables it carries are skipped: an SQL engine takes over the other's watermarks, counters and locks, a different engine starts its own.
  */
 import { GRADUATION_INVENTORY } from '../persistence/graduation-inventory.ts';
 
@@ -26,12 +29,12 @@ const AUTHORITATIVE = `
   access_group_members access_groups access_handovers access_member_links access_member_sources access_members access_pending_coverage
   access_policy_migrations access_policy_revisions access_policy_state access_read_log access_rules access_tokens action_intents belief_commit_marks
   belief_events belief_page_lifetimes belief_redactions belief_retier_manifest budget_ledger calibration_profiles chat_usage_log
-  chronicle_judge_reservations chronicle_page_state config context_volunteer_events conversation_publication_clock core_edit_notices
+  chronicle_judge_reservations chronicle_page_state code_edges_chunk code_edges_symbol config context_volunteer_events conversation_publication_clock core_edit_notices
   decide_calibrations decide_proposals decide_review_proposals decide_review_queue decide_spend decide_state decide_sweep_deferred decision_receipts
   derivation_inputs derived_generation_activations derived_generation_attempts derived_generation_items derived_generation_valve derived_generations
   dream_synthesis_completions drift_decisions entity_identities entity_identity_reviews episode_enrollments episode_evidence episode_replay_seals
   episode_source_cleanup_claims eval_candidates eval_capture_failures eval_contradictions_runs eval_takes_quality_runs fact_purges
-  fact_relink_attempts fact_withdrawals facts files guest_marks guest_promotions guest_sources ingest_applied_captures ingest_log learning_items
+  fact_relink_attempts fact_withdrawals facts files git_canonical_brain guest_marks guest_promotions guest_sources ingest_applied_captures ingest_log learning_items
   link_edge_proposals link_relationships link_transitions links loop_suppressions mcp_request_log mcp_request_log_rollup mcp_spend_log
   mcp_spend_reservations memory_proposals migration_impact_log minion_attachments minion_budget_log minion_inbox minion_jobs minion_lease_pressure_log
   minion_self_fix_log model_batch_attempts model_batch_items model_batch_source_grants model_batches needs_rederive oauth_clients oauth_grant_audit
@@ -53,12 +56,12 @@ const REBUILDABLE_COPIED = `
   page_segment_derivations people_candidate_labels take_grade_cache`;
 
 const REBUILDABLE_SKIPPED = `
-  chunk_fts code_edges_chunk code_edges_symbol code_traversal_cache extract_rollup_7d mention_gazetteer_entries mention_index_status
+  chunk_fts code_traversal_cache extract_rollup_7d mention_gazetteer_entries mention_index_status
   page_facts_reconcile page_generation_clock page_mention_state page_projection_jobs page_view_digests query_cache`;
 
 const RETIRED = `
   budget_reservations engine_writer_coverage_gaps engine_writer_observations engine_writer_sessions file_migration_ledger gbrain_cycle_locks
-  git_canonical_brain oauth_codes page_write_guards persistence_consumers persistence_counters persistence_graduation persistence_writer_protocols
+  oauth_codes page_write_guards persistence_consumers persistence_counters persistence_graduation persistence_writer_protocols
   planner_stats_deltas planner_stats_state subagent_rate_leases sync_notifier_leases sync_notifier_sources trust_policy_state`;
 
 /** Skipped tables whose rows still set a lower bound on the target: the reader records them once, at the end. */

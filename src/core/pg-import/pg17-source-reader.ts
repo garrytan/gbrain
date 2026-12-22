@@ -2,7 +2,7 @@
  * Reads a whole PostgreSQL 17 brain into an ImportDestination while the brain stays in use: a base copy of every copied
  * table (pg17-manifest.ts), then every change committed since, in commit order, from a logical replication slot.
  *
- *   const reader = await Pg17SourceReader.open(url, destination);   // starts or resumes
+ *   const reader = await Pg17SourceReader.open(url, destination);   // starts or resumes, and ends a finish that was cut short
  *   await reader.copyBase();
  *   await reader.catchUp();      // repeat while the brain is in use
  *   await reader.finish();       // once every writer has stopped
@@ -14,8 +14,17 @@
  * - The destination stores a batch of rows with how far they reach, and a batch of changes with its position. The slot moves
  *   only after that.
  *
+ * Errors never hold a row's text. A source that logs every statement also logs the keys a resumed copy asks for, as it logs the
+ * brain's own writes.
+ *
  * The slot keeps WAL on the source until `finish` or `discard` drops it. A start that fails removes it at once; a later
  * failure keeps it so the import can go on, and the error says what is on the source and how to remove it.
+ *
+ * Only the tables of schema public are copied. Other data in the database is named in `ImportEnd.notCopied` and in every comparison.
+ *
+ * Anything that writes a copied table's column definitions again ends the import with `schema_changed`, because it can change
+ * values the stream does not carry. A new default or statistics target does, and so do VACUUM FULL and CLUSTER of a table that
+ * had a column added with a default.
  *
  * The role needs no superuser right and no BYPASSRLS. It needs the REPLICATION attribute, CREATE on the database, USAGE on
  * schema public, and to own the tables or be a member of the role that does; `open` names what is missing.
@@ -87,7 +96,7 @@ export class Pg17SourceReader {
       if (state) await checkSameSource(sql, state.plan);
       const plan = state?.plan ?? await newPlan(sql);
       const reader = new Pg17SourceReader(sql, destination, plan, options);
-      if (state?.phase === 'complete') return reader;
+      if (state?.phase === 'complete') { await reader.finish(); return reader; }
       if (state?.phase === 'open') {
         await reader.keepingSlot(async () => {
           await checkRights(sql, plan.publication);
@@ -96,7 +105,7 @@ export class Pg17SourceReader {
         });
         return reader;
       }
-      if (state) await checkRights(sql);
+      if (state) await reader.keepingSlot(() => checkRights(sql));
       else await destination.begin(plan);
       try { await reader.start(); } catch (error) { throw await reader.undoStart(error); }
       return reader;
@@ -123,11 +132,11 @@ export class Pg17SourceReader {
       for (const relation of pending) {
         const keyAt = relation.key.map(k => columnIndex(relation, k));
         const reached = progress.get(relation.relation)?.ranges.at(-1)?.through;
-        const conditions = [filters.get(relation.relation), reached && keyAfter(relation, reached)].filter(Boolean).map(c => `(${c})`).join(' AND ');
+        const conditions = [filters.get(relation.relation), reached && keyAfter(relation)].filter(Boolean).map(c => `(${c})`).join(' AND ');
         let rows = 0;
         // Sorting inside keeps large values out of the sort: they become text only as rows are fetched.
         await tx.unsafe(`DECLARE base NO SCROLL CURSOR FOR SELECT ${columnTexts(relation)} FROM (SELECT ${relation.columns.map(c => quoteIdent(c.name)).join(', ')} FROM ${tableName(relation.relation)}
-          ${conditions && `WHERE ${conditions}`} ORDER BY ${keyOrder(relation)}) AS ordered`);
+          ${conditions && `WHERE ${conditions}`} ORDER BY ${keyOrder(relation)}) AS ordered`, reached ? [...reached] : []);
         for (let more = true; more;) {
           const batch = (await tx.unsafe(`FETCH ${this.batchRows} FROM base`).values() as unknown as (string | null)[][]).map(values => ({ key: keyAt.map(i => values[i]!), values }));
           more = batch.length === this.batchRows;
@@ -168,7 +177,7 @@ export class Pg17SourceReader {
       await this.whenSlotFree(() => transaction(this.sql, READ, async tx => {
         const snapshot = await currentSnapshot(tx);
         const layouts = new Map<WireRelation, Layout>();
-        for await (const change of decodeTransactions(this.peek(tx, target))) {
+        for await (const change of decodeTransactions(this.peek(tx, target, cursor))) {
           transactions++;
           const end = parseLsn(change.endLsn);
           if (end <= cursor) continue;
@@ -213,7 +222,8 @@ export class Pg17SourceReader {
 
   /**
    * Stores the last changes, records sequences and counters, marks the import complete, drops the slot and seals. Every writer
-   * must have stopped: a change that arrives meanwhile fails with `source_not_quiet`, and the import stays resumable.
+   * must have stopped. A change that arrives meanwhile fails with `source_not_quiet`, and the import stays resumable; one that
+   * arrives after the last look at the stream is missed, and only a comparison shows it.
    */
   async finish(): Promise<void> {
     const state = await this.destination.state();
@@ -339,11 +349,14 @@ export class Pg17SourceReader {
     }
   }
 
-  private async *peek(tx: Tx, target: string): AsyncGenerator<Uint8Array> {
+  /** The changes after the slot's position, which must not have passed `cursor`: another import from a copy of the bundle could move it. */
+  private async *peek(tx: Tx, target: string, cursor: bigint): AsyncGenerator<Uint8Array> {
     await tx.unsafe(`DECLARE changes NO SCROLL CURSOR FOR SELECT data FROM pg_logical_slot_peek_binary_changes(${literal(this.plan.slot)}, ${literal(target)}, ${PEEK_CHANGES},
       'proto_version', '1', 'publication_names', ${literal(this.plan.publication)})`);
-    for (;;) {
+    for (let checked = false; ; checked = true) {
       const batch = await tx.unsafe<{ data: Uint8Array }[]>(`FETCH ${this.batchRows} FROM changes`);
+      // The first fetch decodes everything, so a slot that is still in place after it was in place for all of it.
+      if (!checked) await this.checkSlot(cursor, tx);
       for (const { data } of batch) yield data;
       if (batch.length < this.batchRows) break;
     }
@@ -351,8 +364,8 @@ export class Pg17SourceReader {
   }
 
   /** Returns the slot's position. The slot must exist, hold its WAL and not be past what the destination stored. */
-  private async checkSlot(cursor: bigint): Promise<bigint> {
-    const [slot] = await this.sql.unsafe<Row[]>(`SELECT s.confirmed_flush_lsn::text AS confirmed, s.wal_status, s.invalidation_reason,
+  private async checkSlot(cursor: bigint, sql: Pick<Tx, 'unsafe'> = this.sql): Promise<bigint> {
+    const [slot] = await sql.unsafe<Row[]>(`SELECT s.confirmed_flush_lsn::text AS confirmed, s.wal_status, s.invalidation_reason,
         (SELECT p.oid::text FROM pg_publication p WHERE p.pubname = $2) AS publication
       FROM pg_replication_slots s WHERE s.slot_name = $1`, [this.plan.slot, this.plan.publication]);
     if (!slot || !slot.publication || !slot.confirmed || slot.wal_status === 'lost') {
@@ -392,12 +405,12 @@ export class Pg17SourceReader {
   /** The source must still have the tables, columns and publication the import began with. */
   private async checkSchema(tx: Tx): Promise<void> {
     const version = (await tx.unsafe<Row[]>("SELECT value AS version FROM public.config WHERE key = 'version'"))[0]!.version;
-    if (Number(version) !== this.plan.source.schemaVersion) throw new ImportError('schema_changed', `the source went from schema version ${this.plan.source.schemaVersion} to ${version}`);
+    if (Number(version) !== this.plan.source.schemaVersion) throw new ImportError('schema_changed', `the source went from schema version ${this.plan.source.schemaVersion} to ${versionText(version)}`);
     const live = new Map((await readRelations(tx)).map(r => [r.relation, r]));
     for (const relation of this.plan.relations) {
       const now = live.get(relation.relation);
       if (!now || JSON.stringify([now.columns, now.key]) !== JSON.stringify([relation.columns, relation.key])) {
-        throw new ImportError('schema_changed', `the columns or key of ${relation.relation} changed since the import began`);
+        throw new ImportError('schema_changed', `the columns or key of ${relation.relation} changed since the import began, or VACUUM FULL, CLUSTER or ALTER TABLE wrote its definition again; discard this import, start a new one and run none of these until it is finished`);
       }
     }
     // An altered publication may have left changes out of the stream, even when it was put back since.
@@ -471,12 +484,17 @@ const READ = 'ISOLATION LEVEL REPEATABLE READ READ ONLY';
 const tableName = (relation: string): string => `public.${quoteIdent(relation)}`;
 const filters = new Map(IMPORT_MANIFEST.map(e => [e.table, e.rowFilter]));
 const where = (relation: string): string => { const filter = filters.get(relation); return filter ? ` WHERE (${filter})` : ''; };
+/** The version is a row of `config`, so anything but a number stays out of the message. */
+const versionText = (version: string | null | undefined): string => (/^\d{1,9}$/.test(version ?? '') ? version! : 'unknown (not a number)');
 const columnIndex = (relation: ImportRelation, name: string): number => relation.columns.findIndex(c => c.name === name);
 
-/** `row_security = off` makes a policy that would hide rows an error instead of a short copy. */
+/**
+ * `row_security = off` makes a policy that would hide rows an error instead of a short copy. The database or the URL can set
+ * another encoding, which would damage text on both sides of a comparison alike.
+ */
 async function prepareTransaction(tx: Tx): Promise<void> {
   await tx.unsafe(DIGEST_SESSION_SETTINGS);
-  await tx.unsafe("SELECT set_config('row_security','off',true), set_config('statement_timeout','0',true), set_config('idle_in_transaction_session_timeout','0',true), set_config('transaction_timeout','0',true)");
+  await tx.unsafe("SELECT set_config('row_security','off',true), set_config('client_encoding','UTF8',true), set_config('standard_conforming_strings','on',true), set_config('statement_timeout','0',true), set_config('idle_in_transaction_session_timeout','0',true), set_config('transaction_timeout','0',true)");
 }
 
 const columnTexts = (relation: ImportRelation): string => relation.columns.map(c => `${quoteIdent(c.name)}::text`).join(', ');
@@ -496,7 +514,7 @@ async function publicationDefinition(tx: Tx, publication: string): Promise<{ def
 }
 
 async function readRows(tx: Tx, relation: ImportRelation, key: readonly string[]): Promise<{ key: string[]; values: (string | null)[] }[]> {
-  const rows = await tx.unsafe(`SELECT ${columnTexts(relation)} FROM ${tableName(relation.relation)} WHERE ${keyEquals(relation, key)}`).values() as unknown as (string | null)[][];
+  const rows = await tx.unsafe(`SELECT ${columnTexts(relation)} FROM ${tableName(relation.relation)} WHERE ${keyEquals(relation, key.length)}`, [...key]).values() as unknown as (string | null)[][];
   return rows.map(values => ({ key: relation.key.map(k => values[columnIndex(relation, k)]!), values }));
 }
 
@@ -505,6 +523,7 @@ async function transaction<T>(sql: postgres.Sql, mode: string, fn: (tx: Tx) => P
 }
 
 function connect(databaseUrl: string): postgres.Sql {
+  try { new URL(databaseUrl); } catch { throw new ImportError('invalid_url', 'the database URL cannot be read; special characters in its password must be percent-encoded'); }
   return postgres(databaseUrl, withPgTls(databaseUrl, {
     max: 1, prepare: false, connect_timeout: 30, idle_timeout: 0, max_lifetime: null, onnotice: () => {},
     connection: { application_name: 'gbrain-import' },
@@ -531,7 +550,7 @@ async function newPlan(sql: postgres.Sql): Promise<ImportPlan> {
   const [brain] = await sql.unsafe<Row[]>(`SELECT (SELECT value FROM public.config WHERE key = 'version') AS schema,
     (SELECT brain_id::text FROM public.persistence_brain WHERE singleton = 1) AS id`);
   const schemaVersion = Number(brain!.schema);
-  if (schemaVersion !== LATEST_VERSION) throw new ImportError('schema_version_mismatch', `the source has schema version ${brain!.schema}; this build reads version ${LATEST_VERSION}`);
+  if (schemaVersion !== LATEST_VERSION) throw new ImportError('schema_version_mismatch', `the source has schema version ${versionText(brain!.schema)}; this build reads version ${LATEST_VERSION}`);
   const name = `gbrain_import_${randomBytes(6).toString('hex')}`;
   return {
     source: { ...await readIdentity(sql), brainId: brain!.id!, schemaVersion, serverVersion },
@@ -554,7 +573,7 @@ async function checkRights(sql: postgres.Sql, publication?: string): Promise<voi
   const tables = await sql.unsafe<{ name: string; owned: boolean; selects: boolean; hidden: boolean }[]>(`
     SELECT relname AS name, pg_has_role(relowner, 'USAGE') AS owned, has_table_privilege(oid, 'SELECT') AS selects, row_security_active(oid) AS hidden
     FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'S') AND (relkind = 'S' AND relname = ANY($2::text[]) OR relkind = 'r' AND relname = ANY($1::text[]))
-    ORDER BY relname COLLATE "C"`, [read, [...UNOWNED_SEQUENCES]]);
+    ORDER BY relname COLLATE "C"`, [read, await readSequences(sql, read)]);
   const { name, database, replication, creates, uses, publishes } = role!;
   const me = quoteIdent(name);
   const copied = new Set(IMPORT_MANIFEST.filter(e => e.copied).map(e => e.table));
@@ -573,8 +592,9 @@ async function checkRights(sql: postgres.Sql, publication?: string): Promise<voi
 
 /** The copied relations as the source has them, or an error when one is missing or cannot be followed, or a table is not in the manifest. */
 async function readRelations(tx: Tx): Promise<ImportRelation[]> {
-  const all = await tx.unsafe<{ name: string; kind: string; identity: string; persistence: string; key: string[] | null; columns: (Omit<ImportColumn, 'generated'> & { generated: boolean })[] | null }[]>(`
+  const all = await tx.unsafe<{ name: string; kind: string; identity: string; persistence: string; family: string | null; key: string[] | null; columns: (Omit<ImportColumn, 'generated'> & { generated: boolean })[] | null }[]>(`
     SELECT c.relname AS name, c.relkind::text AS kind, c.relreplident::text AS identity, c.relpersistence::text AS persistence,
+      (SELECT string_agg(CASE c.oid WHEN h.inhparent THEN h.inhrelid ELSE h.inhparent END::regclass::text, ', ') FROM pg_inherits h WHERE c.oid IN (h.inhparent, h.inhrelid)) AS family,
       (SELECT array_agg(a.attname::text ORDER BY k.n) FROM pg_index i, unnest(i.indkey) WITH ORDINALITY AS k(attnum, n), pg_attribute a
         WHERE i.indrelid = c.oid AND i.indisprimary AND a.attrelid = c.oid AND a.attnum = k.attnum) AS key,
       (SELECT jsonb_agg(jsonb_build_object('name', a.attname, 'type', format_type(a.atttypid, a.atttypmod), 'typeOid', a.atttypid::bigint, 'typmod', a.atttypmod, 'version', concat_ws('/', a.attnum, a.xmin), 'generated', a.attgenerated <> '') ORDER BY a.attname COLLATE "C")
@@ -589,7 +609,7 @@ async function readRelations(tx: Tx): Promise<ImportRelation[]> {
   const byName = new Map(tables.map(t => [t.name, t]));
   return IMPORT_MANIFEST.filter(e => e.copied && e.engines.postgres).map(({ table }) => {
     const t = byName.get(table)!;
-    const problem = !t.key ? 'has no primary key' : t.persistence !== 'p' ? 'is not logged' : t.identity !== 'd' && t.identity !== 'f' ? 'does not log its primary key'
+    const problem = !t.key ? 'has no primary key' : t.family ? `shares its rows with ${t.family} through table inheritance` : t.persistence !== 'p' ? 'is not logged' : t.identity !== 'd' && t.identity !== 'f' ? 'does not log its primary key'
       : t.columns!.find(c => AMBIGUOUS_TEXT_TYPES.includes(c.typeOid)) ? 'has a character, inet or cidr column'
       : t.key.slice(0, -1).some(k => t.columns!.find(c => c.name === k)!.generated) ? 'has a generated key column that is not the last' : null;
     if (problem) throw new ImportError('table_not_replicable', `${table} ${problem}`);
@@ -597,12 +617,16 @@ async function readRelations(tx: Tx): Promise<ImportRelation[]> {
   });
 }
 
-async function readEnd(tx: Tx, plan: ImportPlan): Promise<ImportEnd> {
-  const owned = await tx.unsafe<{ name: string }[]>(`SELECT s.relname AS name FROM pg_class s
+/** The sequences these tables own and the ones no column does. */
+async function readSequences(sql: Pick<Tx, 'unsafe'>, tables: string[]): Promise<string[]> {
+  const owned = await sql.unsafe<{ name: string }[]>(`SELECT s.relname AS name FROM pg_class s
     JOIN pg_depend d ON d.classid = 'pg_class'::regclass AND d.objid = s.oid AND d.refclassid = 'pg_class'::regclass AND d.deptype IN ('a', 'i')
-    JOIN pg_class t ON t.oid = d.refobjid WHERE s.relkind = 'S' AND s.relnamespace = 'public'::regnamespace AND t.relname = ANY($1::text[])`,
-  [plan.relations.map(r => r.relation)]);
-  const names = [...new Set([...owned.map(o => o.name), ...UNOWNED_SEQUENCES])].sort();
+    JOIN pg_class t ON t.oid = d.refobjid WHERE s.relkind = 'S' AND s.relnamespace = 'public'::regnamespace AND t.relname = ANY($1::text[])`, [tables]);
+  return [...new Set([...owned.map(o => o.name), ...UNOWNED_SEQUENCES])].sort();
+}
+
+async function readEnd(tx: Tx, plan: ImportPlan): Promise<ImportEnd> {
+  const names = await readSequences(tx, plan.relations.map(r => r.relation));
   const sequences = await tx.unsafe<{ name: string; lastValue: string; isCalled: boolean }[]>(names
     .map(n => `SELECT ${literal(n)} AS name, last_value::text AS "lastValue", is_called AS "isCalled" FROM ${tableName(n)}`).join(' UNION ALL '));
   const floors: Record<string, Row[]> = {};
@@ -610,18 +634,39 @@ async function readEnd(tx: Tx, plan: ImportPlan): Promise<ImportEnd> {
     const rows = await tx.unsafe<{ row: Row }[]>(`SELECT (SELECT jsonb_object_agg(key, value) FROM jsonb_each_text(to_jsonb(t))) AS row FROM ${tableName(table)} t`);
     floors[table] = rows.map(r => r.row);
   }
-  return { sequences: sequences.map(({ name, lastValue, isCalled }) => ({ name, lastValue, isCalled })), floors };
+  return { sequences: sequences.map(({ name, lastValue, isCalled }) => ({ name, lastValue, isCalled })), floors, notCopied: await readNotCopied(tx) };
+}
+
+/**
+ * Data in the database that the import leaves out. Tables of schema public never show up here, `readRelations` refuses unknown
+ * ones. A database on managed hosting has schemas of its own, so naming them is right where refusing would shut it out.
+ */
+async function readNotCopied(tx: Tx): Promise<string[]> {
+  const rows = await tx.unsafe<{ name: string }[]>(`
+    SELECT CASE c.relkind WHEN 'm' THEN 'materialized view ' WHEN 'S' THEN 'sequence ' ELSE 'table ' END || format('%I.%I', n.nspname, c.relname) AS name
+    FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname !~ '^pg_(toast|temp)'
+      AND (c.relkind IN ('r', 'p', 'f') AND n.nspname <> 'public' OR c.relkind = 'm'
+        OR c.relkind = 'S' AND NOT (n.nspname = 'public' AND c.relname = ANY($1::text[]))
+          AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.refclassid = 'pg_class'::regclass AND d.deptype IN ('a', 'i')))
+    UNION ALL SELECT 'large objects: ' || count(*) FROM pg_largeobject_metadata HAVING count(*) > 0
+    ORDER BY 1`, [[...UNOWNED_SEQUENCES]]);
+  return rows.map(r => r.name);
 }
 
 /** The copied relations of a Postgres database as one side of canonicalDiff, all read under one snapshot. */
 export async function withPostgresSide<T>(databaseUrl: string, fn: (side: DiffSide) => Promise<T>): Promise<T> {
   const sql = connect(databaseUrl);
   try {
-    return await transaction(sql, READ, async tx => {
+    const tables = (await transaction(sql, READ, readRelations)).map(r => tableName(r.relation));
+    return await sql.begin(READ, async tx => {
+      // Before the snapshot, as in `copyBase`: a TRUNCATE in between would hide rows from a snapshot that should see them.
+      await tx.unsafe(`LOCK TABLE ${tables.join(', ')} IN ACCESS SHARE MODE`);
+      await prepareTransaction(tx);
       const version = (await tx.unsafe<{ version: string }[]>("SELECT 'PostgreSQL ' || current_setting('server_version') AS version"))[0]!.version;
       const relations = await readRelations(tx);
-      return fn({ engine: version, relations, rows: relation => orderedRows(tx, relations.find(r => r.relation === relation)!) });
-    });
+      return fn({ engine: version, relations, notCopied: await readNotCopied(tx), rows: relation => orderedRows(tx, relations.find(r => r.relation === relation)!) });
+    }) as T;
   } finally {
     await sql.end({ timeout: 5 });
   }

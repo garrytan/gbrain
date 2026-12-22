@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { load } from 'js-yaml';
+import { loadReceiptDir } from '../../scripts/ci-executed-counts.ts';
 import { executedProblems } from '../../scripts/require-executed-tests.ts';
 
 const REPO = join(import.meta.dir, '../..');
@@ -61,6 +62,16 @@ describe('require-executed-tests', () => {
       expect(problems).toHaveLength(1);
       expect(problems[0]).toMatch(/^skip: .*t2\.test\.ts > t2 > keyed$/);
       expect(guard(receipts).status).toBe(1);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test('a named file without a passing test fails, although another file passed', () => {
+    const { root, receipts } = receiptsFor(`test('a', () => {});`);
+    try {
+      expect(executedProblems(receipts, 'tier2', ['test/absent.test.ts'])).toEqual(['test/absent.test.ts: no test of this file passed']);
+      const named = (...files: string[]) => spawnSync('bun', [join(REPO, 'scripts/require-executed-tests.ts'), receipts, 'tier2', ...files], { cwd: REPO, encoding: 'utf8' }).status;
+      const ran = loadReceiptDir(receipts)[0]!.cases[0]!.file;
+      expect([named(ran), named(ran, 'test/absent.test.ts')]).toEqual([0, 1]);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 

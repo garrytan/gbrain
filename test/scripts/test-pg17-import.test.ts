@@ -7,6 +7,7 @@ import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { load } from 'js-yaml';
 
 const ROOT = join(import.meta.dir, '..', '..');
 const MAIN = 'test/pg17-source-reader.serial.test.ts';
@@ -66,4 +67,12 @@ test('the main file fails without a server when one is required', () => {
   const { GBRAIN_TEST_PG17_URL: _, ...env } = process.env;
   const { exitCode, stderr } = Bun.spawnSync([process.execPath, 'test', '--timeout=60000', MAIN], { cwd: ROOT, env: { ...env, GBRAIN_TEST_REQUIRE_PG17: '1' } });
   expect({ failed: exitCode !== 0, reason: stderr.toString().includes('names no server') }).toEqual({ failed: true, reason: true });
+});
+
+test('the PostgreSQL 17 job requires a passing test from every file it runs', () => {
+  const { jobs } = load(readFileSync(join(ROOT, '.github', 'workflows', 'pg17-import.yml'), 'utf8')) as { jobs: { import: { steps: { name?: string; run?: string }[] } } };
+  const files = (name: string) => jobs.import.steps.find(s => s.name === name)!.run!.split(' ').filter(word => word.endsWith('.test.ts'));
+  const ran = files('Import under writes and kills');
+  expect(ran).toContain(MAIN);
+  expect(files('Require every test to have run')).toEqual(ran);
 });

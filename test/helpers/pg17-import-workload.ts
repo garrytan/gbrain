@@ -53,12 +53,12 @@ export class Workload {
         return;
       }
       if (pick < 0.33) {
-        count('truncate');
+        count('renumber');
         await tx`INSERT INTO context_volunteer_events(session_id, source_id, slug, match_arm, confidence, rationale) VALUES (${`s${this.n++}`}, 'default', 'x', 'alias', 0.5, ${this.noise()})`;
         // Numbers of one to four digits, so their order as numbers and as text differs.
         await tx`UPDATE context_volunteer_events SET id = ${this.position(4)} + 1000000 WHERE id = (SELECT max(id) FROM context_volunteer_events WHERE id < 1000000)`;
         await tx`UPDATE context_volunteer_events SET id = -id WHERE id = (SELECT id FROM context_volunteer_events ORDER BY md5(id::text || ${String(pick)}) LIMIT 1)`;
-        if (this.next() < 0.3 && this.truncate) await tx`TRUNCATE context_volunteer_events`;
+        if (this.next() < 0.3 && this.truncate) { count('truncate'); await tx`TRUNCATE context_volunteer_events`; }
         return;
       }
       const [page] = await tx<{ id: number; marker: string }[]>`SELECT id, substring(compiled_truth from 'marker-[a-z0-9-]+-end') AS marker FROM pages

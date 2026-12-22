@@ -55,6 +55,8 @@ export interface ImportEnd {
   sequences: readonly ImportSequence[];
   /** Rows of the FLOOR_TABLES, as JSON objects. */
   floors: Readonly<Record<string, readonly Record<string, string | null>[]>>;
+  /** Data in the database that no import copies, by name: other schemas' tables, materialized views, unknown sequences, large objects. */
+  notCopied: readonly string[];
 }
 
 export interface ImportState {
@@ -86,10 +88,10 @@ export interface ImportDestination {
 }
 
 export type ImportErrorCode =
-  | 'server_too_old' | 'logical_decoding_off' | 'schema_version_mismatch' | 'tables_missing' | 'tables_unknown' | 'table_not_replicable'
+  | 'invalid_url' | 'server_too_old' | 'logical_decoding_off' | 'schema_version_mismatch' | 'tables_missing' | 'tables_unknown' | 'table_not_replicable'
   | 'missing_rights' | 'interrupted' | 'different_source' | 'slot_lost' | 'slot_ahead_of_destination' | 'slot_busy' | 'transactions_still_open'
   | 'schema_changed' | 'source_not_quiet' | 'already_complete' | 'base_not_complete' | 'unsupported_message'
-  | 'change_out_of_sequence' | 'bundle_in_use' | 'bundle_invalid';
+  | 'change_out_of_sequence' | 'bundle_in_use' | 'bundle_invalid' | 'disk_full';
 
 /**
  * What an import left on the source, and the statements that remove it. The slot keeps WAL there until it is dropped.
