@@ -853,9 +853,12 @@ async function prepareDeletePageMutation(engine: BrainEngine, row: WriteRequest,
   // shared it, the source was unbound, ...) still has the purge finish that removal. Publication re-checks, so a commit made after preparation is kept too.
   const retentionFile = purge && p.retention === true && snapshot.page.deleted_at != null && (!!file || !!verifyAbsentOverlong) && !shared && excludedPath === null;
   const retentionDecision = retentionFile
-    ? await evaluateRetentionPurgeFile(engine, { sourceId: row.source_id, slug: row.slug, pageId: Number(snapshot.page.id), sourcePath: snapshot.page.source_path, filePath: file?.path })
-    : { committedFile: false, restoredFile: false, keepFile: false, keepOrigin: false, syncCommittedRefusal: false };
+    ? await evaluateRetentionPurgeFile(engine, { sourceId: row.source_id, incarnation: row.source_incarnation, slug: row.slug, pageId: Number(snapshot.page.id), sourcePath: snapshot.page.source_path, filePath: file?.path })
+    : { committedFile: false, restoredFile: false, absentFile: false, keepFile: false, keepOrigin: false, syncCommittedRefusal: false };
   const { committedFile, restoredFile, keepFile, keepOrigin } = retentionDecision;
+  // #13019: a file gone from disk and Git leaves nothing to remove, so the purge carries no file target and cannot unlink one restored meanwhile.
+  const absentFile = retentionDecision.absentFile && file?.expectedBeforeHash === null;
+  const target = keepFile || absentFile ? undefined : file;
   // Only a file on disk can come back through sync: one off disk in working-tree mode is purged database-only instead.
   if (retentionDecision.syncCommittedRefusal) throw pageRefusal('revision_conflict', 'The file of this sync-deleted page is committed again, so the retention purge left the page and the file alone; the next sync restores the page.', row,
     `Page ${row.slug}'s file is committed in source ${row.source_id}'s checkout.`, pageFix(row.source_id, row.slug));
@@ -888,7 +891,7 @@ async function prepareDeletePageMutation(engine: BrainEngine, row: WriteRequest,
       slug: row.slug, paths: holdPaths, checkoutRoot: holdRoot, gitRoot: holdGitRoot, fileRemoved, removedPath });
   };
   const purgeHooks = deletePagePurgeHooks(engine, row, preparedPurge);
-  const prepared: PreparedMutation = { observedRevision, noop, file: keepFile ? undefined : file, ...await pageDatabaseOnlyPublication(engine, row, keepFile ? undefined : file),
+  const prepared: PreparedMutation = { observedRevision, noop, file: target, ...await pageDatabaseOnlyPublication(engine, row, target),
     ...(purge && !preparedPurge?.retention ? { sourceExclusive: true } : {}),
     ...purgeHooks,
     ...(excludedPath !== null ? { databaseOnlyReason: 'sync_excluded' as const } : {}), ...(shared ? { databaseOnlyReason: 'shared_origin' as const } : {}),
@@ -898,7 +901,7 @@ async function prepareDeletePageMutation(engine: BrainEngine, row: WriteRequest,
       if (shared) prepared.databaseOnlyWarning = await validateSharedOrigin(tx, row, shared, sharedRetention);
       if (verifyAbsentOverlong && !(await verifyAbsentOverlong(tx))) throw pageRefusal('revision_conflict', 'The overlong file or its claimants changed before publication, so the purge left the page alone; retry after checking the file.', row, `Page ${row.slug}'s overlong target changed in source ${row.source_id}.`, pageFix(row.source_id, row.slug));
       if (retentionFile && !committedFile) {
-        const race = await detectRetentionPurgeFileRace(tx, { sourceId: row.source_id, slug: row.slug, pageId: Number(snapshot.page.id), sourcePath: snapshot.page.source_path, restoredFile, keepOrigin, filePath: file?.path });
+        const race = await detectRetentionPurgeFileRace(tx, { sourceId: row.source_id, incarnation: row.source_incarnation, slug: row.slug, pageId: Number(snapshot.page.id), sourcePath: snapshot.page.source_path, restoredFile, absentFile, keepOrigin, filePath: file?.path });
         if (race === 'committed') throw pageRefusal('revision_conflict', 'The page\'s file was committed while the retention purge was prepared, so the purge left the page and the file alone; the next run re-reads it.', row, `Page ${row.slug}'s file is committed in source ${row.source_id}'s checkout.`, pageFix(row.source_id, row.slug));
         if (race === 'restored') throw pageRefusal('revision_conflict', 'The page\'s file was restored while the retention purge was prepared, so the purge left the page and the file alone; the next run re-reads it.', row, `Page ${row.slug}'s file was restored in source ${row.source_id}'s checkout.`, pageFix(row.source_id, row.slug));
         if (race === 'hold') throw pageRefusal('revision_conflict', 'A sync hold was recorded for the page while the retention purge was prepared, so the purge left the page and the file alone; the next run re-reads it.', row, `Page ${row.slug} received a tombstone_edited hold in source ${row.source_id}.`, pageFix(row.source_id, row.slug));

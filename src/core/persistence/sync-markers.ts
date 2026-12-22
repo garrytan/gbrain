@@ -23,7 +23,7 @@ import { sha256 } from './digest.ts';
 import { faultPoint } from './fault-points.ts';
 import { getWorktreeBinding, managedPersistenceEnabled } from './ownership.ts';
 import { readSyncFile } from './sync-discovery.ts';
-import { readSyncImportProvenance } from './sync-holds.ts';
+import { gitHoldFingerprint, readSyncImportProvenance } from './sync-holds.ts';
 import { syncOriginPath } from './sync-origin.ts';
 import type { SyncDeleteCaps, SyncDeleteTrip } from '../sync-reconcile.ts';
 import { SYNC_DELETES_WITHHELD_OP, SYNC_ORIGIN_DELETED_OP, passFingerprint } from './sync-pass-row.ts';
@@ -210,6 +210,25 @@ export async function clearDeletesWithheld(tx: Exec, sourceId: string, incarnati
 
 export type TombstoneDeleteWriteThrough = 'removed' | 'kept' | 'none';
 
+export interface RetentionPurgeFileInput {
+  sourceId: string;
+  incarnation: string;
+  slug: string;
+  pageId: number;
+  sourcePath: string | null | undefined;
+  filePath?: string;
+}
+
+/** The primary keys a hold of the page's file can have: its recorded path as stored and normalized, with and without the source's folder in the repository. */
+async function tombstoneHoldFingerprints(exec: BrainEngine, input: RetentionPurgeFileInput): Promise<string[]> {
+  if (!input.sourcePath) return [];
+  const scope = (await getWorktreeBinding(exec, input.sourceId))?.relative_path?.replaceAll('\\', '/').replace(/^(\.?\/)+|\/+$/g, '');
+  const prefix = scope && scope !== '.' ? `${scope}/` : '';
+  const stored = [input.sourcePath, input.sourcePath.replaceAll('\\', '/').replace(/^(\.\/+)+/, '')];
+  const paths = prefix ? stored.flatMap(path => [path, `${prefix}${path}`, ...(path.startsWith(prefix) ? [path.slice(prefix.length)] : [])]) : stored;
+  return [...new Set(paths)].map(path => gitHoldFingerprint(input.sourceId, input.incarnation, path));
+}
+
 /**
  * Reads the write-through status of the committed soft-delete that created a tombstone (ignoring no-op repeats,
  * retention/owner purges, and deletes later undone by a restore, put, revert, or sync import).
@@ -219,12 +238,9 @@ export type TombstoneDeleteWriteThrough = 'removed' | 'kept' | 'none';
  *   and the tombstone is not sync-made, so the retention purge still owes that file's removal.
  * - `none`: sync-made tombstone, pre-managed tombstone with no receipt, or a receipt superseded by a later restore.
  */
-async function readTombstoneDeleteState(
-  exec: BrainEngine,
-  sourceId: string,
-  slug: string,
-  pageId: number,
-): Promise<{ writeThrough: TombstoneDeleteWriteThrough; sync: boolean; hasTombstoneHold: boolean }> {
+async function readTombstoneDeleteState(exec: BrainEngine, input: RetentionPurgeFileInput):
+  Promise<{ writeThrough: TombstoneDeleteWriteThrough; sync: boolean; hasTombstoneHold: boolean }> {
+  const { sourceId, slug, pageId } = input;
   const [found] = await exec.executeRaw<{
     written: string | null;
     operation: string | null;
@@ -240,33 +256,16 @@ async function readTombstoneDeleteState(
            (d.outcome->>'recoverable_until' IS NOT NULL) AS has_recoverable_until,
            (d.outcome->>'deleted' = 'true') AS is_deleted_revert,
            ${syncDeleteOrigin('p')} AS sync,
-           (EXISTS (
+           EXISTS (
              SELECT 1
              FROM op_checkpoints h
              WHERE h.op = 'sync-hold'
-               AND (h.completed_keys->0->>'page_id') = p.id::text
-               AND h.completed_keys->0->>'source_id' = $1
-               AND h.completed_keys->0->>'incarnation' = s.incarnation::text
+               AND h.fingerprint = ANY($4::text[])
+               AND COALESCE(NULLIF(h.completed_keys->0->>'page_id', ''), p.id::text) = p.id::text
                AND h.completed_keys->0->>'code' = 'file_drift'
                AND h.completed_keys->0->'meta'->>'state' = 'tombstone_edited'
-           ) OR (p.source_path IS NOT NULL AND EXISTS (
-             SELECT 1
-             FROM op_checkpoints h
-             WHERE h.op = 'sync-hold'
-               AND NULLIF(h.completed_keys->0->>'page_id', '') IS NULL
-               AND h.completed_keys->0->>'source_id' = $1
-               AND h.completed_keys->0->>'incarnation' = s.incarnation::text
-               AND h.completed_keys->0->>'code' = 'file_drift'
-               AND h.completed_keys->0->'meta'->>'state' = 'tombstone_edited'
-               AND (
-                 h.completed_keys->0->>'source_path' = p.source_path
-                 OR h.completed_keys->0->>'path' = p.source_path
-                 OR regexp_replace(replace(COALESCE(h.completed_keys->0->>'source_path', ''), '\\', '/'), '^\\./+', '')
-                   = regexp_replace(replace(p.source_path, '\\', '/'), '^\\./+', '')
-               )
-           ))) AS has_tombstone_hold
+           ) AS has_tombstone_hold
     FROM pages p
-    JOIN sources s ON s.id = p.source_id
     LEFT JOIN LATERAL (
       SELECT r.sequence, r.operation, r.intent, r.outcome
       FROM persistence_requests r
@@ -302,7 +301,7 @@ async function readTombstoneDeleteState(
         )
     )
     WHERE p.id = $3
-    LIMIT 1`, [sourceId, slug, pageId]);
+    LIMIT 1`, [sourceId, slug, pageId, await tombstoneHoldFingerprints(exec, input)]);
   const sync = found?.sync === true;
   const hasTombstoneHold = found?.has_tombstone_hold === true;
   if (!found || !found.operation) return { writeThrough: 'none', sync, hasTombstoneHold };
@@ -316,6 +315,8 @@ async function readTombstoneDeleteState(
 export interface RetentionPurgeFileDecision {
   committedFile: boolean;
   restoredFile: boolean;
+  /** #13019: the file is in neither the checkout nor Git, so the purge publishes database-only. */
+  absentFile: boolean;
   keepFile: boolean;
   keepOrigin: boolean;
   syncCommittedRefusal: boolean;
@@ -324,38 +325,43 @@ export interface RetentionPurgeFileDecision {
 /**
  * Decides whether a retention purge must keep the target file on disk and whether it should skip writing an
  * origin-deletion marker (GST-2201 committed files; #13019 uncommitted user-restored files after a prior soft-delete
- * already removed the file on disk or a sync-made tombstone).
+ * already removed the file on disk or a sync-made tombstone, and files that are gone from disk and Git).
  */
-export async function evaluateRetentionPurgeFile(
-  engine: BrainEngine,
-  input: { sourceId: string; slug: string; pageId: number; sourcePath: string | null | undefined; filePath?: string },
-): Promise<RetentionPurgeFileDecision> {
+export async function evaluateRetentionPurgeFile(engine: BrainEngine, input: RetentionPurgeFileInput): Promise<RetentionPurgeFileDecision> {
   const originInGit = await originCommitted(engine, input.sourceId, input.sourcePath);
   const filePresentOnDisk = !!input.filePath && existsSync(input.filePath);
   if (!originInGit && !filePresentOnDisk) {
-    return { committedFile: false, restoredFile: false, keepFile: false, keepOrigin: false, syncCommittedRefusal: false };
+    const absentFile = !!input.filePath;
+    return { committedFile: false, restoredFile: false, absentFile, keepFile: false, keepOrigin: absentFile, syncCommittedRefusal: false };
   }
-  const { writeThrough, sync, hasTombstoneHold } = await readTombstoneDeleteState(engine, input.sourceId, input.slug, input.pageId);
+  const { writeThrough, sync, hasTombstoneHold } = await readTombstoneDeleteState(engine, input);
   const committedFile = originInGit && writeThrough !== 'kept';
   const restoredFile = !committedFile && filePresentOnDisk && (writeThrough === 'removed' || sync);
   const keepFile = committedFile || restoredFile;
-  if (committedFile) {
-    if (sync && filePresentOnDisk) return { committedFile, restoredFile: false, keepFile: true, keepOrigin: true, syncCommittedRefusal: true };
-    return { committedFile, restoredFile: false, keepFile: true, keepOrigin: sync, syncCommittedRefusal: false };
-  }
-  return { committedFile: false, restoredFile, keepFile, keepOrigin: restoredFile && (sync || !hasTombstoneHold), syncCommittedRefusal: false };
+  if (committedFile) return { committedFile, restoredFile: false, absentFile: false, keepFile, keepOrigin: sync, syncCommittedRefusal: sync && filePresentOnDisk };
+  return { committedFile: false, restoredFile, absentFile: false, keepFile, keepOrigin: restoredFile && (sync || !hasTombstoneHold), syncCommittedRefusal: false };
 }
 
-/** Re-checks commit, restore, and hold races inside publication validation before a retention purge commits. */
+/**
+ * Re-checks commit, restore, and hold races inside publication validation before a retention purge commits. A purge of an
+ * absent file publishes no file, so it passes the file publication seams (fault-points.ts) here: before and after the check.
+ */
 export async function detectRetentionPurgeFileRace(
   tx: BrainEngine,
-  input: { sourceId: string; slug: string; pageId: number; sourcePath: string | null | undefined; restoredFile: boolean; keepOrigin: boolean; filePath?: string },
+  input: RetentionPurgeFileInput & { restoredFile: boolean; absentFile: boolean; keepOrigin: boolean },
 ): Promise<'committed' | 'restored' | 'hold' | null> {
+  const seam = { sourceId: input.sourceId, slug: input.slug, operation: 'delete_page' };
+  if (input.absentFile) await faultPoint('publication:prepared', seam);
   const committed = await originCommitted(tx, input.sourceId, input.sourcePath);
   const restoredNow = !input.restoredFile && !!input.filePath && existsSync(input.filePath);
+  if (input.absentFile) {
+    if (committed || restoredNow) return committed ? 'committed' : 'restored';
+    await faultPoint('publication:before_publication', seam);
+    return null;
+  }
   const checkHoldRace = input.restoredFile && input.keepOrigin;
   if (!committed && !restoredNow && !checkHoldRace) return null;
-  const { writeThrough, sync, hasTombstoneHold } = await readTombstoneDeleteState(tx, input.sourceId, input.slug, input.pageId);
+  const { writeThrough, sync, hasTombstoneHold } = await readTombstoneDeleteState(tx, input);
   if (committed && writeThrough !== 'kept') return 'committed';
   if (restoredNow && (writeThrough === 'removed' || sync)) return 'restored';
   if (checkHoldRace && !sync && hasTombstoneHold) return 'hold';

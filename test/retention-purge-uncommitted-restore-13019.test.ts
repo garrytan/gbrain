@@ -375,6 +375,59 @@ for (const backend of testBackends()) {
       expect(followUp.state).toBe('committed');
     }, { databaseUrl, setup: repoSetup }), 240_000);
 
+    for (const strict of [false, true] as const) {
+      test(`restoring an absent file just before publishing (${strict ? 'strict canonical:git' : 'default'}) never unlinks it, and commit + sync imports it cleanly`, () => managedBrain(async ({ engine, ctx, root }) => {
+        await engine.setConfig('persistence.single_write_group', 'true');
+        if (strict) await engine.executeRaw(`UPDATE sources SET config = config || '{"canonical":"git"}'::jsonb WHERE id='default'`);
+        const rel = 'notes/last-moment.md';
+        const slug = 'notes/last-moment';
+        mkdirSync(join(root, 'notes'), { recursive: true });
+        writeFileSync(join(root, rel), ROADMAP_NOTE);
+        await commitAll(root, 'add last-moment note');
+        await performManagedSync(engine, SYNC_OPTS);
+
+        const snap = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+        await submitPageMutation(ctx, { operation: 'delete_page', params: { slug, expected_revision: snap.revision, request_id: randomUUID() } });
+        await settleManagedGitEffects(engine);
+        await commitAll(root, 'commit last-moment deletion');
+        await performManagedSync(engine, SYNC_OPTS);
+        expect(existsSync(join(root, rel))).toBe(false);
+        const headBefore = (await gitAsync(root, 'rev-parse', 'HEAD')).trim();
+
+        let restored = false;
+        installFaultHook(async (point, detail) => {
+          if (point !== 'publication:before_publication' || detail.operation !== 'delete_page' || restored) return;
+          restored = true;
+          await restoreUncommittedFromHistory(root, rel);
+        });
+        let purged: Awaited<ReturnType<typeof purgeDeletedPagesCoordinated>>;
+        try { purged = await purgeDeletedPagesCoordinated(engine, 0); } finally { installFaultHook(undefined); }
+        expect(restored).toBe(true);
+        expect(existsSync(join(root, rel))).toBe(true);
+        expect(readFileSync(join(root, rel), 'utf8')).toBe(ROADMAP_NOTE);
+        expect(purged.failed).toBe(0);
+
+        // The purge published no file and no commit, so a crash or rollback has nothing to undo or replay over the restored file.
+        expect(purged.slugs).toEqual([slug]);
+        const receipts = await engine.executeRaw<{ mode: string; recovery: boolean }>(
+          `SELECT outcome->'persistence'->>'mode' AS mode, recovery IS NOT NULL AS recovery FROM persistence_requests
+           WHERE source_id = 'default' AND slug = $1 AND outcome->>'status' = 'purged'`, [slug]);
+        expect(receipts).toEqual([{ mode: 'database', recovery: false }]);
+        await settleManagedGitEffects(engine);
+        expect((await gitAsync(root, 'rev-parse', 'HEAD')).trim()).toBe(headBefore);
+        expect(existsSync(join(root, rel))).toBe(true);
+        expect(await originDeletedMarkers(engine, rel)).toBe(0);
+
+        await commitAll(root, 'commit last-moment restore');
+        await performManagedSync(engine, SYNC_OPTS);
+        const live = await engine.readPageSnapshot(slug, { sourceId: 'default', includeDeleted: true });
+        expect(live).not.toBeNull();
+        expect(live!.page.deleted_at).toBeNull();
+        expect(await syncHolds(engine)).toEqual({});
+        expect(readFileSync(join(root, rel), 'utf8')).toBe(ROADMAP_NOTE);
+      }, { databaseUrl, setup: repoSetup }), 240_000);
+    }
+
     test('uncommitted restore after managed_sync_delete survives live-twin cycle purge and commits + syncs cleanly', () => managedBrain(async ({ engine, root }) => {
       const twinA = 'notes/twin-a.md';
       const twinB = 'notes/twin-b.md';
