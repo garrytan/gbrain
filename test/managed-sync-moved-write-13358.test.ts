@@ -12,6 +12,7 @@ import { appendFileSync, copyFileSync, mkdirSync, readFileSync, renameSync, rmSy
 import { dirname, join } from 'node:path';
 import type { SyncOpts } from '../src/commands/sync.ts';
 import { performSync } from '../src/commands/sync/perform.ts';
+import { proposeRevision } from '../src/core/access/policy.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
 import { purgeDeletedPagesForCycle } from '../src/core/persistence/purge-deleted.ts';
@@ -208,6 +209,45 @@ for (const url of [undefined, ...(process.env.DATABASE_URL ? [process.env.DATABA
       expect(Object.values(await b.pages())).toContain(id!);
       await purgeDeletedPagesForCycle(b.engine, 0);
       expect(await b.records(id!)).toMatchObject({ files: kept.files, raw: kept.raw });
+    }), 180_000);
+
+    for (const committed of [true, false]) for (const [what, broken] of [['a folder rule', false], ['a folder whose rule cannot be read', true]] as const) {
+      test(`a ${committed ? 'committed' : 'never committed'} page moved out of ${what} does not take its records along`, () => brain(async b => {
+        const path = 'private-notes/terms';
+        if (broken) {
+          mkdirSync(join(b.root, '.gbrain'), { recursive: true });
+          writeFileSync(join(b.root, '.gbrain/access.yml'), 'rules:\n  - id: private\n    prefix: private-notes/\n    readable_by: nobody at all\n');
+          b.commit();
+          await b.sync();
+        } else await proposeRevision(b.engine, 'default', [{ id: 'private', prefix: 'private-notes/', readable_by: ['member:alice-example'] }], { origin: 'cli', store: 'database' });
+        await b.put(path, 'Terms.');
+        if (committed) { b.commit(); await b.sync(); await b.remember('The example terms are final.', path); }
+        await b.attach(path);
+        const { [path]: id } = await b.pages();
+        b.move(`${path}.md`, 'shared/terms.md');
+        b.commit();
+        await b.sync();
+        await b.sync();
+        const { 'shared/terms': shared, [path]: kept } = await b.pages();
+        expect(shared).toBeDefined();
+        expect(shared).not.toBe(id!);
+        expect(await b.records(shared!)).toMatchObject({ files: 0, raw: 0 });
+        expect(await b.records(id!)).toMatchObject({ files: 1, raw: 1 });
+        if (!committed) expect(kept).toBe(id!);
+      }), 180_000);
+    }
+
+    test('a page moved into a folder with a rule moves with its records', () => brain(async b => {
+      await b.put('inbox/terms', 'Terms.');
+      await b.attach('inbox/terms');
+      await proposeRevision(b.engine, 'default', [{ id: 'private', prefix: 'private-notes/', readable_by: ['member:alice-example'] }], { origin: 'cli', store: 'database' });
+      const { 'inbox/terms': id } = await b.pages();
+      b.move('inbox/terms.md', 'private-notes/terms.md');
+      b.commit();
+      await b.sync();
+      expect(await b.pages()).toMatchObject({ 'private-notes/terms': id! });
+      expect(await b.records(id!)).toMatchObject({ files: 1, raw: 1 });
+      expect((await b.engine.executeRaw<{ rules: string[] }>('SELECT folder_rule_ids AS rules FROM pages WHERE id=$1', [id!]))[0]!.rules).toEqual(['default:private']);
     }), 180_000);
 
     test('a page deleted under the new name does not cost the moved page its records', () => brain(async b => {
