@@ -16,3 +16,5 @@ important: data-loss
 - Purging a page or a fact blocks its wording without signs, comparisons and capitals. If a purged page said `-5ms` and another page says `5ms`, the second fact goes when that page is extracted again.
 - When two pages state the same fact, GBrain still stores it under only one of them. If that page is deleted, the fact disappears until the page is restored or the fact is extracted again from the other page. If that page is purged, the claim stays blocked even when the other page is extracted again. This release does not change either behavior.
 - An event that happens every year in the same words, such as an annual audit, is still one fact. Saving the 2026 audit after the 2025 one is reported as a duplicate, as before.
+
+<!-- behavior-change: forget_lookalike_refusal_6333 -->
