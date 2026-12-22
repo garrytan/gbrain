@@ -207,6 +207,16 @@ for (const backend of testBackends()) describe(`[${backend}] a Gemini CLI sessio
     expect(timesHeld(await archiveRun(), ['Milestone 1 ships next week.', 'Milestone 1 slipped.', 'Move milestone 1', 'Moved.'])).toEqual([0, 1, 1, 0]);
   }, 120_000);
 
+  test('a list the session sets later, or a message written again without its text, leaves the archived turns', async () => {
+    for (const later of [{ $set: { messages: after.slice(1) } }, { $set: { messages: [before[0], null] } }, { ...before[1]!, content: [], toolCalls: [] }]) {
+      await reset();
+      writeFileSync(jsonl, line(header) + [...before, ...after].map(line).join(''));
+      await archiveRun();
+      writeFileSync(jsonl, line(header) + [...before, ...after].map(line).join('') + line(later));
+      expect(timesHeld(await archiveRun(), ['Summarize the roadmap.', 'Milestone 1 ships next week.', 'Move milestone 1', 'Moved.'])).toEqual([1, 1, 1, 1]);
+    }
+  }, 120_000);
+
   const starts: Array<[string, string, string[]]> = [
     ['an empty list set before the copy', line({ $set: { ...header, messages: [] } }), []],
     ['a list set before the copy that holds only the first message', line({ $set: { ...header, messages: before.slice(0, 1) } }), []],

@@ -335,6 +335,17 @@ for (const backend of testBackends()) describe(`[${backend}] conversation archiv
     expect(await turns()).toEqual(['first answer', 'first question', 'second answer', 'second question']);
   }, 120_000);
 
+  test('a tool row Grok removes from its log does not move or repeat a turn', async () => {
+    writeFileSync(log, SYSTEM + user('first question') + line({ type: 'tool_result', tool_call_id: 'unmatched', content: 'result' }) + assistant('first answer'));
+    summary('2026-11-10T10:00:00Z', '2026-11-10T10:00:00Z');
+    await backfill('2026-11-10', '2026-11-10', '2026-11-14T00:00:00Z');
+    writeFileSync(log, SYSTEM + user('first question') + assistant('first answer') + user('second question'));
+    summary('2026-11-10T10:00:00Z', '2026-11-11T10:00:00Z');
+    await backfill('2026-11-10', '2026-11-11', '2026-11-14T00:00:00Z');
+    expect(await turns()).toEqual(['first answer', 'first question', 'second question']);
+    expect(await page('2026-11-11')).not.toContain('first answer');
+  }, 120_000);
+
   test('a log restored with a newer modified time does not move new turns off the day the session was last used', async () => {
     writeFileSync(log, user('first question') + assistant('first answer'));
     summary('2026-11-10T10:00:00Z', '2026-11-10T10:00:00Z');
