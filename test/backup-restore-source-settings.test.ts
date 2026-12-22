@@ -81,21 +81,29 @@ async function seed(engine: BrainEngine): Promise<void> {
     SELECT 'pages', d.id::text, 'pages', i.id::text, d.source_id FROM pages d, pages i WHERE d.slug = $1 AND i.slug = 'notes/src-imessage'`, [`notes/${DERIVED}`]);
 }
 
-/** The sources whose page each caller reads over MCP, plus the derived page. */
-async function readers(engine: BrainEngine): Promise<Record<string, string[]>> {
+/** What `member` gets for a page over MCP, for the owner and another member. */
+async function pageReader(engine: BrainEngine): Promise<(member: string, slug: string, sourceId: string) => Promise<string>> {
   const provider = new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))) });
   for (const id of [OWNER, MEMBER]) await engine.executeRaw('INSERT INTO access_members (id) VALUES ($1) ON CONFLICT DO NOTHING', [id]);
   await setOwner(engine, OWNER);
-  const out: Record<string, string[]> = {};
+  const auths: Record<string, AuthInfo> = {};
   for (const member of [OWNER, MEMBER]) {
     const minted = await mintLegacyToken(engine, { name: `${member}-${crypto.randomUUID()}`, scopes: ['read'], takesHolders: ['world'], sourceGrant: SOURCES });
     await bindCredential(engine, { kind: 'token', id: minted.id }, { member });
-    const auth = await provider.verifyAccessToken(minted.token) as unknown as AuthInfo;
-    const reads = async (slug: string, sourceId: string) => (await dispatchToolCall(engine, 'get_page', { slug: `notes/${slug}`, source_id: sourceId },
-      { remote: true, transport: 'http', auth, sourceId, takesHoldersAllowList: ['world'] })).content.map(c => c.text).join('');
+    auths[member] = await provider.verifyAccessToken(minted.token) as unknown as AuthInfo;
+  }
+  return async (member, slug, sourceId) => (await dispatchToolCall(engine, 'get_page', { slug: `notes/${slug}`, source_id: sourceId },
+    { remote: true, transport: 'http', auth: auths[member]!, sourceId, takesHoldersAllowList: ['world'] })).content.map(c => c.text).join('');
+}
+
+/** The sources whose page each caller reads over MCP, plus the derived page. */
+async function readers(engine: BrainEngine): Promise<Record<string, string[]>> {
+  const reads = await pageReader(engine);
+  const out: Record<string, string[]> = {};
+  for (const member of [OWNER, MEMBER]) {
     out[member] = [];
     for (const [slug, sourceId] of [...SOURCES.map(id => [id, id]), [DERIVED, OPEN]] as Array<[string, string]>) {
-      const text = await reads(slug, sourceId);
+      const text = await reads(member, slug, sourceId);
       if (text.includes(canary(slug))) out[member].push(slug); else expect(text).toContain('page_not_found');
     }
   }
@@ -271,6 +279,93 @@ for (const kind of testBackends()) {
       const settled = await run('check-restored');
       expect(settled).toMatchObject({ needs_repair: false, untraced_rows: 0, next: null });
       expect(settled.notice).toBeUndefined();
+    }, 240_000);
+
+    /** Concepts in the open source, each synthesized from the pages named, and the ones each caller reads. */
+    const addConcepts = async (engine: BrainEngine, concepts: Record<string, string[]>) => {
+      for (const [slug, inputs] of Object.entries(concepts)) {
+        await engine.putPage(`notes/${slug}`, { type: 'concept', title: slug, compiled_truth: `Planning notes ${canary(slug)}.`, timeline: '' }, { sourceId: OPEN });
+        for (const input of inputs) await engine.executeRaw(`INSERT INTO links (from_page_id, to_page_id, link_type, link_source)
+          SELECT c.id, i.id, 'synthesized_from', 'concept-provenance' FROM pages c, pages i WHERE c.slug = $1 AND i.slug = $2`, [`notes/${slug}`, `notes/${input}`]);
+      }
+    };
+    const conceptsReadBy = async (member: string, slugs: string[]) => withBrain(async engine => {
+      const reads = await pageReader(engine), seen: string[] = [];
+      for (const slug of slugs) if ((await reads(member, slug, OPEN)).includes(canary(slug))) seen.push(slug);
+      return seen;
+    });
+    const content = (engine: BrainEngine) => engine.executeRaw(`SELECT (SELECT md5(string_agg(p::text, '|' ORDER BY p.id)) FROM pages p) AS pages, (SELECT md5(string_agg(f::text, '|' ORDER BY f.id)) FROM facts f) AS facts,
+      (SELECT md5(string_agg(l::text, '|' ORDER BY l.id)) FROM links l) AS links, (SELECT count(*)::int FROM owner_only_marks) AS marks, (SELECT count(*)::int FROM derivation_inputs) AS derivations`);
+
+    test('concepts with no input on record: counted and listed, open until --include-untraced closes them, and --reopen gives one back unchanged', async () => {
+      const slugs = ['lost-concept', 'ordinary-concept', 'linked-concept'];
+      await brain(kind, 'concepts');
+      await withBrain(async engine => {
+        await addConcepts(engine, { 'lost-concept': ['src-imessage'], 'ordinary-concept': [], 'linked-concept': [OPEN] });
+        await engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source) VALUES ($1, 'notes/ordinary-concept', 'An ordinary fact.', 'fact', 'world', 'fixture')`, [OPEN]);
+        await engine.executeRaw(`INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id) SELECT 'facts', f.id::text, 'pages', p.id::text, $1 FROM facts f, pages p WHERE p.slug = 'notes/ordinary-concept'`, [OPEN]);
+        await engine.executeRaw(`DELETE FROM pages WHERE slug IN ('notes/src-imessage', 'notes/${DERIVED}')`);
+      });
+      // Not the deleted derived page: only the two concepts, and the fact extracted from one.
+      expect(await run('check-restored')).toMatchObject({ untraced_rows: 3, unsure_concepts: 1 });
+      expect((await run('repair-restored', '--apply')).repaired).toHaveLength(4);
+      expect(await conceptsReadBy(MEMBER, slugs)).toEqual(slugs);
+      const check = await run('check-restored');
+      expect(check).toMatchObject({ needs_repair: false, untraced_rows: 3, notice: expect.stringContaining('checked independently'), next: ['gbrain', '--brain', 'host', 'sources', 'repair-restored', '--include-untraced'] });
+      expect(JSON.stringify(check)).not.toContain('notes/');
+
+      const before = await withBrain(content);
+      expect((await run('repair-restored', '--include-untraced')).untraced_pages).toEqual([{ source_id: OPEN, slug: 'notes/lost-concept' }, { source_id: OPEN, slug: 'notes/ordinary-concept' }]);
+      const preview = (await cli(home, ['sources', 'repair-restored', '--include-untraced'])).out;
+      for (const part of ['2 page(s) with no input to trace', 'Some may be ordinary pages', `  ${OPEN}:notes/ordinary-concept`, '1 other row(s), such as facts', 'To open one again: gbrain --brain host sources repair-restored --reopen <source>:<slug> --apply']) expect(preview).toContain(part);
+      expect(await withBrain(content)).toEqual(before);
+      expect(await run('repair-restored', '--include-untraced', '--apply')).toMatchObject({ marked_rows: 3 });
+      expect(await conceptsReadBy(MEMBER, slugs)).toEqual(['linked-concept']);
+      expect(await conceptsReadBy(OWNER, slugs)).toEqual(slugs);
+
+      const reopen = ['repair-restored', '--reopen', `${OPEN}:notes/ordinary-concept`];
+      expect(await run(...reopen)).toMatchObject({ applied: false, reopened_rows: 0, next: ['gbrain', '--brain', 'host', 'sources', ...reopen, '--apply'] });
+      expect(await conceptsReadBy(MEMBER, slugs)).toEqual(['linked-concept']);
+      expect(await run(...reopen, '--apply')).toMatchObject({ applied: true, reopened_rows: 2 });
+      expect(await conceptsReadBy(MEMBER, slugs)).toEqual(['ordinary-concept', 'linked-concept']);
+      expect(await withBrain(content)).toEqual([{ ...before[0]!, marks: Number(before[0]!.marks) + 1 }]);
+      expect(await run('check-restored')).toMatchObject({ untraced_rows: 0 });
+      expect(await run('repair-restored', '--include-untraced', '--apply')).toMatchObject({ marked_rows: 0 });
+      expect(await conceptsReadBy(MEMBER, slugs)).toEqual(['ordinary-concept', 'linked-concept']);
+      expect((await cli(home, ['sources', ...reopen, '--apply', '--json'])).code).toBe(2);
+    }, 240_000);
+
+    test('a concept that lost one of two inputs: the check says it cannot tell and keeps the warning, and the repair leaves it open', async () => {
+      await brain(kind, 'concept-partial');
+      await withBrain(async engine => {
+        await addConcepts(engine, { 'mixed-concept': ['src-imessage', OPEN] });
+        await engine.executeRaw(`DELETE FROM pages WHERE slug = 'notes/src-imessage'`);
+      });
+      await run('repair-restored', '--include-untraced', '--apply');
+      expect(await run('check-restored')).toMatchObject({ needs_repair: false, untraced_rows: 0, unsure_concepts: 1, next: null, notice: expect.stringContaining('checked independently') });
+      const text = (await cli(home, ['sources', 'check-restored'])).out;
+      expect(text).toContain('1 concept or question page(s) have an input on record. gbrain cannot tell');
+      expect(text).not.toContain('No source needs a repair.');
+      expect(await conceptsReadBy(MEMBER, ['mixed-concept'])).toEqual(['mixed-concept']);
+    }, 240_000);
+
+    test('--reopen refuses a page a delete trigger marked, one that also comes from another closed page, and a malformed name; nothing opens', async () => {
+      await brain(kind, 'reopen-refused');
+      await withBrain(async engine => {
+        await addConcepts(engine, { 'lone-concept': [], 'later-concept': ['src-url'] });
+        await engine.putPage('notes/from-lone', { type: 'note', title: 'from-lone', compiled_truth: `Planning notes ${canary('from-lone')}.`, timeline: '' }, { sourceId: OPEN });
+        await engine.executeRaw(`INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id) SELECT 'pages', d.id::text, 'pages', i.id::text, $1 FROM pages d, pages i WHERE d.slug = 'notes/from-lone' AND i.slug = 'notes/lone-concept'`, [OPEN]);
+      });
+      expect(await run('repair-restored', '--include-untraced', '--apply')).toMatchObject({ marked_rows: 2 });
+      await withBrain(engine => engine.executeRaw(`DELETE FROM pages WHERE slug = 'notes/src-url'`));
+      const refused = async (...pages: string[]) => { const r = await cli(home, ['sources', 'repair-restored', '--reopen', ...pages, '--apply', '--json']); expect(r.code).toBe(2); return r.out; };
+      expect(await refused(`${OPEN}:notes/later-concept`)).toContain('is not a page that --include-untraced made owner-only');
+      expect(await refused(`${OPEN}:notes/from-lone`)).toContain('also comes from another owner-only page');
+      expect(await refused('notes/lone-concept')).toContain('<source>:<slug>');
+      const slugs = ['lone-concept', 'later-concept', 'from-lone'];
+      expect(await conceptsReadBy(MEMBER, slugs)).toEqual([]);
+      expect(await run('repair-restored', '--reopen', `${OPEN}:notes/lone-concept`, '--apply')).toMatchObject({ reopened_rows: 2 });
+      expect(await conceptsReadBy(MEMBER, slugs)).toEqual(['lone-concept', 'from-lone']);
     }, 240_000);
 
     test('a source added again and restored once more: the earlier restore still counts, and its settings are not put on the new source', async () => {

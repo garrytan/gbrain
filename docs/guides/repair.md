@@ -96,7 +96,14 @@ gbrain sources repair-restored            # preview
 gbrain sources repair-restored --apply    # put the settings back
 ```
 
-Run both on the brain host, for PGLite and for a restored brain later moved to Postgres. When the check lists a source under `lost`, give nobody more access to the brain until its ownership and permissions have been checked independently. The repair sets only what is missing, reconnects nothing, and leaves alone a setting changed since the restore and a source that was removed or added again. Name source ids to repair only those. If the check counts derived rows whose input no longer exists, before or after the repair, `--include-untraced --apply` makes those rows owner-only too, across the whole brain, so it takes no source ids (not on the Rust engine, where the check counts no rows and keeps the warning). On Postgres, run both as the owner of the brain's tables; a role that row-level security hides rows from is refused.
+Run both on the brain host, for PGLite and for a restored brain later moved to Postgres. When the check lists a source under `lost`, give nobody more access to the brain until its ownership and permissions have been checked independently. The repair sets only what is missing, reconnects nothing, and leaves alone a setting changed since the restore and a source that was removed or added again. Name source ids to repair only those. On Postgres, run both as the owner of the brain's tables; a role that row-level security hides rows from is refused.
+
+A page deleted after such a restore leaves no trace of having been owner-only, so the check also counts what may have come from one. The plain repair leaves these rows alone:
+
+- **Rows with no input to trace:** a recorded input is gone, or a concept or question page has no input on record. Some may be ordinary pages. `gbrain sources repair-restored --include-untraced` lists the pages, and `--apply` makes all of these rows owner-only across the whole brain, so it takes no source ids. It changes nothing in a page. To open one again, run `gbrain sources repair-restored --reopen <source>:<slug> --apply`; rows closed only because they come from that page open with it.
+- **Concept and question pages that still have an input on record:** the database cannot show whether one also had an owner-only input that was deleted. The repair leaves them open and the check keeps its warning. Read them before you give anyone access.
+
+The Rust engine counts none of these rows and keeps the warning; both options are refused there.
 
 ## Refusals, setup notices, and runbook index
 

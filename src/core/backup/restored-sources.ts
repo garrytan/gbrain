@@ -16,7 +16,10 @@ import type { BrainEngine } from '../engine.ts';
 import { isOwnerOnlySourceConfig, OWNER_ONLY_FLAG } from '../access/owner-only.ts';
 import { ensureOwnerOnlyMarkTriggersAtRun, OWNER_ONLY_MARKS_SINCE } from '../access/owner-only-marks.ts';
 import { extractAtomsOffConfig } from '../cycle/source-atom-policy.ts';
-import { countUntracedDerivedRows, derivedFromRestoredSources, lockRestoredSource, markUntracedDerivedRows, restoredSourceRows, rowSecurityLimitedTables } from '../engine-sql/restored-sources.ts';
+import {
+  closedUntracedPage, countUntracedRows, derivedFromRestoredSources, listUntracedPages, lockRestoredSource, markUntracedRows, pageStillOwnerOnly, reopenUntracedPages,
+  restoredSourceRows, rowSecurityLimitedTables, type UntracedPage,
+} from '../engine-sql/restored-sources.ts';
 import { opError } from '../ops/contract.ts';
 import { coerceSourceConfigObject } from '../sources-load.ts';
 
@@ -140,8 +143,10 @@ export interface RestoredSourcesReport extends Omit<RestoredSourcesPlan, 'source
   pages_affected: number | null;
   derived_pages: number | null;
   derived_facts: number | null;
-  /** Rows derived from a row that no longer exists. One deleted after the restore left no mark, so its origin cannot be told. Null when not counted. */
+  /** Rows derived from a row that no longer exists, and concepts and questions with no recorded input. An input deleted after the restore left no mark, so its origin cannot be told. Null when not counted. */
   untraced_rows: number | null;
+  /** Concepts and questions with a recorded input. One that also had an owner-only input, deleted after the restore, looks the same. Null when not counted. */
+  unsure_concepts: number | null;
 }
 
 export const lostOwnerOnly = (source: RestoredSourceFinding): boolean => OWNER_ONLY_FLAG in source.missing;
@@ -160,9 +165,9 @@ async function assertAllRowsReadable(engine: BrainEngine): Promise<void> {
 
 /** Marks need the owner_only_marks table and SQL: refused by name, before anything is changed. */
 export async function assertUntracedSupported(engine: BrainEngine): Promise<void> {
-  if (engine.kind === 'rust') throw opError('invalid_params', '--include-untraced is not available on the Rust engine; no source or row was changed.', 'Leave out --include-untraced.');
+  if (engine.kind === 'rust') throw opError('invalid_params', '--include-untraced is not available on the Rust engine, and neither is --reopen; no source or row was changed.', 'Leave the option out.');
   await assertAllRowsReadable(engine);
-  if (!await hasMarks(engine)) throw opError('invalid_params', `--include-untraced needs database schema v${OWNER_ONLY_MARKS_SINCE} or later; no source or row was changed.`, "Upgrade this brain's database schema from its own gbrain home, then try again.");
+  if (!await hasMarks(engine)) throw opError('invalid_params', `--include-untraced needs database schema v${OWNER_ONLY_MARKS_SINCE} or later, and so does --reopen; no source or row was changed.`, "Upgrade this brain's database schema from its own gbrain home, then try again.");
 }
 const hasMarks = async (engine: BrainEngine): Promise<boolean> => Number(await engine.getConfig('version')) >= OWNER_ONLY_MARKS_SINCE;
 
@@ -174,6 +179,7 @@ export async function checkRestoredSources(engine: BrainEngine): Promise<Restore
   const counts = engine.kind !== 'rust';
   const rows = new Map(counts && plan.sources.length ? (await restoredSourceRows(engine, plan.sources.map(s => s.source_id))).map(r => [r.source_id, r]) : []);
   const derived = !counts ? null : lost.length ? await derivedFromRestoredSources(engine, lost) : { pages: 0, facts: 0 };
+  const untraced = !originMayBeGone ? { rows: 0, unsure: 0 } : counts && await hasMarks(engine) ? await countUntracedRows(engine, lost) : null;
   return {
     ...plan,
     restored: plan.restores > 0 || plan.no_record.length > 0,
@@ -182,8 +188,36 @@ export async function checkRestoredSources(engine: BrainEngine): Promise<Restore
     pages_affected: derived && lost.reduce((n, id) => n + Number(rows.get(id)?.pages ?? 0), derived.pages),
     derived_pages: derived && derived.pages,
     derived_facts: derived && derived.facts,
-    untraced_rows: !originMayBeGone ? 0 : counts && await hasMarks(engine) ? await countUntracedDerivedRows(engine) : null,
+    untraced_rows: untraced && untraced.rows,
+    unsure_concepts: untraced && untraced.unsure,
   };
+}
+
+/** The pages `--include-untraced` would make owner-only. */
+export async function untracedPages(engine: BrainEngine): Promise<UntracedPage[]> {
+  await assertUntracedSupported(engine);
+  const plan = await planRestoredSources(engine);
+  return plan.origin_may_be_gone ? listUntracedPages(engine, plan.sources.filter(lostOwnerOnly).map(s => s.source_id)) : [];
+}
+
+/** Opens pages again that `--include-untraced` closed, with the rows it closed only because they derive from them. All or none. */
+export async function reopenRestoredPages(engine: BrainEngine, pages: readonly UntracedPage[], opts: { apply: boolean }): Promise<number> {
+  await assertUntracedSupported(engine);
+  const reopen = async (tx: BrainEngine): Promise<number> => {
+    const ids: string[] = [];
+    for (const page of pages) {
+      const id = await closedUntracedPage(tx, page);
+      if (!id) throw opError('invalid_params', `${page.source_id}:${page.slug} is not a page that --include-untraced made owner-only; no page was opened.`, 'Name pages the repair closed, as <source>:<slug>.');
+      ids.push(id);
+    }
+    if (!opts.apply) return 0;
+    const opened = await reopenUntracedPages(tx, ids);
+    for (const [i, id] of ids.entries()) if (await pageStillOwnerOnly(tx, id)) {
+      throw opError('invalid_params', `${pages[i]!.source_id}:${pages[i]!.slug} also comes from another owner-only page or row, so it stays owner-only; no page was opened.`, 'If that page was closed by the same repair, name both.');
+    }
+    return opened;
+  };
+  return opts.apply ? engine.transaction(reopen) : reopen(engine);
 }
 
 export interface RestoredSourcesRepair { repaired: Array<{ source_id: string; set: SourceConfig }>; marked_rows: number }
@@ -201,7 +235,7 @@ export async function repairRestoredSources(engine: BrainEngine, opts: { only?: 
       if (!await tx.updateSourceConfig(source_id, missing)) throw new Error(`source ${source_id} went away during the repair; nothing was changed`);
       repaired.push({ source_id, set: missing });
     }
-    return { repaired, marked_rows: opts.includeUntraced && plan.origin_may_be_gone ? await markUntracedDerivedRows(tx) : 0 };
+    return { repaired, marked_rows: opts.includeUntraced && plan.origin_may_be_gone ? await markUntracedRows(tx) : 0 };
   });
   // The brain holds an owner-only source again: a delete trigger missing until now would let a later delete leave no mark.
   if (engine.kind !== 'rust' && (result.marked_rows || result.repaired.some(r => OWNER_ONLY_FLAG in r.set))) await ensureOwnerOnlyMarkTriggersAtRun(engine, true);
