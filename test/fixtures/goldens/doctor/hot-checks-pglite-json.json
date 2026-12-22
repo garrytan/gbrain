@@ -4749,6 +4749,18 @@
           {
             "category": "brain",
             "details": {
+              "folders": [],
+              "refused": 0
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "gbrain sync is not refused by a claim on any folder.",
+            "name": "claimed_folder_sync",
+            "priority": "p0",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
+            "details": {
               "missing": 0,
               "path": "<home>/.gbrain/purge-events.jsonl",
               "recent": 0
@@ -10889,6 +10901,18 @@
             "message": "No soft-deleted page is kept from the purge to keep a page derived from it private.",
             "name": "derived_origin_parked",
             "priority": "hygiene",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
+            "details": {
+              "folders": [],
+              "refused": 0
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "gbrain sync is not refused by a claim on any folder.",
+            "name": "claimed_folder_sync",
+            "priority": "p0",
             "status": "ok"
           },
           {

@@ -25,6 +25,7 @@ import { readGraduationRow } from './graduation-schema.ts';
 import { checkoutGitMissingError, ownerMarkerMissingError, ownershipReservationMissingError } from './owner-marker.ts';
 import { hardenedGitSync } from '../hardened-git.ts';
 import { assertWriterAdminUnlocked } from './admin-lock.ts';
+import { recordDeliberateClaim } from './deliberate-claims.ts';
 import { inspectPhysicalRootRecovery, repairPhysicalRoot, type PhysicalRootRecovery } from './physical-root-recovery.ts';
 import type { ContentReceiptRebind } from '../shared-skills/receipt-root.ts';
 import type { RawSqlEngine } from './model.ts';
@@ -90,11 +91,11 @@ export async function persistenceEnabledForHealth(engine: BrainEngine): Promise<
  * The source's binding as this host sees it (`BrainEngine.getWorktreeBinding`); null when the source has none. An engine
  * that carries the typed member answers it (a Rust brain does); an `executeRaw`-only handle runs the same statement.
  */
-export async function getWorktreeBinding(engine: SqlEngine | (SqlEngine & Pick<BrainEngine, 'getWorktreeBinding'>), sourceId: string, hostId: string | null = hostIdFor(engine)): Promise<WorktreeBinding | null> {
+export async function getWorktreeBinding(engine: RawSqlEngine | (RawSqlEngine & Pick<BrainEngine, 'getWorktreeBinding'>), sourceId: string, hostId: string | null = hostIdFor(engine)): Promise<WorktreeBinding | null> {
   if ('getWorktreeBinding' in engine && typeof engine.getWorktreeBinding === 'function') return engine.getWorktreeBinding(sourceId, hostId);
   return getWorktreeBindingRaw(engine, sourceId, hostId);
 }
-/** `automatic` is only the ordinary first-write claim; the writer admin lock never blocks it. */
+/** `automatic` is only the ordinary first-write claim; the writer admin lock never blocks it, and classic sync runs under it (#13375). */
 export async function claimWorktree(engine: BrainEngine, sourceId: string, path: string, hostId = hostIdFor(engine), expectedAdminState?: string,
   options: { automatic?: boolean } = {}): Promise<WorktreeBinding> {
   if(await managedPersistenceEnabled(engine)) {
@@ -146,6 +147,7 @@ export async function claimWorktree(engine: BrainEngine, sourceId: string, path:
         throw new OperationError('writer_transfer_required', 'This source already has an owner or a different binding.', 'Use a verified source writer transfer.');
       }
       assertPhysicalRoot(current.local_path ?? root, { worktreeId: current.worktree_id, coordinationPath: current.coordination_path });
+      if (!options.automatic) await recordDeliberateClaim(tx, source.incarnation);
       await refreshManagedFilesystemRoots(tx, managedFilesystemDatastorePath(engine));
       return;
     }
@@ -164,6 +166,7 @@ export async function claimWorktree(engine: BrainEngine, sourceId: string, path:
     }
     await store.insertSourceBinding({ sourceId, incarnation: source.incarnation, worktreeId: id,
       relativePath: relative(nativeFilesystemPath(root), nativeFilesystemPath(sourceRoot)).split(sep).join('/') });
+    if (!options.automatic) await recordDeliberateClaim(tx, source.incarnation);
     await refreshManagedFilesystemRoots(tx, managedFilesystemDatastorePath(engine));
   });
   await refreshManagedFilesystemRoots(engine, managedFilesystemDatastorePath(engine)).catch(() => {});

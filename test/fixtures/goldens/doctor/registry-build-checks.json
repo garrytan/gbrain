@@ -1279,6 +1279,10 @@
       },
       {
         "category": "brain",
+        "name": "claimed_folder_sync"
+      },
+      {
+        "category": "brain",
         "name": "purge_mirror"
       },
       {

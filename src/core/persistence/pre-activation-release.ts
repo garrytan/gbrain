@@ -17,7 +17,7 @@ import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { opError, OperationError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
-import { acquireWorktree, getWorktreeBinding, readPersistenceBrain } from './ownership.ts';
+import { acquireWorktree, getWorktreeBinding, readPersistenceBrain, type WorktreeBinding } from './ownership.ts';
 import { currentVerifiedLocalWriter, registerLocalWriter, existingHostIdFor } from './identity.ts';
 import type { NativeLockHandle } from './native-lock.ts';
 import { assertWriterAdminState } from './admin-intent.ts';
@@ -25,12 +25,14 @@ import { assertWriterAdminUnlocked } from './admin-lock.ts';
 import { managedFilesystemDatastorePath, refreshManagedFilesystemRoots } from './filesystem-guard.ts';
 import { recordTopologyChange } from './topology-receipts.ts';
 import { lockTopologyPrincipal, topologyPrincipal } from './topology-locks.ts';
-import type { SqlEngine } from './model.ts';
+import type { RawSqlEngine } from './model.ts';
+import { savesClaimFolders } from './unbound-source.ts';
+import { DELIBERATE_CLAIMS_KEY, parseDeliberateClaims } from './deliberate-claims.ts';
 
 export interface PreActivationClaim { source_id: string; worktree_id: string; roots: string[] }
 
 /** Every source binding of the brain with its worktree's roots. Read-only. */
-export async function preActivationClaims(engine: SqlEngine): Promise<PreActivationClaim[]> {
+export async function preActivationClaims(engine: RawSqlEngine): Promise<PreActivationClaim[]> {
   const rows = await engine.executeRaw<{ source_id: string; worktree_id: string; root: string | null }>(`SELECT b.source_id, b.worktree_id::text AS worktree_id, h.local_path AS root
     FROM persistence_source_bindings b LEFT JOIN persistence_host_bindings h ON h.worktree_id=b.worktree_id ORDER BY b.source_id, h.local_path`);
   const claims = new Map<string, PreActivationClaim>();
@@ -40,6 +42,23 @@ export async function preActivationClaims(engine: SqlEngine): Promise<PreActivat
     claims.set(row.source_id, claim);
   }
   return [...claims.values()];
+}
+
+export type ClaimRefusal = 'claimed_on_purpose' | 'postgres' | 'other_host';
+export interface FolderClaim { sourceId: string; binding: WorktreeBinding | null; refusal: ClaimRefusal | null }
+
+/** Every claimed source of a brain whose managed writing is off, with why classic sync still refuses it, if it does (#13375). */
+export async function classicSyncClaims(engine: RawSqlEngine & Partial<Pick<BrainEngine, 'kind' | 'getConfig'>>): Promise<FolderClaim[]> {
+  const claimed = await preActivationClaims(engine);
+  if (!claimed.length) return [];
+  const deliberate = new Set(parseDeliberateClaims(await engine.getConfig?.(DELIBERATE_CLAIMS_KEY)));
+  const hostId = existingHostIdFor(engine as BrainEngine);
+  const claims = await Promise.all(claimed.map(async ({ source_id, worktree_id }) =>
+    ({ sourceId: source_id, worktreeId: worktree_id, binding: await getWorktreeBinding(engine, source_id, hostId) })));
+  const onPurpose = new Set(claims.filter(claim => claim.binding && deliberate.has(claim.binding.source_incarnation)).map(claim => claim.worktreeId));
+  return claims.map(({ sourceId, worktreeId, binding }) => ({ sourceId, binding,
+    refusal: !savesClaimFolders(engine) ? 'postgres' : onPurpose.has(worktreeId) ? 'claimed_on_purpose'
+      : !binding?.local_path || !hostId || binding.owner_host_id !== hostId ? 'other_host' : null }));
 }
 
 /**
@@ -85,6 +104,7 @@ export async function releasePreActivationClaims(engine: BrainEngine, opts: { ex
       const worktrees = [...new Set(claims.map(claim => claim.worktree_id))];
       await tx.executeRaw("UPDATE persistence_worktrees SET state='retired' WHERE id=ANY($1::uuid[]) AND state<>'retired'", [worktrees]);
       await tx.executeRaw('DELETE FROM persistence_source_bindings');
+      await tx.unsetConfig(DELIBERATE_CLAIMS_KEY);
       await tx.executeRaw('DELETE FROM persistence_host_bindings WHERE worktree_id=ANY($1::uuid[])', [worktrees]);
       const retired = worktrees.map(id => ({ id, roots: [...new Set(claims.filter(claim => claim.worktree_id === id).flatMap(claim => claim.roots))] }));
       await lockTopologyPrincipal(tx, principal);
