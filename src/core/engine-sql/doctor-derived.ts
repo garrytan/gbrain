@@ -17,7 +17,7 @@
  * No member is left to refuse with `engine_capability_missing`.
  */
 import type { EngineRawRead } from './cli-reads-ops.ts';
-import { sourceDeletePurgeHold } from '../persistence/source-delete-tombstones.ts';
+import { sourceDeletePurgeHold } from '../persistence/source-delete-hold.ts';
 
 /**
  * The members of this file. Each replaced a statement a doctor check (or a repair it shares) ran through its

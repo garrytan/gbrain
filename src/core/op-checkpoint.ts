@@ -6,7 +6,7 @@ import { FENCE_CANDIDATE_OP, FENCE_SCAN_OP } from './fence-repair/census-store.t
 import { FENCE_UNCOMMITTED_OP } from './fence-repair/uncommitted.ts';
 import { SYNC_PASS_ROW_OPS } from './persistence/sync-pass-row.ts';
 import { SYNC_DELETE_TOMBSTONE_OP } from './persistence/sync-delete-tombstones.ts';
-import { SOURCE_DELETE_TOMBSTONE_OP } from './persistence/source-delete-tombstones.ts';
+import { SOURCE_DELETE_TOMBSTONE_OP } from './persistence/source-delete-hold.ts';
 import { TRUST_SCAN_CHECKPOINT } from './engine-sql/trust-scan.ts';
 import { OWNER_ENTITY_RECORD_OP } from './identity/owner-entity-record.ts';
 

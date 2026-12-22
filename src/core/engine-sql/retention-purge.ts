@@ -14,7 +14,7 @@ import type { BrainEngine } from '../engine.ts';
 import { identityDowngradePurgeHold } from './identity-downgrade-purge-hold.ts';
 import { atomRetirementPurgeHold } from '../persistence/atom-retirement-hold.ts';
 import { derivedRetirementPurgeHold } from '../persistence/derived-retirement-hold.ts';
-import { sourceDeletePurgeHold } from '../persistence/source-delete-tombstones.ts';
+import { sourceDeletePurgeHold } from '../persistence/source-delete-hold.ts';
 
 type Raw = Pick<BrainEngine, 'executeRaw'>;
 

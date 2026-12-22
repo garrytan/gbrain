@@ -9,7 +9,7 @@ import type { Check } from '../../doctor.ts';
 import type { BrainEngine } from '../../../core/engine.ts';
 import { isParked, PURGE_PARK_LIMIT, readPurgeParks } from '../../../core/persistence/purge-parks.ts';
 import { finishPurgeArgv, readDerivedOriginParks } from '../../../core/persistence/derived-origin-hold.ts';
-import { countKeptPages } from '../../../core/persistence/source-delete-tombstones.ts';
+import { countKeptPages } from '../../../core/persistence/source-delete-hold.ts';
 import { SOFT_DELETE_TTL_HOURS } from '../../../core/destructive-guard.ts';
 import { agentFix, checkError, doctorVerify } from '../check-fix.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
@@ -88,7 +88,7 @@ export const derivedOriginParkedEntry: DoctorEntry = { name: 'derived_origin_par
 
 /**
  * #13632: doctor `kept_deleted_pages`. A page whose item is gone at its source stays hidden and stored while it holds
- * something the owner added (persistence/source-delete-tombstones.ts). That is the intended state, so the check is always
+ * something the owner added (persistence/source-delete-hold.ts). That is the intended state, so the check is always
  * `ok`: a count and the command that lists the pages with how to restore or erase each. It names no page, because
  * doctor output also reaches callers who may not see hidden ones.
  */

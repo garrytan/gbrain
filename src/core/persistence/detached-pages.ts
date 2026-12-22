@@ -101,14 +101,14 @@ export async function assertRestoreOrigin(engine: BrainEngine, input: { sourceId
       `detach applies only to restoring a soft-deleted page whose recorded canonical file is gone from the checkout of '${sourceId}' while the restore writes no file. `
         + `Page ${slug} ${!snapshot?.page.deleted_at ? 'is not soft-deleted' : input.publishesFile ? 'gets its file re-created by this restore' : 'has its file in place, or records none'}, so restore it without detach.`);
   }
-  if (!absent) return;
-  const command = ['gbrain', 'restore', slug, '--source-id', sourceId, '--detach'];
+  if (!absent || !snapshot) return;
+  const command = ['gbrain', 'restore', slug, '--source-id', sourceId, '--detach', '--expected-revision', snapshot.revision];
   throw opError('source_changed', `The page's canonical file ${absent} is no longer in the checkout of source '${sourceId}'.`,
     `Nothing was restored: a restored page whose recorded file is gone is soft-deleted again by the next gbrain sync --full. Choose one: put ${absent} back in the checkout, `
       + `commit it and run gbrain sync --source ${sourceId} (sync restores the page from its file); or restore the page database-only with ${command.join(' ')} `
       + '(restore_page with detach: true), which forgets its recorded file so sync keeps it; a file synced later at its path updates it again.',
     { detail: 'canonical_file_absent', retryable: false, docs: DOCS, fix: {
-      argv: command, mcp: { tool: 'restore_page', arguments: { slug, source_id: sourceId, detach: true } },
+      argv: command, mcp: { tool: 'restore_page', arguments: { slug, source_id: sourceId, detach: true, expected_revision: snapshot.revision } },
       consent: [], actor: input.remote ? 'user' : 'agent', ask_user: true, requires_exclusive: false, docs: DOCS,
       why: 'Detaching makes the page database-only for good, while putting the file back keeps it file-backed; which one is the user\'s choice, because the file may only be missing on this host.',
       user_message: `The file of ${slug} (${absent}) is gone from the ${sourceId} checkout, so a plain restore would be undone by the next full sync. `

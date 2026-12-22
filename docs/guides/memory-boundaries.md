@@ -667,9 +667,14 @@ GBrain can't tell who wrote a take, an entry or a fact, it counts as yours.
 - **See them:** `gbrain pages purge-deleted --dry-run` lists each kept page with
   its source, when it was deleted and how many things you added. `gbrain doctor`
   shows the count. Connected agents can't run the list.
-- **Erase one for good:** `gbrain delete <slug> --purge --source-id <id>`
-- **Bring one back:** `gbrain restore <slug> --source-id <id> --force`. If its
-  file is gone, the refusal names the command that works, with `--detach`.
+- **Erase one for good:** run the `gbrain delete <slug> --purge` command the list
+  prints for it.
+- **Bring one back:** run the `gbrain restore <slug>` command the list prints for
+  it. If its file is gone, the refusal names the command that works, with
+  `--detach`.
+
+Both commands carry the page's revision (`--expected-revision`), so they refuse
+instead of touching a page whose item came back in the meantime.
 
 A page you delete yourself is erased after 72 hours, whatever it holds. Google
 mail, calendar and contacts and Apple Contacts don't keep pages this way yet.

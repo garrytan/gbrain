@@ -89,12 +89,13 @@ describe('#6609 restore of a page whose recorded file is gone', () => {
   test('a plain restore refuses with canonical_file_absent and the detach choice; nothing is restored', async () => {
     const { slug } = await untrackedPage('refuse', 'alice-example');
     expect(await pageRow('refuse', slug)).toEqual({ source_path: `${slug}.md`, database_only_reason: null, live: false });
+    const { revision } = (await engine.readPageSnapshot(slug, { sourceId: 'refuse', includeDeleted: true }))!;
     const error = await refusal(restore('refuse', slug));
     expect(error.code).toBe('source_changed');
     expect(error.detail).toBe('canonical_file_absent');
     expect(error.retryable).toBe(false);
-    expect(error.fix).toMatchObject({ ask_user: true, argv: ['gbrain', 'restore', slug, '--source-id', 'refuse', '--detach'],
-      mcp: { tool: 'restore_page', arguments: { slug, source_id: 'refuse', detach: true } } });
+    expect(error.fix).toMatchObject({ ask_user: true, argv: ['gbrain', 'restore', slug, '--source-id', 'refuse', '--detach', '--expected-revision', revision],
+      mcp: { tool: 'restore_page', arguments: { slug, source_id: 'refuse', detach: true, expected_revision: revision } } });
     expect(error.suggestion).toContain(`put ${slug}.md back in the checkout`);
     expect(await pageRow('refuse', slug)).toEqual({ source_path: `${slug}.md`, database_only_reason: null, live: false });
   }, 60_000);

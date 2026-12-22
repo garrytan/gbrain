@@ -212,8 +212,9 @@ Since #6609 such a restore refuses with `source_changed` / detail
 
 - **Keep it file-backed:** put the file back at its recorded path, commit it
   and run `gbrain sync --source <id>`. Sync restores the page from its file.
-- **Keep it database-only:** `gbrain restore <slug> --source-id <id> --detach`
-  (MCP `restore_page` with `detach: true`). The page is restored without its
+- **Keep it database-only:** `gbrain restore <slug> --source-id <id> --detach
+  --expected-revision <revision>`, as the refusal prints it (MCP `restore_page`
+  with `detach: true` and `expected_revision`). The page is restored without its
   recorded file and stamped `pages.database_only_reason='detached'`, so no
   sync removes it. A file synced later at its path binds the page to it again
   and clears the stamp.

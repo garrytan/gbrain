@@ -13,7 +13,7 @@
 import type { BrainEngine } from '../core/engine.ts';
 import { guardPurgeSet, notHeld, purgeConsentRequest, purgeDeletedPagesCoordinated, rebuildNote, selectPurgeCandidates, withApproved } from '../core/persistence/purge-deleted.ts';
 import { PURGE_PARK_LIMIT } from '../core/persistence/purge-parks.ts';
-import { listKeptPages } from '../core/persistence/source-delete-tombstones.ts';
+import { listKeptPages } from '../core/persistence/source-delete-hold.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { OperationError } from '../core/ops/contract.ts';
 import { consentGate } from '../core/consent-cli.ts';

@@ -17,7 +17,7 @@ import { importFromContent } from '../src/core/import-file.ts';
 import { purgeStaleCheckpoints } from '../src/core/op-checkpoint.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { purgeDeletedPagesForCycle } from '../src/core/persistence/purge-deleted.ts';
-import { countKeptPages, listKeptPages, SOURCE_DELETE_TOMBSTONE_OP } from '../src/core/persistence/source-delete-tombstones.ts';
+import { countKeptPages, listKeptPages, SOURCE_DELETE_TOMBSTONE_OP } from '../src/core/persistence/source-delete-hold.ts';
 import { contact, createConnectorFixture, githubConfig, githubFetch, googleConfig, json, options, withGoogleAccount } from './helpers/connector-fixture.ts';
 import { archivedPages, conversation, staticReader, type Turn } from './helpers/transcript-archive.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -98,8 +98,10 @@ describe('a GitHub item deleted at the source', () => {
     expect(await stored(engine, f.id)).toEqual(KEPT);
     const refused = await op(engine, f.id, 'restore_page', { slug, expected_revision: await revision(engine, f.id) }).catch(error => error);
     expect(refused.message).toContain('is no longer in the checkout');
-    expect(refused.fix.argv).toEqual(['gbrain', 'restore', slug, '--source-id', f.id, '--detach']);
-    await op(engine, f.id, 'restore_page', { slug, detach: true, expected_revision: await revision(engine, f.id) });
+    expect(refused.fix.argv).toEqual(['gbrain', 'restore', slug, '--source-id', f.id, '--detach', '--expected-revision', await revision(engine, f.id)]);
+    await op(engine, f.id, 'restore_page', refused.fix.mcp.arguments);
+    expect(await stored(engine, f.id)).toEqual(LIVE);
+    await withEnv({ GBRAIN_ALLOW_MASS_RECONCILE: '1' }, () => f.sync({ full: true }, true));
     expect(await stored(engine, f.id)).toEqual(LIVE);
     expect(await countKeptPages(engine, 0)).toBe(0);
   }), 240_000);
@@ -170,7 +172,7 @@ describe('a GitHub item deleted at the source', () => {
     await f.deleteItem();
     await age(engine, f.id, isManaged);
     const [page] = (await listKeptPages(engine, 72)).filter(kept => kept.source_id === f.id);
-    expect(page!.purge_argv).toEqual(['gbrain', 'delete', slug, '--purge', '--source-id', f.id]);
+    expect(page!.purge_argv).toEqual(['gbrain', 'delete', slug, '--purge', '--source-id', f.id, '--expected-revision', await revision(engine, f.id)]);
     await op(engine, f.id, 'delete_page', { slug, purge: true, expected_revision: await revision(engine, f.id) });
     expect(await stored(engine, f.id)).toEqual(GONE);
     await withEnv({ GBRAIN_ALLOW_MASS_RECONCILE: '1' }, () => f.sync({ full: true }, true));
@@ -194,8 +196,8 @@ test('only the owner\'s machine lists kept pages: doctor and the purge give a co
   const text = lines.join('\n');
   expect(text).toContain(`${f.id}/${slug}  "`);
   expect(text).toContain('added by you: 2');
-  expect(text).toContain(`gbrain delete ${slug} --purge --source-id ${f.id}`);
-  expect(text).toContain(`gbrain restore ${slug} --source-id ${f.id} --force`);
+  expect(text).toContain(`gbrain delete ${slug} --purge --source-id ${f.id} --expected-revision ${await revision(engine, f.id)}`);
+  expect(text).toContain(`gbrain restore ${slug} --source-id ${f.id} --expected-revision ${await revision(engine, f.id)}`);
   await expect(op(engine, f.id, 'purge_deleted_pages', { older_than_hours: 72 }, true)).rejects.toThrow();
 }), 240_000);
 
