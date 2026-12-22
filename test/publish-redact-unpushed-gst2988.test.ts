@@ -122,7 +122,8 @@ describe('GST-2988 a publish redacts unpushed secrets', () => {
       const local = readFileSync(join(r.root, 'notes.md'), 'utf8');
       expect(local.split('\n').slice(0, 2)).toEqual([`local edit: ${plain}`, plain]);
       expect(local).not.toContain(secret);
-      if (line.startsWith('Authorization')) expect(local.split('\n')[3]!.replace(MARKER, 'S')).toBe(line.replace(secret, 'S'));
+      // The path after a bot token stays; after another key the rest of the header value goes with it, here only.
+      if (line.startsWith('Authorization')) expect(local.split('\n')[3]!.replaceAll(new RegExp(MARKER.source, 'g'), 'S')).toBe(secret === token && line.includes('.', line.indexOf(secret) + secret.length + 1) ? 'Authorization: Bearer SS' : line.replace(secret, 'S'));
       for (const file of ['notes.md', 'other.md']) expect({ line: line.replace(secret, 'S'), text: git(r.remote, 'show', `main:${file}`).split('\n')[0]! }).toEqual({ line: line.replace(secret, 'S'), text: plain });
       expect(git(r.remote, 'log', '-1', '--format=%s', 'main~1')).toMatch(/^notes for docs\/setup, photos\/file_1234567890abcdef\.jpg\. Token <REDACTED:[a-z_]+:ss_[0-9a-f]{12}>$/);
       expect(remoteObjects(r)).not.toContain(secret);
