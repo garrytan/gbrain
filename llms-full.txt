@@ -4768,7 +4768,7 @@ gbrain get <slug> --source-id <source_id> --include-deleted
 gbrain restore <slug> --source-id <source_id> --force
 ```
 
-On an unmanaged brain whose markdown file was already unlinked from disk, add `--detach` to `gbrain restore` (or restore the file from Git first). Once restored on a fixed release, `extract_facts` will not re-delete the page while its unmoved records remain attached. If you intentionally want to discard a held tombstone after review, use `gbrain pages purge-deleted --older-than <N>h --dry-run` and confirm with `--yes`.
+On an unmanaged brain whose markdown file was already unlinked from disk, add `--detach` to `gbrain restore` (or restore the file from Git first). Once restored on a fixed release, `extract_facts` will not re-delete the page while its unmoved records remain attached. If you intentionally want to discard a held tombstone after review, use `gbrain pages purge-deleted --older-than <N>h --dry-run` and confirm with `--yes`. Purging a page doesn't remove facts that a redirect had already moved to another page; `gbrain forget` does.
 
 **2. Distinguish already-purged records (backup restoration required):**
 
