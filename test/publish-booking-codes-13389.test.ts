@@ -73,6 +73,20 @@ describe('a labelled booking code is masked and its label stays', () => {
     ['Confirmation flight: 84920', 'Confirmation flight: on file'],
     ['Confirmation flight: 123 456', 'Confirmation flight: on file'],
     ['> | Hotel | Confirmation |\n> |---|---|\n> | Hilton | pending |\n> | Delta | QX7RT2 |', '> | Hotel | Confirmation |\n> |---|---|\n> | Hilton | pending |\n> | Delta | on file |'],
+    ['Confirmation: QX7&nbsp;RT2', 'Confirmation: on file'],
+    ['Confirmation:\n```text\nQX7RT2\n```', 'Confirmation:\n```text\non file\n```'],
+    ['Confirmation:\n\n```text\nQX7RT2\n```', 'Confirmation:\n\n```text\non file\n```'],
+    ['Conf.123456', 'Conf.on file'],
+    ['Conf/QXKRTN', 'Conf/on file'],
+    ['ConfirmationAB12', 'Confirmation on file'],
+    ['ConfirmationQX7-RT2', 'Confirmation on file'],
+    ['Confirmation: QX7\u2011RT2', 'Confirmation: on file'],
+    ['Con\u00adfirmation: QX7\u200bRT2', 'Con\u00adfirmation: on file'],
+    ['Confirmation: \uff31\uff38\uff17\uff32\uff34\uff12', 'Confirmation: on file'],
+    ['Confirmation: QX7RT2 JFK to BOS', 'Confirmation: on file JFK to BOS'],
+    ['Confirmation number for flight UA1234: QX7RT2', 'Confirmation number for flight UA1234: on file'],
+    ['<table><tr><td>Confirmation</td><td>QX7RT2</td></tr></table>', '<table><tr><td>Confirmation</td><td>on file</td></tr></table>'],
+    ['Confirmation: QX7RT2\nUA1234 SFO-JFK 10:30\nHotel Alpha, New York, NY 10012', 'Confirmation: on file\nUA1234 SFO-JFK 10:30\nHotel Alpha, New York, NY 10012'],
     ['{"bookingConfirmation": "QX7RT2"}', '{"bookingConfirmation": "on file"}'],
     ['CONF/QX7RT2', 'CONF/on file'],
     ['CONFIRMATION_NUMBER: QX7RT2', 'CONFIRMATION_NUMBER: on file'],
@@ -115,6 +129,8 @@ describe('ordinary words are not codes', () => {
     'Confirmation from Alice Example, 12 May 2027 to 15 May 2027 at 10:30 am.',
     'Confirmation: 2 adults, 3 nights, room 1204',
     'CONFLICT and CONFEDERATION, conference2027 and config12345',
+    'Confirmation: 12 March 2027',
+    'CONFIRMATION OF ATTENDANCE',
     'Edit conf/nginx.conf and etc/conf/site1.conf, then conf/v2/app3.toml',
     '## Confirmation bias\n\n- GPT-4o: strong\n- A1 paper sizes',
     'We need confirmation of the budget.\nThe H100 cluster is late.\nRevenue was $1,200,000 in 2026.',
@@ -124,11 +140,9 @@ describe('ordinary words are not codes', () => {
     'Flight UA1234, seat 12A. Confirmation pending.',
     'Confirmation: Hilton Garden Inn, Lisbon',
     'Confirmation: OpenTable',
-    'Confirmation: 12MAR',
     'Confirmation: phone 5550100123',
     '| CONFIRMATION | ADDRESS |\n|---|---|\n| pending | 1 Alpha Street |',
     'Confirmation of the 3-night stay for $12500.',
-    'Confirmation of GPT-5 results.',
     'Conf call at 10:30 with 12 people.',
     'We are waiting for confirmation\nThe budget is 12000 for 2026.',
   ]) test(JSON.stringify(text), () => { expect(makeShareable(text)).toBe(text); });
@@ -144,7 +158,6 @@ describe('a line whose code is not certain stops the command', () => {
     'Confirmation: QX7/RT2',
     'Confirmation: abc 123',
     'Confirmation: **QX7** **RT2**',
-    'Confirmation: QX7&nbsp;RT2',
     'Conf AB12',
     'Confirmation 1288',
     'Confirmation for Alice QXKRTN',
@@ -156,7 +169,6 @@ describe('a line whose code is not certain stops the command', () => {
     '## Confirmation\n\nHotel Alpha\n\nQX7RT2',
     'Confirmation: AB12CD\n- XK12PL (car)',
     'Confirmation:\n- Delta: QXKRTN\n- Hilton: AB99CD',
-    'Confirmation:\n```text\nQX7RT2\n```',
     'Confirmation: https://air.example/manage?id=QX7-RT2',
     'Confirmation: <https://air.example/manage/QX7RT2>',
     '<a href="https://air.example/confirmation?id=QX7RT2">Manage booking</a>',
@@ -167,6 +179,40 @@ describe('a line whose code is not certain stops the command', () => {
     'Confirmation: [here][1]\n\n[1]: https://air.example/manage/QX7RT2',
     'Confirmation[^1]\n\n[^1]: QX7RT2',
     'Confirmation: <span title="QX7RT2">see</span>',
+    'Confirmation: 12MAR',
+    'Confirmation of GPT-5 results.',
+    'Confirmation: [Manage][]\n\n[Manage]: https://air.example/manage/QX7RT2',
+    'Confirmation: [here][1]\n\n[1]:\nhttps://air.example/manage/QX7RT2',
+    'Confirmation: [View](https://air.example/manage?id=AB12)',
+    'Confirmation: https://air.example/manage/qx7-rt2',
+    'Confirmation: [QX7](https://air.example)[RT2](https://air.example)',
+    'Confirmation: QX7RT2 JFK to BOS\nUse QX7RT2 at check-in',
+    'Confirmation: 123 abc and Bob QX7RT2',
+    'Confirmation for Alice AB12 and Bob QX7RT2',
+    'Confirmation number QXKR',
+    'Confirmation: 482913 77',
+    'Confirmation: AB12CD\n- QXKRTN (car)',
+    'Confirmation: AB12CD\n- CD1234 (car)',
+    'Confirmation: AB12CD\n- 12345 (car)',
+    'Confirmation: 15MAY24 and QXK RTM',
+    'Confirmation: AB12CD / 15MAY24',
+    'Confirmation: AB12CD / QXK_RTM',
+    'Confirmation flight AB1234',
+    'Confirmation: 123,456 Delta',
+    'Confirmation: 12-24-88',
+    'Confirmation: V12.345',
+    'Confirmation: trip_123456',
+    '| Hotel | Confirmation |\n|---|---|\n| Hilton | 15MAY24 |',
+    'Confirmation: <span class="code">123</span>-<span class="code">456</span>',
+    'Confirmation: <b class="pnr">QX7</b><b class="pnr">RT2</b>',
+    'Confirmation: **QX7**RT2',
+    ...['**QX7**RT2', '`QX7`-`RT2`', '<span>QX7</span><span>RT2</span>', 'QX7&#45;RT2', 'QX7/RT2', 'QX7\u2011RT2', 'https://air.example/manage/QX7%2DRT2']
+      .map(again => `Confirmation: QX7RT2\n\nShow ${again} at check-in`),
+    'Confirmation:\n\n- Delta: QXKRTN\n- United: AB12CD',
+    'Confirmation:\n\n- Delta: QXKRTN\n\n- United: AB12CD',
+    'Confirmation:\n\n```txt\nDelta QX7RT2\n\nHilton AB12CD\n```',
+    '## Confirmation\n\n### Flight (Delta)\nQX7RT2',
+    'Confirmation\n============\n\nDelta:\nQX7RT2',
     'Confirmation: QX7<wbr>RT2',
     'Confirmation: 7,482,113',
     'Confirmation 123 456',
@@ -195,7 +241,7 @@ describe('a line whose code is not certain stops the command', () => {
       const error = refusal(text);
       expect(error.code).toBe('confirmation_required');
       expect(error.message).toMatch(/line \d+/);
-      expect(error.message).not.toMatch(/QX7RT2|XK12PL|XKQPLM|qxkrtm|QXKRTN|QXK|QX7|CD34|SECRET9|123|7,482|7234567890|AB12\b|AB99CD|1288/i);
+      expect(error.message).not.toMatch(/QX7RT2|XK12PL|XKQPLM|qxkrtm|QXKRTN|QXK|QX7|CD34|SECRET9|123|7,482|7234567890|AB12|AB99CD|1288|15MAY|12-24|12\.345|CD1234|AB1234|12345|12MAR|GPT|QXKR|RT2|RTM|QX7RT2|482913/i);
     });
   }
 
@@ -218,6 +264,8 @@ describe('a line whose code is not certain stops the command', () => {
     let visible: string[] = [];
     makeShareable('Confirmation:\n- Delta: 1234\n- Hilton: AB99CD', { publishAnyway: true, onVisible: lines => { visible = lines; } });
     expect(visible).toEqual(['line 2 ("- Delta: …")', 'line 3 ("- Hilton: …")']);
+    makeShareable('Confirmation:\n\n- Delta: QXKRTN\n- United: AB12CD', { publishAnyway: true, onVisible: lines => { visible = lines; } });
+    expect(visible).toEqual(['line 3 ("- Delta: …")', 'line 4 ("- United: …")']);
   });
 
   test('publishes it as it is when the user says so, and still masks what is certain', () => {
