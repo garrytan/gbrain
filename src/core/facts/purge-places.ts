@@ -10,9 +10,8 @@
  * (`readPurgeCheck`), without the words, until someone supplies them again.
  */
 import { createHash } from 'node:crypto';
-import { existsSync } from 'node:fs';
-import { readdir, readFile } from 'node:fs/promises';
-import { join, relative, sep } from 'node:path';
+import { join } from 'node:path';
+import { isOnThisHost, readEveryMarkdownFile, readFileIfThere } from '../disk-walk.ts';
 import type { BrainEngine } from '../engine.ts';
 import { getCode } from '../retry-matcher.ts';
 import { readSegmentedBody } from '../page-body/ingest.ts';
@@ -100,29 +99,17 @@ async function segmentedBodyHolds(engine: BrainEngine, sourceId: string, body: P
 /** A claim as it is looked for in text whose blanks are squashed: lower case, single spaces. */
 const quotable = (claims: readonly string[]) => claims.map(c => squashBlanks(c.trim().toLowerCase()));
 
-const MARKDOWN = /\.(md|mdx|markdown)$/i;
-async function* markdownFiles(dir: string): AsyncIterable<string> {
-  for (const entry of await readdir(dir, { withFileTypes: true })) {
-    if (entry.name === '.git' || entry.name === 'node_modules') continue;
-    const path = join(dir, entry.name);
-    if (entry.isDirectory()) yield* markdownFiles(path);
-    else if (entry.isFile() && MARKDOWN.test(entry.name)) yield path;
-  }
-}
-
 /** The Markdown files under `root` that hold a needle. Every one is read; an unreadable tree or file throws. */
 export async function searchPageFiles(root: string, factIds: readonly number[], claims: readonly string[], inTime: () => void = () => {}): Promise<Array<{ path: string; sha256: string; linked: boolean; quoted: boolean }>> {
   const markers = new Set(mirroredFactTimelineDetails(factIds)), words = quotable(claims);
   const hits: Array<{ path: string; sha256: string; linked: boolean; quoted: boolean }> = [];
-  for await (const file of markdownFiles(root)) {
+  for await (const { path, bytes } of readEveryMarkdownFile(root)) {
     inTime();
-    const bytes = await readFile(file).catch((error: unknown) => { if (getCode(error) === 'ENOENT') return null; throw error; });
-    if (!bytes) continue;
     const text = bytes.toString('utf8');
     const linked = text.includes('fact_id=') && text.split('\n').some(line => markers.has(line.trim()));
     const lower = words.length ? squashBlanks(text.toLowerCase()) : '';
     const quoted = words.some(w => lower.includes(w));
-    if (linked || quoted) hits.push({ path: relative(root, file).split(sep).join('/'), sha256: createHash('sha256').update(bytes).digest('hex'), linked, quoted });
+    if (linked || quoted) hits.push({ path, sha256: createHash('sha256').update(bytes).digest('hex'), linked, quoted });
   }
   return hits;
 }
@@ -232,7 +219,7 @@ export async function searchPurgePlaces(engine: BrainEngine, input: PlaceSearchI
 
   if (input.root) {
     try {
-      if (!existsSync(input.root)) throw new SearchStopped('checkout_not_on_this_host');
+      if (!isOnThisHost(input.root)) throw new SearchStopped('checkout_not_on_this_host');
       for (const file of await searchPageFiles(input.root, factIds, claims, inTime)) {
         if (input.rewriting?.has(file.path) && !file.linked) out.awaiting.push({ path: file.path, sha256: file.sha256 });
         else hit('page_files', file.path, file.linked);
@@ -299,7 +286,7 @@ export async function recordPurgedFacts(tx: BrainEngine, sourceId: string, factI
 export async function stillAwaiting(root: string | null, awaiting: PurgeCheck['awaiting']): Promise<PurgePlace[]> {
   const same: string[] = [];
   for (const file of awaiting) {
-    const bytes = root ? await readFile(join(root, file.path)).catch((error: unknown) => { if (getCode(error) === 'ENOENT') return null; throw error; }) : null;
+    const bytes = root ? await readFileIfThere(join(root, file.path)) : null;
     if (bytes && createHash('sha256').update(bytes).digest('hex') === file.sha256) same.push(file.path);
   }
   const where = same.slice(0, 20);

@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { chmodSync, closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { VERSION } from '../../version.ts';
+import { relativeEscapesRoot } from '../path-confine.ts';
 import { PGLiteEngine } from '../pglite-engine.ts';
 import { acquireBootstrapLock } from '../bootstrap/lock.ts';
 import { configDir, type GBrainConfig } from '../config.ts';
@@ -293,7 +294,7 @@ export async function restorePgliteBackup(options: { archive: string; into: stri
         archivedAt: metadata.created_at,
         restoreId,
         deferCoverageRestored: true,
-        restoredFiles: path => { const inside = relative(root, path); return inside.startsWith('..') ? path : join(payload, 'files', inside); },
+        restoredFiles: path => { const inside = relative(root, path); return relativeEscapesRoot(inside) ? path : join(payload, 'files', inside); },
         onRebuilt: map => { rebuiltDerived = map; },
         onDeferredCoverage: deferred => { deferredCoverage = deferred; },
       });

@@ -1,6 +1,7 @@
 ---
 important: data-loss
 ---
+<!-- behavior-change: purge_fact_checks_every_place -->
 **Purging a fact now deletes its linked timeline rows for good, and says `incomplete`, naming the places, whenever its wording may still be readable.**
 
 ### Fixed
