@@ -40,7 +40,7 @@ import { pinnedWindowBlock, readBlobBytes, readBlobContents, readFilterDrivers, 
 import { screenSyncImport, type SyncImportScreenInput } from './sync-prepare.ts';
 import { committedContentOrMissing, filterOwnedRefusal, missingAttributesRefusal, nullBytesRefusal } from './sync-entry-fault.ts';
 import type { SyncProcessingOptions } from './sync-authority.ts';
-import { gitHoldItem, readSyncHoldPolicy, readSyncImportProvenance, type GitHoldCode, type GitHoldItem, type GitHoldRecord, type PreparationStallMeta, type SyncHoldPolicy } from './sync-holds.ts';
+import { renamedOntoTaken, gitHoldItem, readSyncHoldPolicy, readSyncImportProvenance, type GitHoldCode, type GitHoldItem, type GitHoldRecord, type PreparationStallMeta, type SyncHoldPolicy } from './sync-holds.ts';
 import type { WriteRequest } from './model.ts';
 
 type Snapshot = Awaited<ReturnType<BrainEngine['readPageSnapshot']>>;
@@ -401,7 +401,8 @@ export async function screenFrozenImport(engine: BrainEngine, input: FrozenImpor
   const { entry, slug, pageId, snapshot, content, blob } = input;
   if (input.oversize || (content === null && !input.streamed)) return oversizeHold(entry, slug, pageId, input.oversize?.size ?? blob?.size ?? null, blob);
   if (entry.renameHeld) {
-    return heldEntry(entry, slug, pageId, { code: 'rename_held', reason: 'rename_source_changed', message: `${entry.path} is a rename of page ${entry.renameHeld.slug}, which changed after the rename was recorded, so the page was not moved.` }, content, blob);
+    return heldEntry(entry, slug, pageId, { code: 'rename_held', reason: 'rename_source_changed', message: pageId === null || pageId === entry.renameHeld.pageId
+      ? `${entry.path} is a rename of page ${entry.renameHeld.slug}, which changed after the rename was recorded, so the page was not moved.` : `${entry.path}: ${renamedOntoTaken(entry.renameHeld, slug)}` }, content, blob);
   }
   if (entry.legacySlugs?.length && entry.legacyIdVeto) {
     const held = heldEntry(entry, slug, pageId, { code: 'legacy_slug_conflict', reason: 'explicit_id_conflict', message: `${entry.path} imports as page ${slug}, but page ${entry.legacySlugs[0]}, which an older gbrain imported from a file of that name `
