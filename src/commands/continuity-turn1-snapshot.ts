@@ -5,7 +5,7 @@
  * stay world-read-free. Stored atomically (0600, dir 0700) under:
  *   <gbrainHome>/integrations/continuity/turn1-envelope.json
  */
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { configDir, type GBrainConfig } from '../core/config.ts';
 import { classifyBrainAudience } from '../core/facts/writeback-audience.ts';
@@ -89,9 +89,9 @@ export function createTurn1SnapshotSyncer(gbrainHome?: string): Turn1SnapshotSyn
  */
 async function confirmedOnePerson(engine: BrainEngine, home: string): Promise<boolean> {
   try {
-    // Read here for the home's own brain: classifyBrainAudience resolves the brain again, and a mount added meanwhile would hide this file from it.
+    // Read here for the home's own brain: classifyBrainAudience resolves the brain again, and a mount added meanwhile would hide this file from it. A link that leads nowhere is unreadable, not missing.
     const path = join(home, 'config.json');
-    const file = JSON.parse(existsSync(path) ? readFileSync(path, 'utf8') : '{}') as GBrainConfig | null;
+    const file = JSON.parse(lstatSync(path, { throwIfNoEntry: false }) ? readFileSync(path, 'utf8') : '{}') as GBrainConfig | null;
     if (file === null || typeof file !== 'object' || Array.isArray(file)) return false;
     if ((file.brain?.audience?.trim().toLowerCase() || 'personal') !== 'personal') return false;
     return await withLiveConfigReads(async () => {

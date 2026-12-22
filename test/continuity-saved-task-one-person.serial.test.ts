@@ -5,7 +5,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
@@ -141,6 +141,22 @@ for (const kind of testBackends()) describe(`the saved active task (${kind})`, (
     const { recheckSavedTurn1Task } = await import('../src/commands/continuity-turn1-snapshot.ts');
     await withEnv({ GBRAIN_HOME: newHome() }, () => recheckSavedTurn1Task(engine, join(home, '.gbrain')));
     expect(existsSync(saved(home))).toBe(false);
+  });
+
+  test('a linked config.json that cannot be reached saves nothing and removes the saved task', async () => {
+    const home = newHome();
+    await mounted(engine, home, async (post) => { await post('tasks', task('Mine')); });
+    const text = readFileSync(saved(home), 'utf8');
+    const settings = join(home, 'settings');
+    mkdirSync(settings);
+    writeFileSync(join(settings, 'config.json'), JSON.stringify({ engine: 'pglite', brain: { audience: 'shared' } }));
+    symlinkSync(join(settings, 'config.json'), join(home, '.gbrain', 'config.json'));
+    for (const hide of [() => chmodSync(settings, 0), () => { chmodSync(settings, 0o700); rmSync(settings, { recursive: true }); }]) {
+      writeFileSync(saved(home), text);
+      hide();
+      await recheck(engine, home);
+      expect(existsSync(saved(home))).toBe(false);
+    }
   });
 
   test('a brain that becomes shared while a task change is being saved keeps no task', async () => {
