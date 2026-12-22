@@ -15,12 +15,13 @@ use std::io;
 
 pub const STAGES: [&str; 4] = ["links", "names", "time", "beliefs"];
 
-/// The stages that may run. A name that isn't one is refused, so nobody believes to have turned something off.
-pub fn stages(off: &[String]) -> Result<Stages> {
-    if let Some(name) = off.iter().find(|n| !STAGES.contains(&n.as_str())) {
+/// A name that isn't a stage is refused, so nobody believes to have turned something on or off.
+pub fn stages(named: Option<&[String]>) -> Result<Stages> {
+    let Some(named) = named else { return Ok(Stages::default()) };
+    if let Some(name) = named.iter().find(|n| !STAGES.contains(&n.as_str())) {
         return Err(Error::Refused(format!("no_such_stage: {name}")));
     }
-    let on = |name: &str| !off.iter().any(|n| n == name);
+    let on = |name: &str| named.iter().any(|n| n == name);
     Ok(Stages { links: on("links"), names: on("names"), time: on("time"), beliefs: on("beliefs") })
 }
 

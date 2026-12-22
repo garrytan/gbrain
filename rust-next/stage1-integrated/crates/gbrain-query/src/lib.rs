@@ -62,8 +62,8 @@ pub struct Ask {
     /// The caller's day and time zone. Without a day, questions aren't taken apart: "last year" would mean nothing.
     pub today: Option<Day>,
     pub zone: Zone,
-    /// Stages that may not run, of `steps::STAGES`.
-    pub off: Vec<String>,
+    /// The stages that may run, of `steps::STAGES`. None is all of them.
+    pub stages: Option<Vec<String>>,
 }
 
 /// Something that didn't run, or may have left results out. Stages are named as in `DEGRADED_STAGES` of `src/core/types.ts`.
@@ -265,7 +265,7 @@ impl<'a> Search<'a> {
             _ => Mode::Hybrid,
         };
         let mut ranked = fuse(&lists);
-        let stages = steps::stages(&ask.off)?;
+        let stages = steps::stages(ask.stages.as_deref())?;
         let mut outcome = None;
         if let Some(lookup) = self.lookup {
             let seen = Seen::new(gate, self.indexes, lookup, ask, caller.local);

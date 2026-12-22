@@ -1,6 +1,7 @@
 /** The `query` operation on the opt-in Rust engine: the question's embedding goes in, permitted results with citations come out. */
 import { createHash } from 'node:crypto';
 import type { GBrainConfig } from '../config.ts';
+import { dayInZone, isValidTimeZone } from '../effective-date.ts';
 import { opError } from '../ops/contract.ts';
 import type { SearchTimingsMeta } from '../search/stage-timings.ts';
 import type { SearchResult } from '../types.ts';
@@ -10,6 +11,7 @@ import { ask, rustNextConfig } from './client.ts';
 export type Caller = { local: true } | { member?: string };
 export type Arms = 'hybrid' | 'keyword' | 'vector';
 
+const STAGES = ['links', 'names', 'time', 'beliefs'];
 const DEFAULT_LIMIT = 10;
 const LIMIT_MOST = 100;
 const EMBED_MS = 8_000;
@@ -20,7 +22,7 @@ interface Row {
   citation: { source: string; slug: string; revision: string; content_hash: string; chunk: number; part: string | null; bytes: { start: number; end: number } | null };
   title: string; type: string; text: string; score: number; votes: Vote[]; title_matched: boolean;
 }
-interface Answer { mode: Arms | 'none'; asked: Arms; complete: boolean; degraded: Array<{ stage: string; reason: string }>; results: Row[] }
+interface Answer { mode: Arms | 'none'; asked: Arms; complete: boolean; degraded: Array<{ stage: string; reason: string }>; results: Row[]; steps?: object }
 
 const invalid = (message: string, suggestion: string) => opError('invalid_params', message, suggestion);
 
@@ -34,6 +36,49 @@ export function armsOf(config: GBrainConfig): Arms {
   const arms = process.env.GBRAIN_SEARCH_ARMS || (config as { search_arms?: string }).search_arms || 'hybrid';
   if (arms !== 'hybrid' && arms !== 'keyword' && arms !== 'vector') throw opError('config_error', 'search_arms must be hybrid, keyword or vector.', 'Correct search_arms in config.json, or GBRAIN_SEARCH_ARMS.');
   return arms;
+}
+
+/** The stages after search. All run unless `search_stages` in config.json or GBRAIN_SEARCH_STAGES lists the ones that may; `none` is none. */
+export function stagesOf(config: GBrainConfig): string[] | undefined {
+  const given = process.env.GBRAIN_SEARCH_STAGES || (config as { search_stages?: string | string[] }).search_stages;
+  if (given === undefined) return undefined;
+  const names = (Array.isArray(given) ? given : given.split(',')).map(n => n.trim()).filter(Boolean);
+  const unknown = names.find(n => !STAGES.includes(n) && n !== 'none');
+  if (unknown !== undefined || (names.includes('none') && names.length > 1)) throw opError('config_error', `search_stages must be none, or some of ${STAGES.join(', ')}.`, 'Correct search_stages in config.json, or GBRAIN_SEARCH_STAGES.');
+  return names.filter(n => n !== 'none');
+}
+
+/** The moments at which the zone's offset changed, as [seconds since 1970, minutes ahead of UTC]. */
+export function offsetsOf(timeZone: string, now: Date): Array<[number, number]> {
+  if (timeZone === 'UTC') return [];
+  const format = new Intl.DateTimeFormat('en-US', { timeZone, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric' });
+  const at = (minute: number) => {
+    const parts = Object.fromEntries(format.formatToParts(minute * 60_000).map(p => [p.type, +p.value]));
+    return Date.UTC(parts.year!, parts.month! - 1, parts.day!, parts.hour!, parts.minute!) / 60_000 - minute;
+  };
+  const [first, last, month] = [Date.UTC(1970, 0, 1) / 60_000, Math.floor(now.getTime() / 60_000) + 366 * 1440, 30 * 1440];
+  const out: Array<[number, number]> = [[first * 60, at(first)]];
+  for (let from = first; from < last; from += month) {
+    let [low, high] = [from, from + month];
+    const [before, after] = [at(low), at(high)];
+    if (before === after) continue;
+    while (high - low > 1) {
+      const middle = Math.floor((low + high) / 2);
+      if (at(middle) === before) low = middle; else high = middle;
+    }
+    out.push([high * 60, after]);
+  }
+  return out;
+}
+
+/** "Last year" needs the caller's day. GBRAIN_SEARCH_NOW stands in for the clock when a question has to be asked again as of then. */
+function clock(config: GBrainConfig): { today: string; zone: Array<[number, number]> } {
+  const given = process.env.GBRAIN_SEARCH_NOW;
+  const now = given ? new Date(given) : new Date();
+  if (Number.isNaN(now.getTime())) throw opError('config_error', 'GBRAIN_SEARCH_NOW must be a date and time.', 'Use a form like 2026-01-31T00:00:00Z.');
+  const timeZone = (config as { timezone?: string }).timezone ?? 'UTC';
+  if (!isValidTimeZone(timeZone)) throw opError('config_error', 'timezone must be the name of a time zone.', 'Correct timezone in config.json, for example "Europe/Lisbon".');
+  return { today: dayInZone(now, timeZone), zone: offsetsOf(timeZone, now) };
 }
 
 function checked(params: Record<string, unknown>) {
@@ -96,10 +141,12 @@ export async function runRustNextQuery(config: GBrainConfig, caller: Caller, par
   const engine = rustNextConfig(config);
   const p = checked(params);
   const arms = armsOf(config);
+  const stages = stagesOf(config);
+  const when = clock(config);
   const question: Embedded = arms === 'keyword' ? { column: '' } : await embedded(config, p.text);
   const embeddedAt = performance.now();
   const reply = await ask(engine, { op: 'query', caller, ask: {
-    text: p.text, mode: arms, limit: p.limit, offset: p.offset, kinds: p.types, column: question.column,
+    text: p.text, mode: arms, limit: p.limit, offset: p.offset, kinds: p.types, column: question.column, ...when, ...(stages ? { stages } : {}),
     ...(question.vector ? { vector: question.vector } : {}), ...(question.missing ? { vector_missing: question.missing } : {}),
   } });
   const answer = reply.answer as Answer;
@@ -127,11 +174,12 @@ export async function runRustNextQuery(config: GBrainConfig, caller: Caller, par
   const counts = { vector: gave('vector'), keyword: gave('keyword') };
   if (!p.full && !p.explain) for (const r of rows) delete r.votes;
   const ms = (us: number) => Math.round(us / 1000);
-  const stages = { embed: Math.round(embeddedAt - started), vector: ms(took.vector), lexical: ms(took.keyword), response: ms(took.total - took.vector - took.keyword) };
+  const took_ms = { embed: Math.round(embeddedAt - started), vector: ms(took.vector), lexical: ms(took.keyword), response: ms(took.total - took.vector - took.keyword) };
   const total = Math.round(performance.now() - started);
-  const timings: SearchTimingsMeta = { total_ms: total, stages_ms: stages, other_ms: Math.max(0, total - Object.values(stages).reduce((a, b) => a + b, 0)) };
+  const timings: SearchTimingsMeta = { total_ms: total, stages_ms: took_ms, other_ms: Math.max(0, total - Object.values(took_ms).reduce((a, b) => a + b, 0)) };
   return { rows, callerKnown: reply.caller_known === true, timings, meta: {
     engine: from, asked: answer.asked, mode: answer.mode, complete: answer.complete, degraded, vector_enabled: status('vector') === 'ok',
+    ...(answer.steps ? { steps: answer.steps } : {}),
     ...(p.meta ? { arm_statuses: { vector: status('vector'), keyword: status('keyword') }, rrf: { arms: counts }, returned_count: rows.length,
       ...(question.receipt ? { query_vector: question.receipt } : {}), ...(budget ? { token_budget: budget } : {}) } : {}),
   } };
