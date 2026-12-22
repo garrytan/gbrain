@@ -16,7 +16,7 @@
  *    (GBRAIN_TEST_RUST_ADDON_REQUIRED=1 fails instead).
  */
 import { afterEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -123,6 +123,14 @@ describe('after an upgrade', () => {
     expect(configuredBrainUsesRust({ engine: 'pglite', database_path: join(tmp(), 'brain.pglite') } as EngineConfig)).toBe(false);
     expect(configuredBrainUsesRust({ engine: 'rust', database_path: join(tmp(), 'brain.rust') } as EngineConfig)).toBe(true);
   });
+});
+
+test('the installer is gone, and nothing that reads an addon can download one', () => {
+  const folder = join(import.meta.dir, '..', 'src/core/rust-engine');
+  expect(existsSync(join(import.meta.dir, '..', 'src/core/rust-engine/addon-install.ts'))).toBe(false);
+  const readers = readdirSync(folder).filter((name) => name.startsWith('addon-')).map((name) => readFileSync(join(folder, name), 'utf8'));
+  expect(readers.length).toBeGreaterThan(0);
+  for (const text of [...readers, readFileSync(join(import.meta.dir, '..', 'src/commands/engine-install.ts'), 'utf8')]) expect(text).not.toMatch(/\bfetch\(|node:https?|https?:\/\//);
 });
 
 test('the loader names the last release instead of an install that can only refuse', async () => {
