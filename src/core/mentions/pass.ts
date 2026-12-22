@@ -41,6 +41,11 @@
  *      or its deadline stops it), last pass, generation. `coverage` on
  *      entity cards and get_backlinks reads it.
  *
+ * Archived sources are skipped: their names are not entries, their pages are not scanned, and a link from an active page
+ * into one is neither dropped nor counted as covering an active page's mention. Under cross-source linking a source's
+ * saved entries are removed once when it is archived, which makes the pages that named its entities due again; after a
+ * restore it has none saved, which makes every page due (#11441).
+ *
  * MENTION_EXTRACTOR_VERSION is separate from LINK_EXTRACTOR_VERSION_TS, so a
  * gazetteer change never reruns link or timeline extraction.
  *
@@ -68,7 +73,7 @@ import { commitRuns, derivationScope, keyDigest, planRuns, readRuns, SegmentDeri
 import { canonicalJson } from '../belief/keys.ts';
 import { beliefCoveredSources, unmanagedBeliefPoint } from '../belief/projection-point.ts';
 import { classifyItemFailure } from '../item-failure.ts';
-import { linkableTypesFor, loadSourcePack, parseNameList, readMentionPolicy, type MentionPolicy, type PackTypes } from './policy.ts';
+import { activeSourceIds, linkableTypesFor, loadSourcePack, parseNameList, readMentionPolicy, type MentionPolicy, type PackTypes } from './policy.ts';
 import { deriveEntityAliases, type DerivedAlias } from './aliases.ts';
 import { normalizeAliasList } from '../search/alias-normalize.ts';
 import { withCoordinatedWrite } from '../persistence/context.ts';
@@ -122,11 +127,12 @@ export interface MentionPassOpts {
 
 const DUE_PREDICATE = `(s.page_id IS NULL OR s.mention_revision IS DISTINCT FROM p.knowledge_revision OR s.mention_version IS DISTINCT FROM $2)`;
 
-/** Mention-due live pages, per source (or one source). */
+/** Mention-due live pages of active sources, over all of them or in one source. */
 export async function countMentionDuePages(engine: Pick<BrainEngine, 'executeRaw'>, sourceId?: string): Promise<number> {
   const rows = await engine.executeRaw<{ n: number }>(
     `SELECT count(*)::int AS n FROM pages p LEFT JOIN page_mention_state s ON s.page_id = p.id
-      WHERE p.deleted_at IS NULL AND ($1::text IS NULL OR p.source_id = $1) AND ${DUE_PREDICATE}`,
+      WHERE p.deleted_at IS NULL AND ($1::text IS NULL OR p.source_id = $1) AND ${DUE_PREDICATE}
+        AND p.source_id NOT IN (SELECT id FROM sources WHERE archived)`,
     [sourceId ?? null, MENTION_EXTRACTOR_VERSION]);
   return Number(rows[0]?.n ?? 0);
 }
@@ -159,9 +165,11 @@ export function splitStoredFingerprint(stored: string | null | undefined): { has
   return at < 0 ? { hash: stored, versions: null } : { hash: stored.slice(0, at), versions: stored.slice(at + 1) };
 }
 
-async function sourcesInScope(engine: BrainEngine, sourceId?: string): Promise<string[]> {
-  if (sourceId) return [sourceId];
-  return (await engine.listMentionSourceIds()).map(r => r.id);
+/** The active sources a pass covers (one, or all of them), and every archived source. */
+async function mentionSourceScope(engine: BrainEngine, sourceId?: string): Promise<{ sources: string[]; active: string[]; archived: string[] }> {
+  const [live, all] = await Promise.all([activeSourceIds(engine), engine.listMentionSourceIds().then(rows => rows.map(r => r.id))]);
+  const active = all.filter(id => live.has(id));
+  return { sources: sourceId ? active.filter(id => id === sourceId) : active, active, archived: all.filter(id => !live.has(id)) };
 }
 
 /**
@@ -774,7 +782,8 @@ async function reconcileSource(engine: BrainEngine, sourceId: string, gazetteer:
       const rows = await tx.executeRaw<{ id: number; from_page_id: number; to_slug: string; to_source_id: string; plain: boolean }>(
         `SELECT l.id, l.from_page_id, t.slug AS to_slug, t.source_id AS to_source_id,
                 (l.link_source = 'mentions' AND (l.link_kind IS NULL OR l.link_kind = 'plain')) AS plain
-           FROM links l JOIN pages t ON t.id = l.to_page_id WHERE l.from_page_id = ANY($1::int[])`,
+           FROM links l JOIN pages t ON t.id = l.to_page_id JOIN sources ts ON ts.id = t.source_id AND ts.archived IS NOT TRUE
+          WHERE l.from_page_id = ANY($1::int[])`,
         [fresh.map(p => p.id)]);
       const existing = rows.filter(r => r.plain);
       // One link per page pair: a pair another producer already links (markdown, frontmatter, typed_ner, manual) gets no plain mention.
@@ -825,7 +834,8 @@ export async function runMentionPass(engine: BrainEngine, opts: MentionPassOpts 
   const deadline = opts.deadline ?? Infinity;
   const passStart = new Date().toISOString();
   const policy = await readMentionPolicy(engine);
-  const sources = await sourcesInScope(engine, opts.sourceId);
+  const { sources, active, archived } = await mentionSourceScope(engine, opts.sourceId);
+  if (!sources.length) return result;
   const managed = await managedPersistenceEnabled(engine);
   if (!policy.enabled) {
     const status = new Map((await engine.executeRaw<{ source_id: string; state: string }>(
@@ -857,7 +867,7 @@ export async function runMentionPass(engine: BrainEngine, opts: MentionPassOpts 
     for (const sourceId of sources) await writeStatus(engine, sourceId, { state: 'failed', error: message });
     return { ...result, state: 'failed', error: message, remaining: await countMentionDuePages(engine, opts.sourceId) };
   }
-  const allSources = allowCrossSource ? (await sourcesInScope(engine)) : [];
+  const allSources = allowCrossSource ? active : [];
   const fingerprints = new Map<string, string>(sources.map(s => [s, policyFingerprint(types.get(s)!, allowCrossSource, policy)]));
   const stored = new Map((await engine.executeRaw<{ source_id: string; policy_fingerprint: string | null }>(
     'SELECT source_id, policy_fingerprint FROM mention_index_status WHERE source_id = ANY($1::text[])', [sources]))
@@ -893,7 +903,7 @@ export async function runMentionPass(engine: BrainEngine, opts: MentionPassOpts 
     }
     // With no time left a changed name list is not saved: its scan would only mark pages for a reconcile that cannot run.
     step = 'name list save';
-    const unsaved = await saveAllEntries(engine, sources, gazetteer, allSources, allowCrossSource, deadline, s => { current = s; });
+    const unsaved = await saveAllEntries(engine, allowCrossSource ? [...sources, ...archived] : sources, gazetteer, allSources, allowCrossSource, deadline, s => { current = s; });
     step = 'reconcile';
     for (const sourceId of sources) {
       current = sourceId;

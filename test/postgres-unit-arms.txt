@@ -803,6 +803,7 @@ test/memory-moment/scoped-corrections-draft-only.test.ts
 test/memory-moment/scoped-corrections-shadow.test.ts
 test/memory-moment/scoped-corrections-v2.test.ts
 test/memory-moment/silent-wire-and-standing-rules.test.ts
+test/mentions-archived-sources-11441.test.ts
 test/migration-0-53-host-move-7900.test.ts
 test/migration-managed-read-indexes.test.ts
 test/migration-persistence-foreground-committed-index.test.ts

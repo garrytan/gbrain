@@ -251,6 +251,11 @@ stays link-only. A budgeted cycle gives the mention pass half its time while
 pages are due. `gbrain extract --stale --dry-run` shows `mention_due_pages` and
 the last pass time.
 
+An archived source supplies no names: with `link_resolution.cross_source` on, a
+mention links to the active page that has the name. Its own links, and existing
+links into it, are kept unchanged until it is restored or purged. The next pass
+after a restore links its names again.
+
 ## Upgrading an existing brain
 
 | Brain | What changes |

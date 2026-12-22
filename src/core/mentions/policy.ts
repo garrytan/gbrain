@@ -55,6 +55,14 @@ function isOff(value: string | null): boolean {
   return value != null && FALSE_VALUES.has(value.trim().toLowerCase());
 }
 
+/**
+ * Active (not archived) source ids. An archived source can be restored, so mention producers read no names from it, scan
+ * no page of it and leave every link that starts or ends in it as stored (#11441).
+ */
+export async function activeSourceIds(engine: Pick<BrainEngine, 'listAllSources'>): Promise<Set<string>> {
+  return new Set((await engine.listAllSources()).map(source => source.id));
+}
+
 /** A JSON array or a comma/newline-separated list of strings. */
 export function parseNameList(value: unknown): string[] {
   if (Array.isArray(value)) return value.filter((v): v is string => typeof v === 'string').map(v => v.trim()).filter(Boolean);

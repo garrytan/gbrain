@@ -19,6 +19,7 @@ import type { BrainEngine } from './engine.ts';
 import type { LinkBatchInput } from './engine.ts';
 import { buildGazetteer, findMentionedEntities, type Gazetteer } from './by-mention.ts';
 import { isCrossSourceLinksEnabled } from './link-extraction.ts';
+import { activeSourceIds } from './mentions/policy.ts';
 import { inferLinkTypeFromPack } from './schema-pack/link-inference.ts';
 import { PageRegexBudget } from './schema-pack/redos-guard.ts';
 import { crossesDelegatedClause, edgeTakesVerb, endsWithOtherOrgName, isCoordinatedNerMention, isDelegatedRelativeClause, isPassiveNerBefore, isPrevOrgDirectlyBeforeVerb, linkCloseLengthAfterMention, nerClauseAfterMention, nerClauseBeforeMention, nerPostMentionTakesVerb } from './link-target-roles.ts';
@@ -243,9 +244,9 @@ export async function extractNerLinks(
   if (!targetTypeMap) return { pages: 0, created: 0, pack_unavailable: true };
   const orgAliasesByKey = buildOrgAliasMap(gazetteer, targetTypeMap);
 
-  const allRefs = opts.sourceIdFilter
-    ? (await engine.listAllPageRefs()).filter((r) => r.source_id === opts.sourceIdFilter)
-    : await engine.listAllPageRefs();
+  const active = await activeSourceIds(engine);
+  const allRefs = (await engine.listAllPageRefs())
+    .filter(r => active.has(r.source_id) && (!opts.sourceIdFilter || r.source_id === opts.sourceIdFilter));
 
   let processed = 0;
   let created = 0;

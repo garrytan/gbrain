@@ -52,11 +52,19 @@ export async function staleMentionsCheck(engine: BrainEngine): Promise<Check> {
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([k, n]) => `${n} ${k}`)
       .join(', ');
-    const unlink = res.examples.map(e => {
-      const argv = ['gbrain', 'unlink', '--link-type', e.link_type, '--link-source', 'mentions', '--', e.from, e.to];
-      return { argv, command: shellQuote(argv) };
+    const fixes = res.examples.map(e => {
+      const from = e.from_source_id ?? 'default', to = e.to_source_id ?? 'default';
+      const across = from !== to;
+      const argv = across
+        // `unlink` resolves both slugs in one source, so it would remove the same-slug link inside it instead.
+        ? ['gbrain', 'extract', 'links', '--by-mention', '--rebuild', '--source', 'db', '--source-id', from]
+        : ['gbrain', 'unlink', ...(from === 'default' ? [] : ['--source', from]),
+          '--link-type', e.link_type, '--link-source', 'mentions', '--', e.from, e.to];
+      const link = across ? `${from}:${e.from} -> ${to}:${e.to} (rebuilds every by-mention link of source ${from})` : `${e.from} -> ${e.to}`;
+      return { argv, command: shellQuote(argv), link };
     });
-    const eg = unlink.map((u, i) => `${res.examples[i]!.from} -> ${res.examples[i]!.to}: ${u.command}`).join('; ');
+    const unlink = [...new Map(fixes.map(({ argv, command }) => [command, { argv, command }])).values()];
+    const eg = fixes.map(f => `${f.link}: ${f.command}`).join('; ');
     // An empty gazetteer makes EVERY mentions row unreproducible, which is
     // a different diagnosis from ordinary drift — name it, or the operator
     // reads "everything is stale" and starts deleting real links.

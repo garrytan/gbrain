@@ -28,7 +28,7 @@ export async function previewMentionPass(engine: BrainEngine, sourceId?: string)
     readMentionPolicy(engine).then(async policy => {
       let due = 0;
       if (policy.enabled) {
-        const sources = sourceId ? [sourceId] : (await engine.executeRaw<{ id: string }>('SELECT id FROM sources ORDER BY id')).map(r => r.id);
+        const sources = (await engine.executeRaw<{ id: string }>('SELECT id FROM sources WHERE archived IS NOT TRUE AND ($1::text IS NULL OR id = $1) ORDER BY id', [sourceId ?? null])).map(r => r.id);
         for (const id of sources) due += await countIndexDuePages(engine, id, linkableTypesFor(await loadSourcePack(engine, id), policy));
       }
       return { policy, due };
