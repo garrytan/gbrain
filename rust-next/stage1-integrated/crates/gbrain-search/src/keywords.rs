@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-const MAGIC: &[u8; 8] = b"GBLIST01";
+const MAGIC: &[u8; 8] = b"GBLIST02";
 const LIST: &str = "files";
 pub const SEGMENT_MOST: u64 = 16 << 20;
 /// This many files of about the same size are joined.
