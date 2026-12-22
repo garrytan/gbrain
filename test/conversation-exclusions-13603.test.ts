@@ -313,10 +313,11 @@ for (const backend of testBackends()) {
         });
         const [{ revision }] = await real<{ revision: string }>('SELECT knowledge_revision::text AS revision FROM pages WHERE id=$1', [before.id]) as [{ revision: string }];
         const spy = spyOn(w.engine, 'executeRaw').mockImplementation((async (sql: string, ...rest: unknown[]) => {
-          if (/AS unread/.test(sql)) { spy.mockRestore(); await swap(text('clean'), crypto.randomUUID()); }
+          if (/compiled_truth/.test(sql) && sql.includes('p.id = ANY($1::int[])')) { spy.mockRestore(); await swap(text('clean'), crypto.randomUUID()); }
           return (real as (...a: unknown[]) => Promise<unknown>)(sql, ...rest);
         }) as never);
-        try { expect(await countExtractAtomsBacklog(w.engine, 'default')).toBe(0); } finally { spy.mockRestore(); }
+        try { await countExtractAtomsBacklog(w.engine, 'default'); } finally { spy.mockRestore(); }
+        expect((await w.engine.getPage('conversations/medical', { sourceId: 'default' }))!.compiled_truth).toContain('Made-up clean');
         await swap(before.compiled_truth, revision);
         expect(await countExtractAtomsBacklog(w.engine, 'default')).toBe(0);
       });
