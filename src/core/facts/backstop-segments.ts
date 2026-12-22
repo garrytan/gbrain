@@ -118,7 +118,7 @@ export async function runSegmentedBackstop<R extends { inserted: number; skipped
         if (extracted.has(`${hex(segment.contextHash)}:${key}`) || !text.trim()) { done.set(ordinal, { ordinal, sha: key, facts: 0 }); continue; }
         if (run.signal?.aborted) { stop = 'skipped'; break; }
         const windowMeta: SegmentedWindowMeta = {
-          windowKey: `${segment.occurrenceId}:${ordinal}:${key.slice(0, 16)}`,
+          windowKey: `${hex(segment.contextHash).slice(0, 16)}:${ordinal}:${key.slice(0, 16)}`,
           occurrenceId: segment.occurrenceId,
           ordinal,
           windowSha256: key,

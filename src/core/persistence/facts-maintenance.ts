@@ -767,7 +767,7 @@ export async function inspectManagedFactsBatchRefusals(
   const windowCompletions = await queryFactsJournal(
     engine,
     scope,
-    `slug='__managed_facts_complete__' AND intent IS NOT NULL AND NOT compacted AND intent->>'originalRequestId'=$5 ORDER BY sequence ASC`,
+    `slug='__managed_facts_complete__' AND intent IS NOT NULL AND NOT compacted AND intent->>'originalRequestId'=$5 AND intent->>'segmentedWindowKey' IS NOT NULL ORDER BY sequence ASC`,
     [original.id],
   );
   if (windowCompletions.length === 0) return null;
@@ -788,8 +788,6 @@ export async function inspectManagedFactsBatchRefusals(
     const intent = row.intent as ManagedFactIntent | null;
     if (typeof intent?.segmentedWindowKey === 'string' && intent.segmentedWindowKey.length > 0) {
       registerRootKey(digest(['managed-facts-v1', principal, original.source_incarnation, `${original.id}:window:${intent.segmentedWindowKey}`]));
-    } else if (typeof intent?.batchKey === 'string' && intent.batchKey.length > 0) {
-      registerRootKey(intent.batchKey);
     }
   }
   if (windowRootKeys.length === 0) return null;
@@ -803,6 +801,21 @@ export async function inspectManagedFactsBatchRefusals(
     }
   }
   const destinations = [...byDestination.values()];
+  if (destinations.length === 0) {
+    const firstOrigin = (windowCompletions[0]!.intent as ManagedFactIntent | null)?.origin;
+    const originPageId = original.page_id ?? (typeof firstOrigin?.pageId === 'number' ? firstOrigin.pageId : null);
+    if (originPageId == null) return null;
+    const { isContentCoveredOutcome, probeDerivedCoverageSchemaSql, readDerivedCoverageRowSql } = await import('../engine-sql/derived-coverage.ts');
+    if (!(await probeDerivedCoverageSchemaSql(engine))) return null;
+    const cov = await readDerivedCoverageRowSql(engine, originPageId, 'facts_backstop');
+    if (!cov || !isContentCoveredOutcome(cov.outcome)) return null;
+    const originRev = firstOrigin?.revision ?? null;
+    const matchesWrite =
+      cov.authority_request_id === original.id
+      || (originRev !== null && cov.covered_revision === originRev)
+      || (originRev !== null && cov.write_policy?.authority_revision === originRev);
+    if (!matchesWrite) return null;
+  }
   return { resolved: destinations.length === 0, destinations };
 }
 

@@ -12,6 +12,9 @@ import { getWorktreeBinding } from './ownership.ts';
 import { holdingHome, refuseUnheldFact } from '../facts/held-fact-move.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { wholeBodySnapshot } from './segmented-apply.ts';
+import { isSegmentedPage } from '../page-body/page-shape.ts';
+import { probeDerivedCoverageSchemaSql, readDerivedCoverageRowSql } from '../engine-sql/derived-coverage.ts';
+import { computeExtractableContentHash } from '../facts/durable-coverage.ts';
 import { assertFactNotWithdrawn, decideSingleFact, factWithdrawnRefusal, type FactCandidate, type SingleFactIntent } from '../facts/single-prepare.ts';
 import { supersededValidUntil } from '../facts/supersede-interval.ts';
 import { assertFactNotPurged, isFactWithdrawn } from '../facts/withdrawal.ts';
@@ -198,7 +201,18 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
           AND (COALESCE(intent->>'batchKey',outcome->>'batch_key')=$5 OR COALESCE(intent->>'inputDigest',outcome->>'input_digest')=$8)
           AND slug=$6 AND state='committed' AND outcome->>'revision'=$7`,
         [row.source_id, row.source_incarnation, row.principal_kind, row.principal_id, p.batchKey, p.origin.slug, origin.revision, p.inputDigest ?? null]);
-        if (!own.length) throw factsRefusal('revision_conflict', 'The source page changed during fact extraction.', row,
+        let carriedOrigin = false;
+        if (!own.length && p.originalRequestId && await probeDerivedCoverageSchemaSql(tx)) {
+          const cov = await readDerivedCoverageRowSql(tx, Number(origin.page.id), 'facts_backstop');
+          const wp = cov?.write_policy;
+          if (cov && cov.authority_request_id === p.originalRequestId && wp?.authority_revision === origin.revision) {
+            carriedOrigin = isSegmentedPage(origin.page)
+              ? (wp.authority_body_generation != null && wp.authority_body_generation === origin.bodyGeneration)
+              : (wp.authority_extractable_hash != null
+                && wp.authority_extractable_hash === computeExtractableContentHash(origin.page.compiled_truth));
+          }
+        }
+        if (!own.length && !carriedOrigin) throw factsRefusal('revision_conflict', 'The source page changed during fact extraction.', row,
           `Page ${p.origin.slug} changed after its facts were extracted, so facts from the older text were not published.`,
           `once it is final, run extract_facts again on the current text of ${p.origin.slug} with a new request_id.`);
       }

@@ -30,8 +30,11 @@ import {
 } from '../src/core/ai/gateway.ts';
 import { autopilotPausedMarkerPath } from '../src/core/autopilot-paths.ts';
 import {
+  advanceCoveredRevisionOnNonBodyWriteSql,
   claimDerivedCoverageLeaseSql,
   discoverDueDerivedPagesSql,
+  hasBlockedDerivedCoverageForStrandedRetrySql,
+  isDerivedCoverageBlockedForDeadRetrySql,
   isDerivedCoverageRlsHiddenSql,
   markDerivedDispatchedSql,
   markDerivedPendingSql,
@@ -45,7 +48,14 @@ import {
   computeExtractableContentHash,
   computeFactsPolicyHash,
   markFactsPending,
+  reconcileDueFactsPages,
 } from '../src/core/facts/durable-coverage.ts';
+import { buildJobContext } from '../src/core/minions/job-context.ts';
+import { receiptCompactionRepair } from '../src/core/repair/receipt-compaction.ts';
+import { prepareManagedFactsMutation } from '../src/core/persistence/facts-prepare.ts';
+import { preparePageAdvisories } from '../src/core/persistence/page-advisories.ts';
+import { runSegmentedBackstop } from '../src/core/facts/backstop-segments.ts';
+import { BudgetExhausted } from '../src/core/budget/budget-tracker.ts';
 import { queuePublicationEffects } from '../src/core/persistence/effect-journal.ts';
 import { readFactsBackstopJobPage } from '../src/core/persistence/effect-facts.ts';
 import { compactReceipt, compactWriteReceiptsDetailed } from '../src/core/persistence/journal.ts';
@@ -1290,11 +1300,620 @@ for (const backend of testBackends()) {
       expect(beforeRetry!.resolved).toBe(false);
       expect(beforeRetry!.destinations.map(d => d.target_slug)).toEqual(['people/alice-example']);
 
-      // Follow-up file-refusal-retry on window 1 commits -> doctor sees the entire segmented write resolved.
+      // Follow-up file-refusal-retry on window 1 commits, but page_extraction_state is NOT terminally covered yet
+      // -> fail closed (null) so unattempted/incomplete windows never report resolved.
       const win1FollowUp = digest([win1Root, 'file-refusal-retry', 1]);
       await insertBatch({ windowKey: 'win-1', batchKey: win1FollowUp, entitySlug: 'people/alice-example', entityState: 'committed' });
+      expect(await inspectManagedFactsBatchRefusals(engine, orig.id)).toBeNull();
+
+      // Once durable coverage confirms terminal coverage for this write, segmented refusals resolve cleanly.
+      await markFactsPending(engine, {
+        pageId: seg.id,
+        revision: seg.revision,
+        compiledTruth: null,
+        segmented: true,
+        bodyGeneration: seg.bodyGeneration,
+        policyHash: computeFactsPolicyHash({ notabilityFilter: 'all', visibility: 'private', originKind: 'mcp:put_page' }),
+        authorityRequestId: orig.id,
+        writePolicy: { origin_kind: 'mcp:put_page', authority_revision: seg.revision, authority_body_generation: seg.bodyGeneration },
+      });
+      await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: seg.id,
+        pipeline: 'facts_backstop',
+        readRevision: seg.revision,
+        outcome: 'covered_populated',
+        policyHash: computeFactsPolicyHash({ notabilityFilter: 'all', visibility: 'private', originKind: 'mcp:put_page' }),
+      });
       const afterRetry = await inspectManagedFactsBatchRefusals(engine, orig.id);
       expect(afterRetry).toEqual({ resolved: true, destinations: [] });
+
+      // Non-segmented entity-moved-retry completion WITHOUT segmentedWindowKey MUST NOT trigger segmented fallback.
+      const pNonSeg = await insertInlinePage(engine, { slug: 'notes/nonseg-retry-only' });
+      const origNonSeg = await seedCommittedRequest(engine, { slug: pNonSeg.slug, pageId: pNonSeg.id, revision: pNonSeg.revision });
+      const nonSegRootKey = digest(['managed-facts-v1', { kind: 'local_cli', id: origNonSeg.principalId }, origNonSeg.sourceIncarnation, origNonSeg.id]);
+      const nonSegMovedKey = digest([nonSegRootKey, 'entity-moved-retry', 1]);
+      await engine.executeRaw(
+        `INSERT INTO persistence_requests (
+           id, request_id, principal_kind, principal_id, operation, source_id, source_incarnation,
+           slug, page_id, digest, intent, authority, intent_bytes, terminal_reservation, state, outcome,
+           admitter_version, admitter_host_id, admitter_segment_reader, completed_at
+         ) VALUES (
+           $1::uuid, $2::uuid, 'local_cli', $3, 'extract_facts', $4, $5::uuid,
+           '__managed_facts_complete__', NULL, $1, $6::text::jsonb, $7::text::jsonb, 0, 4096, 'committed', '{"status":"completed","entity_requests":1}'::jsonb,
+           $8, $9::uuid, true, now()
+         )`,
+        [
+          randomUUID(), reqIdFor(nonSegMovedKey, '__managed_facts_complete__'), origNonSeg.principalId, pNonSeg.sourceId, origNonSeg.sourceIncarnation,
+          JSON.stringify({ kind: 'managed_facts_complete', batchKey: nonSegMovedKey, inputDigest: 'in-ns', origin: { slug: pNonSeg.slug, pageId: pNonSeg.id, revision: pNonSeg.revision }, originalRequestId: origNonSeg.id, children: [] }),
+          authJson, stamp.version, stamp.hostId ?? origNonSeg.principalId,
+        ],
+      );
+      expect(await inspectManagedFactsBatchRefusals(engine, origNonSeg.id)).toBeNull();
+    });
+
+    test('15. Cut C real stall/reclaim invariants: attempts_started takeover, stale attempt blocked, foreign owner blocked, committed receipt 0 LLM calls', async () => {
+      const p = await insertInlinePage(engine, { slug: 'notes/cutc-stall-invariants' });
+      const req = await seedCommittedRequest(engine, { slug: p.slug, pageId: p.id, revision: p.revision });
+      const policyHash = computeFactsPolicyHash({ notabilityFilter: 'all', visibility: 'private', originKind: 'mcp:put_page' });
+      await markFactsPending(engine, {
+        pageId: p.id, revision: p.revision, compiledTruth: p.body, policyHash,
+        authorityRequestId: req.id,
+        writePolicy: { origin_kind: 'mcp:put_page', authority_revision: p.revision, notability_filter: 'all', visibility: 'private' },
+      });
+
+      const queue = new MinionQueue(engine);
+      const job = await queue.add('facts-absorb', {
+        slug: p.slug, sourceId: p.sourceId, source: 'mcp:put_page',
+        sessionId: `put_page:${p.slug}`, notabilityFilter: 'all', visibility: 'private',
+        page_id: p.id, revision: p.revision, persistence_request_id: req.id,
+      }, { queue: 'default', max_attempts: 5 });
+
+      // Attempt 1 claims job (attempts_started=1, attempts_made=0), claims durable lease, and marks LLM dispatched.
+      const claimed1 = await queue.claim('worker-1', 60_000, 'default', ['facts-absorb']);
+      expect(claimed1?.id).toBe(job.id);
+      expect(claimed1?.attempts_started).toBe(1);
+      expect(claimed1?.attempts_made).toBe(0);
+
+      const attempt1 = await claimDerivedCoverageLeaseSql(engine, {
+        pageId: p.id, pipeline: 'facts_backstop', readRevision: p.revision,
+        extractableHash: p.hash, policyHash, owner: `job:${job.id}`, leaseMs: 300_000,
+      });
+      expect(attempt1.claimed).toBe(true);
+      if (!attempt1.claimed) throw new Error('expected claim');
+      expect(await markDerivedDispatchedSql(engine, p.id, attempt1.attemptId, 'facts_backstop', { readRevision: p.revision, policyHash })).toBe(true);
+
+      // Invariant B: foreign owner is excluded even with allowSameOwnerTakeover=true while lease is live.
+      const foreignClaim = await claimAndReconcileFactsAttempt(engine, {
+        pageId: p.id, sourceId: p.sourceId, slug: p.slug, readRevision: p.revision,
+        extractableHash: p.hash, policyHash, segmented: false, bodySha256: null,
+        owner: `job:${job.id + 999}`, leaseMs: 300_000, allowSameOwnerTakeover: true, authorityRequestId: req.id,
+      });
+      expect(foreignClaim).toEqual({ action: 'skip_lease_active' });
+
+      // Simulate worker crash + MinionQueue.handleStalled(): job requeues with attempts_made=0!
+      await engine.executeRaw(`UPDATE minion_jobs SET lock_until = now() - interval '10 seconds' WHERE id = $1`, [job.id]);
+      const stalled = await queue.handleStalled(0);
+      expect(stalled.requeued.map(j => j.id)).toContain(job.id);
+
+      // Commit the managed completion receipt before attempt 2 reclaims the job.
+      const stamp = writerStamp({ engine });
+      const authJson = JSON.stringify({
+        version: 1, sourceId: p.sourceId, sourceIncarnation: req.sourceIncarnation,
+        principal: { kind: 'local_cli', id: req.principalId }, remote: false, scopes: ['write'], slugPrefixes: null,
+      });
+      await engine.executeRaw(
+        `INSERT INTO persistence_requests (
+           id, request_id, principal_kind, principal_id, operation, source_id, source_incarnation,
+           slug, page_id, digest, intent, authority, intent_bytes, terminal_reservation, state, outcome,
+           admitter_version, admitter_host_id, admitter_segment_reader, completed_at
+         ) VALUES (
+           $1::uuid, $2::uuid, 'local_cli', $3, 'extract_facts', $4, $5::uuid,
+           '__managed_facts_complete__', NULL, $1, $6::text::jsonb, $7::text::jsonb, 0, 4096, 'committed', '{"status":"completed","entity_requests":1}'::jsonb,
+           $8, $9::uuid, true, now()
+         )`,
+        [
+          randomUUID(), randomUUID(), req.principalId, p.sourceId, req.sourceIncarnation,
+          JSON.stringify({ kind: 'managed_facts_complete', batchKey: 'bk-stall-ok', inputDigest: 'in-stall', origin: { slug: p.slug, pageId: p.id, revision: p.revision }, originalRequestId: req.id, children: [] }),
+          authJson, stamp.version, stamp.hostId ?? req.principalId,
+        ],
+      );
+
+      // Re-claim job: attempts_made is STILL 0, attempts_started is 2!
+      const claimed2 = await queue.claim('worker-2', 60_000, 'default', ['facts-absorb']);
+      expect(claimed2?.id).toBe(job.id);
+      expect(claimed2?.attempts_made).toBe(0);
+      expect(claimed2?.attempts_started).toBe(2);
+
+      let llmCalls = 0;
+      configureGateway({ chat_model: 'openai:gpt-4o-mini', env: { OPENAI_API_KEY: 'sk-test' } });
+      __setChatTransportForTests(async (): Promise<ChatResult> => {
+        llmCalls++;
+        return {
+          text: JSON.stringify({ facts: [] }),
+          blocks: [],
+          stopReason: 'end',
+          usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_creation_tokens: 0 },
+          model: 'gpt-4o-mini',
+          providerId: 'openai',
+        };
+      });
+
+      // Invariant C: makeFactsAbsorbHandler detects attempts_started > 1, immediately takes over same-owner lease,
+      // settles from committed receipt, and performs 0 LLM calls.
+      const ac = new AbortController();
+      const ctx2 = buildJobContext(engine, queue, claimed2!, claimed2!.lock_token!, ac.signal, ac.signal);
+      const handler = makeFactsAbsorbHandler(engine);
+      const res2 = await handler(ctx2);
+      expect(res2).toMatchObject({ skipped: 'settled_from_receipt', slug: p.slug });
+      expect(llmCalls).toBe(0);
+
+      // Invariant A: stale attempt 1 CANNOT commit or overwrite durable coverage after takeover/settlement.
+      const staleCommit = await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: p.id, pipeline: 'facts_backstop', readRevision: p.revision,
+        attemptId: attempt1.attemptId, outcome: 'failed', errorCode: 'stale_crash',
+        policyHash, budgetDelta: 1,
+      });
+      expect(staleCommit).toEqual({ applied: false, outcome: 'failed', reason: 'attempt_mismatch' });
+      const finalCov = await readDerivedCoverageRowSql(engine, p.id, 'facts_backstop');
+      expect(finalCov?.outcome).toBe('covered_populated');
+    });
+
+    test('16. Cut C probe isolates non-origin sweeps and refuses partial entity-moved-retry without full batch resolution', async () => {
+      const p = await insertInlinePage(engine, { slug: 'notes/cutc-partial-retry' });
+      const orig = await seedCommittedRequest(engine, { slug: p.slug, pageId: p.id, revision: p.revision });
+      const principal = { kind: 'local_cli' as const, id: orig.principalId };
+      const stamp = writerStamp({ engine });
+      const authJson = JSON.stringify({
+        version: 1, sourceId: p.sourceId, sourceIncarnation: orig.sourceIncarnation,
+        principal, remote: false, scopes: ['write'], slugPrefixes: null,
+      });
+      const dispatchedAt = new Date(Date.now() - 5_000).toISOString();
+
+      // 1. Unrelated sweep completion (originalRequestId = null) MUST NOT satisfy an authority-bound Cut C probe.
+      await engine.executeRaw(
+        `INSERT INTO persistence_requests (
+           id, request_id, principal_kind, principal_id, operation, source_id, source_incarnation,
+           slug, page_id, digest, intent, authority, intent_bytes, terminal_reservation, state, outcome,
+           admitter_version, admitter_host_id, admitter_segment_reader, completed_at
+         ) VALUES (
+           $1::uuid, $2::uuid, 'local_cli', $3, 'extract_facts', $4, $5::uuid,
+           '__managed_facts_complete__', NULL, $1, $6::text::jsonb, $7::text::jsonb, 0, 4096, 'committed', '{"status":"completed","entity_requests":1}'::jsonb,
+           $8, $9::uuid, true, now()
+         )`,
+        [
+          randomUUID(), randomUUID(), orig.principalId, p.sourceId, orig.sourceIncarnation,
+          JSON.stringify({ kind: 'managed_facts_complete', batchKey: 'bk-sweep-unrelated', inputDigest: 'in-sweep', origin: { slug: p.slug, pageId: p.id, revision: p.revision }, children: [] }),
+          authJson, stamp.version, stamp.hostId ?? orig.principalId,
+        ],
+      );
+      const isolatedProbe = await probeCutCFactsReceiptsSql(engine, {
+        pageId: p.id, sourceId: p.sourceId, slug: p.slug, readRevision: p.revision,
+        dispatchedAt, authorityRequestId: orig.id, segmented: false,
+      });
+      expect(isolatedProbe.landed).toBe(false);
+
+      // 2. Failed root batch (dest A permission_denied, dest B revision_conflict) + committed partial entity-moved-retry (dest B only)
+      // MUST NOT settle as landed; claimAndReconcileFactsAttempt verifies via inspectManagedFactsBatchRefusals and parks held_ambiguous.
+      const reqIdFor = (batchKey: string, slug: string): string => {
+        const hex = digest([batchKey, slug]);
+        return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+      };
+      const rootKey = digest(['managed-facts-v1', principal, orig.sourceIncarnation, orig.id]);
+      const entA = randomUUID();
+      const entB = randomUUID();
+      const rootComp = randomUUID();
+      for (const [id, slug, code] of [[entA, 'people/alice-example', 'permission_denied'], [entB, 'people/bob-example', 'revision_conflict']] as const) {
+        await engine.executeRaw(
+          `INSERT INTO persistence_requests (
+             id, request_id, principal_kind, principal_id, operation, source_id, source_incarnation,
+             slug, page_id, digest, intent, authority, intent_bytes, terminal_reservation, state, error_code,
+             admitter_version, admitter_host_id, admitter_segment_reader, completed_at
+           ) VALUES (
+             $1::uuid, $2::uuid, 'local_cli', $3, 'extract_facts', $4, $5::uuid,
+             $6, NULL, $1, $7::text::jsonb, $8::text::jsonb, 0, 4096, 'failed', $9,
+             $10, $11::uuid, true, now()
+           )`,
+          [
+            id, reqIdFor(rootKey, slug), orig.principalId, p.sourceId, orig.sourceIncarnation, slug,
+            JSON.stringify({ kind: 'managed_facts_entity', batchKey: rootKey, inputDigest: 'in-root', origin: { slug: p.slug, pageId: p.id, revision: p.revision }, originalRequestId: orig.id, facts: [] }),
+            authJson, code, stamp.version, stamp.hostId ?? orig.principalId,
+          ],
+        );
+      }
+      await engine.executeRaw(
+        `INSERT INTO persistence_requests (
+           id, request_id, principal_kind, principal_id, operation, source_id, source_incarnation,
+           slug, page_id, digest, intent, authority, intent_bytes, terminal_reservation, state, error_code,
+           admitter_version, admitter_host_id, admitter_segment_reader, completed_at
+         ) VALUES (
+           $1::uuid, $2::uuid, 'local_cli', $3, 'extract_facts', $4, $5::uuid,
+           '__managed_facts_complete__', NULL, $1, $6::text::jsonb, $7::text::jsonb, 0, 4096, 'failed', 'revision_conflict',
+           $8, $9::uuid, true, now()
+         )`,
+        [
+          rootComp, reqIdFor(rootKey, '__managed_facts_complete__'), orig.principalId, p.sourceId, orig.sourceIncarnation,
+          JSON.stringify({ kind: 'managed_facts_complete', batchKey: rootKey, inputDigest: 'in-root', origin: { slug: p.slug, pageId: p.id, revision: p.revision }, originalRequestId: orig.id, children: [entA, entB] }),
+          authJson, stamp.version, stamp.hostId ?? orig.principalId,
+        ],
+      );
+      const retryKey = digest([rootKey, 'entity-moved-retry', 1]);
+      const retryEntB = randomUUID();
+      await engine.executeRaw(
+        `INSERT INTO persistence_requests (
+           id, request_id, principal_kind, principal_id, operation, source_id, source_incarnation,
+           slug, page_id, digest, intent, authority, intent_bytes, terminal_reservation, state, outcome,
+           admitter_version, admitter_host_id, admitter_segment_reader, completed_at
+         ) VALUES (
+           $1::uuid, $2::uuid, 'local_cli', $3, 'extract_facts', $4, $5::uuid,
+           'people/bob-example', NULL, $1, $6::text::jsonb, $7::text::jsonb, 0, 4096, 'committed', '{"inserted":1}'::jsonb,
+           $8, $9::uuid, true, now()
+         )`,
+        [
+          retryEntB, reqIdFor(retryKey, 'people/bob-example'), orig.principalId, p.sourceId, orig.sourceIncarnation,
+          JSON.stringify({ kind: 'managed_facts_entity', batchKey: retryKey, inputDigest: 'in-root', origin: { slug: p.slug, pageId: p.id, revision: p.revision }, originalRequestId: orig.id, facts: [] }),
+          authJson, stamp.version, stamp.hostId ?? orig.principalId,
+        ],
+      );
+      await engine.executeRaw(
+        `INSERT INTO persistence_requests (
+           id, request_id, principal_kind, principal_id, operation, source_id, source_incarnation,
+           slug, page_id, digest, intent, authority, intent_bytes, terminal_reservation, state, outcome,
+           admitter_version, admitter_host_id, admitter_segment_reader, completed_at
+         ) VALUES (
+           $1::uuid, $2::uuid, 'local_cli', $3, 'extract_facts', $4, $5::uuid,
+           '__managed_facts_complete__', NULL, $1, $6::text::jsonb, $7::text::jsonb, 0, 4096, 'committed', '{"status":"completed","entity_requests":1}'::jsonb,
+           $8, $9::uuid, true, now()
+         )`,
+        [
+          randomUUID(), reqIdFor(retryKey, '__managed_facts_complete__'), orig.principalId, p.sourceId, orig.sourceIncarnation,
+          JSON.stringify({ kind: 'managed_facts_complete', batchKey: retryKey, inputDigest: 'in-root', origin: { slug: p.slug, pageId: p.id, revision: p.revision }, originalRequestId: orig.id, children: [retryEntB] }),
+          authJson, stamp.version, stamp.hostId ?? orig.principalId,
+        ],
+      );
+
+      const partialProbe = await probeCutCFactsReceiptsSql(engine, {
+        pageId: p.id, sourceId: p.sourceId, slug: p.slug, readRevision: p.revision,
+        dispatchedAt, authorityRequestId: orig.id, segmented: false,
+      });
+      expect(partialProbe.landed).toBe(false);
+      expect(partialProbe.needsBatchChainVerification).toBe(true);
+
+      const policyHash = computeFactsPolicyHash({ notabilityFilter: 'all', visibility: 'private', originKind: 'mcp:put_page' });
+      await markFactsPending(engine, {
+        pageId: p.id, revision: p.revision, compiledTruth: p.body, policyHash,
+        authorityRequestId: orig.id, writePolicy: { origin_kind: 'mcp:put_page', authority_revision: p.revision },
+      });
+      const c1 = await claimDerivedCoverageLeaseSql(engine, {
+        pageId: p.id, pipeline: 'facts_backstop', readRevision: p.revision, extractableHash: p.hash, policyHash, owner: 'job:55', leaseMs: 300_000,
+      });
+      if (!c1.claimed) throw new Error('expected claim');
+      await markDerivedDispatchedSql(engine, p.id, c1.attemptId, 'facts_backstop', { readRevision: p.revision, policyHash });
+
+      const partialAction = await claimAndReconcileFactsAttempt(engine, {
+        pageId: p.id, sourceId: p.sourceId, slug: p.slug, readRevision: p.revision,
+        extractableHash: p.hash, policyHash, segmented: false, bodySha256: null,
+        owner: 'job:55', leaseMs: 300_000, allowSameOwnerTakeover: true, authorityRequestId: orig.id,
+      });
+      expect(partialAction).toEqual({ action: 'held_ambiguous' });
+    });
+
+    test('17. pre-v358 schema guards inside active transactions prevent 25P02 aborts and guard receiptCompactionRepair', async () => {
+      const p = await insertInlinePage(engine, { slug: 'notes/pre-v358-tx-safe' });
+      // Exercise a genuinely pre-v358 database (page_extraction_state absent) on BOTH PGLite and PostgreSQL 16.
+      let legacyEngine: BrainEngine;
+      let closeLegacy: () => Promise<void>;
+      if (backend === 'pglite') {
+        legacyEngine = legacyPglite!;
+        closeLegacy = async () => {};
+      } else {
+        const iso = await isolatedPersistencePostgres(adminDatabaseUrl!);
+        legacyEngine = iso.engine;
+        closeLegacy = iso.close;
+      }
+      try {
+        await legacyEngine.executeRaw('DROP TABLE IF EXISTS page_extraction_state');
+        const txResult = await legacyEngine.transaction(async (tx) => {
+          const b1 = await hasBlockedDerivedCoverageForStrandedRetrySql(tx, p.id, p.revision);
+          const b2 = await isDerivedCoverageBlockedForDeadRetrySql(tx, { pageId: p.id }, p.revision);
+          const r1 = await resetHeldDerivedCoverageForRetrySql(tx, { pageId: p.id, expectedRevision: p.revision });
+          const [alive] = await tx.executeRaw<{ ok: number }>('SELECT 1 AS ok');
+          return { b1, b2, r1, ok: alive?.ok };
+        });
+        expect(txResult).toEqual({ b1: false, b2: false, r1: 0, ok: 1 });
+        const plan = await receiptCompactionRepair.plan(legacyEngine, { brain_id: 'b-test', source_ids: [] }, null, { apply: false, olderThan: '1h', force: true });
+        expect(Array.isArray(plan.items)).toBe(true);
+      } finally {
+        await closeLegacy();
+      }
+    });
+
+    test('18. unmanaged held page after non-body edit R1->R2 avoids drift reconcile loop and unholds via retryMinionJobWithGuard', async () => {
+      const p = await insertInlinePage(engine, { slug: 'notes/unmanaged-held-r1-r2' });
+      const policyHash = computeFactsPolicyHash({ notabilityFilter: 'all', visibility: 'private', originKind: 'mcp:put_page' });
+      // Unmanaged claim at R1 (authority_request_id = NULL) stamps pending_revision = R1.
+      const c1 = await claimDerivedCoverageLeaseSql(engine, {
+        pageId: p.id, pipeline: 'facts_backstop', readRevision: p.revision,
+        extractableHash: p.hash, policyHash, owner: 'job:101', leaseMs: 300_000,
+      });
+      if (!c1.claimed) throw new Error('expected claim');
+      expect(c1.row.write_policy?.pending_revision).toBe(p.revision);
+      await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: p.id, pipeline: 'facts_backstop', readRevision: p.revision,
+        attemptId: c1.attemptId, outcome: 'ambiguous_held', errorCode: 'post_dispatch_unknown',
+        policyHash, budgetDelta: 1, preserveDispatchedAt: true,
+      });
+
+      // Non-body edit bumps R1 -> R2 via direct page revision bump (even if non-body advance didn't run yet).
+      const r2 = randomUUID();
+      await engine.executeRaw(`UPDATE pages SET knowledge_revision = $1::uuid WHERE id = $2`, [r2, p.id]);
+
+      // reconcileDueFactsPages sees extractable body unchanged on the held page, advances pending_revision -> R2, and enqueues 0 looping jobs.
+      const rec = await reconcileDueFactsPages(engine, { includeRevisionDrift: true, limit: 20 });
+      expect(rec.enqueued).toBe(0);
+      const afterRec = await readDerivedCoverageRowSql(engine, p.id, 'facts_backstop');
+      expect(afterRec?.outcome).toBe('ambiguous_held');
+      expect(afterRec?.last_attempted_revision).toBe(p.revision);
+      expect(afterRec?.write_policy?.pending_revision).toBe(r2);
+
+      // Second non-body edit R2 -> R3 via direct revision bump, and operator runs retryMinionJobWithGuard on dead R1 job immediately
+      // BEFORE reconcile runs -> live inline extractable hash check unholds page_extraction_state cleanly!
+      const r3 = randomUUID();
+      await engine.executeRaw(`UPDATE pages SET knowledge_revision = $1::uuid WHERE id = $2`, [r3, p.id]);
+      const queue = new MinionQueue(engine);
+      const deadJob = await queue.add('facts-absorb', {
+        slug: p.slug, sourceId: p.sourceId, page_id: p.id, revision: p.revision,
+      }, { queue: 'default', max_attempts: 1 });
+      await engine.executeRaw(`UPDATE minion_jobs SET status = 'dead', error_text = 'facts_coverage_ambiguous_held' WHERE id = $1`, [deadJob.id]);
+
+      const retried = await retryMinionJobWithGuard(engine, deadJob.id, undefined, { resetHeldCoverage: true });
+      expect(retried).not.toBeNull();
+      const unheld = await readDerivedCoverageRowSql(engine, p.id, 'facts_backstop');
+      expect(unheld?.outcome).toBe('pending');
+      expect(unheld?.dispatched_at).toBeNull();
+    });
+
+    test('19. capability refusal rethrow in drain, inline hash check in readFactsBackstopJobPage, carried origin in facts-prepare, segmented takes/remember/timeline, and invariant windowKey', async () => {
+      // 19a. Fix 6: runFactsDrain rethrows engine_capability_missing instead of swallowing into drain_error.
+      const capErr = Object.assign(new Error('capability missing'), { code: 'engine_capability_missing' });
+      const brokenEngine = new Proxy(engine, {
+        get(target, prop) {
+          if (prop === 'kind') return 'pglite';
+          if (prop === 'getConfig' || prop === 'executeRaw') {
+            return async () => { throw capErr; };
+          }
+          const v = Reflect.get(target, prop);
+          return typeof v === 'function' ? v.bind(target) : v;
+        },
+      });
+      await expect(runFactsDrain(brokenEngine, { owner: 'serve' })).rejects.toMatchObject({ code: 'engine_capability_missing' });
+
+      // 19b. Fix 7 + Fix 9: inline carried authority verifies live extractable hash in BOTH readFactsBackstopJobPage and prepareManagedFactsMutation.
+      const p = await insertInlinePage(engine, { slug: 'notes/inline-carry-hash' });
+      const orig = await seedCommittedRequest(engine, { slug: p.slug, pageId: p.id, revision: p.revision });
+      const policyHash = computeFactsPolicyHash({ notabilityFilter: 'all', visibility: 'private', originKind: 'mcp:put_page' });
+      await markFactsPending(engine, {
+        pageId: p.id, revision: p.revision, compiledTruth: p.body, policyHash,
+        authorityRequestId: orig.id, writePolicy: { origin_kind: 'mcp:put_page', authority_revision: p.revision },
+      });
+      const r2 = randomUUID();
+      await engine.executeRaw(`UPDATE pages SET knowledge_revision = $1::uuid WHERE id = $2`, [r2, p.id]);
+      await advanceCoveredRevisionOnNonBodyWriteSql(engine, {
+        pageId: p.id, pipeline: 'facts_backstop', readRevision: r2, extractableHash: p.hash,
+      });
+
+      // Unchanged inline body at R2 passes readFactsBackstopJobPage AND prepareManagedFactsMutation origin validation.
+      const okRead = await readFactsBackstopJobPage(engine, {
+        slug: p.slug, sourceId: p.sourceId, page_id: p.id, revision: p.revision, persistence_request_id: orig.id,
+      });
+      expect('page' in okRead).toBe(true);
+
+      const stamp = writerStamp({ engine });
+      const extractRow: WriteRequest = {
+        id: randomUUID(),
+        request_id: randomUUID(),
+        sequence: '1',
+        principal_kind: 'local_cli',
+        principal_id: orig.principalId,
+        operation: 'extract_facts',
+        source_id: p.sourceId,
+        source_incarnation: orig.sourceIncarnation,
+        slug: '__managed_facts_complete__',
+        page_id: null,
+        digest: 'd-carry',
+        intent: {
+          kind: 'managed_facts_complete',
+          batchKey: 'bk-carry',
+          inputDigest: 'in-carry',
+          origin: { slug: p.slug, pageId: p.id, revision: p.revision },
+          originalRequestId: orig.id,
+          children: [],
+        },
+        authority: {
+          version: 1, sourceId: p.sourceId, sourceIncarnation: orig.sourceIncarnation,
+          principal: { kind: 'local_cli', id: orig.principalId }, remote: false, scopes: ['write'], operations: null, slugPrefixes: null,
+        },
+        state: 'queued',
+        outcome: null,
+        error_code: null,
+        error_message: null,
+        error_detail: null,
+        topology_generation: null,
+        execution_token: null,
+        claim_expires_at: null,
+        recovery: null,
+        recovery_bytes: 0,
+        worktree_id: null,
+        intent_bytes: 0,
+        terminal_reservation: 4096,
+        blocked_reason: null,
+        compacted: false,
+        publication_started: false,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+        completed_at: null,
+
+      };
+      const preparedOk = await prepareManagedFactsMutation(engine, extractRow, { engine: engine.kind });
+      expect(preparedOk.noop).toBe(true);
+
+      // Mutating inline compiled_truth while keeping authority_revision = r2 fails CLOSED in BOTH readFactsBackstopJobPage and prepareManagedFactsMutation!
+      await engine.executeRaw(`UPDATE pages SET compiled_truth = $1 WHERE id = $2`, ['Different prose body written directly.', p.id]);
+      const badRead = await readFactsBackstopJobPage(engine, {
+        slug: p.slug, sourceId: p.sourceId, page_id: p.id, revision: p.revision, persistence_request_id: orig.id,
+      });
+      expect(badRead).toEqual({ skipped: 'superseded' });
+      await expect(prepareManagedFactsMutation(engine, extractRow, { engine: engine.kind })).rejects.toMatchObject({ code: 'revision_conflict' });
+
+      // 19c. Fix 10: segmented takes_add & fenced remember advance protected-fence coverage; segmented add_timeline_entry queues under its own authority (or clears when confined).
+      const seg = await insertSegmentedPage(engine, { slug: 'notes/seg-protected-fences', doc: '## Notes\n\nAlice Example reviewed the segmented fence rules.\n' });
+      const segOrig = await seedCommittedRequest(engine, { slug: seg.slug, pageId: seg.id, revision: seg.revision });
+      await markFactsPending(engine, {
+        pageId: seg.id, revision: seg.revision, compiledTruth: null, segmented: true, bodyGeneration: seg.bodyGeneration,
+        policyHash, authorityRequestId: segOrig.id,
+        writePolicy: { origin_kind: 'mcp:put_page', authority_revision: seg.revision, authority_body_generation: seg.bodyGeneration },
+      });
+      await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: seg.id, pipeline: 'facts_backstop', readRevision: seg.revision, outcome: 'covered_populated', policyHash,
+      });
+
+      const beforeTakes = await engine.readPageSnapshot(seg.slug, { sourceId: seg.sourceId });
+      const takesRev = randomUUID();
+      await engine.executeRaw(`UPDATE pages SET knowledge_revision = $1::uuid, body_generation = body_generation + 1 WHERE id = $2`, [takesRev, seg.id]);
+      const afterTakes = await engine.readPageSnapshot(seg.slug, { sourceId: seg.sourceId });
+      const takesReq = await seedCommittedRequest(engine, { slug: seg.slug, pageId: seg.id, revision: takesRev, operation: 'takes_add' });
+      await engine.transaction(async (tx) => {
+        await queuePublicationEffects(tx, {
+          id: takesReq.id, source_id: seg.sourceId, source_incarnation: takesReq.sourceIncarnation,
+          slug: seg.slug, worktree_id: null, operation: 'takes_add',
+        }, afterTakes, {}, { observedRevision: beforeTakes!.revision, noop: false, validate: async () => {}, apply: async () => ({}) }, { beforeSnapshot: beforeTakes });
+      });
+      const covAfterTakes = await readDerivedCoverageRowSql(engine, seg.id, 'facts_backstop');
+      expect(covAfterTakes?.covered_revision).toBe(takesRev);
+      expect(covAfterTakes?.write_policy?.authority_body_generation).toBe(afterTakes!.bodyGeneration);
+
+      const remRev = randomUUID();
+      await engine.executeRaw(`UPDATE pages SET knowledge_revision = $1::uuid, body_generation = body_generation + 1 WHERE id = $2`, [remRev, seg.id]);
+      const afterRem = await engine.readPageSnapshot(seg.slug, { sourceId: seg.sourceId });
+      const remReq = await seedCommittedRequest(engine, { slug: seg.slug, pageId: seg.id, revision: remRev, operation: 'remember' });
+      await engine.transaction(async (tx) => {
+        await queuePublicationEffects(tx, {
+          id: remReq.id, source_id: seg.sourceId, source_incarnation: remReq.sourceIncarnation,
+          slug: seg.slug, worktree_id: null, operation: 'remember', intent: { fence: true },
+        }, afterRem, {}, { observedRevision: afterTakes!.revision, noop: false, validate: async () => {}, apply: async () => ({}) }, { beforeSnapshot: afterTakes });
+      });
+      const covAfterRem = await readDerivedCoverageRowSql(engine, seg.id, 'facts_backstop');
+      expect(covAfterRem?.covered_revision).toBe(remRev);
+      expect(covAfterRem?.write_policy?.authority_body_generation).toBe(afterRem!.bodyGeneration);
+
+      // Segmented add_timeline_entry through preparePageAdvisories: unconfined -> queued under its own authority; confined -> skipped (never carries prior authority!).
+      const parsedForTl = { title: seg.slug, type: 'note', slug: seg.slug, compiled_truth: EXTRACTABLE_BODY, timeline: '- 2026-12-21: Shipped segmented timeline support.', tags: [], frontmatter: {} };
+      const tlUnconfinedRow: WriteRequest = { ...extractRow, id: randomUUID(), operation: 'add_timeline_entry', slug: seg.slug, page_id: seg.id };
+      const tlUnconfinedAdv = await preparePageAdvisories(engine, tlUnconfinedRow, parsedForTl, afterRem);
+      expect(tlUnconfinedAdv.facts_backstop).toEqual({ queued: true });
+      const tlConfinedRow: WriteRequest = {
+        ...tlUnconfinedRow, id: randomUUID(),
+        authority: { ...tlUnconfinedRow.authority, slugPrefixes: ['notes/'] },
+      };
+      const tlConfinedAdv = await preparePageAdvisories(engine, tlConfinedRow, parsedForTl, afterRem);
+      expect(tlConfinedAdv.facts_backstop).toEqual({ skipped: 'slug_bound_client' });
+
+      // 19d. Fix 11: segmented windowKey is invariant across fence rewrites that change occurrence_id!
+      const seenKeys1: string[] = [];
+      await runSegmentedBackstop({
+        engine, page: { id: seg.id, body_storage: 'segmented' as const }, model: 'gpt-4o-mini',
+        observation: 'facts_backstop',
+        extract: async (_text, meta) => { seenKeys1.push(meta.windowKey); return { inserted: 0 }; },
+      });
+      expect(seenKeys1.length).toBeGreaterThan(0);
+      // Rewrite manifest occurrence_id (simulating a fence rewrite bumping generation & minting new occurrence_id) and clear derivations.
+      await engine.executeRaw(`DELETE FROM page_segment_derivations WHERE page_id = $1`, [seg.id]);
+      await engine.executeRaw(`UPDATE page_body_manifest SET occurrence_id = occurrence_id + 5000 WHERE page_id = $1`, [seg.id]);
+      const seenKeys2: string[] = [];
+      await runSegmentedBackstop({
+        engine, page: { id: seg.id, body_storage: 'segmented' as const }, model: 'gpt-4o-mini',
+        observation: 'facts_backstop',
+        extract: async (_text, meta) => { seenKeys2.push(meta.windowKey); return { inserted: 0 }; },
+      });
+      expect(seenKeys2).toEqual(seenKeys1);
+    });
+
+    test('20. facts-absorb self-fence CAS on failure/deferral, pre-LLM deferral leaves dispatched_at null, segmented revision_conflict keeps dispatched_at', async () => {
+      // 20a. Pre-LLM BudgetExhausted deferral records outcome='deferred' with dispatched_at=NULL.
+      const p1 = await insertInlinePage(engine, { slug: 'notes/pre-llm-budget-defer' });
+      const policyHash = computeFactsPolicyHash({ notabilityFilter: 'all', visibility: 'private', originKind: 'mcp:put_page' });
+      await markFactsPending(engine, {
+        pageId: p1.id, revision: p1.revision, compiledTruth: p1.body, policyHash,
+        writePolicy: { origin_kind: 'mcp:put_page', pending_revision: p1.revision },
+      });
+      configureGateway({ chat_model: 'openai:gpt-4o-mini', env: { OPENAI_API_KEY: 'sk-test' } });
+      const queue = new MinionQueue(engine);
+      const job1 = await queue.add('facts-absorb', {
+        slug: p1.slug, sourceId: p1.sourceId, source: 'mcp:put_page',
+        sessionId: `put_page:${p1.slug}`, notabilityFilter: 'all', visibility: 'private',
+        page_id: p1.id, revision: p1.revision,
+      }, { queue: 'default', max_attempts: 5 });
+      const cl1 = await queue.claim('w-defer', 60_000, 'default', ['facts-absorb']);
+      const ac1 = new AbortController();
+      const handler = makeFactsAbsorbHandler(engine);
+      // Note: chat transport runs AFTER onBeforeLlmDispatch, so simulate concurrent non-body edit R1->R2 during chat + BudgetExhausted!
+      const r1b = randomUUID();
+      __setChatTransportForTests(async () => {
+        // Non-body edit bumps revision while extraction is in flight!
+        await engine.executeRaw(`UPDATE pages SET knowledge_revision = $1::uuid WHERE id = $2`, [r1b, p1.id]);
+        throw new BudgetExhausted('post-dispatch budget defer', { reason: 'cost', spent: 5, cap: 5 });
+      });
+      await expect(handler(buildJobContext(engine, queue, cl1!, cl1!.lock_token!, ac1.signal, ac1.signal))).rejects.toThrow(/BudgetExhausted/);
+      const cov1 = await readDerivedCoverageRowSql(engine, p1.id, 'facts_backstop');
+      // Self-fence CAS retried on r1b for non-terminal 'deferred' outcome AND preserved dispatched_at since LLM already dispatched!
+      expect(cov1?.outcome).toBe('deferred');
+      expect(cov1?.last_attempted_revision).toBe(r1b);
+      expect(cov1?.dispatched_at).not.toBeNull();
+      expect(cov1?.in_flight_attempt_id).toBeNull();
+
+      // 20b. Pre-LLM deferral (keyless / no_key before any chat dispatch) records outcome='deferred' with dispatched_at=NULL.
+      const p2 = await insertInlinePage(engine, { slug: 'notes/pre-llm-no-key' });
+      await markFactsPending(engine, {
+        pageId: p2.id, revision: p2.revision, compiledTruth: p2.body, policyHash,
+        writePolicy: { origin_kind: 'mcp:put_page', pending_revision: p2.revision },
+      });
+      resetGateway();
+      const job2 = await queue.add('facts-absorb', {
+        slug: p2.slug, sourceId: p2.sourceId, source: 'mcp:put_page',
+        sessionId: `put_page:${p2.slug}`, notabilityFilter: 'all', visibility: 'private',
+        page_id: p2.id, revision: p2.revision,
+      }, { queue: 'default', max_attempts: 5 });
+      const cl2 = await queue.claim('w-nokey', 60_000, 'default', ['facts-absorb']);
+      const ac2 = new AbortController();
+      await withEnv({ OPENAI_API_KEY: undefined, ANTHROPIC_API_KEY: undefined, GEMINI_API_KEY: undefined }, async () => {
+        await expect(handler(buildJobContext(engine, queue, cl2!, cl2!.lock_token!, ac2.signal, ac2.signal))).rejects.toThrow(/no chat provider key/i);
+      });
+      const cov2 = await readDerivedCoverageRowSql(engine, p2.id, 'facts_backstop');
+      expect(cov2?.outcome).toBe('deferred');
+      expect(cov2?.dispatched_at).toBeNull();
+
+      // 20c. Segmented page revision_conflict after LLM dispatch MUST NOT wipe dispatched_at.
+      const seg = await insertSegmentedPage(engine, { slug: 'notes/seg-revconflict-cutc', doc: `## Section\n\n${EXTRACTABLE_BODY}\n` });
+      await markFactsPending(engine, {
+        pageId: seg.id, revision: seg.revision, compiledTruth: null, segmented: true, bodyGeneration: seg.bodyGeneration,
+        policyHash, writePolicy: { origin_kind: 'mcp:put_page', pending_revision: seg.revision, authority_body_generation: seg.bodyGeneration },
+      });
+      configureGateway({ chat_model: 'openai:gpt-4o-mini', env: { OPENAI_API_KEY: 'sk-test' } });
+      __setChatTransportForTests(async () => {
+        const revErr = Object.assign(new Error('segmented window 2 revision conflict'), { code: 'revision_conflict' });
+        throw revErr;
+      });
+      const job3 = await queue.add('facts-absorb', {
+        slug: seg.slug, sourceId: seg.sourceId, source: 'mcp:put_page',
+        sessionId: `put_page:${seg.slug}`, notabilityFilter: 'all', visibility: 'private',
+        page_id: seg.id, revision: seg.revision,
+      }, { queue: 'default', max_attempts: 5 });
+      const cl3 = await queue.claim('w-seg-rc', 60_000, 'default', ['facts-absorb']);
+      const ac3 = new AbortController();
+      await expect(handler(buildJobContext(engine, queue, cl3!, cl3!.lock_token!, ac3.signal, ac3.signal))).rejects.toThrow(/revision conflict|provider_error/);
+      const cov3 = await readDerivedCoverageRowSql(engine, seg.id, 'facts_backstop');
+      expect(cov3?.outcome).toBe('failed');
+      // dispatched_at MUST stay set on segmented revision_conflict so Cut C reconciles before retrying earlier windows!
+      expect(cov3?.dispatched_at).not.toBeNull();
     });
   });
 }

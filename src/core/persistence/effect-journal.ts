@@ -48,15 +48,21 @@ const INLINE_ONLY_NON_BODY_COVERAGE_ADVANCE_OPERATIONS = new Set([
 ]);
 
 /**
- * Strictly region-disjoint segmented ## Facts fence-only operations whose edits are stripped by
- * readOccurrenceExtractableText and provably never mutate compiled_truth or timeline prose.
+ * Strictly region-disjoint segmented protected-fence-only operations (## Facts / ## Takes) whose edits
+ * are stripped by readOccurrenceExtractableText and provably never mutate compiled_truth or timeline prose.
+ * Existing-page fenced `remember` (`intent.fence === true`) is matched alongside this set.
  */
-const SEGMENTED_FACTS_FENCE_ONLY_OPERATIONS = new Set([
+const SEGMENTED_PROTECTED_FENCE_ONLY_OPERATIONS = new Set([
   'extract_facts',
   'forget',
   'forget_fact',
   'retire_connector_facts',
   'relink_facts',
+  'takes_add',
+  'takes_update',
+  'takes_supersede',
+  'takes_resolve',
+  'takes_remove',
 ]);
 
 /**
@@ -222,7 +228,10 @@ export async function queuePublicationEffects(tx: BrainEngine, row: EffectReques
       if (skipReason === undefined) {
         const seg = isSegmentedPage(snapshot.page);
         const opName = row.operation ?? '';
-        if (seg && SEGMENTED_FACTS_FENCE_ONLY_OPERATIONS.has(opName) && opts.beforeSnapshot?.revision) {
+        const isSegmentedProtectedFenceOp =
+          SEGMENTED_PROTECTED_FENCE_ONLY_OPERATIONS.has(opName)
+          || (opName === 'remember' && (row.intent as { fence?: unknown } | null)?.fence === true);
+        if (seg && isSegmentedProtectedFenceOp && opts.beforeSnapshot?.revision) {
           await advanceCoverageOnFactsFenceRewriteSql(tx, {
             pageId: Number(snapshot.page.id),
             readRevision: snapshot.revision,

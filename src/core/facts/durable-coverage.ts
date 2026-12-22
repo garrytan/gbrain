@@ -11,12 +11,14 @@ import type { BrainEngine } from '../engine.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import {
   advanceCoveredRevisionNoopSql,
+  advanceCoveredRevisionOnNonBodyWriteSql,
   attachDerivedProviderBatchRefSql,
   claimDerivedCoverageLeaseSql,
   clearStaleFactsAuthorityOnSkipSql,
   clearTerminalReconcileIdempotencyKeySql,
   DEFAULT_IN_FLIGHT_LEASE_MS,
   DEFAULT_MAX_FAILURE_BUDGET,
+  DERIVED_COVERAGE_PIPELINE_VERSION,
   discoverDueDerivedPagesSql,
   FACTS_DURABLE_SINCE_KEY,
   hasBlockedDerivedCoverageForStrandedRetrySql,
@@ -44,6 +46,7 @@ import {
   type SourceFactsCoverageHealth,
 } from '../engine-sql/derived-coverage.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { inlineRegions } from '../page-body/tail-digest.ts';
 export {
   hasBlockedDerivedCoverageForStrandedRetrySql,
   isDerivedCoverageBlockedForDeadRetrySql,
@@ -367,6 +370,7 @@ export async function claimAndReconcileFactsAttempt(
   }
 
   if (claim.expiredAfterDispatch) {
+    const authorityRequestId = claim.row.authority_request_id ?? params.authorityRequestId ?? null;
     const probe = await probeCutCFactsReceiptsSql(engine, {
       pageId: params.pageId,
       sourceId: params.sourceId,
@@ -376,11 +380,18 @@ export async function claimAndReconcileFactsAttempt(
       bodySha256: params.segmented ? null : params.bodySha256,
       bodySha256Candidates: params.segmented ? null : (params.bodySha256Candidates ?? null),
       providerBatchRef: claim.expiredAfterDispatch.previousProviderBatchRef,
-      authorityRequestId: claim.row.authority_request_id ?? params.authorityRequestId ?? null,
+      authorityRequestId,
       segmented: params.segmented,
     });
 
-    if (probe.landed) {
+    let probeLanded = probe.landed;
+    if (!probeLanded && probe.needsBatchChainVerification && authorityRequestId) {
+      const { inspectManagedFactsBatchRefusals } = await import('../persistence/facts-maintenance.ts');
+      const chain = await inspectManagedFactsBatchRefusals(engine, authorityRequestId).catch(() => null);
+      if (chain?.resolved === true) probeLanded = true;
+    }
+
+    if (probeLanded) {
       const settled = await recordDerivedCoverageOutcomeSql(engine, {
         pageId: params.pageId,
         pipeline: 'facts_backstop',
@@ -762,6 +773,7 @@ export async function resetHeldDerivedCoverageForJobRetry(
     slug,
     expectedRevision,
     expectedAuthorityRequestId,
+    computeExtractableHash: computeExtractableContentHash,
     mode,
     jobId,
   }).catch((err) => {
@@ -938,6 +950,35 @@ export async function reconcileDueFactsPages(
       const snap = await engine.readPageSnapshot(row.slug, { sourceId: row.source_id, requireLiveSource: true }).catch((err) => { rethrowCapabilityRefusal(err); return null; });
       if (!snap || snap.page.deleted_at || Number(snap.page.id) !== row.page_id || snap.revision !== row.knowledge_revision) {
         continue;
+      }
+      if (
+        (row.outcome === 'ambiguous_held' || row.outcome === 'budget_exhausted')
+        && row.pipeline_version >= DERIVED_COVERAGE_PIPELINE_VERSION.facts_backstop
+      ) {
+        const seg = isSegmentedPage(snap.page);
+        let unchanged = false;
+        let liveHash: string | null = null;
+        if (seg) {
+          unchanged = row.write_policy?.authority_body_generation != null
+            && snap.bodyGeneration != null
+            && row.write_policy.authority_body_generation === snap.bodyGeneration;
+        } else if (row.write_policy?.authority_extractable_hash != null) {
+          const { truth } = await inlineRegions(engine, row.page_id);
+          liveHash = computeExtractableContentHash(truth);
+          unchanged = row.write_policy.authority_extractable_hash === liveHash;
+        }
+        if (unchanged) {
+          await advanceCoveredRevisionOnNonBodyWriteSql(engine, {
+            pageId: row.page_id,
+            pipeline: 'facts_backstop',
+            readRevision: row.knowledge_revision,
+            extractableHash: liveHash,
+            bodyGeneration: seg ? (snap.bodyGeneration ?? null) : null,
+          }).catch((err) => {
+            if (!isMissingDerivedCoverageSchemaError(err)) throw err;
+          });
+          continue;
+        }
       }
       if (!isSegmentedPage(snap.page)) {
         const elig = isFactsBackstopEligible(row.slug, snap.page);

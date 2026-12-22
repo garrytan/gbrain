@@ -26,6 +26,7 @@ import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import type { Action, Notice } from '../agent-output.ts';
 import type { MinionJob } from '../minions/types.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { FACTS_DRAIN_KEYS, parseFactsDrainKey, type FactsDrainKey } from './drain-config.ts';
 export { FACTS_DRAIN_KEYS, validateFactsDrainConfigValue, type FactsDrainKey } from './drain-config.ts';
 
@@ -563,6 +564,7 @@ export async function runFactsDrain(engine: BrainEngine, opts: FactsDrainRunOpts
     await save();
     return result;
   } catch (e) {
+    rethrowCapabilityRefusal(e);
     const message = e instanceof Error ? e.message : String(e);
     state ??= await readFactsDrainState(engine).catch(() => ({ version: 1 as const, runs: [] }));
     return defer('error', 'drain_error', `Automatic fact extraction failed before finishing its run: ${message}. Queued pages stay queued.`,

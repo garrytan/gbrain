@@ -18,6 +18,7 @@ import { guardEffectSource } from './effect-recovery.ts';
 import { derivedExtractionSkip } from './derived-extraction-gate.ts';
 import { isGuestWrite, skipsGuestNote } from '../guests/derived.ts';
 import { bodyUnread, isSegmentedPage } from '../page-body/page-shape.ts';
+import { inlineRegions } from '../page-body/tail-digest.ts';
 import { probeDerivedCoverageSchemaSql, readDerivedCoverageRowSql, readDurableFactsOfferStateSql } from '../engine-sql/derived-coverage.ts';
 import { computeExtractableContentHash, isMissingDerivedCoverageSchemaError } from '../facts/durable-coverage.ts';
 import type { PersistenceEffect } from './effect-model.ts';
@@ -132,6 +133,11 @@ async function bodyAlreadyOffered(engine: BrainEngine, slug: string, page: Parse
  * Provider availability belongs to the durable job's execution process.
  * `before` is the page as this write found it (null for a new page).
  */
+export async function prepareSegmentedTimelineBackstop(engine: BrainEngine, row: WriteRequest, page: ParsedPage, before: PageSnapshot | null = null): Promise<FactsBackstopStatus | undefined> {
+  if (row.operation !== 'add_timeline_entry' || !before || !isSegmentedPage(before.page)) return undefined;
+  return prepareFactsBackstop(engine, row, page, before).catch(() => ({ skipped: 'backstop_error' }));
+}
+
 export async function prepareFactsBackstop(engine: BrainEngine, row: WriteRequest, page: ParsedPage, before: PageSnapshot | null = null): Promise<FactsBackstopStatus> {
   const confined = derivedExtractionSkip(row.authority);
   if (confined) return { skipped: confined };
@@ -166,8 +172,9 @@ export async function readFactsBackstopJobPage(engine: BrainEngine, data: Record
       if (cov && cov.authority_request_id === data.persistence_request_id && wp?.authority_revision === snapshot.revision) {
         if (isSegmentedPage(snapshot.page)) {
           carriedAuthority = wp.authority_body_generation != null && wp.authority_body_generation === snapshot.bodyGeneration;
-        } else {
-          carriedAuthority = wp.authority_extractable_hash != null;
+        } else if (wp.authority_extractable_hash != null) {
+          const { truth } = await inlineRegions(engine, Number(snapshot.page.id));
+          carriedAuthority = wp.authority_extractable_hash === computeExtractableContentHash(truth);
         }
       }
       if (!carriedAuthority) return { skipped: 'superseded' } as const;
