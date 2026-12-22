@@ -56,9 +56,15 @@ export async function assertToolCallsKept(engine: BrainEngine, row: WriteRequest
   if (!row.authority.remote || !page || page.deleted_at || !isQuotedPageType(page.type)) return;
   const written = await readToolCalls(sent(), PAGE_MAX_BYTES);
   if (!written.summaries.size) return;
-  const lost = summarizedToolCall(await readToolCalls(stored(), PAGE_MAX_BYTES), written);
-  if (!lost) return;
+  const before = await readToolCalls(stored(), PAGE_MAX_BYTES);
+  const over = written.over || before.over;
+  const lost = over ? null : summarizedToolCall(before, written);
+  if (!over && !lost) return;
   await authorizePageVisibility(engine, row.authority, row.slug);
+  if (!lost) {
+    throw opError('invalid_params', `${tool}: this content has a tool-call summary, and it or ${row.slug} has too many different tool calls to check that no call is replaced by one, so nothing was written. Take the summaries out of the text, or split the page into smaller pages.`,
+      'Take the summaries out of the text, or split the page into smaller pages.');
+  }
   const call = lost.tools.length ? `the stored tool call ${lost.tools.map(name => `"${name}"`).join(', ')}` : 'a stored tool call that names no tool';
   throw opError('invalid_params', `${tool}: this content has tool calls that a read of ${row.slug} summarized; writing it would replace ${call} with a summary, so nothing was written. To change that call on purpose, save in two steps: ${lost.insideCall
     ? 'first the page without the call and its summary, then the page with the new text' : 'first the text with the summary next to the unchanged call, then the change to the call'}.`,

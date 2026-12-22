@@ -495,7 +495,7 @@ export async function unquotedPutContent(engine: BrainEngine, sourceId: string, 
   const storedText = `${body?.compiled_truth ?? ''}\n${body?.timeline ?? ''}`;
   const quotesItself = body?.compiled_truth != null ? unquoteTranscriptText(storedText, slug) !== storedText
     : stored.body_storage !== 'segmented' || await pageQuotesItself(engine, sourceId, slug);
-  const kept = quotesItself ? content : withoutReadQuotes(slug, content, true);
+  const kept = quotesItself ? content : fragment ? unquoted : unquoteTranscriptText(content, slug, true);
   if (fragment) return kept;
   const storedMeta = [stored.title, typeof stored.frontmatter === 'string' ? JSON.parse(stored.frontmatter) : stored.frontmatter];
   return JSON.stringify(unquotedStrings(storedMeta, slug)) === JSON.stringify(storedMeta) ? unquotedFrontmatter(content, kept, slug) : kept;
@@ -760,7 +760,7 @@ export async function preparePageAdmission(ctx: OperationContext,
       intent.capture_hash = computeContentHash(normalizeForHash(unquoted));
     }
   }
-  if (ctx.remote !== false && (input.operation === 'edit_page' || input.operation === 'append_page')) {
+  if (ctx.remote !== false && snapshot && !snapshot.page.deleted_at && (input.operation === 'edit_page' || input.operation === 'append_page')) {
     const unquoted = await unquotePageText(slug);
     if (typeof unquoted.text === 'string') (await import('./page-append.ts')).assertAppendText(unquoted.text);
     Object.assign(p, unquoted);

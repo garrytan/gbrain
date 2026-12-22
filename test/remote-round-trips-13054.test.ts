@@ -15,6 +15,7 @@ import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../src/core/facts-fence.ts';
 import { withTrustPromotion } from '../src/core/persistence/context.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { prepareAppendMutation } from '../src/core/persistence/page-append.ts';
 import { prepareStreamedUpload } from '../src/core/persistence/upload-streamed.ts';
 import { registerLocalWriter, withVerifiedLocalRegistration, type LocalRegistration } from '../src/core/persistence/identity.ts';
 import { fenceTranscriptText, holdsQuoteHeader, holdsReadQuote, neutralizeToolCalls, readToolCalls, summarizedToolCall, unquoteTranscriptText } from '../src/core/search/transcript-quote.ts';
@@ -112,6 +113,20 @@ describe('a body of any size, read in chunks', () => {
     const [one, beside, between] = [[invoke('bash'), invoke('fetch')], [invoke('bash'), invoke('fetch'), noted], [invoke('bash'), noted, invoke('fetch')]].map(parts => parts.join('\n')) as [string, string, string];
     expect(await lost(one, between)).toBe(true);
     expect([await lost(one, beside), await lost(beside, between)]).toEqual([false, false]);
+  });
+
+  test('the tool-call check stays quick and bounded on hostile text', async () => {
+    const calls = (n: number) => Array.from({ length: n }, (_, i) => JSON.stringify({ type: 'tool_use', id: `t${i}`, name: `n${i}`, input: {} })).join('\n\n');
+    const summaries = (n: number) => Array.from({ length: n }, (_, i) => `[tool call: z${i}, arguments omitted]`).join('\n');
+    const [stored, sent] = [await readToolCalls(chunks(calls(20_000), 1 << 20), 1 << 24), await readToolCalls(chunks(summaries(20_000), 1 << 20), 1 << 24)];
+    const start = performance.now();
+    expect(lostCall(stored, sent)).toBe(false);
+    expect(performance.now() - start).toBeLessThan(2000);
+    const long = Array.from({ length: 4 }, (_, i) => `[tool call: ${`name${i}, `.repeat(100)}x, arguments omitted]`).join('\n');
+    for (const [text, most, over] of [[calls(12), 1000, true], [summaries(12), 1000, true], [long, 1500, true], [calls(12), 2000, false]] as const) {
+      const read = await readToolCalls(chunks(text, 64), 1 << 20, most);
+      expect({ most, over: read.over, held: read.calls.size + read.summaries.size <= 12, summaries: read.summaries.size > 0 }).toEqual({ most, over, held: true, summaries: text.startsWith('[') });
+    }
   });
 
   test('a quote that never closes is text, and one read in chunks is found exactly where the whole text loses it', async () => {
@@ -585,6 +600,18 @@ for (const backend of testBackends()) {
           expect(one).toEqual(two!);
           expect(one!.code).toBe(code);
         }
+        const queued = [];
+        for (const [i, slug] of ['notes/queued-one', 'notes/queued-two'].entries()) {
+          await seed(slug, doc(i ? 'Body.' : `Body.\n\n${fenceTranscriptText('Body.', slug)}`).replace('---\n', '---\nvisibility: private\n'));
+          await promote(slug);
+          const { id, ref } = await stage(slug, [fenceTranscriptText('', slug)], 'append', false);
+          await engine.executeRaw(`UPDATE page_body_stagings SET state = 'sealed' WHERE id = $1::uuid`, [id]);
+          const { page } = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+          const write = { id: randomUUID(), operation: 'append_page', source_id: 'default', slug, page_id: page.id, principal_kind: 'oauth_client', principal_id: 'agent-example',
+            authority: { ...auth, remote: true }, intent: { slug, region: 'truth', separator: 'auto', body_ref: ref } };
+          queued.push(await prepareAppendMutation(engine, write as never, { engine: backend } as never).then(() => 'stored', (error: { code?: string; message: string }) => `${error.code} ${error.message}`));
+        }
+        expect(queued).toEqual(['page_not_found Page not found.', 'page_not_found Page not found.']);
       } finally { rmSync(join(home, '.gbrain', 'config.json'), { force: true }); }
     }, 90_000);
 
@@ -625,6 +652,20 @@ for (const backend of testBackends()) {
         expect(truth).not.toMatch(/ghp_|Rs8Tu0/);
       } finally { rmSync(join(home, '.gbrain', 'config.json'), { force: true }); }
     }, 90_000);
+
+    test('blanks above the fence of a whole page leave its frontmatter in place', async () => {
+      const slug = 'notes/blank-above-example';
+      await seed(slug, doc('Owner body.'));
+      const page = `---\ntitle: Example Page\ntype: note\ncompany: Acme Example\n---\n\nOwner body, edited.\n`;
+      for (const [i, lead] of ['', ' ', '\t', '\n  '].entries()) {
+        const content = lead + fenceTranscriptText(page.replace('edited', `edited ${i}`), slug);
+        const save = [() => call('put_page', { slug, content, expected_revision: rev, wait_ms: 25_000 }), () => upload(slug, content), () => call('capture', { slug, content, expected_revision: rev })];
+        await promote(slug);
+        const rev = await revision(slug);
+        expect((await save[i % 3]!()).ok).toBe(true);
+        expect(await stored(slug)).toMatchObject({ title: 'Example Page', truth: `Owner body, edited ${i}.`, frontmatter: { company: 'Acme Example' } });
+      }
+    }, 60_000);
 
     test('controls: put_page round trips, fresh uploads and local writes store what was sent', async () => {
       const slug = 'people/control-example';
