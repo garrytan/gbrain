@@ -309,6 +309,7 @@ function factStatus(fact: Record<string, any>, ctx: Context, now: number): { sta
   const pages = [page(holder), entityPage, page(written), ...ctx.factPages.get(String(fact.id)) ?? []].filter(id => id !== undefined);
   if (pages.some(id => ctx.deletedPages.has(id))) return { status: 'withdrawn_or_expired', status_reason: 'from a deleted page' };
   if (ctx.rederive.has(`facts/${fact.id}`) || pages.some(id => ctx.rederive.has(`pages/${id}`) || ctx.quarantinedPages.has(id))) return { status: 'unconfirmed', status_reason: 'its page was set aside or waiting to be read again' };
+  if (written !== undefined && page(written) === undefined) return { status: 'unconfirmed', status_reason: 'the page it was read from is not in the brain under that name' };
   if (ctx.withdrawnFrom.has(scope) && FOLDS_DIFFER.test(fact.fact)) return { status: 'unconfirmed', status_reason: 'its text has letters this script cannot compare with the withdrawal list' };
   return { status: 'active' };
 }
@@ -323,9 +324,9 @@ function labelsOf(kind: string, key: Buffer, parts: string[] | null, record: Rec
   if (kind === 'pages') labels.status = record.deleted_at_us == null ? 'live' : 'deleted';
   if (kind === 'facts') Object.assign(labels, factStatus(record, ctx, now));
   if (kind === 'takes') labels.status = record.active === false ? 'inactive' : 'active';
-  const pageAt = TYPES.has(key.toString('hex', 0, 1)) ? 1 : 2, keyed = PAGE_KEYED.has(kind) && key.length >= pageAt + 8 ? { page_id: Number(key.readBigUInt64BE(pageAt)) } : {};
+  const pageAt = TYPES.has(key.toString('hex', 0, 1)) ? 1 : 2, keyed: Record<string, unknown> = PAGE_KEYED.has(kind) && key.length >= pageAt + 8 ? { page_id: Number(key.readBigUInt64BE(pageAt)) } : {};
   for (const [field, name] of [['page_id', 'page'], ['pageId', 'page'], ['from_page_id', 'from'], ['to_page_id', 'to']] as const) {
-    const id = ({ ...keyed, ...record })[field];
+    const id = record[field] ?? keyed[field];
     if (typeof id !== 'number') continue;
     labels[`${name}_slug`] = ctx.slugs.get(id)?.slug ?? null;
     if (ctx.deletedPages.has(id)) labels[`${name}_deleted`] = true;

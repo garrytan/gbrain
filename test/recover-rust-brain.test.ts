@@ -224,9 +224,10 @@ describe('what it cannot read', () => {
       fact(5, 'Withdrawn, by name.'), withdrawal('withdrawn by name', 'people/a'), fact(6, 'first hash'), withdrawal('first hash', '*', 1), fact(7, 'other subject'), withdrawal('other subject', 'people/b'),
       fact(8, 'gone page', { source_markdown_slug: 'notes/gone' }), fact(9, 'derived from gone', { source_markdown_slug: null }), ['h\x0Afacts\x009\0pages\0default:notes/gone', '{}'], fact(10, 'aside', { source_markdown_slug: 'notes/aside' }),
       fact(11, 'queued'), ['h\x0Cfacts\x0011', '{}'], fact(12, '\u24B6 circled'), fact(13, 'no page', { entity_slug: 'bob' }), withdrawal('no page', 'people/b'),
+      fact(14, 'read from a', { source_session: 'sync:notes/a.md' }), fact(15, 'read from a page since renamed', { source_session: 'sync:notes/old.md' }),
     ]).lines('facts').map(l => [l.record.id, l.status]));
     const gone = 'withdrawn_or_expired';
-    expect(status).toEqual({ 1: 'active', 2: gone, 3: gone, 4: 'active', 5: gone, 6: gone, 7: 'active', 8: gone, 9: gone, 10: 'unconfirmed', 11: 'unconfirmed', 12: 'unconfirmed', 13: gone });
+    expect(status).toEqual({ 1: 'active', 2: gone, 3: gone, 4: 'active', 5: gone, 6: gone, 7: 'active', 8: gone, 9: gone, 10: 'unconfirmed', 11: 'unconfirmed', 12: 'unconfirmed', 13: gone, 14: 'active', 15: 'unconfirmed' });
   });
 
   test('every record of something owner-only says so, and one that cannot be tied to anything says unknown', () => {
@@ -334,7 +335,7 @@ describe('what it cannot read', () => {
     const manifest = Buffer.from('{"kind":"gbrain-pglite","format_version":1,"entries":[]}'), length = Buffer.alloc(4);
     length.writeUInt32BE(manifest.length);
     writeFileSync(join(work, 'pglite.backup'), Buffer.concat([Buffer.from('GBRAIN-BACKUP-1\n'), length, manifest]));
-    expect(['not_a_rust_backup', 'invalid_backup']).toContain(await failure(() => recoverRustBrain(join(work, 'pglite.backup'), out)));
+    expect(['not_a_rust_backup', 'invalid_backup']).toContain(await failure(() => recoverRustBrain(join(work, 'pglite.backup'), out)) ?? '');
     nothingLeft(out);
     mkdirSync(out);
     expect(await failure(() => recoverRustBrain(unpack(NATIVE, 'exists'), out))).toBe('output_exists');
