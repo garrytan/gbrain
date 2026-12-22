@@ -70,7 +70,7 @@ function sourceOf(p: SavedKeyProvider, env: Env, cfg: GBrainConfig | null): Prov
 
 const IN_USE: Record<ProviderKeySource['kind'], KeyInUse> = { env: 'environment', config: 'config_file', saved: 'saved', missing: 'none' };
 const SWITCH: Record<SavedKeyState, SavedKeySwitch> = {
-  none: 'none', usable: 'on', waiting: 'off', declined: 'off', off: 'off', removed: 'removed', expired: 'expired',
+  none: 'none', usable: 'on', waiting: 'off', declined: 'off', off: 'off', removed: 'removed', expired: 'expired', redirected: 'unavailable',
   other_brain: 'unavailable', brain_unclear: 'unavailable', unreadable: 'unavailable',
 };
 

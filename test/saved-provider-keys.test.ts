@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { chat, configureGateway, embed, getChatModel, reconfigureGatewayWithEngine, resetGateway, settleSavedKeyModels } from '../src/core/ai/gateway.ts';
 import { hasAnthropicKey, resolveAnthropicKey } from '../src/core/ai/anthropic-key.ts';
 import { PAID_JOB_LABELS } from '../src/core/ai/saved-key-report.ts';
+import { __resetMountedBrainForTests } from '../src/core/brain-registry.ts';
 import { savedKeyStatuses } from '../src/core/ai/saved-provider-keys.ts';
 import { resolveTierDefault } from '../src/core/model-config.ts';
 import { getCliOptions, setCliOptions } from '../src/core/cli-options.ts';
@@ -30,6 +31,7 @@ let server: ReturnType<typeof Bun.serve>;
 let hits: Array<{ path: string; key: string }>;
 
 beforeEach(() => {
+  __resetMountedBrainForTests();
   home = mkdtempSync(join(tmpdir(), 'saved-keys-'));
   hits = [];
   server = Bun.serve({
@@ -74,8 +76,12 @@ const CALLS: Array<{ provider: string; variable: string; config: Partial<GBrainC
   { provider: 'anthropic', variable: 'ANTHROPIC_API_KEY', config: { chat_model: 'anthropic:claude-sonnet-5-5' }, call: () => chat({ messages: [{ role: 'user', content: 'hi' }] }) },
 ];
 
-const start = (config: Partial<GBrainConfig>) =>
-  configureGateway(buildGatewayConfig({ engine: 'pglite', provider_base_urls: { voyage: `http://127.0.0.1:${server.port}/v1` }, ...config } as GBrainConfig));
+/** The stand-in's address is the owner's own, so it comes from config.json: one from the brain's settings withholds a saved key. */
+const start = (config: Partial<GBrainConfig>) => {
+  mkdirSync(join(home, '.gbrain'), { recursive: true });
+  writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: join(home, 'db'), provider_base_urls: { voyage: `http://127.0.0.1:${server.port}/v1` } }));
+  configureGateway(buildGatewayConfig({ ...loadConfig()!, ...config }));
+};
 
 const creds = async (args: string[], stdin = ''): Promise<{ code: number; out: string }> => {
   let out = '';
@@ -155,6 +161,7 @@ describe('a saved provider key', () => {
 
   test('a process that starts later uses it, and one already running sees every change', async () => {
     await withEnv(env(), async () => {
+      start({});
       const child = Bun.spawn([process.execPath, '-e', `
         import { configureGateway, embed } from ${JSON.stringify(join(import.meta.dir, '../src/core/ai/gateway.ts'))};
         import { buildGatewayConfig } from ${JSON.stringify(join(import.meta.dir, '../src/core/ai/build-gateway-config.ts'))};

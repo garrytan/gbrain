@@ -29,6 +29,8 @@ export function assertSecretFileUncommitted(file: string): void {
   const real = realpathSync(dir);
   if (!insideCheckout(real)) return;
   const ignored = spawnSync('git', ['-C', real, 'check-ignore', '-q', '--', basename(file)], { env: gitChildEnv(GIT_READ_ENV), stdio: 'ignore', timeout: 10_000 });
-  // 0: ignored and not tracked. 1: `git add` takes it, or Git already tracks it. Anything else: Git is missing or this is no usable checkout, so nothing can commit it either.
-  if (ignored.status === 1) throw new CredentialError('vault_tracked_by_git', ` (${join(real, basename(file))})`);
+  // 0: ignored and not tracked. 1: `git add` takes it, or Git already tracks it. Otherwise Git could not say (a checkout
+  // owned by another user, a damaged index, a timeout), and another user's Git still might, so refuse. No Git at all is fine.
+  if (ignored.status === 0 || (ignored.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') return;
+  throw new CredentialError('vault_tracked_by_git', ` (${join(real, basename(file))}${ignored.status === 1 ? '' : `; \`git check-ignore\` could not answer, exit ${ignored.status ?? 'timeout'}`})`);
 }

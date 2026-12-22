@@ -55,9 +55,10 @@ GBrain calls OpenAI, Anthropic, Gemini and Voyage with the `default` key saved f
 - **An environment variable or `config.json` wins.** The save says so, for example `Saved, but OPENAI_API_KEY is in use.`
 - **Changes apply at once.** A running server or worker uses a saved, replaced, switched-off or removed key from its next call, with no restart.
 - **To stop the spending and keep the key,** run `gbrain creds use openai off`. To switch it on again, run `gbrain creds use openai on`; it asks first, or takes `--yes`. A key you replace on the Connections page while it is off stays off.
-- **A stopped key stops its provider.** After you remove a key or switch it off, calls to that provider fail with the reason. GBrain doesn't move the work to another key or provider. To change provider, choose another model.
+- **A stopped key stops its provider.** After you remove a key or switch it off, calls to that provider fail with the reason. GBrain doesn't move the work to another key or provider, not even to a model in `chat_fallback_chain`. To change provider, choose another model. A key past the expiry date saved with it stops too.
 - **Keys saved before this feature stay off,** and so do imported ones, until you run `gbrain creds use <provider> on` or save the key again. `gbrain doctor --only embedding_key_source` lists each saved key and whether it is on.
 - **Saved keys belong to this computer's main brain.** With `--brain`, `GBRAIN_BRAIN_ID` or a `.gbrain-mount` file they aren't used, and the error says so. Set the environment variable there instead.
+- **A saved key goes only to an address you set on this computer.** If the brain's own settings hold `provider_base_urls.voyage`, the saved Voyage key isn't used, because other people may be able to change the settings of a shared brain. Put the address in `config.json`, or set `VOYAGE_API_KEY`.
 
 ### Fail-closed custody rules
 
@@ -66,7 +67,7 @@ GBrain calls OpenAI, Anthropic, Gemini and Voyage with the `default` key saved f
 3. **No blank, control-character, invalid-UTF-8, or multi-line values:** unset `--from-env` variables exit `2` with `creds_env_missing` (without echoing the supplied name, preventing accidental secret echo); empty, whitespace-only, tab/control-character, or multi-line values exit `2` with `creds_secret_empty`; invalid UTF-8 bytes on `--stdin` exit `2` with `creds_input_invalid`. Nothing is written.
 4. **Compare-and-swap (CAS) generation writes:** `creds set` requires an atomic `GrantVault` backend (`commitGrant()`), refusing non-CAS backends and surfacing `vault_generation_changed` if a concurrent writer raced the same id.
 5. **Redacted metadata with zero migrations:** `mutating`, `offline_capable`, `label`, and `grant_generation` live inside the existing `meta` JSON object on both `FileVaultBackend` and hosted `EngineVaultBackend` and are exposed through `redactEntry()` without ever serializing secret fields.
-6. **Kept out of Git:** every save writes the same `.gitignore` as `gbrain init` into `~/.gbrain`, and refuses with `vault_tracked_by_git` when Git would still commit the file.
+6. **Kept out of Git:** every save writes the same `.gitignore` as `gbrain init` into `~/.gbrain`, and refuses with `vault_tracked_by_git` when Git would still commit the file or can't say.
 7. **Scrubbed internal traces:** unexpected internal failures are wrapped as `creds_internal`, scrubbed against sensitive runtime values and common token shapes, and written best-effort to a `0600` trace file under `~/.gbrain/creds/logs/`.
 
 ## Checking readiness (`gbrain creds status`)
@@ -164,7 +165,7 @@ Readiness values:
 
 - **Exit code:** `2`
 - **Meaning:** The GBrain folder is inside a Git checkout, and Git already tracks the credential file or would add it. The next commit or push would publish the secret, so nothing was stored.
-- **Fix:** In the folder named in the error, run `git rm --cached` on the file, cover it with a `.gitignore`, commit, then save again. If the file was ever pushed, replace every key in it at its provider: removing it from Git now doesn't remove it from the history.
+- **Fix:** In the folder named in the error, run `git rm --cached` on the file, cover it with a `.gitignore`, commit, then save again. If the error says Git could not answer, run `git status` there and fix what it reports, for example a checkout that belongs to another user. If the file was ever pushed, replace every key in it at its provider: removing it from Git now doesn't remove it from the history.
 
 <a id="creds_internal"></a>
 ### `creds_internal`

@@ -226,7 +226,7 @@ export function resolveTierDefaultDetailed(
   // pin before falling back to secondary provider defaults (e.g. deepseek) or the Anthropic floor.
   const rawPin = fileCfg?.[PIN_KEY_BY_TIER[tier]]?.trim();
   const pin = rawPin ? (DEFAULT_ALIASES[rawPin] ?? rawPin) : undefined;
-  if (pin && providerKeyReady(pin, merged)) return { model: pin, fromFilePin: true };
+  if (pin && pinHolds(pin, merged)) return { model: pin, fromFilePin: true };
   for (const entry of PROVIDER_TIER_DEFAULTS) {
     if (merged[entry.envKey]) return { model: entry.tiers(tier), fromFilePin: false };
   }
@@ -238,6 +238,13 @@ export function resolveTierDefault(
   env?: Record<string, string | undefined>,
 ): string {
   return resolveTierDefaultDetailed(tier, env).model;
+}
+
+/** True when a model someone chose stays chosen: its key is there, or its owner stopped the saved one, and then its calls refuse instead of moving to another provider. */
+export function pinHolds(model: string, env: Record<string, string>): boolean {
+  if (providerKeyReady(model, env)) return true;
+  const recipe = RECIPES.get(splitProviderModelId(model).provider?.trim().toLowerCase() ?? '');
+  return !!recipe?.touchpoints?.chat && !!recipe.auth_env?.required.some(savedKeyStopped);
 }
 
 /**
@@ -333,7 +340,7 @@ function resolveEffectiveModelForTier(
       ? discoveredOrStaticOpenAITier('deep')
       : DEFAULT_ALIASES[rawPin] ?? rawPin;
     if (fullPin.match(/[:/]/)?.[0] === '/' && !getRecipe(splitProviderModelId(fullPin).provider ?? '')) return { model: fullPin, source: 'file_pin' };
-    if (providerKeyReady(fullPin, merged)) return { model: fullPin, source: 'file_pin' };
+    if (pinHolds(fullPin, merged)) return { model: fullPin, source: 'file_pin' };
     if (!_unservablePinWarningsEmitted.has(fullPin)) {
       _unservablePinWarningsEmitted.add(fullPin);
       // A prefix-less pin is a DIFFERENT problem than a missing key — saying

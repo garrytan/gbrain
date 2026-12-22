@@ -4,17 +4,19 @@
  * config.json, so both still win. Only the `default` account of the four providers in SAVED_KEY_PROVIDERS counts.
  *
  * A saved key is not used when:
- *   - this process is on a mounted brain, or which brain is meant cannot be resolved: the vault belongs to the home
+ *   - this process is on a mounted brain or has opened one, or which brain is meant cannot be resolved: the vault belongs to the home
  *     folder's own brain;
  *   - it waits: it was saved by a release that never used saved keys (or came in through `gbrain creds import`), and its
  *     owner has not said since that GBrain may spend with it (`gbrain creds use <provider> on`, or saving it again);
  *   - its owner switched it off, or said no before it was ever used;
- *   - its recorded expiry has passed.
+ *   - its recorded expiry has passed, or cannot be read as a date;
+ *   - the brain's own settings send the provider's calls to another address: whoever can write to a shared brain could
+ *     otherwise collect the key.
  *
  * Reads are one stat until the file changes. Nothing here returns or prints a key except `savedProviderKeys`.
  */
 import { readFileSync, statSync } from 'node:fs';
-import { HOST_BRAIN_ID } from '../brain-registry.ts';
+import { HOST_BRAIN_ID, mountedBrainOpened } from '../brain-registry.ts';
 import { resolveBrainId } from '../brain-resolver.ts';
 import { getCliOptions } from '../cli-options.ts';
 import { embeddedEngineInScope, unscopedInEmbeddedProcess } from '../engine-scope.ts';
@@ -29,7 +31,7 @@ export const SAVED_KEY_PROVIDERS: readonly SavedKeyProvider[] = [
   { provider: 'voyage', name: 'Voyage', env: 'VOYAGE_API_KEY' },
 ];
 
-export type SavedKeyState = 'none' | 'usable' | 'waiting' | 'declined' | 'off' | 'removed' | 'expired' | 'other_brain' | 'brain_unclear' | 'unreadable';
+export type SavedKeyState = 'none' | 'usable' | 'waiting' | 'declined' | 'off' | 'removed' | 'expired' | 'redirected' | 'other_brain' | 'brain_unclear' | 'unreadable';
 export interface SavedKeyStatus extends SavedKeyProvider { id: string; state: SavedKeyState }
 
 export const savedKeyId = (provider: string): string => `${provider}:default`;
@@ -37,8 +39,14 @@ export const savedKeyId = (provider: string): string => `${provider}:default`;
 /** True for a vault id whose key GBrain itself calls a provider with. */
 export const isProviderKeyId = (id: string): boolean => SAVED_KEY_PROVIDERS.some(p => savedKeyId(p.provider) === id);
 
-/** Changes whenever the vault file does (every vault write renames a new file into place). */
+/** Changes with the vault file, when a saved key passes its expiry, and when a mounted brain is opened: whatever changes which keys may be used. */
 export function savedKeysRevision(): string {
+  const { revision, expiries } = readVault();
+  return `${revision}:${expiries.filter(at => at <= Date.now()).length}:${mountedBrainOpened()}`;
+}
+
+/** Every vault write renames a new file into place. */
+function fileRevision(): string {
   try {
     const path = credentialsPath();
     const st = statSync(path);
@@ -48,12 +56,15 @@ export function savedKeysRevision(): string {
   }
 }
 
-interface VaultRead { entries: Record<string, CredentialEntry> | null; stopped: Record<string, string> }
-let cached: (VaultRead & { revision: string }) | null = null;
+interface VaultRead { revision: string; entries: Record<string, CredentialEntry> | null; stopped: Record<string, string>; expiries: number[] }
+let cached: VaultRead | null = null;
+/** Every saved provider key this process has read, so a call that was under way when its key was removed is still scrubbed from the error. */
+const seen = new Set<string>();
+export const seenSavedKeys = (): Record<string, string> => Object.fromEntries([...seen].map((value, i) => [`SEEN_${i}_API_KEY`, value]));
 
 /** The vault as last written; `entries` is null when the file exists but cannot be read. */
 function readVault(): VaultRead {
-  const revision = savedKeysRevision();
+  const revision = fileRevision();
   if (cached?.revision === revision) return cached;
   let entries: Record<string, CredentialEntry> | null = {};
   let stopped: Record<string, string> = {};
@@ -67,13 +78,16 @@ function readVault(): VaultRead {
       entries = null;
     }
   }
-  cached = { revision, entries, stopped };
+  const saved = SAVED_KEY_PROVIDERS.flatMap(p => entries?.[savedKeyId(p.provider)] ?? []);
+  for (const { secret } of saved) if (secret?.token?.trim()) seen.add(secret.token.trim());
+  cached = { revision, entries, stopped, expiries: saved.map(e => Date.parse(e.secret?.expiry ?? '')).filter(Number.isFinite) };
   return cached;
 }
 
 /** Whether this process is on the brain the vault belongs to. */
 export function vaultBrain(): 'home' | 'other_brain' | 'brain_unclear' {
   if (embeddedEngineInScope() || unscopedInEmbeddedProcess()) return 'other_brain'; // an embedded engine has only the keys in its own settings
+  if (mountedBrainOpened()) return 'other_brain'; // a call can now be for that brain, whatever the options say
   try {
     return resolveBrainId(getCliOptions().brain) === HOST_BRAIN_ID ? 'home' : 'other_brain';
   } catch { // silent-read-ok: an unresolvable brain is refused by the command itself; here it only withholds the saved key
@@ -81,12 +95,22 @@ export function vaultBrain(): 'home' | 'other_brain' | 'brain_unclear' {
   }
 }
 
-function stateOf(entry: CredentialEntry | undefined, stopped: boolean, brain: () => ReturnType<typeof vaultBrain>): SavedKeyState {
+/** Env names whose provider the live gateway calls at an address from the brain's own settings (saved-key-sync.ts keeps it). */
+let redirected: ReadonlySet<string> = new Set();
+/** Returns the names that were redirected before and no longer are. */
+export function setRedirectedKeys(names: readonly string[]): string[] {
+  const released = [...redirected].filter(name => !names.includes(name));
+  redirected = new Set(names);
+  return released;
+}
+
+function stateOf(envName: string, entry: CredentialEntry | undefined, stopped: boolean, brain: () => ReturnType<typeof vaultBrain>): SavedKeyState {
   if (!entry || (entry.kind !== 'api_key' && entry.kind !== 'bearer') || !entry.secret?.token?.trim()) return stopped && brain() === 'home' ? 'removed' : 'none';
   const where = brain();
   if (where !== 'home') return where;
-  if (entry.secret.expiry && Date.parse(entry.secret.expiry) <= Date.now()) return 'expired';
-  return entry.meta?.use_allowed_at ? 'usable' : stopped ? 'off' : entry.meta?.use_declined_at ? 'declined' : 'waiting';
+  if (entry.secret.expiry && !(Date.parse(entry.secret.expiry) > Date.now())) return 'expired';
+  if (entry.meta?.use_allowed_at) return redirected.has(envName) ? 'redirected' : 'usable';
+  return stopped ? 'off' : entry.meta?.use_declined_at ? 'declined' : 'waiting';
 }
 
 /** True when a saved key GBrain used for `envName` was removed or switched off: its provider then refuses instead of handing its work to another one. */
@@ -98,9 +122,15 @@ export function savedKeyStatuses(): SavedKeyStatus[] {
   const brain = () => where ??= vaultBrain();
   return SAVED_KEY_PROVIDERS.map(p => {
     const id = savedKeyId(p.provider);
-    return { ...p, id, state: entries ? stateOf(entries[id], !!stopped[id], brain) : 'unreadable' };
+    return { ...p, id, state: entries ? stateOf(p.env, entries[id], !!stopped[id], brain) : 'unreadable' };
   });
 }
+
+/** The key saved for `envName`, whether or not it may be used. */
+export const savedKeyValue = (envName: string): string | undefined => {
+  const p = SAVED_KEY_PROVIDERS.find(p => p.env === envName);
+  return p && readVault().entries?.[savedKeyId(p.provider)]?.secret?.token?.trim();
+};
 
 /** The saved keys GBrain's AI calls may use, by the env name a recipe reads. */
 export function savedProviderKeys(): Record<string, string> {
@@ -124,6 +154,8 @@ export function savedKeyReason(status: SavedKeyStatus): string | null {
     case 'off': return `The saved ${status.name} key (${status.id}) is switched off, ${STAYS(status.name)} ${switchOn(status)}`;
     case 'removed': return `The saved ${status.name} key was removed, ${STAYS(status.name)} Save a new key, set ${status.env}, or choose another model.`;
     case 'expired': return `The saved ${status.name} key (${status.id}) is past the expiry date saved with it. Save a new one.`;
+    case 'redirected':
+      return `The saved ${status.name} key (${status.id}) isn't used, because this brain's settings send ${status.name} calls to another address (provider_base_urls.${status.provider}). If that address is right, put it in config.json, or set ${status.env}.`;
     case 'other_brain':
       return `A saved ${status.name} key (${status.id}) exists, but it belongs to this computer's main brain and isn't used for a mounted brain. Set ${status.env} to use a key here.`;
     case 'brain_unclear':

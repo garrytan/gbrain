@@ -875,7 +875,8 @@ export class FileVaultBackend implements GrantVault {
    * `grant_generation` monotonically. When `expectedGeneration` is provided,
    * enforces compare-and-swap identically to `commitGrant`.
    */
-  async upsertGrant(input: { entry: CredentialEntry; expectedGeneration?: number | null }): Promise<CredentialEntry> {
+  /** `keepSwitchedOff`: a key its owner switched off, or said no to, stays off although `entry` allows it (decided under the lock). */
+  async upsertGrant(input: { entry: CredentialEntry; expectedGeneration?: number | null; keepSwitchedOff?: boolean }): Promise<CredentialEntry> {
     assertSecretFileUncommitted(this.path);
     return withVaultLockAsync(this.path, () => {
       const shape = this.read();
@@ -888,7 +889,9 @@ export class FileVaultBackend implements GrantVault {
         );
       }
       const next = Math.max(currentGen ?? 0, shape.grant_generations?.[input.entry.id] ?? 0) + 1;
-      const entry: CredentialEntry = { ...input.entry, meta: { ...input.entry.meta, grant_generation: next } };
+      const { use_allowed_at, ...meta } = input.entry.meta;
+      const off = input.keepSwitchedOff && current && (current.meta.use_declined_at || shape.stopped_provider_keys?.[input.entry.id]);
+      const entry: CredentialEntry = { ...input.entry, meta: { ...meta, ...(use_allowed_at && !off ? { use_allowed_at } : {}), grant_generation: next } };
       setEntry(shape, entry.id, entry);
       shape.grant_generations = { ...(shape.grant_generations ?? {}), [entry.id]: next };
       this.write(shape);
@@ -924,13 +927,6 @@ export class FileVaultBackend implements GrantVault {
 
   async deleteCas(id: string, expectedGeneration?: number | null): Promise<boolean> {
     return (await this.deleteCasWithEntry(id, expectedGeneration)).deleted;
-  }
-
-  /** True when the owner switched a provider key off or said no to its use (one they never decided about is false). */
-  async isProviderKeySwitchedOff(id: string): Promise<boolean> {
-    const shape = this.read();
-    const entry = shape.credentials[id];
-    return !!entry && !!(entry.meta.use_declined_at || shape.stopped_provider_keys?.[id]);
   }
 
   /** Lets GBrain call the provider with a saved key, or stops it and keeps the key. Returns null when there is no such entry. */

@@ -617,7 +617,6 @@ export class ConnectionsService {
     }
 
     // Saving a key lets GBrain use it, except that a key its owner switched off stays off until they say otherwise.
-    const switchedOff = this.vault instanceof FileVaultBackend && await this.vault.isProviderKeySwitchedOff(parsed.credentialId);
     const vaultKind: CredentialKind = kind === 'bearer' ? 'bearer' : 'api_key';
     const entry: CredentialEntry = {
       id: parsed.credentialId,
@@ -631,7 +630,7 @@ export class ConnectionsService {
       meta: {
         account: parsed.account,
         connected_at: nowIso,
-        ...(isProviderKeyId(parsed.credentialId) && (body.enabled ?? !switchedOff) ? { use_allowed_at: nowIso } : {}),
+        ...(isProviderKeyId(parsed.credentialId) && body.enabled !== false ? { use_allowed_at: nowIso } : {}),
         ...(isProviderKeyId(parsed.credentialId) && body.enabled === false ? { use_declined_at: nowIso } : {}),
         ...(scopes ? { scopes } : {}),
         ...(label ? { label } : {}),
@@ -645,6 +644,7 @@ export class ConnectionsService {
     if (this.vault instanceof FileVaultBackend) {
       savedEntry = await this.vault.upsertGrant({
         entry,
+        keepSwitchedOff: body.enabled === undefined,
         ...(expectedGen !== undefined ? { expectedGeneration: expectedGen } : {}),
       });
     } else if (isGrantVault(this.vault)) {

@@ -38,6 +38,8 @@ export class AIConfigError extends AIServiceError {
     super(message, cause);
     this.name = 'AIConfigError';
   }
+  /** True when the owner switched off or removed the saved key this call needs, so no other provider may take its work. */
+  savedKeyStopped?: boolean;
 }
 
 export class AITransientError extends AIServiceError {
@@ -67,21 +69,20 @@ function carryStatusFields(from: unknown, to: AIServiceError): AIServiceError {
 }
 
 /**
- * Scrub upstream text in place along a wrapped error's cause chain (message,
- * stack, the SDK's responseBody and parsed data), keeping status, headers and
+ * Scrub upstream text in place along a wrapped error's cause chain and the
+ * attempts a retry error holds (message, stack, the request URL, the SDK's
+ * responseBody and parsed data), keeping status, headers and
  * shape, so `.cause` walkers still classify it and nothing serialized or
  * printed later carries what `redact` removes.
  */
-function scrubErrorChain(err: unknown, redact: (text: string) => string): void {
-  let cur = err;
-  for (let depth = 0; depth < 4 && cur && typeof cur === 'object'; depth++) {
-    const node = cur as Record<string, unknown>;
-    for (const key of ['message', 'stack', 'responseBody']) {
-      if (typeof node[key] === 'string') try { node[key] = redact(node[key] as string); } catch { /* read-only field */ }
-    }
-    if (node.data && typeof node.data === 'object') try { node.data = JSON.parse(redact(JSON.stringify(node.data))); } catch { /* not plain data */ }
-    cur = node.cause;
+function scrubErrorChain(err: unknown, redact: (text: string) => string, depth = 0): void {
+  if (depth >= 4 || !err || typeof err !== 'object') return;
+  const node = err as Record<string, unknown>;
+  for (const key of ['message', 'stack', 'responseBody', 'url']) {
+    if (typeof node[key] === 'string') try { node[key] = redact(node[key] as string); } catch { /* read-only field */ }
   }
+  if (node.data && typeof node.data === 'object') try { node.data = JSON.parse(redact(JSON.stringify(node.data))); } catch { /* not plain data */ }
+  for (const inner of [node.cause, node.lastError, ...(Array.isArray(node.errors) ? node.errors : [])]) scrubErrorChain(inner, redact, depth + 1);
 }
 
 /** #9466: the registry code of a success response whose body the AI SDK could not parse as one JSON document. */

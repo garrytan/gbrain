@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { credentialPath, loadCredential, saveCredentialAsync } from '../src/core/connectors/credentials.ts';
 import { FileVaultBackend, type CredentialEntry } from '../src/core/creds/vault.ts';
 import { gitChildEnv } from '../src/core/git-env.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 const KEY = 'fake-git-guard-key-0000000000000000';
 let root: string;
@@ -80,6 +81,14 @@ describe('saving a key inside a Git checkout', () => {
 
   test('outside a checkout the save needs no Git', async () => {
     await save();
+    expect((await vault().get('openai:default'))?.secret.token).toBe(KEY);
+  });
+
+  test('a checkout Git cannot answer for refuses the save, and a machine with no Git does not', async () => {
+    writeFileSync(join(root, '.git'), 'gitdir: /nonexistent/worktree\n');
+    await expect(save()).rejects.toMatchObject({ code: 'vault_tracked_by_git' });
+    expect(existsSync(join(root, '.gbrain', 'credentials.json'))).toBe(false);
+    await withEnv({ PATH: '/nonexistent' }, () => save());
     expect((await vault().get('openai:default'))?.secret.token).toBe(KEY);
   });
 });

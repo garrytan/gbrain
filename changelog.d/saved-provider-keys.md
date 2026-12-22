@@ -8,12 +8,14 @@
 ### Changed
 - Keys saved before this release stay off until you switch them on, because background jobs can spend money with them. `gbrain doctor` lists them.
 - Environment variables and `config.json` still win over a saved key, and saving a key now tells you when one does.
-- After you remove or switch off a saved key, GBrain stops calling that provider. It doesn't move the work to another provider.
+- After you remove or switch off a saved key, GBrain stops calling that provider. It doesn't move the work to another provider, even with `chat_fallback_chain` set.
+- A saved Voyage key isn't sent to an address from the brain's own settings. Put the address in `config.json` instead.
 - The Connections API no longer returns the last four characters of a key. Its test button always tests the saved key.
 - Audio transcription also accepts an OpenAI key from `config.json`.
 
 ### Fixed
-- Saving a key is refused when Git would commit the file it is stored in. Before, a first save in a new folder wrote no `.gitignore`.
+- Saving a key is refused when Git would commit the file it is stored in, or can't say. Before, a first save in a new folder wrote no `.gitignore`.
+- Failed audio transcriptions and retried calls no longer repeat a key in their error text.
 - The Connections page no longer treats `GOOGLE_API_KEY` as the Gemini key in use. GBrain never read it.
 
 <!-- behavior-change: saved_provider_keys_used_13461 -->

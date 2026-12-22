@@ -10,6 +10,7 @@ import { statSync, readFileSync, rmSync } from 'fs';
 import { basename, extname, join } from 'path';
 import { invokeAI } from './ai/invocation-guard.ts';
 import { mergedProviderEnv } from './ai/provider-env.ts';
+import { redactProviderKeys } from './ai/key-redact.ts';
 import { savedKeyNote } from './ai/saved-provider-keys.ts';
 import { loadConfig } from './config.ts';
 
@@ -144,7 +145,7 @@ async function transcribeFile(
     }), () => null);
 
   if (!response.ok) {
-    const errorText = await response.text();
+    const errorText = redactProviderKeys(await response.text(), { SENT_API_KEY: apiKey });
     throw new Error(`Transcription failed (${provider} ${response.status}): ${errorText}`);
   }
 

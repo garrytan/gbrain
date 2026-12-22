@@ -79,8 +79,8 @@ import { runGuardrails, hasGuardrails, type GuardrailHook } from '../guardrails.
 import { loadConfig } from '../config.ts';
 import type { GBrainConfig } from '../config.ts';
 import { mergedProviderEnv } from './provider-env.ts';
-import { savedKeySnapshot, syncSavedProviderKeys } from './saved-key-sync.ts';
-import { savedKeyNote, savedKeyStopped } from './saved-provider-keys.ts';
+import { savedKeySnapshot, syncSavedProviderKeys, withoutRedirectedKeys } from './saved-key-sync.ts';
+import { savedKeyNote, savedKeyStopped, seenSavedKeys, setRedirectedKeys } from './saved-provider-keys.ts';
 import { redactProviderKeys } from './key-redact.ts';
 import { applyVoyageOutputDimension, embeddingDimMismatchError } from './voyage-gateway.ts';
 import { orderEmbeddingRowsByIndex, wrapEmbeddingResponseOrderFetch } from './embedding-response-order.ts';
@@ -160,7 +160,7 @@ function configFor(recipe: Recipe, touchpoint: string): AIGatewayConfig {
   return requireConfig();
 }
 /** #5137: provider auth errors echo keys; scrub every key in effect before the text leaves the gateway. */
-const redactKeys = (text: string): string => redactProviderKeys(text, { ...gw().config?.env, ...releasedKeyEnv() });
+const redactKeys = (text: string): string => redactProviderKeys(text, { ...gw().config?.env, ...releasedKeyEnv(), ...seenSavedKeys() });
 
 /**
  * Materialize `applyResolveAuth`'s SDK-shaped result ({apiKey}|{headers}) into
@@ -297,7 +297,7 @@ export class PerplexityResponseTooLargeError extends Error {
 // with `api-key:` instead of `Authorization: Bearer`) override.
 
 const missingKeyError = (what: string, envName: string, recipe: Recipe): AIConfigError =>
-  new AIConfigError(`${what} requires ${envName}.${savedKeyNote(envName)}`, recipe.setup_hint);
+  Object.assign(new AIConfigError(`${what} requires ${envName}.${savedKeyNote(envName)}`, recipe.setup_hint), { savedKeyStopped: savedKeyStopped(envName) });
 
 /**
  * Default auth resolver: returns `{headerName: 'Authorization', token: 'Bearer
@@ -481,8 +481,8 @@ export function recipeSupportsStructuredOutputs(recipe: Recipe): boolean {
 
 /** Configure the gateway. Called by cli.ts#connectEngine. Clears cached models. */
 export function configureGateway(config: AIGatewayConfig): void {
-  processState.config = gatewayConfigOf(config);
-  processState.savedKeys = savedKeySnapshot(config.env);
+  processState.config = withoutRedirectedKeys(gatewayConfigOf(config));
+  processState.savedKeys = savedKeySnapshot(processState.config.env);
   _discoveryEngine = null;
   _discovery = null;
   clearGatewayModelSources();
@@ -764,7 +764,7 @@ export function __setGatewayResetBaselineForTests(
 /** Clear every piece of module state. Shared by both reset flavors. */
 function clearGatewayState(): void {
   processState.config = null;
-  processState.savedKeys = null;
+  processState.savedKeys = null; setRedirectedKeys([]);
   setThinkingOffBaseUrls(undefined);
   _discoveryEngine = null;
   _discovery = null;

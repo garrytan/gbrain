@@ -5,7 +5,8 @@
  */
 import { loadConfig, type GBrainConfig } from '../config.ts';
 import { mergedProviderEnv } from './provider-env.ts';
-import { SAVED_KEY_PROVIDERS, savedKeysRevision, savedProviderKeys } from './saved-provider-keys.ts';
+import { RECIPES } from './recipes/index.ts';
+import { SAVED_KEY_PROVIDERS, savedKeysRevision, savedKeyValue, savedProviderKeys, setRedirectedKeys } from './saved-provider-keys.ts';
 import type { AIGatewayConfig } from './types.ts';
 
 export interface SavedKeySnapshot {
@@ -27,11 +28,35 @@ export function savedKeySnapshot(env: Record<string, string | undefined> | undef
   };
 }
 
+/**
+ * A gateway config whose saved keys go only to an address this computer's owner set. The native providers already take
+ * theirs from the environment and config.json alone; an OpenAI-compatible one (Voyage) also takes an address from the
+ * brain's settings, which on a shared brain other people can write, so its saved key is then left out.
+ */
+export function withoutRedirectedKeys(config: AIGatewayConfig): AIGatewayConfig {
+  const cfg = fileConfig();
+  const names = SAVED_KEY_PROVIDERS.map(p => p.env).filter(name => [...RECIPES.values()].some(r => {
+    const address = config.base_urls?.[r.id];
+    return r.implementation === 'openai-compatible' && r.auth_env?.required.includes(name) && !!address && address !== cfg?.provider_base_urls?.[r.id];
+  }));
+  const released = setRedirectedKeys(names);
+  if (names.length + released.length === 0) return config;
+  const own = ownEnv(cfg);
+  const env = { ...config.env };
+  for (const name of names) if (env[name] && env[name] === savedKeyValue(name) && own[name] !== env[name]) delete env[name];
+  for (const name of released) env[name] ??= own[name]; // the caller built this env while the key was still withheld
+  return { ...config, env };
+}
+
+const ownEnv = (cfg: GBrainConfig | null): Record<string, string> => mergedProviderEnv(cfg, process.env);
+
+function fileConfig(): GBrainConfig | null {
+  try { return loadConfig(); } catch { return null; /* silent-read-ok: an unreadable config supplies no key and no address, and a key the gateway already took from it stays */ }
+}
+
 export function syncSavedProviderKeys<S extends SyncedGateway>(state: S): S {
   if (!state.config || !state.savedKeys || state.savedKeys.revision === savedKeysRevision()) return state;
-  let cfg: GBrainConfig | null = null;
-  try { cfg = loadConfig(); } catch { /* silent-read-ok: an unreadable config supplies no key, and a key the gateway already took from it stays */ }
-  const next = mergedProviderEnv(cfg, process.env);
+  const next = ownEnv(fileConfig());
   const env = { ...state.config.env };
   let changed = false;
   for (const { env: name } of SAVED_KEY_PROVIDERS) {

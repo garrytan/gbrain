@@ -152,6 +152,11 @@ export async function openBatchLane(engine: BrainEngine, opts: OpenLaneOpts): Pr
   return new BatchLane(engine, opts, eligible.apiKey, grant);
 }
 
+/** Nothing was sent. The requests go back to the queue. */
+class BatchKeyChanged extends Error {
+  constructor() { super('model_batch_key_changed: the Anthropic key was switched off, removed or replaced while this batch was collected, so it was not sent'); this.name = 'BatchKeyChanged'; }
+}
+
 export class BatchLane {
   private readonly captured = new Map<string, Captured>();
   private readonly fingerprint: string;
@@ -161,7 +166,10 @@ export class BatchLane {
     this.fingerprint = scopeFingerprint(apiKey);
   }
 
+  /** Refuses when the key this lane opened with is no longer the one in use: a saved key can be stopped or replaced while requests are collected. */
   private transport(): AnthropicBatches {
+    const now = batchLaneEligibility(this.opts.model);
+    if (!now.ok || now.apiKey !== this.apiKey) throw new BatchKeyChanged();
     return this.opts.deps?.transport?.(this.apiKey) ?? new AnthropicBatches(this.apiKey);
   }
 
@@ -307,12 +315,12 @@ export class BatchLane {
           return this.transport().create(requests, signal);
         },
         () => ({ inputTokens: sumBound, outputTokens: sumOut }),
-        err => (err instanceof BatchProviderError && err.definitive) || err instanceof BatchScopeRefused ? { inputTokens: 0, outputTokens: 0 } : null,
+        err => (err instanceof BatchProviderError && err.definitive) || err instanceof BatchScopeRefused || err instanceof BatchKeyChanged ? { inputTokens: 0, outputTokens: 0 } : null,
       );
       await ledger.setBatchState(this.engine, id, 'in_progress', { provider_batch_id: created.id, expires_at: created.expires_at ?? null, spend_reservations: reservations }, ['unknown_submission']);
       return { id, state: 'in_progress', submitted: chunk.length };
     } catch (err) {
-      const definitive = isAIInvocationPolicyError(err) || (err instanceof BatchProviderError && err.definitive) || err instanceof BatchScopeRefused;
+      const definitive = isAIInvocationPolicyError(err) || (err instanceof BatchProviderError && err.definitive) || err instanceof BatchScopeRefused || err instanceof BatchKeyChanged;
       if (!definitive) {
         await ledger.setBatchState(this.engine, id, 'unknown_submission', { last_error: (err as Error).message, spend_reservations: reservations });
         return { id, state: 'unknown_submission', submitted: 0, refused: 'the batch submission did not confirm; it is held until reconciled (gbrain batch status)' };

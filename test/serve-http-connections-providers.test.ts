@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { createRequireAdmin } from '../src/commands/serve-http-admin-api.ts';
 import { createAdminLimiters } from '../src/commands/serve-http-admin-limits.ts';
 import { mountAdminConnections } from '../src/commands/serve-http-connections.ts';
+import { __resetMountedBrainForTests } from '../src/core/brain-registry.ts';
 import { executeCreds } from '../src/commands/creds.ts';
 import type { ProviderRow } from '../src/commands/serve-http-connections-model.ts';
 import { buildGatewayConfig } from '../src/core/ai/build-gateway-config.ts';
@@ -34,6 +35,7 @@ let logs: string[];
 beforeAll(async () => { engine = new PGLiteEngine(); await engine.connect({}); await engine.initSchema(); });
 afterAll(async () => { await engine.disconnect(); });
 beforeEach(async () => {
+  __resetMountedBrainForTests();
   home = mkdtempSync(join(tmpdir(), 'conn-providers-'));
   logs = [];
   const app = express();
