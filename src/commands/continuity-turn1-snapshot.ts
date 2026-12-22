@@ -109,14 +109,14 @@ async function confirmedOnePerson(engine: BrainEngine, home: string, taskOwner?:
 }
 
 /**
- * Whether `taskOwner` is certainly the brain's owner now: the enabled member it names, or the id `owner` on a brain that
+ * Whether `taskOwner` is certainly the brain's owner now: the enabled person it names, or the id `owner` on a brain that
  * names none. A member with the id `owner` is never certain, because tasks from before anyone was named have that id too.
  */
 async function isBrainOwner(engine: BrainEngine, taskOwner: string): Promise<boolean> {
   const owner = (await withLiveConfigReads(() => engine.getConfig(OWNER_MEMBER_KEY)))?.trim();
   if (taskOwner !== (owner || 'owner')) return false;
   const member = await getMember(engine, taskOwner);
-  return owner ? owner !== 'owner' && member?.status === 'enabled' : !member;
+  return owner ? owner !== 'owner' && member?.status === 'enabled' && member.kind === 'person' : !member;
 }
 
 let lastSync: Promise<void> = Promise.resolve();

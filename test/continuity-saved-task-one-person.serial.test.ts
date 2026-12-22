@@ -14,7 +14,7 @@ import express from 'express';
 import { runAccess } from '../src/commands/access.ts';
 import { mountAdminConnections } from '../src/commands/serve-http-connections.ts';
 import { mountAdminContinuity } from '../src/commands/serve-http-continuity.ts';
-import { addMember, disableMember, enableMember } from '../src/core/access/members.ts';
+import { addMember, disableMember, enableMember, setMemberKind } from '../src/core/access/members.ts';
 import { setOwner } from '../src/core/access/owner.ts';
 import { loadRegistry } from '../src/core/brain-registry.ts';
 import { approveAction, claimActionExecute, createTask, proposeAction } from '../src/core/continuity/index.ts';
@@ -224,7 +224,7 @@ for (const kind of testBackends()) describe(`the saved active task (${kind})`, (
     try {
       await addMember(engine, 'alice-example');
       await setOwner(engine, 'alice-example');
-      for (const [on, ...change] of [[engine, 'owner', 'set', 'bob-example'], [unread, 'owner', 'set', 'bob-example'], [engine, 'owner', 'clear'], [engine, 'member', 'add', 'bob-example'], [engine, 'member', 'disable', 'alice-example']] as [BrainEngine, ...string[]][]) {
+      for (const [on, ...change] of [[engine, 'owner', 'set', 'bob-example'], [unread, 'owner', 'set', 'bob-example'], [engine, 'owner', 'clear'], [engine, 'member', 'add', 'bob-example'], [engine, 'member', 'disable', 'alice-example'], [engine, 'member', 'kind', 'alice-example', 'audience']] as [BrainEngine, ...string[]][]) {
         const home = newHome();
         await mounted(engine, home, async (post) => { await post('tasks', { ...task('Of Alice'), owner_id: undefined }); });
         await access(home, engine, 'owner', 'set', 'alice-example');
@@ -237,6 +237,7 @@ for (const kind of testBackends()) describe(`the saved active task (${kind})`, (
         expect(existsSync(saved(home))).toBe(false);
         await engine.executeRaw("DELETE FROM access_members WHERE id = 'bob-example'");
         await enableMember(engine, 'alice-example');
+        await setMemberKind(engine, 'alice-example', 'person', { remote: false });
         await setOwner(engine, 'alice-example');
       }
     } finally {
