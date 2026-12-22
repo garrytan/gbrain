@@ -156,6 +156,32 @@ describe('#12353 a missing brain the config or this home alone cannot point at',
     expect(back.exitCode, back.stderr).toBe(0);
   });
 
+  // [the link, the configured folder under the test home, where the link sits, where it leads]
+  const LINKS = [['the parent folder', 'drive', 'drive', 'mounted'], ['the second link of a chain', 'top/inner', 'disk/inner', 'mounted'], ['a parent folder that leads into the gbrain home', 'drive', 'drive', '.gbrain']] as const;
+  for (const [label, folder, link, target] of LINKS) test(`${label} is a link, later replaced by an empty folder: the configured path is remembered, not only where it led`, async () => {
+    const h = newRoot();
+    const path = join(h, folder, 'brain.pglite');
+    const run = (args: string[]) => runCli(args, { home: h, cwd: h, timeoutMs: 120_000 });
+    const init = await run(['init', '--pglite', '--no-embedding', '--db-only', '--path', join(h, target, 'brain.pglite')]);
+    expect(init.exitCode, init.stderr).toBe(0);
+    mkdirSync(join(h, 'disk'));
+    symlinkSync(join(h, 'disk'), join(h, 'top'));
+    symlinkSync(join(h, target), join(h, link));
+    const config = join(h, '.gbrain', 'config.json');
+    writeFileSync(config, JSON.stringify({ ...JSON.parse(readFileSync(config, 'utf8')), database_path: path }));
+    const opened = await run(['stats']);
+    expect(opened.exitCode, opened.stderr).toBe(0);
+    rmSync(join(h, link));
+    mkdirSync(join(h, link));
+    const r = await run(['stats']);
+    expect(r.stdout + r.stderr).toContain('brain_missing');
+    expect(existsSync(join(path, 'PG_VERSION'))).toBe(false);
+    rmSync(join(h, link), { recursive: true });
+    symlinkSync(join(h, target), join(h, link));
+    const back = await run(['stats']);
+    expect(back.exitCode, back.stderr).toBe(0);
+  });
+
   test('a Postgres URL in the environment does not let plain init rebuild the file\'s PGLite brain', async () => {
     renameSync(store, away);
     try {
@@ -346,12 +372,15 @@ describe('#12353 the first run after an upgrade, when this home has no record of
     expect(readdirSync(mountPoint)).toEqual([]);
   });
 
-  // The default brain keeps no home record; moved with its owner marker, only this process knows it was there.
-  for (const where of ['external', 'default']) (ptySupported() || process.env.CI ? test : testRaw.skip)(`the ${where} brain moved while plain init waits at the provider prompt is not rebuilt, and the corrected config is kept`, async () => {
+  // Moved with its owner marker, the default brain (no home record) and one reached through a renamed link are known only to this process.
+  for (const where of ['external', 'default', 'linked']) (ptySupported() || process.env.CI ? test : testRaw.skip)(`the ${where} brain moved while plain init waits at the provider prompt is not rebuilt, and the corrected config is kept`, async () => {
     const h = newRoot();
-    const path = where === 'default' ? join(h, '.gbrain', 'brain.pglite') : join(h, 'brain.pglite'), moved = join(h, 'moved.pglite'), config = join(h, '.gbrain', 'config.json');
+    const path = { external: join(h, 'brain.pglite'), default: join(h, '.gbrain', 'brain.pglite'), linked: join(h, 'current', 'brain.pglite') }[where]!;
+    const moved = where === 'linked' ? join(h, 'renamed', 'brain.pglite') : join(h, 'moved.pglite'), config = join(h, '.gbrain', 'config.json');
+    if (where === 'linked') { mkdirSync(join(h, 'drive')); symlinkSync(join(h, 'drive'), join(h, 'current')); }
     const init = await runCli(['init', '--pglite', '--no-embedding', '--db-only', '--path', path], { home: h, cwd: h, timeoutMs: 120_000 });
     expect(init.exitCode, init.stderr).toBe(0);
+    if (where === 'linked') rmSync(join(h, '.gbrain', 'opened-datastores'), { recursive: true });
     const { embedding_disabled: _, ...saved } = JSON.parse(readFileSync(config, 'utf8'));
     writeFileSync(config, JSON.stringify(saved));
     const session = launchTty(['bun', 'run', CLI, 'init', '--search-mode', 'balanced'], {
@@ -359,7 +388,8 @@ describe('#12353 the first run after an upgrade, when this home has no record of
     });
     try {
       await session.waitFor('0) none', { timeoutMs: 60_000 });
-      renameSync(path, moved);
+      if (where === 'linked') renameSync(join(h, 'current'), join(h, 'renamed'));
+      else renameSync(path, moved);
       if (where === 'default') renameSync(`${path}.gbrain-owner.json`, `${moved}.gbrain-owner.json`);
       const corrected = JSON.stringify({ ...saved, database_path: moved });
       writeFileSync(config, corrected);

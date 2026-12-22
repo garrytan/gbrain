@@ -41,8 +41,9 @@ export function reportKeptRustBrain(config: GBrainConfig, jsonOutput: boolean): 
  * asks for a brain there, so init builds a new one and says so; a plain re-run asks for nothing and is refused.
  */
 export async function admitPgliteInitPath(dir: string, explicit: boolean, jsonOutput: boolean): Promise<void> {
-  const { connectWouldCreate, consentToCreateDatastore, consentUnlessConfigured, refuseRecreatingBrain } = await import('./doctor/missing-brain.ts');
+  const { connectWouldCreate, consentToCreateDatastore, consentUnlessConfigured, isConfiguredBrain, refuseRecreatingBrain } = await import('./doctor/missing-brain.ts');
   const canonical = dirname(pgliteLockDirFor(dir));
+  isConfiguredBrain(canonical, dir); // a link in the path may lead elsewhere since the config was read
   try {
     refuseRecreatingBrain(canonical, 'init', true);
   } catch (error) {

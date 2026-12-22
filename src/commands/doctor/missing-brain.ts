@@ -9,7 +9,7 @@
  */
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { getMountsPath, loadMounts } from '../../core/brain-registry.ts';
 import { configPath, gbrainPath, isThinClient, loadConfigFileOnly } from '../../core/config.ts';
 import { tryLoadConfig } from '../../cli/safe-config.ts';
@@ -98,12 +98,28 @@ export function guardMissingBrainAtLock(brainId = 'host'): () => void {
   });
 }
 
+/**
+ * The paths users wrote for a datastore, by its canonical folder. When a link in such a path is replaced or renamed, the
+ * same path leads to another canonical folder, so what is known about a datastore is kept under both names.
+ */
+const writtenPaths = new Map<string, Set<string>>();
+
+function noteWrittenPath(dir: string, written: string): void {
+  const paths = writtenPaths.get(dir) ?? new Set<string>();
+  writtenPaths.set(dir, paths.add(resolve(written.trim())));
+}
+
+/** `dir` (canonical) and every path written for it. */
+const namesOf = (dir: string): string[] => [...new Set([dir, ...writtenPaths.get(dir) ?? []])];
+
 /** Datastores this process was asked to build (`gbrain init --pglite`, `init --path`), by lock folder. */
 const consentedCreates = new Set<string>();
 
 /** Record that the user asked for a new datastore at `dir`, so the process-wide check lets it be built. */
 export function consentToCreateDatastore(dir: string): void {
-  consentedCreates.add(pgliteLockDirFor(dir));
+  const lockDir = pgliteLockDirFor(dir);
+  noteWrittenPath(dirname(lockDir), dir);
+  consentedCreates.add(lockDir);
 }
 
 /**
@@ -118,8 +134,12 @@ export function readConfiguredBrains(): void {
     if (!found.brain_path || inspectPgliteDatabasePath(found.brain_path)) return;
     let lockDir: string;
     try { lockDir = pgliteLockDirFor(found.brain_path); } catch { return; } // silent-read-ok: a path that cannot be resolved (no permission, a dead network drive) fails the same way in acquireLock when it is the one opened, and must not stop a command on another brain
-    if (!configuredBrains.has(lockDir)) configuredBrains.set(lockDir, found);
-    if (!connectWouldCreate(dirname(lockDir))) seenDatastores.add(dirname(lockDir));
+    const dir = dirname(lockDir);
+    noteWrittenPath(dir, found.brain_path);
+    for (const name of namesOf(dir)) {
+      if (!configuredBrains.has(join(name, '.gbrain-lock'))) configuredBrains.set(join(name, '.gbrain-lock'), found);
+      if (!connectWouldCreate(dir)) seenDatastores.add(name);
+    }
   };
   const host = loadConfigFileOnly();
   if (host && !isThinClient(host)) add({ config_path: configPath(), brain_path: localFolder(configuredEngine(host), host.database_path, gbrainPath('brain.pglite')) });
@@ -138,20 +158,24 @@ const unrecorded = new Set<string>();
 
 /** False when the record is needed and could not be written. */
 function recordOpened(dir: string): boolean {
-  const record = openedRecord(dir);
-  if (existsSync(record)) return true;
+  const names = namesOf(dir);
   try {
     const home = dirname(configPath());
     mkdirSync(home, { recursive: true, mode: 0o700 }); // a first init records the brain before it saves a config
-    // Directly in this home, the marker beside the datastore cannot go away without the home itself.
-    if (dirname(dir) === realpathSync(home)) return true;
-    mkdirSync(dirname(record), { recursive: true, mode: 0o700 });
-    writeFileSync(record, `${dir}\n`, { mode: 0o600 });
+    // Directly in this home under every name, the marker beside the datastore cannot go away without the home itself.
+    const homes = [resolve(home), realpathSync(home)];
+    if (names.every((name) => homes.includes(dirname(name)))) return true;
+    for (const name of names) {
+      const record = openedRecord(name);
+      if (existsSync(record)) continue;
+      mkdirSync(dirname(record), { recursive: true, mode: 0o700 });
+      writeFileSync(record, `${name}\n`, { mode: 0o600 });
+    }
     return true;
   } catch (error) {
     if (unrecorded.has(dir)) return false;
     unrecorded.add(dir);
-    console.error(`[gbrain] Could not record that the brain at ${dir} was opened (${error instanceof Error ? error.message : String(error)}). If its drive is unmounted and leaves an empty folder, gbrain may not notice. Make ${dirname(record)} a writable folder.`);
+    console.error(`[gbrain] Could not record that the brain at ${dir} was opened (${error instanceof Error ? error.message : String(error)}). If its drive is unmounted and leaves an empty folder, gbrain may not notice. Make ${dirname(openedRecord(dir))} a writable folder.`);
     return false;
   }
 }
@@ -161,7 +185,7 @@ const seenDatastores = new Set<string>();
 
 /** Whether this process or this home knows a datastore was at `dir`: one was opened there, or registered as a managed brain's. */
 function knownDatastore(dir: string): boolean {
-  if (seenDatastores.has(dir) || existsSync(openedRecord(dir))) return true;
+  if (namesOf(dir).some((name) => seenDatastores.has(name) || existsSync(openedRecord(name)))) return true;
   try { return registeredManagedRoots().includes(dir); } catch { return true; } // silent-read-ok: an unreadable registry cannot show this is a first use, so nothing is created
 }
 
@@ -175,16 +199,19 @@ function heldBrainBefore(dir: string): boolean {
     || existsSync(`${dir}.gbrain-owner.json`) || knownDatastore(dir);
 }
 
-/** Whether `dir` (canonical) is the host's configured brain or an enabled mount's. */
-export function isConfiguredBrain(dir: string): boolean {
+/** Whether `dir` (canonical) is the host's configured brain or an enabled mount's; `written`, the path the caller was given for it, still counts when it led to another folder before. */
+export function isConfiguredBrain(dir: string, written = dir): boolean {
   const lockDir = join(dir, '.gbrain-lock');
   if (!configuredBrains.has(lockDir)) readConfiguredBrains();
+  const before = configuredBrains.get(join(resolve(written.trim()), '.gbrain-lock'));
+  if (before && !configuredBrains.has(lockDir)) configuredBrains.set(lockDir, before);
+  if (before) noteWrittenPath(dir, written);
   return configuredBrains.has(lockDir);
 }
 
 /** For a command that builds a brain at a path no config names yet (`init --path`, `migrate --to pglite`): let it, so opening it records it. A configured brain that is missing stays refused. */
 export function consentUnlessConfigured(dir: string): void {
-  if (!isConfiguredBrain(dirname(pgliteLockDirFor(dir)))) consentToCreateDatastore(dir);
+  if (!isConfiguredBrain(dirname(pgliteLockDirFor(dir)), dir)) consentToCreateDatastore(dir);
 }
 
 /**
@@ -209,7 +236,7 @@ export function guardDatastoreOpen(dir: string, command: string, locked: PgliteL
   refuseRecreatingBrain(dir, command, locked !== false);
   const lockDir = join(dir, '.gbrain-lock');
   const present = !connectWouldCreate(dir);
-  if (present) seenDatastores.add(dir);
+  if (present) for (const name of namesOf(dir)) seenDatastores.add(name);
   const asked = consentedCreates.has(lockDir);
   if (!(present || (locked && (locked === 'taking-over' || !existsSync(lockDir)))) || !(asked || isConfiguredBrain(dir))) return;
   if (!recordOpened(dir) && !present && !asked) throw refusalFor(configuredBrains.get(lockDir)!, command);
