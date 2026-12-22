@@ -718,3 +718,82 @@ fn stopping_while_keys_or_copies_are_made_leaves_a_brain_that_opens() {
     println!("stopped at {} steps", step / 3);
     assert!(step > 90);
 }
+
+/// A restored brain gives out the numbers the original does too, with other keys. Were they to share a copy, each would overwrite the other's keys.
+#[test]
+fn a_restored_brain_and_its_original_never_share_a_copy_of_the_keys() {
+    let d = folder("two-brains");
+    let (live, second, copy) = (d.join("live"), d.join("second"), d.join("a/keys.bin"));
+    let e = open(&live);
+    e.store.add_key_copy(&copy).unwrap();
+    let p = save(&e, "p", "one", serde_json::json!({}), &[]);
+    let b = e.store.backup(&d.join("rows/r.redb")).unwrap();
+    restore(&b.rows, &copy, &second).unwrap();
+    let r = open(&second);
+    let before = bytes(&copy);
+    assert!(
+        r.store.copies().is_empty()
+            && why(r.store.add_key_copy(&copy)).contains("not a copy of this brain's keys")
+            && bytes(&copy) == before
+    );
+    r.store.add_key_copy(&d.join("b/keys.bin")).unwrap();
+    let (mine, theirs) = (
+        save(&e, "q", "mine", serde_json::json!({}), &[]),
+        save(&r, "q", "theirs", serde_json::json!({}), &[]),
+    );
+    assert_eq!(mine, theirs, "control: the same number for two pages");
+    assert_eq!(purge(&r, p)["finished"], true);
+    for x in [&e, &r] {
+        x.checkpoint().unwrap();
+    }
+    let rows = r.store.backup(&d.join("rows/second.redb")).unwrap().rows;
+    drop((e, r));
+    assert_eq!(
+        text(&open(&live), p).unwrap(),
+        "one",
+        "a purge in one says nothing about the other"
+    );
+    // The keys of one don't open the other, whichever way they get there.
+    for (brain, keys) in [(&live, d.join("b/keys.bin")), (&second, copy.clone())] {
+        let own = bytes(&brain.join("keys.bin"));
+        assert!(
+            why(put_keys_back(brain, &keys)).starts_with("keys_of_another_brain")
+                && bytes(&brain.join("keys.bin")) == own
+        );
+    }
+    assert!(restore(&rows, &copy, &d.join("mixed")).is_err() && !d.join("mixed").exists());
+    // The other way round it works: older rows of the original with the newer keys of the restored brain. What that one purged stays purged.
+    assert_eq!(
+        restore(&b.rows, &d.join("b/keys.bin"), &d.join("third"))
+            .unwrap()
+            .purged,
+        1
+    );
+}
+
+#[test]
+fn a_backup_never_lands_on_a_brain() {
+    let d = folder("onto");
+    let (live, other) = (d.join("live"), d.join("other"));
+    let e = open(&live);
+    drop(open(&other));
+    e.store.add_key_copy(&d.join("a/keys.bin")).unwrap();
+    save(&e, "p", "one", serde_json::json!({}), &[]);
+    e.checkpoint().unwrap();
+    std::os::unix::fs::symlink(&live, d.join("link")).unwrap();
+    for at in [
+        "live/records.redb",
+        "live/keys.bin",
+        "live/new.redb",
+        "link/records.redb",
+        "other/records.redb",
+    ] {
+        let was = std::fs::read(d.join(at)).ok();
+        assert!(
+            matches!(e.store.backup(&d.join(at)), Err(Error::Refused(_)))
+                && std::fs::read(d.join(at)).ok() == was,
+            "{at}"
+        );
+    }
+    e.store.backup(&d.join("rows/r.redb")).unwrap();
+}

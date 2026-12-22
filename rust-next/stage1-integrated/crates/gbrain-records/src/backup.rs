@@ -6,8 +6,8 @@
 //! that a disk or a cloud provider keeps, or blocks a drive has set aside.
 
 use crate::disk::{Backend, Io, open_private};
-use crate::keys::{KeyFile, Slot, found_in, parent, part};
-use crate::rows::{Fact, KeyCopy, Link, Page};
+use crate::keys::{Header, KeyFile, Slot, found_in, parent, part};
+use crate::rows::{Closed, Fact, KeyCopy, Link, Page};
 use crate::store::*;
 use redb::{Database, Durability, ReadableTable};
 use std::collections::{BTreeMap, BTreeSet};
@@ -31,8 +31,8 @@ pub struct CopyState {
 pub struct Copies(Vec<CopyState>);
 
 impl Copies {
-    /// `most` is the newest purge the brain's own keys can have seen. A copy that has seen more shows that the brain's files are from before it.
-    pub fn new(rows: Vec<KeyCopy>, most: u64, io: &Arc<Io>) -> Result<Self> {
+    /// `own` is the brain's own header, with the newest purge it can have seen. A copy that has seen more shows that the brain's files are from before it.
+    pub fn new(rows: Vec<KeyCopy>, own: Header, io: &Arc<Io>) -> Result<Self> {
         let all: Vec<_> = rows
             .into_iter()
             .map(|c| CopyState {
@@ -47,11 +47,12 @@ impl Copies {
             let Ok(Some(h)) = KeyFile::open(&c.path, io.clone()).and_then(|k| k.header()) else {
                 continue;
             };
-            if h.purges > most {
+            if h.is_of(own) && h.purges > own.purges {
                 return refuse(format!(
-                    "keys_too_old: {} has followed {} purges and the brain's own keys only {most}, so the brain's files are from before a purge. Put that copy of the keys back",
+                    "keys_too_old: {} has followed {} purges and the brain's own keys only {}, so the brain's files are from before a purge. Put that copy of the keys back",
                     c.path.display(),
-                    h.purges
+                    h.purges,
+                    own.purges
                 ));
             }
         }
@@ -131,7 +132,7 @@ impl Store {
             let old = KeyFile::open(&path, self.io.clone())?;
             if old
                 .header()?
-                .is_none_or(|h| h.brain != header.brain || h.purges > header.purges)
+                .is_none_or(|h| !h.is_of(header) || h.purges > header.purges)
             {
                 return refuse(format!(
                     "{} exists and is not a copy of this brain's keys",
@@ -140,7 +141,7 @@ impl Store {
             }
             self.keys.copy_to(&old, header, None)?;
         } else {
-            self.keys.copy_new(&path, self.io.clone())?;
+            self.keys.copy_new(&path, self.io.clone(), header)?;
         }
         self.write(Durability::Immediate, |w| {
             w.put_key_copy(&KeyCopy {
@@ -205,21 +206,12 @@ impl Store {
         for c in self.copies() {
             let done = KeyFile::open(&c.path, self.io.clone()).and_then(|to| {
                 match to.header()? {
-                    Some(h) if h.brain == header.brain && h.purges <= header.purges => {}
-                    Some(h) if h.brain == header.brain => {
-                        return Err(io::Error::other(
-                            "has followed purges this brain hasn't made",
-                        ));
-                    }
-                    Some(_) => return Err(io::Error::other("holds another brain's keys")),
-                    None => {
-                        return Err(io::Error::other(
-                            "is not a key file, or its beginning is damaged",
-                        ));
-                    }
+                    Some(h) if h.is_of(header) && h.purges <= header.purges => {}
+                    Some(h) if h.is_of(header) => return Err(io::Error::other("has followed purges this brain hasn't made")),
+                    Some(_) => return Err(io::Error::other("holds the keys of another brain, or of one restored from the same backup")),
+                    None => return Err(io::Error::other("is not a key file, or its beginning is damaged")),
                 }
-                self.keys
-                    .copy_to(&to, header, (c.current && !all).then_some(&changed))
+                self.keys.copy_to(&to, header, (c.current && !all).then_some(&changed))
             });
             if let Some(s) = self
                 .copies
@@ -261,6 +253,14 @@ impl Store {
             );
         }
         let folder = std::fs::canonicalize(parent(to)?)?;
+        if folder.starts_with(self.dir()?) {
+            return refuse("a backup inside the brain's own folder is lost with it");
+        }
+        if folder.join("keys.bin").exists() {
+            return refuse(
+                "there is a keys.bin in this folder, so a brain or a copy of the keys is here. Keep backups of the rows elsewhere",
+            );
+        }
         if known
             .iter()
             .any(|c| parent(&c.path).is_ok_and(|p| p == folder))
@@ -300,7 +300,8 @@ impl Store {
             .chain(known.iter().filter_map(|c| parent(&c.path).ok()))
             .collect::<BTreeSet<_>>()
         {
-            for (path, purges) in found_in(&f, self.id()).unwrap_or_default() {
+            for (path, purges) in found_in(&f, self.keys.whole_header()?.brain).unwrap_or_default()
+            {
                 if !known.iter().any(|c| c.path == path) {
                     warnings.push(format!("{} is an unknown copy of the keys, from after {purges} purges. It can still open pages purged since. Destroy it, or add it as a copy", path.display()));
                 }
@@ -382,12 +383,20 @@ pub fn restore(rows: &Path, keys: &Path, dir: &Path) -> Result<Restored> {
     clear()?;
     let build = || -> Result<Restored> {
         std::fs::create_dir_all(&tmp)?;
-        KeyFile::open(keys, Arc::default())?.copy_new(&tmp.join("keys.bin"), Arc::default())?;
+        let from = KeyFile::open(keys, Arc::default())?;
+        from.copy_new(
+            &tmp.join("keys.bin"),
+            Arc::default(),
+            Header {
+                instance: from.new_instance()?,
+                ..from.whole_header()?
+            },
+        )?;
         io::copy(
             &mut std::fs::File::open(rows)?,
             &mut open_private(&tmp.join("records.redb"))?,
         )?;
-        let mut store = Store::open(&tmp, 64 << 20)?;
+        let mut store = Store::open_as(&tmp, 64 << 20, Arc::default(), true)?;
         // The rows vouch for themselves. This checks the rest: the lookups and how the file hangs together.
         if !store.db.check_integrity()? {
             return refuse("backup_damaged: the copy of the rows is damaged");
@@ -425,7 +434,7 @@ pub fn put_keys_back(dir: &Path, copy: &Path) -> Result<()> {
         }
     }
     let result = KeyFile::open(copy, Arc::default())
-        .and_then(|k| k.copy_new(&keys, Arc::default()))
+        .and_then(|k| k.copy_new(&keys, Arc::default(), k.whole_header()?))
         .map_err(Error::from)
         .and_then(|()| Store::open(dir, 64 << 20).map(drop));
     if result.is_err() {
@@ -501,6 +510,7 @@ impl Writer<'_, '_> {
             .map_or(0, |v| v.value())
             .max(header.purges);
         self.count("purges", purges)?;
+        self.count("instance", header.instance)?;
         for (_, c) in self.r.children::<KeyCopy>(crate::keys::STORE)? {
             self.drop_key_copy(&c.path)?;
         }
@@ -613,14 +623,15 @@ impl Writer<'_, '_> {
             let Some(old) = self.r.get::<Page>(id, 0)? else {
                 continue;
             };
-            let mut map = old.frontmatter.as_object().cloned().unwrap_or_default();
-            map.insert("visibility".into(), "private".into());
-            map.insert("readable_by".into(), serde_json::json!([]));
             self.put_page(
                 id,
                 Some(&old),
                 &Page {
-                    frontmatter: map.into(),
+                    closed: Some(Closed {
+                        private: true,
+                        readers: vec![Vec::new()],
+                        always: true,
+                    }),
                     ..old.clone()
                 },
             )?;

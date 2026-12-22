@@ -1,7 +1,7 @@
 //! The log in front of the store. A save is confirmed once the log has it on disk; the store's own files catch up at the next checkpoint.
 
 use crate::rows::{Change, Link};
-use crate::store::{Error, Result, Store};
+use crate::store::{Error, Result, Store, json};
 use gbrain_contract::{Lsn, WalOp};
 use gbrain_wal::fs::OsDurableFs;
 use gbrain_wal::{WalConfig, WalEngine};
@@ -96,6 +96,8 @@ impl Engine {
 
     /// Saves that arrive while another is being written go together as one write.
     fn log(&self, change: &Change, request: Option<&str>) -> Result<Value> {
+        // In the shape the log gives it. Found out later, it would stop the brain, not only this save.
+        json(&[(request, change)])?;
         self.warm(change)?;
         let answer = Answer::default();
         let mut queue = self.queue.lock().unwrap();

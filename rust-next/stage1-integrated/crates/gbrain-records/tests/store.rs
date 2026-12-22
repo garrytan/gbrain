@@ -1067,3 +1067,49 @@ fn random_changes_match_a_simple_model() {
         "{checks} access checks now, {old_checks} through older snapshots, changes by kind {ops:?}"
     );
 }
+
+/// What can't be read back is refused before the log has it. Found at the next start instead, it would keep the brain from opening.
+#[test]
+fn a_save_that_could_not_be_read_back_is_refused() {
+    let d = dir("unreadable");
+    let e = open(&d);
+    e.commit(&put("p", "one", &[]), None).unwrap();
+    let nested = |n: usize| {
+        let deep: serde_json::Value =
+            serde_json::from_str(&format!("{}\"}}]\\\"\"{}", "[".repeat(n), "]".repeat(n)))
+                .unwrap();
+        set("p", "deep", deep)
+    };
+    let sure = |confidence: f32| {
+        let Change::PutFact { fact, page, about } = fact("p", "a fact") else {
+            unreachable!()
+        };
+        Change::PutFact {
+            fact: Fact { confidence, ..fact },
+            page,
+            about,
+        }
+    };
+    let refused = |c: &Change| matches!(e.commit(c, None), Err(Error::Refused(w)) if w.starts_with("not_storable"));
+    assert!(refused(&sure(f32::INFINITY)) && refused(&sure(f32::NAN)) && refused(&nested(124)));
+    let most = (1..124).rev().find(|n| !refused(&nested(*n))).unwrap();
+    assert!((80..100).contains(&most), "{most}");
+    e.commit(&sure(0.5), None).unwrap();
+    // As a kill leaves it, so the log is read again.
+    e.store.io.fail_after.store(0, Relaxed);
+    drop(e);
+    let e = open(&d);
+    assert!(
+        e.store
+            .snapshot()
+            .unwrap()
+            .unchecked()
+            .get::<Page>(id(&e, "p"), 0)
+            .unwrap()
+            .unwrap()
+            .frontmatter["deep"]
+            .is_array()
+    );
+    e.commit(&Change::PurgePage { page: id(&e, "p") }, None)
+        .unwrap();
+}

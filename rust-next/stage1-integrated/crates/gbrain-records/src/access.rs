@@ -3,7 +3,7 @@
 //!
 //! Rules restrict. A page is read only if every rule over it, its own `readable_by`, its privacy and everything it was made from allow it.
 
-use crate::rows::{Member, Page, Rule, Settings, Source};
+use crate::rows::{Closed, Member, Page, Rule, Settings, Source};
 use crate::store::Result;
 use roaring::RoaringBitmap;
 use serde_json::Value;
@@ -162,6 +162,8 @@ pub struct Labels {
     alias: bool,
     pinned: bool,
     owner_only: bool,
+    /// Left by purged pages it was made from.
+    closed: Option<Closed>,
     made: Made,
     /// `source_slug`, `event.depth` and `derived_from`.
     taken_from: Option<Name>,
@@ -212,6 +214,7 @@ impl Labels {
                 ),
             pinned: f.get("pinned_question").is_some(),
             owner_only: page.owner_only,
+            closed: page.closed.clone(),
             made: match page.kind.as_str() {
                 "atom" => Made::Atom,
                 "question" => Made::FromInputs,
@@ -256,6 +259,7 @@ impl Labels {
     /// Private by its own fields. What was made by a program, with no visibility of its own, came from somewhere that may be private.
     fn private(&self, honor_aliases: bool) -> bool {
         self.pinned
+            || self.hidden()
             || match self.visibility {
                 Visibility::Private => true,
                 Visibility::Other => false,
@@ -264,6 +268,14 @@ impl Labels {
                         || self.alias && honor_aliases
                 }
             }
+    }
+    /// Makes private what is made from it.
+    fn hidden(&self) -> bool {
+        self.visibility == Visibility::Private || self.closed.as_ref().is_some_and(|c| c.private)
+    }
+    /// The lists of readers that purged pages left, and all of them have to be met.
+    fn kept_lists(&self) -> &[Vec<String>] {
+        self.closed.as_ref().map_or(&[], |c| &c.readers)
     }
     /// Names of the pages this one was made from.
     pub fn origin_names(&self) -> impl Iterator<Item = Name> {
@@ -458,6 +470,7 @@ impl Access {
     /// Open to some callers only, in a way that what was made from it inherits.
     fn restricted(&self, p: &Labels) -> bool {
         p.readers.is_some()
+            || !p.kept_lists().is_empty()
             || self.rules_over(&p.source, &p.slug).any(|r| !r.raw_only)
             || self.closed(p)
     }
@@ -505,15 +518,16 @@ impl Access {
         {
             return Ok(false);
         }
+        // What a purged page left is asked as that page itself would be: only of readers whose lineage counts.
         if self.closed(p)
-            || !(self.allows(r, p, true) || r.open && !r.is_other_member_page(&p.slug))
+            || !self.allows(r, p, true)
+            || r.lineage.is_none() && !p.kept_lists().is_empty()
         {
             return Ok(false);
         }
         for o in self.origins(id, p, pages)? {
             let shut = if r.lineage.is_some() {
-                self.closed(&o)
-                    || !(self.allows(r, &o, false) || r.open && !r.is_other_member_page(&o.slug))
+                self.closed(&o) || !self.allows(r, &o, false)
             } else {
                 self.restricted(&o)
             };
@@ -565,12 +579,16 @@ impl Access {
                         || !version.private(!self.settings.ignore_aliases))))
     }
 
-    /// Its own readers and every rule over it name everyone the caller speaks for. `own`: the page itself is read, so raw-only rules count.
+    /// Its own readers and every rule over it name everyone the caller speaks for, or the owner reads what is kept for others. `own`: the page itself is
+    /// read, so raw-only rules count.
     fn allows(&self, r: &Rights, p: &Labels, own: bool) -> bool {
-        (p.readers.as_ref().is_none_or(|v| r.meets(v)) || r.audience_pages.contains(&*p.slug))
-            && self
-                .rules_over(&p.source, &p.slug)
-                .all(|x| !own && x.raw_only || r.meets(&x.readable_by))
+        r.open && !r.is_other_member_page(&p.slug) && !p.closed.as_ref().is_some_and(|c| c.always)
+            || p.kept_lists().iter().all(|l| r.meets(l))
+                && (p.readers.as_ref().is_none_or(|v| r.meets(v))
+                    || r.audience_pages.contains(&*p.slug))
+                && self
+                    .rules_over(&p.source, &p.slug)
+                    .all(|x| !own && x.raw_only || r.meets(&x.readable_by))
     }
 
     fn names_one(&self, r: &Rights, readers: &[String]) -> bool {
@@ -620,8 +638,7 @@ impl Access {
     /// Private by its own fields or by what it was made from.
     fn private(&self, id: u64, p: &Labels, pages: &impl Pages) -> Result<bool> {
         let honor = !self.settings.ignore_aliases;
-        let is_private =
-            |found: Vec<Arc<Labels>>| found.iter().any(|o| o.visibility == Visibility::Private);
+        let is_private = |found: Vec<Arc<Labels>>| found.iter().any(|o| o.hidden());
         let declared = |p: &Labels| -> Result<bool> {
             for n in p.declared.iter().flatten() {
                 if is_private(pages.named(Some(*n), ITS_OWN)?) {
@@ -638,7 +655,7 @@ impl Access {
             Made::Atom => is_private(pages.named(p.taken_from, ITS_OWN)?),
             Made::FromInputs => {
                 for i in self.inputs(id, pages)? {
-                    if i.visibility == Visibility::Private
+                    if i.hidden()
                         || i.visibility == Visibility::Unset && i.made == Made::Atom
                         || is_private(pages.named(i.taken_from, ITS_OWN)?)
                     {
@@ -660,44 +677,50 @@ impl Access {
         })
     }
 
-    /// What has to be written on a page made from `origin` before `origin` is purged, so that it doesn't open: `None` if nothing.
+    /// What a page made from `origin` has to keep once `origin` is purged, so that nobody new reads it: `None` if nothing.
     pub fn inherited(
         &self,
         id: u64,
-        origin: &Labels,
+        origin: &Arc<Labels>,
         pages: &impl Pages,
     ) -> Result<Option<Inherited>> {
-        let shut = self.restricted(origin)
-            || self
-                .origins(id, origin, pages)?
-                .iter()
-                .any(|o| self.restricted(o));
-        let readers = shut.then(|| {
-            origin
-                .readers
-                .clone()
-                .filter(|_| {
-                    self.rules_over(&origin.source, &origin.slug)
-                        .next()
-                        .is_none()
-                        && !self.closed(origin)
-                })
-                .unwrap_or_default()
-        });
-        let out = Inherited {
-            readers,
+        let mut out = Inherited {
+            closed: Closed {
+                private: self.private(id, origin, pages)?,
+                ..Closed::default()
+            },
             owner_only: self.is_owner_only(origin),
         };
-        Ok(
-            (out.readers.is_some() || out.owner_only || self.private(id, origin, pages)?)
-                .then_some(out),
-        )
+        for o in std::iter::once(origin.clone()).chain(self.origins(id, origin, pages)?) {
+            let mut readers: Vec<_> = o
+                .readers
+                .iter()
+                .chain(
+                    self.rules_over(&o.source, &o.slug)
+                        .filter(|r| !r.raw_only)
+                        .map(|r| &r.readable_by),
+                )
+                .chain(o.kept_lists())
+                .cloned()
+                .collect();
+            if self.closed(&o) {
+                readers.push(Vec::new());
+            }
+            let always = !readers.is_empty()
+                && (o.slug.starts_with(MEMBER_PAGES)
+                    || o.closed.as_ref().is_some_and(|c| c.always));
+            out.closed.add(Closed {
+                private: false,
+                readers,
+                always,
+            });
+        }
+        Ok((out.owner_only || out.closed != Closed::default()).then_some(out))
     }
 }
 
-/// The page also becomes private.
 pub struct Inherited {
-    pub readers: Option<Vec<String>>,
+    pub closed: Closed,
     pub owner_only: bool,
 }
 

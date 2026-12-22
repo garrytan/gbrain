@@ -113,10 +113,37 @@ pub(crate) fn after(prefix: &[u8]) -> Vec<u8> {
     e
 }
 
+/// Refuses what couldn't be read back: a number that isn't finite, and nesting past what the parser takes.
+pub(crate) fn json(row: &impl Serialize) -> Result<Vec<u8>> {
+    let out = serde_json::to_vec(row).map_err(|e| Error::Refused(format!("not_storable: {e}")))?;
+    let (mut depth, mut deepest, mut in_text, mut escaped) = (0_u32, 0, false, false);
+    for b in &out {
+        match b {
+            _ if escaped => escaped = false,
+            b'\\' if in_text => escaped = true,
+            b'"' => in_text = !in_text,
+            b'{' | b'[' if !in_text => {
+                depth += 1;
+                deepest = deepest.max(depth);
+            }
+            b'}' | b']' if !in_text => depth -= 1,
+            _ => {}
+        }
+    }
+    if deepest > DEEPEST {
+        return refuse(format!(
+            "not_storable: nested {deepest} deep, and {DEEPEST} is the most"
+        ));
+    }
+    Ok(out)
+}
+/// The parser stops at 128.
+const DEEPEST: u32 = 100;
+
 /// The first byte of the plain text says how the rest is packed. 0 is not at all, the only way so far.
 fn seal(cipher_key: &Key, nonce: [u8; 24], at: &[u8], row: &impl Serialize) -> Result<Vec<u8>> {
     let mut plain = vec![0];
-    serde_json::to_writer(&mut plain, row)?;
+    plain.extend(json(row)?);
     let sealed = XChaCha20Poly1305::new(cipher_key.into())
         .encrypt(
             &XNonce::from(nonce),
@@ -661,7 +688,7 @@ impl<'a> Writer<'a, '_> {
 
     /// Pages made from this one were closed because it was. Once it is gone nothing says so any more, so they say it themselves.
     fn keep_closed(&mut self, id: u64, page: &Page, lsn: u64) -> Result<()> {
-        let labels = self.r.labels_of(page);
+        let labels = std::sync::Arc::new(self.r.labels_of(page));
         let Some(inherit) = self.r.read_access()?.inherited(id, &labels, &self.r)? else {
             return Ok(());
         };
@@ -697,23 +724,9 @@ impl<'a> Writer<'a, '_> {
                 updated_lsn: lsn,
                 ..old.clone()
             };
-            let mut map = match new.frontmatter {
-                serde_json::Value::Object(m) => m,
-                _ => serde_json::Map::new(),
-            };
-            map.insert("visibility".into(), "private".into());
-            // Whoever read it had to be on both lists, so only names on both stay.
-            if let Some(r) = &inherit.readers {
-                let own = map.get("readable_by").map(access::readers);
-                map.insert(
-                    "readable_by".into(),
-                    match own {
-                        Some(own) => own.into_iter().filter(|n| r.contains(n)).collect(),
-                        None => serde_json::json!(r),
-                    },
-                );
-            }
-            new.frontmatter = map.into();
+            new.closed
+                .get_or_insert_default()
+                .add(inherit.closed.clone());
             self.put_page(m, Some(&old), &new)?;
         }
         Ok(())
@@ -826,6 +839,9 @@ impl<'a> Writer<'a, '_> {
                     // What only the command that set it, or a move, may change.
                     new.other_names = old.other_names.clone();
                     new.owner_only |= old.owner_only;
+                    if let Some(c) = &old.closed {
+                        new.closed.get_or_insert_default().add(c.clone());
+                    }
                     let was = self.r.get::<Body>(page, 0)?.unwrap_or_default();
                     new.versions = old.versions + 1;
                     if was != *body {
@@ -996,6 +1012,20 @@ impl<'a> Writer<'a, '_> {
                     Some(&old),
                     &Page {
                         deleted_at: Some(at.clone()),
+                        updated_lsn: lsn,
+                        ..old.clone()
+                    },
+                )?;
+                owner = id;
+                serde_json::json!({ "page": id, "lsn": lsn })
+            }
+            Change::OpenPage { source, slug } => {
+                let (id, old) = self.existing(source, slug)?;
+                self.put_page(
+                    id,
+                    Some(&old),
+                    &Page {
+                        closed: None,
                         updated_lsn: lsn,
                         ..old.clone()
                     },
@@ -1202,6 +1232,15 @@ impl Store {
     }
 
     pub fn open_with(dir: &Path, cache_bytes: usize, io: Arc<Io>) -> Result<Self> {
+        Self::open_as(dir, cache_bytes, io, false)
+    }
+    /// `restoring`: the rows may come from another brain made from the same backup. If its keys differ, a row doesn't open.
+    pub(crate) fn open_as(
+        dir: &Path,
+        cache_bytes: usize,
+        io: Arc<Io>,
+        restoring: bool,
+    ) -> Result<Self> {
         std::fs::create_dir_all(dir)?;
         let (rows_at, keys_at) = (dir.join("records.redb"), dir.join("keys.bin"));
         let has_rows = rows_at.exists();
@@ -1229,7 +1268,7 @@ impl Store {
         let (Some(header), Slot::Key(salt)) = (keys.header()?, keys.read(STORE)?) else {
             return damaged("has no readable beginning".into());
         };
-        if brain_of(&salt) != header.brain {
+        if (brain_of(&salt) >> 64) as u64 != header.brain {
             return damaged("has the beginning of another brain's".into());
         }
         if !has_rows && keys.owners()? > 0 {
@@ -1252,8 +1291,8 @@ impl Store {
             tx.open_table(ROWS)?;
             tx.open_table(LOOKUP)?;
             let mut counters = tx.open_table(COUNTERS)?;
-            counters.insert("brain", header.brain as u64)?;
-            counters.insert("brain_high", (header.brain >> 64) as u64)?;
+            counters.insert("brain", header.brain)?;
+            counters.insert("instance", header.instance)?;
             drop(counters);
             tx.commit()?;
             drop(db);
@@ -1282,7 +1321,8 @@ impl Store {
         };
         let view = store.snapshot()?;
         let counter = |name| Ok::<_, Error>(view.counters.get(name)?.map_or(0, |v| v.value()));
-        if header.brain != u128::from(counter("brain_high")?) << 64 | u128::from(counter("brain")?)
+        if header.brain != counter("brain")?
+            || !restoring && header.instance != counter("instance")?
         {
             return refuse(format!(
                 "keys_of_another_brain: {} doesn't belong to the rows beside it",
@@ -1314,7 +1354,11 @@ impl Store {
                 .into_iter()
                 .map(|r| r.1)
                 .collect(),
-            header.purges + u64::from(!unfinished.is_empty()),
+            Header {
+                instance: counter("instance")?,
+                purges: header.purges + u64::from(!unfinished.is_empty()),
+                ..header
+            },
             &store.io,
         )?;
         let mut state = Newest::default();
@@ -1505,8 +1549,8 @@ impl Store {
             .get("purges")?
             .map_or(0, |v| v.value());
         self.keys.set_header(Header {
-            brain: self.id(),
             purges,
+            ..self.keys.whole_header()?
         })?;
         self.keys.sync()?;
         Ok(owners.len())

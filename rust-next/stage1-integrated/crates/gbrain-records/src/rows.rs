@@ -7,10 +7,10 @@ pub trait Row: Serialize + DeserializeOwned {
 }
 
 macro_rules! rows {
-    ($($kind:literal $name:ident { $($field:ident: $ty:ty),* $(,)? })*) => {$(
+    ($($kind:literal $name:ident { $($(#[$how:meta])* $field:ident: $ty:ty),* $(,)? })*) => {$(
         #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
         #[serde(default)]
-        pub struct $name { $(#[serde(skip_serializing_if = "blank")] pub $field: $ty),* }
+        pub struct $name { $($(#[$how])* #[serde(skip_serializing_if = "blank")] pub $field: $ty),* }
         impl Row for $name { const KIND: u8 = $kind; }
     )*};
 }
@@ -19,25 +19,25 @@ fn blank<T: Default + PartialEq>(v: &T) -> bool {
     *v == T::default()
 }
 
-// Who may read a page is in its `frontmatter` (`visibility`, `readable_by`, what it was made from) and nowhere else; `owner_only` marks
-// a page made from a source that only the owner reads.
+// Who may read a page is in its `frontmatter`: `visibility`, `readable_by`, what it was made from. `owner_only` marks a page made from a source
+// that only the owner reads, and `closed` keeps what a purged page allowed to those who read what was made from it. Saving the page again changes neither.
 // Owned by a page: the owner number is the page's number, and purging the page erases all of them.
 rows! {
     1 Page { source: String, slug: String, kind: String, title: String, frontmatter: serde_json::Value, content_hash: String, revision: String,
-             trust: String, owner_only: bool, other_names: Vec<OtherName>, deleted_at: Option<String>, updated_lsn: u64, text_lsn: u64, versions: u64 }
+             trust: String, owner_only: bool, closed: Option<Closed>, other_names: Vec<OtherName>, deleted_at: Option<String>, updated_lsn: u64, text_lsn: u64, versions: u64 }
     2 Body { truth: String, timeline: String }
     3 Chunk { text: String, source: String }
     4 Version { revision: String, title: String, kind: String, frontmatter: serde_json::Value, content_hash: String, at: String, reason: String, truth: String, timeline: String }
     5 Link { to: u64, kind: String, context: String, source: String, form: String, origin: u64, created_at: String }
     6 TimelineEntry { date: String, source: String, summary: String, detail: String, created_at: String }
-    7 Take { claim: String, kind: String, holder: String, weight: f32, active: bool, created_at: String }
+    7 Take { claim: String, kind: String, holder: String, #[serde(serialize_with = "finite")] weight: f32, active: bool, created_at: String }
     8 Alias { text: String, origin: String, case_sensitive: bool }
-    9 Identity { entity: String, confidence: f64, established_by: String, canonical: bool }
+    9 Identity { entity: String, #[serde(serialize_with = "finite")] confidence: f64, established_by: String, canonical: bool }
 }
 
 // Each owns itself, so it can be erased alone.
 rows! {
-    20 Fact { source: String, page: u64, about: u64, subject: String, text: String, kind: String, visibility: String, confidence: f32, trust: String, written_by: String,
+    20 Fact { source: String, page: u64, about: u64, subject: String, text: String, kind: String, visibility: String, #[serde(serialize_with = "finite")] confidence: f32, trust: String, written_by: String,
               valid_from: String, valid_until: String, superseded_by: u64, created_at: String }
     22 Gate { page: u64, target: String, hash: String, verdict: String, status: String, payload: serde_json::Value }
 }
@@ -62,6 +62,39 @@ rows! {
 pub struct OtherName {
     pub slug: String,
     pub moved: bool,
+}
+
+/// JSON has no infinity, so one would be saved as something that can't be read back.
+fn finite<T: Copy + Into<f64> + Serialize, S: serde::Serializer>(
+    v: &T,
+    s: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    if (*v).into().is_finite() {
+        v.serialize(s)
+    } else {
+        Err(serde::ser::Error::custom("not a finite number"))
+    }
+}
+
+/// What purged pages asked of everyone who read what was made from them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Closed {
+    pub private: bool,
+    /// A reader has to be on every one of these lists.
+    pub readers: Vec<Vec<String>>,
+    /// Not opened by the owner's option to read what is kept for others, as with a member's own page.
+    pub always: bool,
+}
+impl Closed {
+    pub fn add(&mut self, more: Self) {
+        self.private |= more.private;
+        self.always |= more.always;
+        for r in more.readers {
+            if !self.readers.contains(&r) {
+                self.readers.push(r);
+            }
+        }
+    }
 }
 
 /// Every change the store accepts, logged as one WAL record and applied as one transaction.
@@ -97,6 +130,11 @@ pub enum Change {
         source: String,
         slug: String,
         at: String,
+    },
+    /// The owner says that what was purged no longer closes this page. The host lets nobody else ask for it.
+    OpenPage {
+        source: String,
+        slug: String,
     },
     /// Undoes a delete, if no other page has taken the name since.
     RestorePage {

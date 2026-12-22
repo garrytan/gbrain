@@ -76,10 +76,19 @@ fn slot(owner: u64, raw: &[u8; SLOT as usize]) -> Slot {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Header {
-    /// Which brain the keys belong to.
-    pub brain: u128,
+    /// The first half of the brain's number.
+    pub brain: u64,
+    /// Two brains made from one backup give out the same page numbers with different keys. Each has its own number here, and its own copies.
+    pub instance: u64,
     /// How many times keys have been erased. A file with fewer than the rows know of is an old copy.
     pub purges: u64,
+}
+
+impl Header {
+    /// The same brain, and not one restored from the same backup.
+    pub fn is_of(&self, other: Self) -> bool {
+        (self.brain, self.instance) == (other.brain, other.instance)
+    }
 }
 
 pub struct KeyFile {
@@ -111,7 +120,8 @@ impl KeyFile {
             return Err(io::Error::other("the new key can't be read back"));
         };
         k.set_header(Header {
-            brain: brain_of(&store),
+            brain: (brain_of(&store) >> 64) as u64,
+            instance: k.new_instance()?,
             purges: 0,
         })?;
         k.sync()?;
@@ -133,6 +143,10 @@ impl KeyFile {
         let mut out = [0; N];
         (&self.random).read_exact(&mut out)?;
         Ok(out)
+    }
+
+    pub fn new_instance(&self) -> io::Result<u64> {
+        Ok(u64::from_be_bytes(self.random()?))
     }
 
     fn raw(&self, at: u64) -> io::Result<[u8; SLOT as usize]> {
@@ -157,7 +171,8 @@ impl KeyFile {
                 continue;
             }
             let h = Header {
-                brain: u128::from_be_bytes(raw[8..24].try_into().unwrap()),
+                brain: u64::from_be_bytes(raw[8..16].try_into().unwrap()),
+                instance: u64::from_be_bytes(raw[16..24].try_into().unwrap()),
                 purges: u64::from_be_bytes(raw[24..32].try_into().unwrap()),
             };
             if out.is_none_or(|(_, o)| h.purges > o.purges) {
@@ -171,7 +186,8 @@ impl KeyFile {
         let n = self.newest_header()?.map_or(0, |(n, _)| 1 - n);
         let mut raw = [0; SLOT as usize];
         raw[..8].copy_from_slice(&MAGIC);
-        raw[8..24].copy_from_slice(&h.brain.to_be_bytes());
+        raw[8..16].copy_from_slice(&h.brain.to_be_bytes());
+        raw[16..24].copy_from_slice(&h.instance.to_be_bytes());
         raw[24..32].copy_from_slice(&h.purges.to_be_bytes());
         let sum = checksum(n, &raw[..32]);
         raw[32..].copy_from_slice(&sum);
@@ -336,7 +352,7 @@ impl KeyFile {
         Ok(())
     }
     /// A new file with the same keys, made beside its place and moved there whole.
-    pub fn copy_new(&self, path: &Path, io: Arc<Io>) -> io::Result<()> {
+    pub fn copy_new(&self, path: &Path, io: Arc<Io>, header: Header) -> io::Result<()> {
         let tmp = part(path);
         if tmp.exists() {
             Self::destroy(&tmp)?;
@@ -348,7 +364,7 @@ impl KeyFile {
             random: File::open("/dev/null")?,
             changed: Mutex::default(),
         };
-        self.copy_to(&to, self.whole_header()?, None)?;
+        self.copy_to(&to, header, None)?;
         std::fs::rename(&tmp, path)?;
         gbrain_wal::fs::sync_dir_strict(&parent(path)?)
     }
@@ -396,7 +412,7 @@ pub fn parent(path: &Path) -> io::Result<PathBuf> {
 }
 
 /// Key files of this brain in a folder, with how many purges each has seen.
-pub fn found_in(folder: &Path, brain: u128) -> io::Result<Vec<(PathBuf, u64)>> {
+pub fn found_in(folder: &Path, brain: u64) -> io::Result<Vec<(PathBuf, u64)>> {
     let mut out = Vec::new();
     for entry in std::fs::read_dir(folder)? {
         let path = entry?.path();
