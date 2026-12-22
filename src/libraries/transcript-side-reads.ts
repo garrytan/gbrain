@@ -11,8 +11,8 @@ const CHUNK_BYTES = 1024 * 1024;
 const NEWLINE = 0x0a;
 /** Tool calls and "still running" notices are short; a longer line matters only when it names gbrain or a side file. */
 const BULKY_LINE_BYTES = 64 * 1024;
-/** A skipped range without any of these holds no library result and no call that leads to one. */
-const RELEVANT = ['gbrain', 'saved to', 'written to'];
+/** A skipped range without any of these holds no library result and no call that leads to one. The names cover a gbrain server registered under another name. */
+const RELEVANT = ['gbrain', 'cli.ts', 'saved to', 'written to', 'query"', 'search"', 'recall"', 'library_cite"'];
 
 /** Reads a side file only inside the session's own folder (`<transcript without .jsonl>/`). */
 export function sessionSideFileReader(transcriptPath: string): (path: string) => string | null {
@@ -25,7 +25,7 @@ export function sessionSideFileReader(transcriptPath: string): (path: string) =>
       return st.isFile() && st.size <= SIDE_FILE_MAX_BYTES ? readFileSync(real, 'utf8') : null;
     } catch (err) {
       const code = (err as { code?: string } | null)?.code;
-      if (code === 'ENOENT' || code === 'ENOTDIR') return null; // the harness removed it: the inline text is the only signal left
+      if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'ENAMETOOLONG') return null; // the harness removed it: the inline text is the only signal left
       throw err;
     }
   };

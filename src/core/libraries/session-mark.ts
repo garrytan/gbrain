@@ -18,13 +18,22 @@ export const LIBRARY_REPLY_WITHHELD = '[reply omitted: it followed text from a c
 
 const LIBRARY_SERVING_TOOL_RE = /(?:^|[_.:/-])(?:query|search|recall|library_cite)$/;
 const SHELL_TOOL_RE = /^(?:bash|shell|exec|exec_command|local_shell|run_shell_command|run_terminal_cmd|terminal|execute)$/i;
-/** gbrain, or its source entry point, then a reading verb in the same command; global flags can come between them. */
-const GBRAIN_COMMAND_RE = /(?:^|[^\w.-])(?:gbrain|cli\.ts)["'\\]*(?:\s+[^\s;|&]+){0,16}?\s+["'\\]*(?:query|search|recall|ask|library|call|tools)\b/;
+const GAP = String.raw`(?:[ \t]|\\\r?\n)+`;
+/** gbrain, or its source entry point, then a reading verb; only global flags and their values can come between. */
+const GBRAIN_COMMAND_RE = new RegExp(
+  String.raw`(?:^|[^\w.-])(?:gbrain|cli\.ts)["']?(?:${GAP}-[^\s;|&]*(?:${GAP}[^-\s;|&][^\s;|&]*)?){0,16}?${GAP}["']?(?:query|search|recall|ask|library|call|tools)(?=$|[\s"';|&)])`,
+);
 const CALL_TYPE_RE = /(?:^|_)(?:tool_?use|tool_?call|function_?call)$/i;
 const RESULT_TYPE_RE = /(?:tool_?result|function_call_output|custom_tool_call_output|mcp_tool_call_end)$/i;
 const SPILLED_OUTPUT_RE = /(?:saved|written) to:?[ \t]*([^\n]+)/i;
-/** What a harness calls a command that is still running: "session ID 123", "with ID: bash_1", "(session tidal-reef". */
-const RUNNING_HANDLE_RE = /(?:id["\s:=]+|\(session\s+)([A-Za-z0-9][\w-]{0,63})/gi;
+/** How a harness names a command that is still running, and the argument a later call fetches it with. */
+const RUNNING_HANDLE_RES = [
+  /\b(?:session|process|task|shell|background|command)\b[^\n]{0,60}?\bID\b[:\s]+([A-Za-z0-9][\w-]{0,63})/gi,
+  /\(session\s+([A-Za-z0-9][\w-]{0,63})/gi,
+  /"(?:session|process|task|shell|bash)_?id"\s*:\s*"?([A-Za-z0-9][\w-]{0,63})/gi,
+];
+const HANDLE_KEY_RE = /^(?:session|process|task|shell|bash)_?id$/i;
+const FILE_PATH_RE = /^(?:\/|~|[A-Za-z]:[\\/])/;
 const MAX_DEPTH = 6;
 
 interface ToolPart {
@@ -89,10 +98,18 @@ function payloadText(payload: unknown): string {
   }
 }
 
-function leaves(value: unknown, out: Array<string | number> = [], depth = 0): Array<string | number> {
-  if (typeof value === 'string' || typeof value === 'number') out.push(value);
-  else if (depth <= MAX_DEPTH && value && typeof value === 'object') for (const v of Object.values(value)) leaves(v, out, depth + 1);
+function strings(value: unknown, out: string[] = [], depth = 0): string[] {
+  if (typeof value === 'string') out.push(value);
+  else if (depth <= MAX_DEPTH && value && typeof value === 'object') for (const v of Object.values(value)) strings(v, out, depth + 1);
   return out;
+}
+
+/** The command a shell call runs, decoded; an argument list reads like the command it runs. */
+function commandText(payload: unknown): string {
+  const args = parsedArguments(payload);
+  if (!isRec(args)) return strings(args).join(' ');
+  const { description: _description, ...rest } = args;
+  return Object.values(rest).map((v) => strings(v).join(' ')).join('\n');
 }
 
 /** Codex, Grok and OpenAI-style calls store their arguments as JSON text. */
@@ -105,10 +122,9 @@ function parsedArguments(payload: unknown): unknown {
   }
 }
 
-function servesLibraryText(name: string | null, input: string): boolean {
+function servesLibraryText(name: string | null, payload: unknown): boolean {
   if (!name) return false;
-  // An argument list (`["gbrain","query"]`) reads like the command it runs.
-  if (SHELL_TOOL_RE.test(name)) return GBRAIN_COMMAND_RE.test(input.replace(/"\s*,\s*"/g, ' '));
+  if (SHELL_TOOL_RE.test(name)) return GBRAIN_COMMAND_RE.test(commandText(payload));
   return LIBRARY_SERVING_TOOL_RE.test(name);
 }
 
@@ -135,7 +151,7 @@ export class LibraryMarkTracker {
     const results: ToolPart[] = [];
     collectParts(entry, calls, results);
     for (const c of calls) {
-      if (c.id) (servesLibraryText(c.name, payloadText(c.payload)) || this.collectsPending(c.payload) ? this.servingCallIds : this.otherCallIds).add(c.id);
+      if (c.id) (servesLibraryText(c.name, c.payload) || this.collectsPending(c.payload) ? this.servingCallIds : this.otherCallIds).add(c.id);
     }
     for (const r of results) {
       if (this.isServing(r)) this.markFrom(r.payload);
@@ -151,20 +167,22 @@ export class LibraryMarkTracker {
 
   private collectsPending(payload: unknown): boolean {
     if (this.pending.size === 0) return false;
-    return leaves(parsedArguments(payload)).some((v) => this.pending.has(String(v))
-      || (typeof v === 'string' && [...this.pending].some((p) => p.includes('/') && v.includes(p))));
+    const args = parsedArguments(payload);
+    if (isRec(args) && Object.entries(args).some(([k, v]) => HANDLE_KEY_RE.test(k) && this.pending.has(String(v)))) return true;
+    const paths = [...this.pending].filter((p) => FILE_PATH_RE.test(p));
+    return paths.length > 0 && strings(args).some((v) => paths.some((p) => v.includes(p)));
   }
 
   private markFrom(payload: unknown): void {
     let body = payloadText(payload);
     if (!hasLibraryQuoteFence(body)) {
-      const text = leaves(payload).join('\n');
+      const text = strings(payload).join('\n');
       const line = SPILLED_OUTPUT_RE.exec(text)?.[1]?.trim();
-      const paths = line ? [line, line.split(/[\s"<>]/)[0]!] : [];
+      const paths = line && FILE_PATH_RE.test(line) ? [line, line.split(/[\s"<>]/)[0]!] : [];
       body = paths.map((p) => this.readSpilled?.(p)).find(Boolean) ?? '';
       if (!hasLibraryQuoteFence(body)) {
-        for (const p of paths) if (p.includes('/')) this.pending.add(p);
-        for (const m of `${text}\n${payloadText(payload)}`.matchAll(RUNNING_HANDLE_RE)) if (/[\d_-]/.test(m[1]!)) this.pending.add(m[1]!);
+        for (const p of paths) this.pending.add(p);
+        for (const re of RUNNING_HANDLE_RES) for (const m of `${text}\n${payloadText(payload)}`.matchAll(re)) this.pending.add(m[1]!);
         return;
       }
     }

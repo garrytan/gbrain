@@ -272,6 +272,21 @@ describe('the library prompt gate', () => {
     expect(out!.slice(0, 2)).toEqual(BEFORE);
   });
 
+  test('a fuller or reordered history shows no excerpt or reply that came before the recorded one', async () => {
+    let answer = new Set(['camp-news']);
+    const gate = createLibraryPromptGate({ readSlugs: async () => answer, dir: () => dir });
+    const late = consulted('camp-news', 'canvas', 90);
+    await gate('s', [late]);
+    answer = new Set();
+    const early = consulted('camp-news', 'canvas', 10);
+    expect(JSON.stringify(await gate('s', [[...BEFORE, ...early, ...late]]))).not.toContain('canvas-tents');
+    const reordered = [...late.slice(2), { role: 'user', content: 'Queued earlier.', timestamp: T0 + 5 }];
+    expect(JSON.stringify(await gate('s', [reordered]))).not.toContain('canvas-tents');
+    expect(JSON.stringify(await gate('s', [[late[3]!, reordered.at(-1)!]]))).not.toContain('canvas-tents');
+    const out = await gate('s', [[...BEFORE, ...early]]);
+    expect(out[0]!.slice(0, 2)).toEqual(BEFORE);
+  });
+
   test('an unusable gbrain home never blocks a conversation', async () => {
     const gate = createLibraryPromptGate({ readSlugs: async () => new Set(['camp-news']), dir: () => { throw new Error('bad home'); } });
     expect(await gate('s', [BEFORE])).toEqual([BEFORE]);

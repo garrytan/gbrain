@@ -89,8 +89,11 @@ export function createLibraryPromptGate(deps: { readSlugs?: ReadLibrarySlugs; di
     const recorded = sessionId ? load(sessionId) : new Map<string, UsedLibrary>();
     const used = new Map(recorded);
     for (const [slug, i] of seen) {
-      if (used.has(slug)) continue;
-      const first: UsedLibrary = { firstAt: writtenAt(messages[i]!) };
+      const before = used.get(slug);
+      const at = writtenAt(messages[i]!);
+      // A fuller history can show an earlier excerpt than the one recorded.
+      if (before && (before.firstAt === null || (at !== null && at >= before.firstAt))) continue;
+      const first: UsedLibrary = { ...before, firstAt: at };
       used.set(slug, first);
       if (sessionId) save(sessionId, slug, first);
     }
@@ -105,7 +108,7 @@ export function createLibraryPromptGate(deps: { readSlugs?: ReadLibrarySlugs; di
       const since = lostAt ?? now();
       // An unknown answer removes the text for this call only; the next answer decides what is recorded.
       if (sessionId && readable && lostAt === undefined) save(sessionId, slug, { firstAt, lostAt: since });
-      const from = recorded.has(slug) ? firstPossibleReply(messages, firstAt) : seen.get(slug)!;
+      const from = Math.min(seen.get(slug) ?? Number.POSITIVE_INFINITY, recorded.has(slug) ? firstPossibleReply(messages, firstAt) : Number.POSITIVE_INFINITY);
       cuts.push({ slug, from, lostAt: since });
     }
     return lists.map((list) => cuts.reduce<T[]>((acc, cut) => removeRevokedLibraryText(acc, cut), list));
@@ -113,12 +116,16 @@ export function createLibraryPromptGate(deps: { readSlugs?: ReadLibrarySlugs; di
 }
 
 /**
- * Index after the last message known to be older than the library's first excerpt.
- * Compaction or trimming can have dropped that excerpt and kept replies about it.
+ * Index of the first message that can follow the library's first excerpt. Compaction or
+ * trimming can have dropped that excerpt and kept replies about it. A message without a
+ * time counts as older only when a later one is known to be.
  */
 function firstPossibleReply(messages: readonly ScrubMessage[], firstAt: number | null): number {
   if (firstAt === null) return 0;
-  return messages.findLastIndex((m) => !isSummaryRole(m.role) && (writtenAt(m) ?? Number.POSITIVE_INFINITY) < firstAt) + 1;
+  const times = messages.map((m) => (isSummaryRole(m.role) ? null : writtenAt(m)));
+  const newer = times.findIndex((t) => t !== null && t >= firstAt);
+  const afterOlder = times.findLastIndex((t) => t !== null && t < firstAt) + 1;
+  return newer < 0 ? afterOlder : Math.min(newer, afterOlder);
 }
 
 function readRecords(folder: string): Map<string, UsedLibrary> {

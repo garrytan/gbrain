@@ -189,12 +189,14 @@ describe.each(LANES)('%s', (_name, read) => {
   test('covers the gbrain CLI run from a shell, and no other shell command', async () => {
     const viaCli = (await read(session('Bash', { command: 'gbrain query "camps" --json' }, EXCERPT))).join('\n');
     expect(viaCli).not.toContain(PARAPHRASE);
-    for (const command of ['gbrain --brain host query camps', 'cd /tmp && /usr/local/bin/gbrain --timeout 5s --json search camps', 'bun src/cli.ts query camps', '"gbrain" query camps']) {
+    for (const command of ['gbrain --brain host query camps', 'cd /tmp && /usr/local/bin/gbrain --timeout 5s --json search camps', 'bun src/cli.ts query camps', '"gbrain" query camps',
+      'set -e\ngbrain --brain host query camps', 'gbrain\tquery camps', 'gbrain \\\n  --json \\\n  query camps', 'echo "$(gbrain recall camps)"']) {
       expect((await read(session('Bash', { command }, EXCERPT))).join('\n')).not.toContain(PARAPHRASE);
     }
     expect((await read(session('exec', { command: ['gbrain', 'query', 'camps'] }, EXCERPT))).join('\n')).not.toContain(PARAPHRASE);
-    const viaRepo = (await read(session('Bash', { command: 'cd gbrain && rg query test/fixtures' }, EXCERPT))).join('\n');
-    expect(viaRepo).toContain(PARAPHRASE);
+    for (const command of ['cd gbrain && rg query test/fixtures', 'rg gbrain test/libraries query.ts', 'cat gbrain/search.txt']) {
+      expect((await read(session('Bash', { command, description: 'Look at how gbrain query prints' }, EXCERPT))).join('\n')).toContain(PARAPHRASE);
+    }
     const viaCat = (await read(session('Bash', { command: 'cat test/fixtures/example.txt' }, EXCERPT))).join('\n');
     expect(viaCat).toContain(PARAPHRASE);
   });
@@ -230,6 +232,7 @@ describe('output of a gbrain command that keeps running', () => {
   test.each([
     ['Codex', codex, 'exec_command', 'Process running with session ID 4821', { call: 'write_stdin', input: { session_id: 4821, chars: '' } }],
     ['Claude Code task', claude, 'Bash', 'Command running in background with ID: b7f21a', { call: 'TaskOutput', input: { task_id: 'b7f21a', block: true } }],
+    ['Claude Code task with a letters-only id', claude, 'Bash', 'Command running in background with ID: babcdefgh', { call: 'TaskOutput', input: { task_id: 'babcdefgh', block: true } }],
     ['Claude Code output file', claude, 'Bash', 'Command running in background with ID: b7f21a. Output is being written to: /tmp/tasks/b7f21a.output', { call: 'Read', input: { file_path: '/tmp/tasks/b7f21a.output' } }],
     ['OpenClaw', openclaw, 'exec', 'Command still running (session tidal-reef, pid 912).', { call: 'process', input: { action: 'poll', sessionId: 'tidal-reef' } }],
   ] as const)('%s: fetching it later marks the session', async (_n, build, start, notice, fetch) => {
@@ -240,6 +243,32 @@ describe('output of a gbrain command that keeps running', () => {
     expect(out).not.toContain(PARAPHRASE);
     expect(await read(late(start, notice, fetch, 'cat example.txt'))).toContain(PARAPHRASE);
   });
+});
+
+test('ids and prose in an ordinary gbrain answer do not mark a later file read or stop the parser', () => {
+  mkdirSync(join(dir, 'prose'), { recursive: true });
+  const prose = `Gateway did 10 checks. The summary was written to ${'short words '.repeat(60)}`;
+  const path = write(claude([
+    { call: 'mcp__gbrain__query', input: { query: 'x' }, result: prose },
+    { call: 'Read', input: { file_path: 'example.txt', limit: 10 }, result: EXCERPT },
+    { assistant: PARAPHRASE },
+  ]), 'prose.jsonl');
+  expect(turnsOf(parseTranscript(path)).join('\n')).toContain(PARAPHRASE);
+  const slashes = write(claude([{ call: 'mcp__gbrain__query', input: {}, result: `written to /${'x'.repeat(5000)}` }, { assistant: BEFORE }]), 'prose.jsonl');
+  expect(turnsOf(parseTranscript(slashes)).join('\n')).toContain(BEFORE);
+});
+
+test('Claude Code: a bounded read sees a call to a gbrain server registered under another name, however large its record', () => {
+  const at = (i: number) => ({ sessionId: 's', entrypoint: 'cli', cwd: '/synthetic', timestamp: ts(i) });
+  const calls = [{ type: 'tool_use', id: 'w1', name: 'Write', input: { content: 'z'.repeat(66_000) } }, { type: 'tool_use', id: 'q1', name: 'mcp__brain__query', input: { query: 'camps' } }];
+  const result = (id: string, text: string, i: number) => ({ ...at(i), type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: [{ type: 'text', text }] }] } });
+  const path = write([
+    { ...at(0), type: 'assistant', message: { role: 'assistant', content: calls } },
+    result('w1', 'v'.repeat(1_300_000), 1),
+    result('q1', EXCERPT, 2),
+    { ...at(3), type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: PARAPHRASE }] } },
+  ]);
+  for (const maxBytes of [600, 1200]) expect(turnsOf(parseTranscript(path, { maxBytes, checkSkippedForLibraries: true })).join('\n')).not.toContain(PARAPHRASE);
 });
 
 test('OpenClaw: a bounded read and a full read agree on a shell command that only printed a file', () => {
