@@ -24,7 +24,7 @@ const TOOLS = [
     inputSchema: { type: 'object' as const, properties: { title: { type: 'string' } }, required: ['title'] } },
 ];
 
-export type TrackerMode = 'ok' | 'drop_after_call' | 'echo_authorization' | 'echo_in_error' | 'redirect';
+export type TrackerMode = 'ok' | 'drop_after_call' | 'hang_with_stream' | 'echo_authorization' | 'echo_in_error' | 'redirect';
 
 export interface Tracker {
   url: string;
@@ -33,6 +33,8 @@ export interface Tracker {
   methods: string[];
   setMode(mode: TrackerMode): void;
   setRedirect(url: string): void;
+  /** Ping the client on every answer stream that 'hang_with_stream' left open. */
+  ping(): void;
   stop(): Promise<void>;
 }
 
@@ -43,6 +45,7 @@ export function startTracker(opts: { port?: number; hostname?: string; token?: s
   const methods: string[] = [];
   let mode: TrackerMode = 'ok';
   let redirect = '';
+  const streams: ReadableStreamDefaultController<Uint8Array>[] = [];
 
   const http = Bun.serve({
     port: opts.port ?? 0,
@@ -58,6 +61,11 @@ export function startTracker(opts: { port?: number; hostname?: string; token?: s
       if (mode === 'drop_after_call' && body.method === 'tools/call') {
         calls.push({ tool: body.params.name, args: body.params.arguments });
         return new Response('{"jsonrpc":"2.0","result":{"conte', { headers: { 'content-type': 'application/json' } });
+      }
+      if (mode === 'hang_with_stream' && body.method === 'tools/call') {
+        calls.push({ tool: body.params.name, args: body.params.arguments });
+        const stream = new ReadableStream<Uint8Array>({ start: c => { streams.push(c); c.enqueue(new TextEncoder().encode(': open\n\n')); } });
+        return new Response(stream, { headers: { 'content-type': 'text/event-stream' } });
       }
       const server = new Server({ name: 'made-up-tracker', version: '1.0.0' }, { capabilities: { tools: {} } });
       server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS }));
@@ -79,6 +87,9 @@ export function startTracker(opts: { port?: number; hostname?: string; token?: s
   return {
     url: `http://127.0.0.1:${http.port}/mcp`, calls, authorizations, methods,
     setMode: m => { mode = m; }, setRedirect: u => { redirect = u; },
+    ping: () => {
+      for (const c of streams) try { c.enqueue(new TextEncoder().encode('event: message\ndata: {"jsonrpc":"2.0","id":888,"method":"ping"}\n\n')); } catch { /* the client closed this stream */ }
+    },
     stop: () => http.stop(true) as unknown as Promise<void>,
   };
 }

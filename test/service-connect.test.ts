@@ -178,11 +178,30 @@ describe('service connect', () => {
     await Promise.all([call(client, 'tracker__list_issues'), call(client, 'tracker__list_issues')]);
     expect(new Set(tracker.methods)).toEqual(new Set(['POST']));
     const opened = tracker.methods.length;
-    expect(opened).toBe(5);
     await vault().delete(CREDENTIAL);
     await call(client, 'tracker__list_issues');
     await names(client);
     expect(tracker.methods).toHaveLength(opened);
+  });
+
+  test('a ping on the stream of a cancelled call is not answered with the key', async () => {
+    writeGrants([grant()]);
+    const { client } = await connect('claude-code');
+    await names(client);
+    tracker.setMode('hang_with_stream');
+    const cancel = new AbortController();
+    const hanging = client.callTool({ name: 'tracker__list_issues', arguments: {} }, undefined, { signal: cancel.signal }).catch(() => 'cancelled');
+    while (tracker.calls.length === 0) await Bun.sleep(10);
+    cancel.abort();
+    expect(await hanging).toBe('cancelled');
+    await vault().delete(CREDENTIAL);
+    writeGrants([]);
+    expect((await call(client, 'tracker__list_issues')).body.code).toBe('service_not_granted');
+    await Bun.sleep(300);
+    const before = tracker.methods.length;
+    tracker.ping();
+    await Bun.sleep(300);
+    expect(tracker.methods).toHaveLength(before);
   });
 
   test.each(['Work', ' work', 'work ', 'my work', 'a:b'])('the account name %p is refused instead of guessed', async account => {

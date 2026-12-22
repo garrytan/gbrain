@@ -5,8 +5,9 @@
  * second credential store: grants come from grants.ts, secrets from the
  * credential vault, and each harness starts its own process.
  *
- * Every tools/call re-reads the grant and the credential, then sends at most
- * one request. A call whose answer is lost is reported as unknown, never resent.
+ * Every request re-reads the grant and the credential, opens its own connection
+ * and closes it, so the key is never used outside a call. A tools/call is sent at
+ * most once; if its answer is lost, it is reported as unknown, never resent.
  *
  * `--client` is a label the harness's own config supplies. It keeps honest
  * clients inside their grants; a program running as the same OS user can start
@@ -22,8 +23,7 @@ import { grantedServices, type GrantedService, type Principal } from './grants.t
 
 const SEPARATOR = '__';
 const CALL_TIMEOUT_MS = 60_000;
-
-interface Upstream { client: Client; tools: Tool[] }
+const GOODBYE_MS = 2_000;
 
 class Refusal extends Error {
   constructor(readonly code: string, message: string, readonly suggestion: string) { super(message); }
@@ -45,16 +45,6 @@ function withoutSecret<T>(value: T, secret: string): T {
   return walk(value) as T;
 }
 
-/**
- * The SDK's requests, limited to what a call needs: no redirects, and no GET
- * stream. That stream would stay open after a call and make the SDK answer the
- * service's pings with the key, even after the owner revoked it.
- */
-const callOnlyFetch: typeof fetch = Object.assign(
-  async (url: Parameters<typeof fetch>[0], init?: RequestInit) => init?.method === 'GET' ? new Response(null, { status: 405 }) : fetch(url, { ...init, redirect: 'error' }),
-  { preconnect: fetch.preconnect },
-);
-
 /** Whether a failed tools/call certainly did not run: the connection never opened, or the service refused the request. */
 function notRun(e: unknown): boolean {
   if (e instanceof StreamableHTTPError) return e.code !== undefined && e.code >= 400 && e.code < 500;
@@ -65,72 +55,59 @@ function notRun(e: unknown): boolean {
 export function createServiceServer(who: Principal, deps: { vault?: CredentialVault; grantsPath?: string; log?: (line: string) => void } = {}): { server: Server; pendingCalls: () => number } {
   const vault = deps.vault ?? openVault();
   const log = deps.log ?? (line => console.error(line));
-  const upstreams = new Map<string, { key: string; ready: Promise<Upstream> }>();
   let pending = 0;
 
-  /** The current grants. A connection whose grant is gone is dropped here. */
   function grants(): Map<string, GrantedService> {
-    let now = new Map<string, GrantedService>();
     try {
-      now = grantedServices(who, deps.grantsPath);
-      return now;
+      return grantedServices(who, deps.grantsPath);
     } catch (e) {
       throw new Refusal('service_grants_invalid', `The service rules file can't be used: ${e instanceof SyntaxError ? 'invalid JSON' : (e as Error).message}.`, 'Ask the owner to correct ~/.gbrain/services.json.');
-    } finally {
-      for (const name of [...upstreams.keys()]) if (!now.has(name)) drop(name);
     }
   }
 
   async function secretFor(service: GrantedService): Promise<string> {
     const id = credentialId(service.name, service.account);
     const token = (await vault.get(id))?.secret.token;
-    if (!token) {
-      drop(service.name);
-      throw new Refusal('service_not_connected', `No saved credential for ${id}.`, `Ask the owner to connect it: gbrain creds set ${service.name} --account ${service.account} --kind bearer --stdin`);
-    }
+    if (!token) throw new Refusal('service_not_connected', `No saved credential for ${id}.`, `Ask the owner to connect it: gbrain creds set ${service.name} --account ${service.account} --kind bearer --stdin`);
     return token;
   }
 
-  /** The shared connection for this service, opened once per address and key. */
-  function upstream(service: GrantedService, secret: string): Promise<Upstream> {
-    const key = `${service.url}\0${secret}`;
-    const known = upstreams.get(service.name);
-    if (known?.key === key) return known.ready;
-    drop(service.name);
-    const entry = { key, ready: open(service, secret) };
-    upstreams.set(service.name, entry);
-    entry.ready.catch(() => { if (upstreams.get(service.name) === entry) upstreams.delete(service.name); });
-    return entry.ready;
-  }
-
-  async function open(service: GrantedService, secret: string): Promise<Upstream> {
+  /**
+   * Run `use` on a connection that lives only as long as it does. The SDK gets no
+   * redirects and no GET stream, and nothing at all once the connection is closed:
+   * it would otherwise answer a service's pings with a key the owner has revoked.
+   */
+  async function connected<T>(service: GrantedService, secret: string, use: (client: Client, tools: Tool[]) => Promise<T>): Promise<T> {
+    let closed = false;
+    const send = async (url: string | URL, init?: RequestInit): Promise<Response> => {
+      if (closed) throw new Error('connection closed');
+      return init?.method === 'GET' ? new Response(null, { status: 405 }) : fetch(url, { ...init, redirect: 'error' });
+    };
     const client = new Client({ name: 'gbrain-connect', version: VERSION });
     const transport = new StreamableHTTPClientTransport(new URL(service.url), {
       requestInit: { headers: { Authorization: `Bearer ${secret}` } },
-      fetch: callOnlyFetch,
+      fetch: send,
       reconnectionOptions: { maxRetries: 0, initialReconnectionDelay: 1000, maxReconnectionDelay: 1000, reconnectionDelayGrowFactor: 1 },
     });
     try {
-      await client.connect(transport, { timeout: CALL_TIMEOUT_MS });
       const tools: Tool[] = [];
-      let cursor: string | undefined;
-      do {
-        const page = await client.listTools(cursor ? { cursor } : undefined, { timeout: CALL_TIMEOUT_MS });
-        tools.push(...page.tools);
-        cursor = page.nextCursor;
-      } while (cursor);
-      return { client, tools };
-    } catch {
-      await client.close().catch(() => {}); // silent-read-ok: this connection never opened, and the refusal below reports it
-      throw new Refusal('service_unavailable', `${service.name} did not answer, so the call was not sent.`, 'Try again later. Other services are not affected.');
+      try {
+        await client.connect(transport, { timeout: CALL_TIMEOUT_MS });
+        let cursor: string | undefined;
+        do {
+          const page = await client.listTools(cursor ? { cursor } : undefined, { timeout: CALL_TIMEOUT_MS });
+          tools.push(...page.tools);
+          cursor = page.nextCursor;
+        } while (cursor);
+      } catch {
+        throw new Refusal('service_unavailable', `${service.name} did not answer, so the call was not sent.`, 'Try again later. Other services are not affected.');
+      }
+      return await use(client, tools);
+    } finally {
+      if (transport.sessionId) await Promise.race([transport.terminateSession().catch(() => {}), Bun.sleep(GOODBYE_MS)]); // silent-read-ok: ending the session is a courtesy to the service
+      closed = true;
+      await client.close().catch(() => {}); // silent-read-ok: the connection is finished either way
     }
-  }
-
-  /** Forget a connection and close it, which also ends a call still running on it. */
-  function drop(name: string): void {
-    const old = upstreams.get(name);
-    upstreams.delete(name);
-    void old?.ready.then(({ client }) => client.close()).catch(() => {}); // silent-read-ok: the connection is being dropped either way
   }
 
   const readable = (service: GrantedService, tool: Tool) => service.tools.has(tool.name) && tool.annotations?.readOnlyHint === true;
@@ -138,8 +115,8 @@ export function createServiceServer(who: Principal, deps: { vault?: CredentialVa
   async function list(service: GrantedService): Promise<Tool[]> {
     try {
       const secret = await secretFor(service);
-      const { tools } = await upstream(service, secret);
-      return withoutSecret(tools.filter(t => readable(service, t)).map(t => ({ ...t, name: `${service.name}${SEPARATOR}${t.name}` })), secret);
+      return await connected(service, secret, async (_client, tools) =>
+        withoutSecret(tools.filter(t => readable(service, t)).map(t => ({ ...t, name: `${service.name}${SEPARATOR}${t.name}` })), secret));
     } catch (e) {
       log(`[gbrain-connect] ${service.name}: ${e instanceof Refusal ? e.code : 'internal_error'}`);
       return [];
@@ -154,20 +131,20 @@ export function createServiceServer(who: Principal, deps: { vault?: CredentialVa
       throw new Refusal('service_not_granted', `${who.client} may not use ${fullName}.`, 'Ask the owner to allow it for this client.');
     }
     const secret = await secretFor(service);
-    const { client, tools } = await upstream(service, secret);
-    const tool = tools.find(t => t.name === toolName);
-    if (!tool) throw new Refusal('service_tool_unknown', `${service.name} has no tool named ${toolName}.`, 'List the tools again.');
-    if (!readable(service, tool)) throw new Refusal('service_tool_not_read_only', `${fullName} can change data, and only reading is supported.`, 'Make the change in the service itself.');
-    try {
-      return withoutSecret(await client.callTool({ name: toolName, arguments: args }, undefined, { timeout: CALL_TIMEOUT_MS, signal }) as CallToolResult, secret);
-    } catch (e) {
-      if (e instanceof McpError && e.code <= -32600 && e.code >= -32603) {
-        throw new Refusal('service_refused', `${service.name} refused the call: ${withoutSecret(e.message, secret)}`, 'Check the arguments.');
+    return connected(service, secret, async (client, tools) => {
+      const tool = tools.find(t => t.name === toolName);
+      if (!tool) throw new Refusal('service_tool_unknown', `${service.name} has no tool named ${toolName}.`, 'List the tools again.');
+      if (!readable(service, tool)) throw new Refusal('service_tool_not_read_only', `${fullName} can change data, and only reading is supported.`, 'Make the change in the service itself.');
+      try {
+        return withoutSecret(await client.callTool({ name: toolName, arguments: args }, undefined, { timeout: CALL_TIMEOUT_MS, signal }) as CallToolResult, secret);
+      } catch (e) {
+        if (e instanceof McpError && e.code <= -32600 && e.code >= -32603) {
+          throw new Refusal('service_refused', `${service.name} refused the call: ${withoutSecret(e.message, secret)}`, 'Check the arguments.');
+        }
+        if (notRun(e)) throw new Refusal('service_unavailable', `${service.name} did not accept the call.`, 'Check that the service is up and its credential is still valid.');
+        throw new Refusal('service_result_unknown', `The call reached ${service.name}, but its answer was lost. It was sent once and not repeated.`, 'Check the service before trying again.');
       }
-      upstreams.delete(service.name);
-      if (notRun(e)) throw new Refusal('service_unavailable', `${service.name} did not accept the call.`, 'Check that the service is up and its credential is still valid.');
-      throw new Refusal('service_result_unknown', `The call reached ${service.name}, but its answer was lost. It was sent once and not repeated.`, 'Check the service before trying again.');
-    }
+    });
   }
 
   const server = new Server({ name: 'gbrain-connect', version: VERSION }, { capabilities: { tools: {} } });
@@ -191,6 +168,5 @@ export function createServiceServer(who: Principal, deps: { vault?: CredentialVa
       pending--;
     }
   });
-  server.onclose = () => { for (const name of [...upstreams.keys()]) drop(name); };
   return { server, pendingCalls: () => pending };
 }
