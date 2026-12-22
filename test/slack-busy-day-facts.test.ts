@@ -547,6 +547,55 @@ for (const kind of testBackends()) describe(`a busy Slack day (${kind})`, () => 
     }
   });
 
+  scenario('unmanaged: public facts of a long day do not outlive a change of the default to private made while the next day is stored', async () => {
+    const { id, channel, sync, active } = await slackBrain(false, { entityPage: true });
+    await engine.setConfig('facts.default_visibility', 'world');
+    try {
+      channel.messages.push(say(0, EARLY), ...talk(1, 41));
+      await sync();
+      channel.messages.push(say(41, LATE), { ts: slackTs(NOW), user: 'UALICE0001', text: note(42) });
+      const { getPage } = engine;
+      let changed = 0;
+      engine.getPage = (async function (this: BrainEngine, ...args: Parameters<BrainEngine['getPage']>) {
+        if (args[0].includes(new Date(NOW).toISOString().slice(0, 10)) && !changed++) await engine.setConfig('facts.default_visibility', 'private');
+        return getPage.apply(this, args);
+      }) as BrainEngine['getPage'];
+      try { await sync(); } finally { engine.getPage = getPage; }
+      expect(changed).toBeGreaterThan(0);
+      expect(await active()).toEqual([EARLY, LATE]);
+      expect(await engine.executeRaw(`SELECT DISTINCT visibility FROM facts WHERE source_id=$1 AND expired_at IS NULL`, [id])).toEqual([{ visibility: 'private' }]);
+    } finally {
+      await engine.setConfig('facts.default_visibility', 'private');
+    }
+  });
+
+  for (const managed of [true, false]) scenario(`${managed ? 'managed' : 'unmanaged'}: an early fact is read again when the default becomes private while the day is stored and the start of the next read cannot be stored once`, async () => {
+    const { id, channel, sync, active, intercept } = await slackBrain(managed, { entityPage: true });
+    await engine.setConfig('facts.default_visibility', 'world');
+    try {
+      channel.messages.push(say(0, EARLY), ...talk(1, 41));
+      await sync();
+      channel.messages.push(say(41, LATE));
+      const { getConfig } = engine;
+      let asked = 0, failed = 0;
+      engine.getConfig = (async function (this: BrainEngine, key: string) {
+        const value = await getConfig.call(this, key);
+        if (key === 'facts.default_visibility' && !asked++) await engine.setConfig(key, 'private');
+        return value;
+      }) as BrainEngine['getConfig'];
+      const stop = intercept(sql => sql.startsWith('INSERT INTO page_extraction_state') && sql.includes('clock_timestamp()'), () => { failed++; throw new Error('synthetic storage failure'); }, 1, 'before');
+      try { await sync().catch(() => {}); } finally { engine.getConfig = getConfig; stop(); }
+      expect(failed).toBe(1);
+      await sync();
+      channel.messages.push(say(42, note(42)));
+      await sync();
+      expect(await active()).toEqual([EARLY, LATE]);
+      expect(await engine.executeRaw(`SELECT DISTINCT visibility FROM facts WHERE source_id=$1 AND expired_at IS NULL`, [id])).toEqual([{ visibility: 'private' }]);
+    } finally {
+      await engine.setConfig('facts.default_visibility', 'private');
+    }
+  });
+
   scenario('managed: a read that starts while the old facts are being retired stores what it finds', async () => {
     const { id, channel, sync, active, intercept, model, runJobs } = await slackBrain(true, { entityPage: true });
     channel.messages.push(say(0, EARLY), ...talk(1, 5));

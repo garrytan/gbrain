@@ -8,15 +8,21 @@ import type { BrainEngine } from '../engine.ts';
 import type { Page } from '../types.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { PAGE_INLINE_MAX_BYTES } from '../page-size-policy.ts';
+import type { FactVisibility } from '../facts/visibility.ts';
 import { slackDayOnlyGrew } from './render.ts';
 
 export interface SlackDayFacts {
   /** The day's facts still stand. */
   stay: boolean;
-  /** Says where the next extraction starts, in the transaction that stores the update. Does nothing when the update stored nothing new. */
+  /**
+   * Says where the next extraction starts, in the transaction that stores the update. Does nothing when the update stored nothing new.
+   * An unmanaged sync queues that extraction later, so until readOn the day would be read whole.
+   */
   record(tx: BrainEngine): Promise<void>;
-  /** Whether the facts still stand once the update is stored: what new facts may show can have been narrowed meanwhile. */
-  stillStay(): Promise<boolean>;
+  /** Whether the facts still stand once the update is stored: what new facts may show, `visibility` at most, can have been narrowed meanwhile. */
+  stillStay(visibility?: FactVisibility): Promise<boolean>;
+  /** Has the next extraction start at the first new line. */
+  readOn(db: BrainEngine): Promise<void>;
   /** Has the next extraction read the day whole. */
   readWhole(db: BrainEngine): Promise<void>;
 }
@@ -34,8 +40,8 @@ export async function planSlackDayFacts(engine: BrainEngine, before: Page | null
   const wasRead = stored?.sha256 === createHash('sha256').update(old, 'utf8').digest('hex');
   const becamePrivate = after.frontmatter.visibility === 'private' && before.frontmatter?.visibility !== 'private';
   // Facts stay only while a new read would show them to as many readers. A restriction the owner set is on the stored page only.
-  const narrower = async (pages: Array<Pick<Page, 'frontmatter' | 'type'>>) => {
-    let bound = false, isPrivate = await resolveDefaultVisibility(engine) === 'private';
+  const narrower = async (pages: Array<Pick<Page, 'frontmatter' | 'type'>>, visibility?: FactVisibility) => {
+    let bound = false, isPrivate = (visibility ?? await resolveDefaultVisibility(engine)) === 'private';
     for (const { type, frontmatter } of pages) {
       bound ||= await originAccessRestricted(engine, before.source_id, before.slug, frontmatter ?? {});
       isPrivate ||= bound || await tightenToStoredPage(engine, before.source_id, 'world', { slug: before.slug, type, frontmatter }) === 'private';
@@ -47,8 +53,9 @@ export async function planSlackDayFacts(engine: BrainEngine, before: Page | null
   const storedPage = (db: BrainEngine) => db.getPage(before.slug, { sourceId: before.source_id });
   return {
     stay,
-    record: async tx => { if ((await storedPage(tx))?.content_hash !== before.content_hash) await restartFactsReadAfter(tx, Number(before.id), stay ? sharedLines(old, text) : ''); },
-    stillStay: async () => { const now = stay ? await storedPage(engine) : null; return now !== null && !await narrower([now]); },
+    record: async tx => { if ((await storedPage(tx))?.content_hash !== before.content_hash) await restartFactsReadAfter(tx, Number(before.id), stay && managed ? sharedLines(old, text) : ''); },
+    stillStay: async visibility => { const now = stay ? await storedPage(engine) : null; return now !== null && !await narrower([now], visibility); },
+    readOn: db => restartFactsReadAfter(db, Number(before.id), sharedLines(old, text)),
     readWhole: db => restartFactsReadAfter(db, Number(before.id), ''),
   };
 }

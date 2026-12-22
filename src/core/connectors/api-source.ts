@@ -32,6 +32,8 @@ import { isWriteTargetContained } from '../path-confine.ts';
 import { slugifyPath } from '../sync.ts';
 import { assertInlineBody, isSegmentedPage } from '../page-body/page-shape.ts';
 import { connectorFactsSession, retireFactsFromPage } from '../facts/retire.ts';
+import type { FactVisibility } from '../facts/visibility.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { planSlackDayFacts, type SlackDayFacts } from '../slack/day-facts.ts';
 import { sameContentAnyKeyOrder } from '../page-state/import-guard.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from '../persistence/content-author-schema.ts';
@@ -274,6 +276,8 @@ export interface ConnectorPublishCtx {
   gated?: boolean;
   /** Opt-in staged unmanaged-Git mode: screens fences/privacy/writeGate before touching disk, batches into 1 Git commit. */
   stagedGit?: StagedConnectorGitBatch;
+  /** The Slack days whose facts an unmanaged run kept, until it queues their extraction (settleKeptDay). */
+  keptDays?: Map<string, { slackDay: SlackDayFacts; reason: string }>;
 }
 
 export interface ConnectorPage {
@@ -546,11 +550,35 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
 
 /** What an update means for the page's facts: they are retired, but a Slack day that only gained messages keeps them. */
 async function settleUpdatedFacts(ctx: ConnectorPublishCtx, slug: string, reason: string, slackDay: SlackDayFacts | null): Promise<void> {
-  if (slackDay?.stay && await slackDay.stillStay()) return;
+  if (slackDay?.stay && await slackDay.stillStay()) {
+    if (!ctx.managed) (ctx.keptDays ??= new Map()).set(slug, { slackDay, reason });
+    return;
+  }
+  await retireUpdatedFacts(ctx, slug, reason, slackDay);
+}
+
+async function retireUpdatedFacts(ctx: Pick<ConnectorPublishCtx, 'engine' | 'sourceId' | 'summary' | 'managed'>, slug: string, reason: string, slackDay: SlackDayFacts | null): Promise<void> {
   const retired = await retireFactsFromPage(ctx.engine, { sourceId: ctx.sourceId, slug, reason, managed: !!ctx.managed });
   ctx.summary.factsRetired += retired.retired;
   // A worker that read the new text meanwhile may have dropped a fact as a copy of one retired here: the day's next update reads it whole.
-  if (retired.retired) await slackDay?.readWhole(ctx.engine);
+  for (let left = retired.retired && slackDay ? 3 : 0; left > 0; left--) {
+    try { await slackDay!.readWhole(ctx.engine); break; } catch (error) { if (left === 1) throw error; }
+  }
+}
+
+/**
+ * Checks a kept day's facts once more against the visibility its new facts will have, and returns that visibility. The
+ * day was stored as one to read whole, so a run that stops before this, or fails here, only makes that read longer.
+ */
+async function settleKeptDay(ctx: Parameters<typeof afterConnectorPublish>[0], slug: string): Promise<FactVisibility | undefined> {
+  const kept = ctx.keptDays?.get(slug);
+  if (!kept) return undefined;
+  ctx.keptDays!.delete(slug);
+  const { resolveDefaultVisibility } = await import('../facts/visibility.ts');
+  const visibility = await resolveDefaultVisibility(ctx.engine);
+  if (await kept.slackDay.stillStay(visibility)) await kept.slackDay.readOn(ctx.engine).catch(rethrowCapabilityRefusal);
+  else await retireUpdatedFacts(ctx, slug, kept.reason, kept.slackDay);
+  return visibility;
 }
 
 /**
@@ -744,7 +772,7 @@ export async function restoreConnectorPage(engine: BrainEngine, sourceId: string
 export const CONNECTOR_FACTS_PAGE_LIMIT = 50;
 
 /** Facts and embeddings for the pages a run published (the connector path has no sync finalize). */
-export async function afterConnectorPublish(ctx: Pick<ConnectorPublishCtx, 'engine' | 'sourceId' | 'summary' | 'managed' | 'tag'>, opts: SyncOpts): Promise<void> {
+export async function afterConnectorPublish(ctx: Pick<ConnectorPublishCtx, 'engine' | 'sourceId' | 'summary' | 'managed' | 'tag' | 'keptDays'>, opts: SyncOpts): Promise<void> {
   const { engine, sourceId, summary, managed } = ctx;
   if (!summary.pagesAffected.length) return;
   const overLimit = summary.pagesAffected.length > CONNECTOR_FACTS_PAGE_LIMIT;
@@ -755,10 +783,11 @@ export async function afterConnectorPublish(ctx: Pick<ConnectorPublishCtx, 'engi
     let firstError = '';
     for (const slug of summary.pagesAffected) {
       try {
+        const visibility = await settleKeptDay(ctx, slug);
         const page = await engine.getPage(slug, { sourceId });
         if (!page || isSegmentedPage(page)) continue;
         await runFactsBackstop({ slug, type: page.type, compiled_truth: page.compiled_truth ?? '', frontmatter: page.frontmatter ?? {} },
-          { engine, sourceId, sessionId: connectorFactsSession(sourceId, slug), source: 'sync:import', mode: 'queue', notabilityFilter: 'high-only', sourceSlug: slug });
+          { engine, sourceId, sessionId: connectorFactsSession(sourceId, slug), source: 'sync:import', mode: 'queue', notabilityFilter: 'high-only', sourceSlug: slug, ...(visibility ? { visibility } : {}) });
       } catch (error) {
         failed++;
         firstError ||= error instanceof Error ? error.message : String(error);
@@ -767,7 +796,8 @@ export async function afterConnectorPublish(ctx: Pick<ConnectorPublishCtx, 'engi
       }
     }
     if (failed) process.stderr.write(`[${ctx.tag}] ${sourceId}: fact extraction was not queued for ${failed} page(s): ${firstError}\n`);
-  } else if (!opts.noExtract && overLimit) {
+  } else for (const slug of [...ctx.keptDays?.keys() ?? []]) await settleKeptDay(ctx, slug);
+  if (!opts.noExtract && overLimit) {
     process.stderr.write(`[${ctx.tag}] ${summary.pagesAffected.length} pages changed; ${managed ? `facts were queued for the first ${CONNECTOR_FACTS_PAGE_LIMIT}, the rest` : 'facts'} are extracted by the cycle's backfill\n`);
   }
   if (managed || opts.noEmbed || summary.pagesAffected.length > 100) return;
