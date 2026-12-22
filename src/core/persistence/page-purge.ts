@@ -104,11 +104,11 @@ const purgeReceipts = new Map<string, { receipt: Record<string, unknown>; purge:
 const PAGE_FACTS = `(source_markdown_slug=$2 OR ${extractedFromPageSql('facts', '$2')})`;
 /**
  * The page's facts whose claim the purge ends. A dated event has one row for each day a page mentions it
- * (facts/exact-dedup-guard.ts), so while a live page still states it, only this page's row goes: a tombstone would block
- * that other page's next extraction of the event.
+ * (facts/exact-dedup-guard.ts), so while another page states it, only this page's row goes: a tombstone would block that
+ * page's next extraction of the event. A deleted page counts, because it can still be restored; its own purge ends the claim.
  */
 const PURGED_PAGE_CLAIMS = `source_id=$1 AND ${PAGE_FACTS} AND NOT ${outcomeMarkerSql('facts')}
-      AND NOT (kind='event' AND valid_from IS NOT NULL AND EXISTS (SELECT 1 FROM facts other JOIN pages op ON op.source_id=other.source_id AND op.slug=other.source_markdown_slug AND op.deleted_at IS NULL
+      AND NOT (kind='event' AND valid_from IS NOT NULL AND EXISTS (SELECT 1 FROM facts other JOIN pages op ON op.source_id=other.source_id AND op.slug=other.source_markdown_slug
         WHERE other.source_id=facts.source_id AND other.visibility=facts.visibility AND gbrain_fact_fingerprint(other.fact)=gbrain_fact_fingerprint(facts.fact)
           AND other.entity_slug IS NOT DISTINCT FROM facts.entity_slug AND other.source_markdown_slug<>$2 AND other.kind='event' AND other.valid_from IS NOT NULL
           AND other.expired_at IS NULL AND (other.valid_until IS NULL OR other.valid_until>now())))`;

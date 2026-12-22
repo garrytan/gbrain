@@ -944,6 +944,21 @@ for (const backend of testBackends()) {
       }
     });
 
+    test('WINDOW-9: purging the only live page that mentions an event leaves it readable from a deleted page once that page is restored', async () => {
+      const page = (n: number) => `conversations/oslo-${n}`;
+      await clearMentions();
+      for (const table of ['fact_purges', 'page_purges']) await engine.executeRaw(`DELETE FROM ${table}`);
+      await engine.executeRaw("DELETE FROM pages WHERE slug LIKE 'conversations/oslo-%'");
+      await mentionMove([0, 40]);
+      await call('delete_page', { slug: page(0), force: true });
+      await call('delete_page', { slug: page(40), force: true, purge: true });
+      expect((await recallActive(ALICE)).facts).toHaveLength(0);
+      const deleted = await engine.readPageSnapshot(page(0), { sourceId: SRC, includeDeleted: true });
+      await call('restore_page', { slug: page(0), expected_revision: deleted!.revision });
+      await publishConv(SRC, page(0), [{ entity_slug: ALICE, fact: MOVED, kind: 'event', visibility: 'world', source: CONV_SOURCE, valid_from: new Date(`${day(0)}T09:00:00Z`) }], { scope: 'full' });
+      expect((await recallActive(ALICE)).facts).toHaveLength(1);
+    });
+
     test('P4-RT-3 (findDuplicateFacts transitive clustering preserves distinct dated kind=event rows when an older undated/fact copy shares the fingerprint)', async () => {
       const claim = 'Alice Example spoke at the annual summit.';
       await seedConversationPage('conversations/p4-rt3-a', 'Summit history.');
