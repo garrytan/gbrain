@@ -58,9 +58,12 @@ export const GENERIC_SEND_TERMS: ReadonlySet<string> = new Set([
   'any', 'anybody', 'everyone', 'everybody', 'everything', 'nothing', 'nobody', 'people', 'them', 'they', 'myself', 'yourself',
   'ever', 'once', 'then', 'than', 'rather', 'until', 'unless', 'must', 'need', 'cannot', 'cant', 'wont', 'behalf', 'okay', 'consent', 'sign', 'signoff',
 ]);
-/** From one of these on, a claim says what the send waits for, not which send it is about ("... without Alice's sign-off"). */
-const LEADING_SEND_CONDITION = /^\s*(?:without|unless|until)\b[^,]*,/;
-const SEND_CONDITION = /\b(?:without|unless|until)\b.*$/s;
+/**
+ * From one of these on, a claim says what the send waits for, not which send it is about ("... without Alice's sign-off"),
+ * up to a word that names the send again ("... without approval when discussing Acme").
+ */
+const LEADING_SEND_CONDITION = /^\s*(?:without|unless|until)\b(?:(?!\b(?:when|whenever|if|for|to|about|regarding|concerning)\b)[^,])*/;
+const SEND_CONDITION = /\b(?:without|unless|until)\b(?:(?!\b(?:when|whenever|if|for|to|about|regarding|concerning)\b).)*/gs;
 
 export interface DraftOnlyNarrowHit {
   narrowed: true;

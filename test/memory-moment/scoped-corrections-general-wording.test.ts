@@ -33,6 +33,10 @@ const NAMED = [
   'Always draft investor updates before sending',
   'Save the Acme draft before sending',
   'Draft emails to the board first; never send without approval',
+  'Never send without approval when discussing Acme',
+  'Without approval for Acme, never send emails',
+  'Never send without approval to Kelly',
+  'Never send without sign-off if it is about the merger',
 ];
 
 test('a rule is general only when it names no recipient or topic', () => {
