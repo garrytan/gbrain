@@ -18,19 +18,23 @@ import { login, logout } from '../service-connect/login.ts';
 import { serveServices } from '../service-connect/main.ts';
 import { ownerRefusal } from '../service-connect/refusal.ts';
 import { withService } from '../service-connect/runtime.ts';
+import { endWrite, lostWrites } from '../service-connect/writes.ts';
 
-const HELP = `gbrain services: connect a service once, then choose which agents may read it
+const HELP = `gbrain services: connect a service once, then choose which agents may use it
 
   gbrain services add <service> --url <https address>       Approve a service's MCP address
   gbrain services login <service> --account <name>          Log in with OAuth and save the login in the vault
       [--scope "<scopes>"] [--client-id <id>] [--paste]
   gbrain services tools <service> --account <name>          Show the service's tools and which ones only read
-  gbrain services allow <service> --account <name> --client <agent> --tools <a,b>
-                                                            Set exactly which tools one agent may use
+  gbrain services allow <service> --account <name> --client <agent> [--tools <a,b>] [--writes <c,d>]
+                                                            Set exactly which tools one agent may use:
+                                                            --tools to read, --writes to change data
   gbrain services deny <service> --client <agent>           Remove that agent's rule
   gbrain services logout <service> --account <name>         Delete the login here and end it at the service
   gbrain services remove <service>                          Remove the service and every rule for it
   gbrain services list                                      Show services, logins and rules
+  gbrain services writes                                    Show changes whose result nobody knows
+  gbrain services clear-write <id>                          Allow that tool again, after you checked the service
   gbrain services serve --client <agent>                    The MCP server an agent starts for itself
 
 For a service that uses a key instead of a login:
@@ -39,16 +43,17 @@ For a service that uses a key instead of a login:
 Options
   --brain <id>   Which brain the rule belongs to. Needed when this computer has more than one.
   --user <name>  Which person the rule belongs to (default: owner, the account this runs under).
-  --yes          Skip the question. add, login and allow give access, so they ask first.
+  --yes          Skip the question. add, login, allow and clear-write ask first.
   --json         Machine-readable output
 
-Only reading is supported. Removing a rule, a key or a login works at the agent's next call.
+An agent may only change data with a tool you named in --writes. Such a change is sent once. If its
+answer is lost, no agent may use that tool until you ran clear-write. Removing a rule, a key or a login works at the agent's next call.
 --client is a label from the agent's own configuration. It keeps agents apart by mistake, not a
 hostile program that runs under your account.
 `;
 
 const OPTIONS = {
-  url: { type: 'string' }, account: { type: 'string' }, client: { type: 'string' }, tools: { type: 'string' }, user: { type: 'string' },
+  url: { type: 'string' }, account: { type: 'string' }, client: { type: 'string' }, tools: { type: 'string' }, writes: { type: 'string' }, user: { type: 'string' },
   scope: { type: 'string' }, 'client-id': { type: 'string' }, paste: { type: 'boolean' }, yes: { type: 'boolean' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
 } as const;
 type Values = ReturnType<typeof parse>['values'];
@@ -58,11 +63,13 @@ const ALLOWED: Record<string, { usage: string; needs: Array<keyof Values>; may: 
   add: { usage: '<service> --url <https address>', needs: ['url'], may: ['yes'] },
   login: { usage: '<service> --account <name>', needs: ['account'], may: ['scope', 'client-id', 'paste', 'yes'] },
   tools: { usage: '<service> --account <name>', needs: ['account'], may: [] },
-  allow: { usage: '<service> --account <name> --client <agent> --tools <a,b>', needs: ['account', 'client', 'tools'], may: ['user', 'yes'] },
+  allow: { usage: '<service> --account <name> --client <agent> [--tools <a,b>] [--writes <c,d>]', needs: ['account', 'client'], may: ['tools', 'writes', 'user', 'yes'] },
   deny: { usage: '<service> --client <agent>', needs: ['client'], may: ['user'] },
   logout: { usage: '<service> --account <name>', needs: ['account'], may: [] },
   remove: { usage: '<service>', needs: [], may: [] },
   list: { usage: '', needs: [], may: [] },
+  writes: { usage: '', needs: [], may: [] },
+  'clear-write': { usage: '<id>', needs: [], may: ['yes'] },
   serve: { usage: '--client <agent>', needs: ['client'], may: ['user'] },
 };
 
@@ -147,17 +154,20 @@ async function run(sub: string, name: string, v: Values): Promise<{ doc: object;
     case 'tools': {
       assertAccount(v.account!);
       const tools = await withService(vault, { name, url: urlOf(readRules(), name), account: v.account! }, async (_client, found) => found.map(t => ({ name: t.name, read_only: t.annotations?.readOnlyHint === true })));
-      return { doc: { tools }, lines: tools.map(t => `${t.read_only ? 'reads  ' : 'refused'}  ${t.name}`) };
+      return { doc: { tools }, lines: tools.map(t => `${t.read_only ? 'reads  ' : 'changes'}  ${t.name}`) };
     }
     case 'allow': {
       assertAccount(v.account!);
-      const tools = [...new Set(v.tools!.split(',').map(t => t.trim()).filter(Boolean))];
-      if (tools.length === 0) throw usageError('--tools names no tool.', `See the tools with gbrain services tools ${name} --account ${v.account}.`);
+      const names = (list = '') => [...new Set(list.split(',').map(t => t.trim()).filter(Boolean))];
+      const tools = names(v.tools);
+      const writes = names(v.writes);
+      if (tools.length + writes.length === 0) throw usageError('Neither --tools nor --writes names a tool.', `See the tools with gbrain services tools ${name} --account ${v.account}.`);
       urlOf(readRules(), name);
-      const grant = { ...principal(v), service: name, account: v.account!, tools };
-      await confirmed(`Let ${grant.client} read ${tools.join(', ')} from ${name}, account ${grant.account}, for ${grant.user} on brain ${grant.brain}?`, v);
+      const grant = { ...principal(v), service: name, account: v.account!, tools, ...(writes.length ? { writes } : {}) };
+      const may = [...(tools.length ? [`read ${tools.join(', ')}`] : []), ...(writes.length ? [`CHANGE DATA with ${writes.join(', ')}`] : [])].join(' and ');
+      await confirmed(`Let ${grant.client} ${may} in ${name}, account ${grant.account}, for ${grant.user} on brain ${grant.brain}?`, v);
       await editRules(r => { r.grants = [...r.grants.filter(g => slotOf(g) !== slotOf(grant)), grant]; });
-      return { doc: { grant }, lines: [`${grant.client} may use exactly these tools of ${name}: ${tools.join(', ')}.`] };
+      return { doc: { grant }, lines: [`In ${name}, ${grant.client} may now ${may}, and nothing else.`] };
     }
     case 'deny': {
       const slot = slotOf({ ...principal(v), service: name });
@@ -188,13 +198,27 @@ async function run(sub: string, name: string, v: Values): Promise<{ doc: object;
       const left = (await vault.list({ provider: name })).map(c => c.id);
       return { doc: { removed_rules: removed, saved_logins: left }, lines: [`${name} and ${removed} rule(s) are removed.`, ...(left.length ? [`Still saved in the vault: ${left.join(', ')}`] : [])] };
     }
+    case 'writes': {
+      const writes = lostWrites();
+      return { doc: { writes }, lines: writes.length === 0 ? ['Every change has a known result.'] : [
+        'Nobody knows whether these changes happened. Check each one in its service, then allow the tool again:',
+        ...writes.map(w => `  ${w.at}  ${w.service}__${w.tool}  account ${w.account}, by ${w.client}  gbrain services clear-write ${w.id}`),
+      ] };
+    }
+    case 'clear-write': {
+      const write = lostWrites().find(w => w.id === name);
+      if (!write) throw usageError(`No change with an unknown result has the id ${name}.`, 'See them with gbrain services writes.');
+      await confirmed(`Did you check in ${write.service} whether the change ${write.client} made with ${write.tool} at ${write.at} is there? After this, agents may use ${write.tool} again.`, v);
+      await endWrite(write.id);
+      return { doc: { cleared: write }, lines: [`Agents may use ${write.tool} of ${write.service} again. If the change is missing, ask the agent to make it again.`] };
+    }
     default: {
       const doc = await listing();
       return {
         doc,
         lines: doc.services.length === 0 ? ['No services yet. Add one with gbrain services add <service> --url <https address>.'] : [
           ...doc.services.map(s => `${s.name}  ${s.url}  ${s.accounts.map(a => `${a.account} (${a.kind === 'oauth2' ? 'login' : 'key'})`).join(', ') || 'no login yet'}`),
-          ...doc.grants.map(g => `  ${g.client} (${g.user}, brain ${g.brain}) reads ${g.tools.join(', ')} from ${g.service} as ${g.account}`),
+          ...doc.grants.map(g => `  ${g.client} (${g.user}, brain ${g.brain}) ${[...(g.tools.length ? [`reads ${g.tools.join(', ')}`] : []), ...(g.writes?.length ? [`changes data with ${g.writes.join(', ')}`] : [])].join(', ')} in ${g.service} as ${g.account}`),
         ],
       };
     }
@@ -215,9 +239,9 @@ export async function runServices(args: string[]): Promise<void> {
     const given = (Object.keys(values) as Array<keyof Values>).filter(k => k !== 'json' || sub === 'serve');
     const missing = spec.needs.filter(k => !values[k]);
     const extra = given.filter(k => !spec.needs.includes(k) && !spec.may.includes(k));
-    const named = spec.usage.startsWith('<service>');
+    const named = /^<(\w+)>/.exec(spec.usage)?.[1];
     if (positionals.length !== (named ? 1 : 0) || missing.length || extra.length) {
-      const needs = [...(named ? ['one service name'] : []), ...spec.needs.map(k => `--${k}`)].join(', ') || 'nothing else';
+      const needs = [...(named ? [`one ${named === 'id' ? 'id' : 'service name'}`] : []), ...spec.needs.map(k => `--${k}`)].join(', ') || 'nothing else';
       throw usageError(`gbrain services ${sub} needs ${needs}${extra.length ? `, and doesn't take ${extra.map(k => `--${k}`).join(', ')}` : ''}.`, usage);
     }
     if (sub === 'serve') return await serveServices(principal(values));

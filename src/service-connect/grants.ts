@@ -11,9 +11,9 @@ import { assertSecureEndpoint, readPrivateText } from '../core/harness/credentia
 import { ownerRefusal } from './refusal.ts';
 
 export interface Principal { user: string; brain: string; client: string }
-export interface ServiceGrant extends Principal { service: string; account: string; tools: string[] }
+export interface ServiceGrant extends Principal { service: string; account: string; tools: string[]; /** Tools that may change data. */ writes?: string[] }
 export interface ServiceRules { version: 1; services: Array<{ name: string; url: string }>; grants: ServiceGrant[] }
-export interface GrantedService { name: string; url: string; account: string; tools: ReadonlySet<string> }
+export interface GrantedService { name: string; url: string; account: string; tools: ReadonlySet<string>; writes: ReadonlySet<string> }
 
 const MAX_BYTES = 256 * 1024;
 const SERVICE_NAME = /^[a-z][a-z0-9-]{0,47}$/;
@@ -41,6 +41,9 @@ function checked(raw: { version?: unknown; services?: unknown; grants?: unknown 
     if (!g || ![g.user, g.brain, g.client, g.service, g.account].every(isText) || !Array.isArray(g.tools) || !g.tools.every(isText)) {
       throw new InputError('every grant needs user, brain, client, service, account and a tools list');
     }
+    if (g.writes !== undefined && (!Array.isArray(g.writes) || !g.writes.every(isText))) throw new InputError('writes must be a list of tools');
+    const both = (g.writes as string[] | undefined)?.find(t => (g.tools as string[]).includes(t));
+    if (both) throw new InputError(`${both} is listed as a tool that reads and as one that changes data`);
     if (!names.has(g.service as string)) throw new InputError(`a grant names the unknown service ${g.service}`);
     assertAccount(g.account as string);
     const slot = slotOf(g as ServiceGrant);
@@ -55,7 +58,7 @@ export function assertAccount(account: string): void {
 }
 
 /** One client reaches a service through one account; a second grant for the same slot would be ambiguous. */
-export const slotOf = (g: Omit<ServiceGrant, 'account' | 'tools'>) => JSON.stringify([g.user, g.brain, g.client, g.service]);
+export const slotOf = (g: Omit<ServiceGrant, 'account' | 'tools' | 'writes'>) => JSON.stringify([g.user, g.brain, g.client, g.service]);
 
 /** The owner's rules. No file means none. */
 export function readRules(path = servicesPath()): ServiceRules {
@@ -86,5 +89,5 @@ export function grantedServices(who: Principal, path = servicesPath()): Map<stri
   const urls = new Map(services.map(s => [s.name, s.url]));
   return new Map(grants
     .filter(g => g.user === who.user && g.brain === who.brain && g.client === who.client)
-    .map(g => [g.service, { name: g.service, url: urls.get(g.service)!, account: g.account, tools: new Set(g.tools) }]));
+    .map(g => [g.service, { name: g.service, url: urls.get(g.service)!, account: g.account, tools: new Set(g.tools), writes: new Set(g.writes) }]));
 }

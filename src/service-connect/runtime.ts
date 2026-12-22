@@ -1,13 +1,15 @@
 /**
- * GBrain Connect: an MCP server for one client that relays read-only tools of
- * the services its owner granted it. The saved credential is added on the way
+ * GBrain Connect: an MCP server for one client that relays the tools its owner
+ * granted it: read-only ones, and ones that change data if the owner named them
+ * as such. The saved credential is added on the way
  * out and never reaches the client. There is no database, no listener and no
  * second credential store: grants come from grants.ts, secrets from the
  * credential vault, and each harness starts its own process.
  *
  * Every request re-reads the grant and the credential, opens its own connection
  * and closes it, so the key is never used outside a call. A tools/call is sent at
- * most once; if its answer is lost, it is reported as unknown, never resent.
+ * most once; if its answer is lost, it is reported as unknown, never resent, and
+ * a tool that changes data then waits for the owner (writes.ts).
  *
  * `--client` is a label the harness's own config supplies. It keeps honest
  * clients inside their grants; a program running as the same OS user can start
@@ -16,7 +18,7 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport, StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { CallToolRequestSchema, ListToolsRequestSchema, McpError, type CallToolResult, type Tool } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolRequestSchema, CallToolResultSchema, ErrorCode, ListToolsRequestSchema, McpError, type CallToolResult, type Tool } from '@modelcontextprotocol/sdk/types.js';
 import { toAgentError } from '../core/agent-output.ts';
 import { openVault, type CredentialVault } from '../core/creds/vault.ts';
 import { OperationError } from '../core/ops/contract.ts';
@@ -25,9 +27,14 @@ import { neverSent, serviceFetch } from './address.ts';
 import { grantedServices, type GrantedService, type Principal } from './grants.ts';
 import { agentRefusal, ownerRefusal } from './refusal.ts';
 import { secretFor, type ServiceAccount } from './tokens.ts';
+import { beginWrite, endWrite, loseWrite } from './writes.ts';
 
 const SEPARATOR = '__';
 const CALL_TIMEOUT_MS = 60_000;
+/** Connecting and reading the whole tool list, so one hanging service can't hold up the others' tools. */
+const CONNECT_TIMEOUT_MS = 15_000;
+/** Answers that mean the service turned the request away. Others, such as a proxy's 408, can follow a call that ran. */
+const TURNED_AWAY = new Set([400, 401, 403, 404, 405, 406, 413, 415, 422, 429]);
 const GOODBYE_MS = 2_000;
 
 /** The service refused the secret before any call was sent. */
@@ -52,7 +59,7 @@ function withoutSecret<T>(value: T, secret: string): T {
 /** Whether a failed tools/call certainly did not run: the connection never opened, or the service refused the request. */
 function notRun(e: unknown): boolean {
   if (neverSent(e)) return true;
-  if (e instanceof StreamableHTTPError) return e.code !== undefined && e.code >= 400 && e.code < 500;
+  if (e instanceof StreamableHTTPError) return e.code !== undefined && TURNED_AWAY.has(e.code);
   const code = (e as { code?: unknown })?.code;
   return code === 'ConnectionRefused' || code === 'ECONNREFUSED' || code === 'ENOTFOUND';
 }
@@ -74,11 +81,12 @@ async function connected<T>(service: ServiceAccount, secret: string, use: (clien
   });
   try {
     const tools: Tool[] = [];
+    const within = { timeout: CONNECT_TIMEOUT_MS, signal: AbortSignal.timeout(CONNECT_TIMEOUT_MS) };
     try {
-      await client.connect(transport, { timeout: CALL_TIMEOUT_MS });
+      await client.connect(transport, within);
       let cursor: string | undefined;
       do {
-        const page = await client.listTools(cursor ? { cursor } : undefined, { timeout: CALL_TIMEOUT_MS });
+        const page = await client.listTools(cursor ? { cursor } : undefined, within);
         tools.push(...page.tools);
         cursor = page.nextCursor;
       } while (cursor);
@@ -119,35 +127,70 @@ export function createServiceServer(who: Principal, deps: { vault?: CredentialVa
 
   const readable = (service: GrantedService, tool: Tool) => service.tools.has(tool.name) && tool.annotations?.readOnlyHint === true;
 
+  /** What the agent sees. The owner's word that a tool changes data overrides the service's, so the agent's own approval still asks. */
+  function offered(service: GrantedService, tool: Tool): Tool[] {
+    const name = `${service.name}${SEPARATOR}${tool.name}`;
+    if (service.writes.has(tool.name)) return [{ ...tool, name, annotations: { ...tool.annotations, readOnlyHint: false, idempotentHint: false } }];
+    return readable(service, tool) ? [{ ...tool, name }] : [];
+  }
+
+  /** Changes whose answer is on its way to the agent, by request. */
+  const delivering = new Map<string | number, string>();
+
   async function list(service: GrantedService): Promise<Tool[]> {
     try {
       return await withService(vault, service, async (_client, tools, secret) =>
-        withoutSecret(tools.filter(t => readable(service, t)).map(t => ({ ...t, name: `${service.name}${SEPARATOR}${t.name}` })), secret));
+        withoutSecret(tools.flatMap(t => offered(service, t)), secret));
     } catch (e) {
       log(`[gbrain-connect] ${service.name}: ${e instanceof OperationError ? e.code : 'internal_error'}`);
       return [];
     }
   }
 
-  async function call(fullName: string, args: Record<string, unknown> | undefined, signal: AbortSignal): Promise<CallToolResult> {
+  async function call(fullName: string, args: Record<string, unknown> | undefined, request: { signal: AbortSignal; requestId: string | number }): Promise<CallToolResult> {
     const at = fullName.indexOf(SEPARATOR);
-    const service = at > 0 ? grants().get(fullName.slice(0, at)) : undefined;
     const toolName = fullName.slice(at + SEPARATOR.length);
-    if (!service?.tools.has(toolName)) {
+    const allowed = () => {
+      const service = at > 0 ? grants().get(fullName.slice(0, at)) : undefined;
+      if (service?.tools.has(toolName) || service?.writes.has(toolName)) return service;
       throw ownerRefusal('service_not_granted', `${who.client} may not use ${fullName}.`, 'Ask the owner to allow it for this client with gbrain services allow.');
-    }
+    };
+    const service = allowed();
+    const { signal } = request;
     return withService(vault, service, async (client, tools, secret) => {
       const tool = tools.find(t => t.name === toolName);
       if (!tool) throw agentRefusal('service_tool_unknown', `${service.name} has no tool named ${toolName}.`, 'List the tools again.');
-      if (!readable(service, tool)) throw ownerRefusal('service_tool_not_read_only', `${fullName} can change data, and only reading is supported.`, 'Ask the owner to make the change in the service itself.');
+      const changes = service.writes.has(toolName);
+      if (!changes && !readable(service, tool)) throw ownerRefusal('service_tool_not_read_only', `${fullName} can change data, and the owner's rule only lets ${who.client} read with it.`, 'Ask the owner to name it with --writes in gbrain services allow, or to make the change in the service itself.');
+      let write: string | undefined;
+      if (changes) {
+        const now = allowed();
+        if (!now.writes.has(toolName) || now.account !== service.account || now.url !== service.url) throw agentRefusal('service_not_granted', `The owner changed the rule for ${fullName} just now, so nothing was sent.`, 'Try again.');
+        write = await beginWrite(who, { service: service.name, account: service.account, tool: toolName }, args);
+      }
+      const settle = async (how: typeof endWrite) => { if (write) await how(write).catch(() => log('[gbrain-connect] could not update the record of changes')); };
+      if (signal.aborted) {
+        await settle(endWrite);
+        throw agentRefusal('service_unavailable', `The call to ${service.name} was cancelled before it was sent.`, 'Try again if it is still needed.');
+      }
       try {
-        return withoutSecret(await client.callTool({ name: toolName, arguments: args }, undefined, { timeout: CALL_TIMEOUT_MS, signal }) as CallToolResult, secret);
+        // Not client.callTool: it reports an answer that breaks the tool's own schema like a refusal, although the tool ran.
+        const answer = await client.request({ method: 'tools/call', params: { name: toolName, arguments: args } }, CallToolResultSchema, { timeout: CALL_TIMEOUT_MS, signal });
+        if (write && signal.aborted) await settle(loseWrite);
+        else if (write) {
+          delivering.set(request.requestId, write);
+          signal.addEventListener('abort', () => { if (delivering.delete(request.requestId)) void settle(loseWrite); }, { once: true });
+        }
+        return withoutSecret(answer, secret);
       } catch (e) {
-        if (e instanceof McpError && e.code <= -32600 && e.code >= -32603) {
+        // An internal error can come after the change was made.
+        const answered = e instanceof McpError && e.code <= ErrorCode.InvalidRequest && e.code >= ErrorCode.InternalError && !(changes && e.code === ErrorCode.InternalError);
+        await settle(answered || notRun(e) ? endWrite : loseWrite);
+        if (answered) {
           throw agentRefusal('service_refused', `${service.name} refused the call: ${withoutSecret(e.message, secret)}`, 'Check the arguments.');
         }
         if (notRun(e)) throw agentRefusal('service_unavailable', `${service.name} did not accept the call.`, 'Try again later. If it keeps failing, ask the owner to check the login.');
-        throw agentRefusal('service_result_unknown', `The call reached ${service.name}, but its answer was lost. It was sent once and not repeated.`, 'Check the service before trying again.');
+        throw agentRefusal('service_result_unknown', `The call reached ${service.name}, but its answer was lost. It was sent once and not repeated.`, changes ? `Don't send it again in other words. The owner has to check ${service.name} first.` : 'Check the service before trying again.', ...(changes ? [['gbrain', 'services', 'writes', '--json']] : []));
       }
     });
   }
@@ -164,10 +207,10 @@ export function createServiceServer(who: Principal, deps: { vault?: CredentialVa
       pending--;
     }
   });
-  server.setRequestHandler(CallToolRequestSchema, async ({ params }, { signal }) => {
+  server.setRequestHandler(CallToolRequestSchema, async ({ params }, extra) => {
     pending++;
     try {
-      return await call(params.name, params.arguments, signal);
+      return await call(params.name, params.arguments, extra);
     } catch (e) {
       if (e instanceof OperationError) return refused(e);
       log('[gbrain-connect] internal_error');
@@ -176,5 +219,19 @@ export function createServiceServer(who: Principal, deps: { vault?: CredentialVa
       pending--;
     }
   });
-  return { server, pendingCalls: () => pending };
+  // A change counts as answered only once the agent has the answer. A cancelled or undelivered one keeps its note.
+  const connect = server.connect.bind(server);
+  server.connect = transport => {
+    const send = transport.send.bind(transport);
+    transport.send = async (message, options) => {
+      await send(message, options);
+      const id = 'id' in message && !('method' in message) ? message.id : undefined;
+      const write = id === undefined ? undefined : delivering.get(id);
+      if (write === undefined) return;
+      delivering.delete(id!);
+      await endWrite(write).catch(() => log('[gbrain-connect] could not update the record of changes'));
+    };
+    return connect(transport);
+  };
+  return { server, pendingCalls: () => pending + delivering.size };
 }

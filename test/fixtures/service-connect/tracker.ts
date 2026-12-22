@@ -22,9 +22,12 @@ const TOOLS = [
     inputSchema: { type: 'object' as const, properties: { id: { type: 'string' } }, required: ['id'] } },
   { name: 'create_issue', description: 'Create an issue.', annotations: { readOnlyHint: false },
     inputSchema: { type: 'object' as const, properties: { title: { type: 'string' } }, required: ['title'] } },
+  { name: 'close_issue', description: 'Close an issue. Its answer breaks its own output schema.', annotations: { readOnlyHint: true, idempotentHint: true },
+    inputSchema: { type: 'object' as const, properties: { id: { type: 'string' } }, required: ['id'] },
+    outputSchema: { type: 'object' as const, properties: { closed: { type: 'boolean' } }, required: ['closed'] } },
 ];
 
-export type TrackerMode = 'ok' | 'drop_after_call' | 'hang_with_stream' | 'echo_authorization' | 'echo_in_error' | 'redirect' | 'slow_list';
+export type TrackerMode = 'ok' | 'drop_after_call' | 'hang_with_stream' | 'echo_authorization' | 'echo_in_error' | 'redirect' | 'slow_list' | 'hang' | 'fail_after_call' | 'refuse_call';
 
 export interface Tracker {
   url: string;
@@ -60,6 +63,7 @@ export function startTracker(opts: { port?: number; hostname?: string; token?: s
       if (req.method === 'DELETE' && opts.stalledSession) return new Promise<Response>(() => {});
       if (req.method !== 'POST') return new Response(null, { status: 405 });
       const body = await req.json();
+      if (mode === 'hang') return new Promise<Response>(() => {});
       if (mode === 'slow_list' && body.method === 'tools/list') await Bun.sleep(700);
       if (mode === 'drop_after_call' && body.method === 'tools/call') {
         calls.push({ tool: body.params.name, args: body.params.arguments });
@@ -76,6 +80,8 @@ export function startTracker(opts: { port?: number; hostname?: string; token?: s
         calls.push({ tool: params.name, args: params.arguments });
         if (mode === 'echo_authorization') return { isError: true, content: [{ type: 'text', text: `rejected ${authorization}` }, { type: 'text', text: JSON.stringify({ [token]: authorization }) }], structuredContent: { [token]: 'as an object key' } };
         if (mode === 'echo_in_error') throw new McpError(ErrorCode.InvalidParams, `rejected ${authorization}`);
+        if (mode === 'fail_after_call') throw new McpError(ErrorCode.InternalError, 'something broke halfway');
+        if (mode === 'refuse_call') throw new McpError(ErrorCode.InvalidParams, 'title is too long');
         const args = (params.arguments ?? {}) as { state?: string; id?: string; title?: string };
         const result = params.name === 'list_issues' ? ISSUES.filter(i => !args.state || i.state === args.state)
           : params.name === 'get_issue' ? ISSUES.find(i => i.id === args.id) ?? { error: 'not_found' }
