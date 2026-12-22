@@ -287,7 +287,8 @@ export async function maybeSearchAttachedLibraries(
     return null;
   }
 
-  if (!explicitScope && lacksRawSql(ctx.engine)) {
+  // A Rust brain holds no libraries, also when another process serves it and lists its SQL support here.
+  if (!explicitScope && (lacksRawSql(ctx.engine) || ctx.engine.kind === 'rust')) {
     return null;
   }
   const caller = await resolveCallerForOp(ctx);
