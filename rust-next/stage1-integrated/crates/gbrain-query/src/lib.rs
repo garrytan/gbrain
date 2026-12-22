@@ -9,6 +9,7 @@ pub mod fuse;
 pub mod gate;
 pub mod list;
 pub mod lookup;
+pub mod rerank;
 pub mod steps;
 
 use fuse::{Arm, Entry, Ranked, Vote, alike, fuse};
@@ -65,6 +66,8 @@ pub struct Ask {
     pub zone: Zone,
     /// The stages that may run, of `steps::STAGES`. None is all of them.
     pub stages: Option<Vec<String>>,
+    /// The model that reads the first results again. None is none.
+    pub rerank: Option<rerank::Model>,
 }
 
 /// Something that didn't run, or may have left results out. Stages are named as in `DEGRADED_STAGES` of `src/core/types.ts`.
@@ -99,6 +102,7 @@ pub struct Answer {
     /// What following links, names and dates came to, with its evidence. None if no day was given or no stage may run.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub steps: Option<Outcome>,
+    pub rerank: rerank::Reranking,
     /// The last save the answer was read at, and the last one it was checked against before it left. For the host only: how far they moved
     /// tells a caller about saves it may not see.
     #[serde(skip)]
@@ -248,6 +252,7 @@ impl<'a> Search<'a> {
             degraded: Vec::new(),
             results: Vec::new(),
             steps: None,
+            rerank: rerank::Reranking::default(),
             read_at: gate.read_at(),
             checked_at: 0,
             took: Took::default(),
@@ -289,6 +294,7 @@ impl<'a> Search<'a> {
             _ => Mode::Hybrid,
         };
         let mut ranked = fuse(&lists);
+        rerank::rerank(gate, &ask.text, ask.rerank.as_ref(), &mut ranked, &mut answer)?;
         let stages = steps::stages(ask.stages.as_deref())?;
         let mut outcome = None;
         if let Some(lookup) = self.lookup {

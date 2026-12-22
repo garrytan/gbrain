@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from 'bun:test';
 import type { GBrainConfig } from '../src/core/config.ts';
-import { offsetsOf, stagesOf } from '../src/core/rust-next/query.ts';
+import { offsetsOf, rerankOf, stagesOf } from '../src/core/rust-next/query.ts';
 
 const config = (more: object = {}) => ({ engine: 'rust-next', ...more }) as unknown as GBrainConfig;
 const before = process.env.GBRAIN_SEARCH_STAGES;
@@ -30,5 +30,19 @@ test('the offsets give the same local day as the time zone itself', () => {
       const minutes = offsets.findLast(([from]) => from * 1000 <= at)![1];
       expect(new Date(at + minutes * 60_000).toISOString().slice(0, 16).replace('T', ' ')).toBe(local.format(at));
     }
+  }
+});
+
+test('a reranker is off until a model on this machine is named, and a wrong name is refused', () => {
+  const given = process.env.GBRAIN_SEARCH_RERANK;
+  delete process.env.GBRAIN_SEARCH_RERANK;
+  try {
+    expect(rerankOf({ engine: 'rust-next' } as never)).toBeUndefined();
+    expect(rerankOf({ search_rerank: 'none' } as never)).toBeUndefined();
+    const config = { search_rerank: 'llama-server-reranker:tiny', provider_base_urls: { 'llama-server-reranker': 'http://127.0.0.1:9000/v1/' } };
+    expect(rerankOf(config as never)).toMatchObject({ url: 'http://127.0.0.1:9000/v1/rerank', name: 'tiny' });
+    for (const name of ['tiny', 'llama-server-reranker:', 'voyage:rerank-2.5']) expect(() => rerankOf({ search_rerank: name } as never)).toThrow('search_rerank must be');
+  } finally {
+    if (given !== undefined) process.env.GBRAIN_SEARCH_RERANK = given;
   }
 });

@@ -198,8 +198,8 @@ fn a_request_it_does_not_know_is_refused_by_name() {
     let (mut child, socket) = serve(&dir.0);
     for (request, named) in [
         (
-            json!({ "op": "query", "ask": { "text": "kettle", "limit": 5, "rerank": true } }),
-            "rerank",
+            json!({ "op": "query", "ask": { "text": "kettle", "limit": 5, "boost": true } }),
+            "boost",
         ),
         (
             json!({ "op": "query", "caller": { "owner": true }, "ask": { "text": "kettle", "limit": 5 } }),
