@@ -25,8 +25,10 @@ export async function filedFacts(engine: BrainEngine, sourceId: string, slug: st
       (COALESCE(f.write_origin->>'channel', '') !~ ':(put_page|put_pages|capture)$' AND NOT EXISTS (SELECT 1 FROM persistence_requests a
         WHERE a.id = f.write_request_id AND f.write_origin IS NULL AND a.operation IN ('put_page', 'capture') AND a.intent IS NOT NULL
           AND NOT starts_with(COALESCE(a.intent->>'kind', ''), 'managed_file_')))
-        OR EXISTS (SELECT 1 FROM persistence_requests a WHERE a.id = f.write_request_id AND a.operation NOT IN ('put_page', 'capture')) AS added,
-      COALESCE(f.source, '') LIKE 'cli:extract-conversation-facts%' AND COALESCE(f.write_origin->>'channel', '') !~ ':remember$' AS extractor
+        OR EXISTS (SELECT 1 FROM persistence_requests a WHERE a.id = f.write_request_id AND (a.operation NOT IN ('put_page', 'capture')
+          OR starts_with(COALESCE(a.intent->>'kind', ''), 'managed_file_'))) AS added,
+      COALESCE(f.source, '') LIKE 'cli:extract-conversation-facts%' AND COALESCE(f.write_origin->>'channel', '') !~ ':remember$'
+        AND NOT EXISTS (SELECT 1 FROM persistence_requests a WHERE a.id = f.write_request_id AND a.operation = 'remember') AS extractor
     FROM facts f WHERE f.source_id = $1 AND f.source_markdown_slug = $2 AND f.row_num IS NOT NULL AND f.expired_at IS NULL) filed
     WHERE NOT extractor ORDER BY row_num`,
   [sourceId, slug, [...PAGE_EXTRACTION_SOURCE_LIST], [`put_page:${slug}`, `sync:${slug}`]]))

@@ -320,9 +320,16 @@ for (const { backend, databaseUrl } of pathologicalArms()) describe(`[${backend}
       await save('notes/cell', PAGE('Text.', ROW(1, OWNER).replace('| fact |', '| preference |')));
       await save('notes/cell', PAGE('Text.', ROW(2, 'Report row')));
       expect(await live(cell)).toBe(true);
+      writeFileSync(join(root, 'notes/typed-cell.md'), PAGE('Text.', ROW(1, OWNER)));
+      await imported();
+      const [{ id: typedCell }] = await b.engine.executeRaw<{ id: number }>("SELECT id FROM facts WHERE source_markdown_slug='notes/typed-cell'") as [{ id: number }];
+      await save('notes/typed-cell', PAGE('Text.', ROW(1, OWNER).replace('| fact |', '| preference |')));
+      await save('notes/typed-cell', PAGE('Text.', ROW(2, 'Report row')));
+      expect(await live(typedCell)).toBe(true);
       // A remembered fact under the conversation extractor's label, left out by a file edit.
       await save('notes/label-file', PAGE('Text.'));
       const labelled = await add('notes/label-file', 'cli:extract-conversation-facts');
+      await save('notes/label-file', (await b.engine.readPageSnapshot('notes/label-file', { sourceId: b.sourceId }))!.page.compiled_truth.replace('| fact |', '| preference |').replace(/^/, '---\ntitle: Daily report\ntype: note\n---\n'));
       await save('notes/label-file', PAGE('Other text.'));
       typed('notes/label-file', ROW(1, 'Written by hand'));
       await imported();
