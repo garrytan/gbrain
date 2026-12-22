@@ -12,6 +12,7 @@ import { FACTS_FENCE_BEGIN } from '../facts-fence.ts';
 import { TAKES_FENCE_BEGIN } from '../takes-fence.ts';
 import { hasExcludedGmailPageLabel, isExcludedGmailMessage, type GmailThreadData } from './types.ts';
 import { pageLabelIds } from './loops-exclusion.ts';
+import { ruleCovers, ruleCoversSql } from '../access/folder-rules.ts';
 
 export const GMAIL_HIDDEN_OP = 'gmail-hidden-page';
 
@@ -51,19 +52,22 @@ export interface ThreadPage {
   state: 'live' | 'kept' | 'deleted';
   /** Holds something the mail does not: a fact, a take, a dated entry, a tag or a link, or text another writer saved. */
   added: boolean;
+  /** The access rules that cover it (a folder prefix or this one page). */
+  rules: string[];
 }
 
 /** Every stored page of one thread: live ones first, then hidden ones, newest first. */
 export async function threadPages(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, threadId: string): Promise<ThreadPage[]> {
   return engine.executeRaw<ThreadPage & Record<string, unknown>>(
-    `SELECT q.slug, q.source_path, q.type, q.frontmatter, q.state, q.added FROM (
+    `SELECT q.slug, q.source_path, q.type, q.frontmatter, q.state, q.added, q.rules FROM (
       SELECT p.id, p.slug, p.source_path, p.type, p.frontmatter,
         CASE WHEN p.deleted_at IS NULL THEN 'live' WHEN EXISTS (SELECT 1 FROM op_checkpoints ghp WHERE ${gmailHiddenRecordSql('p')}) THEN 'kept' ELSE 'deleted' END AS state,
         (p.compiled_truth IS NULL OR p.content_author IS DISTINCT FROM 'connector:google' OR strpos(p.compiled_truth, $3) > 0 OR strpos(p.compiled_truth, $4) > 0 OR btrim(COALESCE(p.timeline, '')) <> ''
           OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = p.source_id AND f.source_markdown_slug = p.slug)
           OR EXISTS (SELECT 1 FROM takes tk WHERE tk.page_id = p.id) OR EXISTS (SELECT 1 FROM timeline_entries te WHERE te.page_id = p.id)
           OR EXISTS (SELECT 1 FROM tags t WHERE t.page_id = p.id AND t.tag_source IS DISTINCT FROM 'frontmatter')
-          OR EXISTS (SELECT 1 FROM links l WHERE p.id IN (l.from_page_id, l.to_page_id) AND l.link_source = 'manual')) AS added
+          OR EXISTS (SELECT 1 FROM links l WHERE p.id IN (l.from_page_id, l.to_page_id) AND l.link_source = 'manual')) AS added,
+        ARRAY(SELECT r.prefix FROM (SELECT prefix FROM access_rules WHERE source_id = $1 UNION ALL SELECT prefix FROM access_pending_coverage WHERE source_id = $1) r WHERE ${ruleCoversSql('p.slug', 'r.prefix')}) AS rules
         FROM pages p WHERE p.source_id = $1 AND p.type = 'email' AND p.frontmatter @> jsonb_build_object('thread_id', $2::text)) q
       ORDER BY CASE q.state WHEN 'live' THEN 0 WHEN 'kept' THEN 1 ELSE 2 END, q.id DESC`,
     [sourceId, threadId, FACTS_FENCE_BEGIN, TAKES_FENCE_BEGIN]);
@@ -72,11 +76,11 @@ export async function threadPages(engine: Pick<BrainEngine, 'executeRaw'>, sourc
 /**
  * The path a thread's page is written to: the one it already has, so losing its first message does not move it away from
  * its additions and the links to it. A page that shows a removed message and holds no additions is left behind for the
- * purge. `rendered` is the path a new page would get.
+ * purge, unless an access rule covers it and not `rendered`, the path a new page would get.
  */
 export function threadPagePath(pages: readonly ThreadPage[], rendered: string, thread: GmailThreadData): string {
   const own = pages.find((p) => p.state === 'live' && `${p.slug}.md` === rendered) ?? pages[0];
-  return own && (own.added || !showsRemovedMail(own, thread)) ? own.source_path ?? `${own.slug}.md` : rendered;
+  return own && (own.added || !showsRemovedMail(own, thread) || own.rules.some((rule) => rule !== '' && !ruleCovers(rendered.slice(0, -'.md'.length), rule))) ? own.source_path ?? `${own.slug}.md` : rendered;
 }
 
 /** Whether the page still shows a message that has left the thread, or that sync no longer shows. */

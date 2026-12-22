@@ -355,7 +355,7 @@ export async function importRendered(
       if (current !== guard.expectedFileBytes) throw drift();
       renameSync(tmpPath, filePath);
     }
-    await settleGmailHistory(deps.engine, deps.sourceId, result.slug);
+    await maintenanceTransaction(deps.engine, (tx) => settleGmailHistory(tx, deps.sourceId, result.slug));
     if (result.status === 'imported') {
       summary.pagesAffected.push(result.slug);
       summary.chunksCreated += result.chunks;

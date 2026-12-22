@@ -330,9 +330,8 @@ async function processThread(
     }
     markdown = applyTierFrontmatter(markdown, tier);
   }
-  const priorPages = saved.filter((p) => p.state === 'live');
   const relPath = threadPagePath(saved, rendered.relPath, thread);
-  if ([...priorPages, ...saved.filter((p) => `${p.slug}.md` === relPath)].some((p) => isPrivatePage(p))) markdown = withPrivateVisibility(markdown);
+  if (saved.some((p) => isPrivatePage(p))) markdown = withPrivateVisibility(markdown);
   const importOut: { pendingWriteId?: string } = {};
   const slug = await importRendered(deps, relPath, markdown, activePack, summary, countedSlugs,
     { thread_id: thread.threadId, message_ids: thread.messages.map((m) => m.id) }, undefined, importOut);

@@ -23,6 +23,7 @@ import { runPages } from '../src/commands/pages.ts';
 import { printSyncResult } from '../src/commands/sync.ts';
 import { purgeStaleCheckpoints } from '../src/core/op-checkpoint.ts';
 import { enableBeliefLedger } from '../src/core/belief/coverage.ts';
+import { serializePageToMarkdown } from '../src/core/markdown.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { createConnectorFixture, googleConfig, json, options, settleConnectorWrites, withGoogleAccount } from './helpers/connector-fixture.ts';
 
@@ -475,6 +476,42 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     await add(box, slug, peer!.slug);
     await box.sync([m2({ to: OWNER }), PEER]);
     expect((await box.only()).slug).toBe(slug);
+  }), 120_000);
+
+  for (const [name, next] of [
+    ['a reply', null],
+    ['hiding and coming back', [promo()]],
+    ['hiding and coming back without its first message', [promo()]],
+    ['losing its first message', null],
+  ] as Array<[string, Msg[] | null]>) test(`a page a person closed stays closed: ${name}`, () => each(mode, async (engine) => {
+    for (const limit of ['readable_by: [bob-example]', 'visibility: private']) {
+      const box = await mailbox(engine, mode, [starred()], { tiers: true });
+      await box.sync();
+      const { slug } = await box.only();
+      await box.op('put_page', { slug, content: serializePageToMarkdown((await engine.getPage(slug, { sourceId: box.id }))!, []).replace('---\n', `---\n${limit}\n`) });
+      const closed = async () => {
+        const page = await box.only();
+        expect(page.visibility).toBe('private');
+        await expect(box.op('get_page', { slug: page.slug }, true)).rejects.toThrow();
+      };
+      await box.sync([starred(), reply]);
+      await closed();
+      if (next) { await box.sync(next); expect(await box.live()).toEqual([]); }
+      await box.sync(name.endsWith('first message') ? [starred({ id: M2, ms: NOW - 2 * DAY }), reply] : [starred(), reply, promo({ id: '18ffb0000000000b', ms: NOW - 60_000 })]);
+      await closed();
+    }
+  }), 120_000);
+
+  test('a page under an access rule for it alone keeps its address when its first message is erased', () => each(mode, async (engine) => {
+    const box = await mailbox(engine, mode, [m1({ to: OWNER }), m2({ to: OWNER }), PEER]);
+    await box.sync();
+    const { slug } = await box.only();
+    await engine.executeRaw('INSERT INTO access_policy_state (source_id) VALUES ($1) ON CONFLICT DO NOTHING', [box.id]);
+    await engine.executeRaw("INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision) VALUES ($1, 'one-page', $2, ARRAY['bob-example'], 1)", [box.id, slug]);
+    await box.sync([m2({ to: OWNER }), PEER]);
+    const page = await box.only();
+    expect(page.slug).toBe(slug);
+    expect(page.compiled_truth).not.toContain('Marigolds');
   }), 120_000);
 
   test('a second page of the same thread is hidden with its additions, without a message that left Gmail', () => each(mode, async (engine) => {
