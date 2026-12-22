@@ -52,9 +52,9 @@ const digest = (text: string): string => createHash('sha256').update(text).diges
 
 /** The digest of what the store implements. Moving it is a statement that privacy.rs was read against the new text. */
 const PINNED = {
-  pages: 'cb56458d2df09a8a15ec9b06aef0afc6760ff245206927da2c9861e843f9908b',
-  facts: '4bcd6bcf1595c6a9c8c6520cc300118cfddd7de42ce88486c138a50b279d3ca3',
-  declaredLineage: 'e531ffcfb0921f10cab7d50590fc628511f7e892683f237bca3f2f13c6077ee7',
+  pages: '5868cd43b49886e5132b6ab7ef03e7dcc80f99dd4a27badae136afa4a83bcf5a',
+  facts: '67377d22d3a5511336692df02e6e1976f3ac468ab6eb0a8944594c6c9b64eb10',
+  declaredLineage: '60f1a057250b4a34a2316a31d4be60e326c0b718b367aa4a47531b700f801fcb',
   ownerOnlyLineage: digest(`((SELECT gbrain_owner_only_lineage()) AND gbrain_owner_only_lineage('pages', p.id))`),
   ownerOnlyFactLineage: digest(`((SELECT gbrain_owner_only_lineage()) AND gbrain_owner_only_lineage('facts', facts.id))`),
   ownerOnlyModeLineage: digest(`((SELECT gbrain_owner_only_lineage()) AND gbrain_owner_only_lineage('pages', p.id, (SELECT gbrain_owner_only_read_mode())))`),

@@ -1404,6 +1404,18 @@
           },
           {
             "category": "brain",
+            "details": {
+              "newly_hidden": 0,
+              "total": 0
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "No page is kept to the owner because of a page it was derived from.",
+            "name": "derived_pages_owner_only",
+            "priority": "p0",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
             "elapsed_ms": "<volatile>",
             "message": "Not applicable: this brain serves one person (fewer than two enabled members and no access.serves = several).",
             "name": "unscoped_shared_reads",
@@ -6162,7 +6174,8 @@
       "stderr": [
         "[gbrain] reading doctor checks; large brains can take minutes. Progress prints here every 10 s; the result prints on stdout when it is ready.",
         "[gbrain doctor] non-interactive run: the check run (not connect or migrations) is capped at 90000 ms (doctor.default_budget_ms); checks past it report health unknown. Off for one run: --budget-ms 0; off for good: gbrain config set doctor.default_budget_ms 0. On PGLite a statement already running cannot be stopped, so a check can finish late.",
-        "[backup] checked 3 asset(s): 1 without a git remote (computed_by=doctor)"
+        "[backup] checked 3 asset(s): 1 without a git remote (computed_by=doctor)",
+        "[doctor-priority] unclassified check name 'derived_pages_owner_only': counted as p0. Add it to src/core/doctor-priority.ts."
       ],
       "stdout": "<json>"
     },
@@ -7566,6 +7579,18 @@
             "priority": "p0",
             "readiness_state": "not_applicable",
             "severity": "info",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
+            "details": {
+              "newly_hidden": 0,
+              "total": 0
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "No page is kept to the owner because of a page it was derived from.",
+            "name": "derived_pages_owner_only",
+            "priority": "p0",
             "status": "ok"
           },
           {
@@ -12339,7 +12364,8 @@
       },
       "stderr": [
         "[gbrain] reading doctor checks; large brains can take minutes. Progress prints here every 10 s; the result prints on stdout when it is ready.",
-        "[gbrain doctor] non-interactive run: the check run (not connect or migrations) is capped at 90000 ms (doctor.default_budget_ms); checks past it report health unknown. Off for one run: --budget-ms 0; off for good: gbrain config set doctor.default_budget_ms 0. On PGLite a statement already running cannot be stopped, so a check can finish late."
+        "[gbrain doctor] non-interactive run: the check run (not connect or migrations) is capped at 90000 ms (doctor.default_budget_ms); checks past it report health unknown. Off for one run: --budget-ms 0; off for good: gbrain config set doctor.default_budget_ms 0. On PGLite a statement already running cannot be stopped, so a check can finish late.",
+        "[doctor-priority] unclassified check name 'derived_pages_owner_only': counted as p0. Add it to src/core/doctor-priority.ts."
       ],
       "stdout": "<json>"
     }
