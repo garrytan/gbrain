@@ -27,6 +27,8 @@ export interface SavedTurns {
   turns: SavedTurn[];
   /** Every page's text is an importer's own and names the owner's speaker label; otherwise a kept turn proves no speaker. */
   ownerKnown: boolean;
+  /** Part pages the session or day has now. */
+  parts: number;
 }
 
 function anchorIso(m: RegExpExecArray): string {
@@ -74,7 +76,7 @@ export async function readSavedTurns(engine: BrainEngine, sourceId: string, base
     for await (const block of bodyLines(engine, { id: Number(row.id), slug: row.slug, source_id: sourceId }, { regions: ['truth'] })) for (const line of block) lines.push(line);
     pages.push(lines);
   }
-  return { turns: parseSavedTurns(pages), ownerKnown: parts.every(row => row.owner_known === true) };
+  return { turns: parseSavedTurns(pages), ownerKnown: parts.every(row => row.owner_known === true), parts: partOf(parts[parts.length - 1]!) };
 }
 
 // ── Lining up the saved turns with the file's ────────────────────────────────
@@ -183,21 +185,22 @@ function align(saved: readonly Line[], now: readonly Line[], dated: boolean): Ar
 }
 
 interface Kept { turn: SavedTurn }
-interface Merge { entries: Array<{ now: number; text?: string } | Kept>; kept: number; restored: number; added: number }
+interface Merge { entries: Array<{ now: number; text?: string } | Kept>; kept: number; restored: number; removed: number; added: number }
 
 function merge(saved: readonly SavedTurn[], messages: readonly TranscriptMessage[], filtered: readonly TranscriptMessage[], dated: boolean): Merge {
   const old = saved.map(turn => lineOf(turn.label, turn.timestamp, turn.text));
   let last = '';
   const now = messages.map(m => lineOf(speakerLabel(m), last = m.timestamp || last, m.text));
   const pairs = align(old, now, dated);
+  const out: Merge = { entries: [], kept: 0, restored: 0, removed: 0, added: messages.length - pairs.length };
   const gone = filtered.map(m => lineOf(speakerLabel(m), m.timestamp, m.text));
   const takenBack = (line: Line) => {
     const at = gone.findIndex(g => (g.minute === line.minute || Number.isNaN(g.minute)) && likeness(line, g) >= 9);
     if (at < 0) return false;
     gone.splice(at, 1);
+    out.removed++;
     return true;
   };
-  const out: Merge = { entries: [], kept: 0, restored: 0, added: messages.length - pairs.length };
   const pair = (s: number, n: number) => {
     const [was, is] = [old[s]!, now[n]!];
     const fuller = was.key !== is.key && (was.marks !== is.marks ? was.marks > is.marks : was.key.length > is.key.length);
@@ -266,6 +269,8 @@ export interface KeptSession {
   kept: number;
   /** Turns of the file the page did not have. */
   added: number;
+  /** Saved turns the adapter names as taken back. */
+  removed: number;
 }
 
 /**
@@ -319,6 +324,6 @@ export function keepSavedTurns(saved: SavedTurns, session: ParsedSession, redact
       redactionCount: redacted.redactionCount, imperativesFlagged: flags.filter(Boolean).length, imperativeFlags: flags,
       ...(all.echoValues ? { echoValues: all.echoValues } : {}),
     },
-    origin, kept: merged.kept, added: merged.added,
+    origin, kept: merged.kept, added: merged.added, removed: merged.removed,
   };
 }

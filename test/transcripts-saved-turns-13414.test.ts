@@ -15,6 +15,7 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { disposePersistenceConsumer, stopPersistenceConsumer } from '../src/core/persistence/service.ts';
 import { ARCHIVE_TIMEZONE_KEY, readArchiveLedger, runTranscriptArchive, setArchiveEnabled, type ArchiveReader } from '../src/core/transcripts/archive.ts';
+import { archiveMessageId } from '../src/core/transcripts/archive-message-id.ts';
 import { fileArchiveReaders } from '../src/core/transcripts/archive-readers.ts';
 import { runTranscriptsIngest } from '../src/core/transcripts/ingest.ts';
 import { redactSession, renderSessionParts } from '../src/core/transcripts/render.ts';
@@ -33,7 +34,7 @@ const chat = (messages: TranscriptMessage[], harness: TranscriptFormat = 'codex'
 const redact = (s: ParsedSession) => redactSession(s, { patterns: [] });
 const bodies = (s: ParsedSession, partTargetBytes = 1_000_000, layout: 'single' | 'split' = 'single') =>
   renderSessionParts(redact(s), { sourcePath: '', partTargetBytes, layout }).parts.map(p => p.body.split('\n'));
-const saved = (pages: string[][], ownerKnown = true) => ({ turns: parseSavedTurns(pages), ownerKnown });
+const saved = (pages: string[][], ownerKnown = true) => ({ turns: parseSavedTurns(pages), ownerKnown, parts: pages.length });
 const again = (pages: string[][], now: ParsedSession) => keepSavedTurns(saved(pages), now, redact(now), redact);
 const texts = (kept: ReturnType<typeof again>) => kept?.redacted.session.messages.map(m => m.text);
 
@@ -316,6 +317,18 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     // The whole chat back again adds nothing twice.
     await archive(17, reader([...turns, ...later]));
     expect(said(await archived())).toEqual([...EARLY, ...LATE]);
+  }, 180_000);
+
+  test('a turn taken back leaves an archived day also when the shorter chat has nothing new', async () => {
+    const turns: Turn[] = EARLY.map((t, i) => [i % 2 ? 'assistant' : 'user', at(i), t]);
+    await archive(13, [staticReader('gemini-cli', [conversation('gemini-cli', 'took-back', turns)])]);
+    const now = conversation('gemini-cli', 'took-back', turns.slice(1, 3));
+    const back: TranscriptMessage = { role: 'assistant', timestamp: at(3), text: 'Alice.' };
+    now.session.filteredMessageIds = [archiveMessageId(back)];
+    setFilteredMessages(now.session, [back]);
+    expect((await archive(14, [staticReader('gemini-cli', [now])])).days.map(d => d.status)).toEqual(['written']);
+    expect(said(await archived())).toEqual(EARLY.slice(0, 3));
+    expect((await archive(15, [staticReader('gemini-cli', [now])])).days.map(d => d.status)).toEqual(['kept']);
   }, 180_000);
 
   test('a day archived before the ledger kept message ids keeps its turns, run after run', async () => {
