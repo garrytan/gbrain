@@ -255,17 +255,15 @@ function readProposalFile(filePath: string | null, slug: string, sourceId: strin
 }
 
 function publishFile(filePath: string, body: string, expected: string, slug: string, sourceId: string): void {
+  const assertUnchanged = () => { if (!fileStillHolds(filePath, expected)) throw new ProposalFileDrift(proposalDrift(slug, sourceId, 'during')); };
+  assertUnchanged();
   const tmp = `${filePath}.tmp`;
   assertSourceFilesystemActive();
   writeFileSync(tmp, body, 'utf-8');
-  if (parseFactsFence(readFileSync(tmp, 'utf-8')).warnings.length > 0) {
-    rmSync(tmp, { force: true });
-    throw new ProposalConflictError('the rewritten facts fence failed validation');
-  }
-  if (!fileStillHolds(filePath, expected)) {
-    rmSync(tmp, { force: true });
-    throw new ProposalFileDrift(proposalDrift(slug, sourceId, 'during'));
-  }
+  try {
+    if (parseFactsFence(readFileSync(tmp, 'utf-8')).warnings.length > 0) throw new ProposalConflictError('the rewritten facts fence failed validation');
+    assertUnchanged();
+  } catch (error) { rmSync(tmp, { force: true }); throw error; }
   renameSync(tmp, filePath);
 }
 

@@ -42,6 +42,7 @@ import { acquireCommitLock, acquireCommitLockAsync, checkoutRoot, commitAndPush,
 import { managedFilesystemRootFor, refreshManagedFilesystemRoots } from '../persistence/filesystem-guard.ts';
 import { withSourceFilesystemLock } from '../minions/source-filesystem.ts';
 import { FILE_NOT_UTF8, fileStillHolds } from '../file-encoding.ts';
+import { atomicStagingPath } from '../atomic-write.ts';
 import { fileDatabaseDriftToken, heldFileToken, replaceableFile } from '../facts/file-body-guard.ts';
 
 export const DERIVED_WRITE_THROUGH_KEYS = {
@@ -289,7 +290,7 @@ async function restoreDerived(engine: BrainEngine, root: string, pending: readon
   const kept: string[] = [];
   for (const change of pending) {
     try {
-      const staged = `${change.filePath}.${process.pid}.tmp`;
+      const staged = atomicStagingPath(change.filePath);
       if (change.prior !== null) { mkdirSync(dirname(change.filePath), { recursive: true }); writeFileSync(staged, change.prior, 'utf-8'); }
       if (!fileStillHolds(change.filePath, change.after)) { rmSync(staged, { force: true }); throw new Error('file_changed'); }
       if (change.prior === null) rmSync(change.filePath, { force: true });

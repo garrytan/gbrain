@@ -480,8 +480,13 @@ async function runValidate(rest: string[], io: FrontmatterIo): Promise<void> {
           if (result.fixesApplied.length > 0 && !flags.dryRun) {
             assertManagedFilesystemWrite(file);
             result.backupPath = createFrontmatterBackup(file, { sourcePath: resolved, runId: backupRunId });
-            writeFileSync(file, repaired.content, 'utf8');
-            if (inGit) fixedInGit.push(relative(brainRoot, file));
+            if (readFileSync(file).equals(bytes)) {
+              writeFileSync(file, repaired.content, 'utf8');
+              if (inGit) fixedInGit.push(relative(brainRoot, file));
+            } else {
+              result.fixesApplied = [];
+              result.note = 'not fixed: the file was saved while it was being fixed, so it was left unchanged; run this again';
+            }
           }
           const after = result.fixesApplied.length > 0 ? checkContent(repaired.content, slugPath, flags.importable) : check;
           result.remaining_errors = after.errors;
@@ -809,9 +814,9 @@ async function runGenerate(args: string[]): Promise<void> {
     let content: string;
     // #4798: strip a UTF-8 BOM so heading-title inference (and --fix's
     // written body) match what `gbrain sync` / `import` produce.
-    let utf8: boolean;
+    let utf8: boolean, bytes: Buffer;
     try {
-      const bytes = readFileSync(absPath);
+      bytes = readFileSync(absPath);
       utf8 = isUtf8(bytes);
       content = bytes.toString('utf-8').replace(/^\uFEFF/, '');
     } catch { return; }
@@ -844,6 +849,10 @@ async function runGenerate(args: string[]): Promise<void> {
       // Safety: write a centralized backup first.
       createFrontmatterBackup(absPath, { sourcePath: brainRoot, runId: backupRunId });
       assertManagedFilesystemWrite(absPath);
+      if (!readFileSync(absPath).equals(bytes)) {
+        console.error(`[frontmatter] ${relPath}: not written, the file was saved while its frontmatter was generated; run this again`);
+        return;
+      }
       writeFileSync(absPath, newContent, 'utf-8');
       written++;
     }

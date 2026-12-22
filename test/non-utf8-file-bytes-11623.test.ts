@@ -214,6 +214,14 @@ each('unmanaged: a withdrawal, an accepted proposal and a phantom merge leave a 
   const [proposal] = await engine.executeRaw<{ id: number }>("INSERT INTO decide_proposals(source_id,sweep_id,pair_index,new_fact_id,old_fact_id,p_supersede,proposal_floor) VALUES($1,'sweep-example',0,$2,$3,0.9,0.5) RETURNING id", [f.id, next!.id, accept.id]);
   expect(await applyProposalAction(engine, Number(proposal!.id), 'accept')).toMatchObject({ status: 'refused', reason: expect.stringContaining('file_not_utf8') });
   expect(f.bytes('accept').equals(accept.original)).toBe(true);
+  const pair = () => engine.executeRaw('SELECT f.id,f.expired_at,f.superseded_by,p.status FROM facts f, decide_proposals p WHERE p.id=$1 AND f.id IN (p.new_fact_id,p.old_fact_id) ORDER BY f.id', [proposal!.id]);
+  writeFileSync(f.path('accept'), accept.original.toString('latin1')); commit(f.root); await f.sync();
+  expect(await applyProposalAction(engine, Number(proposal!.id), 'accept')).toMatchObject({ status: 'accepted' });
+  const accepted = await pair(), resaved = cp1252(f.bytes('accept').toString('utf8'));
+  writeFileSync(f.path('accept'), resaved);
+  expect(await applyProposalAction(engine, Number(proposal!.id), 'undo')).toMatchObject({ status: 'refused', reason: expect.stringContaining('file_not_utf8') });
+  expect(await pair()).toEqual(accepted);
+  expect(f.bytes('accept').equals(resaved)).toBe(true);
 
   await phantomStub(f, 'Alice runs the kitchen');
   const alice = f.bytes('people/alice-example');
