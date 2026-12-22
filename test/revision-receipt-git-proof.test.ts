@@ -285,6 +285,51 @@ for (const backend of testBackends()) {
         expect(await summary(engine)).toMatchObject({ verdict: 'incomplete', paths: expect.arrayContaining([[page!.source_path, 'deleted', false, 'file_still_in_revision']]) });
       }, 'docs'), 120_000);
 
+    test('a page passes only while its file on disk carries its text too, however the difference is hidden from Git, and another file never counts against it', () =>
+      brain({ ...PLAIN, 'pic.png': Buffer.from('89504e470d0a1a0a00ff', 'hex') }, async ({ engine, root }) => {
+        const file = join(root, 'notes/plan.md');
+        const ask = async (paths?: string[]) => {
+          const r = await receipt(engine, paths);
+          return [r.verdict, r.effects.git.state, r.effects.worktree.state, r.effects.worktree.applied_version, r.effects.worktree.error_code, r.paths.filter((p) => p.path.endsWith('.md')).map((p) => [p.path, p.revision_matched, p.reason_code])];
+        };
+        const head = git(root, 'rev-parse', 'HEAD');
+        const kept = ['notes/kept.md', true, null];
+        const plan = (reason: string | null) => ['notes/plan.md', true, reason];
+        const synced = async () => {
+          expect(await ask(['notes/plan.md'])).toEqual(['pass', 'complete', 'complete', `wt-${head}`, null, [plan(null)]]);
+          expect((await ask()).slice(1)).toEqual(['complete', 'complete', `wt-${head}`, null, [kept, plan(null)]]);
+        };
+        await synced();
+        const edit = (text = 'The later plan.') => writeFileSync(file, note('Plan', text));
+        for (const [change, reason] of [
+          [() => edit(), 'text_not_in_file'],
+          [() => { edit(); git(root, 'add', 'notes/plan.md'); }, 'text_not_in_file'],
+          [() => { git(root, 'update-index', '--assume-unchanged', 'notes/plan.md'); edit(); }, 'text_not_in_file'],
+          [() => writeFileSync(file, note('Another title', 'The first plan.')), 'text_not_in_file'],
+          [() => writeFileSync(file, ''), 'text_not_in_file'],
+          [() => { git(root, 'update-index', '--skip-worktree', 'notes/plan.md'); rmSync(file); }, 'file_not_in_folder'],
+          [() => renameSync(file, join(root, 'notes/moved.md')), 'file_not_in_folder'],
+          [() => { rmSync(file); symlinkSync(join(root, 'notes/kept.md'), file); }, 'file_not_comparable'],
+        ] as Array<[() => void, string]>) {
+          change();
+          const differs = ['incomplete', 'complete', 'pending', null, reason];
+          expect(await ask(['notes/plan.md'])).toEqual([...differs, [plan(reason)]]);
+          expect(await ask()).toEqual([...differs, [kept, plan(reason)]]);
+          expect(await ask(['notes/kept.md'])).toEqual(['pass', 'complete', 'complete', `wt-${head}`, null, [kept]]);
+          for (const flag of ['--no-assume-unchanged', '--no-skip-worktree']) git(root, 'update-index', flag, 'notes/plan.md');
+          git(root, 'reset', '-q', '--hard');
+          git(root, 'clean', '-qfd');
+          await synced();
+        }
+        writeFileSync(file, PLAIN['notes/plan.md'].replaceAll('\n', '\r\n'));
+        await synced();
+        writeFileSync(join(root, 'notes/new.md'), note('New', 'Never committed.'));
+        await synced();
+        edit();
+        commit(root);
+        expect(await ask(['notes/plan.md'])).toEqual(['incomplete', 'complete', 'pending', null, 'text_not_in_file', [plan('text_not_in_file')]]);
+      }), 120_000);
+
     test('an image compares by its bytes, and a file that is neither Markdown nor an image proves nothing', () =>
       brain(PLAIN, async ({ engine, root }) => {
         const { createHash } = await import('node:crypto');

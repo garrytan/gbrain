@@ -229,6 +229,7 @@ function evaluateLivePathEntry(args: {
   vectorsProven: boolean;
   headRevision: string;
   mismatch: RevisionMismatch | null;
+  diskMismatch: RevisionMismatch | null;
   counters: LiveEvalCounters;
 }): RevisionReceiptPathEntry {
   const { live, chunks, embedEnabled, counters } = args;
@@ -347,7 +348,7 @@ function evaluateLivePathEntry(args: {
     status,
     content_sha256: expectedSha,
     replay_eligible: replayEligible,
-    reason_code: reasonCode ?? args.mismatch,
+    reason_code: reasonCode ?? args.mismatch ?? args.diskMismatch,
     hold_or_skip: null,
     applied_evidence: { expected_content_sha256: expectedSha, index: indexState, embed: embedState },
     deletion_proof: null,
@@ -448,8 +449,8 @@ function buildReceiptEffects(args: {
   wreqEffects: PersistenceEffectRow[];
   sourcePendingEffects: PersistenceEffectRow[];
   mismatch: RevisionMismatch | null;
-  /** What comparing the pages with a plain folder found, or null when no file on disk was read. */
-  folder: { mismatch: RevisionMismatch | null } | null;
+  /** What comparing the pages with their files on disk found, or null when no page has one that could differ. */
+  disk: { mismatch: RevisionMismatch | null } | null;
   coverageGap: CoverageGap | null;
   skippedCommit: { reason: string | null; updated_at: string } | undefined;
 }): RevisionReceiptEffects {
@@ -501,12 +502,10 @@ function buildReceiptEffects(args: {
         updated_at: new Date(wreqRequest.updated_at).toISOString(),
         error_code: wreqRequest.error_code ?? `write_request_${wreqRequest.state}`,
       }
-    : args.folder === null
-      ? gitCommit === null && args.mismatch === 'no_checkout'
-        ? { ...defaultEffect('pending', resolvedRevision, null, nowIso), error_code: args.mismatch }
-        : defaultEffect('not_applicable', resolvedRevision, null, nowIso)
-      : args.folder.mismatch
-        ? { ...defaultEffect('pending', resolvedRevision, null, nowIso), error_code: args.folder.mismatch }
+    : args.disk === null
+      ? defaultEffect('not_applicable', resolvedRevision, null, nowIso)
+      : args.disk.mismatch
+        ? { ...defaultEffect('pending', resolvedRevision, null, nowIso), error_code: args.disk.mismatch }
         : defaultEffect('complete', resolvedRevision, `wt-${resolvedRevision}`, nowIso);
 
   const auxRow = pickWorstEffectRow(allEffects, ['withdrawal-mirror', 'links']);
@@ -1032,7 +1031,8 @@ async function buildReceiptInSnapshot(
   const livePages = targets.flatMap(({ live }) => (live ? [live] : []));
   // In a source that names no folder, a page that records a file came from one that gbrain can no longer place.
   const unplaced: Array<[number, RevisionMismatch]> = files === null ? livePages.filter((page) => page.source_path !== null).map((page) => [page.id, 'no_checkout']) : [];
-  const mismatches: Map<number, RevisionMismatch> = files === null || typeof files === 'string' ? new Map(unplaced) : await files.compare(engine, livePages);
+  const compared = files === null || typeof files === 'string' ? null : await files.compare(engine, livePages);
+  const mismatches: Map<number, RevisionMismatch> = compared?.revision ?? new Map(unplaced);
   const uncommitted = new Map<string, RevisionMismatch>();
   const pathEntries: RevisionReceiptPathEntry[] = [];
   const described: DescribedPage[] = [];
@@ -1081,6 +1081,7 @@ async function buildReceiptInSnapshot(
           vectorsProven: provenVectors.has(live.id),
           headRevision,
           mismatch,
+          diskMismatch: compared?.disk.get(live.id) ?? null,
           counters,
         }),
         { row: live },
@@ -1141,7 +1142,7 @@ async function buildReceiptInSnapshot(
     wreqEffects: wreqLookup.effects,
     sourcePendingEffects,
     mismatch: unreadable ?? (files instanceof PlainFolder ? null : ([...uncommitted.values()][0] ?? null)),
-    folder: files instanceof PlainFolder && livePages.length > 0 ? { mismatch: [...mismatches.values()][0] ?? null } : null,
+    disk: unreadable ? { mismatch: unreadable } : livePages.length > 0 && (compared || unplaced.length > 0) ? { mismatch: [...(compared?.disk ?? mismatches).values()][0] ?? null } : null,
     coverageGap,
     skippedCommit,
   });
@@ -1214,5 +1215,5 @@ async function buildReceiptInSnapshot(
     paths: pathEntries,
   });
   const pages = new Map(described.flatMap(({ row }, i) => (row ? [[pathEntries[i]!.path, row] as const] : [])));
-  return { receipt, pages, otherReadings, readingsUnchecked: unreadable !== null, notes: receiptNotes(twins, customColumns, counters, coverageGap, files !== null && typeof files !== 'string' && livePages.length > 0) };
+  return { receipt, pages, otherReadings, readingsUnchecked: unreadable !== null, notes: receiptNotes(twins, customColumns, counters, coverageGap, compared !== null && livePages.length > 0) };
 }

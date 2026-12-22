@@ -30,14 +30,22 @@ export type FileMismatch =
   | 'no_checkout'
   /** The source has a Git checkout, but no commit of it has been synced. */
   | 'no_synced_commit'
-  /** The source has no Git, and its folder holds no file at the page's path. */
+  /** The source's folder on disk holds no file at the page's path. */
   | 'file_not_in_folder'
-  /** The source has no Git, and the file in its folder holds other text. */
+  /** The file on disk holds other text. */
   | 'text_not_in_file'
   /** The checkout does not have the commit. */
   | 'revision_not_readable';
 
 type PageFile = Pick<PageReceiptRow, 'id' | 'slug' | 'source_path'>;
+
+/** The live pages whose current text a source's files do not hold, with the reason. */
+export interface FileMismatches {
+  /** At the revision; in a source without Git, on disk. */
+  revision: Map<number, FileMismatch>;
+  /** In the files on disk. */
+  disk: Map<number, FileMismatch>;
+}
 
 const BATCH_PAGES = 256;
 const BATCH_BYTES = 64 * 1024 * 1024;
@@ -64,6 +72,14 @@ async function compareFile(tx: BrainEngine, snapshot: ExportSnapshot, withdrawal
   return state === 'equal' ? null : state === 'differs' ? 'differs' : 'file_not_comparable';
 }
 
+async function compareOnDisk(tx: BrainEngine, snapshot: ExportSnapshot, withdrawals: ExportWithdrawal[], root: string, path: string, recorded: string, matching: TreeBlob | null): Promise<FileMismatch | null> {
+  const file = readFolderFile(root, path);
+  if (typeof file === 'string') return file === 'missing' ? 'file_not_in_folder' : 'file_not_comparable';
+  if (matching?.oid === file.blob.oid) return null;
+  const state = await compareFile(tx, snapshot, withdrawals, recorded, file.blob, 'sha1', () => file.bytes);
+  return state === 'differs' ? 'text_not_in_file' : state;
+}
+
 /** The folder of a source without Git. Its files can be compared with pages one by one, but nothing says which files it should have. */
 export class PlainFolder {
   constructor(
@@ -71,8 +87,7 @@ export class PlainFolder {
     private readonly root: string,
   ) {}
 
-  /** Every given live page whose current text its file does not hold, with the reason. */
-  async compare(tx: BrainEngine, pages: readonly PageFile[]): Promise<Map<number, FileMismatch>> {
+  async compare(tx: BrainEngine, pages: readonly PageFile[]): Promise<FileMismatches> {
     const out = new Map<number, FileMismatch>();
     const rederiving = await readNeedsRederivePageIdsSql(tx, pages.map((page) => page.id));
     for (const page of pages) if (rederiving.has(page.id)) out.set(page.id, 'file_not_comparable');
@@ -82,18 +97,12 @@ export class PlainFolder {
       const batch = open.slice(start, start + BATCH_PAGES);
       const snapshots = await readExportPages(tx, batch.map((page) => ({ id: String(page.id), source_id: this.sourceId, slug: page.slug })), withdrawals);
       for (const [i, page] of batch.entries()) {
-        const mismatch = await this.compareOne(tx, snapshots[i]!, withdrawals, page.source_path ?? `${page.slug}.md`);
+        const recorded = page.source_path ?? `${page.slug}.md`;
+        const mismatch = await compareOnDisk(tx, snapshots[i]!, withdrawals, this.root, recorded, recorded, null);
         if (mismatch) out.set(page.id, mismatch);
       }
     }
-    return out;
-  }
-
-  private async compareOne(tx: BrainEngine, snapshot: ExportSnapshot, withdrawals: ExportWithdrawal[], recorded: string): Promise<FileMismatch | null> {
-    const file = readFolderFile(this.root, recorded);
-    if (typeof file === 'string') return file === 'missing' ? 'file_not_in_folder' : 'file_not_comparable';
-    const state = await compareFile(tx, snapshot, withdrawals, recorded, file.blob, 'sha1', () => file.bytes);
-    return state === 'differs' ? 'text_not_in_file' : state;
+    return { revision: out, disk: out };
   }
 }
 
@@ -110,7 +119,7 @@ export class RevisionFiles {
     private readonly eligibility: SyncEligibility,
   ) {}
 
-  /** The files of the source's synced commit, or why they cannot be read here; the folder of a source without Git, or null when it has none. Git answers from the commit alone, never from the working tree. */
+  /** The files of the source's synced commit, or why they cannot be read here; the folder of a source without Git, or null when it has none. */
   static async open(engine: BrainEngine, source: SourceReceiptRow): Promise<RevisionFiles | PlainFolder | FileMismatch | null> {
     const binding = await getWorktreeBinding(engine, source.id, existingHostIdFor(engine));
     const root = binding?.local_path ? join(binding.local_path, binding.relative_path ?? '') : source.local_path;
@@ -158,40 +167,49 @@ export class RevisionFiles {
     return this.sourceRooted && this.eligibility.scope ? relative(this.eligibility.scope, gitPath) : gitPath;
   }
 
-  /** Every given live page whose current text the revision does not hold, with the reason. */
-  async compare(tx: BrainEngine, pages: readonly PageFile[]): Promise<Map<number, FileMismatch>> {
-    const out = new Map<number, FileMismatch>();
-    const found: Array<{ page: PageFile; blob: TreeBlob }> = [];
+  /** The commit alone answers for the revision, and the working tree alone for the files on disk. */
+  async compare(tx: BrainEngine, pages: readonly PageFile[]): Promise<FileMismatches> {
+    const revision = new Map<number, FileMismatch>();
+    const disk = new Map<number, FileMismatch>();
+    const found: Array<{ page: PageFile; path: string; blob: TreeBlob | null }> = [];
     // The export view leaves out a page waiting to be derived again.
     const rederiving = await readNeedsRederivePageIdsSql(tx, pages.map((page) => page.id));
     for (const page of pages) {
-      const blob = this.tree.blobs.get(this.gitPath(page));
-      if (rederiving.has(page.id)) out.set(page.id, 'file_not_comparable');
-      else if (!blob) out.set(page.id, 'file_not_in_revision');
-      else if ((blob.mode !== '100644' && blob.mode !== '100755') || blob.size > SYNC_READ_BOUND) out.set(page.id, 'file_not_comparable');
-      else found.push({ page, blob });
+      if (rederiving.has(page.id)) {
+        revision.set(page.id, 'file_not_comparable');
+        disk.set(page.id, 'file_not_comparable');
+        continue;
+      }
+      const path = this.gitPath(page);
+      const blob = this.tree.blobs.get(path);
+      const comparable = blob !== undefined && (blob.mode === '100644' || blob.mode === '100755') && blob.size <= SYNC_READ_BOUND;
+      if (!comparable) revision.set(page.id, blob ? 'file_not_comparable' : 'file_not_in_revision');
+      if (comparable || readFolderFile(this.tree.gitRoot, path) !== 'missing') found.push({ page, path, blob: comparable ? blob : null });
+      else disk.set(page.id, 'file_not_in_folder');
     }
     for (let start = 0; start < found.length; ) {
       let end = start;
       let bytes = 0;
-      while (end < found.length && end - start < BATCH_PAGES && (end === start || bytes + found[end]!.blob.size <= BATCH_BYTES)) bytes += found[end++]!.blob.size;
+      while (end < found.length && end - start < BATCH_PAGES && (end === start || bytes + (found[end]!.blob?.size ?? 0) <= BATCH_BYTES)) bytes += found[end++]!.blob?.size ?? 0;
       const batch = found.slice(start, end);
       start = end;
       this.withdrawals ??= await readExportWithdrawals(tx, this.sourceId);
       const snapshots = await readExportPages(tx, batch.map(({ page }) => ({ id: String(page.id), source_id: this.sourceId, slug: page.slug })), this.withdrawals);
-      const inline = batch.filter((_, i) => !isSegmentedPage(snapshots[i]!.page)).map(({ blob }) => blob);
+      const inline = batch.flatMap(({ blob }, i) => (blob && !isSegmentedPage(snapshots[i]!.page) ? [blob] : []));
       const contents = await readBlobs(this.root, inline);
-      for (const [i, { page, blob }] of batch.entries()) {
-        const mismatch = contents ? await this.compareOne(tx, snapshots[i]!, page, blob, contents) : 'revision_not_readable';
-        if (mismatch) out.set(page.id, mismatch);
+      for (const [i, { page, path, blob }] of batch.entries()) {
+        const recorded = this.recordedPath(path);
+        let matching: TreeBlob | null = null;
+        if (blob) {
+          const state = contents ? await compareFile(tx, snapshots[i]!, this.withdrawals, recorded, blob, this.tree.format, () => contents.get(blob.oid)!) : 'revision_not_readable';
+          if (state) revision.set(page.id, state === 'differs' ? 'text_not_in_revision' : state);
+          else matching = blob;
+        }
+        const onDisk = await compareOnDisk(tx, snapshots[i]!, this.withdrawals, this.tree.gitRoot, path, recorded, matching);
+        if (onDisk) disk.set(page.id, onDisk);
       }
     }
-    return out;
-  }
-
-  private async compareOne(tx: BrainEngine, snapshot: ExportSnapshot, page: PageFile, blob: TreeBlob, contents: Map<string, Buffer>): Promise<FileMismatch | null> {
-    const state = await compareFile(tx, snapshot, this.withdrawals!, this.recordedPath(this.gitPath(page)), blob, this.tree.format, () => contents.get(blob.oid)!);
-    return state === 'differs' ? 'text_not_in_revision' : state;
+    return { revision, disk };
   }
 
   private pages(tx: BrainEngine): Promise<PageFileRow[]> {
@@ -211,7 +229,7 @@ export class RevisionFiles {
     const owners = new Map((await this.pages(tx)).filter((page) => !page.deleted).map((page) => [this.gitPath(page), page]));
     const owned = candidates.map((path) => owners.get(path));
     if (owned.includes(undefined)) return true;
-    return (await this.compare(tx, owned as PageFile[])).size > 0;
+    return (await this.compare(tx, owned as PageFile[])).revision.size > 0;
   }
 
   /** Recorded paths of the files sync imports from this revision that no page, live or deleted, records as its own. */
