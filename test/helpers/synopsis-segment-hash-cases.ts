@@ -30,6 +30,7 @@ import { PAGE_DERIVATION_CAP_KEY } from '../../src/core/page-spend.ts';
 import { reservationCostUsd } from '../../src/core/budget/reservation-cost.ts';
 import { chunkGenerationFilter } from '../../src/core/search/safe-chunks.ts';
 import { __setChatTransportForTests, __setEmbedTransportForTests, type ChatOpts, type ChatResult } from '../../src/core/ai/gateway.ts';
+import { withAIInvocationGuard } from '../../src/core/ai/invocation-guard.ts';
 import { embedStalePages } from '../../src/core/embed-stale.ts';
 import { acquirePageEmbeddingLease, pageEmbeddingLeaseId, pageEmbeddingLeaseProbe } from '../../src/core/page-embedding-lease.ts';
 import { installSegmentedVectors, readSegmentedEmbedPage } from '../../src/core/page-body/segmented-embedding.ts';
@@ -607,6 +608,42 @@ export function defineSynopsisSegmentHashCases(opts: { getBrain: () => AppendBra
     expect(spend!.reserved).toBeCloseTo(0, 12);
     expect(spend!.spent).toBeCloseTo(answeredUsd(answered), 12);
     expect(await ledger(id, 'page_embedding_budget')).toBeNull();
+  }, 300_000);
+
+  test('#13113: text a job spend guard held back is not sent once the page no longer holds it; an edit elsewhere on the page stops nothing', async () => {
+    const brain = opts.getBrain();
+    await roomyCap();
+    const slug = 'notes/synopsis-held-call';
+    const { body, count } = days(1_300_000);
+    const withdrawn = paragraph(count, 2);
+    const earlier = paragraph(Math.floor(count / 2), 2);
+    const seedText = (text: string) => brain.seed(slug, page(text));
+    /** One pass under a guard that makes `change` while the first call waits. */
+    const held = async (change: () => Promise<unknown>) => {
+      const answered: ChatResult[] = [];
+      const asked: string[] = [];
+      let first: Promise<unknown> | null = null;
+      reset();
+      const result = await withAIInvocationGuard(async () => {
+        await (first ??= change());
+        return { settle: async () => {} };
+      }, () => runPaid(slug, o => { asked.push(JSON.stringify(o.messages) + JSON.stringify(o.system ?? '')); return paidAnswer(o); }, answered));
+      return { result, asked, embedded: [...brain.embedded] };
+    };
+    await seedText(body);
+    const { id } = await pageRow(slug);
+    const taken = await held(() => seedText(body.replace(withdrawn, 'Nothing here.')));
+    expect(taken.result).toMatchObject({ kind: 'transient_error', cause: 'db' });
+    expect(taken).toMatchObject({ asked: [], embedded: [] });
+    expect((await ledger(id, 'page_derivation_spend'))!.reserved).toBeCloseTo(0, 12);
+
+    const elsewhere = await held(() => seedText(body.replace(withdrawn, 'Nothing here.').replace(earlier, 'Nothing there.')));
+    expect(elsewhere.result).toMatchObject({ kind: 'success', mode_applied: 'per_chunk_synopsis' });
+    expect(elsewhere.asked.length).toBeGreaterThan(0);
+    expect(elsewhere.asked.filter(text => text.includes(withdrawn) || text.includes(earlier))).toEqual([]);
+
+    const deleted = await held(() => brain.engine.softDeletePage(slug, { sourceId: 'default' }));
+    expect(deleted).toMatchObject({ result: { kind: 'skipped', reason: 'soft_deleted' }, asked: [], embedded: [] });
   }, 300_000);
 
   test('an inline page keeps the synopsisBodyHash input', async () => {

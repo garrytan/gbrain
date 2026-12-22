@@ -4,7 +4,7 @@
  *
  * 1. Protects: a page whose own concurrent calls fill the cap still lands on the synopsis tier, paying once per chunk;
  *    another job's live holds are waited out without paying for a chunk twice, and delay the job (SpendGroupPressureError)
- *    once they outlast the wait; a page an earlier
+ *    once they outlast the wait; text taken off the page while a call waits is not sent; a page an earlier
  *    version left on the title tier is queued again by the next sweep, once; a synopsis the model refused still settles
  *    the page at the title tier and is not paid for again; a page another sweep finished meanwhile is not queued again.
  * 2. Fails when: spend pressure is classified as a model failure, a page's own holds delay or kill its job, or a
@@ -204,20 +204,71 @@ for (const kind of testBackends()) describe(`#13113 synopsis spend pressure (${k
     await drop();
   }, 60_000);
 
+  /** Makes `change` while the page's first call waits for another job's hold. The call took a hold once the wait ended, sent nothing, and gave the hold back. */
+  const whileWaiting = async (slug: string, change: () => Promise<unknown>) => {
+    const { spend, attempt, holdCap, drop } = await claimed(slug, 0.5);
+    calls = embedSizes.length = 0;
+    const blocked = holdCap(1500);
+    const result = attempt(20_000).catch(error => error as Error);
+    await new Promise(resolve => setTimeout(resolve, 700));
+    await change();
+    await blocked;
+    const outcome = await result;
+    expect({ calls, embedSizes }).toEqual({ calls: 0, embedSizes: [] });
+    const holds = await engine.executeRaw<{ status: string; cents: number }>('SELECT status, actual_cents::float8 AS cents FROM mcp_spend_reservations WHERE budget_key = $1 AND job_id IS NOT NULL', [`group:${spend.group_id}`]);
+    expect(holds.length).toBeGreaterThan(0);
+    expect(holds.filter(h => h.status !== 'settled' || Number(h.cents) !== 0)).toEqual([]);
+    await drop();
+    return outcome;
+  };
+
+  test('a page deleted while its call waits is not sent', async () => {
+    await seed('notes/lambda-example');
+    expect(await whileWaiting('notes/lambda-example', () => engine.softDeletePage('notes/lambda-example', { sourceId: 'default' })))
+      .toMatchObject({ skip_reason: 'soft_deleted', chunks_embedded: 0 });
+  }, 60_000);
+
+  test('a page marked embed_skip while its call waits is not sent', async () => {
+    await seed('notes/mu-example');
+    expect(await whileWaiting('notes/mu-example', () => engine.executeRaw(`UPDATE pages SET frontmatter = COALESCE(frontmatter, '{}'::jsonb) || '{"embed_skip": true}'::jsonb WHERE slug = 'notes/mu-example'`)))
+      .toMatchObject({ skip_reason: 'embed_skip', chunks_embedded: 0 });
+  }, 60_000);
+
+  test('text taken off a page while its call waits is not sent', async () => {
+    await seed('notes/nu-example');
+    expect(await whileWaiting('notes/nu-example', () => importFromContent(engine, 'notes/nu-example', body('notes/nu-example', 4), { sourceId: 'default', noEmbed: true }))).toBeInstanceOf(Error);
+    await engine.executeRaw(`DELETE FROM pages WHERE slug = 'notes/nu-example'`);
+  }, 60_000);
+
+  test('a page whose source is archived or taken off the synopsis tier while its call waits is not sent', async () => {
+    await seed('notes/omicron-example');
+    try {
+      expect(await whileWaiting('notes/omicron-example', () => engine.executeRaw(`UPDATE sources SET archived = true WHERE id = 'default'`)))
+        .toMatchObject({ skip_reason: 'source_archived', chunks_embedded: 0 });
+      await engine.executeRaw(`UPDATE sources SET archived = false WHERE id = 'default'`);
+      expect(await whileWaiting('notes/omicron-example', () => engine.executeRaw(`UPDATE sources SET contextual_retrieval_mode = 'none' WHERE id = 'default'`))).toBeInstanceOf(Error);
+    } finally { await engine.executeRaw(`UPDATE sources SET archived = false, contextual_retrieval_mode = NULL WHERE id = 'default'`); }
+    await engine.executeRaw(`DELETE FROM pages WHERE slug = 'notes/omicron-example'`);
+  }, 60_000);
+
+  test('an edit that leaves the text alone does not restart a page that waits', async () => {
+    await seed('notes/xi-example');
+    const { attempt, holdCap, drop } = await claimed('notes/xi-example', 0.5);
+    const blocked = holdCap(1500);
+    const result = attempt(20_000);
+    await new Promise(resolve => setTimeout(resolve, 700));
+    await engine.executeRaw(`UPDATE pages SET knowledge_revision = gen_random_uuid(), text_projection_revision = NULL WHERE slug = 'notes/xi-example'`);
+    await engine.executeRaw(`UPDATE pages SET text_projection_revision = knowledge_revision WHERE slug = 'notes/xi-example'`);
+    expect(await result).toMatchObject({ ok: true, mode_applied: 'per_chunk_synopsis' });
+    await blocked;
+    await drop();
+  }, 60_000);
+
   test('turning embedding off while a call waits sends nothing', async () => {
     await seed('notes/kappa-example');
-    const { attempt, holdCap, drop } = await claimed('notes/kappa-example', 0.5);
-    embedSizes.length = 0;
-    const blocked = holdCap(1000);
-    const result = attempt(20_000);
-    await new Promise(resolve => setTimeout(resolve, 400));
-    await engine.setConfig('embedding_disabled', 'true');
     try {
-      expect(await result).toMatchObject({ skip_reason: 'embedding_disabled', chunks_embedded: 0 });
+      expect(await whileWaiting('notes/kappa-example', () => engine.setConfig('embedding_disabled', 'true'))).toMatchObject({ skip_reason: 'embedding_disabled', chunks_embedded: 0 });
     } finally { await engine.unsetConfig('embedding_disabled'); }
-    await blocked;
-    expect({ calls, embedSizes }).toEqual({ calls: 0, embedSizes: [] });
-    await drop();
     await engine.executeRaw(`DELETE FROM pages WHERE slug = 'notes/kappa-example'`);
   }, 60_000);
 

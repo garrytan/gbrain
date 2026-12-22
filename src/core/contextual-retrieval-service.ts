@@ -240,7 +240,7 @@ export type ReembedPageResult =
     }
   | {
       kind: 'skipped';
-      reason: 'mode_none' | 'no_chunks' | 'page_missing' | 'soft_deleted' | 'budget_limited' | 'purge_sweep_pending' | 'page_body_segmented' | 'embedding_disabled';
+      reason: 'mode_none' | 'no_chunks' | 'page_missing' | 'soft_deleted' | 'budget_limited' | 'purge_sweep_pending' | 'page_body_segmented' | 'embedding_disabled' | 'source_archived' | 'embed_skip';
     }
   | {
       kind: 'page_fallback';
@@ -316,12 +316,15 @@ export async function reembedPageWithContextualRetrieval(
 ): Promise<ReembedPageResult> {
   try {
     await assertEmbeddingSendAllowed(args.engine);
-    if (!hasAIInvocationGuard()) return await reembedPage(args);
-    // A job's spend guard can hold a call back while the owner turns embedding off: check once more when it lets go.
+    const sending: SendCheck = {};
+    if (!hasAIInvocationGuard()) return await reembedPage(args, sending);
+    // A job's spend guard can hold a call back while the owner turns embedding off or takes the text away: check once more when it lets go.
     return await withAIInvocationGuard(async () => {
       await assertEmbeddingSendAllowed(args.engine);
+      const refused = await sending.refused?.();
+      if (refused) throw new EmbeddingSendBlocked(refused);
       return { settle: async () => {} };
-    }, () => reembedPage(args), { inherit: true });
+    }, () => reembedPage(args, sending), { inherit: true });
   } catch (err) {
     if (err instanceof EmbeddingSendBlocked) return err.result;
     throw err;
@@ -340,12 +343,37 @@ async function assertEmbeddingSendAllowed(engine: BrainEngine): Promise<void> {
     : { kind: 'transient_error', cause: 'db', detail: 'The embedding_disabled setting could not be read, so nothing was sent; the job retries.' });
 }
 
+/** Why the text a pass has read from its page must not be sent any more, or null; set once the pass has read it. */
+interface SendCheck { refused?: () => Promise<ReembedPageResult | null> }
+
+/**
+ * The check of a call built from `page` as read at `revision` (null: compare the text at the first call): the page is
+ * live, in a live source under the same contextual policy, unmarked, and `sameText` finds the call's text on it.
+ */
+function pageSendCheck(engine: BrainEngine, page: { id: number; slug: string; source_id: string; title: string }, source: SourceRow,
+  frontmatter: Record<string, unknown> | undefined, revision: string | null, sameText: () => Promise<boolean>): () => Promise<ReembedPageResult | null> {
+  const changed: ReembedPageResult = { kind: 'transient_error', cause: 'db',
+    detail: 'The page or its contextual policy changed before a call was sent, so it was not sent; retry from the current page.' };
+  return async () => {
+    if ((await engine.readSourceRow(page.source_id))?.archived !== false) return { kind: 'skipped', reason: 'source_archived' };
+    if (digest(sourcePolicy(await loadSourceRow(engine, page.source_id))) !== digest(sourcePolicy(source))) return changed;
+    const head = await engine.readProjectionHead(page.source_id, page.slug);
+    if (head?.id !== page.id) return { kind: 'skipped', reason: 'soft_deleted' };
+    if (head.revision === revision) return null;
+    const now = await engine.getPage(page.slug, { sourceId: page.source_id });
+    if (Object.hasOwn(now?.frontmatter ?? {}, 'embed_skip')) return { kind: 'skipped', reason: 'embed_skip' };
+    if (!head.sealed || now?.title !== page.title || now.frontmatter?.contextual_retrieval !== frontmatter?.contextual_retrieval || !await sameText()) return changed;
+    revision = head.revision;
+    return null;
+  };
+}
+
 async function sendEmbeddings(engine: BrainEngine, texts: string[], abortSignal: AbortSignal | undefined): Promise<Float32Array[]> {
   await assertEmbeddingSendAllowed(engine);
   return embedBatch(texts, { abortSignal });
 }
 
-async function reembedPage(args: ReembedPageArgs): Promise<ReembedPageResult> {
+async function reembedPage(args: ReembedPageArgs, sending: SendCheck): Promise<ReembedPageResult> {
   // ── Load page + source + chunks ────────────────────────────────────
   const initial = await args.engine.getPage(args.pageSlug, { sourceId: args.sourceId });
   if (!initial) {
@@ -354,7 +382,7 @@ async function reembedPage(args: ReembedPageArgs): Promise<ReembedPageResult> {
   if (initial.deleted_at != null) {
     return { kind: 'skipped', reason: 'soft_deleted' };
   }
-  if (isSegmentedPage(initial)) return reembedSegmentedPage(args, initial);
+  if (isSegmentedPage(initial)) return reembedSegmentedPage(args, initial, sending);
 
   const prepared = await readProjectionSnapshot(args.engine, args.pageSlug, args.sourceId, { allowUnsealed: true });
   if (!prepared) return { kind: 'skipped', reason: 'page_missing' };
@@ -426,6 +454,11 @@ async function reembedPage(args: ReembedPageArgs): Promise<ReembedPageResult> {
     return { kind: 'skipped', reason: 'no_chunks' };
   }
   if (page.text_projection_revision !== prepared.snapshot.revision) return superseded;
+  const texts = (rows: ProjectionSnapshot['chunks']) => digest(rows.map(c => [c.chunk_source, c.chunk_text]));
+  sending.refused = pageSendCheck(args.engine, page, source, page.frontmatter, prepared.snapshot.revision, async () => {
+    const current = await readProjectionSnapshot(args.engine, page.slug, page.source_id);
+    return current !== null && texts(current.chunks) === texts(prepared.chunks);
+  });
 
   // ── PHASE 1: in-memory build (no DB writes) ────────────────────────
   // Iterate at most twice — once at the requested tier, once at the
@@ -547,7 +580,7 @@ export const SYNOPSIS_DERIVATION_VERSION = 2;
  * before an install (assertHeld) installs nothing and returns one too. Vectors install through installSegmentedVectors;
  * the page is stamped `per_chunk_synopsis` once every segment is settled.
  */
-async function reembedSegmentedPage(args: ReembedPageArgs, initial: Page): Promise<ReembedPageResult> {
+async function reembedSegmentedPage(args: ReembedPageArgs, initial: Page, sending: SendCheck): Promise<ReembedPageResult> {
   const { engine } = args;
   const page = await readSegmentedEmbedPage(engine, { sourceId: args.sourceId, slug: args.pageSlug });
   if (!page) return { kind: 'skipped', reason: 'page_body_segmented' };
@@ -615,6 +648,8 @@ async function reembedSegmentedPage(args: ReembedPageArgs, initial: Page): Promi
       const estimateUsd = todo.reduce((usd, c) => usd
         + (c.chunk_source === 'fenced_code' ? 0 : estimateSynopsisCallUsd(synopsisModel, window.document, c.chunk_text, synopsisMaxTokens)), 0)
         + estimatePageEmbedUsd(todo.reduce((n, c) => n + wrapChunkForEmbedding(c.chunk_text, titlePrefix, c.chunk_source).length + SYNOPSIS_WRAPPER_CHARS, 0), embedSignature);
+      sending.refused = pageSendCheck(engine, page, source, initial.frontmatter, null, async () =>
+        segmentSynopsisWindows(await listSegmentChunkRows(engine, page.id, segment.occurrenceId), await segmentSynopsisLead(engine, page)).some(w => w.document === window.document));
       const metered = await meterPaidCall(engine, page, `synopsis:${synopsisModel}`, estimateUsd, async () => {
         const synopsized = await synopsisWrappedTexts({ chunks: todo, sourceText: window.document, title: page.title, args, synopsisModel, synopsisMaxTokens });
         if (!Array.isArray(synopsized) && synopsized.kind !== 'page_level_fallback_requested') return synopsized;
