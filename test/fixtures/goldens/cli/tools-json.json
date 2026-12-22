@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 362647,
-    "stdoutSha256": "fd71d8053aa844cdda41affee4ca27dc8124176431386bc8f70a935e96044d6f",
+    "stdoutBytes": 367514,
+    "stdoutSha256": "0bd54af391ae08c26634c35d562264b47bcf36d2377357cfadf8f3abcb99c484",
     "toolNames": [
       "remember",
       "entity",
@@ -239,7 +239,9 @@
       "propose_jobs",
       "propose_decide",
       "task_context",
-      "action_propose"
+      "action_propose",
+      "get_revision_receipt",
+      "replay_revision_effects"
     ],
     "tools": [
       {
@@ -11340,6 +11342,150 @@
             "audience",
             "payload"
           ],
+          "type": "object"
+        },
+        "scope": "write"
+      },
+      {
+        "description": "Return an engine-neutral revision delivery receipt (gbrain.revision_receipt.v1) with per-path applied evidence, deletion clearance proofs, and fail-closed verdict.",
+        "idempotent": true,
+        "local_only": false,
+        "mutating": false,
+        "name": "get_revision_receipt",
+        "parameters": {
+          "cursor": "string?",
+          "expected_brain_id": "string?",
+          "expected_min_generation_seq": "number?",
+          "expected_source_incarnation": "string?",
+          "expected_write_request_id": "string?",
+          "limit": "number?",
+          "paths": "array?",
+          "revision": "string?",
+          "source_id": "string?",
+          "write_request_id": "string?"
+        },
+        "required_scopes": [],
+        "schema": {
+          "properties": {
+            "cursor": {
+              "description": "Optional pagination cursor.",
+              "type": "string"
+            },
+            "expected_brain_id": {
+              "description": "Optional brain_id assertion; mismatch forces fail_closed.",
+              "type": "string"
+            },
+            "expected_min_generation_seq": {
+              "description": "Optional minimum generation_seq assertion; regression forces fail_closed.",
+              "type": "number"
+            },
+            "expected_source_incarnation": {
+              "description": "Optional source_incarnation assertion; mismatch forces fail_closed.",
+              "type": "string"
+            },
+            "expected_write_request_id": {
+              "description": "Optional write_request_id assertion; mismatch forces fail_closed.",
+              "type": "string"
+            },
+            "limit": {
+              "description": "Optional page limit when paths is omitted (truncation forces fail_closed).",
+              "type": "number"
+            },
+            "paths": {
+              "description": "Optional list of source-relative paths or slugs to inspect.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "revision": {
+              "description": "Requested revision token (default: HEAD).",
+              "type": "string"
+            },
+            "source_id": {
+              "description": "Source id to inspect (default: active source).",
+              "type": "string"
+            },
+            "write_request_id": {
+              "description": "Optional write request id to bind into the receipt.",
+              "type": "string"
+            }
+          },
+          "required": [],
+          "type": "object"
+        },
+        "scope": "read"
+      },
+      {
+        "description": "Plan (dry_run=true default) or idempotently replay missing/stale derived effects for a revision under a monotonic work lease.",
+        "idempotent": true,
+        "local_only": false,
+        "mutating": true,
+        "name": "replay_revision_effects",
+        "parameters": {
+          "dry_run": "boolean?",
+          "effects": "array?",
+          "expected_brain_id": "string?",
+          "expected_min_generation_seq": "number?",
+          "expected_source_incarnation": "string?",
+          "expected_write_request_id": "string?",
+          "paths": "array?",
+          "revision": "string?",
+          "source_id": "string?",
+          "write_request_id": "string?"
+        },
+        "required_scopes": [],
+        "schema": {
+          "properties": {
+            "dry_run": {
+              "default": true,
+              "description": "Preview planned actions without mutating state (default true).",
+              "type": "boolean"
+            },
+            "effects": {
+              "description": "Optional subset of effects (git, worktree, index, embed, facts_backstop, loops).",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "expected_brain_id": {
+              "description": "Optional brain_id assertion; mismatch refuses replay.",
+              "type": "string"
+            },
+            "expected_min_generation_seq": {
+              "description": "Optional minimum generation_seq assertion; regression refuses replay.",
+              "type": "number"
+            },
+            "expected_source_incarnation": {
+              "description": "Optional source_incarnation assertion; mismatch refuses replay.",
+              "type": "string"
+            },
+            "expected_write_request_id": {
+              "description": "Optional write_request_id assertion; mismatch refuses replay.",
+              "type": "string"
+            },
+            "paths": {
+              "description": "Optional list of source-relative paths or slugs.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "revision": {
+              "description": "Revision token to replay (default: HEAD).",
+              "type": "string"
+            },
+            "source_id": {
+              "description": "Source id to replay (default: active source).",
+              "type": "string"
+            },
+            "write_request_id": {
+              "description": "Optional write request id binding.",
+              "type": "string"
+            }
+          },
+          "required": [],
           "type": "object"
         },
         "scope": "write"

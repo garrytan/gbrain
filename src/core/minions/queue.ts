@@ -21,6 +21,7 @@ import { decideCoalesce } from './idempotency-coalesce.ts';
 import type { AdmitJobPolicy, AdmitJobSpec, CoalesceAuditEvent } from '../engine-sql/jobs.ts';
 import * as jobsAdmission from '../engine-sql/jobs.ts';
 import { interruptBackfills, REMOVED_BACKFILL_SPEND } from '../engine-sql/embed-backfill-spend.ts';
+import { CHILD_DONE_DEDUP_SQL, childDoneDedupParams } from '../engine-sql/work-lease.ts';
 import { keepRemovedBackfillSpend } from '../embed-backfill-spend.ts';
 import { withSubmitterLabel } from './job-insight.ts';
 import { adoptSpendAuthorization, legacyDefaultClaimSetSql, legacyDefaultClaimParams, type SpendAuthorization } from './spend-authorization.ts';
@@ -813,23 +814,15 @@ export class MinionQueue {
         // cancelled (EXISTS guard on inbox INSERT handles it).
         if (parentJobId == null) continue;
         parentIds.add(parentJobId);
-        const childDone: ChildDoneMessage = {
+        await tx.executeRaw(CHILD_DONE_DEDUP_SQL, childDoneDedupParams(parentJobId, {
           type: 'child_done',
           child_id: childId,
+          child_claim_generation: Number(r.claim_generation ?? 0),
           job_name: name,
           result: null,
           outcome: 'cancelled',
           error: 'cancelled',
-        };
-        await tx.executeRaw(
-          `INSERT INTO minion_inbox (job_id, sender, payload)
-           SELECT $1, 'minions', $2::jsonb
-           WHERE EXISTS (
-             SELECT 1 FROM minion_jobs
-             WHERE id = $1 AND status NOT IN ('completed','failed','dead','cancelled')
-           )`,
-          [parentJobId, childDone]
-        );
+        }));
       }
 
       // Resolve any non-cancelled aggregator parents sitting on
@@ -1315,23 +1308,15 @@ export class MinionQueue {
       const parentJobId = r.parent_job_id as number | null;
       if (parentJobId == null) continue;
       parentIds.add(parentJobId);
-      const childDone: ChildDoneMessage = {
+      await tx.executeRaw(CHILD_DONE_DEDUP_SQL, childDoneDedupParams(parentJobId, {
         type: 'child_done',
         child_id: r.id as number,
+        child_claim_generation: Number(r.claim_generation ?? 0),
         job_name: r.name as string,
         result: null,
         outcome,
         error: errorText,
-      };
-      await tx.executeRaw(
-        `INSERT INTO minion_inbox (job_id, sender, payload)
-         SELECT $1, 'minions', $2::jsonb
-         WHERE EXISTS (
-           SELECT 1 FROM minion_jobs
-           WHERE id = $1 AND status NOT IN ('completed','failed','dead','cancelled')
-         )`,
-        [parentJobId, childDone]
-      );
+      }));
     }
 
     // Unblock any aggregator parents whose last open child we just killed.
@@ -1436,7 +1421,7 @@ export class MinionQueue {
    * died between completeJob and worker's prior post-call resolveParent,
    * stranding the parent in waiting-children forever.
    */
-  async completeJob(id: number, lockToken: string, result?: Record<string, unknown>): Promise<MinionJob | null> {
+  async completeJob(id: number, lockToken: string, result?: Record<string, unknown>, claimGeneration?: number): Promise<MinionJob | null> {
     return retryOnStalePlan(() => this.engine.transaction(async (tx) => {
       // Peek at parent_job_id before the UPDATE so we can lock the parent row
       // FIRST. Without this SELECT FOR UPDATE, two siblings completing
@@ -1459,8 +1444,9 @@ export class MinionQueue {
         `UPDATE minion_jobs SET status = 'completed', result = $1::jsonb,
           finished_at = now(), lock_token = NULL, lock_until = NULL, updated_at = now()
          WHERE id = $2 AND status = 'active' AND lock_token = $3
+           AND ($4::int IS NULL OR claim_generation = $4)
          RETURNING *`,
-        [result ?? null, id, lockToken]
+        [result ?? null, id, lockToken, claimGeneration ?? null]
       );
       if (rows.length === 0) return null;
       await interruptBackfills(tx, rows);
@@ -1483,22 +1469,14 @@ export class MinionQueue {
         // Auto-post child_done into parent's inbox. EXISTS guard skips if parent
         // was deleted or hit a terminal state mid-flight (no FK violation, no
         // contradiction with the token rollup guard).
-        const childDone: ChildDoneMessage = {
+        await tx.executeRaw(CHILD_DONE_DEDUP_SQL, childDoneDedupParams(completed.parent_job_id, {
           type: 'child_done',
           child_id: completed.id,
+          child_claim_generation: completed.claim_generation,
           job_name: completed.name,
           result: result ?? null,
           outcome: 'complete',
-        };
-        await tx.executeRaw(
-          `INSERT INTO minion_inbox (job_id, sender, payload)
-           SELECT $1, 'minions', $2::jsonb
-           WHERE EXISTS (
-             SELECT 1 FROM minion_jobs
-             WHERE id = $1 AND status NOT IN ('completed','failed','dead','cancelled')
-           )`,
-          [completed.parent_job_id, childDone]
-        );
+        }));
 
         // Fold-in resolveParent: flip parent to waiting once all children are
         // in ANY terminal state. Terminal set includes 'failed' so a failed
@@ -1549,6 +1527,7 @@ export class MinionQueue {
     newStatus: 'delayed' | 'failed' | 'dead',
     backoffMs?: number,
     result?: Record<string, unknown>,
+    claimGeneration?: number,
   ): Promise<MinionJob | null> {
     return retryOnStalePlan(() => this.engine.transaction(async (tx) => {
       // Lock the parent row first so concurrent sibling completions/failures
@@ -1575,8 +1554,9 @@ export class MinionQueue {
           result = COALESCE($7::jsonb, result),
           lock_token = NULL, lock_until = NULL, updated_at = now()
          WHERE id = $5 AND status = 'active' AND lock_token = $6
+           AND ($8::int IS NULL OR claim_generation = $8)
          RETURNING *`,
-        [newStatus, errorText, errorText, backoffMs ?? 0, id, lockToken, result ?? null]
+        [newStatus, errorText, errorText, backoffMs ?? 0, id, lockToken, result ?? null, claimGeneration ?? null]
       );
       if (rows.length === 0) return null;
       await interruptBackfills(tx, rows);
@@ -1590,23 +1570,15 @@ export class MinionQueue {
         // EXISTS guard skips writes once the parent is 'failed' — if we let
         // the fail_parent UPDATE run first, this inbox row would be dropped
         // for aggregator-style parents that still want to count it (codex).
-        const childDone: ChildDoneMessage = {
+        await tx.executeRaw(CHILD_DONE_DEDUP_SQL, childDoneDedupParams(failed.parent_job_id, {
           type: 'child_done',
           child_id: failed.id,
+          child_claim_generation: failed.claim_generation,
           job_name: failed.name,
           result: null,
           outcome: newStatus === 'dead' ? 'dead' : 'failed',
           error: errorText,
-        };
-        await tx.executeRaw(
-          `INSERT INTO minion_inbox (job_id, sender, payload)
-           SELECT $1, 'minions', $2::jsonb
-           WHERE EXISTS (
-             SELECT 1 FROM minion_jobs
-             WHERE id = $1 AND status NOT IN ('completed','failed','dead','cancelled')
-           )`,
-          [failed.parent_job_id, childDone]
-        );
+        }));
 
         if (failed.on_child_fail === 'fail_parent') {
           await tx.executeRaw(
@@ -1692,6 +1664,7 @@ export class MinionQueue {
     lockToken: string,
     errorText: string,
     backoffMs: number,
+    claimGeneration?: number,
   ): Promise<MinionJob | null> {
     const rows = await this.engine.executeRaw<Record<string, unknown>>(
       `UPDATE minion_jobs SET
@@ -1701,9 +1674,9 @@ export class MinionQueue {
         delay_until = now() + ($2::double precision * interval '1 millisecond'),
         started_at = NULL,
         lock_token = NULL, lock_until = NULL, updated_at = now()
-       WHERE id = $3 AND status = 'active' AND lock_token = $4
+       WHERE id = $3 AND status = 'active' AND lock_token = $4 AND ($5::int IS NULL OR claim_generation = $5)
        RETURNING *`,
-      [errorText, backoffMs, id, lockToken],
+      [errorText, backoffMs, id, lockToken, claimGeneration ?? null],
     );
     if (rows.length === 0) return null;
     return rowToMinionJob(rows[0]);
@@ -1714,7 +1687,7 @@ export class MinionQueue {
    * its stacktrace (a deferral is a state, not a failure; a job that waits for
    * a key for weeks must not accumulate one stack entry per retry).
    */
-  async deferJob(id: number, lockToken: string, note: string, delayMs: number): Promise<MinionJob | null> {
+  async deferJob(id: number, lockToken: string, note: string, delayMs: number, claimGeneration?: number): Promise<MinionJob | null> {
     requireLegacyPart5Sql(this.engine, 'delayActiveJob');
     const rows = await this.engine.executeRaw<Record<string, unknown>>(
       `UPDATE minion_jobs SET
@@ -1722,9 +1695,9 @@ export class MinionQueue {
         delay_until = now() + ($2::double precision * interval '1 millisecond'),
         started_at = NULL, timeout_at = NULL,
         lock_token = NULL, lock_until = NULL, updated_at = now()
-       WHERE id = $3 AND status = 'active' AND lock_token = $4
+       WHERE id = $3 AND status = 'active' AND lock_token = $4 AND ($5::int IS NULL OR claim_generation = $5)
        RETURNING *`,
-      [note, Math.max(0, delayMs), id, lockToken],
+      [note, Math.max(0, delayMs), id, lockToken, claimGeneration ?? null],
     );
     return rows.length === 0 ? null : rowToMinionJob(rows[0]);
   }
@@ -1762,12 +1735,12 @@ export class MinionQueue {
   }
 
   /** Update job progress (token-fenced). */
-  async updateProgress(id: number, lockToken: string, progress: unknown): Promise<boolean> {
+  async updateProgress(id: number, lockToken: string, progress: unknown, claimGeneration?: number): Promise<boolean> {
     const rows = await this.engine.executeRaw<Record<string, unknown>>(
       `UPDATE minion_jobs SET progress = $1::jsonb, updated_at = now()
-       WHERE id = $2 AND status = 'active' AND lock_token = $3
+       WHERE id = $2 AND status = 'active' AND lock_token = $3 AND ($4::int IS NULL OR claim_generation = $4)
        RETURNING id`,
-      [progress, id, lockToken]
+      [progress, id, lockToken, claimGeneration ?? null]
     );
     return rows.length > 0;
   }
@@ -1788,16 +1761,16 @@ export class MinionQueue {
     id: number,
     lockToken: string,
     lockDurationMs: number,
-    opts?: { signal?: AbortSignal },
+    opts?: { signal?: AbortSignal; claimGeneration?: number },
   ): Promise<boolean> {
     // Direct (session-mode) pool — see claim(). The heartbeat that keeps a job
     // alive for minutes cannot run on the transaction pooler without periodic
     // CONNECTION_ENDED drops that look like lock-expiry and orphan the job.
     const rows = await this.engine.executeRawDirect<Record<string, unknown>>(
       `UPDATE minion_jobs SET lock_until = now() + ($1::double precision * interval '1 millisecond'), updated_at = now()
-       WHERE id = $2 AND lock_token = $3 AND status = 'active'
+       WHERE id = $2 AND lock_token = $3 AND status = 'active' AND ($4::int IS NULL OR claim_generation = $4)
        RETURNING id`,
-      [lockDurationMs, id, lockToken],
+      [lockDurationMs, id, lockToken, opts?.claimGeneration ?? null],
       opts
     );
     return rows.length > 0;

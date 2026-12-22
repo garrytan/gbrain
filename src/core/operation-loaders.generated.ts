@@ -54,6 +54,7 @@ const load_qm_memory = () => import('./ops/qm-memory.ts') as Promise<Record<stri
 const load_questions = () => import('./ops/questions.ts') as Promise<Record<string, unknown>>;
 const load_raw_data = () => import('./ops/raw-data.ts') as Promise<Record<string, unknown>>;
 const load_request_tools = () => import('./ops/request-tools.ts') as Promise<Record<string, unknown>>;
+const load_revision_receipt = () => import('./ops/revision-receipt.ts') as Promise<Record<string, unknown>>;
 const load_salience = () => import('./ops/salience.ts') as Promise<Record<string, unknown>>;
 const load_schema_packs = () => import('./ops/schema-packs.ts') as Promise<Record<string, unknown>>;
 const load_search_exact = () => import('./ops/search-exact.ts') as Promise<Record<string, unknown>>;
@@ -311,4 +312,6 @@ export const OPERATION_LOADERS: Record<string, readonly [() => Promise<Record<st
   "propose_decide": [load_propose, "proposeOperations"],
   "task_context": [load_continuity, "continuityOperations"],
   "action_propose": [load_continuity, "continuityOperations"],
+  "get_revision_receipt": [load_revision_receipt, "revisionReceiptOperations"],
+  "replay_revision_effects": [load_revision_receipt, "revisionReceiptOperations"],
 };

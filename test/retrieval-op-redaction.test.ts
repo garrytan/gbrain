@@ -231,6 +231,7 @@ const SWEEP: Record<string, Row> = {
   schema_explain_type: { args: { type: 'note' } },
   schema_review_orphans: { args: { limit: 50 } },
   list_write_conflicts: { args: {} },
+  get_revision_receipt: { args: {} },
   get_memory_settings: { args: {} },
   episode_query: { skip: 'opt-in publish-gated episode projection (never reads stored page/fact text; requires verified principal and private-source grant); owned by test/episodes-mcp-op.test.ts' },
   // no_stored_text — write receipts (the planted content is the caller's own

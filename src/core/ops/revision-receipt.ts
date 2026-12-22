@@ -1,0 +1,207 @@
+/**
+ * Public CLI and MCP operations for engine-neutral Revision Delivery Receipts
+ * (get_revision_receipt) and idempotent dry-run-by-default effect replay
+ * (replay_revision_effects).
+ */
+import type { Operation, OperationContext } from './contract.ts';
+import { opError } from './contract.ts';
+import { isValidSourceId } from '../source-id.ts';
+import { appliesRemoteReadPolicy, callerIsOwner, currentCallerAccess } from '../search/private-visibility.ts';
+import { buildRevisionReceipt } from '../receipts/sql-adapter.ts';
+import { replayRevisionEffects } from '../receipts/replay-plan.ts';
+import type { CallerRole, ReceiptCallerContext, RevisionEffectName } from '../receipts/types.ts';
+
+const VALID_EFFECTS: ReadonlySet<string> = new Set([
+  'git',
+  'worktree',
+  'index',
+  'embed',
+  'facts_backstop',
+  'loops',
+]);
+
+function optNonEmptyString(v: unknown): string | undefined {
+  if (v === undefined || v === null) return undefined;
+  if (typeof v !== 'string') throw opError('invalid_params', 'Expected a string parameter.', 'Pass a string value or omit the optional parameter.');
+  const trimmed = v.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function optStringArray(v: unknown): string[] | undefined {
+  if (v === undefined || v === null) return undefined;
+  if (typeof v === 'string') {
+    const trimmed = v.trim();
+    return trimmed.length > 0 ? [trimmed] : undefined;
+  }
+  if (!Array.isArray(v)) throw opError('invalid_params', 'Expected an array of strings.', 'Pass an array of path or effect strings.');
+  const items = v.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).map((x) => x.trim());
+  return items.length > 0 ? items : undefined;
+}
+
+function optNonNegInt(v: unknown, name: string): number | undefined {
+  if (v === undefined || v === null || v === '') return undefined;
+  const n = typeof v === 'number' ? v : typeof v === 'string' ? Number(v) : NaN;
+  if (!Number.isInteger(n) || n < 0) {
+    throw opError('invalid_params', `${name} must be a non-negative integer.`, `Pass a non-negative integer for ${name}, or omit it.`);
+  }
+  return n;
+}
+
+function resolveCallerContext(ctx: OperationContext, authorityMode: 'read_only' | 'mutate'): ReceiptCallerContext {
+  const remote = appliesRemoteReadPolicy(ctx.remote);
+  if (!remote) {
+    return {
+      principals: ['owner:local-cli'],
+      role: 'owner',
+      remote: false,
+      grant_epoch: 0,
+      confidential_opt_in: true,
+      authority_mode: authorityMode,
+      authorizedSourceIds: null,
+    };
+  }
+  const access = currentCallerAccess();
+  const isOwner = callerIsOwner();
+  const role: CallerRole = isOwner
+    ? 'owner'
+    : ctx.auth?.member
+      ? 'member'
+      : access.identity.length > 0
+        ? 'collaborator'
+        : 'world';
+  const principals = access.identity.length > 0
+    ? [...access.identity]
+    : ctx.auth?.member
+      ? [`member:${ctx.auth.member.id}`, ...ctx.auth.member.groups.map((g) => `group:${g}`)]
+      : ctx.auth?.clientId
+        ? [`client:${ctx.auth.clientId}`]
+        : [`${role}:remote`];
+
+  const authorizedSet = new Set<string>();
+  if (ctx.auth?.allowedSources) {
+    for (const s of ctx.auth.allowedSources) authorizedSet.add(s);
+  }
+  const boundSource = ctx.auth?.sourceId ?? ctx.sourceId;
+  if (boundSource) authorizedSet.add(boundSource);
+  const authorizedSourceIds = [...authorizedSet];
+
+  return {
+    principals,
+    role,
+    remote: true,
+    grant_epoch: ctx.auth?.grantRevision ?? 0,
+    confidential_opt_in: false,
+    authority_mode: authorityMode,
+    authorizedSourceIds,
+  };
+}
+
+function embeddingConfigured(ctx: OperationContext): boolean {
+  const cfg = ctx.config as unknown as Record<string, unknown> | undefined;
+  const provider = cfg?.embedding_provider ?? (cfg?.embedding as Record<string, unknown> | undefined)?.provider;
+  return typeof provider === 'string' && provider.trim().length > 0 && provider !== 'none';
+}
+
+const get_revision_receipt: Operation = {
+  name: 'get_revision_receipt',
+  mutating: false,
+  idempotent: true,
+  outputRedaction: 'no_stored_text',
+  description: 'Return an engine-neutral revision delivery receipt (gbrain.revision_receipt.v1) with per-path applied evidence, deletion clearance proofs, and fail-closed verdict.',
+  scope: 'read',
+  area: 'pages',
+  cliHints: { name: 'revision-receipt' },
+  params: {
+    source_id: { type: 'string', description: 'Source id to inspect (default: active source).' },
+    revision: { type: 'string', description: 'Requested revision token (default: HEAD).' },
+    paths: { type: 'array', items: { type: 'string' }, description: 'Optional list of source-relative paths or slugs to inspect.' },
+    write_request_id: { type: 'string', description: 'Optional write request id to bind into the receipt.' },
+    expected_brain_id: { type: 'string', description: 'Optional brain_id assertion; mismatch forces fail_closed.' },
+    expected_write_request_id: { type: 'string', description: 'Optional write_request_id assertion; mismatch forces fail_closed.' },
+    expected_source_incarnation: { type: 'string', description: 'Optional source_incarnation assertion; mismatch forces fail_closed.' },
+    expected_min_generation_seq: { type: 'number', description: 'Optional minimum generation_seq assertion; regression forces fail_closed.' },
+    limit: { type: 'number', description: 'Optional page limit when paths is omitted (truncation forces fail_closed).' },
+    cursor: { type: 'string', description: 'Optional pagination cursor.' },
+  },
+  handler: async (ctx, params) => {
+    const rawSource = optNonEmptyString(params.source_id) ?? ctx.sourceId ?? 'default';
+    if (!isValidSourceId(rawSource)) {
+      throw opError('invalid_params', `Invalid source_id: ${rawSource}`, 'Pass a valid source id (lowercase alphanumeric, dashes, underscores).');
+    }
+    const limit = optNonNegInt(params.limit, 'limit');
+    if (limit !== undefined && limit === 0) {
+      // Treat 0 as omitted for empty-optional parity.
+    }
+    return buildRevisionReceipt(ctx.engine, {
+      source_id: rawSource,
+      revision: optNonEmptyString(params.revision),
+      paths: optStringArray(params.paths),
+      write_request_id: optNonEmptyString(params.write_request_id) ?? null,
+      expected_brain_id: optNonEmptyString(params.expected_brain_id) ?? null,
+      expected_write_request_id: optNonEmptyString(params.expected_write_request_id) ?? null,
+      expected_source_incarnation: optNonEmptyString(params.expected_source_incarnation) ?? null,
+      expected_min_generation_seq: optNonNegInt(params.expected_min_generation_seq, 'expected_min_generation_seq') ?? null,
+      limit: limit && limit > 0 ? limit : undefined,
+      cursor: optNonEmptyString(params.cursor) ?? null,
+      embedding_enabled: embeddingConfigured(ctx),
+      caller: resolveCallerContext(ctx, 'read_only'),
+    });
+  },
+};
+
+const replay_revision_effects: Operation = {
+  name: 'replay_revision_effects',
+  mutating: true,
+  idempotent: true,
+  destructive: false,
+  outputRedaction: 'no_stored_text',
+  description: 'Plan (dry_run=true default) or idempotently replay missing/stale derived effects for a revision under a monotonic work lease.',
+  scope: 'write',
+  area: 'pages',
+  cliHints: { name: 'replay-revision-effects' },
+  params: {
+    source_id: { type: 'string', description: 'Source id to replay (default: active source).' },
+    revision: { type: 'string', description: 'Revision token to replay (default: HEAD).' },
+    paths: { type: 'array', items: { type: 'string' }, description: 'Optional list of source-relative paths or slugs.' },
+    effects: { type: 'array', items: { type: 'string' }, description: 'Optional subset of effects (git, worktree, index, embed, facts_backstop, loops).' },
+    write_request_id: { type: 'string', description: 'Optional write request id binding.' },
+    expected_brain_id: { type: 'string', description: 'Optional brain_id assertion; mismatch refuses replay.' },
+    expected_write_request_id: { type: 'string', description: 'Optional write_request_id assertion; mismatch refuses replay.' },
+    expected_source_incarnation: { type: 'string', description: 'Optional source_incarnation assertion; mismatch refuses replay.' },
+    expected_min_generation_seq: { type: 'number', description: 'Optional minimum generation_seq assertion; regression refuses replay.' },
+    dry_run: { type: 'boolean', default: true, description: 'Preview planned actions without mutating state (default true).' },
+  },
+  handler: async (ctx, params) => {
+    const rawSource = optNonEmptyString(params.source_id) ?? ctx.sourceId ?? 'default';
+    if (!isValidSourceId(rawSource)) {
+      throw opError('invalid_params', `Invalid source_id: ${rawSource}`, 'Pass a valid source id (lowercase alphanumeric, dashes, underscores).');
+    }
+    const rawEffects = optStringArray(params.effects);
+    const effects = rawEffects?.map((e) => {
+      if (!VALID_EFFECTS.has(e)) {
+        throw opError('invalid_params', `Unknown effect: ${e}`, 'Valid effects are: git, worktree, index, embed, facts_backstop, loops.');
+      }
+      return e as RevisionEffectName;
+    });
+    const dryRun = ctx.dryRun === true || params.dry_run !== false;
+    return replayRevisionEffects(ctx.engine, {
+      source_id: rawSource,
+      revision: optNonEmptyString(params.revision),
+      paths: optStringArray(params.paths),
+      effects,
+      write_request_id: optNonEmptyString(params.write_request_id) ?? null,
+      expected_brain_id: optNonEmptyString(params.expected_brain_id) ?? null,
+      expected_write_request_id: optNonEmptyString(params.expected_write_request_id) ?? null,
+      expected_source_incarnation: optNonEmptyString(params.expected_source_incarnation) ?? null,
+      expected_min_generation_seq: optNonNegInt(params.expected_min_generation_seq, 'expected_min_generation_seq') ?? null,
+      dry_run: dryRun,
+      embedding_enabled: embeddingConfigured(ctx),
+      caller: resolveCallerContext(ctx, dryRun ? 'read_only' : 'mutate'),
+    });
+  },
+};
+
+export const revisionReceiptOperations: Operation[] = [
+  get_revision_receipt,
+  replay_revision_effects,
+];

@@ -10422,5 +10422,127 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "area": "continuity",
     "effect": "brain"
+  },
+  {
+    "name": "get_revision_receipt",
+    "mutating": false,
+    "idempotent": true,
+    "outputRedaction": "no_stored_text",
+    "description": "Return an engine-neutral revision delivery receipt (gbrain.revision_receipt.v1) with per-path applied evidence, deletion clearance proofs, and fail-closed verdict.",
+    "scope": "read",
+    "area": "pages",
+    "cliHints": {
+      "name": "revision-receipt"
+    },
+    "params": {
+      "source_id": {
+        "type": "string",
+        "description": "Source id to inspect (default: active source)."
+      },
+      "revision": {
+        "type": "string",
+        "description": "Requested revision token (default: HEAD)."
+      },
+      "paths": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "Optional list of source-relative paths or slugs to inspect."
+      },
+      "write_request_id": {
+        "type": "string",
+        "description": "Optional write request id to bind into the receipt."
+      },
+      "expected_brain_id": {
+        "type": "string",
+        "description": "Optional brain_id assertion; mismatch forces fail_closed."
+      },
+      "expected_write_request_id": {
+        "type": "string",
+        "description": "Optional write_request_id assertion; mismatch forces fail_closed."
+      },
+      "expected_source_incarnation": {
+        "type": "string",
+        "description": "Optional source_incarnation assertion; mismatch forces fail_closed."
+      },
+      "expected_min_generation_seq": {
+        "type": "number",
+        "description": "Optional minimum generation_seq assertion; regression forces fail_closed."
+      },
+      "limit": {
+        "type": "number",
+        "description": "Optional page limit when paths is omitted (truncation forces fail_closed)."
+      },
+      "cursor": {
+        "type": "string",
+        "description": "Optional pagination cursor."
+      }
+    },
+    "effect": "read",
+    "destructive": false
+  },
+  {
+    "name": "replay_revision_effects",
+    "mutating": true,
+    "idempotent": true,
+    "destructive": false,
+    "outputRedaction": "no_stored_text",
+    "description": "Plan (dry_run=true default) or idempotently replay missing/stale derived effects for a revision under a monotonic work lease.",
+    "scope": "write",
+    "area": "pages",
+    "cliHints": {
+      "name": "replay-revision-effects"
+    },
+    "params": {
+      "source_id": {
+        "type": "string",
+        "description": "Source id to replay (default: active source)."
+      },
+      "revision": {
+        "type": "string",
+        "description": "Revision token to replay (default: HEAD)."
+      },
+      "paths": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "Optional list of source-relative paths or slugs."
+      },
+      "effects": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "Optional subset of effects (git, worktree, index, embed, facts_backstop, loops)."
+      },
+      "write_request_id": {
+        "type": "string",
+        "description": "Optional write request id binding."
+      },
+      "expected_brain_id": {
+        "type": "string",
+        "description": "Optional brain_id assertion; mismatch refuses replay."
+      },
+      "expected_write_request_id": {
+        "type": "string",
+        "description": "Optional write_request_id assertion; mismatch refuses replay."
+      },
+      "expected_source_incarnation": {
+        "type": "string",
+        "description": "Optional source_incarnation assertion; mismatch refuses replay."
+      },
+      "expected_min_generation_seq": {
+        "type": "number",
+        "description": "Optional minimum generation_seq assertion; regression refuses replay."
+      },
+      "dry_run": {
+        "type": "boolean",
+        "default": true,
+        "description": "Preview planned actions without mutating state (default true)."
+      }
+    },
+    "effect": "brain"
   }
 ];

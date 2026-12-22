@@ -335,6 +335,8 @@ const EXPECTED_OUTCOME: Record<string, Outcome> = {
   log_action: 'ok',
   policy_reserve: 'ok',
   task_context: 'ok',
+  get_revision_receipt: 'ok',
+  replay_revision_effects: 'ok',
   action_propose: 'error', // continuity_task_not_found: sweep passes a synthetic non-existent task_id
   sources_list: 'ok',
   sources_status: 'ok',

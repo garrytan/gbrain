@@ -145,6 +145,7 @@ import { claimsOperations } from './ops/claims.ts';
 import { correctOperations } from './ops/correct.ts';
 import { policyOperations } from './ops/policy.ts';
 import { ledgerOperations } from './ops/ledger.ts';
+import { revisionReceiptOperations } from './ops/revision-receipt.ts';
 
 // parseTtlParam moved to ops/facts.ts with the facts cluster; the `remember`
 // verb (verbs.ts) loads it from THIS module at runtime — re-exported so every
@@ -250,7 +251,7 @@ export const operations: Operation[] = [
   ...skilloptOperations,
   // v0.47: open-loop engine (who is waiting on you) — ops/loops.ts
   ...loopsOperations, ...householdOperations, ...questionsOperations, ...noticesOperations, ...learnedOperations, // + agent contract v1 A6 mute_notice — ops/notices.ts; nightly learning — ops/learned.ts
-  ...onboardingOperations, ...proposeOperations, ...continuityOperations, // onboarding PR 2, O2 job proposals, HARNESS-287038 continuity
+  ...onboardingOperations, ...proposeOperations, ...continuityOperations, ...revisionReceiptOperations,
 ];
 
 // Area taxonomy + output redaction: one finalize step shared with the CLI's

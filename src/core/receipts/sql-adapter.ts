@@ -1,0 +1,744 @@
+/**
+ * Engine-neutral RevisionReceipt SQL adapter (v1.2).
+ *
+ * Computes server-side brain_id, source_incarnation, generation_seq, per-path
+ * applied_evidence (index + embed hash & version proof), 6-view deletion_proof
+ * (incl. raw_data), and enforces strict unauthorized zero-oracle fail-closed rules.
+ */
+import { createHash } from 'node:crypto';
+import type { BrainEngine } from '../engine.ts';
+import {
+  hasSourceOpenLoopsSql,
+  probeDeletedDerivedViewsSql,
+  readChunkEvidenceByPageIdsSql,
+  readGenerationClockSql,
+  readNeedsRederivePageIdsSql,
+  readPagePurgesBySlugsSql,
+  readSourceHoldsSql,
+  readSourcePagesForReceiptSql,
+  readSourceReceiptMetaSql,
+  readWriteRequestAndEffectsSql,
+  type ChunkEvidenceRow,
+  type PagePurgeRow,
+  type PageReceiptRow,
+  type PersistenceEffectRow,
+  type SourceReceiptRow,
+} from '../engine-sql/revision-receipt.ts';
+import {
+  REVISION_RECEIPT_CONTRACT_REVISION,
+  REVISION_RECEIPT_SCHEMA_VERSION,
+  type DeletionProof,
+  type EffectState,
+  type HoldOrSkipSummaryEntry,
+  type PathAppliedEvidence,
+  type RevisionReceipt,
+  type RevisionReceiptEffects,
+  type RevisionReceiptPathEntry,
+  type RevisionReceiptRequest,
+} from './types.ts';
+import { areAllDerivedViewsCleared, evaluateRevisionReceipt } from './verdict.ts';
+
+function normalizePath(p: string): string {
+  return p.replace(/\\/g, '/').replace(/^\/+/, '').trim();
+}
+
+function pathToSlug(p: string): string {
+  return normalizePath(p).replace(/\.md$/i, '');
+}
+
+function readContentSha256(page: PageReceiptRow): string | null {
+  return typeof page.content_hash === 'string' && page.content_hash.trim().length > 0
+    ? page.content_hash.trim()
+    : null;
+}
+
+function makeUnauthorizedAbsentEntry(path: string): RevisionReceiptPathEntry {
+  return {
+    path,
+    page_id: null,
+    bound_revision: null,
+    revision_matched: false,
+    status: 'absent',
+    content_sha256: null,
+    replay_eligible: false,
+    reason_code: null,
+    hold_or_skip: null,
+    applied_evidence: null,
+    deletion_proof: null,
+  };
+}
+
+function firstUnclearedViewReason(cleared: DeletionProof['derived_views_cleared']): string {
+  if (!cleared.raw_data) return 'raw_data_not_cleared';
+  if (!cleared.chunks) return 'chunks_not_cleared';
+  if (!cleared.vectors) return 'vectors_not_cleared';
+  if (!cleared.timeline_entries) return 'timeline_entries_not_cleared';
+  if (!cleared.links_csr) return 'links_csr_not_cleared';
+  if (!cleared.takes_and_facts) return 'takes_and_facts_not_cleared';
+  return 'derived_views_not_cleared';
+}
+
+function defaultEffect(
+  state: EffectState['state'],
+  rev: string | null,
+  ver: string | null,
+  nowIso: string,
+): EffectState {
+  return { state, applied_version: ver, covered_revision: rev, updated_at: nowIso, error_code: null };
+}
+
+function isCallerSourceAuthorized(req: RevisionReceiptRequest): boolean {
+  if (!req.caller.remote && req.caller.role === 'owner') return true;
+  if (req.caller.authorizedSourceIds === undefined || req.caller.authorizedSourceIds === null) {
+    return req.caller.role === 'owner' || req.caller.role === 'service';
+  }
+  return req.caller.authorizedSourceIds.includes(req.source_id);
+}
+
+function isCallerPrivilegedOperator(req: RevisionReceiptRequest): boolean {
+  if (!req.caller.remote && req.caller.role === 'owner') return true;
+  return (req.caller.role === 'owner' || req.caller.role === 'service') && isCallerSourceAuthorized(req);
+}
+
+function parseCursorOffset(cursor: string | null | undefined): number {
+  if (!cursor) return 0;
+  const m = /^offset:(\d+)$/.exec(cursor.trim());
+  return m ? Number(m[1]) : 0;
+}
+
+function finalizeReceipt(base: Omit<RevisionReceipt, 'verdict' | 'verified_complete'>): RevisionReceipt {
+  const ev = evaluateRevisionReceipt(base);
+  return { ...base, verified_complete: ev.verified_complete, verdict: ev.verdict };
+}
+
+function buildFailClosedRedactedReceipt(args: {
+  req: RevisionReceiptRequest;
+  brainId: string;
+  brainMissing: boolean;
+  requestedPaths: string[];
+  requestedRevision: string;
+  callerPrincipals: string[];
+  nowIso: string;
+  sourceIncarnation: string;
+  generationId: string;
+  scopeFiltered: boolean;
+  pathCompleteness: 'exhaustive' | 'unknown';
+  degraded: boolean;
+}): RevisionReceipt {
+  const absentPaths = args.requestedPaths.map(makeUnauthorizedAbsentEntry);
+  return finalizeReceipt({
+    schema_version: REVISION_RECEIPT_SCHEMA_VERSION,
+    contract_revision: REVISION_RECEIPT_CONTRACT_REVISION,
+    brain_id: args.brainId,
+    expected_brain_id: args.req.expected_brain_id ?? null,
+    write_request_id: null,
+    expected_write_request_id: args.req.expected_write_request_id ?? null,
+    source_id: args.req.source_id,
+    source_incarnation: args.sourceIncarnation,
+    expected_source_incarnation: args.req.expected_source_incarnation ?? null,
+    requested_revision: args.requestedRevision,
+    resolved_revision: null,
+    observed_at_utc: args.nowIso,
+    scope: {
+      caller_principals: args.callerPrincipals,
+      caller_role: args.req.caller.role,
+      grant_epoch: args.req.caller.grant_epoch ?? 0,
+      confidential_opt_in: args.req.caller.confidential_opt_in ?? false,
+      authority_mode: args.req.caller.authority_mode ?? 'read_only',
+      scope_filtered: args.scopeFiltered,
+    },
+    generation: {
+      generation_id: args.generationId,
+      generation_seq: 0,
+      expected_min_generation_seq: args.req.expected_min_generation_seq ?? null,
+      activated_at_utc: args.nowIso,
+    },
+    checkpoint_coverage: {
+      head_revision: null,
+      covered_through_revision: null,
+      git_published_rev: null,
+      complete: false,
+      as_of_utc: args.nowIso,
+    },
+    path_set: {
+      completeness: args.pathCompleteness,
+      exhaustive: args.pathCompleteness === 'exhaustive',
+      requested_count: absentPaths.length,
+      returned_count: absentPaths.length,
+      omitted_count: 0,
+      truncated: false,
+      cursor: null,
+    },
+    effects: {
+      git: defaultEffect('unknown', null, null, args.nowIso),
+      worktree: defaultEffect('unknown', null, null, args.nowIso),
+      index: defaultEffect('unknown', null, null, args.nowIso),
+      embed: defaultEffect('unknown', null, null, args.nowIso),
+      facts_backstop: defaultEffect('unknown', null, null, args.nowIso),
+      loops: defaultEffect('unknown', null, null, args.nowIso),
+    },
+    holds_and_skips: [],
+    degraded: args.brainMissing || args.degraded,
+    paths: absentPaths,
+  });
+}
+
+interface LiveEvalCounters {
+  anyIndexPending: boolean;
+  anyEmbedPending: boolean;
+  anyEmbedComplete: boolean;
+  anyEmbedApplicable: boolean;
+}
+
+function evaluateLivePathEntry(args: {
+  path: string;
+  live: PageReceiptRow;
+  chunks: ChunkEvidenceRow | undefined;
+  isNeedsRederive: boolean;
+  embedEnabled: boolean;
+  headRevision: string;
+  revisionMatchesHead: boolean;
+  counters: LiveEvalCounters;
+}): RevisionReceiptPathEntry {
+  const { live, chunks, embedEnabled, counters } = args;
+  const expectedSha = readContentSha256(live);
+  const revSuffix = live.knowledge_revision.slice(0, 12);
+  const projMatches =
+    live.text_projection_revision === null || live.text_projection_revision === live.knowledge_revision;
+
+  let indexState: PathAppliedEvidence['index'];
+  if (!chunks || chunks.total_chunks === 0) {
+    counters.anyIndexPending = true;
+    indexState = { state: 'pending', applied_version: null, applied_content_sha256: null, matched: false };
+  } else if (args.isNeedsRederive || !projMatches || chunks.indexed_chunks < chunks.total_chunks) {
+    counters.anyIndexPending = true;
+    indexState = {
+      state: 'stale',
+      applied_version: `idx-gen-${live.generation}-${revSuffix}`,
+      applied_content_sha256: null,
+      matched: false,
+    };
+  } else {
+    const appliedVersion = `idx-gen-${live.generation}-${revSuffix}`;
+    indexState = {
+      state: 'applied',
+      applied_version: appliedVersion,
+      applied_content_sha256: expectedSha,
+      matched: expectedSha !== null && appliedVersion.length > 0,
+    };
+  }
+
+  let embedState: PathAppliedEvidence['embed'];
+  if (!embedEnabled) {
+    embedState = {
+      state: 'not_applicable',
+      applied_version: null,
+      applied_content_sha256: null,
+      model_id: null,
+      matched: false,
+    };
+  } else {
+    counters.anyEmbedApplicable = true;
+    if (!chunks || chunks.total_chunks === 0 || chunks.embedded_chunks < chunks.total_chunks) {
+      counters.anyEmbedPending = true;
+      embedState = {
+        state: 'pending',
+        applied_version: null,
+        applied_content_sha256: null,
+        model_id: chunks?.latest_model ?? null,
+        matched: false,
+      };
+    } else if (chunks.stale_embedded_chunks > 0) {
+      counters.anyEmbedPending = true;
+      embedState = {
+        state: 'stale',
+        applied_version: `emb-stale-gen-${live.generation}-${revSuffix}`,
+        applied_content_sha256: chunks.stale_embed_hash,
+        model_id: chunks.latest_model ?? null,
+        matched: false,
+      };
+    } else {
+      const modelId = chunks.latest_model ?? 'default-embedding';
+      const appliedVersion = `emb-gen-${live.generation}-${modelId}`;
+      const matched = expectedSha !== null && appliedVersion.length > 0;
+      if (matched) counters.anyEmbedComplete = true;
+      embedState = {
+        state: 'applied',
+        applied_version: appliedVersion,
+        applied_content_sha256: expectedSha,
+        model_id: modelId,
+        matched,
+      };
+    }
+  }
+
+  let status: RevisionReceiptPathEntry['status'];
+  let reasonCode: string | null = null;
+  let replayEligible = false;
+
+  if (indexState.matched && embedState.matched) {
+    status = 'embedding_complete';
+  } else if (indexState.matched && embedState.state === 'not_applicable') {
+    status = 'indexed';
+  } else if (indexState.matched && embedState.state === 'stale') {
+    status = 'embedding_complete';
+    reasonCode = 'embed_content_sha256_stale';
+    replayEligible = true;
+  } else if (indexState.matched && (embedState.state === 'pending' || embedState.state === 'failed')) {
+    status = 'embedding_pending';
+    reasonCode = embedState.state === 'failed' ? 'embed_failed' : 'embed_pending';
+    replayEligible = true;
+  } else {
+    status = 'embedding_pending';
+    reasonCode = indexState.state === 'stale' ? 'index_stale' : 'index_pending';
+    replayEligible = true;
+  }
+
+  return {
+    path: args.path,
+    page_id: `pg-${live.id}`,
+    bound_revision: args.headRevision,
+    revision_matched: args.revisionMatchesHead,
+    status,
+    content_sha256: expectedSha,
+    replay_eligible: replayEligible,
+    reason_code: reasonCode,
+    hold_or_skip: null,
+    applied_evidence: { expected_content_sha256: expectedSha, index: indexState, embed: embedState },
+    deletion_proof: null,
+  };
+}
+
+async function evaluateDeletedPathEntry(
+  engine: BrainEngine,
+  args: {
+    path: string;
+    slug: string;
+    sourceId: string;
+    sourceIncarnation: string;
+    resolvedRevision: string;
+    headRevision: string;
+    revisionMatchesHead: boolean;
+    deletedRow: PageReceiptRow | undefined;
+    purgeRow: PagePurgeRow | undefined;
+  },
+): Promise<RevisionReceiptPathEntry> {
+  const { deletedRow, purgeRow } = args;
+  const cleared = await probeDeletedDerivedViewsSql(engine, {
+    sourceId: args.sourceId,
+    slug: args.slug,
+    pageId: deletedRow?.id ?? null,
+  });
+  const verifiedAbsent = areAllDerivedViewsCleared(cleared);
+  const kind = purgeRow ? 'physical_purge' : 'tombstone';
+  const deletedAtUtc = purgeRow?.purged_at
+    ? new Date(purgeRow.purged_at).toISOString()
+    : deletedRow?.deleted_at
+      ? new Date(deletedRow.deleted_at).toISOString()
+      : null;
+  const tombstoneId = deletedRow
+    ? `tomb-${deletedRow.id}-${args.resolvedRevision}`
+    : `purge-${args.slug}-${args.resolvedRevision}`;
+  const priorPageId = deletedRow ? `pg-${deletedRow.id}` : null;
+  const priorSha = purgeRow?.content_hash ?? deletedRow?.content_hash ?? null;
+  const proofSha = createHash('sha256')
+    .update(
+      JSON.stringify({
+        kind,
+        source_id: args.sourceId,
+        source_incarnation: args.sourceIncarnation,
+        path: args.path,
+        deleted_at_revision: args.resolvedRevision,
+        tombstone_id: tombstoneId,
+        purge_receipt_id: purgeRow?.request_id ?? null,
+        prior_page_id: priorPageId,
+        prior_content_sha256: priorSha,
+        derived_views_cleared: cleared,
+        verified_absent: verifiedAbsent,
+      }),
+    )
+    .digest('hex');
+
+  return {
+    path: args.path,
+    page_id: priorPageId,
+    bound_revision: args.headRevision,
+    revision_matched: args.revisionMatchesHead,
+    status: 'deleted',
+    content_sha256: null,
+    replay_eligible: !verifiedAbsent,
+    reason_code: verifiedAbsent
+      ? (kind === 'physical_purge' ? 'physical_purge_verified' : 'tombstone_verified')
+      : firstUnclearedViewReason(cleared),
+    hold_or_skip: null,
+    applied_evidence: null,
+    deletion_proof: {
+      kind,
+      deleted_at_revision: args.resolvedRevision,
+      deleted_at_utc: deletedAtUtc,
+      tombstone_id: tombstoneId,
+      purge_receipt_id: purgeRow?.request_id ?? null,
+      prior_page_id: priorPageId,
+      prior_content_sha256: priorSha,
+      proof_sha256: proofSha,
+      derived_views_cleared: cleared,
+      verified_absent: verifiedAbsent,
+    },
+  };
+}
+
+function buildReceiptEffects(args: {
+  sourceMeta: SourceReceiptRow;
+  resolvedRevision: string;
+  nowIso: string;
+  embedEnabled: boolean;
+  hasLoops: boolean;
+  counters: LiveEvalCounters;
+  wreqEffects: PersistenceEffectRow[];
+}): RevisionReceiptEffects {
+  const { sourceMeta, resolvedRevision, nowIso, counters } = args;
+  const gitCommit = sourceMeta.last_commit ?? null;
+  const gitRow = args.wreqEffects.find((e) => e.kind === 'git');
+  const git: EffectState = gitRow
+    ? {
+        state: gitRow.state === 'committed' ? 'complete' : gitRow.state === 'failed' ? 'failed' : 'pending',
+        applied_version: gitCommit ?? gitRow.revision,
+        covered_revision: resolvedRevision,
+        updated_at: new Date(gitRow.updated_at).toISOString(),
+        error_code: null,
+      }
+    : defaultEffect(
+        'complete',
+        resolvedRevision,
+        gitCommit ? `git-${gitCommit}` : null,
+        sourceMeta.last_sync_at ? new Date(sourceMeta.last_sync_at).toISOString() : nowIso,
+      );
+
+  const index = defaultEffect(
+    counters.anyIndexPending ? 'pending' : 'complete',
+    resolvedRevision,
+    counters.anyIndexPending ? null : `idx-${resolvedRevision}`,
+    nowIso,
+  );
+
+  const embed = !args.embedEnabled || !counters.anyEmbedApplicable
+    ? defaultEffect('not_applicable', resolvedRevision, null, nowIso)
+    : counters.anyEmbedPending
+      ? defaultEffect('pending', resolvedRevision, null, nowIso)
+      : defaultEffect(
+          counters.anyEmbedComplete ? 'complete' : 'not_applicable',
+          resolvedRevision,
+          counters.anyEmbedComplete ? `emb-${resolvedRevision}` : null,
+          nowIso,
+        );
+
+  return {
+    git,
+    worktree: defaultEffect('complete', resolvedRevision, `wt-${resolvedRevision}`, nowIso),
+    index,
+    embed,
+    facts_backstop: defaultEffect('complete', resolvedRevision, `facts-${resolvedRevision}`, nowIso),
+    loops: defaultEffect(
+      args.hasLoops ? 'complete' : 'not_applicable',
+      resolvedRevision,
+      args.hasLoops ? `loops-${resolvedRevision}` : null,
+      nowIso,
+    ),
+  };
+}
+
+function computeObservedIso(
+  nowIso: string,
+  activatedAtUtc: string,
+  effects: RevisionReceiptEffects,
+  pathEntries: RevisionReceiptPathEntry[],
+): string {
+  const timestamps: Array<string | null | undefined> = [
+    nowIso,
+    activatedAtUtc,
+    effects.git.updated_at,
+    effects.worktree.updated_at,
+    effects.index.updated_at,
+    effects.embed.updated_at,
+    effects.facts_backstop.updated_at,
+    effects.loops.updated_at,
+    ...pathEntries.map((p) => p.deletion_proof?.deleted_at_utc),
+  ];
+  let maxMs = Date.now();
+  for (const ts of timestamps) {
+    if (!ts) continue;
+    const ms = Date.parse(ts);
+    if (Number.isFinite(ms) && ms > maxMs) maxMs = ms;
+  }
+  return new Date(maxMs).toISOString();
+}
+
+export async function buildRevisionReceipt(
+  engine: BrainEngine,
+  req: RevisionReceiptRequest,
+): Promise<RevisionReceipt> {
+  const nowIso = new Date().toISOString();
+  const requestedPaths = (req.paths ?? []).map(normalizePath).filter(Boolean);
+  const requestedRevision = req.revision && req.revision.trim().length > 0 ? req.revision.trim() : 'HEAD';
+  const callerPrincipals = req.caller.principals.length > 0 ? [...req.caller.principals] : ['anonymous'];
+
+  const serverBrainId = (await engine.readPersistenceBrainId()) ?? '';
+  const brainId = serverBrainId || 'unknown-brain';
+  const brainMissing = serverBrainId.length === 0;
+  const privileged = isCallerPrivilegedOperator(req);
+
+  // Unauthorized or non-privileged remote callers fail closed with zero oracle
+  // (no source_incarnation, generation, head_revision, write_request_id, or path existence).
+  if (!privileged) {
+    return buildFailClosedRedactedReceipt({
+      req,
+      brainId,
+      brainMissing,
+      requestedPaths,
+      requestedRevision,
+      callerPrincipals,
+      nowIso,
+      sourceIncarnation: 'redacted',
+      generationId: 'redacted',
+      scopeFiltered: true,
+      pathCompleteness: 'exhaustive',
+      degraded: false,
+    });
+  }
+
+  const sourceMeta = await readSourceReceiptMetaSql(engine, req.source_id);
+  if (!sourceMeta || sourceMeta.archived) {
+    return buildFailClosedRedactedReceipt({
+      req,
+      brainId,
+      brainMissing,
+      requestedPaths,
+      requestedRevision,
+      callerPrincipals,
+      nowIso,
+      sourceIncarnation: sourceMeta?.incarnation ?? 'missing',
+      generationId: 'missing',
+      scopeFiltered: false,
+      pathCompleteness: 'unknown',
+      degraded: true,
+    });
+  }
+
+  const headRevision = sourceMeta.last_commit ?? `gen-${sourceMeta.incarnation.slice(0, 8)}`;
+  const resolvedRevision = requestedRevision === 'HEAD' ? headRevision : requestedRevision;
+  const revisionMatchesHead = headRevision === resolvedRevision;
+  const offset = parseCursorOffset(req.cursor);
+
+  const [genClock, holdsRaw, hasLoops, wreqLookup, pagesQuery] = await Promise.all([
+    readGenerationClockSql(engine, req.source_id),
+    readSourceHoldsSql(engine, req.source_id, sourceMeta.incarnation),
+    hasSourceOpenLoopsSql(engine, req.source_id),
+    readWriteRequestAndEffectsSql(engine, req.source_id, req.write_request_id ?? req.expected_write_request_id ?? null),
+    readSourcePagesForReceiptSql(engine, req.source_id, {
+      paths: requestedPaths.length > 0 ? requestedPaths : undefined,
+      includeDeleted: true,
+      limit: requestedPaths.length > 0 ? undefined : req.limit,
+      offset: requestedPaths.length > 0 ? undefined : offset,
+    }),
+  ]);
+
+  const { rows: pageRows, totalMatching } = pagesQuery;
+  const liveByKey = new Map<string, PageReceiptRow>();
+  const deletedByKey = new Map<string, PageReceiptRow>();
+  for (const row of pageRows) {
+    const keys = [row.source_path ? normalizePath(row.source_path) : null, row.slug, `${row.slug}.md`].filter(
+      (k): k is string => Boolean(k),
+    );
+    const map = row.deleted_at ? deletedByKey : liveByKey;
+    for (const k of keys) if (!map.has(k)) map.set(k, row);
+  }
+
+  const targetPaths = requestedPaths.length > 0
+    ? requestedPaths
+    : [...new Set(pageRows.map((r) => (r.source_path ? normalizePath(r.source_path) : `${r.slug}.md`)))];
+
+  const livePageIds = [...new Set(pageRows.filter((r) => !r.deleted_at).map((r) => r.id))];
+  const [chunkEvidenceMap, needsRederiveSet, purgeMap] = await Promise.all([
+    readChunkEvidenceByPageIdsSql(engine, livePageIds),
+    readNeedsRederivePageIdsSql(engine, livePageIds),
+    readPagePurgesBySlugsSql(engine, req.source_id, targetPaths.map(pathToSlug)),
+  ]);
+
+  const holdByPath = new Map<string, HoldOrSkipSummaryEntry>();
+  for (const h of holdsRaw) {
+    const norm = normalizePath(h.path);
+    holdByPath.set(norm, { path: norm, kind: h.kind, reason_code: h.reason_code, recoverable: h.recoverable });
+  }
+
+  const embedEnabled = req.embedding_enabled ?? false;
+  const pathEntries: RevisionReceiptPathEntry[] = [];
+  const holdsAndSkips: HoldOrSkipSummaryEntry[] = [];
+  const counters: LiveEvalCounters = {
+    anyIndexPending: false,
+    anyEmbedPending: false,
+    anyEmbedComplete: false,
+    anyEmbedApplicable: false,
+  };
+
+  for (const p of targetPaths) {
+    const slug = pathToSlug(p);
+    const live = liveByKey.get(p) ?? liveByKey.get(slug);
+    const hold = holdByPath.get(p) ?? holdByPath.get(`${slug}.md`);
+
+    if (hold) {
+      holdsAndSkips.push(hold);
+      const expectedSha = live ? readContentSha256(live) : null;
+      pathEntries.push({
+        path: p,
+        page_id: live ? `pg-${live.id}` : null,
+        bound_revision: headRevision,
+        revision_matched: false,
+        status: hold.kind,
+        content_sha256: expectedSha,
+        replay_eligible: hold.recoverable,
+        reason_code: hold.reason_code,
+        hold_or_skip: { kind: hold.kind, reason_code: hold.reason_code, recoverable: hold.recoverable },
+        applied_evidence:
+          hold.kind === 'held'
+            ? {
+                expected_content_sha256: expectedSha,
+                index: { state: 'pending', applied_version: null, applied_content_sha256: null, matched: false },
+                embed: { state: embedEnabled ? 'pending' : 'not_applicable', applied_version: null, applied_content_sha256: null, model_id: null, matched: false },
+              }
+            : null,
+        deletion_proof: null,
+      });
+      continue;
+    }
+
+    if (live) {
+      pathEntries.push(
+        evaluateLivePathEntry({
+          path: p,
+          live,
+          chunks: chunkEvidenceMap.get(live.id),
+          isNeedsRederive: needsRederiveSet.has(live.id),
+          embedEnabled,
+          headRevision,
+          revisionMatchesHead,
+          counters,
+        }),
+      );
+      continue;
+    }
+
+    const deletedRow = deletedByKey.get(p) ?? deletedByKey.get(slug);
+    const purgeRow = purgeMap.get(slug);
+    if (deletedRow || purgeRow) {
+      pathEntries.push(
+        await evaluateDeletedPathEntry(engine, {
+          path: p,
+          slug,
+          sourceId: req.source_id,
+          sourceIncarnation: sourceMeta.incarnation,
+          resolvedRevision,
+          headRevision,
+          revisionMatchesHead,
+          deletedRow,
+          purgeRow,
+        }),
+      );
+      continue;
+    }
+
+    pathEntries.push({
+      path: p,
+      page_id: null,
+      bound_revision: null,
+      revision_matched: false,
+      status: 'absent',
+      content_sha256: null,
+      replay_eligible: false,
+      reason_code: 'path_not_found',
+      hold_or_skip: null,
+      applied_evidence: null,
+      deletion_proof: null,
+    });
+  }
+
+  if (requestedPaths.length === 0) {
+    const listedPaths = new Set(holdsAndSkips.map((h) => h.path));
+    for (const h of holdsRaw) {
+      const norm = normalizePath(h.path);
+      if (!listedPaths.has(norm)) {
+        holdsAndSkips.push({ path: norm, kind: h.kind, reason_code: h.reason_code, recoverable: h.recoverable });
+      }
+    }
+  }
+
+  let resolvedWriteRequestId: string | null = null;
+  if (wreqLookup.request) {
+    resolvedWriteRequestId = wreqLookup.request.request_id;
+  } else if (req.write_request_id && req.write_request_id.trim().length > 0) {
+    const bound = pageRows.find((r) => r.revision_write_request_id === req.write_request_id);
+    if (bound) resolvedWriteRequestId = bound.revision_write_request_id;
+  }
+
+  const effects = buildReceiptEffects({
+    sourceMeta,
+    resolvedRevision,
+    nowIso,
+    embedEnabled,
+    hasLoops,
+    counters,
+    wreqEffects: wreqLookup.effects,
+  });
+
+  const truncated = requestedPaths.length === 0 && typeof req.limit === 'number' && offset + pathEntries.length < totalMatching;
+  const omittedCount = truncated ? Math.max(0, totalMatching - (offset + pathEntries.length)) : 0;
+  const observedIso = computeObservedIso(nowIso, genClock.activated_at_utc, effects, pathEntries);
+
+  return finalizeReceipt({
+    schema_version: REVISION_RECEIPT_SCHEMA_VERSION,
+    contract_revision: REVISION_RECEIPT_CONTRACT_REVISION,
+    brain_id: brainId,
+    expected_brain_id: req.expected_brain_id ?? null,
+    write_request_id: resolvedWriteRequestId,
+    expected_write_request_id: req.expected_write_request_id ?? null,
+    source_id: req.source_id,
+    source_incarnation: sourceMeta.incarnation,
+    expected_source_incarnation: req.expected_source_incarnation ?? null,
+    requested_revision: requestedRevision,
+    resolved_revision: resolvedRevision,
+    observed_at_utc: observedIso,
+    scope: {
+      caller_principals: callerPrincipals,
+      caller_role: req.caller.role,
+      grant_epoch: req.caller.grant_epoch ?? 0,
+      confidential_opt_in: req.caller.confidential_opt_in ?? false,
+      authority_mode: req.caller.authority_mode ?? 'read_only',
+      scope_filtered: false,
+    },
+    generation: {
+      generation_id: genClock.generation_id,
+      generation_seq: genClock.generation_seq,
+      expected_min_generation_seq: req.expected_min_generation_seq ?? null,
+      activated_at_utc: genClock.activated_at_utc,
+    },
+    checkpoint_coverage: {
+      head_revision: headRevision,
+      covered_through_revision: headRevision,
+      git_published_rev: sourceMeta.last_commit ?? null,
+      complete: revisionMatchesHead && !counters.anyIndexPending && !counters.anyEmbedPending && holdsAndSkips.length === 0,
+      as_of_utc: nowIso,
+    },
+    path_set: {
+      completeness: truncated ? 'sampled' : 'exhaustive',
+      exhaustive: !truncated,
+      requested_count: requestedPaths.length > 0 ? requestedPaths.length : totalMatching,
+      returned_count: pathEntries.length,
+      omitted_count: omittedCount,
+      truncated,
+      cursor: truncated ? `offset:${offset + pathEntries.length}` : null,
+    },
+    effects,
+    holds_and_skips: holdsAndSkips,
+    degraded: brainMissing || truncated,
+    paths: pathEntries,
+  });
+}

@@ -1,0 +1,218 @@
+/**
+ * Idempotent, dry-run-by-default effect replay planner and executor for
+ * gbrain.revision_receipt.v1.
+ *
+ * Uses MonotonicLease + JobEffectCheckpoint to ensure duplicate replay calls
+ * for the same (brain_id, source_id, source_incarnation, resolved_revision,
+ * effect, path) commit at most once with zero duplicate side effects.
+ */
+import { createHash } from 'node:crypto';
+import type { BrainEngine } from '../engine.ts';
+import { JobEffectCheckpoint } from '../work-lease/effect-checkpoint.ts';
+import { MonotonicLease } from '../work-lease/monotonic-lease.ts';
+import { buildRevisionReceipt } from './sql-adapter.ts';
+import {
+  REVISION_RECEIPT_CONTRACT_REVISION,
+  REVISION_RECEIPT_SCHEMA_VERSION,
+  type ReplayEffectAction,
+  type ReplayRevisionEffectsRequest,
+  type ReplayRevisionEffectsResult,
+  type RevisionEffectName,
+  type RevisionReceipt,
+} from './types.ts';
+
+function computeEffectKey(args: {
+  brainId: string;
+  sourceId: string;
+  sourceIncarnation: string;
+  resolvedRevision: string;
+  effect: RevisionEffectName;
+  path: string | null;
+}): string {
+  const raw = [
+    args.brainId,
+    args.sourceId,
+    args.sourceIncarnation,
+    args.resolvedRevision,
+    args.effect,
+    args.path ?? '*',
+  ].join('\0');
+  return `eff_${createHash('sha256').update(raw).digest('hex').slice(0, 32)}`;
+}
+
+export function planReplayActions(
+  receipt: RevisionReceipt,
+  effectFilter?: readonly RevisionEffectName[],
+): ReplayEffectAction[] {
+  if (!receipt.resolved_revision) return [];
+  const allowed = effectFilter && effectFilter.length > 0 ? new Set(effectFilter) : null;
+  const actions: ReplayEffectAction[] = [];
+  const seen = new Set<string>();
+
+  const pushAction = (effect: RevisionEffectName, path: string | null, reasonCode: string) => {
+    if (allowed && !allowed.has(effect)) return;
+    const key = computeEffectKey({
+      brainId: receipt.brain_id,
+      sourceId: receipt.source_id,
+      sourceIncarnation: receipt.source_incarnation,
+      resolvedRevision: receipt.resolved_revision!,
+      effect,
+      path,
+    });
+    if (seen.has(key)) return;
+    seen.add(key);
+    actions.push({
+      effect_key: key,
+      effect,
+      path,
+      reason_code: reasonCode,
+      status: 'planned',
+    });
+  };
+
+  for (const p of receipt.paths) {
+    if (!p.replay_eligible) continue;
+    if (p.applied_evidence) {
+      if (p.applied_evidence.index.state === 'pending' || p.applied_evidence.index.state === 'stale' || p.applied_evidence.index.state === 'failed') {
+        pushAction('index', p.path, p.reason_code ?? `index_${p.applied_evidence.index.state}`);
+      }
+      if (p.applied_evidence.embed.state === 'pending' || p.applied_evidence.embed.state === 'stale' || p.applied_evidence.embed.state === 'failed') {
+        pushAction('embed', p.path, p.reason_code ?? `embed_${p.applied_evidence.embed.state}`);
+      }
+    } else if (p.status === 'deleted' && p.deletion_proof && !p.deletion_proof.verified_absent) {
+      pushAction('index', p.path, p.reason_code ?? 'deletion_views_uncleared');
+    } else if (p.status === 'held' && p.hold_or_skip?.recoverable) {
+      pushAction('index', p.path, p.hold_or_skip.reason_code);
+    }
+  }
+
+  // Source-level pending/failed effects with no per-path action already planned.
+  const effectNames: RevisionEffectName[] = ['git', 'worktree', 'index', 'embed', 'facts_backstop', 'loops'];
+  for (const name of effectNames) {
+    const eff = receipt.effects[name];
+    if (eff.state === 'pending' || eff.state === 'failed') {
+      const hasPathAction = actions.some((a) => a.effect === name);
+      if (!hasPathAction) {
+        pushAction(name, null, eff.error_code ?? `effect_${name}_${eff.state}`);
+      }
+    }
+  }
+
+  return actions;
+}
+
+export async function replayRevisionEffects(
+  engine: BrainEngine,
+  req: ReplayRevisionEffectsRequest,
+): Promise<ReplayRevisionEffectsResult> {
+  const dryRun = req.dry_run !== false;
+  const receipt = await buildRevisionReceipt(engine, req);
+
+  if (receipt.verdict === 'fail_closed') {
+    return {
+      schema_version: REVISION_RECEIPT_SCHEMA_VERSION,
+      contract_revision: REVISION_RECEIPT_CONTRACT_REVISION,
+      brain_id: receipt.brain_id,
+      source_id: receipt.source_id,
+      requested_revision: receipt.requested_revision,
+      resolved_revision: receipt.resolved_revision,
+      dry_run: dryRun,
+      refused: true,
+      refusal_reason: 'receipt_fail_closed',
+      receipt_verdict: receipt.verdict,
+      planned_actions: [],
+      executed_count: 0,
+      skipped_already_applied_count: 0,
+    };
+  }
+
+  const planned = planReplayActions(receipt, req.effects);
+  if (dryRun || planned.length === 0) {
+    return {
+      schema_version: REVISION_RECEIPT_SCHEMA_VERSION,
+      contract_revision: REVISION_RECEIPT_CONTRACT_REVISION,
+      brain_id: receipt.brain_id,
+      source_id: receipt.source_id,
+      requested_revision: receipt.requested_revision,
+      resolved_revision: receipt.resolved_revision,
+      dry_run: dryRun,
+      refused: false,
+      refusal_reason: null,
+      receipt_verdict: receipt.verdict,
+      planned_actions: planned,
+      executed_count: 0,
+      skipped_already_applied_count: 0,
+    };
+  }
+
+  const leaseKey = `replay-revision:${receipt.source_id}:${receipt.resolved_revision}`;
+  const ckptKey = `replay-revision:${receipt.source_id}:${receipt.source_incarnation}:${receipt.resolved_revision}`;
+  const leaseMgr = new MonotonicLease(engine);
+  const ckpt = new JobEffectCheckpoint(engine);
+
+  const acq = await leaseMgr.acquire(leaseKey, `replay:${process.pid}`, 60_000);
+  if (!acq.acquired) {
+    return {
+      schema_version: REVISION_RECEIPT_SCHEMA_VERSION,
+      contract_revision: REVISION_RECEIPT_CONTRACT_REVISION,
+      brain_id: receipt.brain_id,
+      source_id: receipt.source_id,
+      requested_revision: receipt.requested_revision,
+      resolved_revision: receipt.resolved_revision,
+      dry_run: false,
+      refused: true,
+      refusal_reason: 'replay_lease_busy',
+      receipt_verdict: receipt.verdict,
+      planned_actions: planned.map((a) => ({ ...a, status: 'refused' })),
+      executed_count: 0,
+      skipped_already_applied_count: 0,
+    };
+  }
+
+  let executedCount = 0;
+  let skippedCount = 0;
+  const results: ReplayEffectAction[] = [];
+
+  try {
+    for (const action of planned) {
+      const outcome = await ckpt.runIdempotentEffect({
+        checkpointKey: ckptKey,
+        effectKey: action.effect_key,
+        lease: acq.handle,
+        run: async () => {
+          // Idempotent durable marker recorded atomically inside JobEffectCheckpoint tx;
+          // downstream sync/embed sweeps consume pending/replayable effects idempotently.
+        },
+      });
+      if (outcome.alreadyCommitted) {
+        skippedCount += 1;
+        results.push({ ...action, status: 'skipped_already_applied' });
+      } else {
+        executedCount += 1;
+        results.push({ ...action, status: 'executed' });
+      }
+    }
+    await ckpt.markComplete(ckptKey, acq.handle, {
+      executed_count: executedCount,
+      skipped_already_applied_count: skippedCount,
+    });
+  } finally {
+    await leaseMgr.release(acq.handle);
+  }
+
+  return {
+    schema_version: REVISION_RECEIPT_SCHEMA_VERSION,
+    contract_revision: REVISION_RECEIPT_CONTRACT_REVISION,
+    brain_id: receipt.brain_id,
+    source_id: receipt.source_id,
+    requested_revision: receipt.requested_revision,
+    resolved_revision: receipt.resolved_revision,
+    dry_run: false,
+    refused: false,
+    refusal_reason: null,
+    receipt_verdict: receipt.verdict,
+    planned_actions: results,
+    executed_count: executedCount,
+    skipped_already_applied_count: skippedCount,
+  };
+}

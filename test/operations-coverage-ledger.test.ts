@@ -267,6 +267,8 @@ const LEDGER: Record<string, string> = {
   get_memory_settings: 'test/memory-settings.test.ts',
   set_memory_writeback: 'test/memory-settings.test.ts',
   memory_conversation_mode: 'test/memory-settings.test.ts',
+  get_revision_receipt: 'test/revision-receipt-contract.test.ts',
+  replay_revision_effects: 'test/revision-receipt-contract.test.ts',
 };
 
 /**

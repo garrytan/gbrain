@@ -65,6 +65,7 @@ export const OP_WRITE_INFERENCE: Readonly<Record<string, WriteInference>> = {
   sync_brain_skills: 'non_content', leave_brain: 'non_content',
   submit_job: 'non_content', cancel_job: 'non_content', retry_job: 'non_content',
   pause_job: 'non_content', resume_job: 'non_content', replay_job: 'non_content',
+  replay_revision_effects: 'non_content',
   send_job_message: 'non_content', sources_add: 'non_content', sources_remove: 'non_content',
   request_tools: 'non_content', code_traversal_cache_clear: 'non_content',
   migrate_embeddings: 'non_content', schema_apply_mutations: 'non_content',

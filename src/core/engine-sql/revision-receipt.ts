@@ -1,0 +1,432 @@
+/**
+ * SQL read primitives for Revision Delivery Receipt v1.2 (engine-sql module).
+ * Zero schema migrations: probes existing pages, sources, content_chunks,
+ * timeline_entries, links, takes, facts, raw_data, page_purges, op_checkpoints,
+ * write_gate_holds, persistence_requests, persistence_effects, page_generation_clock,
+ * derived_generations, needs_rederive, and open_loops tables.
+ */
+import type { BrainEngine } from '../engine.ts';
+import type { DerivedViewsCleared } from '../receipts/types.ts';
+import { chunkGenerationFilter } from '../search/safe-chunks.ts';
+import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
+
+export interface SourceReceiptRow {
+  id: string;
+  incarnation: string;
+  last_commit: string | null;
+  last_sync_at: string | null;
+  archived: boolean;
+  config: Record<string, unknown> | null;
+}
+
+export interface PageReceiptRow {
+  id: number;
+  source_id: string;
+  slug: string;
+  source_path: string | null;
+  content_hash: string | null;
+  generation: string | number;
+  knowledge_revision: string;
+  text_projection_revision: string | null;
+  revision_write_request_id: string | null;
+  deleted_at: string | null;
+  updated_at: string;
+  links_extracted_at: string | null;
+}
+
+export interface ChunkEvidenceRow {
+  page_id: number;
+  total_chunks: number;
+  indexed_chunks: number;
+  embedded_chunks: number;
+  stale_embedded_chunks: number;
+  latest_model: string | null;
+  latest_embedded_at: string | null;
+  latest_chunk_at: string | null;
+  stale_embed_hash: string | null;
+}
+
+export interface PagePurgeRow {
+  slug: string;
+  content_hash: string;
+  request_id: string | null;
+  purged_at: string;
+}
+
+export interface WriteRequestReceiptRow {
+  id: string;
+  request_id: string;
+  source_id: string;
+  source_incarnation: string;
+  slug: string;
+  state: string;
+  error_code: string | null;
+  updated_at: string;
+}
+
+export interface PersistenceEffectRow {
+  kind: string;
+  state: string;
+  revision: string | null;
+  updated_at: string;
+}
+
+export interface SyncHoldRecordRow {
+  path: string;
+  reason_code: string;
+  kind: 'held' | 'skipped';
+  recoverable: boolean;
+}
+
+export interface GenerationClockRow {
+  generation_id: string;
+  generation_seq: number;
+  activated_at_utc: string;
+}
+
+function normalizePathToSlugCandidates(rawPath: string): { normalizedPath: string; slugCandidate: string } {
+  const normalizedPath = rawPath.replace(/\\/g, '/').replace(/^\/+/, '').trim();
+  const slugCandidate = normalizedPath.replace(/\.md$/i, '');
+  return { normalizedPath, slugCandidate };
+}
+
+export async function readSourceReceiptMetaSql(
+  engine: BrainEngine,
+  sourceId: string,
+): Promise<SourceReceiptRow | null> {
+  const [row] = await engine.executeRaw<SourceReceiptRow>(
+    `SELECT id, incarnation::text AS incarnation, last_commit, last_sync_at::text AS last_sync_at, archived, config
+     FROM sources WHERE id = $1`,
+    [sourceId],
+  );
+  return row ?? null;
+}
+
+export async function readGenerationClockSql(
+  engine: BrainEngine,
+  sourceId: string,
+): Promise<GenerationClockRow> {
+  const [dg] = await engine.executeRaw<{ id: string; generation: number; updated_at: string }>(
+    `SELECT id::text AS id, generation, updated_at::text AS updated_at
+     FROM derived_generations
+     WHERE source_id = $1 AND state = 'live'
+     ORDER BY generation DESC, updated_at DESC
+     LIMIT 1`,
+    [sourceId],
+  );
+  if (dg) {
+    return {
+      generation_id: `gen-${sourceId}-${dg.id}`,
+      generation_seq: Number(dg.generation),
+      activated_at_utc: new Date(dg.updated_at).toISOString(),
+    };
+  }
+  const [clock] = await engine.executeRaw<{ value: string | number }>(
+    `SELECT value FROM page_generation_clock LIMIT 1`,
+  );
+  const seq = clock ? Number(clock.value) : 0;
+  return {
+    generation_id: `gen-${sourceId}-${seq}`,
+    generation_seq: Number.isFinite(seq) ? seq : 0,
+    activated_at_utc: new Date().toISOString(),
+  };
+}
+
+/**
+ * Static parameterized page metadata query for authorized callers.
+ * Reads only identity/hash/revision columns (never whole page bodies, so segmented pages never throw).
+ */
+export async function readSourcePagesForReceiptSql(
+  engine: BrainEngine,
+  sourceId: string,
+  opts: {
+    paths?: string[];
+    includeDeleted: boolean;
+    limit?: number;
+    offset?: number;
+  },
+): Promise<{ rows: PageReceiptRow[]; totalMatching: number }> {
+  let pathList: string[] | null = null;
+  let slugList: string[] | null = null;
+  if (opts.paths && opts.paths.length > 0) {
+    const pathSet = new Set<string>();
+    const slugSet = new Set<string>();
+    for (const raw of opts.paths) {
+      const { normalizedPath, slugCandidate } = normalizePathToSlugCandidates(raw);
+      pathSet.add(normalizedPath);
+      slugSet.add(slugCandidate);
+    }
+    pathList = [...pathSet];
+    slugList = [...slugSet];
+  }
+
+  const [cntRow] = await engine.executeRaw<{ cnt: string }>(
+    `SELECT count(*)::text AS cnt
+     FROM pages p
+     WHERE p.source_id = $1
+       AND ($2::boolean OR p.deleted_at IS NULL)
+       AND ($3::text[] IS NULL OR p.source_path = ANY($3::text[]) OR p.slug = ANY($4::text[]))`,
+    [sourceId, opts.includeDeleted, pathList, slugList],
+  );
+  const totalMatching = Number(cntRow?.cnt ?? 0);
+
+  const rowLimit = typeof opts.limit === 'number' && opts.limit > 0 ? opts.limit : null;
+  const rowOffset = typeof opts.offset === 'number' && opts.offset > 0 ? opts.offset : 0;
+
+  const rows = await engine.executeRaw<PageReceiptRow>(
+    `SELECT p.id, p.source_id, p.slug, p.source_path, p.content_hash, p.generation,
+            p.knowledge_revision::text AS knowledge_revision,
+            p.text_projection_revision::text AS text_projection_revision,
+            p.revision_write_request_id::text AS revision_write_request_id,
+            p.deleted_at::text AS deleted_at,
+            p.updated_at::text AS updated_at,
+            p.links_extracted_at::text AS links_extracted_at
+     FROM pages p
+     WHERE p.source_id = $1
+       AND ($2::boolean OR p.deleted_at IS NULL)
+       AND ($3::text[] IS NULL OR p.source_path = ANY($3::text[]) OR p.slug = ANY($4::text[]))
+     ORDER BY COALESCE(p.source_path, p.slug) ASC, p.id ASC
+     LIMIT $5 OFFSET $6`,
+    [sourceId, opts.includeDeleted, pathList, slugList, rowLimit, rowOffset],
+  );
+
+  return { rows, totalMatching };
+}
+
+export async function readChunkEvidenceByPageIdsSql(
+  engine: BrainEngine,
+  pageIds: number[],
+): Promise<Map<number, ChunkEvidenceRow>> {
+  const out = new Map<number, ChunkEvidenceRow>();
+  if (pageIds.length === 0) return out;
+  const q = renderFragment(sqlFragment`SELECT cc.page_id,
+            count(*)::text AS total_chunks,
+            count(*) FILTER (WHERE cc.search_vector IS NOT NULL)::text AS indexed_chunks,
+            count(*) FILTER (WHERE cc.embedding IS NOT NULL OR cc.embedding_image IS NOT NULL OR cc.embedding_multimodal IS NOT NULL)::text AS embedded_chunks,
+            count(*) FILTER (
+              WHERE (cc.embedding IS NOT NULL OR cc.embedding_image IS NOT NULL OR cc.embedding_multimodal IS NOT NULL)
+                AND cc.embedded_text_hash IS NOT NULL
+                AND cc.embedded_text_hash <> md5(cc.chunk_text)
+            )::text AS stale_embedded_chunks,
+            max(cc.model) AS latest_model,
+            max(cc.embedded_at)::text AS latest_embedded_at,
+            max(cc.created_at)::text AS latest_chunk_at,
+            min(cc.embedded_text_hash) FILTER (
+              WHERE cc.embedded_text_hash IS NOT NULL AND cc.embedded_text_hash <> md5(cc.chunk_text)
+            ) AS stale_embed_hash
+     FROM content_chunks cc
+     JOIN pages p ON p.id = cc.page_id
+     WHERE cc.page_id = ANY(${pageIds}::int[])
+       AND ${trustedSql(chunkGenerationFilter('p', 'cc'))}
+     GROUP BY cc.page_id`);
+  const rows = await engine.executeRaw<{
+    page_id: number;
+    total_chunks: string;
+    indexed_chunks: string;
+    embedded_chunks: string;
+    stale_embedded_chunks: string;
+    latest_model: string | null;
+    latest_embedded_at: string | null;
+    latest_chunk_at: string | null;
+    stale_embed_hash: string | null;
+  }>(q.text, q.params);
+  for (const r of rows) {
+    out.set(Number(r.page_id), {
+      page_id: Number(r.page_id),
+      total_chunks: Number(r.total_chunks),
+      indexed_chunks: Number(r.indexed_chunks),
+      embedded_chunks: Number(r.embedded_chunks),
+      stale_embedded_chunks: Number(r.stale_embedded_chunks),
+      latest_model: r.latest_model ?? null,
+      latest_embedded_at: r.latest_embedded_at ?? null,
+      latest_chunk_at: r.latest_chunk_at ?? null,
+      stale_embed_hash: r.stale_embed_hash ?? null,
+    });
+  }
+  return out;
+}
+
+export async function readNeedsRederivePageIdsSql(
+  engine: BrainEngine,
+  pageIds: number[],
+): Promise<Set<number>> {
+  const out = new Set<number>();
+  if (pageIds.length === 0) return out;
+  const rows = await engine.executeRaw<{ derived_id: string }>(
+    `SELECT derived_id FROM needs_rederive WHERE derived_table = 'pages' AND derived_id = ANY($1::text[])`,
+    [pageIds.map(String)],
+  );
+  for (const r of rows) out.add(Number(r.derived_id));
+  return out;
+}
+
+export async function readPagePurgesBySlugsSql(
+  engine: BrainEngine,
+  sourceId: string,
+  slugs: string[],
+): Promise<Map<string, PagePurgeRow>> {
+  const out = new Map<string, PagePurgeRow>();
+  if (slugs.length === 0) return out;
+  const rows = await engine.executeRaw<PagePurgeRow>(
+    `SELECT slug, content_hash, request_id::text AS request_id, purged_at::text AS purged_at
+     FROM page_purges
+     WHERE source_id = $1 AND slug = ANY($2::text[])
+     ORDER BY purged_at DESC`,
+    [sourceId, slugs],
+  );
+  for (const r of rows) {
+    if (!out.has(r.slug)) out.set(r.slug, r);
+  }
+  return out;
+}
+
+/**
+ * Probe ALL SIX derived view tables for a deleted/purged page so deletion_proof
+ * carries positive clearance evidence (chunks, timeline_entries, links_csr,
+ * vectors, takes_and_facts, raw_data).
+ */
+export async function probeDeletedDerivedViewsSql(
+  engine: BrainEngine,
+  args: { sourceId: string; slug: string; pageId: number | null },
+): Promise<DerivedViewsCleared> {
+  let chunks = true;
+  let vectors = true;
+  let timelineEntries = true;
+  let linksCsr = true;
+  let takesClear = true;
+  let factsClear = true;
+  let rawData = true;
+
+  if (args.pageId !== null) {
+    const [chunkRow, tlRow, linkRow, takeRow, rawRow] = await Promise.all([
+      engine.executeRaw<{ total: string; vecs: string }>(
+        `-- chunk-visibility-ok: deletion proof must verify zero surviving rows across every generation (including staged/retired)
+         SELECT count(*)::text AS total,
+                count(*) FILTER (WHERE embedding IS NOT NULL OR embedding_image IS NOT NULL OR embedding_multimodal IS NOT NULL)::text AS vecs
+         FROM content_chunks WHERE page_id = $1`,
+        [args.pageId],
+      ),
+      engine.executeRaw<{ cnt: string }>(
+        `SELECT count(*)::text AS cnt FROM timeline_entries WHERE page_id = $1 OR event_page_id = $1`,
+        [args.pageId],
+      ),
+      engine.executeRaw<{ cnt: string }>(
+        `SELECT count(*)::text AS cnt FROM links WHERE from_page_id = $1 OR to_page_id = $1 OR origin_page_id = $1`,
+        [args.pageId],
+      ),
+      engine.executeRaw<{ cnt: string }>(
+        `SELECT count(*)::text AS cnt FROM takes WHERE page_id = $1`,
+        [args.pageId],
+      ),
+      engine.executeRaw<{ cnt: string }>(
+        `SELECT count(*)::text AS cnt FROM raw_data WHERE page_id = $1`,
+        [args.pageId],
+      ),
+    ]);
+    chunks = Number(chunkRow[0]?.total ?? 0) === 0;
+    vectors = Number(chunkRow[0]?.vecs ?? 0) === 0;
+    timelineEntries = Number(tlRow[0]?.cnt ?? 0) === 0;
+    linksCsr = Number(linkRow[0]?.cnt ?? 0) === 0;
+    takesClear = Number(takeRow[0]?.cnt ?? 0) === 0;
+    rawData = Number(rawRow[0]?.cnt ?? 0) === 0;
+  }
+
+  const [factRow] = await engine.executeRaw<{ cnt: string }>(
+    `SELECT count(*)::text AS cnt FROM facts
+     WHERE source_id = $1 AND (entity_slug = $2 OR source_markdown_slug = $2) AND expired_at IS NULL`,
+    [args.sourceId, args.slug],
+  );
+  factsClear = Number(factRow?.cnt ?? 0) === 0;
+
+  return {
+    chunks,
+    timeline_entries: timelineEntries,
+    links_csr: linksCsr,
+    vectors,
+    takes_and_facts: takesClear && factsClear,
+    raw_data: rawData,
+  };
+}
+
+export async function readSourceHoldsSql(
+  engine: BrainEngine,
+  sourceId: string,
+  sourceIncarnation: string,
+): Promise<SyncHoldRecordRow[]> {
+  const out: SyncHoldRecordRow[] = [];
+  const [syncHolds, gateHolds] = await Promise.all([
+    engine.executeRaw<{ record: Record<string, unknown> }>(
+      `SELECT completed_keys->0 AS record FROM op_checkpoints
+       WHERE op = 'sync-hold'
+         AND completed_keys->0->>'source_id' = $1
+         AND completed_keys->0->>'incarnation' = $2`,
+      [sourceId, sourceIncarnation],
+    ),
+    engine.executeRaw<{ slug: string; reason_families: string[] | null }>(
+      `SELECT slug, reason_families FROM write_gate_holds
+       WHERE source_id = $1 AND status = 'held'`,
+      [sourceId],
+    ),
+  ]);
+
+  for (const row of syncHolds) {
+    const rec = row.record ?? {};
+    const path = typeof rec.path === 'string' ? rec.path : typeof rec.rel_path === 'string' ? rec.rel_path : '';
+    if (!path) continue;
+    const reason = typeof rec.reason === 'string' && rec.reason ? rec.reason : 'sync_hold';
+    const isSkip = reason.includes('skip') || reason.includes('binary');
+    out.push({
+      path,
+      kind: isSkip ? 'skipped' : 'held',
+      reason_code: reason,
+      recoverable: !isSkip,
+    });
+  }
+
+  for (const g of gateHolds) {
+    if (!g.slug) continue;
+    out.push({
+      path: g.slug.endsWith('.md') ? g.slug : `${g.slug}.md`,
+      kind: 'held',
+      reason_code: g.reason_families?.[0] ? `write_gate_${g.reason_families[0]}` : 'write_gate_hold',
+      recoverable: true,
+    });
+  }
+
+  return out;
+}
+
+export async function readWriteRequestAndEffectsSql(
+  engine: BrainEngine,
+  sourceId: string,
+  writeRequestId: string | null,
+): Promise<{ request: WriteRequestReceiptRow | null; effects: PersistenceEffectRow[] }> {
+  if (!writeRequestId) return { request: null, effects: [] };
+  const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(writeRequestId);
+  if (!isUuid) return { request: null, effects: [] };
+  const [req] = await engine.executeRaw<WriteRequestReceiptRow>(
+    `SELECT id::text AS id, request_id::text AS request_id, source_id,
+            source_incarnation::text AS source_incarnation, slug, state, error_code,
+            updated_at::text AS updated_at
+     FROM persistence_requests
+     WHERE source_id = $1 AND (request_id = $2::uuid OR id = $2::uuid)
+     LIMIT 1`,
+    [sourceId, writeRequestId],
+  );
+  if (!req) return { request: null, effects: [] };
+  const effects = await engine.executeRaw<PersistenceEffectRow>(
+    `SELECT kind, state, revision::text AS revision, updated_at::text AS updated_at
+     FROM persistence_effects
+     WHERE request_id = $1::uuid`,
+    [req.id],
+  );
+  return { request: req, effects };
+}
+
+export async function hasSourceOpenLoopsSql(engine: BrainEngine, sourceId: string): Promise<boolean> {
+  const [row] = await engine.executeRaw<{ ok: number }>(
+    `SELECT 1 AS ok FROM open_loops WHERE source_id = $1 LIMIT 1`,
+    [sourceId],
+  );
+  return row !== undefined;
+}

@@ -60,6 +60,7 @@ export interface MinionJob {
   // Stall detection
   stalled_counter: number;
   max_stalled: number;
+  claim_generation: number;
   lock_token: string | null;
   lock_until: Date | null;
 
@@ -359,6 +360,7 @@ export type ChildOutcome = 'complete' | 'failed' | 'dead' | 'cancelled' | 'timeo
 export interface ChildDoneMessage {
   type: 'child_done';
   child_id: number;
+  child_claim_generation?: number;
   job_name: string;
   result: unknown;
   /**
@@ -477,6 +479,7 @@ export function rowToMinionJob(row: Record<string, unknown>): MinionJob {
     backoff_jitter: row.backoff_jitter as number,
     stalled_counter: row.stalled_counter as number,
     max_stalled: row.max_stalled as number,
+    claim_generation: Number(row.claim_generation ?? 0),
     lock_token: (row.lock_token as string) || null,
     lock_until: row.lock_until ? new Date(row.lock_until as string) : null,
     delay_until: row.delay_until ? new Date(row.delay_until as string) : null,
