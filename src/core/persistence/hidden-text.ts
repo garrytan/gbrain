@@ -11,16 +11,18 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { loadFenceChunkOverlay } from '../eligibility/fence-overlay.ts';
+import { mergeHiddenFactRows } from '../import-hidden-rows.ts';
 import { sanitizeText } from '../batch-rows.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFenceFor } from '../facts-fence.ts';
 import { codeEndAt, protectedRegions, scanMarkdownCode } from '../fence-scan.ts';
-import { isSeparatorRow, parseRowCells } from '../fence-shared.ts';
+import { isSeparatorRow, parsePlainNumberCell, parseRowCells } from '../fence-shared.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
-import { opError } from '../ops/contract.ts';
+import { OperationError, opError } from '../ops/contract.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { bodyBlocks } from '../page-body/segment-blocks.ts';
 import { openSegmentedBody } from '../page-body/read-range.ts';
 import type { StoredRegion } from '../page-body/segmenter.ts';
+import type { BodyReplacement } from '../page-body/splice.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { projectPageText } from '../page-window/document.ts';
 import { markdownHead, segmentedMarkdownDocument, segmentedReadDocument } from '../page-window/segmented.ts';
@@ -28,8 +30,9 @@ import { PROTECTED_PAIRS, sanitizeRemoteBody } from '../remote-body.ts';
 import type { Page } from '../types.ts';
 import { storedAuthorityView } from './large-page-guard.ts';
 import type { WriteRequest } from './model.ts';
-import { authorizePageVisibility } from './page-visibility.ts';
+import { authorizePageVisibility, remoteFactsPreservationOptions } from './page-visibility.ts';
 import { preserveProtectedTakes } from './protected-takes.ts';
+import { storedBodyChunks } from './read-quote-guard.ts';
 
 type Sections = [truth: string, timeline: string];
 type WriterRow = Pick<WriteRequest, 'operation' | 'slug' | 'source_id' | 'authority' | 'intent'>;
@@ -43,9 +46,10 @@ function lineKey(line: string): string {
   const cells = parseRowCells(line);
   if (!cells) return line.trim().replace(/\s+/g, ' ');
   while (cells.length > 1 && cells.at(-1) === '') cells.pop();
-  return cells.map(cell => (/^\d+(\.\d+)?$/.test(cell) ? String(Number(cell)) : cell.replace(/\s+/g, ' '))).join(' | ');
+  return cells.map(cell => String(parsePlainNumberCell(cell) ?? cell.replace(/\s+/g, ' '))).join(' | ');
 }
-const keysOf = (text: string): string[] => text.split(/\r\n|\r|\n/).filter(line => /[^\s|:\-`~*_=#>]/.test(line)).map(lineKey);
+/** The lines of a text that say something, each marker on its own. */
+const keysOf = (text: string): string[] => text.replace(MARKERS, '\n$&\n').split(/\r\n|\r|\n/).filter(line => /[^\s|:\-`~*_=#>]/.test(line)).map(lineKey);
 
 /** The lines of a facts region a read can leave out; a region that does not parse is left out whole. */
 function hiddenRows(region: string, omit: ReadonlySet<number>): string[] {
@@ -70,14 +74,15 @@ function hiddenRows(region: string, omit: ReadonlySet<number>): string[] {
 /** One stretch of text a read can leave out. `marks` says of each marker in it whether readers skip it as quoted (q) or read it (r). */
 interface HiddenPiece { lines: string[]; marks: string; tail: boolean }
 
-function hiddenPieces(body: string, omit: ReadonlySet<number>, split: boolean): HiddenPiece[] {
+/** Only `edits` compare marks. `split` says which facts regions, by where they start, a segment cut splits: reads leave those out whole. */
+function hiddenPieces(body: string, omit: ReadonlySet<number>, edits: boolean, split: (start: number) => boolean = () => false): HiddenPiece[] {
   if (!body.includes('gbrain:')) return [];
   const { regions, truncatedAt } = protectedRegions(body, PROTECTED_PAIRS);
   const code = scanMarkdownCode(body);
-  const marks = (start: number, end: number) => Array.from(body.slice(start, end).matchAll(MARKERS), mark => (codeEndAt(code, start + mark.index) === -1 ? 'r' : 'q')).join('');
-  const pieces = regions.filter(region => region.pair === 0 && (split || !region.read)).map(({ start, end }) => {
+  const marks = (start: number, end: number) => !edits ? '' : Array.from(body.slice(start, end).matchAll(MARKERS), mark => (codeEndAt(code, start + mark.index) === -1 ? 'r' : 'q')).join('');
+  const pieces = regions.filter(region => region.pair === 0 && (!region.read || split(region.start))).map(({ start, end }) => {
     const text = body.slice(start, end);
-    return { lines: split ? keysOf(text) : hiddenRows(text, omit), marks: marks(start, end), tail: false };
+    return { lines: split(start) ? keysOf(text) : hiddenRows(text, omit), marks: marks(start, end), tail: false };
   }).filter(piece => piece.lines.length > 0);
   return truncatedAt === -1 ? pieces : [...pieces, { lines: keysOf(body.slice(truncatedAt)), marks: marks(truncatedAt, body.length), tail: true }];
 }
@@ -88,24 +93,14 @@ const tally = (keys: Iterable<string>): Map<string, number> => {
   return counts;
 };
 const linesOf = (pieces: HiddenPiece[]) => tally(pieces.flatMap(piece => piece.lines));
-/** How many of the lines counted in `lines` hold `key`; a tail starts inside a line, so its first key can be the end of one. */
-const holds = (lines: Map<string, number>, key: string, starts: ReadonlySet<string>): number => {
-  if (!starts.has(key)) return lines.get(key) ?? 0;
-  let n = 0;
-  for (const [line, count] of lines) if (line.endsWith(key)) n += count;
-  return n;
-};
-const tailStarts = (pieces: HiddenPiece[]) => new Set(pieces.filter(piece => piece.tail && piece.lines.length > 0).map(piece => piece.lines[0]!));
-
 /** Whether each line `before` left out is in the new page: left out there too, or as often on the page as it was. */
 function keepsLines(before: HiddenPiece[], after: HiddenPiece[], stored: () => Map<string, number>, sent: () => Map<string, number>): boolean {
-  const starts = tailStarts(before);
   const kept = linesOf(after);
   let counts: [Map<string, number>, Map<string, number>] | undefined;
   for (const [key, n] of linesOf(before)) {
     if ((kept.get(key) ?? 0) >= n) continue;
     counts ??= [stored(), sent()];
-    if (holds(counts[1], key, starts) < holds(counts[0], key, starts)) return false;
+    if ((counts[1].get(key) ?? 0) < (counts[0].get(key) ?? 0)) return false;
   }
   return true;
 }
@@ -122,11 +117,41 @@ function keepsPieces(before: HiddenPiece[], after: HiddenPiece[]): boolean {
   });
 }
 
+/**
+ * Whether these replacements in a segmented page make a facts or takes marker of it live that readers skip as quoted in
+ * code, or the other way round. Code is paired over a whole section, so only the lines that hold a code fence or a marker are kept.
+ */
+export async function changesQuoting(engine: BrainEngine, page: Page, replacements: readonly BodyReplacement[]): Promise<boolean> {
+  const fenced = ['facts', 'takes', 'tail'];
+  if (!(await engine.readManifest(Number(page.id))).some(entry => (entry.protectedRegions as StoredRegion[]).some(region => fenced.includes(region.kind)))) return false;
+  const quoting = async (edits: readonly BodyReplacement[]) => {
+    const sections = [''];
+    const keep = (line: string) => {
+      if (line === '\0') sections.push('');
+      else if (/```|~~~|gbrain:/.test(line)) sections[sections.length - 1] += `${line}\n`;
+    };
+    let rest = '';
+    for await (const chunk of storedBodyChunks(engine, page, edits, '\n\0\n')) {
+      const end = chunk.lastIndexOf('\n');
+      if (end < 0) { rest += chunk; continue; }
+      (rest + chunk.slice(0, end)).split('\n').forEach(keep);
+      rest = chunk.slice(end + 1);
+    }
+    keep(rest);
+    return sections.map(text => {
+      const code = scanMarkdownCode(text);
+      return Array.from(text.matchAll(MARKERS), mark => (codeEndAt(code, mark.index) === -1 ? 'r' : 'q')).join('');
+    }).join(' ');
+  };
+  return await quoting([]) !== await quoting(replacements);
+}
+
 const takesQuoted = (body: string): boolean => protectedRegions(body, PROTECTED_PAIRS.slice(1)).regions[0]?.read === false;
 
-/** Whether a segment cut splits a facts table of the stored page: remote windows leave out every piece of it. */
-async function hasSplitFacts(engine: BrainEngine, page: Page): Promise<boolean> {
-  return isSegmentedPage(page) && (await engine.readManifest(Number(page.id))).some(entry => (entry.factsSlots as StoredRegion[]).some(slot => slot.open_start !== undefined));
+/** Where the facts tables of the stored page that a segment cut splits start, in bytes of its body: remote windows leave out every piece of them. */
+async function splitFacts(engine: BrainEngine, page: Page): Promise<ReadonlySet<number>> {
+  if (!isSegmentedPage(page)) return new Set();
+  return new Set((await engine.readManifest(Number(page.id))).flatMap(entry => (entry.factsSlots as StoredRegion[]).flatMap(slot => slot.open_start ?? [])));
 }
 
 /** Rows of the page's facts fence that a read by this writer leaves out for what the brain stores about them. */
@@ -134,14 +159,17 @@ async function omittedRows(engine: BrainEngine, page: Page, stored: Sections, re
   return (await loadFenceChunkOverlay(engine, { sourceId: page.source_id, slug: page.slug, compiled_truth: stored[0], timeline: stored[1] }, { hideHeld: !readsHeld }))?.omit ?? new Set();
 }
 
+/** Before a view that starts with the body, so that a body's own first `---` is not read as frontmatter. */
+const EMPTY_HEAD = '---\n---\n\n';
+
 /** The whole page as each of this writer's reads shows it. */
 async function* readViews(engine: BrainEngine, row: WriterRow, { page, tags, revision, bodyGeneration }: PageSnapshot): AsyncIterable<string> {
   const segmented = isSegmentedPage(page);
   const { readsHeld, owner } = await storedAuthorityView(engine, row.authority, row.intent?.keep_hidden_rows === true, segmented);
   if (segmented) {
     const body = await openSegmentedBody(engine, { pageId: Number(page.id), pin: { revision, generation: bodyGeneration }, hideHeld: !readsHeld });
-    for (const document of [await segmentedMarkdownDocument(engine, body, markdownHead(page, tags), 'remote'), await segmentedReadDocument(engine, body)]) {
-      const parts: Buffer[] = [];
+    for (const [head, document] of [['', await segmentedMarkdownDocument(engine, body, markdownHead(page, tags), 'remote')], [EMPTY_HEAD, await segmentedReadDocument(engine, body)]] as const) {
+      const parts: Buffer[] = [Buffer.from(head)];
       for await (const part of document.stream()) parts.push(part);
       yield Buffer.concat(parts).toString('utf8');
     }
@@ -152,7 +180,7 @@ async function* readViews(engine: BrainEngine, row: WriterRow, { page, tags, rev
     const shown = (text: string) => sanitizeRemoteBody(text, { includeWithdrawn: true, keepMaterializedMarkers: true, omitRows: fenceOverlay?.held, owner: view });
     yield serializePageToMarkdown({ ...page, compiled_truth: shown(page.compiled_truth), timeline: shown(page.timeline ?? '') }, tags);
   }
-  yield projectPageText({ compiled_truth: page.compiled_truth, timeline: page.timeline, fenceOverlay }, true).text;
+  yield EMPTY_HEAD + projectPageText({ compiled_truth: page.compiled_truth, timeline: page.timeline, fenceOverlay }, true).text;
 }
 
 /** Which of the `sent` sections a read of the page shows as they were sent. */
@@ -197,14 +225,29 @@ export async function keepHiddenText(engine: BrainEngine, row: WriterRow, snapsh
   }
   const { readsHeld } = await storedAuthorityView(engine, row.authority, false, false);
   const omit = await omittedRows(engine, snapshot!.page, before, readsHeld);
-  const split = !edits && await hasSplitFacts(engine, snapshot!.page);
-  const pieces = before.map(text => hiddenPieces(text, omit, split));
+  const split = edits ? new Set<number>() : await splitFacts(engine, snapshot!.page);
+  const pieces = before.map((text, i) => hiddenPieces(text, omit, edits, start => split.size > 0
+    && split.has((i === 0 ? 0 : Buffer.byteLength(before[0])) + Buffer.byteLength(text.slice(0, start)))));
   if (!pieces.some(section => section.length > 0)) return result;
-  const now = kept.map(text => hiddenPieces(text, omit, split));
-  const keeps = edits ? pieces.every((section, i) => keepsPieces(section, now[i]!))
-    : keepsLines(pieces.flat(), now.flat(), () => tally(before.flatMap(keysOf)), () => tally(kept.flatMap(keysOf)));
-  if (!keeps) throw hiddenTextRefusal(row.slug, deleted);
+  const keeps = (after: Sections) => {
+    const now = after.map(text => hiddenPieces(text, omit, edits));
+    return edits ? pieces.every((section, i) => keepsPieces(section, now[i]!))
+      : keepsLines(pieces.flat(), now.flat(), () => tally(before.flatMap(keysOf)), () => tally(after.flatMap(keysOf)));
+  };
+  if (keeps(kept)) return result;
+  // Below a marker with no partner a live facts table is left out whole, and the import puts its hidden rows back.
+  const merged = !edits && pieces.flat().some(piece => piece.tail) ? await withLiveRows(engine, row, snapshot!.page, result) : null;
+  if (!merged || !keeps(merged)) throw hiddenTextRefusal(row.slug, deleted);
   return result;
+}
+
+/** The sections as the import stores them with the hidden rows of the live facts tables put back; null when it cannot. */
+async function withLiveRows(engine: BrainEngine, row: WriterRow, page: Page, sent: { compiled_truth: string; timeline: string }): Promise<Sections | null> {
+  const { restoreHeldRows, ownerRemoteWriter } = await remoteFactsPreservationOptions(engine, row, isSegmentedPage(page), false);
+  const merged = { ...sent };
+  try { await mergeHiddenFactRows(engine, row.slug, merged, page, restoreHeldRows, ownerRemoteWriter); }
+  catch (error) { if (error instanceof OperationError) return null; throw error; }
+  return [merged.compiled_truth, merged.timeline];
 }
 
 /**
@@ -221,7 +264,7 @@ export async function assertNoHiddenText(engine: BrainEngine, row: WriterRow, { 
     return;
   }
   const manifest = await engine.readManifest(Number(page.id));
-  if (await hasSplitFacts(engine, page) || manifest.some(entry => (entry.protectedRegions as StoredRegion[]).some(region => region.kind === 'tail'))) throw refusal();
+  if ((await splitFacts(engine, page)).size > 0 || manifest.some(entry => (entry.protectedRegions as StoredRegion[]).some(region => region.kind === 'tail'))) throw refusal();
   const facts = new Set(manifest.filter(entry => entry.factsSlots.length > 0).map(entry => entry.seq));
   if (facts.size === 0) return;
   for await (const block of bodyBlocks(engine, page, { want: run => run.seqs.some(seq => facts.has(seq)) })) if (block.region && await hides(block.text)) throw refusal();

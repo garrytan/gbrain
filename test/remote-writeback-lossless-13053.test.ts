@@ -234,10 +234,11 @@ for (const backend of testBackends()) {
       return failed ? { ...out, ok: false, code: typeof failed.error === 'string' ? failed.error : failed.error?.code } : out;
     };
     /** The preparation an upload over PAGE_MAX_BYTES takes, on a body small enough for a test. */
-    const streamed = async (slug: string, parts: string[]) => {
+    const streamed = async (slug: string, parts: string[], staged?: () => Promise<unknown>) => {
       await engine.setConfig('pages.segmented_storage', 'true');
       const { id, ref } = await stage(slug, parts, 'replace');
       await engine.executeRaw(`UPDATE page_body_stagings SET state = 'sealed' WHERE id = $1::uuid`, [id]);
+      await staged?.();
       const snapshot = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
       try {
         await prepareStreamedUpload(engine, { id: randomUUID(), operation: 'put_page', source_id: 'default', slug, page_id: snapshot.page.id,
@@ -391,6 +392,91 @@ for (const backend of testBackends()) {
           }
         }
       }, 180_000);
+
+      test('a table too large for one window hides only itself', async () => {
+        const large = facts(factRow(1, 'Large claim').replace('| note |  |', `| note | ${'context words '.repeat(78_500)} |`));
+        for (const [name, body] of [['same-section', paragraphs('Intro.', large, code(facts(factRow(1, 'Small row'), factRow(2, 'Large claim'))))],
+          ['other-section', paragraphs('Intro.', large, '<!-- timeline -->', '- **2026-01-10** | note — First.', code(facts(factRow(1, 'Small row'))))],
+          ['quoted-below', paragraphs('Intro.', code(facts(factRow(1, 'Small row'))), code(large))]] as const) {
+          const slug = `notes/large-table-${name}-example`;
+          await seedSegmented(slug, body, false);
+          const before = await stored(slug);
+          const table = before.truth.split(FACTS_FENCE_BEGIN).find(part => part.includes('context words'))!.split(FACTS_FENCE_END)[0]!;
+          const whole = (text: string) => doc(before.timeline ? `${text}\n\n<!-- timeline -->\n\n${before.timeline}` : text);
+          await refused(slug, () => upload(slug, whole(before.truth.replace(table, `\n${factRow(1, 'Large claim')}\n`))), 'invalid_params');
+          await refused(slug, () => upload(slug, whole(before.truth.replace(table, '\n'))), 'invalid_params');
+          expect((await upload(slug, whole(before.truth).replace('Small row', 'Changed row').replace('Intro.', 'Edited.'))).text).toContain('created_or_updated');
+          expect(await stored(slug)).toMatchObject({ truth: before.truth.replace('Small row', 'Changed row').replace('Intro.', 'Edited.'), timeline: before.timeline.replace('Small row', 'Changed row') });
+        }
+      }, 180_000);
+
+      test('a hidden row is the same row in any number format, and is missed when it shares a line with a marker', async () => {
+        const slug = 'notes/row-formats-example';
+        const row = (confidence: string) => code(facts(factRow(1, 'Hidden row', 'private').replace('| 1.0 |', `| ${confidence} |`)));
+        const put = async (body: string) => call('put_page', { slug, expected_revision: await revision(slug), content: doc(body), wait_ms: 25_000 });
+        for (const [from, to] of [['.5', '0.5'], ['1e-1', '0.1'], ['+0.5', '0.50']] as const) {
+          await seed(slug, doc(paragraphs('Intro.', row(from))));
+          expect(await put(paragraphs('Edited.', row(to)))).toMatchObject({ ok: true });
+          await refused(slug, () => put(paragraphs('Again.', row('0.7'))), 'invalid_params');
+        }
+        for (const shared of [row('1.0').replace(`|\n${FACTS_FENCE_END}`, `| ${FACTS_FENCE_END}`), row('1.0').replace(FACTS_FENCE_BEGIN, `${FACTS_FENCE_BEGIN} Hidden words.`)]) {
+          await seed(slug, doc(paragraphs('Intro.', shared, 'After.')));
+          await refused(slug, async () => put((await read(slug)).content.replace(/^---[^]*?---\s*/, '').replace('Intro.', 'Edited.')), 'invalid_params');
+          expect(await put(paragraphs('Edited.', shared, 'After.'))).toMatchObject({ ok: true });
+          expect((await stored(slug)).truth).toBe(paragraphs('Edited.', shared, 'After.'));
+        }
+      }, 90_000);
+
+      test('a private row the import puts back below a quoted marker is not missing', async () => {
+        const slug = 'people/restored-below-mention-example';
+        const page = (intro: string, ...rows: string[]) => paragraphs(intro, `Facts open with ${BEGIN}.`, 'Tail prose.', '## Facts', facts(factRow(1, 'Prefers tea'), ...rows));
+        const hidden = factRow(2, 'Hidden band', 'private');
+        await seed(slug, doc(page('Intro.', hidden), 'person'));
+        const before = await stored(slug);
+        await succeed('put_page', { slug, expected_revision: await revision(slug), content: doc(page('Edited.'), 'person'), wait_ms: 25_000 });
+        expect(await stored(slug)).toMatchObject({ facts: before.facts });
+        expect((await stored(slug)).truth).toContain('Hidden band');
+        await refused(slug, async () => call('put_page', { slug, expected_revision: await revision(slug), content: doc(page('Again.').replace('Tail prose.', ''), 'person'), wait_ms: 25_000 }), 'invalid_params');
+      }, 60_000);
+
+      test('a body that starts like frontmatter, and a type the writer leaves out, are kept', async () => {
+        for (const [i, lead] of ['---js\nlet a = 1;\n---', '---\nkey: value\n---'].entries()) {
+          for (const [kind, body] of Object.entries({ hidden: HIDDEN_EXAMPLE, visible: EXAMPLE })) {
+            const slug = `notes/leading-rule-${i}-${kind}-example`;
+            await seed(slug, doc(paragraphs(lead, 'Intro.', body)));
+            const before = await stored(slug);
+            expect(before.truth).toStartWith(lead);
+            const page = await read(slug);
+            await succeed('put_page', { slug, content: page.content, expected_revision: page.revision, wait_ms: 25_000 });
+            expect({ ...await stored(slug), revision: await revision(slug) }).toEqual({ ...before, revision: page.revision });
+            await succeed('put_page', { slug, content: doc(paragraphs('Intro.', body)), expected_revision: page.revision, wait_ms: 25_000 });
+            expect((await stored(slug)).truth).toBe(paragraphs('Intro.', body));
+          }
+        }
+        const slug = 'notes/untyped-write-example';
+        await seed(slug, doc(paragraphs('Intro.', facts(factRow(1, 'Prefers tea'), factRow(2, 'Hidden band', 'private')), HIDDEN_EXAMPLE), 'person'));
+        const before = await stored(slug);
+        const page = await read(slug);
+        await succeed('put_page', { slug, content: page.content.replace('type: person\n', '').replace('title: Example Page', 'title: New Title'), expected_revision: page.revision, wait_ms: 25_000 });
+        expect(await stored(slug)).toEqual({ ...before, title: 'New Title', frontmatter: expect.anything() });
+        expect((await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.page.type).toBe('person');
+      }, 90_000);
+
+      test('an edit of a segmented page never turns an example live, or a live take into an example', async () => {
+        const unclosed = paragraphs(`\`\`\`text\n${takes('Protected take')}\n\`\`\``, '```md\nsample');
+        for (const [name, body, old_text, new_text] of [
+          ['opener', HIDDEN_EXAMPLE, '```markdown\n', ''], ['above', paragraphs('Intro.', HIDDEN_EXAMPLE), 'Intro.', 'Intro.\n\n```md'],
+          ['take', unclosed, 'sample', 'sample\n```'],
+        ] as const) {
+          const slug = `notes/segmented-quoting-${name}-example`;
+          await seedSegmented(slug, body, false);
+          const edit = async (edits: Array<Record<string, string>>) => call('edit_page', { slug, expected_revision: await revision(slug), edits });
+          await refused(slug, () => edit([{ old_text, new_text }]), name === 'take' ? 'permission_denied' : 'invalid_params');
+          const before = await stored(slug);
+          expect(await edit([{ old_text: '## Log', new_text: '## Log\n\n```ts\nconst a = 1;\n```' }])).toMatchObject({ ok: true });
+          expect(await stored(slug)).toMatchObject({ facts: before.facts, takes: before.takes, truth: before.truth.replace('## Log', '## Log\n\n```ts\nconst a = 1;\n```') });
+        }
+      }, 120_000);
 
       test('edit_page changes text above the quoted marker and nothing below it', async () => {
         const slug = 'people/edit-above-example';
@@ -724,6 +810,19 @@ for (const backend of testBackends()) {
         expect(await stored(split)).toEqual({ ...before, truth });
       }
     }, 180_000);
+
+    test('write checks run in the same order on a streamed upload', async () => {
+      const bodies = ['Plain.', takes('Example take'), facts(factRow(1, 'Hidden band', 'private')), HIDDEN_EXAMPLE, `See ${BEGIN}.\n\nHidden tail.`];
+      const answers = [];
+      for (const [i, body] of bodies.entries()) {
+        const slug = `notes/streamed-order-${i}-example`;
+        await seed(slug, doc(body));
+        const out = await streamed(slug, [doc('Replacement.')], () => seed(slug, doc(body).replace('---\n', '---\nvisibility: private\n')));
+        answers.push({ code: out.code, text: out.text.replaceAll(slug, 'SLUG') });
+      }
+      expect(answers[0]!.code).toBe('page_not_found');
+      expect(answers).toEqual(bodies.map(() => answers[0]!));
+    }, 60_000);
 
     test('the refusal is the same whatever the page holds, and names nothing on it', async () => {
       const messages: string[] = [];
