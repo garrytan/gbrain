@@ -680,7 +680,7 @@ const list_pages: Operation = {
     }
     // MCP callers see neither that notice nor the clamp warning (server log):
     // `_meta.pagination` carries the data, the listing_truncated notice tells the model.
-    const pagination = listPagesPagination({ truncated, limit, requestedLimit, offset, sort, last: pages[pages.length - 1] });
+    const pagination = listPagesPagination({ truncated, limit, requestedLimit, offset, sort, last: pages[pages.length - 1], oneSource: scope.sourceIds ? scope.sourceIds.length === 1 : scope.sourceId !== undefined });
     ctx.emitResponseMeta?.('pagination', pagination);
     const truncatedNotice = isLocal ? null : listingTruncatedNotice(pagination, p);
     if (truncatedNotice) ctx.emitNotice?.(truncatedNotice);
