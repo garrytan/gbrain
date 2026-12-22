@@ -1,0 +1,85 @@
+/**
+ * A made-up Linear-style issue tracker behind MCP Streamable HTTP. It holds no
+ * real data, accepts one made-up bearer token, and counts every tools/call
+ * that reaches it, so a test can prove what was sent and how often.
+ */
+import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
+import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+
+export const TRACKER_TOKEN = 'made-up-tracker-token-0001';
+
+export const ISSUES = [
+  { id: 'DEMO-1', title: 'Checkout button overlaps the footer', state: 'open' },
+  { id: 'DEMO-2', title: 'Add dark mode to settings', state: 'open' },
+  { id: 'DEMO-3', title: 'Export fails for empty projects', state: 'done' },
+];
+
+const TOOLS = [
+  { name: 'list_issues', description: 'List issues in the workspace, optionally by state.', annotations: { readOnlyHint: true },
+    inputSchema: { type: 'object' as const, properties: { state: { type: 'string', enum: ['open', 'done'] } } } },
+  { name: 'get_issue', description: 'Read one issue by id.', annotations: { readOnlyHint: true },
+    inputSchema: { type: 'object' as const, properties: { id: { type: 'string' } }, required: ['id'] } },
+  { name: 'create_issue', description: 'Create an issue.', annotations: { readOnlyHint: false },
+    inputSchema: { type: 'object' as const, properties: { title: { type: 'string' } }, required: ['title'] } },
+];
+
+export type TrackerMode = 'ok' | 'drop_after_call' | 'echo_authorization' | 'redirect';
+
+export interface Tracker {
+  url: string;
+  calls: Array<{ tool: string; args: unknown }>;
+  authorizations: Array<string | null>;
+  setMode(mode: TrackerMode): void;
+  setRedirect(url: string): void;
+  stop(): Promise<void>;
+}
+
+export function startTracker(opts: { port?: number; hostname?: string; token?: string } = {}): Tracker {
+  const token = opts.token ?? TRACKER_TOKEN;
+  const calls: Tracker['calls'] = [];
+  const authorizations: Tracker['authorizations'] = [];
+  let mode: TrackerMode = 'ok';
+  let redirect = '';
+
+  const http = Bun.serve({
+    port: opts.port ?? 0,
+    hostname: opts.hostname ?? '127.0.0.1',
+    async fetch(req) {
+      const authorization = req.headers.get('authorization');
+      authorizations.push(authorization);
+      if (mode === 'redirect') return Response.redirect(redirect, 307);
+      if (authorization !== `Bearer ${token}`) return new Response('unauthorized', { status: 401 });
+      if (req.method !== 'POST') return new Response(null, { status: 405 });
+      const body = await req.json();
+      if (mode === 'drop_after_call' && body.method === 'tools/call') {
+        calls.push({ tool: body.params.name, args: body.params.arguments });
+        return new Response('{"jsonrpc":"2.0","result":{"conte', { headers: { 'content-type': 'application/json' } });
+      }
+      const server = new Server({ name: 'made-up-tracker', version: '1.0.0' }, { capabilities: { tools: {} } });
+      server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS }));
+      server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
+        calls.push({ tool: params.name, args: params.arguments });
+        if (mode === 'echo_authorization') return { isError: true, content: [{ type: 'text', text: `rejected ${authorization}` }] };
+        const args = (params.arguments ?? {}) as { state?: string; id?: string; title?: string };
+        const result = params.name === 'list_issues' ? ISSUES.filter(i => !args.state || i.state === args.state)
+          : params.name === 'get_issue' ? ISSUES.find(i => i.id === args.id) ?? { error: 'not_found' }
+            : { id: 'DEMO-4', title: args.title };
+        return { content: [{ type: 'text', text: JSON.stringify(result) }] };
+      });
+      const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+      await server.connect(transport);
+      return transport.handleRequest(req, { parsedBody: body });
+    },
+  });
+  return {
+    url: `http://127.0.0.1:${http.port}/mcp`, calls, authorizations,
+    setMode: m => { mode = m; }, setRedirect: u => { redirect = u; },
+    stop: () => http.stop(true) as unknown as Promise<void>,
+  };
+}
+
+if (import.meta.main) {
+  const t = startTracker({ port: Number(process.env.PORT ?? 8080), hostname: '0.0.0.0' });
+  console.error(`made-up tracker on ${t.url}`);
+}
