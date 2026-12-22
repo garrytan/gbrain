@@ -365,7 +365,7 @@ export interface ManagedAtomGeneration {
 
 export type ManagedAtomPublication =
   | { state: 'held'; reason: string; holdId: string; receipts: WriteReceipt[] }
-  | { state: 'admitted' | 'unchanged'; receipts: WriteReceipt[]; activationId?: string };
+  | { state: 'admitted' | 'unchanged'; receipts: WriteReceipt[]; activationId?: string; edited?: string[] };
 
 /**
  * GBRA-161 PR 1b: publishes one origin's atoms as a managed generation (generations/managed.ts). A held result admits
@@ -463,7 +463,7 @@ export async function publishManagedAtomGeneration(engine: BrainEngine, session:
     }
     return accepted;
   });
-  return { state: 'admitted', activationId, receipts: await waitAtomReceipts(engine, session, rows) };
+  return { state: 'admitted', activationId, receipts: await waitAtomReceipts(engine, session, rows), edited: plan.edited };
 }
 
 async function waitAtomReceipts(engine: BrainEngine, session: ManagedAtomSession, rows: WriteRequest[]): Promise<WriteReceipt[]> {

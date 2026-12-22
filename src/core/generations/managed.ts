@@ -85,7 +85,7 @@ export const memberRequestId = (activationId: string, slug: string, action: stri
 export type ManagedPlan =
   | { kind: 'held'; outcome: Extract<PublishOutcome, { state: 'held' }> }
   | { kind: 'unchanged' }
-  | { kind: 'publish'; intent: ActivationPlanIntent; members: Array<ActivationMember & { item?: ProposedItem }> };
+  | { kind: 'publish'; intent: ActivationPlanIntent; edited: string[]; members: Array<ActivationMember & { item?: ProposedItem }> };
 
 /**
  * Plans a managed publication without locks (the activation rechecks everything under them): a held result is recorded
@@ -101,6 +101,7 @@ export async function planManagedGeneration<C>(engine: BrainEngine, adapter: Gen
   const stopped = await exhaustedHold(engine, planned as PublishRequest<unknown>, config, initialSetHash);
   if (stopped?.state === 'held') return { kind: 'held', outcome: stopped };
   const { input, rows, plan, proposal } = await planPublication(engine, adapter, planned, config, live, [], { managed: true });
+  const edited = plan.kind === 'publish' ? plan.edited : [];
   const effectivePlanned = proposal === planned.items ? planned : { ...planned, items: proposal };
   const setHash = proposal === planned.items ? initialSetHash : requestSetHash(effectivePlanned);
   if (setHash !== initialSetHash) {
@@ -120,7 +121,7 @@ export async function planManagedGeneration<C>(engine: BrainEngine, adapter: Gen
     throw liveConflict(request.key, proposal.filter(item => !inPlace.includes(item)).map(item => item.key));
   }
   const members: Array<ActivationMember & { item?: ProposedItem }> = [
-    ...proposal.filter(item => !inPlace.includes(item)).map(item => { const row = rows.get(item.key);
+    ...proposal.filter(item => !inPlace.includes(item) && !edited.includes(item.key)).map(item => { const row = rows.get(item.key);
       return row?.live ? { slug: item.key, action: 'overwrite' as const, identity: item.identityHash, before: row.identityHash, item,
           ...(adapter.databaseOnly && item.identityHash !== row.identityHash ? { preimage: row.preimage().json } : {}) }
         : { slug: item.key, action: 'create' as const, identity: item.identityHash, before: null, item }; }),
@@ -128,7 +129,7 @@ export async function planManagedGeneration<C>(engine: BrainEngine, adapter: Gen
   ];
   const operationId = publishOperationId(effectivePlanned as PublishRequest<unknown>, setHash);
   const kept = request.approved && plan.kind === 'publish' ? plan.kept : inPlace.map(item => item.key);
-  return { kind: 'publish', members, intent: { kind: GENERATION_ACTIVATE_INTENT, activationId: activationRequestId(operationId, opts.scope ?? null), key: request.key,
+  return { kind: 'publish', members, edited, intent: { kind: GENERATION_ACTIVATE_INTENT, activationId: activationRequestId(operationId, opts.scope ?? null), key: request.key,
     expectedGeneration: planned.expectedGeneration!, input: request.input ?? input, operationId, setHash, runId: request.runId ?? null, partial: request.partial === true,
     proof: request.proof ?? null, retiredBy: request.approved?.retiredBy ?? opts.retiredBy ?? adapter.retiredBy, approved: request.approved !== undefined,
     members: members.map(({ item: _item, ...member }) => member), kept, carried: plan.kind === 'publish' ? plan.carried : [],

@@ -2337,7 +2337,15 @@ once to an instant the preview and apply carry), `--key <owner>`
   `--mode release-held` supports both `atom` (`source_slug:`) and
   `chronicle_event` (`depth:`) keys (enforcing depth liveness, privacy
   non-widening, and operator-edit protection, and syncing
-  `chronicle_page_state`). Explicit page purge (`gbrain delete --purge`) and
+  `chronicle_page_state`). On a brain without a managed writer it also releases
+  a transcript's held dream synthesis (`--kind synthesis`, `transcript:` keys),
+  whose new pages are already live: it retires the pages they cover and removes
+  their files, or refuses the whole key (`changed_since_preview`) when a page
+  of the held result was edited or deleted since. An atom or synthesis page
+  that no longer says what gbrain recorded is never retired or overwritten by a
+  release: it stays live and the outcome lists it under `kept_edited`. A
+  retired page's file that holds an unsynced edit stays too (`file_holds`), and
+  the next sync brings that page back. Explicit page purge (`gbrain delete --purge`) and
   managed expired-tombstone purges drop all page-origin holds owned by that
   page (fence, atom, chronicle_event, extracted_facts, and single-page holds)
   and their attempt counters.

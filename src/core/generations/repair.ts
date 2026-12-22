@@ -37,7 +37,8 @@ import { readGenerationsConfig, restoreDaysHint } from './config.ts';
 import { RELEASABLE_HELD_REASONS, type GenerationAdapter, type GenerationKey, type HeldReason, type ProposedItem } from './contract.ts';
 import { listOrphanCandidates, listPendingMembers, planManagedGeneration, requestUuid } from './managed.ts';
 import { admitInPlaceGeneration } from './managed-retire.ts';
-import { SYNTHESIS_CLEANUP_RETIRED_BY } from './adapters/synthesis.ts';
+import { TRANSCRIPT_KEY_PREFIX } from './adapters/atoms.ts';
+import { SYNTHESIS_CLEANUP_RETIRED_BY, SYNTHESIS_KIND } from './adapters/synthesis.ts';
 import { deleteOrphanedFenceHoldRow, listOrphanedFenceHoldRows, lockGenerationKey } from '../engine-sql/fence-holds.ts';
 import { deleteOrphanedOriginHoldRow, listHeldGenerationsForInspect, listOrphanedOriginHoldRows, ORPHANED_ORIGIN_KINDS, readHeldProposalsByIds, type HeldGenerationInspectRow } from '../engine-sql/generation-holds.ts';
 import { fenceSlugOf } from './fence.ts';
@@ -397,10 +398,14 @@ async function applyEntry(ctx: OperationContext, adapter: GenerationAdapter<unkn
       if (error instanceof OperationError && error.code === 'generation_fenced') {
         return changed(`${approved.owner_key}: ${error.message}`);
       }
+      if (adapter.publishesInPlace && error instanceof OperationError && error.code === 'generation_live_conflict') return changed(error.message);
       throw error;
     }
     if (outcome.state === 'held') return { applied: false, outcome: 'refused', reason: `${approved.owner_key}: still held (${outcome.reason})` };
-    return { applied: true, outcome: 'released', detail: { generation: outcome.generation, ...(outcome.state === 'published' ? { retired: outcome.retired.length } : {}) } };
+    if (outcome.state === 'unchanged') return { applied: true, outcome: 'released', detail: { generation: outcome.generation } };
+    const fileHolds = adapter.publishesInPlace ? await removeRetiredFiles(ctx.engine, key.sourceId, outcome.retired) : [];
+    return { applied: true, outcome: 'released', detail: { generation: outcome.generation, retired: outcome.retired.length, ...keptEdited(outcome.edited),
+      ...(fileHolds.length ? { file_holds: fileHolds } : {}) } };
   }
   if (adapter.fence) {
     const restored = await applyFenceRestore(ctx, key, approved);
@@ -499,16 +504,26 @@ async function retireUnmatched(engine: BrainEngine, adapter: GenerationAdapter<u
   return { applied: true, outcome: 'retired', detail: { generation: outcome.generation, retired_by: SYNTHESIS_CLEANUP_RETIRED_BY, ...(file.held ? { file_held: file.held } : {}) } };
 }
 
+/** Removes the files of retired in-place pages where the database holds everything in them; returns the `file_database_drift` entry of each one that stays. */
+async function removeRetiredFiles(engine: BrainEngine, sourceId: string, retired: readonly string[]): Promise<string[]> {
+  const { removeDreamPageFile } = await import('../cycle/derived-write-through.ts');
+  const held: string[] = [];
+  for (const slug of retired) { const file = await removeDreamPageFile(engine, '', slug, sourceId, ''); if (file.held) held.push(file.held); }
+  return held;
+}
+
+/** The pages a release left live because someone edited them since gbrain recorded them. */
+const keptEdited = (edited: readonly string[] | undefined) => edited?.length ? { kept_edited: [...edited] } : {};
+
 /**
  * GBRA-161 PR 4: the files of an in-place kind (synthesis pages) after its unmanaged restore committed: each revived page is
  * written back to its file and each retired page's file removed, both only where the file holds nothing the database
  * lacks (otherwise its `file_database_drift` entry is returned and the file stays).
  */
 async function restoreInPlaceFiles(engine: BrainEngine, sourceId: string, revived: readonly string[], retired: readonly string[]): Promise<string[]> {
-  const { removeDreamPageFile, reverseWriteDreamRefs } = await import('../cycle/derived-write-through.ts');
+  const { reverseWriteDreamRefs } = await import('../cycle/derived-write-through.ts');
   const { renderPageToMarkdown } = await import('../cycle/synthesize.ts');
-  const held: string[] = [];
-  for (const slug of retired) { const file = await removeDreamPageFile(engine, '', slug, sourceId, ''); if (file.held) held.push(file.held); }
+  const held = await removeRetiredFiles(engine, sourceId, retired);
   await reverseWriteDreamRefs(engine, '', revived.map(slug => ({ slug, source_id: sourceId })), { phase: 'repair generations', nativeSourceId: '', render: renderPageToMarkdown, held });
   return held;
 }
@@ -579,6 +594,9 @@ const NON_SELF_CONTAINED_RELEASE_KINDS = new Set<string>([
   'fact_fence', 'take_fence', 'dream_summary', 'think_synthesis', 'drift_report', 'synthesis', 'consolidation',
 ]);
 
+/** #13265: a transcript's synthesis pages are already live when its result is held, so a release only records them and retires what they cover. */
+const releasesLivePages = (row: { kind: string; owner_key: string }): boolean => row.kind === SYNTHESIS_KIND && row.owner_key.startsWith(TRANSCRIPT_KEY_PREFIX);
+
 /** Synchronous release-held refusal check shared by doctor `generation_held` and `repair generations --mode release-held`. */
 export function syncReleaseHeldRefusal(
   row: Pick<HeldGenerationInspectRow, 'kind' | 'owner_key' | 'held_reason' | 'items' | 'origin_slug' | 'origin_live'>,
@@ -588,7 +606,7 @@ export function syncReleaseHeldRefusal(
   if (!RELEASABLE_HELD_REASONS.has(reason)) return `${row.owner_key}: ${reason} is not releasable`;
   if (row.items === null) return `${row.owner_key}: no retained proposal`;
   if (opts.managed && !managedReleasable(row.kind, row.owner_key)) return `${row.owner_key}: ${MANAGED_RELEASE_SUPPORTED_ONLY}`;
-  if (!opts.managed && NON_SELF_CONTAINED_RELEASE_KINDS.has(row.kind)) return `${row.owner_key}: release-held is not supported for ${row.kind} holds without a fresh producer run`;
+  if (!opts.managed && NON_SELF_CONTAINED_RELEASE_KINDS.has(row.kind) && !releasesLivePages(row)) return `${row.owner_key}: release-held is not supported for ${row.kind} holds without a fresh producer run`;
   if (row.origin_slug === null && (row.owner_key === 'source_slug:' || row.owner_key === 'depth:' || row.owner_key.startsWith('page:'))) return `${row.owner_key}: malformed origin key`;
   if (row.origin_slug !== null && row.origin_live !== true) return `${row.owner_key}: origin page ${row.origin_slug} is gone; the held result cannot publish`;
   if (reason === 'oversize' && row.items > opts.maxItems) return `${row.owner_key}: oversize until generations.max_items is raised`;
@@ -655,5 +673,5 @@ async function releaseManaged(engine: BrainEngine, adapter: GenerationAdapter<un
   if (outcome.state === 'held') return refused(`still held (${outcome.reason})`);
   const failed = outcome.receipts.filter(receipt => receipt.state !== 'committed');
   if (failed.length) return refused(`${failed.length} request(s) of the release did not commit (${failed.map(receipt => receipt.request_id).join(', ')})`);
-  return { applied: true, outcome: 'released', detail: { requests: outcome.receipts.length } };
+  return { applied: true, outcome: 'released', detail: { requests: outcome.receipts.length, ...keptEdited(outcome.edited) } };
 }

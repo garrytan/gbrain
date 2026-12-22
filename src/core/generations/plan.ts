@@ -37,6 +37,8 @@ export interface PlanInput {
   valve: { windowRetired: number; ownedTotal: number };
   /** The held reason an operator release overrides (`shrunk`, `valve`, `attempts_exhausted`). */
   release?: HeldReason;
+  /** An operator release that leaves edited items as they are (`releaseKeepsEdited`); `evidence` then also covers the result's unrecorded items. */
+  keepEdited?: boolean;
   /** An operator-approved retirement (a previewed repair): retire exactly these live owned keys, keep the rest; no floor or valve. */
   approvedRetire?: readonly string[];
   /** The identity each approved key had when the operator previewed it; a key edited since is not retired. */
@@ -44,7 +46,7 @@ export interface PlanInput {
 }
 
 export type Plan =
-  | { kind: 'publish'; puts: ProposedItem[]; kept: string[]; adopted: string[]; retires: string[]; carried: string[]; protectedKeys: string[] }
+  | { kind: 'publish'; puts: ProposedItem[]; kept: string[]; adopted: string[]; retires: string[]; carried: string[]; edited: string[]; protectedKeys: string[] }
   | { kind: 'held'; reason: HeldReason; context: Record<string, unknown> }
   | { kind: 'unchanged'; protectedKeys: string[] };
 
@@ -57,12 +59,13 @@ export function planGeneration(input: PlanInput): Plan {
   const adoptable = new Set(unrecorded.filter(row => proposed.has(row.key) || input.evidence.has(row.key)).map(row => row.key));
   const protectedKeys = unrecorded.filter(row => !adoptable.has(row.key)).map(row => row.key).sort();
   const ownedBefore = new Set([...recorded, ...adoptable]);
-  const retires = input.additive ? [] : [...ownedBefore].filter(key => !proposed.has(key)).sort();
-  const puts = proposal.filter(item => { const row = rows.get(item.key); return !row || !row.live || row.identityHash !== item.identityHash; });
-  const same = proposal.filter(item => !puts.includes(item)).map(item => item.key);
+  const edited = new Set(input.keepEdited ? [...ownedBefore].filter(key => isEdited(input, key, proposed.get(key))) : []);
+  const retires = input.additive ? [] : [...ownedBefore].filter(key => !proposed.has(key) && !edited.has(key)).sort();
+  const puts = proposal.filter(item => { if (edited.has(item.key)) return false; const row = rows.get(item.key); return !row || !row.live || row.identityHash !== item.identityHash; });
+  const same = proposal.filter(item => !puts.includes(item) && !edited.has(item.key)).map(item => item.key);
   const kept = same.filter(key => recorded.has(key));
   const adopted = same.filter(key => !recorded.has(key));
-  const carried = input.additive ? [...recorded].filter(key => !proposed.has(key)).sort() : [];
+  const carried = [...recorded].filter(key => edited.has(key) || (input.additive && !proposed.has(key))).sort();
   const ratio = live?.inputSize && input.input ? Math.min(1, input.input.size / live.inputSize) : 1;
   const context = { owned: ownedBefore.size, result: proposal.length, puts: puts.length, retires: retires.length, floor: config.shrinkFloor,
     input_ratio: Number(ratio.toFixed(4)), input_size: input.input?.size ?? null, live_input_size: live?.inputSize ?? null, protected: protectedKeys.length };
@@ -89,7 +92,20 @@ export function planGeneration(input: PlanInput): Plan {
     }
   }
   if (live && !puts.length && !retires.length && !adopted.length && !carried.length && sameKeys(recorded, proposed)) return { kind: 'unchanged', protectedKeys };
-  return { kind: 'publish', puts, kept, adopted, retires, carried, protectedKeys };
+  return { kind: 'publish', puts, kept, adopted, retires, carried, edited: [...edited].sort(), protectedKeys };
+}
+
+/**
+ * Whether a released result would drop or overwrite content the producer cannot be shown to have written: the stored item
+ * differs from the result and from its record (without one, no producer evidence covers it). Evidence never clears a
+ * recorded item: a stored version of a person's edit carries the producer's stamp too. A changed item of an in-place
+ * result is a live conflict, never kept.
+ */
+function isEdited(input: PlanInput, key: string, proposed: ProposedItem | undefined): boolean {
+  const row = input.rows.get(key)!;
+  if (proposed?.identityHash === row.identityHash || (proposed && input.inPlace)) return false;
+  const recorded = input.live?.items.get(key);
+  return recorded === undefined ? !input.evidence.has(key) : recorded !== row.identityHash;
 }
 
 /** A previewed operator retirement: the approved keys still live and owned retire, every other live item is kept. */
@@ -100,7 +116,7 @@ function planApprovedRetirement(input: PlanInput, approved: readonly string[], e
   const protectedKeys = [...input.rows.values()].filter(row => row.owned && row.live && !recorded.includes(row.key) && !retires.includes(row.key)).map(row => row.key).sort();
   if (retires.some(key => input.rows.get(key)?.segmented)) return { kind: 'held', reason: 'segmented_unsupported', context: { retires: retires.length } };
   if (!retires.length) return { kind: 'unchanged', protectedKeys };
-  return { kind: 'publish', puts: [], kept: recorded.filter(key => !retires.includes(key)).sort(), adopted: [], retires, carried: [], protectedKeys };
+  return { kind: 'publish', puts: [], kept: recorded.filter(key => !retires.includes(key)).sort(), adopted: [], retires, carried: [], edited: [], protectedKeys };
 }
 
 function sameKeys(a: ReadonlySet<string>, b: ReadonlyMap<string, unknown>): boolean {
