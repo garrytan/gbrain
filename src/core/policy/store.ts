@@ -22,6 +22,7 @@ import { userInfo } from 'node:os';
 import { ownerWriteAgentMarker } from '../interaction.ts';
 import { enforcementMode } from './enforcement.ts';
 import { isNarrowing } from './narrowing.ts';
+import { describeRule } from './restate.ts';
 
 export { AGENT_POLICY_TYPE, isPolicySlug, POLICY_SCOPES, POLICY_SLUGS, POLICY_SOURCE, type PolicyScope } from './slugs.ts';
 /** How long a confirmed change is announced in the session-start pack. */
@@ -136,6 +137,8 @@ export interface PolicyChange {
   rules: PolicyRule[];
   /** One line naming the change, shown at the prompt and in the change notice. */
   change: string;
+  /** More lines for the prompt: rules that stay and still answer beside the change. */
+  details?: string[];
   probe?: TerminalProbe;
   preset?: PolicyApproval['preset'];
   /**
@@ -171,9 +174,9 @@ export async function applyPolicyChange(engine: BrainEngine, c: PolicyChange): P
   if (problem) {
     const revision = await writePage(engine, c.scope, c.rules, current.page_revision);
     throw confirmRequiredError(['gbrain', 'policy', 'accept', revision, ...(c.scope === 'company' ? ['--scope', 'company'] : [])], problem,
-      `The change was saved as pending revision ${revision}; agents keep getting the last approved policy until the owner accepts it.`);
+      [`The change (${c.change}) was saved as pending revision ${revision}; agents keep getting the last approved policy until the owner accepts it.`, ...(c.details ?? [])].join(' '));
   }
-  const proof = await confirmOnTerminal({ argv: ['gbrain', 'policy', 'accept'], summary: [`Scope: ${c.scope}`, `Change: ${c.change}`, `Rules after the change: ${c.rules.length}`], digest, probe: c.probe });
+  const proof = await confirmOnTerminal({ argv: ['gbrain', 'policy', 'accept'], summary: [`Scope: ${c.scope}`, `Change: ${c.change}`, ...(c.details ?? []), `Rules after the change: ${c.rules.length}`], digest, probe: c.probe });
   const revision = await writePage(engine, c.scope, c.rules, current.page_revision);
   await saveApproval(engine, { scope: c.scope, digest, revision, rules: c.rules, change: c.change, proof, ...(c.preset ? { preset: c.preset } : {}) });
   return { status: 'approved', revision, digest, proof };
@@ -194,9 +197,10 @@ export async function acceptRevision(engine: BrainEngine, scope: PolicyScope, re
   const digest = policyDigest(parsed.rules);
   const current = await readApproval(engine, scope);
   const change = `accepted revision ${revision} (${parsed.rules.length} rules${current ? `, was ${current.rules.length}` : ''})`;
+  const removed = (current?.rules ?? []).filter(old => !parsed.rules.some(r => describeRule(r) === describeRule(old)));
   const proof = opts.proof ? opts.proof(digest)
     : await confirmOnTerminal({ argv: ['gbrain', 'policy', 'accept', revision, ...(scope === 'company' ? ['--scope', 'company'] : [])],
-      summary: [`Scope: ${scope}`, `Revision: ${revision}`, `Written by: ${page.author}`, ...renderPolicyFence(parsed.rules).split('\n').slice(1, -1)], digest, probe: opts.probe });
+      summary: [`Scope: ${scope}`, `Revision: ${revision}`, `Written by: ${page.author}`, ...renderPolicyFence(parsed.rules).split('\n').slice(1, -1), ...removed.map(r => `No longer in the policy: ${describeRule(r)}`)], digest, probe: opts.probe });
   if (proof.digest !== digest) throw confirmRequiredError(['gbrain', 'policy', 'accept', revision], { reason: 'declined' });
   const preset = current?.preset ? { ...current.preset, rule_ids: current.preset.rule_ids.filter(id => parsed.rules.some(r => r.id === id)) } : undefined;
   await saveApproval(engine, { scope, digest, revision, rules: parsed.rules, change, proof, ...(preset ? { preset } : {}) });

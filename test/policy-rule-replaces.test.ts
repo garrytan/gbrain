@@ -1,0 +1,169 @@
+/**
+ * #13485: `gbrain policy allow|ask|deny` picked the rule to replace by an id made from the command's words. A lower limit
+ * was added beside the higher one, which stayed in force, and a rule for `Acme` removed the deny rule for `Acme+`.
+ *
+ * Protects: a new rule takes the place of the one it restates and of no other, the command names what it replaced and
+ * what still answers, and a policy that already holds two limits is reported. The real command and the real check on
+ * PGLite, and on Postgres when DATABASE_URL is set; the owner approves every change. Made-up merchants only.
+ */
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { runPolicy } from '../src/commands/policy.ts';
+import { runPolicyValidDoctor } from '../src/commands/doctor/checks/policy-valid.ts';
+import type { AgentVerb } from '../src/core/agent-verbs.ts';
+import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-force-exit.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { ownerSessionProof, withOwnerProof, type TerminalProbe } from '../src/core/policy/authority.ts';
+import { checkPolicy } from '../src/core/policy/check.ts';
+import type { PolicyRule } from '../src/core/policy/fence.ts';
+import { acceptRevision, applyPolicyChange, resolvePolicy } from '../src/core/policy/store.ts';
+import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
+import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+/** Runs `fn` and returns what it printed on both streams. */
+async function printed(fn: () => Promise<void>): Promise<string> {
+  const lines: string[] = [];
+  const line = (...a: unknown[]) => { lines.push(a.join(' ')); };
+  const spies = [spyOn(console, 'log').mockImplementation(line), spyOn(console, 'error').mockImplementation(line),
+    spyOn(process.stderr, 'write').mockImplementation(((text: string) => { line(text); return true; }) as never)];
+  try { await fn(); } finally { for (const spy of spies) spy.mockRestore(); }
+  return lines.join('\n');
+}
+const usd = (amount: number) => ['--amount', String(amount), '--currency', 'USD'];
+let home: string;
+beforeEach(() => { home = mkdtempSync(join(tmpdir(), 'gbrain-policy-replaces-')); _resetCliExitVerdictForTests(); });
+afterEach(() => { rmSync(home, { recursive: true, force: true }); _resetCliExitVerdictForTests(); process.exitCode = 0; });
+
+for (const backend of testBackends()) describe(`[${backend}] a new policy rule replaces the one it restates`, () => {
+  const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
+
+  interface Brain {
+    engine: BrainEngine;
+    /** One `gbrain policy ...` command the owner runs and confirms; returns everything it printed, the prompt included. */
+    policy(...args: string[]): Promise<string>;
+    /** The same command run by an agent, which only saves a pending revision; the owner then accepts it. */
+    byAgent(...args: string[]): Promise<{ said: string; prompt: string }>;
+    rules(): Promise<string[]>;
+    check(verb: AgentVerb, amount?: number, merchant?: string): Promise<string>;
+  }
+  async function withBrain(run: (b: Brain) => Promise<void>): Promise<void> {
+    await withEnv({ GBRAIN_HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
+      const { engine, close } = await isolatedSharedSkillsEngine(databaseUrl);
+      try {
+        await run({
+          engine,
+          policy: (...args) => printed(() => runPolicy(engine, args, owner)),
+          async byAgent(...args) {
+            const said = await printed(() => withEnv({ CLAUDECODE: '1' }, () => runPolicy(engine, args)));
+            return { said, prompt: await printed(async () => { await acceptRevision(engine, 'owner', (await resolvePolicy(engine, 'owner')).page_revision!, { probe: owner }); }) };
+          },
+          rules: async () => (await resolvePolicy(engine, 'owner')).rules.map(r => `${r.decision} ${r.merchant ?? r.when ?? '*'} ${r.limit?.amount ?? '-'}${r.approval ? ' unasked' : ''}`),
+          async check(verb, amount, merchant) {
+            const a = await checkPolicy(engine, { verb, ...(amount ? { amount: { amount, currency: 'USD' } } : {}), ...(merchant ? { merchant } : {}) }, ['owner']);
+            return a.decision === 'allow' && !a.requires_approval ? 'allow unasked' : a.decision;
+          },
+        });
+      } finally { await close(); }
+    });
+  }
+  const owner: TerminalProbe = { env: {}, stdinIsTTY: true, stderrIsTTY: true, readAnswer: async p => /Type ([0-9a-f]{8})/.exec(p)?.[1] ?? null };
+
+  test('a lower limit ends the higher one, and the owner reads what it replaced', () => withBrain(async b => {
+    await b.policy('allow', 'spend', ...usd(60), '--no-approval');
+    expect(await b.check('spend', 40)).toBe('allow unasked');
+    const lowered = await b.policy('allow', 'spend', ...usd(10), '--no-approval');
+    expect(await b.check('spend', 40)).toBe('ask');
+    expect(await b.check('spend', 9)).toBe('allow unasked');
+    expect(lowered).toContain('Rule in force: allow spend up to 10 USD without asking each time (rule spend-upto-10usd), in place of allow spend up to 60 USD without asking each time (rule spend-upto-60usd)');
+    expect(lowered).toContain('Change: allow spend up to 10 USD without asking each time (rule spend-upto-10usd), in place of');
+    const byAgent = await b.byAgent('allow', 'spend', ...usd(5), '--id', 'small');
+    expect(byAgent.said).toContain('in place of allow spend up to 10 USD without asking each time (rule spend-upto-10usd)');
+    expect(byAgent.prompt).toContain('No longer in the policy: allow spend up to 10 USD without asking each time (rule spend-upto-10usd)');
+    expect(await b.rules()).toEqual(['allow * 5']);
+  }), 300_000);
+
+  test('a lower weekly budget replaces the higher one', () => withBrain(async b => {
+    await b.policy('allow', 'spend', '--merchant', 'Grocer Example', ...usd(150), '--window', 'week');
+    await b.policy('allow', 'spend', '--merchant', 'grocer example', ...usd(50), '--window', 'week');
+    expect(await b.rules()).toEqual(['allow grocer example 50']);
+  }), 300_000);
+
+  test('a limit replaces the unlimited allow it caps', () => withBrain(async b => {
+    await b.policy('allow', 'spend', '--no-approval');
+    await b.policy('allow', 'spend', ...usd(10), '--no-approval');
+    expect(await b.check('spend', 500)).toBe('ask');
+  }), 300_000);
+
+  test('a deny for one merchant survives a rule for another whose name makes the same id', () => withBrain(async b => {
+    await b.policy('allow', 'spend', ...usd(100));
+    for (const [decision, merchant] of [['deny', 'Acme+'], ['deny', 'Пример'], ['deny', '見本商店'], ['allow', 'Acme'], ['ask', 'Образец'], ['allow', '例の店']] as const) await b.policy(decision, 'spend', '--merchant', merchant);
+    for (const merchant of ['Acme+', 'Пример', '見本商店']) expect([merchant, await b.check('spend', 40, merchant)]).toEqual([merchant, 'deny']);
+    expect(await b.check('spend', 40, 'Acme')).toBe('allow');
+    expect(await b.check('spend', 40, 'Образец')).toBe('ask');
+    const again = await b.policy('allow', 'spend', '--merchant', 'Acme');
+    expect(again).toContain('No change: that rule is already in force.');
+  }), 300_000);
+
+  test('a deny for the whole verb survives a rule for a merchant with no Latin letters', () => withBrain(async b => {
+    await b.policy('deny', 'spend');
+    await b.policy('allow', 'spend', '--merchant', '見本商店');
+    expect(await b.check('spend', 40, 'grocer-example')).toBe('deny');
+    expect(await b.check('spend', 40, '見本商店')).toBe('allow');
+  }), 300_000);
+
+  test('a plain allow after the default preset is in force', () => withBrain(async b => {
+    await b.policy('init');
+    expect(await b.check('publish')).toBe('ask');
+    const said = await b.policy('allow', 'publish');
+    expect([await b.check('publish'), await b.check('book')]).toEqual(['allow unasked', 'ask']);
+    expect(said).toContain('in place of ask publish (rule publish-ask)');
+  }), 300_000);
+
+  test('a small amount without asking stays beside a larger one that asks, in either order', () => withBrain(async b => {
+    await b.policy('allow', 'spend', ...usd(60));
+    const small = await b.policy('allow', 'spend', ...usd(10), '--no-approval');
+    expect([await b.check('spend', 9), await b.check('spend', 40), await b.check('spend', 70)]).toEqual(['allow unasked', 'allow', 'ask']);
+    expect(small).toContain('More than 10 USD is still allowed by: allow spend up to 60 USD (rule spend-upto-60usd)');
+    await b.policy('allow', 'spend', ...usd(50));
+    expect(await b.rules()).toEqual(['allow * 10 unasked', 'allow * 50']);
+    await b.policy('allow', 'spend', '--amount', '30', '--currency', 'EUR');
+    expect(await b.rules()).toHaveLength(3);
+  }), 300_000);
+
+  test('an allow below a wider deny keeps the deny and does not claim to be in force', () => withBrain(async b => {
+    await b.policy('deny', 'spend', ...usd(100));
+    const said = await b.policy('allow', 'spend', ...usd(60));
+    expect(said).toContain('Rule saved, but it changes no answer yet: allow spend up to 60 USD');
+    expect(said).toContain('Where both apply, this rule still answers first: deny spend up to 100 USD (rule spend-upto-100usd)');
+    expect([await b.check('spend', 40), await b.check('spend', 80)]).toEqual(['deny', 'deny']);
+    expect(await b.policy('allow', 'spend', ...usd(60))).toContain('already saved');
+  }), 300_000);
+
+  test('a policy that already holds two limits keeps both, is reported, and one command repairs it', () => withBrain(async b => {
+    const both: PolicyRule[] = [{ id: 'spend-upto-60usd', verb: 'spend', decision: 'allow', limit: { amount: 60, currency: 'USD' }, approval: 'none' },
+      { id: 'spend-upto-10usd', verb: 'spend', decision: 'allow', limit: { amount: 10, currency: 'USD' }, approval: 'none' }];
+    await applyPolicyChange(b.engine, { scope: 'owner', rules: both, change: 'two limits', probe: owner });
+    expect(await b.check('spend', 40)).toBe('allow unasked');
+    const doctor = async () => (await runPolicyValidDoctor({ engine: b.engine } as never))[0]!;
+    expect(await doctor()).toMatchObject({ status: 'warn', message: expect.stringContaining('a limit you lowered may not be in force'), fix: { argv: ['gbrain', 'policy', 'show'] } });
+    expect(await b.policy('show')).toContain('allow spend up to 60 USD without asking each time (rule spend-upto-60usd) still answers although');
+    await b.policy('allow', 'spend', ...usd(10), '--no-approval');
+    expect(await b.rules()).toEqual(['allow * 10 unasked']);
+    expect(await b.check('spend', 40)).toBe('ask');
+    expect((await doctor()).status).toBe('ok');
+    expect(await b.policy('show')).not.toContain('still answers although');
+  }), 300_000);
+
+  test('a policy whose approval no longer verifies is not rewritten without its rules', () => withBrain(async b => {
+    await b.policy('deny', 'send', '--to', 'new');
+    const before = await resolvePolicy(b.engine, 'owner');
+    await withOwnerProof(ownerSessionProof('x', 'test'), () => b.engine.setConfig('policy.approved.owner', JSON.stringify({ ...before.approval, digest: 'older-form' })));
+    const page = (await resolvePolicy(b.engine, 'owner')).page_revision;
+    expect(await printed(() => runPolicy(b.engine, ['allow', 'spend', ...usd(10)], owner))).toContain('policy_upgrade_reapproval');
+    expect(currentExitCode()).toBe(3);
+    expect((await resolvePolicy(b.engine, 'owner')).page_revision).toBe(page);
+  }), 300_000);
+});

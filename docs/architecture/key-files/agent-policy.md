@@ -34,9 +34,10 @@ User guides: `docs/guides/agent-policy.md`, `docs/guides/action-ledger.md`. Advi
 
 - `src/core/ops/policy.ts` — `policy_check`, `agent_policy` and `capabilities` (served / listed / granted / callable per op through `hiddenToolRoute`; a callable-but-unlisted op gets a discovery line and never a regrant).
 
+- `src/core/policy/restate.ts` — What `allow|ask|deny` replaces (#13485): `restates` compares verb, merchant, recipient, currency and window, never ids; `placeRule` returns the new rules, what was replaced and the rules that still answer beside it; `leftoverRules` finds pairs an earlier version left, for `policy show` and `policy_valid`. Pinned by `test/policy-rule-replaces.test.ts`.
 - `src/commands/policy.ts` — `gbrain policy` (init, show, allow [--no-approval], ask, deny, edit, accept, enforce, approve, check, presets, status). The owner session's `POST /admin/api/policy/enforce` and `/approve` live in `serve-http-access.ts`. CLI-only, refused on thin clients and enforced members.
 
-- `src/commands/doctor/checks/policy-valid.ts` — `policy_valid`: warns on malformed, unapproved or changed_outside_gbrain with the next step.
+- `src/commands/doctor/checks/policy-valid.ts` — `policy_valid`: warns on malformed, unapproved or changed_outside_gbrain with the next step, and with a count when an earlier rule still answers beside the one that restates it.
 
 - `src/core/policy/tool-map.ts` — The tool map in reserved config `policy.tool_map` (owner proof bound to its digest; an unverified record reads as the default plus its own entries, so an edit adds gates and removes none): tool-name globs to a verb, an input matcher with a fixed `contains` string for shell entries, and JSON-pointer extractors for amount, currency and merchant. `matchToolCall` never maps gbrain's own MCP tools; `prefilterLines` is the shell prefilter's map.
 

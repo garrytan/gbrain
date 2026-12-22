@@ -3,7 +3,8 @@
  * every policy is approved and parses; warn when a page is malformed, unapproved, or changed
  * outside gbrain (agents then get ask for everything, or the last approved revision), with the
  * next step from stateFix, and when the stored enforcement mode no longer verifies
- * (policy_upgrade_reapproval, with gbrain policy enforce as the step). Nothing here enforces or repairs.
+ * (policy_upgrade_reapproval, with gbrain policy enforce as the step), and when an earlier rule still answers beside the
+ * rule that restates it (#13485). Nothing here enforces or repairs.
  */
 import type { Check } from '../../doctor.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
@@ -22,6 +23,15 @@ export async function runPolicyValidDoctor(ctx: DoctorContext): Promise<Check[]>
   const served = (await Promise.all(POLICY_SCOPES.map(s => resolvePolicy(engine, s)))).filter(p => p.state !== 'none');
   const bad = served.filter(p => p.state !== 'ok');
   const details = { scopes: served.map(p => ({ scope: p.scope, state: p.state, served_revision: p.served_revision, page_revision: p.page_revision })) };
+  const { leftoverRules } = await import('../../../core/policy/restate.ts');
+  // Counted, not named: a rule can carry a merchant's name, and the policy page is private.
+  const leftovers = served.reduce((n, p) => n + leftoverRules(p.authoritative ? p.rules : []).length, 0);
+  if (!bad.length && !resetRow && leftovers) {
+    checks.push({ name: 'policy_valid', status: 'warn', message: `${leftovers} agent policy rule(s) still answer although a later rule says the same thing with another amount or answer, so a limit you lowered may not be in force. gbrain policy show names them; setting the rule again replaces the old one.`,
+      details: { ...details, leftover_rules: leftovers }, fix: { argv: ['gbrain', 'policy', 'show'], consent: [], actor: 'agent', requires_exclusive: false,
+        why: 'Lists the rules in force and which one was set later; only the owner changes them.', verify: doctorVerify('policy_valid') } });
+    return checks;
+  }
   if (!bad.length) {
     if (resetRow) checks.push({ name: 'policy_valid', ...resetRow });
     else checks.push({ name: 'policy_valid', status: 'ok', message: served.length ? `Agent policy approved and valid (${served.map(p => p.scope).join(', ')}).` : 'No agent policy is set; policy_check answers none (gbrain policy init sets one).', ...(served.length ? { details } : {}) });

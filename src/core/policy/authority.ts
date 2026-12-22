@@ -94,7 +94,7 @@ export function confirmRequiredError(argv: string[], problem: { reason: 'agent_m
     user_message: `Run this in your own terminal, outside the agent session: ${command} — it shows the change and asks you to type a short code. `
       + `Or approve the same change in the owner session (${route} on your running gbrain serve --http).`,
   };
-  const e = opError('policy_confirm_required', `The agent policy was not changed: ${cause}.`,
+  const e = opError('policy_confirm_required', `The agent policy was not changed: ${cause}.${extra ? ` ${extra}` : ''}`,
     `Ask the owner to run ${command} in their own terminal, outside the agent session, or to approve it in the owner session. Do not retry it here.`,
     { fix, reason: problem.reason, ...(problem.reason === 'agent_marker' ? { detail: `marker: ${problem.marker}` } : {}) });
   return e;

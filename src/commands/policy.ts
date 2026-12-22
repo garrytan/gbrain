@@ -32,7 +32,8 @@ import { acceptRevision, applyPolicyChange, POLICY_SCOPES, POLICY_SLUGS, renderP
 import { describeMode, parseEnforcementMode, readEnforcement, setEnforcement, unverifiedFix, ENFORCEMENT_MODES } from '../core/policy/enforcement.ts';
 import { approveAction, describeEffect } from '../core/policy/approvals.ts';
 import { checkPolicy, describePolicy, stateFix } from '../core/policy/check.ts';
-import { confirmRequiredError, terminalAuthorityProblem } from '../core/policy/authority.ts';
+import { confirmRequiredError, terminalAuthorityProblem, type TerminalProbe } from '../core/policy/authority.ts';
+import { describeRule, leftoverLine, leftoverRules, placeRule } from '../core/policy/restate.ts';
 
 export function usage(): string {
   return [
@@ -111,17 +112,16 @@ export function ruleFromArgs(decision: PolicyDecision, args: string[]): PolicyRu
   return parsed.rules[0]!;
 }
 
-function describeRule(r: PolicyRule): string {
-  return `${r.decision} ${r.verb}${r.merchant ? ` at ${r.merchant}` : ''}${r.when ? ` to ${r.when}` : ''}${r.limit ? ` up to ${formatLimit(r.limit)}` : ''}${r.approval === 'none' ? ' without asking each time' : ''} (rule ${r.id})`;
-}
-
 /** The preset a one-rule change keeps: the same preset, minus a preset rule the owner replaced (it becomes a user rule). */
-function keptPreset(approval: PolicyApproval | null, replaced: string): PolicyApproval['preset'] {
-  return approval?.preset ? { ...approval.preset, rule_ids: approval.preset.rule_ids.filter(id => id !== replaced) } : undefined;
+function keptPreset(approval: PolicyApproval | null, rules: readonly PolicyRule[], added: PolicyRule): PolicyApproval['preset'] {
+  return approval?.preset ? { ...approval.preset, rule_ids: approval.preset.rule_ids.filter(id => id !== added.id && rules.some(r => r.id === id)) } : undefined;
 }
 
 async function startingRules(engine: BrainEngine, scope: PolicyScope): Promise<PolicyRule[]> {
   const served = await resolvePolicy(engine, scope);
+  const fix = served.reapproval && served.page_revision ? stateFix(served) : null;
+  if (fix) throw opError('policy_upgrade_reapproval', `The ${scope} policy's approval no longer verifies, so its rules cannot be changed one at a time: a change now would drop every rule already in it. Nothing was changed.`,
+    'The owner approves the current policy first (gbrain policy show lists it), then the change can be made.', { fix });
   return served.approval?.rules ?? [];
 }
 
@@ -162,7 +162,8 @@ async function republish(engine: BrainEngine): Promise<void> {
   if (!published.ok) process.stderr.write(`${published.code}: the harness hooks still read the previous policy (${published.message}). Run gbrain policy show to check it, or start gbrain serve, which publishes it again.\n`);
 }
 
-export async function runPolicy(engine: BrainEngine, args: string[]): Promise<void> {
+/** `probe` is the test seam for the owner's terminal. */
+export async function runPolicy(engine: BrainEngine, args: string[], probe?: TerminalProbe): Promise<void> {
   const [sub, ...rest] = args;
   const json = rest.includes('--json');
   const out = (value: unknown, text: string) => console.log(json ? JSON.stringify(value, null, 2) : text);
@@ -187,11 +188,13 @@ export async function runPolicy(engine: BrainEngine, args: string[]): Promise<vo
       }
       case 'allow': case 'ask': case 'deny': {
         const scope = scopeOf(rest);
-        const r = ruleFromArgs(sub, rest);
-        const rules = [...(await startingRules(engine, scope)).filter(x => x.id !== r.id), r];
-        const result = await applyPolicyChange(engine, { scope, rules, change: describeRule(r), preset: keptPreset((await resolvePolicy(engine, scope)).approval, r.id) });
+        const { rules, rule, replaced, decides, notes } = placeRule(await startingRules(engine, scope), ruleFromArgs(sub, rest), flag(rest, '--id') !== undefined);
+        const change = `${describeRule(rule)}${replaced.length ? `, in place of ${replaced.map(describeRule).join(' and ')}` : ''}`;
+        const result = await applyPolicyChange(engine, { scope, rules, change, details: notes, probe, preset: keptPreset((await resolvePolicy(engine, scope)).approval, rules, rule) });
         await republish(engine);
-        out(result, result.status === 'unchanged' ? 'No change: that rule is already in force.' : `Rule in force: ${describeRule(r)} (revision ${result.revision}).`);
+        out({ ...result, rule_id: rule.id, replaced: replaced.map(r => r.id), in_force: decides, notes },
+          [result.status === 'unchanged' ? `No change: that rule is already ${decides ? 'in force' : 'saved'}.`
+            : `${decides ? 'Rule in force' : 'Rule saved, but it changes no answer yet'}: ${change} (revision ${result.revision}).`, ...notes].join('\n'));
         return;
       }
       case 'edit': {
@@ -230,12 +233,14 @@ export async function runPolicy(engine: BrainEngine, args: string[]): Promise<vo
         }
         await republish(engine);
         const view = await describePolicy(engine, scopes);
-        out(view, served.map(p => {
+        const leftovers = served.map(p => leftoverRules(p.authoritative ? p.rules : []).map(leftoverLine));
+        out(leftovers.some(l => l.length) ? { ...view, leftover_rules: leftovers.flat() } : view, served.map((p, i) => {
           const fix = stateFix(p);
           return [`${p.scope} policy (${POLICY_SLUGS[p.scope]}): ${p.state}${p.served_revision ? `, serving revision ${p.served_revision}` : ''}`,
             ...(p.authoritative ? renderPolicyFence(p.rules).split('\n').slice(1, -1) : []),
             ...(p.approval ? [`Approved by ${p.approval.proof.by} (${p.approval.proof.method}) at ${p.approval.proof.at}: ${p.approval.change}`,
               `Preset: ${p.approval.preset ? `${p.approval.preset.name} (version ${p.approval.preset.version}), with ${p.rules.length - p.approval.preset.rule_ids.length} user rule(s)` : 'none (user rules only)'}`] : []),
+            ...leftovers[i]!.map(l => `Check: ${l}`),
             ...(fix ? [`Next: ${fix.argv?.join(' ') ?? ''} (${fix.why})`] : [])].join('\n');
         }).join('\n\n'));
         return;
