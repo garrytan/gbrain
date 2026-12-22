@@ -9,4 +9,12 @@
 - On a brain with managed writes, a session whose facts were refused by a page is tried again without paying the model again, for as long as the refused facts are kept (30 days by default). After that the part is read again once. (#13438)
 - Accepting a proposed newer fact ends the old fact's row on the page that holds facts without a page of their own, and leaves a row alone that has since taken its number. A note you typed beside a removed take's number is no longer dropped by the next saved take. (#13031)
 
+### Things to watch
+These problems were there before and stay for now.
+- When OpenClaw compacts a long conversation on a Postgres brain, gbrain reads only the first 8,000 characters of a part and marks all of it as read, so facts in the rest are missed. (#13619)
+- A commitment found in mail is saved without its fact when the person's `## Facts` table has a row that cannot be read, and the job reports success. (#13337)
+- On a brain with managed writes, a closed commitment or a changed connector item does not stay ended when the page's only `## Facts` table is below the timeline marker. (#13338)
+- A page file saved in the instant gbrain replaces it can still be lost; commit your edits to Git to be safe. (#13494)
+- Saving or replacing a fact in a table without other text still rewrites the numbers of the other rows, so `€1,200` becomes `1200` and `0.734` becomes `0.73`. An earlier commit in your brain folder's Git history has the original. (#13567)
+
 <!-- behavior-change: started_transcripts_kept_13438 -->
