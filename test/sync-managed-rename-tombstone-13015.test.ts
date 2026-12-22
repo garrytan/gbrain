@@ -2028,6 +2028,217 @@ for (const backend of testBackends()) {
       expect(resB.slugCollisions).toEqual([{ slug: 'notes/wt-win', kept: 'notes/wt-win.md', skipped: ['notes/wt win.md'] }]);
     }, { setup: setupRepo, ...open() }), 240_000);
 
+    test('r5 Pass 5A (red-team#1): working-tree Git move hitting live DB-only holder falls back to exact twin at max_deletes=0 and default cap', () => managedBrain(async ({ engine, ctx, root }) => {
+      const storageCtx = withLocalStorage(ctx, root);
+      const { selectPurgeCandidates } = await import('../src/core/persistence/purge-deleted.ts');
+      mkdirSync(join(root, 'notes'), { recursive: true });
+
+      const wtBody0 = note('WT Live Holder Source Cap0', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nLive DB-only holder cap0.');
+      const wtBodyDef = note('WT Live Holder Source Def', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nLive DB-only holder default cap.');
+      writeFileSync(join(root, 'notes/wt-src-0.md'), wtBody0);
+      writeFileSync(join(root, 'notes/wt-src-d.md'), wtBodyDef);
+      await commitAll(root, 'seed r5 pass 5A');
+      expect(await performManagedSync(engine, SYNC_OPTS)).toMatchObject({ status: 'first_sync', filesImported: 2 });
+
+      const wtSrc0 = (await pageRow(engine, 'notes/wt-src-0'))!;
+      const wtSrcD = (await pageRow(engine, 'notes/wt-src-d'))!;
+      await uploadAttachment(storageCtx, root, 'notes/wt-src-0', 'wt-src-0.txt', 'wt-src-0 att');
+      await uploadAttachment(storageCtx, root, 'notes/wt-src-d', 'wt-src-d.txt', 'wt-src-d att');
+
+      await engine.setConfig('sync.write_through', 'false');
+      try {
+        await operationsByName.put_page!.handler(ctx, { slug: 'notes/wt-hold-0', title: 'Live DB Holder 0', type: 'note', content: note('Live DB Holder 0', 'DB-only holder cap0'), request_id: randomUUID() });
+        await operationsByName.put_page!.handler(ctx, { slug: 'notes/wt-hold-d', title: 'Live DB Holder D', type: 'note', content: note('Live DB Holder D', 'DB-only holder default'), request_id: randomUUID() });
+      } finally {
+        await engine.unsetConfig('sync.write_through');
+      }
+
+      // A1: max_deletes=0
+      writeFileSync(join(root, 'notes/wt-twin-0.md'), wtBody0);
+      await commitAll(root, 'commit wt-twin-0 exact copy');
+      await gitAsync(root, 'mv', 'notes/wt-src-0.md', 'notes/wt hold 0.md');
+      writeFileSync(join(root, 'notes/wt hold 0.md'), note('WT Live Holder Source Cap0', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nLive DB-only holder cap0.\nEdited in WT.'));
+      await gitAsync(root, 'add', 'notes/wt hold 0.md');
+      await engine.setConfig('sync.max_deletes', '0');
+      try {
+        const resA1 = await performManagedSync(engine, { ...SYNC_OPTS, workingTree: true });
+        expect(resA1.deleted).toBe(0);
+        expect(resA1.renamed).toBe(1);
+        expect((await pageRow(engine, 'notes/wt-twin-0'))?.id).toBe(wtSrc0.id);
+        expect((await pageRow(engine, 'notes/wt-twin-0'))?.deleted_at).toBeNull();
+        expect(await pageRow(engine, 'notes/wt-src-0')).toBeNull();
+        const fA1 = await engine.executeRaw<{ page_slug: string | null }>('SELECT page_slug FROM files WHERE filename=$1', ['wt-src-0.txt']);
+        expect(fA1.map(r => r.page_slug)).toEqual(['notes/wt-twin-0']);
+        expect((await selectPurgeCandidates(engine, 0, { automatic: true })).candidates.map(c => c.slug)).not.toContain('notes/wt-src-0');
+      } finally {
+        await engine.unsetConfig('sync.max_deletes');
+      }
+      await gitAsync(root, 'rm', '-f', '-q', 'notes/wt hold 0.md');
+      await commitAll(root, 'clean up wt hold 0');
+
+      // A2: default cap
+      writeFileSync(join(root, 'notes/wt-twin-d.md'), wtBodyDef);
+      await commitAll(root, 'commit wt-twin-d exact copy');
+      await gitAsync(root, 'mv', 'notes/wt-src-d.md', 'notes/wt hold d.md');
+      writeFileSync(join(root, 'notes/wt hold d.md'), note('WT Live Holder Source Def', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nLive DB-only holder default cap.\nEdited in WT.'));
+      await gitAsync(root, 'add', 'notes/wt hold d.md');
+      const resA2 = await performManagedSync(engine, { ...SYNC_OPTS, workingTree: true });
+      expect(resA2.deleted).toBe(0);
+      expect(resA2.renamed).toBe(1);
+      expect((await pageRow(engine, 'notes/wt-twin-d'))?.id).toBe(wtSrcD.id);
+      expect((await pageRow(engine, 'notes/wt-twin-d'))?.deleted_at).toBeNull();
+      expect(await pageRow(engine, 'notes/wt-src-d')).toBeNull();
+      const fA2 = await engine.executeRaw<{ page_slug: string | null }>('SELECT page_slug FROM files WHERE filename=$1', ['wt-src-d.txt']);
+      expect(fA2.map(r => r.page_slug)).toEqual(['notes/wt-twin-d']);
+      expect((await selectPurgeCandidates(engine, 0, { automatic: true })).candidates.map(c => c.slug)).not.toContain('notes/wt-src-d');
+    }, { setup: setupRepo, ...open() }), 240_000);
+
+    test('r5 Pass 5B (outside-voice#1): promoted direct mdx tombstone retries alphabetically-earlier exact twin at max_deletes=0 and default cap', () => managedBrain(async ({ engine, ctx, root }) => {
+      const storageCtx = withLocalStorage(ctx, root);
+      mkdirSync(join(root, 'notes'), { recursive: true });
+
+      const ovBodyA0 = note('OV Direct MDX A0', 'Exact bytes moved to user-deleted mdx cap0.');
+      const ovBodyS0 = note('OV Second Mover S0', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nSecond source for aa-twin cap0.');
+      const ovBodyADef = note('OV Direct MDX ADef', 'Exact bytes moved to user-deleted mdx default.');
+      const ovBodySDef = note('OV Second Mover SDef', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nSecond source for aa-twin default.');
+      writeFileSync(join(root, 'notes/aa-twin-0.md'), note('Old AA Twin 0', 'Will be sync-deleted.'));
+      writeFileSync(join(root, 'notes/ov-foo-0.mdx'), note('Old OV MDX 0', 'Will be user-deleted.'));
+      writeFileSync(join(root, 'notes/ov-a-0.md'), ovBodyA0);
+      writeFileSync(join(root, 'notes/ov-sec-0.md'), ovBodyS0);
+      writeFileSync(join(root, 'notes/aa-twin-d.md'), note('Old AA Twin D', 'Will be sync-deleted.'));
+      writeFileSync(join(root, 'notes/ov-foo-d.mdx'), note('Old OV MDX D', 'Will be user-deleted.'));
+      writeFileSync(join(root, 'notes/ov-a-d.md'), ovBodyADef);
+      writeFileSync(join(root, 'notes/ov-sec-d.md'), ovBodySDef);
+      await commitAll(root, 'seed r5 pass 5B');
+      expect(await performManagedSync(engine, SYNC_OPTS)).toMatchObject({ status: 'first_sync', filesImported: 8 });
+
+      const ovA0 = (await pageRow(engine, 'notes/ov-a-0'))!;
+      const ovSec0 = (await pageRow(engine, 'notes/ov-sec-0'))!;
+      const ovAD = (await pageRow(engine, 'notes/ov-a-d'))!;
+      const ovSecD = (await pageRow(engine, 'notes/ov-sec-d'))!;
+      await uploadAttachment(storageCtx, root, 'notes/ov-sec-0', 'ov-sec-0.txt', 'ov-sec-0 att');
+      await uploadAttachment(storageCtx, root, 'notes/ov-sec-d', 'ov-sec-d.txt', 'ov-sec-d att');
+
+      await gitAsync(root, 'rm', '-q', 'notes/aa-twin-0.md', 'notes/aa-twin-d.md');
+      await commitAll(root, 'sync-delete aa-twin fixtures');
+      await performManagedSync(engine, SYNC_OPTS);
+
+      await engine.setConfig('sync.write_through', 'false');
+      try {
+        for (const slug of ['notes/ov-foo-0', 'notes/ov-foo-d']) {
+          const snap = await engine.readPageSnapshot(slug, { sourceId: SOURCE, includeDeleted: true });
+          await operationsByName.delete_page!.handler(ctx, { slug, expected_revision: snap!.revision, request_id: randomUUID() });
+        }
+      } finally {
+        await engine.unsetConfig('sync.write_through');
+      }
+
+      // B1: max_deletes=0
+      writeFileSync(join(root, 'notes/aa-twin-0.md'), ovBodyS0);
+      await commitAll(root, 're-add sync_deleted aa-twin-0 with ov-sec-0 exact bytes');
+      await gitAsync(root, 'mv', '-f', 'notes/ov-a-0.md', 'notes/ov-foo-0.mdx');
+      await gitAsync(root, 'mv', 'notes/ov-sec-0.md', 'notes/ov-foo-0.md');
+      writeFileSync(join(root, 'notes/ov-foo-0.md'), note('OV Second Mover S0', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nSecond source for aa-twin cap0.\nEdited in WT.'));
+      await gitAsync(root, 'add', 'notes/ov-foo-0.md');
+      await engine.setConfig('sync.max_deletes', '0');
+      try {
+        const resB1 = await performManagedSync(engine, { ...SYNC_OPTS, workingTree: true });
+        expect(resB1.deleted).toBe(0);
+        expect(resB1.renamed).toBe(2);
+        expect((await pageRow(engine, 'notes/ov-foo-0'))?.id).toBe(ovA0.id);
+        expect((await pageRow(engine, 'notes/ov-foo-0'))?.source_path).toBe('notes/ov-foo-0.mdx');
+        expect((await pageRow(engine, 'notes/aa-twin-0'))?.id).toBe(ovSec0.id);
+        expect((await pageRow(engine, 'notes/aa-twin-0'))?.deleted_at).toBeNull();
+        expect(await pageRow(engine, 'notes/ov-sec-0')).toBeNull();
+        const fB1 = await engine.executeRaw<{ page_slug: string | null }>('SELECT page_slug FROM files WHERE filename=$1', ['ov-sec-0.txt']);
+        expect(fB1.map(r => r.page_slug)).toEqual(['notes/aa-twin-0']);
+      } finally {
+        await engine.unsetConfig('sync.max_deletes');
+      }
+      await gitAsync(root, 'rm', '-f', '-q', 'notes/ov-foo-0.md');
+      await commitAll(root, 'clean up ov-foo-0.md');
+
+      // B2: default cap
+      writeFileSync(join(root, 'notes/aa-twin-d.md'), ovBodySDef);
+      await commitAll(root, 're-add sync_deleted aa-twin-d with ov-sec-d exact bytes');
+      await gitAsync(root, 'mv', '-f', 'notes/ov-a-d.md', 'notes/ov-foo-d.mdx');
+      await gitAsync(root, 'mv', 'notes/ov-sec-d.md', 'notes/ov-foo-d.md');
+      writeFileSync(join(root, 'notes/ov-foo-d.md'), note('OV Second Mover SDef', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nSecond source for aa-twin default.\nEdited in WT.'));
+      await gitAsync(root, 'add', 'notes/ov-foo-d.md');
+      const resB2 = await performManagedSync(engine, { ...SYNC_OPTS, workingTree: true });
+      expect(resB2.deleted).toBe(0);
+      expect(resB2.renamed).toBe(2);
+      expect((await pageRow(engine, 'notes/ov-foo-d'))?.id).toBe(ovAD.id);
+      expect((await pageRow(engine, 'notes/ov-foo-d'))?.source_path).toBe('notes/ov-foo-d.mdx');
+      expect((await pageRow(engine, 'notes/aa-twin-d'))?.id).toBe(ovSecD.id);
+      expect((await pageRow(engine, 'notes/aa-twin-d'))?.deleted_at).toBeNull();
+      expect(await pageRow(engine, 'notes/ov-sec-d')).toBeNull();
+      const fB2 = await engine.executeRaw<{ page_slug: string | null }>('SELECT page_slug FROM files WHERE filename=$1', ['ov-sec-d.txt']);
+      expect(fB2.map(r => r.page_slug)).toEqual(['notes/aa-twin-d']);
+    }, { setup: setupRepo, ...open() }), 240_000);
+
+    test('r5 Pass 5C (outside-voice#2): two restored sync_deleted tombstones or mixed fresh+tombstone obey max_deletes=0', () => managedBrain(async ({ engine, ctx, root }) => {
+      const storageCtx = withLocalStorage(ctx, root);
+      mkdirSync(join(root, 'notes'), { recursive: true });
+
+      const soloBody = note('Solo Two Tombstones', 'Unique bytes copied into two restored sync_deleted tombstones.');
+      const mixBody = note('Mixed Fresh And Tombstone', 'Unique bytes copied into one fresh file and one restored sync_deleted tombstone.');
+      writeFileSync(join(root, 'notes/solo.md'), soloBody);
+      writeFileSync(join(root, 'notes/solo-t1.md'), note('Old Solo T1', 'Will be sync-deleted.'));
+      writeFileSync(join(root, 'notes/solo-t2.md'), note('Old Solo T2', 'Will be sync-deleted.'));
+      writeFileSync(join(root, 'notes/mix-src.md'), mixBody);
+      writeFileSync(join(root, 'notes/mix-tomb.md'), note('Old Mix Tomb', 'Will be sync-deleted.'));
+      await commitAll(root, 'seed r5 pass 5C');
+      expect(await performManagedSync(engine, SYNC_OPTS)).toMatchObject({ status: 'first_sync', filesImported: 5 });
+
+      const solo = (await pageRow(engine, 'notes/solo'))!;
+      const mixSrc = (await pageRow(engine, 'notes/mix-src'))!;
+      await uploadAttachment(storageCtx, root, 'notes/solo', 'solo.txt', 'solo att');
+      await uploadAttachment(storageCtx, root, 'notes/mix-src', 'mix-src.txt', 'mix-src att');
+
+      await gitAsync(root, 'rm', '-q', 'notes/solo-t1.md', 'notes/solo-t2.md', 'notes/mix-tomb.md');
+      await commitAll(root, 'sync-delete 5C tombstone fixtures');
+      await performManagedSync(engine, SYNC_OPTS);
+
+      // C1: two restored sync_deleted tombstones sharing solo.md bytes (no Git rename).
+      writeFileSync(join(root, 'notes/solo-t1.md'), soloBody);
+      writeFileSync(join(root, 'notes/solo-t2.md'), soloBody);
+      await commitAll(root, 're-add two sync_deleted tombstones with solo bytes');
+      await gitAsync(root, 'rm', '-q', 'notes/solo.md');
+      await engine.setConfig('sync.max_deletes', '0');
+      try {
+        const resC1 = await performManagedSync(engine, { ...SYNC_OPTS, workingTree: true });
+        expect(resC1.deleted).toBe(0);
+        expect(resC1.deletes_withheld?.count).toBe(1);
+        expect((await pageRow(engine, 'notes/solo'))?.id).toBe(solo.id);
+        expect((await pageRow(engine, 'notes/solo'))?.deleted_at).toBeNull();
+        const fC1 = await engine.executeRaw<{ page_slug: string | null }>('SELECT page_slug FROM files WHERE filename=$1', ['solo.txt']);
+        expect(fC1.map(r => r.page_slug)).toEqual(['notes/solo']);
+      } finally {
+        await engine.unsetConfig('sync.max_deletes');
+      }
+      await gitAsync(root, 'checkout', 'HEAD', '--', 'notes/solo.md');
+      await performManagedSync(engine, SYNC_OPTS);
+
+      // C2: one fresh file + one restored sync_deleted tombstone sharing mix-src.md bytes (no Git rename).
+      writeFileSync(join(root, 'notes/mix-fresh.md'), mixBody);
+      writeFileSync(join(root, 'notes/mix-tomb.md'), mixBody);
+      await commitAll(root, 'add fresh + restored sync_deleted tombstone with mix-src bytes');
+      await gitAsync(root, 'rm', '-q', 'notes/mix-src.md');
+      await engine.setConfig('sync.max_deletes', '0');
+      try {
+        const resC2 = await performManagedSync(engine, { ...SYNC_OPTS, workingTree: true });
+        expect(resC2.deleted).toBe(0);
+        expect(resC2.deletes_withheld?.count).toBe(1);
+        expect((await pageRow(engine, 'notes/mix-src'))?.id).toBe(mixSrc.id);
+        expect((await pageRow(engine, 'notes/mix-src'))?.deleted_at).toBeNull();
+        const fC2 = await engine.executeRaw<{ page_slug: string | null }>('SELECT page_slug FROM files WHERE filename=$1', ['mix-src.txt']);
+        expect(fC2.map(r => r.page_slug)).toEqual(['notes/mix-src']);
+      } finally {
+        await engine.unsetConfig('sync.max_deletes');
+      }
+    }, { setup: setupRepo, ...open() }), 240_000);
+
     test('controls: ordinary tombstone revival without rename and live-to-live slug collision stay unchanged', () => managedBrain(async ({ engine, root }) => {
       mkdirSync(join(root, 'notes'), { recursive: true });
       writeFileSync(join(root, 'notes/revive-me.md'), note('Revive Me', 'Restored without any rename.'));

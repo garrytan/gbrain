@@ -438,7 +438,7 @@ async function resolveTombstoneRenameTargets(
     for (const [destPath, pair] of gitMap) {
       if (!leavingByPath.has(pair.from)) continue;
       const destEntry = pathByPath.get(destPath);
-      if (destEntry && destEntry.state.level !== null) gitReservedDest.set(pair.from, destPath);
+      if (destEntry && destEntry.state.level !== null && !losingClaimPaths.has(destPath)) gitReservedDest.set(pair.from, destPath);
     }
   }
   const matchGroup = async (group: readonly TombstoneCandidate[]) => {
@@ -455,13 +455,23 @@ async function resolveTombstoneRenameTargets(
       }
       unmatched.push(candidate);
     }
+    const deferredReserved: Array<{ candidate: TombstoneCandidate; originPath: string; reserved: string }> = [];
     for (const candidate of unmatched) {
       if (!isEligibleCandidate(candidate)) continue;
       const { entry } = candidate;
       const exact = leavingAt.get(entry.state.level ?? '') ?? [];
       if (exact.length === 1 && !claimedOrigins.has(exact[0]!.path) && (twinsAt.get(entry.state.level) ?? 0) === 1) {
         const reserved = gitReservedDest.get(exact[0]!.path);
-        if (!reserved || reserved === entry.path) await applyMatch(candidate, exact[0]!.path);
+        if (!reserved || reserved === entry.path || losingClaimPaths.has(reserved)) await applyMatch(candidate, exact[0]!.path);
+        else deferredReserved.push({ candidate, originPath: exact[0]!.path, reserved });
+      }
+    }
+    for (let progressed = true; progressed && deferredReserved.length;) {
+      progressed = false;
+      for (let i = deferredReserved.length - 1; i >= 0; i--) {
+        const { candidate, originPath, reserved } = deferredReserved[i]!;
+        if (!isEligibleCandidate(candidate) || claimedOrigins.has(originPath)) { deferredReserved.splice(i, 1); continue; }
+        if (losingClaimPaths.has(reserved)) { deferredReserved.splice(i, 1); await applyMatch(candidate, originPath); progressed = true; }
       }
     }
   };
@@ -620,21 +630,21 @@ async function readStoredMarker(exec: Pick<BrainEngine, 'executeRaw'>, level: Sh
  */
 async function applyDeleteValve(engine: BrainEngine, level: ShadowLevel, input: PassApplyInput, state: PassApplyState, confirmedRenameOrigins: ReadonlySet<string> = new Set(), losingClaimPaths: ReadonlySet<string> = new Set()): Promise<void> {
   const arriving = new Map<string, number>();
+  const tombstoneTwins = new Map<string, number>();
   for (const entry of await filterYielding(level.paths, entry => {
     if (entry.result.action !== 'import' || !entry.state.level || state.promotedTombstones.has(entry.path)) return false;
     const priorTag = input.settled?.get(`${entry.path}\0${entry.state.level}`);
     if (priorTag === 'collision' || priorTag === 'identity_hold' || priorTag === 'rename_held' || entry.state.hold?.atLevel === true) return false;
-    if (!entry.state.page) return !losingClaimPaths.has(entry.path);
-    if (entry.state.page.live) return false;
-    const { sourcePath } = passEntryPaths(level, entry.path);
-    return isMarkdownTombstoneRenamePath(sourcePath) && entry.slug === resolveSlugForPath(sourcePath);
+    if (entry.state.page) return !entry.state.page.live;
+    return !losingClaimPaths.has(entry.path);
   })) {
-    arriving.set(entry.state.level!, (arriving.get(entry.state.level!) ?? 0) + 1);
+    const map = entry.state.page ? tombstoneTwins : arriving;
+    map.set(entry.state.level!, (map.get(entry.state.level!) ?? 0) + 1);
   }
   const heldRenameOrigins = new Set(level.heldRenames.map(held => syncOriginPath(held.rename.sourcePath)));
   const moving = (entry: ShadowPath) => {
     if (confirmedRenameOrigins.has(entry.path) || heldRenameOrigins.has(syncOriginPath(passEntryPaths(level, entry.path).sourcePath))) return true;
-    const oid = entry.state.record?.blobOids.find(blob => (arriving.get(blob) ?? 0) > 0);
+    const oid = entry.state.record?.blobOids.find(blob => (arriving.get(blob) ?? 0) > 0 && (tombstoneTwins.get(blob) ?? 0) === 0);
     if (oid === undefined) return false;
     arriving.set(oid, arriving.get(oid)! - 1);
     return true;
