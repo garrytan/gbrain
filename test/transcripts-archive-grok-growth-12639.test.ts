@@ -12,6 +12,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, rmSync, unlinkSync, utimesSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
+import * as importFile from '../src/core/import-file.ts';
 import { ARCHIVE_TIMEZONE_KEY, type ArchiveRunResult, readArchiveLedger, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
 import { ARCHIVE_BACKFILL_STATE_KEY, runArchiveMaintenance } from '../src/core/transcripts/archive-maintenance.ts';
 import { fileArchiveReaders } from '../src/core/transcripts/archive-readers.ts';
@@ -432,6 +433,36 @@ for (const backend of testBackends()) describe(`[${backend}] conversation archiv
     expect((await refusing('2026-11-10T22:00:00Z', true)).record).toMatchObject({ written: 0, backfill: { written: 0 } });
     expect((await refusing('2026-11-11T05:00:00Z', false)).record).toMatchObject({ held: 0, errors: [], backfill: { written: 1, done: true } });
     expect(await turns()).toEqual(['session three', 'session three answered', 'session two', 'session two answered']);
+  }, 120_000);
+
+  test('a session whose older day cannot be written does not use up the daily cap', async () => {
+    await engine.setConfig('transcripts.archive.backfill_days_per_run', '1');
+    await pass('2026-11-10T09:00:00Z');
+    other(2, '2026-11-03T10:00:00Z', '2026-11-10T11:00:00Z', 'session two');
+    other(3, '2026-11-05T10:00:00Z', '2026-11-10T11:00:00Z', 'session three');
+    const write = importFile.importFromContent;
+    const failing = spyOn(importFile, 'importFromContent').mockImplementation((async (...args: Parameters<typeof write>) =>
+      args[1].startsWith('conversations/grok/2026-11-05/') ? { slug: args[1], status: 'error', chunks: 0, error: 'synthetic refusal' } : write(...args)) as typeof write);
+    try { expect((await maintain('2026-11-10T15:30:00Z')).record).toMatchObject({ status: 'partial', backfill: { written: 1, deferred: 0, done: false } }); } finally { failing.mockRestore(); }
+    expect(await page('2026-11-03')).toContain('session two');
+    expect((await maintain('2026-11-10T22:00:00Z')).record).toMatchObject({ status: 'ok', backfill: { written: 1, done: true } });
+    expect(await page('2026-11-05')).toContain('session three');
+  }, 120_000);
+
+  test('an older day published after its run ended is kept when the log was reset, and asks for no further catch-up', async () => {
+    await pass('2026-11-10T09:00:00Z');
+    writeFileSync(log, FOUR);
+    summary('2026-11-01T10:00:00Z', '2026-11-01T11:00:00Z');
+    touch('2026-11-10T14:00:00Z');
+    await pass('2026-11-10T16:00:00Z');
+    const [row] = await engine.executeRaw<{ key: string; value: string }>("SELECT key, value FROM config WHERE key LIKE 'transcripts.archive.ledger.%'");
+    const { hash, complete, ...accepted } = JSON.parse(row!.value) as Record<string, unknown>;
+    await engine.setConfig(row!.key, JSON.stringify({ ...accepted, pending: { requests: [], hash, complete } })); // every request committed, not reconciled yet
+    writeFileSync(log, SYSTEM + user('first question') + assistant('first answer'));
+    touch('2026-11-10T17:00:00Z');
+    expect((await maintain('2026-11-10T23:00:00Z')).runs.map(r => [r.mode, r.written])).toEqual([['run', 0], ['backfill', 0]]);
+    expect(await turns()).toEqual(ALL);
+    expect((await maintain('2026-11-11T06:00:00Z')).runs.map(r => r.mode)).toEqual(['run']);
   }, 120_000);
 
   for (const [what, row] of [['a stray tool row', line({ type: 'tool_result', tool_call_id: 'unmatched', content: 'result' })], ['a torn line', '{"type":"assistant","tool_calls":[\n']] as const) test(`${what} Grok removes from its log does not move or repeat a turn`, async () => {

@@ -51,7 +51,6 @@ import { currentEmbeddingSignature } from '../embedding.ts';
 import { embeddingSendBlocked } from '../embedding-disabled.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { acceptedPendingReceipt } from '../persistence/accepted-pending.ts';
-import { isTerminalWriteState, type WriteRequestState } from '../persistence/types.ts';
 import { CLI_WRITE_WAIT_MS } from '../persistence/write-wait.ts';
 import { classifyItemFailure } from '../item-failure.ts';
 import { classifyBrainAudience } from '../facts/writeback-audience.ts';
@@ -66,12 +65,9 @@ import { isCodexGuardianIncluded } from './codex.ts';
 import { createHermesSnapshotPool, type HermesSnapshotPool } from './hermes-snapshot.ts';
 import { mergeMessageVoiceMetadata, transcriptFullId, type ParsedSession, type TranscriptFormat, type TranscriptMessage } from './types.ts';
 import { archiveMessageId, daySignature } from './archive-message-id.ts';
+import { acceptedDay } from './archive-receipt.ts';
 import { daysMissingTurns, pinLedgerDays } from './archive-day-pins.ts';
-import {
-  collectDayVoiceLinks,
-  upsertPageVoiceRefLinks,
-  type VoiceRefLinkInput,
-} from '../voice-ref/index.ts';
+import { collectDayVoiceLinks, upsertPageVoiceRefLinks, type VoiceRefLinkInput } from '../voice-ref/index.ts';
 import { loadImportRedactionPatterns, PAGE_CEILING_FILL, redactSession, type RedactedSession, type RenderedPart, type SpeakerOwnerStamp } from './render.ts';
 import { deleteStaleTranscriptPart, submitTranscriptPart, transcriptPageCeiling } from './ingest.ts';
 import {
@@ -1016,21 +1012,22 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       ({ rendered, contentHash } = maybeKeepPlainArchiveDay(before?.hash, dayInput, rendered, contentHash));
       const parsed = conv.harness === 'gemini-cli' ? conv.session.meta.raw as { partial_copy?: unknown } | undefined : undefined;
       const lost = before?.ids ? before.ids.some(id => !ids.includes(id) && !conv.session.filteredMessageIds?.includes(id)) : (before?.messages ?? 0) > rendered.messages;
-      if ((before?.hash && lost) || (parsed?.partial_copy === true && ((before?.pending && before.pending.hash !== contentHash) || (before?.hash && before.hash !== contentHash)))) {
+      const accepted = await acceptedDay(engine, before);
+      const archived = before?.hash ?? accepted?.hash;
+      if (archived && (lost || (parsed?.partial_copy === true && archived !== contentHash))) {
+        if (accepted?.row && !dryRun) await writeLedger(engine, accepted.row);
         outcome.status = 'kept';
         outcome.message = 'the source no longer holds every message the archive wrote for this day (a reset or compaction); the archived page is kept';
         continue;
       }
       if (dryRun) { outcome.status = 'planned'; continue; }
-      if (before?.pending && !before.hash && before.pending.hash === contentHash) {
-        const states = (await engine.executeRaw<{ state: string }>('SELECT state FROM persistence_requests WHERE request_id::text = ANY($1::text[])', [before.pending.requests])).map(r => r.state);
-        if (states.length === before.pending.requests.length && states.every(s => s === 'committed')) {
+      if (accepted?.hash === contentHash) {
+        if (accepted.row) {
           const pendingPageReady = voiceLinks.length > 0 && await pageExists(engine, sourceId, rendered.baseSlug);
           if (pendingPageReady) {
             await upsertPageVoiceRefLinks(engine, { sourceId, slug: rendered.baseSlug, links: voiceLinks });
           }
-          const { pending, ...rest } = before;
-          await writeLedger(engine, { ...rest, hash: pending.hash, complete: pending.complete });
+          await writeLedger(engine, accepted.row);
           outcome.status = 'unchanged';
           if (hold === 'release') await releaseOpenDayHold(engine, sourceId, rendered.parts.map(p => p.slug));
           if (pendingPageReady && opts.mode === 'run' && !dryRun && !privacy.shared && !(context?.config && isThinClient(context.config))) {
@@ -1039,7 +1036,8 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
           if (embedLive) for (const part of rendered.parts) embedSlugs.add(part.slug);
           continue;
         }
-        if (states.length === before.pending.requests.length && states.every(s => s === 'committed' || !isTerminalWriteState(s as WriteRequestState))) { outcome.status = 'accepted'; continue; }
+        outcome.status = 'accepted';
+        continue;
       }
       if (before?.hash === contentHash && !before.held && await pageExists(engine, sourceId, rendered.baseSlug)) {
         if (voiceLinks.length > 0) await upsertPageVoiceRefLinks(engine, { sourceId, slug: rendered.baseSlug, links: voiceLinks });
@@ -1078,6 +1076,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
     while (round.size && (!queued || !pastDeadline())) {
       const start = pending.length;
       await processRound(round);
+      if (next < ordered.length) await flushBatch(); // a day that fails to be written must not use up the cap
       const ok = new Set(pending.slice(start).filter(o => o.status !== 'held' && o.status !== 'error' && o.status !== 'kept').map(o => o.day));
       good += [...round].filter(d => !heldDays.has(d) && ok.has(d)).length;
       round = new Set(ordered.slice(next, next + Math.max(0, cap - good)));

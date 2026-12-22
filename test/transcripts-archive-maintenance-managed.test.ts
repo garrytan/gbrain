@@ -7,9 +7,9 @@
  * accepted but has not published yet counts as accepted and is not written again. Synthetic sessions only.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { disposePersistenceConsumer, startPersistenceConsumer, stopPersistenceConsumer } from '../src/core/persistence/service.ts';
 import { readLocalWriter, registerLocalWriter } from '../src/core/persistence/identity.ts';
@@ -20,6 +20,7 @@ import { setOwner } from '../src/core/access/owner.ts';
 import { makeContext } from '../src/cli/main.ts';
 import { ARCHIVE_TIMEZONE_KEY, readArchiveLedger, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
 import { ARCHIVE_MAINTENANCE_FLOOR_KEY, readArchiveMaintenance, runArchiveMaintenance } from '../src/core/transcripts/archive-maintenance.ts';
+import { fileArchiveReaders } from '../src/core/transcripts/archive-readers.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { waitFor } from './helpers/wait-for.ts';
@@ -182,6 +183,29 @@ describe('accepted writes on a writer-claimed brain (review fixes)', () => {
     const [row] = (await readArchiveLedger(engine, 'conversations')).filter(e => e.harness === 'gemini-cli');
     expect(row!.pending).toBeUndefined();
     expect(row!.hash).toBeTruthy();
+  }, 240_000);
+
+  for (const published of [true, false]) test(`an accepted Grok day the coordinator ${published ? 'published' : 'has not published yet'} is not replaced after the log was reset`, async () => {
+    const log = join(dir, 'sessions', 'project', '00000000-0000-4000-8000-000000000001', 'chat_history.jsonl');
+    const write = (turns: string[], at: string) => {
+      mkdirSync(dirname(log), { recursive: true });
+      writeFileSync(log, turns.map((text, i) => JSON.stringify(i % 2 ? { type: 'assistant', content: text } : { type: 'user', content: [{ type: 'text', text }] }) + '\n').join(''));
+      writeFileSync(join(dirname(log), 'summary.json'), JSON.stringify({ info: { id: '00000000-0000-4000-8000-000000000001' }, created_at: '2026-11-01T10:00:00Z', last_active_at: '2026-11-01T11:00:00Z' }));
+      utimesSync(log, new Date(at), new Date(at));
+    };
+    const maintain = (now: string, budgetMs?: number) => withEnv({ GBRAIN_HOME: dir, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, GBRAIN_WRITE_WAIT_MS: undefined },
+      () => runArchiveMaintenance(engine, { runner: 'test', now: new Date(now), readers: fileArchiveReaders([{ format: 'grok', root: join(dir, 'sessions'), extension: '.jsonl' }]).filter(r => r.harness === 'grok'), ...(budgetMs ? { budgetMs } : {}) }));
+    write(['first question', 'first answer', 'second question', 'second answer'], '2026-11-10T08:00:00Z');
+    const restore = stallCoordinator();
+    try {
+      expect((await maintain('2026-11-10T09:00:00Z', 1_500)).record?.accepted).toBeGreaterThanOrEqual(1);
+      write(['first question', 'first answer'], '2026-11-10T10:00:00Z');
+      if (!published) await maintain('2026-11-10T11:00:00Z', 1_500);
+    } finally { restore(); }
+    await waitFor(async () => (await requests()).every(r => r.state === 'committed'), { timeoutMs: 30_000, label: 'the accepted writes publish' });
+    await maintain('2026-11-10T12:00:00Z');
+    expect((await archivedPages(engine)).find(p => p.slug.startsWith('conversations/grok/2026-11-01/'))?.body).toContain('second answer');
+    expect((await readArchiveLedger(engine, 'conversations')).find(e => e.harness === 'grok')).toMatchObject({ messages: 4, hash: expect.any(String) });
   }, 240_000);
 
   test('a day still queued when the brain becomes shared gets an owner-only rule', async () => {
