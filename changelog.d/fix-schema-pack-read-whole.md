@@ -6,6 +6,7 @@ important: data-loss
 <!-- behavior-change: schema_pack_read_whole_13510 -->
 
 ### Fixed
-- When a value in a pack file ran onto a second line, or nested keys were indented by four spaces, the pack loaded without everything below that line. `gbrain schema validate` answered `valid manifest`, and the next `gbrain schema add-type` or `schema_apply_mutations` wrote the short version over the file. Wrapped values, deeper indentation, lists in the column of their key, a `---` first line and text such as `C#` are now read as YAML reads them. (#13510)
-- A line that still cannot be placed, a key given twice or a second document is refused with its line number, and the file keeps its bytes.
+- When a value in a pack file ran onto a second line, or nested keys were indented by four spaces, the pack loaded without everything below that line. `gbrain schema validate` answered `valid manifest`, and the next `gbrain schema add-type` or `schema_apply_mutations` wrote the short version over the file. Pack files are now read by a full YAML parser, so wrapped values, other indentation, quoted text over several lines and text such as `C#` mean what they mean in any YAML tool. (#13510)
+- A file with an error, a key given twice (in `pack.json` too), a second document or an encoding other than UTF-8 is refused with the line number where there is one, and the file keeps its bytes.
 - `gbrain schema lint <name>` says what is wrong with a pack it cannot read instead of `Pack not found`, and a refused `gbrain schema fork` no longer leaves an empty folder that blocks the next try.
+- **Not repaired for you:** types an earlier version already deleted from a pack file don't come back. Restore them from your own copy or version control.

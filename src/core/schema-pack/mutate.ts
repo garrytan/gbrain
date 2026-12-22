@@ -60,6 +60,7 @@ import type {
   SchemaPackManifest,
 } from './manifest-v1.ts';
 import { PACK_PRIMITIVES } from './manifest-v1.ts';
+import { CORE_SCHEMA, load } from 'js-yaml';
 import { loadPackFromFile, parseYamlMini, SchemaPackLoaderError } from './loader.ts';
 import { invalidatePackCache } from './registry.ts';
 import { invalidateQueryCache } from './query-cache-invalidator.ts';
@@ -209,13 +210,11 @@ function emitYamlNode(value: unknown, indent: number): string {
 }
 
 function emitYamlScalar(s: string): string {
-  // Quote if the string would otherwise be misread (numbers, booleans,
-  // null, leading whitespace, contains special YAML chars, or is empty).
-  if (s === '') return '""';
-  if (/^(true|false|null|~|-?\d+(\.\d+)?)$/i.test(s)) return JSON.stringify(s);
-  if (/[:#&*!|>'"%@`{}\[\],\n]/.test(s)) return JSON.stringify(s);
-  if (/^\s|\s$/.test(s)) return JSON.stringify(s);
-  return s;
+  // Quote whatever a YAML reader would not read back as this text: numbers,
+  // booleans, null, `- item`, special characters, outer blanks, nothing.
+  let plain = false;
+  try { plain = !/[:#&*!|>'"%@`{}\[\],\n]/.test(s) && load(s, { schema: CORE_SCHEMA }) === s; } catch { /* quoted below */ }
+  return plain ? s : JSON.stringify(s).replace(/[\u007f-\u009f\u2028\u2029\ufeff\ufffe\uffff]/g, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
 }
 
 function emitYamlArray(arr: unknown[], indent: number): string {
@@ -264,23 +263,23 @@ function emitYamlMapping(obj: Record<string, unknown>, indent: number): string {
   for (const k of keys) {
     const v = obj[k];
     if (v === null) {
-      parts.push(`${pad}${k}: null`);
+      parts.push(`${pad}${emitYamlScalar(k)}: null`);
     } else if (Array.isArray(v)) {
       if (v.length === 0) {
-        parts.push(`${pad}${k}: []`);
+        parts.push(`${pad}${emitYamlScalar(k)}: []`);
       } else {
-        parts.push(`${pad}${k}:`);
+        parts.push(`${pad}${emitYamlScalar(k)}:`);
         parts.push(emitYamlArray(v, indent + 1));
       }
     } else if (typeof v === 'object') {
       if (Object.keys(v as Record<string, unknown>).length === 0) {
-        parts.push(`${pad}${k}: {}`);
+        parts.push(`${pad}${emitYamlScalar(k)}: {}`);
       } else {
-        parts.push(`${pad}${k}:`);
+        parts.push(`${pad}${emitYamlScalar(k)}:`);
         parts.push(emitYamlMapping(v as Record<string, unknown>, indent + 1));
       }
     } else {
-      parts.push(`${pad}${k}: ${emitYamlNode(v, indent + 1)}`);
+      parts.push(`${pad}${emitYamlScalar(k)}: ${emitYamlNode(v, indent + 1)}`);
     }
   }
   return parts.join('\n');

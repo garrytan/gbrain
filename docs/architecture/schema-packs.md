@@ -348,27 +348,26 @@ restored pack so no eviction is needed.
 
 ### YAML scalars: what the pack parser reads
 
-The pack YAML parser is a hand-rolled subset (no anchors, tags, or flow
-mappings; ship JSON for those). Quoted scalars decode their escapes:
+A pack is read by js-yaml as YAML 1.2, so wrapped values, any consistent
+indentation, blocks of text (`|`, `>`) and quoted text over several lines mean
+what they mean in any YAML tool. What is specific to packs:
 
-- A double-quoted scalar carries the JSON escape subset (`\\`, `\"`, `\/`,
-  `\b`, `\f`, `\n`, `\r`, `\t`, `\uXXXX`), which is exactly what every
-  `gbrain schema` mutation writes. An escape outside that subset (`"\q"`, a
-  YAML-only `"\x41"`) refuses with the line number instead of being kept as
-  literal text.
-- A single-quoted scalar is literal text; `''` is one quote.
-- A `#` inside either kind of quote is content, and a backslash inside
-  double quotes never ends the string. Outside quotes a `#` opens a comment
-  only at the start of a line or after a blank, so `C#` is content.
-- An unquoted value may wrap onto more-indented lines; they are joined with one
-  space. A quoted value and a `[list]` stay on one line; put longer text in a
-  block (`description: |`).
+- `gbrain schema` commands write double-quoted text with JSON escapes. An escape
+  YAML does not know (`"\q"`) refuses; use single quotes for literal text.
+- An unquoted one-line value that YAML cannot read, such as
+  `description: Note: old beds` or `regex: [A-Z]+ Ltd`, is taken as plain text,
+  as older releases did. Quoting it is safer.
+- The line break that ends a `|` or `>` block is not part of the value.
+- An anchor (`&name`, `*name`) may repeat a single value, not a list or mapping.
+- The file is UTF-8. Another encoding refuses, because a command would write its
+  accented letters back as `�`.
 
-A pack is read whole or refused. A line the parser cannot place, a key given
-twice, or a second document after `---` refuses with its line number, and no
-`gbrain schema` command writes the file. Before this check (#13510) the parser
-stopped at such a line: `gbrain schema validate` answered `valid manifest`, and
-the next mutation wrote the file back without everything below it. While a pack
+A pack is read whole or refused. A file that is not valid YAML or JSON, a key
+given twice (in `pack.json` too) or a second document after `---` refuses with
+its line number, and no `gbrain schema` command writes the file. Before this
+check (#13510) the parser stopped at a line it could not place: `gbrain schema
+validate` answered `valid manifest`, and the next mutation wrote the file back
+without everything below it. While a pack
 is refused, `gbrain sync` and `gbrain import` go on without it and give new pages
 a built-in type; `gbrain schema validate <name>` and `gbrain doctor --only
 schema_pack_active` name the line. Types an earlier release already deleted are
