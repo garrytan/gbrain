@@ -10,7 +10,8 @@
  *   line number) and an AWS ARN's resource name are not tokens.
  * - `bearer`: `Bearer <id>:<secret>`, claimed whole. Compiled before the plain
  *   rule, which claimed nothing when the id was under 20 characters and only
- *   the id when it was longer.
+ *   the id when it was longer. A sentence's full stop stays outside, so a bare
+ *   copy of the value still scrubs as its echo.
  * - `high_entropy_assignment`: an unquoted `KEY=<id>:<secret>`, claimed whole
  *   for the same reason. The id must be 5+ characters with a digit and the
  *   value exactly two parts, so timestamps, `host:port`, URLs, URNs, digests
@@ -27,7 +28,7 @@ const TELEGRAM_VALUE = `([0-9]{5,16}(?::|%3[Aa])A[A-Za-z0-9_-]{${BODY_CHARS - 1}
 const TELEGRAM_HEAD = '(?:bot)?(?=[0-9]{5})(?<!\\barn:[A-Za-z0-9:-]{1,64})';
 const TELEGRAM_PRECHECK_RE = /[0-9](?::|%3[Aa])A/;
 const BEARER_ATOM = '(?:[A-Za-z0-9._~+/=-]|\\\\/)';
-const BEARER_VALUE = `[Bb](?:earer|EARER)\\s+)(${BEARER_ATOM}{1,512}(?::${BEARER_ATOM}{1,2048}){1,4})`;
+const BEARER_VALUE = `[Bb](?:earer|EARER)\\s+)(${BEARER_ATOM}{1,512}(?::${BEARER_ATOM}{1,2048}){1,4}(?<!\\.))`;
 
 /** One dictionary-like piece: a word, CamelCase words, capitals or a number, with trailing digits. */
 const WORD_RE = /^(?:[A-Z]?[a-z]+(?:[A-Z][a-z]+)*|[A-Z]+)?[0-9]{0,8}$/;

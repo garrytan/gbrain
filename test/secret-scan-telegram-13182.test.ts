@@ -11,6 +11,7 @@
  * Every token is synthetic and assembled at runtime.
  */
 import { describe, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
 import { NAMED_SECRET_RULES, TRANSCRIPT_LANE_SCAN_OPTS, patternSince, redactFindings, scanText, type ScanOpts } from '../src/core/secret-scan.ts';
 import { resolveSecretRules } from '../src/core/secret-spans.ts';
 import { alnum, hex } from './helpers/provider-keys.ts';
@@ -132,6 +133,16 @@ describe('#13182 a credential value that carries a colon', () => {
     expect(redactFindings(`Bearer ${value}\nused ${value} again`).text).toBe(`Bearer ${M('bearer')}\nused ${M('bearer')} again`);
   });
 
+  test('sentence punctuation stays outside a Bearer <id>:<secret>, so previews and bare copies never show it', () => {
+    const value = ['key12', 'xy95q7abCXLMNi12t7QR'].join(':');
+    for (const end of ['.', '...']) for (const [lane, opts] of OPTION_SETS) {
+      const line = `Bearer ${value}${end} Copy ${value}`;
+      expect({ lane, preview: JSON.stringify(scanText(line, opts)).includes(value) }).toEqual({ lane, preview: false });
+      expect(redactFindings(line, opts).text).toBe(`Bearer ${M('bearer')}${end} Copy ${M('bearer')}`);
+    }
+    expect(redactFindings(`Authorization: Bearer ${FAKE_TELEGRAM_TOKEN}. Done.`).text).toBe(`Authorization: Bearer ${M(TELEGRAM_RULE)}. Done.`);
+  });
+
   test('an unquoted KEY=<id>:<secret> is claimed whole, not only up to the colon', () => {
     for (const value of [[uuid(), hex(32)].join(':'), [alnum(6), alnum(22)].join('.') + ':' + alnum(43), ['key12', base64url(31) + '7'].join(':')]) {
       for (const [before, after] of [['FAL_KEY=', ''], ['api_key: ', ''], ['export ABLY_API_KEY=', ' && run'], ['?api_key=', '&x=1'], ['TOKEN=', '. Then retry']] as const) {
@@ -151,8 +162,8 @@ describe('#13182 a credential value that carries a colon', () => {
 });
 
 describe('#13182 colons in ordinary text stay intact', () => {
-  const sha = hex(64);
-  const id = [hex(8), '4b5a', '4968', '8776', hex(12)].join('-');
+  const sha = createHash('sha256').update('acme-example').digest('hex');
+  const id = [sha.slice(0, 8), '4b5a', '4968', '8776', sha.slice(-12)].join('-');
   const CLEAN = [
     'the deploy ran at 2026-12-22T07:12:55Z and again at 07:12:55.123456',
     'token_expires_at: 2026-12-22T07:12:55Z',
@@ -208,6 +219,26 @@ describe('#13182 a store-backed marker is a fixed point', () => {
           expect(redactFindings(line, opts).text).toBe(line);
         }
       }
+    }
+  });
+});
+
+describe('#13182 only the marker itself is exempt', () => {
+  const secret = 'xy95q7abCXLMNi12t7QR';
+  const tail = 'ss_0123456789ab>';
+
+  test('a credential glued to a store-backed marker is still found and scrubbed', () => {
+    for (const line of [`${M('github_token:ss_0123456789ab')}${secret}`, `API_KEY="${tail}${secret}"`, `API_KEY=${tail}${secret}`,
+      `${M('github_token:ss_0123456789ab')}/${secret}`, `${M('github_token:ss_0123456789ab')}Winter2026!!Spring`]) {
+      expect({ line, found: patterns(line, BROAD) }).toEqual({ line, found: ['high_entropy_assignment'] });
+      expect(redactFindings(line, TRANSCRIPT_LANE_SCAN_OPTS).text).not.toContain(secret);
+    }
+  });
+
+  test('markers side by side and markup after a marker read clean', () => {
+    const marker = M('github_token:ss_0123456789ab');
+    for (const line of [`${marker}${marker}`, `<td>${marker}</td><td>next</td>`, `see ${marker}.`]) {
+      for (const [lane, opts] of OPTION_SETS) expect({ lane, line, found: patterns(line, opts) }).toEqual({ lane, line, found: [] });
     }
   });
 });

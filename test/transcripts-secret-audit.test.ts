@@ -6,7 +6,7 @@
  *
  * R3/R4: engine in beforeAll, disconnect in afterAll; state reset per test.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import {
@@ -16,6 +16,7 @@ import {
   loadTranscriptSecretAudit,
   saveTranscriptSecretAudit,
 } from '../src/core/transcripts/secret-audit.ts';
+import { runTranscriptsAuditSecrets } from '../src/commands/transcripts-audit.ts';
 import { transcriptSecretExposureCheck } from '../src/commands/doctor/checks/transcript-secrets.ts';
 import type { DoctorContext } from '../src/commands/doctor/context.ts';
 import { PROVIDER_KEY_SHAPES } from './helpers/provider-keys.ts';
@@ -79,6 +80,31 @@ describe('transcripts audit-secrets', () => {
     expect(raw).not.toContain(PW);
     expect(raw).not.toContain('conversations/');
     expect((await loadTranscriptSecretAudit(engine))?.hits_total).toBe(1);
+  });
+});
+
+describe('transcripts audit-secrets next steps', () => {
+  const run = async (args: string[]) => {
+    const lines: string[] = [];
+    const log = spyOn(console, 'log').mockImplementation((line: unknown) => { lines.push(String(line)); });
+    try { await runTranscriptsAuditSecrets(engine, args); } finally { log.mockRestore(); }
+    return lines.join('\n');
+  };
+  const actions = async () => (JSON.parse(await run(['--json'])).next_actions as Array<{ action: string; why: string }>);
+
+  test('a hit the repair covers offers the repair', async () => {
+    await conversation('conversations/sessions/2026-01-05-codex-dddddddddddd', `key ${PROVIDER_KEY_SHAPES[0]!.make()}`);
+    expect((await actions()).map((a) => a.action)).toEqual(['review', 'redact', 'edit', 'remove', 'rotate']);
+    expect(await run([])).toContain('gbrain repair secret-spans --source');
+  });
+
+  test('a page with only a cookie value offers edit, never a repair that would find nothing', async () => {
+    await conversation('conversations/sessions/2026-01-06-codex-eeeeeeeeeeee', `Cookie: sessionid=${['a1b2c3d4', 'e5f6a7b8', 'c9d0e1f2'].join('')}`);
+    expect((await auditTranscriptSecrets(engine)).by_pattern).toEqual({ cookie_header: 1 });
+    expect((await actions()).map((a) => a.action)).toEqual(['review', 'edit', 'remove', 'rotate']);
+    const text = await run([]);
+    expect(text).not.toContain('gbrain repair secret-spans --source');
+    expect(text).toContain('cookie_header');
   });
 });
 

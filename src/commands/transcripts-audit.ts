@@ -48,14 +48,20 @@ export async function runTranscriptsAuditSecrets(engine: BrainEngine, args: stri
       'Run `gbrain transcripts audit-secrets --json` (every source) or add `--source-id <id>`.'), 'transcripts', { json: args.includes('--json') });
   }
   const { auditTranscriptSecrets, saveTranscriptSecretAudit } = await import('../core/transcripts/secret-audit.ts');
+  const { NAMED_SECRET_RULES } = await import('../core/secret-scan.ts');
+  const { BROAD_SECRET_RULES } = await import('../core/secret-spans.ts');
   const result = await auditTranscriptSecrets(engine, { sourceId });
   const cached = await saveTranscriptSecretAudit(engine, result);
+  const repairable = new Set([...NAMED_SECRET_RULES, ...BROAD_SECRET_RULES]);
+  const found = Object.keys(result.by_pattern);
+  const editOnly = found.filter((rule) => !repairable.has(rule));
+  const editOnlyNote = editOnly.length ? ` The repair has no rule for ${editOnly.join(', ')} hits; edit those pages instead.` : '';
   const slug = [{ name: 'slug', how: 'One `slug` from `pages` above.' }];
   const nextActions = result.pages_affected === 0 ? [] : [
     { action: 'review', argv: ['gbrain', 'get', '<slug>'], inputs: slug, why: 'Read the page at the listed lines to confirm each hit is a real credential.' },
-    { action: 'redact', argv: ['gbrain', 'repair', 'secret-spans', '--source', '<source_id>', '--slug', '<slug>'],
+    ...(found.length > editOnly.length ? [{ action: 'redact', argv: ['gbrain', 'repair', 'secret-spans', '--source', '<source_id>', '--slug', '<slug>'],
       inputs: [{ name: 'source_id', how: 'The `source_id` of that page in `pages` above.' }, ...slug],
-      why: 'Preview replacing the credential with a marker in every database copy of the page; the preview prints the apply command. Its default rules skip high_entropy_assignment and labeled_credential hits; name those rules to include them.' },
+      why: `Preview replacing the credential with a marker in the live page, its chunks and facts, and its inline retained versions; the preview prints the apply command and what it leaves unchanged. Its default rules skip high_entropy_assignment and labeled_credential hits; name those rules to include them.${editOnlyNote}` }] : []),
     { action: 'edit', argv: ['gbrain', 'put', '<slug>'], inputs: slug, why: 'Rewrite the page with the credential removed (page content on stdin); the rest of the conversation stays searchable.' },
     { action: 'remove', next: 'ask_user', argv: ['gbrain', 'delete', '<slug>', '--purge'], inputs: slug, why: 'Purging a conversation page loses the whole session with no recovery window; ask the user before running it.' },
     { action: 'rotate', next: 'ask_user', why: 'A credential that reached a page may also sit in git history, synced copies or exports; ask the user to replace it where it was issued, which no redaction can do for them (SECURITY.md, "If a secret reached the brain").' },
@@ -71,7 +77,8 @@ export async function runTranscriptsAuditSecrets(engine: BrainEngine, args: stri
   }
   if (result.pages_affected > 0) {
     console.log('Replace each real credential where it was issued first: it was stored in readable form, and redacting the page does not make it safe.');
-    console.log('Next (separately): review with `gbrain get <slug>`, redact with `gbrain repair secret-spans --source <id> --slug <slug>`, edit with `gbrain put <slug> < edited.md`, or remove with `gbrain delete <slug> --purge` after asking the user. Git history, backups and exports are not changed by any of these.');
+    const redact = found.length > editOnly.length ? 'redact with `gbrain repair secret-spans --source <id> --slug <slug>`, ' : '';
+    console.log('Next (separately): review with `gbrain get <slug>`, ' + redact + 'edit with `gbrain put <slug> < edited.md`, or remove with `gbrain delete <slug> --purge` after asking the user. Git history, backups and exports are not changed by any of these.' + editOnlyNote);
   }
   if (!cached) {
     console.error('[transcripts] the audit summary could not be cached; `gbrain doctor` will keep asking for an audit.');

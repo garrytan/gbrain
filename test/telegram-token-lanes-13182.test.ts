@@ -158,4 +158,36 @@ describe('#13182 a Telegram bot token pasted into a Hermes chat', () => {
       expect((await auditTranscriptSecrets(engine)).pages, name).toEqual([]);
     }
   }), 120_000);
+
+  test('a character left beside a claimed token is not rewritten elsewhere in retained versions', () => withEnv({ GBRAIN_HOME: home }, async () => {
+    for (const { name, engine } of engines) {
+      const slug = 'notes/bot-header-13182';
+      const page = (body: string) => importFromContent(engine, slug, `---\ntype: note\ntitle: bot header\n---\n\n${body}\n`, { noEmbed: true, sourceId: 'default' });
+      const older = 'Read docs/setup and/or docs/usage before 2026/12/22.';
+      const header = `Authorization: Bearer ${TOKEN}/`;
+      await page(older);
+      await engine.createVersion(slug, { sourceId: 'default' });
+      await page(`${header}\n\n${older}`);
+      await engine.createVersion(slug, { sourceId: 'default' });
+      const versions = async () => (await engine.executeRaw<{ body: string }>(
+        `SELECT compiled_truth AS body FROM page_versions WHERE page_id=(SELECT id FROM pages WHERE source_id='default' AND slug=$1) ORDER BY id`, [slug])).map((row) => row.body.trim());
+      const before = await versions();
+      expect(before.filter((body) => body === older).length, name).toBeGreaterThan(0);
+
+      const scope = await resolveRepairScope(engine, 'default');
+      const run = (apply: boolean, expectHash?: string) => repairRunner(engine, { apply, logger })
+        .then((runner) => runner.run('secret-spans', scope, { explicit: true, sourceFlag: 'default', slugs: [slug], ...(expectHash ? { expect: expectHash } : {}) }));
+      await run(true, (await run(false)).preview_hash);
+      const after = await versions();
+      expect(after.length, name).toBe(before.length);
+      before.forEach((body, i) => {
+        if (!body.includes(TOKEN)) expect(after[i], name).toBe(body);
+        else {
+          expect(after[i], name).not.toContain(TOKEN);
+          expect(after[i], name).toEndWith(older);
+        }
+      });
+      expect(await tablesHolding(engine), name).toEqual([]);
+    }
+  }), 120_000);
 });

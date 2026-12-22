@@ -12,8 +12,8 @@ export const SYNTHETIC_BOT_ID = '1234567890';
 /** `n` random base64url characters. */
 export const base64url = (n: number): string => randomBytes(n).toString('base64url').slice(0, n);
 
-/** A random token body: `AA` plus 33 base64url characters, 35 in all. */
-export const telegramBody = (): string => ['A', 'A', base64url(33)].join('');
+/** A token body: `AA`, 30 random base64url characters and a fixed tail no word ends with (the rule skips bodies made of words), 35 in all. */
+export const telegramBody = (): string => ['A', 'A', base64url(30), 'q7Z'].join('');
 
 export const telegramToken = (id = SYNTHETIC_BOT_ID, body = telegramBody()): string => [id, body].join(':');
 
