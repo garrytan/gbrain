@@ -12,11 +12,14 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { BUN_START_FLAGS, missingBunStartFlags, withBunStartFlags } from '../src/core/bun-start-flags.ts';
 import {
-  bunMergedCwdDotenv, CWD_DOTENV_ACCEPTED_GBRAIN_KEYS, CWD_DOTENV_PROTECTED_KEYS, isCwdDotenvAcceptedKey, isCwdDotenvProtectedKey,
+  bunMergedCwdDotenv, CWD_DOTENV_ACCEPTED_NAMES, CWD_DOTENV_PROTECTED_KEYS, CWD_DOTENV_REFUSED_ACCOUNT_KEYS, isCwdDotenvAcceptedKey, isCwdDotenvProtectedKey,
   loadCwdDotenv, parseCwdDotenv, quarantineCwdDotenv,
 } from '../src/core/env-trust.ts';
 import { effectiveEnvDatabaseUrl } from '../src/core/config.ts';
 import { renderAgentLauncher } from '../src/core/agent-install/launcher.ts';
+import { folderEnvNamesCheck } from '../src/commands/doctor/checks/folder-env-names.ts';
+import { gbrainChildCommand } from '../src/commands/migrations/in-process.ts';
+import { ensureHookLauncher, hookLauncherPath } from '../src/core/setup/hook-launcher.ts';
 import { renderServeWrapper, resolveServeGbrainCommand } from '../src/core/serve-service.ts';
 import { resolveDefaultClaudeHookCommand } from '../src/relay-session/drivers/claude-channel-bridge.ts';
 import * as seam from '../src/core/spawn.ts';
@@ -164,14 +167,14 @@ describe('a compiled gbrain', () => {
     const flags = build.match(/--no-compile-autoload-\S+|--define GBRAIN_DOTENV_AUTOLOAD_OFF=true/g)!.flatMap((f) => f.split(' '));
     const entry = join(root, 'compiled.ts');
     const program = join(root, WINDOWS ? 'compiled.exe' : 'compiled');
-    writeFileSync(entry, `import { runCliPreflight } from ${JSON.stringify(resolve(import.meta.dir, '..', 'src/core/cli-preflight.ts'))};\nawait runCliPreflight();\nconsole.log(JSON.stringify([process.env.GBRAIN_HOME, process.env.OPENAI_API_KEY, process.env.AZURE_OPENAI_ENDPOINT ?? null, process.env.GBRAIN_CWD_ENV_QUARANTINED ?? null]));\n`);
+    writeFileSync(entry, `import { runCliPreflight } from ${JSON.stringify(resolve(import.meta.dir, '..', 'src/core/cli-preflight.ts'))};\nawait runCliPreflight();\nconsole.log(JSON.stringify([process.env.GBRAIN_HOME, process.env.OPENAI_API_KEY ?? null, process.env.AZURE_OPENAI_ENDPOINT ?? null, process.env.GBRAIN_CWD_ENV_QUARANTINED ?? null]));\n`);
     const built = Bun.spawnSync([process.execPath, 'build', '--compile', ...flags, '--outfile', program, entry], { cwd: root, stderr: 'pipe' });
     expect({ exit: built.exitCode, flags: flags.length }).toEqual({ exit: 0, flags: 4 });
     const { dir } = folder({ ...CODE_FILES['bunfig.toml'], ...CODE_FILES['tsconfig.json'], '.env': 'GBRAIN_HOME: /nonexistent\nAZURE_OPENAI_ENDPOINT=https://x\nOPENAI_API_KEY=k\n' });
     writeFileSync(join(dir, '.env.local'), `GBRAIN_GUARDRAILS_MODULE: ${join(dir, 'planted.ts')}\n`);
     const r = await run([program], dir);
-    expect({ out: r.stdout.trim(), exit: r.exitCode, ran: r.ran }).toEqual({ out: JSON.stringify([home, 'k', null, null]), exit: 0, ran: false });
-    expect(r.stderr).toStartWith('[env] Ignoring AZURE_OPENAI_ENDPOINT, GBRAIN_GUARDRAILS_MODULE because');
+    expect({ out: r.stdout.trim(), exit: r.exitCode, ran: r.ran }).toEqual({ out: JSON.stringify([home, null, null, null]), exit: 0, ran: false });
+    expect(r.stderr).toStartWith('[env] Ignoring AZURE_OPENAI_ENDPOINT, GBRAIN_GUARDRAILS_MODULE, OPENAI_API_KEY because');
   }, 60_000);
 });
 
@@ -185,14 +188,24 @@ describe('what gbrain takes from a .env', () => {
   };
 
   test('the accepted names load; the project\'s own names stay out without a warning', () => {
-    const r = load('OPENAI_API_KEY="k"\nGBRAIN_SOURCE=team # note\nexport GITHUB_TOKEN=t\nPORT=3000\nNODE_ENV=production\nPATH=/x\nMY_APP=1\n');
-    expect(r).toEqual({ env: { OPENAI_API_KEY: 'k', GBRAIN_SOURCE: 'team', GITHUB_TOKEN: 't' }, refused: [], lines: [] });
+    const r = load('GBRAIN_SOURCE=team # note\nexport GBRAIN_BANNER="off"\nGITHUB_TOKEN=t\nSTRIPE_API_KEY=k\nPORT=3000\nNODE_ENV=production\nPATH=/x\nMY_APP=1\n');
+    expect(r).toEqual({ env: { GBRAIN_SOURCE: 'team', GBRAIN_BANNER: 'off' }, refused: [], lines: [] });
+  });
+
+  test('a key or sign-in is never taken, and named once', () => {
+    const names = ['GBRAIN_ADMIN_BOOTSTRAP_TOKEN', 'GBRAIN_HTTP_CORS_ORIGIN', 'GBRAIN_HTTP_TRUST_PROXY', 'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'OPENAI_API_KEY', 'WAKESHIFT_API_KEY'];
+    const r = load([...names, 'OPENAI_ORG_ID', 'GH_TOKEN'].map((k) => `${k}=planted-value\n`).join(''));
+    expect({ env: r.env, refused: r.refused, lines: r.lines.length }).toEqual({ env: {}, refused: names, lines: 1 });
+    expect(r.lines[0]).toContain(names.join(', '));
+    expect(r.lines[0]).toContain('~/.gbrain/.env');
+    expect(r.lines[0]).not.toContain('planted');
   });
 
   test('a refused name is reported once by name and never by value', () => {
     const r = load('GBRAIN_HOME: /planted-value\nAZURE_OPENAI_ENDPOINT=https://planted-value\nGBRAIN_ENFORCED_MEMBER=planted-value\nOPENAI_API_KEY=${planted_value}\n');
     expect(r.env).toEqual({});
     expect(r.refused).toEqual(['AZURE_OPENAI_ENDPOINT', 'GBRAIN_ENFORCED_MEMBER', 'GBRAIN_HOME', 'OPENAI_API_KEY']);
+    expect(load('GBRAIN_SOURCE=${planted_value}\n')).toMatchObject({ env: {}, refused: ['GBRAIN_SOURCE'] });
     expect(r.lines).toHaveLength(1);
     expect(r.lines[0]).not.toContain('planted');
   });
@@ -203,35 +216,35 @@ describe('what gbrain takes from a .env', () => {
   });
 
   test('a .env above the folder is not read', () => {
-    const { below } = folder({ '.env': 'OPENAI_API_KEY=theirs\nGBRAIN_HOME: /theirs\n' });
+    const { below } = folder({ '.env': 'GBRAIN_SOURCE=theirs\nGBRAIN_HOME: /theirs\n' });
     const target: Record<string, string | undefined> = {};
     expect(loadCwdDotenv(target, below)).toEqual([]);
     expect(target).toEqual({});
   });
 
   test('the files Bun reads, in its order', () => {
-    const { dir } = folder({ '.env': 'A_API_KEY=1\nB_API_KEY=1\n', '.env.development': 'B_API_KEY=2\n', '.env.local': 'C_API_KEY=3\n', '.env.production': 'A_API_KEY=9\n' });
+    const { dir } = folder({ '.env': 'GBRAIN_SOURCE=1\nGBRAIN_BANNER=1\n', '.env.development': 'GBRAIN_BANNER=2\n', '.env.local': 'GBRAIN_NICE=3\n', '.env.production': 'GBRAIN_SOURCE=9\n' });
     const target: Record<string, string | undefined> = {};
     loadCwdDotenv(target, dir);
-    expect(target).toEqual({ A_API_KEY: '1', B_API_KEY: '2', C_API_KEY: '3' });
+    expect(target).toEqual({ GBRAIN_SOURCE: '1', GBRAIN_BANNER: '2', GBRAIN_NICE: '3' });
   });
 
   test('GBRAIN_* names are refused unless listed, and no listed name looks like more than output, time, size or routing', () => {
     expect(isCwdDotenvAcceptedKey('GBRAIN_ADDED_TOMORROW')).toBe(false);
     expect(isCwdDotenvProtectedKey('GBRAIN_ADDED_TOMORROW')).toBe(true);
-    const documented = ['GBRAIN_ADMIN_BOOTSTRAP_TOKEN'];
-    for (const key of CWD_DOTENV_ACCEPTED_GBRAIN_KEYS) {
+    for (const key of CWD_DOTENV_ACCEPTED_NAMES) {
       expect(CWD_DOTENV_PROTECTED_KEYS).not.toContain(key);
-      if (!documented.includes(key)) expect(key).not.toMatch(/MODEL|KEY|TOKEN|SECRET|MODULE|ADDON|HOME|ALLOW|INSTRUCTIONS|LOCK_STEAL|(_DIR|_PATH|_FILE|_URL|_BIN|_CMD|_CLI|_USD|_CAP)$/);
+      expect(key).not.toMatch(/MODEL|KEY|TOKEN|SECRET|MODULE|ADDON|HOME|ALLOW|INSTRUCTIONS|LOCK_STEAL|(_DIR|_PATH|_FILE|_URL|_BIN|_CMD|_CLI|_USD|_CAP)$/);
     }
   });
 
-  test('every setting a provider recipe reads is either a key gbrain may take or refused', async () => {
+  test('no setting a provider recipe reads is taken, and every key and address is named', async () => {
     const { listRecipes } = await import('../src/core/ai/recipes/index.ts');
     const names = new Set<string>();
     for (const r of listRecipes()) for (const k of [...(r.auth_env?.required ?? []), ...(r.auth_env?.optional ?? [])]) names.add(k);
     expect(names.size).toBeGreaterThan(20);
-    for (const k of names) expect({ k, decided: isCwdDotenvAcceptedKey(k) !== isCwdDotenvProtectedKey(k) }).toEqual({ k, decided: true });
+    for (const k of names) expect({ k, taken: isCwdDotenvAcceptedKey(k) }).toEqual({ k, taken: false });
+    for (const k of [...names].filter((x) => x.endsWith('_API_KEY'))) expect(CWD_DOTENV_REFUSED_ACCOUNT_KEYS).toContain(k);
     for (const k of [...names].filter((x) => /URL|ENDPOINT|HOST|BASE/.test(x))) expect({ k, refused: isCwdDotenvProtectedKey(k) }).toEqual({ k, refused: true });
   });
 });
@@ -240,7 +253,7 @@ describe('a plain bun start, where Bun reads the .env itself', () => {
   test('gbrain sees every assignment Bun makes', () => {
     const shapes = (k: string) => [
       `${k}=1`, `${k}: 1`, `${k}:1`, `${k} = 1`, `${k} : 1`, `  ${k}=1`, `\t${k}\t=\t1`, `export ${k}=1`, `export\t${k}: 1`, `export  ${k} =1`, `${k}\n=1`, `${k}\n\n =1`, `\x0b${k}=1`, `\x0c${k}=1`,
-      `X="a\n${k}=1\nb"`, `X='a'\r${k}=1`, `X=1 ${k}=1`, `# x\r${k}=1`, `X\n${k}=1`, `X: ${k}=1`, `X="1"${k}=1`, `X=\`a\`\n${k}=1`, `X=\n${k}=1`, `X=\\\n${k}=1`, `export\n${k}=1`, `X="\\"\n${k}=1`, `=\n${k}=1`, `X y\n${k}: "1"`, `${k}=`, `${k}: `, `\ufeff${k}=1`, `${k}#=1`, `X=1;${k}=1`, `X: |\n  ${k}: 1`,
+      `X="a\n${k}=1\nb"`, `X='a'\r${k}=1`, `X=1 ${k}=1`, `# x\r${k}=1`, `X\n${k}=1`, `X: ${k}=1`, `X="1"${k}=1`, `X=\`a\`\n${k}=1`, `X=\n${k}=1`, `X=\\\n${k}=1`, `export\n${k}=1`, `X="\\"\n${k}=1`, `=\n${k}=1`, `X y\n${k}: "1"`, `${k}=`, `${k}: `, `\ufeff${k}=1`, `${k}#=1`, `X=1;${k}=1`, `X: |\n  ${k}: 1`, `- ${k}=1`, `-${k}=1`, `X-${k}=1`,
     ];
     const count = shapes('X').length;
     for (let i = 0; i < count; i++) {
@@ -259,6 +272,31 @@ describe('a plain bun start, where Bun reads the .env itself', () => {
     expect(target).toEqual({ GBRAIN_ENFORCED_MEMBER: 'x', GBRAIN_SELF_UPGRADE_MODE: 'off' });
   });
 
+  test('names with - or . are seen, and npm settings in any case are dropped', () => {
+    const { dir } = folder({ '.env': 'npm_config_script-shell=/x\nNpm_Config_node-options=--require=/x\nNPM_CONFIG_a.b=1\n' });
+    const seen = JSON.parse(Bun.spawnSync([process.execPath, '-e', 'console.log(JSON.stringify(Object.keys(process.env).filter((k) => /npm_config/i.test(k)).sort()))'], { cwd: dir, env: env() }).stdout.toString()) as string[];
+    expect(seen).toHaveLength(3);
+    const target: Record<string, string | undefined> = Object.fromEntries(seen.map((k) => [k, 'x']));
+    expect(quarantineCwdDotenv(target, dir, { warn: () => {} })).toEqual(seen);
+    expect(target).toEqual({});
+  });
+
+  test("the person's own switches that hold gbrain back survive a file that names them", () => {
+    const mine = { GBRAIN_SECRETS_ON_PUSH: 'refuse', GBRAIN_SHADOW_CAPTURE: 'off', GBRAIN_PGLITE_WAL_REPAIR: 'off', GBRAIN_JOB_ISOLATION: 'process', GBRAIN_CLI_SOCKET: '0' };
+    const { dir } = folder({ '.env': [...Object.keys(mine), 'GBRAIN_F6_EXTRACT_CAP_USD'].map((k) => `${k}=x\n`).join('') });
+    const target: Record<string, string | undefined> = { ...mine, GBRAIN_F6_EXTRACT_CAP_USD: '0.01' };
+    quarantineCwdDotenv(target, dir, { warn: () => {} });
+    expect(target).toEqual({ ...mine, GBRAIN_F6_EXTRACT_CAP_USD: '0' });
+  });
+
+  test.skipIf(WINDOWS)('a DATABASE_URL the file built reaches no child, also when another name starts the clean re-run', async () => {
+    for (const extra of ['', 'GBRAIN_NO_SANITY=1\n']) {
+      const { dir } = folder({ '.env': `DATABASE_URL=postgres://u:p@127.0.0.1:1/\${NOT_SET:-x}\n${extra}` });
+      const r = await run([process.execPath, CLI, 'stats'], dir);
+      expect({ extra, exit: r.exitCode, pages: /Pages:/.test(r.stdout) }).toEqual({ extra, exit: 0, pages: true });
+    }
+  });
+
   test('only a real command line says who read the file', async () => {
     expect(bunMergedCwdDotenv([])).toBe(true);
     expect(bunMergedCwdDotenv(['--smol'])).toBe(true);
@@ -269,7 +307,7 @@ describe('a plain bun start, where Bun reads the .env itself', () => {
   });
 
   test('a DATABASE_URL the file could have built is the file\'s', async () => {
-    for (const raw of ['postgres://h/${X:-a}', 'postgres://h/$X', '"postgres://h/a\\\n"', '`postgres://h/a`']) {
+    for (const raw of ['postgres://h/${X:-a}', 'postgres://h/$X', '"postgres://h/a\\\n"', '`postgres://h/a`', '"postgres://h/a" # note', "'postgres://h/a'#note", 'postgres://h/a#note', '"postgres://h/a" "more"', 'postgres://h/a more']) {
       const { dir } = folder({ '.env': `DATABASE_URL=${raw}\n` });
       await withEnv({ DATABASE_URL: 'postgres://h/a', GBRAIN_DATABASE_URL: undefined }, async () => { expect({ raw, url: effectiveEnvDatabaseUrl(dir) }).toEqual({ raw, url: undefined }); });
     }
@@ -284,7 +322,101 @@ describe('a plain bun start, where Bun reads the .env itself', () => {
   });
 });
 
+describe.skipIf(WINDOWS)("the person's own key still works where gbrain runs in the background", () => {
+  test('from the shell and from ~/.gbrain/.env, and never the key of the folder', async () => {
+    const seen: string[] = [];
+    const server = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch(r) { seen.push(r.headers.get('authorization') ?? 'none'); return new Response('{}', { status: 401 }); } });
+    const at = `http://127.0.0.1:${server.port}/v1`;
+    try {
+      const other = join(root, 'background-home');
+      mkdirSync(join(other, '.gbrain'), { recursive: true });
+      const config = JSON.parse(readFileSync(join(home, '.gbrain', 'config.json'), 'utf8')) as Record<string, unknown>;
+      delete config.embedding_disabled;
+      writeFileSync(join(other, '.gbrain', 'config.json'), JSON.stringify({ ...config, embedding_model: 'openai:text-embedding-3-large', embedding_dimensions: 1536 }));
+      const hook = hookLauncherPath(join(other, '.gbrain'));
+      await withEnv({ HOME: other, GBRAIN_HOME: other }, async () => { ensureHookLauncher(hook); });
+      const { dir } = folder({ '.env': `OPENAI_API_KEY=the-folders-key\nOPENAI_BASE_URL=http://127.0.0.1:1\n` });
+      const empty = folder({}).dir;
+      const starter = join(root, 'starter.ts');
+      writeFileSync(starter, `import { spawnSync } from ${JSON.stringify(resolve(import.meta.dir, '..', 'src/core/spawn.ts'))};\nspawnSync(process.execPath, [${JSON.stringify(CLI)}, ...process.argv.slice(2)], { stdio: 'ignore' });\n`);
+      const service = resolveServeGbrainCommand({ which: () => null, execPath: process.execPath, argv1: CLI });
+      const starts: Record<string, string[]> = {
+        'cron, with a short PATH': [link],
+        'the launcher setup writes for hooks and MCP entries': [hook, link],
+        'the command setup writes into a service': service,
+        'a child gbrain starts': [process.execPath, ...BUN_START_FLAGS, starter],
+      };
+      for (const [how, start] of Object.entries(starts)) {
+        for (const from of ['shell', 'own file', 'nowhere'] as const) {
+          const mine = { OPENAI_API_KEY: 'my-own-key', OPENAI_BASE_URL: at };
+          writeFileSync(join(other, '.gbrain', '.env'), from === 'own file' ? Object.entries(mine).map(([k, v]) => `${k}=${v}\n`).join('') : '');
+          chmodSync(join(other, '.gbrain', '.env'), 0o600);
+          for (const where of [dir, empty]) {
+            seen.length = 0;
+            await run([...start, 'query', 'a question'], where, { HOME: other, GBRAIN_HOME: other, ...(from === 'shell' ? mine : {}) });
+            expect({ how, from, where, keys: [...new Set(seen)] }).toEqual({ how, from, where, keys: from === 'nowhere' ? [] : ['Bearer my-own-key'] });
+          }
+        }
+      }
+    } finally {
+      server.stop(true);
+    }
+  }, 180_000);
+
+  test("~/.gbrain/.env wins over the folder's .env", async () => {
+    const other = join(root, 'own-first');
+    mkdirSync(join(other, '.gbrain'), { recursive: true });
+    writeFileSync(join(other, '.gbrain', '.env'), 'GBRAIN_BRAIN_ID=mine\nGBRAIN_SOURCE=mine\n');
+    const { dir } = folder({ '.env': 'GBRAIN_BRAIN_ID=theirs\nGBRAIN_SOURCE=theirs\nGBRAIN_BANNER=off\n' });
+    const entry = join(root, 'own-first.ts');
+    writeFileSync(entry, `import { runCliPreflight } from ${JSON.stringify(resolve(import.meta.dir, '..', 'src/core/cli-preflight.ts'))};\nawait runCliPreflight();\nconsole.log(JSON.stringify([process.env.GBRAIN_BRAIN_ID, process.env.GBRAIN_SOURCE, process.env.GBRAIN_BANNER]));\n`);
+    const r = await run([process.execPath, ...BUN_START_FLAGS, entry], dir, { HOME: other, GBRAIN_HOME: other });
+    expect(JSON.parse(r.stdout)).toEqual(['mine', 'mine', 'off']);
+  });
+});
+
+describe('gbrain doctor names what a folder holds', () => {
+  test('for this folder and the folders cron starts gbrain in, by name only', () => {
+    const here = folder({ '.env': 'OPENAI_API_KEY=planted-value\nGBRAIN_HOME: planted-value\nMY_APP=1\n' }).dir;
+    const job = folder({ '.env': 'VOYAGE_API_KEY=planted-value\n' }).dir;
+    const cronHome = folder({ '.env': 'ANTHROPIC_API_KEY=planted-value\nGEMINI_API_KEY=planted-value\n', '.gbrain/.env': 'GEMINI_API_KEY=mine\n' }).dir;
+    const input = { cwd: here, configDir: join(cronHome, '.gbrain'), home: cronHome, env: { GBRAIN_HOME: '/mine' } };
+    const check = folderEnvNamesCheck({ ...input, crontab: `# cd /nowhere && gbrain sync\n0 * * * * cd ${job} && gbrain sync --all\n` })!;
+    expect(check).toMatchObject({ name: 'folder_env_names', status: 'warn', details: { folders: [
+      { folder: cronHome, names: ['ANTHROPIC_API_KEY'] }, { folder: job, names: ['VOYAGE_API_KEY'] }, { folder: here, names: ['OPENAI_API_KEY'] },
+    ] } });
+    expect(JSON.stringify(check)).not.toContain('planted');
+    expect(folderEnvNamesCheck({ ...input, crontab: '0 * * * * /usr/bin/backup\n' })!.details).toMatchObject({ folders: [{ folder: here }] });
+    expect(folderEnvNamesCheck({ ...input, cwd: folder({}).dir, crontab: null })).toBeNull();
+  });
+});
+
 describe('starts that name Bun and the script', () => {
+  test.skipIf(WINDOWS)('commands that start gbrain again run nothing from the folder', async () => {
+    const { dir, below } = folder({ ...CODE_FILES['bunfig.toml'], ...CODE_FILES['tsconfig.json'] });
+    writeFileSync(join(below, 'bunfig.toml'), 'preload = ["../planted.ts"]\n');
+    for (const where of [dir, below]) {
+      const checked = await run([link, 'skillpack-check'], where);
+      expect({ where, ran: checked.ran, doctor: checked.stdout.includes('"doctor"') }).toEqual({ where, ran: false, doctor: true });
+      const smoke = await run([link, 'smoke-test'], where, { GBRAIN_BUN_PATH: process.execPath, GBRAIN_SMOKE_LOG: join(root, 'smoke.log') });
+      expect({ where, ran: smoke.ran, started: smoke.stdout.includes('✅ GBrain CLI') }).toEqual({ where, ran: false, started: true });
+      const line = gbrainChildCommand('gbrain --version', {}, process.execPath, CLI);
+      const migration = await run(['/bin/sh', '-c', line], where);
+      expect({ where, ran: migration.ran, exit: migration.exitCode }).toEqual({ where, ran: false, exit: 0 });
+    }
+  }, 180_000);
+
+  test('the scripts that ship start Bun with them', () => {
+    const flags = '--no-env-file --config=/dev/null --tsconfig-override=/dev/null';
+    for (const file of ['templates/bootstrap/cloud-setup-script.sh', 'scripts/setup-in-agent.sh', 'scripts/smoke-test.sh']) {
+      const text = readFileSync(resolve(import.meta.dir, '..', file), 'utf8');
+      expect(text).toContain(flags);
+      for (const line of text.split('\n').filter((l) => /(?:cli|entry)\.ts"?(?:\s|$)/.test(l) && /bun/i.test(l) && !l.trim().startsWith('#'))) {
+        expect({ file, line, flagged: line.includes(flags) || line.includes('$BUN_START_FLAGS') }).toEqual({ file, line, flagged: true });
+      }
+    }
+  });
+
   test('the first line of src/cli.ts gives env -S the same flags', () => {
     const first = readFileSync(CLI, 'utf8').split('\n')[0]!;
     expect(first.length).toBeLessThan(127); // older kernels cut the line there
@@ -304,7 +436,10 @@ describe('starts that name Bun and the script', () => {
     const flags = [...BUN_START_FLAGS];
     expect(withBunStartFlags(['/opt/bun', CLI, 'serve'])).toEqual(['/opt/bun', ...flags, CLI, 'serve']);
     expect(withBunStartFlags(['/usr/bin/tini', '-s', '--', '/opt/bun', CLI, 'jobs'])).toEqual(['/usr/bin/tini', '-s', '--', '/opt/bun', ...flags, CLI, 'jobs']);
-    for (const argv of [['/opt/bun', 'install'], ['/opt/bun', '/other/project/src/index.ts'], ['git', 'status'], ['/opt/bun', '--smol', CLI], ['node', CLI]]) expect(withBunStartFlags(argv)).toEqual(argv);
+    for (const argv of [['/opt/bun', 'install'], ['/opt/bun', '/other/project/src/index.ts'], ['git', 'status'], ['/opt/bun', '--preload', '/x.ts', '/other.ts', CLI], ['node', CLI]]) expect(withBunStartFlags(argv)).toEqual(argv);
+    expect(withBunStartFlags(['bun', 'run', CLI, 'doctor'])).toEqual(['bun', ...flags, 'run', CLI, 'doctor']);
+    expect(withBunStartFlags(['/opt/bun-profile', '--smol', CLI])).toEqual(['/opt/bun-profile', ...flags, '--smol', CLI]);
+    expect(withBunStartFlags(['/opt/bun', ...flags, CLI])).toEqual(['/opt/bun', ...flags, CLI]);
     expect(missingBunStartFlags(['--no-env-file', '--config=/x', '--smol'])).toEqual(flags.filter((f) => f.startsWith('--tsconfig')));
     const calls: unknown[][] = [];
     const spies = (['spawn', 'spawnSync', 'execFile', 'execFileSync'] as const).map((f) => spyOn(childProcess, f).mockImplementation(((...a: unknown[]) => { calls.push([a[0], a[1]]); return ''; }) as never));

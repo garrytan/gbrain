@@ -135,16 +135,17 @@ takes only the names on its list (`isCwdDotenvAcceptedKey` in
 `src/core/env-trust.ts`):
 
 - `GBRAIN_SOURCE` and `GBRAIN_BRAIN_ID`, which route like a `.gbrain-source`
-  file does, and the three server names under *Server deployments* below;
+  file does;
 - `GBRAIN_*` names that only set output, a time limit or a size
-  (`CWD_DOTENV_ACCEPTED_GBRAIN_KEYS`);
-- `<PROVIDER>_API_KEY` names and a few account names that hold no address, such
-  as `OPENAI_ORG_ID` and `GITHUB_TOKEN`.
+  (`CWD_DOTENV_ACCEPTED_NAMES`).
 
-A variable you exported always wins and is never dropped. A value with a
-`$NAME` placeholder isn't taken. Everything else in the file is left alone. When
-the file assigns a name gbrain knows and refuses, gbrain prints one line to
-stderr:
+It takes no provider key, sign-in or token from that file: a key decides whose
+account receives your notes and questions. What you exported and what
+`~/.gbrain/.env` holds always wins and is never dropped. A value with a `$NAME`
+placeholder isn't taken. Everything else in the file is left alone. When the file
+assigns a name gbrain knows and refuses, gbrain prints one line to stderr, and
+`gbrain doctor --only folder_env_names` lists the names for the current folder
+and for the folders cron starts gbrain in:
 
 ```
 [env] Ignoring GBRAIN_PLUGIN_PATH because a .env file in the current directory assigns it — cwd .env files are untrusted for security settings. Export it from your shell or set it in ~/.gbrain/.env.
@@ -269,12 +270,10 @@ assigns this gbrain-specific key; your own setting belongs in your shell or in
   yours, so it is honored without a warning — unless a cwd `.env` assigns
   any key the config directory is derived from (`GBRAIN_HOME`, `HOME`,
   `USERPROFILE`); a planted home is never treated as your config directory.
-- *Server deployments.* `GBRAIN_ADMIN_BOOTSTRAP_TOKEN`, `GBRAIN_HTTP_CORS_ORIGIN`
-  and `GBRAIN_HTTP_TRUST_PROXY` are deliberately not on the list so documented
-  container deployments that co-locate them keep working — launch
-  `gbrain serve --http` from a directory you control. `GBRAIN_ADMIN_TOKEN` IS
-  quarantined from cwd `.env` (supply it from your shell or `~/.gbrain/.env`),
-  is rejected on `/mcp` and OAuth endpoints, and cookie-authenticated mutations
+- *Server deployments.* Supply `GBRAIN_ADMIN_TOKEN`, `GBRAIN_ADMIN_BOOTSTRAP_TOKEN`,
+  `GBRAIN_HTTP_CORS_ORIGIN` and `GBRAIN_HTTP_TRUST_PROXY` from the container's or
+  service's own environment or from `~/.gbrain/.env`; a cwd `.env` can't set them.
+  `GBRAIN_ADMIN_TOKEN` is rejected on `/mcp` and OAuth endpoints, and cookie-authenticated mutations
   on `/admin/grants*` and `/admin/handoff*` enforce same-origin CSRF checks
   (`Origin`/`Sec-Fetch-Site` and `application/json`).
 - *Compiled binaries included.* The release binary accepts the same names as the

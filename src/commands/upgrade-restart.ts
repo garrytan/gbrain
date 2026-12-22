@@ -31,6 +31,7 @@ import { resolveQuietHoursWindow, resolveSelfUpgradeMode } from '../core/self-up
 import { evaluateQuietHours } from '../core/minions/quiet-hours.ts';
 import { logSelfUpgrade } from '../core/audit/self-upgrade-audit.ts';
 import { isProcessAlive } from '../core/pglite-lock.ts';
+import { missingBunStartFlags } from '../core/bun-start-flags.ts';
 import {
   classifyGbrainCommand, collectHostProcesses, copyFix, gbrainEntry, launcherName, mismatchedBuilds, PENDING_BUILD, planRestart, runRestartSteps, verifyRestart,
   homeFromPsEnvironment, unitFromCgroup,
@@ -272,7 +273,7 @@ async function hostSources(withHeartbeats = true): Promise<{ sources: ProcessSou
 function selfInvocation(): string[] {
   const entry = process.argv[1];
   if (!entry) return ['gbrain'];
-  return /^(\/\$bunfs\/|[A-Za-z]:[\\/]~BUN[\\/])/.test(entry) ? [process.execPath] : [process.execPath, ...process.execArgv, entry];
+  return /^(\/\$bunfs\/|[A-Za-z]:[\\/]~BUN[\\/])/.test(entry) ? [process.execPath] : [process.execPath, ...missingBunStartFlags(process.execArgv), ...process.execArgv, entry];
 }
 
 /** The real executor for restart steps; `pidFile` is the default supervisor PID file. */

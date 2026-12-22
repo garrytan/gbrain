@@ -114,10 +114,13 @@ async function waitForDetached() {
 const readJson = (p: string) => JSON.parse(readFileSync(p, 'utf8'));
 
 describe('#8426: a stdio MCP entry started from a checkout whose bunfig.toml preloads code', () => {
-  test('control: gbrain serve started in that checkout runs the preload (the hole the launcher closes)', async () => {
+  test('control: a plain bun start in that checkout runs the preload, and gbrain serve through the link does not', async () => {
+    clearMarker();
+    expect(runHook(`bun ${CLI} --version`).exitCode).toBe(0);
+    expect(existsSync(marker)).toBe(true);
     clearMarker();
     expect(await serveFromSession(gbrain, ['serve'], {}, 'notes/control')).toBe('source-b');
-    expect(existsSync(marker)).toBe(true);
+    expect(existsSync(marker)).toBe(false);
   }, 90_000);
 
   test('gbrain setup claude-code: the MCP entry starts serve through the launcher, and serve still reads the session .gbrain-source', async () => {

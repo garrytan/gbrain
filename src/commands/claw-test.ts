@@ -17,6 +17,7 @@
  */
 
 import { spawn } from '../core/spawn.ts';
+import { BUN_START_FLAGS } from '../core/bun-start-flags.ts';
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync, existsSync, readFileSync, appendFileSync, chmodSync, cpSync, lstatSync } from 'fs';
 import { join, resolve, basename, dirname } from 'path';
 import { fileURLToPath } from 'url';
@@ -972,7 +973,7 @@ function resolveGbrainBinUncached(): string {
     if (existsSync(cliTs) && !/['\n\r]/.test(exe) && !/['\n\r]/.test(cliTs)) {
       const dir = mkdtempSync(join(tmpdir(), 'gbrain-launcher-'));
       const launcher = join(dir, 'gbrain');
-      writeFileSync(launcher, `#!/bin/sh\nexec '${exe}' '${cliTs}' "$@"\n`, 'utf-8');
+      writeFileSync(launcher, `#!/bin/sh\nexec '${exe}' ${BUN_START_FLAGS.join(' ')} '${cliTs}' "$@"\n`, 'utf-8');
       chmodSync(launcher, 0o755);
       return launcher;
     }

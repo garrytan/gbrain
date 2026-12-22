@@ -21,7 +21,7 @@ export const BUN_START_FLAGS: readonly string[] = process.platform === 'win32'
 
 const SRC_ROOT = resolve(import.meta.dir, '..');
 
-const isBun = (program: unknown): boolean => typeof program === 'string' && /(?:^|[\\/])bun(?:\.exe)?$/i.test(program);
+const isBun = (program: unknown): boolean => typeof program === 'string' && /(?:^|[\\/])bun(?:-[a-z0-9-]+)?(?:\.exe)?$/i.test(program);
 
 const isGbrainCli = (file: string): boolean => /[\\/]src[\\/]cli\.ts$/.test(file);
 
@@ -43,6 +43,11 @@ export function missingBunStartFlags(execArgv: readonly string[]): string[] {
 
 /** `argv` with the start flags wherever it runs one of gbrain's own scripts with Bun, also behind a wrapper such as tini. */
 export function withBunStartFlags<T>(argv: readonly T[]): T[] {
-  const at = argv.findIndex((program, i) => isBun(program) && isOwnScript(argv[i + 1]));
-  return at === -1 ? [...argv] : [...argv.slice(0, at + 1), ...(BUN_START_FLAGS as readonly unknown[] as T[]), ...argv.slice(at + 1)];
+  const at = argv.findIndex(isBun);
+  if (at === -1) return [...argv];
+  let script = at + 1;
+  while (typeof argv[script] === 'string' && /^(?:run$|-)/.test(argv[script] as string)) script++;
+  if (!isOwnScript(argv[script])) return [...argv];
+  const missing = missingBunStartFlags(argv.slice(at + 1, script) as unknown[] as string[]);
+  return [...argv.slice(0, at + 1), ...(missing as unknown[] as T[]), ...argv.slice(at + 1)];
 }

@@ -84,6 +84,12 @@ for bp in "${GBRAIN_BUN_PATH:-}" "/root/.bun/bin/bun" "/data/.bun/bin/bun" "$(wh
   [ -n "$bp" ] && [ -x "$bp" ] && BUN_PATH="$bp" && break
 done
 
+# Bun must not read the settings files of the folder this runs in (src/core/bun-start-flags.ts).
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) BUN_START_FLAGS="--no-env-file" ;;
+  *) BUN_START_FLAGS="--no-env-file --config=/dev/null --tsconfig-override=/dev/null" ;;
+esac
+
 # Resolve database URL
 DB_URL="${GBRAIN_DATABASE_URL:-${DATABASE_URL:-}}"
 # Fallback: grep from .env (handles files with parse-breaking lines)
@@ -109,12 +115,12 @@ fi
 
 # ── 2. GBrain CLI loads ────────────────────────────────────
 if [ -n "$GBRAIN_DIR" ] && [ -n "$BUN_PATH" ]; then
-  if with_deadline 15 "$BUN_PATH" run "$GBRAIN_DIR/src/cli.ts" --help >/dev/null 2>&1; then
+  if with_deadline 15 "$BUN_PATH" $BUN_START_FLAGS "$GBRAIN_DIR/src/cli.ts" --help >/dev/null 2>&1; then
     pass "GBrain CLI ($GBRAIN_DIR)"
   else
     # Auto-fix: reinstall deps
     cd "$GBRAIN_DIR" && "$BUN_PATH" install --frozen-lockfile 2>/dev/null
-    if with_deadline 15 "$BUN_PATH" run "$GBRAIN_DIR/src/cli.ts" --help >/dev/null 2>&1; then
+    if with_deadline 15 "$BUN_PATH" $BUN_START_FLAGS "$GBRAIN_DIR/src/cli.ts" --help >/dev/null 2>&1; then
       fixed "GBrain deps reinstalled"
       pass "GBrain CLI (after dep fix)"
     else
@@ -133,7 +139,7 @@ fi
 # works with the DB down), then branch on doctor --json's connection check,
 # with `gbrain db-repair --yes` as the auto-fix arm.
 if [ -n "$GBRAIN_DIR" ] && [ -n "$BUN_PATH" ]; then
-  ENGINE_JSON=$(DATABASE_URL="$DB_URL" GBRAIN_DATABASE_URL="$DB_URL" with_deadline 15 "$BUN_PATH" run "$GBRAIN_DIR/src/cli.ts" engine status --json 2>/dev/null)
+  ENGINE_JSON=$(DATABASE_URL="$DB_URL" GBRAIN_DATABASE_URL="$DB_URL" with_deadline 15 "$BUN_PATH" $BUN_START_FLAGS "$GBRAIN_DIR/src/cli.ts" engine status --json 2>/dev/null)
   # #4182: BSD grep (macOS) has no -P; keep this shipped smoke test POSIX-portable.
   ENGINE_KIND=$(printf '%s\n' "$ENGINE_JSON" | sed -n 's/.*"effective_engine": *"\([a-z]*\)".*/\1/p' | head -1)
   ENGINE_SRC=$(printf '%s\n' "$ENGINE_JSON" | sed -n 's/.*"db_url_source": *"\([^"]*\)".*/\1/p' | head -1)
@@ -142,7 +148,7 @@ if [ -n "$GBRAIN_DIR" ] && [ -n "$BUN_PATH" ]; then
   if [ -z "$DB_URL" ] && [ "$ENGINE_KIND" != "pglite" ] && [ -z "$ENGINE_SRC" ]; then
     fail "GBrain database — no DATABASE_URL, GBRAIN_DATABASE_URL or configured database URL (and the engine is not pglite)"
   else
-    run_doctor_json() { DATABASE_URL="$DB_URL" GBRAIN_DATABASE_URL="$DB_URL" with_deadline 30 "$BUN_PATH" run "$GBRAIN_DIR/src/cli.ts" doctor --json 2>/dev/null; }
+    run_doctor_json() { DATABASE_URL="$DB_URL" GBRAIN_DATABASE_URL="$DB_URL" with_deadline 30 "$BUN_PATH" $BUN_START_FLAGS "$GBRAIN_DIR/src/cli.ts" doctor --json 2>/dev/null; }
     DOCTOR_JSON=$(run_doctor_json)
     CONN_STATUS=$(printf '%s\n' "$DOCTOR_JSON" | sed -n 's/.*"name": *"connection", *"status": *"\([a-z]*\)".*/\1/p' | head -1)
     if [ "$CONN_STATUS" = "ok" ]; then
@@ -154,7 +160,7 @@ if [ -n "$GBRAIN_DIR" ] && [ -n "$BUN_PATH" ]; then
       # 240s: the docker conn_refused arm's readiness poll alone can run
       # ~165s worst-case; a 60s cap would SIGTERM the repair mid-poll and
       # report failure while the container it just started is still warming.
-      DATABASE_URL="$DB_URL" GBRAIN_DATABASE_URL="$DB_URL" with_deadline 240 "$BUN_PATH" run "$GBRAIN_DIR/src/cli.ts" db-repair --yes >> "$LOG" 2>&1
+      DATABASE_URL="$DB_URL" GBRAIN_DATABASE_URL="$DB_URL" with_deadline 240 "$BUN_PATH" $BUN_START_FLAGS "$GBRAIN_DIR/src/cli.ts" db-repair --yes >> "$LOG" 2>&1
       DOCTOR_JSON=$(run_doctor_json)
       CONN_STATUS=$(printf '%s\n' "$DOCTOR_JSON" | sed -n 's/.*"name": *"connection", *"status": *"\([a-z]*\)".*/\1/p' | head -1)
       if [ "$CONN_STATUS" = "ok" ]; then
@@ -174,7 +180,7 @@ if [ -n "$GBRAIN_DIR" ] && [ -n "$BUN_PATH" ] && [ -n "$DB_URL" ]; then
   SUPERVISOR_RUNNING=0
   LEGACY_WORKER_RUNNING=0
   if DATABASE_URL="$DB_URL" GBRAIN_DATABASE_URL="$DB_URL" \
-      with_deadline 15 "$BUN_PATH" run "$GBRAIN_DIR/src/cli.ts" jobs supervisor status --json >/dev/null 2>&1; then
+      with_deadline 15 "$BUN_PATH" $BUN_START_FLAGS "$GBRAIN_DIR/src/cli.ts" jobs supervisor status --json >/dev/null 2>&1; then
     SUPERVISOR_RUNNING=1
   fi
   if [ -f "$WORKER_PID_FILE" ] && kill -0 "$(cat "$WORKER_PID_FILE")" 2>/dev/null; then

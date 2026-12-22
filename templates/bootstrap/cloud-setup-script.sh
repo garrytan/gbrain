@@ -38,7 +38,7 @@ npm install --no-audit --no-fund
 #    registration expect `gbrain` on PATH (they are fail-open where it isn't).
 cat > /usr/local/bin/gbrain <<LAUNCHER
 #!/bin/sh
-exec '$GBRAIN_BUN' /opt/gbrain/src/cli.ts "\$@"
+exec '$GBRAIN_BUN' --no-env-file --config=/dev/null --tsconfig-override=/dev/null /opt/gbrain/src/cli.ts "\$@"
 LAUNCHER
 chmod +x /usr/local/bin/gbrain
 

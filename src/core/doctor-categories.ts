@@ -445,6 +445,8 @@ export const OPS_CHECK_NAMES: ReadonlySet<string> = new Set([
   'mount_path_boundary',
   // GBRA-108: cron commands that run gbrain without GBRAIN_HOME (doctor/checks/cron-gbrain-home.ts).
   'cron_gbrain_home',
+  // Names in a folder's .env that gbrain does not take (doctor/checks/folder-env-names.ts).
+  'folder_env_names',
   'index_audit',
   'npm_squat',
   'oauth_client_scope_health',

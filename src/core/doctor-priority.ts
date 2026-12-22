@@ -78,7 +78,7 @@ export const HYGIENE_CHECK_NAMES: ReadonlySet<string> = new Set([
   'extraction_input_truncated', 'extractor_facts_expired', 'fact_admission_floors', 'fact_bulk_dates',
   'fact_take_vectors', 'facts_drain', 'facts_embedding_width_consistency', 'facts_extraction_health', 'facts_health',
   'facts_redaction_marker', 'facts_undated_lines', 'federation_health', 'fence_integrity',
-  'first_session_suggestion', 'flagged_pages', 'foreign_ownership_marker', 'foreign_writers', 'frontmatter_hook',
+  'first_session_suggestion', 'flagged_pages', 'folder_env_names', 'foreign_ownership_marker', 'foreign_writers', 'frontmatter_hook',
   'frontmatter_integrity', 'frontmatter_repairable', 'fts_reindex_incomplete', 'generation_held',
   'generation_pending', 'generation_retirements', 'ghost_pages', 'git_convergence', 'git_held_files',
   'global_maintenance_timeouts', 'google_api_access', 'google_calendar_readable',

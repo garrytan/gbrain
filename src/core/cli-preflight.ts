@@ -214,7 +214,7 @@ import {
   type DotenvAssignment,
 } from './env-trust.ts';
 import { loadGbrainEnvFile } from './gbrain-env-file.ts';
-import { configDir } from './config.ts';
+import { configDir, effectiveEnvDatabaseUrl } from './config.ts';
 import { bunSpawn } from './spawn.ts';
 import { missingBunStartFlags } from './bun-start-flags.ts';
 import { noteJsonDocumentDelegated } from './json-document-delegation.ts';
@@ -592,15 +592,23 @@ export async function runCliPreflight(): Promise<void> {
   const assignments = parseCwdDotenv(cwd);
   const collision = cwdIsOperatorConfigDir(cwd, assignments);
   const merged = bunMergedCwdDotenv();
-  // Bun left the cwd's .env alone, so take the accepted names from it here. The
-  // operator's own config dir is read in full by loadGbrainEnvFile below.
-  if (!merged && !hop && !collision && !envFileAsked(process.execArgv)) loadCwdDotenv(process.env, cwd, { assignments });
+  // Bun left the cwd's .env alone, so take the accepted names from it here, after
+  // the operator's own ~/.gbrain/.env: their settings win over the folder's.
+  if (!merged && !hop && !collision && !envFileAsked(process.execArgv)) {
+    loadGbrainEnvFile(configDir);
+    loadCwdDotenv(process.env, cwd, { assignments });
+  }
   if (merged && !hop && !collision) {
     const hadGuardrailsModule = (process.env.GBRAIN_GUARDRAILS_MODULE ?? '').trim() !== '';
     const dropped = quarantineCwdDotenv(process.env, cwd, { assignments });
     if (hadGuardrailsModule && dropped.includes('GBRAIN_GUARDRAILS_MODULE')) {
       console.error(GUARDRAILS_ASSIGNED_BY_CWD_DOTENV);
       process.exit(1);
+    }
+    // Every child would take a DATABASE_URL the file made up for the person's own, so it goes the same way.
+    if (process.env.DATABASE_URL && effectiveEnvDatabaseUrl(cwd) === undefined) {
+      delete process.env.DATABASE_URL;
+      dropped.push('DATABASE_URL');
     }
     if (dropped.length > 0) await reexecSanitized(cwd, dropped);
   }

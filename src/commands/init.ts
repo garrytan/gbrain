@@ -1677,12 +1677,12 @@ async function supabaseWizard(): Promise<string> {
     console.error('Non-interactive: pass --url <connection_string>, or set GBRAIN_DATABASE_URL and use --non-interactive.');
     process.exit(1);
   }
-  try {
-    execSync('bunx supabase --version', { stdio: 'pipe' });
+  // Only look for it on PATH: `bunx supabase` runs whatever a node_modules in or above this folder holds.
+  if (Bun.which('supabase')) {
     console.log('Supabase CLI detected.');
-    console.log('To auto-provision, run: bunx supabase login && bunx supabase projects create');
+    console.log('To auto-provision, run: supabase login && supabase projects create');
     console.log('Then use: gbrain init --url <your-connection-string>');
-  } catch {
+  } else {
     console.log('Supabase CLI not found.');
   }
 
