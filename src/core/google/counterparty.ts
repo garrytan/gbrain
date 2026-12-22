@@ -81,22 +81,23 @@ async function emailAliasElsewhere(engine: BrainEngine, sourceId: string, email:
 export interface CounterpartyRef { name?: string | null; email?: string | null }
 
 /**
- * The one address in the text given, lowercased, or null for a placeholder
- * such as `n/a`. Text with an `@` that holds no single address still counts as
- * given, and matches no page.
+ * The address in the text given, lowercased, without the names around it, or
+ * null when it holds none (`n/a`). Several are kept as a list, which matches no
+ * page.
  */
 export function givenAddress(email: string | null | undefined): string | null {
-  const raw = (email ?? '').trim().toLowerCase();
-  const addresses = new Set(raw.match(/[^\s<>()"',;:]+@[^\s<>()"',;:]+/g));
-  return addresses.size === 1 ? [...addresses][0]! : raw.includes('@') ? raw : null;
+  const found = (email ?? '').toLowerCase().match(/[^\s<>()",;:]+@[^\s<>()",;:]+/g) ?? [];
+  const addresses = [...new Set(found.map((address) => address.replace(/^'+|'+$/g, '')))];
+  return addresses.join(', ') || null;
 }
 
-/** The spellings one name is stored under: as written, without accents, and its words joined by a space, `-` or `_`. */
-async function nameKeys(name: string): Promise<string[]> {
+/** The spellings one name is stored under: as written, without accents, its words joined by a space, `-` or `_`, and as the end of a slug. */
+async function nameProbes(name: string): Promise<Partial<ExactIdentityProbes>> {
   const { identityNameKey } = await import('../ops/whois.ts');
   const plain = identityNameKey(name);
   const words = plain.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
-  return [...new Set([normalizeAlias(name), plain, ...[' ', '-', '_'].map((sep) => words.join(sep))].filter(Boolean))];
+  const keys = [...new Set([normalizeAlias(name), plain, ...[' ', '-', '_'].map((sep) => words.join(sep))].filter(Boolean))];
+  return { titleKeys: keys, titleRaw: name, aliasKeys: keys, basenames: words.length ? [words.join('-')] : [] };
 }
 
 /** `tied`: several people here match, so nobody is named. */
@@ -136,8 +137,7 @@ export async function ownSourceCounterparty(engine: BrainEngine, sourceId: strin
   if (email) return exactPage(engine, sourceId, { aliasKeys: [normalizeAlias(email)], emails: [email] });
   const name = ref.name?.trim();
   if (!name) return { slug: null };
-  const keys = await nameKeys(name);
-  if ((await exactPage(engine, sourceId, { titleKeys: keys, titleRaw: name, aliasKeys: keys })).tied) return { slug: null, tied: true };
+  if ((await exactPage(engine, sourceId, await nameProbes(name))).tied) return { slug: null, tied: true };
   const { resolveEntitySlugWithSource } = await import('../entities/resolve.ts');
   const resolved = await resolveEntitySlugWithSource(engine, sourceId, name);
   return { slug: resolved && resolved.source !== 'fallback_slugify' ? resolved.slug : null };

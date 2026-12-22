@@ -136,7 +136,7 @@ for (const backend of testBackends()) describe(`[${backend}] the person a promis
     }
   }, 60_000);
 
-  test('text with an @ that is not one address is kept and matches nobody', async () => {
+  test('two addresses are both kept and match nobody', async () => {
     const both = `${ALEX_ACME}, robin@acme.example.invalid`;
     expect(await promise('Robin Example', both)).toMatchObject({ page: null, email: both, fact: null, edges: [] });
   }, 60_000);
@@ -146,14 +146,29 @@ for (const backend of testBackends()) describe(`[${backend}] the person a promis
     expect(await promise('Robin', `Alex Example <${ALEX_GLOBEX}>`)).toMatchObject({ page: globex, email: ALEX_GLOBEX, fact: globex });
   }, 60_000);
 
+  test('a name two people spell differently is shared too', async () => {
+    await page('people/jean-luc-example', 'type: person\ntitle: Jean-Luc Example');
+    expect(await promise('Jean Luc Example', '')).toMatchObject({ page: 'people/jean-luc-example' });
+    await page('people/jean-luc-example-2', 'type: person\ntitle: Jean Luc Example');
+    expect(await promise('Jean Luc Example', '')).toMatchObject({ page: null, fact: null, edges: [] });
+  }, 60_000);
+
   test('the one address in the text is taken wherever it stands, and two are nobody\'s', async () => {
     const rose = 'people/rose-example';
     await page(rose, 'type: person\ntitle: Rose Example\nemail: rose@example.invalid');
     for (const email of ['"rose@example.invalid"', 'mailto:rose@example.invalid', '"Robin <unknown>" <rose@example.invalid>']) {
       expect(await promise('Robin', email)).toMatchObject({ page: rose, email: 'rose@example.invalid', fact: rose, edges: [rose] });
     }
-    const both = `alex <${ALEX_ACME}>, robin <robin@acme.example.invalid>`;
-    expect(await promise('Robin', both)).toMatchObject({ page: null, email: both, fact: null, edges: [] });
+    expect(await promise('Robin', `Hidden Name <${ALEX_ACME}>, Robin <robin@acme.example.invalid>`))
+      .toMatchObject({ page: null, email: `${ALEX_ACME}, robin@acme.example.invalid`, fact: null, edges: [] });
+  }, 60_000);
+
+  test('an apostrophe is part of the address', async () => {
+    await page('people/oneil-example', "type: person\ntitle: O Neil Example\nemail: o'neil@example.invalid");
+    await page('people/neil-example', 'type: person\ntitle: Neil Example\nemail: neil@example.invalid');
+    expect(await promise('Neil', "o'neil@example.invalid")).toMatchObject({ page: 'people/oneil-example', fact: 'people/oneil-example' });
+    expect(await promise('Neil', "d'neil@example.invalid")).toMatchObject({ page: null, email: "d'neil@example.invalid", fact: null, edges: [] });
+    expect(await promise('Neil', "'neil@example.invalid'")).toMatchObject({ page: 'people/neil-example', email: 'neil@example.invalid' });
   }, 60_000);
 
   test('a slug the fact writer would read as another page gets the loop, and the fact goes to nobody', async () => {
@@ -233,6 +248,13 @@ for (const backend of testBackends()) describe(`[${backend}] the person a promis
     expect(await call('open_loops', { group_by: 'none' }, false)).toContain('Hidden Name Example');
     expect(await call('open_loops', { group_by: 'none' })).toContain(`Send the contract of ${hidden.threadId}`);
     expect(await call('open_loops', { group_by: 'none' })).not.toContain('Hidden Name Example');
+    await engine.putPage('people/private-zed', { type: 'person', title: 'Zed In Public', compiled_truth: 'A synthetic page.' }, { sourceId: 'default' });
+    await engine.executeRaw(`INSERT INTO open_loops (source_id, dedup_key, loop_type, counterparty_slug, counterparty_source_id, summary, detector, status, last_activity_at)
+      SELECT $1, 'bulk-' || i, 'commitment_owed_by_me', 'people/private-zed', CASE WHEN i = 0 THEN 'default' ELSE $1 END, 'bulk ' || i, 'llm_extract', 'open', now() + (i || ' minutes')::interval
+        FROM generate_series(0, 501) i`, [SRC]);
+    const named = await json<{ count: number; truncated: boolean; loops: Array<{ summary: string }> }>('open_loops', { group_by: 'none', counterparty: 'people/private-zed' });
+    expect(named).toMatchObject({ count: 1, truncated: false, loops: [{ summary: 'bulk 0' }] });
+    await engine.executeRaw(`DELETE FROM open_loops WHERE dedup_key LIKE 'bulk-%'`);
     await engine.updateSlug('people/private-zed', 'people/private-zed-renamed', { sourceId: SRC });
     for (const counterparty of ['people/private-zed', 'people/private-zed-renamed', undefined]) {
       expect(await call('open_loops', { group_by: 'none', ...(counterparty ? { counterparty } : {}) })).not.toContain('private-zed');

@@ -547,13 +547,14 @@ const open_loops: Operation = {
     }
     // A slug the caller cannot open answers like one that does not exist, before the row cap can tell them apart.
     const filter = (p.counterparty as string | undefined) || undefined;
-    const hiddenFilter = !trusted && filter !== undefined && !filter.includes('@') && (await readablePages(ctx, [filter])).size === 0;
-    const found = hiddenFilter ? [] : await listOpenLoops(ctx.engine, {
+    const filterPages = trusted || filter === undefined || filter.includes('@') ? null : [...await readablePages(ctx, [filter])];
+    const found = filterPages?.length === 0 ? [] : await listOpenLoops(ctx.engine, {
       ...(scope.sourceIds ? { sourceIds: scope.sourceIds } : {}),
       ...(scope.sourceId ? { sourceIds: [scope.sourceId] } : {}),
       status,
       ...(p.loop_type ? { loopType: p.loop_type as LoopType } : {}),
       ...(filter ? { counterparty: filter } : {}),
+      ...(filterPages?.length === 1 ? { counterpartySourceId: filterPages[0]!.split('\n')[0]! } : {}),
       ...(loopId === undefined ? {} : { loopId }),
       limit: OPEN_LOOPS_ROW_CAP + 1,
     });
