@@ -147,6 +147,22 @@ for (const backend of testBackends()) {
     expect(existsSync(join(root, 'notes/alpha.md'))).toBe(false);
   }, opts(backend)), 240_000);
 
+  test(`${backend}: a take stored only in the database moves with its grade when its page folds, and outlives the old page (#12746)`, () => managedBrain(async ({ engine, root }) => {
+    await movedAway(engine, root, mv(root, 'notes/archive/alpha.md'));
+    const old = (await page(engine, 'notes/alpha'))!, moved = (await page(engine, 'notes/archive/alpha'))!;
+    await raw(engine, "INSERT INTO takes (page_id, row_num, claim, kind, holder, weight) VALUES ($1, 1, 'acme-example ships by June', 'bet', 'self', 0.7)", [old.id]);
+    await raw(engine, "UPDATE takes SET resolved_at=now(), resolved_quality='correct', resolved_outcome=true, resolved_by='self' WHERE page_id=$1", [old.id]);
+    const stored = () => engine.executeRaw('SELECT id, page_id, claim, resolved_quality FROM takes');
+    const [before] = await stored();
+    const preview = await runner(engine, 'moved-pages', {});
+    expect((await runner(engine, 'moved-pages', { expect: preview.preview_hash })).outcomes).toEqual({ folded: 1 });
+    expect(await stored()).toEqual([{ ...before, page_id: moved.id }]);
+    writeFileSync(join(root, 'notes/archive/alpha.md'), `${ALPHA}\nA later edit.\n`); git(root, 'commit', '-qam', 'edit after the fold');
+    await performManagedSync(engine, SYNC);
+    await raw(engine, 'DELETE FROM pages WHERE id=$1', [old.id]);
+    expect(await stored()).toEqual([{ ...before, page_id: moved.id }]);
+  }, opts(backend)), 240_000);
+
   test(`${backend}: an equal body moved to another top folder under another file name, and then edited there, still folds`, () => managedBrain(async ({ engine, root }) => {
     await movedAway(engine, root, () => { mkdirSync(join(root, 'archive'), { recursive: true }); git(root, 'mv', 'notes/alpha.md', 'archive/first-letter.md'); git(root, 'commit', '-qm', 'move');
       writeFileSync(join(root, 'archive/first-letter.md'), `${ALPHA}\nA later edit at the new path.\n`); git(root, 'commit', '-qam', 'edit after the move'); });
