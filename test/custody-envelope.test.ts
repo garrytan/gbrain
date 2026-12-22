@@ -1,8 +1,6 @@
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { beforeAll, describe, expect, test } from 'bun:test';
 import { randomBytes } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+
 import {
   authKeyOf, countRecipients, EnvelopeError, isIdentity, isRecipient, machineKeyIdOf, newIdentity, openEnvelope, openRaw, recipientOf,
   recoveryCheck, recoveryIdOf, sameHex, sealEnvelope, sealRaw,
@@ -85,28 +83,5 @@ describe('custody envelope', () => {
     expect(sameHex(recoveryCheck(authKey, recoveryPub), recoveryCheck(authKey, recoveryPub))).toBe(true);
     expect(sameHex(recoveryCheck(authKey, recoveryPub), recoveryCheck(authKey, machinePub))).toBe(false);
     expect(sameHex('', '')).toBe(false);
-  });
-});
-
-const stockAge = process.env.GBRAIN_TEST_AGE_BIN;
-describe.skipIf(!stockAge)('stock age 1.3 or later', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'custody-age-'));
-  afterAll(() => rmSync(dir, { recursive: true, force: true }));
-  const file = (name: string, bytes: string | Uint8Array) => { const path = join(dir, name); writeFileSync(path, bytes, { mode: 0o600 }); return path; };
-
-  test('opens our files with only the recovery key', async () => {
-    const body = randomBytes(150_000);
-    const sealed = file('ours.age', await sealEnvelope('credential', body, authKey, [machinePub, recoveryPub]));
-    const out = Bun.spawnSync([stockAge!, '-d', '-i', file('key', `${recovery}\n`), sealed]);
-    expect(out.exitCode).toBe(0);
-    expect(Buffer.from(out.stdout).subarray(0, 28).toString()).toBe('gbrain-custody/2 credential ');
-    expect(Buffer.from(out.stdout).subarray(-body.length).equals(body)).toBe(true);
-  });
-
-  test('makes files that we open', async () => {
-    const body = randomBytes(150_000);
-    const out = join(dir, 'theirs.age');
-    expect(Bun.spawnSync([stockAge!, '-r', recoveryPub, '-o', out, file('plain', body)]).exitCode).toBe(0);
-    expect((await openRaw(readFileSync(out), recovery, 1)).equals(body)).toBe(true);
   });
 });

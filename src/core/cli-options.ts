@@ -160,7 +160,41 @@ export const TIMINGS_CLAIMING_COMMANDS = new Set(['query', 'search', 'ask']);
  */
 export const WAIT_OWNING_ROUTES: readonly (readonly string[])[] = [['sources', 'writer', 'movement']];
 
+/**
+ * Commands that take a key. A global flag is read before the command runs, so for these a value it cannot use is refused
+ * by the flag's name alone: the text may be a secret typed in the wrong place.
+ */
+const KEY_TAKING_COMMANDS: ReadonlySet<string> = new Set(['custody', 'backup']);
+const GLOBAL_VALUE_FLAGS: Readonly<Record<string, (value: string) => boolean>> = {
+  '--progress-interval': value => parseInterval(value) !== null,
+  '--timeout': value => parseTimeout(value) !== null,
+  '--wait': value => { try { parseWaitSeconds(value); return true; } catch { return false; } },
+  '--brain': value => BRAIN_ID_RE.test(value),
+  '--as': value => value.length > 0 && !value.startsWith('-'),
+  '--room': () => true,
+};
+/** Each global flag written with a value, and the first word that is neither a flag nor such a value. */
+function readGlobalValues(argv: readonly string[]): { command: string | undefined; values: Array<[flag: string, value: string]> } {
+  const values: Array<[string, string]> = [];
+  let command: string | undefined;
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i]!;
+    const at = token.indexOf('=');
+    const flag = at < 0 ? token : token.slice(0, at);
+    if (Object.hasOwn(GLOBAL_VALUE_FLAGS, flag)) {
+      if (at >= 0) values.push([flag, token.slice(at + 1)]);
+      else if (argv[i + 1] !== undefined && !argv[i + 1]!.startsWith('-')) values.push([flag, argv[++i]!]);
+      else if (flag !== '--room') values.push([flag, '']);
+    } else if (command === undefined && !token.startsWith('-')) command = token;
+  }
+  return { command, values };
+}
+const keyTakingCommandNamed = (argv: readonly string[]): boolean => KEY_TAKING_COMMANDS.has(readGlobalValues(argv).command ?? '');
+const unreadableGlobalFlag = (argv: readonly string[]): string | null => readGlobalValues(argv).values.find(([flag, value]) => !GLOBAL_VALUE_FLAGS[flag]!(value))?.[0] ?? null;
+
 export function parseGlobalFlags(argv: string[]): { cliOpts: CliOptions; rest: string[] } {
+  const unread = keyTakingCommandNamed(argv) ? unreadableGlobalFlag(argv) : null;
+  if (unread) throw opError('invalid_params', `${unread} was given a value it does not take. The value is not shown, because this command handles keys.`, `Correct ${unread}, or leave it out. Keys are only read from a file or from standard input. If what you typed was a secret, it is now in your shell history: treat it as exposed.`);
   const cliOpts: CliOptions = { ...DEFAULT_CLI_OPTIONS };
   // #3013: --timeout can't be resolved inline — whether the GLOBAL parser
   // claims it depends on which command is running, and the command token is

@@ -6,13 +6,13 @@ import type { BrainEngine } from '../engine.ts';
 import { createStorage, prefixedStorage, type StorageConfig } from '../storage.ts';
 import { describeStorage, type StoreTarget } from './bundle.ts';
 import type { CustodyDirs } from './change.ts';
-import type { DestinationRules } from './destination.ts';
+import { isInside, resolveReal, type DestinationRules } from './destination.ts';
 import { readState, storeStatus } from './state.ts';
 
 export type OpenEngine = () => Promise<BrainEngine>;
 
 /** Every registered source folder, archived ones too: from the database, or from the gbrain server that holds it. */
-async function sourcePaths(config: GBrainConfig | null, open: OpenEngine | null): Promise<string[] | null> {
+export async function sourcePaths(config: GBrainConfig | null, open: OpenEngine | null): Promise<string[] | null> {
   if (!config || isThinClient(config) || (!config.database_url && !config.database_path)) return [];
   try {
     const { resolveBrainId } = await import('../brain-resolver.ts');
@@ -32,6 +32,11 @@ async function sourcePaths(config: GBrainConfig | null, open: OpenEngine | null)
     const engine = await open();
     try { return await (await import('../sources-load.ts')).loadSourcePaths(engine); } finally { await engine.disconnect(); }
   } catch { return null; }
+}
+
+/** Whether a file is inside a folder that gbrain imports as pages. False when the folders cannot be read. */
+export async function inSourceFolder(path: string, open: OpenEngine | null): Promise<boolean> {
+  return ((await sourcePaths(loadConfig(), open)) ?? []).some(folder => isInside(resolveReal(path), resolveReal(folder)));
 }
 
 /** Folders that the local install manages and the ordinary backup copies in clear. */

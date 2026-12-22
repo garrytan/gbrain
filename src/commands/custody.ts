@@ -26,7 +26,7 @@ import { examineStore, listCredentials, statusOf, storeSummary } from '../core/c
 import { parseRecoveryKey, readRecoveryKeyFile } from '../core/custody/keys.ts';
 import { recordUse } from '../core/custody/log.ts';
 import { sweepOutputs, writeOutput } from '../core/custody/output.ts';
-import { configuredTarget, destinationRules, storageConfigured, type OpenEngine } from '../core/custody/places.ts';
+import { configuredTarget, destinationRules, inSourceFolder, storageConfigured, type OpenEngine } from '../core/custody/places.ts';
 import { checkProtected, confirmRecovery } from '../core/custody/recovery.ts';
 import { startOver } from '../core/custody/start-over.ts';
 import { custodyDirs, readState, withStore } from '../core/custody/state.ts';
@@ -341,11 +341,12 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
       id, type, bytes, file, remote: parsed.value('remote'), filename: parsed.value('filename') ?? (file ? file.path.split('/').at(-1)! : null),
       mode: modeGiven === null ? file?.mode ?? null : parseInt(modeGiven, 8), replace: parsed.has('replace'), acceptLoss: parsed.has('accept-loss'),
     });
+    const imported = file !== null && await inSourceFolder(file.path, run.deps.openEngine ?? null);
     const uploaded = await autoUpload(run);
     const state = readState(dirs);
     const record = state.credentials.find(entry => entry.id === id)?.current;
     const entry = record ? summaryOf(state, record) : done.entry;
-    const notices = [...uploaded, ...(record ? safetyNotices(state, record) : done.notices)];
+    const notices = [...uploaded, ...(record ? safetyNotices(state, record) : done.notices), ...(imported ? [{ code: 'custody_file_in_source', message: 'That file is inside a folder that gbrain imports as pages, so its text may already be a page in the brain, in the folder\'s Git history and in earlier backups. Encrypting this copy does not change those. Move the file out of the folder, then look for the page with gbrain find.' }] : [])];
     return { result: { ok: true, entry, replaced: done.replaced, recovery_id: done.recovery_id, notices }, text: [`${done.replaced ? 'Replaced' : 'Stored'} ${id} (${entry.size} bytes), encrypted. Recovery key: ${done.recovery_id}.`, ...(file ? ['The source file was not changed. It is still readable as it is.'] : []), ...say(notices)] };
   },
 

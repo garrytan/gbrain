@@ -349,7 +349,8 @@ async function main() {
   // only, fail-open, never blocks. Skips the update path's own commands + sets
   // GBRAIN_SKIP_STARTUP_HOOKS for their children. Runs for every real command.
   let backupNagEmitted = false;
-  if (!helpRequested) {
+  if (command === 'custody') process.env.GBRAIN_SKIP_STARTUP_HOOKS = '1'; // reads and prints nothing but its own result, and starts no other process
+  else if (!helpRequested) {
     maybeEmitUpdateMarker(command, args);
     const { maybeEmitBackupNag } = await import('../core/backup/status-file.ts');
     backupNagEmitted = maybeEmitBackupNag(command, { quiet: getCliOptions().quiet === true });

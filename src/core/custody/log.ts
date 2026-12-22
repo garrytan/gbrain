@@ -7,7 +7,7 @@ import { mkdirPrivate } from '../atomic-write.ts';
 import { writeNewPrivateFile } from './change.ts';
 
 interface CustodyUse { ts: string; action: string; ids: string[] }
-const writer = createAuditWriter<CustodyUse>({ featureName: 'custody', errorLabel: 'custody audit' });
+const writer = createAuditWriter<CustodyUse>({ featureName: 'custody', errorLabel: 'custody audit', fileMode: 0o600 });
 
 export function recordUse(action: string, ids: readonly string[]): void {
   writer.log({ action, ids: [...ids] });

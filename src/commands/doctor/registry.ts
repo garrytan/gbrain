@@ -37,6 +37,7 @@ import {
   homeDirInWorktreeEntry,
   defaultSourcePathEntry,
 } from './checks/local-audits.ts';
+import { custodyEntry } from './checks/custody.ts';
 import { mountPathBoundaryEntry } from './checks/mount-path-boundary.ts';
 import {
   pgliteDataDirEntry,
@@ -252,6 +253,8 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   stubGuardEntry,
   extractionBacklogsEntry,
   homeDirInWorktreeEntry,
+  // Local owner only; nothing for a remote caller or a restricted member, and never recorded in the brain.
+  custodyEntry,
   mountPathBoundaryEntry,
   defaultSourcePathEntry,
   embeddingKeySourceEntry,

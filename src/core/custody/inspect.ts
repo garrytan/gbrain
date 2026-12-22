@@ -107,7 +107,7 @@ export async function examineStore(dirs: CustodyDirs): Promise<Finding[]> {
   }
   for (const stray of strayFiles(dirs, state)) if (stray.reason === 'older_copy') found.push(finding('custody_older_copy', 'An older copy was put in place of the current one. Restore the current file, or read the older version with --previous.', { id: stray.id }));
   for (const { id, reason } of notProtected(state)) {
-    const fix = reason === 'custody_unverified' ? `Preview gbrain custody accept ${id}.` : reason === 'custody_recovery_unconfirmed' ? 'Pipe the saved recovery key into gbrain custody recovery confirm --recovery-key-stdin.' : reason === 'custody_restore_unproven' ? 'Run gbrain custody recovery confirm with the saved key.' : 'Run gbrain custody backup.';
+    const fix = reason === 'custody_unverified' ? `Preview gbrain custody accept ${id}.` : reason === 'custody_recovery_unconfirmed' ? 'Pipe the saved recovery key into gbrain custody recovery confirm --recovery-key-stdin.' : reason === 'custody_restore_unproven' ? 'Run gbrain custody recovery confirm with the saved key.' : reason === 'custody_backup_location_unknown' ? 'gbrain can only check a backup in storage that it is set up to use. Keep the exported file off this machine, or set up storage and run gbrain custody backup --to-storage.' : 'Run gbrain custody backup.';
     found.push(finding(reason, fix, { id }));
   }
   for (const path of keyFilesPresent(state)) found.push(finding(isInside(path, dirs.home) ? 'custody_key_in_gbrain_folder' : 'custody_key_on_machine', 'Save the recovery key in two places away from this machine, then delete this file.', { path }));
