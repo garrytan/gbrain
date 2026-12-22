@@ -28,7 +28,6 @@ import type { BrainEngine, FactRow } from '../../engine.ts';
 import type { PhaseResult } from '../../cycle.ts';
 import { cosineSimilarity } from '../../facts/classify.ts';
 import { claimsDiverge, EXPLICIT_DUPLICATE_THRESHOLD } from '../../facts/capture-dedup.ts';
-import { sameClaimText } from '../../facts-fence.ts';
 import {
   emptyDedupVetoReasonCounts, evaluateDedupVeto, readDedupVetoMode,
   type CorpusDfLookup, type DedupVetoMode, type DedupVetoResult,
@@ -37,7 +36,7 @@ import { sameInstantTies, type SameInstantTie } from '../../facts/claim-ties.ts'
 import { createHash } from 'node:crypto';
 import { isAborted } from '../../abort-check.ts';
 import { classifyItemFailure, ItemRun } from '../../item-failure.ts';
-import { consolidationCloses, maintenancePreflight, submitMaintenanceConsolidation, type MaintenanceAuthority } from '../../persistence/prepared-maintenance.ts';
+import { chainStatement, consolidationCloses, maintenancePreflight, submitMaintenanceConsolidation, type MaintenanceAuthority } from '../../persistence/prepared-maintenance.ts';
 import { clearConsolidationTies, consolidationRestored, factPreimages, holdConsolidationTie, recordConsolidationGeneration } from '../../generations/adapters/fact-rows.ts';
 import { managedPersistenceEnabled } from '../../persistence/ownership.ts';
 import { DreamWriteDeferralPass } from '../dream-write-deferral.ts';
@@ -565,8 +564,9 @@ function heldCluster(bucket: { source_id: string; entity_slug: string }, tie: Sa
       user_message: `Facts ${tie.ids.join(', ')} on ${bucket.entity_slug} state ${claim} for the same effective time (${validFrom}), and gbrain cannot tell which one is current, so it left them unconsolidated. Which one should stay? The other is forgotten, and the next consolidate run promotes the cluster.` } };
 }
 
-/** The typed-claim columns of a fact (FactRow does not carry them). */
+/** The typed-claim columns of a fact (FactRow does not carry them). A fact can have a value without a metric. */
 export interface ClaimShape {
+  value?: number | string | null;
   metric: string | null;
   unit: string | null;
   period: string | null;
@@ -574,9 +574,9 @@ export interface ClaimShape {
 
 async function loadClaimShapes(engine: BrainEngine, ids: number[]): Promise<Map<number, ClaimShape>> {
   const rows = ids.length === 0 ? [] : await engine.executeRaw<{
-    id: number; claim_metric: string | null; claim_unit: string | null; claim_period: string | null;
-  }>(`SELECT id, claim_metric, claim_unit, claim_period FROM facts WHERE id = ANY($1::bigint[])`, [ids]);
-  return new Map(rows.map(r => [Number(r.id), { metric: r.claim_metric, unit: r.claim_unit, period: r.claim_period }]));
+    id: number; claim_value: number | string | null; claim_metric: string | null; claim_unit: string | null; claim_period: string | null;
+  }>(`SELECT id, claim_value, claim_metric, claim_unit, claim_period FROM facts WHERE id = ANY($1::bigint[])`, [ids]);
+  return new Map(rows.map(r => [Number(r.id), { value: r.claim_value, metric: r.claim_metric, unit: r.claim_unit, period: r.claim_period }]));
 }
 
 /**
@@ -639,9 +639,9 @@ export function untypedClusterThreshold(threshold: number): number {
  * #6023: an untyped pair additionally needs cosine ≥ the explicit-duplicate
  * bar (`untypedClusterThreshold`) and must not diverge in a negation, number,
  * date or amount token (`claimsDiverge`): "Invoice A due Monday" and
- * "Invoice B due Tuesday" stay two facts. #13216, #13167: it must also be
- * the same text, by the comparison that decides which member of a chain ends (`consolidationCloses`), so no untyped fact
- * ends because another says something close to it, in any language. Typed facts keep the configured
+ * "Invoice B due Tuesday" stay two facts. #13216, #13167: it must also say
+ * the same (`chainStatement`: text and recorded value), which is what decides whether a member of a chain ends, so an
+ * untyped cluster ends no fact, in any language. Typed facts keep the configured
  * threshold and no token guard, because a metric series is expected to
  * differ in its values (that is the trajectory the writeback records).
  *
@@ -682,7 +682,7 @@ export function clusterFacts(
       if (cosineSimilarity(f.embedding, head.embedding) >= (untyped ? untypedClusterThreshold(threshold) : threshold)) {
         if (untyped && vetoMode !== 'off') {
           let veto = evaluateDedupVeto(f.fact, head.fact, { dfLookup: opts.dfLookup });
-          if (!veto.vetoed && !sameClaimText(f.fact, head.fact)) veto = { vetoed: true, reason: 'wording', tokens: [] };
+          if (!veto.vetoed && chainStatement(f.fact, claims.get(f.id)?.value) !== chainStatement(head.fact, claims.get(head.id)?.value)) veto = { vetoed: true, reason: 'wording', tokens: [] };
           if (veto.vetoed) {
             opts.onVeto?.(veto);
             if (vetoMode === 'on') continue;

@@ -435,6 +435,9 @@ export async function verifyMaintenanceOutputs(engine: BrainEngine, authority: M
 
 export interface FactSnapshot { id: number; value: Record<string, unknown>; trust_tier?: string | null; flagged?: boolean; }
 
+/** What a member of a chain says: its text and its recorded value. Only a later member that says something else ends it. */
+export const chainStatement = (text: string, value: unknown): string => JSON.stringify([normalizeClaimWhitespace(text), value == null ? null : Number(value)]);
+
 /**
  * Which members of a consolidation cluster end, and at which later member's effective time: the first one that says
  * something else. A restatement (the same claim text and typed value said again later) is the value still holding, so it
@@ -449,7 +452,7 @@ export interface FactSnapshot { id: number; value: Record<string, unknown>; trus
  */
 export function consolidationCloses<T>(members: readonly T[],
   claim: (member: T) => { text: string; value: unknown; at: number; dated: boolean }): Array<{ member: T; next: T }> {
-  const read = (member: T) => { const c = claim(member); return { ...c, key: JSON.stringify([normalizeClaimWhitespace(c.text), c.value == null ? null : Number(c.value)]) }; };
+  const read = (member: T) => { const c = claim(member); return { ...c, key: chainStatement(c.text, c.value) }; };
   const chronological = members.map((member, index) => ({ member, index, ...read(member) })).sort((a, b) => a.at - b.at || a.index - b.index);
   return chronological.flatMap((own, i) => {
     const next = chronological.slice(i + 1).find(later => later.key !== own.key && (later.dated || !own.dated) && ((own.dated && later.dated) || later.at > own.at));

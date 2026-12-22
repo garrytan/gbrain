@@ -7,7 +7,7 @@ important: regression
 <!-- behavior-change: facts_merge_same_wording_13216 -->
 
 ### Fixed
-- Saving a page and the nightly `gbrain dream` consolidate step no longer merge facts that only sound alike. Consolidate merges two facts only when their text is identical, and a page save drops a new fact only when a saved one already says the same apart from case, spacing and common punctuation, as it did before. Before, both also merged facts whose embeddings were close, so "takes her pill before breakfast" and "takes her pill after breakfast" became one fact and the other was lost. The same happened when two people swapped places, or when one word such as "only" was added. (#13216)
+- Saving a page and the nightly `gbrain dream` consolidate step no longer merge facts that only sound alike. Both now merge two facts only when their text is identical. The one exception is a fact with a recorded metric in consolidate, such as monthly revenue, which works as before. Before, both merged facts whose embeddings were close, so "takes her pill before breakfast" and "takes her pill after breakfast" became one fact and the other was lost. The same happened when two people swapped places, or when one word such as "only" was added. A page save also dropped "The temperature is -5 degrees" when "The temperature is 5 degrees" was saved, because its lookup ignores case and most punctuation. (#13216)
 - The same rule covers every language. The older check read only English words, so French, German, Spanish, Japanese, Finnish and Vietnamese facts were merged even more often. (#13167)
 - `gbrain repair generations --kind consolidation --mode restore` now also works on a managed brain. Its preview listed the merged facts there, and the apply then refused them. A fact in the page's Facts table also gets its row reopened.
 
@@ -21,4 +21,4 @@ important: regression
 ### To restore facts that were merged
 - Run `gbrain repair generations --kind consolidation --mode restore --since 30d`. It writes nothing. It lists the groups that the consolidate step merged and prints the command that restores them. Read the list first, because it also holds merges that were right. Add `--key` to restore one group. Apply it once: a second preview lists the restored groups again, and applying that one undoes the restore. A group with a fact you have since forgotten, corrected or purged is not restored; the list marks each of these as refused.
 - Merges made before 0.60.402.0 were not recorded, so they cannot be restored.
-- A fact that a page save dropped as a duplicate was never stored, so no command can bring it back. Its text is still in the page.
+- A fact that a page save dropped as a duplicate was never stored, so no command can bring it back. Its text is still in the page, and the next edit of that page reads it again.

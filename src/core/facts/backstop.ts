@@ -926,7 +926,7 @@ export async function checkFactAgainstSaved(engine: BrainEngine, sourceId: strin
   const { isBoundFactWithdrawn } = await import('./withdrawal.ts');
   if (await isBoundFactWithdrawn(engine, sourceId, f.visibility, f.fact, f.entity_slug, opts.originalSubject)) return { verdict: 'withdrawn' };
   const exact = await decideSingleFact(engine, sourceId, { entity_slug: f.entity_slug, fact: f.fact, kind: f.kind as never, visibility: f.visibility as never, attributed_to: f.attributed_to ?? null }, null,
-    undefined, undefined, opts.excludePrivate ? { excludePrivate: true } : {});
+    undefined, undefined, { dropOnly: true, ...(opts.excludePrivate ? { excludePrivate: true } : {}) });
   if (exact?.candidate?.id != null) return { verdict: 'duplicate', id: exact.candidate.id };
   if (opts.originalSubject && opts.originalSubject !== f.entity_slug) {
     const { findUnrestrictedOriginalDuplicate } = await import('./visibility.ts');
@@ -1238,7 +1238,8 @@ async function runPipelineBodyInner(
     // Dedup against DB candidates (correct per Codex Q7: fence rows
     // have no embeddings; FS lock + sync invariant means DB == fence
     // at write time). cosineVerdict: the model's calibrated threshold for explicit lanes; capture lanes never drop by cosine (#5888).
-    const exact = await decideSingleFact(ctx.engine, ctx.sourceId, { entity_slug: resolvedSlug, fact: f.fact, kind: f.kind ?? 'fact', visibility, attributed_to: f.attributed_to ?? null }, null);
+    const exact = await decideSingleFact(ctx.engine, ctx.sourceId, { entity_slug: resolvedSlug, fact: f.fact, kind: f.kind ?? 'fact', visibility, attributed_to: f.attributed_to ?? null }, null,
+      undefined, undefined, { dropOnly: true, dedupVetoMode });
     let matchedExistingId: number | null = exact?.candidate?.id ?? null;
     if (matchedExistingId === null && resolvedSlug && f.embedding && !f.entity_inferred) {
       const candidates = await ctx.engine.findCandidateDuplicates(

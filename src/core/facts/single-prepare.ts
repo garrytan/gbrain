@@ -18,7 +18,7 @@ import { ownerMemberId } from '../access/owner.ts';
 import { ACCESS_ID_RE, MEMBER_PAGE_PREFIX } from '../access/principals.ts';
 import { slugUnderBoundPrefixes } from '../ops/context.ts';
 import { callerMember, factOriginAllowedOnTargetSql, memberEntityAllowedSql, ownedPageWithdrawalSubject, onOwnedMemoryPageSql, remoteEntityFloorSql } from '../access/member-facts.ts';
-import { isHoldingSlug } from '../facts-fence.ts';
+import { isHoldingSlug, sameClaimText } from '../facts-fence.ts';
 import { sameClaimSlot } from './typed-claim.ts';
 
 export type FactCandidate = FactRow & { source_markdown_slug: string | null; row_num: number | null };
@@ -161,10 +161,12 @@ export function factDedupProvenanceSql(alias: string, pageSlug: string | undefin
   return ` AND ${remoteProvenanceFloorSql(alias)} AND ${callerAccessRecord() !== null ? privateEntityFilterForCaller(alias, true) : remoteEntityFloorSql(alias, true)}`;
 }
 
+const EXACT_MATCH_LIMIT = 50;
+
 export async function decideSingleFact(engine: BrainEngine, sourceId: string, input: SingleFactIntent, embedding: Float32Array | null, embeddingModel?: string | null, lane?: string | null, opts: { excludePrivate?: boolean; dropOnly?: boolean; dedupVetoMode?: DedupVetoMode; onVeto?: (result: DedupVetoResult) => void } = {}): Promise<FactDecision> {
   if (opts.excludePrivate && schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
   const runScoped = <T>(fn: () => Promise<T>) => (opts.excludePrivate ? withEngineScope(engine, fn) : fn());
-  const [exact] = await runScoped(() => engine.executeRaw<FactCandidate>(`WITH cand AS MATERIALIZED (
+  const matches = await runScoped(() => engine.executeRaw<FactCandidate>(`WITH cand AS MATERIALIZED (
     SELECT * FROM facts WHERE source_id=$1
       AND entity_slug IS NOT DISTINCT FROM $2 AND visibility=$3 AND expired_at IS NULL
       AND (valid_until IS NULL OR valid_until>now())
@@ -173,7 +175,11 @@ export async function decideSingleFact(engine: BrainEngine, sourceId: string, in
       AND ${input.page_slug ? 'source_markdown_slug=$6' : `($6::text IS NULL AND NOT ${onOwnedMemoryPageSql('facts')})`}
   )
   SELECT * FROM cand facts WHERE ${projectionEligibleSql('facts', 'facts', undefined)}${factDedupProvenanceSql('facts', input.page_slug, opts.excludePrivate === true)}
-  ORDER BY id LIMIT 1`, [sourceId, input.entity_slug, input.visibility, input.fact, input.attributed_to ?? null, input.page_slug ?? null]));
+  ORDER BY fact=$4 DESC, id LIMIT ${EXACT_MATCH_LIMIT}`, [sourceId, input.entity_slug, input.visibility, input.fact, input.attributed_to ?? null, input.page_slug ?? null]));
+  // The fingerprint ignores case and most punctuation, so "is -5" matches "is 5". A save nobody asked for would lose the
+  // second fact there, so it drops identical text only (#13216); `remember` answers with the saved fact and stays as is.
+  const exact = matches.length && opts.dropOnly && (opts.dedupVetoMode ?? await readDedupVetoMode(engine)) === 'on'
+    ? matches.find(match => sameClaimText(match.fact, input.fact)) : matches[0];
   if (exact) return { status: 'duplicate', candidate: { ...exact, id: Number(exact.id) } };
   if (embedding && input.entity_slug) {
     const candidates = await listSupersessionCandidates(engine, sourceId, input.entity_slug, input.fact, embedding, embeddingModel, undefined, input.attributed_to ?? null,

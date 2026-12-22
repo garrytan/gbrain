@@ -171,14 +171,30 @@ for (const backend of testBackends()) describe(`#13216 a saved fact is never mer
   for (const [name, claims, angles] of [
     ['a comma', ['Alice Example wrote “No, more tests are needed.”', MIDDLE, 'Alice Example wrote “No more tests are required.”'], [-0.02, 0, Math.acos(0.952)]],
     ['a superscript', ['The model allows x2.', 'The model accepts x2.', 'The model accepts x².'], [Math.acos(0.952), 0, -0.02]],
+    ['a minus the exact-text lookup ignores', ['The temperature reads 5 degrees.', 'The temperature is 5 degrees.', 'The temperature is -5 degrees.'], [Math.acos(0.952), 0, -0.02]],
   ] as const) test(`a kept rewording gives the next fact nothing to merge into: ${name}`, async () => {
     for (const [i, claim] of claims.entries()) vectors.set(claim, near(angles[i]!));
     for (const claim of claims) await savePage(claim);
-    if (name === 'a superscript') expect(await active()).toEqual([...claims]);
+    expect(await active()).toEqual([...claims]);
     await engine.executeRaw('DELETE FROM facts');
     for (const [i, claim] of claims.entries()) await insert(claim, 72 - i);
     await runPhaseConsolidate(engine, {});
     expect(await active()).toEqual([...claims]);
+  }, 60_000);
+
+  test('consolidate keeps two facts with the same text and different recorded values, with no metric named', async () => {
+    await insert(UNRELATED, 96);
+    for (const [hoursAgo, value] of [[72, 5], [48, 7], [24, 7]] as const) {
+      const { id } = await insert('Acme Example quoted the price.', hoursAgo);
+      await engine.executeRaw('UPDATE facts SET claim_value = $2 WHERE id = $1', [id, value]);
+    }
+    expect((await runPhaseConsolidate(engine, {})).details).toMatchObject({ facts_consolidated: 2 });
+    expect((await active()).length).toBe(4);
+  }, 60_000);
+
+  test('a save drops the same text even when an older fact shares its fingerprint', async () => {
+    for (const claim of ['The temperature is 5 degrees.', 'The temperature is -5 degrees.', 'The temperature is -5 degrees.']) await savePage(claim);
+    expect(await active()).toEqual(['The temperature is 5 degrees.', 'The temperature is -5 degrees.']);
   }, 60_000);
 
   test('control: facts.dedup_veto = off still merges by closeness alone', async () => {

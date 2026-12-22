@@ -145,7 +145,8 @@ for (const backend of testBackends()) {
       // The same text still deduplicates cleanly at cosine 0.96 with zero vetoes; a rewording is kept and counted (#13216).
       await engine.executeRaw('DELETE FROM facts');
       const p1 = await extract('meetings/para-1', 'acme ships on Fridays', unitVec(1, 20, 21));
-      const p2 = await extract('meetings/para-2', 'acme ships on Fridays\u00a0', unitVec(0.96, 20, 21));
+      await engine.executeRaw("UPDATE facts SET fact = fact || chr(160)"); // the same text, past the exact-text lookup
+      const p2 = await extract('meetings/para-2', 'acme ships on Fridays', unitVec(0.96, 20, 21));
       const p3 = await extract('meetings/para-3', 'acme releases every Friday', unitVec(0.96, 20, 21));
       expect([p1.inserted, p1.duplicate, p1.dedup_vetoed ?? 0]).toEqual([1, 0, 0]);
       expect([p2.inserted, p2.duplicate, p2.dedup_vetoed ?? 0]).toEqual([0, 1, 0]);
@@ -168,7 +169,7 @@ for (const backend of testBackends()) {
 
     test('descending candidate walk: veto on top-1 (0.99) still matches genuine lower-ranked duplicate (0.98) in both decideSingleFact and backstop', async () => {
       const apiRow = await engine.insertFact({
-        fact: 'Service calls acme-api every hour',
+        fact: 'Service calls acme-api every hour\u00a0', // the same text, past the exact-text lookup
         kind: 'fact',
         entity_slug: ENTITY,
         visibility: 'world',
@@ -191,7 +192,7 @@ for (const backend of testBackends()) {
       const single = await decideSingleFact(
         engine,
         'default',
-        { fact: 'Service calls acme-api every hour\u00a0', kind: 'fact', visibility: 'world', entity_slug: ENTITY },
+        { fact: 'Service calls acme-api every hour', kind: 'fact', visibility: 'world', entity_slug: ENTITY },
         Float32Array.from(unitVec(1, 40, 41)),
         MODEL,
         'sync:import',
@@ -202,7 +203,7 @@ for (const backend of testBackends()) {
       expect(vetoCalls).toEqual([]);
 
       // Unmanaged backstop also skips vetoed 0.99 acme-plugin and deduplicates against 0.98 acme-api.
-      const bs = await extract('meetings/walk-k', 'Service calls acme-api every hour\u00a0', unitVec(1, 40, 41));
+      const bs = await extract('meetings/walk-k', 'Service calls acme-api every hour', unitVec(1, 40, 41));
       expect(bs.inserted).toBe(0);
       expect(bs.duplicate).toBe(1);
       expect(bs.fact_ids).toEqual([apiRow.id]);
@@ -523,7 +524,8 @@ describe('sb2-02 Step 1 managed extraction (facts-prepare + OCC validate)', () =
           expect(second).toMatchObject({ inserted: 1, duplicate: 0, dedup_vetoed: 1 });
 
           const p1 = await runExtract('acme ships on Fridays', unitVec(1, 10, 11));
-          const p2 = await runExtract('acme ships on Fridays\u00a0', unitVec(0.96, 10, 11));
+          await engine.executeRaw("UPDATE facts SET fact = fact || chr(160) WHERE fact = 'acme ships on Fridays'"); // the same text, past the exact-text lookup
+          const p2 = await runExtract('acme ships on Fridays', unitVec(0.96, 10, 11));
           const p3 = await runExtract('acme releases every Friday', unitVec(0.96, 10, 11));
           expect(p1).toMatchObject({ inserted: 1, duplicate: 0 });
           expect(p2).toMatchObject({ inserted: 0, duplicate: 1 });
