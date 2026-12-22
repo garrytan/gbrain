@@ -257,7 +257,7 @@ export async function replayProbe(target: BrainEngine, requestId: string, caller
     });
   } catch (error) {
     if (error instanceof ReplayRollback) return error.result;
-    if (error instanceof OperationError && error.code === 'permission_denied') return { status: 'not_available', reason: 'revoked_principal' };
+    if (error instanceof OperationError && (error.code === 'permission_denied' || error.code === 'access_member_disabled')) return { status: 'not_available', reason: 'revoked_principal' };
     if (error instanceof OperationError && error.code === 'source_changed') return { status: 'not_available', reason: 'source_changed' };
     return { status: 'failed', requestId, detail: `Admission refused the replay: ${message(error)}` };
   }

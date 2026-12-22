@@ -135,11 +135,13 @@ export async function memberIdentityFor(engine: LiveMemberEngine, auth: Pick<Aut
 
 /**
  * The member a local stdio server is bound to (config mcp.stdio_member), or null when unset or ill-formed. A failed
- * read is null too, unless `strict`: then it throws, for a caller that must not read an unreadable binding as unbound.
+ * read is null too. With `strict` both a failed read and an ill-formed value throw, for a caller that must not read
+ * either as unbound.
  */
 export async function stdioMemberId(engine: BrainEngine, opts: { strict?: boolean } = {}): Promise<string | null> {
   try {
     const raw = (await engine.getConfig(STDIO_MEMBER_KEY))?.trim();
+    if (raw && !ACCESS_ID_RE.test(raw) && opts.strict) throw stdioMemberRefused(raw, 'malformed', false);
     return raw && ACCESS_ID_RE.test(raw) ? raw : null;
   } catch (e) {
     if (opts.strict) throw e;
