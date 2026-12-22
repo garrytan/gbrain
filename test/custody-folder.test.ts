@@ -298,7 +298,7 @@ describe('where an accepted version goes', () => {
     const field = (bytes: Buffer, at: number) => { const size = bytes.readUInt32BE(at); return { bytes: bytes.subarray(at + 4, at + 4 + size), next: at + 4 + size }; };
     for (const args of [['-t', 'ed25519'], ['-t', 'ecdsa'], ['-t', 'rsa', '-b', '2048']]) {
       const [victim, own] = [sshKey(folder, args), sshKey(folder, args)].map(text => Buffer.from(text.toString('latin1').split('\n').slice(1, -2).join(''), 'base64'));
-      const parts = (body: Buffer) => { let at = 15; for (let i = 0; i < 3; i++) at = field(body, at).next; const pub = field(body, at + 4); const secret = field(body, pub.next); const all = [Buffer.alloc(0)]; let next = 8; for (let i = 0; i < (args[1] === 'rsa' ? 7 : args[1] === 'ecdsa' ? 4 : 3); i++) { const item = field(secret.bytes, next); all.push(item.bytes); next = item.next; } return { head: body.subarray(0, pub.next), secret: secret.bytes, fields: all.slice(1) }; };
+      const parts = (body: Buffer) => { let at = 15; for (let i = 0; i < 3; i++) at = field(body, at).next; const pub = field(body, at + 4); const secret = field(body, pub.next); const all: Buffer[] = [Buffer.alloc(0)]; let next = 8; for (let i = 0; i < (args[1] === 'rsa' ? 7 : args[1] === 'ecdsa' ? 4 : 3); i++) { const item = field(secret.bytes, next); all.push(item.bytes); next = item.next; } return { head: body.subarray(0, pub.next), secret: secret.bytes, fields: all.slice(1) }; };
       const [real, false_] = [parts(victim!), parts(own!)];
       const packed = (items: Buffer[]) => Buffer.concat(items.flatMap(item => { const size = Buffer.alloc(4); size.writeUInt32BE(item.length); return [size, item]; }));
       const mixes = args[1] === 'rsa'
