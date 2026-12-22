@@ -307,6 +307,8 @@ for (const backend of testBackends()) {
             err = [];
             expect((await withMode(nested, 0o000, () => importDir(dir))).failures.map(failure => failure.path)).toEqual(['archive/lost+found']);
             expect(err.join('\n')).toContain('Note: passed over lost+found: ');
+            expect((await withMode(join(dir, 'lost+found'), 0o111, () => importDir(join(dir, 'lost+found')))).failures.map(failure => failure.path)).toEqual(['.']);
+            chmodSync(join(dir, 'lost+found'), 0o000);
             expect(await importDir(dir)).toMatchObject({ errors: 0, failures: [] });
             await target.executeRaw("INSERT INTO sources(id,name,local_path,config) VALUES('disk','disk',$1,'{}')", [dir]);
             expect((await sync(true)).status).toBe('dry_run');

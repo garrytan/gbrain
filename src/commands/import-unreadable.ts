@@ -28,9 +28,9 @@ let probes = realProbes;
 /** Test seam: which folders are the root of a mounted volume, and which belong to the system. Pass null to restore. */
 export function _setImportVolumeProbesForTests(override: Partial<typeof realProbes> | null): void { probes = { ...realProbes, ...override }; }
 
-/** A mounted disk's own `lost+found`: made by the system, closed to this account, and never the user's to import. */
+/** A mounted disk's own `lost+found`: made by the system, closed to this account, and never the user's to import. Not when it is itself the import directory. */
 export function isVolumeSystemFolder(root: string, entry: UncheckablePath): boolean {
-  if (entry.isDir !== true || entry.code !== 'EACCES' && entry.code !== 'EPERM') return false;
+  if (!entry.path || entry.isDir !== true || entry.code !== 'EACCES' && entry.code !== 'EPERM') return false;
   // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- entry.path was listed by the import's own walk below root; the joined path is only stat'ed
   const folder = resolve(root, entry.path);
   return VOLUME_SYSTEM_FOLDERS.has(basename(folder)) && probes.volumeRoot(dirname(folder)) && probes.systemOwned(folder);
