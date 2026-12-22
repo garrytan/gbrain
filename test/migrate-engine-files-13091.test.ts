@@ -17,6 +17,8 @@ import {
   targetHasFileRows,
 } from '../src/commands/migrate-files.ts';
 import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-force-exit.ts';
+import { noteSchemaVersion } from '../src/core/migrate-pending.ts';
+import { readHonorAliases } from '../src/core/search/private-visibility.ts';
 
 let source: PGLiteEngine;
 let target: PGLiteEngine;
@@ -44,6 +46,8 @@ async function resetBrains(): Promise<void> {
   for (const eng of [source, target]) {
     await eng.executeRaw('DELETE FROM files');
     await eng.executeRaw('DELETE FROM pages');
+    await eng.executeRaw('DELETE FROM access_rules');
+    await eng.executeRaw('DELETE FROM access_pending_coverage');
     await eng.executeRaw("DELETE FROM sources WHERE id <> 'default'");
   }
 }
@@ -235,7 +239,7 @@ describe('copyMigrationFiles (#13091)', () => {
     expect(rows.map((r) => r.storage_path)).toEqual(['notes/index/a.pdf', 'unsorted/b.pdf']);
   }, 60_000);
 
-  test('fails closed (cross_source_soft_deleted_restricted_page) when another source has a soft-deleted private or readable_by page with the same slug', async () => {
+  test('fails closed (target_read_guard_missing) when another source has a soft-deleted private or readable_by page with the same slug', async () => {
     await resetBrains();
     for (const eng of [source, target]) {
       await eng.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('beta', 'Beta', '{}'::jsonb), ('gamma', 'Gamma', '{}'::jsonb)`);
@@ -265,8 +269,8 @@ describe('copyMigrationFiles (#13091)', () => {
     expect(res.skipped).toBe(0);
     expect(res.failed).toHaveLength(2);
     expect(res.failed.map((f) => f.code)).toEqual([
-      'cross_source_soft_deleted_restricted_page',
-      'cross_source_soft_deleted_restricted_page',
+      'target_read_guard_missing',
+      'target_read_guard_missing',
     ]);
     expect(await countMigrationFiles(source)).toBe(2);
     expect(await countMigrationFiles(target)).toBe(0);
@@ -422,7 +426,7 @@ describe('copyMigrationFiles (#13091)', () => {
       expect(res.copied).toBe(1);
       expect(res.skipped).toBe(1);
       expect(res.failed).toHaveLength(1);
-      expect(res.failed[0]!.code).toBe('cross_source_soft_deleted_restricted_page');
+      expect(res.failed[0]!.code).toBe('target_read_guard_missing');
       expect(formatFilesSummaryDetail(res)).toBe('1 (1 FAILED, 1 skipped: page soft-deleted)');
       expect(await countMigrationFiles(source)).toBe(2);
     } finally {
@@ -529,6 +533,153 @@ describe('copyMigrationFiles (#13091)', () => {
     expect(out).not.toContain('open-loop row(s) FAILED to copy');
     expect(out).not.toContain('postgresql://secret/db');
   });
+
+  test('refuses copying files whose live guarding page loses its read guard on legacy migrate target (access_rules, access_pending_coverage, soft-deleted derived_from) while still copying live private pages whose guard survives', async () => {
+    await resetBrains();
+    // Set up 3 live-page guards that legacy runMigrateEngine does NOT copy to target, plus 1 live visibility:private page whose guard DOES copy.
+    await source.executeRaw(
+      `INSERT INTO access_policy_state (source_id)
+       VALUES ('default')
+       ON CONFLICT (source_id) DO NOTHING`,
+    );
+    await source.executeRaw(
+      `INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision, covers_derived)
+       VALUES ('default', 'hr-only', 'hr/', ARRAY['member:alice-example']::text[], 1, true)`,
+    );
+    await source.executeRaw(
+      `INSERT INTO access_pending_coverage (source_id, prefix, reason)
+       VALUES ('default', 'secret/', 'pending')`,
+    );
+    await source.putPage('hr/comp', { type: 'note', title: 'HR Comp', compiled_truth: 'pay', frontmatter: {} });
+    await source.putPage('secret/plan', { type: 'note', title: 'Secret Plan', compiled_truth: 'plan', frontmatter: {} });
+    await source.putPage('notes/origin-priv', { type: 'note', title: 'Origin Priv', compiled_truth: 'secret', frontmatter: { visibility: 'private' } });
+    await source.putPage('notes/derived-summary', { type: 'note', title: 'Summary', compiled_truth: 'summary', frontmatter: { derived_from: 'notes/origin-priv' } });
+    await source.putPage('notes/live-private', { type: 'note', title: 'Live Private', compiled_truth: 'secret', frontmatter: { visibility: 'private' } });
+
+    const hrPage = (await source.getPage('hr/comp'))!;
+    const secretPage = (await source.getPage('secret/plan'))!;
+    const originPriv = (await source.getPage('notes/origin-priv'))!;
+    const derivedSummary = (await source.getPage('notes/derived-summary'))!;
+    const livePrivate = (await source.getPage('notes/live-private'))!;
+    await source.executeRaw('UPDATE pages SET deleted_at = now() WHERE id = $1', [originPriv.id]);
+
+    // Simulate legacy runMigrateEngine copying ONLY live pages (no access_rules, no access_pending_coverage, no soft-deleted origin)
+    await target.putPage('hr/comp', { type: 'note', title: 'HR Comp', compiled_truth: 'pay', frontmatter: {} });
+    await target.putPage('secret/plan', { type: 'note', title: 'Secret Plan', compiled_truth: 'plan', frontmatter: {} });
+    await target.putPage('notes/derived-summary', { type: 'note', title: 'Summary', compiled_truth: 'summary', frontmatter: { derived_from: 'notes/origin-priv' } });
+    await target.putPage('notes/live-private', { type: 'note', title: 'Live Private', compiled_truth: 'secret', frontmatter: { visibility: 'private' } });
+
+    await source.executeRaw(
+      `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, mime_type, size_bytes, content_hash, metadata)
+       VALUES ('default', 'hr/comp', $1, 'comp.pdf', 'hr/comp/comp.pdf', 'application/pdf', 100, 'sha256:hr', '{}'::jsonb),
+              ('default', 'secret/plan', $2, 'plan.pdf', 'secret/plan/plan.pdf', 'application/pdf', 100, 'sha256:sec', '{}'::jsonb),
+              ('default', 'notes/derived-summary', $3, 'sum.pdf', 'notes/derived-summary/sum.pdf', 'application/pdf', 100, 'sha256:sum', '{}'::jsonb),
+              ('default', 'notes/live-private', $4, 'priv.pdf', 'notes/live-private/priv.pdf', 'application/pdf', 100, 'sha256:lp', '{}'::jsonb)`,
+      [hrPage.id, secretPage.id, derivedSummary.id, livePrivate.id],
+    );
+
+    const sourceRemote = await operationsByName.file_list!.handler(remoteReadCtx(source), {}) as Array<{ storage_path: string }>;
+    expect(sourceRemote).toEqual([]);
+
+    const res = await copyMigrationFiles(source, target);
+    expect(res.copied).toBe(1);
+    expect(res.failed).toHaveLength(3);
+    expect(res.failed.map((f) => f.code)).toEqual([
+      'target_read_guard_missing',
+      'target_read_guard_missing',
+      'target_read_guard_missing',
+    ]);
+    const targetRows = await target.executeRaw<{ storage_path: string }>('SELECT storage_path FROM files ORDER BY storage_path');
+    expect(targetRows.map((r) => r.storage_path)).toEqual(['notes/live-private/priv.pdf']);
+    const targetRemote = await operationsByName.file_list!.handler(remoteReadCtx(target), {}) as Array<{ storage_path: string }>;
+    expect(targetRemote).toEqual([]);
+  }, 60_000);
+
+  test('fails closed on cross-source owner_only and life-chronicle collisions when source schema version is unreadable or < 285, and ignores other engines honor_aliases opt-out', async () => {
+    await resetBrains();
+    for (const eng of [source, target]) {
+      await eng.executeRaw(
+        `INSERT INTO sources (id, name, config)
+         VALUES ('beta', 'Messages', '{"kind":"imessage"}'::jsonb),
+                ('gamma', 'Gamma', '{}'::jsonb)`,
+      );
+    }
+    await source.putPage('notes/imsg-shared', { type: 'note', title: 'Def Live', compiled_truth: 'ok', frontmatter: {} }, { sourceId: 'default' });
+    await source.putPage('notes/imsg-shared', { type: 'note', title: 'Beta Imsg', compiled_truth: 'secret', frontmatter: {} }, { sourceId: 'beta' });
+    await source.putPage('notes/lc-shared', { type: 'note', title: 'Def Live 2', compiled_truth: 'ok', frontmatter: {} }, { sourceId: 'default' });
+    await source.putPage('notes/lc-shared', { type: 'event', title: 'Gamma Event', compiled_truth: 'secret', frontmatter: { captured_via: 'life-chronicle:1', event: { depth: 'notes/missing-origin' } } }, { sourceId: 'gamma' });
+    await source.putPage('notes/alias-shared', { type: 'note', title: 'Def Live 3', compiled_truth: 'ok', frontmatter: {} }, { sourceId: 'default' });
+    await source.putPage('notes/alias-shared', { type: 'note', title: 'Gamma Alias', compiled_truth: 'secret', frontmatter: { access: 'restricted' } }, { sourceId: 'gamma' });
+
+    await target.putPage('notes/imsg-shared', { type: 'note', title: 'Def Live', compiled_truth: 'ok', frontmatter: {} }, { sourceId: 'default' });
+    await target.putPage('notes/lc-shared', { type: 'note', title: 'Def Live 2', compiled_truth: 'ok', frontmatter: {} }, { sourceId: 'default' });
+    await target.putPage('notes/alias-shared', { type: 'note', title: 'Def Live 3', compiled_truth: 'ok', frontmatter: {} }, { sourceId: 'default' });
+
+    const bDel = (await source.getPage('notes/imsg-shared', { sourceId: 'beta' }))!;
+    const gDel = (await source.getPage('notes/lc-shared', { sourceId: 'gamma' }))!;
+    const aDel = (await source.getPage('notes/alias-shared', { sourceId: 'gamma' }))!;
+    await source.executeRaw('UPDATE pages SET deleted_at = now() WHERE id IN ($1, $2, $3)', [bDel.id, gDel.id, aDel.id]);
+    await source.executeRaw(
+      `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, mime_type, size_bytes, content_hash, metadata)
+       VALUES ('default', 'notes/imsg-shared', NULL, 'i.pdf', 'notes/imsg-shared/i.pdf', 'application/pdf', 10, 'sha256:i', '{}'::jsonb),
+              ('default', 'notes/lc-shared', NULL, 'l.pdf', 'notes/lc-shared/l.pdf', 'application/pdf', 10, 'sha256:l', '{}'::jsonb),
+              ('default', 'notes/alias-shared', NULL, 'a.pdf', 'notes/alias-shared/a.pdf', 'application/pdf', 10, 'sha256:a', '{}'::jsonb)`,
+    );
+
+    // Poison process-wide aliasOptOutEngines via an unrelated engine opting out of visibility.honor_aliases
+    const optOutStub = { getConfig: async () => 'false' } as unknown as BrainEngine;
+    await readHonorAliases(optOutStub, { onError: 'fail_closed' });
+
+    // Case 1: source.getConfig('version') fails (schemaVer genuinely undefined)
+    const failingVerSource = {
+      executeRaw: source.executeRaw.bind(source),
+      getConfig: async (k: string) => (k === 'version' ? Promise.reject(new Error('db timeout')) : source.getConfig(k)),
+    } as unknown as BrainEngine;
+    const resUnknown = await copyMigrationFiles(failingVerSource, target);
+    expect(resUnknown.copied).toBe(0);
+    expect(resUnknown.failed).toHaveLength(3);
+    expect(resUnknown.failed.every((f) => f.code === 'target_read_guard_missing')).toBe(true);
+
+    // Case 2: source reports schemaVer = 284 (< 285)
+    const pre285Source = {
+      executeRaw: source.executeRaw.bind(source),
+      getConfig: source.getConfig.bind(source),
+    } as unknown as BrainEngine;
+    noteSchemaVersion(pre285Source, 284);
+    const res284 = await copyMigrationFiles(pre285Source, target);
+    expect(res284.copied).toBe(0);
+    expect(res284.failed).toHaveLength(3);
+    expect(res284.failed.every((f) => f.code === 'target_read_guard_missing')).toBe(true);
+
+    // Case 3: healthy v358 source still refuses all 3 despite optOutStub poisoning aliasOptOutEngines
+    const res358 = await copyMigrationFiles(source, target);
+    expect(res358.copied).toBe(0);
+    expect(res358.failed).toHaveLength(3);
+    expect(res358.failed.every((f) => f.code === 'target_read_guard_missing')).toBe(true);
+    const targetRemote = await operationsByName.file_list!.handler(remoteReadCtx(target), {}) as Array<{ storage_path: string }>;
+    expect(targetRemote).toEqual([]);
+  }, 60_000);
+
+  test('fails closed on orphaned files.page_id instead of silently dropping it and passing verifyTarget', async () => {
+    await resetBrains();
+    await source.executeRaw('ALTER TABLE files DROP CONSTRAINT IF EXISTS files_page_id_fkey');
+    try {
+      await source.executeRaw(
+        `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, mime_type, size_bytes, content_hash, metadata)
+         VALUES ('default', 'notes/orphan', 999999, 'orphan.pdf', 'notes/orphan/orphan.pdf', 'application/pdf', 42, 'sha256:orph', '{}'::jsonb)`,
+      );
+      expect(await countMigrationFiles(source)).toBe(1);
+      const res = await copyMigrationFiles(source, target);
+      expect(res.copied).toBe(0);
+      expect(res.skipped).toBe(0);
+      expect(res.failed).toHaveLength(1);
+      expect(res.failed[0]!.code).toBe('missing_target_page');
+      expect(await countMigrationFiles(target)).toBe(0);
+    } finally {
+      await source.executeRaw('DELETE FROM files');
+      await source.executeRaw('ALTER TABLE files ADD CONSTRAINT files_page_id_fkey FOREIGN KEY (page_id) REFERENCES pages(id) ON DELETE SET NULL');
+    }
+  }, 60_000);
 
   test('verifyTarget checks real files count parity on PGLite and fails closed on mismatch or count error', async () => {
     await resetBrains();

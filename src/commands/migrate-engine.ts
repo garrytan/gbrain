@@ -1062,10 +1062,8 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
 
     const targetStats = await targetEngine.getStats();
     if (opts.force) {
-      if (targetStats.page_count > 0) {
-        console.log('--force: wiping target brain...');
-        await targetEngine.executeRaw('DELETE FROM pages');
-      }
+      console.log('--force: wiping target brain...');
+      await targetEngine.executeRaw('DELETE FROM pages');
       manifest = null;
     } else if (targetStats.page_count > 0 && !resumingMatchingManifest) {
       nonEmptyMessage = `Target brain is not empty (${targetStats.page_count} pages).`;

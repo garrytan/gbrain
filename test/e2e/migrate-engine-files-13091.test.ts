@@ -14,7 +14,8 @@ import type { OperationContext } from '../../src/core/ops/contract.ts';
 import { operationsByName } from '../../src/core/operations.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
-import { runMigrateEngine, verifyTarget } from '../../src/commands/migrate-engine.ts';
+import { copyMigrationFiles, runMigrateEngine, verifyTarget } from '../../src/commands/migrate-engine.ts';
+import { countMigrationFiles } from '../../src/commands/migrate-files.ts';
 import { loadConfigFileOnly } from '../../src/core/config.ts';
 import { _resetCliExitVerdictForTests, currentExitCode } from '../../src/core/cli-force-exit.ts';
 import { configureGateway, resetGateway } from '../../src/core/ai/gateway.ts';
@@ -681,7 +682,7 @@ describePg('runMigrateEngine files table migration PGLite <-> Postgres 16 (#1309
       }
 
       expect(currentExitCode()).toBe(1);
-      expect(errs.join('\n')).toContain('cross_source_soft_deleted_restricted_page');
+      expect(errs.join('\n')).toContain('target_read_guard_missing');
       expect(loadConfigFileOnly()?.engine).toBe('pglite');
       expect(warns.join('\n')).toContain('WARN files: 0 (source had 1)');
       const remoteList = await operationsByName.file_list!.handler(
@@ -713,6 +714,205 @@ describePg('runMigrateEngine files table migration PGLite <-> Postgres 16 (#1309
       if (privSource) await privSource.disconnect();
       await pgTargetPriv.close();
       privHome.cleanup();
+    }
+  }, 150_000);
+
+  test('Postgres 16 <-> PGLite enforces unified target_read_guard_missing, fails closed on unknown schema version and orphaned page_id, and wipes soft-deleted-only targets under --force', async () => {
+    const pgTargetGuards = await pgTemplate.clone();
+    const pgSourceVer = await pgTemplate.clone();
+    const pgSourceOrphan = await pgTemplate.clone();
+    const pgTargetForce = await pgTemplate.clone();
+    const resolveDbUrl = async (eng: PostgresEngine): Promise<string> => {
+      const [{ db }] = await eng.executeRaw<{ db: string }>('SELECT current_database() AS db');
+      const u = new URL(DB_URL);
+      u.pathname = `/${db}`;
+      return u.toString();
+    };
+    const origLog = console.log;
+    const origErr = console.error;
+    const origWarn = console.warn;
+
+    // Part A (p4/red-team#1): live access_rules + soft-deleted derived_from fail closed on PGLite -> PG16 while live visibility:private copies cleanly
+    const guardHome = setupHome({ engine: 'pglite', database_path: join(tmpdir(), 'placeholder.pglite') });
+    const guardSourcePath = join(guardHome.home, 'source-guards.pglite');
+    writeFileSync(join(guardHome.home, '.gbrain', 'config.json'), JSON.stringify({ ...LEGACY_EMBEDDING_CONFIG, engine: 'pglite', database_path: guardSourcePath }, null, 2));
+    let guardSource: PGLiteEngine | null = null;
+    try {
+      const guardUrl = await resolveDbUrl(pgTargetGuards.engine);
+      guardSource = new PGLiteEngine();
+      await guardSource.connect({ database_path: guardSourcePath });
+      await guardSource.initSchema();
+      await guardSource.executeRaw(`INSERT INTO access_policy_state (source_id) VALUES ('default') ON CONFLICT (source_id) DO NOTHING`);
+      await guardSource.executeRaw(`INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision, covers_derived) VALUES ('default', 'hr-only', 'hr/', ARRAY['member:alice-example']::text[], 1, true)`);
+      await guardSource.putPage('hr/comp', { type: 'note', title: 'HR Comp', compiled_truth: 'pay', frontmatter: {} });
+      await guardSource.putPage('notes/origin-priv', { type: 'note', title: 'Origin Priv', compiled_truth: 'secret', frontmatter: { visibility: 'private' } });
+      await guardSource.putPage('notes/derived-sum', { type: 'note', title: 'Summary', compiled_truth: 'sum', frontmatter: { derived_from: 'notes/origin-priv' } });
+      await guardSource.putPage('notes/live-priv', { type: 'note', title: 'Live Priv', compiled_truth: 'secret', frontmatter: { visibility: 'private' } });
+      const hrP = (await guardSource.getPage('hr/comp'))!;
+      const origP = (await guardSource.getPage('notes/origin-priv'))!;
+      const sumP = (await guardSource.getPage('notes/derived-sum'))!;
+      const privP = (await guardSource.getPage('notes/live-priv'))!;
+      await guardSource.executeRaw('UPDATE pages SET deleted_at = now() WHERE id = $1', [origP.id]);
+      await guardSource.executeRaw(
+        `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, mime_type, size_bytes, content_hash, metadata)
+         VALUES ('default', 'hr/comp', $1, 'comp.pdf', 'hr/comp/comp.pdf', 'application/pdf', 100, 'sha256:pghr', '{}'::jsonb),
+                ('default', 'notes/derived-sum', $2, 'sum.pdf', 'notes/derived-sum/sum.pdf', 'application/pdf', 100, 'sha256:pgsum', '{}'::jsonb),
+                ('default', 'notes/live-priv', $3, 'priv.pdf', 'notes/live-priv/priv.pdf', 'application/pdf', 100, 'sha256:pgpriv', '{}'::jsonb)`,
+        [hrP.id, sumP.id, privP.id],
+      );
+
+      const errs: string[] = [];
+      const warns: string[] = [];
+      console.log = () => {};
+      console.error = (...a: unknown[]) => errs.push(a.join(' '));
+      console.warn = (...a: unknown[]) => warns.push(a.join(' '));
+      try {
+        await runMigrateEngine(guardSource, ['--to', 'postgres', '--url', guardUrl]);
+      } finally {
+        console.log = origLog;
+        console.error = origErr;
+        console.warn = origWarn;
+      }
+      expect(currentExitCode()).toBe(1);
+      expect(loadConfigFileOnly()?.engine).toBe('pglite');
+      expect(errs.join('\n')).toContain('2 file row(s) FAILED to copy:');
+      expect(errs.join('\n')).toContain('target_read_guard_missing');
+      expect(warns.join('\n')).toContain('WARN files: 1 (source had 3)');
+      const pgFiles = await pgTargetGuards.engine.executeRaw<{ storage_path: string }>('SELECT storage_path FROM files ORDER BY storage_path');
+      expect(pgFiles.map((r) => r.storage_path)).toEqual(['notes/live-priv/priv.pdf']);
+      const remoteList = await operationsByName.file_list!.handler(
+        { engine: pgTargetGuards.engine, config: { engine: 'postgres' }, remote: true } as unknown as OperationContext,
+        {},
+      ) as Array<{ storage_path: string }>;
+      expect(remoteList).toEqual([]);
+    } finally {
+      console.log = origLog;
+      console.error = origErr;
+      console.warn = origWarn;
+      if (guardSource) await guardSource.disconnect();
+      await pgTargetGuards.close();
+      guardHome.cleanup();
+    }
+
+    // Part B (p4/targeted#1): Postgres 16 -> PGLite with unreadable source schema version fails closed on owner_only collision
+    let verTarget: PGLiteEngine | null = null;
+    try {
+      await pgSourceVer.engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('beta', 'Messages', '{"kind":"imessage"}'::jsonb)`);
+      await pgSourceVer.engine.putPage('notes/imsg-pg', { type: 'note', title: 'Def Live', compiled_truth: 'ok', frontmatter: {} }, { sourceId: 'default' });
+      await pgSourceVer.engine.putPage('notes/imsg-pg', { type: 'note', title: 'Beta Imsg', compiled_truth: 'secret', frontmatter: {} }, { sourceId: 'beta' });
+      const bDel = (await pgSourceVer.engine.getPage('notes/imsg-pg', { sourceId: 'beta' }))!;
+      await pgSourceVer.engine.executeRaw('UPDATE pages SET deleted_at = now() WHERE id = $1', [bDel.id]);
+      await pgSourceVer.engine.executeRaw(
+        `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, mime_type, size_bytes, content_hash, metadata)
+         VALUES ('default', 'notes/imsg-pg', NULL, 'imsg.pdf', 'notes/imsg-pg/imsg.pdf', 'application/pdf', 10, 'sha256:pgimsg', '{}'::jsonb)`,
+      );
+      verTarget = new PGLiteEngine();
+      await verTarget.connect({});
+      await verTarget.initSchema();
+      await verTarget.putPage('notes/imsg-pg', { type: 'note', title: 'Def Live', compiled_truth: 'ok', frontmatter: {} }, { sourceId: 'default' });
+
+      const unknownVerPg = {
+        executeRaw: pgSourceVer.engine.executeRaw.bind(pgSourceVer.engine),
+        getConfig: async (k: string) => (k === 'version' ? Promise.reject(new Error('timeout')) : pgSourceVer.engine.getConfig(k)),
+      } as unknown as BrainEngine;
+      const resVer = await copyMigrationFiles(unknownVerPg, verTarget);
+      expect(resVer.copied).toBe(0);
+      expect(resVer.failed).toHaveLength(1);
+      expect(resVer.failed[0]!.code).toBe('target_read_guard_missing');
+      const remoteVer = await operationsByName.file_list!.handler(
+        { engine: verTarget, config: { engine: 'pglite' }, remote: true } as unknown as OperationContext,
+        {},
+      ) as Array<{ storage_path: string }>;
+      expect(remoteVer).toEqual([]);
+    } finally {
+      if (verTarget) await verTarget.disconnect();
+      await pgSourceVer.close();
+    }
+
+    // Part C (p4/targeted#2): Postgres 16 -> PGLite with orphaned files.page_id fails closed and blocks config flip
+    _resetCliExitVerdictForTests();
+    process.exitCode = 0;
+    const orphanHome = setupHome({ engine: 'postgres', database_url: 'postgresql://unused/source' });
+    const orphanTargetPath = join(orphanHome.home, 'target-orphan.pglite');
+    try {
+      await pgSourceOrphan.engine.executeRaw('ALTER TABLE files DROP CONSTRAINT IF EXISTS files_page_id_fkey');
+      await pgSourceOrphan.engine.executeRaw(
+        `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, mime_type, size_bytes, content_hash, metadata)
+         VALUES ('default', 'notes/orphan', 999999, 'orphan.pdf', 'notes/orphan/orphan.pdf', 'application/pdf', 42, 'sha256:pgorph', '{}'::jsonb)`,
+      );
+      expect(await countMigrationFiles(pgSourceOrphan.engine)).toBe(1);
+
+      const errs: string[] = [];
+      const warns: string[] = [];
+      console.log = () => {};
+      console.error = (...a: unknown[]) => errs.push(a.join(' '));
+      console.warn = (...a: unknown[]) => warns.push(a.join(' '));
+      try {
+        await runMigrateEngine(pgSourceOrphan.engine, ['--to', 'pglite', '--path', orphanTargetPath]);
+      } finally {
+        console.log = origLog;
+        console.error = origErr;
+        console.warn = origWarn;
+      }
+      expect(currentExitCode()).toBe(1);
+      expect(loadConfigFileOnly()?.engine).toBe('postgres');
+      expect(errs.join('\n')).toContain('missing_target_page');
+      expect(warns.join('\n')).toContain('WARN files: 0 (source had 1)');
+    } finally {
+      console.log = origLog;
+      console.error = origErr;
+      console.warn = origWarn;
+      await pgSourceOrphan.close();
+      orphanHome.cleanup();
+    }
+
+    // Part D (p4/red-team#3): --force wipes a soft-deleted-only target page on Postgres 16 so migrated unbound file stays live and matches parity
+    _resetCliExitVerdictForTests();
+    process.exitCode = 0;
+    const forceHome = setupHome({ engine: 'pglite', database_path: join(tmpdir(), 'placeholder.pglite') });
+    const forceSourcePath = join(forceHome.home, 'source-force.pglite');
+    writeFileSync(join(forceHome.home, '.gbrain', 'config.json'), JSON.stringify({ ...LEGACY_EMBEDDING_CONFIG, engine: 'pglite', database_path: forceSourcePath }, null, 2));
+    let forceSource: PGLiteEngine | null = null;
+    try {
+      const forceUrl = await resolveDbUrl(pgTargetForce.engine);
+      // Seed target PG16 with 0 live pages, 1 soft-deleted private page, and 1 stale file row
+      await pgTargetForce.engine.putPage('notes/ghost', { type: 'note', title: 'Ghost', compiled_truth: 'old', frontmatter: { visibility: 'private' } });
+      const ghost = (await pgTargetForce.engine.getPage('notes/ghost'))!;
+      await pgTargetForce.engine.executeRaw('UPDATE pages SET deleted_at = now() WHERE id = $1', [ghost.id]);
+      await pgTargetForce.engine.upsertFile({
+        source_id: 'default', page_slug: 'notes/ghost', filename: 'stale.pdf',
+        storage_path: 'notes/ghost/stale.pdf', mime_type: 'application/pdf', size_bytes: 5, content_hash: 'sha256:stale-g', metadata: {},
+      });
+      expect((await pgTargetForce.engine.getStats()).page_count).toBe(0);
+
+      forceSource = new PGLiteEngine();
+      await forceSource.connect({ database_path: forceSourcePath });
+      await forceSource.initSchema();
+      await forceSource.executeRaw(
+        `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, mime_type, size_bytes, content_hash, metadata)
+         VALUES ('default', 'notes/ghost', NULL, 'fresh.pdf', 'notes/ghost/fresh.pdf', 'application/pdf', 20, 'sha256:fresh-g', '{}'::jsonb)`,
+      );
+
+      const logs: string[] = [];
+      console.log = (...a: unknown[]) => logs.push(a.join(' '));
+      try {
+        await runMigrateEngine(forceSource, ['--to', 'postgres', '--url', forceUrl, '--force']);
+      } finally {
+        console.log = origLog;
+      }
+      expect(currentExitCode()).toBe(0);
+      expect(loadConfigFileOnly()?.engine).toBe('postgres');
+      expect(logs.join('\n')).toContain('ok  files: 1 (matches source)');
+      const remoteForce = await operationsByName.file_list!.handler(
+        { engine: pgTargetForce.engine, config: { engine: 'postgres' }, remote: true } as unknown as OperationContext,
+        {},
+      ) as Array<{ storage_path: string }>;
+      expect(remoteForce.map((r) => r.storage_path)).toEqual(['notes/ghost/fresh.pdf']);
+    } finally {
+      console.log = origLog;
+      if (forceSource) await forceSource.disconnect();
+      await pgTargetForce.close();
+      forceHome.cleanup();
     }
   }, 150_000);
 });
