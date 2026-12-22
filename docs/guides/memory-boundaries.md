@@ -564,8 +564,9 @@ What one purge does, in one transaction:
   visibility and entity (`--all-subjects`: every entity), and verbatim take
   copies (consolidated takes, takes with the same claim);
 - drops the row (not a strike) from the page's facts or takes fence, from the
-  stored page body and from every saved page version, then rebuilds that page's
-  chunks; the canonical file is rewritten by the owner and committed as
+  stored page body and from every saved page version, and leaves every other
+  line there as it is (a note that quotes the claim stays, and the receipt lists
+  the page), then rebuilds that page's chunks; the canonical file is rewritten by the owner and committed as
   `gbrain: purge fact <hash8>` (no claim text in the commit). A purge of a
   fact held on a holding page (`memory/unattributed`, or a folder's
   `<folder>/memory/unattributed`) for an entity with no page also drops every

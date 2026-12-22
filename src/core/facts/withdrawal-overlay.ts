@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFence, parseFactsFenceFor, renderFactsTable, type ParsedFact } from '../facts-fence.ts';
+import { editTableRows } from '../fence-shared.ts';
 import type { PageWithdrawal } from '../page-state/types.ts';
 import { OperationError } from '../ops/contract.ts';
 import { normalizeLoweredClaim } from './withdrawal-schema.ts';
@@ -179,6 +180,11 @@ export function partialFenceRuns(text: string, entryOpen: boolean): { head: numb
   return { head, tail: open === null ? text.length : Math.max(open, 0) };
 }
 
+/** One complete facts fence without the rows in `rowNums`; every other line stays as it is. The fence must parse without warnings. */
+export function dropFactsFenceRows(fence: string, rowNums: ReadonlySet<number>): string {
+  return FACTS_FENCE_BEGIN + editTableRows(fence.slice(FACTS_FENCE_BEGIN.length, -FACTS_FENCE_END.length), rowNums, header => header.indexOf('#')) + FACTS_FENCE_END;
+}
+
 /** Apply hashes from DB-normalized companion text to the original Markdown. */
 export function overlayWithdrawalBody(body: string, normalizedBody: string, withdrawals: PageWithdrawal[]): string {
   if (!withdrawals.length || !body.includes('gbrain:facts:begin')) return body;
@@ -192,7 +198,8 @@ export function overlayWithdrawalBody(body: string, normalizedBody: string, with
     const block = blocks[i], norm = normalized[i];
     if (!norm || block.parsed.warnings.length || norm.parsed.warnings.length) continue;
     const claims = new Map(norm.parsed.facts.map(f => [f.rowNum, f.claim]));
-    let changed = false;
+    const drop = new Set<number>();
+    let struck = false;
     // A purge tombstone drops the row (the claim leaves the canonical text); a withdrawal strikes it.
     const facts = block.parsed.facts.flatMap(f => {
       const claim = claims.get(f.rowNum);
@@ -200,10 +207,15 @@ export function overlayWithdrawalBody(body: string, normalizedBody: string, with
       const entry = ledger.get(`${f.visibility}:${createHash('sha256').update(normalizeLoweredClaim(claim)).digest('hex')}`)
         ?? ledger.get(`${f.visibility}:${createHash('sha256').update(claim).digest('hex')}`);
       if (!entry) return [f];
-      changed = true;
-      return entry.purged ? [] : [withdrawnFact(f, new Date(entry.withdrawn_at).toISOString().slice(0, 10))];
+      if (entry.purged) {
+        drop.add(f.rowNum);
+        return [];
+      }
+      struck = true;
+      return [withdrawnFact(f, new Date(entry.withdrawn_at).toISOString().slice(0, 10))];
     });
-    if (changed) body = body.slice(0, block.start) + renderFactsTable(facts) + body.slice(block.end);
+    if (struck) body = body.slice(0, block.start) + renderFactsTable(facts) + body.slice(block.end);
+    else if (drop.size) body = body.slice(0, block.start) + dropFactsFenceRows(body.slice(block.start, block.end), drop) + body.slice(block.end);
   }
   return body;
 }

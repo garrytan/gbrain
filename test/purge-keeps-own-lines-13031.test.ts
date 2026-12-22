@@ -1,0 +1,197 @@
+/**
+ * `gbrain forget <id> --purge` rewrites a page's facts and takes tables, in the page, its file and every saved version.
+ * It must take out the purged rows and nothing else: a note, a custom column or an unusual cell lost from a saved
+ * version too can never be restored (#13031).
+ *
+ * Synthetic data, no provider calls. PGLite, or Postgres when DATABASE_URL is set.
+ */
+import { expect, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
+import type { OperationContext } from '../src/core/ops/contract.ts';
+import { FACTS_FENCE_BEGIN as FB, FACTS_FENCE_END as FE } from '../src/core/facts-fence.ts';
+import { dropFactFenceRowsByNumber, dropPurgedFenceRows } from '../src/core/facts/purge-overlay.ts';
+import { importFromContent } from '../src/core/import-file.ts';
+import { operationsByName } from '../src/core/operations.ts';
+import { registerLocalWriter } from '../src/core/persistence/identity.ts';
+import { readSegmentedBody } from '../src/core/page-body/ingest.ts';
+import { TAKES_FENCE_BEGIN as TB, TAKES_FENCE_END as TE, parseTakesFence } from '../src/core/takes-fence.ts';
+import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
+import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+const PG = process.env.DATABASE_URL;
+const slug = 'people/alice-example';
+const CLAIM = 'Door code is 4417';
+const FACT_ROW = `| 2 | ${CLAIM} | fact | 1.0 | world | medium | 2026-01-02 |  | manual |  |`;
+const TAKE_ROW = `| 2 | ${CLAIM} | take | world | 0.5 | 2026-01 | memo |  |  |  |  |  |  | purged-extra |`;
+const RESERVED = '| 2 | ~~(removed)~~ | take | world | 0.0 |  | removed |  |  |  |  |  |  |  |';
+const body = (prose: string) => `# Alice Example
+
+${prose}
+
+## Takes
+
+${TB}
+> TAKES-NOTE-ABOVE
+
+| # | claim | kind | who | weight | since | source | resolved | quality | evidence | value | unit | by | my rating |
+|---|---|:---:|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | Acme will grow | bet | world | 0.70 | 2026-01 | memo | 2026-04-30 | mostly right | Q2 | 1,200 | usd | alice-example | KEEP-RATING |
+${TAKE_ROW}
+|3|Acme will hire|take|world|0.5|2026-01|memo||||||||
+TAKES-NOTE-BELOW
+${TE}
+
+## Facts
+
+${FB}
+FACTS-NOTE-ABOVE
+| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | Alice works at Acme | fact | 1 | world | medium | 2026-01-01 |  | manual | CONTEXT-NOTE |
+${FACT_ROW}
+
+FACTS-NOTE-BETWEEN
+|3|Alice likes tea|fact|1.0|world|medium|2026-01-03||manual||
+${FE}
+
+PROSE-BELOW
+`;
+const page = (prose: string) => `---\ntitle: Alice Example\ntype: person\n---\n${body(prose)}`;
+/** What a purge may change: the fact's line goes, the take's line becomes its number's reservation. */
+const purged = (text: string) => text.replace(`${FACT_ROW}\n`, '').replace(TAKE_ROW, RESERVED);
+
+/** A content folder with one commit, so the brain's own commits have a base. */
+function initGit({ root }: { root: string }): void {
+  const git = (...args: string[]) => execFileSync('git', ['-C', root, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', ...args], { stdio: 'pipe' });
+  git('init', '-q');
+  git('commit', '-q', '--allow-empty', '-m', 'content');
+}
+
+/** The same text with the claim in the facts table only. */
+const factOnly = (text: string) => text.replace(TAKE_ROW, TAKE_ROW.replace(CLAIM, 'Acme will move'));
+
+async function stored(engine: BrainEngine): Promise<{ live: string; versions: string[] }> {
+  const [live] = await engine.executeRaw<{ text: string }>('SELECT compiled_truth AS text FROM pages WHERE slug=$1', [slug]);
+  const versions = await engine.executeRaw<{ text: string }>('SELECT v.compiled_truth AS text FROM page_versions v JOIN pages p ON p.id=v.page_id WHERE p.slug=$1 ORDER BY v.id', [slug]);
+  return { live: live!.text.trim(), versions: versions.map(v => v.text.trim()) };
+}
+
+async function purge(engine: BrainEngine, ctx: OperationContext): Promise<Record<string, any>> {
+  const [fact] = await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE fact=$1', [CLAIM]);
+  const run = (params: object) => operationsByName.purge_fact!.handler(ctx, { id: Number(fact!.id), request_id: randomUUID(), ...params }) as Promise<Record<string, any>>;
+  const dry = await run({ dry_run: true });
+  const done = await run({ confirm: dry.confirm_token, expected_revision: dry.expected_revision });
+  expect(done.state).toBe('committed');
+  return done;
+}
+
+const revision = async (engine: BrainEngine) => (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.revision;
+const put = (ctx: OperationContext, content: string, expected_revision?: string) =>
+  operationsByName.put_page!.handler(ctx, { slug, content, request_id: randomUUID(), ...(expected_revision ? { expected_revision } : {}) });
+
+test('managed brain: purge takes only its own rows out of both tables, in the page and every saved version', () => managedBrain(async ({ engine, ctx }) => {
+  await put(ctx, page('First text.'));
+  await put(ctx, page('Second text.'), await revision(engine));
+  expect(await stored(engine)).toEqual({ live: body('Second text.').trim(), versions: [body('First text.').trim()] });
+
+  await purge(engine, ctx);
+  const first = purged(body('First text.')).trim(), second = purged(body('Second text.')).trim();
+  expect(await stored(engine)).toEqual({ live: second, versions: [first, second] }); // the last version is the page as it was, without the claim
+  expect((await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.page.compiled_truth.trim()).toBe(second);
+  // The kept notes stay as private as they were: a remote reader and the search index see neither them nor the claim.
+  const remote = JSON.stringify(await operationsByName.get_page!.handler({ ...ctx, remote: true }, { slug }));
+  const chunks = JSON.stringify(await engine.executeRaw('SELECT chunk_text FROM content_chunks'));
+  expect([remote, chunks].map(text => ['Second text.', 'FACTS-NOTE', 'TAKES-NOTE', 'KEEP-RATING', CLAIM].map(part => text.includes(part))))
+    .toEqual([[true, false, false, false, false], [true, false, false, false, false]]);
+}, { databaseUrl: PG, setup: initGit }), 180_000);
+
+test('managed brain: the page file keeps every other line, and an old copy brings back its notes but not the claim', () => managedBrain(async ({ engine, ctx, root }) => {
+  await put(ctx, factOnly(page('First text.')));
+  await settleManagedGitEffects(engine);
+  await purge(engine, ctx);
+  await settleManagedGitEffects(engine);
+  const want = (prose: string) => purged(factOnly(body(prose))).trim();
+  const after = await stored(engine);
+  expect(after).toEqual({ live: want('First text.'), versions: [want('First text.')] });
+  const file = readFileSync(join(root, `${slug}.md`), 'utf8');
+  expect(file).toContain(want('First text.'));
+  expect(file).not.toContain(CLAIM);
+  await put(ctx, factOnly(page('Third text.')), await revision(engine));
+  expect((await stored(engine)).live).toBe(want('Third text.'));
+}, { databaseUrl: PG, setup: initGit }), 180_000);
+
+test('a page stored in segments keeps every other line too, live and in its saved versions', () => managedBrain(async ({ engine, ctx }) => {
+  await engine.setConfig('pages.segmented_storage', 'on');
+  const long = (prose: string) => factOnly(page(prose)).replace('PROSE-BELOW', `PROSE-BELOW\n\n${'Synthetic filler sentence about tea.\n\n'.repeat(32_000)}`);
+  await put(ctx, long('First text.'));
+  await put(ctx, long('Second text.'), await revision(engine));
+  const [row] = await engine.executeRaw<{ id: number; body_storage: string }>('SELECT id, body_storage FROM pages WHERE slug=$1', [slug]);
+  expect(row!.body_storage).toBe('segmented');
+  const text = async (generation?: number) => {
+    const decoder = new TextDecoder();
+    let out = '';
+    for await (const part of readSegmentedBody(engine, Number(row!.id), 'default', generation === undefined ? {} : { generation })) out += decoder.decode(part.bytes);
+    return out.trim();
+  };
+  await purge(engine, ctx);
+  const versions = await engine.executeRaw<{ generation: number }>('SELECT body_generation AS generation FROM page_versions WHERE page_id=$1 ORDER BY id', [Number(row!.id)]);
+  const want = (prose: string) => purged(long(prose)).slice(long(prose).indexOf('# Alice')).trim();
+  const [live, ...saved] = [await text(), ...await Promise.all(versions.map(v => text(Number(v.generation))))];
+  expect(live === want('Second text.')).toBe(true);
+  expect(saved.map(v => [want('First text.'), want('Second text.')].indexOf(v))).toEqual([0, 1]);
+}, { databaseUrl: PG, setup: initGit }), 180_000);
+
+test('unmanaged brain: the page and its saved versions keep every other line', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'purge-own-lines-'));
+  try {
+    await withEnv({ GBRAIN_HOME: home }, async () => {
+      const { engine, close } = await isolatedSharedSkillsEngine(PG);
+      try {
+        await registerLocalWriter(engine, 'cli');
+        const ctx = { engine, sourceId: 'default', remote: false, dryRun: false, config: { engine: engine.kind }, logger: { info() {}, warn() {}, error() {} } } as OperationContext;
+        for (const prose of ['First text.', 'Second text.']) await importFromContent(engine, slug, page(prose), { noEmbed: true, sourceId: 'default' });
+        await runExtractFacts(engine, { slugs: [slug] });
+        const before = await stored(engine);
+        expect(before.live).toBe(body('Second text.').trim());
+
+        await purge(engine, ctx);
+        const after = await stored(engine);
+        const second = purged(body('Second text.')).trim();
+        expect(after).toEqual({ live: second, versions: [...before.versions.map(purged), second] });
+      } finally { await close(); }
+    });
+  } finally { rmSync(home, { recursive: true, force: true }); }
+}, 180_000);
+
+test('a note that quotes the purged claim stays, and the receipt says the claim is still in the page', () => managedBrain(async ({ engine, ctx }) => {
+  const quoting = page('First text.').replace('FACTS-NOTE-BETWEEN', `Ask Bob whether "${CLAIM}" still holds.`);
+  await put(ctx, quoting);
+  const done = await purge(engine, ctx);
+  expect((await stored(engine)).live).toBe(purged(quoting).slice(quoting.indexOf('# Alice')).trim());
+  expect(JSON.stringify(done.residuals)).toContain(slug);
+}, { databaseUrl: PG, setup: initGit }), 180_000);
+
+test('row edits keep line endings, other column orders and a row on the end marker\'s line', async () => {
+  const { engine, close } = await isolatedSharedSkillsEngine(PG);
+  try {
+    const drop = (text: string) => dropFactFenceRowsByNumber(text, row => row.rowNum !== 2);
+    const reordered = (rows: string[]) => ['Before', FB, 'A note', '| kind | claim | # | confidence | visibility | notability | valid_from | valid_until | source |', '|---|---|---|---|---|---|---|---|---|', ...rows].join('\r\n');
+    const one = '| fact | Two cups | 1 | 1.0 | world | low |  |  | manual |', two = '| fact | One cup | 2 | 1.0 | private | low |  |  | manual |';
+    expect(drop(`${reordered([one, two, ''])}${FE}\r\nAfter`)).toBe(`${reordered([one, ''])}${FE}\r\nAfter`);
+    expect(drop(`${reordered([one, two])}${FE} After`)).toBe(`${reordered([one])}\r\n${FE} After`);
+    expect(drop(`${reordered([one, ''])}${FE}`)).toBe(`${reordered([one, ''])}${FE}`);
+
+    await engine.executeRaw("INSERT INTO take_purges(source_id, subject, claim_hash) VALUES ('default', '*', gbrain_fact_fingerprint($1))", [CLAIM]);
+    const takes = (row: string) => [TB, 'A note', '| no | claim | kind | # | weight | since |', '|---|---|---|---|---|---|', '| 1 | Keep | take | world | 0.5 | 2 |', row, TE].join('\r\n');
+    const out = await dropPurgedFenceRows(engine, 'default', takes(`| 2 | ${CLAIM} | take | world | 0.5 | 1 |`), slug);
+    expect(out).toBe(takes('| 2 | ~~(removed)~~ | take | world | 0.0 |  | removed |'));
+    expect(parseTakesFence(out)).toMatchObject({ warnings: [], reservedRowNums: [2] });
+  } finally { await close(); }
+}, 120_000);

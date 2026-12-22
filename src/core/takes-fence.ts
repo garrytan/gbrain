@@ -120,6 +120,11 @@ function reservationRow(rowNum: number): ParsedTake {
   return { rowNum, claim: TAKE_RESERVATION_CLAIM, kind: 'take', holder: 'world', weight: 0, source: TAKE_RESERVATION_SOURCE, active: false };
 }
 
+/** The reservation row for `rowNum` as `renderTakesFence` writes it in a table of `columns` columns. */
+export function renderReservationRow(rowNum: number, columns: number): string {
+  return `| ${rowNum} | ~~${TAKE_RESERVATION_CLAIM}~~ | take | world | 0.0 |  | ${TAKE_RESERVATION_SOURCE} |${'  |'.repeat(Math.max(0, columns - 7))}`;
+}
+
 // HTML-comment fence markers — verbatim per spec.
 export const TAKES_FENCE_BEGIN = '<!--- gbrain:takes:begin -->';
 export const TAKES_FENCE_END   = '<!--- gbrain:takes:end -->';
