@@ -1579,6 +1579,14 @@
           {
             "category": "ops",
             "elapsed_ms": "<volatile>",
+            "message": "No shadow mode triggers or side tables in this database",
+            "name": "shadow_leftovers",
+            "priority": "hygiene",
+            "status": "ok"
+          },
+          {
+            "category": "ops",
+            "elapsed_ms": "<volatile>",
             "message": "The database encoding is UTF8",
             "name": "database_encoding",
             "priority": "hygiene",
@@ -7740,6 +7748,14 @@
             "message": "Every owner-only delete trigger exists, so rows derived from a removed owner-only source stay owner-only",
             "name": "owner_only_marks_triggers",
             "priority": "p0",
+            "status": "ok"
+          },
+          {
+            "category": "ops",
+            "elapsed_ms": "<volatile>",
+            "message": "No shadow mode triggers or side tables in this database",
+            "name": "shadow_leftovers",
+            "priority": "hygiene",
             "status": "ok"
           },
           {

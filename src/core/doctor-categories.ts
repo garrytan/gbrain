@@ -549,6 +549,8 @@ export const OPS_CHECK_NAMES: ReadonlySet<string> = new Set([
   'guard_ledger_checks',
   // GST-3032: the owner-only delete triggers that mark rows derived from a removed owner-only origin (v322).
   'owner_only_marks_triggers',
+  // Triggers and side tables Rust engine shadow mode left in a Postgres brain (doctor/checks/shadow-leftovers.ts).
+  'shadow_leftovers',
   // A Postgres brain whose server_encoding is not UTF8 (doctor/checks/database-encoding.ts).
   'database_encoding',
   'rls_event_trigger',

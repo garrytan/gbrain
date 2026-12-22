@@ -23,8 +23,9 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
+import { dropWriterHooks, HOOKS_LOCK, listHookedTables, WRITER_HOOK_TRIGGER } from '../core/shadow-leftovers.ts';
 
-export const WRITER_HOOK_TRIGGER = 'gbrain_writer_note';
+export { listHookedTables, WRITER_HOOK_TRIGGER } from '../core/shadow-leftovers.ts';
 /** The evidence tables themselves are never hooked (their own writes would recurse). */
 /** The evidence tables and the write capture's side tables (capture-hooks.ts): bookkeeping of the shadow itself, never hooked. */
 export const WRITER_EVIDENCE_TABLES: readonly string[] = ['engine_shadow_capture_gaps', 'engine_shadow_capture_state', 'engine_shadow_row_images', 'engine_writer_coverage_gaps', 'engine_writer_observations', 'engine_writer_sessions'];
@@ -34,9 +35,6 @@ const IDENTIFIER = /^[a-z_][a-z0-9_]*$/;
 const TABLES_SQL = `SELECT c.relname::text AS name FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 WHERE n.nspname = current_schema() AND c.relkind IN ('r', 'p')
   AND c.relname::text <> ALL($1::text[]) ORDER BY 1`;
-/** Tables of the current schema that carry a trigger of the hook's name, whatever its state (what removal drops). */
-const HOOKED_SQL = `SELECT c.relname::text AS name FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
-JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = current_schema() AND t.tgname = $1 ORDER BY 1`;
 /**
  * Tables whose hook works: enabled for ordinary writes ('O' origin or 'A' always, not 'D' disabled or 'R' replica-only),
  * AFTER, statement-level, INSERT OR UPDATE OR DELETE OR TRUNCATE (tgtype 4+8+16+32 = 60), unconditional (no WHEN, no
@@ -47,8 +45,6 @@ export const effectiveHookSql = (nameParam: string): string => `t.tgname = ${nam
   AND EXISTS (SELECT 1 FROM pg_proc fp WHERE fp.oid = t.tgfoid AND fp.proname = 'gbrain_note_writer' AND fp.pronargs = 0)`;
 const EFFECTIVE_SQL = `SELECT c.relname::text AS name FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
 JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = current_schema() AND ${effectiveHookSql('$1')} ORDER BY 1`;
-/** One key for hook installs and removals, so a repair cannot interleave with a stop (pg_advisory_xact_lock). */
-const HOOKS_LOCK = `pg_advisory_xact_lock(hashtext('gbrain_writer_hooks'))`;
 const CREATE_HOOK = (table: string, replace = false): string =>
   `CREATE ${replace ? 'OR REPLACE ' : ''}TRIGGER ${WRITER_HOOK_TRIGGER} AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON ${quoted(table)} FOR EACH STATEMENT EXECUTE FUNCTION gbrain_note_writer()`;
 
@@ -81,11 +77,6 @@ export function primaryTakesWriterHooks(primaryEngine: string | undefined): bool
 
 async function listTables(engine: BrainEngine): Promise<string[]> {
   return (await engine.executeRaw<{ name: string }>(TABLES_SQL, [[...WRITER_EVIDENCE_TABLES]])).map(r => r.name);
-}
-
-/** Tables that carry a trigger of the hook's name, in any state. */
-export async function listHookedTables(engine: BrainEngine): Promise<string[]> {
-  return (await engine.executeRaw<{ name: string }>(HOOKED_SQL, [WRITER_HOOK_TRIGGER])).map(r => r.name);
 }
 
 /** Tables whose hook would fire and record for every write (enabled, statement-level, all four events, our function). */
@@ -122,7 +113,7 @@ export async function installWriterHooks(engine: BrainEngine, dir: string, o: Ho
     await engine.transaction(async (tx) => {
       await tx.executeRaw(`SET LOCAL lock_timeout = '5s'`);
       await tx.executeRaw(`SELECT ${HOOKS_LOCK}`);
-      const existing = new Set((await tx.executeRaw<{ name: string }>(HOOKED_SQL, [WRITER_HOOK_TRIGGER])).map(r => r.name));
+      const existing = new Set(await listHookedTables(tx));
       // CREATE OR REPLACE TRIGGER (PostgreSQL 14 and newer) swaps a hook without the ACCESS EXCLUSIVE lock a DROP takes, so reads
       // are never blocked; older servers drop and create. Hooks on tables that are no longer brain tables are dropped.
       const [{ v }] = await tx.executeRaw<{ v: string }>(`SELECT current_setting('server_version_num') AS v`) as [{ v: string }];
@@ -155,16 +146,7 @@ export async function installWriterHooks(engine: BrainEngine, dir: string, o: Ho
 export async function removeWriterHooks(engine: BrainEngine, dir: string): Promise<number> {
   const prior = existsSync(writerHooksManifestPath(dir)) ? readWriterHooksManifest(dir) : null;
   if (existsSync(writerHooksManifestPath(dir))) writeManifest(dir, { version: 1, state: 'removing', at: new Date().toISOString(), tables: prior?.tables ?? [] });
-  const removed = await engine.transaction(async (tx) => {
-    await tx.executeRaw(`SET LOCAL lock_timeout = '5s'`);
-    await tx.executeRaw(`SELECT ${HOOKS_LOCK}`);
-    const hooked = (await tx.executeRaw<{ name: string }>(HOOKED_SQL, [WRITER_HOOK_TRIGGER])).map(r => r.name);
-    for (const table of hooked) await tx.executeRaw(`DROP TRIGGER IF EXISTS ${WRITER_HOOK_TRIGGER} ON ${quoted(table)}`);
-    // Coverage ends here, so the stretch until hooks return is unknown: record it in the same transaction as the removal.
-    // A table that cannot take the row leaves the eligibility read failing, which is NOT READY too, so it must not stop the removal.
-    if (hooked.length > 0) await tx.executeRaw(`DO $gap$ BEGIN INSERT INTO engine_writer_coverage_gaps (created_at, code) VALUES (clock_timestamp(), 'hooks_removed'); EXCEPTION WHEN OTHERS THEN NULL; END $gap$`);
-    return hooked.length;
-  });
+  const removed = await dropWriterHooks(engine);
   rmSync(writerHooksManifestPath(dir), { force: true });
   return removed;
 }
