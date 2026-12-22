@@ -5,6 +5,7 @@
  * restore` reopens it. PGLite; Postgres when DATABASE_URL is set.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -15,6 +16,7 @@ import type { GenerationsSelection } from '../../src/core/generations/repair.ts'
 import { generationHeldCheck } from '../../src/commands/doctor/checks/generations.ts';
 import { resolveRepairScope, type RepairResult } from '../../src/core/repair/core.ts';
 import { repairRunner } from '../../src/core/repair/registry.ts';
+import { handleToolCall } from '../../src/mcp/server.ts';
 import { operationsByName } from '../../src/core/operations.ts';
 import { managedPersistenceEnabled } from '../../src/core/persistence/ownership.ts';
 import { _resetWriteThroughCacheForTest } from '../../src/core/write-through.ts';
@@ -111,6 +113,35 @@ for (const { backend, databaseUrl } of pathologicalArms()) {
         expect(await facts(engine)).toEqual(ids.map(id => ({ id, valid_until: null, consolidated: false, into: null })));
         await runPhaseConsolidate(engine, {});
         expect(await facts(engine)).toEqual(ids.map(id => ({ id, valid_until: null, consolidated: false, into: null })));
+      });
+    }, 120_000);
+
+    // #13216: the upgrade notice sends people to this restore, so it must never undo what the user did since.
+    const claim = (where: string) => `Acme-example reports steady recurring revenue growth in its ${where}.`;
+    for (const [kind, brain] of [['an unmanaged', withBrain], ['a managed', withManagedBrain]] as const) for (const [what, act] of [
+      ['forgot', (engine, [closed]) => handleToolCall(engine, 'forget', { id: String(closed), reason: 'the user asked' })],
+      ['corrected', (engine, ids) => handleToolCall(engine, 'remember', { fact: 'Acme-example reports falling revenue.', replaces: String(ids[2]), entity: SLUG, provenance: 'the user said so' })],
+      ['purged', async (engine, [closed]) => {
+        const dry = await handleToolCall(engine, 'purge_fact', { id: closed, dry_run: true }) as { confirm_token: string; expected_revision: string };
+        await handleToolCall(engine, 'purge_fact', { id: closed, confirm: dry.confirm_token, expected_revision: dry.expected_revision, request_id: randomUUID() });
+      }],
+    ] as ReadonlyArray<readonly [string, (engine: BrainEngine, ids: number[]) => Promise<unknown>]>) test(`restore on ${kind} brain leaves a fact the user ${what} since as it is`, async () => {
+      await brain(databaseUrl, async engine => {
+        await engine.setConfig('facts.dedup_veto', 'off');
+        const managed = await managedPersistenceEnabled(engine);
+        if (managed) await engine.executeRaw('UPDATE persistence_brain SET enabled = false WHERE singleton = 1');
+        const ids = [await seed(engine, claim('board deck'), '2026-01-15T00:00:00Z'), await seed(engine, claim('investor letter'), '2026-04-12T00:00:00Z'), await seed(engine, claim('call notes'), '2026-07-08T00:00:00Z')];
+        if (managed) await engine.executeRaw('UPDATE persistence_brain SET enabled = true WHERE singleton = 1');
+        await runPhaseConsolidate(engine, {});
+        const all = () => engine.executeRaw('SELECT id::int AS id, fact, expired_at::text AS expired_at, valid_until::text AS valid_until, superseded_by::int AS superseded_by, consolidated_into::int AS "into" FROM facts ORDER BY id');
+        const merged = await all();
+        await act(engine, ids);
+        const after = await all();
+        expect(after).not.toEqual(merged);
+        const selection: GenerationsSelection = { kind: 'consolidation', mode: 'restore', key: `entity:${SLUG}:cluster:${ids.join(',')}` };
+        const preview = await repair(engine, selection);
+        expect((await repair(engine, selection, preview.preview_hash)).outcomes ?? {}).not.toHaveProperty('restored');
+        expect(await all()).toEqual(after);
       });
     }, 120_000);
   });
