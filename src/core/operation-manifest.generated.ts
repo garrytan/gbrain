@@ -10428,7 +10428,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "mutating": false,
     "idempotent": true,
     "outputRedaction": "no_stored_text",
-    "description": "Return an engine-neutral revision delivery receipt (gbrain.revision_receipt.v1) with per-path applied evidence, deletion clearance proofs, and fail-closed verdict. A path with status indexed proves only the text index; only embedding_complete with matched embed evidence proves embeddings.",
+    "description": "Return an engine-neutral revision delivery receipt (gbrain.revision_receipt.v1) with per-path applied evidence, deletion clearance proofs, and fail-closed verdict. A path with status indexed proves only the text index; only embedding_complete with matched embed evidence proves embeddings. Evidence is returned to the local gbrain command only: every MCP caller, the brain owner and local stdio included, gets a redacted fail_closed receipt.",
     "scope": "read",
     "area": "pages",
     "cliHints": {
@@ -10448,7 +10448,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "items": {
           "type": "string"
         },
-        "description": "Optional list of source-relative paths or slugs to inspect."
+        "description": "Optional list of source-relative paths or slugs to inspect. A name ending in a file extension is read as a path, matched exactly."
       },
       "write_request_id": {
         "type": "string",
@@ -10488,7 +10488,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "idempotent": true,
     "destructive": false,
     "outputRedaction": "no_stored_text",
-    "description": "Plan (dry_run=true default) or idempotently replay missing/stale derived effects for a revision under a monotonic work lease.",
+    "description": "Plan (dry_run=true default) or idempotently replay missing/stale derived effects for a revision under a monotonic work lease. Runs from the local gbrain command only: every MCP caller is refused with receipt_fail_closed.",
     "scope": "write",
     "area": "pages",
     "cliHints": {

@@ -10,6 +10,7 @@ import type { RevisionReceipt, RevisionReceiptRequest } from '../../src/core/rec
 import { readSourceHoldsSql } from '../../src/core/engine-sql/revision-receipt.ts';
 import { replayRevisionEffects } from '../../src/core/receipts/replay-plan.ts';
 import { holdAppliesToPageSql } from '../../src/core/write-gate-binding.ts';
+import { operationsByName, type OperationContext } from '../../src/core/operations.ts';
 
 const ABOVE_SAFE = '9007199254740993';
 const ROUNDED = '9007199254740992';
@@ -547,4 +548,205 @@ export async function proveReceiptDescribesReturnedRow(engine: BrainEngine, pref
   }
   const cleanup = await replayRevisionEffects(engine, replayLive(erased, ['gone.md']), { executor: async () => void (cleanups += 1) });
   expect([cleanup.refused, cleanup.refusal_reason, cleanup.planned_actions.length, cleanups]).toEqual([true, 'replay_page_missing', 1, 0]);
+}
+
+/** A name the receipt cannot tie to one page is refused, and a hold it cannot tie to one page refuses every path. */
+export async function proveReceiptRefusesWhatItCannotTie(engine: BrainEngine, prefix: string): Promise<void> {
+  const sha = (text: string) => createHash('sha256').update(text).digest('hex');
+  const q = <T = Record<string, unknown>>(sql: string, params: unknown[] = []) => engine.executeRaw<T>(sql, params);
+  const addSource = async (name: string): Promise<string> => {
+    const id = `${prefix}-${name}`;
+    await q(`INSERT INTO sources (id, name, local_path, last_commit, last_sync_at) VALUES ($1, $1, '/tmp/' || $1, 'rev-tie-1', now())`, [id]);
+    return id;
+  };
+  const addPage = async (source: string, slug: string, sourcePath: string | null, indexed = true): Promise<number> => {
+    const [page] = await q<{ id: number }>(
+      `INSERT INTO pages (source_id, slug, source_path, type, title, compiled_truth, content_hash, links_extracted_at)
+       VALUES ($1, $2, $3, 'note', $2, $2, $4, now()) RETURNING id`,
+      [source, slug, sourcePath, sha(slug)],
+    );
+    if (indexed) {
+      await q(`INSERT INTO content_chunks (page_id, chunk_index, chunk_text, search_vector) VALUES ($1, 0, $2, to_tsvector('english', $2))`, [page!.id, slug]);
+      await q(`UPDATE pages SET text_projection_revision = knowledge_revision WHERE id = $1`, [page!.id]);
+    }
+    return page!.id;
+  };
+  const request = (source: string, paths?: string[]) => ({
+    source_id: source, paths, embedding_enabled: false, caller: { principals: ['owner:local'], role: 'owner' as const, remote: false },
+  });
+  const receipt = (source: string, paths?: string[]) => buildRevisionReceipt(engine, request(source, paths));
+  const jobs = (source: string) =>
+    q<{ slug: string; reason: string }>(`SELECT j.slug, j.reason FROM page_projection_jobs j JOIN sources s ON s.incarnation = j.source_incarnation WHERE s.id = $1`, [source]);
+  const clearJobs = (source: string) => q(`DELETE FROM page_projection_jobs WHERE source_incarnation = (SELECT incarnation FROM sources WHERE id = $1)`, [source]);
+
+  // Two files whose names differ only in case share a slug; neither stands in for the other.
+  const files = await addSource('files');
+  const photo = await addPage(files, 'assets/photo.png', 'assets/Photo.png');
+  await addPage(files, 'assets/todo.png', 'assets/Todo.png', false);
+  await addPage(files, 'notes/v1.2', 'notes/v1.2.md');
+  await addPage(files, 'assets/chart.svg', null);
+  await q(`INSERT INTO page_purges (source_id, slug, content_hash, request_id) VALUES ($1, 'assets/gone.png', $2, $3::uuid)`, [files, sha('gone'), randomUUID()]);
+  const exact = await receipt(files, ['assets/Photo.png']);
+  expect([exact.verdict, exact.paths[0]!.page_id]).toEqual(['pass', `pg-${photo}`]);
+  for (const path of ['assets/PHOTO.png', 'assets/photo.png', 'assets/GONE.png', 'assets/Gone.PNG', 'assets/Chart.svg']) {
+    const other = await receipt(files, [path]);
+    expect([path, other.verdict, other.paths[0]!.status]).toEqual([path, 'incomplete', 'absent']);
+  }
+  expect((await receipt(files, ['assets/gone.png'])).paths[0]!.deletion_proof!.kind).toBe('physical_purge');
+  expect((await receipt(files, ['notes/V1.2'])).verdict).toBe('pass');
+  expect((await receipt(files, ['assets/chart.svg'])).verdict).toBe('pass');
+  await clearJobs(files);
+  const wrongFile = await replayRevisionEffects(engine, { ...request(files, ['assets/TODO.png']), dry_run: false });
+  expect([wrongFile.planned_actions, wrongFile.executed_count]).toEqual([[], 0]);
+  expect(await jobs(files)).toEqual([]);
+
+  // A source rooted in a subfolder: the hold's own path is relative to the root, the page's is relative to the repository.
+  const rooted = await addSource('rooted');
+  const held = await addPage(rooted, 'custom-a', 'docs/notes/foo.md');
+  await addPage(rooted, 'other', 'docs/notes/other.md');
+  await addPage(rooted, 'pathless', null);
+  const [src] = await q<{ incarnation: string }>(`SELECT incarnation::text AS incarnation FROM sources WHERE id = $1`, [rooted]);
+  const withSyncHold = async (hold: Record<string, unknown>, check: () => Promise<void>) => {
+    await q(`INSERT INTO op_checkpoints (op, fingerprint, completed_keys) VALUES ('sync-hold', $1, $2::text::jsonb)`, [
+      rooted,
+      JSON.stringify([{ version: 1, source_id: rooted, incarnation: src!.incarnation, path: 'notes/foo.md', source_path: 'docs/notes/foo.md', slug: null, page_id: null, code: 'origin_conflict', meta: {}, ...hold }]),
+    ]);
+    await check();
+    await q(`DELETE FROM op_checkpoints WHERE op = 'sync-hold' AND fingerprint = $1`, [rooted]);
+  };
+  const expectHeld = async () => {
+    for (const path of ['docs/notes/foo.md', 'custom-a']) {
+      const blocked = await receipt(rooted, [path]);
+      expect([path, blocked.verdict, blocked.paths[0]!.status]).toEqual([path, 'incomplete', 'held']);
+    }
+    expect((await receipt(rooted)).paths.find((p) => p.page_id === `pg-${held}`)!.status).toBe('held');
+    expect((await receipt(rooted, ['docs/notes/other.md'])).verdict).toBe('pass');
+  };
+  await withSyncHold({}, expectHeld);
+  await withSyncHold({ slug: 'docs/notes/foo' }, expectHeld);
+  await withSyncHold({ slug: 'custom-b' }, expectHeld);
+  const elsewhere = { path: 'notes/new.md', source_path: 'docs/notes/new.md' };
+  for (const meta of [
+    { origin_claimants: [{ id: held, slug: 'before-a-rename', revision: randomUUID() }] },
+    { origin_claimants: [{ id: 2147483000, slug: 'custom-a', revision: randomUUID() }] },
+    { canonical_slug: 'custom-a' },
+    { identity_slugs: ['custom-a'] },
+    { identity_paths: ['docs/notes/foo.md'] },
+    { legacy_slugs: ['custom-a'] },
+    { rename_from: { sourcePath: 'docs/notes/foo.md', slug: 'before-a-rename', pageId: held, revision: randomUUID() } },
+  ]) await withSyncHold({ ...elsewhere, meta }, expectHeld);
+
+  const expectEveryPathRefused = async () => {
+    for (const path of ['docs/notes/foo.md', 'docs/notes/other.md', 'pathless']) expect([path, (await receipt(rooted, [path])).verdict]).toEqual([path, 'incomplete']);
+  };
+  await withSyncHold({ source_path: undefined }, expectEveryPathRefused);
+  await withSyncHold({ meta: { origin_claimants: [{ id: 'unreadable', slug: 'custom-a' }] } }, expectEveryPathRefused);
+  await withSyncHold(elsewhere, async () => expect((await receipt(rooted, ['docs/notes/foo.md'])).verdict).toBe('pass'));
+  await q(
+    `INSERT INTO write_gate_holds (kind, source_id, slug, fingerprint, detector_version, tier, reason_families, payload, status)
+     VALUES ('fact', $1, '', 'fp-nameless', 1, 'hard', ARRAY['secret_scan'], '{}'::jsonb, 'held')`,
+    [rooted],
+  );
+  await expectEveryPathRefused();
+  await q(`DELETE FROM write_gate_holds WHERE source_id = $1`, [rooted]);
+  expect((await receipt(rooted)).verdict).toBe('pass');
+
+  // Replay leaves a rebuild another step already owns or deferred as it is, and still updates one left for older content.
+  const queued = await addSource('queued');
+  const big = await addPage(queued, 'big', 'big.md', false);
+  for (const reason of ['chunk_replacement_deferred', 'chunk_replacement_continuing:token', 'segmented_projecting:token', 'segmented_projecting']) {
+    await clearJobs(queued);
+    await q(`DELETE FROM op_checkpoint_paths WHERE fingerprint LIKE 'replay-revision:' || $1 || ':%'`, [queued]);
+    await q(`INSERT INTO page_projection_jobs (source_incarnation, slug, revision, reason) SELECT s.incarnation, p.slug, p.knowledge_revision, $2 FROM pages p JOIN sources s ON s.id = p.source_id WHERE p.id = $1`, [big, reason]);
+    await replayRevisionEffects(engine, { ...request(queued, ['big.md']), dry_run: false });
+    expect(await jobs(queued)).toEqual([{ slug: 'big', reason }]);
+  }
+  await q(`UPDATE page_projection_jobs SET reason = 'chunk_replacement_deferred', revision = $2::uuid WHERE source_incarnation = (SELECT incarnation FROM sources WHERE id = $1)`, [queued, randomUUID()]);
+  await q(`DELETE FROM op_checkpoint_paths WHERE fingerprint LIKE 'replay-revision:' || $1 || ':%'`, [queued]);
+  await replayRevisionEffects(engine, { ...request(queued, ['big.md']), dry_run: false });
+  expect(await jobs(queued)).toEqual([{ slug: 'big', reason: 'replay_revision_effects' }]);
+}
+
+/** What the local command promises about two sources holding the same path and slug: each answers only for itself, by exact id. */
+export async function proveLocalCommandKeepsSourcesApart(engine: BrainEngine, prefix: string): Promise<void> {
+  const sha = (text: string) => createHash('sha256').update(text).digest('hex');
+  const q = <T = Record<string, unknown>>(sql: string, params: unknown[] = []) => engine.executeRaw<T>(sql, params);
+  const path = 'notes/shared.md';
+  const seed = async (name: string, indexed: boolean) => {
+    const id = `${prefix}-${name}`;
+    await q(`INSERT INTO sources (id, name, local_path, last_commit, last_sync_at) VALUES ($1, $1, '/tmp/' || $1, 'rev-same', now())`, [id]);
+    const [page] = await q<{ id: number; incarnation: string }>(
+      `INSERT INTO pages (source_id, slug, source_path, type, title, compiled_truth, content_hash, links_extracted_at)
+       VALUES ($1, 'notes/shared', $2, 'note', 'Shared', $1, $3, now()) RETURNING id, (SELECT incarnation::text FROM sources WHERE id = $1) AS incarnation`,
+      [id, path, sha(id)],
+    );
+    if (indexed) {
+      await q(`INSERT INTO content_chunks (page_id, chunk_index, chunk_text, search_vector) VALUES ($1, 0, $2, to_tsvector('english', $2))`, [page!.id, id]);
+      await q(`UPDATE pages SET text_projection_revision = knowledge_revision WHERE id = $1`, [page!.id]);
+    }
+    const [rowId, requestId] = [randomUUID(), randomUUID()];
+    await q(
+      `INSERT INTO persistence_requests (id, principal_kind, principal_id, request_id, operation, source_id, source_incarnation, slug, digest, authority, state, intent_bytes, terminal_reservation)
+       VALUES ($1::uuid, 'local_cli', 'owner', $2::uuid, 'put_page', $3, $4::uuid, 'notes/shared', $3, '{"version":1}', 'committed', 10, 0)`,
+      [rowId, requestId, id, page!.incarnation],
+    );
+    await q(`UPDATE pages SET revision_write_request_id = $1::uuid WHERE id = $2`, [rowId, page!.id]);
+    return { id, pageId: `pg-${page!.id}`, incarnation: page!.incarnation, requestId };
+  };
+  const [clean, busy] = [await seed('clean', true), await seed('busy', false)];
+  const local = (sourceId: string): OperationContext => ({
+    engine,
+    config: { engine: engine.kind } as OperationContext['config'],
+    remote: false,
+    sourceId,
+    dryRun: false,
+    logger: { info() {}, warn() {}, error() {} },
+  } as unknown as OperationContext);
+  const receipt = async (sourceId: string, params: Record<string, unknown> = {}) =>
+    (await operationsByName.get_revision_receipt!.handler(local(sourceId), params)) as RevisionReceipt;
+  const expectClean = async () => {
+    for (const params of [{ paths: [path] }, { paths: ['notes/shared'] }, {}]) {
+      const r = await receipt(clean.id, { ...params, expected_source_incarnation: clean.incarnation, expected_write_request_id: clean.requestId });
+      expect([r.verdict, r.source_id, r.source_incarnation, r.write_request_id]).toEqual(['pass', clean.id, clean.incarnation, clean.requestId]);
+      expect(r.paths.map((p) => [p.page_id, p.content_sha256])).toEqual([[clean.pageId, sha(clean.id)]]);
+    }
+  };
+  await expectClean();
+  const pending = await receipt(busy.id, { paths: [path, 'notes/never-existed.md'] });
+  expect([pending.verdict, pending.verified_complete]).toEqual(['incomplete', false]);
+  expect(pending.paths.map((p) => [p.page_id, p.status])).toEqual([[busy.pageId, 'embedding_pending'], [null, 'absent']]);
+  expect((await receipt(clean.id, { paths: [path, 'notes/never-existed.md'] })).verdict).toBe('incomplete');
+
+  await q(
+    `INSERT INTO write_gate_holds (kind, source_id, slug, fingerprint, detector_version, tier, reason_families, payload, status)
+     VALUES ('fact', $1, 'notes/shared', $1, 1, 'hard', ARRAY['secret_scan'], '{}'::jsonb, 'held'), ('fact', $1, '', $1 || '-nameless', 1, 'hard', ARRAY['secret_scan'], '{}'::jsonb, 'held')`,
+    [busy.id],
+  );
+  await q(`INSERT INTO op_checkpoints (op, fingerprint, completed_keys) VALUES ('sync-hold', $1, $2::text::jsonb)`, [
+    busy.id,
+    JSON.stringify([{ version: 1, source_id: busy.id, incarnation: busy.incarnation, path, source_path: path, slug: 'notes/shared', page_id: null, code: 'invalid_fence', meta: {} }]),
+  ]);
+  await q(`INSERT INTO page_purges (source_id, slug, content_hash, request_id) VALUES ($1, 'notes/purged-here', $2, $3::uuid)`, [busy.id, sha('purged'), randomUUID()]);
+  expect((await receipt(busy.id, { paths: [path] })).paths[0]!.status).toBe('held');
+  expect((await receipt(clean.id, { paths: ['notes/purged-here.md'] })).paths[0]!.status).toBe('absent');
+  await expectClean();
+  await q(`DELETE FROM write_gate_holds WHERE source_id = $1`, [busy.id]);
+  await q(`DELETE FROM op_checkpoints WHERE op = 'sync-hold' AND fingerprint = $1`, [busy.id]);
+
+  for (const wrong of [{ expected_write_request_id: busy.requestId }, { expected_source_incarnation: busy.incarnation }]) {
+    const crossed = await receipt(clean.id, { paths: [path], ...wrong });
+    expect(crossed.verdict).toBe('fail_closed');
+    expect(JSON.stringify(crossed.paths)).not.toContain(`"${busy.pageId}"`);
+  }
+
+  await q(`DELETE FROM page_projection_jobs WHERE slug = 'notes/shared'`);
+  await operationsByName.replay_revision_effects!.handler(local(busy.id), { paths: [path], dry_run: false });
+  expect(await q(`SELECT source_incarnation::text AS incarnation, slug FROM page_projection_jobs WHERE slug = 'notes/shared'`)).toEqual([{ incarnation: busy.incarnation, slug: 'notes/shared' }]);
+
+  const service = { principals: ['service:indexer'], role: 'service' as const, remote: false, authorizedSourceIds: [clean.id] };
+  const as = (source: string, caller: RevisionReceiptRequest['caller']) => buildRevisionReceipt(engine, { source_id: source, paths: [path], embedding_enabled: false, caller });
+  expect((await as(clean.id, service)).verdict).toBe('pass');
+  for (const refused of [await as(busy.id, service), await as(clean.id, { ...service, role: 'member' }), await as(clean.id, { ...service, role: 'world' })]) {
+    expect([refused.verdict, refused.scope.scope_filtered, refused.source_incarnation, refused.paths[0]!.page_id]).toEqual(['fail_closed', true, 'redacted', null]);
+  }
 }

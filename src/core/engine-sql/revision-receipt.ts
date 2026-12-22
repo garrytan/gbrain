@@ -78,14 +78,16 @@ export interface PersistenceEffectRow {
 
 export interface SyncHoldRecordRow {
   path: string;
+  /** Other stored paths the hold names: the held file's path in the repository, a rename's old path, spelling twins. */
+  other_paths: string[];
   slug?: string | null;
-  /** Every page the hold is held for: its bound page, or for an unbound hold its candidates and the pages its slug leads to. */
+  /** Every page the hold names: its bound page, or for an unbound hold its candidates and the pages its slug leads to. */
   page_ids: string[];
   /** When the hold may also match a path by name: always, only when no page row exists there, or never. */
   match_name: 'always' | 'missing_page' | 'never';
-  /** Slugs an unbound hold's own slug leads to through renames, itself included. */
+  /** Other slugs the hold names, or that an unbound hold's own slug leads to through renames. */
   reached_slugs: string[];
-  /** The hold names a page id that cannot be read exactly, so no path can be ruled out. */
+  /** The hold names no page, or one whose id cannot be read exactly, so no path can be ruled out. */
   unidentified: boolean;
   reason_code: string;
   kind: 'held' | 'skipped';
@@ -119,15 +121,40 @@ export async function readSourceReceiptMetaSql(
   return row ?? null;
 }
 
+export interface PageClock {
+  seq: string;
+  /** False when a write the clock may already count was still uncommitted at the end of the wait. */
+  settled: boolean;
+}
+
+const CLOCK_SETTLE_MS = 5_000;
+const CLOCK_POLL_MS = 25;
+
 /**
- * The brain's page clock. A sequence ignores snapshots, so read it before opening the one that supplies the evidence:
- * read later, it could name a write the evidence does not include.
+ * The brain's page clock, once every write it counts has committed or rolled back. A sequence ignores snapshots and
+ * transactions, so read it before opening the snapshot that supplies the evidence, and wait for the transactions that
+ * were writing pages at that moment. A later writer takes a later number, so steady writes never extend the wait.
  */
-export async function readPageClockSql(engine: BrainEngine): Promise<string> {
+export async function readPageClockSql(engine: BrainEngine): Promise<PageClock> {
   const [row] = await engine.executeRaw<{ seq: string }>(
     `SELECT COALESCE((SELECT last_value FROM page_generation_clock_seq), 0)::text AS seq`,
   );
-  return row?.seq ?? '0';
+  const seq = row?.seq ?? '0';
+  if (engine.kind !== 'postgres') return { seq, settled: true };
+  const deadline = Date.now() + CLOCK_SETTLE_MS;
+  const writers = (
+    await engine.executeRaw<{ vxid: string }>(
+      `SELECT DISTINCT virtualtransaction AS vxid FROM pg_locks
+       WHERE locktype = 'relation' AND relation = 'pages'::regclass AND mode = 'RowExclusiveLock' AND granted
+         AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) AND pid <> pg_backend_pid()`,
+    )
+  ).map((w) => w.vxid);
+  let open = writers.length > 0;
+  while (open && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, CLOCK_POLL_MS));
+    open = (await engine.executeRaw(`SELECT 1 AS ok FROM pg_locks WHERE virtualtransaction = ANY($1::text[]) LIMIT 1`, [writers])).length > 0;
+  }
+  return { seq, settled: !open };
 }
 
 export async function readGenerationClockSql(
@@ -402,6 +429,19 @@ export async function probeDeletedDerivedViewsSql(
 
 const UNBOUND_HOLD_PATH = 'unbound-hold';
 
+/** The pages a sync hold's details name beside its own path and slug: the claimants, twins or rename source it is about. */
+function pagesNamedBySyncHold(meta: Record<string, unknown> | null): { ids: unknown[]; slugs: string[]; paths: string[] } {
+  const strings = (v: unknown): string[] => (Array.isArray(v) ? v : [v]).filter((x): x is string => typeof x === 'string' && x.length > 0);
+  const records = (v: unknown): Array<Record<string, unknown>> => (Array.isArray(v) ? v : [v]).filter((x): x is Record<string, unknown> => x !== null && typeof x === 'object');
+  const claimants = records(meta?.origin_claimants);
+  const renames = records(meta?.rename_from);
+  return {
+    ids: [...claimants.map((c) => c.id), ...renames.map((r) => r.pageId)],
+    slugs: [...strings(meta?.canonical_slug), ...strings(meta?.identity_slugs), ...strings(meta?.legacy_slugs), ...claimants.flatMap((c) => strings(c.slug)), ...renames.flatMap((r) => strings(r.slug))],
+    paths: [...strings(meta?.identity_paths), ...renames.flatMap((r) => strings(r.sourcePath))],
+  };
+}
+
 export async function readSourceHoldsSql(
   engine: BrainEngine,
   sourceId: string,
@@ -456,6 +496,10 @@ export async function readSourceHoldsSql(
           ? normalizeSlug(meta.slug)
           : null;
     const recPageId = canonicalPageId(row.page_id);
+    const originPath = [rec.source_path, meta?.source_path].find((p): p is string => typeof p === 'string' && p.length > 0) ?? null;
+    const named = pagesNamedBySyncHold(meta);
+    const namedIds = named.ids.map(canonicalPageId);
+    const pageIds = [...new Set([recPageId, ...namedIds].filter((id): id is string => id !== null))];
     const path = rawPath || (rawSlug ? `${rawSlug}.md` : recPageId !== null ? `pg-${recPageId}` : UNBOUND_HOLD_PATH);
     const code = typeof rec.code === 'string' && rec.code ? rec.code : null;
     const metaReason = typeof meta?.reason === 'string' && meta.reason ? meta.reason : null;
@@ -470,11 +514,12 @@ export async function readSourceHoldsSql(
       lower.includes('oversize');
     out.push({
       path,
-      slug: rawSlug,
-      page_ids: recPageId !== null ? [recPageId] : [],
+      other_paths: [...(originPath ? [originPath] : []), ...named.paths],
+      slug: rawSlug ?? (originPath ? normalizeSlug(originPath.replace(/\.md$/i, '')) : null),
+      page_ids: pageIds,
       match_name: 'always',
-      reached_slugs: [],
-      unidentified: row.page_id !== null && recPageId === null,
+      reached_slugs: named.slugs.map(normalizeSlug),
+      unidentified: (row.page_id !== null && recPageId === null) || namedIds.includes(null) || (pageIds.length === 0 && rawSlug === null && originPath === null),
       kind: isSkip ? 'skipped' : 'held',
       reason_code: reason,
       recoverable: !isSkip,
@@ -487,11 +532,12 @@ export async function readSourceHoldsSql(
     const normSlug = g.slug && g.slug.trim().length > 0 ? normalizeSlug(g.slug) : null;
     out.push({
       path: normSlug ? (normSlug.endsWith('.md') ? normSlug : `${normSlug}.md`) : pageIds[0] ? `pg-${pageIds[0]}` : UNBOUND_HOLD_PATH,
+      other_paths: [],
       slug: normSlug,
       page_ids: pageIds,
       match_name: g.page_id !== null ? 'never' : 'missing_page',
       reached_slugs: g.reached_slugs ?? [],
-      unidentified: rawIds.some((id) => canonicalPageId(id) === null),
+      unidentified: rawIds.some((id) => canonicalPageId(id) === null) || (pageIds.length === 0 && normSlug === null),
       kind: 'held',
       reason_code: g.reason_families?.[0] ? `write_gate_${g.reason_families[0]}` : 'write_gate_hold',
       recoverable: true,
@@ -589,7 +635,7 @@ export async function lockReplayTargetTxSql(tx: WorkLeaseSqlExec, target: Replay
 
 /**
  * Durably enqueue a projection rebuild for a page `lockReplayTargetTxSql` checks in the same transaction, without
- * clobbering active segmented_projecting:* or chunk_replacement_continuing:* leases. False when a writer holds the source
+ * replacing a rebuild another step has claimed, or deferred for this same revision. False when a writer holds the source
  * exclusively: a new job row's foreign key would wait for that writer while it may be waiting for the same job. The hold
  * taken here lets a job's holder still update the source.
  */
@@ -610,8 +656,8 @@ export async function queueReplayProjectionJobTxSql(
        SET revision = EXCLUDED.revision,
            reason = EXCLUDED.reason,
            updated_at = now()
-       WHERE page_projection_jobs.reason NOT LIKE 'segmented_projecting:%'
-         AND page_projection_jobs.reason NOT LIKE 'chunk_replacement_continuing:%'`,
+       WHERE split_part(page_projection_jobs.reason, ':', 1) NOT IN ('segmented_projecting', 'chunk_replacement_continuing')
+         AND NOT (page_projection_jobs.reason = 'chunk_replacement_deferred' AND page_projection_jobs.revision = EXCLUDED.revision)`,
     [sourceId, pageId, reason],
   );
   return true;

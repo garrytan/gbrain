@@ -17,7 +17,7 @@ import { JobEffectCheckpoint } from '../../src/core/work-lease/effect-checkpoint
 import { createFaultHarness } from '../../src/core/work-lease/fault-harness.ts';
 import { InjectedWorkFaultError, LeaseFencedError } from '../../src/core/work-lease/types.ts';
 import { MinionQueue } from '../../src/core/minions/queue.ts';
-import { proveExactReceiptBinding, proveReceiptDescribesReturnedRow, proveReceiptEvidenceIdentity } from '../helpers/revision-receipt-exact-binding.ts';
+import { proveExactReceiptBinding, proveReceiptDescribesReturnedRow, proveReceiptEvidenceIdentity, proveLocalCommandKeepsSourcesApart, proveReceiptRefusesWhatItCannotTie } from '../helpers/revision-receipt-exact-binding.ts';
 
 describe.skipIf(!hasDatabase)('T-PG-1: live Postgres revision receipts and monotonic work leases', () => {
   let engine: BrainEngine;
@@ -366,6 +366,95 @@ describe.skipIf(!hasDatabase)('T-PG-1: live Postgres revision receipts and monot
     expect(raced.generation.generation_seq).toBe(Number(clock!.v));
     expect(raced.verdict).toBe('fail_closed');
   });
+
+  test('live Postgres local command keeps sources apart, honours a limited caller, returns exact ids and says incomplete when it is', async () => {
+    await proveLocalCommandKeepsSourcesApart(engine, 'apart-pg');
+  });
+
+  test('live Postgres refuses a name or hold it cannot tie to one page, and replay keeps a rebuild already under way', async () => {
+    await proveReceiptRefusesWhatItCannotTie(engine, 'untied-pg');
+  });
+
+  test('live Postgres generation counts no write that is still uncommitted, and unrelated steady writes do not stop a receipt from passing', async () => {
+    const addPage = async (slug: string) => {
+      const [page] = await engine.executeRaw<{ id: number }>(
+        `INSERT INTO pages (source_id, slug, source_path, type, title, compiled_truth, content_hash, links_extracted_at)
+         VALUES ('default', $1, $1 || '.md', 'note', $1, $1, $2, now()) RETURNING id`,
+        [slug, createHash('sha256').update(slug).digest('hex')],
+      );
+      await engine.executeRaw(`INSERT INTO content_chunks (page_id, chunk_index, chunk_text, model, search_vector) VALUES ($1, 0, $2, 'model-a', to_tsvector('english', $2))`, [page!.id, slug]);
+      await engine.executeRaw(`UPDATE pages SET text_projection_revision = knowledge_revision WHERE id = $1`, [page!.id]);
+      return page!.id;
+    };
+    const pageId = await addPage('notes/pg-inflight');
+    const receipt = (min?: number) => buildRevisionReceipt(engine, {
+      source_id: 'default',
+      paths: ['notes/pg-inflight.md'],
+      expected_min_generation_seq: min,
+      embedding_enabled: false,
+      caller: { principals: ['owner:pg-test'], role: 'owner', remote: false },
+    });
+    const openWrite = async (end: 'commit' | 'rollback') => {
+      const [wrote, finish] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+      const done = engine.transaction(async (tx) => {
+        await tx.executeRaw(`UPDATE pages SET text_projection_revision = NULL WHERE id = $1`, [pageId]);
+        wrote.resolve();
+        await finish.promise;
+        if (end === 'rollback') throw new Error('rolled back');
+      }).catch((err: Error) => { if (err.message !== 'rolled back') throw err; });
+      await wrote.promise;
+      return async () => { finish.resolve(); await done; };
+    };
+
+    for (const end of ['rollback', 'commit'] as const) {
+      const before = (await receipt()).generation.generation_seq;
+      const finish = await openWrite(end);
+      let settled = false;
+      const pending = receipt(before + 1).then((r) => { settled = true; return r; });
+      await Bun.sleep(400);
+      expect([end, settled]).toEqual([end, false]);
+      await finish();
+      const after = await pending;
+      expect(after.generation.generation_seq).toBeGreaterThan(before);
+      expect([end, after.verdict]).toEqual([end, end === 'commit' ? 'incomplete' : 'pass']);
+    }
+    await engine.executeRaw(`UPDATE pages SET text_projection_revision = knowledge_revision WHERE id = $1`, [pageId]);
+
+    const outlasting = await openWrite('rollback');
+    try {
+      const unsettled = await receipt();
+      expect([unsettled.verdict, unsettled.checkpoint_coverage.complete, unsettled.paths[0]!.status]).toEqual(['incomplete', false, 'indexed']);
+    } finally {
+      await outlasting();
+    }
+
+    const unrelated = await Promise.all(['a', 'b', 'c'].map((n) => addPage(`notes/pg-busy-${n}`)));
+    let running = true;
+    let writes = 0;
+    const writers = unrelated.map(async (id, i) => {
+      await Bun.sleep(i * 40);
+      while (running) {
+        await engine.transaction(async (tx) => {
+          await tx.executeRaw(`UPDATE pages SET updated_at = now() WHERE id = $1`, [id]);
+          await tx.executeRaw(`SELECT pg_sleep(0.12)`);
+        });
+        writes += 1;
+      }
+    });
+    try {
+      await Bun.sleep(150);
+      for (let i = 0; i < 5; i += 1) {
+        const startedAt = Date.now();
+        const busy = await receipt();
+        expect([i, busy.verdict]).toEqual([i, 'pass']);
+        expect(Date.now() - startedAt).toBeLessThan(3_000);
+      }
+      expect(writes).toBeGreaterThan(0);
+    } finally {
+      running = false;
+      await Promise.all(writers);
+    }
+  }, 60_000);
 
   test('live Postgres replay refuses a page, queued job, new job or source another writer holds instead of waiting on it, and runs once it is free', async () => {
     const [page] = await engine.executeRaw<{ id: number }>(

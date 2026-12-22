@@ -26,11 +26,13 @@ import {
 import { buildRevisionReceipt } from '../src/core/receipts/sql-adapter.ts';
 import { planReplayActions, replayRevisionEffects } from '../src/core/receipts/replay-plan.ts';
 import { canonicalPageId, readSourceHoldsSql } from '../src/core/engine-sql/revision-receipt.ts';
-import { proveExactReceiptBinding, proveReceiptDescribesReturnedRow, proveReceiptEvidenceIdentity } from './helpers/revision-receipt-exact-binding.ts';
+import { proveExactReceiptBinding, proveReceiptDescribesReturnedRow, proveReceiptEvidenceIdentity, proveLocalCommandKeepsSourcesApart, proveReceiptRefusesWhatItCannotTie } from './helpers/revision-receipt-exact-binding.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { enforceReadTrustFloor, OP_READ_TRUST } from '../src/core/eligibility/registry.ts';
 import { withCallerAccess } from '../src/core/search/private-visibility.ts';
+import { dispatchToolCall } from '../src/mcp/dispatch.ts';
+import { addMember } from '../src/core/access/members.ts';
 import { MonotonicLease } from '../src/core/work-lease/monotonic-lease.ts';
 
 const HASH_1 = '1'.repeat(64);
@@ -1014,8 +1016,7 @@ describe('T-RC-2..5: live PGLite SQL adapter, deletion proof, unauthorized zero-
     expect(nonOwnerRes.scope.scope_filtered).toBe(true);
     expect(nonOwnerRes.paths[0]!.status).toBe('absent');
 
-    // 2b. Remote owner with write sourceId='default' and read-only federated allowedSources=['default','shared-ro']:
-    // read_only get_revision_receipt is permitted on 'shared-ro', while mutate replay_revision_effects(dry_run=false) MUST refuse!
+    // 2b. A remote owner is refused like any other remote caller, on a source it may read and on its own write source.
     const remoteOwnerCtx: OperationContext = {
       engine,
       config: { engine: 'pglite' } as GBrainConfig,
@@ -1028,8 +1029,9 @@ describe('T-RC-2..5: live PGLite SQL adapter, deletion proof, unauthorized zero-
     const ownerReadShared = await withCallerAccess({ identity: ['owner:u1'], owner: true }, () =>
       getOp.handler(remoteOwnerCtx, { source_id: 'shared-ro', revision: 'rev-shared-1', paths: ['notes/shared-awaiting.md'] }),
     ) as RevisionReceipt;
-    expect(ownerReadShared.scope.scope_filtered).toBe(false);
-    expect(ownerReadShared.verdict).toBe('incomplete');
+    expect(ownerReadShared.scope.scope_filtered).toBe(true);
+    expect(ownerReadShared.verdict).toBe('fail_closed');
+    expect(ownerReadShared.paths[0]!.status).toBe('absent');
 
     const ownerMutateShared = await withCallerAccess({ identity: ['owner:u1'], owner: true }, () =>
       replayOp.handler(remoteOwnerCtx, { source_id: 'shared-ro', revision: 'rev-shared-1', paths: ['notes/shared-awaiting.md'], dry_run: false }),
@@ -1177,7 +1179,7 @@ describe('T-RC-2..5: live PGLite SQL adapter, deletion proof, unauthorized zero-
     await engine.executeRaw(
       `INSERT INTO op_checkpoints (op, fingerprint, completed_keys)
        VALUES ('sync-hold', 'hold-oversize-1', $1::text::jsonb)`,
-      [JSON.stringify([{ source_id: 'default', incarnation: sourceIncarnation, path: 'assets/huge-file.md', code: 'over_size', meta: { reason: 'over_size' } }])],
+      [JSON.stringify([{ source_id: 'default', incarnation: sourceIncarnation, path: 'assets/huge-file.md', source_path: 'assets/huge-file.md', code: 'over_size', meta: { reason: 'over_size' } }])],
     );
     await engine.executeRaw(
       `INSERT INTO write_gate_holds (kind, source_id, slug, fingerprint, detector_version, tier, reason_families, payload, status)
@@ -1334,6 +1336,57 @@ describe('T-RC-2..5: live PGLite SQL adapter, deletion proof, unauthorized zero-
 
   test('T-RC-12: every claim describes the row the receipt returns, however it is batched, paged or raced', async () => {
     await proveReceiptDescribesReturnedRow(engine, 'returned-row-lite');
+  });
+
+  test('T-RC-13: a name or hold that cannot be tied to one page is refused, and replay keeps a rebuild already under way', async () => {
+    await proveReceiptRefusesWhatItCannotTie(engine, 'untied-lite');
+  });
+
+  test('T-RC-15: the local command keeps sources apart, honours a limited caller, returns exact ids and says incomplete when it is', async () => {
+    await proveLocalCommandKeepsSourcesApart(engine, 'apart-lite');
+  });
+
+  test('T-RC-14: every remote caller gets the redacted form, the brain owner included, over HTTP and over local stdio', async () => {
+    const restricted = 'notes/bob-only';
+    await engine.executeRaw(
+      `INSERT INTO pages (source_id, slug, source_path, type, title, compiled_truth, content_hash, frontmatter)
+       VALUES ('default', $1, $1 || '.md', 'note', 'Bob only', 'Readable by one member', $2, '{"readable_by":["member:bob-example"]}'::jsonb)`,
+      [restricted, HASH_1],
+    );
+    await engine.executeRaw(`DELETE FROM page_projection_jobs WHERE slug = $1`, [restricted]);
+    const [page] = await engine.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE slug = $1`, [restricted]);
+    const secrets = [`pg-${page!.id}`, HASH_1, restricted];
+    const parse = (r: { content: Array<{ text: string }> }) => JSON.parse(r.content[0]!.text);
+    const auth = { token: 'test-only', clientId: 'owner-client', principal: { kind: 'oauth_client', id: 'owner-client' }, scopes: ['read', 'write', 'admin'], sourceId: 'default', allowedSources: ['default'], member: { id: 'alice-example', groups: [] } } as unknown as NonNullable<OperationContext['auth']>;
+    await addMember(engine, 'alice-example');
+    await engine.setConfig('access.owner_member', 'alice-example');
+    await engine.setConfig('mcp.stdio_member', 'alice-example');
+    try {
+      for (const [transport, opts] of [
+        ['http', { remote: true, transport: 'http', sourceId: 'default', auth }],
+        ['stdio', { remote: true, transport: 'stdio', sourceId: 'default' }],
+        ['stdio --stdio-member', { remote: true, transport: 'stdio', sourceId: 'default', stdioMember: 'alice-example' }],
+      ] as const) {
+        const call = async (name: string, params: Record<string, unknown>) => parse(await dispatchToolCall(engine, name, params, opts as Parameters<typeof dispatchToolCall>[3]));
+        const whole = await call('get_revision_receipt', {});
+        expect([transport, whole.scope.caller_role, whole.verdict, whole.scope.scope_filtered, whole.paths]).toEqual([transport, 'owner', 'fail_closed', true, []]);
+        for (const secret of secrets) expect(JSON.stringify(whole)).not.toContain(secret);
+        const [known, unknown] = [await call('get_revision_receipt', { paths: [`${restricted}.md`] }), await call('get_revision_receipt', { paths: ['notes/never-existed.md'] })];
+        expect({ ...known.paths[0], path: '' }).toEqual({ ...unknown.paths[0], path: '' });
+        const replay = await call('replay_revision_effects', { paths: [`${restricted}.md`], dry_run: false });
+        expect([replay.refused, replay.refusal_reason, replay.planned_actions, replay.executed_count]).toEqual([true, 'receipt_fail_closed', [], 0]);
+      }
+      const unmarked = await buildRevisionReceipt(engine, {
+        source_id: 'default',
+        embedding_enabled: false,
+        caller: { principals: ['owner:local'], role: 'owner' } as unknown as Parameters<typeof buildRevisionReceipt>[1]['caller'],
+      });
+      expect([unmarked.verdict, unmarked.scope.scope_filtered]).toEqual(['fail_closed', true]);
+      expect(await engine.executeRaw(`SELECT reason FROM page_projection_jobs WHERE slug = $1`, [restricted])).toEqual([]);
+    } finally {
+      await engine.unsetConfig('access.owner_member');
+      await engine.unsetConfig('mcp.stdio_member');
+    }
   });
 
   test('T-RC-10: hold ids delivered as JS bigint keep neighbours above 2^53 distinct', async () => {

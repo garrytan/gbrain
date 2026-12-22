@@ -74,14 +74,6 @@ function resolveCallerContext(ctx: OperationContext, authorityMode: 'read_only' 
         ? [`client:${ctx.auth.clientId}`]
         : [`${role}:remote`];
 
-  const authorizedSet = new Set<string>();
-  if (authorityMode === 'read_only' && ctx.auth?.allowedSources) {
-    for (const s of ctx.auth.allowedSources) authorizedSet.add(s);
-  }
-  const boundSource = ctx.auth?.sourceId ?? ctx.sourceId;
-  if (boundSource) authorizedSet.add(boundSource);
-  const authorizedSourceIds = [...authorizedSet];
-
   return {
     principals,
     role,
@@ -89,7 +81,7 @@ function resolveCallerContext(ctx: OperationContext, authorityMode: 'read_only' 
     grant_epoch: ctx.auth?.grantRevision ?? 0,
     confidential_opt_in: false,
     authority_mode: authorityMode,
-    authorizedSourceIds,
+    authorizedSourceIds: [],
   };
 }
 
@@ -109,14 +101,14 @@ const get_revision_receipt: Operation = {
   mutating: false,
   idempotent: true,
   outputRedaction: 'no_stored_text',
-  description: 'Return an engine-neutral revision delivery receipt (gbrain.revision_receipt.v1) with per-path applied evidence, deletion clearance proofs, and fail-closed verdict. A path with status indexed proves only the text index; only embedding_complete with matched embed evidence proves embeddings.',
+  description: 'Return an engine-neutral revision delivery receipt (gbrain.revision_receipt.v1) with per-path applied evidence, deletion clearance proofs, and fail-closed verdict. A path with status indexed proves only the text index; only embedding_complete with matched embed evidence proves embeddings. Evidence is returned to the local gbrain command only: every MCP caller, the brain owner and local stdio included, gets a redacted fail_closed receipt.',
   scope: 'read',
   area: 'pages',
   cliHints: { name: 'revision-receipt' },
   params: {
     source_id: { type: 'string', description: 'Source id to inspect (default: active source).' },
     revision: { type: 'string', description: 'Requested revision token (default: HEAD).' },
-    paths: { type: 'array', items: { type: 'string' }, description: 'Optional list of source-relative paths or slugs to inspect.' },
+    paths: { type: 'array', items: { type: 'string' }, description: 'Optional list of source-relative paths or slugs to inspect. A name ending in a file extension is read as a path, matched exactly.' },
     write_request_id: { type: 'string', description: 'Optional write request id to bind into the receipt.' },
     expected_brain_id: { type: 'string', description: 'Optional brain_id assertion; mismatch forces fail_closed.' },
     expected_write_request_id: { type: 'string', description: 'Optional write_request_id assertion; mismatch forces fail_closed.' },
@@ -157,7 +149,7 @@ const replay_revision_effects: Operation = {
   idempotent: true,
   destructive: false,
   outputRedaction: 'no_stored_text',
-  description: 'Plan (dry_run=true default) or idempotently replay missing/stale derived effects for a revision under a monotonic work lease.',
+  description: 'Plan (dry_run=true default) or idempotently replay missing/stale derived effects for a revision under a monotonic work lease. Runs from the local gbrain command only: every MCP caller is refused with receipt_fail_closed.',
   scope: 'write',
   area: 'pages',
   cliHints: { name: 'replay-revision-effects' },

@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 367640,
-    "stdoutSha256": "d6bc66467fab74646037f7b737f96b7de4fb5a518b133fa7506292bc1b08c0e4",
+    "stdoutBytes": 367957,
+    "stdoutSha256": "511dda0e1e3fe88b758b89a543a17eeb8a06f14dcb494a2b8bfd465e6681eb42",
     "toolNames": [
       "remember",
       "entity",
@@ -11347,7 +11347,7 @@
         "scope": "write"
       },
       {
-        "description": "Return an engine-neutral revision delivery receipt (gbrain.revision_receipt.v1) with per-path applied evidence, deletion clearance proofs, and fail-closed verdict. A path with status indexed proves only the text index; only embedding_complete with matched embed evidence proves embeddings.",
+        "description": "Return an engine-neutral revision delivery receipt (gbrain.revision_receipt.v1) with per-path applied evidence, deletion clearance proofs, and fail-closed verdict. A path with status indexed proves only the text index; only embedding_complete with matched embed evidence proves embeddings. Evidence is returned to the local gbrain command only: every MCP caller, the brain owner and local stdio included, gets a redacted fail_closed receipt.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,
@@ -11392,7 +11392,7 @@
               "type": "number"
             },
             "paths": {
-              "description": "Optional list of source-relative paths or slugs to inspect.",
+              "description": "Optional list of source-relative paths or slugs to inspect. A name ending in a file extension is read as a path, matched exactly.",
               "items": {
                 "type": "string"
               },
@@ -11417,7 +11417,7 @@
         "scope": "read"
       },
       {
-        "description": "Plan (dry_run=true default) or idempotently replay missing/stale derived effects for a revision under a monotonic work lease.",
+        "description": "Plan (dry_run=true default) or idempotently replay missing/stale derived effects for a revision under a monotonic work lease. Runs from the local gbrain command only: every MCP caller is refused with receipt_fail_closed.",
         "idempotent": true,
         "local_only": false,
         "mutating": true,

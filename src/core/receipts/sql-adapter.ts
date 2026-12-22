@@ -25,6 +25,7 @@ import {
   readSourceReceiptMetaSql,
   readWriteRequestAndEffectsSql,
   type ChunkEvidenceRow,
+  type PageClock,
   type PagePurgeRow,
   type PageReceiptRow,
   type PersistenceEffectRow,
@@ -95,17 +96,13 @@ function defaultEffect(
   return { state, applied_version: ver, covered_revision: rev, updated_at: nowIso, error_code: null };
 }
 
-function isCallerSourceAuthorized(req: RevisionReceiptRequest): boolean {
-  if (!req.caller.remote && req.caller.role === 'owner') return true;
-  if (req.caller.authorizedSourceIds === undefined || req.caller.authorizedSourceIds === null) {
-    return req.caller.role === 'owner' || req.caller.role === 'service';
-  }
-  return req.caller.authorizedSourceIds.includes(req.source_id);
-}
-
-function isCallerPrivilegedOperator(req: RevisionReceiptRequest): boolean {
-  if (!req.caller.remote && req.caller.role === 'owner') return true;
-  return (req.caller.role === 'owner' || req.caller.role === 'service') && isCallerSourceAuthorized(req);
+/**
+ * Page names, ids and hashes go only to the trusted local command. A remote caller is refused whatever its role, the
+ * brain owner and local MCP over stdio included, because per-page read rules are not applied here.
+ */
+function isCallerPrivilegedOperator({ caller, source_id }: RevisionReceiptRequest): boolean {
+  if (caller.remote !== false) return false;
+  return caller.role === 'owner' || (caller.role === 'service' && (caller.authorizedSourceIds?.includes(source_id) ?? true));
 }
 
 function parseCursorOffset(cursor: string | null | undefined): { offset: number; invalid: boolean } {
@@ -607,7 +604,7 @@ function buildHoldIndex(holdsRaw: SyncHoldRecordRow[]): HoldIndex {
     for (const pid of hold.page_ids) if (!idx.byPageId.has(pid)) idx.byPageId.set(pid, entry);
     if (hold.match_name === 'never') continue;
     const slug = hold.slug ? normalizeSlug(hold.slug) : pathToSlug(path);
-    for (const key of [path, ...[slug, ...hold.reached_slugs].flatMap((name) => [name, `${name}.md`])]) {
+    for (const key of [path, ...hold.other_paths.map(normalizePath), ...[slug, ...hold.reached_slugs].flatMap((name) => [name, `${name}.md`])]) {
       if (!idx.byNameWithoutPage.has(key)) idx.byNameWithoutPage.set(key, entry);
       if (hold.match_name === 'always' && !idx.byName.has(key)) idx.byName.set(key, entry);
     }
@@ -706,11 +703,15 @@ interface ReceiptTarget {
   purgeSlug: string | null;
 }
 
+/** A last segment ending in an extension with a letter in it, so `v1.2` is still a slug. */
+const FILE_NAME = /\.(?=[a-z0-9]*[a-z])[a-z0-9]+$/i;
+
 /**
  * One target per requested path. The pages whose stored source_path is exactly that path answer for it, live before
- * tombstones. When no page is or was at the path, a request without `.md` names a slug, and exactly `<slug>.md` names a
- * page with no stored path, so a page elsewhere never stands in for the file that was asked about. A purge records only a
- * slug, so it answers for that slug or exactly `<slug>.md`, and never while a page row still holds the slug.
+ * tombstones. When no page is or was at the path, a request that is not a file name names a slug in any case, and a file
+ * name spelled exactly as a slug (less `.md`) names a page with no stored path, so a page elsewhere never stands in for
+ * the file that was asked about. A purge records only a slug, so it answers under the same spelling rule, and never while
+ * a page row still holds the slug.
  */
 function resolveRequestedTargets(requestedPaths: string[], pageRows: PageReceiptRow[]): ReceiptTarget[] {
   const byPath = new Map<string, PageReceiptRow[]>();
@@ -721,9 +722,10 @@ function resolveRequestedTargets(requestedPaths: string[], pageRows: PageReceipt
   }
   return requestedPaths.map((path) => {
     const slug = pathToSlug(path);
-    const isFile = path.endsWith('.md');
-    const name = normalizeSlug(path.replace(/\.md$/, ''));
-    const namesSlug = !isFile || path === `${name}.md`;
+    const isFile = FILE_NAME.test(path);
+    const stem = path.replace(/\.md$/, '');
+    const name = normalizeSlug(stem);
+    const namesSlug = !isFile || stem === name;
     const holder = bySlug.get(name);
     const named = !namesSlug || (isFile && holder?.source_path) ? undefined : holder;
     const rows = byPath.get(path) ?? (named ? [named] : []);
@@ -779,7 +781,7 @@ export interface ReceiptWithPages {
 
 /** Every read shares one snapshot, so a concurrent write can never pair one version's identity with another's evidence. */
 export async function buildReceiptWithPages(engine: BrainEngine, req: RevisionReceiptRequest): Promise<ReceiptWithPages> {
-  const pageClock = await readPageClockSql(engine);
+  const pageClock = isCallerPrivilegedOperator(req) ? await readPageClockSql(engine) : { seq: '0', settled: true };
   return engine.transaction(
     async (tx) => {
       await tx.beginSnapshotRead({ readOnly: true });
@@ -792,7 +794,7 @@ export async function buildReceiptWithPages(engine: BrainEngine, req: RevisionRe
 async function buildReceiptInSnapshot(
   engine: BrainEngine,
   req: RevisionReceiptRequest,
-  pageClock: string,
+  pageClock: PageClock,
 ): Promise<ReceiptWithPages> {
   const nowIso = new Date().toISOString();
   const requestedPaths = req.paths ?? [];
@@ -851,7 +853,7 @@ async function buildReceiptInSnapshot(
   const { offset, invalid: invalidCursor } = parseCursorOffset(req.cursor);
 
   const [genClock, holdsRaw, hasLoops, wreqLookup, purgedWithResidue, pagesQuery] = await Promise.all([
-    readGenerationClockSql(engine, req.source_id, pageClock),
+    readGenerationClockSql(engine, req.source_id, pageClock.seq),
     readSourceHoldsSql(engine, req.source_id, sourceMeta.incarnation),
     hasSourceOpenLoopsSql(engine, req.source_id),
     readWriteRequestAndEffectsSql(engine, req.source_id, req.write_request_id ?? req.expected_write_request_id ?? null),
@@ -1037,6 +1039,7 @@ async function buildReceiptInSnapshot(
       covered_through_revision: headRevision,
       git_published_rev: sourceMeta.last_commit ?? null,
       complete:
+        pageClock.settled &&
         revisionMatchesHead &&
         !counters.anyIndexPending &&
         !counters.anyEmbedPending &&

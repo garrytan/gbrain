@@ -1,6 +1,6 @@
 /**
- * MonotonicLease — fencing-token lease manager backed by gbrain_cycle_locks +
- * durable op_checkpoints('work-lease-epoch') epoch counter.
+ * MonotonicLease — fencing-token lease manager backed by the durable epoch,
+ * holder and expiry row it keeps per lease in op_checkpoints('work-lease-epoch').
  */
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
