@@ -20,12 +20,13 @@ State (and what refresh does about it):
   - "unchanged-stale"      iff host_hash == recorded AND host_hash != src_hash
                            → operator unmodified, source moved → auto-updated (copied over)
   - "locally-modified"     iff host_hash != recorded AND host_hash != src_hash AND host exists
-                           → operator edited locally → default keep-mine; see below
-  - "host-deleted"         iff host file absent AND src exists
+                           → operator edited locally, or has their own file at a path a release
+                             adds → default keep-mine; see below
+  - "host-deleted"         iff host file absent AND src exists AND entry in the prior record
                            → left deleted, UNLESS --auto take-theirs (restores the file)
   - "source-deleted"       iff entry in the prior record but not in the current manifest
                            → left in place ("orphan"), UNLESS --auto take-theirs (removes it)
-  - "new-in-manifest"      iff entry in the manifest but not in the prior record
+  - "new-in-manifest"      iff host file absent AND entry in the manifest but not in the prior record
                            → auto-installed (copied in)
 ```
 
@@ -35,7 +36,7 @@ A path-mapping renames table in the manifest (`renames: [{from, to}]`, not yet s
 
 ## The "locally-modified" decision
 
-- **keep-mine** (the default) — leave the host file untouched. The recorded `sha256` in `.gbrain-source.json` is re-baselined to the current host hash, so future refreshes won't re-flag this file until either side changes again.
+- **keep-mine** (the default) — leave the host file untouched. The recorded `sha256` in `.gbrain-source.json` stays as it was and is never the hash of your edit, so every later refresh sees the edit, lists the file and keeps it. A file of your own that gbrain never wrote gets no entry.
 - **take-theirs** (`--auto take-theirs`) — copy the gbrain reference over the host file. The recorded SHA becomes the new src_hash.
 
 There is no `merge` option and no diff output. To hand-merge: run `--dry-run` to find locally-modified files, diff them yourself against the gbrain-side reference (the `src` path printed per file), merge in your editor, then re-run `--refresh`.
@@ -48,7 +49,13 @@ There is no `merge` option and no diff output. To hand-merge: run `--dry-run` to
 {"ts": "2026-05-17T12:34:56Z", "event": "preserved_local", "src": "code/server.mjs", "target": "services/voice-agent/code/server.mjs", "decision": "keep-mine"}
 ```
 
-The journal is an **audit log only** — grep it to see which files were touched by which refresh and why. It is never read back by `--refresh` (every run re-classifies from scratch), it is not rotated, and it is ignored by the scan itself (host-only metadata, not a managed file). Delete or truncate it whenever you like.
+The journal is an **audit log only** — grep it to see which files were touched by which refresh and why. `--refresh` reads it back in one case only, described below. It is not rotated, and it is ignored by the scan itself (host-only metadata, not a managed file). Once `.gbrain-source.json` has `"record_format": 2` you can delete or truncate it whenever you like.
+
+### Records written by older releases
+
+Releases up to 0.60.881.0 recorded a kept edit under the edit's own hash, so the next refresh replaced the edit. They also dropped a file you had deleted from the record. The first refresh with a newer gbrain repairs such a record from the journal before it copies anything: a kept edit gets an empty `sha256` and stays yours, and a deleted file stays deleted.
+
+If the journal is gone, a kept edit can't be told from an old copy. That one refresh first copies every file it updates to `<target-repo>/services/voice-agent/.gbrain-source.backup/` and says so. Compare the files there with yours, then delete the folder.
 
 ## CLI surface
 

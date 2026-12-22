@@ -208,11 +208,10 @@ describe('refreshRecipeIntoHostRepo — D3-A refresh mode', () => {
     expect(result.applied).toBe(0); // no writes; keep-mine is the default
     // Local edit should still be present.
     expect(readFileSync(modPath, 'utf8')).toBe(modContent);
-    // Manifest's recorded SHA should now match the operator's edit so future refreshes don't re-flag.
+    // The file stays in the record; test/integrations-refresh-keeps-edits.test.ts pins what the record says.
     const manifest = JSON.parse(readFileSync(join(scratch, 'services/voice-agent/.gbrain-source.json'), 'utf8'));
     const entry = manifest.files.find((f: { target: string; sha256: string }) => f.target === 'services/voice-agent/code/server.mjs');
     expect(entry).toBeDefined();
-    // The recorded SHA should be the new (operator-edited) hash, not the original gbrain SHA.
   });
 
   it('--auto take-theirs overwrites locally-modified files', async () => {
