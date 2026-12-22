@@ -101,7 +101,7 @@ import {
 } from '../core/context/session-start-output.ts';
 import { claudeCodePressure } from '../core/context/pressure.ts';
 import { readManifest, readReceipt, readReceiptState, type InstallReceipt } from '../core/bootstrap/format.ts';
-import { SESSION_LOGIN_ARGV, SESSION_LOGIN_ENV, cloudPushRepoKey, initializedWorkspaceAbove, parseSessionLogin, readCloudPushPermissions, sameLogin } from '../core/bootstrap/cloud-push.ts';
+import { cloudPushRepoKey, cloudSessionLogin, initializedWorkspaceAbove, readCloudPushPermissions, sameLogin } from '../core/bootstrap/cloud-push.ts';
 import { shellQuote } from '../core/shell-quote.ts';
 import { githubOwnerRepoString } from '../core/repo-visibility.ts';
 import { detectExecutionEnvironment } from '../core/execution-env.ts';
@@ -770,14 +770,14 @@ const HOOK_GIT_TIMEOUT_MS = 1000;
  * null on any failure (missing binary, non-zero exit, timeout). Explicit `env`:
  * git must see the cwd-.env quarantine (env-trust.ts), not Bun's startup snapshot.
  */
-function tryExecAsync(bin: string, args: string[], timeoutMs = HOOK_GIT_TIMEOUT_MS, env: Record<string, string> = {}): Promise<string | null> {
+function tryExecAsync(bin: string, args: string[], timeoutMs = HOOK_GIT_TIMEOUT_MS): Promise<string | null> {
   return new Promise((resolve) => {
     try {
       execFile(
         bin,
         // #8427: a checkout's .git/config core.fsmonitor names a command that `git status` runs; a hook probe never runs it.
         bin === 'git' ? ['-c', 'core.fsmonitor=false', ...args] : args,
-        { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, env: gitChildEnv(env) },
+        { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, env: gitChildEnv() },
         (err, stdout) => resolve(err ? null : stdout.toString().trim()),
       );
     } catch {
@@ -828,8 +828,7 @@ async function attachFromCloudPermission(ws: string, loginTimeoutMs: number): Pr
     const repo = cloudPushRepoKey((await tryExecAsync('git', ['-C', root, 'remote', 'get-url', 'origin'])) ?? '');
     const forRepo = permissions.filter((p) => p.repo === repo);
     if (forRepo.length === 0) return;
-    const [bin, ...args] = SESSION_LOGIN_ARGV;
-    const login = parseSessionLogin(await tryExecAsync(bin!, args, loginTimeoutMs, SESSION_LOGIN_ENV));
+    const login = await cloudSessionLogin(loginTimeoutMs);
     if (!login || !forRepo.some((p) => sameLogin(p.user, login))) return;
     const { attachWorkspace } = await import('../core/bootstrap/attach.ts');
     attachWorkspace(root, { gbrainHomeDir: home, createdBy: 'cloud-allow-push' });

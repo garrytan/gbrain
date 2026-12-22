@@ -10,7 +10,9 @@
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { gitChildEnv } from '../git-env.ts';
 import { shellQuote } from '../shell-quote.ts';
+import { execFile } from '../spawn.ts';
 import { parseGithubOwnerRepo } from '../repo-visibility.ts';
 import { readManifest } from './format.ts';
 
@@ -63,20 +65,28 @@ export function sameLogin(a: string, b: string): boolean {
   return a.toLowerCase() === b.toLowerCase();
 }
 
-export const SESSION_LOGIN_ARGV: readonly string[] = ['gh', 'api', 'user', '--hostname', 'github.com'];
 /**
- * The placeholder the sandbox's GitHub proxy replaces with the credentials of the person whose session it is. Always set
- * for this one question: a token in the environment's own variables is the same for everyone who uses the environment.
+ * The GitHub login of the person whose cloud session this is, or null when GitHub does not say. The sandbox's GitHub proxy
+ * replaces the placeholder token with that person's credentials. It is always set for this one question: a token in the
+ * environment's own variables is the same for everyone who uses the environment.
  */
-export const SESSION_LOGIN_ENV: Readonly<Record<string, string>> = { GH_TOKEN: 'proxy-injected' };
-
-export function parseSessionLogin(stdout: string | null): string | null {
-  try {
-    const login = (JSON.parse(stdout ?? '') as { login?: unknown }).login;
-    return typeof login === 'string' && GITHUB_LOGIN_RE.test(login) ? login : null;
-  } catch {
-    return null;
-  }
+export function cloudSessionLogin(timeoutMs: number): Promise<string | null> {
+  return new Promise((resolve) => {
+    try {
+      execFile('gh', ['api', 'user', '--hostname', 'github.com'],
+        { timeout: timeoutMs, env: gitChildEnv({ GH_TOKEN: 'proxy-injected' }) },
+        (err, stdout) => {
+          try {
+            const login = err ? null : (JSON.parse(stdout.toString()) as { login?: unknown }).login;
+            resolve(typeof login === 'string' && GITHUB_LOGIN_RE.test(login) ? login : null);
+          } catch {
+            resolve(null);
+          }
+        });
+    } catch {
+      resolve(null);
+    }
+  });
 }
 
 /** The initialized agent workspace `dir` is in, found from files alone: git must not run in a checkout nobody vouched for (#8427). */

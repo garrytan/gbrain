@@ -114,11 +114,9 @@ import { verifyWorkspace, resolveVerifySourceId, deriveWorkspaceSourceId } from 
 import { auditWritebackContract, repairWritebackContract } from '../core/bootstrap/contract.ts';
 import {
   GITHUB_LOGIN_RE,
-  SESSION_LOGIN_ARGV,
-  SESSION_LOGIN_ENV,
   cloudPushRepoKey,
   cloudPushSetupLine,
-  parseSessionLogin,
+  cloudSessionLogin,
   recordCloudPushPermission,
 } from '../core/bootstrap/cloud-push.ts';
 import { INSTALL_PIN } from '../core/install-ref.ts';
@@ -1725,17 +1723,14 @@ async function runVerify(ws: string, rest: string[], home: string): Promise<numb
 }
 
 /** #13412: the receipt is gone with this machine, so say how the next cloud session gets to push. */
-async function printCloudPushAdvice(repoUrl: string | undefined, runner: ExecRunner): Promise<void> {
+async function printCloudPushAdvice(repoUrl: string | undefined): Promise<void> {
   if (detectExecutionEnvironment() !== 'cloud-sandbox') return;
   if (!repoUrl) {
     console.log('\nNothing is pushed yet: the workspace has no origin. Add the user\'s private repository as origin, then run `gbrain bootstrap attach` again.');
     return;
   }
   const repo = cloudPushRepoKey(repoUrl);
-  const res = repo
-    ? await Promise.race([runner([...SESSION_LOGIN_ARGV], { env: { ...SESSION_LOGIN_ENV } }), new Promise<null>((r) => { setTimeout(() => r(null), 10_000).unref(); })])
-    : null;
-  const user = res?.code === 0 ? parseSessionLogin(res.stdout) : null;
+  const user = repo ? await cloudSessionLogin(10_000) : null;
   if (!repo || !user) {
     const why = !repo ? 'its origin URL contains credentials' : 'GitHub did not say whose session this is';
     console.log(`\nThis session pushes. The next one starts on an empty machine, and permission cannot be saved because ${why}: run \`gbrain bootstrap attach\` at the start of every cloud session.`);
@@ -1749,7 +1744,7 @@ async function printCloudPushAdvice(repoUrl: string | undefined, runner: ExecRun
   );
 }
 
-async function runAttach(ws: string, rest: string[], home: string, runner: ExecRunner): Promise<number> {
+async function runAttach(ws: string, rest: string[], home: string): Promise<number> {
   const harness = (flagValue(rest, '--harness') as Harness | undefined) ?? detectHarness() ?? 'claude-code';
   return withLock(ws, async () => {
     const res = attachWorkspace(ws, { harness, gbrainHomeDir: home, createdBy: `gbrain@${VERSION}` });
@@ -1767,7 +1762,7 @@ async function runAttach(ws: string, rest: string[], home: string, runner: ExecR
       console.log(`  ${i + 1}. ${s.description}`);
       console.log(`     → ${commands[s.kind] ?? ''}`);
     });
-    await printCloudPushAdvice(res.receipt.repo_url, runner);
+    await printCloudPushAdvice(res.receipt.repo_url);
     return 0;
   });
 }
@@ -2173,7 +2168,7 @@ export async function runBootstrap(args: string[], opts: RunBootstrapOpts = {}):
         code = await runVerify(ws, rest, home);
         break;
       case 'attach':
-        code = await runAttach(ws, rest, home, runner);
+        code = await runAttach(ws, rest, home);
         break;
       case 'uninstall':
         code = await runUninstall(ws, rest, home, runner);
