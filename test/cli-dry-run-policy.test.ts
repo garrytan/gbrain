@@ -10,10 +10,10 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DRY_RUN_PREVIEWS, dryRunRefusal, previewsDryRun } from '../src/cli/dry-run-policy.ts';
+import { DRY_RUN_PREVIEWS, SCANNED_VALUE_FLAGS, dryRunRefusal, hoistDryRun, previewsDryRun } from '../src/cli/dry-run-policy.ts';
 import { routeCommand } from '../src/cli/command-route.ts';
 import { validateCommandFlags } from '../src/cli/flag-validation.ts';
 import { runSources } from '../src/commands/sources.ts';
@@ -44,7 +44,7 @@ describe('the preview table', () => {
     'bootstrap attach --dry-run', 'bootstrap harness --dry-run', 'auth revoke ci-example --dry-run', 'auth create ci-example --dry-run', 'auth revoke-client x --dry-run',
     'auth set-min-trust x own --dry-run', 'auth permissions x set-takes-holders world --dry-run', 'auth register-client x --dry-run', 'auth local-writer list --dry-run',
     'config unset together_api_key --dry-run', 'config set k v --dry-run', 'frontmatter install-hook --dry-run', 'db-repair --yes --dry-run', 'db-repair -y --dry-run',
-    'autopilot --uninstall --dry-run', 'autopilot pause --dry-run', 'autopilot resume --dry-run', 'autopilot --dry-run', 'maintain --unschedule --dry-run',
+    'autopilot --uninstall --dry-run', 'autopilot uninstall --install --dry-run', 'autopilot resume --install --dry-run', 'autopilot --repo install --dry-run', 'calibration --undo-wave --dry-run --regenerate', 'autopilot pause --dry-run', 'reindex --synopsis --yes --dry-run', 'reindex --segmented --apply --dry-run', 'autopilot resume --dry-run', 'autopilot --dry-run', 'maintain --unschedule --dry-run',
     'maintain --purge --yes --expect H --dry-run', 'connectors auth chatgpt --dry-run', 'connectors logout chatgpt --dry-run', 'jobs supervisor --dry-run', 'jobs cancel 7 --dry-run',
     'jobs work --dry-run', 'git guard --install --dry-run', 'git --path /tmp/x guard --dry-run', 'git --path commit-push guard --install --dry-run', 'git redact-unpushed --apply --dry-run', 'skillpack pin x --dry-run',
     'skillpack unpin x --dry-run', 'skillpack restore x --dry-run', 'skillpack registry x --dry-run', 'sources default notes --dry-run', 'sources rename a b --dry-run',
@@ -61,7 +61,7 @@ describe('the preview table', () => {
   });
 
   test.each([
-    'auth rescope --client x --dry-run', 'auth local-writer register cli --dry-run', 'bootstrap harness --remove --dry-run', 'autopilot --install --dry-run', 'config set k v',
+    'auth rescope --client x --dry-run', 'auth local-writer register cli --dry-run', 'bootstrap harness --remove --dry-run', 'autopilot --install --dry-run', 'autopilot install --dry-run', 'reindex --synopsis --dry-run', 'reindex --segmented --dry-run', 'reindex --aliases --dry-run', 'migrate --to pglite --dry-run', 'calibration --undo-wave w1 --dry-run', 'config set k v',
     'db-repair --dry-run', 'dream --dry-run', 'dream retriage --dry-run', 'embed notes/a --dry-run', 'embed --stale --dry-run', 'extract links --source db --dry-run',
     'extract --stale --dry-run', 'doctor --fix --dry-run', 'doctor --remediate --dry-run', 'forget 42 --purge --dry-run', 'git commit-push --dry-run', 'git --path /tmp/x commit-push --dry-run', 'git --path scan commit-push --dry-run',
     'jobs prune --dry-run', 'jobs cancel --select stale --dry-run', 'maintain --dry-run', 'maintain --schedule --dry-run', 'mcp expose --dry-run', 'migrate --to postgres --dry-run',
@@ -77,7 +77,30 @@ describe('the preview table', () => {
     expect(refused('auth revoke x --dry-run false')).not.toBeNull();
     expect(refused('auth revoke x -- --dry-run')).not.toBeNull();
     expect(refused('agent run -- explain --dry-run')).toBeNull();
-    expect(refused('git commit-push -m x -- --dry_run')).toBeNull();
+    expect(refused('google exec --account a@example.com -- gwscli drive --dry-run')).toBeNull();
+  });
+
+  test('a flag that stands only after -- refuses, because handlers disagree on whether they read it there', () => {
+    for (const line of ['files clean notes --yes -- --dry-run', 'bootstrap uninstall --delete-brain --yes -- --dry_run', 'post-upgrade -- --dry-run', 'git commit-push -m x -- notes.md --dry-run']) {
+      expect(refused(line)?.suggestion).toBe('Move --dry-run before the --.');
+    }
+    expect(refused('files clean notes --dry-run -- x')).toBeNull();
+  });
+
+  test('--dry-run never becomes the value of the flag before it', () => {
+    const hoisted = (line: string) => hoistDryRun(line.split(' ')).join(' ');
+    expect(hoisted('commit-push -m --dry-run -- notes.md')).toBe('commit-push --dry-run -m -- notes.md');
+    expect(hoisted('my-skill --held-out --dry-run --bootstrap-from-skill')).toBe('my-skill --dry-run --held-out --bootstrap-from-skill');
+    expect(hoisted('-m --dry-run commit-push')).toBe('--dry-run -m commit-push');
+    for (const line of ['commit-push -m x --dry-run -- a.md', '--dry-run --stale', 'run -- x --dry-run', 'people/alice-example --dry-run', '--source=a --dry-run']) expect(hoisted(line)).toBe(line);
+  });
+
+  test('the value flags of git and autopilot are the ones their parsers take', () => {
+    const git = readFileSync(join(import.meta.dir, '../src/commands/git.ts'), 'utf8');
+    const taken = [...git.matchAll(/^    else if \((.*)\) .*take\(/gm)].flatMap(m => [...m[1]!.matchAll(/a === '([^']+)'/g)].map(f => f[1]!));
+    expect([...SCANNED_VALUE_FLAGS.git!].sort()).toEqual(taken.sort());
+    const autopilot = readFileSync(join(import.meta.dir, '../src/commands/autopilot.ts'), 'utf8');
+    expect(autopilot).toContain(`const AUTOPILOT_VALUE_FLAGS = new Set([${SCANNED_VALUE_FLAGS.autopilot!.map(f => `'${f}'`).join(', ')}]);`);
   });
 
   test('--dry-run before the subcommand refuses and says where it goes', () => {
@@ -107,7 +130,7 @@ describe('the preview table', () => {
       if (!/^[a-z][a-z-]*$/.test(tokens[0] ?? '') || tokens.slice(0, 3).some(t => /[$,:.]|^input/.test(t)) || planned.some(p => text.startsWith(p))) continue;
       const routed = routeCommand(tokens[0]!, tokens.slice(1));
       checked++;
-      if (dryRunRefusal(routed.command, routed.subArgs)) wrong.push(text);
+      if (dryRunRefusal(routed.command, routed.subArgs) || dryRunRefusal(routed.command, hoistDryRun(routed.subArgs))) wrong.push(text);
     }
     expect(wrong).toEqual(['doctor --dry-run']); // docs/contracts/public-surface.json lists flags, not commands
     expect(checked).toBeGreaterThan(300);
@@ -137,7 +160,7 @@ describe('the reported commands change nothing', () => {
   const tokens = async () => (await cli('auth', 'list')).stdout;
   const refuses = async (...args: string[]) => {
     const r = await cli(...args);
-    expect({ args, exit: r.exitCode, said: /has no dry run, so nothing was run or changed/.test(r.stderr) }).toEqual({ args, exit: 2, said: true });
+    expect({ args, exit: r.exitCode, said: /, so nothing was run or changed/.test(r.stderr) }).toEqual({ args, exit: 2, said: true });
   };
 
   beforeAll(async () => {
@@ -178,6 +201,17 @@ describe('the reported commands change nothing', () => {
     expect(readFileSync(join(brain, 'config.json'), 'utf8')).toBe(config);
     expect(readdirSync(brain).sort()).toEqual(files);
     expect(existsSync(join(repo, '.githooks'))).toBe(false);
+  }, 180_000);
+
+  test('--dry-run after a -- deletes nothing, and as a missing commit message commits nothing', async () => {
+    const pointer = join(repo, 'example.redirect');
+    writeFileSync(pointer, 'moved_to: example\n');
+    await refuses('files', 'clean', repo, '--yes', '--', '--dry-run');
+    expect(existsSync(pointer)).toBe(true);
+    const r = await cli('git', 'commit-push', '--path', repo, '-m', '--dry-run', '--', 'example.redirect');
+    expect({ exit: r.exitCode, preview: /dry.run/i.test(r.stdout + r.stderr) }).toEqual({ exit: 0, preview: true });
+    expect(spawnSync('git', ['-C', repo, 'rev-parse', '--verify', 'HEAD'], { encoding: 'utf8' }).status).not.toBe(0);
+    rmSync(pointer);
   }, 180_000);
 
   test('the refusal comes before any database is opened, and is one JSON document under --json', async () => {

@@ -7,6 +7,8 @@ important: data-loss
 - `gbrain auth revoke <name> --dry-run` revoked the token, `gbrain auth create <name> --dry-run` created one, `gbrain config unset <key> --dry-run` removed the key, `gbrain bootstrap uninstall --delete-brain --yes --dry-run` deleted the brain folder, and `gbrain frontmatter install-hook --dry-run` installed the hook. Each of these, and every other command form that never read the flag, now stops with exit code 2 before it opens a file or a database, and the error says what to run instead.
 - One table decides which forms preview, and a form that is not in it refuses, so a new subcommand can no longer accept `--dry-run` and ignore it.
 - `--dry_run`, which was dropped without a word, is refused as a misspelling.
+- A `--dry-run` after a bare `--` is refused with advice to move it (`gbrain files clean <dir> --yes -- --dry-run` deleted files), and one that follows another flag is no longer taken as that flag's value (`gbrain git commit-push -m --dry-run -- notes.md` committed).
+- `gbrain reindex --synopsis --yes`, `gbrain reindex --segmented --apply` and `gbrain calibration --undo-wave … --regenerate` refuse `--dry-run`, which they never read. `gbrain autopilot install --dry-run` previews like `--install`.
 - `gbrain sources restore <id> --dry-run` refuses on a brain without managed writes, where it has no preview.
 
 <!-- behavior-change: dry_run_refused_without_preview_13431 -->
