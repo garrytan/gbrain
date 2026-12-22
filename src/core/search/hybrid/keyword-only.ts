@@ -289,7 +289,7 @@ export async function searchWithoutEmbeddings(
   const trace = opts?.explainTarget;
   // #12456: the identity lookups take the query alone, so they run beside the row stages and serve the any-word fill too.
   const identity = readIdentityLookups(req, lexical.exactLookupOpts);
-  identity.catch(() => {});
+  identity.catch(() => {}); // silent-read-ok: only covers an earlier stage throwing first; `await identity` still throws
   const noEmbedHopped = await keylessRowStages(req, lexical, identity, relationalList, postFusionOpts, [], temporalList);
   // System One S3 evidence gate (no-op when the slot is off), at the fused path's position.
   const noEmbedGated = await applyEvidenceGate(req.decide, query, noEmbedHopped);
@@ -426,7 +426,7 @@ export async function searchVectorFallback(
     fallbackResults = rrfFusionWeighted(fallbackLists, ctBoost, opts?.explain === true || trace !== undefined);
   }
   const identity = readIdentityLookups(req, exactLookupOpts); // #12456: beside the post-fusion stages, not after them
-  identity.catch(() => {});
+  identity.catch(() => {}); // silent-read-ok: only covers an earlier stage throwing first; `await identity` still throws
   if (fallbackResults.length > 0) {
     const generatedRead = readGeneratedPages(engine, fallbackResults);
     await runPostFusionStages(engine, fallbackResults, postFusionOpts, req.degraded);

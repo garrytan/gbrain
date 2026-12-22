@@ -236,7 +236,6 @@ src/commands/serve-http-admin-api.ts	execute_raw	5	GST-6165: /admin/api/stats co
 src/commands/serve-http-admin-api.ts	sql_template	8
 src/commands/serve-http-api-keys.ts	execute_raw	2
 src/commands/serve-http-clients.ts	execute_raw	1
-src/commands/serve-http-mcp.ts	execute_raw	6
 src/commands/serve-http-metrics.ts	execute_raw	2
 src/commands/serve-http-registration.ts	execute_raw	2
 src/commands/serve-http-registration.ts	sql_template	3
@@ -1308,3 +1307,4 @@ src/shadow/write-capture.ts	execute_raw	7	the write-comparison preimage copies t
 src/shadow/writer-hooks.ts	execute_raw	21	the maintainer-approved writer hooks on a Postgres primary while a Rust shadow runs: catalog reads of the brain's tables and triggers, CREATE/DROP TRIGGER, the hooks advisory lock and lock timeout inside each install, repair and removal transaction, the gap rows (a repair's, and the one a removal records), and the one-transaction replace of every hook with its server-version and effectiveness checks; trigger DDL has no typed engine method and Rust never holds these hooks
 src/shadow/writer-observations.ts	execute_raw	4	swap eligibility's writer observations live in the primary only while a Rust shadow follows it (Rust never holds them): one upsert per writing process after commit under a SET LOCAL lock timeout and statement timeout (two statements), and the eligibility read; the primary's own table by design
 src/core/foreign-database-guard.ts	execute_raw	1	#12629 foreign-database guard queries pg_class/pg_namespace/pg_depend via executeRaw before schema init
+src/mcp/request-log.ts	execute_raw	1	the six mcp_request_log inserts of serve-http-mcp.ts, moved behind one writer (#12456)
