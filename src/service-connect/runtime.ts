@@ -74,13 +74,13 @@ export function createServiceServer(who: Principal, deps: { vault?: CredentialVa
 
   /**
    * Run `use` on a connection that lives only as long as it does. The SDK gets no
-   * redirects and no GET stream, and nothing at all once the connection is closed:
-   * it would otherwise answer a service's pings with a key the owner has revoked.
+   * redirects and no GET stream, and after `use` it may only end the session: it
+   * would otherwise answer a service's pings with a key the owner has revoked.
    */
   async function connected<T>(service: GrantedService, secret: string, use: (client: Client, tools: Tool[]) => Promise<T>): Promise<T> {
-    let closed = false;
+    let open = true;
     const send = async (url: string | URL, init?: RequestInit): Promise<Response> => {
-      if (closed) throw new Error('connection closed');
+      if (!open && init?.method !== 'DELETE') throw new Error('connection closed');
       return init?.method === 'GET' ? new Response(null, { status: 405 }) : fetch(url, { ...init, redirect: 'error' });
     };
     const client = new Client({ name: 'gbrain-connect', version: VERSION });
@@ -104,8 +104,8 @@ export function createServiceServer(who: Principal, deps: { vault?: CredentialVa
       }
       return await use(client, tools);
     } finally {
+      open = false;
       if (transport.sessionId) await Promise.race([transport.terminateSession().catch(() => {}), Bun.sleep(GOODBYE_MS)]); // silent-read-ok: ending the session is a courtesy to the service
-      closed = true;
       await client.close().catch(() => {}); // silent-read-ok: the connection is finished either way
     }
   }

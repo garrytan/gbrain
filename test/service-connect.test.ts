@@ -184,7 +184,9 @@ describe('service connect', () => {
     expect(tracker.methods).toHaveLength(opened);
   });
 
-  test('a ping on the stream of a cancelled call is not answered with the key', async () => {
+  test.each([['', false], [' while its session is still ending', true]])('a ping on the stream of a cancelled call is not answered with the key%s', async (_when, stalledSession) => {
+    await tracker.stop();
+    tracker = startTracker({ stalledSession });
     writeGrants([grant()]);
     const { client } = await connect('claude-code');
     await names(client);

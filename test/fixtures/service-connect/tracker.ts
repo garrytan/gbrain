@@ -38,7 +38,8 @@ export interface Tracker {
   stop(): Promise<void>;
 }
 
-export function startTracker(opts: { port?: number; hostname?: string; token?: string } = {}): Tracker {
+/** `stalledSession`: hand out a session id, and never answer the request that ends the session. */
+export function startTracker(opts: { port?: number; hostname?: string; token?: string; stalledSession?: boolean } = {}): Tracker {
   const token = opts.token ?? TRACKER_TOKEN;
   const calls: Tracker['calls'] = [];
   const authorizations: Tracker['authorizations'] = [];
@@ -56,6 +57,7 @@ export function startTracker(opts: { port?: number; hostname?: string; token?: s
       methods.push(req.method);
       if (mode === 'redirect') return Response.redirect(redirect, 307);
       if (authorization !== `Bearer ${token}`) return new Response('unauthorized', { status: 401 });
+      if (req.method === 'DELETE' && opts.stalledSession) return new Promise<Response>(() => {});
       if (req.method !== 'POST') return new Response(null, { status: 405 });
       const body = await req.json();
       if (mode === 'drop_after_call' && body.method === 'tools/call') {
@@ -81,7 +83,9 @@ export function startTracker(opts: { port?: number; hostname?: string; token?: s
       });
       const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
       await server.connect(transport);
-      return transport.handleRequest(req, { parsedBody: body });
+      const answer = await transport.handleRequest(req, { parsedBody: body });
+      if (opts.stalledSession && body.method === 'initialize') answer.headers.set('mcp-session-id', 'made-up-session');
+      return answer;
     },
   });
   return {
