@@ -20,8 +20,8 @@ export function directDatabaseMismatchError(
     `GBRAIN_DIRECT_DATABASE_URL (${directTarget}) connects to a different database than database_url (${mainTarget})${extra}. ` +
       `Stopping before DDL or persistence writes split across two databases. ` +
       `Update or remove GBRAIN_DIRECT_DATABASE_URL in your shell environment, ~/.gbrain/env, and ~/.gbrain/.env, ` +
-      `restart gbrain serve / autopilot, then verify with gbrain engine status --probe.`,
-    'Update or unset GBRAIN_DIRECT_DATABASE_URL in your shell, ~/.gbrain/env, and ~/.gbrain/.env so both routes reach the same database, restart gbrain serve / autopilot, then run gbrain engine status --probe.',
+      `restart gbrain serve and autopilot; then verify with gbrain engine status --probe.`,
+    'Update or unset GBRAIN_DIRECT_DATABASE_URL in your shell, ~/.gbrain/env, and ~/.gbrain/.env so both routes reach the same database; restart gbrain serve and autopilot; then run gbrain engine status --probe.',
     {
       detail: `${directTarget} != ${mainTarget}`,
       docs: 'docs/guides/move-to-postgres.md#moving-between-postgres-servers',
@@ -34,7 +34,7 @@ export function directDatabaseMismatchError(
         user_message:
           `GBRAIN_DIRECT_DATABASE_URL (${directTarget}) points to a different database than database_url (${mainTarget}). ` +
           `Update or remove GBRAIN_DIRECT_DATABASE_URL in your shell environment, ~/.gbrain/env, and ~/.gbrain/.env, ` +
-          `then restart gbrain serve / autopilot and verify with gbrain engine status --probe.`,
+          `then restart gbrain serve and autopilot; verify with gbrain engine status --probe.`,
         verify: { argv: ['gbrain', 'doctor', '--only', 'connection', '--json'] },
       },
     },
