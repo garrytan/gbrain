@@ -194,6 +194,17 @@ describe('type nouns and entity names', () => {
     } });
   });
 
+  test('an entity-final type word before a marked passive remains part of the anchor', () => {
+    const r = parseRelationalPlan('Acme Company formerly advised by whom, which companies did they found?');
+    expect(r).toMatchObject({ kind: 'plan', plan: {
+      anchor: 'Acme Company',
+      hops: [
+        { linkTypes: ['advises'], toward: 'subject', status: 'ended' },
+        { linkTypes: ['founded'], toward: 'object' },
+      ],
+    } });
+  });
+
   test('a validated tense-marked passive licenses the preceding type noun', () => {
     const r = parseRelationalPlan('Who invested in the companies formerly advised by Alice Example?');
     expect(r).toMatchObject({ kind: 'plan', plan: {

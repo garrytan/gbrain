@@ -350,8 +350,8 @@ export function parseRelationalPlan(query: string, opts: { signatures?: ChainSig
       let passiveStart = i + 1;
       while (passiveStart <= i + TYPE_COMPLEMENT_WINDOW && tenseTok.has(passiveStart)) passiveStart++;
       while (passiveStart <= i + TYPE_COMPLEMENT_WINDOW && passiveStart < toks.length && DETERMINERS.has(toks[passiveStart].lower)) passiveStart++;
-      const followedByTensedPassive = passiveStart > i + 1 && passiveStart <= i + TYPE_COMPLEMENT_WINDOW && passiveAt.has(passiveStart);
-      const followedByOutRelation = PREPS.has(toks[i + 1]?.lower ?? '') && outRelationAfter[i] === true;
+      const followedByTensedPassive = startsCandidateRun && passiveStart > i + 1 && passiveStart <= i + TYPE_COMPLEMENT_WINDOW && passiveAt.has(passiveStart);
+      const followedByOutRelation = startsCandidateRun && PREPS.has(toks[i + 1]?.lower ?? '') && outRelationAfter[i] === true;
       const zeroRelativeType = startsCandidateRun && followedByActiveRelation && toks[i].text === l;
       if (!leading && !followedByRelative && !followedByRelation && !followedByTensedPassive && !followedByOutRelation && !zeroRelativeType) {
         leftover.push(i);
