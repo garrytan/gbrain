@@ -448,7 +448,7 @@ async function recordSliceCursor(tx: BrainEngine, row: WriteRequest, p: { syncOp
 
 /** The code-file branch of `prepareManagedSyncMutation`: `importCodeFile` with `prepare`, text embedding deferred to `embed --stale` (the image branch is `sync-image.ts`). */
 async function prepareManagedSyncCode(engine: BrainEngine, row: WriteRequest, p: { content: string; sourcePath: string; rawHash: string | null; lineEndingOnly?: boolean; companyApproval: boolean },
-  ctx: { snapshot: Snapshot | null; validate: (tx: BrainEngine) => Promise<void>; releaseHold: (tx: BrainEngine) => Promise<void>; recordProvenance: (tx: BrainEngine) => Promise<void>; clock?: ClaimPhaseClock;
+  ctx: { snapshot: Snapshot | null; validate: (tx: BrainEngine) => Promise<void>; releaseHold: (tx: BrainEngine) => Promise<void>; recordProvenance: (tx: BrainEngine) => Promise<void>; importProvenance: SyncImportProvenanceBase; clock?: ClaimPhaseClock;
     history?: VersionHistory; refuse: (code: RegistryCode, message: string, cause: string) => OperationError; contentRefusal: (refusal: ContentRefusal) => OperationError }): Promise<SyncPreparedMutation> {
   const { snapshot, validate, releaseHold, clock, refuse } = ctx;
   if (p.companyApproval) throw refuse('profile_incompatible', 'Company source approval permits only committed Markdown content.',
@@ -469,7 +469,7 @@ async function prepareManagedSyncCode(engine: BrainEngine, row: WriteRequest, p:
   if (ready.observedRevision !== (snapshot?.revision ?? null)) throw refuse('revision_conflict', 'The code page changed during preparation.',
     `Page ${row.slug} changed while this sync was being prepared.`);
   // Code hashes include chunker/grammar versions and unsealed projections still need work even when the canonical page holds the baseline.
-  return { observedRevision: ready.observedRevision, pageUnchanged: sameCanonicalImport(snapshot, ready.parsedPage),
+  return { observedRevision: ready.observedRevision, pageUnchanged: sameCanonicalImport(snapshot, ready.parsedPage), importProvenance: ctx.importProvenance,
     trust: await ownerImportTrust(engine, row, null, p.sourcePath),
     validate: async tx => { await validate(tx); await ready.validate(tx); },
     noop: ready.noop, deferEmbedding: true, apply: async tx => {
@@ -489,10 +489,15 @@ function syncFileProvenance(row: WriteRequest, p: SyncIntent, root: string, impo
   return async tx => {
     const final = await tx.readPageSnapshot(row.slug, { sourceId: row.source_id, includeDeleted: true });
     if (!final || final.page.deleted_at != null) return;
-    await recordSyncImportProvenance(tx, { source_id: row.source_id, incarnation: row.source_incarnation, page_id: Number(final.page.id), origin: p.sourcePath!,
-      raw_sha256: sha256(imported), ...(p.blobOid ? { blob_oid: p.blobOid } : {}), working: p.working === true, gbrain_version: VERSION, revision: final.revision,
-      ...(p.fullEpisode ? { full_episode: p.fullEpisode } : {}), parser: syncImportParserFor(p.sourcePath!, null), ...syncDiskProvenance(syncDiskBytes(root, p.path!, imported, p.rawHash), p.target) });
+    await recordSyncImportProvenance(tx, { ...syncFileProvenanceBase(row, p, imported), page_id: Number(final.page.id), revision: final.revision,
+      ...syncDiskProvenance(syncDiskBytes(root, p.path!, imported, p.rawHash), p.target) });
   };
+}
+
+/** #13279: the record without its page and disk half. A code import's preparation returns it, so a no-op waiver records what the publication would. */
+function syncFileProvenanceBase(row: WriteRequest, p: SyncIntent, imported: Buffer): SyncImportProvenanceBase {
+  return { source_id: row.source_id, incarnation: row.source_incarnation, origin: p.sourcePath!, raw_sha256: sha256(imported), ...(p.blobOid ? { blob_oid: p.blobOid } : {}),
+    working: p.working === true, gbrain_version: VERSION, ...(p.fullEpisode ? { full_episode: p.fullEpisode } : {}), parser: syncImportParserFor(p.sourcePath!, null) };
 }
 
 /**
@@ -724,7 +729,7 @@ function canonicalWritebackNeeded(row: WriteRequest, p: SyncIntent, pinned: stri
     `The canonical correction for ${row.slug} would overwrite newer working-tree bytes; preserve the local edit and commit it.`);
 }
 
-/** A managed-sync preparation; a Markdown import also carries the provenance its publication records, which a no-op waiver records instead. */
+/** A managed-sync preparation; a Markdown or code import also carries the provenance its publication records, which a no-op waiver records instead. */
 export type SyncPreparedMutation = PreparedMutation & { importProvenance?: SyncImportProvenanceBase;
   /** The import leaves the page as it is (only a canonical writeback of the file may remain); #6712 drift baseline check in sync-run.ts. */
   pageUnchanged?: boolean };
@@ -934,7 +939,7 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
         refuse: (code, message, cause) => syncPublicationRefusal(code, message, row, p, cause) });
   }
   if (isCodeFilePath(p.sourcePath)) return prepareManagedSyncCode(engine, row, { content: p.content, sourcePath: p.sourcePath, rawHash: p.rawHash, lineEndingOnly: p.lineEndingOnly, companyApproval: !!p.companyApproval },
-    { snapshot, validate, history, releaseHold, recordProvenance: syncFileProvenance(row, p, root, Buffer.from(p.content)), clock, refuse: (code, message, cause) => syncPublicationRefusal(code, message, row, p, cause), contentRefusal: refusal => syncContentRefusal(refusal, row, p) });
+    { snapshot, validate, history, releaseHold, recordProvenance: syncFileProvenance(row, p, root, Buffer.from(p.content)), importProvenance: syncFileProvenanceBase(row, p, Buffer.from(p.content)), clock, refuse: (code, message, cause) => syncPublicationRefusal(code, message, row, p, cause), contentRefusal: refusal => syncContentRefusal(refusal, row, p) });
   const schema = p.companyApproval?.schema;
   if (schema && p.processingOptions?.noSchemaPack) throw syncPublicationRefusal('profile_incompatible', 'Company source approval requires its pinned schema pack.', row,
     { ...p, processingOptions: { ...p.processingOptions!, noSchemaPack: false } },

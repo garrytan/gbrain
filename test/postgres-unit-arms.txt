@@ -1234,6 +1234,7 @@ test/sync-frontmatter-slug-conflict.test.ts
 test/sync-full-committed-progress-gbra133.test.ts
 test/sync-full-cursor-slices-6349.test.ts
 test/sync-full-sparse-symlink-preserve-13029.test.ts
+test/sync-full-unchanged-code-13279.test.ts
 test/sync-full-untracked-import-5459.test.ts
 test/sync-group-member-order.test.ts
 test/sync-handler-drain-6706.test.ts
