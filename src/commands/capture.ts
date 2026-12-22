@@ -56,8 +56,7 @@ import {
   explicitCaptureType,
   mergeCaptureFrontmatter,
 } from '../core/capture-content.ts';
-import { randomUUID } from 'node:crypto';
-import { parseMutationPrecondition } from '../core/persistence/preconditions.ts';
+import { newWriteRequestId, parseMutationPrecondition } from '../core/persistence/preconditions.ts';
 import { isWriteReceipt, type WriteReceipt } from '../core/persistence/types.ts';
 import { currentCliWriteWait } from '../core/persistence/write-wait.ts';
 import { maybeDelegateLocalOperation } from '../core/persistence/local-client.ts';
@@ -467,7 +466,7 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
   let requestId: string | undefined;
   try {
     const precondition = parseMutationPrecondition(parsed as unknown as Record<string, unknown>);
-    requestId = precondition.request_id ?? randomUUID();
+    requestId = precondition.request_id ?? newWriteRequestId();
     const params = captureParams(parsed, rawBody, { ...precondition, request_id: requestId }, isThinClient(cfg));
     let result: Record<string, unknown>;
     let meta: Record<string, unknown> | undefined;

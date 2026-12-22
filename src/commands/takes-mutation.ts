@@ -1,5 +1,4 @@
 /** One parser and one operation path for local, resident, and remote takes mutations (and `takes rebuild`). */
-import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
 import { getCliOptions } from '../core/cli-options.ts';
@@ -7,7 +6,7 @@ import { isThinClient, loadConfig, type GBrainConfig } from '../core/config.ts';
 import { OperationError, opError } from '../core/ops/contract.ts';
 import { readFix } from '../core/ops/op-fix.ts';
 import type { Action } from '../core/agent-output.ts';
-import { parseMutationPrecondition } from '../core/persistence/preconditions.ts';
+import { newWriteRequestId, parseMutationPrecondition } from '../core/persistence/preconditions.ts';
 import { isWriteReceipt } from '../core/persistence/types.ts';
 import { currentCliWriteWait } from '../core/persistence/write-wait.ts';
 import { maybeDelegateLocalOperation } from '../core/persistence/local-client.ts';
@@ -96,7 +95,7 @@ export function parseTakesMutation(args: string[]): { operation: `takes_${TakesM
     delete params.source;
   }
   Object.assign(params, parseMutationPrecondition(params));
-  params.request_id ??= randomUUID();
+  params.request_id ??= newWriteRequestId();
   return { operation: `takes_${sub}`, params, sourceId, json };
 }
 
@@ -181,7 +180,7 @@ export async function runTakesRebuild(engine: BrainEngine | (() => Promise<Brain
     const config = configOverride ?? loadConfig(), cli = getCliOptions();
     if (isThinClient(config)) throw invalid('takes rebuild runs only on the brain host.',
       'Run gbrain takes rebuild on the brain host; a remote connection cannot rebuild the takes index.');
-    const params: Record<string, unknown> = { slug, request_id: randomUUID() };
+    const params: Record<string, unknown> = { slug, request_id: newWriteRequestId() };
     const delegated = await maybeDelegateLocalOperation('takes_rebuild', params, config, {
       brain: cli.brain, source: sourceId ?? null, timeoutMs: cli.timeoutMs ?? undefined,
     });

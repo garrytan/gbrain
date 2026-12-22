@@ -257,7 +257,7 @@ function responseFrame(value: unknown): string {
 /** #12507: the listener is full, so this request was never read or never admitted. A bare close would read as a lost acknowledgment. */
 function listenerCapacity(requestId?: unknown): OperationError {
   return markNotAdmitted(opError('queue_capacity', 'The persistence listener is at capacity, so this request was not admitted.',
-    `The process that holds this brain is already running ${PERSISTENCE_IPC_MAX_CONNECTIONS} local requests. Nothing was read or written for this one: run it again in a few seconds with the same arguments${typeof requestId === 'string' ? ` and the same request_id (${requestId}); never allocate a replacement ID` : ''}.`,
+    `The process that holds this brain is already running ${PERSISTENCE_IPC_MAX_CONNECTIONS} local requests. This attempt read and wrote nothing: run it again in a few seconds with the same arguments${typeof requestId === 'string' ? ` and the same request_id (${requestId}); never allocate a replacement ID` : ''}.`,
     { detail: PERSISTENCE_LISTENER_CAPACITY, retryable: true }));
 }
 
@@ -569,7 +569,8 @@ function waitingAtMost(request: object, waitMs: number, leftMs: number): object 
   return { ...request, write_wait_ms: Math.min(waitMs, leftMs), ...(isWireWriteWaitMs(own) ? { params: { ...params, wait_ms: Math.min(own, leftMs) } } : {}) };
 }
 
-const refusedUnadmitted = (error: unknown): error is OperationError =>
+/** The listener refused this attempt for its own capacity, before the owner looked at the request. */
+export const refusedUnadmitted = (error: unknown): error is OperationError =>
   error instanceof OperationError && error.code === 'queue_capacity' && error.detail === PERSISTENCE_LISTENER_CAPACITY;
 
 /**

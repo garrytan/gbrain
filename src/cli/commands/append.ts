@@ -20,7 +20,7 @@
  */
 import { createReadStream, readFileSync, statSync } from 'node:fs';
 import { open } from 'node:fs/promises';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import type { BrainEngine } from '../../core/engine.ts';
 import type { CliDispatchContext } from '../command-table.ts';
@@ -28,6 +28,7 @@ import { isThinClient } from '../../core/config.ts';
 import { tryLoadConfig } from '../safe-config.ts';
 import { resolveCallerPath } from '../../core/caller-path.ts';
 import { getCliOptions } from '../../core/cli-options.ts';
+import { newWriteRequestId } from '../../core/persistence/preconditions.ts';
 import { currentCliWriteWait, replayWhilePending } from '../../core/persistence/write-wait.ts';
 import { RemoteMcpError } from '../../core/remote-mcp-error.ts';
 import { OperationError, opError } from '../../core/ops/contract.ts';
@@ -315,7 +316,7 @@ export async function run(args: string[], ctx: CliDispatchContext): Promise<void
   let parsed: AppendArgs;
   try { parsed = parseAppendArgs(args); } catch (error) { setCliExitVerdict(writeCliError(error, 'append')); return; }
   if (parsed.help) { console.log(HELP); return; }
-  const requestId = parsed.request_id ?? randomUUID();
+  const requestId = parsed.request_id ?? newWriteRequestId();
   let caller: PageWriteCaller | undefined;
   try {
     if (!parsed.slug) throw usageError("Missing required parameter 'slug' for 'gbrain append'.", 'Usage: gbrain append <slug> [--file PATH] (see `gbrain append --help`).');
@@ -449,7 +450,7 @@ export async function runPutFile(op: { name: string; cliHints?: { stdin?: string
     caller = pageWriteCaller(connect, source, { teardown: false });
     const result = await uploadPageBody(caller.call, {
       slug: params.slug, mode: typeof params.expected_revision === 'string' ? 'replace' : 'create',
-      request_id: typeof params.request_id === 'string' ? params.request_id : (params.request_id = randomUUID()),
+      request_id: typeof params.request_id === 'string' ? params.request_id : (params.request_id = newWriteRequestId()),
       ...(typeof params.expected_revision === 'string' ? { expected_revision: params.expected_revision } : {}),
     }, await fileUploadBody(resolvedPath), {
       transient: caller.transient,

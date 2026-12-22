@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { protocol, types, type PGlite, type Results, type Transaction } from '@electric-sql/pglite';
 import type { ReservedConnection } from './engine.ts';
-import { eventLoopTurns } from './pglite-event-loop.ts';
+import { eventLoopTurns, sharesEventLoop } from './pglite-event-loop.ts';
 
 type Field = { name: string; dataTypeID: number };
 type BackendMessage = { name: string; dataTypeIDs?: number[]; fields?: (Field | string | null)[]; text?: string };
@@ -98,6 +98,16 @@ export class PgliteReservationCallerTransactionError extends Error {
   }
 }
 
+/** Raised when a caller sends a bare BEGIN to the engine `gbrain serve` shares: other clients' statements run between its statements, so they would join, and roll back with, its transaction. */
+export class PgliteSharedTransactionError extends Error {
+  readonly code = 'pglite_shared_transaction';
+  constructor() {
+    super('PGLite: a transaction cannot be opened with a bare BEGIN on the engine gbrain serve shares between clients; another client\'s statement would run inside it. '
+      + 'Use engine.transaction() or withReservedConnection(), which keep other statements out until they end.');
+    this.name = 'PgliteSharedTransactionError';
+  }
+}
+
 /**
  * The PGlite 0.4 private members a reservation depends on. `_runExclusiveTransaction` is the mutex every
  * query, exec, sql and transaction call waits on; a PGlite upgrade that renames any of them must fail at
@@ -109,9 +119,7 @@ export const PGLITE_PRIVATE_MEMBERS = ['_checkReady', '_runExclusiveQuery', '_ru
 const BROKEN = Symbol('gbrain.pgliteReservationBroken');
 /** Marks a database whose transaction mutex already rechecks the broken state. */
 const GUARDED = Symbol('gbrain.pgliteBrokenRecheck');
-/** Raw transaction control sent outside a reservation and not settled yet: a turn before a caller's BEGIN would let another caller's statement queue behind it, inside that transaction. */
-const CONTROLLING = Symbol('gbrain.pgliteRawTransactionControl');
-type GuardedDatabase = ExclusiveDatabase & { [BROKEN]?: PgliteReservationCleanupError; [GUARDED]?: true; [CONTROLLING]?: number };
+type GuardedDatabase = ExclusiveDatabase & { [BROKEN]?: PgliteReservationCleanupError; [GUARDED]?: true };
 
 /**
  * Makes every caller that waits for the database's transaction mutex recheck the broken state once it
@@ -131,7 +139,7 @@ function recheckBrokenUnderMutex(db: GuardedDatabase, owner: object): void {
   if (db[GUARDED]) return;
   db[GUARDED] = true;
   const runExclusive = db._runExclusiveTransaction;
-  const nextTurn = eventLoopTurns(owner, () => db.isInTransaction() || (db[CONTROLLING] ?? 0) > 0);
+  const nextTurn = eventLoopTurns(owner, () => db.isInTransaction());
   db._runExclusiveTransaction = function <T>(this: ExclusiveDatabase, fn: () => Promise<T>): Promise<T> {
     return runExclusive.call(this, () => {
       const broken = db[BROKEN];
@@ -196,6 +204,12 @@ function isTransactionControl(sql: string): boolean {
 function endsTransaction(sql: string): boolean {
   const [first, next] = keywordAt(sql, 0);
   return TRANSACTION_END_KEYWORDS.has(first) || (first === 'PREPARE' && isPrepareTransaction(sql, next));
+}
+
+/** BEGIN or START TRANSACTION, after any leading trivia. */
+function startsTransaction(sql: string): boolean {
+  const [first] = keywordAt(sql, 0);
+  return first === 'BEGIN' || first === 'START';
 }
 
 type Execute = <R>(sql: string, params?: unknown[]) => Promise<R[]>;
@@ -280,7 +294,7 @@ export class PgliteStatementCache {
   private retired: string[] = [];
   private next = 0;
 
-  constructor(private readonly db: PGlite, private readonly capacity = 256, owner: object = db) {
+  constructor(private readonly db: PGlite, private readonly capacity = 256, private readonly owner: object = db) {
     recheckBrokenUnderMutex(db as GuardedDatabase, owner);
   }
 
@@ -296,18 +310,11 @@ export class PgliteStatementCache {
         return (...args: unknown[]) => {
           const refusal = this.refusal();
           if (refusal) return Promise.reject(refusal);
-          const run = () => (value as (...a: unknown[]) => unknown)(...args);
-          return (key === 'query' || key === 'exec') && isTransactionControl(String(args[0])) ? this.controlling(run) : run();
+          if ((key === 'query' || key === 'exec') && sharesEventLoop(this.owner) && startsTransaction(String(args[0]))) return Promise.reject(new PgliteSharedTransactionError());
+          return (value as (...a: unknown[]) => unknown)(...args);
         };
       },
     }) as T;
-  }
-
-  /** Holds back event-loop turns until this raw transaction control settles (CONTROLLING). */
-  private async controlling(run: () => unknown): Promise<unknown> {
-    const db = this.db as GuardedDatabase;
-    db[CONTROLLING] = (db[CONTROLLING] ?? 0) + 1;
-    try { return await run(); } finally { db[CONTROLLING]!--; }
   }
 
   /** The proxied handle's member: query/exec through the cache, everything else from the handle. */

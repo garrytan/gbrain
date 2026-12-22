@@ -1256,8 +1256,7 @@ export async function runForget(engine: BrainEngine | (() => Promise<BrainEngine
     ? args[requestIndex].slice('--request-id='.length) : args[requestIndex + 1];
   const sourceValue = sourceIndex < 0 ? undefined : args[sourceIndex].startsWith('--source=')
     ? args[sourceIndex].slice('--source='.length) : args[sourceIndex + 1];
-  const { parseWriteRequestId } = await import('../core/persistence/preconditions.ts');
-  const { randomUUID } = await import('node:crypto');
+  const { newWriteRequestId, parseWriteRequestId } = await import('../core/persistence/preconditions.ts');
   const { opError, operations } = await import('../core/operations.ts');
   const { reportPersistenceCliError } = await import('./persistence-delegate.ts');
   const json = args.includes('--json');
@@ -1271,7 +1270,7 @@ export async function runForget(engine: BrainEngine | (() => Promise<BrainEngine
       throw opError('invalid_params', '--source requires a source ID.', `Give --source the id of the source that holds fact ${id}, e.g. --source default, or omit it to use the default source.`,
         { fix: { argv: ['gbrain', 'sources', 'list', '--json'], consent: [], actor: 'agent', why: 'Lists the source ids, read-only.', requires_exclusive: false } });
     }
-    requestId = parseWriteRequestId(requestValue) ?? randomUUID();
+    requestId = parseWriteRequestId(requestValue) ?? newWriteRequestId();
   } catch (error) {
     if (await reportPersistenceCliError(error, json)) return;
     throw error;

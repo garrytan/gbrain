@@ -14,23 +14,25 @@ type Shareable = { [SHARED]?: true };
 /** `gbrain serve` only: a CLI command has no second caller to let in. Only PGLite reads the mark. */
 export function shareEventLoop(engine: object): void { (engineKey(engine) as Shareable)[SHARED] = true; }
 
+export function sharesEventLoop(owner: object): boolean { return (owner as Shareable)[SHARED] === true; }
+
 /**
  * The wait before one statement of `owner`, or undefined for none. Call it while holding PGlite's transaction mutex: a
- * wait before the mutex would let a later statement overtake a queued one. None while a caller's own BEGIN is waiting or
- * its transaction is open: that caller does not hold the mutex between statements, so a request let in here would run,
- * and roll back, inside that transaction.
+ * wait before the mutex would let a later statement overtake a queued one. None while a transaction is open outside the
+ * mutex: a request let in here would run, and roll back, inside it. A shared engine opens none (its handle refuses a raw
+ * BEGIN), so this covers one that was already open when the engine was shared.
  */
-export function eventLoopTurns(owner: object, transactionAhead: () => boolean): () => Promise<void> | undefined {
+export function eventLoopTurns(owner: object, inTransaction: () => boolean): () => Promise<void> | undefined {
   let heldSince: number | undefined;
   return () => {
-    if (!(owner as Shareable)[SHARED]) return undefined;
+    if (!sharesEventLoop(owner)) return undefined;
     const now = performance.now();
     if (heldSince === undefined) {
       heldSince = now;
       setTimeout(() => { heldSince = undefined; }, 0).unref(); // the loop turned by itself: nothing is being starved
       return undefined;
     }
-    if (now - heldSince < EVENT_LOOP_HOLD_MS || transactionAhead()) return undefined;
+    if (now - heldSince < EVENT_LOOP_HOLD_MS || inTransaction()) return undefined;
     return new Promise(resolve => setTimeout(() => { heldSince = undefined; resolve(); }, 0));
   };
 }
