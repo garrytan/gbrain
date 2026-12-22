@@ -121,7 +121,7 @@ for (const kind of testBackends()) describe(`a busy Slack day (${kind})`, () => 
     const fake: FakeSlack = { teamId: 'TACME00001', users: { UALICE0001: { name: 'Alice Example' } }, calls: [], channels: [channel] };
     let now = NOW;
     /** One scheduled sync and the fact extraction it queues; returns the prompts that extraction sent. */
-    const sync = async ({ hold, ...options }: { noExtract?: boolean; hold?: boolean } = {}) => {
+    const sync = async ({ hold, ...options }: { noExtract?: boolean; hold?: boolean; full?: boolean } = {}) => {
       const sent = prompts.length;
       now += 1_800_000;
       const write = process.stderr.write;
@@ -916,6 +916,37 @@ for (const kind of testBackends()) describe(`a busy Slack day (${kind})`, () => 
     channel.messages.push(say(96, HIRED));
     await sync();
     expect(await active()).toEqual(expect.arrayContaining([EARLY, HIRED]));
+  });
+
+  for (const was of ['left the segments', 'was written before this release']) scenario(`managed: an unchanged day that ${was} keeps its facts through a full sync`, async () => {
+    const { id, channel, sync, active } = await slackBrain(true, { entityPage: true });
+    const stored = async () => (await engine.executeRaw<{ storage: string; text: string }>(`SELECT body_storage AS storage,compiled_truth AS text FROM pages WHERE source_id=$1 AND type='slack'`, [id]))[0]!;
+    channel.messages.push(say(0, EARLY), ...talk(1, 41));
+    if (was === 'left the segments') {
+      const long = 'The usual weekly numbers were read out. '.repeat(500);
+      channel.messages.push(...Array.from({ length: 54 }, (_, i) => say(i + 41, `${i}: ${long}`)), say(95, LATE));
+      await sync();
+      channel.messages.splice(41, 28);
+      await sync();
+      // A page leaves the segments at 512 KiB of body, its frontmatter not counted.
+      const [page0] = await engine.executeRaw<{ storage: string; bytes: string }>(`SELECT body_storage AS storage,body_bytes AS bytes FROM pages WHERE source_id=$1 AND type='slack'`, [id]);
+      expect(page0!.storage).toBe('segmented');
+      channel.messages[41]!.text = channel.messages[41]!.text!.slice(0, 512 * 1024 - 100 - Number(page0!.bytes));
+      await sync();
+      const page = await stored();
+      expect(page.storage).toBe('inline');
+      expect(Buffer.byteLength(page.text)).toBeGreaterThan(512 * 1024 - 300);
+    } else {
+      await sync();
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+      await engine.executeRaw(`UPDATE pages SET compiled_truth = replace(compiled_truth, '(UTC)', '(UTC) · **Messages:** 41') WHERE source_id=$1 AND type='slack'`, [id]);
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    }
+    const before = await stored(), facts = await active();
+    expect(facts).toContain(EARLY);
+    expect(await sync({ full: true, noExtract: true })).toEqual([]);
+    expect(await stored()).toEqual(before);
+    expect(await active()).toEqual(facts);
   });
 
   scenario('managed: a deleted day that comes back unchanged gets its facts back', async () => {

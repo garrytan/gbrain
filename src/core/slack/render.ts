@@ -19,6 +19,8 @@
 import { createHash } from 'node:crypto';
 import { dumpFrontmatterYaml } from '../data-frontmatter.ts';
 import { PAGE_INLINE_MAX_BYTES } from '../page-size-policy.ts';
+import { isSegmentedPage } from '../page-body/page-shape.ts';
+import type { Page } from '../types.ts';
 import { neutralizeOutsideText } from '../outside-content.ts';
 import { BUILTIN_PATTERNS } from '../conversation-parser/builtins.ts';
 import type { SlackAccount, SlackChannelInfo, SlackMessage, SlackSkippable, SlackUser } from './types.ts';
@@ -123,8 +125,8 @@ export interface SlackDayInput {
   users: Readonly<Record<string, SlackUser>>;
   privateOnly: boolean;
   skip: readonly SlackSkippable[];
-  /** The page is stored in segments and stays so; a page over 1 MiB always is. */
-  segmented?: boolean;
+  /** Prints the message count in the body; a page over 1 MiB always does (renderSlackDayOver). */
+  counted?: boolean;
 }
 
 /** Whether a message is left out of the page (T11 skips; Slack's own thread-join noise is never a turn). */
@@ -168,6 +170,16 @@ export function slackDayOnlyGrew(before: string, after: string): boolean {
   return current.length > old.length && old.every(message => (from = current.indexOf(message, from) + 1) > 0);
 }
 
+/**
+ * The day's page as an update of `stored`. The count is in the body while the stored page is in segments, and stays while
+ * it is the one already there: an unchanged day is then never an edit, also one that left the segments or predates this rule.
+ */
+export function renderSlackDayOver(stored: Page | null, input: SlackDayInput): string {
+  const counted = renderSlackDay({ ...input, counted: true });
+  const head = (page: string) => /^\*\*Channel:\*\* .*$/m.exec(page)?.[0];
+  return stored && (isSegmentedPage(stored) || head(stored.compiled_truth ?? '') === head(counted)) ? counted : renderSlackDay(input);
+}
+
 export function renderSlackDay(input: SlackDayInput): string {
   const { channel, day } = input;
   const isPrivate = input.privateOnly || channel.isPrivate;
@@ -200,7 +212,7 @@ export function renderSlackDay(input: SlackDayInput): string {
   const render = (counted: string) => `---\n${dumpFrontmatterYaml(frontmatter, { lineWidth: 1000 })}---\n\n${[`# #${inline(channel.name)} ${day}`, '',
     `**Channel:** #${inline(channel.name)} (${channel.id}) · **Day:** ${day} (${input.timezone})${counted}`, '', ...body].join('\n')}\n`;
   let page = render('');
-  if (input.segmented || Buffer.byteLength(page, 'utf8') > PAGE_INLINE_MAX_BYTES) page = render(` · **Messages:** ${count}`);
+  if (input.counted || Buffer.byteLength(page, 'utf8') > PAGE_INLINE_MAX_BYTES) page = render(` · **Messages:** ${count}`);
   const bytes = Buffer.byteLength(page, 'utf8');
   if (bytes > MAX_SLACK_PAGE_BYTES) throw new SlackPageTooLargeError(bytes);
   return page;

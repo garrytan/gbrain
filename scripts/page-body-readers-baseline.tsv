@@ -785,6 +785,7 @@ src/core/shared-skills/migration-export.ts	exportInventory	call:serializeMarkdow
 src/core/shared-skills/migration-export.ts	exportInventory	field	INLINE	
 src/core/shared-skills/migration-projection.ts	assertExportProjectionRoundtrip	field	INLINE	
 src/core/slack/day-facts.ts	planSlackDayFacts	field	INLINE	#13176: compares the stored day with its new text; a segmented page is never read here and counts as not only grown
+src/core/slack/render.ts	renderSlackDayOver	field	INLINE	only the header line of an inline page is read; a segmented page is recognised first
 src/core/slack/slack-source.ts	runSlackSyncInner	call:serializePageToMarkdown	INLINE	T23 private re-stamp republishes the stored day page; assertInlineBody refuses a segmented page first (the day is held), and Slack day pages are at most 2 MiB
 src/core/sweep.ts	runLinksTimelinePass	field	INLINE	inline arm; a segmented page streams its links (segment-links.ts) and timeline (bodyBlocks)
 src/core/sweep.ts	runMaintenanceSweep	sql	STREAM	LIKE over NULL never matches a segmented page (skip)
