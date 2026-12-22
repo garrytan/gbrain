@@ -11,12 +11,13 @@ import type { UncheckablePath } from '../commands/sync/uncheckable.ts';
 import { serr } from './console-prefix.ts';
 import type { BrainEngine } from './engine.ts';
 import { gitIgnoresDir } from './git-ignored-dir.ts';
-import { hardenedGitSync, indexMatchesHead } from './hardened-git.ts';
+import { hardenedGitSync, unbornHead } from './hardened-git.ts';
 import { sourceGitScope } from './markdown.ts';
 import { relativeEscapesRoot } from './path-confine.ts';
 import { pathToSlug, sanitizePathForDisplay } from './sync.ts';
 
 const GIT_LIMITS = { timeoutMs: 30_000, maxBytes: 1024 * 1024 };
+const LISTING_LIMITS = { timeoutMs: 60_000, maxBytes: 256 * 1024 * 1024 };
 const MACOS_VOLUME_FOLDERS = ['.Trashes', '.Spotlight-V100', '.fseventsd', '.DocumentRevisions-V100', '.TemporaryItems'];
 const WINDOWS_VOLUME_FOLDERS = ['System Volume Information', '$RECYCLE.BIN'];
 
@@ -57,14 +58,16 @@ export function isVolumeSystemFolder(root: string, relPath: string): boolean {
   return (byName || ['lost+found', ...MACOS_VOLUME_FOLDERS, ...WINDOWS_VOLUME_FOLDERS].includes(name) && volumeProbe.owned(directory)) && volumeProbe.root(parent);
 }
 
-/** Nothing in the index or HEAD lies at or below `relPath`; true too when `root` is in no Git repository. */
-function nothingCommitted(root: string, relPath: string): boolean {
-  if (sourceGitScope(root) === null) return true;
-  // Git folds the case of ASCII letters only, and a disk may spell an accent as one character or two, so any other letter matches anything.
-  const pattern = relPath.normalize('NFC').replace(/[*?[\]\\]/g, '\\$&').replace(/[^\x00-\x7f]+/g, '*');
-  const pathspecs = [`:(icase)${pattern}`, `:(icase)${pattern}/*`];
-  const staged = hardenedGitSync(root, ['ls-files', '-z', '--', ...pathspecs], GIT_LIMITS);
-  return staged.ok && staged.stdout.length === 0 && indexMatchesHead(root, pathspecs) === true;
+/** One spelling for a name in any letter case and accent form, wider than Git's own case folding, which knows only ASCII. */
+const folded = (path: string) => path.replace(/\\/g, '/').normalize('NFC').toUpperCase().toLowerCase().normalize('NFC');
+
+/** Every folded path in the index or HEAD below `root`, or null when Git cannot say; none when `root` is in no Git repository. */
+function committedPaths(root: string): string[] | null {
+  if (sourceGitScope(root) === null) return [];
+  const index = hardenedGitSync(root, ['ls-files', '-z'], LISTING_LIMITS), head = hardenedGitSync(root, ['ls-tree', '-r', '-z', 'HEAD'], LISTING_LIMITS);
+  if (!index.ok || !head.ok && !unbornHead(root)) return null;
+  const names = (listing: Buffer) => listing.toString('utf8').split('\0').filter(Boolean);
+  return [...names(index.stdout), ...(head.ok ? names(head.stdout).map(entry => entry.slice(entry.indexOf('\t') + 1)) : [])].map(folded);
 }
 
 /** Whether Git ignores `path`, or null when it cannot say. */
@@ -85,12 +88,14 @@ function importReadsIgnoreRules(root: string, scope: string): boolean {
  * (`scope`, or `root` itself) that Git ignores, because import then walks all of it. Says nothing about
  * pages already imported from it: a caller with a database asks `entriesThatMayHoldPages`.
  */
-export function pagelessReason(root: string, relPath: string, opts: { includeGitignored?: boolean; scope?: string } = {}): PagelessReason | null {
+export function pagelessReason(root: string, relPath: string, opts: { includeGitignored?: boolean; scope?: string } = {}, committed: () => string[] | null = () => committedPaths(root)): PagelessReason | null {
   const path = slashed(relPath);
   if (!path || path === '.') return null;
   const reason = isVolumeSystemFolder(root, path) ? 'volume system folder'
     : !opts.includeGitignored && ignoredByGit(root, path) === true && importReadsIgnoreRules(root, opts.scope || '.') ? 'ignored by Git' : null;
-  return reason && nothingCommitted(root, path) ? reason : null;
+  if (!reason) return null;
+  const names = committed(), folder = folded(path);
+  return names && !names.some(name => name === folder || name.startsWith(`${folder}/`)) ? reason : null;
 }
 
 export const isAccessRefusal = (code: string | undefined): boolean => code === 'EACCES' || code === 'EPERM';
@@ -109,8 +114,6 @@ export function skipUnreadablePageless(error: unknown, root: string, directory: 
   if (reason) noticeSkippedFolders(new Map([[path, reason]]));
   return reason !== null;
 }
-
-const folded = (path: string) => path.replace(/\\/g, '/').normalize('NFC').toLowerCase();
 
 /** Where `sourceRoot` lies below `root` ('' at it), or null when it lies elsewhere. */
 function scopeOf(root: string, sourceRoot: string | null): string | null {
@@ -171,10 +174,12 @@ export async function entriesThatMayHoldPages<T extends UncheckablePath>(engine:
   const root = resolve(opts.root);
   // A folder that lists but refuses its files reports each file; judge their folder once.
   const folderOf = (entry: T) => { const path = slashed(entry.path); return entry.isDir === true || !path.includes('/') ? path : path.slice(0, path.lastIndexOf('/')); };
+  let listed: string[] | null | undefined;
+  const committed = () => listed === undefined ? listed = committedPaths(root) : listed;
   const reasons = new Map<string, PagelessReason | null>();
   for (const entry of entries) {
     const folder = folderOf(entry);
-    if (!reasons.has(folder)) reasons.set(folder, isAccessRefusal(entry.code) && !isAbsolute(folder) ? pagelessReason(root, folder, opts) : null);
+    if (!reasons.has(folder)) reasons.set(folder, isAccessRefusal(entry.code) && !isAbsolute(folder) ? pagelessReason(root, folder, opts, committed) : null);
   }
   const pageless = new Map([...reasons].filter((entry): entry is [string, PagelessReason] => entry[1] !== null));
   if (pageless.size === 0) return [...entries];

@@ -298,16 +298,22 @@ for (const backend of testBackends()) {
       });
     }, 120_000);
 
-    testChmod('control: a committed page counts whatever the case or form of an accented folder name', async () => {
-      const b = await brain('équipe/\n[a]*/\n');
-      for (const folder of ['ÉQUIPE', '[A]*']) {
+    testChmod('control: a committed page counts whatever the case or accent form of its folder name, and no other page does', async () => {
+      const KELVIN = '\u212Ait'; // lower-cases to "kit"
+      const b = await brain('équipe/\nkit/\n数据库/\n');
+      for (const folder of ['ÉQUIPE', KELVIN]) {
         mkdirSync(join(b.repo, folder));
         writeFileSync(join(b.repo, folder, 'kickoff-example.md'), page('Kickoff Example', 'A synthetic note.'));
       }
-      git(b.repo, 'add', '-f', '--', 'ÉQUIPE', ':(literal)[A]*');
+      git(b.repo, 'add', '-f', '--', 'ÉQUIPE', KELVIN);
       git(b.repo, 'commit', '-qm', 'kickoff');
-      git(b.repo, 'rm', '-rq', '--cached', '--', 'ÉQUIPE');
-      for (const folder of ['équipe', 'équipe'.normalize('NFD')]) expect(pagelessReason(b.repo, folder)).toBeNull();
+      git(b.repo, 'rm', '-rq', '--cached', '--', 'ÉQUIPE', KELVIN);
+      for (const folder of ['équipe', 'équipe'.normalize('NFD'), 'kit']) expect(pagelessReason(b.repo, folder)).toBeNull();
+      b.lock('数据库');
+      expect(pagelessReason(b.repo, '数据库')).toBe('ignored by Git');
+      const kickoff = git(b.repo, 'rev-parse', 'HEAD');
+      git(b.repo, 'reset', '-q');
+      expect((await b.sync()).outcome).toEqual(['first_sync', null, kickoff]);
     }, 120_000);
 
     testChmod("control: sync and sources add stop at a user's folder that only looks like one of the system", async () => {
