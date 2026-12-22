@@ -55,6 +55,20 @@ for (const backend of testBackends()) {
 
     if (backend !== 'postgres') return;
 
+    test('a racing submission keeps the job its rival queued, even when that job finishes first', async () => {
+      await add(true);
+      await finish('demo-work');
+      const late = await engine.transaction(async tx => {
+        await tx.executeRaw('SELECT 1');
+        const rival = await add(true);
+        await finish('demo-work');
+        const job = await new MinionQueue(tx).add('demo-work', {}, { idempotency_key: 'cli:demo', rerun_completed: true });
+        return { job: job.id, rival: rival.id };
+      });
+      expect(late.job).toBe(late.rival);
+      expect((await add(true)).id).not.toBe(late.rival);
+    });
+
     const quietly = async (run: () => Promise<unknown>) => {
       const spies = [spyOn(process.stdout, 'write').mockImplementation((() => true) as never), spyOn(console, 'log').mockImplementation(() => {}), spyOn(console, 'error').mockImplementation(() => {})];
       try { await run(); } finally { spies.forEach(spy => spy.mockRestore()); }

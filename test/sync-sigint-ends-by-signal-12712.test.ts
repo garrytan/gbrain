@@ -16,6 +16,7 @@ import * as embedPlan from '../src/core/sync-embed-backfill.ts';
 import * as importFiles from '../src/core/import-file.ts';
 import { embedBackfillWorkerSurface } from '../src/core/minions/embed-backfill-admission.ts';
 import { withSubmissionAuthority } from '../src/core/minions/submission-authority.ts';
+import { throwIfRequestAborted } from '../src/core/request-signal.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -91,13 +92,22 @@ for (const backend of testBackends()) {
         }));
         const tail = spyOn(identityDecisions, 'syncIdentityDecisions').mockImplementation(async () => {
           process.emit('SIGINT' as never);
-          throw new Error('SIGINT');
+          throwIfRequestAborted();
+          throw new Error('the stop did not reach the running query');
         });
         try { await sync(args); } finally { tail.mockRestore(); plan.mockRestore(); credentials.mockRestore(); }
         expect(ending()).toEqual({ code: 130, signal: 'SIGINT' });
         expect(await backfills()).toBe(0);
       }), 120_000);
     }
+
+    test('after the last file: a failure the stop did not cause still surfaces', syncing(async sync => {
+      const tail = spyOn(identityDecisions, 'syncIdentityDecisions').mockImplementation(async () => {
+        process.emit('SIGINT' as never);
+        throw new Error('synthetic identity failure');
+      });
+      try { await expect(sync()).rejects.toThrow('synthetic identity failure'); } finally { tail.mockRestore(); }
+    }), 120_000);
 
     test("a worker's sync job leaves the worker's exit alone", syncing(async sync => {
       const original = importFiles.importFile;

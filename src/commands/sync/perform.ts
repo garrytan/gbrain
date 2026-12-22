@@ -33,6 +33,7 @@ import { isConnectorSourceKind } from '../../core/persistence/connector-kinds.ts
 import { ignoredPrivacyLabelRunNotice } from '../../core/search/ignored-privacy-labels.ts';
 import { withEmbedRunBreaker } from '../../core/embed-run-breaker.ts';
 import { SyncInterrupted } from '../../core/persistence/sync-stop-class.ts';
+import { isConfirmedCallerAbort } from '../../core/persistence/sync-lanes.ts';
 import { withReadDeadline } from '../../core/read-deadline.ts';
 import { withRequestSignal } from '../../core/request-signal.ts';
 import { extractIncrementalF6ForSync, isF6IncrementalEnabled, withF6SyncCommittedTracker, type ExpectedPageRevision } from '../../core/facts/f6-incremental.ts';
@@ -120,8 +121,8 @@ async function performSyncWithRecursionFlag(engine: BrainEngine, opts: SyncOpts,
     if (stopped()) return result;
     return notice ? { ...result, privacy_label_notice: notice } : result;
   } catch (error) {
-    // The sync itself is committed: Ctrl-C during this tail ends the run like the checks above, not as a failure.
-    if (opts.signal?.reason instanceof SyncInterrupted) return result;
+    // The sync itself is committed: Ctrl-C during this tail ends the run like the checks above, not as a failure. Any other error still surfaces.
+    if (opts.signal?.reason instanceof SyncInterrupted && (error === opts.signal.reason || isConfirmedCallerAbort(error, opts.signal))) return result;
     throw error;
   } finally {
     if (tailTimer) clearTimeout(tailTimer);

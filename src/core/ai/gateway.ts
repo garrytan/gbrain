@@ -35,6 +35,7 @@ import { createAnthropic } from '@ai-sdk/anthropic';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { z } from 'zod';
 
+import { embedRunBreaker } from '../embed-run-breaker.ts';
 import { admitSingleEmbedReservation, DEFAULT_CHARS_PER_TOKEN, DEFAULT_SAFETY_FACTOR, capBatchItems, embedRequestMaxInputTokens, planEmbedRequests, rerankRequestMaxInputTokens, runAdmittedEmbedBatches, splitEmbedHalf, truncateEmbedInputs, withAdmittedEmbedBatch } from './embed-batch-plan.ts';
 export { splitByTokenBudget, capBatchItems, NO_BATCH_CAP_SUB_BATCH_ITEMS } from './embed-batch-plan.ts';
 import { BudgetTracker, type BudgetReservation } from '../budget/budget-tracker.ts';
@@ -1826,6 +1827,7 @@ async function embedSubBatch(
     }
 
     recordSubBatchSuccess(recipe);
+    embedRunBreaker()?.settled();
     return embeddings.map((e: number[]) => new Float32Array(e));
   } catch (err) {
     if (isAIInvocationPolicyError(err)) throw err;
@@ -1834,6 +1836,7 @@ async function embedSubBatch(
     // batch to make forward progress without dropping work.
     if (isTokenLimitError(err) && texts.length > MIN_SUB_BATCH) {
       shrinkOnMiss(recipe);
+      embedRunBreaker()?.settled();
       return splitEmbedHalf(texts, slice => embedSubBatch(slice, model, providerOpts, expectedDims, recipe, modelId, requestedModelId, opts));
     }
     reportEmbeddingAuthFailure(recipe, err);

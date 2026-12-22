@@ -101,6 +101,13 @@ describe('EmbedRunBreaker', () => {
     expect(calls).toBeGreaterThan(4);
   }, 60_000);
 
+  test('an answer to one half of a batch the provider made us split resets the count', async () => {
+    const tooLong = Object.assign(new Error("Invalid 'input': maximum request size is 300000 tokens per request."), { name: 'AI_APICallError', statusCode: 400 });
+    answer = call => call === 1 || call === 4 ? timeout() : call === 2 ? tooLong : undefined;
+    expect(await withEmbedRunBreaker(() => embedBatchWithBackoff(Array.from({ length: 8 }, (_, i) => `chunk ${i}`)))).toHaveLength(8);
+    expect(calls).toBeGreaterThan(4);
+  }, 60_000);
+
   test('outside an import or sync a timeout keeps every retry', async () => {
     answer = call => call <= 3 ? timeout() : undefined;
     expect(await embedBatchWithBackoff(['a chunk'])).toHaveLength(1);

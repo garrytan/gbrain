@@ -87,7 +87,7 @@ export interface AdmitJobResult {
 }
 
 const NON_TERMINAL = new Set(['waiting', 'active', 'delayed', 'waiting-children', 'paused']);
-const KEYED_ROW_SQL = 'SELECT *, submission_authority IS NULL AS legacy_authority_is_null FROM minion_jobs WHERE idempotency_key = $1';
+const KEYED_ROW_SQL = 'SELECT *, submission_authority IS NULL AS legacy_authority_is_null, finished_at >= now() AS finished_during_submit FROM minion_jobs WHERE idempotency_key = $1';
 const PARENT_FOR_UPDATE_SQL = 'SELECT * FROM minion_jobs WHERE id = $1 FOR UPDATE';
 function defaultAuthorityKind(raw: unknown): string | null {
   const value = typeof raw === 'string' ? JSON.parse(raw) as unknown : raw;
