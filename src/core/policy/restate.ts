@@ -60,29 +60,29 @@ export function placeRule(current: readonly PolicyRule[], named: PolicyRule, idN
   const says = JSON.stringify([named.verb, merchantOf(named), named.when, named.limit, windowOf(named)]);
   let rule = named;
   for (let n = 0; taken.has(rule.id); n++) rule = { ...named, id: `${named.id.slice(0, 55)}-${createHash('sha256').update(`${says}${n || ''}`).digest('hex').slice(0, 8)}` };
-  const at = (index: number) => [...kept.slice(0, index), rule, ...kept.slice(index)];
   // Of two allows of one level that cover the same action the first one answers. The one about fewer actions goes first.
   const order = kept.map(old => goesFirst(rule, old));
   const from = order.lastIndexOf('old') + 1;
   const to = order.includes('new') ? order.indexOf('new') : kept.length;
   const place = current.findIndex(old => replaced.includes(old));
   const inherited = place === -1 ? kept.length : current.slice(0, place).filter(old => kept.includes(old)).length;
-  // An order already in the policy can rule out both; then the place that loosens no other rule's answer is used.
-  const index = from <= to ? Math.min(to, Math.max(from, inherited)) : [to, from].find(i => loosened(current, at(i), rule, replaced).length === 0) ?? from;
-  const rules = at(index);
+  // Rules already out of order can rule out both; then the new one goes first unless it would pass a stricter, narrower one.
+  const passes = order.some((o, i) => o === 'old' && i >= to && strict(kept[i]!) > strict(rule));
+  const index = from <= to ? Math.min(to, Math.max(from, inherited)) : passes ? from : to;
+  const rules = [...kept.slice(0, index), rule, ...kept.slice(index)];
   return { rules, rule, replaced, ...beside(current, rules, rule, replaced) };
 }
 
 /** Which of two allows must stand first, or null when their order changes no answer. */
 function goesFirst(rule: PolicyRule, old: PolicyRule): 'new' | 'old' | null {
   const level = (r: PolicyRule) => (r.merchant ? 0 : r.when || r.limit ? 1 : 2);
-  if (old.verb !== rule.verb || old.decision !== 'allow' || rule.decision !== 'allow' || level(old) !== level(rule) || strict(old) === strict(rule)) return null;
+  if (old.verb !== rule.verb || old.decision !== 'allow' || rule.decision !== 'allow' || level(old) !== level(rule)) return null;
   if (merchantOf(old) !== merchantOf(rule) || (old.when && rule.when && old.when !== rule.when)) return null;
   if (old.limit && rule.limit && old.limit.currency !== rule.limit.currency) return null;
   if (old.when !== rule.when) return rule.when ? 'new' : 'old';
   const amount = (r: PolicyRule) => r.limit?.amount ?? Infinity;
   if (amount(rule) !== amount(old)) return amount(rule) < amount(old) ? 'new' : 'old';
-  return strict(rule) > strict(old) ? 'new' : 'old';
+  return strict(rule) === strict(old) ? null : strict(rule) > strict(old) ? 'new' : 'old';
 }
 
 /**
@@ -102,8 +102,9 @@ function situations(rules: readonly PolicyRule[], rule: PolicyRule, merchant = m
 function loosened(before: readonly PolicyRule[], after: readonly PolicyRule[], rule: PolicyRule, replaced: readonly PolicyRule[]): string[] {
   const gone = new Set(replaced.map(r => r.id));
   return [...new Set(situations([...before, rule], rule).filter(s => !s.own).flatMap(({ q }) => {
-    const was = before.find(r => r.id === answer(before, q).rule_id);
-    return was?.when && !gone.has(was.id) && answer(after, q).strict < answer(before, q).strict ? [was.id] : [];
+    const now = answer(after, q).strict;
+    if (now >= answer(before, q).strict) return [];
+    return before.filter(r => r.when && !gone.has(r.id) && answer([r], q).rule_id === r.id && answer([r], q).strict > now).map(r => r.id);
   }))];
 }
 
@@ -113,13 +114,14 @@ const merchantsUnder = (rules: readonly PolicyRule[], rule: PolicyRule): string[
 
 /** Limits that stay but no longer hold back what goes over them, because the new rule allows it. */
 function outgrown(before: readonly PolicyRule[], after: readonly PolicyRule[], rule: PolicyRule): string[] {
+  if (rule.decision !== 'allow') return [];
   const limits = after.filter(old => old.id !== rule.id && old.verb === rule.verb && old.decision === 'allow' && old.limit);
   const found = new Set<string>();
   for (const merchant of merchantsUnder(after, rule)) for (const { q } of situations(after, rule, merchant)) for (const old of limits) {
     if (found.has(old.id) || (old.merchant && merchantOf(old) !== merchant) || (old.when && old.when !== q.to) || q.amount?.currency !== old.limit!.currency) continue;
     // A rule about one merchant or recipient is meant to go past a general limit; going past a used-up budget is always said.
     const over = q.amount.amount > old.limit!.amount;
-    if (over ? (rule.merchant && !old.merchant) || (rule.when && !old.when) : windowOf(old) === 'per_action' || answer(before, q).rule_id !== old.id) continue;
+    if (over ? (rule.merchant || rule.when) && !old.merchant && !old.when : windowOf(old) === 'per_action') continue;
     const usedUp = over ? undefined : old.id;
     const now = answer(after, q, usedUp);
     if (now.rule_id === rule.id && now.strict < answer(before, q, usedUp).strict) found.add(old.id);

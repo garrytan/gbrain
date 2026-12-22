@@ -216,7 +216,34 @@ for (const backend of testBackends()) describe(`[${backend}] a new policy rule r
     expect(said).toContain('The new rule also allows what goes over this limit: ');
     for (const rule of ['at Acme up to 10 USD', 'at Grocer up to 50 USD per week', 'to new up to 20 USD']) expect(said).toContain(`allow spend ${rule} without asking each time`);
     expect(await b.check('spend', 45, 'Acme')).toBe('allow unasked');
-    expect(await b.policy('allow', 'spend', '--merchant', 'Other', ...usd(200), '--no-approval')).not.toContain('goes over');
+    expect(await b.policy('allow', 'spend', '--merchant', 'Other', ...usd(200), '--no-approval')).not.toContain('(rule spend-upto-60usd)');
+  }), 300_000);
+
+  test('a looser rule for everyone never goes ahead of a stricter one for a recipient or a budget', () => withBrain(async b => {
+    await b.policy('allow', 'spend', ...usd(100));
+    await b.policy('allow', 'spend', '--to', 'new', ...usd(60));
+    await b.policy('allow', 'spend', ...usd(50), '--no-approval');
+    expect([await b.check('spend', 25, undefined, 'new'), await b.check('spend', 25, undefined, 'known')]).toEqual(['allow', 'allow unasked']);
+    // The order an earlier version or an edit can leave: the wider rule first.
+    const saved: PolicyRule[] = [{ id: 'all', verb: 'spend', decision: 'allow', limit: { amount: 100, currency: 'USD' } }, { id: 'new', verb: 'spend', decision: 'allow', when: 'new', limit: { amount: 60, currency: 'USD' } }];
+    await applyPolicyChange(b.engine, { scope: 'owner', change: 'saved order', probe: owner, rules: saved });
+    const said = await b.policy('allow', 'spend', ...usd(50), '--no-approval');
+    expect(await b.check('spend', 25, undefined, 'new')).toBe('allow');
+    expect(said).toContain('Stricter, and still answering first where it applies: allow spend up to 100 USD (rule all).');
+    await applyPolicyChange(b.engine, { scope: 'owner', change: 'budgets', probe: owner, rules: [{ ...saved[0]!, window: 'month' }, { id: 'week', verb: 'spend', decision: 'allow', limit: { amount: 50, currency: 'USD' }, window: 'week' }] });
+    await b.policy('allow', 'spend', ...usd(75), '--no-approval');
+    expect(await b.rules()).toEqual(['allow * 100', 'allow * 50', 'allow * 75 unasked']);
+  }), 300_000);
+
+  test('a merchant limit and a recipient rule, either way round, and a budget behind another rule are named when passed', () => withBrain(async b => {
+    await b.policy('allow', 'spend', '--merchant', 'Acme', ...usd(10), '--no-approval');
+    expect(await b.policy('allow', 'spend', '--to', 'new', ...usd(100), '--no-approval')).toContain('The new rule also allows what goes over this limit: allow spend at Acme up to 10 USD without asking each time (rule spend-acme-upto-10usd).');
+    await applyPolicyChange(b.engine, { scope: 'owner', change: 'recipient', probe: owner, rules: [{ id: 'new', verb: 'spend', decision: 'allow', when: 'new', limit: { amount: 10, currency: 'USD' }, approval: 'none' }] });
+    expect(await b.policy('allow', 'spend', '--merchant', 'Acme', ...usd(100), '--no-approval')).toContain('The new rule also allows what goes over this limit: allow spend to new up to 10 USD without asking each time (rule new).');
+    await applyPolicyChange(b.engine, { scope: 'owner', change: 'budget behind', probe: owner, rules: [{ id: 'asked', verb: 'spend', decision: 'allow', limit: { amount: 50, currency: 'USD' } }, { id: 'week', verb: 'spend', decision: 'allow', limit: { amount: 50, currency: 'USD' }, window: 'week', approval: 'none' }] });
+    expect(await b.policy('allow', 'spend', ...usd(50), '--no-approval')).toContain('The new rule also allows what goes over this limit: allow spend up to 50 USD per week without asking each time (rule week).');
+    await applyPolicyChange(b.engine, { scope: 'owner', change: 'deny', probe: owner, rules: [{ id: 'acme', verb: 'spend', decision: 'allow', merchant: 'Acme', limit: { amount: 10, currency: 'USD' }, approval: 'none' }, { id: 'all', verb: 'spend', decision: 'deny', limit: { amount: 100, currency: 'USD' } }] });
+    expect(await b.policy('ask', 'spend', ...usd(100))).not.toContain('also allows');
   }), 300_000);
 
   test('a policy that already holds two limits keeps both, is reported, and one command repairs it', () => withBrain(async b => {
