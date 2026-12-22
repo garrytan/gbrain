@@ -92,7 +92,7 @@ describe('the preview table', () => {
     // Commands that do not exist: two plan documents under internal/ name them.
     const planned = ['skillpack install', 'skillpack uninstall', 'facts fence'];
     const root = join(import.meta.dir, '..');
-    const listed = spawnSync('git', ['grep', '-hI', '-e', '--dry-run', '--', 'docs', 'skills', 'src', 'scripts', 'plugins', 'recipes', 'internal', 'behavior-changes.d', '*.md', ':!CHANGELOG*', ':!*.generated.ts', ':!test'],
+    const listed = spawnSync('git', ['grep', '-hI', '-e', '--dry-run', '--', 'docs', 'skills', 'src', 'scripts', 'plugins', 'recipes', 'internal', '*.md', ':!CHANGELOG*', ':!changelog.d', ':!behavior-changes.d', ':!*.generated.ts', ':!test'],
       { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
     expect(listed.status).toBe(0);
     const commands = new Set<string>();

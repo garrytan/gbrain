@@ -179,6 +179,6 @@ export function dryRunRefusal(command: string, args: readonly string[]): Operati
   }
   const forms = (DRY_RUN_PREVIEWS[command] ?? []).filter(f => f.path !== undefined || f.needs !== undefined).map(f => formText(command, f));
   const previews = !forms.length ? '' : forms.length > 5 ? ` Other forms of this command do preview: gbrain ${command} --help.` : ` What does preview: ${forms.join('; ')}.`;
-  return opError('invalid_params', `${asked} has no dry run, so nothing was run or changed.`,
+  return opError('invalid_params', `${asked} has no dry run, so nothing was run or changed (unknown flag: --dry-run).`,
     `To run it for real, leave out --dry-run; ask the user first if it deletes, revokes or overwrites anything.${previews}`);
 }
