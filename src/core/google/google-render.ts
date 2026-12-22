@@ -233,6 +233,9 @@ const HEADER_PARTS = [
   /\d:\d{2}/, /\S@\S/,
 ];
 const namesSender = (line: string): boolean => HEADER_PARTS.filter((part) => part.test(line)).length >= 2;
+/** A header with a weekday and a date but no time, which "On 5 May 2026 the board wrote:" is not. It counts only right above a marked quote. */
+const namesDay = (line: string): boolean => /^On (?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*,? /.test(line) && HEADER_PARTS[0]!.test(line);
+const opensQuote = (line: string): boolean => REPLY_HEADER.test(line) && (namesSender(line) || namesDay(line));
 const ORIGINAL_MESSAGE = /^-{2,}\s*Original Message\s*-{2,}$/i;
 /** RFC 3676: the line a mail client puts above a signature. HTML loses its trailing space. */
 const SIGNATURE_LINE = /^-- ?\r?$/;
@@ -241,11 +244,12 @@ const QUOTE_BLOCK_ATTRS = /gmail_quote|\btype\s*=\s*["']?cite|\bcite\s*=/i;
 /** The bar other clients draw beside a quote. */
 const QUOTE_BAR = /border(?:-left)?\s*:(?!\s*(?:none|0))/i;
 
-/** Marks '>' lines. ">50%" is the sender's own figure, except among quotes written ">text". */
+/** Marks '>' lines. ">50%" is the sender's own figure, except among quotes written ">text" or right under a reply header. */
 function markPlainQuotes(text: string): string {
   const lines = text.split('\n');
   const figure = /^\s*>[\d.$€£=]/;
-  const compact = lines.some((l) => /^\s*>[^\s>]/.test(l) && !figure.test(l));
+  const compact = lines.some((l) => /^\s*>[^\s>]/.test(l) && !figure.test(l))
+    || lines.some((l, i) => figure.test(l) && opensQuote((lines[i - 1]?.trim() || lines[i - 2] || '').trim()));
   return lines.map((l) => l.trimStart().startsWith('>') && (compact || !figure.test(l)) ? QUOTED + l : l).join('\n');
 }
 
@@ -301,12 +305,15 @@ export interface BodyPiece { text: string; isHtml: boolean }
  * What the sender wrote in a message: its pieces as text, without the quote a
  * reply carries. The sender's own lines below or between the quoted ones are
  * kept (#13075).
+ * A run of blanks is held to 100: the transcript patterns a page is checked
+ * against take quadratic time on a longer one.
  */
 export function messageBody(pieces: BodyPiece[]): string {
   const clean = pieces.map(({ text, isHtml }) => isHtml ? withoutHiddenParts(withoutQuoteMarks(text)) : withoutQuoteMarks(text));
   const html = markQuoteBlocks(clean.map((text, i) => pieces[i]!.isHtml ? text : ''));
   const block = { open: false };
-  return withoutReplyQuote(clean.map((text, i) => pieces[i]!.isHtml ? htmlPieceToLines(html[i]!, block) : markPlainQuotes(text)).join('\n'));
+  const body = withoutReplyQuote(clean.map((text, i) => pieces[i]!.isHtml ? htmlPieceToLines(html[i]!, block) : markPlainQuotes(text)).join('\n'));
+  return body.replace(/[^\S\n]{100,}/g, (blanks) => blanks.slice(0, 100));
 }
 
 export function trimQuotedReply(text: string): string {
@@ -341,7 +348,7 @@ function withoutReplyQuote(text: string): string {
     if (ORIGINAL_MESSAGE.test(l)) { cut = i; break; }
     if (!REPLY_HEADER.test(l)) continue;
     const onlyQuoteFollows = nextQuoted[i]! < nextOwn[i]! && (nextOwn[i] === Infinity || SIGNATURE_LINE.test(lines[nextOwn[i]!]!));
-    if (!onlyQuoteFollows && !namesSender(l)) continue;
+    if (!onlyQuoteFollows && !namesSender(l) && !(namesDay(l) && nextQuoted[i]! < nextOwn[i]!)) continue;
     cut = i;
     hasMarkedQuote = nextQuoted[i] !== Infinity || isQuoted(lines[i]!);
     break;
@@ -379,7 +386,7 @@ function ownLinesBelowHeader(tail: string[], repliedAbove: boolean): string[] {
   if (!repliedAbove || own.length === 0) return own;
   const first = tail.findIndex((l) => isQuoted(l) && l !== QUOTED);
   const direct = tail.slice(0, Math.max(0, first)).filter((l) => l.trim() !== '' && l !== QUOTED);
-  const olderHeader = (line: string | undefined): boolean => { const l = withoutQuoteMarks(line ?? '').trim(); return namesSender(l) && (REPLY_HEADER.test(l) || /\S@\S.*:$/.test(l)); };
+  const olderHeader = (line: string | undefined): boolean => { const l = withoutQuoteMarks(line ?? '').trim(); return namesSender(l) && (REPLY_HEADER.test(l) || (l.endsWith(':') && /\S@\S/.test(l))); };
   if (SIGNATURE_LINE.test(own[0]!) || direct.some(olderHeader) || (direct.length > 0 && olderHeader(tail[first]))) return [];
   return own;
 }

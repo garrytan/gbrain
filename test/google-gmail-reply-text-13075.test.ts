@@ -68,6 +68,19 @@ describe('trimQuotedReply keeps the sender\'s words around a quote (#13075)', ()
     expect(trimQuotedReply(`${HEADER}\n> What share?\n\n>50% of revenue.`)).toBe('>50% of revenue.');
   });
 
+  test('a figure or a numbered question right under a reply header is the quote', () => {
+    expect(trimQuotedReply(`${HEADER}\n>1. Is it signed?\nYes, signed.`)).toBe('Yes, signed.');
+    expect(trimQuotedReply(`${HEADER}\n\n>50% at risk?\nNo, less.`)).toBe('No, less.');
+    const report = 'On page 3 the auditor wrote:\n>50% of revenue is at risk.';
+    expect(trimQuotedReply(report)).toBe(report);
+  });
+
+  test('a header with a weekday and a date but no time still marks the question above an answer', () => {
+    expect(trimQuotedReply('Yes.\nOn Mon, Dec 21, 2026, Alice Example wrote:\n> Can you sign?\nI signed today.')).toBe('Yes.\n\nI signed today.');
+    const prose = 'On Monday, Dec 21, 2026 the board wrote:\nWe approve.\n\nI disagree.';
+    expect(trimQuotedReply(prose)).toBe(prose);
+  });
+
   test.each([
     'Two points.\n\nOn page 3 the auditor wrote:\n"Accounts are fine."\n\nI disagree, we should reopen it.',
     'Two points.\n\nOn 5 May 2026 the board wrote:\nWe approve.\n\nI disagree, we should reopen it.',
@@ -139,8 +152,13 @@ describe('HTML-only replies (#13075)', () => {
     for (const opener of ['<style ', '<!--', '<', '<li ', '<blockquote ', '<blockquote>', 'On ']) for (const last of ['', '<br>', '</p>', '</blockquote>']) read(opener.repeat(150_000) + last);
     trimQuotedReply('On page 3 he wrote:\n'.repeat(100_000));
     read(`a${' '.repeat(1_000_000)}b`);
+    trimQuotedReply(`Thanks.\n${HEADER}\n2026 10:00 ${'a@'.repeat(80_000)}\n> Can you sign?\nI signed today.`);
     expect(performance.now() - started).toBeLessThan(5_000);
   });
+});
+
+test('a long run of blanks is shortened before the page is checked for transcript lines, and no word is dropped', () => {
+  expect(trimQuotedReply(`One\n${' '.repeat(400_000)}two${'\t'.repeat(400_000)}three\nfour`)).toBe(`One\n${' '.repeat(100)}two${'\t'.repeat(100)}three\nfour`);
 });
 
 describe('fitThreadBodies (#13269)', () => {
