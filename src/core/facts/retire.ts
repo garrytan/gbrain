@@ -18,25 +18,47 @@
 import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
+import { connectorFileNotUtf8 } from '../file-encoding.ts';
 
 export interface RetireFactsResult { retired: number; pages: string[]; failed: number }
 
 /** The backstop session id a connector page's facts are extracted under. */
 export const connectorFactsSession = (sourceId: string, slug: string) => `connector:${sourceId}:${slug}`;
 
+/**
+ * Before a connector replaces an unmanaged page: refuses the item when a fact taken from it sits on a page whose file is not
+ * UTF-8. Its row there cannot be struck, so the old claim would stay active beside the new content; the held item is tried
+ * again once the file is saved as UTF-8 (#11623).
+ */
+export async function assertFactsRetirable(engine: BrainEngine, input: { sourceId: string; slug: string }): Promise<void> {
+  for (const row of await connectorFacts(engine, input)) {
+    const held = await (await import('./forget.ts')).factExpiryHeld(engine, Number(row.id));
+    if (held) throw connectorFileNotUtf8(held.slug, input.sourceId);
+  }
+}
+
 interface FactRow { id: number; row_num: number | null; source_markdown_slug: string | null; entity_slug: string | null }
 
-export async function retireFactsFromPage(engine: BrainEngine, input: { sourceId: string; slug: string; reason: string; managed: boolean; ctx?: OperationContext }): Promise<RetireFactsResult> {
+async function connectorFacts(engine: BrainEngine, input: { sourceId: string; slug: string }): Promise<FactRow[]> {
   const pattern = `${input.slug.replace(/[\\%_]/g, m => `\\${m}`)} %`;
-  const rows = await engine.executeRaw<FactRow>(`SELECT id,row_num,source_markdown_slug,entity_slug FROM facts
+  return engine.executeRaw<FactRow>(`SELECT id,row_num,source_markdown_slug,entity_slug FROM facts
     WHERE source_id=$1 AND expired_at IS NULL AND (source_session=$2 OR context=$3 OR context LIKE $4)
     ORDER BY id`, [input.sourceId, connectorFactsSession(input.sourceId, input.slug), input.slug, pattern]);
+}
+
+/**
+ * `gone`: the item was deleted or became private, so its facts must not come back. A row gbrain cannot strike because its file
+ * is not UTF-8 is then withdrawn, which holds without the file, instead of being left active.
+ */
+export async function retireFactsFromPage(engine: BrainEngine, input: { sourceId: string; slug: string; reason: string; managed: boolean; gone?: boolean; ctx?: OperationContext }): Promise<RetireFactsResult> {
+  const rows = await connectorFacts(engine, input);
   const result: RetireFactsResult = { retired: 0, pages: [], failed: 0 };
   if (!rows.length) return result;
   if (!input.managed) {
     const { forgetFactInFence } = await import('./forget.ts');
     for (const row of rows) {
-      const out = await forgetFactInFence(engine, Number(row.id), { sourceId: input.sourceId, retired: input.reason });
+      let out = await forgetFactInFence(engine, Number(row.id), { sourceId: input.sourceId, retired: input.reason });
+      if (input.gone && out.path === 'file_not_utf8') out = await forgetFactInFence(engine, Number(row.id), { sourceId: input.sourceId, reason: input.reason });
       if (out.ok) result.retired++;
       else if (out.path !== 'already_expired') result.failed++;
       if (out.ok && row.source_markdown_slug && !result.pages.includes(row.source_markdown_slug)) result.pages.push(row.source_markdown_slug);

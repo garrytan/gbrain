@@ -272,6 +272,7 @@ export async function writeSingleFact(
     // tree unusable) → DB-only path below.
   }
 
+  if (supersedeId !== null && await (await import('./forget.ts')).factExpiryHeld(engine, supersedeId)) supersedeId = null;
   const inserted = await maintenanceTransaction(engine, async tx => {
     const row = await tx.insertFact(newFact, { // gbrain-allow-direct-insert: writeSingleFact legacy path for unparented / thin-client / stub-guarded facts (mirrors the pipeline's fallback buckets)
       source_id: sourceId,

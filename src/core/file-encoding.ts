@@ -6,6 +6,7 @@
  */
 import { isUtf8 } from 'node:buffer';
 import { closeSync, existsSync, openSync, readFileSync, readSync } from 'node:fs';
+import { join } from 'node:path';
 import { OperationError, opError } from './ops/contract.ts';
 
 export const FILE_NOT_UTF8 = 'file_not_utf8';
@@ -63,6 +64,15 @@ export function fileStillHolds(path: string, text: string | null): boolean {
 export function fileNotUtf8Token(slug: string, sourceId: string, disposition: string): string {
   return `${slug} (${FILE_NOT_UTF8}: its file is not UTF-8 text, so it was not rewritten and ${disposition}. `
     + `Save the file as UTF-8, then run gbrain sync --source ${sourceId})`;
+}
+
+/** The archive days whose files gbrain can replace or remove; a day with one that is not UTF-8 is marked an error and waits. */
+export function rewritableDays<W extends { outcome: object; parts: ReadonlyArray<{ slug: string }>; staleSlugs: readonly string[] }>(root: string, sourceId: string, days: W[]): W[] {
+  return days.filter(day => {
+    const unreadable = [...day.parts.map(p => p.slug), ...day.staleSlugs].find(slug => fileNotUtf8(join(root, `${slug}.md`)));
+    if (unreadable) Object.assign(day.outcome, { status: 'error', code: FILE_NOT_UTF8, message: fileNotUtf8Token(unreadable, sourceId, 'this day waits') });
+    return !unreadable;
+  });
 }
 
 /** The refusal of a connector item whose page file is not UTF-8; the item is held and the rest of the run continues. */

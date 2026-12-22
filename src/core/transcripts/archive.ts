@@ -45,7 +45,7 @@ import { BULK_CONFIG_EXCLUDED_PREFIX } from '../config-snapshot.ts';
 import type { Action } from '../agent-output.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { importFromContent } from '../import-file.ts';
-import { FILE_NOT_UTF8, fileNotUtf8, fileNotUtf8Token } from '../file-encoding.ts';
+import { rewritableDays } from '../file-encoding.ts';
 import { embedStalePages } from '../embed-stale.ts';
 import { embedBatchWithBackoff } from '../embed-retry.ts';
 import { currentEmbeddingSignature } from '../embedding.ts';
@@ -1091,7 +1091,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
     // A repo commit carries the last batch's days with their index pages, so a small run is one commit.
     const view = new Map(ledger);
     const days = new Set(touched);
-    for (const w of batch) if (w.ledger) { view.set(w.ledger.harness + '.' + w.ledger.conversation_key_hash + '.' + w.ledger.day, w.ledger); days.add(w.outcome.day); }
+    for (const w of rewritableDays(source.local_path!, sourceId, batch)) if (w.ledger) { view.set(w.ledger.harness + '.' + w.ledger.conversation_key_hash + '.' + w.ledger.day, w.ledger); days.add(w.outcome.day); }
     indexWrites = buildDayIndexWrites(days, view, tz.timezone, owners);
     batch.push(...indexWrites);
     await flushBatch();
@@ -1272,11 +1272,7 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
     if (recheck) await recheck();
     const root = target.root!;
     const paths: string[] = [];
-    for (const w of writes) {
-      const unreadable = [...w.parts.map(p => p.slug), ...w.staleSlugs].find(slug => fileNotUtf8(join(root, slug + '.md')));
-      if (unreadable) Object.assign(w.outcome, { status: 'error', code: FILE_NOT_UTF8, message: fileNotUtf8Token(unreadable, sourceId, 'this day waits') });
-    }
-    writes = writes.filter(w => w.outcome.code !== FILE_NOT_UTF8);
+    writes = rewritableDays(root, sourceId, writes);
     if (!writes.length) return;
     for (const w of writes) {
       for (const part of w.parts) {

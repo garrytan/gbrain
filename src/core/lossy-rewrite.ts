@@ -14,10 +14,3 @@ export function assertNotLossyRewrite(path: string, next: string | Uint8Array): 
   if (typeof next !== 'string' || !next.includes('\uFFFD') || !existsSync(path) || isUtf8(readFileSync(path))) return;
   throw Object.assign(new Error(`${path} is not UTF-8 text (often a Windows-1252 or Latin-1 save), so it was left unchanged: rewriting it would lose the letters gbrain cannot read. Save it as UTF-8, then run this again.`), { code: 'file_not_utf8' });
 }
-
-export const CRONTAB_NOT_UTF8 = 'your crontab holds characters that are not UTF-8, so it was left unchanged: rewriting it would lose them. Save it as UTF-8 (crontab -e), then run this again';
-
-/** The same check for a crontab, which gbrain reads as command output and writes back whole. */
-export function assertCrontabReadable(text: string): void {
-  if (text.includes('\uFFFD')) throw Object.assign(new Error(CRONTAB_NOT_UTF8), { code: 'file_not_utf8' });
-}

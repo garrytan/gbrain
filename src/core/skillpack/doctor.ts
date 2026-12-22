@@ -21,6 +21,7 @@
  */
 
 import { assertLegacySkillFilesystemWrite } from './writer-guard.ts';
+import { assertNotLossyRewrite } from '../lossy-rewrite.ts';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'fs';
 import { join, dirname } from 'path';
 
@@ -307,7 +308,10 @@ async function applyAutoFixes(
     return [];
   }
 
-  for (const p of plan) assertLegacySkillFilesystemWrite(p.path);
+  for (const p of plan) {
+    assertLegacySkillFilesystemWrite(p.path);
+    assertNotLossyRewrite(p.path, p.content);
+  }
   for (const p of plan) {
     assertLegacySkillFilesystemWrite(p.path);
     mkdirSync(dirname(p.path), { recursive: true });

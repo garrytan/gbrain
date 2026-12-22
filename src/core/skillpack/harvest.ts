@@ -24,6 +24,7 @@
  */
 
 import { assertLegacySkillFilesystemWrite } from './writer-guard.ts';
+import { assertNotLossyRewrite } from '../lossy-rewrite.ts';
 import {
   existsSync,
   mkdirSync,
@@ -99,7 +100,11 @@ const DEFAULT_PRIVATE_PATTERNS_PATH = join(
 
 export function runHarvest(opts: HarvestOptions): HarvestResult {
   const dryRun = opts.dryRun ?? false;
-  if (!dryRun) assertLegacySkillFilesystemWrite(opts.gbrainRoot);
+  if (!dryRun) {
+    assertLegacySkillFilesystemWrite(opts.gbrainRoot);
+    const plugin = join(opts.gbrainRoot, PLUGIN_JSON);
+    if (existsSync(plugin)) assertNotLossyRewrite(plugin, readFileSync(plugin, 'utf-8'));
+  }
   const hostSkillDir = join(opts.hostRepoRoot, 'skills', opts.slug);
   const hostSkillMd = join(hostSkillDir, 'SKILL.md');
 

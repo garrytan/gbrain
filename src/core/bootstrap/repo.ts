@@ -328,7 +328,8 @@ function updateGithubMd(workspaceDir: string, url: string): void {
   const raw = readFileSync(path, 'utf8');
   const next = raw.split(GITHUB_URL_PLACEHOLDER).join(url).split('{{GITHUB_REPO_URL}}').join(url);
   if (next === raw) return;
-  assertNotLossyRewrite(path, next);
+  // The repository is already pushed here, so a file gbrain cannot rewrite is reported and the run finishes.
+  try { assertNotLossyRewrite(path, next); } catch (error) { console.error((error as Error).message); return; }
   writeFileSync(path, next, 'utf8');
 }
 

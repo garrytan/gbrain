@@ -36,6 +36,10 @@ import type { OperationContext } from '../src/core/ops/contract.ts';
 import { buildSingleSyncJsonEnvelope } from '../src/core/sync-embed-backfill.ts';
 import { frontmatterRepair } from '../src/core/repair/frontmatter.ts';
 import { resolveRepairScope } from '../src/core/repair/core.ts';
+import { __setEmbedTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
+import { SUPERSESSION_THRESHOLDS_KEY } from '../src/core/facts/supersession-threshold.ts';
+import { writeSingleFact } from '../src/core/facts/write-single.ts';
+import { LEGACY_EMBEDDING_CONFIG } from './helpers/legacy-embedding-config.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -341,6 +345,57 @@ each('unmanaged: a fact on a page whose file is not UTF-8 is superseded or retir
   expect(await retire()).toMatchObject({ retired: 1, failed: 0 });
   commit(f.root); await again();
   expect(await active()).toEqual([]);
+});
+
+each('unmanaged: a fact on another page whose file is not UTF-8 holds the connector item it came from, and goes with a deleted one', async engine => {
+  for (const staged of [true, false]) {
+    const f = await fixture(engine, false, { menu: note('Menu'), item: note('Item', 'The kitchen opens at noon.') });
+    const fact = await factOnResavedNote(f, 'menu', 'The kitchen opens at noon');
+    const own = () => engine.executeRaw('UPDATE facts SET source_session=$2 WHERE source_id=$1', [f.id, connectorFactsSession(f.id, 'item')]);
+    await own();
+    const ctx = (): ConnectorPublishCtx => ({ engine, sourceId: f.id, managed: null, label: 'Example', tag: 'example', record: 'git', dir: f.root,
+      summary: { added: 0, modified: 0, deleted: 0, chunksCreated: 0, embedded: 0, pagesAffected: [], factsRetired: 0 }, ...(staged ? { stagedGit: createStagedConnectorGitBatch() } : {}) });
+    const publish = async (body: string) => {
+      const c = ctx();
+      await publishConnectorPage(c, { relPath: 'item.md', markdown: note('Item', body), commitMessage: 'update', privateMessage: 'remove', retireReason: 'changed upstream' });
+      if (staged) await flushStagedConnectorGit(c, 'example: update');
+      return c.summary.factsRetired;
+    };
+    const active = async () => (await engine.executeRaw('SELECT id FROM facts WHERE source_id=$1 AND expired_at IS NULL', [f.id])).length;
+    const before = f.bytes('item');
+    await expect(publish('The kitchen opens at one.')).rejects.toMatchObject({ code: 'file_not_utf8', message: expect.stringContaining('menu') });
+    expect([f.bytes('item').equals(before), f.bytes('menu').equals(fact.original), await active()]).toEqual([true, true, 1]);
+    writeFileSync(f.path('menu'), fact.original.toString('latin1')); commit(f.root); await f.sync(); await own();
+    expect(await publish('The kitchen opens at one.')).toBe(1);
+    expect(await active()).toBe(0);
+
+    // The upstream item is gone: its page is removed, and the claim stays out when the other file is saved as UTF-8.
+    const again = await factOnResavedNote(f, 'menu', 'The bar opens at six'); await own();
+    await deleteConnectorPage(ctx(), 'item.md', 'remove', 'deleted upstream');
+    expect(await active()).toBe(0);
+    expect(f.bytes('menu').equals(again.original)).toBe(true);
+    writeFileSync(f.path('menu'), again.original.toString('latin1')); commit(f.root); await f.sync();
+    await runExtractFacts(engine, { sourceId: f.id, slugs: ['menu'] });
+    expect(await active()).toBe(0);
+  }
+});
+
+each('unmanaged: a fact restated on a page whose file is not UTF-8 is added beside the old one, which is not expired', async engine => {
+  const f = await fixture(engine, false, { menu: note('Menu'), plain: note('Plain') });
+  configureGateway({ ...LEGACY_EMBEDDING_CONFIG, env: { OPENAI_API_KEY: 'test-only' } });
+  __setEmbedTransportForTests((async (opts: { values: string[] }) => ({ embeddings: opts.values.map(() => Array.from({ length: LEGACY_EMBEDDING_CONFIG.embedding_dimensions }, (_, i) => i ? 0 : 1)) })) as never);
+  try {
+    await engine.setConfig(SUPERSESSION_THRESHOLDS_KEY, JSON.stringify({ [`${LEGACY_EMBEDDING_CONFIG.embedding_model}@${LEGACY_EMBEDDING_CONFIG.embedding_dimensions}`]: 0.9 }));
+    const write = (slug: string, fact: string) => writeSingleFact(engine, f.id, { fact, provenance: 'synthetic test', entity: slug, kind: 'fact' });
+    const old = await write('menu', 'The kitchen opens at noon');
+    const saved = cp1252(f.bytes('menu').toString('utf8'));
+    writeFileSync(f.path('menu'), saved); commit(f.root); await f.sync();
+    expect(await write('menu', 'The kitchen opens at one')).toMatchObject({ status: 'inserted' });
+    expect(await engine.executeRaw('SELECT id FROM facts WHERE id=$1 AND expired_at IS NULL AND superseded_by IS NULL', [old.id])).toHaveLength(1);
+    expect(f.bytes('menu').equals(saved)).toBe(true);
+    await write('plain', 'The terrace opens in May');
+    expect(await write('plain', 'The terrace opens in June')).toMatchObject({ status: 'superseded' });
+  } finally { await engine.unsetConfig(SUPERSESSION_THRESHOLDS_KEY); __setEmbedTransportForTests(null); resetGateway(); }
 });
 
 each('unmanaged: a withdrawal of a fact below the timeline of a page whose file is not UTF-8 is struck in the stored page', async engine => {

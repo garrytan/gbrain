@@ -33,7 +33,7 @@ import { atomicWriteFileSync } from '../atomic-write.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
 import { slugifyPath } from '../sync.ts';
 import { assertInlineBody, isSegmentedPage } from '../page-body/page-shape.ts';
-import { connectorFactsSession, retireFactsFromPage } from '../facts/retire.ts';
+import { assertFactsRetirable, connectorFactsSession, retireFactsFromPage } from '../facts/retire.ts';
 import { sameContentAnyKeyOrder } from '../page-state/import-guard.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from '../persistence/content-author-schema.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
@@ -445,6 +445,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
       } else if (isNoop) {
         return 'unchanged';
       } else {
+        if (existing) await assertFactsRetirable(engine, { sourceId, slug });
         const idx = ctx.stagedGit.writes.findIndex((w) => w.slug === slug);
         const removalIdx = ctx.stagedGit.removals.findIndex((r) => r.relPath === relPath);
         let expectedFileSha: string | null;
@@ -467,6 +468,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
       }
     } else {
       if (isNoop) return 'unchanged';
+      if (existing && !isPrivate) await assertFactsRetirable(engine, { sourceId, slug });
       const dbRes = await importFromContent(engine, slug, markdown, { ...importOpts, holdNoncanonicalPrivate: true });
       if (dbRes.status === 'error' || dbRes.error) throw new Error(dbRes.error ?? `Import failed for ${relPath}`);
       status = dbRes.status === 'imported' ? 'imported' : 'skipped';
@@ -478,6 +480,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
     const existing = await engine.getPage(slug, { sourceId });
     markdown = await carryStoredFences(sourceId, slug, relPath, existing, markdown, `${ctx.tag} connector fence carry`);
     const isPrivate = /^visibility: private$/m.test(markdown.split('\n---\n')[0] ?? '');
+    if (existing && !isPrivate && !await isIncomingUnchanged(engine, sourceId, existing, markdown, relPath)) await assertFactsRetirable(engine, { sourceId, slug });
     if (ctx.record === 'git') {
       const root = await gitCheckoutOf(ctx.dir);
       if (!root || !ctx.dir) throw connectorBindingMissing(ctx.label, sourceId);
@@ -542,7 +545,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   if (created) { summary.added++; return 'added'; }
   summary.modified++;
   if (!unchangedContent) {
-    const retired = await retireFactsFromPage(engine, { sourceId, slug, reason: page.retireReason, managed: !!managed });
+    const retired = await retireFactsFromPage(engine, { sourceId, slug, reason: page.retireReason, managed: !!managed, gone: /^visibility: private$/m.test(markdown.split('\n---\n')[0] ?? '') });
     summary.factsRetired += retired.retired;
   }
   return 'modified';
@@ -712,7 +715,7 @@ export async function deleteConnectorPage(ctx: ConnectorPublishCtx, relPath: str
       }
     }
   } finally {
-    const retired = await retireFactsFromPage(engine, { sourceId, slug, reason: retireReason, managed: false });
+    const retired = await retireFactsFromPage(engine, { sourceId, slug, reason: retireReason, managed: false, gone: true });
     summary.factsRetired += retired.retired;
   }
   const rows = await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [sourceId, slug]);

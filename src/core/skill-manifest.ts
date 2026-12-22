@@ -29,6 +29,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'fs';
 import { dirname, join } from 'path';
 import { atomicWriteFileSync } from './atomic-write.ts';
 import { findAllResolverFiles } from './resolver-filenames.ts';
+import { assertNotLossyRewrite } from './lossy-rewrite.ts';
 import { SKILLS_MANIFEST_FILENAME } from './skills-integrity.ts';
 
 /** First line of the block `gbrain skillpack install` writes into a workspace's resolver file. */
@@ -169,6 +170,13 @@ export function isGbrainManagedSkillsDir(dir: string): boolean {
   return [...findAllResolverFiles(dir), ...findAllResolverFiles(dirname(dir))].some((file) => {
     try { return readFileSync(file, 'utf-8').includes(SKILLPACK_MANAGED_BEGIN); } catch { return false; }
   });
+}
+
+/** Throws before a sync copies anything when `skillsDir/manifest.json`, which registering the copied skills rewrites, is not UTF-8. */
+export function assertManifestRewritable(skillsDir: string): void {
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- skillsDir is the operator's workspace skills directory; the file name is a constant.
+  const path = join(skillsDir, 'manifest.json');
+  if (existsSync(path)) assertNotLossyRewrite(path, readFileSync(path, 'utf-8'));
 }
 
 /**

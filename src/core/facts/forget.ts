@@ -157,6 +157,25 @@ async function fenceFile(engine: BrainEngine, row: FactDbRow): Promise<{ filePat
 }
 
 /**
+ * #11623: a supersession or a retirement lives in the fence row alone. When the file is not UTF-8 gbrain cannot strike the row,
+ * and the next import of the page would bring the fact back as active: the warning that says so, or null when it can be expired.
+ */
+async function expiryHeld(engine: BrainEngine, row: FactDbRow): Promise<string | null> {
+  const file = await fenceFile(engine, row);
+  if (!file || !fileNotUtf8(file.filePath)) return null;
+  const warning = fileNotUtf8Token(row.source_markdown_slug!, row.source_id, `fact ${row.id} stays active`);
+  console.warn(`[facts.forget] ${warning}`);
+  return warning;
+}
+
+/** `expiryHeld` for a caller that expires the fact itself, or that must know before it starts; the page is named too. */
+export async function factExpiryHeld(engine: BrainEngine, factId: number): Promise<{ slug: string; warning: string } | null> {
+  const [row] = await engine.executeRaw<FactDbRow>('SELECT id, source_id, entity_slug, row_num, source_markdown_slug, expired_at, visibility FROM facts WHERE id = $1', [factId]);
+  const warning = row && await expiryHeld(engine, row);
+  return warning ? { slug: row!.source_markdown_slug!, warning } : null;
+}
+
+/**
  * Forget a fact by id. Routes through the fence when the row carries
  * v51 columns + the source has a local_path; falls through to legacy
  * DB-body mirroring otherwise. Idempotent: returns `already_expired` when
@@ -226,17 +245,12 @@ export async function forgetFactInFence(
   const { assertCoordinatedWrite } = await import('../persistence/context.ts');
   await assertCoordinatedWrite(engine, row.source_id);
 
-  // #11623: a withdrawal is recorded apart from the page, so it holds whatever the file says. A supersession or a retirement
-  // lives in the fence row alone: over a file gbrain cannot rewrite, the next sync would bring the fact back as active. It is
-  // refused before anything changes, so the database keeps agreeing with the file.
+  // Refused before anything changes, so the database keeps agreeing with the file. A withdrawal is recorded apart from the
+  // page, so it holds whatever the file says.
   const expiresOnly = supersession !== undefined || opts.retired !== undefined;
   if (expiresOnly && row.expired_at === null) {
-    const file = await fenceFile(engine, row);
-    if (file && fileNotUtf8(file.filePath)) {
-      const warning = fileNotUtf8Token(row.source_markdown_slug!, row.source_id, `fact ${factId} stays active`);
-      console.warn(`[facts.forget] ${warning}`);
-      return { ok: false, path: 'file_not_utf8', reason, warning };
-    }
+    const warning = await expiryHeld(engine, row);
+    if (warning) return { ok: false, path: 'file_not_utf8', reason, warning };
   }
 
   // A stale source file or rebuilt index must not silently restore an exact
