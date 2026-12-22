@@ -2,6 +2,7 @@
 import { createHash } from 'node:crypto';
 import type { GBrainConfig } from '../config.ts';
 import { opError } from '../ops/contract.ts';
+import type { SearchTimingsMeta } from '../search/stage-timings.ts';
 import type { SearchResult } from '../types.ts';
 import { ask, rustNextConfig } from './client.ts';
 
@@ -83,9 +84,14 @@ async function embedded(config: GBrainConfig, text: string): Promise<Embedded> {
 }
 
 export type QueryRow = Pick<SearchResult, 'slug' | 'title' | 'chunk_text' | 'score'> & Record<string, unknown>;
-export interface QueryAnswer { rows: QueryRow[]; meta: Record<string, unknown> }
+export interface QueryAnswer {
+  rows: QueryRow[]; meta: Record<string, unknown>;
+  /** False if the caller names a member the brain doesn't have, or a disabled one. It got nothing. */
+  callerKnown: boolean;
+  timings: SearchTimingsMeta;
+}
 
-export async function runRustNextQuery(config: GBrainConfig, caller: Caller, params: Record<string, unknown>, o: { timings?: boolean } = {}): Promise<QueryAnswer> {
+export async function runRustNextQuery(config: GBrainConfig, caller: Caller, params: Record<string, unknown>): Promise<QueryAnswer> {
   const started = performance.now();
   const engine = rustNextConfig(config);
   const p = checked(params);
@@ -96,8 +102,11 @@ export async function runRustNextQuery(config: GBrainConfig, caller: Caller, par
     text: p.text, mode: arms, limit: p.limit, offset: p.offset, kinds: p.types, column: question.column,
     ...(question.vector ? { vector: question.vector } : {}), ...(question.missing ? { vector_missing: question.missing } : {}),
   } });
-  const answeredAt = performance.now();
   const answer = reply.answer as Answer;
+  const took = reply.took_us as { vector: number; keyword: number; total: number };
+  // The engine names itself. An answer that doesn't say where it comes from isn't one.
+  const from = reply.engine as { name?: string; commit?: string } | undefined;
+  if (!from?.name || !from.commit || !answer) throw opError('internal_error', 'The rust-next engine sent an answer without its name and commit.', 'Check that gbrain and gbrain-engine are of the same release.');
   const degraded = answer.degraded.map(d => (d.stage === 'embed_unavailable' && d.reason === 'timeout' ? { ...d, stage: 'embed_timeout' } : d));
   let rows: QueryRow[] = answer.results.map(r => ({
     slug: r.citation.slug, title: r.title, type: r.type, chunk_text: r.text, score: r.score, source_id: r.citation.source,
@@ -117,9 +126,12 @@ export async function runRustNextQuery(config: GBrainConfig, caller: Caller, par
   const gave = (arm: Vote['arm']) => rows.filter(r => (r.votes as Vote[]).some(v => v.arm === arm)).length;
   const counts = { vector: gave('vector'), keyword: gave('keyword') };
   if (!p.full && !p.explain) for (const r of rows) delete r.votes;
-  return { rows, meta: {
-    engine: 'rust-next', asked: answer.asked, mode: answer.mode, complete: answer.complete, degraded, vector_enabled: status('vector') === 'ok',
-    ...(o.timings ? { timings_ms: { embed: Math.round(embeddedAt - started), engine: Math.round(answeredAt - embeddedAt), total: Math.round(performance.now() - started) } } : {}),
+  const ms = (us: number) => Math.round(us / 1000);
+  const stages = { embed: Math.round(embeddedAt - started), vector: ms(took.vector), lexical: ms(took.keyword), response: ms(took.total - took.vector - took.keyword) };
+  const total = Math.round(performance.now() - started);
+  const timings: SearchTimingsMeta = { total_ms: total, stages_ms: stages, other_ms: Math.max(0, total - Object.values(stages).reduce((a, b) => a + b, 0)) };
+  return { rows, callerKnown: reply.caller_known === true, timings, meta: {
+    engine: from, asked: answer.asked, mode: answer.mode, complete: answer.complete, degraded, vector_enabled: status('vector') === 'ok',
     ...(p.meta ? { arm_statuses: { vector: status('vector'), keyword: status('keyword') }, rrf: { arms: counts }, returned_count: rows.length,
       ...(question.receipt ? { query_vector: question.receipt } : {}), ...(budget ? { token_budget: budget } : {}) } : {}),
   } };

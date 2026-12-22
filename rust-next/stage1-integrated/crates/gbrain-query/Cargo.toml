@@ -5,6 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[[bin]]
+name = "gbrain-engine"
+path = "src/main.rs"
+
 [lints]
 workspace = true
 

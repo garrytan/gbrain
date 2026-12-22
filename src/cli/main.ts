@@ -606,7 +606,7 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
   if (op.name === 'edit_page') (await import('./edit-file-args.ts')).validateEditCliParamsOrExit(params, command);
   if (isRustNext(cfgPre) && (await import('../core/brain-resolver.ts')).resolveBrainId(cliOpts.brain) === 'host') {
     if (op.name !== 'query') exitCliError(rustNextRefusal(`\`gbrain ${command}\``), command);
-    try { await (await import('./rust-next-query.ts')).runRustNextCliQuery(cfgPre!, params, { ...(cliOpts.as !== undefined ? { as: cliOpts.as } : {}), enforced: enforcedClass !== undefined, room: cliOpts.room !== undefined, explain: cliOpts.explain === true, timings: cliOpts.timings === true }); } catch (e) { exitCliError(e, command); }
+    try { await (await import('./rust-next-query.ts')).runRustNextCliQuery(cfgPre!, params, { ...(cliOpts.as !== undefined ? { as: cliOpts.as } : {}), enforced: enforcedClass !== undefined, room: cliOpts.room !== undefined, explain: cliOpts.explain === true }); } catch (e) { exitCliError(e, command); }
     return;
   }
   if (isThinClient(cfgPre)) {

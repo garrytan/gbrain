@@ -23,6 +23,7 @@ use lookup::Lookup;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::ops::Range;
+use std::time::Instant;
 
 /// The chunk number a page's title is indexed under.
 pub const TITLE: u32 = u32::MAX;
@@ -72,6 +73,14 @@ pub struct Degraded {
     pub reason: String,
 }
 
+/// Where the time went, in microseconds.
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+pub struct Took {
+    pub vector: u64,
+    pub keyword: u64,
+    pub total: u64,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Answer {
     /// What ran. `hybrid` only if keyword and vector search both did.
@@ -90,6 +99,8 @@ pub struct Answer {
     pub read_at: u64,
     #[serde(skip)]
     pub checked_at: u64,
+    #[serde(skip)]
+    pub took: Took,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -133,6 +144,10 @@ struct List {
     whole: bool,
     /// Pages left out because the index hasn't their newest text.
     behind: bool,
+}
+
+fn micros(since: Instant) -> u64 {
+    since.elapsed().as_micros() as u64
 }
 
 /// Results a limited caller may be shown only without the parts of a page that hold private facts or takes. Chunks are saved without
@@ -183,10 +198,12 @@ impl<'a> Search<'a> {
         if ask.limit == 0 || ask.limit > LIMIT_MOST || ask.offset > 10 * LIMIT_MOST {
             return Err(Error::Refused("limit_out_of_range".into()));
         }
+        let started = Instant::now();
         let mut tries = 0;
         loop {
             tries += 1;
             let (mut answer, dropped) = self.once(&Gate::new(self.store, caller)?, caller, ask)?;
+            answer.took.total = micros(started);
             if !dropped {
                 return Ok(answer);
             }
@@ -209,6 +226,7 @@ impl<'a> Search<'a> {
             steps: None,
             read_at: gate.read_at(),
             checked_at: 0,
+            took: Took::default(),
         };
         self.at(Step::Admitted);
         let mut within = gate.within().clone();
@@ -219,11 +237,14 @@ impl<'a> Search<'a> {
         let mut pages = HashMap::new();
         let mut lists = Vec::new();
         let mut titles = Pages::new();
+        let vector_at = Instant::now();
         if matches!(ask.mode, Mode::Hybrid | Mode::Vector)
             && let Some(list) = self.vectors(gate, ask, &within, pool, &mut pages, &mut answer)?
         {
             lists.push((Arm::Vector, list.ranked));
         }
+        answer.took.vector = micros(vector_at);
+        let keyword_at = Instant::now();
         if matches!(ask.mode, Mode::Hybrid | Mode::Keyword) {
             match list(gate, &within, pool, &mut pages, |w, n| {
                 self.indexes.search_text(&ask.text, Some(w), n)
@@ -236,6 +257,7 @@ impl<'a> Search<'a> {
                 Err(_) => answer.failed("keyword_arm_failed", "provider_error"),
             }
         }
+        answer.took.keyword = micros(keyword_at);
         answer.mode = match lists.iter().map(|(arm, _)| *arm).collect::<Vec<_>>()[..] {
             [] => Mode::None,
             [Arm::Keyword] => Mode::Keyword,
