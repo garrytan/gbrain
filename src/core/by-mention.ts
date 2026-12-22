@@ -221,6 +221,8 @@ export interface BuildGazetteerOpts {
   strict?: boolean;
   /** Collects every dropped name with its reason. */
   dropped?: DroppedName[];
+  /** The sources to read names from; absent: every active source. A caller that also decides which links to drop passes the set it decides by. */
+  sources?: ReadonlySet<string>;
 }
 
 export interface FindMentionsOpts {
@@ -538,9 +540,10 @@ export async function buildGazetteer(
   const policy = opts.policy ?? await readMentionPolicy(engine);
   const dropped = opts.dropped;
   const drop = (d: DroppedName) => { dropped?.push(d); };
-  // Only active sources get a type set below, so `linkable` drops an archived source's titles and aliases (#11441).
-  const sources = await engine.executeRaw<{ id: string }>(
-    `SELECT DISTINCT p.source_id AS id FROM pages p JOIN sources s ON s.id = p.source_id WHERE p.deleted_at IS NULL AND s.archived IS NOT TRUE`, []);
+  // Only these sources get a type set below, so `linkable` drops an archived source's titles and aliases (#11441).
+  const sources = (await engine.executeRaw<{ id: string; archived: boolean | null }>(
+    `SELECT DISTINCT p.source_id AS id, s.archived FROM pages p JOIN sources s ON s.id = p.source_id WHERE p.deleted_at IS NULL`, []))
+    .filter(s => opts.sources ? opts.sources.has(s.id) : s.archived !== true);
   const typesBySource = new Map<string, Set<string>>();
   const packBySource = new Map<string, PackTypes | null>();
   for (const { id } of sources) {

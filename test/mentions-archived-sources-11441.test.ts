@@ -15,6 +15,7 @@ import { restoreSource, softDeleteSource } from '../src/core/destructive-guard.t
 import { loadLiveMeetingTimelineEligibility } from '../src/core/engine-sql/meeting-timeline-eligibility.ts';
 import { extractNerLinks } from '../src/core/extract-ner.ts';
 import { extractTimelineFromMeetings } from '../src/core/extract-timeline-from-meetings.ts';
+import { readMentionCoverage } from '../src/core/mentions/coverage.ts';
 import { runMentionPass } from '../src/core/mentions/pass.ts';
 import { previewMentionPass } from '../src/core/mentions/stale.ts';
 import { makeExtractTimelineFromMeetingsHandler } from '../src/core/minions/handlers/extract-timeline-from-meetings.ts';
@@ -188,6 +189,87 @@ for (const databaseUrl of [undefined, ...(process.env.DATABASE_URL ? [process.en
       await restoreSource(engine, 'old');
       await sweep(engine);
       expect(await links(engine)).toContain('default:notes/later-note -> old:companies/widget-co mentions/plain');
+    }, 180_000);
+
+    test('a restore while a pass or a rebuild is running loses no link into the restored source', async () => {
+      await seedTwins(engine);
+      await page(engine, 'notes/live-note', 'note', 'Live note', 'Alice Example called.');
+      await engine.setConfig('link_resolution.cross_source', 'true');
+      await sweep(engine);
+      const archivedLink = 'default:notes/live-note -> old:people/alice-example mentions/plain';
+      expect(await links(engine)).toEqual([archivedLink]);
+      await softDeleteSource(engine, 'old');
+      let restored = false;
+      await runMentionPass(engine, { sourceId: 'default', beforePublish: async () => {
+        if (restored) return;
+        restored = true;
+        await restoreSource(engine, 'old');
+        await runMentionPass(engine, { sourceId: 'old' });
+      } });
+      expect(restored).toBe(true);
+      expect(await links(engine)).toContain(archivedLink);
+      await sweep(engine);
+      expect(await links(engine)).toEqual([archivedLink]);
+
+      // The same during `--rebuild`: the scan cannot find a verb again, so the typed link must stay.
+      await engine.executeRaw("UPDATE links SET link_type = 'met', link_kind = 'typed_ner'");
+      await softDeleteSource(engine, 'old');
+      const getPage = engine.getPage;
+      restored = false;
+      engine.getPage = async function (this: BrainEngine, ...args: Parameters<BrainEngine['getPage']>) {
+        if (!restored) { restored = true; await restoreSource(engine, 'old'); }
+        return getPage.apply(this, args);
+      } as BrainEngine['getPage'];
+      try {
+        await runExtract(engine, ['links', '--by-mention', '--rebuild', '--source', 'db', '--source-id', 'default', '--json']);
+      } finally {
+        engine.getPage = getPage;
+      }
+      expect(restored).toBe(true);
+      expect(await links(engine)).toContain('default:notes/live-note -> old:people/alice-example met/typed_ner');
+    }, 180_000);
+
+    test('one-source passes: archiving a source no pass ever covered still moves its mentions to the active page', async () => {
+      await seedTwins(engine);
+      await page(engine, 'notes/live-note', 'note', 'Live note', 'Alice Example called.');
+      await engine.setConfig('link_resolution.cross_source', 'true');
+      await runMentionPass(engine, { sourceId: 'team' });
+      await runMentionPass(engine, { sourceId: 'default' });
+      expect(await links(engine)).toEqual(['default:notes/live-note -> old:people/alice-example mentions/plain']);
+      await softDeleteSource(engine, 'old');
+      expect(await runMentionPass(engine, { sourceId: 'default', deadline: 0 })).toMatchObject({ state: 'pending' });
+      expect(await readMentionCoverage(engine, ['default'])).toMatchObject({ state: 'pending', degraded: true });
+      await runMentionPass(engine, { sourceId: 'default' });
+      expect(await links(engine)).toContain('default:notes/live-note -> team:people/alice-example mentions/plain');
+      // The archived source has never been scanned and cannot be, so it is not reported as waiting for a pass.
+      await runMentionPass(engine, { sourceId: 'team' });
+      expect(await readMentionCoverage(engine, ['default', 'old', 'team'])).toMatchObject({ state: 'complete', pending_pages: 0 });
+    }, 120_000);
+
+    test('after a restore, archived pages link names added meanwhile, and links removed by a switched-off setting come back', async () => {
+      await addSource(engine, 'old');
+      await page(engine, 'companies/widget-co', 'company', 'Widget Co', 'A company.', { sourceId: 'old' });
+      await page(engine, 'notes/archived-note', 'note', 'Archived note', 'Gadget Co sent an offer.', { sourceId: 'old' });
+      await page(engine, 'notes/live-note', 'note', 'Live note', 'Widget Co called.');
+      await engine.setConfig('link_resolution.cross_source', 'true');
+      await sweep(engine);
+      const toArchived = 'default:notes/live-note -> old:companies/widget-co mentions/plain';
+      expect(await links(engine)).toEqual([toArchived]);
+
+      await softDeleteSource(engine, 'old');
+      await addSource(engine, 'team');
+      await page(engine, 'companies/gadget-co', 'company', 'Gadget Co', 'A company.', { sourceId: 'team' });
+      await sweep(engine);
+      expect(await links(engine)).toEqual([toArchived]);
+      await engine.setConfig('mentions.auto_link', 'false');
+      await sweep(engine);
+      expect(await links(engine)).toEqual([]);
+      await engine.unsetConfig('mentions.auto_link');
+      await sweep(engine);
+
+      await restoreSource(engine, 'old');
+      await sweep(engine);
+      expect(await links(engine)).toEqual([toArchived, 'old:notes/archived-note -> team:companies/gadget-co mentions/plain'].sort());
     }, 180_000);
 
     test('doctor names both sources of a stale mention and never offers an unlink that would hit the same-slug link', async () => {

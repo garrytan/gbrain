@@ -60,7 +60,10 @@ export async function readMentionCoverage(engine: Pick<BrainEngine, 'executeRaw'
   let failed = false;
   let unsettled = false;
   let last: string | null = null;
+  // #11441: no pass scans an archived source, so it is never waiting for one.
+  const archived = new Set((await engine.executeRaw<{ id: string }>('SELECT id FROM sources WHERE archived AND id = ANY($1::text[])', [sourceIds])).map(r => r.id));
   for (const sourceId of sourceIds) {
+    if (archived.has(sourceId)) continue;
     const row = bySource.get(sourceId);
     const lastPass = toIso(row?.last_pass_at);
     if (lastPass && (!last || lastPass > last)) last = lastPass;

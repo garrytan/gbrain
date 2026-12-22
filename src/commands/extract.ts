@@ -2436,7 +2436,8 @@ async function extractMentionsFromDb(
 
   // Build gazetteer once per run. Skip everything if there are no
   // linkable entities — vacuous truth, no mentions to find.
-  const gazetteer = await buildGazetteer(engine);
+  const active = await activeSourceIds(engine);
+  const gazetteer = await buildGazetteer(engine, { sources: active });
   if (gazetteer.size === 0) {
     if (jsonMode) {
       process.stdout.write(JSON.stringify({ event: 'no_gazetteer', message: 'no linkable entity pages found; nothing to scan' }) + '\n');
@@ -2457,7 +2458,6 @@ async function extractMentionsFromDb(
   // the per-page getPage loop. Refs outside the window never enter the
   // checkpoint either — the fingerprint below folds `since`, so a resume
   // with the same window re-filters them just as cheaply.
-  const active = await activeSourceIds(engine);
   const allRefs = filterRefsSince(
     (await engine.listAllPageRefs()).filter(r => active.has(r.source_id) && (!sourceIdFilter || r.source_id === sourceIdFilter)),
     since,
@@ -2593,7 +2593,7 @@ async function extractMentionsFromDb(
           const [current] = await tx.executeRaw<{ revision: string }>(
             'SELECT knowledge_revision::text AS revision FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL FOR SHARE', [source_id, slug]);
           if (current?.revision !== scannedRevision) throw new PageRevisionConflictError(scannedRevision, current?.revision ?? null);
-          const archived = await archivedMentionTargets(tx, source_id, slug);
+          const archived = await archivedMentionTargets(tx, source_id, slug, [...active]);
           const kept = archived.filter(l => !l.typed_ner).map(({ typed_ner: _, ...l }): LinkBatchInput => ({ ...l, from_slug: slug, from_source_id: source_id, link_source: 'mentions' }));
           pageRemoved = await tx.removeLinksByPagesAndSource(
             [{ slug, source_id }],

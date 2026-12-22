@@ -42,9 +42,9 @@
  *      entity cards and get_backlinks reads it.
  *
  * Archived sources are skipped: their names are not entries, their pages are not scanned, and a link from an active page
- * into one is neither dropped nor counted as covering an active page's mention. Under cross-source linking a source's
- * saved entries are removed once when it is archived, which makes the pages that named its entities due again; after a
- * restore it has none saved, which makes every page due (#11441).
+ * into one is neither dropped nor counted as covering an active page's mention. Under cross-source linking the archived
+ * set is part of the policy fingerprint, so archiving or restoring a source makes every page due again. One pass reads the
+ * set once and names, scanned pages and droppable links all follow it, so a restore during the pass drops nothing (#11441).
  *
  * MENTION_EXTRACTOR_VERSION is separate from LINK_EXTRACTOR_VERSION_TS, so a
  * gazetteer change never reruns link or timeline extraction.
@@ -175,13 +175,15 @@ async function mentionSourceScope(engine: BrainEngine, sourceId?: string): Promi
 /**
  * Stable mention policy fingerprint. Omits `allow` when empty so brains without
  * `mentions.allow` keep their pre-upgrade hash and avoid an unbatched full-corpus
- * rescan on upgrade (GST-5451).
+ * rescan on upgrade (GST-5451); omits `archived` likewise when no source is archived
+ * or names never cross sources.
  */
-export function policyFingerprint(types: string[], crossSource: boolean, policy: MentionPolicy): string {
+export function policyFingerprint(types: string[], crossSource: boolean, policy: MentionPolicy, archived: readonly string[] = []): string {
   const allow = [...(policy.allow ?? [])].map(n => n.toLowerCase()).sort();
   return createHash('sha256').update(JSON.stringify({
     types, crossSource, ignore: [...policy.ignore].map(n => n.toLowerCase()).sort(),
     ...(allow.length ? { allow } : {}),
+    ...(crossSource && archived.length ? { archived: [...archived].sort() } : {}),
     aliasDeny: [...policy.aliasDeny].map(n => n.toLowerCase()).sort(), multiword: policy.multiwordAliases, siblings: policy.siblingMerge,
   })).digest('hex').slice(0, 16);
 }
@@ -731,8 +733,9 @@ function sameGenerations(a: Map<string, string>, b: Map<string, string>): boolea
 }
 
 /** Reconcile due pages of one source; returns counts and whether a gazetteer change stopped it. */
-async function reconcileSource(engine: BrainEngine, sourceId: string, gazetteer: Gazetteer, genSources: string[], allowCrossSource: boolean,
+async function reconcileSource(engine: BrainEngine, sourceId: string, gazetteer: Gazetteer, active: string[], allowCrossSource: boolean,
   opts: MentionPassOpts, deadline: number, result: MentionPassResult): Promise<void> {
+  const genSources = allowCrossSource ? active : [sourceId];
   const generations = await readGenerations(engine, genSources, false);
   let after = 0;
   for (;;) {
@@ -782,9 +785,9 @@ async function reconcileSource(engine: BrainEngine, sourceId: string, gazetteer:
       const rows = await tx.executeRaw<{ id: number; from_page_id: number; to_slug: string; to_source_id: string; plain: boolean }>(
         `SELECT l.id, l.from_page_id, t.slug AS to_slug, t.source_id AS to_source_id,
                 (l.link_source = 'mentions' AND (l.link_kind IS NULL OR l.link_kind = 'plain')) AS plain
-           FROM links l JOIN pages t ON t.id = l.to_page_id JOIN sources ts ON ts.id = t.source_id AND ts.archived IS NOT TRUE
-          WHERE l.from_page_id = ANY($1::int[])`,
-        [fresh.map(p => p.id)]);
+           FROM links l JOIN pages t ON t.id = l.to_page_id
+          WHERE l.from_page_id = ANY($1::int[]) AND t.source_id = ANY($2::text[])`,
+        [fresh.map(p => p.id), active]);
       const existing = rows.filter(r => r.plain);
       // One link per page pair: a pair another producer already links (markdown, frontmatter, typed_ner, manual) gets no plain mention.
       // A cross-source mention is also covered by an explicit link to the same slug in any source (the resolver may pick another twin).
@@ -861,14 +864,15 @@ export async function runMentionPass(engine: BrainEngine, opts: MentionPassOpts 
   let gazetteer: Gazetteer;
   try {
     for (const sourceId of sources) types.set(sourceId, linkableTypesFor(await loadSourcePack(engine, sourceId, { strict: true }), policy));
-    gazetteer = await buildGazetteer(engine, { policy, strict: true });
+    gazetteer = await buildGazetteer(engine, { policy, strict: true, sources: new Set(active) });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     for (const sourceId of sources) await writeStatus(engine, sourceId, { state: 'failed', error: message });
     return { ...result, state: 'failed', error: message, remaining: await countMentionDuePages(engine, opts.sourceId) };
   }
-  const allSources = allowCrossSource ? active : [];
-  const fingerprints = new Map<string, string>(sources.map(s => [s, policyFingerprint(types.get(s)!, allowCrossSource, policy)]));
+  // A changed name list also makes archived pages due: they are scanned after a restore.
+  const allSources = allowCrossSource ? [...active, ...archived] : [];
+  const fingerprints = new Map<string, string>(sources.map(s => [s, policyFingerprint(types.get(s)!, allowCrossSource, policy, archived)]));
   const stored = new Map((await engine.executeRaw<{ source_id: string; policy_fingerprint: string | null }>(
     'SELECT source_id, policy_fingerprint FROM mention_index_status WHERE source_id = ANY($1::text[])', [sources]))
     .map(r => [r.source_id, r.policy_fingerprint]));
@@ -894,7 +898,7 @@ export async function runMentionPass(engine: BrainEngine, opts: MentionPassOpts 
     }
     // Aliases may have changed: the gazetteer the reconcile uses is built after the refresh.
     if (result.aliasPages > 0) {
-      try { gazetteer = await buildGazetteer(engine, { policy, strict: true }); }
+      try { gazetteer = await buildGazetteer(engine, { policy, strict: true, sources: new Set(active) }); }
       catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         for (const sourceId of sources) await writeStatus(engine, sourceId, { state: 'failed', error: message });
@@ -903,11 +907,11 @@ export async function runMentionPass(engine: BrainEngine, opts: MentionPassOpts 
     }
     // With no time left a changed name list is not saved: its scan would only mark pages for a reconcile that cannot run.
     step = 'name list save';
-    const unsaved = await saveAllEntries(engine, allowCrossSource ? [...sources, ...archived] : sources, gazetteer, allSources, allowCrossSource, deadline, s => { current = s; });
+    const unsaved = await saveAllEntries(engine, sources, gazetteer, allSources, allowCrossSource, deadline, s => { current = s; });
     step = 'reconcile';
     for (const sourceId of sources) {
       current = sourceId;
-      await reconcileSource(engine, sourceId, gazetteer, allowCrossSource ? allSources : [sourceId], allowCrossSource, opts, deadline, result);
+      await reconcileSource(engine, sourceId, gazetteer, active, allowCrossSource, opts, deadline, result);
       const pending = await countIndexDuePages(engine, sourceId, types.get(sourceId)!);
       result.remaining += pending;
       // A source whose name list is still unsaved stays pending and keeps its last completed pass time.
