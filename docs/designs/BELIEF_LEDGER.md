@@ -910,9 +910,10 @@ id, recorded time), so reading them leaks nothing.
    archive older than the claim's own fact, holding only another subject's
    quote of it). A partial outcome raises the same restore warning and doctor
    finding as an unreadable mirror, naming the purge request ids. `incomplete`
-   means a restored page's text still carries the purged fact's timeline
-   entry (`fact_id=<id>`); it names the pages, and a later replay checks them
-   again. An intent
+   means a place in the restored brain still holds the purged fact's wording
+   or could not be read; it names each place, keeps `swept` (what the replay
+   itself reached), and a later replay or `gbrain forget --purge --status`
+   checks again. An intent
    line with no `committed` line may belong to a purge that rolled back, so
    it is not replayed automatically: restore reports it as `unverified`,
    with the same warning, and the doctor finding asks the user whether to

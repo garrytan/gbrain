@@ -1,3 +1,4 @@
+import { notPurgedMirrorSql } from '../engine-sql/timeline.ts';
 import type { BrainEngine } from '../engine.ts';
 import { isQuarantined } from '../quarantine.ts';
 import type { ParsedPage } from '../import-file.ts';
@@ -607,6 +608,7 @@ function insertCanonicalTimeline(tx: BrainEngine, pageId: number, entries: Extra
     summary: sanitizeForJsonb(entry.summary), detail: sanitizeForJsonb(entry.detail || '') })));
   return tx.executeRaw(`INSERT INTO timeline_entries (page_id,date,source,summary,detail)
     SELECT $1,r.date::date,r.source,r.summary,r.detail FROM jsonb_to_recordset($2::text::jsonb) AS r(ord integer,date text,source text,summary text,detail text)
+    WHERE ${notPurgedMirrorSql('r.detail', '(SELECT source_id FROM pages WHERE id=$1)')}
     ORDER BY r.ord
     ON CONFLICT (page_id,date,md5(summary),source) DO NOTHING`, [pageId, rows]);
 }

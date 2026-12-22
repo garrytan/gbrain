@@ -61,7 +61,7 @@ export type FaultPoint = `publication:${PublicationBoundary}` | `effect:${Effect
   | 'purge:derivation_unread'
   // Inside each batch transaction of the purge receipt's derivation probe (purge-verify.ts derivationTextReport), with the batch size as `round`; a 57014 models a batch outrunning the probe's statement budget.
   | 'purge:derivation_probe'
-  // Before the purge's marker search reads one segmented page (facts/purge-verify.ts searchFactMarkers); a 57014 from the hook models the search being cut short.
+  // Before a purge's place search reads one segmented page (facts/purge-places.ts searchPurgePlaces); a 57014 from the hook models the search being cut short.
   | 'purge:marker_page'
   // Before a purge's derivation sweep takes the source's scope lock at the end of a walk (segment-derive.ts continueDerivationPurges): tried without
   // waiting, then waited for a bounded time. A 55P03 from the hook models a write in the source holding it: the try fails, the wait times out.

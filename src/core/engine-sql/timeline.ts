@@ -25,6 +25,15 @@ import type { ScopedRead } from './brands.ts';
 import { projectionEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 import { sqlFragment, trustedSql } from './fragment.ts';
 
+/** config: the ids of a source's purged facts, as `,1,2,` (facts/purge-places.ts recordPurgedFacts). */
+export const PURGED_FACT_IDS_KEY = 'purge_fact.ids.';
+/**
+ * False for an entry linked to a purged fact (its detail is `fact_id=<id>`): page text can still carry the entry after the
+ * purge, and no write or extraction of that page may file it again. Every statement that files page text as timeline rows uses it.
+ */
+export const notPurgedMirrorSql = (detail: string, source: string) => `(btrim(COALESCE(${detail},'')) !~ '^fact_id=[0-9]+$' OR NOT EXISTS (
+         SELECT 1 FROM config pf WHERE pf.key='${PURGED_FACT_IDS_KEY}'||${source} AND strpos(pf.value,','||substr(btrim(${detail}),9)||',')>0))`;
+
 export async function addTimelineEntry(
   exec: SqlExecutor,
     slug: string,
@@ -52,7 +61,8 @@ export async function addTimelineEntry(
       ), inserted AS (
         INSERT INTO timeline_entries (page_id, date, source, summary, detail)
         SELECT id, ${entry.date}::date, ${sanitizeForJsonb(entry.source || '')}, ${sanitizeForJsonb(entry.summary)}, ${sanitizeForJsonb(entry.detail || '')}
-        FROM page_state
+        FROM page_state, (SELECT ${sanitizeForJsonb(entry.detail || '')}::text AS detail, ${sourceId}::text AS source) d
+        WHERE ${trustedSql(notPurgedMirrorSql('d.detail', 'd.source'))}
         ON CONFLICT (page_id, date, md5(summary), source) DO NOTHING
         RETURNING 1
       )
@@ -81,6 +91,7 @@ export async function addTimelineEntriesBatch(exec: SqlExecutor, entries: Timeli
        FROM jsonb_to_recordset(($1::jsonb)->'rows')
          AS v(slug text, date text, source text, summary text, detail text, source_id text)
        JOIN pages p ON p.slug = v.slug AND p.source_id = v.source_id AND p.deleted_at IS NULL
+       WHERE ${notPurgedMirrorSql('v.detail', 'p.source_id')}
        ON CONFLICT (page_id, date, md5(summary), source) DO NOTHING
        RETURNING 1`,
       [],
@@ -316,6 +327,7 @@ export interface CanonicalTimelineRow { date: string; source: string; summary: s
 
 const INSERT_CANONICAL_TIMELINE_SQL = `INSERT INTO timeline_entries (page_id,date,source,summary,detail)
     SELECT $1,r.date::date,r.source,r.summary,r.detail FROM jsonb_to_recordset($2::text::jsonb) AS r(ord integer,date text,source text,summary text,detail text)
+    WHERE ${notPurgedMirrorSql('r.detail', '(SELECT source_id FROM pages WHERE id=$1)')}
     ORDER BY r.ord
     ON CONFLICT (page_id,date,md5(summary),source) DO NOTHING`;
 

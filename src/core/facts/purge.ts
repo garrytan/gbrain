@@ -53,7 +53,8 @@ import { holdingSlugSql } from '../facts-fence.ts';
 import { carriesClaimSql, claimNeedles, purgeCompletion, reasonNeedle, verifyFactPurge, type PurgeReceipt, type StoreCount } from './purge-verify.ts';
 import { noteBelief, withBeliefBatch } from '../belief/ledger.ts';
 import { markBeliefCommits } from '../belief/append.ts';
-import { appendPurgeCommitted, appendPurgeIntent } from '../belief/purge-mirror.ts';
+import { openPurgeCheck, recordPurgedFacts } from './purge-places.ts';
+import { appendPurgeCommitted, appendPurgeIntent, openReplayedPurge } from '../belief/purge-mirror.ts';
 import { createPageVersion } from '../page-state/versions.ts';
 import { clearRebuildableCache } from '../persistence/rebuildable-cache.ts';
 import { recordReasonTombstones, redactGitEffectReasons, scanPurgeTrailers } from './purge-reasons.ts';
@@ -489,16 +490,19 @@ async function matchCandidates(engine: BrainEngine, sourceId: string, text: stri
 
 /**
  * `--status`: the stored receipt and the current completion of an earlier purge request. Never re-reads claim text. With
+ * `--match` it searches every place for the claim the owner supplies again (it is not kept). With
  * `--continue` it first continues the request's derivation sweep (a stalled one is tried again), then the source's others.
  */
-async function purgeStatus(ctx: OperationContext, requestId: string, resume: boolean): Promise<Record<string, unknown>> {
+async function purgeStatus(ctx: OperationContext, requestId: string, resume: boolean, text?: string): Promise<Record<string, unknown>> {
   const principal = await requestPrincipalForContext(ctx);
   const row = await getWriteRequest(ctx.engine, principal, requestId);
   const isPagePurge = row?.operation === 'delete_page' && (row.intent?.purge === true || row.outcome?.status === 'purged');
+  const replayed = row ? null : await openReplayedPurge(ctx.engine, requestId, text);
+  if (replayed) return replayed;
   if (!row || (row.operation !== PURGE_OPERATION && !isPagePurge)) throw opError('not_found', `No purge request ${requestId} for this caller.`,
     'Pass the --request-id a purge printed. Status reads only purges this CLI submitted.');
   if (resume && row.state === 'committed') await continueDerivationPurges(ctx.engine, row.source_id, { first: row.id, retry: row.id });
-  return { ...(row.outcome ?? {}), request_id: row.request_id, state: row.state, ...await purgeCompletion(ctx.engine, row) };
+  return { ...(row.outcome ?? {}), request_id: row.request_id, state: row.state, ...await purgeCompletion(ctx.engine, row, undefined, text) };
 }
 
 export function purgeConfirmToken(target: Pick<PurgeTarget, 'fact_hash'>): string { return target.fact_hash.slice(0, 8); }
@@ -520,7 +524,7 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
       return { dry_run: true, action: 'purge_fact', status: true, request_id: requestId, would_continue: params.continue === true };
     }
     await initializeLocalPersistence(ctx);
-    return purgeStatus(ctx, requestId, params.continue === true);
+    return purgeStatus(ctx, requestId, params.continue === true, typeof params.match === 'string' ? params.match : undefined);
   }
   const sourceIdForMatch = typeof params.source_id === 'string' ? params.source_id : ctx.sourceId ?? 'default';
   if (typeof params.match === 'string') return matchCandidates(ctx.engine, sourceIdForMatch, params.match);
@@ -644,6 +648,9 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
       const notices = (await tx.executeRaw(`UPDATE core_edit_notices SET base_text=NULL WHERE source_id=$1 AND strpos(lower(base_text),$2)>0 RETURNING 1`,
         [p.sourceId, current.fact.toLowerCase()])).length;
       const mirroredTimeline = await deletePurgedMirroredTimelineEntries(tx.executeRaw.bind(tx), p.sourceId, ids);
+      const planned = new Set((plan.mirroredTimeline ?? []).map(t => t.id));
+      if (mirroredTimeline.timelineIds.some(id => !planned.has(id))) throw opError('revision_conflict', 'A timeline entry of this fact was filed after the purge was planned, so nothing was purged.',
+        'Run the dry run again, review the new receipt, and confirm that one.');
       const facts = (await tx.executeRaw('DELETE FROM facts WHERE id=ANY($1::bigint[]) AND source_id=$2 RETURNING id', [ids, p.sourceId])).length;
       await sweepPeopleStores(tx, p.sourceId, { factIds: ids });
       const bodies = await rewritePageBodies(tx, p.sourceId, plan.pages);
@@ -697,6 +704,8 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
       counts.belief_events = ledger ? ledger.purged_events + ledger.redacted_fields.length : 0;
       appendPurgeIntent({ request: admitted.id, request_id: p.requestId, source_id: p.sourceId, source_incarnation: source.incarnation, scope: 'fact',
         purge_epoch: epoch, facts: [{ fact_hash: current.fact_hash, visibility: current.visibility, subject: plan.subject }], takes: [], lifetimes: [] });
+      await openPurgeCheck(tx, admitted.id);
+      await recordPurgedFacts(tx, p.sourceId, plan.factIds);
       return completeWrite(tx, admitted, 'committed', { purge: { fact_id: p.id, fact_ids: plan.factIds, hash8: token, fact_hash: current.fact_hash, subject: plan.subject,
         visibility: current.visibility, removed: counts, derived: { ...derivedHidden, truncated: plan.derived.truncated }, pages: rewritten.length,
         ...(ledger ? { ledger: { purged_events: ledger.purged_events, redacted_fields: ledger.redacted_fields.length, live_carriers: ledger.live_carriers.length, version_carriers: ledger.version_carriers?.length ?? 0, derived_hidden: ledger.derived_hidden, derived_walk: ledger.derived_walk } } : {}) },
@@ -716,7 +725,7 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
   if (beliefReport.appended || ledger?.derived_hidden) await markBeliefCommits(ctx.engine, [row.id]).catch(() => undefined);
   const sweepVerified = !await derivationPurgeState(ctx.engine, row.id);
   clearReasonScanCache();
-  const receipt: PurgeReceipt = await verifyFactPurge(ctx.engine, { target, plan: committedPlan, dryRun: false, removed: counts, prose,
+  const receipt: PurgeReceipt = await verifyFactPurge(ctx.engine, { target, plan: committedPlan, dryRun: false, request: row.id, removed: counts, prose,
     vacuum: params.vacuum === true, ledger, sweepVerified,
     reasonCommits: trailers.sourceRoot ? { tombstoned: counts.reason_purge_tombstones ?? 0, commits: trailers.commits, limited: trailers.limited } : undefined });
   if (sweepVerified && receipt.stores.some(s => s.store === 'page_segment_derivations' && s.status === 'incomplete')) {

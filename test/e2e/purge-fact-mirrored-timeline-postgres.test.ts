@@ -208,10 +208,10 @@ describe.skipIf(!DB_URL)('purge_fact mirrored timeline_entries cascade (Native P
       const dry = await callOp<{ confirm_token: string; expected_revision: string }>(engine, tempRoot, 'purge_fact', { id, dry_run: true });
       const requestId = randomUUID();
       const done = await callOp<PurgeReceipt>(engine, tempRoot, 'purge_fact', { id, confirm: dry.confirm_token, expected_revision: dry.expected_revision, reason: 'Page text marker check', request_id: requestId });
-      const items = [{ slug: 'notes/pg-marker' }, { slug: 'notes/pg-segmented' }];
       expect(done).toMatchObject({ completion: 'incomplete', exit_code: 75 });
-      expect(done.stores.find((s) => s.store === 'page_fact_markers')).toMatchObject({ status: 'incomplete', remaining: 2, items });
-      expect(await callOp(engine, tempRoot, 'purge_fact', { status: true, request_id: requestId })).toMatchObject({ completion: 'incomplete', exit_code: 75, fact_markers: [{ store: 'mirrored_timeline_entries', status: 'not_present' }, { store: 'page_fact_markers', status: 'incomplete', items }] });
+      const later = await callOp<PurgeReceipt>(engine, tempRoot, 'purge_fact', { status: true, request_id: requestId });
+      expect(later).toMatchObject({ completion: 'incomplete', exit_code: 75 });
+      for (const receipt of [done, later]) expect(receipt.places.find((p) => p.place === 'pages')?.where).toEqual(['notes/pg-marker', 'notes/pg-segmented']);
     });
   }, 60_000);
 });

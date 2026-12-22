@@ -8255,7 +8255,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "match": {
         "type": "string",
-        "description": "List candidate fact ids whose text contains this; never purges."
+        "description": "List candidate fact ids whose text contains this; never purges. With status: the purged fact's whole text, to search every place for it again (it is not stored)."
       },
       "status": {
         "type": "boolean",

@@ -1,12 +1,21 @@
 ---
 important: data-loss
 ---
-**Purging a fact now also deletes its mirrored timeline entries, refreshes page search vectors, replays across backup restores, and reports the purge incomplete while a page's text still carries the entry.**
+**Purging a fact now deletes its linked timeline rows for good, and says `incomplete`, naming the places, whenever its wording may still be readable.**
 
 ### Fixed
-- `purge_fact` and restore-time fact-purge replay (`purge-mirror`) now atomically delete mirrored `timeline_entries` rows referencing purged facts via `detail = 'fact_id=<id>'` (along with associated `trust_proposals` and `write_gate_receipts`), refresh `pages.search_vector` on affected pages, include mirrored rows in `derivation_inputs` hiding and confirmation revision binding, and fail loud in `verifyFactPurge` if any mirrored row survives.
-- A purge no longer reports success while the bullet of a mirrored timeline entry (a line reading `fact_id=<id>`) is still in a live page's text, inline or segmented. The receipt, a replay and `gbrain forget --purge --status` report `incomplete` (exit 75) and name the pages, and a dry run names them before you confirm. The search reads every page of the source, and one that is cut short also reports `incomplete`. Purge does not edit that text yet, so remove the entry from each named page and run `--status` again.
-- `gbrain backup restore` and `gbrain beliefs replay-purges --apply` no longer report `complete` for a replayed fact purge while a restored page's text still carries the entry. They report `incomplete`, exit 75 and name the pages, `gbrain doctor` keeps warning, and a second replay after you edit the pages clears it.
+- `gbrain forget <id> --purge` and a restore's purge replay delete timeline rows linked to the fact (detail `fact_id=<id>`) and refresh the affected pages' search text. Before, those rows stayed readable. Extracting or rewriting a page that still carries the entry no longer files the row again.
+- Renaming a page no longer lets a purged fact come back. The purge now follows the page to its new name, so extracting an old copy of the page, or saving the fact again there, is refused as before.
+- A fact purge reports `complete` only after reading every place in the brain that can hold its wording, and finding none. That covers pages, trashed pages, saved versions, search chunks, write records, queued writes, stored segments and the source's Markdown files. Otherwise it reports `incomplete` (exit 75) and names where the wording may still appear, or what could not be checked, without repeating the purged text.
+- `gbrain backup restore` and `gbrain beliefs replay-purges --apply` follow the same rule for replayed purges. They exit 75 and name the places, and `gbrain doctor` keeps warning. When the backup never held the fact, they say so and stay open until you check the text with `--match`.
+- A purge refuses with `revision_conflict` when a linked timeline row appears after the preview, instead of deleting a row you were not shown.
+
+### Added
+- `gbrain forget --purge --status --request-id <id> --match "<the fact's text>"` searches every place again. GBrain does not keep purged wording, so you supply it.
 
 ### Known limits
-- Deleting the entry's text is not finished in this change and stays open. A follow-up will remove bullets explicitly linked by `fact_id=<id>` from page text, saved versions, search chunks and page files, with exact id matching only.
+- If the same statement is saved as a separate fact about someone else, that fact stays. The receipt names who it is about and doesn't count it as leftover wording.
+- A page renamed after a purge by an earlier version is not covered under its new name.
+- Purge does not yet remove a linked entry's text from page text, saved versions or write records. Purging a fact that has one therefore ends `incomplete`. A follow-up will remove that text, matching only the exact `fact_id=<id>`.
+- A purge made by an earlier version now shows `incomplete` in `--status` until you check it with `--match`, because that version never searched every place.
+- Restoring an archive into the Rust engine does not run this check.

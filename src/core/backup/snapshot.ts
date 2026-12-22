@@ -2,7 +2,7 @@
 import { trueUpRequests } from '../persistence/receipt-true-up.ts';
 import { randomUUID } from 'node:crypto';
 import { chmodSync, closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { VERSION } from '../../version.ts';
 import { PGLiteEngine } from '../pglite-engine.ts';
 import { acquireBootstrapLock } from '../bootstrap/lock.ts';
@@ -15,7 +15,7 @@ import { quarantineRestoredExecution, rebaseRestorePath, relativeBackupPath, typ
 import { quarantineSharedSkillRestore, validateSharedSkillRestoreMode, type SharedSkillRestore, type SharedSkillRestoreOptions } from '../shared-skills/restore.ts';
 import { isPhysicalRootMetadata } from '../persistence/physical-root-record.ts';
 import { protectNewBackupPath } from './private-path.ts';
-import { finalizeReplayedPurgeRestore, openReplayNote, PURGE_MIRROR_FILE, readPurgeMirror, replayPurgesInRestore, replayState, type DeferredCoverageRestored, type PurgeReplayResult, type ReplayedPurgeSourceRebuild } from '../belief/purge-mirror.ts';
+import { finalizeReplayedPurgeRestore, openReplayNote, PURGE_MIRROR_FILE, readPurgeMirror, replayPurgesInRestore, replayState, sweptOutcome, type DeferredCoverageRestored, type PurgeReplayResult, type ReplayedPurgeSourceRebuild } from '../belief/purge-mirror.ts';
 import { pgliteBackupPreflight, postgresBackupRefusal } from './preflight.ts';
 
 interface SourceInventory { id: string; local_path: string | null; managed_relative_path: string | null }
@@ -293,6 +293,7 @@ export async function restorePgliteBackup(options: { archive: string; into: stri
         archivedAt: metadata.created_at,
         restoreId,
         deferCoverageRestored: true,
+        restoredFiles: path => { const inside = relative(root, path); return inside.startsWith('..') ? path : join(payload, 'files', inside); },
         onRebuilt: map => { rebuiltDerived = map; },
         onDeferredCoverage: deferred => { deferredCoverage = deferred; },
       });
@@ -353,7 +354,7 @@ export async function restorePgliteBackup(options: { archive: string; into: stri
       renameSync(join(restored, name), join(root, name));
     }
     const openNote = openReplayNote(purgeReplay);
-    const unreplayed = purgeReplay.replays.filter(r => r.outcome !== 'complete' && r.outcome !== 'incomplete');
+    const unreplayed = purgeReplay.replays.map(r => ({ ...r, outcome: sweptOutcome(r) })).filter(r => r.outcome !== 'complete' && r.outcome !== 'incomplete');
     const replayWarning = [...(openNote ? [`${openNote} gbrain doctor --only belief_ledger_coverage names them until they are gone.`] : []), ...(purgeReplay.state !== 'unavailable' && !unreplayed.length ? [] : [purgeReplay.state === 'unavailable'
       ? `Purges made after the archive (${metadata.created_at}) were not replayed: no purge mirror could be read under ${metadata.original_root}. Restore again into a new root with the original brain's .gbrain/${PURGE_MIRROR_FILE} in place, or name a copy of it with gbrain backup restore --purge-mirror <absolute path>; otherwise purge the content again.`
       : `Purge replay is ${replayState(unreplayed)} for request(s) ${unreplayed.map(r => `${r.request_id} (${r.outcome})`).join(', ')}: review them and run those purges again if the content is still present.`])];

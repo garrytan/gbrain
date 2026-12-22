@@ -413,7 +413,9 @@ describe('purge_fact mirrored timeline_entries cascade (PGLite)', () => {
   }, 30_000);
 
   type Purged = PurgeReceipt & { completion: string; exit_code: number; request_id: string };
-  type Status = { completion: string; exit_code: number; fact_markers?: Array<{ store: string; status: string; items?: unknown[] }>; next?: string[] };
+  type Status = { completion: string; exit_code: number; places: PurgeReceipt['places']; message?: string; next?: string[] };
+
+  const named = (receipt: { places: PurgeReceipt['places'] }, place: string) => receipt.places.find((p) => p.place === place)?.where;
 
   async function purgeMirrored(id: number): Promise<{ dry: PurgeReceipt; done: Purged; again: () => Promise<Status>; status: () => Promise<Status> }> {
     const dry = await callOp(engine, 'purge_fact', { id, dry_run: true }) as unknown as PurgeReceipt & { confirm_token: string; expected_revision: string };
@@ -422,7 +424,7 @@ describe('purge_fact mirrored timeline_entries cascade (PGLite)', () => {
     return { dry, done, again: () => callOp<Status>(engine, 'purge_fact', params), status: () => callOp<Status>(engine, 'purge_fact', { status: true, request_id: params.request_id }) };
   }
 
-  test('a paraphrased add_timeline_entry bullet left in the page text keeps the purge incomplete until it is edited out', async () => {
+  test('a paraphrased add_timeline_entry bullet left in the page text keeps the purge incomplete; editing it out leaves the saved versions and the write record, still named', async () => {
     await withEnv({ GBRAIN_HOME: homeDir }, async () => {
       const remH = await callOp(engine, 'remember', { entity: 'people/alice-example', fact: 'Acme Example plans a second office (BODY-MARKER-H8).', provenance: 'synth-h', visibility: 'world', request_id: randomUUID() });
       const factIdH = Number(remH.fact_id ?? remH.id);
@@ -434,20 +436,21 @@ describe('purge_fact mirrored timeline_entries cascade (PGLite)', () => {
 
       const { dry, done, again, status } = await purgeMirrored(factIdH);
       expect({ completion: done.completion, exit_code: done.exit_code }).toEqual({ completion: 'incomplete', exit_code: 75 });
-      expect(dry.residuals.find((r) => r.store === 'page_fact_markers')).toMatchObject({ remaining: 1, items: [{ slug: 'people/bob-example' }] });
+      expect(named(dry, 'pages')).toEqual(['people/bob-example']);
       expect(done.stores.find((s) => s.store === 'mirrored_timeline_entries')).toMatchObject({ status: 'deleted', removed: 1 });
-      expect(done.residuals.find((r) => r.store === 'page_fact_markers')).toMatchObject({ status: 'incomplete', reason: 'source_prose', remaining: 1, items: [{ slug: 'people/bob-example' }] });
+      expect(named(done, 'pages')).toEqual(['people/bob-example']);
       for (const later of [await status(), await again()]) {
-        expect(later).toMatchObject({ completion: 'incomplete', exit_code: 75, fact_markers: [{ store: 'mirrored_timeline_entries' }, { store: 'page_fact_markers', status: 'incomplete', items: [{ slug: 'people/bob-example' }] }] });
-        expect(later.next?.join('\n')).toContain('people/bob-example');
+        expect(later).toMatchObject({ completion: 'incomplete', exit_code: 75 });
+        expect(named(later, 'pages')).toEqual(['people/bob-example']);
+        expect(later.message).toContain('the page text of people/bob-example');
+        expect(later.message).not.toContain('PARAPHRASE88');
       }
 
       const page = await callOp<{ revision: string }>(engine, 'get_page', { slug: 'people/bob-example', include_content: true });
       await callOp(engine, 'edit_page', { slug: 'people/bob-example', edits: [{ old_text: bullet!, new_text: '' }], expected_revision: page.revision, request_id: randomUUID() });
       const after = await status();
-      expect(after.fact_markers).toMatchObject([{ status: 'not_present' }, { status: 'not_present' }]);
-      expect(after.completion).not.toBe('incomplete');
-      expect(after.exit_code).not.toBe(75);
+      expect(after).toMatchObject({ completion: 'incomplete', exit_code: 75 });
+      expect(after.places.map((p) => [p.place, p.where])).toEqual([['page_versions', ['people/bob-example']], ['persistence_requests', ['people/bob-example']]]);
     });
   }, 30_000);
 
@@ -462,8 +465,7 @@ describe('purge_fact mirrored timeline_entries cascade (PGLite)', () => {
       await createSegmentedPage(engine, { slug: 'notes/segmented-longer', truth: '# Longer\n', timeline: `  ${marker}0\nsee ${marker}\n` });
 
       const { done, status } = await purgeMirrored(factIdI);
-      const slugs = (done.stores.find((s) => s.store === 'page_fact_markers')?.items as Array<{ slug: string }>).map((i) => i.slug).sort();
-      expect(slugs).toEqual(['notes/segmented-line', 'notes/segmented-region-end', 'notes/segmented-split']);
+      expect(named(done, 'pages')).toEqual(['notes/segmented-line', 'notes/segmented-region-end', 'notes/segmented-split']);
       expect(done).toMatchObject({ completion: 'incomplete', exit_code: 75 });
       expect(await status()).toMatchObject({ completion: 'incomplete', exit_code: 75 });
     });

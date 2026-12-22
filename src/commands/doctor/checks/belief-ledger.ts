@@ -22,7 +22,8 @@ import {
   DRIFT_SAMPLE_PAGES, coverageIntervals, coveredSources, fillCommitMarks, orphanLifetimes, reconcileBeliefDrift, scanBeliefDrift, unmarkedPublications,
 } from '../../../core/belief/coverage-report.ts';
 import { preimageGaps } from '../../../core/belief/preimages.ts';
-import { readOpenFactMarkers, readPendingPurgeReplays } from '../../../core/belief/purge-mirror.ts';
+import { listOpenReplays, readPendingPurgeReplays, sweptOutcome } from '../../../core/belief/purge-mirror.ts';
+import { describePlaces } from '../../../core/facts/purge-places.ts';
 
 const DOCS = 'docs/designs/BELIEF_LEDGER.md#73-the-doctor-coverage-check';
 const UNSAFE_REPLAY = new Set(['unavailable', 'partial', 'unverified']);
@@ -56,24 +57,26 @@ async function runBeliefLedger(ctx: DoctorContext): Promise<Check[]> {
       });
       return checks;
     }
-    const openMarkers = await readOpenFactMarkers(engine, scope);
-    if (openMarkers.length) {
-      const names = [...new Set(openMarkers.map(m => m.source_id))].join(', ');
-      const pages = [...new Set(openMarkers.flatMap(m => m.pages))];
+    const openReplays = await listOpenReplays(engine, scope);
+    if (openReplays.length) {
+      const names = [...new Set(openReplays.map(r => r.source_id))].join(', ');
+      const partly = openReplays.filter(r => r.swept !== 'complete').map(r => r.request_id);
+      const left = openReplays.map(r => describePlaces(r.places, { again: `gbrain forget --purge --status --request-id ${r.request_id}` }));
       checks.push({
         name: 'belief_ledger_coverage',
         status: 'warn',
-        details: { open_purge_replays: openMarkers, docs: DOCS },
-        message: `A restore replayed purges into ${names}, but ${pages.length ? `${pages.slice(0, 20).join(', ')} still carr${pages.length === 1 ? 'ies' : 'y'} a timeline entry of a purged fact (a line reading fact_id=<id>)` : 'the search for their timeline entries in page text did not finish'}. Extracting that page files the entry again.`,
+        details: { open_purge_replays: openReplays, docs: DOCS },
+        message: `A restore replayed purges into ${names}. ${[...new Set(left.flatMap(l => [l.message, ...l.next]))].join(' ')}`
+          + `${partly.length ? ` The restore could replay only part of ${partly.join(', ')}, so content purged after the backup may be readable again.` : ''}`,
         fix: {
-          argv: ['gbrain', 'doctor', '--only', 'belief_ledger_coverage', '--json'],
+          argv: ['gbrain', 'forget', '--purge', '--status', '--request-id', openReplays[0]!.request_id, '--json'],
           consent: [],
           actor: 'user',
           ask_user: true,
           requires_exclusive: false,
           docs: DOCS,
-          why: 'Only an edit of the page removes the entry; this check searches again and clears once no page carries it.',
-          user_message: `Your restored brain (${names}) still has the text of something you purged${pages.length ? ` in ${pages.slice(0, 20).join(', ')}` : ''}. Should the entry be edited out of the page?`,
+          why: 'Names every place that may still hold the purged wording, read-only; only the user can edit it out or supply the text to check again.',
+          user_message: `Your restored brain (${names}) may still have the wording of something you purged. ${left[0]!.message} Should it be edited out?`,
           verify: doctorVerify('belief_ledger_coverage'),
         },
       });
@@ -101,14 +104,14 @@ async function runBeliefLedger(ctx: DoctorContext): Promise<Check[]> {
       perSource.push({ source_id: sourceId, recording: !open.stopped_at, certified: open.certified, watermark: open.watermark, baseline: open.baseline,
         intervals: intervals.length, drift: { checked: drift.checked, candidates: drift.candidates, exact: drift.exact, slugs: drift.drifted.slice(0, 10).map(d => d.slug), count: drift.drifted.length },
         drift_marks: open.drift.length, orphans: await orphanLifetimes(engine, sourceId, 5, { deep }), unmarked: (await unmarkedPublications(engine, sourceId, 1000, { deep })).length,
-        restores: open.restores.filter(r => r.purge_replay && (UNSAFE_REPLAY.has(r.purge_replay) || r.replays.some(x => UNSAFE_REPLAY.has(x.outcome)))),
+        restores: open.restores.filter(r => r.purge_replay && (UNSAFE_REPLAY.has(r.purge_replay) || r.replays.some(x => UNSAFE_REPLAY.has(sweptOutcome(x))))),
         preimage_gaps: (await preimageGaps(engine, sourceId, { deep, limit: 10 })).map(g => ({ slug: g.slug, event_id: g.event_id, event_type: g.event_type, revision: g.revision })) });
     }
     const details = { sources: perSource, deep, docs: DOCS };
     const restore = perSource.find(s => s.restores.length);
     if (restore) {
       const r = restore.restores.at(-1)!;
-      const unreplayed = r.replays.filter(x => UNSAFE_REPLAY.has(x.outcome)).map(x => x.request_id);
+      const unreplayed = r.replays.filter(x => UNSAFE_REPLAY.has(sweptOutcome(x))).map(x => x.request_id);
       checks.push({ name: 'belief_ledger_coverage', status: 'warn', details,
         message: `A backup restore of ${restore.source_id} at ${r.at} could not replay every purge made after the archive (${r.archived_at ?? 'unknown time'}): purge replay ${r.purge_replay}`
           + `${unreplayed.length ? ` for ${unreplayed.join(', ')}` : ''}. Content purged after the backup may be readable again.`,

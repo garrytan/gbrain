@@ -5,7 +5,7 @@
  * (`--purge-mirror <absolute path>`) or from the pre-restore database
  * (`--from-url-env <VAR>`, the URL never on argv). A dry run by default: the
  * replay runs and rolls back, and `--apply` writes it. It exits 75 when an
- * applied replay is `incomplete`: page text still carries a purged entry.
+ * applied replay is `incomplete`: a place may still hold purged wording.
  */
 import { isAbsolute } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
@@ -165,7 +165,7 @@ export async function replayPurgesCli(engine: BrainEngine, args: string[]): Prom
   const value: ReplayPurgesReport = { ...result, applied: apply, archived_at: new Date(archivedAt).toISOString(), from: mirror ? 'purge_mirror' : 'database', ...(apply ? {} : { apply_argv: applyArgv }) };
   const counts = `${result.replays.length} purge(s) (${result.state}${result.ledger === 'absent' ? ', no belief ledger in the restored database' : ''})`;
   const note = openReplayNote(result);
-  const text = apply ? `Replayed ${counts} into the restored database.${note ? `\n${note} Then run this command again.` : ''}`
+  const text = apply ? `Replayed ${counts} into the restored database.${note ? `\n${note}` : ''}`
     : `Dry run: ${counts} would be replayed; nothing was written. Ask the user, then run ${applyArgv.join(' ')}.${note ? `\n${note}` : ''}`;
   return { value, text, exitCode: apply && note ? 75 : 0 };
 }

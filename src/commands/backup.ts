@@ -75,7 +75,7 @@ export function backupFailureMessage(error: unknown): string {
 }
 
 export interface BackupCliResult {
-  /** 75: restored, but the purge replay is `incomplete` (page text still carries a purged entry). */
+  /** 75: restored, but the purge replay is `incomplete` (a place may still hold purged wording). */
   exitCode: 0 | 1 | 2 | 75;
 }
 

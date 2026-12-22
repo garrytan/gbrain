@@ -5,7 +5,8 @@
  *   gbrain forget <id> --purge [--dry-run] [--yes --request-id <uuid>] [--reason <text>]
  *                              [--all-subjects] [--vacuum] [--reason-scan-limit <n>] [--source <id>] [--json]
  *   gbrain forget --purge --match "<text>"            # list candidate ids; never purges
- *   gbrain forget --purge --status --request-id <uuid> [--continue] # completion of an earlier purge; --continue resumes its derivation sweep
+ *   gbrain forget --purge --status --request-id <uuid> [--continue] [--match "<text>"] # completion of an earlier purge;
+ *                              --continue resumes its derivation sweep, --match searches every place for the purged text again
  *
  * It always runs the dry run first. On a terminal it prints that receipt
  * (residuals first) and asks the user to type the fact's 8-character token;
@@ -13,7 +14,9 @@
  * and the dry run's revision travel with the real call, so the owner (this
  * process or the resident owner behind its 0600 socket) purges exactly what
  * the user saw. Exit codes: 0 complete, 10 committed with effects still
- * pending, 75 incomplete (retry with the same request id), 3 not confirmed.
+ * pending, 75 incomplete (the message names what may still hold the wording and
+ * what to do) or blocked by a pending write (retry with the same request id), 3
+ * not confirmed.
  */
 
 import type { BrainEngine } from '../core/engine.ts';
@@ -38,7 +41,7 @@ const USAGE = `Usage: gbrain forget <fact-id> [--reason <text>] [--source <id>] 
        (withdraws the fact: it expires and cannot be re-saved; the text stays in history and backups)
        gbrain forget <fact-id> --purge [--dry-run] [--yes --request-id <uuid>] [--reason <text>] [--all-subjects] [--vacuum] [--reason-scan-limit <n>] [--source <id>] [--json]
        gbrain forget --purge --match "<text>"
-       gbrain forget --purge --status --request-id <uuid> [--continue]
+       gbrain forget --purge --status --request-id <uuid> [--continue] [--match "<the fact's text>"]
 
 ${PURGE_FAMILY_HELP}`;
 
@@ -85,6 +88,7 @@ export function renderPurgeReceipt(r: Record<string, unknown>): string {
     lines.push(`  - ${s.store}: ${s.status}${s.removed !== undefined ? `, ${s.removed}` : ''}${s.remaining ? `, ${s.remaining} remaining` : ''}${s.reason ? ` (${s.reason})` : ''}`);
   }
   if (typeof r.completion === 'string') lines.push('', `Completion: ${r.completion}${r.request_id ? ` (request ${r.request_id})` : ''}`);
+  if (typeof r.message === 'string') lines.push(r.message);
   for (const n of (r.next as string[] | undefined) ?? []) lines.push(`Next: ${n}`);
   return lines.join('\n') + '\n';
 }
@@ -120,14 +124,14 @@ export async function runForgetPurge(engine: BrainEngine | (() => Promise<BrainE
     if (isThinClient(cfg)) throw purgeHostOnly(idArg);
     const requestId = parseWriteRequestId(flagValue(args, '--request-id'));
     const invoke = invoker(engine, flagValue(args, '--source') ?? null);
+    const match = flagValue(args, '--match');
     if (args.includes('--status')) {
       if (!requestId) throw opError('invalid_params', '--status needs --request-id.', 'Pass the request id the purge printed.');
-      const status = await invoke({ status: true, request_id: requestId, ...(args.includes('--continue') ? { continue: true } : {}) });
-      out(status, `Purge ${requestId}: ${status.completion} (${status.state})\n${((status.effects as Array<{ kind: string; state: string }>) ?? []).map(e => `  effect ${e.kind}: ${e.state}`).join('\n')}\n${((status.next as string[] | undefined) ?? []).map(n => `Next: ${n}\n`).join('')}`);
+      const status = await invoke({ status: true, request_id: requestId, ...(args.includes('--continue') ? { continue: true } : {}), ...(match !== undefined ? { match } : {}) });
+      out(status, `Purge ${requestId}: ${status.completion} (${status.state})\n${((status.effects as Array<{ kind: string; state: string }>) ?? []).map(e => `  effect ${e.kind}: ${e.state}`).join('\n')}\n${status.message ? `${status.message}\n` : ''}${((status.next as string[] | undefined) ?? []).map(n => `Next: ${n}\n`).join('')}`);
       setCliExitVerdict(Number(status.exit_code ?? 0));
       return;
     }
-    const match = flagValue(args, '--match');
     if (match !== undefined) {
       const found = await invoke({ match });
       const rows = (found.candidates as Array<{ id: number; entity_slug: string | null; visibility: string; expired: boolean; fact: string }>) ?? [];

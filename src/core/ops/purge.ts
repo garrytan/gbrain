@@ -21,7 +21,7 @@ const purge_fact: Operation = {
     dry_run: { type: 'boolean', description: 'Return the receipt with would-remove counts and the confirmation token; changes nothing.' },
     confirm: { type: 'string', description: 'The confirmation token from the dry run (first 8 hex of the claim fingerprint).' },
     expected_revision: { type: 'string', description: 'The expected_revision from the dry run; refuses when the target set changed since.' },
-    match: { type: 'string', description: 'List candidate fact ids whose text contains this; never purges.' },
+    match: { type: 'string', description: 'List candidate fact ids whose text contains this; never purges. With status: the purged fact\'s whole text, to search every place for it again (it is not stored).' },
     status: { type: 'boolean', description: 'Report the stored receipt and completion of the purge named by request_id.' },
     continue: { type: 'boolean', description: 'With status: first continue the purge\'s sweep of stored derivation results (derivation_sweep pending or stalled), then report.' },
     vacuum: { type: 'boolean', description: 'PGLite only: VACUUM the touched tables after the purge.' },

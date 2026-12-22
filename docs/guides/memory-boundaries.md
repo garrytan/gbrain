@@ -591,18 +591,31 @@ fact's 8-character token; without a terminal it needs `--yes` and
 `--request-id`. `--match "<text>"` lists candidate ids and never purges.
 `--status --request-id <id>` reports completion: `committed` (effects such as
 the file rewrite still running, exit 10), `complete` (exit 0) or `incomplete`
-(an effect failed, a swept store still holds the claim, or a page's text still
-carries the fact's timeline entry, exit 75; retry with the same request id).
+(exit 75: an effect failed, or the wording may still be somewhere).
 
-Purge deletes timeline rows that mirror the fact (detail `fact_id=<id>`), but not
-the bullet such an entry left in a page's text, which would file the row again.
-A live page with a line reading `fact_id=<id>` is reported as `page_fact_markers`
-with its slug, and the purge stays `incomplete`. Edit the entry out of each named
-page, then run `--status` again. Saved versions of the page can still hold it.
-`--status` also looks for the timeline rows again, so one filed later from an old
-copy of the page turns it back to `incomplete`. The search reads every page of
-the source, and one that stops early (`unverified`, with the reason) leaves the
-purge `incomplete`; run `--status` again.
+**`complete` means GBrain read every place in this brain that can hold the
+wording and found none:** pages, trashed pages, saved versions, search chunks,
+timeline rows, write records, queued writes, stored segments and the source's
+Markdown files. It looks for the fact's own words and for timeline entries
+linked to it by a line reading `fact_id=<id>`. It does not look for other
+wordings, and it is not physical erasure. The same statement saved as a separate
+fact about another entity stays: the message names that entity, and its pages do
+not keep this purge open.
+
+`incomplete` says in plain words where the wording may still appear, or which
+place could not be checked (a time limit, a permission, a checkout on another
+host) and what you can do. GBrain never repeats the purged text there.
+
+- Purge deletes timeline rows linked to the fact, and no later write or extraction
+  files them again, also after the page is renamed. It does not yet edit the entry out of page text, saved
+  versions or write records, so purging a fact with a linked entry ends
+  `incomplete`. Edit the entry out of each named page; the other copies stay
+  for now.
+- To check again, run `--status --request-id <id>`. GBrain does not keep the
+  purged wording, so if the fact's own words were found, or a place was not
+  checked, add `--match "<the fact's text>"`.
+- A purge made by an older version was never searched this way and reads
+  `incomplete` until you check it with `--match`.
 
 **The receipt lists residuals first.** Purge removes content from live stores;
 it is not physical erasure. Out of its reach, and named in every receipt: the
@@ -661,11 +674,13 @@ live purge. A host that runs each gbrain writer in a home directory it removes
 after the run loses that mirror, so run every writer with `GBRAIN_HOME` set to
 one durable directory. `gbrain doctor --only purge_mirror` warns when a purge
 from the last 30 days has no line in the mirror this process uses.
-A replayed fact purge is `incomplete`, never `complete`, while a restored page's
-text still carries the fact's timeline entry: `gbrain backup restore` and
-`gbrain beliefs replay-purges --apply` exit 75 and name the pages, and
-`gbrain doctor --only belief_ledger_coverage` keeps warning. Edit the entry out
-of each page, then run the replay again to clear it.
+A replayed fact purge follows the same rule: it is `incomplete` while any place in
+the restored brain may still hold the wording. `gbrain backup restore` and
+`gbrain beliefs replay-purges --apply` then exit 75 and name the places, and
+`gbrain doctor --only belief_ledger_coverage` keeps warning. Check again with
+`gbrain forget --purge --status --request-id <id> --match "<the fact's text>"`.
+A purge whose fact the backup never held also stays open until you check it that
+way. Restoring an archive into the Rust engine does not run this check.
 
 ## Verify in the actual harness
 
