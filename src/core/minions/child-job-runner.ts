@@ -33,7 +33,7 @@
  */
 
 import { spawn, type ChildProcess } from '../spawn.ts';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildSpawnInvocation } from './spawn-helpers.ts';
@@ -66,7 +66,7 @@ import {
   type ChildCleanupSnapshot,
   reconstructHandlerError,
   type ChildCliInvocation,
-  workerShutdownMarker,
+  markWorkerShutdown,
 } from './job-isolation.ts';
 
 /** Pre-exec spawn failure — infrastructure, not a job defect. executeJob
@@ -125,6 +125,12 @@ const PER_JOB_ABORT_REASONS = new Set<string>([
   ABORT_REASON_LOCK_LOST,
   ABORT_REASON_LOCK_RENEWAL_FAILED,
 ]);
+
+/** #13122: a cancel, a lost lock and a worker shutdown all reach the child as SIGTERM; only a shutdown with no per-job abort counts. */
+function stopIsWorkerShutdown(opts: Pick<RunJobInChildOpts, 'abortSignal' | 'shutdownSignal'>): boolean {
+  const reason = opts.abortSignal.reason instanceof Error ? opts.abortSignal.reason.message : String(opts.abortSignal.reason);
+  return opts.shutdownSignal.aborted && !(opts.abortSignal.aborted && PER_JOB_ABORT_REASONS.has(reason));
+}
 
 export interface RunJobInChildOpts {
   jobId: number;
@@ -382,17 +388,8 @@ async function runJobChildProcess(opts: RunJobInChildOpts): Promise<unknown> {
     }
   };
   let rssStop: ChildRssLimitError | null = null;
-  // #13122: a cancel, a lost lock, a memory stop and a worker shutdown all reach the child as SIGTERM; only the last leaves this.
-  const markWorkerShutdown = (): void => {
-    const reason = opts.abortSignal.reason instanceof Error ? opts.abortSignal.reason.message : String(opts.abortSignal.reason);
-    const stopping = opts.shutdownSignal.aborted && rssStop === null && !(opts.abortSignal.aborted && PER_JOB_ABORT_REASONS.has(reason));
-    try {
-      if (stopping) writeFileSync(workerShutdownMarker(resultPath), '');
-      else rmSync(workerShutdownMarker(resultPath), { force: true });
-    } catch { /* without the marker the child holds its page instead of retrying it */ }
-  };
-  const onAbort = (): void => { markWorkerShutdown(); terminate(); };
-  const onShutdown = (): void => { markWorkerShutdown(); terminate(); };
+  const onAbort = (): void => { markWorkerShutdown(resultPath, rssStop === null && stopIsWorkerShutdown(opts)); terminate(); };
+  const onShutdown = onAbort;
   if (opts.abortSignal.aborted) onAbort();
   else opts.abortSignal.addEventListener('abort', onAbort, { once: true });
   if (opts.shutdownSignal.aborted) onShutdown();

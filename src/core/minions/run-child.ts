@@ -30,7 +30,6 @@ import { authorizeJobExecution, withSubmissionAuthority } from './submission-aut
  * invariant, same as MinionWorker).
  */
 
-import { existsSync } from 'node:fs';
 import type { BrainEngine } from '../engine.ts';
 import { MinionQueue } from './queue.ts';
 import type { MinionHandler } from './types.ts';
@@ -43,7 +42,7 @@ import {
   JOB_CHILD_EXIT_RESULT_WRITE_FAILED,
   WORKER_EXIT_CONFIGURATION,
 } from './worker-exit-codes.ts';
-import { childConfigurationError, encodeHandlerError, unrefTimer, workerShutdownMarker, writeChildOutcomeFile } from './job-isolation.ts';
+import { childConfigurationError, encodeHandlerError, unrefTimer, workerIsStopping, writeChildOutcomeFile } from './job-isolation.ts';
 import { isLocalConfigurationError } from './configuration-error.ts';
 import { jobChildBuildVerdict } from './child-readiness.ts';
 
@@ -164,7 +163,7 @@ export async function runChildJobEntry(
       abort.signal,
       shutdown.signal,
     );
-    context.workerStopping = () => existsSync(workerShutdownMarker(opts.resultPath));
+    context.workerStopping = () => workerIsStopping(opts.resultPath);
     // #7245: a build that differs from the worker's is recorded in the job's
     // history and warned once; a missing protocol or feature refuses the job.
     const verdict = jobChildBuildVerdict(opts.parentBuild, opts.parentPid);
