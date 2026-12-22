@@ -19,6 +19,8 @@ export interface FactsReconcileTimerHandle {
  * Starts the recursive non-overlapping durable facts coverage reconcile timer.
  * Active ONLY on default-queue workers that registered a 'facts-absorb' handler,
  * and stays strictly quiescent during shutdown, configuration errors, or autopilot/migration pause.
+ * Recovers only pages a write marked for extraction (#13320): `includeRevisionDrift` also finds pages the user left out
+ * (`gbrain import`, `sync --no-extract`, a sync past the 50-page limit), and each one is a paid call.
  */
 export function startFactsReconcileTimer(
   engine: BrainEngine,
@@ -36,7 +38,6 @@ export function startFactsReconcileTimer(
   let timer: ReturnType<typeof setTimeout> | null = null;
   let inFlight: Promise<void> | null = null;
   let stopped = false;
-  let ticks = 0;
 
   const shouldStop = (): boolean => stopped || !opts.isRunning() || autopilotPaused();
 
@@ -48,15 +49,10 @@ export function startFactsReconcileTimer(
         if (!stopped && opts.isRunning()) schedule();
         return;
       }
-      const includeRevisionDrift = (++ticks % 5) === 0;
       inFlight = (async () => {
         try {
           const { reconcileDueFactsPages } = await import('../facts/durable-coverage.ts');
-          await reconcileDueFactsPages(engine, {
-            limit: 50,
-            includeRevisionDrift,
-            shouldStop,
-          });
+          await reconcileDueFactsPages(engine, { limit: 50, shouldStop });
         } catch (e) {
           if (isLocalConfigurationError(e)) {
             opts.onConfigError(e);
