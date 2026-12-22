@@ -21,7 +21,6 @@ import { performSync } from '../src/commands/sync/perform.ts';
 import { maintenanceTransaction } from '../src/core/persistence/attribution.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { readGitSourceHolds } from '../src/core/persistence/sync-holds.ts';
-import { operationsByName } from '../src/core/operations.ts';
 import { resolveRepairScope } from '../src/core/repair/core.ts';
 import type { FrontmatterPreviewDetails } from '../src/core/repair/frontmatter.ts';
 import { repairRunner } from '../src/core/repair/registry.ts';
@@ -218,16 +217,16 @@ for (const kind of ['pglite', ...(process.env.DATABASE_URL ? ['postgres'] : [])]
           expect(await repo.holds()).toEqual([]);
         }), 240_000);
 
-        test(`${what}, sync.holds=${mode}: the notice names the deleted file and the purge, and that purge lets the waiting file in`, () => withRepo(what, async repo => {
+        test(`${what}, sync.holds=${mode}: the notice names every way out, and a purge lets the waiting file in`, () => withRepo(what, async repo => {
           const { files, holder } = await skippedBeside(repo);
           repo.git('rm', '-q', files.holder);
           repo.commit('delete the file that has the page');
           await repo.sync();
           const [hold] = (await readGitSourceHolds(engine, { sourceIds: [repo.id] }))[0]!.holds;
           expect(hold!.message).toContain(`put ${files.holder} back and commit`);
-          expect(hold!.message).toContain(`gbrain delete ${holder.slug} --source-id ${repo.id} --purge`);
-          const ctx = { engine, config: { engine: engine.kind }, sourceId: repo.id, remote: false, dryRun: false, logger: { info() {}, warn() {}, error() {} } };
-          await operationsByName.delete_page!.handler(ctx as never, { slug: holder.slug, source_id: repo.id, purge: true });
+          expect(hold!.message).toContain('rename it and commit');
+          expect(hold!.message).toContain('Purging the deleted page');
+          await repo.purge();
           await repo.sync();
           const page = (await repo.pageOf(files.dest))!;
           expect(page.id).not.toBe(holder.id);
