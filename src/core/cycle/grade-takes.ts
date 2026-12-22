@@ -630,7 +630,7 @@ async function takeStillEligible(engine: BrainEngine, take: Take): Promise<boole
   const seen = new Set<number>();
   for (let offset = 0; ; offset += TAKE_RECHECK_PAGE) {
     const live = await engine.listTakes({
-      page_id: take.page_id, active: true, resolved: false, eligibility: {}, sortBy: 'since_date', oldestFirst: true,
+      page_id: take.page_id, active: true, resolved: false, eligibility: {}, excludeFacts: true, sortBy: 'since_date', oldestFirst: true,
       limit: TAKE_RECHECK_PAGE, ...(offset ? { offset } : {}),
     });
     if (live.some((t) => t.id === take.id && t.claim === take.claim)) return true;
@@ -651,7 +651,7 @@ async function judgedTakePage(engine: BrainEngine, take: Take): Promise<{ slug: 
 
 /**
  * Writes the verdict, and on an unmanaged brain the resolution, only while the take still holds the claim the judge
- * read (same id and claim, active, unresolved, page servable). Page edits publish under the same page lock, so an edit
+ * read (same id and claim, not a fact, active, unresolved, page servable). Page edits publish under the same page lock, so an edit
  * commits either before it, and nothing is written, or after it, and clears what was written. The insert locks the take
  * row against writers that take no page lock. Returns false when the take changed.
  */
@@ -666,7 +666,7 @@ async function recordJudgedVerdict(engine: BrainEngine, take: Take, key: readonl
         `INSERT INTO take_grade_cache
            (take_id, prompt_version, judge_model_id, evidence_signature, verdict, confidence, applied)
          SELECT t.id, $2::text, $3::text, $4::text, $5::text, $6::real, $7::boolean FROM takes t
-          WHERE t.id = $1 AND t.claim = $8 AND t.active AND t.resolved_at IS NULL FOR UPDATE
+          WHERE t.id = $1 AND t.claim = $8 AND t.active AND t.resolved_at IS NULL AND t.kind <> 'fact' FOR UPDATE
          ON CONFLICT (take_id, prompt_version, judge_model_id, evidence_signature) DO NOTHING`,
         [...key, verdict.verdict, verdict.confidence, applied, take.claim],
       );

@@ -28,7 +28,7 @@ import { normalizeModelId, splitProviderModelId } from '../model-id.ts';
 import { stripReasoningBlocks } from '../llm-json.ts';
 import { dailyLedger, estimateChatCallUsd, meteredCall, settleChatCallUsd, settleFailedChatCallUsd, type LedgerKey } from '../budget/daily-ledger.ts';
 import { loadPricingOverrides } from '../budget/budget-tracker.ts';
-import { fingerprint, loadOpCheckpoint, recordCompleted } from '../op-checkpoint.ts';
+import { loadOpCheckpoint, recordCompleted } from '../op-checkpoint.ts';
 import { estimateTokens } from '../search/token-budget.ts';
 import type { PricingOverrides } from '../budget/reservation-cost.ts';
 import { isFactsExtractionEnabled } from '../facts/extract.ts';
@@ -123,20 +123,24 @@ export function parseLabelAnswer(text: string): { label: typeof PEOPLE_LABELS[nu
 }
 
 /**
- * The unreadable answers bought so far for one source, under the consent that bought them: one
- * `<candidate>:<evidence hash>:<n>` key per answer, in op_checkpoints. Loading drops the keys of candidates or evidence
- * that are gone and writes the rest back, so the 7-day checkpoint purge never releases a held candidate a cycle still sees.
+ * The unreadable answers bought so far for one source: one `<consent time>|<candidate>:<evidence hash>:<n>` key per
+ * answer, in a checkpoint the 7-day purge keeps while the source exists. A key is dropped when the consent or the
+ * candidate's evidence changed, not when a bounded listing leaves the candidate out. A failed read throws, so the
+ * phase fails before it pays for a held candidate.
  */
-async function unreadableAnswers(engine: BrainEngine, sourceId: string, consent: PeopleLabelConsent, candidates: PeopleCandidate[], dryRun: boolean) {
-  const checkpoint = { op: 'people-labels-unreadable', fingerprint: fingerprint({ source: sourceId, consent: consent.at }) };
-  const live = new Set(candidates.map(c => `${c.candidate_id}:${c.evidence_hash}`));
-  const keys = (await loadOpCheckpoint(engine, checkpoint)).filter(k => live.has(k.slice(0, k.lastIndexOf(':'))));
-  const count = (c: PeopleCandidate) => keys.filter(k => k.startsWith(`${c.candidate_id}:${c.evidence_hash}:`)).length;
-  if (keys.length && !dryRun) await recordCompleted(engine, checkpoint, keys);
+async function unreadableAnswers(engine: BrainEngine, sourceId: string, consent: PeopleLabelConsent) {
+  const checkpoint = { op: 'people-labels-unreadable', fingerprint: sourceId };
+  const prefix = (c: PeopleCandidate) => `${consent.at}|${c.candidate_id}:`;
+  let keys = (await loadOpCheckpoint(engine, checkpoint, { failClosed: true })).filter(k => k.startsWith(`${consent.at}|`));
+  const count = (c: PeopleCandidate) => keys.filter(k => k.startsWith(`${prefix(c)}${c.evidence_hash}:`)).length;
   return {
     held: (c: PeopleCandidate) => count(c) >= UNREADABLE_LIMIT,
     /** Returns false when the count was not saved, so the run stops instead of paying for answers it cannot count. */
-    add: (c: PeopleCandidate) => { keys.push(`${c.candidate_id}:${c.evidence_hash}:${count(c) + 1}`); return recordCompleted(engine, checkpoint, keys); },
+    add: (c: PeopleCandidate) => {
+      const next = `${prefix(c)}${c.evidence_hash}:${count(c) + 1}`;
+      keys = keys.filter(k => !k.startsWith(prefix(c)) || k.startsWith(`${prefix(c)}${c.evidence_hash}:`)).concat(next);
+      return recordCompleted(engine, checkpoint, keys);
+    },
   };
 }
 
@@ -163,7 +167,7 @@ export async function synthesizePeopleCyclePhase(engine: BrainEngine | null, dry
     const labelled = new Map((await engine.executeRaw<{ candidate_id: string; evidence_hash: string }>(
       'SELECT candidate_id, evidence_hash FROM people_candidate_labels WHERE source_id = $1', [sourceId])).map(r => [r.candidate_id, r.evidence_hash]));
     const unlabelled = (await listCandidates(engine, sourceId)).candidates.filter(c => labelled.get(c.candidate_id) !== c.evidence_hash);
-    const unreadable = await unreadableAnswers(engine, sourceId, consent, unlabelled, dryRun);
+    const unreadable = await unreadableAnswers(engine, sourceId, consent);
     const todo = unlabelled.filter(c => !unreadable.held(c)).slice(0, PER_SOURCE);
     counts.held += unlabelled.filter(unreadable.held).length;
     counts.candidates += todo.length;

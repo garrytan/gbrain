@@ -81,7 +81,7 @@ import { stampDreamProvenance, summaryProvenanceLines } from './dream-provenance
 import { activateSynthesisGenerations } from './synthesize-generations.ts';
 import { summaryDerivation, withTranscriptTaint } from './dream-taint.ts';
 import { DREAM_SUMMARY_KIND, publishSinglePage } from '../generations/adapters/single-page.ts';
-import { findSynthV2Completion, loadCompletedSynthChildren, noCandidates, noNewTranscripts, partitionCompletedSynthesis, resynthesisHold, resynthesisHoldSuffix } from './synthesize-completion.ts';
+import { findSynthV2Completion, loadCompletedSynthChildren, noCandidates, noNewTranscripts, partitionCompletedSynthesis, resynthesisHold, resynthesisHoldSuffix, synthV2ChunkSuffix } from './synthesize-completion.ts';
 
 // Re-exports: the drain was peeled to inline-drain.ts (dream-wave C7), the
 // allow-list loader to filing-rules.ts (#2397); patterns.ts and the
@@ -779,7 +779,7 @@ async function runPhaseSynthesizeInner(
           for (const job of completedChildren?.get(t.filePath) ?? []) {
             children.push({ id: job.id, origin: 'reattached' });
             jobRawSource.set(job.id, t.filePath);
-            const chunk = job.idempotency_key.match(/:c(\d+)of\d+$/);
+            const chunk = job.idempotency_key.match(/:c(\d+)of\d+t?$/);
             if (chunk) chunkInfo.set(job.id, { idx: Number(chunk[1]), hash6 });
           }
           continue;
@@ -823,7 +823,7 @@ async function runPhaseSynthesizeInner(
         const fileKeys = chunks.length > 1
           ? chunks.map((_, i) =>
               `dream:synth-v2:${encodeURIComponent(synthesisIdentity)}` +
-              `:filename:${encodeURIComponent(basename(t.filePath))}:${hash16}:c${i}of${chunks.length}`)
+              `:filename:${encodeURIComponent(basename(t.filePath))}:${hash16}${synthV2ChunkSuffix(t.content, i, chunks.length)}`)
           : [`dream:synth-v2:${encodeURIComponent(synthesisIdentity)}` +
               `:filename:${encodeURIComponent(basename(t.filePath))}:${hash16}`];
         let existingKeys = 0;
@@ -937,7 +937,7 @@ async function runPhaseSynthesizeInner(
           `dream:synth-v2:${encodeURIComponent(synthesisIdentity)}` +
           `:filename:${encodeURIComponent(basename(t.filePath))}:${hash16}`;
         const idempotency_key = isChunked
-          ? `${synthesisKey}:c${i}of${chunks.length}`
+          ? `${synthesisKey}${synthV2ChunkSuffix(t.content, i, chunks.length)}`
           : synthesisKey;
         // #4168 red-team: the phase is a FAN-OUT and children drain
         // sequentially with claim-time-anchored kill switches, so a single
@@ -2255,14 +2255,14 @@ export interface ParsedSynthV2Key {
 }
 
 /**
- * Parse a `dream:synth-v2:<source>:filename:<basename>:<hash16>[:c<i>of<n>]`
+ * Parse a `dream:synth-v2:<source>:filename:<basename>:<hash16>[:c<i>of<n>[t]]`
  * idempotency key. Returns null on anything outside the grammar (including
  * malformed percent-encoding) — retriage treats unparseable keys as
  * unmatched, never cancels on a guess. Lives next to the producer above so
  * the grammar can't drift.
  */
 export function parseSynthV2Key(key: string): ParsedSynthV2Key | null {
-  const m = /^dream:synth-v2:([^:]*):filename:([^:]*):([0-9a-f]{16})(?::c(\d+)of(\d+))?$/.exec(key);
+  const m = /^dream:synth-v2:([^:]*):filename:([^:]*):([0-9a-f]{16})(?::c(\d+)of(\d+)t?)?$/.exec(key);
   if (!m) return null;
   try {
     const source = decodeURIComponent(m[1]);

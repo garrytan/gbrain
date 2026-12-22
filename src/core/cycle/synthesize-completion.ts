@@ -11,6 +11,7 @@ import type { MaintenanceAuthority } from '../persistence/prepared-maintenance.t
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import type { DiscoveredTranscript } from './transcript-discovery.ts';
 import type { PhaseResult } from '../cycle.ts';
+import { estimateTokens } from '../search/token-budget.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 
 /**
@@ -108,7 +109,7 @@ async function readManagedSourceIncarnation(engine: BrainEngine, sourceId: strin
  * transcripts already synthesized BEFORE building their link manifest:
  *  - D8 legacy `dream:synth:<filePath>:<hash16>[:c<i>of<n>]` (pre-v2 shape;
  *    must not be re-submitted under v2 keys);
- *  - current `dream:synth-v2:<source>:filename:<basename>:<hash16>[:c<i>of<n>]`
+ *  - current `dream:synth-v2:<source>:filename:<basename>:<hash16>[:c<i>of<n>[t]]`
  *    (the queue's idempotency dedupe would coalesce these too, but only after
  *    the manifest build, and the coalesced children would re-enter writtenRefs).
  * `dream:synth:%` does not match `dream:synth-v2:` keys.
@@ -183,19 +184,27 @@ export function resynthesisHoldUntil(recent: Array<{ key: string; at: number }>,
   return latest > 0 ? new Date(latest + hours * 3_600_000).toISOString() : null;
 }
 
-const SYNTH_V2_CHUNK_SUFFIX_RE = /^:c(\d+)of(\d+)$/;
+const SYNTH_V2_CHUNK_SUFFIX_RE = /^:c(\d+)of(\d+)(t?)$/;
+
+/**
+ * The chunk part of a synth-v2 key. `t` marks a transcript with Japanese, Chinese or Korean text, which is split by
+ * tokens (#12685): its boundaries moved, so a chunk finished under the older split never fills a set of the new one.
+ */
+export function synthV2ChunkSuffix(content: string, i: number, n: number): string {
+  return `:c${i}of${n}${estimateTokens(content) > Math.ceil(content.length / 4) ? 't' : ''}`;
+}
 
 function synthV2Prefix(identity: string, filePath: string, hash16: string): string {
   return `dream:synth-v2:${encodeURIComponent(identity)}:filename:${encodeURIComponent(basename(filePath))}:${hash16}`;
 }
 
-function parseSynthV2ChunkSuffix(suffix: string): { i: number; n: number } | null {
+function parseSynthV2ChunkSuffix(suffix: string): { i: number; n: number; set: string } | null {
   const m = SYNTH_V2_CHUNK_SUFFIX_RE.exec(suffix);
   if (!m) return null;
   const i = Number(m[1]);
   const n = Number(m[2]);
   if (n < 1 || i < 0 || i >= n) return null;
-  return { i, n };
+  return { i, n, set: `${n}${m[3]}` };
 }
 
 function synthV2ChildBaseKey(key: string): string | null {
@@ -216,7 +225,7 @@ export interface CompletedSynthChildRow {
  * `idempotency_key = ANY($1::text[])` lookup (served by
  * `uniq_minion_jobs_idempotency`), instead of an unindexable per-transcript
  * `OR left(idempotency_key, ...)` sequential scan. Only exact unchunked keys
- * and strict `:c<i>of<n>` chunk keys (`0 <= i < n`) are queried.
+ * and strict `:c<i>of<n>[t]` chunk keys (`0 <= i < n`) are queried.
  */
 export async function loadCompletedSynthChildren(
   engine: Pick<BrainEngine, 'executeRaw'>,
@@ -279,18 +288,18 @@ export function findSynthV2Completion(
   sourceId: string,
 ): 'single' | 'chunked' | null {
   const prefix = synthV2Prefix(sourceId, filePath, hash16);
-  const chunkSets = new Map<number, Set<number>>();
+  const chunkSets = new Map<string, Set<number>>();
   for (const key of successfulKeys) {
     if (key === prefix) return 'single';
     if (!key.startsWith(prefix)) continue;
     const chunk = parseSynthV2ChunkSuffix(key.slice(prefix.length));
     if (!chunk) continue;
-    let seen = chunkSets.get(chunk.n);
-    if (!seen) chunkSets.set(chunk.n, seen = new Set());
+    let seen = chunkSets.get(chunk.set);
+    if (!seen) chunkSets.set(chunk.set, seen = new Set());
     seen.add(chunk.i);
   }
-  for (const [n, seen] of chunkSets) {
-    if (seen.size === n) return 'chunked';
+  for (const [set, seen] of chunkSets) {
+    if (seen.size === parseInt(set, 10)) return 'chunked';
   }
   return null;
 }

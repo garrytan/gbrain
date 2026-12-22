@@ -104,13 +104,15 @@ for (const kind of testBackends()) {
       expect((await grade()).judged).toEqual([]);
     });
 
-    test.if(kind === 'postgres').each([true, false])('#12738, #12739: a page edit published while the grade commits keeps neither its resolution nor its verdict (auto-resolve %p)', async autoResolve => {
+    test.if(kind === 'postgres').each([['put_page', true], ['put_page', false], ['addTakesBatch', true], ['addTakesBatch', false]] as const)('#12738, #12739: an edit by %s written while the grade commits keeps neither its resolution nor its verdict (auto-resolve %p)', async (editor, autoResolve) => {
       const slug = `notes/judged-claim-race-${++n}`;
       const ctx: OperationContext = { engine, config: { engine: kind } as never, logger: { info() {}, warn() {}, error() {} } as never, dryRun: false, remote: false, sourceId: 'default' };
       const put = (claim: string, expected_revision?: unknown) => operationsByName.put_page!.handler(ctx, { slug, ...(expected_revision ? { expected_revision } : {}), content: `---\ntype: note\ntitle: Race\n---\n${TAKES_FENCE_BEGIN}\n`
         + `| # | claim | kind | who | weight | since | source |\n|---|---|---|---|---|---|---|\n| 1 | ${claim} | bet | alice-example | 0.7 | 2020-01 | test |\n${TAKES_FENCE_END}\n` });
       await put(CLAIM);
       const { revision } = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+      const [stored] = await engine.executeRaw<{ page_id: number }>('SELECT page_id FROM takes');
+      const rewrite = () => editor === 'put_page' ? put(EDITED, revision) : engine.addTakesBatch([row({ page_id: stored!.page_id, claim: EDITED })]);
       const transaction = engine.transaction;
       let edit: Promise<unknown> | undefined;
       engine.transaction = (fn => transaction.call(engine, async (tx: BrainEngine) => {
@@ -119,7 +121,7 @@ for (const kind of testBackends()) {
           const rows = await executeRaw(sql, params);
           if (!edit && sql.includes('INSERT INTO take_grade_cache')) {
             engine.transaction = transaction;
-            edit = put(EDITED, revision);
+            edit = rewrite();
             for (let i = 0; i < 200; i++) {
               const [waiting] = await engine.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'");
               if (waiting!.n) break;
@@ -146,6 +148,28 @@ for (const kind of testBackends()) {
       expect((await grade(undefined, { verdict: 'incorrect' }, { autoResolve: false })).judged).toEqual([EDITED]);
       await engine.addTakesBatch([row({ claim: EDITED, weight: 0.5 })]);
       expect(await cached()).toEqual([{ verdict: 'incorrect', applied: false }]);
+    });
+
+    test('a claim rewritten after it was resolved drops the old claim\'s resolution with its verdict, and is graded again', async () => {
+      await engine.addTakesBatch([row()]);
+      await grade();
+      expect((await takes())[0]!.q).toBe('correct');
+      await engine.addTakesBatch([row({ weight: 0.5 })]);
+      expect((await takes())[0]).toMatchObject({ q: 'correct', by: 'gbrain:grade_takes' });
+      await engine.addTakesBatch([row({ claim: EDITED })]);
+      expect(await takes()).toEqual([{ row_num: 1, claim: EDITED, active: true, q: null, by: null }]);
+      expect(await cached()).toEqual([]);
+      expect((await grade(undefined, { verdict: 'incorrect' })).judged).toEqual([EDITED]);
+    });
+
+    test('#12366: a bet that becomes a fact while its evidence is read is not judged, and one that does during the judge call is not graded', async () => {
+      const toFact = () => engine.addTakesBatch([row({ kind: 'fact' })]);
+      await engine.addTakesBatch([row()]);
+      expect((await grade(undefined, {}, { evidenceRetriever: async () => { await toFact(); return 'the same evidence'; } })).judged).toEqual([]);
+      await engine.addTakesBatch([row()]);
+      expect((await grade(toFact)).details.auto_applied).toBe(0);
+      expect((await takes())[0]!.q).toBeNull();
+      expect(await cached()).toEqual([]);
     });
 
     test('#12366: fact takes are never judged, cached or resolved, and do not take a bet\'s place', async () => {

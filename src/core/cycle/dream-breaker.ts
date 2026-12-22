@@ -100,7 +100,7 @@ export async function countDeadDreamSubmissions(engine: BrainEngine): Promise<De
   const resets = await loadResets(engine);
   const dead = await engine.executeRaw<DeadDreamSubmissions>(
     `WITH ended AS (
-       SELECT regexp_replace(COALESCE(idempotency_key, data->>'__released_idempotency_key'), ':c[0-9]+of[0-9]+$', '') AS base_key,
+       SELECT regexp_replace(COALESCE(idempotency_key, data->>'__released_idempotency_key'), ':c[0-9]+of[0-9]+t?$', '') AS base_key,
               COALESCE(data->>'source_id', 'default') AS source_id, status, queue, finished_at
          FROM minion_jobs
         WHERE name = 'subagent' AND finished_at > now() - interval '24 hours'

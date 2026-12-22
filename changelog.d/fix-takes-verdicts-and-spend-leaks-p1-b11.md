@@ -6,7 +6,7 @@ bump: patch
 
 ### Fixed
 - `grade_takes` no longer puts a verdict on a take that was edited, superseded or graded by its owner while the judge was replying. That verdict is dropped, and an edited claim is judged again on the next run (#12738).
-- Rewriting a take's claim in place clears the old claim's verdict, so the new claim gets judged and `gbrain takes grades` and the forecast journal stop showing the old one beside it (#12739).
+- Rewriting a take's claim in place clears the old claim's verdict and resolution on every path that saves takes, so the new claim gets judged and `gbrain takes grades` and the forecast journal stop showing the old one beside it (#12739).
 - `grade_takes` no longer pays to judge `fact` takes, which no scorecard, calibration report or forecast journal reads, so bets are no longer held up behind them (#12366).
 - Dream cycle spend caps count Japanese, Chinese and Korean text at about one token per character instead of a quarter of one, in `synthesize`, `drift`, `edge_contradictions` and `grade_takes`. No cap changed, so a run on that text now stops at the cap you set (#12678).
 - Dream synthesis splits a Japanese, Chinese or Korean transcript by its tokens, so a chunk no longer overflows the model. English transcripts split as before (#12685).

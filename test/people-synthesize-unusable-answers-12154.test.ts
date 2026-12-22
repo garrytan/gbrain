@@ -3,6 +3,7 @@
  *
  * Protects: a candidate whose answer cannot be read (prose, or cut at the output cap) is asked at most three times for
  * the same evidence and model, the phase warns instead of reporting ok, and new evidence or another model asks again.
+ * A failed read of the counts, a candidate missing from one bounded listing, or an idle week does not reset them.
  * Fails when: every cycle pays for the same unreadable answer.
  * Seams: chat transport; PGLite, and Postgres through testBackends().
  */
@@ -10,6 +11,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:tes
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { configureGateway, resetGateway, __setChatTransportForTests } from '../src/core/ai/gateway.ts';
+import { purgeStaleCheckpoints } from '../src/core/op-checkpoint.ts';
 import { recordPeopleLabelConsent, synthesizePeopleCyclePhase } from '../src/core/people/synthesize.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -39,13 +41,14 @@ for (const kind of testBackends()) {
       else { engine = new PGLiteEngine(); await engine.connect({}); await engine.initSchema(); close = () => engine.disconnect(); }
     }, 120_000);
     afterAll(async () => { await close?.(); });
-    const addFact = (i: number, days: number) => engine.executeRaw(`INSERT INTO facts(source_id,entity_slug,fact,kind,source,visibility,confidence,source_markdown_slug,created_at)
-      VALUES('default','alice-example',$1,'fact','cli:extract-conversation-facts','private',0.9,$2,$3::timestamptz)`,
-      [`alice-example note ${i}`, `conversations/day-${days}/chat-example`, new Date(Date.now() - days * 86_400_000).toISOString()]);
+    const addFact = (i: number, days: number, who = 'alice-example') => engine.executeRaw(`INSERT INTO facts(source_id,entity_slug,fact,kind,source,visibility,confidence,source_markdown_slug,created_at)
+      VALUES('default',$4,$1,'fact','cli:extract-conversation-facts','private',0.9,$2,$3::timestamptz)`,
+      [`${who} note ${i}`, `conversations/day-${days}/chat-example`, new Date(Date.now() - days * 86_400_000).toISOString(), who]);
     beforeEach(async () => {
       calls = 0;
       for (const table of ['facts', 'people_candidate_labels', 'op_checkpoints']) await engine.executeRaw(`DELETE FROM ${table}`);
       await engine.unsetConfig('cycle.synthesize_people.model');
+      await engine.unsetConfig('people.candidates.min_facts');
       for (const [i, d] of [12, 12, 8, 8, 2].entries()) await addFact(i, d);
       await engine.setConfig('cycle.synthesize_people.enabled', 'true');
       await recordPeopleLabelConsent(engine);
@@ -68,6 +71,40 @@ for (const kind of testBackends()) {
         expect(last.summary).toContain('1 held');
       });
     }
+
+    test('a failed read of the counts fails the phase before it pays, and keeps the hold', async () => {
+      reply = { text: PROSE, stopReason: 'end' };
+      await cycles(3);
+      const executeRaw = engine.executeRaw;
+      engine.executeRaw = ((sql: string, params?: unknown[]) => sql.includes('FROM op_checkpoint_paths')
+        ? Promise.reject(new Error('statement timeout')) : executeRaw.call(engine, sql, params)) as BrainEngine['executeRaw'];
+      try { await expect(synthesizePeopleCyclePhase(engine, false)).rejects.toThrow('statement timeout'); } finally { engine.executeRaw = executeRaw; }
+      await cycles(1);
+      expect(calls).toBe(3);
+    });
+
+    test('a held candidate that drops out of one listing while another is counted stays held', async () => {
+      reply = { text: PROSE, stopReason: 'end' };
+      await cycles(3);
+      for (const [i, d] of [12, 12, 8, 8, 2, 2].entries()) await addFact(i, d, 'bob-example');
+      await engine.setConfig('people.candidates.min_facts', '6');
+      await cycles(1);
+      expect(calls).toBe(4);
+      await engine.setConfig('people.candidates.min_facts', '5');
+      expect((await cycles(1)).details).toMatchObject({ held: 1, candidates: 1 });
+      expect(calls).toBe(5);
+    });
+
+    test('the hold outlives the checkpoint purge while its source exists', async () => {
+      reply = { text: PROSE, stopReason: 'end' };
+      await cycles(3);
+      await engine.executeRaw("UPDATE op_checkpoints SET updated_at = now() - interval '30 days'");
+      await purgeStaleCheckpoints(engine);
+      await cycles(1);
+      expect(calls).toBe(3);
+      await engine.executeRaw("UPDATE op_checkpoints SET fingerprint = 'removed-source', updated_at = now() - interval '30 days'");
+      expect(await purgeStaleCheckpoints(engine)).toBe(1);
+    });
 
     test('new evidence or another model asks again, and a readable answer clears the count', async () => {
       reply = { text: PROSE, stopReason: 'end' };

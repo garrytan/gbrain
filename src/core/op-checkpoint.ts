@@ -117,10 +117,14 @@ export interface OpCheckpointKey {
  * Non-fatal on DB errors — returns `[]` and logs to stderr. The op then
  * re-walks from zero, which is cheap for content-hash-short-circuited ops
  * (embed checks `embedded_at`, import checks `content_hash`).
+ *
+ * `failClosed` throws instead, for a caller that must not take an unreadable
+ * checkpoint for an empty one.
  */
 export async function loadOpCheckpoint(
   engine: BrainEngine,
   key: OpCheckpointKey,
+  opts: { failClosed?: boolean } = {},
 ): Promise<string[]> {
   try {
     // v0.42.x (#1794): union the new append-only child rows (op_checkpoint_paths)
@@ -165,6 +169,7 @@ export async function loadOpCheckpoint(
     }
     return [...set];
   } catch (e) {
+    if (opts.failClosed) throw e;
     console.error(`[op-checkpoint] load failed (${key.op}, ${key.fingerprint}):`, (e as Error).message);
     return [];
   }
@@ -523,6 +528,7 @@ export async function purgeStaleCheckpoints(
            AND op<>'connector-hold-retry'
            AND op<>'connector-db-cursor'
            AND op<>'stuck-recovery-resolution'
+           AND NOT (op='people-labels-unreadable' AND EXISTS (SELECT 1 FROM sources s WHERE s.id=op_checkpoints.fingerprint))
            AND op<>'sync-admission'
            AND op<>'${TRUST_SCAN_CHECKPOINT.op}'
            AND NOT (op='${SYNC_DELETE_TOMBSTONE_OP}' AND EXISTS (

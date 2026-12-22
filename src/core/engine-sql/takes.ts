@@ -53,6 +53,8 @@ export async function addTakesBatch(sql: ExecutorSource, batchRetry: BatchRetry,
     return batchRetry(opts?.auditSite ?? 'addTakesBatch', opts?.signal, () => _addTakesBatchOnce(sql(), rowsIn), rowsIn.length);
   }
 
+const RESOLUTION_COLUMNS = ['resolved_at', 'resolved_quality', 'resolved_outcome', 'resolved_source', 'resolved_value', 'resolved_unit', 'resolved_by'];
+
 async function _addTakesBatchOnce(exec: SqlExecutor, rowsIn: TakeBatchInput[]): Promise<number> {
     // #1861: JSONB jsonb_to_recordset instead of unnest(${arr}::text[]). `claim`
     // is free LLM-extracted prose with the same array-literal crash hazard as
@@ -65,12 +67,21 @@ async function _addTakesBatchOnce(exec: SqlExecutor, rowsIn: TakeBatchInput[]): 
     // A stored row that already holds the values is left unwritten (no trigger,
     // no updated_at bump) and still counts: every row is inserted, updated or
     // already current, else the statement throws.
-    // A rewritten claim drops what was derived from the old one: its embedding
-    // and its grade_takes verdicts (#12739).
+    // A rewritten claim drops what was derived from the old one: its embedding,
+    // its grade_takes verdicts (#12739) and its resolution. The first statement
+    // waits for a grade being saved on such a row, so the second one sees it.
     const { rows, weightClamped } = buildTakeRows(rowsIn);
     if (weightClamped > 0) {
       process.stderr.write(`[takes] TAKES_WEIGHT_CLAMPED: ${weightClamped} row(s) had weight outside [0,1]; clamped\n`);
     }
+    await executeRawJsonb(
+      exec,
+      `SELECT t.id FROM takes t JOIN jsonb_to_recordset(($1::jsonb)->'rows') AS v(page_id int, row_num int, claim text)
+         ON t.page_id = v.page_id AND t.row_num = v.row_num
+       WHERE t.claim IS DISTINCT FROM v.claim ORDER BY t.id FOR UPDATE OF t`,
+      [],
+      [{ rows }],
+    );
     await executeRawJsonb(
       exec,
       `WITH v AS (SELECT * FROM jsonb_to_recordset(($1::jsonb)->'rows') AS r(
@@ -87,6 +98,7 @@ async function _addTakesBatchOnce(exec: SqlExecutor, rowsIn: TakeBatchInput[]): 
          embedded_at        = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim THEN NULL ELSE takes.embedded_at END,
          embedding_model    = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim THEN NULL ELSE takes.embedding_model END,
          embedded_text_hash = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim THEN NULL ELSE takes.embedded_text_hash END,
+         ${RESOLUTION_COLUMNS.map(c => `${c} = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim THEN NULL ELSE takes.${c} END`).join(',\n         ')},
          claim         = EXCLUDED.claim,
          kind          = EXCLUDED.kind,
          holder        = EXCLUDED.holder,

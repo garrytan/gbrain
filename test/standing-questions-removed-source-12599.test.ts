@@ -58,6 +58,20 @@ for (const kind of testBackends()) {
       expect(await rows('question_evidence', kept)).toBeGreaterThan(0);
     });
 
+    run('a source removed while an earlier question is answered does not stop the later ones', async () => {
+      const sources = [await pinned(), await pinned(), await pinned()];
+      await engine.executeRaw("UPDATE pinned_questions SET answer_revision = 0, last_attempt_at = now() - interval '1 day' * array_position($1::text[], source_id)", [[...sources].reverse()]);
+      const chat = stubChat();
+      let removed = false;
+      const result = await runPhaseStandingQuestions(engine, { dryRun: false, chat: async request => {
+        if (!removed) { removed = true; await deleteSourceRow(engine, sources[1]!); }
+        return chat.fn(request);
+      } });
+      const outcomes = (result.details as { outcomes: Array<{ id: string; status: string }> }).outcomes;
+      expect(outcomes.map(o => [o.id.split(':')[0], o.status])).toEqual([[sources[0], 'published'], [sources[1], 'skipped'], [sources[2], 'published']]);
+      expect(chat.calls.length).toBe(2);
+    });
+
     run('a pin an older version left behind for a removed source costs nothing', async () => {
       const gone = await pinned();
       await engine.executeRaw(`CREATE TEMP TABLE left_pins AS SELECT * FROM pinned_questions WHERE source_id = '${gone}'`);
