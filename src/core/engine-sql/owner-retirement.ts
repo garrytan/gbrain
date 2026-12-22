@@ -100,3 +100,7 @@ export async function readSourcePaths(engine: RawSql): Promise<string[]> {
 export async function sourceReleasedByRetirement(tx: RawSql, sourceId: string): Promise<boolean> {
   return (await tx.executeRaw("SELECT 1 FROM persistence_topology_changes WHERE operation='writer_deactivate' AND outcome->'retire_lost_owner'='true'::jsonb AND outcome->'sources' ? $1 LIMIT 1", [sourceId])).length > 0;
 }
+
+/** True when a token or client is bound to a disabled, removed or missing member: every live call it makes is refused (access/members.ts). */
+export const credentialMemberOff = async (engine: RawSql, id: string): Promise<boolean> => (await engine.executeRaw(`SELECT 1 FROM (SELECT member_id FROM access_tokens WHERE id::text=$1 UNION ALL SELECT member_id FROM oauth_clients WHERE client_id=$1) c
+  LEFT JOIN access_members m ON m.id=c.member_id AND m.disabled_at IS NULL AND m.tombstoned_at IS NULL WHERE c.member_id IS NOT NULL AND m.id IS NULL`, [id])).length > 0;

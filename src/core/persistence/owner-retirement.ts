@@ -34,7 +34,6 @@ import { lockTopologyPrincipal, topologyPrincipal } from './topology-locks.ts';
 import { recordTopologyChange } from './topology-receipts.ts';
 import { localCliUnrestricted } from './unsourced-put-fork.ts';
 
-const DOCS = 'docs/architecture/topologies.md#retire-lost-owner';
 /** What the command cannot do; printed by the preview, the prompt, the refusal and the result. */
 const COPY_LIMIT = 'GBrain cannot stop a computer it cannot reach. If the old computer runs gbrain again, it writes to its own separate copy: those changes never reach this brain, and if both computers push to one Git remote the old one can push first, so the two copies drift apart.';
 const SHARED_LIMIT = 'This database refuses every write from the old computer from now on, to any source, even if it only slept: it can read, and it writes again only after the current owner of a source transfers one to it (gbrain sources writer transfer prepare). GBrain cannot stop a computer it cannot reach: a program there can still change files in its own checkout, or push them to Git.';
@@ -126,7 +125,7 @@ export async function confirmOwnerStopped(engine: BrainEngine, request: Retireme
   if (answer === 'confirmed') return;
   throw opError('confirmation_required', answer === 'declined' ? `Not confirmed: what was typed is not ${token}. Nothing changed.` : 'Nothing changed. The owner of this brain must confirm, at a terminal, that the old computer has stopped writing.',
     `${limit} Give the user the command in fix to run in their own terminal; it asks them to type ${token}. No flag, pipe or --yes confirms it, and an agent must not answer for them.`,
-    { docs: DOCS, fix: { argv: command, consent: [], actor: 'user', why: "Ends the old computer's ownership of this brain.", user_message: `${limit} If gbrain has stopped on the old computer, run this command yourself, in your own terminal, and type ${token} when it asks.`, requires_exclusive: !plan.shared } });
+    { docs: 'docs/architecture/topologies.md#retire-lost-owner', fix: { argv: command, consent: [], actor: 'user', why: "Ends the old computer's ownership of this brain.", user_message: `${limit} If gbrain has stopped on the old computer, run this command yourself, in your own terminal, and type ${token} when it asks.`, requires_exclusive: !plan.shared } });
 }
 
 /** The host id this run keeps: a copied identity is replaced by a fresh one first, so the old id can be retired. */
