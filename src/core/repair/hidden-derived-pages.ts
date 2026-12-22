@@ -45,7 +45,8 @@ interface ApprovedHiddenDerivedPage extends RestorableHiddenDerivedPage {
 function sameHiddenPage(live: RestorableHiddenDerivedPage | undefined, approved: RestorableHiddenDerivedPage): boolean {
   return !!live && ([
     'id', 'source_id', 'incarnation', 'slug', 'type', 'revision', 'deleted_at', 'marked_at', 'mark_reason', 'mark_request_id',
-  ] as const).every(field => live[field] === approved[field]);
+  ] as const).every(field => live[field] === approved[field])
+    && JSON.stringify(live.own_fact_ids) === JSON.stringify(approved.own_fact_ids);
 }
 
 function previewCommand(scope: RepairScope): string {

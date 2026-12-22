@@ -54,7 +54,7 @@ export interface DerivedRow { table: string; id: string; depth: number }
 export type DerivedPageFilter = (
   candidatePageIds: readonly number[],
   cascadedPageIds: readonly number[],
-  cascadedExtra?: { factIds?: readonly number[]; takeIds?: readonly number[] },
+  cascadedExtra?: { factIds?: readonly number[]; takeIds?: readonly number[]; timelineIds?: readonly number[] },
 ) => Promise<Set<number>>;
 
 export interface DerivedWalkOpts {
@@ -87,13 +87,14 @@ export async function derivedRowsFrom(engine: BrainEngine, inputs: readonly Deri
   const cascadedPageIds = new Set<number>();
   const cascadedFactIds = new Set<number>();
   const cascadedTakeIds = new Set<number>();
+  const cascadedTimelineIds = new Set<number>();
   for (const i of inputs) {
     if (!/^\d+$/.test(String(i.id))) continue;
     if (i.table === 'pages') cascadedPageIds.add(Number(i.id));
     else if (i.table === 'facts') cascadedFactIds.add(Number(i.id));
     else if (i.table === 'takes') cascadedTakeIds.add(Number(i.id));
+    else if (i.table === 'timeline_entries') cascadedTimelineIds.add(Number(i.id));
   }
-  const cascadeSize = () => cascadedPageIds.size + cascadedFactIds.size + cascadedTakeIds.size;
   const sparedPages = new Map<number, { depth: number; evaluatedAtSize: number }>();
   const rows: DerivedRow[] = [];
   let examined = 0;
@@ -105,13 +106,18 @@ export async function derivedRowsFrom(engine: BrainEngine, inputs: readonly Deri
       const pageSnapshot = [...cascadedPageIds];
       const factSnapshot = [...cascadedFactIds];
       const takeSnapshot = [...cascadedTakeIds];
-      const stateSize = pageSnapshot.length + factSnapshot.length + takeSnapshot.length;
+      const timelineSnapshot = [...cascadedTimelineIds];
+      const stateSize = pageSnapshot.length + factSnapshot.length + takeSnapshot.length + timelineSnapshot.length;
       const staleIds: number[] = [];
       for (const [pid, meta] of sparedPages) {
         if (meta.evaluatedAtSize !== stateSize) staleIds.push(pid);
       }
       if (!staleIds.length) break;
-      const nowHidden = await opts.filterPageIds(staleIds, pageSnapshot, { factIds: factSnapshot, takeIds: takeSnapshot });
+      const nowHidden = await opts.filterPageIds(staleIds, pageSnapshot, {
+        factIds: factSnapshot,
+        takeIds: takeSnapshot,
+        timelineIds: timelineSnapshot,
+      });
       let newlyHidden = 0;
       for (const pid of staleIds) {
         if (nowHidden.has(pid)) {
@@ -191,16 +197,18 @@ export async function derivedRowsFrom(engine: BrainEngine, inputs: readonly Deri
       cursorTable = last.derived_table;
       cursorId = last.derived_id;
 
-      // First absorb any facts/takes discovered in this batch so page candidates in the same batch see their claims.
+      // First absorb any facts/takes/timeline_entries discovered in this batch so page candidates see their claims.
       for (const r of batch) {
         if (!/^\d+$/.test(r.derived_id)) continue;
         if (r.derived_table === 'facts') cascadedFactIds.add(Number(r.derived_id));
         else if (r.derived_table === 'takes') cascadedTakeIds.add(Number(r.derived_id));
+        else if (r.derived_table === 'timeline_entries') cascadedTimelineIds.add(Number(r.derived_id));
       }
       const pageSnapshot = [...cascadedPageIds];
       const factSnapshot = [...cascadedFactIds];
       const takeSnapshot = [...cascadedTakeIds];
-      const stateSize = pageSnapshot.length + factSnapshot.length + takeSnapshot.length;
+      const timelineSnapshot = [...cascadedTimelineIds];
+      const stateSize = pageSnapshot.length + factSnapshot.length + takeSnapshot.length + timelineSnapshot.length;
       let keepPageIds: Set<number> | null = null;
       if (opts.filterPageIds) {
         const candidateIds: number[] = [];
@@ -213,7 +221,11 @@ export async function derivedRowsFrom(engine: BrainEngine, inputs: readonly Deri
           candidateIds.push(pid);
         }
         keepPageIds = candidateIds.length
-          ? await opts.filterPageIds(candidateIds, pageSnapshot, { factIds: factSnapshot, takeIds: takeSnapshot })
+          ? await opts.filterPageIds(candidateIds, pageSnapshot, {
+            factIds: factSnapshot,
+            takeIds: takeSnapshot,
+            timelineIds: timelineSnapshot,
+          })
           : new Set<number>();
       }
 
