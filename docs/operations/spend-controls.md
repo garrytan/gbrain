@@ -585,8 +585,8 @@ cent of daily headroom.
   (1% of a cap under $10). A worker that is restarted or dies leaves only the
   part of that hold it never recorded, as unknown cost for 24 hours from the
   stop; the next worker continues the job with the rest of the cap. A worker
-  whose job was handed to another one cannot raise its hold, so it cannot
-  spend past what was already counted. An attempt with an unpriced model or
+  whose job or source lock went to another one cannot raise its hold, so it
+  cannot spend past what was already counted. An attempt with an unpriced model or
   no cap cannot know the most a call may cost, so it holds its whole job cap
   from the start (register the model's rate with `gbrain pricing set`). So does an
   attempt interrupted by a release before this rule, until it expires.
@@ -636,10 +636,12 @@ lost connection), after the provider's `retry-after`, else 2 s and then 4 s.
 - The first attempt reserves the usual input estimate (four characters per
   token). A further attempt reserves the most its input can bill: one token per
   UTF-8 byte, plus what the provider adds around the prompt and its tools.
-- When the cap has no room for another attempt (a model without a known price
-  never has room), the provider asks for more than a minute, the wait passes
-  the call's own timeout, or the provider account is out of credit, the call
-  fails with the provider's error.
+- When the cap has no room for another attempt, the provider asks for more than
+  a minute, the wait passes the call's own timeout, or the provider account is
+  out of credit, the call fails with the provider's error.
+- A call whose highest cost is unknown is sent once: a model without a known
+  price, a `claude-cli` model, or `provider_chat_options` that may add input,
+  such as OpenAI `instructions`.
 - Callers that set `maxRetries` and calls inside a job's spend approval keep
   their own attempt count. Automatic event extraction under its page cap makes
   no such retries; a page tried again later takes a daily slot of its own.

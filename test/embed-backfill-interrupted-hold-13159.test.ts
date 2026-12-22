@@ -354,6 +354,36 @@ for (const kind of testBackends()) describe(`embed-backfill after its worker wen
       });
     }
 
+    test('a worker whose source lock went to another job cannot spend beside it', async () => {
+      const source = await staleSource();
+      const dailyCap = CALL_USD * 3;
+      await engine.setConfig('embed.backfill_max_usd_per_source_24h', String(dailyCap));
+      await submit(source);
+      const slow = await claim();
+      const reached = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+      let paused = false;
+      const delayed = new Proxy(engine, { get(target, key) {
+        const value = Reflect.get(target, key);
+        if (key !== 'executeRaw') return typeof value === 'function' ? value.bind(target) : value;
+        return async (sql: string, params?: unknown[]) => {
+          if (!paused && sql.includes('GREATEST(estimated_cents')) { paused = true; reached.resolve(); await resume.promise; }
+          return target.executeRaw(sql, params);
+        };
+      } });
+      const stopped = makeEmbedBackfillHandler(delayed)(slow.ctx).catch(() => null);
+      goneWorkers.push({ unblock: resume.resolve, done: stopped });
+      await reached.promise;
+      await engine.executeRaw(`DELETE FROM gbrain_cycle_locks WHERE id LIKE 'gbrain-embed-backfill:%' OR id LIKE 'embed-page:%'`);
+      await submit(source);
+      await runNextWorker();
+      const sent = calls;
+      expect(sent).toBeGreaterThan(0);
+      resume.resolve();
+      await stopped;
+      expect(calls).toBe(sent);
+      expect((await ledger(source)).settled24hUsd).toBeLessThanOrEqual(dailyCap);
+    }, 60_000);
+
     test('a hold that cannot be written stops the call, and a later write recovers', async () => {
       const source = await staleSource();
       await submit(source);

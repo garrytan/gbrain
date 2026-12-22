@@ -7,7 +7,9 @@
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import * as gateway from '../src/core/ai/gateway.ts';
+import { chatInputTokenCeiling } from '../src/core/ai/chat-input-estimate.ts';
 import { chatRetryWaitMs } from '../src/core/ai/chat-retry.ts';
+import { repairToolPairing } from '../src/core/ai/gateway-tool-pairing.ts';
 import { withAIInvocationGuard } from '../src/core/ai/invocation-guard.ts';
 import { BudgetExhausted, BudgetTracker } from '../src/core/budget/budget-tracker.ts';
 import { reservationCostUsd } from '../src/core/budget/reservation-cost.ts';
@@ -124,6 +126,35 @@ describe('a chat call under a spend cap', () => {
     const first = reservationCostUsd(PAID, 'chat', 250, 1)!;
     expect(await ask503Then(first + reservationCostUsd(PAID, 'chat', 3000, 1)!)).toBe(1);
     expect(await ask503Then(first + reservationCostUsd(PAID, 'chat', 3200, 1)!)).toBe(2);
+  });
+
+  test('a prompt with parts the estimate cannot measure is sent once', async () => {
+    const send = async (extra: Partial<gateway.ChatOpts>, maxCostUsd = 1) => {
+      serve(PAID, 'ready', refuse(1, 503));
+      await ask(capped(maxCostUsd), { maxTokens: 1, ...extra }).catch((err: Error) => expect(err.message).toMatch(/synthetic refusal/));
+      return requests;
+    };
+    const options = (anthropic: Record<string, unknown>) => ({ providerOptions: { anthropic } });
+    expect(await send(options({ thinking: { type: 'disabled' } }))).toBe(2);
+    expect(await send(options({ container: { id: 'example-stored-context' } }))).toBe(1);
+    expect(await send(options({ mcpServers: [] }))).toBe(1);
+
+    const call = { type: 'tool-call' as const, toolCallId: 'a', toolName: 'count', input: {} };
+    const turn = (output: unknown): gateway.ChatOpts['messages'] => [{ role: 'user', content: 'hello' }, { role: 'assistant', content: [call] },
+      { role: 'user', content: [{ type: 'tool-result', toolCallId: 'a', toolName: 'count', output }] }];
+    const loop: Record<string, unknown> = {};
+    loop.self = loop;
+    expect(await send({ messages: turn({ count: 42n }) })).toBe(1);
+    expect(await send({ messages: turn(loop) })).toBe(1);
+    expect(await send({ messages: turn({ count: 42 }) })).toBe(2);
+  });
+
+  test('a retry counts the results filled in for unanswered tool calls', () => {
+    const calls = Array.from({ length: 20 }, (_, i) => ({ type: 'tool-call' as const, toolCallId: `c${i}`, toolName: 'count', input: {} }));
+    const messages: gateway.ChatOpts['messages'] = [{ role: 'user', content: 'hello' }, { role: 'assistant', content: calls }];
+    const unanswered = chatInputTokenCeiling({ messages }, PAID);
+    expect(unanswered).toBe(chatInputTokenCeiling({ messages: repairToolPairing(messages) }, PAID));
+    expect(unanswered - Buffer.byteLength(JSON.stringify(messages))).toBeGreaterThan(20 * 50);
   });
 
   test('a failed retry stays booked at what it reserved', async () => {

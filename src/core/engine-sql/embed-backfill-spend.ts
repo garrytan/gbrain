@@ -44,20 +44,24 @@ export async function saveBackfill(tx: Executor, sourceId: string, jobId: number
 
 /**
  * Raise a running attempt's hold to `holdUsd`, in the job's progress and the durable reservation together. False when
- * the claim moved on (the job was reclaimed, cancelled or finished): that worker may not spend any more.
+ * the claim moved on (the job was reclaimed, cancelled or finished) or the source's lock did: that worker may not spend
+ * any more. The lock row stays locked until the raise commits, so the next holder reads either this hold or none to come.
  */
-export async function raiseBackfillHold(tx: Executor, jobId: number, token: string | null, executionId: string, holdUsd: number): Promise<boolean> {
+export async function raiseBackfillHold(tx: Executor, jobId: number, token: string | null, executionId: string, holdUsd: number, sourceLock?: { id: string; acquisitionToken: string }): Promise<boolean> {
   const rows = await tx.executeRaw(
-    `WITH owned AS (
+    `WITH lease AS (
+       SELECT id FROM gbrain_cycle_locks WHERE id = $5 AND acquisition_token = $6::uuid FOR SHARE
+     ), owned AS (
        UPDATE minion_jobs SET progress = jsonb_set(progress, '{spend_attempts,-1,reserved_usd}', to_jsonb($4::numeric)), updated_at = now()
         WHERE id = $1 AND status = 'active' AND lock_token IS NOT DISTINCT FROM $2
           AND progress #>> '{spend_attempts,-1,execution_id}' = $3::text
+          AND ($5::text IS NULL OR EXISTS (SELECT FROM lease))
         RETURNING id
      )
      UPDATE mcp_spend_reservations SET estimated_cents = GREATEST(estimated_cents, $4::numeric * 100)
       WHERE reservation_id = $3::text::uuid AND provider = 'embed-backfill:hold' AND status = 'pending' AND EXISTS (SELECT FROM owned)
       RETURNING reservation_id`,
-    [jobId, token, executionId, holdUsd]);
+    [jobId, token, executionId, holdUsd, sourceLock?.id ?? null, sourceLock?.acquisitionToken ?? null]);
   return rows.length === 1;
 }
 

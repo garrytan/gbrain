@@ -12,4 +12,5 @@ important: regression
 
 ### Notes
 - A model whose price gbrain does not know keeps the old limits, because its calls may bill. Its backfill attempts hold the whole job cap, and its capped chat calls are sent once. Register its rate with `gbrain pricing set` to change that.
+- A capped `claude-cli` call, and one whose `provider_chat_options` may add input (such as OpenAI `instructions`), is also sent once, because gbrain cannot tell the most it may cost.
 - A backfill attempt interrupted before this upgrade keeps its full hold until 24 hours after it stopped, so a paid model can meet the old behavior once more.

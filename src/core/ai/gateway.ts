@@ -3524,7 +3524,7 @@ export async function chat(opts: ChatOpts): Promise<ChatResult> {
   // billed (provider resolution failed, an invocation policy refused it).
   const policy = resolveChatCachePolicy(opts, modelStrEarly, gw().config);
   const estimate = { modelId: modelStrEarly, estimatedInputTokens, maxOutputTokens, cacheWriteTtl: policy.cacheWriteTtl, kind: 'chat' as const, label: 'gateway.chat' };
-  return withChatReservation(tracker, estimate, { ...opts, timeoutMs: opts.timeoutMs ?? AI_CHAT_TIMEOUT_MS, inputTokenCeiling: () => chatInputTokenCeiling(opts) }, (abortSignal, reservation, heldInputTokens) =>
+  return withChatReservation(tracker, estimate, { ...opts, timeoutMs: opts.timeoutMs ?? AI_CHAT_TIMEOUT_MS, inputTokenCeiling: () => chatInputTokenCeiling({ ...opts, providerOptions: policy.providerOptions }, modelStrEarly) }, (abortSignal, reservation, heldInputTokens) =>
     chatAdmitted({ ...opts, abortSignal }, { policy, tracker, modelStrEarly, estimatedInputTokens: heldInputTokens, maxOutputTokens,
       chatRecord: { requestedModelId: modelStrEarly, purpose: opts.purpose, label: 'gateway.chat', reservation } }));
 }

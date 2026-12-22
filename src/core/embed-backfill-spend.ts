@@ -177,7 +177,7 @@ export async function readEmbedBackfill24hLedger(tx: Pick<BrainEngine, 'executeR
  * attempt holds its whole cap from the start.
  */
 export async function beginBackfillAttempt(engine: BrainEngine, job: MinionJobContext, sourceId: string,
-  jobCap: number | undefined, dailyCap: number, defaultJobCapUsd: number, opts: { ignorePersistedCap?: boolean; embeddingRateUsd?: number | null } = {}) {
+  jobCap: number | undefined, dailyCap: number, defaultJobCapUsd: number, opts: { ignorePersistedCap?: boolean; embeddingRateUsd?: number | null; sourceLock?: { id: string; acquisitionToken: string } } = {}) {
   const { progress, attempt, capUsd, token, openingHoldUsd, holdAheadUsd } = await engine.transaction(async tx => {
     await tx.executeRaw(EMBED_BACKFILL_ADVISORY_LOCK_SQL, [sourceId]);
     const [row] = await tx.executeRaw<Pick<Job, 'progress' | 'status' | 'lock_token' | 'started_at' | 'finished_at' | 'updated_at' | 'created_at'>>(
@@ -258,8 +258,8 @@ export async function beginBackfillAttempt(engine: BrainEngine, job: MinionJobCo
       holdWrite = tail = tail.catch(() => undefined).then(async () => {
         if (target <= heldUsd) return;
         try {
-          if (!await raiseBackfillHold(engine, job.id, token, attempt.execution_id, target)) {
-            throw new Error(`embed-backfill: job ${job.id} is no longer claimed by this worker; refusing to spend`);
+          if (!await raiseBackfillHold(engine, job.id, token, attempt.execution_id, target, opts.sourceLock)) {
+            throw new Error(`embed-backfill: job ${job.id} or its source is no longer claimed by this worker; refusing to spend`);
           }
           heldUsd = attempt.reserved_usd = target;
         } catch (error) {

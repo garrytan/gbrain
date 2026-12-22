@@ -276,7 +276,7 @@ export function makeEmbedBackfillHandler(
       const jobCap = capForModel(cap, currentBackfillEmbeddingModel(), pricingOverrides);
       const ignorePersistedCap = posture === 'tokenmax' || (dailyCap === Infinity && jobCap === undefined && !cap.misconfigured);
       const rateUsd = embeddingRateUsd(pricingOverrides);
-      const attempt = await beginBackfillAttempt(engine, job, sourceId, jobCap, dailyCap, cap.maxCostUsd ?? DEFAULT_JOB_CAP_USD, { ignorePersistedCap, embeddingRateUsd: rateUsd });
+      const attempt = await beginBackfillAttempt(engine, job, sourceId, jobCap, dailyCap, cap.maxCostUsd ?? DEFAULT_JOB_CAP_USD, { ignorePersistedCap, embeddingRateUsd: rateUsd, sourceLock: lock });
       const capUsd = attempt.capUsd;
       const tracker = new BudgetTracker({ maxCostUsd: capUsd, label: `embed-backfill:${sourceId}`, pricingOverrides,
         beforeDispatch: attempt.raiseHold,
