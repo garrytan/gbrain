@@ -10,7 +10,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { shadowBrainKey } from '../../src/commands/shadow-home.ts';
 import { CAPTURE_FUNCTION, CAPTURE_STATE, CAPTURE_TRIGGERS, readShadowLeftovers } from '../../src/core/shadow-leftovers.ts';
@@ -49,6 +49,22 @@ const NONE = { writer_hook_tables: 0, capture_triggers: 0, capture_function: fal
     WHERE NOT t.tgisinternal ORDER BY 1, 2`);
   const images = async (e: PostgresEngine, needle: string): Promise<number> =>
     Number((await e.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM engine_shadow_row_images i WHERE i::text LIKE '%' || $1 || '%'`, [needle]))[0]!.n);
+
+  /** Every row, relation, column, index, constraint, trigger, function, policy and schema of the database, one line each. */
+  async function everything(e: PostgresEngine): Promise<string[]> {
+    const own = `n.nspname NOT LIKE 'pg\\_%' AND n.nspname <> 'information_schema'`;
+    const tables = await e.executeRaw<{ t: string }>(`SELECT format('%I.%I', n.nspname, c.relname) AS t FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind = 'r' AND ${own}`);
+    const rows = await Promise.all(tables.map(({ t }) => e.executeRaw<{ l: string }>(`SELECT 'row ${t.replaceAll("'", "''")} ' || md5(x::text) AS l FROM ${t} x`)));
+    const objects = await e.executeRaw<{ l: string }>(`
+      SELECT 'schema ' || nspname AS l FROM pg_namespace n WHERE ${own}
+      UNION ALL SELECT concat_ws(' ', 'relation', n.nspname, c.relname, c.relkind, c.relrowsecurity, obj_description(c.oid, 'pg_class')) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE ${own}
+      UNION ALL SELECT concat_ws(' ', 'column', a.attrelid::regclass, a.attname, a.atttypid::regtype, a.attnotnull) FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE a.attnum > 0 AND ${own}
+      UNION ALL SELECT concat_ws(' ', 'constraint', k.conrelid::regclass, k.conname, pg_get_constraintdef(k.oid)) FROM pg_constraint k JOIN pg_namespace n ON n.oid = k.connamespace WHERE ${own}
+      UNION ALL SELECT concat_ws(' ', 'trigger', t.tgrelid::regclass, pg_get_triggerdef(t.oid), t.tgenabled) FROM pg_trigger t WHERE NOT t.tgisinternal
+      UNION ALL SELECT concat_ws(' ', 'function', p.oid::regprocedure, md5(p.prosrc)) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE ${own}
+      UNION ALL SELECT concat_ws(' ', 'policy', p.polrelid::regclass, p.polname) FROM pg_policy p`);
+    return [...objects, ...rows.flat()].map((r) => r.l).sort();
+  }
 
   /** `gbrain engine shadow <args>` on the clone, with a gbrain home of its own. */
   async function stop(e: PostgresEngine, home: string, args = ['stop']): Promise<{ code: number; lines: string[]; key: string }> {
@@ -92,6 +108,35 @@ const NONE = { writer_hook_tables: 0, capture_triggers: 0, capture_function: fal
     expect(await readShadowLeftovers(e)).toEqual(NONE);
     expect(await catalog(e)).toEqual(before);
     expect(shadowLeftoversVerdict(await readShadowLeftovers(e), []).status).toBe('ok');
+  }, 120_000);
+
+  test('stop --delete changes nothing else in the database, in another schema or beside the folder', async () => {
+    const e = clone!.engine;
+    const home = dir();
+    await e.executeRaw(`CREATE SCHEMA beside; CREATE TABLE beside.engine_shadow_row_images (note text); INSERT INTO beside.engine_shadow_row_images VALUES ('kept');
+      CREATE TABLE engine_shadow_notes (note text); INSERT INTO engine_shadow_notes VALUES ('kept')`);
+    try {
+      await e.putPage('notes/kept', page('text that stays'), { sourceId: 'default' });
+      const waiting = async (): Promise<number> => Number((await e.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM page_projection_jobs'))[0]!.n);
+      for (const until = Date.now() + 30_000; await waiting() > 0;) { if (Date.now() > until) throw new Error('the page was not indexed'); await Bun.sleep(20); }
+      const before = await everything(e);
+      expect(before.filter((l) => l.startsWith('row ')).length).toBeGreaterThan(10);
+      await e.executeRaw(INSTALL_SQL);
+      expect(await everything(e)).not.toEqual(before);
+
+      const root = join(home, '.gbrain');
+      const { key } = await stop(e, home);
+      const files = ['config.json', 'brain.pglite/PG_VERSION', 'shadow/notes.txt', `shadow/${key}-copy/state.json`, 'shadow/postgres-0123456789ab/state.json', `shadow/${key}/store/records.redb`];
+      for (const f of files) { mkdirSync(dirname(join(root, f)), { recursive: true }); writeFileSync(join(root, f), f); }
+      await e.executeRaw(INSTALL_SQL);
+      expect((await stop(e, home, ['stop', '--delete'])).code).toBe(0);
+
+      const gap = (l: string): boolean => l.startsWith('row public.engine_writer_coverage_gaps ');
+      expect((await everything(e)).filter((l) => !gap(l))).toEqual(before.filter((l) => !gap(l)));
+      expect(files.filter((f) => !existsSync(join(root, f)))).toEqual([`shadow/${key}/store/records.redb`]);
+    } finally {
+      await e.executeRaw(`DROP SCHEMA beside CASCADE; DROP TABLE engine_shadow_notes`);
+    }
   }, 120_000);
 
   test('stop --delete also removes this brain\'s folder and no other brain\'s', async () => {
