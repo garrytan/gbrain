@@ -70,11 +70,6 @@ export function preserveImageAccessLabels(
  * object storage backend. Legacy unmarked `{}` rows and explicit backend lanes
  * (`local` / `s3` / `supabase`) return false.
  */
-export function isGitLaneFileMetadata(metadata: unknown): boolean {
-  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return false;
-  return (metadata as Record<string, unknown>).storage === 'git';
-}
-
 export function isRepoOnlyFileMetadata(metadata: unknown): boolean {
   if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return false;
   const record = metadata as Record<string, unknown>;

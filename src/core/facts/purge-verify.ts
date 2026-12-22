@@ -16,7 +16,7 @@
  */
 
 import { spawn } from '../spawn.ts';
-import { existsSync, lstatSync, readFileSync, unlinkSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, statSync, unlinkSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { getCode } from '../retry-matcher.ts';
@@ -601,17 +601,61 @@ const outOfReach = (engine: BrainEngine): StoreReport[] => OUT_OF_REACH_RESIDUAL
  * other pages whose prose still carries one are listed as `source_prose`; residuals come first.
  */
 /**
- * Checks git-lane attachment paths (`metadata.storage === 'git'`) under the source
- * checkout root and returns any path that still exists on disk or cannot be
- * verified absent (fail-closed on missing checkout, unsafe/escaping path, or
- * non-ENOENT stat error).
+ * Resolves the checkout root visible to this host for checking whether repo-only
+ * purged files remain on disk. Prefers this host's active worktree binding
+ * (`local_path + relative_path`) because `sources.local_path` can point to
+ * another host's checkout after a writer transfer; when a source is bound to a
+ * different host (or this host has no identity for a bound source), returns null
+ * so `findRemainingRepoBlobs` fails closed. Falls back to `sources.local_path`
+ * only when the source has no worktree binding.
+ */
+export async function resolvePurgeCheckoutRoot(engine: BrainEngine, sourceId: string): Promise<string | null> {
+  const [{ getWorktreeBinding }, { existingHostIdFor }] = await Promise.all([
+    import('../persistence/ownership.ts'),
+    import('../persistence/identity.ts'),
+  ]);
+  let hostId: string | null = null;
+  try {
+    hostId = existingHostIdFor(engine);
+  } catch {
+    hostId = null;
+  }
+  let binding: Awaited<ReturnType<typeof getWorktreeBinding>> | undefined;
+  try {
+    binding = await getWorktreeBinding(engine, sourceId, hostId);
+  } catch (err) {
+    if (getCode(err) !== '42P01') return null;
+  }
+  if (binding) {
+    if (!hostId || binding.owner_host_id !== hostId || !binding.local_path) return null;
+    return join(binding.local_path, binding.relative_path);
+  }
+  return typeof engine.readPurgeReceiptSourcePath === 'function'
+    ? await engine.readPurgeReceiptSourcePath(sourceId)
+    : null;
+}
+
+/**
+ * Checks repo-only file paths (git-lane `.raw` attachments and synced image
+ * assets) under the source checkout root and returns any path that still exists
+ * on disk or cannot be verified absent (fail-closed on missing or non-directory
+ * checkout root, unsafe/escaping path, or non-ENOENT stat error).
  */
 export function findRemainingRepoBlobs(localPath: string | null, repoBlobs: readonly string[]): string[] {
   if (!repoBlobs.length) return [];
   const localRoot = localPath ? resolve(localPath) : null;
+  let rootIsDir = false;
+  if (localRoot) {
+    try {
+      rootIsDir = statSync(localRoot).isDirectory();
+    } catch {
+      rootIsDir = false;
+    }
+  }
+  if (!localRoot || !rootIsDir) return [...repoBlobs];
   const remaining: string[] = [];
   for (const path of repoBlobs) {
-    if (!localRoot || !path || path.startsWith('/') || path.includes('\\') || path.includes('\0')) {
+    if (!path || path.startsWith('/') || path.includes('\\') || path.includes('\0')) {
       remaining.push(path);
       continue;
     }

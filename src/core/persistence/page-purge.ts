@@ -37,7 +37,7 @@ import type { OperationContext } from '../ops/contract.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { isEmbeddedEngine } from '../embedded-engine.ts';
-import { isGitLaneFileMetadata, isRepoOnlyFileMetadata } from '../engine-sql/image-files.ts';
+import { isRepoOnlyFileMetadata } from '../engine-sql/image-files.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import type { WriteRequest } from './model.ts';
 import { enterClaimStep, type ClaimPhaseClock } from './claim-phase.ts';
@@ -508,7 +508,7 @@ export async function sweepPurgedPage(tx: BrainEngine, input: PurgedPageSweep): 
   return {
     removed,
     blobs: files.filter(f => !isRepoOnlyFileMetadata(f.metadata)).map(f => f.storage_path).filter(Boolean),
-    repoBlobs: files.filter(f => isGitLaneFileMetadata(f.metadata)).map(f => f.storage_path).filter(Boolean),
+    repoBlobs: files.filter(f => isRepoOnlyFileMetadata(f.metadata)).map(f => f.storage_path).filter(Boolean),
     missingCaches,
     complete,
   };
@@ -731,10 +731,8 @@ export async function finishPagePurge(ctx: Pick<OperationContext, 'engine' | 'co
       }
     } catch { backendRemaining.push(...backendBlobs); }
   }
-  const { findRemainingRepoBlobs, verifyPagePurge } = await import('../facts/purge-verify.ts');
-  const localPath = repoBlobs.length && typeof ctx.engine.readPurgeReceiptSourcePath === 'function'
-    ? await ctx.engine.readPurgeReceiptSourcePath(sourceId)
-    : null;
+  const { findRemainingRepoBlobs, resolvePurgeCheckoutRoot, verifyPagePurge } = await import('../facts/purge-verify.ts');
+  const localPath = repoBlobs.length ? await resolvePurgeCheckoutRoot(ctx.engine, sourceId) : null;
   const repoRemaining = findRemainingRepoBlobs(localPath, repoBlobs);
   const remaining = [...backendRemaining, ...repoRemaining];
   const receipt = await verifyPagePurge(ctx.engine, { sourceId, slug, requestId: String(result.request_id), removed: purge.removed ?? {},
