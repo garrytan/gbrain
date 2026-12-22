@@ -5,16 +5,17 @@
  * the page's takes fence. `think --take`, `takes extract --from-pages` (from the page's file, and from the database when
  * write-through is off) and the md-first supersede number their new rows past it, so its claim, id and holder stay and
  * its facts still point at it. Stored fact rows are passed over too, as `takes_add` does. A `consolidate` run that
- * overlaps an append, in either order, stores its take under another number, and an append without a named source reads
- * the numbers of the page whose file it writes.
+ * overlaps an append, in either order, stores its take under another number, and one that overlaps another run promotes
+ * a cluster once. An append without a named source writes the 'default' page or nothing, and keeps an edit saved to the
+ * file meanwhile.
  * Fails when: a writer numbers from the fence text alone, and the mirror upsert (ON CONFLICT (page_id, row_num) DO
  * UPDATE) writes the new claim over the stored take; or a writer reads the used numbers and stores its row later without
- * holding the page's take-number lock in between.
+ * holding the page's take-number lock in between; or a body rebuilt before a take was stored reads as that take's removal.
  * Seams: `__setChatTransportForTests` (stub classifier, no paid call); an engine proxy that starts the other writer right
  * after a writer read the used numbers. PGLite always, Postgres when DATABASE_URL is set.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { __setChatTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
@@ -23,6 +24,7 @@ import { runPhaseConsolidate } from '../src/core/cycle/phases/consolidate.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { extractTakesFromPages } from '../src/core/extract-takes-from-pages.ts';
 import { importFromFile } from '../src/core/import-file.ts';
+import { operationsByName } from '../src/core/operations.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { parseTakesFence } from '../src/core/takes-fence.ts';
 import { supersedeTakeOnPage } from '../src/core/takes-write.ts';
@@ -212,6 +214,61 @@ for (const backend of testBackends()) {
       await expectPromotedKept(brain);
       expect(await brain.engine.executeRaw('SELECT count(*)::int AS n FROM takes WHERE page_id = $1', [twin.id])).toEqual([{ n: 0 }]);
     }), 180_000);
+
+    test('think --take whose page exists only under another source writes nothing', () => promotedBrain(databaseUrl, async brain => {
+      const slug = 'concepts/bob-example-outlook';
+      await brain.engine.executeRaw("INSERT INTO sources (id, name) VALUES ('other', 'other')");
+      const elsewhere = await brain.engine.putPage(slug, { type: 'concept', title: 'Bob Example outlook', compiled_truth: 'Bob Example.' }, { sourceId: 'other' });
+      await brain.engine.addTakesBatch([{ page_id: elsewhere.id, row_num: 1, claim: 'Bob Example sails', kind: 'bet', holder: 'world', weight: 0.6, source: 'notes' }]);
+      const result = await persistTakeFromSynthesis(brain.engine, { answer: THINK_CLAIM, synthesisOk: true } as never, { anchor: slug });
+      expect({ row: result.take_row, refused: result.warnings.some(w => w.includes('page_not_found')) }).toEqual({ row: null, refused: true });
+      expect(existsSync(join(brain.root, `${slug}.md`))).toBe(false);
+      expect(await claims({ ...brain, pageId: elsewhere.id })).toEqual([[1, 'Bob Example sails']]);
+    }), 180_000);
+
+    test('an edit saved to the file while think --take is numbering is kept', () => promotedBrain(databaseUrl, async brain => {
+      const engine = afterStatement(brain.engine, /FROM takes WHERE page_id=\$1$/, async () => {
+        writeFileSync(brain.path, readFileSync(brain.path, 'utf8').replace('# Alice Example outlook\n', '# Alice Example outlook\n\nSaved by an editor.\n'));
+      });
+      expect((await think(engine)).take_row).toBe(4);
+      const file = readFileSync(brain.path, 'utf8');
+      expect(file).toContain('Saved by an editor.');
+      expect(fenceRows(file)).toEqual([...FENCED, [4, THINK_CLAIM]]);
+      await expectPromotedKept(brain);
+    }), 180_000);
+
+    test('two overlapping consolidate runs promote one cluster once', () => promotedBrain(databaseUrl, async brain => {
+      await seedSecond(brain.engine);
+      const engine = afterStatement(brain.engine, /FROM takes\s+WHERE page_id = \$1 AND claim = \$2/, async () => { await runPhaseConsolidate(brain.engine, {}); });
+      await runPhaseConsolidate(engine, {});
+      expect(await claims(brain)).toEqual([...FENCED, [3, PROMOTED], [4, SECOND]]);
+      expect(await brain.engine.executeRaw(`SELECT count(*)::int AS n FROM facts f JOIN takes t ON t.id = f.consolidated_into WHERE t.claim = $1`, [SECOND])).toEqual([{ n: 3 }]);
+    }), 180_000);
+
+    for (const dropped of [false, true]) {
+      test(`takes extract --from-pages with write-through off keeps a take consolidate stores while it is ${dropped ? 'rebuilding a dropped takes section' : 'numbering'}`, () => promotedBrain(databaseUrl, async brain => {
+        await brain.engine.setConfig('sync.write_through', 'false');
+        _resetWriteThroughCacheForTest();
+        await claimWorktree(brain.engine, 'default', brain.root);
+        if (dropped) {
+          const { revision } = (await brain.engine.readPageSnapshot(SLUG, { sourceId: 'default' }))!;
+          await operationsByName.put_page!.handler({ engine: brain.engine, config: { engine: brain.engine.kind }, logger: { info() {}, warn() {}, error() {} }, dryRun: false, remote: false, sourceId: 'default' } as never,
+            { slug: SLUG, content: PAGE.slice(0, PAGE.indexOf('## Takes')), expected_revision: revision });
+          expect(await brain.engine.executeRaw("SELECT held_reason FROM derived_generations WHERE state = 'held'")).toEqual([{ held_reason: 'fence_absent' }]);
+        }
+        await seedSecond(brain.engine);
+        const engine = afterStatement(brain.engine, dropped ? /resolved_by FROM takes WHERE page_id=\$1 ORDER BY row_num$/ : /FROM takes WHERE page_id=\$1$/,
+          async () => { expect((await runPhaseConsolidate(brain.engine, {})).details).toMatchObject({ takes_written: 1 }); });
+        const first = await bootstrap(engine);
+        await expectPromotedKept(brain);
+        expect((await claims(brain)).slice(0, 4)).toEqual([...FENCED, [3, PROMOTED], [4, SECOND]]);
+        if (!dropped) {
+          expect(first).toMatchObject({ claims_extracted: 0, pages_skipped: 1 });
+          expect(await bootstrap(brain.engine)).toMatchObject({ claims_extracted: 2, pages_skipped: 0 });
+        }
+        expect((await claims(brain)).slice(4)).toEqual([[5, EXTRACTED[0]], [6, EXTRACTED[1]]]);
+      }), 180_000);
+    }
 
     test('think --take also passes over a stored fact row numbered past every take', () => promotedBrain(databaseUrl, async brain => {
       await brain.engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, source_markdown_slug, row_num)

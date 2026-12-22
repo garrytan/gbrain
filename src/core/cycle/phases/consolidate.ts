@@ -402,13 +402,14 @@ export async function runPhaseConsolidate(
         // resurrect a claim the user retired. `ORDER BY id` keeps the choice
         // deterministic if a page already holds more than one matching row
         // (duplicates minted by the pre-fix since_date lookup).
-        const existing = await engine.executeRaw<{ id: number; resolved_at: Date | null }>(
+        const promoted = (db: BrainEngine) => db.executeRaw<{ id: number; resolved_at: Date | null }>(
           `SELECT id, resolved_at FROM takes
            WHERE page_id = $1 AND claim = $2 AND kind = 'fact' AND holder = 'self'
            ORDER BY id
            LIMIT 1`,
           [pageId, best.fact],
         );
+        let existing = await promoted(engine);
 
         // #5575: the take, its source refresh, the consolidation marks and the
         // valid_until writeback are one maintenance transaction at the cluster's
@@ -424,6 +425,13 @@ export async function runPhaseConsolidate(
         const written = await derivedMaintenanceTransaction<{ created: boolean; takeId: number | null } | null>(engine, derivation, async tx => {
           let takeId: number;
           let created = false;
+          if (existing.length === 0) {
+            // #12365: another writer may have stored a take since the lookup, a second consolidate this same claim: both
+            // are read again under the lock every numbering writer holds.
+            await lockTakeNumbers(tx, pageId);
+            existing = await promoted(tx);
+            takeRow.row_num = await nextStoredTakeRow(tx, pageId);
+          }
           if (existing.length > 0) {
             // Re-promotion of a cluster we already wrote a take for. Refresh
             // the source-aggregation string (new fact rows may carry new
@@ -438,9 +446,6 @@ export async function runPhaseConsolidate(
               await tx.executeRaw(`UPDATE takes SET source = $1, updated_at = now() WHERE id = $2`, [sources.slice(0, 200), takeId]);
             }
           } else {
-            // #12365: another writer may have numbered a take since the bucket was read; the number is taken again under the lock both hold.
-            await lockTakeNumbers(tx, pageId);
-            takeRow.row_num = await nextStoredTakeRow(tx, pageId);
             const inserted = await tx.addTakesBatch([takeRow]);
             if (inserted < 1) return { result: null, rows: [] };
             const idRows = await tx.executeRaw<{ id: number }>(

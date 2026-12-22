@@ -479,7 +479,7 @@ export async function extractTakesFromPages(
           stoppedMidPage = true;
           break;
         }
-        const composed = appendTakesToPageBody(body, rows, await nextTakeRow(engine, page.id, body));
+        const composed = appendTakesToPageBody(body, rows, await nextTakeRow(engine, page, body));
         const { operations } = await import('./operations.ts');
         const putPage = operations.filter(operation => !operation.localOnly).find(operation => operation.name === 'put_page');
         if (!putPage) throw new Error('put_page operation missing (gbrain build issue)');
@@ -503,7 +503,8 @@ export async function extractTakesFromPages(
       }
     } catch (err) {
       const code = (err as { code?: string; writeError?: string })?.code ?? (err as { writeError?: string })?.writeError;
-      if (fromDatabase && (code === 'revision_conflict' || code === 'page_identity_changed' || code === 'source_changed'
+      // take_row_collision: a `consolidate` that ran since the numbers were read stored its take under one of them; the next run numbers past it.
+      if (fromDatabase && (code === 'revision_conflict' || code === 'page_identity_changed' || code === 'source_changed' || code === 'take_row_collision'
         || (!managedJournalWrites && code === 'owner_unavailable'))) {
         skipPage(page.slug, code);
         continue;
