@@ -20,7 +20,7 @@ import { canonicalPhone } from '../phone-key.ts';
 import { retireConnectorFacts } from '../persistence/connector-fact-retirement.ts';
 import { CONNECTOR_KINDS_SQL } from '../persistence/connector-kinds.ts';
 import { APPLE_CONTACTS_LINK_ORIGIN, exactPersonMatches } from './identity-match.ts';
-import { APPLE_CONTACT_GROUPS_KEY, APPLE_CONTACT_ID_KEY } from './types.ts';
+import { APPLE_CONTACT_ID_KEY } from './types.ts';
 
 /** op_checkpoints row (fingerprint = source id) of gbrain before #13336: each person page and the contact behind its facts. Read once, for the first AppliedFacts. */
 export const APPLE_CONTACTS_PERSON_FACTS_OP = 'apple-contacts-person-facts';
@@ -177,7 +177,7 @@ export async function retirePersonFactsBeforeRemove(engine: BrainEngine, sourceI
  * A claim listed here and missing from the page was ended by someone (replaced, withdrawn, deleted from the page), so
  * it is not written again until the contact stops saying it and says it anew. Kept in the source's saved state.
  */
-export interface AppliedFacts { contact: string; claims: string[]; /** The contact page was written before it kept its group names. */ groupsUnknown?: true }
+export interface AppliedFacts { contact: string; claims: string[]; /** The saved state did not hold the contact's group names. */ groupsUnknown?: true }
 export type AppliedFactsByPage = Record<string, AppliedFacts>;
 
 interface LinkedContact { id: string; emails: string[]; phones: string[]; claims: string[]; groupsUnknown: boolean }
@@ -189,14 +189,17 @@ const list = (v: unknown) => (Array.isArray(v) ? v.filter((s): s is string => ty
 
 interface ContactRow { id: string; frontmatter: Record<string, unknown> | string }
 const CONTACT_COLUMNS = `c.frontmatter->>'${APPLE_CONTACT_ID_KEY}' AS id,
-  jsonb_build_object('emails',c.frontmatter->'emails','phones',c.frontmatter->'phones','company',c.frontmatter->'company','role',c.frontmatter->'role','groups',c.frontmatter->'${APPLE_CONTACT_GROUPS_KEY}') AS frontmatter`;
+  jsonb_build_object('emails',c.frontmatter->'emails','phones',c.frontmatter->'phones','company',c.frontmatter->'company','role',c.frontmatter->'role') AS frontmatter`;
 
-function contactOf(row: ContactRow, countryCode: string): LinkedContact {
+/** A contact's group names, or null when the source has not kept them. */
+type GroupsOf = (contactId: string) => string[] | null;
+
+function contactOf(row: ContactRow, countryCode: string, groupsOf: GroupsOf): LinkedContact {
   const fm = typeof row.frontmatter === 'string' ? JSON.parse(row.frontmatter) as Record<string, unknown> : row.frontmatter;
-  const emails = list(fm.emails), phones = list(fm.phones);
+  const emails = list(fm.emails), phones = list(fm.phones), groups = groupsOf(row.id);
   const text = (v: unknown) => (typeof v === 'string' ? v : null);
-  return { id: row.id, emails, phones, groupsUnknown: !Array.isArray(fm.groups),
-    claims: personClaims(safePersonFields({ company: text(fm.company), jobTitle: text(fm.role), groups: list(fm.groups) }, emails, phones, countryCode)) };
+  return { id: row.id, emails, phones, groupsUnknown: groups === null,
+    claims: personClaims(safePersonFields({ company: text(fm.company), jobTitle: text(fm.role), groups: groups ?? [] }, emails, phones, countryCode)) };
 }
 
 /**
@@ -204,7 +207,7 @@ function contactOf(row: ContactRow, countryCode: string): LinkedContact {
  * this source wrote on a live page. One table per read, joined here: an embedded database that was never analyzed
  * plans the joined statement as nested loops, a minute at 10,000 contacts.
  */
-async function readPersonFactsView(engine: BrainEngine, contactsSourceId: string, countryCode: string): Promise<PersonFactsView> {
+async function readPersonFactsView(engine: BrainEngine, contactsSourceId: string, countryCode: string, groupsOf: GroupsOf): Promise<PersonFactsView> {
   const linked = new Map<string, LinkedContact[]>(), rows = new Map<string, string[]>();
   const contacts = await engine.executeRaw<ContactRow & { page_id: number }>(
     `SELECT ${CONTACT_COLUMNS}, c.id AS page_id FROM pages c WHERE c.source_id=$1 AND c.deleted_at IS NULL AND c.frontmatter ? '${APPLE_CONTACT_ID_KEY}'`, [contactsSourceId]);
@@ -228,7 +231,7 @@ async function readPersonFactsView(engine: BrainEngine, contactsSourceId: string
   for (const row of contacts.sort((a, b) => Number(a.page_id) - Number(b.page_id))) {
     const pages = people.get(own.get(Number(row.page_id)) ?? '');
     if (!pages) continue;
-    const contact = contactOf(row, countryCode);
+    const contact = contactOf(row, countryCode, groupsOf);
     for (const page of pages) linked.set(page, [...linked.get(page) ?? [], contact]);
   }
   const others = [...new Set(written.filter(r => r.slug && !live.has(pageKey(r))).map(r => r.slug))];
@@ -251,8 +254,8 @@ const appliedOf = (contact: LinkedContact | null): AppliedFacts => ({ contact: c
  * whose rows its contact still explains counts as applied. A page with a row no contact explains, or whose contact is
  * owed, is left out, so the run works it out.
  */
-export async function firstAppliedFacts(engine: BrainEngine, contactsSourceId: string, countryCode: string, owed: ReadonlySet<string>): Promise<AppliedFactsByPage> {
-  const { linked, rows } = await readPersonFactsView(engine, contactsSourceId, countryCode);
+export async function firstAppliedFacts(engine: BrainEngine, contactsSourceId: string, countryCode: string, groupsOf: GroupsOf, owed: ReadonlySet<string>): Promise<AppliedFactsByPage> {
+  const { linked, rows } = await readPersonFactsView(engine, contactsSourceId, countryCode, groupsOf);
   const [row] = await engine.executeRaw<{ v: unknown }>('SELECT completed_keys AS v FROM op_checkpoints WHERE op=$1 AND fingerprint=$2', [APPLE_CONTACTS_PERSON_FACTS_OP, contactsSourceId]);
   const stored = typeof row?.v === 'string' ? JSON.parse(row.v) as unknown : row?.v;
   const holders = (Array.isArray(stored) && stored[0] && typeof stored[0] === 'object' ? stored[0] : {}) as Record<string, string>;
@@ -270,6 +273,7 @@ const sameApplied = (a: AppliedFacts | undefined, b: AppliedFacts) => a?.contact
 
 export interface ReconcilePersonFacts {
   countryCode: string;
+  groupsOf: GroupsOf;
   /** What each page was last brought to; updated in place, page by page. */
   applied: AppliedFactsByPage;
   /** The run read every change, so a page no contact is linked to any more loses this source's rows. */
@@ -288,7 +292,7 @@ export interface ReconcilePersonFacts {
  */
 export async function reconcilePersonFacts(engine: BrainEngine, contactsSourceId: string, run: ReconcilePersonFacts): Promise<void> {
   const { applied } = run;
-  const { linked, rows } = await readPersonFactsView(engine, contactsSourceId, run.countryCode);
+  const { linked, rows } = await readPersonFactsView(engine, contactsSourceId, run.countryCode, run.groupsOf);
   const matches = async (c: LinkedContact, page: string) => {
     const { pages } = await exactPersonMatches(engine, contactsSourceId, c.emails, c.phones, run.countryCode);
     return pages.length === 1 && pageKey(pages[0]!) === page;
@@ -297,22 +301,33 @@ export async function reconcilePersonFacts(engine: BrainEngine, contactsSourceId
   /** Contacts another writer put in an identity group: they fill the one page they match, as a contact this source linked does. */
   const linkedElsewhere = async () => elsewhere ??= (await engine.executeRaw<ContactRow>(
     `SELECT ${CONTACT_COLUMNS} FROM pages c JOIN entity_identities e ON e.source_id=c.source_id AND e.page_id=c.id
-      WHERE c.source_id=$1 AND c.deleted_at IS NULL AND c.frontmatter ? '${APPLE_CONTACT_ID_KEY}' AND e.established_by<>$2 ORDER BY c.id`, [contactsSourceId, APPLE_CONTACTS_LINK_ORIGIN])).map(r => contactOf(r, run.countryCode));
+      WHERE c.source_id=$1 AND c.deleted_at IS NULL AND c.frontmatter ? '${APPLE_CONTACT_ID_KEY}' AND e.established_by<>$2 ORDER BY c.id`, [contactsSourceId, APPLE_CONTACTS_LINK_ORIGIN])).map(r => contactOf(r, run.countryCode, run.groupsOf));
+  /** A deleted page can be restored, and an archived source brought back: what was applied there still counts then. */
+  const mayReturn = async (page: string) => (await engine.executeRaw(
+    'SELECT 1 FROM pages p JOIN sources s ON s.id=p.source_id WHERE p.source_id=$1 AND p.slug=$2 AND (p.deleted_at IS NOT NULL OR s.archived)', page.split('\t'))).length > 0;
   const first = async (contacts: LinkedContact[], page: string) => {
     for (const c of contacts) if (c.claims.length && await matches(c, page)) return c;
     return null;
   };
   for (const page of new Set([...linked.keys(), ...rows.keys(), ...Object.keys(applied)])) {
     const contacts = linked.get(page) ?? [], have = rows.get(page) ?? [], last = applied[page];
-    if (!contacts.length && !have.length) { delete applied[page]; continue; }
+    // Nothing written and nothing to write: what the contact stopped saying is forgotten, so it can be said anew.
+    if (!have.length && !contacts.some(c => c.claims.length)) {
+      if (!last || (last.contact && run.unsure(last.contact))) continue;
+      const still = contacts.find(c => c.id === last.contact);
+      if (still) applied[page] = appliedOf(still);
+      else if (run.complete && !await mayReturn(page)) delete applied[page];
+      continue;
+    }
     const current = contacts.find(c => c.id === last?.contact && (c.claims.length > 0 || c.groupsUnknown));
     if (current && !run.recheck && have.every(wantedBy(current)) && sameApplied(last, appliedOf(current))) continue;
-    if (!have.length && !contacts.some(c => c.claims.length)) continue;
     if (last?.contact && run.unsure(last.contact)) continue;
     // Rows nobody is on record for could be any contact's.
     if (!last?.contact && have.length && !contacts.length && run.unsure(null)) continue;
+    // The contact this page was filled from left it, and an incomplete run may not have read who fills it now.
+    if (!current && have.length && !run.complete) continue;
     const contact = current ?? await first(contacts, page) ?? (have.length ? await first(await linkedElsewhere(), page) : null);
-    if (!contact && (!have.length || !run.complete)) continue;
+    if (!contact && !have.length) continue;
     const given = new Set(last?.claims);
     const [source_id, slug] = page.split('\t') as [string, string];
     try {

@@ -318,13 +318,94 @@ for (const backend of testBackends()) describe(`apple-contacts durable progress 
     expect(await factsOf(id)).toEqual(['Company: Quarry Example', ...FACTS.slice(1)]);
   }, 60_000);
 
+  test('an incomplete snapshot leaves the facts of a contact that moved to another person until a complete run', async () => {
+    await person('ursa', 'ursa@example.invalid');
+    await person('vito', 'vito@example.invalid');
+    const { id, run } = await syncedSource(6);
+    stub.pageSize = 500;
+    stub.upsert('c-ursa', worker('ursa'));
+    await run();
+    stub.upsert('c-ursa-2', { ...worker('ursa'), organization: 'Quarry Example' });
+    await run();
+    stub.upsert('c-ursa', worker('vito'));
+    stub.full = false;
+    await run({ full: true });
+    expect(await activeOn('people/ursa-example')).toEqual(FACTS);
+    stub.full = true;
+    await run();
+    await run({ full: true });
+    expect(await activeOn('people/ursa-example')).toEqual(['Company: Quarry Example', ...FACTS.slice(1)]);
+    expect(await activeOn('people/vito-example')).toEqual(FACTS);
+    expect((await factsOf(id)).length).toBe(6);
+  }, 60_000);
+
+  test('a fact the user replaced is written again once the contact dropped everything and says it anew', async () => {
+    await person('wynn', 'wynn@example.invalid');
+    const { id, run } = await syncedSource(2);
+    const only = { ...worker('wynn'), job_title: undefined, groups: [] };
+    stub.upsert('c-wynn', only);
+    await run();
+    await operationsByName.remember!.handler(ctxOf(), { fact: 'Company: Bakery Example', entity: 'people/wynn-example', source_id: 'default', provenance: 'user: said on the phone', infer_entity: false, replaces: await factId('people/wynn-example', FACTS[0]!) });
+    stub.upsert('c-wynn', { ...only, organization: undefined });
+    await run();
+    expect(await factsOf(id)).toEqual([]);
+    stub.upsert('c-wynn', only);
+    await run();
+    expect(await factsOf(id)).toEqual([FACTS[0]!]);
+  }, 60_000);
+
+  for (const gone of ['contact', 'person'] as const) test(`a fact the user replaced stays replaced when the ${gone} page is deleted and restored`, async () => {
+    const name = `abel-${gone}`;
+    await person(name, `${name}@example.invalid`);
+    const { id, run } = await syncedSource(6);
+    const only = { ...worker(name), job_title: undefined, groups: [] };
+    stub.upsert(`c-${name}`, only);
+    await run();
+    await operationsByName.remember!.handler(ctxOf(), { fact: 'Company: Bakery Example', entity: `people/${name}-example`, source_id: 'default', provenance: 'user: said on the phone', infer_entity: false, replaces: await factId(`people/${name}-example`, FACTS[0]!) });
+    const [page] = gone === 'person' ? [{ slug: `people/${name}-example`, source_id: 'default' }]
+      : await engine.executeRaw<{ slug: string; source_id: string }>("SELECT slug,source_id FROM pages WHERE source_id=$1 AND frontmatter->>'apple_contact_id'=$2", [id, `c-${name}`]);
+    await engine.softDeletePage(page!.slug, { sourceId: page!.source_id });
+    await run();
+    await engine.restorePage(page!.slug, { sourceId: page!.source_id });
+    await run();
+    expect(await activeOn(`people/${name}-example`)).toEqual(['Company: Bakery Example']);
+  }, 60_000);
+
+  test('a purged contact page stays away through a full read, and its group names leave the saved state', async () => {
+    const { id, run } = await syncedSource(6);
+    stub.upsert('c-orla', worker('orla'));
+    await run();
+    const [page] = await engine.executeRaw<{ slug: string; content_hash: string }>("SELECT slug,content_hash FROM pages WHERE source_id=$1 AND frontmatter->>'apple_contact_id'='c-orla'", [id]);
+    // As v0.60.881.0 wrote it: a page purged before an upgrade is recognized by this hash only.
+    expect(page!.content_hash).toBe('6f3cc2f0d12eb63b6b9c93c17b57359a661c4c8d8bbca29251ca9135aa863070');
+    await operationsByName.delete_page!.handler({ ...(ctxOf() as object), sourceId: id } as never, { slug: page!.slug, source_id: id, purge: true, expected_revision: (await engine.readPageSnapshot(page!.slug, { sourceId: id }))!.revision });
+    await run({ full: true });
+    await run();
+    expect(await livePages(id)).toBe(6);
+    const [state] = await engine.executeRaw<{ v: string }>("SELECT completed_keys::text AS v FROM op_checkpoints WHERE op='connector-db-cursor' AND completed_keys->0->'state'->'fps' ? 'c-orla'");
+    expect(state!.v).not.toContain('Harbor Club');
+  }, 60_000);
+
+  test('group names read before an earlier gbrain wrote the contact again are not used', async () => {
+    await person('quin', 'quin@example.invalid');
+    const { id, run } = await syncedSource(6);
+    stub.upsert('c-quin', { ...worker('quin'), groups: ['Team 415 555 0142'], phones: [{ label: null, value: '+1 415 555 0142' }] });
+    await run();
+    expect(await factsOf(id)).toEqual([FACTS[0]!, FACTS[2]!]);
+    // The older run wrote the page without that number and knows nothing of the names beside its fingerprint.
+    await engine.executeRaw(`UPDATE pages SET frontmatter=jsonb_set(jsonb_set(frontmatter,'{phones}','[]'),'{company}','"Quarry Example"') WHERE source_id=$1 AND frontmatter->>'apple_contact_id'='c-quin'`, [id]);
+    expect((await engine.executeRaw(`UPDATE op_checkpoints SET completed_keys=jsonb_set(completed_keys,'{0,state,fps,c-quin}','"0123456789abcdef"') WHERE op='connector-db-cursor' AND completed_keys->0->'state'->'fps' ? 'c-quin' RETURNING op`)).length).toBe(1);
+    await run();
+    expect(await factsOf(id)).toEqual(['Company: Quarry Example', FACTS[2]!]);
+  }, 60_000);
+
   /** Drop one path of the saved state that knows this contact; how many states had it. */
   const dropState = async (contact: string, ...path: string[]) => (await engine.executeRaw(
     "UPDATE op_checkpoints SET completed_keys=completed_keys #- $2::text[] WHERE op='connector-db-cursor' AND completed_keys->0->'state'->'fps' ? $1 AND completed_keys #> $2::text[] IS NOT NULL RETURNING op", [contact, ['0', 'state', ...path]])).length;
-  /** The source's saved state and pages as gbrain wrote them before #13336: no applied facts, no group names on the page, a holder row. */
+  /** The source's saved state and pages as gbrain wrote them before #13336: no applied facts, no group names, a holder row. */
   const asBefore = async (sourceId: string, contact: string, holders: Record<string, string> | null) => {
     expect(await dropState(contact, 'facts')).toBe(1);
-    await engine.executeRaw("UPDATE pages SET frontmatter=frontmatter - 'contact_groups' WHERE source_id=$1", [sourceId]);
+    expect(await dropState(contact, 'groups')).toBe(1);
     if (holders) await engine.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES('apple-contacts-person-facts',$1,$2::text::jsonb)`, [sourceId, JSON.stringify([holders])]);
   };
   const factRows = (sourceId: string) => engine.executeRaw('SELECT id,fact,expired_at,valid_until,superseded_by FROM facts WHERE source=$1 ORDER BY id', [`apple-contacts:${sourceId}`]);

@@ -462,8 +462,6 @@ export interface PersonPageOptions {
   idKey?: string;
   sourceLabel?: string;
   groupsKey?: 'groups' | 'tags';
-  /** A second frontmatter key with the group names, always written: import keeps `tags` in rows, where a tag someone added looks the same. */
-  groupNamesKey?: string;
   names?: { given: string | null; family: string | null; nickname: string | null };
   /** value → label ("mobile", "work") shown beside the value. */
   valueLabels?: ReadonlyMap<string, string>;
@@ -499,7 +497,6 @@ export function renderPersonPage(c: ContactData, disambiguate = false, dir: stri
     ...(c.organization ? [`company: ${yamlStr(c.organization)}`] : []),
     ...(c.title ? [`role: ${yamlStr(c.title)}`] : []),
     ...(groups.length > 0 ? [`${opts.groupsKey ?? 'groups'}: ${yamlList(groups)}`] : []),
-    ...(opts.groupNamesKey ? [`${opts.groupNamesKey}: ${yamlList(groups)}`] : []),
     ...(opts.private ? ['visibility: private'] : []),
     '---',
   ];

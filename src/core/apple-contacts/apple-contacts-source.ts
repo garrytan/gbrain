@@ -60,6 +60,12 @@ export interface AppleContactsState extends Record<string, unknown> {
   cursor: string | null;
   /** Each contact's fingerprint as last written (contact id → fingerprint). */
   fps: Record<string, string>;
+  /**
+   * Each contact's group names behind the fingerprint they were read with (contact id → [fingerprint, ...names]). The
+   * page holds them only as tags, next to tags people add; another key there would change its text, which is what a
+   * purged page is recognized by. Unknown when the fingerprint is not the contact's (an earlier gbrain wrote it since).
+   */
+  groups?: Record<string, string[]>;
   /** What each person page was last brought to (person-facts.ts), so the next run writes only what a contact says anew. */
   facts?: AppliedFactsByPage;
   /** Contacts an earlier gbrain still owed an identity decision; decided once, then dropped. */
@@ -159,8 +165,10 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
   const reviewsKey = () => JSON.stringify([...reviews.values()].map(r => [r.contact_id, r.slug, r.candidates.map(c => [c.source_id, c.slug]), r.decided ?? null]).sort());
   let savedReviews = reviewsKey();
   const recheck = !!opts.full || !state.cursor;
+  const noteGroups = (contact: AppleContact, fingerprint: string) => { (state.groups ??= {})[contact.id] = [fingerprint, ...contact.groups]; };
+  const groupsOf = (id: string) => { const [of, ...names] = state.groups?.[id] ?? []; return of !== undefined && of === state.fps[id] ? names : null; };
   const owed = new Set(state.deferred ?? []);
-  const facts = state.facts ??= await firstAppliedFacts(engine, sourceId, countryCode, owed);
+  const facts = state.facts ??= await firstAppliedFacts(engine, sourceId, countryCode, groupsOf, owed);
   const touched = new Set<string>();
   /** Contacts the helper reported deleted whose deletion waits for the end of the run (the delete floor), kept in the database. */
   const pendingRow = await readPendingDeletes(engine, sourceId);
@@ -243,7 +251,7 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
     const slug = written !== null ? slugifyPath(written) : null;
     if (slug) await decideIdentity(contact.id, slug, render.data.emails, render.data.phones);
     else reviews.delete(contact.id);
-    state.fps[contact.id] = appleContactFingerprint(contact);
+    noteGroups(contact, state.fps[contact.id] = appleContactFingerprint(contact));
   };
   const applyDelete = async (id: string) => {
     await applyContactPage(id, true, io(id, null, () => {}));
@@ -294,7 +302,10 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
     for (const change of upserts) {
       if (signal?.aborted) return meta.full;
       if (blank.has(change.id)) continue;
-      if (!opts.full && owned.has(change.id) && state.fps[change.id] === appleContactFingerprint(change.contact)) continue;
+      if (!opts.full && owned.has(change.id) && state.fps[change.id] === appleContactFingerprint(change.contact)) {
+        noteGroups(change.contact, state.fps[change.id]!);
+        continue;
+      }
       await handle(change);
     }
     for (const id of deletes) await handle({ op: 'delete', id });
@@ -371,9 +382,10 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
     if (waiting) log(`[apple-contacts] ${sourceId}: ${waiting} contact(s) match two or more people and wait for the owner: gbrain sync status --source ${sourceId}`);
 
     const live = await ownedContacts();
+    for (const id of Object.keys(state.groups ?? {})) if (!live.has(id)) delete state.groups![id];
     const unsure = (id: string) => holds.isHeld(appleContactHoldKey(id)) || (state.fps[id] !== undefined && !live.has(id));
     await reconcilePersonFacts(engine, sourceId, {
-      countryCode, applied: facts, recheck, complete: complete && !blocked && !signal?.aborted, log,
+      countryCode, groupsOf, applied: facts, recheck, complete: complete && !blocked && !signal?.aborted, log,
       unsure: id => (id !== null ? unsure(id) : holds.holds.heldKeys().length > 0 || Object.keys(state.fps).some(unsure)),
       failed: (slug, error) => {
         if (stopsRun(error)) throw error;
