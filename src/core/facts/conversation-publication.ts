@@ -785,6 +785,7 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
     await withWriteTrust(tx, derivation.trust, async () => {
       if (displaced.length) {
         await reanchorSurvivingSupports(tx, sourceId, slug, { mode: 'segments', replace: displaced, live: null });
+        await pruneSupportEvidenceForPage(tx, sourceId, slug, { mode: 'segments', replace: displaced, live: null }, new Map());
       }
       movedRetiredWindows = await moveSourceWindows(tx, sourceId, slug, segments.moves);
       await moveSupportEvidenceWindows(tx, sourceId, slug, segments.moves);

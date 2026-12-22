@@ -1304,5 +1304,230 @@ for (const backend of testBackends()) {
       );
       expect(ev26StillActive[0]?.expired_at).toBeNull();
     });
+
+    test('P3-SB-1 (displaced segment move prunes stale support_evidence on cross-page fact so retracting primary anchor leaves 0 zombie rows)', async () => {
+      await seedConversationPage('conversations/p3-sb1-a', 'Alice mentors founders.');
+      await seedConversationPage('conversations/p3-sb1-b', 'Window 1 unrelated. Window 2 corroboration.');
+      const claim = 'Alice Example mentors seed founders weekly.';
+      const unrelated = 'Bob Example organizes quarterly demo days.';
+      const w1: SourceWindow = { occurrence_id: 1, window_ordinal: 0, window_text_sha: 'a'.repeat(64) };
+      const w2: SourceWindow = { occurrence_id: 1, window_ordinal: 1, window_text_sha: 'b'.repeat(64) };
+
+      // 1. Publish claim on page A (primary anchor).
+      await publishConv(SRC, 'conversations/p3-sb1-a', [
+        { entity_slug: ALICE, fact: claim, kind: 'fact', visibility: 'world', source: CONV_SOURCE },
+      ], { scope: 'full' });
+
+      // 2. Publish unrelated on page B at w1, and claim on page B at w2 (adds { slug: p3-sb1-b, window: w2 } to page A's fact).
+      await publishConv(SRC, 'conversations/p3-sb1-b', [
+        { entity_slug: BOB, fact: unrelated, kind: 'fact', visibility: 'world', source: CONV_SOURCE },
+        { entity_slug: ALICE, fact: claim, kind: 'fact', visibility: 'world', source: CONV_SOURCE },
+      ], {
+        scope: 'full',
+        segments: {
+          windows: [w1, w2],
+          moves: [],
+          replace: [sourceWindowKey(w1), sourceWindowKey(w2)],
+          live: [sourceWindowKey(w1), sourceWindowKey(w2)],
+          dedup_same_page: false,
+        },
+      });
+      const beforeMove = (await activeFactsFor(ALICE)).find(f => f.fact === claim)!;
+      expect(readSupportEvidence(beforeMove.write_origin).some(e => e.slug === 'conversations/p3-sb1-b' && e.window && sourceWindowKey(e.window) === sourceWindowKey(w2))).toBe(true);
+
+      // 3. Move w1 -> w2 on page B with live: [w2], replace: [] (displacing old w2).
+      await publishConv(SRC, 'conversations/p3-sb1-b', [], {
+        scope: 'full',
+        segments: {
+          windows: [],
+          moves: [{ from: sourceWindowKey(w1), to: w2 }],
+          replace: [],
+          live: [sourceWindowKey(w2)],
+          dedup_same_page: false,
+        },
+      });
+
+      // Stale { slug: p3-sb1-b, window: w2 } support MUST already be pruned.
+      const afterMove = (await activeFactsFor(ALICE)).find(f => f.fact === claim)!;
+      expect(readSupportEvidence(afterMove.write_origin).filter(e => e.slug === 'conversations/p3-sb1-b')).toHaveLength(0);
+
+      // 4. Retract claim from page A -> MUST retract to 0 active rows (no zombie resurrection onto p3-sb1-b@w2).
+      await publishConv(SRC, 'conversations/p3-sb1-a', [
+        { entity_slug: ALICE, fact: 'Alice Example writes weekly memos.', kind: 'fact', visibility: 'world', source: CONV_SOURCE },
+      ], { scope: 'full' });
+      expect((await activeFactsFor(ALICE)).filter(f => f.fact === claim)).toHaveLength(0);
+    });
+
+    test('P3-RT-1 (reanchorSurvivingSupports and findSurvivingMultiInputFactIds exclude quarantined and needs_rederive pages)', async () => {
+      // Sub-case A: explicit delete_page --purge MUST NOT escape erasure onto a quarantined or needs_rederive support page.
+      await seedConversationPage('conversations/p3-rt1-a', 'Alice confidential project details.');
+      await seedConversationPage('conversations/p3-rt1-q', 'Quarantined corroboration page.');
+      await seedConversationPage('conversations/p3-rt1-nr', 'Needs-rederive corroboration page.');
+      const claimQ = 'Alice Example negotiated confidential deal Q7.';
+      const claimNR = 'Alice Example negotiated confidential deal NR9.';
+
+      await publishConv(SRC, 'conversations/p3-rt1-a', [
+        { entity_slug: ALICE, fact: claimQ, kind: 'fact', visibility: 'world', source: CONV_SOURCE },
+        { entity_slug: ALICE, fact: claimNR, kind: 'fact', visibility: 'world', source: CONV_SOURCE },
+      ], { scope: 'full' });
+      await publishConv(SRC, 'conversations/p3-rt1-q', [
+        { entity_slug: ALICE, fact: claimQ, kind: 'fact', visibility: 'world', source: CONV_SOURCE },
+      ], { scope: 'full' });
+      await publishConv(SRC, 'conversations/p3-rt1-nr', [
+        { entity_slug: ALICE, fact: claimNR, kind: 'fact', visibility: 'world', source: CONV_SOURCE },
+      ], { scope: 'full' });
+
+      // Mark p3-rt1-q as quarantined and p3-rt1-nr as needs_rederive.
+      await engine.executeRaw(
+        `UPDATE pages SET frontmatter = COALESCE(frontmatter, '{}'::jsonb) || jsonb_build_object('quarantine', jsonb_build_object('reason', 'test'))
+          WHERE source_id = $1 AND slug = $2`,
+        [SRC, 'conversations/p3-rt1-q'],
+      );
+      const [nrPage] = await engine.executeRaw<{ id: number | string }>(
+        `SELECT id FROM pages WHERE source_id = $1 AND slug = $2`,
+        [SRC, 'conversations/p3-rt1-nr'],
+      );
+      await engine.executeRaw(
+        `INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason)
+         VALUES ('pages', $1, $2, 'page purge') ON CONFLICT DO NOTHING`,
+        [String(nrPage!.id), SRC],
+      );
+
+      // Derived fact on NORTHWIND derived from p3-rt1-a, with support_evidence naming ONLY quarantined p3-rt1-q.
+      const derivedClaimQ = 'Northwind Example referenced confidential deal Q7.';
+      const [pageARow] = await engine.executeRaw<{ id: number | string }>(
+        `SELECT id FROM pages WHERE source_id = $1 AND slug = $2`,
+        [SRC, 'conversations/p3-rt1-a'],
+      );
+      const derivedIns = await engine.insertFact({
+        entity_slug: NORTHWIND,
+        fact: derivedClaimQ,
+        kind: 'fact',
+        visibility: 'world',
+        source: 'synthesis:derived',
+      }, { source_id: SRC });
+      await engine.executeRaw(
+        `UPDATE facts SET source_markdown_slug = $1 WHERE id = $2`,
+        [NORTHWIND, derivedIns.id],
+      );
+      await engine.executeRaw(
+        `UPDATE facts SET write_origin = jsonb_build_object('support_evidence', jsonb_build_array(jsonb_build_object('slug', $2::text, 'visibility', 'world')))
+          WHERE id = $1`,
+        [derivedIns.id, 'conversations/p3-rt1-q'],
+      );
+      await engine.executeRaw(
+        `INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id)
+         VALUES ('facts', $1, 'pages', $2, $3) ON CONFLICT DO NOTHING`,
+        [String(derivedIns.id), String(pageARow!.id), SRC],
+      );
+
+      const purgeRes = await dispatchToolCall(engine, 'delete_page', {
+        slug: 'conversations/p3-rt1-a',
+        purge: true,
+        force: true,
+      }, { remote: false, sourceId: SRC });
+      expect(purgeRes.isError).toBeFalsy();
+
+      // Neither claimQ nor claimNR may survive on quarantined/needs_rederive pages, and tombstones MUST be recorded.
+      const aliceAfterPurge = await activeFactsFor(ALICE);
+      expect(aliceAfterPurge.filter(f => f.fact === claimQ)).toHaveLength(0);
+      expect(aliceAfterPurge.filter(f => f.fact === claimNR)).toHaveLength(0);
+      const tombQ = await engine.executeRaw<{ fact_hash: string }>(
+        `SELECT fact_hash FROM fact_purges WHERE source_id = $1 AND fact_hash = gbrain_fact_fingerprint($2)`,
+        [SRC, claimQ],
+      );
+      const tombNR = await engine.executeRaw<{ fact_hash: string }>(
+        `SELECT fact_hash FROM fact_purges WHERE source_id = $1 AND fact_hash = gbrain_fact_fingerprint($2)`,
+        [SRC, claimNR],
+      );
+      const tombDerivedQ = await engine.executeRaw<{ fact_hash: string }>(
+        `SELECT fact_hash FROM fact_purges WHERE source_id = $1 AND fact_hash = gbrain_fact_fingerprint($2)`,
+        [SRC, derivedClaimQ],
+      );
+      expect(tombQ.length).toBeGreaterThanOrEqual(1);
+      expect(tombNR.length).toBeGreaterThanOrEqual(1);
+      expect(tombDerivedQ.length).toBeGreaterThanOrEqual(1);
+
+      // Sub-case B: when supports are [quarantined, needs_rederive, clean], re-anchoring skips hidden targets and selects clean page.
+      await seedConversationPage('conversations/p3-rt1-src', 'Bob prefers Rust.');
+      await seedConversationPage('conversations/p3-rt1-clean', 'Bob prefers Rust.');
+      const multiClaim = 'Bob Example prefers Rust for storage engines.';
+      await publishConv(SRC, 'conversations/p3-rt1-src', [
+        { entity_slug: BOB, fact: multiClaim, kind: 'fact', visibility: 'world', source: CONV_SOURCE },
+      ], { scope: 'full' });
+      const multiFact = (await activeFactsFor(BOB)).find(f => f.fact === multiClaim)!;
+      await maintenanceTransaction(engine, tx => recordSupportEvidence(tx, SRC, [
+        { factId: multiFact.id, slug: 'conversations/p3-rt1-q', visibility: 'world' },
+        { factId: multiFact.id, slug: 'conversations/p3-rt1-nr', visibility: 'world' },
+        { factId: multiFact.id, slug: 'conversations/p3-rt1-clean', visibility: 'world' },
+      ]));
+
+      const sdRes = await dispatchToolCall(engine, 'delete_page', {
+        slug: 'conversations/p3-rt1-src',
+        force: true,
+      }, { remote: false, sourceId: SRC });
+      expect(sdRes.isError).toBeFalsy();
+      const afterMulti = (await activeFactsFor(BOB)).filter(f => f.fact === multiClaim);
+      expect(afterMulti).toHaveLength(1);
+      expect(afterMulti[0]!.source_markdown_slug).toBe('conversations/p3-rt1-clean');
+      expect((await recallActive(BOB)).facts.map(f => f.fact)).toContain(multiClaim);
+    });
+
+    test('P3-RT-2 (unmanaged purgeExpired leaves support_evidence and fact anchors intact when expired tombstone is deferred)', async () => {
+      await seedConversationPage('conversations/p3-rt2-keep', 'Alice builds compilers.');
+      await seedConversationPage('conversations/p3-rt2-deferred', 'Alice builds compilers and kayaks.');
+      await seedConversationPage('conversations/p3-rt2-other', 'Alice kayaks on Lake Tahoe.');
+      const keepClaim = 'Alice Example builds compilers in Rust.';
+      const deferredOwnedClaim = 'Alice Example kayaks on Lake Tahoe every August.';
+
+      // keepClaim anchored on p3-rt2-keep, corroborated by p3-rt2-deferred.
+      await publishConv(SRC, 'conversations/p3-rt2-keep', [
+        { entity_slug: ALICE, fact: keepClaim, kind: 'fact', visibility: 'world', source: CONV_SOURCE },
+      ], { scope: 'full' });
+      await publishConv(SRC, 'conversations/p3-rt2-deferred', [
+        { entity_slug: ALICE, fact: keepClaim, kind: 'fact', visibility: 'world', source: CONV_SOURCE },
+        { entity_slug: ALICE, fact: deferredOwnedClaim, kind: 'fact', visibility: 'world', source: CONV_SOURCE },
+      ], { scope: 'full' });
+      await publishConv(SRC, 'conversations/p3-rt2-other', [
+        { entity_slug: ALICE, fact: deferredOwnedClaim, kind: 'fact', visibility: 'world', source: CONV_SOURCE },
+      ], { scope: 'full' });
+
+      const keepFactBefore = (await activeFactsFor(ALICE)).find(f => f.fact === keepClaim)!;
+      expect(readSupportEvidence(keepFactBefore.write_origin).map(s => s.slug)).toContain('conversations/p3-rt2-deferred');
+
+      // Seed >1000 derivation_inputs referencing p3-rt2-deferred so unmanaged purgeExpired defers it with withdrawal_capacity.
+      const [defPage] = await engine.executeRaw<{ id: number | string }>(
+        `SELECT id FROM pages WHERE source_id = $1 AND slug = $2`,
+        [SRC, 'conversations/p3-rt2-deferred'],
+      );
+      await engine.executeRaw(
+        `INSERT INTO derivation_inputs (source_id, derived_table, derived_id, input_table, input_id)
+         SELECT $1, 'facts', (800000 + g)::text, 'pages', $2
+           FROM generate_series(1, 1005) AS g
+         ON CONFLICT DO NOTHING`,
+        [SRC, String(defPage!.id)],
+      );
+
+      await engine.softDeletePage('conversations/p3-rt2-deferred', { sourceId: SRC });
+      await engine.executeRaw(
+        `UPDATE pages SET deleted_at = now() - interval '96 hours' WHERE source_id = $1 AND slug = $2`,
+        [SRC, 'conversations/p3-rt2-deferred'],
+      );
+
+      const purged = await purgeDeletedPagesCoordinated(engine, 72, { allowBulkPurge: true });
+      expect(purged.slugs).not.toContain('conversations/p3-rt2-deferred');
+      expect(purged.blocked.some(b => b.slug === 'conversations/p3-rt2-deferred' && b.code === 'withdrawal_capacity')).toBe(true);
+
+      // Deferred tombstone stays in pages, AND keepClaim MUST still carry { slug: 'conversations/p3-rt2-deferred' } support!
+      const keepFactAfter = (await activeFactsFor(ALICE)).find(f => f.id === keepFactBefore.id)!;
+      expect(readSupportEvidence(keepFactAfter.write_origin).map(s => s.slug)).toContain('conversations/p3-rt2-deferred');
+
+      // Deferred tombstone's own fact MUST NOT have been re-anchored onto p3-rt2-other while p3-rt2-deferred remains un-purged!
+      const [deferredOwnedAfter] = await engine.executeRaw<{ source_markdown_slug: string | null }>(
+        `SELECT source_markdown_slug FROM facts WHERE source_id = $1 AND fact = $2 AND expired_at IS NULL AND superseded_by IS NULL`,
+        [SRC, deferredOwnedClaim],
+      );
+      expect(deferredOwnedAfter?.source_markdown_slug).toBe('conversations/p3-rt2-deferred');
+    });
   });
 }

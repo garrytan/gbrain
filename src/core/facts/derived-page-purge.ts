@@ -22,6 +22,7 @@ import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { opError } from '../ops/contract.ts';
 import { escapeFenceCell } from '../fence-shared.ts';
 import { REDERIVE_READABLE_SQL } from '../eligibility/sql.ts';
+import { QUARANTINE_KEY } from '../quarantine.ts';
 import { resolvePageWriteTarget, writePageThrough } from '../write-through.ts';
 import { sweepPeopleStores } from '../people/purge.ts';
 import { scrubGenerationLedger } from '../generations/ledger-scrub.ts';
@@ -393,6 +394,7 @@ async function findSurvivingMultiInputFactIds(
            FROM jsonb_array_elements(COALESCE(df.write_origin->'support_evidence', '[]'::jsonb)) AS se
            JOIN pages sp ON sp.source_id = df.source_id AND sp.slug = se->>'slug'
           WHERE sp.deleted_at IS NULL
+            AND NOT (COALESCE(sp.frontmatter, '{}'::jsonb) ? '${QUARANTINE_KEY}')
             AND NOT (sp.id = ANY($3::int[]))
             AND NOT (sp.slug = ANY($4::text[]))
             AND sp.slug IS DISTINCT FROM df.source_markdown_slug

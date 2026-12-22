@@ -10,7 +10,8 @@ import { inheritRelinkedEntities } from '../facts/conversation-relink-carry.ts';
 import { AUDIT_ROW_SOURCES, CONVERSATION_FACTS_SOURCE_PREFIX } from '../facts/audit-sources.ts';
 import { recordDerivationInputs } from '../facts/derivation-inputs.ts';
 import { unbackedEntitySql, withdrawalCoversRowSql } from '../facts/withdrawal-schema.ts';
-import { withdrawnFactHiddenSql } from '../eligibility/sql.ts';
+import { REDERIVE_READABLE_SQL, withdrawnFactHiddenSql } from '../eligibility/sql.ts';
+import { QUARANTINE_KEY } from '../quarantine.ts';
 import type { SourceWindow } from '../page-body/derivations.ts';
 import {
   SUPPORT_EVIDENCE_KEY,
@@ -317,8 +318,17 @@ export async function reanchorSurvivingSupports(
   if (crossPageSlugs.length) {
     // Lock candidate pages in ascending id order FOR SHARE so a concurrent softDeletePage/DELETE
     // cannot delete a chosen target page mid-reanchor (eliminating deleted-target TOCTOU).
-    const pages = await tx.executeRaw<{ id: number | string; slug: string; trust_tier: string | null; deleted_at: unknown }>(
-      `SELECT id, slug, trust_tier, deleted_at FROM pages
+    const pages = await tx.executeRaw<{ id: number | string; slug: string; trust_tier: string | null; eligible_target: boolean }>(
+      `SELECT id, slug, trust_tier,
+              (deleted_at IS NULL
+                AND NOT (COALESCE(frontmatter, '{}'::jsonb) ? '${QUARANTINE_KEY}')
+                AND ${REDERIVE_READABLE_SQL}
+                AND NOT EXISTS (
+                  SELECT 1 FROM needs_rederive nr
+                   WHERE nr.derived_table = 'pages'
+                     AND nr.derived_id = pages.id::text
+                )) AS eligible_target
+         FROM pages
         WHERE source_id = $1 AND slug = ANY($2::text[])
         ORDER BY id
         FOR SHARE`,
@@ -326,7 +336,7 @@ export async function reanchorSurvivingSupports(
     );
     for (const p of pages) {
       if (p.slug === slug) retiringPageId = Number(p.id);
-      else if (p.deleted_at === null) livePages.set(p.slug, { id: Number(p.id), trustTier: p.trust_tier });
+      else if (p.eligible_target === true) livePages.set(p.slug, { id: Number(p.id), trustTier: p.trust_tier });
     }
   }
   const liveCrossSet = new Set(livePages.keys());
