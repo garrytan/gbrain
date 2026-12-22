@@ -2443,6 +2443,124 @@ for (const backend of testBackends()) {
       }
     }, { setup: setupRepo, ...open() }), 240_000);
 
+    test('r5 Pass 8 (outside-voice#1): live DB-only holder does not reserve origin away from unique claimless or direct tombstone twin and never gives false delete-valve credit', () => managedBrain(async ({ engine, ctx, root }) => {
+      const storageCtx = withLocalStorage(ctx, root);
+      const { selectPurgeCandidates } = await import('../src/core/persistence/purge-deleted.ts');
+      mkdirSync(join(root, 'notes'), { recursive: true });
+
+      const bodyA = note('P8 Claimless Tomb Mover', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nLive DB-only holder claimless twin body.');
+      const bodyB = note('P8 Direct UD Tomb Mover', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nLive DB-only holder user-deleted direct twin body.');
+      const bodyC = note('P8 Fresh Live Holder Src', 'Exact bytes copied into a fresh file whose slug already has a live DB-only holder.');
+      writeFileSync(join(root, 'notes/p8-a.md'), bodyA);
+      writeFileSync(join(root, 'notes/p8-foo.mdx'), note('Old P8 Foo MDX', 'Will be sync-deleted with its own attachment.'));
+      writeFileSync(join(root, 'notes/p8-b.md'), bodyB);
+      writeFileSync(join(root, 'notes/p8-ud.mdx'), note('Old P8 UD MDX', 'Will be user-deleted.'));
+      writeFileSync(join(root, 'notes/p8-c.md'), bodyC);
+      writeFileSync(join(root, 'notes/p8-same.mdx'), note('P8 Same Slug Move', 'Moves .mdx -> .md at max_deletes=0.'));
+      await commitAll(root, 'seed r5 pass 8 fixtures');
+      expect(await performManagedSync(engine, SYNC_OPTS)).toMatchObject({ status: 'first_sync', filesImported: 6 });
+
+      const p8A = (await pageRow(engine, 'notes/p8-a'))!;
+      const p8B = (await pageRow(engine, 'notes/p8-b'))!;
+      const p8C = (await pageRow(engine, 'notes/p8-c'))!;
+      const p8Same = (await pageRow(engine, 'notes/p8-same'))!;
+      await uploadAttachment(storageCtx, root, 'notes/p8-a', 'p8-a.txt', 'p8-a att');
+      await uploadAttachment(storageCtx, root, 'notes/p8-foo', 'p8-old.txt', 'old tombstone att');
+      await uploadAttachment(storageCtx, root, 'notes/p8-b', 'p8-b.txt', 'p8-b att');
+      await uploadAttachment(storageCtx, root, 'notes/p8-c', 'p8-c.txt', 'p8-c att');
+
+      await gitAsync(root, 'rm', '-q', 'notes/p8-foo.mdx');
+      await commitAll(root, 'sync-delete p8-foo.mdx');
+      await performManagedSync(engine, SYNC_OPTS);
+
+      await engine.setConfig('sync.write_through', 'false');
+      try {
+        await operationsByName.put_page!.handler(ctx, { slug: 'notes/p8-wt-a', title: 'Live DB Holder A', type: 'note', content: note('Live DB Holder A', 'DB-only holder A'), request_id: randomUUID() });
+        await operationsByName.put_page!.handler(ctx, { slug: 'notes/p8-wt-b', title: 'Live DB Holder B', type: 'note', content: note('Live DB Holder B', 'DB-only holder B'), request_id: randomUUID() });
+        await operationsByName.put_page!.handler(ctx, { slug: 'notes/p8-fresh-c', title: 'Live DB Holder C', type: 'note', content: note('Live DB Holder C', 'DB-only holder C'), request_id: randomUUID() });
+        const snapUd = await engine.readPageSnapshot('notes/p8-ud', { sourceId: SOURCE, includeDeleted: true });
+        await operationsByName.delete_page!.handler(ctx, { slug: 'notes/p8-ud', expected_revision: snapUd!.revision, request_id: randomUUID() });
+      } finally {
+        await engine.unsetConfig('sync.write_through');
+      }
+
+      // Case 8A: claimless sync-deleted .mdx->.md twin p8-foo.md + live DB-only holder notes/p8-wt-a at max_deletes=0.
+      writeFileSync(join(root, 'notes/p8-foo.md'), bodyA);
+      await commitAll(root, 'commit claimless p8-foo.md exact copy');
+      await gitAsync(root, 'mv', 'notes/p8-a.md', 'notes/p8 wt a.md');
+      writeFileSync(join(root, 'notes/p8 wt a.md'), note('P8 Claimless Tomb Mover', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nLive DB-only holder claimless twin body.\nEdited in WT.'));
+      await gitAsync(root, 'add', 'notes/p8 wt a.md');
+      await engine.setConfig('sync.max_deletes', '0');
+      try {
+        const res8A = await performManagedSync(engine, { ...SYNC_OPTS, workingTree: true });
+        expect(res8A.deleted).toBe(0);
+        expect(res8A.renamed).toBe(1);
+        expect(res8A.deletes_withheld).toBeUndefined();
+        expect((await pageRow(engine, 'notes/p8-foo'))?.id).toBe(p8A.id);
+        expect((await pageRow(engine, 'notes/p8-foo'))?.source_path).toBe('notes/p8-foo.md');
+        expect(await pageRow(engine, 'notes/p8-a')).toBeNull();
+        const f8A = await engine.executeRaw<{ page_slug: string | null }>('SELECT page_slug FROM files WHERE filename=$1', ['p8-a.txt']);
+        expect(f8A.map(r => r.page_slug)).toEqual(['notes/p8-foo']);
+        expect((await selectPurgeCandidates(engine, 0, { automatic: true })).candidates.map(c => c.slug)).not.toContain('notes/p8-a');
+      } finally {
+        await engine.unsetConfig('sync.max_deletes');
+      }
+      await gitAsync(root, 'rm', '-f', '-q', 'notes/p8 wt a.md');
+      await commitAll(root, 'clean up p8 wt a');
+
+      // Case 8B: user-deleted direct .mdx twin p8-ud.mdx + live DB-only holder notes/p8-wt-b at default cap.
+      writeFileSync(join(root, 'notes/p8-ud.mdx'), bodyB);
+      await commitAll(root, 'overwrite user-deleted p8-ud.mdx with p8-b exact bytes');
+      await gitAsync(root, 'mv', 'notes/p8-b.md', 'notes/p8 wt b.md');
+      writeFileSync(join(root, 'notes/p8 wt b.md'), note('P8 Direct UD Tomb Mover', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nLive DB-only holder user-deleted direct twin body.\nEdited in WT.'));
+      await gitAsync(root, 'add', 'notes/p8 wt b.md');
+      const res8B = await performManagedSync(engine, { ...SYNC_OPTS, workingTree: true });
+      expect(res8B.deleted).toBe(0);
+      expect(res8B.renamed).toBe(1);
+      expect((await pageRow(engine, 'notes/p8-ud'))?.id).toBe(p8B.id);
+      expect((await pageRow(engine, 'notes/p8-ud'))?.source_path).toBe('notes/p8-ud.mdx');
+      expect(await pageRow(engine, 'notes/p8-b')).toBeNull();
+      const f8B = await engine.executeRaw<{ page_slug: string | null }>('SELECT page_slug FROM files WHERE filename=$1', ['p8-b.txt']);
+      expect(f8B.map(r => r.page_slug)).toEqual(['notes/p8-ud']);
+      expect((await selectPurgeCandidates(engine, 0, { automatic: true })).candidates.map(c => c.slug)).not.toContain('notes/p8-b');
+      await gitAsync(root, 'rm', '-f', '-q', 'notes/p8 wt b.md');
+      await commitAll(root, 'clean up p8 wt b');
+      await performManagedSync(engine, SYNC_OPTS);
+
+      // Case 8C: fresh file p8-fresh-c.md whose slug already has a live DB-only holder must NOT exempt p8-c.md from max_deletes=0.
+      writeFileSync(join(root, 'notes/p8-fresh-c.md'), bodyC);
+      await commitAll(root, 'commit p8-fresh-c.md at live DB-only slug');
+      await gitAsync(root, 'rm', '-q', 'notes/p8-c.md');
+      await engine.setConfig('sync.max_deletes', '0');
+      try {
+        const res8C = await performManagedSync(engine, { ...SYNC_OPTS, workingTree: true });
+        expect(res8C.deleted).toBe(0);
+        expect(res8C.deletes_withheld?.count).toBe(1);
+        expect((await pageRow(engine, 'notes/p8-c'))?.id).toBe(p8C.id);
+        expect((await pageRow(engine, 'notes/p8-c'))?.deleted_at).toBeNull();
+        const f8C = await engine.executeRaw<{ page_slug: string | null }>('SELECT page_slug FROM files WHERE filename=$1', ['p8-c.txt']);
+        expect(f8C.map(r => r.page_slug)).toEqual(['notes/p8-c']);
+      } finally {
+        await engine.unsetConfig('sync.max_deletes');
+      }
+
+      // Case 8D: same-slug live file-backed extension rename (.mdx -> .md) is NOT blocked by liveHolderOrigin at max_deletes=0.
+      await gitAsync(root, 'checkout', 'HEAD', '--', 'notes/p8-c.md');
+      await gitAsync(root, 'mv', 'notes/p8-same.mdx', 'notes/p8-same.md');
+      await commitAll(root, 'same-slug extension rename p8-same.mdx -> p8-same.md');
+      await engine.setConfig('sync.max_deletes', '0');
+      try {
+        const res8D = await performManagedSync(engine, SYNC_OPTS);
+        expect(res8D.deleted).toBe(0);
+        expect(res8D.renamed).toBe(1);
+        expect(res8D.deletes_withheld).toBeUndefined();
+        expect((await pageRow(engine, 'notes/p8-same'))?.id).toBe(p8Same.id);
+        expect((await pageRow(engine, 'notes/p8-same'))?.source_path).toBe('notes/p8-same.md');
+      } finally {
+        await engine.unsetConfig('sync.max_deletes');
+      }
+    }, { setup: setupRepo, ...open() }), 240_000);
+
     test('controls: ordinary tombstone revival without rename and live-to-live slug collision stay unchanged', () => managedBrain(async ({ engine, root }) => {
       mkdirSync(join(root, 'notes'), { recursive: true });
       writeFileSync(join(root, 'notes/revive-me.md'), note('Revive Me', 'Restored without any rename.'));

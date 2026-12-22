@@ -232,9 +232,12 @@ async function drainReadyDeferredDirect(
       const canonical = claimants
         ? claimants.find(e => /\.mdx?$/i.test(e.path) && entryPaths(level, e.path).sourcePath.replace(/\.mdx?$/i, '') === reservedSlug) ?? claimants[0]!
         : undefined;
-      // A reserving claimless destination can claim item.origin only if its slug is still unprocessed, has no direct or live holder, and it is the canonical winner.
+      const holderPath = holder?.source_path
+        ? (level.slugMode === 'source-root' && level.scope ? `${level.scope}/${syncOriginPath(holder.source_path)}` : syncOriginPath(holder.source_path))
+        : null;
+      // A reserving claimless destination can claim item.origin only if its slug is still unprocessed, has no direct or other live holder, and it is the canonical winner.
       const reservedCanClaim = !!reservedSlug && !!claimants && !directSlugOwner.has(reservedSlug)
-        && !(holder && !holder.deleted) && canonical?.path === item.reserved;
+        && !(holder && !holder.deleted && holderPath !== item.origin.path) && canonical?.path === item.reserved;
       if (reservedCanClaim) continue;
       deferredReserved.splice(i, 1);
       if (!ctx.deleteEntries.has(item.origin.path) || ctx.renamed.has(item.origin.path)) {
@@ -371,7 +374,7 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
   const renamed = new Set<string>();
   let renames: Promise<{ map: Map<string, { from: string; identityHead?: string }> | null; reservedDest: Map<string, string> }> | null = null;
   const downgrades: DowngradedRename[] = [];
-  const importPaths = new Set(imports.map(entry => entry.path));
+  const importByPath = new Map(imports.map(entry => [entry.path, entry]));
   const gitRenames = () => renames ??= (async () => {
     const reservedDest = new Map<string, string>();
     if (!deleteEntries.size && !level.heldRenames.length) return { map: null, reservedDest };
@@ -379,7 +382,8 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
     downgrades.push(...result.downgrades);
     if (result.map) {
       for (const [destPath, pair] of result.map) {
-        if (deleteEntries.has(pair.from) && importPaths.has(destPath)) reservedDest.set(pair.from, destPath);
+        const destEntry = importByPath.get(destPath);
+        if (deleteEntries.has(pair.from) && destEntry && !destEntry.state.page?.live) reservedDest.set(pair.from, destPath);
       }
     }
     return { map: result.map, reservedDest };
