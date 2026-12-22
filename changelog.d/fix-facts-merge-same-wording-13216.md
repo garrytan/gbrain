@@ -12,6 +12,6 @@ important: regression
 - Two small changes still count as the same words. "The" may be left out, and an opening phrase of a simple English fact may move to the end ("On Monday Alice swims" and "Alice swims on Monday").
 
 ### Changed
-- Some duplicates will now stay. When two facts say the same thing in different words, gbrain keeps both, because no simple rule can tell a rewording from a different fact. In our made-up English comparison set the older check merged most rewordings, and the new rule merges about one in five. `dedup_vetoed` counts the pairs that were kept. `gbrain config set facts.dedup_veto off` brings the old merging back, with its losses.
+- Some duplicates will now stay. When two facts say the same thing in different words, gbrain keeps both, because no simple rule can tell a rewording from a different fact. In our made-up English comparison set the older check merged most rewordings, and the new rule merges about one in four. `dedup_vetoed` counts the pairs that were kept. `gbrain config set facts.dedup_veto off` brings the old merging back, with its losses.
 - The consolidate step no longer ends an older fact when a newer one differs by a word. "Prefers remote work" now stays beside a later "Prefers office work", as "Lives in Oslo" already did beside "Lives in Bergen". Facts with a recorded metric, such as monthly revenue, still end when the value changes.
 - `gbrain remember` still replaces an older fact of the same kind as before.
