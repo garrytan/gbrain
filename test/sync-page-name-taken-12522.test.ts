@@ -166,13 +166,13 @@ for (const kind of ['pglite', ...(process.env.DATABASE_URL ? ['postgres'] : [])]
 
       for (const mode of ['hold', 'fail'] as const) {
         /** A renamed file waits for a taken name: both pages as they were, through every kind of sync and a purge. */
-        const waiting = async (repo: Repo) => {
+        const waiting = async (repo: Repo, preview = false) => {
           await engine.setConfig('sync.holds', mode);
           const two = await twoPages(repo, what);
           repo.move(two.files.old, two.files.dest);
           repo.commit('rename onto a page name another file has');
           const before = await repo.pages();
-          expect((await repo.sync({ dryRun: true })).would_hold?.map(item => [item.path, item.code, item.reason])).toEqual(held(two.files.dest) as never);
+          if (preview) expect((await repo.sync({ dryRun: true })).would_hold?.map(item => [item.path, item.code, item.reason])).toEqual(held(two.files.dest) as never);
           for (const extra of [{}, {}, { full: true }, {}] as const) {
             await repo.sync(extra);
             await repo.purge();
@@ -194,7 +194,7 @@ for (const kind of ['pglite', ...(process.env.DATABASE_URL ? ['postgres'] : [])]
         };
 
         test(`${what}, sync.holds=${mode}: a file renamed onto a taken name waits with its page, which moves once the name is free`, () => withRepo(what, async repo => {
-          const { files, old, holder } = await waiting(repo);
+          const { files, old, holder } = await waiting(repo, true);
           repo.move(files.holder, files.free);
           repo.commit('free the page name');
           await repo.sync();
