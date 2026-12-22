@@ -26,9 +26,16 @@ import { isFailedPartial, printSyncResult } from '../src/commands/sync/report.ts
 import { syncOutcome } from '../src/core/persistence/sync-drain.ts';
 import { setEngineHostId } from '../src/core/persistence/identity.ts';
 import { buildPartialResult } from '../src/core/sync-lock.ts';
-import { readRecordedSyncerHost } from '../src/core/notifier/store.ts';
+import { readMarkers, readRecordedSyncerHost, upsertMarker } from '../src/core/notifier/store.ts';
 import { delegatedStatusToJobStatus } from '../src/core/notifier/resident.ts';
 import { toWireSyncResult } from '../src/core/context/sync-ipc.ts';
+import { makeSyncHandler } from '../src/core/minions/handlers/sync.ts';
+import {
+  __resetDelegatedSyncForTests,
+  getDelegatedSyncStatus,
+  isDelegatedSyncRunning,
+  startDelegatedSync,
+} from '../src/core/serve-sync-runner.ts';
 import { operations, type OperationContext } from '../src/core/operations.ts';
 import { runCycle } from '../src/core/cycle.ts';
 import { listRevisions } from '../src/core/access/policy.ts';
@@ -765,5 +772,215 @@ describe('#13100: multi-host classic sync guard against stale-host fallback & re
     expect(divAfterANext?.code).toBe('upstream_rewritten');
     expect(divAfterANext?.fix.ask_user).toBe(true);
     expect(divAfterANext?.fix.consent).toEqual(['destructive']);
+  }), 120_000);
+
+  test('11. p3/adversarial-native#1: behind_other_host never settles wanted markers or spawns priority -10 sync minion loops', eachEngine(async (engine) => {
+    const f = await createTwoHostFixture(engine, {
+      'notes/alpha.md': noteDoc('Alpha', 'Alpha v1.'),
+    });
+
+    f.mount(HOST_A);
+    const c0 = git(f.brain, 'rev-parse', 'HEAD');
+    await f.sync();
+    writeRel(f.brain, 'notes/from-a.md', noteDoc('From A', 'Unpushed host A commit.'));
+    const commitL = commitAll(f.brain, 'L unpushed on host A');
+    expect((await f.sync()).status).toBe('synced');
+    expect(await f.lastCommit()).toBe(commitL);
+
+    // Behind Host B (HEAD = c0) with a due freshness marker (wanted_head = c0).
+    f.mount(HOST_B);
+    const freshnessMarker = await upsertMarker(engine, {
+      sourceId: f.sourceId,
+      intent: 'freshness',
+      wantedHead: c0,
+      requestedBy: 'sync_nudge',
+    });
+
+    const minionResNoPull = await withEnv(
+      { GBRAIN_HOME: home, GBRAIN_SYNC_FAILURES_DIR: home },
+      () => makeSyncHandler(engine)({
+        id: 131001,
+        name: 'sync',
+        data: { sourceId: f.sourceId, repoPath: f.brain, pull: false, auto_embed_backfill: false },
+        signal: new AbortController().signal,
+        updateProgress: async () => {},
+        log: async () => {},
+      } as never),
+    ) as Record<string, unknown>;
+    expect(minionResNoPull.status).toBe('partial');
+    expect(minionResNoPull.reason).toBe('behind_other_host');
+    expect(minionResNoPull.marker_follow_up).toBeUndefined();
+    const queuedSyncJobs = await engine.executeRaw<{ id: number; priority: number }>(
+      "SELECT id, priority FROM minion_jobs WHERE name = 'sync'",
+    );
+    expect(queuedSyncJobs).toHaveLength(0);
+    expect((await readMarkers(engine, [f.sourceId])).map(m => [m.intent, m.generation])).toEqual([
+      ['freshness', freshnessMarker.generation],
+    ]);
+
+    // Due pull marker with pull: true on behind Host B must NOT be deleted by makeSyncHandler.
+    const pullMarker = await upsertMarker(engine, {
+      sourceId: f.sourceId,
+      intent: 'pull',
+      wantedHead: null,
+      requestedBy: 'webhook',
+    });
+    const minionResPull = await withEnv(
+      { GBRAIN_HOME: home, GBRAIN_SYNC_FAILURES_DIR: home, GBRAIN_GIT_ALLOW_FILE_TRANSPORT: '1' },
+      () => makeSyncHandler(engine)({
+        id: 131002,
+        name: 'sync',
+        data: { sourceId: f.sourceId, repoPath: f.brain, pull: true, auto_embed_backfill: false },
+        signal: new AbortController().signal,
+        updateProgress: async () => {},
+        log: async () => {},
+      } as never),
+    ) as Record<string, unknown>;
+    expect(minionResPull.status).toBe('partial');
+    expect(minionResPull.reason).toBe('behind_other_host');
+    expect(minionResPull.marker_follow_up).toBeUndefined();
+    expect((await readMarkers(engine, [f.sourceId])).map(m => [m.intent, m.generation]).sort()).toEqual([
+      ['freshness', freshnessMarker.generation],
+      ['pull', pullMarker.generation],
+    ]);
+
+    // Legacy delegated serve-sync lane (serve-sync-runner.ts) must also preserve wanted markers on behind_other_host.
+    __resetDelegatedSyncForTests();
+    try {
+      const started = await withEnv(
+        { GBRAIN_HOME: home, GBRAIN_SYNC_FAILURES_DIR: home, GBRAIN_GIT_ALLOW_FILE_TRANSPORT: '1' },
+        async () => {
+          const s = await startDelegatedSync(
+            engine,
+            { sourceId: f.sourceId, noPull: false, noEmbed: true, timeoutSeconds: 60 },
+            `delegated-13100-${randomUUID()}`,
+          );
+          if (!s.ok) return s;
+          const deadline = Date.now() + 30_000;
+          while (isDelegatedSyncRunning() && Date.now() < deadline) {
+            await new Promise(r => setTimeout(r, 25));
+          }
+          return s;
+        },
+      );
+      expect(started.ok).toBe(true);
+      if (started.ok) {
+        expect(started.jobId).toBeDefined();
+        const status = getDelegatedSyncStatus(started.jobId!);
+        expect(status.state).toBe('done');
+        expect(status.result?.status).toBe('partial');
+        expect(status.result?.reason).toBe('behind_other_host');
+      }
+      expect((await readMarkers(engine, [f.sourceId])).map(m => [m.intent, m.generation]).sort()).toEqual([
+        ['freshness', freshnessMarker.generation],
+        ['pull', pullMarker.generation],
+      ]);
+    } finally {
+      __resetDelegatedSyncForTests();
+    }
+  }), 120_000);
+
+  test('12. p3/outside-voice#1: fresh --depth=1 shallow clone on Host B ahead of Host A deepens on live sync and stays fail-closed otherwise', eachEngine(async (engine) => {
+    const f = await createTwoHostFixture(engine, {
+      'notes/alpha.md': noteDoc('Alpha', 'Alpha v1.'),
+    });
+
+    // Host A syncs c0, commits & pushes c1, syncs c1 (last_commit = c1, syncer = HOST_A).
+    f.mount(HOST_A);
+    await f.sync();
+    writeRel(f.brain, 'notes/from-c1.md', noteDoc('From C1', 'Commit C1 synced by host A.'));
+    const c1 = commitAll(f.brain, 'C1 on host A');
+    git(f.brain, 'push', '-q', 'origin', 'HEAD');
+    expect((await f.sync()).status).toBe('synced');
+    expect(await f.lastCommit()).toBe(c1);
+
+    // Upstream advances to c2 (not yet synced into DB; last_commit remains c1).
+    const pusher = mkdtempSync(join(home, 'pusher-13100-'));
+    execFileSync('git', ['clone', '-q', f.origin, pusher], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    writeRel(pusher, 'notes/from-c2.md', noteDoc('From C2', 'Commit C2 ahead of host A bookmark.'));
+    const c2 = commitAll(pusher, 'C2 pushed upstream');
+    git(pusher, 'push', '-q', 'origin', 'HEAD');
+
+    // Replace Host B checkout with a real --depth=1 shallow clone at c2 (missing c1 in shallow object store).
+    f.mount(HOST_B);
+    rmSync(f.brain, { recursive: true, force: true });
+    execFileSync('git', ['clone', '-q', '--depth=1', `file://${f.origin}`, f.brain], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    expect(git(f.brain, 'rev-parse', '--is-shallow-repository')).toBe('true');
+    expect(git(f.brain, 'rev-parse', 'HEAD')).toBe(c2);
+
+    // 12a: --dry-run must NOT touch network or unshallow; stays fail-closed behind_other_host.
+    const dryRes = await withEnv(
+      { GBRAIN_HOME: home, GBRAIN_SYNC_FAILURES_DIR: home, GBRAIN_GIT_ALLOW_FILE_TRANSPORT: '1' },
+      () => performSync(engine, { repoPath: f.brain, sourceId: f.sourceId, dryRun: true, noPull: false, noEmbed: true, noExtract: true, concurrency: 1 }),
+    );
+    expect(dryRes.status).toBe('partial');
+    expect(dryRes.reason).toBe('behind_other_host');
+    expect(git(f.brain, 'rev-parse', '--is-shallow-repository')).toBe('true');
+    expect(await f.lastCommit()).toBe(c1);
+
+    // 12b: --no-pull must NOT touch network or unshallow; stays fail-closed behind_other_host.
+    const noPullRes = await f.sync({ noPull: true });
+    expect(noPullRes.status).toBe('partial');
+    expect(noPullRes.reason).toBe('behind_other_host');
+    expect(git(f.brain, 'rev-parse', '--is-shallow-repository')).toBe('true');
+
+    // 12c: live pull when SSRF blocks file:// (GBRAIN_GIT_ALLOW_FILE_TRANSPORT unset) stays fail-closed behind_other_host.
+    const blockedFetchRes = await withEnv(
+      { GBRAIN_HOME: home, GBRAIN_SYNC_FAILURES_DIR: home, GBRAIN_GIT_ALLOW_FILE_TRANSPORT: undefined },
+      () => performSync(engine, { repoPath: f.brain, sourceId: f.sourceId, noPull: false, noEmbed: true, noExtract: true, concurrency: 1 }),
+    );
+    expect(blockedFetchRes.status).toBe('partial');
+    expect(blockedFetchRes.reason).toBe('behind_other_host');
+    expect(git(f.brain, 'rev-parse', '--is-shallow-repository')).toBe('true');
+    expect(await f.lastCommit()).toBe(c1);
+
+    // 12d: live pull with allowed transport deepens the shallow clone, proves c1 ancestor of c2, and incrementally syncs c1..c2.
+    const liveRes = await withEnv(
+      { GBRAIN_HOME: home, GBRAIN_SYNC_FAILURES_DIR: home, GBRAIN_GIT_ALLOW_FILE_TRANSPORT: '1' },
+      () => performSync(engine, { repoPath: f.brain, sourceId: f.sourceId, noPull: false, noEmbed: true, noExtract: true, concurrency: 1 }),
+    );
+    expect(liveRes.status).toBe('synced');
+    expect(liveRes.fromCommit).toBe(c1);
+    expect(liveRes.toCommit).toBe(c2);
+    expect(git(f.brain, 'rev-parse', '--is-shallow-repository')).toBe('false');
+    expect(await f.lastCommit()).toBe(c2);
+    expect(await readRecordedSyncerHost(engine, f.sourceId)).toBe(HOST_B);
+    expect(await f.livePages()).toEqual({
+      'notes/alpha': 'Alpha v1.',
+      'notes/from-c1': 'Commit C1 synced by host A.',
+      'notes/from-c2': 'Commit C2 ahead of host A bookmark.',
+    });
+
+    // 12e: safety control — Host A commits unpushed c3 and syncs; a fresh --depth=1 Host B at c2 deepens
+    // and MUST STILL refuse with behind_other_host because c3 is not in origin.
+    f.mount(HOST_A);
+    git(f.brain, 'pull', '-q', '--ff-only');
+    writeRel(f.brain, 'notes/from-a-c3.md', noteDoc('From A C3', 'Unpushed C3 on host A.'));
+    const c3 = commitAll(f.brain, 'C3 unpushed on host A');
+    expect((await f.sync()).status).toBe('synced');
+    expect(await f.lastCommit()).toBe(c3);
+
+    f.mount(HOST_B);
+    rmSync(f.brain, { recursive: true, force: true });
+    execFileSync('git', ['clone', '-q', '--depth=1', `file://${f.origin}`, f.brain], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const stillBehindRes = await withEnv(
+      { GBRAIN_HOME: home, GBRAIN_SYNC_FAILURES_DIR: home, GBRAIN_GIT_ALLOW_FILE_TRANSPORT: '1' },
+      () => performSync(engine, { repoPath: f.brain, sourceId: f.sourceId, noPull: false, noEmbed: true, noExtract: true, concurrency: 1 }),
+    );
+    expect(stillBehindRes.status).toBe('partial');
+    expect(stillBehindRes.reason).toBe('behind_other_host');
+    expect(await f.lastCommit()).toBe(c3);
+    expect(await f.livePages()).toEqual({
+      'notes/alpha': 'Alpha v1.',
+      'notes/from-c1': 'Commit C1 synced by host A.',
+      'notes/from-c2': 'Commit C2 ahead of host A bookmark.',
+      'notes/from-a-c3': 'Unpushed C3 on host A.',
+    });
   }), 120_000);
 });

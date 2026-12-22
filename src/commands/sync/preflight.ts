@@ -78,9 +78,17 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
 
   const head = await pullAndResolveHead(engine, opts, company, repoPath, gitContextRoot);
   if ('done' in head) return head;
-  const { detachedHead, lastCommit, pullAttempted, pullFailed, preFetchUpstream, headCommit } = head;
+  const { detachedHead, lastCommit, pullAttempted, pullFailed, preFetchUpstream, headCommit, originRemotePresent } = head;
   const otherHostStop = await guardAgainstOtherHostBookmark(engine, {
-    sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID, gitContextRoot, lastCommit, headCommit, company,
+    sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID,
+    gitContextRoot,
+    lastCommit,
+    headCommit,
+    company,
+    dryRun: opts.dryRun === true,
+    noPull: opts.noPull === true,
+    originRemotePresent,
+    signal: opts.signal,
   });
   if (otherHostStop) return { done: otherHostStop };
   await persistDeferredUpstreamPull(engine, {
@@ -635,7 +643,7 @@ async function pullAndResolveHead(
   company: ReturnType<typeof currentCompanyBrainSync>,
   repoPath: string,
   gitContextRoot: string,
-): Promise<{ done: SyncResult } | { detachedHead: boolean; lastCommit: string | null; pullAttempted: boolean; pullFailed: boolean; preFetchUpstream: CheckoutUpstream | null; headCommit: string }> {
+): Promise<{ done: SyncResult } | { detachedHead: boolean; lastCommit: string | null; pullAttempted: boolean; pullFailed: boolean; preFetchUpstream: CheckoutUpstream | null; headCommit: string; originRemotePresent: boolean }> {
 
   serr(`[gbrain phase] sync.detect_head`);
   // Detect detached HEAD up front so the working-tree fallback fires for both
@@ -793,7 +801,7 @@ async function pullAndResolveHead(
   // covers the CLI path identically either way; the dream cycle not
   // calling it is a separate, pre-existing characteristic of the dream
   // cycle in general, not something this fix introduces or worsens).
-  return { detachedHead, lastCommit, pullAttempted, pullFailed, preFetchUpstream, headCommit };
+  return { detachedHead, lastCommit, pullAttempted, pullFailed, preFetchUpstream, headCommit, originRemotePresent };
 }
 
 async function persistDeferredUpstreamPull(
@@ -1348,6 +1356,37 @@ function dryRunResult(input: {
  * before `syncAccessPolicyAt`, full-sync fallback, and tree-to-tree diffing; uses
  * `existingHostIdFor` so `--dry-run` and refused runs never mint `host.json`.
  */
+function isGitAncestor(gitContextRoot: string, ancestor: string, head: string): Promise<boolean> {
+  return gitAsync(gitContextRoot, ['merge-base', '--is-ancestor', ancestor, head], { silenceStderr: true })
+    .then(() => true, () => false);
+}
+
+function isShallowGitRepo(gitContextRoot: string): Promise<boolean> {
+  return gitAsync(gitContextRoot, ['rev-parse', '--is-shallow-repository'], { silenceStderr: true })
+    .then((out) => out.trim() === 'true', () => false);
+}
+
+async function tryDeepenForBookmarkCheck(
+  gitContextRoot: string,
+  lastCommit: string,
+  headCommit: string,
+  signal: AbortSignal | undefined,
+): Promise<'ancestor' | 'timeout' | 'not_ancestor'> {
+  const { deepenShallowRepo, isStoppedGitPull } = await import('../../core/git-remote.ts');
+  const shutdown = abortOnCleanupPass('sync-git-deepen');
+  try {
+    await deepenShallowRepo(gitContextRoot, { signal: composeAbortSignals(signal, shutdown.signal) });
+    return (await isGitAncestor(gitContextRoot, lastCommit, headCommit)) ? 'ancestor' : 'not_ancestor';
+  } catch (e: unknown) {
+    if (isStoppedGitPull(e)) return 'timeout';
+    const msg = e instanceof Error ? e.message : String(e);
+    serr(`Warning: could not deepen shallow checkout to verify bookmark ${lastCommit.slice(0, 8)}: ${msg.slice(0, 200)}`);
+    return 'not_ancestor';
+  } finally {
+    shutdown.release();
+  }
+}
+
 async function guardAgainstOtherHostBookmark(
   engine: BrainEngine,
   input: {
@@ -1356,9 +1395,13 @@ async function guardAgainstOtherHostBookmark(
     lastCommit: string | null;
     headCommit: string;
     company: ReturnType<typeof currentCompanyBrainSync>;
+    dryRun: boolean;
+    noPull: boolean;
+    originRemotePresent: boolean;
+    signal?: AbortSignal;
   },
 ): Promise<SyncResult | null> {
-  const { sourceId, gitContextRoot, lastCommit, headCommit, company } = input;
+  const { sourceId, gitContextRoot, lastCommit, headCommit, company, dryRun, noPull, originRemotePresent, signal } = input;
   if (!lastCommit || lastCommit === headCommit || company) return null;
   const recordedSyncer = await readRecordedSyncerHost(engine, sourceId);
   if (!recordedSyncer) return null;
@@ -1369,13 +1412,32 @@ async function guardAgainstOtherHostBookmark(
     if (!(error instanceof OperationError && error.code === 'engine_host_missing')) throw error;
   }
   if (recordedSyncer === localHost) return null;
-  const containsBookmark = await gitAsync(gitContextRoot, ['merge-base', '--is-ancestor', lastCommit, headCommit], { silenceStderr: true })
-    .then(() => true, () => false);
-  if (containsBookmark) return null;
+  if (await isGitAncestor(gitContextRoot, lastCommit, headCommit)) return null;
+  let shallow = await isShallowGitRepo(gitContextRoot);
+  if (shallow && !dryRun && !noPull && originRemotePresent) {
+    const deepened = await tryDeepenForBookmarkCheck(gitContextRoot, lastCommit, headCommit, signal);
+    if (deepened === 'ancestor') return null;
+    if (deepened === 'timeout') {
+      return buildPartialResult({
+        fromCommit: lastCommit,
+        toCommit: lastCommit,
+        filesImported: 0,
+        pagesAffected: [],
+        chunksCreated: 0,
+        added: 0, modified: 0, deleted: 0, renamed: 0,
+        reason: 'pull_timeout',
+      });
+    }
+    shallow = await isShallowGitRepo(gitContextRoot);
+  }
   serr(
-    `[sync] Another host (${recordedSyncer.slice(0, 8)}) synced this source up to ${lastCommit.slice(0, 8)}, ` +
-    `which this checkout does not contain. Pull that host's commits, then sync again ` +
-    `(or run 'gbrain sync --full' to make this checkout win). Nothing was changed.`,
+    shallow
+      ? `[sync] Another host (${recordedSyncer.slice(0, 8)}) synced this source up to ${lastCommit.slice(0, 8)}, ` +
+        `which this shallow checkout cannot verify without deepening history. Run 'git fetch --unshallow' and sync again ` +
+        `(or run 'gbrain sync --full' to make this checkout win). Nothing was changed.`
+      : `[sync] Another host (${recordedSyncer.slice(0, 8)}) synced this source up to ${lastCommit.slice(0, 8)}, ` +
+        `which this checkout does not contain. Pull that host's commits, then sync again ` +
+        `(or run 'gbrain sync --full' to make this checkout win). Nothing was changed.`,
   );
   return buildPartialResult({
     fromCommit: lastCommit,
