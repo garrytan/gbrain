@@ -43,6 +43,7 @@ import { join, dirname, basename, isAbsolute, resolve as resolvePath } from 'pat
 import { canonicalizePathWithAncestors, isHostAbsolutePath, isPathContained, msysToNativePath } from './path-confine.ts';
 import { mkdirPrivate } from './atomic-write.ts';
 import { randomBytes } from 'crypto';
+import type { OtherSavedCounts } from './destructive-guard.ts';
 import type { BrainEngine } from './engine.ts';
 import {
   parseRemoteUrl,
@@ -999,6 +1000,8 @@ export interface RemoveResult {
   /** #13493: facts and attachments the source row's delete takes with it, as `gbrain sources remove` counts them; absent when none. */
   facts_deleted?: number;
   files_deleted?: number;
+  /** #13493: other saved rows that go with it, by table; absent when none. */
+  other_deleted?: OtherSavedCounts;
   dryRun: boolean;
 }
 
@@ -1006,15 +1009,17 @@ export interface RemoveResult {
  * What the source row's delete takes with it. A source that is gone was replaced or removed meanwhile, so it is never read
  * as empty. Tables an older schema lacks are looked up first: a failed query would abort the removal's transaction.
  */
-async function countRemoval(engine: BrainEngine, id: string): Promise<{ pages: number; counts: Pick<RemoveResult, 'facts_deleted' | 'files_deleted'>; holds: string | null }> {
+async function countRemoval(engine: BrainEngine, id: string): Promise<{ pages: number; counts: Pick<RemoveResult, 'facts_deleted' | 'files_deleted' | 'other_deleted'>; holds: string | null }> {
   const [has] = await engine.executeRaw<{ source: boolean; facts: boolean; files: boolean }>(
     `SELECT EXISTS (SELECT 1 FROM sources WHERE id = $1) AS source, to_regclass('facts') IS NOT NULL AS facts, to_regclass('files') IS NOT NULL AS files`, [id]);
   if (!has?.source) throw new SourceOpError('not_found', `Source "${id}" not found.`);
   const count = async (table: 'pages' | 'facts' | 'files') =>
     (await engine.executeRaw<{ n: number }>(`SELECT COUNT(*)::int AS n FROM ${table} WHERE source_id = $1`, [id]))[0]?.n ?? 0;
   const pages = await count('pages'), facts = has.facts ? await count('facts') : 0, files = has.files ? await count('files') : 0;
-  return { pages, counts: { ...(facts ? { facts_deleted: facts } : {}), ...(files ? { files_deleted: files } : {}) },
-    holds: [pages && `${pages} pages`, facts && `${facts} facts`, files && `${files} files`].filter(Boolean).join(', ') || null };
+  const { countOtherSaved, describeOtherSaved } = await import('./destructive-guard.ts');
+  const other = await countOtherSaved(engine, id);
+  return { pages, counts: { ...(facts ? { facts_deleted: facts } : {}), ...(files ? { files_deleted: files } : {}), ...(Object.keys(other).length ? { other_deleted: other } : {}) },
+    holds: [pages && `${pages} pages`, facts && `${facts} facts`, files && `${files} files`, ...describeOtherSaved(other)].filter(Boolean).join(', ') || null };
 }
 
 /** What the removal takes out besides the source row's own data: files in its folder in the brain repository, and contact facts on people's pages. */

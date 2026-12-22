@@ -61,11 +61,33 @@ export interface DestructiveImpact {
    * read it as `?? 0`.
    */
   factCount?: number;
+  /** #13493: saved rows outside pages, facts and files, by table; only tables that hold some. */
+  otherCounts?: OtherSavedCounts;
   episodeEnrollmentCount?: number;
   episodeEnrollments?: SourceEpisodeEnrollment[];
   /** Human-readable summary line */
   summary: string;
 }
+
+/** #13493: what else a person, an agent or a sync saved in a source and its row's delete takes with it, with the words for it. */
+const OTHER_SAVED = { memory_proposals: 'memory proposals', take_proposals: 'take proposals', open_loops: 'open loops', secret_store: 'stored secrets' } as const;
+export type OtherSavedCounts = Partial<Record<keyof typeof OTHER_SAVED, number>>;
+
+/** Tables an older schema lacks are looked up first, so this never fails a query inside a transaction. */
+export async function countOtherSaved(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string): Promise<OtherSavedCounts> {
+  const tables = await engine.executeRaw<{ name: keyof typeof OTHER_SAVED }>(
+    'SELECT name FROM unnest($1::text[]) WITH ORDINALITY AS t(name, ord) WHERE to_regclass(name) IS NOT NULL ORDER BY ord', [Object.keys(OTHER_SAVED)]);
+  const counts: OtherSavedCounts = {};
+  for (const { name } of tables) {
+    if (!Object.hasOwn(OTHER_SAVED, name)) continue;
+    const [row] = await engine.executeRaw<{ n: number }>(`SELECT COUNT(*)::int AS n FROM ${name} WHERE source_id = $1`, [sourceId]);
+    if (row?.n) counts[name] = row.n;
+  }
+  return counts;
+}
+
+export const describeOtherSaved = (counts: OtherSavedCounts): string[] =>
+  Object.entries(counts).map(([name, n]) => `${n.toLocaleString()} ${OTHER_SAVED[name as keyof typeof OTHER_SAVED]}`);
 
 /** An OAuth client row that references a source via oauth_clients.source_id.
  * `deleted` marks soft-deleted (revoked-but-retained) rows — the FK is
@@ -252,6 +274,8 @@ export async function assessDestructiveImpact(
     if (!isMissingSchemaObject(e, 'table', 'facts')) throw e;
   }
 
+  const otherCounts = await countOtherSaved(engine, sourceId);
+
   // PR6 D5b: fold the FK-RESTRICT referent count into the preview so the
   // operator sees the block BEFORE pulling the trigger.
   const oauthClientCount = (await clientsReferencingSource(engine, sourceId)).length;
@@ -264,6 +288,7 @@ export async function assessDestructiveImpact(
   if (embeddingCount > 0) parts.push(`${embeddingCount.toLocaleString()} embeddings`);
   if (fileCount > 0) parts.push(`${fileCount.toLocaleString()} files`);
   if (factCount > 0) parts.push(`${factCount.toLocaleString()} facts`);
+  parts.push(...describeOtherSaved(otherCounts));
   if (episodeEnrollmentCount > 0) parts.push(`${episodeEnrollmentCount.toLocaleString()} episode enrollment(s)`);
 
   const summary = parts.length > 0
@@ -278,6 +303,7 @@ export async function assessDestructiveImpact(
     embeddingCount,
     fileCount,
     factCount,
+    otherCounts,
     oauthClientCount,
     episodeEnrollmentCount,
     episodeEnrollments,
@@ -304,14 +330,15 @@ export function checkDestructiveConfirmation(
 
   // No data = no risk. Facts gate exactly like pages (cathedral-6): a
   // fact-only source (revoked agent workspace) is data at stake, not empty.
-  if (impact.pageCount === 0 && impact.chunkCount === 0 && impact.fileCount === 0
+  const holdsOther = Object.keys(impact.otherCounts ?? {}).length > 0;
+  if (impact.pageCount === 0 && impact.chunkCount === 0 && impact.fileCount === 0 && !holdsOther
     && (impact.factCount ?? 0) === 0 && (impact.episodeEnrollmentCount ?? 0) === 0) {
     return null;
   }
 
   if (opts.confirmDestructive) return null;
 
-  if (opts.yes && impact.pageCount === 0 && (impact.factCount ?? 0) === 0 && (impact.episodeEnrollmentCount ?? 0) === 0) return null;
+  if (opts.yes && !holdsOther && impact.pageCount === 0 && (impact.factCount ?? 0) === 0 && (impact.episodeEnrollmentCount ?? 0) === 0) return null;
 
   return (
     `\n${impact.summary}\n\n` +
@@ -612,6 +639,7 @@ export function formatImpact(impact: DestructiveImpact): string {
     `║  Embeddings: ${String(impact.embeddingCount.toLocaleString()).padEnd(42)}║`,
     `║  Files:      ${String(impact.fileCount.toLocaleString()).padEnd(42)}║`,
     `║  Facts:      ${String((impact.factCount ?? 0).toLocaleString()).padEnd(42)}║`,
+    ...describeOtherSaved(impact.otherCounts ?? {}).map(line => `║  Also:       ${line.padEnd(44)}║`),
     `╠══════════════════════════════════════════════════════════╣`,
     `║  ${impact.summary.padEnd(56)}║`,
     `╚══════════════════════════════════════════════════════════╝`,

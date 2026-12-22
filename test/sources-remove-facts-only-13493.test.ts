@@ -4,6 +4,7 @@
  *
  * Protects, through the tool dispatch agents use (local and remote callers, a brain without managed persistence):
  * - without the confirmation nothing is deleted, and the refusal tells the agent to ask the user and what would be lost;
+ * - memory proposals, take proposals, open loops and stored secrets count as well, here and for `gbrain sources remove`;
  * - the preview and the receipt count facts and attachments; a managed brain's preview does too;
  * - a fact saved while the removal runs is not lost, nor is a source that takes the place of the one being removed;
  * - the refusal's next step keeps `keep_storage`, and files the source committed to its folder count too.
@@ -15,7 +16,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
-import { assessDestructiveImpact } from '../src/core/destructive-guard.ts';
+import { assessDestructiveImpact, checkDestructiveConfirmation } from '../src/core/destructive-guard.ts';
 import { writeOwnedState } from '../src/core/owned-folder/writer.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -26,6 +27,14 @@ import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const SOURCE = 'agent-notes';
+const OTHER_SAVED = [
+  ['memory_proposals', '1 memory proposals', `INSERT INTO memory_proposals (principal_kind, principal_id, request_id, system, external_id, member_id, source_id, source_incarnation, kind, operation, slug, payload_digest, authority, expires_at)
+    SELECT 'oauth_client', 'client-example', gen_random_uuid(), 'example', 'x-1', 'bob-example', id, incarnation, 'timeline', 'add_timeline_entry', 'people/bob-example', 'digest', '{}', now() + interval '1 day' FROM sources WHERE id = $1`],
+  ['take_proposals', '1 take proposals', `INSERT INTO take_proposals (source_id, page_slug, content_hash, prompt_version, proposal_run_id, claim_text, kind, holder, weight, model_id)
+    VALUES ($1, 'notes/widget-co', 'hash', 'v1', 'run-1', 'Widget Co will grow.', 'take', 'people/bob-example', 0.5, 'model-example')`],
+  ['open_loops', '1 open loops', `INSERT INTO open_loops (source_id, dedup_key, loop_type, summary, detector) VALUES ($1, 'loop-1', 'commitment_owed_by_me', 'Send the contract to Bob Example.', 'manual')`],
+  ['secret_store', '1 stored secrets', `INSERT INTO secret_store (id, source_id, rule, ciphertext, nonce, tag, key_id, value_mac) VALUES ('ss_0123456789ab', $1, 'example', 'c', 'n', 't', repeat('a', 16), repeat('b', 64))`],
+] as const;
 const backends = testBackends();
 const engines = new Map<string, BrainEngine>();
 let closePostgres: (() => Promise<void>) | undefined;
@@ -84,6 +93,22 @@ for (const backend of backends) describe(`[${backend}] sources_remove on a sourc
       expect([await count('sources'), await count('facts'), await count('files')]).toEqual([1, 2, 1]);
     });
   }
+
+  test.each(OTHER_SAVED)('%s only: refused, counted in the preview, and gbrain sources remove asks too', async (table, words, insert) => {
+    await engine().executeRaw(insert, [SOURCE]);
+    const rows = async () => (await engine().executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM ${table} WHERE source_id = $1`, [SOURCE]))[0]!.n;
+    const { body } = await call(false);
+    expect([await count('sources'), await rows()]).toEqual([1, 1]);
+    expect(body).toMatchObject({ code: 'confirmation_required', fix: { next: 'ask_user' } });
+    expect(body.message).toContain(words);
+    expect((await call(false, { dry_run: true })).body).toMatchObject({ dryRun: true, other_deleted: { [table]: 1 } });
+    const impact = (await assessDestructiveImpact(engine(), SOURCE))!;
+    expect(impact.summary).toContain(words);
+    for (const opts of [{}, { yes: true }]) expect(checkDestructiveConfirmation(impact, opts)).toContain('--confirm-destructive');
+    expect(checkDestructiveConfirmation(impact, { confirmDestructive: true })).toBeNull();
+    expect((await call(false, { confirm_destructive: true })).body).toMatchObject({ dryRun: false, other_deleted: { [table]: 1 } });
+    expect([await count('sources'), await rows()]).toEqual([0, 0]);
+  });
 
   test('a fact saved after the count and before the delete is not lost', async () => {
     let saved = false;
