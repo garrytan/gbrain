@@ -64,6 +64,7 @@ describe('#12401 a PGLite config without a database_path', () => {
     expect((await load(homeWith({ engine: 'pglite' }), { GBRAIN_DATABASE_URL: url }))?.database_path).toBeUndefined();
     expect((await load(homeWith({ engine: 'postgres', database_url: url })))?.database_path).toBeUndefined();
     expect((await load(homeWith({ engine: 'pglite', remote_mcp: { mcp_url: 'https://brain.example/mcp' } })))?.database_path).toBeUndefined();
+    expect((await load(homeWith({ engine: 'synthetic-engine' })))?.database_path).toBeUndefined();
     const mixed = await load(homeWith({ engine: 'pglite', database_url: url }));
     expect(() => toEngineConfig(mixed!)).toThrow('PGLite configuration requires database_path');
   });
