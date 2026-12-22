@@ -350,6 +350,20 @@ for (const backend of testBackends()) {
         expect((await brain.engine.getPage(ATOMS[0]!, { sourceId: S }))!.compiled_truth).not.toContain('New text.');
       }), 240_000);
 
+      test(`${writer}: of the atoms from before the ledger, only one that was never saved again is overwritten`, () => atomBrain(managed, databaseUrl, async brain => {
+        const { engine } = brain;
+        for (const atom of firstAtoms) await brain.put(atom.slug, atom.content);
+        await noteOn(brain, ATOMS[0]!);
+        await engine.setConfig('generations.max_items', '8');
+        const added = Array.from({ length: 7 }, (_, i) => `atoms/added-${i + 1}`);
+        expect((await brain.publish([ATOMS[0]!, ATOMS[1]!, ...added].map(slug => atomItem(slug, 'New text.')))).state).toBe('held');
+        await engine.setConfig('generations.max_items', '64');
+        expect((await release(engine, 'atom', (await release(engine, 'atom')).preview_hash!)).outcome_items)
+          .toEqual(released({ kept_edited: ATOMS.filter(slug => slug !== ATOMS[1]) }));
+        expect(await pageState(engine, 'atoms')).toEqual({ ...Object.fromEntries(ATOMS.map(slug => [slug, 'live'])), ...Object.fromEntries(added.map(slug => [slug, 'live'])), [ATOMS[0]!]: 'live with the note' });
+        expect((await engine.getPage(ATOMS[1]!, { sourceId: S }))!.compiled_truth).toBe('New text.');
+      }), 240_000);
+
       for (const stamp of [{ extracted_by: 'extract_atoms' }, { extracted_by: 'extract_atoms', source_slug: 'notes/origin' }]) {
         test(`${writer}: nothing is retired when an unrecorded page ${'source_slug' in stamp ? 'of the same origin' : 'without an origin'} sits where the only new atom would go`, () => atomBrain(managed, databaseUrl, async brain => {
           await heldAtoms(brain);

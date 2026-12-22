@@ -37,7 +37,7 @@ export interface PlanInput {
   valve: { windowRetired: number; ownedTotal: number };
   /** The held reason an operator release overrides (`shrunk`, `valve`, `attempts_exhausted`). */
   release?: HeldReason;
-  /** An operator release that touches only items the ledger recorded as they are now (`releaseKeepsEdited`); `evidence` is not consulted. */
+  /** An operator release that touches only items the ledger recorded as they are now (`releaseKeepsEdited`). `evidence` then names the proposed keys that were never saved again since they were created. */
   keepEdited?: boolean;
   /** An operator-approved retirement (a previewed repair): retire exactly these live owned keys, keep the rest; no floor or valve. */
   approvedRetire?: readonly string[];
@@ -99,12 +99,15 @@ export function planGeneration(input: PlanInput): Plan {
  * Whether a release must leave this live item alone: it is not what the ledger recorded, or the ledger never recorded it.
  * That holds even where it equals the result (a person may have written that, and recording it would pass their edit off
  * as the producer's) and whatever a stored version shows (a person's edit keeps the producer's stamp). An in-place result
- * is the exception: its new pages have no record yet, and a changed one is a live conflict (`puts`), never kept.
+ * is the exception: its new pages have no record yet, and a changed one is a live conflict (`puts`), never kept. So is the
+ * first result of a key: an item from before the ledger that was never saved again holds no edit, and is overwritten (the adapter
+ * refuses another origin's).
  */
 function isEdited(input: PlanInput, row: ItemRow, proposed: ProposedItem | undefined): boolean {
   const recorded = input.live?.items.get(row.key);
   if (!row.live || (!proposed && (input.additive || (recorded === undefined && !row.owned)))) return false;
   if (proposed && input.inPlace && (recorded === undefined || proposed.identityHash !== row.identityHash)) return false;
+  if (proposed && !input.live && input.evidence.has(row.key)) return false;
   return recorded !== row.identityHash;
 }
 

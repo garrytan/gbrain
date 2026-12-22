@@ -18,6 +18,7 @@ import { faultPoint } from '../persistence/fault-points.ts';
 import { LATEST_VERSION } from '../migrate.ts';
 import { policyHash, readGenerationsConfig, type GenerationsConfig } from './config.ts';
 import type { DerivedRetiredBy } from '../persistence/derived-retirement-hold.ts';
+import { neverSavedAgain } from './adapters/page.ts';
 import type { GenerationAdapter, GenerationKey, HeldReason, InputState, ItemRow, Preimage, ProposedItem } from './contract.ts';
 import { planGeneration, resultLands, type LiveGeneration, type Plan } from './plan.ts';
 import type { WriteTrust } from '../trust/tier.ts';
@@ -250,7 +251,8 @@ export async function planPublication<C>(db: BrainEngine, adapter: GenerationAda
   const rows = await adapter.readItems(db, key, itemKeys, request.context);
   const unrecorded = [...rows.values()].filter(row => row.owned && row.live && !live?.items.has(row.key) && !named.has(row.key));
   const keepEdited = request.release !== undefined && adapter.releaseKeepsEdited === true;
-  const evidence = unrecorded.length && !keepEdited ? await adapter.legacyEvidence(db, key, unrecorded) : new Set<string>();
+  const evidence = keepEdited ? live ? new Set<string>() : await neverSavedAgain(db, key.sourceId, proposal.map(item => item.key))
+    : unrecorded.length ? await adapter.legacyEvidence(db, key, unrecorded) : new Set<string>();
   const valve = await readValve(db, key, request.runId);
   const proven = request.proof?.kind === 'originIneligible' ? await adapter.proofHolds?.(db, key, request.proof) === true
     : request.proof ? proofHolds(request.proof, input, live?.inputPin) : false;
