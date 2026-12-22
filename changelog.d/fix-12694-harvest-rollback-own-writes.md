@@ -8,3 +8,4 @@ important: data-loss
 - The privacy lint skips files `scaffold` already hands out, so gbrain's own unchanged copy of a bundled skill can no longer fail a harvest. An existing file `scaffold` does not hand out yet is still scanned.
 - `filesCopied` and the `files:` line list only written files. The command prints `files: 0 copied` when it wrote nothing.
 - A malformed private-patterns file or a target that is a dangling link now stops the harvest before anything is copied. If a write fails part-way, the files copied so far have passed the lint, and a rerun with `--overwrite-local` copies the rest.
+- A file someone saves in gbrain while harvest is scanning is kept. Harvest then stops without adding the skill, and a rerun with `--overwrite-local` scans that file.

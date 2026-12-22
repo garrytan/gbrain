@@ -21,7 +21,7 @@ import {
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
 
-import { loadSkillSources } from '../src/core/skillpack/bundle.ts';
+import { enumerateScaffoldEntries, loadBundleManifest, loadSkillSources } from '../src/core/skillpack/bundle.ts';
 import { runHarvest } from '../src/core/skillpack/harvest.ts';
 
 const created: string[] = [];
@@ -274,11 +274,12 @@ describe('runHarvest that cannot finish (#12694)', () => {
   it('an existing hard-linked paired target is skipped like any other existing file', () => {
     const gbrain = gbrainTree({ 'src/blocked/standup.ts': 'existing\n' });
     linkSync(join(gbrain, 'src', 'blocked', 'standup.ts'), join(gbrain, 'src', 'other-name.ts'));
+    const { 'openclaw.plugin.json': _manifest, ...before } = snapshot(gbrain);
 
     const result = harvest('standup', hostWithSource(), gbrain);
 
     expect(result.filesCopied).toEqual([join(gbrain, 'skills', 'standup', 'SKILL.md')]);
-    expect(readFileSync(join(gbrain, 'src', 'other-name.ts'), 'utf-8')).toBe('existing\n');
+    expect(snapshot(gbrain)).toMatchObject(before);
   });
 
   it('a malformed private-patterns file leaves no unscanned files behind', () => {
@@ -314,12 +315,39 @@ describe('runHarvest that cannot finish (#12694)', () => {
     expect(readFileSync(saved, 'utf-8')).toBe('saved by another writer\n');
   });
 
+  for (const [saved, listed] of [
+    ['skills/standup/SKILL.md', false],
+    ['src/blocked/standup.ts', false],
+    ['src/blocked/standup.ts', true],
+  ] as const) {
+    it(`a private ${saved} saved during the scan is kept and not handed out${listed ? ' by a listed skill without SKILL.md' : ''}`, () => {
+      const gbrain = gbrainTree(listed ? { ...listing('standup'), 'skills/standup/notes.md': 'notes\n' } : {});
+      const host = hostWithSource();
+
+      expect(() =>
+        harvest('standup', host, gbrain, {
+          overwriteLocal: true,
+          get privatePatternsPath() {
+            mkdirSync(dirname(join(gbrain, saved)), { recursive: true });
+            writeFileSync(join(gbrain, saved), PRIVATE);
+            return join(host, 'no-such-patterns.txt');
+          },
+        }),
+      ).toThrow(/saved while harvest ran/);
+
+      const handedOut = enumerateScaffoldEntries({ gbrainRoot: gbrain, manifest: loadBundleManifest(gbrain) });
+      expect(handedOut.map(e => e.relWorkspaceTarget)).toEqual(listed ? ['skills/standup/notes.md'] : []);
+      expect(snapshot(gbrain)[saved]).toBe(PRIVATE);
+    });
+  }
+
   // Root writes through a read-only folder, so the failure cannot be staged there.
   it.skipIf(process.getuid?.() === 0)('a write that fails part-way leaves only checked files, and a retry completes it', () => {
     const gbrain = gbrainTree({ 'src/blocked/.keep': '' });
     const before = snapshot(gbrain);
     const host = hostWithSource();
-    const copied = { 'skills': '<dir>', 'skills/standup': '<dir>', 'skills/standup/SKILL.md': readFileSync(join(host, 'skills/standup/SKILL.md'), 'utf-8') };
+    writeFileSync(join(host, 'skills', 'standup', 'agenda.md'), 'Generic agenda.\n');
+    const copied = { 'skills': '<dir>', 'skills/standup': '<dir>', 'skills/standup/agenda.md': 'Generic agenda.\n' };
     chmodSync(join(gbrain, 'src', 'blocked'), 0o555);
     try {
       expect(() => harvest('standup', host, gbrain)).toThrow(/write failed/);
@@ -329,7 +357,7 @@ describe('runHarvest that cannot finish (#12694)', () => {
     expect(snapshot(gbrain)).toEqual({ ...before, ...copied });
 
     const retry = harvest('standup', host, gbrain, { overwriteLocal: true });
-    expect(retry.filesCopied).toEqual([join(gbrain, 'src', 'blocked', 'standup.ts')]);
+    expect(retry.filesCopied).toEqual([join(gbrain, 'src', 'blocked', 'standup.ts'), join(gbrain, 'skills', 'standup', 'SKILL.md')]);
     expect(retry.manifestUpdated).toBe(true);
   });
 
