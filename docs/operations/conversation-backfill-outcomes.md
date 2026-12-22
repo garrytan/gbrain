@@ -250,7 +250,10 @@ Changing the input or effective extraction settings allows a fresh attempt.
 Malformed or truncated answers, non-terminal stops, content or size refusals,
 and pages with every window declined count. Retries inside one model request
 sequence count as one run. Network errors, rate limits, exhausted budgets,
-previews and narrowed runs do not count. A valid empty answer still succeeds.
+previews, narrowed runs and failed `--force` reruns of a completed page do not
+count. A valid empty answer still succeeds. A `--since` retry never discards
+the sections a full run already saved, so the next full retry pays only for
+the rest.
 The doctor check `extraction_input_truncated` lists paused pages separately
 from the actionable `conversation_facts_backlog`.
 To inspect a pause without paying for extraction:
