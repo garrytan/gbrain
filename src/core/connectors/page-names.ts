@@ -11,18 +11,19 @@ export const ITEM_ID_KEYS = ['event_id', 'google_contact_id', 'apple_contact_id'
 
 type Exec = Pick<BrainEngine, 'executeRaw'>;
 
-/** What tells a page sync wrote from a note that only carries the item's id: its type, or a field every render has when the type was changed. */
-const syncedAs = (idKey: string) => (idKey === 'event_id' ? { type: 'meeting', field: 'start' } : { type: 'person', field: 'emails' });
+/** What tells a page sync wrote from a note that carries the item's id: its type, or every field each render has when the type was changed. */
+const syncedAs = (idKey: string) => (idKey === 'event_id' ? { type: 'meeting', fields: ['account', 'start', 'end', 'attendees'] } : { type: 'person', fields: ['aliases', 'emails'] });
 
 /** The contact or event a stored page or a file's text is for, or 'hand-authored'. */
 export function contactOf(page: { type?: string | null; frontmatter?: Record<string, unknown> | null } | string, idKey: string): string {
-  const { type, field } = syncedAs(idKey);
+  const { type, fields } = syncedAs(idKey);
   if (typeof page === 'string') {
     const id = page.match(new RegExp(`^${idKey}:\\s*(?:"([^"]+)"|'([^']+)'|([^\\s#]+))`, 'm'));
-    return id && new RegExp(`^(?:type: ["']?${type}["']?\\s*$|${field}:)`, 'm').test(page) ? (id[1] ?? id[2] ?? id[3]!) : 'hand-authored';
+    const synced = new RegExp(`^type: ["']?${type}["']?\\s*$`, 'm').test(page) || fields.every(field => new RegExp(`^${field}:`, 'm').test(page));
+    return id && synced ? (id[1] ?? id[2] ?? id[3]!) : 'hand-authored';
   }
   const id = page.frontmatter?.[idKey];
-  return typeof id === 'string' && ((page.type ?? type) === type || page.frontmatter?.[field] !== undefined) ? id : 'hand-authored';
+  return typeof id === 'string' && ((page.type ?? type) === type || fields.every(field => page.frontmatter?.[field] !== undefined)) ? id : 'hand-authored';
 }
 
 /** SQL: the deleted page `alias` was removed with `delete_page`, by a person or an agent, and not by a sync. */
@@ -30,18 +31,28 @@ const deletedByRequest = (alias: string) => `EXISTS (SELECT 1 FROM persistence_r
   AND r.page_id = ${alias}.id AND r.operation = 'delete_page' AND r.state = 'committed' AND r.completed_at >= ${alias}.deleted_at)`;
 
 /**
+ * SQL: a sync removed the deleted page `alias`, by the receipt of that removal. A deletion with no such receipt (a person's, one
+ * brought back from the page's history, or any on an unmanaged brain) counts as someone's own.
+ */
+const deletedBySync = (alias: string) => `EXISTS (SELECT 1 FROM persistence_requests r WHERE r.source_id = ${alias}.source_id AND r.slug = ${alias}.slug
+  AND r.page_id = ${alias}.id AND r.operation = 'submit_job' AND r.intent->>'kind' = 'connector_v2_delete' AND r.state = 'committed'
+  AND r.outcome->>'noop' IS DISTINCT FROM 'true' AND r.completed_at >= ${alias}.deleted_at)`;
+
+/**
  * The paths of the live pages sync wrote for one contact or event, newest first. A contact's are found in any directory, as the
- * contacts directory can have changed; an event's are under `calendar/`. With `returning`, an item with no live page has the
- * one sync deleted last, so it comes back to that page's name, private label and additions. A page someone deleted stays deleted.
+ * contacts directory can have changed; an event's are under `calendar/`. Each has the path sync gave it (moved to
+ * `withheld_source_path` while it is private in Git): a page someone saved on the brain has none, whatever it says about the
+ * item. With `returning`, an item with no live page has the one sync deleted last, so it comes back to that page's name,
+ * private label and additions. A page someone deleted stays deleted.
  */
 export async function ownedPagePaths(engine: Exec, sourceId: string, idKey: string, itemId: string, returning = false): Promise<string[]> {
-  const { type, field } = syncedAs(idKey);
+  const { type, fields } = syncedAs(idKey);
   const rows = await engine.executeRaw<{ path: string; gone: boolean }>(
-    `SELECT COALESCE(source_path, slug || '.md') AS path, deleted_at IS NOT NULL AS gone FROM pages p
-      WHERE source_id = $1 AND frontmatter->>$2::text = $3 AND (type = $4 OR frontmatter ? $5::text) AND (deleted_at IS NULL OR ($6::boolean
-        AND NOT ${deletedByRequest('p')}))
+    `SELECT COALESCE(source_path, withheld_source_path) AS path, deleted_at IS NOT NULL AS gone FROM pages p
+      WHERE source_id = $1 AND COALESCE(source_path, withheld_source_path) IS NOT NULL AND frontmatter->>$2::text = $3 AND (type = $4 OR frontmatter ?& $5::text[])
+        AND (deleted_at IS NULL OR ($6::boolean AND ${deletedBySync('p')} AND NOT ${deletedByRequest('p')}))
         AND ($2::text <> 'event_id' OR starts_with(slug, 'calendar/')) ORDER BY deleted_at DESC NULLS FIRST, id DESC`,
-    [sourceId, idKey, itemId, type, field, returning]);
+    [sourceId, idKey, itemId, type, fields, returning]);
   return rows.filter((r, i) => !r.gone || i === 0).map(r => r.path);
 }
 

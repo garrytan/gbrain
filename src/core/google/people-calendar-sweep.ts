@@ -28,8 +28,10 @@ import { contactOf, currentPagePath, nameHeldByOther, ownedPagePaths, reportPage
 import { opError } from '../ops/contract.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import { assertInlineBody } from '../page-body/page-shape.ts';
+import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { isPrivacyPrivatePage, isPrivatePage } from '../search/private-visibility.ts';
 import { slugifyPath } from '../sync.ts';
+import { keepPageLabelGuard } from '../trust/page-write.ts';
 
 import { CALENDAR_HORIZON_DAYS, CalendarSyncWindow, planCalendarPage, staleCalendarPages } from './calendar-window.ts';
 import { CalendarClient, calendarUnreadableStatus, CONTACT_PERSON_FIELDS, GoogleCursorExpiredError, GoogleSyncTokenRejectedError, PeopleClient } from './google-clients.ts';
@@ -527,12 +529,13 @@ async function applyCalendarList(deps: GoogleSyncDeps, events: CalendarEventData
 const eventPagePaths = (deps: GoogleSyncDeps, eventId: string, returning = false) =>
   ownedPagePaths(deps.engine, deps.sourceId, 'event_id', eventId, returning);
 
-/** The other page an earlier version left for an event that is private now: it turns private too, with its own text. */
+/** The other page an earlier version left for an event that is private now: it turns private too, with its own text and with its labels held as before. */
 async function hidePage(deps: GoogleSyncDeps, relPath: string, ctx: CalendarSweepCtx): Promise<void> {
   const slug = slugifyPath(relPath);
   const page = await deps.engine.getPage(slug, { sourceId: deps.sourceId });
   if (!page || isPrivacyPrivatePage(page)) return;
   assertInlineBody(page, 'Google calendar page hidden with its event');
+  await maintenanceTransaction(deps.engine, tx => keepPageLabelGuard(tx, page, deps.sourceId));
   await importRendered(deps, relPath, withPrivateVisibility(serializePageToMarkdown(page, await deps.engine.getTags(slug, { sourceId: deps.sourceId }))), ctx.activePack, ctx.summary, ctx.countedSlugs);
 }
 

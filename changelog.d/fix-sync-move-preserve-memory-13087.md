@@ -8,13 +8,13 @@ important: data-loss
 - The date in a calendar page's name can now be an old one. To list the meetings on a day, use `gbrain list --where event_date=2026-12-22 --source-id __all__ --json`. If you have your own script that looks meetings up by the date in the name, switch it to this command. Calendar pages saved by an older version may have no `event_date` yet; `gbrain sync --source <id> --full` adds it to every event Google still lists in the sync window. The bundled briefing and daily prep skills already use `event_date`.
 - Pages that an earlier version already moved to a new name stay where they are.
 - A new contact with the name of a deleted contact's page gets a page with a longer name instead of taking over the deleted page's notes. Sync says which page holds the name and prints the `gbrain restore` command.
-- An event or contact that is deleted and comes back, also under another name, gets its own page back until deleted pages are purged. A page you deleted yourself is not brought back under another name; the item gets a new page, as before. On an unmanaged brain a deleted Google page is gone at once, so it gets a new one.
+- An event or contact that is deleted and comes back, also under another name, gets its own page back until deleted pages are purged. A page you deleted yourself is not brought back under another name; the item gets a new page, as before. On an unmanaged brain a deleted Google page is gone at once, so it gets a new one, and an Apple contact that comes back under another name gets a new page while its old one can still be restored.
 - When an earlier version left a deleted page that still holds notes for an item with another page, each sync names it and how to restore it, until deleted pages are purged.
 - An access rule on a calendar month folder covers the pages named there, not every meeting in that month. Use a rule on `calendar/` for all of them.
 - On an unmanaged brain, a calendar, contact or email page with a tag you added keeps updating. Before, it stopped after the first update with `file_database_drift`.
 - Text you purged stays out when the event or contact goes back to it. Before, it could come back once you had added a fact or a private label to the page.
 - A Google contact is refused, with both copies left alone, when its stored page and its file name different contacts.
-- A note of your own that carries a contact's ID, or has the name a cancelled event would have, is left alone.
+- A page of your own that carries a contact's or event's ID, or has the name a cancelled event would have, is left alone.
 - Changing a source's contacts directory applies to new contacts only; existing pages stay where they are.
 
 <!-- behavior-change: connector_pages_keep_names_13087 -->
