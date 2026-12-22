@@ -24,11 +24,11 @@ async function saved(m: Machine, items: Parameters<typeof bundleOf>[1], more: Re
 const machineKeys = (m: Machine): string[] => existsSync(m.keys) ? readdirSync(m.keys) : [];
 
 describe('accepting is a person\'s decision', () => {
-  test('an agent, a pipe or an option never counts, whatever proof it has', async () => {
+  test('an agent, a pipe, an option or the recovery key never counts, whatever proof it has', async () => {
     const m = machine();
     const { key, file } = await saved(m, [{ id: 'one', value: 'one', version: 'cu_0000000000000001' }]);
     const { bundle_sha256: _none, ...done } = (await restore(m, [file], key)).json;
-    expect(done.notices.find((item: any) => item.code === 'custody_unverified').message).toContain('A person has to');
+    expect(done.notices.find((item: any) => item.code === 'custody_unverified').message).toContain('type yes there. The recovery key does not replace that yes.');
     const hash = new Bun.CryptoHasher('sha256').update(readFileSync(file)).digest('hex');
     const before = tree(m.gbrain);
     for (const proof of [['--owner-checked'], ['--bundle-sha256', hash]]) {
@@ -39,14 +39,11 @@ describe('accepting is a person\'s decision', () => {
         const refused = await m.run(apply, deps);
         expect([refused.exit, refused.json.code, refused.json.changed]).toEqual([2, 'custody_owner_needed', 'nothing']);
       }
-      expect((await m.run([...apply, '--recovery-key-stdin'], piped(await newIdentity()))).json.code).toBe('custody_recovery_mismatch');
+      for (const given of [key, await newIdentity()]) expect((await m.run([...apply, '--recovery-key-stdin'], piped(given))).json.code).toBe('custody_owner_needed');
       expect(tree(m.gbrain)).toBe(before);
     }
     const args = ['accept', 'one', '--owner-checked'];
     const { hash: expected } = (await m.run(args)).json;
-    const copy = join(m.root, 'copy'); cpSync(m.gbrain, copy, { recursive: true });
-    expect((await m.run([...args, '--apply', '--expect', expected, '--recovery-key-stdin'], piped(key))).exit).toBe(0);
-    rmSync(m.gbrain, { recursive: true }); cpSync(copy, m.gbrain, { recursive: true });
     expect((await m.run([...args, '--apply', '--expect', expected], owner)).json.accepted[0].proof).toBe('owner_checked');
   });
 
@@ -56,7 +53,9 @@ describe('accepting is a person\'s decision', () => {
     const good = join(m.root, 'good.age'), bad = join(m.root, 'bad.age');
     writeFileSync(good, (await bundleOf(key, [{ id: 'mine', value: 'mine', version: 'cu_0000000000000001', path: '~/token' }])).bytes);
     writeFileSync(bad, (await bundleOf(key, [{ id: 'theirs', value: 'theirs', version: 'cu_0000000000000002', path: '~/token', backup: false }], { bundle_id: 'cb_00000000000000dd' })).bytes);
-    await restore(m, [good, '--bundle-sha256', new Bun.CryptoHasher('sha256').update(readFileSync(good)).digest('hex')], key);
+    const proof = ['--bundle-sha256', new Bun.CryptoHasher('sha256').update(readFileSync(good)).digest('hex')], mine = ['accept', 'mine', ...proof];
+    await restore(m, [good, ...proof], key);
+    expect((await m.run([...mine, '--apply', '--expect', (await m.run(mine)).json.hash], owner)).exit).toBe(0);
     expect((await restore(m, [bad], key)).json.unverified).toEqual(['theirs']);
     const first = await m.run(['backup', '--out', join(m.root, 'o', '1.age')]);
     expect([first.exit, first.json.entries, first.json.excluded.map((item: any) => item.id)]).toEqual([0, 1, ['theirs']]);
@@ -122,10 +121,10 @@ describe('text that comes from outside', () => {
     const plan = await m.run(['restore', '--from-storage', newer!, '--recovery-key-stdin'], { ...on, ...piped(key) });
     expect(plan.json.notices.map((item: any) => item.code)).toContain('custody_object_mismatch');
     const seen = await fresh.run(['restore', '--from-storage', newer!, '--recovery-key-stdin'], { ...on, ...piped(key) });
-    expect([seen.json.active, seen.json.notices.map((item: any) => item.code)]).toEqual([[], expect.arrayContaining(['custody_object_mismatch'])]);
+    expect([seen.json.origin_proof, seen.json.notices.map((item: any) => item.code)]).toEqual([null, expect.arrayContaining(['custody_object_mismatch'])]);
     const { hash } = (await m.run(['remove', 'one', '--accept-loss'])).json; await m.run(['remove', 'one', '--accept-loss', '--apply', '--expect', hash], { target: null });
-    expect((await m.run(['restore', '--from-storage', newer!, '--recovery-key-stdin'], { ...on, ...piped(key) })).json.active).toEqual([]);
-    expect((await m.run(['restore', '--from-storage', older!, '--recovery-key-stdin'], { ...on, ...piped(key) })).json.active).toEqual(['one']);
+    expect((await m.run(['restore', '--from-storage', newer!, '--recovery-key-stdin'], { ...on, ...piped(key) })).json.origin_proof).toBeNull();
+    expect((await m.run(['restore', '--from-storage', older!, '--recovery-key-stdin'], { ...on, ...piped(key) })).json).toMatchObject({ origin_proof: 'own_receipt', new: ['one'], active: [] });
   });
 
   test('a folder with 20,000 junk files and one of 1 GB is read safely, and the list says how many', async () => {
@@ -258,7 +257,7 @@ describe('a restore that does not finish', () => {
     for (const fail of [1, 2, 3]) {
       const m = machine(); const { key, file } = await saved(m, items);
       let seen = 0;
-      __setChangeStepForTest(name => { if (name === 'readable' && ++seen === fail) throw Object.assign(new Error('full'), { code: 'ENOSPC' }); });
+      __setChangeStepForTest(name => { if (name.endsWith(' unnamed') && ++seen === fail) throw Object.assign(new Error('full'), { code: 'ENOSPC' }); });
       const done = await restore(m, [file, '--write-files', join(m.root, 'w')], key);
       __setChangeStepForTest(null);
       expect([done.exit, done.json.code, done.json.reason, done.json.outstanding, done.json.written]).toEqual([1, 'custody_restore_partial', 'readable_files', items.map(item => item.id), []]);

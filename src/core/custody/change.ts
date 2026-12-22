@@ -55,7 +55,7 @@ export function digestAt(path: string): string | null {
   return sealedDigest(readFileSync(path));
 }
 
-const WRITE_BYTES = 256 * 1024;
+export const WRITE_BYTES = 256 * 1024;
 /** Creates a private file that must not exist, syncs it, and proves that the disk returns the same bytes. */
 export function writeNewPrivateFile(path: string, bytes: Uint8Array): void {
   const fd = openSync(path, 'wx', 0o600);

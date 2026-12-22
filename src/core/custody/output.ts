@@ -1,7 +1,7 @@
 /**
- * Output files the owner asked for. Bytes go to a private temporary file beside the target and appear there whole or not
- * at all. The temporary path is recorded first, under a lock held until the write ends, so a killed command leaves
- * something the next one can find and delete.
+ * Output files the owner asked for. They appear whole or not at all, and until then have no name, so a killed command
+ * leaves nothing readable. Where that can't be done, the bytes go to a private temporary file whose path is recorded
+ * first, under a lock held until the write ends, so the next command finds it and deletes it.
  */
 import { randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, linkSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
@@ -9,9 +9,10 @@ import { basename, dirname, join } from 'node:path';
 import { mkdirPrivate } from '../atomic-write.ts';
 import { flushDirectory } from '../fs-durable.ts';
 import { acquireNativeLockSync } from '../persistence/native-lock.ts';
-import { writeNewPrivateFile, type CustodyDirs } from './change.ts';
+import { reachedStep, writeNewPrivateFile, type CustodyDirs } from './change.ts';
 import { custodyError } from './errors.ts';
 import { holdStops, throwIfStopped } from './stop.ts';
+import { writeUnnamed, type UnnamedFile } from './unnamed.ts';
 
 /** Random names that only gbrain makes: a file beside an output, and the folder of a trial restore. */
 const TEMPORARY = /^(?:\.gbrain-custody-[0-9a-f]{16}\.tmp|gbrain-custody-proof-[A-Za-z0-9]+)$/;
@@ -40,30 +41,61 @@ export async function withTemporary<T>(dirs: CustodyDirs, temporary: string, wor
   });
 }
 
-/** `replace` swaps an existing file in one rename; without it an existing file is never touched. A stop leaves no new file. */
-export async function writeOutput(dirs: CustodyDirs, path: string, bytes: Uint8Array, options: { replace?: boolean; mode?: number } = {}): Promise<void> {
-  const folder = dirname(path);
-  mkdirPrivate(folder);
-  const temporary = join(folder, `.gbrain-custody-${randomBytes(8).toString('hex')}.tmp`);
+/** Gives a finished file its name, never over an existing one. False when the disk refuses, and then nothing was named. */
+function nameNew(file: UnnamedFile, path: string): boolean {
+  reachedStep(`name ${path}`);
+  try { return file.name(path); }
+  catch (error) { throw (error as NodeJS.ErrnoException).code === 'EEXIST' ? alreadyThere() : error; }
+}
+const alreadyThere = (): Error => custodyError('custody_destination_exists', 'A file already exists at the output path.');
+
+/** The way for a swap, and for a disk that has no unnamed files: the secret is under a temporary name for a while. */
+async function writeNamed(dirs: CustodyDirs, path: string, bytes: Uint8Array, mode: number, replace: boolean, ready: UnnamedFile | null): Promise<void> {
+  const temporary = join(dirname(path), `.gbrain-custody-${randomBytes(8).toString('hex')}.tmp`);
   await withTemporary(dirs, temporary, async () => {
-    writeNewPrivateFile(temporary, bytes);
-    if (options.mode !== undefined && options.mode !== 0o600) chmodSync(temporary, options.mode);
-    await throwIfStopped();
-    if (options.replace) renameSync(temporary, path);
-    else {
-      try { linkSync(temporary, path); }
-      catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
-        if (code === 'EEXIST') throw custodyError('custody_destination_exists', 'A file already exists at the output path.');
-        if (code !== 'EPERM' && code !== 'ENOTSUP' && code !== 'EOPNOTSUPP' && code !== 'EMLINK') throw error;
-        if (existsSync(path)) throw custodyError('custody_destination_exists', 'A file already exists at the output path.');
-        renameSync(temporary, path);
-      }
+    if (!ready || !nameNew(ready, temporary)) {
+      writeNewPrivateFile(temporary, bytes);
+      if (mode !== 0o600) chmodSync(temporary, mode);
+      await throwIfStopped();
     }
-    flushDirectory(folder);
-    if (!options.replace) try { await throwIfStopped(); } catch (error) { rmSync(path, { force: true }); throw error; }
+    reachedStep(`place ${path}`);
+    if (replace) { renameSync(temporary, path); return; }
+    try { linkSync(temporary, path); }
+    catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'EEXIST') throw alreadyThere();
+      if (code !== 'EPERM' && code !== 'ENOTSUP' && code !== 'EOPNOTSUPP' && code !== 'EMLINK') throw error;
+      if (existsSync(path)) throw alreadyThere();
+      renameSync(temporary, path);
+    }
   });
 }
+
+/**
+ * Writes new private files. All of them are written and checked first, without a name where the disk allows it, and then
+ * named one right after another. `replace` swaps an existing file in one rename; without it no file is ever touched.
+ */
+export async function writeOutputs(dirs: CustodyDirs, files: ReadonlyArray<{ path: string; bytes: Uint8Array }>, options: { replace?: boolean; mode?: number } = {}): Promise<void> {
+  const { replace = false, mode = 0o600 } = options;
+  const ready: Array<UnnamedFile | null> = [];
+  const folders = new Set(files.map(file => dirname(file.path)));
+  await holdStops('files', async () => {
+    try {
+      for (const folder of folders) mkdirPrivate(folder);
+      for (const { path, bytes } of files) {
+        ready.push(ready.at(-1) === null ? null : writeUnnamed(path, bytes, mode));
+        await throwIfStopped();
+      }
+      for (const [index, { path, bytes }] of files.entries()) {
+        const file = ready[index]!;
+        if (replace || !file || !nameNew(file, path)) await writeNamed(dirs, path, bytes, mode, replace, file);
+      }
+      for (const folder of folders) { reachedStep(`sync ${folder}`); flushDirectory(folder); }
+    } finally { for (const file of ready) file?.close(); }
+    if (!replace) try { await throwIfStopped(); } catch (error) { for (const { path } of files) rmSync(path, { force: true }); throw error; }
+  });
+}
+export const writeOutput = (dirs: CustodyDirs, path: string, bytes: Uint8Array, options: { replace?: boolean; mode?: number } = {}): Promise<void> => writeOutputs(dirs, [{ path, bytes }], options);
 
 /** Deletes temporary files whose command is gone. A record under a live lock belongs to a running command. */
 export function sweepOutputs(dirs: CustodyDirs): void {

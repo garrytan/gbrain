@@ -1,17 +1,21 @@
 /**
  * Runs one `gbrain custody` command as the real one would run, and stops it while an output file is half written: by a
  * signal to itself, or with a write error. The first argument says how, and the second which output file, counted from 1.
+ * `named` before them turns off files without a name, as on a disk that has none.
  */
 import { runCustody } from '../../src/commands/custody.ts';
 import { flushThenExit } from '../../src/core/cli-force-exit.ts';
 import { __setChangeStepForTest } from '../../src/core/custody/change.ts';
+import { __setUnnamedForTest } from '../../src/core/custody/unnamed.ts';
 import { installCleanupSignalHandlers } from '../../src/core/serve-invocation.ts';
 
-const [how, which, ...args] = process.argv.slice(2);
+const words = process.argv.slice(2);
+if (words[0] === 'named') { words.shift(); __setUnnamedForTest(false); }
+const [how, which, ...args] = words;
 installCleanupSignalHandlers(['custody', ...args]);
 const seen = new Map<string, number>();
 __setChangeStepForTest(step => {
-  const path = /^write (.*\.gbrain-custody-[0-9a-f]{16}\.tmp)$/.exec(step)?.[1];
+  const path = /^write (.*(?:\.gbrain-custody-[0-9a-f]{16}\.tmp| unnamed))$/.exec(step)?.[1];
   if (!path) return;
   seen.set(path, (seen.get(path) ?? 0) + 1);
   if (seen.size !== Number(which) || seen.get(path) !== 2) return;

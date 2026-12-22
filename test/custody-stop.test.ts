@@ -1,10 +1,10 @@
-/** A command that is stopped, or whose disk fails, while a readable file is half written leaves nothing readable. After a forced kill the next command names it. */
+/** A command that is stopped or killed, or whose disk fails, while a readable file is half written leaves nothing readable. What a kill can leave at any other moment is named by the next command. */
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { cleanMachines, findLeaks, machine, memoryStorage, piped, tree, type Answer, type Machine } from './helpers/custody-home.ts';
+import { cleanMachines, findLeaks, machine, memoryStorage, owner, piped, tree, type Answer, type Machine } from './helpers/custody-home.ts';
 
 afterEach(cleanMachines);
 const CHILD = join(import.meta.dir, 'helpers', 'custody-stop-child.ts'), CLI = join(import.meta.dir, '..', 'src', 'cli.ts');
@@ -12,7 +12,9 @@ const CODES = { SIGINT: 130, SIGTERM: 143, SIGHUP: 129 } as const;
 const big = (label: string): Buffer => Buffer.from(`${label}\n`.repeat(Math.ceil(700_000 / (label.length + 1))));
 const values = [big('a synthetic secret line, number one'), big('a synthetic secret line, number two')];
 const environment = (m: Machine): Record<string, string> => Object.fromEntries(Object.entries({ ...process.env, ...m.env, NODE_ENV: undefined }).filter((item): item is [string, string] => item[1] !== undefined));
-const run = (m: Machine, how: string, which: number, args: string[], input: string) => spawnSync(process.execPath, [CHILD, how, String(which), ...args], { env: environment(m), input });
+/** Files get no name until they are complete. `NAMED` is a disk that can't do that. */
+const PLAIN: string[] = [], NAMED = ['named'];
+const run = (m: Machine, how: string, which: number, args: string[], input: string, disk = PLAIN) => spawnSync(process.execPath, [CHILD, ...disk, how, String(which), ...args], { env: environment(m), input });
 
 /** A second machine that is about to restore two large files from a backup. `folder` is where they go. */
 async function ready(): Promise<{ m: Machine; key: string; folder: string; args: string[]; apply: () => Promise<string[]> }> {
@@ -28,9 +30,9 @@ const get = (m: Machine, id: string, key: string, out: string): Promise<Answer> 
 describe('an ordinary stop while a readable file is half written', () => {
   for (const how of ['SIGINT', 'SIGTERM', 'SIGHUP', 'EIO', 'ENOSPC']) {
     test(`${how} during restore --write-files leaves the encrypted copies only`, async () => {
-      for (const which of [1, 2]) {
+      for (const [which, disk] of [[1, PLAIN], [2, PLAIN], [1, NAMED], [2, NAMED]] as const) {
         const { m, key, folder, args, apply } = await ready();
-        const done = run(m, how, which, await apply(), key);
+        const done = run(m, how, which, await apply(), key, disk);
         expect([which, done.signal, done.status]).toEqual([which, null, CODES[how as 'SIGINT'] ?? 1]);
         expect(`${done.stdout}${done.stderr}`).toMatch(/Encrypted recovery: complete\.[^]*Readable files: failed\. The ones that this command had written were deleted\./);
         expect([existsSync(folder), readable(m), m.state().readable_pending, readdirSync(join(m.custody, 'versions')).length, existsSync(join(m.custody, 'pending')) ? readdirSync(join(m.custody, 'pending')) : []]).toEqual([false, [], null, 2, []]);
@@ -49,11 +51,14 @@ describe('an ordinary stop while a readable file is half written', () => {
       await m.run(['init', '--use-existing', '--recovery-key-stdin'], piped(key));
       await m.run(['put', 'one', '--type', 'secret_file', '--stdin'], piped(values[0]!));
       const folder = join(m.root, 'out'), out = join(folder, 'file'); mkdirSync(folder);
-      const done = run(m, how, 1, ['get', 'one', '--recovery-key-stdin', '--out', out], key);
-      expect([done.signal, done.status, readdirSync(folder), readable(m)]).toEqual([null, CODES[how as 'SIGINT'] ?? 1, [], []]);
-      writeFileSync(out, 'what was there');
-      const over = run(m, how, 1, ['get', 'one', '--recovery-key-stdin', '--out', out, '--replace'], key);
-      expect([over.status, readdirSync(folder), readFileSync(out, 'utf8'), readable(m)]).toEqual([CODES[how as 'SIGINT'] ?? 1, ['file'], 'what was there', []]);
+      for (const disk of [PLAIN, NAMED]) {
+        const done = run(m, how, 1, ['get', 'one', '--recovery-key-stdin', '--out', out], key, disk);
+        expect([done.signal, done.status, readdirSync(folder), readable(m)]).toEqual([null, CODES[how as 'SIGINT'] ?? 1, [], []]);
+        writeFileSync(out, 'what was there');
+        const over = run(m, how, 1, ['get', 'one', '--recovery-key-stdin', '--out', out, '--replace'], key, disk);
+        expect([over.status, readdirSync(folder), readFileSync(out, 'utf8'), readable(m)]).toEqual([CODES[how as 'SIGINT'] ?? 1, ['file'], 'what was there', []]);
+        rmSync(out);
+      }
     }, 60_000);
   }
 
@@ -88,10 +93,10 @@ describe('an ordinary stop while a readable file is half written', () => {
   }, 60_000);
 });
 
-describe('a forced kill while a readable file is half written', () => {
+describe('a forced kill while a readable file is half written, on a disk without unnamed files', () => {
   const killed = async (which: number) => {
     const all = await ready();
-    expect(run(all.m, 'SIGKILL', which, await all.apply(), all.key).signal).toBe('SIGKILL');
+    expect(run(all.m, 'SIGKILL', which, await all.apply(), all.key, NAMED).signal).toBe('SIGKILL');
     return all;
   };
   const LINE = 'gbrain custody remove --readable-files';
@@ -149,6 +154,68 @@ describe('a forced kill while a readable file is half written', () => {
       expect(existsSync(left)).toBe(lost);
     }
   }, 60_000);
+});
+
+/** A process that is killed can't clean up. So the destination is searched after a kill at every single step. */
+describe('a forced kill at every step', () => {
+  const KILL = join(import.meta.dir, 'helpers', 'custody-kill-child.ts');
+  const kill = (m: Machine, at: string, args: string[], input: string, disk = PLAIN): { signal: string | null; steps: string[]; exit: number } => {
+    const done = spawnSync(process.execPath, [KILL, ...disk, at, ...args], { env: environment(m), input });
+    return done.signal ? { signal: done.signal, steps: [], exit: -1 } : { signal: null, ...JSON.parse(done.stdout.toString()) };
+  };
+  const twoSmall = async (): Promise<{ key: string; bytes: Buffer }> => {
+    const a = machine(); const { key } = await a.init();
+    for (const id of ['one', 'two']) await a.run(['put', id, '--type', 'secret_file', '--stdin'], piped(`readable text of ${id}`));
+    const file = join(a.root, 'o', 'b.age'); await a.run(['backup', '--out', file]);
+    const bytes = readFileSync(file); cleanMachines();
+    return { key, bytes };
+  };
+  const found = (m: Machine): string[] => findLeaks(m.root, [Buffer.from('readable text of')]).sort();
+
+  test('restore --write-files leaves readable text only between the first name and the end, and one line deletes it', async () => {
+    const { key, bytes } = await twoSmall();
+    const prepare = async () => {
+      const m = machine(), file = join(m.root, 'b.age'), folder = join(m.root, 'opened'); writeFileSync(file, bytes);
+      const args = ['restore', file, '--recovery-key-stdin', '--write-files', folder];
+      return { m, folder, apply: [...args, '--apply', '--expect', (await m.run(args, piped(key))).json.hash] };
+    };
+    const whole = await prepare(), { steps, exit } = kill(whole.m, '0', whole.apply, key);
+    expect(exit).toBe(0);
+    const names = steps.flatMap((step, at) => step.startsWith('name ') ? [at + 1] : []);
+    expect([names.length, names[1]! - names[0]!, steps.filter(step => step.includes(' unnamed')).length]).toEqual([2, 1, 2]);
+    for (let at = 1; at <= steps.length; at++) {
+      const { m, folder, apply } = await prepare();
+      expect(kill(m, String(at), apply, key).signal).toBe('SIGKILL');
+      const left = found(m), files = join(folder, 'files');
+      expect([steps[at - 1], left]).toEqual([steps[at - 1], at <= names[0]! ? [] : at === names[1] ? [join(files, 'one')] : [join(files, 'one'), join(files, 'two')]]);
+      if (left.length > 0) {
+        const { notices } = (await m.run(['list'])).json;
+        expect(notices.find((item: any) => item.code === 'custody_restore_partial').detail).toEqual({ folder, files: left, fix: 'gbrain custody remove --readable-files' });
+        await m.run(['remove', '--readable-files']);
+      }
+      expect([found(m), existsSync(folder) && left.length > 0]).toEqual([[], false]);
+      cleanMachines();
+    }
+  }, 180_000);
+
+  test('get --out leaves nothing, or the whole file that was asked for', async () => {
+    const { key, bytes } = await twoSmall();
+    for (const more of [[], ['--replace']]) for (let at = 1; ; at++) {
+      const m = machine(), file = join(m.root, 'b.age'), folder = join(m.root, 'out'), out = join(folder, 'file'); writeFileSync(file, bytes); mkdirSync(folder);
+      const restore = ['restore', file, '--recovery-key-stdin']; await m.run([...restore, '--apply', '--expect', (await m.run(restore, piped(key))).json.hash], piped(key));
+      const accept = ['accept', 'one', '--owner-checked']; await m.run([...accept, '--apply', '--expect', (await m.run(accept)).json.hash], owner);
+      if (more.length) writeFileSync(out, 'what was there');
+      const { signal } = kill(m, String(at), ['get', 'one', '--recovery-key-stdin', '--out', out, ...more], key);
+      const left = found(m);
+      if (!signal) { expect([at > 3, left]).toEqual([true, [out]]); break; }
+      const temporary = left.filter(path => path !== out);
+      expect(temporary.every(path => more.length > 0 && /^\.gbrain-custody-[0-9a-f]{16}\.tmp$/.test(path.slice(folder.length + 1)))).toBe(true);
+      if (existsSync(out)) expect(['readable text of one', ...(more.length ? ['what was there'] : [])]).toContain(readFileSync(out, 'utf8'));
+      await m.run(['list']);
+      expect(found(m).filter(path => path !== out)).toEqual([]);
+      cleanMachines();
+    }
+  }, 180_000);
 });
 
 describe('older versions', () => {

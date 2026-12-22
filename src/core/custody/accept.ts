@@ -1,11 +1,12 @@
 /**
- * Accepting a restored credential: the owner proves where it came from, and only then is it published to `creds/`.
+ * Accepting a restored credential. The proof says where it came from. Only the owner's yes at a terminal, for exactly the
+ * versions shown, publishes it to `creds/`: no hash, receipt or key counts as that yes.
  *
  * One commit records the proof for every id. Each id is then published on its own, never over anything, and the next
  * writing command finishes what a crash left. An id whose surroundings changed since the preview stays inactive.
  */
 import { lstatSync } from 'node:fs';
-import { holdsExactly } from './bundle.ts';
+import { holdsExactly, type AskOwner } from './bundle.ts';
 import { applyChange, writeState, type CustodyDirs, type PlannedFile } from './change.ts';
 import { inspectSshKey } from './content.ts';
 import { nativePath } from './destination.ts';
@@ -22,7 +23,7 @@ export interface AcceptInput { ids: readonly string[]; version: string | null; p
 export type Place = 'current' | 'previous';
 export interface AcceptRow {
   id: string; version_id: string; type: string; size: number; described_path: string | null; remote: string | null; target: string | null; backup: boolean;
-  description: string | null; created_at: string; origin_id: string | null; bundle_id: string | null; becomes: Place; newer_waiting: string | null; stops_backup: string[]; conflict: string | null; existing_grant: null;
+  description: string | null; created_at: string; origin_id: string | null; bundle_id: string | null; /** Older versions from the same backup, accepted with it. */ with_versions: string[]; becomes: Place; newer_waiting: string | null; stops_backup: string[]; conflict: string | null; existing_grant: null;
 }
 export interface AcceptPlan { hash: string; credentials: AcceptRow[]; left_unverified: Array<{ id: string; version_id: string }> }
 
@@ -97,20 +98,20 @@ async function choose(session: Session, input: AcceptInput, id: string, applying
   const taken = becomes === 'current' ? statOf(document.descriptor.path) : null;
   if (!conflict && taken) {
     if (!input.given) throw custodyError('custody_recovery_key_required', 'A file is already at the path that this credential describes, and comparing them needs the recovery key.', { detail: { id, described_path: document.descriptor.path } });
-    requireRecoveryKey(state, input.given.key);
     if (!document.value || !holdsExactly(nativePath(document.descriptor.path!), document.value)) conflict = 'described_path_in_use';
   }
   return { shown, document, covered, proof, becomes, newer, stops: shown.excluded ? stopsBackup(state, id, shown.described_path) : [], conflict };
 }
 
-const rowOf = ({ shown, document: { descriptor }, becomes, newer, stops, conflict }: Chosen): AcceptRow => ({
+const rowOf = ({ shown, covered, document: { descriptor }, becomes, newer, stops, conflict }: Chosen): AcceptRow => ({
   id: shown.id, version_id: shown.version_id, type: shown.type, size: shown.size, described_path: descriptor.path, remote: descriptor.remote,
   target: descriptor.vault ?? (descriptor.harness ? `${descriptor.harness}:${descriptor.grant}` : null), backup: !shown.excluded, description: descriptor.description,
-  created_at: shown.created_at, origin_id: shown.origin.source_origin_id, bundle_id: shown.origin.bundle_id, becomes, newer_waiting: newer, stops_backup: stops, conflict, existing_grant: null,
+  created_at: shown.created_at, origin_id: shown.origin.source_origin_id, bundle_id: shown.origin.bundle_id, with_versions: covered.filter(record => record !== shown).map(record => record.version_id), becomes, newer_waiting: newer, stops_backup: stops, conflict, existing_grant: null,
 });
 
 async function plan(session: Session, input: AcceptInput, applying: boolean): Promise<{ chosen: Chosen[]; plan: AcceptPlan }> {
   if (input.ids.length === 0 || new Set(input.ids).size !== input.ids.length) throw invalid('Name each restored credential once.', { detail: { field: 'name' } });
+  if (input.given) requireRecoveryKey(session.state, input.given.key);
   const chosen: Chosen[] = [];
   for (const id of input.ids) chosen.push(await choose(session, input, id, applying));
   const covered = new Set(chosen.flatMap(item => item.covered.map(record => record.version_id)));
@@ -129,12 +130,17 @@ export async function previewAccept(dirs: CustodyDirs, input: AcceptInput): Prom
 }
 
 export interface Accepted { id: string; proof: Origin['status']; version_id: string; described_path: string | null; becomes: Place }
-export async function applyAccept(dirs: CustodyDirs, input: AcceptInput, expect: string): Promise<{ accepted: Accepted[]; left_unverified: AcceptPlan['left_unverified'] }> {
-  return withStore(dirs, async session => {
-    const { chosen, plan: shown } = await plan(session, input, true);
-    if (shown.hash !== expect) throw custodyError('custody_preview_changed', 'The restored credentials, the proof or the files around them are not what the preview showed.');
-    const conflicts = chosen.filter(item => item.conflict);
+export async function applyAccept(dirs: CustodyDirs, input: AcceptInput, expect: string, askOwner: AskOwner<AcceptRow[]>): Promise<{ accepted: Accepted[]; left_unverified: AcceptPlan['left_unverified'] }> {
+  const asPreviewed = async (session: Session) => {
+    const made = await plan(session, input, true);
+    if (made.plan.hash !== expect) throw custodyError('custody_preview_changed', 'The restored credentials, the proof or the files around them are not what the preview showed.');
+    const conflicts = made.chosen.filter(item => item.conflict);
     if (conflicts.length > 0) throw custodyError('custody_restore_conflict', 'A different credential or file is already here.', { next: 'Compare the two, and move or rename one of them before accepting.', detail: { conflicts: conflicts.map(item => ({ id: item.shown.id, reason: item.conflict })) } });
+    return made;
+  };
+  await askOwner((await asPreviewed(await openStore(dirs))).plan.credentials);
+  return withStore(dirs, async session => {
+    const { chosen, plan: shown } = await asPreviewed(session);
     const at = new Date().toISOString();
     const accepting: CustodyState['accepting'] = chosen.flatMap(item => item.covered.map(record => ({
       id: record.id, version_id: record.version_id, origin: { ...record.origin, status: item.proof, at }, policy_mode: POLICY_MODE, reviewed_grants: [],

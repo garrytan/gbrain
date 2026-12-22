@@ -284,8 +284,12 @@ describe('where an accepted version goes', () => {
     const file = join(m.root, 'b.age'); writeFileSync(file, (await bundleOf(key, three('~/native'))).bytes);
     await apply(m, from(file), key);
     writeFileSync(join(m.home, 'native'), 'newest', { mode: 0o600 });
-    const keyed = (args: string[]) => apply(m, [...args, '--recovery-key-stdin'], key);
+    const keyed = async (args: string[]) => {
+      const deps = { ...owner, askHidden: async () => key };
+      return m.run([...args, '--apply', '--expect', (await m.run(args, deps)).json.hash], deps);
+    };
     expect((await m.run(['accept', 'one', '--owner-checked'])).json.code).toBe('custody_recovery_key_required');
+    expect((await m.run(['accept', 'one', '--owner-checked'], { ...owner, askHidden: async () => await newIdentity() })).json.code).toBe('custody_recovery_mismatch');
     expect((await keyed(['accept', 'one', '--version', 'cu_0000000000000002', '--owner-checked'])).json.code).toBe('custody_restore_conflict');
     expect((await keyed(['accept', 'one', '--owner-checked'])).json.accepted[0].becomes).toBe('current');
     expect((await apply(m, ['accept', 'one', '--version', 'cu_0000000000000002', '--owner-checked'])).json.accepted[0].becomes).toBe('previous');

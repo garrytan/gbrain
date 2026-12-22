@@ -33,7 +33,7 @@ async function get(m: Machine, id: string, key: string, more: string[] = []): Pr
 const leftovers = (m: Machine): string[] => {
   const { credentials, unverified } = m.state();
   const kept = new Set([...credentials.flatMap((entry: any) => entry.previous), ...unverified].map((record: any) => `${record.version_id}.age`));
-  return [...readdirSync(m.gbrain), ...readdirSync(m.custody), ...readdirSync(m.creds)].filter(name => /^(custody\.new-|\.staged-|custody-switch|staged$|set-aside$)/.test(name)).concat(readdirSync(join(m.custody, 'versions')).filter(name => !kept.has(name)));
+  return [...readdirSync(m.gbrain), ...readdirSync(m.custody), ...(existsSync(m.creds) ? readdirSync(m.creds) : [])].filter(name => /^(custody\.new-|\.staged-|custody-switch|staged$|set-aside$)/.test(name)).concat(readdirSync(join(m.custody, 'versions')).filter(name => !kept.has(name)));
 };
 
 describe('a real kill at every step', () => {

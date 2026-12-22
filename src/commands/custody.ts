@@ -18,7 +18,7 @@ import { checkDestination, resolveReal } from '../core/custody/destination.ts';
 import { modeText } from '../core/custody/document.ts';
 import {
   EXPLAIN_UNPROTECTED, initStore, initWithExistingKey, previewHash, previewRemove, putCredential, readCredential, readInputFile, removeCredential, replaceMachineKey,
-  requireId, requireRecoveryKey, rotateRecoveryKey, safetyNotices, summaryOf, type GivenKey, type HeldElsewhere, type Notice,
+  requireId, rotateRecoveryKey, safetyNotices, summaryOf, type GivenKey, type HeldElsewhere, type Notice,
 } from '../core/custody/entries.ts';
 import { sealedDigest } from '../core/custody/envelope.ts';
 import { custodyError, invalid, isCustodyError } from '../core/custody/errors.ts';
@@ -298,7 +298,7 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
     const out = run.parsed.value('recovery-out');
     if (out === null) throw invalid('rotate needs --recovery-out with a new file for the new key.', { detail: { field: 'recovery-out' } });
     const given = await run.key();
-    if (!given) await requireOwner(run, 'Seal every credential to a new recovery key? Older backups will still need the old one.');
+    if (!given) await requireOwnerOrKey(run, 'Seal every credential to a new recovery key? Older backups will still need the old one.');
     const done = await rotateRecoveryKey(custodyDirs(), { given, recoveryOut: out, rules: await rulesFor(run) });
     recordUse('recovery_rotate', []);
     const notices = [...await autoUpload(run), ...unsafePlaces(resolve(out)), ...(done.damaged.length ? [{ code: 'custody_entry_damaged', message: 'Some stored versions are damaged and were left as they are.', ids: done.damaged }] : [])];
@@ -347,7 +347,7 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
     if (parsed.has('previous') && parsed.has('version')) throw invalid('Use --previous or --version, not both.', { detail: { field: 'version' } });
     const dirs = custodyDirs();
     const given = await run.key();
-    if (!given) await requireOwner(run, `Write the secret ${id} to a file?`);
+    if (!given) await requireOwnerOrKey(run, `Write the secret ${id} to a file?`);
     const target = checkDestination(resolve(out), 'secret', await rulesFor(run));
     if (target.existing && !parsed.has('replace')) throw custodyError('custody_destination_exists', 'A file already exists at the output path.');
     const read = await readCredential(dirs, id, { version: parsed.value('version'), previous: parsed.has('previous') }, given?.key ?? null);
@@ -452,17 +452,17 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
         result: { ok: true, preview: true, ...plan },
         text: [
           `${plan.source === 'folder' ? 'This folder' : `Backup ${plan.bundle_id} from ${plan.created_at}`} holds ${plan.entry_count} stored version${plan.entry_count === 1 ? '' : 's'}.`, ...rows('new', plan.new), ...rows('already here', plan.existing), ...rows('would replace', plan.replaced), ...notFound(plan), ...olderVersions(plan.older, plan.source),
-          ...plan.conflicts.map(item => `  conflict: ${item.id} (${item.reason})`), ...(plan.unverified.length ? [`These stay inactive until you accept them: ${plan.unverified.join(', ')}`] : []), ...say(plan.notices),
+          ...plan.conflicts.map(item => `  conflict: ${item.id} (${item.reason})`), ...(plan.origin_proof ? [plan.origin_proof === 'bundle_hash' ? 'The hash matches: this is the backup you named.' : 'This machine made this backup itself.'] : []), ...(plan.unverified.length ? [`These stay inactive until you accept them at a terminal: ${plan.unverified.join(', ')}`] : []), ...(plan.to_use.length ? ['Applying this needs your yes at a terminal, because it puts restored credentials to use.'] : []), ...say(plan.notices),
           ...(plan.conflicts.length ? ['Nothing can be applied while a conflict is listed.'] : ['Nothing was written. To apply it, run the same command again with these added:', `  --apply --expect ${plan.hash}`]),
         ],
       };
     }
-    const done = await applyRestore(dirs, input, expect, heldElsewhere(run));
+    const done = await applyRestore(dirs, input, expect, heldElsewhere(run), async set => activationYes(run, ['Replace what is in use now with these, from this backup?', ...set.map(item => `  ${item.id}  ${versionsText(item.version_ids)}`)]));
     recordUse('restore', done.restored);
     const { own, ...shown } = done;
     const notices: Notice[] = [
       ...(own ? await autoUpload(run) : []),
-      ...(done.unverified.length ? [{ code: 'custody_unverified', message: 'These credentials are restored but inactive. A person has to put each one to use: preview gbrain custody accept, and apply it at a terminal or with the recovery key. An agent cannot do that alone.', ids: done.unverified }] : []),
+      ...(done.unverified.length ? [{ code: 'custody_unverified', message: `These credentials are restored but inactive.${done.origin_proof ? ' This is the backup it should be, but that alone never puts a credential to use.' : ''} The owner puts each one to use: preview gbrain custody accept${done.origin_proof === 'bundle_hash' ? ' with the same --bundle-sha256' : ''}, then apply it at a terminal and type yes there. The recovery key does not replace that yes.`, ids: done.unverified }] : []),
       ...(done.bundle_recovery_id !== done.recovery_id ? [{ code: 'custody_other_recovery_key', message: `This machine kept its own recovery key ${done.recovery_id}. The backup used ${done.bundle_recovery_id}.` }] : []),
     ];
     if (done.outstanding.length > 0) throw custodyError('custody_restore_partial', `Encrypted recovery: ${done.encrypted_recovery}. The encrypted copies are in ${shellPath(dirs.home)}, in folders that only you can open. The names of the encrypted files show the names of the credentials.\nReadable files: failed. ${readableLeft(dirs)?.files.length ? 'Not all of the ones that this command had written could be deleted; they are named below.' : 'The ones that this command had written were deleted.'}${done.encrypted_recovery === 'partial' ? `\nNot in this ${done.source}:\n${[...notFound(done), ...done.omitted.map(item => `  missing: ${item.id} (${item.reason})`)].join('\n')}` : ''}`, { changed: 'partial', reason: 'readable_files', next: done.outstanding.map(id => `Run gbrain custody get ${id} --out <new-file>.`).join(' '), detail: { ...shown, notices } });
@@ -495,20 +495,19 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
     const input: AcceptInput = { ids: parsed.positionals.map(requireId), version: parsed.value('version'), previous: parsed.has('previous'), proof, given: await run.key() };
     const dirs = custodyDirs();
     if (expect === null) {
-      const plan = await previewAccept(dirs, input);
+      const plan = await withKeyWhenNeeded(run, input, () => previewAccept(dirs, input));
       return {
         result: { ok: true, preview: true, ...plan },
         text: [
-          ...plan.credentials.flatMap(row => [`${row.id}  ${row.type}, ${row.size} bytes, version ${row.version_id}`, `  its program reads: ${row.described_path ?? 'no file is named'}`, `  goes into backups: ${row.backup ? 'yes' : 'no'}`, ...(row.stops_backup.length ? [`  accepting it also stops the backup of: ${row.stops_backup.join(', ')}`] : []), ...(row.remote ? [`  rclone remote: ${row.remote}`] : []), ...(row.target ? [`  points at: ${row.target}`] : []), ...(row.description ? [`  description: ${row.description}`] : []), `  made ${row.created_at}${row.bundle_id ? ` on ${row.origin_id}, from backup ${row.bundle_id}` : ', read from a folder'}`, row.becomes === 'current' ? '  after accepting: this is the version in use' : '  after accepting: an older version, and the one in use stays', ...(row.newer_waiting ? [`  a newer version is waiting too: ${row.newer_waiting}`] : []), ...(row.conflict ? [`  conflict: ${row.conflict}`] : [])]),
+          ...plan.credentials.flatMap(row => [`${row.id}  ${row.type}, ${row.size} bytes, version ${row.version_id}`, `  its program reads: ${row.described_path ?? 'no file is named'}`, `  goes into backups: ${row.backup ? 'yes' : 'no'}`, ...(row.stops_backup.length ? [`  accepting it also stops the backup of: ${row.stops_backup.join(', ')}`] : []), ...(row.remote ? [`  rclone remote: ${row.remote}`] : []), ...(row.target ? [`  points at: ${row.target}`] : []), ...(row.description ? [`  description: ${row.description}`] : []), ...(row.with_versions.length ? [`  accepted with it: older ${versionsText(row.with_versions)}`] : []), `  made ${row.created_at}${row.bundle_id ? ` on ${row.origin_id}, from backup ${row.bundle_id}` : ', read from a folder'}`, row.becomes === 'current' ? '  after accepting: this is the version in use' : '  after accepting: an older version, and the one in use stays', ...(row.newer_waiting ? [`  a newer version is waiting too: ${row.newer_waiting}`] : []), ...(row.conflict ? [`  conflict: ${row.conflict}`] : [])]),
           ...plan.left_unverified.map(item => `An older version stays unverified: ${item.id} ${item.version_id}. Accept it with --previous, or remove it with gbrain custody remove ${item.id} --version ${item.version_id} --accept-loss.`),
-          'Nothing was changed. To accept, a person runs this again at a terminal, or with the recovery key, with one proof and these added:', `  --apply --expect ${plan.hash}`,
+          'Nothing was changed. To accept, the owner runs this again at a terminal, with one proof and these added, and types yes there:', `  --apply --expect ${plan.hash}`,
           ...(proof ? [] : ['Adding a proof changes the hash, so preview once more with it first.']),
         ],
       };
     }
-    if (input.given) requireRecoveryKey(readState(dirs), input.given.key);
-    else await requireOwner(run, `Put ${input.ids.join(', ')} to use from now on?`);
-    const done = await applyAccept(dirs, input, expect);
+    if (!run.person) throw ownerAtTerminal();
+    const done = await withKeyWhenNeeded(run, input, () => applyAccept(dirs, input, expect, async rows => activationYes(run, ['Put exactly these to use from now on?', ...rows.map(row => `  ${row.id}  ${row.type}, ${row.size} bytes, ${versionsText([row.version_id, ...row.with_versions])}${row.described_path ? `, for ${row.described_path}` : ''}`)])));
     recordUse('accept', done.accepted.map(item => item.id));
     const notices = [...await autoUpload(run), ...(done.accepted.some(item => item.proof === 'owner_checked') ? [{ code: 'custody_owner_checked', message: 'Accepted because the owner said it was checked. gbrain could not confirm that.' }] : [])];
     return { result: { ok: true, accepted: done.accepted.map(({ id, proof: how, version_id, becomes }) => ({ id, version_id, proof: how, becomes })), left_unverified: done.left_unverified, notices }, text: [...done.accepted.map(item => `Accepted ${item.id} (${item.proof}).${item.becomes === 'current' && item.described_path ? ` To put it in place: gbrain custody get ${item.id} --out ${shellPath(item.described_path)}` : ''}`), ...(done.accepted.some(item => item.becomes === 'current' && item.described_path) ? ['Programs read a file as soon as it is in place.'] : []), ...say(notices)] };
@@ -564,11 +563,31 @@ function expected(parsed: Parsed): string | null {
 
 const rulesFor = (run: Run, needSources = true) => destinationRules(custodyDirs(), needSources ? run.deps.openEngine ?? null : null, { git: run.parsed.has('allow-git-destination'), unchecked: !needSources || run.parsed.has('allow-unchecked-destination') });
 
-async function requireOwner(run: Run, question: string): Promise<void> {
-  const no = (message: string): never => { throw custodyError('custody_owner_needed', message); };
-  if (!run.person) no('This needs the owner at a terminal, or the recovery key.');
-  const answer = await (run.deps.ask ?? (prompt => promptLineStderr(prompt)))(`${question} Type yes: `);
-  if (answer?.trim().toLowerCase() !== 'yes') no('The owner did not say yes.');
+async function requireYes(run: Run, question: string): Promise<void> {
+  const answer = await (run.deps.ask ?? (prompt => promptLineStderr(prompt)))(`${shown(question)} Type yes: `);
+  if (answer?.trim().toLowerCase() !== 'yes') throw custodyError('custody_owner_needed', 'The owner did not say yes.');
+}
+async function requireOwnerOrKey(run: Run, question: string): Promise<void> {
+  if (!run.person) throw custodyError('custody_owner_needed', 'This needs the owner at a terminal, or the recovery key.');
+  await requireYes(run, question);
+}
+
+/** Putting a restored credential to use has one way: this question, at the terminal, about exactly the versions it names. */
+const ownerAtTerminal = (): Error => custodyError('custody_owner_needed', 'Putting a restored credential to use needs the owner to type yes at a terminal. No key, hash or option replaces that.', { next: 'The owner opens a terminal on this machine and runs the same command there.' });
+async function activationYes(run: Run, lines: string[]): Promise<void> {
+  if (!run.person) throw ownerAtTerminal();
+  await requireYes(run, `${lines.join('\n')}\n`);
+}
+const versionsText = (ids: readonly string[]): string => `version${ids.length === 1 ? '' : 's'} ${ids.join(', ')}`;
+
+/** Comparing with a file that is already in place needs the recovery key. At a terminal it is asked for only then. */
+async function withKeyWhenNeeded<T>(run: Run, input: AcceptInput, work: () => Promise<T>): Promise<T> {
+  try { return await work(); }
+  catch (error) {
+    if (input.given || !run.person || !isCustodyError(error, 'custody_recovery_key_required')) throw error;
+    input.given = await run.requireKey();
+    return work();
+  }
 }
 
 /** Every command names readable files that a stopped restore left, unless its own answer already does. */

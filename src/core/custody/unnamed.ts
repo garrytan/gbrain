@@ -1,0 +1,94 @@
+/**
+ * A new file that has no name while its bytes are written. A process that is killed meanwhile leaves nothing, because the
+ * system frees such a file by itself. It gets its name in one step, whole, and never over an existing file.
+ *
+ * Linux: O_TMPFILE, then linkat. macOS: the name is removed while the file is still empty, then fclonefileat (APFS).
+ * Null where the disk or the system can do neither.
+ */
+import { randomBytes } from 'node:crypto';
+import { closeSync, constants, existsSync, fchmodSync, fsyncSync, openSync, readSync, rmSync, unlinkSync, writeSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { reachedStep, WRITE_BYTES } from './change.ts';
+
+const LINUX_TMPFILE = 0o20000000;
+const HERE = { linux: -100, darwin: -2 };
+const FOLLOW = 0x400;
+const EEXIST = 17;
+
+type Name = (fd: number, path: string) => 'named' | 'exists' | 'refused';
+export interface UnnamedFile {
+  /** False when the disk refuses after all. Then nothing was named. */
+  name(path: string): boolean;
+  close(): void;
+}
+
+let naming: Name | null | undefined;
+let off = false;
+export function __setUnnamedForTest(enabled: boolean): void { off = !enabled; }
+
+function loadNaming(): Name | null {
+  const { dlopen, FFIType, ptr, read } = require('bun:ffi') as typeof import('bun:ffi');
+  const text = (value: string) => ptr(Buffer.from(`${value}\0`));
+  const { i32, ptr: pointer } = FFIType;
+  const verdict = (done: number, errno: number) => done === 0 ? 'named' as const : errno === EEXIST ? 'exists' as const : 'refused' as const;
+  if (process.platform === 'darwin') {
+    const { symbols } = dlopen('libSystem.B.dylib', { fclonefileat: { args: [i32, i32, pointer, i32], returns: i32 }, __error: { args: [], returns: pointer } });
+    return (fd, path) => verdict(symbols.fclonefileat(fd, HERE.darwin, text(path), 0), read.i32(symbols.__error()!, 0));
+  }
+  for (const lib of ['libc.so.6', 'libc.so', `libc.musl-${process.arch === 'x64' ? 'x86_64' : 'aarch64'}.so.1`]) {
+    try {
+      const { symbols } = dlopen(lib, { linkat: { args: [i32, pointer, i32, pointer, i32], returns: i32 }, __errno_location: { args: [], returns: pointer } });
+      return (fd, path) => verdict(symbols.linkat(HERE.linux, text(`/proc/self/fd/${fd}`), HERE.linux, text(path), FOLLOW), read.i32(symbols.__errno_location()!, 0));
+    } catch { /* silent-read-ok: the next spelling of the C library */ }
+  }
+  return null;
+}
+
+function openEmpty(folder: string, name: Name): number | null {
+  if (process.platform === 'linux') {
+    const fd = openSync(folder, LINUX_TMPFILE | constants.O_DIRECTORY | constants.O_RDWR, 0o600);
+    if (existsSync(`/proc/self/fd/${fd}`)) return fd;
+    closeSync(fd);
+    return null;
+  }
+  const at = join(folder, `.gbrain-custody-${randomBytes(8).toString('hex')}.tmp`);
+  const fd = openSync(at, 'wx+', 0o600);
+  try {
+    unlinkSync(at);
+    // An empty file shows whether this disk can clone, before anything secret is written.
+    const cloned = name(fd, at) === 'named';
+    if (cloned) { unlinkSync(at); return fd; }
+  } catch (error) { rmSync(at, { force: true }); closeSync(fd); throw error; }
+  closeSync(fd);
+  return null;
+}
+
+/** Writes and checks the bytes that will be at `target`. Throws when the disk is full or fails, and then nothing is left. */
+export function writeUnnamed(target: string, bytes: Uint8Array, mode: number): UnnamedFile | null {
+  if (off || process.platform !== 'linux' && process.platform !== 'darwin') return null;
+  let fd: number | null;
+  const folder = dirname(target);
+  try {
+    if (naming === undefined) naming = loadNaming();
+    fd = naming && openEmpty(folder, naming);
+  } catch { return null; } // silent-read-ok: this disk or system can't, so the caller uses a named temporary file
+  if (fd === null) return null;
+  const open = fd;
+  try {
+    for (let offset = 0; offset < bytes.length;) { reachedStep(`write ${target} unnamed`); offset += writeSync(open, bytes, offset, Math.min(WRITE_BYTES, bytes.length - offset)); }
+    fchmodSync(open, mode);
+    fsyncSync(open);
+    const back = Buffer.alloc(bytes.length + 1);
+    let size = 0;
+    for (let got = 1; got > 0 && size < back.length; size += got) got = readSync(open, back, size, back.length - size, size);
+    if (!back.subarray(0, size).equals(bytes)) throw new Error('A new file did not read back as written.');
+  } catch (error) { closeSync(open); throw error; }
+  return {
+    name(path) {
+      const done = naming!(open, path);
+      if (done === 'exists') throw Object.assign(new Error('A file is already there.'), { code: 'EEXIST' });
+      return done === 'named';
+    },
+    close: () => closeSync(open),
+  };
+}

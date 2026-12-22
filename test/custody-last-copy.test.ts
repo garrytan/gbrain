@@ -69,6 +69,7 @@ describe('the gate in front of every deletion', () => {
       'core/custody/output.ts': 9, // gbrain's own temporary files and their records, and an output that this run made
       'core/custody/readable.ts': 2, // readable copies that equal a stored version, and their empty folders
       'core/custody/state.ts': 10, // a store that was never published, folder moves of `--start-over`, and its record
+      'core/custody/unnamed.ts': 3, // an empty file that tries out whether this disk can give a name later
       'core/custody/bundle.ts': 1, // an empty output folder that this run made
     };
     const found: Record<string, number> = {};
@@ -155,7 +156,7 @@ describe('a kept backup', () => {
     expect(plan.json.not_restored).toEqual([{ id: 'demo', version_ids: [version] }]);
     const done = await restore(m, [kept], key);
     expect([done.exit, done.json.code, done.json.reason, done.json.encrypted_recovery, existsSync(kept)]).toEqual([1, 'custody_restore_partial', 'older_versions_left_out', 'partial', true]);
-    expect((await restore(m, [kept, '--replace'], key)).json).toMatchObject({ ok: true, replaced: ['demo'], encrypted_recovery: 'complete' });
+    expect((await restore(m, [kept, '--replace'], key, owner)).json).toMatchObject({ ok: true, replaced: ['demo'], encrypted_recovery: 'complete' });
     expect([await read(m, 'demo', key, ['--previous']), existsSync(kept)]).toEqual(['the first value', false]);
   });
 
@@ -231,7 +232,7 @@ describe('what counts as protected', () => {
     const keyFile = join(m.root, 'saved.key'); writeFileSync(keyFile, `${key}\n`, { mode: 0o600 });
     const args = ['accept', 'demo', '--owner-checked', '--recovery-key-file', keyFile], { hash } = (await m.run(args)).json;
     expect((await m.run(args)).json.preview && m.state().recovery.known_key_files).toEqual([]);
-    expect((await m.run([...args, '--apply', '--expect', hash])).exit).toBe(0);
+    expect((await m.run([...args, '--apply', '--expect', hash], owner)).exit).toBe(0);
     expect((await m.run(['status'])).json).toMatchObject({ recovery_key_on_machine: true, known_key_files: [keyFile] });
     expect((await m.run(['backup', '--out', join(m.root, 'b2.age')])).json.code).toBe('custody_key_beside_backup');
 

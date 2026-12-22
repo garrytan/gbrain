@@ -1,15 +1,16 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { existsSync, linkSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { custodyEntry } from '../src/commands/doctor/checks/custody.ts';
+import { remoteCheckNames } from '../src/commands/doctor/registry.ts';
 import { writeLastKnown } from '../src/commands/doctor/last-known.ts';
 import type { DoctorContext } from '../src/commands/doctor/context.ts';
 import { CUSTODY_COMMANDS, parseCustodyArgs } from '../src/commands/custody.ts';
 import { parseGlobalFlags } from '../src/core/cli-options.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { creationTime } from '../src/core/custody/recognition.ts';
-import { cleanMachines, machine, piped, tree, type Machine } from './helpers/custody-home.ts';
+import { cleanMachines, findLeaks, machine, piped, tree, type Machine } from './helpers/custody-home.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 afterEach(cleanMachines);
@@ -92,6 +93,46 @@ function parseCustodyOrRefuse(args: string[]): void {
   parseCustodyArgs(rest.slice(1));
 }
 
+describe('a secret typed in front of the command, or as the command', () => {
+  test('is never shown, whatever option it was given to', () => {
+    const m = machine(), key = SECRETS[1]!;
+    for (const args of [...['custody', 'backup'].flatMap(command => [['--foo=CANARY pass', command, 'status'], ['--foo', 'CANARY-pass', command, 'status'], ['--room', key, command, 'status'], ['--brain', key, command, 'status'], ['--foo', key, command, 'status']]),
+      [key], [SECRETS[0]!], [`${SECRETS[0]!}=x`], ['CANARY pass word'], ['--CANARY pass word'], ['CANARY/Pass+word==']]) {
+      const done = cli(m, args);
+      expect([args.join(' '), done.exit === 0, /canary/i.test(done.out)]).toEqual([args.join(' '), false, false]);
+    }
+    expect(findLeaks(m.home, [Buffer.from('CANARY')])).toEqual([]);
+    expect(cli(m, ['no-such-command']).out).toContain('no-such-command');
+  }, 120_000);
+});
+
+describe('settings and folders', () => {
+  test('a recovery key inside any gbrain folder is not read, also the usual one when GBRAIN_HOME names another', async () => {
+    const m = machine(); const { key } = await m.init();
+    await m.run(['put', 'a', '--type', 'secret_file', '--stdin'], piped('x'));
+    const usual = join(m.home, 'usual', '.gbrain'); mkdirSync(usual, { recursive: true });
+    for (const [folder, env] of [[m.gbrain, {}], [usual, { HOME: join(m.home, 'usual') }]] as const) {
+      const path = join(folder, 'saved.key'); writeFileSync(path, `${key}\n`, { mode: 0o600 });
+      const done = cli(m, ['custody', 'get', 'a', '--recovery-key-file', path, '--out', join(m.root, 'out-file'), '--json'], { GBRAIN_HOME: dirname(m.gbrain), ...env });
+      expect([done.exit, JSON.parse(done.out).reason, existsSync(join(m.root, 'out-file'))]).toEqual([2, 'key_in_gbrain_folder', false]);
+      rmSync(path);
+    }
+  }, 60_000);
+
+  test('settings that cannot be read stop a write that depends on them, and nothing else', async () => {
+    const m = machine(); const { key } = await m.init();
+    await m.run(['put', 'a', '--type', 'secret_file', '--stdin'], piped('x'));
+    writeFileSync(join(m.gbrain, 'config.json'), '{ "storage": ');
+    expect(cli(m, ['custody', 'list']).exit).toBe(0);
+    const get = ['custody', 'get', 'a', '--recovery-key-stdin', '--out', join(m.root, 'out-file'), '--json'];
+    const refused = cli(m, get, {}, key);
+    expect([refused.exit === 0, existsSync(join(m.root, 'out-file'))]).toEqual([false, false]);
+    expect(cli(m, [...get, '--allow-unchecked-destination'], {}, key).exit).toBe(0);
+    const stored = JSON.parse(cli(m, ['custody', 'backup', '--to-storage', '--json']).out);
+    expect([stored.code, stored.reason]).toEqual(['custody_storage_error', 'settings_unreadable']);
+  }, 60_000);
+});
+
 describe('who may use it', () => {
   test('a restricted member is refused every command, even with the right key', async () => {
     const m = machine(); const { key } = await m.init();
@@ -123,6 +164,7 @@ describe('the local doctor', () => {
     expect(checks[0]!.message).toContain('custody_key_on_machine');
     expect(JSON.stringify(checks)).not.toContain('very-private-name');
     expect(await ask(m, { remote: true })).toEqual({ applies: false, checks: [] });
+    expect([remoteCheckNames().has('custody'), remoteCheckNames().size > 20]).toEqual([false, true]);
     expect(await ask(m, {}, 'alice-example')).toEqual({ applies: false, checks: [] });
     rmSync(join(m.custody, 'state.json'));
     expect((await ask(m)).checks[0]).toMatchObject({ status: 'warn' });

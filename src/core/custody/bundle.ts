@@ -3,7 +3,7 @@
  *
  * A bundle holds every credential's exact bytes and the text around them, as JSON under one seal to the recovery key, so
  * a short script can read it without gbrain and without YAML. Restored
- * credentials stay apart and inactive until their origin is proved: anyone who copied a machine's record and key could
+ * credentials stay apart and inactive until the owner accepts them at a terminal: anyone who copied a machine's record and key could
  * have forged the bundle around them.
  */
 import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync, rmdirSync, statSync } from 'node:fs';
@@ -23,9 +23,9 @@ import { authKeyOf, EnvelopeError, MAX_BUNDLE_BYTES, newId, openEnvelope, sealEn
 import { custodyError, invalid, isCustodyError } from './errors.ts';
 import type { Missing, Unreadable } from './folder.ts';
 import { writeKeyFile, type OpenKey } from './keys.ts';
-import { writeOutput } from './output.ts';
+import { writeOutput, writeOutputs } from './output.ts';
 import { dropReadable } from './readable.ts';
-import { holdStops, throwIfStopped } from './stop.ts';
+import { holdStops } from './stop.ts';
 import { neverReadable, openMatchKeys } from './recognition.ts';
 import {
   currentPath, damagedVersions, openStore, publishNewStore, readState, recordedDigest, requireRoom, storeStatus, storedFiles, versionPath, whyUnprotected,
@@ -306,8 +306,14 @@ export interface RestorePlan {
   /** What `get --previous` or `get --version` writes: versions of a name besides the one in use. */ older: Older[];
   /** Older versions of a name that is already here, which stay out unless it is replaced. */ not_restored: Array<{ id: string; version_ids: string[] }>;
   new: string[]; existing: string[]; conflicts: Array<{ id: string; reason: string }>; replaced: string[]; active: string[]; unverified: string[];
+  /** Whether these are the bytes of a known backup. That says nothing about whether its credentials may be used. */ origin_proof: 'own_receipt' | 'bundle_hash' | null;
+  /** What a yes puts to use: only what `--replace` swaps in. */ to_use: ToUse[];
   files: Array<{ id: string; described_path: string | null }>; granted: string[]; notices: Notice[];
 }
+
+/** Asks the owner at a terminal for a yes to exactly these versions, and throws without one. Nothing else puts a restored credential to use. */
+export type AskOwner<T> = (exactly: T) => Promise<void>;
+export interface ToUse { id: string; version_ids: string[] }
 
 interface Group { id: string; items: OpenedEntry[]; verdict: 'new' | 'existing' | 'conflict' | 'replace'; reason: string | null; active: OpenedEntry[]; waiting: OpenedEntry[]; /** Older versions that are not here and are not brought back. */ left: OpenedEntry[] }
 
@@ -357,8 +363,7 @@ async function planGroups(input: RestoreInput, session: Session | null): Promise
   for (const id of ids) {
     if (wanted && !wanted.has(id)) continue;
     const items = input.bundle.entries.filter(item => item.entry.id === id);
-    const active = proof ? items.filter(item => !isUnverified(item.entry.from)) : [];
-    const group: Group = { id, items, verdict: 'new', reason: null, active, waiting: items.filter(item => !active.includes(item)), left: [] };
+    const group: Group = { id, items, verdict: 'new', reason: null, active: [], waiting: items, left: [] };
     groups.push(group);
     const conflict = (reason: string): void => { group.verdict = 'conflict'; group.reason = reason; };
     const accepted = state?.credentials.some(entry => entry.id === id) ?? false;
@@ -372,7 +377,6 @@ async function planGroups(input: RestoreInput, session: Session | null): Promise
     if (known.some(item => texts.get(item.entry.version_id) !== item.document.text || accepted && !sameKey && !input.bundle.folder)) { conflict('version_id_in_use'); continue; }
     // Copies that nobody accepted can gather from several sources, because no single one may hold every version.
     if (!accepted && waitingHere) {
-      group.active = [];
       group.waiting = items.filter(item => !here.has(item.entry.version_id));
       if (group.waiting.length === 0) group.verdict = 'existing';
       continue;
@@ -382,11 +386,13 @@ async function planGroups(input: RestoreInput, session: Session | null): Promise
     const inUse = input.bundle.folder ? known.length === items.length : newest !== undefined && (newest.role === 'current' || isUnverified(newest.origin));
     if (inUse && (known.length === items.length || !input.replace)) { group.verdict = 'existing'; group.left = items.filter(item => !known.includes(item)); continue; }
     if (accepted) {
-      if (input.replace && proof === 'own_receipt' && sameKey && active.length > 0 && !waitingHere) group.verdict = 'replace';
-      else conflict('name_in_use');
-      continue;
+      const active = items.filter(item => !isUnverified(item.entry.from));
+      if (input.replace && proof === 'own_receipt' && sameKey && active.length > 0 && !waitingHere) {
+        group.verdict = 'replace';
+        group.active = active;
+        group.waiting = items.filter(item => !active.includes(item));
+      } else conflict('name_in_use');
     }
-    if (active.length > 0 && describedPathTaken(active[0]!.document)) { group.waiting = items; group.active = []; group.reason = 'described_path_in_use'; }
   }
   return { groups, proof };
 }
@@ -408,7 +414,7 @@ const wayBack = (ids: readonly string[]): string => [
 
 const olderIn = (groups: Group[]): Older[] => groups.filter(group => group.verdict !== 'conflict' && group.items.length > 1 && group.left.length === 0).map(group => ({ id: group.id, version_ids: group.items.slice(1).map(item => item.entry.version_id), option: group.verdict === 'new' && group.items.length === 2 && group.active.length !== 1 ? '--previous' : '--version' }));
 
-function planOf(input: RestoreInput, groups: Group[], proof: string | null, state: CustodyState | null): RestorePlan {
+function planOf(input: RestoreInput, groups: Group[], proof: RestorePlan['origin_proof'], state: CustodyState | null): RestorePlan {
   const by = (verdict: Group['verdict']) => groups.filter(group => group.verdict === verdict);
   const arriving = [...by('new'), ...by('replace')];
   const damaged = by('conflict').filter(group => group.reason === 'damaged_here').map(group => group.id);
@@ -418,6 +424,7 @@ function planOf(input: RestoreInput, groups: Group[], proof: string | null, stat
     hash: planHash(input, groups, proof, state), source: input.bundle.folder ? 'folder' : 'bundle', unreadable: input.bundle.folder?.unreadable ?? [], unreadable_total: input.bundle.folder?.unreadable_total ?? 0, missing: input.bundle.folder?.missing ?? [], record_read: input.bundle.folder?.record_read ?? null, bundle_id: body.bundle_id, origin_id: body.origin_id, created_at: body.created_at, partial: body.partial,
     omitted: body.omitted, excluded: body.excluded, entry_count: body.entries.length, recovery_id: body.recovery_id, new: by('new').map(group => group.id), existing: by('existing').map(group => group.id),
     older: olderIn(groups), not_restored: groups.filter(group => group.left.length > 0).map(group => ({ id: group.id, version_ids: group.left.map(item => item.entry.version_id) })), conflicts: by('conflict').map(group => ({ id: group.id, reason: group.reason! })), replaced: by('replace').map(group => group.id),
+    origin_proof: proof, to_use: arriving.filter(group => group.active.length > 0).map(group => ({ id: group.id, version_ids: group.active.map(item => item.entry.version_id) })),
     active: arriving.filter(group => group.active.length > 0).map(group => group.id), unverified: arriving.filter(group => group.waiting.length > 0).map(group => group.id),
     files: arriving.map(group => ({ id: group.id, described_path: group.items[0]!.document.descriptor.path })), granted: [],
     notices: [
@@ -450,20 +457,30 @@ export async function previewRestore(dirs: CustodyDirs, input: RestoreInput): Pr
   return planOf(input, groups, proof, session?.state ?? null);
 }
 
+const notAsPreviewed = (): Error => custodyError('custody_preview_changed', 'The backup or this store is not what the preview showed.');
+
 export interface RestoreResult {
   source: 'bundle' | 'folder'; unreadable: Unreadable[]; unreadable_total: number; missing: Missing[]; record_read: boolean | null; omitted: BundleBody['omitted']; excluded: BundleBody['excluded'];
-  active: string[]; older: Older[]; not_restored: RestorePlan['not_restored']; machine_key: { id: string; path: string }; restored: string[]; existing: string[]; replaced: string[];
+  origin_proof: RestorePlan['origin_proof']; active: string[]; older: Older[]; not_restored: RestorePlan['not_restored']; machine_key: { id: string; path: string }; restored: string[]; existing: string[]; replaced: string[];
   /** Two separate outcomes: the encrypted copies, and the readable files of `--write-files`. */
   encrypted_recovery: 'complete' | 'partial'; readable_export: 'not_requested' | 'complete' | 'failed';
   written: Array<{ id: string; path: string; described_path: string | null; mode: string }>; outstanding: string[]; unverified: string[]; recovery_id: string; bundle_recovery_id: string; confirmed: boolean; own: boolean;
 }
 
-/** Imports a bundle: everything is sealed again to this machine's keys, and one commit makes the whole set appear. */
-export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expect: string, heldElsewhere: HeldElsewhere): Promise<RestoreResult> {
+/**
+ * Imports a bundle: everything is sealed again to this machine's keys, and one commit makes the whole set appear. What it
+ * brings stays inactive, whatever proves the bundle. Only `--replace` puts something to use, and only after `askOwner`.
+ */
+export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expect: string, heldElsewhere: HeldElsewhere, askOwner: AskOwner<ToUse[]>): Promise<RestoreResult> {
   const folder = input.writeFiles === null ? null : checkDestination(input.writeFiles, 'folder', input.rules);
   if (folder?.existing) throw custodyError('custody_destination_exists', 'The folder for --write-files already exists.');
   if (folder && input.machineKeyPath !== null && isInside(resolveReal(input.machineKeyPath), folder.path)) throw invalid('The machine key cannot go into the folder for --write-files. That folder is for readable copies that you delete.', { detail: { field: 'machine-key' } });
   const kind = requireRestorableHome(dirs);
+  if (input.replace) {
+    const plan = await previewRestore(dirs, input);
+    if (plan.hash !== expect) throw notAsPreviewed();
+    if (plan.to_use.length > 0 && plan.conflicts.length === 0) await askOwner(plan.to_use);
+  }
   let held: Cover | null = input.acceptLoss ? ownerAcceptsLoss() : null;
   if (kind === 'existing' && input.replace && !held) {
     const state = readState(dirs);
@@ -476,7 +493,7 @@ export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expec
     if (session?.state.recovery.recovery_id === input.given.key.id) requireRecoveryKey(session.state, input.given.key);
     const { groups, proof } = await planGroups(input, session);
     const plan = planOf(input, groups, proof, session?.state ?? null);
-    if (plan.hash !== expect) throw custodyError('custody_preview_changed', 'The backup or this store is not what the preview showed.');
+    if (plan.hash !== expect) throw notAsPreviewed();
     const damaged = plan.conflicts.filter(item => item.reason === 'damaged_here').map(item => item.id);
     if (damaged.length > 0) throw custodyError('custody_restore_conflict', 'Some encrypted files here are damaged, so nothing was restored.', { reason: 'damaged_here', next: wayBack(damaged), detail: { conflicts: plan.conflicts } });
     if (plan.conflicts.length > 0) throw custodyError('custody_restore_conflict', 'A name or version in this backup is already used here with different content.', { detail: { conflicts: plan.conflicts } });
@@ -559,13 +576,10 @@ export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expec
     const written: RestoreResult['written'] = [];
     if (folder) await holdStops('files', async () => {
       try {
-        for (const { id, document, value } of readable) {
-          reachedStep('readable');
-          const path = join(folder.path, 'files', id);
-          await writeOutput(dirs, path, value);
-          written.push({ id, path, described_path: document.descriptor.path, mode: `0${(document.descriptor.mode ?? 0o600).toString(8)}` });
-        }
-        await throwIfStopped();
+        const path = (id: string): string => join(folder.path, 'files', id);
+        await writeOutputs(dirs, readable.map(item => ({ path: path(item.id), bytes: item.value })));
+        for (const { id, document } of readable) written.push({ id, path: path(id), described_path: document.descriptor.path, mode: `0${(document.descriptor.mode ?? 0o600).toString(8)}` });
+        reachedStep('exported');
         writeState(dirs, { ...next, readable_pending: null });
       } catch {
         written.length = 0;
@@ -575,7 +589,7 @@ export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expec
     });
     return {
       source: plan.source, unreadable: plan.unreadable, unreadable_total: plan.unreadable_total, missing: plan.missing, record_read: plan.record_read, omitted: plan.omitted, excluded: plan.excluded,
-      active: plan.active, older: plan.older, not_restored: plan.not_restored, machine_key: { id: base.machine_key.id, path: base.machine_key.path }, restored: [...plan.new, ...plan.replaced], existing: plan.existing, replaced: plan.replaced,
+      origin_proof: plan.origin_proof, active: plan.active, older: plan.older, not_restored: plan.not_restored, machine_key: { id: base.machine_key.id, path: base.machine_key.path }, restored: [...plan.new, ...plan.replaced], existing: plan.existing, replaced: plan.replaced,
       encrypted_recovery: plan.partial || plan.not_restored.length > 0 ? 'partial' : 'complete', readable_export: !folder ? 'not_requested' : written.length === readable.length ? 'complete' : 'failed',
       written, outstanding: written.length ? [] : readable.map(item => item.id), unverified: plan.unverified, recovery_id: base.recovery.recovery_id, bundle_recovery_id: input.bundle.body.recovery_id, confirmed, own: proof === 'own_receipt',
     };
@@ -600,7 +614,7 @@ export async function proveRestore(bytes: Buffer, given: GivenKey, temporary: st
   const bundle = await openBundle(bytes, given.key);
   const input: RestoreInput = { bundle, given: { ...given, path: null }, only: null, replace: false, acceptLoss: false, bundleSha256: bundle.sha256, writeFiles: null, machineKeyPath: join(temporary, 'key', 'machine.key'), rules: { ...sourceRules, gbrainHome: dirs.home, reserved: [], sourcesKnown: true } };
   const plan = await previewRestore(dirs, input);
-  await applyRestore(dirs, input, plan.hash, async () => null);
+  await applyRestore(dirs, input, plan.hash, async () => null, async () => { throw new Error('A trial restore never replaces anything.'); });
   const session = await openStore(dirs);
   let opened = 0;
   for (const { record, path } of storedFiles(dirs, session.state)) {

@@ -1,9 +1,16 @@
-/** Runs one `gbrain custody` command and kills this process outright at the step numbered in the first argument. Prints the number of steps when it survives. */
+/**
+ * Runs one `gbrain custody` command and kills this process outright at the step numbered in the first argument, or at the
+ * step whose name contains it. When it survives it prints every step it passed. `named` as the first word turns off files
+ * without a name, as on a disk that has none.
+ */
 import { runCustody } from '../../src/commands/custody.ts';
 import { __setChangeStepForTest } from '../../src/core/custody/change.ts';
+import { __setUnnamedForTest } from '../../src/core/custody/unnamed.ts';
 
-const [at, ...args] = process.argv.slice(2);
-let seen = 0;
-__setChangeStepForTest(() => { if (++seen === Number(at)) process.kill(process.pid, 'SIGKILL'); });
-const exit = await runCustody(args, { person: false, target: null, openEngine: null, stdout: () => {}, stderr: () => {} });
-console.log(JSON.stringify({ seen, exit }));
+const words = process.argv.slice(2);
+if (words[0] === 'named') { words.shift(); __setUnnamedForTest(false); }
+const [at, ...args] = words;
+const steps: string[] = [];
+__setChangeStepForTest(step => { steps.push(step); if (/^\d+$/.test(at!) ? steps.length === Number(at) : step.includes(at!)) process.kill(process.pid, 'SIGKILL'); });
+const exit = await runCustody(args, { person: args[0] === 'accept', ask: async () => 'yes', target: null, openEngine: null, stdout: () => {}, stderr: () => {} });
+console.log(JSON.stringify({ seen: steps.length, exit, steps }));

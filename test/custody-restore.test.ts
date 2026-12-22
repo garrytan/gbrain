@@ -88,14 +88,37 @@ describe('custody restore', () => {
     expect((await restore(b, forged, key)).json.new).toEqual(['one']);
   });
 
-  test('the right hash makes proven credentials active at once', async () => {
+  test('the right hash proves the file and activates nothing; only a yes at a terminal for exactly that set does', async () => {
     const { key, bundle, hash } = await source({ one: 'one' });
     const b = machine();
     const done = await restored(b, bundle, key, ['--bundle-sha256', hash]);
-    expect(done.json).toMatchObject({ active: ['one'], unverified: [] });
-    expect(readdirSync(b.creds)).toEqual(['one.yaml.age']);
-    expect(b.state().credentials[0].current.origin.status).toBe('bundle_hash');
+    expect(done.json).toMatchObject({ origin_proof: 'bundle_hash', active: [], unverified: ['one'] });
+    expect([existsSync(b.creds) ? readdirSync(b.creds) : [], b.state().credentials]).toEqual([[], []]);
     expect(done.out).not.toContain(hash);
+    const args = ['accept', 'one', '--bundle-sha256', hash], plan = (await b.run(args)).json, apply = [...args, '--apply', '--expect', plan.hash];
+    for (const deps of [{}, piped(key), { person: false, ask: async () => 'yes' }]) expect((await b.run(apply, deps)).json.code).toBe('custody_owner_needed');
+    expect((await b.run([...apply, '--recovery-key-stdin'], piped(key))).json.code).toBe('custody_owner_needed');
+    for (const answer of ['no', '', 'y', null]) expect((await b.run(apply, { person: true, ask: async () => answer as string })).json.code).toBe('custody_owner_needed');
+    expect(b.state().credentials).toEqual([]);
+    const asked: string[] = [];
+    expect((await b.run(apply, { person: true, ask: async question => { asked.push(question); return 'yes'; } })).json.accepted).toMatchObject([{ id: 'one', proof: 'bundle_hash' }]);
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toContain(`one  secret_file, 3 bytes, version ${plan.credentials[0].version_id}`);
+    expect(readdirSync(b.creds)).toEqual(['one.yaml.age']);
+  });
+
+  test('a yes for one restored set never puts another to use', async () => {
+    const { a, key, bundle, hash } = await source({ one: 'one' });
+    const other = await source({ one: 'something else' });
+    const [b, c] = [machine(), machine()];
+    await restored(b, bundle, key); await restored(c, other.bundle, other.key);
+    const { json: plan } = await b.run(['accept', 'one', '--owner-checked']);
+    expect((await c.run(['accept', 'one', '--owner-checked', '--apply', '--expect', plan.hash], owner)).json.code).toBe('custody_preview_changed');
+    // What changes while the question is open is not what the owner said yes to.
+    const swapped = await b.run(['accept', 'one', '--owner-checked', '--apply', '--expect', plan.hash], { person: true, ask: async () => { await b.run(['remove', 'one', '--accept-loss', '--apply', '--expect', (await b.run(['remove', 'one', '--accept-loss'])).json.hash]); return 'yes'; } });
+    expect([swapped.json.code, b.state().credentials]).toEqual(['custody_not_found', []]);
+    expect((await restored(a, bundle, key)).json).toMatchObject({ origin_proof: 'own_receipt', existing: ['one'], active: [] });
+    expect((await restored(machine(), bundle, key, ['--bundle-sha256', hash])).json.active).toEqual([]);
   });
 
   test('a conflict stops the whole restore', async () => {
@@ -108,12 +131,21 @@ describe('custody restore', () => {
     expect(plan.json.conflicts).toEqual([{ id: 'one', reason: 'name_in_use' }]);
     expect((await restore(a, bundle, key, ['--apply', '--expect', plan.json.hash])).json.code).toBe('custody_restore_conflict');
     expect(tree(a.creds)).toBe(before);
-    expect((await restored(a, bundle, key, ['--only', 'two'])).json.active).toEqual(['two']);
+    expect((await restored(a, bundle, key, ['--only', 'two'])).json).toMatchObject({ origin_proof: 'own_receipt', active: [], unverified: ['two'] });
     const again = await restore(a, bundle, key, ['--only', 'one', '--replace']);
     expect(again.json.replaced).toEqual(['one']);
-    expect((await restore(a, bundle, key, ['--only', 'one', '--replace', '--apply', '--expect', again.json.hash])).json.code).toBe('custody_unprotected_loss');
+    expect(again.json.to_use).toEqual([{ id: 'one', version_ids: [expect.any(String)] }]);
+    const swap = async (deps: Record<string, unknown>, more: string[]) => {
+      const args = ['restore', bundle, '--recovery-key-stdin', '--only', 'one', '--replace', ...more];
+      return a.run([...args, '--apply', '--expect', (await a.run(args, piped(key))).json.hash], { ...piped(key), ...deps });
+    };
+    expect((await swap(owner, [])).json.code).toBe('custody_unprotected_loss');
+    expect((await swap({}, ['--accept-loss'])).json.code).toBe('custody_owner_needed');
+    expect((await swap({ person: true, ask: async () => 'no' }, ['--accept-loss'])).json.code).toBe('custody_owner_needed');
     expect(await read(a, 'one', key)).toBe('changed');
-    await restored(a, bundle, key, ['--only', 'one', '--replace', '--accept-loss']);
+    let asked = '';
+    expect((await swap({ person: true, ask: async (question: string) => { asked = question; return 'yes'; } }, ['--accept-loss'])).json.active).toEqual(['one']);
+    expect(asked).toContain(`one  version ${again.json.to_use[0].version_ids[0]}`);
     expect(await read(a, 'one', key)).toBe('one');
   });
 
@@ -183,7 +215,7 @@ describe('custody restore', () => {
       const list = await b.run(['list']);
       const rows = list.json.credentials ?? [];
       expect([0, 3]).toContain(rows.length);
-      for (const row of rows) expect([row.state, await read(b, row.id, key)]).toEqual(['ready', row.id]);
+      for (const row of rows) expect(await read(b, row.id, key)).toBe(row.id);
       expect((await restored(b, bundle, key, ['--bundle-sha256', hash])).exit).toBe(0);
       expect((await b.run(['list'])).json.credentials.length).toBe(3);
     }
@@ -238,7 +270,9 @@ describe('custody accept', () => {
     const { json } = await b.run(['backup', '--out', packed]);
     const c = machine();
     const done = await restored(c, packed, key, ['--bundle-sha256', json.bundle_sha256]);
-    expect(done.json).toMatchObject({ active: ['mine'], unverified: ['one'] });
+    expect(done.json).toMatchObject({ active: [], unverified: ['mine', 'one'] });
+    const mine = ['accept', 'mine', '--bundle-sha256', json.bundle_sha256];
+    expect((await c.run([...mine, '--apply', '--expect', (await c.run(mine)).json.hash], owner)).json.accepted).toMatchObject([{ id: 'mine', proof: 'bundle_hash' }]);
     expect((await c.run(['accept', 'one', '--bundle-sha256', json.bundle_sha256])).json.reason).toBe('origin_mismatch');
     expect((await b.run(['status', '--require-protected'])).json.code).toBe('custody_not_protected');
     expect((await b.run(['get', 'one', '--recovery-key-stdin', '--out', packed, '--replace'], piped(key))).json.code).toBe('custody_restore_conflict');
@@ -347,7 +381,7 @@ describe('custody storage', () => {
   test('an unexpected failure says nothing about what it was reading', async () => {
     const { a } = await source({ one: 'one' });
     const secret = randomBytes(24).toString('hex');
-    __setChangeStepForTest(() => { throw Object.assign(new Error(`could not write ${secret}`), { code: 'ENOSPC', syscall: 'write' }); });
+    __setChangeStepForTest(step => { if (!step.includes('/logs/')) throw Object.assign(new Error(`could not write ${secret}`), { code: 'ENOSPC', syscall: 'write' }); });
     const done = await a.run(['put', 'two', '--type', 'secret_file', '--stdin'], piped(secret));
     expect([done.exit, done.json.code, done.json.message, done.json.changed]).toEqual([1, 'custody_storage_error', 'The disk is full.', 'unknown']);
     expect(existsSync(done.json.trace)).toBe(true);
