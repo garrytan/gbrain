@@ -1100,34 +1100,23 @@ function checkAborted(signal?: AbortSignal): void {
 // going through runCycle's full setup cost.
 export async function runPhaseLint(brainDir: string, dryRun: boolean, engine?: BrainEngine | null, signal?: AbortSignal, sourceId?: string, opts: { once?: boolean } = {}): Promise<PhaseResult> {
   try {
-    const [{ runLintCore }, { cycleLintFixEnabled, cycleLintExcludes, cycleLintPhaseEnabled }] = await Promise.all([import('../commands/lint.ts'), import('./cycle/lint-fix-setting.ts')]);
+    const [{ runLintCore }, { resolveCycleLintFix, cycleLintFixReportSummary, cycleLintFixDetails, cycleLintExcludes, cycleLintPhaseEnabled }] = await Promise.all([import('../commands/lint.ts'), import('./cycle/lint-fix-setting.ts')]);
     // #6369: `cycle.lint.enabled=false` skips the phase before any scan; `dream --phase lint --once` bypasses it.
     if (!opts.once && !(await cycleLintPhaseEnabled(engine))) {
       return { phase: 'lint', status: 'skipped', duration_ms: 0, summary: 'lint skipped: cycle.lint.enabled=false', details: { reason: 'disabled', enable_hint: 'gbrain config set cycle.lint.enabled true' } };
     }
-    // issue #1678: pass the cycle's live engine so lint's content-sanity
-    // DB-plane lift REUSES it instead of creating + disconnecting a
-    // competing module-style engine that nulls the shared db singleton
-    // mid-cycle (which broke every phase after lint with a misleading
-    // "connect() has not been called").
-    const [lintFix, exclude] = await Promise.all([cycleLintFixEnabled(engine), cycleLintExcludes(engine)]); // `cycle.lint_fix=false`: report-only; #6134 `cycle.lint_exclude`
+    // issue #1678: pass the cycle's live engine so lint's content-sanity DB-plane lift reuses it.
+    const [lintFixSetting, exclude] = await Promise.all([resolveCycleLintFix(engine), cycleLintExcludes(engine)]);
+    const lintFix = lintFixSetting.enabled;
     const result = await runLintCore({ target: brainDir, fix: lintFix, dryRun, engine: engine ?? undefined, signal, sourceId, exclude }); // #5180: sourceId scopes the managed-brain coordinator write path
     const issues = result.total_issues ?? 0;
     const fixed = result.total_fixed ?? 0;
     const remaining = Math.max(0, issues - fixed);
-    // 'ok' when nothing noteworthy remains:
-    //   - no issues at all, or
-    //   - non-dry-run and everything fixable was fixed.
-    // 'warn' when issues remain after the run (a managed repair left pending, or a report-only run, counts as remaining).
     const status: PhaseStatus = issues === 0 || (!dryRun && remaining === 0) ? 'ok' : 'warn';
     return {
-      phase: 'lint',
-      status,
-      duration_ms: 0, // set by caller
-      summary: dryRun
-        ? `${issues} issue(s) found (dry-run, no writes)`
-        : lintFix ? `${fixed} fix(es) applied, ${remaining} remaining` : `${issues} issue(s) found (report-only: cycle.lint_fix=false)`,
-      details: { issues, fixed, pages_scanned: result.pages_scanned, dryRun, lint_fix: lintFix, excluded: exclude, write_path: result.write_path, fix_pending: result.fix_pending, ...(result.pending_issues?.length ? { pending: result.pending_issues } : {}) },
+      phase: 'lint', status, duration_ms: 0,
+      summary: dryRun ? `${issues} issue(s) found (dry-run, no writes)` : lintFix ? `${fixed} fix(es) applied, ${remaining} remaining` : cycleLintFixReportSummary(issues, lintFixSetting),
+      details: { issues, fixed, pages_scanned: result.pages_scanned, dryRun, ...cycleLintFixDetails(lintFixSetting), excluded: exclude, write_path: result.write_path, fix_pending: result.fix_pending, ...(result.pending_issues?.length ? { pending: result.pending_issues } : {}) },
     };
   } catch (e) {
     return {

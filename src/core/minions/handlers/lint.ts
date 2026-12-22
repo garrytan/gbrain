@@ -7,13 +7,26 @@ import type { MinionHandler } from '../types.ts';
 export function makeLintHandler(engine: BrainEngine): MinionHandler {
   return async (job) => {
     const { runLintCore } = await import('../../../commands/lint.ts');
-    const { cycleLintExcludes } = await import('../../cycle/lint-fix-setting.ts');
+    const { resolveCycleLintFix, cycleLintExcludes } = await import('../../cycle/lint-fix-setting.ts');
     const target = typeof job.data.dir === 'string' ? job.data.dir : '.';
-    // issue #1678: reuse the worker's live engine for lint's content-sanity
-    // DB lift so it doesn't create + disconnect a competing engine.
-    // #6134: honors cycle.lint_exclude like the cycle's lint phase.
     const sourceId = typeof job.data.sourceId === 'string' ? job.data.sourceId : undefined;
-    const result = await runLintCore({ target, fix: !!job.data.fix, dryRun: !!job.data.dryRun, engine, sourceId, signal: job.signal, exclude: await cycleLintExcludes(engine) });
+    const requestedFix = !!job.data.fix;
+    const [lintFixSetting, exclude] = await Promise.all([
+      requestedFix ? resolveCycleLintFix(engine) : Promise.resolve(null),
+      cycleLintExcludes(engine),
+    ]);
+    const effectiveFix = requestedFix && (lintFixSetting?.enabled ?? false);
+    const result = await runLintCore({ target, fix: effectiveFix, dryRun: !!job.data.dryRun, engine, sourceId, signal: job.signal, exclude });
+    if (requestedFix && lintFixSetting && !lintFixSetting.enabled) {
+      if (typeof job.log === 'function' && lintFixSetting.message) job.log(lintFixSetting.message);
+      return {
+        ...result,
+        report_only: true,
+        report_only_reason: lintFixSetting.reason,
+        message: lintFixSetting.message,
+        ...(lintFixSetting.error ? { config_error: lintFixSetting.error } : {}),
+      };
+    }
     return result;
   };
 }

@@ -913,7 +913,6 @@ src/core/cycle/grounding-decide.ts#embedWindows	catch_empty	1
 src/core/cycle/inline-drain.ts#drainLoop	capability_refusal_swallowed	1
 src/core/cycle/link-manifest.ts#buildLinkManifest	catch_empty	1
 src/core/cycle/lint-fix-setting.ts#cycleLintExcludes	promise_catch_empty	1
-src/core/cycle/lint-fix-setting.ts#cycleLintFixEnabled	promise_catch_empty	1
 src/core/cycle/lint-fix-setting.ts#cycleLintPhaseEnabled	promise_catch_empty	1
 src/core/cycle/nightly-quality-probe.ts#sha8File	catch_empty	1
 src/core/cycle/pack-phase-gate.ts#resolvePackPhaseGate	promise_catch_empty	1
