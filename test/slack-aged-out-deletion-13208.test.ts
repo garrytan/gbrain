@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { printSyncResult } from '../src/commands/sync/report.ts';
 import { addMember, bindCredential } from '../src/core/access/members.ts';
+import { enableBeliefLedger } from '../src/core/belief/coverage.ts';
 import { getCliOptions, setCliOptions } from '../src/core/cli-options.ts';
 import { connectorFactsSession } from '../src/core/facts/retire.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -544,6 +545,12 @@ function registerSuite(backend: TestBackend) {
         [su.id, segSlug],
       );
       expect(afterRow?.visibility).toBe('private');
+      const bobU = await makeSecondReader(su.id);
+      const bobSegU = await bobU.call('get_page', { slug: segSlug });
+      expect(bobSegU.isError).toBe(true);
+      expect(bobSegU.text).not.toContain(token);
+      const bobSegSearchU = await bobU.call('search', { query: token, match: 'keyword' });
+      expect(bobSegSearchU.text).not.toContain(token);
 
       const fakeBigM: FakeSlack = {
         teamId: 'T01',
@@ -575,6 +582,12 @@ function registerSuite(backend: TestBackend) {
         [sm.id, segSlugM],
       );
       expect(afterM?.visibility).toBe('private');
+      const bobM = await makeSecondReader(sm.id);
+      const bobSegM = await bobM.call('get_page', { slug: segSlugM });
+      expect(bobSegM.isError).toBe(true);
+      expect(bobSegM.text).not.toContain(token);
+      const bobSegSearchM = await bobM.call('search', { query: token, match: 'keyword' });
+      expect(bobSegSearchM.text).not.toContain(token);
       await disposePersistenceConsumer(engine);
       await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
     });
@@ -615,8 +628,152 @@ function registerSuite(backend: TestBackend) {
       const row = (await sm.liveRows()).find(r => r.slug === slug);
       expect(row?.visibility).toBe('private');
       expect(row?.body).toContain('Mixed-mode secret Slack note.');
+      const cmd = rMixed.slackKeptUnverified?.[0]?.command ?? '';
+      const revMatch = /--expected-revision ([0-9a-f-]+)/.exec(cmd);
+      expect(revMatch).not.toBeNull();
+      const deleteOp = operations.find(o => o.name === 'delete_page')!;
+      const delRes = await deleteOp.handler(
+        { engine, config: { engine: engine.kind }, remote: false, dryRun: false, sourceId: sm.id, logger: { info: () => {}, warn: () => {}, error: () => {} } } as never,
+        { slug, source_id: sm.id, expected_revision: revMatch![1] },
+      );
+      await settleConnectorWrites(engine, sm.id);
+      expect(JSON.stringify(delRes)).not.toContain('source_changed');
+      expect(await sm.liveRows()).toEqual([]);
       await disposePersistenceConsumer(engine);
       await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+    });
+
+    test('N3 remainder + N4: already-private managed non-canonical Git Slack page removes lingering file on empty day and on message edit, and delete command succeeds', async () => {
+      const repoDir = join(home, `managed-already-priv-${++seq}`);
+      mkdirSync(repoDir, { recursive: true });
+      writeFileSync(join(repoDir, '.gitkeep'), '');
+      durableGitRepo(repoDir, ['.gitkeep']);
+      const git = (...args: string[]) => execFileSync('git', args, { cwd: repoDir, encoding: 'utf8' });
+      const fakePriv: FakeSlack = {
+        teamId: 'T01',
+        users: { UALICE0001: { name: 'Alice Example' } },
+        calls: [],
+        channels: [{
+          id: 'CPRIVM0001',
+          name: 'priv-mixed',
+          isPrivate: true,
+          messages: [
+            { ts: slackTs(at(2, 9)), user: 'UALICE0001', text: 'Pre-upgrade private day one.' },
+            { ts: slackTs(at(1, 9)), user: 'UALICE0001', text: 'Pre-upgrade private keep.' },
+            { ts: slackTs(at(1, 10)), user: 'UALICE0001', text: 'Pre-upgrade private delete-me.' },
+          ],
+        }],
+      };
+      // Seed as unmanaged Git with an already-committed private file (emulating a pre-PR managed non-canonical import)
+      const sm = await makeSource(fakePriv, { dir: repoDir, managed: true });
+      await claimWorktree(engine, sm.id, repoDir);
+      // First sync while public so managed Git commits files to disk & HEAD, then stamp DB private to emulate pre-PR lingering state
+      fakePriv.channels[0]!.isPrivate = false;
+      await sm.sync(BASE);
+      await settleConnectorWrites(engine, sm.id);
+      await settleManagedGitEffects(engine, sm.id);
+      const rel1 = slackPagePath('CPRIVM0001', dayOf(2));
+      const rel2 = slackPagePath('CPRIVM0001', dayOf(1));
+      const slug1 = slugifyPath(rel1);
+      const slug2 = slugifyPath(rel2);
+      // Stamp both pages visibility: private in DB & on disk (matching pre-PR private channel import) while keeping source_path + Git file
+      for (const rel of [rel1, rel2]) {
+        const fp = join(repoDir, rel);
+        const orig = await Bun.file(fp).text();
+        const privMd = orig.replace(/^---\n/, '---\nvisibility: private\n');
+        writeFileSync(fp, privMd);
+      }
+      git('add', rel1, rel2);
+      git('commit', '-m', 'pre-PR private slack pages committed to git');
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+      await engine.executeRaw(
+        `UPDATE pages SET frontmatter = COALESCE(frontmatter, '{}'::jsonb) || '{"visibility":"private"}'::jsonb WHERE source_id=$1 AND slug IN ($2, $3)`,
+        [sm.id, slug1, slug2],
+      );
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+      expect(existsSync(join(repoDir, rel1))).toBe(true);
+      expect(existsSync(join(repoDir, rel2))).toBe(true);
+      expect(git('ls-tree', '-r', '--name-only', 'HEAD')).toContain(rel1);
+      expect(git('ls-tree', '-r', '--name-only', 'HEAD')).toContain(rel2);
+
+      // Now channel is private: day 2 empties, day 1 loses one message
+      fakePriv.channels[0]!.isPrivate = true;
+      fakePriv.channels[0]!.messages = [{ ts: slackTs(at(1, 9)), user: 'UALICE0001', text: 'Pre-upgrade private keep.' }];
+      const rPriv = await sm.sync(BASE + 3_600_000);
+      await settleConnectorWrites(engine, sm.id);
+      await settleManagedGitEffects(engine, sm.id);
+
+      expect(rPriv.deleted).toBe(0);
+      expect(existsSync(join(repoDir, rel1))).toBe(false);
+      expect(existsSync(join(repoDir, rel2))).toBe(false);
+      expect(git('ls-tree', '-r', '--name-only', 'HEAD')).not.toContain(rel1);
+      expect(git('ls-tree', '-r', '--name-only', 'HEAD')).not.toContain(rel2);
+
+      const cmd = rPriv.slackKeptUnverified?.[0]?.command ?? '';
+      const revMatch = /--expected-revision ([0-9a-f-]+)/.exec(cmd);
+      expect(revMatch).not.toBeNull();
+      const deleteOp = operations.find(o => o.name === 'delete_page')!;
+      const delRes = await deleteOp.handler(
+        { engine, config: { engine: engine.kind }, remote: false, dryRun: false, sourceId: sm.id, logger: { info: () => {}, warn: () => {}, error: () => {} } } as never,
+        { slug: slug1, source_id: sm.id, expected_revision: revMatch![1] },
+      );
+      await settleConnectorWrites(engine, sm.id);
+      expect(JSON.stringify(delRes)).not.toContain('source_changed');
+      expect((await sm.liveRows()).map(r => r.slug)).toEqual([slug2]);
+      await disposePersistenceConsumer(engine);
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+    });
+
+    test('RT-1 remainder: belief-ledger known_as_of get_page and get_versions never leak deleted Slack text to Bob after restore', async () => {
+      const secret = `belief-secret-${randomUUID().slice(0, 8)}`;
+      const chId = 'CBELIEF001';
+      const fakeBelief: FakeSlack = {
+        teamId: 'T01',
+        users: { UALICE0001: { name: 'Alice Example' } },
+        calls: [],
+        channels: [{
+          id: chId,
+          name: 'belief-chan',
+          messages: [{ ts: slackTs(at(0, 8)), user: 'UALICE0001', text: `Deleted message ${secret}` }],
+        }],
+      };
+      const sb = await makeSource(fakeBelief);
+      await enableBeliefLedger(engine, sb.id);
+      await sb.sync(BASE);
+      const slug = daySlug(chId, 0);
+      await new Promise(r => setTimeout(r, 40));
+      const pubInstant = new Date().toISOString();
+      await new Promise(r => setTimeout(r, 40));
+
+      const bobB = await makeSecondReader(sb.id);
+      const beforeBob = await bobB.call('get_page', { slug, known_as_of: pubInstant });
+      expect(beforeBob.isError).toBe(false);
+      expect(beforeBob.text).toContain(secret);
+
+      // Day empties -> hidden as private & page_versions marked private
+      fakeBelief.channels[0]!.messages = [];
+      await sb.sync(BASE + 3_600_000);
+
+      // Later message arrives on same day -> page becomes public again
+      fakeBelief.channels[0]!.messages = [{ ts: slackTs(at(0, 13)), user: 'UALICE0001', text: 'Unrelated later message.' }];
+      await sb.sync(BASE + 7_200_000);
+      await new Promise(r => setTimeout(r, 40));
+      const afterInstant = new Date().toISOString();
+
+      const afterPage = await bobB.call('get_page', { slug, known_as_of: pubInstant });
+      expect(afterPage.isError).toBe(true);
+      expect(afterPage.text).not.toContain(secret);
+
+      const afterVersionsBody = await bobB.call('get_versions', { slug, known_as_of: pubInstant, include_body: true });
+      expect(afterVersionsBody.isError).toBe(true);
+      expect(afterVersionsBody.text).not.toContain(secret);
+
+      const afterVersionsMeta = await bobB.call('get_versions', { slug, known_as_of: pubInstant, include_body: false });
+      expect(afterVersionsMeta.isError).toBe(true);
+      expect(afterVersionsMeta.text).not.toContain(secret);
+
+      const afterVersionsDiff = await bobB.call('get_versions', { slug, known_as_of: afterInstant, diff: true });
+      expect(afterVersionsDiff.text).not.toContain(secret);
     });
 
     test('Condition 2 execution: printed delete command includes --expected-revision and executes cleanly without --force', async () => {

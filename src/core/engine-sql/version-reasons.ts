@@ -38,5 +38,22 @@ export async function markPageVersionsPrivate(tx: Raw, pageId: number): Promise<
       RETURNING id`,
     [pageId],
   );
+  await tx.executeRaw(
+    `UPDATE belief_events e
+        SET visibility = 'private'
+       FROM belief_page_lifetimes l
+      WHERE l.page_id = $1
+        AND e.page_lifetime = l.page_lifetime
+        AND e.visibility <> 'private'`,
+    [pageId],
+  );
   return updated.length;
+}
+
+/** Clears Git path bindings on a non-canonical private connector page whose file was removed. */
+export async function markPagePrivateDatabaseOnly(tx: Raw, sourceId: string, slug: string): Promise<void> {
+  await tx.executeRaw(
+    `UPDATE pages SET database_only_reason='private', source_path=NULL, source_uri=NULL WHERE source_id=$1 AND slug=$2`,
+    [sourceId, slug],
+  );
 }

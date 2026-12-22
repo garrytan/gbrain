@@ -20,8 +20,6 @@
  * extracted from it retired (T23).
  */
 import { randomUUID } from 'node:crypto';
-import { existsSync, rmSync } from 'node:fs';
-import { join, relative } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { SyncOpts, SyncResult } from '../../commands/sync.ts';
 import { OperationError } from '../ops/contract.ts';
@@ -37,7 +35,7 @@ import { serializePageToMarkdown } from '../markdown.ts';
 import { assertInlineBody, bodyUnread } from '../page-body/page-shape.ts';
 import { ConnectorAccessDeniedError, ConnectorAuthError, ConnectorRateLimitedError, ConnectorRunLimitError } from '../connectors/client.ts';
 import {
-  afterConnectorPublish, closeCoverageWindow, connectorDryRunResult, openCoverageWindow, publishConnectorPage, recordRateLimit, runScoped,
+  afterConnectorPublish, closeCoverageWindow, connectorDryRunResult, openCoverageWindow, publishConnectorPage, recordRateLimit, removePrivateConnectorFile, runScoped,
   type ConnectorPublishCtx, type CoverageWindow, type PublishSummary,
 } from '../connectors/api-source.ts';
 import { HOST_BRAIN_ID } from '../brain-registry.ts';
@@ -45,7 +43,6 @@ import { resolveBrainId } from '../brain-resolver.ts';
 import { getCliOptions } from '../cli-options.ts';
 import { markPageVersionsPrivate } from '../engine-sql/version-reasons.ts';
 import { retireFactsFromPage } from '../facts/retire.ts';
-import { isWriteTargetContained } from '../path-confine.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { materializedPage } from '../persistence/segmented-apply.ts';
 import { slugifyPath } from '../sync.ts';
@@ -268,11 +265,12 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
       return;
     }
     const alreadyPrivate = (page.frontmatter as Record<string, unknown> | null)?.visibility === 'private';
-    if (!alreadyPrivate) {
+    const needsManagedGitCleanup = Boolean(managed && ctx.record === 'git' && (page.source_path || page.source_uri));
+    if (!alreadyPrivate || needsManagedGitCleanup) {
       const loaded = await materializedPage(engine, page);
       if (bodyUnread(loaded)) assertInlineBody(loaded, 'slack empty-day hide');
       const markdown = serializePageToMarkdown(loaded, await engine.getTags(slug, { sourceId }), { frontmatterOverrides: { visibility: 'private' } });
-      await publishConnectorPage(ctx, {
+      const pubStatus = await publishConnectorPage(ctx, {
         relPath,
         markdown: connectorRender(markdown, { path: relPath, slack_channel_id: channelId }),
         commitMessage: `slack(${sourceId}): ${channelId} ${day} has no messages upstream; hidden`,
@@ -281,19 +279,12 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
       });
       const idx = summary.pagesAffected.lastIndexOf(slug);
       if (idx !== -1) summary.pagesAffected.splice(idx, 1);
-    } else {
-      if (!managed && ctx.record === 'git' && ctx.dir) {
-        const filePath = join(ctx.dir, relPath);
-        if (isWriteTargetContained(filePath, ctx.dir) && existsSync(filePath)) {
-          const { git } = await import('../git/git-run.ts');
-          const { commitPathsLocked } = await import('../git/commit-push.ts');
-          const top = git(ctx.dir, ['rev-parse', '--show-toplevel']);
-          if (top.code === 0 && top.stdout.trim()) {
-            rmSync(filePath);
-            commitPathsLocked(ctx.dir, [relative(top.stdout.trim(), filePath)], `slack(${sourceId}): ${channelId} ${day} has no messages upstream; database only`, { lockWaitMs: 30_000 });
-          }
-        }
+      if (pubStatus === 'unchanged') {
+        const retired = await retireFactsFromPage(engine, { sourceId, slug, reason: 'the Slack day has no messages upstream', managed: !!managed });
+        summary.factsRetired += retired.retired;
       }
+    } else {
+      await removePrivateConnectorFile(ctx, relPath, `slack(${sourceId}): ${channelId} ${day} has no messages upstream; database only`);
       const retired = await retireFactsFromPage(engine, { sourceId, slug, reason: 'the Slack day has no messages upstream', managed: !!managed });
       summary.factsRetired += retired.retired;
     }

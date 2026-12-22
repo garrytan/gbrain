@@ -35,6 +35,7 @@ import { isTerminal, type WriteRequest } from './model.ts';
 import { databaseOnlyPublication, prepareFileTarget, preparePrivateTransition } from './page-prepare.ts';
 import { materializedSnapshot } from './segmented-apply.ts';
 import { sourceCanonicalGit } from './git-door.ts';
+import { markPagePrivateDatabaseOnly } from '../engine-sql/version-reasons.ts';
 import { isPrivacyPrivatePage } from '../search/private-visibility.ts';
 import { assertPhysicalRoot } from './physical-root.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
@@ -322,15 +323,14 @@ async function strictPrivateImport(engine: BrainEngine, sourceId: string, conten
   return isPrivacyPrivatePage({ type: parsed.type, frontmatter }) && (connector === 'slack' || await sourceCanonicalGit(engine, sourceId));
 }
 
-/** #7971 / #13208: file target of a strict (or Slack) private import; turning private removes the file from worktree/HEAD. */
+/** #7971 / #13208: file target of a strict (or Slack) private import; turning private or lingering Slack file removes it from worktree/HEAD. */
 async function strictPrivateFile(engine: BrainEngine, row: Pick<WriteRequest, 'source_id' | 'worktree_id' | 'slug'>, content: string, sourcePath: string,
   snapshot: PageSnapshot | null, connector?: ConnectorKind): Promise<{ file: PreparedMutation['file'] } | null> {
   if (!await strictPrivateImport(engine, row.source_id, content, sourcePath, snapshot, connector)) return null;
   const turning = snapshot && !snapshot.page.deleted_at && !isPrivacyPrivatePage({ type: snapshot.page.type, frontmatter: snapshot.page.frontmatter });
-  if (!turning) return { file: undefined };
-  const file = await sourceCanonicalGit(engine, row.source_id) ? await preparePrivateTransition(engine, row, snapshot)
-    : row.worktree_id ? await prepareFileTarget(engine, row, snapshot, null, undefined, { deleting: true }) : undefined;
-  return { file };
+  if (await sourceCanonicalGit(engine, row.source_id)) return { file: turning ? await preparePrivateTransition(engine, row, snapshot) : undefined };
+  if (!row.worktree_id || !snapshot || snapshot.page.deleted_at || (!turning && !snapshot.page.source_path)) return { file: undefined };
+  return { file: await prepareFileTarget(engine, row, snapshot, null, undefined, { deleting: true, allowMissing: !turning }) };
 }
 
 /** #9552: the connectors whose imports queue fact extraction, as an unmanaged sync does; never Google mail or GitHub. */
@@ -1448,18 +1448,18 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
   const strictPrivate = await strictPrivateFile(engine, row, p.content, p.sourcePath, snapshot, p.connector);
   const target = strictPrivate ? strictPrivate.file
     : await connectorFileTarget(engine, row, snapshot, serializePageToMarkdown(page, tags), p.sourcePath, p.canonicalRoot);
-  // Google pages hold private mail: derived here from the stored connector, never submitted, so request ids are unchanged.
   const file = target && p.connector === 'google' ? { ...target, publishMode: 0o600 } : target;
+  const removingPrivateFile = Boolean(strictPrivate && file?.content === null);
   if (file && (file.path !== p.filePath || file.expectedBeforeHash !== p.fileBeforeHash)) throw connectorPublicationRefusal('source_changed', 'The connector canonical file changed during preparation.', row,
     `The canonical file of ${row.slug} in ${row.source_id} changed on disk while this connector write was being prepared.`);
   return { observedRevision: ready.observedRevision, sourceExclusive: true,
     validate: async tx => { await validate(tx); await ready.validate(tx); },
-    file, ...databaseOnlyPublication(row, file), noop: ready.noop, deferEmbedding: p.noEmbed,
+    file, ...databaseOnlyPublication(row, file), noop: ready.noop && !removingPrivateFile, deferEmbedding: p.noEmbed,
     ...(ready.afterCommit ? { afterCommit: (target: BrainEngine) => ready.afterCommit!(target) } : {}), apply: async tx => {
     const installed = await ready.apply(tx);
-    // A body stored in segments was sealed by its import's apply when complete (sealSegmentedPage); the inline text seal reads the whole timeline.
     if (!ready.noop) { await project(tx); if (!installed?.segmented) await sealPageTextProjection(tx, row.slug, row.source_id); }
-    return { status: ready.noop ? 'skipped' : snapshot ? 'updated' : 'created', slug: row.slug, source_id: row.source_id,
+    if (strictPrivate && p.connector === 'slack' && row.worktree_id && !await sourceCanonicalGit(tx, row.source_id)) await markPagePrivateDatabaseOnly(tx, row.source_id, row.slug);
+    return { status: ready.noop && !removingPrivateFile ? 'skipped' : snapshot ? 'updated' : 'created', slug: row.slug, source_id: row.source_id,
       chunks: result.chunks, noop: ready.noop, imported_file: true, connector_database: !row.worktree_id, ...(facts ? { facts_backstop: facts } : {}) };
   } };
 }

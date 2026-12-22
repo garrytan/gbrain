@@ -464,6 +464,18 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   return 'modified';
 }
 
+/** Remove a connector page's committed Git file on an unmanaged Git-recorded source when it stays database-only. */
+export async function removePrivateConnectorFile(ctx: ConnectorPublishCtx, relPath: string, commitMessage: string): Promise<void> {
+  if (ctx.managed || ctx.record !== 'git') return;
+  const root = await gitCheckoutOf(ctx.dir);
+  if (!root || !ctx.dir) return;
+  const filePath = join(ctx.dir, relPath);
+  if (!isWriteTargetContained(filePath, ctx.dir) || !existsSync(filePath)) return;
+  const { commitPathsLocked } = await import('../git/commit-push.ts');
+  rmSync(filePath);
+  commitPathsLocked(ctx.dir, [checkoutPath(root, ctx.dir, relPath)], commitMessage, { lockWaitMs: 30_000 });
+}
+
 /**
  * Flush a staged unmanaged-Git batch: re-verifies lease if supplied, writes accepted files and removes
  * turned-private files, creates ONE batched `commitPathsLocked` commit, then imports every accepted page to DB.
