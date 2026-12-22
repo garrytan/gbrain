@@ -478,7 +478,7 @@ export class LocalStorage implements StorageBackend {
           results.push({
             key: cleanPrefix ? `${cleanPrefix}/${entryRel}` : entryRel,
             size: st.size,
-            lastModifiedMs: Math.trunc(st.mtimeMs),
+            lastModifiedMs: st.mtimeMs,
           });
         }
       }
