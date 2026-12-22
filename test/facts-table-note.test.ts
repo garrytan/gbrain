@@ -11,7 +11,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { CapabilityReport } from '../src/core/capability.ts';
@@ -29,6 +29,7 @@ import { writeSingleFact } from '../src/core/facts/write-single.ts';
 import { invokeAI } from '../src/core/ai/invocation-guard.ts';
 import { corpusFileStat, resetCorpusFailure, runCorpusWindows } from '../src/core/context/corpus-windows.ts';
 import { CORPUS_FAILURE_SUFFIX, corpusRefusedPages, gcCorpusTurnFiles, listCorpusFailures, readCorpusFailure } from '../src/core/context/corpus-segments.ts';
+import { releaseStartedTranscripts } from '../src/core/context/released-transcripts.ts';
 import { retireConnectorFacts } from '../src/core/persistence/connector-fact-retirement.ts';
 import { compactReceipt } from '../src/core/persistence/journal.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
@@ -401,6 +402,15 @@ for (const backend of testBackends()) {
         writeFileSync(`${session.file}.in-progress`, '');
         await kept('a sweep is reading it');
         rmSync(`${session.file}.in-progress`);
+        const resumed = new Proxy(brain.engine, { get: (target, key) => key !== 'executeRaw' ? Reflect.get(target, key, target) : async (sql: string, params?: unknown[]) => {
+          if (sql.includes('AS incarnation, archived FROM sources')) { writeFileSync(`${session.file}.new`, 'The same session, resumed.'); renameSync(`${session.file}.new`, session.file); }
+          return target.executeRaw(sql, params);
+        } });
+        const text = readFileSync(session.file), { atime, mtime } = statSync(session.file);
+        await releaseStartedTranscripts(resumed, dirname(session.file), Date.now());
+        expect(readFileSync(session.file, 'utf8')).toBe('The same session, resumed.');
+        writeFileSync(session.file, text);
+        utimesSync(session.file, atime, mtime);
         await pass(KEYED.extraction);
         expect(existsSync(session.file)).toBe(false);
       }, true), 180_000);

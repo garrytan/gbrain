@@ -28,11 +28,14 @@ export async function releaseStartedTranscripts(engine: BrainEngine, dir: string
     }
     for (const name of names) {
       const full = join(base, name);
-      const written = statSync(full, { throwIfNoEntry: false })?.mtimeMs;
-      if (written === undefined || now - written <= ceiling || !corpusFileStarted(full)) continue;
+      const before = statSync(full, { throwIfNoEntry: false });
+      if (!before || now - before.mtimeMs <= ceiling || !corpusFileStarted(full)) continue;
       const reader = readCorpusProgressFile(full)?.source?.incarnation ?? readCorpusFailure(full)?.source_incarnation;
       const owner = reader ? await resolveCorpusFileSource(engine, dir, name, location, { readOnly: true }) : null;
-      if (owner?.ok && owner.incarnation === reader && !corpusFileActive(full)) rmSync(full, { force: true });
+      if (!owner?.ok || owner.incarnation !== reader) continue;
+      // A resumed session can have written the file again during the lookup. Nothing here waits from this check to the delete.
+      const after = statSync(full, { throwIfNoEntry: false });
+      if (after?.ino === before.ino && after.size === before.size && after.mtimeMs === before.mtimeMs && !corpusFileActive(full)) rmSync(full, { force: true });
     }
   }
 }

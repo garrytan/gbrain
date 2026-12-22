@@ -191,7 +191,8 @@ test("a person's text beside a removed take's number keeps the takes table from 
   const removed = '| 1 | ~~(removed)~~ | take | world | 0.0 |  | removed |';
   const add = (body: string) => upsertTakeRow(body, { claim: 'New take', kind: 'take', holder: 'world', weight: 0.5, active: true });
   expect(add(takes(removed)).rowNum).toBe(2);
-  for (const line of [`${removed} keep this note |`, removed.replace('|  | removed', '| ask Bob | removed')]) {
+  for (const line of [`${removed} keep this note |`, removed.replace('|  | removed', '| ask Bob | removed'),
+    removed.replace('| world |', '| people/alice-example |'), removed.replace('| take |', '| bet |'), removed.replace('| 0.0 |', '| 0.7 |')]) {
     expect(parseTakesFence(takes(line)).reservedRowNums).toEqual([1]);
     expect(() => add(takes(line))).toThrow(FenceRewriteRefusal);
   }
