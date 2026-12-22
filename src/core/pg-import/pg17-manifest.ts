@@ -5,7 +5,7 @@
  *
  * - authoritative, copied: state nothing else can recreate.
  * - rebuildable, copied: derived rows that cost money to recreate (embeddings, model answers).
- * - rebuildable, skipped: derived rows the target recreates from the copied ones.
+ * - rebuildable, skipped: derived rows and pending derivation work. That a target can recreate them is not shown yet.
  * - retired, skipped: locks, leases, planner and migration bookkeeping of the SQL engines.
  *
  * Everything the inventory carries between the SQL engines as user data or security state is copied here too. Some operational
@@ -89,6 +89,12 @@ export const IMPORT_MANIFEST: readonly ManifestEntry[] = [
   ...names(REBUILDABLE_SKIPPED).map(t => entry(t, 'rebuildable', false)),
   ...names(RETIRED).map(t => entry(t, 'retired', false)),
 ].sort((a, b) => (a.table < b.table ? -1 : 1));
+
+/** Why a table is left out, for the reports that name it. */
+export const EXCLUDED_BECAUSE: Record<Exclude<Disposition, 'authoritative'>, string> = {
+  rebuildable: 'derived rows and pending derivation work, which the target would have to recreate',
+  retired: 'locks, leases, one-time codes and bookkeeping of the running PostgreSQL engine',
+};
 
 export interface ManifestCheck { unclassified: string[]; missing: string[] }
 

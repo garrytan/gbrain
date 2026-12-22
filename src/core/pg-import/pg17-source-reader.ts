@@ -14,13 +14,14 @@
  * - The destination stores a batch of rows with how far they reach, and a batch of changes with its position. The slot moves
  *   only after that.
  *
- * Errors never hold a row's text. A source that logs every statement also logs the keys a resumed copy asks for, as it logs the
- * brain's own writes.
+ * Errors never hold a row's text or anything taken from the database URL. A source that logs every statement also logs the keys
+ * a resumed copy asks for, as it logs the brain's own writes.
  *
  * The slot keeps WAL on the source until `finish` or `discard` drops it. A start that fails removes it at once; a later
  * failure keeps it so the import can go on, and the error says what is on the source and how to remove it.
  *
- * Only the tables of schema public are copied. Other data in the database is named in `ImportEnd.notCopied` and in every comparison.
+ * This is not a copy of everything. `ImportEnd.leftOut` and every comparison name what is missing: the tables the manifest leaves
+ * out, with their row counts, and data outside the tables of schema public.
  *
  * Anything that writes a copied table's column definitions again ends the import with `schema_changed`, because it can change
  * values the stream does not carry. A new default or statistics target does, and so do VACUUM FULL and CLUSTER of a table that
@@ -37,11 +38,11 @@ import { DIGEST_SESSION_SETTINGS, quoteIdent } from '../persistence/graduation-d
 import {
   formatLsn, ImportError, parseLsn,
   type ImportColumn, type ImportDestination, type ImportEnd, type ImportOp, type ImportPlan, type ImportRelation,
-  type ImportState, type SourceLeftovers,
+  type ImportState, type LeftOut, type SourceLeftovers,
 } from './import-destination.ts';
 import type { DiffSide } from './canonical-diff.ts';
 import { CopiedRows, isCopied, keyAfter, keyEquals, keyOrder, streamedKeyLength } from './copied-rows.ts';
-import { checkTables, FLOOR_TABLES, IMPORT_MANIFEST, UNOWNED_SEQUENCES } from './pg17-manifest.ts';
+import { checkTables, EXCLUDED_BECAUSE, FLOOR_TABLES, IMPORT_MANIFEST, UNOWNED_SEQUENCES } from './pg17-manifest.ts';
 import { decodeTransactions, visibleIn, type WireChange, type WireRelation, type WireTuple } from './pgoutput.ts';
 
 const BOOL = 16;
@@ -111,7 +112,7 @@ export class Pg17SourceReader {
       return reader;
     } catch (error) {
       await sql.end({ timeout: 5 });
-      throw error;
+      throw clean(error);
     }
   }
 
@@ -298,7 +299,7 @@ export class Pg17SourceReader {
   /** Removes what a failed start created. When that fails too, the error names what is left. */
   private async undoStart(error: unknown): Promise<unknown> {
     try { await this.dropSlot(); return error; } catch (cleanup) {
-      return withLeftovers(error, await this.leftovers(), `Removing what the start created failed: ${(cleanup as Error).message}`);
+      return withLeftovers(error, await this.leftovers(), `Removing what the start created failed: ${(clean(cleanup) as Error).message}`);
     }
   }
 
@@ -483,19 +484,33 @@ function leftoversOf({ slot, publication }: ImportPlan, found?: { slot: boolean;
   };
 }
 
-/** The error without the driver's copy of the statement's parameters, which can hold a row's key. */
-function withoutParameters(error: unknown): unknown {
-  if (!(error instanceof Error) || !('parameters' in error)) return error;
-  return Object.assign(new Error(error.message), { name: error.name, stack: error.stack, code: sqlState(error) });
+const CONNECTION_HINTS: Record<string, string> = {
+  ENOTFOUND: 'its host name was not found', ECONNREFUSED: 'nothing accepts connections at its address', CONNECT_TIMEOUT: 'it did not answer in time',
+  '28000': 'it refused the user', '28P01': 'it refused the user name or password', '3D000': 'it has no database of that name',
+};
+
+/**
+ * The error without what the driver puts into it: a statement's parameters can hold a row's key, and a failed connection
+ * names a host, port, user, database or option. Those come from the URL, where a mistake can put a piece of the password there.
+ */
+function clean(error: unknown): unknown {
+  if (!(error instanceof Error) || error instanceof ImportError) return error;
+  const code = sqlState(error);
+  if ('address' in error || 'hostname' in error || 'host' in error || (error as { severity?: unknown }).severity === 'FATAL') {
+    return Object.assign(new Error(['the connection to the source failed', CONNECTION_HINTS[code]].filter(Boolean).join(': ') + ` (${code})`), { code });
+  }
+  if (!('parameters' in error)) return error;
+  return Object.assign(new Error(error.message), { name: error.name, stack: error.stack, code });
 }
 
 /** Adds what is left on the source, and how to remove it, to an error that ends a step. */
-function withLeftovers(error: unknown, remains: SourceLeftovers, note?: string): ImportError {
+function withLeftovers(failure: unknown, remains: SourceLeftovers, note?: string): ImportError {
+  const error = clean(failure);
   const [code, message] = error instanceof ImportError ? [error.code, error.message.slice(error.code.length + 2)] : ['interrupted' as const, (error as Error).message];
   const lines = [message, ...(note ? [note] : [])];
   const names = [remains.slot && `replication slot ${remains.slot}, which keeps WAL until it is dropped`, remains.publication && `publication ${remains.publication}`].filter(Boolean);
   if (names.length) lines.push(`The source ${remains.verified ? 'still has' : 'could not be asked and may still have'} ${names.join(', and ')}. To give the import up, discard it or run:`, ...remains.remove.map(statement => `  ${statement}`));
-  return new ImportError(code, lines.join('\n'), { cause: withoutParameters(error), ...(names.length ? { remains } : {}) });
+  return new ImportError(code, lines.join('\n'), { cause: error, ...(names.length ? { remains } : {}) });
 }
 
 const READ = 'ISOLATION LEVEL REPEATABLE READ READ ONLY';
@@ -540,17 +555,26 @@ async function transaction<T>(sql: postgres.Sql, mode: string, fn: (tx: Tx) => P
   return await sql.begin(mode, async tx => { await prepareTransaction(tx); return fn(tx); }) as T;
 }
 
+/**
+ * The driver, the URL standard and people disagree on where a password with an `@`, `/`, `?` or `#` ends, so the rest of it can
+ * become the host. A port the driver cannot use throws where nobody can catch it.
+ */
+function isReadable(databaseUrl: string): boolean {
+  const [, authority, rest] = /^postgres(?:ql)?:\/\/([^/?#]*)(.*)$/is.exec(databaseUrl) ?? [];
+  if (authority === undefined || rest!.includes('@') || authority.split('@').length > 2) return false;
+  const ports = authority.slice(authority.indexOf('@') + 1).split(',').map(host => /:([^:\]]*)$/.exec(host)?.[1]);
+  return ports.every(port => !port || /^\d+$/.test(port) && Number(port) > 0 && Number(port) < 65536);
+}
+
 function connect(databaseUrl: string): postgres.Sql {
+  const unreadable = new ImportError('invalid_url', 'the database URL cannot be read, or an option in it cannot be used; special characters in its password must be percent-encoded, an @ as %40');
+  if (!isReadable(databaseUrl)) throw unreadable;
   try {
     return postgres(databaseUrl, withPgTls(databaseUrl, {
       max: 1, prepare: false, connect_timeout: 30, idle_timeout: 0, max_lifetime: null, onnotice: () => {},
       connection: { application_name: 'gbrain-import' },
     }));
-  } catch (error) {
-    // These carry the whole URL, password included.
-    if (error instanceof TypeError || error instanceof URIError) throw new ImportError('invalid_url', 'the database URL cannot be read; special characters in its password must be percent-encoded');
-    throw error;
-  }
+  } catch { /* its error can carry the whole URL, password included */ throw unreadable; }
 }
 
 async function readIdentity(sql: postgres.Sql): Promise<{ systemIdentifier: string; database: string }> {
@@ -592,14 +616,14 @@ async function checkRights(sql: postgres.Sql, publication?: string): Promise<voi
       has_database_privilege(current_database(), 'CREATE') AS creates, has_schema_privilege('public', 'USAGE') AS uses,
       (SELECT pg_has_role(pubowner, 'USAGE') FROM pg_publication WHERE pubname = $1) AS publishes
     FROM pg_roles WHERE rolname = current_user`, [publication ?? null]);
-  const read = [...IMPORT_MANIFEST.filter(e => e.copied && e.engines.postgres).map(e => e.table), ...FLOOR_TABLES];
+  const read = IMPORT_MANIFEST.filter(e => e.engines.postgres).map(e => e.table);
+  const copied = new Set(IMPORT_MANIFEST.filter(e => e.copied).map(e => e.table));
   const tables = await sql.unsafe<{ name: string; owned: boolean; selects: boolean; hidden: boolean }[]>(`
     SELECT relname AS name, pg_has_role(relowner, 'USAGE') AS owned, has_table_privilege(oid, 'SELECT') AS selects, row_security_active(oid) AS hidden
     FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'S') AND (relkind = 'S' AND relname = ANY($2::text[]) OR relkind = 'r' AND relname = ANY($1::text[]))
-    ORDER BY relname COLLATE "C"`, [read, await readSequences(sql, read)]);
+    ORDER BY relname COLLATE "C"`, [read, await readSequences(sql, [...copied, ...FLOOR_TABLES])]);
   const { name, database, replication, creates, uses, publishes } = role!;
   const me = quoteIdent(name);
-  const copied = new Set(IMPORT_MANIFEST.filter(e => e.copied).map(e => e.table));
   const some = (rows: { name: string }[]) => `${rows.slice(0, 3).map(r => r.name).join(', ')}${rows.length > 3 ? ` and ${rows.length - 3} more` : ''}`;
   const missing: string[] = [];
   if (!replication) missing.push(`the REPLICATION attribute: ALTER ROLE ${me} REPLICATION`);
@@ -657,24 +681,33 @@ async function readEnd(tx: Tx, plan: ImportPlan): Promise<ImportEnd> {
     const rows = await tx.unsafe<{ row: Row }[]>(`SELECT (SELECT jsonb_object_agg(key, value) FROM jsonb_each_text(to_jsonb(t))) AS row FROM ${tableName(table)} t`);
     floors[table] = rows.map(r => r.row);
   }
-  return { sequences: sequences.map(({ name, lastValue, isCalled }) => ({ name, lastValue, isCalled })), floors, notCopied: await readNotCopied(tx) };
+  return { sequences: sequences.map(({ name, lastValue, isCalled }) => ({ name, lastValue, isCalled })), floors, leftOut: await readLeftOut(tx) };
 }
 
 /**
- * Data in the database that the import leaves out. Tables of schema public never show up here, `readRelations` refuses unknown
- * ones. A database on managed hosting has schemas of its own, so naming them is right where refusing would shut it out.
+ * What the import leaves out. `readRelations` refuses a table of schema public that is not in the manifest. A database on managed
+ * hosting has schemas of its own, so naming those is right where refusing would shut it out.
  */
-async function readNotCopied(tx: Tx): Promise<string[]> {
-  const rows = await tx.unsafe<{ name: string }[]>(`
-    SELECT CASE c.relkind WHEN 'm' THEN 'materialized view ' WHEN 'S' THEN 'sequence ' ELSE 'table ' END || format('%I.%I', n.nspname, c.relname) AS name
+async function readLeftOut(tx: Tx): Promise<LeftOut[]> {
+  const excluded = IMPORT_MANIFEST.filter(e => e.engines.postgres && (!e.copied || e.rowFilter));
+  const counts = await tx.unsafe<{ name: string; rows: string }[]>(excluded.map(e => `SELECT ${literal(e.table)} AS name, count(*)::text AS rows FROM ${tableName(e.table)}${e.copied ? ` WHERE NOT (${e.rowFilter})` : ''}`).join(' UNION ALL '));
+  const rowsOf = new Map(counts.map(c => [c.name, Number(c.rows)]));
+  const unsupported = await tx.unsafe<{ name: string; rows: string | null }[]>(`
+    SELECT CASE c.relkind WHEN 'm' THEN 'materialized view ' WHEN 'S' THEN 'sequence ' ELSE 'table ' END || format('%I.%I', n.nspname, c.relname) AS name, NULL AS rows
     FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
     WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname !~ '^pg_(toast|temp)'
       AND (c.relkind IN ('r', 'p', 'f') AND n.nspname <> 'public' OR c.relkind = 'm'
         OR c.relkind = 'S' AND NOT (n.nspname = 'public' AND c.relname = ANY($1::text[]))
           AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.refclassid = 'pg_class'::regclass AND d.deptype IN ('a', 'i')))
-    UNION ALL SELECT 'large objects: ' || count(*) FROM pg_largeobject_metadata HAVING count(*) > 0
+    UNION ALL SELECT 'large objects', count(*)::text FROM pg_largeobject_metadata HAVING count(*) > 0
     ORDER BY 1`, [[...UNOWNED_SEQUENCES]]);
-  return rows.map(r => r.name);
+  return [
+    ...excluded.map(e => ({
+      name: e.copied ? `${e.table} (rows of the running engine)` : e.table, state: 'excluded' as const,
+      reason: EXCLUDED_BECAUSE[e.disposition === 'rebuildable' ? 'rebuildable' : 'retired'], rows: rowsOf.get(e.table)!,
+    })),
+    ...unsupported.map(u => ({ name: u.name, state: 'unsupported' as const, reason: 'an import copies only tables of a brain in schema public', rows: u.rows === null ? null : Number(u.rows) })),
+  ];
 }
 
 /** The copied relations of a Postgres database as one side of canonicalDiff, all read under one snapshot. */
@@ -688,8 +721,9 @@ export async function withPostgresSide<T>(databaseUrl: string, fn: (side: DiffSi
       await prepareTransaction(tx);
       const version = (await tx.unsafe<{ version: string }[]>("SELECT 'PostgreSQL ' || current_setting('server_version') AS version"))[0]!.version;
       const relations = await readRelations(tx);
-      return fn({ engine: version, relations, notCopied: await readNotCopied(tx), rows: relation => orderedRows(tx, relations.find(r => r.relation === relation)!) });
+      return fn({ engine: version, relations, leftOut: await readLeftOut(tx), rows: relation => orderedRows(tx, relations.find(r => r.relation === relation)!) });
     }) as T;
+  } catch (error) { throw clean(error);
   } finally {
     await sql.end({ timeout: 5 });
   }

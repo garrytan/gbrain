@@ -22,6 +22,7 @@ import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { bundleSide, canonicalDiff, type DiffReport } from '../src/core/pg-import/canonical-diff.ts';
 import { ImportBundle } from '../src/core/pg-import/import-bundle.ts';
 import { ImportError, parseLsn, type ImportErrorCode } from '../src/core/pg-import/import-destination.ts';
+import { EXCLUDED_BECAUSE, IMPORT_MANIFEST } from '../src/core/pg-import/pg17-manifest.ts';
 import { Pg17SourceReader, withPostgresSide, type ReaderEvent, type ReaderOptions } from '../src/core/pg-import/pg17-source-reader.ts';
 import { contextFor, descriptor, executeOp, type World } from '../scripts/persistence/ops.ts';
 import { buildLegacyBrain } from './fixtures/graduation/legacy-brain.ts';
@@ -91,7 +92,8 @@ describe.skipIf(!SERVER)('import of a PostgreSQL 17 brain in use', () => {
 
   const compare = (url: string, bundle: ImportBundle) => withPostgresSide(url, async side => canonicalDiff(side, await bundleSide(bundle)));
   const summary = ({ verdict, first }: DiffReport) => ({ verdict, first });
-  const SAME = { verdict: 'same' as const, first: undefined };
+  /** Every compared row matches. Some tables of a brain are always left out, so its verdict is never `same`. */
+  const SAME = { verdict: 'incomplete' as const, first: undefined };
   const refusal = (code: ImportErrorCode) => ({ name: 'ImportError', code });
 
   function expectPurged(bundlePath: string, load: Workload): void {
@@ -586,6 +588,52 @@ describe.skipIf(!SERVER)('import of a PostgreSQL 17 brain in use', () => {
       expect(changed!.message).not.toContain('private-setting');
     });
 
+    test('a database URL, without any part of it in the error, the output or a comparison', async () => {
+      const s = await copied();
+      const secret = 'hush@/?#,:%', role = `hush_${Date.now()}`;
+      await s.engine.executeRaw(`CREATE ROLE ${role} LOGIN SUPERUSER PASSWORD '${secret}'`);
+      cleanups.push(() => s.engine.executeRaw(`DROP ROLE ${role}`));
+      const good = new URL(s.url), at = good.host;
+      [good.username, good.password] = [role, encodeURIComponent(secret)];
+      const edited = (edit: (url: URL) => void) => { const url = new URL(s.url); edit(url); return url.toString(); };
+      const unreadable = [
+        ...['pw@hush/x', 'pw@hush?x', 'pw@hush#x', '5432,HUSH/x', ',&HUSH?', '5432,HUSH/x@y', 'a@hush,b', 'hush/x', 'hush?x', 'hush#x', 'hush%'].map(password => `postgresql://u:${password}@${at}/d`),
+        `postgresql://u:hush@one.invalid,two.invalid:70000/hush`, 'postgresql://hush:hush', 'hush', '',
+        `${s.url}?target_session_attrs=hush`, `${s.url}?sslmode=verify-ca&sslrootcert=/hush/ca.pem`,
+      ];
+      const refused = [
+        'postgresql://hush:hush@hush.invalid/hush', 'postgresql://hush:hush@127.0.0.1:1/hush', `${s.url}?hush=1`,
+        edited(url => { url.pathname = '/hush'; }), edited(url => { [url.username, url.password] = ['hush', 'hush']; }),
+      ];
+      // A process of its own, so that everything it prints counts, an error nobody caught included.
+      const script = `
+        import { inspect } from 'node:util';
+        const at = path => import(${JSON.stringify(join(import.meta.dir, '../src/core/pg-import/'))} + path);
+        const [{ Pg17SourceReader: Reader, withPostgresSide }, { ImportBundle }, { bundleSide, canonicalDiff }] = await Promise.all(['pg17-source-reader.ts', 'import-bundle.ts', 'canonical-diff.ts'].map(at));
+        const { bad, good, open, fresh } = JSON.parse(process.env.URLS);
+        const copy = ImportBundle.open(open), empty = ImportBundle.open(fresh);
+        for (const url of bad) for (const run of [() => Reader.open(url, empty), () => Reader.open(url, copy), () => Reader.discard(url, copy), () => withPostgresSide(url, async () => null)]) {
+          const error = await run().then(() => null, e => e);
+          console.log('CODE', error?.code, error?.cause?.code); console.log(inspect(error, { depth: 9, showHidden: true }), String(error?.stack));
+        }
+        const reader = await Reader.open(good, copy); await reader.finish(); await reader.close();
+        console.log('REPORT', JSON.stringify(await withPostgresSide(good, async side => canonicalDiff(side, await bundleSide(copy)))));
+        process.exit(0);`;
+      s.bundle.close();
+      const child = Bun.spawn([process.execPath, '-e', script], {
+        stdout: 'pipe', stderr: 'pipe',
+        env: { ...process.env, PGHOST: 'hush.invalid', URLS: JSON.stringify({ bad: [...unreadable, ...refused], good: good.toString(), open: s.bundlePath, fresh: join(home, `${role}.sqlite`) }) },
+      });
+      const [out, err, exit] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+      expect({ exit, shown: `${out}${err}`.split('\n').filter(line => /hush/i.test(line)) }).toEqual({ exit: 0, shown: [] });
+      const codes = out.split('\n').filter(line => line.startsWith('CODE')).map(line => line.split(' ').slice(1));
+      expect(codes).toHaveLength(4 * (unreadable.length + refused.length));
+      expect(codes.slice(0, 4 * unreadable.length).every(([code]) => code === 'invalid_url')).toBe(true);
+      expect(codes.slice(4 * unreadable.length).map(([code, cause]) => (cause === 'undefined' ? code : cause)))
+        .toEqual(['ENOTFOUND', 'ECONNREFUSED', '42704', '3D000', '28000'].flatMap(code => Array(4).fill(code)));
+      expect(out).toContain('REPORT {"verdict":"incomplete"');
+    });
+
     test('a publication that lost a table, a kind of change or rows, also when it was put back', async () => {
       const s = await copied();
       const reader = await openReader(s.url, s.bundle);
@@ -979,10 +1027,40 @@ describe.skipIf(!SERVER)('import of a PostgreSQL 17 brain in use', () => {
     ]) await engine.executeRaw(create);
     await engine.executeRaw("SELECT lo_from_bytea(0, 'x')");
     await reader.finish();
-    const notCopied = ['large objects: 1', 'materialized view public.page_titles', 'sequence public.loose_seq', 'table elsewhere.notes'];
-    expect(bundle.end()!.notCopied).toEqual(notCopied);
+    const unsupported = [['large objects', 1], ['materialized view public.page_titles', null], ['sequence public.loose_seq', null], ['table elsewhere.notes', null]];
     const report = await compare(url, bundle);
-    expect({ ...summary(report), notCopied: report.notCopied }).toEqual({ verdict: 'copied_rows_same', first: undefined, notCopied });
+    expect(summary(report)).toEqual(SAME);
+    for (const { leftOut } of [bundle.end()!, report]) expect(leftOut.filter(l => l.state === 'unsupported').map(l => [l.name, l.rows])).toEqual(unsupported);
+  });
+
+  test('every table is reported as copied, empty or excluded, and an excluded one with its rows and the reason', async () => {
+    const { url, engine, bundlePath } = await source();
+    await engine.executeRaw("INSERT INTO page_facts_reconcile (page_id, outcome) SELECT id, 'complete' FROM pages ORDER BY id LIMIT 2");
+    const bundle = openBundle(bundlePath);
+    const reader = await openReader(url, bundle);
+    await reader.copyBase();
+    await reader.finish();
+    const report = await compare(url, bundle);
+    expect(summary(report)).toEqual(SAME);
+    const live = async (table: string, where = 'true') => Number((await engine.executeRaw<{ n: string }>(`SELECT count(*)::text AS n FROM "${table}" WHERE ${where}`))[0]!.n);
+    // Of `config`, the version and the state of the running engine stay behind.
+    const [engineRows, all] = [report.leftOut.filter(l => l.name.startsWith('config ')), await live('config')];
+    expect(engineRows).toEqual([{ name: 'config (rows of the running engine)', state: 'excluded', reason: EXCLUDED_BECAUSE.retired, rows: all - report.relations.find(r => r.relation === 'config')!.rows }]);
+    expect(engineRows[0]!.rows).toBe(await live('config', "key IN ('engine', 'version', 'graduation.deferred_indexes', 'schema.replay_fingerprint') OR key LIKE 'search.chunk\\_fts%' OR key LIKE 'search.vector\\_halfvec%'"));
+    const tables = IMPORT_MANIFEST.filter(e => e.engines.postgres);
+    const states = new Map<string, { state: string; rows: number | null }>([...report.relations.map(r => [r.relation, r] as const), ...report.leftOut.filter(l => !engineRows.includes(l)).map(l => [l.name, l] as const)]);
+    expect([...states.keys()].sort()).toEqual(tables.map(e => e.table));
+    for (const { table, copied } of tables) {
+      const { state, rows } = states.get(table)!;
+      const n = await live(table) - (table === 'config' ? engineRows[0]!.rows! : 0);
+      expect({ table, state, rows }).toEqual({ table, state: !copied ? 'excluded' : n ? 'copied' : 'empty', rows: n });
+    }
+    expect(bundle.end()!.leftOut).toHaveLength(28);
+    const byName = (l: { name: string }, m: { name: string }) => (l.name < m.name ? -1 : 1);
+    expect([...bundle.end()!.leftOut].sort(byName)).toEqual(report.leftOut);
+    for (const { reason } of report.leftOut) expect(reason).toMatch(/^(derived rows|locks, leases)/);
+    expect(bundle.end()!.leftOut.find(l => l.name === 'page_facts_reconcile')).toMatchObject({ rows: 2 });
+    expect(['page_projection_jobs', 'chunk_fts'].map(t => report.leftOut.find(l => l.name === t)!.reason)).toEqual(Array(2).fill(EXCLUDED_BECAUSE.rebuildable));
   });
 
   test('the diff names each fault put into a finished import', async () => {

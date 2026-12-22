@@ -55,8 +55,19 @@ export interface ImportEnd {
   sequences: readonly ImportSequence[];
   /** Rows of the FLOOR_TABLES, as JSON objects. */
   floors: Readonly<Record<string, readonly Record<string, string | null>[]>>;
-  /** Data in the database that no import copies, by name: other schemas' tables, materialized views, unknown sequences, large objects. */
-  notCopied: readonly string[];
+  leftOut: readonly LeftOut[];
+}
+
+/**
+ * Data in the database that the import does not copy. `excluded`: a table of a brain, or some of its rows, left out on purpose.
+ * `unsupported`: data no import can copy, such as another schema's table, a materialized view or a large object.
+ */
+export interface LeftOut {
+  name: string;
+  state: 'excluded' | 'unsupported';
+  reason: string;
+  /** Null when nobody counted them. */
+  rows: number | null;
 }
 
 export interface ImportState {

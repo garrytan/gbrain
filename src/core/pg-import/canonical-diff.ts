@@ -4,7 +4,7 @@
  * values, and a key only when it is made of integers: the report can leave the machine the brain is on.
  */
 import { createHash } from 'node:crypto';
-import { describeKey, encodeKey, type ImportRelation, type RowValues } from './import-destination.ts';
+import { describeKey, encodeKey, type ImportRelation, type LeftOut, type RowValues } from './import-destination.ts';
 import type { ImportBundle } from './import-bundle.ts';
 import { IMPORT_MANIFEST } from './pg17-manifest.ts';
 
@@ -16,8 +16,8 @@ export interface DiffSide {
   rows(relation: string): AsyncIterable<{ key: readonly string[]; values: RowValues }> | Iterable<{ key: readonly string[]; values: RowValues }>;
   /** Whether this side knows that the row was deleted. */
   wasDeleted?(relation: string, key: readonly string[]): boolean;
-  /** Data next to these relations that no import copies, by name. */
-  notCopied?: readonly string[];
+  /** Data next to these relations that an import does not copy. */
+  leftOut?: readonly LeftOut[];
 }
 
 export type DifferenceKind =
@@ -36,16 +36,16 @@ export interface Difference {
 }
 export interface DiffReport {
   /**
-   * `copied_rows_same`: every row matches, but `notCopied` names data the import leaves out, which someone has to move by hand.
-   * `nothing_compared`: neither side had a row, which proves nothing.
+   * `same`: every row matches and nothing was left out. `incomplete`: every compared row matches, but `leftOut` names data that
+   * was not compared; an import of a brain always leaves tables out. `nothing_compared`: neither side had a row, which proves nothing.
    */
-  verdict: 'same' | 'copied_rows_same' | 'different' | 'nothing_compared';
+  verdict: 'same' | 'incomplete' | 'different' | 'nothing_compared';
   engines: { expected: string; actual: string };
   rows: number;
-  /** Relations compared in full, with a digest over every key and value. */
-  relations: { relation: string; rows: number; sha256: string }[];
-  /** What either side names as not copied. */
-  notCopied: string[];
+  /** Relations compared in full, with a digest over every key and value. `empty`: copied, and neither side has a row. */
+  relations: { relation: string; state: 'copied' | 'empty'; rows: number; sha256: string }[];
+  /** What either side names as left out. Rows are the expected side's count where both have one. */
+  leftOut: LeftOut[];
   first?: Difference;
 }
 
@@ -95,7 +95,7 @@ function compareValues(relation: ImportRelation, expected: RowValues, actual: Ro
 
 /** Stops at the first difference, in relation, key and column order. */
 export async function canonicalDiff(expected: DiffSide, actual: DiffSide): Promise<DiffReport> {
-  const report: DiffReport = { verdict: 'different', engines: { expected: expected.engine, actual: actual.engine }, rows: 0, relations: [], notCopied: [...new Set([...expected.notCopied ?? [], ...actual.notCopied ?? []])].sort() };
+  const report: DiffReport = { verdict: 'different', engines: { expected: expected.engine, actual: actual.engine }, rows: 0, relations: [], leftOut: mergeLeftOut(expected.leftOut, actual.leftOut) };
   const [wanted, found] = [expected, actual].map(side => new Map(side.relations.map(r => [r.relation, r]))) as [Map<string, ImportRelation>, Map<string, ImportRelation>];
   for (const relation of [...new Set([...wanted.keys(), ...found.keys()])].sort()) {
     const [want, have] = [wanted.get(relation), found.get(relation)];
@@ -120,13 +120,18 @@ export async function canonicalDiff(expected: DiffSide, actual: DiffSide): Promi
         report.rows++;
         [a, b] = [await left.next(), await right.next()];
       }
-      report.relations.push({ relation, rows, sha256: hash.digest('hex') });
+      report.relations.push({ relation, state: rows ? 'copied' : 'empty', rows, sha256: hash.digest('hex') });
     } finally {
       await left.close();
       await right.close();
     }
   }
-  return { ...report, verdict: !report.rows ? 'nothing_compared' : report.notCopied.length ? 'copied_rows_same' : 'same' };
+  return { ...report, verdict: !report.rows ? 'nothing_compared' : report.leftOut.length ? 'incomplete' : 'same' };
+}
+
+function mergeLeftOut(expected: readonly LeftOut[] = [], actual: readonly LeftOut[] = []): LeftOut[] {
+  const byName = new Map([...actual, ...expected].map(l => [l.name, l]));
+  return [...byName.values()].sort((a, b) => (a.name < b.name ? -1 : 1));
 }
 
 type Rows = ReturnType<DiffSide['rows']>;
@@ -153,6 +158,6 @@ export async function bundleSide(bundle: ImportBundle): Promise<DiffSide> {
   return {
     engine: 'import bundle', relations: state.plan.relations,
     rows: relation => bundle.rows(relation), wasDeleted: (relation, key) => bundle.wasDeleted(relation, key),
-    notCopied: bundle.end()!.notCopied,
+    leftOut: bundle.end()!.leftOut,
   };
 }

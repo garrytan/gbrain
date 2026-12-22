@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { describe, expect, test } from 'bun:test';
 import { bundleSide, canonicalDiff, type DiffSide } from '../src/core/pg-import/canonical-diff.ts';
 import { ImportBundle } from '../src/core/pg-import/import-bundle.ts';
-import { encodeKey, formatLsn, parseLsn, type ImportOp, type ImportRelation } from '../src/core/pg-import/import-destination.ts';
+import { encodeKey, formatLsn, parseLsn, type ImportOp, type ImportRelation, type LeftOut } from '../src/core/pg-import/import-destination.ts';
 import { decodeTransactions, visibleIn } from '../src/core/pg-import/pgoutput.ts';
 
 type Row = (string | null)[];
@@ -91,7 +91,7 @@ describe('canonical diff', () => {
       const left = () => (readFileSync(path, 'latin1').match(/marker-\d+-end/g) ?? []).filter(marker => markers.has(marker)).length;
       await bundle.apply(ops, '0/2');
       const before = left();
-      await bundle.complete({ sequences: [], floors: {}, notCopied: [] });
+      await bundle.complete({ sequences: [], floors: {}, leftOut: [] });
       await bundle.seal();
       expect({ before: before > 0, after: left() }).toEqual({ before: true, after: 0 });
       expect(new Map([...bundle.rows('access_groups')].map(r => [r.key[0]!, r.values[1]!]))).toEqual(new Map(live.map(r => [r.key, r.value])));
@@ -114,7 +114,7 @@ describe('canonical diff', () => {
       await bundle.apply([{ kind: 'reread', relation, key: ['gone-reread'], rows: [{ key: ['gone-reread'], values: ['gone-reread', 'v'] }], snapshot: '3:3:' }], '0/2');
       await bundle.apply(['gone-boundary', 'gone-reread'].map(key => ({ kind: 'delete', relation, key: [key] })), '0/3');
       await expect(bundle.seal()).rejects.toMatchObject({ code: 'bundle_invalid' });
-      await bundle.complete({ sequences: [], floors: {}, notCopied: [] });
+      await bundle.complete({ sequences: [], floors: {}, leftOut: [] });
       await bundle.seal();
       expect(readFileSync(path, 'latin1')).not.toContain('gone-');
       bundle.close();
@@ -144,7 +144,7 @@ describe('canonical diff', () => {
       await bundle.begin({ source: { systemIdentifier: '1', database: 'd', brainId: 'b', schemaVersion: 1, serverVersion: 170000 }, slot: 's', publication: 's', relations: [GROUPS] });
       await bundle.opened('0/1');
       await bundle.writeBase('access_groups', [{ key: ['a'], values: ['a', 'x'.repeat(100_000)] }], { through: null, snapshot: '1:1:' });
-      await bundle.complete({ sequences: [], floors: {}, notCopied: [] });
+      await bundle.complete({ sequences: [], floors: {}, leftOut: [] });
       const refused = await bundle.seal(() => 1000).catch(e => e as Error & { code: string });
       expect(refused).toMatchObject({ code: 'disk_full' });
       const [, needed, missing] = /needs (\d+) bytes free in \S+, (\d+) more than there are/.exec(refused!.message)!;
@@ -167,7 +167,7 @@ describe('canonical diff', () => {
       await bundle.opened('0/1');
       await bundle.writeBase('access_groups', keys.map(key => ({ key, values: [key[0]!, 'x'.repeat(50_000)] })), { through: null, snapshot: '1:1:' });
       await bundle.apply(keys.slice(10).map(key => ({ kind: 'delete' as const, relation: 'access_groups', key })), '0/2');
-      await bundle.complete({ sequences: [], floors: {}, notCopied: [] });
+      await bundle.complete({ sequences: [], floors: {}, leftOut: [] });
       const [full, refused] = [statSync(path).size, await bundle.seal(() => 0).catch(e => e as Error)];
       const needed = Number(/needs (\d+) bytes free/.exec(refused!.message)![1]);
       await bundle.seal();
@@ -179,11 +179,18 @@ describe('canonical diff', () => {
     }
   });
 
-  test('equal rows are not called the same when either side names data that is not copied', async () => {
-    for (const [expected, actual] of [[['table other.t'], undefined], [undefined, ['table other.t']]] as const) {
-      const { verdict, notCopied } = await canonicalDiff(side(base(), { notCopied: expected }), side(base(), { notCopied: actual }));
-      expect({ verdict, notCopied }).toEqual({ verdict: 'copied_rows_same', notCopied: ['table other.t'] });
-    }
+  test('equal rows are not called the same when either side leaves data out, and a table without rows is named as empty', async () => {
+    const left = (name: string, rows: number | null): LeftOut => ({ name, state: 'excluded', reason: 'r', rows });
+    const compared = async (expected?: LeftOut[], actual?: LeftOut[]) => {
+      const { verdict, leftOut } = await canonicalDiff(side(base(), { leftOut: expected }), side(base(), { leftOut: actual }));
+      return { verdict, leftOut };
+    };
+    expect(await compared()).toEqual({ verdict: 'same', leftOut: [] });
+    for (const sides of [[[left('t', 0)], undefined], [undefined, [left('t', 0)]]]) expect(await compared(...sides)).toEqual({ verdict: 'incomplete', leftOut: [left('t', 0)] });
+    expect(await compared([left('t', 2)], [left('t', 1), left('s', null)])).toEqual({ verdict: 'incomplete', leftOut: [left('s', null), left('t', 2)] });
+    const empty = { ...base(), access_groups: [] };
+    expect((await canonicalDiff(side(empty), side(empty))).relations.map(r => [r.relation, r.state])).toEqual([['access_groups', 'empty'], ['content_chunks', 'copied'], ['pages', 'copied']]);
+    expect(await canonicalDiff(side({}, { leftOut: [left('t', 3)] }), side({}))).toMatchObject({ verdict: 'nothing_compared', leftOut: [left('t', 3)] });
   });
 
   test('two empty sides prove nothing', async () => {
