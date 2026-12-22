@@ -12,7 +12,7 @@
 import { randomBytes } from 'node:crypto';
 import { OperationError } from '../ops/contract.ts';
 import type { ConnectorFetch } from '../connectors/client.ts';
-import { directFetch } from './direct-fetch.ts';
+import { directFetch, HelperNotOursError } from './direct-fetch.ts';
 import { readBounded } from './helper-client.ts';
 
 export const ATTACHMENT_TRUST = 'external_untrusted';
@@ -63,11 +63,12 @@ export interface AttachmentHelperOpts {
 
 export interface AttachmentTarget { threadId: string; messageId: string }
 
-const notRunning = (port: number | null) => new OperationError('apple_helper_not_running',
+const notRunning = (port: number | null, isOurs = true) => new OperationError('apple_helper_not_running',
   port === null ? 'GBrain Helper is not set up for this brain: config apple.helper.port is not set. No attachment was read.'
-    : `Nothing answered on 127.0.0.1:${port}, so GBrain Helper is stopped or not installed on this Mac. No attachment was read.`,
+    : isOurs ? `Nothing answered on 127.0.0.1:${port}, so GBrain Helper is stopped or not installed on this Mac. No attachment was read.`
+      : `GBrain Helper is not running for the current macOS user on 127.0.0.1:${port}, so nothing was sent. No attachment was read.`,
   port === null ? 'On the Mac that holds the messages, install GBrain Helper with apple/helper/scripts/install.sh, then run: gbrain config set apple.helper.port <its port>'
-    : 'Start GBrain Helper on this Mac and check that gbrain config get apple.helper.port names its port, then run the same command again.',
+    : 'Start GBrain Helper on this Mac as the user who runs gbrain, and check that gbrain config get apple.helper.port names its port, then run the same command again.',
   `${DOCS}#apple_helper_not_running`);
 
 const unauthorized = (why: string) => new OperationError('apple_helper_unauthorized', `${why} No attachment was read.`,
@@ -119,9 +120,9 @@ export function attachmentHelper(opts: AttachmentHelperOpts) {
       res = await fetchImpl(`http://127.0.0.1:${port}${path}?${new URLSearchParams(params)}`, {
         method: 'GET', headers: { authorization: `Bearer ${token}`, accept: 'application/json' }, redirect: 'manual', signal });
       raw = await readBounded(res, path);
-    } catch {
+    } catch (error) {
       if (signal.aborted) return { status: 504, body: { code: 'attachment_timeout', detail: 'GBrain Helper did not answer in time.' } };
-      throw notRunning(port);
+      throw notRunning(port, !(error instanceof HelperNotOursError));
     }
     let body: unknown;
     try { body = JSON.parse(raw); } catch { body = null; }
