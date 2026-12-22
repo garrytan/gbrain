@@ -45,9 +45,10 @@ export interface InputTruncated {
    * format over its whole text yet no message parsed under it; the run changed nothing. `detection_ambiguous`, no format is
    * detected over a segmented conversation page yet the formats in `grammars` parse messages in it: the page is held, nothing
    * extracted or collected, until it changes or the operator chooses its format. `grammar_chosen`, the operator's format
-   * (`gbrain extract-conversation-facts --grammar`) for page version `version_token`; not a truncation.
+   * (`gbrain extract-conversation-facts --grammar`) for page version `version_token`; not a truncation. `middle`, a connector
+   * page over the full-read limit was read at both ends only. `unread`, a connector page was edited and its new text is not read yet.
    */
-  kind: 'head' | 'tail_window' | 'skipped_too_large' | 'no_messages' | 'detection_ambiguous' | 'grammar_chosen';
+  kind: 'head' | 'tail_window' | 'skipped_too_large' | 'no_messages' | 'detection_ambiguous' | 'grammar_chosen' | 'middle' | 'unread';
   pipeline: ExtractionPipeline;
   /** Characters the extractor read (0 for a skipped page). */
   processed_chars: number;
@@ -71,6 +72,8 @@ export interface InputTruncated {
   grammar?: string | null;
   /** PR 4 (Wave B incremental derivation, transcripts): `grammar_chosen`, `detection_ambiguous`: the page version the choice or the hold is for. */
   version_token?: string;
+  /** `unread`: the newest fact when the page was edited; the page's facts up to it came from the text before the edit. */
+  facts_through?: number;
 }
 
 export interface StoredWatermark { pipelineVersion: number; bytes: number; sha256: string }
@@ -101,15 +104,17 @@ function newestWindow(text: string, cap: number): string {
 /**
  * Decide what one extraction reads. `emptyTail` says what a matching
  * watermark with nothing appended means: `skip` (nothing new to extract) or
- * `head` (the caller re-reads on purpose, e.g. after the cap rose).
+ * `head` (the caller re-reads on purpose, e.g. after the cap rose). `appendOnly`
+ * reads only the appended text of a body under the cap too.
  */
 export function planExtraction(body: string, stored: StoredWatermark | null,
-  opts: { cap: number; pipeline: ExtractionPipeline; emptyTail: 'skip' | 'head' }): ExtractionPlan {
+  opts: { cap: number; pipeline: ExtractionPipeline; emptyTail: 'skip' | 'head'; appendOnly?: boolean }): ExtractionPlan {
   const { cap, pipeline } = opts;
   const buf = Buffer.from(body, 'utf8');
   const next = { bytes: buf.length, sha256: sha256(buf) };
-  if (body.length <= cap) return { pipeline, mode: 'full', text: body, truncated: null, next };
-  const head = (reason: HeadFallbackReason): ExtractionPlan => ({ pipeline, mode: 'head', text: truncateUtf8(body, cap), next,
+  const full: ExtractionPlan = { pipeline, mode: 'full', text: body, truncated: null, next };
+  if (body.length <= cap && !opts.appendOnly) return full;
+  const head = (reason: HeadFallbackReason): ExtractionPlan => body.length <= cap ? full : ({ pipeline, mode: 'head', text: truncateUtf8(body, cap), next,
     truncated: { kind: 'head', pipeline, processed_chars: Math.min(cap, body.length), total_chars: body.length, reason } });
   if (!stored) return head('no_watermark');
   if (stored.pipelineVersion !== EXTRACTION_PIPELINE_VERSION[pipeline]) return head('version_changed');
@@ -255,6 +260,31 @@ export async function commitExtractionPlan(
     warnStorageOnce('store the extraction watermark', error);
     return false;
   }
+}
+
+/** A connector page was edited: none of its text counts as read, and the facts it has so far came from the earlier text. */
+export async function markPageUnread(db: BrainEngine, pageId: number, sourceId: string): Promise<void> {
+  await db.executeRaw(`INSERT INTO page_extraction_state (page_id, pipeline, pipeline_version, watermark_bytes, watermark_sha256, input_truncated, updated_at)
+    SELECT $1, 'facts_backstop', $2, 0, $3, jsonb_build_object('kind', 'unread', 'pipeline', 'facts_backstop', 'processed_chars', 0, 'facts_through', COALESCE(max(id), 0)), now() FROM facts WHERE source_id=$4
+    ON CONFLICT (page_id, pipeline) DO UPDATE SET pipeline_version = GREATEST(page_extraction_state.pipeline_version, EXCLUDED.pipeline_version),
+      watermark_bytes = EXCLUDED.watermark_bytes, watermark_sha256 = EXCLUDED.watermark_sha256, input_truncated = EXCLUDED.input_truncated, updated_at = now()`,
+  [pageId, EXTRACTION_PIPELINE_VERSION.facts_backstop, sha256(Buffer.alloc(0)), sourceId]);
+}
+
+export async function readUnreadMark(engine: BrainEngine, sourceId: string, slug: string): Promise<{ pageId: number; segmented: boolean; factsThrough: number } | null> {
+  const [row] = await engine.executeRaw<{ id: number; segmented: boolean; through: string }>(`SELECT p.id, p.body_storage = 'segmented' AS segmented, s.input_truncated->>'facts_through' AS through
+    FROM pages p JOIN page_extraction_state s ON s.page_id = p.id AND s.pipeline = 'facts_backstop'
+    WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL AND s.input_truncated->>'kind' = 'unread'`, [sourceId, slug]);
+  return row ? { pageId: Number(row.id), segmented: row.segmented === true, factsThrough: Number(row.through) } : null;
+}
+
+/** Items were added inside the text already read: reading starts again at the line where `after` first differs from `before`. */
+export async function rewindWatermark(db: BrainEngine, pageId: number, before: string, after: string): Promise<void> {
+  let same = 0;
+  while (same < before.length && before[same] === after[same]) same++;
+  const kept = Buffer.from(after.slice(0, after.lastIndexOf('\n', same - 1) + 1), 'utf8');
+  await db.executeRaw(`UPDATE page_extraction_state SET watermark_bytes=$2, watermark_sha256=$3, updated_at=now()
+    WHERE page_id=$1 AND pipeline='facts_backstop' AND watermark_bytes > $2`, [pageId, kept.length, sha256(kept)]);
 }
 
 /** Record (receipt) or clear (null) the partial-input receipt of a pipeline that keeps no watermark: the conversation-facts size skip. */

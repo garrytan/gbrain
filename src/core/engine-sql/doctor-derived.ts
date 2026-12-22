@@ -566,7 +566,7 @@ export function listAmbiguousExtractionInputs(raw: EngineRawRead): Promise<Ambig
 
 const EXTRACTION_RECEIPTS_SQL = `WITH receipts AS (
          SELECT s.page_id, s.pipeline, COALESCE(s.input_truncated->>'kind', 'unknown') AS kind, s.updated_at, NULL::text AS detail
-           FROM page_extraction_state s WHERE s.input_truncated IS NOT NULL AND COALESCE(s.input_truncated->>'kind', '') NOT IN ('detection_ambiguous', 'grammar_chosen')
+           FROM page_extraction_state s WHERE s.input_truncated IS NOT NULL AND COALESCE(s.input_truncated->>'kind', '') NOT IN ('detection_ambiguous', 'grammar_chosen', 'unread')
          UNION ALL
          SELECT d.page_id, d.pipeline, CASE WHEN d.receipt->>'reason' = 'purge_sweep_pending' THEN 'purge_sweep_pending' ELSE COALESCE(d.receipt->>'kind', 'unknown') END AS kind,
                 max(d.updated_at) AS updated_at,

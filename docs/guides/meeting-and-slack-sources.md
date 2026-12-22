@@ -118,10 +118,12 @@ or an attendee's) becomes a private page. A meeting the provider is still
 processing (no summary yet) is re-checked on every sync and published once
 its summary arrives, or after 48 hours without one.
 
-When a meeting changes upstream, its page is updated and the facts extracted
-from the old version are retired (struck where they are fenced, and expired
-in the database). When a meeting inside the lookback window is deleted
-upstream, its page is deleted and its facts are retired the same way.
+When a meeting changes upstream, its page is updated. A transcript that only
+gained lines keeps the facts already extracted. Any other change retires the
+page's facts during that sync (struck where they are fenced, and expired in the
+database), and the meeting is read again from its start; see [What an edit does
+to facts](#what-an-edit-does-to-facts). When a meeting inside the lookback window
+is deleted upstream, its page is deleted and its facts are retired the same way.
 
 ## Slack channels
 
@@ -218,22 +220,41 @@ summaries, so it cannot plant facts tables, citations, timeline rows or speaker
 lines.
 
 A day whose messages changed (an edit, a deletion, a new thread reply inside the
-lookback) is rebuilt whole. One fact extraction reads up to 8,000 characters.
-When messages or replies were only added to a day longer than that, its facts
-stay, and new messages at the end are read on their own, so the start of the day
-is not sent to the model again. Otherwise the facts extracted from the old page
-are retired and the next extraction reads the day's first 8,000 characters. A
-day emptied upstream is deleted and its facts are retired. Renaming a channel
-changes the title of pages rebuilt after the rename, never their path.
+lookback) is rebuilt whole. New messages and replies never retire a fact, and only
+the text from the first new line on is read, so the start of the day is not sent to
+the model again. That read takes at most 8,000 characters: when more follows the
+first new line, it reads the newest 8,000, and a day first imported longer than that
+is read at its start only. `gbrain extract-conversation-facts --slug <slug>` reads
+every part of one day, with paid model calls. A day emptied upstream is deleted and its facts are retired.
+Renaming a channel changes the title of pages rebuilt after the rename, never their
+path.
 
-Limits of a rebuilt day:
+### What an edit does to facts
 
-- On a managed brain (the default), a fact that is not filed on a page stays in
-  recall after its message is edited or deleted (#13133).
-- On a day longer than 8,000 characters, an edit or a deletion retires the facts
-  of the whole day, and only the first 8,000 characters are read again.
-- On a day larger than 1 MiB, facts stay after every change, so the fact of an
-  edited or deleted message can stay in recall.
+When a message is edited or deleted, or the channel becomes private, the sync
+retires every fact extracted from that day, including facts filed on no page, and
+the day is queued to be read again. What is still said comes back with that read.
+Until it has run, the day has no facts. Several edits in one sync cause one read. A
+read that began before the edit is thrown away. Facts you saved with `remember` are
+never touched.
+
+A failed read is retried. When the retries stop, `gbrain doctor` names the day and
+the command that reads it again, `gbrain jobs retry <id>`.
+
+Text the new read does not cover keeps no facts, and the sync output says so:
+
+- **Extraction is off** (`--no-extract` or `facts.extraction_enabled`), or more than
+  50 pages changed in the run: the old facts are retired and the day is not read in
+  that run.
+- **Days over 128,000 characters:** the first 8,000 characters and the newest 15
+  parts of that size are read (at most 16 model calls); the middle is not.
+- **Days over 1 MiB, managed brain:** facts of parts that did not change stay. The
+  changed parts are read, newest first, up to the page's spending limit
+  (`derive.max_usd_per_page`, $2 by default over the page's life). An edit that makes
+  a message longer or shorter can move the parts after it, and those are read again
+  too.
+- **Days over 1 MiB, unmanaged brain:** such pages are not read for facts, so an edit
+  leaves the day without any.
 
 Coverage limit: a reply to a thread that started before the lookback window is
 not imported unless it was also sent to the channel. Raise `--lookback-days`

@@ -29,7 +29,8 @@
  * with each format's count): nothing was extracted or collected there until the operator chooses the format with
  * gbrain extract-conversation-facts --slug <slug> --grammar <format|none> (preview with --dry-run). Such a page's
  * receipts are listed there, not here, so a stale window receipt never offers a spend cap for it; an operator choice
- * (`grammar_chosen`) is not a truncation and is not listed.
+ * (`grammar_chosen`) is not a truncation and is not listed, nor is an edited connector page that waits to be read again
+ * (`unread`): facts_extraction_health names its job when that has failed.
  */
 import type { Check } from '../../doctor.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
@@ -55,6 +56,7 @@ const NO_MESSAGES = 'no_messages';
 const NO_MESSAGES_REMEDY = 'the page reads as a transcript format over its whole text, yet no message parsed under that format (a conversation parser fault), so the last run changed nothing and kept its facts; rerunning repeats this, so report it with gbrain doctor --json and the page\'s format (a page that is not a transcript settles as non-extractable instead)';
 const AMBIGUOUS = 'detection_ambiguous';
 const CHOSEN = 'grammar_chosen';
+const UNREAD = 'unread';
 const remedy = (g: ReceiptGroup): string | null => g.kind === PURGE_SWEEP ? PURGE_SWEEP_REMEDY : g.kind === UNREAD_WINDOWS ? UNREAD_REMEDY : g.kind === FAILED_WINDOWS ? FAILED_REMEDY
   : g.kind === NO_MESSAGES ? NO_MESSAGES_REMEDY : REMEDY[g.pipeline] ?? null;
 
@@ -93,7 +95,7 @@ async function runExtractionInputTruncatedCheck(ctx: DoctorContext): Promise<Che
     const rows = await connectedEngine(ctx).executeRaw<{ pipeline: string; kind: string; pages: number; samples: string[] }>(
       `WITH receipts AS (
          SELECT s.page_id, s.pipeline, COALESCE(s.input_truncated->>'kind', 'unknown') AS kind, s.updated_at, NULL::text AS detail
-           FROM page_extraction_state s WHERE s.input_truncated IS NOT NULL AND COALESCE(s.input_truncated->>'kind', '') NOT IN ('${AMBIGUOUS}', '${CHOSEN}')
+           FROM page_extraction_state s WHERE s.input_truncated IS NOT NULL AND COALESCE(s.input_truncated->>'kind', '') NOT IN ('${AMBIGUOUS}', '${CHOSEN}', '${UNREAD}')
          UNION ALL
          SELECT d.page_id, d.pipeline, CASE WHEN d.receipt->>'reason' = '${PURGE_SWEEP}' THEN '${PURGE_SWEEP}' ELSE COALESCE(d.receipt->>'kind', 'unknown') END AS kind,
                 max(d.updated_at) AS updated_at,

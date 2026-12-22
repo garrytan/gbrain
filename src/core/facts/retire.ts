@@ -1,6 +1,8 @@
 /**
  * Retire the facts extracted from a connector page whose source item changed
- * or was deleted upstream (D5, autoplan T1/T21). Selection is by provenance:
+ * or was deleted upstream (D5, autoplan T1/T21). New items never retire
+ * a fact; an edit or a deletion inside a page retires every fact the page had
+ * and has the page read again (#13133). Selection is by provenance:
  * active facts in the source whose session is the page's extraction session or
  * whose context names the page. Each is expired with `valid_until` at the run
  * time and struck where it is fenced — on an entity page or the connector page
@@ -11,52 +13,84 @@
  *    brains): the existing fence-strike path, `forgetFactInFence` in its
  *    retirement mode, which strikes the fence file and row or expires a
  *    fence-less row in the database;
- *  - managed brains: each affected fenced page is re-published through the
- *    coordinator with its rows struck (one page write per page, revision
- *    checked), so the door commits the strike before the database changes.
+ *  - managed brains: one coordinated retire_connector_facts request per page
+ *    that holds the facts, and one for the facts filed on no page.
  */
 import type { BrainEngine } from '../engine.ts';
-import type { OperationContext } from '../ops/contract.ts';
+import type { Page } from '../types.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 
 export interface RetireFactsResult { retired: number; pages: string[]; failed: number }
+
+/** The source column of every fact a connector page's extraction writes. */
+const CONNECTOR_FACT_SOURCE = 'sync:import';
 
 /** The backstop session id a connector page's facts are extracted under. */
 export const connectorFactsSession = (sourceId: string, slug: string) => `connector:${sourceId}:${slug}`;
 
 /**
- * Before a page that grows by whole items is published as `markdown`: whether the facts of its stored text stay. They do
- * when items were only added (`onlyGrew`) and the page is longer than one extraction reads, so the coming extraction
- * reads the added text alone (extraction-watermark.ts), and on a page stored in segments, whose unchanged windows are
- * never read twice (backstop-segments.ts). Any other change retires them after the publication; the watermark is dropped
- * here, before that publication queues the extraction, so the page is read from its start even when it still begins as it did.
+ * Whether an update left the text an extraction already read as it was: a day that only gained whole items (`onlyGrew`),
+ * or a page that only gained lines at its end.
  */
-export async function factsOutliveUpdate(engine: BrainEngine, input: { sourceId: string; slug: string; relPath: string; markdown: string; managed: boolean; onlyGrew: (before: string, after: string) => boolean }): Promise<boolean> {
-  const [{ MAX_TURN_TEXT_CHARS }, { stripProtectedFencesForLlmExtraction }, { parseMarkdown }, { readPageWatermark, setExtractionReceipt }] = await Promise.all([
-    import('./extract.ts'), import('./durable-coverage.ts'), import('../markdown.ts'), import('../extraction-watermark.ts')]);
-  const stored = await engine.getPage(input.slug, { sourceId: input.sourceId });
-  if (!stored) return false;
-  const incoming = parseMarkdown(input.markdown, input.relPath);
-  const visibility = stored.frontmatter?.visibility;
-  const sameReaders = visibility === incoming.frontmatter.visibility || (input.managed && visibility === 'private'); // a managed brain keeps a private page private
-  if (isSegmentedPage(stored)) return sameReaders;
-  const before = stripProtectedFencesForLlmExtraction(stored.compiled_truth);
-  const after = stripProtectedFencesForLlmExtraction(incoming.compiled_truth);
-  if (sameReaders && after.length > MAX_TURN_TEXT_CHARS && input.onlyGrew(before, after)) return true;
-  if (!sameReaders || before.trim() !== after.trim()) {
-    const { pageId } = await readPageWatermark(engine, input.sourceId, input.slug, 'facts_backstop');
-    if (pageId !== null) await setExtractionReceipt(engine, pageId, 'facts_backstop', null);
+function onlyAdded(before: string, after: string, onlyGrew?: ConnectorUpdate['onlyGrew']): boolean {
+  if (before.trim() === after.trim()) return true;
+  return onlyGrew ? onlyGrew(before, after) : after.startsWith(before) && after[before.length] === '\n';
+}
+
+export interface ConnectorUpdate {
+  sourceId: string;
+  /** The stored page the update replaced. */
+  before: Pick<Page, 'id' | 'compiled_truth' | 'body_storage'>;
+  after: string;
+  onlyGrew?: (before: string, after: string) => boolean;
+  /** Who may read the page changed: its facts were written for its earlier readers. */
+  readersChanged?: boolean;
+}
+
+/**
+ * Records what an accepted update of a connector page means for its facts, in the transaction that queues the page's
+ * extraction. An edit or a deletion marks the page unread: the facts it had are retired (retireRewrittenPage) and the
+ * extraction reads its text again. New items never retire a fact; one placed inside the text already read moves the
+ * extraction's start back to it. Returns whether the page was marked.
+ */
+export async function recordConnectorUpdate(db: BrainEngine, update: ConnectorUpdate): Promise<boolean> {
+  const { before, sourceId } = update;
+  const pageId = Number(before.id);
+  const [{ stripProtectedFencesForLlmExtraction: strip }, { markPageUnread, rewindWatermark }] = await Promise.all([import('./durable-coverage.ts'), import('../extraction-watermark.ts')]);
+  const old = strip(before.compiled_truth), text = strip(update.after);
+  if (update.readersChanged || !onlyAdded(old, text, update.onlyGrew)) {
+    await markPageUnread(db, pageId, sourceId);
+    return true;
   }
+  if (!isSegmentedPage(before) && !text.startsWith(old.trimEnd())) await rewindWatermark(db, pageId, old, text);
   return false;
 }
 
-interface FactRow { id: number; row_num: number | null; source_markdown_slug: string | null; entity_slug: string | null }
+/**
+ * Retires the facts a page had before its last edit. The sync runs it right after the publication and the extraction
+ * runs it before it reads, so a stop in between leaves nothing behind; facts written since the edit are never touched.
+ */
+export async function retireRewrittenPage(engine: BrainEngine, sourceId: string, slug: string, reason = 'changed upstream'): Promise<RetireFactsResult> {
+  const { readUnreadMark } = await import('../extraction-watermark.ts');
+  const mark = await readUnreadMark(engine, sourceId, slug);
+  if (!mark) return { retired: 0, pages: [], failed: 0 };
+  const keep = mark.segmented ? await (await import('./backstop-segments.ts')).supportedSegmentFacts(engine, mark.pageId) : [];
+  const { readManagedMode } = await import('../persistence/managed-mode.ts');
+  return retireFactsFromPage(engine, { sourceId, slug, reason, managed: await readManagedMode(engine), keep, through: mark.factsThrough });
+}
 
-export async function retireFactsFromPage(engine: BrainEngine, input: { sourceId: string; slug: string; reason: string; managed: boolean; ctx?: OperationContext }): Promise<RetireFactsResult> {
-  const pattern = `${input.slug.replace(/[\\%_]/g, m => `\\${m}`)} %`;
-  const rows = await engine.executeRaw<FactRow>(`SELECT id,row_num,source_markdown_slug,entity_slug FROM facts
-    WHERE source_id=$1 AND expired_at IS NULL AND (source_session=$2 OR context=$3 OR context LIKE $4)
-    ORDER BY id`, [input.sourceId, connectorFactsSession(input.sourceId, input.slug), input.slug, pattern]);
+interface FactRow { id: number; row_num: number | null; source_markdown_slug: string | null; source: string }
+
+/** The active facts an extraction of the page wrote. Facts saved any other way (remember) carry another source. */
+async function pageFacts(engine: BrainEngine, sourceId: string, slug: string, keep: readonly number[] = [], through: number | null = null): Promise<FactRow[]> {
+  const pattern = `${slug.replace(/[\\%_]/g, m => `\\${m}`)} %`;
+  return engine.executeRaw<FactRow>(`SELECT id,row_num,source_markdown_slug,source FROM facts
+    WHERE source_id=$1 AND expired_at IS NULL AND (source_session=$2 OR (source=$5 AND (context=$3 OR context LIKE $4))) AND NOT (id = ANY($6::int[])) AND ($7::bigint IS NULL OR id <= $7)
+    ORDER BY id`, [sourceId, connectorFactsSession(sourceId, slug), slug, pattern, CONNECTOR_FACT_SOURCE, [...keep], through]);
+}
+
+export async function retireFactsFromPage(engine: BrainEngine, input: { sourceId: string; slug: string; reason: string; managed: boolean; keep?: readonly number[]; through?: number; only?: readonly number[] }): Promise<RetireFactsResult> {
+  const rows = (await pageFacts(engine, input.sourceId, input.slug, input.keep, input.through)).filter(row => !input.only || input.only.includes(Number(row.id)));
   const result: RetireFactsResult = { retired: 0, pages: [], failed: 0 };
   if (!rows.length) return result;
   if (!input.managed) {
@@ -69,33 +103,22 @@ export async function retireFactsFromPage(engine: BrainEngine, input: { sourceId
     }
     return result;
   }
-  const byPage = new Map<string, number[]>();
+  const { retireConnectorFacts } = await import('../persistence/connector-fact-retirement.ts');
+  const groups = new Map<string, { page: string | null; source: string; ids: number[] }>();
   for (const row of rows) {
-    if (row.row_num === null || !row.source_markdown_slug) { result.failed++; continue; }
-    byPage.set(row.source_markdown_slug, [...byPage.get(row.source_markdown_slug) ?? [], Number(row.row_num)]);
+    const page = row.row_num === null ? null : row.source_markdown_slug;
+    const key = JSON.stringify([page, row.source]);
+    const group = groups.get(key) ?? { page, source: row.source, ids: [] };
+    group.ids.push(Number(row.id));
+    groups.set(key, group);
   }
-  const [{ strikeFenceRow, retiredFact }, { serializePageToMarkdown }, { submitPageMutation }] = await Promise.all([
-    import('./forget.ts'), import('../markdown.ts'), import('../persistence/page-mutations.ts')]);
-  const today = new Date().toISOString().slice(0, 10);
-  const ctx = input.ctx ?? { engine, config: { engine: engine.kind }, remote: false, dryRun: false, sourceId: input.sourceId,
-    logger: { info: () => {}, warn: () => {}, error: () => {} } } as unknown as OperationContext;
-  for (const [slug, rowNums] of byPage) {
-    const snapshot = await engine.readPageSnapshot(slug, { sourceId: input.sourceId });
-    if (!snapshot || isSegmentedPage(snapshot.page)) { result.failed += rowNums.length; continue; }
-    let body = snapshot.page.compiled_truth ?? '';
-    let struck = 0;
-    for (const rowNum of rowNums) {
-      const next = strikeFenceRow(body, rowNum, fact => retiredFact(fact, today, input.reason));
-      if (next === null) continue;
-      body = next;
-      struck++;
-    }
-    result.failed += rowNums.length - struck;
-    if (!struck) continue;
-    await submitPageMutation(ctx, { operation: 'put_page', params: { slug, source_id: input.sourceId,
-      content: serializePageToMarkdown({ ...snapshot.page, compiled_truth: body }, snapshot.tags), expected_revision: snapshot.revision } });
-    result.retired += struck;
-    result.pages.push(slug);
+  for (const { page, source, ids } of groups.values()) {
+    const out = await retireConnectorFacts(engine, input.sourceId, page ?? input.slug,
+      { factSource: source, factIds: ids, note: `retired: ${input.reason}`, ...(page === null ? { unfiled: true } : {}) });
+    const retired = Number(out.facts_retired ?? 0);
+    result.retired += retired;
+    result.failed += ids.length - retired;
+    if (page !== null && retired) result.pages.push(page);
   }
   return result;
 }

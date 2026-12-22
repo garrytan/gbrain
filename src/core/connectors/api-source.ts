@@ -31,7 +31,7 @@ import { atomicWriteFileSync } from '../atomic-write.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
 import { slugifyPath } from '../sync.ts';
 import { assertInlineBody, isSegmentedPage } from '../page-body/page-shape.ts';
-import { connectorFactsSession, factsOutliveUpdate, retireFactsFromPage } from '../facts/retire.ts';
+import { connectorFactsSession, recordConnectorUpdate, retireFactsFromPage, retireRewrittenPage } from '../facts/retire.ts';
 import { sameContentAnyKeyOrder } from '../page-state/import-guard.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from '../persistence/content-author-schema.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
@@ -41,6 +41,8 @@ import { protectedRegions } from '../fence-scan.ts';
 import { literalPathspecs } from '../git-env.ts';
 import { folderRestricted, isDerivationPrivate } from '../search/private-visibility.ts';
 import { contentHash } from '../utils.ts';
+import { probeDerivedCoverageSchemaSql } from '../engine-sql/derived-coverage.ts';
+import type { Page } from '../types.ts';
 import type { PreparedContentImport } from '../persistence/prepared-import.ts';
 
 export const DAY_MS = 86_400_000;
@@ -119,6 +121,8 @@ export async function gitCheckoutOf(dir: string | null): Promise<string | null> 
 
 export interface PublishSummary {
   added: number; modified: number; deleted: number; chunksCreated: number; embedded: number; pagesAffected: string[]; factsRetired: number;
+  /** Pages edited or partly deleted upstream this run, whose facts were retired to be read again. */
+  rewritten?: string[];
 }
 
 export interface StagedConnectorWrite {
@@ -129,6 +133,7 @@ export interface StagedConnectorWrite {
   created: boolean;
   expectedFileSha: string | null;
   retireReason: string;
+  onlyGrew?: ConnectorPage['onlyGrew'];
   onStage?: (stage: 'committed' | 'imported') => Promise<void> | void;
 }
 
@@ -284,7 +289,7 @@ export interface ConnectorPage {
   privateMessage: string;
   /** Recorded on the retired facts when the page changed. */
   retireReason: string;
-  /** Set for a page that grows by whole items: whether `after` is `before` with items added and none changed (factsOutliveUpdate). */
+  /** Set for a page that grows by whole items: whether `after` is `before` with items added and none changed (recordConnectorUpdate). */
   onlyGrew?: (before: string, after: string) => boolean;
   /** Optional stage callback for staged unmanaged-Git mode. */
   onStage?: (stage: 'committed' | 'imported') => Promise<void> | void;
@@ -370,7 +375,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   const { relPath } = page;
   const slug = slugifyPath(relPath);
   let markdown = page.markdown;
-  const factsStay = page.onlyGrew !== undefined && await factsOutliveUpdate(engine, { sourceId, slug, relPath, markdown, managed: !!managed, onlyGrew: page.onlyGrew });
+  const before = await engine.getPage(slug, { sourceId });
   let status: 'imported' | 'skipped';
   let created: boolean;
   let unchangedContent = false;
@@ -458,7 +463,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
           expectedFileSha = disk?.sha ?? null;
         }
         if (removalIdx >= 0) ctx.stagedGit.removals.splice(removalIdx, 1);
-        const entry: StagedConnectorWrite = { slug, relPath, filePath, markdown, created: !existing, expectedFileSha, retireReason: page.retireReason, onStage: page.onStage };
+        const entry: StagedConnectorWrite = { slug, relPath, filePath, markdown, created: !existing, expectedFileSha, retireReason: page.retireReason, onlyGrew: page.onlyGrew, onStage: page.onStage };
         if (idx >= 0) ctx.stagedGit.writes[idx] = entry;
         else ctx.stagedGit.writes.push(entry);
         return existing ? 'modified' : 'added';
@@ -537,10 +542,21 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   summary.pagesAffected.push(slug);
   if (created) { summary.added++; return 'added'; }
   summary.modified++;
-  if (unchangedContent || factsStay) return 'modified';
-  const retired = await retireFactsFromPage(engine, { sourceId, slug, reason: page.retireReason, managed: !!managed });
-  summary.factsRetired += retired.retired;
+  if (!unchangedContent && before) await settleUpdatedFacts(ctx, { ...page, slug, markdown }, before);
   return 'modified';
+}
+
+/** Retires the facts an edit or a deletion upstream outdated. A managed publication recorded the change itself (connector-sync.ts). */
+async function settleUpdatedFacts(ctx: ConnectorPublishCtx, page: Pick<ConnectorPage, 'relPath' | 'markdown' | 'retireReason' | 'onlyGrew'> & { slug: string }, before: Page): Promise<void> {
+  const { engine, sourceId, summary } = ctx;
+  if (!ctx.managed) {
+    const after = parseMarkdown(page.markdown, page.relPath);
+    await recordConnectorUpdate(engine, { sourceId, before, after: after.compiled_truth, onlyGrew: page.onlyGrew, readersChanged: before.frontmatter?.visibility !== after.frontmatter.visibility });
+  }
+  const { readUnreadMark } = await import('../extraction-watermark.ts');
+  if (!await readUnreadMark(engine, sourceId, page.slug)) return;
+  (summary.rewritten ??= []).push(page.slug);
+  summary.factsRetired += (await retireRewrittenPage(engine, sourceId, page.slug, page.retireReason)).retired;
 }
 
 /**
@@ -620,6 +636,7 @@ export async function flushStagedConnectorGit(
   const { importFromContent } = await import('../import-file.ts');
   for (const w of writes) {
     await w.onStage?.('committed');
+    const before = await ctx.engine.getPage(w.slug, { sourceId: ctx.sourceId });
     const result = await importFromContent(ctx.engine, w.slug, w.markdown, {
       noEmbed: true,
       sourceId: ctx.sourceId,
@@ -636,8 +653,7 @@ export async function flushStagedConnectorGit(
       if (w.created) ctx.summary.added++;
       else {
         ctx.summary.modified++;
-        const retired = await retireFactsFromPage(ctx.engine, { sourceId: ctx.sourceId, slug: w.slug, reason: w.retireReason, managed: false });
-        ctx.summary.factsRetired += retired.retired;
+        if (before) await settleUpdatedFacts(ctx, w, before);
       }
       imported++;
     }
@@ -732,9 +748,40 @@ export async function restoreConnectorPage(engine: BrainEngine, sourceId: string
 /** A connector run queues fact extraction for at most this many pages; the cycle's backfill covers the rest. */
 export const CONNECTOR_FACTS_PAGE_LIMIT = 50;
 
+/** Facts of an edited page that an earlier run could not retire (it stopped, or its publication landed after it). */
+async function retireLeftoverFacts(engine: BrainEngine, sourceId: string): Promise<number> {
+  if (!await probeDerivedCoverageSchemaSql(engine).catch(() => false)) return 0;
+  const rows = await engine.executeRaw<{ slug: string }>(`SELECT p.slug FROM page_extraction_state s JOIN pages p ON p.id = s.page_id AND p.source_id = $1 AND p.deleted_at IS NULL
+    WHERE s.pipeline = 'facts_backstop' AND s.input_truncated->>'kind' = 'unread' AND EXISTS (SELECT 1 FROM facts f WHERE f.source_id = $1 AND f.expired_at IS NULL
+      AND f.source_session = 'connector:' || $1 || ':' || p.slug AND f.id <= (s.input_truncated->>'facts_through')::bigint)`, [sourceId]);
+  let retired = 0;
+  for (const { slug } of rows) retired += (await retireRewrittenPage(engine, sourceId, slug)).retired;
+  return retired;
+}
+
+/** Says which edited pages are not read again in full: what was not read keeps no facts. */
+async function reportUnreadEdits(ctx: Pick<ConnectorPublishCtx, 'engine' | 'sourceId' | 'summary' | 'managed' | 'tag'>, opts: SyncOpts): Promise<void> {
+  const { engine, sourceId, summary, managed } = ctx;
+  const rewritten = summary.rewritten ?? [];
+  if (!rewritten.length) return;
+  const say = (what: string) => process.stderr.write(`[${ctx.tag}] ${sourceId}: ${what}\n`);
+  const [{ isFactsExtractionEnabled }, { FULL_READ_WINDOW_LIMIT, fullReadWindows }] = await Promise.all([import('../facts/extract.ts'), import('../facts/backstop-segments.ts')]);
+  const off = opts.noExtract ? '--no-extract' : !await isFactsExtractionEnabled(engine) ? 'facts.extraction_enabled is off' : null;
+  const past = off ? rewritten : rewritten.filter(slug => managed ? summary.pagesAffected.indexOf(slug) >= CONNECTOR_FACTS_PAGE_LIMIT : summary.pagesAffected.length > CONNECTOR_FACTS_PAGE_LIMIT);
+  if (past.length) say(`${past.length} edited page(s) were not read again (${off ?? `more than ${CONNECTOR_FACTS_PAGE_LIMIT} pages changed`}); the facts they had were removed: ${past.slice(0, 5).join(', ')}`);
+  for (const slug of rewritten.filter(s => !past.includes(s))) {
+    const page = await engine.getPage(slug, { sourceId });
+    if (!page) continue;
+    if (isSegmentedPage(page)) say(managed ? `${slug} was edited and is over 1 MiB: its changed parts are read again up to the page's spending limit (derive.max_usd_per_page), and what is not read keeps no facts`
+      : `${slug} was edited and is over 1 MiB, which is not read for facts; the facts it had were removed`);
+    else if (fullReadWindows(page.compiled_truth).skipped) say(`${slug} was edited and is too long to read again whole: only its first part and its newest ${FULL_READ_WINDOW_LIMIT - 1} parts of 8,000 characters are read, and the middle keeps no facts`);
+  }
+}
+
 /** Facts and embeddings for the pages a run published (the connector path has no sync finalize). */
 export async function afterConnectorPublish(ctx: Pick<ConnectorPublishCtx, 'engine' | 'sourceId' | 'summary' | 'managed' | 'tag'>, opts: SyncOpts): Promise<void> {
   const { engine, sourceId, summary, managed } = ctx;
+  summary.factsRetired += await retireLeftoverFacts(engine, sourceId);
   if (!summary.pagesAffected.length) return;
   const overLimit = summary.pagesAffected.length > CONNECTOR_FACTS_PAGE_LIMIT;
   // #9552: on a managed brain each import's publication queued its own fact extraction (connector-sync.ts).
@@ -759,6 +806,7 @@ export async function afterConnectorPublish(ctx: Pick<ConnectorPublishCtx, 'engi
   } else if (!opts.noExtract && overLimit) {
     process.stderr.write(`[${ctx.tag}] ${summary.pagesAffected.length} pages changed; ${managed ? `facts were queued for the first ${CONNECTOR_FACTS_PAGE_LIMIT}, the rest` : 'facts'} are extracted by the cycle's backfill\n`);
   }
+  await reportUnreadEdits(ctx, opts);
   if (managed || opts.noEmbed || summary.pagesAffected.length > 100) return;
   try {
     const { runEmbedCore } = await import('../../commands/embed.ts');

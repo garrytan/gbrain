@@ -37,6 +37,7 @@
  * commit 13 wires it.
  */
 
+import { createHash } from 'node:crypto';
 import { observationDateFrom, resolveObservationDate, type ObservationDate } from '../ai/date-grounding.ts';
 import { factEventTime } from './event-time.ts';
 import type { BrainEngine, FactAttribution, FactInsertStatus, NewFact } from '../engine.ts';
@@ -66,7 +67,10 @@ import { intentContentOrigin } from '../trust/channel.ts';
 import { readTaintInputs, derivedWriteTrust, recordTaintEdges } from '../trust/taint.ts';
 import { applyGateDecision, derivedGateConfig, derivedGateInput, emptyGateTally, mergeGateTally, type GateTally } from '../trust/derived-gate.ts';
 import { decideFactWrite } from '../write-gate-store.ts';
-import { commitExtractionPlan, planExtraction, readPageWatermark, type InputTruncated } from '../extraction-watermark.ts';
+import { commitExtractionPlan, planExtraction, readPageWatermark, readUnreadMark, type ExtractionPlan, type InputTruncated } from '../extraction-watermark.ts';
+import { connectorFactsSession, retireFactsFromPage } from './retire.ts';
+import { fullReadWindows } from './backstop-segments.ts';
+import { readManagedMode } from '../persistence/managed-mode.ts';
 import { offRulePage } from '../rules/admission.ts';
 import { normalizeSlug } from '../utils.ts';
 
@@ -201,6 +205,8 @@ export interface FactsBackstopCtx {
   strictCoverage?: boolean;
   /** Deterministic per-window identity for managed segmented multi-window extraction. */
   segmentedWindowKey?: string;
+  /** Checked once the model has answered: whether the page still says what it was shown. When not, nothing is written. */
+  stillSaid?: () => Promise<boolean>;
 }
 
 /** Discriminated return shape based on FactsBackstopCtx.mode. */
@@ -221,7 +227,7 @@ export type FactsBackstopResult =
       write_requests?: WriteReceipt[];
       skipped?: 'extraction_disabled' | 'extraction_unavailable' | `eligibility_failed:${string}`;
       /** Set when the LLM extraction step failed non-transport-fatally (see runPipelineWithBody). */
-      skipped_reason?: import('./extract.ts').ExtractFailureReason;
+      skipped_reason?: import('./extract.ts').ExtractFailureReason | 'page_changed';
       /** #5575 B3: rows the write gate flagged, held or rejected (unmanaged path). */
       write_gate?: GateTally;
       /** Entity groups held because the page's facts fence does not parse cleanly (nothing written). */
@@ -257,7 +263,7 @@ interface PipelineInput {
 }
 
 /** One page or turn pipeline run's counts (runPipelineWithBody). */
-interface PipelineResult { inserted: number; duplicate: number; superseded: number; fact_ids: number[]; entity_slugs: string[]; skipped_reason?: import('./extract.ts').ExtractFailureReason; write_gate?: GateTally; fence_refused?: number; would_dedup_same_page?: number; dedup_vetoed?: number; withdrawn_skipped?: number; refused?: ManagedFactsRefusal[]; segmented_stop?: 'cap_reached' | 'purge_sweep_pending' | 'interrupted' | 'skipped'; noop_settled?: boolean }
+interface PipelineResult { inserted: number; duplicate: number; superseded: number; fact_ids: number[]; entity_slugs: string[]; skipped_reason?: import('./extract.ts').ExtractFailureReason | 'page_changed'; write_gate?: GateTally; fence_refused?: number; would_dedup_same_page?: number; dedup_vetoed?: number; withdrawn_skipped?: number; refused?: ManagedFactsRefusal[]; segmented_stop?: 'cap_reached' | 'purge_sweep_pending' | 'interrupted' | 'skipped'; noop_settled?: boolean }
 
 interface ParsedPageInput {
   slug: string;
@@ -475,7 +481,6 @@ export async function runFactsBackstop(
     if (isShortLivedCliProcess()) {
       try {
         const { MinionQueue } = await import('../minions/queue.ts');
-        const { createHash } = await import('node:crypto');
         const minions = new MinionQueue(ctx.engine);
         // [ENG-8] Caller-unset visibility resolves the brain default HERE
         // (not in the long-lived worker) so the durable payload carries the
@@ -692,7 +697,7 @@ export async function runFactsPipeline(
    */
   entity_slugs: string[];
   /** Set when the LLM extraction step failed non-transport-fatally (see runPipelineWithBody). */
-  skipped_reason?: import('./extract.ts').ExtractFailureReason;
+  skipped_reason?: import('./extract.ts').ExtractFailureReason | 'page_changed';
   write_requests?: WriteReceipt[];
   /** #5575 B3: rows the write gate flagged, held or rejected (unmanaged path). */
   write_gate?: GateTally;
@@ -735,7 +740,12 @@ async function runPipeline(
   const { stripProtectedFencesForLlmExtraction } = await import('./durable-coverage.ts');
   const extractableBody = stripProtectedFencesForLlmExtraction(parsedPage.compiled_truth);
   const { pageId, stored, inputTruncated } = await readPageWatermark(ctx.engine, ctx.sourceId, parsedPage.slug, 'facts_backstop');
-  const plan = planExtraction(extractableBody, stored, { cap: MAX_TURN_TEXT_CHARS, pipeline: 'facts_backstop', emptyTail: 'skip' });
+  // Facts of a connector page stay while it only grows (recordConnectorUpdate), so a short one too is read from where the last read ended.
+  const connectorPage = ctx.sessionId === connectorFactsSession(ctx.sourceId, parsedPage.slug);
+  const planned = planExtraction(extractableBody, stored, { cap: MAX_TURN_TEXT_CHARS, pipeline: 'facts_backstop', emptyTail: 'skip', appendOnly: connectorPage });
+  const whole = connectorPage && stored?.bytes === 0 && extractableBody.length > MAX_TURN_TEXT_CHARS ? fullReadWindows(extractableBody) : null;
+  const plan: ExtractionPlan = !whole ? planned : { ...planned, mode: 'full', text: whole.windows.join(''),
+    truncated: whole.skipped ? { kind: 'middle', pipeline: 'facts_backstop', processed_chars: whole.windows.join('').length, total_chars: extractableBody.length } : null };
   if (!plan.text) {
     let noopSettled = false;
     if (pageId !== null && ctx.readRevision) {
@@ -755,10 +765,13 @@ async function runPipeline(
     }
     return { inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], entity_slugs: [], ...(noopSettled ? { noop_settled: true } : {}) };
   }
-  const result = await runPipelineWithBody(
+  // A read that began before an edit is thrown away: on a managed brain its publication refuses it, elsewhere this check does.
+  const checkPage = connectorPage && !await readManagedMode(ctx.engine);
+  const stillSaid = async () => (await ctx.engine.getPage(parsedPage.slug, { sourceId: ctx.sourceId }))?.compiled_truth.startsWith(parsedPage.compiled_truth) === true;
+  const read = (text: string, windowKey?: string) => runPipelineWithBody(
     {
       turnText: parsedPage.compiled_truth,
-      ...(plan.text !== parsedPage.compiled_truth ? { extractText: plan.text } : {}),
+      ...(text !== parsedPage.compiled_truth ? { extractText: text } : {}),
       isDreamGenerated: false,  // eligibility check already rejected dream pages
       ref: parsedPage.slug,
       // #4819: page provenance for DB-only rows. The turn-path entry
@@ -767,10 +780,21 @@ async function runPipeline(
       pageFrontmatter: parsedPage.frontmatter,
       observationDate: resolveObservationDate({ slug: parsedPage.slug, frontmatter: parsedPage.frontmatter }),
     },
-    ctx,
+    { ...ctx, ...(checkPage ? { stillSaid } : {}), ...(windowKey ? { segmentedWindowKey: windowKey } : {}) },
     abortSignal,
   );
-  if (pageId !== null && !result.skipped_reason && !abortSignal?.aborted && !(result.refused?.length) && !(result.fence_refused)) {
+  const complete = (r: PipelineResult) => !r.skipped_reason && !abortSignal?.aborted && !r.refused?.length && !r.fence_refused;
+  const results: PipelineResult[] = [];
+  for (const [i, text] of (whole?.windows ?? [plan.text]).entries()) {
+    results.push(await read(text, whole ? `whole:${i}:${createHash('sha256').update(text).digest('hex').slice(0, 16)}` : undefined));
+    if (!complete(results.at(-1)!)) break;
+  }
+  const result = whole ? sumPipelineResults(results) : results[0]!;
+  if (checkPage && result.inserted && !await stillSaid()) {
+    await retireFactsFromPage(ctx.engine, { sourceId: ctx.sourceId, slug: parsedPage.slug, reason: 'changed upstream', managed: false, only: result.fact_ids });
+    return { ...result, inserted: 0, fact_ids: [], skipped_reason: 'page_changed' };
+  }
+  if (pageId !== null && complete(result)) {
     await commitExtractionPlan(ctx.engine, pageId, plan, {
       strict: ctx.strictCoverage,
       attemptId: ctx.attemptId ?? null,
@@ -790,17 +814,22 @@ async function runSegmentedPipeline(parsedPage: ParsedPageInput, pageId: number,
   const { getFactsExtractionModel } = await import('./extract.ts');
   const { runSegmentedBackstop } = await import('./backstop-segments.ts');
   const { results, stop } = await runSegmentedBackstop<PipelineResult>({ engine: ctx.engine, page: { id: pageId, body_storage: 'segmented' },
+    edited: await readUnreadMark(ctx.engine, ctx.sourceId, parsedPage.slug) !== null,
     model: ctx.model ?? await getFactsExtractionModel(ctx.engine), observation: observationDate ? JSON.stringify(observationDate) : null, signal: abortSignal,
     extract: (text, meta) => runPipelineWithBody({ turnText: text, isDreamGenerated: false, ref: parsedPage.slug, pageSlug: parsedPage.slug, pageFrontmatter: parsedPage.frontmatter, observationDate }, { ...ctx, segmentedWindowKey: meta.windowKey }, abortSignal) });
+  const reduced = sumPipelineResults(results);
+  return stop ? { ...reduced, segmented_stop: stop } : reduced;
+}
+
+function sumPipelineResults(results: readonly PipelineResult[]): PipelineResult {
   const sum = (a?: number, b?: number) => a === undefined && b === undefined ? undefined : (a ?? 0) + (b ?? 0);
-  const reduced = results.reduce<PipelineResult>((a, b) => ({
+  return results.reduce<PipelineResult>((a, b) => ({
     inserted: a.inserted + b.inserted, duplicate: a.duplicate + b.duplicate, superseded: a.superseded + b.superseded,
     fact_ids: [...a.fact_ids, ...b.fact_ids], entity_slugs: [...new Set([...a.entity_slugs, ...b.entity_slugs])],
     skipped_reason: a.skipped_reason ?? b.skipped_reason, write_gate: mergeGateTally(a.write_gate, b.write_gate),
     fence_refused: sum(a.fence_refused, b.fence_refused), would_dedup_same_page: sum(a.would_dedup_same_page, b.would_dedup_same_page), dedup_vetoed: sum(a.dedup_vetoed, b.dedup_vetoed),
     withdrawn_skipped: sum(a.withdrawn_skipped, b.withdrawn_skipped), refused: a.refused || b.refused ? [...a.refused ?? [], ...b.refused ?? []] : undefined,
   }), { inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], entity_slugs: [] });
-  return stop ? { ...reduced, segmented_stop: stop } : reduced;
 }
 
 /**
@@ -1189,6 +1218,8 @@ async function runPipelineBodyInner(
     );
     return { inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], entity_slugs: [], skipped_reason: outcome.reason };
   }
+
+  if (ctx.stillSaid && !await ctx.stillSaid()) return { inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], entity_slugs: [], skipped_reason: 'page_changed' };
 
   // [ENG-8] + #5888 + GST-6589: resolve visibility, bind restricted-origin facts, and dedup capture lanes before either writer.
   const { binding, facts, dropped, resolveForRun } = await prepareOriginBinding(ctx, input, outcome.facts, managed, resolveEntitySlugWithSource);

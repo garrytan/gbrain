@@ -14,6 +14,9 @@ import type { Action } from '../agent-output.ts';
 import type { RegistryCode } from '../error-registry.ts';
 import { currentSubmissionAuthority } from '../minions/submission-authority.ts';
 import { recordF6SyncCommitted } from '../facts/f6-incremental.ts';
+import { recordConnectorUpdate } from '../facts/retire.ts';
+import { slackDayOnlyGrew } from '../slack/render.ts';
+import { probeDerivedCoverageSchemaSql } from '../engine-sql/derived-coverage.ts';
 import { sealPageTextProjection } from '../page-state/projections.ts';
 import { loadActivePackForEngine } from '../schema-pack/engine-resolution.ts';
 import { authorizeStoredRequest, authorizeWrite, sharedWriterRow } from './authority.ts';
@@ -1440,8 +1443,11 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
     `Page ${row.slug} in ${row.source_id} changed while this connector write was being prepared.`);
   const project = await prepareCanonicalProjections(engine, ready.parsedPage, row.slug, row.source_id, snapshot, 'preserving');
   // #9552: the publication outbox queues the page's fact extraction, as it does for a page write.
+  // A page that became private loses the facts written for its earlier readers, so its unchanged text is read again too.
+  const becamePrivate = ready.parsedPage.frontmatter.visibility === 'private' && snapshot?.page.frontmatter.visibility !== 'private';
+  const tracksReads = factsConnector(p.connector) && await probeDerivedCoverageSchemaSql(engine).catch(() => false);
   const facts = ready.noop || p.noExtract || !factsConnector(p.connector) ? undefined
-    : await prepareFactsBackstop(engine, row, ready.parsedPage, snapshot, ready.segmented !== undefined).catch((): FactsBackstopStatus => ({ skipped: 'backstop_error' }));
+    : await prepareFactsBackstop(engine, row, ready.parsedPage, becamePrivate ? null : snapshot, ready.segmented !== undefined).catch((): FactsBackstopStatus => ({ skipped: 'backstop_error' }));
   const tags = [...new Set([...(snapshot?.tags ?? []), ...ready.parsedPage.tags])].sort();
   const page: Page = { ...(snapshot?.page ?? { id: 0, slug: row.slug, source_id: row.source_id, created_at: new Date(row.created_at), updated_at: new Date(row.created_at) }), ...ready.parsedPage };
   // #10629: a no-op never rewrites the file, so its target keeps the stored marker (or its absence, on a page imported
@@ -1461,6 +1467,8 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
     const installed = await ready.apply(tx);
     // A body stored in segments was sealed by its import's apply when complete (sealSegmentedPage); the inline text seal reads the whole timeline.
     if (!ready.noop) { await project(tx); if (!installed?.segmented) await sealPageTextProjection(tx, row.slug, row.source_id); }
+    if (!ready.noop && snapshot && !snapshot.page.deleted_at && tracksReads) await recordConnectorUpdate(tx, { sourceId: row.source_id, before: snapshot.page,
+      after: ready.parsedPage.compiled_truth, readersChanged: becamePrivate, ...(p.connector === 'slack' ? { onlyGrew: slackDayOnlyGrew } : {}) });
     return { status: ready.noop ? 'skipped' : snapshot ? 'updated' : 'created', slug: row.slug, source_id: row.source_id,
       chunks: result.chunks, noop: ready.noop, imported_file: true, connector_database: !row.worktree_id, ...(facts ? { facts_backstop: facts } : {}) };
   } };
