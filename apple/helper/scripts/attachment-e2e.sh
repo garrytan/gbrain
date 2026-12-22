@@ -1,18 +1,20 @@
 #!/usr/bin/env bash
 # End-to-end check of attachment reading, run by .github/workflows/apple-helper.yml on a throwaway macOS runner only.
 #
-# With a made-up Messages database in the place macOS protects, it goes from the last helper without attachments to this
+# With a made-up Messages database where macOS keeps the real one, it goes from the last helper without attachments to this
 # one and back, and at each step reads through the signed, installed helper with the real gbrain command:
-#   - Full Disk Access, granted once, still holds after the update and after going back
+#   - the signing identity macOS ties Full Disk Access to is the same after the update and after going back
 #   - reading messages answers the same before, after and back
 #   - attachments are refused until a token is named, and a second token stays refused
 #   - one conversation, message or attachment can't be read through another
 #   - the brain is unchanged, and no text, name or path of an attachment is in a log
-# It writes to the Messages folder and to macOS's permission database, so it refuses to run anywhere else.
+# GitHub's runners have System Integrity Protection off and let any program read the Messages folder, so this can't show
+# macOS keeping the permission itself; that takes a real Mac.
+# It writes to the Messages folder, so it refuses to run anywhere else.
 set -euo pipefail
 
 [ "${GITHUB_ACTIONS:-}" = true ] && [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] || {
-  echo "attachment-e2e.sh changes the Messages folder and macOS permissions, so it runs only on a throwaway GitHub runner." >&2
+  echo "attachment-e2e.sh changes the Messages folder, so it runs only on a throwaway GitHub runner." >&2
   exit 1
 }
 messages="$HOME/Library/Messages"
@@ -27,7 +29,6 @@ config="$HOME/Library/Application Support/GBrain Helper/config.json"
 log="$HOME/Library/Logs/gbrain-apple-helper.log"
 port=18791
 agent="gui/$(id -u)/io.gbrain.apple-helper"
-tcc="/Library/Application Support/com.apple.TCC/TCC.db"
 started="$(date '+%Y-%m-%d %H:%M:%S')"
 
 step() { printf '\n== %s\n' "$*"; }
@@ -116,19 +117,8 @@ restart() {
 threads() { curl -sS -m 20 -H "Authorization: Bearer $reader" "http://127.0.0.1:$port/v1/imessage/threads"; }
 thread() { curl -sS -m 20 -H "Authorization: Bearer $reader" "http://127.0.0.1:$port/v1/imessage/thread?thread_id=%2B15550100"; }
 restart
-threads >"$work/threads.denied"
-grep -q '"code":"no_access"' "$work/threads.denied" || { cat "$work/threads.denied"; die "macOS let the helper read the Messages folder before Full Disk Access was granted, so this run can't check the permission"; }
-
-step "Full Disk Access, granted once to the signed identity"
-codesign -d -r- "$app" 2>/dev/null | sed -n 's/^designated => //p' >"$work/requirement.txt"
-csreq -r- -b "$work/requirement.bin" <"$work/requirement.txt"
-sudo sqlite3 "$tcc" "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, csreq, indirect_object_identifier_type, indirect_object_identifier, flags)
-  VALUES ('kTCCServiceSystemPolicyAllFiles', 'io.gbrain.apple-helper', 0, 2, 4, 1, X'$(xxd -p "$work/requirement.bin" | tr -d '\n')', 0, 'UNUSED', 0)"
-sudo killall tccd 2>/dev/null || true
-killall tccd 2>/dev/null || true
-restart
 threads >"$work/threads.before"; thread >"$work/thread.before"
-grep -q 'here is the ticket' "$work/thread.before" || { cat "$work/thread.before"; die "the earlier helper can't read messages with the permission"; }
+grep -q 'here is the ticket' "$work/thread.before" || { cat "$work/thread.before"; die "the earlier helper can't read messages"; }
 
 export GBRAIN_HOME="$work/brain" GBRAIN_TELEMETRY=off GBRAIN_CONNECTOR_IMESSAGE_TOKEN="$reader"
 mkdir -p "$GBRAIN_HOME"
@@ -153,7 +143,7 @@ step "the update"
 bash "$repo/apple/helper/scripts/install.sh" >"$work/install.log" 2>&1 || { cat "$work/install.log"; die "installing this helper"; }
 [ "$(designated)" = "$identity" ] || die "the signing identity changed"
 restart
-same() { threads | cmp - "$work/threads.before" && thread | cmp - "$work/thread.before" || die "reading messages changed $1"; echo "same messages, permission kept: $1"; }
+same() { threads | cmp - "$work/threads.before" && thread | cmp - "$work/thread.before" || die "reading messages changed $1"; echo "same messages: $1"; }
 same "after the update"
 refused "a token that only reads messages" apple_attachments_off "$(attachment +15550100 GUID-1 ATT-1)"
 
