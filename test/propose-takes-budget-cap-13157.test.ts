@@ -475,5 +475,89 @@ for (const { backend, databaseUrl } of arms) {
         expect(run4.status).toBe('ok');
         expect(stub.calls.length - callsBeforeRun4).toBe(0);
       }), 120_000);
+
+    test('mixed output_truncated and malformed dead extractor lane keeps halting after one success and holds no pages', () =>
+      withBrain(async (engine, home) => {
+        const stub = attachMeteredStub((slug) => {
+          if (slug === 'notes/one-healthy') return { text: VALID_TAKE_JSON };
+          const idx = Number(slug.split('-').pop());
+          return idx % 2 === 0
+            ? { text: '[{"claim_text":"cut', stopReason: 'length' }
+            : { text: 'Here are the extracted takes in prose without any JSON array.' };
+        });
+        for (let i = 0; i < 12; i++) {
+          await seedPage(engine, `notes/mixed-bad-${i}`, fillerText(2_000), i + 1);
+        }
+        // Runs 1-4 record all 12 broken pages with alternating output_truncated / malformed codes.
+        for (let run = 0; run < 4; run++) {
+          const phase = await runProposeTakesDream(engine, home);
+          expect(phase.status).toBe('fail');
+          expect(phase.details.aborted_failure_streak).toBe(true);
+          expect(phase.details.systemic).toMatchObject({ code: 'item_failures_systemic' });
+          expect(phase.details.failure_tombstones_written).toBe(0);
+        }
+
+        // Run 5: one healthy page succeeds alongside 6 output_truncated + 6 malformed (12/13 failed).
+        // The combined breaker MUST still treat this as systemic so attempts stay at 0.
+        await seedPage(engine, 'notes/one-healthy', fillerText(1_000), 0);
+        const run5 = await runProposeTakesDream(engine, home);
+        expect(run5.details.llm_calls_succeeded).toBe(1);
+        expect(run5.details.systemic).toMatchObject({ code: 'item_failures_systemic' });
+        expect(run5.details.failure_tombstones_written).toBe(0);
+
+        // Runs 6-8: with the single healthy page cached, every run MUST keep halting with status=fail
+        // and write zero failure tombstones.
+        for (let run = 0; run < 3; run++) {
+          const phase = await runProposeTakesDream(engine, home);
+          expect(phase.status).toBe('fail');
+          expect(phase.details.aborted_failure_streak).toBe(true);
+          expect(phase.details.systemic).toMatchObject({ code: 'item_failures_systemic' });
+          expect(phase.details.failure_tombstones_written).toBe(0);
+        }
+        const heldRows = await engine.executeRaw<{ page_slug: string }>(
+          `SELECT page_slug FROM take_proposals WHERE status = 'rejected'`,
+        );
+        expect(heldRows).toEqual([]);
+        expect(stub.calls.length).toBeGreaterThan(0);
+      }), 120_000);
+
+    test('a few mixed output_truncated and malformed pages among many healthy pages do not trip breaker and reach hold', () =>
+      withBrain(async (engine, home) => {
+        const stub = attachMeteredStub((slug) => {
+          if (slug.startsWith('notes/cut-')) return { text: '[{"claim_text":"cut', stopReason: 'length' };
+          if (slug.startsWith('notes/prose-')) return { text: 'No JSON array here, prose only.' };
+          return { text: VALID_TAKE_JSON };
+        });
+        // 12 healthy pages + 2 output_truncated + 2 malformed (4/16 = 25% failure): healthy run counts all 4
+        // bad pages without tripping item_failures_systemic, and Runs 2-3 advance them to hold.
+        for (let i = 0; i < 12; i++) {
+          await seedPage(engine, `notes/healthy-${i}`, fillerText(800), i);
+        }
+        for (let i = 0; i < 2; i++) {
+          await seedPage(engine, `notes/cut-${i}`, fillerText(2_000), 20 + i);
+          await seedPage(engine, `notes/prose-${i}`, fillerText(2_000), 30 + i);
+        }
+
+        const run1 = await runProposeTakesDream(engine, home);
+        expect(run1.details.llm_calls_succeeded).toBe(12);
+        expect(run1.details.systemic).toBeUndefined();
+        expect(run1.details.aborted_failure_streak).toBeFalsy();
+        expect(run1.details.failure_tombstones_written).toBe(0);
+
+        const run2 = await runProposeTakesDream(engine, home);
+        expect(run2.details.cache_hits).toBe(12);
+        expect(run2.details.systemic).toBeUndefined();
+        expect(run2.details.aborted_failure_streak).toBeFalsy();
+
+        const run3 = await runProposeTakesDream(engine, home);
+        expect(run3.details.systemic).toBeUndefined();
+        expect(run3.details.aborted_failure_streak).toBeFalsy();
+        expect(run3.details.failure_tombstones_written).toBe(4);
+
+        const callsBeforeRun4 = stub.calls.length;
+        const run4 = await runProposeTakesDream(engine, home);
+        expect(run4.status).toBe('ok');
+        expect(stub.calls.length - callsBeforeRun4).toBe(0);
+      }), 120_000);
   });
 }

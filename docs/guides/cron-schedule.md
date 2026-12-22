@@ -301,10 +301,14 @@ per-transcript synthesis subagents. The dials:
   reconcile positive actual-usage overages upward after each reply, so the
   cap is not an absolute ceiling — on dense text whose actual tokenization
   exceeds the pre-call estimate, the last admitted call can push spend over
-  the cap (for example, by about $0.06 on a $0.42 cap), and when a fallback
-  chain receives a billed refusal before falling back to another model, the
-  refused attempt is not counted and uncounted refusal spend can grow with
-  the number of refused calls across pages. Timeouts, rate limits, mid-run
+  the cap (for example, by about $0.06 on a $0.42 cap), and when an opt-in
+  fallback chain (`chat_fallback_on_refusal`, off by default) receives a billed
+  refusal before falling back to another model, the refused attempt is not
+  counted and uncounted refusal spend can grow with the number of refused calls
+  across pages (with a low `dream.propose_takes.max_tokens` such as `256` on
+  short pages, tighter per-page estimates can admit more pages and accumulate
+  more uncounted refusals than the old fixed estimate). Timeouts, rate limits,
+  mid-run
   budget deferrals and other transient errors are never held.
 - `dream.synthesize.attribution_rules` and `dream.propose_takes.attribution_rules`
   (default off) — extra prompt rules from #5425: keep who proposed what and

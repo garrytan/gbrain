@@ -21,14 +21,14 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import type { Action } from '../agent-output.ts';
-import { ItemRun, classifyItemFailure, type ClassifiedItemFailure } from '../item-failure.ts';
+import { ITEM_BREAKER_MIN_ITEMS, ItemRun, classifyItemFailure, type ClassifiedItemFailure } from '../item-failure.ts';
 
 export const PROPOSE_TAKES_FAILURE_OP = 'propose-takes-failures';
 export const PROPOSE_TAKES_HOLD_RUNS = 3;
 /** Recorded pages kept per source; the oldest failures drop first. */
 const MAX_RECORDS = 500;
 const TOMBSTONE_PREFIX = '(extraction failed: ';
-/** Billed post-response content codes still count toward the breaker and #3763 halt on repeat so a dead extractor lane always halts and never mass-holds pages. */
+/** Billed post-response content codes count toward the breaker and #3763 halt on uncounted repeats and share one systemic breaker bucket with transient failures so single-code or mixed-code dead extractor lanes always halt and never mass-hold pages. */
 const BILLED_CONTENT_CODES = new Set(['output_truncated', 'malformed']);
 
 export interface ProposeTakesFailureRecord {
@@ -174,10 +174,27 @@ export class ProposeTakesFailures {
    * in which the page first failed. A page reaching PROPOSE_TAKES_HOLD_RUNS gets a failure
    * tombstone (a `rejected` take_proposals row) and leaves the ledger.
    */
+  /** Groups billed post-response output errors with transient failures so a mixed output_truncated/malformed dead lane still trips systemic. */
+  private billedContentSystemic(): { code: string; message: string } | undefined {
+    const failures = this.itemRun.failures;
+    const attempted = this.itemRun.succeeded + failures.length;
+    if (attempted < ITEM_BREAKER_MIN_ITEMS || failures.length === 0) return undefined;
+    const billedOrTransient = failures.filter(f => f.class === 'transient' || BILLED_CONTENT_CODES.has(f.code));
+    if (billedOrTransient.length * 2 < attempted) return undefined;
+    const sample = billedOrTransient.slice(0, 3).map(f => `${f.key} (${f.code})`).join(', ');
+    return {
+      code: 'item_failures_systemic',
+      message: `${failures.length} of ${attempted} items failed at propose_takes.pages (transient/extractor-output: ${billedOrTransient.length}); this looks systemic, so no item was held. First failures: ${sample}.`,
+    };
+  }
+
   async settle(engine: BrainEngine, run: { counted: boolean; proposalRunId: string; modelId: string }):
     Promise<{ failed: FailedPage[]; tombstones: number; systemic?: { code: string; message: string } }> {
     const now = new Date().toISOString();
-    const systemic = this.itemRun.systemic();
+    const itemSystemic = this.itemRun.systemic();
+    const systemic = itemSystemic
+      ? { code: 'item_failures_systemic', message: itemSystemic.message }
+      : this.billedContentSystemic();
     const counted = run.counted && !systemic;
     const changed = new Set<string>();
     const out: FailedPage[] = [];
@@ -217,6 +234,6 @@ export class ProposeTakesFailures {
         fix: held ? retryFailedAction(sourceId, slug) : null });
     }
     for (const sourceId of changed) await saveFailureLedger(engine, sourceId, this.ledgers.get(sourceId)!);
-    return { failed: out, tombstones, systemic: systemic ? { code: 'item_failures_systemic', message: systemic.message } : undefined };
+    return { failed: out, tombstones, systemic };
   }
 }
