@@ -28,7 +28,7 @@ import { detectExecutionEnvironment, type ExecutionEnvironment } from '../core/e
 import { escapeXml, refuseSymlink, resolveServeGbrainCommand, systemdArg, systemdSpecifierEscape } from '../core/serve-service.ts';
 import { defaultCommandRunner, type CommandRunner } from '../core/tailscale.ts';
 import { isConsentRefusal, printConsentRefusal, requireConsent } from '../core/consent.ts';
-import { cronScriptIsGone, crontabFromListing, decodeCrontab, encodeCrontab, linesLeftNotice, lockCrontab, otherBrainAbove, splitCronLine, withCronLine, withoutCronLines } from './crontab.ts';
+import { crontabFromListing, decodeCrontab, encodeCrontab, linesLeftNotice, lockCrontab, planCronInstall, splitCronLine, withoutCronLines } from './crontab.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { writeCliError } from '../cli/cli-error.ts';
 import { opError } from '../core/ops/contract.ts';
@@ -149,14 +149,13 @@ export function windowsScheduleCommand(gbrainCommand: string[]): string {
 /**
  * Whether a cron line is, byte for byte, one a release wrote for this brain: the
  * only kind gbrain replaces or deletes. The line must run the script under `dir`,
- * the brain's home; with an install id in its marker it may also run one that is
- * gone, which is where the brain moved from.
+ * the brain's home.
  */
 export function isScheduleCronLine(line: string, marker: string, dir?: string): boolean {
   const command = splitCronLine(line)?.command ?? '';
   const home = /^'((?:[^']|'\\'')*)\/maintain-run\.sh' >> /.exec(command)?.[1]?.replaceAll("'\\''", "'");
   if (!home || !isAbsolute(home)) return false;
-  if (dir !== undefined && canonicalDir(home) !== canonicalDir(dir) && !(marker.includes(':') && cronScriptIsGone(join(home, 'maintain-run.sh')))) return false;
+  if (dir !== undefined && canonicalDir(home) !== canonicalDir(dir)) return false;
   return line === scheduleCronLine({ wrapperPath: join(home, 'maintain-run.sh'), logPath: join(home, 'maintain.log'), marker });
 }
 
@@ -284,8 +283,11 @@ export async function installSchedule(target: 'macos' | 'linux-systemd' | 'linux
     out.error = 'The path of this brain contains a line break, which a crontab line cannot hold, so nothing was installed. Move the brain to a path without one.';
     return out;
   }
-  writeFile(paths.wrapper, renderScheduleWrapper({ gbrainCommand: env.gbrainCommand, gbrainEnvFile: join(env.dir, 'env'), gbrainHome: env.gbrainHome, runtimeDir: env.runtimeDir }), 0o755, 'the upkeep wrapper');
-  out.written.push(paths.wrapper);
+  const writeWrapper = () => {
+    writeFile(paths.wrapper, renderScheduleWrapper({ gbrainCommand: env.gbrainCommand, gbrainEnvFile: join(env.dir, 'env'), gbrainHome: env.gbrainHome, runtimeDir: env.runtimeDir }), 0o755, 'the upkeep wrapper');
+    out.written.push(paths.wrapper);
+  };
+  if (target !== 'linux-cron') writeWrapper();
   if (target === 'macos') {
     writeFile(paths.plist, renderScheduleLaunchdPlist({ label: env.names.label, wrapperPath: paths.wrapper, home: env.home, logPath: paths.log }), 0o644, 'the launchd plist');
     out.written.push(paths.plist);
@@ -305,18 +307,18 @@ export async function installSchedule(target: 'macos' | 'linux-systemd' | 'linux
     out.notes.push('The timer runs while your user manager runs; for runs after logout turn on lingering (loginctl enable-linger "$USER", which may need an admin).');
     return out;
   }
-  const runsThisBrain = (l: string) => splitCronLine(l)?.command === splitCronLine(line)?.command;
+  const runs = (l: string) => splitCronLine(l)?.command === splitCronLine(line)?.command;
+  const stale = (l: string) => l !== line && isScheduleCronLine(l, env.names.cronMarker, env.dir);
   let wrote = false;
   const error = await changeCrontab(env, (table) => {
-    const kept = withoutCronLines(table, (l) => isScheduleCronLine(l, env.names.cronMarker, env.dir));
-    const lines = kept.split('\n');
-    const own = lines.findLastIndex(runsThisBrain);
-    const otherBrain = otherBrainAbove(own < 0 ? lines : lines.slice(0, own), { home: env.dir, setsHome: !!env.gbrainHome, databaseUrl: env.databaseUrl?.() });
-    if (otherBrain) throw new Error(otherBrain);
-    out.notes.push(...upkeepLinesLeft(kept, runsThisBrain));
-    if (own >= 0) out.notes.push(`Your crontab already runs upkeep on line ${own + 1}, with your own schedule, so no line was added.`);
-    wrote = own < 0 || kept !== table;
-    return own < 0 ? withCronLine(kept, line) : kept;
+    const plan = planCronInstall(table, line, { runs, stale }, { home: env.dir, setsHome: !!env.gbrainHome, databaseUrl: env.databaseUrl?.() });
+    // Only now: a job that is already in the crontab would run the script on the brain this refused.
+    writeWrapper();
+    const rescheduled = plan.running > 0 && plan.table.split('\n')[plan.running - 1] !== line;
+    out.notes.push(...upkeepLinesLeft(plan.table, runs));
+    if (rescheduled) out.notes.push(`Your crontab already runs upkeep on line ${plan.running}, with your own schedule, so no line was added.`);
+    wrote = !rescheduled || plan.table !== table;
+    return plan.table;
   });
   if (error) out.error = error;
   else if (wrote) out.written.push('crontab: one gbrain-maintain line');

@@ -3,7 +3,7 @@
  * the whole table, so a failed read must never pass for an empty one, and every
  * byte that is not gbrain's goes back as it was.
  */
-import { mkdirSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { canonicalDir } from '../core/autopilot-paths.ts';
 import { HOST_BRAIN_ID } from '../core/brain-registry.ts';
@@ -104,17 +104,6 @@ export function linesLeftNotice(table: string, mentions: (line: string) => boole
   return `gbrain left crontab ${lines} ${numbers.join(', ')} unchanged: ${they} ${mention} ${what}, but not as the line gbrain writes for this brain. If ${they} should not run, remove ${them} with \`crontab -e\`.`;
 }
 
-/**
- * Whether the script a cron line runs is gone, as it is once its brain moved.
- * One that cannot be checked counts as there, and so does one under a mount
- * point for removable or network disks, which may only be unplugged.
- */
-export function cronScriptIsGone(path: string): boolean {
-  if (/^\/(?:Volumes|media|mnt|run\/media)\//.test(path)) return false;
-  try { statSync(path); return false; }
-  catch (e) { return ['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? ''); }
-}
-
 /** The brain a cron job is meant for. */
 export interface CronJobBrain {
   /** Its gbrain home. */
@@ -153,4 +142,21 @@ export function otherBrainAbove(above: string[], brain: CronJobBrain): string | 
   else if (url && brain.databaseUrl !== undefined && !(brain.databaseUrl && sameDatabase(set.get(url)!.value, brain.databaseUrl))) name = url;
   return name === undefined ? null
     : `line ${set.get(name)!.line} of your crontab sets ${name}, which points gbrain at a different ${name === url ? 'database' : 'brain'}, so this job would not run on the brain you are setting up. The crontab was left unchanged. Point ${name} at this brain, or move it into the commands of the jobs that need it, then run this again`;
+}
+
+/**
+ * The table an install of `line` leaves, and the number of the line in it that
+ * already ran the job (0 when `line` was added). Each line that `runs` the job
+ * stays unless it is `stale`. Throws, before anything is written, when one that
+ * stays, or the added one, would run on another brain than `brain`.
+ */
+export function planCronInstall(table: string, line: string, is: { runs: (line: string) => boolean; stale: (line: string) => boolean }, brain: CronJobBrain): { table: string; running: number } {
+  const lines = table.split('\n');
+  const staying = lines.flatMap((l, i) => (is.runs(l) && !is.stale(l) ? [i] : []));
+  for (const at of staying.length > 0 ? staying : [lines.length]) {
+    const otherBrain = otherBrainAbove(lines.slice(0, at), brain);
+    if (otherBrain) throw new Error(otherBrain);
+  }
+  const kept = withoutCronLines(table, is.stale);
+  return staying.length > 0 ? { table: kept, running: kept.split('\n').findLastIndex(is.runs) + 1 } : { table: withCronLine(kept, line), running: 0 };
 }

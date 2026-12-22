@@ -950,21 +950,27 @@ async function installDaemon(engine: BrainEngine, args: string[]) {
 
   if (args.includes('--dry-run')) { console.log(renderInstallDryRun({ target, repoPath, job })); return; }
   if (!await autopilotInstallConsent(engine, args, { target, repoPath, job })) return;
-  const wrapperPath = writeWrapperScript(repoPath, target, job);
-  // #2608: tell the operator about the deterministic key channel — launchd/
-  // systemd don't inherit the login shell env, and rc-file interactive guards
-  // routinely swallow exports, so "it works in my terminal" keys often never
-  // reach the daemon.
-  console.log(
-    `API keys: the daemon sources ${join(gbrainHomePath(), 'env')} (plain KEY=value lines, ` +
-    `auto-exported) in addition to your shell profile. If LLM phases report no provider, put ` +
-    'ANTHROPIC_API_KEY=... (or KEY="$(your-secret-manager get KEY)" to keep it off disk) there and re-run `gbrain autopilot --install`.',
-  );
-  // A fresh install clears any prior self-disable AND any leaked pause, so a
-  // reinstall does not report "disabled" forever or park itself from day one
-  // on a marker some dead migration left behind.
-  try { unlinkSync(autopilotDisabledMarkerPath()); } catch { /* not disabled */ }
-  try { unlinkSync(autopilotPausedMarkerPath()); } catch { /* not paused */ }
+  const prepareHome = () => {
+    const wrapperPath = writeWrapperScript(repoPath, target, job);
+    // #2608: tell the operator about the deterministic key channel — launchd/
+    // systemd don't inherit the login shell env, and rc-file interactive guards
+    // routinely swallow exports, so "it works in my terminal" keys often never
+    // reach the daemon.
+    console.log(
+      `API keys: the daemon sources ${join(gbrainHomePath(), 'env')} (plain KEY=value lines, ` +
+      `auto-exported) in addition to your shell profile. If LLM phases report no provider, put ` +
+      'ANTHROPIC_API_KEY=... (or KEY="$(your-secret-manager get KEY)" to keep it off disk) there and re-run `gbrain autopilot --install`.',
+    );
+    // A fresh install clears any prior self-disable AND any leaked pause, so a
+    // reinstall does not report "disabled" forever or park itself from day one
+    // on a marker some dead migration left behind.
+    try { unlinkSync(autopilotDisabledMarkerPath()); } catch { /* not disabled */ }
+    try { unlinkSync(autopilotPausedMarkerPath()); } catch { /* not paused */ }
+    return wrapperPath;
+  };
+  // On cron only after the crontab check: a line already there would run the script on the brain it refused.
+  if (target === 'linux-cron') return installCrontab(prepareHome, job);
+  const wrapperPath = prepareHome();
   const home = process.env.HOME || '';
 
   switch (target) {
@@ -976,9 +982,6 @@ async function installDaemon(engine: BrainEngine, args: string[]) {
       break;
     case 'ephemeral-container':
       installEphemeralContainer(wrapperPath, home, repoPath, { injectBootstrap, noInject }, job);
-      break;
-    case 'linux-cron':
-      installCrontab(wrapperPath, home, job);
       break;
     default: {
       console.error(`Unknown --target "${forcedTarget}". Allowed: macos, linux-systemd, ephemeral-container, linux-cron.`);
@@ -1291,14 +1294,13 @@ echo \$! > ${shellQuote(pidPath)}
   console.log('  Uninstall: gbrain autopilot --uninstall');
 }
 
-function installCrontab(wrapperPath: string, home: string, job: AutopilotJob) {
-  // Linux/WSL without systemd — crontab runs the wrapper every 5 minutes.
-  // #5195: a non-default brain's line carries its marker; the default brain's
-  // line is unchanged.
+function installCrontab(prepareHome: () => void, job: AutopilotJob) {
+  // Linux/WSL without systemd: cron runs the wrapper every 5 minutes; a non-default brain's line carries its marker (#5195).
   try {
     let exists: string | null = null;
     updateCrontab(process.env, (table) => {
       const plan = autopilotCronInstall(table, job);
+      prepareHome();
       for (const note of plan.notes) console.log(note);
       exists = plan.exists && (plan.exists.rescheduled ? `Crontab entry already exists on line ${plan.exists.line}, with your own schedule. Remove it with: crontab -e`
         : 'Crontab entry already exists. Remove with: gbrain autopilot --uninstall');

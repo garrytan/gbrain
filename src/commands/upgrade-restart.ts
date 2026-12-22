@@ -21,7 +21,7 @@ import { SERVE_LAUNCHD_LABEL, SERVE_SYSTEMD_UNIT, serveServiceRestartArgv, serve
 import { detectRuntimeInstallMethod } from '../core/macos-removable-volume.ts';
 import { checkUpgradeMacOsRemovableVolumeRisk } from './macos-removable-volume-host.ts';
 import { autopilotLockPath, resolveAutopilotJob } from '../core/autopilot-paths.ts';
-import { cronLineNamesWrapper, plistPath, systemdUnitPath } from './autopilot/jobs.ts';
+import { cronLineStartsAutopilot, plistPath, systemdUnitPath } from './autopilot/jobs.ts';
 import { readSupervisorBuild, readSupervisorPid } from '../core/minions/supervisor-pid.ts';
 import { parseEtimeToMs, readWorkers } from '../core/minions/worker-registry.ts';
 import { installedVersion, runtimeInstallRoot } from '../core/runtime-build.ts';
@@ -189,7 +189,7 @@ function readCrontab(): string | null {
 export function autopilotLauncher(crontab: () => string | null = readCrontab, declared: string | undefined = loadConfig()?.self_upgrade?.autopilot_launcher,
   lockPid: number | null = readAutopilotLockPid()): AutopilotLauncher | null {
   const job = resolveAutopilotJob();
-  const relaunches = (line: string) => /^\*(?:\/[1-5])?\s+\*\s+\*\s+\*\s+\*\s/.test(line.trim()) && cronLineNamesWrapper(line, job);
+  const relaunches = (line: string) => /^\*(?:\/[1-5])?\s+\*\s+\*\s+\*\s+\*\s/.test(line.trim()) && cronLineStartsAutopilot(line, job);
   if (crontab()?.split('\n').some(relaunches)) return { kind: 'cron', wait_ms: HANDOFF_WAIT_MS, pid: lockPid };
   return declared === 'external' ? { kind: 'declared', wait_ms: HANDOFF_WAIT_MS, pid: lockPid } : null;
 }

@@ -14,7 +14,7 @@ import { checkSelfUpgradeHealth } from '../src/commands/doctor/checks/upgrade-he
 import { resolveAutopilotJob } from '../src/core/autopilot-paths.ts';
 import { parseSelfUpgradeConfigValue, SELF_UPGRADE_CONFIG_LEAVES } from '../src/core/self-upgrade.ts';
 import { withEnv } from './helpers/with-env.ts';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { logSelfUpgrade } from '../src/core/audit/self-upgrade-audit.ts';
 
@@ -174,6 +174,26 @@ describe('autopilotLauncher', () => {
     const found = (text: string) => autopilotLauncher(() => `MAILTO=""\n${text}\n`, undefined, 30);
     for (const before of ['', 'nice -n 10 ', 'flock -n /tmp/autopilot.lock ', 'TZ=UTC ']) expect(found(line(before))).toEqual(CRON);
     for (const other of [`# ${line('nice ')}`, line('nice ', '0 3 * * *'), line('nice ').replaceAll(job.homeDir, '/srv/other/.gbrain')]) expect(found(other)).toBeNull();
+  });
+
+  test('#12798: every way to write the wrapper\'s path starts autopilot again with this brain\'s id; another brain\'s id, or a script that is gone, does not', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'gbrain-12798 100%-'));
+    try {
+      const home = join(root, 'work', '.gbrain');
+      const other = join(root, 'other', '.gbrain');
+      for (const dir of [home, other]) { mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'autopilot-run.sh'), ''); }
+      writeFileSync(join(home, 'autopilot-install-id'), `${JSON.stringify({ id: '0a1b2c3d'.repeat(4), realpath: home, created_at: '2026-10-02T00:00:00.000Z' })}\n`);
+      await withEnv({ GBRAIN_HOME: join(root, 'work') }, () => {
+        const starts = (command: string) => autopilotLauncher(() => `*/5 * * * * ${command}\n`, undefined, 30) !== null;
+        const cron = (path: string) => path.replaceAll('%', '\\%');
+        const own = cron(join(home, 'autopilot-run.sh'));
+        const mine = ' # gbrain-autopilot:0a1b2c3d';
+        for (const path of [`'${own}'`, `"${own}"`]) for (const before of ['', 'nice -n 10 ', 'TZ=UTC flock -n /tmp/a.lock ']) for (const id of ['', mine]) expect(starts(before + path + id)).toBe(true);
+        for (const path of [own.replaceAll(' ', '\\ '), '$HOME/.gbrain/autopilot-run.sh', `bash -lc "'${own}'"`]) expect(starts(path + mine)).toBe(true);
+        for (const line of [`'${own}' # gbrain-autopilot:ffffffff`, `"${cron(join(other, 'autopilot-run.sh'))}" # formerly '${own}' # gbrain-autopilot:ffffffff`,
+          `'${cron(join(other, 'autopilot-run.sh'))}'`, `'/srv/before/.gbrain/autopilot-run.sh'${mine}`, `"/srv/before/.gbrain/autopilot-run.sh"${mine}`, `gbrain autopilot pause${mine}`]) expect(starts(line)).toBe(false);
+      });
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
   test('the plan reads the crontab only when an autopilot is running: none, no read and no launcher; one, the cron line is read and the hand-off plans', () => {

@@ -146,8 +146,13 @@ function databaseMismatch(a: DatabaseTarget, b: DatabaseTarget): string | null {
   return a.port !== b.port && !POOLER_HOST.test(a.host) ? 'database port' : null;
 }
 
+/** Connection-string parameters that never change which database, user or schema a connection gets. */
+const HARMLESS_URL_PARAMS = new Set(['ssl', 'sslmode', 'sslrootcert', 'sslnegotiation', 'channel_binding', 'application_name', 'connect_timeout', 'prepare', 'pgbouncer']);
+
+/** Whether two URLs surely open one database the same way. Any other parameter that differs counts as another database: the driver lets `?database=`, `?user=` or `?search_path=` override the rest. */
 export function sameDatabase(a: string, b: string): boolean {
-  try { return databaseMismatch(databaseTarget(a), databaseTarget(b)) === null; } catch { return false; }
+  const others = (url: string) => JSON.stringify([...new URL(url).searchParams].filter(([key]) => !HARMLESS_URL_PARAMS.has(key)).sort());
+  try { return databaseMismatch(databaseTarget(a), databaseTarget(b)) === null && others(a) === others(b); } catch { return false; }
 }
 
 function realpathOr(path: string): string {

@@ -9,7 +9,7 @@ import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'fs';
 import { homedir } from 'os';
 import { dirname, isAbsolute, join, resolve as resolvePath } from 'path';
 import { execSync } from '../../core/spawn.ts';
-import { cronScriptIsGone, linesLeftNotice, otherBrainAbove, readUserCrontab, selectedCronBrain, splitCronLine, withCronLine, withoutCronLines } from '../crontab.ts';
+import { linesLeftNotice, planCronInstall, readUserCrontab, selectedCronBrain, splitCronLine } from '../crontab.ts';
 import {
   autopilotLaunchdLabel,
   autopilotWrapperOwner,
@@ -84,16 +84,13 @@ const autopilotCronLine = (job: AutopilotJob): string => `${AUTOPILOT_CRON_SCHED
  * What a crontab line is to this brain (#5195, #12798). `written`: byte for
  * byte a line a release wrote for it, the only kind gbrain replaces or
  * deletes. `rescheduled`: the same with the user's own schedule, which still
- * runs this brain. Null: anything else, however much it looks like autopilot.
- * A line with this brain's id also counts at a path whose script is gone, which
- * is where the brain moved from.
+ * runs this brain. Null: anything else, however much it looks like autopilot,
+ * the line of this brain's old path after a move included.
  */
 export function autopilotCronLineOf(line: string, job: AutopilotJob): 'written' | 'rescheduled' | null {
   const cron = splitCronLine(line);
   const wrapper = /^'(?:[^']|'\\'')*\/autopilot-run\.sh' >> /.test(cron?.command ?? '') ? scriptWrapperPath(cron!.command) : null;
-  if (!wrapper || !isAbsolute(wrapper)) return null;
-  const moved = job.cronMarker !== null && cron!.command.endsWith(` ${job.cronMarker}`) && cronScriptIsGone(wrapper);
-  if (!moved && autopilotWrapperOwner(wrapper, job.homeDir).owner !== 'own') return null;
+  if (!wrapper || !isAbsolute(wrapper) || autopilotWrapperOwner(wrapper, job.homeDir).owner !== 'own') return null;
   if (!autopilotCronCommands(job, dirname(wrapper)).includes(cron!.command)) return null;
   return line === `${AUTOPILOT_CRON_SCHEDULE} ${cron!.command}` ? 'written' : 'rescheduled';
 }
@@ -104,36 +101,37 @@ export function cronLineBelongsToBrain(line: string, job: AutopilotJob): boolean
 }
 
 /**
- * Does this crontab line run this brain's wrapper, whatever the user put around
- * it (`nice`, `flock`, a variable)? Enough to know that cron starts autopilot
- * again after an upgrade, never to replace or delete the line.
+ * Does this crontab line start this brain's autopilot, whatever the user put
+ * around the wrapper (`nice`, `flock`, a variable)? An id at the end decides
+ * (#5195), unless the line's script is gone; without one, the wrapper's path
+ * does. Enough to know that cron starts autopilot again after an upgrade, never
+ * to replace or delete the line.
  */
-export function cronLineNamesWrapper(line: string, job: AutopilotJob): boolean {
-  return autopilotWrapperOwner(scriptWrapperPath(splitCronLine(line)?.command ?? ''), job.homeDir).owner === 'own';
+export function cronLineStartsAutopilot(line: string, job: AutopilotJob): boolean {
+  const command = splitCronLine(line)?.command.replaceAll('\\%', '%') ?? '';
+  const wrappers = [scriptWrapperPath(command), /"(\/[^"]*autopilot-run\.sh)"/.exec(command)?.[1]].filter(path => typeof path === 'string');
+  const own = wrappers.some(path => autopilotWrapperOwner(path, job.homeDir).owner === 'own');
+  const id = /#\s*gbrain-autopilot:([A-Za-z0-9]+)\s*$/.exec(command)?.[1];
+  if (id === undefined || wrappers.length === 0) return own;
+  return id === job.suffix && (own || !wrappers.some(path => isAbsolute(path) && !existsSync(path)));
 }
 
 /** The crontab `--install` leaves, what to tell the user first, and, when it changes nothing, the line already there. Throws when a line could not run this brain. */
 export function autopilotCronInstall(table: string, job: AutopilotJob): { table: string; notes: string[]; exists: { line: number; rescheduled: boolean } | null } {
   const cronLine = autopilotCronLine(job);
   if (/[\r\n]/.test(cronLine)) throw new Error('the path of this brain or its log contains a line break, which a crontab line cannot hold. Move the brain to a path without one');
-  const runsThisBrain = (l: string) => cronLineBelongsToBrain(l, job) && autopilotWrapperOwner(scriptWrapperPath(l), job.homeDir).owner === 'own';
-  // A line a release wrote for this brain is stale when it predates the
-  // brain's marker (a pre-#5195 shared line) or runs a wrapper that is not
-  // this brain's current one (the brain moved): it is replaced, never
-  // duplicated. A line whose schedule the user changed is theirs to keep.
+  const runs = (l: string) => cronLineBelongsToBrain(l, job);
+  // A line a release wrote for this brain is stale when it predates the brain's
+  // marker (a pre-#5195 shared line): it is replaced, never duplicated. A line
+  // whose schedule the user changed is theirs to keep.
   const stale = (l: string) => l !== cronLine && autopilotCronLineOf(l, job) === 'written';
-  const kept = withoutCronLines(table, stale);
-  const lines = kept.split('\n');
-  const own = lines.findLastIndex(runsThisBrain);
-  const otherBrain = otherBrainAbove(own < 0 ? lines : lines.slice(0, own), selectedCronBrain(job.homeDir));
-  if (otherBrain) throw new Error(otherBrain);
+  const plan = planCronInstall(table, cronLine, { runs, stale }, selectedCronBrain(job.homeDir));
   const replaced = table.split('\n').filter(stale).length;
   const notes = [
     ...(replaced > 0 ? [`Replacing ${replaced} crontab line(s) that ran this brain from an older install with its current line.`] : []),
-    ...[autopilotLinesLeftNotice(kept, runsThisBrain)].filter(note => note !== null),
+    ...[autopilotLinesLeftNotice(plan.table, runs)].filter(note => note !== null),
   ];
-  if (own < 0) return { table: withCronLine(kept, cronLine), notes, exists: null };
-  return { table: kept, notes, exists: kept === table ? { line: own + 1, rescheduled: lines[own] !== cronLine } : null };
+  return { table: plan.table, notes, exists: plan.table === table ? { line: plan.running, rescheduled: table.split('\n')[plan.running - 1] !== cronLine } : null };
 }
 
 /** Names, by number, the lines of `table` that mention autopilot and are not `ours`. Null when there are none. */
