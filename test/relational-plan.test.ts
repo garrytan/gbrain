@@ -194,6 +194,11 @@ describe('type nouns and entity names', () => {
     } });
   });
 
+  test('folded co-relation verbs still license an omitted-relative type noun', () => {
+    const r = parseRelationalPlan('Who are the co-investors in the companies Erin Example has invested in?');
+    expect(r).toMatchObject({ kind: 'plan', plan: { anchor: 'Erin Example', excludeAnchor: true } });
+  });
+
   test('a leading type word remains in an anchor when no zero-relative verb follows', () => {
     const r = parseRelationalPlan('co-investors with fund alpha');
     expect(r).toMatchObject({ kind: 'plan', plan: {

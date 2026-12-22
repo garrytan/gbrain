@@ -264,6 +264,9 @@ export function parseRelationalPlan(query: string, opts: { signatures?: ChainSig
   }
   // "the CO-INVESTORS in the companies X INVESTED IN": the co-relation already
   // walks out and back over that relation, so its verb is not another hop.
+  // Keep the pre-fold verb positions for type-noun classification: the folded
+  // verb still licenses the zero-relative complement ("companies X invested in").
+  const activeVerbFroms = new Set(rels.filter(r => r.entry.form === 'verb').map(r => r.from));
   const co = rels.find(r => r.entry.form === 'co');
   if (co) for (let k = rels.length - 1; k >= 0; k--) if (rels[k] !== co && rels[k].entry.rel === co.entry.rel) rels.splice(k, 1);
   const relCount = rels.reduce((n, r) => n + (r.entry.form === 'co' ? 2 : 1), 0);
@@ -324,7 +327,8 @@ export function parseRelationalPlan(query: string, opts: { signatures?: ChainSig
       const startsCandidateRun = i === 0 || used[i - 1] || WH.has(prev) || POLITE.has(prev) || DETERMINERS.has(prev)
         || HEAD_LEAD.has(prev) || OTHER_MARKERS.has(prev) || GENERIC_HEADS.has(prev) || AUX.has(prev) || RELATIVE.has(prev)
         || PREPS.has(prev) || TENSE[prev] !== undefined;
-      const followedByActiveRelation = rels.some(r => r.from > i && r.entry.form === 'verb');
+      const followedByActiveRelation = rels.some(r => r.from > i && r.entry.form === 'verb')
+        || [...activeVerbFroms].some(from => from > i);
       const zeroRelativeType = startsCandidateRun && followedByActiveRelation && toks[i].text === l;
       if (!leading && !followedByRelative && !followedByRelation && !zeroRelativeType) {
         leftover.push(i);
