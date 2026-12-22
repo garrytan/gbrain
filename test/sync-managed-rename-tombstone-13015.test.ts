@@ -1947,6 +1947,89 @@ for (const backend of testBackends()) {
       }
     }, { setup: setupRepo, ...open() }), 240_000);
 
+    test('r5 Pass 3 regressions: promoted direct tombstone excludes competing claimless blob credit and working-tree losing Git rename obeys max_deletes=0 alongside exact twin', () => managedBrain(async ({ engine, ctx, root }) => {
+      const storageCtx = withLocalStorage(ctx, root);
+      mkdirSync(join(root, 'notes'), { recursive: true });
+
+      // A. User-deleted direct .mdx tombstone promoted by exact move a -> foo.mdx alongside exact move second -> foo.md.
+      const mdxBodyA = note('Direct MDX Mover A', 'Exact bytes moved to direct mdx tombstone.');
+      const mdxBodyB = note('Competing MD Mover B', 'Exact bytes moved to competing claimless md path.');
+      writeFileSync(join(root, 'notes/mdx-win.mdx'), note('Old MDX Tomb', 'Will be user-deleted before move.'));
+      writeFileSync(join(root, 'notes/mdx-src-a.md'), mdxBodyA);
+      writeFileSync(join(root, 'notes/mdx-src-b.md'), mdxBodyB);
+
+      // B. Working-tree edited Git rename onto a losing slug spelling alongside a committed exact-blob twin.
+      const wtBody = note('Unique WT Source', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nWorking-tree source body.');
+      writeFileSync(join(root, 'notes/wt-src.md'), wtBody);
+
+      await commitAll(root, 'seed r5 pass 3 fixtures');
+      expect(await performManagedSync(engine, SYNC_OPTS)).toMatchObject({ status: 'first_sync', filesImported: 4 });
+
+      const mdxSrcA = (await pageRow(engine, 'notes/mdx-src-a'))!;
+      const mdxSrcB = (await pageRow(engine, 'notes/mdx-src-b'))!;
+      const wtSrc = (await pageRow(engine, 'notes/wt-src'))!;
+      await uploadAttachment(storageCtx, root, 'notes/wt-src', 'wt-src.txt', 'working-tree source attachment');
+
+      // Delete notes/mdx-win via delete_page (write_through=false so .mdx starts as deleted_edited once overwritten).
+      await engine.setConfig('sync.write_through', 'false');
+      try {
+        const snap = await engine.readPageSnapshot('notes/mdx-win', { sourceId: SOURCE, includeDeleted: true });
+        await operationsByName.delete_page!.handler(ctx, { slug: 'notes/mdx-win', expected_revision: snap!.revision, request_id: randomUUID() });
+      } finally {
+        await engine.unsetConfig('sync.write_through');
+      }
+
+      // Case A: commit two distinct exact moves competing for slug notes/mdx-win under sync.max_deletes='0'.
+      await gitAsync(root, 'mv', '-f', 'notes/mdx-src-a.md', 'notes/mdx-win.mdx');
+      await gitAsync(root, 'mv', 'notes/mdx-src-b.md', 'notes/mdx-win.md');
+      await commitAll(root, 'exact moves to direct mdx tombstone and competing claimless md');
+
+      await engine.setConfig('sync.max_deletes', '0');
+      try {
+        const resA = await performManagedSync(engine, SYNC_OPTS);
+        expect(resA.deleted).toBe(0);
+        expect(resA.renamed).toBe(1);
+        expect(resA.deletes_withheld?.count).toBe(1);
+        expect((await pageRow(engine, 'notes/mdx-win'))?.id).toBe(mdxSrcA.id);
+        expect((await pageRow(engine, 'notes/mdx-win'))?.source_path).toBe('notes/mdx-win.mdx');
+        expect((await pageRow(engine, 'notes/mdx-src-b'))?.id).toBe(mdxSrcB.id);
+        expect((await pageRow(engine, 'notes/mdx-src-b'))?.deleted_at).toBeNull();
+        expect(resA.slugCollisions).toEqual([{ slug: 'notes/mdx-win', kept: 'notes/mdx-win.mdx', skipped: ['notes/mdx-win.md'] }]);
+      } finally {
+        await engine.unsetConfig('sync.max_deletes');
+      }
+
+      // Clean up competing md file before Case B.
+      await gitAsync(root, 'rm', '-q', 'notes/mdx-win.md');
+      await commitAll(root, 'remove competing md loser before Case B');
+      await performManagedSync(engine, SYNC_OPTS);
+
+      // Case B: commit exact-blob twin wt-twin.md + canonical winner wt-win.md, then stage working-tree edited move wt-src -> 'wt win.md'.
+      writeFileSync(join(root, 'notes/wt-twin.md'), wtBody);
+      writeFileSync(join(root, 'notes/wt-win.md'), note('Canonical WT Win', 'Canonical winner for notes/wt-win.'));
+      await commitAll(root, 'commit exact twin and canonical slug winner');
+      await gitAsync(root, 'mv', 'notes/wt-src.md', 'notes/wt win.md');
+      writeFileSync(join(root, 'notes/wt win.md'), note('Unique WT Source', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nWorking-tree source body.\nEdited in working tree.'));
+      await gitAsync(root, 'add', 'notes/wt win.md');
+
+      await engine.setConfig('sync.max_deletes', '0');
+      try {
+        const resB = await performManagedSync(engine, { ...SYNC_OPTS, workingTree: true });
+        expect(resB.deleted).toBe(0);
+        expect(resB.renamed).toBe(0);
+        expect(resB.deletes_withheld?.count).toBe(1);
+        expect((await pageRow(engine, 'notes/wt-src'))?.id).toBe(wtSrc.id);
+        expect((await pageRow(engine, 'notes/wt-src'))?.deleted_at).toBeNull();
+        expect((await pageRow(engine, 'notes/wt-twin'))?.id).not.toBe(wtSrc.id);
+        expect((await pageRow(engine, 'notes/wt-twin'))?.deleted_at).toBeNull();
+        const wtFiles = await engine.executeRaw<{ page_slug: string | null }>('SELECT page_slug FROM files WHERE filename=$1', ['wt-src.txt']);
+        expect(wtFiles.map(r => r.page_slug)).toEqual(['notes/wt-src']);
+        expect(resB.slugCollisions).toEqual([{ slug: 'notes/wt-win', kept: 'notes/wt-win.md', skipped: ['notes/wt win.md'] }]);
+      } finally {
+        await engine.unsetConfig('sync.max_deletes');
+      }
+    }, { setup: setupRepo, ...open() }), 240_000);
+
     test('controls: ordinary tombstone revival without rename and live-to-live slug collision stay unchanged', () => managedBrain(async ({ engine, root }) => {
       mkdirSync(join(root, 'notes'), { recursive: true });
       writeFileSync(join(root, 'notes/revive-me.md'), note('Revive Me', 'Restored without any rename.'));
