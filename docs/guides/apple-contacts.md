@@ -78,11 +78,16 @@ written without a country code are read as `identity.phone_country_code` (defaul
   run ends with the same error. A contact edited down to no email and no phone counts as a deletion. A contact that comes back cancels its pending deletion. A held deletion
   leaves its rows on the person page. A full re-read that did not end complete takes no contact's facts off a page it no
   longer matches.
-- **A run that stops early.** When the Mac goes to sleep partway through a pull, the next run finishes the contacts already
-  read: their rows on the person page and the ones waiting for you in `gbrain sync status`. Held deletions and waiting
-  contacts stay until they are settled, however long the source is idle. If an older gbrain dropped some of these, run
-  `gbrain sync --source <id> --full` once: it reads every contact again, writes the missing rows and lists the waiting
-  contacts, under the delete floor. It cannot find the rows of a contact that was deleted meanwhile; withdraw those with `gbrain forget <fact-id>`.
+- **How person pages keep up.** At the end of each run gbrain works out every person page's rows from the contacts linked
+  to it and writes only what differs, so a run that stopped partway (the Mac went to sleep) is finished by the next one.
+  Contacts waiting for you are listed as soon as they are read, and they and held deletions stay however long the source is idle.
+- **Your own changes stay.** A row you replaced, withdrew, purged or deleted from the page isn't written again while the
+  contact says the same. A new company, job title or group in Contacts is written as usual. One exception: `--full` writes
+  a line you deleted by hand from the page again.
+- **Two contacts for one person.** One contact fills the page, and the other's values aren't added beside it. When the
+  first contact is gone, the second one fills the page.
+- **Facts an older gbrain missed.** Run `gbrain sync --source <id> --full` once: it reads every contact again, writes the
+  missing rows and lists the waiting contacts, under the delete floor. Rows left by a deleted contact come off on the next complete run.
 
 ## Changing contacts
 

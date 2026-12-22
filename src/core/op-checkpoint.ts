@@ -506,9 +506,8 @@ export function syncFingerprint(p: { sourceId?: string; lastCommit: string }): s
  * record stays until its pair is settled or its old page is restored or purged, and a #7130 managed sync
  * deletion record while its tombstone (same page id and deleted_at) exists, and
  * GST-3216's recorded owner entity choice (`owner-identity-entity`) while its
- * source incarnation is live and unarchived. A contacts source's held deletions,
- * waiting identity reviews and person-page fact holders (`CONTACTS_OWED_OPS`)
- * stay while a contacts source of that id exists: its cursor is already past the changes they came from.
+ * source incarnation is live and unarchived. A contacts source's held deletions
+ * and waiting identity reviews (`CONTACTS_OWED_OPS`) stay while a contacts source of that id exists: its cursor is already past the changes they came from.
  * The works an owner removed from a published-works source (`published-works-suppressions`) never expire.
  */
 export async function purgeStaleCheckpoints(

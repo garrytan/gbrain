@@ -12,6 +12,8 @@ export const APPLE_CONTACTS_DEFAULT_PORT = 8792;
 /** B1: a pull every 15 minutes. */
 export const APPLE_CONTACTS_DEFAULT_SYNC_INTERVAL_MIN = 15;
 /** The frontmatter key that marks a page as owned by one Apple contact. */
+/** The contact page's own copy of its Contacts group names (person-facts.ts reads it). */
+export const APPLE_CONTACT_GROUPS_KEY = 'contact_groups';
 export const APPLE_CONTACT_ID_KEY = 'apple_contact_id';
 /** A snapshot that would delete more than this share of the contacts the source owns writes nothing. */
 export const APPLE_CONTACTS_DELETE_FLOOR = 0.2;

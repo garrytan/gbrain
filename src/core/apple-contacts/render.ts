@@ -1,15 +1,15 @@
 /**
  * An Apple contact as a contact page, through the Google contacts renderer (google/google-render.ts renderPersonPage)
  * so both sources write one page shape: `type: person`, the name as title, emails and phones (each value once, labels
- * beside them in the body), organization as `company`, job title as `role`, groups as `tags` (A1), and the
- * ownership key `apple_contact_id`. Every page is `visibility: private`, so it stays in the database even on a
+ * beside them in the body), organization as `company`, job title as `role`, groups as `tags` (A1) and
+ * `contact_groups`, and the ownership key `apple_contact_id`. Every page is `visibility: private`, so it stays in the database even on a
  * Git-recorded source. Nothing else from the contact is read or written.
  */
 import { createHash } from 'node:crypto';
 import { dedupeContactRows } from '../contact-rows.ts';
 import { contactIdSlug, personSlugFromContact, renderPersonPage, type PersonPageOptions } from '../google/google-render.ts';
 import type { ContactData } from '../google/types.ts';
-import { APPLE_CONTACT_ID_KEY, type AppleContact, type AppleLabeledValue } from './types.ts';
+import { APPLE_CONTACT_GROUPS_KEY, APPLE_CONTACT_ID_KEY, type AppleContact, type AppleLabeledValue } from './types.ts';
 
 /** Contacts' stored labels (`_$!<Mobile>!$_`) as people say them ("mobile"); a custom label as written, lower-cased. */
 export function appleLabel(raw: string | null): string | null {
@@ -48,7 +48,7 @@ export function appleContactRender(c: AppleContact): AppleContactRender {
       organization: c.organization, title: c.jobTitle, groups: c.groups.map(name => ({ id: name, name })), deleted: false,
     },
     options: {
-      idKey: APPLE_CONTACT_ID_KEY, sourceLabel: 'Apple Contacts', groupsKey: 'tags', private: true,
+      idKey: APPLE_CONTACT_ID_KEY, sourceLabel: 'Apple Contacts', groupsKey: 'tags', groupNamesKey: APPLE_CONTACT_GROUPS_KEY, private: true,
       names: { given: c.givenName, family: c.familyName, nickname: c.nickname },
       valueLabels: new Map([...emails.labels, ...phones.labels]),
     },
