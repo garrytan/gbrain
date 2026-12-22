@@ -102,6 +102,16 @@ const purgeReceipts = new Map<string, { receipt: Record<string, unknown>; purge:
 
 /** #8859: the page's facts, $1 its source and $2 its slug: those filed on it and those extracted from it and filed on none. */
 const PAGE_FACTS = `(source_markdown_slug=$2 OR ${extractedFromPageSql('facts', '$2')})`;
+/**
+ * The page's facts whose claim the purge ends. A dated event has one row for each day a page mentions it
+ * (facts/exact-dedup-guard.ts), so while a live page still states it, only this page's row goes: a tombstone would block
+ * that other page's next extraction of the event.
+ */
+const PURGED_PAGE_CLAIMS = `source_id=$1 AND ${PAGE_FACTS} AND NOT ${outcomeMarkerSql('facts')}
+      AND NOT (kind='event' AND valid_from IS NOT NULL AND EXISTS (SELECT 1 FROM facts other JOIN pages op ON op.source_id=other.source_id AND op.slug=other.source_markdown_slug AND op.deleted_at IS NULL
+        WHERE other.source_id=facts.source_id AND other.visibility=facts.visibility AND gbrain_fact_fingerprint(other.fact)=gbrain_fact_fingerprint(facts.fact)
+          AND other.entity_slug IS NOT DISTINCT FROM facts.entity_slug AND other.source_markdown_slug<>$2 AND other.kind='event' AND other.valid_from IS NOT NULL
+          AND other.expired_at IS NULL AND (other.valid_until IS NULL OR other.valid_until>now())))`;
 
 /** The page's claims (facts filed on it, its takes) that the journal sweep searches for, bounded, trimmed, deduplicated. */
 export async function readPurgeClaims(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slug: string, pageId: number) {
@@ -310,7 +320,7 @@ async function tombstonePage(tx: BrainEngine, sourceId: string, slug: string, pa
   const page = snapshot.page;
   await tx.executeRaw(`INSERT INTO fact_purges(source_id,visibility,subject,fact_hash,request_id,actor,reason)
     SELECT DISTINCT source_id,visibility,COALESCE(entity_slug,'*'),gbrain_fact_fingerprint(fact),$3::uuid,$4,'page purge'
-    FROM facts WHERE source_id=$1 AND ${PAGE_FACTS} AND NOT ${outcomeMarkerSql('facts')} ON CONFLICT DO NOTHING`, [sourceId, slug, requestId, actor]);
+    FROM facts WHERE ${PURGED_PAGE_CLAIMS} ON CONFLICT DO NOTHING`, [sourceId, slug, requestId, actor]);
   await tx.executeRaw(`INSERT INTO take_purges(source_id,subject,claim_hash,request_id)
     SELECT DISTINCT $1,$2,gbrain_fact_fingerprint(claim),$4::uuid FROM takes WHERE page_id=$3 ON CONFLICT DO NOTHING`, [sourceId, slug, pageId, requestId]);
   // Tombstone the content hash of the page and of every retained version, each as an import of that body would
@@ -545,7 +555,7 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
   const lifetimes = ledgerPresent ? await pageLifetimesOf(tx, sourceId, slug, page.id) : [];
   const inventory = ledgerPresent ? await lookup('ledger_redaction', () => pagePurgeClaims(tx, { sourceId, slug, pageId: page.id, lifetimes })) : { claims: [], fps: [] };
   const mirrorFacts = retention ? [] : await tx.executeRaw<{ fact_hash: string; visibility: string; subject: string }>(`SELECT DISTINCT gbrain_fact_fingerprint(fact) AS fact_hash,
-    visibility, COALESCE(entity_slug,'*') AS subject FROM facts WHERE source_id=$1 AND ${PAGE_FACTS} AND NOT ${outcomeMarkerSql('facts')}`, [sourceId, slug]);
+    visibility, COALESCE(entity_slug,'*') AS subject FROM facts WHERE ${PURGED_PAGE_CLAIMS}`, [sourceId, slug]);
   const mirrorTakes = retention ? [] : (await tx.executeRaw<{ claim_hash: string }>('SELECT DISTINCT gbrain_fact_fingerprint(claim) AS claim_hash FROM takes WHERE page_id=$1', [page.id])).map(t => t.claim_hash);
   const hashes = new Set<string>();
   if (!retention) await tombstonePage(tx, sourceId, slug, page.id, snapshot, row.id, actor, { hash: storedHash, generation: Number(stored?.body_generation) }, hashes);

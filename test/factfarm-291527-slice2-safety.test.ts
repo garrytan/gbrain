@@ -925,6 +925,25 @@ for (const backend of testBackends()) {
       expect(saved[0]!.fact).toContain(MOVED);
     });
 
+    test('WINDOW-8: purging one page that mentions an event leaves the event on the page that still states it, and the last purge ends it', async () => {
+      const page = (n: number) => `conversations/oslo-${n}`;
+      const extract = (n: number) => publishConv(SRC, page(n), [{ entity_slug: ALICE, fact: MOVED, kind: 'event', visibility: 'world', source: CONV_SOURCE, valid_from: new Date(`${day(n)}T09:00:00Z`) }], { scope: 'full' });
+      for (const [purged, kept] of [[40, 0], [0, 40]] as const) {
+        await clearMentions();
+        for (const table of ['fact_purges', 'page_purges']) await engine.executeRaw(`DELETE FROM ${table}`);
+        await engine.executeRaw("DELETE FROM pages WHERE slug LIKE 'conversations/oslo-%'");
+        await mentionMove([0, 40]);
+        await call('delete_page', { slug: page(purged), force: true, purge: true });
+        expect((await recallActive(ALICE)).facts).toHaveLength(1);
+        await extract(kept);
+        expect((await recallActive(ALICE)).facts).toHaveLength(1);
+        expect(await engine.executeRaw('SELECT 1 FROM fact_purges')).toHaveLength(0);
+        await call('delete_page', { slug: page(kept), force: true, purge: true });
+        expect((await recallActive(ALICE)).facts).toHaveLength(0);
+        expect(await engine.executeRaw('SELECT 1 FROM fact_purges')).toHaveLength(1);
+      }
+    });
+
     test('P4-RT-3 (findDuplicateFacts transitive clustering preserves distinct dated kind=event rows when an older undated/fact copy shares the fingerprint)', async () => {
       const claim = 'Alice Example spoke at the annual summit.';
       await seedConversationPage('conversations/p4-rt3-a', 'Summit history.');
