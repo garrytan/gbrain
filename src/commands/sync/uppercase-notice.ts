@@ -21,8 +21,9 @@ export async function noteSkippedUppercaseMarkdown(engine: BrainEngine, opts: Sy
     const root = opts.srcSubpath ? join(base, opts.srcSubpath) : base;
     const gitRoot = discoverGitRoot(root), { files } = readUppercaseMarkdown(gitRoot);
     if (files.length === 0) return;
-    const [source] = await engine.executeRaw<{ config: Record<string, unknown> | null; last_commit: string | null }>('SELECT config, last_commit FROM sources WHERE id=$1', [sourceId]);
-    const { eligible, excluded } = await loadSyncEligibility(engine, { root, gitRoot, sourceId, source: source as never }, opts);
+    const source = await engine.getSource(sourceId);
+    if (!source) return;
+    const { eligible, excluded } = await loadSyncEligibility(engine, { root, gitRoot, sourceId, source: { last_commit: source.last_commit, config: source.config ?? {} } }, opts);
     const skipped = files.filter(path => !excluded(path) && eligible(path.replace(/\.mdx?$/i, extension => extension.toLowerCase())));
     if (skipped.length === 0) return;
     // A dry run may promise redacted paths (`--redact-paths`), so it gives the count alone.
@@ -30,5 +31,5 @@ export async function noteSkippedUppercaseMarkdown(engine: BrainEngine, opts: Sy
     const more = skipped.length > NAMED ? `, … (+${skipped.length - NAMED} more)` : '';
     serr(`  Skipped ${skipped.length} Markdown file(s) because the extension has a capital letter: ${skipped.slice(0, NAMED).map(sanitizePathForDisplay).join(', ')}${more}. ` +
       'Rename each to .md or .mdx and commit to import it. A page such a file already had stays, with its old text.');
-  } catch { /* the sync itself already finished */ }
+  } catch { /* silent-read-ok: the sync already finished and its result stands; only this extra line is missing */ }
 }

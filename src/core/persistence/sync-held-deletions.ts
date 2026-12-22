@@ -81,11 +81,13 @@ export async function applyHeldDeletions(engine: BrainEngine, level: ShadowLevel
   const holds = new Map((await readGitSourceHolds(engine, { sourceIds: [level.sourceId] })).flatMap(source => source.incarnation === level.incarnation ? source.holds : []).map(hold => [hold.path, hold]));
   const uppercase = readUppercaseMarkdown(level.gitRoot);
   const held = resting.filter(entry => {
-    if (uppercase.holds(entry.path)) return false;
     const hold = holds.get(holdPath(entry));
     return hold?.code === 'file_drift' && hold.meta.state === 'file_gone' && !hold.meta.reason && hold.run_id !== passId && hold.meta.held_deletion?.page_revision !== entry.revision;
   });
-  const batch = held.filter(entry => !state.screened.has(entry.path) && sourceDbOnlyVerdict(level.root, entry.slug!) === false).slice(0, Math.max(0, PASS_HELD_DELETION_MAX - state.screened.size));
+  // #13036: a note renamed to `.MD` is skipped, not gone: its page stays held, and the delete limits count it.
+  const spared = new Set(held.filter(entry => uppercase.holds(entry.path)));
+  for (const entry of spared) entry.state = { ...entry.state, uppercaseNamed: true };
+  const batch = held.filter(entry => !spared.has(entry) && !state.screened.has(entry.path) && sourceDbOnlyVerdict(level.root, entry.slug!) === false).slice(0, Math.max(0, PASS_HELD_DELETION_MAX - state.screened.size));
   if (!batch.length) return;
   for (const entry of batch) state.screened.add(entry.path);
   const verdicts = await proveHeldDeletions(engine, level, context, batch, holdPath);

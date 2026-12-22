@@ -31,6 +31,12 @@ export function readUppercaseMarkdown(root: string): UppercaseMarkdown {
   return { files, holds: path => /\.mdx?$/.test(path) && (tracked.has(name(path)) || besideOnDisk(join(root, path), onDisk)) };
 }
 
+/** `holds`, reading Git only when first asked. */
+export function lazyUppercaseHolds(root: string): (path: string) => boolean {
+  let read: UppercaseMarkdown | undefined;
+  return path => (read ??= readUppercaseMarkdown(root)).holds(path);
+}
+
 /** `holds` for one path under an import root, which may be a plain folder. Any other Git failure counts as yes. */
 export function stillThereUppercase(root: string, path: string): boolean {
   if (besideOnDisk(join(root, path))) return true;

@@ -59,7 +59,7 @@ import { performFullSync } from './full.ts';
 import { performChunkerUpgradeRechunk, type ChunkerUpgradeRechunkSummary } from './rechunk.ts';
 import { applyHoldsToManifest, holdUnreadableRenames, planHoldRescreen, redecideUnreadableRenames, wouldHoldFields, type LegacyHolds } from './holds.ts';
 import { sweepOrphanedRenameSentinels } from './rename-reconcile.ts';
-import { readUppercaseMarkdown, type UppercaseMarkdown } from '../../core/uppercase-markdown.ts';
+import { lazyUppercaseHolds } from '../../core/uppercase-markdown.ts';
 import type { SyncPlan, SyncActivePack } from './sync-run.ts';
 import { holdUnsupportedPaths, NO_BYTE_PATHS, selectBytePaths, type BytePaths } from './unsupported-paths.ts';
 import { formatUrlClonePullBlock, urlClonePullBlock } from '../../core/url-clone.ts';
@@ -1219,8 +1219,7 @@ async function computeFilteredDelta(
       !(unsyncableReason(r.to, syncOpts) === 'malformed-path' && !isPoisonedPath(r.to)))
     .map(r => r.from);
   // #13036: a note renamed to `.MD` is skipped from then on, not gone: its page stays.
-  let uppercase: UppercaseMarkdown | undefined;
-  const renamedToUppercase = (p: string) => !company && (uppercase ??= readUppercaseMarkdown(gitContextRoot)).holds(p);
+  const uppercaseHolds = lazyUppercaseHolds(gitContextRoot), renamedToUppercase = (p: string) => !company && uppercaseHolds(p);
   // Git can pair the old name with another new file, a copy; that file then gets its own page.
   const renames = manifest.renamed.filter(r => inScope(r.to) && !excluded(r.to) && isSelectedForRun(r.to, syncOpts));
   const filtered: SyncManifest = {

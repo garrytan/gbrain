@@ -78,7 +78,7 @@ for (const kind of testBackends()) describe(`renaming to .MD (${kind})`, () => {
       await engine.putPage(slug, { type: 'note', title: 'Saved', compiled_truth: 'Saved without a file.' }, { sourceId: id });
       if (mode === 'managed') await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
     };
-    return { root, sync, page, dbTake, dbPage };
+    return { id, root, sync, page, dbTake, dbPage };
   }
 
   for (const mode of ['classic', 'managed'] as const) describe(mode, () => {
@@ -225,6 +225,31 @@ for (const kind of testBackends()) describe(`renaming to .MD (${kind})`, () => {
         await s.sync({ full: true });
         for (const slug of ['notes/one', 'notes/two', 'notes/gone']) expect([slug, (await s.page(slug)).deleted]).toEqual([slug, false]);
       } finally { await engine.unsetConfig('sync.max_deletes'); }
+    });
+
+    if (mode === 'managed') it('sync.apply_held_deletions counts a held page whose note is now .MD, so another held deletion stays under the limit', async () => {
+      const s = await source('classic', { 'notes/one.md': note('One', text), 'notes/two.md': note('Two', 'Second.'), 'notes/gone.md': note('Gone', 'Gone.'), 'notes/other.md': note('Other', 'Other.') });
+      await s.sync();
+      // Pages imported before the source was managed: their deletions are held, not applied.
+      await claimWorktree(engine, s.id, s.root);
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+      const managed = () => performSync(engine, { sourceId: s.id, noPull: true, noEmbed: true });
+      const deleted = async () => Promise.all(['one', 'two', 'gone'].map(async name => (await s.page(`notes/${name}`)).deleted));
+      await Bun.sleep(1500); // Git dates commits by the second; the deletion must be later than the import.
+      git(s.root, 'rm', '-q', 'notes/one.md', 'notes/two.md', 'notes/gone.md'); commit(s.root);
+      await managed();
+      expect(await deleted()).toEqual([false, false, false]);
+      for (const name of ['one', 'two']) write(s.root, `notes/${name}.MD`, `# Rewritten ${name}\n`);
+      commit(s.root);
+      const key = `sync.max_deletes.source.${s.id}`;
+      await engine.setConfig(`sync.apply_held_deletions.source.${s.id}`, 'true');
+      await engine.setConfig(key, '2');
+      await managed();
+      expect(await deleted()).toEqual([false, false, false]);
+      await engine.setConfig(key, '3');
+      await engine.setConfig(`sync.max_delete_ratio.source.${s.id}`, '1');
+      await withEnv({ GBRAIN_ALLOW_MASS_RECONCILE: '1' }, managed);
+      expect(await deleted()).toEqual([false, false, true]);
     });
 
     it('names no file outside the folder being synced or excluded from it, and none at all on a dry run', async () => {
