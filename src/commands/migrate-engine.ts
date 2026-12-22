@@ -35,7 +35,7 @@ import { normalizeAliasList } from '../core/search/alias-normalize.ts';
 import { normalizeSlug, withStoredSlug } from '../core/utils.ts';
 import { withReservedConfigWrite } from '../core/config-snapshot.ts';
 import { copyMigrationEventTimeline, copyMigrationNeedsRederive } from './migrate-needs-rederive.ts';
-import { assertCopyUnchanged, assertTakesCanMove, changedSinceCopied, clearCopyRun, clearForcedTarget, COPY_RUN_KEY, copyTakesAndReport, markCopyRun, occupiedTargetTable, pageDigest, resumeConflict, takesSummary, type MigrateTakesResult } from './migrate-takes.ts';
+import { assertCopyUnchanged, assertOnlyCopies, assertTakesCanMove, changedSinceCopied, clearCopyRun, clearForcedTarget, COPY_RUN_KEY, copyTakesAndReport, markCopyRun, occupiedTargetTable, pageDigest, purgeCount, resumeConflict, takesSummary, type MigrateTakesResult } from './migrate-takes.ts';
 import {
   copyMigrationFiles,
   countMigrationFiles,
@@ -104,6 +104,8 @@ export interface MigrateManifest {
   run?: string;
   /** What each copied page held on the target right after its copy, so a retry can tell which side changed since. */
   page_digests?: Record<string, string>;
+  /** `purgeCount` of the source when this move started. */
+  purge_count?: string;
   started_at: string;
 }
 
@@ -114,6 +116,10 @@ export function migrationTargetId(config: EngineConfig): string {
   return createHash('sha256')
     .update(JSON.stringify([config.engine, locator]))
     .digest('hex');
+}
+
+function newManifest(targetEngine: string, targetId: string, purges: string): MigrateManifest {
+  return { completed_slugs: [], target_engine: targetEngine, target_id: targetId, schema_version: 3, run: randomUUID(), purge_count: purges, started_at: new Date().toISOString() };
 }
 
 export function manifestMatchesTarget(manifest: MigrateManifest, targetId: string): boolean {
@@ -573,7 +579,10 @@ export async function copyPageToTarget(
       })), sourceOpts);
     }
 
-    // Copy tags
+    // Copy tags. A page copied again gives up the tags and raw data the source no longer has; its caller has checked that nobody changed the copy.
+    for (const table of typeof target.executeRaw === 'function' ? ['tags', 'raw_data'] : []) {
+      await target.executeRaw(`DELETE FROM ${table} WHERE page_id = (SELECT id FROM pages WHERE slug = $1 AND source_id = $2)`, [page.slug, page.source_id ?? 'default']);
+    }
     const tags = await source.getTags(page.slug, sourceOpts);
     for (const tag of tags) {
       await target.addTag(page.slug, tag, sourceOpts);
@@ -1056,7 +1065,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
       console.log('Previous migration was to a different target. Starting fresh.');
       manifest = null;
     }
-    const conflict = manifest && !opts.force ? await resumeConflict(targetEngine, manifest.run) : null;
+    const conflict = manifest && !opts.force ? await resumeConflict(sourceEngine, targetEngine, manifest) : null;
     if (conflict === 'other') {
       console.log('Nothing shows that the database at the target is the one the earlier migration was copying into. Starting fresh.');
       manifest = null;
@@ -1073,7 +1082,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
       });
       manifest = null;
     } else if (conflict && conflict !== 'other') {
-      nonEmptyMessage = `Target brain's ${conflict.table} table already has rows about takes. They were added since the earlier migration failed, or it stopped at the very end.`;
+      nonEmptyMessage = conflict.why;
     } else if (targetStats.page_count > 0 && !resumingMatchingManifest) {
       nonEmptyMessage = `Target brain is not empty (${targetStats.page_count} pages).`;
     } else if (targetStats.page_count > 0 && resumingMatchingManifest) {
@@ -1100,14 +1109,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
   // back-compat resume.
   const completedSet = new Set(manifest?.completed_slugs || []);
   if (!manifest) {
-    manifest = {
-      completed_slugs: [],
-      target_engine: opts.targetEngine,
-      target_id: targetId,
-      schema_version: 3,
-      run: randomUUID(),
-      started_at: new Date().toISOString(),
-    };
+    manifest = newManifest(opts.targetEngine, targetId, await purgeCount(sourceEngine));
   }
   // Persist immediately, before any page copy runs. Otherwise a run where
   // EVERY page fails after its putPage lands (but before completed_slugs
@@ -1222,6 +1224,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
 
     // Copy facts (#4350): hot memory has no markdown mirror for
     // conversation facts, so skipping this table loses them permanently.
+    await assertOnlyCopies(sourceEngine, targetEngine);
     console.log('Copying facts...');
     progress.start('migrate.copy_facts');
     factsResult = await copyMigrationFacts(sourceEngine, targetEngine, () => progress.tick(1));
@@ -1289,7 +1292,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
       }
     }
     // #13003: takes go last, so a run that fails anywhere before leaves none on the target for the next one to replace.
-    if (restLanded && projectionsFailed === 0) takesResult = await copyTakesAndReport(sourceEngine, targetEngine, run, progress);
+    if (restLanded && projectionsFailed === 0) takesResult = await copyTakesAndReport(sourceEngine, targetEngine, { run, purge_count: manifest.purge_count }, progress);
     if (takesResult?.failed.length === 0) {
       const existingFile = (await import('../core/config.ts')).loadConfigFileOnly() ?? ({} as GBrainConfig);
       const newConfig: GBrainConfig = {

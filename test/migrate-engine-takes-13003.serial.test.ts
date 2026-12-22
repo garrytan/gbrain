@@ -640,6 +640,50 @@ describe('gbrain migrate keeps takes (#13003)', () => {
       });
     }, 120_000);
 
+    test('drops a tag and raw data taken off a page since', async () => {
+      await source.putPage(TAKE_PAGE, { type: 'person', title: 'Alice Example', compiled_truth: 'Alice note.', timeline: '', frontmatter: {} });
+      await source.addTag(TAKE_PAGE, 'kept');
+      await source.addTag(TAKE_PAGE, 'taken-off');
+      await source.putRawData(TAKE_PAGE, 'crm', { from: 'this brain' });
+      await failOnce();
+      await source.removeTag(TAKE_PAGE, 'taken-off');
+      await source.executeRaw('DELETE FROM raw_data');
+      await migrate();
+      expect(activeEngine()).toBe('pglite');
+      expect(await onTarget(async t => [await t.getTags(TAKE_PAGE), await t.getRawData(TAKE_PAGE)])).toEqual([['kept'], []]);
+    }, 120_000);
+
+    for (const [table, insert, column] of [
+      ['facts', "INSERT INTO facts (source_id, fact, source) VALUES ('default', 'only copy of this fact', 'cli:remember')", 'fact'],
+      ['open_loops', "INSERT INTO open_loops (source_id, dedup_key, loop_type, summary, detector) VALUES ('default', 'k', 'decision_pending', 'only copy of this loop', 'manual')", 'summary'],
+      ['loop_suppressions', "INSERT INTO loop_suppressions (source_id, kind, value) VALUES ('default', 'sender', 'noreply@example.com')", 'value'],
+      ['files', "INSERT INTO files (source_id, filename, storage_path, content_hash) VALUES ('default', 'a.txt', 'only/a.txt', 'h')", 'storage_path'],
+    ] as const) test(`never deletes a row added to ${table} on the target since, until --force`, async () => {
+      await failOnce();
+      const rows = (target: PGLiteEngine) => target.executeRaw(`SELECT ${column} FROM ${table} ORDER BY id`);
+      const kept = await onTarget(async target => { await target.executeRaw(insert); return rows(target); });
+      await expect(migrate()).rejects.toThrow(`The new database's ${table} table has 1 row that this brain doesn't have`);
+      expect(activeEngine()).toBe('postgres');
+      expect(await onTarget(rows)).toEqual(kept);
+      const before = await takeRows(source);
+      await migrate('--force');
+      expect(activeEngine()).toBe('pglite');
+      expect(await onTarget(takeRows)).toEqual(before);
+      expect(await onTarget(rows)).toEqual(await rows(source));
+    }, 120_000);
+
+    test('starts over when something was purged on this brain since', async () => {
+      await failOnce();
+      await source.executeRaw('UPDATE sources SET purge_epoch = purge_epoch + 1');
+      await migrate();
+      expect(currentExitCode()).toBe(1);
+      expect(activeEngine()).toBe('postgres');
+      expect(output.join('\n')).toContain('Something was permanently removed from this brain since the migration started');
+      _resetCliExitVerdictForTests();
+      await migrate('--force');
+      expect(activeEngine()).toBe('pglite');
+    }, 120_000);
+
     /** Changes a copied page's rows on the target, but not the page. */
     const changeCopy = () => onTarget(async target => {
       const id = await pageId(target, TAKE_PAGE);

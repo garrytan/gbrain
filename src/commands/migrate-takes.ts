@@ -60,15 +60,51 @@ async function occupiedTakeTable(target: BrainEngine): Promise<string | null> {
 }
 
 /**
- * Whether a retry may go on filling this target. `other`: nothing shows it is the database the earlier run was filling,
- * because another one is at that path or address now, or because an older release wrote the manifest, without `run`.
- * Otherwise the name of a table about takes that has rows. Takes land last, right before the switch, so a run that failed
- * left none. Rows there were added since, or landed in a run that stopped at the switch itself; the copy never replaces them.
+ * How often anything was permanently removed from this brain. A purge deletes what the copy may already have read, so a
+ * move switches over only when this is still what it was when the target was empty. Waits for a purge that is under way.
  */
-export async function resumeConflict(target: BrainEngine, run: string | undefined): Promise<'other' | { table: string } | null> {
-  if (run === undefined || await targetCopyRun(target) !== run) return 'other';
+export async function purgeCount(source: BrainEngine): Promise<string> {
+  if (!(await tableColumns(source, 'sources')).includes('purge_epoch')) return '0';
+  return (await source.executeRaw<{ purges: string }>('SELECT COALESCE(sum(purge_epoch), 0)::text AS purges FROM (SELECT purge_epoch FROM sources ORDER BY id FOR SHARE) s'))[0]!.purges;
+}
+
+/**
+ * Why a retry may not go on filling this target, or null. `other`: nothing shows it is the database the earlier run was
+ * filling, because another one is at that path or address now, or because an older release wrote the manifest, without `run`.
+ * Takes land last, right before the switch, so a run that failed left none. Rows about takes were added since, or landed
+ * in a run that stopped at the switch itself; the copy never replaces them.
+ */
+export async function resumeConflict(source: BrainEngine, target: BrainEngine, manifest: { run?: string; purge_count?: string }): Promise<'other' | { why: string } | null> {
+  if (manifest.run === undefined || await targetCopyRun(target) !== manifest.run) return 'other';
+  if (await purgeCount(source) !== manifest.purge_count) return { why: PURGED_MEANWHILE };
   const table = await occupiedTakeTable(target);
-  return table ? { table } : null;
+  return table ? { why: `Target brain's ${table} table already has rows about takes. They were added since the earlier migration failed, or it stopped at the very end.` } : null;
+}
+
+const PURGED_MEANWHILE = 'Something was permanently removed from this brain since the migration started, and the new database may still have it.';
+
+/** The tables a run empties and fills again, with what makes a row the same one on both sides. */
+const REFILLED: ReadonlyArray<{ table: string; same: readonly string[] }> = [
+  { table: 'facts', same: ['id', 'source_id', 'fact'] },
+  { table: 'open_loops', same: ['id', 'source_id', 'dedup_key'] },
+  { table: 'loop_suppressions', same: ['id', 'source_id', 'kind', 'value'] },
+  { table: 'files', same: ['source_id', 'storage_path'] },
+];
+
+/** Right before those tables are emptied: throws when one has a row this brain doesn't, because that may be the only copy. */
+export async function assertOnlyCopies(source: BrainEngine, target: BrainEngine): Promise<void> {
+  for (const { table, same } of REFILLED) {
+    const has = new Set(await tableColumns(source, table));
+    if (has.size === 0) continue;
+    const row = `md5(jsonb_build_array(${same.filter(c => has.has(c)).join(', ')})::text)`;
+    const rows = async (engine: BrainEngine) => (await engine.executeRaw<{ row: string }>(`SELECT ${row} AS row FROM ${table}`)).map(r => r.row);
+    const there = await tableHasRows(target, table) ? await rows(target) : [];
+    if (there.length === 0) continue;
+    const here = new Set(await rows(source));
+    const own = there.filter(r => !here.has(r)).length;
+    if (own > 0) throw new Error(`The new database's ${table} table has ${own} row${own === 1 ? '' : 's'} that this brain doesn't have, and copying the table again would delete ${own === 1 ? 'it' : 'them'}. `
+      + 'Nothing there was replaced, and this brain stays in use. Save what you need from the new database, then run the migration with --force, which starts over and discards what is there.');
+  }
 }
 
 /**
@@ -238,9 +274,9 @@ async function vectorSize(engine: BrainEngine): Promise<string | null> {
  * transaction, so the target never holds a take without the hold or the owner-only mark that hides it (#13003). Take ids are
  * kept, because facts and several tables below refer to them by id; page ids are looked up again by source and slug.
  * It runs last, once everything else has landed, and only adds rows: it stops if the target has any about takes, or if
- * another move (`run`) is filling it now.
+ * another move is filling it now, or something was purged on the source since the move started.
  */
-async function copyMigrationTakes(source: BrainEngine, target: BrainEngine, run: string, onRow?: () => void): Promise<MigrateTakesResult> {
+async function copyMigrationTakes(source: BrainEngine, target: BrainEngine, move: { run: string; purge_count?: string }, onRow?: () => void): Promise<MigrateTakesResult> {
   const result: MigrateTakesResult = { copied: 0, linked: 0, on_deleted_pages: 0, embeddings_dropped: 0, failed: [] };
   if ((await tableColumns(source, 'takes')).length === 0) return result;
   const policy = await migrationReadPolicy(source, target);
@@ -248,7 +284,7 @@ async function copyMigrationTakes(source: BrainEngine, target: BrainEngine, run:
     await target.transaction(async tx => {
       // Until the takes are in, nobody else changes the tables this fills, who the members are, or how pages are read.
       await tx.executeRaw(`LOCK TABLE ${[...takeTables().map(t => t.table), 'access_members', 'config'].join(', ')} IN SHARE ROW EXCLUSIVE MODE`);
-      if (await targetCopyRun(tx) !== run) throw new RowRefused('every take', new Error('another move is filling that database now'));
+      if (await targetCopyRun(tx) !== move.run) throw new RowRefused('every take', new Error('another move is filling that database now'));
       const occupied = await occupiedTakeTable(tx);
       if (occupied) throw new RowRefused('every take', new Error(`its ${occupied} table already has rows about takes`));
       await source.transaction(async stx => {
@@ -257,6 +293,7 @@ async function copyMigrationTakes(source: BrainEngine, target: BrainEngine, run:
         await assertNoWiderAccess(stx, tx, policy);
       }, { readOnly: true });
       await copyMigrationNeedsRederive(source, tx, 'takes');
+      if (await purgeCount(source) !== move.purge_count) throw new RowRefused('every take', new Error(`${PURGED_MEANWHILE} Run the migration again with --force`));
     });
   } catch (error) {
     rethrowCapabilityRefusal(error);
@@ -390,10 +427,10 @@ async function copyLineage(stx: BrainEngine, tx: BrainEngine): Promise<void> {
 }
 
 /** Copies the takes and, when the target refused one, prints which and sets the exit verdict. */
-export async function copyTakesAndReport(source: BrainEngine, target: BrainEngine, run: string, progress: ProgressReporter): Promise<MigrateTakesResult> {
+export async function copyTakesAndReport(source: BrainEngine, target: BrainEngine, move: { run: string; purge_count?: string }, progress: ProgressReporter): Promise<MigrateTakesResult> {
   console.log('Copying takes...');
   progress.start('migrate.copy_takes');
-  const result = await copyMigrationTakes(source, target, run, () => progress.tick(1));
+  const result = await copyMigrationTakes(source, target, move, () => progress.tick(1));
   progress.finish();
   for (const f of result.failed) {
     console.error(`\nNo takes were copied: the target refused ${f.row} (${f.code}): ${f.reason}`);
