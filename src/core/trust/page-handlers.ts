@@ -394,7 +394,8 @@ async function publishOwnerPage(engine: BrainEngine, input: PageActionInput, int
  * repair's write was committed. Best-effort: the caller rethrows the database failure either way.
  */
 async function restoreOwnerRepairFile(engine: BrainEngine, input: PageActionInput, target: OwnerRepairTarget, rendered: WriteThroughResult): Promise<void> {
-  const { existsSync, readFileSync, rmSync } = await import('node:fs');
+  const { rmSync } = await import('node:fs');
+  const { fileStillHolds } = await import('../file-encoding.ts');
   const { atomicWriteFileSync } = await import('../atomic-write.ts');
   const { commitWriteThroughFile } = await import('../brain-repo-durability.ts');
   const { withSourceFilesystemLock } = await import('../minions/source-filesystem.ts');
@@ -402,7 +403,7 @@ async function restoreOwnerRepairFile(engine: BrainEngine, input: PageActionInpu
   const path = rendered.path!;
   try {
     await withSourceFilesystemLock(engine, target.writeRoot, async () => {
-      if ((existsSync(path) ? readFileSync(path, 'utf-8') : null) !== rendered.content) return;
+      if (rendered.content === undefined || !fileStillHolds(path, rendered.content)) return;
       if ((await engine.readPageSnapshot(slug, { sourceId: input.sourceId }))?.revision !== input.expectedRevision) return;
       if (target.expectedFileBytes === null) rmSync(path, { force: true });
       else atomicWriteFileSync(path, target.expectedFileBytes);

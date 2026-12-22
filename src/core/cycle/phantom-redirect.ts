@@ -68,7 +68,7 @@ import { absentCanonicalPath, findLiveFileClaimants } from '../persistence/file-
 import { nativeFileTarget } from '../persistence/native-file-target.ts';
 import type { PageFileOrigin } from '../engine-sql/facts-cycle.ts';
 import { fileBodyMatchesStored, fileDatabaseDriftToken, mirrorFileBody, readStoredBody, replaceStoredBody, replaceableFile } from '../facts/file-body-guard.ts';
-import { FILE_NOT_UTF8, fileNotUtf8Token, readUtf8File } from '../file-encoding.ts';
+import { FILE_NOT_UTF8, fileNotUtf8Token, fileStillHolds, readUtf8File } from '../file-encoding.ts';
 import { recordRenameAlias } from '../page-state/rename-alias.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
@@ -359,6 +359,10 @@ async function mergeIntoCanonicalFile(
     );
   }
   if (!stored) {
+    if (!fileStillHolds(canonicalPath, bytes)) {
+      fs.rmSync(tmpPath, { force: true });
+      return { held: canonicalDriftToken(canonical, phantomSlug, sourceId, 'during') };
+    }
     fs.renameSync(tmpPath, canonicalPath);
     return { renumber };
   }
@@ -368,14 +372,7 @@ async function mergeIntoCanonicalFile(
   const fileMoved = new Error('canonical file changed during the phantom redirect');
   const written = await maintenanceTransaction(engine, async tx => {
     if (!await mirrorFileBody(tx, sourceId, canonical, newBody, stored, hash)) return false;
-    let currentBytes: string;
-    try {
-      currentBytes = fs.readFileSync(canonicalPath, 'utf-8');
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') throw fileMoved;
-      throw err;
-    }
-    if (currentBytes !== bytes) throw fileMoved;
+    if (!fileStillHolds(canonicalPath, bytes)) throw fileMoved;
     fs.renameSync(tmpPath, canonicalPath);
     return true;
   }).catch(err => { if (err === fileMoved) return false; throw err; });

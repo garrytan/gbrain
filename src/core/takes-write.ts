@@ -38,7 +38,7 @@
  */
 
 import { existsSync, mkdirSync } from 'node:fs';
-import { FILE_NOT_UTF8, readUtf8File } from './file-encoding.ts';
+import { FILE_NOT_UTF8, fileStillHolds, readUtf8File } from './file-encoding.ts';
 import { dirname, join } from 'node:path';
 import type { BrainEngine, TakeBatchInput, TakeKind } from './engine.ts';
 import {
@@ -367,9 +367,10 @@ function readPageBody(path: string): string {
  * P1-2: contain the target within the source's working tree before any
  * mkdir/write (a pre-existing hostile row or a symlinked intermediate dir must
  * not escape), then atomic temp+rename so a reader never observes a torn file
- * and a crash mid-write leaves only a tmp sibling.
+ * and a crash mid-write leaves only a tmp sibling. `expected` is the file's text `body` was made from (null: there was no
+ * file); a file that no longer holds it is kept and the take is refused.
  */
-function writePageBody(path: string, body: string, writeRoot: string, slug: string): void {
+function writePageBody(path: string, body: string, expected: string | null, writeRoot: string, slug: string): void {
   if (!isWriteTargetContained(path, writeRoot)) {
     throw new TakesWriteError(
       'mirror_unavailable',
@@ -378,7 +379,10 @@ function writePageBody(path: string, body: string, writeRoot: string, slug: stri
     );
   }
   mkdirSync(dirname(path), { recursive: true });
-  atomicWriteFileSync(path, body);
+  atomicWriteFileSync(path, body, { verify: () => {
+    if (!fileStillHolds(path, expected)) throw new TakesWriteError('mirror_unavailable',
+      `Page file at ${path} changed while the take was being written, so it was not rewritten and the take was not recorded. Sync the source, then retry.`, 'file_database_drift');
+  } });
   // Same #2426 contract as put_page write-through: a durability-hardened repo
   // gets a best-effort, path-limited commit; a failed commit never fails the write.
   if (isDurabilityHardened(writeRoot)) commitWriteThroughFile(writeRoot, path, slug);
@@ -636,7 +640,8 @@ export async function addTakeToPage(
     const { path, writeRoot } = await resolveTakesFilePath(
       target.engine, target.brainDir, target.slug, target.sourceId,
     );
-    const body = await withStoredTakesFence(target.engine, pageId, existsSync(path) ? readPageBody(path) : '');
+    const before = existsSync(path) ? readPageBody(path) : null;
+    const body = await withStoredTakesFence(target.engine, pageId, before ?? '');
     // F1: guard only fires when a fence ALREADY exists (an empty/fence-less body
     // parses to zero warnings) — a whole-fence re-render must not delete rows
     // this version couldn't parse.
@@ -650,7 +655,7 @@ export async function addTakeToPage(
       sinceDate: input.sinceDate,
       active: true,
     });
-    writePageBody(path, nextBody, writeRoot, target.slug);
+    writePageBody(path, nextBody, before, writeRoot, target.slug);
     let mirrorWarning: string | undefined;
     try {
       await maintenanceTransaction(target.engine, tx => tx.addTakesBatch([{
@@ -709,9 +714,10 @@ export async function appendTakesToPageMdFirst(
     );
     // Unlike addTakeToPage, a missing file REFUSES (readPageBody's
     // mirror_unavailable) — see the contract note above.
-    const body = await withStoredTakesFence(target.engine, pageId, readPageBody(path));
+    const before = readPageBody(path);
+    const body = await withStoredTakesFence(target.engine, pageId, before);
     const { body: nextBody, rowNums } = appendTakesToPageBody(body, rows);
-    writePageBody(path, nextBody, writeRoot, target.slug);
+    writePageBody(path, nextBody, before, writeRoot, target.slug);
     // Mirror md→DB with the reconcile primitive, exactly as the fence now
     // states the appended rows.
     const appended = new Set(rowNums);
@@ -767,7 +773,7 @@ export async function updateTakeOnPage(
       sinceDate: fields.sinceDate ?? targetRow.sinceDate,
     };
     const allRows = parsed.takes.map(t => (t.rowNum === rowNum ? updated : t));
-    writePageBody(path, replaceFence(body, allRows), writeRoot, target.slug);
+    writePageBody(path, replaceFence(body, allRows), body, writeRoot, target.slug);
     // Mirror md→DB with the reconcile primitive (upsert on (page_id,row_num));
     // base columns only, resolution columns preserved by the DO UPDATE list.
     let mirrorWarning: string | undefined;
@@ -829,7 +835,7 @@ export async function supersedeTakeOnPage(
       sinceDate: input.sinceDate,
       source: input.source,
     });
-    writePageBody(path, nextBody, writeRoot, target.slug);
+    writePageBody(path, nextBody, body, writeRoot, target.slug);
     // Mirror BOTH affected rows exactly as the fence now states them:
     // old → inactive + superseded_by pointer, new → active append.
     const after = parseTakesFence(nextBody).takes;
@@ -899,7 +905,7 @@ export async function resolveTakeOnPage(
       resolvedBy: input.resolvedBy,
     };
     const allRows = parsed.takes.map(t => (t.rowNum === rowNum ? updated : t));
-    writePageBody(path, replaceFence(body, allRows), writeRoot, target.slug);
+    writePageBody(path, replaceFence(body, allRows), body, writeRoot, target.slug);
     // Resolution fields aren't in TakeBatchInput — mirror via resolveTake.
     // A drifted DB missing the row is self-healed md→DB (upsert the base row,
     // then resolve): the markdown is the truth being propagated.

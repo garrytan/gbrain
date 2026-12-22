@@ -5,7 +5,7 @@
  * destroy the only copy of them. Such a file is never rewritten: the owner saves it as UTF-8 and syncs the source.
  */
 import { isUtf8 } from 'node:buffer';
-import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readFileSync, readSync } from 'node:fs';
 import { OperationError, opError } from './ops/contract.ts';
 
 export const FILE_NOT_UTF8 = 'file_not_utf8';
@@ -18,38 +18,45 @@ export function readUtf8File(path: string): string | null {
 
 const PIECE_BYTES = 1024 * 1024;
 
-/** Whether `length` bytes are UTF-8, read in pieces: a page stored in segments can have a file too large to hold at once. */
-function piecesAreUtf8(length: number, read: (start: number, end: number) => Uint8Array): boolean {
-  const decoder = new TextDecoder('utf-8', { fatal: true });
-  try {
-    for (let at = 0; at < length; at += PIECE_BYTES) decoder.decode(read(at, Math.min(at + PIECE_BYTES, length)), { stream: true });
-    decoder.decode();
-    return true;
-  } catch (error) {
-    if (error instanceof TypeError) return false;
-    throw error;
-  }
-}
-
 /**
- * Whether the bytes of a page's file are not UTF-8. The file of an inline page is compared as text, so such a file matches
- * the page and is checked before that comparison; a page stored in segments compares strictly, so there the file never
- * matches and this names the reason.
+ * Whether the bytes of a page's file are not UTF-8, checked in pieces: the file of a page stored in segments can be too large
+ * to hold at once. The file of an inline page is compared as text, so such a file matches the page and is checked before that
+ * comparison; a page stored in segments compares strictly, so there the file never matches and this names the reason.
  */
 export function bytesNotUtf8(bytes: { length: number; subarray(start: number, end: number): Uint8Array }): boolean {
-  return !piecesAreUtf8(bytes.length, (start, end) => bytes.subarray(start, end));
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  try {
+    for (let at = 0; at < bytes.length; at += PIECE_BYTES) decoder.decode(bytes.subarray(at, Math.min(at + PIECE_BYTES, bytes.length)), { stream: true });
+    decoder.decode();
+    return false;
+  } catch (error) {
+    if (error instanceof TypeError) return true;
+    throw error;
+  }
 }
 
 /** Whether a file is at `path` and its bytes are not UTF-8. */
 export function fileNotUtf8(path: string): boolean {
   if (!existsSync(path)) return false;
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  const piece = Buffer.allocUnsafe(PIECE_BYTES);
   const fd = openSync(path, 'r');
   try {
-    return !piecesAreUtf8(fstatSync(fd).size, (start, end) => {
-      const piece = Buffer.allocUnsafe(end - start);
-      return piece.subarray(0, readSync(fd, piece, 0, piece.length, start));
-    });
+    for (let n = readSync(fd, piece, 0, piece.length, null); n > 0; n = readSync(fd, piece, 0, piece.length, null)) decoder.decode(piece.subarray(0, n), { stream: true });
+    decoder.decode();
+    return false;
+  } catch (error) {
+    if (error instanceof TypeError) return true;
+    throw error;
   } finally { closeSync(fd); }
+}
+
+/**
+ * Whether the file at `path` still holds exactly `text` (null: there is still no file), the check a writer makes right before
+ * it replaces the file. It compares bytes: a file saved in another encoding since `text` was read can decode to the same text.
+ */
+export function fileStillHolds(path: string, text: string | null): boolean {
+  return existsSync(path) ? text !== null && readFileSync(path).equals(Buffer.from(text, 'utf-8')) : text === null;
 }
 
 /** The diagnostic of a page whose file was left alone; `disposition` says where the change went instead. */

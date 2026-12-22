@@ -20,7 +20,9 @@ import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
 import { FACTS_FENCE_BEGIN, stripFactsFence } from '../src/core/facts-fence.ts';
 import { _resetWriteThroughCacheForTest } from '../src/core/write-through.ts';
 import { runRetryHeld } from '../src/commands/sources-retry-held.ts';
-import { contact, json, options, withGoogleAccount } from './helpers/connector-fixture.ts';
+import { completeBaselineSweep, contact, json, options, withGoogleAccount } from './helpers/connector-fixture.ts';
+import { managedBrain } from './helpers/managed-brain.ts';
+import { initStrictCheckout } from './helpers/strict-door-census.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -104,6 +106,30 @@ for (const backend of testBackends()) describe(`[${backend}] #7292: brain-added 
     expect(readFileSync(b.path).equals(original)).toBe(true);
     expect(holds(b.root)['contact:people/c1']).toMatchObject({ code: 'file_not_utf8' });
   }), 180_000);
+
+  test('#11623: a managed re-render holds the contact whose file is not UTF-8 and imports the others', async () => withEnv({ CONNECTOR_TEST_TOKEN: 'synthetic-local-fixture' }, () => managedBrain(async ({ engine, root }) => {
+    let generation = 0;
+    const fetch = withGoogleAccount(async () => json({ connections: [['c1', 'Ren\u00e9e Example'], ['c2', 'Bob Example']].map(([id, name]) =>
+      ({ ...contact(id!, name!), organizations: [{ name: `Upstream ${generation}` }] })), nextSyncToken: `token-${generation}` }), CONFIG.g_account);
+    const run = () => runGoogleSync(engine, 'default', parseGoogleSourceConfig(CONFIG, root), { ...options, sourceId: 'default' }, fetch);
+    await completeBaselineSweep(engine, 'default', run);
+    const pages = await engine.executeRaw<{ title: string; source_path: string }>("SELECT title,source_path FROM pages WHERE source_id='default' AND type='person' ORDER BY title", []);
+    expect(pages.map(p => p.title)).toEqual(['Bob Example', 'Ren\u00e9e Example']);
+    const [bob, renee] = pages.map(p => join(root, p.source_path)) as [string, string];
+    const original = Buffer.from(readFileSync(renee, 'utf8'), 'latin1');
+    expect(original.includes(0xe9)).toBe(true);
+    writeFileSync(renee, original);
+    generation = 1;
+    const result = await run();
+    expect(readFileSync(renee).equals(original)).toBe(true);
+    expect(result.failedFiles).toBe(1);
+    expect(readFileSync(bob, 'utf8')).toContain('Upstream 1');
+    const [state] = await engine.executeRaw<{ holds: string }>("SELECT string_agg(completed_keys::text,' ') AS holds FROM op_checkpoints WHERE op='managed-connector'");
+    expect(state!.holds).toContain('file_not_utf8');
+  }, { databaseUrl, setup: async ({ engine, root }) => {
+    initStrictCheckout(root);
+    await engine.executeRaw("UPDATE sources SET config=$1::text::jsonb WHERE id='default'", [JSON.stringify(CONFIG)]);
+  } })), 180_000);
 
   test('a page already held for a real edit imports on retry-held once only the fence differs; a real edit is still held', async () => withBrain(databaseUrl, async b => {
     await b.remember();

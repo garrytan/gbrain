@@ -1,4 +1,4 @@
-import { FILE_NOT_UTF8, connectorFileNotUtf8 } from './file-encoding.ts';
+import { FILE_NOT_UTF8, connectorFileNotUtf8, fileStillHolds } from './file-encoding.ts';
 import { withConnectorSync, rethrowConnectorWriteError, pendingConnectorResult, type ManagedConnectorSync } from './persistence/connector-sync.ts';
 import { resolveGitHubAccount } from './persistence/connector-account.ts';
 import { isValidRepoName } from './github-source-config.ts';
@@ -963,8 +963,7 @@ async function materializePage(deps: GitHubSyncDeps, filePath: string, content: 
   writeFileSync(tmpPath, content, 'utf-8');
   try {
     const result = await importPage(deps, tmpPath, activePack, rel);
-    const current = existsSync(filePath) ? readFileSync(filePath, 'utf8') : null;
-    if (current !== guard.expectedFileBytes) throw drift();
+    if (!fileStillHolds(filePath, guard.expectedFileBytes)) throw drift();
     renameSync(tmpPath, filePath);
     return { ...result, created };
   } finally { rmSync(tmpPath, { force: true }); }

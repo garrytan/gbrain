@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -14,8 +14,9 @@ import { runFrontmatter } from '../src/commands/frontmatter.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
-import { runPersistenceEffects } from '../src/core/persistence/effects.ts';
-import { localHostId } from '../src/core/persistence/identity.ts';
+import { importManagedFiles } from '../src/core/persistence/import-mutations.ts';
+import { createStagedConnectorGitBatch, flushStagedConnectorGit, publishConnectorPage, type ConnectorPublishCtx } from '../src/core/connectors/api-source.ts';
+import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
 import { writePageThrough } from '../src/core/write-through.ts';
 import { writeFactsToFence } from '../src/core/facts/fence-write.ts';
 import { forgetFactInFence } from '../src/core/facts/forget.ts';
@@ -224,27 +225,105 @@ each('unmanaged: a withdrawal, an accepted proposal and a phantom merge leave a 
   expect(f.bytes('people/alice-example').equals(alice)).toBe(true);
 });
 
-each('managed: forget_fact and the withdrawal rewrites it queues leave a file that is not UTF-8 alone', async engine => {
+each('managed: forget_fact refuses a page whose file is not UTF-8 and rewrites a UTF-8 one', async engine => {
   const f = await fixture(engine, false, { menu: note('Menu'), plain: note('Plain') });
   const claim = 'The terrace has ten tables';
   const plain = await writeFactsToFence(engine, target(f, 'plain'), [FACT(claim)]);
-  const menu = await factOnResavedNote(f, 'menu', claim);
+  const menu = await factOnResavedNote(f, 'menu', 'The kitchen opens at noon');
   await enableManaged(f);
   const refused = await op(f, 'forget_fact', { id: menu.id, request_id: randomUUID() });
   expect(refused.error).toBe(true); expect(refused.text).toContain('file_not_utf8');
-  expect(f.bytes('menu').equals(menu.original)).toBe(true);
   expect(await op(f, 'forget_fact', { id: plain.ids[0]!, request_id: randomUUID() })).toMatchObject({ error: false });
-  const effects = () => engine.executeRaw<{ kind: string; state: string }>("SELECT kind,state FROM persistence_effects WHERE source_id=$1 AND kind IN ('git','withdrawal-mirror')", [f.id]);
-  // The resident consumer may hold a claim on an effect, so the drain runs until every effect settled.
-  for (const deadline = Date.now() + 60_000; Date.now() < deadline && (await effects()).some(e => e.state !== 'committed' && e.state !== 'failed');) {
-    await engine.executeRaw("UPDATE persistence_effects SET next_attempt_at=now() WHERE source_id=$1 AND state='queued'", [f.id]);
-    await runPersistenceEffects(engine, { engine: engine.kind, embedding_disabled: true } as Parameters<typeof runPersistenceEffects>[1], { hostId: localHostId(), limit: 10 });
-  }
   expect(f.bytes('menu').equals(menu.original)).toBe(true);
   expect(f.bytes('plain').toString('utf8')).toContain(`~~${claim}~~`);
-  const settled = await effects();
-  expect(settled.length).toBeGreaterThan(0);
-  expect(settled.filter(e => e.state !== 'committed')).toEqual([]);
+});
+
+each('managed: importing a UTF-8 file from another folder does not replace a file that is not UTF-8', async engine => {
+  const original = cp1252(note('Menu'));
+  const f = await fixture(engine, true, { menu: original, plain: note('Plain') });
+  const folder = join(home, `incoming-${f.id}`); mkdirSync(folder);
+  const files = ['menu', 'plain'].map(slug => ({ filePath: join(folder, `${slug}.md`), sourcePath: `${slug}.md` }));
+  for (const file of files) writeFileSync(file.filePath, note('Incoming', 'Rewritten.'));
+  const [menu, plain] = await importManagedFiles(engine, files, { sourceId: f.id, noEmbed: true });
+  expect(f.bytes('menu').equals(original)).toBe(true);
+  expect(menu).toMatchObject({ status: 'rejected', reason: { reason: 'file_not_utf8' } });
+  expect(plain).toMatchObject({ status: 'fulfilled' });
+  expect(f.bytes('plain').toString('utf8')).toContain('Rewritten.');
+});
+
+each('unmanaged: a fact superseded on a page whose file is not UTF-8 stays superseded after facts are extracted again', async engine => {
+  const f = await fixture(engine, false, { menu: note('Menu'), plain: note('Plain') });
+  const old = await factOnResavedNote(f, 'menu', 'The kitchen opens at noon');
+  const next = await writeFactsToFence(engine, target(f, 'plain'), [FACT('The kitchen opens at one')]);
+  expect(await forgetFactInFence(engine, old.id, { sourceId: f.id, supersededBy: { rowNum: null, factId: next.ids[0]! } })).toMatchObject({ ok: true, warning: expect.stringContaining('file_not_utf8') });
+  await runExtractFacts(engine, { sourceId: f.id, slugs: ['menu'] });
+  expect(await engine.executeRaw("SELECT id FROM facts WHERE source_id=$1 AND fact='The kitchen opens at noon' AND expired_at IS NULL", [f.id])).toEqual([]);
+  expect(f.bytes('menu').equals(old.original)).toBe(true);
+});
+
+/** `engine`, running `save` once, at the first call `when` accepts: a transaction (`sql` undefined) or a query. */
+function savedDuring(engine: BrainEngine, when: (sql?: string) => boolean, save: () => void): BrainEngine {
+  let saved = false;
+  const at = (sql?: string) => { if (!saved && when(sql)) { saved = true; save(); } };
+  return new Proxy(engine, { get(real, key) {
+    const value = Reflect.get(real, key, real);
+    if (typeof value !== 'function') return value;
+    return (...args: unknown[]) => {
+      if (key === 'transaction') at(); else if (key === 'executeRaw') at(String(args[0]));
+      return value.apply(real, args);
+    };
+  } });
+}
+
+each('unmanaged: a file saved in another encoding while a page, fact, take or withdrawal write runs keeps its bytes', async engine => {
+  // The page holds U+FFFD, so the late save reads as the same text and only its bytes tell the two apart.
+  const text = note('Menu', 'Served at the caf\uFFFD.');
+  const f = await fixture(engine, false, { page: text, fact: text, take: text, forget: text });
+  const forgotten = await writeFactsToFence(engine, target(f, 'forget'), [FACT('The menu changes on Monday')]);
+  const kept: Record<string, boolean> = {};
+  const during = async (slug: string, when: (sql?: string) => boolean, write: (engine: BrainEngine) => Promise<unknown>) => {
+    const before = f.bytes(slug), at = before.indexOf(Buffer.from('\uFFFD'));
+    const late = Buffer.concat([before.subarray(0, at), Buffer.from([0xe9]), before.subarray(at + 3)]);
+    expect(late.toString('utf8')).toBe(before.toString('utf8'));
+    let saved = false;
+    const result = await write(savedDuring(engine, when, () => { saved = true; writeFileSync(f.path(slug), late); })).catch(error => error);
+    kept[slug] = saved && f.bytes(slug).equals(late);
+    return result;
+  };
+  const staged = (slug: string) => (sql?: string) => sql === undefined && readdirSync(f.root).some(name => name.startsWith(`${slug}.md.`));
+  const page = await during('page', sql => sql === undefined, late => writePageThrough(late, 'page', { sourceId: f.id }));
+  await during('fact', staged('fact'), late => writeFactsToFence(late, target(f, 'fact'), [FACT('The chef moved in March')]));
+  const take = await during('take', sql => /FROM takes WHERE page_id/.test(sql ?? ''), late => addTakeToPage({ engine: late, slug: 'take', sourceId: f.id, brainDir: f.root },
+    { claim: 'The menu is too long', kind: 'take', holder: 'world' }));
+  await during('forget', staged('forget'), late => forgetFactInFence(late, forgotten.ids[0]!, { sourceId: f.id }));
+  expect(kept).toEqual({ page: true, fact: true, take: true, forget: true });
+  expect(page).toMatchObject({ written: false, skipped: 'file_not_utf8' });
+  expect(take).toMatchObject({ code: 'mirror_unavailable' });
+  expect(await engine.executeRaw('SELECT t.id FROM takes t JOIN pages p ON p.id=t.page_id WHERE p.source_id=$1', [f.id])).toEqual([]);
+});
+
+each('unmanaged: a connector that commits its pages refuses one whose file is not UTF-8', async engine => {
+  const original = cp1252(note('Menu'));
+  const f = await fixture(engine, false, { menu: original, plain: note('Plain') });
+  const ctx: ConnectorPublishCtx = { engine, sourceId: f.id, managed: null, label: 'Example', tag: 'example', record: 'git', dir: f.root, stagedGit: createStagedConnectorGitBatch(),
+    summary: { added: 0, modified: 0, deleted: 0, chunksCreated: 0, embedded: 0, pagesAffected: [], factsRetired: 0 } };
+  const publish = (slug: string) => publishConnectorPage(ctx, { relPath: `${slug}.md`, markdown: note('Upstream', 'Rewritten.'), commitMessage: 'update', privateMessage: 'remove', retireReason: 'changed upstream' });
+  const refused = await publish('menu').catch(error => error);
+  await publish('plain');
+  await flushStagedConnectorGit(ctx, 'example: update');
+  expect(f.bytes('menu').equals(original)).toBe(true);
+  expect(refused).toMatchObject({ code: 'file_not_utf8' });
+  expect(f.bytes('plain').toString('utf8')).toContain('Rewritten.');
+});
+
+test('a file over the read size is checked to its last byte, and a letter split between two reads is still UTF-8', async () => {
+  const { fileNotUtf8 } = await import('../src/core/file-encoding.ts');
+  const path = join(home, 'large.txt'), piece = 1024 * 1024;
+  const check = (bytes: Buffer) => { writeFileSync(path, bytes); return fileNotUtf8(path); };
+  expect(check(Buffer.concat([Buffer.alloc(piece - 1, 'a'), Buffer.from('é'), Buffer.alloc(piece, 'b')]))).toBe(false);
+  expect(check(Buffer.concat([Buffer.alloc(2 * piece + 5, 'a'), Buffer.from([0xe9])]))).toBe(true);
+  expect(check(Buffer.concat([Buffer.alloc(piece - 1, 'a'), Buffer.from([0xc3])]))).toBe(true);
+  expect(check(Buffer.alloc(0))).toBe(false);
 });
 
 test('gbrain lint --fix, frontmatter --fix and backlinks fix report a file that is not UTF-8 and leave it unchanged', async () => withEnv(env(), async () => {

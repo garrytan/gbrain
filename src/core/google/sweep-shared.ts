@@ -6,7 +6,7 @@
 import { chmodSync, closeSync, existsSync, fchmodSync, lstatSync, openSync, readFileSync, renameSync, rmSync, unlinkSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
-import { FILE_NOT_UTF8, connectorFileNotUtf8 } from '../file-encoding.ts';
+import { FILE_NOT_UTF8, connectorFileNotUtf8, fileStillHolds } from '../file-encoding.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { SyncOpts } from '../../commands/sync.ts';
 import type { CredentialEntry } from '../creds/vault.ts';
@@ -329,8 +329,7 @@ export async function importRendered(
       throw new Error(result.error ?? `Import failed for ${relPath}`);
     }
     if (guard?.ok) {
-      const current = existsSync(filePath) ? readFileSync(filePath, 'utf8') : null;
-      if (current !== guard.expectedFileBytes) throw drift();
+      if (!fileStillHolds(filePath, guard.expectedFileBytes)) throw drift();
       renameSync(tmpPath, filePath);
     }
     if (result.status === 'imported') {

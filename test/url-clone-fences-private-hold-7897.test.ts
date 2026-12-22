@@ -20,7 +20,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
-import { parseFactsFence } from '../src/core/facts-fence.ts';
+import { parseFactsFence, renderFactsTable, replaceOrInsertFactsFence } from '../src/core/facts-fence.ts';
 import { writeSingleFact } from '../src/core/facts/write-single.ts';
 import { resolveRepairScope, type RepairKind, type RepairResult } from '../src/core/repair/core.ts';
 import { repairRunner } from '../src/core/repair/registry.ts';
@@ -36,6 +36,7 @@ const ALICE = 'people/alice-example';
 const FILE = `${ALICE}.md`;
 const KIND = 'url-clone-fences' as RepairKind;
 const person = (extra: string) => `---\ntype: person\ntitle: Alice Example\n${extra}---\n\n# Alice Example\n\nAlice Example works at Acme Example.\n`;
+const FENCE_ROW = renderFactsTable([{ rowNum: 1, claim: 'Alice Example leads the platform team at Acme Example.', visibility: 'world', kind: 'fact', confidence: 1, notability: 'medium', active: true }]);
 const git = (dir: string, args: string[]) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', '-C', dir, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
 
@@ -124,6 +125,20 @@ for (const { backend, databaseUrl } of arms) describe(`[${backend}] repair url-c
       const preview = await repair(c.engine, { apply: false });
       expect(preview.listing).toEqual([{ item: `${SOURCE}:${FILE}`, class: 'visibility_noncanonical', detail: expect.stringContaining('restored from HEAD so the clone can pull again') }]);
       await expectHeldRestore(c, page, await repair(c.engine, { apply: true, expect: preview.preview_hash }));
+    });
+  }, 180_000);
+
+  test('#11623: a HEAD that is not UTF-8 is left as it is, also under an approval saved before the check', async () => {
+    await withClone(databaseUrl, 'tags: [example]\n', async c => {
+      const path = join(c.root, FILE), text = person('').replace('works at', 'works at the caf\u00e9 of');
+      writeFileSync(path, Buffer.from(text, 'latin1')); git(c.root, ['commit', '-q', '-am', 'saved in another encoding']);
+      const head = readFileSync(path, 'utf8');   // the lossy text an older fence writer put back with its row
+      writeFileSync(path, replaceOrInsertFactsFence(head, FENCE_ROW));
+      const before = readFileSync(path);
+      const preview = await repair(c.engine, { apply: false });
+      expect({ affected: preview.affected, classes: preview.listing!.map(l => l.class) }).toEqual({ affected: 0, classes: ['file_not_utf8'] });
+      const applied = await repair(c.engine, { apply: true, expect: await savedApproval(c) });
+      expect({ applied: applied.applied, bytes: readFileSync(path).equals(before) }).toEqual({ applied: 0, bytes: true });
     });
   }, 180_000);
 

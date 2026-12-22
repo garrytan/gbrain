@@ -45,7 +45,7 @@ import { pollCommand } from '../persistence/write-wait.ts';
 import { noteBelief } from '../belief/ledger.ts';
 import { beliefStreamSlugs, lockedBeliefBatch } from '../belief/writers.ts';
 import { fileBodyMatchesStored, fileDatabaseDriftToken, mirrorFileBody, readStoredBody, type StoredBody } from './file-body-guard.ts';
-import { fileNotUtf8Token, readUtf8File } from '../file-encoding.ts';
+import { fileNotUtf8Token, fileStillHolds, readUtf8File } from '../file-encoding.ts';
 
 export const DECIDE_PROPOSAL_OPERATION = 'decide_proposal';
 
@@ -255,7 +255,7 @@ function readProposalFile(filePath: string | null, slug: string, sourceId: strin
 }
 
 function publishFile(filePath: string, body: string, expected: string, slug: string, sourceId: string): void {
-  if (!existsSync(filePath) || readFileSync(filePath, 'utf-8') !== expected) throw new ProposalFileDrift(proposalDrift(slug, sourceId, 'during'));
+  if (!fileStillHolds(filePath, expected)) throw new ProposalFileDrift(proposalDrift(slug, sourceId, 'during'));
   const tmp = `${filePath}.tmp`;
   assertSourceFilesystemActive();
   writeFileSync(tmp, body, 'utf-8');
@@ -268,7 +268,7 @@ function publishFile(filePath: string, body: string, expected: string, slug: str
 
 /** Restore a failed publication only while the checkout still carries this operation's published bytes. */
 function restorePublishedFile(filePath: string, before: string, published: string, slug: string, sourceId: string): void {
-  if (existsSync(filePath) && readFileSync(filePath, 'utf-8') === published) {
+  if (fileStillHolds(filePath, published)) {
     writeFileSync(filePath, before, 'utf-8');
     return;
   }

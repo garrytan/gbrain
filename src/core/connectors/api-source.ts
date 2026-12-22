@@ -18,6 +18,7 @@
  * became private leaves the checkout. A page whose content changed upstream,
  * or that was deleted upstream, retires the facts extracted from it.
  */
+import { isUtf8 } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { join, relative } from 'node:path';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
@@ -133,7 +134,7 @@ export interface StagedConnectorWrite {
 }
 
 /** One read of a working-tree file: the byte SHA and the text both come from the same buffer, so what was checked is what the SHA names. */
-function readWorkingFile(filePath: string): { sha: string; text: string } | null {
+function readWorkingFile(filePath: string): { sha: string; text: string; utf8: boolean } | null {
   let bytes: Buffer;
   try {
     bytes = readFileSync(filePath);
@@ -141,7 +142,7 @@ function readWorkingFile(filePath: string): { sha: string; text: string } | null
     if ((error as { code?: string }).code === 'ENOENT') return null;
     throw error;
   }
-  return { sha: createHash('sha256').update(bytes).digest('hex'), text: bytes.toString('utf8') };
+  return { sha: createHash('sha256').update(bytes).digest('hex'), text: bytes.toString('utf8'), utf8: isUtf8(bytes) };
 }
 
 function sha256FileIfExists(filePath: string): string | null {
@@ -408,6 +409,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
         else {
           // One read: the bytes that pass the check are the bytes the flush expects to find.
           const disk = readWorkingFile(filePath);
+          if (disk && !disk.utf8) throw connectorFileNotUtf8(slug, sourceId);
           if (disk && (!existing || existing.content_hash)) {
             await assertReplaceableWorkingFile(ctx, root, relPath, disk, markdown, existing?.content_hash, !!existing);
           }

@@ -124,12 +124,23 @@ export function reservedSkillPathRefusal(path: string): OperationError | null {
     `${path} is a reserved skill path, so import skipped it. Publish skills with put_skill (CLI: gbrain put-skill) and the catalog expected_revision; skill text imported as knowledge is never published as instructions.`);
 }
 
+const FILE_NOT_UTF8_DOCS = 'docs/guides/write-refusals.md#file_not_utf8';
+
+/** The hash of the file an import would replace (null: none). #11623: a text file that is not UTF-8 is never replaced, whatever the incoming bytes are. */
+export function importTargetHash(target: string): string | null {
+  if (!existsSync(target)) return null;
+  const bytes = readImportBytes(target);
+  if (!isImageFilePath(target) && !isUtf8(bytes)) throw opError('invalid_params', 'The file already at this path in the source is not UTF-8 text, so nothing was imported over it and its bytes were not changed.',
+    `Save ${target} as UTF-8 (it holds bytes from another encoding, often Windows-1252 or Latin-1) or move it away, then import again.`, { reason: FILE_NOT_UTF8, docs: FILE_NOT_UTF8_DOCS });
+  return sha256(bytes);
+}
+
 export function managedImportContent(sourcePath: string, bytes: Buffer, activePack?: ImportPack): { slug: string; content: string; frontmatter_recovery?: { quoted: boolean; comment_value: boolean } } {
   managedImportPathChecks(sourcePath);
   if (isImageFilePath(sourcePath)) return { slug: sourcePath.replaceAll('\\', '/').toLowerCase(), content: bytes.toString('base64') };
   // #11623: this import rewrites the file it reads, so bytes it can only read as U+FFFD would be lost.
   if (!isUtf8(bytes)) throw opError('invalid_params', 'The file is not UTF-8 text, so it was not imported and its bytes were not changed. Save it as UTF-8, then import it again.',
-    `Save ${sourcePath} as UTF-8 (it holds bytes from another encoding, often Windows-1252 or Latin-1), then import it again.`, { reason: FILE_NOT_UTF8, docs: 'docs/guides/write-refusals.md#file_not_utf8' });
+    `Save ${sourcePath} as UTF-8 (it holds bytes from another encoding, often Windows-1252 or Latin-1), then import it again.`, { reason: FILE_NOT_UTF8, docs: FILE_NOT_UTF8_DOCS });
   let content = bytes.toString('utf8').replace(/^\uFEFF/, '');
   if (isCodeFilePath(sourcePath)) return { slug: slugifyCodePath(sourcePath), content };
   if (!/\.mdx?$/i.test(sourcePath)) throw opError('invalid_params', 'Managed import supports Markdown, code and supported image files.',
@@ -258,7 +269,7 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
     if (sha256(readImportBytes(p.inputPath)) !== p.inputHash) throw opError('source_changed', 'The input file changed after import admission.',
       `${p.sourcePath} was edited after import request ${row.request_id} was accepted, so the request published nothing. Import it again to publish the current bytes.`,
       { fix: reimportFix(p.inputPath, row.source_id) });
-    if ((existsSync(path) ? sha256(readImportBytes(path)) : null) !== p.targetHash) throw opError('source_changed', 'The canonical file changed after import admission.',
+    if (importTargetHash(path) !== p.targetHash) throw opError('source_changed', 'The canonical file changed after import admission.',
       `The canonical copy of ${p.sourcePath} in source ${row.source_id} changed after import request ${row.request_id} was accepted, so it was not overwritten. Review that file, then import again if the import should still replace it.`,
       { fix: reimportFix(p.inputPath, row.source_id) });
   };

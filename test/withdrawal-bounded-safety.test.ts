@@ -118,6 +118,21 @@ for (const backend of testBackends()) describe(`bounded withdrawal ${backend}`, 
     await drain(f.request.id); expect(git(f.root, 'rev-parse', 'HEAD')).toBe(head);
   });
 
+  test('#11623: the mirror of a withdrawal leaves a page file that is not UTF-8 as it was', async () => {
+    const f = await fixture(), path = join(f.root, 'affected.md');
+    const utf8 = readFileSync(path, 'utf8').replace('---\n\n', '---\n\nServed at the caf\u00e9.\n\n');
+    const original = Buffer.from(utf8, 'latin1');
+    expect(original.includes(0xe9)).toBe(true);
+    writeFileSync(path, original); git(f.root, 'commit', '-qam', 'Save in another encoding');
+    const [page] = await engine.executeRaw<{ compiled_truth: string }>("SELECT compiled_truth FROM pages WHERE source_id=$1 AND slug='affected'", [f.sourceId]);
+    await engine.putPage('affected', { type: 'note', title: 'affected', compiled_truth: `Served at the caf\uFFFD.\n\n${page!.compiled_truth}` }, { sourceId: f.sourceId });   // as a sync of the file stores it
+    expect((await f.withdraw()).pages.map(p => p.slug)).toEqual(['affected']);
+    await rebuildPendingPageProjections(engine, 100);
+    await drain(f.request.id);
+    expect(readFileSync(path).equals(original)).toBe(true);
+    expect(await engine.executeRaw("SELECT state FROM persistence_effects WHERE request_id=$1::uuid AND kind='withdrawal-mirror'", [f.request.id])).not.toEqual([]);
+  });
+
   test('discovery time exhaustion refuses before any withdrawal mutation', async () => {
     const f = await fixture(), before = await state(f.sourceId);
     let now = 0;

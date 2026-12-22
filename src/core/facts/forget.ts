@@ -33,7 +33,7 @@ import { markBeliefCommits } from '../belief/append.ts';
 import { classifyItemFailure } from '../item-failure.ts';
 import { withdrawnFact } from './withdrawal-overlay.ts';
 import { bestEffortStoredBodyMirror, fileBodyMatchesStored, fileDatabaseDriftToken, mirrorFileBody, readStoredBody } from './file-body-guard.ts';
-import { fileNotUtf8Token, readUtf8File } from '../file-encoding.ts';
+import { fileNotUtf8Token, fileStillHolds, readUtf8File } from '../file-encoding.ts';
 
 export interface ForgetFactResult {
   /** True iff the row was found AND a forget was applied (fence or DB). */
@@ -363,9 +363,9 @@ export async function forgetFactInFence(
       if (reasserted !== true) return { ok: false, path: reasserted, reason };
       const body = readUtf8File(filePath);
       if (body === null) {
-        const warning = fileNotUtf8Token(slug, row.source_id, 'the withdrawal or supersession is recorded in the database only');
-        console.warn(`[facts.forget] ${warning}`);
-        return { ok: true, path: 'legacy_db', reason, warning };
+        mirrorWarning = fileNotUtf8Token(slug, row.source_id, 'the withdrawal or supersession is recorded in the database only');
+        console.warn(`[facts.forget] ${mirrorWarning}`);
+        return legacyExpire(true);
       }
       const page = await engine.getPage(slug, { sourceId: row.source_id });
       const segmented = page && isSegmentedPage(page);
@@ -394,13 +394,13 @@ export async function forgetFactInFence(
       }
       if (!segmented) {
         const written = await maintenanceTransaction(engine, async tx => {
-          if (!existsSync(filePath) || readFileSync(filePath, 'utf-8') !== body) return false;
+          if (!fileStillHolds(filePath, body)) return false;
           if (stored ? !await bestEffortStoredBodyMirror(tx, row.source_id, slug, stored,
             savepoint => mirrorFileBody(savepoint, row.source_id, slug, tmpBody, stored), err => {
               mirrorWarning = `FACTS_PAGE_MIRROR_FAILED: ${slug} (source ${row.source_id}): ${err instanceof Error ? err.message : String(err)}; page cache stale until gbrain sync --source ${row.source_id}`;
               console.warn(`[facts.forget] ${mirrorWarning}`);
             }) : await readStoredBody(tx, row.source_id, slug, true)) return false;
-          if (!existsSync(filePath) || readFileSync(filePath, 'utf-8') !== body) throw new WithdrawalFileChanged();
+          if (!fileStillHolds(filePath, body)) throw new WithdrawalFileChanged();
           assertSourceFilesystemActive();
           renameSync(tmpPath, filePath);
           return true;
@@ -413,6 +413,10 @@ export async function forgetFactInFence(
           return held('during');
         }
         return { ok: true, path: 'fence', reason, ...(mirrorWarning ? { warning: mirrorWarning } : {}) };
+      }
+      if (!fileStillHolds(filePath, body)) {
+        rmSync(tmpPath, { force: true });
+        return held('during');
       }
       renameSync(tmpPath, filePath);
 

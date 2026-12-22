@@ -41,7 +41,7 @@ import { classifyGitCheckout, type GitCheckoutClass } from '../git-checkout.ts';
 import { acquireCommitLock, acquireCommitLockAsync, checkoutRoot, commitAndPush, commitPathsLocked, COMMIT_LOCK_ENV, notePending, scopePaths, settlePending } from '../git/commit-push.ts';
 import { managedFilesystemRootFor, refreshManagedFilesystemRoots } from '../persistence/filesystem-guard.ts';
 import { withSourceFilesystemLock } from '../minions/source-filesystem.ts';
-import { FILE_NOT_UTF8 } from '../file-encoding.ts';
+import { FILE_NOT_UTF8, fileStillHolds } from '../file-encoding.ts';
 import { fileDatabaseDriftToken, heldFileToken, replaceableFile } from '../facts/file-body-guard.ts';
 
 export const DERIVED_WRITE_THROUGH_KEYS = {
@@ -289,7 +289,7 @@ async function restoreDerived(engine: BrainEngine, root: string, pending: readon
   const kept: string[] = [];
   for (const change of pending) {
     try {
-      if ((existsSync(change.filePath) ? readFileSync(change.filePath, 'utf-8') : null) !== change.after) throw new Error('file_changed');
+      if (!fileStillHolds(change.filePath, change.after)) throw new Error('file_changed');
       if (change.prior === null) rmSync(change.filePath, { force: true });
       else {
         mkdirSync(dirname(change.filePath), { recursive: true });
@@ -458,7 +458,7 @@ async function writeDreamFile(engine: BrainEngine, brainDir: string, slug: strin
   mkdirSync(dirname(filePath), { recursive: true });
   const staged = `${filePath}.${process.pid}.tmp`;
   writeFileSync(staged, opts.markdown, 'utf-8');
-  if ((existsSync(filePath) ? readFileSync(filePath, 'utf-8') : null) !== check.expectedFileBytes) {
+  if (!fileStillHolds(filePath, check.expectedFileBytes)) {
     rmSync(staged, { force: true });
     return { result: { written: false, held: dreamFileDriftToken(slug, sourceId, 'during') } };
   }
@@ -483,7 +483,7 @@ export async function removeDreamPageFile(engine: BrainEngine, brainDir: string,
   const { filePath } = target;
   if (!existsSync(filePath)) return { removed: false };
   const check = await replaceableFile(engine, sourceId, slug, filePath);
-  if (!check.ok || readFileSync(filePath, 'utf-8') !== check.expectedFileBytes) {
+  if (!check.ok || !fileStillHolds(filePath, check.expectedFileBytes)) {
     return { removed: false, held: heldFileToken(check.ok ? 'file_database_drift' : check.reason, slug, sourceId, "the retired dream page's file was not removed") };
   }
   rmSync(filePath, { force: true });

@@ -32,6 +32,7 @@
  */
 import { OperationError } from '../ops/contract.ts';
 import { isCredentialError } from '../creds/errors.ts';
+import { FILE_NOT_UTF8 } from '../file-encoding.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
 
 /** Hold records are stored in jsonb: keys and values are well-formed, NUL-free text (#5752). */
@@ -131,7 +132,8 @@ export function classifyConnectorError(error: unknown): ClassifiedConnectorError
     return { code: Number.isFinite(status) ? 'http_5xx' : 'network', scope: 'item', class: 'transient', message };
   }
   if (error instanceof OperationError) {
-    const code = String(error.writeError && error.code === 'storage_error' ? error.writeError : error.code);
+    // #11623: one item's file is not UTF-8 text; the publication refuses it as source_changed, which would name the whole source.
+    const code = error.reason === FILE_NOT_UTF8 ? FILE_NOT_UTF8 : String(error.writeError && error.code === 'storage_error' ? error.writeError : error.code);
     if (code === 'rate_limited') return { code, scope: 'rate_limit', class: 'transient', message };
     if (SOURCE_CODES.has(code)) return { code, scope: 'source', class: 'transient', message };
     return { code, scope: 'item', class: CONTENT_CODES.has(code) ? 'content' : 'transient', message };

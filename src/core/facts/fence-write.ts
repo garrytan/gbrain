@@ -69,7 +69,7 @@ import { readOnlyCheckout } from '../persistence/mirror-read-only.ts';
 import { refuseRuleFactTarget } from '../rules/admission.ts';
 import { bodyUnread } from '../page-body/page-shape.ts';
 import { bestEffortStoredBodyMirror, fileBodyMatchesStored, fileDatabaseDriftToken, mirrorFileBody, readStoredBody } from './file-body-guard.ts';
-import { fileNotUtf8Token, readUtf8File } from '../file-encoding.ts';
+import { fileNotUtf8Token, fileStillHolds, readUtf8File } from '../file-encoding.ts';
 import { relativeEscapesRoot } from '../path-confine.ts';
 
 /** Resolved source binding for the entity page. */
@@ -700,7 +700,7 @@ async function commitFenceWriteTransaction(
   },
 ) {
   const { target, filePath, tmpPath, tmpBody, fileBefore, stored, enriched, facts, derivation, clearHold } = ctx;
-  const unchanged = () => (fileBefore === null ? !existsSync(filePath) : existsSync(filePath) && readFileSync(filePath, 'utf-8') === fileBefore);
+  const unchanged = () => fileStillHolds(filePath, fileBefore);
   return maintenanceTransaction(engine, async tx => {
     await tx.lockSourceShared(target.sourceId);
     const part = await partitionFenceFacts(tx, target, facts);
