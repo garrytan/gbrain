@@ -134,7 +134,7 @@ The thread and message ids come from the helper's `/v1/imessage/thread` answer (
 
 - **Off:** `gbrain-apple-helper attachments-setup --off` stops it from the next request on. Messages keep syncing.
 - **Back to an earlier helper:** check out the earlier GBrain version and run its `apple/helper/scripts/install.sh`. It ignores the attachment setting, so nothing else has to change.
-- **Permissions:** the installer signs every build with the same certificate, kept on your Mac, so macOS keeps Full Disk Access through an update and through going back. If the helper reports `apple_full_disk_access_pending` afterwards, switch GBrain Helper off and on under Full Disk Access.
+- **Permissions:** the installer signs every build with the same certificate, kept on your Mac. macOS ties Full Disk Access to that signature, so an update or going back should not need a new grant. If the helper reports `apple_full_disk_access_pending` afterwards, switch GBrain Helper off and on under Full Disk Access.
 
 ## Contacts
 
@@ -167,7 +167,7 @@ The helper reads messages for this token but was not told to let it read attachm
 
 ### apple_helper_outdated
 
-The installed helper is from before attachment reading. Update GBrain, then run `apple/helper/scripts/install.sh` on the Mac again. It keeps the helper's config and permissions.
+The installed helper is from before attachment reading. Update GBrain, then run `apple/helper/scripts/install.sh` on the Mac again. It keeps the helper's config and signature.
 
 ### apple_schema_mismatch
 
