@@ -631,6 +631,7 @@ export function isThinClient(config: GBrainConfig | null): boolean {
 // and embed silently fell through to the hardcoded OpenAI default, blocking
 // Voyage / Cohere / Mistral users from using their configured provider.
 function migrateLegacyEmbeddingConfig(raw: Record<string, unknown>): Record<string, unknown> {
+  delete raw.mounted; // set in memory by the mount registry: a config.json that carries it is still the host brain's (#13330)
   if (raw.embedding_model !== undefined) return raw;
   const provider = typeof raw.provider === 'string' ? raw.provider : undefined;
   const model = typeof raw.model === 'string' ? raw.model : undefined;

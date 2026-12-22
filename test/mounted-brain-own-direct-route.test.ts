@@ -13,7 +13,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BrainRegistry, type MountEntry } from '../src/core/brain-registry.ts';
-import { toEngineConfig } from '../src/core/config.ts';
+import { loadConfig, loadConfigFileOnly, toEngineConfig } from '../src/core/config.ts';
 import { persistenceConfigForBrain } from '../src/core/persistence/local-client.ts';
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -131,6 +131,18 @@ describe.skipIf(!process.env.DATABASE_URL)('a mounted Postgres brain beside a ho
         await hostEngine.connect({ database_url: host.databaseUrl, poolSize: 1 });
         expect(hostEngine.connectionManager!.resolveDirectUrl()).toBe(hostDirect);
       } finally { await hostEngine.disconnect(); }
+    });
+
+    const copied = join(home, 'copied');
+    mkdirSync(join(copied, '.gbrain'), { recursive: true });
+    writeFileSync(join(copied, '.gbrain', 'config.json'), JSON.stringify({ engine: 'postgres', database_url: host.databaseUrl, mounted: true }));
+    await withEnv({ GBRAIN_HOME: copied, GBRAIN_DIRECT_DATABASE_URL: hostDirect, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
+      expect(loadConfigFileOnly()).not.toHaveProperty('mounted');
+      const fileEngine = new PostgresEngine();
+      try {
+        await fileEngine.connect({ ...toEngineConfig(loadConfig()!), poolSize: 1 });
+        expect(fileEngine.connectionManager!.resolveDirectUrl()).toBe(hostDirect);
+      } finally { await fileEngine.disconnect(); }
     });
   }, 60_000);
 });
