@@ -23,6 +23,7 @@ import type { DoctorContext } from '../src/commands/doctor/context.ts';
 import { readLastKnown, writeLastKnown } from '../src/commands/doctor/last-known.ts';
 import { __setChatTransportForTests, type ChatOpts, type ChatResult } from '../src/core/ai/gateway.ts';
 import { runFactsBackstop } from '../src/core/facts/backstop.ts';
+import { writeSingleFact } from '../src/core/facts/write-single.ts';
 import { PAGE_EMBED_CAP_KEY } from '../src/core/page-embedding-budget.ts';
 import { PAGE_DERIVATION_CAP_KEY } from '../src/core/page-spend.ts';
 import { inspectManagedFactsBatchRefusals } from '../src/core/persistence/facts-maintenance.ts';
@@ -415,6 +416,21 @@ for (const backend of testBackends()) for (const shape of ['managed', 'classic']
     await expect(b.note(JUNE, `${OLD}. ${TRIP}.`, [OLD, TRIP])).rejects.toThrow();
     expect(await holding(b, JUNE)).toEqual([]);
     expect(await holding(b, JUNE, TRIP)).toHaveLength(1);
+  });
+
+  if (shape === 'managed') for (const by of ['the automatic purge', 'a person']) brain(`a fact saved without a note keeps no text that ${by} removed while it was refused for another reason`, async b => {
+    const { readPageSnapshot } = b.engine;
+    const file = join((await b.engine.executeRaw<{ local_path: string }>("SELECT local_path FROM sources WHERE id='default'"))[0]!.local_path, `${ALICE}.md`);
+    let reads = 0;
+    b.engine.readPageSnapshot = async function (this: typeof b.engine, slug, opts) {
+      if (slug === ALICE && opts?.includeDeleted && ++reads === 2) {
+        await b.tombstone(OLD, by === 'a person' ? randomUUID() : null, by === 'a person' ? 'purge' : 'retention purge', 'world');
+        appendFileSync(file, '\nA line by hand.\n');
+      }
+      return readPageSnapshot.call(this, slug, opts);
+    } as typeof readPageSnapshot;
+    await expect(writeSingleFact(b.engine, 'default', { fact: OLD, provenance: 'fixture', entity: ALICE, visibility: 'private', remote: false })).rejects.toThrow();
+    expect(await b.engine.executeRaw("SELECT error_code,intent FROM persistence_requests WHERE operation='extract_facts' AND slug=$1", [ALICE])).toEqual([{ error_code: 'source_changed', intent: null }]);
   });
 });
 

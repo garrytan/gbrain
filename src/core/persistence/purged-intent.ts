@@ -20,9 +20,9 @@ import { contentHash } from '../utils.ts';
 import type { WriteRequest } from './model.ts';
 
 interface GroupFact { fact: string; visibility?: string; entity_slug?: string | null; original_entity_slug?: string | null }
-/** #13259: the facts an automatic extraction's request saves together; none for any other request. */
+/** #13259: the facts one request saves on an entity's page, automatic or not; none for any other request. */
 function groupFacts(intent: Record<string, unknown> | null): GroupFact[] {
-  return intent?.kind === 'managed_facts_entity' && intent.replaced === 'skip' && Array.isArray(intent.facts) ? intent.facts as GroupFact[] : [];
+  return intent?.kind === 'managed_facts_entity' && Array.isArray(intent.facts) ? intent.facts as GroupFact[] : [];
 }
 const factSubjects = (fact: GroupFact) => [...new Set([fact.entity_slug ?? null, fact.original_entity_slug || fact.entity_slug || null])];
 
