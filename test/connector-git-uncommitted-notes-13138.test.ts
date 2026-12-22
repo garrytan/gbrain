@@ -582,18 +582,28 @@ function registerSuite(backend: TestBackend) {
       expect(readFileSync(pathA, 'utf8')).toContain('quarterly numbers before Friday');
       expect(git('log', '-p', '--', pathA)).not.toContain('quarterly numbers before Friday');
 
-      // Upstream delete when Git commit fails still retires facts from the deleted meeting.
+      // Upstream delete when Git commit fails still retires facts AND restores the clean preimage so retry removes it from HEAD.
       const rowB = rows.find((r) => r.source_path.includes('beta'))!;
+      const pathB = join(dir, rowB.source_path);
       await seedFact('m-adv-hook', rowB.slug, 'Beta milestone fact');
       writeFileSync(hookPath, '#!/bin/sh\nexit 1\n');
       chmodSync(hookPath, 0o755);
       try {
         meetings.splice(1, 1);
-        await sync(NOW + 3 * 3_600_000);
+        const delFail = await sync(NOW + 3 * 3_600_000);
+        expect(delFail.status).toBe('partial');
         expect(await activeFacts('m-adv-hook')).toEqual([]);
+        expect(existsSync(pathB)).toBe(true);
       } finally {
         rmSync(hookPath, { force: true });
       }
+
+      // Next sync after hook clears removes Beta cleanly from disk, HEAD, and DB.
+      const delRecover = await sync(NOW + 4 * 3_600_000);
+      expect(delRecover.deleted).toBe(1);
+      expect(existsSync(pathB)).toBe(false);
+      expect(git('ls-tree', '-r', '--name-only', 'HEAD')).not.toContain(rowB.source_path);
+      expect(git('status', '--porcelain', '--', pathB).trim()).toBe('');
     });
 
     if (backend === 'pglite') {
