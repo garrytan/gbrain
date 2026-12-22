@@ -13,9 +13,9 @@
  */
 import type { BrainEngine } from '../../core/engine.ts';
 import { refusalLine } from '../../core/ai/decide/outcomes.ts';
-import { PROPOSAL_STATUSES, listProposals, proposalIdsFromSweep, type ProposalStatus } from '../../core/ai/decide/proposals-store.ts';
+import { PROPOSAL_STATUSES, getProposal, listProposals, proposalIdsFromSweep, type ProposalStatus } from '../../core/ai/decide/proposals-store.ts';
 import { runConflictSweep, type ConflictSweepResult } from '../../core/ai/decide/sweep.ts';
-import { applyProposalAction, pendingProposalActionResult, rejectProposal, type ProposalActionResult } from '../../core/facts/proposal-supersede.ts';
+import { applyProposalAction, loadPairFact, pendingProposalActionResult, rejectProposal, type ProposalActionResult } from '../../core/facts/proposal-supersede.ts';
 import { listReviewProposals, reviewProposalIdsFromSweep, runReviewLanes, REVIEW_PROPOSAL_STATUSES, type ReviewLaneResult, type ReviewProposalRow } from '../../core/ai/decide/review-lane.ts';
 import { acceptReviewProposal, pendingReviewAcceptResult, rejectReviewProposal, undoReviewProposal, type ReviewActionResult } from '../../core/facts/proposal-review.ts';
 import { flagValue } from '../decide.ts';
@@ -85,11 +85,26 @@ function reviewResultLine(r: ReviewActionResult): string {
 function resultLine(r: ProposalActionResult): string {
   if (r.status === 'not_found') return `proposal ${r.id}: not found`;
   if (r.status === 'pending') return `proposal ${r.id}: ${r.action} pending (${r.reason ?? 'write_pending'}${r.request_id ? `; request ${r.request_id}` : ''})${r.fix ? `. ${r.fix}` : ''}`;
-  if (r.status === 'refused') return `proposal ${r.id}: ${r.action} refused (${r.reason})`;
+  if (r.status === 'refused') return `proposal ${r.id}: ${r.action} refused (${r.reason})${r.fix ? `. ${r.fix}` : ''}`;
   if (r.status === 'stale') return `proposal ${r.id}: stale (${r.reason}); nothing was changed`;
   if (r.status === 'accepted') return `proposal ${r.id}: accepted; the old fact is superseded. Reverse with: gbrain decide proposals undo ${r.id}`;
   if (r.status === 'undone') return `proposal ${r.id}: undone; the old fact and its fence row are restored`;
   return `proposal ${r.id}: rejected`;
+}
+
+const UNDO_CHANGED = new Set(['old_fact_changed', 'new_fact_changed', 'pair_scope_changed', 'fence_changed']);
+
+/** A refused undo of a changed pair shows both facts as they are now and how to bring the old one back (local CLI only, as `list`). */
+async function withUndoAdvice(engine: BrainEngine, r: ProposalActionResult): Promise<ProposalActionResult> {
+  if (r.action !== 'undo' || r.status !== 'refused' || !UNDO_CHANGED.has(r.reason ?? '')) return r;
+  const proposal = await getProposal(engine, r.id);
+  if (!proposal) return r;
+  const show = async (label: string, id: number) => {
+    const f = await loadPairFact(engine, id);
+    return `${label} #${id}: ${f ? `${f.fact} [${f.entity_slug ?? 'no entity'}, source ${f.source_id}, ${f.visibility}]` : '(fact missing)'}`;
+  };
+  return { ...r, fix: `Nothing was changed: a fact or its page changed since the accept, so undo could bring back the wrong fact. `
+    + `${await show('old', proposal.old_fact_id)}; ${await show('new', proposal.new_fact_id)}. If the old fact still holds, save it again with gbrain remember.` };
 }
 
 const LIST_STATUSES = [...new Set([...PROPOSAL_STATUSES, ...REVIEW_PROPOSAL_STATUSES])] as const;
@@ -212,7 +227,8 @@ async function actionCommand(engine: BrainEngine, action: 'accept' | 'reject' | 
   const results: ProposalActionResult[] = [];
   for (const id of ids) {
     try {
-      results.push(action === 'reject' ? await rejectProposal(engine, id) : await applyProposalAction(engine, id, action, undefined, undefined, writeWaitMs !== undefined ? { writeWaitMs } : undefined));
+      results.push(action === 'reject' ? await rejectProposal(engine, id)
+        : await withUndoAdvice(engine, await applyProposalAction(engine, id, action, undefined, undefined, writeWaitMs !== undefined ? { writeWaitMs } : undefined)));
     } catch (err) {
       const receipt = pendingReceiptOf(err);
       if (receipt && action !== 'reject') {

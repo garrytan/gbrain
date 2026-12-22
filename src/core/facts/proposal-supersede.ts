@@ -64,7 +64,9 @@ export interface PairFact {
   source?: string | null;
 }
 
-export interface FactFields { expired_at: string | null; valid_until: string | null; superseded_by: number | null; fact_sha256: string }
+/** The scope fields are absent on a proposal accepted before #12003 (undoRefusal). */
+export interface FactFields { expired_at: string | null; valid_until: string | null; superseded_by: number | null; fact_sha256: string;
+  source_id?: string; entity_slug?: string | null; visibility?: string }
 export interface FenceState { slug: string; row_num: number; row: ParsedFact; page_revision: string | null; file: boolean }
 export interface SupersedeState { old: FactFields; new: FactFields; fence: FenceState | null }
 
@@ -129,13 +131,17 @@ export async function loadPairFact(engine: BrainEngine, id: number, lock = false
 /** True when a fact is backed by a page's `## Facts` markdown fence (not DB-only and not a derived conversation fact). */
 const isFenceBackedFact = (f: PairFact): f is PairFact & { row_num: number; source_markdown_slug: string } =>
   f.row_num !== null && !!f.source_markdown_slug && !isConversationDerivedFactSource(f.source);
+const fencePageOf = (f: PairFact | null): string | null => f && isFenceBackedFact(f) ? f.source_markdown_slug : null;
 
 export function factFields(f: PairFact): FactFields {
-  return { expired_at: f.expired_at, valid_until: f.valid_until, superseded_by: f.superseded_by, fact_sha256: sha(f.fact) };
+  return { expired_at: f.expired_at, valid_until: f.valid_until, superseded_by: f.superseded_by, fact_sha256: sha(f.fact),
+    source_id: f.source_id, entity_slug: f.entity_slug, visibility: f.visibility };
 }
 
-const sameFields = (a: FactFields, b: FactFields) => a.expired_at === b.expired_at && a.valid_until === b.valid_until
-  && a.superseded_by === b.superseded_by && a.fact_sha256 === b.fact_sha256;
+const SCOPE_FIELDS = ['source_id', 'entity_slug', 'visibility'] as const;
+const sameFields = (a: FactFields, recorded: FactFields) => a.expired_at === recorded.expired_at && a.valid_until === recorded.valid_until
+  && a.superseded_by === recorded.superseded_by && a.fact_sha256 === recorded.fact_sha256
+  && SCOPE_FIELDS.every((k) => recorded[k] === undefined || a[k] === recorded[k]);
 
 function stableJson(v: unknown): string {
   if (v === null || typeof v !== 'object') return JSON.stringify(v);
@@ -184,17 +190,43 @@ export function planUndoFence(body: string, fence: FenceState, after: FenceState
   return restored === null ? 'changed' : { body: restored };
 }
 
-/** Undo refusal: either fact (or the fence row) changed since accept. */
+/**
+ * Undo refusal: either fact changed since accept. A person's page rename moves both facts to the new person, which keeps
+ * the pair, so it does not refuse. A proposal accepted before the scope was recorded refuses when the pair no longer
+ * matches in a way that could revive a fact that now belongs to someone else or became more visible.
+ */
 export function undoRefusal(state: { before: SupersedeState; after: SupersedeState }, oldF: PairFact | null, newF: PairFact | null): string | null {
   if (!oldF || !newF) return 'fact_missing';
-  if (!sameFields(factFields(oldF), state.after.old)) return 'old_fact_changed';
-  if (!sameFields(factFields(newF), state.after.new)) return 'new_fact_changed';
+  const { old, new: fresh } = state.after;
+  const samePerson = oldF.entity_slug === newF.entity_slug;
+  const recorded = (f: FactFields): FactFields => samePerson && old.entity_slug === fresh.entity_slug ? { ...f, entity_slug: undefined } : f;
+  if (!sameFields(factFields(oldF), recorded(old))) return 'old_fact_changed';
+  if (!sameFields(factFields(newF), recorded(fresh))) return 'new_fact_changed';
+  if (old.source_id === undefined && (!samePerson || oldF.source_id !== newF.source_id
+    || (oldF.visibility !== newF.visibility && oldF.visibility !== 'private'))) return 'pair_scope_changed';
   return null;
 }
 
 // ---------------------------------------------------------------------------
 // Database units (shared by the unmanaged and managed paths)
 // ---------------------------------------------------------------------------
+
+const pairChanged = (id: number, during: string) => opError('revision_conflict', 'The proposal or its facts changed during preparation.',
+  `Proposal ${id} or its facts changed while ${during} was prepared, so nothing was applied. Review its current status, then decide it again if it still applies.`,
+  { fix: proposalsFix(`Shows proposal ${id}'s current status, read-only.`) });
+
+/**
+ * #12003: both facts, locked for the rest of `tx`, are still exactly the ones the action was planned from, and a planned
+ * accept still applies (a fact can end by the clock alone). Locked in id order, so two
+ * actions on the same facts in opposite roles cannot deadlock.
+ */
+async function assertPairUnchanged(tx: BrainEngine, proposal: PairProposal, planned: { old: PairFact | null; new: PairFact | null }, accepting: boolean, during: string): Promise<void> {
+  const locked = new Map<number, PairFact | null>();
+  for (const id of [proposal.old_fact_id, proposal.new_fact_id].sort((a, b) => a - b)) locked.set(id, await loadPairFact(tx, id, true));
+  const oldF = locked.get(proposal.old_fact_id) ?? null, newF = locked.get(proposal.new_fact_id) ?? null;
+  if (!oldF || !newF || stableJson(oldF) !== stableJson(planned.old) || stableJson(newF) !== stableJson(planned.new)
+    || (accepting && staleReason(proposal, oldF, newF, Date.now()))) throw pairChanged(proposal.id, during);
+}
 
 async function expireOld(tx: BrainEngine, proposal: PairProposal): Promise<void> {
   const [oldF, newF] = await Promise.all([loadPairFact(tx, proposal.old_fact_id), loadPairFact(tx, proposal.new_fact_id)]);
@@ -207,14 +239,14 @@ async function expireOld(tx: BrainEngine, proposal: PairProposal): Promise<void>
   noteBelief({ kind: 'superseded', oldId: proposal.old_fact_id, newId: proposal.new_fact_id });
 }
 
-/** Record the after state (read back inside the transaction) and move the proposal to accepted. */
+/** Record the after state (read back inside the transaction, once `onAccept` changed the new fact) and move the proposal to accepted. */
 async function finishAccept(tx: BrainEngine, proposal: PairProposal, before: SupersedeState, fenceAfter: FenceState | null, store: PairProposalStore): Promise<void> {
+  await store.onAccept?.(tx, proposal);
   const [oldF, newF] = await Promise.all([loadPairFact(tx, proposal.old_fact_id), loadPairFact(tx, proposal.new_fact_id)]);
   const after: SupersedeState = { old: factFields(oldF!), new: factFields(newF!), fence: fenceAfter };
   if (!await store.transition(tx, proposal.id, 'pending', 'accepted', { before: JSON.stringify(before), after: JSON.stringify(after) })) {
     throw new ProposalConflictError('the proposal is no longer pending');
   }
-  await store.onAccept?.(tx, proposal);
 }
 
 async function applyUndoDb(tx: BrainEngine, proposal: PairProposal, before: SupersedeState, after: SupersedeState, store: PairProposalStore): Promise<void> {
@@ -298,7 +330,7 @@ async function withFenceLocks<T>(engine: BrainEngine, slug: string | null, sourc
 
 async function acceptUnmanaged(engine: BrainEngine, proposal: PairProposal, store: PairProposalStore): Promise<ProposalActionResult> {
   const first = await loadPairFact(engine, proposal.old_fact_id);
-  const lockSlug = first && isFenceBackedFact(first) ? first.source_markdown_slug : null;
+  const lockSlug = fencePageOf(first);
   return withFenceLocks(engine, lockSlug, proposal.source_id, async (filePath) => {
     const fresh = await store.get(engine, proposal.id);
     if (!fresh || fresh.status !== 'pending') return { id: proposal.id, action: 'accept', status: 'refused', reason: fresh?.status ?? 'not_found' };
@@ -308,6 +340,7 @@ async function acceptUnmanaged(engine: BrainEngine, proposal: PairProposal, stor
       await store.transition(engine, fresh.id, 'pending', 'stale');
       return { id: fresh.id, action: 'accept', status: 'stale', reason: stale };
     }
+    if (fencePageOf(oldF) !== lockSlug) throw pairChanged(fresh.id, 'this accept');
     const fenceBacked = isFenceBackedFact(oldF!);
     const slug = fenceBacked ? oldF!.source_markdown_slug : null;
     const fileBody = fenceBacked && filePath && existsSync(filePath) ? readFileSync(filePath, 'utf-8') : null;
@@ -334,6 +367,7 @@ async function acceptUnmanaged(engine: BrainEngine, proposal: PairProposal, stor
       // The strike edits a managed fence without authoring the page: it keeps its trust tier (#5575 ENG-1).
       await maintenanceTransaction(engine, (tx) => withTrustKeep(tx, ['pages'], async () => recordedPair(tx, fresh, 'accept', async () => {
         const revision = plan ? await mirrorBody(tx, slug!, fresh.source_id, plan.body, fileBody !== null, stored) : null;
+        await assertPairUnchanged(tx, fresh, { old: oldF, new: newF }, true, 'this accept');
         await expireOld(tx, fresh);
         await finishAccept(tx, fresh, before, plan ? fence(plan.after, revision) : null, store);
         if (plan && fileBody !== null) { publishFile(filePath!, plan.body, fileBody, slug!, fresh.source_id); published = true; }
@@ -379,6 +413,7 @@ async function undoUnmanaged(engine: BrainEngine, proposal: PairProposal, store:
     try {
       await maintenanceTransaction(engine, (tx) => withTrustKeep(tx, ['pages'], async () => recordedPair(tx, fresh, 'undo', async () => {
         if (plan) await mirrorBody(tx, before.fence!.slug, fresh.source_id, plan.body, fileBody !== null, stored);
+        await assertPairUnchanged(tx, fresh, { old: oldF, new: newF }, false, 'this undo');
         await applyUndoDb(tx, fresh, before, after, store);
         if (plan && fileBody !== null) { publishFile(filePath!, plan.body, fileBody, before.fence!.slug, fresh.source_id); published = true; }
       })));
@@ -424,14 +459,10 @@ export async function prepareProposalMutation(engine: BrainEngine, row: WriteReq
   // The belief ledger records the new fact's tier change in its own stream, so that page key is held too.
   const newStream = newF?.source_markdown_slug ?? newF?.entity_slug ?? null;
   const pairKeys = newStream && newStream !== row.slug ? { additionalPageKeys: [{ sourceId: row.source_id, slug: newStream }] } : {};
-  const unchanged = async (tx: BrainEngine) => {
-    const current = await store.get(tx, id, true);
-    const [o, n] = await Promise.all([loadPairFact(tx, proposal.old_fact_id, true), loadPairFact(tx, proposal.new_fact_id, true)]);
-    if (current?.status !== proposal.status || !o || !n || !oldF || !newF || !sameFields(factFields(o), factFields(oldF)) || !sameFields(factFields(n), factFields(newF))) {
-      throw opError('revision_conflict', 'The proposal or its facts changed during preparation.',
-        `Proposal ${id} or its facts changed while request ${row.request_id} was prepared, so nothing was applied. Review its current status, then decide it again if it still applies.`,
-        { fix: proposalsFix(`Shows proposal ${id}'s current status, read-only.`) });
-    }
+  const during = `request ${row.request_id}`;
+  const unchanged = async (tx: BrainEngine, accepting = false) => {
+    if ((await store.get(tx, id, true))?.status !== proposal.status) throw pairChanged(id, during);
+    await assertPairUnchanged(tx, proposal, { old: oldF, new: newF }, accepting, during);
   };
   const pageFor = async (body: string): Promise<PreparedMutation | undefined> => {
     if (!snapshot) return undefined;
@@ -445,17 +476,19 @@ export async function prepareProposalMutation(engine: BrainEngine, row: WriteReq
   };
   if (action === 'accept') {
     const stale = staleReason(proposal, oldF, newF, Date.now());
-    if (stale) return { observedRevision, validate: unchanged, apply: async (tx) => {
+    if (stale) return { observedRevision, validate: tx => unchanged(tx), apply: async (tx) => {
       await store.transition(tx, id, 'pending', 'stale');
       return { id, action, status: 'stale', reason: stale };
     } };
+    // The request was admitted for the page the old fact was on then: on another page its fence row would stay unstruck.
+    if ((fencePageOf(oldF) ?? row.slug) !== row.slug) throw pairChanged(id, during);
     const plan = oldF!.source_markdown_slug === row.slug && snapshot
       ? refuseUnparsedRewrite(snapshot.page, row.slug, row.source_id, () => planAcceptFence(snapshot.page.compiled_truth, oldF!, newF!, formatFenceDate(new Date())))
       : null;
     const page = plan ? await pageFor(plan.body) : undefined;
     const fence = (r: ParsedFact, revision: string | null): FenceState => ({ slug: row.slug, row_num: oldF!.row_num!, row: r, page_revision: revision, file: page?.file !== undefined });
     const before: SupersedeState = { old: factFields(oldF!), new: factFields(newF!), fence: plan ? fence(plan.before, observedRevision) : null };
-    return { observedRevision, file: page?.file, ...pairKeys, validate: async (tx) => { await unchanged(tx); await page?.validate?.(tx); }, apply: async (tx) => {
+    return { observedRevision, file: page?.file, ...pairKeys, validate: async (tx) => { await unchanged(tx, true); await page?.validate?.(tx); }, apply: async (tx) => {
       // The page projection re-stamps the struck row's expiry from the fence, so the after state is read once it ran.
       await expireOld(tx, proposal);
       await page?.apply(tx);

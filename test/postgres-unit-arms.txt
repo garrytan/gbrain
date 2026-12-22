@@ -134,6 +134,7 @@ test/decide-sql-move-parity.test.ts
 test/decide/conflict-conversation-facts.test.ts
 test/decide/conflict-proposals-managed.test.ts
 test/decide/proposal-accept-pending-12216.serial.test.ts
+test/decide/proposal-locked-recheck-12003.test.ts
 test/declared-lineage-visibility.test.ts
 test/dedupe-collapse.test.ts
 test/degraded-engine-recovered-surface-9224.test.ts
