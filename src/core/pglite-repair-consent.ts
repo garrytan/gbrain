@@ -48,7 +48,7 @@ function pathArgs(dataDir: string): string[] {
  * read-only `--dry-run` preview. Reads the data dir; never writes it.
  */
 export function repairFailedRefusal(dataDir: string, marker: RepairFailedMarker, detail?: string, diagnostic?: string): ConsentRefusal {
-  const diagnosis = inspectPgliteDataDir(dataDir);
+  const diagnosis = inspectPgliteDataDir(resolve(dataDir));
   const plan = walRepairPlan(dataDir, diagnosis);
   const path = pathArgs(dataDir);
   const recheck = recheckRefusal(dataDir, marker) === null ? shellQuote(['gbrain', 'pglite-repair', ...path, '--recheck']) : null;
