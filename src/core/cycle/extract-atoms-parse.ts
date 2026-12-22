@@ -63,7 +63,7 @@ export function parseAtomsOutcome(raw: string, stopReason?: string): AtomsParseO
 const ATOM_ANSWER_KEY_RE = /"(?:title|atom_type|body)"\s*:/;
 
 function guardEmptyAtoms(raw: string, outcome: AtomsParseOutcome): AtomsParseOutcome {
-  if (outcome.ok && outcome.atoms.length === 0 && ATOM_ANSWER_KEY_RE.test(stripReasoningBlocks(raw))) {
+  if (outcome.ok && outcome.atoms.length === 0 && ATOM_ANSWER_KEY_RE.test(raw)) {
     return { ok: false, reason: 'empty array matched while reply contained atom fields' };
   }
   return outcome;

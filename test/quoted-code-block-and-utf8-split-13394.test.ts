@@ -349,8 +349,14 @@ describe('quoted code blocks in JSON replies (#13394)', () => {
       kind: 'decision' as const,
     };
 
-    // Citation-prefixed and inline-code-prefixed <think> drafts never replace final answer
-    for (const prefix of ['[Source: notes/example]\n', 'See `note`:\n', 'See `note`: ']) {
+    // Citation-prefixed (including numeric [1]), chained reasoning, and inline-code-prefixed <think> drafts never replace final answer
+    for (const prefix of [
+      '[Source: notes/example]\n',
+      'See `note`:\n',
+      'See `note`: ',
+      'See [1].\n',
+      '<think>plan</think>\n[Source: notes/example]\n',
+    ]) {
       const evReply = `${prefix}<think>draft ${JSON.stringify([draftEvent])}</think>\n${JSON.stringify([finalEvent])}`;
       expect(parseJudgeJson(evReply)).toEqual([finalEvent]);
 
@@ -360,6 +366,11 @@ describe('quoted code blocks in JSON replies (#13394)', () => {
       const atOut = parseAtomsOutcome(atReply);
       expect(atOut.ok).toBe(true);
       if (atOut.ok) expect(atOut.atoms.map((a) => a.title)).toEqual(['Confirmed final atom']);
+
+      const draftMsg = [{ speaker: 'Draft', timestamp: '2026-12-10T00:00:00Z', text: `${TICKS}ts\nconst x = 1;\n${TICKS}` }];
+      const finalMsg = [{ speaker: 'Alice Example', timestamp: '2026-12-10T00:00:00Z', text: 'Confirmed' }];
+      const msgReply = `${prefix}<think>draft ${JSON.stringify(draftMsg)}</think>\n${JSON.stringify(finalMsg)}`;
+      expect(parseLlmJson<unknown[]>(msgReply, { array: true })).toEqual(finalMsg);
     }
 
     // T1-A & Astra literal-tag preservation: <think>...</think> inside final JSON strings stays verbatim
@@ -416,6 +427,26 @@ describe('quoted code blocks in JSON replies (#13394)', () => {
     expect(parseJudgeJson(`<think>plan</think>\n${JSON.stringify([dEvent])}`)).toEqual([dEvent]);
     const dMsg = [{ speaker: 'Alice Example', timestamp: '2026-12-10T00:00:00Z', text: 'use the <think> tag' }];
     expect(parseLlmJson<unknown[]>(`<think>plan</think>\n${JSON.stringify(dMsg)}`, { array: true })).toEqual(dMsg);
+  });
+
+  test('Outside Voice T2: malformed answer quoting <think> tags is refused, never silently empty', () => {
+    // Raw newline inside JSON string quoting <think>x</think> with trailing concepts:[]
+    const rawNewlineAtom = '[{"title":"T","atom_type":"insight","body":"B","source_quote":"Model emits <think>x</think>\nfirst","concepts":[]}]';
+    expect(parseAtomsOutcome(rawNewlineAtom).ok).toBe(false);
+
+    // Unescaped quotes inside JSON string quoting <think>x</think>
+    const unescapedQuotesAtom = '[{"title":"T","atom_type":"insight","body":"B","source_quote":"Model "emits" <think>x</think> first","concepts":[]}]';
+    expect(parseAtomsOutcome(unescapedQuotesAtom).ok).toBe(false);
+
+    // Prose <think> mention before a malformed answer quoting </think> with concepts:[]
+    const proseThenMalformedAtom = 'The page covers <think> tags.\n[{"title":"T","atom_type":"insight","body":"B","source_quote":"ends </think>\nfirst","concepts":[]}]';
+    expect(parseAtomsOutcome(proseThenMalformedAtom).ok).toBe(false);
+
+    // Chronicle with who:[] after malformed what quoting <think>x</think> or </think>
+    const rawNewlineEvent = '[{"when":"2026-12-10","what":"Model emits <think>x</think>\nfirst","who":[],"kind":"decision"}]';
+    expect(parseJudgeJson(rawNewlineEvent)).toBeNull();
+    const proseThenMalformedEvent = 'The page covers <think> tags.\n[{"when":"2026-12-10","what":"ends </think>\nfirst","who":[],"kind":"decision"}]';
+    expect(parseJudgeJson(proseThenMalformedEvent)).toBeNull();
   });
 
   test('D3: parseLlmJson handles citation preamble, malformed trailing comma, and prose code before answer', () => {

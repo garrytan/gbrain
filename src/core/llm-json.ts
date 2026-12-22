@@ -289,6 +289,14 @@ export function jsonReplyText(raw: string, depth = 0): string {
 const LEADING_CLOSED_THINK_RE = /^<(think|thinking)>[\s\S]*?<\/\1>\s*/i;
 const LEADING_UNCLOSED_THINK_RE = /^<(think|thinking)>[\s\S]*$/i;
 
+function isStructuredJsonValue(val: unknown): boolean {
+  if (val === null || typeof val !== 'object') return false;
+  if (!Array.isArray(val)) return true;
+  // Numeric footnote citations like [1] or [1, 2] in prose before <think> are
+  // not structured answers; real answers are empty [] or hold objects/strings.
+  return val.length === 0 || val.some((el) => (el !== null && typeof el === 'object') || typeof el === 'string');
+}
+
 function hasValidJsonValueBefore(text: string, limit: number): boolean {
   let pos = 0;
   while (pos < limit) {
@@ -297,8 +305,8 @@ function hasValidJsonValueBefore(text: string, limit: number): boolean {
     const end = matchingCloseBracket(text, start);
     if (end !== -1) {
       try {
-        JSON.parse(text.slice(start, end + 1));
-        return true;
+        const parsed: unknown = JSON.parse(text.slice(start, end + 1));
+        if (isStructuredJsonValue(parsed)) return true;
       } catch {
         // Prose brackets like [Source: notes/example] are not JSON; keep scanning.
       }
@@ -336,33 +344,41 @@ export function stripLeadingReasoning(raw: string): { text: string; matched: boo
   let matched = false;
   while (true) {
     const m = cur.match(LEADING_CLOSED_THINK_RE);
-    if (!m) break;
-    cur = cur.slice(m[0].length);
-    matched = true;
-  }
-  if (!matched) {
+    if (m) {
+      cur = cur.slice(m[0].length);
+      matched = true;
+      continue;
+    }
     const open = cur.match(/<(think|thinking)>/i);
     if (open && open.index !== undefined) {
       const tagStart = open.index;
       const firstF = firstFence(cur);
       const fenceBefore = firstF !== null && firstF.fenceStart < tagStart;
-      if (!fenceBefore && !hasValidJsonValueBefore(cur, tagStart)) {
+      if (!fenceBefore && unclosedJsonBefore(cur, tagStart) === -1 && !hasValidJsonValueBefore(cur, tagStart)) {
         const afterOpenStart = tagStart + open[0].length;
         const closeMatch = cur.slice(afterOpenStart).match(new RegExp(`</${open[1]}>`, 'i'));
         if (closeMatch && closeMatch.index !== undefined) {
           const closeAbs = afterOpenStart + closeMatch.index;
           const inner = cur.slice(afterOpenStart, closeAbs);
-          if (!/<(?:think|thinking)>/i.test(inner) && !hasJsonValueSpanning(cur, afterOpenStart, closeAbs)) {
+          if (
+            !/<(?:think|thinking)>/i.test(inner)
+            && !hasJsonValueSpanning(cur, afterOpenStart, closeAbs)
+            && unclosedJsonBefore(cur, closeAbs, afterOpenStart) === -1
+          ) {
             const afterClose = cur.slice(closeAbs + closeMatch[0].length).trimStart();
-            const rest = stripLeadingReasoning(afterClose);
-            return { text: rest.text, matched: true };
+            if (afterClose || !/^\[[\d\s,.-]+\]/.test(cur)) {
+              cur = afterClose;
+              matched = true;
+              continue;
+            }
           }
         }
       }
     }
-    if (LEADING_UNCLOSED_THINK_RE.test(cur)) {
+    if (!matched && LEADING_UNCLOSED_THINK_RE.test(cur)) {
       return { text: '', matched: true };
     }
+    break;
   }
   return { text: cur, matched };
 }
