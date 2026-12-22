@@ -117,7 +117,9 @@ async function runIsolatedSnapshotFts(
     }
     const parsed = JSON.parse(stdout.trim()) as { ok?: boolean; error?: string; result?: SearchChildResult };
     if (!parsed.ok || !parsed.result) {
-      throw Object.assign(new Error(parsed.error ?? 'Library FTS5 child error'), { code: 'library_index_unavailable' });
+      const childError: Error & { code?: string } = new Error(parsed.error ?? 'Library FTS5 child error');
+      childError.code = 'library_index_unavailable';
+      throw childError;
     }
     return parsed.result;
   } finally {
