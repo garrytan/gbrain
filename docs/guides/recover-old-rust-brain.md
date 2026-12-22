@@ -41,6 +41,7 @@ folder. The export needs free space for that copy and for the text itself, and a
 |---|---|---|
 | `pages/<source>/` | Live pages, as Markdown. Each one is marked private | Yes |
 | `deleted-pages/<source>/` | Pages that had been deleted, marked private as well | Yes, but that brings them back |
+| `pages-with-tables.jsonl` | The text, as it was stored, of each page that had a table of facts or takes | No, see [below](#facts-and-takes) |
 | `records/<type>.jsonl` | Every record of the brain, one JSON object per line | No, for reading only |
 | `<folder>/_by-id/<source>/` | Pages of that folder that `gbrain import` would skip or save under another name, or that not every computer can store under their own name | One at a time, see below |
 | `backup-files/` | For a backup: the other files it held, such as the notes folder | Copy them where you want them |
@@ -50,9 +51,12 @@ folder. The export needs free space for that copy and for the text itself, and a
 Import the pages into a new brain:
 
 ```bash
-gbrain init --pglite
+gbrain init --pglite --path ~/.gbrain/recovered.pglite
 gbrain import ~/old-brain-export/pages/default --source default
 ```
+
+The `--path` makes sure the brain is new and empty; name another one if that folder is already there. Do not import into a brain
+that has pages: a page with the same name would be replaced. From then on your config names the new brain.
 
 Add `--no-embed` to each import if the brain has no embedding key. The import should end with `0 pages skipped`. If it skips any, it
 names each one and says why. Your agent finds none of the pages yet: see [below](#let-your-agent-read-the-pages).
@@ -103,16 +107,22 @@ agent cannot read such a page either, unless it names you or you run `gbrain acc
 If you had limited folders to some members, those rules come out only as JSON (`access_folder_rules.jsonl` and the files beside
 it). Set them again before you let others read those folders. Pages under `memory/members/` belong to one member each.
 
-### Withdrawn facts
+### Facts and takes
 
-A fact that was withdrawn in the brain can still be in a page's facts table. The script strikes it through in the Markdown, or leaves
-it out if it was purged, so that the import does not bring it back. `manifest.json` lists those pages under `withdrawn_facts_struck`.
+A page can hold a table of facts or takes, between lines such as `<!--- gbrain:facts:begin -->` and `<!--- gbrain:facts:end -->`. The
+script leaves these tables out of the Markdown. A row in one can have been withdrawn, replaced or purged without a mark in the table,
+and an import would make it current again. So no fact or take comes into the new brain by itself.
 
-For some facts the script cannot tell: their text has letters it cannot compare with the brain's list of withdrawn facts, such as
-`Ⓐ`, or the same text was withdrawn about someone else. It strikes those through as well, and lists their pages under
-`facts_to_check`. If one is still true, save it again.
+`manifest.json` lists those pages under `tables_left_out`, and `pages-with-tables.jsonl` has their full text as it was stored. When a
+table has no end line, everything after its first line is left out of the Markdown too.
 
-`records/pages.jsonl` has the text of every page as it was stored.
+Every fact and take is also a line in `records/facts.jsonl` or `records/takes.jsonl`. Have your agent go through them with you, and
+save again what is still true. The `status` on each line helps:
+
+- `withdrawn_or_expired`: the fact was withdrawn, replaced, or is past its end date. `status_reason` says which.
+- `inactive`: the take had been replaced or closed.
+- `unknown`: nothing says that it ended. That does not mean it is still true: the page or the note it came from can be gone. The script
+  does not work this out, so check it yourself.
 
 ### Pages in `_by-id/`
 
@@ -130,8 +140,7 @@ If `gbrain put` refuses the page, it says why:
   a sign such as `?`, `#`, `&` or `'`, an emoji, two hyphens in a row (`--`), or an ending of `.md` or `.mdx`. No part of it can
   start with `-` or `.`, end with `-`, be a name Windows keeps for itself (`aux`, `con`, `nul`), or be longer than about 235 bytes.
   `skillpack.json` and everything in a top-level `skills/` folder belong to shared skills. Capital letters are saved in lower case.
-- **The text is not allowed**, for example a facts table that is not closed. Correct the file at the place the message names. The script
-  cannot strike through withdrawn facts in a table it cannot read, so compare the rows with `records/facts.jsonl` first.
+- **The text is not allowed**, for example a table of links that is not closed. Correct the file at the place the message names.
 - **The page already exists.** Pick another name. Do not force the write: it would replace that page.
 
 If the answer has a `duplicate_revision`, the new brain already has a page with the same `id:` line, title and text, and
@@ -142,13 +151,6 @@ gbrain has no import for them: facts, takes, link context, open loops and the re
 ingest log, jobs, settings, page versions and access rules. Give the files to your agent, or read them yourself, and save
 again what still matters.
 
-Before you do, look at the `status` of a fact or a take. It says only what the brain itself recorded:
-
-- `withdrawn_or_expired`: the fact was withdrawn, replaced, or is past its end date. `status_reason` says which.
-- `inactive`: the take had been replaced or closed.
-- `unknown`: nothing says that it ended. That does not mean it is still true: the page or the note it came from can be gone. The script
-  does not work this out, so check it yourself.
-
 The JSON files do not say who could read a record. Treat all of them as private.
 
 ## The JSON files
@@ -156,7 +158,8 @@ The JSON files do not say who could read a record. Treat all of them as private.
 Each line of `records/<type>.jsonl` holds:
 
 - `record`: the record exactly as the engine stored it, with every field and id. A record whose fields are all in its key
-  has `null` here.
+  has `null` here. A long page can be stored in parts: its text is then `null` in `pages.jsonl` and in pieces in the
+  `page_body_*.jsonl` files. Its Markdown file has the text put together.
 - `kind`, `key_hex` and, when the key is text, `key_parts`: the record type and its key.
 - Labels: `status` and `status_reason` on pages, facts and takes, and for each page the record names by id its slug and
   whether it was deleted, such as `page_slug`, `from_slug` or `to_deleted`.

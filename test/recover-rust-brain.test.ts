@@ -184,7 +184,7 @@ test('gbrain import takes every page the export puts in pages/, and the manifest
     ['odd/id-1', true, { title: 'T', compiled_truth: 'same', frontmatter: { id: 'one' } }], ['odd/id-2', false, { title: 'T', compiled_truth: 'same', frontmatter: { id: 'one' } }], ['odd/id-3', true, { title: 'T', compiled_truth: 'other', frontmatter: { id: 'one' } }],
   ];
   // The last one is a copy of another page.
-  odd.push(['memory/members/m1', true, {}], ['held/quarantine', true, { frontmatter: { quarantine: {} } }], ['held/private', true, { frontmatter: { visibility: 'private' } }], ['held/frontmatter-slug', true, { frontmatter: { slug: 'other/place' } }], ['held/open-fence', false, { compiled_truth: 'x\n<!--- gbrain:facts:begin -->\n| broken' }], ['held/visibility', true, { frontmatter: { visibility: 'Private' } }], ['held/a b', false, { frontmatter: { visibility: 'private' } }], ['odd/id-4', false, { title: 'T', compiled_truth: 'same', frontmatter: { id: 'one', quarantine: {} } }]);
+  odd.push(['memory/members/m1', true, {}], ['held/quarantine', true, { frontmatter: { quarantine: {} } }], ['held/private', true, { frontmatter: { visibility: 'private' } }], ['held/frontmatter-slug', true, { frontmatter: { slug: 'other/place' } }], ['held/open-fence', true, { compiled_truth: 'x\n<!--- gbrain:facts:begin -->\n| broken' }], ['held/visibility', true, { frontmatter: { visibility: 'Private' } }], ['held/a b', false, { frontmatter: { visibility: 'private' } }], ['odd/id-4', false, { title: 'T', compiled_truth: 'same', frontmatter: { id: 'one', quarantine: {} } }]);
   const pages: Array<[string, object]> = [...[...importable, ...refused].map((slug): [string, object] => [slug, {}]), ...odd.map(([slug, , more]): [string, object] => [slug, more])];
   exportRecords(memoryTable([OPEN, ...pages.map(([slug, more], i) => [`Pdefault\0${slug}`, JSON.stringify({ id: i + 1, source_id: 'default', slug, type: 'note', title: slug, frontmatter: {}, compiled_truth: `body of ${slug}`, timeline: '', tags: [], ...more })] as [string, string])]), out, summary);
   expect(summary.pages).toEqual({ live: pages.length, deleted: 0 });
@@ -268,9 +268,6 @@ describe('what it cannot read', () => {
   const key = (tag: number[], ...rest: Array<string | Buffer>): Buffer => Buffer.concat([Buffer.from(tag), ...rest.map(r => Buffer.from(r as string))]);
   const row = (tag: number[], id: number, record: object): Row => [key(tag, u64be(id)), JSON.stringify({ id, source_id: 'default', ...record })];
   const take = (id: number, page_id: number, more: object = {}): Row => row([0x41, 0x01], id, { page_id, claim: 'c', active: true, ...more });
-  /** A page's facts table: number, claim, visibility and, for all rows or none, who the fact is about. */
-  const factsTable = (rows: string[][]): string => { const about = rows[0]!.length > 3; return `<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |${about ? ' entity |' : ''}\n|${'---|'.repeat(about ? 11 : 10)}\n${rows.map(([n, claim, visibility, entity]) => `| ${n} | ${claim} | fact | 1.0 | ${visibility} | medium |  |  |  |  |${about ? ` ${entity} |` : ''}\n`).join('')}<!--- gbrain:facts:end -->`; };
-
   test('a take says it was closed only when its record does, and that its page is deleted', () => {
     const { lines } = exported('take-status', [OPEN, ...pageRows(1, 'default', 'notes/a'), ...pageRows(2, 'default', 'notes/gone', { deleted_at_us: 5 }), take(1, 1), take(2, 1, { active: false }), take(3, 1, { superseded_by: 1 }), take(4, 2)]);
     expect(lines('takes').map(l => [l.status, l.page_slug, l.page_deleted])).toEqual([['unknown', 'notes/a', undefined], ['inactive', 'notes/a', undefined], ['inactive', 'notes/a', undefined], ['unknown', 'notes/gone', true]]);
@@ -293,36 +290,40 @@ describe('what it cannot read', () => {
     expect(lines('page_label_guards')[0]).toMatchObject({ page_slug: 'a' });
   });
 
-  test('a withdrawn fact does not come back with its page', async () => {
-    const home = join(work, 'withdrawn-home'), slug = 'people/a', gone = ['was forgotten', 'was forgotten by its first hash', 'was forgotten everywhere', 'was replaced in its record', 'has Ⓐ in it', 'was replaced about someone else'], cut = 'was purged', stays = ['is still true', 'is forgotten about someone else'];
-    const rows = (visibility: string): string[][] => [...gone, cut, ...stays].map((claim, i) => [String(i + 1), `Ambermarble ${claim}`, visibility]);
-    const ledger = (claim: string, subject: string, which = 0): Row => withdrawal(`Ambermarble ${claim}`, subject, which), page = (id: number, name: string, body: string): Row[] => pageRows(id, 'default', name, { compiled_truth: body });
-    const purge = (visibility: string): Row => [key([0x46, 0x0F], ['default', visibility, slug, claimHashes(`Ambermarble ${cut}`)[0], ''].join('\0')), '{"purged_at_us":1750000000000000}'];
-    const { root, summary, lines } = exported('withdrawn-page', [OPEN, ...page(1, slug, `Intro\n\n## Facts\n\n${factsTable(rows('world'))}\n\nEnd`), ...page(2, 'people/b', factsTable([['1', 'Ambermarble b', 'world']])), ...page(3, 'people/c', factsTable([['1', 'Ambermarble c', 'private']])), ...page(4, 'people/d', factsTable([['1', '~~Ambermarble d~~', 'world']])),
-      // Two rows with one text, about a name with no page and about a page: a withdrawal for anyone covers the first only. One for the page covers every row on it.
-      ...page(5, 'memory/unattributed', factsTable([['1', 'Ambermarble shared', 'world', 'ghost'], ['2', 'Ambermarble shared', 'world', 'people/b'], ['3', 'Ambermarble own page', 'world', 'people/b']])), ledger('shared', 'people/z'), ledger('own page', 'memory/unattributed'),
-      fact(5, 'Ambermarble shared', { entity_slug: 'ghost', source_markdown_slug: 'memory/unattributed' }), fact(6, 'Ambermarble shared', { entity_slug: 'people/b', source_markdown_slug: 'memory/unattributed' }),
-      ledger(gone[0]!, slug), ledger(gone[1]!, slug, 1), ledger(gone[2]!, '*'), // The last two are struck through because the script cannot tell.
-      ledger(stays[1]!, 'people/b'), purge('world'), fact(1, `Ambermarble ${gone[3]}`, { entity_slug: slug, source_markdown_slug: slug, expired_at_us: 1750000000000000 }),
-      fact(7, `Ambermarble ${gone[5]}`, { entity_slug: 'people/b', source_markdown_slug: slug, expired_at_us: 1750000000000000 })]);
-    expect([summary.withdrawn_facts_struck, summary.facts_to_check]).toEqual([[{ id: 5, source_id: 'default', slug: 'memory/unattributed', facts: 2 }, { id: 1, source_id: 'default', slug, facts: 7 }], [{ id: 1, source_id: 'default', slug, facts: 2 }]]);
-    expect(lines('pages').find(l => l.record.id === 1)!.record.compiled_truth).toContain(`| Ambermarble ${cut} |`);
-    const text = readFileSync(join(root, 'pages', 'default', `${slug}.md`), 'utf8');
-    expect(readFileSync(join(root, 'pages', 'default', 'memory', 'unattributed.md'), 'utf8').match(/(~~)?Ambermarble \w+/g)).toEqual(['~~Ambermarble shared', 'Ambermarble shared', '~~Ambermarble own']);
-    for (const claim of gone) expect(text).toContain(`~~Ambermarble ${claim}~~`);
-    expect([text.includes(cut), text.includes('Intro\n'), text.trimEnd().endsWith('End')]).toEqual([false, true, true]);
+  test('no fact or take of a page comes back with it, and its text is kept as it was stored', async () => {
+    const home = join(work, 'tables-home'), marker = (type: string, end: string): string => `<!--- gbrain:${type}:${end} -->`;
+    const facts = (...rows: string[]): string => `${marker('facts', 'begin')}\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|${'---|'.repeat(10)}\n${rows.map((row, i) => `| ${i + 1} | ${row}\n`).join('')}${marker('facts', 'end')}`;
+    const row = (claim: string, context = ''): string => `Ambermarble ${claim} | fact | 1.0 | world | medium |  |  |  | ${context} |`;
+    const takes = `${marker('takes', 'begin')}\n| # | claim | kind | who | weight | since | source |\n|${'---|'.repeat(7)}\n| 1 | Ambermarble take | take | brain | 0.6 | 2026-01 | x |\n${marker('takes', 'end')}`;
+    const pages: Record<string, { compiled_truth: string; timeline?: string }> = {
+      'people/a': { compiled_truth: `Intro a\n\n## Facts\n\n${facts(row('one'), row('two'))}\n\nMiddle a\n\n## Takes\n\n${takes}\n\nEnd a` },
+      // An end line quoted in a cell, which one reader of the table takes for the end and another does not.
+      'people/b': { compiled_truth: `Intro b\n\n${facts(row('three', `\`${marker('facts', 'end')}\``), row('four'))}\n\nEnd b` },
+      'people/c': { compiled_truth: 'Intro c', timeline: `- 2026-01-01 | met\n\n${facts(row('five'))}` },
+      'people/d': { compiled_truth: `Intro d\n\n${facts(row('six')).replace(marker('facts', 'end'), '')}` },
+      'people/e': { compiled_truth: 'Intro e, which has no table' },
+    };
+    const { root, summary } = exported('tables', [OPEN, ...Object.entries(pages).flatMap(([slug, page], i) => pageRows(i + 1, 'default', slug, page))]);
+    const stored = readFileSync(join(root, 'pages-with-tables.jsonl'), 'utf8').trimEnd().split('\n').map(line => JSON.parse(line)), withTables = Object.keys(pages).slice(0, 4);
+    expect(summary.tables_left_out.map(page => page.slug)).toEqual(withTables);
+    expect(stored).toEqual(withTables.map((slug, i) => ({ id: i + 1, source_id: 'default', slug, timeline: '', ...pages[slug] })));
+    const texts = Object.keys(pages).map(slug => readFileSync(join(root, 'pages', 'default', `${slug}.md`), 'utf8'));
+    expect(texts.join('')).not.toMatch(/Ambermarble|gbrain:/);
+    for (const kept of ['Intro a', 'Middle a', 'End a', 'Intro b', 'End b', 'Intro c', 'met', 'Intro d', 'Intro e, which has no table']) expect(texts.join('')).toContain(kept);
     mkdirSync(home);
     const gbrain = async (...args: string[]): Promise<string> => { const run = await runCli(args, { home, cwd: home, timeoutMs: 110_000 }); expect(run.exitCode, run.stderr).toBe(0); return run.stdout; };
     await gbrain('init', '--pglite', '--no-embedding');
-    expect(JSON.parse(await gbrain('import', join(root, 'pages', 'default'), '--source', 'default', '--no-embed', '--json'))).toMatchObject({ skipped: 0, errors: 0 });
-    const recalled = await gbrain('recall', '--grep', 'Ambermarble', '--json');
-    for (const claim of [...gone, cut]) expect(recalled).not.toContain(`Ambermarble ${claim}"`);
-    for (const claim of [...stays, 'b', 'c']) expect(recalled).toContain(`Ambermarble ${claim}"`);
-    // Nobody but the owner sees the pages or the facts on them until the owner opens them.
+    expect(JSON.parse(await gbrain('import', join(root, 'pages', 'default'), '--source', 'default', '--no-embed', '--json'))).toMatchObject({ imported: 5, skipped: 0, errors: 0 });
+    expect((await gbrain('recall', '--grep', 'Ambermarble', '--json')) + (await gbrain('takes', 'list', '--json')) + (await gbrain('search', 'Ambermarble', '--json'))).not.toContain('Ambermarble ');
+    // Nobody but the owner sees the pages until the owner opens them.
     for (const member of ['owner-example', 'member-example']) await gbrain('access', 'member', 'add', member);
     await gbrain('access', 'owner', 'set', 'owner-example');
-    const seen = async (member: string): Promise<boolean[]> => [(await gbrain('list', '--json', '--as', member)).includes('people/b'), (await gbrain('search', 'Ambermarble', '--json', '--as', member)).includes('Ambermarble b')];
+    const seen = async (member: string): Promise<boolean[]> => [(await gbrain('list', '--json', '--as', member)).includes('people/b'), (await gbrain('search', 'Intro', '--json', '--as', member)).includes('people/b')];
     expect([await seen('owner-example'), await seen('member-example')]).toEqual([[true, true], [false, false]]);
+    // The same import does bring back the rows of a table, so what is missing above is missing because the table is.
+    writeFileSync(join(root, 'pages', 'default', 'people', 'a.md'), `---\ntitle: A\ntype: person\nvisibility: private\n---\n${pages['people/a']!.compiled_truth}\n`);
+    await gbrain('import', join(root, 'pages', 'default'), '--source', 'default', '--no-embed', '--json');
+    expect([await gbrain('recall', '--grep', 'Ambermarble', '--json'), await gbrain('takes', 'list', '--json')].map(said => said.includes('Ambermarble '))).toEqual([true, true]);
   }, 120_000);
 
   test('stored segments that were changed, or do not add up, are not exported as a page', () => {

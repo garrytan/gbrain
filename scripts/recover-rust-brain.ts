@@ -8,7 +8,7 @@
  * read-only (scripts/lib/redb-reader.ts checks every page's checksum) and never opens the original for writing. Every
  * record is exported with every field it has, except that login secrets are blanked; a record it cannot read is named, the
  * manifest says the export is not complete, and the exit code is 4. It does not judge who could read a record or whether one
- * is still true: all of the export is for the owner, and each Markdown page is marked private. Guide: docs/guides/recover-old-rust-brain.md.
+ * is still true: all of the export is for the owner, and each Markdown page is marked private and has no facts or takes table. Guide: docs/guides/recover-old-rust-brain.md.
  *
  * Exit: 0 complete, 1 nothing exported (the reason is on stderr), 2 usage, 4 exported but some records could not be read.
  */
@@ -18,8 +18,8 @@ import { dirname, join, resolve, sep } from 'node:path';
 import { parseMarkdown, serializePageToMarkdown } from '../src/core/markdown.ts';
 import type { Page } from '../src/core/types.ts';
 import { normalizeSlug } from '../src/core/utils.ts';
-import { FACTS_FENCE_BEGIN, type ParsedFact } from '../src/core/facts-fence.ts';
-import { rewriteLossyFactsBlock, withdrawalFenceBlocks, withdrawnFact } from '../src/core/facts/withdrawal-overlay.ts';
+import { stripFactsFence } from '../src/core/facts-fence.ts';
+import { stripTakesFence } from '../src/core/takes-fence.ts';
 import { MEMBER_PAGE_PREFIX, SCOPE_PAGE_SLUG } from '../src/core/access/principals.ts';
 import { isBackupArchiveFile, readBackupArchive, readBackupManifest } from '../src/core/backup/archive.ts';
 import { protectNewBackupPath } from '../src/core/backup/private-path.ts';
@@ -133,10 +133,8 @@ export interface RecoverSummary {
   pages: { live: number; deleted: number };
   /** Pages `gbrain import` would skip or save under another slug, so they are in `_by-id/` and have to be saved by hand. */
   pages_by_id: Array<{ id: number; source_id: string; slug: string; file: string }>;
-  /** Pages with facts that are struck through in the Markdown, or left out because they were purged, though they were still current in the stored text: the brain says they were withdrawn. The stored text is in records/pages.jsonl. */
-  withdrawn_facts_struck: Array<{ id: number; source_id: string; slug: string; facts: number }>;
-  /** Pages where some of those facts are struck through only because this script cannot tell whether they were withdrawn. */
-  facts_to_check: Array<{ id: number; source_id: string; slug: string; facts: number }>;
+  /** Pages whose Markdown lacks its facts or takes table, so that an import cannot make a fact current again that the brain says ended. pages-with-tables.jsonl has their text as it was stored. */
+  tables_left_out: Array<{ id: number; source_id: string; slug: string }>;
   /** Records per type, one line each in records/<type>.jsonl. */
   exported: Record<string, number>;
   /** Lines of records/index-entries.jsonl. */
@@ -149,25 +147,20 @@ export interface RecoverSummary {
 interface StoreFormat { format_version: number; schema_version: number; brain_id: string }
 export const newSummary = (format: StoreFormat): RecoverSummary => ({
   export_version: EXPORT_VERSION, complete: false, format_version: format.format_version, schema_version: format.schema_version, brain_id: format.brain_id, shadow_copy: false, records: 0,
-  pages: { live: 0, deleted: 0 }, pages_by_id: [], withdrawn_facts_struck: [], facts_to_check: [], exported: {}, index_entries: 0, secrets_omitted: {}, unreadable: [],
+  pages: { live: 0, deleted: 0 }, pages_by_id: [], tables_left_out: [], exported: {}, index_entries: 0, secrets_omitted: {}, unreadable: [],
 });
 
 interface Body { generation: number; bytes: number | null }
 interface ManifestRow { pageId: number; genFrom: number; genTo: number | null; seq: number; region: string; sourceId: string; sha256: string; stagingId: string | null }
-interface Withdrawal { subject: string; at: number; purged: boolean }
 /** What the export of one record needs from other records, read in a first pass. */
 interface Context {
   slugs: Map<number, { source_id: string; slug: string }>;
   /** Page id by `<source> NUL <slug>`, of every page that has a record. */
   pageIds: Map<string, number>;
   deletedPages: Set<number>;
-  /** The withdrawal and purge ledgers: who a claim was withdrawn for, by `<source> NUL <visibility> NUL <claim hash>`, and every `<source> NUL <visibility>` in them. */
-  withdrawals: Map<string, Withdrawal[]>;
+  /** The withdrawal and purge ledgers: who a claim was withdrawn or purged for, by `<source> NUL <visibility> NUL <claim hash>`, and every `<source> NUL <visibility>` in them. */
+  withdrawals: Map<string, string[]>;
   withdrawnFrom: Set<string>;
-  /** When a fact was withdrawn or replaced by its own record, null while another record says it is current: by `<source> NUL <visibility> NUL <who it is about> NUL <claim hash>`. */
-  endedAt: Map<string, number | null>;
-  /** `<source> NUL <claim hash>` of every fact with such a record, whoever it is about. */
-  endedClaims: Set<string>;
   bodies: Map<number, Body>;
   manifest: Map<number, ManifestRow[]>;
 }
@@ -200,7 +193,7 @@ const metadata = (table: RedbTable, name: string): Array<[string, Buffer]> => [.
 
 function readContext(table: RedbTable, summary: RecoverSummary): Context {
   summary.shadow_copy = metadata(table, 'shadow_seed').length > 0;
-  const ctx: Context = { slugs: new Map(), pageIds: new Map(), deletedPages: new Set(), withdrawals: new Map(), withdrawnFrom: new Set(), endedAt: new Map(), endedClaims: new Set(), bodies: new Map(), manifest: new Map() };
+  const ctx: Context = { slugs: new Map(), pageIds: new Map(), deletedPages: new Set(), withdrawals: new Map(), withdrawnFrom: new Set(), bodies: new Map(), manifest: new Map() };
   for (const [key, value] of table.entries(Buffer.from('I'))) {
     const target = value.toString('utf8'), nul = target.indexOf('\0');
     if (key.length === 9 && nul > 0) ctx.slugs.set(Number(key.readBigUInt64BE(1)), { source_id: target.slice(1, nul), slug: target.slice(nul + 1) });
@@ -221,18 +214,10 @@ function readContext(table: RedbTable, summary: RecoverSummary): Context {
     ctx.pageIds.set(`${record.source_id}\0${record.slug}`, record.id);
     if (record.deleted_at_us != null) ctx.deletedPages.add(record.id);
   }
-  for (const purged of [false, true]) for (const [key, value] of table.entries(Buffer.from(purged ? [0x46, 0x0F] : [0x74, 0x01]))) {
-    const [source, visibility, subject, hash] = key.toString('utf8', 2).split('\0') as [string, string, string, string], record = parseRecord(value);
-    addTo(ctx.withdrawals, `${source}\0${visibility}\0${hash}`, { subject, at: Number(record?.withdrawn_at_us ?? record?.purged_at_us ?? 0), purged });
+  for (const type of [[0x74, 0x01], [0x46, 0x0F]]) for (const [key] of table.entries(Buffer.from(type))) {
+    const [source, visibility, subject, hash] = key.toString('utf8', 2).split('\0') as [string, string, string, string];
+    addTo(ctx.withdrawals, `${source}\0${visibility}\0${hash}`, subject);
     ctx.withdrawnFrom.add(`${source}\0${visibility}`);
-  }
-  for (const [, value] of table.entries(Buffer.from([0x46, 0x01]))) {
-    const fact = parseRecord(value);
-    if (!fact) continue;
-    const at = /^withdrawn/.test(factStatus(fact, ctx, 0).status_reason ?? '') ? fact.expired_at_us ?? Date.now() * 1000 : null;
-    const hash = claimHashes(String(fact.fact))[0], key = [fact.source_id, fact.visibility, fact.entity_slug ?? fact.source_markdown_slug, hash].join('\0');
-    if (at === null || ctx.endedAt.get(key) !== null) ctx.endedAt.set(key, at);
-    if (at !== null) ctx.endedClaims.add(`${fact.source_id}\0${hash}`);
   }
   return ctx;
 }
@@ -272,22 +257,21 @@ export function claimHashes(claim: string): string[] {
   return [current, first].map(text => createHash('sha256').update(text).digest('hex'));
 }
 
-/** The entries of the ledgers that cover a claim, by the engine's rules: for everyone, for who the claim is about, or, when that name has no page, for any name. */
-function withdrawalsOf(ctx: Context, { source, visibility, claim, holder, entity }: { source: string; visibility: string; claim: string; holder: string; entity: string | null }, also?: string): Withdrawal[] {
+/** Whether a fact is in one of the ledgers, by the engine's rules: for everyone, for who it is about, or, when that name has no page, for any name. */
+function isWithdrawn(ctx: Context, fact: Record<string, any>): boolean {
+  const source = fact.source_id, holder = fact.source_markdown_slug ?? '', entity = fact.entity_slug ?? null;
   const page = ctx.pageIds.get(`${source}\0${entity}`), nameOnly = entity !== null && !entity.includes('/') && (page === undefined || ctx.deletedPages.has(page));
   const covers = (subject: string): boolean => holder.startsWith(MEMBER_PAGE_PREFIX) ? subject === holder
-    : subject === '*' || subject === (entity ?? '*') || (holder === SCOPE_PAGE_SLUG && subject === holder) || (nameOnly && !subject.startsWith(MEMBER_PAGE_PREFIX) && subject !== SCOPE_PAGE_SLUG);
-  return claimHashes(claim).flatMap(hash => ctx.withdrawals.get(`${source}\0${visibility}\0${hash}`) ?? []).filter(({ subject }) => subject === also || covers(subject));
+    : subject === '*' || subject === entity || (holder === SCOPE_PAGE_SLUG && subject === holder) || (nameOnly && !subject.startsWith(MEMBER_PAGE_PREFIX) && subject !== SCOPE_PAGE_SLUG);
+  return claimHashes(String(fact.fact)).some(hash => ctx.withdrawals.get(`${source}\0${fact.visibility}\0${hash}`)?.some(covers));
 }
 
 /** What the brain itself says of a fact, in its record or the withdrawal ledger, by the engine's rules (its facts.rs). `unknown`: nothing says it ended, and this script does not work out more. */
 function factStatus(fact: Record<string, any>, ctx: Context, now: number): Status {
   if (fact.expired_at_us != null || fact.superseded_by != null) return { status: 'withdrawn_or_expired', status_reason: 'withdrawn or replaced' };
   if (fact.valid_until_us != null && fact.valid_until_us <= now * 1000) return { status: 'withdrawn_or_expired', status_reason: 'past its end date' };
-  const scope = `${fact.source_id}\0${fact.visibility}`, holder = fact.source_markdown_slug ?? '', entity = fact.entity_slug ?? null;
-  if (ctx.withdrawnFrom.has(scope) && FOLDS_DIFFER.test(fact.fact)) return { status: 'unknown', status_reason: 'its text has letters this script cannot compare with the withdrawal list' };
-  return withdrawalsOf(ctx, { source: fact.source_id, visibility: fact.visibility, claim: String(fact.fact), holder, entity }).length > 0 ? { status: 'withdrawn_or_expired', status_reason: 'withdrawn' }
-    : { status: 'unknown' };
+  if (ctx.withdrawnFrom.has(`${fact.source_id}\0${fact.visibility}`) && FOLDS_DIFFER.test(fact.fact)) return { status: 'unknown', status_reason: 'its text has letters this script cannot compare with the withdrawal list' };
+  return isWithdrawn(ctx, fact) ? { status: 'withdrawn_or_expired', status_reason: 'withdrawn' } : { status: 'unknown' };
 }
 interface Status { status: string; status_reason?: string }
 
@@ -308,36 +292,6 @@ function labelsOf(kind: string, key: Buffer, record: Record<string, any>, ctx: C
     if (ctx.deletedPages.has(id)) labels[`${page[1] ?? 'page'}_deleted`] = true;
   }
   return labels;
-}
-
-/**
- * A page's text with its withdrawn facts struck through, and without those purged from the brain, as the engine showed it.
- * Otherwise an import would make them current again. `unsure` counts those struck through because this script cannot tell:
- * their text has letters it cannot compare with the withdrawal list, or a fact with that text was withdrawn and no record
- * is about the same person as the row in the table.
- */
-function withoutWithdrawn(ctx: Context, page: Record<string, any>, text: string): { text: string; facts: number; unsure: number } {
-  let facts = 0, unsure = 0;
-  if (text.includes(FACTS_FENCE_BEGIN)) for (const block of withdrawalFenceBlocks(text).reverse()) {
-    const purged = new Set<number>(), struck = new Map<number, ParsedFact>();
-    for (const fact of block.parsed.facts) {
-      const { claim, visibility } = fact, scope = `${page.source_id}\0${visibility}`, entity = fact.entity ?? page.slug;
-      const found = withdrawalsOf(ctx, { source: page.source_id, visibility, claim, holder: page.slug, entity }, page.slug);
-      if (found.some(w => w.purged)) purged.add(fact.rowNum);
-      if (!fact.active || purged.has(fact.rowNum)) continue;
-      const hash = claimHashes(claim)[0], ended = ctx.endedAt.get([scope, entity, hash].join('\0')), at = [...found.map(w => w.at), ...(ended == null ? [] : [ended])];
-      if (at.length === 0) {
-        if (!(ctx.withdrawnFrom.has(scope) && FOLDS_DIFFER.test(claim)) && !(ended === undefined && ctx.endedClaims.has(`${page.source_id}\0${hash}`))) continue;
-        at.push(Date.now() * 1000);
-        unsure++;
-      }
-      struck.set(fact.rowNum, withdrawnFact(fact, new Date(Math.min(...at) / 1000).toISOString().slice(0, 10)));
-    }
-    if (purged.size + struck.size === 0) continue;
-    facts += purged.size + struck.size;
-    text = text.slice(0, block.start) + rewriteLossyFactsBlock(text.slice(block.start, block.end), purged, struck) + text.slice(block.end);
-  }
-  return { text, facts, unsure };
 }
 
 /** Writes all of `data`: one write call may take only part of it, on a full disk without an error. */
@@ -440,10 +394,12 @@ function writeRecords(table: RedbTable, out: Output, summary: RecoverSummary): v
 function exportPage(table: RedbTable, ctx: Context, out: Output, summary: RecoverSummary, key: Buffer, record: Record<string, any>): void {
   const deleted = record.deleted_at_us != null;
   try {
-    const body = bodyOf(table, ctx, record), truth = withoutWithdrawn(ctx, record, body.truth), timeline = withoutWithdrawn(ctx, record, body.timeline), page = { ...record, compiled_truth: truth.text, timeline: timeline.text } as unknown as Page;
-    const { id, source_id, slug } = record, facts = truth.facts + timeline.facts, unsure = truth.unsure + timeline.unsure;
-    if (facts > 0) summary.withdrawn_facts_struck.push({ id, source_id, slug, facts });
-    if (unsure > 0) summary.facts_to_check.push({ id, source_id, slug, facts: unsure });
+    const body = bodyOf(table, ctx, record), withoutTables = (text: string): string => stripTakesFence(stripFactsFence(text)), { id, source_id, slug } = record;
+    const page = { ...record, compiled_truth: withoutTables(body.truth), timeline: withoutTables(body.timeline) } as unknown as Page;
+    if (page.compiled_truth !== body.truth || page.timeline !== body.timeline) {
+      summary.tables_left_out.push({ id, source_id, slug });
+      out.line('../pages-with-tables', JSON.stringify({ id, source_id, slug, compiled_truth: body.truth, timeline: body.timeline }));
+    }
     const file = out.page(deleted ? 'deleted-pages' : 'pages', record, overrides => serializePageToMarkdown(page, record.tags ?? [], { frontmatterOverrides: { ...overrides, visibility: 'private' } }));
     if (file) summary.pages_by_id.push({ id: record.id, source_id: record.source_id, slug: record.slug, file });
     summary.pages[deleted ? 'deleted' : 'live']++;
@@ -457,6 +413,7 @@ pages/<source>/             live pages as Markdown. Import them with: gbrain imp
                             Register each source other than default first. Each page is marked visibility: private.
                             After the import your agent finds none of them, and the brain looks empty to it, until you name yourself as its owner:
                             ${AGENT}
+pages-with-tables.jsonl     the text, as it was stored, of each page that had a table of facts or takes${s.tables_left_out.length ? ` (${s.tables_left_out.length} here)` : ' (none here)'}. The tables are not in the Markdown, because an import would make every row current again.
 deleted-pages/<source>/     pages that were deleted. Do not import them unless you want them back.
 .../_by-id/<source>/        pages gbrain import cannot take under their own name${s.pages_by_id.length ? ` (${s.pages_by_id.length} here, listed in manifest.json under pages_by_id)` : ' (none here)'}. Save each one with: gbrain put '<slug>' --source <source> < <file>
 records/<type>.jsonl        every record as JSON, one per line, pages included, with every field and id the engine stored. gbrain cannot import these files.
@@ -464,7 +421,7 @@ records/index-entries.jsonl lookup entries, counters and vectors, which repeat t
 backup-files/               only for a backup: the other files it held, such as the notes folder.
 manifest.json               the layout version, the record counts, what was left out or unreadable, and the size and SHA-256 of every file.
 
-Times ending in _us are microseconds since 1970. The status of a fact or a take says what the brain itself recorded: withdrawn_or_expired, inactive, or unknown when nothing says it ended. Unknown does not mean it is still true.${s.withdrawn_facts_struck.length ? `\nFacts that were withdrawn in the brain are struck through, or left out, in the Markdown of ${s.withdrawn_facts_struck.length} page(s), so an import does not bring them back. manifest.json lists those pages under withdrawn_facts_struck, and records/pages.jsonl has their text as it was stored.` : ''}${s.facts_to_check.length ? `\nIn ${s.facts_to_check.length} of them, some facts are struck through only because the script cannot tell whether they were withdrawn. manifest.json lists those pages under facts_to_check.` : ''}
+Times ending in _us are microseconds since 1970. The status of a fact or a take says what the brain itself recorded: withdrawn_or_expired, inactive, or unknown when nothing says it ended. Unknown does not mean it is still true.
 More: ${DOCS} in the gbrain repository.
 `;
 
