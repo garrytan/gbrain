@@ -4,17 +4,21 @@
  * skipped that branch and demanded `--url`. An explicit engine flag (`--pglite`, `--supabase`, `--url`,
  * `--prefer-postgres`) still chooses the engine; this only decides what happens when none is given.
  */
-import { configPath, isThinClient, type GBrainConfig } from '../core/config.ts';
+import { dirname } from 'node:path';
+import { exitCliError } from '../cli/cli-error.ts';
+import { configPath, gbrainPath, isThinClient, type GBrainConfig } from '../core/config.ts';
+import { OperationError } from '../core/ops/contract.ts';
+import { pgliteLockDirFor } from '../core/pglite-lock.ts';
 import type { readInitConfigState } from '../core/agent-install/init-state.ts';
 import { setInitJsonResult } from './init-json.ts';
 
 /** The engines whose brain lives on this machine; a postgres config keeps its own preservation path in init.ts. */
 const LOCAL_ENGINES: readonly string[] = ['rust', 'pglite'];
 
-/** The existing config when it names the rust or pglite engine and no engine flag overrides it, else null. */
-export function keptEngineConfig(state: ReturnType<typeof readInitConfigState>, explicitEngineChoice: boolean): GBrainConfig | null {
+/** The existing config when it names one of `engines` (rust or pglite) and no engine flag overrides it, else null. */
+export function keptEngineConfig(state: ReturnType<typeof readInitConfigState>, explicitEngineChoice: boolean, engines = LOCAL_ENGINES): GBrainConfig | null {
   if (explicitEngineChoice || state.kind !== 'present' || isThinClient(state.config)) return null;
-  return LOCAL_ENGINES.includes(state.config.engine) ? state.config : null;
+  return engines.includes(state.config.engine) ? state.config : null;
 }
 
 /** A configured Rust brain is reported and left alone: init never opens the Rust store or rewrites its config. */
@@ -25,4 +29,21 @@ export function reportKeptRustBrain(config: GBrainConfig, jsonOutput: boolean): 
   }
   console.log(`Existing rust brain at ${config.database_path ?? '(default location)'} kept; ${configPath()} is unchanged.`);
   console.log('To switch engines, pass --pglite, --supabase or --url.');
+}
+
+/**
+ * #12353: the configured PGLite brain is not at its path (a moved folder, an unmounted drive). `--pglite` or `--path`
+ * asks for a brain there, so init builds a new one and says so; a plain re-run asks for nothing and is refused.
+ */
+export async function admitPgliteInitPath(path: string | null, explicit: boolean, jsonOutput: boolean): Promise<void> {
+  const { consentToCreateDatastore, refuseRecreatingBrain } = await import('./doctor/missing-brain.ts');
+  const dir = path ?? gbrainPath('brain.pglite');
+  try {
+    refuseRecreatingBrain(dirname(pgliteLockDirFor(dir)), 'init');
+  } catch (error) {
+    if (!(error instanceof OperationError)) throw error;
+    if (!explicit) exitCliError(error, 'init', { json: jsonOutput, legacy: { status: 'error', reason: error.reason, message: error.message } });
+    console.error(`[init] The brain that was at ${dir} is not there; creating a new, empty one. Notes from the old brain are not in it.`);
+  }
+  if (explicit) consentToCreateDatastore(dir);
 }

@@ -20,7 +20,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import { readPrimaryEmbeddingStores, readStoredEmbeddingIdentity } from '../core/stored-embedding-identity.ts';
 import { deferInitJsonError, flushInitJsonResult, initJsonError, setInitJsonResult, writeDeferredInitJsonError } from './init-json.ts';
 import { deferredEmbeddingHint, firstRunBundle, firstRunJson } from './init-first-run.ts';
-import { keptEngineConfig, reportKeptRustBrain } from './init-existing-engine.ts';
+import { admitPgliteInitPath, keptEngineConfig, reportKeptRustBrain } from './init-existing-engine.ts';
 import { keptEmbeddingIdentity, keptEmbeddingNotice, recordInitEmbedding } from './init-embedding-plane.ts';
 import { writeCliNotices } from '../core/interop-notices.ts';
 import { exitCodeForCode } from '../core/error-catalogue.ts';
@@ -164,19 +164,18 @@ async function runInitBranches(args: string[]) {
     });
   }
 
-  // #3753: a --force re-init with NO explicit engine choice preserves the
-  // configured engine — the D5 persisted-config-wins rule extended to the
-  // engine field. Pre-fix, the PGLite default branch below swallowed a
-  // postgres config: following the deferred-setup hint verbatim
-  // (`gbrain init --force --embedding-model ...`) silently rewrote
-  // config.json to engine=pglite, orphaning the postgres data behind a
-  // config that no longer pointed at it. Switching engines stays available
-  // by saying so (--pglite / --supabase / --url). loadConfigFileOnly, NOT
+  // #3753, #12346: a re-init with NO explicit engine choice, with or without
+  // --force, preserves the configured engine — the D5 persisted-config-wins
+  // rule extended to the engine field. Otherwise the PGLite default branch
+  // below swallows a postgres config: config.json flips to engine=pglite,
+  // orphaning the postgres data behind a config that no longer points at it.
+  // Switching engines stays available by saying so (--pglite / --supabase /
+  // --url, or --path naming a PGLite folder without --force). loadConfigFileOnly, NOT
   // loadConfig: a transient env DATABASE_URL must not count as a configured
   // engine here (CDX2-7); the env plane keeps its existing precedence in
   // the non-interactive branch below.
   let preservedPostgresUrl: string | null = null;
-  if (isForce && !isPGLite && !isSupabase && !manualUrl) {
+  if ((isForce || customPath === null) && !isPGLite && !isSupabase && !manualUrl) {
     const fileCfg = loadConfigFileOnly();
     if (fileCfg?.engine === 'postgres' && fileCfg.database_url) {
       preservedPostgresUrl = fileCfg.database_url;
@@ -214,8 +213,9 @@ async function runInitBranches(args: string[]) {
       }
     }
 
-    // A kept config here is PGLite (a kept Rust brain returned above): it keeps its database_path unless --path names another.
-    const pglitePath = customPath ?? keptPglitePath ?? kept?.database_path ?? null;
+    // A configured PGLite brain keeps its database_path unless --path names another: --pglite names the engine, not a new brain (#12346).
+    const pglitePath = customPath ?? keptPglitePath ?? (kept ?? keptEngineConfig(fileState, !isPGLite, ['pglite']))?.database_path ?? null;
+    await admitPgliteInitPath(pglitePath, isPGLite || customPath !== null, jsonOutput);
     return initPGLite({ jsonOutput, apiKey, customPath: pglitePath, aiOpts, schemaPack, skipEmbedCheck, content });
   }
 
@@ -1873,10 +1873,10 @@ EXAMPLES
   gbrain init --mcp-only --issuer-url https://brain-host.example:3001 --mcp-url https://brain-host.example:3001/mcp --oauth-client-id <id>  # Thin-client mode (reads GBRAIN_REMOTE_CLIENT_SECRET from env or ~/.gbrain/.env)
 
 NOTES
-  - Bare \`gbrain init\` always defaults to PGLite at ~/.gbrain/brain.pglite.
-    In a directory with 1000+ .md files it prints a suggestion to use
-    \`gbrain init --supabase\` (faster search at scale) but still proceeds
-    with PGLite.
+  - With no brain configured, bare \`gbrain init\` uses PGLite at
+    ~/.gbrain/brain.pglite; with 1000+ .md files here it suggests --supabase.
+  - A re-run keeps the brain config.json names; only --pglite, --supabase,
+    --url or --path picks another (--pglite keeps a PGLite brain's own path).
   - Existing config is preserved unless --force is passed.\n  - Thin-client (--mcp-only): --issuer-url, --mcp-url, --oauth-client-id, and\n    --oauth-client-secret also read GBRAIN_REMOTE_ISSUER_URL, GBRAIN_REMOTE_MCP_URL,\n    GBRAIN_REMOTE_CLIENT_ID, and GBRAIN_REMOTE_CLIENT_SECRET. Prefer\n    GBRAIN_REMOTE_CLIENT_SECRET over --oauth-client-secret to avoid exposing the\n    secret in command arguments or shell history; init does not save a matching env\n    secret to config.json or write ~/.gbrain/.env (keep KEY=VALUE in chmod 600 ~/.gbrain/.env or process env; see docs/architecture/topologies.md).
 `.trim());
 }

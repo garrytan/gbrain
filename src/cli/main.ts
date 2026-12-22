@@ -365,7 +365,7 @@ async function main() {
   const routed = routeCommand(command, args.slice(1));
   command = routed.command;
   let subArgs = routed.subArgs;
-  dispatchedCommand = command; dispatchedArgs = subArgs;
+  dispatchedCommand = command; dispatchedArgs = subArgs; setProcessPgliteCreateGuard(async (dir) => (await import('../commands/doctor/missing-brain.ts')).refuseRecreatingBrain(dir, command)); // #12353
   if (cliOpts.as !== undefined && !helpRequested) (await import('./as-preview.ts')).refuseAsOutsideOperations(command, subArgs, !CLI_ONLY.has(command) && (cliOps.has(command) || cliAliases.has(command))); // GBRA-218
   if (cliOpts.room !== undefined && !helpRequested && (CLI_ONLY.has(command) || !(cliOps.has(command) || cliAliases.has(command)))) process.stderr.write((await import('./room.ts')).roomNotMarkedLine(command)); // GBRA-498: never refused
   {
@@ -2678,7 +2678,7 @@ async function dispatchReadOnlyCommand(engine: BrainEngine, command: string, arg
 // re-exported) so cli.ts's own connectEngine() call sites bind it locally.
 import { buildGatewayConfig } from '../core/ai/build-gateway-config.ts';
 export { buildGatewayConfig };
-import { connectEngineForServe, liveServeWaitMsForCliCommand, noBrainError, retryOnLiveServeLock, takeStartupConfigSnapshot, type EngineConnectHooks, type EngineConnectOptions } from '../core/engine-connect.ts';
+import { setProcessPgliteCreateGuard } from '../core/pglite-create-guard.ts'; import { connectEngineForServe, liveServeWaitMsForCliCommand, noBrainError, retryOnLiveServeLock, takeStartupConfigSnapshot, type EngineConnectHooks, type EngineConnectOptions } from '../core/engine-connect.ts';
 import { isReadOnlyEngine } from '../core/read-only-state.ts';
 import { withCliReadOnlyConnectOpts } from '../core/cli-read-only.ts';
 

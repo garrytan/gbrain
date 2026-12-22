@@ -340,7 +340,8 @@ export async function handleDbPlaneRoutedKeys(key: string, value: string): Promi
     console.error('[config] database_url must be a postgres:// or postgresql:// connection string.');
     process.exit(1);
   }
-  const { configPath, isThinClient, saveConfig } = await import('../core/config.ts');
+  (await import('./config/host-connection-keys.ts')).refuseHostConnectionKeyForMount(key);
+  const { configPath, gbrainPath, isThinClient, saveConfig } = await import('../core/config.ts');
   const { readConfigFileStrict } = await import('../core/gbrain-home-guard.ts');
   const cfg = (readConfigFileStrict(configPath) ?? {}) as Parameters<typeof saveConfig>[0] & Record<string, unknown>;
   if (isThinClient(cfg as Parameters<typeof isThinClient>[0])) {
@@ -357,7 +358,6 @@ export async function handleDbPlaneRoutedKeys(key: string, value: string): Promi
   saveConfig(cfg);
   console.log(`Set ${key} = ${redactConfigValue(key, persisted)} (file plane: ~/.gbrain/config.json; engine inferred: ${cfg.engine})`);
   warnEnvDatabaseOverride(cfg, { source: 'config' });
-  const { gbrainPath } = await import('../core/config.ts');
   const { inspectPgliteDatabasePath } = await import('../core/pglite-path-inspect.ts');
   const { inspectGraduationPath } = await import('../core/persistence/graduation-custody.ts');
   const safePrior = rawPriorPath === undefined ? gbrainPath('brain.pglite') : (typeof rawPriorPath === 'string' && inspectPgliteDatabasePath(rawPriorPath) === null ? rawPriorPath.trim() : null);

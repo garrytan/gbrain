@@ -1,13 +1,14 @@
 /**
- * Doctor's pre-connect refusal for a configured PGLite brain that is not there
- * (unmounted drive, moved folder). Doctor must never create the thing it
+ * The refusal for a configured PGLite brain that is not there (unmounted
+ * drive, moved folder): doctor's pre-connect check, and the check every other
+ * CLI command runs when it would build the datastore (#12353). Doctor must never create the thing it
  * checks: connecting to a missing PGLite path builds a new empty brain, which
  * a plain run then migrates and reports healthy. This reuses `gbrain serve`'s
  * status-only probe (`probeStatus`, src/mcp/status-mode.ts), file reads only,
  * so doctor and serve agree on what "missing" means.
  */
 import { existsSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { getMountsPath, loadMounts } from '../../core/brain-registry.ts';
 import { configPath, gbrainPath } from '../../core/config.ts';
 import { tryLoadConfig } from '../../cli/safe-config.ts';
@@ -15,6 +16,7 @@ import { inspectPgliteDatabasePath } from '../../core/pglite-path-guard.ts';
 import { opError, OperationError } from '../../core/ops/contract.ts';
 import { installPgliteCreateGuard } from '../../core/pglite-create-guard.ts';
 import { pgliteLockDirFor } from '../../core/pglite-lock.ts';
+import { registeredManagedRoots } from '../../core/persistence/root-registry.ts';
 import { probeStatus, statusFix, type StatusModeState } from '../../mcp/status-mode.ts';
 
 /**
@@ -93,7 +95,40 @@ export function guardMissingBrainAtLock(brainId = 'host'): () => void {
   });
 }
 
-function refusalFor(found: MissingState): OperationError {
+/** Datastores this process was asked to build (`gbrain init --pglite`, `init --path`), by lock folder. */
+const consentedCreates = new Set<string>();
+
+/** Record that the user asked for a new datastore at `dir`, so the process-wide check lets it be built. */
+export function consentToCreateDatastore(dir: string): void {
+  consentedCreates.add(pgliteLockDirFor(dir));
+}
+
+/**
+ * Whether a brain was at `dir` before, as opposed to a configured path no brain was ever opened at (a first use, which
+ * still creates it): the parent folder is gone too, the owner marker is still beside the folder, or this home recorded
+ * a datastore there (the one trace left when an unmounted drive leaves an empty mount point).
+ */
+function heldBrainBefore(dir: string): boolean {
+  if (!existsSync(dirname(dir)) || existsSync(`${dir}.gbrain-owner.json`)) return true;
+  try { return registeredManagedRoots().includes(dir); } catch { return true; } // silent-read-ok: an unreadable registry cannot show this is a first use, so nothing is created
+}
+
+/**
+ * Every command but doctor: refuse to build `dir` when it is a configured brain (the host's or an enabled mount's) that
+ * was there before. `acquireLock` runs it with the canonical data dir, whichever way the command opens the brain.
+ */
+export function refuseRecreatingBrain(dir: string, command: string): void {
+  const lockDir = join(dir, '.gbrain-lock');
+  if (consentedCreates.has(lockDir) || !connectWouldCreate(dir) || !heldBrainBefore(dir)) return;
+  let mounts: string[] = [];
+  try { mounts = loadMounts().map((m) => m.id); } catch { /* silent-read-ok: a mounts.json that does not load names no mount this process could have opened */ }
+  for (const brainId of ['host', ...mounts]) {
+    const found = missingState(brainId);
+    if (found?.brain_path && pgliteLockDirFor(found.brain_path) === lockDir) throw refusalFor(found, command);
+  }
+}
+
+function refusalFor(found: MissingState, command = 'doctor'): OperationError {
   const state = { reason: 'missing_brain' as const, config_path: found.config_path, brain_path: found.brain_path, checked_at: Date.now() };
   const where = state.brain_path ?? 'its configured path';
   const { fix } = statusFix({ ...state, recovered: false }, 'http');
@@ -103,7 +138,7 @@ function refusalFor(found: MissingState): OperationError {
     : `Creating a new empty brain is \`gbrain init --pglite --no-embedding --path ${where}\`, which is your decision (the old notes would not be in it).`;
   const subject = found.mount ? `The datastore of mount \`${found.mount}\`` : 'The brain';
   return opError('brain_missing',
-    `${subject} configured in ${state.config_path} is not at ${where} (an unmounted drive or a moved folder?), so doctor did not check it. Nothing was created there.`,
+    `${subject} configured in ${state.config_path} is not at ${where} (an unmounted drive or a moved folder?), so ${command === 'doctor' ? 'doctor did not check it' : `\`gbrain ${command}\` did not open it`}. Nothing was created there.`,
     `Mount or move the brain back, or point \`database_path\` in ${state.config_path} at where it lives now. ${recreate}`,
     {
       reason: 'missing_brain',
@@ -111,7 +146,7 @@ function refusalFor(found: MissingState): OperationError {
         ...fix,
         // Only the user can bring the brain back; an agent must stop and ask, not rerun doctor.
         ask_user: true,
-        why: `Mount or reconnect the drive that holds ${where}, or point \`database_path\` in ${state.config_path} at where the brain lives now; then run the verify command. Doctor created nothing, and a new empty datastore is only ever created on the user's say-so.`,
+        why: `Mount or reconnect the drive that holds ${where}, or point \`database_path\` in ${state.config_path} at where the brain lives now; then run the verify command. ${command === 'doctor' ? 'Doctor' : 'gbrain'} created nothing, and a new empty datastore is only ever created on the user's say-so.`,
       },
     });
 }

@@ -7,7 +7,7 @@ import { readProcessCommand, type ProcessCommandProbeDeps } from './autopilot-lo
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseGlobalFlags } from './cli-options.ts';
 import { acquireNativeLockSync, tryAcquireNativeLock, type NativeLockHandle } from './persistence/native-lock.ts';
-import { runPgliteCreateGuard } from './pglite-create-guard.ts';
+import { runPgliteCreateGuard, runProcessPgliteCreateGuard } from './pglite-create-guard.ts';
 import { getPgliteClosingWaitCapMs, registerPgliteClosingMarker } from './pglite-lifecycle.ts';
 import type { Action } from './agent-output.ts';
 import { inspectPgliteDatabasePath } from './pglite-path-inspect.ts';
@@ -402,6 +402,8 @@ export async function acquireLock(dataDir: string | undefined, opts: { timeoutMs
   const kernelPath = getPgliteKernelLockPath(canonical)!;
   const markerPath = `${canonical}.gbrain-owner.json`;
   const lockDir = getLockDir(canonical);
+  // The kernel lock below creates the parent folder. A folder that is there but has no datastore yet may be another process's first use, so that case waits for the lock.
+  if (!existsSync(canonical)) await runProcessPgliteCreateGuard(canonical);
   const startedAt = performance.now();
   const deadline = startedAt + timeoutMs;
   const closingCap = getPgliteClosingWaitCapMs(opts);
@@ -416,6 +418,7 @@ export async function acquireLock(dataDir: string | undefined, opts: { timeoutMs
         let migrated = false;
         try { migrated = JSON.parse(readFileSync(markerPath, 'utf8')).protocol === protocol; } catch { /* first upgrade */ }
         runPgliteCreateGuard(canonical);
+        await runProcessPgliteCreateGuard(canonical);
         mkdirSync(canonical, { recursive: true });
         let reaped = false;
         try { mkdirSync(lockDir); }

@@ -751,9 +751,9 @@ export function loadConfig(): GBrainConfig | null {
   // Infer engine type. A DATABASE_URL-style env var is always a Postgres
   // connection target and must override a file-backed PGLite engine
   // selection; otherwise direct-script / operator paths can silently hit
-  // the local PGLite brain while claiming to use the env URL. The PGLite
-  // database_path is also cleared when dbUrl is set so toEngineConfig
-  // doesn't pass a stale path through alongside the URL.
+  // the local PGLite brain while claiming to use the env URL. dbUrl also clears
+  // the PGLite database_path (no stale path beside the URL), and a PGLite file
+  // with no path at all names the default brain, never an in-memory one (#12401).
   const inferredEngine: 'postgres' | 'pglite' | 'rust' = dbUrl
     ? 'postgres'
     : fileConfig?.engine || (fileConfig?.database_path ? 'pglite' : 'postgres');
@@ -763,7 +763,7 @@ export function loadConfig(): GBrainConfig | null {
     ...fileConfig,
     engine: inferredEngine,
     ...(dbUrl ? { database_url: dbUrl } : {}),
-    ...(dbUrl ? { database_path: undefined } : {}),
+    ...(dbUrl ? { database_path: undefined } : inferredEngine === 'pglite' && fileConfig?.database_path === undefined && !fileConfig?.database_url && !isThinClient(fileConfig) ? { database_path: gbrainPath('brain.pglite') } : {}),
     ...(process.env.OPENAI_API_KEY ? { openai_api_key: process.env.OPENAI_API_KEY } : {}),
     ...(process.env.ANTHROPIC_API_KEY ? { anthropic_api_key: process.env.ANTHROPIC_API_KEY } : {}),
     ...(process.env.OPENROUTER_API_KEY ? { openrouter_api_key: process.env.OPENROUTER_API_KEY } : {}),

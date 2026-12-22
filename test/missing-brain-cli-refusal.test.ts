@@ -1,0 +1,140 @@
+/**
+ * #12353: a PGLite brain whose folder moved, or whose drive is not mounted, is refused by every command that opens it,
+ * not only by doctor and serve: connecting would build a new, empty brain at the path and later writes would go there.
+ * A path that never held a brain is still created on first use, and `gbrain init` is the explicit way to start over.
+ * Real CLI subprocesses with a hermetic home; one brain is initialised and moved aside per case.
+ */
+import { afterAll, beforeAll, describe, expect, test as testRaw } from 'bun:test';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { runCli } from './helpers/cli-spawn.ts';
+
+const test = (name: string, fn: () => Promise<void>) => testRaw(name, fn, 300_000);
+const PAGE = (name: string) => `---\ntitle: ${name}\ntype: person\n---\n${name} works on the synthetic project.\n`;
+const roots: string[] = [];
+const newRoot = () => { const dir = realpathSync(mkdtempSync(join(tmpdir(), 'gbrain-missing-cli-'))); roots.push(dir); return dir; };
+afterAll(() => { for (const dir of roots) rmSync(dir, { recursive: true, force: true }); });
+
+let home: string, drive: string, store: string, away: string;
+const configFile = () => join(home, '.gbrain', 'config.json');
+const cli = (args: string[], stdin?: string, env?: Record<string, string>) => runCli(args, { home, cwd: home, timeoutMs: 120_000, stdin, env });
+/** Every state a missing brain leaves on disk, each undone before the next. */
+const STATES: Array<[string, () => () => void]> = [
+  ['the parent folder moved too (a drive that unmounts with its mount point)', () => {
+    renameSync(drive, away);
+    return () => { rmSync(drive, { recursive: true, force: true }); renameSync(away, drive); };
+  }],
+  ['only the brain folder moved', () => {
+    renameSync(store, away);
+    return () => { rmSync(store, { recursive: true, force: true }); renameSync(away, store); };
+  }],
+  ['the drive unmounted and left an empty mount point', () => {
+    renameSync(drive, away);
+    mkdirSync(drive);
+    return () => { rmSync(drive, { recursive: true, force: true }); renameSync(away, drive); };
+  }],
+  ['the brain folder is there but empty', () => {
+    renameSync(store, away);
+    mkdirSync(store);
+    return () => { rmSync(store, { recursive: true, force: true }); renameSync(away, store); };
+  }],
+];
+
+beforeAll(async () => {
+  home = newRoot();
+  drive = join(home, 'drive');
+  store = join(drive, 'brain.pglite');
+  away = join(home, 'away');
+  const init = await cli(['init', '--pglite', '--no-embedding', '--path', store]);
+  expect(init.exitCode, init.stderr).toBe(0);
+  const put = await cli(['put', 'people/alice-example', '--content-origin', 'user_said'], PAGE('Alice Example'));
+  expect(put.exitCode, put.stderr).toBe(0);
+}, 300_000);
+
+function expectRefused(r: { exitCode: number; stdout: string; stderr: string }, command: string): void {
+  expect(r.exitCode, r.stdout + r.stderr).not.toBe(0);
+  const text = r.stdout + r.stderr;
+  expect(text).toContain('brain_missing');
+  expect(text).toContain(`\`gbrain ${command}\` did not open it. Nothing was created there.`);
+  expect(text).toContain(store);
+  expect(text).not.toContain('Setting up brain schema');
+}
+
+describe('#12353 a configured brain that is not at its path', () => {
+  for (const [label, remove] of STATES) {
+    test(`${label}: reads and writes refuse, create nothing, and the brain works once it is back`, async () => {
+      const restore = remove();
+      try {
+        const had = { drive: existsSync(drive), store: existsSync(store) };
+        expectRefused(await cli(['stats']), 'stats');
+        expectRefused(await cli(['put', 'people/bob-example', '--content-origin', 'user_said'], PAGE('Bob Example')), 'put');
+        expectRefused(await cli(['search', 'synthetic', '--json']), 'search');
+        expect({ drive: existsSync(drive), store: existsSync(store) }).toEqual(had);
+        if (had.store) expect(readdirSync(store)).toEqual([]);
+      } finally { restore(); }
+      const get = await cli(['get', 'people/alice-example']);
+      expect(get.exitCode, get.stderr).toBe(0);
+    });
+  }
+
+  test('a command that opens the brain without the shared connect (auth list) refuses too', async () => {
+    renameSync(store, away);
+    try {
+      expectRefused(await cli(['auth', 'list']), 'auth');
+      expect(existsSync(store)).toBe(false);
+    } finally { rmSync(store, { recursive: true, force: true }); renameSync(away, store); }
+  });
+
+  test('a selected mount is refused the same way, without pointing at gbrain init', async () => {
+    const folder = join(home, 'team-brain');
+    mkdirSync(folder, { recursive: true });
+    const other = join(home, 'host.pglite');
+    const original = readFileSync(configFile(), 'utf8');
+    writeFileSync(join(home, '.gbrain', 'mounts.json'), JSON.stringify({ version: 1, mounts: [{ id: 'team', path: folder, engine: 'pglite', database_path: store, enabled: true }] }));
+    writeFileSync(configFile(), JSON.stringify({ ...JSON.parse(original), database_path: other }));
+    renameSync(store, away);
+    try {
+      const r = await cli(['--brain', 'team', 'stats']);
+      expectRefused(r, 'stats');
+      expect(r.stdout + r.stderr).toContain('mount `team`');
+      expect(existsSync(store)).toBe(false);
+    } finally {
+      renameSync(away, store);
+      writeFileSync(configFile(), original);
+      rmSync(join(home, '.gbrain', 'mounts.json'));
+    }
+  });
+
+  test('plain init refuses to rebuild it empty; init --pglite and init --path do, on request', async () => {
+    renameSync(store, away);
+    try {
+      const plain = await cli(['init', '--no-embedding']);
+      expectRefused(plain, 'init');
+      expect(existsSync(store)).toBe(false);
+      const json = await cli(['init', '--no-embedding', '--json']);
+      expect(json.exitCode).not.toBe(0);
+      expect(JSON.parse(json.stdout)).toMatchObject({ code: 'brain_missing', reason: 'missing_brain' });
+      const explicit = await cli(['init', '--pglite', '--no-embedding', '--path', store]);
+      expect(explicit.exitCode, explicit.stderr).toBe(0);
+      expect((await cli(['get', 'people/alice-example'])).exitCode).not.toBe(0);
+      expect(existsSync(join(store, 'PG_VERSION'))).toBe(true);
+      rmSync(store, { recursive: true });
+      const flagged = await cli(['init', '--pglite', '--no-embedding']);
+      expect(flagged.exitCode, flagged.stderr).toBe(0);
+      expect(JSON.parse(readFileSync(configFile(), 'utf8')).database_path).toBe(store);
+    } finally { rmSync(store, { recursive: true, force: true }); renameSync(away, store); }
+  });
+});
+
+describe('#12353 controls', () => {
+  test('a configured path that never held a brain is still created on first use', async () => {
+    const fresh = newRoot();
+    mkdirSync(join(fresh, '.gbrain'));
+    const path = join(fresh, '.gbrain', 'brain.pglite');
+    writeFileSync(join(fresh, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: path, embedding_disabled: true }));
+    const r = await runCli(['stats'], { home: fresh, cwd: fresh, timeoutMs: 120_000 });
+    expect(r.exitCode, r.stderr).toBe(0);
+    expect(existsSync(join(path, 'PG_VERSION'))).toBe(true);
+  });
+});
