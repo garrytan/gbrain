@@ -1170,6 +1170,7 @@ impl WalEngine {
         let min_persisted_lsn = max_persisted_receipt_lsn.max(max_persisted_policy_lsn);
         let mut torn_tail_fenced = false;
         let mut pending_zero_tail: Option<(PathBuf, usize, usize)> = None;
+        let mut pending_last_frame: Option<(PathBuf, usize, Vec<u8>)> = None;
         let mut active_segment_id = 0_u64;
         let mut active_offset = WAL_SEGMENT_HEADER_BYTES as u64;
         let mut first_seg_base_lsn: Option<Lsn> = None;
@@ -1274,6 +1275,7 @@ impl WalEngine {
             }
 
             let mut off = WAL_SEGMENT_HEADER_BYTES;
+            let mut last_frame_start = off;
             let mut seg_first_lsn = sh.base_lsn;
             let mut seg_last_lsn = Lsn(sh.base_lsn.get().saturating_sub(1));
             let mut saw_any_in_seg = false;
@@ -1497,7 +1499,12 @@ impl WalEngine {
                 seg_last_lsn = bh.last_lsn;
                 policy_epoch = policy_epoch.max(bh.policy_epoch);
                 caller_grant_epoch = caller_grant_epoch.max(bh.caller_grant_epoch);
+                last_frame_start = off;
                 off += frame_len;
+            }
+            if !cfg.read_only && saw_any_in_seg {
+                pending_last_frame =
+                    Some((rel.clone(), last_frame_start, data[last_frame_start..off].to_vec()));
             }
 
             if !torn_tail_fenced && off < data.len() && data[off..].iter().any(|&b| b != 0) {
@@ -1573,6 +1580,13 @@ impl WalEngine {
                 fs.write_at(&rel, cur as u64, &zeros[..n])?;
                 cur += n;
             }
+            fs.full_sync_file(&rel)?;
+        }
+        // The last frame may be readable without being on disk: its fsync failed or never ran. Linux
+        // marks pages clean after a failed fsync, so write the bytes again before syncing. Every
+        // earlier frame was synced before the next one was written.
+        if let Some((rel, start, frame)) = pending_last_frame {
+            fs.write_at(&rel, start as u64, &frame)?;
             fs.full_sync_file(&rel)?;
         }
 

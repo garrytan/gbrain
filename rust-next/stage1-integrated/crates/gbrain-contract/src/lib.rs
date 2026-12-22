@@ -291,11 +291,18 @@ impl StoreFormatV2Meta {
                 expected: STORE_FORMAT_VERSION,
             });
         }
+        let segment_manifest_version = u32::from_le_bytes([bytes[24], bytes[25], bytes[26], bytes[27]]);
+        if segment_manifest_version != SEGMENT_MANIFEST_VERSION {
+            return Err(ContractError::UnsupportedVersion {
+                found: segment_manifest_version,
+                expected: SEGMENT_MANIFEST_VERSION,
+            });
+        }
         let mut store_uuid = [0_u8; 16];
         store_uuid.copy_from_slice(&bytes[28..44]);
         Ok(Self {
             format_version,
-            segment_manifest_version: u32::from_le_bytes([bytes[24], bytes[25], bytes[26], bytes[27]]),
+            segment_manifest_version,
             store_uuid,
             created_at_us: i64::from_le_bytes(bytes[44..52].try_into().unwrap_or([0; 8])),
             upgraded_from_v1_at_us: i64::from_le_bytes(bytes[52..60].try_into().unwrap_or([0; 8])),
@@ -459,6 +466,10 @@ impl WalSegmentHeader {
                 expected: WAL_VERSION,
             });
         }
+        let flags = u32::from_le_bytes([buf[52], buf[53], buf[54], buf[55]]);
+        if flags & !WAL_FLAG_PREALLOCATED != 0 {
+            return Err(ContractError::CorruptHeader("unknown WAL segment header flags"));
+        }
         let mut store_uuid = [0_u8; 16];
         store_uuid.copy_from_slice(&buf[36..52]);
         Ok(Self {
@@ -467,7 +478,7 @@ impl WalSegmentHeader {
             segment_size_bytes: u64::from_le_bytes(buf[20..28].try_into().unwrap_or([0; 8])),
             base_lsn: Lsn(u64::from_le_bytes(buf[28..36].try_into().unwrap_or([0; 8]))),
             store_uuid,
-            flags: u32::from_le_bytes([buf[52], buf[53], buf[54], buf[55]]),
+            flags,
         })
     }
 }
@@ -497,7 +508,7 @@ pub struct WalBatchHeader {
     pub payload_len: u32,
     /// Castagnoli CRC32C of the serialized op payload.
     pub payload_crc32c: u32,
-    /// Reserved batch flags (must be `0` in v2).
+    /// Bitmask of `WAL_BATCH_FLAG_*`.
     pub flags: u32,
 }
 
