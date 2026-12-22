@@ -7,8 +7,11 @@
  * it landed in, so `open_loops.counterparty_source_id` can confine every
  * later read to one (source, slug) page:
  *
- *   1. the loop's OWN source, through the ordinary resolver, any
- *      high-confidence arm (never the slugify fallback);
+ *   1. the loop's OWN source: the one page that has the address, by the exact
+ *      match `gbrain whois` uses (#13293). The name is read only when no
+ *      address was given, through the ordinary resolver, any high-confidence
+ *      arm (never the slugify fallback). Two contacts can share a name, and a
+ *      stranger can sign with one, so an address no page has stays unresolved;
  *   2. failing that, ACROSS sources by identity only (T8): the exact email
  *      as a page alias (one live page in one other source), or a page the
  *      own-source hit belongs to through `entity_identities` whose canonical
@@ -19,8 +22,13 @@
  * the loop row and its typed edge point.
  */
 import type { BrainEngine } from '../engine.ts';
+import { exactIdentityStatement, type ExactIdentityRow } from '../engine-sql/exact-identity.ts';
+import { identityEmailKey } from '../ops/whois.ts';
 import { normalizeAlias } from '../search/alias-normalize.ts';
 import { isMissingSchemaObject } from '../utils.ts';
+
+/** Pages of one source read per address; more than one that is not the same entity is a tie, and a tie stays unresolved. */
+const ADDRESS_CANDIDATES = 10;
 
 export interface ResolvedCounterparty {
   slug: string;
@@ -67,24 +75,51 @@ async function emailAliasElsewhere(engine: BrainEngine, sourceId: string, email:
   }
 }
 
+/** What the detector or the model saw of the counterparty; either may be empty. */
+export interface CounterpartyRef { name?: string | null; email?: string | null }
+
+/** The one entity page of the source that has exactly this address (frontmatter `email` / `emails` or an alias), or null. */
+async function pageWithAddress(engine: BrainEngine, sourceId: string, email: string): Promise<string | null> {
+  const { resolveEntityTypes } = await import('../schema-pack/entity-types.ts');
+  const { followRetirement } = await import('../entities/resolve.ts');
+  const { text, params } = exactIdentityStatement({
+    probes: { titleKeys: [], titleRaw: '', basenames: [], aliasKeys: [normalizeAlias(email)], emails: [email] },
+    sourceIds: [sourceId], types: (await resolveEntityTypes(engine, [sourceId])).filter, emailsOnly: true, includeMarked: true, limit: ADDRESS_CANDIDATES,
+  });
+  const live = new Set<string>();
+  for (const row of await engine.executeRaw<ExactIdentityRow>(text, params)) {
+    const page = await followRetirement(engine, sourceId, row.slug);
+    if (page) live.add(page.slug);
+  }
+  if (live.size < 2) return [...live][0] ?? null;
+  const { siblingCanonical } = await import('../mentions/siblings.ts');
+  return siblingCanonical(engine, sourceId, [...live]);
+}
+
+/** The counterparty's page in the loop's own source, or null: by address when there is one, else by name. */
+export async function ownSourceCounterparty(engine: BrainEngine, sourceId: string, ref: CounterpartyRef): Promise<string | null> {
+  const email = identityEmailKey(ref.email ?? '');
+  if (email) return pageWithAddress(engine, sourceId, email);
+  const name = ref.name?.trim();
+  if (!name) return null;
+  const { resolveEntitySlugWithSource } = await import('../entities/resolve.ts');
+  const resolved = await resolveEntitySlugWithSource(engine, sourceId, name);
+  return resolved && resolved.source !== 'fallback_slugify' ? resolved.slug : null;
+}
+
 /**
  * Where the loop's counterparty page is, or null when nothing resolves with
- * confidence. `name` and `email` are what the detector or the model saw;
- * either may be empty.
+ * confidence.
  */
 export async function resolveCounterparty(
   engine: BrainEngine,
   sourceId: string,
-  ref: { name?: string | null; email?: string | null },
+  ref: CounterpartyRef,
 ): Promise<ResolvedCounterparty | null> {
-  const own = [ref.name?.trim(), ref.email?.trim()].filter((v): v is string => Boolean(v));
-  if (own.length === 0) return null;
-  const { resolveEntitySlugWithSource } = await import('../entities/resolve.ts');
-  for (const raw of own) {
-    const resolved = await resolveEntitySlugWithSource(engine, sourceId, raw);
-    if (!resolved || resolved.source === 'fallback_slugify') continue;
-    const canonical = await canonicalTwin(engine, sourceId, resolved.slug);
-    return canonical ? { ...canonical, via: 'identity_canonical' } : { slug: resolved.slug, sourceId, via: 'same_source' };
+  const own = await ownSourceCounterparty(engine, sourceId, ref);
+  if (own) {
+    const canonical = await canonicalTwin(engine, sourceId, own);
+    return canonical ? { ...canonical, via: 'identity_canonical' } : { slug: own, sourceId, via: 'same_source' };
   }
   const elsewhere = ref.email ? await emailAliasElsewhere(engine, sourceId, ref.email) : null;
   if (!elsewhere) return null;

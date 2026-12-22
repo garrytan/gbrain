@@ -6,7 +6,8 @@
  * (a) A counterparty nothing resolves with confidence leaves the loop row
  *     with a NULL slug and a NULL counterparty source, fabricates no page in
  *     any source and writes no edge.
- * (b) The resolver (google/counterparty.ts) crosses a source boundary by
+ * (b) Inside the Gmail source an address is matched exactly and a name only
+ *     without one (#13293). The resolver (google/counterparty.ts) crosses a source boundary by
  *     identity only: an exact-email alias in exactly one other source, or an
  *     entity_identities canonical member. A display name never crosses, a tie
  *     stays unresolved. Both writers stamp `counterparty_source_id`, the
@@ -64,6 +65,7 @@ async function seed(engine: BrainEngine): Promise<void> {
   // Dave: connector stub in g1 with its alias, identity group canonical in default.
   await engine.putPage('people/dave-stub', person('Dave Example'), { sourceId: G1 });
   await alias(G1, 'Dave Example', 'people/dave-stub');
+  await alias(G1, 'dave@example.invalid', 'people/dave-stub');
   await engine.putPage('people/dave-example', person('Dave Example'), { sourceId: 'default' });
   const ids = await engine.executeRaw<{ id: number; source_id: string }>(
     `SELECT id, source_id FROM pages WHERE slug IN ('people/dave-stub', 'people/dave-example') AND source_id IN ($1, 'default')`, [G1]);

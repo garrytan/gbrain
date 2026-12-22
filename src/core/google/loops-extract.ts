@@ -32,7 +32,8 @@ import { isCalendarSystemMail, isNoiseSender, sha8 } from './google-render.ts';
 import { hasBulkCategory } from './gmail-categories.ts';
 import { isExcludedByLabels, loadLoopsExclusionPolicy, NO_EXCLUSION, pageLabelIds, type LoopsExclusionPolicy } from './loops-exclusion.ts';
 import { bareAddress, hasExcludedGmailPageLabel, isExcludedGmailMessage, isUnsentGmailDraft, type GmailMessageMeta, type GmailThreadData } from './types.ts';
-import { resolveCounterparty, type ResolvedCounterparty } from './counterparty.ts';
+import { ownSourceCounterparty, resolveCounterparty, type ResolvedCounterparty } from './counterparty.ts';
+import { identityEmailKey } from '../ops/whois.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { deriveTrust } from '../trust/taint.ts';
 import { applyGateDecision, derivedGateConfig, derivedGateInput } from '../trust/derived-gate.ts';
@@ -722,7 +723,11 @@ export async function runLoopsExtract(
     rethrowIfAborted(signal, 'loops_extract aborted');
     const loopType: LoopType =
       c.direction === 'owed_by_me' ? 'commitment_owed_by_me' : 'commitment_owed_to_me';
-    const counterpartyRef = c.counterparty_name || c.counterparty_email || null;
+    const person = { name: c.counterparty_name, email: c.counterparty_email };
+    // The fact goes to the page the loop goes to in this source; with no such page it is kept under the address, never
+    // under a name that another person here may carry (#13293).
+    const counterpartyRef = await ownSourceCounterparty(engine, payload.sourceId, person).catch(() => null)
+      ?? (identityEmailKey(c.counterparty_email) || c.counterparty_name || c.counterparty_email || null);
 
     // Projection 1 — facts row (fence-first, deduped/superseding).
     const factId = await projectCommitmentFact(engine, {
@@ -743,7 +748,7 @@ export async function runLoopsExtract(
     let counterparty: ResolvedCounterparty | null = null;
     if (counterpartyRef) {
       try {
-        counterparty = await resolveCounterparty(engine, payload.sourceId, { name: c.counterparty_name, email: c.counterparty_email });
+        counterparty = await resolveCounterparty(engine, payload.sourceId, person);
       } catch {
         /* resolution is best-effort */
       }
