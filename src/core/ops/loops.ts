@@ -294,6 +294,9 @@ async function readableSources(ctx: OperationContext, slug: string): Promise<str
   return ids.filter((id) => readable.has(pageKey(id, slug)));
 }
 
+/** No source has this id: as the page's source it leaves only the loops whose address is the filter. */
+const NO_PAGE_SOURCE = '';
+
 /** The newest loops whose counterparty page is in one of `sources`, one read per source so that no other source's loops use up the limit. */
 async function loopsNamingPageIn(ctx: OperationContext, query: ListLoopsOpts & { limit: number }, sources: string[]): Promise<OpenLoopRow[]> {
   const byId = new Map<number, OpenLoopRow>();
@@ -562,7 +565,7 @@ const open_loops: Operation = {
     }
     // A slug the caller cannot open answers like one that does not exist, before the row cap can tell them apart.
     const filter = (p.counterparty as string | undefined) || undefined;
-    const filterSources = trusted || filter === undefined || filter.includes('@') ? null : await readableSources(ctx, filter);
+    const filterSources = trusted || filter === undefined ? null : [...await readableSources(ctx, filter), ...(filter.includes('@') ? [NO_PAGE_SOURCE] : [])];
     const query = {
       ...(scope.sourceIds ? { sourceIds: scope.sourceIds } : {}),
       ...(scope.sourceId ? { sourceIds: [scope.sourceId] } : {}),

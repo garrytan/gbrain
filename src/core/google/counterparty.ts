@@ -57,10 +57,13 @@ async function canonicalTwin(engine: BrainEngine, sourceId: string, slug: string
   }
 }
 
+/** The address as an alias key, or null when the key drops part of it (a leading apostrophe) and would be another address. */
+const addressAliasKey = (email: string): string | null => normalizeAlias(email) === email ? email : null;
+
 /** A live page in exactly one other source that declares the exact email as an alias. */
 async function emailAliasElsewhere(engine: BrainEngine, sourceId: string, email: string): Promise<{ slug: string; sourceId: string } | null> {
-  const norm = normalizeAlias(email);
-  if (!norm || !norm.includes('@')) return null;
+  const norm = addressAliasKey(email);
+  if (!norm?.includes('@')) return null;
   try {
     const rows = await engine.executeRaw<{ slug: string; source_id: string }>(
       `SELECT DISTINCT pa.slug, pa.source_id
@@ -82,13 +85,14 @@ export interface CounterpartyRef { name?: string | null; email?: string | null }
 
 /**
  * The address in the text given, lowercased, without the names around it, or
- * null when it holds none (`n/a`). Several are kept as a list, which matches no
- * page.
+ * null when it holds none (`n/a`). Several are kept as a list, and text with an
+ * `@` that is no plain address is kept as it is; neither matches a page.
  */
 export function givenAddress(email: string | null | undefined): string | null {
-  const found = (email ?? '').toLowerCase().match(/[^\s<>()",;:]+@[^\s<>()",;:]+/g) ?? [];
-  const addresses = [...new Set(found.map((address) => address.replace(/^'+|'+$/g, '')))];
-  return addresses.join(', ') || null;
+  const text = (email ?? '').trim().toLowerCase();
+  const found = text.match(/[^\s<>()",;:]+@[^\s<>()",;:]+/g) ?? [];
+  const addresses = [...new Set(found.map((address) => address.replace(/^'(.*)'$/, '$1')))];
+  return addresses.join(', ') || (text.includes('@') ? text : null);
 }
 
 /** The spellings one name is stored under: as written, without accents, its words joined by a space, `-` or `_`, and as the end of a slug. */
@@ -134,16 +138,20 @@ async function exactPage(engine: BrainEngine, sourceId: string, probes: Partial<
 /** The counterparty's page in the loop's own source: by address when there is one, else by a name only one person here has. */
 export async function ownSourceCounterparty(engine: BrainEngine, sourceId: string, ref: CounterpartyRef): Promise<OwnSourceMatch> {
   const email = givenAddress(ref.email);
-  if (email) return exactPage(engine, sourceId, { aliasKeys: [normalizeAlias(email)], emails: [email] });
+  if (email) {
+    const alias = addressAliasKey(email);
+    return exactPage(engine, sourceId, { aliasKeys: alias ? [alias] : [], emails: [email] });
+  }
   const name = ref.name?.trim();
   if (!name) return { slug: null };
   if ((await exactPage(engine, sourceId, await nameProbes(name))).tied) return { slug: null, tied: true };
   const { resolveEntitySlugWithSource } = await import('../entities/resolve.ts');
   const resolved = await resolveEntitySlugWithSource(engine, sourceId, name);
   if (!resolved || resolved.source === 'fallback_slugify') return { slug: null };
-  // A name spelled without the title's punctuation reaches the page by its slug; two people can still share that title.
+  // A name spelled without the title's punctuation or accents reaches the page by its slug; two people can still share that title.
   const title = (await engine.getPage(resolved.slug, { sourceId }))?.title?.trim();
-  const letters = (text: string): string => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+  const { identityNameKey } = await import('../ops/whois.ts');
+  const letters = (text: string): string => identityNameKey(text).replace(/[^\p{L}\p{N}]+/gu, '');
   if (title && title !== name && letters(title) === letters(name) && (await exactPage(engine, sourceId, await nameProbes(title))).tied) return { slug: null, tied: true };
   return { slug: resolved.slug };
 }

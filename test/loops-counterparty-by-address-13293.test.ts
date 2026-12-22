@@ -282,8 +282,59 @@ for (const backend of testBackends()) describe(`[${backend}] the person a promis
   test('a thread whose next address is on no page leaves the first person', async () => {
     const first = await promise('Alex Example', ALEX_ACME);
     expect(await promise('Alex Example', ALEX_ACME.toUpperCase(), 'owed_by_me', first.threadId)).toMatchObject({ page: acme });
-    expect(await promise('Alex Example', 'alex@elsewhere.example.invalid', 'owed_by_me', first.threadId)).toMatchObject({ page: null, email: 'alex@elsewhere.example.invalid', fact: null });
-    expect(await promise('Alex Example', ALEX_GLOBEX, 'owed_by_me', first.threadId)).toMatchObject({ page: globex, fact: globex });
+    expect(await promise('Alex Example', 'alex@elsewhere.example.invalid', 'owed_by_me', first.threadId)).toMatchObject({ page: null, email: 'alex@elsewhere.example.invalid', fact: null, edges: [] });
+    expect(await promise('Alex Example', ALEX_GLOBEX, 'owed_by_me', first.threadId)).toMatchObject({ page: globex, fact: globex, edges: [globex] });
+    await engine.executeRaw(`INSERT INTO open_loops (source_id, dedup_key, loop_type, counterparty_slug, summary, detector, thread_id, evidence)
+      VALUES ($1, 'second-promise-13293', 'commitment_owed_by_me', $2, 'A second promise', 'llm_extract', $3, '[]'::jsonb)`, [SRC, globex, first.threadId]);
+    expect((await promise('Alex Example', ALEX_ACME, 'owed_by_me', first.threadId)).edges.sort()).toEqual([acme, globex].sort());
+    await engine.executeRaw(`DELETE FROM open_loops WHERE dedup_key = 'second-promise-13293'`);
+  }, 60_000);
+
+  test('a later mail that gives only a name replaces the whole person', async () => {
+    const { threadId } = await promise('Alex Example', ALEX_ACME);
+    expect(await promise('Robin', '', 'owed_by_me', threadId)).toMatchObject({ page: robin, email: null, fact: robin, edges: [robin] });
+    expect(await promise('Alex Example', '', 'owed_by_me', threadId)).toMatchObject({ page: null, email: null, fact: null, edges: [] });
+    expect((await waiting()).no_counterparty!.loops.find(l => l.summary.endsWith(` ${threadId}`))).toMatchObject({ counterparty_name: 'Alex Example' });
+    await promise('Robin', 'robin@acme.example.invalid', 'owed_by_me', threadId);
+    expect(await promise('Robin', '', 'owed_by_me', threadId)).toMatchObject({ page: robin, email: 'robin@acme.example.invalid' });
+    expect(await promise('', '', 'owed_by_me', threadId)).toMatchObject({ page: robin, email: 'robin@acme.example.invalid' });
+  }, 60_000);
+
+  test('a save that fails leaves the loop with the person it had', async () => {
+    const loop = { sourceId: SRC, dedupKey: 'thread:whole-13293:unanswered_inbound', loopType: 'unanswered_inbound' as const, summary: 'Reply owed', evidence: [], detector: 'deterministic_thread' as const, lastActivityAt: '2026-09-20T10:00:00Z' };
+    await upsertOpenLoop(engine, { ...loop, counterpartySlug: acme, counterpartySourceId: SRC, counterpartyEmail: ALEX_ACME });
+    const { upsertOpenLoop: upsert, executeRaw } = engine;
+    const fail = () => Promise.reject(new Error('forced failure'));
+    for (const breakIt of [() => { engine.upsertOpenLoop = fail; },
+      () => { engine.executeRaw = function (this: BrainEngine, ...args: Parameters<BrainEngine['executeRaw']>) { return /^\s*UPDATE open_loops SET counterparty_slug/.test(args[0]) ? fail() : executeRaw.apply(this, args); } as BrainEngine['executeRaw']; }]) {
+      breakIt();
+      try { await expect(upsertOpenLoop(engine, { ...loop, summary: 'Changed', counterpartyEmail: 'alex@elsewhere.example.invalid', lastActivityAt: '2026-09-21T10:00:00Z' })).rejects.toThrow('forced failure'); }
+      finally { engine.upsertOpenLoop = upsert; engine.executeRaw = executeRaw; }
+      expect(await engine.executeRaw(`SELECT summary, counterparty_slug, counterparty_email FROM open_loops WHERE dedup_key = $1`, [loop.dedupKey]))
+        .toEqual([{ summary: 'Reply owed', counterparty_slug: acme, counterparty_email: ALEX_ACME }]);
+    }
+  }, 60_000);
+
+  test('a page path that looks like an address is filtered like any other', async () => {
+    const slug = 'people/contact@example.invalid';
+    for (const sourceId of [SRC, 'default']) await engine.putPage(slug, { type: 'person', title: `Contact ${sourceId}`, compiled_truth: 'A synthetic page.', frontmatter: sourceId === SRC ? { visibility: 'private' } : {} }, { sourceId });
+    await engine.executeRaw(`INSERT INTO open_loops (source_id, dedup_key, loop_type, counterparty_slug, counterparty_source_id, summary, detector, status, last_activity_at)
+      SELECT $1, 'at-' || i, 'commitment_owed_by_me', $2, CASE WHEN i = 0 THEN 'default' ELSE $1 END, 'at ' || i, 'llm_extract', 'open', now() + (i || ' minutes')::interval FROM generate_series(0, 501) i`, [SRC, slug]);
+    const auth = { token: 't', clientId: 'reader', scopes: ['read'], sourceId: SRC, allowedSources: [SRC, 'default'] } as unknown as AuthInfo;
+    const result = await dispatchToolCall(engine, 'open_loops', { group_by: 'none', counterparty: slug }, { remote: true, transport: 'http', auth, sourceId: SRC, takesHoldersAllowList: ['world'] });
+    expect(JSON.parse((result.content[0] as { text: string }).text)).toMatchObject({ count: 1, truncated: false, loops: [{ summary: 'at 0' }] });
+    await engine.executeRaw(`DELETE FROM open_loops WHERE dedup_key LIKE 'at-%'`);
+  }, 60_000);
+
+  test('an address the parser cannot take apart is kept and names nobody', async () => {
+    for (const email of ['"other person"@example.invalid', "'robin@acme.example.invalid"]) {
+      expect(await promise('Robin', email)).toMatchObject({ page: null, email, fact: null, edges: [] });
+    }
+  }, 60_000);
+
+  test('a name two people share is shared without its accents too', async () => {
+    for (const slug of ['people/renee-example', 'people/renee-example-2']) await page(slug, 'type: person\ntitle: Renée Example');
+    for (const name of ['Renée Example', 'Renee Example']) expect(await promise(name, '')).toMatchObject({ page: null, fact: null, edges: [] });
   }, 60_000);
 
   test('a loop closed by hand keeps its person when an old mail from another address is read again', async () => {

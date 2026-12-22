@@ -124,19 +124,25 @@ function normalizeRow(r: Record<string, unknown>): OpenLoopRow {
   };
 }
 
+type LoopPerson = Pick<OpenLoopRow, 'counterparty_slug' | 'counterparty_source_id' | 'counterparty_email'>;
+
 /**
- * The upsert keeps the old page when none is given. That page belongs to the old address, so it goes first when the
- * loop comes with another address, one that is on no page (#13293). Only a row the upsert will take is touched, and a
- * run that stops in between leaves the old address without a page, which the next read settles.
+ * The upsert keeps an old page or address when none is given, so a mail that names someone else by only one of them, or
+ * by a bare name, would leave two people on one loop. Here the person is replaced as a whole (#13293).
  */
-async function leavePageOfOtherAddress(engine: BrainEngine, loop: OpenLoopUpsert): Promise<void> {
-  await engine.executeRaw(
-    `UPDATE open_loops SET counterparty_slug = NULL, counterparty_source_id = NULL
-      WHERE source_id = $1 AND dedup_key = $2 AND counterparty_slug IS NOT NULL
-        AND lower(counterparty_email) IS DISTINCT FROM lower($3::text)
-        AND (status = 'open' OR closed_by = $4 OR COALESCE($5::timestamptz, now()) > last_activity_at)`,
-    [loop.sourceId, loop.dedupKey, loop.counterpartyEmail, MUTE_RECHECK, loop.lastActivityAt ?? null],
-  );
+async function upsertForPerson(tx: BrainEngine, loop: OpenLoopUpsert): Promise<{ id: number; created: boolean; applied: boolean }> {
+  const [before] = await tx.executeRaw<LoopPerson>(
+    `SELECT counterparty_slug, counterparty_source_id, counterparty_email FROM open_loops WHERE source_id = $1 AND dedup_key = $2 FOR UPDATE`, [loop.sourceId, loop.dedupKey]);
+  const result = await tx.upsertOpenLoop(loop);
+  if (!before || !result.applied) return result;
+  const { counterpartyEmail: email = null, counterpartySlug: slug = null, counterpartySourceId = null } = loop;
+  const same = email ? before.counterparty_email?.toLowerCase() === email.toLowerCase()
+    : slug !== null && before.counterparty_slug === slug && (before.counterparty_source_id ?? loop.sourceId) === (counterpartySourceId ?? loop.sourceId);
+  if (!same) {
+    await tx.executeRaw(`UPDATE open_loops SET counterparty_slug = $3, counterparty_source_id = $4, counterparty_email = $5 WHERE source_id = $1 AND dedup_key = $2`,
+      [loop.sourceId, loop.dedupKey, slug, slug ? counterpartySourceId : null, email]);
+  }
+  return result;
 }
 
 export async function upsertOpenLoop(
@@ -146,7 +152,8 @@ export async function upsertOpenLoop(
   // The statement and its manual-close guard live in engine-sql/open-loops.ts. Master ran it through executeRaw, which
   // refuses a request that was already cancelled; the member does not, so the check stays here.
   throwIfRequestAborted();
-  if (loop.counterpartyEmail && !loop.counterpartySlug) await leavePageOfOtherAddress(engine, loop);
+  const namesSomeone = loop.counterpartyEmail || loop.counterpartySlug || loop.evidence.some((e) => e.name);
+  if (namesSomeone && !(loop.counterpartyEmail && loop.counterpartySlug)) return engine.transaction((tx) => upsertForPerson(tx, loop));
   return engine.upsertOpenLoop(loop);
 }
 

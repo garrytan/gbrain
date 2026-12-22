@@ -349,6 +349,8 @@ interface ExistingThreadLoop {
   dedup_key: string;
   quote: string | null;
   last_activity_at: string | Date | null;
+  counterparty_slug: string | null;
+  counterparty_source_id: string;
 }
 
 function toEpochMs(value: string | Date | null | undefined): number {
@@ -358,7 +360,8 @@ function toEpochMs(value: string | Date | null | undefined): number {
 
 async function loadThreadLlmLoops(engine: BrainEngine, sourceId: string, threadId: string, forUpdate = false): Promise<ExistingThreadLoop[]> {
   const rows = await engine.executeRaw<ExistingThreadLoop>(
-    `SELECT id, loop_type, status, dedup_key, evidence->0->>'quote' AS quote, last_activity_at FROM open_loops
+    `SELECT id, loop_type, status, dedup_key, evidence->0->>'quote' AS quote, last_activity_at,
+            counterparty_slug, COALESCE(counterparty_source_id, source_id) AS counterparty_source_id FROM open_loops
       WHERE source_id = $1 AND thread_id = $2 AND detector = 'llm_extract'
         AND loop_type IN ('commitment_owed_by_me', 'commitment_owed_to_me', 'decision_pending')
       ORDER BY (status = 'open') DESC, id${forUpdate ? ' FOR UPDATE' : ''}`,
@@ -415,10 +418,13 @@ interface PendingLoopLink {
   rel: 'owes_to' | 'awaiting_reply_from';
 }
 
-/** A passing database error retries the job; the caller handles any other. */
-function throwIfPassing(err: unknown, doing: string): void {
+/** A passing database error retries the job; any other is logged, and the caller goes on without the answer. */
+function throwIfPassing(err: unknown, doing: string, failed: string): void {
   const code = (err as { code?: unknown })?.code;
-  if (!transientDatabaseFailure(err) && !transientInterruption(err) && !(typeof code === 'string' && DOOR_TRANSIENT_CODES.has(code))) return;
+  if (!transientDatabaseFailure(err) && !transientInterruption(err) && !(typeof code === 'string' && DOOR_TRANSIENT_CODES.has(code))) {
+    console.warn(`[loops_extract] ${failed} (${typeof code === 'string' ? code : err instanceof Error ? err.name : 'error'}): ${(err instanceof Error ? err.message : String(err)).slice(0, 200)}`);
+    return;
+  }
   throw new LoopsExtractRetryableError('fact_transient',
     `loops_extract: a passing database error (${typeof code === 'string' ? code : 'transient'}) while ${doing} — retryable`);
 }
@@ -460,11 +466,20 @@ async function projectCommitmentFact(
     const { writeSingleFact } = await import('../facts/write-single.ts');
     return (await writeSingleFact(engine, opts.sourceId, { ...fact, derivation: opts.derivation, gate, remote: false })).id;
   } catch (err) {
-    throwIfPassing(err, `saving a commitment fact of ${opts.slug}`);
-    const code = (err as { code?: unknown })?.code;
-    console.warn(`[loops_extract] fact projection failed slug=${opts.slug} source=${opts.sourceId}` +
-      ` (${typeof code === 'string' ? code : err instanceof Error ? err.name : 'error'}): ${(err instanceof Error ? err.message : String(err)).slice(0, 200)}`);
+    throwIfPassing(err, `saving a commitment fact of ${opts.slug}`, `fact projection failed slug=${opts.slug} source=${opts.sourceId}`);
     return null;
+  }
+}
+
+const linkRel = (loopType: LoopType): PendingLoopLink['rel'] => loopType === 'commitment_owed_by_me' ? 'owes_to' : 'awaiting_reply_from';
+
+/** Takes this extractor's edge to a person a promise has left, unless another promise of the thread still names them. */
+async function dropLeftLoopLinks(tx: BrainEngine, sourceId: string, slug: string, before: readonly ExistingThreadLoop[], after: readonly ExistingThreadLoop[]): Promise<void> {
+  const person = (row: ExistingThreadLoop) => JSON.stringify([linkRel(row.loop_type), row.counterparty_source_id, row.counterparty_slug]);
+  const named = new Set(after.map(person));
+  for (const row of before) {
+    if (!row.counterparty_slug || named.has(person(row))) continue;
+    await tx.removeLink(slug, row.counterparty_slug, linkRel(row.loop_type), 'google-loops', { fromSourceId: sourceId, toSourceId: row.counterparty_source_id });
   }
 }
 
@@ -534,6 +549,7 @@ async function commitThreadLoopRevision(
       loopIds.push(id);
       freshLoopIds.add(id);
     }
+    await dropLeftLoopLinks(tx, opts.sourceId, opts.slug, liveLoops, await loadThreadLlmLoops(tx, opts.sourceId, opts.threadId));
 
     if (!opts.incompleteThread) {
       for (const prior of opts.priorLoops) {
@@ -736,9 +752,10 @@ export async function runLoopsExtract(
     const person = { name: c.counterparty_name.trim(), email: givenAddress(c.counterparty_email) };
     // The fact goes to the page the loop goes to in this source. An address no page has names nobody: handing the
     // address or the name to the fact writer would let its looser match pick another person (#13293).
-    const lookup = `looking up the person of a promise of ${payload.slug}`;
-    const own: OwnSourceMatch = await ownSourceCounterparty(engine, payload.sourceId, person).catch((err) => { throwIfPassing(err, lookup); return { slug: null, tied: true }; });
-    const counterpartyRef = own.slug ? await factEntity(engine, payload.sourceId, own.slug).catch((err) => { throwIfPassing(err, lookup); return null; }) : own.tied || person.email ? null : person.name || null;
+    const lookupFailed = (err: unknown): void =>
+      throwIfPassing(err, `looking up the person of a promise of ${payload.slug}`, `person lookup failed slug=${payload.slug} source=${payload.sourceId}`);
+    const own: OwnSourceMatch = await ownSourceCounterparty(engine, payload.sourceId, person).catch((err) => { lookupFailed(err); return { slug: null, tied: true }; });
+    const counterpartyRef = own.slug ? await factEntity(engine, payload.sourceId, own.slug).catch((err) => { lookupFailed(err); return null; }) : own.tied || person.email ? null : person.name || null;
 
     // Projection 1 — facts row (fence-first, deduped/superseding).
     const factId = await projectCommitmentFact(engine, {
@@ -761,7 +778,7 @@ export async function runLoopsExtract(
       try {
         counterparty = await resolveCounterparty(engine, payload.sourceId, person, own);
       } catch (err) {
-        throwIfPassing(err, lookup);
+        lookupFailed(err);
       }
     }
 
@@ -793,7 +810,7 @@ export async function runLoopsExtract(
       pendingLinks.push({
         counterparty,
         context: (c.quote || c.text).slice(0, 200),
-        rel: c.direction === 'owed_by_me' ? 'owes_to' : 'awaiting_reply_from',
+        rel: linkRel(loopType),
       });
     }
   }
