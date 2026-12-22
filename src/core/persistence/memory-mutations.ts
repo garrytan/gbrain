@@ -520,10 +520,10 @@ function withRememberTarget<T>(row: WriteRequest, reply: () => T): T {
  * A name no page resembles keeps its slugified key, as a fact about an entity
  * with no page yet always has.
  */
-async function resolveRememberEntity(ctx: OperationContext, sourceId: string, entity: string): Promise<{ slug: string }> {
-  const { entityReferenceCandidates, resolveEntitySlugWithSource, resolveStrictEntityReference } = await import('../entities/resolve.ts');
-  if (entity.includes('/')) return (await resolveEntitySlugWithSource(ctx.engine, sourceId, entity))!;
+async function resolveRememberEntity(ctx: OperationContext, sourceId: string, entity: string): Promise<{ slug: string } | null> {
+  const { entityReferenceCandidates, resolveEntitySlugWithSource, resolveRememberPath, resolveStrictEntityReference } = await import('../entities/resolve.ts');
   const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
+  if (entity.includes('/')) return resolveRememberPath(ctx.engine, sourceId, entity, excludePrivate);
   const strict = await resolveStrictEntityReference(ctx.engine, sourceId, entity, { sameName: true, excludePrivate, forCaller: true, wholeWordBasename: true });
   if (strict.slug !== null) return { slug: strict.slug };
   const candidates = await entityReferenceCandidates(ctx.engine, sourceId, entity, { excludePrivate, forCaller: true });

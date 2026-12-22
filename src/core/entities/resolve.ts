@@ -752,6 +752,16 @@ function fallbackResult(trimmed: string): ResolveResult | null {
   return slug ? { slug, source: 'fallback_slugify' } : null;
 }
 
+/** A folder-qualified remember can still name a page by the slug it had before a rename. */
+export async function resolveRememberPath(engine: BrainEngine, sourceId: string, entity: string, excludePrivate: boolean): Promise<ResolveResult | null> {
+  const resolved = await resolveEntitySlugWithSource(engine, sourceId, entity);
+  if (resolved?.source === 'exact_page') return resolved;
+  const slug = storedSlugForm(referenceText(entity));
+  const snapshot = await engine.readPageSnapshot(slug, { sourceId, resolveAlias: true, preserveExactIdentity: true, excludePrivate });
+  if (!snapshot || snapshot.page.slug === slug) return resolved;
+  return resolveEntitySlugWithSource(engine, sourceId, snapshot.page.slug, { excludePrivate });
+}
+
 /**
  * How a strict reference resolution found its page. `basename` is the
  * unique-slug-basename arm and `same_name` the trigram arm restricted to
