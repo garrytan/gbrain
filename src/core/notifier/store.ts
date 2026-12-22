@@ -20,6 +20,7 @@
  * it as "no markers, nothing monitored".
  */
 import type { BrainEngine } from '../engine.ts';
+import { readNotifierSyncerHost } from '../engine-sql/notifier.ts';
 import { hostIdFor } from '../persistence/identity.ts';
 
 type Exec = Pick<BrainEngine, 'executeRaw'>;
@@ -270,6 +271,20 @@ export async function writeCoverage(engine: Exec, sourceId: string, c: Coverage)
        owner_host_id = EXCLUDED.owner_host_id, owner_kind = EXCLUDED.owner_kind, owner_pid = EXCLUDED.owner_pid, owner_seen_at = now(),
        source_incarnation = EXCLUDED.source_incarnation, updated_at = now()`,
     [sourceId, c.head, c.mode, c.ownerHostId, c.ownerKind, c.ownerPid]);
+}
+
+/**
+ * Reads the host that last advanced a classic source's current incarnation,
+ * or null when unrecorded or on a pre-v262 brain without sync_notifier_sources.
+ */
+export async function readRecordedSyncerHost(engine: Exec, sourceId: string): Promise<string | null> {
+  try {
+    return await readNotifierSyncerHost(engine, sourceId);
+  } catch (error) {
+    // silent-read-ok: pre-v262 brain mid-upgrade has no sync_notifier_sources table; any other error rethrows
+    if (missingTable(error)) return null;
+    throw error;
+  }
 }
 
 /** Records the host that advanced a classic source's last_commit; a no-op write when it did not change. */

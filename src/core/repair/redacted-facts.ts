@@ -51,6 +51,7 @@ import type { BrainEngine } from '../engine.ts';
 import { opError, OperationError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { parseFactsFence, parseFactsFenceFor } from '../facts-fence.ts';
+import { fenceRewriteWarnings } from '../fence-shared.ts';
 import { strikeFenceRow } from '../facts/forget.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { digest } from '../persistence/digest.ts';
@@ -159,7 +160,7 @@ async function pageTexts(db: BrainEngine, sourceId: string, slug: string): Promi
   const fence = fenceBody === null ? null : parseFactsFenceFor(fenceBody, { slug });
   const writable = fenceBody === null ? null : parseFactsFence(fenceBody);
   return { segmented, fenceRows: activeRows(fence), fenceUncertain: !fence || fence.warnings.length > 0,
-    writableRows: activeRows(writable?.warnings.length ? null : writable), texts };
+    writableRows: activeRows(!writable || fenceRewriteWarnings(writable).length ? null : writable), texts };
 }
 
 /** Read-only: every active fact of these sources whose text holds a redaction marker, classified, in (source, page, id) order. */
