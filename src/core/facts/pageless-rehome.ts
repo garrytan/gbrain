@@ -12,7 +12,6 @@
  * a fact the page's table would refuse (it would hold the page out of reconciliation). A source whose pages this brain
  * never fences (a clone gbrain owns, a read-only mirror, no file here) is skipped.
  */
-import { existsSync } from 'node:fs';
 import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { listPagelessKeys, readReusedSlugFacts, rekeyPagelessFacts } from '../engine-sql/old-slug-facts.ts';
@@ -23,10 +22,9 @@ import { readOnlyCheckout } from '../persistence/mirror-read-only.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { readFacts } from '../persistence/prepared-maintenance.ts';
 import { isRuleSlug } from '../rules/record.ts';
-import { resolvePageWriteTarget } from '../write-through.ts';
 import { heldFactTarget } from './held-fact-move.ts';
 import { RELINK_OPERATION } from './relink-publish.ts';
-import { planPageFence, type UnfencedFactRow } from './unfenced-facts.ts';
+import { pageHasFile, planPageFence, type UnfencedFactRow } from './unfenced-facts.ts';
 
 export interface PagelessRehomeOutcome {
   moved: Array<{ from: string; to: string; ids: number[] }>;
@@ -45,10 +43,7 @@ export async function rehomePagelessFacts(engine: BrainEngine, sourceId: string)
     try {
       const confirmed = await heldFactTarget(engine, sourceId, key);
       if (!confirmed || !('slug' in confirmed) || confirmed.slug !== target) continue;
-      if (!managed) {
-        const file = await resolvePageWriteTarget(engine, target, sourceId);
-        if (!file.ok || !existsSync(file.filePath)) continue;
-      }
+      if (!managed && !await pageHasFile(engine, sourceId, target, {})) continue;
       const reused = await readReusedSlugFacts(engine, sourceId, target, ids);
       if (reused.size) outcome.undecided.push({ key, page: target, ids: [...reused] });
       const allowed = await readFacts(engine, sourceId, ids.filter(id => !reused.has(id)), false, 'target', target);

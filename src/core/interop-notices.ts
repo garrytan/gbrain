@@ -435,7 +435,7 @@ export function entityPageMissingNotice(sourceId: string, entitySlug: string, he
       inputs: [{ name: 'fact', how: 'The same fact text you just saved.' }],
       consent: [], actor: 'agent', requires_exclusive: false,
       why: `Saves the fact on ${formerly}. Run it only after the user says the fact is about that page, then forget the first copy by its id.`,
-      verify: { argv: ['gbrain', 'recall', formerly], mcp: { tool: 'recall', arguments: { entity: formerly } } },
+      verify: { argv: ['gbrain', 'get', formerly], mcp: { tool: 'get_page', arguments: { slug: formerly } } },
     } };
   const userMessage = `The fact is saved in the database only: ${entitySlug} has no page, so it is in no file in Git. Should I create a page for ${entitySlug}?`;
   return { ...base,

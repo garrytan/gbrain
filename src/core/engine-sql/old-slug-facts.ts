@@ -6,14 +6,15 @@
 import type { BrainEngine } from '../engine.ts';
 import { NAME_KEY_PAGE_DIRS } from '../entities/basename-dirs.ts';
 import { isMissingSchemaObject } from '../utils.ts';
+import { renderFragment, sqlFragment } from './fragment.ts';
 
 type Raw = Pick<BrainEngine, 'executeRaw'>;
 
-const RENAME_RECORDS = `(SELECT source_id, alias_slug AS old_slug, canonical_slug AS new_slug FROM slug_aliases
+const RENAME_RECORDS = sqlFragment`(SELECT source_id, alias_slug AS old_slug, canonical_slug AS new_slug FROM slug_aliases
   UNION SELECT source_id, old_slug, new_slug FROM slug_rename_history)`;
 
 /** Fact `f` was saved before page `p` took its slug: before the page was created, or before it was renamed to it. */
-const SAVED_BEFORE_PAGE_TOOK_SLUG = `f.created_at < GREATEST(p.created_at, (SELECT max(h.created_at) FROM slug_rename_history h
+const SAVED_BEFORE_PAGE_TOOK_SLUG = sqlFragment`f.created_at < GREATEST(p.created_at, (SELECT max(h.created_at) FROM slug_rename_history h
   WHERE h.source_id = p.source_id AND h.new_slug = p.slug AND h.old_slug <> p.slug))`;
 
 /** A brain whose schema predates the rename tables has no record to read. */
@@ -44,12 +45,11 @@ export async function readUnheldOldSlugs(raw: Raw, sourceId: string, slug: strin
  */
 export async function readReusedSlugFacts(raw: Raw, sourceId: string, target: string, ids: ReadonlyArray<number | string>): Promise<Set<number>> {
   if (!ids.length) return new Set();
-  const rows = await withRenameTables(() => raw.executeRaw<{ id: number | string }>(
-    `SELECT f.id FROM facts f JOIN pages p ON p.source_id = f.source_id AND p.slug = $2 AND p.deleted_at IS NULL
-      WHERE f.source_id = $1 AND f.id = ANY($3::bigint[]) AND ${SAVED_BEFORE_PAGE_TOOK_SLUG}
-        AND EXISTS (SELECT 1 FROM ${RENAME_RECORDS} r WHERE r.source_id = f.source_id AND r.new_slug <> $2
-          AND (r.old_slug IN ($2, f.entity_slug) OR strpos(f.entity_slug, '/') = 0 AND r.old_slug IN (SELECT d || '/' || f.entity_slug FROM unnest($4::text[]) d)))`,
-    [sourceId, target, ids.map(Number), [...NAME_KEY_PAGE_DIRS]]));
+  const read = renderFragment(sqlFragment`SELECT f.id FROM facts f JOIN pages p ON p.source_id = f.source_id AND p.slug = ${target} AND p.deleted_at IS NULL
+      WHERE f.source_id = ${sourceId} AND f.id = ANY(${ids.map(Number)}::bigint[]) AND ${SAVED_BEFORE_PAGE_TOOK_SLUG}
+        AND EXISTS (SELECT 1 FROM ${RENAME_RECORDS} r WHERE r.source_id = f.source_id AND r.new_slug <> p.slug
+          AND (r.old_slug IN (p.slug, f.entity_slug) OR strpos(f.entity_slug, '/') = 0 AND r.old_slug IN (SELECT d || '/' || f.entity_slug FROM unnest(${[...NAME_KEY_PAGE_DIRS]}::text[]) d)))`);
+  const rows = await withRenameTables(() => raw.executeRaw<{ id: number | string }>(read.text, read.params));
   return new Set(rows.map(r => Number(r.id)));
 }
 
@@ -57,12 +57,12 @@ export interface ReusedSlugPage { source_id: string; slug: string; ids: number[]
 
 /** Every live page of these sources that took another page's old slug, with the active facts saved under it before that. */
 export async function listReusedSlugPages(raw: Raw, sourceIds: readonly string[]): Promise<ReusedSlugPage[]> {
-  const rows = await withRenameTables(() => raw.executeRaw<{ source_id: string; slug: string; ids: Array<number | string>; fenced: number | string }>(
-    `SELECT f.source_id, f.entity_slug AS slug, array_agg(f.id ORDER BY f.id) AS ids, count(*) FILTER (WHERE f.row_num IS NOT NULL) AS fenced
+  const read = renderFragment(sqlFragment`SELECT f.source_id, f.entity_slug AS slug, array_agg(f.id ORDER BY f.id) AS ids, count(*) FILTER (WHERE f.row_num IS NOT NULL) AS fenced
        FROM pages p JOIN facts f ON f.source_id = p.source_id AND f.entity_slug = p.slug AND f.expired_at IS NULL AND f.dimension IS NULL
-      WHERE p.source_id = ANY($1::text[]) AND p.deleted_at IS NULL AND ${SAVED_BEFORE_PAGE_TOOK_SLUG}
+      WHERE p.source_id = ANY(${[...sourceIds]}::text[]) AND p.deleted_at IS NULL AND ${SAVED_BEFORE_PAGE_TOOK_SLUG}
         AND EXISTS (SELECT 1 FROM ${RENAME_RECORDS} r WHERE r.source_id = p.source_id AND r.old_slug = p.slug AND r.new_slug <> p.slug)
-      GROUP BY f.source_id, f.entity_slug ORDER BY f.source_id, f.entity_slug`, [[...sourceIds]]));
+      GROUP BY f.source_id, f.entity_slug ORDER BY f.source_id, f.entity_slug`);
+  const rows = await withRenameTables(() => raw.executeRaw<{ source_id: string; slug: string; ids: Array<number | string>; fenced: number | string }>(read.text, read.params));
   return rows.map(r => ({ source_id: r.source_id, slug: r.slug, ids: r.ids.map(Number), fenced: Number(r.fenced) }));
 }
 
