@@ -455,6 +455,7 @@ src/core/git-env.ts	process_env	2	W6: settings plane out of the core
 src/core/git-first-commit.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/git-first-commit.ts	spawn_import	1	W7: process-wide effects move to src/cli
 src/core/git-head.ts	spawn_import	1	W7: process-wide effects move to src/cli
+src/core/git-ignored-dir.ts	spawn_import	1	W7: process-wide effects move to src/cli; asks the operator's own git whether it ignores a source folder, moved here from src/commands/import-reserved-paths.ts so core readers can ask too
 src/core/git-remote.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/git-remote.ts	process_env	1	W6: settings plane out of the core
 src/core/git-remote.ts	spawn_import	1	W7: process-wide effects move to src/cli

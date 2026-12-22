@@ -270,8 +270,8 @@ export async function findBacklinkGapsAsync(brainDir: string, engine?: BrainEngi
   };
   await drain(scan.pass1());
   if (engine && scan.unreadable.length > 0) {
-    const { shouldIgnoreUnreadable } = await buildConfigMarkdownWalkFilter(engine);
-    const [blocking] = await entriesThatMayHoldPages(engine, scan.unreadable.filter(entry => !shouldIgnoreUnreadable?.(entry)), { root: brainDir, sourceId });
+    const { excluded } = await buildConfigMarkdownWalkFilter(engine);
+    const [blocking] = await entriesThatMayHoldPages(engine, scan.unreadable.filter(entry => !excluded(entry)), { root: brainDir, sourceId });
     if (blocking) throw blocking.error;
   } else {
     refuseUnreadable(brainDir, scan);

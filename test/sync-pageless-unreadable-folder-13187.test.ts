@@ -75,6 +75,7 @@ for (const backend of testBackends()) {
         lock(folder: string, mode = 0o000) {
           const path = join(repo, folder);
           mkdirSync(path, { recursive: true });
+          chmodSync(path, 0o755); // two spellings are one folder on a macOS disk, already locked
           writeFileSync(join(path, 'data.bin'), 'x');
           chmodSync(path, mode);
           locked.push(path);
@@ -373,9 +374,55 @@ for (const backend of testBackends()) {
       }
       b.lock('数据库');
       expect(pagelessReason(b.repo, '数据库')).toBe('ignored by Git');
+      for (const path of locked.slice(0, -1)) chmodSync(path, 0o755);
       const kickoff = git(b.repo, 'rev-parse', 'HEAD');
       git(b.repo, 'reset', '-q');
       expect((await b.sync()).outcome).toEqual(['first_sync', null, kickoff]);
+    }, 120_000);
+
+    testChmod("control: a page that has the unreadable folder's own slug stops sync, whatever its recorded path says or leaves out", async () => {
+      const b = await brain('data/\n data/\nsecret.md\n');
+      mkdirSync(join(b.repo, 'data'));
+      writeFileSync(join(b.repo, 'data', '📌.md'), page('Pinned Example', 'A synthetic note.'));
+      writeFileSync(join(b.repo, 'secret.md'), page('Secret Example', 'A synthetic note.'));
+      await b.sync({ includeGitignored: true });
+      expect(await engine.getPage('data', { sourceId: b.sourceId })).not.toBeNull();
+      b.lock('data');
+      b.addBob();
+      await expectStops(b, b.first);
+      const refused = (path: string, isDir = true) => ({ path, code: 'EACCES', message: 'EACCES', isDir });
+      const may = (entry: ReturnType<typeof refused>) => entriesThatMayHoldPages(engine, [entry], { root: b.repo, sourceId: b.sourceId });
+      const record = (path: string | null) => engine.executeRaw("UPDATE pages SET source_path = $2 WHERE source_id = $1 AND slug = 'data'", [b.sourceId, path]);
+      await record(null);
+      expect(await may(refused('data'))).toEqual([refused('data')]);
+      await record(' data/📌.md');
+      expect(await may(refused(' data'))).toEqual([refused(' data')]);
+      await record('data.md');
+      expect(await may(refused('data'))).toEqual([]);
+      expect(await may(refused('secret.md', false))).toEqual([refused('secret.md', false)]);
+    }, 120_000);
+
+    testChmod('control: a run that names no source counts the pages of default, wherever its own folder lies', async () => {
+      const b = await brain('unnamed-data/\n'), elsewhere = await brain();
+      b.lock('unnamed-data');
+      const entry = { path: 'unnamed-data', code: 'EACCES', message: 'EACCES', isDir: true };
+      const [before] = await engine.executeRaw<{ local_path: string | null }>("SELECT local_path FROM sources WHERE id = 'default'");
+      try {
+        await engine.executeRaw("UPDATE sources SET local_path = $1 WHERE id = 'default'", [elsewhere.repo]);
+        await engine.executeRaw("INSERT INTO pages (source_id, slug, type, title, compiled_truth, source_path) VALUES ('default', 'unnamed-data/topic-example', 'note', 'Topic Example', 'A synthetic note.', 'unnamed-data/topic-example.md')");
+        expect(await entriesThatMayHoldPages(engine, [entry], { root: b.repo })).toEqual([entry]);
+        expect(await entriesThatMayHoldPages(engine, [entry], { root: b.repo, sourceId: b.sourceId })).toEqual([]);
+      } finally {
+        await engine.executeRaw("DELETE FROM pages WHERE source_id = 'default' AND slug = 'unnamed-data/topic-example'");
+        await engine.executeRaw("UPDATE sources SET local_path = $1 WHERE id = 'default'", [before!.local_path]);
+      }
+    }, 120_000);
+
+    testChmod('control: the backlinks scan stops at an unreadable folder that only sync leaves out', async () => {
+      const b = await brain();
+      await b.sync();
+      b.lock('vendor');
+      expect(await runPhaseBacklinks(b.repo, false, engine, b.sourceId)).toMatchObject({ status: 'fail' });
     }, 120_000);
 
     testChmod("control: sync and sources add stop at a user's folder that only looks like one of the system", async () => {

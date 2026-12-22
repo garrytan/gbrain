@@ -67,7 +67,7 @@ export async function buildConfigMarkdownWalkFilter(
   engine: Pick<BrainEngine, 'getConfig'>,
   extraExclude: readonly string[] = [],
   pages?: { engine: Partial<Pick<BrainEngine, 'executeRaw'>>; root: string; sourceId?: string },
-): Promise<MarkdownWalkFilter> {
+): Promise<MarkdownWalkFilter & { excluded: (entry: UncheckablePath) => boolean }> {
   const excludePatterns = [
     ...extraExclude,
     ...(await engine.getConfig('sync.exclude') ?? '').split(/[\n,]/).map(v => v.trim()).filter(Boolean),
@@ -79,6 +79,8 @@ export async function buildConfigMarkdownWalkFilter(
   const excluded = (p: string): boolean => excludePatterns.length > 0 && matchesAnyGlob(p, excludePatterns);
   return {
     includeHidden,
+    /** Kept out by the operator's own patterns alone, for a walk that reads every other folder. */
+    excluded: entry => entry.isDir === false ? excluded(entry.path) : entry.path !== '.' && entry.path !== '' && isSubtreeExcludedDir(entry.path, excluded),
     ...(pages ? { mayHoldPages: entries => entriesThatMayHoldPages(pages.engine, entries, pages) } : {}),
     shouldIgnoreUnreadable: (entry) => {
       const p = entry.path;

@@ -140,10 +140,14 @@ function belowScope(folder: string, scope: string): string | null {
   return folder.startsWith(`${scope}/`) ? folder.slice(scope.length + 1) : null;
 }
 
-/** Which of `folders` (relative to `root`) a live page came from, by its recorded path or its slug. Only one below the folder counts: `postgres.md` lies beside `postgres/`. */
+/**
+ * Which of `folders` (relative to `root`) a live page came from, by its recorded path or its slug. A page with the
+ * folder's own slug counts too (`data/📌.md` is `data`), unless its recorded path shows it beside the folder, as
+ * `postgres.md` lies beside `postgres/`.
+ */
 async function foldersWithPages(engine: Pick<BrainEngine, 'executeRaw'>, root: string, folders: string[], opts: { sourceId?: string; scope?: string }): Promise<Set<string>> {
-  const rows = await engine.executeRaw<{ slug: string; source_path: string | null; local_path: string | null }>(
-    `SELECT p.slug, p.source_path, s.local_path FROM pages p LEFT JOIN sources s ON s.id = p.source_id
+  const rows = await engine.executeRaw<{ slug: string; source_id: string; source_path: string | null; local_path: string | null }>(
+    `SELECT p.slug, p.source_id, p.source_path, s.local_path FROM pages p LEFT JOIN sources s ON s.id = p.source_id
      WHERE p.deleted_at IS NULL AND ($1::text IS NULL OR p.source_id = $1)`, [opts.sourceId ?? null]);
   const gitScope = sourceGitScope(root) ?? [];
   // A page records its path, and takes its slug, from the source root, or from the Git root when the source is a folder of the repository.
@@ -159,14 +163,18 @@ async function foldersWithPages(engine: Pick<BrainEngine, 'executeRaw'>, root: s
       };
     });
   };
-  const names = new Map<string | null, ReturnType<typeof namesFor>>();
+  // A run without a source writes to `default`, wherever that source's own folder lies.
+  const elsewhere = (row: { source_id: string; local_path: string | null }) => opts.sourceId === undefined && row.source_id !== 'default' && apartFrom(root, row.local_path);
+  const names = new Map<string, ReturnType<typeof namesFor>>();
   const found = new Set<string>();
   const below = (value: string, parents: string[]) => parents.some(parent => value.startsWith(`${parent}/`));
   for (const row of rows) {
-    if (!names.has(row.local_path)) names.set(row.local_path, opts.sourceId === undefined && apartFrom(root, row.local_path) ? [] : namesFor(row.local_path));
-    const path = row.source_path ? folded(row.source_path.trim()) : null;
-    for (const { folder, wholeSource, paths, slugs } of names.get(row.local_path)!) {
-      if (wholeSource || below(row.slug, slugs) || path !== null && below(path, paths)) found.add(folder);
+    if (!names.has(row.source_id)) names.set(row.source_id, elsewhere(row) ? [] : namesFor(row.local_path));
+    const recorded = row.source_path ? [row.source_path, row.source_path.trim()].map(folded) : [];
+    for (const { folder, wholeSource, paths, slugs } of names.get(row.source_id)!) {
+      const inFolder = recorded.some(path => paths.includes(path) || below(path, paths)) || below(row.slug, slugs);
+      const beside = recorded.some(path => paths.includes(path.replace(/\.[^./]+$/, '')));
+      if (wholeSource || inFolder || slugs.includes(row.slug) && !beside) found.add(folder);
     }
   }
   return found;
@@ -174,7 +182,7 @@ async function foldersWithPages(engine: Pick<BrainEngine, 'executeRaw'>, root: s
 
 /**
  * The unreadable `entries` (paths relative to `root`) that may hold a page, so the run must stop for them. The others are
- * named once on stderr and dropped. Without `sourceId`, a page of any source counts, unless that source's folder lies elsewhere on this machine. `scope` is the source's folder below
+ * named once on stderr and dropped. Without `sourceId`, a page of any source counts, unless that source is not `default` and its folder lies elsewhere on this machine. `scope` is the source's folder below
  * `root`, for a caller whose `root` is the repository.
  */
 export async function entriesThatMayHoldPages<T extends UncheckablePath>(engine: Partial<Pick<BrainEngine, 'executeRaw'>> | null | undefined, entries: readonly T[],
