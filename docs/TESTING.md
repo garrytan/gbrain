@@ -788,7 +788,7 @@ per-file pools, and up to 32 selected E2E workers (`MAX_E2E_WORKERS` in `scripts
 run once before setup; the resulting file lists are frozen and executed against
 separate Postgres services. An explicit empty selection launches no tests;
 selection errors, failed workers, cancellations, and unexpected skips fail the
-existing aggregate checks. Nightly full-corpus E2E uses four independent
+existing aggregate checks. Nightly full-corpus E2E uses five independent
 Postgres jobs with the same weighted partitioner and one fresh Bun process per
 file, sequential within each job. It does not use the selected-E2E exclusion
 list: default discovery includes every `test/e2e/*.test.ts` and
@@ -1178,10 +1178,10 @@ them.
 `fullCorpus` is the nightly (or manual `full_corpus=true`) set in `e2e.yml`:
 `coverage-full-{unit,serial,slow,e2e}` plus `coverage-full-report`, every lane
 re-run with coverage inside that workflow including full E2E discovery across
-four isolated Postgres workers, kept as the `coverage-full-merged` trend
+five isolated Postgres workers, kept as the `coverage-full-merged` trend
 artifact. A manual full run has its own concurrency group; dispatch `e2e.yml`
 with `full_corpus=true` to measure a branch before the next schedule.
-Full-profile `e2e-status` validates the four same-commit receipts against the
+Full-profile `e2e-status` validates the five same-commit receipts against the
 exact expected partitions with `scripts/verify-nightly-e2e.ts`: missing
 artifacts, duplicates, wrong commits, omitted or repeated files, failures and
 cancellations cannot report complete execution, and the report refuses to
