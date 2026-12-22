@@ -117,7 +117,7 @@ for (const kind of testBackends()) describe(`saved facts in Indic scripts #13236
   }, 120_000);
 
   test('a name in the question finds the facts kept under that name when it has no page', async () => {
-    const hit = await matchUnbackedKey(engine, 'मोहन उदाहरण क्या पसंद करते हैं', { sourceIds: ['default'] });
+    const hit = await matchUnbackedKey(engine, 'मोहन उदाहरण क्या पसंद करते हैं', { sourceIds: ['default'], worldOnly: false, excludePrivate: false });
     expect(hit?.entity_slug).toBe(fallbackSlugify('मोहन उदाहरण')!);
   });
 });
