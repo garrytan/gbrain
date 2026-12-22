@@ -51,7 +51,7 @@ export function estimateTokens(text: string | null | undefined): number {
  * Longest prefix of `text` whose `estimateTokens` cost is <= `maxTokens`,
  * cut on a code-point boundary (never a lone surrogate).
  */
-export function sliceToTokens(text: string, maxTokens: number): string {
+function sliceToTokens(text: string, maxTokens: number): string {
   let cjk = 0;
   let other = 0;
   let end = 0;
@@ -64,6 +64,12 @@ export function sliceToTokens(text: string, maxTokens: number): string {
     end += ch.length;
   }
   return text.slice(0, end);
+}
+
+/** `maxChars`, or fewer when the first `maxChars` of `text` cost more than `maxTokens`. Always at least 1. */
+export function charLimitForTokens(text: string, maxChars: number, maxTokens: number): number {
+  const window = text.slice(0, maxChars);
+  return estimateTokens(window) <= maxTokens ? maxChars : Math.max(1, sliceToTokens(window, maxTokens).length);
 }
 
 /**

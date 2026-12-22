@@ -96,7 +96,7 @@ import { serializeMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import type { Page, PageType } from '../types.ts';
 import { safeSplitIndex, truncateUtf8 } from '../text-safe.ts';
 import { PAGE_SLUG_SEG } from '../cjk.ts';
-import { estimateTokens, sliceToTokens } from '../search/token-budget.ts';
+import { charLimitForTokens, estimateTokens } from '../search/token-budget.ts';
 import { withChatPhase, estimateChatCostUsd } from '../ai/chat-usage.ts';
 import { verifyAndRepairDreamPages, normForGrounding, readVerifyEpoch, loadChildWriteEpochs, isDreamOwnedPage, type QuoteVerifyStats, type TranscriptForVerify } from './synthesize-verify.ts';
 import { loadDreamBreaker, synthBreakerRefusal } from './dream-breaker.ts';
@@ -234,9 +234,8 @@ function warnUnknownModelOnce(model: string): void {
 
 /**
  * Split content into chunks at most maxChars long and at most the tokens that
- * budget stands for (maxChars / CHARS_PER_TOKEN, by estimateTokens), so a chunk
- * of Japanese, Chinese or Korean text, about one token per character, is
- * shorter (#12685). Boundaries come from a 3-tier ladder lifted from PR #748:
+ * budget stands for (maxChars / CHARS_PER_TOKEN, by estimateTokens; #12685).
+ * Boundaries come from a 3-tier ladder lifted from PR #748:
  *   1. `## Topic:` separators (matches the daily-aggregated transcript shape)
  *   2. `---` markdown HR markers
  *   3. nearest `\n` newline
@@ -274,7 +273,7 @@ export function splitTranscriptByBudget(
   const out: string[] = [];
   let remaining = content;
   for (;;) {
-    const limit = chunkCharLimit(remaining, maxChars);
+    const limit = charLimitForTokens(remaining, maxChars, Math.ceil(maxChars / CHARS_PER_TOKEN));
     if (remaining.length <= limit) break;
     // Jitter window is the next 10% of budget after the 50% midpoint.
     const jitterRange = Math.max(1, Math.floor(limit * 0.1));
@@ -285,13 +284,6 @@ export function splitTranscriptByBudget(
   }
   if (remaining.length > 0) out.push(remaining);
   return out;
-}
-
-/** maxChars, or fewer when the next maxChars of `text` hold more tokens than the budget stands for. */
-function chunkCharLimit(text: string, maxChars: number): number {
-  const window = text.slice(0, maxChars);
-  const maxTokens = Math.max(1, Math.ceil(maxChars / CHARS_PER_TOKEN));
-  return estimateTokens(window) <= maxTokens ? maxChars : Math.max(1, sliceToTokens(window, maxTokens).length);
 }
 
 function parseHashOffset(contentHash: string): number {
