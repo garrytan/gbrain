@@ -239,6 +239,93 @@ const ENV = ['GBRAIN_HOME', 'DATABASE_URL', 'GBRAIN_DATABASE_URL'] as const;
     }
   }, 150_000);
 
+  for (const change of ['purged', 'made private'] as const) {
+    test(`a take ${change} while it is copied stays that way when the old database defaults to repeatable read`, async () => {
+      process.env.GBRAIN_HOME = join(base, `repeatable-read-${change.replace(' ', '-')}`);
+      const source = await isolatedPersistencePostgres(DB_URL);
+      const strict = new PostgresEngine();
+      const targetPath = join(base, `repeatable-read-${change.replace(' ', '-')}.pglite`);
+      const target = new PGLiteEngine();
+      const original = PGLiteEngine.prototype.executeRaw;
+      let changed = false;
+      const spy = spyOn(PGLiteEngine.prototype, 'executeRaw').mockImplementation(async function (this: PGLiteEngine, ...args: Parameters<typeof original>) {
+        const rows = await original.apply(this, args);
+        if (!changed && /INSERT INTO "?takes"?/.test(args[0])) {
+          changed = true;
+          if (change === 'made private') {
+            await source.engine.putPage(TAKE_PAGE, { type: 'person', title: 'Alice Example', compiled_truth: 'Alice note.', timeline: '', frontmatter: { visibility: 'private' } });
+          } else {
+            await source.engine.transaction(async tx => {
+              await bumpPurgeEpoch(tx, 'default');
+              await tx.executeRaw('DELETE FROM takes WHERE row_num = 1');
+            });
+          }
+        }
+        return rows;
+      } as typeof original);
+      try {
+        await seedTakes(source.engine);
+        await source.engine.executeRaw(`ALTER DATABASE ${new URL(source.databaseUrl).pathname.slice(1)} SET default_transaction_isolation = 'repeatable read'`);
+        saveConfig({ engine: 'postgres', database_url: source.databaseUrl, ...LEGACY_EMBEDDING_CONFIG });
+        await strict.connect({ database_url: source.databaseUrl, poolSize: 4 });
+        expect(await strict.executeRaw("SELECT current_setting('default_transaction_isolation') AS level")).toEqual([{ level: 'repeatable read' }]);
+        await runMigrateEngine(strict, ['--to', 'pglite', '--path', targetPath]);
+        expect(changed).toBe(true);
+        expect(currentExitCode()).toBe(1);
+        expect(loadConfigFileOnly()?.engine).toBe('postgres');
+        await target.connect({ database_path: targetPath });
+        expect(await target.executeRaw('SELECT claim FROM takes')).toEqual([]);
+      } finally {
+        spy.mockRestore();
+        _resetCliExitVerdictForTests();
+        await target.disconnect();
+        await strict.disconnect();
+        await source.close();
+      }
+    }, 150_000);
+  }
+
+  test('an old privacy label is read by the setting in force at the switch, not by an earlier one', async () => {
+    process.env.GBRAIN_HOME = join(base, 'alias-setting');
+    const source = await isolatedPersistencePostgres(DB_URL);
+    const targetPath = join(base, 'alias-setting.pglite');
+    const target = new PGLiteEngine();
+    const original = PGLiteEngine.prototype.executeRaw;
+    const setConfig = PGLiteEngine.prototype.setConfig;
+    let changed = false;
+    const settings = spyOn(PGLiteEngine.prototype, 'setConfig').mockImplementation(async function (this: PGLiteEngine, ...args: Parameters<typeof setConfig>) {
+      await setConfig.apply(this, args);
+      if (args[0] === 'visibility.honor_aliases') await source.engine.setConfig('visibility.honor_aliases', 'false');
+    } as typeof setConfig);
+    const spy = spyOn(PGLiteEngine.prototype, 'executeRaw').mockImplementation(async function (this: PGLiteEngine, ...args: Parameters<typeof original>) {
+      const rows = await original.apply(this, args);
+      if (!changed && /INSERT INTO "?takes"?/.test(args[0])) {
+        changed = true;
+        expect(await source.engine.getConfig('visibility.honor_aliases')).toBe('false');
+        await source.engine.putPage(TAKE_PAGE, { type: 'person', title: 'Alice Example', compiled_truth: 'Alice note.', timeline: '', frontmatter: { access: 'private' } });
+        await source.engine.setConfig('visibility.honor_aliases', 'true');
+      }
+      return rows;
+    } as typeof original);
+    try {
+      saveConfig({ engine: 'postgres', database_url: source.databaseUrl, ...LEGACY_EMBEDDING_CONFIG });
+      await seedTakes(source.engine);
+      await source.engine.setConfig('visibility.honor_aliases', 'true');
+      await runMigrateEngine(source.engine, ['--to', 'pglite', '--path', targetPath]);
+      expect(changed).toBe(true);
+      expect(currentExitCode()).toBe(1);
+      expect(loadConfigFileOnly()?.engine).toBe('postgres');
+      await target.connect({ database_path: targetPath });
+      expect(await target.executeRaw('SELECT claim FROM takes')).toEqual([]);
+    } finally {
+      settings.mockRestore();
+      spy.mockRestore();
+      _resetCliExitVerdictForTests();
+      await target.disconnect();
+      await source.close();
+    }
+  }, 150_000);
+
   test('a retry never deletes a row someone adds to the target while its tables are compared', async () => {
     process.env.GBRAIN_HOME = join(base, 'refill-race');
     saveConfig({ engine: 'pglite', database_path: join(base, 'unused.pglite'), ...LEGACY_EMBEDDING_CONFIG });

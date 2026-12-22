@@ -68,6 +68,14 @@ export async function purgeCount(source: BrainEngine): Promise<string> {
   return (await source.executeRaw<{ purges: string }>('SELECT COALESCE(sum(purge_epoch), 0)::text AS purges FROM sources'))[0]!.purges;
 }
 
+/**
+ * The first statement of a transaction that waits for a lock and then checks. With another isolation level as the database's
+ * default, the check would still see the rows as they were before the wait, and miss what the lock waited for.
+ */
+async function readCommitted(tx: BrainEngine): Promise<void> {
+  await tx.executeRaw('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
+}
+
 /** Every table that decides who may read a take: its page, that page's origins and rules, holds, owner-only marks, members and settings. */
 const ACCESS_TABLES = ['sources', 'pages', 'takes', 'facts', 'timeline_entries', 'links', 'slug_aliases', 'slug_rename_history', 'derivation_inputs',
   'owner_only_marks', 'needs_rederive', 'access_rules', 'access_pending_coverage', 'access_members', 'config'] as const;
@@ -108,6 +116,7 @@ const REFILLED: ReadonlyArray<{ table: string; same: readonly string[] }> = [
  */
 export async function emptyRefilledTables(source: BrainEngine, target: BrainEngine): Promise<void> {
   await target.transaction(async tx => {
+    await readCommitted(tx);
     await tx.executeRaw(`LOCK TABLE ${REFILLED.map(t => t.table).join(', ')} IN SHARE ROW EXCLUSIVE MODE`);
     for (const { table, same } of REFILLED) {
       if (!await tableHasRows(tx, table)) continue;
@@ -151,6 +160,7 @@ export async function pageDigest(engine: BrainEngine, page: { source_id: string;
  * source has now, because replacing it would lose what someone changed there. Until the page is in, nobody else changes or creates it.
  */
 export async function assertCopyUnchanged(source: BrainEngine, tx: BrainEngine, page: { source_id: string; slug: string }, left: string | undefined): Promise<void> {
+  await readCommitted(tx);
   await withStoredSlug(page.slug, () => tx.lockPageKeys([{ sourceId: page.source_id, slug: page.slug }]));
   if ((await tx.executeRaw('SELECT 1 FROM pages WHERE source_id = $1 AND slug = $2', [page.source_id, page.slug])).length === 0) return;
   await tx.executeRaw('LOCK TABLE tags, raw_data, timeline_entries IN SHARE ROW EXCLUSIVE MODE');
@@ -297,10 +307,11 @@ async function vectorSize(engine: BrainEngine): Promise<string | null> {
 async function copyTakesThenSwitch(source: BrainEngine, target: BrainEngine, move: { run: string; purge_count?: string }, switchOver: () => void, onRow?: () => void): Promise<MigrateTakesResult> {
   const result: MigrateTakesResult = { copied: 0, linked: 0, on_deleted_pages: 0, embeddings_dropped: 0, failed: [] };
   const hasTakes = (await tableColumns(source, 'takes')).length > 0;
-  const policy = await migrationReadPolicy(source, target);
   try {
     await source.transaction(async stx => {
+      await readCommitted(stx);
       await target.transaction(async tx => {
+        await readCommitted(tx);
         // Until the takes are in, nobody else changes the tables this fills, who the members are, or how pages are read.
         await tx.executeRaw(`LOCK TABLE ${[...new Set([...takeTables().map(t => t.table), ...ACCESS_TABLES])].join(', ')} IN SHARE ROW EXCLUSIVE MODE`);
         if (await targetCopyRun(tx) !== move.run) throw new RowRefused('every take', new Error('another move is filling that database now'));
@@ -313,6 +324,7 @@ async function copyTakesThenSwitch(source: BrainEngine, target: BrainEngine, mov
         await holdAccess(stx);
         if (await purgeCount(stx) !== move.purge_count) throw new RowRefused('every take', new Error(`${PURGED_MEANWHILE} Run the migration again with --force`));
         if (hasTakes) {
+          const policy = await migrationReadPolicy(stx, tx);
           await assertNoWiderAccess(stx, tx, policy);
           await copyOwnerOnlyMarks(stx, tx, policy.sourceVersion);
           await copyMigrationNeedsRederive(stx, tx, 'takes');
@@ -334,7 +346,7 @@ async function copyTakesThenSwitch(source: BrainEngine, target: BrainEngine, mov
 async function assertNoWiderAccess(stx: BrainEngine, tx: BrainEngine, policy: Awaited<ReturnType<typeof migrationReadPolicy>>): Promise<void> {
   const copied = await pageAccess(tx, policy.targetVersion ?? 0, policy.honorAliases, 'open');
   if (copied.length === 0 && !await tableHasRows(tx, 'take_proposals')) return;
-  if ((await migrationReadPolicy(stx, tx)).differs) throw new RowRefused('every take', new Error('other people can read one of the two databases now, or their read settings differ'));
+  if (policy.differs) throw new RowRefused('every take', new Error('other people can read one of the two databases now, or their read settings differ'));
   const key = (p: PageAccess) => JSON.stringify([p.source_id, p.slug]);
   const before = new Map((await pageAccess(stx, policy.sourceVersion ?? 0, policy.honorAliases, 'private')).map(p => [key(p), p]));
   const wider = copied.find(p => {
