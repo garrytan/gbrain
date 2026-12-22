@@ -5,7 +5,6 @@
  */
 import { CODE_FILE_MAX_BYTES } from './page-size-policy.ts';
 import { isCodeFilePath, slugifyCodePath } from './sync.ts';
-import { isEmbedSkipped } from './embed-skip.ts';
 import { hasProtectedBody } from './search/safe-chunks.ts';
 import { bodyStorageOf } from './persistence/segmented-apply.ts';
 import type { BrainEngine } from './engine.ts';
@@ -19,15 +18,15 @@ export interface ImportCodePageOptions {
 
 /**
  * The code path `page` was synced from when it is an exported code page at its own slug, else null. These stay
- * Markdown: a page with a timeline, one over the code size limit, one with a managed facts or takes table (its held rows
- * are kept out of the index by the Markdown chunker), and one marked `embed_skip` (as code it would have no chunks at all).
+ * Markdown: a page with a timeline, one over the code size limit, and one with a managed facts or takes table (its held rows
+ * are kept out of the index by the Markdown chunker). Everything read here is content whose change restamps the page's
+ * trust anyway: a gate marker such as `embed_skip` must not decide it, or the marker alone would restamp the page.
  */
 export function exportedCodeFile(page: Pick<ParsedPage, 'type' | 'compiled_truth' | 'timeline' | 'frontmatter'>, slug: string): string | null {
   const { file, language } = page.frontmatter;
   if (page.type !== 'code' || page.timeline || typeof file !== 'string' || typeof language !== 'string') return null;
   if (!isCodeFilePath(file) || slugifyCodePath(file) !== slug) return null;
-  if (hasProtectedBody(page.compiled_truth) || isEmbedSkipped(page.frontmatter)) return null;
-  return Buffer.byteLength(page.compiled_truth, 'utf-8') > CODE_FILE_MAX_BYTES ? null : file;
+  return hasProtectedBody(page.compiled_truth) || Buffer.byteLength(page.compiled_truth, 'utf-8') > CODE_FILE_MAX_BYTES ? null : file;
 }
 
 /**

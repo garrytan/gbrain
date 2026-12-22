@@ -1317,7 +1317,7 @@ export async function importCodeFile(
   // chunk-grain FTS trigger picks up scope for ranking and downstream
   // Layer 5 edge resolution can use scope-qualified identity.
   const code = await prepareCodeChunks(parsedPage, relativePath);
-  const { chunks, edges: extractedEdges } = code;
+  const { chunks, edges: extractedEdges } = code, noEmbed = opts.noEmbed || isEmbedSkipped(parsedPage.frontmatter);
 
   // v0.19.0 E2 — incremental chunking. Embedding calls dominate the cost
   // of a sync; re-embedding unchanged chunks wastes money without
@@ -1329,7 +1329,7 @@ export async function importCodeFile(
   // byte-identical bodies.
   // `includeEmbedding` is load-bearing: #2544 dropped the vector from the
   // default column list, which silently made this whole cache a no-op.
-  const existingChunks = existing && !opts.noEmbed
+  const existingChunks = existing && !noEmbed
     ? await engine.getChunks(slug, { sourceId: sourceId ?? 'default', includeEmbedding: true, requireSafeChunks: true })
     : [];
   const { reuse, needsEmbedIndexes } = planEmbeddingReuse(existingChunks, chunks);
@@ -1343,7 +1343,7 @@ export async function importCodeFile(
 
   // Embed only the new/changed chunks.
   let codeEmbeddingFailed = false;
-  if (!opts.noEmbed && needsEmbedIndexes.length > 0) {
+  if (!noEmbed && needsEmbedIndexes.length > 0) {
     try {
       const textsToEmbed = needsEmbedIndexes.map((i) => chunks[i]!.chunk_text);
       const embeddings = await embedBatchWithBackoff(textsToEmbed);
@@ -1401,7 +1401,7 @@ export async function importCodeFile(
       // carrying old-model vectors). Mixed pages stay unstamped rather than
       // falsely marked current; `reindex --code --force` / `embed --stale`
       // handle the swap for those.
-      if (!opts.noEmbed && !codeEmbeddingFailed && needsEmbedIndexes.length === chunks.length) {
+      if (!noEmbed && !codeEmbeddingFailed && needsEmbedIndexes.length === chunks.length) {
         // D9: no stamp without a gateway (wrong signature is worse than none).
         const codeSig = currentEmbeddingSignature();
         if (codeSig) {

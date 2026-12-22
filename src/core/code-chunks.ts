@@ -4,12 +4,11 @@ import { chunkCodeTextFull } from './chunkers/code.ts';
 import { chunkLocator, type ExtractedEdge } from './chunkers/edge-extractor.ts';
 import { sanitizeRemoteBody } from './remote-body.ts';
 import { credentialSafeProjection } from './credential-projection.ts';
-import { isEmbedSkipped } from './embed-skip.ts';
 import { isQuarantined } from './quarantine.ts';
 
 export async function prepareCodeChunks(page: { compiled_truth: string; frontmatter?: Record<string, unknown> | null }, path: string) {
   const content = credentialSafeProjection(sanitizeRemoteBody(page.compiled_truth));
-  const prepared = isEmbedSkipped(page.frontmatter) || isQuarantined(page.frontmatter)
+  const prepared = isQuarantined(page.frontmatter)
     ? { chunks: [], edges: [] } : await chunkCodeTextFull(content, path);
   const chunks: ChunkInput[] = prepared.chunks.map((c, i) => ({
     chunk_index: i, chunk_text: c.text, chunk_source: 'compiled_truth',
