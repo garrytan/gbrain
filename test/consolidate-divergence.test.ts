@@ -100,7 +100,7 @@ for (const backend of testBackends()) {
       expect((await factState(engine)).map(f => [f.consolidated, f.valid_until])).toEqual([[false, null], [false, null], [false, null], [false, null]]);
     });
 
-    test('sb2-02: mid-sentence proper nouns (Lisbon/Porto) stay split at cosine 0.96 with N=3; paraphrases still cluster; switch off restores prior merge', async () => {
+    test('sb2-02: mid-sentence proper nouns (Lisbon/Porto) stay split at cosine 0.96 with N=3; so does a rewording (#13216); the same words still cluster; switch off restores prior merge', async () => {
       expect(claimsDiverge('The office moved to Lisbon', 'The office moved to Porto')).toBe(false);
       await seedPage(engine, 'acme-example');
       await seedFact(engine, 'acme-example', 'The office moved to Lisbon', vecAt(1), 40);
@@ -113,10 +113,19 @@ for (const backend of testBackends()) {
       expect(vetoed.details.dedup_veto_reasons).toMatchObject({ proper_noun: 1 });
       expect((await factState(engine)).map(f => [f.consolidated, f.valid_until])).toEqual([[false, null], [false, null], [false, null]]);
 
-      // Genuine paraphrases at cosine 0.96 still cluster cleanly.
+      // A rewording at cosine 0.96 stays split: no rule tells it from a different fact.
       await engine.executeRaw(`DELETE FROM facts`);
       await seedFact(engine, 'acme-example', 'acme ships weekly', vecAt(1), 40);
       await seedFact(engine, 'acme-example', 'acme releases every week', vecAt(0.96), 39);
+      await seedFact(engine, 'acme-example', 'acme was founded in a garage', vecAt(0), 38);
+      const reworded = await runPhaseConsolidate(engine, {});
+      expect(reworded.details.facts_consolidated).toBe(0);
+      expect(reworded.details.dedup_veto_reasons).toMatchObject({ wording: 1 });
+
+      // The same words at cosine 0.96 still cluster cleanly.
+      await engine.executeRaw(`DELETE FROM facts`);
+      await seedFact(engine, 'acme-example', 'acme ships on Fridays', vecAt(1), 40);
+      await seedFact(engine, 'acme-example', 'On Fridays acme ships', vecAt(0.96), 39);
       await seedFact(engine, 'acme-example', 'acme was founded in a garage', vecAt(0), 38);
       const paraphrase = await runPhaseConsolidate(engine, {});
       expect(paraphrase.details.facts_consolidated).toBe(2);

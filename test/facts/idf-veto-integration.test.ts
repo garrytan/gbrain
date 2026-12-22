@@ -122,7 +122,7 @@ for (const backend of testBackends()) {
       return res;
     }
 
-    test('unmanaged backstop preserves diverging identifiers, versions, signed numbers, operators, and proper nouns at cosine 0.96 while still deduplicating genuine paraphrases', async () => {
+    test('unmanaged backstop preserves diverging identifiers, versions, signed numbers, operators, and proper nouns and rewordings at cosine 0.96 while still deduplicating the same words', async () => {
       const pairs: Array<[string, string, string]> = [
         ['identifier', 'Service calls acme-api', 'Service calls acme-plugin'],
         ['case-path', 'Build reads src/App/Config.ts at boot', 'Build loads src/app/config.ts at boot'],
@@ -142,12 +142,14 @@ for (const backend of testBackends()) {
           .toEqual({ name, r1: [1, 0, 0], r2: [1, 0, 1] });
       }
 
-      // Genuine paraphrase still deduplicates cleanly at cosine 0.96 with zero vetoes.
+      // The same words still deduplicate cleanly at cosine 0.96 with zero vetoes; a rewording is kept and counted (#13216).
       await engine.executeRaw('DELETE FROM facts');
-      const p1 = await extract('meetings/para-1', 'acme ships weekly', unitVec(1, 20, 21));
-      const p2 = await extract('meetings/para-2', 'acme releases every week', unitVec(0.96, 20, 21));
+      const p1 = await extract('meetings/para-1', 'acme ships on Fridays', unitVec(1, 20, 21));
+      const p2 = await extract('meetings/para-2', 'On Fridays acme ships', unitVec(0.96, 20, 21));
+      const p3 = await extract('meetings/para-3', 'acme releases every Friday', unitVec(0.96, 20, 21));
       expect([p1.inserted, p1.duplicate, p1.dedup_vetoed ?? 0]).toEqual([1, 0, 0]);
       expect([p2.inserted, p2.duplicate, p2.dedup_vetoed ?? 0]).toEqual([0, 1, 0]);
+      expect([p3.inserted, p3.duplicate, p3.dedup_vetoed ?? 0]).toEqual([1, 0, 1]);
 
       // Setting facts.dedup_veto=shadow drops like legacy while reporting dedup_vetoed=1.
       await engine.executeRaw('DELETE FROM facts');
@@ -189,7 +191,7 @@ for (const backend of testBackends()) {
       const single = await decideSingleFact(
         engine,
         'default',
-        { fact: 'Service invokes acme-api each hour', kind: 'fact', visibility: 'world', entity_slug: ENTITY },
+        { fact: 'Every hour service calls acme-api', kind: 'fact', visibility: 'world', entity_slug: ENTITY },
         Float32Array.from(unitVec(1, 40, 41)),
         MODEL,
         'sync:import',
@@ -200,7 +202,7 @@ for (const backend of testBackends()) {
       expect(vetoCalls).toEqual([]);
 
       // Unmanaged backstop also skips vetoed 0.99 acme-plugin and deduplicates against 0.98 acme-api.
-      const bs = await extract('meetings/walk-k', 'Service invokes acme-api each hour', unitVec(1, 40, 41));
+      const bs = await extract('meetings/walk-k', 'Every hour service calls acme-api', unitVec(1, 40, 41));
       expect(bs.inserted).toBe(0);
       expect(bs.duplicate).toBe(1);
       expect(bs.fact_ids).toEqual([apiRow.id]);
@@ -478,7 +480,7 @@ describe('sb2-02 Step 1 managed extraction (facts-prepare + OCC validate)', () =
     rmSync(dbDir, { recursive: true, force: true });
   });
 
-  test('managed extract_facts preserves acme-plugin beside acme-api at cosine 0.96 and still deduplicates genuine paraphrases', async () => {
+  test('managed extract_facts preserves acme-plugin and a rewording at cosine 0.96 and still deduplicates the same words', async () => {
     for (const engine of engines) {
       const home = mkdtempSync(join(tmpdir(), 'gbrain-idf-veto-managed-home-'));
       try {
@@ -520,11 +522,13 @@ describe('sb2-02 Step 1 managed extraction (facts-prepare + OCC validate)', () =
           // Counted once during prepare, never double-counted by OCC validate(tx).
           expect(second).toMatchObject({ inserted: 1, duplicate: 0, dedup_vetoed: 1 });
 
-          const p1 = await runExtract('acme ships weekly', unitVec(1, 10, 11));
-          const p2 = await runExtract('acme releases every week', unitVec(0.96, 10, 11));
+          const p1 = await runExtract('acme ships on Fridays', unitVec(1, 10, 11));
+          const p2 = await runExtract('On Fridays acme ships', unitVec(0.96, 10, 11));
+          const p3 = await runExtract('acme releases every Friday', unitVec(0.96, 10, 11));
           expect(p1).toMatchObject({ inserted: 1, duplicate: 0 });
           expect(p2).toMatchObject({ inserted: 0, duplicate: 1 });
           expect(p2.dedup_vetoed).toBeUndefined();
+          expect(p3).toMatchObject({ inserted: 1, duplicate: 0, dedup_vetoed: 1 });
 
           // Shadow mode on managed extraction drops like legacy while emitting dedup_vetoed: 1 (not 2 from validate(tx)).
           await engine.setConfig('facts.dedup_veto', 'shadow');

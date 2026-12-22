@@ -1,0 +1,17 @@
+---
+bump: patch
+important: regression
+---
+
+**Two different facts no longer merge into one because they sound alike, in English or any other language.**
+<!-- behavior-change: facts_merge_same_wording_13216 -->
+
+### Fixed
+- Saving a page and the nightly `gbrain dream` consolidate step now merge two saved facts only when they have the same words. Before, they merged facts whose embeddings were close, so "takes her pill before breakfast" and "takes her pill after breakfast" became one fact and the other was lost. The same happened when two people swapped places, or when one word such as "only" was added. (#13216)
+- The same rule covers every language. The older check read only English words, so French, German, Spanish, Japanese, Finnish and Vietnamese facts were merged even more often. (#13167)
+- Two small changes still count as the same words. "The" may be left out, and an opening phrase of a simple English fact may move to the end ("On Monday Alice swims" and "Alice swims on Monday").
+
+### Changed
+- Some duplicates will now stay. When two facts say the same thing in different words, gbrain keeps both, because no simple rule can tell a rewording from a different fact. In our made-up English comparison set the older check merged most rewordings, and the new rule merges about one in five. `dedup_vetoed` counts the pairs that were kept. `gbrain config set facts.dedup_veto off` brings the old merging back, with its losses.
+- The consolidate step no longer ends an older fact when a newer one differs by a word. "Prefers remote work" now stays beside a later "Prefers office work", as "Lives in Oslo" already did beside "Lives in Bergen". Facts with a recorded metric, such as monthly revenue, still end when the value changes.
+- `gbrain remember` still replaces an older fact of the same kind as before.

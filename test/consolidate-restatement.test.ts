@@ -42,9 +42,10 @@ const chain = async (engine: BrainEngine, sourceId: string) => (await engine.exe
 
 for (const backend of testBackends()) describe(`[${backend}] consolidate keeps restated facts open`, () => {
   const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
-  const unmanaged = async (statements: Array<[string, string, number?]>) => {
+  const unmanaged = async (statements: Array<[string, string, number?]>, dedupVeto?: 'off') => {
     const { engine, close } = await isolatedSharedSkillsEngine(databaseUrl);
     try {
+      if (dedupVeto) await engine.setConfig('facts.dedup_veto', dedupVeto);
       const sourceId = await newSource(engine);
       await putPage(engine, sourceId, SLUG, page('person', 'Alice Example', 'Alice Example is a designer.'));
       await seedFacts(engine, sourceId, statements);
@@ -61,11 +62,19 @@ for (const backend of testBackends()) describe(`[${backend}] consolidate keeps r
     ]);
   }, 300_000);
 
-  test('restated copies all end when the value changes, at the date it changed', async () => {
-    expect(await unmanaged([[REMOTE, '2025-03-01'], [REMOTE, '2025-06-01'], [OFFICE, '2025-09-01']])).toEqual([
+  test('restated copies all end when the value changes, at the date it changed, when facts.dedup_veto is off', async () => {
+    expect(await unmanaged([[REMOTE, '2025-03-01'], [REMOTE, '2025-06-01'], [OFFICE, '2025-09-01']], 'off')).toEqual([
       { fact: REMOTE, vf: '2025-03-01', vu: '2025-09-01', consolidated: true },
       { fact: REMOTE, vf: '2025-06-01', vu: '2025-09-01', consolidated: true },
       { fact: OFFICE, vf: '2025-09-01', vu: null, consolidated: true },
+    ]);
+  }, 300_000);
+
+  test('#13216: by default a claim in other words ends nothing, since a changed value reads like a second fact', async () => {
+    expect(await unmanaged([[REMOTE, '2025-03-01'], [REMOTE, '2025-06-01'], [OFFICE, '2025-09-01']])).toEqual([
+      { fact: REMOTE, vf: '2025-03-01', vu: null, consolidated: true },
+      { fact: REMOTE, vf: '2025-06-01', vu: null, consolidated: true },
+      { fact: OFFICE, vf: '2025-09-01', vu: null, consolidated: false },
     ]);
   }, 300_000);
 
@@ -118,6 +127,7 @@ for (const backend of testBackends()) describe(`[${backend}] consolidate keeps r
   }, { databaseUrl }), 300_000);
 
   test('managed: the publication closes restated database rows the same way', () => managedBrain(async ({ engine, ctx }) => {
+    await engine.setConfig('facts.dedup_veto', 'off');
     await submitPageMutation(ctx, { operation: 'put_page', params: { slug: SLUG, request_id: randomUUID(), content: page('person', 'Alice Example', 'Alice Example is a designer.') } });
     await settleManagedGitEffects(engine);
     await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
