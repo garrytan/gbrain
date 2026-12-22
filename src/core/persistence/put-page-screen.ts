@@ -44,7 +44,11 @@ export async function unchangedPutPage(ctx: OperationContext, params: Record<str
     const { admission } = prepared;
     const row = screeningRequest({ source_id: admission.sourceId, source_incarnation: admission.sourceIncarnation, slug: admission.slug,
       page_id: admission.pageId ?? null, worktree_id: admission.worktreeId ?? null, authority: admission.authority, intent: admission.intent, operation: 'put_page' });
-    const mutation = await preparePageMutation(ctx.engine, row, ctx.config ?? loadConfig() ?? { engine: ctx.engine.kind });
+    let fallbackConfig: ReturnType<typeof loadConfig> = ctx.config ?? null;
+    if (!fallbackConfig) {
+      try { fallbackConfig = loadConfig(); } catch { /* silent-read-ok: mounted brain falls back to engine kind when host config.json is unreadable */ }
+    }
+    const mutation = await preparePageMutation(ctx.engine, row, fallbackConfig ?? { engine: ctx.engine.kind });
     if (mutation.noop !== true) return false;
     const file = row.worktree_id ? mutation.file : undefined;
     const sourcePath = file ? scannerSourcePath(file.root, file.path, await scannerSlugRootMode(ctx.engine, admission.sourceId, file.root)) : null;

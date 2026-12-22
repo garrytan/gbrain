@@ -64,7 +64,7 @@ export function readGeneratedPages(engine: BrainEngine, list: SearchResult[]): P
 }
 
 export async function applyGeneratedDemotion(engine: BrainEngine, list: SearchResult[], query: string,
-  scope: { sourceId?: string; sourceIds?: string[]; excludePrivate?: boolean }, generatedRead = readGeneratedPages(engine, list)): Promise<void> {
+  scope: { sourceId?: string; sourceIds?: string[]; excludePrivate?: boolean; beforeDate?: string; beforeDateInclusive?: boolean }, generatedRead = readGeneratedPages(engine, list)): Promise<void> {
   try {
     const ids = pageIds(list);
     const generated = await generatedRead;
@@ -78,7 +78,16 @@ export async function applyGeneratedDemotion(engine: BrainEngine, list: SearchRe
     if (!entity) return;
     const targetIds = await engine.livePageIdsAt(entity.pages);
     if (!targetIds.length) return;
-    const linking = new Set(await engine.pagesLinkingTo(ids, targetIds));
+    const linkPolicy = scope.beforeDate
+      ? {
+          beforeDate: scope.beforeDate,
+          beforeDateInclusive: scope.beforeDateInclusive,
+          ...(scope.sourceId ? { sourceId: scope.sourceId } : {}),
+          ...(scope.sourceIds ? { sourceIds: scope.sourceIds } : {}),
+          ...(scope.excludePrivate ? { excludePrivate: true } : {}),
+        }
+      : undefined;
+    const linking = new Set(await engine.pagesLinkingTo(ids, targetIds, linkPolicy));
     const primaryPresent = list.some(r => !generatedIds.has(r.page_id) && (targetIds.includes(r.page_id) || linking.has(r.page_id)));
     if (!primaryPresent) return;
     for (const r of list) {

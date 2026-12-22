@@ -93,6 +93,8 @@ export interface ExtractTakesFromPagesOpts {
    * 0 disables the cap.
    */
   budgetUsd?: number;
+  /** Cooperative abort signal (forwarded to chat calls and checked per page). */
+  signal?: AbortSignal;
   /** Progress hook called per page. */
   onProgress?: (done: number, total: number, claims: number) => void;
 }
@@ -197,6 +199,43 @@ export function parseClaimsJson(raw: string): Array<{ claim: string; kind: TakeK
   }
 }
 
+async function classifyPageClaims(opts: {
+  model: string;
+  slug: string;
+  type: string;
+  text: string;
+  signal?: AbortSignal;
+}): Promise<
+  | { status: 'aborted' }
+  | { status: 'error'; reason: string }
+  | { status: 'ok'; claims: Array<{ claim: string; kind: TakeKind; weight: number }> }
+> {
+  if (opts.signal?.aborted) return { status: 'aborted' };
+  let response: { text: string };
+  try {
+    response = await chat({
+      model: opts.model,
+      system: CLASSIFIER_SYSTEM,
+      messages: [
+        {
+          role: 'user',
+          content: `<page slug="${opts.slug}" type="${opts.type}">\n${opts.text}\n</page>`,
+        },
+      ],
+      maxTokens: 2000,
+      ...(opts.signal ? { abortSignal: opts.signal } : {}),
+    });
+  } catch (err) {
+    if (opts.signal?.aborted) return { status: 'aborted' };
+    const code = (err as { code?: unknown; status?: unknown } | null)?.code
+      ?? (err as { status?: unknown } | null)?.status
+      ?? (err instanceof Error ? err.name : 'unknown');
+    return { status: 'error', reason: `llm_error:${String(code)}` };
+  }
+  if (opts.signal?.aborted) return { status: 'aborted' };
+  return { status: 'ok', claims: parseClaimsJson(response.text) };
+}
+
 export async function extractTakesFromPages(
   engine: BrainEngine,
   opts: ExtractTakesFromPagesOpts,
@@ -221,6 +260,16 @@ export async function extractTakesFromPages(
       claims_extracted: 0,
       consent_gate_blocked: false,
       llm_unavailable: true,
+      ...emptyTail,
+    };
+  }
+
+  if (opts.signal?.aborted) {
+    return {
+      pages_scanned: 0,
+      claims_extracted: 0,
+      consent_gate_blocked: false,
+      llm_unavailable: false,
       ...emptyTail,
     };
   }
@@ -280,6 +329,7 @@ export async function extractTakesFromPages(
   let pagesSkipped = 0;
   let mirrorWarnings = 0;
   let budgetExhausted = false;
+  let stoppedMidPage = false;
   let duplicatesSkipped = 0;
   const skipped: Array<{ slug: string; reason: string }> = [];
   const model = opts.model || getChatModel();
@@ -299,6 +349,7 @@ export async function extractTakesFromPages(
   };
 
   for (const page of pages) {
+    if (opts.signal?.aborted) break;
     pagesScanned++;
     opts.onProgress?.(pagesScanned, pages.length, claimsExtracted);
 
@@ -355,35 +406,22 @@ export async function extractTakesFromPages(
       break;
     }
 
-    let response: { text: string };
-    try {
-      response = await chat({
-        // #2997 — default to the configured chat model (file-plane gateway
-        // config, same idiom as enrich.ts) instead of hardcoded cloud Haiku.
-        // On OAuth/local-only installs the hardcoded model made every takes
-        // extraction die with llm_unavailable despite a working chat_model.
-        model,
-        system: CLASSIFIER_SYSTEM,
-        messages: [
-          {
-            role: 'user',
-            content: `<page slug="${page.slug}" type="${page.type}">\n${text}\n</page>`,
-          },
-        ],
-        maxTokens: 2000,
-      });
-    } catch (err) {
-      // Skip pages whose chat call fails (rate limit, content filter, auth,
-      // transient error) with the reason, so an outage is distinguishable
-      // from "nothing to extract". Per-page progress continues.
-      const code = (err as { code?: unknown; status?: unknown } | null)?.code
-        ?? (err as { status?: unknown } | null)?.status
-        ?? (err instanceof Error ? err.name : 'unknown');
-      skipPage(page.slug, `llm_error:${String(code)}`);
+    const classified = await classifyPageClaims({
+      model,
+      slug: page.slug,
+      type: page.type,
+      text,
+      signal: opts.signal,
+    });
+    if (classified.status === 'aborted') {
+      stoppedMidPage = true;
+      break;
+    }
+    if (classified.status === 'error') {
+      skipPage(page.slug, classified.reason);
       continue;
     }
-
-    const claims = parseClaimsJson(response.text);
+    const claims = classified.claims;
     if (claims.length === 0) continue;
 
     if (dryRun) {
@@ -430,8 +468,16 @@ export async function extractTakesFromPages(
           weight: c.weight,
           source: 'cli:takes-bootstrap-from-pages',
         }));
+      if (opts.signal?.aborted) {
+        stoppedMidPage = true;
+        break;
+      }
       if (fromDatabase) {
         const body = await materializeTakeResolutions(engine, managedSnapshot!.page.id, duplicateBody);
+        if (opts.signal?.aborted) {
+          stoppedMidPage = true;
+          break;
+        }
         const composed = appendTakesToPageBody(body, rows);
         const { operations } = await import('./operations.ts');
         const putPage = operations.filter(operation => !operation.localOnly).find(operation => operation.name === 'put_page');
@@ -471,8 +517,8 @@ export async function extractTakesFromPages(
     }
   }
 
-  // Every page the loop entered is finished except the one a budget stop broke on.
-  const finished = budgetExhausted ? pagesScanned - 1 : pagesScanned;
+  // Every page the loop entered is finished except one a budget or abort stop broke on.
+  const finished = budgetExhausted || stoppedMidPage ? pagesScanned - 1 : pagesScanned;
   return {
     pages_scanned: pagesScanned,
     claims_extracted: claimsExtracted,

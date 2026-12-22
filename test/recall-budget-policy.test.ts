@@ -104,7 +104,7 @@ test.each(['warn', 'reject'])('explicit recall source narrows both arms within g
     const body = JSON.parse((result.content[0] as { text: string }).text);
     const expected = (source ? [source] : ['default', 'peer']).map(id => `Telescope evidence from ${id}.`).sort();
     expect(body.facts.map((row: any) => row.fact).sort()).toEqual(expected);
-    expect(body.results.map((row: any) => row.chunk).sort()).toEqual(expected);
+    expect(body.results.map((row: any) => row.chunk).sort()).toEqual(expected.map(t => `[observed unknown]\n${t}`));
   }
   for (const source of ['denied', 'missing']) {
     const result = await dispatchToolCall(engine, 'recall', { source_id: source }, options);
@@ -312,7 +312,7 @@ describe('recall opt-in query-first budget packing', () => {
     await fact('Example prefers tea.', { entity_slug: 'people/example' });
     await fact('Unrelated fact.', { entity_slug: 'people/other-example' });
     await page('notes/tea-logistics', 'Tea logistics', 'Tea logistics discusses warehouse shelving. This note has no personal preference evidence.');
-    const params = { query: 'tea logistics', entity: 'people/example', budget_tokens: 27 };
+    const params = { query: 'tea logistics', entity: 'people/example', budget_tokens: 32 };
     const legacy = await recall(params);
     expect(legacy.facts.map((f: any) => f.fact)).toEqual(['Example prefers tea.']);
     const candidate = await recall({ ...params, budget_policy: 'query_first' });

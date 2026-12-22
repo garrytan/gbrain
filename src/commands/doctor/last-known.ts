@@ -17,6 +17,7 @@
  * writes these rows; writing is best-effort and never fails the run.
  */
 import type { BrainEngine } from '../../core/engine.ts';
+import { isReadOnlyEngine } from '../../core/read-only-state.ts';
 import type { Check } from '../doctor.ts';
 import type { DoctorContext, DoctorEntry } from './context.ts';
 
@@ -77,6 +78,7 @@ export async function readLastKnown(engine: BrainEngine): Promise<Map<string, La
 
 /** Store the entries this run finished (best-effort: a read-only role or an old schema just keeps the previous results). */
 export async function writeLastKnown(engine: BrainEngine, outcomes: readonly EntryOutcome[], now = Date.now()): Promise<void> {
+  if (isReadOnlyEngine(engine)) return;
   const rows = outcomes.filter(o => o.state === 'done').map(o => ({ entry: o.entry.name,
     value: { checks: o.checks.filter(c => c.details?.last_known === undefined), measured_at: new Date(now).toISOString(), elapsed_ms: o.elapsed_ms,
       emits: [...o.entry.emits] } satisfies LastKnownEntry }));

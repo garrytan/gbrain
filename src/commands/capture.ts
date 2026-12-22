@@ -36,7 +36,8 @@ import { isDocumentConversionError, parseZipMaxRatioConfig, readOptionalEngineCo
 import { readStdinPayload } from '../core/stdin-read.ts';
 import { resolve } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
-import { loadConfig, isThinClient } from '../core/config.ts';
+import { isThinClient } from '../core/config.ts';
+import { tryLoadConfig } from '../cli/safe-config.ts';
 import { resolveCallerPath } from '../core/caller-path.ts';
 import { callRemoteTool, unpackToolResult, RemoteMcpError } from '../core/mcp-client.ts';
 import { computeContentHash } from '../core/ingestion/types.ts';
@@ -303,7 +304,7 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
   // source_id / federated_read) determines source scope. Reject early with
   // a clear error pointing at the right fix; matches CV6 trust posture
   // (server owns the source scope, client cannot override per-call).
-  const cfg = loadConfig();
+  const cfg = tryLoadConfig();
   if (parsed.source && isThinClient(cfg)) {
     console.error(`gbrain capture: --source is not supported on thin-client installs.`);
     console.error(`Server-side OAuth client registration determines source scope.`);
@@ -492,9 +493,14 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
         if (!captureOp) throw opError('unavailable', 'The capture operation is missing; upgrade this installation.',
           'This gbrain build has no capture operation. Check for an update and, with the user\'s go-ahead, run gbrain upgrade, then capture again.',
           { fix: { argv: ['gbrain', 'check-update', '--json'], consent: [], actor: 'agent', why: 'Reports whether a newer gbrain is available, read-only.', requires_exclusive: false } });
+        const enforced = process.env.GBRAIN_ENFORCED_MEMBER !== undefined;
+        const localSourceImplicit = resolved.tier !== 'flag' && resolved.tier !== 'env' && resolved.tier !== 'dotfile';
+        const localSourceFromCheckout = resolved.tier === 'local_path';
         const ctx: OperationContext = {
           engine, config: cfg ?? { engine: 'pglite' }, sourceId: resolvedSourceId,
           remote: false, dryRun: false, writeWaitMs: currentCliWriteWait().waitMs,
+          ...(!enforced && localSourceImplicit ? { localSourceImplicit: true } : {}),
+          ...(!enforced && localSourceFromCheckout ? { localSourceFromCheckout: true } : {}),
           logger: {
             info: (message: string) => process.stderr.write(`[capture] ${message}\n`),
             warn: (message: string) => process.stderr.write(`[capture] WARN: ${message}\n`),

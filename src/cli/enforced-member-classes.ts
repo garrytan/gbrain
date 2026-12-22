@@ -34,6 +34,7 @@ const WRITE_OPS = [
 
 /** Operations the mode refuses: admin and local-only surfaces, label and batch writes, and reads without a leak test. */
 const REFUSED_OPS = [
+  'episode_query',
   // reads not yet covered by a no-trace test (each can move to READ_OPS with one)
   'assemble_evidence', 'check_claims', 'chronicle_day', 'chronicle_last_seen', 'chronicle_on_this_day', 'chronicle_since', 'context_pack',
   'delta', 'entity_identity_list', 'known_names', 'extraction_pending', 'fetch', 'find_contradictions', 'find_conflicts', 'entity_timeline', 'find_trajectory',
@@ -51,9 +52,9 @@ const REFUSED_OPS = [
   'advisor', 'code_blast', 'code_callees', 'code_callers', 'code_def', 'code_flow', 'code_refs', 'find_anomalies',
   'find_experts', 'find_orphans', 'get_recent_salience', 'sources_list', 'sources_resolve_path', 'sources_status', 'think',
   'capture', 'list_page_purges', 'list_watches', 'purge_fact', 'unpurge_page', 'unwatch', 'watch_job', 'watch_write_request', 'watch_cron', 'accept_wakeshift_terms', 'connectors_status',
-  'get_recent_transcripts', 'sources_inspect', 'sources_add', 'sources_remove', 'connector_sync',
+  'get_recent_transcripts', 'correct_explain', 'sources_inspect', 'sources_add', 'sources_remove', 'connector_sync',
   'code_traversal_cache_clear', 'migrate_embeddings', 'purge_deleted_pages', 'sync_brain',
-  'policy_check', 'agent_policy', 'policy_snapshot', 'capabilities', 'log_action', 'ledger', 'get_action', 'ledger_entries', 'policy_reserve',
+  'policy_check', 'agent_policy', 'policy_snapshot', 'capabilities', 'log_action', 'ledger', 'get_action', 'ledger_entries', 'policy_reserve', 'task_context', 'action_propose',
   'onboarding_status', 'onboarding_off', 'propose_jobs', 'propose_decide',
   // writes outside the checked set: batch, upload, label, history, fact and queue writes
   'abort_page_upload', 'begin_page_upload', 'commit_page_upload', 'get_page_upload', 'upload_page_part', 'put_pages',
@@ -104,6 +105,7 @@ export const CLI_COMMAND_CLASSES: Readonly<Record<string, EnforcedClass | Enforc
   sources: { default: 'refused', sub: { refresh: 'allowed' } },
   git: { default: 'refused', sub: { 'commit-push': 'write' } },
   works: 'refused',
+  episodes: 'refused',
   recall: 'read',
   hook: 'silent',
   doctor: 'allowed',

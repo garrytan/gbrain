@@ -31,6 +31,7 @@ import {
 import type { SyncResult } from '../sync.ts';
 import { trackedSlugIndex, activeSlugsBySourcePath } from './rename-reconcile.ts';
 import type { TrackedSlugIndex } from './rename-reconcile.ts';
+import { classifyClassicFile } from '../../core/classic-file-holds.ts';
 import { clearLegacyHold, holdRefusedImport, holdRenameDestination, noteScreenedImport, recordLegacyHold, type LegacyHolds } from './holds.ts';
 import { classifyItemFailure } from '../../core/item-failure.ts';
 import { partial, noteTypeWarning, markCompleted } from './sync-run.ts';
@@ -249,9 +250,15 @@ async function applyRename(
     progress.tick(1, newSlug);
     return undefined;
   }
-  // #5988 (E13): a destination the import would refuse is screened before the
-  // old page's slug or origin moves; it is held and the old page stays whole.
-  if (isPathSafe(filePath, gitContextRoot) && await holdRenameDestination(engine, holds, { from, to, filePath, oldSlug, activePack: syncActivePack })) {
+  const classicDest = holds?.active ? classifyClassicFile(syncImportRoot, to, gitContextRoot) : null;
+  // #5988 (E13) / #13029: a destination the import would refuse (content refusal,
+  // sparse skip-worktree, symlink, symlinked ancestor, non-regular, or unreadable)
+  // is screened before the old page's slug or origin moves; it is held with its
+  // pending rename origin and revision guard intact, and the old page stays whole.
+  if (await holdRenameDestination(engine, holds, {
+    from, to, filePath, oldSlug, activePack: syncActivePack,
+    classicDest, isPathSafe: isPathSafe(filePath, gitContextRoot),
+  })) {
     await markCompleted(run, to);
     progress.tick(1, newSlug);
     return undefined;

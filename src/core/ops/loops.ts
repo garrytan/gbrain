@@ -23,6 +23,7 @@ import { opError, type Operation, type OperationContext, type OperationError } f
 import type { Action, Notice } from '../agent-output.ts';
 import { hostFix, invalidParam, opTransport, paramUse, readFix } from './op-fix.ts';
 import { resolveRequestedScope, sourceScopeOpts } from './context.ts';
+import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
 import { validateSourceId } from '../utils.ts';
 import { isGmailHoldKey } from '../google/types.ts';
 import { closedLoopWithActiveFact, retireLoopFact } from '../persistence/loop-fact-retirement.ts';
@@ -461,7 +462,7 @@ const open_loops: Operation = {
   scope: 'read',
   annotations: { readOnlyHint: true },
   handler: async (ctx, p) => {
-    const trusted = ctx.remote === false;
+    const trusted = !appliesRemoteReadPolicy(ctx.remote);
     const nowMs = p.as_of === undefined ? Date.now() : parseAsOfTimestamp(p.as_of);
     if (nowMs === null) {
       throw invalidParam(ctx, 'open_loops', 'as_of', `open_loops: as_of must be an ISO 8601 timestamp, got ${JSON.stringify(p.as_of)}`,
@@ -488,7 +489,7 @@ const open_loops: Operation = {
     // derive from private email — so a remote source_id must sit inside the
     // caller's grant, scalar or federated.
     if (!trusted && typeof p.source_id === 'string') {
-      const allowed = ctx.auth?.allowedSources;
+      const allowed = ctx.auth?.allowedSources ?? (ctx.remote === false ? ctx.localFederatedSourceIds : undefined);
       const inGrant =
         (allowed && allowed.length > 0 && allowed.includes(p.source_id)) ||
         (!(allowed && allowed.length > 0) && ctx.sourceId === p.source_id);

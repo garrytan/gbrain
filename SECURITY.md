@@ -175,8 +175,9 @@ for their own subtree. This costs nothing when the working directory has no
   `GBRAIN_ALLOW_SHELL_JOBS`, `GBRAIN_ALLOW_PRIVATE_REMOTES`,
   `GBRAIN_ALLOW_UNVERIFIED_REMOTE`, `GBRAIN_GIT_ALLOW_FILE_TRANSPORT`,
   `GBRAIN_ALLOW_MASS_RECONCILE`, `GBRAIN_ALLOW_DEFAULT_WRITE`,
-  `GBRAIN_NO_SANITY`, `GBRAIN_REMOTE_PRIVATE_PAGES`, and the stdio MCP tool
-  surface `GBRAIN_SURFACE`.
+  `GBRAIN_NO_SANITY`, `GBRAIN_REMOTE_PRIVATE_PAGES`, the dedicated relay grant
+  admin token `GBRAIN_ADMIN_TOKEN` (also rejected on `/mcp` and OAuth endpoints),
+  and the stdio MCP tool surface `GBRAIN_SURFACE`.
 - The variable families through which a checkout could hijack the programs
   gbrain spawns rather than gbrain itself (`CWD_DOTENV_PROTECTED_PREFIXES`,
   `CWD_DOTENV_PROTECTED_TOOLCHAIN_KEYS`): the `LD_*`/`DYLD_*` dynamic-loader
@@ -248,7 +249,11 @@ assigns this gbrain-specific key; your own setting belongs in your shell or in
 - *Server deployments.* `GBRAIN_ADMIN_BOOTSTRAP_TOKEN`, `GBRAIN_HTTP_CORS_ORIGIN`
   and `GBRAIN_HTTP_TRUST_PROXY` are deliberately not on the list so documented
   container deployments that co-locate them keep working — launch
-  `gbrain serve --http` from a directory you control.
+  `gbrain serve --http` from a directory you control. `GBRAIN_ADMIN_TOKEN` IS
+  quarantined from cwd `.env` (supply it from your shell or `~/.gbrain/.env`),
+  is rejected on `/mcp` and OAuth endpoints, and cookie-authenticated mutations
+  on `/admin/grants*` and `/admin/handoff*` enforce same-origin CSRF checks
+  (`Origin`/`Sec-Fetch-Site` and `application/json`).
 - *Compiled binaries included.* The check and the sanitized re-run behave
   identically in `bun run src/cli.ts` and in the compiled `gbrain` binary.
 

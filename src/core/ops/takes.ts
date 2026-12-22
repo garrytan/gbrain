@@ -13,12 +13,13 @@ import { MERGE_PRECONDITION_PARAMS, WRITE_REQUEST_PARAM } from '../persistence/p
 import { opError, type Operation, type OperationContext } from './contract.ts';
 import { MIN_TRUST_PARAM, resolveReadEligibility } from '../eligibility/policy.ts';
 import { stampRowTrust } from '../eligibility/stamp.ts';
+import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
 import { fenceTranscriptText, quotesTier, unquoteTranscriptText } from '../search/transcript-quote.ts';
 import { opTransport, paramUse } from './op-fix.ts';
 import {
+  localFederatedScope,
   readPolicyOpts,
   readHolders,
-  sourceScopeOpts,
   thinkSourceScopeOpts,
   enforceClientSlugFence,
   validatePageSlug,
@@ -65,7 +66,7 @@ export async function takesHiddenFromResult(ctx: OperationContext, op: string, r
 
 /** GST-687: a remote reader gets a claim below the owner's tier (an agent's take, an ingested one) quoted as its page's, with its free-text sources. */
 function quoteTakes<T extends { claim: string; page_slug: string; trust_tier: string; source?: string | null; resolved_source?: string | null }>(ctx: OperationContext, rows: T[]): Array<T | (T & { quoted: 'transcript' })> {
-  if (ctx.remote === false) return rows;
+  if (!appliesRemoteReadPolicy(ctx.remote)) return rows;
   return rows.map(r => {
     if (!quotesTier(r.trust_tier)) return r;
     const fence = (text: string) => fenceTranscriptText(text, r.page_slug);
@@ -104,8 +105,8 @@ const takes_list: Operation = {
   handler: async (ctx, p) => {
     const eligibility = await resolveReadEligibility(ctx, { minTrust: p.min_trust });
     const rows = await ctx.engine.listTakes({
-      // #2200-class: honor federated/source scope (via the take's page.source_id).
-      ...await readPolicyOpts(ctx),
+      // #2200-class / #12126: honor federated/source scope (via the take's page.source_id).
+      ...await readPolicyOpts(ctx, localFederatedScope(ctx)),
       page_slug: p.page_slug as string | undefined,
       holder: p.holder as string | undefined,
       kind: p.kind as never,
@@ -139,7 +140,7 @@ const takes_search: Operation = {
   handler: async (ctx, p) => {
     const eligibility = await resolveReadEligibility(ctx, { minTrust: p.min_trust });
     const hits = await ctx.engine.searchTakes(p.query as string, {
-      ...await readPolicyOpts(ctx),
+      ...await readPolicyOpts(ctx, localFederatedScope(ctx)),
       limit: p.limit as number | undefined,
       takesHoldersAllowList: readHolders(ctx),
       eligibility,
@@ -186,16 +187,18 @@ const takes_scorecard: Operation = {
     if (p.min_n !== undefined && !(Number.isSafeInteger(p.min_n) && (p.min_n as number) >= 1)) {
       throw opError('invalid_params', 'takes_scorecard: min_n must be a positive integer.', 'Pass min_n as a whole number, e.g. 10.');
     }
+    const policy = await readPolicyOpts(ctx);
+    const holders = policy.takesHoldersAllowList;
     const card = await ctx.engine.getScorecard(
       {
-        ...await readPolicyOpts(ctx),
+        ...policy,
         holder: p.holder as string | undefined,
         domainPrefix: p.domain_prefix as string | undefined,
         ...(typeof p.domain_prefix === 'string' ? alsoPrefixes('domainPrefixAlso', p.domain_prefix) : {}),
         since: p.since as string | undefined,
         until: p.until as string | undefined,
       },
-      readHolders(ctx),
+      holders,
     );
     // [OV8/EV5] Resolver-provenance visibility: remote resolutions are
     // server-stamped resolved_by='mcp:<client>' (takes_resolve below), and
@@ -206,10 +209,10 @@ const takes_scorecard: Operation = {
     const base = { ...card, mcp_resolved: await countMcpResolved(ctx) };
     if (!grouped) return base;
     const { readScorecardGroups } = await import('../forecast-journal.ts');
-    const scope = sourceScopeOpts(ctx);
     const query = {
-      ...(scope.sourceIds?.length ? { sourceIds: scope.sourceIds } : scope.sourceId ? { sourceId: scope.sourceId } : {}),
-      ...(p.holder ? { holder: p.holder as string } : {}), ...(p.domain_prefix ? { about: p.domain_prefix as string } : {}),
+      sourceIds: policy.sourceIds, sourceId: policy.sourceId, excludePrivate: policy.excludePrivate,
+      holders, holder: p.holder as string | undefined,
+      ...(p.domain_prefix ? { about: p.domain_prefix as string } : {}),
       ...(p.since ? { since: p.since as string } : {}), ...(p.until ? { until: p.until as string } : {}),
     };
     const { groups, totals } = await readScorecardGroups(ctx.engine, {
@@ -346,9 +349,10 @@ const think: Operation = {
   mutating: true,
   handler: async (ctx, p) => {
     const remote = ctx.remote ?? true;
-    // Codex P1 #7 + privacy: remote callers cannot persist via MCP.
-    const safeSave = remote ? false : Boolean(p.save);
-    const safeTake = remote ? false : Boolean(p.take);
+    const remoteRead = appliesRemoteReadPolicy(ctx.remote);
+    // Codex P1 #7 + privacy: remote and --as preview callers cannot persist.
+    const safeSave = remoteRead ? false : Boolean(p.save);
+    const safeTake = remoteRead ? false : Boolean(p.take);
     // v0.40.2.0: thread source-scope scalars + remote flag for trajectory
     // injection. `sourceScopeOpts(ctx)` returns the federated array (when
     // present) OR the scalar; we pass both through to runThink which
@@ -363,7 +367,7 @@ const think: Operation = {
       // #3734: MCP think must populate the question vector for takes retrieval.
       embedQuestion: (q) => embedQueryWithPrefix(ctx.engine, q),
       anchor: p.anchor ? String(p.anchor) : undefined,
-      rounds: remote ? 1 : typeof p.rounds === 'number' ? (p.rounds as number) : undefined,
+      rounds: remoteRead ? 1 : typeof p.rounds === 'number' ? (p.rounds as number) : undefined,
       save: safeSave,
       take: safeTake,
       model: thinkModel.model,
@@ -376,7 +380,7 @@ const think: Operation = {
       takesHoldersAllowList: readHolders(ctx),
       ...thinkScope,
       excludePrivate: (await readPolicyOpts(ctx)).excludePrivate,
-      remote: ctx.remote !== false, // fail-closed: anything not strictly false is untrusted (CLAUDE.md invariant)
+      remote: remoteRead, // fail-closed: anything not strictly trusted local is untrusted (CLAUDE.md invariant)
     }).catch((e: unknown) => { throw thinkModelError(ctx, e); });
     result.answer = result.answer.replace(' or pass `client`', ' on the brain host');
     // A6: the fallback cause is a provider error line, host posture an HTTP caller is never told.
@@ -440,7 +444,7 @@ const think: Operation = {
       result.warnings.push(`MODEL_OVERRIDE_IGNORED:${thinkModel.ignored}`);
       ctx.emitNotice?.(modelOverrideIgnoredNotice(thinkModel.ignored));
     }
-    if (remote && (Boolean(p.save) || Boolean(p.take))) ctx.emitNotice?.(thinkNotSavedNotice());
+    if (remoteRead && (Boolean(p.save) || Boolean(p.take))) ctx.emitNotice?.(thinkNotSavedNotice());
     const { recordThinkAnswer, feedbackMetaFields } = await import('../feedback/record.ts');
     const feedbackMeta = feedbackMetaFields(await recordThinkAnswer(ctx, 'think', result));
     const evidence = result.taint_refs && [...result.taint_refs, ...(result.room_extra ?? [])];
@@ -455,7 +459,7 @@ const think: Operation = {
       saved_slug: savedSlug || null,
       evidence_inserted: evidenceInserted,
       take_row: takeRow,
-      remote_persisted_blocked: remote && (Boolean(p.save) || Boolean(p.take)),
+      remote_persisted_blocked: remoteRead && (Boolean(p.save) || Boolean(p.take)),
     }, evidence);
   },
   // hidden: 'think' is in CLI_ONLY (src/cli.ts) — the richer runThinkCli

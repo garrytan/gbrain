@@ -334,7 +334,7 @@ async function writePassHolds(engine: BrainEngine, level: ShadowLevel, input: Pa
     const identity = r.cls === 'spelling' ? 'spelling' as const : entry.ambiguousOrigin?.kind === 'several_tombstones' ? 'several_tombstones' as const : null;
     if (identity) {
       if (state.originHeld.has(entry.path)) { settleAs(entry, { cls: 'held', settled: true, action: 'none', classAction: 'repair' }); continue; }
-      const others = identity === 'spelling' ? ((spellings ??= spellingGroups(level)).get(spellingKey(sourcePath)) ?? []).filter(other => other !== sourcePath) : [];
+      const others = identity === 'spelling' ? ((spellings ??= spellingGroups(level)).get(spellingGroupKey(entry, sourcePath)) ?? []).filter(other => other !== sourcePath) : [];
       pending.push(identity === 'spelling'
         ? { entry, code: 'page_identity_changed', kind: 'page_identity_changed', slug: entry.slug ?? resolveSlugForPath(sourcePath) ?? null, meta: { reason: 'spelling', identity_paths: others },
           message: `${path} and ${others.join(', ') || 'another file'} differ only by letter case or separator, which another platform treats as one file, so sync held them instead of guessing which is the page's; the rest of the source synced.` }
@@ -395,11 +395,20 @@ export async function holdPassIdentities(engine: BrainEngine, level: ShadowLevel
 type PendingHold = { entry: ShadowPath; code: GitHoldCode; message: string; slug: string | null; meta: Partial<GitHoldMeta>; kind: keyof PassApplyState['holds']; pageId?: number | null };
 const spellingKey = (sourcePath: string) => sourcePath.replaceAll('\\', '/').toLowerCase();
 /** The level's spelling twins by their folded spelling (only built when a round has one). */
+function spellingGroupKey(entry: ShadowPath, sourcePath: string): string {
+  const slug = entry.state.page?.live && entry.slug ? entry.slug : resolveSlugForPath(sourcePath);
+  return `${spellingKey(sourcePath)}\0${slug ?? ''}`;
+}
 function spellingGroups(level: ShadowLevel): Map<string, string[]> {
+  const keys = new Set<string>();
+  for (const entry of level.paths) if (entry.result.cls === 'spelling') keys.add(spellingGroupKey(entry, passEntryPaths(level, entry.path).sourcePath));
   const groups = new Map<string, string[]>();
-  for (const entry of level.paths) if (entry.result.cls === 'spelling') {
+  if (!keys.size) return groups;
+  for (const entry of level.paths) {
     const { sourcePath } = passEntryPaths(level, entry.path);
-    groups.set(spellingKey(sourcePath), [...groups.get(spellingKey(sourcePath)) ?? [], sourcePath]);
+    if (entry.state.level === null && !(entry.state.page?.live && sourcePath.includes('\\'))) continue;
+    const key = spellingGroupKey(entry, sourcePath);
+    if (keys.has(key)) groups.set(key, [...groups.get(key) ?? [], sourcePath]);
   }
   return groups;
 }

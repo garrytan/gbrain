@@ -2,7 +2,7 @@
 import { assertSourceFilesystemActive } from '../../core/minions/source-filesystem.ts';
 import { currentJobSignal } from '../../core/minions/submission-authority.ts';
 import { currentCompanyBrainSync, softDeleteSyncPages } from '../../core/company-brain/profile.ts';
-import { relative } from 'path';
+import { relative, sep } from 'path';
 import type { BrainEngine } from '../../core/engine.ts';
 import { DELETE_BATCH_SIZE } from '../../core/engine-constants.ts';
 import { collectSyncableFiles } from '../import.ts';
@@ -43,16 +43,20 @@ import {
 import { buildPartialResult } from '../../core/sync-lock.ts';
 import { noteCommittedProgress } from '../../core/forward-progress.ts';
 import {
+  MASS_RECONCILE_MIN_PAGES,
   MASS_RECONCILE_RATIO,
   planReconcileDeletes,
   listEverCommittedPaths,
+  listSkipWorktreePaths,
   massReconcileAllowed,
   readSyncDeleteCaps,
   syncDeleteTrip,
   syncDeleteTripText,
 } from '../../core/sync-reconcile.ts';
+import { formatUncheckableWarning, isPrunedUnreadableDir, isSubtreeExcludedDir, matchUnreadableDir, probeUncheckablePath, type UncheckablePath } from './uncheckable.ts';
 import type { SyncOpts, SyncResult } from '../sync.ts';
-import { heldRenameOrigins, holdRefusedImport, moveHeldRenames, noteScreenedImport, settleFullSyncHolds, wouldHoldFields, type LegacyHolds } from './holds.ts';
+import { classifyPreservedSourcePath } from '../../core/classic-file-holds.ts';
+import { heldRenameOrigins, holdClassicFile, holdRefusedImport, moveHeldRenames, noteScreenedImport, settleFullSyncHolds, wouldHoldFields, type LegacyHolds } from './holds.ts';
 import { sweepOrphanedRenameSentinels } from './rename-reconcile.ts';
 import { classifyItemFailure } from '../../core/item-failure.ts';
 import { fileHistory, scanClassicReasons, withReasonNotices } from './reasons.ts';
@@ -119,12 +123,13 @@ export async function performFullSync(
   const _fullImportT0 = Date.now();
   serr(`[gbrain phase] sync.fullsync.import start strategy=${opts.strategy ?? 'markdown'}`);
   opts.onProgress?.({ phase: 'full_import' });
-  await moveHeldRenames(engine, holds, holdRoot);
+  await moveHeldRenames(engine, holds, holdRoot, gitContextRoot);
   // GBRA-217: a re-import of a source that already has pages reads its reasons from the whole history (a first sync creates
   // every page, so it archives no snapshot to annotate and runs no scan).
   const [known] = await engine.executeRaw<{ any: boolean }>('SELECT EXISTS (SELECT 1 FROM pages WHERE source_id = $1) AS any', [opts.sourceId ?? 'default']);
   const reasons = await scanClassicReasons(engine, { sourceId: opts.sourceId, company, anchorPath, gitRoot: gitContextRoot, from: null, to: headCommit,
     imports: known?.any === true ? 1 : 0 });
+  const importUnreadable: UncheckablePath[] = [];
   let result: import('../import.ts').RunImportResult;
   try {
     result = await runImport(engine, importArgs, {
@@ -137,6 +142,15 @@ export async function performFullSync(
       includeHidden: opts.includeHidden,
       includeGitignored: opts.includeGitignored,
       slugRoot,
+      onUnreadable: (entry) => {
+        if (entry.isDir === true && isPrunedUnreadableDir(entry.path, opts.includeHidden)) return;
+        const excludedDir = opts.exclude?.length
+          ? (entry.isDir === true
+            ? isSubtreeExcludedDir(entry.path, p => matchesAnyGlob(p, opts.exclude!))
+            : matchesAnyGlob(entry.path, opts.exclude))
+          : false;
+        if (!excludedDir) importUnreadable.push(entry);
+      },
       // issue #1939: performFullSync owns the failure ledger + bookmark via the
       // shared gate below; don't let runImport double-record or write its own.
       managedBookmark: true,
@@ -161,7 +175,7 @@ export async function performFullSync(
     return buildPartialResult({
       fromCommit: await readSyncAnchor(engine, opts.sourceId, 'last_commit'), toCommit: headCommit,
       filesImported: partial.imported, pagesAffected: [], chunksCreated: partial.chunksCreated,
-      added: partial.imported, modified: 0, deleted: 0, renamed: 0, reason: 'timeout',
+      added: partial.total ?? partial.imported, modified: 0, deleted: 0, renamed: 0, reason: 'timeout',
     });
   }
   serr(
@@ -177,15 +191,35 @@ export async function performFullSync(
   // failures still climb their attempts.
   const fullSourceId = opts.sourceId ?? DEFAULT_SOURCE_ID;
   const fullFailureSet = new Set(result.failures.map(f => f.path));
+  const holdScopePrefix = holdRoot !== syncScopeRoot ? relative(holdRoot, syncScopeRoot).replace(/\\/g, '/') : '';
+  const holdUnreadable: UncheckablePath[] = holdScopePrefix
+    ? importUnreadable.map(u => ({ ...u, path: `${holdScopePrefix}/${u.path}` }))
+    : importUnreadable;
   if (holds?.existing.size || holds?.retryPaths.size) {
     const walked = new Set(collectSyncableFiles(syncScopeRoot, { strategy: opts.strategy ?? 'markdown', includeGitignored: opts.includeGitignored,
-      includeHidden: opts.includeHidden, metafilePages }).map(abs => relative(holdRoot, abs)));
-    await settleFullSyncHolds(engine, holds, { root: holdRoot, walked, failed: fullFailureSet });
+      includeHidden: opts.includeHidden, metafilePages }).map(abs => {
+      const rel = relative(holdRoot, abs);
+      return sep === '\\' ? rel.replace(/\\/g, '/') : rel;
+    }));
+    await settleFullSyncHolds(engine, holds, { root: holdRoot, gitRoot: gitContextRoot, walked, failed: fullFailureSet, unreadableDirs: holdUnreadable });
   }
+  const importUnreadableSet = new Set(holdUnreadable.map(u => u.path));
+  const isUnreadableImportPath = (p: string): boolean =>
+    importUnreadableSet.has(p) || matchUnreadableDir(p, holdUnreadable) !== null;
   const fullSucceeded = loadSyncFailures()
-    .filter(e => e.source_id === fullSourceId && isSkippablePath(e.path) && !fullFailureSet.has(e.path))
+    .filter(e => e.source_id === fullSourceId && isSkippablePath(e.path) && !fullFailureSet.has(e.path) && !isUnreadableImportPath(e.path))
     .map(e => e.path);
+
+  class UnreadablePathsAbort extends Error {}
+  let reconcileResult: { deleted: number; reexportFailures: ReexportFailure[]; uncheckable: UncheckablePath[] } | null = null;
   const advanceFull = async (): Promise<void> => {
+    reconcileResult = await reconcileFullSyncDeletes(engine, opts, { company, gitContextRoot, syncScopeRoot, slugRoot, metafilePages, previousCommit, holds });
+    // #12104: abort before advancing last_commit (and before applySyncFailureGate
+    // acknowledges/auto-skips failures) when unreadable paths prevented checking
+    // live pages or walking non-excluded directories.
+    if (reconcileResult.uncheckable.length > 0 || importUnreadable.length > 0) {
+      throw new UnreadablePathsAbort();
+    }
     // Persist sync state so the next sync is incremental. Routed through
     // writeSyncAnchor so --source pins the right sources row.
     await writeSyncAnchor(engine, opts.sourceId, 'last_commit', headCommit, newestCommitMs(gitContextRoot), gitContextRoot);
@@ -195,15 +229,44 @@ export async function performFullSync(
     await recordMetafilePagesApplied(engine, fullSourceId, metafilePages);
   };
 
-  const fullGate = await applySyncFailureGate({
-    sourceId: fullSourceId,
-    failedFiles: result.failures,
-    succeededPaths: fullSucceeded,
-    commit: headCommit,
-    skipFailed: !company && opts.skipFailed === true,
-    ...(company ? { threshold: 0 } : {}),
-    advance: advanceFull,
-  });
+  let fullGate: Awaited<ReturnType<typeof applySyncFailureGate>>;
+  try {
+    fullGate = await applySyncFailureGate({
+      sourceId: fullSourceId,
+      failedFiles: result.failures,
+      succeededPaths: fullSucceeded,
+      commit: headCommit,
+      skipFailed: !company && opts.skipFailed === true,
+      ...(company ? { threshold: 0 } : {}),
+      advance: advanceFull,
+    });
+  } catch (err) {
+    if (err instanceof UnreadablePathsAbort) {
+      const rr = reconcileResult ?? { deleted: 0, reexportFailures: [] as ReexportFailure[], uncheckable: [] as UncheckablePath[] };
+      if (rr.deleted > 0) await sweepOrphanedRenameSentinels(engine, fullSourceId, fullFailureSet);
+      if (rr.uncheckable.length === 0) serr(formatUncheckableWarning(importUnreadable, 'full sync', syncScopeRoot));
+      serr(
+        `[sync] full sync encountered unreadable path(s) — reporting partial; ` +
+        `sync anchor unchanged at ${previousCommit ? previousCommit.slice(0, 8) : '<initial>'}.`,
+      );
+      return withReasonNotices({
+        ...buildPartialResult({
+          fromCommit: previousCommit,
+          toCommit: previousCommit ?? '',
+          filesImported: result.imported,
+          pagesAffected: [],
+          chunksCreated: result.chunksCreated,
+          added: result.imported,
+          modified: 0,
+          deleted: rr.deleted,
+          renamed: 0,
+          reason: 'unreadable_paths',
+        }),
+        ...(rr.reexportFailures.length > 0 ? { reexport_failures: rr.reexportFailures } : {}),
+      }, reasons, opts.sourceId);
+    }
+    throw err;
+  }
   // #3479 blocker 2 — the same orphaned-`<rename:…>`-sentinel self-heal the
   // incremental path applies (a full sync is often exactly the operator's
   // reset move after a wedge). AFTER and OUTSIDE the gate (#3583): a gate
@@ -211,6 +274,9 @@ export async function performFullSync(
   // clear-then-verify-restore semantics.
   await sweepOrphanedRenameSentinels(engine, fullSourceId, fullFailureSet);
   if (!fullGate.advanced) return withReasonNotices(await reportBlockedFullSync(engine, opts, anchorPath, headCommit, result, fullGate), reasons, opts.sourceId);
+  const { deleted: reconciledDeletes, reexportFailures } =
+    reconcileResult ?? { deleted: 0, reexportFailures: [] as ReexportFailure[], uncheckable: [] as UncheckablePath[] };
+
   // #10454: the source is now re-anchored at headCommit, so an open `<head>` (history rewrite) sentinel is resolved, as
   // the incremental path resolves it once pin ancestry verifies (#2734). Only after the advance: a blocked run keeps it.
   if (loadSyncFailures().some(e => e.source_id === fullSourceId && e.path === '<head>')) clearFailures(fullSourceId, ['<head>']);
@@ -224,8 +290,6 @@ export async function performFullSync(
       `'gbrain doctor' will warn until they're fixed.`,
     );
   }
-
-  const { deleted: reconciledDeletes, reexportFailures } = await reconcileFullSyncDeletes(engine, opts, { company, gitContextRoot, syncScopeRoot, slugRoot, metafilePages, previousCommit });
 
   // #3479 blocker 2 — the post-gate sweep above ran BEFORE this reconcile,
   // so a `<rename:…>` sentinel whose stale row the reconcile just removed
@@ -396,13 +460,70 @@ async function reportBlockedFullSync(
  * Soft-delete file-backed pages whose source file is gone (advancing full
  * syncs only). Returns the number of pages that transitioned.
  */
+/**
+ * #13029: keep live pages whose source path is committed off-disk in a sparse
+ * checkout (skip-worktree), a symlink, inside a symlinked ancestor directory,
+ * or a non-regular file, and hold them via the classic file classifier so the
+ * next sync after widening the cone or replacing the symlink imports them.
+ * Fails closed when Git cannot list index flags.
+ */
+async function preserveNonDeletableStalePages(
+  engine: BrainEngine,
+  input: {
+    sid: string;
+    rowRoot: string;
+    gitContextRoot: string;
+    staleSlugs: string[];
+    pathBySlug: ReadonlyMap<string, string | null>;
+    holds: LegacyHolds | null;
+  },
+): Promise<string[]> {
+  const { sid, rowRoot, gitContextRoot, staleSlugs, pathBySlug, holds } = input;
+  const skipWorktree = listSkipWorktreePaths(rowRoot);
+  if (skipWorktree === null) {
+    serr(
+      `\n  WARNING: kept ${staleSlugs.length} stale page(s) of source '${sid}': ` +
+      `Git could not list index flags to confirm their files were removed ` +
+      `(run git -C ${rowRoot} ls-files -v to see why). No pages were deleted.`,
+    );
+    return [];
+  }
+  const remaining: string[] = [];
+  const kept: Array<{ path: string; reason: string }> = [];
+  for (const slug of staleSlugs) {
+    const sp = pathBySlug.get(slug);
+    if (!sp) { remaining.push(slug); continue; }
+    const preserved = classifyPreservedSourcePath(rowRoot, sp, { gitRoot: gitContextRoot, skipWorktree });
+    if (!preserved) {
+      remaining.push(slug);
+      continue;
+    }
+    kept.push({ path: sp, reason: preserved.reason });
+    if (holds?.active) {
+      const existing = holds.existing.get(sp);
+      if (!existing || existing.code !== preserved.code || existing.meta.reason !== preserved.reason) {
+        await holdClassicFile(engine, holds, sp, preserved);
+      }
+    }
+  }
+  if (kept.length > 0) {
+    const sample = kept.slice(0, 20).map(k => `${sanitizePathForDisplay(k.path)} (${k.reason})`).join(', ');
+    const more = kept.length > 20 ? `, … (+${kept.length - 20} more)` : '';
+    serr(
+      `  Kept ${kept.length} live page(s) of source '${sid}' that the working tree cannot import ` +
+      `(${sample}${more}) — not deleting.`,
+    );
+  }
+  return remaining;
+}
+
 async function reconcileFullSyncDeletes(
   engine: BrainEngine,
   opts: SyncOpts,
   input: { company: ReturnType<typeof currentCompanyBrainSync>; gitContextRoot: string; syncScopeRoot: string; slugRoot: string | undefined;
-    metafilePages: MetafilePagesMode; previousCommit: string | null },
-): Promise<{ deleted: number; reexportFailures: ReexportFailure[] }> {
-  const { company, gitContextRoot, syncScopeRoot, slugRoot, metafilePages, previousCommit } = input;
+    metafilePages: MetafilePagesMode; previousCommit: string | null; holds: LegacyHolds | null },
+): Promise<{ deleted: number; reexportFailures: ReexportFailure[]; uncheckable: UncheckablePath[] }> {
+  const { company, gitContextRoot, syncScopeRoot, slugRoot, metafilePages, previousCommit, holds } = input;
   // #1970 (F-A): runImport is import-only — it never purges pages whose backing
   // file was deleted since the last sync. A full re-import is authoritative for
   // the whole tree, so reconcile deletes here too (this is what makes the
@@ -424,6 +545,7 @@ async function reconcileFullSyncDeletes(
   // a sourceId; matches every other source-scoped feature).
   let reconciledDeletes = 0;
   const reexportFailures: ReexportFailure[] = [];
+  const uncheckable: UncheckablePath[] = [];
   if (opts.sourceId) {
     const sid = opts.sourceId;
     // GBRA-150: a metafile-named row is reconcilable exactly when the walk would collect its file: its bytes on disk, or,
@@ -453,11 +575,13 @@ async function reconcileFullSyncDeletes(
     // --include-hidden full sync just imported would look "gone" on the
     // very next reconcile pass (its file was never in this collection) and
     // the mass-delete valve would remove it.
+    const unreadableFromWalk: UncheckablePath[] = [];
     const currentFiles = company ? company.plan.manifest.filter(entry => entry.disposition === 'included').map(entry => entry.path) : collectSyncableFiles(syncScopeRoot, {
       strategy: opts.strategy ?? 'markdown',
       includeGitignored: opts.includeGitignored,
       includeHidden: opts.includeHidden,
       metafilePages,
+      onUnreadable: (entry) => unreadableFromWalk.push(entry),
     })
       .map(abs => relative(rowRoot, abs));
     // #5988 (E13): the old page of a held rename keeps its origin until the
@@ -485,11 +609,41 @@ async function reconcileFullSyncDeletes(
       // from pre-gate releases survive reconcile (their file still exists —
       // deleting the row would be silent data loss; cross-model finding).
       (unsyncableReason(p, reconcileSyncOpts) === 'malformed-path' && isPoisonedPath(p));
-    const plan = planReconcileDeletes(
+    const rawPlan = planReconcileDeletes(
       rows,
       currentFiles,
       p => (scopePrefix === '' || p.startsWith(scopePrefix)) && reconcileEligible(p),
     );
+    const pathBySlugAll = new Map(rows.map(r => [r.slug, r.source_path]));
+    let staleSlugs = rawPlan.staleSlugs;
+    if (!company && staleSlugs.length > 0) {
+      // #12104: gate deletion strictly on confirmed absence (ENOENT/ENOTDIR).
+      // Unreadable directories (EACCES/EIO, including chmod 111 dirs caught by
+      // readdirSync) preserve live pages and emit a clear warning with errno + path.
+      const unreadableDirs = unreadableFromWalk
+        .filter(e => e.isDir)
+        .map(e => ({ ...e, path: scopePrefix ? (e.path ? `${scopePrefix}${e.path}` : scopePrefix.replace(/\/$/, '')) : e.path }));
+      const confirmed: string[] = [];
+      for (const slug of staleSlugs) {
+        const sp = pathBySlugAll.get(slug);
+        if (!sp) { confirmed.push(slug); continue; }
+        const bad = probeUncheckablePath(rowRoot, sp, unreadableDirs);
+        if (bad) uncheckable.push(bad);
+        else confirmed.push(slug);
+      }
+      if (uncheckable.length > 0) serr(formatUncheckableWarning(uncheckable, 'full sync', rowRoot));
+      staleSlugs = confirmed;
+    }
+    if (!company && staleSlugs.length > 0) {
+      staleSlugs = await preserveNonDeletableStalePages(engine, {
+        sid, rowRoot, gitContextRoot, staleSlugs, pathBySlug: pathBySlugAll, holds,
+      });
+    }
+    const plan = {
+      ...rawPlan,
+      staleSlugs,
+      massDelete: rawPlan.reconcilableCount > MASS_RECONCILE_MIN_PAGES && staleSlugs.length > rawPlan.reconcilableCount * MASS_RECONCILE_RATIO,
+    };
     if (plan.staleSlugs.length > 0 && plan.massDelete && !massReconcileAllowed()) {
       // #2828 mass-delete safety valve: a reconcile that would sweep more than
       // half of the pages this strategy manages, on a source with a non-trivial
@@ -519,11 +673,15 @@ async function reconcileFullSyncDeletes(
       const pathBySlug = new Map(rows.map(r => [r.slug, r.source_path]));
       let deletableSlugs = plan.staleSlugs;
       const dbOnlySlugs: string[] = [];
+      const toGitPath = (p: string): string => {
+        const norm = p.replace(/\\/g, '/');
+        return slugRoot || !scopeGitPath ? norm : `${scopeGitPath}/${norm}`;
+      };
       if (everCommitted) {
         deletableSlugs = [];
         for (const slug of plan.staleSlugs) {
           const sp = pathBySlug.get(slug);
-          if (sp && !everCommitted.has(sp.replace(/\\/g, '/'))) dbOnlySlugs.push(slug);
+          if (sp && !everCommitted.has(toGitPath(sp))) dbOnlySlugs.push(slug);
           else deletableSlugs.push(slug);
         }
       } else if (!company) {
@@ -617,5 +775,5 @@ async function reconcileFullSyncDeletes(
       }
     }
   }
-  return { deleted: reconciledDeletes, reexportFailures };
+  return { deleted: reconciledDeletes, reexportFailures, uncheckable };
 }

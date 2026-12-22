@@ -9,6 +9,7 @@ import { addMember, setMemberEmail } from '../src/core/access/members.ts';
 import { setOwner } from '../src/core/access/owner.ts';
 import { bindMemberSource } from '../src/core/access/member-sources.ts';
 import { ownerIdentity, RESERVED_OWNER_SLUG } from '../src/core/identity/owner.ts';
+import { linkEntityIdentity } from '../src/core/entity-identity.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 
@@ -282,6 +283,54 @@ for (const kind of testBackends()) {
       await engine.putPage('zzz/alice-independent', { type: 'person', title: 'Alice Example', compiled_truth: 'Independent.', frontmatter: { email: OWNER_MAIL } }, { sourceId: 'default' });
       const id = await ownerIdentity(engine);
       expect(id.entity).toEqual({ slug: 'memory/members/owner-example', source_id: null, basis: 'member_page' });
+    });
+
+    test('#12053: connector-source canonical in owner identity group is transparent while non-connector external canonicals still fail closed', async () => {
+      await addMember(engine, 'owner-example', { email: OWNER_MAIL });
+      await setOwner(engine, 'owner-example');
+      await googleSource(engine, 'mail-a', OWNER_MAIL);
+      await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('contacts-a', 'contacts-a', '{"kind":"apple-contacts","owner_only":true}'::jsonb)`);
+      await engine.executeRaw("INSERT INTO sources (id, name, config) VALUES ('cal-a', 'cal-a', '{}'::jsonb)");
+      await engine.executeRaw("INSERT INTO sources (id, name, config) VALUES ('wiki-a', 'wiki-a', '{}'::jsonb)");
+
+      // Exact 4-page reproduction: default owner page, google connector canonical, apple-contacts copy, calendar stub with canonical_page
+      await engine.putPage('people/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'Owner page.', frontmatter: { email: OWNER_MAIL } }, { sourceId: 'default' });
+      await engine.putPage('people/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'Google card.', frontmatter: { email: OWNER_MAIL } }, { sourceId: 'mail-a' });
+      await engine.putPage('contacts/apple/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'Apple contact.', frontmatter: { email: OWNER_MAIL } }, { sourceId: 'contacts-a' });
+      await engine.putPage('contacts/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'Calendar stub.', frontmatter: { email: OWNER_MAIL, canonical_page: 'people/alice-example' } }, { sourceId: 'cal-a' });
+
+      // Step 1 state: cal-a + mail-a grouped with mail-a canonical, default not yet joined
+      await linkEntityIdentity(engine, { entityId: 'owner-group-12053', slug: 'people/alice-example', sourceId: 'mail-a', canonical: true, establishedBy: 'dedupe:confirm' });
+      await linkEntityIdentity(engine, { entityId: 'owner-group-12053', slug: 'contacts/alice-example', sourceId: 'cal-a', canonical: false, establishedBy: 'dedupe:confirm' });
+      expect((await ownerIdentity(engine)).entity).toEqual({ slug: 'people/alice-example', source_id: 'default', basis: 'identifier_page' });
+
+      // Step 2 state: all four pages in one identity group while connector page mail-a is still canonical
+      await linkEntityIdentity(engine, { entityId: 'owner-group-12053', slug: 'people/alice-example', sourceId: 'default', canonical: false, establishedBy: 'dedupe:confirm' });
+      await linkEntityIdentity(engine, { entityId: 'owner-group-12053', slug: 'contacts/apple/alice-example', sourceId: 'contacts-a', canonical: false, establishedBy: 'apple-contacts' });
+      const resolved = await ownerIdentity(engine);
+      expect(resolved.entity).toEqual({ slug: 'people/alice-example', source_id: 'default', basis: 'identifier_page' });
+      expect(resolved.pages.map(p => `${p.source_id}:${p.slug}`).sort()).toEqual([
+        'cal-a:contacts/alice-example',
+        'contacts-a:contacts/apple/alice-example',
+        'default:people/alice-example',
+        'mail-a:people/alice-example',
+      ]);
+
+      // Two non-connector pages under a connector canonical with NO copy pointer must still stay ambiguous
+      await engine.putPage('contacts/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'No pointer.', frontmatter: { email: OWNER_MAIL } }, { sourceId: 'cal-a' });
+      expect((await ownerIdentity(engine)).entity).toEqual({ slug: 'memory/members/owner-example', source_id: null, basis: 'member_page' });
+
+      // Restore canonical_page on cal-a, then move group canonical to a non-connector external page (no owner email):
+      // #10936 fail-closed safety MUST reject electing default:people/alice-example.
+      await engine.putPage('contacts/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'Calendar stub.', frontmatter: { email: OWNER_MAIL, canonical_page: 'people/alice-example' } }, { sourceId: 'cal-a' });
+      await engine.putPage('people/alice-external', { type: 'person', title: 'Alice External', compiled_truth: 'External non-connector canonical.', frontmatter: {} }, { sourceId: 'wiki-a' });
+      await linkEntityIdentity(engine, { entityId: 'owner-group-12053', slug: 'people/alice-external', sourceId: 'wiki-a', canonical: true, establishedBy: 'dedupe:confirm' });
+      expect((await ownerIdentity(engine)).entity).toEqual({ slug: 'memory/members/owner-example', source_id: null, basis: 'member_page' });
+
+      // Contradictory stub under a connector canonical (valid canonical_page + unresolved redirect_to) must stay ambiguous
+      await linkEntityIdentity(engine, { entityId: 'owner-group-12053', slug: 'people/alice-example', sourceId: 'mail-a', canonical: true, establishedBy: 'dedupe:confirm' });
+      await engine.putPage('contacts/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'Contradictory.', frontmatter: { email: OWNER_MAIL, canonical_page: 'people/alice-example', redirect_to: 'people/missing-page' } }, { sourceId: 'cal-a' });
+      expect((await ownerIdentity(engine)).entity).toEqual({ slug: 'memory/members/owner-example', source_id: null, basis: 'member_page' });
     });
   });
 }

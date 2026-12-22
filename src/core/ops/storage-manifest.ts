@@ -6,6 +6,7 @@
  * a repo-less one. Cards and shapes: src/core/storage-manifest/schema.ts.
  */
 import { clampSearchLimit } from '../engine.ts';
+import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
 import { dataFrontmatter } from '../data-frontmatter.ts';
 import { PROTECTED_FRONTMATTER_KEYS } from '../frontmatter-recovery.ts';
 import { REVISION_BACKFILL_PENDING } from '../page-state/types.ts';
@@ -41,7 +42,7 @@ async function shelfExists(ctx: OperationContext): Promise<boolean> {
 /** The read policy for the shelf: the caller's grant must allow the storage source (federatedSearchScope refuses otherwise). */
 async function shelfPolicy(ctx: OperationContext): Promise<PageReadScope | undefined> {
   const scope = federatedSearchScope(ctx, STORAGE_SOURCE_ID);
-  return ctx.remote === false && !ctx.applyRemoteReadPolicy ? scope : await readPolicyOpts(ctx, scope);
+  return !appliesRemoteReadPolicy(ctx.remote) ? scope : await readPolicyOpts(ctx, scope);
 }
 
 function filtersOf(p: Record<string, unknown>): CardFilters {

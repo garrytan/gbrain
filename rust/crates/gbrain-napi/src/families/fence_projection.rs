@@ -175,9 +175,20 @@ impl Brain {
         source_id: String,
         slug: String,
         restated: String,
+        policy: Option<Value>,
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| {
-            s.list_trusted_private_copies(&source_id, &slug, &restated, &s.fence_context())
+            let p: Option<gbrain_store::facts::PrivacyPolicy> = match policy {
+                Some(v) if !v.is_null() => Some(required(v, "listTrustedPrivateCopies policy")?),
+                _ => None,
+            };
+            s.list_trusted_private_copies_with_policy(
+                &source_id,
+                &slug,
+                &restated,
+                &s.fence_context(),
+                p.as_ref(),
+            )
         })
     }
 

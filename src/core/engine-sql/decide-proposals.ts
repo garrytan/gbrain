@@ -192,10 +192,10 @@ export async function transitionDecideReviewProposal(tx: Raw, id: number, from: 
   return rows.length > 0;
 }
 
-/** The pending review proposals of one sweep, by id; withdrawals only when asked. */
+/** The pending or accepting review proposals of one sweep, by id; withdrawals only when asked. */
 export async function listDecideReviewProposalIds(tx: Raw, sweepId: string, includeWithdrawals: boolean): Promise<number[]> {
   const rows = await tx.executeRaw<{ id: number | string }>(
-    `SELECT id FROM decide_review_proposals WHERE sweep_id = $1 AND status = 'pending' AND ($2::boolean OR kind <> 'withdraw') ORDER BY id`,
+    `SELECT id FROM decide_review_proposals WHERE sweep_id = $1 AND status IN ('pending', 'accepting') AND ($2::boolean OR kind <> 'withdraw') ORDER BY id`,
     [sweepId, includeWithdrawals]);
   return rows.map((r) => Number(r.id));
 }

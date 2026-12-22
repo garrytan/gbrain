@@ -7,7 +7,9 @@
 //! fresh record of the caller's reader identity, private-readable sources and grant
 //! (store-members/fact-visibility.ts); rust/docs/store/facts.md names the rule of each test.
 
-use super::privacy::{PrivacyPolicy, access_readers, page_hidden};
+use super::privacy::{
+    OwnerOnlyCache, PrivacyPolicy, access_readers, fact_origin_allowed_on_target_opt, page_hidden,
+};
 use super::repair::{derivation_private, provenance_slug};
 use super::{FactRecord, read_fact};
 use crate::Result;
@@ -58,7 +60,16 @@ impl VisibilityWidening {
         let reader = format!("member:{member}");
         Ok(page.deleted_at_us.is_none()
             && access_readers(&page.frontmatter).is_some_and(|r| r.contains(&reader))
-            && !page_hidden(read, &page, policy)?)
+            && !page_hidden(read, &page, policy)?
+            && fact_origin_allowed_on_target_opt(
+                read,
+                row,
+                Some(&page),
+                None,
+                policy.owner_only,
+                false,
+                &mut OwnerOnlyCache::default(),
+            )?)
     }
 
     /// `grantedPrivateFactSql`: the grant opens the row ([`Self::grant_opens`]) and the row is
@@ -173,7 +184,10 @@ fn kept_private(read: &dyn KvRead, row: &FactRecord) -> Result<bool> {
     {
         return Ok(true);
     }
-    Ok(false)
+    Ok(
+        super::privacy::derivation_inputs_keep_private(read, row.id)?
+            || super::privacy::renamed_origin_keeps_private(read, row)?,
+    )
 }
 
 /// The visibility test of a list read: the row's visibility is listed (no list lists all), or the

@@ -106,6 +106,7 @@ export class RelayV2PubSub {
   private readonly sessionListeners = new Map<string, Set<() => void>>();
   private readonly grantListeners = new Map<string, Set<() => void>>();
   private readonly targetListeners = new Map<string, Set<() => void>>();
+  private readonly mailboxListeners = new Map<string, Set<() => void>>();
 
   subscribeSession(sessionId: string, cb: () => void): () => void {
     let set = this.sessionListeners.get(sessionId);
@@ -175,6 +176,30 @@ export class RelayV2PubSub {
       try {
         cb();
       } catch { // silent-read-ok: individual target wake listener error must not break fanout
+      }
+    }
+  }
+
+  subscribeMailboxPrincipal(principalId: string, cb: () => void): () => void {
+    let set = this.mailboxListeners.get(principalId);
+    if (!set) {
+      set = new Set();
+      this.mailboxListeners.set(principalId, set);
+    }
+    set.add(cb);
+    return () => {
+      set?.delete(cb);
+      if (set && set.size === 0) this.mailboxListeners.delete(principalId);
+    };
+  }
+
+  notifyMailboxPrincipal(principalId: string): void {
+    const set = this.mailboxListeners.get(principalId);
+    if (!set) return;
+    for (const cb of [...set]) {
+      try {
+        cb();
+      } catch { // silent-read-ok: individual mailbox wake listener error must not break fanout
       }
     }
   }
@@ -1398,8 +1423,14 @@ function mapCaughtToolError(err: unknown): RelayV2ToolCallResult {
 }
 
 export async function executeRelayV2Tool(opts: ExecuteRelayV2ToolOpts): Promise<RelayV2ToolCallResult> {
-  if (opts.grant.role === 'worker') {
-    return errResult(403, 'forbidden', 'Worker grants cannot invoke Session Control MCP tools');
+  if (opts.grant.role === 'worker' || opts.grant.role === 'peer') {
+    return errResult(
+      403,
+      'forbidden',
+      opts.grant.role === 'peer'
+        ? 'Peer grants cannot invoke Session Control MCP tools'
+        : 'Worker grants cannot invoke Session Control MCP tools',
+    );
   }
   try {
     switch (opts.toolName) {

@@ -32,21 +32,82 @@ export async function resolveGlobalPurges(query: ReadQuery, sourceId: string, ma
 }
 
 /**
+ * Subject-'*' fact withdrawals that name a fence row of the given DB-normalized
+ * text. Mirrors `resolveGlobalPurges`: snapshots carry only a count/latest
+ * marker for subject-'*' rows so a source with thousands of source-wide forgets
+ * never serializes its entire ledger into every page snapshot.
+ */
+export async function resolveGlobalWithdrawals(query: ReadQuery, sourceId: string, marker: GlobalPurgeMarker | undefined,
+  normalizedTexts: readonly string[]): Promise<PageWithdrawal[]> {
+  if (!marker || marker.count <= 0) return [];
+  const hashes = fenceClaimHashes(normalizedTexts);
+  if (!hashes.length) return [];
+  const rows = await query<{ w: PageWithdrawal }>(`SELECT jsonb_build_object('visibility',visibility,'fact_hash',fact_hash,
+      'withdrawn_at',min(withdrawn_at)) AS w
+    FROM fact_withdrawals WHERE source_id=$1 AND visibility IN (${marker.world_only ? "'world'" : "'private','world'"})
+      AND subject='*' AND fact_hash=ANY($2::text[])
+    GROUP BY visibility,fact_hash ORDER BY visibility,fact_hash`, [sourceId, hashes]);
+  return rows.map(r => typeof r.w === 'string' ? JSON.parse(r.w) as PageWithdrawal : r.w);
+}
+
+function earlierTimestamp(a: string, b: string): string {
+  const ta = Date.parse(a), tb = Date.parse(b);
+  if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) return ta < tb ? a : b;
+  return a <= b ? a : b;
+}
+
+/**
+ * Merge a page's own withdrawals and purges with resolved subject-'*' rows,
+ * keeping the earlier `withdrawn_at` when both page-scoped and '*'-scoped
+ * withdrawals name the same `(visibility, fact_hash)`, ordered by visibility
+ * then fact_hash with purge tombstones after withdrawals.
+ */
+export function mergeResolvedWithdrawals(own: PageWithdrawal[], globalWithdrawals: PageWithdrawal[], globalPurges: PageWithdrawal[]): PageWithdrawal[] {
+  if (!globalWithdrawals.length) return globalPurges.length ? [...own, ...globalPurges] : own;
+  const byKey = new Map<string, PageWithdrawal>();
+  const ownPurged: PageWithdrawal[] = [];
+  for (const w of own) {
+    if (w.purged) { ownPurged.push(w); continue; }
+    byKey.set(`${w.visibility}\u0000${w.fact_hash}`, w);
+  }
+  for (const gw of globalWithdrawals) {
+    const key = `${gw.visibility}\u0000${gw.fact_hash}`;
+    const prev = byKey.get(key);
+    byKey.set(key, prev ? { ...prev, withdrawn_at: earlierTimestamp(prev.withdrawn_at, gw.withdrawn_at) } : gw);
+  }
+  const merged = [...byKey.values()].sort((a, b) =>
+    a.visibility < b.visibility ? -1 : a.visibility > b.visibility ? 1
+      : a.fact_hash < b.fact_hash ? -1 : a.fact_hash > b.fact_hash ? 1 : 0);
+  return [...merged, ...ownPurged, ...globalPurges];
+}
+
+/** Parse a SQL count/latest JSONB marker into a GlobalPurgeMarker. */
+export function parseGlobalMarker(raw: unknown, worldOnly: boolean): GlobalPurgeMarker {
+  const parsed = (typeof raw === 'string' ? JSON.parse(raw) : raw) as { count?: unknown; latest?: unknown } | null;
+  return { count: Number(parsed?.count ?? 0), latest: parsed?.latest == null ? null : String(parsed.latest), world_only: worldOnly };
+}
+
+/**
  * Normalize filesystem bytes with the exact ledger fingerprint rules before comparing them. `global` names the
- * snapshot's source and '*' purge marker, resolved against this text's fence rows (not the stored page's).
+ * snapshot's source and '*' purge/withdrawal markers, resolved against this text's fence rows (not the stored page's).
  */
 export async function overlayCanonicalBodies(query: ReadQuery, body: string, timeline: string, withdrawals: PageWithdrawal[],
-  global?: { sourceId: string; marker?: GlobalPurgeMarker }): Promise<{ compiled_truth: string; timeline: string }> {
-  const pending = global?.marker && global.marker.count > 0 ? global : undefined;
-  if (!withdrawals.length && !pending) return { compiled_truth: body, timeline };
+  global?: { sourceId: string; marker?: GlobalPurgeMarker; withdrawalMarker?: GlobalPurgeMarker }): Promise<{ compiled_truth: string; timeline: string }> {
+  const pendingPurges = global?.marker && global.marker.count > 0 ? global.marker : undefined;
+  const pendingWithdrawals = global?.withdrawalMarker && global.withdrawalMarker.count > 0 ? global.withdrawalMarker : undefined;
+  if (!withdrawals.length && !pendingPurges && !pendingWithdrawals) return { compiled_truth: body, timeline };
   if (!body.includes('gbrain:facts:begin') && !timeline.includes('gbrain:facts:begin')) return { compiled_truth: body, timeline };
   const [normalized] = await query<{ body: string; timeline: string }>(`SELECT
     (SELECT string_agg(regexp_replace(lower(line),'[[:space:]]+',' ','g'),chr(10) ORDER BY ord)
       FROM unnest(string_to_array($1::text,chr(10))) WITH ORDINALITY AS lines(line,ord)) AS body,
     (SELECT string_agg(regexp_replace(lower(line),'[[:space:]]+',' ','g'),chr(10) ORDER BY ord)
       FROM unnest(string_to_array($2::text,chr(10))) WITH ORDINALITY AS lines(line,ord)) AS timeline`, [body, timeline]);
-  const resolved = pending ? await resolveGlobalPurges(query, pending.sourceId, pending.marker, [normalized.body ?? '', normalized.timeline ?? '']) : [];
-  const all = resolved.length ? [...withdrawals, ...resolved] : withdrawals;
+  const texts = [normalized.body ?? '', normalized.timeline ?? ''];
+  const [resolvedWithdrawals, resolvedPurges] = await Promise.all([
+    pendingWithdrawals ? resolveGlobalWithdrawals(query, global!.sourceId, pendingWithdrawals, texts) : Promise.resolve([]),
+    pendingPurges ? resolveGlobalPurges(query, global!.sourceId, pendingPurges, texts) : Promise.resolve([]),
+  ]);
+  const all = mergeResolvedWithdrawals(withdrawals, resolvedWithdrawals, resolvedPurges);
   return { compiled_truth: overlayWithdrawalBody(body, normalized.body ?? '', all),
     timeline: overlayWithdrawalBody(timeline, normalized.timeline ?? '', all) };
 }
@@ -107,20 +168,26 @@ async function readSnapshotStatement(query: ReadQuery, slug: string, opts?: Page
   ) SELECT p.*,
     (SELECT s.incarnation FROM sources s WHERE s.id=p.source_id) AS source_incarnation,
     COALESCE((SELECT jsonb_agg(t.tag ORDER BY t.tag) FROM tags t WHERE t.page_id=p.id), '[]'::jsonb) AS snapshot_tags,
-    wd.snapshot_withdrawals, wd.snapshot_global_purges,
-    CASE WHEN wd.snapshot_withdrawals <> '[]'::jsonb OR (wd.snapshot_global_purges->>'count')::int > 0 THEN (SELECT string_agg(regexp_replace(lower(line), '[[:space:]]+', ' ', 'g'), chr(10) ORDER BY ord)
-      FROM unnest(string_to_array(p.compiled_truth,chr(10))) WITH ORDINALITY AS lines(line,ord)) END AS fingerprint_body,
-    CASE WHEN wd.snapshot_withdrawals <> '[]'::jsonb OR (wd.snapshot_global_purges->>'count')::int > 0 THEN (SELECT string_agg(regexp_replace(lower(line), '[[:space:]]+', ' ', 'g'), chr(10) ORDER BY ord)
-      FROM unnest(string_to_array(p.timeline,chr(10))) WITH ORDINALITY AS lines(line,ord)) END AS fingerprint_timeline
+    wd.snapshot_withdrawals, wd.snapshot_global_withdrawals, wd.snapshot_global_purges,
+    CASE WHEN strpos(COALESCE(p.compiled_truth, ''), 'gbrain:facts:begin') > 0
+      AND (wd.snapshot_withdrawals <> '[]'::jsonb OR (wd.snapshot_global_withdrawals->>'count')::int > 0 OR (wd.snapshot_global_purges->>'count')::int > 0)
+      THEN (SELECT string_agg(regexp_replace(lower(line), '[[:space:]]+', ' ', 'g'), chr(10) ORDER BY ord)
+        FROM unnest(string_to_array(p.compiled_truth,chr(10))) WITH ORDINALITY AS lines(line,ord)) END AS fingerprint_body,
+    CASE WHEN strpos(COALESCE(p.timeline, ''), 'gbrain:facts:begin') > 0
+      AND (wd.snapshot_withdrawals <> '[]'::jsonb OR (wd.snapshot_global_withdrawals->>'count')::int > 0 OR (wd.snapshot_global_purges->>'count')::int > 0)
+      THEN (SELECT string_agg(regexp_replace(lower(line), '[[:space:]]+', ' ', 'g'), chr(10) ORDER BY ord)
+        FROM unnest(string_to_array(p.timeline,chr(10))) WITH ORDINALITY AS lines(line,ord)) END AS fingerprint_timeline
     FROM chosen p
     CROSS JOIN LATERAL (SELECT COALESCE((SELECT jsonb_agg(jsonb_build_object('visibility',w.visibility,'fact_hash',w.fact_hash,'withdrawn_at',w.withdrawn_at)
       ORDER BY w.visibility,w.fact_hash) FROM (SELECT visibility,fact_hash,min(withdrawn_at) AS withdrawn_at
-        FROM fact_withdrawals WHERE source_id=p.source_id AND visibility IN (${opts?.excludePrivate ? "'world'" : "'private','world'"}) AND subject IN ('*',p.slug)
+        FROM fact_withdrawals WHERE source_id=p.source_id AND visibility IN (${opts?.excludePrivate ? "'world'" : "'private','world'"}) AND subject=p.slug
         GROUP BY visibility,fact_hash) w), '[]'::jsonb)
       || COALESCE((SELECT jsonb_agg(jsonb_build_object('visibility',x.visibility,'fact_hash',x.fact_hash,'withdrawn_at',x.purged_at,'purged',true)
         ORDER BY x.visibility,x.fact_hash) FROM (SELECT visibility,fact_hash,min(purged_at) AS purged_at
           FROM fact_purges WHERE source_id=p.source_id AND subject=p.slug
           ${opts?.excludePrivate ? "AND visibility='world'" : ''} GROUP BY visibility,fact_hash) x), '[]'::jsonb) AS snapshot_withdrawals,
+      (SELECT jsonb_build_object('count',count(*),'latest',max(gw.withdrawn_at)) FROM fact_withdrawals gw WHERE gw.source_id=p.source_id
+        AND gw.visibility IN (${opts?.excludePrivate ? "'world'" : "'private','world'"}) AND gw.subject='*') AS snapshot_global_withdrawals,
       (SELECT jsonb_build_object('count',count(*),'latest',max(g.purged_at)) FROM fact_purges g WHERE g.source_id=p.source_id AND g.subject='*'
         ${opts?.excludePrivate ? "AND g.visibility='world'" : ''}) AS snapshot_global_purges) wd`, params);
   if (!rows.length) return null;
@@ -129,15 +196,21 @@ async function readSnapshotStatement(query: ReadQuery, slug: string, opts?: Page
   const maskSalience = (Number(row.emotional_weight ?? 0) !== 0 || row.salience_touched_at != null)
     && (await query<{ has: boolean }>(`SELECT (${pageHasMarkedTakeSql('p')}) AS has FROM pages p WHERE p.id = $1`, [row.id]))[0]?.has === true;
   const page = rowToPage(maskSalience ? { ...row, emotional_weight: 0, salience_touched_at: null } : row);
-  const raw = (typeof row.snapshot_global_purges === 'string' ? JSON.parse(row.snapshot_global_purges) : row.snapshot_global_purges) as { count?: unknown; latest?: unknown } | null;
-  const globalPurges: GlobalPurgeMarker = { count: Number(raw?.count ?? 0), latest: raw?.latest == null ? null : String(raw.latest), world_only: opts?.excludePrivate === true };
-  const withdrawals = [...row.snapshot_withdrawals as PageWithdrawal[], ...await resolveGlobalPurges(query, page.source_id, globalPurges,
-    [String(row.fingerprint_body ?? ''), String(row.fingerprint_timeline ?? '')])];
+  const worldOnly = opts?.excludePrivate === true;
+  const globalWithdrawals = parseGlobalMarker(row.snapshot_global_withdrawals, worldOnly);
+  const globalPurges = parseGlobalMarker(row.snapshot_global_purges, worldOnly);
+  const normalizedTexts = [String(row.fingerprint_body ?? ''), String(row.fingerprint_timeline ?? '')];
+  const [resolvedGlobalWithdrawals, resolvedGlobalPurges] = await Promise.all([
+    resolveGlobalWithdrawals(query, page.source_id, globalWithdrawals, normalizedTexts),
+    resolveGlobalPurges(query, page.source_id, globalPurges, normalizedTexts),
+  ]);
+  const withdrawals = mergeResolvedWithdrawals(row.snapshot_withdrawals as PageWithdrawal[], resolvedGlobalWithdrawals, resolvedGlobalPurges);
   if (!isSegmentedPage(page)) {
     page.compiled_truth = overlayWithdrawalBody(page.compiled_truth, String(row.fingerprint_body ?? ''), withdrawals);
     page.timeline = overlayWithdrawalBody(page.timeline, String(row.fingerprint_timeline ?? ''), withdrawals);
   }
   return { page, tags: row.snapshot_tags as string[], revision: row.knowledge_revision == null ? REVISION_BACKFILL_PENDING : String(row.knowledge_revision),
     sourceIncarnation: String(row.source_incarnation), withdrawals, ...(globalPurges.count > 0 ? { globalPurges } : {}),
+    ...(globalWithdrawals.count > 0 ? { globalWithdrawals } : {}),
     ...(isSegmentedPage(page) ? { bodyGeneration: Number(row.body_generation) } : {}) };
 }

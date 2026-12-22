@@ -19,6 +19,7 @@ searchable.
 - **Recurring scheduled imports:** hand off the schedule to `cronify` or
   `automate-workflow` (if installed in the host catalog; otherwise run
   on-demand).
+- **Execution evidence (CI/test/tool runs rather than speech):** use the separate opt-in `gbrain episodes query` or a scoped `episode_query` read ([engineering episodes](https://github.com/garrytan/gbrain/blob/master/docs/guides/engineering-episodes.md)); never enable it from archive consent or pass conversation text as an event.
 - **Answering a question from existing archived conversations:** search
   `conversations/` first (`search { query, slug_prefix: "conversations/" }`);
   this skill is for importing and archiving conversation histories.

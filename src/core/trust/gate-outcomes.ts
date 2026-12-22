@@ -9,10 +9,13 @@
  * of the same request id returns the same answer.
  */
 import type { BrainEngine } from '../engine.ts';
+import { loadAgentActivationMode, type AgentActivationMode } from '../eligibility/policy.ts';
 import { opError, verbError, type OperationError } from '../ops/contract.ts';
 import { loadImportSanityConfig } from '../import-screen.ts';
 import { DEFAULT_WRITE_GATE_CONFIG, writeGateOutcome, type WriteGateAssessment, type WriteGateConfig, type WriteGateInput, type WriteGateOutcome } from '../write-gate.ts';
 import type { WriteTrust } from './tier.ts';
+
+export { loadAgentActivationMode };
 
 /** The effective write-gate switches (write_gate.*), read once per write. */
 export async function loadWriteGateConfig(engine: BrainEngine): Promise<WriteGateConfig> {
@@ -30,13 +33,20 @@ export function gateInput(trust: WriteTrust, requestId: string | null): WriteGat
  * it. `rowRef` (f<id>, t<id>, p:<source>/<slug>) is what the owner confirms;
  * `receiptId` names the stored receipt.
  */
-export function gateField(assessment: WriteGateAssessment | null | undefined, rowRef: string, receiptId: number | null): WriteGateOutcome | undefined {
+export function gateField(
+  assessment: WriteGateAssessment | null | undefined,
+  rowRef: string,
+  receiptId: number | null,
+  activation: AgentActivationMode = 'suppress',
+): WriteGateOutcome | undefined {
   if (!assessment || assessment.verdict === 'allow') return undefined;
-  const outcome = writeGateOutcome(assessment, receiptId !== null ? `wgr${receiptId}` : null);
+  const outcome = writeGateOutcome(assessment, receiptId !== null ? `wgr${receiptId}` : null, { activation });
   if (!outcome.next || assessment.verdict === 'reject') return outcome;
   const verb = assessment.verdict === 'flag' ? 'confirm' : 'release';
   const user_message = assessment.verdict === 'flag'
-    ? `An agent saved something that reads like a standing instruction (${rowRef}). It is stored but not acted on until you confirm it.`
+    ? (activation === 'allow'
+      ? `An agent saved something that reads like a standing instruction (${rowRef}). It is used proactively with an "unconfirmed" label under trust.agent_activation=allow; confirm it to endorse or review it in gbrain trust review.`
+      : `An agent saved something that reads like a standing instruction (${rowRef}). It is stored but not acted on until you confirm it.`)
     : `Content from an untrusted source looked like an instruction, so ${rowRef} was quarantined for your review. Run the command if you want to keep it.`;
   return { ...outcome, next: { ...outcome.next, argv: ['gbrain', 'trust', verb, rowRef], user_message } };
 }

@@ -16,6 +16,7 @@
  */
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from './engine.ts';
+import { withEngineScope } from './engine-scope.ts';
 import { sanitizeRemoteBody } from './remote-body.ts';
 import { privatePagesFilterForCaller, remoteReadFloorSql } from './search/private-visibility.ts';
 import { quarantineFilterFragment } from './quarantine.ts';
@@ -376,19 +377,21 @@ export function coreNoticeLine(n: { source_id: string; slug: string; revision: s
 
 /** The block a session receives; empty text when core is disabled or empty. */
 export async function loadCoreBlock(engine: BrainEngine, opts: LoadCoreBlockOpts = {}): Promise<CoreBlock & { enabled: boolean; activation_withheld?: number }> {
-  const settings = opts.settings ?? await readCoreSettings(engine);
-  if (!settings.enabled) {
-    return { text: '', chars_used: 0, chars_limit: settings.maxChars, pages: [], truncated: false, omitted: [], revision: 'disabled', enabled: false };
-  }
-  const sourceIds = sessionCoreSources(opts.sessionSourceId, opts.allowedSources ?? null);
-  const eligibility = opts.eligibility ?? await proactiveEligibility({ engine }, 'core_delivery');
-  const all = await listCorePages(engine, { sourceIds, excludePrivate: opts.excludePrivate ?? true, forCaller: opts.forCaller, eligibility, remote: opts.remote });
-  const listed = all.filter(p => !p.suppressed);
-  const suppressed = all.filter(p => p.suppressed).map(p => ({ source_id: p.source_id, slug: p.slug, family: 'unconfirmed agent-written instruction (gbrain trust review)' }));
-  const { pages, withheld } = await applyCoreSensitivity(listed);
-  const notices = opts.notices ?? (listed.length ? (await pendingCoreNotices(engine, sourceIds)).map(coreNoticeLine) : []);
-  return { ...renderCoreBlock(pages, { maxChars: settings.maxChars, notices, withheld: [...withheld, ...suppressed] }), enabled: true,
-    ...(suppressed.length ? { activation_withheld: suppressed.length } : {}) };
+  return withEngineScope(engine, async () => {
+    const settings = opts.settings ?? await readCoreSettings(engine);
+    if (!settings.enabled) {
+      return { text: '', chars_used: 0, chars_limit: settings.maxChars, pages: [], truncated: false, omitted: [], revision: 'disabled', enabled: false };
+    }
+    const sourceIds = sessionCoreSources(opts.sessionSourceId, opts.allowedSources ?? null);
+    const eligibility = opts.eligibility ?? await proactiveEligibility({ engine }, 'core_delivery');
+    const all = await listCorePages(engine, { sourceIds, excludePrivate: opts.excludePrivate ?? true, forCaller: opts.forCaller, eligibility, remote: opts.remote });
+    const listed = all.filter(p => !p.suppressed);
+    const suppressed = all.filter(p => p.suppressed).map(p => ({ source_id: p.source_id, slug: p.slug, family: 'unconfirmed agent-written instruction (gbrain trust review)' }));
+    const { pages, withheld } = await applyCoreSensitivity(listed);
+    const notices = opts.notices ?? (listed.length ? (await pendingCoreNotices(engine, sourceIds)).map(coreNoticeLine) : []);
+    return { ...renderCoreBlock(pages, { maxChars: settings.maxChars, notices, withheld: [...withheld, ...suppressed] }), enabled: true,
+      ...(suppressed.length ? { activation_withheld: suppressed.length } : {}) };
+  });
 }
 
 /** Brain-wide accounting used by the write-path guard and `gbrain core status`. */

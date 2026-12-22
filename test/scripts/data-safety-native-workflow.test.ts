@@ -391,4 +391,22 @@ describe('data-safety native CI coverage', () => {
     expect(nightly.at(-2)).toBe(`--explore-day=${Math.floor(Date.now() / 86_400_000)}`);
     expect(nightly.at(-1)).toBe('--manifest=.context/persistence-robot.json');
   });
+
+  test('deployment-matrix runs pooled-PG topology regression through real PgBouncer with zero-skip receipt enforcement', () => {
+    const persistence = load(readFileSync(join(import.meta.dir, '../../.github/workflows/persistence-validation.yml'), 'utf8')) as {
+      jobs: { 'deployment-matrix': { steps: Step[]; services: Record<string, { env?: Record<string, string> }> } };
+    };
+    const job = persistence.jobs['deployment-matrix'];
+    expect(job.services.pgbouncer?.env?.POOL_MODE).toBe('transaction');
+    const step = job.steps.find(entry => entry.run?.includes('test/e2e/pooled-pg-topology-regression.test.ts'));
+    expect(step).toBeDefined();
+    expect(step?.env?.GBRAIN_CI_REQUIRE_PGBOUNCER).toBe('1');
+    expect(step?.env?.GBRAIN_TEST_ALLOW_DATABASE_URL).toBe('1');
+    expect(step?.env?.GBRAIN_PGBOUNCER_URL).toContain(':55433/');
+    expect(step?.env?.GBRAIN_PGBOUNCER_DIRECT_URL).toContain(':5432/');
+    expect(step?.env?.GBRAIN_TEST_RECEIPT_DIR).toBe('${{ runner.temp }}/pooled-pg-topology-receipts');
+    expect(step?.run).toContain('scripts/run-with-receipt.sh pooled-pg-topology pgbouncer --');
+    expect(step?.run).toContain('bun --no-env-file test --timeout=180000 test/e2e/pooled-pg-topology-regression.test.ts');
+    expect(step?.run).toContain('bun scripts/require-executed-tests.ts "${GBRAIN_TEST_RECEIPT_DIR}" pooled-pg-topology');
+  });
 });

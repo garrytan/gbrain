@@ -25,7 +25,7 @@ import { invalidParam, readFix } from './op-fix.ts';
 import { assertExplicitSourceLive, federatedSearchScope, parseSourceIdParam, readPolicyOpts } from './context.ts';
 import { ALL_SOURCES } from '../source-id.ts';
 import { hasScope } from '../scope.ts';
-import { currentCallerAccess } from '../search/private-visibility.ts';
+import { appliesRemoteReadPolicy, currentCallerAccess } from '../search/private-visibility.ts';
 import { frontmatterHandle } from '../by-mention.ts';
 import type { KnownNamesRow } from '../engine-sql/known-names.ts';
 import { encodedFrameBytes, resultByteCap } from '../egress-budget.ts';
@@ -147,10 +147,11 @@ async function selfRegisteredClient(ctx: OperationContext): Promise<boolean> {
  * else needs the known_names scope (or admin), which only an operator grants.
  */
 async function assertMayRead(ctx: OperationContext): Promise<string> {
-  if (ctx.remote === false) return 'local';
+  if (!appliesRemoteReadPolicy(ctx.remote)) return 'local';
   const access = currentCallerAccess();
   const unbound = access.identity.length === 0 && access.audience === null && access.audienceIdentities.length === 0;
   const partition = access.owner ? 'owner' : unbound ? 'unbound' : `member:${[...access.identity].sort().join(',')}`;
+  if (ctx.remote === false) return partition;
   const scopes = ctx.auth?.scopes ?? [];
   if (access.owner || hasScope(scopes, KNOWN_NAMES_SCOPE)) return partition;
   if (unbound && !access.restricted && !await selfRegisteredClient(ctx)) return partition;
@@ -208,24 +209,25 @@ const known_names: Operation = {
     const granted = ctx.auth?.allowedSources;
     // A remote default read with no deliberate source grant (a local stdio connection, a legacy token) covers only the
     // sources it may read by default; a pin adds the sources its binding admits for explicit reads.
-    const ambient = ctx.remote !== false && sourceIdParam === ALL_SOURCES && granted === undefined && (ctx.auth === undefined || ctx.auth.hasSourceGrant === false);
+    const ambient = appliesRemoteReadPolicy(ctx.remote) && sourceIdParam === ALL_SOURCES && granted === undefined && (ctx.auth === undefined || ctx.auth.hasSourceGrant === false);
     const binding = ambient ? ctx.explicitReadBinding : undefined;
     const scope = binding ? { sourceIds: [...new Set([binding.sourceId, ...binding.sourceIds])].sort(codePointCompare) }
       : requested.sourceId === undefined && requested.sourceIds === undefined && granted !== undefined && granted.length > 0 ? { sourceIds: granted } : requested;
     await assertExplicitSourceLive(ctx, p.source_id === undefined ? undefined : sourceIdParam);
+    const hidden = new Set(appliesRemoteReadPolicy(ctx.remote) ? (currentCallerAccess().hiddenSources ?? []) : []);
     const sourceIds = scope.sourceIds ?? (scope.sourceId !== undefined
       ? [scope.sourceId]
-      : (await ctx.engine.listAllSources()).map(r => r.id).sort(codePointCompare));
+      : (await ctx.engine.listAllSources()).map(r => r.id).filter(id => !hidden.has(id)).sort(codePointCompare));
     const scopeKey = scope.sourceIds ? [...scope.sourceIds].sort(codePointCompare) : scope.sourceId !== undefined ? [scope.sourceId] : ['*'];
     const eligibility = await resolveReadEligibility(ctx);
-    const policy = { ...(ctx.remote === false && !ctx.applyRemoteReadPolicy ? {} : await readPolicyOpts(ctx, scope)),
+    const policy = { ...(!appliesRemoteReadPolicy(ctx.remote) ? {} : await readPolicyOpts(ctx, scope)),
       ...(eligibility.floor ? { minTrust: eligibility.floor } : {}), ...(eligibility.suppressFlagged ? { suppressFlagged: true } : {}) };
     // A source outside that default read that holds pages this caller could read might hold anyone, so the read refuses
     // rather than answer for part of the brain. Pages the caller cannot read never count, so the refusal reveals nothing hidden.
     if (ambient) {
       const reached = new Set(sourceIds);
       const untrusted = { excludePrivate: policy.excludePrivate, minTrust: policy.minTrust, suppressFlagged: policy.suppressFlagged };
-      if ((await ctx.engine.countPagesBy({ untrusted })).bySourceType.some(r => r.pages > 0 && !reached.has(r.source_id))) {
+      if ((await ctx.engine.countPagesBy({ untrusted })).bySourceType.some(r => r.pages > 0 && !reached.has(r.source_id) && !hidden.has(r.source_id))) {
         throw unavailable('source_bound', binding
           ? `This connection is bound to source ${binding.sourceId} (${binding.via}) and cannot read every source that holds pages, so the list would cover part of the brain.`
           : 'This connection reads only its default and federated sources by default and cannot read every source that holds pages, so the list would cover part of the brain.',

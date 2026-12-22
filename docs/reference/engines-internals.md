@@ -2,6 +2,8 @@
 
 Deep architecture, Postgres RLS recipes, embedded-host API, pool diagnostics, and experimental Rust engine details split out of the [Pluggable Engine Architecture](../ENGINES.md) user guide.
 
+> **Transitional v1 internals vs. GBrain v2 direction:** Everything below documents GBrain v1's active PGLite, PostgreSQL, and legacy experimental `rust/` addon internals (zero live behavior change today, `0` components authorized for deletion). **GBrain v2** targets **one native Rust engine everywhere** (`local`, `server`, and `hosted`), retiring both PostgreSQL and PGLite once all seven independent evidence bars are satisfied; permanent three-engine parity is not the destination. See the [Rust Engine Roadmap](../architecture/rust-roadmap.md) for the reconciled retirement inventory and complexity-deletion review gate.
+
 ## Storage domains and engine-sql
 
 Both engines speak the same SQL dialect, so a storage domain's SQL is written
@@ -208,6 +210,28 @@ CREATE POLICY needs_rederive_scope_filter ON needs_rederive
   USING (current_setting('app.scopes', true) = '*'
          OR source_id IS NULL
          OR source_id = ANY(string_to_array(current_setting('app.scopes', true), ',')));
+-- Fact reads check fact_withdrawals, derivation_inputs, slug_aliases, and
+-- slug_rename_history to keep withdrawn facts and facts sourced from
+-- restricted or suppressed pages hidden.
+CREATE POLICY fact_withdrawals_scope_filter ON fact_withdrawals
+  USING (current_setting('app.scopes', true) = '*'
+         OR source_id = ANY(string_to_array(current_setting('app.scopes', true), ',')));
+CREATE POLICY derivation_inputs_scope_filter ON derivation_inputs
+  USING (current_setting('app.scopes', true) = '*'
+         OR source_id IS NULL
+         OR source_id = ANY(string_to_array(current_setting('app.scopes', true), ',')));
+CREATE POLICY slug_aliases_scope_filter ON slug_aliases
+  USING (current_setting('app.scopes', true) = '*'
+         OR source_id = ANY(string_to_array(current_setting('app.scopes', true), ',')));
+CREATE POLICY slug_rename_history_scope_filter ON slug_rename_history
+  USING (current_setting('app.scopes', true) = '*'
+         OR source_id = ANY(string_to_array(current_setting('app.scopes', true), ',')));
+-- Fact reads also evaluate folder/lineage access rules and pending coverage;
+-- keep USING (true) so a scoped role never hides rules and reveals covered pages.
+CREATE POLICY access_policy_state_scope_filter ON access_policy_state FOR SELECT USING (true);
+CREATE POLICY access_policy_state_stamp_lock_scope ON access_policy_state FOR UPDATE USING (true) WITH CHECK (false);
+CREATE POLICY access_rules_scope_filter ON access_rules FOR SELECT USING (true);
+CREATE POLICY access_pending_coverage_scope_filter ON access_pending_coverage FOR SELECT USING (true);
 -- No source_id of their own: visible exactly when their staging or page is
 -- (the pages policy filters the subquery). content_chunks holds every page's
 -- chunk text, segmented or not.
@@ -223,6 +247,9 @@ CREATE POLICY page_segment_derivations_scope_filter ON page_segment_derivations
 CREATE POLICY content_chunks_scope_filter ON content_chunks
   USING (current_setting('app.scopes', true) = '*'
          OR EXISTS (SELECT 1 FROM pages p WHERE p.id = page_id));
+CREATE POLICY chunk_fts_scope_filter ON chunk_fts
+  USING (current_setting('app.scopes', true) = '*'
+         OR source_id = ANY(string_to_array(current_setting('app.scopes', true), ',')));
 -- A write role books segmented derivation spend and records derivation purges
 -- here; without a policy those writes are refused.
 CREATE POLICY page_derivation_spend_scope_filter ON page_derivation_spend
@@ -237,8 +264,10 @@ CREATE POLICY page_segment_derivation_purge_pages_scope_filter ON page_segment_d
 
 -- A read role that searches and reads pages. The other tables it reads
 -- (config, timeline_entries, facts, ...) need policies of their own.
-GRANT SELECT ON pages, content_chunks, page_body_manifest, page_segment_texts,
-  page_view_digests, sources, needs_rederive TO <reader-role>;
+GRANT SELECT ON pages, content_chunks, chunk_fts, page_body_manifest, page_segment_texts,
+  page_view_digests, sources, needs_rederive, fact_withdrawals, derivation_inputs,
+  slug_aliases, slug_rename_history, access_policy_state, access_rules,
+  access_pending_coverage TO <reader-role>;
 
 -- If the runtime role OWNS these tables, as for pages:
 ALTER TABLE page_segment_texts FORCE ROW LEVEL SECURITY;
@@ -252,7 +281,12 @@ ALTER TABLE page_derivation_spend FORCE ROW LEVEL SECURITY;
 ALTER TABLE page_segment_derivation_purges FORCE ROW LEVEL SECURITY;
 ALTER TABLE page_segment_derivation_purge_pages FORCE ROW LEVEL SECURITY;
 ALTER TABLE content_chunks FORCE ROW LEVEL SECURITY;
+ALTER TABLE chunk_fts FORCE ROW LEVEL SECURITY;
 ALTER TABLE needs_rederive FORCE ROW LEVEL SECURITY;
+ALTER TABLE fact_withdrawals FORCE ROW LEVEL SECURITY;
+ALTER TABLE derivation_inputs FORCE ROW LEVEL SECURITY;
+ALTER TABLE slug_aliases FORCE ROW LEVEL SECURITY;
+ALTER TABLE slug_rename_history FORCE ROW LEVEL SECURITY;
 ```
 <!-- gbrain:segmented-rls-recipe:end -->
 
@@ -337,7 +371,7 @@ reads it closed, never open and never an error: every row with a recorded deriva
 every synthesized concept or question, every row in an owner-only source and every page or
 fact whose source row the login cannot read counts as owner-only for it. So the scoped writer above, whose `pages` and `sources` policies read
 `app.scopes`, sees every derived row as owner-only. A login that cannot read `derivation_inputs`
-in full (the reader role above has no grant on it) sees every row as owner-only, also after the
+in full (the reader role above has only a source-scoped `derivation_inputs_scope_filter` policy, not a full `USING (true)` policy) sees every row as owner-only, also after the
 last owner-only source is removed.
 
 **Who must act.** Nobody has to: such a login reads closed, so owner-only data stays hidden
@@ -519,6 +553,15 @@ CREATE POLICY page_projection_jobs_writer ON page_projection_jobs FOR ALL TO <wr
   USING (true) WITH CHECK (true);
 CREATE POLICY trust_policy_state_writer ON trust_policy_state FOR ALL TO <writer-role>
   USING (true) WITH CHECK (true);
+-- Skinny Postgres keyword FTS projection (v354); kept in sync by triggers on content_chunks and pages.
+CREATE POLICY content_chunks_writer_scope ON content_chunks FOR ALL TO <writer-role>
+  USING (EXISTS (SELECT 1 FROM pages p WHERE p.id = page_id))
+  WITH CHECK (EXISTS (SELECT 1 FROM pages p WHERE p.id = page_id));
+CREATE POLICY chunk_fts_writer_scope ON chunk_fts FOR ALL TO <writer-role>
+  USING (current_setting('app.scopes', true) = '*'
+         OR source_id = ANY(string_to_array(current_setting('app.scopes', true), ',')))
+  WITH CHECK (current_setting('app.scopes', true) = '*'
+         OR source_id = ANY(string_to_array(current_setting('app.scopes', true), ',')));
 -- Which sources are guest sources and who writes them: every row, read only.
 CREATE POLICY guest_sources_writer ON guest_sources FOR SELECT TO <writer-role>
   USING (true);
@@ -534,7 +577,7 @@ under a pending prefix, so nothing is shown. The owner (without `FORCE ROW LEVEL
 bypasses RLS are not affected, and `gbrain access` rule commands refuse such a role with `permission_denied`. A scoped
 role that writes or serves pages needs these policies; they let it read the rules and lock a source's policy row while
 stamping, but not change either. Row-level security does not cover TRUNCATE or triggers, so the recipe also revokes
-those. A policy that filters these rows hides rules from the role and so reveals the pages under them: keep `USING (true)`. The folder-rule lineage test also reads `slug_rename_history` (every slug a renamed page has had), which renames write; a role that cannot read it reads every page as covered, so a scoped role needs a `USING (true)` policy there like the other tables it writes. The recipe for the three access tables:
+those. A policy that filters these rows hides rules from the role and so reveals the pages under them: keep `USING (true)`. The folder-rule lineage test also reads `slug_rename_history` (every slug a renamed page has had), which renames write; a role that cannot read it reads every page as covered, so a scoped reader needs at least the source-scoped `SELECT` policy from `Segmented page tables` above and a scoped writer needs a `USING (true)` policy there like the other tables it writes. The recipe for the three access tables:
 
 <!-- gbrain:access-rls-recipe:begin (applied verbatim by test/access-folder-scoped-role.test.ts) -->
 ```sql
@@ -633,6 +676,8 @@ process's persistence home.
 - `examples/embedded-two-brains.ts` is a two-brain host on package exports only: `bun examples/embedded-two-brains.ts`.
 
 ## Canonical schema sources
+
+> **Transitional v1 schema chain:** This SQL DDL pipeline (`src/schema.sql` plus sequential migrations and runner/registry modules) remains active for GBrain v1 PGLite and PostgreSQL deployments today (`0` components authorized for deletion). Under GBrain v2, the SQL migration chain is scheduled for retirement once both SQL engines exit and strictly disposable, rebuildable Rust indexes are independently verified ([reconciled retirement inventory](../architecture/rust-roadmap.md#reconciled-transitional-retirement-inventory)).
 
 Schema DDL text has one hand-edited copy. `bun run build:schema`
 (`scripts/build-schema.ts`) generates everything else in a fixed order:
@@ -1110,6 +1155,8 @@ The real backstop is `test/e2e/op-checkpoint-jsonb-parity.test.ts` +
 and assert `jsonb_typeof` — the assertion PGLite cannot make.
 
 ## The Rust engine shell
+
+> **Legacy Node-API addon vs. GBrain v2 native Rust engine:** This section documents the legacy experimental `rust/` Node-API addon shell (off by default, used for v1 parity and shadow-mode comparisons). GBrain v2's active native Rust foundation lives in [`rust-next/`](../../rust-next/README.md) and targets one native Rust engine everywhere (`local`, `server`, and `hosted`) with single transactional authority, retiring both PostgreSQL and PGLite after independent proof ([Rust Engine Roadmap](../architecture/rust-roadmap.md)).
 
 The opt-in Rust engine (`docs/designs/RUST_ENGINE.md`) is under construction. PGLite and Postgres behave exactly
 as before, and an install needs no Rust toolchain and no addon. `openRustEngine({ addon, databasePath })`
@@ -2060,6 +2107,8 @@ steps (`stop --delete`, `seed`, `start --plan`, `start --yes --expect`), and it 
 [Shadow capture](../guides/shadow-capture.md) records engine calls for a later replay.
 
 ## Adding a new engine
+
+> **Transitional status and complexity-deletion gate:** Permanent three-engine parity is **not** the destination. PostgreSQL and PGLite remain supported during transition strictly for comparison, migration, and rollback with explicit exit conditions, and GBrain v2 aims to converge on one native Rust engine everywhere rather than adding new permanent storage backends. Every migration review must explicitly answer **"What existing complexity does this allow us to permanently delete?"**, counting complexity removed only when old operational burden is demonstrably eliminated without being recreated elsewhere (`0` deletion credit for database responsibilities transferred into Rust: WAL/crash recovery, transactional locking/concurrency, backup/restore `fsync` hygiene, and hosted replication/HA). See the [reconciled transitional retirement inventory](../architecture/rust-roadmap.md#reconciled-transitional-retirement-inventory) (`0` components authorized for deletion today).
 
 1. Create `src/core/<name>-engine.ts` implementing `BrainEngine`
 2. Add a case to `constructEngine` in `src/core/engine-construct.ts`, which `createEngine` and `openEngine`

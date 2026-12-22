@@ -27,7 +27,10 @@ or where Hermes's installer puts it (`~/.local/bin/hermes`,
 setup did not write (a hosted URL, say) is left alone, `--dry-run` previews and `--remove` runs `hermes mcp remove gbrain`.
 A rerun updates gbrain's own entry and keeps its member binding
 (`--stdio-member`), its connect timeout and, when `GBRAIN_HOME` is unset, the
-brain it already points at. An entry of gbrain's that carries other settings, or
+brain it already points at. On Hermes 1.x builds whose `hermes mcp add` rejects
+`--connect-timeout`, setup retries without the flag and applies `connect_timeout`
+with `hermes config set mcp_servers.<name>.connect_timeout <timeout>` (leaving
+Hermes's default when the server name contains `.`). An entry of gbrain's that carries other settings, or
 environment variables beyond `GBRAIN_HOME`, is left alone too (setup says which;
 no stored value goes on a command line). If an update of an enabled entry fails,
 setup puts the previous entry back with `hermes config set`; any failed
@@ -42,6 +45,8 @@ printf 'Y\n' | hermes mcp add gbrain --env GBRAIN_HOME=$HOME --connect-timeout 6
 ```
 
 With a release binary, put `~/.local/bin/gbrain` in place of `$(which gbrain)`.
+On Hermes 1.x builds that reject `--connect-timeout`, omit `--connect-timeout 60`
+and run `hermes config set mcp_servers.gbrain.connect_timeout 60` afterward.
 The tool list shows the seven memory verbs (`recall`, `remember`, `entity`, …)
 plus `request_tools`; every other operation stays callable, and `request_tools`
 lists it and returns its schema. Drop `--advertise verbs` to list every

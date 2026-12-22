@@ -37,7 +37,8 @@ import { thinkingOffControl, thinkingOffMaxOutputTokens } from '../ai/thinking-o
 import { mergedProviderEnv } from '../ai/provider-env.ts';
 import { loadConfig, type GBrainConfig } from '../config.ts';
 import { providerKeyReady, resolveModel, TIER_DEFAULTS } from '../model-config.ts';
-import { chatCallUsd, dailyLedger, estimateChatCallUsd, FENCE_REPAIR_LEDGER, type DailyLedger } from '../budget/daily-ledger.ts';
+import { dailyLedger, estimateChatCallUsd, FENCE_REPAIR_LEDGER, settleChatAnswerUsd, type DailyLedger } from '../budget/daily-ledger.ts';
+import { extractFailedChatAttempts, type ChatCallUsage } from '../budget/chat-usage.ts';
 import type { PricingOverrides } from '../budget/reservation-cost.ts';
 import type { NoPricingGuidance } from '../budget/no-pricing.ts';
 import type { CapSource } from '../consent.ts';
@@ -112,18 +113,20 @@ export function judgmentMemoReason(verdict: JudgmentVerdict): 'remove_slug' | 'm
 
 export type JudgmentAnswer =
   | { ok: true; verdict: JudgmentVerdict; text: string; result: ChatResult }
-  | { ok: false; reason: JudgmentFailureReason; text?: string; result?: ChatResult; error?: string };
+  | { ok: false; reason: JudgmentFailureReason; text?: string; result?: ChatResult; error?: string; failedAttempts?: Array<ChatCallUsage | null> };
 
 /** One gateway call (no tools, no fallback model, thinking off where the route allows), classified. */
-export async function askJudgment(input: JudgmentInput, opts: { model: string; timeoutMs?: number; signal?: AbortSignal }): Promise<JudgmentAnswer> {
+export async function askJudgment(input: JudgmentInput, opts: { model: string; timeoutMs?: number; signal?: AbortSignal; maxRetries?: number }): Promise<JudgmentAnswer> {
   const [system, ...messages] = buildJudgmentPrompt(input);
   const budget = judgmentTokenBudget(input, opts.model);
   let result: ChatResult;
   try {
     result = await chat({ model: opts.model, system: typeof system!.content === 'string' ? system!.content : '', messages, maxTokens: budget.maxOutputTokens, allowFallback: false,
+      ...(opts.maxRetries !== undefined ? { maxRetries: opts.maxRetries } : {}),
       thinking: 'off', purpose: 'content_repair', ...(opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}), ...(opts.signal ? { abortSignal: opts.signal } : {}) });
   } catch (error) {
-    return { ok: false, reason: providerItemRefusal(error) ? 'llm_refused' : 'llm_unavailable', error: error instanceof Error ? error.name : 'Error' };
+    return { ok: false, reason: providerItemRefusal(error) ? 'llm_refused' : 'llm_unavailable', error: error instanceof Error ? error.name : 'Error',
+      failedAttempts: extractFailedChatAttempts(error) };
   }
   const parsed = parseJudgmentAnswer(result, { held: input.held.slug, named: input.named?.slug ?? null });
   if (!parsed.ok) return { ok: false, reason: parsed.reason, text: result.text, result };
@@ -206,8 +209,8 @@ export async function callJudgment(engine: BrainEngine, model: string, input: Ju
     await store.settled(claim).then(r => { if (r.ok) claim = r.claim; });
     return transient('ledger_unavailable', 'The spend ledger refused to dispatch the reservation, so no model call was made.');
   }
-  const answer = await askJudgment(input, { model, timeoutMs: opts.timeoutMs });
-  const actual = answer.result ? chatCallUsd(model, { inputTokens: answer.result.usage.input_tokens, outputTokens: answer.result.usage.output_tokens }, opts.overrides).usd : estimate;
+  const answer = await askJudgment(input, { model, timeoutMs: opts.timeoutMs, maxRetries: 0 });
+  const actual = settleChatAnswerUsd(model, answer, reserved.reservation.estimateUsd, opts.overrides, budget);
   const settle = await ledger.settle(reserved.reservation.id, actual);
   const spent = settle.settled ? settle.actualUsd : actual;
   const done = await store.settled(claim);

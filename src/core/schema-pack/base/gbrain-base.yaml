@@ -437,6 +437,8 @@ link_types:
 
   - name: related_to
 
+  - name: supersedes
+
   - name: mentions
 
 # Frontmatter field → link verb mapping (FRONTMATTER_LINK_MAP).

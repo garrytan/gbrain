@@ -38,9 +38,25 @@
  */
 
 import type { BrainEngine } from '../engine.ts';
+import { isReadOnlyEngine } from '../read-only-state.ts';
 import type { HybridSearchMeta } from '../types.ts';
 import { registerBackgroundWorkDrainer, type BackgroundWorkDrainMode } from '../background-work.ts';
 import { engineKey } from '../engine-key.ts';
+import { isDbAccessFailure } from '../pg-access-classify.ts';
+import { withoutRequestSignal } from '../request-signal.ts';
+import { withoutSearchConnectionBudget } from './connection-budget.ts';
+import { isTimeoutError } from './hybrid/degraded.ts';
+import {
+  addSearchOutcomeTelemetryRow,
+  createSearchOutcomeStatsAccumulator,
+  emptySearchOutcomeStats,
+  encodeSearchOutcomeTelemetryRows,
+  finalizeSearchOutcomeStats,
+  registerSearchOutcomeSink,
+  type SearchOutcomeRecord,
+  type SearchOutcomeStats,
+  type SearchOutcomeTelemetryRow,
+} from './outcome-telemetry.ts';
 
 interface Bucket {
   date: string;
@@ -94,6 +110,19 @@ export const RERANK_GATE_TELEMETRY_MODE = 'rerank_gate';
  */
 export const RECALL_TELEMETRY_MODE = 'recall';
 export const KEYWORD_SEARCH_TELEMETRY_MODE = 'keyword_search';
+/** OREGON-281393 PR A — reserved mode for privacy-safe per-request search-outcome rollups (zero new DDL). */
+export const SEARCH_OUTCOME_TELEMETRY_MODE = 'search_outcome';
+
+export const SEARCH_STATS_METRIC_GLOSSARY = {
+  cache_hit_rate: 'cache_hits / (cache_hits + cache_misses) — fraction of searches that reused a recent answer instead of running fresh',
+  avg_results: 'mean number of result rows returned per search call',
+  avg_tokens: 'mean estimated tokens in the returned chunk text (char/4 heuristic)',
+  total_budget_dropped: 'sum of results dropped because the call exceeded its tokenBudget',
+  graph_signals_enabled: 'whether graph_signals is on for the active mode (or via search.graph_signals override)',
+  graph_signals_failures_count: 'count of fail-open events in the JSONL audit over the window',
+  rerank_gate_would_skip_rate: 'rerank_gate.would_skip / rerank_gate.graded — fraction of graded searches whose pre-rerank grade was strong for a skip reason (search.reranker.gate shadow)',
+  outcomes: 'per-request search/query/recall outcomes across 5 independent buckets (normal, recovered, partial_degraded, empty_legitimate, failed), query families, speculative 2s index-walk timeout recoveries, per-arm attempts/statuses, and sanitized hard-error codes (zero raw query text)',
+} as const;
 
 /** The rerank gate counter rows one search contributes (intent slot of the reserved rows). */
 export function rerankGateCounters(gate: NonNullable<HybridSearchMeta['rerank_gate']>): string[] {
@@ -229,12 +258,28 @@ class TelemetryWriter {
     }
   }
 
+  /** Record bounded privacy-safe outcome rollup rows for one search/query/recall request. Sync, like record(). */
+  recordOutcome(rows: SearchOutcomeTelemetryRow[], opts?: { countCall?: boolean }): void {
+    const date = nowDate();
+    for (const row of rows) {
+      if (row.count <= 0) continue;
+      this.bumpReserved(date, SEARCH_OUTCOME_TELEMETRY_MODE, row.intent, row.count, row.sumMs ?? 0);
+    }
+    if (opts?.countCall) {
+      this.pendingCount += 1;
+      if (this.pendingCount >= FLUSH_THRESHOLD_CALLS) {
+        void this.flush().catch(() => { /* swallow */ });
+      }
+    }
+  }
+
   /**
    * Bump a reserved (date, mode, intent) counter bucket (EMPTY_RESULT_MODE,
-   * RERANK_GATE_TELEMETRY_MODE). Only `count` carries signal on these rows —
-   * every other column stays 0 and the flush SQL is unchanged (zero new DDL).
+   * RERANK_GATE_TELEMETRY_MODE, SEARCH_OUTCOME_TELEMETRY_MODE). `count` carries
+   * the counter and optional `floatSumDelta` carries float8 sum (e.g. latency_ms
+   * on outcome:<family>:<outcome> rows) on the existing flush SQL (zero new DDL).
    */
-  private bumpReserved(date: string, mode: string, intent: string): void {
+  private bumpReserved(date: string, mode: string, intent: string, countDelta = 1, floatSumDelta = 0): void {
     const key = `${date}::${mode}::${intent}`;
     let b = this.buckets.get(key);
     if (!b) {
@@ -256,7 +301,8 @@ class TelemetryWriter {
       };
       this.buckets.set(key, b);
     }
-    b.count += 1;
+    b.count += countDelta;
+    if (floatSumDelta > 0) b.sum_rank1_score += floatSumDelta;
   }
 
   /**
@@ -281,41 +327,89 @@ class TelemetryWriter {
     this.buckets = new Map();
     this.pendingCount = 0;
 
-    this.flushInFlight = (async () => {
+    const allBuckets = [...snapshot.values()].sort(
+      (a, b) => a.date.localeCompare(b.date) || a.mode.localeCompare(b.mode) || a.intent.localeCompare(b.intent),
+    );
+    const MAX_BATCH_BUCKETS = 200;
+    const isWideDbError = (err: unknown): boolean => {
+      if (isTimeoutError(err) || isDbAccessFailure(err)) return true;
+      const code = (err as { code?: unknown } | null)?.code;
+      return typeof code === 'string' && (
+        code === '42P01' || code === '53300' || code === '40P01' ||
+        code === '57P01' || code === '57P02' || code === '57P03' ||
+        code === 'engine_capability_missing'
+      );
+    };
+    this.flushInFlight = withoutRequestSignal(() => withoutSearchConnectionBudget(() => (async () => {
       try {
-        for (const b of snapshot.values()) {
+        for (let offset = 0; offset < allBuckets.length; offset += MAX_BATCH_BUCKETS) {
+          const chunk = allBuckets.slice(offset, offset + MAX_BATCH_BUCKETS);
           try {
-            await engine.executeRaw(
-              `INSERT INTO search_telemetry
-                 (date, mode, intent, count, sum_results, sum_tokens, sum_budget_dropped, cache_hit, cache_miss,
-                  sum_rank1_score, count_rank1, rank1_lt_solid, rank1_solid, rank1_high, first_seen, last_seen)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, now(), now())
-               ON CONFLICT (date, mode, intent) DO UPDATE SET
-                 count = search_telemetry.count + EXCLUDED.count,
-                 sum_results = search_telemetry.sum_results + EXCLUDED.sum_results,
-                 sum_tokens = search_telemetry.sum_tokens + EXCLUDED.sum_tokens,
-                 sum_budget_dropped = search_telemetry.sum_budget_dropped + EXCLUDED.sum_budget_dropped,
-                 cache_hit = search_telemetry.cache_hit + EXCLUDED.cache_hit,
-                 cache_miss = search_telemetry.cache_miss + EXCLUDED.cache_miss,
-                 sum_rank1_score = search_telemetry.sum_rank1_score + EXCLUDED.sum_rank1_score,
-                 count_rank1 = search_telemetry.count_rank1 + EXCLUDED.count_rank1,
-                 rank1_lt_solid = search_telemetry.rank1_lt_solid + EXCLUDED.rank1_lt_solid,
-                 rank1_solid = search_telemetry.rank1_solid + EXCLUDED.rank1_solid,
-                 rank1_high = search_telemetry.rank1_high + EXCLUDED.rank1_high,
-                 last_seen = now()`,
-              [b.date, b.mode, b.intent, b.count, b.sum_results, b.sum_tokens, b.sum_budget_dropped, b.cache_hit, b.cache_miss,
-               b.sum_rank1_score, b.count_rank1, b.rank1_lt_solid, b.rank1_solid, b.rank1_high],
-            );
-          } catch {
-            // swallow — telemetry write must never break the hot path.
-            // Per-bucket isolation: one bad row doesn't lose the others.
+            await this.upsertBuckets(engine, chunk);
+          } catch (batchErr) {
+            if (isWideDbError(batchErr)) break;
+            // Fall back to per-bucket upsert for row-level errors so one bad row never drops the rest.
+            for (const b of chunk) {
+              try {
+                await this.upsertBuckets(engine, [b]);
+              } catch (rowErr) {
+                if (isWideDbError(rowErr)) return;
+                // swallow — telemetry write must never break the hot path.
+                // Per-bucket isolation: one bad row doesn't lose the others.
+              }
+            }
           }
         }
       } finally {
         this.flushInFlight = null;
       }
-    })();
+    })()));
     return this.flushInFlight;
+  }
+
+  private async upsertBuckets(engine: BrainEngine, batch: Bucket[]): Promise<void> {
+    await engine.executeRaw(
+      `INSERT INTO search_telemetry
+         (date, mode, intent, count, sum_results, sum_tokens, sum_budget_dropped, cache_hit, cache_miss,
+          sum_rank1_score, count_rank1, rank1_lt_solid, rank1_solid, rank1_high, first_seen, last_seen)
+       SELECT u.date, u.mode, u.intent, u.count, u.sum_results, u.sum_tokens, u.sum_budget_dropped,
+              u.cache_hit, u.cache_miss, u.sum_rank1_score, u.count_rank1, u.rank1_lt_solid,
+              u.rank1_solid, u.rank1_high, now(), now()
+       FROM unnest(
+         $1::text[], $2::text[], $3::text[], $4::int4[], $5::int4[], $6::int4[], $7::int4[],
+         $8::int4[], $9::int4[], $10::float8[], $11::int4[], $12::int4[], $13::int4[], $14::int4[]
+       ) AS u(date, mode, intent, count, sum_results, sum_tokens, sum_budget_dropped, cache_hit, cache_miss,
+              sum_rank1_score, count_rank1, rank1_lt_solid, rank1_solid, rank1_high)
+       ON CONFLICT (date, mode, intent) DO UPDATE SET
+         count = search_telemetry.count + EXCLUDED.count,
+         sum_results = search_telemetry.sum_results + EXCLUDED.sum_results,
+         sum_tokens = search_telemetry.sum_tokens + EXCLUDED.sum_tokens,
+         sum_budget_dropped = search_telemetry.sum_budget_dropped + EXCLUDED.sum_budget_dropped,
+         cache_hit = search_telemetry.cache_hit + EXCLUDED.cache_hit,
+         cache_miss = search_telemetry.cache_miss + EXCLUDED.cache_miss,
+         sum_rank1_score = search_telemetry.sum_rank1_score + EXCLUDED.sum_rank1_score,
+         count_rank1 = search_telemetry.count_rank1 + EXCLUDED.count_rank1,
+         rank1_lt_solid = search_telemetry.rank1_lt_solid + EXCLUDED.rank1_lt_solid,
+         rank1_solid = search_telemetry.rank1_solid + EXCLUDED.rank1_solid,
+         rank1_high = search_telemetry.rank1_high + EXCLUDED.rank1_high,
+         last_seen = now()`,
+      [
+        batch.map(b => b.date),
+        batch.map(b => b.mode),
+        batch.map(b => b.intent),
+        batch.map(b => b.count),
+        batch.map(b => b.sum_results),
+        batch.map(b => b.sum_tokens),
+        batch.map(b => b.sum_budget_dropped),
+        batch.map(b => b.cache_hit),
+        batch.map(b => b.cache_miss),
+        batch.map(b => b.sum_rank1_score),
+        batch.map(b => b.count_rank1),
+        batch.map(b => b.rank1_lt_solid),
+        batch.map(b => b.rank1_solid),
+        batch.map(b => b.rank1_high),
+      ],
+    );
   }
 
   /** Stops the timer and keeps the buffer, for an engine that disconnected and may reconnect (PGLite's reconnect). */
@@ -356,6 +450,13 @@ class TelemetryWriter {
   /** #4143 — whether any bucket is buffered (drain path fast-check). */
   hasBuffered(): boolean {
     return this.buckets.size > 0;
+  }
+
+  /** Drain all in-flight and residual buffered buckets to the database. */
+  async drain(): Promise<void> {
+    while (this.flushInFlight || (this.buckets.size > 0 && this.liveEngine())) {
+      await (this.flushInFlight ?? this.flush());
+    }
   }
 
   /** Test-only — read the current bucket count without draining. */
@@ -528,6 +629,7 @@ export function recordSearchTelemetry(
   meta: HybridSearchMeta,
   opts: { results_count: number; tokens_estimate?: number; rank1_score?: number } = { results_count: 0 },
 ): void {
+  if (isReadOnlyEngine(engine)) return;
   try {
     getTelemetryWriter(engine).record(meta, opts);
   } catch {
@@ -537,12 +639,29 @@ export function recordSearchTelemetry(
 
 /** Count one lookup no ranked search recorded (RECALL_TELEMETRY_MODE, KEYWORD_SEARCH_TELEMETRY_MODE). Never throws. */
 export function recordLookupTelemetry(engine: BrainEngine, mode: typeof RECALL_TELEMETRY_MODE | typeof KEYWORD_SEARCH_TELEMETRY_MODE): void {
+  if (isReadOnlyEngine(engine)) return;
   try {
     getTelemetryWriter(engine).recordOperation(mode, 'lookup');
   } catch { // silent-read-ok: a lost lookup count is what the value card's "best effort, may undercount" label discloses
     // swallow — telemetry is best-effort.
   }
 }
+
+/** Record bounded privacy-safe per-request search-outcome rollup rows. Never throws. */
+export function recordSearchOutcomeTelemetry(
+  engine: BrainEngine,
+  record: SearchOutcomeRecord,
+  opts?: { countCall?: boolean },
+): void {
+  if (isReadOnlyEngine(engine)) return;
+  try {
+    getTelemetryWriter(engine).recordOutcome(encodeSearchOutcomeTelemetryRows(record), opts);
+  } catch { // silent-read-ok: best-effort search outcome rollup must never disrupt search execution
+    // swallow — telemetry is best-effort.
+  }
+}
+
+registerSearchOutcomeSink(recordSearchOutcomeTelemetry);
 
 /**
  * Read aggregated stats over a window. Read-time derives averages from
@@ -574,6 +693,9 @@ export interface StatsWindow {
   // W3 — rerank gate counters, diverted from the reserved
   // RERANK_GATE_TELEMETRY_MODE rows (never counted in total_calls).
   rerank_gate: RerankGateStats;
+  // OREGON-281393 PR A — privacy-safe per-request outcome rollups, diverted
+  // from reserved SEARCH_OUTCOME_TELEMETRY_MODE rows (never counted in total_calls).
+  outcomes: SearchOutcomeStats;
 }
 
 export interface RerankGateStats {
@@ -670,6 +792,7 @@ export async function readSearchStats(
     let empty_total = 0;
     const empty_by_cause: Record<string, number> = {};
     const rerank_gate = emptyRerankGateStats();
+    const outcomesAcc = createSearchOutcomeStatsAccumulator();
 
     for (const r of rows) {
       // WP2/T3 — reserved empty-result rows carry cause in the intent slot;
@@ -681,6 +804,10 @@ export async function readSearchStats(
       }
       if (r.mode === RERANK_GATE_TELEMETRY_MODE) {
         addRerankGateRow(rerank_gate, r.intent, r.count);
+        continue;
+      }
+      if (r.mode === SEARCH_OUTCOME_TELEMETRY_MODE) {
+        addSearchOutcomeTelemetryRow(outcomesAcc, r.intent, r.count, r.sum_rank1_score);
         continue;
       }
       if (r.mode === RECALL_TELEMETRY_MODE || r.mode === KEYWORD_SEARCH_TELEMETRY_MODE) continue;
@@ -720,6 +847,7 @@ export async function readSearchStats(
       rank1_distribution: { lt_solid: r1_lt, solid: r1_solid, high: r1_high },
       empty_results: { total: empty_total, by_cause: empty_by_cause },
       rerank_gate: { ...rerank_gate, would_skip_rate: rerank_gate.graded > 0 ? rerank_gate.would_skip / rerank_gate.graded : 0 },
+      outcomes: finalizeSearchOutcomeStats(outcomesAcc),
     };
   } catch {
     // Best-effort by design: a pre-v0.32.3 brain WITHOUT the search_telemetry
@@ -746,6 +874,7 @@ export async function readSearchStats(
       rank1_distribution: { lt_solid: 0, solid: 0, high: 0 },
       empty_results: { total: 0, by_cause: {} },
       rerank_gate: emptyRerankGateStats(),
+      outcomes: emptySearchOutcomeStats(),
     };
   }
 }

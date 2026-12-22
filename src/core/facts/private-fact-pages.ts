@@ -9,18 +9,9 @@
 import { MEMBER_PAGE_PREFIX } from '../access/principals.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
 import { derivationPrivateSql } from '../search/private-visibility.ts';
+import { ACCESS_TABLES_READABLE_SQL, DERIVATION_INPUTS_READABLE_SQL, factDerivationInputPageJoinSql, factDerivationInputPagesExistSql, factProvenanceSlugSql, PAGES_READABLE_SQL, RENAME_TABLES_READABLE_SQL } from './provenance-slug-sql.ts';
 
-/**
- * The page a fact says it came from (not the page holding it): the page-write
- * session (`put_page:<slug>`, `sync:<slug>`), else the slug a page-write or
- * extract_facts lane records first in `context`.
- */
-export function factProvenanceSlugSql(f: string): string {
-  return `regexp_replace(COALESCE(
-    CASE WHEN ${f}.source_session ~ '^(put_page|sync):' THEN regexp_replace(${f}.source_session, '^(put_page|sync):', '') END,
-    CASE WHEN ${f}.source IN ('mcp:put_page','sync:import','file_upload','code_import','hook:writeback','mcp:extract_facts')
-      THEN NULLIF(split_part(btrim(COALESCE(${f}.context,'')), ' ', 1), '') END), '\\.md$', '')`;
-}
+export { factProvenanceSlugSql };
 
 /** The transcript lanes: conversation extraction, capture hooks, the corpus sweep, transcripts and connectors. */
 const transcriptLanesSql = (f: string) => `(${f}.source LIKE 'cli:extract-conversation-facts%' OR ${f}.source IN ('hook:writeback', 'hook:compact', 'sweep:corpus')
@@ -45,11 +36,14 @@ const livePage = (f: string, slug: string, alias: string, extra = 'true') =>
 export function factPageReasons(f: string): Array<[string, string]> {
   const prov = `(${factProvenanceSlugSql(f)})`;
   const holding = `${f}.source_markdown_slug`;
+  const diPrivate = `(NOT ${PAGES_READABLE_SQL} OR NOT ${ACCESS_TABLES_READABLE_SQL} OR (SELECT gbrain_access_state_unreadable()) OR NOT ${DERIVATION_INPUTS_READABLE_SQL} OR (${factDerivationInputPagesExistSql('odi_any')} AND EXISTS (SELECT 1 ${factDerivationInputPageJoinSql(f, 'odi', 'odip')} AND (${derivationPrivateSql('odip')} OR left(odip.slug, ${MEMBER_PAGE_PREFIX.length}) = '${MEMBER_PAGE_PREFIX}' OR odip.deleted_at IS NOT NULL OR NOT ${quarantineFilterFragment('odip')}))))`;
+  const rnTargetBad = (targetSlug: string) => `(orn.id IS NULL OR left(${targetSlug}, ${MEMBER_PAGE_PREFIX.length}) = '${MEMBER_PAGE_PREFIX}' OR ${derivationPrivateSql('orn')} OR left(orn.slug, ${MEMBER_PAGE_PREFIX.length}) = '${MEMBER_PAGE_PREFIX}' OR orn.deleted_at IS NOT NULL OR NOT ${quarantineFilterFragment('orn')})`;
+  const rnPrivate = `(NOT ${RENAME_TABLES_READABLE_SQL} OR (${prov} IS NOT NULL AND (EXISTS (SELECT 1 FROM slug_aliases oprna LEFT JOIN pages orn ON orn.source_id = oprna.source_id AND orn.slug = oprna.canonical_slug WHERE EXISTS (SELECT 1 FROM slug_aliases oprna_any LIMIT 1) AND oprna.source_id = ${f}.source_id AND oprna.alias_slug = ${prov} AND ${rnTargetBad('oprna.canonical_slug')}) OR EXISTS (SELECT 1 FROM slug_rename_history oprnh LEFT JOIN pages orn ON orn.source_id = oprnh.source_id AND orn.slug = oprnh.new_slug WHERE EXISTS (SELECT 1 FROM slug_rename_history oprnh_any LIMIT 1) AND oprnh.source_id = ${f}.source_id AND oprnh.old_slug = ${prov} AND ${rnTargetBad('oprnh.new_slug')}))))`;
   return [
     ['holding_page_private', `${holding} IS NOT NULL AND ${anyPrivatePage(f, holding, 'oh')}`],
     ['holding_page_missing', `${holding} IS NOT NULL AND NOT ${livePage(f, holding, 'oh')}`],
     ['holding_page_quarantined', `${holding} IS NOT NULL AND ${livePage(f, holding, 'oh', `NOT ${quarantineFilterFragment('oh')}`)}`],
-    ['provenance_private', `${prov} IS NOT NULL AND ${anyPrivatePage(f, prov, 'op')}`],
+    ['provenance_private', `(${prov} IS NOT NULL AND ${anyPrivatePage(f, prov, 'op')}) OR ${diPrivate} OR ${rnPrivate}`],
     ['provenance_unresolved', `${prov} IS NOT NULL AND NOT ${livePage(f, prov, 'op')}`],
     ['provenance_quarantined', `${prov} IS NOT NULL AND ${livePage(f, prov, 'op', `NOT ${quarantineFilterFragment('op')}`)}`],
     ['entity_page_private', `${f}.entity_slug IS NOT NULL AND ${anyPrivatePage(f, `${f}.entity_slug`, 'oe')}`],

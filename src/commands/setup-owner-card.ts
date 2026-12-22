@@ -9,6 +9,7 @@ import { claudeUserMcpConfigPath, codexConfigPath } from '../core/bootstrap/host
 import { inspectCodexTomlTable } from '../core/bootstrap/codex-toml.ts';
 import { atomicWriteTextFile } from '../core/bootstrap/atomic-write.ts';
 import { configDir, isThinClient, loadConfig } from '../core/config.ts';
+import { tryLoadConfig } from '../cli/safe-config.ts';
 import { resolveGbrainBin } from '../core/gbrain-bin.ts';
 import { probeBlock, removeBlock, spliceBlock } from '../core/managed-block.ts';
 import { spawnSync } from '../core/spawn.ts';
@@ -163,7 +164,7 @@ export function ownerCardStep(o: BrainFirstOutcome, target: BrainFirstTarget, ac
     if (ownerCardDecision(flags.ownerCard, target.harness, o.path) === 'declined') { const out = remove('opted out; --owner-card opts back in'); record(); return out; }
     record();
     const hosted = harnessMcpUrl(target.harness, access.kind === 'mcp' ? access.server : null);
-    if (isThinClient(loadConfig()) || hosted || (access.kind === 'mcp' && access.serves === 'several')) return remove('the brain is hosted, remote or serves several people');
+    if (isThinClient(tryLoadConfig()) || hosted || (access.kind === 'mcp' && access.serves === 'several')) return remove('the brain is hosted, remote or serves several people');
     const repo = gitRepoOf(o.path);
     if (repo) {
       const out = remove(`the file resolves into the git repository ${repo}`);

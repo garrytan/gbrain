@@ -31,6 +31,7 @@ export const INTERNAL_CONFIG_STATE: readonly InternalConfigState[] = [
   { key: 'correct.lease.', prefix: true, reason: 'the per-rule and per-connection leases correct, gbrain rules approve and retire hold while they write (rules/correct.ts); a lease older than five minutes is taken over' },
   { key: 'rules.confirmed.approval.', prefix: true, reason: 'the owner\'s approval of a correction that has not finished yet (rules/confirm.ts), under the reserved rules.confirmed. prefix; written only by gbrain rules approve, refused to config set' },
   { key: 'correct.receipt.', prefix: true, reason: 'one receipt per correction (rules/correct.ts): which step a correct call reached and what is next; written only by correct, gbrain rules approve and retire' },
+  { key: 'facts.scoped_withdrawn_ids', reason: 'engine-maintained index of withdrawn scoped-correction fact ids (facts/scoped-correction-capture.ts) so hot-memory suppression and delta cursor scans never resurrect withdrawn corrections; written only by withdrawScopedCorrection and withdrawScopedFactsByRuleRef' },
   { key: 'policy.approved.', prefix: true, reason: 'the owner-approved agent policy record per scope (policy/store.ts); written only by an owner-confirmed gbrain policy command, refused to config set' },
   { key: 'policy.enforcement', reason: 'the enforcement mode with the owner\'s proof (policy/enforcement.ts); written only by an owner-confirmed gbrain policy enforce under withReservedConfigWrite, refused to config set' },
   { key: 'policy.tool_map', reason: 'the owner-approved tool map the policy hooks gate (policy/tool-map.ts); written only by an owner-confirmed gbrain policy map set under withReservedConfigWrite, refused to config set' },
@@ -205,5 +206,6 @@ export const UNRESOLVED_CONFIG_READS: readonly UnresolvedConfigRead[] = [
   { file: 'src/core/skillpack/preconditions.ts', expr: 'key', why: 'skillpack precondition config:<key>: the skill names the key' },
   { file: 'src/core/sync-config-keys.ts', expr: 'key', why: P },
   { file: 'src/core/think/pages-budget.ts', expr: 'key', why: P },
+  { file: 'src/core/vector-halfvec-lifecycle.ts', expr: 'key', why: P },
   { file: 'src/mcp/publish-gates.ts', expr: 'key', why: P },
 ];

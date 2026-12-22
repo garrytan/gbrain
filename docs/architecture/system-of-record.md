@@ -4,10 +4,12 @@
 knowledge. Their database indexes can be rebuilt from those files. DB-only
 knowledge and operational state still need a separate backup.**
 
-This document is the canonical reference for that contract. Every code
-path that writes user-knowledge state should match the pattern
-described here. The CI gate at `scripts/check-system-of-record.sh`
-enforces it programmatically.
+This document is the canonical reference for GBrain v1's active contract on
+PGLite and PostgreSQL. Every v1 code path that writes user-knowledge state
+should match the pattern described here; the CI gate at
+`scripts/check-system-of-record.sh` enforces it programmatically. For GBrain
+v2's target single transactional authority model (native Rust engine, zero
+live behavior change today), see [GBrain v2 target: single transactional authority](#gbrain-v2-target-single-transactional-authority) below.
 
 ## Why this matters
 
@@ -257,6 +259,7 @@ or a physical projection that leaves attribution untouched):
 - `src/core/facts/backstop.ts` (1): the facts backstop's DB-only fallbacks insert each fact through one helper, in `maintenanceTransaction` at the extraction's derived tier; managed brains publish through the facts request preparer.
 - `src/core/facts/conversation-publication.ts` (2): the managed conversation-facts preparer clears each member page's prior rows and inserts its frozen entry (or a blocked outcome row) inside the coordinator publication of its admitted batch request, clearing only for a complete replacement (#7013); the unmanaged writer runs the same publication in `maintenanceTransaction`. Its page clear expires the page's active extractor rows, the rows `gbrain facts relink --conversation` linked included, and keeps them as history, inside the same transaction (#6764, #10443). Narrowing a published claim to private narrows the page's expired copies of that claim in the same transaction. The segmented incremental run, unmanaged only, re-anchors moved windows' facts and stamps fresh rows' windows (`source_window`) in the same `maintenanceTransaction`.
 - `src/core/facts/derivation-inputs.ts` (3): `hideDerivedRows` expires derived facts, deactivates derived takes and soft-deletes derived pages inside the purge's coordinated transaction, attributed to the purge request.
+- `src/core/facts/derived-page-purge.ts` (1): `scrubDerivedPageFacts` expires and detaches derived facts (delegating page body rewrites to `facts/purge.ts`) inside the page purge's coordinated transaction (`page-purge.ts`), unmanaged retention `maintenanceTransaction` (`purge-deleted.ts`), or restore-time purge replay (`belief/purge-mirror.ts`), attributed to the purge request.
 - `src/core/facts/embedding-stale-members.ts` (2): the `gbrain embed --stale --facts` vector install (moved from `embed-facts.ts`) writes embedding columns only (physical projection).
 - `src/core/facts/fence-fact-append.ts` (1): `prepareFenceFactAppend` inserts the facts row of a fence row the request's page file holds, in its caller's coordinated publication after the page row (remember and its callers).
 - `src/core/facts/fence-write.ts` (1): the markdown-first fence reconcile insert runs in `maintenanceTransaction` (its page body mirror goes through `facts/file-body-guard.ts`).
@@ -266,6 +269,7 @@ or a physical projection that leaves attribution untouched):
 - `src/core/facts/owner-relink.ts` (1): `gbrain facts relink --owner` and `--move-entity`: `managed_maintenance_owner_relink` and `managed_maintenance_owner_move` requests on managed brains; unmanaged relinks and moves run in `writeDerivedFacts` (`maintenanceTransaction`).
 - `src/core/facts/proposal-supersede.ts` (4): unmanaged `decide` proposal accept and undo run in one `maintenanceTransaction` each; managed brains publish a `decide_proposal` request.
 - `src/core/facts/purge.ts` (3): `purge_fact` rewrites purged pages' bodies, redacts their versions and replaces those versions' change reasons with `[purged]` inside `withCoordinatedWrite` with the purge request's attribution. Its saved-version rewrite (`rewriteVersionBodies`) also removes moved held rows from the saved versions of the holding page they leave (`heldRowsInVersions` in `fence-fact-append.ts`), inside the held-move publication's after-effects, attributed to the move request.
+- `src/core/facts/rule-resolution.ts` (1): `saveScopedCorrection` inserts a scoped rule fact and links its atomic supersession inside `maintenanceTransaction`.
 - `src/core/facts/write-single.ts` (1): the legacy single-fact insert and its supersession link each run in `maintenanceTransaction`; managed brains publish through the fact request.
 - `src/core/generations/adapters/atoms.ts` (1): the unmanaged atom completion stamp (`source_hash`) runs inside the generation activation's `maintenanceTransaction` (`publish.ts`, GBRA-161).
 - `src/core/generations/adapters/chronicle-events.ts` (3): Life Chronicle event writes, their timeline projection rows and the retirement of dropped events run inside the generation activation's `maintenanceTransaction` (`publish.ts`) on unmanaged brains and inside the coordinated `managed_generation_activate` / `managed_generation_restore` requests on managed brains (GBRA-161 PR 3); a restore runs in the restore runner's (`repair.ts`).
@@ -280,7 +284,7 @@ or a physical projection that leaves attribution untouched):
 - `src/core/page-body/streamed-import.ts` (1): the streamed segmented import's pre-replace version snapshot runs in its `maintenanceTransaction`.
 - `src/core/page-state/materialize.ts` (1): coordinated maintenance.
 - `src/core/page-state/rename-alias.ts` (5): the fact slug rewrite runs inside its caller's `updateSlug` transaction, and `movePageIdReferences` (#5431: page_versions, timeline_entries and links moved to the row that materialized under a fallback rename) runs inside `carryRenameIdentity`'s `maintenanceTransaction`; every caller is attributed.
-- `src/core/page-state/versions.ts` (3): `createVersion` itself, its segmented-page twin and the pruned-history marks (`successor_pruned`, `version_history_gap_at`); the caller's scope supplies the actor.
+- `src/core/page-state/versions.ts` (2): `createVersion` itself and its segmented-page twin (pruned-history marks delegate to `engine-sql/version-prune.ts`); the caller's scope supplies the actor.
 - `src/core/people/moves.ts` (2): an owner-approved people promote or undo moves fact rows between entity keys in its `maintenanceTransaction`, or through the managed `managed_maintenance_people_move` request on a managed brain.
 - `src/core/persistence/canonical-projections.ts` (8): fence projection inside the request's publication.
 - `src/core/persistence/change-reason.ts` (1): stamps a page write's `reason` on the snapshot its publication archived, inside that request's publication apply.
@@ -458,8 +462,42 @@ The CI gate at `scripts/check-system-of-record.sh` fails any PR that
 adds a new direct call to a derived-table writer outside the
 reconciler / migration layer without the explicit allow-list comment.
 
+## GBrain v2 target: single transactional authority
+
+Everything above remains the live GBrain v1 contract on PGLite and PostgreSQL
+today (zero live behavior change, and `0` components authorized for deletion
+today). For **GBrain v2**, GBrain targets **one native Rust engine
+everywhere** (`local`, `server`, and `hosted` — one local executable and
+owner-controlled directory for local users) built around a **single
+transactional authority** rather than a blind port of v1's dual-authority
+Markdown-versus-SQL reconciliation loops:
+
+- **Stable entity IDs** preserved across merges and renames.
+- **Preserved explicit deletion and withdrawal intent** that survives stale
+  imports and replays.
+- **Independently retryable facts applied exactly once** without duplicate
+  application or drift.
+- **Portable, editable Markdown and Git** via controlled imports and tested
+  complete restore, preserving human-readable ownership without split-brain
+  dual authority.
+- **Strictly disposable, rebuildable indexes** (keyword, vector, and graph
+  indexes derived cleanly from the authoritative transactional store).
+
+PostgreSQL and PGLite remain supported during transition strictly for
+**comparison, migration, and rollback** with explicit exit conditions;
+permanent three-engine parity is not the destination. Every migration review
+must explicitly answer **"What existing complexity does this allow us to
+permanently delete?"**, crediting deletion only when old operational burden is
+demonstrably eliminated without being recreated elsewhere (`0` deletion credit
+for WAL/crash recovery, transactional locking/concurrency, backup/restore
+`fsync` hygiene, and hosted replication/HA transferred into Rust; hosted
+replication and HA remain open prerequisites before retiring PostgreSQL). See
+the [Rust Engine Roadmap](./rust-roadmap.md) for the reconciled transitional
+retirement inventory and seven independent evidence bars.
+
 ## Related
 
+- [Rust Engine Roadmap](./rust-roadmap.md) — GBrain v2 native Rust architecture, complexity-deletion gate, and reconciled retirement inventory
 - `skills/migrations/v0.32.2.md` — the agent-facing migration guide
 - `CHANGELOG.md` — release history
 - `scripts/check-system-of-record.sh` — the CI gate that enforces

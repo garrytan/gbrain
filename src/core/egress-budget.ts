@@ -101,3 +101,25 @@ export function resultTooLargeError(op: string, params: Record<string, unknown>,
         consent: [], actor: 'agent' as const, why: "Returns the page's size and outline, which name the windows to read.", requires_exclusive: false } } : {}),
     });
 }
+
+/**
+ * Build a `result_too_large` refusal carrying already-claimed notices without
+ * letting the refusal frame itself exceed `cap`: drop `room_*` notices (no data
+ * was returned), keep the rest when they fit, else keep only `safety` notices,
+ * else return the bare refusal.
+ */
+export function fitRefusalNotices<T extends { code: string; kind: string }, R>(
+  notices: readonly T[],
+  cap: number,
+  build: (carried: T[]) => R,
+): R {
+  const kept = notices.filter(n => !n.code.startsWith('room_'));
+  const full = build(kept);
+  if (kept.length === 0 || encodedFrameBytes(full) <= cap) return full;
+  const safety = kept.filter(n => n.kind === 'safety');
+  if (safety.length > 0 && safety.length < kept.length) {
+    const onlySafety = build(safety);
+    if (encodedFrameBytes(onlySafety) <= cap) return onlySafety;
+  }
+  return build([]);
+}

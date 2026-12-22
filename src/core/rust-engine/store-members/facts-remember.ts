@@ -12,10 +12,11 @@
  */
 import type { BrainEngine } from '../../engine.ts';
 import { ACCESS_ID_RE } from '../../access/principals.ts';
+import { callerAccessRecord, remoteProvenanceFloorSql, withCallerAccess, withoutCallerAccess } from '../../search/private-visibility.ts';
 import type { ReplacementTargetRow } from '../../engine-sql/facts-trust.ts';
 import { withDates } from '../store-codec.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
-import { refuseUnmodelledLineage, storeFloorPolicy, storeMemberReadPolicy } from './private-provenance.ts';
+import { callerTiers, normalizeConceptInputs, refuseUnmodelledLineage, storeFloorPolicy, storeMemberReadPolicy, storePagePolicy } from './private-provenance.ts';
 import { FACT_DATES, withVector } from './fact-codec.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
@@ -51,10 +52,48 @@ export const readFactActivity: Member<'readFactActivity'> = async (brain, id, so
 
 export const readReplacementTarget: Member<'readReplacementTarget'> = async (brain, q) => {
   bigintId('readReplacementTarget', q.targetId);
-  const excludePrivate = q.excludePrivate ? storeFloorPolicy('readReplacementTarget') : undefined;
-  await refuseUnmodelledLineage(brain, 'readReplacementTarget', excludePrivate);
+  let excludePrivate: ReturnType<typeof storeFloorPolicy> | undefined;
+  let ownPagePolicy: ReturnType<typeof storeFloorPolicy> | undefined;
+  if (q.excludePrivate) {
+    const access = callerAccessRecord();
+    if (access !== null) {
+      const policy = await storePagePolicy(brain, 'readReplacementTarget', true, await callerTiers(brain, true, { callerReaders: true, callerRecord: true }));
+      ownPagePolicy = policy;
+      await refuseUnmodelledLineage(brain, 'readReplacementTarget', policy);
+      const actualFloor = normalizeConceptInputs(remoteProvenanceFloorSql('facts'));
+      const canonicalFloor = normalizeConceptInputs(withoutCallerAccess(() => withCallerAccess({
+        identity: [],
+        audienceIdentities: [],
+        satisfiedRuleIds: [],
+        folderCoverage: policy?.folderCoverage ?? [],
+        owner: false,
+        hidePrivate: true,
+        privateReadableSources: [],
+        restricted: !policy?.open,
+        labelledOnly: false,
+        ...(access.remotePolicy ? { remotePolicy: access.remotePolicy } : {}),
+      }, () => remoteProvenanceFloorSql('facts'))));
+      if (actualFloor !== canonicalFloor) {
+        refuseMember('readReplacementTarget', 'the remote provenance floor for a caller whose policy the store does not model');
+      }
+      excludePrivate = policy
+        ? {
+            honorAliases: policy.honorAliases,
+            entityPrivacy: false,
+            provenanceOnly: true,
+            ownerOnly: policy.ownerOnly,
+            ...(policy.callerRecord ? { callerRecord: true, folderCoverage: policy.folderCoverage ?? [] } : {}),
+            ...(policy.open ? { open: true } : {}),
+          }
+        : withoutCallerAccess(() => storeFloorPolicy('readReplacementTarget'));
+      await refuseUnmodelledLineage(brain, 'readReplacementTarget', excludePrivate);
+    } else {
+      excludePrivate = storeFloorPolicy('readReplacementTarget');
+      await refuseUnmodelledLineage(brain, 'readReplacementTarget', excludePrivate);
+    }
+  }
   const row: Row | null = await storeCall({ member: 'readReplacementTarget', sourceId: q.sourceId }, () =>
-    brain.readReplacementTarget({ targetId: q.targetId, sourceId: q.sourceId, excludePrivate, ownPage: q.ownPage ?? null, lock: q.lock ?? false }));
+    brain.readReplacementTarget({ targetId: q.targetId, sourceId: q.sourceId, excludePrivate, ownPage: q.ownPage ?? null, ...(ownPagePolicy ? { ownPagePolicy } : {}), lock: q.lock ?? false }));
   return row ? (fact(row) as unknown as ReplacementTargetRow) : null;
 };
 

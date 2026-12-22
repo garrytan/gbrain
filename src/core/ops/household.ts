@@ -14,10 +14,10 @@
  */
 import { opError, OperationError, type Operation, type OperationContext } from './contract.ts';
 import type { Action, Notice } from '../agent-output.ts';
-import { invalidParam, readFix } from './op-fix.ts';
-import { parseSourceIdParam } from './context.ts';
+import { invalidParam, readFix, rejectDryRun } from './op-fix.ts';
+import { parseSourceIdParam, validatePageSlug } from './context.ts';
 import { requestSourceScope } from './search-source-scope.ts';
-import { callerIdentities, callerIsOwner, currentCallerAccess, resolveExcludePrivatePages } from '../search/private-visibility.ts';
+import { appliesRemoteReadPolicy, callerIdentities, callerIsOwner, currentCallerAccess, resolveExcludePrivatePages } from '../search/private-visibility.ts';
 import { assertRemoteReadersValid, pageNotVisibleError, remoteTargetHidden } from '../persistence/page-visibility.ts';
 import { initializeLocalPersistence, pageMutationSource, requestPrincipalForContext, submitPageMutation } from '../persistence/page-mutations.ts';
 import { admitChangeReason } from '../persistence/change-reason.ts';
@@ -26,10 +26,11 @@ import { assertReplayIntent, getWriteRequest, intentDigest } from '../persistenc
 import { parseWriteRequestId } from '../persistence/preconditions.ts';
 import { serializeMarkdown } from '../markdown.ts';
 import { assertInlineBody } from '../page-body/page-shape.ts';
+import { isStrictIsoDateTime } from '../utils.ts';
 import { slugifySegment } from '../sync.ts';
 import { isAgentVerb } from '../agent-verbs.ts';
 import {
-  accountNumberFields, cadenceDays, capText, GIFT_STATES, HOUSEHOLD_KINDS, HOUSEHOLD_ROLES, HOUSEHOLD_SCHEMA, HOUSEHOLD_TYPE,
+  accountNumberFields, cadenceDays, capText, dateOfDay, dayNumber, GIFT_STATES, HOUSEHOLD_KINDS, HOUSEHOLD_ROLES, HOUSEHOLD_SCHEMA, HOUSEHOLD_TYPE,
   RECURS, readHouseholdRecord, strictDate, strictMonthDay, type HouseholdIssue, type HouseholdKind, type HouseholdRecord,
 } from '../household/record.ts';
 import { assessHouseholdRecord, calendarDay, rankAssessments, type HouseholdAssessment, type HouseholdState } from '../household/assess.ts';
@@ -66,7 +67,7 @@ async function brainDay(ctx: OperationContext, asOf: unknown, tool: string): Pro
   if (asOf === undefined || asOf === null) return { day: calendarDay(Date.now(), timezone), timezone, unset };
   const strict = strictDate(asOf);
   if (strict) return { day: strict, timezone, unset };
-  const ms = typeof asOf === 'string' ? Date.parse(asOf) : NaN;
+  const ms = isStrictIsoDateTime(asOf) ? Date.parse(asOf) : NaN;
   if (!Number.isFinite(ms)) throw invalidParam(ctx, tool, 'as_of', `${tool}: as_of must be a date (YYYY-MM-DD) or an ISO 8601 time.`, { example: '2026-12-01' });
   return { day: calendarDay(ms, timezone), timezone, unset };
 }
@@ -83,8 +84,8 @@ function timezoneNotice(configured: string | null): Notice {
 
 /** Remote callers read only inside their grant, and only with a resolved scope (the open_loops fences). */
 function assertRemoteScope(ctx: OperationContext, requested: string | undefined, scope: { sourceId?: string; sourceIds?: string[] }): void {
-  if (ctx.remote === false) return;
-  const allowed = ctx.auth?.allowedSources;
+  if (!appliesRemoteReadPolicy(ctx.remote)) return;
+  const allowed = ctx.auth?.allowedSources ?? (ctx.remote === false ? ctx.localFederatedSourceIds : undefined);
   const granted = allowed && allowed.length > 0 ? [...allowed] : ctx.sourceId ? [ctx.sourceId] : [];
   const sourcesFix = readFix('Lists the sources this connection can read.', { argv: ['gbrain', 'sources', 'list', '--json'], mcp: { tool: 'sources_list', arguments: {} } });
   if (requested !== undefined && requested !== '__all__' && !granted.includes(requested)) {
@@ -100,6 +101,44 @@ function listParam(value: unknown): string[] | undefined {
   if (value === undefined || value === null) return undefined;
   const list = typeof value === 'string' ? value.split(',') : Array.isArray(value) ? value : [];
   return list.filter((v): v is string => typeof v === 'string').map(v => v.trim().toLowerCase()).filter(Boolean);
+}
+
+function parseAboutSubjects(
+  ctx: OperationContext,
+  tool: 'household_replace' | 'household_add',
+  raw: unknown,
+  opts: { allowEmptyArray: boolean; rejectNull?: boolean },
+): string[] | undefined {
+  if (raw === undefined || (raw === null && opts.rejectNull !== true)) return undefined;
+  const items = typeof raw === 'string' ? raw.split(',') : Array.isArray(raw) ? raw : null;
+  if (!items) {
+    throw invalidParam(ctx, tool, 'about', `${tool}: about must be a list of subject page slugs.`, { example: ['people/alice-example'] });
+  }
+  if (!items.length) {
+    if (opts.allowEmptyArray) return [];
+    throw invalidParam(ctx, tool, 'about', `${tool}: about must name at least one subject page slug (omit about to re-place every record).`, { example: ['people/alice-example'] });
+  }
+  const normalized: string[] = [];
+  for (const item of items) {
+    if (typeof item !== 'string') {
+      throw invalidParam(ctx, tool, 'about', `${tool}: about entries must be non-blank subject page slugs.`, { example: ['people/alice-example'] });
+    }
+    const slug = item.trim().toLowerCase().replace(/\.md$/, '').trim();
+    if (!slug) {
+      throw invalidParam(
+        ctx,
+        tool,
+        'about',
+        tool === 'household_replace'
+          ? 'household_replace: about must not contain blank subject selectors (omit about to re-place every record).'
+          : 'household_add: about must not contain blank subject selectors.',
+        { example: ['people/alice-example'] },
+      );
+    }
+    validatePageSlug(slug);
+    normalized.push(slug);
+  }
+  return [...new Set(normalized)];
 }
 
 interface HouseholdPage { slug: string; source_id: string; title: string; frontmatter: Record<string, unknown>; tags?: string[] }
@@ -170,8 +209,14 @@ async function scanAndAssess(ctx: OperationContext, tool: string, p: Record<stri
   const scope = await requestSourceScope(ctx, requested, undefined);
   assertRemoteScope(ctx, requested, scope);
   const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
-  const about = typeof p.about === 'string' ? p.about.trim().toLowerCase() : undefined;
-  const handledBy = typeof p.handled_by === 'string' ? p.handled_by.trim().toLowerCase() : undefined;
+  const about = p.about === undefined || p.about === null ? undefined : typeof p.about === 'string' ? p.about.trim().toLowerCase().replace(/\.md$/, '').trim() : '';
+  if (p.about !== undefined && p.about !== null && !about) {
+    throw invalidParam(ctx, tool, 'about', `${tool}: about must not be blank.`, { example: 'people/alice-example' });
+  }
+  const handledBy = p.handled_by === undefined || p.handled_by === null ? undefined : typeof p.handled_by === 'string' ? p.handled_by.trim().toLowerCase() : '';
+  if (p.handled_by !== undefined && p.handled_by !== null && !handledBy) {
+    throw invalidParam(ctx, tool, 'handled_by', `${tool}: handled_by must not be blank.`, { example: 'alice-example' });
+  }
   const rows = scope.sourceIds?.length === 0 ? [] : await scanRecords(ctx, { excludePrivate, kinds, about, handledBy, scope });
   if (rows.length > HOUSEHOLD_SCAN_CAP) return { partial: true, day, timezone };
   const invalid: HouseholdIssue[] = [];
@@ -186,7 +231,7 @@ async function scanAndAssess(ctx: OperationContext, tool: string, p: Record<stri
     if (!keep(read.record)) continue;
     records.push(read.record);
   }
-  const stale = ctx.remote === false ? [] : await stalePlacements(ctx.engine, records, new Map(rows.map(r => [`${r.source_id}:${r.slug}`, r.frontmatter])));
+  const stale = !appliesRemoteReadPolicy(ctx.remote) ? [] : await stalePlacements(ctx.engine, records, new Map(rows.map(r => [`${r.source_id}:${r.slug}`, r.frontmatter])));
   const assessed: HouseholdAssessment[] = [];
   for (const r of records) {
     if (stale.includes(`${r.source_id}:${r.slug}`)) continue;
@@ -341,7 +386,8 @@ async function classifySubjectPages(ctx: OperationContext, sourceId: string, abo
  * nothing) so no source is too large; `pin` first narrows each to adults.
  */
 export async function replaceHouseholdRecords(ctx: OperationContext, sourceId: string, about?: readonly string[], opts: { pin?: boolean } = {}): Promise<{ checked: number; replaced: string[] }> {
-  const wanted = about?.length ? new Set(aboutOf(about)) : null;
+  const wanted = about === undefined ? null : new Set(aboutOf(about));
+  if (wanted && wanted.size === 0) return { checked: 0, replaced: [] };
   const replaced: string[] = [];
   let checked = 0;
   for (let after: string | undefined; ;) {
@@ -406,6 +452,7 @@ const household_add: Operation = {
   },
   scope: 'write',
   handler: async (ctx, p) => {
+    rejectDryRun(ctx, p, 'household_add', 'Check existing records with household_due before adding one.');
     const kind = p.kind as HouseholdKind;
     if (!HOUSEHOLD_KINDS.includes(kind)) throw invalidParam(ctx, 'household_add', 'kind', 'household_add: unknown kind.', { choices: HOUSEHOLD_KINDS });
     const title = capText(p.title);
@@ -413,7 +460,7 @@ const household_add: Operation = {
     refuseAccountNumbers(accountNumberFields(Object.fromEntries(Object.entries(p).filter(([k]) => k !== 'request_id'))));
     const role = p.child === true ? 'child' : p.about_role as string | undefined;
     if (role !== undefined && !(HOUSEHOLD_ROLES as readonly string[]).includes(role)) throw invalidParam(ctx, 'household_add', 'about_role', 'household_add: unknown role.', { choices: ROLE_ENUM });
-    const about = aboutOf((listParam(p.about) ?? []).map(s => s.trim().replace(/\.md$/i, '')));
+    const about = parseAboutSubjects(ctx, 'household_add', p.about, { allowEmptyArray: true }) ?? [];
     if (role && !about.length) throw invalidParam(ctx, 'household_add', 'about', 'household_add: about_role and child need about to name the subject page.', { example: ['people/alice-example'] });
     const fm: Record<string, unknown> = { kind, household_schema: HOUSEHOLD_SCHEMA, status: 'active' };
     if (about.length) fm.about = about;
@@ -565,6 +612,7 @@ const household_mark: Operation = {
   },
   scope: 'write',
   handler: async (ctx, p) => {
+    rejectDryRun(ctx, p, 'household_mark', 'Check the current record with household_due before marking an event.');
     const event = p.event as HouseholdEvent;
     if (!HOUSEHOLD_EVENTS.includes(event)) throw invalidParam(ctx, 'household_mark', 'event', 'household_mark: unknown event.', { choices: HOUSEHOLD_EVENTS });
     const slug = typeof p.slug === 'string' ? p.slug.trim().toLowerCase().replace(/\.md$/, '') : '';
@@ -576,7 +624,7 @@ const household_mark: Operation = {
     const due = p.due === undefined ? null : strictDate(p.due);
     if (p.due !== undefined && !due) throw invalidParam(ctx, 'household_mark', 'due', 'household_mark: due must be YYYY-MM-DD.', { example: '2026-12-10' });
     const sourceId = pageMutationSource(ctx, p, 'household_mark');
-    const { day } = await brainDay(ctx, p.on, 'household_mark');
+    const { day, timezone } = await brainDay(ctx, p.on, 'household_mark');
     const snap = await ctx.engine.readPageSnapshot(slug, { sourceId });
     if (!snap || snap.page.deleted_at || await remoteTargetHidden(ctx.engine, ctx.remote, sourceId, slug)) {
       throw opError('page_not_found', `No household record at ${slug}.`, 'Pick a slug from household_due.', { fix: dueFix('Lists the household records this connection can read.', { include: 'all' }) });
@@ -593,6 +641,19 @@ const household_mark: Operation = {
     }
     assertInlineBody(snap.page, 'household_mark');
     const fm = { ...(snap.page.frontmatter ?? {}) };
+    if ((read.record.kind === 'supply' || read.record.kind === 'appointment') && (event === 'bought' || event === 'done')) {
+      const today = calendarDay(Date.now(), timezone);
+      const tomorrow = dateOfDay(dayNumber(today) + 1);
+      if (day > tomorrow) {
+        throw invalidParam(
+          ctx,
+          'household_mark',
+          'on',
+          `household_mark: on ${day} is after today (${today}), and a ${read.record.kind} restarts its cadence from that day; nothing was marked.`,
+          { def: household_mark.params.on, example: today },
+        );
+      }
+    }
     applyEvent(ctx, read.record, fm, event, day, due);
     const timeline = [snap.page.timeline?.trim(), timelineLine(day, event, note)].filter(Boolean).join('\n');
     const result = await submitPageMutation(ctx, { operation: 'put_page', params: { slug, source_id: sourceId, expected_revision: snap.revision,
@@ -610,21 +671,22 @@ const household_replace: Operation = {
   outputRedaction: 'no_stored_text',
   description: "Recompute every household record's audience and readers from the placement table (when the brain starts serving several people). With about: narrow the records about those subjects to adults, set their household_role when role is given, then re-place them. Trusted local CLI only.",
   params: {
-    source_id: { type: 'string', description: 'Source (default: the current one).' },
-    about: { type: 'array', items: { type: 'string' }, description: 'Subject page slugs to reclassify; only the records about them are re-placed.' },
-    role: { type: 'string', enum: ROLE_ENUM, description: 'The household_role to give each about subject (needs about).' },
+    source_id: { type: 'string', strictOptional: true, description: 'Source (default: the current one).' },
+    about: { type: 'array', items: { type: 'string' }, strictOptional: true, description: 'Subject page slugs to reclassify; only the records about them are re-placed.' },
+    role: { type: 'string', enum: ROLE_ENUM, strictOptional: true, description: 'The household_role to give each about subject (needs about).' },
   },
   scope: 'write',
   localOnly: true,
   cliOnly: { argv: ['gbrain', 'household', 'replace'] },
   handler: async (ctx, p) => {
     if (ctx.remote !== false) throw opError('permission_denied', 'household_replace runs only on the brain host.', 'Ask the brain\'s owner to run gbrain household replace.');
-    const sourceId = pageMutationSource(ctx, p, 'household_replace');
-    const about = (listParam(p.about) ?? []).map(s => s.trim().toLowerCase().replace(/\.md$/, ''));
+    rejectDryRun(ctx, p, 'household_replace', 'Run gbrain household list to inspect the current records.');
+    const sourceId = pageMutationSource(ctx, p, 'household_replace', { rejectNull: true });
+    const about = parseAboutSubjects(ctx, 'household_replace', p.about, { allowEmptyArray: false, rejectNull: true });
     const role = p.role as string | undefined;
     if (role !== undefined && !(HOUSEHOLD_ROLES as readonly string[]).includes(role)) throw invalidParam(ctx, 'household_replace', 'role', 'household_replace: unknown role.', { choices: ROLE_ENUM });
-    if (role !== undefined && !about.length) throw invalidParam(ctx, 'household_replace', 'about', 'household_replace: role needs about to name the subject page.', { example: ['people/alice-example'] });
-    if (!about.length) {
+    if (role !== undefined && !about) throw invalidParam(ctx, 'household_replace', 'about', 'household_replace: role needs about to name the subject page.', { example: ['people/alice-example'] });
+    if (!about) {
       const all = await replaceHouseholdRecords(ctx, sourceId);
       await refreshAtRiskCandidates(ctx.engine);
       return { source_id: sourceId, ...all };

@@ -35,4 +35,26 @@ const correct: Operation = {
   handler: async (ctx, p) => (await import('../rules/correct.ts')).runCorrect(ctx, p),
 };
 
-export const correctOperations: Operation[] = [correct];
+const correct_explain: Operation = {
+  name: 'correct_explain',
+  mutating: false,
+  idempotent: true,
+  outputRedaction: 'retrieval',
+  description: 'Local-only diagnostic showing active scoped owner corrections, personal tenancy posture, and recent shadow telemetry counters.',
+  scope: 'read',
+  localOnly: true,
+  cliOnly: { argv: ['gbrain', 'correct', 'explain'] },
+  params: {
+    source_id: { type: 'string', description: 'Source id (default: bound source).' },
+    project_id: { type: 'string', description: 'Optional project filter.' },
+    entity_slug: { type: 'string', description: 'Optional entity slug filter.' },
+    room_key: { type: 'string', description: 'Optional room key filter.' },
+    action_class: { type: 'string', description: 'Optional action class filter.' },
+    limit: { type: 'number', description: 'Max recent heartbeat entries to summarize (default 200).' },
+  },
+  cliHints: { hidden: true },
+  annotations: { title: 'correct_explain', readOnlyHint: true, idempotentHint: true },
+  handler: async (ctx, p) => (await import('../memory-moment/shadow-observer.ts')).runCorrectExplain(ctx, p),
+};
+
+export const correctOperations: Operation[] = [correct, correct_explain];

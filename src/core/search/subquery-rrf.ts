@@ -36,7 +36,9 @@ import { isDatetimeInputError, warnOncePerProcess } from '../utils.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { isKeywordSkippedAfterTimeout } from '../postgres-engine/keyword-timeout-cache.ts';
 import { isTimeoutError, pushDegraded } from './hybrid/degraded.ts';
+import { trackSearchArm } from './outcome-telemetry.ts';
 import { markKeywordHits } from './evidence.ts';
+import { splitTitleFusionEntries } from './fusion-lists.ts';
 import type { DegradedStageEntry } from '../types.ts';
 
 export const SUBQUERY_FUSION_KEY = 'search.subquery_fusion';
@@ -250,7 +252,11 @@ function buildSubqueryBuckets(input: SubqueryFusionInput): {
 
   if (titleFusionList.length > 0) {
     const q0 = getOrCreateBucket(subqueryIdForIndex(0), 'original');
-    q0?.lists.push({ list: titleFusionList, k: ks.keywordK, ...lexicalWeight, arm: 'title' });
+    const q0KeywordRows = subqueryKeywordArms?.find((a) => a.role === 'original')?.list ?? keywordFusionList;
+    const splitRelaxed = !textArmsPresent(arms) && knobs.supersessionPromote === true;
+    for (const entry of splitTitleFusionEntries(titleFusionList, q0KeywordRows, ks.keywordK, splitRelaxed, lexical.weight)) {
+      q0?.lists.push(entry);
+    }
   }
 
   if (includeRelational && relationalList.length > 0) {
@@ -632,7 +638,7 @@ export async function runSubqueryLexicalArms(
       const spec = bounded[idx]!;
       let list: SearchResult[];
       try {
-        list = await engine.searchKeyword(spec.query, kwOpts);
+        list = await trackSearchArm('keyword', () => engine.searchKeyword(spec.query, kwOpts));
       } catch (err: unknown) {
         if (isDatetimeInputError(err)) throw err;
         rethrowCapabilityRefusal(err);

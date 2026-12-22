@@ -1,5 +1,7 @@
 # Research records
 
+> **New public research entries (December 2026 onward):** add dated public beliefs, negative findings, and open hypotheses to [docs/research/README.md](../../../docs/research/README.md). This directory remains the earlier internal experiment archive (November 2026 and prior) and living research maps below.
+
 Everything we try in gbrain gets a page here, whatever the outcome: experiments,
 evals, pilots, quick looks and trial features. Read the matching page before you
 repeat an approach. These are historical evidence, not promises about current
@@ -28,7 +30,7 @@ a page here links them instead of copying them.
 
 Older recorded experiments, including answer-evidence packets and the
 October external-ideas waves, are listed in
-[eval-bench.md](../eval-bench.md#recorded-experiments-including-negative-results).
+[docs/eval-bench.md](../../../docs/eval-bench.md#recorded-experiments-including-negative-results).
 
 ## Adding a page
 

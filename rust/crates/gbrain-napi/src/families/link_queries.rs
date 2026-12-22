@@ -156,6 +156,20 @@ impl Brain {
         })
     }
 
+    /// `supersedingPageEdges(ids, scope)`: visible same-source `supersedes` edges with provenance and timestamps.
+    #[napi]
+    pub fn superseding_page_edges<'env>(
+        &self,
+        env: &'env Env,
+        ids: Option<Value>,
+        scope: Option<Value>,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            let ids: Vec<u64> = arg(ids, "supersedingPageEdges ids")?;
+            s.superseding_page_edges(&ids, &arg(scope, "supersedingPageEdges scope")?)
+        })
+    }
+
     /// `pagesLinkingTo(fromIds, toIds)`: the linking page ids, ascending.
     #[napi]
     pub fn pages_linking_to<'env>(

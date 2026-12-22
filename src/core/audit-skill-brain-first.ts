@@ -32,6 +32,8 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { resolveAuditDir } from './minions/handlers/shell-audit.ts';
+import { configDir } from './config.ts';
+import { diagnoseInvalidGbrainHome } from './gbrain-home-guard.ts';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -101,8 +103,23 @@ interface SnapshotFile {
  * `present` flag to decide whether to bootstrap-write all current
  * violators as `detected` events on first run.
  */
+function safeAuditDir(): string | null {
+  try {
+    const dir = resolveAuditDir();
+    if (diagnoseInvalidGbrainHome()) {
+      const cfg = configDir();
+      if (dir === cfg || dir.startsWith(cfg + path.sep)) return null;
+    }
+    return dir;
+  } catch { /* silent-read-ok: invalid GBRAIN_HOME skips best-effort skill-brain-first audit */
+    return null;
+  }
+}
+
 export function loadSnapshot(): { violators: Set<string>; present: boolean } {
-  const file = path.join(resolveAuditDir(), SNAPSHOT_FILENAME);
+  const dir = safeAuditDir();
+  if (!dir) return { violators: new Set(), present: false };
+  const file = path.join(dir, SNAPSHOT_FILENAME);
   let content: string;
   try {
     content = fs.readFileSync(file, 'utf8');
@@ -171,7 +188,8 @@ export function diffAgainstSnapshot(
  * Write failures log to stderr but never throw — audit is best-effort.
  */
 export function writeSnapshotAtomically(violators: Set<string>, now: Date = new Date()): void {
-  const dir = resolveAuditDir();
+  const dir = safeAuditDir();
+  if (!dir) return;
   const finalPath = path.join(dir, SNAPSHOT_FILENAME);
   const tmpSuffix = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
   const tmpPath = path.join(dir, `${SNAPSHOT_FILENAME}.tmp.${tmpSuffix}`);
@@ -213,7 +231,8 @@ export function logBrainFirstEvent(
     code: 'SKILL_BRAIN_FIRST',
     ...partial,
   };
-  const dir = resolveAuditDir();
+  const dir = safeAuditDir();
+  if (!dir) return;
   const file = path.join(dir, computeBrainFirstAuditFilename(now));
   try {
     fs.mkdirSync(dir, { recursive: true });
@@ -265,7 +284,8 @@ export function readRecentBrainFirstEvents(
   days = 7,
   now: Date = new Date(),
 ): BrainFirstAuditEvent[] {
-  const dir = resolveAuditDir();
+  const dir = safeAuditDir();
+  if (!dir) return [];
   const cutoff = now.getTime() - days * 86400000;
   const out: BrainFirstAuditEvent[] = [];
   const filenames = [

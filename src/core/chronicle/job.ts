@@ -9,7 +9,8 @@ import { loadPricingOverrides } from '../budget/budget-tracker.ts';
 import { resolveExtractAtomsCostGate } from '../cycle/extract-atoms-cost-gate.ts';
 import { maintenancePreflight } from '../persistence/prepared-maintenance.ts';
 import { chronicleSettings, chronicleTz } from './config.ts';
-import { claimChronicleRow, executeChronicleRow } from './execute.ts';
+import { claimChronicleRow, executeChronicleRow, releaseAbortedChronicleClaim } from './execute.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { rowMaxAttempts } from './campaign.ts';
 import { defaultJudge, type ChronicleJudge } from './extract-events.ts';
 import { readChronicleRow, upsertChronicleRow } from './ledger.ts';
@@ -56,11 +57,24 @@ export async function runChronicleJob(engine: BrainEngine, opts: {
   const row = await readChronicleRow(engine, key);
   const claimed = row && await claimChronicleRow(engine, row);
   if (!claimed) return { slug, status: 'skipped', reason: 'claimed_elsewhere' };
-  const outcome = await executeChronicleRow({
-    engine, settings, judge, gate, pricingOverrides, tz: await chronicleTz(engine), signal: opts.signal,
-    maintenance: await maintenancePreflight(engine, sourceId),
-    label: opts.trigger === 'legacy' ? 'chronicle:legacy' : undefined,
-  }, claimed);
+  let outcome;
+  try {
+    outcome = await executeChronicleRow({
+      engine, settings, judge, gate, pricingOverrides, tz: await chronicleTz(engine), signal: opts.signal,
+      maintenance: await maintenancePreflight(engine, sourceId),
+      label: opts.trigger === 'legacy' ? 'chronicle:legacy' : undefined,
+    }, claimed);
+  } catch (error) {
+    if (opts.signal?.aborted) {
+      try {
+        await releaseAbortedChronicleClaim(engine, claimed);
+      } catch (releaseErr) {
+        rethrowCapabilityRefusal(releaseErr);
+        console.warn(`[chronicle] ${slug}: failed to release aborted claim (${releaseErr instanceof Error ? releaseErr.message : String(releaseErr)})`);
+      }
+    }
+    throw error;
+  }
   if (outcome.kind !== 'done') return { slug, status: 'skipped', reason: outcome.reason };
   if (outcome.state === 'failed') return { slug, status: 'failed', reason: outcome.reason ?? 'failed', retry: RETRYABLE.has(outcome.reason ?? '') };
   if (outcome.state === 'extracted') {

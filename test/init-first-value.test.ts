@@ -153,6 +153,19 @@ describe('gbrain init on a new brain: setup migrations and the first-run memory 
   }, 300_000);
 });
 
+describe('gbrain init when a setup migration fails', () => {
+  test('fresh init exits 1 after reporting the failure in JSON and stderr', async () => {
+    const b = box();
+    mkdirSync(join(b.home, '.gbrain', 'migrations', 'pending-host-work.jsonl'), { recursive: true });
+    const r = await init(b, ['--db-only', '--non-interactive', '--json']);
+    const { setup_migrations } = JSON.parse(r.stdout).first_value;
+    expect(setup_migrations.failed).toBe('migration_failed');
+    expect(setup_migrations.pending.length).toBeGreaterThan(0);
+    expect(r.stderr).toContain('one failed (migration_failed)');
+    expect(r.exitCode).toBe(1);
+  }, 300_000);
+});
+
 describe('memoryCheck', () => {
   /** A stand-in CLI: init and remember succeed; recall prints RECALL; FAIL=<verb> makes that verb exit 1. */
   function fakeCli(root: string): string {

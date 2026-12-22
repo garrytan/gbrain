@@ -15,7 +15,7 @@
 //!   `needs_rederive` clause hides a row a purge marked (`generations/needs_rederive.rs`).
 //!
 //! Each term is `plainto_tsquery('english', term)`, matched against
-//! `to_tsvector('english', fact || ' ' || replace(entity_slug, '-', ' '))`; a term with a CJK
+//! the shared fact and entity keyword vector (`factsFtsDocument`); a term with a CJK
 //! pattern matches `lower(fact || ' ' || entity_slug) LIKE pat` instead. A term with no lexeme and
 //! no pattern is dropped and counts toward neither side of the threshold. `matched` lists the
 //! 1-based indexes of the terms a row matches, `need` is
@@ -197,6 +197,7 @@ impl Store {
         let sources: BTreeSet<&str> = q.sources.iter().map(String::as_str).collect();
         let mut found: Vec<Candidate> = Vec::new();
         let mut owner_only = OwnerOnlyCache::default();
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
         for source in &sources {
             for row in source_rows(&*read, source)? {
                 if !row.active(now)
@@ -206,6 +207,7 @@ impl Store {
                     || hidden_by_deleted_page(&*read, &row)?
                     || hidden_by_quarantine(&*read, &row)?
                     || super::hidden_by_rederive(&*read, &row)?
+                    || super::hidden_by_withdrawal(&*read, &row, &mut withdrawals)?
                     || !trust.admits(&*read, "facts", row.id, row.tier())?
                 {
                     continue;
@@ -215,8 +217,7 @@ impl Store {
                     .chars()
                     .map(pg_lower_char)
                     .collect();
-                let vector =
-                    to_tsvector_in(config, &format!("{} {}", row.fact, slug.replace('-', " ")))?;
+                let vector = super::trust::fact_keyword_vector(config, &row.fact, slug)?;
                 let mut matched = Vec::new();
                 for term in &kept {
                     let (index, hit) = match term {
@@ -280,6 +281,7 @@ impl Store {
         let matcher = crate::trust::fingerprint::WithdrawalMatcher::load(&*read)?;
         let mut found = Vec::new();
         let mut owner_only = OwnerOnlyCache::default();
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
         for row in source_rows(&*read, &q.source_id)? {
             if !row
                 .entity_slug
@@ -292,6 +294,7 @@ impl Store {
                 || hidden_by_deleted_page(&*read, &row)?
                 || hidden_by_quarantine(&*read, &row)?
                 || super::hidden_by_rederive(&*read, &row)?
+                || super::hidden_by_withdrawal(&*read, &row, &mut withdrawals)?
                 || !trust.admits(&*read, "facts", row.id, row.tier())?
             {
                 continue;

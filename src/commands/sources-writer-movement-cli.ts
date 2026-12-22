@@ -174,7 +174,7 @@ export async function runWriterMovementCli(args: string[], connected?: BrainEngi
     const parsed = parseMovementArgs(args);
     json = parsed.json;
     const brainId = resolveBrainId(parsed.brain ?? getCliOptions().brain);
-    const config = adminHostConfig(persistenceConfigForBrain(loadConfig(), brainId, brainId === 'host' ? [] : loadMounts()), brainId, 'The movement check', 'sources writer movement');
+    const config = adminHostConfig(persistenceConfigForBrain(brainId === 'host' ? loadConfig() : null, brainId, brainId === 'host' ? [] : loadMounts()), brainId, 'The movement check', 'sources writer movement');
     if (!connected) {
       const { createEngine } = await import('../core/engine-factory.ts');
       owned = await createEngine(toEngineConfig(config));

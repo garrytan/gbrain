@@ -277,6 +277,13 @@ export interface ParamDef {
   actsWhenTrue?: boolean;
   /** GST-927: the param has no effect without this one, so any value of it reads as omitted when that param is absent. Not in tools/list. */
   appliesWith?: string;
+  /**
+   * #13044: opt this optional param out of absent-idiom coercion (`''`, `null`, etc.) in `normalizeOptionalParams`
+   * and reject `null` in `findInvalidParam` instead of skipping it. Only true omission (`undefined`) counts as
+   * omitted; used on destructive/mutating selectors whose omission widens a delete or redirects to an ambient source.
+   * Not in tools/list.
+   */
+  strictOptional?: boolean;
   items?: ParamDef;
   /** Object members (O-DX-3); a member with `required: true` lands in the schema's `required`. */
   properties?: Record<string, ParamDef>;
@@ -630,6 +637,7 @@ export interface OperationContext {
   jobId?: number;
   subagentId?: number;
   viaSubagent?: boolean;
+  roomDeclared?: boolean;
   /**
    * Trusted-workspace allow-list (v0.23 dream cycle). When the cycle's
    * synthesize/patterns phases dispatch a subagent, they thread an
@@ -948,7 +956,7 @@ export interface Operation {
    * fail-closed call-time backstop; stdio (local pipe) bypasses publish
    * gates entirely. Resolution lives in src/mcp/publish-gates.ts.
    */
-  publishGateKey?: 'mcp.publish_skills' | 'mcp.publish_advisor' | 'mcp.publish_memory_settings' | 'mcp.publish_wakeshift';
+  publishGateKey?: 'mcp.publish_skills' | 'mcp.publish_advisor' | 'mcp.publish_memory_settings' | 'mcp.publish_wakeshift' | 'mcp.publish_episodes';
   /**
    * MEMORY_VERBS v1: marks the seven frozen protocol verbs (recall, remember,
    * entity, synthesize, forget, context_pack, delta). `gbrain serve --surface

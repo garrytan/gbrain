@@ -38,37 +38,86 @@ if [ ! -f "$MANIFEST" ]; then
   exit 1
 fi
 
-run_guard() {
+spawn_guard() {
   local guard="$1" fixture_root="$2"
   case "$guard" in
-    *.mjs) GBRAIN_GUARD_ROOT="$fixture_root" node "scripts/$guard" "$fixture_root" >/dev/null 2>&1 ;;
-    *.ts)  GBRAIN_GUARD_ROOT="$fixture_root" bun "scripts/$guard" >/dev/null 2>&1 ;;
-    *)     GBRAIN_GUARD_ROOT="$fixture_root" bash "scripts/$guard" >/dev/null 2>&1 ;;
+    *.mjs) GBRAIN_GUARD_ROOT="$fixture_root" node "scripts/$guard" "$fixture_root" </dev/null >/dev/null 2>&1 & ;;
+    *.ts)  GBRAIN_GUARD_ROOT="$fixture_root" bun "scripts/$guard" </dev/null >/dev/null 2>&1 & ;;
+    *)     GBRAIN_GUARD_ROOT="$fixture_root" bash "scripts/$guard" </dev/null >/dev/null 2>&1 & ;;
   esac
+  cur_pid=$!
 }
 
 # Every (guard, fixture tree) pair is an independent job (each reads only its
-# own fixture root), run GUARD_SELF_TEST_JOBS at once by xargs -P, which starts
-# the next pair as soon as any slot frees (bash 3.2 has no `wait -n`). Each
-# pair records its exit code; verdicts print in manifest order below.
+# own fixture root). Distribute pairs round-robin across GUARD_SELF_TEST_JOBS
+# persistent worker subshells so each multi-fixture guard spreads evenly across
+# workers without spawning a fresh `bash -c` process per fixture case (eliminates
+# ~250 fork+exec calls on macOS while keeping bash 3.2 portability). Each pair
+# records its exit code; verdicts print in manifest order below.
 JOBS="${GUARD_SELF_TEST_JOBS:-4}"
+case "$JOBS" in ''|*[!0-9]*|0*) JOBS=4 ;; esac
 OUT_DIR="$(mktemp -d)"
-trap 'rm -rf "$OUT_DIR"' EXIT
+worker_pids=()
+cleanup() {
+  local sig="${1:-}"
+  trap - EXIT INT TERM
+  for pid in ${worker_pids[@]+"${worker_pids[@]}"}; do
+    kill "$pid" 2>/dev/null || true
+  done
+  for pid in ${worker_pids[@]+"${worker_pids[@]}"}; do
+    wait "$pid" 2>/dev/null || true
+  done
+  worker_pids=()
+  rm -rf "$OUT_DIR"
+  case "$sig" in
+    INT)  exit 130 ;;
+    TERM) exit 143 ;;
+  esac
+}
+trap 'cleanup' EXIT
+trap 'cleanup INT' INT
+trap 'cleanup TERM' TERM
 export OUT_DIR
-export -f run_guard
 guards=()
+case_idx=0
 while IFS=$'\t' read -r guard klass selftest _notes; do
   case "$guard" in ''|'#'*) continue ;; esac
   [ "$selftest" = "yes" ] || continue
   guards+=("$guard")
   for tree in "$FIXTURES/$guard"/bad "$FIXTURES/$guard"/bad-* "$FIXTURES/$guard"/good; do
-    [ -d "$tree" ] && printf '%s\0%s\0' "$guard" "$tree"
+    if [ -d "$tree" ]; then
+      slot=$((case_idx % JOBS))
+      printf '%s\0%s\0' "$guard" "$tree" >> "$OUT_DIR/q.$slot"
+      case_idx=$((case_idx + 1))
+    fi
   done
-done < "$MANIFEST" > "$OUT_DIR/cases"
-if ! xargs -0 -n 2 -P "$JOBS" "$BASH" -c 'run_guard "$1" "$2"; echo $? > "$OUT_DIR/$1.${2##*/}.rc"' _ < "$OUT_DIR/cases"; then
-  echo "FAIL  guard self-test: xargs could not run every fixture case"
-  failures=$((failures + 1))
-fi
+done < "$MANIFEST"
+slot=0
+while [ "$slot" -lt "$JOBS" ]; do
+  qfile="$OUT_DIR/q.$slot"
+  if [ -s "$qfile" ]; then
+    (
+      cur_pid=""
+      trap '[ -n "$cur_pid" ] && kill "$cur_pid" 2>/dev/null || true; [ -n "$cur_pid" ] && wait "$cur_pid" 2>/dev/null || true; exit 143' INT TERM
+      while IFS= read -r -d '' g && IFS= read -r -d '' t; do
+        rc=0
+        spawn_guard "$g" "$t"
+        wait "$cur_pid" || rc=$?
+        cur_pid=""
+        echo "$rc" > "$OUT_DIR/$g.${t##*/}.rc"
+      done < "$qfile"
+    ) &
+    worker_pids+=("$!")
+  fi
+  slot=$((slot + 1))
+done
+for pid in ${worker_pids[@]+"${worker_pids[@]}"}; do
+  if ! wait "$pid"; then
+    echo "FAIL  guard self-test: worker could not run every fixture case"
+    failures=$((failures + 1))
+  fi
+done
+worker_pids=()
 
 # One guard's verdict from its recorded exit codes; prints its result line and returns its failure count.
 self_test_guard() {

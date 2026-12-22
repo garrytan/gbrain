@@ -204,12 +204,18 @@ gbrain init --mcp-only \
 gbrain whoami                       # must succeed
 ```
 
-Use `--oauth-client-secret`, not `GBRAIN_REMOTE_CLIENT_SECRET`: an env-sourced
-secret is deliberately not written to `~/.gbrain/config.json`
-(`src/commands/init.ts`), so with the env var alone every later command fails
-once it leaves scope — and qm's `sandbox.secretEnv` is org-wide, so there is no
-per-scope env to keep it in. With the flag, the credential lands in the config
-file on the scope's durable disk and this runs once per scope, ever.
+Use `--oauth-client-secret` here only inside an isolated single-tenant scope
+sandbox (on shared multi-user hosts, avoid passing secrets in command arguments
+or shell history and use `GBRAIN_REMOTE_CLIENT_SECRET` in `chmod 600`
+`~/.gbrain/.env` or process env instead — see
+[Storing the OAuth secret](../architecture/topologies.md#storing-the-oauth-secret)).
+qm's recipe uses `--oauth-client-secret` because `init --mcp-only` omits
+`oauth_client_secret` from `~/.gbrain/config.json` whenever a matching
+`GBRAIN_REMOTE_CLIENT_SECRET` is set (and does not write `~/.gbrain/.env`),
+qm's `sandbox.secretEnv` is org-wide rather than per-scope, and
+`tool.json`'s `auth.credentialPaths` captures only `.gbrain/config.json`
+(not `.gbrain/.env`). With the flag, the credential lands in `0600`
+`config.json` on the scope's durable disk and this runs once per scope, ever.
 
 `gbrain remote doctor` is **not** the health check here: `run_doctor` is an
 `admin`-scope op and these clients are `read write` on purpose. `gbrain whoami`

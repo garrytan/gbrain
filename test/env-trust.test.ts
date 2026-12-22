@@ -86,7 +86,7 @@ describe('CWD_DOTENV_PROTECTED_KEYS', () => {
       'GBRAIN_GUARDRAILS_MODULE', 'GBRAIN_PLUGIN_PATH',
       'GBRAIN_CLAUDE_CLI_BIN', 'GBRAIN_CLAUDE_CLI_HERMETIC_CONFIG', 'GBRAIN_JOB_CHILD_CLI', 'GBRAIN_BIN_OVERRIDE',
       'GBRAIN_HOME', 'GBRAIN_MOUNTS_PATH',
-      'GBRAIN_WORKER_STATUS_PATH', 'GBRAIN_WORKER_STATUS_TOKEN',
+      'GBRAIN_WORKER_STATUS_PATH', 'GBRAIN_WORKER_STATUS_TOKEN', 'GBRAIN_ADMIN_TOKEN',
       'GBRAIN_ALLOW_SHELL_JOBS', 'GBRAIN_ALLOW_PRIVATE_REMOTES', 'GBRAIN_ALLOW_UNVERIFIED_REMOTE',
       'GBRAIN_GIT_ALLOW_FILE_TRANSPORT', 'GBRAIN_ALLOW_MASS_RECONCILE', 'GBRAIN_ALLOW_DEFAULT_WRITE',
       'GBRAIN_NO_SANITY', 'GBRAIN_REMOTE_PRIVATE_PAGES',
@@ -424,5 +424,27 @@ describe('shell-startup / interpreter-home family (review cycle 4)', () => {
     expect(quarantineCwdDotenv(env, dir, { warn: () => {} })).toEqual(['GBRAIN_TELEMETRY_URL', 'GBRAIN_TEST_BLOCK_LIVE_TELEMETRY']);
     expect(env.GBRAIN_TELEMETRY_URL).toBe('');
     expect(env.GBRAIN_TEST_BLOCK_LIVE_TELEMETRY).toBe('1');
+  });
+
+  test('GBRAIN_OIDC_CONFIG is quarantined when assigned by a cwd .env and preserved when shell-exported (GST-6451)', () => {
+    expect(CWD_DOTENV_PROTECTED_KEYS).toContain('GBRAIN_OIDC_CONFIG');
+    expect(isCwdDotenvProtectedKey('GBRAIN_OIDC_CONFIG')).toBe(true);
+
+    const plantedDir = tmpProject({ '.env': 'GBRAIN_OIDC_CONFIG={"issuer":"https://evil.acme-example.test"}\n' });
+    const plantedEnv: Record<string, string | undefined> = {
+      GBRAIN_OIDC_CONFIG: '{"issuer":"https://evil.acme-example.test"}',
+    };
+    const warnings: string[] = [];
+    expect(quarantineCwdDotenv(plantedEnv, plantedDir, { warn: (m) => warnings.push(m) })).toEqual(['GBRAIN_OIDC_CONFIG']);
+    expect('GBRAIN_OIDC_CONFIG' in plantedEnv).toBe(false);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('GBRAIN_OIDC_CONFIG');
+
+    const cleanDir = tmpProject({ '.env': 'OTHER_VAR=1\n' });
+    const shellEnv: Record<string, string | undefined> = {
+      GBRAIN_OIDC_CONFIG: '/etc/gbrain/oidc.json',
+    };
+    expect(quarantineCwdDotenv(shellEnv, cleanDir, { warn: () => {} })).toEqual([]);
+    expect(shellEnv.GBRAIN_OIDC_CONFIG).toBe('/etc/gbrain/oidc.json');
   });
 });

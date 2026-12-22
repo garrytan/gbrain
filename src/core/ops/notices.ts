@@ -5,6 +5,7 @@
  */
 import type { Operation } from './contract.ts';
 import { opError } from './contract.ts';
+import { rejectDryRun } from './op-fix.ts';
 import { NOTICE_CODES } from '../error-registry.ts';
 import { MUTEABLE_ASK_CODES, setNoticeMuted } from '../notice-ledger.ts';
 
@@ -23,6 +24,7 @@ const mute_notice: Operation = {
   },
   scope: 'write',
   handler: async (ctx, p) => {
+    rejectDryRun(ctx, p, 'mute_notice', 'Confirm which notices the user wants to mute or unmute before changing settings.');
     const code = String(p.code ?? '');
     if (!MUTEABLE.includes(code)) {
       throw opError('invalid_params', `Notice ${code || '(empty)'} cannot be muted.`,

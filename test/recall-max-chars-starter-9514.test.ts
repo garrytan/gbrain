@@ -22,7 +22,8 @@ beforeAll(async () => {
   await engine.connect({ engine: 'pglite' } as never);
   await engine.initSchema();
   for (let i = 0; i < 30; i++) {
-    await engine.insertFact({ fact: `acme-example harbor ledger entry ${i} ${'x'.repeat(120)}`, kind: 'fact', entity_slug: ENTITY, source: 'test', visibility: 'world' }, { source_id: 'default' });
+    // 60-char filler keeps 30 dated facts under DEFAULT_RECALL_INLINE_BYTES (23 KB) while still exceeding max_chars: 600 by >4x.
+    await engine.insertFact({ fact: `acme-example harbor ledger entry ${i} ${'x'.repeat(60)}`, kind: 'fact', entity_slug: ENTITY, source: 'test', visibility: 'world' }, { source_id: 'default' });
   }
 }, 120_000);
 afterAll(async () => { await engine?.disconnect(); });

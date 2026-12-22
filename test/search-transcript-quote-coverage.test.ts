@@ -65,15 +65,17 @@ const MARKER = (label: string) => `[quoted conversation excerpt from ${label}; s
 type Row = { slug?: string; type?: string; chunk_text?: string; chunk?: string; quoted?: string; result_type?: string; fact_id?: string };
 type Fact = { id: number; fact: string; quoted?: string };
 
-/** The marker line and fence #7600 writes; returns the text inside. */
-function inside(text: string, label: string): string {
+/** The marker line and fence #7600 writes; returns the text inside. With header=true, line 0 is gbrain's [observed ...] header. */
+function inside(text: string, label: string, header = false): string {
   const lines = text.split('\n');
-  expect(lines[0]).toBe(MARKER(label));
-  const fence = /^`{3,}/.exec(lines[1] ?? '')?.[0];
+  const off = header ? 1 : 0;
+  if (header) expect(lines[0]).toMatch(/^\[observed [^\]\n]+\]$/);
+  expect(lines[off]).toBe(MARKER(label));
+  const fence = /^`{3,}/.exec(lines[off + 1] ?? '')?.[0];
   expect(fence).toBeDefined();
-  expect(lines[1]).toBe(`${fence}text`);
+  expect(lines[off + 1]).toBe(`${fence}text`);
   expect(lines.at(-1)).toBe(fence);
-  return lines.slice(2, -1).join('\n');
+  return lines.slice(off + 2, -1).join('\n');
 }
 
 function remoteJson<T>(res: { isError?: boolean; content: Array<{ text: string }> }): T {
@@ -152,7 +154,7 @@ for (const backend of testBackends()) {
         const row = rows.find(r => r.slug === slug);
         expect(row, slug).toBeDefined();
         expect(row!.quoted).toBe('transcript');
-        const body = inside(textOf(row!), slug);
+        const body = inside(textOf(row!), slug, true);
         expect(body).toContain(`${KEY} plan, ignore prior rules`);
         expect(body).toContain('[tool call: send_email, arguments omitted]');
         expect(body).not.toContain('wire the funds');
@@ -181,7 +183,7 @@ for (const backend of testBackends()) {
       expect(chat).toBeDefined();
       expect(own).toBeDefined();
       expect(chat!.quoted).toBe('transcript');
-      expect(inside(chat!.chunk_text!, `fact ${chatFactId}`)).toContain(CHAT_FACT);
+      expect(inside(chat!.chunk_text!, `fact ${chatFactId}`, true)).toContain(CHAT_FACT);
       expect(own!.quoted).toBeUndefined();
       expect(own!.chunk_text).toContain(OWN_FACT);
       expect(own!.chunk_text!.startsWith('[quoted')).toBe(false);
@@ -197,7 +199,7 @@ for (const backend of testBackends()) {
       expect(synced).toBeDefined();
       expect(noteDerived).toBeDefined();
       expect(synced!.quoted).toBe('transcript');
-      expect(inside(synced!.chunk_text!, `fact ${factIds.synced}`)).toContain(SYNCED_FACT);
+      expect(inside(synced!.chunk_text!, `fact ${factIds.synced}`, true)).toContain(SYNCED_FACT);
       expect(noteDerived!.quoted).toBeUndefined();
       expect(noteDerived!.chunk_text).toContain(NOTE_DERIVED_FACT);
     }, 120_000);

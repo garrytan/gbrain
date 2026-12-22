@@ -12,6 +12,7 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { gbrainPath } from '../config.ts';
+import { assertValidGbrainHomeForWrite } from '../gbrain-home-guard.ts';
 
 export type SessionStartSectionName = 'first_session' | 'at_risk' | 'nightly_learning' | 'standing_rules';
 /**
@@ -69,6 +70,7 @@ export function firstSessionOutcomePath(): string {
 /** Append one redacted outcome (session id hashed, reason a code), keeping the newest FIRST_SESSION_OUTCOME_MAX_LINES. Fail-open. */
 export function recordFirstSessionOutcome(entry: { harness: string; sessionId: string; outcome: FirstSessionOutcome; reason?: string; retried?: boolean; now?: Date }): void {
   try {
+    assertValidGbrainHomeForWrite();
     const path = firstSessionOutcomePath();
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     const line: FirstSessionOutcomeEntry = {

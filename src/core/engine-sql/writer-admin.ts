@@ -14,6 +14,7 @@
  *   that holds a SQL transaction but no writer-admin store (`sources set-path`).
  */
 import type { BrainEngine } from '../engine.ts';
+import { isReadOnlyEngine, ReadOnlyEngineViolationError } from '../read-only-state.ts';
 import { PAGE_EMBEDDING_LEASE_PREFIX } from '../page-embedding-lease.ts';
 import { assertWriterAdminState } from '../persistence/admin-intent.ts';
 import { WRITER_ADMIN_LOCK_KEY } from '../persistence/admin-contract.ts';
@@ -103,6 +104,11 @@ const WRITER_ADMIN_STATE_SQL = `SELECT jsonb_build_object(
 export async function readWorktreeManifest(engine: RawSql, worktreeId: string): Promise<StoredWorktreeManifest | null> {
   const [row] = await engine.executeRaw<{ manifest: StoredWorktreeManifest | null }>('SELECT manifest FROM persistence_worktrees WHERE id=$1::uuid', [worktreeId]);
   return row?.manifest ?? null;
+}
+
+export async function readWorktreeOwnerReadOnly(engine: RawSql, worktreeId: string): Promise<{ owner_host_id: string; state: string } | null> {
+  const [row] = await engine.executeRaw<{ owner_host_id: string; state: string }>('SELECT owner_host_id,state FROM persistence_worktrees WHERE id=$1::uuid', [worktreeId]);
+  return row ?? null;
 }
 
 /** The content-receipt store over a transaction-bound engine. */
@@ -208,6 +214,30 @@ export async function writerAdminStore(tx: BrainEngine): Promise<WriterAdminStor
  * Runs `body` in one `engine.transaction` with the transaction's writer-admin store; the body takes the locks it needs
  * through the store. The transaction starts on `engine` itself, so a wrapper of `engine` sees it.
  */
+function readOnlyWriterAdminStore(tx: BrainEngine): WriterAdminStore {
+  const base = sqlWriterAdminStore(tx);
+  const block = (member: string) => () => { throw new ReadOnlyEngineViolationError('writerAdminStore.' + member, 'writer_admin:read_only'); };
+  return {
+    ...base,
+    lockBrain: async () => {},
+    assertAdminState: expected => assertWriterAdminState(tx, expected, false),
+    assertAdminUnlocked: () => assertWriterAdminUnlocked(tx, false),
+    async lockWorktree(id) {
+      const [row] = await tx.executeRaw<WriterAdminWorktreeRow>('SELECT owner_host_id,owner_epoch::text AS owner_epoch,state,manifest FROM persistence_worktrees WHERE id=$1::uuid', [id]);
+      return row ?? null;
+    },
+    setAdminLockValue: block('setAdminLockValue'),
+    markWorktreeDraining: block('markWorktreeDraining'),
+    reactivateWorktree: block('reactivateWorktree'),
+    upsertHostBinding: block('upsertHostBinding'),
+    acceptWorktreeOwner: block('acceptWorktreeOwner'),
+    swapConfigValue: block('swapConfigValue'),
+  };
+}
+
 export function writerAdminTransaction<T>(engine: BrainEngine, body: WriterAdminBody<T>): Promise<T> {
+  if (isReadOnlyEngine(engine)) {
+    return engine.transaction(async tx => body(readOnlyWriterAdminStore(tx), tx), { readOnly: true });
+  }
   return engine.transaction(async tx => body(await tx.writerAdminStore(), tx));
 }

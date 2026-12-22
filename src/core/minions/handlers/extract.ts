@@ -1,12 +1,14 @@
 /**
  * `extract` Minion job handler (built-in; registered by registerBuiltinHandlers in src/commands/jobs.ts).
  */
+import { rethrowIfAborted } from '../../abort-check.ts';
 import type { BrainEngine } from '../../engine.ts';
 import type { MinionHandler } from '../types.ts';
 import { MinionQueue } from '../queue.ts';
 
 export function makeExtractHandler(engine: BrainEngine): MinionHandler {
   return async (job) => {
+    rethrowIfAborted(job.signal, 'extract aborted');
     const { runExtractCore, extractStaleFromDB, STALE_TIME_BUDGET_MS } = await import('../../../commands/extract.ts');
     const { staleExtractionCounts } = await import('../../extraction-lag.ts');
     // #2849: stale mode — the durable follow-up for extraction deferred by
@@ -23,7 +25,9 @@ export function makeExtractHandler(engine: BrainEngine): MinionHandler {
         jsonMode: false,
         sourceIdFilter,
         catchUp: false,
+        signal: job.signal,
       });
+      rethrowIfAborted(job.signal, 'extract aborted');
       // Internal 30-min budget hit with work remaining → chain a
       // continuation job so a very large deferred backlog converges without
       // waiting for the next sync. Forward-progress guard (pagesProcessed >
@@ -61,7 +65,8 @@ export function makeExtractHandler(engine: BrainEngine): MinionHandler {
     // drops every row on a non-'default' brain (silent "created 0"), and the
     // full-walk watermark stamp targets the wrong source.
     const sourceId = typeof job.data.sourceId === 'string' ? job.data.sourceId : undefined;
-    const result = await runExtractCore(engine, { mode, dir, dryRun: !!job.data.dryRun, sourceId });
+    const result = await runExtractCore(engine, { mode, dir, dryRun: !!job.data.dryRun, sourceId, signal: job.signal });
+    rethrowIfAborted(job.signal, 'extract aborted');
     // #5904: refused timeline writes fail the job instead of completing over rows that were never written.
     if (result.timeline_refused) throw new Error(`extract: ${result.timeline_refused} timeline write(s) refused; nothing written for them. Run gbrain extract --stale.`);
     return result;

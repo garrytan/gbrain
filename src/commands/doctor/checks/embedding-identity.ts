@@ -42,8 +42,8 @@ async function runEmbeddingIdentity(ctx: DoctorContext): Promise<Check[]> {
       checks.push({ name: 'embedding_identity_unqualified', status: 'ok', message: stored ? `The brain records its embedding model with its provider (${stored}).` : 'The brain records no embedding_model row.' });
       return checks;
     }
-    const { loadConfig } = await import('../../../core/config.ts');
-    const configured = loadConfig()?.embedding_model?.trim() || null;
+    const { tryLoadConfig } = await import('../../../cli/safe-config.ts');
+    const configured = tryLoadConfig()?.embedding_model?.trim() || null;
     const fix = embeddingIdentityFix(stored, configured);
     const argv = fix.argv ?? [];
     const target = argv[4]!;

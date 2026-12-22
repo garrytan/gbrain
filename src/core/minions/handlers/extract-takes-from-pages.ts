@@ -1,6 +1,7 @@
 /**
  * `extract-takes-from-pages` Minion job handler (built-in; registered by registerBuiltinHandlers in src/commands/jobs.ts).
  */
+import { rethrowIfAborted } from '../../abort-check.ts';
 import type { BrainEngine } from '../../engine.ts';
 import type { MinionHandler } from '../types.ts';
 
@@ -12,14 +13,18 @@ import type { MinionHandler } from '../types.ts';
  */
 export function makeExtractTakesFromPagesHandler(engine: BrainEngine): MinionHandler {
   return async (job) => {
+    rethrowIfAborted(job.signal, 'extract-takes-from-pages aborted');
     const { extractTakesFromPages } = await import('../../extract-takes-from-pages.ts');
     const data = (job.data ?? {}) as { sourceId?: string; maxPages?: number };
     const bootstrapCfg = await engine.getConfig('takes.bootstrap_enabled');
     const bootstrapEnabled = bootstrapCfg === 'true' || bootstrapCfg === '1';
-    return await extractTakesFromPages(engine, {
+    const result = await extractTakesFromPages(engine, {
       bootstrapEnabled,
       sourceIdFilter: data.sourceId,
       maxPages: data.maxPages,
+      signal: job.signal,
     });
+    rethrowIfAborted(job.signal, 'extract-takes-from-pages aborted');
+    return result;
   };
 }

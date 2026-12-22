@@ -135,6 +135,23 @@ for (const kind of testBackends()) {
     afterAll(async () => { __setEmbedTransportForTests(null); resetGateway(); await close?.(); });
     beforeEach(() => { notices = []; __resetPrivateVisibilityCacheForTests(); keyed(); });
 
+    test('keyless recall matches the leaf head, not a folder or prefix, under the same read policy', async () => {
+      keyless();
+      const slugs = async (ctx: OperationContext, word: string) =>
+        (await recall(ctx, { question: `What about ${word}?` })).facts.map((r: R) => r.entity_slug).sort();
+      try {
+        await fact('leaf', { text: 'Markers.', entity: 'catalog/quartz-beacon', daysAgo: 1, embed: false });
+        await fact('hiddenLeaf', { text: 'Glazed.', entity: 'catalog/quartz-bottle', daysAgo: 2, visibility: 'private', embed: false });
+        expect(await slugs(local(), 'beacon')).toEqual(['catalog/quartz-beacon']);
+        expect(await slugs(local(), 'catalog')).toEqual([]);
+        expect(await slugs(local(), 'quar')).toEqual([]);
+        expect(await slugs(local(), 'quartz')).toEqual(['catalog/quartz-beacon', 'catalog/quartz-bottle']);
+        for (const ctx of untrusted()) expect(await slugs(ctx, 'quartz')).toEqual(['catalog/quartz-beacon']);
+      } finally {
+        await engine.executeRaw('DELETE FROM facts WHERE id = ANY($1::bigint[])', [[ids.leaf, ids.hiddenLeaf]]);
+      }
+    });
+
     test('without question: facts stay newest first and facts_order says so', async () => {
       const r = await recall(local(), {});
       expect(r.facts_order).toBe('newest');
@@ -372,10 +389,10 @@ for (const kind of testBackends()) {
       // The planner matches an expression index structurally; the deparsed query expression must equal the index's.
       const plan = (await engine.executeRaw<Record<string, string>>(
         `EXPLAIN SELECT f.id FROM facts f WHERE ${factsFtsDocument('f')} @@ plainto_tsquery('${getFtsLanguage()}'::regconfig, 'coffee')`)).map(r => Object.values(r)[0]).join('\n');
-      const queried = /to_tsvector\(.*\)\) @@/.exec(plan)?.[0].replace(/ @@$/, '');
+      const queried = /Filter: \((.+) @@ /.exec(plan)?.[1];
       const [{ def }] = await engine.executeRaw<{ def: string }>(`SELECT pg_get_indexdef('idx_facts_fts'::regclass) AS def`);
       expect(queried).toBeTruthy();
-      expect(def).toContain(`gin (${queried})`);
+      expect(def.replace(/\s+/g, ' ')).toContain(`gin ((${queried}))`);
       expect(def).toContain('WHERE (expired_at IS NULL)');
       const sent: string[] = [];
       const real = engine.executeRaw;

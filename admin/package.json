@@ -15,13 +15,14 @@
     "@types/react": "^19.1.2",
     "@types/react-dom": "^19.1.2",
     "@vitejs/plugin-react": "^4.4.1",
-    "vite": "^6.4.5",
+    "vite": "^6.4.6",
     "typescript": "^5.8.3"
   },
   "overrides": {
     "@babel/core": "^7.29.6",
     "postcss": "^8.5.23",
     "nanoid": "^3.3.17",
-    "browserslist": "^4.28.8"
+    "browserslist": "^4.28.8",
+    "semver": "^6.3.2"
   }
 }

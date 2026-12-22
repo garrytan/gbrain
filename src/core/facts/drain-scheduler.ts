@@ -8,7 +8,8 @@
  * in flight; `stop()` aborts it (the signal reaches the job handler) and
  * waits a bounded time for it to settle. A tick the owner vetoes (`canRun`,
  * e.g. while a delegated sync owns the event loop) is skipped, so the
- * 30-minute bound excludes an uninterrupted delegated sync.
+ * 30-minute bound excludes an uninterrupted delegated sync. `GBRAIN_SWEEP=0`
+ * turns the scheduler off (no timer registered and ticks no-op).
  */
 import type { BrainEngine } from '../engine.ts';
 import { runFactsDrain, type FactsDrainOwner, type FactsDrainRunResult } from './drain.ts';
@@ -19,6 +20,8 @@ const STOP_SETTLE_MS = 5_000;
 
 export interface FactsDrainSchedulerOpts {
   owner: FactsDrainOwner;
+  /** Optional host env for the GBRAIN_SWEEP=0 kill switch (callers in src/commands pass process.env or skip starting). */
+  env?: Record<string, string | undefined>;
   tickMs?: number;
   maxGapMs?: number;
   wallClockMs?: number;
@@ -46,6 +49,7 @@ export function startFactsDrainScheduler(engine: BrainEngine, opts: FactsDrainSc
   const maxGapMs = opts.maxGapMs ?? FACTS_DRAIN_MAX_GAP_MS;
   const now = opts.now ?? Date.now;
   const run = opts.run ?? runFactsDrain;
+  const enabled = engine.kind === 'pglite' && opts.env?.GBRAIN_SWEEP !== '0';
   const abort = new AbortController();
   let lastRunAt = now();
   let lastTickAt = now();
@@ -53,7 +57,7 @@ export function startFactsDrainScheduler(engine: BrainEngine, opts: FactsDrainSc
   let stopped = false;
 
   const tick = async (): Promise<FactsDrainRunResult | null> => {
-    if (stopped || inflight || engine.kind !== 'pglite') return null;
+    if (stopped || inflight || !enabled) return null;
     const at = now();
     const previousTick = lastTickAt;
     lastTickAt = at;
@@ -73,7 +77,7 @@ export function startFactsDrainScheduler(engine: BrainEngine, opts: FactsDrainSc
 
   const set = opts.setInterval ?? ((fn: () => unknown, ms: number) => setInterval(fn, ms));
   const clear = opts.clearInterval ?? ((h: unknown) => clearInterval(h as ReturnType<typeof setInterval>));
-  const handle = engine.kind === 'pglite' ? set(() => tick(), tickMs) : null;
+  const handle = enabled ? set(() => tick(), tickMs) : null;
   (handle as { unref?: () => void } | null)?.unref?.();
 
   return {

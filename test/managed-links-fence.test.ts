@@ -140,6 +140,7 @@ test('dated add_link keeps its dates in the fence and projects them as transitio
   await managedFixture(async (engine, sourceId, root) => {
     const ctx = ctxFor(engine, sourceId);
     expect(await addLink.handler(ctx, { from: ALICE, to: ACME, link_type: 'works_at', valid_from: '2025-03-01' })).toEqual({ status: 'ok' });
+    // expiry-clock-ok: static historical link transition date round-tripped through fence
     expect(await addLink.handler(ctx, { from: ALICE, to: ACME, link_type: 'works_at', valid_until: '2026-01-01' })).toEqual({ status: 'ok' });
     expect(file(root)).toContain(`| ${ACME} | works_at | manual | 2025-03-01 | 2026-01-01 |  |`);
     const transitions = await engine.executeRaw<{ kind: string; occurred_on: string; producer: string; origin: string | null }>(

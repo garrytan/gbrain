@@ -119,13 +119,53 @@ describe('persistToolExecFailed — stable-id conflict downgrade guard', () => {
     // Loser (zombie writer): same ordinal slot, different id, reports failed.
     // The UPDATE leg finds nothing (different id, nothing pending), and the
     // INSERT leg's conflict-update predicate must refuse the downgrade.
-    await persistToolExecFailed(engine, jobId, 1, 0, 'loser', 'search', { q: 'l' }, 'zombie-error');
+    const failedRes = await persistToolExecFailed(engine, jobId, 1, 0, 'loser', 'search', { q: 'l' }, 'zombie-error');
+    expect(failedRes).toEqual({
+      applied: false,
+      status: 'complete',
+      output: { hit: 'won' },
+      error: null,
+      tool_use_id: 'winner',
+    });
 
     const r = await rows();
     expect(r.length).toBe(1);
     expect(r[0].tool_use_id).toBe('winner');
     expect(r[0].status).toBe('complete'); // NOT downgraded to failed
     expect(r[0].error).toBeNull();
+  });
+
+  test('returns atomic claim status from persistToolExecPending and settled status from persistToolExecFailed (#12092 + #12094)', async () => {
+    const first = await persistToolExecPending(engine, jobId, 5, 0, 'claim-id', 'count_once', { x: 1 });
+    expect(first).toEqual({ claimed: true });
+
+    const second = await persistToolExecPending(engine, jobId, 5, 0, 'claim-id', 'count_once', { x: 1 });
+    expect(second.claimed).toBe(false);
+    expect(second.existing?.status).toBe('pending');
+    expect(second.existing?.tool_use_id).toBe('claim-id');
+
+    await persistToolExecComplete(engine, jobId, 5, 0, 'claim-id', { done: true });
+
+    const staleFail = await persistToolExecFailed(engine, jobId, 5, 0, 'claim-id', 'count_once', { x: 1 }, 'stale-err');
+    expect(staleFail).toEqual({
+      applied: false,
+      status: 'complete',
+      output: { done: true },
+      error: null,
+      tool_use_id: 'claim-id',
+    });
+
+    // Genuine failure on a still-pending row returns applied=true.
+    const freshPending = await persistToolExecPending(engine, jobId, 5, 1, 'fail-id', 'probe', {});
+    expect(freshPending).toEqual({ claimed: true });
+    const genuineFail = await persistToolExecFailed(engine, jobId, 5, 1, 'fail-id', 'probe', {}, 'boom');
+    expect(genuineFail).toEqual({
+      applied: true,
+      status: 'failed',
+      output: null,
+      error: 'boom',
+      tool_use_id: 'fail-id',
+    });
   });
 });
 

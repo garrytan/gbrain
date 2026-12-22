@@ -65,6 +65,8 @@ const ANCHOR_RE = ANCHOR.regex;
 const ANCHOR_TEXT = ANCHOR.captures.text_group;
 /** The date header line evidence delivery puts first, with an optional title after the bracket (evidence-date.ts pageDateHeader, titledPageHeader). */
 const DATE_HEADER_RE = /^\[observed [^\]\n]*\][^\n]*\n/;
+const DATE_HEADER_PARTS_RE = /^(\[observed [^\]\n]*\])([^\n]*)\n/;
+const DATE_HEADER_LINE_RE = /^\[observed [^\]\n]*\][^\n]*$/;
 const TRIGGER_RE = /"type"\s*:\s*"(?:tool_use|server_tool_use|mcp_tool_use|function_call|custom_tool_call|tool_call|toolCall)"|"(?:tool_calls|function_call|functionCall)"\s*:\s*([[{])/g;
 const NAME_RE = /^[A-Za-z0-9_.:/-]{1,64}$/;
 /** The optional namespace prefix of XML-style call tags. */
@@ -411,15 +413,18 @@ function rowHeader(row: Row, header: boolean): boolean {
   return header || row.result_type === 'fact';
 }
 
-/** The delivery's date header line when the delivery wrote one (DeliveryMeta.date_header) and the text still starts with it; otherwise empty. */
-function headerLine(text: string, header: boolean): string {
-  return header ? DATE_HEADER_RE.exec(text)?.[0] ?? '' : '';
+/** The delivery's date header line when the delivery wrote one (DeliveryMeta.date_header) and the text still starts with it; for untrusted readers with an appended title, only the bracket stays outside neutralization. */
+function headerLine(text: string, header: boolean, untrusted = false): string {
+  if (!header) return '';
+  if (!untrusted) return DATE_HEADER_RE.exec(text)?.[0] ?? '';
+  const m = DATE_HEADER_PARTS_RE.exec(text);
+  return !m ? '' : m[2] ? m[1]! : m[0];
 }
 
 /** The neutralized text and a map from offsets in the input to offsets in it. */
-function neutralizeWithMap(text: string, header: boolean): { text: string; map: (pos: number, isEnd: boolean) => number } {
+function neutralizeWithMap(text: string, header: boolean, untrusted = false): { text: string; map: (pos: number, isEnd: boolean) => number } {
   const cut = text.endsWith(CUT_MARKER) ? CUT_MARKER : '';
-  const head = headerLine(text, header);
+  const head = headerLine(text, header, untrusted);
   const pre = head.length <= text.length - cut.length ? head : '';
   const body = text.slice(pre.length, text.length - cut.length);
   const parts: Array<{ from: number; to: number; out: number; xml: Edit[]; json: Edit[] }> = [];
@@ -495,9 +500,10 @@ export function neutralizeToolCalls(text: string, header = false): string {
  * The text as a quoted excerpt of `slug`, in a fence no backtick run inside it can close; the slug cannot change the marker line.
  * With `header` (the delivery wrote a date header line first, DeliveryMeta.date_header), a first line that is that header stays first, ahead of the marker; anything else is fenced.
  */
-export function fenceTranscriptText(text: string, slug: string, header = false): string {
-  const head = headerLine(text, header);
-  const body = text.slice(head.length);
+export function fenceTranscriptText(text: string, slug: string, header = false, untrusted = false): string {
+  const m = header && untrusted ? DATE_HEADER_PARTS_RE.exec(text) : null;
+  const head = m ? `${m[1]!}\n` : headerLine(text, header);
+  const body = m && m[2] ? `${m[2].replace(/^\s+/, '')}\n${text.slice(m[0].length)}` : text.slice(head.length);
   let longest = 0;
   for (const run of body.matchAll(/`+/g)) longest = Math.max(longest, run[0].length);
   const { open, close } = transcriptFence(slug, longest);
@@ -556,12 +562,18 @@ export async function quoteFacts<T extends { id: number; fact: string; source?: 
  * (put_page, whose content is a whole-markdown read an agent edited), a fence opening the text whose closing line the edit
  * replaced is removed too, so the page is not stored with its read's marker and its frontmatter inside the body.
  */
+const LEADING_OBSERVED_LINE_RE = /(?:^|\n)(\[observed [^\]\r\n]*\][^\r\n]*\r?\n)$/;
+
 export function unquoteTranscriptText(text: string, slug: string, unclosed = false): string {
   const marker = markerLine(slug);
   return unquoteMarked(text, from => {
     for (let i = text.indexOf(marker, from); i >= 0; i = text.indexOf(marker, i + 1)) {
       const eol = text.startsWith('\n', i + marker.length) ? 1 : text.startsWith('\r\n', i + marker.length) ? 2 : 0;
-      if (eol) return { i, length: marker.length + eol };
+      if (eol) {
+        const hdr = LEADING_OBSERVED_LINE_RE.exec(text.slice(from, i));
+        const hdrLen = hdr ? hdr[1]!.length : 0;
+        return { i: i - hdrLen, length: hdrLen + marker.length + eol };
+      }
     }
     return null;
   }, unclosed);
@@ -640,10 +652,10 @@ function closingLine(text: string, start: number, fence: string, work: { left: n
 }
 
 /** Step 1, before any snippet cap: transcript rows get their tool-call blocks summarized and their delivered match_spans remapped (copies; other rows are returned as they are). `header` as in fenceTranscriptText; `operatorMeetings` as in thirdPartyLabel. */
-export function neutralizeTranscriptRows<T extends Row>(rows: T[], header = false, operatorMeetings?: OperatorMeetingSet): T[] {
+export function neutralizeTranscriptRows<T extends Row>(rows: T[], header = false, operatorMeetings?: OperatorMeetingSet, untrusted = false): T[] {
   return rows.map(r => {
     if (thirdPartyLabel(r, operatorMeetings) === null) return r;
-    const { text, map } = neutralizeWithMap(r.chunk_text, rowHeader(r, header));
+    const { text, map } = neutralizeWithMap(r.chunk_text, rowHeader(r, header), untrusted);
     const d = (r as { delivered?: Delivered }).delivered;
     if (text === r.chunk_text) return { ...r, chunk_text: text } as T;
     if (!d?.match_spans?.length) {
@@ -661,7 +673,7 @@ export function neutralizeTranscriptRows<T extends Row>(rows: T[], header = fals
 /** The text as step 2 delivers it for this row: what a token budget counts (evidence-delivery.ts `capEvidenceToBudget`). `untrusted` and `operatorMeetings` as in quoteLabel. */
 export function deliveredQuoteText(row: Row, text: string, header = false, untrusted = false, operatorMeetings?: OperatorMeetingSet): string {
   const label = quoteLabel({ ...row, chunk_text: text }, untrusted, operatorMeetings);
-  return label === null ? text : fenceTranscriptText(text, label, rowHeader(row, header));
+  return label === null ? text : fenceTranscriptText(text, label, rowHeader(row, header), untrusted);
 }
 
 const ISO_DATE_OR_TIMESTAMP_RE = /^\d{4}-\d{2}(?:-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:?\d{2})?)?)?$/;
@@ -727,19 +739,22 @@ export function deliveredQuoteTitle(row: Row, title: string, untrusted: boolean,
  * page title with it (#8384, deliveredQuoteTitle), as get_page quotes a quoted page's title; budget_used moves by its fence too.
  * `operatorMeetings` as in quoteLabel: the same set step 1 and the budget read.
  */
-export function fenceTranscriptRows<T extends Row>(rows: T[], recount?: QuoteRecount, untrusted = false, operatorMeetings?: OperatorMeetingSet): T[] {
-  const header = recount?.delivery.date_header === true;
+export function fenceTranscriptRows<T extends Row>(rows: T[], recount?: QuoteRecount, untrusted = false, operatorMeetings?: OperatorMeetingSet, dateHeader = false): T[] {
+  const header = recount?.delivery.date_header === true || dateHeader === true;
   return rows.map(r => {
     const label = quoteLabel(r, untrusted, operatorMeetings);
     const title = untrusted && r.title ? { title: deliveredQuoteTitle(r, r.title, true, operatorMeetings) } : {};
     if (recount && title.title) recount.delivery.budget_used += recount.count(title.title) - recount.count(r.title!);
     if (label === null) return title.title !== undefined && title.title !== r.title ? { ...r, ...title, quoted: 'transcript' } as T : r;
     const head = rowHeader(r, header);
-    const chunk_text = fenceTranscriptText(r.chunk_text, label, head);
+    const chunk_text = fenceTranscriptText(r.chunk_text, label, head, untrusted);
     const d = (r as { delivered?: Delivered }).delivered;
     if (!d) return { ...r, chunk_text, ...title, quoted: 'transcript' } as T;
-    const headLen = headerLine(r.chunk_text, head).length;
-    const prefix = chunk_text.indexOf('\n', chunk_text.indexOf('\n', headLen) + 1) + 1 - headLen;
+    const rawHeadMatch = head ? DATE_HEADER_PARTS_RE.exec(r.chunk_text) : null;
+    const headLen = rawHeadMatch ? rawHeadMatch[0].length : 0;
+    const movedTitle = untrusted && rawHeadMatch?.[2] ? rawHeadMatch[2].replace(/^\s+/, '').length + 1 : 0;
+    const outHeadLen = untrusted && rawHeadMatch?.[2] ? rawHeadMatch[1]!.length + 1 : headLen;
+    const prefix = chunk_text.indexOf('\n', chunk_text.indexOf('\n', outHeadLen) + 1) + 1 + movedTitle - headLen;
     const tokens = recount ? recount.count(chunk_text) : d.tokens;
     if (recount) { recount.delivery.tokens_delivered += tokens - d.tokens; recount.delivery.budget_used += tokens - d.tokens; }
     const match_spans = (d.match_spans ?? []).map(s => (s.start < headLen ? s : { ...s, start: s.start + prefix, end: s.end + prefix }));
@@ -756,12 +771,17 @@ export function fenceTranscriptRows<T extends Row>(rows: T[], recount?: QuoteRec
 export async function quoteSearchRows<T extends Row>(engine: MeetingReads, rows: T[],
   opts: { header?: boolean; recount?: QuoteRecount; untrusted?: boolean; operatorMeetings?: OperatorMeetingSet } = {}): Promise<T[]> {
   const operatorMeetings = opts.operatorMeetings ?? await loadOperatorMeetings(engine, rows);
-  return fenceTranscriptRows(neutralizeTranscriptRows(rows, opts.header === true, operatorMeetings), opts.recount, opts.untrusted === true, operatorMeetings);
+  return fenceTranscriptRows(neutralizeTranscriptRows(rows, opts.header === true, operatorMeetings, opts.untrusted === true), opts.recount, opts.untrusted === true, operatorMeetings, opts.header === true);
 }
 
 /** The human CLI preview of a row: a quoted transcript row shows a marker and the start of its fenced text. */
 export function rowPreview(row: { chunk_text?: string; quoted?: string }, chars: number): string {
   const text = row.chunk_text ?? '';
-  if (row.quoted !== 'transcript') return truncateUtf8(text, chars);
-  return `[quoted transcript] ${truncateUtf8(text.split('\n').slice(2, -1).join('\n'), chars)}`;
+  if (row.quoted !== 'transcript') {
+    const m = DATE_HEADER_RE.exec(text);
+    return truncateUtf8(m ? `${m[0].slice(0, -1)} ${text.slice(m[0].length)}` : text, chars);
+  }
+  const lines = text.split('\n');
+  const start = DATE_HEADER_LINE_RE.test(lines[0] ?? '') ? 3 : 2;
+  return `[quoted transcript] ${truncateUtf8(lines.slice(start, -1).join('\n'), chars)}`;
 }

@@ -37,6 +37,7 @@ import {
   homeDirInWorktreeEntry,
   defaultSourcePathEntry,
 } from './checks/local-audits.ts';
+import { mountPathBoundaryEntry } from './checks/mount-path-boundary.ts';
 import {
   pgliteDataDirEntry,
   offlineConnectionEntry,
@@ -150,6 +151,7 @@ import { unlinkedFactsEntry } from './checks/unlinked-facts.ts';
 import { edgeValidityEntry } from './checks/edge-validity.ts';
 import { coreMemoryEntry } from './checks/core-memory.ts';
 import { compiledContextWithdrawalEntry } from './checks/compiled-context-withdrawal.ts';
+import { legacyFactsReadGuardEntry } from './checks/legacy-facts-read-guard.ts';
 import { dedupeAutoLinksEntry, entityDuplicatesEntry, personTitleDuplicatesEntry } from './checks/entity-duplicates.ts';
 import { plannerStatsEntry } from './checks/planner-stats.ts';
 import { revisionBackfillEntry } from './checks/revision-backfill.ts';
@@ -250,6 +252,7 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   stubGuardEntry,
   extractionBacklogsEntry,
   homeDirInWorktreeEntry,
+  mountPathBoundaryEntry,
   defaultSourcePathEntry,
   embeddingKeySourceEntry,
   providerConsentEntry,
@@ -393,6 +396,7 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   writeGateHoldsStrandedEntry,
   coreMemoryEntry,
   compiledContextWithdrawalEntry,
+  legacyFactsReadGuardEntry,
   persistenceConsumersEntry,
   // GBRA-133: this role's session connections across every process, against the pooler's limit (read-only).
   sessionLaneBudgetEntry,
@@ -566,14 +570,15 @@ export function runDoctorRegistry(ctx: DoctorContext, entries: readonly DoctorEn
     let entryBudgetMs: number | null = null;
     for (const entry of entries) {
       if (!selected(entry, ctx.only) || (!CONNECTION_LANE.has(entry) && !entryRunsAtPriority(entry, ctx.priority ?? 'all'))) continue;
+      const applies = entry.appliesTo?.(ctx) !== false;
       if (!CONNECTION_LANE.has(entry) && !entryRunsAt(entry.tier, tier)) {
-        if (lastKnown && entryRunsAt(entry.tier, 'standard')) outcomes.push({ entry, state: 'not_run', checks: [], elapsed_ms: 0 });
+        if (applies && lastKnown && entryRunsAt(entry.tier, 'standard')) outcomes.push({ entry, state: 'not_run', checks: [], elapsed_ms: 0 });
         continue;
       }
       const started = Date.now();
       const emitted = entry.emits.filter((n) => !ctx.only || ctx.only.has(n));
       if (tier === 'ops' && entry.opsPglite === 'not_applicable' && ctx.engine?.kind === 'pglite') {
-        checks.push(...emitted.map(opsNotApplicableCheck));
+        if (applies) checks.push(...emitted.map(opsNotApplicableCheck));
         continue;
       }
       if (entryBudgetMs === null && ctx.engine && !ctx.fastMode && !ctx.connectionFailed && gateAt >= 0 && entries.indexOf(entry) > gateAt) {
@@ -583,6 +588,7 @@ export function runDoctorRegistry(ctx: DoctorContext, entries: readonly DoctorEn
       const budgetMs = entryBudget(ctx, overallOnly, CONNECTION_LANE.has(entry) ? null : entryBudgetMs, started, entries.indexOf(entry) < dbLaneAt ? preLaneReserveMs : 0);
       const limit = budgetMs !== null && ctx.deadline?.deadlineAt != null && (overallOnly || entryBudgetMs === null || started + budgetMs >= ctx.deadline.deadlineAt) ? 'overall' : 'entry';
       if (budgetMs !== null && budgetMs <= 0) {
+        if (!applies) continue;
         checks.push(...emitted.map((n) => budgetUnknownCheck(n, 0, ctx.deadline?.budgetMs ?? 0, 'overall')));
         if (lastKnown && !CONNECTION_LANE.has(entry)) outcomes.push({ entry, state: 'expired', checks: [], elapsed_ms: 0 });
         continue;
@@ -595,6 +601,7 @@ export function runDoctorRegistry(ctx: DoctorContext, entries: readonly DoctorEn
       ctx.entryDeadlineAt = undefined;
       const elapsed = Date.now() - started;
       if (budgetExpired(result) || (scope.expired && result !== STOP_DOCTOR)) {
+        if (!applies) continue;
         const shown = limit === 'overall' ? ctx.deadline?.budgetMs ?? budgetMs ?? 0 : budgetMs ?? 0;
         checks.push(...emitted.map((n) => budgetUnknownCheck(n, elapsed, shown, limit)));
         if (lastKnown && !CONNECTION_LANE.has(entry)) outcomes.push({ entry, state: 'expired', checks: [], elapsed_ms: elapsed });
@@ -605,14 +612,14 @@ export function runDoctorRegistry(ctx: DoctorContext, entries: readonly DoctorEn
         if (ctx.connectError instanceof DoctorBudgetError) {
           const at = entries.indexOf(entry);
           for (const later of entries.slice(at + 1)) {
-            if (CONNECTION_LANE.has(later) || !entryRunsAt(later.tier, tier) || !selected(later, ctx.only) || !entryRunsAtPriority(later, ctx.priority ?? 'all')) continue;
+            if (CONNECTION_LANE.has(later) || !entryRunsAt(later.tier, tier) || !selected(later, ctx.only) || !entryRunsAtPriority(later, ctx.priority ?? 'all') || later.appliesTo?.(ctx) === false) continue;
             checks.push(...later.emits.filter((n) => !ctx.only || ctx.only.has(n)).map((n) => budgetUnknownCheck(n, ctx.connectError instanceof DoctorBudgetError ? ctx.connectError.elapsedMs : 0, ctx.deadline?.budgetMs ?? 0, 'overall')));
           }
         }
         // An engine-free --only run stops at the database gate by design: only a failed or skipped connect stopped the database checks early.
         return ctx.only ? onlyResult(checks, ctx.only, unrun, ctx.connectError !== undefined || ctx.connectionFailed === true || ctx.fastMode) : checks;
       }
-      if (unrun.size && !(entry.scopeAllOnly && ctx.scope !== 'all')) {
+      if (applies && unrun.size && !(entry.scopeAllOnly && ctx.scope !== 'all')) {
         for (const name of emitted) {
           if (ctx.engine || !entry.engineChecks?.includes(name)) unrun.delete(name);
         }
@@ -626,7 +633,7 @@ export function runDoctorRegistry(ctx: DoctorContext, entries: readonly DoctorEn
         return c.elapsed_ms === undefined ? { ...c, elapsed_ms: elapsed } : c;
       });
       checks.push(...produced);
-      if (lastKnown && !CONNECTION_LANE.has(entry)) {
+      if (applies && lastKnown && !CONNECTION_LANE.has(entry)) {
         outcomes.push({ entry, state: produced.some(isBudgetUnknown) ? 'expired' : 'done', checks: produced, elapsed_ms: elapsed });
       }
     }

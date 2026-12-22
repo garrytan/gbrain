@@ -54,7 +54,7 @@ async function readable(engine: BrainEngine, ctx: OperationContext, sourceIds: s
 /** Items whose target is gone from the caller's view: an undone fact or a dropped loop reads as already decided to a caller that reads the whole ledger. */
 async function missing(engine: BrainEngine, ctx: OperationContext, sourceIds: string[] | null, ids: string[]): Promise<Decision[]> {
   if (!ids.length) return [];
-  const full = ctx.remote === false || (await callerFilters(engine, ctx)).full;
+  const full = (await callerFilters(engine, ctx)).full;
   const rows = full ? await engine.executeRaw<{ id: number | string; kind: string; state: string }>(
     `SELECT id, kind, state FROM learning_items WHERE id = ANY($1::bigint[]) AND ($2::text[] IS NULL OR source_id = ANY($2::text[]))`, [ids, sourceIds]) : [];
   const known = new Map(rows.map(r => [String(r.id), r]));

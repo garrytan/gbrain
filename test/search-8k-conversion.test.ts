@@ -102,8 +102,8 @@ describe('search.evidence_titles', () => {
   });
 
   test('with the date header off, titles change nothing', async () => {
-    const base = await withKeys({ [QUERY_BUDGET_UNIT_CONFIG_KEY]: 'auto' }, () => query(PLAIN, { token_budget: 4000 }));
-    const titled = await withKeys({ [QUERY_BUDGET_UNIT_CONFIG_KEY]: 'auto', [EVIDENCE_TITLES_KEY]: 'true' }, () => query(PLAIN, { token_budget: 4000 }));
+    const base = await withKeys({ [QUERY_BUDGET_UNIT_CONFIG_KEY]: 'auto', [EVIDENCE_DATE_HEADER_KEY]: 'false' }, () => query(PLAIN, { token_budget: 4000 }));
+    const titled = await withKeys({ [QUERY_BUDGET_UNIT_CONFIG_KEY]: 'auto', [EVIDENCE_DATE_HEADER_KEY]: 'false', [EVIDENCE_TITLES_KEY]: 'true' }, () => query(PLAIN, { token_budget: 4000 }));
     expect(stable(titled)).toBe(stable(base));
   });
 
@@ -305,7 +305,7 @@ describe('delivery meta title_header', () => {
     const dateOnly = await meta({ [EVIDENCE_DATE_HEADER_KEY]: 'true' });
     expect(dateOnly.date_header).toBe(true);
     expect(dateOnly.title_header).toBeUndefined();
-    const titlesOnly = await meta({ [EVIDENCE_TITLES_KEY]: 'true' });
+    const titlesOnly = await meta({ [EVIDENCE_DATE_HEADER_KEY]: 'false', [EVIDENCE_TITLES_KEY]: 'true' });
     expect(titlesOnly.date_header).toBeUndefined();
     expect(titlesOnly.title_header).toBeUndefined();
   });

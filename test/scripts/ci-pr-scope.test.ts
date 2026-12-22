@@ -310,7 +310,7 @@ esac
   // floating image tag on a gate VM or the local gate changes their result.
   test('the VM gate and the local gate run the Postgres image digest that CI shadow jobs pin', () => {
     const read = (path: string) => readFileSync(join(root, path), 'utf8');
-    const pinned = (load('rust-addon-required.yml').jobs['rust-addon-required'] as any).services.postgres.image as string;
+    const pinned = (load('rust-addon-required.yml').jobs['rust-addon-shard'] as any).services.postgres.image as string;
     expect(pinned).toMatch(/^pgvector\/pgvector:pg16@sha256:[0-9a-f]{64}$/);
     expect(/PG_IMAGE="\$\{PG_IMAGE:-([^}]+)\}"/.exec(read('scripts/ubicloud/setup-ci-vm.sh'))?.[1]).toBe(pinned);
     const compose = loadYaml(read('docker-compose.ci.yml')) as { services: Record<string, { image?: string }> };

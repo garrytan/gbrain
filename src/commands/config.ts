@@ -208,7 +208,7 @@ async function unsetEmbeddingDisabled(engine: BrainEngine): Promise<void> {
 
 /** The effective `embedding_disabled` and where it comes from; null when neither plane holds it. */
 async function effectiveEmbeddingDisabled(engine: BrainEngine): Promise<{ value: boolean; note: string } | null> {
-  const file = loadConfig()?.embedding_disabled;
+  const file = (await hostBrainSelected()) ? loadConfig()?.embedding_disabled : undefined;
   const db = await engine.getConfig(EMBEDDING_DISABLED_KEY);
   if (file === undefined && db === null) return null;
   const value = file === true || db === 'true';
@@ -228,7 +228,7 @@ const SCHEMA_PACK_SOURCE_LABEL: Record<string, string> = {
 async function effectiveSchemaPack(engine: BrainEngine): Promise<{ value: string; note: string }> {
   const { readDbSchemaPack } = await import('../core/schema-pack/engine-resolution.ts');
   const { resolveActivePackNameOnly } = await import('../core/schema-pack/load-active.ts');
-  const resolution = resolveActivePackNameOnly({ cfg: loadConfig(), remote: false, dbConfig: await readDbSchemaPack(engine) });
+  const resolution = resolveActivePackNameOnly({ cfg: (await hostBrainSelected()) ? loadConfig() : null, remote: false, dbConfig: await readDbSchemaPack(engine) });
   return { value: resolution.pack_name, note: `${SCHEMA_PACK_SOURCE_LABEL[resolution.source] ?? resolution.source}; the tier gbrain schema active resolves` };
 }
 
@@ -340,32 +340,29 @@ export async function handleDbPlaneRoutedKeys(key: string, value: string): Promi
     console.error('[config] database_url must be a postgres:// or postgresql:// connection string.');
     process.exit(1);
   }
-  const { isThinClient, loadConfigFileOnly, saveConfig } = await import('../core/config.ts');
-  const cfg = (loadConfigFileOnly() ?? {}) as Parameters<typeof saveConfig>[0] & Record<string, unknown>;
-  // Thin-client guard (same bar as db-repair and init's re-run refusal):
-  // writing a local engine + URL into a remote_mcp config would create the
-  // hybrid local/remote state init explicitly refuses to create.
+  const { configPath, isThinClient, saveConfig } = await import('../core/config.ts');
+  const { readConfigFileStrict } = await import('../core/gbrain-home-guard.ts');
+  const cfg = (readConfigFileStrict(configPath) ?? {}) as Parameters<typeof saveConfig>[0] & Record<string, unknown>;
   if (isThinClient(cfg as Parameters<typeof isThinClient>[0])) {
     console.error('[config] this machine is a thin client (remote MCP) — a local database_url would conflict with the remote setup.');
     console.error('[config] To convert it to a local brain deliberately: gbrain init --url <conn> --force');
     process.exit(1);
   }
+  const { resolveConfigSetDatabasePathOrExit, warnEnvDatabaseOverride } = await import('./init-env-override.ts');
   const priorEngine = cfg.engine;
-  const priorPath = typeof cfg.database_path === 'string' ? cfg.database_path : null;
-  if (key === 'database_url') {
-    cfg.database_url = value;
-    cfg.engine = 'postgres';
-    delete cfg.database_path;
-  } else {
-    cfg.database_path = value;
-    cfg.engine = 'pglite';
-    delete cfg.database_url;
-  }
+  const rawPriorPath: unknown = cfg.database_path;
+  const persisted = key === 'database_path' ? resolveConfigSetDatabasePathOrExit(value) : value;
+  if (key === 'database_url') { cfg.database_url = persisted; cfg.engine = 'postgres'; delete cfg.database_path; }
+  else { cfg.database_path = persisted; cfg.engine = 'pglite'; delete cfg.database_url; }
   saveConfig(cfg);
-  console.log(`Set ${key} = ${redactConfigValue(key, value)} (file plane: ~/.gbrain/config.json; engine inferred: ${cfg.engine})`);
+  console.log(`Set ${key} = ${redactConfigValue(key, persisted)} (file plane: ~/.gbrain/config.json; engine inferred: ${cfg.engine})`);
+  warnEnvDatabaseOverride(cfg, { source: 'config' });
   const { gbrainPath } = await import('../core/config.ts');
+  const { inspectPgliteDatabasePath } = await import('../core/pglite-path-inspect.ts');
   const { inspectGraduationPath } = await import('../core/persistence/graduation-custody.ts');
-  const graduated = priorEngine === 'pglite' && key === 'database_url' && inspectGraduationPath(priorPath ?? gbrainPath('brain.pglite')).state === 'graduated';
+  const safePrior = rawPriorPath === undefined ? gbrainPath('brain.pglite') : (typeof rawPriorPath === 'string' && inspectPgliteDatabasePath(rawPriorPath) === null ? rawPriorPath.trim() : null);
+  let graduated = false;
+  if (priorEngine === 'pglite' && key === 'database_url' && safePrior !== null) { try { graduated = inspectGraduationPath(safePrior).state === 'graduated'; } catch { /* silent-read-ok: unreadable prior path must not fail completed recovery write */ } }
   if (graduated) {
     console.error('[config] note: this brain was moved to Postgres by engine graduation; this config now points at it. Restart any MCP client that runs gbrain serve from this config.');
   } else if (priorEngine && priorEngine !== cfg.engine) {
@@ -448,6 +445,7 @@ async function setConfigWithDecideHooks(engine: BrainEngine, key: string, value:
   }
   if (key.startsWith('persistence.')) await (await import('./config/preparation-keys.ts')).refuseInvalidPreparationValue(engine, key, value);
   if (key.startsWith('facts.')) await (await import('./config/facts-values.ts')).refuseInvalidFactsConfigValue(key, value);
+  if (key === 'transcripts.archive.max_bytes') { const err = (await import('../core/transcripts/byte-cap.ts')).archiveMaxBytesConfigRefusal(value); if (err) { console.error(`[config] ${err}`); process.exit(1); } }
   await engine.setConfig(key, value); const capCache = await import('../cli/capacity-shared-cache.ts'); if (capCache.isCapacityConfigKey(key)) capCache.invalidateSharedCapacityCache(engine);
   if (key === 'search.contextual_retrieval') console.log((await import('./config/contextual-mode-hint.ts')).contextualModeHint());
   if (key === 'auto_chronicle') await acknowledgeAutoChronicle(engine, value);
@@ -504,9 +502,15 @@ async function setFileWriteWait(cfg: GBrainConfig, value: string, saveConfig: (c
 /** `config set` for the FILE_PLANE_DOTTED_KEYS and the memorable consent
  * gate: every one of these is read from ~/.gbrain/config.json by an
  * engine-free reader, so the write never touches the engine. */
+async function loadConfigStrictForWrite() {
+  const { configPath, saveConfig } = await import('../core/config.ts');
+  const { readConfigFileStrict } = await import('../core/gbrain-home-guard.ts');
+  return { cfg: (readConfigFileStrict(configPath) ?? { engine: 'pglite' }) as unknown as Parameters<typeof saveConfig>[0], saveConfig };
+}
+
 async function setFilePlaneKey(key: string, value: string, tail: string[]): Promise<void> {
-  const { loadConfigFileOnly, saveConfig, isConfigTruthy } = await import('../core/config.ts');
-  const cfg = (loadConfigFileOnly() ?? { engine: 'pglite' }) as Parameters<typeof saveConfig>[0];
+  const { isConfigTruthy } = await import('../core/config.ts');
+  const { cfg, saveConfig } = await loadConfigStrictForWrite();
   if (key === 'integrations.memorable.enabled') {
     // Same file-plane rule as the other hook-lane keys: the session-end
     // relay gate is read by engine-free hook children via loadConfig.
@@ -712,7 +716,7 @@ export async function tryRunConfigThinClient(args: string[]): Promise<boolean> {
 
 /** `config show`: file/env values, with the effective DB-aware value for the dual-plane keys. */
 async function showConfig(engine: BrainEngine): Promise<void> {
-  const config = loadConfig();
+  const config = (await hostBrainSelected()) ? loadConfig() : ({ engine: engine.kind } as GBrainConfig);
   if (!config) {
     console.error('No config found. Run: gbrain init');
     process.exit(1);
@@ -761,7 +765,9 @@ export function printUsage(): void {
 
 export async function runConfig(engine: BrainEngine, args: string[]) {
   if (subcommandHelpRequested(args, ROUTERS.config)) { printUsage(); return; }
-  if (await (await import('./config/reserved-keys.ts')).runReservedConfigKey(args)) return;
+  const reservedKeysMod = await import('./config/reserved-keys.ts');
+  if (await reservedKeysMod.runReservedConfigKey(args)) return;
+  if (await reservedKeysMod.enforcePolicyProtectedConfigKeys(engine, args)) return;
   if (await (await import('./config/noise-scrubber.ts')).handleNoiseScrubberConfigCli(engine, args, hostBrainSelected)) return;
   const action = args[0] as (typeof CONFIG_SUBCOMMANDS)[number] | undefined;
 
@@ -793,7 +799,7 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
         console.error('Usage: gbrain config unset --pattern <prefix>');
         process.exit(1);
       }
-      const keys = (await engine.listConfigKeys(prefix)).filter(k => !k.startsWith('_internal.'));
+      const keys = (await engine.listConfigKeys(prefix)).filter(k => !k.startsWith('_internal.') && k !== 'facts.scoped_withdrawn_ids');
       // Dual-plane keys matching the prefix must ALSO leave the file mirror
       // (codex re-review, this wave): a DB-only pattern delete would report
       // success while the engine-free Stop hook keeps reading the mirror's
@@ -974,7 +980,7 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
     // overlays env onto the file) — and report which plane answered on
     // stderr, keeping stdout a bare value for scripts.
     if (key === 'mcp.publish_wakeshift') return (await import('./wakeshift.ts')).printWakeshiftGate();
-    const filePlane = loadConfig() as Record<string, unknown> | null;
+    const filePlane = ((await hostBrainSelected()) ? loadConfig() : null) as Record<string, unknown> | null;
     // Dotted keys (push.allow_unverified_remote, hooks.stop_push_debounce_min)
     // are stored NESTED by `set`; resolve the path so `get`/`unset` see them.
     const resolveDotted = (obj: Record<string, unknown> | null, k: string): unknown => {
@@ -1071,8 +1077,6 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
     if (key === BRAIN_AUDIENCE_KEY) {
       // Dual-plane like memory.* (WP8): the engine-free harness lane gates
       // its enable-nudge advisory on the file-plane declared audience.
-      const { loadConfigFileOnly, saveConfig } = await import('../core/config.ts');
-      const cfg = (loadConfigFileOnly() ?? { engine: 'pglite' }) as Parameters<typeof saveConfig>[0];
       const audience = value.trim().toLowerCase();
       if (audience !== 'personal' && audience !== 'shared') {
         console.error(`[config] ${key} must be personal | shared (got '${value}'). Nothing was written.`);
@@ -1080,12 +1084,13 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
       }
       const { applySetupAutoAudience, writeExplicitFileAudience, BRAIN_AUDIENCE_ORIGIN_KEY } = await import('../core/facts/writeback-audience.ts');
       const hostPlane = await hostBrainSelected();
+      const strict = hostPlane ? await loadConfigStrictForWrite() : null;
       if (process.env.GBRAIN_SETUP_AUTO_AUDIENCE === '1' && audience === 'personal') {
-        const stamped = await applySetupAutoAudience(engine, cfg, hostPlane);
+        const stamped = await applySetupAutoAudience(engine, strict?.cfg ?? { engine: 'pglite' }, hostPlane);
         console.log(stamped ? 'Auto-stamped brain.audience = personal' : 'Skipped auto-stamp for brain.audience');
         return;
       }
-      if (hostPlane) { writeExplicitFileAudience(cfg, audience); saveConfig(cfg); }
+      if (strict) { writeExplicitFileAudience(strict.cfg, audience); strict.saveConfig(strict.cfg); }
       else console.log(`[config] mounted brain selected — the machine-local mirror belongs to the host brain and is untouched (DB row only).`);
       try {
         await engine.setConfig(key, audience);
@@ -1104,8 +1109,8 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
     }
     if (key === 'memory.agent_writeback') return (await import('./config-agent-writeback.ts')).setAgentWritebackFromCli(engine, value);
     if (MEMORY_DUAL_PLANE_KEYS.has(key)) {
-      const { loadConfigFileOnly, saveConfig } = await import('../core/config.ts');
-      const cfg = (loadConfigFileOnly() ?? { engine: 'pglite' }) as Parameters<typeof saveConfig>[0];
+      const hostPlane = await hostBrainSelected();
+      const strict = hostPlane ? await loadConfigStrictForWrite() : null;
       let normalized: string;
       if (key === 'memory.auto_writeback') {
         const { WRITEBACK_MODES } = await import('../core/facts/writeback-config.ts');
@@ -1119,7 +1124,7 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
         if (normalized !== 'off') {
           try {
             const { classifyBrainAudience } = await import('../core/facts/writeback-audience.ts');
-            const audience = await classifyBrainAudience(engine, cfg);
+            const audience = await classifyBrainAudience(engine, strict?.cfg ?? null);
             if (audience.audience === 'shared') {
               console.error('[config] CAUTION: this brain looks like a company/team brain (' + audience.reasons.join('; ') + ').');
               console.error('[config] Ambient writeback persists what people say to agents on this brain into a store other');
@@ -1147,21 +1152,20 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
       // private brain render world-widening instructions (codex re-review,
       // this wave). A wrongly-private stamp on a world brain only costs a
       // doctor drift warn; the reverse widens facts.
-      let posture: string | undefined = cfg.memory?.visibility_posture;
+      let posture: string | undefined = strict?.cfg.memory?.visibility_posture;
       try {
         const { visibilityPostureFromRaw } = await import('../core/facts/writeback-config.ts');
         posture = visibilityPostureFromRaw(await engine.getConfig('facts.default_visibility')).visibility;
       } catch {
         posture = posture ?? 'private';
       }
-      const hostPlane = await hostBrainSelected();
-      if (hostPlane) {
-        cfg.memory = {
-          ...(cfg.memory ?? {}),
+      if (strict) {
+        strict.cfg.memory = {
+          ...(strict.cfg.memory ?? {}),
           [key.slice('memory.'.length)]: normalized,
           ...(posture ? { visibility_posture: posture } : {}),
         };
-        saveConfig(cfg);
+        strict.saveConfig(strict.cfg);
       } else {
         // The mirror gates the HOST's engine-free Stop hook — enabling a
         // mount must not opt the host's conversations into banking.
@@ -1208,8 +1212,7 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
     // Routed, not refused: unlike embedding_model there is nothing to re-init,
     // so the user's intent is satisfiable exactly as typed.
     if (FILE_PLANE_API_KEYS.includes(key)) {
-      const { loadConfigFileOnly, saveConfig } = await import('../core/config.ts');
-      const cfg = (loadConfigFileOnly() ?? { engine: 'pglite' }) as Parameters<typeof saveConfig>[0];
+      const { cfg, saveConfig } = await loadConfigStrictForWrite();
       (cfg as unknown as Record<string, unknown>)[key] = value;
       saveConfig(cfg);
       // #892: redact — the raw secret must not reach scrollback or shell history.
@@ -1429,10 +1432,8 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
       // Validate against the merged registry (file + DB plane + builtins).
       // We re-read merged config so a prior `gbrain config set
       // embedding_columns ...` is visible.
-      const fileCfg = loadConfig();
-      const mergedCfg = fileCfg
-        ? await loadConfigWithEngine(engine, fileCfg).catch(() => fileCfg)
-        : null;
+      const fileCfg = (await hostBrainSelected()) ? loadConfig() : null;
+      const mergedCfg = await loadConfigWithEngine(engine, fileCfg).catch(() => fileCfg ?? ({ engine: engine.kind } as GBrainConfig));
       if (mergedCfg) {
         let registry: ReturnType<typeof getEmbeddingColumnRegistry>;
         try {
@@ -1580,5 +1581,5 @@ async function refuseSchemaSizingKey(key: 'embedding_model' | 'embedding_dimensi
 async function writebackLanesNote(engine: BrainEngine, key: string): Promise<string> {
   if (key !== 'memory.auto_writeback') return '';
   const { captureLaneSummary, resolveWritebackConfig } = await import('../core/facts/writeback-config.ts');
-  return `; capture lanes: ${captureLaneSummary(await resolveWritebackConfig(engine, loadConfig(), { gate: true }))}${await (await import('./config-agent-writeback.ts')).agentWritebackNote(engine)}`;
+  return `; capture lanes: ${captureLaneSummary(await resolveWritebackConfig(engine, (await hostBrainSelected()) ? loadConfig() : null, { gate: true }))}${await (await import('./config-agent-writeback.ts')).agentWritebackNote(engine)}`;
 }

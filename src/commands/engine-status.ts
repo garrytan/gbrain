@@ -43,13 +43,14 @@ import { createEngine } from '../core/engine-factory.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { readBrainRef } from '../core/brain-ref.ts';
 import { readServeBrainRef, type ServeBrainRef } from './serve-brain-ref.ts';
+import { inspectPgliteDatabasePath } from '../core/pglite-path-guard.ts';
 import {
   deriveDirectUrl,
   deriveSessionPoolerUrl,
   isSupabasePoolerUrl,
 } from '../core/connection-manager.ts';
 import { inspectLockHolder } from '../core/pglite-lock.ts';
-import { redactPgUrl } from '../core/url-redact.ts';
+import { redactDisplayDatabasePath, redactPgUrl } from '../core/url-redact.ts';
 import {
   classifyPgAccessError,
   diagnoseDbConfig,
@@ -205,11 +206,7 @@ function fileEngine(fileCfg: GBrainConfig | null): 'postgres' | 'pglite' | 'rust
 
 /** Resolve the mount entry for a non-host brain, or null when unknown. */
 function mountFor(brainId: string): MountEntry | null {
-  try {
-    return loadMounts().find((m) => m.id === brainId) ?? null;
-  } catch {
-    return null;
-  }
+  return loadMounts().find((m) => m.id === brainId) ?? null;
 }
 
 async function runProbe(
@@ -318,7 +315,7 @@ export async function runEngineStatus(args: string[]): Promise<number> {
       config_file_engine: mount?.engine ?? null,
       db_url_source: mount ? 'config-file' : null,
       database_url: mount?.database_url ? redactPgUrl(mount.database_url) : null,
-      database_path: mount?.database_path ?? null,
+      database_path: sanitizeDisplayDatabasePath(mount?.database_path),
       thin_client: false,
       env: { shadowed: false, gbrain_database_url: null, database_url: null },
     };
@@ -331,11 +328,28 @@ export async function runEngineStatus(args: string[]): Promise<number> {
         brainId,
       };
     } else if (opts.probe && mount.engine) {
-      report.probe = await probeSafely(mount.engine, {
-        engine: mount.engine,
-        database_url: mount.database_url,
-        database_path: mount.database_path,
-      }, mount.database_path ?? null, mount.database_url ?? null, 'config-file', brainId);
+      const mountPathIssue = isPgliteKind(mount.engine)
+        ? (mount.database_path === undefined
+          ? { code: 'config_error' as const, reason: 'config_unreadable', message: `Mount "${mount.id}" uses engine "pglite" with a legacy database_url instead of database_path.`, suggestion: `Remove and re-add the mount with --db-path: gbrain mounts remove ${mount.id}` }
+          : inspectPgliteDatabasePath(mount.database_path as string))
+        : null;
+      if (mountPathIssue) {
+        report.probe = {
+          ok: false,
+          note: mountPathIssue.reason,
+          refusal: {
+            code: mountPathIssue.code,
+            reason: mountPathIssue.reason,
+            message: `${mountPathIssue.message} ${mountPathIssue.suggestion}`.trim(),
+          },
+        };
+      } else {
+        report.probe = await probeSafely(mount.engine, {
+          engine: mount.engine,
+          database_url: mount.database_url,
+          database_path: mount.database_path,
+        }, mount.database_path ?? null, mount.database_url ?? null, 'config-file', brainId);
+      }
     }
   } else {
     const cfg = loadConfig();
@@ -343,7 +357,12 @@ export async function runEngineStatus(args: string[]): Promise<number> {
     const source = getDbUrlSource() as PgDbUrlSource;
     const thin = isThinClient(cfg);
     const url = cfg?.database_url ?? null;
-    const dataDir = cfg?.database_path ?? (cfg?.engine === 'pglite' ? gbrainPath('brain.pglite') : null);
+    const pglitePathIssue = isPgliteKind(cfg?.engine) && cfg?.database_path === undefined && cfg?.database_url
+      ? { code: 'config_error' as const, reason: 'config_unreadable', message: 'PGLite configuration requires database_path (not database_url).', suggestion: 'Set database_path to a local filesystem directory or switch engine to postgres.' }
+      : cfg?.database_path !== undefined && (isPgliteKind(cfg?.engine) || (cfg?.engine === 'rust' && typeof cfg.database_path !== 'string'))
+        ? inspectPgliteDatabasePath(cfg.database_path as string)
+        : null;
+    const dataDir = pglitePathIssue ? null : (cfg?.database_path ?? (cfg?.engine === 'pglite' ? gbrainPath('brain.pglite') : null));
 
     report = {
       schema_version: 1,
@@ -352,7 +371,7 @@ export async function runEngineStatus(args: string[]): Promise<number> {
       config_file_engine: fileEngine(fileCfg),
       db_url_source: source,
       database_url: url ? redactPgUrl(url) : null,
-      database_path: cfg?.database_path ?? null,
+      database_path: sanitizeDisplayDatabasePath(cfg?.database_path),
       thin_client: thin,
       env: {
         shadowed,
@@ -378,11 +397,11 @@ export async function runEngineStatus(args: string[]): Promise<number> {
         direct_pool_size: process.env.GBRAIN_DIRECT_POOL_SIZE ? Number(process.env.GBRAIN_DIRECT_POOL_SIZE) : null,
       };
     }
-    if (cfg?.engine === 'pglite') {
+    if (cfg?.engine === 'pglite' && !pglitePathIssue) {
       const lock = inspectLockHolder(dataDir ?? undefined);
       report.pglite_lock = { held: lock.held, serve: lock.serve, pid: lock.pid, subcommand: lock.subcommand };
     }
-    const graduation = graduationBlock(cfg?.engine === 'pglite' ? dataDir : null);
+    const graduation = graduationBlock(cfg?.engine === 'pglite' && !pglitePathIssue ? dataDir : null);
     if (graduation) report.graduation = graduation;
     const { configuredBrainUsesRust } = await import('./rust-addon-upgrade.ts');
     if (configuredBrainUsesRust(cfg as import('../core/types.ts').EngineConfig | null)) {
@@ -398,8 +417,25 @@ export async function runEngineStatus(args: string[]): Promise<number> {
         report.probe = { ok: true, note: 'thin_client — no local engine to probe; the remote brain serves this machine' };
       } else if (!cfg) {
         report.probe = { ok: false, diagnosis: report.config_diagnosis };
+      } else if (pglitePathIssue) {
+        report.probe = {
+          ok: false,
+          note: pglitePathIssue.reason,
+          refusal: {
+            code: pglitePathIssue.code,
+            reason: pglitePathIssue.reason,
+            message: `${pglitePathIssue.message} ${pglitePathIssue.suggestion}`.trim(),
+          },
+        };
       } else {
-        report.probe = await probeSafely(cfg.engine ?? 'postgres', toEngineConfig(cfg), dataDir, url, source, brainId);
+        let engCfg: ReturnType<typeof toEngineConfig>;
+        try {
+          engCfg = toEngineConfig(cfg);
+        } catch (err) {
+          report.probe = { ok: false, note: 'config_unreadable', refusal: { code: 'config_error', reason: 'config_unreadable', message: err instanceof Error ? err.message : String(err) } };
+          engCfg = null as never;
+        }
+        if (engCfg) report.probe = await probeSafely(cfg.engine ?? 'postgres', engCfg, dataDir, url, source, brainId);
       }
     }
   }
@@ -431,6 +467,25 @@ async function probeSafely(
     }
     return { ok: false, diagnosis: classifyPgAccessError(e, { url, source, brainId }) };
   }
+}
+
+function isPgliteKind(kind: 'postgres' | 'pglite' | 'rust' | undefined): boolean {
+  if (!kind) return false;
+  switch (kind) {
+    case 'pglite': return true;
+    case 'postgres':
+    case 'rust': return false;
+    default: {
+      const unreachable: never = kind;
+      void unreachable;
+      return false;
+    }
+  }
+}
+
+function sanitizeDisplayDatabasePath(p: unknown): string | null {
+  if (typeof p !== 'string') return null;
+  return p === '' ? '' : redactDisplayDatabasePath(p);
 }
 
 function printHuman(r: EngineStatusReport): void {

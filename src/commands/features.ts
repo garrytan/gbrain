@@ -14,6 +14,7 @@ import { VERSION } from '../version.ts';
 import { cliRenderContext, renderNotice, type Notice } from '../core/agent-output.ts';
 import { writeCliNotices } from '../core/interop-notices.ts';
 import { embeddingsDisabled } from '../core/embedding-disabled.ts';
+import { recordWeek1FeatureSnapshot } from '../core/onboard/week1-snapshot.ts';
 
 // --- Types ---
 
@@ -232,7 +233,9 @@ export async function scanFeatures(engine: BrainEngine): Promise<FeatureScanResu
 export async function pitchableFeatures(engine: BrainEngine): Promise<FeatureRecommendation[]> {
   const scan = await scanFeatures(engine);
   const offers = loadOffers();
-  return scan.recommendations.filter(r => shouldPitch(r, offers, scan.version));
+  const pitchable = scan.recommendations.filter(r => shouldPitch(r, offers, scan.version));
+  recordWeek1FeatureSnapshot(pitchable);
+  return pitchable;
 }
 
 // --- Auto-fix ---
@@ -285,6 +288,7 @@ export async function runFeatures(engine: BrainEngine, args: string[]) {
   const scan = await scanFeatures(engine);
   const offers = loadOffers();
   const pitchable = scan.recommendations.filter(r => shouldPitch(r, offers, scan.version));
+  recordWeek1FeatureSnapshot(pitchable);
 
   if (pitchable.length === 0) {
     if (jsonMode) {
@@ -313,10 +317,13 @@ export async function runFeatures(engine: BrainEngine, args: string[]) {
   if (jsonMode) {
     const fixResults: Record<string, { success: boolean; output: string }> = {};
     if (autoFix) {
+      const fixedIds = new Set<string>();
       for (const rec of pitchable.filter(r => r.auto_fixable)) {
         fixResults[rec.id] = await executeAutoFix(rec, engine);
+        if (fixResults[rec.id]!.success) fixedIds.add(rec.id);
         offers.accepted[rec.id] = { at: new Date().toISOString().slice(0, 10), version: scan.version };
       }
+      if (fixedIds.size > 0) recordWeek1FeatureSnapshot(pitchable.filter(r => !fixedIds.has(r.id)));
     }
     console.log(JSON.stringify({ ...scan, recommendations: pitchable, auto_fix_results: autoFix ? fixResults : undefined,
       ...(autoFixNotice ? { notices: [renderNotice(autoFixNotice, cliRenderContext())] } : {}) }, null, 2));
@@ -352,11 +359,14 @@ export async function runFeatures(engine: BrainEngine, args: string[]) {
 
   if (autoFix) {
     console.log('Running auto-fix...');
+    const fixedIds = new Set<string>();
     for (const rec of pitchable.filter(r => r.auto_fixable)) {
       const result = await executeAutoFix(rec, engine);
       console.log(`  ${result.success ? 'OK' : 'FAIL'}: ${rec.title} — ${result.output}`);
+      if (result.success) fixedIds.add(rec.id);
       offers.accepted[rec.id] = { at: new Date().toISOString().slice(0, 10), version: scan.version };
     }
+    if (fixedIds.size > 0) recordWeek1FeatureSnapshot(pitchable.filter(r => !fixedIds.has(r.id)));
   } else if (autoFixNotice) {
     writeCliNotices([autoFixNotice]);
   }

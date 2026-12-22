@@ -4,7 +4,7 @@
  * registry (BUN_CONFIG_REGISTRY) answers 503, then advisories, then nothing found; the real `bun audit` runs against it.
  */
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -111,12 +111,29 @@ test('an ignore entry on or after its date blocks as audit_ignore_expired and is
 });
 
 test('the shipped admin ignore file parses and every entry has a date', () => {
-  const t = Bun.TOML.parse(readFileSync(join(ROOT, 'admin', 'osv-scanner.toml'), 'utf8')) as { IgnoredVulns: { id: string; ignoreUntil: unknown; reason: string }[] };
+  const path = join(ROOT, 'admin', 'osv-scanner.toml');
+  if (!existsSync(path)) return;
+  const t = Bun.TOML.parse(readFileSync(path, 'utf8')) as { IgnoredVulns: { id: string; ignoreUntil: unknown; reason: string }[] };
   expect(t.IgnoredVulns.length).toBeGreaterThan(0);
   for (const v of t.IgnoredVulns) {
     expect(String(v.ignoreUntil)).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     expect(v.reason.length).toBeGreaterThan(20);
   }
+});
+
+test('no shipped admin ignore entry is expired on 2026-12-17 and an absent ignore file blocks admin advisories', async () => {
+  const clean = await audit([200], { AUDIT_TODAY: '2026-12-17' });
+  expect(clean.status).toBe(0);
+  expect(clean.out).toContain('bun audit: no advisories.');
+  expect(clean.out).not.toContain('audit_ignore_expired');
+  const missing = join(tmpdir(), `audit-ignore-missing-${process.pid}.toml`);
+  const missingClean = await audit([200], { AUDIT_IGNORE_FILE: missing, AUDIT_TODAY: '2026-12-17' });
+  expect(missingClean.status).toBe(0);
+  expect(missingClean.out).toContain('bun audit: no advisories.');
+  const blocked = await audit([298], { AUDIT_IGNORE_FILE: missing, AUDIT_TODAY: '2026-12-17' });
+  expect(blocked.status).toBe(1);
+  expect(blocked.out).toContain('::error::bun audit found advisories');
+  expect(blocked.out).not.toContain('ignores ');
 });
 
 test('an ignore entry without ignoreUntil blocks as audit_ignore_expired and is not ignored', async () => {

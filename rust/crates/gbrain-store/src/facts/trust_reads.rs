@@ -12,8 +12,8 @@
 
 use super::privacy::PrivacyPolicy;
 use super::{
-    FactRecord, OwnerOnlyCache, ROW, count_arg, entity_rows, hidden_by_policy, read_fact,
-    rows_under, source_rows,
+    FactRecord, OwnerOnlyCache, ROW, count_arg, entity_rows, hidden_by_deleted_page,
+    hidden_by_policy, hidden_by_quarantine, read_fact, rows_under, source_rows,
 };
 use crate::Store;
 use crate::error::Result;
@@ -37,7 +37,7 @@ pub struct SingleFactMetadataQuery {
     pub remote_floor: Option<PrivacyPolicy>,
 }
 
-/// `listRestatedPrivateCopies({ sourceId, claim, entity, writer })`.
+/// `listRestatedPrivateCopies({ sourceId, claim, entity, writer, policy? })`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RestatedPrivateCopiesQuery {
@@ -45,6 +45,8 @@ pub struct RestatedPrivateCopiesQuery {
     pub claim: String,
     pub entity: Option<String>,
     pub writer: String,
+    #[serde(default)]
+    pub policy: Option<PrivacyPolicy>,
 }
 
 /// `listUnpreviewedTrustFacts(limit)`.
@@ -84,11 +86,16 @@ impl Store {
             .collect();
         let mut out = Vec::with_capacity(wanted.len());
         let mut owner_only = OwnerOnlyCache::default();
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
         for id in wanted {
             let Some(row) = read_fact(&*read, id)? else {
                 continue;
             };
             if row.source_id != q.source_id
+                || hidden_by_deleted_page(&*read, &row)?
+                || hidden_by_quarantine(&*read, &row)?
+                || super::hidden_by_rederive(&*read, &row)?
+                || super::hidden_by_withdrawal(&*read, &row, &mut withdrawals)?
                 || hidden_by_policy(&*read, &row, &q.remote_floor, &mut owner_only)?
             {
                 continue;
@@ -195,11 +202,37 @@ impl Store {
                 && f.expired_at_us.is_none()
                 && f.valid_until_us.is_none_or(|until| until > now)
         };
-        let mut matched: Vec<&FactRecord> = rows.iter().filter(|f| active(f)).collect();
-        if matched.iter().any(|f| f.visibility == "world") {
-            return Ok(Vec::new());
+        let mut owner_only = OwnerOnlyCache::default();
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
+        let owner_only_form = q
+            .policy
+            .as_ref()
+            .map_or(crate::owner_only::OwnerOnlyForm::Fn, |p| p.owner_only);
+        for f in &rows {
+            if active(f)
+                && f.visibility == "world"
+                && !hidden_by_deleted_page(&*read, f)?
+                && !hidden_by_quarantine(&*read, f)?
+                && !super::hidden_by_rederive(&*read, f)?
+                && !super::hidden_by_withdrawal(&*read, f, &mut withdrawals)?
+                && super::privacy::fact_origin_allowed_on_target_full(
+                    &*read,
+                    f,
+                    None,
+                    None,
+                    owner_only_form,
+                    false,
+                    true,
+                    &mut owner_only,
+                )?
+            {
+                return Ok(Vec::new());
+            }
         }
-        matched.retain(|f| f.tier().rank() > writer);
+        let matched: Vec<&FactRecord> = rows
+            .iter()
+            .filter(|f| active(f) && f.visibility != "world" && f.tier().rank() > writer)
+            .collect();
         Ok(matched
             .into_iter()
             .min_by_key(|f| f.id)

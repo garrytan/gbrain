@@ -30,7 +30,7 @@ import { normalizeAlias } from '../search/alias-normalize.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 import { hasBulkCategory } from './gmail-categories.ts';
 import { isNoiseSender, withPrivateVisibility } from './google-render.ts';
-import type { GmailMessageMeta, GmailThreadData } from './types.ts';
+import { isExcludedGmailMessage, type GmailMessageMeta, type GmailThreadData } from './types.ts';
 
 export type IngestTier = 'full' | 'record' | 'none' | 'private';
 
@@ -69,9 +69,13 @@ export function isPrivateAddress(address: string, list: PrivateSenders): boolean
   return at > 0 && list.domains.has(a.slice(at + 1));
 }
 
+function visibleMessagesOf(thread: GmailThreadData): GmailMessageMeta[] {
+  return thread.messages.filter((m) => !isExcludedGmailMessage(m.labelIds));
+}
+
 function participantsOf(thread: GmailThreadData): Set<string> {
   const out = new Set<string>();
-  for (const m of thread.messages) {
+  for (const m of visibleMessagesOf(thread)) {
     if (m.fromAddress) out.add(m.fromAddress.toLowerCase());
     for (const a of [...m.to, ...m.cc]) out.add(a.toLowerCase());
   }
@@ -121,17 +125,19 @@ export async function classifyThreadTier(
   mine: Set<string>,
   privateSenders: PrivateSenders | null,
 ): Promise<IngestTier> {
+  const visible = visibleMessagesOf(thread);
+  if (visible.length === 0) return 'none';
   if (privateSenders && isPrivateThread(thread, privateSenders)) return 'private';
   const others = [...participantsOf(thread)].filter((a) => a && !mine.has(a));
   const known = await addressesWithPersonPage(engine, others);
-  const wrote = thread.messages.some((m) => ownerWrote(m, mine));
-  const flagged = thread.messages.some((m) => m.labelIds.includes('STARRED') || m.labelIds.includes('IMPORTANT'));
+  const wrote = visible.some((m) => ownerWrote(m, mine));
+  const flagged = visible.some((m) => m.labelIds.includes('STARRED') || m.labelIds.includes('IMPORTANT'));
   const isBulk = (m: GmailMessageMeta): boolean =>
     hasBulkCategory(m.labelIds)
     || m.precedence === 'bulk'
     || isNoiseSender(m.fromAddress)
     || (m.to.length + m.cc.length > WIDE_RECIPIENTS && !known.has(m.fromAddress.toLowerCase()));
-  const otherMessages = thread.messages.filter((m) => !ownerWrote(m, mine));
+  const otherMessages = visible.filter((m) => !ownerWrote(m, mine));
   const bulkOnly = !wrote && !flagged && otherMessages.length > 0 && otherMessages.every(isBulk);
   if (bulkOnly && known.size === 0) return 'none';
   if (wrote || flagged || known.size > 0) return 'full';

@@ -12,7 +12,8 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { foregroundWindow, onForegroundRequest } from '../foreground-activity.ts';
-import { readUpkeepRecord, runUnattendedMaintenance, upkeepDue, upkeepEnabled, type UpkeepOpts, type UpkeepOutcome } from './run.ts';
+import { autopilotOwnsUpkeep, readUpkeepRecord, runUnattendedMaintenance, upkeepDue, upkeepEnabled, type UpkeepOpts, type UpkeepOutcome } from './run.ts';
+import { isEpisodesDue, type EpisodesService } from '../episodes/schedule.ts';
 
 /** Wall-clock budget of one idle run; an unfinished round resumes on the next quiet tick. */
 export const IDLE_UPKEEP_BUDGET_MS = 3_000;
@@ -26,26 +27,48 @@ export interface IdleUpkeepOpts {
   log?: (line: string) => void;
   /** Test seams, passed to the runner. */
   now?: () => Date;
+  wallNow?: () => number;
   providers?: UpkeepOpts['providers'];
   cycle?: UpkeepOpts['cycle'];
+  archive?: UpkeepOpts['archive'];
+  capacityPaused?: UpkeepOpts['capacityPaused'];
+  episodes?: EpisodesService;
 }
 
 /** One idle run: nothing (null) when upkeep is off or not due, else the runner's outcome. Never throws. */
 export async function runIdleUpkeep(engine: BrainEngine, opts: IdleUpkeepOpts): Promise<UpkeepOutcome | null> {
+  const now = (opts.now ?? (() => new Date()))();
+  let episodesDueHint: boolean | undefined;
   try {
     if (opts.signal.aborted || !await upkeepEnabled(engine)) return null;
     const record = await readUpkeepRecord(engine);
-    if (!upkeepDue(record, (opts.now ?? (() => new Date()))()) && !(opts.retryParked && record?.parked?.length)) return null;
+    const usualDue = upkeepDue(record, now) || !!(opts.retryParked && record?.parked?.length);
+    if (!usualDue) {
+      if (await autopilotOwnsUpkeep(engine, now)) return null;
+      episodesDueHint = await isEpisodesDue(engine, now, opts.episodes);
+      if (!episodesDueHint || opts.signal.aborted) return null;
+    }
   } catch {
     return null;
   }
-  const startedAt = Date.now();
+  const wallNow = opts.wallNow ?? Date.now;
+  const startedAt = wallNow();
   opts.log?.(`[gbrain serve] idle upkeep: started`);
   const outcome = await runUnattendedMaintenance(engine, {
-    runner: opts.runner, budgetMs: opts.budgetMs ?? IDLE_UPKEEP_BUDGET_MS, signal: opts.signal, ...(opts.retryParked ? { retryParked: true } : {}),
-    ...(opts.now ? { now: opts.now } : {}), ...(opts.providers ? { providers: opts.providers } : {}), ...(opts.cycle ? { cycle: opts.cycle } : {}),
+    runner: opts.runner,
+    budgetMs: opts.budgetMs ?? IDLE_UPKEEP_BUDGET_MS,
+    signal: opts.signal,
+    ...(opts.retryParked ? { retryParked: true } : {}),
+    now: () => now,
+    ...(opts.wallNow ? { wallNow: opts.wallNow } : {}),
+    ...(opts.providers ? { providers: opts.providers } : {}),
+    ...(opts.cycle ? { cycle: opts.cycle } : {}),
+    ...(opts.archive ? { archive: opts.archive } : {}),
+    ...(opts.capacityPaused ? { capacityPaused: opts.capacityPaused } : {}),
+    ...(opts.episodes ? { episodes: opts.episodes } : {}),
+    ...(episodesDueHint !== undefined ? { episodesDueHint } : {}),
   });
-  opts.log?.(`[gbrain serve] idle upkeep: finished in ${Date.now() - startedAt} ms (${outcome.status}${outcome.code ? ` ${outcome.code}` : ''})`);
+  opts.log?.(`[gbrain serve] idle upkeep: finished in ${wallNow() - startedAt} ms (${outcome.status}${outcome.code ? ` ${outcome.code}` : ''})`);
   return outcome;
 }
 
@@ -53,8 +76,9 @@ export async function runIdleUpkeep(engine: BrainEngine, opts: IdleUpkeepOpts): 
 export type IdleUpkeep = (engine: BrainEngine, signal: AbortSignal, retryParked: boolean) => Promise<unknown>;
 
 export interface IdleUpkeepTimerDeps {
+  wallNow?: () => number;
   intervalMs: number;
-  setInterval: (fn: () => void, ms: number) => unknown;
+  setInterval: (fn: () => void | Promise<unknown>, ms: number) => unknown;
   clearInterval: (handle: unknown) => void;
   /** One run with the abort signal a request trips; defaults to `runIdleUpkeep` as runner `serve`. */
   upkeep?: IdleUpkeep;
@@ -68,7 +92,7 @@ export interface IdleUpkeepTimerDeps {
  */
 export function armIdleUpkeep(engine: BrainEngine, deps: IdleUpkeepTimerDeps): { stop(): void } {
   const upkeep: IdleUpkeep = deps.upkeep ?? ((e, signal, retryParked) => runIdleUpkeep(e, { runner: 'serve', signal, retryParked, log: deps.log }));
-  const sawForeground = foregroundWindow();
+  const sawForeground = foregroundWindow(deps.wallNow);
   let opened = false;
   let first = true;
   let running: AbortController | null = null;
@@ -81,7 +105,7 @@ export function armIdleUpkeep(engine: BrainEngine, deps: IdleUpkeepTimerDeps): {
     running = controller;
     const retryParked = first;
     first = false;
-    Promise.resolve()
+    return Promise.resolve()
       .then(() => upkeep(engine, controller.signal, retryParked))
       .catch(() => { /* best-effort; never kill serve */ })
       .finally(() => { if (running === controller) running = null; });

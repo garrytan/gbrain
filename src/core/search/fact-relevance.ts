@@ -39,7 +39,6 @@ import { getEmbeddingModel } from '../ai/gateway.ts';
 import { privateProvenanceFilterUnderPolicy } from './private-visibility.ts';
 import { factVisibilitySql, withdrawalCoversFactSql } from '../access/member-facts.ts';
 import { notWithdrawnFactSql } from '../facts/withdrawal-join-sql.ts';
-import { quarantinedProvenanceFilterFragment } from '../quarantine.ts';
 import { fallbackSlugify } from '../entities/resolve.ts';
 import { namedEntity } from './entity-anchor.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
@@ -209,6 +208,52 @@ export const ENDED_FACT_SQL = `(f.superseded_by IS NOT NULL OR (f.expired_at IS 
   AND (f.source_markdown_slug IS NOT NULL OR f.source NOT IN (${PAGE_EXTRACTION_SOURCE_LIST.map(s => `'${s}'`).join(', ')})
     OR EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = f.source_id AND hp.slug = ${contextHeadSql('f')}))`;
 
+/**
+ * Provenance-page cutoff predicate for a fact alias `f` or `sup`:
+ * - Facts filed on a page (`source_markdown_slug` set, non-ontology or conversation slot): the page must be live and dated <= cutoff.
+ * - Ontology observations (`dimension` set, non-conversation slot) with `source_markdown_slug`: survive page purge,
+ *   but are excluded when their provenance page exists and is dated after cutoff.
+ * - Page-extraction rows without `source_markdown_slug`: the context-head page must be live and dated <= cutoff.
+ */
+function factProvenanceCutoffSql(alias: string, cutoffParam: string, op: '<=' | '<', gtOp: '>' | '>='): string {
+  const convSlotSql = CONVERSATION_SLOT_SQL.replace('COALESCE(source,', `COALESCE(${alias}.source,`);
+  const extractionSources = PAGE_EXTRACTION_SOURCE_LIST.map(s => `'${s}'`).join(', ');
+  return `(${alias}.source_markdown_slug IS NULL
+    OR ((${alias}.dimension IS NOT NULL AND NOT ${convSlotSql})
+      AND NOT EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = ${alias}.source_id AND hp.slug = ${alias}.source_markdown_slug AND COALESCE(hp.effective_date, hp.updated_at, hp.created_at) ${gtOp} ${cutoffParam}))
+    OR ((${alias}.dimension IS NULL OR ${convSlotSql})
+      AND EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = ${alias}.source_id AND hp.slug = ${alias}.source_markdown_slug AND hp.deleted_at IS NULL AND COALESCE(hp.effective_date, hp.updated_at, hp.created_at) ${op} ${cutoffParam})))
+  AND (${alias}.source_markdown_slug IS NOT NULL OR ${alias}.source NOT IN (${extractionSources})
+    OR EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = ${alias}.source_id AND hp.slug = ${contextHeadSql(alias)} AND hp.deleted_at IS NULL AND COALESCE(hp.effective_date, hp.updated_at, hp.created_at) ${op} ${cutoffParam}))`;
+}
+
+/**
+ * Point-in-time active-fact predicate under `--until` / `beforeDate`:
+ * admits a fact that existed at cutoff (including its provenance page) and was either still unexpired or expired
+ * strictly by a post-cutoff supersession (never by withdrawal, gone-page purge, fence deletion, or repair expiry
+ * where superseded_by IS NULL), ignores retrospective post-cutoff superseders, enforces the withdrawal ledger and
+ * live source-page existence/cutoff, and compares valid_until against LEAST(now(), cutoff).
+ */
+export function cutoffFactLifecycleSql(
+  cutoffParam: string,
+  opts: { inclusive?: boolean; includeValidUntil?: boolean } = {},
+): string {
+  const op = opts.inclusive ? '<=' : '<';
+  const gtOp = opts.inclusive ? '>' : '>=';
+  const supActiveAtCutoff = `COALESCE(sup.valid_from, sup.created_at) ${op} ${cutoffParam} AND ${factProvenanceCutoffSql('sup', cutoffParam, op, gtOp)}`;
+  // Match supersession-stamped valid_until across microsecond, JS-Date millisecond (expireSuperseded), and whole-second fence (formatFenceDate) truncation,
+  // as well as JS-vs-SQL clock skew when valid_until was stamped at supersession time (f.expired_at).
+  const supersededStampSql = `((sup.valid_from IS NOT NULL AND f.valid_until <= sup.valid_from AND date_trunc('second', f.valid_until) = date_trunc('second', sup.valid_from)) OR (f.valid_until <= f.expired_at + INTERVAL '5 seconds' AND f.expired_at - f.valid_until <= INTERVAL '5 seconds'))`;
+  const validUntilSql = opts.includeValidUntil
+    ? ` AND (f.valid_until IS NULL OR f.valid_until ${gtOp} LEAST(now(), ${cutoffParam}) OR (f.superseded_by IS NOT NULL AND EXISTS (SELECT 1 FROM facts sup WHERE sup.id = f.superseded_by AND ${supersededStampSql} AND NOT (${supActiveAtCutoff}))))`
+    : '';
+  return `COALESCE(f.valid_from, f.created_at) ${op} ${cutoffParam}
+  AND (f.expired_at IS NULL OR (f.superseded_by IS NOT NULL AND f.expired_at ${gtOp} ${cutoffParam}))
+  AND (f.superseded_by IS NULL OR NOT EXISTS (SELECT 1 FROM facts sup WHERE sup.id = f.superseded_by AND ${supActiveAtCutoff}))
+  AND ${notWithdrawnFactSql({ subjectSql: withdrawalCoversFactSql('w', 'f'), keyMatch: 'equal' })}
+  AND ${factProvenanceCutoffSql('f', cutoffParam, op, gtOp)}${validUntilSql}`;
+}
+
 const COLS = 'f.id, f.fact, f.kind, f.entity_slug, f.source_id, f.source, f.valid_from, f.valid_until, f.created_at, f.claim_metric, f.claim_period, f.source_markdown_slug, f.visibility, f.attributed_to, f.dimension, f.value, f.value_hash';
 
 /** The facts embedding column's type and declared dimensions, or null when there is none. */
@@ -229,7 +274,6 @@ function poolPredicate(scope: FactPoolScope, filters: FactPoolFilters | undefine
   const clauses = [
     filters?.includeExpired ? 'f.source_id = ANY($1::text[])' : 'f.source_id = ANY($1::text[]) AND f.expired_at IS NULL AND f.superseded_by IS NULL',
     filters?.includeExpired ? 'f.source != ALL($2::text[])' : '(f.valid_until IS NULL OR f.valid_until > now()) AND f.source != ALL($2::text[])',
-    quarantinedProvenanceFilterFragment('f'),
     ...(scope.worldOnly ? [factVisibilitySql('f', ['world'])] : []),
     ...(scope.excludePrivate ? [privateProvenanceFilterUnderPolicy('f')] : []),
     projectionEligibleSql('facts', 'f', { floor: scope.minTrust, suppressFlagged: scope.suppressFlagged }),
@@ -252,10 +296,10 @@ const comparable = (model: string, dims: string | null) =>
  * statements) cannot see the source arrays, estimates one matching fact and
  * nests the policy anti-joins over every match: about 9x slower at 100k facts.
  */
-function customPlan<T>(engine: BrainEngine, sql: string, params: unknown[]): Promise<T[]> {
+function customPlan<T>(engine: BrainEngine, sql: string, params: unknown[], jitOff = false): Promise<T[]> {
   return engine.transaction(async tx => {
     await tx.executeRaw('SET LOCAL plan_cache_mode = force_custom_plan');
-    return tx.executeRaw<T>(sql, params);
+    return tx.executeRaw<T>(sql, params, jitOff ? { jitOff: true } : undefined);
   });
 }
 
@@ -311,7 +355,7 @@ export async function collectFactCandidates(engine: BrainEngine, question: strin
     return customPlan<Row>(engine,
       `SELECT ${COLS}, ${allSim ? simSql : 'NULL::float8 AS similarity'} FROM facts f WHERE ${where} AND ${doc} @@ ${tsq}
        ORDER BY (${doc} @@ plainto_tsquery('${getFtsLanguage()}'::regconfig, $${p.length + 1})) DESC, ts_rank_cd(${doc}, ${tsq}) DESC, COALESCE(f.valid_from, f.created_at) DESC, f.id DESC LIMIT $${p.length + 2}`,
-      [...p, searched.join(' '), opts.depth.keyword]);
+      [...p, searched.join(' '), opts.depth.keyword], Boolean(scope.excludePrivate || opts.filters?.includeExpired));
   };
   const nearest = async (): Promise<Row[]> => {
     if (!vec) return [];
@@ -319,12 +363,12 @@ export async function collectFactCandidates(engine: BrainEngine, question: strin
     const sql = `SELECT ${COLS}, ${simSql} FROM facts f WHERE ${where} AND f.embedding IS NOT NULL AND f.embedding_model = $${n + 2}${column!.dims > 0 ? '' : ` AND vector_dims(f.embedding) = $${n + 3}`}
        ORDER BY f.embedding <=> $${n + 1}${vec.cast} LIMIT $${p.length + 1}`;
     const bound = [...p, opts.depth.cosine];
-    if (!opts.hnswIterativeScan) return engine.executeRaw<Row>(sql, bound);
+    if (!opts.hnswIterativeScan) return engine.executeRaw<Row>(sql, bound, { jitOff: true });
     return engine.transaction(async tx => {
       const iterative = opts.hnswIterativeScan !== 'off'
         && supportsHnswIterativeScan((await tx.executeRaw<{ extversion: string }>(VECTOR_EXTENSION_VERSION_SQL))[0]?.extversion);
       return withVectorSettings((s, v) => tx.executeRaw(s, v), iterative, opts.depth.cosine, 20_000,
-        () => tx.executeRaw<Row>(sql, bound), undefined, opts.hnswIterativeScan);
+        () => tx.executeRaw<Row>(sql, bound, { jitOff: true }), undefined, opts.hnswIterativeScan);
     });
   };
   const entityFacts = async (): Promise<Row[]> => {
@@ -348,14 +392,14 @@ export async function collectFactCandidates(engine: BrainEngine, question: strin
     const active = await engine.executeRaw<Row>(
       `SELECT * FROM (${arm('f.valid_from', 'f.valid_from <= now()')} UNION ALL ${arm('f.created_at', '(f.valid_from > now() OR f.valid_from IS NULL)')}) f
        ORDER BY (CASE WHEN f.valid_from IS NULL OR f.valid_from > now() THEN f.created_at ELSE f.valid_from END) DESC, f.id DESC LIMIT $${p.length + 3}`,
-      [...p, named.source_id, named.slug, opts.depth.entity]);
+      [...p, named.source_id, named.slug, opts.depth.entity], scope.excludePrivate || opts.filters?.includeExpired ? { jitOff: true } : undefined);
     if (!opts.history) return active;
     const ended = poolPredicate(scope, { ...opts.filters, includeExpired: true });
     const e = [...ended.params, ...(allSim ? simParams : [])];
     return [...active, ...await engine.executeRaw<Row>(
       `SELECT ${COLS}, ${allSim ? simSql : 'NULL::float8 AS similarity'} FROM facts f WHERE ${ended.where} AND ${ENDED_FACT_SQL} AND f.source_id = $${e.length + 1} AND f.entity_slug = $${e.length + 2}
        ORDER BY (CASE WHEN f.valid_from IS NULL OR f.valid_from > now() THEN f.created_at ELSE f.valid_from END) DESC, f.id DESC LIMIT $${e.length + 3}`,
-      [...e, named.source_id, named.slug, opts.depth.entity])];
+      [...e, named.source_id, named.slug, opts.depth.entity], { jitOff: true })];
   };
   // Independent arms run concurrently (separate connections on Postgres); merged in a fixed order.
   const [byKeyword, byCosine, byEntity] = await Promise.all([keyword(), nearest(), entityFacts()]);
@@ -397,7 +441,7 @@ export async function countUncomparableFacts(engine: BrainEngine, scope: FactPoo
   const rows = await customPlan<{ source_id: string; n: number | string }>(engine,
     `WITH u AS MATERIALIZED (${uncomparable})
      SELECT f.source_id, count(*) AS n FROM facts f WHERE f.id IN (SELECT id FROM u) AND ${where}
-     GROUP BY f.source_id ORDER BY count(*) DESC, f.source_id`, [...params, getEmbeddingModel(), ...(declared ? [] : [dims])]);
+     GROUP BY f.source_id ORDER BY count(*) DESC, f.source_id`, [...params, getEmbeddingModel(), ...(declared ? [] : [dims])], Boolean(scope.excludePrivate || filters?.includeExpired));
   return rows.map(r => ({ source_id: r.source_id, n: Number(r.n) }));
 }
 
@@ -410,8 +454,8 @@ export async function readSlotRows(
   engine: BrainEngine,
   scope: FactPoolScope,
   slots: ReadonlyArray<{ source_id: string; entity_slug: string; dimension: string }>,
-  opts?: { includeScoped?: boolean },
-): Promise<Array<SlotRow & Omit<FactCandidate, 'entity'>>> {
+  opts?: { includeScoped?: boolean; beforeDate?: string; beforeDateInclusive?: boolean },
+): Promise<Array<SlotRow & Omit<FactCandidate, 'entity'> & { cutoff_us?: string | null }>> {
   if (!slots.length) return [];
   const allowedSources = new Set(scope.sourceIds?.length ? scope.sourceIds : [scope.sourceId ?? 'default']);
   const scopedSlots = slots.filter(s => allowedSources.has(s.source_id));
@@ -430,7 +474,7 @@ export async function readSlotRows(
        )`
     : `f.dimension = ANY($${n + 6}::text[])
          AND (f.source_id, f.entity_slug, f.dimension) IN (SELECT * FROM unnest($${n + 1}::text[], $${n + 2}::text[], $${n + 3}::text[]))`;
-  const args = [
+  const args: unknown[] = [
     ...params,
     scopedSlots.map(s => s.source_id),
     scopedSlots.map(s => s.entity_slug),
@@ -439,15 +483,24 @@ export async function readSlotRows(
     uniqSlugs,
     includeScoped ? [...SCOPED_SLOT_BASES] : uniqDims,
   ];
-  const rows = await engine.executeRaw<SlotRow & Omit<FactCandidate, 'entity'>>(
+  let lifecycleSql = 'AND f.expired_at IS NULL AND f.superseded_by IS NULL';
+  let cutoffSelectSql = '';
+  if (opts?.beforeDate) {
+    args.push(opts.beforeDate);
+    const p = `$${args.length}::text::timestamptz`;
+    lifecycleSql = `AND ${cutoffFactLifecycleSql(p, { inclusive: opts.beforeDateInclusive })}`;
+    cutoffSelectSql = `, ROUND(EXTRACT(EPOCH FROM ${p}) * 1000000)::bigint::text AS cutoff_us`;
+  }
+  const rows = await engine.executeRaw<SlotRow & Omit<FactCandidate, 'entity'> & { cutoff_us?: string | null }>(
     `WITH cand AS MATERIALIZED (
        SELECT f.* FROM facts f
        WHERE f.source_id = ANY($${n + 4}::text[]) AND f.entity_slug = ANY($${n + 5}::text[])
-         AND f.expired_at IS NULL AND f.superseded_by IS NULL AND f.dimension IS NOT NULL AND f.value_hash IS NOT NULL
+         ${lifecycleSql}
+         AND f.dimension IS NOT NULL AND f.value_hash IS NOT NULL
          AND COALESCE(f.dim_status, 'active') = 'active' AND ${CONVERSATION_SLOT_SQL} AND f.source != ALL($2::text[])
          AND ${matchSql}
      )
-     SELECT ${COLS} FROM cand f
+     SELECT ${COLS}${cutoffSelectSql} FROM cand f
      WHERE ${where}
      ORDER BY f.valid_from, f.id`,
     args);
@@ -469,7 +522,7 @@ export async function readUnslottedTransitionRows(
   engine: BrainEngine,
   scope: FactPoolScope,
   entities: ReadonlyArray<{ source_id: string; entity_slug: string }>,
-  opts: { minValidFrom?: Date | string | null; limit?: number } = {},
+  opts: { minValidFrom?: Date | string | null; limit?: number; beforeDate?: string; beforeDateInclusive?: boolean } = {},
 ): Promise<UnslottedTransitionRow[]> {
   if (!entities.length) return [];
   const allowedSources = new Set(scope.sourceIds?.length ? scope.sourceIds : [scope.sourceId ?? 'default']);
@@ -489,13 +542,20 @@ export async function readUnslottedTransitionRows(
       floorSql = ` AND f.valid_from > $${sqlParams.length}::timestamptz`;
     }
   }
+  let lifecycleSql = 'AND f.expired_at IS NULL AND f.superseded_by IS NULL AND f.valid_until IS NULL';
+  if (opts.beforeDate) {
+    sqlParams.push(opts.beforeDate);
+    const p = `$${sqlParams.length}::text::timestamptz`;
+    lifecycleSql = `AND ${cutoffFactLifecycleSql(p, { inclusive: opts.beforeDateInclusive, includeValidUntil: true })}`;
+  }
   const limit = Math.max(1, Math.min(opts.limit ?? MAX_UNSLOTTED_TRANSITION_ROWS, 500));
   sqlParams.push(limit);
   const rows = await engine.executeRaw<UnslottedTransitionRow>(
     `WITH cand AS MATERIALIZED (
        SELECT f.* FROM facts f
        WHERE f.source_id = ANY($${n + 3}::text[]) AND f.entity_slug = ANY($${n + 4}::text[])
-         AND f.expired_at IS NULL AND f.superseded_by IS NULL AND f.valid_until IS NULL AND f.dimension IS NULL AND f.valid_from IS NOT NULL
+         ${lifecycleSql}
+         AND f.dimension IS NULL AND f.valid_from IS NOT NULL
          AND COALESCE(f.dim_status, 'active') = 'active' AND ${CONVERSATION_SLOT_SQL} AND f.source != ALL($2::text[])
          AND (f.attributed_to IS NULL OR f.attributed_to <> 'assistant')
          AND (f.kind IS NULL OR f.kind IN ('fact', 'event'))
@@ -604,8 +664,8 @@ export async function readMentionedEntityDatedFacts(
   };
   const a = build(active, '', true);
   const e = build(ended, ` AND ${ENDED_FACT_SQL} AND NOT (f.dimension IS NOT NULL AND ${CONVERSATION_SLOT_SQL} AND (f.expired_at IS NOT NULL OR f.superseded_by IS NOT NULL))`, false);
-  const runBranch = (q: { sql: string; params: unknown[] }) => engine.executeRaw<FactCandidate>(q.sql, q.params);
-  const [activeRows, endedRows] = await Promise.all([runBranch(a), runBranch(e)]);
+  const runBranch = (q: { sql: string; params: unknown[] }, jitOff: boolean) => engine.executeRaw<FactCandidate>(q.sql, q.params, jitOff ? { jitOff: true } : undefined);
+  const [activeRows, endedRows] = await Promise.all([runBranch(a, Boolean(scope.excludePrivate)), runBranch(e, true)]);
   const byId = new Map<number, FactCandidate>();
   for (const r of activeRows) {
     const id = Number(r.id);
@@ -695,8 +755,8 @@ export async function readEntityDatedFacts(
   };
   const a = build(active, '');
   const e = build(ended, ` AND ${ENDED_FACT_SQL} AND NOT (f.dimension IS NOT NULL AND ${CONVERSATION_SLOT_SQL} AND (f.expired_at IS NOT NULL OR f.superseded_by IS NOT NULL))`);
-  const runBranch = (q: { sql: string; params: unknown[] }) => engine.executeRaw<FactCandidate>(q.sql, q.params);
-  const [activeRows, endedRows] = await Promise.all([runBranch(a), runBranch(e)]);
+  const runBranch = (q: { sql: string; params: unknown[] }, jitOff: boolean) => engine.executeRaw<FactCandidate>(q.sql, q.params, jitOff ? { jitOff: true } : undefined);
+  const [activeRows, endedRows] = await Promise.all([runBranch(a, Boolean(scope.excludePrivate)), runBranch(e, true)]);
   const byId = new Map<number, FactCandidate>();
   for (const r of activeRows) {
     const id = Number(r.id);
@@ -724,7 +784,7 @@ export async function poolUnbackedKeys(engine: BrainEngine, scope: FactPoolScope
   return engine.executeRaw<{ source_id: string; entity_slug: string }>(
     `SELECT DISTINCT f.source_id, f.entity_slug FROM facts f WHERE ${where}${endedClause} AND f.entity_slug = ANY($${n + 1}::text[])
        AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)
-     ORDER BY f.source_id, f.entity_slug LIMIT $${n + 2}`, [...params, [...keys], limit]);
+     ORDER BY f.source_id, f.entity_slug LIMIT $${n + 2}`, [...params, [...keys], limit], scope.excludePrivate || includeEnded ? { jitOff: true } : undefined);
 }
 
 const MAX_KEY_WORDS = 5;
@@ -792,7 +852,7 @@ export async function laterRetractions(engine: BrainEngine, scope: FactPoolScope
      SELECT ${COLS} FROM (SELECT f.*, row_number() OVER (PARTITION BY f.source_id, f.entity_slug ORDER BY (CASE WHEN f.valid_from IS NULL OR f.valid_from > now() THEN f.created_at ELSE f.valid_from END) DESC, f.id DESC) AS call_off_rank
        FROM cand f WHERE ${where}) f
      WHERE f.call_off_rank <= $${n + 6}`,
-    [...params, CALL_OFF_SQL, pairs.map(f => f.source_id), pairs.map(f => f.entity_slug), uniqSources, uniqSlugs, CALL_OFF_DEPTH]);
+    [...params, CALL_OFF_SQL, pairs.map(f => f.source_id), pairs.map(f => f.entity_slug), uniqSources, uniqSlugs, CALL_OFF_DEPTH], scope.excludePrivate ? { jitOff: true } : undefined);
   const time = (v: Date | string | null) => (v == null ? Number.NaN : new Date(v).getTime());
   const calledOff = (text: string) => [...text.matchAll(CALL_OFF_WORDS)].some(m => !NEGATED.test(text.slice(0, m.index)));
   const terms = (slug: string, text: string) => {
@@ -819,7 +879,7 @@ export async function laterRetractions(engine: BrainEngine, scope: FactPoolScope
 export async function poolEntityPairs(engine: BrainEngine, scope: FactPoolScope, filters: FactPoolFilters): Promise<Array<{ source_id: string; entity_slug: string }>> {
   const { where, params } = poolPredicate(scope, filters);
   return engine.executeRaw<{ source_id: string; entity_slug: string }>(
-    `SELECT DISTINCT f.source_id, f.entity_slug FROM facts f WHERE ${where} AND f.entity_slug IS NOT NULL ORDER BY f.source_id, f.entity_slug`, params);
+    `SELECT DISTINCT f.source_id, f.entity_slug FROM facts f WHERE ${where} AND f.entity_slug IS NOT NULL ORDER BY f.source_id, f.entity_slug`, params, { jitOff: true });
 }
 
 export interface ScoredFact {

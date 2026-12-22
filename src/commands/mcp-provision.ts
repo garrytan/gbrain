@@ -33,8 +33,10 @@ export async function provisionHarnessGrant(engine: BrainEngine, input: Provisio
   if (input.sharedSkills !== undefined && !['follow', 'memory-only'].includes(input.sharedSkills)) throw new GrantError('invalid_grant', 'Shared skills must be follow or memory-only');
   return engine.transaction(async tx => {
     const sql = sqlQueryForEngine(tx);
-    await sql`SELECT pg_advisory_xact_lock(hashtext(${registerClientNameLockKey(input.name)})::bigint)`;
-    if (input.clientId) await sql`SELECT client_id FROM oauth_clients WHERE client_id = ${input.clientId} FOR UPDATE`;
+    if (!input.dryRun) {
+      await sql`SELECT pg_advisory_xact_lock(hashtext(${registerClientNameLockKey(input.name)})::bigint)`;
+      if (input.clientId) await sql`SELECT client_id FROM oauth_clients WHERE client_id = ${input.clientId} FOR UPDATE`;
+    }
     const existing = input.clientId ? await readClientGrant(tx, input.clientId) : undefined;
     if (input.resume) {
       if (!existing || existing.revoked) throw new GrantError('invalid_grant', '--resume requires an active --client');

@@ -209,8 +209,8 @@ describe('the workflow', () => {
   const wf = readFileSync(join(import.meta.dir, '..', '.github', 'workflows', 'eval-gates-pin.yml'), 'utf8');
   const release = readFileSync(join(import.meta.dir, '..', '.github', 'workflows', 'release.yml'), 'utf8');
 
-  test('runs every 3 hours and on dispatch, and only the publish job can write', () => {
-    expect(wf).toMatch(/cron: '\d+ \*\/3 \* \* \*'/);
+  test('runs once daily and on dispatch, and only the publish job can write', () => {
+    expect(wf).toMatch(/cron: '\d+ \d+ \* \* \*'/);
     expect(wf).toContain('workflow_dispatch:');
     const top = wf.slice(wf.indexOf('permissions:'), wf.indexOf('jobs:'));
     expect(top).toContain('contents: read');

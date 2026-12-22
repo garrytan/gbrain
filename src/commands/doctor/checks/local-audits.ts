@@ -485,7 +485,7 @@ async function runHomeDirInWorktree(ctx: DoctorContext): Promise<Check[]> {
       typeof durableEngine === 'string' ? durableEngine : undefined,
       gbrainPath(),
       SIZE_WALK_MAX_ENTRIES,
-      manifest ? { inFlight: !TERMINAL_MANIFEST_STATES.has(manifest.state), retainedPath: `${manifest.dataDir}.graduated-${manifest.runId}` } : null,
+      manifest ? { inFlight: !TERMINAL_MANIFEST_STATES.has(manifest.state), ...(manifest.state === 'graduated' ? { retainedPath: `${manifest.dataDir}.graduated-${manifest.runId}` } : {}) } : null,
     );
     if (leftovers.status !== 'skip') {
       const copy = leftovers.retained?.[0];
@@ -494,15 +494,19 @@ async function runHomeDirInWorktree(ctx: DoctorContext): Promise<Check[]> {
         name: 'pglite_leftovers',
         status: leftovers.status,
         message: leftovers.message,
-        // #7145: the legacy copier's old store gets the same consent-gated delete as a graduation copy, after a size preview.
-        ...(!copy && store ? {
-          details: { leftovers: leftovers.leftovers, preview: ['du', '-sh', store.path] },
+        // #12630: offer rm -rf ONLY on positive migration proof (fresh legacy receipt or graduation tombstone); bare ungraduated stores fail closed.
+        ...(!copy && store && leftovers.migration_proven === true ? {
+          details: { leftovers: leftovers.leftovers, migration_proven: true, preview: ['du', '-sh', store.path] },
           fix: {
             argv: ['rm', '-rf', store.path], consent: ['destructive'], actor: 'agent', requires_exclusive: false,
             verify: { argv: ['gbrain', 'doctor', '--only', 'pglite_leftovers', '--json'] }, docs: 'docs/guides/move-to-postgres.md#after-the-move',
-            why: `${store.path} is the PGLite store the engine migration left behind; the brain reads Postgres (config.json engine), so nothing uses it. Preview its size with du -sh ${store.path}; deleting it frees that disk and cannot be undone.`,
-            user_message: `Your brain moved to Postgres, but the old local PGLite copy is still at ${store.path}. Once you have a recent Postgres backup, should I delete it? It cannot be undone.`,
+            why: `${store.path} carries a verified legacy migration receipt from moving this brain to Postgres; nothing reads it. Preview its size with du -sh ${store.path}; deleting it frees that disk and cannot be undone.`,
+            user_message: `Your brain moved to Postgres (verified by its legacy migration receipt), and the old local PGLite copy is still at ${store.path}. Once you have a recent Postgres backup, should I delete it? It cannot be undone.`,
           },
+        } : {}),
+        ...(!copy && store && leftovers.migration_proven !== true ? {
+          details: { leftovers: leftovers.leftovers, migration_proven: false, preview: ['du', '-sh', store.path] },
+          fix_unavailable_reason: 'operator_judgement' as const,
         } : {}),
         ...(copy ? {
           details: { retained: leftovers.retained },

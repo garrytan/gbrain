@@ -24,6 +24,7 @@ import {
   type StorageBackend,
   type StorageConfig,
   type StorageObjectMeta,
+  type UploadFileOptions,
 } from '../storage.ts';
 
 const MIN_PART_SIZE = 16 * 1024 * 1024;
@@ -144,7 +145,8 @@ export class S3Storage implements StorageBackend {
    * bounded by the part size, not the file size (#7427). A file that fits in
    * one part is a single PutObject.
    */
-  async uploadFile(path: string, filePath: string, mime?: string, sha256?: string): Promise<void> {
+  async uploadFile(path: string, filePath: string, mime?: string, sha256?: string, opts?: UploadFileOptions): Promise<void> {
+    const exclusive = opts?.exclusive === true;
     const file = await open(filePath, 'r');
     const digest = new FileDigest(filePath, sha256);
     const target = { Bucket: this.bucket, Key: path };
@@ -156,8 +158,22 @@ export class S3Storage implements StorageBackend {
       if (size <= partSize) {
         const data = await digest.read(file, buffer, size, 0);
         digest.assertMatches(size);
-        await this.upload(path, data, mime);
+        if (exclusive) {
+          await this.uploadExclusive(path, data, mime);
+        } else {
+          await this.upload(path, data, mime);
+        }
         return;
+      }
+      if (exclusive) {
+        let alreadyExists = false;
+        try {
+          await this.client.send(new HeadObjectCommand(target));
+          alreadyExists = true;
+        } catch (err) {
+          if (!isS3NotFoundError(err) && !isS3ForbiddenError(err)) throw err;
+        }
+        if (alreadyExists) throw new StorageAlreadyExistsError(path);
       }
       const created = await this.client.send(new CreateMultipartUploadCommand({
         ...target, ContentType: mime || 'application/octet-stream',
@@ -177,9 +193,19 @@ export class S3Storage implements StorageBackend {
         offset += length;
       }
       digest.assertMatches(size);
-      await this.client.send(new CompleteMultipartUploadCommand({
-        ...target, UploadId: uploadId, MultipartUpload: { Parts: parts },
-      }));
+      try {
+        await this.client.send(new CompleteMultipartUploadCommand({
+          ...target,
+          UploadId: uploadId,
+          MultipartUpload: { Parts: parts },
+          ...(exclusive ? { IfNoneMatch: '*' } : {}),
+        }));
+      } catch (err) {
+        if (exclusive && (isS3PreconditionFailed(err) || isS3ConditionalConflict(err))) {
+          throw new StorageAlreadyExistsError(path);
+        }
+        throw err;
+      }
     } catch (error) {
       if (uploadId) {
         // Best effort: the original failure is the one to surface.

@@ -62,17 +62,23 @@ import { factsFenceHeld } from '../generations/fence-evidence.ts';
 import { clearFenceHold, FACT_FENCE_KIND, fenceOwnerKey, readFenceBlocks } from '../generations/fence.ts';
 import { fenceCellReadBackProblem, formatFenceDate, hasRepeatedSectionFactsFence, normalizeClaimWhitespace, parseAllFactsFencesFor, parseFactsFence, parseFactsFenceFor, renderFactsTable, replaceOrInsertFactsFence, isHoldingSlug, type FactAttribution, type ParsedFact } from '../facts-fence.ts';
 import { fenceRefusal, scanCanonicalFences } from '../fence-repair/refusal.ts';
+import { fenceRewriteWarnings } from '../fence-shared.ts';
 import { FENCE_SOURCE_DEFAULT } from './extract-from-fence.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import { assertSourceFilesystemActive, hasSourceFilesystemLock, withSourceFilesystemLock } from '../minions/source-filesystem.ts';
 import { withPageLock } from '../page-lock.ts';
 import { LockUnavailableError } from '../db-lock.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { factOriginAllowedOnTargetSql } from '../access/member-facts.ts';
+import { projectionEligibleSql } from '../eligibility/sql.ts';
+import { withEngineScope } from '../engine-scope.ts';
+import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
+import { withoutCallerAccess } from '../search/private-visibility.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { assertLifetimeIdHeadroom } from '../persistence/journal.ts';
 import { OperationError, type OperationContext } from '../ops/contract.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
-import { maintenancePreflight, planFactFenceAdoption, submitFactFenceAdoption, submitPlannedFactFenceAdoption, type HeldDrop, type MaintenanceAuthority } from '../persistence/prepared-maintenance.ts';
+import { maintenancePreflight, planFactFenceAdoption, readFacts, submitFactFenceAdoption, submitPlannedFactFenceAdoption, type HeldDrop, type MaintenanceAuthority } from '../persistence/prepared-maintenance.ts';
 
 import { pageBodyOverCeilingError } from '../page-body/page-shape.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
@@ -92,7 +98,7 @@ import { fileBodyMatchesStored, fileDatabaseDriftToken, mirroredBody, mirrorFile
 import { segmentedBodyMatchesFile } from '../page-body/segment-facts.ts';
 import { isWriteThroughDisabled, resolvePageWriteTarget } from '../write-through.ts';
 import { commitFactFenceFile, gitPathState } from './fence-write.ts';
-import { isOwnedClone } from '../url-clone.ts';
+import { isUrlCloneRecord } from '../url-clone.ts';
 import { parseSourceConfig } from '../sources-load.ts';
 import { isSourceDbOnlySlug } from '../persistence/source-storage.ts';
 import { isRuleSlug } from '../rules/record.ts';
@@ -315,7 +321,7 @@ export async function planUnfencedFacts(engine: BrainEngine, opts: { sourceId?: 
   const sources = await engine.executeRaw<{ id: string; local_path: string | null; archived?: boolean; config: unknown }>(
     'SELECT id, local_path, archived, config FROM sources',
   );
-  const urlClones = new Set(managed ? [] : sources.filter(isOwnedClone).map(s => s.id));
+  const urlClones = new Set(managed ? [] : sources.filter(isUrlCloneRecord).map(s => s.id));
   const mirrors = new Set(managed ? [] : sources.filter(s => parseSourceConfig(s.config).mirror_read_only === true).map(s => s.id));
   const localPathById = new Map(sources.map(s => [s.id, s.local_path] as const));
   const archived = new Set(sources.filter(s => s.archived).map(s => s.id));
@@ -325,14 +331,22 @@ export async function planUnfencedFacts(engine: BrainEngine, opts: { sourceId?: 
   };
   // #10005: every serve's maintenance sweep runs this, so the rows that can never be fenced here (no entity, no live
   // page, a skipped source) are counted on the server and only the fenceable ones are transferred.
-  const unfenced = `row_num IS NULL AND expired_at IS NULL AND dimension IS NULL${opts.sourceId !== undefined ? ' AND source_id = $1' : ''}`;
+  if (schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
+  const { counts, targetOriginGuard } = await withoutCallerAccess(() => withEngineScope(engine, async () => {
+    const pageLiveInner = 'EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)';
+    const originActive = projectionEligibleSql('facts', 'f', undefined, managed ? { includeWithdrawn: true } : undefined);
+    const targetGuard = `AND ${originActive} AND EXISTS (SELECT 1 FROM pages target_p WHERE target_p.source_id = f.source_id AND target_p.slug = f.entity_slug AND target_p.deleted_at IS NULL AND ${factOriginAllowedOnTargetSql('f', 'target_p')})`;
+    const countGuard = `AND ${originActive} AND (NOT ${pageLiveInner} OR EXISTS (SELECT 1 FROM pages target_p WHERE target_p.source_id = f.source_id AND target_p.slug = f.entity_slug AND target_p.deleted_at IS NULL AND ${factOriginAllowedOnTargetSql('f', 'target_p')}))`;
+    const unfenced = `row_num IS NULL AND expired_at IS NULL AND dimension IS NULL ${countGuard}${opts.sourceId !== undefined ? ' AND source_id = $1' : ''}`;
+    const rows = await engine.executeRaw<{ source_id: string; has_entity: boolean; page_exists: boolean; n: number | string }>(
+      `SELECT source_id, has_entity, page_exists, COUNT(*) AS n
+         FROM (SELECT f.source_id, f.entity_slug IS NOT NULL AS has_entity, ${pageLiveInner} AS page_exists FROM facts f WHERE ${unfenced}) c
+        GROUP BY source_id, has_entity, page_exists`,
+      opts.sourceId !== undefined ? [opts.sourceId] : [],
+    );
+    return { counts: rows, targetOriginGuard: targetGuard };
+  }));
   const pageLive = 'EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)';
-  const counts = await engine.executeRaw<{ source_id: string; has_entity: boolean; page_exists: boolean; n: number | string }>(
-    `SELECT source_id, has_entity, page_exists, COUNT(*) AS n
-       FROM (SELECT f.source_id, f.entity_slug IS NOT NULL AS has_entity, ${pageLive} AS page_exists FROM facts f WHERE ${unfenced}) c
-      GROUP BY source_id, has_entity, page_exists`,
-    opts.sourceId !== undefined ? [opts.sourceId] : [],
-  );
   const fenceableSources = new Set<string>();
   for (const count of counts) {
     const n = Number(count.n);
@@ -354,6 +368,7 @@ export async function planUnfencedFacts(engine: BrainEngine, opts: { sourceId?: 
             trust_tier, ${activationSuppressedSql('facts', 'f')} AS flagged, TRUE AS page_exists
        FROM facts f
       WHERE row_num IS NULL AND expired_at IS NULL AND dimension IS NULL
+        ${targetOriginGuard}
         AND source_id = ANY($1::text[]) AND entity_slug IS NOT NULL AND ${pageLive}
       ORDER BY source_id, entity_slug, id`,
     [[...fenceableSources]],
@@ -444,7 +459,8 @@ export async function planFence(engine: BrainEngine, sourceId: string, entitySlu
   }
   const existingFence = parseFactsFenceFor(body, { slug: entitySlug });
   const allFences = parseAllFactsFencesFor(body, { slug: entitySlug });
-  if (allFences.warnings.length > 0) return { warnings: allFences.warnings };
+  const fenceProblems = fenceRewriteWarnings(allFences);
+  if (fenceProblems.length > 0) return { warnings: [...fenceProblems] };
   const occupiedRows = await engine.executeRaw<{ row_num: number; fact: string; source: string | null }>(
     `SELECT row_num, fact, source FROM facts
       WHERE source_id = $1 AND source_markdown_slug = $2 AND row_num IS NOT NULL`,
@@ -832,6 +848,10 @@ async function fenceFilePage(engine: BrainEngine, sourceId: string, entitySlug: 
         if (applied.complete) await sealSegmentedPage(tx, applied.pageId);
       } else if (readFileSync(filePath, 'utf-8') !== bytes || !await mirrorFileBody(tx, sourceId, entitySlug, tmpBody, stored!)) {
         return false;
+      }
+      const current = await readFacts(tx, sourceId, fence.assignments.map(a => Number(a.id)), true, 'target', entitySlug);
+      if (current.length !== fence.assignments.length || current.some(f => f.value.expired_at !== null || f.value.row_num !== null)) {
+        throw new FileChangedDuringFence();
       }
       // The parsed claim is what the fence projects; the row keeps its id,
       // vectors and provenance (the reconcile would retire a row whose text

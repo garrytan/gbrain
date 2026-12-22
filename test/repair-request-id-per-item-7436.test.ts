@@ -35,12 +35,14 @@ async function markOnePage(count: number) {
   const dir = mkdtempSync(join(dataDir, 'case-'));
   const source = `repair-${randomUUID().slice(0, 8)}`;
   return withEnv({ GBRAIN_HOME: join(dir, 'home') }, async () => {
+    const releaseFirst = Promise.withResolvers<void>();
     try {
       const root = join(dir, source); mkdirSync(root);
       await engine.executeRaw('INSERT INTO sources(id,name,local_path) VALUES($1,$1,$2)', [source, root]);
       await claimWorktree(engine, source, root);
       await submitPageMutation(ctxFor(source), { operation: 'put_page', params: { slug: 'people/alice-example', content: page('Facts.'), request_id: randomUUID() } });
       const ids: string[] = [];
+      let pendingObserved = 0;
       const item = (id: number): RepairItem => ({ cursor: { phase: 0, id }, source_id: source, slug: 'people/alice-example', chars: 1, action: `mark fact ${id}` });
       const handler: RepairHandler = { kind: 'visibility', embeds: false,
         async plan(_engine, _scope, after) { return { items: Array.from({ length: count }, (_, i) => item(i)).filter(i => !after || i.cursor.id > after.id), residuals: {}, preview_hash: 'h' }; },
@@ -48,24 +50,32 @@ async function markOnePage(count: number) {
           const snapshot = (await engine.readPageSnapshot('people/alice-example', { sourceId: source }))!;
           const request_id = await repairRequestId(ctx, 'visibility', it, snapshot.revision);
           ids.push(request_id);
-          await submitPageMutation(ctx, { operation: 'put_page', params: { slug: 'people/alice-example', source_id: source, expected_revision: snapshot.revision,
-            content: page(`${snapshot.page.compiled_truth.trim()} M{${it.cursor.id}}.`), request_id } });
-          return true;
+          try {
+            await submitPageMutation(ctx, { operation: 'put_page', params: { slug: 'people/alice-example', source_id: source, expected_revision: snapshot.revision,
+              content: page(`${snapshot.page.compiled_truth.trim()} M{${it.cursor.id}}.`), request_id } });
+            return true;
+          } catch (err) {
+            if (it.cursor.id === 0 && (err as { code?: unknown })?.code === 'write_pending') pendingObserved++;
+            throw err;
+          } finally {
+            if (it.cursor.id === 0) releaseFirst.resolve();
+          }
         } };
       let held = true;
-      installFaultHook(async point => { if (point === 'consumer:prepared' && held) { held = false; await new Promise(resolve => setTimeout(resolve, 1_500)); } });
+      installFaultHook(async point => { if (point === 'consumer:prepared' && held) { held = false; await releaseFirst.promise; } });
       const scope = await resolveRepairScope(engine);
       const result = await runRepair(ctxFor(source, 1_000), handler, scope, { apply: true, spec: repairSpec('visibility'), embed: false, expect: 'h',
         publicationOwner: async () => ({ alive: true, owner: 'this process' }) });
       const body = (await engine.readPageSnapshot('people/alice-example', { sourceId: source }))!.page.compiled_truth;
-      return { ids, result, marks: [...body.matchAll(/M\{(\d+)\}/g)].map(m => Number(m[1])) };
-    } finally { installFaultHook(undefined); await disposePersistenceConsumer(engine); }
+      return { ids, result, pendingObserved, marks: [...body.matchAll(/M\{(\d+)\}/g)].map(m => Number(m[1])) };
+    } finally { releaseFirst.resolve(); installFaultHook(undefined); await disposePersistenceConsumer(engine); }
   });
 }
 
 describe('#7436: repair request ids are per item', () => {
   test('a second item on a page whose first write is pending gets its own id and writes after it, instead of idempotency_conflict', async () => {
-    const { ids, result, marks } = await markOnePage(3);
+    const { ids, result, pendingObserved, marks } = await markOnePage(3);
+    expect(pendingObserved).toBe(1);
     expect(new Set(ids).size).toBe(3);
     expect(result.failed).toEqual([]);
     expect(result.stopped).toBeUndefined();

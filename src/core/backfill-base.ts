@@ -99,7 +99,7 @@ export interface BackfillSpec<TRow = Record<string, unknown>> {
    * Compute updates for a batch of rows. Returns one entry per row that
    * needs updating; rows not present in the result are unchanged.
    */
-  compute: (rows: TRow[], engine: BrainEngine) => Promise<Array<{ id: number; updates: Record<string, unknown> }>>;
+  compute: (rows: TRow[], engine: BrainEngine, runCache?: Map<string, unknown>) => Promise<Array<{ id: number; updates: Record<string, unknown> }>>;
   /**
    * Optional partial-index requirement (P2 / X4). Runner verifies/creates
    * the index CONCURRENTLY on first run. Skipped on PGLite (no CONCURRENTLY).
@@ -275,6 +275,7 @@ export async function runBackfill<TRow = Record<string, unknown>>(
   const startLedger = opts.dryRun ? null : await readSkipLedgerRaw(engine, spec.name);
   const ledger = parseSkipLedger(opts.fresh === true ? null : startLedger);
   const items = new ItemRun('backfill.rows');
+  const runCache = new Map<string, unknown>();
   const { VERSION: producer } = await import('../version.ts');
 
   const saveLedger = async () => {
@@ -339,7 +340,7 @@ export async function runBackfill<TRow = Record<string, unknown>>(
 
   const now = () => new Date().toISOString();
   const attempt = async (rows: TRow[]): Promise<void> => {
-    updated += await writeBatch(await spec.compute(rows, engine));
+    updated += await writeBatch(await spec.compute(rows, engine, runCache));
     for (const row of rows) { items.succeed(); delete ledger.items[String(idOf(row))]; }
   };
   /** Bisects rows that failed together with `first` down to single rows; returns how many rows it recorded as skipped. */
@@ -418,7 +419,7 @@ export async function runBackfill<TRow = Record<string, unknown>>(
       let computedUpdates: Array<{ id: number; updates: Record<string, unknown> }> | null = null;
       let skippedRows: number | null = null;
       try {
-        computedUpdates = await spec.compute(rows, engine);
+        computedUpdates = await spec.compute(rows, engine, runCache);
       } catch (err) {
         errors++;
         if (errors >= maxErrors) break;

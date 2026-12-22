@@ -30,8 +30,8 @@ import { TOKEN_ID_RE } from '../core/token-mint.ts';
 import { normalizeTokenScopes } from '../core/legacy-token-scope.ts';
 import { sqlQueryForEngine, type SqlQuery } from '../core/sql-query.ts';
 import type { OAuthTransaction } from '../core/oauth-grants.ts';
-import { readClientGrant, rescopeClientGrant, resolveGrantProfile, type GrantPatch } from '../core/grants/service.ts';
-import { parseClientRescopeArgs, parseRescopeGrantArgs, splitRescopeTarget, type RescopeGrantArgs } from '../core/grants/cli.ts';
+import { readClientGrant, readGrantSourceState, rescopeClientGrant, resolveGrantProfile, type GrantPatch } from '../core/grants/service.ts';
+import { formatInactiveGrantSources, parseClientRescopeArgs, parseRescopeGrantArgs, splitRescopeTarget, type RescopeGrantArgs } from '../core/grants/cli.ts';
 import { GRANT_PROFILES, GrantError, TOKEN_TTL_MAX_SECONDS, TOKEN_TTL_MIN_SECONDS, grantFromClient, privatePagesFromColumn, readSharedFromColumns, type ClientGrant, type PrincipalGrant, type PrivatePagesGrant } from '../core/grants/model.ts';
 import { PRIVATE_FACTS_HELP, privateFactsRescopeLines, privateFactsWarning, renderPrivateFacts } from './auth-private-facts.ts';
 import { listClientRows } from './auth-client-rows.ts';
@@ -909,10 +909,9 @@ async function runRescope(rawArgs: string[], clientParser?: (args: string[]) => 
     const message = error instanceof Error ? error.message : String(error);
     const grantError = error instanceof GrantError ? error : undefined;
     const fix = grantError?.code === 'client_not_found' ? renderAction(CLIENT_NOT_FOUND_FIX, cliRenderContext()) : undefined;
-    if (json) {
-      console.log(JSON.stringify({ error: { code: grantError?.code ?? 'rescope_failed', reasons: grantError?.reasons ?? [], message, ...(fix ? { fix, docs: 'docs/guides/error-codes.md#client_not_found' } : {}) } }, null, 2));
-    }
+    if (json) console.log(JSON.stringify({ error: { code: grantError?.code ?? 'rescope_failed', reasons: grantError?.reasons ?? [], message, inactive_sources: grantError?.inactiveSources, ...(fix ? { fix, docs: 'docs/guides/error-codes.md#client_not_found' } : {}) } }, null, 2));
     console.error('Error:', message);
+    if (grantError?.inactiveSources) console.error(formatInactiveGrantSources(grantError.inactiveSources));
     if (fix) console.error('Fix: Run gbrain auth clients --json on this brain, then retry with an existing client id. No grants or tokens changed.');
     process.exit(1);
   }
@@ -933,13 +932,15 @@ async function rescopeClientWith(engine: BrainEngine, clientId: string, parsed: 
   const existing = await readClientGrant(engine, clientId);
   if (parsed.printOnly) {
     const bound = bind ? await bind() : undefined;
+    const inactive = await readGrantSourceState(engine, existing, true).then(s => s.inactiveSources, () => { console.error('Warning: could not check whether the granted sources are active.'); return undefined; });
     if (parsed.json) {
-      console.log(JSON.stringify({ before: existing, after: existing, revision: existing.revision, dryRun: true, changed: false, written: false, principal_grant: grantFromClient(existing), ...(bound ? { binding: bound } : {}) }, null, 2));
+      console.log(JSON.stringify({ before: existing, after: existing, revision: existing.revision, dryRun: true, changed: false, written: false, principal_grant: grantFromClient(existing), inactive_sources: inactive, ...(bound ? { binding: bound } : {}) }, null, 2));
       return;
     }
     console.log(`OAuth client grants: ${existing.clientName} (${clientId})`);
     console.log(`  Revision: ${existing.revision}`);
     printClientGrantAxes(existing);
+    if (inactive) console.log(`  ${formatInactiveGrantSources(inactive)}`);
     if (bound) { console.log(bindingLine(bound, parsed.dryRun)); return; }
     console.log(`No change made. To change a grant, pass a grant flag, for example: gbrain auth rescope --client ${clientId} --sources default --dry-run`);
     return;
@@ -954,7 +955,7 @@ async function rescopeClientWith(engine: BrainEngine, clientId: string, parsed: 
   }) : {};
   const result = await rescopeClientGrant(engine, clientId, { ...profile, ...parsed.patch }, {
     actor: 'operator:cli', expectedRevision: parsed.expectedRevision ?? existing.revision,
-    repair: parsed.repair, dryRun: parsed.dryRun,
+    repair: parsed.repair, dryRun: parsed.dryRun, includeInactiveSourceDiagnostics: true,
   });
   const bound = bind ? await bind() : undefined;
   const reads = await clientReadsChange(engine, clientId, result.before, result.after);

@@ -3,7 +3,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import { OPERATION_MANIFEST } from '../core/operation-manifest.generated.ts';
 import { opAllowedForBoundClient } from '../core/ops/context.ts';
 import { operationScopesAllowed } from '../core/scope.ts';
-import { loadConfig } from '../core/config.ts';
+import { tryLoadConfig } from '../cli/safe-config.ts';
 import { disabledOpsForPublishGates } from './publish-gates.ts';
 import type { DispatchOpts } from './dispatch.ts';
 import type { SharedSkillList, SharedSkillDetail } from '../core/shared-skills/model.ts';
@@ -26,7 +26,7 @@ export function createSkillResources(engine: BrainEngine, context: () => Promise
     if (opts.remote === false) return true;
     if (op.localOnly || !opAllowedForBoundClient(opts.auth, op)) return false;
     if (opts.auth ? !operationScopesAllowed(opts.auth.scopes, op) : opts.transport !== 'stdio' || Boolean(op.requiredScopes?.length)) return false;
-    return !(await disabledOpsForPublishGates(engine, opts.config ?? loadConfig())).has(name);
+    return !(await disabledOpsForPublishGates(engine, opts.config ?? tryLoadConfig())).has(name);
   }
   async function call<T>(name: string, params: Record<string, unknown>, opts: DispatchOpts): Promise<T> {
     if (!await permitted(name, opts)) throw new McpError(ErrorCode.InvalidParams, 'Unknown or unavailable skill resource');

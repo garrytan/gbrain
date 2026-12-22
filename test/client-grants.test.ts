@@ -5,7 +5,7 @@ import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
 import { sqlQueryForEngine } from '../src/core/sql-query.ts';
 import { hashToken } from '../src/core/utils.ts';
 import { hasScope } from '../src/core/scope.ts';
-import { readClientGrant, recordFirstConsentInTransaction, rescopeClientGrant, resolveGrantProfile, intersectGrantedScopes, grantValidationContext, delegationReasons } from '../src/core/grants/service.ts';
+import { GrantError, readClientGrant, recordFirstConsentInTransaction, rescopeClientGrant, resolveGrantProfile, intersectGrantedScopes, grantValidationContext, delegationReasons } from '../src/core/grants/service.ts';
 import { parseRescopeTokenArgs, rescopeLegacyToken } from '../src/core/grants/legacy-token.ts';
 import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { repairLegacyClientGrants } from '../src/core/grants/migration.ts';
@@ -16,6 +16,7 @@ import { opAllowedForBoundClient } from '../src/core/ops/context.ts';
 import { operations } from '../src/core/operations.ts';
 import { parseAdminGrantRequest, previewNewAdminGrant } from '../src/commands/serve-http-grants.ts';
 import { provisionHarnessGrant } from '../src/commands/mcp-provision.ts';
+import { currentDelegationGrant } from '../src/core/minions/delegated-policy.ts';
 
 let engine: PGLiteEngine;
 let provider: GBrainOAuthProvider;
@@ -33,6 +34,39 @@ async function memoryClient(name: string) {
 }
 
 describe('client capability grants', () => {
+  test('inactive IDs stay out of default errors; operator diagnostics use only the merged repair grant', async () => {
+    const created = await memoryClient('example-rescope');
+    await engine.executeRaw(`INSERT INTO sources(id, name, archived) VALUES ('src-a','src-a',true), ('src-unused','src-unused',true)`);
+    await engine.executeRaw(`UPDATE oauth_clients SET source_id='src-a', federated_read='{default,src-b}' WHERE client_id=$1`, [created.clientId]);
+    for (const optIn of [false, true]) {
+      const error = await rescopeClientGrant(engine, created.clientId, { sourceId: 'src-unused', federatedRead: ['src-c'] },
+        { actor: 'operator:cli', repair: true, ...(optIn ? { includeInactiveSourceDiagnostics: true } : {}) }).catch(e => e);
+      expect(error).toBeInstanceOf(GrantError);
+      expect(error.message).toBe('Invalid client grant: source_inactive, read_source_inactive');
+      expect(error.reasons).toEqual(['source_inactive', 'read_source_inactive']);
+      expect(error.inactiveSources).toEqual(optIn ? { write: [{ id: 'src-a', status: 'archived' }], read: [{ id: 'src-b', status: 'missing' }] } : undefined);
+    }
+    const denied = await currentDelegationGrant(engine, created.clientId).catch(e => e);
+    expect(denied.reasons).toContain('source_inactive');
+    expect(denied.message).not.toMatch(/src-a|src-b|archived/);
+  });
+
+  test('anonymous registration and first consent never report stored source IDs or status', async () => {
+    const metadata = { redirect_uris: ['https://example.test/callback'], scope: 'read', token_endpoint_auth_method: 'none' };
+    const client = await provider.clientsStore.registerClient!(metadata);
+    expect(client).not.toHaveProperty('source_id');
+    expect(client).not.toHaveProperty('federated_read');
+    expect(await readClientGrant(engine, client.client_id)).toMatchObject({ sourceId: 'default', federatedRead: ['default'] });
+    await engine.executeRaw(`INSERT INTO sources(id, name, archived) VALUES ('src-archived','src-archived',true)`);
+    for (const id of ['src-private', 'src-archived']) {
+      const error = await engine.transaction(tx => recordFirstConsentInTransaction(tx, client.client_id, id, 'test')).catch(e => e);
+      expect(error).toBeInstanceOf(GrantError);
+      expect(error.message).toBe('Invalid client grant: source_inactive');
+      expect(error.reasons).toEqual(['source_inactive']);
+      expect(error.inactiveSources).toBeUndefined();
+    }
+  });
+
   test('receipt operations require explicit regrant for an existing operation snapshot', async () => {
     const receiptOps = ['get_write_request', 'list_write_requests', 'cancel_write_request'];
     const created = await memoryClient('receipt-regrant-example');

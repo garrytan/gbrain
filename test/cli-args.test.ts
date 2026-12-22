@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { findUnknownOpFlag, parseOpArgs } from '../src/cli/main.ts';
+import { applyThinClientSourceScope, findUnknownOpFlag, parseOpArgs } from '../src/cli/main.ts';
 import { operations, operationsByName } from '../src/core/operations.ts';
 
 describe('parseOpArgs', () => {
@@ -120,6 +120,45 @@ describe('#4602 — boolean flags consume a literal true/false value token', () 
       .toEqual({ slug: 'people/alice-example', purge: true });
     expect(parseOpArgs(operationsByName.delete_page, ['people/alice-example', '--purge=false']))
       .toEqual({ slug: 'people/alice-example', purge: false });
+  });
+});
+
+describe('missing and empty op flag values fail closed across parseOpArgs', () => {
+  test('inline --source=<id> parses on ops without a source param; empty --source/--source-id refuse', () => {
+    expect(parseOpArgs(operationsByName.put_page, ['notes/a', '--content', '# hi', '--source=second-example']))
+      .toEqual({ slug: 'notes/a', content: '# hi', source: 'second-example' });
+    expect(parseOpArgs(operationsByName.search, ['needle', '--source=wiki']))
+      .toEqual({ query: 'needle', source: 'wiki' });
+    for (const args of [
+      ['notes/a', '--content', '# hi', '--source='],
+      ['notes/a', '--content', '# hi', '--source', ''],
+      ['notes/a', '--content', '# hi', '--source-id='],
+      ['notes/a', '--content', '# hi', '--source-id', ''],
+    ]) {
+      expect(() => parseOpArgs(operationsByName.put_page, args)).toThrow(/requires a value/);
+    }
+    expect(() => applyThinClientSourceScope(operationsByName.put_page, { slug: 'notes/a', source: '' }, '/')).toThrow(/--source requires a value/);
+    expect(() => applyThinClientSourceScope(operationsByName.put_page, { slug: 'notes/a', source_id: '' }, '/')).toThrow(/--source-id requires a value/);
+  });
+
+  test('trailing non-boolean non-stdin value flags refuse across ops while stdin and boolean flags keep working', () => {
+    for (const [op, args] of [
+      [operationsByName.put_page, ['notes/a', '--content', '# x', '--content-origin']],
+      [operationsByName.put_page, ['notes/a', '--content', '# x', '--request-id']],
+      [operationsByName.delete_page, ['notes/a', '--source-id']],
+      [operationsByName.delete_page, ['notes/a', '--source']],
+      [operationsByName.edit_page, ['notes/a', '--source-id']],
+      [operationsByName.search, ['q', '--min-trust']],
+      [operationsByName.search, ['q', '--source-ids']],
+      [operationsByName.add_tag, ['notes/a', 'tag', '--expected-revision']],
+    ] as const) {
+      expect(() => parseOpArgs(op, [...args])).toThrow(/requires a value/);
+    }
+    expect(parseOpArgs(operationsByName.put_page, ['notes/a', '--source', 'default', '--content']))
+      .toEqual({ slug: 'notes/a', source: 'default' });
+    expect(parseOpArgs(operationsByName.storage_register, ['--card'])).toEqual({});
+    expect(parseOpArgs(operationsByName.volunteer_context, ['--window'])).toEqual({});
+    expect(parseOpArgs(operationsByName.search, ['q', '--explain'])).toEqual({ explain: true, query: 'q' });
   });
 });
 

@@ -227,7 +227,7 @@ describe('request_tools opt-in packs on stdio and HTTP (B2)', () => {
     expect(bodyP.enabled).toBe(true);
     expect(bodyP.enabled_packs).toEqual(['household', 'action-policy']);
     expect(bodyP.tools.map((t: { name: string }) => t.name).sort()).toEqual([
-      'agent_policy', 'get_action', 'ledger', 'ledger_entries', 'log_action', 'policy_check', 'policy_reserve', 'policy_snapshot',
+      'action_propose', 'agent_policy', 'get_action', 'ledger', 'ledger_entries', 'log_action', 'policy_check', 'policy_reserve', 'policy_snapshot', 'task_context',
     ]);
     // Both household and action-policy are callable now
     expect((await s.call('household_due', {})).isError ?? false).toBe(false);
@@ -881,7 +881,10 @@ describe('live stdio serve --surface starter in fresh keyless HOME (B2 E2E)', ()
     try {
       const initial = (await client.listTools()).tools;
       const initialNames = initial.map(t => t.name).sort();
-      expect(initialNames.length).toBe(STARTER_OPS.size);
+      const stdioStarterCount = filterOpsForSurface(operations, 'starter').filter(op => op.scope !== 'agent').length;
+      expect(initialNames.length).toBe(stdioStarterCount);
+      expect(initialNames).not.toContain('submit_agent');
+      expect(initialNames).not.toContain('get_agent_job');
       for (const moved of ALL_MOVED) expect(initialNames).not.toContain(moved);
 
       const denied = await client.callTool({ name: 'household_due', arguments: {} });

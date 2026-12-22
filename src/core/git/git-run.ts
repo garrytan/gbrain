@@ -1,5 +1,5 @@
 /** The plain git runner commit-push and its skipped-path checks share: C locale, hardened env, no prompt. */
-import { execFileSync } from '../spawn.ts';
+import { execFile, execFileSync } from '../spawn.ts';
 import { gitChildEnv } from '../git-env.ts';
 import { GIT_ENV, GIT_ENV_AUTH } from '../git-transport.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
@@ -59,6 +59,17 @@ function stoppedError(root: string, args: string[], stop: GitStop, timeoutMs: nu
       ? 'Something on this machine stopped git (often the out-of-memory killer or a process supervisor). Check the machine, then rerun the same command once.'
       : `Rerun the same command once. If it stops again, tell the user that ${what} in ${root} does not finish within the limit.`,
     { reason: stop.reason, detail: JSON.stringify({ command: what, ...stop }) });
+}
+
+/** Async bounded git helper (non-blocking for resident event loops; never throws on non-zero/timeout). */
+export function gitAsync(root: string, args: string[], opts: { timeoutMs?: number; maxBuffer?: number } = {}): Promise<string | null> {
+  return new Promise(resolve => {
+    execFile('git', ['-C', root, ...args], {
+      timeout: opts.timeoutMs ?? 2_000,
+      maxBuffer: opts.maxBuffer ?? 256 * 1024,
+      env: gitChildEnv({ ...GIT_ENV, LC_ALL: 'C', LANGUAGE: 'C' }),
+    }, (err, stdout) => resolve(err ? null : String(stdout ?? '')));
+  });
 }
 
 export function gitOk(root: string, args: string[], what: string, opts: GitOpts = {}): string {

@@ -50,7 +50,7 @@ export interface ChronicleJudgeResult {
    */
   failure?: 'truncated' | 'parse_failed' | 'llm_unavailable' | 'chat_error' | 'refused';
 }
-export type ChronicleJudge = (input: ChronicleJudgeInput) => Promise<ChronicleJudgeResult>;
+export type ChronicleJudge = (input: ChronicleJudgeInput, opts?: { signal?: AbortSignal }) => Promise<ChronicleJudgeResult>;
 
 /**
  * Proposals refused before publication, never written:
@@ -355,7 +355,11 @@ export async function chronicleJudgeMaxTokens(engine: BrainEngine): Promise<numb
 }
 
 export function defaultJudge(engine: BrainEngine): ChronicleJudge {
-  return async (input) => {
+  return async (input, opts) => {
+    const signal = opts?.signal;
+    if (signal?.aborted) {
+      throw signal.reason instanceof Error ? signal.reason : Object.assign(new Error('chronicle judge aborted'), { name: 'AbortError' });
+    }
     const { isAvailable, chat } = await import('../ai/gateway.ts');
     // #2608: a missing chat provider used to return a bare `{events: []}` —
     // indistinguishable from "the judge read the page and found no events",
@@ -384,14 +388,18 @@ export function defaultJudge(engine: BrainEngine): ChronicleJudge {
             `Known attendees: ${input.attendees.slice(0, 10).join(', ') || '(none)'}.\nExtract the events.`,
         }],
         maxTokens,
+        ...(signal ? { abortSignal: signal } : {}),
       });
+      if (signal?.aborted) {
+        throw signal.reason instanceof Error ? signal.reason : Object.assign(new Error('chronicle judge aborted'), { name: 'AbortError' });
+      }
       if (res.stopReason === 'refusal' || res.stopReason === 'content_filter') return { events: [], failure: 'refused' };
       // #2606: output hit the token cap — the JSON array is cut mid-stream.
       // Do NOT feed it to the parser as if complete; surface the truncation.
       if (res.stopReason === 'length') return { events: [], failure: 'truncated' };
       text = res.text;
     } catch (err) {
-      if ((err as Error)?.name === 'AbortError') throw err;
+      if (signal?.aborted || (err as Error)?.name === 'AbortError') throw err;
       // A budget refusal is the caller's to classify (no_pricing / cap), not a provider failure.
       if ((err as { tag?: string })?.tag === 'BUDGET_EXHAUSTED') throw err;
       return { events: [], failure: 'chat_error' };

@@ -8,7 +8,7 @@
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
-# covered: 970/1210
+# covered: 971/1211
 # c1a_page_delivery: 6/6
 # c1a_readiness: 4/4
 # dream_config_direct: 4/4
@@ -215,7 +215,7 @@
 # lifecycle: 9/9
 # pages: 39/47
 # search: 7/7
-# search_reads: 11/11
+# search_reads: 12/12
 # chunks: 23/33
 # extraction: 7/7
 # links: 35/35
@@ -460,7 +460,7 @@ deleteOauthTokenByHash	oauth_revokes_direct	yes	1	no	yes	yes	serves
 deleteOauthClientTokens	oauth_revokes_direct	yes	1	no	yes	yes	serves
 deleteOauthClientCodes	oauth_revokes_direct	yes	1	no	yes	yes	serves
 issueOauthTokens	issue_tokens_direct	yes	5	no	yes	yes	serves
-matchSavedFacts	saved_match_direct	yes	4	no	yes	yes	serves
+matchSavedFacts	saved_match_direct	yes	5	no	yes	yes	serves
 countUncomparableFacts	uncomparable_facts_direct	yes	2	no	yes	yes	serves
 readLinkRelationshipEvidence	link_evidence_direct	yes	3	no	yes	yes	serves
 readEntityNewestFacts	newest_facts_direct	yes	2	no	yes	yes	serves
@@ -500,7 +500,7 @@ listAccessMemberStatuses	access_group_diagnostics_direct	yes	2	no	yes	yes	serves
 listArchivedSourceRows	source_archive_direct	yes	2	no	yes	yes	serves
 archiveSource	source_archive_direct	yes	2	no	yes	yes	serves
 countSourcePages	source_page_count_direct	yes	2	no	yes	yes	serves
-listFactsForRelevance	fact_relevance_direct	yes	2	no	yes	yes	serves
+listFactsForRelevance	fact_relevance_direct	yes	3	no	yes	yes	serves
 readPeoplePromotionReceipt	people_promotion_receipts	yes	3	no	yes	yes	serves
 listPendingPeoplePromotions	people_promotion_receipts	yes	3	no	yes	yes	serves
 insertPeoplePromotionReceipt	people_promotion_receipts	yes	3	no	yes	yes	serves
@@ -625,7 +625,7 @@ readAdmittedWriteRequests	sync_admission_direct	yes	1	no	yes	yes	serves
 writeSyncAdmissionStamp	sync_admission_direct	yes	2	no	yes	yes	serves
 readSyncAdmissionEffects	sync_admission_direct	yes	1	no	yes	yes	serves
 listLivePageTitles	fact_write_reads_direct	yes	1	no	yes	yes	serves
-computeFactFingerprints	fact_write_reads_direct	yes	1	no	yes	yes	serves
+computeFactFingerprints	fact_write_reads_direct	yes	2	no	yes	yes	serves
 readReceiptBudget	receipt_diagnostics_direct	yes	1	no	yes	yes	serves
 listCompactableReceipts	receipt_diagnostics_direct	yes	1	no	yes	yes	serves
 listCapacityCounters	receipt_diagnostics_direct	yes	1	no	yes	yes	serves
@@ -678,7 +678,7 @@ listPageVersionFenceBodies	belief_purge_ledger_direct	yes	1	no	yes	yes	serves
 listLifetimeClaimEvents	belief_purge_ledger_direct	yes	1	no	yes	yes	serves
 listPurgeCarrierVersions	belief_purge_ledger_direct	yes	2	no	yes	yes	serves
 listKnownBeliefSubjectKeys	belief_purge_ledger_direct	yes	1	no	yes	yes	serves
-planFactPurgeIds	fact_purge_writes	yes	1	no	yes	yes	serves
+planFactPurgeIds	fact_purge_writes	yes	2	no	yes	yes	serves
 listPagesForPurgeRewrite	fact_purge_writes	yes	1	no	yes	yes	serves
 updatePageBodyForPurge	fact_purge_writes	yes	1	no	yes	yes	serves
 lockPurgeSource	fact_purge_writes	yes	1	no	yes	yes	serves
@@ -942,21 +942,21 @@ transaction	lifecycle	yes	35	no	yes	yes	serves
 transactionDirect	lifecycle	yes	1	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
-getPage	pages	yes	92	yes	yes	yes	serves
-readPageSnapshot	pages	yes	38	no	yes	yes	serves
+getPage	pages	yes	93	yes	yes	yes	serves
+readPageSnapshot	pages	yes	39	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	325	yes	yes	yes	serves
+putPage	pages	yes	329	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
-deletePage	pages	yes	22	yes	yes	yes	serves
+deletePage	pages	yes	25	yes	yes	yes	serves
 deletePages	pages	yes	3	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	1	yes	yes	yes	serves
-softDeletePage	pages	yes	77	yes	yes	yes	serves
+softDeletePage	pages	yes	78	yes	yes	yes	serves
 softDeletePages	pages	yes	1	yes	yes	yes	serves
-restorePage	pages	yes	10	yes	yes	yes	serves
+restorePage	pages	yes	11	yes	yes	yes	serves
 purgeDeletedPages	pages	yes	5	no	yes	yes	serves
-listPages	pages	yes	17	yes	yes	yes	serves
+listPages	pages	yes	18	yes	yes	yes	serves
 findPages	pages	yes	2	no	yes	yes	serves
 listKnownNames	pages	yes	1	no	yes	yes	refuses:raw_sql
 countPagesBy	pages	yes	2	no	yes	yes	serves
@@ -968,7 +968,7 @@ listRestrictedIdentityMembers	pages	yes	1	no	yes	yes	refuses:pages
 applyIdentityDecisions	pages	yes	1	no	yes	yes	refuses:pages
 listAllPageRefs	pages	yes	1	yes	yes	yes	serves
 listAllSources	pages	yes	5	no	yes	yes	serves
-updateSourceConfig	pages	yes	18	no	yes	yes	serves
+updateSourceConfig	pages	yes	19	no	yes	yes	serves
 getSource	pages	yes	8	no	yes	yes	serves
 listSourceLocalPaths	pages	yes	1	no	yes	yes	serves
 listLocalPathSources	pages	no	0	no	-	-	-
@@ -998,7 +998,8 @@ getEmbeddingsByChunkIds	search	yes	1	no	yes	yes	serves
 searchKeywordChunks	search	yes	7	yes	yes	yes	serves
 cosinesByChunkIds	search_reads	yes	1	no	yes	yes	serves
 hasSupersedeEdges	search_reads	yes	3	no	yes	yes	serves
-supersedingPageSlugs	search_reads	yes	10	no	yes	yes	serves
+supersedingPageSlugs	search_reads	yes	9	no	yes	yes	serves
+supersedingPageEdges	search_reads	yes	8	no	yes	yes	serves
 aliasCanonicalRefs	search_reads	yes	9	no	yes	yes	serves
 pageCollapseFacts	search_reads	yes	8	no	yes	yes	serves
 readPageTwinCandidates	search_reads	yes	3	no	yes	yes	serves
@@ -1007,8 +1008,8 @@ slugsEndingIn	search_reads	yes	2	no	yes	yes	serves
 generatedPagesIn	search_reads	yes	2	no	yes	yes	serves
 livePageIdsAt	search_reads	yes	2	no	yes	yes	serves
 pagesLinkingTo	search_reads	yes	2	no	yes	yes	serves
-upsertChunks	chunks	yes	29	yes	yes	yes	serves
-sealChunks	chunks	yes	34	no	yes	yes	serves
+upsertChunks	chunks	yes	30	yes	yes	yes	serves
+sealChunks	chunks	yes	35	no	yes	yes	serves
 getChunks	chunks	yes	29	yes	yes	yes	serves
 getChunkPage	chunks	yes	10	no	yes	yes	serves
 getChunkWindows	chunks	yes	10	no	yes	yes	serves
@@ -1047,7 +1048,7 @@ markPagesAttendanceBlocked	extraction	yes	1	no	yes	yes	serves
 countStaleFrontmatterKeyPages	extraction	yes	1	no	yes	yes	serves
 listStaleFrontmatterKeyPages	extraction	yes	1	no	yes	yes	serves
 stripStaleFrontmatterKeys	extraction	yes	1	no	yes	yes	serves
-addLink	links	yes	43	yes	yes	yes	serves
+addLink	links	yes	45	yes	yes	yes	serves
 addLinksBatch	links	yes	3	yes	yes	yes	serves
 replaceDerivedLinks	links	yes	8	no	yes	yes	serves
 replaceDerivedLinksBatch	links	yes	7	no	yes	yes	serves
@@ -1148,7 +1149,7 @@ putContradictionCacheEntry	contradictions	yes	1	no	yes	yes	serves
 sweepContradictionCache	contradictions	yes	1	no	yes	yes	serves
 listLiveChunksByIds	contradictions	no	0	no	-	-	-
 listLiveTakesByIds	contradictions	no	0	no	-	-	-
-insertFact	facts	yes	47	yes	yes	yes	serves
+insertFact	facts	yes	48	yes	yes	yes	serves
 insertFacts	facts	yes	40	no	yes	yes	serves
 deleteFactsForPage	facts	yes	2	no	yes	yes	serves
 expireFact	facts	yes	9	no	yes	yes	serves

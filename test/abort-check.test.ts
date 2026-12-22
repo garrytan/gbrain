@@ -2,7 +2,7 @@
  * Tests for src/core/abort-check.ts (#1737 cooperative-abort helper).
  */
 import { describe, test, expect } from 'bun:test';
-import { isAborted, throwIfAborted, anySignal, AbortError } from '../src/core/abort-check.ts';
+import { isAborted, throwIfAborted, rethrowIfAborted, anySignal, AbortError } from '../src/core/abort-check.ts';
 
 describe('abort-check: isAborted', () => {
   test('false for undefined / null / not-yet-fired signal', () => {
@@ -68,5 +68,58 @@ describe('abort-check: anySignal', () => {
     external.abort();
     const combined = anySignal(internal.signal, external.signal);
     expect(combined.aborted).toBe(true);
+  });
+});
+
+describe('abort-check: rethrowIfAborted', () => {
+  test('no-op when signal absent or unfired', () => {
+    expect(() => rethrowIfAborted(undefined)).not.toThrow();
+    expect(() => rethrowIfAborted(null)).not.toThrow();
+    expect(() => rethrowIfAborted(new AbortController().signal)).not.toThrow();
+  });
+
+  test('preserves Error reason identity', () => {
+    const ac = new AbortController();
+    const err = new Error('lock-lost');
+    ac.abort(err);
+    let caught: unknown;
+    try {
+      rethrowIfAborted(ac.signal, 'fallback');
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBe(err);
+  });
+
+  test('wraps non-empty string reason in AbortError and uses fallback otherwise', () => {
+    const acStr = new AbortController();
+    acStr.abort('manual-stop');
+    try {
+      rethrowIfAborted(acStr.signal, 'fallback');
+      throw new Error('should have thrown');
+    } catch (e) {
+      expect(e).toBeInstanceOf(AbortError);
+      expect((e as Error).message).toBe('manual-stop');
+    }
+
+    const acEmpty = new AbortController();
+    acEmpty.abort('');
+    try {
+      rethrowIfAborted(acEmpty.signal, 'custom-fallback');
+      throw new Error('should have thrown');
+    } catch (e) {
+      expect(e).toBeInstanceOf(AbortError);
+      expect((e as Error).message).toBe('custom-fallback');
+    }
+
+    const acObj = new AbortController();
+    acObj.abort({ reason: 'not-an-error' });
+    try {
+      rethrowIfAborted(acObj.signal, 'object-fallback');
+      throw new Error('should have thrown');
+    } catch (e) {
+      expect(e).toBeInstanceOf(AbortError);
+      expect((e as Error).message).toBe('object-fallback');
+    }
   });
 });

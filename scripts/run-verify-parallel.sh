@@ -121,6 +121,8 @@ CHECKS=(
   # D7: a test that gates execution on a GBRAIN_* opt-in the operator-env
   # preload strips is a silent skip; TS AST scan, ~2s.
   "check:test-env-opt-ins"
+  # Guard against hardcoded 2026-/2027- literals on expiry/cutoff fields in test/.
+  "check:test-expiry-clocks"
   # D8: every DATABASE_URL-gated PostgreSQL arm outside test/e2e/ runs in a
   # named Postgres lane (TS AST).
   "check:postgres-lanes"

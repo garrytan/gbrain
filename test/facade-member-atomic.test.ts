@@ -29,15 +29,17 @@ function injectSecondStatement(engine: BrainEngine, marker: string, position = 2
   return () => { delete (engine as unknown as { executeRaw?: unknown }).executeRaw; };
 }
 
+const WATCH_EXPIRES_AT = new Date(Date.now() + 30 * 86_400_000).toISOString();
+
 async function seedMember(engine: BrainEngine) {
   await engine.openWakeWatch({ event: 'gbrain.job.finished', target: 'job-1', targetRef: null, principalKind: 'oauth_client', principalId: 'client',
-    memberId: 'member', wakeUser: '00000000000000000000000000000001', wsSubscriptionId: 'member-watch', expiresAt: '2027-01-01T00:00:00.000Z' });
+    memberId: 'member', wakeUser: '00000000000000000000000000000001', wsSubscriptionId: 'member-watch', expiresAt: WATCH_EXPIRES_AT });
   await engine.recordWakeTermsAcceptance('member:member', TERMS);
 }
 
 async function seedCredential(engine: BrainEngine) {
   await engine.openWakeWatch({ event: 'gbrain.job.finished', target: 'job-1', targetRef: null, principalKind: 'legacy_token', principalId: TOKEN,
-    memberId: null, wakeUser: '00000000000000000000000000000001', wsSubscriptionId: 'credential-watch', expiresAt: '2027-01-01T00:00:00.000Z' });
+    memberId: null, wakeUser: '00000000000000000000000000000001', wsSubscriptionId: 'credential-watch', expiresAt: WATCH_EXPIRES_AT });
   await engine.recordWakeTermsAcceptance(`legacy_token:${TOKEN}`, TERMS);
 }
 

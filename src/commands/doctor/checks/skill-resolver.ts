@@ -149,7 +149,7 @@ export async function skillResolverView(home = configDir()): Promise<SkillResolv
   const rs = routerSettings(section);
   const ocRs = routerSettings(section, 'openclaw');
   const routerOn = rs.on || ocRs.on;
-  if (harnesses.length === 0 && !recent && !(cfg.state === 'ok' && on.length) && !openclaw && !pi && !cursor && !routerOn) return null;
+  if (cfg.state !== 'unreadable' && harnesses.length === 0 && !recent && !(cfg.state === 'ok' && on.length) && !openclaw && !pi && !cursor && !routerOn) return null;
   const now = Date.now();
   const capUsd = rs.on ? rs.maxUsdPerDay : ocRs.maxUsdPerDay;
   const router = routerOn ? { ...recentRouter(home, now), ...(await readRouterSpend(home, now).then(x => ({ spent_usd: x.charged_usd, day: x.day }))), cap_usd: capUsd, today: new Date(now).toISOString().slice(0, 10) } : null;

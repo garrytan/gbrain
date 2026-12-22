@@ -109,19 +109,28 @@ describe('relayV2Sanitize & buildEnvSecretNeedles', () => {
     expect(needles).toContain(Buffer.from('custom-secret-value-1234').toString('base64'));
   });
 
-  test('blocks gbrain_rl_ and gbrain_rs_ tokens in both scanText and relayV2Sanitize', () => {
+  test('blocks gbrain_rl_, gbrain_rs_, and gbrain_l1_ tokens in both scanText and relayV2Sanitize', () => {
     const rlToken = `gbrain_rl_${SAMPLE_HEX_64}`;
     const rsToken = `gbrain_rs_${SAMPLE_HEX_64}`;
+    const l1Token = `gbrain_l1_${SAMPLE_HEX_64}`;
 
     expect(scanText(`Authorization: Bearer ${rlToken}`).map((f) => f.pattern)).toEqual(['gbrain_token']);
     expect(scanText(`Authorization: Bearer ${rsToken}`).map((f) => f.pattern)).toEqual(['gbrain_token']);
+    expect(scanText(`Authorization: Bearer ${l1Token}`).map((f) => f.pattern)).toEqual(['gbrain_token']);
+
+    let deepL1: unknown = l1Token;
+    for (let i = 0; i < 34; i++) deepL1 = { n: deepL1 };
 
     for (const bad of [
       { msg: rlToken },
       { msg: rsToken },
+      { msg: l1Token },
       { msg: 'gbrain_rs_0123456789abcdef' },
       { msg: 'gbrain_rl_0123456789abcdef' },
+      { msg: 'gbrain_l1_0123456789abcdef' },
       { [rsToken]: 'key-leak' },
+      { [l1Token]: 'key-leak' },
+      deepL1,
     ]) {
       const res = relayV2Sanitize(bad, { env: {} });
       expect(res).toEqual({ ok: false, reason: 'secret_blocked' });

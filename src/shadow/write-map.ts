@@ -247,7 +247,7 @@ export const IGNORED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
 /** Members that run caller SQL; the wrapper parses it (sql-writes.ts). */
 export const RAW_MEMBERS: ReadonlySet<string> = new Set(['executeRaw', 'executeRawDirect']);
 
-const READ_PREFIX = /^(get|list|count|find|search|read|resolve|has|is|sum|cosines|traverse|relational|batchLoad|discover|load)/;
+const READ_PREFIX = /^(get|list|count|find|search|read|resolve|has|is|sum|cosines|traverse|relational|batchLoad|discover|load)(?=[A-Z]|$)/;
 /** Read-only members whose names do not start with a read prefix (search-read helpers). */
 export const READ_ONLY_MEMBERS: ReadonlySet<string> = new Set([
   'factsOrAliasesMayMatch', 'maxConversationRowNum', 'scanUnfencedFactRows',
@@ -260,7 +260,7 @@ export const READ_ONLY_MEMBERS: ReadonlySet<string> = new Set([
   'edgeValidityCounts', 'linkRelationshipKeysForPages', 'probePageTypes', 'staleLinkRelationshipKeys',
   'probePurgeDerivations', 'lockLivePagesByKey', 'pickValidTimeEdition', 'pageAwaitsRederive',
   'activeEmbeddingColId', 'aliasCanonicalRefs', 'generatedPagesIn', 'livePageIdsAt', 'pageCollapseFacts', 'pagesLinkingTo',
-  'slugsEndingIn', 'supersedingPageSlugs',
+  'slugsEndingIn', 'supersedingPageSlugs', 'supersedingPageEdges',
   'dailyDecideSpend', 'decideConflictNoEntityCounts', 'decideSlotUsage',
   'normalizeFenceLines', 'hasNotifierCoverage', 'sampleDefaultHashTwinSlugs', 'sampleEffectiveDates', 'sampleEffectiveDateSources', 'sampleImportedDirSlugs', 'sharedSkillPackTablePresent',
   'storedTimelineRowsByPageIds',
@@ -372,6 +372,7 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'deleteOauthRefreshToken',
   'deleteOauthTokenByHash',
   'deleteOpCheckpointPaths',
+  'issueOauthTokens',
   'deleteOriginHoldRows',
   'deletePageStagings',
   'deletePurgeOpenLoops',

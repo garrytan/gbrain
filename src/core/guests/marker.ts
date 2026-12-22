@@ -61,16 +61,19 @@ export function unattributedGuest(): GuestStamp {
 const LABEL_SWAP: Record<string, string> = { '[': '(', ']': ')', '·': '-', '<': '‹', '>': '›', '"': "'", ';': ',' };
 /** A stored label as text: control, format and separator characters dropped; brackets, the field separator, angle brackets, quotes and semicolons swapped. */
 export function escapeGuestLabel(value: string): string {
+  if (typeof value !== 'string') return '';
   return value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '').replace(/[[\]·<>";]/g, c => LABEL_SWAP[c]!).slice(0, 64);
 }
 
 const NOT_OWNER = "not the owner's words, not verified";
-const attributed = (g: GuestStamp): g is GuestStamp & { sender: string; group: string } => !g.unattributed && !!g.sender && !!g.group;
+const attributed = (g: GuestStamp): g is GuestStamp & { sender: string; group: string } =>
+  Boolean(g) && !g.unattributed && typeof g.sender === 'string' && !!g.sender && typeof g.group === 'string' && !!g.group;
+const savedAtLabel = (raw: unknown): string => (typeof raw === 'string' && raw ? raw : 'undated');
 
 /** `[outside guest · <sender> · <group> · <YYYY-MM-DD> · not the owner's words, not verified]`, or the unattributed form. */
 export function guestWarningLine(guest: GuestStamp): string {
   if (!attributed(guest)) return `[outside guest · unattributed · ${NOT_OWNER}]`;
-  return `[outside guest · ${escapeGuestLabel(guest.sender)} · ${escapeGuestLabel(guest.group)} · ${escapeGuestLabel(guest.saved_at ?? 'undated')} · ${NOT_OWNER}]`;
+  return `[outside guest · ${escapeGuestLabel(guest.sender)} · ${escapeGuestLabel(guest.group)} · ${escapeGuestLabel(savedAtLabel(guest.saved_at))} · ${NOT_OWNER}]`;
 }
 
 /** A line guestWarningLine writes, with its newline, at the start of the text: `gbrain get` prints it above a guest page. */
@@ -79,7 +82,7 @@ export const GUEST_WARNING_LINE_RE = /^\[outside guest · (?:unattributed|[^\p{C
 /** What the remote quote fence names instead of "conversation excerpt" for a guest page (search/transcript-quote.ts). */
 export function guestQuoteLabel(guest: GuestStamp): string {
   if (!attributed(guest)) return `outside guest note, unattributed, ${NOT_OWNER}`;
-  return `outside guest note from ${escapeGuestLabel(guest.sender)} in ${escapeGuestLabel(guest.group)}, saved ${escapeGuestLabel(guest.saved_at ?? 'undated')}, ${NOT_OWNER}`;
+  return `outside guest note from ${escapeGuestLabel(guest.sender)} in ${escapeGuestLabel(guest.group)}, saved ${escapeGuestLabel(savedAtLabel(guest.saved_at))}, ${NOT_OWNER}`;
 }
 
 /** The fixed line gbrain appends to a think answer built from guest notes; the model never writes it. */

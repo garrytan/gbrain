@@ -22,6 +22,7 @@
 import { readFileSync, lstatSync, type Stats } from 'fs';
 import { join, dirname, resolve } from 'path';
 import { HOST_BRAIN_ID, loadMounts, validateMountId, type MountEntry } from './brain-registry.ts';
+import { checkMountPathBoundary, isPathUnderMount, unsafeDotfileRoutingError, unsafeMountRoutingError } from './mount-boundary-guard.ts';
 import { isTrustedDotfile, realpathOrResolve } from './path-confine.ts';
 import { getCliOptions } from './cli-options.ts';
 import { hookSessionCwd } from './session-cwd.ts';
@@ -46,12 +47,17 @@ function readDotfileWalk(startDir: string): string | null {
     let st: Stats | null = null;
     try { st = lstatSync(candidate); } catch { st = null; }
     if (st && isTrustedDotfile(st)) {
+      let content: string | null = null;
       try {
-        const content = readFileSync(candidate, 'utf8').trim().split('\n')[0].trim();
-        if (content === HOST_BRAIN_ID) return content;
-        if (BRAIN_ID_RE.test(content)) return content;
+        content = readFileSync(candidate, 'utf8').trim().split('\n')[0].trim();
       } catch {
         // Unreadable dotfile — skip and keep walking.
+      }
+      if (content === HOST_BRAIN_ID) return content;
+      if (content && BRAIN_ID_RE.test(content)) {
+        const boundary = checkMountPathBoundary(dir);
+        if (boundary.unsafe) throw unsafeDotfileRoutingError(candidate, content, boundary);
+        return content;
       }
     }
     const parent = dirname(dir);
@@ -71,7 +77,7 @@ function longestPathPrefixMount(mounts: MountEntry[], cwd: string): MountEntry |
   for (const m of mounts) {
     if (m.enabled === false) continue;
     const p = realpathOrResolve(m.path);
-    if (cwdResolved === p || cwdResolved.startsWith(p + '/')) {
+    if (isPathUnderMount(cwdResolved, p)) {
       if (!best || p.length > best.pathLen) {
         best = { mount: m, pathLen: p.length };
       }
@@ -102,7 +108,7 @@ export function resolveBrainId(
   // 1. Explicit flag wins.
   if (explicit) {
     if (explicit === HOST_BRAIN_ID) return HOST_BRAIN_ID;
-    validateMountId(explicit, '--brain value');
+    validateMountId(explicit, '--brain value', 'invalid_brain_id');
     return explicit;
   }
 
@@ -110,7 +116,7 @@ export function resolveBrainId(
   const env = process.env.GBRAIN_BRAIN_ID;
   if (env && env.length > 0) {
     if (env === HOST_BRAIN_ID) return HOST_BRAIN_ID;
-    validateMountId(env, 'GBRAIN_BRAIN_ID');
+    validateMountId(env, 'GBRAIN_BRAIN_ID', 'invalid_brain_id');
     return env;
   }
 
@@ -118,18 +124,17 @@ export function resolveBrainId(
   const dotfile = readDotfileWalk(cwd);
   if (dotfile) return dotfile;
 
-  // 4. Registered mount path-prefix.
-  let mounts: MountEntry[] = [];
-  try {
-    mounts = mountsLoader();
-  } catch {
-    // mounts.json corruption shouldn't break brain resolution — fall through
-    // to 'host'. BrainRegistry.getBrain will throw the actionable error if
-    // the caller actually tried to touch a mount.
-    mounts = [];
-  }
+  // 4. Registered mount path-prefix (fail-closed: malformed/unreadable
+  // mounts.json must propagate rather than silently routing a mount folder
+  // into the private host brain; explicit --brain host / GBRAIN_BRAIN_ID=host
+  // bypasses this tier above — #12588).
+  const mounts = mountsLoader();
   const matched = longestPathPrefixMount(mounts, cwd);
-  if (matched) return matched.id;
+  if (matched) {
+    const boundary = checkMountPathBoundary(matched.path);
+    if (boundary.unsafe) throw unsafeMountRoutingError(matched, boundary);
+    return matched.id;
+  }
 
   // 5. Brain-level default — v2. Not wired in PR 0.
   // 6. Fallback.

@@ -49,7 +49,7 @@ export interface AggregateResult {
   dimensions: Record<string, DimensionRoll>;
   /** Mean of dimension means; undefined if inconclusive. */
   overall: number | undefined;
-  /** Top 10 deduplicated improvements across all successful models. */
+  /** Up to 10 deduplicated improvements across all successful models (may be empty). */
   topImprovements: string[];
   /** Slot-level error notes (carried through to receipt). */
   errors: Array<{ modelId: string; error: string }>;

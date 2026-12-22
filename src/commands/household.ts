@@ -87,7 +87,7 @@ function parseFlags(args: string[]): { values: Record<string, unknown>; words: s
     const value = args[i + 1];
     if (value === undefined || value.startsWith('--')) throw usageError(`${a} needs a value.`, `Pass the value right after the flag, e.g. ${ADD_SHAPES.bill}`);
     i++;
-    values[name] = NUMBER_FLAGS.has(name) ? Number(value) : LIST_FLAGS.has(name) ? value.split(',').map(s => s.trim()).filter(Boolean) : value;
+    values[name] = NUMBER_FLAGS.has(name) ? Number(value) : name === 'about' ? value.split(',').map(s => s.trim()) : LIST_FLAGS.has(name) ? value.split(',').map(s => s.trim()).filter(Boolean) : value;
     if (name === 'amount' && args[i + 1] && /^[A-Za-z]{3}$/.test(args[i + 1]!)) values.currency = args[++i]!;
   }
   return { values, words };
@@ -122,9 +122,25 @@ export async function runHousehold(engine: BrainEngine, args: string[]): Promise
     }
     return;
   }
-  const { values, words } = parseFlags(rest.filter(a => a !== '--json'));
   try {
+    const { values, words } = parseFlags(rest.filter(a => a !== '--json'));
+    if (typeof values.source_id === 'string' && !values.source_id.trim()) {
+      throw usageError('gbrain household: --source must not be blank.', 'Pass a source id after --source, e.g. --source default, or omit --source.');
+    }
     if (sub === 'due' || sub === 'list') {
+      if (sub === 'due') {
+        if (Array.isArray(values.about)) {
+          if (!values.about.length || values.about.some(s => !s)) {
+            throw usageError('household_due: --about must not be blank.', 'Pass a subject page slug after --about, e.g. gbrain household due --about people/alice-example, or omit --about.');
+          }
+          if (values.about.length > 1) {
+            throw usageError('household_due: --about accepts one subject slug.', 'Pass a single subject page slug after --about, e.g. gbrain household due --about people/alice-example.');
+          }
+        }
+        if (typeof values.handled_by === 'string' && !values.handled_by.trim()) {
+          throw usageError('household_due: --handled-by must not be blank.', 'Pass a person after --handled-by, e.g. gbrain household due --handled-by alice-example, or omit --handled-by.');
+        }
+      }
       const p = sub === 'list' ? { include: 'all', window_days: 366, limit: 100, ...pick(values, ['source_id']) }
         : { ...pick(values, ['window_days', 'kinds', 'include', 'handled_by', 'as_of', 'limit', 'source_id']), ...(Array.isArray(values.about) ? { about: values.about[0] } : {}) };
       const result = await handleToolCall(engine, 'household_due', p) as { text: string; timezone: string };
@@ -135,6 +151,12 @@ export async function runHousehold(engine: BrainEngine, args: string[]): Promise
       const kind = words[0];
       if (!kind || !(HOUSEHOLD_KINDS as readonly string[]).includes(kind)) {
         throw usageError(`gbrain household add needs a kind: ${HOUSEHOLD_KINDS.join(', ')}.`, `Example: ${ADD_SHAPES.bill}`);
+      }
+      if (typeof values.about_role === 'string' && !values.about_role.trim()) {
+        throw usageError('household_add: --about-role must not be blank.', 'Pass a role after --about-role (adult, child, helper, pet, home, other), or omit --about-role.');
+      }
+      if (typeof values.handled_by === 'string' && !values.handled_by.trim()) {
+        throw usageError('household_add: --handled-by must not be blank.', 'Pass a person after --handled-by, or omit --handled-by.');
       }
       const result = await handleToolCall(engine, 'household_add', { kind, ...pick(values, ADD_PARAMS) }) as { slug: string; audience: string; team?: string; records_replaced: string[] };
       print(json, result, `Added ${result.slug} (readable by ${result.audience === 'team' ? `team ${result.team}` : result.audience === 'adults' ? 'adults only' : 'adults, helpers and family chats'}).`
@@ -149,6 +171,9 @@ export async function runHousehold(engine: BrainEngine, args: string[]): Promise
       return;
     }
     if (sub === 'replace') {
+      if (typeof values.role === 'string' && !values.role.trim()) {
+        throw usageError('household_replace: --role must not be blank.', 'Pass a role after --role (adult, child, helper, pet, home, other), or omit --role.');
+      }
       const result = await handleToolCall(engine, 'household_replace', pick(values, ['source_id', 'about', 'role'])) as { checked: number; replaced: string[] };
       print(json, result, `Checked ${result.checked} household record(s); re-placed ${result.replaced.length}.`);
       return;

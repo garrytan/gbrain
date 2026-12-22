@@ -170,12 +170,13 @@ export async function listLocalPathSources(exec: RawQuery): Promise<LocalPathSou
 }
 
 /**
- * Every source row ordered by id, each carrying whether `default` holds a live page, in one statement (the request
- * config snapshot's `sources` read, #7147). Unscoped on master.
+ * Every source row ordered by id, each carrying whether `default` holds any page (live or soft-deleted), in one
+ * statement (the request config snapshot's `sources` read, #7147; #11856 keeps recoverable tombstones in `default`
+ * from flipping bare routing to a sole side source). Unscoped on master.
  */
 export async function listSourceRoutingRows(exec: RawQuery): Promise<SourceRoutingRow[]> {
   return exec.executeRaw<SourceRoutingRow>(
-    `SELECT id, local_path, archived, config, EXISTS (SELECT 1 FROM pages WHERE source_id = 'default' AND deleted_at IS NULL) AS default_has_pages FROM sources ORDER BY id`,
+    `SELECT id, local_path, archived, config, EXISTS (SELECT 1 FROM pages WHERE source_id = 'default') AS default_has_pages FROM sources ORDER BY id`,
   );
 }
 

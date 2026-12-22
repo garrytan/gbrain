@@ -24,6 +24,7 @@
  * drive the warning or the repair recommendation.
  */
 import type { BrainEngine } from '../../../core/engine.ts';
+import { isReadOnlyEngine } from '../../../core/read-only-state.ts';
 import type { Check } from '../../doctor.ts';
 import { recountTimelinePages, scanTimelineHistory, segmentedTimelineNote, segmentedTimelinePages } from '../../../core/repair/timeline.ts';
 
@@ -63,7 +64,7 @@ async function loadState(engine: BrainEngine, key: string): Promise<ScanState | 
 
 async function saveState(engine: BrainEngine, key: string, state: ScanState): Promise<void> {
   // Engine graduation runs doctor as a read-only gate (source at plan/run start, target under the fence): no scan-state write.
-  if (process.env.GBRAIN_GRADUATION_RUN) return;
+  if (process.env.GBRAIN_GRADUATION_RUN || isReadOnlyEngine(engine)) return;
   try { await engine.setConfig(key, JSON.stringify(state)); } catch { /* best effort: the next run rescans from the start */ }
 }
 

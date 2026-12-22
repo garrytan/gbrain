@@ -10,6 +10,20 @@ recipes. Pair this doc with `docs/architecture/brains-and-sources.md` (which
 covers the in-brain organization axes) — that doc is about WHICH database;
 this doc is about WHERE that database lives.
 
+> **Engine direction (GBrain v1 today vs. GBrain v2 target):** Today all three
+> topologies run on GBrain v1's supported SQL engines — PGLite locally by
+> default and PostgreSQL + `pgvector` for large, shared, or hosted setups
+> (zero live behavior change, `0` components authorized for deletion today).
+> **GBrain v2** targets **one native Rust engine everywhere** (`local`,
+> `server`, and `hosted` — one local executable and owner-controlled
+> directory for local users), retiring **both** PostgreSQL and PGLite once all
+> seven independent evidence bars pass (including **hosted replication and
+> high availability**, which remain open prerequisites before retiring
+> PostgreSQL on server/hosted topologies). During transition, PostgreSQL and
+> PGLite remain supported strictly for comparison, migration, and rollback
+> with explicit exit conditions; permanent three-engine parity is not the
+> destination. See [Rust Engine Roadmap](./rust-roadmap.md).
+
 ## Quick decision tree
 
 ```
@@ -103,16 +117,17 @@ instead of a local DB connection:
     "issuer_url": "https://brain-host.local:3001",
     "mcp_url":    "https://brain-host.local:3001/mcp",
     "oauth_client_id": "neuromancer-...",
-    "oauth_client_secret": "..."  // or set GBRAIN_REMOTE_CLIENT_SECRET
+    "oauth_client_secret": "..."  // omitted when supplied via GBRAIN_REMOTE_CLIENT_SECRET
   }
 }
 ```
 
 The CLI dispatch guard refuses every DB-bound command (`sync`, `embed`,
-`extract`, `migrate`, `serve`, `enrich`, `jobs`, `sources`, `pages`,
+`extract`, `migrate`, `serve --http`, `enrich`, `jobs`, `sources`, `pages`,
 `files`, `eval`, and the rest of the local-only surface — the full hint
-table is `THIN_CLIENT_REFUSE_HINTS` in `src/cli.ts`) on a thin-client
-install with a clear error pointing at the remote host. `gbrain doctor`
+table is `THIN_CLIENT_REFUSE_HINTS` in `src/cli/main.ts`) on a thin-client
+install with a clear error pointing at the remote host. Bare `gbrain serve`
+relays stdio MCP calls to that host. `gbrain doctor`
 runs a dedicated thin-client check set (OAuth discovery, token round-trip,
 MCP smoke). See [`thin-client.md`](./thin-client.md) for the routing seam.
 
@@ -149,18 +164,34 @@ registered root. See the
 
 **Step 2 — On the thin client (neuromancer):**
 
+Create an owner-only `~/.gbrain/.env` (or `$GBRAIN_HOME/.gbrain/.env` when
+`GBRAIN_HOME` is set) with a plain `KEY=VALUE` line — no `export` prefix —
+so the OAuth secret never appears in command-line arguments or shell history:
+
+```text
+# ~/.gbrain/.env (chmod 600)
+GBRAIN_REMOTE_CLIENT_SECRET=<client_secret>
+```
+
 ```bash
+chmod 600 ~/.gbrain/.env
+
 gbrain init --mcp-only \
   --issuer-url https://brain-host.local:3001 \
   --mcp-url https://brain-host.local:3001/mcp \
-  --oauth-client-id <id> \
-  --oauth-client-secret <secret>
+  --oauth-client-id <client_id>
 ```
 
-Pre-flight smoke runs three probes (OAuth discovery, token round-trip,
-MCP initialize). If any fails, init exits with an actionable error. On
-success, `~/.gbrain/config.json` gets `remote_mcp` set and NO local DB
-is created.
+All four thin-client inputs also read environment variables from the process
+environment or `~/.gbrain/.env`: `GBRAIN_REMOTE_ISSUER_URL`,
+`GBRAIN_REMOTE_MCP_URL`, `GBRAIN_REMOTE_CLIENT_ID`, and
+`GBRAIN_REMOTE_CLIENT_SECRET`. Pre-flight smoke runs three probes (OAuth
+discovery, token round-trip, MCP initialize). If any fails, init exits with an
+actionable error. On success, `~/.gbrain/config.json` (mode `0600`) gets
+`remote_mcp` with `issuer_url`, `mcp_url`, and `oauth_client_id`, and NO
+local DB is created. `init --mcp-only` does not save an env-sourced secret to
+`config.json` and does not write `~/.gbrain/.env` (see
+[Storing the OAuth secret](#storing-the-oauth-secret)).
 
 **Step 3 — Configure your agent's MCP client.**
 
@@ -200,14 +231,53 @@ friction where an orchestrator keeps trying to create a local DB. Use
 
 ### Storing the OAuth secret
 
-Three storage paths in priority order:
+Resolution order at runtime (highest priority first):
 
-1. **`GBRAIN_REMOTE_CLIENT_SECRET` env var** (preferred for headless agents).
-   When set, overrides whatever's in the config file. The init flow doesn't
-   persist a config-file copy when the env var was the source.
-2. **`~/.gbrain/config.json` with 0600 perms** (default for interactive
-   setup; mirrors how Supabase keys are stored today).
-3. macOS Keychain integration is not supported (roadmap item).
+1. **Process environment (`GBRAIN_REMOTE_CLIENT_SECRET`)** — preferred for
+   headless agents, services, and harness `env` blocks; overrides both
+   `~/.gbrain/.env` and `config.json`.
+2. **`~/.gbrain/.env` (`$GBRAIN_HOME/.gbrain/.env` when `GBRAIN_HOME` is set)** —
+   operator-owned secrets file loaded automatically at CLI startup (including
+   by `gbrain init --mcp-only`, `gbrain doctor`, `gbrain serve`, and routed
+   commands) into any unset process variable. Use plain `KEY=VALUE` lines
+   (`GBRAIN_REMOTE_CLIENT_SECRET=<client_secret>`; `export KEY=...` is not
+   parsed), restrict permissions with `chmod 600 ~/.gbrain/.env`, and never
+   place it in a project working-directory `.env`. Overrides `config.json`
+   when set.
+3. **`~/.gbrain/config.json` (`remote_mcp.oauth_client_secret`, mode `0600`)** —
+   used when `GBRAIN_REMOTE_CLIENT_SECRET` is unset in both the process
+   environment and `~/.gbrain/.env`.
+4. macOS Keychain integration is not supported (roadmap item).
+
+**Avoid command-line arguments and know the persistence limits:**
+
+- Passing `--oauth-client-secret <secret>` puts the secret in process command
+  arguments (visible to other local users on shared hosts) and in interactive
+  shell history. Prefer `GBRAIN_REMOTE_CLIENT_SECRET` in the process
+  environment or `chmod 600 ~/.gbrain/.env`.
+- `gbrain init --mcp-only` **never creates or edits `~/.gbrain/.env`** and
+  **omits `oauth_client_secret` from `config.json`** whenever
+  `GBRAIN_REMOTE_CLIENT_SECRET` (from the process environment or
+  `~/.gbrain/.env`) equals the resolved secret — even if
+  `--oauth-client-secret` is also passed with that same value
+  (`oauth_secret_in_config: false` in `--json`).
+- Because an env-sourced secret is not persisted to `config.json`, supplying
+  `GBRAIN_REMOTE_CLIENT_SECRET` only in a one-shot shell command lets
+  `init --mcp-only` succeed, but later `gbrain` commands fail with
+  `No client_secret available` unless the variable stays in
+  `~/.gbrain/.env` or in each later process's environment.
+- At runtime only `GBRAIN_REMOTE_CLIENT_SECRET` overrides `config.json`;
+  `GBRAIN_REMOTE_ISSUER_URL`, `GBRAIN_REMOTE_MCP_URL`, and
+  `GBRAIN_REMOTE_CLIENT_ID` are read only by `init --mcp-only` and saved
+  into `config.json`.
+- `gbrain init --mcp-only` has no `--oauth-client-secret-file` or
+  `--oauth-client-secret-stdin` flag. For managed thin-CLI harness installs
+  (for example Grok Bot, OpenClaw, or Muse),
+  `gbrain connect <mcp-url> --harness <harness> --credentials-file <path> --install --root <dir>`
+  reads from a private handoff file into `0600` `config.json` (and refuses a
+  conflicting `GBRAIN_REMOTE_*` entry in `.gbrain/.env` so `.env` cannot
+  silently shadow the managed install); see
+  [Connect a hosted brain](../guides/hosted-harness-access.md).
 
 The access token the thin client mints is cached in
 `~/.gbrain/remote-tokens/` (one 0600 file per client, bearer and expiry only,
@@ -562,10 +632,14 @@ gbrain sources writer transfer accept default --brain host --self-transfer \
 directory deleted and recreated at its recorded path (a restore from backup, a
 container rebuilt without its volume, a Migration Assistant copy) keeps its
 path but not its inode and birth time, so every verb refused
-`recovery_required`, self-transfer included. Two deliberate exits exist, and
-neither relaxes anything else:
+`recovery_required`, self-transfer included. The recovery depends on which
+ownership records remain:
 
-- *Same path, new directory:* add `--confirm-relocated-root` to both
+- *Removed source, fresh clone at the same path:* the worktree can still be
+  reserved even though it has no source to transfer. Use a non-overlapping
+  path or review a brain-wide switch to classic mode. See
+  [unbound recreated root](../guides/write-refusals.md#unbound-recreated-root).
+- *Bound source, same path, new directory:* add `--confirm-relocated-root` to both
   self-transfer phases. It waives only the inode and birth-time comparison, and
   only when the token, brain id, worktree id, root and coordination path of the
   stamp and the **outside-root reservation** all agree; a copied in-root stamp
@@ -1031,6 +1105,10 @@ with live-owner dream delegation.
 Status: planned (GBRA-248). None of this runs yet, and nothing reads the
 setting below. Today one process serves one brain; to serve several, run one
 process per brain ([running gbrain on servers today](../guides/servers-today.md)).
+This section describes the transitional v1 TypeScript/SQL embedded-host seam;
+GBrain v2's long-term target is one native Rust engine across `local`,
+`server`, and `hosted` once hosted replication/HA and all independent
+retirement evidence bars are satisfied ([Rust Engine Roadmap](./rust-roadmap.md)).
 
 The embedded core lets a host such as a hosted service run many customers'
 brains in one server process. Each brain is opened from a settings object, and
@@ -1120,6 +1198,7 @@ content-directory and no-root shapes.
 
 ## See also
 
+- [`docs/architecture/rust-roadmap.md`](./rust-roadmap.md) — GBrain v2 single native Rust engine north star, transitional exit conditions, and reconciled retirement inventory
 - `docs/guides/bootstrap.md` — `gbrain bootstrap`, the paved-road paste-in
   install for Topology 1 with a desktop coding agent (interview, hooks,
   MCP registration, verify).

@@ -14,6 +14,8 @@ import type { ConnectorKind } from '../persistence/connector-kinds.ts';
 import { defaultCheckout } from './destination.ts';
 import { isOwnedFolderKind, OWNED_FOLDER_ROOT, ownedFolderRel } from './paths.ts';
 import { adoptRedactions, commitOwnedBatch, OWNER_FILE, readOwnedState, README_FILE, writeOwnedState, type OwnedFolderState } from './writer.ts';
+import type { SourceCleanupOperation } from '../engine-sql/episode-removal.ts';
+import { withSourceCleanupClaim, type ActiveCleanupClaimRef } from '../episodes/removal-guard.ts';
 
 type Exec = Pick<BrainEngine, 'executeRaw'> & Partial<Pick<BrainEngine, 'getConfig'>>;
 
@@ -41,20 +43,36 @@ async function ownedRecord(engine: Exec, sourceId: string) {
  * other kind of source takes no lock. An apple-contacts source first retires the rows it wrote on person pages, and a
  * row it cannot retire throws with the row kept.
  */
-export async function removeOwnedFolderThen<T>(engine: BrainEngine, sourceId: string, opts: { keep?: boolean }, deleteRow: () => Promise<T>): Promise<T> {
-  const work = async () => {
-    await (await import('../apple-contacts/person-facts.ts')).retirePersonFactsBeforeRemove(engine, sourceId);
-    await removeOwnedFolder(engine, sourceId, opts);
-    return deleteRow();
-  };
-  if (!(await ownedSource(engine, sourceId))) return work();
-  const { syncLockId, tryAcquireDbLock } = await import('../db-lock.ts');
-  const lock = await tryAcquireDbLock(engine, syncLockId(sourceId));
-  if (!lock) {
-    throw opError('lock_busy', `A sync of source ${sourceId} is running, so nothing was removed: it could still commit day files to ${ownedFolderRel(sourceId)}/.`,
-      `Wait for the sync to finish, then run gbrain sources remove ${sourceId} again.`);
-  }
-  try { return await work(); } finally { await lock.release(); }
+export async function removeOwnedFolderThen<T>(
+  engine: BrainEngine,
+  sourceId: string,
+  opts: { keep?: boolean; cleanupOperation?: SourceCleanupOperation; cleanupHolder?: string; existingClaim?: ActiveCleanupClaimRef | null },
+  deleteRow: (claim: ActiveCleanupClaimRef | null) => Promise<T>,
+): Promise<T> {
+  return withSourceCleanupClaim(
+    engine,
+    {
+      sourceId,
+      operation: opts.cleanupOperation ?? 'remove',
+      holder: opts.cleanupHolder ?? 'unmanaged:owned-folder',
+      existingClaim: opts.existingClaim,
+    },
+    async (claim) => {
+      const work = async () => {
+        await (await import('../apple-contacts/person-facts.ts')).retirePersonFactsBeforeRemove(engine, sourceId);
+        await removeOwnedFolder(engine, sourceId, opts);
+        return deleteRow(claim);
+      };
+      if (!(await ownedSource(engine, sourceId))) return work();
+      const { syncLockId, tryAcquireDbLock } = await import('../db-lock.ts');
+      const lock = await tryAcquireDbLock(engine, syncLockId(sourceId));
+      if (!lock) {
+        throw opError('lock_busy', `A sync of source ${sourceId} is running, so nothing was removed: it could still commit day files to ${ownedFolderRel(sourceId)}/.`,
+          `Wait for the sync to finish, then run gbrain sources remove ${sourceId} again.`);
+      }
+      try { return await work(); } finally { await lock.release(); }
+    },
+  );
 }
 
 /** Removes the directories left empty under `dir`, bottom-up, never following a symlink. */

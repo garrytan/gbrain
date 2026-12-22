@@ -33,19 +33,19 @@ const VECTOR_FILTERS = [
  * applies none of them, so a set one refuses. `excludePrivate` is served as the page policy (private-provenance.ts).
  */
 const VECTOR_IGNORED = [
-  'onVectorPoolMeta', 'vectorLegacyGuard', 'hnswIterativeScan', 'cjkKeyword', 'onKeywordIncomplete', 'adaptiveReturn',
+  'onVectorPoolMeta', 'vectorLegacyGuard', 'hnswIterativeScan', 'vectorHalfvecIndex', 'cjkKeyword', 'onKeywordIncomplete', 'adaptiveReturn',
   'autocut', 'nearSymbol', 'walkDepth', 'orFallback', 'recallProbes', 'orFill', 'keywordTimeoutCache', 'rankQuery', 'keywordPhrase',
   'afterDateInclusive', 'beforeDateInclusive', 'recencyBoost', 'salience', 'recency', 'since', 'until', 'tokenBudget',
   'useCache', 'intentWeighting', 'reranker', 'floorRatio', 'crossModal', 'graph_signals', 'relationalRetrieval',
   'relationalRetrievalDepth', 'relationalRerankPin', 'relationalPlanner', 'relationalOrientOneHop',
-  'relationalChainSlots', 'takesHoldersAllowList',
+  'relationalChainSlots', 'takesHoldersAllowList', 'supersessionPromote',
 ] as const;
 
 /** `SearchOpts` keys that do not change which takes `searchTakesVector` returns (its SQL never reads them). */
 const TAKES_IGNORED = [
   'minTrust', 'suppressFlagged', 'requireSafeChunks', 'offset', 'type', 'types', 'where', 'exclude_slugs',
   'exclude_slug_prefixes', 'source_boosts', 'include_slug_prefixes', 'detail', 'language', 'symbolKind',
-  'embeddingColumn', 'afterDate', 'beforeDate', ...VECTOR_IGNORED.filter((key) => key !== 'takesHoldersAllowList'),
+  'embeddingColumn', ...VECTOR_IGNORED.filter((key) => key !== 'takesHoldersAllowList'),
 ] as const;
 
 /** The SQL module's source filter: a non-empty `sourceIds` wins over a truthy `sourceId`; neither is no scope. */

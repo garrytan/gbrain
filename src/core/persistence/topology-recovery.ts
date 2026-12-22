@@ -6,6 +6,7 @@ import { OperationError, opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import type { Action } from '../agent-output.ts';
 import { parseSourceConfig } from '../sources-load.ts';
+import { isInsideManagedClonesDir, isSymlinkLeaf } from '../url-clone.ts';
 import { canonicalFilesystemPath } from './root-registry.ts';
 import { managedFilesystemDatastorePath, refreshManagedFilesystemRoots, withFilesystemPublication } from './filesystem-guard.ts';
 import { hostIdFor } from './identity.ts';
@@ -150,6 +151,10 @@ export async function finishTopologyClone(engine:BrainEngine,id:string,hooks:Clo
             throw opError('source_changed','The source identity/checkpoint changed while cloning.',
               `Source ${record.sourceId} was added, replaced, synced or repointed while its ${record.operation} cloned, so the clone is rolled back and the original checkout kept. Check writer status, then run the ${record.operation} again under a new request id if it is still wanted.`,
               {fix:cloneStatusFix(record.sourceId)});
+          if(record.operation==='reclone'&&(!isInsideManagedClonesDir(record.target)||isSymlinkLeaf(record.target)||!isInsideManagedClonesDir(record.aside)||isSymlinkLeaf(record.aside)))
+            throw opError('unmanaged_path','Reclone only replaces a checkout inside GBrain\'s managed clones directory.',
+              `Recovery stopped without touching ${record.target}: the recorded clone target is outside GBrain's managed clones directory or traverses a symlink.`,
+              {fix:cloneStatusFix(record.sourceId)});
           if(record.operation==='reclone'&&await topologyCanonicalStamp(tx,record.worktreeId)!==record.canonicalStamp)
             throw opError('source_changed','The logical source changed while cloning; retry after its mirrors finish.',
               `Pages in source ${record.sourceId} changed while it recloned, so the clone is rolled back and the original checkout kept. Wait until writer status shows no blocking effects for ${record.sourceId}, then run gbrain sources reclone ${record.sourceId} again under a new request id.`,
@@ -175,8 +180,8 @@ export async function finishTopologyClone(engine:BrainEngine,id:string,hooks:Clo
           assertPhysicalRoot(record.target,{worktreeId:record.worktreeId});
           await tx.executeRaw("SELECT set_config('gbrain.topology_change','on',true)");
           await withCoordinatedWrite(tx,sources,async()=>{
-            if(record.operation==='add')await tx.executeRaw('INSERT INTO sources(id,name,local_path,config,incarnation) VALUES($1,$2,$3,$4::text::jsonb,$5::uuid)',
-              [record.sourceId,record.input.name??record.sourceId,record.target,JSON.stringify({...record.input.config,remote_url:record.input.remoteUrl,managed_clone:true}),record.incarnation]);
+            if(record.operation==='add'){const{managed_clone:_droppedManagedClone,...addBaseConfig}=record.input.config??{};await tx.executeRaw('INSERT INTO sources(id,name,local_path,config,incarnation) VALUES($1,$2,$3,$4::text::jsonb,$5::uuid)',
+              [record.sourceId,record.input.name??record.sourceId,record.target,JSON.stringify({...addBaseConfig,remote_url:record.input.remoteUrl,url_clone:true,...(isInsideManagedClonesDir(record.target)?{managed_clone:true}:{})}),record.incarnation]);}
             else await tx.executeRaw('UPDATE sources SET last_commit=NULL,last_sync_at=NULL WHERE id=$1 AND incarnation=$2::uuid',[record.sourceId,record.incarnation]);
           },principalAttribution({kind:'local_cli',id:row.principal_id}));
           await advanceTopology(tx,[record.worktreeId]);
@@ -185,6 +190,7 @@ export async function finishTopologyClone(engine:BrainEngine,id:string,hooks:Clo
           await tx.executeRaw("UPDATE persistence_topology_changes SET state='committed',outcome=outcome||$2::text::jsonb,updated_at=now() WHERE id=$1::uuid",
             [row.id,JSON.stringify({cloned:true,local_path:record.target})]);
         });
+        await refreshManagedFilesystemRoots(engine,managedFilesystemDatastorePath(engine)).catch(()=>{});
         row=await readChange(engine,id);await hooks.boundary?.('committed');
       }catch(error){
         // No speculation on an unknown database commit. Its durable state
@@ -192,7 +198,7 @@ export async function finishTopologyClone(engine:BrainEngine,id:string,hooks:Clo
         row=await readChange(engine,id);
         if(row.state!=='committed'){
           const code=(error as {code?:string}).code;
-          if(['permission_denied','source_changed','recovery_required','owner_marker_missing'].includes(code??''))return abortClone(engine,row,record,code!);
+          if(['permission_denied','source_changed','recovery_required','owner_marker_missing','unmanaged_path'].includes(code??''))return abortClone(engine,row,record,code!);
           throw error;
         }
       }
@@ -205,7 +211,7 @@ export async function finishTopologyClone(engine:BrainEngine,id:string,hooks:Clo
       `The clone is committed, but the retained original at ${record.aside} changed, so it was not removed.`);
     if(existsSync(record.stage))throw retainedClone('Unexpected staging bytes remain after clone commitment.',record,
       `The clone is committed, but ${record.stage} still exists.`);
-    if(aside!==null){assertRetainedRoot(record,record.aside);rmSync(record.aside,{recursive:true,force:true});}
+    if(aside!==null){assertRetainedRoot(record,record.aside);if(!isInsideManagedClonesDir(record.aside)||isSymlinkLeaf(record.aside))throw retainedClone('Retained old checkout failed managed-clones containment check.',record,`Refusing to delete ${record.aside}: path is outside GBrain's managed clones directory or traverses a symlink.`);rmSync(record.aside,{recursive:true,force:true});}
     flushTopologyDirectory(dirname(record.target));
     await topologyTransaction(engine,async tx=>{await guard(tx,row,record);await releaseReservation(tx,row,record,'committed');});
     return readChange(engine,id);

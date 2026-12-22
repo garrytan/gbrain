@@ -5,7 +5,9 @@ import type { BrainEngine } from '../core/engine.ts';
 import type { IdleUpkeep } from '../core/maintenance/idle.ts';
 // C10: `--fail-fast` / GBRAIN_SERVE_FAIL_FAST=1 — exit with the classified envelope instead of status-only/degraded mode (decided in src/cli.ts's connect path; F4's status mode consults it too).
 export { serveFailFastRequested, writeServeFailFastEnvelope } from '../core/serve-fail-fast.ts';
-import { isEngineDegraded as isEngineDegradedForServe } from '../core/degraded-marker.ts';
+import { isEngineDegraded as isEngineDegradedForServe, onEngineRecovered } from '../core/degraded-marker.ts';
+import { diagnoseInvalidGbrainHome } from '../core/gbrain-home-guard.ts';
+import { statusModeOf } from '../mcp/status-mode.ts';
 import { startMcpServer, stdioRpcsInFlightCount, resolveMcpStdioSourceScope, type StdioMcpLifecycle } from '../mcp/server.ts';
 import { exitAfterStdoutDrains, installStdioShutdownTriggers, probeWatchdogAvailable, readLiveParentPid, resolveEofDrainMs, type StdioLifecycleDeps } from '../mcp/stdio-lifecycle.ts';
 import { markPgliteClosing } from '../core/pglite-lifecycle.ts';
@@ -220,7 +222,8 @@ export interface ServeOptions {
   // 15s floor, garbage values warn and stay off.
   stallWatchdogMs?: number;
   // Test seam (#4409): live in-flight stdio RPC count consulted by the
-  // stdin-EOF drain. Defaults to mcp/server.ts's stdioRpcsInFlightCount.
+  // stdin-EOF drain and the --stdio-idle-timeout watch. Defaults to
+  // mcp/server.ts's stdioRpcsInFlightCount.
   pendingRpcs?: () => number;
   // Test seam (#4409): stdin-EOF drain bound in ms; 0 = immediate shutdown
   // (pre-#4409 behavior). Defaults to GBRAIN_SERVE_EOF_DRAIN_MS (30s when
@@ -314,10 +317,10 @@ async function serveBrain(
   // 'verbs' exposes exactly the seven protocol verbs (the quickstart surface);
   // 'starter' the ~20-op daily-driver set; 'full' keeps every operation.
   const { CORE_OPS, defaultFullSurfaceWarning, parseSurfaceFlag, parseAdvertiseFlag, resolveSurfaceWithSource, resolveStdioSurface, parseAccessFlag, SURFACE_SOURCE_LABEL } = await import('../mcp/surface.ts');
-  const { loadConfig, MERGED_CONFIG_BY_ENGINE } = await import('../core/config.ts');
+  const { MERGED_CONFIG_BY_ENGINE } = await import('../core/config.ts'); const { tryLoadConfig } = await import('../cli/safe-config.ts');
   const surfaceFlag = parseSurfaceFlag(args);
   const advertise = parseAdvertiseFlag(args);
-  const resolved = isHttp ? resolveSurfaceWithSource(surfaceFlag, loadConfig()) : resolveStdioSurface(surfaceFlag, loadConfig());
+  const resolved = isHttp ? resolveSurfaceWithSource(surfaceFlag, tryLoadConfig()) : resolveStdioSurface(surfaceFlag, tryLoadConfig());
   const surface = resolved.surface;
   if (isHttp && process.env.GBRAIN_SURFACE) {
     console.error('[gbrain serve] GBRAIN_SURFACE is ignored with --http: the HTTP surface ceiling is set by --surface (or config mcp_surface); GBRAIN_MCP_FORCE_SURFACE narrows it.');
@@ -329,7 +332,7 @@ async function serveBrain(
   if (resolved.source === 'default' && surface === 'full') {
     console.error(defaultFullSurfaceWarning({ isHttp, advertise }));
   }
-  void (await import('../core/serve-behavior-notice.ts')).logServeBehaviorNotice(engine, loadConfig());
+  void (await import('../core/serve-behavior-notice.ts')).logServeBehaviorNotice(engine, tryLoadConfig());
   // brain_ref for `gbrain engine status --probe`, which cannot open a PGLite brain this serve holds (serve-brain-ref.ts).
   void import('./serve-brain-ref.ts').then(m => m.recordServeBrainRefAtStart(engine)).catch(() => undefined);
   // #6543 (A6): serve's stuck, desync and recovery events go to the pool-recovery audit `doctor --only pool_reap_health` reads.
@@ -667,10 +670,10 @@ function installGraduationHandoff(engine: BrainEngine, opts: ServeOptions): Serv
  * bounded per run and per day. Activity is read from stdin 'data' chunks
  * through a listener attached on the first tick (same reason as the idle
  * sweep: never before the SDK transport attaches). Opt out with
- * `gbrain config set facts.extraction_enabled false`.
+ * `gbrain config set facts.extraction_enabled false` or `GBRAIN_SWEEP=0`.
  */
 function installFactsDrain(engine: BrainEngine, opts: ServeOptions, deps: StdioLifecycleDeps, shuttingDown: () => boolean): FactsDrainScheduler | null {
-  if (opts.factsDrain === false || engine.kind !== 'pglite') return null;
+  if (opts.factsDrain === false || engine.kind !== 'pglite' || process.env.GBRAIN_SWEEP === '0') return null;
   let lastStdinDataAt = 0;
   let listenerAttached = false;
   return startFactsDrainScheduler(engine, {
@@ -710,6 +713,32 @@ function installResidentTickers(engine: BrainEngine, opts: ServeOptions, deps: S
   const movementWatch: MovementWatch = startMovementWatch(engine, { log: deps.log });
   const headWatcher = startServeHeadWatcher(engine, { log: deps.log });
   return { stop: async () => { const settledHead = headWatcher.stop(); const settledFacts = factsDrain?.stop(); movementWatch.stop(); mcpLogPrune?.stop(); await Promise.allSettled([settledHead, settledFacts]); } };
+}
+
+function armResidentTickers(
+  engine: BrainEngine,
+  opts: ServeOptions,
+  deps: StdioLifecycleDeps,
+  lean: boolean,
+  isClosing: () => boolean,
+  assign: (handle: { stop(): Promise<void> } | null) => void,
+): void {
+  if (isClosing() || lean || diagnoseInvalidGbrainHome() !== null) {
+    assign(null);
+    return;
+  }
+  if (statusModeOf(engine) !== null && isEngineDegradedForServe(engine)) {
+    assign(null);
+    let armed = false;
+    onEngineRecovered(engine, () => {
+      if (!armed && !isClosing() && diagnoseInvalidGbrainHome() === null) {
+        armed = true;
+        assign(installResidentTickers(engine, opts, deps, isClosing));
+      }
+    });
+    return;
+  }
+  assign(installResidentTickers(engine, opts, deps, isClosing));
 }
 
 function installStdioLifecycle(
@@ -966,10 +995,10 @@ function installStdioLifecycle(
   }
 
   // Automatic facts drain (Lane D) and the #6317 movement watch: see installResidentTickers.
-  factsDrain = isClosing() || lean ? null : installResidentTickers(engine, opts, deps, isClosing); // #7599: nor its resident tickers
+  armResidentTickers(engine, opts, deps, lean, isClosing, (h) => { if (!factsDrain) factsDrain = h; });
 
   if (!isClosing()) {
-    const idleWatch = installStdioIdleTimeoutWatch(args, deps, isClosing, beginShutdown);
+    const idleWatch = installStdioIdleTimeoutWatch(args, deps, isClosing, beginShutdown, opts.pendingRpcs ?? stdioRpcsInFlightCount);
     activateIdleActivityTracking = idleWatch.activate;
     idleTimer = idleWatch.clear;
   }
@@ -1008,20 +1037,37 @@ function installStdioLifecycle(
   };
 }
 
+/** How often an expired idle timer looks again while a request is still in flight. */
+const IDLE_BUSY_RECHECK_MS = 1_000;
+
 function installStdioIdleTimeoutWatch(
   args: string[],
   deps: Pick<StdioLifecycleDeps, 'stdin' | 'log'>,
   isShuttingDown: () => boolean,
   beginShutdown: (reason: string) => void,
+  pendingRpcs: () => number,
 ): { activate: () => void; clear: () => void } {
   const idleTimeoutSec = parseStdioIdleTimeout(args);
   if (idleTimeoutSec <= 0) return { activate: () => {}, clear: () => {} };
   let timer: ReturnType<typeof setTimeout> | null = null;
   let activityListenerAttached = false;
-  const armIdle = (): void => {
+  let waitedOnRequest = false;
+  const schedule = (ms: number): void => {
     if (timer) clearTimeout(timer);
-    timer = setTimeout(() => beginShutdown(`stdio-idle-timeout (${idleTimeoutSec}s)`), idleTimeoutSec * 1000);
+    timer = setTimeout(onExpiry, ms);
     timer.unref?.();
+  };
+  // #12693: a request still in flight is not idleness (a long tool call sends nothing on stdin). Look again until it
+  // has settled, then give the client the whole window from there, as the stdin-EOF drain (#4409) waits for requests.
+  const onExpiry = (): void => {
+    if (isShuttingDown()) return;
+    if (pendingRpcs() > 0) { waitedOnRequest = true; schedule(IDLE_BUSY_RECHECK_MS); return; }
+    if (waitedOnRequest) { waitedOnRequest = false; schedule(idleTimeoutSec * 1000); return; }
+    beginShutdown(`stdio-idle-timeout (${idleTimeoutSec}s)`);
+  };
+  const armIdle = (): void => {
+    waitedOnRequest = false;
+    schedule(idleTimeoutSec * 1000);
   };
   armIdle();
   deps.log(`GBrain MCP server: stdio idle timeout = ${idleTimeoutSec}s`);

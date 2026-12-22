@@ -15,7 +15,7 @@
  * Strictly generic placeholders (child-a, child-b, parent-a, school-a, example-channel).
  */
 import { Database } from 'bun:sqlite';
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -771,15 +771,17 @@ describe('Intent 1: bobochang.youtube.video_permission.v1 — isolated AI evalua
     );
 
     // Before undoable_until: held in awaiting_parent
-    const early = await listener.reconcileOnce(Date.parse('2026-12-08T18:10:00.000Z'));
+    const earlyAt = Date.parse('2026-12-08T18:10:00.000Z');
+    const early = await listener.reconcileOnce(earlyAt);
     expect(early.observed).toBe(1);
     expect(early.finalized).toBe(0);
-    expect(store.getMessageForChild('child-a', sent.message_id as string)?.status).toBe('awaiting_parent');
+    expect(store.getMessageForChild('child-a', sent.message_id as string, earlyAt)?.status).toBe('awaiting_parent');
 
     // Past undoable_until: finalized with approved_by_dad + Dad's custom reply_message
-    const settled = await listener.reconcileOnce(Date.parse('2026-12-08T18:16:00.000Z'));
+    const settledAt = Date.parse('2026-12-08T18:16:00.000Z');
+    const settled = await listener.reconcileOnce(settledAt);
     expect(settled.finalized).toBe(1);
-    const finalMsg = store.getMessageForChild('child-a', sent.message_id as string)!;
+    const finalMsg = store.getMessageForChild('child-a', sent.message_id as string, settledAt)!;
     expect(finalMsg.status).toBe('answered');
     expect(finalMsg.response).toEqual({
       decision: 'approved_by_dad',
@@ -2616,5 +2618,125 @@ describe('Pass-1 review hardening: rollback safety, state-machine cells, bounded
     expect(sdRes.status).not.toBe(0);
     expect(sdRes.stderr).toContain('Invalid JSON in --file');
     expect(sdRes.stderr).not.toContain(marker);
+  });
+
+  test('FIX-280776: explicit simulated nowMs survives pre-rollover, live post-rollover, and far-future wall clocks while 7-day TTL still expires under fixture time', async () => {
+    const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+    const earlyAt = Date.parse('2026-12-08T18:10:00.000Z');
+    const settledAt = Date.parse('2026-12-08T18:16:00.000Z');
+    const wallClocks = [
+      { label: 'pre-rollover', nowMs: Date.parse('2026-12-10T00:00:00.000Z'), expectOmittedExpired: false },
+      { label: 'live-wall-clock', nowMs: null, expectOmittedExpired: Date.now() >= BASE_NOW + SEVEN_DAYS_MS },
+      { label: 'post-rollover', nowMs: BASE_NOW + SEVEN_DAYS_MS + 60_000, expectOmittedExpired: true },
+      { label: 'far-future', nowMs: Date.parse('2099-01-01T00:00:00.000Z'), expectOmittedExpired: true },
+    ] as const;
+
+    for (const [idx, scenario] of wallClocks.entries()) {
+      const adapter = new OpenClawAdapter({ ghomeDir });
+      const listener = new RelayListener({ transport: createStoreBackedTransport(store), adapter });
+      await listener.register();
+      const explicitIdem = `idem-07${idx}`;
+      const sent = okOutput(
+        await executeRelayTool(
+          'relay_send',
+          {
+            kind: 'workflow',
+            intent: 'bobochang.youtube.video_permission.v1',
+            payload: validVideoPermissionReq({
+              request_id: `01940000-0000-7000-8000-0000000007${idx}1`,
+              safety_scan: { risk_level: 'medium', profanity_count: 0, profanity_per_minute: 0, flags: ['unverified_channel'] },
+            }),
+            idempotency_key: explicitIdem,
+          },
+          ctxFor(childA, BASE_NOW),
+        ),
+      );
+      await listener.runOnce(BASE_NOW);
+      const msg = store.getMessageForChild('child-a', sent.message_id as string, BASE_NOW)!;
+      expect(msg.status).toBe('awaiting_parent');
+
+      writeFileSync(
+        join(ghomeDir, 'resolved.json'),
+        JSON.stringify({
+          schema_version: 2,
+          entries: {
+            [`bobochang:${msg.op_id}`]: {
+              queue_id: `bobochang:${msg.op_id}`,
+              op_id: `gh-fix-280776-${idx}`,
+              action: 'approve',
+              decision: 'yes',
+              bobochang_decision: 'approved_by_dad',
+              decided_by: 'parent',
+              reply_message: 'Approved deterministically',
+              video_id: VIDEO_ID,
+              resolved_at: '2026-12-08T18:05:00.000Z',
+              undoable_until: '2026-12-08T18:15:00.000Z',
+            },
+          },
+        }),
+        { mode: 0o600 },
+      );
+
+      // Isolated Date.now override for this single assertion block only.
+      const spy = scenario.nowMs === null ? null : spyOn(Date, 'now').mockReturnValue(scenario.nowMs);
+      try {
+        const early = await listener.reconcileOnce(earlyAt);
+        expect(early.observed).toBe(1);
+        expect(early.finalized).toBe(0);
+        // With explicit simulated timestamp: holds awaiting_parent regardless of wall clock.
+        expect(store.getMessageForChild('child-a', sent.message_id as string, earlyAt)?.status).toBe('awaiting_parent');
+
+        const settled = await listener.reconcileOnce(settledAt);
+        expect(settled.finalized).toBe(1);
+        const finalMsg = store.getMessageForChild('child-a', sent.message_id as string, settledAt)!;
+        expect(finalMsg.status).toBe('answered');
+
+        // Separate awaiting_parent message: verify omitting nowMs reproduces the old wall-clock rollover expiry.
+        const omitIdem = `idem-08${idx}`;
+        const sentOmit = okOutput(
+          await executeRelayTool(
+            'relay_send',
+            {
+              kind: 'workflow',
+              intent: 'bobochang.youtube.video_permission.v1',
+              payload: validVideoPermissionReq({
+                request_id: `01940000-0000-7000-8000-0000000007${idx}2`,
+                safety_scan: { risk_level: 'medium', profanity_count: 0, profanity_per_minute: 0, flags: ['unverified_channel'] },
+              }),
+              idempotency_key: omitIdem,
+            },
+            ctxFor(childA, BASE_NOW),
+          ),
+        );
+        await listener.runOnce(BASE_NOW);
+        const omittedStatus = store.getMessageForChild('child-a', sentOmit.message_id as string)?.status;
+        expect(omittedStatus).toBe(scenario.expectOmittedExpired ? 'expired' : 'awaiting_parent');
+      } finally {
+        spy?.mockRestore();
+      }
+    }
+
+    // Actual 7-day TTL expiry still triggers strictly under advancing fixture time (no TTL relaxation).
+    const adapter = new OpenClawAdapter({ ghomeDir });
+    const listener = new RelayListener({ transport: createStoreBackedTransport(store), adapter });
+    await listener.register();
+    const sentTtl = okOutput(
+      await executeRelayTool(
+        'relay_send',
+        {
+          kind: 'workflow',
+          intent: 'bobochang.youtube.video_permission.v1',
+          payload: validVideoPermissionReq({
+            request_id: '01940000-0000-7000-8000-000000000799',
+            safety_scan: { risk_level: 'medium', profanity_count: 0, profanity_per_minute: 0, flags: ['unverified_channel'] },
+          }),
+          idempotency_key: 'idem-0799',
+        },
+        ctxFor(childA, BASE_NOW),
+      ),
+    );
+    await listener.runOnce(BASE_NOW);
+    expect(store.getMessageForChild('child-a', sentTtl.message_id as string, BASE_NOW + SEVEN_DAYS_MS - 1)?.status).toBe('awaiting_parent');
+    expect(store.getMessageForChild('child-a', sentTtl.message_id as string, BASE_NOW + SEVEN_DAYS_MS)?.status).toBe('expired');
   });
 });

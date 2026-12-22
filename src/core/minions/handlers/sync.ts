@@ -107,12 +107,17 @@ export function makeSyncHandler(engine: BrainEngine): MinionHandler {
     // #6712 PR 1: the drain lease is the guard between processes of this build; this one still catches a job an older
     // worker runs during a rolling upgrade (it holds no lease). The lease's holder records are not jobs.
     if (plan.opts.drain && await (await import('../../persistence/managed-mode.ts')).readManagedMode(engine).catch(() => false)) {
-      const [live] = await engine.executeRaw<{ id: number | string }>(`SELECT id FROM minion_jobs WHERE name='sync' AND status='active' AND lock_until > now() AND id <> $1 AND id <> $3
+      const [live] = await engine.executeRaw<{ id: number | string; reason: string | null }>(`SELECT id, data->>'embed_reason' AS reason FROM minion_jobs WHERE name='sync' AND status='active' AND lock_until > now() AND id <> $1 AND id <> $3
         AND queue <> 'gbrain-drain-lease' AND (started_at, id) < (SELECT started_at, id FROM minion_jobs WHERE id = $1)
-        AND (COALESCE(data->>'sourceId', data->>'source_id')=$2 OR (COALESCE(data->>'sourceId', data->>'source_id') IS NULL AND ($4::text IS NULL AND $2='default' OR data->>'repoPath'=$4))) LIMIT 1`,
+        AND (COALESCE(data->>'sourceId', data->>'source_id')=$2 OR (COALESCE(data->>'sourceId', data->>'source_id') IS NULL AND ($4::text IS NULL AND $2='default' OR data->>'repoPath'=$4)))
+        ORDER BY (COALESCE(data->>'embed_reason', '') = 'autopilot_freshness'), started_at, id LIMIT 1`,
         [job.id, sourceId ?? 'default', typeof job.data.continuation_of === 'number' ? job.data.continuation_of : -1, repoPath ?? null]).catch(() => []);
       if (live) {
         if (githubItem) throw githubItemBusy(sourceId ?? 'default', githubItem);
+        // A freshness run can still skip a disabled source, so it cannot stand in for an explicit sync.
+        if (live.reason === 'autopilot_freshness' && job.data.embed_reason !== 'autopilot_freshness') {
+          throw new JobDeferredError('sync_in_progress', 'Retry the explicit sync after the automatic source check finishes.', 30_000);
+        }
         console.error(`[sync] skipped: sync job #${live.id} is already draining ${sourceId ?? 'default'}.`);
         return { skipped: true, reason: 'sync_in_progress', source_id: sourceId ?? 'default', running_job_id: Number(live.id),
           next: { command: `gbrain jobs get ${live.id} --json`, safe_to_loop: true, retry_after_ms: 30_000, why: `Sync job #${live.id} is draining source ${sourceId ?? 'default'}; it resumes the cursor, so nothing else needs to run.` } };
@@ -231,13 +236,16 @@ export function makeSyncHandler(engine: BrainEngine): MinionHandler {
     const drained = await settleJobDrain(engine, job, result, sourceId ?? 'default', plan);
     // #6858: a drain stopped on something only a person clears (a blocked run, a stalled holder, a cap) does not end `completed`:
     // the job ends dead with the run's next step, and its progress keeps the drain fields `jobs get` would otherwise have shown.
-    if (drained.incomplete === true && (await import('../../persistence/sync-drain.ts')).jobDisposition(result, sourceId ?? 'default') === 'needs_operator') {
+    const { jobDisposition, syncOutcome } = await import('../../persistence/sync-drain.ts');
+    if (drained.incomplete === true && jobDisposition(result, sourceId ?? 'default') === 'needs_operator') {
       const { outcome, drain, next } = drained as { outcome?: string; drain?: SyncResult['drain']; next?: { command?: string; why?: string } };
       await job.updateProgress({ blocked: true, outcome, drain, next }).catch(() => undefined);
       throw new UnrecoverableError(`Managed sync of source ${sourceId ?? 'default'} is ${result.status === 'blocked_by_failures' ? 'blocked' : 'stopped'}`
         + ` (${drain?.stop_reason ?? result.status}${drain?.remaining != null ? `, ${drain.remaining} entries left` : ''}). ${next?.why ?? ''}${next?.command ? ` Next: ${next.command}` : ''}`.trim());
     }
-    const followUp = drained.incomplete === true ? null : await settleRunMarkers(engine, sourceId ?? 'default', markersRead, { pulled: !noPull, full: false });
+    const followUp = drained.incomplete === true || syncOutcome(result) !== 'synced'
+      ? null
+      : await settleRunMarkers(engine, sourceId ?? 'default', markersRead, { pulled: !noPull, full: false });
     return { ...result, ...drained, embed_job_id: embedJobId, embed_skip_reason: embedSkipReason, ...(embedNotice ? { notice: embedNotice } : {}),
       ...(followUp ? { marker_follow_up: followUp } : {}) };
   };

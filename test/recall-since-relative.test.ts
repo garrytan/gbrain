@@ -85,4 +85,12 @@ describe('recall parseSinceParam stays additive', () => {
     expect(parseSinceParam('2028-02-29')!.toISOString()).toBe('2028-02-29T00:00:00.000Z');
     expect(parseSinceParam('2026-04-30T09:00:00Z')!.toISOString()).toBe('2026-04-30T09:00:00.000Z');
   });
+
+  test('rejects ambiguous yearless strings, invalid/out-of-range GMT dates, and low-year space rollover', () => {
+    for (const f of ['7', 'Dec 31', '12/31', '0000-01-01 00:00:00Z', 'Mon, 11 Aug 2026 00:00:00 GMT', 'Tue, 32 Aug 2026 00:00:00 GMT', 'Dec 31 GMT', 'Sat, 01 Jan 10000 00:00:00 GMT']) {
+      expect(parseSinceParam(f)).toBeNull();
+    }
+    expect(parseSinceParam('0001-01-01 00:00:00Z')?.toISOString()).toBe('0001-01-01T00:00:00.000Z');
+    expect(parseSinceParam('Fri, 31 Dec 9999 23:59:59 GMT')?.toISOString()).toBe('9999-12-31T23:59:59.000Z');
+  });
 });

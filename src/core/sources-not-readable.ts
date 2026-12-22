@@ -24,7 +24,10 @@ import type { OperationContext } from './ops/contract.ts';
 import { opError } from './ops/contract.ts';
 import { federatedSearchScope } from './ops/context.ts';
 import { hostFix } from './ops/op-fix.ts';
-import { remoteReadFloorSql, resolveExcludePrivatePages } from './search/private-visibility.ts';
+import { projectionEligibleSql } from './eligibility/sql.ts';
+import { withEngineScope } from './engine-scope.ts';
+import { recordSchemaVersionIfKnown, schemaVersionSeen } from './migrate-pending.ts';
+import { privateProvenanceFilterUnderPolicy, remoteReadFloorSql, resolveExcludePrivatePages } from './search/private-visibility.ts';
 import { quarantineFilterFragment } from './quarantine.ts';
 
 const UNSCOPED_READ_OPS: ReadonlySet<string> = new Set(['search', 'query', 'recall', 'list_pages', 'known_names']);
@@ -43,19 +46,24 @@ export async function assertUnscopedReadReachesPages(op: string, params: Record<
     const scope = federatedSearchScope(ctx);
     const readable = scope.sourceIds ?? (scope.sourceId !== undefined ? [scope.sourceId] : null);
     if (!readable) return;
-    const readableFacts = op === 'recall' || op === 'query'
-      ? ` OR EXISTS (SELECT 1 FROM facts WHERE source_id = ANY($1::text[]) AND visibility = 'world'
-                       AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now()))`
-      : '';
-    const visible = ` AND ${quarantineFilterFragment('p')}`
-      + (await resolveExcludePrivatePages(ctx.engine, ctx.remote) ? ` AND ${remoteReadFloorSql('p')}` : '');
-    const [row] = await ctx.engine.executeRaw<{ refuse: boolean }>(
-      `SELECT CASE WHEN EXISTS (SELECT 1 FROM pages p WHERE p.source_id = ANY($1::text[]) AND p.deleted_at IS NULL${visible})${readableFacts} THEN false
-                   ELSE EXISTS (SELECT 1 FROM pages p JOIN sources s ON s.id = p.source_id
-                                 WHERE p.deleted_at IS NULL AND s.archived IS NOT TRUE AND NOT (p.source_id = ANY($1::text[]))${visible})
-              END AS refuse`,
-      [readable],
-    );
+    const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
+    if (excludePrivate && schemaVersionSeen(ctx.engine) === undefined) await recordSchemaVersionIfKnown(ctx.engine);
+    const [row] = await withEngineScope(ctx.engine, () => {
+      const readableFacts = op === 'recall' || op === 'query'
+        ? ` OR EXISTS (SELECT 1 FROM facts WHERE source_id = ANY($1::text[]) AND visibility = 'world'
+                         AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now())
+                         AND ${projectionEligibleSql('facts', 'facts', undefined)}${excludePrivate ? ` AND ${privateProvenanceFilterUnderPolicy('facts')}` : ''})`
+        : '';
+      const visible = ` AND ${quarantineFilterFragment('p')}`
+        + (excludePrivate ? ` AND ${remoteReadFloorSql('p')}` : '');
+      return ctx.engine.executeRaw<{ refuse: boolean }>(
+        `SELECT CASE WHEN EXISTS (SELECT 1 FROM pages p WHERE p.source_id = ANY($1::text[]) AND p.deleted_at IS NULL${visible})${readableFacts} THEN false
+                     ELSE EXISTS (SELECT 1 FROM pages p JOIN sources s ON s.id = p.source_id
+                                   WHERE p.deleted_at IS NULL AND s.archived IS NOT TRUE AND NOT (p.source_id = ANY($1::text[]))${visible})
+                END AS refuse`,
+        [readable],
+      );
+    });
     refuse = row?.refuse === true;
   } catch {
     return;

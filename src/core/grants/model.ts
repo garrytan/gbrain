@@ -71,7 +71,14 @@ export interface GrantValidationContext {
   retainedOperationNames?: ReadonlySet<string>;
 }
 
+type InactiveGrantSource = { id: string; status: 'missing' | 'archived' };
+export interface InactiveGrantSources {
+  write: InactiveGrantSource[];
+  read: InactiveGrantSource[];
+}
+
 export class GrantError extends Error {
+  inactiveSources?: InactiveGrantSources;
   constructor(public readonly code: 'invalid_grant' | 'grant_conflict' | 'client_not_found' | 'grant_schema_required', message: string, public readonly reasons: string[] = []) {
     super(message);
     this.name = 'GrantError';

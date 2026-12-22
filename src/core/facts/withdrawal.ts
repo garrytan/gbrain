@@ -1,8 +1,9 @@
 import type { BrainEngine } from '../engine.ts';
 import { renderFactsTable, type ParsedFact } from '../facts-fence.ts';
+import { fenceRewriteWarnings } from '../fence-shared.ts';
 import { OperationError, opError, type WithdrawnDetail } from '../ops/contract.ts';
 import { fenceOperationError } from '../fence-repair/refusal.ts';
-import { withdrawnFact, withdrawalFenceBlocks } from './withdrawal-overlay.ts';
+import { rewriteLossyFactsBlock, withdrawnFact, withdrawalFenceBlocks } from './withdrawal-overlay.ts';
 import { ambiguousFenceClaims, discoverWithdrawalTargets, withdrawalDiscoveryFailure, withdrawalMatchBatches } from './withdrawal-discovery.ts';
 import { dropPurgedFenceRows } from './purge-overlay.ts';
 import { remoteProvenanceFloorSql } from '../search/private-visibility.ts';
@@ -169,8 +170,12 @@ export async function recordFactWithdrawal(
       }
       // Wave B (spec 11): a segmented page's withdrawn rows are struck in the segment holding the fence, a new
       // generation whose flip retires only the chunks of the occurrences it rewrote.
-      const segmented = affected.length ? await tx.executeRaw<{ id: number; slug: string }>(`SELECT id,slug FROM pages
-        WHERE source_id=$1 AND slug=ANY($2::text[]) AND body_storage='segmented'`, [sourceId, affected.map(page => page.slug)]) : [];
+      const affectedRows = affected.length ? await tx.executeRaw<{ id: number; slug: string; body_storage: string | null; knowledge_revision: string | null; body_generation: number | null }>(
+        'SELECT id,slug,body_storage,knowledge_revision::text AS knowledge_revision,body_generation FROM pages WHERE source_id=$1 AND slug=ANY($2::text[])',
+        [sourceId, affected.map(page => page.slug)],
+      ) : [];
+      const priorById = new Map(affectedRows.map(r => [Number(r.id), { revision: r.knowledge_revision, bodyGeneration: r.body_generation == null ? null : Number(r.body_generation) }]));
+      const segmented = affectedRows.filter(r => r.body_storage === 'segmented');
       if (segmented.length) {
         const { rewriteLiveSegmentedFences } = await import('../page-body/segment-rewrite.ts');
         for (const page of segmented) await rewriteLiveSegmentedFences(tx, Number(page.id), fence => preserveWithdrawnFenceRows(tx, sourceId, fence, page.slug));
@@ -181,8 +186,25 @@ export async function recordFactWithdrawal(
         `UPDATE pages SET knowledge_revision=gen_random_uuid(),text_projection_revision=NULL,embedding_signature=NULL
           WHERE source_id=$1 AND slug=ANY($2::text[]) AND body_storage<>'segmented' RETURNING id,slug,knowledge_revision`, [sourceId, affected.map(page => page.slug)]) : [];
       if (inline.length) await tx.executeRaw('DELETE FROM content_chunks WHERE page_id=ANY($1::integer[])', [inline.map(page => page.id)]);
-      const pages = [...inline, ...segmented.length ? await tx.executeRaw<{ id: number; slug: string; knowledge_revision: string }>(
-        'SELECT id,slug,knowledge_revision FROM pages WHERE id=ANY($1::int[])', [segmented.map(page => page.id)]) : []];
+      const segmentedPages = segmented.length ? await tx.executeRaw<{ id: number; slug: string; knowledge_revision: string; body_generation: number | null }>(
+        'SELECT id,slug,knowledge_revision,body_generation FROM pages WHERE id=ANY($1::int[])', [segmented.map(page => page.id)]) : [];
+      const pages: Array<{ id: number; slug: string; knowledge_revision: string; body_generation?: number | null }> = [...inline, ...segmentedPages];
+      if (pages.length) {
+        const { advanceCoverageOnFactsFenceRewriteSql } = await import('../engine-sql/derived-coverage.ts');
+        const { isMissingDerivedCoverageSchemaError } = await import('./durable-coverage.ts');
+        for (const page of pages) {
+          const prior = priorById.get(Number(page.id));
+          await advanceCoverageOnFactsFenceRewriteSql(tx, {
+            pageId: Number(page.id),
+            readRevision: page.knowledge_revision,
+            bodyGeneration: page.body_generation == null ? null : Number(page.body_generation),
+            previousRevision: prior?.revision ?? null,
+            previousBodyGeneration: prior?.bodyGeneration ?? null,
+            inTransaction: true,
+            lockedPage: { id: Number(page.id), knowledgeRevision: page.knowledge_revision, deletedAt: null },
+          }).catch(err => { if (!isMissingDerivedCoverageSchemaError(err)) throw err; });
+        }
+      }
       if (opts.requestId && !opts.publication) {
         await tx.executeRaw(`INSERT INTO persistence_effects(request_id,kind,data,source_id,source_incarnation,worktree_id)
           SELECT $1::uuid,k.kind,$3::text::jsonb,s.id,s.incarnation,b.worktree_id
@@ -205,22 +227,28 @@ export async function recordFactWithdrawal(
   });
 }
 
-// Fingerprint each incoming claim once. Inside the join condition the planner
-// re-evaluates both fingerprint functions for every (claim, withdrawal) pair,
-// so a 28-row fence against 400 withdrawals spent 4 s in this query.
+// Fingerprint each incoming claim once and unpivot (fp, fp_v1) into scalar
+// fact_hash rows so Postgres joins on w.fact_hash = keys.fact_hash (Hash/Merge/
+// Index Cond) rather than an OR Join Filter over every (claim, withdrawal) pair.
 const FINGERPRINTED_CLAIMS = 'SELECT i.visibility, gbrain_fact_fingerprint(i.claim) AS fp, gbrain_fact_fingerprint_v1(i.claim) AS fp_v1';
 
 async function ambiguousFenceMatchesWithdrawal(engine: BrainEngine, sourceId: string, bodies: readonly string[], subject: string | null): Promise<boolean> {
+  const subjectClause = subject !== null ? " AND subject = ANY(ARRAY['*', $3::text])" : '';
+  const sql = `WITH incoming AS MATERIALIZED (${FINGERPRINTED_CLAIMS}
+      FROM jsonb_to_recordset($2::text::jsonb) i(claim text,visibility text)),
+    keys AS (
+      SELECT visibility, fp AS fact_hash FROM incoming
+      UNION ALL
+      SELECT visibility, fp_v1 AS fact_hash FROM incoming WHERE fp_v1 IS DISTINCT FROM fp
+    )
+    SELECT 1 FROM keys
+    JOIN (SELECT visibility, fact_hash FROM fact_withdrawals WHERE source_id=$1${subjectClause}
+      UNION ALL SELECT visibility, fact_hash FROM fact_purges WHERE source_id=$1${subjectClause}) w
+      ON w.fact_hash = keys.fact_hash
+      AND (keys.visibility IS NULL OR w.visibility = keys.visibility) LIMIT 1`;
   for (const batch of withdrawalMatchBatches(bodies.flatMap(ambiguousFenceClaims))) {
-    const rows = await engine.executeRaw(`WITH incoming AS MATERIALIZED (${FINGERPRINTED_CLAIMS}
-      FROM jsonb_to_recordset($2::text::jsonb) i(claim text,visibility text))
-    SELECT 1 FROM incoming
-    JOIN (SELECT source_id,visibility,subject,fact_hash FROM fact_withdrawals WHERE source_id=$1
-      UNION ALL SELECT source_id,visibility,subject,fact_hash FROM fact_purges WHERE source_id=$1) w
-      ON w.source_id=$1 AND w.fact_hash IN (incoming.fp,incoming.fp_v1)
-      AND (incoming.visibility IS NULL OR w.visibility=incoming.visibility)
-      AND ($3::text IS NULL OR w.subject = '*' OR w.subject = $3::text) LIMIT 1`,
-    [sourceId, JSON.stringify(batch), subject]);
+    const params = subject !== null ? [sourceId, JSON.stringify(batch), subject] : [sourceId, JSON.stringify(batch)];
+    const rows = await engine.executeRaw(sql, params);
     if (rows.length) return true;
   }
   return false;
@@ -228,17 +256,21 @@ async function ambiguousFenceMatchesWithdrawal(engine: BrainEngine, sourceId: st
 
 async function withdrawalDates(engine: BrainEngine, sourceId: string, facts: readonly ParsedFact[], subject: string | null): Promise<Map<number,string>> {
   const dates = new Map<number, string>();
+  const subjectClause = subject !== null ? " AND w.subject = ANY(ARRAY['*', $3::text])" : '';
+  const sql = `WITH incoming AS MATERIALIZED (${FINGERPRINTED_CLAIMS}, i.row_num
+      FROM jsonb_to_recordset($2::text::jsonb) AS i(row_num integer,claim text,visibility text)),
+    keys AS (
+      SELECT row_num, visibility, fp AS fact_hash FROM incoming
+      UNION ALL
+      SELECT row_num, visibility, fp_v1 AS fact_hash FROM incoming WHERE fp_v1 IS DISTINCT FROM fp
+    )
+    SELECT keys.row_num, min(w.withdrawn_at)::text AS withdrawn_at FROM keys
+    JOIN fact_withdrawals w ON w.source_id=$1 AND w.visibility=keys.visibility
+      AND w.fact_hash=keys.fact_hash${subjectClause}
+    GROUP BY keys.row_num`;
   for (const batch of withdrawalMatchBatches(facts.map(f => ({ row_num: f.rowNum, claim: f.claim, visibility: f.visibility })))) {
-    const rows = await engine.executeRaw<{ row_num: number; withdrawn_at: string }>(
-      `WITH incoming AS MATERIALIZED (${FINGERPRINTED_CLAIMS}, i.row_num
-        FROM jsonb_to_recordset($2::text::jsonb) AS i(row_num integer,claim text,visibility text))
-      SELECT incoming.row_num, min(w.withdrawn_at)::text AS withdrawn_at FROM incoming
-      JOIN fact_withdrawals w ON w.source_id=$1 AND w.visibility=incoming.visibility
-        AND w.fact_hash IN (incoming.fp,incoming.fp_v1)
-        AND ($3::text IS NULL OR w.subject = '*' OR w.subject = $3::text)
-      GROUP BY incoming.row_num`,
-      [sourceId, JSON.stringify(batch), subject],
-    );
+    const params = subject !== null ? [sourceId, JSON.stringify(batch), subject] : [sourceId, JSON.stringify(batch)];
+    const rows = await engine.executeRaw<{ row_num: number; withdrawn_at: string }>(sql, params);
     for (const row of rows) dates.set(row.row_num, new Date(row.withdrawn_at).toISOString().slice(0,10));
   }
   return dates;
@@ -258,11 +290,18 @@ export async function preserveWithdrawnFenceRows(engine: BrainEngine, sourceId: 
     if (block.parsed.warnings.length) continue;
     const dates = await withdrawalDates(engine, sourceId, block.parsed.facts, subject ?? null);
     if (!dates.size) continue;
+    const strikeRows = new Map<number, ParsedFact>();
     const facts = block.parsed.facts.map(f => {
       const date = dates.get(f.rowNum);
-      return date ? withdrawnFact(f, date) : f;
+      if (!date) return f;
+      const next = withdrawnFact(f, date);
+      strikeRows.set(f.rowNum, next);
+      return next;
     });
-    body = body.slice(0, block.start) + renderFactsTable(facts) + body.slice(block.end);
+    const replacement = fenceRewriteWarnings(block.parsed).length
+      ? rewriteLossyFactsBlock(body.slice(block.start, block.end), new Set(), strikeRows)
+      : renderFactsTable(facts);
+    body = body.slice(0, block.start) + replacement + body.slice(block.end);
   }
   return body;
 }

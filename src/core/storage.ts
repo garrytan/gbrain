@@ -16,13 +16,19 @@ export interface StorageObjectMeta {
   lastModifiedMs?: number;
 }
 
+export interface UploadFileOptions {
+  /** Refuse to overwrite an existing object (fails closed with StorageAlreadyExistsError). */
+  exclusive?: boolean;
+}
+
 export interface StorageBackend {
   upload(path: string, data: Buffer, mime?: string): Promise<void>;
   /**
    * Upload a file from disk with memory bounded independently of its size (#7427). With `sha256`, bytes that differ
    * from it are refused before anything is published, so a stored object is never replaced by them.
+   * With `opts.exclusive`, fails closed with `StorageAlreadyExistsError` instead of overwriting an existing key.
    */
-  uploadFile(path: string, filePath: string, mime?: string, sha256?: string): Promise<void>;
+  uploadFile(path: string, filePath: string, mime?: string, sha256?: string, opts?: UploadFileOptions): Promise<void>;
   /**
    * Create a new object only if `path` does not already exist; fails with `StorageAlreadyExistsError`
    * (`code: 'storage_already_exists'`) when the destination already exists or a concurrent writer won.
@@ -335,7 +341,7 @@ export function prefixedStorage(backend: StorageBackend, prefix: string | undefi
   };
   return {
     upload: async (path, data, mime) => backend.upload(key(path), data, mime),
-    uploadFile: async (path, filePath, mime, sha256) => backend.uploadFile(key(path), filePath, mime, sha256),
+    uploadFile: async (path, filePath, mime, sha256, opts) => backend.uploadFile(key(path), filePath, mime, sha256, opts),
     ...(backend.uploadExclusive
       ? {
           uploadExclusive: async (path: string, data: Buffer | Uint8Array, contentType?: string) =>
@@ -378,8 +384,15 @@ export async function hashStoredObject(storage: StorageBackend, path: string): P
 }
 
 /** Upload a file under the hash the caller recorded; a file that changed since then is refused before it is published. */
-export async function uploadUnchangedFile(storage: StorageBackend, path: string, filePath: string, sha256: string, mime?: string): Promise<void> {
-  await storage.uploadFile(path, filePath, mime, sha256);
+export async function uploadUnchangedFile(
+  storage: StorageBackend,
+  path: string,
+  filePath: string,
+  sha256: string,
+  mime?: string,
+  opts?: UploadFileOptions,
+): Promise<void> {
+  await storage.uploadFile(path, filePath, mime, sha256, opts);
 }
 
 export function fileChangedDuringUpload(filePath: string): Error {

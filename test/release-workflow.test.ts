@@ -170,8 +170,8 @@ describe('release.yml ↔ binary-self-update asset contract', () => {
     expect(WORKFLOW).not.toMatch(/git push[^\n]*TEMPLATE_REPO_PAT/);
     // Credential travels out-of-band via a one-shot askpass reading env.
     expect(WORKFLOW).toContain('GIT_ASKPASS="$ASKPASS" GIT_TERMINAL_PROMPT=0');
-    // Force-push semantics preserved (history-less template publish).
-    expect(WORKFLOW).toMatch(/git push --force "https:\/\/github\.com\/\$\{TEMPLATE_REPO\}\.git" HEAD:main/);
+    // Conditional lease push semantics preserved (history-less template publish, no unconditional --force).
+    expect(WORKFLOW).toMatch(/git push --force-with-lease="\$LEASE_ARG" "https:\/\/github\.com\/\$\{TEMPLATE_REPO\}\.git" HEAD:main/);
   });
 });
 

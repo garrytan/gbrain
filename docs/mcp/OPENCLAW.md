@@ -326,14 +326,27 @@ When OpenClaw should keep a stdio entry, install gbrain on the OpenClaw
 machine as a thin client of the brain host and register its `gbrain serve`,
 which relays every call to the host with that client's grant (it opens no
 local database). On the brain host, `gbrain agent register` with
-`--harness openclaw` prints these lines with your client filled in; run them
-on the OpenClaw machine:
+`--harness openclaw` prints the `init` and `openclaw mcp add` lines with your
+client filled in. To keep the secret out of command-line arguments and shell
+history on a shared host, store `GBRAIN_REMOTE_CLIENT_SECRET=<client_secret>`
+(plain `KEY=VALUE`, no `export` prefix) in `chmod 600 ~/.gbrain/.env` (or
+`$GBRAIN_HOME/.gbrain/.env`) and omit `--oauth-client-secret` when running
+them on the OpenClaw machine:
 
 ```bash
 gbrain init --mcp-only --issuer-url https://<brain-host> --mcp-url https://<brain-host>/mcp \
-  --oauth-client-id <client_id> --oauth-client-secret <client_secret>
+  --oauth-client-id <client_id>
 openclaw mcp add gbrain --command "$(command -v gbrain)" --arg serve --arg --surface --arg full
 ```
+
+`gbrain agent register --harness openclaw` prints the `--oauth-client-secret`
+flag form (which writes `oauth_client_secret` to `0600` `config.json`). When
+you supply `GBRAIN_REMOTE_CLIENT_SECRET` instead, `init --mcp-only` does not
+save it to `config.json` or write `.env`, so keep it in `chmod 600`
+`~/.gbrain/.env` (`$GBRAIN_HOME/.gbrain/.env`) or in the persistent MCP server
+environment passed to `gbrain serve` (for example via `--env` on
+`openclaw mcp add`), not just the one-time registration shell (see
+[Storing the OAuth secret](../architecture/topologies.md#storing-the-oauth-secret)).
 
 If gbrain's bundle plugin is installed there, it already registers gbrain:
 run only the `init` line. To keep this client apart from another gbrain on

@@ -142,7 +142,7 @@ function axis(d: number): Float32Array {
         get(target, key) {
           if (key !== 'unsafe') return Reflect.get(target, key);
           return (sql: string, params: unknown[]) => {
-            if (sql.includes('WITH hnsw_candidates') || sql.includes('WITH ann AS MATERIALIZED') || sql.includes('WITH scope_scan AS MATERIALIZED')) statements.push({ sql, params: [...params] });
+            if (sql.includes('WITH hnsw_candidates') || sql.includes('WITH ann AS ') || sql.includes('WITH scope_scan AS MATERIALIZED')) statements.push({ sql, params: [...params] });
             return target.unsafe(sql, params);
           };
         },
@@ -434,7 +434,7 @@ function axis(d: number): Float32Array {
     const [explained, searched] = statements.slice(start);
     expect(explained.sql).toBe(`EXPLAIN (FORMAT JSON) ${stmt.scopeScanSql}`);
     expect(searched.sql).toBe(stmt.scopeScanSql!);
-    expect(statements.slice(start).some(entry => entry.sql.includes('WITH ann AS MATERIALIZED'))).toBe(false);
+    expect(statements.slice(start).some(entry => entry.sql.includes('WITH ann AS '))).toBe(false);
     expect(JSON.stringify(plan)).toContain('"Index Name":"idx_chunks_page"');
     expect(scans(plan)).not.toMatch(/Seq Scan[^>]*content_chunks/);
     expect(hits).toHaveLength(10);

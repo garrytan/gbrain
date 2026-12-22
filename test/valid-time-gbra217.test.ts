@@ -102,6 +102,7 @@ describe('valid-time normaliser and verdict (pure)', () => {
     const orig = process.stderr.write.bind(process.stderr);
     (process.stderr as { write: unknown }).write = (s: string) => { writes.push(String(s)); return true; };
     try {
+      // expiry-clock-ok: pure formatGetPage rendering fixture, never compared to wall clock
       const expired = { slug: 's', valid_time: { as_of: '2027-02-01', status: 'not_in_force', chosen_version_id: null, chosen_is_current: true, valid_from: '2026-07-01', valid_until: '2027-01-01', history: 'retained', uncertain: false, why: null },
         last_in_force: { compiled_truth: 'Expired text.' } };
       expect(formatGetPage(expired)).toBe('status: not_in_force\nwhy: none\n');

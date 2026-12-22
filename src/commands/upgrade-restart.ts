@@ -18,6 +18,8 @@ import type { Action } from '../core/agent-output.ts';
 import { writeCliError } from '../cli/cli-error.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { SERVE_LAUNCHD_LABEL, SERVE_SYSTEMD_UNIT, serveServiceRestartArgv, serveServiceRunsWrapper } from '../core/serve-service.ts';
+import { detectRuntimeInstallMethod } from '../core/macos-removable-volume.ts';
+import { checkUpgradeMacOsRemovableVolumeRisk } from './macos-removable-volume-host.ts';
 import { autopilotLockPath, resolveAutopilotJob } from '../core/autopilot-paths.ts';
 import { cronLineBelongsToBrain, plistPath, scriptWrapperPath, systemdUnitPath } from './autopilot/jobs.ts';
 import { readSupervisorBuild, readSupervisorPid } from '../core/minions/supervisor-pid.ts';
@@ -230,10 +232,18 @@ async function hostSources(withHeartbeats = true): Promise<{ sources: ProcessSou
       const hostId = localHostIdentity().id;
       heartbeats = async () => (await listHostConsumers(engine, hostId)).filter(row => row.liveness === 'live' && !row.self)
         .map(row => ({ pid: row.pid, kind: row.kind, version: row.version || null }));
+      const macRisk = await checkUpgradeMacOsRemovableVolumeRisk(detectRuntimeInstallMethod(), { engine }).catch(() => null);
+      if (macRisk) notes.push(macRisk.message);
       close = () => engine.disconnect();
     } catch (error) {
       notes.push(`The consumer heartbeat rows could not be read (${(error as Error).message}); builds come from the PID file, the worker registry and process start times.`);
     }
+  } else {
+    const macRisk = await checkUpgradeMacOsRemovableVolumeRisk(
+      detectRuntimeInstallMethod(),
+      withHeartbeats ? undefined : { engine: null },
+    ).catch(() => null);
+    if (macRisk) notes.push(macRisk.message);
   }
   const { resolveExistingSupervisorPidFile } = await import('../core/minions/supervisor.ts');
   const activePidFile = resolveExistingSupervisorPidFile();
