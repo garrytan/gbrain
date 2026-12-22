@@ -162,7 +162,7 @@ export interface TagFields {
 export interface Promotion extends TagFields { recordCreated: boolean; knownBad: string[] }
 
 /** The evidence record clients read (src/core/stable-channel.ts parseStableRecord); generation 1: soak evidence. */
-export function renderRecord(f: TagFields, knownBad: readonly string[], notPromotable: readonly NotPromotable[] = []): string {
+export function renderRecord(f: TagFields, knownBad: readonly string[], notPromotable: readonly NotPromotable[] = [], historyGap = false): string {
   return JSON.stringify({
     schema: 1,
     channel: 'stable',
@@ -180,6 +180,7 @@ export function renderRecord(f: TagFields, knownBad: readonly string[], notPromo
     reason: f.reason.trim().replace(/\s+/g, ' '),
     known_bad: [...knownBad],
     not_promotable: notPromotable.map(e => ({ version: e.version, reason: e.reason, fixed_in: e.fixed_in })),
+    ...(historyGap ? { history_gap: true } : {}),
   }, null, 2) + '\n';
 }
 
@@ -414,15 +415,22 @@ export async function readPriorRecord(deps: PromoteDeps): Promise<PriorRecord | 
 export const MIN_HOURS_BETWEEN_PROMOTIONS = 23;
 
 /**
- * Refuse when the newest stable record is not the move the stable tag's message records. Every promotion writes both in one
- * push, so they differ only when stable-record was restored from an outdated copy, stable was moved by hand or a promotion
- * landed after stable was read, and the record's history and withdrawals cannot be trusted. A record without a version and
- * time, and a tag without a message, are left to the caller's own checks.
+ * Why the newest stable record is not the move the stable tag's message records, or null when they agree. Every promotion
+ * writes both in one push, so they differ only when stable-record was restored from an outdated copy, stable was moved by
+ * hand or a promotion landed after stable was read. The record's history and withdrawals cannot be trusted then.
  */
+export async function recordMismatch(deps: PromoteDeps, record: Pick<PriorRecord, 'version' | 'promotedAt'>, stable: string): Promise<string | null> {
+  const tag = await deps.git(['for-each-ref', '--format=%(contents)', STABLE_REF]);
+  if (tag.code !== 0) return `The stable tag's message could not be read (git: ${tag.stderr.trim() || `exit ${tag.code}`}), so the newest record on stable-record cannot be checked against it.`;
+  const tagged = /^promoted_at: (\S+)$/m.exec(tag.stdout)?.[1];
+  if (record.version === stable && (!tagged || tagged === record.promotedAt)) return null;
+  return `The newest record on stable-record is ${record.version ? `v${record.version}` : 'for an unreadable version'} at ${record.promotedAt ?? 'an unreadable time'}, but the stable tag is v${stable}${tagged ? ` at ${tagged}` : ''}, so the two disagree and the time since stable last moved is unknown. If a promotion just landed, re-run this workflow. If the branch was restored from an outdated copy, push its last commit, which the repository's Activity page names: git push origin <commit>:${RECORD_BRANCH_REF}${record.version === stable ? '' : `. If that commit is lost, promote v${stable} again on its own soak run, which writes its record`} (${DOCS}).`;
+}
+
+/** Refuse a check or a forward move on a record that recordMismatch rejects. */
 export async function checkRecordIsCurrent(deps: PromoteDeps, record: Pick<PriorRecord, 'version' | 'promotedAt'>, stable: string): Promise<void> {
-  const tagged = /^promoted_at: (\S+)$/m.exec((await deps.git(['for-each-ref', '--format=%(contents)', STABLE_REF])).stdout)?.[1];
-  if (!record.version || !record.promotedAt || (record.version === stable && (!tagged || tagged === record.promotedAt))) return;
-  throw new Refusal(`The newest record on stable-record is v${record.version} at ${record.promotedAt}, but the stable tag is v${stable}${tagged ? ` at ${tagged}` : ''}, so the two disagree and the time since stable last moved is unknown. If a promotion just landed, re-run this workflow. If the branch was restored from an outdated copy, push its last commit, which the repository's Activity page names: git push origin <commit>:${RECORD_BRANCH_REF}${record.version === stable ? '' : `. If that commit is lost, promote v${stable} again on its own soak run, which writes its record`} (${DOCS}). A rollback is not limited.`);
+  const why = await recordMismatch(deps, record, stable);
+  if (why) throw new Refusal(`${why} A rollback is not limited.`);
 }
 
 export interface PromotionLimit { version: string; at: string; opens: string }
@@ -432,10 +440,10 @@ export interface PromotionLimit { version: string; at: string; opens: string }
  * MIN_HOURS_BETWEEN_PROMOTIONS after that move and the start of the next UTC day after it. Every move commits its
  * own stable.json, so the history behind `record` (what readPriorRecord returned) shows them all, newest first: a rollback
  * hides neither the promotion before it nor a restore. A move to an older release never counts; rollback=true on a newer one
- * does. A rollback whose parent record is not the release it moved off has lost the promotion before it, so its own time
- * counts instead. Refuses instead of guessing when `stable` exists but its record branch is missing, was not fetched or is
- * not current (checkRecordIsCurrent), and on a record without a readable version and promoted_at. Before the first stable
- * release there is nothing to wait for.
+ * does. A rollback that starts the history, or was written on a record that disagreed with the tag (`history_gap`), has lost
+ * the promotion before it, so its own time counts instead. Refuses instead of guessing when `stable` exists but its record
+ * branch is missing, was not fetched or is not current (checkRecordIsCurrent), and on a record without a readable version
+ * and promoted_at. Before the first stable release there is nothing to wait for.
  */
 export async function promotionLimit(deps: PromoteDeps, record: Pick<PriorRecord, 'commit' | 'fetched' | 'version' | 'promotedAt'> | null, stable: string | null, now: Date): Promise<PromotionLimit | null> {
   if (stable !== null && !record?.fetched) throw new Refusal(`The stable-record branch could not be fetched although stable is v${stable}, so the time since stable last moved is unknown. If GitHub did not answer, re-run this workflow. If the branch is missing, restore its last commit, which the repository's Activity page names (origin/stable-record in a clone may be out of date): git push origin <commit>:${RECORD_BRANCH_REF} (${DOCS}). A rollback is not limited.`);
@@ -447,27 +455,31 @@ export async function promotionLimit(deps: PromoteDeps, record: Pick<PriorRecord
 
 async function lastForwardMove(deps: PromoteDeps, head: string, now: Date): Promise<PromotionLimit | null> {
   let first: PromotionLimit | null = null;
-  let undid: { previous: unknown; at: string } | null = null;
   for (const commit of (await gitOut(deps, ['rev-list', '--first-parent', head], 'Could not list the stable record history; re-run this workflow.')).split('\n')) {
-    let r: { version?: unknown; previous?: unknown; rollback?: unknown; promoted_at?: unknown } = {};
+    let r: { version?: unknown; previous?: unknown; rollback?: unknown; promoted_at?: unknown; history_gap?: unknown } = {};
     try { r = JSON.parse((await deps.git(['show', `${commit}:${RECORD_FILE}`])).stdout); } catch { /* refused below */ }
     const at = typeof r.promoted_at === 'string' && /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/.test(r.promoted_at) ? r.promoted_at : '';
     const ms = Date.parse(at);
     if (typeof r.version !== 'string' || !VERSION_RE.test(r.version) || !Number.isFinite(ms)) throw new Refusal(`The stable record ${commit}:${RECORD_FILE} has no readable version and promoted_at, so the time since stable last moved is unknown; repair the stable-record branch by hand (${DOCS}).`);
-    if (undid && r.version !== undid.previous && at !== undid.at) return first;
     const opens = Math.max(ms + MIN_HOURS_BETWEEN_PROMOTIONS * 3_600_000, new Date(ms).setUTCHours(24, 0, 0, 0));
     if (now.getTime() >= opens) return null;
     first = { version: r.version, at, opens: new Date(opens).toISOString().replace('.000Z', 'Z') };
     const back = r.rollback === true && typeof r.previous === 'string' && VERSION_RE.test(r.previous) && compareVersions(r.version, r.previous) < 0;
-    if (!back) return first;
-    undid = { previous: r.previous, at };
+    if (!back || r.history_gap === true) return first;
   }
   return first;
 }
 
+/** Whether the record about to be written lands on one that disagrees with the stable tag; warns that its withdrawals may be incomplete. */
+async function onOutdatedRecord(deps: PromoteDeps, prior: PriorRecord | null, stable: string | null): Promise<boolean> {
+  const why = prior && stable !== null ? await recordMismatch(deps, prior, stable) : null;
+  if (why) deps.log(`::warning::${why} This run writes on top of that record and carries its known_bad and not_promotable lists forward; pass any withdrawal it is missing.`);
+  return why !== null;
+}
+
 /** Commit stable.json for `fields` on top of the previous record commit (none before the first record). */
-async function commitRecord(deps: PromoteDeps, fields: TagFields, knownBad: string[], notPromotable: NotPromotable[], parent: string | null): Promise<string> {
-  const record = renderRecord(fields, knownBad, notPromotable);
+async function commitRecord(deps: PromoteDeps, fields: TagFields, knownBad: string[], notPromotable: NotPromotable[], parent: string | null, historyGap: boolean): Promise<string> {
+  const record = renderRecord(fields, knownBad, notPromotable, historyGap);
   const bytes = Buffer.byteLength(record);
   if (bytes > STABLE_RECORD_MAX_BYTES) throw new Refusal(`stable.json would be ${bytes} bytes, over the ${STABLE_RECORD_MAX_BYTES} clients accept, so nothing was pushed; shorten the not_promotable reasons or take old entries off with not_promotable_remove.`);
   const blob = await gitOut(deps, ['hash-object', '-w', '--stdin'], 'Could not write the stable record blob; re-run this workflow.', record);
@@ -502,7 +514,7 @@ async function recordCurrentStable(deps: PromoteDeps, inputs: PromoteInputs, rel
     throw new Refusal(`${already}, and stable.json on stable-record records it, so there is nothing to promote.`);
   }
   deps.log(`[promote-stable] ${already}; writing its stable.json from the stable tag's message (${prior ? `the record named v${prior.version ?? 'nothing'}` : 'no record was published'}).`);
-  const recordCommit = await commitRecord(deps, tagged, knownBad, notPromotable, prior?.commit ?? null);
+  const recordCommit = await commitRecord(deps, tagged, knownBad, notPromotable, prior?.commit ?? null, await onOutdatedRecord(deps, prior, version));
   await gitOut(deps, ['push', '--atomic', `--force-with-lease=${STABLE_REF}:${current.tagObject}`, `--force-with-lease=${RECORD_BRANCH_REF}:${prior?.commit ?? ''}`, 'origin',
     `${STABLE_REF}:${STABLE_REF}`, `${recordCommit}:${RECORD_BRANCH_REF}`],
     'Writing the stable record failed and nothing changed on the remote (stable or the record may have moved since this run read them); re-run this workflow, which re-reads both.');
@@ -593,7 +605,7 @@ export async function promote(deps: PromoteDeps, inputs: PromoteInputs): Promise
   // stable before, is exempt; those need rollback=true.
   const limit = wasStableOrOlder ? null : await promotionLimit(deps, prior, current?.version ?? null, now);
   if (limit) throw new Refusal(`stable moved to v${limit.version} at ${limit.at} and moves forward at most once per UTC day, at least ${MIN_HOURS_BETWEEN_PROMOTIONS} hours apart, whatever the fix; promote v${version} at or after ${limit.opens}. A rollback is not limited.`);
-  const recordCommit = await commitRecord(deps, fields, knownBad, notPromotable, priorRecordCommit);
+  const recordCommit = await commitRecord(deps, fields, knownBad, notPromotable, priorRecordCommit, await onOutdatedRecord(deps, prior, current?.version ?? null));
 
   if (!recordExists) {
     await gitOut(deps, ['tag', '-a', '--cleanup=verbatim', '-m', message, `stable-v${version}`, commit], `Could not create the tag stable-v${version}; re-run this workflow.`);

@@ -554,25 +554,29 @@ describe('daily: the upgrade matrix gates stable (stability plan 3a)', () => {
     expect(dry.posts).toEqual([]);
   });
 
-  test('a red or unfinished matrix on the newest release falls back to the newest older release that passes every rule', async () => {
+  test('a red matrix on the newest release falls back to the newest older release that passes every rule; an unfinished or missing one is waited for', async () => {
     const red4 = redFrom(704, 4, [OLD_UPDATER]);
-    const active4 = { ...matrixRun(800, 4, RELEASES), status: 'in_progress', conclusion: null, receipt: null };
+    const active = { ...matrixRun(800, 4, RELEASES), status: 'in_progress', conclusion: null, receipt: null };
     const green = (c: number) => matrixRun(MATRIX_ID + c, c, RELEASES);
     const soaks = [soak(9, 4), soak(8, 3), soak(7, 2)];
-    for (const newest of [red4, active4]) {
-      const w = world(base({ stable: old, runs: soaks, matrix: [newest, green(3), green(2)] }));
-      expect(await daily(w.deps)).toMatchObject({ action: 'promoted', promotion: { version: '1.0.3', previous: '1.0.1' } });
-      expect(w.posts).toEqual([]);
-      const dry = world(base({ stable: old, runs: soaks, matrix: [newest, green(3), green(2)], dryRun: true }));
-      expect(await daily(dry.deps)).toMatchObject({ action: 'dry_run', would: expect.stringContaining('promote v1.0.3') });
-      expect([...dry.pushes, ...dry.posts]).toEqual([]);
+    const run = async (matrix: World['matrix'], over: Partial<World> = {}) => { const w = world(base({ stable: old, runs: soaks, matrix, ...over })); return { w, r: await daily(w.deps) }; };
+    const fell = await run([red4, green(3), green(2)]);
+    expect(fell.r).toMatchObject({ action: 'promoted', promotion: { version: '1.0.3', previous: '1.0.1' } });
+    expect(fell.w.posts).toEqual([]);
+    expect(fell.w.logs.filter(l => l.startsWith('::warning::')).join()).toContain('v1.0.4 is skipped');
+    const dry = await run([red4, green(3), green(2)], { dryRun: true });
+    expect(dry.r).toMatchObject({ action: 'dry_run', would: expect.stringContaining('promote v1.0.3') });
+    expect([...dry.w.pushes, ...dry.w.posts]).toEqual([]);
+    expect((await run([red4, redFrom(703, 3, [OLD_UPDATER]), green(2)])).r).toMatchObject({ action: 'promoted', promotion: { version: '1.0.2' } });
+    const waits = await run([active, green(3)]);
+    expect(waits.r).toMatchObject({ action: 'waiting', version: '1.0.4' });
+    expect([...waits.w.pushes, ...waits.w.posts]).toEqual([]);
+    for (const [matrix, version] of [[[green(3)], '1.0.4'], [[red4], '1.0.3']] as const) {
+      const none = await run([...matrix]);
+      expect(none.r).toMatchObject({ action: 'matrix_dispatched', version });
+      expect(none.w.posts.map(p => p.body)).toEqual([{ ref: 'master', inputs: { candidate: `v${version}` } }]);
+      expect(none.w.pushes).toEqual([]);
     }
-    const missing = world(base({ stable: old, runs: soaks, matrix: [green(3)] }));
-    expect(await daily(missing.deps)).toMatchObject({ action: 'promoted', promotion: { version: '1.0.3' } });
-    expect(missing.posts).toEqual([{ path: `repos/${REPO}/actions/workflows/upgrade-matrix.yml/dispatches`, body: { ref: 'master', inputs: { candidate: 'v1.0.4' } } }]);
-    const redToo = world(base({ stable: old, runs: soaks, matrix: [red4, redFrom(703, 3, [OLD_UPDATER]), green(2)] }));
-    expect(await daily(redToo.deps)).toMatchObject({ action: 'promoted', promotion: { version: '1.0.2' } });
-    expect(redToo.logs.filter(l => l.startsWith('::warning::')).join('\n')).toMatch(/v1\.0\.4|704/);
   });
 
   test('the fallback keeps every rule: soak, canary, not_promotable, the important fix, the daily limit, the off switch and never backwards', async () => {
@@ -588,7 +592,6 @@ describe('daily: the upgrade matrix gates stable (stability plan 3a)', () => {
       { runs: both, canary: { '1.0.3': [] } },
       { runs: both, published: bads },
       { runs: both, matrix: [red4, redFrom(703, 3, [OLD_UPDATER])] },
-      { runs: both, matrix: [red4] },
       { runs: both, stable: { version: '1.0.1', commit: 1, message: stableMessage('1.0.1', '2026-11-08T05:17:00Z') }, importantPrs: [{ number: 40, merge: 4 }] },
       { runs: [...both, soak(7, 1)], stable: { version: '1.0.3', commit: 3, message: stableMessage('1.0.3', '2026-11-01T05:17:00Z') } },
     ];
@@ -720,10 +723,10 @@ describe('daily: stable.json backfill (GBRA-346)', () => {
   });
 
   test('a record that disagrees with the stable tag stops the check, which writes, promotes and dispatches nothing', async () => {
-    for (const [version, commit, promoted_at] of [['1.0.0', 0, '2026-11-01T05:17:00Z'], ['1.0.1', 1, '2026-11-01T05:17:00Z']] as const) {
+    for (const [version, commit, promoted_at] of [['1.0.0', 0, '2026-11-01T05:17:00Z'], ['1.0.1', 1, '2026-11-01T05:17:00Z'], ['1.0.0', 0, undefined], ['1.0.1', 1, undefined]] as const) {
       for (const dryRun of [false, true]) {
         const w = world(unrecorded({ dryRun, published: JSON.stringify({ schema: 1, version, commit: sha(commit), promoted_at, known_bad: ['0.9.0'] }), importantPrs: [{ number: 30, merge: 3 }], runs: [soak(7, 1), soak(9, 3)] }));
-        await expect(daily(w.deps)).rejects.toThrow(new RegExp(`newest record on stable-record is v${version.replaceAll('.', '\\.')} at ${promoted_at}, but the stable tag is v1\\.0\\.1 at 2026-11-08T05:17:00Z`));
+        await expect(daily(w.deps)).rejects.toThrow(new RegExp(`newest record on stable-record is v${version.replaceAll('.', '\\.')} at ${promoted_at ?? 'an unreadable time'}, but the stable tag is v1\\.0\\.1 at 2026-11-08T05:17:00Z`));
         expect([...w.pushes, ...w.posts]).toEqual([]);
       }
     }

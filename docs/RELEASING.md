@@ -1089,10 +1089,10 @@ and keeps stable between one day and one week behind what matters:
   is active, and a later run promotes; when it dispatches a soak on the
   newest release it dispatches the matrix on that release too. A red or
   foreign run raises a warning and is never re-dispatched by the
-  schedule: a maintainer fixes the break or promotes by hand. While the newest
-  soaked release has a red, foreign, missing or unfinished run, the check promotes the
-  newest older release that passes every rule on this page instead, including the
-  important fix it must contain. When none does, stable holds or waits as before.
+  schedule: a maintainer fixes the break or promotes by hand. The check then moves on
+  to the next older release, which must pass every rule on this page, including the
+  important fix it must contain, and holds stable when none does. A missing or unfinished
+  run is waited for, because promoting an older release first would use up the day's move.
 - **Install canary last.** The candidate also needs the install canary's pass
   on its release commit, checked as under "Install canary" above and again by
   `promote()`, and recorded as `install_canary`. A release the canary failed is
@@ -1143,8 +1143,10 @@ and keeps stable between one day and one week behind what matters:
   refused; a rollback to an older release still works. The usual cause is a `stable-record`
   restored from an outdated copy: push its last commit as above. If that commit is lost and
   the two name different versions, promote the current stable again with the soak run its tag
-  names, and pass any lost `withdraw` and `not_promotable` entries, because that writes a new
-  record on top of the outdated one.
+  names. That, like a rollback, writes a new record on top of the outdated one with
+  `history_gap: true`, and the run warns: pass any `withdraw` and `not_promotable` entries the
+  outdated copy lacks. A rollback written that way starts the once-a-day limit from its own
+  time, because the promotion before it is unknown.
 - **Who.** A schedule event runs only the workflow file as merged on the
   default branch, so a scheduled run promotes by rule without a maintainer. A
   manual dispatch defaults to `dry_run` (report only); `dry_run=false` needs an
