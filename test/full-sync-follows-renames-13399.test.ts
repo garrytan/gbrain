@@ -32,7 +32,7 @@ for (const kind of testBackends()) describe(`full sync follows renames (${kind})
   const file = (path: string) => join(root, base, path);
   const mv = (from: string, to: string) => git('mv', join(base, from), join(base, to));
   const sync = (extra: Partial<SyncOpts> = {}) => withEnv({ GBRAIN_HOME: home, GBRAIN_SYNC_FAILURES_DIR: home }, () =>
-    performSync(engine, { sourceId: source, noPull: true, noEmbed: true, noExtract: true, ...extra }));
+    performSync(engine, { sourceId: source, noPull: true, noEmbed: true, noExtract: true, concurrency: 1, ...extra }));
   const purge = () => withEnv({ GBRAIN_HOME: home }, () => purgeDeletedPagesForCycle(engine, 0));
   const holds = async () => ((await readGitSourceHolds(engine, { sourceIds: [source] }))[0]?.holds ?? []).map(hold => [hold.path, hold.code]);
   const page = async (id: number) => (await engine.executeRaw<Record<string, unknown>>(`SELECT slug, source_path AS path, deleted_at IS NULL AS live,
