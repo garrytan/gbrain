@@ -514,7 +514,8 @@ async function writeClusterTake(tx: BrainEngine, page: { id: number; source_id: 
   const [existing] = await promotedTake(tx, page.id, takeRow.claim, ' FOR UPDATE');
   // A take removed since the lookup is promoted again by the next run, through the write gate this one skipped.
   if (known && !existing) return nothing;
-  const open = await tx.executeRaw(`SELECT 1 FROM facts WHERE id = ANY($1::bigint[]) AND source_id = $2 AND entity_slug = $3 AND consolidated_at IS NULL AND expired_at IS NULL FOR UPDATE`,
+  const open = await tx.executeRaw(`SELECT 1 FROM facts WHERE id = ANY($1::bigint[]) AND source_id = $2 AND entity_slug = $3 AND consolidated_at IS NULL AND expired_at IS NULL
+      AND (valid_until IS NULL OR valid_until > now()) ORDER BY id FOR UPDATE`,
     [cluster.map(f => f.id), bucket.source_id, bucket.entity_slug]);
   if (open.length < cluster.length) return nothing;
   takeRow.row_num = at.next;

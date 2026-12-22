@@ -167,6 +167,8 @@ export async function movePageIdReferences(
     [`UPDATE timeline_entries SET page_id = $2 WHERE page_id = $1`, [fromPageId, toPageId]],
     [`DELETE FROM timeline_entries s WHERE s.event_page_id = $1 AND EXISTS (SELECT 1 FROM timeline_entries o WHERE o.event_page_id = $2 AND o.date = s.date)`, [fromPageId, toPageId]],
     [`UPDATE timeline_entries SET event_page_id = $2 WHERE event_page_id = $1`, [fromPageId, toPageId]],
+    // #13212: the versions that move here never held the surviving page's takes; takesFenceHeld reads only versions newer than a take's last write.
+    [`UPDATE takes SET updated_at = clock_timestamp() WHERE page_id = $2 AND EXISTS (SELECT 1 FROM page_versions WHERE page_id = $1)`, [fromPageId, toPageId]],
     [`UPDATE page_versions SET page_id = $2 WHERE page_id = $1`, [fromPageId, toPageId]],
     [`UPDATE secret_store_occurrence SET page_id = $2 WHERE page_id = $1`, [fromPageId, toPageId]],
     // Attachments: the surviving page owns them now (a purge of the retired row must not take them), under its slug.

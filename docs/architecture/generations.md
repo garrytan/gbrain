@@ -102,8 +102,8 @@ replaced); a take more trusted than the page stays where it is and the write gua
 moves a take to a page or a number picks one above `highestTakeNumber` and stamps `updated_at` with `clock_timestamp()`:
 otherwise the next write of the page, or a record of another take like it, deletes it. The reconcile and the upsert of a
 page run in one transaction that holds the page row, so no take is stored on the page between them. The body and the
-timeline are read as two sections. A rename retires the live take_fence generation at the new slug: it recorded the page that
-had the name before.
+timeline are read as two sections. A rename retires the live take_fence generation at the new slug, which recorded the page that
+had the name before, and a page that takes over another page's versions stamps its takes, so those versions do not count.
 
 #12365: a takes fence that comes back after a write dropped it is compared only with the stored takes `takesFenceHeld`
 finds in a fence of the page, however often it goes and returns. The unmanaged consolidate phase numbers a take only while it holds the page

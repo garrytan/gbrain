@@ -309,15 +309,14 @@ export async function extractTakesFromFs(
     if (slugFilter && !slugFilter.has(slug)) continue;
     result.pagesScanned++;
 
-    let body: string;
+    let sections: ReturnType<typeof parseMarkdown> & { id: number; slug: string; source_id: string };
     try {
-      body = readFileSync(path, 'utf-8');
+      sections = { ...parseMarkdown(readFileSync(path, 'utf-8')), id: 0, slug, source_id: sourceId };
     } catch (e) {
       result.warnings.push(`TAKES_FILE_READ_FAILED: ${relPath}: ${(e as Error).message}`);
       continue;
     }
 
-    const sections = { ...parseMarkdown(body), id: 0, slug, source_id: sourceId };
     const { parsed, hasBegin } = joinTakesSections(await takesSections(engine, sections)), { takes, warnings } = parsed;
     if (warnings.length) {
       for (const w of warnings) {
@@ -396,7 +395,7 @@ export async function extractTakesFromDb(
     const reconcile = async (tx: BrainEngine): Promise<number> => {
       if (!dryRun) await lockPage(tx, page.id);
       const current = dryRun ? page : await tx.getPage(slug, { sourceId: source_id });
-      return current && current.id === page.id ? reconcilePageTakes(tx, current, await readPageTakes(tx, current), slug, rebuild, dryRun, result) : 0;
+      return current && current.id === page.id && !isQuarantined(current.frontmatter as Record<string, unknown> | null) ? reconcilePageTakes(tx, current, await readPageTakes(tx, current), slug, rebuild, dryRun, result) : 0;
     };
     if (covered.has(source_id)) {
       await withUnmanagedBeliefs(engine, source_id, [slug], 'takes_reextract', run => maintenanceTransaction(engine, tx => run(tx, async () => {

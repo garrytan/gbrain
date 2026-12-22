@@ -13,6 +13,7 @@ import { extractTakes, type ExtractTakesResult } from '../src/core/cycle/extract
 import { runPhaseConsolidate } from '../src/core/cycle/phases/consolidate.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { parseTakesFence, renderTakesFence } from '../src/core/takes-fence.ts';
+import { movePageIdReferences } from '../src/core/page-state/rename-alias.ts';
 import { withTrustPromotion } from '../src/core/persistence/context.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
 import { withManagedFixtureWrite } from './helpers/managed-e2e-fixture-write.ts';
@@ -313,22 +314,65 @@ for (const backend of testBackends()) {
       expect((await runPhaseConsolidate(engine, {})).details.pages_takes_unstored).toBeUndefined();
     }), 180_000);
 
-    test('a take added to the section after a rebuild looked the page up is kept', brain(async engine => {
-      const context = { engine, config: { engine: engine.kind }, logger: { info() {}, warn() {}, error() {} }, dryRun: false, remote: false, sourceId: 'default' } as never;
-      let added = false;
-      const slow = new Proxy(engine, {
+    test('a number that both takes sections list changes no stored take until one row is renumbered', brain(async engine => {
+      const second = (rows: Array<[number, string]>) => body(rows).slice(body([]).indexOf('## Takes'));
+      const save = async (text: string, timeline: string) => { await engine.createVersion(SLUG, { sourceId: 'default' }); await engine.putPage(SLUG, { type: 'person', title: 'Alice Example', compiled_truth: text, timeline }); };
+      await save(body([[4, LEAVES], [2, HIRES]]), second([[1, SHIPS]]));
+      await save(body([[1, LEAVES], [2, HIRES]]), second([[1, SHIPS]]));
+      const result = await rebuild(engine);
+      expect(result.warnings).toEqual([expect.stringContaining('TAKES_ROW_NUM_COLLISION: duplicate row_num 1')]);
+      expect({ takes: await takes(engine), linked: await linked(engine) }).toEqual({ takes: [[1, SHIPS], [2, HIRES], [3, PROMOTED]], linked: 3 });
+      await save(body([[4, LEAVES], [2, HIRES]]), second([[1, SHIPS]]));
+      expect((await rebuild(engine)).warnings).toEqual([]);
+      expect({ takes: await takes(engine), linked: await linked(engine) }).toEqual({ takes: [[1, SHIPS], [2, HIRES], [3, PROMOTED], [4, LEAVES]], linked: 3 });
+    }), 180_000);
+
+    test('a page that takes over the versions of a renamed page keeps its promoted take', brain(async engine => {
+      const listed = body([[3, PROMOTED]]).replace(`${PROMOTED} | bet | world`, `${PROMOTED} | fact | self`);
+      const from = await engine.putPage(OTHER, { type: 'person', title: 'Bob Example', compiled_truth: listed, timeline: '' });
+      await engine.createVersion(OTHER, { sourceId: 'default' });
+      const [{ id }] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug = $1', [SLUG]);
+      await engine.transaction(tx => movePageIdReferences(tx, Number(from.id), Number(id)));
+      expect(await rebuild(engine)).toMatchObject({ warnings: [], takesKept: 1 });
+      expect({ takes: await takes(engine), linked: await linked(engine) }).toEqual({ takes: [[1, SHIPS], [2, HIRES], [3, PROMOTED]], linked: 3 });
+    }), 180_000);
+
+    /** `engine` that runs `write` once, right before its first transaction. */
+    const interrupted = (engine: BrainEngine, write: () => Promise<unknown>) => {
+      let done = false;
+      return new Proxy(engine, {
         get(inner, key) {
-          if (key === 'transaction') return async (fn: (tx: BrainEngine) => Promise<unknown>) => {
-            if (!added) { added = true; await operationsByName.takes_add!.handler(context, { page_slug: SLUG, slug: SLUG, claim: LEAVES, kind: 'bet', holder: 'world', weight: 0.6 }); }
-            return inner.transaction(fn);
-          };
+          if (key === 'transaction') return async (fn: (tx: BrainEngine) => Promise<unknown>) => { if (!done) { done = true; await write(); } return inner.transaction(fn); };
           const value = Reflect.get(inner, key, inner);
           return typeof value === 'function' ? value.bind(inner) : value;
         },
       });
-      await extractTakes(slow, { source: 'db', slugs: [SLUG], rebuild: true });
-      expect(added).toBe(true);
+    };
+
+    test('a take added to the section after a rebuild looked the page up is kept', brain(async engine => {
+      const context = { engine, config: { engine: engine.kind }, logger: { info() {}, warn() {}, error() {} }, dryRun: false, remote: false, sourceId: 'default' } as never;
+      const add = () => operationsByName.takes_add!.handler(context, { page_slug: SLUG, slug: SLUG, claim: LEAVES, kind: 'bet', holder: 'world', weight: 0.6 });
+      expect(await extractTakes(interrupted(engine, add), { source: 'db', slugs: [SLUG], rebuild: true })).toMatchObject({ takesUpserted: 3 });
       expect({ takes: await takes(engine), linked: await linked(engine) }).toEqual({ takes: [[1, SHIPS], [2, HIRES], [3, PROMOTED], [4, LEAVES]], linked: 3 });
+    }), 180_000);
+
+    test('a page quarantined after a rebuild looked it up keeps its takes', brain(async engine => {
+      const quarantine = () => engine.putPage(SLUG, { type: 'person', title: 'Alice Example', compiled_truth: body([[2, LEAVES]]), timeline: '',
+        frontmatter: { quarantine: { reasons: ['junk_pattern_match'], assessed_at: '2026-01-01T00:00:00.000Z', fallback: false } } });
+      expect(await extractTakes(interrupted(engine, quarantine), { source: 'db', slugs: [SLUG], rebuild: true })).toMatchObject({ takesUpserted: 0 });
+      expect({ takes: await takes(engine), linked: await linked(engine) }).toEqual({ takes: [[1, SHIPS], [2, HIRES], [3, PROMOTED]], linked: 3 });
+    }), 180_000);
+
+    test('a file whose frontmatter cannot be read is reported, and the files after it are extracted', brain(async engine => {
+      const repoPath = mkdtempSync(join(tmpdir(), 'gbrain-rebuild-frontmatter-'));
+      try {
+        mkdirSync(join(repoPath, 'people'));
+        writeFileSync(join(repoPath, 'people/aaron-example.md'), '---toml\ntitle = "Example"\n---\n# Example\n');
+        writeFileSync(join(repoPath, `${SLUG}.md`), body([[1, SHIPS], [2, HIRES]]));
+        const result = await extractTakes(engine, { source: 'fs', repoPath });
+        expect(result).toMatchObject({ takesUpserted: 2, takesKept: 1 });
+        expect(result.warnings).toEqual([expect.stringContaining('TAKES_FILE_READ_FAILED: people/aaron-example.md')]);
+      } finally { rmSync(repoPath, { recursive: true, force: true }); }
     }), 180_000);
 
     test('a page renamed onto the name of a page whose section listed the same take keeps its promoted take', brain(async engine => {

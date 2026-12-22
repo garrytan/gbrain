@@ -157,12 +157,13 @@ export async function takesSections(db: BrainEngine, page: { id: number; slug: s
   return [page.compiled_truth ?? '', page.timeline ?? ''].map(text => ({ parsed: parseTakesFence(text), hasBegin: text.includes(TAKES_FENCE_BEGIN), hasMarker: text.includes('gbrain:takes:') }));
 }
 
-/** The takes of every section of a page as one read; a number both sections list is a collision, and the first row keeps it. */
+/** The takes of every section of a page as one read; a number both sections list is a collision, and neither row is read until one is renumbered. */
 export function joinTakesSections(reads: readonly StreamedTakes[]): StreamedTakes {
-  const takes = new Map<number, ParsedTake>(), warnings = reads.flatMap(read => read.parsed.warnings);
-  for (const take of reads.flatMap(read => read.parsed.takes)) {
-    if (takes.has(take.rowNum)) warnings.push(`TAKES_ROW_NUM_COLLISION: duplicate row_num ${take.rowNum}`);
-    else takes.set(take.rowNum, take);
+  const listed = reads.flatMap(read => read.parsed.takes), warnings = reads.flatMap(read => read.parsed.warnings);
+  const takes = new Map(listed.map(take => [take.rowNum, take]));
+  if (takes.size < listed.length) for (const rowNum of [...takes.keys()].filter(row => listed.filter(take => take.rowNum === row).length > 1)) {
+    warnings.push(`TAKES_ROW_NUM_COLLISION: duplicate row_num ${rowNum}`);
+    takes.delete(rowNum);
   }
   return { parsed: { takes: [...takes.values()], warnings, reservedRowNums: reads.flatMap(read => read.parsed.reservedRowNums) },
     hasBegin: reads.some(read => read.hasBegin), hasMarker: reads.some(read => read.hasMarker) };
