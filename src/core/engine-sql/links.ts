@@ -530,13 +530,15 @@ export async function listLinkSources(
   }
 
 
+type OrphanRow = { slug: string; title: string; domain: string | null; type?: string | null; quarantined?: boolean; source_id?: string };
+
 export async function findOrphanPages(exec: LegacyUnscopedRead, opts?: {
     sourceId?: string;
     sourceIds?: string[];
     excludePrivate?: boolean;
     mode?: 'inbound' | 'islanded';
     scopeInbound?: boolean;
-  }): Promise<Array<{ slug: string; title: string; domain: string | null; type?: string | null; quarantined?: boolean; source_id?: string }>> {
+  }): Promise<OrphanRow[]> {
     // Soft-delete filter on BOTH sides:
     //   - candidate: p.deleted_at IS NULL — soft-deleted pages aren't orphan candidates
     //   - link source: src.deleted_at IS NULL — links FROM soft-deleted pages don't count as inbound
@@ -549,12 +551,35 @@ export async function findOrphanPages(exec: LegacyUnscopedRead, opts?: {
     // so NOT an orphan of X. Do NOT add `src.source_id = p.source_id` here — that
     // would be the stricter intra-source-only definition we deliberately reject.
     // `scopeInbound` (remote callers) counts only links whose other endpoint and live origin are inside the same scope.
-    const sourceFilter =
-      opts?.sourceIds && opts.sourceIds.length > 0
-        ? sqlFragment`AND p.source_id = ANY(${opts.sourceIds}::text[])`
-        : opts?.sourceId
-          ? sqlFragment`AND p.source_id = ${opts.sourceId}`
-          : sqlFragment``;
+    const columns = sqlFragment`p.slug,
+        COALESCE(p.title, p.slug) AS title,
+        p.frontmatter->>'domain' AS domain,
+        p.type,
+        (NOT ${trustedSql(QUARANTINE_FILTER_FRAGMENT)}) AS quarantined,
+        p.source_id`;
+    const candidates = sqlFragment`FROM pages p
+      WHERE p.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'p'))} ${opts?.excludePrivate ? trustedSql(`AND ${privatePagesFilterForCaller('p')}`) : sqlFragment``}
+        ${sourceScope('p', opts)}`;
+    // For a scoped private read, candidates, both endpoints and a non-null
+    // origin have exactly the same eligibility. Price and evaluate it once.
+    if (opts?.excludePrivate && opts.scopeInbound) {
+      const outbound = opts.mode === 'inbound' ? sqlFragment`` : sqlFragment`
+        AND NOT EXISTS (SELECT 1 FROM readable_links l WHERE l.from_page_id = p.id)`;
+      return (await exec.run<OrphanRow>(sqlFragment`
+        WITH readable_pages AS MATERIALIZED (SELECT p.id, ${columns} ${candidates}),
+        readable_links AS (
+          SELECT l.from_page_id, l.to_page_id FROM links l
+          JOIN readable_pages src ON src.id = l.from_page_id
+          JOIN readable_pages tgt ON tgt.id = l.to_page_id
+          WHERE l.origin_page_id IS NULL OR l.origin_page_id IN (SELECT id FROM readable_pages)
+        )
+        SELECT p.slug, p.title, p.domain, p.type, p.quarantined, p.source_id
+        FROM readable_pages p
+        WHERE NOT EXISTS (SELECT 1 FROM readable_links l WHERE l.to_page_id = p.id)
+          ${outbound}
+        ORDER BY p.slug
+      `)).rows;
+    }
     // #4524: default mode 'islanded' — identical predicate to getHealth's
     // orphan_pages (no live inbound AND no live outbound; outbound counts
     // only when its TARGET page is live, per gbrain#4153 endpoint liveness).
@@ -572,17 +597,10 @@ export async function findOrphanPages(exec: LegacyUnscopedRead, opts?: {
               AND tgt.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'tgt'))} ${opts?.scopeInbound ? sourceScope('tgt', opts) : sqlFragment``} ${origin} ${opts?.excludePrivate ? trustedSql(`AND ${privatePagesFilterForCaller('tgt')} AND ${privateLinkOriginFilterForCaller('l')}`) : sqlFragment``}
           )`
         : sqlFragment``;
-    const rows = (await exec.run(sqlFragment`
+    return (await exec.run<OrphanRow>(sqlFragment`
       SELECT
-        p.slug,
-        COALESCE(p.title, p.slug) AS title,
-        p.frontmatter->>'domain' AS domain,
-        p.type,
-        (NOT ${trustedSql(QUARANTINE_FILTER_FRAGMENT)}) AS quarantined,
-        p.source_id
-      FROM pages p
-      WHERE p.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'p'))} ${opts?.excludePrivate ? trustedSql(`AND ${privatePagesFilterForCaller('p')}`) : sqlFragment``}
-        ${sourceFilter}
+        ${columns}
+      ${candidates}
         AND NOT EXISTS (
           SELECT 1
           FROM links l
@@ -593,7 +611,6 @@ export async function findOrphanPages(exec: LegacyUnscopedRead, opts?: {
         ${outboundFilter}
       ORDER BY p.slug
     `)).rows;
-    return rows as unknown as Array<{ slug: string; title: string; domain: string | null; type?: string | null; quarantined?: boolean; source_id?: string }>;
   }
 
 
