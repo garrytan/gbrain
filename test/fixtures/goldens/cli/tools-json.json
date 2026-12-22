@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 362647,
-    "stdoutSha256": "fd71d8053aa844cdda41affee4ca27dc8124176431386bc8f70a935e96044d6f",
+    "stdoutBytes": 362728,
+    "stdoutSha256": "134c76db874e08678dc6cff6ad9ab4489581eeaac256b1987442902de6866caa",
     "toolNames": [
       "remember",
       "entity",
@@ -10657,7 +10657,7 @@
         "schema": {
           "properties": {
             "due": {
-              "description": "For booked: the booked date.",
+              "description": "For booked: the booked date. For a recurring record: the due date this settles (default: worked out from on).",
               "type": "string"
             },
             "event": {

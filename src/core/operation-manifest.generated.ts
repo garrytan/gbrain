@@ -9765,7 +9765,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "due": {
         "type": "string",
-        "description": "For booked: the booked date."
+        "description": "For booked: the booked date. For a recurring record: the due date this settles (default: worked out from on)."
       },
       "note": {
         "type": "string",

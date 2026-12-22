@@ -166,8 +166,10 @@ export async function runHousehold(engine: BrainEngine, args: string[]): Promise
     if (sub === 'mark') {
       const [slug, event] = words;
       if (!slug || !event) throw usageError('gbrain household mark needs a record slug and an event.', `Usage: gbrain household mark <slug> <event>; events: ${HOUSEHOLD_EVENTS.join(', ')}.`);
-      const result = await handleToolCall(engine, 'household_mark', { slug, event, ...pick(values, ['on', 'due', 'note', 'source_id', 'request_id']) }) as { slug: string; on: string; status: string };
-      print(json, result, `Marked ${result.slug} ${event} on ${result.on} (now ${result.status}).`);
+      const result = await handleToolCall(engine, 'household_mark', { slug, event, ...pick(values, ['on', 'due', 'note', 'source_id', 'request_id']) }) as { slug: string; on: string; status: string; next_due?: string | null; settled?: string | null };
+      print(json, result, result.settled === null
+        ? `Noted ${result.slug} ${event} on ${result.on}, but no further date was settled: that period was settled before and ${result.next_due} is still open. If this was for ${result.next_due}, run it again with --due ${result.next_due}.`
+        : `Marked ${result.slug} ${event} on ${result.on} (now ${result.status}${result.next_due ? `, next due ${result.next_due}` : ''}).`);
       return;
     }
     if (sub === 'replace') {

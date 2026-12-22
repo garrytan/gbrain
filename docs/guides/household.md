@@ -30,8 +30,12 @@ gbrain household add deadline --title "Field trip form" --due 2026-12-02 --schoo
 ```
 
 Kinds: `bill`, `supply`, `birthday`, `deadline`, `appointment`, `return`, `credit`, `renewal`. Dates are strict
-`YYYY-MM-DD` (birthdays take `MM-DD`); a cadence is a number and a unit (`14d`, `2w`, `6m`, `1y`).
+`YYYY-MM-DD` (birthdays take `MM-DD`), with or without quotes when you write the page yourself; a cadence is a number and a unit (`14d`, `2w`, `6m`, `1y`).
 Agents call the `household_add` tool with the same fields.
+
+A record gbrain cannot read, such as a bill with `due: December 2` or an amount without a currency, is never passed over
+in silence: `gbrain household due` and `gbrain at-risk` answer "Not an all-clear", name the page and say what to
+change. They also say how many items the limit left out, and which filters the call was narrowed by.
 
 ## Renewals
 
@@ -58,7 +62,19 @@ gbrain household mark household/supplies/coffee-beans bought
 Events by kind: bills take `paid`, supplies `bought`, appointments `booked`, deadlines `submitted`, returns
 `returned`, credits `used`, renewals `renewed` and `cancelled`, and birthdays `gift_ideas`, `gift_bought` and `given`. `done` and `skip` work on the dated
 kinds, and `pause`, `resume` and `archive` on every record. A paid monthly bill moves to its next month; a bought supply
-starts its cadence again.
+starts its cadence again, also when you buy it before its date, and one without a cadence is done.
+
+One mark settles one date. When two people, or two agents, mark the same bill as paid, the second mark stays in the
+timeline and the next bill stays open: the answer has `settled: null` and the date that is still open in `next_due`. A
+mark counts as a repeat while the next date is still ahead and the last mark is less than half a period old. To settle
+the next date ahead of time, name it:
+
+```bash
+gbrain household mark household/money/bill/water paid --due 2027-01-03
+```
+
+An appointment marked done up to a week before its booked date (half its cadence at most) settles that date. A date
+further ahead is kept as the next visit.
 
 ## Who can read what
 

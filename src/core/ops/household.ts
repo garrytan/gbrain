@@ -31,7 +31,7 @@ import { slugifySegment } from '../sync.ts';
 import { isAgentVerb } from '../agent-verbs.ts';
 import {
   accountNumberFields, cadenceDays, capText, dateOfDay, dayNumber, GIFT_STATES, HOUSEHOLD_KINDS, HOUSEHOLD_ROLES, HOUSEHOLD_SCHEMA, HOUSEHOLD_TYPE,
-  RECURS, readHouseholdRecord, strictDate, strictMonthDay, type HouseholdIssue, type HouseholdKind, type HouseholdRecord,
+  plainDates, RECURS, readHouseholdRecord, storedDate, strictDate, strictMonthDay, type HouseholdIssue, type HouseholdKind, type HouseholdRecord,
 } from '../household/record.ts';
 import { assessHouseholdRecord, calendarDay, rankAssessments, type HouseholdAssessment, type HouseholdState } from '../household/assess.ts';
 import { aboutOf, classifySubjects, householdWriteAdmission, nonOwnerRoleRefusal, placedReaders, placeHouseholdFrontmatter, placeRecord, refuseAccountNumbers, roleClass, stalePlacements, type SubjectClass } from '../household/placement.ts';
@@ -143,16 +143,49 @@ function parseAboutSubjects(
 
 interface HouseholdPage { slug: string; source_id: string; title: string; frontmatter: Record<string, unknown>; tags?: string[] }
 
-function renderDigest(items: HouseholdAssessment[], counts: Record<string, number>, asOf: string, partial: boolean): string {
-  if (partial) return 'Household state is partial: too many records to rank in one call. Narrow with kinds, about or handled_by.';
-  const open = items.filter(i => i.state === 'overdue' || i.state === 'at_risk' || i.state === 'upcoming');
-  if (!open.length) return `Nothing at home is overdue, at risk or coming up as of ${asOf}.`;
-  const lines = [`At home as of ${asOf}: ${counts.overdue} overdue, ${counts.at_risk} at risk, ${counts.upcoming} coming up.`];
-  for (const i of items) {
-    lines.push(`- [${i.state}] ${JSON.stringify(i.reason)} (${i.slug})`);
-    if (i.proposed_action) lines.push(`  proposed: ${i.proposed_action.verb} — ${JSON.stringify(i.proposed_action.summary)} — needs the user's yes`);
+/** Unread records the text names one by one; the rest are counted. */
+const UNREAD_NAMED = 5;
+
+/** The filters this call was narrowed by, as text, so an answer about part of the records never speaks for all of them. */
+function narrowedBy(p: Record<string, unknown>): string {
+  const parts = ['kinds', 'about', 'handled_by', 'team', 'audience', 'source_id'].flatMap((name) => {
+    const value = p[name];
+    if (value === undefined || value === null || (name === 'audience' && value === 'all') || (name === 'source_id' && value === '__all__')) return [];
+    return [`${name === 'source_id' ? 'source' : name} ${(Array.isArray(value) ? value.join(', ') : String(value)) || 'none'}`];
+  });
+  return parts.length ? ` (only ${parts.join('; ')})` : '';
+}
+
+/** What the ranked items leave out: records that could not be read, records left out for their stored readers, and items past the limit. */
+function digestGaps(scan: CompleteScan, shown: number): { unchecked: string[]; notShown: string[] } {
+  const fixes = new Map<string, { slug: string; fixes: string[] }>();
+  for (const i of scan.invalid) {
+    const key = `${i.source_id}:${i.slug}`;
+    fixes.set(key, { slug: i.slug, fixes: [...(fixes.get(key)?.fixes ?? []), i.fix] });
   }
-  return lines.join('\n');
+  const unread = [...fixes.values()];
+  const n = (count: number) => `${count} household record${count === 1 ? '' : 's'}`;
+  const unchecked: string[] = [];
+  if (unread.length) unchecked.push(`Not an all-clear: ${n(unread.length)} could not be read, so nothing was checked for ${unread.length === 1 ? 'it' : 'them'}.`);
+  for (const u of unread.slice(0, UNREAD_NAMED)) unchecked.push(`- [not read] ${u.slug}: ${JSON.stringify(u.fixes.join(' '))}`);
+  if (unread.length > UNREAD_NAMED) unchecked.push(`- [not read] and ${unread.length - UNREAD_NAMED} more, all listed under invalid in the JSON answer.`);
+  if (scan.leftOut) unchecked.push(`Not an all-clear: ${n(scan.leftOut)} ${scan.leftOut === 1 ? 'was' : 'were'} left out until the brain's owner runs gbrain household replace.`);
+  const notShown = scan.ranked.length - shown;
+  return { unchecked, notShown: notShown > 0 ? [`${notShown} more not shown: raise limit (max 100) or narrow with kinds.`] : [] };
+}
+
+/** The ranked items as text. "Nothing … is overdue" is said only when every record in scope was read and checked. */
+function renderRanked(items: Array<HouseholdAssessment & { team?: string | null }>, scan: CompleteScan, p: Record<string, unknown>, say: { open: string; place: string }): string {
+  const { counts, day } = scan;
+  const { unchecked, notShown } = digestGaps(scan, items.length);
+  const only = narrowedBy(p);
+  const due = counts.overdue || counts.at_risk || counts.upcoming;
+  const summary = due ? `${say.open}${only} as of ${day}: ${counts.overdue} overdue, ${counts.at_risk} at risk, ${counts.upcoming} coming up.`
+    : unchecked.length ? `The other records${only} have nothing overdue, at risk or coming up as of ${day}.`
+      : `Nothing ${say.place}${only} is overdue, at risk or coming up as of ${day}.`;
+  const lines = items.flatMap(i => [`- [${i.state}] ${JSON.stringify(i.reason)} (${i.slug}${i.team ? `, team ${i.team}` : ''})`,
+    ...(i.proposed_action ? [`  proposed: ${i.proposed_action.verb} — ${JSON.stringify(i.proposed_action.summary)} — needs the user's yes`] : [])]);
+  return [...(due ? [summary, ...unchecked] : [...unchecked, summary]), ...lines, ...notShown].join('\n');
 }
 
 const household_due: Operation = {
@@ -179,17 +212,19 @@ const household_due: Operation = {
       return { state: 'partial', code: 'household_scale', items: [], counts: null, invalid: [], truncated: true, as_of: scan.day, timezone: scan.timezone,
         narrow_with: ['kinds', 'about', 'handled_by', 'source_id'],
         fix: dueFix('Narrows the read to one kind; about, handled_by and source_id narrow it further.', { kinds: ['bill'] }),
-        text: renderDigest([], {}, scan.day, true) };
+        text: 'Household state is partial: too many records to rank in one call. Narrow with kinds, about or handled_by.' };
     }
     const { counts, ranked, limit, invalid, day, timezone } = scan;
     const items = ranked.slice(0, limit);
-    return { state: 'complete', items, counts, invalid, truncated: ranked.length > limit, as_of: day, timezone, text: renderDigest(items, counts, day, false) };
+    return { state: 'complete', items, counts, invalid, truncated: ranked.length > limit, as_of: day, timezone,
+      text: renderRanked(items, scan, p, { open: 'At home', place: 'at home' }) };
   },
 };
 
-type ScanResult = { partial: true; day: string; timezone: string }
-  | { partial: false; day: string; timezone: string; limit: number; invalid: HouseholdIssue[]; records: Map<string, HouseholdRecord>;
-    counts: Record<HouseholdState | 'invalid', number>; ranked: HouseholdAssessment[] };
+type CompleteScan = { partial: false; day: string; timezone: string; limit: number; invalid: HouseholdIssue[]; records: Map<string, HouseholdRecord>;
+  /** Records left out because their stored readers are wider than the placement table allows (household_placement_stale). */
+  leftOut: number; counts: Record<HouseholdState | 'invalid', number>; ranked: HouseholdAssessment[] };
+type ScanResult = { partial: true; day: string; timezone: string } | CompleteScan;
 
 /**
  * household_due's and at_risk's one scan: the live household records in the caller's scope (the list_pages path),
@@ -242,7 +277,7 @@ async function scanAndAssess(ctx: OperationContext, tool: string, p: Record<stri
     fix: { argv: ['gbrain', 'household', 'replace'], consent: [], actor: 'host_admin', requires_exclusive: false, why: 'Recomputes every household record\'s readers from the placement table.' } });
   const counts: Record<HouseholdState | 'invalid', number> = { overdue: 0, at_risk: 0, upcoming: 0, ok: 0, unknown: 0, invalid: invalid.length };
   for (const a of assessed) counts[a.state]++;
-  return { partial: false, day, timezone, limit, invalid, counts, records: new Map(records.map(r => [`${r.source_id}:${r.slug}`, r])),
+  return { partial: false, day, timezone, limit, invalid, leftOut: stale.length, counts, records: new Map(records.map(r => [`${r.source_id}:${r.slug}`, r])),
     ranked: rankAssessments(assessed.filter(a => INCLUDED[include].includes(a.state))) };
 }
 
@@ -252,18 +287,9 @@ function atRiskFix(why: string, args: Record<string, unknown>): Action {
   return readFix(why, { argv: ['gbrain', 'at-risk', '--json'], mcp: { tool: 'at_risk', arguments: args } });
 }
 
-function renderAtRisk(items: Array<HouseholdAssessment & { team: string | null }>, counts: Record<string, number>, asOf: string, empty: boolean): string {
-  if (empty) return [`No home or team records yet, so nothing needs you as of ${asOf}. Add one, for example:`,
-    '  gbrain household add renewal --title "Design tool seats" --cancel-by 2026-12-10 --recurs yearly --amount 240 USD',
-    'Docs: docs/guides/household.md (a practice brain: scripts/synthetic-household.ts).'].join('\n');
-  if (!(counts.overdue || counts.at_risk || counts.upcoming)) return `Nothing at home or on your teams is overdue, at risk or coming up as of ${asOf}.`;
-  const lines = [`What needs you as of ${asOf}: ${counts.overdue} overdue, ${counts.at_risk} at risk, ${counts.upcoming} coming up.`];
-  for (const i of items) {
-    lines.push(`- [${i.state}] ${JSON.stringify(i.reason)} (${i.slug}${i.team ? `, team ${i.team}` : ''})`);
-    if (i.proposed_action) lines.push(`  proposed: ${i.proposed_action.verb} — ${JSON.stringify(i.proposed_action.summary)} — needs the user's yes`);
-  }
-  return lines.join('\n');
-}
+const NO_RECORDS_YET = (asOf: string) => [`No home or team records yet, so nothing needs you as of ${asOf}. Add one, for example:`,
+  '  gbrain household add renewal --title "Design tool seats" --cancel-by 2026-12-10 --recurs yearly --amount 240 USD',
+  'Docs: docs/guides/household.md (a practice brain: scripts/synthetic-household.ts).'].join('\n');
 
 const at_risk: Operation = {
   name: 'at_risk',
@@ -312,8 +338,9 @@ const at_risk: Operation = {
       const t = records.get(`${a.source_id}:${a.slug}`)?.team ?? null;
       return { ...a, audience: t ? 'team' as const : 'home' as const, team: t };
     });
-    const empty = records.size === 0 && !invalid.length && audience === 'all' && team === null && p.kinds === undefined;
-    return { state: 'complete', items, counts, invalid, truncated: ranked.length > limit, as_of: day, timezone, text: renderAtRisk(items, counts, day, empty) };
+    const empty = records.size === 0 && !invalid.length && !narrowedBy(p);
+    return { state: 'complete', items, counts, invalid, truncated: ranked.length > limit, as_of: day, timezone,
+      text: empty ? NO_RECORDS_YET(day) : renderRanked(items, scan, p, { open: 'What needs you', place: 'at home or on your teams' }) };
   },
 };
 
@@ -322,18 +349,18 @@ const SCAN_BATCH = 500;
 /**
  * The live household records in scope that the filters keep, read a batch at a time as frontmatter only (never page
  * bodies). Archived records and records the filters leave out never count toward HOUSEHOLD_SCAN_CAP; the scan stops at
- * the first record past it.
+ * the first record past it. A record whose kind is unknown is kept whatever kinds asks for: it may be one of them.
  */
 async function scanRecords(ctx: OperationContext, opts: { excludePrivate: boolean; kinds: string[] | null | undefined; about?: string; handledBy?: string;
   scope: Awaited<ReturnType<typeof requestSourceScope>> }): Promise<HouseholdPage[]> {
   const kept: HouseholdPage[] = [];
   if (opts.kinds && !opts.kinds.length) return kept;
   for (let offset = 0; ; offset += SCAN_BATCH) {
-    const batch = await ctx.engine.listPages({ type: HOUSEHOLD_TYPE as never, limit: SCAN_BATCH, offset, excludePrivate: opts.excludePrivate, sort: 'slug', omitBodies: true,
-      ...(opts.kinds ? { where: { kind: opts.kinds } } : {}), ...opts.scope }) as unknown as HouseholdPage[];
+    const batch = await ctx.engine.listPages({ type: HOUSEHOLD_TYPE as never, limit: SCAN_BATCH, offset, excludePrivate: opts.excludePrivate, sort: 'slug', omitBodies: true, ...opts.scope }) as unknown as HouseholdPage[];
     for (const row of batch) {
       const fm = row.frontmatter ?? {};
       if (String(fm.status ?? '').trim().toLowerCase() === 'archived') continue;
+      if (opts.kinds && (HOUSEHOLD_KINDS as readonly unknown[]).includes(fm.kind) && !opts.kinds.includes(fm.kind as string)) continue;
       if (opts.about && !aboutOf(fm.about).includes(opts.about)) continue;
       if (opts.handledBy && String(fm.handled_by ?? '').trim().toLowerCase() !== opts.handledBy) continue;
       kept.push(row);
@@ -564,34 +591,71 @@ const household_add: Operation = {
   },
 };
 
-/** The new frontmatter and status after `event`, or a refusal naming what the record accepts. */
-function applyEvent(ctx: OperationContext, record: HouseholdRecord, fm: Record<string, unknown>, event: HouseholdEvent, day: string, due: string | null): void {
+/** An appointment kept at most this many days before its booked date is that appointment; a date further ahead is the next visit. */
+const EARLY_VISIT_DAYS = 7;
+
+/**
+ * True when a mark on `day` is another mark for the period that was settled last (the other adult, a second agent), not
+ * one for `next`. A `next` that has come is always what the mark is for. Otherwise `day` is compared with the day of the
+ * last mark: a repeat is less than half a period after it and nearer to it than to `next`. A mark dated before the last
+ * one, or on a record that never stored that day, is a repeat when it is nearer to the settled date than to `next`.
+ */
+function repeatsSettledPeriod(record: HouseholdRecord, fm: Record<string, unknown>, day: string, next: string): boolean {
+  if (record.done_through === null || next <= day) return false;
+  const lastMark = [storedDate(fm.last_done), storedDate(fm.last_paid)].filter((d): d is string => d !== null).sort().at(-1);
+  const [settled, on, open] = [record.done_through, day, next].map(dayNumber) as [number, number, number];
+  if (!lastMark || day < lastMark) return on - settled < open - on;
+  const since = on - dayNumber(lastMark);
+  return since < open - on && since * 2 < open - settled;
+}
+
+/**
+ * The new frontmatter and status after `event`, or a refusal naming what the record accepts. Returns the date the event
+ * settled, null when it settled none (the period was settled before), and undefined for kinds that have no such date.
+ */
+function applyEvent(ctx: OperationContext, record: HouseholdRecord, fm: Record<string, unknown>, event: HouseholdEvent, day: string, due: string | null): string | null | undefined {
   const refuse = (why: string): never => { throw invalidParam(ctx, 'household_mark', 'event', `household_mark: ${why}`, { choices: [...KIND_EVENTS[record.kind], 'pause', 'resume', 'archive'] }); };
   if (record.status === 'archived') refuse('this record is archived; nothing more can be marked on it.');
-  if (event === 'archive') { fm.status = 'archived'; return; }
-  if (event === 'pause') { if (record.status !== 'active') refuse(`only an active record can be paused (this one is ${record.status}).`); fm.status = 'paused'; return; }
-  if (event === 'resume') { if (record.status !== 'paused') refuse(`only a paused record can be resumed (this one is ${record.status}).`); fm.status = 'active'; return; }
+  if (event === 'archive') { fm.status = 'archived'; return undefined; }
+  if (event === 'pause') { if (record.status !== 'active') refuse(`only an active record can be paused (this one is ${record.status}).`); fm.status = 'paused'; return undefined; }
+  if (event === 'resume') { if (record.status !== 'paused') refuse(`only a paused record can be resumed (this one is ${record.status}).`); fm.status = 'active'; return undefined; }
   if (record.status !== 'active') refuse(`this record is ${record.status}; resume it first.`);
   if (!KIND_EVENTS[record.kind].includes(event)) refuse(`a ${record.kind} accepts ${KIND_EVENTS[record.kind].join(', ')}.`);
   const now = assessHouseholdRecord(record, day, { windowDays: 366 });
   if (record.kind === 'birthday') {
     fm.gift = event === 'gift_ideas' ? 'ideas' : event === 'gift_bought' ? 'bought' : 'given';
     fm.gift_for = Number((now.next_due ?? day).slice(0, 4));
-    return;
+    return undefined;
   }
   if (record.kind === 'supply' || record.kind === 'appointment') {
-    if (event === 'booked') { if (!due) refuse('booked needs due, the booked date (YYYY-MM-DD).'); fm.due = due; return; }
-    const oneOff = record.kind === 'appointment' && record.cadence_days === null;
-    if (oneOff && event === 'skip') refuse('skip applies only to an appointment with a cadence.');
-    fm.last_done = event === 'skip' ? (now.next_due ?? day) : day;
-    if (typeof fm.due === 'string' && fm.due <= String(fm.last_done) && !oneOff) delete fm.due;
-    if (oneOff) fm.status = 'done';
-    return;
+    if (event === 'booked') { if (!due) refuse('booked needs due, the booked date (YYYY-MM-DD).'); fm.due = due; return undefined; }
+    const oneOff = record.cadence_days === null;
+    if (oneOff && event === 'skip') refuse(`skip applies only to ${record.kind === 'supply' ? 'a supply' : 'an appointment'} with a cadence.`);
+    const lastDone = event === 'skip' ? (now.next_due ?? day) : day;
+    fm.last_done = lastDone;
+    if (oneOff) { fm.status = 'done'; return undefined; }
+    const early = record.kind === 'supply' ? record.cadence_days! : Math.min(EARLY_VISIT_DAYS, record.cadence_days! / 2);
+    if (record.due && dayNumber(record.due) - dayNumber(lastDone) < early) delete fm.due;
+    return undefined;
   }
-  if (event === 'cancelled') { fm.done_through = now.next_due ?? record.due; fm.status = 'done'; return; }
-  if (record.recurs === 'none') { if (event === 'skip') refuse('skip applies only to a recurring record.'); fm.done_through = record.due; fm.status = 'done'; return; }
-  fm.done_through = now.next_due ?? record.due;
+  const next = now.next_due ?? record.due!;
+  if (event === 'cancelled' || record.recurs === 'none') {
+    if (event === 'skip') refuse('skip applies only to a recurring record.');
+    fm.done_through = next;
+    fm.status = 'done';
+    return next;
+  }
+  if (due && due !== next) {
+    if (record.done_through === null || due > record.done_through) {
+      throw invalidParam(ctx, 'household_mark', 'due', `household_mark: ${next} is the date still open on this record, so it cannot settle ${due}; nothing was marked.`, { example: next });
+    }
+    return null;
+  }
+  if (!due && event !== 'skip' && repeatsSettledPeriod(record, fm, day, next)) return null;
+  fm.done_through = next;
+  fm.last_done = day;
   if (event !== 'skip' && record.kind === 'bill') fm.last_paid = day;
+  return next;
 }
 
 const household_mark: Operation = {
@@ -605,7 +669,7 @@ const household_mark: Operation = {
     slug: { type: 'string', required: true, description: 'The record (from household_due).' },
     event: { type: 'string', required: true, enum: [...HOUSEHOLD_EVENTS], description: 'What happened.' },
     on: { type: 'string', description: 'Day it happened (YYYY-MM-DD); default today.' },
-    due: { type: 'string', description: 'For booked: the booked date.' },
+    due: { type: 'string', description: 'For booked: the booked date. For a recurring record: the due date this settles (default: worked out from on).' },
     note: { type: 'string', description: 'One line for the timeline.' },
     source_id: { type: 'string', description: 'Write source.' },
     request_id: { type: 'string', description: 'Idempotency key for a retry.' },
@@ -654,12 +718,18 @@ const household_mark: Operation = {
         );
       }
     }
-    applyEvent(ctx, read.record, fm, event, day, due);
+    plainDates(fm);
+    const settled = applyEvent(ctx, read.record, fm, event, day, due);
+    const after = readHouseholdRecord({ slug, source_id: sourceId, title: snap.page.title, frontmatter: fm, tags: snap.tags }).record;
+    const nextDue = after && assessHouseholdRecord(after, day).next_due;
     const timeline = [snap.page.timeline?.trim(), timelineLine(day, event, note)].filter(Boolean).join('\n');
     const result = await submitPageMutation(ctx, { operation: 'put_page', params: { slug, source_id: sourceId, expected_revision: snap.revision,
       content: serializeRecord(fm, snap.page.title, snap.page.compiled_truth, timeline, snap.tags), ...(typeof screened.params.request_id === 'string' ? { request_id: screened.params.request_id } : {}) }, serverComposed: true });
     await refreshAtRiskCandidates(ctx.engine);
-    return { ...result, slug, event, on: day, status: fm.status ?? 'active', ...(screened.redacted ? { secrets_redacted: screened.redacted } : {}) };
+    return { ...result, slug, event, on: day, status: fm.status ?? 'active', next_due: nextDue,
+      ...(settled === undefined ? {} : { settled }),
+      ...(settled === null ? { message: `Noted, but no further date was settled: ${read.record.done_through} was settled before and ${nextDue} is still open. If this was for ${nextDue}, mark it again with due ${nextDue}.` } : {}),
+      ...(screened.redacted ? { secrets_redacted: screened.redacted } : {}) };
   },
 };
 

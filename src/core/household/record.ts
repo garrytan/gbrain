@@ -5,6 +5,7 @@
  * Values shaped like full account or card numbers are named by field only, never echoed (`account_number_key`).
  */
 import { AGENT_VERBS, type AgentVerb } from '../agent-verbs.ts';
+import { validDate } from '../valid-time.ts';
 
 export const HOUSEHOLD_TYPE = 'household';
 export const HOUSEHOLD_SCHEMA = 1;
@@ -70,6 +71,22 @@ export function strictDate(value: unknown): string | null {
   const [y, m, d] = text.split('-').map(Number) as [number, number, number];
   const date = new Date(Date.UTC(y, m - 1, d));
   return date.getUTCFullYear() === y && date.getUTCMonth() === m - 1 && date.getUTCDate() === d ? text : null;
+}
+
+/** The day a stored date field names, or null. A date written without quotes in front matter is stored as its UTC midnight (validDate). */
+export function storedDate(value: unknown): string | null {
+  return validDate(typeof value === 'string' ? value.trim() : value);
+}
+
+/** Every date field a record stores. */
+const DATE_FIELDS = ['due', 'last_done', 'done_through', 'renews_on', 'last_paid'] as const;
+
+/** Writes each readable date field of `fm` as plain YYYY-MM-DD, in place, so every version reads what is saved. */
+export function plainDates(fm: Record<string, unknown>): void {
+  for (const field of DATE_FIELDS) {
+    const date = storedDate(fm[field]);
+    if (date) fm[field] = date;
+  }
 }
 
 /** An MM-DD birthday (02-29 included), or null. */
@@ -186,7 +203,7 @@ export function readHouseholdRecord(page: { slug: string; source_id: string; tit
   if (!about) issue('about', 'not_slugs', 'Set about to a list of subject page slugs, e.g. [people/alice-example].');
   const optionalDate = (field: string): string | null => {
     if (fm[field] === undefined || fm[field] === null) return null;
-    const d = strictDate(fm[field]);
+    const d = storedDate(fm[field]);
     if (!d) issue(field, 'not_a_date', `Set ${field} to a calendar date written YYYY-MM-DD.`);
     return d;
   };
@@ -233,7 +250,7 @@ export function readHouseholdRecord(page: { slug: string; source_id: string; tit
   }
   if (DUE_KINDS.includes(kind) && !due) issue('due', 'missing', `A ${kind} needs due: YYYY-MM-DD.`);
   if (kind === 'birthday' && !on) issue('on', 'missing', 'A birthday needs on: MM-DD.');
-  if ((kind === 'supply' || kind === 'appointment') && cadence === null && !due) issue('cadence', 'missing', `A ${kind} needs a cadence (e.g. 30d)${kind === 'appointment' ? ' or a booked due date' : ''}.`);
+  if ((kind === 'supply' || kind === 'appointment') && cadence === null && !due) issue('cadence', 'missing', `A ${kind} needs a cadence (e.g. 30d) or a ${kind === 'appointment' ? 'booked ' : ''}due date.`);
   if (issues.length) return { record: null, issues };
   return { issues: [], record: {
     ...at, kind, title: title!, status, about: about!, handled_by: capText(fm.handled_by, 100), tags: (page.tags ?? []).map(t => t.toLowerCase()),
