@@ -1125,6 +1125,7 @@ class GradeTakesPhase extends BaseCyclePhase {
           await applyManagedVerdict(engine, take, resolution, recordedSig);
           appliedNow = true;
         } catch (err) {
+          rethrowCapabilityRefusal(err);
           const msg = err instanceof Error ? err.message : String(err);
           result.warnings.push(`auto-apply failed on take ${take.id}: ${msg}`);
         }
