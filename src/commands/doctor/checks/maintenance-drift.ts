@@ -2,7 +2,8 @@ import type { BrainEngine } from '../../../core/engine.ts';
 import type { Check } from '../../doctor.ts';
 import { agentFix, checkError } from '../check-fix.ts';
 import { listSuppressedWrites, type SuppressedWrite } from '../../../core/persistence/refusal-breaker.ts';
-import { auditConflictsCommand, FILE_DRIFT_MESSAGE, fileDriftRepairCommand, liveFileDrift, readDriftSkips } from '../../../core/persistence/drift-conflicts.ts';
+import { auditConflictsCommand, FILE_DRIFT_MESSAGE, fileDriftRepairCommand, liveFileDrift, readDriftSkips, saveAsUtf8Step } from '../../../core/persistence/drift-conflicts.ts';
+import { FILE_NOT_UTF8 } from '../../../core/file-encoding.ts';
 import { existingLocalHostId } from '../../../core/persistence/identity.ts';
 import { isKeepDbSlug } from '../../../core/storage-config.ts';
 import { keepDbReceiptCost, readKeepDbPolicy } from '../../../core/repair/keep-db-policy.ts';
@@ -40,6 +41,7 @@ export async function maintenanceWriteDriftCheck(engine: BrainEngine, sourceIds?
     const skips = await readDriftSkips(engine);
     const hostId = existingLocalHostId();
     const rows = [];
+    const encoding: string[] = [];
     const policies = [];
     const suppressed: SuppressedWrite[] = [];
     let unchecked = 0;
@@ -65,13 +67,16 @@ export async function maintenanceWriteDriftCheck(engine: BrainEngine, sourceIds?
       const candidateCount = Math.max(candidates.size, recent[0]?.total ?? 0) + (older.length > LIVE_LIMIT ? 1 : 0);
       const skipped = Object.keys(skips).filter(key => key.startsWith(`${sourceId}:`)).map(key => key.slice(sourceId.length + 1));
       const drifted = new Set<string>();
+      const notUtf8: string[] = [];
       let unknown = 0;
       const live = [...new Set([...candidates, ...skipped])];
       for (const slug of live.slice(0, LIVE_LIMIT)) {
-        const state = await liveFileDrift(engine, sourceId, slug);
+        const state = await liveFileDrift(engine, sourceId, slug, undefined, { willWrite: true });
+        if (state.reason === FILE_NOT_UTF8) notUtf8.push(slug);
         if (state.still_present === true) drifted.add(slug);
         else if (state.still_present === null) unknown++;
       }
+      if (notUtf8.length) encoding.push(saveAsUtf8Step(sourceId, notUtf8));
       const sourceUnchecked = Math.max(0, candidateCount - LIVE_LIMIT, live.length - LIVE_LIMIT);
       unchecked += sourceUnchecked;
       if (drifted.size || skipped.length || unknown || sourceUnchecked) rows.push({ source_id: sourceId, drifted: drifted.size, sample: [...drifted].slice(0, 5),
@@ -122,7 +127,7 @@ export async function maintenanceWriteDriftCheck(engine: BrainEngine, sourceIds?
     return { name: 'maintenance_write_drift', status: 'warn', details,
       message: `${bounded ? 'At least ' : ''}${count} page(s) have a canonical file that differs from the database, so every coordinated write to them refuses source_changed `
         + `(${rows.filter(row => row.drifted || row.concept_skips).map(row => `${row.source_id}: ${row.drifted} drifted, ${row.concept_skips} concept skip(s)`).join('; ')}). `
-        + `Maintenance now skips them before spending or admitting anything. List them: ${auditConflictsCommand(first)}; preview the resolution: ${fileDriftRepairCommand(first)} (or --prefer database); its apply needs the user's consent (it asks; add --yes only after they agree).${policyNote}${boundNote}`,
+        + `Maintenance now skips them before spending or admitting anything. List them: ${auditConflictsCommand(first)}; preview the resolution: ${fileDriftRepairCommand(first)} (or --prefer database); its apply needs the user's consent (it asks; add --yes only after they agree).${encoding.map(step => ` ${step}`).join('')}${policyNote}${boundNote}`,
       fix: agentFix(['gbrain', 'sources', 'reconcile', first, '--brain', 'host', '--audit', '--conflicts', '--json'],
         'Read-only: lists the conflict receipts grouped by slug, whether each file still differs, its drift class and producer.', 'maintenance_write_drift', { docs }) };
   } catch (error) {

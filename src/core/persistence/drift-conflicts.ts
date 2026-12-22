@@ -34,6 +34,7 @@ import { validateSlug } from '../utils.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { sha256 } from './digest.ts';
 import { findLiveFileClaimants, recordedReconcilePath } from './file-claims.ts';
+import { FILE_NOT_UTF8 } from '../file-encoding.ts';
 import { existingHostIdFor } from './identity.ts';
 import { getWorktreeBinding } from './ownership.ts';
 import { sourceMirrorReadOnly, staleMirrorPage } from './mirror-read-only.ts';
@@ -54,6 +55,9 @@ export const CONFLICT_WINDOW_MAX = 1_000_000;
 
 export const auditConflictsCommand = (sourceId: string) => `gbrain sources reconcile ${sourceId} --brain host --audit --conflicts`;
 export const fileDriftRepairCommand = (sourceId: string) => `gbrain repair file-drift --source ${sourceId} --all-drifted --prefer file`;
+
+/** The step for pages whose file is not UTF-8: no reconcile settles them (#11623). */
+export const saveAsUtf8Step = (sourceId: string, slugs: readonly string[]) => `Save the file of ${slugs.slice(0, 5).join(', ')}${slugs.length > 5 ? ` and ${slugs.length - 5} more` : ''} as UTF-8, then run gbrain sync --source ${sourceId}: gbrain does not rewrite a file it cannot read, and repair file-drift cannot settle it.`;
 
 /** The drift classes `--all-drifted` groups by (reconcile-additive.ts verdicts; `no_drift` reads as formatting only). */
 export const DRIFT_CLASSES = ['structurally_additive', 'additive_with_suggestions', 'review_required', 'formatting_only', 'error'] as const;
@@ -79,9 +83,10 @@ export interface LiveDrift {
  * The live file/database comparison `prepareFileTarget` runs before a write,
  * without writing: a trusted local check on the source's active canonical owner
  * host. Honors database-only and read-only mirror policies (no file target: the
- * page cannot drift).
+ * page cannot drift). `willWrite`: the caller goes on to write the page, so a file that is not UTF-8 counts too
+ * (reason `file_not_utf8`): it reads as the page's text, and the write would be refused (#11623).
  */
-export async function liveFileDrift(engine: BrainEngine, sourceId: string, slug: string, snapshot?: PageSnapshot | null): Promise<LiveDrift> {
+export async function liveFileDrift(engine: BrainEngine, sourceId: string, slug: string, snapshot?: PageSnapshot | null, opts: { willWrite?: boolean } = {}): Promise<LiveDrift> {
   const hostId = existingHostIdFor(engine);
   const binding = hostId ? await getWorktreeBinding(engine, sourceId, hostId) : null;
   if (!binding?.local_path || binding.owner_host_id !== hostId || binding.state !== 'active') return { still_present: null, reason: 'not_owner_host' };
@@ -113,7 +118,7 @@ export async function liveFileDrift(engine: BrainEngine, sourceId: string, slug:
     }
   }
   try {
-    const file = await prepareFileTarget(engine, { source_id: sourceId, worktree_id: binding.worktree_id, slug }, page, null, hostId!);
+    const file = await prepareFileTarget(engine, { source_id: sourceId, worktree_id: binding.worktree_id, slug }, page, null, hostId!, { willWrite: opts.willWrite });
     if (!file) return { still_present: false, reason: 'database_only', db_revision: page.revision };
     return { still_present: false, reason: 'agrees', db_revision: page.revision, path: relative(root, file.path).split(sep).join('/'),
       ...(file.expectedBeforeHash ? { file_hash: file.expectedBeforeHash } : {}) };
@@ -127,7 +132,7 @@ export async function liveFileDrift(engine: BrainEngine, sourceId: string, slug:
     const path = await canonicalFilePath(engine, sourceId, root, page, slug);
     let file_hash: string | undefined;
     try { file_hash = sha256(readFileSync(path)); } catch { /* the hash is advisory */ }
-    return { still_present: true, reason: 'file_database_drift', db_revision: page.revision, path: relative(root, path).split(sep).join('/'),
+    return { still_present: true, reason: error.reason === FILE_NOT_UTF8 ? FILE_NOT_UTF8 : 'file_database_drift', db_revision: page.revision, path: relative(root, path).split(sep).join('/'),
       ...(file_hash ? { file_hash } : {}) };
   }
 }
@@ -362,7 +367,7 @@ export async function auditDriftConflicts(engine: BrainEngine, sourceId: string,
       result.last_conflict_request_id = row.last_request_id;
       result.source_path = page?.source_path ?? null;
       if (root) {
-        const live = await liveFileDrift(engine, sourceId, row.slug);
+        const live = await liveFileDrift(engine, sourceId, row.slug, undefined, { willWrite: true });
         report.totals.checked++;
         result.still_present = { value: live.still_present, reason: live.reason };
         if (live.file_hash) result.file_hash = live.file_hash;
@@ -370,7 +375,7 @@ export async function auditDriftConflicts(engine: BrainEngine, sourceId: string,
         if (live.path) { result.path = live.path; result.git = gitState(root, live.path); }
         if (live.still_present) {
           report.totals.still_present++;
-          result.class = await driftClass(engine, sourceId, row.slug, !!page && recordsNoFileOrigin(page));
+          if (live.reason !== FILE_NOT_UTF8) result.class = await driftClass(engine, sourceId, row.slug, !!page && recordsNoFileOrigin(page));
         }
       }
     }
@@ -434,6 +439,7 @@ export async function readDriftSkips(engine: BrainEngine): Promise<Record<string
  */
 export class ConceptDriftSkips {
   readonly skipped: string[] = [];
+  private readonly notUtf8: string[] = [];
   private constructor(private engine: BrainEngine, private sourceId: string, private active: boolean, private dryRun: boolean,
     private recorded: Record<string, DriftSkip>) {}
 
@@ -443,9 +449,10 @@ export class ConceptDriftSkips {
 
   async skip(slug: string, snapshot: PageSnapshot | null | undefined): Promise<boolean> {
     if (!this.active || !snapshot) return false;
-    const drift = await liveFileDrift(this.engine, this.sourceId, slug, snapshot);
+    const drift = await liveFileDrift(this.engine, this.sourceId, slug, snapshot, { willWrite: true });
     if (drift.still_present === true) {
       this.skipped.push(slug);
+      if (drift.reason === FILE_NOT_UTF8) this.notUtf8.push(slug);
       if (!this.dryRun) await recordDriftSkip(this.engine, this.sourceId, slug, { file_hash: drift.file_hash ?? null, db_revision: drift.db_revision ?? null });
       return true;
     }
@@ -462,10 +469,10 @@ export class ConceptDriftSkips {
       for (const key of Object.keys(this.recorded)) {
         const slug = key.startsWith(`${this.sourceId}:`) ? key.slice(this.sourceId.length + 1) : null;
         if (!slug || this.skipped.includes(slug)) continue;
-        if ((await liveFileDrift(this.engine, this.sourceId, slug)).still_present !== true) await releaseDriftSkip(this.engine, this.sourceId, slug);
+        if ((await liveFileDrift(this.engine, this.sourceId, slug, undefined, { willWrite: true })).still_present !== true) await releaseDriftSkip(this.engine, this.sourceId, slug);
       }
     }
-    return this.skipped.length ? [`List them: ${auditConflictsCommand(this.sourceId)}`,
+    return this.skipped.length ? [...(this.notUtf8.length ? [saveAsUtf8Step(this.sourceId, this.notUtf8)] : []), `List them: ${auditConflictsCommand(this.sourceId)}`,
       `Preview the resolution: ${fileDriftRepairCommand(this.sourceId)} (or --prefer database); its apply needs the user's consent (it asks; add --yes only after they agree).`] : [];
   }
 }

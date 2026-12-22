@@ -46,6 +46,7 @@ import { isConnectorSourceKind } from './connector-identity.ts';
 import { MaintenanceWriteWait } from './maintenance-wait.ts';
 import { auditConflictsCommand, FILE_DRIFT_MESSAGE, liveFileDrift } from './drift-conflicts.ts';
 import { checkMaintenanceDriftAdmission } from './drift-classify.ts';
+import { FILE_NOT_UTF8, fileNotUtf8Refusal } from '../file-encoding.ts';
 import { lowerToDerivedTier, readDerivationDeclaration, recordTaintEdges, type DerivationDeclaration } from '../trust/taint.ts';
 import { derivationWriteTrust, raisePageLabelGuard, recordAgentPageLowering, storedPageTier } from '../trust/page-write.ts';
 import { sameInstantTies } from '../facts/claim-ties.ts';
@@ -232,7 +233,8 @@ async function prepareMaintenanceAdmission(engine: BrainEngine, authority: Maint
   // #6643 (B1): a canonical file that already differs from the database refuses at publication; refuse before a request
   // exists, so a producer that runs every cycle stops adding a conflict receipt per cycle. A replay above still returns its receipt.
   if (file && authority.binding && snapshot && !snapshot.page.deleted_at) {
-    const live = await liveFileDrift(engine, authority.writer.sourceId, slug, snapshot);
+    const live = await liveFileDrift(engine, authority.writer.sourceId, slug, snapshot, { willWrite: typeof intent.content === 'string' });
+    if (live.reason === FILE_NOT_UTF8) throw fileNotUtf8Refusal(slug, authority.writer.sourceId);
     if (live.still_present === true && await checkMaintenanceDriftAdmission(engine, {
       sourceId: authority.writer.sourceId, sourceIncarnation: authority.writer.sourceIncarnation,
       binding: authority.binding, slug, intent, snapshot, livePath: live.path ?? null,

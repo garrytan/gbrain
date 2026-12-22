@@ -961,7 +961,7 @@ async function readmitRefusedFacts(engine: BrainEngine, followUp: ManagedFactsSe
     const page = await engine.readPageSnapshot(row.slug, { sourceId });
     if (!page) return null;
     try {
-      await prepareFileTarget(engine, { source_id: sourceId, worktree_id: followUp.binding?.worktree_id ?? null, slug: row.slug }, page, null, undefined, { activePack, remote });
+      await prepareFileTarget(engine, { source_id: sourceId, worktree_id: followUp.binding?.worktree_id ?? null, slug: row.slug }, page, null, undefined, { activePack, remote, willWrite: true });
     } catch (refusal) {
       if (refusal instanceof OperationError) return null;
       throw refusal;
