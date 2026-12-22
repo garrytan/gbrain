@@ -117,6 +117,7 @@ export { createScanWork, type ScanWork } from './secret-scan-work.ts';
 import { COOKIE_PRECHECK_RE, ECHO_MAX_UNIQUE_COOKIE, cookieHeaderValues, curlContinues } from './secret-scan-cookie.ts';
 import { compileTranscriptPatterns } from './secret-scan-transcript.ts';
 import { previewLineSpans, shareLinkPatterns, shareLinkValueForms } from './secret-scan-share-links.ts';
+import { ASSIGNMENT_COLON_GATES, assignmentColonSource, colonCredentialPatterns } from './secret-scan-colon.ts';
 export { TRANSCRIPT_LANE_SCAN_OPTS, trailingDanglingLabel } from './secret-scan-labeled.ts';
 
 // ── Patterns ────────────────────────────────────────────────────────────────
@@ -332,6 +333,7 @@ const CORE_PATTERNS: ReadonlyArray<CorePattern> = [
     escaped: `(${ESCAPE_BOUNDARY})${JWT_VALUE}`,
   },
   ...shareLinkPatterns(ESCAPE_BOUNDARY),
+  ...colonCredentialPatterns(ESCAPE_BOUNDARY),
   // ── Catch-alls: LAST, so vendor/JWT attribution above claims the span first.
   // Bearer: prebuilt two-group layout — the `Bearer ` keyword is the anchor
   // (group 1), only the token is the value (group 2), so the redacted text
@@ -699,16 +701,15 @@ function buildPatterns(opts: ScanOpts): CompiledPattern[] {
     ];
   });
   if (opts.highEntropy) {
-    // Group layout matches the core shape: group 1 = the keyword anchor
-    // through the `=`/`:` (and opening quote), group 2 = value.
-    for (const source of [ASSIGNMENT_QUOTED_SOURCE, ASSIGNMENT_UNQUOTED_SOURCE]) {
+    // Group 1 = the keyword anchor through the `=`/`:` (and opening quote), group 2 = value.
+    for (const source of [assignmentColonSource, ASSIGNMENT_QUOTED_SOURCE, ASSIGNMENT_UNQUOTED_SOURCE]) {
       for (const afterEscape of [false, true]) {
         out.push({
           name: 'high_entropy_assignment',
           // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- compile-time literal; bounded quantifiers, pinned by test/secret-scan-perf.test.ts
           re: new RegExp(source(assignmentKey(afterEscape ? ESCAPE_BOUNDARY : '(?:^|[^A-Za-z0-9])')), 'gi'),
           entropyGated: true,
-          validate: assignmentValueIsSecretShaped,
+          ...(source === assignmentColonSource ? ASSIGNMENT_COLON_GATES : { validate: assignmentValueIsSecretShaped }),
           ...(afterEscape ? { afterEscape } : {}),
         });
       }

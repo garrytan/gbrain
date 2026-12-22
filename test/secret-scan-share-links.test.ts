@@ -509,7 +509,7 @@ describe('password_manager_share_link: audit-secrets and doctor version bump (PG
     await resetPgliteState(engine);
   });
 
-  test('auditTranscriptSecrets detects stored share links without leaking keys and bumps detector version to 8', async () => {
+  test('auditTranscriptSecrets detects stored share links without leaking keys; the detector version is 9', async () => {
     const k1 = randKey(43);
     const k2 = randKey(22);
     const id2 = randId(22);
@@ -524,7 +524,7 @@ describe('password_manager_share_link: audit-secrets and doctor version bump (PG
       frontmatter: { transcript_import: { harness: 'codex', session_id: 'share-links' } },
     });
 
-    expect(TRANSCRIPT_SECRET_AUDIT_VERSION).toBe(8);
+    expect(TRANSCRIPT_SECRET_AUDIT_VERSION).toBe(9);
     const audit = await auditTranscriptSecrets(engine);
     expect(audit.pages_affected).toBe(1);
     expect(audit.hits_total).toBe(2);

@@ -72,7 +72,8 @@ export const HIGH_ENTROPY_REQUIRES_NON_DIGIT_RE = /[^0-9]/;
 // value is any run of non-quote, non-whitespace characters (a password like
 // `ab!#%…<…` is one value). UNQUOTED: the legacy class plus the password
 // punctuation `!#$%*@^~.?<>` — not `&` (it would swallow sibling query
-// parameters), not `()[]{}` (so `token = getToken(x)` never matches), not `:`,
+// parameters), not `()[]{}` (so `token = getToken(x)` never matches), not `:`
+// (an `<id>:<secret>` value has its own shape in secret-scan-colon.ts, #13182),
 // and not `,` / `;` (the false-positive measurement found SQL `SET` lists
 // such as `execution_token=NULL,claim_expires_at=NULL,error_code=$3` read as
 // one value; a password carrying them is matched only when quoted) — and the
@@ -100,13 +101,16 @@ export const ASSIGNMENT_UNQUOTED_SOURCE = (key: string) =>
   `|(?<!%3[AaDd])[A-Za-z0-9+/_=\\-!#$%*@^~.?<>]{11,4095}[A-Za-z0-9+/_=\\-#$%*@^~<>])`;
 /** The legacy (pre-punctuation) value class, whole-value form. */
 const LEGACY_ASSIGNMENT_VALUE_RE = /^[A-Za-z0-9+/_=-]+$/;
+/** The tail of a store-backed redaction marker (`<REDACTED:github_token:ss_…>`), whose rule name reads as an assignment key. */
+const STORE_MARKER_TAIL_RE = /^ss_[0-9a-f]{12}>/;
 /** A dotted member path in code (`process.env.DB_PASSWORD_2`): every segment an identifier. */
 const DOTTED_IDENTIFIER_RE = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+$/;
 
 /**
  * Assignment-value validate: reject values that are references, not secrets
  * — a URL (`scheme://`), a relative or home path (`./`, `~/`), a shell
- * expansion (`${`, `$(`), an already-redacted token, an absolute path (`/`
+ * expansion (`${`, `$(`), an already-redacted token (its marker or the tail of
+ * a store-backed one), an absolute path (`/`
  * plus a character outside the legacy class, such as the `.` of a file
  * name), and a dotted member path whose every segment is an identifier
  * (`process.env.X`, `config.secrets.key2`: the `.` admitted for passwords
@@ -119,6 +123,6 @@ export function assignmentValueIsSecretShaped(value: string): boolean {
   if (/^[A-Za-z][A-Za-z0-9+.-]{0,31}:\/\//.test(value)) return false;
   if (/^[A-Za-z][A-Za-z0-9+.-]{0,31}%3A%2F%2F/i.test(value) && !/%40/i.test(value)) return false;
   if (value.startsWith('./') || value.startsWith('~/') || value.startsWith('${') || value.startsWith('$(')) return false;
-  if (value.startsWith('<REDACTED:') || DOTTED_IDENTIFIER_RE.test(value)) return false;
+  if (value.startsWith('<REDACTED:') || STORE_MARKER_TAIL_RE.test(value) || DOTTED_IDENTIFIER_RE.test(value)) return false;
   return !(value.startsWith('/') && !LEGACY_ASSIGNMENT_VALUE_RE.test(value));
 }

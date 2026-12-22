@@ -937,7 +937,8 @@ secret that holds the token instead of pasting it."*
 
 Vendor key prefixes (OpenAI, Anthropic, Voyage, GitHub, GitLab, Slack, AWS, Google,
 Stripe, SendGrid, Twilio, Supabase, npm, Hugging Face, DigitalOcean, OpenRouter,
-Groq, xAI, Perplexity, Replicate, gbrain tokens), JWTs, password-manager share
+Groq, xAI, Perplexity, Replicate, gbrain tokens), Telegram bot tokens
+(`telegram_bot_token`, also inside a `/bot<token>/` API URL), JWTs, password-manager share
 links carrying decryption keys in the URL fragment
 (`password_manager_share_link`: 1Password, Bitwarden Send, Proton Pass, Keeper
 One-Time Share and Yopass — the URL stays readable and only the fragment key is
@@ -994,7 +995,8 @@ Each finding carries:
 - **rule ... since**: the gbrain version that added or changed the rule
   (v0.60.31.0 for `url_credentials`, `basic_auth`, `digitalocean` and
   private keys whose `BEGIN` or `END` line is missing; v0.60.502.0 for
-  `openrouter`, `groq`, `xai`, `perplexity` and `replicate`). A push that worked before an upgrade and fails after it names
+  `openrouter`, `groq`, `xai`, `perplexity` and `replicate`; v0.60.882.0 for
+  `telegram_bot_token`). A push that worked before an upgrade and fails after it names
   the version here.
 - **allow this finding**: the exact command that appends the fingerprint to
   the `.gbrain-scan-allow` file at the repository root. The path is absolute

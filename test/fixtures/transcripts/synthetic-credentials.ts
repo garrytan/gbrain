@@ -56,6 +56,7 @@ const v = {
   xai: j('xa', 'i-', synth(80)),
   perplexity: j('pp', 'lx-', synth(48)),
   replicate: j('r', '8_', synth(37)),
+  telegram: j('0000000000', ':', 'AA', synth(33)),
   gbrain: j('gbrain', '_at_', HEX64),
   jwt: j('ey', 'JhbGciOiJIUzI1NiJ9', '.', 'ey', 'JzdWIiOiJzeW50aGV0aWMifQ', '.', 'SYNTHETICsignature0000'),
   share1p: j('SYNTH', '1pShare', 'Key9xQm4', 'Lp7Vz2Kn', '8Rw5Ht1B', 'c6Yd3Fj0'),
@@ -145,6 +146,11 @@ export const SYNTHETIC_CREDENTIAL_CORPUS: readonly CredentialCorpusEntry[] = [
   { id: 'npmrc', kind: 'npm_token', shape: '.npmrc line', messages: [`//registry.npmjs.org/:_authToken=${v.npm}`], secrets: [v.npm] },
   { id: 'huggingface', kind: 'huggingface', shape: 'shell command', messages: [`huggingface-cli login --token ${v.huggingface}`], secrets: [v.huggingface] },
   { id: 'digitalocean', kind: 'digitalocean', shape: 'env dump', messages: [`DIGITALOCEAN_ACCESS_TOKEN=${v.digitalocean}`], secrets: [v.digitalocean] },
+  {
+    id: 'telegram-bot', kind: 'telegram_bot_token', shape: 'chat prose and API URL',
+    messages: [[`TELEGRAM_BOT_TOKEN=${v.telegram}`, `curl https://api.telegram.org/bot${v.telegram}/getMe`].join('\n')],
+    secrets: [v.telegram],
+  },
   { id: 'gbrain-token', kind: 'gbrain_token', shape: 'MCP config', messages: [`{"mcpServers": {"gbrain": {"headers": {"X-Token": "${v.gbrain}"}}}}`], secrets: [v.gbrain] },
   { id: 'jwt', kind: 'jwt', shape: 'tool output', messages: [`decoded session: ${v.jwt} (expires in 1h)`], secrets: [v.jwt] },
   {
