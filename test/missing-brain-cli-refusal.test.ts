@@ -13,6 +13,7 @@ import { opError } from '../src/core/ops/contract.ts';
 import { admitPgliteInitPath } from '../src/commands/init-existing-engine.ts';
 import { guardDatastoreOpen } from '../src/commands/doctor/missing-brain.ts';
 import { setProcessPgliteCreateGuard } from '../src/core/pglite-create-guard.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { acquireLock, releaseLock } from '../src/core/pglite-lock.ts';
 import { runCli } from './helpers/cli-spawn.ts';
 import { deadPid } from './helpers/dead-pid.ts';
@@ -208,7 +209,7 @@ describe('#12353 a missing brain the config or this home alone cannot point at',
   test('the brain moves and config.json is repointed while a command waits for the lock: the old path stays empty', async () => {
     const original = readFileSync(configFile(), 'utf8');
     await withEnv({ HOME: home, GBRAIN_HOME: home }, async () => {
-      setProcessPgliteCreateGuard(async (dir, locked) => guardDatastoreOpen(dir, 'put', locked));
+      setProcessPgliteCreateGuard(async (dir, stage, written) => guardDatastoreOpen(dir, 'put', stage, written));
       const holder = await acquireLock(store);
       try {
         const waiter = acquireLock(store, { timeoutMs: 20_000 });
@@ -253,7 +254,7 @@ describe('#12353 the first run after an upgrade, when this home has no record of
     const { h, mountPoint, path, unmounted } = await upgradedHome();
     await withEnv({ HOME: h, GBRAIN_HOME: h }, async () => {
       const holder = await acquireLock(path);
-      setProcessPgliteCreateGuard(async (dir, locked) => guardDatastoreOpen(dir, 'put', locked));
+      setProcessPgliteCreateGuard(async (dir, stage, written) => guardDatastoreOpen(dir, 'put', stage, written));
       try {
         const waiter = acquireLock(path, { timeoutMs: 20_000 });
         renameSync(mountPoint, unmounted);
@@ -265,11 +266,92 @@ describe('#12353 the first run after an upgrade, when this home has no record of
     });
   });
 
+  /** What can be left at the old path once the brain is elsewhere and config.json names its new place. */
+  const MOVES: Array<[string, (at: { h: string; mountPoint: string; path: string; unmounted: string }) => string]> = [
+    ['the brain folder moved and its owner marker stayed', ({ h, path }) => { renameSync(path, join(h, 'moved.pglite')); return join(h, 'moved.pglite'); }],
+    ['the whole drive went', ({ mountPoint, unmounted }) => { renameSync(mountPoint, unmounted); return join(unmounted, 'brain.pglite'); }],
+    ['the drive left an empty mount point', ({ mountPoint, unmounted }) => { renameSync(mountPoint, unmounted); mkdirSync(mountPoint); return join(unmounted, 'brain.pglite'); }],
+    ['a link in the path now leads to an empty folder', ({ h, mountPoint, unmounted }) => {
+      rmSync(mountPoint);
+      renameSync(join(h, 'disk'), unmounted);
+      mkdirSync(join(h, 'disk2'));
+      symlinkSync(join(h, 'disk2'), mountPoint);
+      return join(unmounted, 'brain.pglite');
+    }],
+  ];
+  for (const [left, move] of MOVES) test(`a command that read the old config opens nothing at the old path: ${left}`, async () => {
+    const at = await upgradedHome();
+    const { h, mountPoint, path } = at;
+    if (left.startsWith('a link')) { renameSync(mountPoint, join(h, 'disk')); symlinkSync(join(h, 'disk'), mountPoint); }
+    if (!left.startsWith('the brain folder') && !left.startsWith('the whole')) expect((await at.run(['stats'])).exitCode).toBe(0); // this home's record is then the only trace
+    const config = join(h, '.gbrain', 'config.json');
+    const selected = JSON.parse(readFileSync(config, 'utf8'));
+    writeFileSync(config, JSON.stringify({ ...selected, database_path: move(at) }));
+    await withEnv({ HOME: h, GBRAIN_HOME: h }, async () => {
+      setProcessPgliteCreateGuard(async (dir, stage, written) => guardDatastoreOpen(dir, 'put', stage, written));
+      const engine = new PGLiteEngine();
+      try {
+        const refusal = await engine.connect({ engine: 'pglite', database_path: selected.database_path }).then(() => null, (e: unknown) => e);
+        expect(refusal).toMatchObject({ code: 'brain_missing' });
+        expect(existsSync(join(path, 'PG_VERSION'))).toBe(false);
+      } finally { await engine.disconnect(); setProcessPgliteCreateGuard(null); }
+    });
+  });
+
+  test('a brain that goes after its lock was taken is not rebuilt by the open', async () => {
+    const { h, mountPoint, path, unmounted } = await upgradedHome();
+    await withEnv({ HOME: h, GBRAIN_HOME: h }, async () => {
+      setProcessPgliteCreateGuard(async (dir, stage, written) => {
+        guardDatastoreOpen(dir, 'put', stage, written);
+        if (stage === true) renameSync(mountPoint, unmounted);
+      });
+      const engine = new PGLiteEngine();
+      try {
+        const refusal = await engine.connect({ engine: 'pglite', database_path: path }).then(() => null, (e: unknown) => e);
+        expect(refusal).toMatchObject({ code: 'brain_missing' });
+        expect(existsSync(join(path, 'PG_VERSION'))).toBe(false);
+      } finally { await engine.disconnect(); setProcessPgliteCreateGuard(null); }
+    });
+  });
+
+  test('a long-running process that reconnects after the drive went does not rebuild the brain', async () => {
+    const { h, mountPoint, path, unmounted } = await upgradedHome();
+    await withEnv({ HOME: h, GBRAIN_HOME: h }, async () => {
+      setProcessPgliteCreateGuard(async (dir, stage, written) => guardDatastoreOpen(dir, 'serve', stage, written));
+      const engine = new PGLiteEngine();
+      try {
+        await engine.connect({ engine: 'pglite', database_path: path });
+        renameSync(mountPoint, unmounted);
+        mkdirSync(path, { recursive: true });
+        const refusal = await engine.reconnect().then(() => null, (e: unknown) => e);
+        expect(refusal).toMatchObject({ code: 'brain_missing' });
+        expect(existsSync(join(path, 'PG_VERSION'))).toBe(false);
+      } finally { await engine.disconnect().catch(() => {}); setProcessPgliteCreateGuard(null); }
+    });
+  });
+
+  test('a home that is a link and moves to another disk still knows the path its config names', async () => {
+    const h = newRoot();
+    const disk = join(h, 'disk'), moved = join(h, 'moved'), path = join(disk, 'brain.pglite');
+    mkdirSync(disk);
+    symlinkSync(disk, join(h, '.gbrain'));
+    const run = (args: string[]) => runCli(args, { home: h, cwd: h, timeoutMs: 120_000 });
+    const init = await run(['init', '--pglite', '--no-embedding', '--db-only', '--path', path]);
+    expect(init.exitCode, init.stderr).toBe(0);
+    renameSync(disk, moved);
+    rmSync(join(h, '.gbrain'));
+    symlinkSync(moved, join(h, '.gbrain'));
+    mkdirSync(disk);
+    const r = await run(['stats']);
+    expect(r.stdout + r.stderr).toContain('brain_missing');
+    expect(existsSync(path)).toBe(false);
+  });
+
   test('init --pglite on a brain that is there does not rebuild it when the drive goes during the wait for its lock', async () => {
     const { h, mountPoint, path, unmounted } = await upgradedHome();
     await withEnv({ HOME: h, GBRAIN_HOME: h }, async () => {
       const holder = await acquireLock(path);
-      setProcessPgliteCreateGuard(async (dir, locked) => guardDatastoreOpen(dir, 'init', locked));
+      setProcessPgliteCreateGuard(async (dir, stage, written) => guardDatastoreOpen(dir, 'init', stage, written));
       try {
         await admitPgliteInitPath(path, true, false);
         const waiter = acquireLock(path, { timeoutMs: 20_000 });
@@ -314,7 +396,7 @@ describe('#12353 the first run after an upgrade, when this home has no record of
     expect(init.exitCode, init.stderr).toBe(0);
     await withEnv({ HOME: h, GBRAIN_HOME: h }, async () => {
       const holder = await acquireLock(path);
-      setProcessPgliteCreateGuard(async (d, locked) => guardDatastoreOpen(d, 'put', locked));
+      setProcessPgliteCreateGuard(async (d, stage, written) => guardDatastoreOpen(d, 'put', stage, written));
       try {
         const waiter = acquireLock(path, { timeoutMs: 20_000 });
         renameSync(dir, join(h, 'unmounted'));
@@ -448,8 +530,7 @@ describe('#12353 controls', () => {
     const r = await runCli(['stats'], { home: fresh, cwd: fresh, timeoutMs: 120_000 });
     expect(r.exitCode, r.stderr).toBe(0);
     expect(existsSync(join(path, 'PG_VERSION'))).toBe(true);
-    // In the home itself the owner marker is record enough: once opened, a brain removed from there is refused too.
-    expect(existsSync(join(fresh, '.gbrain', 'opened-datastores'))).toBe(false);
+    // Once opened, a brain removed from the home itself is refused too.
     renameSync(path, join(fresh, 'moved'));
     const gone = await runCli(['stats'], { home: fresh, cwd: fresh, timeoutMs: 120_000 });
     expect(gone.stdout + gone.stderr).toContain('brain_missing');

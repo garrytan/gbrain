@@ -336,7 +336,7 @@ async function main() {
   }
 
   // #6114: decided once, before startup side effects; help never runs the command (grammar: cli/subcommands.ts).
-  const helpRequested = cliHelpRequested(command, args.slice(1)); setProcessPgliteCreateGuard(async (dir, locked) => (await import('../commands/doctor/missing-brain.ts')).guardDatastoreOpen(dir, command, locked)); // #12353, before the first command that opens a brain
+  const helpRequested = cliHelpRequested(command, args.slice(1)); setProcessPgliteCreateGuard(async (dir, stage, written) => (await import('../commands/doctor/missing-brain.ts')).guardDatastoreOpen(dir, command, stage, written)); // #12353, before the first command that opens a brain
 
   if (command === 'extract' && !args.some(arg => arg === '--help' || arg === '-h')
     && args.some(arg => ['--repair-attendance', '--apply-preview', '--backup-verified', '--confirm', '--checkpoint'].includes(arg.split('=')[0]))) {

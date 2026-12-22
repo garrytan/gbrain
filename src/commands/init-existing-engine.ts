@@ -43,9 +43,9 @@ export function reportKeptRustBrain(config: GBrainConfig, jsonOutput: boolean): 
 export async function admitPgliteInitPath(dir: string, explicit: boolean, jsonOutput: boolean): Promise<void> {
   const { connectWouldCreate, consentToCreateDatastore, consentUnlessConfigured, isConfiguredBrain, refuseRecreatingBrain } = await import('./doctor/missing-brain.ts');
   const canonical = dirname(pgliteLockDirFor(dir));
-  isConfiguredBrain(canonical, dir); // a link in the path may lead elsewhere since the config was read
   try {
-    refuseRecreatingBrain(canonical, 'init', true);
+    // A path no config names is a fresh install or one the user just typed: init builds it. Asked with the path as written, since a link in it may lead elsewhere by now.
+    if (isConfiguredBrain(canonical, dir)) refuseRecreatingBrain(canonical, 'init', true);
   } catch (error) {
     if (!(error instanceof OperationError)) throw error;
     if (!explicit) exitCliError(error, 'init', { json: jsonOutput, legacy: { status: 'error', reason: error.reason, message: error.message } });

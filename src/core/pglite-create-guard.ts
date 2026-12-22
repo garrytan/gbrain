@@ -20,15 +20,19 @@ export function runPgliteCreateGuard(canonicalDataDir: string): void {
 }
 
 /** The CLI's process-wide check for every command (#12353), separate from the per-run slot above. Embedders and direct engine users install none. */
-export type PgliteLockStage = false | true | 'taking-over';
-type ProcessPgliteCreateGuard = (canonicalDataDir: string, locked: PgliteLockStage) => Promise<void>;
+export type PgliteLockStage = false | true | 'taking-over' | 'opening';
+type ProcessPgliteCreateGuard = (canonicalDataDir: string, stage: PgliteLockStage, writtenPath: string) => Promise<void>;
 let processGuard: ProcessPgliteCreateGuard | null = null;
 
 export function setProcessPgliteCreateGuard(guard: ProcessPgliteCreateGuard | null): void {
   processGuard = guard;
 }
 
-/** Called by `acquireLock` before it waits, again with `locked` once it holds the datastore's kernel lock, and once more as it takes over a dead owner's older lock folder. */
-export async function runProcessPgliteCreateGuard(canonicalDataDir: string, locked: PgliteLockStage): Promise<void> {
-  await processGuard?.(canonicalDataDir, locked);
+/**
+ * Called by `acquireLock` before it waits (`false`), again once it holds the datastore's kernel lock (`true`), and once more as it
+ * takes over a dead owner's older lock folder; and by the engine right before PGlite opens the folder ('opening'), on a reconnect
+ * too, which keeps its lock. `writtenPath` is the path the caller was given, before links in it were followed.
+ */
+export async function runProcessPgliteCreateGuard(canonicalDataDir: string, stage: PgliteLockStage, writtenPath: string): Promise<void> {
+  await processGuard?.(canonicalDataDir, stage, writtenPath);
 }

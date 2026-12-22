@@ -148,7 +148,7 @@ export function readConfiguredBrains(): void {
   for (const m of mounts) if (m.enabled !== false) add({ config_path: getMountsPath(), brain_path: localFolder(m.engine, m.database_path), mount: m.id });
 }
 
-/** This home's record that the datastore at `dir` was opened: one small file per path outside the home, so an unmounted drive cannot take it along. */
+/** This home's record that the datastore at `dir` was opened: one small file per path, so an unmounted drive cannot take it along, and a home that moves keeps the paths its config still names. */
 function openedRecord(dir: string): string {
   return gbrainPath('opened-datastores', createHash('sha256').update(dir).digest('hex').slice(0, 32));
 }
@@ -156,15 +156,18 @@ function openedRecord(dir: string): string {
 /** Datastores whose record could not be written, so a process says it once. */
 const unrecorded = new Set<string>();
 
+/** Whether `name` lies directly in this home, by the home's path or by where that path leads. */
+function inHome(name: string): boolean {
+  const home = resolve(dirname(configPath()));
+  return dirname(name) === home || (existsSync(home) && dirname(name) === realpathSync(home));
+}
+
 /** False when the record is needed and could not be written. */
 function recordOpened(dir: string): boolean {
   const names = namesOf(dir);
   try {
     const home = dirname(configPath());
     mkdirSync(home, { recursive: true, mode: 0o700 }); // a first init records the brain before it saves a config
-    // Directly in this home under every name, the marker beside the datastore cannot go away without the home itself.
-    const homes = [resolve(home), realpathSync(home)];
-    if (names.every((name) => homes.includes(dirname(name)))) return true;
     for (const name of names) {
       const record = openedRecord(name);
       if (existsSync(record)) continue;
@@ -173,9 +176,11 @@ function recordOpened(dir: string): boolean {
     }
     return true;
   } catch (error) {
+    // Directly in this home the owner marker beside the datastore says the same, unless the home itself moves.
+    if (names.every((name) => inHome(name))) return true;
     if (unrecorded.has(dir)) return false;
     unrecorded.add(dir);
-    console.error(`[gbrain] Could not record that the brain at ${dir} was opened (${error instanceof Error ? error.message : String(error)}). If its drive is unmounted and leaves an empty folder, gbrain may not notice. Make ${dirname(openedRecord(dir))} a writable folder.`);
+    console.error(`[gbrain] Could not record that the brain at ${dir} was opened (${error instanceof Error ? error.message : String(error)}). If its drive is unmounted and leaves an empty folder, gbrain may not notice. Make ${dirname(openedRecord(dir))} a writable folder, then run any gbrain command once while the brain is there.`);
     return false;
   }
 }
@@ -205,7 +210,7 @@ export function isConfiguredBrain(dir: string, written = dir): boolean {
   if (!configuredBrains.has(lockDir)) readConfiguredBrains();
   const before = configuredBrains.get(join(resolve(written.trim()), '.gbrain-lock'));
   if (before && !configuredBrains.has(lockDir)) configuredBrains.set(lockDir, before);
-  if (before) noteWrittenPath(dir, written);
+  noteWrittenPath(dir, written);
   return configuredBrains.has(lockDir);
 }
 
@@ -214,32 +219,48 @@ export function consentUnlessConfigured(dir: string): void {
   if (!isConfiguredBrain(dirname(pgliteLockDirFor(dir)), dir)) consentToCreateDatastore(dir);
 }
 
-/**
- * Refuse to build `dir` when it is a configured brain that was there before and nobody asked for a new one. Before the
- * lock (`locked` false), a folder that exists without a datastore may be another process's first use, which makes the
- * folder before its owner marker, so that case is judged only under the lock.
- */
-export function refuseRecreatingBrain(dir: string, command: string, locked: boolean): void {
-  const lockDir = join(dir, '.gbrain-lock');
-  if (!isConfiguredBrain(dir) || consentedCreates.has(lockDir) || !connectWouldCreate(dir) || !heldBrainBefore(dir)) return;
-  if (locked || !existsSync(dir)) throw refusalFor(configuredBrains.get(lockDir)!, command);
+/** What the refusal names: the configured brain this process saw at `dir`, or the path itself when the config names another place by now. */
+function missingAt(dir: string): MissingState {
+  return configuredBrains.get(join(dir, '.gbrain-lock')) ?? { config_path: configPath(), brain_path: dir };
 }
 
 /**
- * What `acquireLock` runs for every CLI command, whichever way it opens the brain: before it waits for the lock, and again
- * under it. A configured brain is recorded in this home as soon as it is seen, since a drive that goes during the wait
- * takes its marker along and the lock file recreates its folder; a datastore about to be built, once the lock is held and
- * no earlier lock folder is in the way (`acquireLock` may refuse over one and try again, having built nothing). Without that
- * record a first use cannot be told from an unmounted drive, so a datastore nobody asked for is not built.
+ * Refuse to build `dir` when a brain was there before and nobody asked for a new one. What the config says by now does not
+ * matter: a command opens the path it read at its start, also when config.json was corrected since. Before the lock (`locked`
+ * false), a folder that exists without a datastore may be another process's first use, which makes the folder before its
+ * owner marker, so that case is judged only under the lock.
  */
-export function guardDatastoreOpen(dir: string, command: string, locked: PgliteLockStage): void {
-  refuseRecreatingBrain(dir, command, locked !== false);
+export function refuseRecreatingBrain(dir: string, command: string, locked: boolean): void {
+  if (consentedCreates.has(join(dir, '.gbrain-lock')) || !connectWouldCreate(dir) || !heldBrainBefore(dir)) return;
+  if (locked || !existsSync(dir)) throw refusalFor(missingAt(dir), command);
+}
+
+/** Datastores that were not there when this process took their lock and may be built by the open that follows, once. */
+const admittedBuilds = new Set<string>();
+
+/**
+ * What runs for every CLI command, whichever way it opens the brain: before `acquireLock` waits, again under the lock, and
+ * right before PGlite opens the folder, where only a datastore the lock step let through as new may still be built: any other
+ * that is not there went since. A configured brain is recorded in this home as soon as it is seen, since a drive that goes
+ * during the wait takes its marker along and the lock file recreates its folder; a datastore about to be built, once the lock
+ * is held and no earlier lock folder is in the way (`acquireLock` may refuse over one and try again, having built nothing).
+ * Without that record a first use cannot be told from an unmounted drive, so a datastore nobody asked for is not built.
+ */
+export function guardDatastoreOpen(dir: string, command: string, stage: PgliteLockStage, written = dir): void {
   const lockDir = join(dir, '.gbrain-lock');
   const present = !connectWouldCreate(dir);
+  if (stage === 'opening') {
+    if (!admittedBuilds.delete(lockDir) && !present) throw refusalFor(missingAt(dir), command);
+    return;
+  }
+  const configured = isConfiguredBrain(dir, written);
+  refuseRecreatingBrain(dir, command, stage !== false);
+  if (stage && !present) admittedBuilds.add(lockDir);
+  else admittedBuilds.delete(lockDir);
   if (present) for (const name of namesOf(dir)) seenDatastores.add(name);
   const asked = consentedCreates.has(lockDir);
-  if (!(present || (locked && (locked === 'taking-over' || !existsSync(lockDir)))) || !(asked || isConfiguredBrain(dir))) return;
-  if (!recordOpened(dir) && !present && !asked) throw refusalFor(configuredBrains.get(lockDir)!, command);
+  if (!(present || (stage && (stage === 'taking-over' || !existsSync(lockDir)))) || !(asked || configured)) return;
+  if (!recordOpened(dir) && !present && !asked) throw refusalFor(missingAt(dir), command);
 }
 
 function refusalFor(found: MissingState, command = 'doctor'): OperationError {

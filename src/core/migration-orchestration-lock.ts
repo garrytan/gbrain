@@ -115,7 +115,7 @@ function isMissingLockSchema(error: unknown): boolean {
 async function acquirePglite(dataDir: string): Promise<MigrationOrchestrationLock> {
   const lockPath = getPgliteMigrationLockPath(dataDir);
   // The lock below creates the datastore's parent folder, which would make an absent drive look like a first use (#12353).
-  await runProcessPgliteCreateGuard(dirname(pgliteLockDirFor(dataDir)), false);
+  await runProcessPgliteCreateGuard(dirname(pgliteLockDirFor(dataDir)), false, dataDir);
   const native = await tryAcquireNativeLock(lockPath);
   if (!native) throw new MigrationsRunningError(readPgliteHolder(lockPath) ?? { host: null, pid: null });
   writeFileSync(metadataPath(lockPath), JSON.stringify({ pid: process.pid, host: hostname(), acquired_at: new Date().toISOString() }), { mode: 0o600 });
