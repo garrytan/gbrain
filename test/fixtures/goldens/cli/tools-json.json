@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 362647,
-    "stdoutSha256": "fd71d8053aa844cdda41affee4ca27dc8124176431386bc8f70a935e96044d6f",
+    "stdoutBytes": 362892,
+    "stdoutSha256": "9fa55e1a78fa749e0ce82e4983d6263f962e68ac916513381d1c65c1e665f3ed",
     "toolNames": [
       "remember",
       "entity",
@@ -2837,7 +2837,7 @@
         "scope": "read"
       },
       {
-        "description": "Links to a page, ≤500/call; group:\"page\" by referrer, newest first.",
+        "description": "Links to a page (≤100 remote, ≤500 local); group:\"page\" newest first.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,
@@ -2935,9 +2935,11 @@
         "name": "traverse_graph",
         "parameters": {
           "all_sources": "boolean?",
+          "cursor": "string?",
           "depth": "number?",
           "direction": "string?",
           "hops": "array?",
+          "limit": "number?",
           "link_type": "string?",
           "slug": "string",
           "source_id": "string?"
@@ -2948,6 +2950,10 @@
             "all_sources": {
               "description": "Same as source_id __all__.",
               "type": "boolean"
+            },
+            "cursor": {
+              "description": "Next.",
+              "type": "string"
             },
             "depth": {
               "description": "Max depth (cap 10).",
@@ -2978,6 +2984,10 @@
                 "type": "object"
               },
               "type": "array"
+            },
+            "limit": {
+              "description": "Max edges.",
+              "type": "number"
             },
             "link_type": {
               "description": "Only this link type.",

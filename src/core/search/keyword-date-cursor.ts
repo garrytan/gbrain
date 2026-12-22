@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { Action } from '../agent-output.ts';
 import { opError, OperationError, type OperationContext } from '../ops/contract.ts';
 import { isRelativeDateDuration, resolveDateBoundary, resolveOpDateBounds, type DateBounds } from './date-bounds.ts';
-import { parseSearchPaging, type KeywordPage, type SearchPaging } from './keyword-paging.ts';
+import { attachKeywordPageRebinder, getKeywordPageRebinder, parseSearchPaging, type KeywordPage, type SearchPaging } from './keyword-paging.ts';
 
 const DATE_CURSOR_PREFIX = 'd1.';
 
@@ -284,9 +284,7 @@ export function bindKeywordNextDateBounds(
   dateBounds: DateBounds,
   inheritedRawDates?: CursorRawDates,
 ): void {
-  const next = page?.meta.next;
-  if (!next || typeof next !== 'object' || Array.isArray(next)) return;
-  const nextObj = next as Record<string, unknown>;
+  if (!page) return;
   const relSince = normalizeRelativeDateParam(p.since);
   const relUntil = normalizeRelativeDateParam(p.until);
   const pinnedSince = relSince && dateBounds.afterDate
@@ -296,14 +294,27 @@ export function bindKeywordNextDateBounds(
     ? dateBounds.beforeDate
     : canonicalDateParam(p.until);
   if (pinnedSince === null && pinnedUntil === null) return;
-  if (pinnedSince !== null) nextObj.since = pinnedSince;
-  if (pinnedUntil !== null) nextObj.until = pinnedUntil;
   const rawSince = relSince ?? inheritedRawDates?.rawSince;
   const rawUntil = relUntil ?? inheritedRawDates?.rawUntil;
-  if (typeof nextObj.cursor === 'string' && nextObj.cursor.length > 0) {
-    nextObj.cursor = wrapDateCursor(nextObj.cursor, pinnedSince, pinnedUntil, {
-      ...(rawSince ? { rawSince } : {}),
-      ...(rawUntil ? { rawUntil } : {}),
+  const applyToNext = (next: unknown): void => {
+    if (!next || typeof next !== 'object' || Array.isArray(next)) return;
+    const nextObj = next as Record<string, unknown>;
+    if (pinnedSince !== null) nextObj.since = pinnedSince;
+    if (pinnedUntil !== null) nextObj.until = pinnedUntil;
+    if (typeof nextObj.cursor === 'string' && nextObj.cursor.length > 0) {
+      nextObj.cursor = wrapDateCursor(nextObj.cursor, pinnedSince, pinnedUntil, {
+        ...(rawSince ? { rawSince } : {}),
+        ...(rawUntil ? { rawUntil } : {}),
+      });
+    }
+  };
+  applyToNext(page.meta.next);
+  const innerRebind = getKeywordPageRebinder(page.meta);
+  if (innerRebind) {
+    attachKeywordPageRebinder(page.meta, (targetMeta, keptRows) => {
+      const ok = innerRebind(targetMeta, keptRows);
+      if (ok) applyToNext(targetMeta.next);
+      return ok;
     });
   }
 }

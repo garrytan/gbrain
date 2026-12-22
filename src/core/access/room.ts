@@ -20,6 +20,7 @@ import { ownerMemberId } from './owner.ts';
 export { keepRoomEvidence, type RoomEvidence } from './page-items.ts';
 import { arr, bodyPageSlot, factSlot, linkSlot, listOf, pageIdSlot, pageSlot, refKey, refOut, thinkSlot, timelineSlot, walk, type FactRef, type Ref, type Slot } from './page-items.ts';
 import { factVisibilitySql } from './member-facts.ts';
+import { preserveGuestStamps } from '../search/output-redaction.ts';
 import { hiddenPersonalSources } from './member-sources.ts';
 import {
   callerIdentities, currentCallerAccess, folderRulesAllowedSql, labelledOnlyForSql, privacyForCaller, privacyPartSql,
@@ -305,11 +306,14 @@ async function assessRoomUnguarded(engine: BrainEngine | null, input: RoomInput)
   const meta = emptyMeta(d);
   const extractor = EXTRACTORS[op];
   const result = structuredClone(input.result);
+  preserveGuestStamps(input.result, result);
   const hot = input.hotMemory === undefined ? undefined : structuredClone(input.hotMemory);
+  if (hot !== undefined) preserveGuestStamps(input.hotMemory, hot);
   const slots: Slot[] = extractor ? extractor(result, input.sourceId, input.result).filter((s): s is Slot => !!s) : [];
   if (isObj(hot) && isObj(hot.brain_hot_memory)) for (const f of arr(hot.brain_hot_memory.facts)) { const s = factSlot(f); if (s) slots.push(s); }
   // search and query: the saved facts that ride _meta.retrieval (and the model-visible saved-facts block) are items too.
   const retrieval = isObj(input.retrieval) && Array.isArray(input.retrieval.saved_facts) ? structuredClone(input.retrieval) as Record<string, unknown> : undefined;
+  if (retrieval !== undefined) preserveGuestStamps(input.retrieval, retrieval);
   if (retrieval) for (const f of arr(retrieval.saved_facts)) { const s = factSlot(f); if (s) slots.push(s); }
   let unavailable: RoomUnavailable | null = !extractor ? new RoomUnavailable('op_not_covered')
     : d.invalid ? new RoomUnavailable('invalid', d.invalid)

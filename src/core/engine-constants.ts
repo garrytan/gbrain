@@ -55,8 +55,20 @@ export const TRAVERSE_WALK_ROW_CAP = 20000;
  */
 export const LINK_READ_DEFAULT_LIMIT = 500;
 
+/** Default rows per remote MCP get_backlinks call (#13137); local CLI keeps LINK_READ_DEFAULT_LIMIT. */
+export const LINK_READ_REMOTE_DEFAULT_LIMIT = 100;
+
 /** Largest `limit` a get_links / get_backlinks call accepts. */
 export const LINK_READ_MAX_LIMIT = 5000;
 
 /** get_links / get_backlinks rows carry at most this much edge context (cut in SQL, ellipsis-terminated). */
 export const LINK_READ_CONTEXT_MAX_CHARS = 2000;
+
+/**
+ * Serialized UTF-16 JSON ceiling for remote MCP link/graph list replies before
+ * notices and room marks attach, keeping total model-visible chars < 50,000.
+ */
+export const LINK_READ_REMOTE_MAX_CHARS = 44_000;
+
+/** Body ceiling for multiline whole-read JSON, leaving headroom for notices and room marks under 300,000 chars. */
+export const WHOLE_READ_BODY_MAX_CHARS = 280_000;

@@ -148,6 +148,12 @@ export function formatGetPage(r: GetPageResult): string {
   }
   if (typeof r.body !== 'string') {
     if (typeof r.content === 'string' && r.revision) process.stderr.write(`[gbrain] revision ${r.revision}: put or delete this page with --expected-revision ${r.revision}.\n`);
+    if (r.compiled_truth === undefined && r.timeline === undefined) {
+      if (typeof r.content === 'string') return r.content.endsWith('\n') ? r.content : `${r.content}\n`;
+      if ((r as { body_mode?: unknown }).body_mode === 'window') {
+        throw new Error('get_page returned a truncated window without a full page body; re-run with --lines or --body window to inspect slices safely.');
+      }
+    }
     return serializeMarkdown(r.frontmatter || {}, r.compiled_truth || '', r.timeline || '', { type: r.type, title: r.title, tags: r.tags || [] });
   }
   if (r.section || r.grep) return renderSlice(r);

@@ -48,6 +48,7 @@ const TRUNCATED_MARKER_TOKEN = '… [truncated ';
 export interface RecallInlineBudgetOptions {
   remote?: boolean;
   thinClient?: boolean;
+  enforcedMember?: true;
   resultRows?: 'lean' | 'full';
   /** Effective MCP surface ('verbs' | 'core' | 'starter' | 'full'); gates advertised parameter hints. */
   surface?: 'verbs' | 'core' | 'starter' | 'full';
@@ -124,7 +125,7 @@ function isExplicitParam(v: unknown): boolean {
   return v !== undefined && v !== null && v !== '';
 }
 
-function hasExplicitSizingParam(params: Record<string, unknown> | undefined): boolean {
+export function hasExplicitSizingParam(params: Record<string, unknown> | undefined): boolean {
   if (!params) return false;
   return isExplicitParam(params.limit)
     || isExplicitParam(params.budget_tokens)
@@ -138,7 +139,7 @@ function hasExplicitSizingParam(params: Record<string, unknown> | undefined): bo
  * Keeping the opening and closing fence intact ensures untrusted text can never
  * break out of its quote fence after excerpt compaction.
  */
-function splitTranscriptFence(text: string): { open: string; body: string; close: string } | null {
+export function splitTranscriptFence(text: string): { open: string; body: string; close: string } | null {
   let pos = 0;
   if (text.startsWith('[observed ')) {
     const nl = text.indexOf('\n');
@@ -168,7 +169,7 @@ function splitTranscriptFence(text: string): { open: string; body: string; close
  * marker or a UTF-16 surrogate pair, snapping to a nearby newline/space when
  * doing so preserves at least 75% of the excerpt budget.
  */
-function safeExcerptCut(text: string, maxChars: number): number {
+export function safeExcerptCut(text: string, maxChars: number): number {
   if (maxChars <= 0) return 0;
   if (text.length <= maxChars) return text.length;
   const redactionSafe = atomicRedactionSplit(text, maxChars, { keepLeading: true });
@@ -708,7 +709,7 @@ export function budgetMcpRecallResult(
   params: Record<string, unknown> | undefined,
   opts: RecallInlineBudgetOptions,
 ): unknown {
-  if (opts.remote === false || opts.thinClient === true || opts.resultRows === 'full') return result;
+  if (opts.remote === false || opts.thinClient === true || opts.enforcedMember === true || opts.resultRows === 'full') return result;
   if (hasExplicitSizingParam(params) || !isRecallBody(result)) return result;
 
   const maxBytes = opts.maxBytes ?? DEFAULT_RECALL_INLINE_BYTES;

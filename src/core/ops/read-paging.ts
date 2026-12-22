@@ -23,6 +23,23 @@ import { invalidParam } from './op-fix.ts';
 
 export const GET_CHUNKS_DEFAULT_LIMIT = 50;
 export const GET_CHUNKS_REMOTE_MAX_LIMIT = 500;
+/** Multiline JSON char ceiling for remote get_chunks (leaves headroom under _meta["anthropic/maxResultSizeChars"] = 300,000). */
+const ENFORCED_MEMBER_CTX_SYMBOL = Symbol.for('gbrain.enforcedMemberContext');
+
+/** Mark an OperationContext as local enforced-member CLI dispatch (exempts MCP size/listing caps without altering public OperationContext .d.ts, module state, or trust policy). */
+export function markEnforcedMemberContext<T extends object>(ctx: T): T {
+  Object.defineProperty(ctx, ENFORCED_MEMBER_CTX_SYMBOL, { value: true, enumerable: false, configurable: true });
+  return ctx;
+}
+
+/** True when ctx originated from local enforced-member CLI dispatch (GBRAIN_ENFORCED_MEMBER). */
+export function isEnforcedMemberContext(ctx: object): boolean {
+  return (ctx as Record<symbol, unknown>)[ENFORCED_MEMBER_CTX_SYMBOL] === true;
+}
+
+export const GET_CHUNKS_REMOTE_MAX_CHARS = 280_000;
+/** Per-row multiline room_access headroom reserved before markForRoom runs. */
+export const CHUNK_ROOM_OVERHEAD_CHARS = 96;
 export const GET_VERSIONS_DEFAULT_LIMIT = 20;
 export const GET_VERSIONS_REMOTE_MAX_LIMIT = 100;
 /** list_jobs: a serve never loads and describes an unbounded job table for one request; page with next_cursor. */
@@ -48,12 +65,56 @@ function emitTruncated(ctx: OperationContext, why: string, fix: Notice['fix']): 
   ctx.emitNotice?.({ code: 'listing_truncated', kind: 'info', why, ...(fix ? { fix } : {}) });
 }
 
+/**
+ * Trim trailing remote get_chunks rows when multiline JSON would exceed
+ * GET_CHUNKS_REMOTE_MAX_CHARS.
+ *
+ * Groups rows atomically by their engine paging position (document-order ordinal
+ * for segmented pages; chunk_index for inline pages) in ascending position order
+ * so a cut never splits a shared federated position and always sets
+ * `next_from_index` to the exact next unread paging position.
+ */
+export function trimChunksToCharBudget<T extends { chunk_index: number }>(
+  chunks: T[],
+  opts?: {
+    maxChars?: number;
+    positionOf?: (chunk: T) => number;
+  },
+): { chunks: T[]; nextFromIndexOverride?: number } {
+  const maxChars = opts?.maxChars ?? GET_CHUNKS_REMOTE_MAX_CHARS;
+  if (chunks.length <= 1 || JSON.stringify(chunks, null, 2).length + chunks.length * CHUNK_ROOM_OVERHEAD_CHARS <= maxChars) {
+    return { chunks };
+  }
+  const positionOf = opts?.positionOf ?? ((c: T) => c.chunk_index);
+  const byPos = new Map<number, T[]>();
+  for (const chunk of chunks) {
+    const pos = positionOf(chunk);
+    const list = byPos.get(pos);
+    if (list) list.push(chunk);
+    else byPos.set(pos, [chunk]);
+  }
+  const positions = [...byPos.keys()].sort((a, b) => a - b);
+  const kept: T[] = [];
+  // Account for opening/closing array brackets + per-row indent/comma/room headroom (~96 chars/row).
+  let used = 128;
+  for (const pos of positions) {
+    const group = byPos.get(pos)!;
+    const groupLen = group.reduce((sum, c) => sum + JSON.stringify(c, null, 2).length + 96, 0);
+    if (kept.length > 0 && used + groupLen > maxChars) {
+      return { chunks: kept, nextFromIndexOverride: pos };
+    }
+    kept.push(...group);
+    used += groupLen;
+  }
+  return { chunks: kept };
+}
+
 /** get_chunks: meta, notice and local stderr for one page of chunks; returns next_from_index when more chunks remain. */
 export function reportChunkPage(ctx: OperationContext, p: Record<string, unknown>, page: {
-  fromIndex: number; limit: number; clampedFrom?: number; returned: number; totalChunks: number; maxChunkIndex: number | null;
+  fromIndex: number; limit: number; clampedFrom?: number; returned: number; totalChunks: number; maxChunkIndex: number | null; nextFromIndexOverride?: number;
 }): number | undefined {
-  const more = page.maxChunkIndex !== null && page.maxChunkIndex >= page.fromIndex + page.limit;
-  const next = more ? page.fromIndex + page.limit : undefined;
+  const more = page.nextFromIndexOverride !== undefined || (page.maxChunkIndex !== null && page.maxChunkIndex >= page.fromIndex + page.limit);
+  const next = page.nextFromIndexOverride ?? (more ? page.fromIndex + page.limit : undefined);
   ctx.emitResponseMeta?.('pagination', {
     from_index: page.fromIndex, limit: page.limit, returned: page.returned, total_chunks: page.totalChunks,
     ...(page.clampedFrom !== undefined ? { clamped_from: page.clampedFrom } : {}),

@@ -970,8 +970,14 @@ export interface ToolResultShape {
  * envelopes stay indented); each notice is one extra prefixed text block,
  * mirrored rendered under `_meta.gbrain_notices`.
  */
-export function toolResultWithNotices(result: unknown, notices: readonly Notice[], ctx: RenderContext): ToolResultShape {
-  const out: ToolResultShape = { content: [{ type: 'text', text: JSON.stringify(result) }] };
+export function toolResultWithNotices(
+  result: unknown,
+  notices: readonly Notice[],
+  ctx: RenderContext,
+  opts?: { format?: 'compact' | 'multiline' },
+): ToolResultShape {
+  const text = opts?.format === 'multiline' ? JSON.stringify(result, null, 2) : JSON.stringify(result);
+  const out: ToolResultShape = { content: [{ type: 'text', text }] };
   if (notices.length === 0) return out;
   const rendered = orderNotices(notices).map(n => redactForTransport(renderNotice(n, ctx), ctx.transport));
   for (const n of rendered) out.content.push({ type: 'text', text: noticeBlock(n) });

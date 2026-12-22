@@ -22,6 +22,32 @@ export interface McpToolDef {
     destructiveHint?: boolean;
     idempotentHint?: boolean;
   };
+  /**
+   * MCP tool metadata (e.g. `anthropic/maxResultSizeChars` for whole-document
+   * retrieval tools so supporting hosts raise their inline cutoff cleanly).
+   */
+  _meta?: Record<string, unknown>;
+}
+
+/**
+ * Bounded ceiling declared via `_meta["anthropic/maxResultSizeChars"]` on
+ * explicit whole-document retrieval tools (Claude Code honors up to 500,000).
+ */
+export const WHOLE_READ_MAX_RESULT_CHARS = 300_000;
+
+/** Tools that intentionally return whole documents or caller-sized document windows. */
+export const WHOLE_READ_TOOL_NAMES: ReadonlySet<string> = new Set([
+  'get_page',
+  'fetch',
+  'get_chunks',
+  'recall',
+  'assemble_evidence',
+]);
+
+/** Emit `_meta["anthropic/maxResultSizeChars"]` only on whole-document retrieval tools. */
+export function toolMeta(op: Pick<OperationMeta, 'name'>): Record<string, unknown> | undefined {
+  if (!WHOLE_READ_TOOL_NAMES.has(op.name)) return undefined;
+  return { 'anthropic/maxResultSizeChars': WHOLE_READ_MAX_RESULT_CHARS };
 }
 
 /**
@@ -137,6 +163,7 @@ export function buildToolDefs(ops: OperationMeta[], opts?: { strictParams?: bool
   const isCallable = opts?.isCallable;
   return ops.map(op => {
     const annotations = toolAnnotations(op);
+    const meta = toolMeta(op);
     return {
       name: op.name,
       description: renderToolDescription(op.name, op.description, isCallable),
@@ -154,6 +181,7 @@ export function buildToolDefs(ops: OperationMeta[], opts?: { strictParams?: bool
         ...(strict ? { additionalProperties: false as const } : {}),
       },
       ...(annotations ? { annotations } : {}),
+      ...(meta ? { _meta: meta } : {}),
     };
   });
 }

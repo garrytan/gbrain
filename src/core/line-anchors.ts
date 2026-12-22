@@ -157,6 +157,8 @@ export interface DeliveredLineRangeMeta {
   readonly kind: 'contiguous' | 'primary_only';
   readonly primaryChunkId: number;
   readonly remapped?: boolean;
+  /** 1-based source line of the start of the delivered block when un-gapped (even if > MAX_LINE_ANCHOR_SPAN forced primary_only). */
+  readonly blockLineStart?: number;
 }
 
 export interface DeliveredLineRangeResult {
@@ -167,7 +169,7 @@ export interface DeliveredLineRangeResult {
 
 const DELIVERED_LINE_META = Symbol('gbrain.delivered_line_meta');
 
-function getDeliveredLineMeta(obj: object | undefined): DeliveredLineRangeMeta | undefined {
+export function getDeliveredLineMeta(obj: object | undefined): DeliveredLineRangeMeta | undefined {
   return obj ? (obj as Record<symbol, DeliveredLineRangeMeta | undefined>)[DELIVERED_LINE_META] : undefined;
 }
 
@@ -231,6 +233,7 @@ export function deliveredBlockLineRange(
     }
   }
 
+  let blockLineStart: number | undefined;
   if (!hasGap) {
     const first = block.doc.pieces[order[0]!]!;
     const last = block.doc.pieces[order[order.length - 1]!]!;
@@ -238,8 +241,11 @@ export function deliveredBlockLineRange(
     if (!run || run.lineStart === undefined) return undefined;
     const end = Math.max(first.start, last.end - trailingTrimmed);
     const whole = spanLineRange(block.doc.text, run.baseOffset, run.lineStart, first.start, end);
-    if (whole && whole.line_end - whole.line_start + 1 <= MAX_LINE_ANCHOR_SPAN) {
-      return { ...whole, meta: { kind: 'contiguous', primaryChunkId: primary.anchor.chunk_id } };
+    if (whole) {
+      blockLineStart = whole.line_start;
+      if (whole.line_end - whole.line_start + 1 <= MAX_LINE_ANCHOR_SPAN) {
+        return { ...whole, meta: { kind: 'contiguous', primaryChunkId: primary.anchor.chunk_id, blockLineStart } };
+      }
     }
   }
 
@@ -264,7 +270,11 @@ export function deliveredBlockLineRange(
   return {
     line_start: hitRange.line_start,
     line_end: clampedEnd,
-    meta: { kind: 'primary_only', primaryChunkId: anchor.chunk_id },
+    meta: {
+      kind: 'primary_only',
+      primaryChunkId: anchor.chunk_id,
+      ...(blockLineStart !== undefined ? { blockLineStart } : {}),
+    },
   };
 }
 

@@ -15,7 +15,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import { operations, OperationError, enforceBoundClientOpAllowList, opError } from '../core/operations.ts';
 import type { OperationContext, AuthInfo } from '../core/operations.ts';
 import { asSegmentedWriteRefusal } from '../core/page-body/page-shape.ts';
-import type { Operation, OperationMeta } from '../core/ops/contract.ts';
+import type { Operation, OperationMeta } from '../core/ops/contract.ts'; import { markEnforcedMemberContext } from '../core/ops/read-paging.ts';
 import { withRequestConfigSnapshot, withoutRequestConfigSnapshot } from '../core/config-snapshot.ts';
 import { currentCallerAccess, withCallerAccess } from '../core/search/private-visibility.ts';
 import { appliedAccessSummary, boundIdentity, identityLookupUnavailable, remoteCallerAccess } from '../core/access/caller.ts';
@@ -76,7 +76,7 @@ import { egressAccessMeta, hotMemoryOnIn, includeFullMeta, includeMetaIn, leanRe
 import { withRemoteCaller } from '../core/remote-caller.ts';
 import { isAIInvocationPolicyError } from '../core/ai/invocation-guard.ts';
 import { countOperation } from '../core/telemetry/client.ts';
-import { budgetMcpRecallResult } from './recall-inline-budget.ts';
+import { applyMcpResultBudget, clampCompactExtraBlocks, isRetrievalRedactedPolicy, mcpResultFormat, prepareRedactedEgress, sweepRedactedToolBlocks } from './mcp-result-format.ts';
 import { currentScopedGrant, dispatchScopedToolCall, scopeRefusalForEngine, type ScopedGrantContext } from './scope-middleware.ts';
 import { EPISODE_QUERY_OP_NAME, EPISODES_PUBLISH_GATE_KEY, episodesCallerEligible } from './publish-gates.ts';
 import { episodeRefusal } from './episode-admission.ts';
@@ -967,7 +967,7 @@ export function buildOperationContext(
       ? opts.sessionId.slice(0, SESSION_ID_MAX_CHARS)
       : undefined) ?? metaSessionIdFrom(params);
   let render: RenderContext | undefined;
-  return {
+  const ctx: OperationContext = {
     engine,
     config: opts.config ?? tryLoadConfig() ?? { engine: 'postgres' },
     logger: opts.logger || stderrLogger,
@@ -1002,7 +1002,7 @@ export function buildOperationContext(
     isCallable: (opName: string, args?: Record<string, unknown>) => (render ??= dispatchRenderContext(opts)).isCallable(opName, args),
     toolAccess: { connection: () => toolConnection(opts), ...(opts.isListed ? { isListed: opts.isListed } : {}), ...(opts.servedToClient ? { servedToClient: opts.servedToClient } : {}) },
     auth: opts.auth,
-  };
+  }; return opts.enforcedMember ? markEnforcedMemberContext(ctx) : ctx;
 }
 
 const WORLD_ONLY_PACK_OPS = new Set(['context_pack', 'delta']);
@@ -1207,17 +1207,17 @@ async function roomCapFallback(build: (meta: Record<string, unknown>, extra: Not
 }
 
 function assembleToolResult(
-  call: { name: string; result: unknown; batchError: boolean; evidence: (retrieval: unknown) => string[]; tail: ToolTail | undefined; opts: DispatchOpts; params: Record<string, unknown> },
+  call: { name: string; result: unknown; batchError: boolean; redactEgress?: boolean; evidence: (retrieval: unknown) => string[]; tail: ToolTail | undefined; opts: DispatchOpts; params: Record<string, unknown> },
   body: unknown, shown: Notice[], stamped: Notice[], meta: Record<string, unknown>, hook: Record<string, unknown> | undefined,
 ): ToolResult {
-  const built: ToolResult = call.batchError ? toolErrorResult(body as never) : toolResultWithNotices(body, shown, dispatchRenderContext(call.opts));
+  const redact = call.redactEgress === true && call.opts.remote !== false && !call.batchError; if (redact) ({ body, shown, stamped, meta, hook } = prepareRedactedEgress(body, shown, stamped, meta, hook));
+  const built: ToolResult = call.batchError ? toolErrorResult(body as never) : toolResultWithNotices(body, shown, dispatchRenderContext(call.opts), { format: mcpResultFormat(call.name, call.params, call.opts) });
   const evidenceBlocks = call.evidence(meta.retrieval);
-  if (evidenceBlocks.length > 0) built.content.splice(1, 0, ...evidenceBlocks.map(text => ({ type: 'text' as const, text })));
-  // _meta assembly (WP2 amendment 9): evidence & degradedStampFor read full meta; lean egress strips routine diagnostics only.
+  if (evidenceBlocks.length > 0) { built.content.splice(1, 0, ...evidenceBlocks.map(text => ({ type: 'text' as const, text }))); clampCompactExtraBlocks(call.name, built, evidenceBlocks.length, call.opts); }
   const full = call.opts.includeMeta ?? includeFullMeta({ remote: call.opts.remote ?? true, thinClient: call.opts.thinClient }, call.params);
   attachResponseMeta(built, full ? meta : leanResponseMeta(meta), degradedStampFor(call.name, call.result, meta, stamped)); if (call.tail) appendToolTail(built, call.tail);
   if (hook && Object.keys(hook).length > 0) built._meta = { ...(built._meta ?? {}), ...hook };
-  return built;
+  if (redact) sweepRedactedToolBlocks(built); return built;
 }
 
 async function dispatchResolvedCall(
@@ -1455,7 +1455,7 @@ async function dispatchResolvedCall(
     if (emptyBlock && !currentScopedGrant()) notices.push({ code: 'empty_retrieval', kind: emptyBlock.includes('degraded:') ? 'degraded' : 'info', why: emptyBlock });
     // Cat 40 (#5932) evidence blocks (type-filter notice, other names, saved facts) are retrieval
     // data, not advice: they stay plain extra text blocks right after content[0], as measured.
-    const evidence = (retrieval: unknown) => retrievalNoticeBlocks(result, retrieval, name).slice(emptyBlock ? 1 : 0);
+    let evidenceRows: unknown = result; const evidence = (retrieval: unknown) => retrievalNoticeBlocks(evidenceRows, retrieval, name).slice(emptyBlock ? 1 : 0);
     // Lane F (F3): degraded recall and a source binding that narrowed an empty read.
     const rerankDegradedCalls = recordRerankDegradation(responseMeta, opts);
     if (!currentScopedGrant()) notices.push(...recallInteropNotices(name, result, responseMeta, safeParams,
@@ -1481,11 +1481,11 @@ async function dispatchResolvedCall(
     if (opts.transport === 'stdio' && opts.remote !== false && !batchError) notices.push(...await mcpOnboardingNotices({ engine, op: name, result, meta: responseMeta, config: ctx.config, render: dispatchRenderContext(opts) }));
     if (opts.transport === 'stdio' && opts.remote !== false && !batchError) { const drain = takeFactsDrainNotice(); if (drain) notices.push(drain); } // Lane D facts drain
     if (!batchError && !currentScopedGrant()) notices.push(...await sessionSafetyNotices(engine, opts, ctx.config), ...await grantBlockedNotices(engine, opts, false));
-    const budgeted = name === 'recall' ? budgetMcpRecallResult(result, safeParams, { remote: ctx.remote, thinClient: opts.thinClient, resultRows: opts.resultRows, surface: opts.surface, canGetPage: dispatchRenderContext(opts).isCallable('get_page') }) : result;
+    const budgeted = (evidenceRows = applyMcpResultBudget(name, result, safeParams, { remote: ctx.remote, thinClient: opts.thinClient, enforcedMember: opts.enforcedMember, resultRows: opts.resultRows, surface: opts.surface, canGetPage: dispatchRenderContext(opts).isCallable('get_page'), roomDeclaration: Boolean(opts.roomDeclaration), retrievalMeta: responseMeta.retrieval }, notices));
     let { hookOut, room } = !currentScopedGrant() && opts.roomDeclaration && ctx.remote !== false && !batchError ? await markForRoom(engine, opts, name, budgeted, responseMeta.retrieval, ctx, metaHook && (earlyMeta ?? runMetaHook(metaHook, name, ctx))) : { hookOut: undefined, room: null };
     const admitted = admitNotices(room ? [...notices, ...room.notices] : notices, opts);
     const assemble = (body: unknown, shown: Notice[], stamped: Notice[], meta: Record<string, unknown>, hook: Record<string, unknown> | undefined) =>
-      assembleToolResult({ name, result: budgeted, batchError, evidence, tail, opts, params: safeParams }, body, shown, stamped, meta, hook);
+      assembleToolResult({ name, result: budgeted, batchError, redactEgress: isRetrievalRedactedPolicy(op.outputRedaction), evidence, tail, opts, params: safeParams }, body, shown, stamped, meta, hook);
     if (opts.transport === 'stdio' && !ctx.dryRun && !isReadOnlyEngine(engine)) maybeRefreshBackupStatusInProcess(engine);
     // v0.31 (eD3 + eE4): best-effort _meta.brain_hot_memory injection (absorbs errors).
     if (metaHook && !hookOut && !currentScopedGrant()) hookOut = await (earlyMeta ?? runMetaHook(metaHook, name, ctx));

@@ -2475,7 +2475,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "mutating": false,
     "idempotent": true,
     "outputRedaction": "retrieval",
-    "description": "Links to a page, ≤500/call; group:\"page\" by referrer, newest first.",
+    "description": "Links to a page (≤100 remote, ≤500 local); group:\"page\" newest first.",
     "params": {
       "slug": {
         "type": "string",
@@ -2609,6 +2609,15 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "type": "boolean",
         "description": "Same as source_id __all__.",
         "fullSurfaceOnly": true
+      },
+      "limit": {
+        "type": "number",
+        "minimum": 1,
+        "description": "Max edges."
+      },
+      "cursor": {
+        "type": "string",
+        "description": "Next."
       }
     },
     "scope": "read",

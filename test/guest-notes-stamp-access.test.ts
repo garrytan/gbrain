@@ -209,4 +209,20 @@ describe('guest marks reach only callers who can read the note', () => {
     expect(out.stamped!.guest!.writer).toBe(highEntropyWriter);
     expect(String(out.stamped!.guest!.sender)).toContain('<REDACTED:');
   });
+
+  test('(h) room-marked owner reads keep the stamped guest.writer unredacted across structuredClone', async () => {
+    const out = await dispatchToolCall(engine, 'list_pages', {}, {
+      remote: true,
+      transport: 'http',
+      auth: await verify('owner'),
+      sourceId: SRC,
+      takesHoldersAllowList: ['world'],
+      room: { header: 'group:team-a' },
+    } as never);
+    expect(out.isError).not.toBe(true);
+    const found = stamps(out.content[0]!.text).filter(s => s.at === GUEST);
+    expect(found.length).toBe(1);
+    expect(found[0]!.guest.writer).toBe(writer);
+    expect(String(found[0]!.guest.writer)).not.toContain('<REDACTED:');
+  });
 });

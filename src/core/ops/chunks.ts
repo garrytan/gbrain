@@ -15,7 +15,8 @@ import type { Operation } from './contract.ts';
 import { readPolicyOpts } from './context.ts';
 import { federatedSearchScope, parseSourceIdParam } from './context.ts';
 import { invalidParam } from './op-fix.ts';
-import { GET_CHUNKS_DEFAULT_LIMIT, GET_CHUNKS_REMOTE_MAX_LIMIT, pagingLimit, reportChunkPage } from './read-paging.ts';
+import { isSegmentedPage } from '../page-body/page-shape.ts';
+import { CHUNK_ROOM_OVERHEAD_CHARS, GET_CHUNKS_DEFAULT_LIMIT, GET_CHUNKS_REMOTE_MAX_CHARS, GET_CHUNKS_REMOTE_MAX_LIMIT, isEnforcedMemberContext, pagingLimit, reportChunkPage, trimChunksToCharBudget } from './read-paging.ts';
 
 // --- Resolution & Chunks ---
 
@@ -87,9 +88,40 @@ const get_chunks: Operation = {
       const own = isOperatorMeetingRow(info.operatorMeetings, { type, page_id: c.page_id, chunk_text: c.chunk_text, trust_tier: (c as { trust_tier?: unknown }).trust_tier });
       return quotesStored(type, (c as { trust_tier?: unknown }).trust_tier, own) ? { ...c, chunk_text: quotePageText(c.chunk_text, p.slug as string, type, own), quoted: 'transcript' as const } : c;
     });
-    const next = reportChunkPage(ctx, p, { fromIndex, limit, clampedFrom, returned: chunks.length, totalChunks: page.total_chunks, maxChunkIndex: page.max_chunk_index });
-    if (next === undefined || chunks.length === 0) return chunks;
-    return [...chunks.slice(0, -1), { ...chunks[chunks.length - 1], truncated: true, next_from_index: next }];
+    let fitted: { chunks: typeof chunks; nextFromIndexOverride?: number } = { chunks };
+    if (ctx.remote !== false && !ctx.thinClient && !isEnforcedMemberContext(ctx) && chunks.length > 1 && JSON.stringify(chunks, null, 2).length + chunks.length * CHUNK_ROOM_OVERHEAD_CHARS > GET_CHUNKS_REMOTE_MAX_CHARS) {
+      const refs = owners ? [...owners.values()] : await ctx.engine.listPageRefsByIds(page.chunks.map(c => c.page_id));
+      const sourceIds = [...new Set(refs.map(r => r.source_id).filter((s): s is string => typeof s === 'string' && s.length > 0))];
+      let segmented = false;
+      for (const sid of sourceIds) {
+        const snap = await ctx.engine.readPageSnapshot(p.slug as string, { excludePrivate: scope.excludePrivate, sourceId: sid });
+        if (snap && (isSegmentedPage(snap.page) || snap.bodyGeneration != null)) {
+          segmented = true;
+          break;
+        }
+      }
+      const posByChunkId = new Map<number, number>();
+      if (segmented) {
+        const perPageOrdinal = new Map<number, number>();
+        for (const c of page.chunks) {
+          const ord = perPageOrdinal.get(c.page_id) ?? 0;
+          perPageOrdinal.set(c.page_id, ord + 1);
+          posByChunkId.set(c.id, fromIndex + ord);
+        }
+      } else {
+        for (const c of page.chunks) posByChunkId.set(c.id, c.chunk_index);
+      }
+      fitted = trimChunksToCharBudget(chunks, {
+        maxChars: GET_CHUNKS_REMOTE_MAX_CHARS,
+        positionOf: c => posByChunkId.get(c.id) ?? c.chunk_index,
+      });
+    }
+    const next = reportChunkPage(ctx, p, {
+      fromIndex, limit, clampedFrom, returned: fitted.chunks.length, totalChunks: page.total_chunks, maxChunkIndex: page.max_chunk_index,
+      ...(fitted.nextFromIndexOverride !== undefined ? { nextFromIndexOverride: fitted.nextFromIndexOverride } : {}),
+    });
+    if (next === undefined || fitted.chunks.length === 0) return fitted.chunks;
+    return [...fitted.chunks.slice(0, -1), { ...fitted.chunks[fitted.chunks.length - 1], truncated: true, next_from_index: next }];
   },
   scope: 'read',
 };

@@ -2,6 +2,8 @@ import {getFtsLanguage} from '../fts-language.ts';
 
 import type { LegacyUnscopedRead } from './brands.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
+import { isRemoteCaller } from '../remote-caller.ts';
+import { currentCallerAccess, privatePagesFilterForCaller } from '../search/private-visibility.ts';
 import { sqlFragment, trustedSql } from './fragment.ts';
 import { rows } from './search-reads.ts';
 
@@ -12,14 +14,21 @@ export interface LinkContextAsk { i: number; fromSourceId: string; fromSlug: str
 /** An origin page body worldLinkContexts reads; a segmented page is never returned. */
 export interface LinkContextOriginPage { id: number; source_id: string; slug: string; compiled_truth: string | null; timeline: string | null }
 
-const LINK_CONTEXT_MATCH_SQL = (asks: readonly LinkContextAsk[]) => sqlFragment`SELECT u.i, l.link_source, l.context, CASE WHEN e.deleted_at IS NULL THEN e.id END AS page_id
+const LINK_CONTEXT_MATCH_SQL = (asks: readonly LinkContextAsk[]) => {
+  const caller = currentCallerAccess();
+  const remoteRestricted = (caller.remotePolicy !== null || caller.applyRemoteReadPolicy || isRemoteCaller()) && !caller.owner;
+  const originPrivacy = remoteRestricted
+    ? trustedSql(` AND (e.id IS NULL OR ${privatePagesFilterForCaller('e')})`)
+    : sqlFragment``;
+  return sqlFragment`SELECT u.i, l.link_source, l.context, CASE WHEN e.deleted_at IS NULL THEN e.id END AS page_id
        FROM unnest(${asks.map(a => a.i)}::int[], ${asks.map(a => a.fromSourceId)}::text[], ${asks.map(a => a.fromSlug)}::text[], ${asks.map(a => a.toSourceId)}::text[], ${asks.map(a => a.toSlug)}::text[], ${asks.map(a => a.linkType)}::text[], ${asks.map(a => a.context)}::text[]) AS u(i, fs, fslug, ts, tslug, lt, ctx)
        JOIN pages f ON f.source_id = u.fs AND f.slug = u.fslug
        JOIN pages t ON t.source_id = u.ts AND t.slug = u.tslug
        JOIN links l ON l.from_page_id = f.id AND l.to_page_id = t.id AND l.link_type = u.lt
          AND (l.context = u.ctx OR (right(u.ctx, 1) = '…' AND left(l.context, char_length(u.ctx) - 1) = left(u.ctx, char_length(u.ctx) - 1)))
        LEFT JOIN pages e ON e.id = COALESCE(l.origin_page_id, l.from_page_id)
-       WHERE ${trustedSql(rederiveHiddenSql('pages', 'f'))} AND ${trustedSql(rederiveHiddenSql('pages', 't'))} AND ${trustedSql(rederiveHiddenSql('pages', 'e'))}`;
+       WHERE ${trustedSql(rederiveHiddenSql('pages', 'f'))} AND ${trustedSql(rederiveHiddenSql('pages', 't'))} AND ${trustedSql(rederiveHiddenSql('pages', 'e'))}${originPrivacy}`;
+};
 
 const LINK_CONTEXT_ORIGIN_SQL = (ids: readonly number[]) => sqlFragment`SELECT id, source_id, slug, compiled_truth, timeline FROM pages
        WHERE id = ANY(${[...ids]}::bigint[]) AND body_storage IS DISTINCT FROM 'segmented' AND ${trustedSql(rederiveHiddenSql('pages', 'pages'))}`;

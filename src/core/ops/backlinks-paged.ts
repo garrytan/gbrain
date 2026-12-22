@@ -11,13 +11,15 @@
  */
 
 import { opError, type OperationContext } from './contract.ts';
+import { isEnforcedMemberContext } from './read-paging.ts';
 import { invalidParam } from './op-fix.ts';
 import type { Link, PageReadPolicy } from '../types.ts';
 import { canonicalTypeOf, loadSourcePack, typeAliasPairs } from '../mentions/policy.ts';
 import type { LinkReadPage } from '../link-validity.ts';
 import {
-  canonicalRecordTypes, decodeCursor, readPageStatusByRef, readReferrerPage, referrerTypes, PAGE_DEFAULT_LIMIT, PAGE_MAX_LIMIT, type ReferenceRow, type ReferrerScope,
+  canonicalRecordTypes, decodeCursor, encodeCursor, readPageStatusByRef, readReferrerPage, referrerTypes, PAGE_DEFAULT_LIMIT, PAGE_MAX_LIMIT, type ReferenceRow, type ReferrerScope,
 } from '../mentions/referrers.ts';
+import { LINK_READ_REMOTE_MAX_CHARS } from '../engine-constants.ts';
 import { mentionCoverageNotice, readMentionCoverage, type MentionCoverage } from '../mentions/coverage.ts';
 import { readEntityReferencesConfig, readRowPageStatus } from '../entity-references-config.ts';
 import { visiblePageTypes } from './stats-by.ts';
@@ -129,7 +131,22 @@ export async function readBacklinkPage(ctx: OperationContext, p: Record<string, 
   const recordMetadata = type !== undefined && canonicalRecordTypes((await readEntityReferencesConfig(ctx.engine)).recordTypes, resolved.scope.pack)
     .includes(canonicalTypeOf(type, resolved.scope.pack));
   const pageStatus = !recordMetadata && await readRowPageStatus(ctx.engine);
-  return { ...await readReferrerPage(ctx.engine, resolved.scope, { type, limit, cursor, recordMetadata, pageStatus }), coverage };
+  const page = { ...await readReferrerPage(ctx.engine, resolved.scope, { type, limit, cursor, recordMetadata, pageStatus }), coverage };
+  if (ctx.remote === false || ctx.thinClient === true || isEnforcedMemberContext(ctx) || page.rows.length <= 1) return page;
+  if (JSON.stringify(page).length + page.rows.length * 80 <= LINK_READ_REMOTE_MAX_CHARS) return page;
+  const kept: ReferenceRow[] = [];
+  const shellLen = JSON.stringify({ ...page, rows: [] }).length + 96;
+  let used = shellLen;
+  for (const r of page.rows) {
+    const rowLen = JSON.stringify(r).length + 81;
+    if (kept.length > 0 && used + rowLen > LINK_READ_REMOTE_MAX_CHARS) break;
+    kept.push(r);
+    used += rowLen;
+  }
+  if (kept.length < page.rows.length) {
+    return { ...page, rows: kept, truncated: true, cursor: encodeCursor(kept[kept.length - 1]!) };
+  }
+  return page;
 }
 
 /**

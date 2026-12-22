@@ -233,8 +233,9 @@ for (const kind of testBackends()) {
       for (const canary of [PRIV, HELD]) expect(walk).toContain(canary);
     }, 120_000);
 
-    test('origin bodies are read once for at most LINK_CONTEXT_PAGE_BOUND pages; owner and local reads run no extra query and return contexts as stored', async () => {
+    test('origin bodies are read in bounded <= LINK_CONTEXT_PAGE_BOUND batches; owner and local reads run no extra query and return contexts as stored', async () => {
       const calls: string[] = [];
+      const batchSizes: number[] = [];
       const executeRaw = engine.executeRaw;
       const readMatches = engine.readLinkContextMatches;
       const readOrigins = engine.readLinkContextOriginPages;
@@ -242,30 +243,52 @@ for (const kind of testBackends()) {
         calls.push(LINK_MATCH_READ); return readMatches.apply(this, a);
       } as typeof engine.readLinkContextMatches;
       engine.readLinkContextOriginPages = function (this: BrainEngine, ...a: Parameters<BrainEngine['readLinkContextOriginPages']>) {
-        calls.push(ORIGIN_BODY_READ); return readOrigins.apply(this, a);
+        calls.push(ORIGIN_BODY_READ); batchSizes.push(a[0].length); return readOrigins.apply(this, a);
       } as typeof engine.readLinkContextOriginPages;
-      const read = async (who: string, slug: string) => {
+      const callJson = async (who: string, op: string, params: Record<string, unknown>) => {
+        __resetPrivateVisibilityCacheForTests();
+        const out = who === 'local'
+          ? await dispatchToolCall(engine, op, { ...params }, { remote: false, sourceId: 'default' })
+          : await dispatchToolCall(engine, op, { ...params }, {
+            remote: true, transport: 'http',
+            auth: await provider().verifyAccessToken(tokens[who]!) as unknown as AuthInfo,
+            sourceId: ((await provider().verifyAccessToken(tokens[who]!)) as unknown as AuthInfo).sourceId ?? 'default',
+            takesHoldersAllowList: ['world'],
+          });
+        expect(out.isError, who + ' ' + op).toBeFalsy();
+        return JSON.parse(out.content[0]!.text) as Array<{ from_slug: string; context: string; next_cursor?: string }>;
+      };
+      const readAll = async (who: string, slug: string, limit?: number) => {
         calls.length = 0;
-        const rows = JSON.parse(await call(who, 'get_backlinks', { slug })) as Array<{ from_slug: string; context: string }>;
-        return { rows, match: calls.filter(q => q === LINK_MATCH_READ).length, bodies: calls.filter(q => q === ORIGIN_BODY_READ).length };
+        batchSizes.length = 0;
+        const rows: Array<{ from_slug: string; context: string; next_cursor?: string }> = [];
+        let cursor: string | undefined;
+        do {
+          const page = await callJson(who, 'get_backlinks', { slug, ...(limit !== undefined ? { limit } : {}), ...(cursor ? { cursor } : {}) });
+          rows.push(...page);
+          cursor = page[page.length - 1]?.next_cursor;
+        } while (cursor);
+        return { rows, match: calls.filter(q => q === LINK_MATCH_READ).length, bodies: calls.filter(q => q === ORIGIN_BODY_READ).length, batchSizes: [...batchSizes] };
       };
       try {
         const stored = await executeRaw.call(engine,
           'SELECT f.slug AS from_slug, l.context FROM links l JOIN pages f ON f.id = l.from_page_id JOIN pages t ON t.id = l.to_page_id WHERE t.slug = $1', [TARGET]) as Array<{ from_slug: string; context: string }>;
         const pairs = (rows: Array<{ from_slug: string; context: string }>) => rows.map(r => r.from_slug + ' ' + r.context).sort();
         for (const who of ['owner', 'local']) {
-          const hub = await read(who, HUB);
+          const hub = await readAll(who, HUB, SPOKES + 10);
           expect({ match: hub.match, bodies: hub.bodies }).toEqual({ match: 0, bodies: 0 });
           expect(hub.rows.filter(r => r.context.includes(SPOKE_PROSE)).length).toBe(SPOKES);
-          const target = await read(who, TARGET);
+          const target = await readAll(who, TARGET);
           expect({ match: target.match, bodies: target.bodies }).toEqual({ match: 0, bodies: 0 });
           expect(pairs(target.rows)).toEqual(pairs(stored));
         }
         for (const who of ['bob', 'unbound']) {
-          const hub = await read(who, HUB);
+          const hub = await readAll(who, HUB, SPOKES + 10);
           expect(hub.rows.length).toBe(SPOKES);
-          expect({ match: hub.match, bodies: hub.bodies }).toEqual({ match: 1, bodies: 1 });
-          expect(hub.rows.filter(r => r.context.includes(SPOKE_PROSE)).length).toBe(LINK_CONTEXT_PAGE_BOUND);
+          expect(hub.match).toBeGreaterThanOrEqual(1);
+          expect(hub.bodies).toBeGreaterThanOrEqual(Math.ceil(SPOKES / LINK_CONTEXT_PAGE_BOUND));
+          for (const sz of hub.batchSizes) expect(sz).toBeLessThanOrEqual(LINK_CONTEXT_PAGE_BOUND);
+          expect(hub.rows.filter(r => r.context.includes(SPOKE_PROSE)).length).toBe(SPOKES);
         }
         for (const [op, params] of [['traverse_graph', { slug: CH_ANCHOR, hops: CHAIN_HOPS }], ['search', { query: CHAIN_Q }]] as const) {
           for (const who of ['owner', 'local', 'bob', 'unbound']) {

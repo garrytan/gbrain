@@ -12,7 +12,7 @@ import { describe, test, expect } from 'bun:test';
 import { operations } from '../src/core/operations.ts';
 import { OPERATION_MANIFEST } from '../src/core/operation-manifest.generated.ts';
 import { STARTER_OPS } from '../src/mcp/surface.ts';
-import { buildToolDefs, paramDefToSchema, toolAnnotations } from '../src/mcp/tool-defs.ts';
+import { buildToolDefs, paramDefToSchema, toolAnnotations, toolMeta } from '../src/mcp/tool-defs.ts';
 import type { Operation, ParamDef } from '../src/core/operations.ts';
 
 // Reference shape — mirrors the canonical `paramDefToSchema` helper from
@@ -78,6 +78,7 @@ function legacyInlineMap(ops: typeof operations) {
     // read/write hints from explicit `mutating` tags; an untagged op without
     // annotations keeps the exact pre-v1 shape (pinned explicitly below).
     ...(referenceAnnotations(op) ? { annotations: referenceAnnotations(op) } : {}),
+    ...(toolMeta(op) ? { _meta: toolMeta(op) } : {}),
   }));
 }
 function referenceAnnotations(op: (typeof operations)[number]) {

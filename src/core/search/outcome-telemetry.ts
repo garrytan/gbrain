@@ -20,6 +20,11 @@
 import type { BrainEngine } from '../engine.ts';
 import type { DegradedStageEntry, DegradedStage } from '../types.ts';
 import type { OperationContext } from '../ops/contract.ts';
+
+const RETRIEVAL_SIDEBAND_SYMS = [
+  Symbol.for('gbrain.keywordPageRebind'),
+  Symbol.for('gbrain.retrievalRowMatchSpans'),
+] as const;
 import { RANKING_ONLY_DEGRADED_STAGES } from '../types.ts';
 import { isDbAccessFailure } from '../pg-access-classify.ts';
 import { isKeywordSkippedAfterTimeout } from '../postgres-engine/keyword-timeout-cache.ts';
@@ -670,7 +675,14 @@ export async function withSearchOutcome<T>(
         cacheHit,
       });
       if (origEmit && (lastRetrievalMeta !== undefined || (op === 'recall' && (ctx.includeMeta === true || params.include_meta === true)))) {
-        origEmit('retrieval', { ...(lastRetrievalMeta ?? {}), outcome: record });
+        const merged: Record<string, unknown> = { ...(lastRetrievalMeta ?? {}), outcome: record };
+        if (lastRetrievalMeta) {
+          for (const sym of RETRIEVAL_SIDEBAND_SYMS) {
+            const desc = Object.getOwnPropertyDescriptor(lastRetrievalMeta, sym);
+            if (desc) Object.defineProperty(merged, sym, desc);
+          }
+        }
+        origEmit('retrieval', merged);
       }
       await publish(record, lastRetrievalMeta === undefined && op !== 'recall');
       return result;

@@ -322,8 +322,11 @@ export async function heldRowsForCaller(engine: Pick<BrainEngine, 'readFenceOver
 /** Link producers whose context is an excerpt of a page body (link-extraction.ts); a null source is a legacy row. */
 const BODY_EXCERPT_LINK_SOURCES: readonly string[] = MANAGED_LINK_SOURCES.filter(s => s !== 'frontmatter');
 
-/** The most origin pages whose bodies one worldLinkContexts call reads; contexts from pages past it come back empty. */
+/** The most origin pages whose bodies one readLinkContextOriginPages batch reads (strict per-batch cap). */
 export const LINK_CONTEXT_PAGE_BOUND = 200;
+
+/** Maximum bounded origin-page batches one worldLinkContextsDetailed call executes (25 x 200 = 5,000 origins). */
+export const LINK_CONTEXT_MAX_ORIGIN_BATCHES = 25;
 
 /** Text holding a facts or takes fence marker, whole or near-miss: every fence row follows its opening marker. */
 const holdsFenceMarker = (text: string): boolean => text.includes('gbrain:facts') || text.includes('gbrain:takes');
@@ -336,46 +339,126 @@ export function storedEdge(e: { from_source_id: string; from_slug: string; to_so
   return { from: { sourceId: e.from_source_id, slug: e.from_slug }, to: { sourceId: e.to_source_id, slug: e.to_slug }, linkType: e.link_type };
 }
 
+export interface WorldLinkContextsOptions {
+  /** Defense-in-depth source allowlist: origin pages outside this set never verify a context. */
+  allowedSources?: readonly string[];
+  /** Maximum <= LINK_CONTEXT_PAGE_BOUND batches to execute before stopping fail-closed with incomplete=true. */
+  maxOriginBatches?: number;
+  /** Optional callback invoked only when verification could not complete (batch_limit or lookup_failed). */
+  onIncomplete?: (reason: 'batch_limit' | 'lookup_failed') => void;
+}
+
+export interface WorldLinkContextsResult<T> {
+  rows: T[];
+  /**
+   * True ONLY when verification could not finish (origin-batch cap reached or
+   * lookup error). Never set when a verified origin's sanitized view omitted a
+   * private/held/stale excerpt (prevents a privacy oracle).
+   */
+  incomplete: boolean;
+  reason?: 'batch_limit' | 'lookup_failed';
+}
+
+/** Explicit degraded notice emitted when link-context verification could not complete (zero private/hidden counts). */
+export function linkContextVerificationIncompleteNotice(): { code: string; kind: 'degraded'; why: string } {
+  return {
+    code: 'link_context_verification_incomplete',
+    kind: 'degraded',
+    why: 'Some link contexts could not be verified within this response and were left empty; narrow the query or continue paging to read them.',
+  };
+}
+
 /**
- * GST-2957: stored link contexts as a caller whose fact reads are world-only (worldOnlyFacts) may read them. A context
- * written by a body producer is an excerpt of the body of the link's origin page (its from page when it has none), so a
- * reference in or near a facts or takes fence carries fence row text, private and held rows included, and a body edit
- * can drop the fence while the link keeps the old excerpt. Each returned context is matched to its stored link rows
- * (`edge(row)`, the same text or a read's truncation of it); the caller keeps it when one of them was supplied by a writer
- * (add_link provenances, frontmatter fields) and holds no fence marker (unify-types' preserve_notes stores a page's
- * opening as a manual context), or reads, whitespace-collapsed as the extractor collapses it, inside its origin page as
- * it is now and as get_page shows it to the caller (sanitizeRemoteBody less heldRowsForCaller). The stored rows are
- * one typed read (readLinkContextMatches) and the origin bodies another (readLinkContextOriginPages), for at most
- * LINK_CONTEXT_PAGE_BOUND pages in result order. Otherwise it is emptied, as it is when no stored row matches, the page
- * is past the bound, stored in segments or gone, or a lookup fails (fail closed).
- * Every other caller reads contexts as stored and costs no query.
+ * GST-2957 + #13137: stored link contexts as a caller whose fact reads are
+ * world-only (worldOnlyFacts) may read them. Origin pages are verified in
+ * bounded batches of at most LINK_CONTEXT_PAGE_BOUND (200) pages per read, so
+ * graphs with >200 authorized distinct origins never suffer silent blanking.
+ * Fails closed when an origin batch cap is reached or a lookup throws, setting
+ * `incomplete: true` so callers surface an explicit degraded notice without
+ * disclosing private counts or inaccessible origins.
  */
 export async function worldLinkContexts<T extends { context?: string | null }>(
-  engine: Pick<BrainEngine, 'readFenceOverlayRows' | 'readLinkContextMatches' | 'readLinkContextOriginPages'>, remote: boolean | undefined, rows: T[], edge: (row: T) => StoredEdgeRef,
+  engine: Pick<BrainEngine, 'readFenceOverlayRows' | 'readLinkContextMatches' | 'readLinkContextOriginPages'>,
+  remote: boolean | undefined,
+  rows: T[],
+  edge: (row: T) => StoredEdgeRef,
+  opts?: WorldLinkContextsOptions,
 ): Promise<T[]> {
   if (!worldOnlyFacts(remote)) return rows;
   const asked = rows.flatMap((row, i) => (row.context ? [{ i, ref: edge(row), context: row.context }] : []));
   if (asked.length === 0) return rows;
   const kept = new Set<number>();
+  const allowedSet = opts?.allowedSources ? new Set(opts.allowedSources) : null;
+  const maxBatches = opts?.maxOriginBatches ?? LINK_CONTEXT_MAX_ORIGIN_BATCHES;
   try {
     const matches = await engine.readLinkContextMatches(asked.map(a => ({ i: a.i, fromSourceId: a.ref.from.sourceId, fromSlug: a.ref.from.slug,
       toSourceId: a.ref.to.sourceId, toSlug: a.ref.to.slug, linkType: a.ref.linkType, context: a.context })));
     const excerpted = matches.filter(m => m.link_source == null || BODY_EXCERPT_LINK_SOURCES.includes(m.link_source)).sort((a, b) => Number(a.i) - Number(b.i));
     for (const m of matches) if (!excerpted.includes(m) && !holdsFenceMarker(m.context)) kept.add(Number(m.i));
-    const pageIds = [...new Set(excerpted.flatMap(m => (m.page_id == null ? [] : [Number(m.page_id)])))].slice(0, LINK_CONTEXT_PAGE_BOUND);
-    const pages = pageIds.length ? await engine.readLinkContextOriginPages(pageIds) : [];
-    const views = new Map<number, string>();
-    for (const p of pages) {
-      const compiled = p.compiled_truth ?? '';
-      const omitRows = holdsFenceMarker(compiled + (p.timeline ?? ''))
-        ? await heldRowsForCaller(engine, remote, { sourceId: p.source_id, slug: p.slug, compiled_truth: compiled, timeline: p.timeline })
-        : undefined;
-      const shown = sanitizeRemoteBody(compiled, { omitRows }) + '\n' + sanitizeRemoteBody(p.timeline ?? '', { omitRows });
-      views.set(Number(p.id), ensureWellFormed(maskLinksFence(shown)).replace(/\s+/g, ' '));
+    const byPage = new Map<number, typeof excerpted>();
+    const allPageIds: number[] = [];
+    for (const m of excerpted) {
+      if (m.page_id == null) continue;
+      const pid = Number(m.page_id);
+      let bucket = byPage.get(pid);
+      if (!bucket) {
+        bucket = [];
+        byPage.set(pid, bucket);
+        allPageIds.push(pid);
+      }
+      bucket.push(m);
     }
-    for (const m of excerpted) if (m.page_id != null && views.get(Number(m.page_id))?.includes(m.context)) kept.add(Number(m.i));
+    const readIds = new Set<number>();
+    let batchesRead = 0;
+    for (let offset = 0; offset < allPageIds.length; offset += LINK_CONTEXT_PAGE_BOUND) {
+      if (batchesRead >= maxBatches) break;
+      const batch = allPageIds.slice(offset, offset + LINK_CONTEXT_PAGE_BOUND);
+      batchesRead++;
+      const pages = await engine.readLinkContextOriginPages(batch);
+      for (const id of batch) readIds.add(id);
+      // Verify candidates against each origin page immediately and discard its sanitized text
+      // before advancing to the next batch so peak memory stays bounded to one <= 200-page batch.
+      for (const p of pages) {
+        if (allowedSet && !allowedSet.has(p.source_id)) continue;
+        const candidates = byPage.get(Number(p.id));
+        if (!candidates || candidates.length === 0) continue;
+        const compiled = p.compiled_truth ?? '';
+        const omitRows = holdsFenceMarker(compiled + (p.timeline ?? ''))
+          ? await heldRowsForCaller(engine, remote, { sourceId: p.source_id, slug: p.slug, compiled_truth: compiled, timeline: p.timeline })
+          : undefined;
+        const shown = sanitizeRemoteBody(compiled, { omitRows }) + '\n' + sanitizeRemoteBody(p.timeline ?? '', { omitRows });
+        const view = ensureWellFormed(maskLinksFence(shown)).replace(/\s+/g, ' ');
+        for (const m of candidates) if (view.includes(m.context)) kept.add(Number(m.i));
+      }
+    }
+    // Mark incomplete only when an authorized candidate row was left unverified solely because a batch cap stopped reads.
+    if (readIds.size < allPageIds.length) {
+      const hadUnreadCandidate = excerpted.some(m => !kept.has(Number(m.i)) && m.page_id != null && !readIds.has(Number(m.page_id)));
+      if (hadUnreadCandidate) opts?.onIncomplete?.('batch_limit');
+    }
   } catch {
     kept.clear();
+    opts?.onIncomplete?.('lookup_failed');
   }
   return rows.map((row, i) => (!row.context || kept.has(i) ? row : { ...row, context: '' }));
+}
+
+/** Detailed variant reporting whether link-context verification completed or stopped fail-closed. */
+export async function worldLinkContextsDetailed<T extends { context?: string | null }>(
+  engine: Pick<BrainEngine, 'readFenceOverlayRows' | 'readLinkContextMatches' | 'readLinkContextOriginPages'>,
+  remote: boolean | undefined,
+  rows: T[],
+  edge: (row: T) => StoredEdgeRef,
+  opts?: Omit<WorldLinkContextsOptions, 'onIncomplete'>,
+): Promise<WorldLinkContextsResult<T>> {
+  let reason: 'batch_limit' | 'lookup_failed' | undefined;
+  const verified = await worldLinkContexts(engine, remote, rows, edge, {
+    ...opts,
+    onIncomplete: r => { reason = r; },
+  });
+  return {
+    rows: verified,
+    incomplete: reason !== undefined,
+    ...(reason ? { reason } : {}),
+  };
 }

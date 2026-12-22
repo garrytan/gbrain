@@ -74,6 +74,31 @@ export function leanScore(score: unknown): unknown {
   return typeof score === 'number' && Number.isFinite(score) ? Number(score.toPrecision(4)) : score;
 }
 
+const ROW_MATCH_SPANS_SYM = Symbol.for('gbrain.retrievalRowMatchSpans');
+
+export type RetrievalRowMatchSpans = ReadonlyArray<ReadonlyArray<{ chunk_id: number; start: number; end: number }> | undefined>;
+
+/** Carry per-row delivered match_spans on retrieval meta (non-enumerable) so MCP compaction can anchor stemmed/semantic lean rows after output redaction. */
+export function attachRetrievalRowMatchSpans(meta: Record<string, unknown>, rows: ReadonlyArray<{ delivered?: { match_spans?: ReadonlyArray<{ chunk_id: number; start: number; end: number }> } }>): void {
+  let any = false;
+  const spans = rows.map(r => {
+    const s = r.delivered?.match_spans;
+    if (Array.isArray(s) && s.length > 0) { any = true; return s; }
+    return undefined;
+  });
+  if (any) Object.defineProperty(meta, ROW_MATCH_SPANS_SYM, { value: spans, enumerable: false, configurable: true, writable: false });
+}
+
+export function copyRetrievalRowMatchSpans(from: unknown, to: Record<string, unknown>): void {
+  const spans = from && typeof from === 'object' ? (from as Record<symbol, unknown>)[ROW_MATCH_SPANS_SYM] : undefined;
+  if (Array.isArray(spans)) Object.defineProperty(to, ROW_MATCH_SPANS_SYM, { value: spans, enumerable: false, configurable: true, writable: false });
+}
+
+export function readRetrievalRowMatchSpans(meta: unknown): RetrievalRowMatchSpans | undefined {
+  const spans = meta && typeof meta === 'object' ? (meta as Record<symbol, unknown>)[ROW_MATCH_SPANS_SYM] : undefined;
+  return Array.isArray(spans) ? spans as RetrievalRowMatchSpans : undefined;
+}
+
 export function leanRow(row: Record<string, unknown>, opts: { keepId?: boolean } = {}): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(row)) {
