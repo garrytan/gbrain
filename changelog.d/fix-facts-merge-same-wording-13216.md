@@ -19,6 +19,6 @@ important: regression
 - A change you make yourself still ends the old fact, whether you use `correct`, `remember` with `replaces`, or edit the row in the page's Facts table.
 
 ### To restore facts that were merged
-- Run `gbrain repair generations --kind consolidation --mode restore --since 30d`. It writes nothing. It lists the groups that the consolidate step merged and prints the command that restores them. Read the list first, because it also holds merges that were right. Add `--key` to restore one group. A group with a fact you have since forgotten, corrected or purged is left as it is.
+- Run `gbrain repair generations --kind consolidation --mode restore --since 30d`. It writes nothing. It lists the groups that the consolidate step merged and prints the command that restores them. Read the list first, because it also holds merges that were right. Add `--key` to restore one group. A group with a fact you have since forgotten, corrected or purged is not restored; the list marks each of these as refused.
 - Merges made before 0.60.402.0 were not recorded, so they cannot be restored.
 - A fact that a page save dropped as a duplicate was never stored, so no command can bring it back. Its text is still in the page.
