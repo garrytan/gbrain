@@ -27,7 +27,7 @@ import { sizeStateField } from '../page-embedding-budget.ts';
 import { coreMarking } from '../core-memory.ts';
 import { TAKES_FENCE_BEGIN } from '../takes-fence.ts';
 import { fenceTranscriptText, isQuotedPageType } from '../search/transcript-quote.ts';
-import { hasSplitFactsFence, hidesText } from './protected-takes.ts';
+import { hidesText } from './protected-takes.ts';
 import { withoutReadQuotes } from './page-mutations.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { inlineRegions } from '../page-body/tail-digest.ts';
@@ -58,37 +58,30 @@ const text = (value: unknown) => (typeof value === 'string' ? value : null);
  * ceiling of a page holding a takes fence, text a quoted or unpaired marker hides (#13053), a repeated or malformed facts fence or one with a non-world row or a world
  * row held from the writer (GST-2891), or timeline rows (unless drop_timeline), is `upload_protected_content`. Bounded:
  * one probe of the live manifest and of timeline_entries, the facts fence alone (segmentedFactsFenceView reads only the
- * runs holding a fence marker) and one overlay read of its rows.
+ * runs holding a fence marker), the runs with a facts region (hidesText) and one overlay read of their rows.
  */
 async function assertNothingHiddenDropped(engine: BrainEngine, row: WriteRequest, snapshot: PageSnapshot, p: Record<string, unknown>): Promise<void> {
-  const [found] = await engine.executeRaw<{ has_takes: boolean; has_tail: boolean; facts_blocks: number; has_timeline: boolean }>(`SELECT
+  const [found] = await engine.executeRaw<{ has_takes: boolean; has_tail: boolean; has_timeline: boolean }>(`SELECT
       EXISTS (SELECT 1 FROM page_body_manifest m JOIN pages pg ON pg.id = m.page_id WHERE m.page_id = $1 AND m.staging_id IS NULL
         AND m.gen_from <= pg.body_generation AND (m.gen_to IS NULL OR m.gen_to > pg.body_generation)
         AND m.protected_regions @> '[{"kind":"takes"}]'::jsonb) AS has_takes,
       EXISTS (SELECT 1 FROM page_body_manifest m JOIN pages pg ON pg.id = m.page_id WHERE m.page_id = $1 AND m.staging_id IS NULL
         AND m.gen_from <= pg.body_generation AND (m.gen_to IS NULL OR m.gen_to > pg.body_generation)
         AND m.protected_regions @> '[{"kind":"tail"}]'::jsonb) AS has_tail,
-      (SELECT count(DISTINCT (m.region, COALESCE((s->>'open_start')::bigint, m.byte_start + (s->>'start')::bigint)))::int
-        FROM page_body_manifest m JOIN pages pg ON pg.id = m.page_id, jsonb_array_elements(m.facts_slots) s WHERE m.page_id = $1 AND m.staging_id IS NULL
-        AND m.gen_from <= pg.body_generation AND (m.gen_to IS NULL OR m.gen_to > pg.body_generation)) AS facts_blocks,
       EXISTS (SELECT 1 FROM timeline_entries WHERE page_id = $1) AS has_timeline`, [Number(snapshot.page.id)]);
   const segmented = isSegmentedPage(snapshot.page);
   const inline = segmented ? null : await inlineRegions(engine, Number(snapshot.page.id));
   let repeated: boolean;
-  let hidesQuoted: boolean;
   let fences: FactsFenceParseResult[];
   if (inline) {
     repeated = Object.values(inline).some(hasRepeatedFactsFenceMarker);
-    hidesQuoted = Object.values(inline).some(hidesText);
     fences = Object.values(inline).map(region => parseFactsFenceFor(region, { slug: row.slug }));
   } else {
     const view = await segmentedFactsFenceView(engine, { id: Number(snapshot.page.id), slug: row.slug, source_id: row.source_id });
     repeated = Object.values(view.repeated).some(Boolean);
-    // More facts blocks than live fences: the rest are quoted in code. A fence a segment cut splits is in no read window.
-    hidesQuoted = found!.has_tail || await hasSplitFactsFence(engine, Number(snapshot.page.id)) || Number(found!.facts_blocks) > Object.values(view.sections).filter(Boolean).length;
     fences = Object.values(view).filter((value): value is FactsFenceParseResult => typeof value === 'object' && value !== null && 'facts' in value);
   }
-  let hiddenFacts = repeated || hidesQuoted || fences.some(fence => fence.warnings.length > 0 || fence.facts.some(fact => fact.visibility !== 'world'));
+  let hiddenFacts = repeated || await hidesText(engine, row, snapshot.page, inline && Object.values(inline), found!.has_tail) || fences.some(fence => fence.warnings.length > 0 || fence.facts.some(fact => fact.visibility !== 'world'));
   // GST-2891: a world row whose stored fact is narrower is held from a writer that reads world facts only (heldRowSql);
   // put_page restores such a row (mergeHiddenFactRows), so here it refuses like any other hidden row.
   if (!hiddenFacts && !await storedWriterReadsHeld(engine, row.authority)) {

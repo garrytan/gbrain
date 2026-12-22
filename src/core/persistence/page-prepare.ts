@@ -1228,7 +1228,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
   if (row.authority.remote && row.operation !== 'remember' && !row.operation.startsWith('takes_') && typeof content==='string') {
     const parsed=parseMarkdown(content,row.slug,{ activePack });
     assertRetirementStampUnchanged(row.slug, parsed.frontmatter, snapshot?.page.frontmatter);
-    const keep=await hiddenTextRule(engine,row,snapshot?.page,preparedIntent !== undefined);
+    const keep=await hiddenTextRule(engine,row,snapshot?.page,[snapshot?.page.compiled_truth??'',snapshot?.page.timeline??''],preparedIntent !== undefined);
     const compiled_truth=keep(parsed.compiled_truth,snapshot?.page.compiled_truth??''), timeline=keep(parsed.timeline??'',snapshot?.page.timeline??'');
     if (compiled_truth!==parsed.compiled_truth || timeline!==(parsed.timeline??'')) content=serializePageToMarkdown({
       ...(snapshot?.page??{id:0,source_id:row.source_id,created_at:new Date(),updated_at:new Date()}),...parsed,compiled_truth,timeline},parsed.tags);

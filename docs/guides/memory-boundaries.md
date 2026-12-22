@@ -471,10 +471,10 @@ inline code or inside a fenced code block, and since 0.60.162.0 a marker
 written into a cell is encoded, never live, so documenting the marker no longer
 creates a phantom fence (#5395). The remote privacy boundary deliberately does
 not follow: `sanitizeRemoteBody` treats a begin marker, quoted or not, as the
-start of a protected region. A quoted example with both markers is hidden on its
-own; a begin marker with no end marker hides everything after it from remote
+start of a protected region. A quoted facts example with both markers
+shows only its world-visible rows, and a quoted takes example is hidden; a begin marker with no end marker hides everything after it from remote
 readers. A remote write that sends a page's text and would drop hidden
-text (that tail, or a facts example quoted in code) is refused with `invalid_params` (`upload_protected_content` over 24 MiB).
+text (that tail, or a quoted facts example the read did not show whole) is refused with `invalid_params` (`upload_protected_content` over 24 MiB).
 Remote `append_page` keeps it, and `edit_page` with `edits` still changes the
 text above a quoted facts marker. Writes that send no page text (tags, links,
 timeline entries, facts, restore) keep it too. A soft-deleted page with hidden text

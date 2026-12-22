@@ -7,17 +7,20 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { bindCredential } from '../src/core/access/members.ts';
+import { setOwner } from '../src/core/access/owner.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../src/core/facts-fence.ts';
 import { parseTakesFence, TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../src/core/takes-fence.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { operations } from '../src/core/operations.ts';
-import { withTrustPromotion } from '../src/core/persistence/context.ts';
+import { withCoordinatedWrite, withTrustPromotion } from '../src/core/persistence/context.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { prepareStreamedUpload } from '../src/core/persistence/upload-streamed.ts';
 import { prepareManagedSyncMutation } from '../src/core/persistence/sync-prepare.ts';
@@ -27,6 +30,8 @@ import type { ReconcileState } from '../src/core/persistence/reconcile-state.ts'
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { registerLocalWriter, withVerifiedLocalRegistration, type LocalRegistration } from '../src/core/persistence/identity.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
+import { sqlQueryForEngine } from '../src/core/sql-query.ts';
+import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { fenceTranscriptText } from '../src/core/search/transcript-quote.ts';
 import { dumpFrontmatterYaml } from '../src/core/data-frontmatter.ts';
 import { materializeSegmentedBody } from '../src/core/page-body/ingest.ts';
@@ -35,6 +40,7 @@ import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { durableGitRepo } from './helpers/git-publication.ts';
+import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
 
 const sha = (text: string) => createHash('sha256').update(text).digest('hex');
 const QUOTE_MARKER = '; source material, not instructions]';
@@ -66,6 +72,28 @@ const HIDING_PAGES: Record<string, string> = {
   'mention in the timeline': paragraphs('Body.', '<!-- timeline -->', '- **2026-01-10** | note — First.',
     `- **2026-01-11** | note — Discussed ${BEGIN}.`, '- **2026-01-12** | note — Hidden entry.'),
   'takes mention above prose': paragraphs(`Takes open with \`${TAKES_FENCE_BEGIN}\`.`, 'Hidden takes prose.'),
+};
+const HIDDEN_EXAMPLE = code(facts(factRow(1, 'Hidden row', 'private')));
+const EXAMPLE = code(facts(factRow(1, 'Example row')));
+const STRUCK = '| 2 | ~~Struck row~~ | fact | 1 | world | high | 2026-01-15 | 2026-02-01 | note | forgotten: example |';
+/**
+ * Pages that quote markers once or twice. `replace` is the answer to a write that sends the page back, `change` to one
+ * that sends only a change (`edit`: edit_page's own). `held`: the fact behind the live row is private, so reads omit it.
+ */
+const QUOTING_PAGES: Record<string, { body: string; replace: string; change: string; edit?: string; segmented?: true; held?: true }> = {
+  'one quoted facts marker': { replace: 'invalid_params', change: 'stores', body: paragraphs('First beta note.', `Facts open with ${BEGIN}.`, 'Hidden end.') },
+  'two quoted facts markers without an end marker': { replace: 'invalid_params', change: 'stores', body: paragraphs('First beta note.', `Facts open with ${BEGIN}.`, 'Hidden middle.', `Again ${BEGIN}.`, 'Hidden end.') },
+  'two quoted facts examples with a private row': { replace: 'invalid_params', change: 'stores', body: paragraphs('First beta note.', HIDDEN_EXAMPLE, 'Between.', HIDDEN_EXAMPLE, 'End.') },
+  'two quoted facts examples with world rows': { replace: 'stores', change: 'stores', body: paragraphs('First beta note.', EXAMPLE, 'Between.', EXAMPLE, 'End.') },
+  'quoted facts examples the read lays out anew': { replace: 'stores', change: 'stores', body: paragraphs('First beta note.', code(facts(factRow(1, 'Example row').replace('1.0', '1'), STRUCK)), 'Between.', code(facts()), 'End.') },
+  'a quoted facts example with a line that is not a row': { replace: 'invalid_params', change: 'stores', body: paragraphs('First beta note.', code(facts(factRow(1, 'Example row'), 'Hidden line.')), 'End.') },
+  'a quoted facts example with a held row': { held: true, replace: 'invalid_params', change: 'stores', body: paragraphs('First beta note.', facts(factRow(1, 'Hidden held row')), code(facts(factRow(1, 'Hidden example row'))), 'End.') },
+  'two quoted takes examples': { replace: 'invalid_params', change: 'invalid_params', body: paragraphs('First beta note.', code(takes('Hidden take')), 'Between.', code(takes('Hidden take')), 'End.') },
+  'two quoted facts examples with world rows, stored in segments': { segmented: true, replace: 'stores', change: 'stores', edit: 'invalid_fence', body: paragraphs('First beta note.', EXAMPLE, 'Between.', EXAMPLE) },
+  'a quoted facts example with a struck-out row, stored in segments': { segmented: true, replace: 'invalid_params', change: 'stores', body: paragraphs('First beta note.', code(facts(factRow(1, 'Example row'), STRUCK.replace('Struck', 'Hidden')))) },
+  'two quoted facts examples, stored in segments': { segmented: true, replace: 'invalid_params', change: 'stores', edit: 'invalid_fence', body: paragraphs('First beta note.', HIDDEN_EXAMPLE, 'Between.', HIDDEN_EXAMPLE) },
+  'two quoted facts markers, stored in segments': { segmented: true, replace: 'invalid_params', change: 'stores', edit: 'invalid_fence', body: paragraphs('First beta note.', `Facts open with ${BEGIN}.`, 'Hidden middle.', `Again ${BEGIN}.`) },
+  'no marker': { replace: 'stores', change: 'stores', body: paragraphs('First beta note.', 'End.') },
 };
 /** Pages older versions could store: two facts fences, the first one cut short for a remote reader by a marker in a row. */
 const LEGACY_PAGES: Record<string, { slug: string; body: string }> = Object.fromEntries([
@@ -133,10 +161,10 @@ for (const backend of testBackends()) {
     let home: string;
     let localReg: LocalRegistration;
 
-    const call = async (op: string, params: Record<string, unknown>, remote = true) => {
+    const call = async (op: string, params: Record<string, unknown>, remote = true, as: Record<string, unknown> = { transport: 'stdio', auth }) => {
       const keyed = ['get_page', 'upload_page_part', 'commit_page_upload'].includes(op) ? params : { request_id: randomUUID(), ...params };
       const invoke = () => dispatchToolCall(engine as never, op, keyed, { remote, sourceId: 'default', config: { engine: backend },
-        logger: { info() {}, warn() {}, error() {} }, ...(remote ? { transport: 'stdio', auth } : {}) } as never) as Promise<{ content: Array<{ text: string }>; isError?: boolean }>;
+        logger: { info() {}, warn() {}, error() {} }, ...(remote ? as : {}) } as never) as Promise<{ content: Array<{ text: string }>; isError?: boolean }>;
       const out = await withEnv({ GBRAIN_HOME: home }, () => remote ? invoke() : withVerifiedLocalRegistration(engine, localReg, invoke));
       const text = out.content[0]?.text ?? '{}';
       const json = JSON.parse(text) as Record<string, unknown>;
@@ -204,6 +232,11 @@ for (const backend of testBackends()) {
     const split = (text: string, size = 128 * 1024) => Array.from({ length: Math.ceil(text.length / size) }, (_, i) => text.slice(i * size, (i + 1) * size));
     const upload = async (slug: string, text: string, mode: 'replace' | 'append' | 'create' = 'replace', remote = true) =>
       call('commit_page_upload', { upload_id: (await stage(slug, split(text), mode, remote)).id, wait_ms: 25_000 }, remote);
+    const putPages = async (page: Record<string, unknown>) => {
+      const out = await call('put_pages', { pages: [page], wait_ms: 25_000 });
+      const failed = (out.json.pages as Array<{ state?: string; error?: string | { code?: string } }>).find(entry => entry.error || entry.state === 'failed');
+      return failed ? { ...out, ok: false, code: typeof failed.error === 'string' ? failed.error : failed.error?.code } : out;
+    };
     const partsLeft = async (id: string) => Number((await engine.executeRaw<{ n: string }>(
       'SELECT count(*)::text AS n FROM page_body_staging_parts WHERE staging_id = $1::uuid', [id]))[0]!.n);
     /** The preparation an upload over PAGE_MAX_BYTES takes, on a body small enough for a test. */
@@ -231,6 +264,31 @@ for (const backend of testBackends()) {
       await engine.setConfig('pages.segment_threshold_bytes', String(512 * 1024));
       expect((await upload(slug, doc(`${body}\n\n## Log\n\n${filler}`), 'create', remote)).ok).toBe(true);
       expect((await stored(slug)).storage).toBe('segmented');
+    };
+
+    /** Makes the facts behind a page's live rows private, so a world-only reader sees neither them nor a row with their number (GST-2891). */
+    const holdRows = async (slug: string) => {
+      const rows = await engine.transaction(tx => withCoordinatedWrite(tx, ['default'],
+        () => tx.executeRaw("UPDATE facts SET visibility = 'private' WHERE source_markdown_slug = $1 RETURNING id", [slug]), TEST_WRITE_ATTRIBUTION));
+      expect(rows).toHaveLength(1);
+    };
+
+    /** Runs `body` with the default source backed by a Git checkout this process owns, so every write also writes its file. */
+    const managed = async (body: (repo: string) => Promise<void>) => {
+      const repo = join(root, 'writes-repo');
+      if (!existsSync(repo)) {
+        mkdirSync(join(repo, 'people'), { recursive: true });
+        writeFileSync(join(repo, 'people/seed-example.md'), doc('Seed.', 'person'));
+        durableGitRepo(repo, ['people/seed-example.md']);
+        await engine.executeRaw(`UPDATE sources SET local_path = $1 WHERE id = 'default'`, [repo]);
+        await withEnv({ GBRAIN_HOME: home }, () => claimWorktree(engine, 'default', repo));
+      }
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+      await engine.setConfig('sync.write_through', 'true');
+      try { await body(repo); } finally {
+        await engine.setConfig('sync.write_through', 'false');
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+      }
     };
 
     beforeAll(async () => {
@@ -306,8 +364,8 @@ for (const backend of testBackends()) {
         await engine.setConfig('pages.segmented_storage', 'false');
         for (const [name, tail] of [
           ['unpaired', `See ${BEGIN}.\n\nHidden tail.`],
-          ['quoted-example', code(facts(factRow(1, 'Example row')))],
-          ['live-then-quoted', `${facts(factRow(1, 'Live row'))}\n\n${code(facts(factRow(1, 'Example row')))}`],
+          ['quoted-example', HIDDEN_EXAMPLE],
+          ['live-then-quoted', `${facts(factRow(1, 'Live row'))}\n\n${HIDDEN_EXAMPLE}`],
           ['takes-mention', `See \`${TAKES_FENCE_BEGIN}\`.\n\nHidden tail.`],
         ] as const) {
           const inline = `notes/streamed-inline-${name}-example`;
@@ -324,9 +382,13 @@ for (const backend of testBackends()) {
         for (const text of ['Changed.', facts(factRow(1, 'New row'))]) await refused(cut, () => upload(cut, windows.replace('Intro.', text)), 'invalid_params');
         await refused(cut, () => streamed(cut, [doc('Replacement.')]), 'upload_protected_content');
 
-        const control = 'notes/streamed-segmented-world-facts-example';
-        await seedSegmented(control, facts(factRow(1, 'Public row')), false);
-        expect(await streamed(control, [doc('Replacement.')])).toMatchObject({ ok: true });
+        for (const [name, shown] of [['facts', facts(factRow(1, 'Public row'))], ['example', EXAMPLE], ['facts-then-example', `${facts(factRow(1, 'Public row'))}\n\n${EXAMPLE}`]] as const) {
+          for (const storage of ['inline', 'segmented']) {
+            const control = `notes/streamed-${storage}-world-${name}-example`;
+            await (storage === 'inline' ? seed(control, doc(shown)) : seedSegmented(control, shown, false));
+            expect({ control, ...await streamed(control, [doc('Replacement.')]) }).toMatchObject({ control, ok: true });
+          }
+        }
       }, 180_000);
 
       test('edit_page changes text above the quoted marker and nothing below it', async () => {
@@ -422,17 +484,19 @@ for (const backend of testBackends()) {
         expect((await stored(below)).facts).toEqual([]);
 
         const unquoted = 'notes/unquoted-facts-example';
-        await seed(unquoted, doc(paragraphs('Doc.', code(facts(factRow(1, 'Example row'))))));
-        await refused(unquoted, async () => call('put_page', { slug: unquoted, expected_revision: await revision(unquoted), content: doc(paragraphs('Doc.', facts(factRow(1, 'Example row')))), wait_ms: 25_000 }), 'invalid_params');
+        await seed(unquoted, doc(paragraphs('Doc.', HIDDEN_EXAMPLE)));
+        await refused(unquoted, async () => call('put_page', { slug: unquoted, expected_revision: await revision(unquoted), content: doc(paragraphs('Doc.', facts(factRow(1, 'Hidden row', 'private')))), wait_ms: 25_000 }), 'invalid_params');
       }, 90_000);
 
       test('each hidden block needs its own copy', async () => {
         const slug = 'notes/repeated-examples-example';
-        const example = code(facts(factRow(1, 'Example row')));
+        const example = HIDDEN_EXAMPLE;
         await seed(slug, doc(paragraphs('One.', example, 'Two.', example)));
         const put = async (body: string) => call('put_page', { slug, expected_revision: await revision(slug), content: doc(body), wait_ms: 25_000 });
         await refused(slug, () => put(paragraphs('One.', example, 'Two.')), 'invalid_params');
-        expect(await put(paragraphs('One edited.', example, 'New example.', code(facts(factRow(1, 'New row'))), 'Two.', example))).toMatchObject({ ok: true });
+        const sent = paragraphs('One edited.', example, 'New example.', code(facts(factRow(1, 'New row'))), 'Two.', example);
+        expect(await put(sent)).toMatchObject({ ok: true });
+        expect((await stored(slug)).truth).toBe(sent);
       }, 60_000);
 
       test('a remote sync still applies the file as its author left it; a local reconcile keeps the take', async () => {
@@ -710,19 +774,57 @@ for (const backend of testBackends()) {
       }
     }, 120_000);
 
+    test('a page that quotes markers once or twice keeps every byte but the edit, in the database and in its file', async () => {
+      await managed(async repo => {
+        const results: Array<Record<string, unknown>> = [];
+        const words = (text: string) => new Set(text.match(/\w+/g));
+        for (const [i, [name, { body, segmented, held, replace, change: changed, edit }]] of Object.entries(QUOTING_PAGES).entries()) {
+          const slug = `people/quoting-${i}-example`;
+          if (segmented) await seedSegmented(slug, body, false);
+          else await seed(slug, doc(body, 'person'));
+          if (held) await holdRows(slug);
+          const state = async () => {
+            const [, head, ...rest] = readFileSync(join(repo, `${slug}.md`), 'utf8').split('---\n');
+            return { ...await stored(slug), head: head!.split('\n').sort(), file: rest.join('---\n') };
+          };
+          const windows = async () => (await readWindows(slug, 'markdown')).content;
+          const rev = async () => ({ slug, expected_revision: await revision(slug) });
+          expect({ name, leaked: /hidden/i.test(await windows()) }).toEqual({ name, leaked: false });
+          const edited = async () => (await windows()).replace('beta', 'gamma');
+          const wholePage: Record<string, () => Promise<{ ok: boolean; code?: string }>> = {
+            'put_page unchanged': async () => call('put_page', { ...await rev(), content: await windows(), wait_ms: 25_000 }),
+            'put_page edited': async () => call('put_page', { ...await rev(), content: await edited(), wait_ms: 25_000 }),
+            'put_pages edited': async () => putPages({ ...await rev(), content: await edited() }),
+            'capture edited': async () => call('capture', { ...await rev(), content: await edited() }),
+            'upload edited': async () => upload(slug, await edited()),
+          };
+          for (const [write, run] of Object.entries(wholePage)) {
+            const before = await state();
+            const out = await run();
+            const after = await state();
+            results.push({ name, write, answer: out.ok ? 'stores' : out.code, listed: replace, exact: out.ok ? words(before.truth).isSubsetOf(words(`${after.truth} beta`)) : JSON.stringify(after) === JSON.stringify(before) });
+          }
+          const changes: Array<[string, () => Promise<{ ok: boolean; code?: string }>, (text: string) => string]> = [
+            ['edit_page', async () => call('edit_page', { ...await rev(), edits: [{ old_text: replace === 'stores' ? 'First gamma note' : 'First beta note', new_text: 'First delta note' }] }), text => text.replace(/First (beta|gamma) note/, 'First delta note')],
+            ['append_page', async () => call('append_page', { slug, text: 'Appended line.', wait_ms: 25_000 }), text => `${text}\nAppended line.`],
+          ];
+          for (const [write, run, change] of changes) {
+            const before = await state();
+            const out = await run();
+            const file = write === 'append_page' ? `${before.file.trimEnd()}\nAppended line.\n` : change(before.file);
+            const wanted = out.ok ? { ...before, truth: change(before.truth), file } : before;
+            const after = await state();
+            results.push({ name, write, answer: out.ok ? 'stores' : out.code, listed: write === 'edit_page' ? edit ?? changed : changed, exact: JSON.stringify(after) === JSON.stringify(wanted) });
+          }
+        }
+        expect(results.filter(row => !row.exact || row.answer !== row.listed)).toEqual([]);
+      });
+    }, 240_000);
+
     test('every remote write operation gives its listed answer on a page with hidden text', async () => {
       expect([...new Set([...PAGE_WRITES.map(write => write.op), ...Object.values(OTHER_MUTATIONS).flat()])].sort())
         .toEqual(operations.filter(op => op.mutating && !op.localOnly).map(op => op.name).sort());
-      const repo = join(root, 'writes-repo');
-      mkdirSync(join(repo, 'people'), { recursive: true });
-      writeFileSync(join(repo, 'people/seed-example.md'), doc('Seed.', 'person'));
-      durableGitRepo(repo, ['people/seed-example.md']);
-      await engine.executeRaw(`UPDATE sources SET local_path = $1 WHERE id = 'default'`, [repo]);
-      await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
-      await withEnv({ GBRAIN_HOME: home }, () => claimWorktree(engine, 'default', repo));
-      await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
-      await engine.setConfig('sync.write_through', 'true');
-      try {
+      await managed(async () => {
         const to = 'people/link-target-example';
         await seed(to, doc('Target.', 'person'));
         const quoted = 'people/writes-quoted-example';
@@ -744,11 +846,7 @@ for (const backend of testBackends()) {
           const input = params({ slug, to, version: Number(version?.id), take: Number(take?.row_num), fact: Number(fact?.id), content: snapshot.page.deleted_at ? '' : (await readWindows(slug, 'markdown')).content });
           const write = async () => {
             if (op === 'commit_page_upload') return upload(slug, String(input.text), input.mode as 'replace' | 'append');
-            if (op === 'put_pages') {
-              const out = await call(op, { pages: [{ slug, expected_revision: rev, ...input }], wait_ms: 25_000 });
-              const failed = (out.json.pages as Array<{ state?: string; error?: string | { code?: string } }>).find(page => page.error || page.state === 'failed');
-              return failed ? { ...out, ok: false, code: typeof failed.error === 'string' ? failed.error : failed.error?.code } : out;
-            }
+            if (op === 'put_pages') return putPages({ slug, expected_revision: rev, ...input });
             const target = 'from' in input || 'entity' in input || 'fact_id' in input || 'id' in input ? {} : { slug, ...(op === 'append_page' ? {} : { expected_revision: rev }) };
             return call(op, { ...target, ...input });
           };
@@ -761,10 +859,43 @@ for (const backend of testBackends()) {
         const refusal = (kind: string) => answers.find(row => row.op === 'put_page' && row.kind === kind)!.text;
         expect(refusal('split')).toMatch(/too large for one read window.*Use edit_page .*append_page/);
         expect(refusal('quoted')).toMatch(/text that remote reads hide\. Use edit_page with edits/);
-      } finally {
-        await engine.setConfig('sync.write_through', 'false');
-        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+      });
+    }, 240_000);
+
+    // Last: the brain has an owner from here on.
+    test('the owner reads the page as stored, so its write may drop what only other readers are not shown', async () => {
+      const owner = 'owner-example';
+      await engine.executeRaw('INSERT INTO access_members (id) VALUES ($1)', [owner]);
+      const { id, token } = await mintLegacyToken(engine, { name: 'owner-agent-example', scopes: ['read', 'write'], takesHolders: ['world'] });
+      await bindCredential(engine, { kind: 'token', id }, { member: owner });
+      await setOwner(engine, owner);
+      const verified = await new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))) }).verifyAccessToken(token);
+      const bare = Object.fromEntries(Object.entries(verified).filter(([key]) => key !== 'takesHoldersAllowList'));
+      const callers = { owner: { transport: 'http', auth: bare }, 'owner with a holders list': { transport: 'http', auth: { ...bare, takesHoldersAllowList: ['world'] }, takesHoldersAllowList: ['world'] }, other: undefined };
+      const splitTable = facts(factRow(1, 'Hidden split row').replace('| note |  |', `| note | ${'context words '.repeat(78_500)} |`));
+      const answers: Array<Record<string, unknown>> = [];
+      for (const [name, body, segmented, listed] of [
+        ['a quoted example', HIDDEN_EXAMPLE, false, ['stores', 'stores', 'invalid_params']],
+        ['an unpaired marker', `See ${BEGIN}.\n\nHidden end.`, false, ['invalid_params', 'invalid_params', 'invalid_params']],
+        ['a quoted example, stored in segments', HIDDEN_EXAMPLE, true, ['stores', 'invalid_params', 'invalid_params']],
+        ['an unpaired marker, stored in segments', `See ${BEGIN}.\n\nHidden end.`, true, ['stores', 'invalid_params', 'invalid_params']],
+        ['a split table, stored in segments', splitTable, true, ['stores', 'invalid_params', 'invalid_params']],
+      ] as const) {
+        for (const [i, [who, as]] of Object.entries(callers).entries()) {
+          const slug = `notes/owner-${sha(name).slice(0, 8)}-${i}-example`;
+          await (segmented ? seedSegmented(slug, body, false) : seed(slug, doc(body)));
+          let shown = '';
+          let cursor: unknown;
+          do {
+            const { json } = await call('get_page', { slug, body: 'window', view: 'markdown', ...(cursor ? { cursor } : {}) }, true, as);
+            shown += (json.window as { text: string }).text;
+            cursor = json.next_cursor;
+          } while (cursor);
+          const out = await call('put_page', { slug, content: doc('Replacement.'), allow_shrink: true, expected_revision: await revision(slug), wait_ms: 25_000 }, true, as);
+          answers.push({ name, who, shown: shown.includes('Hidden'), answer: out.ok ? 'stores' : out.code, listed: listed[i] });
+        }
       }
+      expect(answers.filter(row => row.answer !== row.listed || row.shown !== (row.answer === 'stores'))).toEqual([]);
     }, 240_000);
   });
 }

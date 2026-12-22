@@ -5,7 +5,14 @@ import { opError } from '../ops/contract.ts';
 import { sanitizeText } from '../batch-rows.ts';
 import { codeEndAt, protectedRegions, scanMarkdownCode } from '../fence-scan.ts';
 import { unparsedFenceRefusal } from '../fence-repair/refusal.ts';
-import { PROTECTED_PAIRS } from '../remote-body.ts';
+import { PROTECTED_PAIRS, renderFactsRegion } from '../remote-body.ts';
+import { parseFactsFenceFor, renderFactsTable } from '../facts-fence.ts';
+import { loadFenceChunkOverlay } from '../eligibility/fence-overlay.ts';
+import { bodyBlocks } from '../page-body/segment-blocks.ts';
+import { isSegmentedPage } from '../page-body/page-shape.ts';
+import { storedAuthorityView } from './large-page-guard.ts';
+import type { Page } from '../types.ts';
+import type { WriteRequest } from './model.ts';
 
 const TAKES_PAIR=[{begin:TAKES_FENCE_BEGIN,end:TAKES_FENCE_END}];
 
@@ -36,24 +43,61 @@ export function preserveProtectedTakes(incoming:string,stored:string):string {
 
 const MARKERS = new RegExp(PROTECTED_PAIRS.flatMap(pair => [pair.begin, pair.end]).join('|'), 'g');
 
+/** What a writer's own whole-page read shows: the page as stored (`whole`), its facts as stored (`owner`), or the world rows, less the `held` ones and, unless `withdrawn`, the struck-out forgotten ones. */
+interface ReadView { whole: boolean; owner: boolean; withdrawn: boolean; held?: ReadonlySet<number> }
+
+/** Whether that read shows everything a facts region holds: all its rows, and no line that is not a row. */
+function showsFacts(region: string, view: ReadView): boolean {
+  if (view.owner) return true;
+  const { facts, warnings, rewriteWarnings } = parseFactsFenceFor(region, { reader: true });
+  return warnings.length === 0 && !rewriteWarnings?.length && renderFactsRegion(region, view.withdrawn, view.held) === renderFactsTable(facts);
+}
+
 /**
- * The text remote reads hide that no fence merge restores: facts examples quoted in code, and the tail an unpaired
- * marker hides. `marks` says of every marker in it, in order, whether readers skip it as quoted (q) or read it (r).
+ * The text a writer's read hides that no fence merge restores: facts examples quoted in code that it does not show whole
+ * (every one, without a `view`), and the tail an unpaired marker hides. `marks` says of every marker in it, in order,
+ * whether readers skip it as quoted (q) or read it (r).
  */
-function hiddenText(body: string): Array<{ text: string; marks: string; tail: boolean }> {
+function hiddenText(body: string, view?: ReadView): Array<{ text: string; marks: string; tail: boolean }> {
+  if (view?.whole) return [];
   const { regions, truncatedAt } = protectedRegions(body, PROTECTED_PAIRS);
   const code = scanMarkdownCode(body);
   const piece = (start: number, end: number, tail: boolean) => {
     const text = body.slice(start, end);
     return { text, marks: Array.from(text.matchAll(MARKERS), mark => (codeEndAt(code, start + mark.index) === -1 ? 'r' : 'q')).join(''), tail };
   };
-  const hidden = regions.filter(region => region.pair === 0 && !region.read).map(region => piece(region.start, region.end, false));
+  const hidden = regions.filter(region => region.pair === 0 && !region.read && !(view && showsFacts(body.slice(region.start, region.end), view))).map(region => piece(region.start, region.end, false));
   return truncatedAt === -1 ? hidden : [...hidden, piece(truncatedAt, body.length, true)];
 }
 
-/** Whether a remote read of `body` hides text a replacement could not know it drops. */
-export function hidesText(body: string): boolean {
-  return hiddenText(body).length > 0;
+type WriterRow = Pick<WriteRequest, 'operation' | 'slug' | 'source_id' | 'authority' | 'intent'>;
+type StoredPage = Pick<Page, 'id' | 'slug' | 'source_id' | 'body_storage' | 'deleted_at'>;
+
+/** The view `row`'s writer reads of the page these `texts` come from. */
+async function writerReadView(engine: BrainEngine, row: WriterRow, page: StoredPage, texts: string[]): Promise<ReadView> {
+  const segmented = isSegmentedPage(page);
+  const { readsHeld, owner, segmentedFull } = await storedAuthorityView(engine, row.authority, row.intent?.keep_hidden_rows === true, segmented);
+  const held = readsHeld ? undefined : (await loadFenceChunkOverlay(engine, { sourceId: page.source_id, slug: page.slug, compiled_truth: texts.join('\n\n') }, { hideHeld: true }))?.held;
+  return { whole: segmentedFull, owner: owner !== undefined && !segmented, withdrawn: !segmented, held };
+}
+
+/**
+ * Whether a whole-page read by `row`'s writer hides text of a stored page that a streamed replacement drops: `inline`
+ * holds an inline page's sections; a segmented page is read here, only the runs with a facts region (`tail`: an unpaired
+ * marker hides its end).
+ */
+export async function hidesText(engine: BrainEngine, row: WriterRow, page: StoredPage, inline: string[] | null, tail: boolean): Promise<boolean> {
+  const texts = inline ?? [];
+  let cut = false;
+  if (!inline) {
+    const facts = (await engine.readManifest(Number(page.id))).filter(entry => entry.factsSlots.length > 0);
+    const seqs = new Set(facts.map(entry => entry.seq));
+    cut = facts.some(isSplit);
+    if (seqs.size && !tail && !cut) for await (const block of bodyBlocks(engine, page, { want: run => run.seqs.some(seq => seqs.has(seq)) })) if (block.region) texts.push(block.text);
+  }
+  if (!tail && !cut && !texts.some(text => hiddenText(text).length > 0)) return false;
+  const view = await writerReadView(engine, row, page, texts);
+  return !view.whole && (tail || cut || texts.some(text => hiddenText(text, view).length > 0));
 }
 
 /** #13053: a new page over a soft-deleted one would replace text only restore_page can bring back. */
@@ -67,15 +111,15 @@ function deletedPageRefusal(slug: string) {
  * order, each with its own copy, still quoted or still live as it was; otherwise the write is refused. A live takes
  * fence the replacement omits is put back (preserveProtectedTakes), and live facts rows are merged by the import.
  */
-function preserveHiddenText(incoming: string, stored: string, page: { slug: string; source_id: string; deleted_at?: unknown }): string {
+function preserveHiddenText(incoming: string, stored: string, page: { slug: string; source_id: string; deleted_at?: unknown }, view: ReadView | undefined): string {
   const sent = sanitizeText(incoming);
   const kept = preserveProtectedTakes(sent, stored);
   if (fence(kept)?.read !== fence(stored)?.read) {
     throw opError('permission_denied', 'This write would turn a live takes fence into a code example, or an example into a live fence.',
       'Keep the code fences around the takes fence as they are, and change takes with takes_add, takes_update, takes_supersede, or takes_resolve.');
   }
-  const pieces = hiddenText(kept);
-  for (const want of hiddenText(stored)) {
+  const pieces = hiddenText(kept, view);
+  for (const want of hiddenText(stored, view)) {
     let have = pieces.shift();
     while (have && !(want.tail ? have.tail && have.text.startsWith(want.text) && have.marks.startsWith(want.marks) : have.text === want.text && have.marks === want.marks)) have = pieces.shift();
     if (have) continue;
@@ -88,26 +132,26 @@ function preserveHiddenText(incoming: string, stored: string, page: { slug: stri
   return kept === sent ? incoming : kept;
 }
 
-/** Whether page `id` has a facts fence that a forced segment cut splits: remote windows leave out every piece of it. */
-export async function hasSplitFactsFence(engine: Pick<BrainEngine, 'readManifest'>, id: number): Promise<boolean> {
-  return (await engine.readManifest(id)).some(row => (row.factsSlots as StoredRegion[]).some(slot => slot.open_start !== undefined));
-}
+/** Whether a segment cut splits a facts fence here: remote windows leave out every piece of it. */
+const isSplit = (entry: { factsSlots: unknown[] }): boolean => (entry.factsSlots as StoredRegion[]).some(slot => slot.open_start !== undefined);
 
-/** #13053: no remote read holds the whole of such a page, so text a caller sends to replace it cannot keep that fence. */
-async function assertNoSplitFacts(engine: BrainEngine, page: { id: number; slug: string; body_storage?: string | null; deleted_at?: unknown } | null | undefined): Promise<void> {
-  if (page?.body_storage !== 'segmented' || !await hasSplitFactsFence(engine, Number(page.id))) return;
-  if (page.deleted_at != null) throw deletedPageRefusal(page.slug);
-  throw opError('invalid_params', `The facts table of ${page.slug} is too large for one read window, so remote reads leave it out and sending the whole page back would delete it. Use edit_page to change the text around it, or append_page to add text.`,
+/** #13053: no such read holds the whole of a page with a split facts fence, so text a caller sends to replace it cannot keep that fence. */
+function splitFactsRefusal(page: StoredPage) {
+  if (page.deleted_at != null) return deletedPageRefusal(page.slug);
+  return opError('invalid_params', `The facts table of ${page.slug} is too large for one read window, so remote reads leave it out and sending the whole page back would delete it. Use edit_page to change the text around it, or append_page to add text.`,
     'Use edit_page or append_page, or ask the user to replace the page locally on the brain host (gbrain put).');
 }
 
 /**
- * #13053: how a remote write keeps what reads hide. Only these operations store text the caller sent; every other write
- * (`composed`, or another operation) builds the page from the stored text, so only its takes fence is checked, as before.
+ * #13053: how a remote write keeps what its writer's read of the page (stored sections `texts`) hid. Only these
+ * operations store text the caller sent; every other write (`composed`, or another operation) builds the page from the
+ * stored text, so only its takes fence is checked, as before.
  */
-export async function hiddenTextRule(engine: BrainEngine, row: { operation: string; slug: string; source_id: string },
-  page: { id: number; slug: string; source_id: string; body_storage?: string | null; deleted_at?: unknown } | null | undefined, composed: boolean): Promise<(next: string, stored: string) => string> {
-  const sent = !composed && ['put_page', 'capture', 'edit_page', 'revert_version'].includes(row.operation);
-  if (sent && row.operation !== 'edit_page') await assertNoSplitFacts(engine, page);
-  return (next, stored) => (sent ? preserveHiddenText(next, stored, page ?? row) : preserveProtectedTakes(next, stored));
+export async function hiddenTextRule(engine: BrainEngine, row: WriterRow,
+  page: StoredPage | null | undefined, texts: string[], composed: boolean): Promise<(next: string, stored: string) => string> {
+  if (composed || !['put_page', 'capture', 'edit_page', 'revert_version'].includes(row.operation)) return preserveProtectedTakes;
+  const split = page && row.operation !== 'edit_page' && isSegmentedPage(page) && (await engine.readManifest(Number(page.id))).some(isSplit);
+  const view = page && (split || texts.some(text => hiddenText(text).length > 0)) ? await writerReadView(engine, row, page, texts) : undefined;
+  if (page && split && !view!.whole) throw splitFactsRefusal(page);
+  return (next, stored) => preserveHiddenText(next, stored, page ?? row, view);
 }
