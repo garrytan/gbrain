@@ -67,7 +67,7 @@ export function fileNotUtf8Token(slug: string, sourceId: string, disposition: st
 
 /** The refusal of a connector item whose page file is not UTF-8; the item is held and the rest of the run continues. */
 export function connectorFileNotUtf8(slug: string, sourceId: string): OperationError {
-  return new OperationError(FILE_NOT_UTF8, fileNotUtf8Token(slug, sourceId, 'the item is held'), 'Save the file as UTF-8, then sync the source; the item is held until then.');
+  return new OperationError(FILE_NOT_UTF8, fileNotUtf8Token(slug, sourceId, 'the item is held'), `Save the file as UTF-8, run gbrain sync --source ${sourceId}, then gbrain sources retry-held ${sourceId}: a held item is not tried again on its own.`);
 }
 
 /** Location-free, so receipts keep it; writeFailureDiagnostic (persistence/verb-errors.ts) matches this exact text. */

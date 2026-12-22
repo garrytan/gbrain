@@ -842,10 +842,16 @@ function notUtf8Issue(file: string): LintIssue {
     message: `fix not applied: ${file} is not UTF-8 text; the file was left unchanged. Save it as UTF-8, then lint again.`, docs: docsUrl(ERROR_CATALOGUE.file_not_utf8.docs) };
 }
 
+/** Whether the file still holds the text lint read; one removed since then does not. */
+function holdsLintedText(page: string, content: string): boolean {
+  try { return readSourceFileSync(page).equals(Buffer.from(content)); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error; }
+}
+
 /** A file saved after lint read it: the fix was computed from the earlier text and would replace the save. */
 function changedDuringScanIssue(file: string): LintIssue {
   return { file, line: 1, rule: 'file-changed-during-scan', fixable: false, code: 'revision_conflict', reason: 'revision_changed',
-    message: `fix not applied: ${file} was saved after lint read it; the file was left unchanged. Lint again.` };
+    message: `fix not applied: ${file} was saved or removed after lint read it, so it was left as it is. Lint again.` };
 }
 
 function refusalReason(error: OperationError): string {
@@ -1292,7 +1298,7 @@ export async function runLintCore(opts: LintOpts): Promise<LintResult> {
           }
         } else {
           assertSourceFilesystemActive();
-          const unwritable = readSourceFileSync(page).equals(Buffer.from(content)) ? writeLintFixOrRefusal(page, relPath, fixed) : changedDuringScanIssue(relPath);
+          const unwritable = holdsLintedText(page, content) ? writeLintFixOrRefusal(page, relPath, fixed) : changedDuringScanIssue(relPath);
           if (unwritable) {
             issues.push(unwritable);
             totalIssues++;

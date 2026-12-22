@@ -406,7 +406,7 @@ async function restoreOwnerRepairFile(engine: BrainEngine, input: PageActionInpu
       if ((await engine.readPageSnapshot(slug, { sourceId: input.sourceId }))?.revision !== input.expectedRevision) return;
       if (rendered.content === undefined || !fileStillHolds(path, rendered.content)) return;
       if (target.expectedFileBytes === null) rmSync(path, { force: true });
-      else atomicWriteFileSync(path, target.expectedFileBytes);
+      else atomicWriteFileSync(path, target.expectedFileBytes, { verify: () => { if (!fileStillHolds(path, rendered.content!)) throw new Error('the file was saved again and was left as it is'); } });
       if (rendered.committed) commitWriteThroughFile(target.writeRoot, path, slug, 'restore write-through');
     });
   } catch (error) {

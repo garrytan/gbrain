@@ -47,7 +47,7 @@ import { assertInlineBody } from './page-body/page-shape.ts';
  */
 
 import { existsSync, writeFileSync, renameSync, unlinkSync, readdirSync } from 'node:fs';
-import { fileNotUtf8Token, readUtf8File } from './file-encoding.ts';
+import { fileNotUtf8Token, fileStillHolds, readUtf8File } from './file-encoding.ts';
 import { basename, dirname } from 'node:path';
 import type { BrainEngine } from './engine.ts';
 import { sanitizeForJsonb } from './batch-rows.ts';
@@ -393,6 +393,7 @@ export async function writeTimelineEntryThrough(
         try {
           assertSourceFilesystemActive();
           writeFileSync(tmpPath, afterText, 'utf8');
+          if (!fileStillHolds(filePath, beforeText)) throw new Error('the file was saved while the entry was written, so it was left as it is');
           renameSync(tmpPath, filePath);
         } catch (writeErr) {
           try {

@@ -206,9 +206,13 @@ async function restoreFile(engine: BrainEngine, file: ClonedFile, runId: string)
   const hold = headHold(head!, file.slug)
     ?? (await importFromContent(engine, file.slug, head!, { sourceId: file.source_id, sourcePath: file.path, sourceRoot: file.root, noEmbed: true, holdNoncanonicalPrivate: true })).refusal;
   assertSourceFilesystemActive();
-  if (!fileStillHolds(abs, work)) return { applied: false, outcome: 'changed_since_preview', detail: { path: file.path } };
-  atomicWriteFileSync(abs, head!);
   const detail = { path: file.path, slug: file.slug, backup, rows_moved: moved, rows_inserted: inserted };
+  let saved = false;
+  try { atomicWriteFileSync(abs, head!, { verify: () => { saved = !fileStillHolds(abs, work); if (saved) throw new Error('file_changed'); } }); }
+  catch (error) {
+    if (!saved) throw error;
+    return { applied: false, outcome: 'changed_since_preview', detail, reason: `${file.path} was saved while it was being repaired, so the file was left as it is; its fence rows are already kept in the database. Run the preview again.` };
+  }
   return hold ? { applied: true, outcome: 'held', reason: hold.code, detail: { ...detail, message: hold.message } } : { applied: true, outcome: 'restored', detail };
 }
 

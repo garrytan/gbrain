@@ -504,20 +504,21 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
             lockWaitMs: 30_000,
             notePendingOnError: false,
             beforeCommit: () => {
-              if (sha256FileIfExists(filePath) !== expectedFileSha) {
-                throw new OperationError(
-                  'revision_conflict',
-                  `Working-tree file ${relPath} changed before sync could commit.`,
-                  `Commit or discard local changes to ${relPath} and re-run gbrain sync --source ${sourceId}.`,
-                );
-              }
               mkdirSync(join(filePath, '..'), { recursive: true, mode: 0o700 });
-              atomicWriteFileSync(filePath, markdown, { mode: 0o600 });
+              atomicWriteFileSync(filePath, markdown, { mode: 0o600, verify: () => {
+                if (sha256FileIfExists(filePath) !== expectedFileSha) {
+                  throw new OperationError(
+                    'revision_conflict',
+                    `Working-tree file ${relPath} changed before sync could commit.`,
+                    `Commit or discard local changes to ${relPath} and re-run gbrain sync --source ${sourceId}.`,
+                  );
+                }
+              } });
               wrote = true;
             },
             onCommitError: () => {
               if (wrote && !isCommittedBlob(git, root, relCheckout) && sha256FileIfExists(filePath) === writtenSha) {
-                if (disk) atomicWriteFileSync(filePath, disk.text, { mode: 0o600 });
+                if (disk) atomicWriteFileSync(filePath, disk.text, { mode: 0o600, verify: () => { if (sha256FileIfExists(filePath) !== writtenSha) throw new Error(`${relPath} was saved again and was left as it is`); } });
                 else rmSync(filePath, { force: true });
               }
             },

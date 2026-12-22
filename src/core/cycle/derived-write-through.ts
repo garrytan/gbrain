@@ -289,13 +289,11 @@ async function restoreDerived(engine: BrainEngine, root: string, pending: readon
   const kept: string[] = [];
   for (const change of pending) {
     try {
-      if (!fileStillHolds(change.filePath, change.after)) throw new Error('file_changed');
+      const staged = `${change.filePath}.${process.pid}.tmp`;
+      if (change.prior !== null) { mkdirSync(dirname(change.filePath), { recursive: true }); writeFileSync(staged, change.prior, 'utf-8'); }
+      if (!fileStillHolds(change.filePath, change.after)) { rmSync(staged, { force: true }); throw new Error('file_changed'); }
       if (change.prior === null) rmSync(change.filePath, { force: true });
-      else {
-        mkdirSync(dirname(change.filePath), { recursive: true });
-        writeFileSync(`${change.filePath}.${process.pid}.tmp`, change.prior, 'utf-8');
-        renameSync(`${change.filePath}.${process.pid}.tmp`, change.filePath);
-      }
+      else renameSync(staged, change.filePath);
       if (change.bound) {
         await engine.executeRaw('UPDATE pages SET source_path = NULL WHERE source_id = $1 AND slug = $2 AND source_path = $3 AND deleted_at IS NULL',
           [change.sourceId, change.slug, change.bound]);

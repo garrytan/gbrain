@@ -383,11 +383,14 @@ each('unmanaged: a page saved while a connector writes the pages before it in on
 
 test('gbrain lint --fix keeps a file saved after it read the file', async () => withEnv(env(), async () => {
   const dir = join(home, 'saved-during-lint'); mkdirSync(dir);
-  const path = join(dir, 'fenced.md'), late = Buffer.from(note('Saved later'));
-  writeFileSync(path, `\`\`\`markdown\n${note('Menu')}\`\`\`\n`);
-  const lint = await runLintCore({ target: dir, fix: true, onPageScanned: () => writeFileSync(path, late) });
-  expect(readFileSync(path).equals(late)).toBe(true);
-  expect(lint).toMatchObject({ total_fixed: 0, pending_issues: [expect.objectContaining({ code: 'revision_conflict', file: 'fenced.md' })] });
+  const path = (name: string) => join(dir, name), fenced = `\`\`\`markdown\n${note('Menu')}\`\`\`\n`, late = Buffer.from(note('Saved later'));
+  for (const name of ['a-saved.md', 'b-removed.md', 'c-fixed.md']) writeFileSync(path(name), fenced);
+  const during = [() => writeFileSync(path('a-saved.md'), late), () => rmSync(path('b-removed.md')), () => {}];
+  const lint = await runLintCore({ target: dir, fix: true, onPageScanned: () => during.shift()!() });
+  expect(readFileSync(path('a-saved.md')).equals(late)).toBe(true);
+  expect(existsSync(path('b-removed.md'))).toBe(false);
+  expect(readFileSync(path('c-fixed.md'), 'utf8')).toBe(note('Menu'));
+  expect(lint.pending_issues.map(i => [i.file, i.code])).toEqual([['a-saved.md', 'revision_conflict'], ['b-removed.md', 'revision_conflict']]);
 }), 60_000);
 
 test('a file over the read size is checked to its last byte, and a letter split between two reads is still UTF-8', async () => {
