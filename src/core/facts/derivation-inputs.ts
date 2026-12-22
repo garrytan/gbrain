@@ -51,7 +51,11 @@ export interface DerivedRow { table: string; id: string; depth: number }
  * `limit` rows and `maxDepth` hops. `truncated` is true when a bound stopped
  * the walk; the caller reports the remainder as unverified.
  */
-export type DerivedPageFilter = (candidatePageIds: readonly number[], cascadedPageIds: readonly number[]) => Promise<Set<number>>;
+export type DerivedPageFilter = (
+  candidatePageIds: readonly number[],
+  cascadedPageIds: readonly number[],
+  cascadedExtra?: { factIds?: readonly number[]; takeIds?: readonly number[] },
+) => Promise<Set<number>>;
 
 export interface DerivedWalkOpts {
   limit?: number;
@@ -81,9 +85,15 @@ export async function derivedRowsFrom(engine: BrainEngine, inputs: readonly Deri
       ))`
     : '';
   const cascadedPageIds = new Set<number>();
+  const cascadedFactIds = new Set<number>();
+  const cascadedTakeIds = new Set<number>();
   for (const i of inputs) {
-    if (i.table === 'pages' && /^\d+$/.test(String(i.id))) cascadedPageIds.add(Number(i.id));
+    if (!/^\d+$/.test(String(i.id))) continue;
+    if (i.table === 'pages') cascadedPageIds.add(Number(i.id));
+    else if (i.table === 'facts') cascadedFactIds.add(Number(i.id));
+    else if (i.table === 'takes') cascadedTakeIds.add(Number(i.id));
   }
+  const cascadeSize = () => cascadedPageIds.size + cascadedFactIds.size + cascadedTakeIds.size;
   const sparedPages = new Map<number, { depth: number; evaluatedAtSize: number }>();
   const rows: DerivedRow[] = [];
   let examined = 0;
@@ -92,13 +102,16 @@ export async function derivedRowsFrom(engine: BrainEngine, inputs: readonly Deri
   const recheckSpared = async (nextFrontier: Array<{ table: string; id: string }>, currentDepth: number): Promise<boolean> => {
     if (!opts.filterPageIds) return false;
     while (sparedPages.size > 0) {
-      const cascadeSnapshot = [...cascadedPageIds];
+      const pageSnapshot = [...cascadedPageIds];
+      const factSnapshot = [...cascadedFactIds];
+      const takeSnapshot = [...cascadedTakeIds];
+      const stateSize = pageSnapshot.length + factSnapshot.length + takeSnapshot.length;
       const staleIds: number[] = [];
       for (const [pid, meta] of sparedPages) {
-        if (meta.evaluatedAtSize !== cascadeSnapshot.length) staleIds.push(pid);
+        if (meta.evaluatedAtSize !== stateSize) staleIds.push(pid);
       }
       if (!staleIds.length) break;
-      const nowHidden = await opts.filterPageIds(staleIds, cascadeSnapshot);
+      const nowHidden = await opts.filterPageIds(staleIds, pageSnapshot, { factIds: factSnapshot, takeIds: takeSnapshot });
       let newlyHidden = 0;
       for (const pid of staleIds) {
         if (nowHidden.has(pid)) {
@@ -114,7 +127,7 @@ export async function derivedRowsFrom(engine: BrainEngine, inputs: readonly Deri
           newlyHidden++;
         } else {
           const meta = sparedPages.get(pid)!;
-          meta.evaluatedAtSize = cascadeSnapshot.length;
+          meta.evaluatedAtSize = stateSize;
         }
       }
       if (newlyHidden === 0) break;
@@ -178,7 +191,16 @@ export async function derivedRowsFrom(engine: BrainEngine, inputs: readonly Deri
       cursorTable = last.derived_table;
       cursorId = last.derived_id;
 
-      const cascadeSnapshot = [...cascadedPageIds];
+      // First absorb any facts/takes discovered in this batch so page candidates in the same batch see their claims.
+      for (const r of batch) {
+        if (!/^\d+$/.test(r.derived_id)) continue;
+        if (r.derived_table === 'facts') cascadedFactIds.add(Number(r.derived_id));
+        else if (r.derived_table === 'takes') cascadedTakeIds.add(Number(r.derived_id));
+      }
+      const pageSnapshot = [...cascadedPageIds];
+      const factSnapshot = [...cascadedFactIds];
+      const takeSnapshot = [...cascadedTakeIds];
+      const stateSize = pageSnapshot.length + factSnapshot.length + takeSnapshot.length;
       let keepPageIds: Set<number> | null = null;
       if (opts.filterPageIds) {
         const candidateIds: number[] = [];
@@ -187,10 +209,12 @@ export async function derivedRowsFrom(engine: BrainEngine, inputs: readonly Deri
           const key = `pages:${r.derived_id}`;
           if (seen.has(key)) continue;
           const pid = Number(r.derived_id);
-          if (sparedPages.get(pid)?.evaluatedAtSize === cascadeSnapshot.length) continue;
+          if (sparedPages.get(pid)?.evaluatedAtSize === stateSize) continue;
           candidateIds.push(pid);
         }
-        keepPageIds = candidateIds.length ? await opts.filterPageIds(candidateIds, cascadeSnapshot) : new Set<number>();
+        keepPageIds = candidateIds.length
+          ? await opts.filterPageIds(candidateIds, pageSnapshot, { factIds: factSnapshot, takeIds: takeSnapshot })
+          : new Set<number>();
       }
 
       for (const r of batch) {
@@ -198,9 +222,9 @@ export async function derivedRowsFrom(engine: BrainEngine, inputs: readonly Deri
         if (seen.has(key)) continue;
         if (opts.filterPageIds && r.derived_table === 'pages' && /^\d+$/.test(r.derived_id)) {
           const pid = Number(r.derived_id);
-          if (sparedPages.get(pid)?.evaluatedAtSize === cascadeSnapshot.length) continue;
+          if (sparedPages.get(pid)?.evaluatedAtSize === stateSize) continue;
           if (!keepPageIds!.has(pid)) {
-            sparedPages.set(pid, { depth, evaluatedAtSize: cascadeSnapshot.length });
+            sparedPages.set(pid, { depth, evaluatedAtSize: stateSize });
             continue;
           }
           sparedPages.delete(pid);
@@ -262,8 +286,11 @@ export async function releaseHiddenMoment(tx: BrainEngine, pageId: number): Prom
  * a table without a known inactive state is only marked (reported unverified).
  * Returns the rows hidden per table.
  */
-export async function hideDerivedRows(tx: BrainEngine, rows: readonly DerivedRow[], mark: { sourceId: string; requestId: string | null; reason: string }):
-  Promise<{ hidden: Record<string, number>; markedOnly: Record<string, number> }> {
+export async function hideDerivedRows(
+  tx: BrainEngine,
+  rows: readonly DerivedRow[],
+  mark: { sourceId: string; requestId: string | null; reason: string; pageReasonOverrides?: ReadonlyMap<number, string> },
+): Promise<{ hidden: Record<string, number>; markedOnly: Record<string, number> }> {
   const hidden: Record<string, number> = {}, markedOnly: Record<string, number> = {};
   const byTable = new Map<string, string[]>();
   for (const r of rows) byTable.set(r.table, [...(byTable.get(r.table) ?? []), r.id]);
@@ -284,6 +311,12 @@ export async function hideDerivedRows(tx: BrainEngine, rows: readonly DerivedRow
     if (count) hidden[table] = count;
     if (count < ids.length) markedOnly[table] = ids.length - count;
     const rowIds = ids.map(id => /^(0|[1-9]\d{0,18})$/.test(id) && BigInt(id) <= 9223372036854775807n ? id : null);
+    const rowReasons = ids.map(id => {
+      if (table === 'pages' && mark.pageReasonOverrides && /^\d+$/.test(id)) {
+        return mark.pageReasonOverrides.get(Number(id)) ?? mark.reason;
+      }
+      return mark.reason;
+    });
     await tx.executeRaw(`WITH marked AS (
       INSERT INTO needs_rederive(derived_table,derived_id,source_id,request_id,reason,marked_at)
       SELECT $1,d.id,COALESCE(CASE $1
@@ -291,19 +324,26 @@ export async function hideDerivedRows(tx: BrainEngine, rows: readonly DerivedRow
         WHEN 'facts' THEN (SELECT f.source_id FROM facts f WHERE f.id=d.row_id)
         WHEN 'takes' THEN (SELECT p.source_id FROM takes t JOIN pages p ON p.id=t.page_id WHERE t.id=d.row_id)
         WHEN 'timeline_entries' THEN (SELECT p.source_id FROM timeline_entries te JOIN pages p ON p.id=te.page_id WHERE te.id=d.row_id)
-        END,$3),$4::uuid,$5,COALESCE((SELECT p.deleted_at FROM pages p WHERE d.id=ANY($6::text[]) AND p.id=d.row_id),now())
-      FROM unnest($2::text[],$7::bigint[]) AS d(id,row_id)
+        END,$3),$4::uuid,d.reason,COALESCE((SELECT p.deleted_at FROM pages p WHERE d.id=ANY($5::text[]) AND p.id=d.row_id),now())
+      FROM unnest($2::text[],$6::bigint[],$7::text[]) AS d(id,row_id,reason)
       ON CONFLICT (derived_table,derived_id) DO UPDATE SET source_id=EXCLUDED.source_id,
-        reason=CASE WHEN EXCLUDED.reason<>'input_lowered' AND needs_rederive.reason LIKE '%:scrubbed' AND EXCLUDED.reason NOT LIKE '%:scrubbed' THEN EXCLUDED.reason || ':scrubbed' ELSE EXCLUDED.reason END,
-        request_id=EXCLUDED.request_id,
-        marked_at=CASE WHEN EXCLUDED.derived_id=ANY($6::text[]) THEN EXCLUDED.marked_at ELSE ${KEEP_HIDDEN_AT} END
+        reason=CASE
+          WHEN needs_rederive.reason LIKE 'explicit page purge%' AND EXCLUDED.reason LIKE 'retention purge%' THEN needs_rederive.reason
+          WHEN EXCLUDED.reason<>'input_lowered' AND needs_rederive.reason LIKE '%:scrubbed' AND EXCLUDED.reason NOT LIKE '%:scrubbed' THEN EXCLUDED.reason || ':scrubbed'
+          ELSE EXCLUDED.reason
+        END,
+        request_id=CASE
+          WHEN needs_rederive.reason LIKE 'explicit page purge%' AND EXCLUDED.reason LIKE 'retention purge%' THEN needs_rederive.request_id
+          ELSE EXCLUDED.request_id
+        END,
+        marked_at=CASE WHEN EXCLUDED.derived_id=ANY($5::text[]) THEN EXCLUDED.marked_at ELSE ${KEEP_HIDDEN_AT} END
       RETURNING derived_table, derived_id
     )
     UPDATE pages SET emotional_weight = 0.0, emotional_weight_recomputed_at = NULL
      WHERE $1 = 'takes'
        AND id IN (SELECT DISTINCT t.page_id FROM takes t JOIN marked m ON m.derived_table = 'takes' AND m.derived_id = t.id::text)
        AND (emotional_weight <> 0.0 OR emotional_weight_recomputed_at IS NOT NULL)`,
-    [table, ids, mark.sourceId, mark.requestId, mark.reason, hiddenNow, rowIds]);
+    [table, ids, mark.sourceId, mark.requestId, hiddenNow, rowIds, rowReasons]);
   }
   return { hidden, markedOnly };
 }

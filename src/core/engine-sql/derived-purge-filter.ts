@@ -9,11 +9,16 @@
  * - Explicit privacy purge (`delete_page --purge`) hides a derived page
  *   whenever it is single-input, a `synthesize_concepts` concept, unreadable,
  *   uncited, or carries (in its current body, metadata, or retained
- *   `page_versions`) any link, slug/alias/title reference, claim, quote,
+ *   `page_versions`) any link, slug/alias/title reference, claim (including
+ *   cascaded facts/takes filed on other pages), quote, distinctive token,
  *   clause, or word/character shingle from any purged/cascaded page (including
- *   the purged page's retained `page_versions`). Only a multi-input page that
- *   cites other live inputs and carries none of the purged references or
- *   content across current and historical versions stays live.
+ *   retained `page_versions`). Only a multi-input page that cites other live
+ *   inputs and carries none of the purged references or content across current
+ *   and historical versions stays live.
+ * - Explicit hides distinguish proven content/link matches
+ *   (`explicit page purge: content match`) from precautionary/uncertain hides
+ *   (`explicit page purge: uncertain`). Neither is auto-restorable by repair,
+ *   while uncertain concept hides keep the #9653 72h expiry hold until acted on.
  */
 import type { BrainEngine } from '../engine.ts';
 import { extractCitedSlugs } from '../cycle/dream-taint.ts';
@@ -34,10 +39,13 @@ export const RETENTION_CASCADE_PAGE_SQL = (alias: string): string =>
 /**
  * #9653 + #13501: pages hidden solely by an input purge (`needs_rederive.marked_at = pages.deleted_at`)
  * that automatic 72h retention expiry keeps rather than hard-deleting permanently.
+ * Uses a strict allowlist so explicit fact purges (`purge:<token>`), `restore replay`, and
+ * proven content-match explicit page purges expire normally after 72h:
  * - Synthesized concepts (`synthesize_concepts%`) are held regardless of mark reason (#9653).
- * - Other non-restatement pages are held when marked by retention or pre-fix ambiguous `page purge`
- *   marks so wrongly-hidden pages survive past 72h until repaired; pages hidden by a new
- *   `explicit page purge` (proven to carry explicitly purged content) expire on normal 72h schedule.
+ * - Other concepts (`type = 'concept'`) are held for `retention purge%`, legacy ambiguous
+ *   `page purge%`, and precautionary `explicit page purge: uncertain%` marks.
+ * - Other non-restatement pages are held ONLY for `retention purge%` and legacy ambiguous
+ *   `page purge%` marks so wrongly-hidden pages survive past 72h until repaired.
  */
 export async function readRederiveHeldPages(engine: Pick<BrainEngine, 'executeRaw'>): Promise<number[]> {
   const rows = await engine.executeRaw<{ id: number | string }>(
@@ -51,7 +59,9 @@ export async function readRederiveHeldPages(engine: Pick<BrainEngine, 'executeRa
              AND n.marked_at = p.deleted_at
              AND (
                (p.type = 'concept' AND COALESCE(p.frontmatter->>'synthesized_by', '') LIKE 'synthesize_concepts%')
-               OR n.reason NOT LIKE 'explicit page purge%'
+               OR (p.type = 'concept' AND n.reason LIKE 'explicit page purge: uncertain%')
+               OR n.reason LIKE 'retention purge%'
+               OR n.reason LIKE 'page purge%'
              )
         )`,
   );
@@ -74,15 +84,25 @@ const STOPWORDS = new Set([
 ]);
 
 const WIKILINK_TARGET_RE = /\[\[([^\[\]|#]+)(?:[|#][^\[\]]*)?\]\]/g;
-const UNICODE_WORD_RE = /[\p{L}\p{N}]+(?:['-][\p{L}\p{N}]+)*/gu;
-const SPACELESS_SCRIPT_RUN_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}\p{Script=Lao}\p{Script=Myanmar}\p{Script=Khmer}]{5,}/gu;
+const UNICODE_WORD_RE = /[\p{L}\p{M}\p{N}]+(?:['-][\p{L}\p{M}\p{N}]+)*/gu;
+const NON_LATIN_LETTER_RE = /(?![A-Za-z])\p{L}/u;
+const SENTENCE_SPLIT_RE = /[.!?\u3002\uFF01\uFF1F\u0964\u061B;\n]+/;
+const EMAIL_RE = /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi;
+const URL_RE = /https?:\/\/[^\s<>"')\]}]+/gi;
+const DIGIT_TOKEN_RE = /(?<![\p{L}\p{M}\p{N}])(?=[A-Za-z0-9_.:/-]*\d)[A-Za-z0-9][A-Za-z0-9_.:/-]{3,}(?![\p{L}\p{M}\p{N}])/gu;
+const PLAIN_YEAR_RE = /^(?:19|20)\d{2}$/;
 
 function normalizeText(text: string): string {
-  return text.toLowerCase().replace(/\s+/g, ' ').trim();
+  return text.normalize('NFC').toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+function compactNonLatin(text: string): string {
+  return text.normalize('NFC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, '');
 }
 
 function stripWikilinksAndMarkdown(text: string): string {
   return text
+    .normalize('NFC')
     .replace(WIKILINK_TARGET_RE, (_, slug: string, label?: string) => ` ${label || slug} `)
     .replace(/[#*_~>`()\[\]{}|]/g, ' ');
 }
@@ -93,7 +113,7 @@ function tokenizeWords(text: string): string[] {
 }
 
 function isContentWord(word: string): boolean {
-  return word.length >= 4 && !STOPWORDS.has(word) && !/^\d+$/.test(word);
+  return [...word].length >= 4 && !STOPWORDS.has(word) && !/^\d+$/.test(word);
 }
 
 function extractWordShingles(text: string): Set<string> {
@@ -110,46 +130,50 @@ function extractWordShingles(text: string): Set<string> {
   return shingles;
 }
 
-/** Extract 5-character sliding shingles over spaceless scripts (CJK, Hiragana, Katakana, Hangul, Thai, etc.). */
-function extractCharShingles(text: string): Set<string> {
+/**
+ * Extract 5-codepoint sliding shingles over whitespace-stripped non-Latin text
+ * (covers CJK, Japanese, spaced Korean, Hindi/Devanagari with combining marks, Thai, Arabic, etc.),
+ * plus short 2..4 codepoint non-Latin spans when a non-Latin segment is shorter than 5 codepoints.
+ */
+function extractNonLatinSignatures(text: string): { shingles: Set<string>; shortSpans: Set<string> } {
   const shingles = new Set<string>();
-  const cleaned = stripWikilinksAndMarkdown(text).toLowerCase();
-  for (const run of cleaned.match(SPACELESS_SCRIPT_RUN_RE) ?? []) {
-    const chars = [...run];
-    for (let i = 0; i + 5 <= chars.length; i++) {
-      shingles.add(chars.slice(i, i + 5).join(''));
+  const shortSpans = new Set<string>();
+  const cleaned = stripWikilinksAndMarkdown(text);
+  for (const part of cleaned.split(SENTENCE_SPLIT_RE)) {
+    if (!NON_LATIN_LETTER_RE.test(part)) continue;
+    const compact = compactNonLatin(part);
+    const chars = [...compact];
+    if (chars.length >= 5) {
+      for (let i = 0; i + 5 <= chars.length; i++) {
+        shingles.add(chars.slice(i, i + 5).join(''));
+      }
+    } else if (chars.length >= 2) {
+      shortSpans.add(compact);
     }
   }
-  return shingles;
+  return { shingles, shortSpans };
 }
 
 function extractQuotedSpans(text: string): string[] {
   const quotes: string[] = [];
-  for (const m of text.matchAll(/["\u201c\u300c\u300e\u00ab]([^"\u201c\u201d\u300c\u300d\u300e\u300f\u00ab\u00bb\n]{6,240})["\u201d\u300d\u300f\u00bb]/g)) {
+  for (const m of text.normalize('NFC').matchAll(/["\u201c\u300c\u300e\u00ab]([^"\u201c\u201d\u300c\u300d\u300e\u300f\u00ab\u00bb\n]{4,240})["\u201d\u300d\u300f\u00bb]/g)) {
     const norm = normalizeText(m[1] ?? '');
-    if (norm.length >= 6) quotes.push(norm);
+    if (norm.length >= 4) quotes.push(norm);
   }
   return quotes;
 }
 
-/**
- * Extract normalized lines/clauses that did not already emit a word or char shingle
- * (handles short English lines, stopword-heavy lines, and short non-Latin lines).
- */
-function extractFallbackClauses(text: string): string[] {
-  const clauses: string[] = [];
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith('#') || line.startsWith('---') || line.startsWith('|')) continue;
-    const stripped = line.replace(/^[-*+]\s+/, '').trim();
-    const norm = normalizeText(stripped);
-    const compactLen = norm.replace(/\s+/g, '').length;
-    if (compactLen < 10) continue;
-    if (extractWordShingles(stripped).size === 0 && extractCharShingles(stripped).size === 0) {
-      clauses.push(norm);
-    }
+function extractDistinctiveTokens(text: string): string[] {
+  const tokens = new Set<string>();
+  // Strip wikilinks so references to unrelated live pages inside a cascaded sibling never become distinctive tokens.
+  const prose = text.normalize('NFC').replace(WIKILINK_TARGET_RE, ' ');
+  for (const m of prose.matchAll(EMAIL_RE)) tokens.add(m[0].toLowerCase());
+  for (const m of prose.matchAll(URL_RE)) tokens.add(m[0].toLowerCase().replace(/[.,;:!?)]+$/, ''));
+  for (const m of prose.matchAll(DIGIT_TOKEN_RE)) {
+    const tok = m[0].toLowerCase();
+    if (!PLAIN_YEAR_RE.test(tok)) tokens.add(tok);
   }
-  return clauses;
+  return [...tokens];
 }
 
 function hasBoundaryMatch(haystackLower: string, needleLower: string): boolean {
@@ -158,8 +182,8 @@ function hasBoundaryMatch(haystackLower: string, needleLower: string): boolean {
   while (idx >= 0) {
     const before = idx > 0 ? haystackLower[idx - 1]! : '';
     const after = idx + needleLower.length < haystackLower.length ? haystackLower[idx + needleLower.length]! : '';
-    const okBefore = !before || !/[\p{L}\p{N}_/-]/u.test(before);
-    const okAfter = !after || !/[\p{L}\p{N}_/-]/u.test(after);
+    const okBefore = !before || !/[\p{L}\p{M}\p{N}_/-]/u.test(before);
+    const okAfter = !after || !/[\p{L}\p{M}\p{N}_/-]/u.test(after);
     if (okBefore && okAfter) return true;
     idx = haystackLower.indexOf(needleLower, idx + 1);
   }
@@ -169,14 +193,19 @@ function hasBoundaryMatch(haystackLower: string, needleLower: string): boolean {
 interface PurgedSignature {
   unreadable: boolean;
   pageIds: Set<number>;
+  factIds: Set<number>;
+  takeIds: Set<number>;
   slugsLower: Set<string>;
   basenamesLower: Set<string>;
   titlesLower: Set<string>;
+  nonLatinNames: Set<string>;
+  distinctiveTokens: Set<string>;
   claimsLower: Set<string>;
   quotesLower: Set<string>;
   clausesLower: Set<string>;
   wordShingles: Set<string>;
   charShingles: Set<string>;
+  shortNonLatinSpans: Set<string>;
 }
 
 interface PageRow {
@@ -219,31 +248,105 @@ function isSynthesizedConceptRow(row: Pick<PageRow, 'type' | 'frontmatter'>): bo
   return row.type === 'concept' && synthBy.startsWith('synthesize_concepts');
 }
 
+function addNameOrAlias(sig: PurgedSignature, raw: string | null | undefined): void {
+  if (!raw) return;
+  const norm = normalizeText(raw);
+  if (!norm) return;
+  if (NON_LATIN_LETTER_RE.test(norm)) {
+    const compact = compactNonLatin(norm);
+    const len = [...compact].length;
+    if (len >= 2) sig.nonLatinNames.add(compact);
+    else if (len === 1) sig.unreadable = true;
+    return;
+  }
+  if (norm.length >= 2) {
+    sig.titlesLower.add(norm);
+  } else {
+    // 1-character title/alias cannot be safely tested without excessive false positives -> fail closed.
+    sig.unreadable = true;
+  }
+}
+
+function extractFrontmatterAliases(fm: Record<string, unknown> | null): string[] {
+  if (!fm || !('aliases' in fm)) return [];
+  const raw = fm.aliases;
+  if (typeof raw === 'string') return [raw];
+  if (Array.isArray(raw)) return raw.filter((v): v is string => typeof v === 'string');
+  return [];
+}
+
 function ingestBodyTextIntoSignature(sig: PurgedSignature, body: string): void {
-  const nonWsLen = body.replace(/\s+/g, '').length;
-  if (nonWsLen < 6) return;
-  let added = 0;
-  for (const q of extractQuotedSpans(body)) { sig.quotesLower.add(q); added++; }
-  for (const c of extractFallbackClauses(body)) { sig.clausesLower.add(c); added++; }
-  for (const s of extractWordShingles(body)) { sig.wordShingles.add(s); added++; }
-  for (const cs of extractCharShingles(body)) { sig.charShingles.add(cs); added++; }
-  // Fail closed: if a substantive body produced zero searchable signatures, mark unreadable so candidates hide.
-  if (added === 0) sig.unreadable = true;
+  const nfc = body.normalize('NFC');
+  for (const rawLine of nfc.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#') || line.startsWith('---') || line.startsWith('|')) continue;
+    const stripped = line.replace(/^[-*+]\s+/, '').trim();
+    const nonWsLen = stripped.replace(/\s+/g, '').length;
+    if (nonWsLen === 0) continue;
+
+    let lineAdded = 0;
+    for (const q of extractQuotedSpans(stripped)) { sig.quotesLower.add(q); lineAdded++; }
+    for (const tok of extractDistinctiveTokens(stripped)) { sig.distinctiveTokens.add(tok); lineAdded++; }
+
+    for (const sent of stripped.split(SENTENCE_SPLIT_RE)) {
+      const sTrim = sent.trim();
+      if (!sTrim) continue;
+      let sentAdded = 0;
+      const ws = extractWordShingles(sTrim);
+      for (const s of ws) { sig.wordShingles.add(s); sentAdded++; }
+      const nl = extractNonLatinSignatures(sTrim);
+      for (const cs of nl.shingles) { sig.charShingles.add(cs); sentAdded++; }
+      for (const sp of nl.shortSpans) { sig.shortNonLatinSpans.add(sp); sentAdded++; }
+      if (sentAdded === 0) {
+        const norm = normalizeText(sTrim);
+        if (norm.replace(/\s+/g, '').length >= 10) {
+          sig.clausesLower.add(norm);
+          sentAdded++;
+        }
+      }
+      lineAdded += sentAdded;
+    }
+
+    // Fail closed: any substantive line (including short non-Latin or short single-word lines like "Canceled")
+    // that produced zero usable signatures marks the purged root unreadable so candidates hide as uncertain.
+    if (lineAdded === 0) {
+      sig.unreadable = true;
+    }
+  }
 }
 
 function matchesSignature(sig: PurgedSignature, textRaw: string): boolean {
-  const lower = textRaw.toLowerCase();
-  const norm = normalizeText(textRaw);
+  const nfc = textRaw.normalize('NFC');
+  const lower = nfc.toLowerCase();
+  const norm = normalizeText(nfc);
   for (const slug of sig.slugsLower) {
     if (hasBoundaryMatch(lower, slug)) return true;
   }
-  for (const m of textRaw.matchAll(WIKILINK_TARGET_RE)) {
+  for (const m of nfc.matchAll(WIKILINK_TARGET_RE)) {
     const target = (m[1] ?? '').trim().replace(/\.md$/i, '').toLowerCase();
     if (!target) continue;
     if (sig.slugsLower.has(target) || sig.basenamesLower.has(target)) return true;
   }
   for (const title of sig.titlesLower) {
     if (hasBoundaryMatch(norm, title)) return true;
+  }
+  if (sig.nonLatinNames.size > 0 || sig.shortNonLatinSpans.size > 0 || sig.charShingles.size > 0) {
+    const candCompact = compactNonLatin(stripWikilinksAndMarkdown(nfc));
+    for (const name of sig.nonLatinNames) {
+      if (candCompact.includes(name)) return true;
+    }
+    for (const span of sig.shortNonLatinSpans) {
+      if (candCompact.includes(span)) return true;
+    }
+    if (sig.charShingles.size > 0) {
+      const chars = [...candCompact];
+      for (let i = 0; i + 5 <= chars.length; i++) {
+        if (sig.charShingles.has(chars.slice(i, i + 5).join(''))) return true;
+      }
+    }
+  }
+  for (const tok of sig.distinctiveTokens) {
+    if (hasBoundaryMatch(lower, tok)) return true;
   }
   for (const claim of sig.claimsLower) {
     if (norm.includes(claim)) return true;
@@ -255,15 +358,9 @@ function matchesSignature(sig: PurgedSignature, textRaw: string): boolean {
     if (norm.includes(clause)) return true;
   }
   if (sig.wordShingles.size > 0) {
-    const candidateShingles = extractWordShingles(textRaw);
+    const candidateShingles = extractWordShingles(nfc);
     for (const shingle of candidateShingles) {
       if (sig.wordShingles.has(shingle)) return true;
-    }
-  }
-  if (sig.charShingles.size > 0) {
-    const candidateCharShingles = extractCharShingles(textRaw);
-    for (const cs of candidateCharShingles) {
-      if (sig.charShingles.has(cs)) return true;
     }
   }
   return false;
@@ -282,30 +379,51 @@ export async function readSparedPageSlugs(
   return rows.map(r => r.slug);
 }
 
+export interface ExplicitDerivedPageFilter {
+  filterPageIds: (
+    candidatePageIds: readonly number[],
+    cascadedPageIds: readonly number[],
+    cascadedExtra?: { factIds?: readonly number[]; takeIds?: readonly number[] },
+  ) => Promise<Set<number>>;
+  /**
+   * Subset of hidden page IDs that were hidden ONLY out of uncertainty (e.g. untestable root,
+   * unreadable candidate/version, or uncited candidate) rather than a proven link or content match.
+   * Still non-restorable by repair, while concept pages keep the #9653 72h expiry hold.
+   */
+  uncertainPageIds: Set<number>;
+}
+
 /**
  * Build a stateful, fail-closed page filter for explicit `delete_page --purge`.
- * Returns a callback for `derivedRowsFrom(..., { filterPageIds })` that yields
- * the subset of `candidatePageIds` that MUST be hidden/cascaded.
+ * Returns `{ filterPageIds, uncertainPageIds }` for `derivedRowsFrom(..., { filterPageIds })`.
  */
 export function createExplicitDerivedPageFilter(
   engine: BrainEngine,
   opts: { sourceId: string; purgedPageIds: readonly number[]; needles?: readonly string[] },
-): (candidatePageIds: readonly number[], cascadedPageIds: readonly number[]) => Promise<Set<number>> {
+): ExplicitDerivedPageFilter {
   const sig: PurgedSignature = {
     unreadable: false,
     pageIds: new Set<number>(),
+    factIds: new Set<number>(),
+    takeIds: new Set<number>(),
     slugsLower: new Set<string>(),
     basenamesLower: new Set<string>(),
     titlesLower: new Set<string>(),
+    nonLatinNames: new Set<string>(),
+    distinctiveTokens: new Set<string>(),
     claimsLower: new Set<string>(),
     quotesLower: new Set<string>(),
     clausesLower: new Set<string>(),
     wordShingles: new Set<string>(),
     charShingles: new Set<string>(),
+    shortNonLatinSpans: new Set<string>(),
   };
+  const uncertainPageIds = new Set<number>();
+
   for (const n of opts.needles ?? []) {
     const norm = normalizeText(n);
-    if (norm.length >= 8) sig.claimsLower.add(norm);
+    if (norm.length >= 6) sig.claimsLower.add(norm);
+    ingestBodyTextIntoSignature(sig, n);
   }
 
   async function ingestPurgedPages(ids: readonly number[]): Promise<void> {
@@ -333,8 +451,8 @@ export function createExplicitDerivedPageFilter(
         const cleaned = p.source_path.trim().replace(/^\.\//, '').replace(/\.md$/i, '').toLowerCase();
         if (cleaned) sig.slugsLower.add(cleaned);
       }
-      const titleNorm = normalizeText(p.title ?? '');
-      if (titleNorm.length >= 6) sig.titlesLower.add(titleNorm);
+      addNameOrAlias(sig, p.title);
+      for (const a of extractFrontmatterAliases(p.frontmatter)) addNameOrAlias(sig, a);
 
       const { unreadable, body } = await readPageText(engine, p);
       if (unreadable) {
@@ -343,7 +461,7 @@ export function createExplicitDerivedPageFilter(
       }
       ingestBodyTextIntoSignature(sig, body);
     }
-    // Include retained historical versions of purged/cascaded pages so earlier-version quotes are also caught (#13501).
+    // Include retained historical versions of purged/cascaded pages so earlier-version quotes/aliases are also caught (#13501).
     const purgedVersions = await engine.executeRaw<VersionRow>(
       `SELECT page_id, title, frontmatter, compiled_truth, timeline, body_storage
          FROM page_versions WHERE page_id = ANY($1::int[])`,
@@ -354,21 +472,28 @@ export function createExplicitDerivedPageFilter(
         sig.unreadable = true;
         continue;
       }
-      const vTitle = normalizeText(v.title ?? '');
-      if (vTitle.length >= 6) sig.titlesLower.add(vTitle);
+      addNameOrAlias(sig, v.title);
+      for (const a of extractFrontmatterAliases(v.frontmatter)) addNameOrAlias(sig, a);
       ingestBodyTextIntoSignature(sig, `${v.compiled_truth ?? ''}\n${v.timeline ?? ''}`);
     }
-    // Also record aliases and historical renames for purged/cascaded pages.
+    // Also record display aliases (page_aliases), slug aliases, and historical renames for purged/cascaded pages.
     for (const [src, slugs] of bySource) {
-      const aliases = await engine.executeRaw<{ alias_slug: string }>(
-        `SELECT alias_slug FROM slug_aliases WHERE source_id = $1 AND canonical_slug = ANY($2::text[])`,
-        [src, slugs],
-      );
-      for (const a of aliases) if (a.alias_slug) sig.slugsLower.add(a.alias_slug.toLowerCase());
-      const renames = await engine.executeRaw<{ old_slug: string }>(
-        `SELECT old_slug FROM slug_rename_history WHERE source_id = $1 AND new_slug = ANY($2::text[])`,
-        [src, slugs],
-      );
+      const [pageAliases, slugAliases, renames] = await Promise.all([
+        engine.executeRaw<{ alias_norm: string }>(
+          `SELECT alias_norm FROM page_aliases WHERE source_id = $1 AND slug = ANY($2::text[])`,
+          [src, slugs],
+        ),
+        engine.executeRaw<{ alias_slug: string }>(
+          `SELECT alias_slug FROM slug_aliases WHERE source_id = $1 AND canonical_slug = ANY($2::text[])`,
+          [src, slugs],
+        ),
+        engine.executeRaw<{ old_slug: string }>(
+          `SELECT old_slug FROM slug_rename_history WHERE source_id = $1 AND new_slug = ANY($2::text[])`,
+          [src, slugs],
+        ),
+      ]);
+      for (const pa of pageAliases) addNameOrAlias(sig, pa.alias_norm);
+      for (const a of slugAliases) if (a.alias_slug) sig.slugsLower.add(a.alias_slug.toLowerCase());
       for (const r of renames) if (r.old_slug) sig.slugsLower.add(r.old_slug.toLowerCase());
     }
     // Include claims from newly cascaded pages (e.g. an intermediate atom) in addition to initial needles.
@@ -379,19 +504,50 @@ export function createExplicitDerivedPageFilter(
     );
     for (const f of extraFacts) {
       const norm = normalizeText(f.fact ?? '');
-      if (norm.length >= 8) sig.claimsLower.add(norm);
+      if (norm.length >= 6) sig.claimsLower.add(norm);
+      ingestBodyTextIntoSignature(sig, f.fact ?? '');
     }
   }
 
-  return async (candidatePageIds, cascadedPageIds) => {
+  async function ingestCascadedFactsAndTakes(factIds: readonly number[], takeIds: readonly number[]): Promise<void> {
+    const freshFacts = factIds.filter(id => Number.isFinite(id) && !sig.factIds.has(id));
+    if (freshFacts.length) {
+      for (const id of freshFacts) sig.factIds.add(id);
+      const rows = await engine.executeRaw<{ fact: string }>(
+        `SELECT fact FROM facts WHERE id = ANY($1::bigint[])`,
+        [freshFacts],
+      );
+      for (const r of rows) {
+        const norm = normalizeText(r.fact ?? '');
+        if (norm.length >= 6) sig.claimsLower.add(norm);
+        ingestBodyTextIntoSignature(sig, r.fact ?? '');
+      }
+    }
+    const freshTakes = takeIds.filter(id => Number.isFinite(id) && !sig.takeIds.has(id));
+    if (freshTakes.length) {
+      for (const id of freshTakes) sig.takeIds.add(id);
+      const rows = await engine.executeRaw<{ claim: string }>(
+        `SELECT claim FROM takes WHERE id = ANY($1::bigint[])`,
+        [freshTakes],
+      );
+      for (const r of rows) {
+        const norm = normalizeText(r.claim ?? '');
+        if (norm.length >= 6) sig.claimsLower.add(norm);
+        ingestBodyTextIntoSignature(sig, r.claim ?? '');
+      }
+    }
+  }
+
+  const filterPageIds: ExplicitDerivedPageFilter['filterPageIds'] = async (
+    candidatePageIds,
+    cascadedPageIds,
+    cascadedExtra,
+  ) => {
     const hide = new Set<number>();
     if (!candidatePageIds.length) return hide;
     const allPurgedIds = [...new Set([...opts.purgedPageIds, ...cascadedPageIds])];
     await ingestPurgedPages(allPurgedIds);
-    if (sig.unreadable) {
-      for (const id of candidatePageIds) hide.add(id);
-      return hide;
-    }
+    await ingestCascadedFactsAndTakes(cascadedExtra?.factIds ?? [], cascadedExtra?.takeIds ?? []);
 
     const pages = await engine.executeRaw<PageRow>(
       `SELECT id, source_id, slug, type, title, source_path, frontmatter, compiled_truth, timeline, body_storage, body_bytes
@@ -529,23 +685,42 @@ export function createExplicitDerivedPageFilter(
 
     for (const cid of candidatePageIds) {
       const page = pageById.get(cid);
-      // Fail-closed: missing row, synthesized concept, direct link to purged page, unreadable version, or no other live inputs.
-      if (!page || isSynthesizedConceptRow(page) || linkedToPurged.has(cid) || candidateUnreadableVersion.has(cid)) {
+      if (!page) {
         hide.add(cid);
+        uncertainPageIds.add(cid);
         continue;
       }
-      const otherLive = otherLiveInputsByCandidate.get(cid) ?? [];
-      if (otherLive.length === 0) {
+      // Proven matches (synthesized concept or direct link to purged page) are never uncertain.
+      if (isSynthesizedConceptRow(page) || linkedToPurged.has(cid)) {
         hide.add(cid);
+        uncertainPageIds.delete(cid);
         continue;
       }
       const { unreadable, body } = await readPageText(engine, page);
-      if (unreadable) {
+      const fmJson = page.frontmatter ? JSON.stringify(page.frontmatter) : '';
+      const currentText = unreadable ? [page.title ?? '', fmJson].join('\n') : [page.title ?? '', body, fmJson].join('\n');
+      const combined = [currentText, ...(candidateExtraTexts.get(cid) ?? [])].join('\n');
+
+      // Check proven content match first so any page carrying purged text/names/tokens is marked proven match.
+      if (matchesSignature(sig, combined)) {
         hide.add(cid);
+        uncertainPageIds.delete(cid);
         continue;
       }
-      const fmJson = page.frontmatter ? JSON.stringify(page.frontmatter) : '';
-      const currentText = [page.title ?? '', body, fmJson].join('\n');
+
+      // Precautionary / fail-closed hides when root or candidate could not be verified clean.
+      if (sig.unreadable || unreadable || candidateUnreadableVersion.has(cid)) {
+        hide.add(cid);
+        uncertainPageIds.add(cid);
+        continue;
+      }
+
+      const otherLive = otherLiveInputsByCandidate.get(cid) ?? [];
+      if (otherLive.length === 0) {
+        hide.add(cid);
+        uncertainPageIds.delete(cid);
+        continue;
+      }
 
       // Fail-closed: candidate must explicitly cite or link to at least one OTHER live input page in its current content.
       const linkedOtherIds = linkedToOtherLive.get(cid);
@@ -553,15 +728,11 @@ export function createExplicitDerivedPageFilter(
       const citedOthers = hasLinkedOther ? new Set(['_linked']) : extractCitedSlugs(currentText, otherLive.map(o => o.slug));
       if (citedOthers.size === 0) {
         hide.add(cid);
-        continue;
-      }
-
-      // Hide if any purged slug, alias, title, claim, quote, clause, or word/char shingle appears in current OR retained versions/facts/takes/timeline.
-      const combined = [currentText, ...(candidateExtraTexts.get(cid) ?? [])].join('\n');
-      if (matchesSignature(sig, combined)) {
-        hide.add(cid);
+        uncertainPageIds.add(cid);
       }
     }
     return hide;
   };
+
+  return { filterPageIds, uncertainPageIds };
 }

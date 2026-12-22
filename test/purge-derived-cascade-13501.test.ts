@@ -381,6 +381,13 @@ for (const backend of testBackends()) {
           const retentionReqUuid = retReq!.id;
           await disposePersistenceConsumer(engine);
           await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+          await engine.transaction(async tx => {
+            await declarePersistenceProtocol(tx);
+            await tx.executeRaw(
+              `UPDATE persistence_requests SET created_at = now() - interval '101 hours', completed_at = now() - interval '99 hours' WHERE id = $1::uuid`,
+              [retentionReqUuid],
+            );
+          });
           for (const pid of [wrongPatId, wrongPersonId, explicitPatId, synthId, atomId]) {
             await engine.executeRaw(`UPDATE pages SET deleted_at = now() - interval '100 hours' WHERE id=$1`, [pid]);
             await engine.executeRaw(
@@ -761,6 +768,291 @@ describe('#13501 Pass 2 regression tests for all blocking review findings (pglit
         });
         expect(walk2.truncated).toBe(false);
         expect(walk2.rows.map(r => Number(r.id)).sort((x, y) => x - y)).toEqual([aId, bId].sort((x, y) => x - y));
+      }, { databaseUrl });
+    }, 300_000);
+  }
+});
+
+describe('#13501 Pass 3 regression tests for all Pass 2 blocking findings (pglite + postgres)', () => {
+  for (const backend of testBackends()) {
+    const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
+    test(`[${backend}] p2/red-team#1 & p2/outside-voice#3: purge_fact pages expire at 72h while uncertain explicit-purge concepts stay held`, async () => {
+      await managedBrain(async ({ engine, ctx }) => {
+        await put(ctx, 'notes/fact-src', 'Source note holding a sensitive fact.', { title: 'Fact Src' });
+        await put(ctx, 'notes/fact-answer', 'Answer repeating the secret vault phrase.', { title: 'Fact Answer' });
+        const ansId = await pageIdOf(engine, 'notes/fact-answer');
+        const factId = await seedFact(engine, 'notes/fact-src', 'The vault code is obsidian-seven-nine', []);
+        await recordDerivationInputs(engine, { table: 'pages', id: ansId, sourceId: 'default' }, [{ table: 'facts', id: factId }]);
+
+        // Short untestable root ("Canceled") + clean concept citing another live input -> uncertain explicit hide.
+        await put(ctx, 'notes/short-root', 'Canceled', { title: 'X' });
+        await put(ctx, 'notes/live-other', 'Live cycling journal about mountain climbs and cadence.', { title: 'Cycling Journal' });
+        await put(ctx, 'wiki/personal/patterns/cycling-pattern', 'Cycling endurance pattern from [[notes/live-other]].', {
+          type: 'concept', title: 'Cycling Pattern', extraFrontmatter: 'dream_generated: true',
+        });
+        const shortRootId = await pageIdOf(engine, 'notes/short-root');
+        const liveOtherId = await pageIdOf(engine, 'notes/live-other');
+        const cycId = await pageIdOf(engine, 'wiki/personal/patterns/cycling-pattern');
+        await recordDerivationInputs(engine, { table: 'pages', id: cycId, sourceId: 'default' }, [
+          { table: 'pages', id: shortRootId },
+          { table: 'pages', id: liveOtherId },
+        ]);
+        await settleManagedGitEffects(engine);
+
+        // 1. Run real purge_fact (needs_rederive reason = 'purge:<token>').
+        const { submitPurgeFactMutation } = await import('../src/core/facts/purge.ts');
+        const dryPurge = await submitPurgeFactMutation(ctx, { id: factId, dry_run: true }) as { confirm_token: string };
+        await submitPurgeFactMutation(ctx, { id: factId, confirm: dryPurge.confirm_token, reason: 'user request', request_id: randomUUID() });
+
+        // 2. Run explicit --purge on the untestable root ("Canceled").
+        const shortSnap = await engine.readPageSnapshot('notes/short-root', { sourceId: 'default' });
+        await submitPageMutation(ctx, {
+          operation: 'delete_page',
+          params: { slug: 'notes/short-root', expected_revision: shortSnap!.revision, purge: true, request_id: randomUUID() },
+        });
+        await settleManagedGitEffects(engine);
+
+        // Both derived pages should be hidden now.
+        expect(await isVisibleViaGetPage(ctx, 'notes/fact-answer')).toBe(false);
+        expect(await isVisibleViaGetPage(ctx, 'wiki/personal/patterns/cycling-pattern')).toBe(false);
+
+        // Age both hidden pages and their needs_rederive marks past 72h.
+        await disposePersistenceConsumer(engine);
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        try {
+          for (const pid of [ansId, cycId]) {
+            await engine.executeRaw(`UPDATE pages SET deleted_at = now() - interval '100 hours' WHERE id=$1`, [pid]);
+            await engine.executeRaw(
+              `UPDATE needs_rederive SET marked_at = (SELECT deleted_at FROM pages WHERE id=$1::int) WHERE derived_table='pages' AND derived_id=$2::text`,
+              [pid, String(pid)],
+            );
+          }
+        } finally {
+          await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        }
+
+        // Automatic 72h purge MUST expire notes/fact-answer (purge_fact) and MUST keep wiki/personal/patterns/cycling-pattern (uncertain concept hold)!
+        const expired = await runAutomaticPurge(engine);
+        expect(expired).toContain('notes/fact-answer');
+        expect(expired).not.toContain('wiki/personal/patterns/cycling-pattern');
+      }, { databaseUrl });
+    }, 300_000);
+
+    test(`[${backend}] p2/red-team#2 & p2/outside-voice#1: later legacy retention re-mark preserving marked_at NEVER makes an explicitly purged page restorable`, async () => {
+      await managedBrain(async ({ engine, ctx }) => {
+        await put(ctx, 'wiki/personal/reflections/priv-a', 'Private diary entry: secret apricot compass route through alpine pass.', { title: 'Priv A' });
+        await put(ctx, 'wiki/personal/reflections/ret-b', 'Old mundane note to expire by retention.', { title: 'Ret B' });
+        await put(ctx, 'wiki/personal/reflections/live-c', 'Live reflection about carpentry.', { title: 'Live C' });
+        const aId = await pageIdOf(engine, 'wiki/personal/reflections/priv-a');
+        const bId = await pageIdOf(engine, 'wiki/personal/reflections/ret-b');
+        const cId = await pageIdOf(engine, 'wiki/personal/reflections/live-c');
+
+        await put(
+          ctx,
+          'wiki/personal/patterns/remarked-pat',
+          'Grounded in [[wiki/personal/reflections/live-c]]: repeats the secret apricot compass route through alpine pass without naming its source.',
+          { type: 'concept', title: 'Remarked Pat', extraFrontmatter: 'dream_generated: true' },
+        );
+        const patId = await pageIdOf(engine, 'wiki/personal/patterns/remarked-pat');
+        await recordDerivationInputs(engine, { table: 'pages', id: patId, sourceId: 'default' }, [
+          { table: 'pages', id: aId },
+          { table: 'pages', id: bId },
+          { table: 'pages', id: cId },
+        ]);
+        await settleManagedGitEffects(engine);
+
+        // Step 1: Explicit --purge of priv-a hides remarked-pat at t0 (and writes page_purges tombstone at t0).
+        const aSnap = await engine.readPageSnapshot('wiki/personal/reflections/priv-a', { sourceId: 'default' });
+        await submitPageMutation(ctx, {
+          operation: 'delete_page',
+          params: { slug: 'wiki/personal/reflections/priv-a', expected_revision: aSnap!.revision, purge: true, request_id: randomUUID() },
+        });
+        await settleManagedGitEffects(engine);
+        expect(await isVisibleViaGetPage(ctx, 'wiki/personal/patterns/remarked-pat')).toBe(false);
+
+        // Step 2: Later retention purge of ret-b runs; simulate pre-fix base overwrite of request_id & reason='page purge'
+        // while keeping original marked_at (= t0, KEEP_HIDDEN_AT).
+        await softDelete(engine, ctx, 'wiki/personal/reflections/ret-b');
+        await ageTombstone(engine, 'wiki/personal/reflections/ret-b');
+        expect(await runAutomaticPurge(engine)).toEqual(['wiki/personal/reflections/ret-b']);
+        const [retReq] = await engine.executeRaw<{ id: string }>(
+          `SELECT id::text AS id FROM persistence_requests WHERE slug='wiki/personal/reflections/ret-b' AND operation='delete_page' AND intent->>'retention'='true' ORDER BY created_at DESC LIMIT 1`,
+        );
+        expect(retReq).toBeDefined();
+
+        await disposePersistenceConsumer(engine);
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        try {
+          await engine.executeRaw(
+            `UPDATE needs_rederive SET request_id=$1::uuid, reason='page purge' WHERE derived_table='pages' AND derived_id=$2::text`,
+            [retReq!.id, String(patId)],
+          );
+        } finally {
+          await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        }
+
+        // Repair MUST hold remarked-pat as explicit_purge_held and NEVER restore it!
+        const scope = await resolveRepairScope(engine, 'default');
+        const preview = await runRepair(ctx, hiddenDerivedPagesRepair, scope, { apply: false, explicit: true });
+        expect(preview.residuals?.restorable).toBe(0);
+        expect(preview.residuals?.explicit_purge_held).toBeGreaterThanOrEqual(1);
+      }, { databaseUrl });
+    }, 300_000);
+
+    test(`[${backend}] p2/red-team#3: explicit --purge hides derived pages quoting a cascaded fact filed on another entity page`, async () => {
+      await managedBrain(async ({ engine, ctx }) => {
+        await put(ctx, 'notes/meeting-origin', 'Quick sync with Dana about upcoming launch.', { title: 'Meeting Origin' });
+        await put(ctx, 'people/dana-entity', 'Dana works on compiler infrastructure.', { type: 'person', title: 'Dana Entity' });
+        await put(ctx, 'notes/unrelated-live', 'Notes about sourdough starter hydration.', { title: 'Sourdough' });
+        const originId = await pageIdOf(engine, 'notes/meeting-origin');
+        const unrelatedId = await pageIdOf(engine, 'notes/unrelated-live');
+
+        // Fact derived from meeting-origin, but filed on people/dana-entity!
+        const derivedFactId = await seedFact(
+          engine,
+          'people/dana-entity',
+          'Dana secretly accepted the Helios acquisition offer last Friday',
+          [{ table: 'pages', id: originId }],
+        );
+
+        // Saved answer derived from that fact + unrelated live note, quoting the fact verbatim without naming meeting-origin.
+        await put(
+          ctx,
+          'answers/saved-brief',
+          'Context from [[notes/unrelated-live]]: Dana secretly accepted the Helios acquisition offer last Friday.',
+          { type: 'note', title: 'Saved Brief' },
+        );
+        const ansId = await pageIdOf(engine, 'answers/saved-brief');
+        await recordDerivationInputs(engine, { table: 'pages', id: ansId, sourceId: 'default' }, [
+          { table: 'facts', id: derivedFactId },
+          { table: 'pages', id: unrelatedId },
+        ]);
+        await settleManagedGitEffects(engine);
+
+        const snap = await engine.readPageSnapshot('notes/meeting-origin', { sourceId: 'default' });
+        await submitPageMutation(ctx, {
+          operation: 'delete_page',
+          params: { slug: 'notes/meeting-origin', expected_revision: snap!.revision, purge: true, request_id: randomUUID() },
+        });
+        await settleManagedGitEffects(engine);
+
+        expect(await isVisibleViaGetPage(ctx, 'answers/saved-brief')).toBe(false);
+        expect(await isVisibleViaGetPage(ctx, 'people/dana-entity')).toBe(true);
+      }, { databaseUrl });
+    }, 300_000);
+
+    test(`[${backend}] p2/red-team#4, #5 & p2/outside-voice#2: explicit --purge catches short CJK, mixed English+short CJK, spaced Korean, Hindi combining marks, short titles, page_aliases, frontmatter aliases, and distinctive codes`, async () => {
+      await managedBrain(async ({ engine, ctx }) => {
+        await put(ctx, 'notes/live-anchor', 'Live anchor note about gardening and compost schedules.', { title: 'Live Anchor' });
+        const liveId = await pageIdOf(engine, 'notes/live-anchor');
+
+        const cases: Array<{
+          name: string;
+          rootSlug: string;
+          rootTitle: string;
+          rootBody: string;
+          rootFrontmatter?: string;
+          pageAlias?: string;
+          candBody: string;
+        }> = [
+          {
+            name: 'short-5char-cjk',
+            rootSlug: 'notes/cjk-short',
+            rootTitle: 'Health Note',
+            rootBody: '他患白血病',
+            candBody: 'Ref [[notes/live-anchor]]: 记录显示他患白血病。',
+          },
+          {
+            name: 'mixed-en-short-cjk-line',
+            rootSlug: 'notes/cjk-mixed',
+            rootTitle: 'Medical Memo',
+            rootBody: 'Routine annual visit notes with ordinary vitals and follow-up schedule.\n诊断：肝癌',
+            candBody: 'Ref [[notes/live-anchor]]: 诊断：肝癌。',
+          },
+          {
+            name: 'korean-partial-line',
+            rootSlug: 'notes/ko-two-sent',
+            rootTitle: 'Korean Memo',
+            rootBody: '김민수 팀장이 비밀 합병 계약을 서명했다. 다음 주 화요일에 커피를 마시기로 했다.',
+            candBody: 'Ref [[notes/live-anchor]]: 김민수 팀장이 비밀 합병 계약을 서명했다.',
+          },
+          {
+            name: 'hindi-combining-partial-line',
+            rootSlug: 'notes/hi-two-sent',
+            rootTitle: 'Hindi Memo',
+            rootBody: 'राजेश ने गुप्त वित्तीय दस्तावेज़ साझा किया। कल सुबह बैठक होगी।',
+            candBody: 'Ref [[notes/live-anchor]]: राजेश ने गुप्त वित्तीय दस्तावेज़ साझा किया।',
+          },
+          {
+            name: 'short-cjk-title',
+            rootSlug: 'people/wang-xm',
+            rootTitle: '王小明',
+            rootBody: 'Personal directory card for quarterly review coordination.',
+            candBody: 'Ref [[notes/live-anchor]]: 今天和王小明讨论了安排。',
+          },
+          {
+            name: 'short-latin-title',
+            rootSlug: 'people/al-wu',
+            rootTitle: 'Al Wu',
+            rootBody: 'Personal directory card for quarterly review coordination.',
+            candBody: 'Ref [[notes/live-anchor]]: Met Al Wu after the session.',
+          },
+          {
+            name: 'page-alias-and-frontmatter-alias',
+            rootSlug: 'people/alias-target',
+            rootTitle: 'Canonical Target',
+            rootBody: 'Ordinary profile text with no secrets in body.',
+            rootFrontmatter: 'aliases:\n  - Kestrel Nine',
+            pageAlias: 'Velvet Finch',
+            candBody: 'Ref [[notes/live-anchor]]: spoke with Velvet Finch about logistics.',
+          },
+          {
+            name: 'distinctive-door-code',
+            rootSlug: 'notes/door-code',
+            rootTitle: 'Office Entry',
+            rootBody: 'Back gate PIN 4829# for weekend access.',
+            candBody: 'Ref [[notes/live-anchor]]: use 4829 when arriving early.',
+          },
+        ];
+
+        for (const c of cases) {
+          await put(ctx, c.rootSlug, c.rootBody, { title: c.rootTitle, extraFrontmatter: c.rootFrontmatter });
+          const rootId = await pageIdOf(engine, c.rootSlug);
+          if (c.pageAlias) {
+            await disposePersistenceConsumer(engine);
+            await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+            try {
+              await engine.executeRaw(
+                `INSERT INTO page_aliases(source_id, alias_norm, slug) VALUES ('default', $1, $2) ON CONFLICT DO NOTHING`,
+                [c.pageAlias.toLowerCase(), c.rootSlug],
+              );
+            } finally {
+              await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+            }
+          }
+          const candSlug = `wiki/personal/patterns/cand-${c.name}`;
+          await put(ctx, candSlug, c.candBody, { type: 'concept', title: `Cand ${c.name}`, extraFrontmatter: 'dream_generated: true' });
+          const candId = await pageIdOf(engine, candSlug);
+          await recordDerivationInputs(engine, { table: 'pages', id: candId, sourceId: 'default' }, [
+            { table: 'pages', id: rootId },
+            { table: 'pages', id: liveId },
+          ]);
+        }
+        await settleManagedGitEffects(engine);
+
+        for (const c of cases) {
+          const snap = await engine.readPageSnapshot(c.rootSlug, { sourceId: 'default' });
+          await submitPageMutation(ctx, {
+            operation: 'delete_page',
+            params: { slug: c.rootSlug, expected_revision: snap!.revision, purge: true, request_id: randomUUID() },
+          });
+        }
+        await settleManagedGitEffects(engine);
+
+        for (const c of cases) {
+          const candSlug = `wiki/personal/patterns/cand-${c.name}`;
+          expect(await isVisibleViaGetPage(ctx, candSlug)).toBe(false);
+        }
       }, { databaseUrl });
     }, 300_000);
   }

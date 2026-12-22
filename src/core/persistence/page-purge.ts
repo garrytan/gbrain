@@ -233,7 +233,7 @@ export async function preparePagePurge(engine: BrainEngine, row: WriteRequest, s
   const purgeInputs = [{ table: 'pages', id: snapshot.page.id }, ...refInputs.inputs];
   const filterPageIds = retention
     ? undefined
-    : createExplicitDerivedPageFilter(engine, { sourceId: row.source_id, purgedPageIds: [snapshot.page.id], needles: directNeedles });
+    : createExplicitDerivedPageFilter(engine, { sourceId: row.source_id, purgedPageIds: [snapshot.page.id], needles: directNeedles }).filterPageIds;
   const derivedWalk = await derivedRowsFrom(engine, purgeInputs, {
     excludeOwnOf: { sourceId: row.source_id, slugs: [snapshot.page.slug], pageIds: [snapshot.page.id] },
     ...(retention ? { retentionOnlyRestatements: true } : { filterPageIds }),
@@ -566,12 +566,12 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
       `Page ${slug} in source ${sourceId} exceeded the 1000-row referenced derivation input bound, so nothing was purged. Reduce its derived references or purge derived facts first.`);
   }
   const purgedInputs = [{ table: 'pages', id: page.id }, ...refInputs.inputs];
-  const filterPageIds = retention
-    ? undefined
+  const explicitFilter = retention
+    ? null
     : createExplicitDerivedPageFilter(tx, { sourceId, purgedPageIds: [page.id], needles });
   const derivedFrom = await derivedRowsFrom(tx, purgedInputs, {
     excludeOwnOf: { sourceId, slugs: [slug], pageIds: [page.id] },
-    ...(retention ? { retentionOnlyRestatements: true } : { filterPageIds }),
+    ...(retention ? { retentionOnlyRestatements: true } : { filterPageIds: explicitFilter!.filterPageIds }),
   });
   if (derivedFrom.truncated) {
     throw opError('withdrawal_capacity', 'Derived facts referencing this page exceed the single-pass walk cap, so nothing was purged.',
@@ -587,7 +587,15 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
   const heldTargets = targets.filter(t => { try { assertHeldPageKeys(tx, [{ sourceId: t.draft.sourceId, slug: t.slug }]); return true; } catch { return false; } });
   const walk = derivedFrom.truncated || heldTargets.length < targets.length ? 'truncated' as const : 'complete' as const;
   if (!retention) noteBelief({ kind: 'purged', table: 'pages', ids: [page.id], request: row.id, ...(walk === 'truncated' ? { derivedWalk: walk } : {}) });
-  const derived = await hideDerivedRows(tx, derivedRows, { sourceId, requestId: row.id, reason: retention ? 'retention purge' : 'explicit page purge' });
+  const pageReasonOverrides = !retention && explicitFilter && explicitFilter.uncertainPageIds.size > 0
+    ? new Map([...explicitFilter.uncertainPageIds].map(id => [id, 'explicit page purge: uncertain']))
+    : undefined;
+  const derived = await hideDerivedRows(tx, derivedRows, {
+    sourceId,
+    requestId: row.id,
+    reason: retention ? 'retention purge' : 'explicit page purge: content match',
+    pageReasonOverrides,
+  });
   const derivedScrub = await lookup('ledger_redaction', () => scrubDerivedPageFacts(tx, {
     sourceId,
     excludeSlugs: new Set([slug]),

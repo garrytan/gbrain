@@ -160,25 +160,51 @@ export async function scanHiddenDerivedPages(
   const requestIds = [...new Set(candidates.map(c => c.mark_request_id).filter((x): x is string => Boolean(x)))];
 
   // Durable explicit-purge tombstones (never wiped by persistence_requests compaction).
+  // Also tie retention proof to the hide moment so a later retention re-mark overwriting request_id
+  // while preserving marked_at (KEEP_HIDDEN_AT) can never disguise an earlier explicit privacy purge.
   const tombstoneRequestIds = new Set<string>();
-  const provenRetentionRequestIds = new Set<string>();
-  if (requestIds.length) {
-    const [ppReqs, fpReqs, tpReqs, retentionReqs] = await Promise.all([
-      db.executeRaw<{ request_id: string }>('SELECT DISTINCT request_id::text AS request_id FROM page_purges WHERE request_id = ANY($1::uuid[])', [requestIds]),
-      db.executeRaw<{ request_id: string }>(`SELECT DISTINCT request_id::text AS request_id FROM fact_purges WHERE request_id = ANY($1::uuid[]) AND COALESCE(reason, '') <> 'retention purge'`, [requestIds]),
-      db.executeRaw<{ request_id: string }>('SELECT DISTINCT request_id::text AS request_id FROM take_purges WHERE request_id = ANY($1::uuid[])', [requestIds]),
-      db.executeRaw<{ id: string }>(
-        `SELECT id::text AS id FROM persistence_requests
-          WHERE id = ANY($1::uuid[])
-            AND operation = 'delete_page'
-            AND intent IS NOT NULL
-            AND intent->>'retention' = 'true'`,
-        [requestIds],
-      ),
-    ]);
-    for (const r of [...ppReqs, ...fpReqs, ...tpReqs]) tombstoneRequestIds.add(r.request_id);
-    for (const r of retentionReqs) provenRetentionRequestIds.add(r.id);
-  }
+  const provenRetentionPageIds = new Set<number>();
+  const [ppReqs, fpReqs, tpReqs, retentionPageRows, explicitMomentRows] = await Promise.all([
+    requestIds.length
+      ? db.executeRaw<{ request_id: string }>('SELECT DISTINCT request_id::text AS request_id FROM page_purges WHERE request_id = ANY($1::uuid[])', [requestIds])
+      : Promise.resolve([]),
+    requestIds.length
+      ? db.executeRaw<{ request_id: string }>(`SELECT DISTINCT request_id::text AS request_id FROM fact_purges WHERE request_id = ANY($1::uuid[]) AND COALESCE(reason, '') <> 'retention purge'`, [requestIds])
+      : Promise.resolve([]),
+    requestIds.length
+      ? db.executeRaw<{ request_id: string }>('SELECT DISTINCT request_id::text AS request_id FROM take_purges WHERE request_id = ANY($1::uuid[])', [requestIds])
+      : Promise.resolve([]),
+    requestIds.length
+      ? db.executeRaw<{ page_id: number | string }>(
+        `SELECT p.id AS page_id
+           FROM pages p
+           JOIN needs_rederive pn ON pn.derived_table = 'pages' AND pn.derived_id = p.id::text
+           JOIN persistence_requests pr ON pr.id = pn.request_id
+          WHERE p.id = ANY($1::int[])
+            AND pr.operation = 'delete_page'
+            AND pr.intent IS NOT NULL
+            AND pr.intent->>'retention' = 'true'
+            AND pn.marked_at >= pr.created_at
+            AND (pr.completed_at IS NULL OR pn.marked_at <= pr.completed_at + interval '1 second')`,
+        [candidateIds],
+      )
+      : Promise.resolve([]),
+    db.executeRaw<{ page_id: number | string }>(
+      `SELECT DISTINCT p.id AS page_id
+         FROM pages p
+         JOIN needs_rederive pn ON pn.derived_table = 'pages' AND pn.derived_id = p.id::text
+        WHERE p.id = ANY($1::int[])
+          AND (
+            EXISTS (SELECT 1 FROM page_purges pp WHERE pp.source_id = p.source_id AND pp.purged_at = pn.marked_at)
+            OR EXISTS (SELECT 1 FROM fact_purges fp WHERE fp.source_id = p.source_id AND fp.purged_at = pn.marked_at AND COALESCE(fp.reason, '') <> 'retention purge')
+            OR EXISTS (SELECT 1 FROM take_purges tp WHERE tp.source_id = p.source_id AND tp.purged_at = pn.marked_at)
+          )`,
+      [candidateIds],
+    ),
+  ]);
+  for (const r of [...ppReqs, ...fpReqs, ...tpReqs]) tombstoneRequestIds.add(r.request_id);
+  for (const r of retentionPageRows) provenRetentionPageIds.add(Number(r.page_id));
+  const explicitPurgeMomentPageIds = new Set(explicitMomentRows.map(r => Number(r.page_id)));
 
   // Explicit page_purges slugs per source (retention purges never write page_purges).
   const pagePurgeRows = await db.executeRaw<{ source_id: string; slug: string }>(
@@ -253,6 +279,16 @@ export async function scanHiddenDerivedPages(
              AND fp.subject IN ('*', p.slug, COALESCE(f.entity_slug, '*'))
              AND COALESCE(fp.reason, '') <> 'retention purge'
         )
+        AND NOT EXISTS (
+          SELECT 1 FROM derivation_inputs di
+          LEFT JOIN pages ip
+            ON ip.source_id = f.source_id
+           AND ip.id = (CASE WHEN di.input_id ~ '^[0-9]{1,18}$' THEN di.input_id::bigint END)
+           WHERE di.derived_table = 'facts'
+             AND di.derived_id = f.id::text
+             AND di.input_table = 'pages'
+             AND (ip.id IS NULL OR ip.deleted_at IS NOT NULL)
+        )
       GROUP BY p.id`,
     [candidateIds],
   );
@@ -279,16 +315,21 @@ export async function scanHiddenDerivedPages(
   for (const row of candidates) {
     const pid = Number(row.id);
 
-    // Fail closed if the mark came from any explicit-purge tombstone request.
-    if (row.mark_request_id && tombstoneRequestIds.has(row.mark_request_id)) {
+    // Fail closed if the mark came from or shares the exact hide moment of any explicit-purge tombstone.
+    if ((row.mark_request_id && tombstoneRequestIds.has(row.mark_request_id)) || explicitPurgeMomentPageIds.has(pid)) {
       kept.explicit_purge_held++;
       continue;
     }
 
-    // Prove this mark came from a retention purge (survives receipt compaction fail-closed!).
-    const isRetentionReason = row.mark_reason.startsWith('retention purge');
-    const isProvenRetentionRequest = Boolean(row.mark_request_id && provenRetentionRequestIds.has(row.mark_request_id));
-    if (!isRetentionReason && !isProvenRetentionRequest) {
+    // Prove the retention request actually caused the original hide (fail-closed on compacted intent or
+    // later retention re-mark whose created_at postdates marked_at). Unmanaged marks (request_id IS NULL)
+    // require explicit 'retention purge%' reason and no matching explicit tombstone timestamp.
+    if (row.mark_request_id) {
+      if (!provenRetentionPageIds.has(pid)) {
+        kept.explicit_purge_held++;
+        continue;
+      }
+    } else if (!row.mark_reason.startsWith('retention purge')) {
       kept.explicit_purge_held++;
       continue;
     }
@@ -370,6 +411,16 @@ export async function clearHiddenDerivedPageMarks(
                AND fp.fact_hash = gbrain_fact_fingerprint(f.fact)
                AND fp.subject IN ('*', $2, COALESCE(f.entity_slug, '*'))
                AND COALESCE(fp.reason, '') <> 'retention purge'
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM derivation_inputs di
+            LEFT JOIN pages ip
+              ON ip.source_id = f.source_id
+             AND ip.id = (CASE WHEN di.input_id ~ '^[0-9]{1,18}$' THEN di.input_id::bigint END)
+             WHERE di.derived_table = 'facts'
+               AND di.derived_id = f.id::text
+               AND di.input_table = 'pages'
+               AND (ip.id IS NULL OR ip.deleted_at IS NOT NULL)
           )
      ),
      revived AS (
