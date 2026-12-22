@@ -65,11 +65,13 @@ beforeAll(async () => {
   const deadline = Date.now() + 60_000;
   // A `get` also succeeds by opening the brain itself, so the serve must hold the lock before it can answer one.
   const database = (JSON.parse(readFileSync(join(home, '.gbrain', 'config.json'), 'utf8')) as { database_path: string }).database_path;
-  while (inspectLockHolder(database).pid !== serve.pid || (await cli(['get', 'notes/append-served'])).exitCode !== 0) {
+  const serveHolds = () => { const holder = inspectLockHolder(database); return holder.held && holder.pid === serve!.pid; };
+  while (!serveHolds() || (await cli(['get', 'notes/append-served'])).exitCode !== 0) {
     if (Date.now() > deadline) throw new Error('serve never answered');
     await Bun.sleep(500);
   }
   served = await run('served');
+  if (!serveHolds()) throw new Error('the serve did not hold the brain for the whole served run');
 }, 300_000);
 
 afterAll(async () => {

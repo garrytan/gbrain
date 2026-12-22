@@ -43,6 +43,9 @@ function parseMs(value: unknown, where: string): number | null {
   return n;
 }
 
+export const isWireWriteWaitMs = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= WIRE_WRITE_WAIT_MAX_MS;
+
 /**
  * #6007: a caller's `wait_ms` on a write (total reply deadline from arrival).
  * Absent → undefined (the context default applies). Outside 0-30000 → the
@@ -50,7 +53,7 @@ function parseMs(value: unknown, where: string): number | null {
  */
 export function parseWireWriteWaitMs(value: unknown): number | undefined {
   if (value === undefined || value === null) return undefined;
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0 || value > WIRE_WRITE_WAIT_MAX_MS) {
+  if (!isWireWriteWaitMs(value)) {
     throw new OperationError('invalid_write_wait',
       `wait_ms must be a whole number of milliseconds from 0 to ${WIRE_WRITE_WAIT_MAX_MS} (got ${JSON.stringify(value)}); nothing was written.`,
       `Resubmit the same write with the same request_id and wait_ms between 0 and ${WIRE_WRITE_WAIT_MAX_MS} (for example 25000), or omit wait_ms for the 5000 ms default.`,

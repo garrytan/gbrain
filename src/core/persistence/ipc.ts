@@ -11,7 +11,7 @@ import type { ProjectionBacklog } from '../page-state/projections.ts';
 import { resolveSocketPathForConfig, socketHasLiveListener } from '../context/resolve-ipc.ts';
 import { ownerExceptionFailure, ownerExceptionLogText } from './publication-failure.ts';
 import { isWriteErrorCode, isWriteReceipt, isWriteRequestId, publicWriteReceipt, type WriteReceipt } from './types.ts';
-import { PAGE_BATCH_DEFAULT_WAIT_MS, WRITE_ADMISSION_HEADROOM_MS } from './write-wait.ts';
+import { isWireWriteWaitMs, PAGE_BATCH_DEFAULT_WAIT_MS, WRITE_ADMISSION_HEADROOM_MS } from './write-wait.ts';
 import { isPersistenceAdminExtension, isPersistenceAdminOperation, PERSISTENCE_ADMIN_EXTENSIONS, PERSISTENCE_ADMIN_OPERATIONS, type PersistenceAdminExtension, type PersistenceAdminOperation } from './admin-contract.ts';
 import { claimLocalIpcBinding, isWindowsIpcPipe, prepareLocalIpcPath } from '../context/ipc-path.ts';
 import type { BehaviorEnv } from '../cli-socket/identity.ts';
@@ -562,11 +562,11 @@ async function exchange(socketPath: string, request: unknown, timeoutMs: number,
   });
 }
 
-/** A write asked again later than it was built: every reply deadline it carries (`write_wait_ms`, its own `wait_ms`, put_pages' default) is cut to `leftMs`. `wait_ms` is never part of a write's identity (#6007). */
+/** A write asked again later than it was built: every reply deadline it carries (`write_wait_ms`, its own `wait_ms`, put_pages' default) is cut to `leftMs`. `wait_ms` is never part of a write's identity (#6007); an invalid one is sent as given, for the owner to refuse. */
 function waitingAtMost(request: object, waitMs: number, leftMs: number): object {
   const { operation, params } = request as { operation?: string; params?: Record<string, unknown> };
   const own = params?.wait_ms ?? (operation === 'put_pages' ? PAGE_BATCH_DEFAULT_WAIT_MS : undefined);
-  return { ...request, write_wait_ms: Math.min(waitMs, leftMs), ...(typeof own === 'number' ? { params: { ...params, wait_ms: Math.min(own, leftMs) } } : {}) };
+  return { ...request, write_wait_ms: Math.min(waitMs, leftMs), ...(isWireWriteWaitMs(own) ? { params: { ...params, wait_ms: Math.min(own, leftMs) } } : {}) };
 }
 
 const refusedUnadmitted = (error: unknown): error is OperationError =>

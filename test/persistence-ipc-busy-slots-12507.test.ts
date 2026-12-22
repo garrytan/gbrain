@@ -187,6 +187,15 @@ for (const [name, request, sent] of [
   });
 }
 
+test('an invalid wait_ms reaches the owner as given, so waiting for a slot never turns its refusal into a write', async () => {
+  const owner = await heldOwner();
+  const ninth = requestPersistenceOperation(owner.path, write(9, { write_wait_ms: 5_000, params: { request_id: uuid(9), slug: 'example', content: 'Example', wait_ms: 30_001 } }), 20_000);
+  await Bun.sleep(300);
+  owner.releaseAll();
+  await Promise.all([ninth, ...owner.full]);
+  expect(owner.dispatched.find(r => r.params.request_id === uuid(9))!.params.wait_ms).toBe(30_001);
+});
+
 test('a write admitted earlier keeps its pending receipt when its replay finds no room: never "nothing was written"', async () => {
   const path = socketPath();
   let holding = false;
