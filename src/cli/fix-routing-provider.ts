@@ -9,6 +9,7 @@ import { loadMounts } from '../core/brain-registry.ts';
 import { getCliOptions } from '../core/cli-options.ts';
 import { resolveSourceIdEngineFree } from '../core/source-resolver.ts';
 import { cliRouting, installCliRouting, recordedBrain, recordedSource, routingFlagsFor, type FixRouting } from '../core/fix-routing.ts';
+export { noteResolvedBrain } from '../core/fix-routing.ts';
 
 /**
  * Install the pin for this invocation. `serve` installs nothing: its fixes are rendered per request by
