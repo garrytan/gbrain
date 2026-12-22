@@ -189,11 +189,6 @@ export const RESTAMP_WINDOW_SQL = `WITH w AS (SELECT id FROM pages WHERE source_
 export const RESTAMP_ALL_SQL = `UPDATE pages SET folder_rule_ids = gbrain_access_folder_rules(source_id, slug)
         WHERE source_id = $1 AND folder_rule_ids IS DISTINCT FROM gbrain_access_folder_rules(source_id, slug) RETURNING id`;
 
-/** For moves `$2[i]` -> `$3[i]` of source `$1`: the ones after which every folder rule of the old page name still holds. None while a rule there is pending or can't be read. */
-export const MOVES_KEEPING_ACCESS_SQL = `SELECT m.old_slug FROM unnest($2::text[], $3::text[]) AS m(old_slug, new_slug)
-      WHERE COALESCE(gbrain_access_folder_rules($1, m.old_slug), '{}') <@ COALESCE(gbrain_access_folder_rules($1, m.new_slug), '{}')
-        AND NOT gbrain_access_pending_covers($1, m.old_slug)`;
-
 export const DELETE_PENDING_SQL = `DELETE FROM access_pending_coverage WHERE source_id = $1 AND reason = 'pending'`;
 
 export const DELETE_INVALID_SQL = `DELETE FROM access_pending_coverage WHERE source_id = $1 AND reason = 'invalid'`;

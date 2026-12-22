@@ -12,7 +12,7 @@ import { appendFileSync, copyFileSync, mkdirSync, readFileSync, renameSync, rmSy
 import { dirname, join } from 'node:path';
 import type { SyncOpts } from '../src/commands/sync.ts';
 import { performSync } from '../src/commands/sync/perform.ts';
-import { proposeRevision } from '../src/core/access/policy.ts';
+import { ensurePolicyState, proposeRevision } from '../src/core/access/policy.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
 import { purgeDeletedPagesForCycle } from '../src/core/persistence/purge-deleted.ts';
@@ -211,10 +211,13 @@ for (const url of [undefined, ...(process.env.DATABASE_URL ? [process.env.DATABA
       expect(await b.records(id!)).toMatchObject({ files: kept.files, raw: kept.raw });
     }), 180_000);
 
-    for (const committed of [true, false]) for (const [what, broken] of [['a folder rule', false], ['a folder whose rule cannot be read', true]] as const) {
+    for (const committed of [true, false]) for (const what of ['a folder rule', 'a folder whose rule cannot be read', 'a source whose rules are not settled'] as const) {
       test(`a ${committed ? 'committed' : 'never committed'} page moved out of ${what} does not take its records along`, () => brain(async b => {
         const path = 'private-notes/terms';
-        if (broken) {
+        if (what === 'a source whose rules are not settled') {
+          await ensurePolicyState(b.engine, 'default');
+          await b.engine.executeRaw("INSERT INTO access_pending_coverage (source_id, prefix, reason) VALUES ('default', '', 'pending')");
+        } else if (what === 'a folder whose rule cannot be read') {
           mkdirSync(join(b.root, '.gbrain'), { recursive: true });
           writeFileSync(join(b.root, '.gbrain/access.yml'), 'rules:\n  - id: private\n    prefix: private-notes/\n    readable_by: nobody at all\n');
           b.commit();

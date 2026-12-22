@@ -4,7 +4,7 @@
  * exactly those bytes is where the page went.
  */
 import type { BrainEngine } from '../engine.ts';
-import { MOVES_KEEPING_ACCESS_SQL } from '../engine-sql/access-policy.ts';
+import { ruleCovers } from '../access/folder-rules.ts';
 import { sha256 } from './digest.ts';
 import { classifySyncPath } from './sync-classify.ts';
 import { readBlobs } from './sync-git-stream.ts';
@@ -28,7 +28,7 @@ function single(entries: ShadowPath[], keyOf: (entry: ShadowPath) => string | un
  * write in flight, the new path waits with it instead of importing as a second page. A move out of a folder rule is no match:
  * the page would take records that are only in the database to people the rule keeps out.
  */
-export async function pairMovedWrites(engine: Pick<BrainEngine, 'executeRaw'>, paths: ShadowPath[], input: { sourceId: string; gitRoot: string; strict: boolean; maxBytes: number; slugOf: (path: string) => string; step: LoopYield }): Promise<void> {
+export async function pairMovedWrites(engine: Pick<BrainEngine, 'listAccessRules' | 'listAccessCoverage' | 'readAccessStateUnreadable'>, paths: ShadowPath[], input: { sourceId: string; gitRoot: string; strict: boolean; maxBytes: number; slugOf: (path: string) => string; step: LoopYield }): Promise<void> {
   const { strict, slugOf, step } = input;
   // The class is asked first: a matched path builds its `state` anew on every read.
   const left = single(await filterYielding(paths, ({ result, state }) => ['delete', 'delete_drift', 'held', 'kept'].includes(result.cls) && state.level === null && !state.present
@@ -44,12 +44,13 @@ export async function pairMovedWrites(engine: Pick<BrainEngine, 'executeRaw'>, p
   if (!pairs.length) return;
   const names = new Set(pairs.map(({ at }) => slugOf(at.path)));
   const taken = new Map((await filterYielding(paths, entry => entry.slug !== null && names.has(entry.slug) && (isCompactMatched(entry) || entry.state.page?.live), step)).map(entry => [entry.slug!, entry]));
-  const allowed = new Set((await engine.executeRaw<{ old_slug: string }>(MOVES_KEEPING_ACCESS_SQL,
-    [input.sourceId, pairs.map(({ gone }) => gone.slug ?? ''), pairs.map(({ at }) => slugOf(at.path))])).map(row => row.old_slug));
+  if (await engine.readAccessStateUnreadable()) return;
+  const [rules, unsettled] = await Promise.all([engine.listAccessRules(input.sourceId), engine.listAccessCoverage(input.sourceId)]);
+  /** Every folder rule of the old name holds at the new one too, and none there is pending or can't be read (an empty prefix is the whole source). */
+  const keepsReaders = (from: string, to: string) => rules.every(rule => !ruleCovers(from, rule.prefix) || ruleCovers(to, rule.prefix)) && !unsettled.some(({ prefix }) => prefix === '' || ruleCovers(from, prefix));
   for (const { gone, at } of pairs) {
-    if (!allowed.has(gone.slug ?? '')) continue;
     const holder = taken.get(slugOf(at.path));
-    if (holder && holder !== gone) continue;
+    if ((holder && holder !== gone) || !gone.slug || !keepsReaders(gone.slug, slugOf(at.path))) continue;
     const from = { ...gone.state, movedTo: at.state.level!, hold: gone.state.hold && { ...gone.state.hold, atLevel: false } };
     const to = { ...at.state, openWork: at.state.openWork || gone.state.openWork };
     Object.assign(gone, { state: from, result: classifySyncPath(from, { strict }) });
