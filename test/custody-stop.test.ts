@@ -6,6 +6,7 @@ import { chmodSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdi
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { cleanMachines, findLeaks, folderStorage, machine, memoryStorage, owner, piped, tree, type Answer, type Machine } from './helpers/custody-home.ts';
+import { withEnv } from './helpers/with-env.ts';
 import { machineKeyIdOf, newIdentity, recipientOf } from '../src/core/custody/envelope.ts';
 import { __setOwnerOnlyForTest, decidedElsewhere, listSharesRead, mountOf } from '../src/core/custody/owner-only.ts';
 import { __setStatForTest, folderStamp, stampedName } from '../src/core/custody/state.ts';
@@ -26,6 +27,8 @@ const environment = (m: Machine): Record<string, string> => Object.fromEntries(O
 /** Files get no name until they are complete. `NAMED` is a disk that can't do that: keys still go there, readable secrets don't. */
 const PLAIN: string[] = [], NAMED = ['named'];
 const run = (m: Machine, how: string, which: number | string, args: string[], input: string, more: Record<string, string> = {}) => spawnSync(process.execPath, [CHILD, how, String(which), ...args], { env: { ...environment(m), ...more }, input });
+/** A trial restore in a temporary folder of its own. */
+const confirmIn = (temporary: string, m: Machine, key: string, storage: string): Promise<Answer> => withEnv({ TMPDIR: temporary }, () => m.run(['recovery', 'confirm', '--recovery-key-stdin'], { ...piped(key), target: folderStorage(storage) }));
 const KILL = join(import.meta.dir, 'helpers', 'custody-kill-child.ts');
 const kill = (m: Machine, at: string, args: string[], input: string, disk = PLAIN, more: Record<string, string> = {}): { signal: string | null; steps: string[]; exit: number } => {
   // With no umask, a file that is created open and restricted afterwards would show.
@@ -458,10 +461,8 @@ describe('a forced kill at every step', () => {
       const strict = await m.run(['status', '--require-protected'], { target: folderStorage(storage) });
       expect([at, left.length === 0 || strict.exit === 1, strict.json.leftovers.map((item: any) => item.path)]).toEqual([at, true, left]);
       if (left.length > 0) {
-        const old = process.env.TMPDIR; process.env.TMPDIR = temporary;
         // The next trial takes a new folder, deletes only that one, and names the old one.
-        try { const next = await m.run(['recovery', 'confirm', '--recovery-key-stdin'], { ...piped(key), target: folderStorage(storage) }); expect([at, next.exit, next.json.restore_proven, tree(temporary), next.out.includes(left[0]!)]).toEqual([at, 0, true, before, true]); }
-        finally { if (old === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = old; }
+        const next = await confirmIn(temporary, m, key, storage); expect([at, next.exit, next.json.restore_proven, tree(temporary), next.out.includes(left[0]!)]).toEqual([at, 0, true, before, true]);
         const said = await m.text(['status']), secrets = [key.trim(), 'readable text of one', ...findLeaks(temporary, [Buffer.from('AGE-SECRET-KEY-')]).map(path => readFileSync(path, 'latin1').trim())];
         expect(secrets.filter(text => (said.out + said.err).includes(text))).toEqual([]);
         await followLine(m, left[0]!); await m.run(['auto-backup', 'off']);
@@ -595,16 +596,15 @@ describe('no answer says that something worked when it did not', () => {
       'machine key': () => ['machine-key', 'new', '--recovery-key-stdin'], rotate: m => ['recovery', 'rotate', '--recovery-key-stdin', '--recovery-out', join(m.root, 'new.key')], confirm: () => ['recovery', 'confirm', '--recovery-key-stdin'],
       restore: (m, _, file) => ['restore', file, '--recovery-key-stdin', '--write-files', join(m.root, 'opened')],
     };
-    const old = process.env.TMPDIR; let failed = 0; const quiet: string[] = [];
+    let failed = 0; const quiet: string[] = [];
     try {
       for (const [what, words] of Object.entries(commands)) for (let at = 1; ; at++) {
-        if (old === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = old;
         const fresh = what === 'init' || what === 'restore', source = machine(), first = await source.init(), m = fresh ? machine() : source, file = join(source.root, 'o', 'b.age'), { key } = first;
         await source.run(['put', 'one', '--type', 'secret_file', '--stdin'], piped(text)); await source.run(['backup', '--out', file]); if (what === 'confirm') await m.run(['backup', '--to-storage'], storage(m)); writeFileSync(join(m.root, 'there'), 'what was there');
-        const temporary = join(m.root, 'temporary'); mkdirSync(temporary); process.env.TMPDIR = temporary;
+        const temporary = join(m.root, 'temporary'); mkdirSync(temporary);
         let args = words(m, key, file); if (what === 'restore') args = [...args, '--apply', '--expect', (await m.run(args, piped(key))).json.hash];
         let seen = 0, step = ''; __setChangeStepForTest(name => { if (++seen === at) { step = name; throw Object.assign(new Error('stub'), { code: 'EIO' }); } });
-        const done = await m.run(args, { ...piped(args.includes('--stdin') ? 'a new value' : key), ...storage(m) }); __setChangeStepForTest(null);
+        const done = await withEnv({ TMPDIR: temporary }, () => m.run(args, { ...piped(args.includes('--stdin') ? 'a new value' : key), ...storage(m) })); __setChangeStepForTest(null);
         if (!step) { expect([what, done.exit]).toEqual([what, 0]); cleanMachines(); break; }
         failed++;
         const { leftovers = [], readable_pending: pending = null } = (await m.run(['status'])).json, mine = readdirSync(m.root).filter(name => name.startsWith('.gbrain-custody-')).concat(readdirSync(temporary));
@@ -614,7 +614,7 @@ describe('no answer says that something worked when it did not', () => {
         else expect([what, step, done.json.ok]).toEqual([what, step, false]);
         cleanMachines();
       }
-    } finally { __setChangeStepForTest(null); if (old === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = old; }
+    } finally { __setChangeStepForTest(null); }
     expect(failed).toBeGreaterThan(100);
     expect([...new Set(quiet)]).toEqual([]);
   }, 600_000);
@@ -1056,12 +1056,10 @@ describe('cleaning up never deletes a file that another program put there', () =
       'a link': folder => { symlinkSync(m.home, join(folder, '.gbrain', 'link')); },
       'a folder that lets others in': folder => { chmodSync(folder, 0o755); },
     };
-    const old = process.env.TMPDIR;
     for (const [what, change] of Object.entries(changes)) {
       const temporary = mkdtempSync(join(m.root, 't-')), trial = () => join(temporary, readdirSync(temporary)[0]!), files = (folder: string): string[] => readdirSync(folder, { recursive: true, withFileTypes: true }).filter(item => item.isFile()).map(item => join(item.parentPath, item.name)); let before = '';
-      process.env.TMPDIR = temporary;
       __setChangeStepForTest(step => { if (step.startsWith(`delete ${temporary}`) && !before) { change(trial(), files(trial())); before = tree(temporary); } });
-      let done: Answer; try { done = await m.run(['recovery', 'confirm', '--recovery-key-stdin'], { ...piped(key), target: folderStorage(storage) }); } finally { __setChangeStepForTest(null); if (old === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = old; }
+      let done: Answer; try { done = await confirmIn(temporary, m, key, storage); } finally { __setChangeStepForTest(null); }
       expect([what, done.exit, done.json.restore_proven, done.out.includes(trial()), tree(temporary)]).toEqual([what, 1, false, true, before]);
       const left = [{ kind: 'trial_restore', path: trial() }];
       await named(m, left); await m.run(['auto-backup', 'off']); await m.run(['remove', '--leftover-notices']); expect([what, tree(temporary)]).toEqual([what, before]); await named(m, left);
@@ -1071,19 +1069,17 @@ describe('cleaning up never deletes a file that another program put there', () =
   }, 120_000);
 
   test('a file that is swapped while the trial folder is being deleted stays, with everything after it', async () => {
-    const { m, key, storage } = await stored(), temporary = mkdtempSync(join(m.root, 't-')), old = process.env.TMPDIR; let kept = '', rest = '';
-    process.env.TMPDIR = temporary;
+    const { m, key, storage } = await stored(), temporary = mkdtempSync(join(m.root, 't-')); let kept = '', rest = '';
     __setChangeStepForTest(step => { const path = /^delete (.*\.age)$/.exec(step)?.[1]; if (path && !kept) { kept = path; swapFor(path); rest = tree(temporary); } });
-    let done: Answer; try { done = await m.run(['recovery', 'confirm', '--recovery-key-stdin'], { ...piped(key), target: folderStorage(storage) }); } finally { __setChangeStepForTest(null); if (old === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = old; }
+    let done: Answer; try { done = await confirmIn(temporary, m, key, storage); } finally { __setChangeStepForTest(null); }
     expect([kept !== '', tree(temporary), done.exit, done.json.restore_proven]).toEqual([true, rest, 1, false]);
     await named(m, [{ kind: 'trial_restore', path: join(temporary, readdirSync(temporary)[0]!) }]);
   });
 
   test('a new store that can\'t be put in place in the trial folder never deletes a file that something else put beside it', async () => {
-    const { m, key, storage } = await stored(), temporary = mkdtempSync(join(m.root, 't-')), old = process.env.TMPDIR; let mine = '';
-    process.env.TMPDIR = temporary;
+    const { m, key, storage } = await stored(), temporary = mkdtempSync(join(m.root, 't-')); let mine = '';
     __setChangeStepForTest(step => { if (step !== 'new_ready' || mine) return; const home = join(temporary, readdirSync(temporary)[0]!, '.gbrain'); mine = join(home, readdirSync(home).find(name => name.startsWith('custody.new-'))!, 'versions', 'mine'); writeFileSync(mine, 'not from gbrain'); throw Object.assign(new Error('stub'), { code: 'EIO' }); });
-    try { expect((await m.run(['recovery', 'confirm', '--recovery-key-stdin'], { ...piped(key), target: folderStorage(storage) })).exit).toBe(1); } finally { __setChangeStepForTest(null); if (old === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = old; }
+    try { expect((await confirmIn(temporary, m, key, storage)).exit).toBe(1); } finally { __setChangeStepForTest(null); }
     expect(readFileSync(mine, 'utf8')).toBe('not from gbrain');
   });
 
