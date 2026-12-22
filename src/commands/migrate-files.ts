@@ -627,8 +627,8 @@ export async function copyMigrationFiles(
   const sourceRelaxesPrivacy = !sourcePolicy.servesUnknown && sourcePolicy.privacyRelaxed;
   const targetRelaxesPrivacy = targetPolicy.servesUnknown === true || targetPolicy.privacyRelaxed;
   const targetPrivacyRelaxedUnexpectedly = !sourceRelaxesPrivacy && targetRelaxesPrivacy;
-  const sourceOwnerReadsRestricted = !sourcePolicy.servesUnknown && sourcePolicy.ownerReadsRestricted;
-  const targetOwnerReadsRestricted = targetPolicy.servesUnknown === true || targetPolicy.ownerReadsRestricted;
+  const sourceOwnerReadsRestricted = !sourcePolicy.servesUnknown && sourcePolicy.ownerReadsRestricted === true;
+  const targetOwnerReadsRestricted = targetPolicy.servesUnknown === true || targetPolicy.ownerReadsRestricted === true;
   const targetReadersRelaxedUnexpectedly = !sourceOwnerReadsRestricted && targetOwnerReadsRestricted;
 
   const sourceHasFullAccess = hasFullAccessPageColumns(sourcePageCols);
