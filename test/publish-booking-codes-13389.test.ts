@@ -213,6 +213,26 @@ describe('a line whose code is not certain stops the command', () => {
     'Confirmation:\n\n```txt\nDelta QX7RT2\n\nHilton AB12CD\n```',
     '## Confirmation\n\n### Flight (Delta)\nQX7RT2',
     'Confirmation\n============\n\nDelta:\nQX7RT2',
+    'Confirmation: [Manage][]\n\n[Manage]: https://air.example/manage/QX7RT2\n',
+    'Confirmation:\nhttps://air.example/manage?id=QX7-RT2\n',
+    'Confirmation:\n\nhttps://air.example/manage?id=QX7-RT2',
+    'Confirmation: AB12 JFK to BOS\nUse AB12 at check-in',
+    'Confirmation: AB12CD\n- 1234 (car)',
+    'Confirmation: AB12CD\n- QXKR (car)',
+    '| Hotel | Confirmation |\n|---|---|\n| Alpha | QXKR |',
+    'Confirmation: on file QXK_RTM and Bob QX7RT2',
+    'Confirmation: AB12CD / trip_123456',
+    '| Airline | Confirmation |\n|---|---|\n| Delta | [Manage][1] |\n\n[1]: https://air.example/manage/QX7RT2',
+    'Confirmation:\n[Manage][1]\n\n## Notes\n\n[1]: https://air.example/manage/QX7RT2',
+    'Confirmation: AB12CD\n- [Manage][1]\n\n## Notes\n\n[1]: https://air.example/manage/QX7RT2',
+    '## Confirmation\n\n[Manage][my  trip]\n\n## Notes\n\n[My trip]: https://air.example/manage/QX7RT2',
+    ...['QX7-RT2', 'qx7-rt2', 'AB12', '12345', 'QXKRT', '&#81;&#88;&#55;&#82;&#84;&#50;'].map(code => `Confirmation: [Manage](https://air.example/manage/${code})`),
+    '[Manage](https://air.example/confirmation/QX7-RT2)',
+    'Confirmation: [Manage](/manage/QX7-RT2) and Bob QX7RT2',
+    '## Confirmation\n\n```sh\n# details\necho ok\n```\n\nHotel: QX7RT2',
+    'Confirmation: QX7RT2\n<a href="https://air.example/manage/&#81;X7RT2">Manage</a>',
+    'Confirmation: QX7RT2\nSee https://air.example/manage/%51X7RT2?discount=20%',
+    'Confirmation: AB12CD\n[Manage](https://air.example/manage/QX7RT2)',
     'Confirmation: QX7<wbr>RT2',
     'Confirmation: 7,482,113',
     'Confirmation 123 456',
@@ -244,6 +264,24 @@ describe('a line whose code is not certain stops the command', () => {
       expect(error.message).not.toMatch(/QX7RT2|XK12PL|XKQPLM|qxkrtm|QXKRTN|QXK|QX7|CD34|SECRET9|123|7,482|7234567890|AB12|AB99CD|1288|15MAY|12-24|12\.345|CD1234|AB1234|12345|12MAR|GPT|QXKR|RT2|RTM|QX7RT2|482913/i);
     });
   }
+
+  test('no code stays readable beside a label, whatever its shape and place', () => {
+    const codes = ['QX7RT2', 'qx7rt2', 'AB12', '1234', '482913', 'QXKR', 'QXKRTN', 'QX7-RT2', 'QX7 RT2', 'QXK RTM', '123 456', 'QX7.RT2', 'QX7\u2013RT2', 'QX7\u2011RT2',
+      '**QX7**RT2', '`QX7RT2`', '<b>QX7RT2</b>', '(QX7RT2)', '#QX7RT2', 'QX7&nbsp;RT2', 'UA1234', '7,482,113', 'QX7\\-RT2', '12 34 56'];
+    const urls = ['https://air.example/manage/QX7RT2', 'https://air.example/manage?id=ab12', '/m/QX7-RT2', 'https://air.example/%51X7RT2', 'https://air.example/manage/482913'];
+    const links = urls.flatMap(url => [`<${url}>`, `[Manage](${url})`, `[Manage](<${url}>)`, `[Manage](${url} "My trip")`, `<a href='${url}'>Manage</a>`, `<a class=b href=${url}>Manage</a>`,
+      `![pass](${url})`, `[![pass](a.png)](${url})`, `[Manage][1]\n\n# Other\n\n[1]: ${url}`, `[Manage]\n\n# Other\n\n[manage]: <${url}> "My trip"`]);
+    const places = ['Confirmation: X', 'Confirmation number X', 'Conf X', 'Confirmation:\nX', 'Confirmation:\n\nX', 'Confirmation:\n\n- Delta: X', '- Confirmation:\n  - X', '## Confirmation\n\nDelta: X',
+      'Confirmation\n---\n\nX', '## Confirmation numbers\n\n- Delta X', '| Hotel | Confirmation |\n|---|---|\n| Alpha | X |', '| Hotel | Confirmation |\n|---|---|\n| Alpha | AB99CD / X |',
+      '| Confirmation | X |\n|---|---|', '| Trip | Details |\n|---|---|\n| Confirmation | X |', 'Confirmation: on file, X', 'Confirmation: on file (X)', 'Confirmation: AB99CD, X', 'Confirmation: AB99CD and X',
+      'Confirmation: AB99CD\nX', 'Confirmation: AB99CD\n- X', 'Confirmation: AB99CD\n- Return: X', 'Confirmation: AB99CD\n- X (car)', 'Confirmation (Delta): X', 'Confirmation for Delta is X', 'X is the confirmation number',
+      'X \u2014 confirmation', '> **Confirmation**\n> X', '<td>Confirmation</td>\n<td>X</td>', 'Confirmation:<br>X', '```\nConfirmation: X\n```', '{"confirmation": "X"}', 'confirmation_code: X', 'Confirmation (1 of 2): X',
+      'Hotel confirmation on 3 May: X', 'Confirmation: Delta X, Hilton AB99CD'];
+    const readable = places.flatMap(place => [...codes, ...links].filter(value => {
+      try { return makeShareable(place.replace('X', () => value)).includes(value); } catch (error) { if ((error as OperationError).code !== 'confirmation_required') throw error; return false; }
+    }).map(value => place.replace('X', () => value)));
+    expect(readable).toEqual([]);
+  });
 
   test('names every such line by its number in the page file', () => {
     const page = '---\ntitle: Trip\n---\n# Trip\n\nConfirmation for Alice QX7RT2 [Source: mail]\n\n<!-- note\nmore -->\nPlain line.\n\nConfirmation for [Bob](../people/bob.md) XK12PL\n';
