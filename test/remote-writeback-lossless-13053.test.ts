@@ -813,7 +813,7 @@ for (const backend of testBackends()) {
 
     test('write checks run in the same order on a streamed upload', async () => {
       const bodies = ['Plain.', takes('Example take'), facts(factRow(1, 'Hidden band', 'private')), HIDDEN_EXAMPLE, `See ${BEGIN}.\n\nHidden tail.`];
-      const answers = [];
+      const answers: Array<{ code?: string; text: string }> = [];
       for (const [i, body] of bodies.entries()) {
         const slug = `notes/streamed-order-${i}-example`;
         await seed(slug, doc(body));
