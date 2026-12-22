@@ -545,7 +545,10 @@ export async function corpusFrontierKey(full: string, name: string): Promise<str
  * after the extraction returned. #13277: an extraction that lost a page's
  * facts returns its failure record as `refused`. An unreadable facts table
  * holds the window (CORPUS_FACTS_REFUSED): the model already answered, and the
- * same table refuses the same facts again. Any other refusal is counted.
+ * same table refuses the same facts again. Any other refusal is counted, and
+ * retention keeps the file while its facts are not saved. One that a
+ * managed brain stored for its own page is replayed unpaid, and at the cap the
+ * window finishes without it, so the rest of the file is still read.
  */
 export async function extractUnderFailureCount<T>(
   failure: { full: string; record: CorpusFailureRecord | null; key: string; incarnation: string | null; fingerprint: string | null; nowMs: () => number; signal?: AbortSignal },
@@ -560,7 +563,11 @@ export async function extractUnderFailureCount<T>(
     }, extract, { inherit: true });
     const { fence_refused, refused: requests, refused_fences: pages } = (value ?? {}) as Partial<PipelineResult>;
     const code = pages?.length ? CORPUS_FACTS_REFUSED : requests?.[0]?.code ?? (fence_refused ? 'facts_write_failed' : null);
-    const refused = code && await recordCorpusFailure(failure.full, failure.record, failure.key, failure.incarnation, failure.fingerprint, failure.nowMs(), { code }, pages);
+    const refused = code && await recordCorpusFailure(failure.full, failure.record, failure.key, failure.incarnation, failure.fingerprint, failure.nowMs(), { code }, pages ?? []);
+    if (refused && requests?.length && !pages?.length && refused.count >= CORPUS_WINDOW_FAILURE_CAP) {
+      await clearCorpusFailure(failure.full);
+      return { value, paid };
+    }
     return { value, paid, ...(refused ? { refused } : {}) };
   } catch (e) {
     const counts = paid && !failure.signal?.aborted && !(e instanceof Error && e.name === 'AbortError')
@@ -568,7 +575,7 @@ export async function extractUnderFailureCount<T>(
     // A managed brain throws when no page of the batch took its facts; replaying that stored refusal is not paid.
     const pages = (await import('../persistence/facts-maintenance.ts')).refusedFencesOf(e);
     if (counts || pages.length) {
-      await recordCorpusFailure(failure.full, failure.record, failure.key, failure.incarnation, failure.fingerprint, failure.nowMs(), pages.length ? { code: CORPUS_FACTS_REFUSED } : e, pages).catch(() => {});
+      await recordCorpusFailure(failure.full, failure.record, failure.key, failure.incarnation, failure.fingerprint, failure.nowMs(), pages.length ? { code: CORPUS_FACTS_REFUSED } : e, pages.length ? pages : undefined).catch(() => {});
     }
     throw e;
   }
@@ -592,6 +599,7 @@ function failureCode(e: unknown): string {
  * the automatic retry of a held window marks it upgrade_retried; a transient
  * one there starts a fresh count, so it still gets the ordinary retries, and
  * the window stays held (its file kept) until it commits or an operator retries.
+ * #13277: `pages` is given for a refusal of extracted facts, which holds the file however often it is retried.
  * Returns the record written.
  */
 export async function recordCorpusFailure(
@@ -609,7 +617,7 @@ export async function recordCorpusFailure(
   const code = failureCode(error);
   const deterministic = CORPUS_DETERMINISTIC_FAILURE_CODES.includes(code);
   const held = same && corpusFailureHeld(prev);
-  const retried = same && (prev!.upgrade_retried === true || (held && prev!.build !== VERSION));
+  const retried = same && (prev!.upgrade_retried === true || (held && CORPUS_DETERMINISTIC_FAILURE_CODES.includes(prev!.last_code) && prev!.build !== VERSION));
   // The first failure of another kind after a held refusal starts the paid retries; the ones after it count toward the cap.
   const fresh = held && !deterministic && CORPUS_DETERMINISTIC_FAILURE_CODES.includes(prev!.last_code);
   const count = same && !rearm && !fresh ? prev!.count + 1 : 1;
@@ -625,7 +633,7 @@ export async function recordCorpusFailure(
     rearmed: same ? prev!.rearmed || rearm : false,
     ...(deterministic ? { build: VERSION } : {}),
     ...(retried ? { upgrade_retried: true } : {}),
-    ...(deterministic || held ? { held: true } : {}),
+    ...(deterministic || held || pages ? { held: true } : {}),
     ...(pages?.length ? { pages } : {}),
   };
   const path = full + CORPUS_FAILURE_SUFFIX;

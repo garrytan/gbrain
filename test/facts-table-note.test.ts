@@ -26,7 +26,7 @@ import { forgetFactInFence } from '../src/core/facts/forget.ts';
 import { retireFactsFromPage } from '../src/core/facts/retire.ts';
 import { writeSingleFact } from '../src/core/facts/write-single.ts';
 import { corpusFileStat, runCorpusWindows } from '../src/core/context/corpus-windows.ts';
-import { CORPUS_FAILURE_SUFFIX, corpusRefusedPages, readCorpusFailure } from '../src/core/context/corpus-segments.ts';
+import { CORPUS_FAILURE_SUFFIX, corpusRefusedPages, gcCorpusTurnFiles, readCorpusFailure } from '../src/core/context/corpus-segments.ts';
 import { retireConnectorFacts } from '../src/core/persistence/connector-fact-retirement.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { runLoopsExtract } from '../src/core/google/loops-extract.ts';
@@ -243,6 +243,43 @@ for (const backend of testBackends()) {
             expectOtherLinesKept(repaired, file(brain));
           }, true);
         }, 180_000);
+      }
+
+      if (kind === 'managed') for (const [title, text] of [['while its facts are being written', NOTED], ['after its unreadable table held the session', page('Alice', COMMITMENT, UNREADABLE)]] as const) {
+        test(`the rest of a session is read when a page is deleted ${title}`, () => onBrain({ [ALICE]: text, [BOB]: page('Bob', COMMITMENT) }, async (brain) => {
+          extracting(ALICE, BOB);
+          const transcript = join(brain.root, '..', 'transcripts', 'session-example.txt');
+          mkdirSync(dirname(transcript), { recursive: true });
+          writeFileSync(transcript, toCorpusText(['first', 'second', 'third'].flatMap(part => [{ role: 'user' as const, text: `The ${part} part. ${'Alice and Bob moved to Paris. '.repeat(240)}` }, { role: 'assistant' as const, text: 'Noted.' }])));
+          const remove = async () => operationsByName.delete_page!.handler(brain.ctx, { slug: ALICE, expected_revision: (await brain.engine.readPageSnapshot(ALICE, { sourceId: 'default' }))!.revision, request_id: randomUUID() });
+          const read = brain.engine.readPageSnapshot;
+          let deleted = text !== NOTED;
+          if (!deleted) brain.engine.readPageSnapshot = async function (this: BrainEngine, slug: string, ...rest) {
+            const before = await read.call(this, slug, ...rest);
+            if (!deleted && slug === ALICE && /publishManagedFacts/.test(new Error().stack ?? '')) {
+              deleted = true;
+              await remove();
+            }
+            return before;
+          };
+          expect(await sweep(brain)).toBe(false);
+          brain.engine.readPageSnapshot = read;
+          expect(deleted).toBe(true);
+          // Long past retention, and still there while any part of it is unread.
+          const old = () => { gcCorpusTurnFiles(dirname(transcript), 30 * 86_400_000, Date.now() + 100 * 86_400_000); expect(existsSync(transcript)).toBe(true); };
+          old();
+          expect(modelCalls).toBe(1);
+          if (text !== NOTED) {
+            await remove();
+            await runSweep(brain.engine, ['--retry-failed', '--apply', '--json']);
+          }
+          for (let i = 0; i < 5 && !existsSync(transcript + CORPUS_INGESTED_SUFFIX); i++) {
+            const failed = readCorpusFailure(transcript);
+            if (failed) writeFileSync(transcript + CORPUS_FAILURE_SUFFIX, JSON.stringify({ ...failed, last_at: 0 }));
+            if (!await sweep(brain)) old();
+          }
+          expect({ ingested: existsSync(transcript + CORPUS_INGESTED_SUFFIX), paid: modelCalls, saved: (await saved(brain)).filter(slug => slug === BOB).length, failure: readCorpusFailure(transcript) }).toEqual({ ingested: true, paid: 3, saved: 1, failure: null });
+        }, true), 240_000);
       }
 
       test('a page whose timeline table has a row nobody can read is held back, though its body table holds only a note', () => {

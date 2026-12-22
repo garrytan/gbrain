@@ -543,7 +543,12 @@ async function collectManagedFacts(engine: BrainEngine, session: ManagedFactsSes
   }
   if (refused.length) {
     result.refused = refused.map(row => ({ slug: row.slug, code: row.error_code!, request_id: row.request_id }));
-    result.refused_fences = refused.flatMap(row => refusedFence(row.slug, row.error_message));
+    result.refused_fences = [];
+    for (const row of refused) {
+      const fence = refusedFence(row.slug, row.error_message);
+      // A page deleted since has no table left to repair.
+      if (fence.length && await engine.readPageSnapshot(row.slug, { sourceId: row.source_id })) result.refused_fences.push(...fence);
+    }
   }
   return result;
 }

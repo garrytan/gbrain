@@ -220,7 +220,8 @@ the file's claim and before any provider call:
    page's `## Facts` table has a row that cannot be read, the first refusal
    stops the window and the rest of that session waits: the sweep's log,
    `gbrain sweep --retry-failed` and `gbrain doctor` name the page and the
-   row to repair, and one retry after the repair reads all of it. A source
+   row to repair, and one retry after the repair reads all of it. Repair
+   the page rather than deleting it: a deleted page's facts are not saved. A source
    whose canonical worktree is claimed but not activated is held before any
    model call; `gbrain sources writer status <source>` says what to do.
    With no usable extraction model, files stay pending instead of being
