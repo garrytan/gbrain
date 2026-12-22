@@ -77,14 +77,17 @@ export async function openWorkingTreePaths(engine: BrainEngine, input: {
   return { sourceId, gitRoot, present, gone, kept, uncommitted: [...dirty].filter(selected), checkout, record, pagePath };
 }
 
+async function livePagesAt(engine: BrainEngine, sourceId: string, sourcePaths: string[]): Promise<Array<{ source_path: string; source_kind: string | null }>> {
+  if (!sourcePaths.length) return [];
+  return engine.executeRaw('SELECT source_path, source_kind FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND source_path = ANY($2::text[])', [sourceId, sourcePaths]);
+}
+
 async function discardedImports(engine: BrainEngine, sourceId: string, gitRoot: string, missing: string[], pagePath: (path: string) => string): Promise<{ gone: string[]; kept: string[] }> {
   if (!missing.length) return { gone: [], kept: [] };
   // A file missing here that HEAD still tracks is outside a sparse checkout, not discarded: it waits.
   const tracked = new Set((await gitAsync(gitRoot, ['ls-tree', '-r', '-z', '--name-only', 'HEAD'], { raw: true })).split('\0'));
   const untracked = missing.filter(path => !tracked.has(path));
-  const authored = new Set((await engine.executeRaw<{ source_path: string }>(
-    `SELECT source_path FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND source_path = ANY($2::text[]) AND source_kind IS NOT NULL AND source_kind <> 'code'`,
-    [sourceId, untracked.map(pagePath)])).map(page => page.source_path));
+  const authored = new Set((await livePagesAt(engine, sourceId, untracked.map(pagePath))).filter(page => page.source_kind && page.source_kind !== 'code').map(page => page.source_path));
   return { gone: untracked.filter(path => !authored.has(pagePath(path))), kept: untracked.filter(path => authored.has(pagePath(path))) };
 }
 
@@ -139,9 +142,7 @@ export async function noteWorkingTreePaths(engine: BrainEngine, paths: WorkingTr
 
 /** With the bookmark: a restored path is forgotten once its file imported (not in `failed`, page paths) or its page is gone. */
 export async function settleWorkingTreePaths(engine: BrainEngine, paths: WorkingTreePaths, failed: ReadonlySet<string>): Promise<void> {
-  const live = paths.gone.length === 0 ? new Set<string>() : new Set((await engine.executeRaw<{ source_path: string }>(
-    'SELECT source_path FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND source_path = ANY($2::text[])',
-    [paths.sourceId, paths.gone.map(paths.pagePath)])).map(page => page.source_path));
+  const live = new Set((await livePagesAt(engine, paths.sourceId, paths.gone.map(paths.pagePath))).map(page => page.source_path));
   const settled = new Set([...paths.present.filter(path => !failed.has(paths.pagePath(path))), ...paths.gone.filter(path => !live.has(paths.pagePath(path))), ...paths.kept]);
   await store(engine, paths, (paths.record[paths.checkout] ?? []).filter(path => !settled.has(path)), path => !settled.has(path));
 }

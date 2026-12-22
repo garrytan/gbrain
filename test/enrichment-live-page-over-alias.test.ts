@@ -7,20 +7,13 @@
  */
 import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
-import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { enrichEntity } from '../src/core/enrichment-service.ts';
-import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 
 async function withEngine(backend: string, run: (engine: BrainEngine) => Promise<void>): Promise<void> {
-  if (backend === 'postgres') {
-    const pg = await isolatedPersistencePostgres(requirePostgresTestDatabase());
-    try { await run(pg.engine); } finally { await pg.close(); }
-    return;
-  }
-  const engine = new PGLiteEngine();
-  await engine.connect({}); await engine.initSchema();
-  try { await run(engine); } finally { await engine.disconnect(); }
+  const { engine, close } = await isolatedSharedSkillsEngine(backend === 'postgres' ? requirePostgresTestDatabase() : undefined);
+  try { await run(engine); } finally { await close(); }
 }
 
 const person = (engine: BrainEngine, slug: string, title: string, body: string) =>

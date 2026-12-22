@@ -278,6 +278,7 @@ src/commands/sync/rename-collision.ts	execute_raw	2
 src/commands/sync/rename-reconcile.ts	execute_raw	1
 src/commands/sync/renames.ts	execute_raw	1
 src/commands/sync/run.ts	execute_raw	3
+src/commands/sync/working-tree-paths.ts	execute_raw	2	#12483 live pages at the discarded paths, and the file-backed page count of the delete valve (as preflight.ts reads it)
 src/commands/takes.ts	execute_raw	2
 src/commands/transcripts-audit-unwritten.ts	execute_raw	1	#12828 read-only --check-db batched persistence_requests.request_id lookup across principals (no typed BrainEngine method exists yet)
 src/commands/trust.ts	execute_raw	1

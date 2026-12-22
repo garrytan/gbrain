@@ -586,6 +586,7 @@ src/core/persistence/page-append.ts	prepareAppendMutation	field	SEGW	inline appe
 src/core/persistence/page-append.ts	prepareAppendMutation	sql	META	body_bytes, else octet_length of an inline page's regions, after the write
 src/core/persistence/page-append.ts	regionTail	field	INLINE	inline branch; a segmented page reads its tail segments (segmentedRegionTail)
 src/core/persistence/page-append.ts	splicedPageFile	call:serializePageToMarkdown	NONE	serializes the frontmatter head with an empty body; the body streams from the segments
+src/core/persistence/page-append.ts	splicedPageFile	field	NONE	#12500: scan.timeline is the scanned file's region offsets (body-scan.ts); no page body is read
 src/core/persistence/page-edit.ts	applyPageEdits	call:serializePageToMarkdown	SEGW	within's stored-offset mapping on the materialized snapshot, as pageSegments; a segmented page takes prepareSegmentedEditMutation first
 src/core/persistence/page-edit.ts	applyPageEdits	field	SEGW	within's stored-offset mapping on the materialized snapshot, as pageSegments; a segmented page takes prepareSegmentedEditMutation first
 src/core/persistence/page-edit.ts	applyPageSectionEdit	field	SEGW	inline section edit on materialized snapshot; segmented pages take prepareSegmentedEditMutation -> locateSegmentedSectionEdit first
@@ -621,6 +622,7 @@ src/core/persistence/reconcile-prepare.ts	prepareReconcileResult	call:serializeP
 src/core/persistence/reconcile-prepare.ts	prepareReconcileResult	field	INLINE	
 src/core/persistence/reconcile-state.ts	readReconcileState	sql	INLINE	
 src/core/persistence/reconcile.ts	runReconcilePreview	call:serializePageToMarkdown	SEGW	
+src/core/persistence/rendered-body.ts	holdsRenderedBody	field	NONE	#12500: the body fields of a parsed frontmatter head, empty; the stored body streams from the segments through segmentedExportMarkdown
 src/core/persistence/segmented-apply.ts	demoteSegmentedPage	sql	INLINE	demotion: the row turns inline with an empty body that the inline write in the same transaction fills
 src/core/persistence/segmented-apply.ts	materializedSnapshot	field	INLINE	the body materializedPage read back within PAGE_MAX_BYTES (a page over the ceiling comes back unchanged and is never read), overlaid with the snapshot withdrawals as readPageSnapshot overlays an inline body
 src/core/persistence/segmented-apply.ts	stageSegmentedImport	field	INLINE	input.page is the parsed incoming write (strings within PAGE_MAX_BYTES), never a stored segmented row

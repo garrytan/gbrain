@@ -10,10 +10,9 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync }
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
-import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { performSync } from '../src/commands/sync.ts';
 import { runSources } from '../src/commands/sources.ts';
-import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -34,11 +33,7 @@ for (const backend of testBackends()) {
       mkdirSync(join(repo, 'notes'));
       write('plan', 'Committed plan.'); write('contacts', 'Committed contacts.');
       git('add', '-A'); git('commit', '-qm', 'notes');
-      if (backend === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(requirePostgresTestDatabase()));
-      else {
-        const lite = new PGLiteEngine(); await lite.connect({}); await lite.initSchema();
-        engine = lite; close = () => lite.disconnect();
-      }
+      ({ engine, close } = await isolatedSharedSkillsEngine(backend === 'postgres' ? requirePostgresTestDatabase() : undefined));
       await runSources(engine, ['add', 'notes', '--no-federated']);
     }, 120_000);
     afterEach(async () => { await close(); rmSync(repo, { recursive: true, force: true }); });

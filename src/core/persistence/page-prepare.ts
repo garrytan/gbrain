@@ -72,12 +72,11 @@ import { ledgerApplies, type BodyLedger } from '../page-body/segment-ledger.ts';
 import { inferredHeadPrefix } from '../page-body/streamed-import.ts';
 import { fenceTooLargeError } from '../page-body/read-range.ts';
 import { FRONTMATTER_HEAD_MAX_BYTES } from '../page-body/limits.ts';
-import { TIMELINE_SEPARATOR } from '../page-window/document.ts';
 import { occurrencesWithoutChunks, readSegmentedBody } from '../page-body/ingest.ts';
 import { ContentHashStream } from '../page-body/content-hash-stream.ts';
 import { buildSegmentedProjection, hasStaleChunks } from '../page-body/projection.ts';
 import { segmentedExportMarkdown } from '../export-snapshot.ts';
-import { EMPTY_TIMELINE_SENTINEL } from '../streamed-timeline-sentinel.ts';
+import { holdsRenderedBody } from './rendered-body.ts';
 import { loadImportSanityConfig } from '../import-screen.ts';
 import { DEFAULT_WRITE_GATE_CONFIG, writeGateApplies } from '../write-gate.ts';
 import { materializeTimeline, prepareCanonicalProjections, type TimelineRowsRemoved } from './canonical-projections.ts';
@@ -166,7 +165,7 @@ async function assertLabelGuardUnchanged(tx: BrainEngine, row: WriteRequest, tru
  * never carries `type`/`title`/`tags`/`slug` into the frontmatter object, so a stored copy of one (#6454: older
  * imports kept them) is compared through `comparableFrontmatter` on both sides, never as drift.
  */
-function canonical(page: Pick<Page, 'type' | 'title' | 'compiled_truth' | 'timeline' | 'frontmatter'>, tags: string[]) {
+export function canonical(page: Pick<Page, 'type' | 'title' | 'compiled_truth' | 'timeline' | 'frontmatter'>, tags: string[]) {
   return { type: page.type, title: page.title.trim(), compiled_truth: page.compiled_truth, timeline: page.timeline ?? '',
     frontmatter: comparableFrontmatter(page.frontmatter), tags: [...new Set(tags)].sort() };
 }
@@ -304,9 +303,7 @@ export async function fileSnapshotDifference(engine: BrainEngine, slug: string, 
     return expected.map(page => canonicalDifference(actual, page)).reduce((closer, keys) => keys.length < closer.length ? keys : closer);
   };
   const raw = await difference(bytes, false);
-  if (!raw.length) return raw;
-  if (isSegmentedPage(snapshot.page) && !strippedRows?.length
-    && await holdsRenderedBody(engine, slug, Buffer.from(bytes, 'utf8'), snapshot, snapshotLedger(snapshot), activePack)) return [];
+  if (!raw.length || (!strippedRows?.length && await holdsRenderedBody(engine, slug, Buffer.from(bytes, 'utf8'), snapshot, activePack))) return [];
   const reading = readCanonicalAsImported(bytes, typeof sourcePath === 'string' ? sourcePath : await sourcePath());
   if (!reading.inferred) return raw;
   const inferred = await difference(reading.content, true);
@@ -421,7 +418,7 @@ export async function protectedLocalEdit(engine: BrainEngine, slug: string, file
     && (POLICY_KEYS.has(key) || protectedReconcileKey(key) || SPLICE_REFUSED_KEYS.has(key) || key === 'slug'));
 }
 /** The type a file's parse compares with (`fileMatchesSnapshot`), after aligning the parse with what its import over `page` stores. */
-function importedFileType(parsed: ParsedMarkdown, page: Pick<Page, 'type' | 'frontmatter'>, inferred: boolean): Page['type'] {
+export function importedFileType(parsed: ParsedMarkdown, page: Pick<Page, 'type' | 'frontmatter'>, inferred: boolean): Page['type'] {
   // #5521 parity for subtype (#5928): a pack rule is not part of the file's bytes, so a file
   // without an explicit `subtype:` keeps the stored subtype (or none); the import still stamps it.
   delete parsed.inferredSubtype;
@@ -473,48 +470,12 @@ export async function segmentedFileMatches(engine: BrainEngine, slug: string, by
     return same(fileDigests, stored);
   };
   const raw = await matches({ prefix: new Uint8Array(0), skip: 0 }, false);
-  if (raw === true) return true;
+  if (raw === true || (raw !== 'invalid_utf8' && !strippedRows?.length && await holdsRenderedBody(engine, slug, bytes, snapshot, activePack, between))) return true;
   if (raw === 'invalid_utf8') return false;
-  if (!strippedRows?.length && await holdsRenderedBody(engine, slug, bytes, snapshot, ledger, activePack, between)) return true;
   const bom = bytes.subarray(0, 3);
   const skip = bom[0] === 0xef && bom[1] === 0xbb && bom[2] === 0xbf ? 3 : 0;
   const prefix = await inferredHeadPrefix(bytes.subarray(skip, skip + FRONTMATTER_HEAD_MAX_BYTES), await sourcePath());
   return !!prefix?.length && await matches({ prefix, skip }, true) === true;
-}
-/**
- * #12500: whether the file is a frontmatter block equal to the page's followed by exactly the bytes gbrain renders for its
- * stored body. Such a file holds the page, not a local edit, even when its parse differs from the stored text: a splice
- * before that fix, or one over the whole-body ceiling, can store text that does not parse back from its own file.
- */
-async function holdsRenderedBody(engine: BrainEngine, slug: string, bytes: ByteSource, snapshot: PageSnapshot, ledger: BodyLedger,
-  activePack?: ParseOpts['activePack'], between?: () => Promise<void>): Promise<boolean> {
-  const block = Buffer.from(bytes.subarray(0, Math.min(bytes.length, FRONTMATTER_HEAD_MAX_BYTES)));
-  const close = block.indexOf('\n---\n\n');
-  if (close < 0) return false;
-  const at = close + '\n---\n\n'.length;
-  // The block alone holds no body text, and its fields are the page's.
-  const { compiled_truth, timeline, ...parsed } = parseMarkdown(block.subarray(0, at).toString('utf8'), slug, { activePack });
-  if (compiled_truth || timeline) return false;
-  const own = { ...parsed, compiled_truth: '', timeline: '' };
-  const type = importedFileType(own, snapshot.page, false);
-  if (digest(canonical({ ...own, frontmatter: withoutSafetyAssessments(own.frontmatter), type }, own.tags))
-    !== digest(canonical({ ...withoutBody(snapshot.page), frontmatter: withoutSafetyAssessments(snapshot.page.frontmatter ?? {}), compiled_truth: '', timeline: '' }, snapshot.tags))) return false;
-  const added = bytes.length - at - pageBodyBytes(snapshot.page) - 1;
-  const readings: BodyLedger[] = [0, Buffer.byteLength(TIMELINE_SEPARATOR), Buffer.byteLength(EMPTY_TIMELINE_SENTINEL)].includes(added) ? [{ withdrawals: [] }] : [];
-  if (ledgerApplies(ledger)) readings.push(ledger);
-  // Compared piece by piece, so an edited file stops the stored body's read at its first difference.
-  const renders = async (reading: BodyLedger) => {
-    let from = at;
-    for await (const piece of segmentedExportMarkdown(engine, snapshot.page, reading, '')) {
-      const part = typeof piece === 'string' ? Buffer.from(piece, 'utf8') : piece;
-      if (from + part.length > bytes.length || Buffer.compare(bytes.subarray(from, from + part.length), part) !== 0) return false;
-      from += part.length;
-      await between?.();
-    }
-    return from === bytes.length;
-  };
-  for (const reading of readings) if (await renders(reading)) return true;
-  return false;
 }
 export async function prepareFileTarget(engine: BrainEngine, row: Pick<WriteRequest, 'source_id' | 'worktree_id' | 'slug'> & Partial<Pick<WriteRequest, 'sequence' | 'source_incarnation' | 'intent'>> & { id?: string | number; operation?: string }, snapshot: PageSnapshot | null,
   content: string | Uint8Array | StreamedFileContent | null, hostId?: string, options: { allowMissing?: boolean; deleting?: boolean; capture?: { path: string; hash: string }; activePack?: ParseOpts['activePack']; remote?: boolean;

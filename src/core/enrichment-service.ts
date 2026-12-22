@@ -237,7 +237,7 @@ async function planEntity(
     const target = await engine.resolveSlugWithAlias(at, sourceId);
     const moved = target === at ? null : await engine.getPage(target, { sourceId });
     if (moved) return { slug: target, page: moved };
-    return { slug: at, page: unaliased ? null : await engine.getPage(at) };
+    return { slug: at, page: unaliased ? null : await engine.getPage(at, scope) };
   };
   const candidate = await pageAt(candidateSlug);
   let slug = candidate.slug;
