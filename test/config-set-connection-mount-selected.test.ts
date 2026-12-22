@@ -30,7 +30,7 @@ function setup() {
 
 async function gbrain(home: string, args: string[], opts: { cwd?: string; env?: Record<string, string> } = {}) {
   const proc = Bun.spawn(['bun', 'run', CLI, ...args], {
-    env: { PATH: process.env.PATH, HOME: home, GBRAIN_HOME: home, ...opts.env },
+    env: { PATH: process.env.PATH, HOME: home, GBRAIN_HOME: home, GBRAIN_SKIP_STARTUP_HOOKS: '1', ...opts.env },
     cwd: opts.cwd ?? home, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe',
   });
   const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);

@@ -122,7 +122,7 @@ export function initialStatusState(fallback: StatusReason): StatusModeState {
   if (probed) return { ...probed, recovered: false };
   return { reason: fallback, config_path: configPath(), recovered: false, checked_at: Date.now(),
     ...(fallback === 'lock_held' ? { brain_path: brainPathFor(safeLoadConfig()), lock_owner: { transport: 'unknown' as const, serve: false } } : {}),
-    ...(fallback === 'brain_unopenable' ? { brain_path: brainPathFor(safeLoadConfig()) } : {}) };
+    ...(fallback === 'brain_unopenable' || fallback === 'missing_brain' ? { brain_path: brainPathFor(safeLoadConfig()) } : {}) };
 }
 
 /**

@@ -8,6 +8,8 @@ import { afterAll, beforeAll, describe, expect, test as testRaw } from 'bun:test
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { statusReasonForError } from '../src/commands/serve-status.ts';
+import { opError } from '../src/core/ops/contract.ts';
 import { guardDatastoreOpen } from '../src/commands/doctor/missing-brain.ts';
 import { setProcessPgliteCreateGuard } from '../src/core/pglite-create-guard.ts';
 import { acquireLock, releaseLock } from '../src/core/pglite-lock.ts';
@@ -193,6 +195,61 @@ describe('#12353 a missing brain the config or this home alone cannot point at',
         renameSync(away, store);
       }
     });
+  });
+});
+
+describe('#12353 the first run after an upgrade, when this home has no record of the brain yet', () => {
+  /** A database-only brain: no managed-root record, and its owner marker sits on the drive beside it. */
+  async function upgradedHome() {
+    const h = newRoot();
+    const mountPoint = join(h, 'drive'), path = join(mountPoint, 'brain.pglite'), unmounted = join(h, 'unmounted');
+    const run = (args: string[]) => runCli(args, { home: h, cwd: h, timeoutMs: 120_000 });
+    const init = await run(['init', '--pglite', '--no-embedding', '--db-only', '--path', path]);
+    expect(init.exitCode, init.stderr).toBe(0);
+    rmSync(join(h, '.gbrain', 'opened-datastores'), { recursive: true, force: true });
+    return { h, mountPoint, path, unmounted, run };
+  }
+
+  test('apply-migrations refuses before its own lock would recreate the drive folder', async () => {
+    const { mountPoint, unmounted, run } = await upgradedHome();
+    renameSync(mountPoint, unmounted);
+    const r = await run(['apply-migrations', '--force-schema', '--json']);
+    expect(r.exitCode, r.stdout + r.stderr).not.toBe(0);
+    expect(r.stdout + r.stderr).toContain('brain_missing');
+    expect(existsSync(mountPoint)).toBe(false);
+  });
+
+  test('a brain seen before the wait for its lock is not rebuilt when the whole drive goes during it', async () => {
+    const { h, mountPoint, path, unmounted } = await upgradedHome();
+    await withEnv({ HOME: h, GBRAIN_HOME: h }, async () => {
+      const holder = await acquireLock(path);
+      setProcessPgliteCreateGuard(async (dir, locked) => guardDatastoreOpen(dir, 'put', locked));
+      try {
+        const waiter = acquireLock(path, { timeoutMs: 20_000 });
+        renameSync(mountPoint, unmounted);
+        await releaseLock(holder);
+        const refusal = await waiter.then(async (lock) => { await releaseLock(lock); return null; }, (e: unknown) => e);
+        expect(refusal).toMatchObject({ code: 'brain_missing' });
+        expect(existsSync(path)).toBe(false);
+      } finally { setProcessPgliteCreateGuard(null); }
+    });
+  });
+
+  test('init --prefer-postgres falling back to PGLite leaves the same record as init --pglite', async () => {
+    const h = newRoot();
+    const mountPoint = join(h, 'drive'), path = join(mountPoint, 'brain.pglite');
+    const run = (args: string[]) => runCli(args, { home: h, cwd: h, timeoutMs: 120_000, env: { SUPABASE_ACCESS_TOKEN: undefined } });
+    const init = await run(['init', '--prefer-postgres', '--no-embedding', '--db-only', '--path', path]);
+    expect(init.exitCode, init.stderr).toBe(0);
+    renameSync(mountPoint, join(h, 'unmounted'));
+    mkdirSync(mountPoint);
+    const r = await run(['stats']);
+    expect(r.stdout + r.stderr).toContain('brain_missing');
+    expect(readdirSync(mountPoint)).toEqual([]);
+  });
+
+  test('serve answers in status-only mode for a brain the open refuses, as it does for one its own probe misses', async () => {
+    expect(statusReasonForError(opError('brain_missing', 'gone', 'mount it'))).toBe('missing_brain');
   });
 });
 

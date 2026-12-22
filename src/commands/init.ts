@@ -215,8 +215,7 @@ async function runInitBranches(args: string[]) {
 
     // A configured PGLite brain keeps its database_path unless --path names another: --pglite names the engine, not a new brain (#12346).
     const pglitePath = customPath ?? keptPglitePath ?? (kept ?? keptEngineConfig(fileState, !isPGLite, ['pglite']))?.database_path ?? null;
-    await admitPgliteInitPath(pglitePath, isPGLite || customPath !== null, jsonOutput);
-    return initPGLite({ jsonOutput, apiKey, customPath: pglitePath, aiOpts, schemaPack, skipEmbedCheck, content });
+    return initPGLite({ jsonOutput, apiKey, customPath: pglitePath, asked: isPGLite || customPath !== null, aiOpts, schemaPack, skipEmbedCheck, content });
   }
 
   // Supabase/Postgres mode
@@ -1099,7 +1098,7 @@ async function assertInitEmbeddingIdentity(engine: BrainEngine, model: string | 
 export async function initPGLite(opts: {
   jsonOutput: boolean;
   apiKey: string | null;
-  customPath: string | null;
+  customPath: string | null; asked?: boolean; // asked: the caller named PGLite or a path, so a missing brain may be rebuilt there
   aiOpts?: ResolvedAIOptions;
   /** v0.42 (T17): schema pack to default. Stored as config.schema_pack
    *  so loadActivePack's homeConfig tier resolves it. */
@@ -1109,6 +1108,7 @@ export async function initPGLite(opts: {
   content?: SharedContentOptions;
 }) {
   const dbPath = prepareInitPglitePath(opts.customPath || gbrainPath('brain.pglite'), opts.jsonOutput)!;
+  await admitPgliteInitPath(dbPath, opts.asked === true, opts.jsonOutput);
   console.log(`Setting up local brain with PGLite (no server needed)...`);
 
   // v0.37.10.0 T6 (D11): preflight schema dim BEFORE any DB write or schema

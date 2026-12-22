@@ -26,7 +26,7 @@ function setup(config: (home: string) => Record<string, unknown>) {
 
 async function gbrain(home: string, args: string[], stdin?: string, env: Record<string, string> = {}) {
   const proc = Bun.spawn(['bun', 'run', CLI, ...args], {
-    env: { PATH: process.env.PATH, HOME: home, GBRAIN_HOME: home, ...env },
+    env: { PATH: process.env.PATH, HOME: home, GBRAIN_HOME: home, GBRAIN_SKIP_STARTUP_HOOKS: '1', ...env },
     cwd: join(home, 'cwd'), stdin: stdin === undefined ? 'ignore' : new Blob([stdin]), stdout: 'pipe', stderr: 'pipe',
   });
   const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);

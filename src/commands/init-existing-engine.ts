@@ -6,9 +6,8 @@
  */
 import { dirname } from 'node:path';
 import { exitCliError } from '../cli/cli-error.ts';
-import { configPath, gbrainPath, isThinClient, type GBrainConfig } from '../core/config.ts';
+import { configPath, isThinClient, type GBrainConfig } from '../core/config.ts';
 import { OperationError } from '../core/ops/contract.ts';
-import { inspectPgliteDatabasePath } from '../core/pglite-path-inspect.ts';
 import { pgliteLockDirFor } from '../core/pglite-lock.ts';
 import type { readInitConfigState } from '../core/agent-install/init-state.ts';
 import { setInitJsonResult } from './init-json.ts';
@@ -41,10 +40,8 @@ export function reportKeptRustBrain(config: GBrainConfig, jsonOutput: boolean): 
  * #12353: the configured PGLite brain is not at its path (a moved folder, an unmounted drive). `--pglite` or `--path`
  * asks for a brain there, so init builds a new one and says so; a plain re-run asks for nothing and is refused.
  */
-export async function admitPgliteInitPath(path: string | null, explicit: boolean, jsonOutput: boolean): Promise<void> {
+export async function admitPgliteInitPath(dir: string, explicit: boolean, jsonOutput: boolean): Promise<void> {
   const { consentToCreateDatastore, isConfiguredBrain, refuseRecreatingBrain } = await import('./doctor/missing-brain.ts');
-  if (path !== null && inspectPgliteDatabasePath(path)) return; // init refuses an unusable path itself, right after this
-  const dir = path?.trim() ?? gbrainPath('brain.pglite');
   const canonical = dirname(pgliteLockDirFor(dir));
   try {
     refuseRecreatingBrain(canonical, 'init', true);

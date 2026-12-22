@@ -22,12 +22,14 @@
  */
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
+import { dirname } from 'node:path';
 import type { GBrainConfig } from './config.ts';
 import { toEngineConfig } from './config.ts';
 import { createEngine } from './engine-factory.ts';
 import type { BrainEngine } from './engine.ts';
 import { inspectLock, tryAcquireDbLock } from './db-lock.ts';
-import { getPgliteMigrationLockPath } from './pglite-lock.ts';
+import { runProcessPgliteCreateGuard } from './pglite-create-guard.ts';
+import { getPgliteMigrationLockPath, pgliteLockDirFor } from './pglite-lock.ts';
 import { tryAcquireNativeLock } from './persistence/native-lock.ts';
 
 export const MIGRATION_ORCHESTRATION_LOCK_ID = 'gbrain-apply-migrations';
@@ -112,6 +114,8 @@ function isMissingLockSchema(error: unknown): boolean {
 
 async function acquirePglite(dataDir: string): Promise<MigrationOrchestrationLock> {
   const lockPath = getPgliteMigrationLockPath(dataDir);
+  // The lock below creates the datastore's parent folder, which would make an absent drive look like a first use (#12353).
+  await runProcessPgliteCreateGuard(dirname(pgliteLockDirFor(dataDir)), false);
   const native = await tryAcquireNativeLock(lockPath);
   if (!native) throw new MigrationsRunningError(readPgliteHolder(lockPath) ?? { host: null, pid: null });
   writeFileSync(metadataPath(lockPath), JSON.stringify({ pid: process.pid, host: hostname(), acquired_at: new Date().toISOString() }), { mode: 0o600 });
