@@ -63,7 +63,7 @@ import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { parseTranscriptMaxBytes, validateTranscriptMaxBytes } from './byte-cap.ts';
 import { isCodexGuardianIncluded } from './codex.ts';
 import { createHermesSnapshotPool, type HermesSnapshotPool } from './hermes-snapshot.ts';
-import { mergeMessageVoiceMetadata, transcriptFullId, type ParsedSession, type TranscriptFormat, type TranscriptMessage } from './types.ts';
+import { mergeMessageVoiceMetadata, transcriptFullId, unclearRemovalsNote, type ParsedSession, type TranscriptFormat, type TranscriptMessage } from './types.ts';
 import { archiveMessageId, daySignature } from './archive-message-id.ts';
 import { settleAcceptedDays } from './archive-receipt.ts';
 import { daysMissingTurns, pinLedgerDays } from './archive-day-pins.ts';
@@ -71,7 +71,7 @@ import { collectDayVoiceLinks, upsertPageVoiceRefLinks, type VoiceRefLinkInput }
 import { loadImportRedactionPatterns, PAGE_CEILING_FILL, redactSession, type RedactedSession, type RenderedPart, type SpeakerOwnerStamp } from './render.ts';
 import { deleteStaleTranscriptPart, submitTranscriptPart, transcriptPageCeiling } from './ingest.ts';
 import {
-  addDays, assertTimeZone, localDay, renderArchiveDay, renderDayIndex, sliceSessionByDay, conversationHash8,
+  addDays, assertTimeZone, keepSavedDay, localDay, renderArchiveDay, renderDayIndex, sliceSessionByDay, conversationHash8,
   type ArchiveChannel, type DayIndexEntry,
 } from './archive-day.ts';
 
@@ -956,6 +956,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
   };
 
   let queued = 0;
+  const unclear = new Set<string>();
   const processRound = async (allowed: Set<string> | null) => { for (const { entry, hash, days } of items) {
     if (queued && pastDeadline()) break;
     const todo = [...(allowed ? days.filter(d => allowed!.has(d)) : days)].sort().reverse();
@@ -989,20 +990,22 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
     }
     const readableBy = await readersFor(engine, privacy, conv, groups);
     const slices = new Map(sliceSessionByDay(redacted.session.messages, tz.timezone).map(s => [s.day, s]));
+    if ((conv.session.meta.raw as { unclear_removals?: number } | undefined)?.unclear_removals) unclear.add(hash);
     const raw = conv.session.messages.length === redacted.session.messages.length ? conv.session.messages : redacted.session.messages;
     for (const outcome of outcomes) {
       const slice = slices.get(outcome.day);
       if (!slice) { Object.assign(outcome, { status: 'error', code: 'archive_day_missing', message: 'the redacted session has no messages on this day' }); continue; }
       const complete = outcome.day < today;
-      const ids = [...new Set(slice.indexes.map(i => archiveMessageId(raw[i]!)))];
+      const own = [...new Set(slice.indexes.map(i => archiveMessageId(raw[i]!)))];
       const voiceLinks = collectDayVoiceLinks(raw, slice.indexes, archiveMessageId);
       const lastTs = slice.messages[slice.messages.length - 1]?.timestamp;
       const quiet = quietMs === 0 || (!!lastTs && now.getTime() - Date.parse(lastTs) >= quietMs);
       const hold: DayWrite['hold'] = opts.mode === 'backfill' ? 'backfill' : (embedLive || complete || quiet ? 'release' : 'open');
-      const dayInput = {
+      const { before, input: dayInput, ids, times, parts: partsNow, state } = await keepSavedDay(engine, prior(outcome.day), {
         harness: conv.harness, conversationKey: conv.conversationKey, ...(conv.scopeKey ? { scopeKey: conv.scopeKey } : {}), channel: conv.channel, day: outcome.day, timezone: tz.timezone,
         redacted, slice, complete, partTargetBytes: pageCeiling, readableBy, owner: (ownerStamp ?? undefined) as SpeakerOwnerStamp | undefined, ...(patterns.length ? { redactionPatterns: patterns } : {}),
-      };
+      }, conv.session, own, redact);
+      if (state === 'waiting') { outcome.status = 'accepted'; continue; }
       let rendered = renderArchiveDay(dayInput);
       let contentHash = sha256(rendered.parts.map(p => p.content).join('\u0000'));
       Object.assign(outcome, {
@@ -1010,30 +1013,26 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
         redactions: Object.values((rendered.parts[0]!.frontmatter.transcript_archive as { redactions: Record<string, number> }).redactions).reduce((a, b) => a + b, 0),
         ...(readableBy ? { readable_by: readableBy } : {}),
       });
-      const before = prior(outcome.day);
       const justPublished = settled.has(entry.harness + '.' + hash + '.' + outcome.day);
       const voiceTurns = buildArchiveVoiceTurns(raw, slice.indexes, voiceLinks, before?.hash && !justPublished ? before.ids : undefined);
       // GST-3216: a day archived before speaker_owner existed gets the marker only on a write it needs anyway; adding
       // it alone would rewrite every archived day of a session that is read again (`gbrain identity backfill` covers
       // stored Google and iMessage connector pages, not archived transcript days).
       ({ rendered, contentHash } = maybeKeepPlainArchiveDay(before?.hash, dayInput, rendered, contentHash));
-      const parsed = conv.harness === 'gemini-cli' ? conv.session.meta.raw as { partial_copy?: unknown } | undefined : undefined;
-      const lost = before?.ids ? before.ids.some(id => !ids.includes(id) && !conv.session.filteredMessageIds?.includes(id)) : (before?.messages ?? 0) > rendered.messages;
-      const written = before?.hash ?? before?.pending?.hash;
-      const keep = lost || (parsed?.partial_copy === true && written !== contentHash);
-      // After a refused write any earlier version, or part of the new one, may be stored: that page is not replaced by a shorter one either.
-      if (keep && (before?.hash || (before?.slug && !before.pending && await pageExists(engine, sourceId, before.slug)))) {
-        if (!dryRun && (justPublished || !before.hash)) await writeLedger(engine, before.hash ? before : { ...before, hash: 'unknown', source: undefined });
+      const olderCopy = (conv.session.meta.raw as { partial_copy?: unknown } | undefined)?.partial_copy === true && !!before?.hash && before.hash !== contentHash;
+      if (state === 'kept' || olderCopy) {
+        if (!dryRun && (justPublished || before !== prior(outcome.day))) await writeLedger(engine, before!);
         outcome.status = 'kept';
         outcome.message = 'the source no longer holds every message the archive wrote for this day (a reset or compaction); the archived page is kept';
         continue;
       }
       if (dryRun) { outcome.status = 'planned'; continue; }
-      if (before?.pending && (keep || written === contentHash)) { outcome.status = 'accepted'; continue; }
+      if (before?.pending && (before.hash ?? before.pending.hash) === contentHash) { outcome.status = 'accepted'; continue; }
       if (before?.hash === contentHash && !before.held && await pageExists(engine, sourceId, rendered.baseSlug)) {
         if (voiceLinks.length > 0) await upsertPageVoiceRefLinks(engine, { sourceId, slug: rendered.baseSlug, links: voiceLinks });
         outcome.status = 'unchanged';
-        if (justPublished || before.redaction !== redactionVersion) await writeLedger(engine, { ...before, redaction: redactionVersion });
+        const moved = ids.some(id => !before.ids?.includes(id)); // the same page from a log that was shortened
+        if (justPublished || moved || before.redaction !== redactionVersion) await writeLedger(engine, { ...before, ...(moved ? { ids, ...(times ? { times } : {}), source: daySignature(own) } : {}), redaction: redactionVersion });
         if (hold === 'release') await releaseOpenDayHold(engine, sourceId, rendered.parts.map(p => p.slug));
         if (justPublished && voiceLinks.length > 0 && opts.mode === 'run' && !privacy.shared && !(context?.config && isThinClient(context.config))) {
           await (await import('../episodes/live-hooks.ts')).emitLiveArchiveVoiceEpisodesBestEffort({ engine, remote: context ? context.remote : false, brainId: context?.brainId, mode: opts.mode, dryRun, shared: privacy.shared, sourceId, slug: rendered.baseSlug, harness: conv.harness, voiceTurns });
@@ -1052,9 +1051,9 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
         harness: conv.harness,
         ...(redacted.session.meta.raw ? { raw: redacted.session.meta.raw } : {}),
         ...(voiceLinks.length > 0 ? { voiceLinks, voiceTurns } : {}),
-        ledger: { source_id: sourceId, harness: conv.harness, conversation_key_hash: hash, day: outcome.day, hash: contentHash, complete, slug: rendered.baseSlug, parts: rendered.parts.length, messages: rendered.messages, ids, ...(raw[0]?.position !== undefined ? { times: slice.indexes.map(i => raw[i]!.timestamp) } : {}), source: daySignature(ids), redaction: redactionVersion },
+        ledger: { source_id: sourceId, harness: conv.harness, conversation_key_hash: hash, day: outcome.day, hash: contentHash, complete, slug: rendered.baseSlug, parts: rendered.parts.length, messages: rendered.messages, ids, ...(times ? { times } : {}), source: daySignature(own), redaction: redactionVersion },
         hold,
-        staleSlugs: renamed.length ? renamed : Array.from({ length: Math.max(0, (lost ? 0 : before?.parts ?? 0) - rendered.parts.length) }, (_, i) => rendered.baseSlug + '-p' + (rendered.parts.length + i + 1)),
+        staleSlugs: renamed.length ? renamed : Array.from({ length: Math.max(0, partsNow - rendered.parts.length) }, (_, i) => rendered.baseSlug + '-p' + (rendered.parts.length + i + 1)),
       });
       batchBytes += rendered.parts.reduce((n, p) => n + p.content.length, 0);
       queued++;
@@ -1078,6 +1077,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
     }
     result.deferred_days = ordered.slice(next).sort();
   }
+  if (unclear.size) result.info.push(unclearRemovalsNote(unclear.size));
   } finally {
     snapshotPool.close();
   }

@@ -17,9 +17,13 @@
 
 import { createHash } from 'node:crypto';
 import { slugifySegment } from '../sync.ts';
-import type { TranscriptFormat, TranscriptMessage } from './types.ts';
+import type { BrainEngine } from '../engine.ts';
+import { daySignature } from './archive-message-id.ts';
+import type { ArchiveLedgerEntry } from './archive.ts';
+import type { ParsedSession, TranscriptFormat, TranscriptMessage } from './types.ts';
 import { transcriptFullId, transcriptSlugId } from './types.ts';
 import { renderPartContent, renderSessionParts, type ImportRedactionPattern, type RedactedSession, type RenderedPart, type SpeakerOwnerStamp } from './render.ts';
+import { keepSavedTurns, readSavedTurns } from './saved-turns.ts';
 import { SPEAKER_OWNER_KEY } from '../identity/speaker-owner.ts';
 import { TRANSCRIPT_LANE_SCAN_OPTS, redactFindings, type EchoDictionary } from '../secret-scan.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
@@ -207,6 +211,53 @@ export function renderArchiveDay(input: ArchiveDayInput): ArchiveDayRender {
     return { ...part, slug, frontmatterId, frontmatter, content: renderPartContent(frontmatter, part.body) };
   });
   return { baseSlug, parts, messages: slice.messages.length };
+}
+
+export interface SavedDay {
+  before: ArchiveLedgerEntry | undefined;
+  input: ArchiveDayInput;
+  /** The messages the day holds once it is written, and their times when the chat format records none (pinLedgerDays). */
+  ids: string[];
+  times?: string[];
+  /** Part pages the day has now. */
+  parts: number;
+  /** 'waiting': a write of the day is not published yet, so its page is not the newest. 'kept': the chat has nothing its page lacks, or no page of the day is live. */
+  state: 'write' | 'waiting' | 'kept';
+}
+
+/**
+ * The day to write: the chat's messages (`own` their ids), with the turns of the day's page that the chat no longer holds
+ * (saved-turns.ts). The page is read when the ledger names a message or a count the chat falls short of, or has no ids.
+ */
+export async function keepSavedDay(engine: BrainEngine, before: ArchiveLedgerEntry | undefined, input: ArchiveDayInput, session: ParsedSession, own: string[],
+  redact: (session: ParsedSession) => RedactedSession): Promise<SavedDay> {
+  const { messages } = input.slice;
+  const times = session.messages[0]?.position === undefined ? undefined : messages.map(m => m.timestamp);
+  const write: SavedDay = { before, input, ids: own, ...(times ? { times } : {}), parts: before?.parts ?? 0, state: 'write' };
+  if (!before) return write;
+  const filtered = new Set(session.filteredMessageIds);
+  const gone = before.ids?.filter(id => !own.includes(id) && !filtered.has(id)) ?? [];
+  const fewer = (before.messages ?? 0) > messages.length;
+  const lost = before.ids ? gone.length > 0 : fewer;
+  // An older copy of a session can hold a turn that was taken back since: it adds nothing to a page that is there.
+  const partial = (session.meta.raw as { partial_copy?: unknown } | undefined)?.partial_copy === true;
+  if (!lost && !fewer && before.ids && (before.hash || (before.pending && !partial))) return write;
+  if (before.pending) return { ...write, state: 'waiting' };
+  if (partial && before.hash) return { ...write, state: 'kept' };
+  const saved = before.slug ? await readSavedTurns(engine, before.source_id, before.slug, archiveDayId(input.harness, input.conversationKey, input.day, 1).slice(0, -1)) : null;
+  if (!saved) return { ...write, state: lost && before.hash ? 'kept' : 'write' };
+  if (partial) return { ...write, state: 'kept', before: { ...before, hash: 'unknown', messages: saved.turns.length, source: undefined } };
+  const merged = keepSavedTurns(saved, session, input.redacted, redact, input.slice.indexes);
+  const parts = Math.max(write.parts, saved.parts);
+  if (!merged) return { ...write, parts };
+  const known = (ids: string[]) => ({ ids: [...ids, ...own.filter(id => !ids.includes(id))], ...(times ? { times: [...ids.map(id => before.times?.[before.ids!.indexOf(id)] ?? times[0]!), ...times.filter((_, i) => !ids.includes(own[i]!))] } : {}) });
+  if (!merged.added && !merged.removed) {
+    if (before.hash && own.every(id => before.ids?.includes(id))) return { ...write, state: 'kept' };
+    // After a refused write the ledger names messages that may never have been saved, so a log that holds others than `source` is read again (daysMissingTurns).
+    return { ...write, state: 'kept', before: { ...before, ...known(before.ids ?? []), ...(before.hash ? {} : { hash: 'unknown', messages: saved.turns.length }), source: daySignature(own) } };
+  }
+  const all = merged.redacted.session.messages;
+  return { ...write, ...known(before.hash && before.hash !== 'unknown' && merged.kept ? gone : []), parts, input: { ...input, redacted: merged.redacted, slice: { day: input.day, messages: all, indexes: all.map((_, i) => i) } } };
 }
 
 export interface DayIndexEntry { slug: string; harness: string; messages: number }

@@ -183,48 +183,49 @@ for (const backend of testBackends()) describe(`[${backend}] conversation archiv
     expect((await readArchiveLedger(engine, 'conversations'))[0]).toMatchObject({ messages: 4, times: ['2026-11-10T10:00:00.000Z', '2026-11-10T11:00:00.000Z', '2026-11-10T13:30:00.000Z', '2026-11-10T13:30:00.000Z'] });
   }, 120_000);
 
-  test('a day an earlier release archived is kept when the log now holds fewer messages', async () => {
+  test('a day an earlier release archived keeps its turns when the log now holds fewer messages', async () => {
     writeFileSync(log, SYSTEM + user('first question') + assistant('first answer') + user('second question'));
     summary('2026-11-10T10:00:00Z', '2026-11-10T11:00:00Z');
     await run('2026-11-10T12:00:00Z');
     await asEarlierRelease([['user', '2026-11-10T10:00:00.000Z', 'first question'], ['assistant', '2026-11-10T10:00:00.000Z', 'first answer'], ['user', '2026-11-10T11:00:00.000Z', 'second question']]);
     writeFileSync(log, SYSTEM + user('after a reset'));
     touch('2026-11-10T13:00:00Z');
-    expect(await statuses('2026-11-10T14:00:00Z')).toEqual([['2026-11-10', 'kept', 1]]);
-    expect(await page('2026-11-10')).toContain('second question');
+    expect(await statuses('2026-11-10T14:00:00Z')).toEqual([['2026-11-10', 'written', 4]]);
+    expect(await turns()).toEqual(['after a reset', 'first answer', 'first question', 'second question']);
+    expect(await statuses('2026-11-10T15:00:00Z')).toEqual([['2026-11-10', 'kept', 1]]);
   }, 120_000);
 
-  test('a day an earlier release archived is kept when the log was reset and grew to as many messages', async () => {
+  test('a day an earlier release archived keeps its turns when the log was reset and grew to as many messages', async () => {
     writeFileSync(log, SYSTEM + user('first question') + assistant('first answer'));
     summary('2026-11-10T10:00:00Z', '2026-11-10T11:00:00Z');
     await run('2026-11-10T12:00:00Z');
     await asEarlierRelease([['user', '2026-11-10T10:00:00.000Z', 'first question'], ['assistant', '2026-11-10T11:00:00.000Z', 'first answer']]);
     writeFileSync(log, SYSTEM + user('a different question') + assistant('a different answer') + user('and more'));
     summary('2026-11-10T10:00:00Z', '2026-11-10T13:00:00Z');
-    expect((await statuses('2026-11-10T14:00:00Z')).map(d => d[1])).toEqual(['kept']);
-    expect(await turns()).toEqual(['first answer', 'first question']);
+    expect((await statuses('2026-11-10T14:00:00Z')).map(d => d[1])).toEqual(['written']);
+    expect(await turns()).toEqual(['a different answer', 'a different question', 'and more', 'first answer', 'first question']);
   }, 120_000);
 
-  test('a log that lost messages keeps the archived page', async () => {
+  test('a log that lost messages keeps the archived turns', async () => {
     writeFileSync(log, SYSTEM + user('first question') + assistant('first answer'));
     summary('2026-11-10T10:00:00Z', '2026-11-10T11:00:00Z');
     await run('2026-11-10T12:00:00Z');
     unlinkSync(log);
     writeFileSync(log, SYSTEM + user('a different start') + assistant('a different answer') + user('and more'));
     touch('2026-11-10T13:00:00Z');
-    expect((await statuses('2026-11-10T14:00:00Z')).map(d => d[1])).toEqual(['kept']);
-    expect(await page('2026-11-10')).toContain('first answer');
+    expect((await statuses('2026-11-10T14:00:00Z')).map(d => d[1])).toEqual(['written']);
+    expect(await turns()).toEqual(['a different answer', 'a different start', 'and more', 'first answer', 'first question']);
   }, 120_000);
 
-  test('a day an earlier release archived is kept when a reset log repeats only the first line of a turn', async () => {
+  test('a day an earlier release archived keeps its turns when a reset log repeats only the first line of a turn', async () => {
     writeFileSync(log, SYSTEM + user('question') + assistant('Notes:\noriginal details'));
     summary('2026-11-10T10:00:00Z', '2026-11-10T11:00:00Z');
     await run('2026-11-10T12:00:00Z');
     await asEarlierRelease([['user', '2026-11-10T10:00:00.000Z', 'question'], ['assistant', '2026-11-10T11:00:00.000Z', 'Notes:\noriginal details']]);
     writeFileSync(log, SYSTEM + user('question') + assistant('Notes:\ndifferent details'));
     summary('2026-11-10T10:00:00Z', '2026-11-10T13:00:00Z');
-    expect((await statuses('2026-11-10T14:00:00Z')).map(d => d[1])).toEqual(['kept']);
-    expect(await page('2026-11-10')).toContain('original details');
+    expect((await statuses('2026-11-10T14:00:00Z')).map(d => d[1])).toEqual(['written']);
+    for (const text of ['original details', 'different details']) expect(await page('2026-11-10')).toContain(text);
   }, 120_000);
 
   test('days an earlier release archived keep a repeated reply on each of them, redacted text included', async () => {
@@ -403,20 +404,20 @@ for (const backend of testBackends()) describe(`[${backend}] conversation archiv
     utimesSync(join(at, 'chat_history.jsonl'), new Date(lastActiveAt), new Date(lastActiveAt));
   };
 
-  test('older days are caught up a few per pass, and a log that was reset asks for no catch-up', async () => {
+  test('older days are caught up a few per pass, and so are the new turns of a log that was reset', async () => {
     await engine.setConfig('transcripts.archive.backfill_days_per_run', '1');
     writeFileSync(log, SYSTEM + user('first question') + assistant('first answer'));
     summary('2026-11-01T10:00:00Z', '2026-11-01T11:00:00Z');
     await pass('2026-11-10T09:00:00Z');
     writeFileSync(log, SYSTEM + user('a different start') + assistant('a different answer') + user('and more'));
     touch('2026-11-10T10:00:00Z');
-    expect((await maintain('2026-11-10T15:30:00Z')).runs.map(r => r.mode)).toEqual(['run']);
+    expect((await maintain('2026-11-10T15:30:00Z')).runs.map(r => [r.mode, r.written])).toEqual([['run', 0], ['backfill', 1]]);
     other(2, '2026-11-03T10:00:00Z', '2026-11-10T11:00:00Z', 'session two');
     other(3, '2026-11-05T10:00:00Z', '2026-11-10T11:00:00Z', 'session three');
     expect((await maintain('2026-11-10T22:00:00Z')).record.backfill).toEqual({ written: 1, deferred: 1, done: false });
     expect((await maintain('2026-11-11T05:00:00Z')).record.backfill).toEqual({ written: 1, deferred: 0, done: true });
     expect((await maintain('2026-11-11T12:00:00Z')).runs.map(r => [r.mode, r.written])).toEqual([['run', 0]]);
-    expect(await turns()).toEqual(['first answer', 'first question', 'session three', 'session three answered', 'session two', 'session two answered']);
+    expect(await turns()).toEqual(['a different answer', 'a different start', 'and more', 'first answer', 'first question', 'session three', 'session three answered', 'session two', 'session two answered']);
   }, 120_000);
 
   test('a session whose older day is held does not stop other days, and is archived once it can be', async () => {
@@ -534,7 +535,10 @@ for (const backend of testBackends()) describe(`[${backend}] conversation archiv
     writeFileSync(log, SYSTEM + user('day one question') + assistant('day one answer') + assistant('day two answer'));
     summary('2026-11-10T10:00:00Z', '2026-11-11T10:00:00Z');
     expect((await backfill('2026-11-11', '2026-11-11', '2026-11-13T12:00:00Z')).written).toBe(1);
-    writeFileSync(log, SYSTEM + user('a different start') + assistant('a different answer') + assistant('a different end'));
+    appendFileSync(log, user('day two question') + assistant('day two last answer'));
+    summary('2026-11-10T10:00:00Z', '2026-11-11T12:00:00Z');
+    expect((await backfill('2026-11-11', '2026-11-11', '2026-11-13T12:00:00Z')).written).toBe(1);
+    writeFileSync(log, SYSTEM + user('a different start') + assistant('day two last answer'));
     touch('2026-11-13T10:00:00Z');
     const result = await backfill('2026-11-10', '2026-11-11', '2026-11-13T12:00:00Z');
     expect(result.days.map(d => [d.day, d.status])).toEqual([['2026-11-11', 'kept'], ['2026-11-10', 'written']]);

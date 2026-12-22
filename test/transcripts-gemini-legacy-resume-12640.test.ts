@@ -89,6 +89,14 @@ for (const backend of testBackends()) describe(`[${backend}] a Gemini CLI sessio
     expect((await bodies()).join('\n')).toContain('Milestone 1 ships next week.');
   }, 120_000);
 
+  test('a .jsonl cut back to its header after the import keeps every saved turn', async () => {
+    writeFileSync(jsonl, line(header) + [...before, ...after].map(line).join(''));
+    await ingest([jsonl, json]);
+    writeFileSync(jsonl, line(header));
+    await ingest([jsonl, json]);
+    for (const m of [...before, ...after]) expect((await bodies())[0]!.split(m.content[0]!.text)).toHaveLength(2);
+  }, 120_000);
+
   test('messages without an id are kept each, and copied once', async () => {
     const bare = [...before, ...after, { ...before[0], content: [{ text: 'yes' }] }, { ...before[0], content: [{ text: 'yes' }] }].map(({ type, content }) => ({ type, content }));
     writeFileSync(json, JSON.stringify({ ...header, messages: bare }));
@@ -210,8 +218,8 @@ for (const backend of testBackends()) describe(`[${backend}] a Gemini CLI sessio
   test('a turn the log patched or took out after it was archived is replaced in the archive', async () => {
     writeFileSync(jsonl, line(header) + [...before, ...after].map(line).join(''));
     await archiveRun();
-    writeFileSync(jsonl, line(header) + [...before, ...after].map(line).join('') + line({ $patch: { id: 'm2', content: [{ text: 'Milestone 1 slipped.' }] } }) + line({ $rewindTo: 'm4' }));
-    expect(timesHeld(await archiveRun(), ['Milestone 1 ships next week.', 'Milestone 1 slipped.', 'Move milestone 1', 'Moved.'])).toEqual([0, 1, 1, 0]);
+    writeFileSync(jsonl, line(header) + [...before, ...after].map(line).join('') + line({ $patch: { id: 'm2', content: [{ text: 'Milestone 1 ships in the week after next.' }] } }) + line({ $rewindTo: 'm4' }));
+    expect(timesHeld(await archiveRun(), ['Milestone 1 ships next week.', 'Milestone 1 ships in the week after next.', 'Move milestone 1', 'Moved.'])).toEqual([0, 1, 1, 0]);
   }, 120_000);
 
   test('a list the session sets later, or a message written again without its text, leaves the archived turns', async () => {

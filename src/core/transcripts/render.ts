@@ -327,7 +327,7 @@ export interface RenderSessionResult {
  * `**` or `(date):` shapes could otherwise forge message boundaries on
  * round-trip; hostile BODY lines are handled by neutralizeOutsideText).
  */
-function speakerLabel(m: TranscriptMessage): string {
+export function speakerLabel(m: Pick<TranscriptMessage, 'role' | 'speaker'>): string {
   const raw = m.speaker?.trim();
   if (!raw) return m.role === 'user' ? 'User' : 'Assistant';
   const cleaned = ensureWellFormed(raw).replace(/\*/g, '').replace(/[()\n:]/g, ' ').trim();

@@ -221,7 +221,7 @@ describe('accepted writes on a writer-claimed brain (review fixes)', () => {
     await settledRequests();
     await maintainGrok('2026-11-09T17:00:00Z');
     expect(await grokPage(day)).toContain('second answer');
-    expect((await readArchiveLedger(engine, 'conversations')).find(e => e.harness === 'grok')).toMatchObject({ messages: end === 'cancel' ? 5 : 4, hash: expect.any(String) });
+    expect((await readArchiveLedger(engine, 'conversations')).find(e => e.harness === 'grok')).toMatchObject({ messages: 4, hash: expect.any(String) });
   }, 240_000);
 
   const long = (turns: string[]) => turns.map(text => text + ' ' + 'word '.repeat(1_200));
@@ -254,6 +254,22 @@ describe('accepted writes on a writer-claimed brain (review fixes)', () => {
       await maintainGrok('2026-11-09T21:00:00Z');
       expect(await grokPage(day)).toContain('third answer');
     }, 240_000);
+
+  test('a Grok day of which only the second part was published keeps it after a reset', async () => {
+    await engine.setConfig('pages.max_bytes', '32768');
+    const day = '2026-11-09';
+    const six = long([...FOUR, 'third question', 'third answer']);
+    writeGrok(six, day, '2026-11-09T13:00:00Z');
+    const restore = stallCoordinator();
+    try { expect((await maintainGrok('2026-11-09T14:00:00Z', 1_500)).record?.accepted).toBeGreaterThanOrEqual(1); await cancelWaiting(slug => slug.includes('/grok/') && !slug.endsWith('-p2')); } finally { restore(); }
+    await settledRequests();
+    expect(await grokPage(day)).toContain('third answer');
+    expect(await grokPage(day)).not.toContain('first question');
+    writeGrok(six.slice(0, 2), day, '2026-11-09T15:00:00Z');
+    await maintainGrok('2026-11-09T21:00:00Z');
+    await settledRequests();
+    for (const text of ['first question', 'first answer', 'third answer']) expect(await grokPage(day)).toContain(text);
+  }, 240_000);
 
   for (const day of ['2026-11-09', '2026-10-01']) test(`a Grok day of ${day} published in part is completed by the next pass`, async () => {
     await engine.setConfig('pages.max_bytes', '32768');

@@ -23,6 +23,7 @@ import { relativeEscapesRoot } from '../path-confine.ts';
 import { archiveMessageId } from './archive-message-id.ts';
 import {
   TRANSCRIPT_JSONL_HARD_CAP,
+  setFilteredMessages,
   utcTimestamp,
   type FileDiagnostics,
   type ParsedSession,
@@ -43,7 +44,8 @@ export const SPEC_TARGET: HostSpecTarget = {
     'Gemini CLI writes streaming JSONL sessions (header metadata + user/gemini message records + ' +
     '$set/$patch/$rewindTo ops) and legacy monolithic JSON files under ' +
     '(GEMINI_CONFIG_DIR || (GEMINI_CLI_HOME || HOME)/.gemini)/tmp/<project>/chats/ (plus depth-1 ' +
-    'subagent subdirectories). Working directory resolves from sibling .project_root or ' +
+    'subagent subdirectories). A $patch.removeIds or a $set list says what the model is no longer sent ' +
+    '(compression, a cancelled or failed request), not what the user deleted; that is $rewindTo. Working directory resolves from sibling .project_root or ' +
     '<geminiRoot>/projects.json, falling back to inline cwd/directories.',
 };
 
@@ -387,61 +389,236 @@ function mergeMetadata(meta: GeminiMetadata, src: Record<string, unknown>): void
   if (!meta.kind && typeof src.kind === 'string' && src.kind.trim()) meta.kind = src.kind.trim();
 }
 
-/** `takenOut` collects the messages a patch or rewind replaces or removes. */
-function applyPatch(messages: Map<string, GeminiMessage>, patchObj: Record<string, unknown>, takenOut: GeminiMessage[]): void {
-  const applyOne = (p: Record<string, unknown>) => {
-    if (typeof p.id !== 'string') return;
-    const existing = messages.get(p.id);
-    if (!existing) return;
-    const next: GeminiMessage = { ...existing };
-    if (p.content !== undefined) next.content = p.content;
-    if (p.displayContent !== undefined) next.displayContent = p.displayContent;
-    if (typeof p.timestamp === 'string') next.timestamp = p.timestamp;
-    messages.set(p.id, next);
-    takenOut.push(existing);
-  };
-  if (typeof patchObj.id === 'string') applyOne(patchObj);
-  if (Array.isArray(patchObj.updates)) {
-    for (const u of patchObj.updates) {
-      if (u && typeof u === 'object') applyOne(u as Record<string, unknown>);
+/** What Gemini CLI has itself answer to the summary it compresses a chat into. */
+const SUMMARY_ACK = 'Got it. Thanks for the additional context!';
+
+/** What a message says, to tell a copy from a new turn: streamed text is stored in one part or in several. */
+function saidBy(msg: GeminiMessage | undefined): string {
+  const text = msg?.type === 'user' || msg?.type === 'gemini' ? extractMessageText(msg).replace(/\s+/g, '') : '';
+  return text && `${msg!.type}:${text}`;
+}
+
+/** A list or a patch carries what the model is sent for a turn, which can say less than was said: then the turn stays as it is. */
+const saysMore = (msg: GeminiMessage, than: GeminiMessage | undefined) => saidBy(msg).length > saidBy(than).length;
+
+const isSummaryAck = (msg: GeminiMessage | undefined) => msg?.type === 'gemini' && extractMessageText(msg) === SUMMARY_ACK;
+function holdsSnapshot(msg: GeminiMessage | undefined): boolean {
+  const text = msg?.type === 'user' ? extractMessageText(msg) : '';
+  const open = text.indexOf('<state_snapshot>');
+  return open >= 0 && text.includes('</state_snapshot>', open);
+}
+/** Gemini CLI gives a history it writes anew one time, to the millisecond or two; an answer is not that quick. */
+const sameWrite = (a: GeminiMessage | undefined, b: GeminiMessage | undefined) => Math.abs(Date.parse(String(a?.timestamp)) - Date.parse(String(b?.timestamp))) <= 50;
+const isSummary = (msg: GeminiMessage | undefined, after: GeminiMessage | undefined) => sameWrite(msg, after) && isSummaryAck(after) && holdsSnapshot(msg);
+
+/**
+ * The messages of one Gemini CLI log, in the order they were said (#13408). The log records two things alike: what was
+ * said, and what the model is sent from then on. When a chat gets long, Gemini CLI replaces the older turns with a
+ * summary for the model: it appends the summary, an acknowledgement and copies of the latest turns as new messages, then
+ * names every earlier message in `$patch.removeIds` (through 0.63: writes the new history as one `$set` list). A request
+ * that is cancelled or fails is dropped the same way. Those turns were still said, so they stay, and the messages that
+ * only stand in for them are not turns. Only a `$rewindTo` the user made takes a turn back.
+ */
+class GeminiLog {
+  readonly messages = new Map<string, GeminiMessage>();
+  /** Every version of every message the log ever held: an archived day may lose one of these when it is no longer a turn. */
+  readonly recorded: GeminiMessage[] = [];
+  /** `$rewindTo` records that may not be the user's, so the turns they name are kept. */
+  unclearRemovals = 0;
+  /** A copy's id with the id of the turn it copies; a summary's or its acknowledgement's with null. */
+  private standIns = new Map<string, string | null>();
+  /** The ids the model is sent, in that order, stand-ins included: what a removal or a rewind refers to. */
+  private sent: string[] = [];
+  /** Each message as the log last wrote it, which a patch changes a part of. */
+  private last = new Map<string, GeminiMessage>();
+  /** What the model is sent for a turn, where that says less than the turn: what a copy of it says. */
+  private shortened = new Map<string, string>();
+  private withoutId = new Map<string, number>();
+  private pendingRewind: string | null = null;
+
+  put(msg: GeminiMessage, from: 'turn' | 'list' | 'patch' = 'turn'): string {
+    let id = msg.id;
+    if (typeof id !== 'string' || !id) {
+      // Told apart by what they say and how often it was said, so the same message in a later list is not a new one.
+      const key = JSON.stringify([msg.type, Date.parse(String(msg.timestamp)), msg.content, msg.displayContent]);
+      const nth = this.withoutId.get(key) ?? 0;
+      this.withoutId.set(key, nth + 1);
+      id = `__msg_${nth}_${key}`;
     }
-  }
-  if (Array.isArray(patchObj.removeIds)) {
-    for (const id of patchObj.removeIds) {
-      const existing = typeof id === 'string' ? messages.get(id) : undefined;
-      if (existing) takenOut.push(existing);
-      messages.delete(id as string);
+    const known = this.last.has(id);
+    this.last.set(id, msg);
+    this.recorded.push(msg);
+    const original = this.standIns.get(id);
+    if (original !== undefined) {
+      // A copy is written again when its tool call ends, or with the rest of the answer: still the same turn, unless it
+      // now says something else.
+      const turn = this.messages.get(original ?? '');
+      const completes = !!turn && saidBy(msg).startsWith(saidBy(turn));
+      if (original === null || !saidBy(msg) || completes || saidBy(turn).startsWith(saidBy(msg)) || (from !== 'turn' && !saysMore(msg, turn))) {
+        if (completes && saysMore(msg, turn)) this.keep(original!, { ...msg, id: turn.id, timestamp: turn.timestamp });
+        if (original !== null) this.sentAs(original, msg);
+        return id;
+      }
+      this.standIns.delete(id);
     }
+    const earlier = this.messages.get(id);
+    if (earlier && (from === 'list' ? !saysMore(msg, earlier) : saysMore(earlier, msg))) {
+      this.sentAs(id, msg);
+      return id;
+    }
+    this.shortened.delete(id);
+    if (from === 'turn' && !(known && this.sent.includes(id))) this.sent.push(id);
+    this.keep(id, earlier && !utcTimestamp(msg.timestamp) ? { ...msg, timestamp: earlier.timestamp } : msg);
+    return id;
   }
-  if (Array.isArray(patchObj.orderIds)) {
-    const orderedIds = new Set<string>();
-    const ordered: Array<[string, GeminiMessage]> = [];
-    for (const id of patchObj.orderIds) {
-      if (typeof id === 'string' && messages.has(id) && !orderedIds.has(id)) {
-        orderedIds.add(id);
-        ordered.push([id, messages.get(id)!]);
+
+  private keep(id: string, turn: GeminiMessage): void {
+    this.messages.set(id, turn);
+    this.recorded.push(turn);
+  }
+
+  private sentAs(id: string, msg: GeminiMessage): void {
+    if (saysMore(this.messages.get(id)!, msg) && saidBy(msg)) this.shortened.set(id, saidBy(msg));
+    else this.shortened.delete(id);
+  }
+
+  /** A list is what the model is sent from here on: it adds the messages, or the rest of a message, that are new in it. */
+  putList(list: unknown[]): void {
+    this.withoutId.clear();
+    const before = this.sent;
+    this.sent = [...new Set(list.flatMap((item) => (isGeminiMessageRecord(item) ? [this.put(item, 'list')] : [])))];
+    const now = new Set(this.sent);
+    const removed = new Set(before.filter((id) => !now.has(id)).map((id) => this.standIns.get(id) ?? id));
+    this.replaceSent(removed, this.addedInPlaceOf(removed, this.sent));
+  }
+
+  /** The `.json` a resumed chat began in is read: a message without a time keeps the one that file gives it, not one the resume adds. */
+  resumed(timestamp: string): void {
+    this.withoutId.clear();
+    for (const [id, msg] of this.messages) if (!utcTimestamp(msg.timestamp)) this.keep(id, { ...msg, timestamp });
+  }
+
+  patch(patchObj: Record<string, unknown>): void {
+    const applyOne = (p: Record<string, unknown>) => {
+      if (typeof p.id !== 'string') return;
+      const copied = this.standIns.get(p.id);
+      const existing = copied === null || this.messages.has(copied ?? p.id) ? this.last.get(p.id) : undefined;
+      if (!existing) return;
+      const next: GeminiMessage = { ...existing };
+      if (p.content !== undefined) next.content = p.content;
+      if (p.displayContent !== undefined) next.displayContent = p.displayContent;
+      if (typeof p.timestamp === 'string') next.timestamp = p.timestamp;
+      this.put(next, 'patch');
+    };
+    if (typeof patchObj.id === 'string') applyOne(patchObj);
+    if (Array.isArray(patchObj.updates)) {
+      for (const u of patchObj.updates) {
+        if (u && typeof u === 'object') applyOne(u as Record<string, unknown>);
       }
     }
-    const prefix: Array<[string, GeminiMessage]> = [];
-    for (const entry of messages.entries()) {
-      if (!orderedIds.has(entry[0])) prefix.push(entry);
+    const ids = (list: unknown) => (Array.isArray(list) ? list.filter((id): id is string => typeof id === 'string') : []);
+    const gone = new Set(ids(patchObj.removeIds));
+    const order = new Set(ids(patchObj.orderIds));
+    if (!gone.size && !order.size) return;
+    const removed = new Set([...this.sent.filter((id) => gone.has(id)), ...gone].map((id) => this.standIns.get(id) ?? id));
+    const left = this.sent.filter((id) => !gone.has(id));
+    const added = gone.size ? this.addedInPlaceOf(removed, left) : [];
+    const stays = new Set(left);
+    this.sent = [...left.filter((id) => !order.has(id)), ...[...order].filter((id) => stays.has(id))];
+    this.replaceSent(removed, added);
+  }
+
+  /**
+   * The messages a history sync wrote before it removed `removed`: the summary and all after it, or, when nothing older
+   * is sent any more, the whole history once more. Anything else may be a turn, which can repeat an earlier one.
+   */
+  private addedInPlaceOf(removed: Set<string>, left: string[]): string[] {
+    const ids = [...this.messages.keys()];
+    const end = ids.findLastIndex((id) => removed.has(id)) + 1;
+    const sent = new Set(left);
+    const later = ids.slice(end).filter((id) => sent.has(id));
+    const summary = later.findLastIndex((id, i) => isSummary(this.messages.get(id), this.messages.get(later[i + 1] ?? '')));
+    const together = later.slice(Math.max(summary, 0)).filter((id, _, [first]) => sameWrite(this.messages.get(id), this.messages.get(first!)));
+    if (summary >= 0) return together;
+    const said = (list: string[]) => list.map((id) => this.sentText(id)).filter(Boolean);
+    const before = said([...removed]);
+    return before.length > 1 && !ids.slice(0, end).some((id) => sent.has(id)) && together.length === later.length && said(later).join('\n') === before.join('\n') ? later : [];
+  }
+
+  /** What the model is sent for a turn, a summary or its acknowledgement. */
+  private sentText(id: string): string {
+    return this.shortened.get(id) ?? saidBy(this.messages.get(id) ?? (this.standIns.get(id) === null ? this.last.get(id) : undefined));
+  }
+
+  /** The model is no longer sent `ids`; of the messages `added` in their place, those that stand in for them go. */
+  private replaceSent(ids: Iterable<string>, added: string[]): void {
+    const said = new Map<string, Array<string | null>>();
+    for (const id of ids) {
+      const what = this.sentText(id);
+      if (what) said.set(what, [...(said.get(what) ?? []), this.standIns.has(id) ? null : id]);
     }
-    messages.clear();
-    for (const [k, v] of [...prefix, ...ordered]) messages.set(k, v);
+    if (!said.size) return;
+    const news = added.map((id) => this.messages.get(id));
+    const found = new Map<string, string | null>();
+    // Latest first: the copies are of the latest turns, and an answer given twice is copied from its last place.
+    for (let i = added.length - 1; i >= 0; i--) {
+      const original = isSummary(news[i], news[i + 1]) || isSummary(news[i - 1], news[i]) ? null : said.get(saidBy(news[i]))?.pop();
+      if (original !== undefined) found.set(added[i]!, original);
+    }
+    for (const id of added) {
+      const original = found.get(id);
+      if (original === undefined) continue;
+      this.standIns.set(id, original);
+      this.messages.delete(id);
+    }
+  }
+
+  /** Whose rewind it is shows only in the record after it, so it waits for that one (`next`) or the end of the log. */
+  rewindTo(id: string): void {
+    this.pendingRewind = id;
+  }
+
+  /**
+   * Every record goes through here before it is applied: null for a line that cannot be read, undefined at the end of the
+   * log. From 0.64 Gemini CLI also records a cancelled or failed request as a `$rewindTo`, followed by a `$set` of
+   * nothing but the time, which it never writes after the user's own rewind. Unless it is surely the user's, the turns stay.
+   */
+  next(record: Record<string, unknown> | null | undefined): void {
+    const rewind = this.pendingRewind;
+    this.pendingRewind = null;
+    if (rewind !== null) this.applyRewind(rewind, record !== null && !isTimeOnlySet(record));
+  }
+
+  private applyRewind(rewindId: string, byUser: boolean): void {
+    const at = this.sent.indexOf(rewindId);
+    const turnOf = (id: string) => (this.standIns.has(id) ? this.standIns.get(id)! : id);
+    // A rewind to a copy takes back the turn it copies, one to a summary the first turn sent after it, and with it what
+    // was said later. A turn the model is still sent was not taken back, nor what was said before that.
+    const first = (at < 0 ? [] : this.sent.splice(at)).map(turnOf).find((id) => id !== null);
+    const ids = [...this.messages.keys()];
+    const still = new Set(this.sent.map(turnOf));
+    const named = first === undefined ? -1 : ids.indexOf(first!);
+    const from = Math.max(named, ids.findLastIndex((id) => still.has(id)) + 1);
+    const back = named < 0 ? [] : ids.slice(from);
+    if (!byUser || at < 0) {
+      if (at < 0 || back.some((id) => saidBy(this.messages.get(id)))) this.unclearRemovals++;
+      return;
+    }
+    for (const id of back) {
+      this.messages.delete(id);
+    }
+  }
+
+  /** With the turns it replaced no longer in the log, a summary is all that is left of them: kept, but not as the user's words. */
+  loneSummaries(): Set<GeminiMessage> {
+    const all = [...this.messages.values()];
+    return new Set(all.filter((msg, i) => isSummary(msg, all[i + 1])));
   }
 }
 
-function applyRewind(messages: Map<string, GeminiMessage>, rewindId: string, takenOut: GeminiMessage[]): void {
-  let found = false;
-  const toDelete: string[] = [];
-  for (const id of messages.keys()) {
-    if (id === rewindId) found = true;
-    if (found) toDelete.push(id);
-  }
-  for (const id of toDelete) {
-    takenOut.push(messages.get(id)!);
-    messages.delete(id);
-  }
+function isTimeOnlySet(record: Record<string, unknown> | undefined): boolean {
+  const set = record?.$set;
+  return !!set && typeof set === 'object' && Object.keys(set).join() === 'lastUpdated';
 }
 
 function validateGeminiAncestryNotSymlinked(filePath: string): string | null {
@@ -585,36 +762,9 @@ export const geminiCliAdapter: TranscriptAdapter = {
     }
 
     const meta: GeminiMetadata = {};
-    const messagesMap = new Map<string, GeminiMessage>();
-    // The messages a rewind, a patch or a newer copy of the same message replaced or removed.
-    const takenOut: GeminiMessage[] = [];
-    const withoutId = new Map<string, number>();
+    const log = new GeminiLog();
     let skippedLines = 0;
     let malformedTurns = 0;
-
-    const putMessage = (msg: GeminiMessage, listed = false) => {
-      let id = msg.id;
-      if (typeof id !== 'string' || !id) {
-        // Told apart by what they say and how often it was said, so a copy in the resumed file is the same message.
-        const key = JSON.stringify([msg.type, Date.parse(String(msg.timestamp)), msg.content, msg.displayContent]);
-        const nth = withoutId.get(key) ?? 0;
-        withoutId.set(key, nth + 1);
-        id = `__msg_${nth}_${key}`;
-      }
-      const earlier = messagesMap.get(id);
-      if (earlier && extractMessageText(earlier) && (listed || !extractMessageText(msg))) return;
-      if (earlier) takenOut.push(earlier);
-      messagesMap.set(id, earlier && !utcTimestamp(msg.timestamp) ? { ...msg, timestamp: earlier.timestamp } : msg);
-    };
-
-    // A list is what the model is sent from here on: Gemini writes one when it compresses the history or a request fails.
-    // The turns it leaves out were still said, so it only adds the messages that are new in it.
-    const addListed = (arr: unknown[]) => {
-      withoutId.clear();
-      for (const item of arr) {
-        if (isGeminiMessageRecord(item)) putMessage(item, true);
-      }
-    };
 
     if (pair || path.endsWith('.json')) {
       let parsed: unknown;
@@ -639,11 +789,8 @@ export const geminiCliAdapter: TranscriptAdapter = {
         };
       }
       mergeMetadata(meta, parsed);
-      if (Array.isArray(parsed.messages)) addListed(parsed.messages);
-      withoutId.clear();
-      // A message without a time keeps the one the `.json` gives it, not one from metadata the resume adds.
-      const timestamp = meta.startTime || meta.lastUpdated || '';
-      for (const [id, msg] of messagesMap) if (!utcTimestamp(msg.timestamp)) messagesMap.set(id, { ...msg, timestamp });
+      if (Array.isArray(parsed.messages)) log.putList(parsed.messages);
+      log.resumed(meta.startTime || meta.lastUpdated || '');
     }
     if (pair || !path.endsWith('.json')) {
       let recognized = pair !== null;
@@ -655,16 +802,19 @@ export const geminiCliAdapter: TranscriptAdapter = {
           rec = JSON.parse(line);
         } catch {
           skippedLines++;
+          log.next(null);
           continue;
         }
         if (!rec || typeof rec !== 'object' || Array.isArray(rec)) {
           skippedLines++;
+          log.next(null);
           continue;
         }
+        log.next(rec as Record<string, unknown>);
         if (isGeminiMetadataRecord(rec)) {
           recognized = true;
           mergeMetadata(meta, rec);
-          if (Array.isArray(rec.messages)) addListed(rec.messages);
+          if (Array.isArray(rec.messages)) log.putList(rec.messages);
           continue;
         }
         const obj = rec as Record<string, unknown>;
@@ -672,25 +822,26 @@ export const geminiCliAdapter: TranscriptAdapter = {
           recognized = true;
           const setObj = obj.$set as Record<string, unknown>;
           mergeMetadata(meta, setObj);
-          if (Array.isArray(setObj.messages)) addListed(setObj.messages);
+          if (Array.isArray(setObj.messages)) log.putList(setObj.messages);
           continue;
         }
         if (typeof obj.$rewindTo === 'string') {
           recognized = true;
-          applyRewind(messagesMap, obj.$rewindTo, takenOut);
+          log.rewindTo(obj.$rewindTo);
           continue;
         }
         if (obj.$patch && typeof obj.$patch === 'object' && !Array.isArray(obj.$patch)) {
           recognized = true;
-          applyPatch(messagesMap, obj.$patch as Record<string, unknown>, takenOut);
+          log.patch(obj.$patch as Record<string, unknown>);
           continue;
         }
         if (isGeminiMessageRecord(obj)) {
           recognized = true;
-          putMessage(obj);
+          log.put(obj);
           continue;
         }
       }
+      log.next(undefined);
       if (!recognized) {
         return {
           bytesRead,
@@ -708,16 +859,19 @@ export const geminiCliAdapter: TranscriptAdapter = {
       const timestamp = utcTimestamp(msg.timestamp) || meta.startTime || meta.lastUpdated || '';
       return { role: msg.type === 'user' ? 'user' : 'assistant', timestamp, text: turnText };
     };
+    const summaries = log.loneSummaries();
     const turns: TranscriptMessage[] = [];
-    for (const msg of messagesMap.values()) {
+    for (const msg of log.messages.values()) {
       const turn = toTurn(msg);
-      if (turn) turns.push(turn);
+      if (turn) turns.push(summaries.has(msg) ? { ...turn, role: 'assistant' } : turn);
       else if ((msg.type === 'user' || msg.type === 'gemini') && !isRecognizedNonTextTurn(msg)) malformedTurns++;
     }
     // An archived day may lose only what the log took out, and only when every line of it was read.
     const kept = new Set(turns.map(archiveMessageId));
-    const removed = partial || skippedLines || malformedTurns ? [] : takenOut
-      .flatMap((msg) => toTurn(msg) ?? []).map(archiveMessageId).filter((id) => !kept.has(id));
+    const removed = partial || skippedLines || malformedTurns ? [] : log.recorded
+      .flatMap((msg) => toTurn(msg) ?? [])
+      // A summary read before the log said what it replaces was kept as the assistant's.
+      .flatMap((turn) => (turn.text.includes('<state_snapshot>') ? [turn, { ...turn, role: 'assistant' as const }] : [turn])).filter((turn) => !kept.has(archiveMessageId(turn)));
 
     const ancestry = resolveChatAncestry(path);
     const isSubagent = meta.kind === 'subagent' || ancestry?.isSubagentPath === true;
@@ -728,7 +882,7 @@ export const geminiCliAdapter: TranscriptAdapter = {
     let sessions = 0;
     if (turns.length > 0) {
       sessions = 1;
-      yield {
+      const session: ParsedSession = {
         meta: {
           harness: 'gemini-cli',
           sessionId,
@@ -741,12 +895,15 @@ export const geminiCliAdapter: TranscriptAdapter = {
             kind: meta.kind ?? null,
             source_path: pair?.source ?? path,
             ...(partial ? { partial_copy: true } : {}),
+            ...(log.unclearRemovals ? { unclear_removals: log.unclearRemovals } : {}),
           },
           ...(!isSubagent && hasUser ? { ownerBasis: 'session_user' as const } : {}),
         },
         messages: turns,
-        ...(removed.length ? { filteredMessageIds: [...new Set(removed)] } : {}),
+        ...(removed.length ? { filteredMessageIds: [...new Set(removed.map(archiveMessageId))] } : {}),
       };
+      setFilteredMessages(session, removed);
+      yield session;
     }
 
     const expectedEmpty = sessions === 0 && skippedLines === 0 && malformedTurns === 0;
