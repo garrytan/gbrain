@@ -1414,7 +1414,7 @@ async function filesStatus(args: string[]) {
       if (stat.isSymbolicLink()) continue;
       if (stat.isDirectory()) scan(full);
       else if (entry.endsWith('.redirect.yaml') || entry.endsWith('.redirect')) redirected++;
-      else if (!entry.endsWith('.md')) local++;
+      else if (!MARKDOWN_NOTE_RE.test(entry)) local++;
     }
   }
   scan(dir);
@@ -1430,6 +1430,9 @@ async function filesStatus(args: string[]) {
     console.log(`\n${redirected} files redirected to storage. Run: gbrain files clean <dir> --yes to remove breadcrumbs.`);
   }
 }
+
+/** A Markdown note, never an attachment: `files redirect` deletes the local copy of what `collectFiles` returns. */
+const MARKDOWN_NOTE_RE = /\.mdx?$/i;
 
 export function collectFiles(dir: string): string[] {
   const files: string[] = [];
@@ -1450,7 +1453,7 @@ export function collectFiles(dir: string): string[] {
 
       if (stat.isDirectory()) {
         walk(full);
-      } else if (!entry.endsWith('.md')) {
+      } else if (!MARKDOWN_NOTE_RE.test(entry)) {
         // Non-markdown files are candidates for storage
         files.push(full);
       }
