@@ -854,9 +854,7 @@ export function commitPathsLocked(repo: string, rel: string[], message: string, 
     try { opts.onCommitError?.(); } catch { /* preserve original commit error */ }
     if (recordPending && PENDING_NOTED.has((e as { code?: string }).code ?? '')) notePending(root, paths);
     throw e;
-  } finally {
-    lock.release();
-  }
+  } finally { lock.release(); }
 }
 
 // ── In-memory integrate ─────────────────────────────────────────────────────
