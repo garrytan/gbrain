@@ -1,0 +1,13 @@
+---
+important: data-loss
+---
+**`sources_remove` asks before it deletes a source that holds only facts or attachments.**
+
+### Fixed
+- The `sources_remove` tool counted pages only. On a brain without managed writes, a source with saved facts or attachments and no page was deleted at once with everything in it, and the dry run said that nothing would be lost. It now refuses without `confirm_destructive: true` and changes nothing (#13493).
+- The dry run and the receipt show `facts_deleted` and `files_deleted` when there are any.
+- The refusal is now `confirmation_required` with a question for the user, instead of `internal_error`, also for a source with pages. An agent can see that it has to ask first.
+
+Thanks to @DaCal90 for the report.
+
+<!-- behavior-change: sources_remove_counts_facts_13493 -->

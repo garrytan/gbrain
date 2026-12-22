@@ -1190,6 +1190,7 @@ test/source-row-diagnostics.test.ts
 test/sources-add-owner-marker-a7.test.ts
 test/sources-git-reconcile.test.ts
 test/sources-purge-teardown-12397.test.ts
+test/sources-remove-facts-only-13493.test.ts
 test/sources-resolve-path.test.ts
 test/speaker-owner-connectors.test.ts
 test/speaker-owner-transcripts.test.ts

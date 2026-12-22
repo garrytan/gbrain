@@ -292,7 +292,7 @@ const sources_remove: Operation = {
     confirm_destructive: {
       type: 'boolean',
       description:
-        'Required when the source has data (pages, chunks). Without it the op refuses.',
+        'Required when the source has data (pages, facts, files). Without it the op refuses.',
     },
     dry_run: { type: 'boolean', description: 'Preview impact without side effects.' },
     keep_storage: {
@@ -310,7 +310,7 @@ const sources_remove: Operation = {
     // (anti-enumeration), an unbound client keeps full authority, trusted
     // local CLI passes. sources_status keeps the READ helper.
     assertSourceInCallerWriteScope(ctx, p.id as string);
-    const { removeSource } = await import('../sources-ops.ts');
+    const { removeSource, SourceRemovalUnconfirmedError } = await import('../sources-ops.ts');
     if(ctx.remote!==false&&await (await import('../persistence/ownership.ts')).managedPersistenceEnabled(ctx.engine))
       throw managedLifecycleRefusal(ctx, ['sources', 'remove', ...sourceIdArg(p.id), '--dry-run']);
     return removeSource(ctx.engine, {
@@ -319,6 +319,16 @@ const sources_remove: Operation = {
       dryRun: (p.dry_run as boolean) === true || ctx.dryRun,
       keepStorage: (p.keep_storage as boolean) === true,
       remote: ctx.remote,
+    }).catch((err: unknown) => {
+      if (!(err instanceof SourceRemovalUnconfirmedError)) throw err;
+      const id = p.id as string;
+      throw opError('confirmation_required', `Source "${id}" holds ${err.holds}, so removing it needs confirm_destructive: true; nothing was changed.`,
+        'Relay user_message to the user and stop. Only when they agree, call sources_remove again with confirm_destructive: true.',
+        { fix: { mcp: { tool: 'sources_remove', arguments: { id, confirm_destructive: true } }, argv: ['gbrain', 'sources', 'remove', ...sourceIdArg(id), '--confirm-destructive'],
+          preview_argv: ['gbrain', 'sources', 'remove', ...sourceIdArg(id), '--dry-run'], consent: ['destructive'], actor: 'agent', requires_exclusive: false,
+          why: `Deletes source '${id}' and everything saved in it from the brain; it cannot be undone.`,
+          user_message: `Removing source '${id}' permanently deletes ${err.holds} from the brain. Do you want to go ahead?`,
+          verify: { mcp: { tool: 'sources_list', arguments: {} }, argv: ['gbrain', 'sources', 'list', '--json'] } } });
     });
   },
   cliHints: { name: 'sources_remove', hidden: true },

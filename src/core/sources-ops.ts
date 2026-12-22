@@ -86,6 +86,7 @@ export type SourceOpErrorCode =
   | 'rename_failed'
   | 'not_found'
   | 'protected_id'
+  | 'confirmation_required'
   | 'clone_dir_outside_gbrain'
   | 'symlink_escape'
   | 'unmanaged_path'
@@ -99,6 +100,13 @@ export class SourceOpError extends Error {
   ) {
     super(message);
     this.name = 'SourceOpError';
+  }
+}
+
+/** #13493: the source holds data (`holds` counts it) and the caller did not confirm its removal; nothing was changed. */
+export class SourceRemovalUnconfirmedError extends SourceOpError {
+  constructor(id: string, public holds: string) {
+    super('confirmation_required', `Refusing to remove source "${id}" with ${holds} without --confirm-destructive or --yes.`);
   }
 }
 
@@ -334,14 +342,6 @@ async function fetchSourceRow(engine: BrainEngine, id: string): Promise<SourceRo
   const r = rows[0];
   if (!r) return null;
   return { ...r, config: parseConfig(r.config) };
-}
-
-async function countAllPages(engine: BrainEngine, id: string): Promise<number> {
-  const rows = await engine.executeRaw<{ n: number }>(
-    `SELECT COUNT(*)::int AS n FROM pages WHERE source_id = $1`,
-    [id],
-  );
-  return rows[0]?.n ?? 0;
 }
 
 async function countVisiblePages(engine: BrainEngine, id: string): Promise<number> {
@@ -996,7 +996,21 @@ export interface RemoveResult {
   episode_blocked?: boolean;
   episode_enrollments?: SourceEpisodeEnrollment[];
   episode_remedy?: string;
+  /** #13493: facts and attachments the source row's delete takes with it, as `gbrain sources remove` counts them; absent when none. */
+  facts_deleted?: number;
+  files_deleted?: number;
   dryRun: boolean;
+}
+
+/** What a removal deletes, from the impact preview of `gbrain sources remove`. */
+async function countRemoval(engine: BrainEngine, id: string): Promise<{ pages: number; counts: Pick<RemoveResult, 'facts_deleted' | 'files_deleted'>; holds: string | null }> {
+  const { assessDestructiveImpact } = await import('./destructive-guard.ts');
+  const impact = await assessDestructiveImpact(engine, id);
+  const pages = impact?.pageCount ?? 0;
+  const facts = impact?.factCount ?? 0;
+  const files = impact?.fileCount ?? 0;
+  return { pages, counts: { ...(facts ? { facts_deleted: facts } : {}), ...(files ? { files_deleted: files } : {}) },
+    holds: [pages && `${pages} pages`, facts && `${facts} facts`, files && `${files} files`].filter(Boolean).join(', ') || null };
 }
 
 /**
@@ -1029,7 +1043,8 @@ export async function removeSource(
       dryRun:opts.dryRun,requestId:opts.requestId,expectedIncarnation:opts.expectedIncarnation});
     if(!opts.dryRun)(await import('./persistence/managed-sources.ts')).assertTopologyCommitted(result);
     return {id:opts.id,pages_deleted:Number(result.pages_deleted??0),clone_removed:false,
-      clone_path:typeof result.local_path==='string'?result.local_path:typeof result.path==='string'?result.path:null,dryRun:opts.dryRun===true};
+      clone_path:typeof result.local_path==='string'?result.local_path:typeof result.path==='string'?result.path:null,
+      ...(opts.dryRun?(await countRemoval(engine,opts.id)).counts:{}),dryRun:opts.dryRun===true};
   }
 
   const src = await fetchSourceRow(engine, opts.id);
@@ -1037,7 +1052,7 @@ export async function removeSource(
     throw new SourceOpError('not_found', `Source "${opts.id}" not found.`);
   }
 
-  const pageCount = await countAllPages(engine, opts.id);
+  const { pages: pageCount, counts, holds } = await countRemoval(engine, opts.id);
   const ownedFiles = await (await import('./owned-folder/remove.ts')).previewOwnedRemoval(engine, opts.id);
   const episodeEnrollments = await inspectSourceEpisodeEnrollments(engine, opts.id);
 
@@ -1047,6 +1062,7 @@ export async function removeSource(
       pages_deleted: pageCount,
       clone_removed: false,
       clone_path: src.local_path,
+      ...counts,
       ...(ownedFiles ? { owned_files: ownedFiles } : {}),
       ...(episodeEnrollments.length > 0 ? {
         episode_blocked: true,
@@ -1064,12 +1080,8 @@ export async function removeSource(
     throw episodeEnrolledError(opts.id, episodeEnrollments, { operation: 'remove' });
   }
 
-  if (pageCount > 0 && !opts.confirmDestructive && !opts.yes) {
-    throw new SourceOpError(
-      'protected_id',
-      `Refusing to remove source "${opts.id}" with ${pageCount} pages without --confirm-destructive or --yes.`,
-    );
-  }
+  const confirmed = opts.confirmDestructive === true || opts.yes === true;
+  if (!confirmed && holds) throw new SourceRemovalUnconfirmedError(opts.id, holds);
 
   const remoteUrl = getRemoteUrl(src.config);
   const ghCfg = (typeof src.config === 'string' ? JSON.parse(src.config) : (src.config ?? {})) as Record<string, unknown>;
@@ -1103,7 +1115,16 @@ export async function removeSource(
     engine,
     { sourceId: opts.id, operation: 'remove', holder: 'unmanaged:sources-ops' },
     (claim) => import('./owned-folder/remove.ts').then(({ removeOwnedFolderThen }) =>
-      removeOwnedFolderThen(engine, opts.id, { keep: opts.keepStorage, existingClaim: claim }, (activeClaim) => deleteSourceRow(engine, opts.id, { claim: activeClaim }))),
+      removeOwnedFolderThen(engine, opts.id, { keep: opts.keepStorage, existingClaim: claim }, async (activeClaim) => {
+        if (confirmed) return deleteSourceRow(engine, opts.id, { claim: activeClaim });
+        // Unconfirmed, only an empty source goes: the row lock makes a write into it finish first or fail, so the count is final.
+        return engine.transaction(async (tx) => {
+          await tx.executeRaw('SELECT id FROM sources WHERE id = $1 FOR UPDATE', [opts.id]);
+          const now = await countRemoval(tx, opts.id);
+          if (now.holds) throw new SourceRemovalUnconfirmedError(opts.id, now.holds);
+          return deleteSourceRow(tx, opts.id, { claim: activeClaim });
+        });
+      })),
   );
 
   if (deleted && opts.remote === false) {
@@ -1146,6 +1167,7 @@ export async function removeSource(
     pages_deleted: pageCount,
     clone_removed: cloneRemoved,
     clone_path: src.local_path,
+    ...counts,
     ...(ownedFiles ? { owned_files: ownedFiles } : {}),
     ...(cloneSkippedReason ? { clone_skipped_reason: cloneSkippedReason } : {}),
     dryRun: false,

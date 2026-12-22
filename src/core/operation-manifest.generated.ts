@@ -6669,7 +6669,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "confirm_destructive": {
         "type": "boolean",
-        "description": "Required when the source has data (pages, chunks). Without it the op refuses."
+        "description": "Required when the source has data (pages, facts, files). Without it the op refuses."
       },
       "dry_run": {
         "type": "boolean",
