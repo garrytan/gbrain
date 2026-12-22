@@ -200,7 +200,7 @@ async function recordFactsAbsorbCatchCoverage(
     await recordCoverageSafe({
       pageId, attemptId, readRevision, policyHash, outcome: 'deferred',
       errorCode: deferCode, retryDelayMs: 5_000,
-      preserveDispatchedAt: llmDispatched,
+      preserveDispatchedAt: false,
     }).catch(() => undefined);
   } else if (!llmDispatched && (aborted || (err instanceof Error && err.name === 'AbortError'))) {
     await recordCoverageSafe({
@@ -210,10 +210,10 @@ async function recordFactsAbsorbCatchCoverage(
     }).catch(() => undefined);
   } else {
     const isPostDispatchAbort = llmDispatched && (aborted || (err instanceof Error && err.name === 'AbortError'));
-    const revConflictErr = !isPostDispatchAbort && !segmented
+    const revConflictErr = !isPostDispatchAbort
       ? findMatchingErrorInChain(err, e => (e as { code?: unknown } | null)?.code === 'revision_conflict')
       : null;
-    const isUncommittedRevisionConflict = revConflictErr !== null && (
+    const isUncommittedRevisionConflict = !segmented && revConflictErr !== null && (
       !llmDispatched
       || (
         (revConflictErr as { writeRequest?: unknown }).writeRequest === undefined
@@ -223,7 +223,7 @@ async function recordFactsAbsorbCatchCoverage(
     const errCode = (err as { code?: string; reason?: string } | null)?.code
       ?? (err as { reason?: string } | null)?.reason
       ?? (err instanceof Error ? err.name : 'facts_absorb_error');
-    const preserveDispatched = isPostDispatchAbort || (segmented && llmDispatched);
+    const preserveDispatched = isPostDispatchAbort || (segmented && llmDispatched && revConflictErr !== null);
     const retryDelayMs = Math.min(3_600_000, 60_000 * Math.pow(2, Math.min(priorConsecutiveFailures, 6)));
     await recordCoverageSafe({
       pageId, attemptId, readRevision, policyHash, outcome: 'failed',
@@ -499,7 +499,7 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
           await recordCoverageSafe({
             pageId, attemptId, readRevision, policyHash,
             outcome: 'deferred', errorCode: classified.errorCode, retryDelayMs: classified.retryDelayMs,
-            preserveDispatchedAt: llmDispatched,
+            preserveDispatchedAt: false,
           });
           throw new JobDeferredError(classified.errorCode, `facts-absorb deferred (${classified.errorCode}) for ${slug}`, classified.retryDelayMs);
         } else {

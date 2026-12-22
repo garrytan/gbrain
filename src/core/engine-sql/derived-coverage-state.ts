@@ -317,14 +317,21 @@ export function transitionMarkPending(
     ? existing.last_attempted_revision
     : (existing.last_attempted_revision !== null ? input.revision : null);
 
+  const mergePreservingClaimed = (policy: DerivedCoverageWritePolicy | null): DerivedCoverageWritePolicy | null => {
+    if (!policy) return existing.write_policy;
+    return existing.write_policy?.claimed_revision
+      ? { claimed_revision: existing.write_policy.claimed_revision, ...policy }
+      : policy;
+  };
+
   if (isHeldOutcome(existing.outcome) && sameContentScope && samePolicy) {
     return {
       write: {
         ...existing,
-        // Preserve the failed attempt's revision on held rows so retrying the failed job still matches.
+        // Preserve the failed attempt's revision, authority_request_id, and claimed_revision on held rows so retrying the failed job still matches.
         last_attempted_revision: existing.last_attempted_revision,
-        authority_request_id: authReqId ?? existing.authority_request_id,
-        write_policy: effectivePolicy ?? existing.write_policy,
+        authority_request_id: existing.authority_request_id ?? authReqId,
+        write_policy: mergePreservingClaimed(effectivePolicy),
         updated_at: clock.nowIso,
       },
       result: { noopAdvanced: false, held: true },
@@ -342,8 +349,8 @@ export function transitionMarkPending(
       write: {
         ...existing,
         last_attempted_revision: nextAttemptRevision,
-        authority_request_id: authReqId ?? existing.authority_request_id,
-        write_policy: effectivePolicy ?? existing.write_policy,
+        authority_request_id: existing.authority_request_id ?? authReqId,
+        write_policy: mergePreservingClaimed(effectivePolicy),
         updated_at: clock.nowIso,
       },
       result: { noopAdvanced: false, held: false },
@@ -368,7 +375,7 @@ export function transitionMarkPending(
         first_pending_at: existing.first_pending_at ?? clock.nowIso,
         next_retry_at: null,
         authority_request_id: authReqId ?? existing.authority_request_id,
-        write_policy: effectivePolicy ?? existing.write_policy,
+        write_policy: mergePreservingClaimed(effectivePolicy),
         updated_at: clock.nowIso,
       },
       result: { noopAdvanced: false, held: false },

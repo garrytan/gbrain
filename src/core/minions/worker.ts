@@ -943,9 +943,8 @@ export class MinionWorker extends EventEmitter {
       clearInterval(stalledTimer);
       if (rssTimer) clearInterval(rssTimer);
       if (healthTimer) clearTimeout(healthTimer); // recursive setTimeout pattern
-      if (factsReconcile) await factsReconcile.stop();
-      process.removeListener('SIGTERM', shutdown);
-      process.removeListener('SIGINT', shutdown);
+      const stopReconcile = factsReconcile?.stop();
+      process.removeListener('SIGTERM', shutdown); process.removeListener('SIGINT', shutdown);
 
       // Graceful shutdown: wait for all in-flight jobs with timeout
       if (this.configurationError) {
@@ -960,6 +959,7 @@ export class MinionWorker extends EventEmitter {
         if (this.configurationError) await this.drainConfiguration();
         else if (this.shutdownAbort.signal.aborted) this.drainForced = await releaseUndrainedClaims(this.engine, this.executions.values(), this.opts.jobIsolation === 'process');
       }
+      if (stopReconcile) await Promise.race([stopReconcile, new Promise(resolve => setTimeout(resolve, 2_000))]);
 
       // The worker does NOT disconnect the engine: it doesn't own the
       // engine's lifecycle. The caller (CLI handler at src/commands/jobs.ts

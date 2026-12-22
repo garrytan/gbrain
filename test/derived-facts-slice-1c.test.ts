@@ -1864,10 +1864,10 @@ for (const backend of testBackends()) {
       });
       await expect(handler(buildJobContext(engine, queue, cl1!, cl1!.lock_token!, ac1.signal, ac1.signal))).rejects.toThrow(/BudgetExhausted/);
       const cov1 = await readDerivedCoverageRowSql(engine, p1.id, 'facts_backstop');
-      // Self-fence CAS retried on r1b for non-terminal 'deferred' outcome AND preserved dispatched_at since LLM already dispatched!
+      // Self-fence CAS retried on r1b for non-terminal 'deferred' outcome AND cleared dispatched_at so next drain resumes cleanly!
       expect(cov1?.outcome).toBe('deferred');
       expect(cov1?.last_attempted_revision).toBe(r1b);
-      expect(cov1?.dispatched_at).not.toBeNull();
+      expect(cov1?.dispatched_at).toBeNull();
       expect(cov1?.in_flight_attempt_id).toBeNull();
 
       // 20b. Pre-LLM deferral (keyless / no_key before any chat dispatch) records outcome='deferred' with dispatched_at=NULL.
@@ -2163,7 +2163,7 @@ for (const backend of testBackends()) {
     });
 
     test('24. prepareSegmentedTimelineBackstop queues facts_backstop when add_timeline_entry promotes an inline page to segmented storage', async () => {
-      await engine.setConfig('facts.extraction.enabled', 'true');
+      await engine.setConfig('facts.extraction_enabled', 'true');
       const p = await insertInlinePage(engine, { slug: 'notes/inline-to-seg-timeline-promote' });
       const policyHash = computeFactsPolicyHash({ notabilityFilter: 'all', visibility: 'private', originKind: 'mcp:put_page' });
       // Mark the inline page already covered at R1 so bodyAlreadyOffered would return true for inline-only writes.
@@ -2192,6 +2192,164 @@ for (const backend of testBackends()) {
       // With promotion (targetSegmented = true): MUST queue facts_backstop, never skip as body_unchanged!
       const promoted = await prepareSegmentedTimelineBackstop(engine, row, parsed, before, true);
       expect(promoted).toEqual({ queued: true });
+    });
+
+    test('25. Step 11 regressions: segmented 503/BudgetExhausted resumes on attempt 2, metadata put_page preserves Cut-C/held/live authority_request_id, and chained non-body writes unhold via claimed_revision', async () => {
+      await engine.setConfig('facts.extraction_enabled', 'true');
+      const policyHash = computeFactsPolicyHash({ notabilityFilter: 'all', visibility: 'private', originKind: 'mcp:put_page' });
+      const queue = new MinionQueue(engine);
+      const handler = makeFactsAbsorbHandler(engine);
+
+      const bigWin1 = '## Window One\n\n' + 'Alice Example leads platform reliability at Acme Example with quarterly uptime metrics. '.repeat(220);
+      const bigWin2 = '## Window Two\n\n' + 'Bob Example directs infrastructure storage architecture at Acme Example across regions. '.repeat(220);
+      const seg503 = await insertSegmentedPage(engine, { slug: 'notes/seg-503-resume', doc: `${bigWin1}\n\n${bigWin2}\n` });
+      await markFactsPending(engine, {
+        pageId: seg503.id, revision: seg503.revision, compiledTruth: null, segmented: true, bodyGeneration: seg503.bodyGeneration,
+        policyHash, writePolicy: { origin_kind: 'mcp:put_page', pending_revision: seg503.revision, authority_body_generation: seg503.bodyGeneration },
+      });
+      configureGateway({ chat_model: 'openai:gpt-4o-mini', env: { OPENAI_API_KEY: 'sk-test' } });
+      let callCount503 = 0;
+      __setChatTransportForTests(async () => {
+        callCount503++;
+        if (callCount503 === 2) {
+          throw Object.assign(new Error('HTTP 503 Service Unavailable'), { status: 503, code: 'provider_error' });
+        }
+        return { text: '{"facts":[]}', blocks: [], stopReason: 'end', model: 'gpt-4o-mini', providerId: 'openai', usage: { input_tokens: 10, output_tokens: 5, cache_read_tokens: 0, cache_creation_tokens: 0 } } as ChatResult;
+      });
+      const job503 = await queue.add('facts-absorb', {
+        slug: seg503.slug, sourceId: seg503.sourceId, source: 'mcp:put_page',
+        sessionId: `put_page:${seg503.slug}`, notabilityFilter: 'all', visibility: 'private',
+        page_id: seg503.id, revision: seg503.revision,
+      }, { queue: 'default', max_attempts: 5 });
+      const cl503_1 = await queue.claim('w-503-1', 60_000, 'default', ['facts-absorb']);
+      const ac503_1 = new AbortController();
+      await expect(handler(buildJobContext(engine, queue, cl503_1!, cl503_1!.lock_token!, ac503_1.signal, ac503_1.signal))).rejects.toThrow(/503|provider_error/);
+      const cov503After1 = await readDerivedCoverageRowSql(engine, seg503.id, 'facts_backstop');
+      expect(cov503After1?.outcome).toBe('failed');
+      expect(cov503After1?.dispatched_at).toBeNull();
+      // Attempt 2: make job ready again and clear next_retry_at so claim runs attempt 2 cleanly.
+      await engine.executeRaw(`UPDATE minion_jobs SET status = 'waiting', lock_token = NULL, lock_until = NULL, attempts_made = 1 WHERE id = $1`, [job503.id]);
+      await engine.executeRaw(`UPDATE page_extraction_state SET next_retry_at = NULL WHERE page_id = $1`, [seg503.id]);
+      const cl503_2 = await queue.claim('w-503-2', 60_000, 'default', ['facts-absorb']);
+      const ac503_2 = new AbortController();
+      const res503_2 = await handler(buildJobContext(engine, queue, cl503_2!, cl503_2!.lock_token!, ac503_2.signal, ac503_2.signal));
+      expect((res503_2 as Record<string, unknown>).skipped).toBeUndefined();
+      const cov503After2 = await readDerivedCoverageRowSql(engine, seg503.id, 'facts_backstop');
+      expect(cov503After2?.outcome).toBe('covered_empty');
+      expect(callCount503).toBeGreaterThanOrEqual(3);
+
+      // 25a-ii. Segmented multi-window page hitting BudgetExhausted on window 2 MUST resume on attempt 2 and converge.
+      const segBud = await insertSegmentedPage(engine, { slug: 'notes/seg-budget-resume', doc: `${bigWin1}\n\n${bigWin2}\n` });
+      await markFactsPending(engine, {
+        pageId: segBud.id, revision: segBud.revision, compiledTruth: null, segmented: true, bodyGeneration: segBud.bodyGeneration,
+        policyHash, writePolicy: { origin_kind: 'mcp:put_page', pending_revision: segBud.revision, authority_body_generation: segBud.bodyGeneration },
+      });
+      let callCountBud = 0;
+      __setChatTransportForTests(async () => {
+        callCountBud++;
+        if (callCountBud === 2) {
+          throw new BudgetExhausted('mid-page budget stop', { reason: 'cost', spent: 0.01, cap: 0.01 });
+        }
+        return { text: '{"facts":[]}', blocks: [], stopReason: 'end', model: 'gpt-4o-mini', providerId: 'openai', usage: { input_tokens: 10, output_tokens: 5, cache_read_tokens: 0, cache_creation_tokens: 0 } } as ChatResult;
+      });
+      const jobBud = await queue.add('facts-absorb', {
+        slug: segBud.slug, sourceId: segBud.sourceId, source: 'mcp:put_page',
+        sessionId: `put_page:${segBud.slug}`, notabilityFilter: 'all', visibility: 'private',
+        page_id: segBud.id, revision: segBud.revision,
+      }, { queue: 'default', max_attempts: 5 });
+      const clBud1 = await queue.claim('w-bud-1', 60_000, 'default', ['facts-absorb']);
+      const acBud1 = new AbortController();
+      await expect(handler(buildJobContext(engine, queue, clBud1!, clBud1!.lock_token!, acBud1.signal, acBud1.signal))).rejects.toThrow(/BudgetExhausted|mid-page budget/);
+      const covBud1 = await readDerivedCoverageRowSql(engine, segBud.id, 'facts_backstop');
+      expect(covBud1?.outcome).toBe('deferred');
+      expect(covBud1?.dispatched_at).toBeNull();
+      await engine.executeRaw(`UPDATE minion_jobs SET status = 'waiting', lock_token = NULL, lock_until = NULL WHERE id = $1`, [jobBud.id]);
+      await engine.executeRaw(`UPDATE page_extraction_state SET next_retry_at = NULL WHERE page_id = $1`, [segBud.id]);
+      const clBud2 = await queue.claim('w-bud-2', 60_000, 'default', ['facts-absorb']);
+      const acBud2 = new AbortController();
+      await handler(buildJobContext(engine, queue, clBud2!, clBud2!.lock_token!, acBud2.signal, acBud2.signal));
+      const covBud2 = await readDerivedCoverageRowSql(engine, segBud.id, 'facts_backstop');
+      expect(covBud2?.outcome).toBe('covered_empty');
+
+      // 25b. Metadata-only put_page (req2, identical extractable hash) preserves existing authority_request_id (req1) and claimed_revision on held, live-lease, and Cut-C rows.
+      const pMeta = await insertInlinePage(engine, { slug: 'notes/metadata-preserve-auth' });
+      const req1 = randomUUID();
+      const req2 = randomUUID();
+      const r1 = pMeta.revision;
+      const r2 = randomUUID();
+      const r3 = randomUUID();
+      await markFactsPending(engine, {
+        pageId: pMeta.id, revision: r1, compiledTruth: pMeta.body, policyHash, authorityRequestId: req1,
+        writePolicy: { origin_kind: 'mcp:put_page', authority_revision: r1 },
+      });
+      const clMeta = await claimDerivedCoverageLeaseSql(engine, {
+        pageId: pMeta.id, pipeline: 'facts_backstop', readRevision: r1,
+        extractableHash: computeExtractableContentHash(pMeta.body), policyHash, owner: 'job:25b', idempotencyKey: 'key-25b',
+      });
+      expect(clMeta.claimed).toBe(true);
+      if (!clMeta.claimed) throw new Error('expected claim');
+      expect(await markDerivedDispatchedSql(engine, pMeta.id, clMeta.attemptId, 'facts_backstop', { readRevision: r1 })).toBe(true);
+      // Metadata-only put_page req2 bumps R1 -> R2 while liveLease + Cut C are active under req1:
+      await engine.executeRaw(`UPDATE pages SET knowledge_revision = $1::uuid WHERE id = $2`, [r2, pMeta.id]);
+      await markFactsPending(engine, {
+        pageId: pMeta.id, revision: r2, compiledTruth: pMeta.body, policyHash, authorityRequestId: req2,
+        writePolicy: { origin_kind: 'mcp:put_page', authority_revision: r2 },
+      });
+      const afterLiveMeta = await readDerivedCoverageRowSql(engine, pMeta.id, 'facts_backstop');
+      expect(afterLiveMeta?.authority_request_id).toBe(req1);
+      expect(afterLiveMeta?.write_policy?.authority_revision).toBe(r2);
+      expect(afterLiveMeta?.dispatched_at).not.toBeNull();
+
+      // Self-fenced budget_exhausted at R2 stamps claimed_revision = R1; metadata-only put_page req2 at R3 MUST preserve req1 AND claimed_revision = R1!
+      await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: pMeta.id, pipeline: 'facts_backstop', readRevision: r2, outcome: 'budget_exhausted',
+        attemptId: clMeta.attemptId, budgetDelta: 5, errorCode: 'provider_error',
+      });
+      await engine.executeRaw(`UPDATE pages SET knowledge_revision = $1::uuid WHERE id = $2`, [r3, pMeta.id]);
+      const heldRes = await markFactsPending(engine, {
+        pageId: pMeta.id, revision: r3, compiledTruth: pMeta.body, policyHash, authorityRequestId: req2,
+        writePolicy: { origin_kind: 'mcp:put_page', authority_revision: r3 },
+      });
+      expect(heldRes.held).toBe(true);
+      const afterHeldMeta = await readDerivedCoverageRowSql(engine, pMeta.id, 'facts_backstop');
+      expect(afterHeldMeta?.authority_request_id).toBe(req1);
+      expect(afterHeldMeta?.write_policy?.claimed_revision).toBe(r1);
+      expect(afterHeldMeta?.write_policy?.authority_revision).toBe(r3);
+
+      // 25c. Chained non-body writes after self-fenced hold (R1 -> R2 self-fence -> R3 non-body advance): unmanaged jobs retry with expectedRevision = R1 MUST unhold cleanly!
+      const pChain = await insertInlinePage(engine, { slug: 'notes/chained-nonbody-unhold' });
+      const c1 = pChain.revision;
+      const c2 = randomUUID();
+      const c3 = randomUUID();
+      const hashC = computeExtractableContentHash(pChain.body);
+      const clChain = await claimDerivedCoverageLeaseSql(engine, {
+        pageId: pChain.id, pipeline: 'facts_backstop', readRevision: c1, extractableHash: hashC,
+        policyHash, owner: 'job:25c', idempotencyKey: 'key-25c',
+      });
+      expect(clChain.claimed).toBe(true);
+      if (!clChain.claimed) throw new Error('expected claim');
+      await engine.executeRaw(`UPDATE pages SET knowledge_revision = $1::uuid WHERE id = $2`, [c2, pChain.id]);
+      await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: pChain.id, pipeline: 'facts_backstop', readRevision: c2, outcome: 'budget_exhausted',
+        attemptId: clChain.attemptId, budgetDelta: 5, errorCode: 'provider_error',
+      });
+      // Second non-body write advances C2 -> C3 while held:
+      await engine.executeRaw(`UPDATE pages SET knowledge_revision = $1::uuid WHERE id = $2`, [c3, pChain.id]);
+      await advanceCoveredRevisionOnNonBodyWriteSql(engine, {
+        pageId: pChain.id, pipeline: 'facts_backstop', readRevision: c3, extractableHash: hashC,
+      });
+      const deadChain = await queue.add('facts-absorb', {
+        slug: pChain.slug, sourceId: pChain.sourceId, page_id: pChain.id, revision: c1,
+      }, { queue: 'default', max_attempts: 1 });
+      await engine.executeRaw(
+        `UPDATE minion_jobs SET status = 'dead', error_text = 'facts_coverage_budget_exhausted', finished_at = now() WHERE id = $1`,
+        [deadChain.id],
+      );
+      const retriedChain = await retryMinionJobWithGuard(engine, deadChain.id, undefined, { resetHeldCoverage: true });
+      expect(retriedChain).not.toBeNull();
+      const unheldChain = await readDerivedCoverageRowSql(engine, pChain.id, 'facts_backstop');
+      expect(unheldChain?.outcome).toBe('pending');
+      expect(unheldChain?.failure_budget_spent).toBe(0);
     });
   });
 }
