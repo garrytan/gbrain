@@ -139,7 +139,7 @@ test('Claude: messages sent out of order are read oldest first, and a result may
   close.chat_messages[1]!.created_at = '2026-11-20T10:02:00.001997Z';
   close.chat_messages[2]!.created_at = '2026-11-20T10:02:00.001002Z';
   const split = claudeConversation('c-split', [call('query')], [result('query', EXCERPT)], [said(REPLY)]);
-  Object.assign(split.chat_messages[2]!, { sender: 'human', text: EXCERPT });
+  split.chat_messages[2]!.sender = 'human';
   await engine.setConfig(LIBRARIES_ATTACHED_KEY, 'true');
   expect(await sync('claude', claudeBackend({ conversations: [late, close, split] }))).toMatchObject({ status: 'success', fetched: 3 });
   const saved = await pages();
@@ -166,7 +166,8 @@ test('Claude: a failure an earlier release left beside a saved copy is tried aga
   const conversations = [claudeConversation('c-1', [said(REPLY)])];
   await sync('claude', claudeBackend({ conversations }));
   await engine.setConfig(connectorSourceKey('claude', 'default', 'failed'), JSON.stringify({ 'c-1': { attempts: 1, updatedAt: at(9), orgId: 'org-1' } }));
-  expect(await sync('claude', claudeBackend({ conversations }), {}, START + 7_200_000)).toMatchObject({ fetched: 1, unresolved: 0 });
+  expect(await sync('claude', claudeBackend({ conversations: [{ ...conversations[0]!, chat_messages: [] }, claudeConversation('c-2', [said('Hello.')])] }), {}, START + 7_200_000)).toMatchObject({ fetched: 2, unresolved: 1 });
+  expect(await sync('claude', claudeBackend({ conversations }), {}, START + 10_800_000)).toMatchObject({ fetched: 1, unresolved: 0 });
 });
 
 test('Claude: a library setting that cannot be read counts as a library, and the conversation stays unresolved when it comes back empty', async () => {
@@ -178,8 +179,8 @@ test('Claude: a library setting that cannot be read counts as a library, and the
   } finally {
     engine.getConfig = getConfig;
   }
-  expect(await sync('claude', claudeBackend({ conversations: [{ ...whole, chat_messages: [] }] }), {}, START + 7_200_000)).toMatchObject({ status: 'partial', unresolved: 1 });
-  expect(await pages()).toEqual([]);
+  expect(await sync('claude', claudeBackend({ conversations: [{ ...whole, chat_messages: [] }, claudeConversation('c-2', [said('Hello.')])] }), {}, START + 7_200_000)).toMatchObject({ status: 'partial', fetched: 2, unresolved: 1 });
+  expect(await pages()).toHaveLength(1);
 });
 
 test('Claude: tool steps in a form gbrain does not know are never saved on a brain with a library', async () => {
@@ -212,6 +213,11 @@ test('Claude: tool steps in a form gbrain does not know are never saved on a bra
   Object.assign(flat.chat_messages[1]!, { content: undefined, text: REPLY });
   const emptied = claudeConversation('c-emptied', []);
   Object.assign(emptied.chat_messages[1]!, { text: REPLY });
+  const mixed = ([[EXCERPT, []], [ASKED, []], [ASKED, [said(EXCERPT)]], ['', [said(EXCERPT)]]] as const).map(([text, words], i) => {
+    const conv = claudeConversation(`c-mixed-${i}`, [call('query')], [step, ...words], [said(REPLY)]);
+    Object.assign(conv.chat_messages[2]!, { sender: 'human', text });
+    return conv;
+  });
   const silent = claudeConversation('c-silent', []);
   const thought = claudeConversation('c-thought', [{ type: 'thinking', thinking: 'Parks.' }, said(REPLY)]);
   Object.assign(thought.chat_messages[1]!, { text: `${NOTICE}\n\n${REPLY}` });
@@ -221,7 +227,7 @@ test('Claude: tool steps in a form gbrain does not know are never saved on a bra
   Object.assign(rendered.chat_messages[1]!, { text: `${NOTICE}\n\n${REPLY}` });
   const undated = claudeConversation('c-undated', [call('query'), step], [said(REPLY)]);
   undated.chat_messages[2]!.created_at = '';
-  const all = [...conversations, flat, emptied, silent, thought, tool, rendered, undated];
+  const all = [...conversations, ...mixed, flat, emptied, silent, thought, tool, rendered, undated];
   await engine.setConfig(LIBRARIES_ATTACHED_KEY, 'true');
   const backend = async (raw: string) => {
     const id = /chat_conversations\/([^/?]+)/.exec(raw)?.[1];
@@ -271,10 +277,10 @@ test('spool files an interrupted sync left behind are removed by the next one, a
   const dir = spoolDir('claude');
   const stamp = '2026-11-19T10-00-00-000Z';
   const own = writeSpool('claude', [], `${stamp}-b9`);
-  const kept = [`${stamp}-b0.p${process.ppid}.json`, `${stamp}-b1.p${process.ppid}.json.tmp`, `${stamp}-b2.json.tmp-${process.ppid}`, `${stamp}-b3.json`, 'copy.json.bak', 'notes.json'];
+  const kept = [`${stamp}-b0.p${process.ppid}.json`, `${stamp}-b1.p${process.ppid}.json.tmp`, `${stamp}-b2.json.tmp-${process.ppid}`, `${stamp}-b3.json`, 'copy.json.bak', 'notes.json', '2026-11-20T10-00Z-b1.json', `${stamp}-b1.json.tmp`];
   const left = [`${stamp}-b4.p${dead}.json`, `${stamp}-b5.p${dead}.json.tmp`, `${stamp}-b6.json.tmp-${dead}`, `${stamp}-b7-2.json`, `${stamp}-b8.p${process.pid}.json`];
   for (const name of [...kept, ...left]) writeFileSync(join(dir, name), '[]');
-  utimesSync(join(dir, `${stamp}-b7-2.json`), new Date(0), new Date(0));
+  for (const name of [`${stamp}-b7-2.json`, ...kept.slice(4)]) utimesSync(join(dir, name), new Date(0), new Date(0));
   expect(await sync('claude', claudeBackend({ conversations: [] }))).toMatchObject({ status: 'nothing_new' });
   expect(readdirSync(dir).sort()).toEqual([...kept, basename(own)].sort());
 });

@@ -23,7 +23,7 @@ export const CONNECTOR_SPOOL_BATCH = 200;
 export const CONNECTOR_SPOOL_BYTES = 64 * 1024 * 1024;
 
 /** `<stamp>-b<n>.p<pid>.json` or its half-written `.tmp`; releases before this one put the pid on the `.tmp` only. */
-const SPOOL_FILE_RE = /^\d{4}-\d\d-\d\dT[\d-]+Z-b\d+(?:-\d+)?(?:\.p(\d+))?\.json(?:\.tmp(?:-(\d+))?)?$/;
+const SPOOL_FILE_RE = /^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z-b\d+(?:-\d+)?(?:\.p(\d+)\.json(?:\.tmp)?|\.json(?:\.tmp-(\d+))?)$/;
 const DAY_MS = 86_400_000;
 /** What this process is reading or writing now. */
 const inUse = new Set<string>();

@@ -38,13 +38,6 @@ export const CLAUDE_EXPORT_SPEC_TARGET: HostSpecTarget = {
     'JSON: over-cap files are REJECTED, never truncated.',
 };
 
-/** What the person wrote. When the message also carries tool steps, `text` can repeat what they returned, so only its text blocks count. */
-function typedText(r: Record<string, unknown>): string {
-  const blocks = (Array.isArray(r.content) ? r.content : []) as Array<{ type?: unknown; text?: unknown } | null>;
-  if (blocks.every((b) => b?.type !== 'tool_result' && b?.type !== 'tool_use')) return typeof r.text === 'string' ? r.text.trim() : '';
-  return blocks.map((b) => (b?.type === 'text' && typeof b.text === 'string' ? b.text : '')).filter(Boolean).join('\n').trim();
-}
-
 export const claudeExportAdapter: TranscriptAdapter = {
   format: 'claude-export',
   specTarget: CLAUDE_EXPORT_SPEC_TARGET,
@@ -77,7 +70,7 @@ export const claudeExportAdapter: TranscriptAdapter = {
         const role = r.sender === 'human' ? 'user' : r.sender === 'assistant' ? 'assistant' : null;
         if (!role) continue;
         library.observe(r);
-        const text = role === 'user' ? typedText(r) : typeof r.text === 'string' ? r.text.trim() : '';
+        const text = typeof r.text === 'string' ? r.text.trim() : '';
         if (!text) continue;
         messages.push(library.keep({ role, timestamp: utcTimestamp(r.created_at), text }));
       }

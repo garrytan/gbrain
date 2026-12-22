@@ -453,13 +453,12 @@ export async function runConnectorSync(
         // A file-level problem (unreadable spool, drift, dropped lines) fails
         // the whole batch; otherwise each conversation stands on its own
         // session outcome. A conversation with no session had nothing to import,
-        // unless an earlier failure recorded a code: then it had messages, and
-        // coming back without them doesn't settle it.
+        // unless it failed before: coming back without its messages doesn't settle that.
         const fileFailed = r.files.some(f => f.error || f.drift || f.truncated || f.skippedLines > 0);
         const sessions = new Map(r.files.flatMap(f => f.sessions).map(s => [s.sessionId, s]));
         for (const stub of convStubs) {
           const session = sessions.get(stub.id);
-          const emptied = !session && !!failed[stub.id]?.code;
+          const emptied = !session && !!failed[stub.id];
           if (fileFailed || emptied || session?.error) {
             const attempts = recordFailure(stub, session?.code ?? null);
             log(`[connector] ingest error for ${stub.id} (attempt ${attempts}): ${session?.error ?? (fileFailed ? 'spool file failed to ingest' : 'the conversation came back without its messages')}`);

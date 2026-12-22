@@ -164,7 +164,10 @@ function hidesToolResults(rows: readonly MsgRow[]): boolean {
   for (const m of rows) {
     if (!m || (m.sender !== 'assistant' && m.sender !== 'human') || Number.isNaN(Date.parse(m.created_at ?? ''))) return true;
     const blocks = Array.isArray(m.content) ? m.content : [];
-    if (m.sender === 'assistant' && (blocks.length === 0 || noticesIn(m.text) > blocks.filter((b) => b?.type === 'tool_use' || b?.type === 'tool_result').length)) return true;
+    const steps = blocks.filter((b) => b?.type === 'tool_use' || b?.type === 'tool_result').length;
+    if (m.sender === 'assistant' && (blocks.length === 0 || noticesIn(m.text) > steps)) return true;
+    // Words beside a tool step can be the person's or what the tool returned.
+    if (m.sender === 'human' && steps > 0 && messageText(m)) return true;
     for (const b of blocks) {
       if (!READABLE_BLOCKS.has(b?.type) && !(m.sender === 'human' && PERSON_BLOCKS.has(b?.type))) return true;
       if (m.sender === 'assistant' && b.type === 'text' && noticesIn(b.text)) return true;
