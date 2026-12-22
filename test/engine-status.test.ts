@@ -48,7 +48,7 @@ interface RunResult {
   status: number;
 }
 
-function run(args: string[], envOverrides: Record<string, string> = {}, cwd: string = REPO): RunResult {
+function run(args: string[], envOverrides: Record<string, string | undefined> = {}, cwd: string = REPO): RunResult {
   const r = spawnSync('bun', ['run', CLI, ...args], {
     cwd,
     encoding: 'utf8',
@@ -136,6 +136,29 @@ describe('gbrain engine status', () => {
       // The shadowed URL still shows up in the env block — redacted.
       expect(report.env.database_url).toBe('postgresql://***@localhost:5/x');
       expect(stdout).not.toContain(':p@');
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test.each([
+    ['postgres://user-example:abc/hidden-pw@db.example.com:5432/app', 'postgres://***@db.example.com:5432/app'],
+    ['postgres://user-example:abc?hidden-pw@db.example.com:5432/app', 'postgres://***@<redacted>'],
+    ['postgres://user-example:abc@x/hidden-pw@db.example.com:5432/app', 'postgres://***@db.example.com:5432/app'],
+    ['postgres://user-example:abc/hidden-pw', 'postgres://<redacted>'],
+    ['postgres://db.example.com:5432/app?password=hidden-pw&sslmode=require', 'postgres://db.example.com:5432/app'],
+    ['mysql://user-example:hidden-pw@db.example.com/app', '<redacted-url>'],
+  ])('a folder .env URL never shows its password: %s', (url, shown) => {
+    const cwd = mkdtempSync(join(tmpdir(), 'gbrain-shadow-cwd-'));
+    try {
+      writeFileSync(join(cwd, '.env'), `DATABASE_URL=${url}
+`);
+      for (const args of [['engine', 'status', '--json'], ['engine', 'status']]) {
+        const { stdout, stderr } = run(args, { DATABASE_URL: undefined }, cwd);
+        expect(stdout + stderr).not.toContain('hidden-pw');
+        expect(stdout + stderr).not.toContain('user-example');
+        if (args.includes('--json')) expect(parseReport(stdout).env.database_url).toBe(shown);
+      }
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }

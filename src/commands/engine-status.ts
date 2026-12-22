@@ -287,6 +287,13 @@ async function runProbe(
   }
 }
 
+/** A URL from a folder's .env, for display: scheme, host, port and database only, and nothing it can't tell apart from a password. */
+function shownEnvUrl(url: string): string {
+  if (!/^postgres(?:ql)?:\/\//i.test(url)) return '<redacted-url>';
+  const shown = redactDisplayDatabasePath(url);
+  return url.includes('@') ? shown.replace('://', '://***@') : shown;
+}
+
 export async function runEngineStatus(args: string[]): Promise<number> {
   let opts: EngineStatusOpts;
   try {
@@ -379,7 +386,7 @@ export async function runEngineStatus(args: string[]): Promise<number> {
       env: {
         shadowed,
         gbrain_database_url: process.env.GBRAIN_DATABASE_URL ? redactPgUrl(process.env.GBRAIN_DATABASE_URL) : null,
-        database_url: seenUrl ? redactPgUrl(seenUrl) : null,
+        database_url: seenUrl ? shownEnvUrl(seenUrl) : null,
         note:
           process.env.GBRAIN_DATABASE_URL && process.env.DATABASE_URL
             ? 'both env URLs set — GBRAIN_DATABASE_URL wins'
