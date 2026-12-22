@@ -14,4 +14,4 @@ bump: patch
 - Pages that already went to the wrong brain stay there. See #13418.
 
 ### Known issues
-- If your database administrator has blocked your role from reading both `pg_locks` and `pg_control_system()`, a first `gbrain sync` or a sync of more than 100 files stops before it writes anything, and automatic sync keeps failing the same way. Add `--workers 1` to the command.
+- If your database administrator has blocked your role from reading both `pg_locks` and `pg_control_system()`, a first `gbrain sync` or a sync of more than 100 files stops before it imports any page (deletions and renames may already be saved in the right brain), and automatic sync keeps failing the same way. Add `--workers 1` to the command.
