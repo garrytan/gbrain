@@ -1,5 +1,5 @@
 ---
-bump: patch
+important: security
 ---
 **Pages marked `embed_skip` are no longer sent to your embedding provider by repairs and queued reindex jobs.**
 
