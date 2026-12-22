@@ -1,6 +1,7 @@
 /**
  * The first Rust engine is retired: `gbrain engine install rust` refuses, an upgrade says so to a brain that uses Rust,
- * and an addon an earlier release installed is still reported and loadable.
+ * and an addon an earlier release installed is still reported and loadable. The installer itself, src/core/rust-engine/addon-install.ts,
+ * is gone.
  *
  * Authoring gate (docs/TESTING.md):
  * 1. Protects: the install command and the post-upgrade step answer `rust_engine_retired`, name the last release that
