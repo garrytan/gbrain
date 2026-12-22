@@ -838,7 +838,6 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
       const multiTargets = await collectMultiPageEffectTargets(tx, row, final, prepared, companions);
       await timePublicationStep('effects', row.slug, () => queuePublicationEffects(tx, row, final, outcome, prepared, {
         pushOnly: !!door,
-        beforeSnapshot: snapshot,
         ...multiTargets,
       }));
       if (prepared.afterEffects) await withCoordinatedWrite(tx, [row.source_id], () => prepared.afterEffects!(tx, outcome), publicationAttribution(row, prepared.trust));

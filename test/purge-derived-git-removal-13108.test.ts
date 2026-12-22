@@ -2054,5 +2054,154 @@ for (const backend of testBackends()) {
       const gitPub2 = pub2.find(e => e.kind === 'git');
       expect(gitPub2?.state).toBe('failed');
     }, { databaseUrl }), 120_000);
+
+    test('large purge exceeding 32 KiB deleted_targets budget refuses with withdrawal_capacity before hiding any derived page (#13108)', () =>
+      managedBrain(async ({ engine, ctx, root }) => {
+        durableGitRepo(root, ['.']);
+        const srcA = 'notes/cap-overflow-src';
+        await putManaged(ctx, srcA, md('Cap Overflow Src', 'note', 'Source content for capacity overflow test.'));
+        await drainEffects(engine);
+        const idA = await pageIdOf(engine, srcA);
+
+        // Seed 72 clean tracked derived pages with ~165-byte slugs so deleted_targets exceeds 32 KiB.
+        const pad = 'x'.repeat(130);
+        const derivedSlugs: string[] = [];
+        const baseDir = join(root, 'wiki/reflections');
+        mkdirSync(baseDir, { recursive: true });
+        const { serializePageToMarkdown } = await import('../src/core/markdown.ts');
+        await engine.transaction(async tx => {
+          await declarePersistenceProtocol(tx);
+          await tx.executeRaw("SELECT set_config('gbrain.write_sources', '[\"default\"]', true)");
+          for (let i = 0; i < 72; i++) {
+            const slug = `wiki/reflections/cap-${String(i).padStart(3, '0')}-${pad}`;
+            derivedSlugs.push(slug);
+            const page = await tx.putPage(slug, {
+              title: `Derived ${i}`,
+              type: 'reflection',
+              compiled_truth: `Derived summary ${i} from cap-overflow-src.`,
+              timeline: '',
+              frontmatter: { type: 'reflection', title: `Derived ${i}` },
+              source_path: `${slug}.md`,
+            }, { sourceId: 'default' });
+            writeFileSync(join(root, `${slug}.md`), serializePageToMarkdown(page, []));
+            await recordDerivationInputs(tx, { table: 'pages', id: Number(page.id), sourceId: 'default' }, [{ table: 'pages', id: idA }]);
+          }
+        });
+        await gitAsync(root, 'add', '.');
+        await gitAsync(root, 'commit', '-m', 'seed 72 derived pages');
+        const headSha = (await gitAsync(root, 'rev-parse', 'HEAD')).trim();
+        await engine.transaction(async tx => {
+          await declarePersistenceProtocol(tx);
+          await tx.executeRaw("SELECT set_config('gbrain.write_sources', '[\"default\"]', true)");
+          await tx.executeRaw("UPDATE sources SET last_commit = $1 WHERE id = 'default'", [headSha]);
+        });
+
+        const snapA = await engine.readPageSnapshot(srcA, { sourceId: 'default' });
+        let caught: unknown;
+        try {
+          await submitPageMutation({ ...ctx, writeWaitMs: 60_000 }, {
+            operation: 'delete_page',
+            params: { slug: srcA, source_id: 'default', purge: true, expected_revision: snapA!.revision, request_id: randomUUID() },
+          });
+        } catch (err) {
+          caught = err;
+        }
+        expect((caught as { code?: string } | undefined)?.code).toBe('withdrawal_capacity');
+
+        // Nothing was purged or hidden: primary and every derived page remain live in DB and tracked in Git HEAD.
+        const afterA = await engine.readPageSnapshot(srcA, { sourceId: 'default', includeDeleted: true });
+        expect(afterA).not.toBeNull();
+        expect(afterA?.page.deleted_at).toBeNull();
+        expect(existsSync(join(root, `${srcA}.md`))).toBe(true);
+        const firstD = await engine.readPageSnapshot(derivedSlugs[0]!, { sourceId: 'default', includeDeleted: true });
+        const lastD = await engine.readPageSnapshot(derivedSlugs[71]!, { sourceId: 'default', includeDeleted: true });
+        expect(firstD?.page.deleted_at).toBeNull();
+        expect(lastD?.page.deleted_at).toBeNull();
+        expect(await gitTracked(root, `${derivedSlugs[71]!}.md`)).toBe(true);
+      }, { databaseUrl }), 120_000);
+
+    test('mixed purge (A+D deletions + B rewrite) surfaces partial_superseded when all deletions are skipped and B commits', () =>
+      managedBrain(async ({ engine, ctx, root }) => {
+        durableGitRepo(root, ['.']);
+        const srcA = 'notes/mixed-skip-a';
+        const derD = 'wiki/reflections/mixed-skip-d';
+        const targetB = 'companies/mixed-skip-b';
+        const derivedFact: ParsedFact = {
+          rowNum: 1,
+          kind: 'fact',
+          claim: 'Mixed skip cap is 720k USD',
+          active: true,
+          validFrom: '2026-09-01',
+          notability: 'high',
+          visibility: 'world',
+          context: 'synthetic mixed skip fixture',
+          source: 'mcp:put_page',
+          confidence: 0.95,
+        };
+        const keptFact: ParsedFact = {
+          rowNum: 2,
+          kind: 'fact',
+          claim: 'Mixed skip office is in Austin',
+          active: true,
+          validFrom: '2026-09-01',
+          notability: 'high',
+          visibility: 'world',
+          context: 'synthetic mixed skip fixture',
+          source: 'mcp:put_page',
+          confidence: 0.95,
+        };
+
+        await putManaged(ctx, srcA, md('Mixed Skip A', 'note', 'Source A content.'));
+        await putManaged(ctx, derD, md('Mixed Skip D', 'reflection', 'Derived D content.'));
+        await putManaged(ctx, targetB, `---\ntype: company\ntitle: Mixed Skip B\n---\n\n# Mixed Skip B\n\nBody.\n\n## Facts\n\n${renderFactsTable([derivedFact, keptFact])}\n`);
+        await settleManagedGitEffects(engine);
+
+        const idA = await pageIdOf(engine, srcA);
+        const idD = await pageIdOf(engine, derD);
+        const [fRow] = await engine.executeRaw<{ id: number }>(
+          "SELECT id FROM facts WHERE source_id = 'default' AND fact = $1",
+          [derivedFact.claim],
+        );
+        expect(fRow).toBeDefined();
+        await recordDerivationInputs(engine, { table: 'pages', id: idD, sourceId: 'default' }, [{ table: 'pages', id: idA }]);
+        await recordDerivationInputs(engine, { table: 'facts', id: fRow!.id, sourceId: 'default' }, [{ table: 'pages', id: idA }]);
+
+        const aFile = join(root, `${srcA}.md`);
+        const dFile = join(root, `${derD}.md`);
+        const aBytes = readFileSync(aFile, 'utf8');
+        const dBytes = readFileSync(dFile, 'utf8');
+
+        const snapA = await engine.readPageSnapshot(srcA, { sourceId: 'default' });
+        await disposePersistenceConsumer(engine);
+        await submitPageMutation(ctx, {
+          operation: 'delete_page',
+          params: { slug: srcA, source_id: 'default', purge: true, expected_revision: snapA!.revision, request_id: randomUUID() },
+        });
+        await disposePersistenceConsumer(engine);
+
+        const [req] = await engine.executeRaw<{ id: string }>(
+          "SELECT id::text AS id FROM persistence_requests WHERE slug = $1 AND operation = 'delete_page' ORDER BY sequence DESC LIMIT 1",
+          [srcA],
+        );
+        expect(req).toBeDefined();
+
+        // Recreate BOTH A and D on disk so all deletions skip (no deleted_targets_commit) while target B rewrites & commits.
+        writeFileSync(aFile, aBytes);
+        writeFileSync(dFile, dBytes);
+        await runPersistenceEffects(engine, { engine: engine.kind, embedding_disabled: true }, { hostId: localHostId(), limit: 30 });
+
+        const { gitReceiptState, publicEffectsForRequest } = await import('../src/core/persistence/effect-journal.ts');
+        const receipt = await gitReceiptState(engine, req!.id);
+        expect(receipt?.git_state).toBe('committed');
+        expect(receipt?.git_reason).toBe('partial_superseded');
+        const pub = await publicEffectsForRequest(engine, req!.id);
+        const gitPub = pub.find(e => e.kind === 'git');
+        expect(gitPub?.state).toBe('committed');
+        expect(gitPub?.reason).toBe('partial_superseded');
+        // A and D were skipped so they remain tracked; B was rewritten and committed without the purged fact.
+        expect(await gitTracked(root, `${srcA}.md`)).toBe(true);
+        expect(await gitTracked(root, `${derD}.md`)).toBe(true);
+        expect(readFileSync(join(root, `${targetB}.md`), 'utf8')).not.toContain(derivedFact.claim);
+      }, { databaseUrl }), 120_000);
   });
 }

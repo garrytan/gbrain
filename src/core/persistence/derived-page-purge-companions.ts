@@ -256,7 +256,6 @@ export async function prepareDerivedPurgeCompanions(
   const companionRelScope = verifiedCompanionBinding?.relative_path
     ? `${verifiedCompanionBinding.relative_path.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')}/` : '';
   for (const hidden of hiddenDerivedPages) {
-    if (derivedCompanions.length >= maxCompanions) break;
     const dSnap = await engine.readPageSnapshot(hidden.slug, { sourceId: row.source_id, includeDeleted: true });
     if (!dSnap || Number(dSnap.page.id) !== hidden.id || dSnap.page.deleted_at != null) continue;
     let dTarget: DerivedDeleteFileTargetResult;
@@ -286,7 +285,13 @@ export async function prepareDerivedPurgeCompanions(
       if (absentClaimants.length) continue;
     }
     const entryBytes = estimateDeletedTargetBytes(ownerPath, dFile, dSnap.page.slug);
-    if (accumulatedBytes + entryBytes > deletedTargetsBudget) break;
+    if (derivedCompanions.length >= maxCompanions || accumulatedBytes + entryBytes > deletedTargetsBudget) {
+      throw opError(
+        'withdrawal_capacity',
+        `Purging this page would remove more clean derived files than one purge pass can commit (${maxCompanions} files / ${deletedTargetsBudget} bytes), so nothing was purged.`,
+        `Page ${row.slug} in source ${row.source_id} has more clean tracked derived files (including ${dSnap.page.slug}) than one publication can safely remove in Git; purge derived pages first and retry.`,
+      );
+    }
     accumulatedBytes += entryBytes;
     seenPaths.add(canonPath);
     expectedRoot = dFile.root;

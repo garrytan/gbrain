@@ -673,7 +673,7 @@ async function publishGitPage(engine: BrainEngine, effect: PersistenceEffect, bi
     const pushed = durable && (Boolean(savedCommit) || hasPushOnly || await gitRootAhead(root, opts.signal)) ? await pushGitRoot(root, opts.signal) : {};
     await (await import('../git/redact-finish.ts')).settleIfRedacted(engine, root, pushed);
     const allDeletedSuperseded = !savedCommit && !hasPushOnly && deletedTargets.length > 0 && !(effect.data.targets?.length) && !(effect.data.parked?.length) && deletedTargets.every(dt => skippedTargets.includes(dt.slug ?? dt.relative_path));
-    const partialDeletedSuperseded = !allDeletedSuperseded && Boolean(savedCommit) && skippedTargets.length > 0;
+    const partialDeletedSuperseded = !allDeletedSuperseded && skippedTargets.length > 0;
     await completeEffect(engine, effect, { ...pushed, ...(savedCommit ? { commit: savedCommit } : {}), ...(allDeletedSuperseded ? { git: 'superseded' } : {}), ...(partialDeletedSuperseded ? { reason: 'partial_superseded' } : {}), ...(skippedTargets.length ? { skipped_deleted_targets: skippedTargets } : {}) });
     return;
   }
