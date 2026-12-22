@@ -447,6 +447,10 @@
       },
       {
         "category": "brain",
+        "name": "derived_pages_owner_only"
+      },
+      {
+        "category": "brain",
         "name": "unscoped_shared_reads"
       },
       {

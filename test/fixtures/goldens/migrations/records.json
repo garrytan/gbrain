@@ -5977,8 +5977,8 @@
         "idempotent": true,
         "name": "declared_lineage_private",
         "sql": {
-          "length": 4180,
-          "sha256": "72559095b647469c16f17c24a8b9563d7a0980e3f4b64799f390b2cd06039837"
+          "length": 10081,
+          "sha256": "7d924992df43b59fe7f24ef9a63d6bd1eb2282514e6f5c020d2b6a6ee4348784"
         },
         "sqlFor": "absent",
         "transaction": "absent",

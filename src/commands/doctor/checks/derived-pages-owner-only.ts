@@ -13,16 +13,21 @@ const NAME = 'derived_pages_owner_only';
 const STATEMENT_MS = 15_000;
 
 async function runDerivedPagesOwnerOnly(ctx: DoctorContext): Promise<Check[]> {
-  if (ctx.remote) return [infoCheck(NAME, 'Counted on the brain host only: gbrain doctor --only derived_pages_owner_only.', 'not_applicable')];
+  const checks: Check[] = [];
+  if (ctx.remote) {
+    checks.push(infoCheck('derived_pages_owner_only', 'Counted on the brain host only: gbrain doctor --only derived_pages_owner_only.', 'not_applicable'));
+    return checks;
+  }
   try {
     const { total, newly_hidden } = await countDerivedHidden(connectedEngine(ctx), undefined, STATEMENT_MS);
-    if (!total) return [{ name: 'derived_pages_owner_only', status: 'ok', message: 'No page is kept to the owner because of a page it was derived from.', details: { total, newly_hidden } }];
-    return [infoCheck(NAME, `${total} page(s) are read only by the owner because of a page they were derived from. `
+    if (!total) checks.push({ name: 'derived_pages_owner_only', status: 'ok', message: 'No page is kept to the owner because of a page it was derived from.', details: { total, newly_hidden } });
+    else checks.push(infoCheck('derived_pages_owner_only', `${total} page(s) are read only by the owner because of a page they were derived from. `
       + `${newly_hidden} of them are new since gbrain follows a page's origins the whole way; gbrain access derived lists them (marked new) with the page that keeps each one private.`,
-    'ok', agentFix(['gbrain', 'access', 'derived', '--json'], 'Read-only: lists each page, the way to the private page behind it, and why that one is private.', NAME), { total, newly_hidden })];
+    'ok', agentFix(['gbrain', 'access', 'derived', '--json'], 'Read-only: lists each page, the way to the private page behind it, and why that one is private.', NAME), { total, newly_hidden }));
   } catch (error) {
-    return [checkError(NAME, 'count the pages kept to the owner because of a page they were derived from', error)];
+    checks.push(checkError('derived_pages_owner_only', 'count the pages kept to the owner because of a page they were derived from', error));
   }
+  return checks;
 }
 
 export const derivedPagesOwnerOnlyEntry: DoctorEntry = {

@@ -25,7 +25,6 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { privacyClass } from '../src/core/persistence/git-declared.ts';
 import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
-import { lowestSchemaVersionSeen, noteSchemaVersion, recordSchemaVersionIfKnown } from '../src/core/migrate-pending.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { windowDependents } from '../src/core/repair/private-labels.ts';
 import { LATEST_SCHEMA_VERSION } from '../src/core/schema-migrations/latest.generated.ts';
@@ -39,17 +38,6 @@ import { testBackends } from './helpers/test-backends.ts';
 const canary = (sourceId: string, slug: string) => `canary${(sourceId + slug).replace(/[^a-z0-9]/g, '')}`;
 const PRIVATE = ['visibility: private'];
 const from = (...slugs: string[]) => [`derived_from: [${slugs.join(', ')}]`];
-
-test('an engine whose schema version could not be read keeps a call outside every engine scope on the inline rule', async () => {
-  const unread = { executeRaw: async () => [], getConfig: async () => { throw new Error('unreadable'); } };
-  const read = { executeRaw: async () => [], getConfig: async () => String(LATEST_SCHEMA_VERSION) };
-  expect(await recordSchemaVersionIfKnown(read)).toBe(LATEST_SCHEMA_VERSION);
-  expect(await recordSchemaVersionIfKnown(unread)).toBeUndefined();
-  expect(lowestSchemaVersionSeen()).toBeUndefined();
-  noteSchemaVersion(unread, LATEST_SCHEMA_VERSION);
-  expect(await recordSchemaVersionIfKnown(Object.assign(unread, { getConfig: async () => null }))).toBeUndefined();
-  expect(lowestSchemaVersionSeen()).toBe(LATEST_SCHEMA_VERSION);
-});
 
 for (const backend of testBackends()) {
   describe(`declared origins (${backend})`, () => {
@@ -313,6 +301,7 @@ for (const backend of testBackends()) {
         await readHonorAliases(engine);
         const inline = privacyPartSql('p', true), fn = withSchemaVersion(LATEST_SCHEMA_VERSION, () => privacyPartSql('p'));
         expect([inline.includes('gbrain_declared_lineage_private('), fn.includes('gbrain_declared_lineage_private(')]).toEqual([false, true]);
+        for (const unmigrated of [undefined, DECLARED_LINEAGE_PRIVATE_SINCE - 1]) expect(withSchemaVersion(unmigrated, () => privacyPartSql('p'))).not.toMatch(/gbrain_(declared|concept)_lineage_private\(/);
         const rows = await engine.executeRaw<{ slug: string; inline: boolean; fn: boolean }>(`SELECT p.slug, ${inline} AS inline, ${fn} AS fn FROM pages p WHERE p.source_id = $1`, [s]);
         expect(rows.filter(r => r.inline !== r.fn)).toEqual([]);
         expect(rows.filter(r => r.slug.startsWith('of/') && !r.fn).length).toBeGreaterThan(10);

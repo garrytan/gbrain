@@ -3,10 +3,8 @@
  * inputs, a Life Chronicle event's meeting) and whether one of them keeps it private. private-visibility.ts, which this
  * module and that one import from each other (functions only, nothing runs at load), joins these into the page predicates.
  */
-import { engineScopeStore } from '../engine-scope-store.ts';
-import { lowestSchemaVersionSeen } from '../migrate-pending.ts';
 import { atomMovedOriginPrivateSql, atomOriginSlugsSql } from '../persistence/atom-origin.ts';
-import { currentCallerAccess, derivedPageSql, honorAliases, PRIVACY_ALIASES, privateSnapshotFilterFragment, readSchemaVersion } from './private-visibility.ts';
+import { derivedPageSql, honorAliases, PRIVACY_ALIASES, privateSnapshotFilterFragment, readSchemaVersion } from './private-visibility.ts';
 
 /**
  * The names one page's lineage may lead through before the page is hidden (lineageWalkSql): past it the walk
@@ -73,9 +71,9 @@ function lineageWalkSql(start: string, shadowedPages: boolean): string {
       OR (${chroniclePageSql('declared_origin')} AND NOT EXISTS (SELECT 1 FROM pages event_origin WHERE event_origin.source_id = declared_origin.source_id AND event_origin.slug = declared_origin.frontmatter->'event'->>'depth')))))`;
 }
 
-/** Whether this read renders the v360 functions: the inline walk is far dearer to plan than one call, so a render outside every engine scope goes by the engines of this process. */
+/** Whether this read renders the v360 functions, as conceptInputsPrivateSql chooses the v311 one. */
 function lineageFunctions(shadowedPages: boolean): boolean {
-  const schema = readSchemaVersion() ?? (engineScopeStore.getStore() || currentCallerAccess().remotePolicy ? undefined : lowestSchemaVersionSeen());
+  const schema = readSchemaVersion();
   return !shadowedPages && schema !== undefined && schema >= DECLARED_LINEAGE_PRIVATE_SINCE;
 }
 
