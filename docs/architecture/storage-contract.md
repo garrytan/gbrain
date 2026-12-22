@@ -58,7 +58,8 @@ local stub does the fact extraction. `--checkout <dir>` tests another gbrain che
 - **Every night,** `.github/workflows/storage-contract-nightly.yml` runs every scenario and
   every planted fault on all three engines. A red run opens or updates the nightly issue.
 - **Before a merge,** the full test suite runs the core scenarios on PGLite
-  (`pglite-core.slow.test.ts`).
+  (`pglite-core.slow.test.ts`). It fails on a newly broken step only; a fixed known failure is
+  printed there and fails the nightly run until it's off the list.
 
 ## Fixing a known failure
 

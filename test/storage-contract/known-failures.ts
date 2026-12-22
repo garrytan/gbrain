@@ -59,4 +59,6 @@ export const KNOWN_FAILURES: readonly KnownFailure[] = [
 /** Planted faults that change nothing, because the engine already behaves like that. The open issue is the evidence. */
 export const ALREADY_BROKEN: readonly { scenario: string; fault: string; engines: readonly string[]; issue: number }[] = [
   { scenario: 'W1', fault: 'a marker quoted in code cuts the page', engines: ENGINES, issue: 13053 },
+  { scenario: 'I1', fault: 'a typed link is lost when the page that holds it is edited', engines: ENGINES, issue: 13094 },
+  { scenario: 'I3', fault: 'a rebuilt page loses the accent of its name', engines: ENGINES, issue: 12342 },
 ];
