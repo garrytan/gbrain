@@ -1022,6 +1022,7 @@ async function runRepo(ws: string, rest: string[], home: string, runner: ExecRun
         const report = await hardenBrainRepo({
           repoPath: ws,
           sourceId,
+          trackedRel: 'brain',
           installCron,
           verify: false,
           logger: (l: string) => process.stderr.write(`[harden] ${l}\n`),
@@ -1972,10 +1973,10 @@ async function runUninstall(ws: string, rest: string[], home: string, runner: Ex
     // helper script and AGENTS.md rules stay (repo content is the user's).
     try {
       const { unhardenBrainRepo } = await import('../core/brain-repo-durability.ts');
-      const steps = await unhardenBrainRepo({ repoPath: ws, sourceId: durabilitySourceId });
-      const acted = steps.filter((s) => s.status === 'fixed');
+      const steps = [...(await unhardenBrainRepo({ repoPath: join(ws, 'brain'), sourceId: durabilitySourceId })), ...(await unhardenBrainRepo({ repoPath: ws, sourceId: durabilitySourceId }))];
+      const acted = [...new Set(steps.filter((s) => s.status === 'fixed').map((s) => s.step))];
       if (acted.length > 0) {
-        console.log(`durability wiring removed: ${acted.map((s) => s.step).join(', ')} (committed helper + AGENTS rules stay — repo content is yours)`);
+        console.log(`durability wiring removed: ${acted.join(', ')} (committed helper + AGENTS rules stay — repo content is yours)`);
       }
     } catch (e) {
       console.error(`note: durability teardown incomplete (${(e as Error).message}) — run \`gbrain sources unharden ${durabilitySourceId}\` by hand if a scheduled job lingers.`);

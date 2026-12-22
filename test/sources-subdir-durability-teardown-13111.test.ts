@@ -30,6 +30,7 @@ import {
   teardownDeletedSourceDurability,
   unhardenBrainRepo,
 } from '../src/core/brain-repo-durability.ts';
+import { executeDurabilityTeardown } from '../src/core/brain-repo-durability-roots.ts';
 import { configuredSourceRoots } from '../src/core/git/commit-push.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -758,6 +759,230 @@ describe('#13111 shared repository ref-counting, toplevel+subdir ordering, and s
       expect(hasCredentialManaged(linkedWt)).toBe(false);
       expect(gitConfigAll(linkedWt, 'gbrain.sourceRoot')).toEqual([]);
       expect(gitConfigAll(linkedWt, 'gbrain.durability.source')).toEqual([]);
+    });
+  });
+
+  test('unhardening an unhardened existing subdir in a legacy or post-fix toplevel hardened repo keeps toplevel hook, credential, and cron intact', async () => {
+    const homeDir = join(tmpRoot, 'home-legacy-unhardened-' + (++seq));
+    mkdirSync(homeDir, { recursive: true });
+    writeFileSync(cronStore, '', 'utf8');
+
+    await withEnv({ HOME: homeDir, GBRAIN_HOME: homeDir, PATH: binDir + ':' + (process.env.PATH ?? ''), GBRAIN_GIT_ALLOW_FILE_TRANSPORT: '1' }, async () => {
+      // 1. Legacy pre-fix toplevel hardened repo (neither gbrain.durability.source nor gbrain.sourceRoot).
+      const { work: legacy } = makeWorkspaceRepo('legacy-unhardened-sub', ['sub', 'brain']);
+      await hardenBrainRepo({ repoPath: legacy, sourceId: 'old-top', pat: 'synthetic-pat', installCron: true, verify: false });
+      try { runGit(legacy, 'config', '--local', '--unset-all', 'gbrain.durability.source'); } catch { /* ignore */ }
+      try { runGit(legacy, 'config', '--local', '--unset-all', 'gbrain.sourceRoot'); } catch { /* ignore */ }
+
+      // Unhardening an unhardened existing subdir with a distinct OR colliding sourceId must be a no-op.
+      await unhardenBrainRepo({ repoPath: join(legacy, 'sub'), sourceId: 'sub', verifyCronOwnership: true });
+      await unhardenBrainRepo({ repoPath: join(legacy, 'brain'), sourceId: 'old-top', verifyCronOwnership: true });
+      expect(hardeningState(legacy).hook).toBe(true);
+      expect(hardeningState(legacy).managedCredential).toBe(true);
+      expect(hasScheduledJob(homeDir, 'old-top')).toBe(true);
+
+      // Explicit toplevel teardown still cleans up the legacy toplevel repo.
+      await unhardenBrainRepo({ repoPath: legacy, sourceId: 'old-top', verifyCronOwnership: true });
+      expect(hardeningState(legacy)).toEqual({ hook: false, hookFile: false, managedCredential: false, credHelper: '' });
+      expect(hasScheduledJob(homeDir, 'old-top')).toBe(false);
+
+      // 2. Post-fix toplevel hardened repo (default:.) must NOT be stripped by an unhardened subdir sharing sourceId='default'.
+      const { work: postFix } = makeWorkspaceRepo('postfix-top-sub', ['brain']);
+      await hardenBrainRepo({ repoPath: postFix, sourceId: 'default', pat: 'synthetic-pat', installCron: true, verify: false });
+      await unhardenBrainRepo({ repoPath: join(postFix, 'brain'), sourceId: 'default', verifyCronOwnership: true });
+      expect(hardeningState(postFix).hook).toBe(true);
+      expect(hardeningState(postFix).managedCredential).toBe(true);
+      expect(hasScheduledJob(homeDir, 'default')).toBe(true);
+
+      await unhardenBrainRepo({ repoPath: postFix, sourceId: 'default', verifyCronOwnership: true });
+      expect(hardeningState(postFix)).toEqual({ hook: false, hookFile: false, managedCredential: false, credHelper: '' });
+      expect(hasScheduledJob(homeDir, 'default')).toBe(false);
+    });
+  });
+
+  test('bootstrap workspace alignment: bootstrap repo <-> sources unharden/remove/purge and sources harden <-> bootstrap uninstall', async () => {
+    const homeDir = join(tmpRoot, 'home-bootstrap-align-' + (++seq));
+    mkdirSync(homeDir, { recursive: true });
+    writeFileSync(cronStore, '', 'utf8');
+
+    await withEnv({ HOME: homeDir, GBRAIN_HOME: homeDir, PATH: binDir + ':' + (process.env.PATH ?? ''), GBRAIN_GIT_ALLOW_FILE_TRANSPORT: '1' }, async () => {
+      // A. bootstrap repo (trackedRel='brain', repoPath=ws) -> sources unharden/remove/purge (repoPath=ws/brain)
+      const { work: wsA } = makeWorkspaceRepo('boot-a', ['brain']);
+      await hardenBrainRepo({ repoPath: wsA, sourceId: 'ws-a', trackedRel: 'brain', pat: 'synthetic-pat', installCron: true, verify: false });
+      expect(gitConfigAll(wsA, 'gbrain.sourceRoot')).toEqual([]);
+      expect(gitConfigAll(wsA, 'gbrain.durability.source')).toEqual(['ws-a:brain']);
+
+      await unhardenBrainRepo({ repoPath: join(wsA, 'brain'), sourceId: 'ws-a', verifyCronOwnership: true });
+      expect(hardeningState(wsA)).toEqual({ hook: false, hookFile: false, managedCredential: false, credHelper: '' });
+      expect(hasScheduledJob(homeDir, 'ws-a')).toBe(false);
+      expect(gitConfigAll(wsA, 'gbrain.durability.source')).toEqual([]);
+
+      // B. sources harden (ws/brain) -> bootstrap uninstall dual teardown (ws/brain then ws)
+      const { work: wsB } = makeWorkspaceRepo('boot-b', ['brain']);
+      await hardenBrainRepo({ repoPath: join(wsB, 'brain'), sourceId: 'ws-b', pat: 'synthetic-pat', installCron: true, verify: false });
+      await unhardenBrainRepo({ repoPath: join(wsB, 'brain'), sourceId: 'ws-b' });
+      await unhardenBrainRepo({ repoPath: wsB, sourceId: 'ws-b' });
+      expect(hardeningState(wsB)).toEqual({ hook: false, hookFile: false, managedCredential: false, credHelper: '' });
+      expect(hasScheduledJob(homeDir, 'ws-b')).toBe(false);
+      expect(gitConfigAll(wsB, 'gbrain.sourceRoot')).toEqual([]);
+      expect(gitConfigAll(wsB, 'gbrain.durability.source')).toEqual([]);
+
+      // C. bootstrap repo + sources harden together -> single sources unharden cleans completely
+      const { work: wsC } = makeWorkspaceRepo('boot-c', ['brain']);
+      await hardenBrainRepo({ repoPath: wsC, sourceId: 'ws-c', trackedRel: 'brain', pat: 'synthetic-pat', installCron: true, verify: false });
+      await hardenBrainRepo({ repoPath: join(wsC, 'brain'), sourceId: 'ws-c', pat: 'synthetic-pat', installCron: true, verify: false });
+      expect(gitConfigAll(wsC, 'gbrain.durability.source')).toEqual(['ws-c:brain']);
+      expect(gitConfigAll(wsC, 'gbrain.sourceRoot')).toEqual(['brain']);
+      await unhardenBrainRepo({ repoPath: join(wsC, 'brain'), sourceId: 'ws-c', verifyCronOwnership: true });
+      expect(hardeningState(wsC)).toEqual({ hook: false, hookFile: false, managedCredential: false, credHelper: '' });
+      expect(hasScheduledJob(homeDir, 'ws-c')).toBe(false);
+      expect(gitConfigAll(wsC, 'gbrain.sourceRoot')).toEqual([]);
+      expect(gitConfigAll(wsC, 'gbrain.durability.source')).toEqual([]);
+
+      // D. bootstrap repo + sibling hardened source in same repo -> tearing down workspace keeps sibling intact
+      const { work: wsD } = makeWorkspaceRepo('boot-d', ['brain', 'notes']);
+      await hardenBrainRepo({ repoPath: wsD, sourceId: 'ws-d', trackedRel: 'brain', pat: 'synthetic-pat', installCron: false, verify: false });
+      await hardenBrainRepo({ repoPath: join(wsD, 'notes'), sourceId: 'notes-src', pat: 'synthetic-pat', installCron: false, verify: false });
+      expect(gitConfigAll(wsD, 'gbrain.sourceRoot').sort()).toEqual(['brain', 'notes']);
+
+      await unhardenBrainRepo({ repoPath: join(wsD, 'brain'), sourceId: 'ws-d' });
+      await unhardenBrainRepo({ repoPath: wsD, sourceId: 'ws-d' });
+      expect(hardeningState(wsD).hook).toBe(true);
+      expect(hardeningState(wsD).managedCredential).toBe(true);
+      expect(gitConfigAll(wsD, 'gbrain.sourceRoot')).toEqual(['notes']);
+
+      await unhardenBrainRepo({ repoPath: join(wsD, 'notes'), sourceId: 'notes-src' });
+      expect(hardeningState(wsD)).toEqual({ hook: false, hookFile: false, managedCredential: false, credHelper: '' });
+      expect(gitConfigAll(wsD, 'gbrain.sourceRoot')).toEqual([]);
+      expect(gitConfigAll(wsD, 'gbrain.durability.source')).toEqual([]);
+    });
+  });
+
+  test('fail-closed git config read/write: corrupt config never strips shared repo; locked config preserves existing entries and fails loudly', async () => {
+    const homeDir = join(tmpRoot, 'home-gitcfg-fail-' + (++seq));
+    mkdirSync(homeDir, { recursive: true });
+    writeFileSync(cronStore, '', 'utf8');
+
+    await withEnv({ HOME: homeDir, GBRAIN_HOME: homeDir, PATH: binDir + ':' + (process.env.PATH ?? ''), GBRAIN_GIT_ALLOW_FILE_TRANSPORT: '1' }, async () => {
+      // 1. Held .git/config.lock during additive harden must NEVER wipe existing gbrain.sourceRoot or gbrain.durability.source.
+      const { work } = makeWorkspaceRepo('locked-cfg', ['projects', 'archive']);
+      await hardenBrainRepo({ repoPath: join(work, 'projects'), sourceId: 'projects', pat: 'synthetic-pat', installCron: true, verify: false });
+      expect(gitConfigAll(work, 'gbrain.sourceRoot')).toEqual(['projects']);
+      expect(gitConfigAll(work, 'gbrain.durability.source')).toEqual(['projects:projects']);
+
+      const lockPath = join(work, '.git', 'config.lock');
+      writeFileSync(lockPath, 'held-lock\n');
+      try {
+        const report = await hardenBrainRepo({ repoPath: join(work, 'archive'), sourceId: 'archive', installCron: false, verify: false });
+        expect(report.needs_attention.some(m => m.includes('durability root tracking failed'))).toBe(true);
+      } finally {
+        rmSync(lockPath, { force: true });
+      }
+      // Existing tracking and confinement stayed intact (no --unset-all wipe).
+      expect(gitConfigAll(work, 'gbrain.sourceRoot')).toEqual(['projects']);
+      expect(gitConfigAll(work, 'gbrain.durability.source')).toEqual(['projects:projects']);
+
+      // Now harden archive cleanly and test shared teardown under held .git/config.lock.
+      await hardenBrainRepo({ repoPath: join(work, 'archive'), sourceId: 'archive', installCron: false, verify: false });
+      expect(gitConfigAll(work, 'gbrain.sourceRoot').sort()).toEqual(['archive', 'projects']);
+
+      writeFileSync(lockPath, 'held-lock\n');
+      try {
+        await expect(
+          unhardenBrainRepo({ repoPath: join(work, 'archive'), sourceId: 'archive' }),
+        ).rejects.toThrow();
+      } finally {
+        rmSync(lockPath, { force: true });
+      }
+      // Retry after lock clears succeeds and allows final source to clean up.
+      await unhardenBrainRepo({ repoPath: join(work, 'archive'), sourceId: 'archive' });
+      expect(hardeningState(work).hook).toBe(true);
+      expect(gitConfigAll(work, 'gbrain.sourceRoot')).toEqual(['projects']);
+
+      // 2. Corrupt .git/config fails closed on teardown: throws and never tears down hook, credential, or cron.
+      const cfgPath = join(work, '.git', 'config');
+      const goodCfg = readFileSync(cfgPath, 'utf8');
+      writeFileSync(cfgPath, goodCfg + '\n[broken section\n');
+      try {
+        await expect(
+          unhardenBrainRepo({ repoPath: join(work, 'projects'), sourceId: 'projects', verifyCronOwnership: true }),
+        ).rejects.toThrow();
+        expect(isDurabilityHardened(work)).toBe(true);
+        expect(hasScheduledJob(homeDir, 'projects')).toBe(true);
+      } finally {
+        writeFileSync(cfgPath, goodCfg);
+      }
+      await unhardenBrainRepo({ repoPath: join(work, 'projects'), sourceId: 'projects', verifyCronOwnership: true });
+      expect(hardeningState(work)).toEqual({ hook: false, hookFile: false, managedCredential: false, credHelper: '' });
+      expect(hasScheduledJob(homeDir, 'projects')).toBe(false);
+    });
+  });
+
+  test('preserves gbrain.durability.source and gbrain.sourceRoot when hook or credential teardown fails so retry can still clean up', async () => {
+    const homeDir = join(tmpRoot, 'home-teardown-retry-' + (++seq));
+    mkdirSync(homeDir, { recursive: true });
+
+    await withEnv({ HOME: homeDir, GBRAIN_HOME: homeDir, PATH: binDir + ':' + (process.env.PATH ?? ''), GBRAIN_GIT_ALLOW_FILE_TRANSPORT: '1' }, async () => {
+      // 1. Unit verification of executeDurabilityTeardown (runs identically under root and non-root).
+      const unsetCalls: Array<[string, string]> = [];
+      const mockFs = {
+        pathExistsRaw: () => 'exists' as const,
+        isDirectory: () => true,
+        realpath: (p: string) => p,
+        canonicalPath: (p: string) => p,
+        resolveRepoRoot: () => '/repo',
+        readConfigAll: (_top: string, key: string) =>
+          key === 'gbrain.durability.source' ? ['wiki:brain'] : ['brain'],
+        addConfigValue: () => {},
+        unsetConfigValue: (_top: string, key: string, value: string) => { unsetCalls.push([key, value]); },
+      };
+      const hookFail = executeDurabilityTeardown({
+        fs: mockFs,
+        repoPath: '/repo/brain',
+        sourceId: 'wiki',
+        dryRun: false,
+        removeCron: () => false,
+        removeHook: () => { throw new Error('EACCES removing post-commit'); },
+        removeCredential: () => true,
+      });
+      expect(hookFail.failures.length).toBe(1);
+      expect(unsetCalls).toEqual([]);
+
+      const credFail = executeDurabilityTeardown({
+        fs: mockFs,
+        repoPath: '/repo/brain',
+        sourceId: 'wiki',
+        dryRun: false,
+        removeCron: () => false,
+        removeHook: () => true,
+        removeCredential: () => { throw new Error('EACCES removing cred helper'); },
+      });
+      expect(credFail.failures.length).toBe(1);
+      expect(unsetCalls).toEqual([]);
+
+      // 2. Real-repo failure + retry (when running non-root so chmod 0o500 blocks unlink).
+      if (process.getuid?.() !== 0) {
+        const { work } = makeWorkspaceRepo('hook-fail-retry', ['brain']);
+        const sub = join(work, 'brain');
+        await hardenBrainRepo({ repoPath: sub, sourceId: 'retry-wiki', pat: 'synthetic-pat', installCron: false, verify: false });
+        const hooksDir = join(work, '.git', 'hooks');
+        chmodSync(hooksDir, 0o500);
+        try {
+          await expect(unhardenBrainRepo({ repoPath: sub, sourceId: 'retry-wiki' })).rejects.toThrow();
+        } finally {
+          chmodSync(hooksDir, 0o755);
+        }
+        // Tracking config stayed intact so deleting the subdir and retrying still cleans up the enclosing repo!
+        expect(gitConfigAll(work, 'gbrain.durability.source')).toEqual(['retry-wiki:brain']);
+        expect(gitConfigAll(work, 'gbrain.sourceRoot')).toEqual(['brain']);
+        expect(isDurabilityHardened(work)).toBe(true);
+
+        rmSync(sub, { recursive: true, force: true });
+        await unhardenBrainRepo({ repoPath: sub, sourceId: 'retry-wiki' });
+        expect(hardeningState(work)).toEqual({ hook: false, hookFile: false, managedCredential: false, credHelper: '' });
+        expect(gitConfigAll(work, 'gbrain.durability.source')).toEqual([]);
+        expect(gitConfigAll(work, 'gbrain.sourceRoot')).toEqual([]);
+      }
     });
   });
 });

@@ -17,7 +17,8 @@ export interface DurabilityRootFs {
   canonicalPath(path: string): string;
   resolveRepoRoot(path: string): string | null;
   readConfigAll(top: string, key: string): string[];
-  writeConfigAll(top: string, key: string, values: readonly string[]): void;
+  addConfigValue(top: string, key: string, value: string): void;
+  unsetConfigValue(top: string, key: string, value: string): void;
 }
 
 export interface TeardownTarget {
@@ -30,12 +31,18 @@ export interface TeardownSourcePlan {
   shared: boolean;
   nextSources: string[];
   nextSourceRoots: string[];
+  removedSources: string[];
+  removedSourceRoots: string[];
   sourcesChanged: boolean;
   sourceRootsChanged: boolean;
 }
 
 function arraysEqual(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
+export function escapeGitConfigRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 export function encodeHardenedSource(sourceId: string, rel: string): string {
@@ -79,41 +86,64 @@ export function planHardenedSourceAdd(opts: {
   topCanon: string;
   sourceId: string;
   ownRel: string;
+  trackedRel?: string;
   alreadyHardenedBefore: boolean;
   canonicalPath?: (path: string) => string;
-}): { nextSources: string[]; nextSourceRoots: string[]; sourcesChanged: boolean; sourceRootsChanged: boolean } {
+}): {
+  nextSources: string[];
+  nextSourceRoots: string[];
+  addedSources: string[];
+  addedSourceRoots: string[];
+  sourcesChanged: boolean;
+  sourceRootsChanged: boolean;
+} {
   const parsed = opts.existingSources
     .map(parseHardenedSource)
     .filter((entry): entry is HardenedSourceEntry => entry !== null);
+  const trackedRel = opts.trackedRel ?? opts.ownRel;
   const nextSources = [...opts.existingSources];
-  if (!parsed.some(entry => entry.sourceId === opts.sourceId && entry.rel === opts.ownRel)) {
-    nextSources.push(encodeHardenedSource(opts.sourceId, opts.ownRel));
+  const addedSources: string[] = [];
+  if (!parsed.some(entry => entry.sourceId === opts.sourceId && entry.rel === trackedRel)) {
+    const encoded = encodeHardenedSource(opts.sourceId, trackedRel);
+    nextSources.push(encoded);
+    addedSources.push(encoded);
   }
 
   const normalizedExistingRoots = opts.existingSourceRoots
     .map(raw => normalizeSourceRootValue(opts.topCanon, raw, opts.canonicalPath))
     .filter((v): v is string => v !== null);
   const nextSourceRoots = [...opts.existingSourceRoots];
+  const addedSourceRoots: string[] = [];
   const hasRoot = (value: string) => normalizedExistingRoots.includes(value) || nextSourceRoots.includes(value);
+  const addRoot = (value: string) => {
+    if (!hasRoot(value)) {
+      nextSourceRoots.push(value);
+      addedSourceRoots.push(value);
+    }
+  };
 
   if (opts.ownRel === '.') {
-    if (nextSourceRoots.length > 0 && !hasRoot('.')) nextSourceRoots.push('.');
+    if (nextSourceRoots.length > 0) addRoot('.');
   } else {
-    const hasTrackedToplevel = parsed.some(entry => entry.rel === '.');
     const hasLegacyToplevel = opts.alreadyHardenedBefore && parsed.length === 0 && normalizedExistingRoots.length === 0;
-    if ((hasTrackedToplevel || hasLegacyToplevel) && !hasRoot('.')) nextSourceRoots.push('.');
-    if (!hasRoot(opts.ownRel)) nextSourceRoots.push(opts.ownRel);
+    if (hasLegacyToplevel) addRoot('.');
+    for (const entry of parsed) {
+      if (entry.rel === '.' || normalizedExistingRoots.length === 0) addRoot(entry.rel);
+    }
+    addRoot(opts.ownRel);
   }
 
   return {
     nextSources,
     nextSourceRoots,
+    addedSources,
+    addedSourceRoots,
     sourcesChanged: !arraysEqual(opts.existingSources, nextSources),
     sourceRootsChanged: !arraysEqual(opts.existingSourceRoots, nextSourceRoots),
   };
 }
 
-export function ownsDeletedSubdir(opts: {
+export function ownsHardenedSubdir(opts: {
   existingSources: readonly string[];
   existingSourceRoots: readonly string[];
   topCanon: string;
@@ -164,10 +194,14 @@ export function planHardenedSourceRemove(opts: {
   const hasRemainingSourceRoot = nextSourceRoots.some(
     raw => normalizeSourceRootValue(opts.topCanon, raw, opts.canonicalPath) !== null,
   );
+  const nextSourcesSet = new Set(nextSources);
+  const nextRootsSet = new Set(nextSourceRoots);
   return {
     shared: remainingParsed.length > 0 || hasRemainingSourceRoot,
     nextSources,
     nextSourceRoots,
+    removedSources: [...new Set(opts.existingSources.filter(raw => !nextSourcesSet.has(raw)))],
+    removedSourceRoots: [...new Set(opts.existingSourceRoots.filter(raw => !nextRootsSet.has(raw)))],
     sourcesChanged: !arraysEqual(opts.existingSources, nextSources),
     sourceRootsChanged: !arraysEqual(opts.existingSourceRoots, nextSourceRoots),
   };
@@ -179,6 +213,7 @@ export function recordHardenedSource(
   sourcePath: string,
   sourceId: string,
   alreadyHardenedBefore: boolean,
+  trackedRelOverride?: string,
 ): void {
   let topCanon: string;
   let sourceCanon: string;
@@ -190,17 +225,22 @@ export function recordHardenedSource(
   }
   const rel = relative(topCanon, sourceCanon).split(sep).join('/');
   if (relativeEscapesRoot(rel)) return;
+  const sourceRootRel = rel || '.';
+  const trackedRel = trackedRelOverride
+    ? (normalizeSourceRootValue(topCanon, trackedRelOverride, fs.canonicalPath) ?? sourceRootRel)
+    : sourceRootRel;
   const plan = planHardenedSourceAdd({
     existingSources: fs.readConfigAll(top, HARDENED_SOURCE_KEY),
     existingSourceRoots: fs.readConfigAll(top, SOURCE_ROOT_CONFIG),
     topCanon,
     sourceId,
-    ownRel: rel || '.',
+    ownRel: sourceRootRel,
+    trackedRel,
     alreadyHardenedBefore,
     canonicalPath: fs.canonicalPath,
   });
-  if (plan.sourcesChanged) fs.writeConfigAll(top, HARDENED_SOURCE_KEY, plan.nextSources);
-  if (plan.sourceRootsChanged) fs.writeConfigAll(top, SOURCE_ROOT_CONFIG, plan.nextSourceRoots);
+  for (const value of plan.addedSources) fs.addConfigValue(top, HARDENED_SOURCE_KEY, value);
+  for (const value of plan.addedSourceRoots) fs.addConfigValue(top, SOURCE_ROOT_CONFIG, value);
 }
 
 export function resolveTeardownTarget(
@@ -213,16 +253,28 @@ export function resolveTeardownTarget(
   if (state === 'error') return null;
 
   if (state === 'exists') {
+    if (!fs.isDirectory(sourcePath)) return null;
     const top = fs.resolveRepoRoot(sourcePath);
     if (!top) return null;
+    let topCanon: string;
+    let rawRel: string;
     try {
-      const topCanon = fs.realpath(top);
-      const rawRel = relative(topCanon, fs.realpath(sourcePath)).split(sep).join('/');
-      if (relativeEscapesRoot(rawRel)) return null;
-      return { top, topCanon, ownRel: rawRel || '.' };
+      topCanon = fs.realpath(top);
+      rawRel = relative(topCanon, fs.realpath(sourcePath)).split(sep).join('/');
     } catch { // silent-read-ok: cannot canonicalize repo or source path; fail closed
       return null;
     }
+    if (relativeEscapesRoot(rawRel)) return null;
+    if (!rawRel) return { top, topCanon, ownRel: '.' };
+    const owned = ownsHardenedSubdir({
+      existingSources: fs.readConfigAll(top, HARDENED_SOURCE_KEY),
+      existingSourceRoots: fs.readConfigAll(top, SOURCE_ROOT_CONFIG),
+      topCanon,
+      sourceId,
+      ownRel: rawRel,
+      canonicalPath: fs.canonicalPath,
+    });
+    return owned ? { top, topCanon, ownRel: rawRel } : null;
   }
 
   // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- sourcePath is validated host-absolute by isHostAbsolutePath; parent walk only locates an existing enclosing git repo and requires recorded ownership before acting
@@ -245,26 +297,28 @@ export function resolveTeardownTarget(
   const top = fs.resolveRepoRoot(existingAncestor);
   if (!top) return null;
 
+  let topCanon: string;
+  let rawRel: string;
   try {
-    const topCanon = fs.realpath(top);
+    topCanon = fs.realpath(top);
     const ancestorCanon = fs.realpath(existingAncestor);
     const missingTail = relative(existingAncestor, absSource);
     if (!missingTail || relativeEscapesRoot(missingTail)) return null;
     // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- missingTail is verified non-escaping relative to existingAncestor
-    const rawRel = relative(topCanon, join(ancestorCanon, missingTail)).split(sep).join('/');
-    if (!rawRel || rawRel === '.' || relativeEscapesRoot(rawRel)) return null;
-    const owned = ownsDeletedSubdir({
-      existingSources: fs.readConfigAll(top, HARDENED_SOURCE_KEY),
-      existingSourceRoots: fs.readConfigAll(top, SOURCE_ROOT_CONFIG),
-      topCanon,
-      sourceId,
-      ownRel: rawRel,
-      canonicalPath: fs.canonicalPath,
-    });
-    return owned ? { top, topCanon, ownRel: rawRel } : null;
+    rawRel = relative(topCanon, join(ancestorCanon, missingTail)).split(sep).join('/');
   } catch { // silent-read-ok: ancestor/repo canonicalization failed; fail closed
     return null;
   }
+  if (!rawRel || rawRel === '.' || relativeEscapesRoot(rawRel)) return null;
+  const owned = ownsHardenedSubdir({
+    existingSources: fs.readConfigAll(top, HARDENED_SOURCE_KEY),
+    existingSourceRoots: fs.readConfigAll(top, SOURCE_ROOT_CONFIG),
+    topCanon,
+    sourceId,
+    ownRel: rawRel,
+    canonicalPath: fs.canonicalPath,
+  });
+  return owned ? { top, topCanon, ownRel: rawRel } : null;
 }
 
 export function planHardenedSourceTeardown(
@@ -287,6 +341,68 @@ export function applyHardenedSourceTeardown(
   target: TeardownTarget,
   plan: TeardownSourcePlan,
 ): void {
-  if (plan.sourcesChanged) fs.writeConfigAll(target.top, HARDENED_SOURCE_KEY, plan.nextSources);
-  if (plan.sourceRootsChanged) fs.writeConfigAll(target.top, SOURCE_ROOT_CONFIG, plan.nextSourceRoots);
+  for (const value of plan.removedSources) fs.unsetConfigValue(target.top, HARDENED_SOURCE_KEY, value);
+  for (const value of plan.removedSourceRoots) fs.unsetConfigValue(target.top, SOURCE_ROOT_CONFIG, value);
+}
+
+export interface TeardownStepResult {
+  step: 'cron' | 'hook' | 'credential';
+  status: 'ok' | 'fixed' | 'skipped' | 'needs_attention';
+  detail: string;
+}
+
+export function executeDurabilityTeardown(opts: {
+  fs: DurabilityRootFs;
+  repoPath: string;
+  sourceId: string;
+  dryRun: boolean;
+  removeCron: () => boolean;
+  removeHook: (top: string) => boolean;
+  removeCredential: (top: string) => boolean;
+}): { steps: TeardownStepResult[]; failures: Error[] } {
+  const { fs, repoPath, sourceId, dryRun } = opts;
+  const steps: TeardownStepResult[] = [];
+  const failures: Error[] = [];
+  const runStep = (step: 'cron' | 'hook' | 'credential', fn: () => boolean, okMsg: string, skipMsg: string): boolean => {
+    try {
+      const done = fn();
+      steps.push({ step, status: done ? 'fixed' : 'skipped', detail: done ? (dryRun ? `would remove ${okMsg} (dry-run)` : `${okMsg} removed`) : skipMsg });
+      return true;
+    } catch (e) {
+      const err = e instanceof Error ? e : new Error(String(e));
+      failures.push(err);
+      steps.push({ step, status: 'needs_attention', detail: `${step} teardown failed: ${err.message.slice(0, 120)}` });
+      return false;
+    }
+  };
+  let target: TeardownTarget | null = null;
+  let plan: TeardownSourcePlan | null = null;
+  let configErr: Error | null = null;
+  try {
+    target = resolveTeardownTarget(fs, repoPath, sourceId);
+    if (target) plan = planHardenedSourceTeardown(fs, target, sourceId);
+  } catch (e) {
+    configErr = e instanceof Error ? e : new Error(String(e));
+    failures.push(configErr);
+  }
+  runStep('cron', opts.removeCron, 'cron', 'no cron');
+  if (configErr) {
+    steps.push({ step: 'hook', status: 'needs_attention', detail: `durability config unreadable: ${configErr.message.slice(0, 120)}` });
+    steps.push({ step: 'credential', status: 'skipped', detail: 'skipped: durability config unreadable' });
+    return { steps, failures };
+  }
+  const top = target && plan && !plan.shared ? target.top : null;
+  const kept = plan?.shared ? 'kept: another hardened source lives in this repository' : null;
+  const hookOk = runStep('hook', () => (top ? opts.removeHook(top) : false), 'hook', kept ?? 'no gbrain hook');
+  const credOk = runStep('credential', () => (top ? opts.removeCredential(top) : false), 'credential wiring', kept ?? 'no gbrain credential wiring');
+  if (target && plan && !dryRun && (plan.shared || (hookOk && credOk))) {
+    try {
+      applyHardenedSourceTeardown(fs, target, plan);
+    } catch (e) {
+      const err = e instanceof Error ? e : new Error(String(e));
+      failures.push(err);
+      steps.push({ step: 'hook', status: 'needs_attention', detail: `durability config cleanup failed: ${err.message.slice(0, 120)}` });
+    }
+  }
+  return { steps, failures };
 }
