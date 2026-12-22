@@ -49,6 +49,7 @@ import {
   sanitizePathForDisplay,
   hasUppercaseMarkdownExtension,
   isNestedSkipMetafile,
+  isSyncMetafile,
   readMetafilePagesMode,
 } from '../../core/sync.ts';
 import type { MetafilePagesMode, SyncManifest } from '../../core/sync.ts';
@@ -60,7 +61,7 @@ import { performFullSync } from './full.ts';
 import { performChunkerUpgradeRechunk, type ChunkerUpgradeRechunkSummary } from './rechunk.ts';
 import { applyHoldsToManifest, holdUnreadableRenames, planHoldRescreen, redecideUnreadableRenames, wouldHoldFields, type LegacyHolds } from './holds.ts';
 import { sweepOrphanedRenameSentinels } from './rename-reconcile.ts';
-import type { SyncPlan, SyncActivePack } from './sync-run.ts';
+import { hasOneOffScope, type SyncPlan, type SyncActivePack } from './sync-run.ts';
 import { holdUnsupportedPaths, NO_BYTE_PATHS, selectBytePaths, type BytePaths } from './unsupported-paths.ts';
 import { formatUrlClonePullBlock, urlClonePullBlock } from '../../core/url-clone.ts';
 import { syncAccessPolicyAt } from '../../core/access/policy-git.ts';
@@ -344,6 +345,8 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
       opts, company, repoPath, gitContextRoot, anchorPath, syncImportRoot, syncActivePack, lastCommit, headCommit, pin,
       pullFailed, ckpt, completedPaths, checkpointEvery, manifest, filtered, malformedSkipped, totalChanges,
       uncommittedDrift, inScope, scopeRel, excluded, syncScopeRelPath, isSelectedForRun, syncOpts, modePath, holds, gitlinks: bytePaths.gitlinks, metafilePages,
+      uppercaseFilesLeftOut: skippedFiles?.uppercaseExtensions === true && runLeavesOutUppercaseFiles(opts, { gitRoot: gitContextRoot, commit: pin, scope: scoped ? syncScopeRelPath : '', scopeRel, syncOpts,
+        takes: p => inScope(p) && !excluded(p) && isSelectedForRun(p, syncOpts) }),
       ...(importWorkingTree && workingTreeUncheckable.length > 0 ? { workingTreeUncheckable } : {}),
       ...(upgradeRechunk ? { upgradeRechunk } : {}),
     },
@@ -869,6 +872,8 @@ async function applyPersistedScopeConfig(engine: BrainEngine, opts: SyncOpts): P
   // pollution is permanent — a full walk that ignores the persisted scope
   // imports every excluded derivative file, and no later incremental sync
   // ever revisits them.
+  const oneOff = (opts.exclude ?? []).length > 0;
+  if (oneOff) opts = { ...opts, persistedExclude: [] };
   try {
     const stored = await engine.getConfig('sync.exclude');
     const storedPatterns = (stored ?? '')
@@ -877,7 +882,7 @@ async function applyPersistedScopeConfig(engine: BrainEngine, opts: SyncOpts): P
       .filter(Boolean)
       .map(p => (p.endsWith('/') ? `${p}**` : p));
     if (storedPatterns.length > 0) {
-      opts = { ...opts, exclude: [...new Set([...(opts.exclude ?? []), ...storedPatterns])] };
+      opts = { ...opts, exclude: [...new Set([...(opts.exclude ?? []), ...storedPatterns])], ...(oneOff ? { persistedExclude: storedPatterns } : {}) };
     }
   } catch { /* config unreadable — never break a sync over the scope read */ }
 
@@ -1115,13 +1120,13 @@ async function resolveWorkingTreeScope(
   };
 }
 
-/** #13036: the `paths` whose page slug already has a live page. Their files were never imported, so the page came from another file or a direct write. */
-async function pathsWithLivePage(engine: BrainEngine, sourceId: string, paths: string[], modePath: (path: string) => string): Promise<Set<string>> {
-  if (!paths.length) return new Set();
-  const slugOf = new Map(paths.map(path => [path, resolveSlugForPath(modePath(path))]));
-  const rows = await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND slug = ANY($2::text[])', [sourceId, [...new Set(slugOf.values())]]);
-  const live = new Set(rows.map(row => row.slug));
-  return new Set(paths.filter(path => live.has(slugOf.get(path)!)));
+/** #13036: whether those flags keep out a `.MD` or `.MDX` file that a plain sync takes. */
+function runLeavesOutUppercaseFiles(opts: SyncOpts, input: { gitRoot: string; commit: string; scope: string; scopeRel: (p: string) => string; syncOpts: SyncPlan['syncOpts']; takes: (p: string) => boolean }): boolean {
+  if (!hasOneOffScope(opts)) return false;
+  const plain = { ...input.syncOpts, strategy: opts.persistedStrategy ?? opts.strategy };
+  const plainExclude = opts.persistedExclude ?? opts.exclude ?? [];
+  return listTreeBlobs(input.gitRoot, input.commit, opts.srcSubpath === undefined ? input.scope : '', path => hasUppercaseMarkdownExtension(path)
+    && !input.takes(path) && isSyncable(path, plain) && !(plainExclude.length > 0 && matchesAnyGlob(input.scopeRel(path), plainExclude))).length > 0;
 }
 
 /** The pinned delta, filtered to what this source syncs (or a full-sync fallback when it is unavailable). */
@@ -1205,12 +1210,9 @@ async function computeFilteredDelta(
     // A Git delta never names an unchanged file, so the ones an earlier sync skipped join it once; the filters below keep
     // the typed metafiles, and an unchanged page re-imports as a content-hash no-op.
     const named = new Set([...manifest.added, ...manifest.modified, ...manifest.deleted, ...manifest.renamed.flatMap(rename => [rename.from, rename.to])]);
-    const unnamed = listTreeBlobs(gitContextRoot, pin, scoped ? syncScopeRelPath : '', path => !named.has(path)
-      && ((skippedFiles.metafiles && isNestedSkipMetafile(scopeRel(path))) || (skippedFiles.uppercaseExtensions && hasUppercaseMarkdownExtension(path)))).map(blob => blob.path);
-    const taken = await pathsWithLivePage(engine, opts.sourceId ?? DEFAULT_SOURCE_ID,
-      unnamed.filter(path => hasUppercaseMarkdownExtension(path) && inScope(path) && !excluded(path) && isSelectedForRun(path, syncOpts)), modePath);
-    manifest.added.push(...unnamed.filter(path => !taken.has(path)));
-    if (taken.size) serr(`[sync] ${taken.size} file(s) were not imported because another page already has their name: ${[...taken].slice(0, 5).map(sanitizePathForDisplay).join(', ')}${taken.size > 5 ? ', …' : ''}. Rename each file to import it.`);
+    // One that belongs to another page is held by its import. `AGENTS.MD` and `CLAUDE.MD` at the source's root stay out, as a full walk leaves them.
+    manifest.added.push(...listTreeBlobs(gitContextRoot, pin, scoped ? syncScopeRelPath : '', path => !named.has(path) && ((skippedFiles.metafiles && isNestedSkipMetafile(scopeRel(path)))
+      || (skippedFiles.uppercaseExtensions && hasUppercaseMarkdownExtension(path) && (scopeRel(path).includes('/') || !isSyncMetafile(scopeRel(path)))))).map(blob => blob.path));
   }
 
   // Scope/exclude/isSyncable filter lambdas (`inScope`/`scopeRel`/`excluded`/

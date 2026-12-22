@@ -20,6 +20,7 @@ import { currentCompanyBrainSync } from '../../core/company-brain/profile.ts';
 import { RECOVERY_VERSION } from '../../core/frontmatter-recovery.ts';
 import { importSizeLimit, contentRefusalFromReceipt, isContentRefusal, type ContentRefusal } from '../../core/import-screen.ts';
 import { slugConflictHoldMessage, type ImportResult } from '../../core/import-file.ts';
+import { pageOwnerRefusal, type PageOwnerRefusal } from '../../core/import-identity.ts';
 import { classifyImportHold, parseMarkdown, sourceGitScope } from '../../core/markdown.ts';
 import { noncanonicalPrivateHold } from '../../core/persistence/visibility-request.ts';
 import { noncanonicalReadersHold } from '../../core/persistence/readers-request.ts';
@@ -212,8 +213,9 @@ export function screenLegacyFile(filePath: string, relPath: string, activePack?:
  * The content refusal behind an import outcome; transient and conflict errors return null and keep failing.
  * #6188 (T5): legacy sync never holds for a fence; a fence refusal keeps today's outcome.
  */
-export function legacyRefusal(result: Pick<ImportResult, 'status' | 'error' | 'refusal'>): ContentRefusal | null {
+export function legacyRefusal(result: Pick<ImportResult, 'status' | 'error' | 'refusal' | 'owner_refusal'>): ContentRefusal | PageOwnerRefusal | null {
   if (result.status === 'imported') return null;
+  if (result.owner_refusal) return result.owner_refusal;
   if (result.refusal) return result.refusal.code === 'invalid_fence' ? null : result.refusal;
   const error = result.error ?? '';
   if (/^Content rejected by sanity gate: /.test(error)) return { code: 'content_rejected', message: error };
@@ -227,7 +229,7 @@ export function legacyRefusal(result: Pick<ImportResult, 'status' | 'error' | 'r
 
 /** Records a hold for `path` (keeping a pending rename's identity) and reports it on stderr. */
 export async function recordLegacyHold(engine: BrainEngine, holds: LegacyHolds, input: {
-  path: string; refusal: Pick<ContentRefusal, 'message' | 'key' | 'line'> & { code: GitHoldCode; reason?: GitHoldReason };
+  path: string; refusal: Pick<ContentRefusal, 'message'> & Partial<Pick<ContentRefusal, 'key' | 'line'>> & { code: GitHoldCode; reason?: GitHoldReason };
   upstreamVersion: string | null; renameFrom?: SyncRename;
 }): Promise<void> {
   const { path, refusal } = input;
@@ -250,7 +252,7 @@ export async function recordLegacyHold(engine: BrainEngine, holds: LegacyHolds, 
 
 /** Holds the refused import result of `path`; false when it is not a content refusal (or holds are off). */
 export async function holdRefusedImport(engine: BrainEngine, holds: LegacyHolds | null, path: string, filePath: string,
-  result: Pick<ImportResult, 'status' | 'error' | 'refusal'>): Promise<boolean> {
+  result: Pick<ImportResult, 'status' | 'error' | 'refusal' | 'owner_refusal'>): Promise<boolean> {
   const refusal = holds?.active ? legacyRefusal(result) : null;
   if (!holds || !refusal) return false;
   try {
@@ -453,11 +455,27 @@ export async function holdRenameDestination(engine: BrainEngine, holds: LegacyHo
     await recordLegacyHold(engine, holds, { path: input.to, refusal: screen.refusal, upstreamVersion: screen.upstreamVersion, renameFrom });
     return true;
   }
+  const taken = await renameDestinationTaken(engine, holds.sourceId, input.oldSlug, input.to);
+  if (taken) {
+    const page = pending || input.oldSlug === undefined ? undefined : await currentPage(engine, holds.sourceId, { slug: input.oldSlug });
+    const renameFrom = pending ?? (page ? { sourcePath: input.from, slug: page.slug, pageId: page.id, revision: page.revision } : undefined);
+    await recordLegacyHold(engine, holds, { path: input.to, refusal: taken, upstreamVersion: screen.upstreamVersion, renameFrom });
+    return true;
+  }
   if (!pending) return false;
   const current = await currentPage(engine, holds.sourceId, { id: pending.pageId });
   if (!current || (current.slug === pending.slug && current.revision === pending.revision)) return false;
   await holdChangedRename(engine, holds, input.to, pending, screen.upstreamVersion);
   return true;
+}
+
+/** #13036: the refusal when the live page at the name of rename destination `to` is another file's (`oldSlug` is the page being moved). */
+export async function renameDestinationTaken(engine: BrainEngine, sourceId: string, oldSlug: string | undefined, to: string): Promise<PageOwnerRefusal | null> {
+  const slug = resolveSlugForPath(to);
+  if (!slug || slug === oldSlug) return null;
+  const [page] = await engine.executeRaw<{ slug: string; source_path: string | null }>(
+    'SELECT slug, source_path FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [sourceId, slug]);
+  return page ? pageOwnerRefusal(page, null, to) : null;
 }
 
 /** Holds a rename destination whose old page changed after the rename was recorded: moving it would overwrite those changes. */

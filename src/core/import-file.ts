@@ -8,7 +8,7 @@ import { withUnmanagedBeliefs } from './belief/projection-point.ts';
 import { maintenanceTransaction, ownerSourceGateInput, suppliedTrustMarkerView, trustMarkerChanged, writeTrustOfGate } from './persistence/attribution.ts';
 import { assertImportBase, sameCanonicalImport, sameContentAnyKeyOrder } from './page-state/import-guard.ts';
 import { stabilizeSafetyAssessments } from './persistence/reconcile-safety.ts';
-import { decideImportIdentity, fileOriginUri, retrySlugRace, skipForSlugCollision } from './import-identity.ts';
+import { decideImportIdentity, fileOriginUri, lostSlugRace, slugCollision, type PageOwnerRefusal } from './import-identity.ts';
 import { readSourceFileSync } from './minions/source-filesystem.ts';
 import { readFileSync, statSync, lstatSync } from 'fs';
 import { basename, extname, resolve } from 'path';
@@ -151,6 +151,8 @@ export interface ImportResult {
   embedding_deferred?: boolean;
   /** #5988: the typed content refusal behind `error`, for callers that refuse with its code. */
   refusal?: ContentRefusal;
+  /** #13036: why a 'slug_collision' file is held: the page at its slug is another file's, or has none. */
+  owner_refusal?: PageOwnerRefusal;
   /** #5988: the file imported only after quoting unreadable frontmatter values, or carries a `#`-comment value. */
   frontmatter_recovery?: { quoted: boolean; comment_value: boolean };
   /** #6188: Tier 1 rewrote a fence (the stored body and hash are normalized); `fence_issues`: a lenient import stored a residual fence as written. */
@@ -432,7 +434,8 @@ export async function importFromContent(
     if (existing) stabilizeSafetyAssessments(parsed.frontmatter, existing.frontmatter);
     if (opts.preserveDbOnlyFences === true && existing && !existing.deleted_at) carryStoredDbOnlyLabels(parsed.frontmatter, existing.frontmatter);
 
-    if (skipForSlugCollision(existing, slug, sourceId ?? 'default', opts.sourceRoot, opts.sourcePath)) return { slug, status: 'skipped', chunks: 0, skip_reason: 'slug_collision' };
+    const collision = slugCollision(existing, slug, sourceId ?? 'default', opts.sourceRoot, opts.sourcePath);
+    if (collision) return { slug, status: 'skipped', chunks: 0, ...collision };
 
     // #2044 / #4548: remote get_page/fetch intentionally strip non-'world'
     // facts rows before an untrusted caller ever sees them. A documented
@@ -1470,7 +1473,13 @@ export async function importCodeFile(
 }
 
 // Backward compat
-export const importFile: typeof importFromFile = (...args) => retrySlugRace(() => importFromFile(...args));
+export const importFile: typeof importFromFile = async (engine, filePath, relativePath, opts) => {
+  try { return await importFromFile(engine, filePath, relativePath, opts); } catch (error) {
+    const collision = await lostSlugRace(engine, error, opts?.sourceId ?? 'default', filePath, relativePath);
+    if (collision) return { status: 'skipped', chunks: 0, ...collision };
+    throw error;
+  }
+};
 export type ImportFileResult = ImportResult;
 
 // ============================================================

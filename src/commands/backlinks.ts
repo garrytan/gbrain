@@ -16,7 +16,7 @@ import { extractEntityRefs as canonicalExtractEntityRefs } from '../core/link-ex
 import { createProgress, startHeartbeat } from '../core/progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../core/cli-options.ts';
 import { parseMarkdown, frontmatterBodyOffset, findTimelineSplitIndex, validatorFrontmatterFence } from '../core/markdown.ts';
-import { isMarkdownFilePath, stripMarkdownExtension } from '../core/sync.ts';
+import { isMarkdownFilePath, isRetiredAtomPath, stripMarkdownExtension } from '../core/sync.ts';
 import { atomicWriteFileSync } from '../core/atomic-write.ts';
 import { withPageLock } from '../core/page-lock.ts';
 import { callerCwd, resolveCallerPath } from '../core/caller-path.ts';
@@ -94,14 +94,17 @@ export function buildBacklinkEntry(sourceTitle: string, sourcePath: string): str
 
 /**
  * Pages the walker visits: every Markdown file under `brainDir`, skipping dot
- * entries, in readdir order (the order the gap list follows). Symlinks are not followed as directories (lstat).
+ * entries and retired `atoms/_*` files, in readdir order (the order the gap list follows). Symlinks are not followed as directories (lstat).
  */
 function* walkMarkdownFiles(brainDir: string, dir = brainDir): Generator<{ full: string; relPath: string }> {
   for (const entry of readdirSync(dir)) {
     if (entry.startsWith('.')) continue;
     const full = join(dir, entry);
     if (lstatSync(full).isDirectory()) yield* walkMarkdownFiles(brainDir, full);
-    else if (isMarkdownFilePath(entry)) yield { full, relPath: relative(brainDir, full) };
+    else if (isMarkdownFilePath(entry)) {
+      const relPath = relative(brainDir, full);
+      if (!isRetiredAtomPath(relPath)) yield { full, relPath };
+    }
   }
 }
 
@@ -209,6 +212,7 @@ class BacklinkGapScan {
   gaps(): BacklinkGap[] {
     const gaps: BacklinkGap[] = [];
     this.candidates.forEach((c, i) => {
+      if (this.existing.get(c.sourceSlug) !== c.relPath) return; // `x.md` and `x.MD` are one page: one entry
       for (const ref of c.refs) {
         const credits = this.credited.get(ref.targetSlug);
         if (!credits) continue; // target page doesn't exist

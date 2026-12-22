@@ -3,7 +3,7 @@
  * case of its extension. `.MD` files used to be skipped in silence, and renaming `x.md` to `x.MD` soft-deleted the page.
  * Classic and managed sync, on PGLite and Postgres.
  */
-import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -13,14 +13,16 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { performSync } from '../src/commands/sync.ts';
 import { findBacklinkGaps } from '../src/commands/backlinks.ts';
-import { resolveSlug, runExtractCore, walkMarkdownFiles } from '../src/commands/extract.ts';
+import { resolveSlug, runExtract, runExtractCore, walkMarkdownFiles } from '../src/commands/extract.ts';
 import { extractTakesFromFs } from '../src/core/cycle/extract-takes.ts';
 import { extractEntityRefs, extractMarkdownLinks } from '../src/core/link-extraction.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { readGitSourceHolds } from '../src/core/persistence/sync-holds.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { isMarkdownFilePath, isNestedSkipMetafile, isSyncMetafile, isSyncable } from '../src/core/sync.ts';
+import { sanitizeRecordedSourcePath } from '../src/core/write-through.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -47,6 +49,11 @@ describe('which files are Markdown', () => {
     expect(isNestedSkipMetafile('notes/index.MD')).toBe(true);
     expect(isNestedSkipMetafile('index.MD')).toBe(false);
   });
+});
+
+test('a page made from a .mdx or .MD file is saved back to that file', () => {
+  for (const path of ['notes/a.md', 'notes/a.mdx', 'notes/a.MD', 'notes/a.MDX']) expect(sanitizeRecordedSourcePath(path)).toBe(path);
+  for (const path of ['notes/a.txt', '../a.mdx', '/a.mdx']) expect(sanitizeRecordedSourcePath(path)).toBeNull();
 });
 
 describe('reading files for links', () => {
@@ -124,7 +131,13 @@ for (const kind of testBackends()) describe(`Markdown extension case (${kind})`,
       await engine.executeRaw(`INSERT INTO takes(page_id,row_num,claim,kind,holder,weight) SELECT id,1,'only in the database','take','brain',0.5 FROM pages WHERE source_id=$1 AND slug=$2`, [id, slug]);
       if (mode === 'managed') await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
     };
-    return { id, root, sync, pages, page, links, dbTake };
+    const dbPage = async (slug: string) => {
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+      await engine.putPage(slug, { type: 'note', title: 'Saved', compiled_truth: 'Saved without a file.' }, { sourceId: id });
+      if (mode === 'managed') await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    };
+    const held = async () => (await readGitSourceHolds(engine, { sourceIds: [id] })).flatMap(source => source.holds).map(hold => `${hold.path} ${hold.meta.reason ?? hold.code}`).sort();
+    return { id, root, sync, pages, page, links, dbTake, dbPage, held };
   }
 
   /** Puts `s` in the state gbrain left before the fix: the bookmark is current, but no `.MD` file was ever visited. */
@@ -172,12 +185,10 @@ for (const kind of testBackends()) describe(`Markdown extension case (${kind})`,
 
     it('the first plain sync after the upgrade brings back skipped files and pages lost to a rename, and touches nothing else', async () => {
       const s = await source(mode, { 'notes/lost.md': note('Lost', 'Lost by a rename.'), 'notes/keep.md': note('Keep', 'Kept.'), 'notes/skipped.MD': note('Skipped', 'Never imported.'),
-        'notes/taken.MD': note('Taken upper', 'Upper text.'), 'notes/taken.md': note('Taken lower', 'Lower text.'), 'README.MD': '# Read me\n' });
-      await s.sync();
-      if (mode === 'managed') { // a managed first sync refuses to pick between twins; before the fix it imported the one it saw
-        unlinkSync(join(s.root, 'notes/taken.MD')); commit(s.root); await s.sync();
-        write(s.root, 'notes/taken.MD', note('Taken upper', 'Upper text.')); commit(s.root); await s.sync();
-      }
+        'notes/taken.MD': note('Taken upper', 'Upper text.'), 'notes/taken.md': note('Taken lower', 'Lower text.'), 'README.MD': '# Read me\n', 'AGENTS.MD': '# Agents\n' });
+      // Before the fix sync only saw the lowercase twin, so that is the page's file.
+      unlinkSync(join(s.root, 'notes/taken.MD')); commit(s.root); await s.sync();
+      write(s.root, 'notes/taken.MD', note('Taken upper', 'Upper text.')); commit(s.root); await s.sync();
       const lost = await s.page('notes/lost'), keep = await s.page('notes/keep'), taken = await s.page('notes/taken');
       expect(taken.source_path).toBe('notes/taken.md');
       await s.dbTake('notes/lost');
@@ -196,29 +207,68 @@ for (const kind of testBackends()) describe(`Markdown extension case (${kind})`,
       expect((await s.sync()).status).toBe('up_to_date');
     });
 
-    it('with x.md and x.MD, the page is never replaced in silence, and deleting the other file leaves it alone', async () => {
+    it('with x.md and x.MD, only the file the page came from changes it, and the other is held and named', async () => {
       const s = await source(mode, { 'notes/x.MD': note('Upper', 'Upper text.'), 'notes/other.md': note('Other', 'Other.') });
       await s.sync();
       const page = await s.page('notes/x');
       expect(page.source_path).toBe('notes/x.MD');
       write(s.root, 'notes/x.md', note('Lower', 'Lower text.')); commit(s.root);
-      const said: string[] = [];
-      const stderr = spyOn(process.stderr, 'write').mockImplementation(((text: string) => { said.push(String(text)); return true; }) as never);
-      let result: Awaited<ReturnType<typeof s.sync>>;
-      try { result = await s.sync(); } finally { stderr.mockRestore(); }
-      if (mode === 'managed') {
-        expect(result.held?.map(hold => hold.path).sort()).toEqual(['notes/x.MD', 'notes/x.md']);
-        expect(await s.page('notes/x')).toEqual(page);
-        unlinkSync(join(s.root, 'notes/x.md')); commit(s.root); await s.sync();
-        expect(await s.page('notes/x')).toEqual(page);
-      } else {
-        expect(said.join('')).toContain('notes/x.md and notes/x.MD both map to notes/x');
-        const now = await s.page('notes/x');
-        expect(now).toMatchObject({ id: page.id, source_path: 'notes/x.md' });
-        unlinkSync(join(s.root, 'notes/x.MD')); commit(s.root); await s.sync();
-        expect(await s.page('notes/x')).toEqual(now);
-      }
+      await s.sync();
+      expect(await s.held()).toEqual(mode === 'managed' ? ['notes/x.MD spelling', 'notes/x.md spelling'] : ['notes/x.md other_file']);
+      expect(await s.page('notes/x')).toEqual(page);
+      write(s.root, 'notes/x.md', note('Lower', 'Lower text, edited.')); commit(s.root); await s.sync();
+      expect(await s.page('notes/x')).toEqual(page);
+      unlinkSync(join(s.root, 'notes/x.md')); commit(s.root); await s.sync();
+      expect(await s.page('notes/x')).toEqual(page);
+      expect(await s.held()).toEqual([]);
       expect((await s.pages())['notes/other']).toBe('notes/other.md');
+    });
+
+    it('when the file a page came from is deleted, its held twin is imported', async () => {
+      const s = await source(mode, { 'notes/x.md': note('Lower', 'Lower text.') });
+      await s.sync();
+      write(s.root, 'notes/x.MD', note('Upper', 'Upper text.')); commit(s.root); await s.sync();
+      expect((await s.page('notes/x')).source_path).toBe('notes/x.md');
+      unlinkSync(join(s.root, 'notes/x.md')); commit(s.root); await s.sync(); await s.sync();
+      expect(await s.page('notes/x')).toMatchObject({ source_path: 'notes/x.MD', deleted: false });
+      expect((await s.page('notes/x')).body.trim()).toBe('Upper text.');
+      expect(await s.held()).toEqual([]);
+    });
+
+    it('a page saved without a file is not changed, moved or deleted by a .MD file of its name', async () => {
+      const s = await source(mode, { 'notes/plan.md': note('Plan', 'A plan with enough text to be paired as a rename.') });
+      await s.sync();
+      await s.dbPage('notes/db'); await s.dbPage('notes/moved');
+      const db = await s.page('notes/db'), moved = await s.page('notes/moved'), plan = await s.page('notes/plan');
+      write(s.root, 'notes/db.MD', note('File', 'From the file.')); commit(s.root); await s.sync();
+      expect((await s.held()).map(hold => hold.split(' ')[0])).toEqual(['notes/db.MD']);
+      expect(await s.page('notes/db')).toEqual(db);
+      write(s.root, 'notes/db.MD', note('File', 'From the file, edited.')); commit(s.root); await s.sync();
+      expect(await s.page('notes/db')).toEqual(db);
+      await s.sync({ full: true });
+      expect(await s.page('notes/db')).toEqual(db);
+      git(s.root, 'mv', 'notes/db.MD', 'notes/elsewhere.MD'); commit(s.root); await s.sync();
+      expect(await s.page('notes/db')).toEqual(db);
+      expect((await s.pages())['notes/elsewhere']).toBe('notes/elsewhere.MD');
+      git(s.root, 'mv', 'notes/elsewhere.MD', 'notes/db.MD'); commit(s.root); await s.sync();
+      expect(await s.page('notes/db')).toEqual(db);
+      unlinkSync(join(s.root, 'notes/db.MD')); commit(s.root); await s.sync();
+      expect(await s.page('notes/db')).toEqual(db);
+      git(s.root, 'mv', 'notes/plan.md', 'notes/moved.MD'); commit(s.root); await s.sync();
+      expect(await s.page('notes/moved')).toEqual(moved);
+      if (mode === 'classic') expect(await s.page('notes/plan')).toEqual(plan);
+    });
+
+    it('a first sync with --exclude or --strategy leaves the skipped files for the next plain sync', async () => {
+      const s = await source(mode, { 'notes/keep.md': note('Keep', 'Kept.'), 'notes/skipped.MD': note('Skipped', 'Never imported.'), 'src/tool.ts': 'export const tool = 1;\n' });
+      await s.sync();
+      await asBeforeTheFix(mode, s);
+      await s.sync({ exclude: ['notes/skipped.MD'] });
+      await s.sync({ strategy: 'code' });
+      expect((await s.pages())['notes/skipped']).toBeUndefined();
+      await s.sync();
+      expect((await s.pages())['notes/skipped']).toBe('notes/skipped.MD');
+      expect((await s.sync()).status).toBe('up_to_date');
     });
 
     it('links to and from .mdx, .MD and _index.md pages survive a later sync of the linking page', async () => {
@@ -234,17 +284,65 @@ for (const kind of testBackends()) describe(`Markdown extension case (${kind})`,
       write(s.root, 'docs/_index.md', note('Index', 'Edited. Lists [the guide](guide.mdx).')); commit(s.root);
       await s.sync();
       expect(await all()).toEqual(expected);
+      await engine.executeRaw('DELETE FROM links WHERE from_page_id IN (SELECT id FROM pages WHERE source_id=$1)', [s.id]);
+      await runExtract(engine, ['links', '--source', 'db', '--source-id', s.id]);
+      expect(await all()).toEqual(expected);
     });
   });
 
   test('takes are read from .MD and .mdx pages, and only from the file the page came from', () => withEnv(env, async () => {
     const s = await source('classic', { 'notes/a.MDX': note('A', takes('A holds')), 'notes/x.md': note('X', takes('the page holds')) });
     await s.sync();
-    write(s.root, 'notes/x.MD', note('X upper', takes('the other file holds')));
+    write(s.root, 'notes/x.MD', note('X upper', `${takes('the other file holds')}\n\n[A](a.MDX)`)); commit(s.root); await s.sync();
     const claims = async () => (await engine.executeRaw<{ slug: string; claim: string }>(
       'SELECT p.slug, t.claim FROM takes t JOIN pages p ON p.id=t.page_id WHERE p.source_id=$1 AND t.active ORDER BY p.slug, t.row_num', [s.id])).map(row => [row.slug, row.claim]);
     await extractTakesFromFs(engine, { repoPath: s.root, sourceId: s.id });
     expect(await claims()).toEqual([['notes/a', 'A holds'], ['notes/x', 'the page holds']]);
+    await runExtractCore(engine, { mode: 'all', dir: s.root, sourceId: s.id, quiet: true } as Parameters<typeof runExtractCore>[1]);
+    expect(await s.links('notes/x')).toEqual([]);
+  }), 120_000);
+
+  test('renaming a note onto the name of another file\'s page moves nothing, with holds on or off', () => withEnv(env, async () => {
+    for (const holds of ['hold', 'fail']) {
+      await engine.setConfig('sync.holds', holds);
+      try {
+        const s = await source('classic', { 'notes/x.md': note('X', 'X text.'), 'notes/other.md': note('Other', 'Other text, long enough to be paired as a rename.') });
+        await s.sync();
+        const x = await s.page('notes/x'), other = await s.page('notes/other');
+        git(s.root, 'mv', 'notes/other.md', 'notes/x.MD'); commit(s.root);
+        const result = await s.sync();
+        expect(holds === 'hold' ? await s.held() : result.status).toEqual(holds === 'hold' ? ['notes/x.MD other_file'] : 'blocked_by_failures');
+        expect(await s.page('notes/x')).toEqual(x);
+        expect(await s.page('notes/other')).toEqual(other);
+        if (holds === 'fail') continue;
+        git(s.root, 'mv', 'notes/x.MD', 'notes/free.md'); commit(s.root); await s.sync();
+        expect(await s.page('notes/free')).toMatchObject({ source_path: 'notes/free.md', deleted: false });
+        expect(await s.page('notes/x')).toEqual(x);
+      } finally { await engine.executeRaw("DELETE FROM config WHERE key='sync.holds'"); }
+    }
+  }), 120_000);
+
+  test('a visit of the skipped files that ends early is owed again', () => withEnv(env, async () => {
+    const s = await source('classic', { 'notes/a.md': note('A', 'Alpha.'), 'notes/b.MD': note('B', 'Beta.') });
+    await s.sync();
+    await asBeforeTheFix('classic', s);
+    const stop = new AbortController();
+    stop.abort();
+    await s.sync({ signal: stop.signal }).catch(() => undefined);
+    expect(await s.pages()).toEqual({ 'notes/a': 'notes/a.md' });
+    await s.sync();
+    expect(await s.pages()).toEqual({ 'notes/a': 'notes/a.md', 'notes/b': 'notes/b.MD' });
+  }), 120_000);
+
+  test('a page whose file a sparse checkout leaves out is not taken over', () => withEnv(env, async () => {
+    const s = await source('classic', { 'notes/x.md': note('X', 'X text.') });
+    await s.sync();
+    const page = await s.page('notes/x');
+    write(s.root, 'notes/x.MD', note('Upper', 'Upper text.')); commit(s.root);
+    git(s.root, 'update-index', '--skip-worktree', 'notes/x.md'); unlinkSync(join(s.root, 'notes/x.md'));
+    await s.sync();
+    expect(await s.page('notes/x')).toEqual(page);
+    expect(await s.held()).toContain('notes/x.MD other_file');
   }), 120_000);
 
   test('a classic brain with sync.metafile_pages off also visits skipped files once', () => withEnv(env, async () => {

@@ -182,8 +182,12 @@ export async function skippedFileBackfillDue(engine: Pick<BrainEngine, 'getConfi
   return metafiles || uppercaseExtensions ? { metafiles, uppercaseExtensions } : null;
 }
 
-/** Records what a classic sync of `sourceId` just advanced under (written with its bookmark). */
-export async function recordMetafilePagesApplied(engine: Pick<BrainEngine, 'getConfig' | 'setConfig'>, sourceId: string, mode: MetafilePagesMode): Promise<void> {
-  const applied = `${mode}${ANY_CASE}`;
-  if ((await engine.getConfig(appliedKey(sourceId))) !== applied) await engine.setConfig(appliedKey(sourceId), applied);
+/**
+ * Records what a classic sync of `sourceId` just advanced under (written with its bookmark). `leftOut`: this run's own
+ * flags kept some `.MD` or `.MDX` file out, so the visit of those files is still owed.
+ */
+export async function recordMetafilePagesApplied(engine: Pick<BrainEngine, 'getConfig' | 'setConfig'>, sourceId: string, mode: MetafilePagesMode, leftOut: boolean): Promise<void> {
+  const before = await engine.getConfig(appliedKey(sourceId));
+  const applied = leftOut && !before?.endsWith(ANY_CASE) ? mode : `${mode}${ANY_CASE}`;
+  if (before !== applied) await engine.setConfig(appliedKey(sourceId), applied);
 }

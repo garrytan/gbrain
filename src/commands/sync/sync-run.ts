@@ -36,6 +36,11 @@ export type SyncFailedFile = { path: string; error: string; line?: number; code?
 export type SyncOptionsForFilter = Parameters<typeof isSyncable>[1];
 export type SyncProgress = ReturnType<typeof createProgress>;
 
+/** Whether this run's own flags (`--strategy`, `--exclude`, `--src-subpath`) differ from what the source stores. */
+export function hasOneOffScope(opts: SyncOpts): boolean {
+  return opts.persistedStrategy !== undefined || opts.persistedExclude !== undefined || opts.srcSubpath !== undefined;
+}
+
 /** Immutable result of preflight: what this run drains and how. */
 export interface SyncPlan {
   /** Caller options after the persisted `sync.exclude` / `sync.include_hidden` unions. */
@@ -76,6 +81,8 @@ export interface SyncPlan {
   readonly syncOpts: { strategy: SyncOpts['strategy']; includeHidden: SyncOpts['includeHidden']; metafilePage: (path: string) => boolean };
   /** GBRA-150: the run's `sync.metafile_pages`, recorded with the bookmark so a mode the source has not applied backfills once. */
   readonly metafilePages: MetafilePagesMode;
+  /** #13036: this run's own flags kept a `.MD` or `.MDX` file out, so the one visit of those files is still owed. */
+  readonly uppercaseFilesLeftOut: boolean;
   /** Manifest path -> the mode's canonical page path (slug/source_path base). */
   readonly modePath: (p: string) => string;
   /** #5988: the run's content holds (null for company-brain sources); its re-screen paths join the import drain. */

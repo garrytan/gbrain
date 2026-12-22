@@ -60,7 +60,7 @@ import { assertUnmanagedCanonicalWriter } from '../persistence/maintenance.ts';
 import { maintenanceAttribution, maintenanceTransaction, ownerSourceGateInput, trustMarkerChanged, writeTrustOfGate } from '../persistence/attribution.ts';
 import { assertImportBase } from '../page-state/import-guard.ts';
 import { stabilizeSafetyAssessments } from '../persistence/reconcile-safety.ts';
-import { decideImportIdentity, fileOriginUri, skipForSlugCollision } from '../import-identity.ts';
+import { decideImportIdentity, fileOriginUri, slugCollision } from '../import-identity.ts';
 import { classifyStoredType } from '../schema-pack/type-usage.ts';
 import { addPageTags } from '../page-state/tags.ts';
 import { computeEffectiveDate, fallbackCreatedAt } from '../effective-date.ts';
@@ -398,7 +398,8 @@ async function importScanned(engine: BrainEngine, input: { file: FileHandle; bom
   if (existing?.deleted_at) return hold(slug, size, 'restoring a deleted page rewrites its body through the inline writer');
   if (existing) stabilizeSafetyAssessments(parsed.frontmatter, existing.frontmatter);
   const sourceRoot = resolve(input.filePath, ...relativePath.split(/[\\/]/).map(() => '..'));
-  if (!opts.content && skipForSlugCollision(existing, slug, sourceId, sourceRoot, relativePath)) return { slug, status: 'skipped', chunks: 0, skip_reason: 'slug_collision' };
+  const collision = opts.content ? null : slugCollision(existing, slug, sourceId, sourceRoot, relativePath);
+  if (collision) return { slug, status: 'skipped', chunks: 0, ...collision };
   if (parsed.typeExplicit !== true && existing && !opts.coordinated?.moved) parsed.type = existing.type;
   resolveParsedSubtype(parsed, existing);
   if (parsed.type === 'household' || (existing && !existing.deleted_at && existing.type === 'household') || parsed.frontmatter.household_role !== undefined || existing?.frontmatter?.household_role !== undefined) {

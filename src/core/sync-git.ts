@@ -8,7 +8,7 @@ import { execFileSync } from './spawn.ts';
 import { execFileBounded } from './bounded-child-exec.ts';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'path';
 import type { BrainEngine } from './engine.ts';
-import { resolveSlugForPath, DEFAULT_SOURCE_ID } from './sync.ts';
+import { hasUppercaseMarkdownExtension, resolveSlugForPath, DEFAULT_SOURCE_ID } from './sync.ts';
 import { DELETE_BATCH_SIZE } from './engine-constants.ts';
 import { invalidateGitListingCache, knownOutsideGitRepo, noteGitFailure } from './git-visible-files.ts';
 import { hasUnresolvedDbOnlyDeclaration, loadStorageConfig } from './storage-config.ts';
@@ -57,7 +57,7 @@ export interface RefusedSlugResolution {
   /** The re-slugified slug that path derived to. */
   slug: string;
   /** The DIFFERENT file the page at that slug records as its origin. */
-  originPath: string;
+  originPath: string | null;
   /** #6948: several live pages record the removed path and none is its canonical page; none is touched. */
   claimants?: string[];
 }
@@ -81,7 +81,7 @@ export function refusedRemovedPathMessage(r: RefusedSlugResolution): string {
   }
   return (
     `  [sync] refusing to touch '${r.slug}' for removed path '${r.path}': ` +
-    `that page originates from '${r.originPath}' (#3942 — re-slugified paths ` +
+    `that page ${r.originPath === null ? 'was saved without a file' : `originates from '${r.originPath}'`} (#3942 — re-slugified paths ` +
     `can collide; remove the page directly if you really meant it).`
   );
 }
@@ -215,14 +215,15 @@ export async function resolveSlugsForRemovedPaths(
     // NULL-origin row (pre-source_path brains keep today's fallback), or ANY
     // live row that records the removed path itself as its origin. Refuse
     // only when every live row positively names a DIFFERENT origin file.
-    const anyNullOrigin = origins.some(o => o == null);
+    // #13036: an uppercase extension was never imported before pages recorded their file, so a NULL-origin page is not its.
+    const anyNullOrigin = !hasUppercaseMarkdownExtension(f.path) && origins.some(o => o == null);
     const anyMatch = origins.some(
       o => o != null && normalizeOriginPath(o) === normalizeOriginPath(f.path),
     );
     if (origins.length > 0 && !anyNullOrigin && !anyMatch) {
       // All origins are non-null mismatches; origins[0] is source_id-ordered,
       // so the reported path is deterministic.
-      refused.push({ path: f.path, slug: f.slug, originPath: origins[0] as string });
+      refused.push({ path: f.path, slug: f.slug, originPath: origins[0] ?? null });
     } else {
       slugs.set(f.path, f.slug);
     }

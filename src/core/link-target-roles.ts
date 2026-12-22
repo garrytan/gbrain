@@ -305,7 +305,7 @@ export function isDelegatedRelativeClause(pageType: string | null | undefined, c
   return false;
 }
 
-const LEADING_LINK_CLOSE_RE = /^(?:\]\([^)\n]*\)|\.md(?:#[^)\s]*)?\)|(?:#[^\]|\n]*)?(?:\|[^\]\n]*)?\]\])/;
+const LEADING_LINK_CLOSE_RE = /^(?:\]\([^)\n]*\)|\.mdx?(?:#[^)\s]*)?\)|(?:#[^\]|\n]*)?(?:\|[^\]\n]*)?\]\])/i;
 const INSIDE_HREF_RE = /\]\([^)\s]*$/;
 const PREV_ORG_APPOSITIVE_RE = /^\s*,\s*(?:a|an|the)\s+[^,.;\n]{1,40},\s*/i;
 

@@ -8,9 +8,10 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import { parseMarkdown, resolveSourceLocalFilePath, sourceGitScope } from '../core/markdown.ts';
 import type { LinkExtractionPack } from '../core/link-extraction.ts';
 import type { BrainEngine } from '../core/engine.ts';
-import { DEFAULT_SOURCE_ID, pathToSlug, pruneDir, isRetiredAtomPath, isMarkdownFilePath, isSyncable, matchesAnyGlob, readMetafilePagesMode, sanitizePathForDisplay, DEFAULT_METAFILE_PAGES_MODE, METAFILE_HEAD_BYTES, type MetafilePagesMode } from '../core/sync.ts';
+import { DEFAULT_SOURCE_ID, pathToSlug, pruneDir, isRetiredAtomPath, hasUppercaseMarkdownExtension, isMarkdownFilePath, isSyncable, matchesAnyGlob, readMetafilePagesMode, sanitizePathForDisplay, DEFAULT_METAFILE_PAGES_MODE, METAFILE_HEAD_BYTES, type MetafilePagesMode } from '../core/sync.ts';
 import { metafilePagePredicate, type MetafileHeadReader } from '../core/sync-metafile-pages.ts';
 import { classifyPreservedSourcePath } from '../core/classic-file-holds.ts';
+import { pageOwnerRefusal } from '../core/import-identity.ts';
 import { listSkipWorktreePaths } from '../core/sync-reconcile.ts';
 import { readGitSourceHolds } from '../core/persistence/sync-holds.ts';
 import { discoverGitRoot } from '../core/sync-git.ts';
@@ -343,9 +344,9 @@ export async function loadPreservedLinkTargets(
 }
 
 /**
- * When several files share a slug (`x.md` beside `x.MD` or `x.mdx`), only one is the page's: its recorded
- * `source_path`. The others are dropped so their takes, links and timeline never replace that page's (#13036). A slug
- * with one file, or whose page records none of them, keeps its files.
+ * Drops the files that are not their page's own, so their takes, links and timeline never replace that page's (#13036).
+ * Where several files share a slug (`x.md` beside `x.MD` or `x.mdx`), the page's recorded `source_path` is the one kept.
+ * A file import refuses (`pageOwnerRefusal`: a `.MD` file whose page is another file's or has none) goes even when alone.
  */
 async function dropFilesWithoutPage<T extends { relPath: string }>(engine: Partial<Pick<BrainEngine, 'executeRaw'>>, sourceId: string, files: T[]): Promise<T[]> {
   const bySlug = new Map<string, T[]>();
@@ -353,17 +354,19 @@ async function dropFilesWithoutPage<T extends { relPath: string }>(engine: Parti
     const slug = pathToSlug(file.relPath), group = bySlug.get(slug);
     if (group) group.push(file); else bySlug.set(slug, [file]);
   }
-  const shared = [...bySlug].filter(([, group]) => group.length > 1);
-  if (!shared.length || typeof engine.executeRaw !== 'function') return files;
-  const rows = await engine.executeRaw<{ slug: string; source_path: string }>(
-    'SELECT slug, source_path FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND source_path IS NOT NULL AND slug = ANY($2::text[])',
-    [sourceId, shared.map(([slug]) => slug)]);
+  if (typeof engine.executeRaw !== 'function') return files;
+  const asked = [...bySlug].filter(([, group]) => group.length > 1 || hasUppercaseMarkdownExtension(group[0]!.relPath)).map(([slug]) => slug);
+  const rows = await engine.executeRaw<{ slug: string; source_path: string | null }>(
+    `SELECT slug, source_path FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND (slug = ANY($2::text[]) OR (source_path ~* '\\.mdx?$' AND source_path !~ '\\.mdx?$'))`,
+    [sourceId, asked]);
   const dropped = new Set<T>();
-  for (const row of rows) {
-    const group = bySlug.get(row.slug)!;
+  for (const page of rows) {
+    const group = bySlug.get(page.slug);
+    if (!group) continue;
+    const path = (file: T) => file.relPath.split(sep).join('/');
     // A recorded path may be relative to the Git root while the walk is relative to the source folder.
-    const own = group.find(file => `/${row.source_path}`.endsWith(`/${file.relPath.split(sep).join('/')}`));
-    if (own) for (const file of group) if (file !== own) dropped.add(file);
+    const own = group.find(file => page.source_path === path(file)) ?? group.find(file => `/${page.source_path ?? ''}`.endsWith(`/${path(file)}`));
+    for (const file of group) if (own ? file !== own : pageOwnerRefusal(page, null, path(file))) dropped.add(file);
   }
   return dropped.size ? files.filter(file => !dropped.has(file)) : files;
 }

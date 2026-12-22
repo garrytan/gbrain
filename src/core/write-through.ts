@@ -32,7 +32,7 @@ import { hashFile, type StreamedFileContent } from './persistence/large-file.ts'
 import { isRelativeFileUri, serializePageToMarkdown, resolvePageFilePath, resolveSourceLocalFilePath } from './markdown.ts';
 import { isForeignAbsolutePath, isHostAbsolutePath, isWriteTargetContained, msysToNativePath } from './path-confine.ts';
 import { readSlugRootMode, resolveSlugRootMode, type SlugRootMode } from './sync-anchor.ts';
-import { resolveSlugForPath } from './sync.ts';
+import { isMarkdownFilePath, resolveSlugForPath } from './sync.ts';
 import { PUSH_SCAN_MAX_FILE_BYTES } from './page-size-policy.ts';
 import { canonicalFilesystemPath } from './persistence/root-registry.ts';
 import {
@@ -156,7 +156,7 @@ export function withNoRepoWriteThroughWarning<T extends { written: boolean; skip
  * Vet a `pages.source_path` before it is trusted as a write target.
  *
  * The column is populated from the scanner's relative path at import time, so
- * the normal value is a clean repo-relative `.md` path. This rejects the shapes
+ * the normal value is a clean repo-relative Markdown path. This rejects the shapes
  * that would make `join(root, value)` unsafe or nonsensical — absolute paths,
  * `..` traversal, NUL bytes, non-markdown artifacts, and blanks. Containment is
  * still re-checked by `isWriteTargetContained` after the join; this is the
@@ -166,7 +166,7 @@ export function sanitizeRecordedSourcePath(raw: string | null | undefined): stri
   if (!raw) return null;
   const value = raw.trim();
   if (!value || value.includes('\0')) return null;
-  if (!value.toLowerCase().endsWith('.md')) return null;
+  if (!isMarkdownFilePath(value)) return null;
   if (isAbsolute(value)) return null;
   if (value.split(/[\\/]/).some((segment) => segment === '..')) return null;
   return value;
@@ -182,7 +182,7 @@ export function sanitizeRecordedSourcePath(raw: string | null | undefined): stri
  * just read. When the recorded URI points at a path under `pageRoot`, that path
  * IS the file of record — use it.
  *
- * Returns null for anything not a contained `.md` file so the caller falls back
+ * Returns null for anything not a contained Markdown file so the caller falls back
  * to the slug path.
  */
 export function recordedPathFromFileUri(sourceUri: string | null | undefined, pageRoot: string): string | null {
@@ -198,7 +198,7 @@ export function recordedPathFromFileUri(sourceUri: string | null | undefined, pa
       return null;
     }
   }
-  if (abs.includes('\0') || !abs.toLowerCase().endsWith('.md')) return null;
+  if (abs.includes('\0') || !isMarkdownFilePath(abs)) return null;
   if (process.platform === 'win32' && /^\/[A-Za-z]:[\\/]/.test(abs)) abs = abs.slice(1);
   const rel = relative(resolve(pageRoot), resolve(abs));
   if (!rel || isAbsolute(rel) || rel.split(/[\\/]/).some((segment) => segment === '..')) {
@@ -211,7 +211,7 @@ export function recordedPathFromFileUri(sourceUri: string | null | undefined, pa
       if (
         !canonRel
         || isAbsolute(canonRel)
-        || !canonRel.toLowerCase().endsWith('.md')
+        || !isMarkdownFilePath(canonRel)
         || canonRel.split(/[\\/]/).some((segment) => segment === '..')
       ) return null;
       return canonRel;
