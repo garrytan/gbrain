@@ -1,0 +1,125 @@
+/**
+ * #13278: a markdown file name that no page of the brain carries (`CLAUDE.md`, `AGENTS.md`, `README.md`) names that file,
+ * not the word in front of `.md`. Its facts keep the key they were saved under, and no read or write lands on a person,
+ * company or project that only shares the word. A page's own file name still names the page (#12452).
+ * PGLite, plus Postgres when DATABASE_URL is set. Synthetic names only.
+ */
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import type { BrainEngine } from '../src/core/engine.ts';
+import type { OperationContext } from '../src/core/ops/contract.ts';
+import { OperationError } from '../src/core/ops/contract.ts';
+import { operationsByName } from '../src/core/operations.ts';
+import { entityReferenceCandidates, resolveEntitySlug, resolveEntitySlugWithSource, resolveStrictEntityReference } from '../src/core/entities/resolve.ts';
+import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
+import { registerLocalWriter } from '../src/core/persistence/identity.ts';
+import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
+import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
+import { LEGACY_EMBEDDING_CONFIG } from './helpers/legacy-embedding-config.ts';
+import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
+import { testBackends } from './helpers/test-backends.ts';
+
+const sourceId = 'file-names-13278';
+
+for (const backend of testBackends()) describe(`an entity named by a markdown file name (${backend})`, () => {
+  let engine: BrainEngine;
+  let close: () => Promise<void>;
+  const context = (remote = false): OperationContext => ({ engine, remote, sourceId, config: { engine: engine.kind }, dryRun: false,
+    logger: { info() {}, warn() {}, error() {} } } as unknown as OperationContext);
+  const write = (run: (tx: BrainEngine) => Promise<unknown>) =>
+    engine.transaction(tx => withCoordinatedWrite(tx, [sourceId], () => run(tx), TEST_WRITE_ATTRIBUTION));
+  const page = (slug: string, title: string, type: string) =>
+    write(tx => tx.putPage(slug, { type, title, compiled_truth: `# ${title}`, frontmatter: {} }, { sourceId }));
+  const savedFact = (fact: string, entity_slug: string) => write(tx => tx.insertFact({ fact, entity_slug, kind: 'fact', visibility: 'world',
+    source: 'chat 2026-10-21', valid_from: new Date('2026-10-21T00:00:00Z') }, { source_id: sourceId }));
+  const recall = async (entity: string, remote = false) =>
+    ((await operationsByName.recall!.handler(context(remote), { entity })) as { facts: Array<{ fact: string }> }).facts
+      .map(f => /```text\n([\s\S]*?)\n```/.exec(f.fact)?.[1] ?? f.fact).sort();
+  const remember = async (fact: string, entity: string): Promise<{ entity_slug?: string; refused?: string }> => {
+    try {
+      return await operationsByName.remember!.handler(context(), { fact, entity, provenance: 'chat 2026-10-21', infer_entity: false }) as { entity_slug?: string };
+    } catch (e) {
+      if (e instanceof OperationError) return { refused: e.reason };
+      throw e;
+    }
+  };
+  const keysOf = async (fact: string) => (await engine.executeRaw<{ entity_slug: string | null }>(
+    'SELECT entity_slug FROM facts WHERE source_id=$1 AND fact=$2', [sourceId, fact])).map(r => r.entity_slug);
+
+  beforeAll(async () => {
+    configureGateway({ ...LEGACY_EMBEDDING_CONFIG, env: {} });
+    ({ engine, close } = await isolatedSharedSkillsEngine(backend === 'postgres' ? process.env.DATABASE_URL! : undefined));
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+    await engine.executeRaw('INSERT INTO sources(id,name) VALUES($1,$1)', [sourceId]);
+    await registerLocalWriter(engine, 'cli'); await registerLocalWriter(engine, 'stdio');
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    await page('people/claude-example', 'Claude Example', 'person');
+    await page('people/alice-example', 'Alice Example', 'person');
+    await page('projects/agents-example', 'Agents Example', 'project');
+    await page('companies/readme', 'Readme', 'company');
+    await page('companies/changelog', 'Changelog', 'company');
+    await savedFact('Claude Example moved to Lyon', 'people/claude-example');
+    await savedFact('Alice Example keeps bees', 'people/alice-example');
+    await savedFact('CLAUDE.md stays under 200 lines', 'claude-md');
+    await savedFact('AGENTS.md lists the test commands', 'agents-md');
+    await savedFact('README.md opens with the install steps', 'readme-md');
+  }, 120_000);
+  afterAll(async () => {
+    await disposePersistenceConsumer(engine);
+    await close();
+    resetGateway();
+  });
+
+  test('recall by file name returns the facts saved about the file and none of a person, project or company', async () => {
+    for (const remote of [false, true]) {
+      expect(await recall('CLAUDE.md', remote)).toEqual(['CLAUDE.md stays under 200 lines']);
+      expect(await recall('AGENTS.md', remote)).toEqual(['AGENTS.md lists the test commands']);
+      expect(await recall('README.md', remote)).toEqual(['README.md opens with the install steps']);
+    }
+  });
+
+  test('every resolver keeps the key of a file no page carries', async () => {
+    for (const [name, key] of [['CLAUDE.md', 'claude-md'], ['./CLAUDE.md', 'claude-md'], ['AGENTS.md', 'agents-md'], ['README.md', 'readme-md'], ['CHANGELOG.mdx', 'changelog-mdx']] as const) {
+      expect(await resolveEntitySlug(engine, sourceId, name)).toBe(key);
+      expect(await resolveEntitySlugWithSource(engine, sourceId, name)).toEqual({ slug: key, source: 'fallback_slugify' });
+      expect((await resolveStrictEntityReference(engine, sourceId, name, { sameName: true, wholeWordBasename: true })).slug).toBeNull();
+    }
+  });
+
+  test('remember by file name never writes on the page of a person, project or company', async () => {
+    for (const [name, wrong] of [['CLAUDE.md', 'people/claude-example'], ['AGENTS.md', 'projects/agents-example'], ['README.md', 'companies/readme'], ['CHANGELOG.md', 'companies/changelog']] as const) {
+      const fact = `${name} is reviewed every quarter`;
+      const saved = await remember(fact, name);
+      expect(saved.entity_slug).not.toBe(wrong);
+      expect(await keysOf(fact)).not.toContain(wrong);
+    }
+  });
+
+  test('a page\'s own file name still names the page (#12452)', async () => {
+    await page('launch-plan', 'Launch plan', 'note');
+    await page('roadmap', 'Roadmap', 'note');
+    await page('orgs/acme-example', 'Acme Example', 'organization');
+    for (const name of ['people/alice-example.md', './people/alice-example.md', 'alice-example.md', 'alice-example.MDX']) {
+      expect(await resolveEntitySlug(engine, sourceId, name)).toBe('people/alice-example');
+      expect(await recall(name)).toContain('Alice Example keeps bees');
+    }
+    expect(await remember('Alice Example sails on weekends', 'alice-example.md')).toMatchObject({ entity_slug: 'people/alice-example' });
+    expect(await resolveEntitySlug(engine, sourceId, 'people/dana-example.md')).toBe('people/dana-example');
+    expect(await resolveEntitySlug(engine, sourceId, 'launch-plan.md')).toBe('launch-plan');
+    expect(await resolveEntitySlug(engine, sourceId, 'roadmap.md')).toBe('roadmap');
+    expect(await resolveEntitySlug(engine, sourceId, 'acme-example.md')).toBe('orgs/acme-example');
+    expect(await entityReferenceCandidates(engine, sourceId, 'alice-example.md')).toEqual(['people/alice-example']);
+  });
+
+  test('a page named by the bare word does not hand the file name to a person either', async () => {
+    await page('claude', 'Claude', 'note');
+    expect(await resolveEntitySlug(engine, sourceId, 'claude.md')).toBe('claude');
+    expect(await resolveEntitySlug(engine, sourceId, 'CLAUDE.md')).toBe('claude-md');
+    expect(await recall('CLAUDE.md')).toEqual(['CLAUDE.md stays under 200 lines']);
+  });
+
+  test('the bare word still finds the person', async () => {
+    expect(await resolveEntitySlug(engine, sourceId, 'Claude')).toBe('people/claude-example');
+    expect(await recall('Claude')).toEqual(['Claude Example moved to Lyon']);
+  });
+});

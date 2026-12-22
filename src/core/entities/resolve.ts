@@ -41,7 +41,7 @@ import { isMissingSchemaObject, normalizeSlug } from '../utils.ts';
 import { callerAccessAllowedSql, privatePagesFilterForCaller, remoteReadFloorSql } from '../search/private-visibility.ts';
 import { rankingLinkSql } from '../link-ranking-policy.ts';
 import { isHoldingSlug } from '../facts-fence.ts';
-import { BASENAME_DIRS, PREFIX_EXPANSION_DIRS } from './basename-dirs.ts';
+import { BASENAME_DIRS, NAME_KEY_PAGE_DIRS, PREFIX_EXPANSION_DIRS } from './basename-dirs.ts';
 
 /** Cutoff and read-policy options for shared entity resolution (B2). */
 export interface EntityResolveOpts {
@@ -170,10 +170,19 @@ async function selectLiveSlugs(
 /**
  * A reference as resolution reads it: trimmed, and a markdown file name with no whitespace
  * (`people/alice-example.md`, `alice-example.mdx`) names the page its file holds (#12452).
+ * A file name without a folder does so only when a live page has exactly that slug, or, for a name of two or more words,
+ * sits under it in an entity directory. Any other (`CLAUDE.md`, `README.md`) keeps the key its facts are saved under:
+ * read as the bare word, it would land on whichever person, company or project shares that word (#13278).
  */
-function referenceText(raw: string): string {
+async function referenceText(engine: BrainEngine, source_id: string, raw: string, ctx: NormalizedResolveCtx): Promise<string> {
   const trimmed = raw.trim();
-  return /^(?:\S*[^/\s])\.mdx?$/i.test(trimmed) ? trimmed.replace(/\.mdx?$/i, '') : trimmed;
+  if (!/^(?:\S*[^/\s])\.mdx?$/i.test(trimmed)) return trimmed;
+  const name = trimmed.replace(/\.mdx?$/i, '');
+  const base = name.replace(/^(?:\.?\/)+/, '');
+  if (base.includes('/')) return name;
+  const token = slugify(base);
+  const own = [base, ...(token.includes('-') ? NAME_KEY_PAGE_DIRS.map(dir => `${dir}/${token}`) : [])];
+  return (await selectLiveSlugs(engine, source_id, own, ctx)).length > 0 ? base : trimmed;
 }
 
 /**
@@ -206,10 +215,10 @@ export async function resolveEntitySlug(
   opts?: EntityResolveOpts,
 ): Promise<string | null> {
   if (!raw) return null;
-  const trimmed = referenceText(raw);
-  if (!trimmed) return null;
   const ctx = normalizeResolveOpts(opts, true);
   assertCutoffSqlCapable(engine, ctx.beforeDate);
+  const trimmed = await referenceText(engine, source_id, raw, ctx);
+  if (!trimmed) return null;
 
   // 1. Exact match on slug. If raw already looks like a slug (or matches
   //    a row exactly), use it.
@@ -706,10 +715,10 @@ export async function resolveEntitySlugWithSource(
   opts?: EntityResolveOpts,
 ): Promise<ResolveResult | null> {
   if (!raw) return null;
-  const trimmed = referenceText(raw);
-  if (!trimmed) return null;
   const ctx = normalizeResolveOpts(opts, true);
   assertCutoffSqlCapable(engine, ctx.beforeDate);
+  const trimmed = await referenceText(engine, source_id, raw, ctx);
+  if (!trimmed) return null;
 
   // Mirror resolveEntitySlug's resolution chain but tag each branch.
   const slugForm = exactSlugForm(trimmed);
@@ -786,10 +795,10 @@ export async function resolveStrictEntityReference(
   raw: string,
   opts: EntityResolveOpts & { sameName?: boolean; wholeWordBasename?: boolean } = {},
 ): Promise<StrictResolution> {
-  const trimmed = referenceText(raw);
-  if (!trimmed) return { slug: null, miss: 'no_page' };
   const ctx = normalizeResolveOpts(opts, false);
   assertCutoffSqlCapable(engine, ctx.beforeDate);
+  const trimmed = await referenceText(engine, source_id, raw, ctx);
+  if (!trimmed) return { slug: null, miss: 'no_page' };
   const live = (slugs: string[]) => selectLiveSlugs(engine, source_id, slugs, ctx);
   // The source pack's linkable entity types (accounts, CRM records, ...) are fact entities too.
   let linkable: Set<string> | null = null;
@@ -868,11 +877,11 @@ export async function entityReferenceCandidates(
   raw: string,
   opts: EntityResolveOpts = {},
 ): Promise<string[]> {
-  const trimmed = referenceText(raw);
-  const token = slugify(trimmed);
-  if (!token) return [];
   const ctx = normalizeResolveOpts(opts, false);
   assertCutoffSqlCapable(engine, ctx.beforeDate);
+  const trimmed = await referenceText(engine, source_id, raw, ctx);
+  const token = slugify(trimmed);
+  if (!token) return [];
   const aliases = await aliasHitSlugs(engine, source_id, trimmed, ctx).catch(err => { rethrowCapabilityRefusal(err); return [] as string[]; });
   const prefixed = (await findPrefixCandidates(engine, source_id, token, ctx)).map(c => c.slug);
   const namedParams: unknown[] = [source_id, [...new Set([...BASENAME_DIRS.map(dir => `${dir}/${token}`), ...orgDirVariants(trimmed), ...aliases, ...prefixed])]];

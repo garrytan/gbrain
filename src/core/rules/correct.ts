@@ -635,6 +635,12 @@ function approvedRun(r: CorrectReceipt, a: PendingApproval): CorrectReceipt {
     steps: { ...submitted, ...recorded, rule: { state: 'committed', request_id: `${r.receipt_id}.rule`, revision: a.revision } } };
 }
 
+/** What an earlier approval of this same proposal recorded, so approving it again after a stop continues from there. */
+async function earlierApproval(engine: BrainEngine, r: CorrectReceipt): Promise<{ steps?: CorrectReceipt['steps'] }> {
+  const a = await readApproval(engine, r.receipt_id);
+  return approvalHolds(r, a) && a.steps ? { steps: a.steps as CorrectReceipt['steps'] } : {};
+}
+
 /** Runs fn as the brain host's own CLI writer, outside the remote caller's access, remote mark and writer scope. */
 const asOwner = <T>(engine: BrainEngine, fn: () => Promise<T>): Promise<T> =>
   withoutCallerAccess(() => withRemoteCaller(false, () => withRegisteredLocalWriter(engine, 'cli', () => fn())));
@@ -842,9 +848,13 @@ function staleRevision(id: string, revision: string, current: string | null): Op
     `Run gbrain rules show ${id} to read the current revision, then approve that one.`);
 }
 
+/**
+ * Whether this correction itself made its fact change, by the write journal: the request an earlier approval of the same
+ * proposal recorded, else the one an owner's receipt holds. Another member's receipt is never taken at its word.
+ */
 async function ownFactCommitted(engine: BrainEngine, r: CorrectReceipt): Promise<boolean> {
-  const s = r.steps.fact;
-  if (!r.author.owner || !s?.principal) return false;
+  const s = (await earlierApproval(engine, r)).steps?.fact ?? (r.author.owner ? r.steps.fact : undefined);
+  if (!s?.principal) return false;
   const reqId = parseWriteRequestId(s.request_id || `${r.receipt_id}.fact`);
   if (!reqId) return false;
   const own = await getWriteRequest(engine as never, s.principal, reqId);
@@ -852,9 +862,9 @@ async function ownFactCommitted(engine: BrainEngine, r: CorrectReceipt): Promise
 }
 
 async function refuseIfSuperseded(engine: BrainEngine, sourceId: string, ruleId: string, receipt: CorrectReceipt): Promise<void> {
-  if (receipt.fact.action !== 'replace' || await ownFactCommitted(engine, receipt)) return;
+  if (receipt.fact.action !== 'replace') return;
   const repl = await engine.readReplacementTarget({ targetId: Number(receipt.fact.id), sourceId, ownPage: null });
-  if (repl?.superseded_by != null) {
+  if (repl?.superseded_by != null && !(await ownFactCommitted(engine, receipt))) {
     throw opError('invalid_params', `target_superseded: fact #${receipt.fact.id} was already replaced by fact #${repl.superseded_by}, so rule ${ruleId} was not approved.`,
       `Recall ${receipt.fact.entity ?? 'the entity'} to check fact #${repl.superseded_by}, retire ${ruleId} with gbrain rules retire ${ruleId}, or save a new correction against fact #${repl.superseded_by}.`);
   }
@@ -916,7 +926,7 @@ export async function approveRule(engine: BrainEngine, ref: string, opts: { sour
         if (held.state === 'conflicted') return { approved: false, rule_id: rule.id, receipt: receiptView(held, false) };
         if (JSON.stringify(payloadOf(held)) !== JSON.stringify(payloadOf(receipt!))) throw changedReceipt(rule.id);
         await refuseIfSuperseded(engine, sourceId, rule.id, held);
-        const approval: PendingApproval = { revision, rule_digest: digest, proof, payload: payloadOf(receipt!) };
+        const approval: PendingApproval = { revision, rule_digest: digest, proof, payload: payloadOf(receipt!), ...await earlierApproval(engine, held) };
         await saveApproval(engine, held.receipt_id, approval);
         const done = await advance(ctx, approvedRun(held, approval), true, proof, approval);
         if (done.state === 'committed' || done.state === 'conflicted') await clearApproval(engine, held.receipt_id, proof);
