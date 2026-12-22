@@ -61,7 +61,7 @@ export function startFactsDrainScheduler(engine: BrainEngine, opts: FactsDrainSc
   const now = opts.now ?? Date.now;
   const run = opts.run ?? runFactsDrain;
   const enabled = engine.kind === 'pglite' && opts.env?.GBRAIN_SWEEP !== '0';
-  if (engine.kind === 'pglite') setFactsDrainOff(engine, !enabled);
+  setFactsDrainOff(engine, !enabled);
   const abort = new AbortController();
   let lastRunAt = now();
   let lastTickAt = now();

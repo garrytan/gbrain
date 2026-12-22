@@ -12,18 +12,18 @@ const LISTENERS = Symbol('gbrain.factsJobQueued');
 const DRAIN_OFF = Symbol('gbrain.factsDrainOff');
 type SignalHost = BrainEngine & { [LISTENERS]?: Set<() => void>; [DRAIN_OFF]?: boolean };
 
-/** Records whether the resident owner of this PGLite brain runs no facts drain (GBRAIN_SWEEP=0). */
+/** Records whether this brain's resident owner runs no facts drain (GBRAIN_SWEEP=0, or an engine that has none). */
 export function setFactsDrainOff(engine: BrainEngine, off: boolean): void {
   (engine as SignalHost)[DRAIN_OFF] = off;
 }
 
 /**
- * Whether something will run a facts-absorb job a long-lived process queues now: this PGLite brain's own drain, or a job
- * worker registered on this host. Otherwise the caller extracts in-process, so the facts never wait on a worker nobody
+ * Whether something will run a facts-absorb job a long-lived process queues now: a single-owner brain's own drain, or
+ * a job worker registered on this host. Otherwise the caller extracts in-process, so the facts never wait on a worker nobody
  * started. A worker on another host is not seen, and an unreadable worker registry counts as none.
  */
 export function factsJobWillRun(engine: BrainEngine): boolean {
-  return engine.kind === 'pglite' ? (engine as SignalHost)[DRAIN_OFF] !== true : queueWorkerAlive('default') === true;
+  return engine.capabilities.has('single_owner') ? (engine as SignalHost)[DRAIN_OFF] !== true : queueWorkerAlive('default') === true;
 }
 
 export function onFactsJobQueued(engine: BrainEngine, listener: () => void): () => void {

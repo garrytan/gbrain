@@ -23,6 +23,7 @@ import { runServe, type ServeOptions } from '../src/commands/serve.ts';
 import { _resetStdoutRedirectForTests } from '../src/core/console-prefix.ts';
 import { FACTS_DRAIN_MAX_GAP_MS, FACTS_DRAIN_TICK_MS, startFactsDrainScheduler } from '../src/core/facts/drain-scheduler.ts';
 import { factsJobWillRun, signalFactsJobQueued } from '../src/core/facts/drain-signal.ts';
+import { capabilitiesForEngineKind, type SqlEngineKind } from '../src/core/engine-capabilities.ts';
 import type { FactsDrainRunResult } from '../src/core/facts/drain.ts';
 import { __resetFactsDrainNoticesForTests } from '../src/core/facts/drain.ts';
 import type { ChatResult } from '../src/core/ai/gateway.ts';
@@ -183,10 +184,10 @@ describe('stdio serve wiring', () => {
 
 describe('#13122: a job queued in this process is drained soon', () => {
   const wait = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
-  const start = (over: Partial<Parameters<typeof startFactsDrainScheduler>[1]> = {}, kind = 'pglite') => {
+  const start = (over: Partial<Parameters<typeof startFactsDrainScheduler>[1]> = {}, kind: SqlEngineKind = 'pglite') => {
     const runs: unknown[] = [];
     const lock = new AsyncLocalStorage<string>();
-    const engine = { kind } as BrainEngine;
+    const engine = { kind, capabilities: capabilitiesForEngineKind(kind) } as unknown as BrainEngine;
     const s = startFactsDrainScheduler(engine, {
       owner: 'serve', nudgeMs: 5, ...intervalStub(), lastActivityAt: () => Number.MAX_SAFE_INTEGER,
       run: async () => { runs.push(lock.getStore() ?? null); return fakeResult('serve'); }, ...over,

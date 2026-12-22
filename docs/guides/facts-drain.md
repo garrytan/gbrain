@@ -13,7 +13,7 @@ there, `gbrain dream` warns in its `facts_drain` line once a job has waited
 longer than `GBRAIN_QUEUE_NO_WORKER_WARN_HOURS` (default 1) with no job started
 in that time, and names the fix: `gbrain jobs supervisor start`. A sync or
 connector run inside a long-lived process such as `gbrain serve` queues its jobs
-only when something will run them: with no job worker registered on this host (or
+only when something will run them. With no job worker registered on this host (or
 on PGLite with `GBRAIN_SWEEP=0`), that process extracts the facts itself, and
 closing it mid-extraction can still lose them. A PGLite brain has no
 background worker, so gbrain runs them inside the processes that already own
@@ -57,7 +57,7 @@ facts usually land within a minute. The spend caps below apply to it too.
 
 On shutdown the in-flight job is stopped and returned to the queue without
 counting an attempt. If its model call had already been sent, the next run sends
-it once more, because the answer was lost with the process: at most one repeated
+it once more, because the answer was lost with the process. That is at most one repeated
 paid call. If that repeat is also cut off, or the process was killed outright
 (`kill -9`, power loss) during a call, the page is held instead of paid for
 again, and `gbrain doctor --only facts_extraction_health` names it with the
