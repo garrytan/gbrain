@@ -161,6 +161,16 @@ for (const backend of testBackends()) {
       expect(await takes(engine)).toHaveLength(4);
     }), 180_000);
 
+    test('a promoted take that one write rewrites together with its page is still not taken for the section row with its number', brain(async engine => {
+      await edit(engine, [[1, SHIPS], [2, HIRES], [3, LEAVES]]);
+      await engine.transaction(async tx => {
+        await tx.executeRaw('UPDATE pages SET updated_at = now() WHERE slug = $1', [SLUG]);
+        await tx.executeRaw('UPDATE takes SET claim = claim, updated_at = now() WHERE row_num = 3');
+      });
+      expect(await rebuild(engine)).toMatchObject({ warnings: [], takesKept: 1, takesMoved: [{ from: 3, to: 4 }] });
+      expect({ takes: await takes(engine), linked: await linked(engine) }).toEqual({ takes: [[1, SHIPS], [2, HIRES], [3, LEAVES], [4, PROMOTED]], linked: 3 });
+    }), 180_000);
+
     test('a promoted take is kept next to a section row with its number and claim but another holder', brain(async engine => {
       await edit(engine, [[1, SHIPS], [2, HIRES], [3, PROMOTED]]);
       expect(await rebuild(engine)).toMatchObject({ warnings: [], takesKept: 1, takesMoved: [{ from: 3, to: 4 }] });
@@ -185,6 +195,12 @@ for (const backend of testBackends()) {
       const [{ id: synthesis }] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug = $1', [OTHER]);
       await engine.addSynthesisEvidence([{ synthesis_page_id: synthesis, take_page_id: page_id, take_row_num: 3, citation_index: 1 }]);
       await engine.createVersion(SLUG, { sourceId: 'default' });
+      await engine.executeRaw("SELECT setval(pg_get_serial_sequence('takes', 'id'), 5000)");
+      await engine.addTakesBatch([{ page_id, row_num: 6, claim: 'Alice Example keeps notes', kind: 'bet', holder: 'world', weight: 0.6, active: true }]);
+      await edit(engine, [[1, SHIPS], [2, HIRES], [6, 'Alice Example keeps notes']]);
+      await rebuild(engine);
+      await edit(engine, [[1, SHIPS], [2, HIRES]]);
+      await rebuild(engine);
       const text = renderTakesFence(parseTakesFence(body([[1, SHIPS], [2, HIRES], [3, LEAVES]])).takes, [7]);
       await engine.putPage(SLUG, { type: 'person', title: 'Alice Example', compiled_truth: `# Alice Example\n\n## Takes\n\n${text}\n`, timeline: '' });
       expect(await rebuild(engine)).toMatchObject({ warnings: [], takesKept: 2, takesMoved: [{ from: 3, to: 8 }] });

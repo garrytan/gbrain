@@ -104,6 +104,7 @@ async function phaseBBackfill(
     // is to get the table populated for upgrade-time doctor checks.
     const { extractTakes, movedTakeLine } = await import('../../core/cycle/extract-takes.ts');
     const result = await extractTakes(engine, { source: 'db', onMoved: move => console.error(movedTakeLine(move)) });
+    for (const warning of result.warnings) if (warning.includes('TAKES_REEXTRACT_DEFERRED')) console.error(warning);
 
     // v0.32 EXP-4 producer seam (codex review #4). Holder grammar validation
     // emits TAKES_HOLDER_INVALID warnings during fence parsing; capture them

@@ -151,7 +151,7 @@ async function unheldTakes(db: BrainEngine, pageId: number, candidates: number[]
 }
 
 const STORED_TAKE_COLUMNS = 'id, row_num, claim, kind, holder, extract(epoch FROM GREATEST(created_at, updated_at))::float8 AS stored_at, '
-  + 'GREATEST(created_at, updated_at) = (SELECT p.updated_at FROM pages p WHERE p.id = takes.page_id) AS with_page';
+  + '(created_at = updated_at AND created_at = (SELECT p.updated_at FROM pages p WHERE p.id = takes.page_id)) AS with_page';
 
 /**
  * #13212: the stored takes the fence does not list as they are: `left` once were in it, `kept` never were. `moves` gives

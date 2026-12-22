@@ -89,13 +89,13 @@ export async function factsFenceHeld(db: BrainEngine, input: { sourceId: string;
   return { held, complete };
 }
 
-/** `with_page`: the take was last written by the same write as the stored page. */
+/** `with_page`: the take was added by the write that stored the page's current body, and not written since. */
 export interface StoredTakeRef { id: number; row_num: number; claim: string; kind: string; holder: string; stored_at: number; with_page: boolean }
 
 /**
  * The ids of the stored takes `rows` the page's takes fence once held, at the same row number, claim, kind and holder: its
  * live take_fence generation recorded it, the stored page body holds it, or a body that was replaced after the take was
- * last written did. A take written together with the stored body is the body's row, whatever its claim says now. The
+ * last written did. A take the stored body's own write added is the body's row, whatever its claim says now. The
  * generation does not count for a take stored after it or for a number in `reserved`: `takes_remove` deletes a take and
  * reserves its number without a new generation, so the take there now may be another one. Any other take was stored in the
  * database only, or its history is gone or kept in segments: nothing shows that anyone removed it.
@@ -135,7 +135,7 @@ export async function takesFenceHeld(db: BrainEngine, input: { sourceId: string;
 export async function highestTakeNumber(db: BrainEngine, page: { id: number; slug: string; source_id: string }): Promise<number> {
   const [row] = await db.executeRaw<{ highest: number }>(`SELECT GREATEST((SELECT max(row_num) FROM takes WHERE page_id = $1), (SELECT max(split_part(i.item_key, ':', 2)::int)
       FROM derived_generations g JOIN derived_generation_items i ON i.generation_id = g.id
-     WHERE g.source_id = $2 AND g.kind = $3 AND g.owner_key = $4 AND g.state = 'live'), 0)::int AS highest`, [page.id, page.source_id, TAKE_FENCE_KIND, fenceOwnerKey(page.slug)]);
+     WHERE g.source_id = $2 AND g.kind = $3 AND g.owner_key = $4 AND g.state = 'live' AND i.item_key LIKE 'row:%'), 0)::int AS highest`, [page.id, page.source_id, TAKE_FENCE_KIND, fenceOwnerKey(page.slug)]);
   const stored = await db.getPage(page.slug, { sourceId: page.source_id });
   const fences = !stored ? [] : isSegmentedPage(stored)
     ? [await parseTakesFenceBlocks(bodyBlocks(db, page, { regions: ['truth'] }), page), await parseTakesFenceBlocks(bodyBlocks(db, page, { regions: ['timeline'] }), page)].map(read => read.parsed)

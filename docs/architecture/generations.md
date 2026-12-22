@@ -94,8 +94,8 @@ since the next reconcile would retire a restored row again.
 page's takes fence held it (`takesFenceHeld`) at the same row number, claim, kind and holder: the live `take_fence`
 generation recorded it, or the stored body or a version replaced after the take was last written lists it. The generation
 does not count for a take stored after it or for a number the fence reserves, because `takes_remove` deletes a take
-without a new generation. A take whose last write is the stored body's own write is that body's row, so one whose claim
-drifted since is restored from the fence. Any other take, such as one `consolidate` promoted, is stored in the database
+without a new generation. A take that the stored body's own write added, and that nothing wrote since, is that body's
+row, so one whose claim drifted is restored from the fence. Any other take, such as one `consolidate` promoted, is stored in the database
 only: it is kept and counted (`takesKept`). When a fence row has its number, the row takes the number and the take moves
 (`takesMoved`) with its id, its grade and the rows that name it by number (`synthesis_evidence`, a kept take it
 replaced); a take more trusted than the page stays where it is and the write guard asks the owner instead. A writer that
