@@ -52,7 +52,7 @@ is needed. A call that carries a guest attribution cannot read or resume any rec
 | `pending` | A step's write was accepted and is still being saved. Read the receipt again. |
 | `partial` | A step failed or the process stopped; `step` names it. Run `gbrain correct resume <receipt>`. |
 | `proposed` | The rule is saved as proposed and waits for the owner; the fact has not changed. |
-| `conflicted` | The rule page changed under the last step, so nothing more was written. |
+| `conflicted` | The rule page changed under the last step, or another write replaced the wrong fact first, or replaced, withdrew or purged the new one (error `target_superseded`), so nothing more was written. |
 
 `effect` says what has taken effect (rule `none`, `proposed` or `active`; fact `unchanged`, `replaced`,
 `withdrawn`, `already_withdrawn` (another write withdrew or replaced it first; this correction did not change it) or
