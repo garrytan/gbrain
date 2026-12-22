@@ -220,6 +220,9 @@ async function outcomesKey(engine: BrainEngine, sourceId: string): Promise<strin
   return row ? connectorStateKey(sourceId, row.incarnation) : null;
 }
 
+/** The outcome of a page left as it is while its thread no longer gets one: `loops_extract` and the catch-up skip that revision until the thread gets a page again. */
+export const THREAD_HAS_NO_PAGE = 'skipped:thread_has_no_page';
+
 /**
  * Records one page revision's extraction outcome in one statement (no race
  * with the sync lease holder), pruning entries older than the extraction

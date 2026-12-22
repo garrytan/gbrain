@@ -688,7 +688,7 @@ With tiers on, threads are sorted before anything is written:
 |---|---|---|
 | `full` | You wrote in it, a message is starred or important, or someone in it has a person page | A normal email page |
 | `record` | Other mail that is not bulk | A searchable page with `facts_backstop: false`, `extract_atoms: false` and `conversation_parseable: false`; no model reads it |
-| none | You never wrote and every other message is bulk (promotions, social and forum categories, mail gbrain.io marks automated, noise senders, mail to more than five people from a sender with no person page) | No new page. A page saved earlier stays as it is while all of its messages are still in Gmail |
+| none | You never wrote and every other message is bulk (promotions, social and forum categories, mail gbrain.io marks automated, noise senders, mail to more than five people from a sender with no person page) | No new page. A page saved earlier stays as it is while all of its messages are still in Gmail, unless it names someone on the private-senders list or still shows a sign-in code or link that redaction now hides |
 | `private` | Someone in it is on the private-senders list | An owner-only page (`visibility: private`), embedded like other private pages, never read by a model |
 
 The private-senders file holds one address or `@domain` per line (`#` starts
@@ -799,8 +799,8 @@ upstream failure rather than triggering a re-list.
   passwords with `[redacted:otp]`, `[redacted:login-link]`,
   `[redacted:credential]` or `[redacted:password]` before the text is stored,
   chunked or indexed, on every later sync of the thread too. A page stored
-  before you turned it on keeps its text until it is written again, and older
-  page versions keep theirs. Unlabelled numbers and ordinary links are
+  before you turned it on keeps its text until its thread syncs again, and
+  older page versions keep theirs. Unlabelled numbers and ordinary links are
   left alone, so a code with no label next to it is not caught.
 - Disconnect: `gbrain google disconnect <email>` removes local tokens; revoke
   Google-side at <https://myaccount.google.com/permissions>.

@@ -47,8 +47,8 @@ import { ownerAddressSet } from './loops-owner-addresses.ts';
 import { sourceSpeakerOwnerStamp } from '../identity/speaker-owner.ts';
 export { googleStateFile, loadPrivateSenders, myAddressSet, readGoogleState } from './sweep-shared.ts';
 import { sweepCalendar, sweepContacts } from './people-calendar-sweep.ts';
-import { applyLoopDetection, dropQueuedLoopsExtraction, enqueueLoopsExtraction, resolveSweepExclusion } from './loops-enqueue.ts';
-import { NO_EXCLUSION, pageLabelIds } from './loops-exclusion.ts';
+import { applyLoopDetection, enqueueLoopsExtraction, resolveSweepExclusion, stopLoopsExtraction } from './loops-enqueue.ts';
+import { NO_EXCLUSION } from './loops-exclusion.ts';
 import {
   CalendarClient,
   GmailClient,
@@ -58,14 +58,12 @@ import {
   type GmailReader,
 } from './google-clients.ts';
 import { GbrainioGmailReader } from './gbrainio-gmail.ts';
-import { applyTierFrontmatter, classifyThreadTier, entryHash, isPrivateAddress, isPrivateThread, type IngestTier, type PrivateSenders } from './ingest-tiers.ts';
+import { applyTierFrontmatter, classifyThreadTier, entryHash, isPrivateThread, type IngestTier, type PrivateSenders } from './ingest-tiers.ts';
 import { renderThreadPage, threadRelPath, withPrivateVisibility } from './google-render.ts';
 import { isPrivatePage } from '../search/private-visibility.ts';
 import { gmailRedactionOn, redactThreadBodies } from './gmail-redact.ts';
 import {
   ALL_GOOGLE_SERVICES,
-  hasExcludedGmailPageLabel,
-  isExcludedGmailMessage,
   isGmailHoldKey,
   type GmailThreadData,
   type GoogleApiProblem,
@@ -74,8 +72,7 @@ import {
   type GoogleSourceState,
 } from './types.ts';
 import { LOOPS_EXTRACT_WINDOW_DAYS, loopExtractionEligibility } from './loops-extract.ts';
-import { wholeBodySnapshot } from '../persistence/segmented-apply.ts';
-import { slugifyPath } from '../sync.ts';
+import { savedPageIsStale } from './saved-page-check.ts';
 import { dropExcludedThreadLoops, repointThreadLoopPageSlugs, settleMuteRecheck } from '../loops/loops-store.ts';
 import { clearMuteRecheckCacheEntry, hasMuteRecheckThread, markExcludedLlmCacheEntry } from './loop-detect.ts';
 import { recordGraceVerdict, recordWithheldVerdict, runLoopsCatchup, seedGraceBackfill, seedLoopRechecks, settleDueGraceHolds, type LoopsEnqueueReport } from './loop-catchup.ts';
@@ -239,38 +236,6 @@ async function querySourceEmailPages(
   );
 }
 
-function pageFrontmatter(page: SourceEmailPage): Record<string, unknown> {
-  return (typeof page.frontmatter === 'string' ? JSON.parse(page.frontmatter) : page.frontmatter ?? {}) as Record<string, unknown>;
-}
-
-/** Whether a page that is not private names someone on the private-senders list. */
-function namesPrivateSender(deps: GoogleSyncDeps, page: SourceEmailPage): boolean {
-  const { participants } = pageFrontmatter(page);
-  return deps.privateSenders != null && !isPrivatePage(page) && Array.isArray(participants)
-    && participants.some((a) => isPrivateAddress(String(a), deps.privateSenders!));
-}
-
-/**
- * Whether a saved page holds a message its thread no longer shows: deleted, or now a draft, trash or spam message. Its
- * ids are `message_ids`, or on a page saved before those were recorded the ids its citations link to. When a page's ids
- * cannot be read, any excluded message in the thread counts. A thread gbrain.io cut to fit may leave out a message that
- * is still in Gmail, so there only a message it reports as excluded counts.
- */
-async function holdsRemovedMessage(deps: GoogleSyncDeps, page: SourceEmailPage, thread: GmailThreadData): Promise<boolean> {
-  const fm = pageFrontmatter(page);
-  let ids = Array.isArray(fm.message_ids) ? fm.message_ids.map(String) : [];
-  if (ids.length === 0) {
-    const saved = await wholeBodySnapshot(deps.engine, await deps.engine.readPageSnapshot(page.slug, { sourceId: deps.sourceId }), 'Gmail saved message ids');
-    ids = [...(saved?.page.compiled_truth ?? '').matchAll(/^\[Source: email "[^\n]*#inbox\/([A-Za-z0-9]+)\)$/gm)].map((m) => m[1]!);
-    if (ids.length !== Number(fm.message_count)) ids = [];
-  }
-  const known = ids.length > 0;
-  if (thread.messages.some((m) => m.omitted)) return (thread.excludedMessageIds ?? []).some((id) => !known || ids.includes(id));
-  const visible = new Set(thread.messages.filter((m) => !isExcludedGmailMessage(m.labelIds)).map((m) => m.id));
-  if (!known) return (thread.excludedMessageCount ?? 0) > 0 || visible.size < thread.messages.length || hasExcludedGmailPageLabel(pageLabelIds(fm));
-  return ids.some((id) => !visible.has(id));
-}
-
 async function processThread(
   deps: GoogleSyncDeps,
   gmail: GmailReader,
@@ -287,13 +252,15 @@ async function processThread(
   const thread = redactThreadBodies(fetched, deps.redactCredentials);
   seen.thread = thread;
   summary.threadsSeen++;
-  /** The thread has no page to write now: a saved page that holds a removed message leaves, and any other stays as it is with its open loops. */
+  /** The thread gets no page now: a saved page stays as it is, with its open loops, unless `savedPageIsStale`. */
   const settleUnrendered = async (): Promise<void> => {
     const pages = await querySourceEmailPages(deps, thread.threadId);
     const stalePages: SourceEmailPage[] = [];
-    // A thread with a listed participant is written as private, so a page that still names one holds a message this answer no longer shows.
-    for (const page of pages) if (namesPrivateSender(deps, page) || await holdsRemovedMessage(deps, page, thread)) stalePages.push(page);
-    if (pages.length > stalePages.length) await dropQueuedLoopsExtraction(deps, pages.map((p) => p.slug));
+    const kept: SourceEmailPage[] = [];
+    for (const page of pages) {
+      (await savedPageIsStale(deps, page, thread) ? stalePages : kept).push(page);
+    }
+    await stopLoopsExtraction(deps, kept.map((p) => p.slug));
     if (pages.length > 0 && stalePages.length === 0) {
       deps.processedThreads.add(thread.threadId);
       delete deps.loopState?.loop_grace_holds?.[thread.threadId];
@@ -333,10 +300,7 @@ async function processThread(
     if (existingPages.length === 0) return null;
   }
   const ownerStamp = await sourceSpeakerOwnerStamp(deps.engine, deps.sourceId);
-  const priorPages = existingPages ?? await querySourceEmailPages(deps, thread.threadId);
-  // A saved page still becomes private when a participant joins the private-senders list, noise or not.
-  const keepNoise = priorPages.length > 0 && Boolean(deps.privateSenders && isPrivateThread(thread, deps.privateSenders));
-  const rendered = renderThreadPage(thread, ownerStamp ?? undefined, { keepNoise });
+  const rendered = renderThreadPage(thread, ownerStamp ?? undefined);
   // Pure noise renders no page AND skips detection — an all-noise thread
   // produces an empty verdict anyway, so nothing opens and nothing closes.
   if (!rendered) {
@@ -358,14 +322,10 @@ async function processThread(
     }
     markdown = applyTierFrontmatter(markdown, tier);
   }
+  const priorPages = existingPages ?? await querySourceEmailPages(deps, thread.threadId);
   if (priorPages.some((p) => isPrivatePage(p))) markdown = withPrivateVisibility(markdown);
-  let relPath = rendered.relPath;
-  // A page moves to a new name only when a message it holds was removed.
-  if (!priorPages.some((p) => p.slug === slugifyPath(relPath))) {
-    for (const page of priorPages) if (!(await holdsRemovedMessage(deps, page, thread))) { relPath = page.source_path ?? `${page.slug}.md`; break; }
-  }
   const importOut: { pendingWriteId?: string } = {};
-  const slug = await importRendered(deps, relPath, markdown, activePack, summary, countedSlugs,
+  const slug = await importRendered(deps, rendered.relPath, markdown, activePack, summary, countedSlugs,
     { thread_id: thread.threadId, message_ids: thread.messages.map((m) => m.id) }, undefined, importOut);
   seen.slug = slug;
   // #8644/#8938: a purged thread is neither detected nor extracted, and its grace hold is dropped, so its text does not

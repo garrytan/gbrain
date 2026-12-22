@@ -557,6 +557,9 @@ export async function runLoopsExtract(
   if (fm.extract_atoms === false || fm.extract_atoms === 'false' || fm.ingest_tier === 'record' || fm.ingest_tier === 'private') {
     return { ...empty, reason: 'model_reads_off' };
   }
+  const { readLoopsExtractOutcomes, THREAD_HAS_NO_PAGE } = await import('./loop-catchup.ts');
+  const last = (await readLoopsExtractOutcomes(engine, payload.sourceId))[payload.slug];
+  if (last?.outcome === THREAD_HAS_NO_PAGE && last.rev === Date.parse(String(fm.date))) return { ...empty, reason: 'thread_has_no_page' };
   const threadId =
     payload.threadId ?? (typeof fm.thread_id === 'string' ? fm.thread_id : payload.slug);
 
