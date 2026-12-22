@@ -283,6 +283,12 @@ async function importOnePath(run: SyncRun, ctx: ImportContext, eng: BrainEngine,
     progress.tick(1, `skip:${path}`);
     return;
   }
+  if (holds && await holdWaitingFile(eng, holds, syncRepoPath, path)) {
+    await markCompleted(run, path);
+    progressAt.last = Date.now();
+    progress.tick(1, `held:${path}`);
+    return;
+  }
   // GBRA-133: a symlink, a permission error or a committed file missing from
   // the working tree is held (re-screened every run), never failed: it stays
   // out of failedFiles and the auto-skip streak, so it never gates the bookmark.
@@ -324,12 +330,6 @@ async function importOnePath(run: SyncRun, ctx: ImportContext, eng: BrainEngine,
     failedFiles.push({ path, error: 'path resolves outside git repo (symlink escape)' });
     progressAt.last = Date.now();
     progress.tick(1, `skip:${path}`);
-    return;
-  }
-  if (holds && await holdWaitingFile(eng, holds, syncRepoPath, path)) {
-    await markCompleted(run, path);
-    progressAt.last = Date.now();
-    progress.tick(1, `held:${path}`);
     return;
   }
   // v0.41.37.0 #1569: per-file BEGIN heartbeat, emitted BEFORE importFile so a

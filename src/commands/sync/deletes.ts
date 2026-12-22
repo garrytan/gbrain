@@ -14,15 +14,15 @@ import {
   refusedRemovedPathMessage,
 } from '../../core/sync-git.ts';
 import { unsyncableReason, isPoisonedPath, DEFAULT_SOURCE_ID } from '../../core/sync.ts';
-import { sourceFileRemains } from '../../core/classic-file-holds.ts';
 import type { SyncResult } from '../sync.ts';
 import { partial, markCompleted, maybeYield } from './sync-run.ts';
 import type { SyncPlan, SyncRun, SyncProgress } from './sync-run.ts';
+import { keepsItsPage } from './holds.ts';
 import { noteCommittedProgress } from '../../core/forward-progress.ts';
 
 export async function sweepUnsyncableModified(
   engine: BrainEngine,
-  plan: Pick<SyncPlan, 'opts' | 'manifest' | 'inScope' | 'isSelectedForRun' | 'syncOpts' | 'modePath' | 'syncImportRoot'>,
+  plan: Pick<SyncPlan, 'opts' | 'manifest' | 'inScope' | 'isSelectedForRun' | 'syncOpts' | 'modePath' | 'syncImportRoot' | 'filtered' | 'holds'>,
 ): Promise<number> {
   const { opts, manifest, inScope, isSelectedForRun, syncOpts, modePath } = plan;
   // Delete pages that became un-syncable (modified but filtered out).
@@ -76,7 +76,7 @@ export async function sweepUnsyncableModified(
     // a DIFFERENT file just because this path re-slugifies onto its slug.
     // #4342: resolve in the mode's namespace (source-relative under
     // 'source-root'; git-root-relative otherwise).
-    const slug = await resolveRemovedPathSlug(engine, modePath(path), opts.sourceId, serr, origin => sourceFileRemains(plan.syncImportRoot, origin));
+    const slug = await resolveRemovedPathSlug(engine, modePath(path), opts.sourceId, serr, keepsItsPage(plan.holds, plan.syncImportRoot, plan.filtered.renamed));
     if (slug === undefined) continue;
     try {
       const existing = await engine.getPage(slug, pageOpts);
@@ -103,12 +103,12 @@ export async function sweepUnsyncableModified(
 /** The removed-file drain. Returns a partial result when the run aborts mid-drain. */
 export async function runDeletesPhase(
   run: SyncRun,
-  plan: Pick<SyncPlan, 'opts' | 'filtered' | 'lastCommit' | 'pin' | 'syncImportRoot'>,
+  plan: Pick<SyncPlan, 'opts' | 'filtered' | 'lastCommit' | 'pin' | 'syncImportRoot' | 'holds'>,
   progress: SyncProgress,
 ): Promise<SyncResult | undefined> {
   const { engine, completed, pagesAffected, deletedSlugs, failedFiles } = run;
   const { opts, filtered, syncImportRoot } = plan;
-  const remains = (path: string) => sourceFileRemains(syncImportRoot, path);
+  const remains = keepsItsPage(plan.holds, syncImportRoot, filtered.renamed);
   // v0.41.19.0 (T2/D6/D7/D16/D18 via /plan-eng-review + codex outside-voice):
   // batched delete loop. Replaces the per-file N+1 that PR #1538 originally
   // batched on Postgres only. See plan file:

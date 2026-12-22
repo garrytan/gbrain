@@ -63,6 +63,8 @@ export interface LegacyHolds {
   pageFiles?: () => string[];
   /** Files skipped earlier for another file's page name, which this run's deletes and renames may free. */
   readonly waiting: Set<string>;
+  /** Pages that held renames still owe a move: page name to the renamed file's old path. */
+  readonly leaving: Map<string, string>;
   readonly retryPaths: ReadonlySet<string>;
   /** Held paths this run re-screens though Git did not touch them. */
   readonly rescreen: string[];
@@ -89,10 +91,11 @@ export async function openLegacyHolds(engine: BrainEngine, sourceId: string | un
   const policy = await readSyncHoldPolicy(engine);
   const listed = await readGitSourceHolds(engine, { sourceIds: [id] });
   const retry = await readGitHoldRetryPaths(engine, id, row.incarnation);
+  const held = listed[0]?.holds ?? [];
   return {
     sourceId: id, incarnation: row.incarnation, runId: `legacy-${randomUUID()}`, observedAt: new Date().toISOString(), policy,
-    active: policy.mode === 'hold', existing: new Map((listed[0]?.holds ?? []).map(record => [record.path, record])), retryPaths: new Set(retry), undone: new Set(),
-    waiting: new Set(), rescreen: [], gone: [], retryTaken: [], heldPaths: [], recoveredPaths: [], counts: { screened: 0, commentValues: 0 }, fences: importFenceTally(id),
+    active: policy.mode === 'hold', existing: new Map(held.map(record => [record.path, record])), retryPaths: new Set(retry), undone: new Set(),
+    waiting: new Set(), leaving: new Map(held.flatMap(({ meta }) => meta.rename_from ? [[meta.rename_from.slug, meta.rename_from.sourcePath] as const] : [])), rescreen: [], gone: [], retryTaken: [], heldPaths: [], recoveredPaths: [], counts: { screened: 0, commentValues: 0 }, fences: importFenceTally(id),
   };
 }
 
@@ -132,8 +135,19 @@ function makeSkipWorktreeLookup(root: string): () => { inGit: boolean; skipWorkt
   };
 }
 
-/** #12522: the hold of a file renamed onto a page name another file has. It is not a content refusal, so `sync.holds=fail` writes and replays it too. */
+/** #12522: the hold of a file renamed onto a page name another file has. */
 const nameTaken = (record: GitHoldRecord): boolean => record.meta.reason === 'page_name_taken';
+
+/** `rename_held` is not a content refusal, so `sync.holds=fail` writes and replays it too. */
+const replays = (holds: LegacyHolds, record: GitHoldRecord): boolean => holds.active || record.code === 'rename_held';
+
+/** Whether a page's recorded file still has that page: it is in the source, or a rename of it is held or part of this run. */
+export function keepsItsPage(holds: LegacyHolds | null, root: string, renamed: ReadonlyArray<{ from: string }>): (origin: string) => boolean {
+  return origin => sourceFileRemains(root, origin) || renamed.some(rename => rename.from === origin) || [...holds?.leaving.values() ?? []].includes(origin);
+}
+
+/** True while `path` is on disk or committed. A file that is only off disk (sparse checkout, uncommitted delete) keeps waiting for its page name. */
+const stillInSource = (root: string, path: string): boolean => fileUnderRoot(root, path) !== null || classifyClassicFile(root, path) !== null;
 
 export function planHoldRescreen(holds: LegacyHolds, input: { root: string; gitRoot?: string; touched: ReadonlySet<string>; selected: (path: string) => boolean | null; unreadableDirs?: ReadonlyArray<UncheckablePath> }): void {
   const getGit = makeSkipWorktreeLookup(input.root);
@@ -178,7 +192,7 @@ export function planHoldRescreen(holds: LegacyHolds, input: { root: string; gitR
         const { inGit, skipWorktree } = getGit();
         if (inGit && skipWorktree === null) continue;
         const classic = classifyPreservedSourcePath(input.root, path, { gitRoot: input.gitRoot ?? input.root, skipWorktree });
-        if (classic) {
+        if (classic || (nameTaken(record) && stillInSource(input.root, path))) {
           if (holds.active) holds.rescreen.push(path);
           if (holds.retryPaths.has(path)) holds.retryTaken.push(path);
           continue;
@@ -188,7 +202,7 @@ export function planHoldRescreen(holds: LegacyHolds, input: { root: string; gitR
       if (holds.retryPaths.has(path)) holds.retryTaken.push(path);
       continue;
     }
-    if (!holds.active && !nameTaken(record)) continue;
+    if (!replays(holds, record)) continue;
     const due = holdRescreenDue(record, holds.retryPaths.has(path)) || currentVersion(filePath) !== record.upstream_version;
     if (!due) continue;
     holds.rescreen.push(path);
@@ -254,6 +268,7 @@ export async function recordLegacyHold(engine: BrainEngine, holds: LegacyHolds, 
       ...(refusal.line !== undefined ? { line: refusal.line } : {}), recovery_version: RECOVERY_VERSION, ...(renameFrom ? { rename_from: renameFrom } : {}) },
   }));
   holds.heldPaths.push(path);
+  if (renameFrom) holds.leaving.set(renameFrom.slug, renameFrom.sourcePath);
   serr(`  Held ${sanitizePathForDisplay(path)} (${refusal.code}${refusal.reason ? `/${refusal.reason}` : ''}): not imported, the sync continues.`);
 }
 
@@ -386,7 +401,7 @@ export async function markUndoneRenames(engine: BrainEngine, holds: LegacyHolds,
 /** The rename the hold on `path` still owes its page, unless it is undone. */
 function owedRename(holds: LegacyHolds, path: string): SyncRename | undefined {
   const record = holds.existing.get(path);
-  return record && !holds.undone.has(path) && (holds.active || nameTaken(record)) ? record.meta.rename_from : undefined;
+  return record && !holds.undone.has(path) && replays(holds, record) ? record.meta.rename_from : undefined;
 }
 
 /** The id, title and text sync would import from the file at `path`; null when it is missing, too large or unreadable. */
@@ -503,6 +518,7 @@ export async function holdRenameDestination(engine: BrainEngine, holds: LegacyHo
   };
   if (holds.active && input.classicDest) {
     const renameFrom = await owed();
+    if (await holdTakenName(engine, holds, input.root, input.to, renameFrom, null)) return true;
     await recordLegacyHold(engine, holds, { path: input.to, refusal: input.classicDest, upstreamVersion: null, renameFrom });
     return true;
   }
@@ -514,7 +530,7 @@ export async function holdRenameDestination(engine: BrainEngine, holds: LegacyHo
     return true;
   }
   if (await holdTakenName(engine, holds, input.root, input.to, await owed(), screen.upstreamVersion)) return true;
-  if (!holds.active || !pending) return false;
+  if (!pending) return false;
   const current = await currentPage(engine, holds.sourceId, { id: pending.pageId });
   if (!current || (current.slug === pending.slug && current.revision === pending.revision)) return false;
   await holdChangedRename(engine, holds, input.to, pending, screen.upstreamVersion);
@@ -545,22 +561,29 @@ async function holdTakenName(engine: BrainEngine, holds: LegacyHolds, root: stri
 }
 
 /**
- * #12522: a file that waited for another file's page name gets no page while that name's page, live or deleted, records the
- * other file: importing it would hand it everything saved on that page. A deleted page keeps the name until the purge, so that
- * bringing its file back still restores it. False when the name is free, or the other file is still there (the import skips then).
+ * #12522: a file that waited for another file's page name, or that takes the name of a page that waits to move, gets no page
+ * while that name's page, live or deleted, records the other file: importing it would hand it everything saved on that page. A
+ * deleted page keeps the name until the purge, so that bringing its file back still restores it. This comes before any other
+ * hold, which would forget the wait. False when the name is free, or the other file is still there (the import skips then).
  */
 export async function holdWaitingFile(engine: BrainEngine, holds: LegacyHolds, root: string, path: string): Promise<boolean> {
   const record = holds.existing.get(path);
-  if (!holds.waiting.has(path) && !(record && nameTaken(record))) return false;
   const slug = resolveSlugForPath(path);
+  if (!(holds.waiting.has(path) || holds.leaving.has(slug) || (record && nameTaken(record))) || !stillInSource(root, path)) return false;
   const page = slug ? await engine.getPage(slug, { sourceId: holds.sourceId, includeDeleted: true }) : null;
   const other = page?.source_path;
   if (!page || !other || isSameFile(root, other, path) || (!page.deleted_at && sourceFileRemains(root, other))) return false;
   const filePath = fileUnderRoot(root, path);
   await recordLegacyHold(engine, holds, { path, upstreamVersion: filePath ? currentVersion(filePath) ?? null : null, refusal: { code: 'rename_held', reason: 'page_name_taken',
-    message: `${path} gives the page name ${slug}, which still belongs to the ${page.deleted_at ? `deleted page of ${other}` : `page of ${other}, a file renamed to a name that is taken`}. `
+    message: `${path} gives the page name ${slug}, which still belongs to the ${page.deleted_at ? `deleted page of ${other}` : `page of ${other}, a renamed file whose page waits to move`}. `
       + `Sync did not import ${path}, because it would get everything saved on that page. It is imported at the first sync after ${page.deleted_at ? 'the deleted page is purged' : 'that page moves'}. To import it now, rename it and commit.` } });
   return true;
+}
+
+/** `holdWaitingFile` for a renamed file that has no page: a skipped file with another spelling of the same page name still waits. */
+export async function holdPagelessRename(engine: BrainEngine, holds: LegacyHolds, root: string, from: string, to: string): Promise<boolean> {
+  if (resolveSlugForPath(from) === resolveSlugForPath(to)) holds.waiting.add(to);
+  return holdWaitingFile(engine, holds, root, to);
 }
 
 /** Holds a rename destination whose old page changed after the rename was recorded: moving it would overwrite those changes. */
@@ -596,6 +619,7 @@ export async function moveHeldRenames(engine: BrainEngine, holds: LegacyHolds | 
       await renamePageOntoSlug(engine, { sourceId: holds.sourceId, oldSlug: origin.slug, newSlug: resolveSlugForPath(record.path), to: record.path });
     } catch { /* the walk imports the file as an ordinary add; the old page stays until a full walk proves it gone */ }
   }
+  for (const path of holds.leaving.size ? holds.pageFiles?.() ?? [] : []) if (!holds.heldPaths.includes(path)) await holdWaitingFile(engine, holds, root, path);
 }
 
 /**
@@ -621,6 +645,7 @@ export async function settleFullSyncHolds(engine: BrainEngine, holds: LegacyHold
       await clearLegacyHold(engine, holds, path);
       continue;
     }
+    if (nameTaken(record) && stillInSource(input.root, path)) continue;
     const { inGit, skipWorktree } = getGit();
     const classic = classifyPreservedSourcePath(input.root, path, { gitRoot, skipWorktree });
     if (classic) {

@@ -31,8 +31,8 @@ import {
 import type { SyncResult } from '../sync.ts';
 import { trackedSlugIndex, activeSlugsBySourcePath } from './rename-reconcile.ts';
 import type { TrackedSlugIndex } from './rename-reconcile.ts';
-import { classifyClassicFile, sourceFileRemains } from '../../core/classic-file-holds.ts';
-import { clearLegacyHold, holdRefusedImport, holdRenameDestination, noteScreenedImport, recordLegacyHold, type LegacyHolds } from './holds.ts';
+import { classifyClassicFile } from '../../core/classic-file-holds.ts';
+import { clearLegacyHold, holdRefusedImport, holdRenameDestination, holdPagelessRename, keepsItsPage, noteScreenedImport, recordLegacyHold, type LegacyHolds } from './holds.ts';
 import { classifyItemFailure } from '../../core/item-failure.ts';
 import { partial, noteTypeWarning, markCompleted } from './sync-run.ts';
 import { fileHistory } from './reasons.ts';
@@ -175,7 +175,7 @@ export async function runRenamesPhase(
           return await partial(run, plan, 'timeout');
         }
         const batch = fromPaths.slice(i, i + DELETE_BATCH_SIZE);
-        const resolution = await resolveSlugsForRemovedPaths(engine, batch, sid, path => sourceFileRemains(plan.syncImportRoot, path));
+        const resolution = await resolveSlugsForRemovedPaths(engine, batch, sid, keepsItsPage(plan.holds, plan.syncImportRoot, filtered.renamed));
         for (const r of resolution.refused) serr(refusedRemovedPathMessage(r));
         for (const [p, s] of resolution.slugs) fromSlugByPath.set(p, s);
       }
@@ -240,7 +240,7 @@ async function applyRename(
   // default-scoped rename.
   const fromSlug = outsideSource(from) ? undefined : opts.sourceId
     ? fromSlugByPath.get(from)
-    : await resolveRemovedPathSlug(engine, from, DEFAULT_SOURCE_ID, serr, path => sourceFileRemains(syncImportRoot, path));
+    : await resolveRemovedPathSlug(engine, from, DEFAULT_SOURCE_ID, serr, keepsItsPage(holds, syncImportRoot, plan.filtered.renamed));
   // #12522: the deleted page of another file at that name is not this file's: this file was skipped and has no page.
   const named = fromSlug === undefined ? null : await engine.getPage(fromSlug, { sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID, includeDeleted: true });
   const oldSlug = named?.deleted_at && named.source_path && named.source_path !== from ? undefined : fromSlug;
@@ -264,7 +264,7 @@ async function applyRename(
   if (await holdRenameDestination(engine, holds, {
     from, to, root: syncImportRoot, filePath, oldSlug, activePack: syncActivePack,
     classicDest, isPathSafe: isPathSafe(filePath, gitContextRoot),
-  })) {
+  }) || (holds && (!named || oldSlug === undefined) && await holdPagelessRename(engine, holds, syncImportRoot, from, to))) {
     await markCompleted(run, to);
     progress.tick(1, newSlug);
     return undefined;

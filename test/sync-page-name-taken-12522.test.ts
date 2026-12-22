@@ -277,6 +277,194 @@ for (const kind of ['pglite', ...(process.env.DATABASE_URL ? ['postgres'] : [])]
           expect(await repo.holds()).toEqual([]);
         }), 240_000);
 
+        const hide = {
+          sparse: (repo: Repo, path: string) => { repo.git('update-index', '--skip-worktree', path); rmSync(join(repo.root, path)); },
+          'deleted on disk': (repo: Repo, path: string) => rmSync(join(repo.root, path)),
+        };
+        const show = (repo: Repo, path: string) => { repo.git('update-index', '--no-skip-worktree', path); repo.git('checkout', '--', path); };
+
+        for (const how of ['sparse', 'deleted on disk'] as const) {
+          for (const name of ['deleted', 'waits to move'] as const) test(`${what}, sync.holds=${mode}: the skipped file goes off disk (${how}) and comes back while the page of that name ${name === 'deleted' ? 'is deleted' : name}`, () => withRepo(what, async repo => {
+            const { files, holder } = await skippedBeside(repo);
+            const kept = repo.git('show', `HEAD:${files.holder}`);
+            const taken = files.old.replace('old', 'my other');
+            if (name === 'deleted') repo.git('rm', '-q', files.holder);
+            else {
+              repo.write(files.old.replace('old', 'my-other'), text(what, 'other'));
+              repo.commit('a page for the name the holder moves to');
+              await repo.sync();
+              repo.move(files.holder, taken);
+            }
+            repo.commit('the holder leaves its name');
+            const waits = async () => {
+              expect(await repo.pageOf(files.dest)).toBeUndefined();
+              expect(await repo.records(holder.id)).toEqual(EVERY);
+              expect(await repo.body(holder.id)).toContain('holder');
+              expect((await repo.holds()).find(([path]) => path === files.dest)).toEqual(held(files.dest)[0] as never);
+            };
+            await repo.sync();
+            await waits();
+            for (const extra of [{}, { full: true }] as const) {
+              hide[how](repo, files.dest);
+              await repo.sync(extra);
+              await waits();
+              await repo.sync();
+              await waits();
+              show(repo, files.dest);
+              await repo.sync();
+              await waits();
+            }
+            if (name === 'deleted') repo.write(files.holder, kept);
+            else repo.move(taken, files.holder);
+            repo.commit('the holder comes back');
+            await repo.sync();
+            await repo.sync();
+            expect((await repo.pageOf(files.holder))!.id).toBe(holder.id);
+            expect(await repo.records(holder.id)).toEqual(EVERY);
+            expect(await repo.holds()).toEqual([]);
+          }), 240_000);
+        }
+
+        test(`${what}, sync.holds=${mode}: the skipped file is off disk when the other file is deleted`, () => withRepo(what, async repo => {
+          const { files, holder } = await skippedBeside(repo);
+          hide.sparse(repo, files.dest);
+          repo.git('rm', '-q', files.holder);
+          repo.git('commit', '-qm', 'delete the file that has the page');
+          await repo.sync();
+          show(repo, files.dest);
+          for (const extra of [{}, {}] as const) {
+            await repo.sync(extra);
+            expect(await repo.pageOf(files.dest)).toBeUndefined();
+            expect(await repo.records(holder.id)).toEqual(EVERY);
+            expect(await repo.body(holder.id)).toContain('holder');
+          }
+          await repo.purge();
+          await repo.sync();
+          const second = await repo.pageOf(files.dest);
+          expect(second?.id).not.toBe(holder.id);
+        }), 240_000);
+
+        test(`${what}, sync.holds=${mode}: a page edited while its renamed file waits is not overwritten when the name is free`, () => withRepo(what, async repo => {
+          await engine.setConfig('sync.holds', mode);
+          const { files, old } = await twoPages(repo, what);
+          repo.move(files.old, files.dest);
+          repo.commit('rename onto a page name another file has');
+          await repo.sync();
+          await maintenanceTransaction(engine, async tx => { await tx.executeRaw("UPDATE pages SET compiled_truth = compiled_truth || ' edited in the brain', knowledge_revision = gen_random_uuid() WHERE id = $1", [old.id]); });
+          repo.move(files.holder, files.free);
+          repo.commit('free the name');
+          for (const extra of [{}, {}, { full: true }, {}] as const) {
+            await repo.sync(extra);
+            expect(await repo.pageOf(files.old)).toEqual(old);
+            expect(await repo.body(old.id)).toContain('edited in the brain');
+            expect(await repo.records(old.id)).toEqual(EVERY);
+            expect(await repo.holds()).toEqual([[files.dest, 'rename_held', 'rename_source_changed']]);
+          }
+        }), 240_000);
+
+        for (const how of ['with the rename', 'later', 'later, first seen by --full'] as const) test(`${what}, sync.holds=${mode}: a new file (${how}) with the page name of a page that waits to move`, () => withRepo(what, async repo => {
+          await engine.setConfig('sync.holds', mode);
+          const { files, old } = await twoPages(repo, what);
+          const twin = what === 'code' ? 'src-old.ts' : 'notes/Old.md';
+          repo.move(files.old, files.dest);
+          if (how !== 'with the rename') { repo.commit('rename onto a page name another file has'); await repo.sync(); }
+          repo.write(twin, text(what, 'newcomer'));
+          repo.commit('a new file with the old page name');
+          for (const extra of [{ full: how.endsWith('--full') }, {}, { full: true }, {}] as const) {
+            await repo.sync(extra);
+            await repo.purge();
+            expect(await repo.pageOf(files.old)).toEqual(old);
+            expect(await repo.body(old.id)).not.toContain('newcomer');
+            expect(await repo.records(old.id)).toEqual(EVERY);
+            expect((await repo.holds()).map(([path]) => path).sort()).toEqual([files.dest, twin].sort());
+          }
+          repo.move(files.dest, files.free);
+          repo.commit('rename the waiting file to a free name');
+          await repo.sync();
+          await repo.sync();
+          expect((await repo.pageOf(files.free))!.id).toBe(old.id);
+          expect(await repo.records(old.id)).toEqual(EVERY);
+          const second = (await repo.pageOf(twin))!;
+          expect(second.slug).toBe(old.slug);
+          expect(await repo.records(second.id)).toEqual(NONE);
+          expect(await repo.holds()).toEqual([]);
+        }), 240_000);
+
+        for (const together of [false, true]) test(`${what}, sync.holds=${mode}: the skipped file renamed to another spelling of the same page name ${together ? 'in the commit that deletes the other file' : 'while it waits'} still waits`, () => withRepo(what, async repo => {
+          const { files, holder } = await skippedBeside(repo);
+          const spelled = what === 'code' ? 'src-jobs-watch.ts' : 'notes/project plan.md';
+          repo.git('rm', '-q', files.holder);
+          if (!together) { repo.commit('delete the file that has the page'); await repo.sync(); }
+          repo.move(files.dest, spelled);
+          repo.commit('respell the skipped file');
+          for (const extra of [{}, {}, { full: true }, {}] as const) {
+            await repo.sync(extra);
+            expect(await repo.pageOf(spelled)).toBeUndefined();
+            expect(await repo.records(holder.id)).toEqual(EVERY);
+            expect(await repo.body(holder.id)).toContain('holder');
+            expect(await repo.holds()).toEqual(held(spelled) as never);
+          }
+          await repo.purge();
+          await repo.sync();
+          expect((await repo.pageOf(spelled))!.id).not.toBe(holder.id);
+          expect(await repo.holds()).toEqual([]);
+        }), 240_000);
+
+        test(`${what}, sync.holds=${mode}: a renamed file that waits for a taken name goes off disk and comes back`, () => withRepo(what, async repo => {
+          await engine.setConfig('sync.holds', mode);
+          const { files, old, holder } = await twoPages(repo, what);
+          repo.move(files.old, files.dest);
+          repo.commit('rename onto a page name another file has');
+          await repo.sync();
+          for (const how of ['sparse', 'deleted on disk'] as const) {
+            hide[how](repo, files.dest);
+            for (const extra of [{}, { full: true }, { full: true }, {}] as const) {
+              await repo.sync(extra);
+              await repo.purge();
+              expect((await repo.pages()).map(page => page.id).sort()).toEqual([holder.id, old.id].sort());
+              expect(await repo.records(old.id)).toEqual(EVERY);
+            }
+            show(repo, files.dest);
+            await repo.sync();
+            expect(await repo.holds()).toEqual(held(files.dest) as never);
+          }
+          repo.move(files.dest, files.free);
+          repo.commit('rename it to a free name');
+          await repo.sync();
+          expect((await repo.pageOf(files.free))!.id).toBe(old.id);
+          expect(await repo.records(old.id)).toEqual(EVERY);
+          expect(await repo.holds()).toEqual([]);
+        }), 240_000);
+
+        if (process.platform !== 'win32') for (const then of ['renamed', 'deleted'] as const) for (const together of [false, true]) test(`${what}, sync.holds=${mode}: the slash twin of a waiting backslash file is ${then} ${together ? 'in the same commit' : 'later'}`, () => withRepo(what, async repo => {
+          await engine.setConfig('sync.holds', mode);
+          const ext = what === 'code' ? 'ts' : 'md', dir = what === 'code' ? 'src' : 'notes';
+          const [odd, twin, target] = [`A\\b.${ext}`, `A/b.${ext}`, FILES[what].dest];
+          repo.write(odd, text(what, 'odd'));
+          repo.write(FILES[what].holder, text(what, 'holder'));
+          repo.commit('two pages');
+          await repo.sync();
+          const page = (await repo.pageOf(odd))!, holder = (await repo.pageOf(FILES[what].holder))!;
+          await repo.seed(page.id, holder.id);
+          repo.write(twin, text(what, 'twin'));
+          repo.commit('the slash twin');
+          await repo.sync();
+          repo.move(odd, target);
+          if (!together) { repo.commit('rename the backslash file onto a taken name'); await repo.sync(); }
+          if (then === 'renamed') repo.move(twin, `${dir}/other.${ext}`);
+          else repo.git('rm', '-q', twin);
+          repo.commit(`the twin is ${then}`);
+          for (const extra of [{}, {}, { full: true }, {}] as const) {
+            await repo.sync(extra);
+            await repo.purge();
+            expect(await repo.pageOf(odd)).toEqual(page);
+            expect(await repo.body(page.id)).toContain('odd');
+            expect(await repo.records(page.id)).toEqual(EVERY);
+            expect(await repo.holds()).toEqual(held(target) as never);
+          }
+          if (then === 'renamed') expect(await repo.body((await repo.pageOf(`${dir}/other.${ext}`))!.id)).toContain('twin');
+        }), 240_000);
+
         /** A renamed file waits for a taken name: both pages as they were, through every kind of sync and a purge. */
         const waiting = async (repo: Repo, preview = false) => {
           await engine.setConfig('sync.holds', mode);
