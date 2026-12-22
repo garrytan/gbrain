@@ -80,10 +80,14 @@ function classifySymlink(linkPath: string, relPath: string, gitRoot: string): Cl
   return hold('file_unreadable', isWithinRoot(target, rootReal) ? 'symlink_in_repo' : 'symlink_outside_root', relPath);
 }
 
+/** True when HEAD has a file at `relPath`, spelled exactly so. */
+export function isCommitted(root: string, relPath: string): boolean {
+  return /^(100644|100755|120000) blob /.test(gitRead(root, ['ls-tree', '-z', 'HEAD', '--', ...literalPathspecs([relPath])]) ?? '');
+}
+
 /** A committed file missing on disk: skip_worktree when the index marks it so (or cannot be read, fail-closed), deleted_locally otherwise; null when HEAD has no blob there. */
 function absentFromWorktree(root: string, relPath: string): ClassicFileHold | null {
-  const tree = gitRead(root, ['ls-tree', '-z', 'HEAD', '--', ...literalPathspecs([relPath])]);
-  if (!tree || !/^(100644|100755|120000) blob /.test(tree)) return null;
+  if (!isCommitted(root, relPath)) return null;
   const flagRaw = gitRead(root, ['ls-files', '-z', '-v', '--', ...literalPathspecs([relPath])]);
   if (flagRaw === null) return hold('absent_from_worktree', 'skip_worktree', relPath);
   const flag = flagRaw.charAt(0);

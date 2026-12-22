@@ -315,7 +315,7 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
   if (holds) {
     const touched = new Set([...filtered.added, ...filtered.modified, ...filtered.deleted, ...filtered.renamed.flatMap(r => [r.from, r.to])]);
     for (let i = holds.rescreen.length - 1; i >= 0; i--) if (touched.has(holds.rescreen[i]!)) holds.rescreen.splice(i, 1);
-    forgetUndoneRenames(holds, syncImportRoot);
+    await forgetUndoneRenames(engine, holds, syncImportRoot);
     // GBRA-133 S-51: a pair whose identity the database refused waits as a hold; one held earlier is decided again
     // once its file changes or a retry asks for it, before the hold replay turns it into a rename.
     if (!opts.dryRun) {

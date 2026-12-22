@@ -80,10 +80,10 @@ export async function decideImportIdentity(engine: BrainEngine, input: ImportIde
  *
  *   - Its origin still exists: a move only when it is this very file, reached
  *     through another relative path (overlapping import roots converge).
- *   - Its origin is hidden, not gone (a sparse checkout, a symlink): never a move (#12406).
  *   - Its origin is gone: this file must live under that same root. Differing
  *     content also needs continuity (the same file name or the same title), so
- *     a new note that reuses a deleted note's template id stays its own page.
+ *     a new note that reuses a deleted note's template id stays its own page,
+ *     and an origin that is gone, not hidden by a sparse checkout or a symlink (#12406).
  */
 async function hasMoveEvidence(engine: BrainEngine, sourceId: string, dup: Page, dupSourcePath: string,
   sourceRoot: string, sourcePath: string, sameContent: boolean, title: string): Promise<boolean> {
@@ -92,8 +92,8 @@ async function hasMoveEvidence(engine: BrainEngine, sourceId: string, dup: Page,
   if (!origin || !incoming) return false;
   if (existsSync(origin.file)) return canonicalPath(origin.file) === canonicalPath(incoming);
   if (canonicalPath(origin.root) !== canonicalPath(sourceRoot)) return false;
-  if (classifyPreservedSourcePath(origin.root, dupSourcePath)) return false;
-  return sameContent || basename(dupSourcePath) === basename(sourcePath) || dup.title === title;
+  if (sameContent) return true;
+  return (basename(dupSourcePath) === basename(sourcePath) || dup.title === title) && !classifyPreservedSourcePath(origin.root, dupSourcePath);
 }
 
 /**

@@ -15,6 +15,7 @@ import { existsSync, lstatSync } from 'fs';
 import { join, resolve } from 'path';
 import type { SyncResult } from '../sync.ts';
 import type { BrainEngine } from '../../core/engine.ts';
+import type { Page } from '../../core/types.ts';
 import { serr } from '../../core/console-prefix.ts';
 import { currentCompanyBrainSync } from '../../core/company-brain/profile.ts';
 import { RECOVERY_VERSION } from '../../core/frontmatter-recovery.ts';
@@ -35,7 +36,7 @@ import type { SyncActivePack } from './sync-run.ts';
 import { isPathContained } from '../../core/path-confine.ts';
 import { bytePathHoldGone } from '../../core/sync-byte-paths.ts';
 import { bindOrigin } from '../../core/persistence/origin-guard.ts';
-import { CLASSIC_FILE_HOLD_CODES, classifyClassicFile, classifyPreservedSourcePath, type ClassicFileHold } from '../../core/classic-file-holds.ts';
+import { CLASSIC_FILE_HOLD_CODES, classifyClassicFile, classifyPreservedSourcePath, isCommitted, type ClassicFileHold } from '../../core/classic-file-holds.ts';
 import { listSkipWorktreePaths } from '../../core/sync-reconcile.ts';
 import { probeUncheckablePath, type UncheckablePath } from './uncheckable.ts';
 
@@ -338,16 +339,31 @@ export async function wouldHoldFields(engine: BrainEngine, holds: LegacyHolds | 
   return { dry_run: true, would_hold: items.slice(0, holds.policy.cap), would_hold_count: items.length };
 }
 
+/** True when the file at `path` is committed and carries the page's id, title and text. */
+function isPageFile(root: string, path: string, page: Page): boolean {
+  const filePath = fileUnderRoot(root, path);
+  if (!filePath || !isCommitted(root, path)) return false;
+  let content: string | undefined;
+  try { content = readImportContent(filePath)?.content; } catch { return false; }
+  if (content === undefined) return false;
+  if (isCodeFilePath(path)) return content === page.compiled_truth;
+  const file = parseMarkdown(content, path);
+  return file.title === page.title && file.compiled_truth === page.compiled_truth && file.timeline === (page.timeline ?? '')
+    && (file.frontmatter.id ?? null) === (page.frontmatter?.id ?? null);
+}
+
 /**
- * #12406: a page belongs to its file while that file exists. A held rename whose from-path is a file again was undone, so
- * its hold no longer moves the page onto whatever file has the held name now. A from-path that a sparse checkout or a
- * symlink hides counts as existing.
+ * #12406: a held rename was undone when its from-path is the page's own file again and its to-path is not. The hold then no
+ * longer moves the page onto whatever file has the held name now. A new file at the from-path proves nothing, so a rename
+ * that is not provably undone stays pending.
  */
-export function forgetUndoneRenames(holds: LegacyHolds, root: string): void {
+export async function forgetUndoneRenames(engine: BrainEngine, holds: LegacyHolds, root: string): Promise<void> {
   const existing = holds.existing as Map<string, GitHoldRecord>;
   for (const [path, record] of existing) {
     const { rename_from: origin, ...meta } = record.meta;
-    if (origin && (fileUnderRoot(root, origin.sourcePath) || classifyPreservedSourcePath(root, origin.sourcePath))) existing.set(path, { ...record, meta });
+    if (!origin || !fileUnderRoot(root, origin.sourcePath)) continue;
+    const page = await engine.getPage(origin.slug, { sourceId: holds.sourceId });
+    if (page?.id === origin.pageId && isPageFile(root, origin.sourcePath, page) && !isPageFile(root, path, page)) existing.set(path, { ...record, meta });
   }
 }
 
@@ -486,7 +502,7 @@ async function holdChangedRename(engine: BrainEngine, holds: LegacyHolds, to: st
  */
 export async function moveHeldRenames(engine: BrainEngine, holds: LegacyHolds | null, root: string, gitRoot: string = root): Promise<void> {
   if (!holds?.active) return;
-  forgetUndoneRenames(holds, root);
+  await forgetUndoneRenames(engine, holds, root);
   for (const record of holds.existing.values()) {
     const origin = record.meta.rename_from;
     const filePath = fileUnderRoot(root, record.path);

@@ -273,6 +273,67 @@ for (const kind of ['pglite', ...(process.env.DATABASE_URL ? ['postgres'] : [])]
       await expectOldKept(page, 'A new file.');
     }, 120_000);
 
+    for (const [what, at, full] of [['a new file', 'plan.md', false], ['under --full, a new file', 'plan.md', true], ['once the waiting file moved on, a new file', 'moved.md', false]] as const) {
+      test(`${what} at the old path of a waiting rename does not take its page`, async () => {
+        const text = (id: string, line: string, slug = '') => `---\n${slug}id: ${id}\n---\n# ${id}\n\n${line}\n`;
+        write('archive/old.md', text('waiting-example', 'The text of the old page.', 'slug: old\n'));
+        commit('an old page');
+        await sync(archive, 'archive');
+        const old = (await pages(archive)).find(page => page.source_path === 'old.md')!;
+        await addEvent(old.id);
+        move('archive/old.md', 'archive/plan.md');
+        commit('rename it');
+        expect((await sync(archive, 'archive')).held).toMatchObject([{ path: 'plan.md' }]);
+
+        if (at !== 'plan.md') move('archive/plan.md', `archive/${at}`);
+        write(`archive/${at}`, text('waiting-example', 'The text of the old page.'));
+        write('archive/old.md', text('new-example', 'A new file.'));
+        commit('fix the waiting file and add a new one at its old path');
+        await sync(archive, 'archive', { full });
+
+        const after = await pages(archive);
+        expect(after.find(page => page.source_path === at)).toMatchObject({ id: old.id, body: expect.stringContaining('The text of the old page.') });
+        expect(await events(old.id)).toBe(1);
+        expect(after.find(page => page.source_path === 'old.md')?.body).toContain('A new file.');
+      }, 120_000);
+    }
+
+    test('an uncommitted copy at the old path of a waiting rename does not take its page', async () => {
+      const text = '---\nslug: old\n---\n# Old\n\nThe text of the old page.\n';
+      write('archive/old.md', text);
+      commit('an old page');
+      await sync(archive, 'archive');
+      const old = (await pages(archive)).find(page => page.source_path === 'old.md')!;
+      await addEvent(old.id);
+      move('archive/old.md', 'archive/plan.md');
+      commit('rename it');
+      expect((await sync(archive, 'archive')).held).toMatchObject([{ path: 'plan.md' }]);
+      write('archive/plan.md', '# Old\n\nThe text of the old page, fixed.\n');
+      commit('fix the waiting file');
+      write('archive/old.md', text);
+      await sync(archive, 'archive');
+      expect((await pages(archive)).find(page => page.source_path === 'plan.md')?.id).toBe(old.id);
+      expect(await events(old.id)).toBe(1);
+    }, 120_000);
+
+    test('an identical copy of a file hidden by a sparse checkout keeps the page when the hidden file is removed', async () => {
+      const text = '---\nid: note-example\n---\n# Note\n\nThe archived note.\n';
+      write('archive/away/note.md', text);
+      commit('a note');
+      await sync(archive, 'archive');
+      const page = (await pages(archive)).find(row => row.source_path === 'away/note.md')!;
+      await addEvent(page.id);
+      git('sparse-checkout', 'set', '--no-cone', '/*', '!/archive/away/');
+      write('archive/copy.md', text);
+      commit('copy it');
+      await sync(archive, 'archive');
+      git('rm', '-q', '--sparse', 'archive/away/note.md');
+      commit('remove the hidden original');
+      await sync(archive, 'archive');
+      expect((await pages(archive)).find(row => row.source_path === 'copy.md')?.id).toBe(page.id);
+      expect(await events(page.id)).toBe(1);
+    }, 120_000);
+
     for (const from of ['projects/sub/note.md', null]) test(`${from ? 'an entering' : 'a new'} file with the id of a file hidden by a sparse checkout gets its own page`, async () => {
       const text = (line: string) => `---\nid: note-example\ntitle: Note\n---\n${line}\n`;
       write('archive/away/note.md', text('The archived note.'));
