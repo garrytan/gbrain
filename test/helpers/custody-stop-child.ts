@@ -6,6 +6,7 @@
  * CUSTODY_TEST_THEN does a second thing later: how, a space, and a part of the name of the step.
  * CUSTODY_TEST_STORAGE names a folder to use as storage, and CUSTODY_TEST_BESIDE the parent of a folder that gets another
  * program's file right before gbrain deletes it.
+ * CUSTODY_TEST_AFTER sends a signal when the command has answered and the process is about to end.
  * `named` before them turns off files without a name, as on a disk that has none.
  */
 import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
@@ -46,4 +47,5 @@ function end(by: string): void {
   else throw Object.assign(new Error('stub'), { code: by });
 }
 const exit = await runCustody(args, { person: false, target: storage ? folderStorage(storage) : null, openEngine: null });
+if (process.env.CUSTODY_TEST_AFTER) { process.kill(process.pid, process.env.CUSTODY_TEST_AFTER as NodeJS.Signals); await Bun.sleep(50); }
 await flushThenExit(exit);

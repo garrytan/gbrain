@@ -265,6 +265,8 @@ const EXPECTED_BY_SHAPE: Record<string, Partial<Record<Shape, Outcome>>> = {
   memory_conversation_mode: { scalar: 'ok', federated: 'error' },
   // known_names_unavailable/source_bound: the scalar default read cannot reach every source that holds pages.
   known_names: { scalar: 'error', federated: 'data' },
+  // The federated caller's token doesn't name it; the scalar one is the local pipe, which no policy grants anything.
+  credentials_list: { scalar: 'ok', federated: 'error' },
 };
 
 // ── Expected outcome per op ──────────────────────────────────────────────
@@ -291,6 +293,8 @@ const EXPECTED_OUTCOME: Record<string, Outcome> = {
   storage_list: 'ok',
   // GST-2988: no token in the sweep holds the by-name reveal grant, so the op refuses.
   reveal_secret: 'error',
+  credentials_list: 'ok', // an empty list: no policy file grants the sweep's caller anything
+  credentials_status: 'error', // credential_unavailable, as above
   search: 'data',
   search_exact: 'data',
   query: 'data',

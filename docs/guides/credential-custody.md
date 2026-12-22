@@ -105,6 +105,106 @@ some-command | gbrain custody put api-token --type secret_file --stdin
 `gbrain custody list` shows what is stored. `gbrain custody get deploy-key --out <new file>` writes one to a private file.
 It asks you at the terminal first, or takes the recovery key.
 
+## Give a program access
+
+**A stored credential is visible to your own command line and to no program** until you name it in the policy file. A program
+learns where the file is, or only that it is ready. **It never gets the secret from gbrain:** it reads the ordinary file, as
+it does today.
+
+1. **Store the credential together with the file that programs read:**
+
+   ```bash
+   gbrain custody put deploy-key --type ssh_private_key --from-file ~/.ssh/deploy_key --source ~/.ssh/deploy_key
+   ```
+
+   The two have to hold the same bytes. gbrain never changes that file. It has to be private (0600), belong to you, be no link,
+   and be outside gbrain's folders and your brain folders. A credential that you stored without `--source` gets one only when you
+   store it again under another name.
+
+2. **Print the grant,** then paste it into `~/.gbrain/custody-policy.yaml`. No gbrain command writes that file:
+
+   ```bash
+   gbrain custody doctor --grant deploy-key --principal sdk:deploy-tool
+   ```
+
+   ```yaml
+   version: 1
+   grants:
+     - principal: sdk:deploy-tool
+       credentials:
+         - id: deploy-key
+           type: ssh_private_key
+           source:
+             path: ~/.ssh/deploy_key
+       actions: [metadata, reference]
+       expires_at: 2027-01-31T00:00:00Z   # optional
+   ```
+
+3. **Check it:** `gbrain custody doctor` names a mistake in the file with its line. One mistake anywhere denies everything.
+
+| Program | `principal` | It can have |
+|---|---|---|
+| Your own program, through [`gbrain/credentials`](#from-your-own-program) | `sdk:<name>`, a name you choose | `metadata`, `reference` |
+| An agent over MCP on this machine, and `gbrain call` | `mcp-stdio` | `metadata` |
+| An agent over MCP with a token | `mcp:legacy_token:<id>` or `mcp:oauth_client:<id>` | `metadata` |
+
+`metadata` is the name, the type and whether it is ready. `reference` is also where the file is.
+
+- **A grant is for one name, one type and one file.** There is no way to grant all of them. When another file is stored under
+  that name, the grant stops working. A new key in the same file keeps it.
+- **Take a grant out, and the next request is refused,** in open sessions too.
+- `~/.gbrain/audit/` keeps one line for each request: who, what and whether it was allowed. When gbrain can't write that line,
+  it refuses the request.
+- **An old copy of `.gbrain` brings back the policy of that day.** A backup made with `gbrain custody backup` holds no policy.
+- When a policy already grants a restored credential, `accept` says to whom and needs `--allow-existing-grant`.
+
+**The policy limits agents that connect from elsewhere and programs that behave. It doesn't stop a program that runs as you:**
+that one can change the policy, call itself by another name, or read the file directly. For a real limit, run it under another
+user account.
+
+### An agent with a token
+
+The token has to name the two tools as well. **Don't leave out the ones it already has.** Find the id with `gbrain auth list`
+or `gbrain auth clients`, on the machine that hosts the brain.
+
+```bash
+# A token from "gbrain auth create": this adds to its list.
+gbrain auth rescope --token <name> --refresh-operations --add credentials_list,credentials_status
+
+# An OAuth client: this replaces its list, so give the whole list back with the two added.
+gbrain auth clients --json
+gbrain auth rescope --client <client_id> --operations <every operation it has>,credentials_list,credentials_status
+```
+
+The agent then sees `credentials_list` and `credentials_status`. They answer with names, types and `ready` or `unavailable`, for
+what the policy grants to that token, and nothing about anything else. A token of a brain member other than the owner is always
+refused.
+
+### From your own program
+
+```bash
+bun add github:garrytan/gbrain#stable
+```
+
+**The npm package named `gbrain` is something else.** Don't install it.
+
+```ts
+import { openCredentials } from 'gbrain/credentials';
+
+const credentials = openCredentials({ principal: 'sdk:deploy-tool' });
+const key = await credentials.reference('deploy-key');   // { kind: 'file', type: 'ssh_private_key', path: '/home/you/.ssh/deploy_key' }
+```
+
+`list()` and `status(id)` also show a granted credential that isn't ready. `reference(id)` throws then. Each error has a `code`, a
+`why` and a `fix`.
+
+### When an administrator keeps the policy
+
+If the folder `/etc/gbrain/custody/` exists, only `policy.yaml` in it counts, and `~/.gbrain/custody-policy.yaml` is ignored. An
+administrator owns both as root, with modes 0755 and 0644. A missing or wrong file there denies everything. **On a machine whose
+`/etc` is rebuilt at each deploy, put that folder in the image.** Without it the owner's file counts again. `gbrain custody status`
+says which one is in force.
+
 ## Back up
 
 **To a file that you move yourself:**
@@ -165,7 +265,8 @@ brain is needed.
 
    The file is private (0600), and an existing file is never replaced unless you add `--replace`. A file with a
    private key of gbrain or `age` anywhere in it is never replaced, because it may be your last copy. When there is more
-   than one older version, choose with `--version <version_id>`.
+   than one older version, choose with
+   `--version <version_id>`. `gbrain custody status <name>` lists the ids.
 
 4. **Delete the readable folder** when you have copied what you need. Any program that runs as you can read it.
 
@@ -280,8 +381,8 @@ inactive until you accept it at a terminal.
 If you already put the copy in place as `~/.gbrain`, run `gbrain custody init --start-over --use-existing` first, and not
 `machine-key new`. It moves the copied store aside, unchanged, and prints its folder. Restore from that folder.
 
-**Look at who has access before you start any program on a machine restored this way.** The copy brings back the rules of the
-day it was made, so access that you removed later works again.
+**Look at who has access before you start any program on a machine restored this way:** open `~/.gbrain/custody-policy.yaml`. The
+copy brings back the rules of the day it was made, so access that you removed later works again.
 
 ### The store that `--start-over` moved aside
 
@@ -369,7 +470,8 @@ hold readable secrets.
 **After a crash, a kill or a power cut, look for both folders, `opened` and `opened.unfinished`,** beside each other where you
 told the script to write. Look also when the script printed nothing. When the stop came at the very end, `opened` is there with
 every file complete and readable. Copy what you need from it, then delete it. Delete `opened.unfinished`, and run the script
-again if `opened` isn't there.
+again if `opened` isn't there. If you gave the folder another name, such as `my-keys`, look for `my-keys` and `my-keys.unfinished`.
+Before you delete one, look at the time it was made, so that you don't delete the folder of an earlier run.
 
 The script checks the owner and the permissions that this computer shows for the new folder, and refuses when it isn't yours
 alone, as on many USB drives.
@@ -391,8 +493,8 @@ Don't run `age` on a backup by itself. It doesn't check who made the file, and i
 - **A command that discards something.** `--accept-loss` is only a word in a command, so an agent that runs as you can add it.
 - **A deleted file.** Deleting a file doesn't wipe the disk.
 
-Agents connected over MCP can't use any of this. There is no MCP tool for it, and a member with restricted access is
-refused.
+An agent connected over MCP can at most see that a credential [you granted it](#give-a-program-access) is ready. No MCP tool stores,
+opens, restores or backs up a credential, or gives out a secret or a path.
 
 ## Checks and errors
 

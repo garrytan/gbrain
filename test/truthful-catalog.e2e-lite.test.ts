@@ -219,6 +219,7 @@ function expectedVisibleSet(cell: Cell): Set<string> {
     if (cell.bound && !opAllowedForBoundClient({ boundSlugPrefixes: [BOUND_PREFIX] }, op)) continue;
     if (op.publishGateKey && !cell.gatesOn) continue;            // WP1 honest catalog
     if (op.publishGateKey === 'mcp.publish_wakeshift') continue; // host file plane plus key only; a DB row never lists it
+    if (op.publishGateKey === 'custody.policy') continue;        // the owner's policy file plus named approval; test/custody-access.test.ts
     if (op.name === 'episode_query') continue;
     out.add(op.name);
   }

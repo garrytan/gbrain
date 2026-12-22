@@ -235,7 +235,7 @@ const storageOf = async (run: Pick<Run, 'deps'>): Promise<string | null> => (awa
 /** Reads a backup back from the storage in use, right before the copies here go. */
 const heldElsewhere = (run: Run): HeldElsewhere => async (state, records) => heldInStorage(await run.target().catch(() => null), state, records);
 const olderVersions = (older: readonly Older[], source: string, written = false): string[] => older.length === 0 ? [] : [
-  written ? 'Only the newest version of each was written. These also have older ones:' : `This ${source} also has older versions of these. After the restore, --write-files gives only the newest of each. To get an older one:`,
+  written ? 'Only the newest version of each was written. These also have older ones. Add your key option to a line, such as --recovery-key-file <file>:' : `This ${source} also has older versions of these. After the restore, --write-files gives only the newest of each. To get an older one, run its line with your key option added, such as --recovery-key-file <file>:`,
   ...older.flatMap(item => item.option === '--previous' ? [`  gbrain custody get ${item.id} --previous --out <new-file>`] : item.version_ids.map(version => `  gbrain custody get ${item.id} --version ${version} --out <new-file>`)),
 ];
 const HOME_COPY = 'A copy of .gbrain alone opens nothing. A copy of your whole home folder also holds the machine key, so it can open the credentials.';
@@ -298,7 +298,8 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
       result: { ok: true, ...scope, ...summary },
       text: [
         `Recovery key: ${summary.recovery_id}, ${summary.confirmed ? 'confirmed' : 'not confirmed'}${summary.recovery_key_on_machine ? ', and a copy is still on this machine' : ''}`, `Machine key: ${summary.machine_key?.id} (${summary.machine_key?.state}) at ${summary.machine_key?.path}`,
-        `Credentials: ${summary.credentials}, not protected: ${summary.unprotected}, not usable: ${summary.invalid}`, `Access for programs: the policy is ${summary.policy_mode}.`, `Last backup: ${summary.last_backup?.at ?? 'none'}`,
+        ...(summary.unverified > 0 ? [`Restored and not in use yet: ${summary.unverified}. gbrain custody list names them.`] : []),
+        `Credentials in use: ${summary.credentials}, not protected: ${summary.unprotected}, not usable: ${summary.invalid}`, `Access for programs: the policy is ${summary.policy_mode}.`, `Last backup: ${summary.last_backup?.at ?? 'none'}`,
         ...(summary.storage_configured ? [] : ['No storage is set up. Use gbrain custody backup --out <file>, then move that file off this machine.']), ...say(summary.notices), 'This covers credentials only. Memory was not checked.',
       ],
     };

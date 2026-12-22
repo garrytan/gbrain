@@ -74,6 +74,15 @@ const named = async (m: Machine, left: Array<{ kind: string; path: string; keep?
 };
 
 describe('an ordinary stop while a readable file is half written', () => {
+  test('a stop that comes when a finished restore has answered already does not turn it into a failure', async () => {
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+      const { m, key, folder, apply } = await ready();
+      const done = run(m, 'none', 'no such step', await apply(), key, { CUSTODY_TEST_AFTER: signal });
+      expect([signal, done.signal, done.status, readdirSync(join(folder, 'files')).length]).toEqual([signal, null, 0, 2]);
+      expect(done.stdout.toString()).toContain('Restored 2 credentials');
+    }
+  }, 60_000);
+
   for (const how of ['SIGINT', 'SIGTERM', 'SIGHUP', 'EIO', 'ENOSPC']) {
     test(`${how} during restore --write-files leaves the encrypted copies only`, async () => {
       for (const which of [1, 2]) {

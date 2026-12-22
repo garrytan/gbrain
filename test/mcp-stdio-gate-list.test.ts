@@ -57,7 +57,7 @@ describe('stdioVisibleTools (B1)', () => {
   test('both gates on: full surfaced set returned without OAuth-only agent ops', async () => {
     const engine = engineWithGates({ 'mcp.publish_skills': 'true', 'mcp.publish_advisor': 'true', 'mcp.publish_memory_settings': 'true', 'mcp.publish_wakeshift': 'true', 'mcp.publish_episodes': 'true' });
     const visible = await stdioVisibleTools(engine, operations);
-    expect(visible.map(op => op.name)).toEqual(operations.filter(op => !op.requiredScopes?.length && !op.cliOnly && op.scope !== 'agent' && op.publishGateKey !== 'mcp.publish_wakeshift' && op.publishGateKey !== 'mcp.publish_episodes').map(op => op.name));
+    expect(visible.map(op => op.name)).toEqual(operations.filter(op => !op.requiredScopes?.length && !op.cliOnly && op.scope !== 'agent' && op.publishGateKey !== 'mcp.publish_wakeshift' && op.publishGateKey !== 'mcp.publish_episodes' && op.publishGateKey !== 'custody.policy').map(op => op.name));
     expect(visible.map(op => op.name)).not.toContain('episode_query');
     expect(visible.map(op => op.name)).not.toContain('submit_agent');
     expect(visible.map(op => op.name)).not.toContain('get_agent_job');

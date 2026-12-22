@@ -8,6 +8,7 @@ import { describeStorage, whereIs, type StoreTarget } from './bundle.ts';
 import type { CustodyDirs } from './change.ts';
 import { isInside, nativePath, resolveReal, type DestinationRules } from './destination.ts';
 import { custodyError, invalid } from './errors.ts';
+import { machineKeyFolder } from './keys.ts';
 import type { ReservedPlaces } from './native.ts';
 import { readState, storeStatus } from './state.ts';
 import type { CustodyState } from './types.ts';
@@ -94,7 +95,7 @@ function knownSettings(why: string): GBrainConfig | null {
 /** Where a file for programs may not be. Unknown settings could name a storage folder, so they stop the check. */
 export function reservedPlaces(dirs: CustodyDirs, state: CustodyState, sources: readonly string[]): ReservedPlaces {
   return {
-    folders: [...managedPaths(dirs.home), ...gbrainFolders(dirs, knownSettings('where a native file may not be')), ...sources].map(resolveReal),
+    folders: [machineKeyFolder(), ...managedPaths(dirs.home), ...gbrainFolders(dirs, knownSettings('where a native file may not be')), ...sources].map(resolveReal),
     files: [state.machine_key.path, ...state.recovery.known_key_files.map(file => file.path)],
   };
 }

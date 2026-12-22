@@ -2688,6 +2688,10 @@
         "scoreSkillPerTask",
         "scoreTrajectory"
       ],
+      "./credentials": [
+        "CredentialError",
+        "openCredentials"
+      ],
       "./embedding": [
         "EMBEDDING_COST_PER_1K_TOKENS",
         "currentEmbeddingPricePerMTok",

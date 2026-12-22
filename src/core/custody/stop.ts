@@ -12,25 +12,28 @@ type Stop = keyof typeof CODES;
 const held = { change: 0, files: 0 };
 let asked: Stop | null = null;
 let finished = false;
+let unwatch: (() => void) | null = null;
 
 export class StoppedError extends Error { constructor() { super('Stopped before the file was in place.'); } }
 
 /** Listens until the returned function is called, which gives the exit code of a stop that came meanwhile, or null. */
 export function watchStops(): () => number | null {
+  unwatch?.();
   asked = null;
   finished = false;
   const onStop = (signal: NodeJS.Signals): void => {
     if (!(signal in CODES) || finished) return;
     if (held.files > 0 || held.change > 0 && !asked) { asked ??= signal as Stop; return; }
     showTyping();
-    release();
+    unwatch?.();
     process.kill(process.pid, signal);
   };
   const onInterrupt = (): void => onStop('SIGINT');
   const unregister = registerSignalOwner('gbrain custody', onStop, ['SIGTERM', 'SIGHUP']);
   process.on('SIGINT', onInterrupt);
-  const release = (): number | null => { process.off('SIGINT', onInterrupt); unregister(); return asked && CODES[asked]; };
-  return release;
+  unwatch = () => { unwatch = null; process.off('SIGINT', onInterrupt); unregister(); };
+  // Once everything is saved, a stop is ignored until the process is gone. Its exit code would say that the command failed.
+  return () => { if (!finished) unwatch?.(); return asked && CODES[asked]; };
 }
 
 export async function holdStops<T>(part: keyof typeof held, work: () => Promise<T>): Promise<T> {
