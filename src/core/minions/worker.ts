@@ -807,7 +807,6 @@ export class MinionWorker extends EventEmitter {
     }
 
     const factsReconcile = startFactsReconcileTimer(this.engine, { queue: this.opts.queue, hasFactsAbsorb: this.handlers.has('facts-absorb'), isRunning: () => this.running && this.configurationError === null && this.gracefulShutdownReason === null, onConfigError: (e) => this.blockForConfiguration(e), onConnError: (e) => this.reconnectAfterConnectionError('factsReconcile', e) });
-
     const runLoop = async () => {
       while (this.running) {
         // Promote delayed jobs
@@ -941,11 +940,8 @@ export class MinionWorker extends EventEmitter {
     try {
       await Promise.race([runLoop(), blocked]);
     } finally {
-      clearInterval(stalledTimer);
-      if (rssTimer) clearInterval(rssTimer);
-      if (healthTimer) clearTimeout(healthTimer); // recursive setTimeout pattern
-      const stopReconcile = factsReconcile?.stop();
-      process.removeListener('SIGTERM', shutdown); process.removeListener('SIGINT', shutdown);
+      clearInterval(stalledTimer); if (rssTimer) clearInterval(rssTimer); if (healthTimer) clearTimeout(healthTimer);
+      const stopReconcile = factsReconcile?.stop(); process.removeListener('SIGTERM', shutdown); process.removeListener('SIGINT', shutdown);
 
       // Graceful shutdown: wait for all in-flight jobs with timeout
       if (this.configurationError) {
