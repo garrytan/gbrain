@@ -47,11 +47,13 @@ const cmp = (a: string, b: string) => {
 const markers = (text: string) => [...text.matchAll(MARKER)].map(m => m[1]!);
 
 export const KINDS = ['breaking', 'action', 'default', 'fix', 'add'] as const;
-export const EXCEPTIONS = ['security', 'data-loss', 'revert'] as const;
+export const EXCEPTIONS = ['security', 'data-loss', 'revert', 'owner-approved'] as const;
+/** The rows the repository owner approved to break something with no 14-day notice, one id each. Adding one needs a new approval from the owner. */
+export const OWNER_APPROVED_ROWS: readonly string[] = ['rust_engine_retired_gbra1976'];
 const FRONT_KEYS = ['kind', 'exception', 'deprecation'];
 
-/** A notice fragment: optional front matter (kind, exception, deprecation), then the notice text. */
-export function parseNoticeFragment(raw: string): { front: Record<string, string>; body: string; problems: string[] } {
+/** A notice fragment: optional front matter (kind, exception, deprecation), then the notice text. `id` is its file name without .md. */
+export function parseNoticeFragment(raw: string, id?: string): { front: Record<string, string>; body: string; problems: string[] } {
   const m = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(raw);
   const front: Record<string, string> = {};
   const problems: string[] = [];
@@ -64,6 +66,7 @@ export function parseNoticeFragment(raw: string): { front: Record<string, string
   if (front.exception !== undefined && !(EXCEPTIONS as readonly string[]).includes(front.exception)) problems.push(`exception: ${front.exception} is not one of ${EXCEPTIONS.join(', ')}`);
   if (front.exception !== undefined && front.kind !== 'breaking') problems.push('exception: applies only to kind: breaking');
   if (front.exception === 'revert' && !/#\d+/.test(m ? raw.slice(m[0].length) : raw)) problems.push('exception: revert needs the notice text to name the pull request it reverts (#<number>)');
+  if (front.exception === 'owner-approved' && !OWNER_APPROVED_ROWS.includes(id ?? '')) problems.push(`exception: owner-approved covers only ${OWNER_APPROVED_ROWS.join(', ')}; any other row needs a deprecation: <id> whose remove_after has passed`);
   if (front.deprecation !== undefined && !ID.test(front.deprecation)) problems.push(`deprecation: ${front.deprecation} is not a deprecations.d id`);
   return { front, body: m ? raw.slice(m[0].length) : raw, problems };
 }
@@ -128,7 +131,7 @@ export function build(root: string): Built {
   for (const f of files) {
     const id = f.replace(/\.md$/, '');
     if (!f.endsWith('.md') || !ID.test(id)) { problems.push(`${FRAGMENT_DIR}/${f}: a fragment is named <id>.md, the id lowercase letters, digits and _, starting with a letter (3-96 characters)`); continue; }
-    const parsed = parseNoticeFragment(read(root, join(FRAGMENT_DIR, f)));
+    const parsed = parseNoticeFragment(read(root, join(FRAGMENT_DIR, f)), id);
     for (const problem of parsed.problems) problems.push(`${FRAGMENT_DIR}/${f}: ${problem}`);
     const text = parsed.body.trim().replace(/\s*\n\s*/g, ' ');
     if (!text) problems.push(`${FRAGMENT_DIR}/${f} is empty`);
