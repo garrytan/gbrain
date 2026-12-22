@@ -265,7 +265,7 @@ export async function redirectManagedPhantom(engine: BrainEngine, page: Page, ca
   const current = await engine.readPageSnapshot(page.slug, { sourceId });
   if (current?.page.id === page.id) {
     if (current.revision !== phantom.revision) return drift('phantom page edited after its merge; delete deferred to the next run');
-    if (await phantomHasResidue(engine, current.page, canonical)) return drift('phantom page gained unmoved data after its merge; delete deferred to the next run');
+    if (await phantomHasResidue(engine, current.page)) return drift('phantom page gained unmoved data after its merge; delete deferred to the next run');
     const deleteIntent = {
       kind: 'managed_maintenance_phantom_delete',
       expected_revision: phantom.revision,

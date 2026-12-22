@@ -438,6 +438,15 @@ export async function recordPhantomRedirectTombstone(
   await exec.executeRaw(RECORD_PHANTOM_REDIRECT_TOMBSTONE_SQL, [pageId, sourceId, slug]);
 }
 
+export async function preservePhantomTombstoneForCompactedReceipt(
+  exec: Raw,
+  receipt: { state: string; intent: unknown; page_id: number | null; source_id: string; slug: string },
+): Promise<void> {
+  if (receipt.state === 'committed' && (receipt.intent as Record<string, unknown> | null)?.kind === 'managed_maintenance_phantom_delete' && receipt.page_id != null) {
+    await recordPhantomRedirectTombstone(exec, Number(receipt.page_id), receipt.source_id, receipt.slug);
+  }
+}
+
 /**
  * Snapshot durable phantom-redirect tombstone markers before deleting slug_aliases
  * pointing at canonicalSlugs (canonical purge or repair aliases) so surviving
