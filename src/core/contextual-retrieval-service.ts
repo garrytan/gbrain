@@ -698,6 +698,8 @@ async function reembedSegmentedPage(args: ReembedPageArgs, initial: Page, sendin
       embedded += installed;
       if (built.fallback) segmentFallback ??= built.fallback;
       anchors.push({ ...anchor, tier: built.tier });
+      // Recorded at once: whatever stops the segment after this, the next run does not pay for the window again.
+      if (built.tier === 'title') await derivation(segment, 'partial', anchors, { reason: 'interrupted', fallback_kind: segmentFallback });
     }
     await derivation(segment, 'done', anchors, segmentFallback || unpricedModel
       ? { ...(unpricedModel ? { kind: 'unpriced_model', pipeline: 'synopsis', model: unpricedModel } : {}), ...(segmentFallback ? { fallback_kind: segmentFallback } : {}) } : null);

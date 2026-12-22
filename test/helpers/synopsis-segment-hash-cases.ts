@@ -67,12 +67,14 @@ export function defineSynopsisSegmentHashCases(opts: { getBrain: () => AppendBra
   let segmentReads = 0;
   let refuse: ((args: GeneratePerChunkSynopsisArgs) => boolean) | null = null;
   let malformed: ((args: GeneratePerChunkSynopsisArgs) => boolean) | null = null;
+  let limited: ((args: GeneratePerChunkSynopsisArgs) => boolean) | null = null;
   let onSynopsis: ((args: GeneratePerChunkSynopsisArgs) => Promise<void>) | null = null;
   const generateSynopsis = async (args: GeneratePerChunkSynopsisArgs): Promise<GeneratePerChunkSynopsisResult> => {
     calls.push(args);
     await onSynopsis?.(args);
     if (refuse?.(args)) return { kind: 'refusal', detail: 'fixture refusal' };
     if (malformed?.(args)) return { kind: 'malformed', detail: 'fixture malformed' };
+    if (limited?.(args)) return { kind: 'rate_limit', detail: 'fixture rate limit' };
     return { kind: 'success', synopsis: `Synopsis of chunk ${args.chunkIndex}.` };
   };
   const counting = (engine: BrainEngine): BrainEngine => new Proxy(engine, {
@@ -301,6 +303,32 @@ export function defineSynopsisSegmentHashCases(opts: { getBrain: () => AppendBra
       expect(calls.map(c => c.chunkIndex).sort((x, y) => x - y)).toEqual(second!);
     } finally {
       refuse = malformed = onSynopsis = null;
+    }
+  }, 300_000);
+
+  test('#13113: a repair a temporary provider failure stops part-way keeps the window the model refused, so the retry pays only for the windows it never settled', async () => {
+    const brain = opts.getBrain();
+    await roomyCap();
+    const slug = 'notes/synopsis-retried';
+    await brain.seed(slug, page(days(1_300_000).body));
+    const { id } = await pageRow(slug);
+    const all = await chunks(slug);
+    const lead = await segmentSynopsisLead(brain.engine, { id, slug, source_id: 'default' });
+    const [first, second] = segmentSynopsisWindows(all.filter(c => c.occurrence_id === all[0]!.occurrence_id), lead).map(w => w.chunks.map(c => c.chunk_index));
+    refuse = args => args.chunkIndex === first![0];
+    malformed = args => args.chunkIndex === second![0];
+    try {
+      await run(slug);
+      await brain.engine.executeRaw(`UPDATE page_segment_derivations SET pipeline_version = 1 WHERE page_id = $1 AND pipeline = 'synopsis'`, [id]);
+      malformed = null;
+      limited = args => args.chunkIndex === second![0];
+      expect(await run(slug)).toMatchObject({ kind: 'transient_error', cause: 'rate_limit' });
+      limited = null;
+      reset();
+      expect(await run(slug)).toMatchObject({ kind: 'page_fallback', fallback_kind: 'refusal', chunks_embedded: second!.length });
+      expect(calls.map(c => c.chunkIndex).sort((x, y) => x - y)).toEqual(second!);
+    } finally {
+      refuse = malformed = limited = null;
     }
   }, 300_000);
 
