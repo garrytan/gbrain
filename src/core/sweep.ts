@@ -741,6 +741,16 @@ async function writeCorpusSkipSidecar(full: string, skipped: string): Promise<vo
   await writeFile(full + CORPUS_INGESTED_SUFFIX, JSON.stringify({ ingested_at: new Date().toISOString(), skipped }) + '\n');
 }
 
+/** `files` by the time they were last written, the oldest first. What `mayLook` leaves no time to look at comes last. */
+async function longestWaitingFirst<F extends { base: string; name: string }>(files: readonly F[], mayLook: () => boolean): Promise<F[]> {
+  const age = new Map<F, number>();
+  for (let i = 0; i < files.length && mayLook(); i += 64) {
+    await Promise.all(files.slice(i, i + 64).map(async file => { age.set(file, (await stat(join(file.base, file.name)).catch(() => null))?.mtimeMs ?? Infinity); }));
+  }
+  const since = (file: F) => age.get(file) ?? Infinity;
+  return [...files].sort((x, y) => since(x) < since(y) ? -1 : since(x) > since(y) ? 1 : 0);
+}
+
 async function runCorpusIngestPass(
   engine: BrainEngine,
   ctx: PassCtx & FreshBudget & {
@@ -754,7 +764,7 @@ async function runCorpusIngestPass(
 
   // #13376: the setting's folder and the one the session hooks write to. #6268: a source-stamped capture lives in the
   // spool subdirectory of either; a top-level file is the legacy, unstamped corpus.
-  const { corpusScans, longestWaitingFirst, sessionCorpusDirs } = await import('./context/session-corpus-dirs.ts');
+  const { corpusScans, sessionCorpusDirs } = await import('./context/session-corpus-dirs.ts');
   const { parseWbFileName, selfCaptureSidecarJson, corpusFileSessionId, corpusFileCompletion, corpusFileFinished, CORPUS_WINDOW_FAILURE_CAP } = await import('./context/corpus-segments.ts');
   const { extractableCorpusText } = await import('./context/ambient-recall-strip.ts');
   const { corpusHoldProbe, resolveCorpusFileSource } = await import('./context/corpus-source.ts');

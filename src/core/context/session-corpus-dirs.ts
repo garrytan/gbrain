@@ -9,7 +9,6 @@
  * `config.json`, the hooks and the default folder belong to the host brain. A mounted brain, or another database named
  * by a URL in the environment, learns only from the folder its own database names.
  */
-import { stat } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { loadConfig, loadConfigWithEngine, type GBrainConfig } from '../config.ts';
@@ -66,16 +65,6 @@ export function transcriptIsOutsideBrain(engine: BrainEngine, filePath: string, 
     const inside = dir ? relative(resolve(dir), resolve(filePath)) : '';
     return inside !== '' && !relativeEscapesRoot(inside);
   });
-}
-
-/** `files` by the time they were last written, the oldest first. What `mayLook` leaves no time to look at comes last. */
-export async function longestWaitingFirst<F extends { base: string; name: string }>(files: readonly F[], mayLook: () => boolean): Promise<F[]> {
-  const age = new Map<F, number>();
-  for (let i = 0; i < files.length && mayLook(); i += 64) {
-    await Promise.all(files.slice(i, i + 64).map(async file => { age.set(file, (await stat(join(file.base, file.name)).catch(() => null))?.mtimeMs ?? Infinity); }));
-  }
-  const since = (file: F) => age.get(file) ?? Infinity;
-  return [...files].sort((x, y) => since(x) < since(y) ? -1 : since(x) > since(y) ? 1 : 0);
 }
 
 export interface CorpusScan {
