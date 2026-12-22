@@ -8,5 +8,5 @@ important: data-loss
 - The check runs again just before the write commits, so a grade saved while the change was being prepared also stops it.
 - An owner who confirms a request to remove a take with `gbrain trust confirm` can still remove it.
 - `takes_resolve` on such a take now says it already has a grade, instead of failing with `storage_error`.
-- Changing or adding another take on the page no longer copies an edited row over a graded take. Before, the old grade ended up on the new claim. If the page row for a graded take says something else and the write would also tidy that row, the write is refused and says how to put the graded text back.
+- Changing or adding another take on the page no longer copies an edited row over a graded take. Before, the old grade ended up on the new claim. If the page row for a graded take says something else and the write would also tidy the takes table, the write is refused and says how to put the graded text back.
 - A grade saved a moment after you resolved a take no longer replaces your answer. It's refused because the take already has a grade.
