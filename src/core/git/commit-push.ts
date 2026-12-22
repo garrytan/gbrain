@@ -818,16 +818,17 @@ export function settlePending(root: string): void {
  * commit, or null when the paths had no change. A named path git left out fails
  * `commit_paths_skipped` after the rest is committed (GST-2116).
  */
-export function commitPathsLocked(repo: string, rel: string[], message: string, opts: { lockWaitMs: number; beforeCommit?: () => void }): string | null {
+export function commitPathsLocked(repo: string, rel: string[], message: string, opts: { lockWaitMs: number; beforeCommit?: () => void; notePendingOnError?: boolean }): string | null {
   const root = checkoutRoot(repo);
   assertManagedFilesystemWrite(root);
   assertNoOperationInProgress(root);
   const paths = scopePaths(root, rel, root);
   const own = relative(realpathSync(root), realpathSync(repo)).split('\\').join('/');
   const roots = [relativeEscapesRoot(own) ? '' : own];
+  const recordPending = opts.notePendingOnError !== false;
   let lock: CommitLock;
   try { lock = acquireCommitLock(root, opts.lockWaitMs); } catch (e) {
-    if (PENDING_NOTED.has((e as { code?: string }).code ?? '')) notePending(root, paths);
+    if (recordPending && PENDING_NOTED.has((e as { code?: string }).code ?? '')) notePending(root, paths);
     throw e;
   }
   try { opts.beforeCommit?.();
@@ -842,7 +843,7 @@ export function commitPathsLocked(repo: string, rel: string[], message: string, 
     }
     // GST-2118: a file git left out stays in the ledger, so doctor dirty_age reports it and --pending retries it loudly.
     const ownSkipped = commit.skipped.filter(s => paths.includes(s.path));
-    if (ownSkipped.length) notePending(root, ownSkipped.map(s => s.path));
+    if (recordPending && ownSkipped.length) notePending(root, ownSkipped.map(s => s.path));
     settlePending(root);
     if (ownSkipped.length) {
       const branch = git(root, ['symbolic-ref', '--quiet', '--short', 'HEAD']).stdout.trim();
@@ -850,7 +851,7 @@ export function commitPathsLocked(repo: string, rel: string[], message: string, 
     }
     return commit.sha;
   } catch (e) {
-    if (PENDING_NOTED.has((e as { code?: string }).code ?? '')) notePending(root, paths);
+    if (recordPending && PENDING_NOTED.has((e as { code?: string }).code ?? '')) notePending(root, paths);
     throw e;
   } finally {
     lock.release();

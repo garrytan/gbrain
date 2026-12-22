@@ -219,7 +219,7 @@ function registerSuite(backend: TestBackend) {
       expect(commitCount()).toBe(commitsBefore);
     });
 
-    test('Row 2: upstream meeting correction refuses to overwrite uncommitted notes, holds after 3 runs, and recovers after discard', async () => {
+    test('Row 2: upstream meeting correction refuses to overwrite uncommitted notes, holds after 3 runs, and recovers via retry-held or discard', async () => {
       const meetings: FakeMeeting[] = [
         { id: 'mtg-r2', title: 'Roadmap review', at: NOW - DAY, overview: 'Launch stays in July.' },
       ];
@@ -262,6 +262,16 @@ function registerSuite(backend: TestBackend) {
       expect(recovered.failedFiles ?? 0).toBe(0);
       expect(readFileSync(fullPath, 'utf8')).toContain('Launch moved to August.');
       expect(git('log', '-p', '--', fullPath)).toContain('quarterly numbers before Friday');
+
+      // Discard recovery path: uncommitted edit followed by git checkout -- allows normal sync to update.
+      appendFileSync(fullPath, '\n## Discardable note\n\nTemp draft.\n');
+      meetings[0]!.overview = 'Launch moved to September.';
+      expect((await sync(NOW + 5 * 3_600_000)).failedFiles).toBe(1);
+      git('checkout', '--', fullPath);
+      const afterDiscard = await sync(NOW + 6 * 3_600_000);
+      expect(afterDiscard.modified).toBe(1);
+      expect(afterDiscard.failedFiles ?? 0).toBe(0);
+      expect(readFileSync(fullPath, 'utf8')).toContain('Launch moved to September.');
     });
 
     async function captureStderr<T>(fn: () => Promise<T>): Promise<{ result: T; stderr: string }> {
@@ -528,34 +538,62 @@ function registerSuite(backend: TestBackend) {
       expect(privStderr).toContain('became private and was removed from the checkout');
     });
 
-    test('Adversarial: commit hook failure rolls back connector render so a later upstream change recovers cleanly', async () => {
+    test('Adversarial: commit hook failure rolls back render without pending-ledger sweep and delete still retires facts', async () => {
       const meetings: FakeMeeting[] = [
-        { id: 'mtg-hook', title: 'Hook recovery', at: NOW - DAY, overview: 'Version one.' },
+        { id: 'mtg-hook-a', title: 'Hook alpha', at: NOW - DAY, overview: 'Alpha v1.' },
+        { id: 'mtg-hook-b', title: 'Hook beta', at: NOW - DAY + 60_000, overview: 'Beta v1.' },
       ];
-      const { sync, pageFile } = await createMeetingsSource('m-adv-hook', meetings);
-      await sync(NOW);
-      const { fullPath } = await pageFile();
+      const { dir, sync } = await createMeetingsSource('m-adv-hook', meetings);
+      expect((await sync(NOW)).added).toBe(2);
+      const rows = await engine.executeRaw<{ slug: string; source_path: string }>(
+        'SELECT slug, source_path FROM pages WHERE source_id=$1 ORDER BY slug',
+        ['m-adv-hook'],
+      );
+      const rowA = rows.find((r) => r.source_path.includes('alpha'))!;
+      const pathA = join(dir, rowA.source_path);
+      const newMeeting: FakeMeeting = { id: 'mtg-hook-c', title: 'Hook gamma', at: NOW - DAY + 120_000, overview: 'Gamma v1.' };
+      const pathC = join(dir, meetingPagePath({ id: newMeeting.id, title: newMeeting.title, startedAt: new Date(newMeeting.at).toISOString() }));
 
       const hookPath = join(repo, '.git', 'hooks', 'pre-commit');
       writeFileSync(hookPath, '#!/bin/sh\nexit 1\n');
       chmodSync(hookPath, 0o755);
       try {
-        meetings[0]!.overview = 'Version two rejected by hook.';
+        meetings[0]!.overview = 'Alpha v2 rejected by hook.';
+        meetings.push(newMeeting);
         const failed = await sync(NOW + 3_600_000);
         expect(failed.status).toBe('partial');
-        expect(failed.failedFiles).toBe(1);
-        expect(readFileSync(fullPath, 'utf8')).toContain('Version one.');
-        expect(git('status', '--porcelain', '--', fullPath).trim()).toBe('');
+        expect(failed.failedFiles).toBe(2);
+        // Existing file rolled back cleanly, new file removed cleanly.
+        expect(readFileSync(pathA, 'utf8')).toContain('Alpha v1.');
+        expect(existsSync(pathC)).toBe(false);
+        expect(git('status', '--porcelain', '--', pathA).trim()).toBe('');
       } finally {
         rmSync(hookPath, { force: true });
       }
 
-      meetings[0]!.overview = 'Version three after hook removed.';
-      const recovered = await sync(NOW + 2 * 3_600_000);
-      expect(recovered.status).toBe('synced');
-      expect(recovered.modified).toBe(1);
-      expect(recovered.failedFiles ?? 0).toBe(0);
-      expect(readFileSync(fullPath, 'utf8')).toContain('Version three after hook removed.');
+      // User adds uncommitted notes to Alpha; committing Gamma in the same source MUST NOT sweep Alpha's uncommitted notes via pending ledger!
+      appendFileSync(pathA, LOCAL_NOTE);
+      meetings[0]!.overview = 'Alpha v3 blocked by local note.';
+      meetings[2]!.overview = 'Gamma v2 lands cleanly.';
+      const after = await sync(NOW + 2 * 3_600_000);
+      expect(after.status).toBe('partial');
+      expect(after.failedFiles).toBe(1);
+      expect(after.added).toBe(1);
+      expect(readFileSync(pathA, 'utf8')).toContain('quarterly numbers before Friday');
+      expect(git('log', '-p', '--', pathA)).not.toContain('quarterly numbers before Friday');
+
+      // Upstream delete when Git commit fails still retires facts from the deleted meeting.
+      const rowB = rows.find((r) => r.source_path.includes('beta'))!;
+      await seedFact('m-adv-hook', rowB.slug, 'Beta milestone fact');
+      writeFileSync(hookPath, '#!/bin/sh\nexit 1\n');
+      chmodSync(hookPath, 0o755);
+      try {
+        meetings.splice(1, 1);
+        await sync(NOW + 3 * 3_600_000);
+        expect(await activeFacts('m-adv-hook')).toEqual([]);
+      } finally {
+        rmSync(hookPath, { force: true });
+      }
     });
 
     if (backend === 'pglite') {

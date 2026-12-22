@@ -477,48 +477,54 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
       if (!root || !ctx.dir) throw connectorBindingMissing(ctx.label, sourceId);
       const filePath = join(ctx.dir, relPath);
       if (!isWriteTargetContained(filePath, ctx.dir)) throw new OperationError('invalid_params', `${relPath} resolves outside the source directory.`, 'This is a gbrain defect; report it.');
-      if (!isPrivate && existsSync(filePath) && await isIncomingUnchanged(engine, sourceId, existing, markdown, relPath)) return 'unchanged';
-      const { commitPathsLocked } = await import('../git/commit-push.ts');
-      if (isPrivate) {
-        if (existsSync(filePath)) {
-          const { git } = await import('../git/git-run.ts');
-          const relCheckout = checkoutPath(root, ctx.dir, relPath);
-          if (!isCommittedBlob(git, root, relCheckout)) {
-            process.stderr.write(`[${ctx.tag}] ${sourceId}: ${relPath} became private and was removed from the checkout (it had uncommitted local edits)\n`);
+      const skipGitWrite = !isPrivate && existsSync(filePath) && await isIncomingUnchanged(engine, sourceId, existing, markdown, relPath);
+      if (!skipGitWrite) {
+        const { commitPathsLocked } = await import('../git/commit-push.ts');
+        const relCheckout = checkoutPath(root, ctx.dir, relPath);
+        if (isPrivate) {
+          if (existsSync(filePath)) {
+            const { git } = await import('../git/git-run.ts');
+            if (!isCommittedBlob(git, root, relCheckout)) {
+              process.stderr.write(`[${ctx.tag}] ${sourceId}: ${relPath} became private and was removed from the checkout (it had uncommitted local edits)\n`);
+            }
+            rmSync(filePath);
+            commitPathsLocked(ctx.dir, [relCheckout], page.privateMessage, { lockWaitMs: 30_000 });
           }
-          rmSync(filePath);
-          commitPathsLocked(ctx.dir, [relCheckout], page.privateMessage, { lockWaitMs: 30_000 });
-        }
-      } else {
-        const disk = readWorkingFile(filePath);
-        if (disk) await assertNoUncommittedLocalEdit(ctx, root, relPath, disk, markdown, existing);
-        const expectedFileSha = disk?.sha ?? null;
-        const writtenSha = createHash('sha256').update(markdown, 'utf8').digest('hex');
-        let wrote = false;
-        try {
-          commitPathsLocked(ctx.dir, [checkoutPath(root, ctx.dir, relPath)], page.commitMessage, {
-            lockWaitMs: 30_000,
-            beforeCommit: () => {
-              if (sha256FileIfExists(filePath) !== expectedFileSha) {
-                throw new OperationError(
-                  'revision_conflict',
-                  `Working-tree file ${relPath} changed before sync could commit.`,
-                  `Commit or discard local changes to ${relPath} and re-run gbrain sync --source ${sourceId}.`,
-                );
-              }
-              mkdirSync(join(filePath, '..'), { recursive: true, mode: 0o700 });
-              atomicWriteFileSync(filePath, markdown, { mode: 0o600 });
-              wrote = true;
-            },
-          });
-        } catch (error) {
-          if (wrote && sha256FileIfExists(filePath) === writtenSha) {
-            try {
-              if (disk) atomicWriteFileSync(filePath, disk.text, { mode: 0o600 });
-              else rmSync(filePath, { force: true });
-            } catch { /* keep the original commit error */ }
+        } else {
+          const disk = readWorkingFile(filePath);
+          if (disk) await assertNoUncommittedLocalEdit(ctx, root, relPath, disk, markdown, existing);
+          const expectedFileSha = disk?.sha ?? null;
+          const writtenSha = createHash('sha256').update(markdown, 'utf8').digest('hex');
+          let wrote = false;
+          try {
+            commitPathsLocked(ctx.dir, [relCheckout], page.commitMessage, {
+              lockWaitMs: 30_000,
+              notePendingOnError: false,
+              beforeCommit: () => {
+                if (sha256FileIfExists(filePath) !== expectedFileSha) {
+                  throw new OperationError(
+                    'revision_conflict',
+                    `Working-tree file ${relPath} changed before sync could commit.`,
+                    `Commit or discard local changes to ${relPath} and re-run gbrain sync --source ${sourceId}.`,
+                  );
+                }
+                mkdirSync(join(filePath, '..'), { recursive: true, mode: 0o700 });
+                atomicWriteFileSync(filePath, markdown, { mode: 0o600 });
+                wrote = true;
+              },
+            });
+          } catch (error) {
+            if (wrote && sha256FileIfExists(filePath) === writtenSha) {
+              try {
+                const { git } = await import('../git/git-run.ts');
+                if (!isCommittedBlob(git, root, relCheckout)) {
+                  if (disk) atomicWriteFileSync(filePath, disk.text, { mode: 0o600 });
+                  else rmSync(filePath, { force: true });
+                }
+              } catch { /* keep the original commit error */ }
+            }
+            throw error;
           }
-          throw error;
         }
       }
     }
@@ -650,57 +656,48 @@ export async function flushStagedConnectorGit(
 export async function deleteConnectorPage(ctx: ConnectorPublishCtx, relPath: string, commitMessage: string, retireReason: string, opts: { soft?: boolean } = {}): Promise<void> {
   const { engine, sourceId, managed, summary } = ctx;
   const slug = slugifyPath(relPath);
-  let keepUncommittedFile = false;
-  let unmanagedDelete: { root: string; filePath: string; expectedFileSha: string } | null = null;
-  if (!managed && ctx.record === 'git') {
+  const retired = await retireFactsFromPage(engine, { sourceId, slug, reason: retireReason, managed: !!managed });
+  summary.factsRetired += retired.retired;
+  if (managed) {
+    if (await managed.delete(slug, relPath)) summary.deleted++;
+    return;
+  }
+  if (ctx.record === 'git') {
     if (!ctx.dir) throw connectorBindingMissing(ctx.label, sourceId);
     const root = await gitCheckoutOf(ctx.dir);
     if (!root) throw connectorBindingMissing(ctx.label, sourceId);
     const filePath = join(ctx.dir, relPath);
+    let keepUncommittedFile = false;
     if (isWriteTargetContained(filePath, ctx.dir)) {
       const disk = readWorkingFile(filePath);
       if (disk) {
         const existing = await engine.getPage(slug, { sourceId });
         try {
           await assertNoUncommittedLocalEdit(ctx, root, relPath, disk, null, existing);
-          unmanagedDelete = { root, filePath, expectedFileSha: disk.sha };
+          const { commitPathsLocked } = await import('../git/commit-push.ts');
+          commitPathsLocked(ctx.dir, [checkoutPath(root, ctx.dir, relPath)], commitMessage, {
+            lockWaitMs: 30_000,
+            notePendingOnError: false,
+            beforeCommit: () => {
+              if (sha256FileIfExists(filePath) !== disk.sha) {
+                throw new OperationError(
+                  'revision_conflict',
+                  `Working-tree file ${relPath} changed before removal could commit.`,
+                  `Commit or discard local changes to ${relPath} and re-run gbrain sync --source ${sourceId}.`,
+                );
+              }
+              rmSync(filePath);
+            },
+          });
         } catch (error) {
           if (!(error instanceof OperationError) || error.code !== 'revision_conflict') throw error;
           keepUncommittedFile = true;
         }
       }
     }
-  }
-  if (unmanagedDelete) {
-    const { root, filePath, expectedFileSha } = unmanagedDelete;
-    const { commitPathsLocked } = await import('../git/commit-push.ts');
-    try {
-      commitPathsLocked(ctx.dir!, [checkoutPath(root, ctx.dir!, relPath)], commitMessage, {
-        lockWaitMs: 30_000,
-        beforeCommit: () => {
-          if (sha256FileIfExists(filePath) !== expectedFileSha) {
-            throw new OperationError(
-              'revision_conflict',
-              `Working-tree file ${relPath} changed before removal could commit.`,
-              `Commit or discard local changes to ${relPath} and re-run gbrain sync --source ${sourceId}.`,
-            );
-          }
-          rmSync(filePath);
-        },
-      });
-    } catch (error) {
-      if (!(error instanceof OperationError) || error.code !== 'revision_conflict') throw error;
-      keepUncommittedFile = true;
+    if (keepUncommittedFile) {
+      process.stderr.write(`[${ctx.tag}] ${sourceId}: ${relPath} was removed upstream; its page and facts were removed from the brain, while the file was kept because it has uncommitted local edits\n`);
     }
-  }
-  if (keepUncommittedFile) {
-    process.stderr.write(`[${ctx.tag}] ${sourceId}: ${relPath} was removed upstream; its page and facts were removed from the brain, while the file was kept because it has uncommitted local edits\n`);
-  }
-  const retired = await retireFactsFromPage(engine, { sourceId, slug, reason: retireReason, managed: !!managed });
-  summary.factsRetired += retired.retired;
-  if (managed) {
-    if (await managed.delete(slug, relPath)) summary.deleted++;
-    return;
   }
   const rows = await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [sourceId, slug]);
   if (rows.length) {

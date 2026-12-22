@@ -93,7 +93,8 @@ never re-inferred later.
 On an unmanaged Git-recorded source, a page file with uncommitted local edits
 is not silently overwritten or deleted (except when a public channel or meeting
 becomes private, which removes the checkout file with a warning so private
-content does not remain in Git). When nothing changed upstream, sync leaves the
+content does not remain in the current checkout; earlier committed versions
+remain in Git history). When nothing changed upstream, sync leaves the
 file as-is (`up_to_date`). When an item changes upstream while its file has
 uncommitted local edits, that item fails with `revision_conflict` (held after
 three runs and listed in `gbrain sources status`); commit or discard the local
