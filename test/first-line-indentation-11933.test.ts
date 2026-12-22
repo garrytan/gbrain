@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import fc from 'fast-check';
+import { runEmbedCore } from '../src/commands/embed.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { configureGateway, resetGateway, __setEmbedTransportForTests } from '../src/core/ai/gateway.ts';
 import { importFromContent } from '../src/core/import-file.ts';
@@ -175,4 +176,20 @@ describe('importing an unchanged file over a page stored without its indentation
     expect((await stored(engine, 'notes/import')).body.startsWith(CODE)).toBe(true);
     expect((await importFromContent(engine, 'notes/import', content)).status).toBe('skipped');
   }, 60_000);
+
+  test('embeds nothing again for a large page stored in segments', async () => {
+    await engine.setConfig('pages.segmented_storage', 'on');
+    const sections = Array.from({ length: 320 }, (_, i) => `## Part ${i}\n\n${words(`p${i}w`)}`).join('\n\n');
+    const save = async (body: string) => {
+      expect((await importFromContent(engine, 'notes/large', doc(body, '', 'Large'), { noEmbed: true })).status).toBe('imported');
+      await runEmbedCore(engine, { stale: true, quiet: true });
+      return (await engine.executeRaw<{ body_storage: string; bytes: number }>("SELECT body_storage, body_bytes::int AS bytes FROM pages WHERE slug='notes/large'"))[0]!;
+    };
+    const old = await save(`${CODE.trim()}\n\n${sections}`);
+    expect(old.body_storage).toBe('segmented');
+    expect(embedded.length).toBeGreaterThan(300);
+    embedded = [];
+    expect(await save(`${CODE}\n\n${sections}`)).toEqual({ body_storage: 'segmented', bytes: old.bytes + 4 });
+    expect(embedded).toEqual([]);
+  }, 120_000);
 });
