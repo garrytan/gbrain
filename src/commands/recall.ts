@@ -85,6 +85,8 @@ export interface ParsedFlags {
   sessionId: string | null;
   grep: string | null;
   today: boolean;
+  /** True when --today synthesized `since`, false when an explicit --since was passed. */
+  todayImplicitSince?: boolean;
   supersessions: boolean;
   includeExpired: boolean;
   asContext: boolean;
@@ -257,10 +259,15 @@ export function parseFlags(args: string[]): ParsedFlags {
   out.budgetTokens = (out.budgetPolicy === 'query_first' && out.query?.trim()
     ? Number(rawBudget)
     : parseInt(rawBudget ?? '', 10)) || null;
-  if (out.today && !out.since) {
-    const start = new Date();
-    start.setHours(0, 0, 0, 0);
-    out.since = start;
+  if (out.today) {
+    if (!out.since) {
+      const start = new Date();
+      start.setHours(0, 0, 0, 0);
+      out.since = start;
+      out.todayImplicitSince = true;
+    } else {
+      out.todayImplicitSince = false;
+    }
   }
   return out;
 }
@@ -498,6 +505,20 @@ export type RecallVerbResult = {
  * prints facts + search results with the budget footer. `--json` prints the
  * raw envelope.
  */
+function recallTodayDate(flags: ParsedFlags, resolvedSince: Date | null): Date | null {
+  if (!flags.today || flags.sinceLastRun || flags.supersessions || !resolvedSince || flags.todayImplicitSince === false) return null;
+  const day = new Date(Date.UTC(resolvedSince.getFullYear(), resolvedSince.getMonth(), resolvedSince.getDate()));
+  return day < resolvedSince ? day : null;
+}
+
+function keepTodayRow(row: { valid_from?: Date | string | null; created_at?: Date | string | null }, todayDate: Date, resolvedSince: Date): boolean {
+  const vf = row.valid_from == null ? null : (row.valid_from instanceof Date ? row.valid_from.getTime() : Date.parse(row.valid_from));
+  if (vf !== null && Number.isFinite(vf) && vf === todayDate.getTime()) return true;
+  const ca = row.created_at == null ? NaN : (row.created_at instanceof Date ? row.created_at.getTime() : Date.parse(row.created_at));
+  const ts = vf !== null && Number.isFinite(vf) ? vf : ca;
+  return Number.isFinite(ts) && ts >= resolvedSince.getTime();
+}
+
 async function recallVerbResult(engine: BrainEngine, flags: ParsedFlags, sourceId?: string, routing: RecallRouting = callerRouting()): Promise<RecallVerbResult> {
   const { operationsByName } = await import('../core/operations.ts');
   const { degradedStampFor } = await import('../core/degraded-stamp.ts');
@@ -544,16 +565,18 @@ async function recallVerbResult(engine: BrainEngine, flags: ParsedFlags, sourceI
     ...(localFederated ? { localFederatedSourceIds: localFederated } : {}),
   };
   const oneShot = flags.budgetPolicy !== null || flags.question !== null;
+  const verbTodayDate = recallTodayDate(flags, flags.since);
+  const verbReadSince = verbTodayDate ?? flags.since;
   const params = {
     ...(flags.entity ? { entity: flags.entity } : {}),
     ...(flags.question !== null ? { question: flags.question } : {}),
     ...(flags.query ? { query: flags.query } : {}),
     ...(flags.budgetTokens ? { budget_tokens: flags.budgetTokens } : {}),
-    ...(flags.since ? { since: flags.since.toISOString() } : {}),
-    ...(flags.since && (flags.today || flags.sinceLastRun) ? { include_undated: true } : {}),
+    ...(verbReadSince ? { since: verbReadSince.toISOString() } : {}),
+    ...(verbReadSince && (flags.today || flags.sinceLastRun) ? { include_undated: true } : {}),
     ...(flags.grep ? { grep: flags.grep } : {}),
     include_expired: flags.includeExpired,
-    limit: flags.limit,
+    limit: verbTodayDate ? Math.max(flags.limit, MAX_SEARCH_LIMIT) : flags.limit,
     ...(oneShot || thinClient ? {
       ...(flags.budgetPolicy !== null ? { budget_policy: flags.budgetPolicy } : {}),
       ...(pinnedByCaller && effectiveSourceId !== undefined ? { source_id: effectiveSourceId } : {}),
@@ -562,7 +585,24 @@ async function recallVerbResult(engine: BrainEngine, flags: ParsedFlags, sourceI
       ...(flags.pending ? { include_pending: true } : {}),
     } : {}),
   };
-  const stamped = (result: RecallVerbResult, stamp: RecallVerbResult['degraded'] | null): RecallVerbResult => (stamp ? { ...result, degraded: stamp } : result);
+  const stamped = (result: RecallVerbResult, stamp: RecallVerbResult['degraded'] | null): RecallVerbResult => {
+    let out = result;
+    if (verbTodayDate && flags.since && Array.isArray(result.facts)) {
+      const filtered = result.facts.filter(f => keepTodayRow(f as { valid_from?: string | null; created_at?: string | null }, verbTodayDate, flags.since!)).slice(0, flags.limit);
+      const ids = new Set(filtered.map(f => f.fact_id));
+      const factsGroups = result.facts_groups
+        ? result.facts_groups.map(g => ({ ...g, fact_ids: g.fact_ids.filter(id => ids.has(id)) })).filter(g => g.fact_ids.length)
+        : undefined;
+      out = {
+        ...result,
+        facts: filtered,
+        ...(Array.isArray(result.results) ? { results: result.results.slice(0, flags.limit) } : {}),
+        ...(factsGroups ? { facts_groups: factsGroups } : {}),
+        ...(typeof (result as Record<string, unknown>).total === 'number' ? { total: filtered.length } : {}),
+      };
+    }
+    return stamp ? { ...out, degraded: stamp } : out;
+  };
   if (process.env.GBRAIN_ENFORCED_MEMBER !== undefined) { // GST-2476 G2: read as the enforced member's stdio server would answer
     const { enforcedRead } = await import('../cli/enforced-member.ts');
     const result = await enforcedRead(engine, 'recall', 'recall', params, {
@@ -781,6 +821,9 @@ async function runRecallOnce(
     ? (cursorOverride !== undefined ? cursorOverride : readFederatedRecallCursor(sourceId, cursorSources, cursorVariant)) ?? wallClockCursor(defaultCursorStart())
     : null;
   const resolvedSince: Date | null = cursor ? cursor.since : flags.since;
+  const todayDate = cursor ? null : recallTodayDate(flags, resolvedSince);
+  const readSince = todayDate ?? resolvedSince;
+  const todayFilter = todayDate && resolvedSince ? (rs: FactRow[]) => rs.filter(r => keepTodayRow(r, todayDate, resolvedSince)) : undefined;
   // #6945: only the local cursor read can page (oldest first, by keyset);
   // thin-client and --supersessions keep the newest-N window.
   const pageable = cursor !== null && !thinClient && !enforced && !flags.supersessions;
@@ -797,14 +840,14 @@ async function runRecallOnce(
       ? await enforcedRead(engine, 'recall', 'recall', p, { sourceId }) as T
       : unpackToolResult<T>(await callRemoteTool(cfg!, 'recall', p, { timeoutMs: 30_000 }))));
     const params: Record<string, unknown> = {
-      limit: flags.limit,
+      limit: todayFilter ? Math.max(flags.limit, MAX_SEARCH_LIMIT) : flags.limit,
       include_expired: flags.includeExpired,
     };
     if (flags.supersessions) params.supersessions = true;
     if (flags.entity) params.entity = flags.entity;
     if (flags.sessionId) params.session_id = flags.sessionId;
-    if (resolvedSince) params.since = resolvedSince.toISOString();
-    if (resolvedSince && (flags.today || flags.sinceLastRun)) params.include_undated = true;
+    if (readSince) params.since = readSince.toISOString();
+    if (readSince && (flags.today || flags.sinceLastRun)) params.include_undated = true;
     if (flags.grep) params.grep = flags.grep;
     if (flags.pending) params.include_pending = true;
     // #5535: send source_id whenever the selector was explicit — including
@@ -819,6 +862,7 @@ async function runRecallOnce(
       pending_consolidation_count?: number;
     }>(params);
     rows = unpacked.facts.map(remoteFactToRow);
+    if (todayFilter) rows = todayFilter(rows);
     pendingCount = unpacked.pending_consolidation_count;
 
     // #4720: thin-client mirror of the local entity→text fallback (see
@@ -833,12 +877,14 @@ async function runRecallOnce(
         total: number;
         pending_consolidation_count?: number;
       }>(fbParams);
-      if (fb.facts.length > 0) {
-        noteEntityTextFallback(flags.entity!, fb.facts.length);
-        rows = fb.facts.map(remoteFactToRow);
+      const fbRows = todayFilter ? todayFilter(fb.facts.map(remoteFactToRow)) : fb.facts.map(remoteFactToRow);
+      if (fbRows.length > 0) {
+        noteEntityTextFallback(flags.entity!, fbRows.length);
+        rows = fbRows;
         pendingCount = fb.pending_consolidation_count ?? pendingCount;
       }
     }
+    if (todayFilter) rows = rows.slice(0, flags.limit);
   } else {
     const localHelpers: RecallLocalHelpers = {
       entityFactSlugs,
@@ -850,12 +896,13 @@ async function runRecallOnce(
       noteEntitySplit,
       rankByTopic,
       onAmbiguousEntity: (candidates) => { ambiguous.candidates = candidates; },
+      ...(todayFilter ? { rowFilter: todayFilter } : {}),
     };
     rows = pageable
       // A page marks ended slot values without dropping them, so the keyset cursor still advances past every row read.
       ? await withSlotEnds(engine, flags, sourceIds, await fetchCursorPageFederated(engine, flags, sourceIds, cursor!, localHelpers), false)
-      : await fetchRowsLocal(engine, flags, sourceIds, resolvedSince, localHelpers);
-    if (rows.length === 0 && !ambiguous.candidates && !pageable) rows = await entitySplitLocalFederated(engine, flags, sourceIds, resolvedSince, (srcs, splitFlags) => fetchRowsLocal(engine, splitFlags, srcs, resolvedSince, localHelpers), localHelpers);
+      : await fetchRowsLocal(engine, flags, sourceIds, readSince, localHelpers);
+    if (rows.length === 0 && !ambiguous.candidates && !pageable) rows = await entitySplitLocalFederated(engine, flags, sourceIds, readSince, (srcs, splitFlags) => fetchRowsLocal(engine, splitFlags, srcs, readSince, localHelpers), localHelpers);
     if (rows.length === 0 && !ambiguous.candidates && cursorVariant === 'briefing' && await keylessQuestionFallback(engine, flags, sourceId)) return wallClockCursor(tStart);
     if (cursorVariant === 'briefing') { const t = await import('../core/search/telemetry.ts'); t.recordLookupTelemetry(engine, t.RECALL_TELEMETRY_MODE); }
     if (flags.pending) {
@@ -986,7 +1033,7 @@ async function withSlotEnds(engine: BrainEngine, flags: ParsedFlags, sourceIds: 
 /** The local read with slot ends; an active-only read takes the op's MAX_SEARCH_LIMIT window so ended rows never shorten --limit. Supersessions keep their stored rows. */
 async function fetchRowsLocal(engine: BrainEngine, flags: ParsedFlags, sourceIds: string[], resolvedSince: Date | null, helpers: RecallLocalHelpers): Promise<FactRow[]> {
   if (flags.supersessions) return listRowsLocalFederated(engine, flags, sourceIds, resolvedSince, helpers);
-  const read = flags.includeExpired ? flags : { ...flags, limit: Math.max(flags.limit, MAX_SEARCH_LIMIT) };
+  const read = flags.includeExpired && !helpers.rowFilter ? flags : { ...flags, limit: Math.max(flags.limit, MAX_SEARCH_LIMIT) };
   return (await withSlotEnds(engine, flags, sourceIds, await listRowsLocalFederated(engine, read, sourceIds, resolvedSince, helpers), !flags.includeExpired)).slice(0, flags.limit);
 }
 
