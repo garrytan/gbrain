@@ -8,10 +8,7 @@ import { SYNC_PASS_ROW_OPS } from './persistence/sync-pass-row.ts';
 import { SYNC_DELETE_TOMBSTONE_OP } from './persistence/sync-delete-tombstones.ts';
 import { TRUST_SCAN_CHECKPOINT } from './engine-sql/trust-scan.ts';
 import { OWNER_ENTITY_RECORD_OP } from './identity/owner-entity-record.ts';
-import { APPLE_CONTACTS_PENDING_DELETES_OP, APPLE_CONTACTS_PERSON_FACTS_OP, APPLE_CONTACTS_REVIEW_OP } from './apple-contacts/review-status.ts';
-
-/** Contacts records (fingerprint = source id) that wait for the owner or for a later run: never stale while the source exists. */
-const CONTACTS_OWED_OPS = [APPLE_CONTACTS_REVIEW_OP, APPLE_CONTACTS_PENDING_DELETES_OP, APPLE_CONTACTS_PERSON_FACTS_OP];
+import { CONTACTS_OWED_OPS } from './apple-contacts/review-status.ts';
 
 /** Max paths per append-INSERT round-trip; bounds the param-array size. */
 const APPEND_CHUNK = 1000;
@@ -511,7 +508,8 @@ export function syncFingerprint(p: { sourceId?: string; lastCommit: string }): s
  * GST-3216's recorded owner entity choice (`owner-identity-entity`) while its
  * source incarnation is live and unarchived. A contacts source's held deletions,
  * waiting identity reviews and person-page fact holders (`CONTACTS_OWED_OPS`)
- * stay while the source exists: its cursor is already past the changes they came from.
+ * stay while a contacts source of that id exists: its cursor is already past the changes they came from.
+ * The works an owner removed from a published-works source (`published-works-suppressions`) never expire.
  */
 export async function purgeStaleCheckpoints(
   engine: BrainEngine,
@@ -528,6 +526,7 @@ export async function purgeStaleCheckpoints(
            AND op NOT IN ('managed-atoms','managed-atoms-generation','managed-connector','managed-connector-retry','managed-connector-state','managed-connector-migration')
            AND op<>'connector-hold-retry'
            AND op<>'connector-db-cursor'
+           AND op<>'published-works-suppressions'
            AND op<>'stuck-recovery-resolution'
            AND op<>'sync-admission'
            AND op<>'${TRUST_SCAN_CHECKPOINT.op}'
@@ -543,7 +542,7 @@ export async function purgeStaleCheckpoints(
                AND s.incarnation::text=op_checkpoints.completed_keys->0->>'source_incarnation'
                AND s.archived IS NOT TRUE))
            AND NOT (op IN (${CONTACTS_OWED_OPS.map(op => `'${op}'`).join(',')}) AND EXISTS (
-             SELECT 1 FROM sources s WHERE s.id=op_checkpoints.fingerprint))
+             SELECT 1 FROM sources s WHERE s.id=op_checkpoints.fingerprint AND s.config->>'kind' IN ('apple-contacts','google')))
            AND NOT (op IN ('sync-hold','sync-hold-retry','sync-import-provenance','plain-directory-agreed','sync-hold-summary','sync-conversions','${FENCE_CANDIDATE_OP}','${FENCE_SCAN_OP}','${FENCE_REPAIR_ATTEMPT_OP}','${FENCE_UNCOMMITTED_OP}',${SYNC_PASS_ROW_OPS.map(op => `'${op}'`).join(',')})
              AND NOT (op='sync-hold-summary' AND COALESCE((completed_keys->0->>'count')::int,0)=0)
              AND EXISTS (SELECT 1 FROM sources s WHERE s.id=op_checkpoints.completed_keys->0->>'source_id'

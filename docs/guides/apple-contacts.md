@@ -75,8 +75,9 @@ written without a country code are read as `identity.phone_country_code` (defaul
   delete more than 20% of the source's contacts, writes nothing and stops with `apple_contacts_delete_floor`. An incremental pull applies its changes but keeps the
   deletions it was sent pending until the end of the run; if they are more than 20% of the source's contacts, or all
   of them, none is applied, they stay pending (`gbrain sync status --source <id>` shows them under `held_deletes`) and the
-  run ends with the same error. A contact edited down to no email and no phone counts as a deletion. A contact that comes back cancels its pending deletion. No row on a person page is
-  retired by a held run, or by a full re-read that did not end complete.
+  run ends with the same error. A contact edited down to no email and no phone counts as a deletion. A contact that comes back cancels its pending deletion. A held deletion
+  leaves its rows on the person page. A full re-read that did not end complete takes no contact's facts off a page it no
+  longer matches.
 - **A run that stops early.** When the Mac goes to sleep partway through a pull, the next run finishes the contacts already
   read: their rows on the person page and the ones waiting for you in `gbrain sync status`. Held deletions and waiting
   contacts stay until they are settled, however long the source is idle. If an older gbrain dropped some of these, run

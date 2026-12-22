@@ -13,6 +13,7 @@ import { runAppleContactsSync } from '../src/core/apple-contacts/apple-contacts-
 import { parseAppleContactsSourceConfig } from '../src/core/apple-contacts/source-config.ts';
 import { appleContactsHelper } from '../src/core/apple/contacts-client.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { operationsByName } from '../src/core/operations.ts';
 import { purgeStaleCheckpoints } from '../src/core/op-checkpoint.ts';
 import { readSyncStatus } from '../src/core/persistence/sync-status.ts';
 import { ContactsStub, STUB_TOKEN, type StubContact } from './helpers/apple-contacts-stub.ts';
@@ -159,6 +160,103 @@ for (const backend of testBackends()) describe(`apple-contacts durable progress 
     expect(await factsOf(id)).toEqual(FACTS);
   }, 60_000);
 
+  /** An engine that fails the first statement `when` picks and every one after it: the run dies there, as when the process is killed. */
+  const dying = (when: (sql: string, params: unknown[]) => boolean | Promise<boolean>) => {
+    let died = false;
+    return new Proxy(engine, { get(target, key) {
+      const value = Reflect.get(target, key, target);
+      if (key !== 'executeRaw') return typeof value === 'function' ? value.bind(target) : value;
+      return async (sql: string, params?: unknown[]) => {
+        died ||= await when(sql, params ?? []);
+        if (died) throw new Error('synthetic stop');
+        return target.executeRaw(sql, params);
+      };
+    } });
+  };
+  const checkpointWrite = (sql: string) => sql.includes('op_checkpoints') && !sql.startsWith('SELECT');
+
+  test('a contact deleted after a run died with its facts just written leaves none behind', async () => {
+    await person('kim', 'kim@example.invalid');
+    const { id, run } = await syncedSource(6);
+    stub.upsert('c-kim', worker('kim'));
+    await expect(run({}, dying(async sql => checkpointWrite(sql) && (await factsOf(id)).length === FACTS.length))).rejects.toThrow('synthetic stop');
+    expect(await factsOf(id)).toEqual(FACTS);
+    stub.remove('c-kim');
+    await run();
+    expect(await factsOf(id)).toEqual([]);
+  }, 60_000);
+
+  for (const full of [false, true]) test(`a run that dies after it deleted a contact page still retires that contact's facts next time (${full ? 'full' : 'changes'})`, async () => {
+    const name = full ? 'max' : 'lee';
+    await person(name, `${name}@example.invalid`);
+    const { id, run } = await syncedSource(6);
+    stub.upsert(`c-${name}`, worker(name));
+    await run();
+    expect(await factsOf(id)).toEqual(FACTS);
+    stub.remove(`c-${name}`);
+    await expect(run({ full }, dying((sql, params) => checkpointWrite(sql) && params[0] === 'apple-contacts-identity-review'))).rejects.toThrow('synthetic stop');
+    expect(await livePages(id)).toBe(6);
+    await run({ full });
+    expect(await factsOf(id)).toEqual([]);
+  }, 60_000);
+
+  test('a person page one contact leaves takes the facts of the contact that matches it now, whichever is read first', async () => {
+    await person('nina', 'nina@example.invalid');
+    await person('otto', 'otto@example.invalid');
+    const { id, run } = await syncedSource(6);
+    stub.pageSize = 500;
+    stub.upsert('c-a', worker('nina'));
+    await run();
+    stub.upsert('c-b', { ...worker('nina'), organization: 'Quarry Example' });
+    stub.upsert('c-a', worker('otto'));
+    await run();
+    const on = async (slug: string) => (await engine.executeRaw<{ fact: string }>('SELECT fact FROM facts WHERE source=$1 AND source_markdown_slug=$2 AND expired_at IS NULL', [`apple-contacts:${id}`, slug])).map(r => r.fact).sort();
+    expect(await on('people/nina-example')).toEqual(['Company: Quarry Example', ...FACTS.slice(1)]);
+    expect(await on('people/otto-example')).toEqual(FACTS);
+  }, 60_000);
+
+  test('retiring what a stopped run owed leaves a fact the user stated, and one from another source, with the same text', async () => {
+    await person('perry', 'perry@example.invalid');
+    const remember = (provenance: string, fact: string) => operationsByName.remember!.handler({ engine, config: { engine: engine.kind }, remote: false, dryRun: false, sourceId: 'default',
+      logger: { info: () => {}, warn: () => {}, error: () => {} } } as never, { fact, entity: 'people/perry-example', source_id: 'default', provenance, infer_entity: false });
+    await remember('user: said on the phone', FACTS[0]!);
+    await remember('apple-contacts:another-mac', FACTS[2]!);
+    const { id, run } = await syncedSource(6);
+    stub.upsert('c-perry', worker('perry'));
+    await run();
+    expect(await factsOf(id)).toEqual([FACTS[1]!]);
+    stub.remove('c-perry');
+    await expect(run({}, dying((sql, params) => checkpointWrite(sql) && params[0] === 'apple-contacts-identity-review'))).rejects.toThrow('synthetic stop');
+    await run();
+    const left = await engine.executeRaw<{ fact: string }>("SELECT fact FROM facts WHERE source_markdown_slug='people/perry-example' AND expired_at IS NULL ORDER BY fact");
+    expect(left.map(r => r.fact)).toEqual([FACTS[0]!, FACTS[2]!]);
+  }, 60_000);
+
+  test('a contact the owner matched still gets its facts when the run that settles it dies before writing them', async () => {
+    await person('quinn', 'quinn@example.invalid');
+    await person('quinn', 'quinn@example.invalid', 'people-b');
+    const { id, run } = await syncedSource(6);
+    stub.upsert('c-quinn', worker('quinn'));
+    await run();
+    await engine.executeRaw("DELETE FROM pages WHERE slug='people/quinn-example' AND source_id='people-b'");
+    await expect(run({}, dying(sql => sql.includes('gbrain_fact_fingerprint(c)')))).rejects.toThrow('synthetic stop');
+    await run();
+    expect(await factsOf(id)).toEqual(FACTS);
+  }, 60_000);
+
+  test('a tag someone put on the contact page never becomes a Contacts group', async () => {
+    await person('riley', 'riley@example.invalid');
+    await person('riley', 'riley@example.invalid', 'people-b');
+    const { id, run } = await syncedSource(6);
+    stub.upsert('c-riley', worker('riley'));
+    await run();
+    const [page] = await engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE source_id=$1 AND frontmatter->>'apple_contact_id'='c-riley'", [id]);
+    await engine.addTag(page!.slug, 'private-note', { sourceId: id });
+    await engine.executeRaw("DELETE FROM pages WHERE slug='people/riley-example' AND source_id='people-b'");
+    await run();
+    expect(await factsOf(id)).toEqual(FACTS);
+  }, 60_000);
+
   test('deletions the floor holds survive an idle week and apply when allowed', async () => {
     const { id, run } = await syncedSource(5);
     for (const c of ['c1', 'c2', 'c3']) stub.remove(c);
@@ -192,13 +290,13 @@ for (const backend of testBackends()) describe(`apple-contacts durable progress 
     expect((await readSyncStatus(engine, id)).identity_reviews?.length).toBe(1);
   }, 60_000);
 
-  test('the purge keeps the records of an archived source and drops those of a removed one', async () => {
-    await engine.executeRaw("INSERT INTO sources(id,name,archived) VALUES('contacts-archived','contacts-archived',true)");
-    for (const source of ['contacts-archived', 'contacts-gone']) for (const op of STATE_OPS) {
+  test('the purge keeps the records of an archived source and drops those of a removed one, its id reused or not', async () => {
+    await engine.executeRaw(`INSERT INTO sources(id,name,archived,config) VALUES('contacts-archived','contacts-archived',true,'{"kind":"apple-contacts"}'),('contacts-reused','contacts-reused',false,'{}')`);
+    for (const source of ['contacts-archived', 'contacts-gone', 'contacts-reused']) for (const op of STATE_OPS) {
       await engine.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys,updated_at) VALUES($1,$2,'[{}]'::jsonb,now() - interval '8 days')`, [op, source]);
     }
     await purgeStaleCheckpoints(engine);
-    const left = await engine.executeRaw<{ op: string; fingerprint: string }>("SELECT op, fingerprint FROM op_checkpoints WHERE fingerprint IN ('contacts-archived','contacts-gone') ORDER BY op");
+    const left = await engine.executeRaw<{ op: string; fingerprint: string }>("SELECT op, fingerprint FROM op_checkpoints WHERE fingerprint IN ('contacts-archived','contacts-gone','contacts-reused') ORDER BY op");
     expect(left).toEqual(STATE_OPS.map(op => ({ op, fingerprint: 'contacts-archived' })));
   }, 60_000);
 });
