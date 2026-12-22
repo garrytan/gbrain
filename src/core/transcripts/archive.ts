@@ -781,6 +781,17 @@ function buildArchiveVoiceTurns(
     .map(l => ({ voice_ref: l.voice_ref, turn_id: l.turn_id, occurred_at: tsById.get(l.turn_id) ?? null }));
 }
 
+/** The days one run covers, both ends included. */
+async function archiveRange(engine: BrainEngine, opts: ArchiveRunOpts, today: string): Promise<{ from: string; to: string }> {
+  if (opts.mode === 'run') return { to: today, from: addDays(today, -(positiveInt(await engine.getConfig(ARCHIVE_RUN_WINDOW_KEY), DEFAULT_RUN_WINDOW_DAYS))) };
+  if (!opts.from || !DAY_RE.test(opts.from) || (opts.to && !DAY_RE.test(opts.to))) {
+    const { opError } = await import('../ops/contract.ts');
+    throw opError('invalid_params', 'backfill needs --from YYYY-MM-DD (and an optional --to YYYY-MM-DD); nothing was read.',
+      'Run gbrain transcripts archive backfill --from 2026-01-01 --to 2026-01-31.');
+  }
+  return { from: opts.from, to: opts.to ?? today };
+}
+
 async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { enabled: boolean; sourceId: string; privacy: Privacy; signal?: AbortSignal }): Promise<ArchiveRunResult> {
   const dryRun = opts.dryRun === true;
   const now = opts.now ?? new Date();
@@ -801,21 +812,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
   if (!tz.pinned && !dryRun) await engine.setConfig(PIN_PREFIX + sourceId, tz.timezone);
   const today = localDay(now.toISOString(), tz.timezone);
 
-  let from: string;
-  let to: string;
-  if (opts.mode === 'run') {
-    to = today;
-    from = addDays(today, -(positiveInt(await engine.getConfig(ARCHIVE_RUN_WINDOW_KEY), DEFAULT_RUN_WINDOW_DAYS)));
-  } else {
-    if (!opts.from || !DAY_RE.test(opts.from) || (opts.to && !DAY_RE.test(opts.to))) {
-      const { opError } = await import('../ops/contract.ts');
-      throw opError('invalid_params', 'backfill needs --from YYYY-MM-DD (and an optional --to YYYY-MM-DD); nothing was read.',
-        'Run gbrain transcripts archive backfill --from 2026-01-01 --to 2026-01-31.');
-    }
-    from = opts.from;
-    to = opts.to ?? today;
-  }
-
+  const { from, to } = await archiveRange(engine, opts, today);
   const result = emptyResult(opts.mode, {
     enabled, dry_run: dryRun, source_id: sourceId, timezone: tz.timezone, write_mode: writeMode,
     privacy: privacy.shared ? 'shared' : 'personal', from, to,
