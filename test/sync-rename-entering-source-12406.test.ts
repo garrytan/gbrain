@@ -9,7 +9,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -298,9 +298,46 @@ for (const kind of ['pglite', ...(process.env.DATABASE_URL ? ['postgres'] : [])]
       }, 120_000);
     }
 
-    test('an uncommitted copy at the old path of a waiting rename does not take its page', async () => {
-      const text = '---\nslug: old\n---\n# Old\n\nThe text of the old page.\n';
-      write('archive/old.md', text);
+    test('a page over 1 MiB keeps waiting for its renamed file when a new file with its title appears at the old path', async () => {
+      const long = 'A line of a very long page.\n'.repeat(45_000);
+      write('archive/old.md', `---\nslug: old\n---\n# Long page\n\n${long}`);
+      commit('a long page');
+      await sync(archive, 'archive');
+      const [old] = await engine.executeRaw<{ id: number; body_storage: string }>(
+        "SELECT id::int AS id, body_storage FROM pages WHERE source_id = $1 AND source_path = 'old.md'", [archive]);
+      expect(old!.body_storage).toBe('segmented');
+      await addEvent(old!.id);
+      move('archive/old.md', 'archive/plan.md');
+      commit('rename it');
+      expect((await sync(archive, 'archive')).held).toMatchObject([{ path: 'plan.md' }]);
+
+      write('archive/plan.md', `# Long page\n\n${long}`);
+      write('archive/old.md', '# Long page\n\nA new file.\n');
+      commit('fix the waiting file and add a new one at its old path');
+      await sync(archive, 'archive');
+      expect((await pages(archive)).find(page => page.source_path === 'plan.md')?.id).toBe(old!.id);
+      expect(await events(old!.id)).toBe(1);
+    }, 180_000);
+
+    const original = '---\nslug: old\nid: waiting-example\n---\n# Old\n\nThe text of the old page.\n';
+    const fixed = '---\nid: waiting-example\n---\n# Old\n\nThe text of the old page, fixed.\n';
+    for (const [what, at, arrange] of [
+      ['an uncommitted copy of the original', 'plan.md', () => { write('archive/plan.md', fixed); commit('fix it'); write('archive/old.md', original); }],
+      ['a committed copy of the original', 'plan.md', () => { write('archive/plan.md', fixed); write('archive/old.md', original); commit('fix it and keep a copy'); }],
+      ['the original text over another committed file', 'plan.md', () => {
+        write('archive/plan.md', fixed);
+        write('archive/old.md', '---\nid: new-example\n---\n# New\n\nA new file.\n');
+        commit('fix it and add a new file');
+        write('archive/old.md', original);
+      }],
+      ['a symlink to the renamed file', 'next.md', () => {
+        move('archive/plan.md', 'archive/next.md');
+        write('archive/next.md', original.replace('slug: old\n', ''));
+        symlinkSync('next.md', join(repo, 'archive/old.md'));
+        commit('rename it again and leave a symlink');
+      }],
+    ] as const) test(`${what} at the old path of a waiting rename does not take its page`, async () => {
+      write('archive/old.md', original);
       commit('an old page');
       await sync(archive, 'archive');
       const old = (await pages(archive)).find(page => page.source_path === 'old.md')!;
@@ -308,11 +345,9 @@ for (const kind of ['pglite', ...(process.env.DATABASE_URL ? ['postgres'] : [])]
       move('archive/old.md', 'archive/plan.md');
       commit('rename it');
       expect((await sync(archive, 'archive')).held).toMatchObject([{ path: 'plan.md' }]);
-      write('archive/plan.md', '# Old\n\nThe text of the old page, fixed.\n');
-      commit('fix the waiting file');
-      write('archive/old.md', text);
+      arrange();
       await sync(archive, 'archive');
-      expect((await pages(archive)).find(page => page.source_path === 'plan.md')?.id).toBe(old.id);
+      expect((await pages(archive)).find(page => page.source_path === at)?.id).toBe(old.id);
       expect(await events(old.id)).toBe(1);
     }, 120_000);
 

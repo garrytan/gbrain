@@ -15,7 +15,6 @@ import { existsSync, lstatSync } from 'fs';
 import { join, resolve } from 'path';
 import type { SyncResult } from '../sync.ts';
 import type { BrainEngine } from '../../core/engine.ts';
-import type { Page } from '../../core/types.ts';
 import { serr } from '../../core/console-prefix.ts';
 import { currentCompanyBrainSync } from '../../core/company-brain/profile.ts';
 import { RECOVERY_VERSION } from '../../core/frontmatter-recovery.ts';
@@ -36,7 +35,7 @@ import type { SyncActivePack } from './sync-run.ts';
 import { isPathContained } from '../../core/path-confine.ts';
 import { bytePathHoldGone } from '../../core/sync-byte-paths.ts';
 import { bindOrigin } from '../../core/persistence/origin-guard.ts';
-import { CLASSIC_FILE_HOLD_CODES, classifyClassicFile, classifyPreservedSourcePath, isCommitted, type ClassicFileHold } from '../../core/classic-file-holds.ts';
+import { CLASSIC_FILE_HOLD_CODES, classifyClassicFile, classifyPreservedSourcePath, isUnchangedSinceHead, type ClassicFileHold } from '../../core/classic-file-holds.ts';
 import { listSkipWorktreePaths } from '../../core/sync-reconcile.ts';
 import { probeUncheckablePath, type UncheckablePath } from './uncheckable.ts';
 
@@ -339,32 +338,31 @@ export async function wouldHoldFields(engine: BrainEngine, holds: LegacyHolds | 
   return { dry_run: true, would_hold: items.slice(0, holds.policy.cap), would_hold_count: items.length };
 }
 
-/** True when the file at `path` is committed and carries the page's id, title and text. */
-function isPageFile(root: string, path: string, page: Page): boolean {
-  const filePath = fileUnderRoot(root, path);
-  if (!filePath || !isCommitted(root, path)) return false;
-  let content: string | undefined;
-  try { content = readImportContent(filePath)?.content; } catch { return false; }
-  if (content === undefined) return false;
-  if (isCodeFilePath(path)) return content === page.compiled_truth;
-  const file = parseMarkdown(content, path);
-  return file.title === page.title && file.compiled_truth === page.compiled_truth && file.timeline === (page.timeline ?? '')
-    && (file.frontmatter.id ?? null) === (page.frontmatter?.id ?? null);
-}
-
 /**
- * #12406: a held rename was undone when its from-path is the page's own file again and its to-path is not. The hold then no
- * longer moves the page onto whatever file has the held name now. A new file at the from-path proves nothing, so a rename
- * that is not provably undone stays pending.
+ * #12406: a held rename was undone when its from-path is committed again with the page's own id, title and text, and the
+ * file at its to-path shares none of them. The hold then no longer moves the page onto that unrelated file. Short of this
+ * proof (a new or edited file at the from-path, a to-path that moved on, a page too large to compare) the rename stays pending.
  */
 export async function forgetUndoneRenames(engine: BrainEngine, holds: LegacyHolds, root: string): Promise<void> {
   const existing = holds.existing as Map<string, GitHoldRecord>;
   for (const [path, record] of existing) {
     const { rename_from: origin, ...meta } = record.meta;
-    if (!origin || !fileUnderRoot(root, origin.sourcePath)) continue;
+    if (!origin || isCodeFilePath(path) || !isUnchangedSinceHead(root, origin.sourcePath)) continue;
     const page = await engine.getPage(origin.slug, { sourceId: holds.sourceId });
-    if (page?.id === origin.pageId && isPageFile(root, origin.sourcePath, page) && !isPageFile(root, path, page)) existing.set(path, { ...record, meta });
+    if (page?.id !== origin.pageId || page.body_storage === 'segmented') continue;
+    const [before, now] = [origin.sourcePath, path].map(at => pageFacts(root, at));
+    const own = { id: page.frontmatter?.id ?? null, title: page.title, text: `${page.compiled_truth}\n${page.timeline ?? ''}` };
+    if (before && now && before.id === own.id && before.title === own.title && before.text === own.text
+      && (now.id === null || now.id !== own.id) && now.title !== own.title && now.text !== own.text) existing.set(path, { ...record, meta });
   }
+}
+
+/** The id, title and text sync would import from the file at `path`; null when it is missing, too large or unreadable. */
+function pageFacts(root: string, path: string): { id: unknown; title: string; text: string } | null {
+  const filePath = fileUnderRoot(root, path);
+  if (!filePath || typeof currentVersion(filePath) !== 'string') return null;
+  const file = parseMarkdown(readImportContent(filePath)!.content, path);
+  return { id: file.frontmatter.id ?? null, title: file.title, text: `${file.compiled_truth}\n${file.timeline}` };
 }
 
 /**
