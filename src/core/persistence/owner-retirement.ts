@@ -24,7 +24,7 @@ import { trueUpRequests } from './receipt-true-up.ts';
 import { localCliUnrestricted } from './unsourced-put-fork.ts';
 
 /** What the command cannot do; printed by the preview, the prompt, the refusal and the result. */
-const COPY_LIMIT = 'GBrain cannot stop a computer it cannot reach. If the old computer runs gbrain again, it writes to its own separate copy: those changes never reach this brain, and if both computers push to one Git remote the old one can push first, so the two copies drift apart. Update gbrain on the old computer, or shut that computer down, before you move the brain: an older gbrain that can still open this brain\'s database folder can archive its sources.';
+const COPY_LIMIT = 'GBrain cannot stop a computer it cannot reach. If the old computer runs gbrain again, it writes to its own separate copy: those changes never reach this brain, and if both computers push to one Git remote the old one can push first, so the two copies drift apart. Update gbrain on the old computer, or shut that computer down, before you move the brain: an older gbrain that can still open this brain\'s database folder can archive its sources, or import files into it until this computer saves something.';
 
 export interface LostOwner { host_id: string; worktree_ids: string[]; source_ids: string[]; last_active: string | null }
 export interface EndedEffects { kind: string; source_id: string; count: number; pages: string[]; next: string }

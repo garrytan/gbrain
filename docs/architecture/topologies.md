@@ -920,7 +920,8 @@ over."*
 
 1. Update gbrain on the old computer, or shut that computer down, before you move
    the brain: an older gbrain that can still open this brain's database folder can
-   archive its sources. Then make sure gbrain has stopped there. Also stop `gbrain serve` on
+   archive its sources, or import files into it until this computer saves
+   something. Then make sure gbrain has stopped there. Also stop `gbrain serve` on
    this one, and copy the database directory as a backup.
 2. Preview: `gbrain sources writer deactivate --retire-lost-owner --dry-run`.
    It changes nothing and names the old owner, when it was last active, how many
@@ -965,8 +966,8 @@ writer transfer does not open it.
   drift apart. Delete the old copy when you no longer need it.
 - If the old machine can open this machine's database directory, for example on a
   shared drive, and runs a gbrain from before this command, its saves are refused
-  but commands such as `gbrain sources archive` are not. That is why step 1 comes
-  first. Keep the directory where only this machine can open it.
+  but `gbrain sources archive` is not, nor `gbrain import` before this machine's
+  first save. That is why step 1 comes first. Keep the directory where only this machine can open it.
 - GBrain asks for typed confirmation at a terminal, but it cannot tell a person
   from an agent that controls a real terminal.
 
