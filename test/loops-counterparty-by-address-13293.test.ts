@@ -27,6 +27,7 @@ import type { AuthInfo, OperationContext } from '../src/core/ops/contract.ts';
 import { loopsOperations } from '../src/core/ops/loops.ts';
 import { buildEntityCard } from '../src/core/verbs/entity-card.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
+import { sourceOpenTo } from '../src/core/ops/context.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 
@@ -68,8 +69,7 @@ for (const backend of testBackends()) describe(`[${backend}] the person a promis
   afterAll(async () => { __setChatTransportForTests(null); resetGateway(); await close?.(); });
 
   /** One thread with one promise; where its loop, its fact and its typed edge point. */
-  async function promise(name: string, email: string, direction: 'owed_by_me' | 'owed_to_me' = 'owed_by_me') {
-    const threadId = `thread-${++threads}`;
+  async function promise(name: string, email: string, direction: 'owed_by_me' | 'owed_to_me' = 'owed_by_me', threadId = `thread-${++threads}`) {
     const slug = `emails/${threadId}`;
     await engine.putPage(slug, { type: 'email', title: threadId, compiled_truth: `${PROMISE}\n`,
       frontmatter: { thread_id: threadId, date: '2026-09-20T10:00:00Z' }, effective_date: new Date('2026-09-20T10:00:00Z') }, { sourceId: SRC });
@@ -219,8 +219,9 @@ for (const backend of testBackends()) describe(`[${backend}] the person a promis
     const loop = await promise('Accounts', 'zed@example.invalid', 'owed_to_me');
     expect(loop).toMatchObject({ page: 'people/private-zed', fact: 'people/private-zed' });
     expect((await runPhaseLearningDerive(engine, { runId: crypto.randomUUID(), dryRun: false })).status).toBe('ok');
+    let granted = [SRC];
     const blocks = async (tool: string, params: Record<string, unknown>, remote = true): Promise<string[]> => {
-      const auth = { token: 't', clientId: 'reader', scopes: ['read'], sourceId: SRC, allowedSources: [SRC] } as unknown as AuthInfo;
+      const auth = { token: 't', clientId: 'reader', scopes: ['read'], sourceId: SRC, allowedSources: granted } as unknown as AuthInfo;
       const result = await dispatchToolCall(engine, tool, params, remote ? { remote: true, transport: 'http', auth, sourceId: SRC, takesHoldersAllowList: ['world'] } : { remote: false, sourceId: SRC });
       return result.content.map(c => ('text' in c ? c.text : ''));
     };
@@ -235,7 +236,7 @@ for (const backend of testBackends()) describe(`[${backend}] the person a promis
       expect((await json<{ count: number }>('open_loops', { ...params, counterparty: 'people/private-zed' })).count).toBe(0);
       expect((await json<{ count: number }>('open_loops', { ...params, counterparty: 'zed@example.invalid' })).count).toBe(1);
     }
-    const learned = async (remote: boolean) => (await json<LearnedView>('learned', { limit: 100 }, remote)).items.find(i => i.text.endsWith(loop.threadId))!;
+    const learned = async (remote: boolean) => (await json<LearnedView>('learned', { since: '2026-01-01T00:00:00Z', limit: 100 }, remote)).items.find(i => i.text.endsWith(loop.threadId))!;
     expect(await learned(true)).toMatchObject({ kind: 'promise_found', subject: null });
     expect(await learned(false)).toMatchObject({ kind: 'promise_found', subject: 'people/private-zed' });
     for (const [tool, params] of [['recall', { query: loop.threadId }], ['entity', { name: 'zed@example.invalid' }], ['get_links', { slug: `emails/${loop.threadId}` }],
@@ -252,6 +253,14 @@ for (const backend of testBackends()) describe(`[${backend}] the person a promis
     await engine.executeRaw(`INSERT INTO open_loops (source_id, dedup_key, loop_type, counterparty_slug, counterparty_source_id, summary, detector, status, last_activity_at)
       SELECT $1, 'bulk-' || i, 'commitment_owed_by_me', 'people/private-zed', CASE WHEN i = 0 THEN 'default' ELSE $1 END, 'bulk ' || i, 'llm_extract', 'open', now() + (i || ' minutes')::interval
         FROM generate_series(0, 501) i`, [SRC]);
+    const inDefault = { group_by: 'none', counterparty: 'people/private-zed' };
+    expect((await json<{ count: number }>('open_loops', inDefault)).count).toBe(0);
+    await engine.executeRaw(`UPDATE open_loops SET counterparty_source_id = 'default' WHERE id = (SELECT id FROM open_loops WHERE summary LIKE $1)`, [`%${loop.threadId}`]);
+    expect(await learned(true)).toMatchObject({ subject: null });
+    expect(await call('open_loops', { group_by: 'none' })).not.toContain('private-zed');
+    granted = [SRC, 'default', 'second-13293'];
+    expect(await learned(true)).toMatchObject({ subject: 'people/private-zed' });
+    await engine.executeRaw(`UPDATE open_loops SET counterparty_source_id = $2 WHERE id = (SELECT id FROM open_loops WHERE summary LIKE $1)`, [`%${loop.threadId}`, SRC]);
     const named = await json<{ count: number; truncated: boolean; loops: Array<{ summary: string }> }>('open_loops', { group_by: 'none', counterparty: 'people/private-zed' });
     expect(named).toMatchObject({ count: 1, truncated: false, loops: [{ summary: 'bulk 0' }] });
     await engine.executeRaw(`INSERT INTO sources (id, name) VALUES ('second-13293', 'Second')`);
@@ -267,6 +276,36 @@ for (const backend of testBackends()) describe(`[${backend}] the person a promis
       expect(await call('open_loops', { group_by: 'none', ...(counterparty ? { counterparty } : {}) })).not.toContain('private-zed');
       expect(await call('learned', { since: '2026-01-01T00:00:00Z', limit: 100 })).not.toContain('private-zed');
     }
+  }, 60_000);
+
+  test('a thread whose next address is on no page leaves the first person', async () => {
+    const first = await promise('Alex Example', ALEX_ACME);
+    expect(await promise('Alex Example', ALEX_ACME.toUpperCase(), 'owed_by_me', first.threadId)).toMatchObject({ page: acme });
+    expect(await promise('Alex Example', 'alex@elsewhere.example.invalid', 'owed_by_me', first.threadId)).toMatchObject({ page: null, email: 'alex@elsewhere.example.invalid', fact: null });
+    expect(await promise('Alex Example', ALEX_GLOBEX, 'owed_by_me', first.threadId)).toMatchObject({ page: globex, fact: globex });
+  }, 60_000);
+
+  test('two contacts titled alike stay two when the mail leaves out the punctuation', async () => {
+    await contactPage(contact('c6', "D'Arcy Example", 'one@acme.example.invalid'));
+    expect(await promise('D Arcy Example', '')).toMatchObject({ page: 'people/d-arcy-example' });
+    await contactPage(contact('c7', "D'Arcy Example", 'two@globex.example.invalid'), true);
+    expect(await promise('D Arcy Example', '')).toMatchObject({ page: null, fact: null, edges: [] });
+  }, 60_000);
+
+  test('a passing database error while the person is looked up retries the job', async () => {
+    const read = engine.executeRaw as (...args: unknown[]) => Promise<unknown[]>;
+    let failed = 0;
+    engine.executeRaw = async function (this: unknown, ...args: unknown[]) {
+      if (!failed && ((args[1] ?? []) as unknown[]).some(p => JSON.stringify(p)?.includes('mo@example.invalid'))) {
+        failed++;
+        throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+      }
+      return read.apply(this, args);
+    } as typeof engine.executeRaw;
+    let reason: unknown;
+    try { await promise('Morgan', 'mo@example.invalid'); } catch (err) { reason = (err as { reason?: unknown }).reason ?? String(err); }
+    finally { engine.executeRaw = read as typeof engine.executeRaw; }
+    expect({ failed, reason }).toEqual({ failed: 1, reason: 'fact_transient' });
   }, 60_000);
 
   test('the address is found in a hand-written page\'s email field, whatever name the mail carries', async () => {
@@ -286,5 +325,17 @@ for (const backend of testBackends()) describe(`[${backend}] the person a promis
       labelIds: ['INBOX'], listUnsubscribe: false }] };
     await applyThreadLoopVerdict(engine, SRC, thread, new Set(['me@example.invalid']), null, new Date('2026-09-20T10:00:00Z'));
     expect(await engine.executeRaw(`SELECT counterparty_slug FROM open_loops WHERE source_id = $1 AND thread_id = 'waiting-globex'`, [SRC])).toEqual([{ counterparty_slug: globex }]);
+    const next = { ...thread.messages[0]!, id: 'm2', from: 'Alex Example <alex@elsewhere.example.invalid>', fromAddress: 'alex@elsewhere.example.invalid', dateIso: '2026-09-12T10:00:00Z', internalDateMs: Date.parse('2026-09-12T10:00:00Z') };
+    await applyThreadLoopVerdict(engine, SRC, { ...thread, messages: [...thread.messages, next] }, new Set(['me@example.invalid']), null, new Date('2026-09-20T10:00:00Z'));
+    expect(await engine.executeRaw(`SELECT counterparty_slug, counterparty_source_id, counterparty_email FROM open_loops WHERE source_id = $1 AND thread_id = 'waiting-globex'`, [SRC]))
+      .toEqual([{ counterparty_slug: null, counterparty_source_id: null, counterparty_email: 'alex@elsewhere.example.invalid' }]);
   }, 60_000);
+
+  test('a reader may open pages in its own sources and in those explicit reads admit, and nowhere else', () => {
+    const open = (ctx: Partial<OperationContext>) => ['mail', 'default', 'second'].filter(sourceOpenTo({ remote: true, ...ctx } as OperationContext));
+    expect(open({ sourceId: 'mail' })).toEqual(['mail']);
+    expect(open({ sourceId: 'mail', localFederatedSourceIds: ['mail', 'default'] })).toEqual(['mail', 'default']);
+    expect(open({ sourceId: 'mail', localFederatedSourceIds: ['default'], auth: { token: 't', clientId: 'c', scopes: ['read'], allowedSources: ['mail', 'second'] } as unknown as AuthInfo })).toEqual(['mail', 'second']);
+    expect(open({})).toEqual([]);
+  });
 });

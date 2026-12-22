@@ -8,6 +8,7 @@
 
 import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
+import { sourceOpenTo } from '../ops/context.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { ownerMemberId } from '../access/owner.ts';
 import { appliesRemoteReadPolicy, callerIsOwner, currentCallerAccess, privatePagesFilterForCaller, privateProvenanceFilterUnderPolicy, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
@@ -112,7 +113,8 @@ function queries(f: CallerFilters): Array<{ kinds: LearningKind[]; sql: string }
        ORDER BY li.created_at DESC, li.id DESC LIMIT $4` },
     { kinds: ['promise_found'], sql: `${windowed("'promise_found'", 'open_loops')} SELECT ${ITEM_COLUMNS}, l.id AS loop_id, l.summary, l.page_slug, l.thread_id,
              ${f.pages.cp === 'TRUE' ? 'l.counterparty_slug' : `CASE WHEN EXISTS (SELECT 1 FROM pages cp WHERE cp.source_id = COALESCE(l.counterparty_source_id, l.source_id)
-               AND cp.slug = l.counterparty_slug AND cp.deleted_at IS NULL AND ${f.pages.cp}) THEN l.counterparty_slug END`} AS counterparty_slug
+               AND cp.slug = l.counterparty_slug AND cp.deleted_at IS NULL AND ${f.pages.cp}) THEN l.counterparty_slug END`} AS counterparty_slug,
+             COALESCE(l.counterparty_source_id, l.source_id) AS counterparty_source
         FROM li JOIN LATERAL (SELECT * FROM open_loops l WHERE l.id = li.target_id OFFSET 0) l ON TRUE
        WHERE l.status = 'open'
          AND (l.page_slug IS NULL OR NOT EXISTS (SELECT 1 FROM pages lp WHERE lp.source_id = l.source_id AND lp.slug = l.page_slug
@@ -177,7 +179,8 @@ export async function liveItems(engine: BrainEngine, ctx: OperationContext, f: C
           { source_id: r.source_id, fact_id: String(r.old_id) }] };
     }
     if (r.kind === 'promise_found') {
-      return { ...base, subject: (r.counterparty_slug as string | null) ?? null, text: String(r.summary),
+      const open = !remoteRead || sourceOpenTo(ctx)(String(r.counterparty_source));
+      return { ...base, subject: open ? (r.counterparty_slug as string | null) ?? null : null, text: String(r.summary),
         evidence: [{ source_id: r.source_id, loop_id: String(r.loop_id), ...(r.page_slug ? { slug: String(r.page_slug), read: read(r.page_slug) } : {}),
           ...(r.thread_id && !remoteRead ? { thread_id: String(r.thread_id) } : {}) }] };
     }

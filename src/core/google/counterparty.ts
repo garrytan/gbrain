@@ -140,7 +140,12 @@ export async function ownSourceCounterparty(engine: BrainEngine, sourceId: strin
   if ((await exactPage(engine, sourceId, await nameProbes(name))).tied) return { slug: null, tied: true };
   const { resolveEntitySlugWithSource } = await import('../entities/resolve.ts');
   const resolved = await resolveEntitySlugWithSource(engine, sourceId, name);
-  return { slug: resolved && resolved.source !== 'fallback_slugify' ? resolved.slug : null };
+  if (!resolved || resolved.source === 'fallback_slugify') return { slug: null };
+  // A name spelled without the title's punctuation reaches the page by its slug; two people can still share that title.
+  const title = (await engine.getPage(resolved.slug, { sourceId }))?.title?.trim();
+  const letters = (text: string): string => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+  if (title && title !== name && letters(title) === letters(name) && (await exactPage(engine, sourceId, await nameProbes(title))).tied) return { slug: null, tied: true };
+  return { slug: resolved.slug };
 }
 
 /**

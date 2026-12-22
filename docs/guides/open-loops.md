@@ -101,7 +101,10 @@ that has it in `email`, `emails` or `aliases`. The name is used only when no
 address was given and only one person has it, so of two contacts called Alex
 Example each gets their own promises, and a stranger who signs "Robin" never
 lands on the card of the Robin you know. A promise that matches nobody keeps
-the address or the name it was given, and `gbrain waiting` shows it. Across
+the address or the name it was given, and `gbrain waiting` shows it. When
+another address that is on no page takes over the thread, the first person's
+page goes from the loop. A remote reader that cannot open the person's page
+sees the address in `open_loops` and no person in `learned`. Across
 sources a page is found by the exact email address as an alias of one page in
 one other source, or an `entity_identities` group whose canonical member sits elsewhere. A display
 name alone never crosses a source and a tie stays unresolved, so a loop is

@@ -22,7 +22,7 @@
 import { opError, type Operation, type OperationContext, type OperationError } from './contract.ts';
 import type { Action, Notice } from '../agent-output.ts';
 import { hostFix, invalidParam, opTransport, paramUse, readFix } from './op-fix.ts';
-import { resolveRequestedScope, sourceScopeOpts } from './context.ts';
+import { resolveRequestedScope, sourceOpenTo, sourceScopeOpts } from './context.ts';
 import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
 import { remotePageAccess } from '../persistence/page-visibility.ts';
 import { validateSourceId } from '../utils.ts';
@@ -281,10 +281,16 @@ function loopView(l: OpenLoopRow, trusted: boolean, deepLinks: Map<string, strin
 
 const pageKey = (sourceId: string, slug: string): string => `${sourceId}\u0000${slug}`;
 
+/** The pages of the list the remote caller can open: in a source it may read, and readable to it there. */
+async function openablePages(ctx: OperationContext, pages: Array<{ source_id: string; slug: string }>): Promise<Set<string>> {
+  const open = sourceOpenTo(ctx);
+  return (await remotePageAccess(ctx.engine, pages.filter((p) => open(p.source_id)))).readable;
+}
+
 /** The sources where the remote caller can open the page `slug`. */
 async function readableSources(ctx: OperationContext, slug: string): Promise<string[]> {
   const ids = (await ctx.engine.listAllSources()).map((s) => s.id);
-  const { readable } = await remotePageAccess(ctx.engine, ids.map((source_id) => ({ source_id, slug })));
+  const readable = await openablePages(ctx, ids.map((source_id) => ({ source_id, slug })));
   return ids.filter((id) => readable.has(pageKey(id, slug)));
 }
 
@@ -305,7 +311,7 @@ async function loopsNamingPageIn(ctx: OperationContext, query: ListLoopsOpts & {
  * `counterparty` filter that names the page.
  */
 async function withoutHiddenCounterparties(ctx: OperationContext, loops: OpenLoopRow[], filter: string | undefined): Promise<OpenLoopRow[]> {
-  const { readable } = await remotePageAccess(ctx.engine, loops.flatMap((l) => l.counterparty_slug === null ? [] : [{ source_id: l.counterparty_source_id ?? l.source_id, slug: l.counterparty_slug }]));
+  const readable = await openablePages(ctx, loops.flatMap((l) => l.counterparty_slug === null ? [] : [{ source_id: l.counterparty_source_id ?? l.source_id, slug: l.counterparty_slug }]));
   return loops.flatMap((l) => {
     if (l.counterparty_slug === null || readable.has(pageKey(l.counterparty_source_id ?? l.source_id, l.counterparty_slug))) return [l];
     return filter !== undefined && filter !== l.counterparty_email ? [] : [{ ...l, counterparty_slug: null, counterparty_source_id: null }];

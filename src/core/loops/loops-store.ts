@@ -131,7 +131,18 @@ export async function upsertOpenLoop(
   // The statement and its manual-close guard live in engine-sql/open-loops.ts. Master ran it through executeRaw, which
   // refuses a request that was already cancelled; the member does not, so the check stays here.
   throwIfRequestAborted();
-  return engine.upsertOpenLoop(loop);
+  const at = [loop.sourceId, loop.dedupKey];
+  // The statement keeps the old page when none is given. That page belongs to the old address, so it goes when another
+  // address comes that is on no page (#13293).
+  const before = loop.counterpartyEmail && !loop.counterpartySlug
+    ? (await engine.executeRaw<{ counterparty_email: string | null }>(
+      `SELECT counterparty_email FROM open_loops WHERE source_id = $1 AND dedup_key = $2 AND counterparty_slug IS NOT NULL`, at))[0]
+    : undefined;
+  const result = await engine.upsertOpenLoop(loop);
+  if (before && result.applied && before.counterparty_email?.toLowerCase() !== loop.counterpartyEmail!.toLowerCase()) {
+    await engine.executeRaw(`UPDATE open_loops SET counterparty_slug = NULL, counterparty_source_id = NULL WHERE source_id = $1 AND dedup_key = $2`, at);
+  }
+  return result;
 }
 
 /** Close one loop by id (scoped to its source). Returns the row, or null. */
