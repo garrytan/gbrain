@@ -38,7 +38,7 @@ import { UNSETTLEABLE_DELETION_HOLD_CODES, type DeletionCandidate } from './sync
 import { movedDriftHolds, sameParser } from './sync-prescreen.ts';
 import { sameSyncOrigin, selectOriginClaimant, syncOriginPath, type SyncOriginScope } from './sync-origin.ts';
 import { hashWorkingLevel, probeDirtiness, readBlobs, readIndexDelta, readIndexLevel, readTreeLevel, workingChanged, workingStatKey, type GitIndexEntry, type GitTreeEntry, type WorkingStatCache } from './sync-git-stream.ts';
-import { readOriginEvidence } from './sync-origin-evidence.ts';
+import { currentCommittedImport, readOriginEvidence } from './sync-origin-evidence.ts';
 import { levelReuseVerify, readTreeLevelReusing, reportLevelReuseCheck, type TreeReuse } from './sync-tree-reuse.ts';
 import { classifySyncPath, syncPassKind, type SyncClassified, type SyncIdleBlocker, type SyncPathState } from './sync-classify.ts';
 import { buildConvergenceReceipt, readOnlySameContentScreen, type ConvergenceReceipt, type ConvergenceScreen } from './sync-convergence.ts';
@@ -676,12 +676,18 @@ async function readUntracked(gitRoot: string, scope: string, signal?: AbortSigna
 const timer = () => { const started = performance.now(); return () => Math.round((performance.now() - started) * 10) / 10; };
 
 /** #7130: an absent file is deletion evidence only when Git once committed it (sync-origin-evidence.ts); read for those paths alone. */
-async function reclassifyByOrigin(gitRoot: string, tips: Array<string | null | undefined>, paths: ShadowPath[], step: LoopYield, strict: boolean, pass?: PassLevelInput): Promise<boolean> {
+async function reclassifyByOrigin(gitRoot: string, tips: Array<string | null | undefined>, paths: ShadowPath[], rowAt: (path: string) => PageRow | undefined,
+  originOf: (path: string) => string, step: LoopYield, strict: boolean, pass?: PassLevelInput): Promise<boolean> {
   const absent = await filterYielding(paths, entry => (entry.result.cls === 'delete' || entry.result.cls === 'delete_drift') && entry.state.originEvidence === undefined, step);
   if (!absent.length) return false;
+  const committedImports = new Set<string>();
+  for (const { path } of absent) {
+    const page = rowAt(path);
+    if (page && currentCommittedImport(page.record, originOf(path), page.revision)) committedImports.add(path);
+  }
   // A stopped pass leaves the shared walk running: the next pass joins it, or reads the history it cached.
   pass?.assertActive?.();
-  const evidence = await whileActive(readOriginEvidence(gitRoot, tips, absent.map(entry => entry.path), { onCommit: pass?.onProgress }), pass?.assertActive);
+  const evidence = await whileActive(readOriginEvidence(gitRoot, tips, absent.map(entry => entry.path), { committedImports, onCommit: pass?.onProgress }), pass?.assertActive);
   for (const entry of absent) {
     const state = { ...entry.state, originEvidence: evidence.get(entry.path) ?? 'unknown' as const };
     Object.assign(entry, { state, result: classifySyncPath(state, { strict }) });
@@ -950,7 +956,8 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
     if (mode === 'committed' && tree.has(path) && (!settledBeforeDirtiness.has(result.cls) || result.restored || staged)) { candidates.push(path); candidateAt.push(paths.length); }
     else {
       // The row's fields the level keeps are copied onto the entry; only a candidate's row is read again (its dirtiness re-classifies it).
-      if (!keepClaims) byOrigin.delete(path);
+      // Keep absent pages available for the import-record read in reclassifyByOrigin.
+      if (!keepClaims && state.level !== null) byOrigin.delete(path);
       if (result.cls === 'matched' && !legacyPageless && !ambiguousOrigin && MatchedPath.fits(state, revision, shared)) {
         paths.push(new MatchedPath(path, pages.slug[at!]!, Number(pages.id[at!]), revision, result, state.tree, state.level!, state.dirty, state.record!.blobOids.length === 2, shared));
         continue;
@@ -978,7 +985,7 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
   }
 
   t = timer();
-  if (await reclassifyByOrigin(gitRoot, [head, baselineCommit], paths, step, strict, input.pass)) timings.origin = t();
+  if (await reclassifyByOrigin(gitRoot, [head, baselineCommit], paths, rowAt, originOf, step, strict, input.pass)) timings.origin = t();
 
   // Adoption by hash needs the level's bytes: committed mode reads the blobs of the candidates that could adopt.
   const needBytes = await filterYielding(paths, entry => !['matched', 'held', 'dirty'].includes(entry.result.cls) && entry.state.levelSha256 === null && entry.state.level !== null

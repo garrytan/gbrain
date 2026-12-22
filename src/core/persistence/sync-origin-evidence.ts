@@ -16,11 +16,18 @@ import { promisify } from 'node:util';
 import { gitChildEnv, literalPathspecs } from '../git-env.ts';
 import { HARDENED_GIT_ARGS, NO_LAZY_FETCH_ENV, NulRecordSplitter } from '../hardened-git.ts';
 import { ignoreCandidates } from './ignore-rules.ts';
+import type { SyncImportProvenance } from './sync-holds.ts';
 
 const execFileAsync = promisify(execFile);
 
 /** `committed`: some commit of the history holds the path. `never_committed`: none does. `ignored`: none does and `.gitignore` excludes it (a commit's evidence wins over a later ignore rule). `unknown`: a read failed. */
 export type OriginEvidence = 'committed' | 'never_committed' | 'ignored' | 'unknown';
+
+/** An import can outlive the commit it read. Only count its pinned blob for the same path and page revision. */
+export function currentCommittedImport(record: Pick<SyncImportProvenance, 'working' | 'blob_oid' | 'revision' | 'origin'> | null | undefined,
+  origin: string, revision: string): boolean {
+  return record?.working === false && !!record.blob_oid && record.origin === origin && record.revision === revision;
+}
 
 /** Paths per `check-ignore` invocation. */
 const BATCH = 500;
@@ -177,10 +184,11 @@ async function commitId(gitRoot: string, rev: string): Promise<string | null> {
 /**
  * The evidence for each Git-root-relative path in `gitPaths`, read in the work tree at `gitRoot`. `commits` are the
  * history tips to search (the pinned target and the pass's baseline); a path any commit reachable from one of them
- * touched was committed. `.gitignore` is read as the checkout has it now. `onCommit` hears every 1,000 commits a walk reads.
+ * touched was committed. A matching committed import also proves the path after its commit was amended away.
+ * `.gitignore` is read as the checkout has it now. `onCommit` hears every 1,000 commits a walk reads.
  */
 export async function readOriginEvidence(gitRoot: string, commits: ReadonlyArray<string | null | undefined>, gitPaths: readonly string[],
-  opts: { onCommit?: (commits: number) => void } = {}): Promise<Map<string, OriginEvidence>> {
+  opts: { onCommit?: (commits: number) => void; committedImports?: ReadonlySet<string> } = {}): Promise<Map<string, OriginEvidence>> {
   const evidence = new Map<string, OriginEvidence>();
   const tips = [...new Set(commits.filter((commit): commit is string => typeof commit === 'string' && commit.length > 0))];
   const paths = [...new Set(gitPaths)];
@@ -206,7 +214,7 @@ export async function readOriginEvidence(gitRoot: string, commits: ReadonlyArray
     const ignoreKnown = ignoredRead.code === 0 || ignoredRead.code === 1;
     for (const path of batch) {
       if (!historyKnown || !ignoreKnown) evidence.set(path, 'unknown');
-      else if (indexes.some(index => index.paths.has(path))) evidence.set(path, 'committed');
+      else if (opts.committedImports?.has(path) || indexes.some(index => index.paths.has(path))) evidence.set(path, 'committed');
       else evidence.set(path, ignored.has(path) ? 'ignored' : 'never_committed');
     }
   }

@@ -40,7 +40,7 @@ import { holdBasisMoved, holdRescreenDue, readGitHoldRetryPaths, readGitSourceHo
 import { readBlobContents, readTreeBlobs, SYNC_READ_BOUND } from './sync-blobs.ts';
 import { gitChildEnv } from '../git-env.ts';
 import { HARDENED_GIT_ARGS, NO_LAZY_FETCH_ENV } from '../hardened-git.ts';
-import { readOriginEvidence } from './sync-origin-evidence.ts';
+import { currentCommittedImport, readOriginEvidence } from './sync-origin-evidence.ts';
 import { sourceDbOnlyVerdict } from './source-storage.ts';
 import { belongsToGitCheckout, enclosingRepoHasCommit, hasOwnGitFile } from './root-registry.ts';
 import { dbOnlyVerdict, storageConfigFromYaml, unresolvedDbOnlyIn } from '../storage-config.ts';
@@ -416,6 +416,18 @@ export function stagedSyncTarget(gitRoot: string, from: string, target: string, 
   return good < 0 ? { oversized: commits[0] ?? target } : { commit: commits[good]!, first: commits[0]! };
 }
 
+type AbsentPage = { id: number; gitPath: string; origin: string; revision: string; evidencePath?: string };
+type FileBackedPage = { id: number; slug: string; source_path: string; revision: string };
+
+/** A legacy source-root page can carry the Git-root spelling of its origin. Read its evidence at that Git path. */
+function absentPageOrigin(page: FileBackedPage, context: SyncOriginScope, gitPathOf: (origin: string) => string): AbsentPage {
+  const stored = syncOriginPath(page.source_path);
+  const stripped = context.slugMode === 'source-root' && context.scope && stored.startsWith(`${context.scope}/`)
+    ? stored.slice(context.scope.length + 1) : null;
+  const legacy = stripped !== null && sameSyncOrigin(stored, stripped, context, page.slug);
+  return { id: page.id, revision: page.revision, gitPath: gitPathOf(stored), origin: legacy ? stripped : stored, ...(legacy ? { evidencePath: stored } : {}) };
+}
+
 /**
  * #5459 (P4.5): "not in the Git tree" is not "deleted" for a page imported from the working tree. The durable import
  * provenance (not the request intent, which compaction nulls) says where the bytes came from; a working-tree import
@@ -423,15 +435,17 @@ export function stagedSyncTarget(gitRoot: string, from: string, target: string, 
  * page whose provenance is the pinned Git blob follows Git even when a copy of the file lingers untracked.
  */
 async function keptWorkingTreePages(engine: BrainEngine, scope: { sourceId: string; incarnation: string; root: string; nativeRoot: string; nativeGitRoot: string },
-  absent: ReadonlyArray<{ id: number; gitPath: string }>): Promise<Set<string>> {
+  absent: readonly AbsentPage[]) {
   const provenance = await readSyncImportProvenances(engine, scope.sourceId, scope.incarnation, absent.map(page => page.id));
   const kept = new Set<string>();
+  const committedImports = new Set<string>();
   for (const page of absent) {
     const record = provenance.get(Number(page.id));
+    if (currentCommittedImport(record, page.origin, page.revision)) committedImports.add(page.evidencePath ?? page.gitPath);
     const fromGit = record?.working === false || (record?.working === undefined && !!record?.blob_oid);
     if (!fromGit && workingTreeFilePresent(scope.root, relative(scope.nativeRoot, join(scope.nativeGitRoot, page.gitPath)).split(sep).join('/'))) kept.add(page.gitPath);
   }
-  return kept;
+  return { kept, committedImports };
 }
 /** #6349 (P4.4): cuts the resolved manifest to its next path slice and marks the discovery as one slice of a pinned target. */
 function cutDiscoveryToSlice(discovered: SyncDiscovery, slicing: Pick<SyncSliceCursor, 'phase' | 'after'>, head: string): void {
@@ -447,10 +461,10 @@ function cutDiscoveryToSlice(discovered: SyncDiscovery, slicing: Pick<SyncSliceC
  * committed are dropped from `entries` and returned: their absence is no evidence the page was deleted.
  */
 async function dropUncommittedDeletes(gitRoot: string, tips: Array<string | null | undefined>, unproven: ReadonlyMap<string, string>,
-  entries: Map<string, { action: string }>): Promise<string[] | undefined> {
+  entries: Map<string, { action: string }>, committedImports?: ReadonlySet<string>): Promise<string[] | undefined> {
   const deletes = [...unproven.keys()].filter(path => entries.get(path)?.action === 'delete');
   if (!deletes.length) return undefined;
-  const evidence = await readOriginEvidence(gitRoot, tips, deletes.map(path => unproven.get(path)!));
+  const evidence = await readOriginEvidence(gitRoot, tips, deletes.map(path => unproven.get(path)!), { committedImports });
   const kept = deletes.filter(path => evidence.get(unproven.get(path)!) !== 'committed');
   for (const path of kept) entries.delete(path);
   return kept;
@@ -539,7 +553,8 @@ export async function discoverManagedSync(engine: BrainEngine, opts: SyncOpts, c
   const entries = new Map<string, SyncEntry>();
   const renamedFrom = new Map<string, { from: string; identityHead?: string }>();
   let workingTreeKept: string[] | undefined;
-  let treeAbsent: Array<{ id: number; gitPath: string; evidencePath?: string }> = [];
+  let treeAbsent: AbsentPage[] = [];
+  let committedImports: ReadonlySet<string> | undefined;
   // #7130: deletions no Git change names (a tree walk's absent pages, a re-screened held deletion) need a commit that held the file.
   const unproven = new Map<string, string>();
   const discoveredAt = new Date().toISOString();
@@ -590,7 +605,7 @@ export async function discoverManagedSync(engine: BrainEngine, opts: SyncOpts, c
     const present = new Set(paths.map(path => syncOriginPath(sourcePath(path))));
     if (paths.some(isSyncMetafile)) metafileHeads.prime(listMetafileNamedBlobs(gitRoot, target, scope));
     for (const path of paths) put(path, 'import');
-    const livePages = await engine.executeRaw<{ id: number; slug: string; source_path: string }>('SELECT slug,source_path,id FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND source_path IS NOT NULL', [sourceId]);
+    const livePages = await engine.executeRaw<FileBackedPage>('SELECT slug,source_path,id,knowledge_revision AS revision FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND source_path IS NOT NULL', [sourceId]);
     const gitPathOf = (origin: string) => slugMode === 'source-root' && scope ? `${scope}/${origin}` : origin;
     const listedSet = new Set(listed);
     for (const page of livePages) if (!storable(page) && !listedSet.has(gitPathOf(page.source_path))) refuse(gitPathOf(page.source_path), 'delete');
@@ -603,12 +618,7 @@ export async function discoverManagedSync(engine: BrainEngine, opts: SyncOpts, c
       // #5988: the old page of a held rename keeps its origin until the renamed file imports.
       return !holdRenameOrigins.has(origin);
     });
-    treeAbsent = absent.map(page => {
-      const origin = syncOriginPath(page.source_path);
-      // #7130: a legacy origin recorded Git-root-relative under a source-root scope is already the file's Git path.
-      const legacy = slugMode === 'source-root' && scope && origin.startsWith(`${scope}/`) && sameSyncOrigin(origin, origin.slice(scope.length + 1), originScope, page.slug);
-      return { id: page.id, gitPath: gitPathOf(origin), ...(legacy ? { evidencePath: origin } : {}) };
-    });
+    treeAbsent = absent.map(page => absentPageOrigin(page, originScope, gitPathOf));
   }
   if (working) {
     for (const path of [...dirty.added, ...dirty.modified]) put(path, 'import', true);
@@ -617,7 +627,8 @@ export async function discoverManagedSync(engine: BrainEngine, opts: SyncOpts, c
   }
   if (treeAbsent.length) {
     // A path the selected working tree already decided (an import or a deletion above) is not re-judged.
-    const kept = await keptWorkingTreePages(engine, { sourceId, incarnation, root, nativeRoot, nativeGitRoot }, treeAbsent.filter(page => !entries.has(page.gitPath)));
+    const { kept, committedImports: imported } = await keptWorkingTreePages(engine, { sourceId, incarnation, root, nativeRoot, nativeGitRoot }, treeAbsent.filter(page => !entries.has(page.gitPath)));
+    committedImports = imported;
     for (const page of treeAbsent) if (!entries.has(page.gitPath) && !kept.has(page.gitPath)) { put(page.gitPath, 'delete'); unproven.set(page.gitPath, page.evidencePath ?? page.gitPath); }
     if (kept.size) workingTreeKept = [...kept];
   }
@@ -654,7 +665,7 @@ export async function discoverManagedSync(engine: BrainEngine, opts: SyncOpts, c
       if (!present) unproven.set(gitPath, gitPath);
     }
   }
-  const uncommittedKept = company ? undefined : await dropUncommittedDeletes(gitRoot, [target, source.last_commit], unproven, entries);
+  const uncommittedKept = company ? undefined : await dropUncommittedDeletes(gitRoot, [target, source.last_commit], unproven, entries, committedImports);
   if (company) {
     entries.clear();
     renamedFrom.clear();
