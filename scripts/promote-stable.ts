@@ -375,34 +375,6 @@ export async function currentStable(deps: PromoteDeps): Promise<{ version: strin
   return { version: versions.sort(compareVersions).at(-1)!, tagObject };
 }
 
-/** Stable moves forward at most once in this many hours, whoever starts it and whatever the fix. 23, not 24, so the 05:17 check can move it every day although its start time drifts by minutes. */
-export const MIN_HOURS_BETWEEN_PROMOTIONS = 23;
-
-/**
- * The last time stable moved forward when that is under MIN_HOURS_BETWEEN_PROMOTIONS ago, or null. Every release's first
- * promotion writes its own stable-v<version> record tag, so a rollback does not hide the promotion before it; the stable
- * tag adds the one move no record tag shows, a release restored after a rollback. A move to an older release never
- * counts, and rollback=true on a newer one does. A tag without a readable promoted_at refuses instead of guessing.
- */
-export async function promotionLimit(deps: PromoteDeps): Promise<{ version: string; at: string; opens: string } | null> {
-  const listed = await gitOut(deps, ['for-each-ref', '--format=%(refname:lstrip=2)%0a%(contents)%00', 'refs/tags/stable-v*', STABLE_REF], 'Could not list the stable-v record tags; re-run this workflow.');
-  let last: { version: string; at: string; ms: number } | null = null;
-  for (const entry of listed.split('\0').map(e => e.trim()).filter(Boolean)) {
-    const tag = entry.split('\n', 1)[0]!;
-    const field = (name: string) => new RegExp(`^${name}: (.*)$`, 'm').exec(entry)?.[1]?.trim() ?? '';
-    const version = field('version') || tag.replace(/^stable-v/, '');
-    const previous = field('previous');
-    if (field('rollback') === 'true' && !(VERSION_RE.test(previous) && compareVersions(version, previous) > 0)) continue;
-    const at = field('promoted_at');
-    const ms = Date.parse(at);
-    if (!Number.isFinite(ms)) throw new Refusal(`The ${tag} tag has no readable promoted_at, so the time since stable last moved is unknown; repair that tag by hand (${DOCS}).`);
-    if (!last || ms > last.ms) last = { version, at, ms };
-  }
-  const opens = last && last.ms + MIN_HOURS_BETWEEN_PROMOTIONS * 3_600_000;
-  if (!last || deps.now().getTime() >= opens!) return null;
-  return { version: last.version, at: last.at, opens: new Date(opens!).toISOString().replace('.000Z', 'Z') };
-}
-
 export interface PriorRecord { commit: string; version: string | null; releaseCommit: string | null; knownBad: string[]; notPromotable: NotPromotable[] }
 
 /** The published evidence record (the remote stable-record head), or null before the first record. */
@@ -432,6 +404,31 @@ export async function readPriorRecord(deps: PromoteDeps): Promise<PriorRecord | 
     knownBad: Array.isArray(prior.known_bad) ? prior.known_bad.filter((v): v is string => typeof v === 'string' && VERSION_RE.test(v)) : [],
     notPromotable: notPromotable.map(e => ({ version: e.version, reason: e.reason, fixed_in: e.fixed_in })),
   };
+}
+
+/** Stable moves forward at most once in this many hours, whoever starts it and whatever the fix. 23, not 24, so the 05:17 check can move it every day although its start time drifts by minutes. */
+export const MIN_HOURS_BETWEEN_PROMOTIONS = 23;
+
+/**
+ * The last time stable moved forward when that is under MIN_HOURS_BETWEEN_PROMOTIONS ago, or null. Every move commits its
+ * own stable.json, so the history of the record branch readPriorRecord fetched shows them all, newest first: a rollback
+ * hides neither the promotion before it nor a restore. A move to an older release never counts; rollback=true on a newer
+ * one does. A record without a readable version and promoted_at refuses instead of guessing.
+ */
+export async function promotionLimit(deps: PromoteDeps): Promise<{ version: string; at: string; opens: string } | null> {
+  if (!(await refExists(deps, `${RECORD_REMOTE_REF}^{commit}`))) return null;
+  for (const commit of (await gitOut(deps, ['rev-list', '--first-parent', RECORD_REMOTE_REF], 'Could not list the stable record history; re-run this workflow.')).split('\n')) {
+    let r: { version?: unknown; previous?: unknown; rollback?: unknown; promoted_at?: unknown } = {};
+    try { r = JSON.parse((await deps.git(['show', `${commit}:${RECORD_FILE}`])).stdout); } catch { /* refused below */ }
+    const at = String(r.promoted_at ?? '');
+    const ms = Date.parse(at);
+    if (typeof r.version !== 'string' || !VERSION_RE.test(r.version) || !Number.isFinite(ms)) throw new Refusal(`The stable record ${commit}:${RECORD_FILE} has no readable version and promoted_at, so the time since stable last moved is unknown; repair the stable-record branch by hand (${DOCS}).`);
+    const opens = ms + MIN_HOURS_BETWEEN_PROMOTIONS * 3_600_000;
+    if (deps.now().getTime() >= opens) return null;
+    const back = r.rollback === true && typeof r.previous === 'string' && VERSION_RE.test(r.previous) && compareVersions(r.version, r.previous) < 0;
+    if (!back) return { version: r.version, at, opens: new Date(opens).toISOString().replace('.000Z', 'Z') };
+  }
+  return null;
 }
 
 /** Commit stable.json for `fields` on top of the previous record commit (none before the first record). */
@@ -556,16 +553,13 @@ export async function promote(deps: PromoteDeps, inputs: PromoteInputs): Promise
   const priorRecordCommit = prior?.commit ?? null;
   const knownBad = mergeKnownBad(prior?.knownBad ?? [], inputs.withdraw ?? [], version);
   const notPromotable = mergeNotPromotable(prior?.notPromotable ?? [], inputs.notPromotable ?? [], version, inputs.notPromotableRemove ?? []);
+  // Checked on the record just fetched, because another promotion may have landed since this run started. One that lands
+  // after this moves both leased refs, so the push below refuses. Only a move to an older release, or back to one that was
+  // stable before, is exempt; those need rollback=true.
+  const limit = wasStableOrOlder ? null : await promotionLimit(deps);
+  if (limit) throw new Refusal(`stable moved to v${limit.version} at ${limit.at} and moves forward at most once in ${MIN_HOURS_BETWEEN_PROMOTIONS} hours, whatever the fix; promote v${version} at or after ${limit.opens}. A rollback is not limited.`);
   const recordCommit = await commitRecord(deps, fields, knownBad, notPromotable, priorRecordCommit);
 
-  // Checked here, on the remote's record tags, because another promotion may have landed since this run started. One that
-  // lands after this line changes stable, so the lease on the push below refuses. Only a move to an older release, or back
-  // to one that was stable before, is exempt; those need rollback=true.
-  if (!wasStableOrOlder) {
-    await gitOut(deps, ['fetch', '--no-tags', 'origin', '+refs/tags/stable-v*:refs/tags/stable-v*'], 'Could not re-read the stable-v record tags before moving stable; re-run this workflow.');
-    const limit = await promotionLimit(deps);
-    if (limit) throw new Refusal(`stable moved to v${limit.version} at ${limit.at} and moves forward at most once in ${MIN_HOURS_BETWEEN_PROMOTIONS} hours, whatever the fix; promote v${version} at or after ${limit.opens}. A rollback is not limited.`);
-  }
   if (!recordExists) {
     await gitOut(deps, ['tag', '-a', '--cleanup=verbatim', '-m', message, `stable-v${version}`, commit], `Could not create the tag stable-v${version}; re-run this workflow.`);
   }

@@ -1116,15 +1116,16 @@ and keeps stable between one day and one week behind what matters:
   (`MIN_HOURS_BETWEEN_PROMOTIONS` in `scripts/promote-stable.ts`). It is 23 and not 24 so
   the 05:17 check can move stable every day even when it starts a few minutes early.
   No fix is exempt, and a maintainer's promotion through `promote-stable.yml` is held
-  to it too. The hours count from the newest forward move that the `stable-v<version>`
-  record tags and the `stable` tag show. Each promotion re-reads the record tags from
-  GitHub just before the tag moves, and its push is refused when `stable` changed since
-  the run started. Moving back to an older release is not limited and does not count.
-  Restoring a release that was stable before is not limited either, but it starts the
-  23 hours again. `rollback=true` on a newer release that was never stable is held to
-  the limit. A release that qualifies too soon waits for the first check after the
-  limit; until then the check still starts a missing soak on the newest release. A tag
-  without a readable `promoted_at` refuses the promotion.
+  to it too. The hours count from the last forward move in the history of the
+  `stable-record` branch, which every move adds a `stable.json` to. Each promotion
+  re-reads that branch from GitHub just before it moves the tag, and its push is
+  refused when `stable` or the branch changed after that. Moving back to an older
+  release is not limited and does not count. Restoring a release that was stable
+  before is not limited either, but it starts the 23 hours again. `rollback=true` on a
+  newer release that was never stable is held to the limit. A release that qualifies
+  too soon waits for the first check after the limit; until then the check still starts
+  a missing soak on the newest release. A `stable.json` in that history without a
+  readable `version` and `promoted_at` refuses the promotion.
 - **Who.** A schedule event runs only the workflow file as merged on the
   default branch, so a scheduled run promotes by rule without a maintainer. A
   manual dispatch defaults to `dry_run` (report only); `dry_run=false` needs an

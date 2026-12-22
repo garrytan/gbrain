@@ -77,7 +77,7 @@ function world(w: World) {
   const logs: string[] = [];
   const tags: Record<string, { commit: number; object: string; message?: string }> = {
     stable: { commit: w.stable.commit, object: 'tagobj-stable', message: w.stable.message },
-    [`stable-v${w.stable.version}`]: { commit: w.stable.commit, object: 'tagobj-record', message: w.stable.message },
+    [`stable-v${w.stable.version}`]: { commit: w.stable.commit, object: 'tagobj-record' },
   };
   for (const [v, c] of Object.entries(w.releases)) tags[`v${v}`] = { commit: c, object: sha(c) };
   const commitOf = (spec: string): number | null => {
@@ -90,13 +90,15 @@ function world(w: World) {
   /** The evidence record promote() commits (GBRA-224 W1): blob, tree and commit objects, and the pushed stable-record head. */
   const objects: Record<string, string> = {};
   const record: { head?: string } = {};
-  const published = w.published === undefined ? JSON.stringify({ schema: 1, version: w.stable.version, commit: sha(w.stable.commit), known_bad: [] }) : w.published;
+  const parents: Record<string, string> = {};
+  const published = w.published === undefined ? JSON.stringify({ schema: 1, version: w.stable.version, commit: sha(w.stable.commit), promoted_at: parseRecord(w.stable.message).promoted_at, known_bad: [] }) : w.published;
   if (published !== null) { objects['rec-published'] = published; record.head = 'rec-published'; }
   const git = async (args: string[], input?: string): Promise<GitResult> => {
     const [cmd, ...rest] = args;
     if (cmd === 'hash-object') { const id = `blob-${Object.keys(objects).length}`; objects[id] = input ?? ''; return ok(id); }
     if (cmd === 'mktree') { const id = `tree-${Object.keys(objects).length}`; objects[id] = objects[/blob (\S+)\tstable\.json/.exec(input ?? '')![1]!]!; return ok(id); }
-    if (cmd === 'commit-tree') { const id = `rec-${Object.keys(objects).length}`; objects[id] = objects[rest[0]!]!; return ok(id); }
+    if (cmd === 'commit-tree') { const id = `rec-${Object.keys(objects).length}`; objects[id] = objects[rest[0]!]!; if (rest[1] === '-p') parents[id] = rest[2]!; return ok(id); }
+    if (cmd === 'rev-list') { const ids: string[] = []; for (let id = record.head; id; id = parents[id]) ids.push(id); return ok(ids.join('\n')); }
     if (cmd === 'show' && rest[0]!.endsWith(':stable.json')) { const body = objects[rest[0]!.replace(/:stable\.json$/, '')]; return body === undefined ? fail : ok(body); }
     if (cmd === 'rev-parse' && rest.at(-1) === 'refs/remotes/origin/stable-record^{commit}') return record.head ? ok(record.head) : fail;
     if (cmd === 'rev-parse') {
@@ -109,7 +111,6 @@ function world(w: World) {
       const name = m[1]!.replace(/^refs\/tags\//, '');
       return ok(tags[name]?.object ?? sha(c));
     }
-    if (cmd === 'for-each-ref' && rest[1] === 'refs/tags/stable-v*') return ok(Object.entries(tags).filter(([n]) => rest.includes(`refs/tags/${n}`) || n.startsWith('stable-v')).map(([n, t]) => `${n}\n${t.message ?? stableMessage(n.slice(8), '2026-10-01T05:17:00Z')}\0\n`).join(''));
     if (cmd === 'for-each-ref') return ok(tags.stable!.message ?? '');
     if (cmd === 'tag' && rest[0] === '--list') return ok(Object.keys(tags).filter(t => t.startsWith('v')).join('\n'));
     if (cmd === 'tag' && rest[0] === '--points-at') {
@@ -470,7 +471,7 @@ describe('daily: weekly floor', () => {
   });
 
   test('a soaked release stable.json lists as not_promotable is skipped on the important path: nothing is promoted and the fix release is soaked', async () => {
-    const published = JSON.stringify({ schema: 1, version: '1.0.1', commit: sha(1), known_bad: [], not_promotable: [{ version: '1.0.3', reason: 'preview exceeds its statement bound', fixed_in: '1.0.4' }] });
+    const published = JSON.stringify({ schema: 1, version: '1.0.1', commit: sha(1), promoted_at: '2026-11-01T05:17:00Z', known_bad: [], not_promotable: [{ version: '1.0.3', reason: 'preview exceeds its statement bound', fixed_in: '1.0.4' }] });
     const w = world(base({ published, importantPrs: [{ number: 20, merge: 2 }], runs: [soak(9, 3)] }));
     const r = await daily(w.deps);
     expect(r).toMatchObject({ action: 'soak_dispatched', version: '1.0.4' });
@@ -480,7 +481,7 @@ describe('daily: weekly floor', () => {
   });
 
   test('the weekly walk skips a not_promotable release too, and is never soaked', async () => {
-    const published = JSON.stringify({ schema: 1, version: '1.0.1', commit: sha(1), known_bad: [], not_promotable: [{ version: '1.0.4', reason: 'regression', fixed_in: '1.0.5' }] });
+    const published = JSON.stringify({ schema: 1, version: '1.0.1', commit: sha(1), promoted_at: '2026-11-01T05:17:00Z', known_bad: [], not_promotable: [{ version: '1.0.4', reason: 'regression', fixed_in: '1.0.5' }] });
     const w = world(base({ stable: old, published, runs: [soak(9, 3)] }));
     const r = await daily(w.deps);
     expect(r.action === 'promoted' && r.promotion.version).toBe('1.0.3');
@@ -489,7 +490,7 @@ describe('daily: weekly floor', () => {
   });
 
   test('a release stable.json lists as known_bad is never a candidate; an older qualifying release still promotes (#8792)', async () => {
-    const published = JSON.stringify({ schema: 1, version: '1.0.1', commit: sha(1), known_bad: ['1.0.3'] });
+    const published = JSON.stringify({ schema: 1, version: '1.0.1', commit: sha(1), promoted_at: '2026-11-01T05:17:00Z', known_bad: ['1.0.3'] });
     const w = world(base({ stable: old, published, runs: [soak(8, 2), soak(9, 3)] }));
     const r = await daily(w.deps);
     expect(r.action === 'promoted' && r.promotion.version).toBe('1.0.2');
@@ -920,7 +921,7 @@ describe('stable moves forward at most once in 23 hours', () => {
 
   test('a record without a readable promoted_at stops the check instead of promoting', async () => {
     const w = world(base({ stable: { version: '1.0.1', commit: 1, message: stableMessage('1.0.1', '-') }, importantPrs: [{ number: 30, merge: 3 }], runs: [soak(9, 3)] }));
-    await expect(daily(w.deps)).rejects.toThrow(/The stable(-v1\.0\.1)? tag has no readable promoted_at/);
+    await expect(daily(w.deps)).rejects.toThrow(/has no readable version and promoted_at/);
     expect(w.pushes).toEqual([]);
   });
 });
