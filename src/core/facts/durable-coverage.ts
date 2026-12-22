@@ -988,6 +988,7 @@ export async function reconcileDueFactsPages(
 
   for (const row of due) {
     if (opts.shouldStop?.()) break;
+    let judged = managed || opts.includeRevisionDrift === true;
     try {
       if (await hasLiveFactsWorkForRevisionSql(engine, row.page_id, row.knowledge_revision)) {
         res.alreadyQueued++;
@@ -1052,7 +1053,7 @@ export async function reconcileDueFactsPages(
         }
         persistenceRequestId = auth.requestId;
         remoteWrite = auth.remoteWrite;
-      } else if (!opts.includeRevisionDrift && !(await aWriteOfferedLiveText(engine, row, snap))) {
+      } else if (!judged && !(await aWriteOfferedLiveText(engine, row, snap))) {
         // The page's current text was never sent, so an old dispatch has nothing to settle for it.
         await clearStaleFactsAuthorityOnSkipSql(engine, {
           pageId: row.page_id,
@@ -1063,6 +1064,7 @@ export async function reconcileDueFactsPages(
         res.skippedPolicy++;
         continue;
       }
+      judged = true;
 
       const reconcileKey = `derived-facts-reconcile:${row.page_id}:${row.knowledge_revision}`;
       await clearTerminalReconcileIdempotencyKeySql(engine, reconcileKey);
@@ -1081,6 +1083,7 @@ export async function reconcileDueFactsPages(
           visibility,
           page_id: row.page_id,
           revision: row.knowledge_revision,
+          recovered: true,
           ...(persistenceRequestId ? { persistence_request_id: persistenceRequestId } : {}),
           ...(remoteWrite ? { remote_write: true } : {}),
         },
@@ -1095,6 +1098,8 @@ export async function reconcileDueFactsPages(
     } catch (err) {
       rethrowCapabilityRefusal(err);
       res.errors++;
+      // Until the text is judged, an outcome here would pin an old dispatch to text it never sent. The mark waits for the next pass.
+      if (!judged) continue;
       const errCode = err instanceof OperationError
         ? err.code
         : (err instanceof Error ? err.name : 'reconcile_error');

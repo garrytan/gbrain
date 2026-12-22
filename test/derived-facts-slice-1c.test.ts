@@ -1678,6 +1678,78 @@ for (const backend of testBackends()) {
       expect(await jobsFor(inline.id)).toBe(1);
     });
 
+    test('17c. text swapped in behind an unmanaged recovery is never sent, and a failed check leaves the mark and the old dispatch alone (#13320)', async () => {
+      let chats = 0;
+      __setChatTransportForTests(async (): Promise<ChatResult> => {
+        chats++;
+        return { text: '{"facts":[]}', model: 'gpt-4o-mini', stopReason: 'end', blocks: [], providerId: 'test', usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_creation_tokens: 0 } };
+      });
+      const writePolicy = { origin_kind: 'sync:import', notability_filter: 'all' as const, visibility: 'private', remote_write: false, session_key: 'sync' };
+      const policyHash = computeFactsPolicyHash({ notabilityFilter: 'all', visibility: 'private', originKind: 'sync:import' });
+      const body2 = `${EXTRACTABLE_BODY}\n\nAlice Example now also leads the second team at Acme Example.`;
+      const handler = makeFactsAbsorbHandler(engine);
+      const jobs = () => engine.executeRaw<{ id: number; data: Record<string, unknown> }>(`SELECT id, data FROM minion_jobs WHERE name = 'facts-absorb' ORDER BY id`);
+      const run = async () => {
+        const out: unknown[] = [];
+        for (const j of await jobs()) {
+          const signal = new AbortController().signal;
+          out.push(await handler({
+            id: Number(j.id), name: 'facts-absorb', data: typeof j.data === 'string' ? JSON.parse(j.data) : j.data, attempts_made: 0, idempotency_key: null,
+            signal, deadlineAtMs: null, shutdownSignal: signal, updateProgress: async () => {}, updateTokens: async () => {}, log: async () => {}, isActive: async () => true, readInbox: async () => [],
+          }));
+        }
+        await engine.executeRaw(`DELETE FROM minion_jobs`);
+        return out;
+      };
+      const swap = async (pageId: number) => {
+        const revision = randomUUID();
+        await engine.executeRaw(`UPDATE pages SET knowledge_revision = $1::uuid, compiled_truth = $2 WHERE id = $3`, [revision, body2, pageId]);
+        return revision;
+      };
+
+      const swapped = await insertInlinePage(engine, { slug: 'notes/swapped-after-the-check' });
+      await markFactsPending(engine, { pageId: swapped.id, revision: swapped.revision, compiledTruth: swapped.body, policyHash, writePolicy });
+      const swapsLate = new Proxy(engine, {
+        get(target, prop) {
+          const value = Reflect.get(target, prop, target);
+          if (typeof value !== 'function') return value;
+          if (prop !== 'readPageSnapshot') return value.bind(target);
+          return async (slug: string, opts: { sourceId?: string }) => {
+            const snap = await target.readPageSnapshot(slug, opts);
+            await swap(swapped.id);
+            return snap;
+          };
+        },
+      }) as BrainEngine;
+      expect(await reconcileDueFactsPages(swapsLate, { limit: 20 })).toMatchObject({ enqueued: 1, errors: 0 });
+      expect(await run()).toMatchObject([{ skipped: 'superseded' }]);
+      expect(await reconcileDueFactsPages(engine, { limit: 20 })).toMatchObject({ enqueued: 0, skippedPolicy: 1 });
+      expect(chats).toBe(0);
+
+      const failed = await insertInlinePage(engine, { slug: 'notes/check-failed-once' });
+      await markFactsPending(engine, { pageId: failed.id, revision: failed.revision, compiledTruth: failed.body, policyHash, writePolicy });
+      await engine.executeRaw(`UPDATE page_extraction_state SET dispatched_at = now() - interval '1 hour', last_attempted_revision = $1 WHERE page_id = $2`, [failed.revision, failed.id]);
+      const r2 = await swap(failed.id);
+      const failsOnce = new Proxy(engine, {
+        get(target, prop) {
+          const value = Reflect.get(target, prop, target);
+          if (typeof value !== 'function') return value;
+          if (prop !== 'executeRaw') return value.bind(target);
+          return async (sql: string, params?: unknown[]) => {
+            if (sql.startsWith('SELECT compiled_truth, timeline FROM pages')) throw new Error('connection reset');
+            return target.executeRaw(sql, params);
+          };
+        },
+      }) as BrainEngine;
+      const before = await readDerivedCoverageRowSql(engine, failed.id, 'facts_backstop');
+      expect(await reconcileDueFactsPages(failsOnce, { limit: 20 })).toMatchObject({ enqueued: 0, errors: 1 });
+      expect(await readDerivedCoverageRowSql(engine, failed.id, 'facts_backstop')).toEqual(before);
+      await markFactsPending(engine, { pageId: failed.id, revision: r2, compiledTruth: body2, policyHash, writePolicy });
+      expect(await reconcileDueFactsPages(engine, { limit: 20 })).toMatchObject({ enqueued: 1 });
+      await run();
+      expect(chats).toBe(1);
+    });
+
     test('18. unmanaged held page after non-body edit R1->R2 avoids drift reconcile loop and unholds via retryMinionJobWithGuard', async () => {
       const p = await insertInlinePage(engine, { slug: 'notes/unmanaged-held-r1-r2' });
       const policyHash = computeFactsPolicyHash({ notabilityFilter: 'all', visibility: 'private', originKind: 'mcp:put_page' });
