@@ -457,15 +457,25 @@ impl<'a> Snapshot<'a> {
             let (Some(r), Some(p)) = (&now_rights, &now_own) else {
                 break;
             };
-            if access.may_read_version(&rights, id, &own, &labels, &v.made_from, &self.reader)?
-                && now
-                    .access
-                    .may_read_version(r, id, p, &labels, &v.made_from, &*now)?
-            {
+            if access.may_read_version(
+                &rights,
+                id,
+                &own,
+                &labels,
+                v.made_from.as_deref(),
+                &self.reader,
+            )? && now.access.may_read_version(
+                r,
+                id,
+                p,
+                &labels,
+                v.made_from.as_deref(),
+                &*now,
+            )? {
                 out.push((
                     n,
                     Version {
-                        made_from: Vec::new(),
+                        made_from: None,
                         ..v
                     },
                 ));
@@ -1079,7 +1089,7 @@ impl<'a> Writer<'a, '_> {
                             reason: String::new(),
                             truth: was.truth,
                             timeline: was.timeline,
-                            made_from: self.made_from_now(page, old)?,
+                            made_from: Some(self.made_from_now(page, old)?),
                         };
                         let id = self.next("version")?;
                         self.put(page, id, &v)?;

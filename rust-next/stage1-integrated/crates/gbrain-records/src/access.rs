@@ -700,14 +700,14 @@ impl Access {
     }
 
     /// An older version is read by who may read the page, and could if the page were still as it was then. Of a purged page that left no record for this
-    /// one, nobody knows any more who could read it.
+    /// one, nobody knows any more who could read it. Nor of a version that was put here without saying which pages it was made from.
     pub fn may_read_version(
         &self,
         r: &Rights,
         id: u64,
         p: &Labels,
         version: &Labels,
-        made_from: &[MadeFrom],
+        made_from: Option<&[MadeFrom]>,
         pages: &impl Pages,
     ) -> Result<bool> {
         if !self.may_read(r, id, p, pages)? {
@@ -716,6 +716,11 @@ impl Access {
         if r.local {
             return Ok(true);
         }
+        let made_from = match made_from {
+            Some(m) => m,
+            None if version.made == Made::ByHand && version.declared.is_none() => &[],
+            None => return Ok(false),
+        };
         for (_, o) in made_from {
             if pages
                 .labels(*o)?

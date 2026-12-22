@@ -28,7 +28,7 @@ rows! {
     2 Body { truth: String, timeline: String }
     3 Chunk { text: String, source: String }
     4 Version { revision: String, title: String, kind: String, frontmatter: serde_json::Value, content_hash: String, at: String, reason: String, truth: String, timeline: String,
-                made_from: Vec<crate::access::MadeFrom> }
+                made_from: Option<Vec<crate::access::MadeFrom>> }
     5 Link { to: u64, kind: String, context: String, source: String, form: String, origin: u64, created_at: String }
     6 TimelineEntry { date: String, source: String, summary: String, detail: String, created_at: String }
     7 Take { claim: String, kind: String, holder: String, #[serde(serialize_with = "finite")] weight: f32, active: bool, created_at: String }

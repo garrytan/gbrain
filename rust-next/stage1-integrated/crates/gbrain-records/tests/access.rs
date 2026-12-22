@@ -279,7 +279,7 @@ fn every_caller_reads_what_the_shipped_code_lets_it_read() {
                                 .iter()
                                 .map(|(n, v)| {
                                     assert!(
-                                        v.made_from.is_empty(),
+                                        v.made_from.is_none(),
                                         "a caller is never told the numbers of other pages"
                                     );
                                     n - 1
@@ -316,6 +316,7 @@ fn every_caller_reads_what_the_shipped_code_lets_it_read() {
                                             .all(|f| v.frontmatter.get(f) == now.frontmatter.get(f))
                                         && v.made_from
                                             .iter()
+                                            .flatten()
                                             .filter(|(name, _)| name.is_none())
                                             .map(|(_, p)| *p)
                                             .collect::<BTreeSet<_>>()
@@ -856,4 +857,67 @@ fn saving_a_page_again_forgets_nothing_it_was_made_from() {
         )
     };
     assert_eq!(other("m"), other("never").replace("never", "m"));
+}
+
+/// An importer may not know what an older version was made from. If the version says it was made from something, nobody else than the local command line reads it.
+#[test]
+fn a_version_put_in_without_its_origins_is_closed() {
+    let d = dir("imported-version");
+    let e = open(&d);
+    let c = e
+        .commit(
+            &page(
+                "c",
+                "note",
+                serde_json::json!({ "visibility": "world" }),
+                &[],
+            ),
+            None,
+        )
+        .unwrap()["page"]
+        .as_u64()
+        .unwrap();
+    let versions = [
+        ("note", serde_json::json!({ "visibility": "world" }), true),
+        (
+            "note",
+            serde_json::json!({ "visibility": "world", "derived_from": "m" }),
+            false,
+        ),
+        ("atom", serde_json::json!({ "visibility": "world" }), false),
+        (
+            "question",
+            serde_json::json!({ "visibility": "world" }),
+            false,
+        ),
+    ];
+    e.store
+        .write(redb::Durability::Immediate, |w| {
+            for (i, (kind, front, _)) in versions.iter().enumerate() {
+                w.put(
+                    c,
+                    i as u64 + 1,
+                    &Version {
+                        kind: (*kind).into(),
+                        frontmatter: front.clone(),
+                        ..Version::default()
+                    },
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let read = |who: &Caller| {
+        e.store
+            .snapshot()
+            .unwrap()
+            .read_versions(who, c)
+            .unwrap()
+            .iter()
+            .map(|v| v.0)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(read(&Caller::default()), [1]);
+    assert_eq!(read(&Caller::local()), [1, 2, 3, 4]);
+    std::fs::remove_dir_all(&d).unwrap();
 }
