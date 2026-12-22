@@ -227,18 +227,19 @@ export async function guardFenceTakes(tx: BrainEngine, pageId: number, incoming:
     gone.map(rowNum => ({ page_id: pageId, row_num: rowNum })), opts);
 }
 
-/** guardFenceTakes over several pages' rows at once (a reconcile batch); `pending` also holds rows an open contest holds. */
+/** guardFenceTakes over several pages' rows at once (a reconcile batch); `pending` also holds rows an open contest holds. Locks the pages first, in lockPageKeys order. */
 export async function guardTakeRows(tx: BrainEngine, incoming: ReadonlyArray<{ page_id: number; row_num: number; claim: string; kind: string; holder: string; active: boolean }>,
   gone: ReadonlyArray<{ page_id: number; row_num: number }>, opts: { pending?: boolean } = {}): Promise<Array<HeldRow & { page_id: number; row_num: number }>> {
   if (!incoming.length && !gone.length) return [];
-  const rows = await tx.executeRaw<{ id: number; page_id: number; row_num: number; trust_tier: string; change: HeldChange }>(`SELECT x.id, x.page_id, x.row_num, x.trust_tier,
+  const rows = await tx.executeRaw<{ id: number; page_id: number; row_num: number; trust_tier: string; change: HeldChange }>(`WITH p AS MATERIALIZED (SELECT id FROM pages WHERE id = ANY($3::integer[]) ORDER BY source_id COLLATE "C", slug COLLATE "C" FOR KEY SHARE)
+    SELECT x.id, x.page_id, x.row_num, x.trust_tier,
       CASE WHEN n.row_num IS NULL THEN 'removed' WHEN (x.claim, x.kind, x.holder) IS DISTINCT FROM (n.claim, n.kind, n.holder) THEN 'replaced'
         ELSE 'deactivated' END AS change
-    FROM takes x
+    FROM p JOIN takes x ON x.page_id = p.id
     LEFT JOIN jsonb_to_recordset($1::text::jsonb) AS n(page_id integer, row_num integer, claim text, kind text, holder text, active boolean)
       ON n.page_id = x.page_id AND n.row_num = x.row_num
     LEFT JOIN jsonb_to_recordset($2::text::jsonb) AS g(page_id integer, row_num integer) ON g.page_id = x.page_id AND g.row_num = x.row_num
-    WHERE x.page_id = ANY($3::integer[]) AND (${trustRankSql('x.trust_tier')} > ${WRITER_RANK}${opts.pending ? ` OR ${OPEN_CONTEST('takes')}` : ''})
+    WHERE (${trustRankSql('x.trust_tier')} > ${WRITER_RANK}${opts.pending ? ` OR ${OPEN_CONTEST('takes')}` : ''})
       AND (g.row_num IS NOT NULL OR (n.row_num IS NOT NULL
         AND ((x.claim, x.kind, x.holder) IS DISTINCT FROM (n.claim, n.kind, n.holder) OR (x.active AND NOT n.active))))
     ORDER BY x.page_id, x.row_num FOR UPDATE OF x`,

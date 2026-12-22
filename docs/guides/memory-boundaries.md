@@ -481,6 +481,56 @@ in a form the scanner does not match (split it, or describe it) or move the
 mention after the real fence. Pinned by `test/fence-marker-code-context.test.ts`
 ("remote privacy boundary" and "remote page replacement").
 
+<a id="takes-rebuild-kept"></a>
+**Takes a rebuild keeps.** `gbrain takes rebuild <slug>` removes a take from the
+index only when it can see that the page's takes section once listed it. Takes
+that `consolidate` promoted from your facts are stored only in the database, so
+they stay, and the command says how many it kept (a page with no takes section
+keeps all of them and prints no count). Saving or syncing the page follows the
+same rule, and names a take it kept although its row left the section. A row
+with the number of such a take is [not stored](#takes-not-stored) until you
+renumber it. A take you removed can be
+among the kept ones when nothing shows that the section listed it: the row was deleted
+by hand before its page was synced, its claim, kind or holder in the database
+already differed, the page's older versions were pruned, or the page never
+recorded its section and the row left it more than 1,000 versions ago. To remove
+a kept take, look it up with `gbrain takes list <slug>` (`--expired` for one
+that is no longer active), list it in the section with the same number, claim,
+kind and holder, sync and rebuild, then take the row out, sync and rebuild
+again. Keep the empty section if it was the last row. Facts that were
+consolidated into the take stay marked as consolidated.
+
+<a id="takes-not-stored"></a>
+**Takes rows that are not stored.** `consolidate` numbers the takes it promotes
+from the database, so a row of a page's takes section can have the number of a
+different take that is stored only there. gbrain never lets one replace the
+other. It saves the rest of the page, keeps the stored take with its grade and
+its facts, does not store the row, and never edits your file. The save, each
+`gbrain sync` that finds changes in the source, `gbrain takes rebuild <slug>` and
+`gbrain doctor --only takes_not_stored` name the row and a free number until it
+is settled:
+
+- To keep both, give the row the free number in the page, then sync. If the page
+  was already synced with that number, run `gbrain takes rebuild <slug>`.
+- To drop the row, take it out of the section. The stored take stays.
+
+Until then `gbrain takes update`, `resolve`, `supersede` and `remove` refuse that
+row. When an edit adds a *new* row with such a number, the save is refused with
+[`take_row_collision`](write-refusals.md) instead, and sync holds the file.
+
+A brain that is upgraded needs no migration. For a take stored before the
+upgrade, gbrain looks for the row in the section the page has now, in the last
+section it recorded and in the page's stored versions. If none of them lists the
+take, it counts as stored only in the database and is kept.
+
+**Pages `consolidate` leaves alone.** On a brain without managed writes,
+`consolidate` promotes nothing on a page whose takes section, in the page's file
+or in the database, lists a take that is not stored yet or has a row it cannot
+read. A number it picked then could belong to a listed take. The dream report
+counts these pages and names up to 10 of them, and the facts stay open for a
+later run. Run `gbrain sync` if the file is newer than the database, then
+`gbrain takes rebuild <slug>`, which also names a row it cannot read.
+
 <a id="full-backup"></a>
 Markdown export is a portable view of pages, **not a full database backup**.
 DB-only facts and pages (extract receipts included), revision history, the belief ledger (what the brain

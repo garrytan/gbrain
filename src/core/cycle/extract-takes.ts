@@ -9,11 +9,14 @@
  *
  * Source-of-truth contract: markdown is canonical. The takes table is a
  * derived index. `gbrain takes rebuild <slug>` (rebuild) first deletes every
- * indexed row whose (row_num, claim) is not in the page's fence, so a row the
+ * indexed row whose (row_num, claim) left the page's fence, so a row the
  * index and the fence disagree on is re-inserted fresh, while a row whose
  * claim is unchanged keeps its resolution and vector (#5167). Without
  * rebuild, ON CONFLICT (page_id, row_num) DO UPDATE keeps the table in sync
  * incrementally.
+ * #13212: a take the fence never held (one `consolidate` promoted) did not
+ * leave it. It is kept and counted in `takesKept`; a fence row that has its
+ * number is not stored, and `takesNotStored` names it with a free number.
  * On a managed brain the db path publishes each page that needs a change as a
  * receipted database-only maintenance request (the `takes` guard refuses any
  * other writer).
@@ -31,10 +34,10 @@ import { isQuarantined, QUARANTINE_KEY } from '../quarantine.ts';
 import { readFileSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import type { BrainEngine, TakeBatchInput } from '../engine.ts';
-import { parseTakesFence, TAKES_FENCE_BEGIN, type ParsedTake } from '../takes-fence.ts';
+import type { ParsedTake, ParseResult } from '../takes-fence.ts';
+import { parseMarkdown } from '../markdown.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
-import { bodyBlocks } from '../page-body/segment-blocks.ts';
-import { parseTakesFenceBlocks, type StreamedTakes } from '../page-body/segment-takes.ts';
+import type { StreamedTakes } from '../page-body/segment-takes.ts';
 import type { BodyStorage } from '../page-body/types.ts';
 import { walkEngineMarkdownFiles } from '../../commands/extract-tree.ts';
 import { takesPreparation } from '../takes-write.ts';
@@ -44,7 +47,7 @@ import { storedTrustTier, type TrustTier } from '../trust/tier.ts';
 import { contestHeldRows, guardTakeRows, heldRows, type HeldChange } from '../trust/fence-guard.ts';
 import { applyGateDecision, derivedGateConfig, derivedGateInput, emptyGateTally, type GateTally } from '../trust/derived-gate.ts';
 import { decideTakeWrite, recordFlaggedRow } from '../write-gate-store.ts';
-import { buildTakeRows } from '../batch-rows.ts';
+import { buildTakeRows, sanitizeForJsonb } from '../batch-rows.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import type { PreparedMutation } from '../persistence/coordinator.ts';
@@ -54,8 +57,9 @@ import { digest } from '../persistence/digest.ts';
 import { getWriteRequest } from '../persistence/journal.ts';
 import { maintenancePreflight, submitDatabaseMaintenanceIntent, type MaintenanceAuthority } from '../persistence/prepared-maintenance.ts';
 import { opError, OperationError } from '../ops/contract.ts';
-import { publishFenceGeneration, readFenceBlocks, TAKE_FENCE_KIND, type FenceRead } from '../generations/fence.ts';
-import { takeFenceItems, takeItem, takePreimages } from '../generations/adapters/take-rows.ts';
+import { publishFenceGeneration, readFenceBlocks, takeRowIdentity, TAKE_FENCE_KIND, type FenceRead } from '../generations/fence.ts';
+import { takeFenceItems, takeItem, takePreimages, unstoredTakeItems } from '../generations/adapters/take-rows.ts';
+import { fenceTakeIdentity, joinTakesSections, recordedUnstoredTakes, recordTakesSection, splitStoredTakes, STORED_TAKE_COLUMNS, takesSections, unstoredTakes, type StoredTakeRef, type UnstoredTake } from '../generations/fence-evidence.ts';
 
 export interface ExtractTakesOpts {
   /** Brain repo root. Required for source='fs'. */
@@ -97,6 +101,10 @@ export interface ExtractTakesResult {
    * there's no on-disk file to point at).
    */
   failedFiles: Array<{ path: string; error: string }>;
+  /** #13212: stored takes the pages' fences do not list and never held; they were kept. Present only when there are any. */
+  takesKept?: number;
+  /** #13283: fence rows that are not stored, because one of those takes has their number, and a free number for each. */
+  takesNotStored?: Array<UnstoredTake & { source_id: string; slug: string }>;
   /** #5575 B3: new rows the write gate flagged, held or rejected; present only when it did any. */
   writeGate?: GateTally;
 }
@@ -105,12 +113,12 @@ export interface ExtractTakesResult {
  * Resolve a slug to its DB page_id. Returns null when no row exists for
  * that slug (e.g. file on disk that hasn't been imported yet).
  */
-async function getPageIdForSlug(engine: BrainEngine, slug: string, sourceId: string): Promise<number | null> {
-  const rows = await engine.executeRaw<{ id: number }>(
-    `SELECT id FROM pages WHERE slug = $1 AND source_id = $2 AND deleted_at IS NULL LIMIT 1`,
-    [slug, sourceId],
+async function getPageIdForSlug(engine: BrainEngine, slug: string, sourceId: string): Promise<{ id: number; quarantined: boolean } | null> {
+  const rows = await engine.executeRaw<{ id: number; quarantined: boolean | null }>(
+    `SELECT id, frontmatter ? $3 AS quarantined FROM pages WHERE slug = $1 AND source_id = $2 AND deleted_at IS NULL LIMIT 1`,
+    [slug, sourceId, QUARANTINE_KEY],
   );
-  return rows[0]?.id ?? null;
+  return rows[0] ? { id: rows[0].id, quarantined: rows[0].quarantined === true } : null;
 }
 
 /** The tier a takes reconcile restates the page at: its page's tier, capped as a projection (upsertProjectedTakes). */
@@ -125,8 +133,7 @@ async function reconcileTier(engine: BrainEngine, pageId: number): Promise<{ tie
  * W1 #6783 §12 (a): of the stored takes a reconcile would delete, those more trusted than the page's restatement or held
  * by an open contest stay; each gets the owner's `forget` proposal. Returns the rest, which the take generation retires.
  */
-async function unheldTakes(db: BrainEngine, pageId: number, where: string, params: unknown[], change: HeldChange): Promise<number[]> {
-  const candidates = (await db.executeRaw<{ id: number }>(`SELECT id FROM takes WHERE page_id = $1 AND ${where}`, [pageId, ...params])).map(r => Number(r.id));
+async function unheldTakes(db: BrainEngine, pageId: number, candidates: number[], change: HeldChange): Promise<number[]> {
   if (!candidates.length) return [];
   const page = await reconcileTier(db, pageId);
   const held = page ? await heldRows(db, 'takes', candidates, { writer: page.tier, pending: true }) : new Map();
@@ -135,35 +142,50 @@ async function unheldTakes(db: BrainEngine, pageId: number, where: string, param
   return candidates.filter(id => !held.has(id));
 }
 
+/** The page's takes as the table stores them: a row that says it was superseded by a row that is not stored points at no take. */
+const takeRows = (pageId: number, takes: readonly ParsedTake[], unstored: ReadonlySet<number>): TakeBatchInput[] => takes.filter(t => !unstored.has(t.rowNum))
+  .map(t => takesPreparation.toCanonicalBatchInput(pageId, t)).map(row => row.superseded_by != null && unstored.has(row.superseded_by) ? { ...row, superseded_by: null } : row);
+
 /**
  * Remove takes whose rows left the page's fence (and, under rebuild, rows whose claim diverged; rows that still match keep
- * resolution and vector). Only a fence that parsed cleanly is authoritative (a skipped malformed row is not a deletion),
- * and a page without a takes marker keeps whatever the index holds. GBRA-161 PR 2: the deletions, and the takes the upsert
- * will replace at their row number (B-19), go through the take generation first, which records each full row; a fence
- * that is not read whole (a marker only in code, a segmented page) holds and nothing is deleted or upserted. Returns
- * false when held. `inTx`: `db` is the caller's transaction; otherwise the deletes run in their own.
+ * resolution and vector). A take the fence never held did not leave it and is kept, and a fence row with its number is not
+ * stored (#13212, #13283). Only a fence that parsed
+ * cleanly is authoritative (a skipped malformed row is not a deletion), and a page without a takes marker keeps whatever
+ * the index holds. GBRA-161 PR 2: the deletions, and the takes the upsert will replace at their row number (B-19), go
+ * through the take generation first, which records each full row; a fence that is not read whole (a marker only in code, a
+ * segmented page) holds and nothing is deleted or upserted. Returns the rows to upsert, none when held. The caller
+ * upserts them in the same transaction: it holds the page row, so no take is stored on the page in between.
  */
-async function reconcileTakesGeneration(db: BrainEngine, inTx: boolean, page: { id: number; slug: string; source_id: string }, read: FenceRead, takes: ParsedTake[],
-  warnings: string[], rebuild: boolean, dryRun: boolean, hasBegin: boolean, result: ExtractTakesResult): Promise<boolean> {
-  if (dryRun || warnings.length > 0) return true;
-  const prune = async (tx: BrainEngine): Promise<boolean> => {
-    const ids = hasBegin ? [...new Set([...await unheldTakes(tx, page.id, 'NOT (row_num = ANY($2::integer[]))', [takes.map(t => t.rowNum)], 'removed'),
-      ...(rebuild ? await unheldTakes(tx, page.id, `NOT EXISTS (
-        SELECT 1 FROM jsonb_to_recordset($2::text::jsonb) AS f(row_num int, claim text) WHERE f.row_num = takes.row_num AND f.claim = takes.claim)`,
-      [JSON.stringify(takes.map(t => ({ row_num: t.rowNum, claim: t.claim })))], 'replaced') : [])])] : [];
-    const before = await takePreimages(tx, page.id, ids, takes);
-    const outcome = await publishFenceGeneration(tx, { kind: TAKE_FENCE_KIND, sourceId: page.source_id, slug: page.slug, read, items: takeFenceItems(takes),
-      retire: before.gone.map(row => takeItem(row)), overwrite: before.replaced.map(row => takeItem(row, takeFenceItems(takes.filter(t => t.rowNum === Number(row.row_num)))[0]?.key)),
-      writer: 'extract_takes' });
-    if (outcome.state === 'held') {
-      result.warnings.push(`${page.slug}: TAKES_FENCE_HELD: ${outcome.reason}: the page's takes fence is ${read.state}, so its ${ids.length} take row(s) were kept and nothing was upserted; `
-        + 'gbrain doctor --only generation_held names the user\'s choice (restore the fence or write an empty one)');
-      return false;
-    }
-    if (ids.length) await tx.executeRaw('DELETE FROM takes WHERE id = ANY($1::bigint[])', [ids]);
-    return true;
-  };
-  return inTx ? prune(db) : maintenanceTransaction(db, prune);
+async function reconcileTakesGeneration(tx: BrainEngine, page: { id: number; slug: string; source_id: string }, read: FenceRead, parsed: ParseResult,
+  rebuild: boolean, dryRun: boolean, hasBegin: boolean, result: ExtractTakesResult): Promise<TakeBatchInput[]> {
+  const { warnings } = parsed;
+  if (!dryRun) await lockPage(tx, page.id);
+  const stored = hasBegin ? await tx.executeRaw<StoredTakeRef>(`SELECT ${STORED_TAKE_COLUMNS} FROM takes WHERE page_id = $1`, [page.id]) : [];
+  const { left, kept, clashing } = await splitStoredTakes(tx, page, stored, parsed);
+  if (kept.length) result.takesKept = (result.takesKept ?? 0) + kept.length;
+  if (clashing.size) (result.takesNotStored ??= []).push(...(await unstoredTakes(tx, page, clashing, parsed)).map(row => ({ source_id: page.source_id, slug: page.slug, ...row })));
+  const takes = parsed.takes.filter(t => !clashing.has(t.rowNum)), rows = takeRows(page.id, parsed.takes, clashing);
+  if (dryRun) return rows;
+  if (warnings.length > 0) {
+    // Nothing is deleted; which rows are not stored is still recorded, for doctor.
+    if (clashing.size || (await recordedUnstoredTakes(tx, page.id)).size) await recordTakesSection(tx, page, read, parsed, 'extract_takes');
+    return rows;
+  }
+  const claims = new Map(takes.map(t => [t.rowNum, sanitizeForJsonb(t.claim)]));
+  const gone = left.filter(row => !claims.has(Number(row.row_num))), replaced = left.filter(row => claims.has(Number(row.row_num)) && claims.get(Number(row.row_num)) !== row.claim);
+  const ids = [...await unheldTakes(tx, page.id, gone.map(row => Number(row.id)), 'removed'), ...(rebuild ? await unheldTakes(tx, page.id, replaced.map(row => Number(row.id)), 'replaced') : [])];
+  const before = await takePreimages(tx, page.id, ids, takes);
+  const outcome = await publishFenceGeneration(tx, { kind: TAKE_FENCE_KIND, sourceId: page.source_id, slug: page.slug, read,
+    items: [...takeFenceItems(takes), ...unstoredTakeItems(parsed.takes.filter(t => clashing.has(t.rowNum)))],
+    retire: before.gone.map(row => takeItem(row)), overwrite: before.replaced.map(row => takeItem(row, takeFenceItems(takes.filter(t => t.rowNum === Number(row.row_num)))[0]?.key)),
+    writer: 'extract_takes' });
+  if (outcome.state === 'held') {
+    result.warnings.push(`${page.slug}: TAKES_FENCE_HELD: ${outcome.reason}: the page's takes fence is ${read.state}, so its ${ids.length} take row(s) were kept and nothing was upserted; `
+      + 'gbrain doctor --only generation_held names the user\'s choice (restore the fence or write an empty one)');
+    return [];
+  }
+  if (ids.length) await tx.executeRaw('DELETE FROM takes WHERE id = ANY($1::bigint[])', [ids]);
+  return rows;
 }
 
 /** What a takes reconcile read of the page's fence: segmented bodies are never read whole here (fence.ts). */
@@ -171,18 +193,13 @@ function takesFenceRead(page: { body_storage?: BodyStorage | null; compiled_trut
   return isSegmentedPage(page) ? { state: 'segmented' } : readFenceBlocks(page, 'takes');
 }
 
-const BATCH_SIZE = 100;
-
 /**
  * #5575 I2/B3: takes rows restate their page's fence (no model), so each row
  * takes its page's tier capped at operator_curated (a projection) and passes
- * the write gate at that tier (an owner page never runs it). Rows of pages
- * with different tiers commit in separate transactions; `inTx` writes one
- * page's rows inside the caller's coordinated transaction instead.
+ * the write gate at that tier (an owner page never runs it).
  */
-async function upsertProjectedTakes(engine: BrainEngine, rows: TakeBatchInput[], result: ExtractTakesResult, inTx?: BrainEngine): Promise<number> {
+async function upsertProjectedTakes(db: BrainEngine, rows: TakeBatchInput[], result: ExtractTakesResult): Promise<number> {
   if (!rows.length) return 0;
-  const db = inTx ?? engine;
   const pages = new Map((await db.executeRaw<{ id: number; source_id: string; slug: string; trust_tier: string | null }>(
     'SELECT id,source_id,slug,trust_tier FROM pages WHERE id=ANY($1::int[])', [[...new Set(rows.map(r => r.page_id))]]))
     .map(page => [Number(page.id), { ...page, input: { table: 'pages' as const, id: Number(page.id), tier: storedTrustTier(page.trust_tier) } }]));
@@ -208,7 +225,9 @@ async function upsertProjectedTakes(engine: BrainEngine, rows: TakeBatchInput[],
       const insertable = (r: TakeBatchInput, i: number) => decisions[i].action === 'insert' && !heldKeys.has(`${r.page_id}:${r.row_num}`);
       const allowed = group.filter(insertable);
       const flags = decisions.filter((d, i) => insertable(group[i], i));
-      const count = allowed.length ? await tx.addTakesBatch(allowed) : 0;
+      // A held take stays instead of the fence row with its number, so a row superseded by that fence row points at no take.
+      const replaced = new Set(held.filter(h => h.change === 'replaced').map(h => `${h.page_id}:${h.row_num}`));
+      const count = allowed.length ? await tx.addTakesBatch(allowed.map(r => replaced.has(`${r.page_id}:${r.superseded_by}`) ? { ...r, superseded_by: null } : r)) : 0;
       for (const [i, r] of allowed.entries()) {
         const page = pages.get(r.page_id);
         const [take] = await tx.executeRaw<{ id: number }>('SELECT id FROM takes WHERE page_id=$1 AND row_num=$2', [r.page_id, r.row_num]);
@@ -218,26 +237,24 @@ async function upsertProjectedTakes(engine: BrainEngine, rows: TakeBatchInput[],
       }
       return count;
     };
-    upserted += inTx ? await withWriteTrust(inTx, trust, () => write(inTx)) : await maintenanceTransaction(engine, write, trust);
+    upserted += await withWriteTrust(db, trust, () => write(db));
   }
   if (tally.flagged || tally.held || tally.rejected) result.writeGate = tally;
   return upserted;
 }
 
-async function flushBatch(
-  engine: BrainEngine,
-  buffer: TakeBatchInput[],
-  result: ExtractTakesResult,
-  dryRun: boolean,
-): Promise<void> {
-  if (buffer.length === 0) return;
-  if (dryRun) {
-    result.takesUpserted += buffer.length;
-  } else {
-    result.takesUpserted += await upsertProjectedTakes(engine, buffer, result);
-  }
-  buffer.length = 0;
+/** Reconciles one page's takes and upserts its fence rows, in the caller's transaction. Returns how many were upserted, null when there was nothing to upsert. */
+async function writePageTakes(tx: BrainEngine, page: { id: number; slug: string; source_id: string }, read: FenceRead, parsed: ParseResult,
+  rebuild: boolean, dryRun: boolean, hasBegin: boolean, result: ExtractTakesResult): Promise<number | null> {
+  const rows = await reconcileTakesGeneration(tx, page, read, parsed, rebuild, dryRun, hasBegin, result);
+  if (!rows.length) return null;
+  return dryRun ? rows.length : upsertProjectedTakes(tx, rows, result);
 }
+
+/** Holds the page row until the transaction ends, so no other write changes the page or numbers a take of it in between. */
+const lockPage = (tx: BrainEngine, pageId: number) => tx.executeRaw('SELECT 1 FROM pages WHERE id = $1 FOR UPDATE', [pageId]);
+
+const inPageTransaction = <T>(engine: BrainEngine, dryRun: boolean, run: (tx: BrainEngine) => Promise<T>): Promise<T> => dryRun ? run(engine) : maintenanceTransaction(engine, run);
 
 /**
  * Walk the repo's markdown files and extract takes from any fenced blocks.
@@ -255,50 +272,54 @@ export async function extractTakesFromFs(
   const slugFilter = opts.slugs && opts.slugs.length > 0 ? new Set(opts.slugs) : null;
 
   const files = await walkEngineMarkdownFiles(engine, opts.repoPath);
-  const buffer: TakeBatchInput[] = [];
 
   for (const { path, relPath } of files) {
     const slug = relPath.replace(/\.md$/, '').split(sep).join('/');
     if (slugFilter && !slugFilter.has(slug)) continue;
     result.pagesScanned++;
 
-    let body: string;
-    try {
-      body = readFileSync(path, 'utf-8');
-    } catch (e) {
-      result.warnings.push(`TAKES_FILE_READ_FAILED: ${relPath}: ${(e as Error).message}`);
-      continue;
-    }
-
-    const { takes, warnings } = parseTakesFence(body);
-    if (warnings.length) {
+    const read = async () => {
+      let sections: ReturnType<typeof parseMarkdown> & { id: number; slug: string; source_id: string };
+      try {
+        sections = { ...parseMarkdown(readFileSync(path, 'utf-8')), id: 0, slug, source_id: sourceId };
+      } catch (e) {
+        result.warnings.push(`TAKES_FILE_READ_FAILED: ${relPath}: ${(e as Error).message}`);
+        return null;
+      }
+      const listed = joinTakesSections(await takesSections(engine, sections));
+      return { ...listed, fence: readFenceBlocks(sections, 'takes'), empty: !listed.parsed.takes.length && !listed.hasBegin };
+    };
+    const reportWarnings = (warnings: string[]) => {
       for (const w of warnings) {
         result.warnings.push(`${slug}: ${w}`);
         if (w.startsWith('TAKES_HOLDER_INVALID')) {
           result.failedFiles.push({ path: relPath, error: w });
         }
       }
-    }
-    if (takes.length === 0 && !body.includes(TAKES_FENCE_BEGIN)) continue;
-
-    const pageId = await getPageIdForSlug(engine, slug, sourceId);
-    if (pageId === null) {
-      if (takes.length > 0) result.warnings.push(`TAKES_PAGE_NOT_IN_DB: slug=${slug} has takes fence but no page row; run 'gbrain sync' first`);
+    };
+    const found = await read();
+    if (!found) continue;
+    const page = found.empty ? null : await getPageIdForSlug(engine, slug, sourceId);
+    // #6259: the stored page decides (the gate stamps quarantine on it); a quarantined page projects no takes, also when it was quarantined just before the lock.
+    if (page === null || page.quarantined) {
+      reportWarnings(found.parsed.warnings);
+      if (page === null && found.parsed.takes.length > 0) result.warnings.push(`TAKES_PAGE_NOT_IN_DB: slug=${slug} has takes fence but no page row; run 'gbrain sync' first`);
       continue;
     }
-    // #6259: the stored page decides (the gate stamps quarantine on it); a quarantined page projects no takes.
-    if ((await engine.executeRaw('SELECT 1 FROM pages WHERE id=$1 AND frontmatter ? $2', [pageId, QUARANTINE_KEY])).length) continue;
-    if (!await reconcileTakesGeneration(engine, false, { id: pageId, slug, source_id: sourceId }, readFenceBlocks({ compiled_truth: body, timeline: '' }, 'takes'),
-      takes, warnings, opts.rebuild === true, dryRun, body.includes(TAKES_FENCE_BEGIN), result)) continue;
-    if (takes.length === 0) continue;
-
+    const count = await inPageTransaction(engine, dryRun, async tx => {
+      if (!dryRun) await lockPage(tx, page.id);
+      // Read again under the lock (#13283): the file-first takes writers hold it while they write the file and store the take.
+      const file = dryRun ? found : await read();
+      if (!file) return null;
+      reportWarnings(file.parsed.warnings);
+      const current = dryRun ? page : await getPageIdForSlug(tx, slug, sourceId);
+      return !file.empty && current?.id === page.id && !current.quarantined
+        ? writePageTakes(tx, { id: page.id, slug, source_id: sourceId }, file.fence, file.parsed, opts.rebuild === true, dryRun, file.hasBegin, result) : null;
+    });
+    if (count === null) continue;
     result.pagesWithTakes++;
-    for (const t of takes) {
-      buffer.push(takesPreparation.toCanonicalBatchInput(pageId, t));
-      if (buffer.length >= BATCH_SIZE) await flushBatch(engine, buffer, result, dryRun);
-    }
+    result.takesUpserted += count;
   }
-  await flushBatch(engine, buffer, result, dryRun);
   return result;
 }
 
@@ -326,7 +347,6 @@ export async function extractTakesFromDb(
   // the page in every source that holds that slug.
   const slugFilter = opts.slugs && opts.slugs.length > 0 ? new Set(opts.slugs) : null;
   const refs = (await engine.listAllPageRefs()).filter(ref => (!slugFilter || slugFilter.has(ref.slug)) && (!opts.sourceId || ref.source_id === opts.sourceId));
-  const buffer: TakeBatchInput[] = [];
   const coordinated = !dryRun && await managedPersistenceEnabled(engine);
   const covered = dryRun || coordinated ? new Set<string>() : new Set(await coveredSources(engine));
   const authorities = new Map<string, Promise<MaintenanceAuthority>>();
@@ -341,56 +361,47 @@ export async function extractTakesFromDb(
     if (!page) continue;
     // #6259: a quarantined page projects no takes (its existing rows are left as they are).
     if (isQuarantined(page.frontmatter as Record<string, unknown> | null)) continue;
-    const read = await readPageTakes(engine, page);
     if (coordinated) {
       // A page with no takes marker at all yields no prune, no upsert and no
       // warning; near-miss and unbalanced markers still reach the parser.
-      if (read.hasMarker) await reextractCoordinated(engine, authorityFor, slug, source_id, rebuild, result);
+      if ((await readPageTakes(engine, page)).hasMarker) await reextractCoordinated(engine, authorityFor, slug, source_id, rebuild, result);
       continue;
     }
+    // Read again under the lock, so a take another write adds to the section meanwhile does not read as removed.
+    const reconcile = async (tx: BrainEngine): Promise<number> => {
+      if (!dryRun) await lockPage(tx, page.id);
+      const current = dryRun ? page : await tx.getPage(slug, { sourceId: source_id });
+      return current && current.id === page.id && !isQuarantined(current.frontmatter as Record<string, unknown> | null) ? reconcilePageTakes(tx, current, await readPageTakes(tx, current), slug, rebuild, dryRun, result) : 0;
+    };
     if (covered.has(source_id)) {
       await withUnmanagedBeliefs(engine, source_id, [slug], 'takes_reextract', run => maintenanceTransaction(engine, tx => run(tx, async () => {
-        const takes = await reconcilePageTakes(tx, true, page, read, slug, rebuild, false, result);
-        result.takesUpserted += await upsertProjectedTakes(engine, takes.map(t => takesPreparation.toCanonicalBatchInput(page.id, t)), result, tx);
+        result.takesUpserted += await reconcile(tx);
       })));
       continue;
     }
-    const takes = await reconcilePageTakes(engine, false, page, read, slug, rebuild, dryRun, result);
-    for (const t of takes) {
-      buffer.push(takesPreparation.toCanonicalBatchInput(page.id, t));
-      if (buffer.length >= BATCH_SIZE) await flushBatch(engine, buffer, result, dryRun);
-    }
+    result.takesUpserted += await inPageTransaction(engine, dryRun, reconcile);
   }
-  await flushBatch(engine, buffer, result, dryRun);
   return result;
 }
 
-type TakesPage = { id: number; slug: string; source_id: string; body_storage?: BodyStorage | null; compiled_truth: string | null; timeline: string | null };
-const TAKES_PAGE_COLUMNS = 'id, slug, source_id, body_storage, compiled_truth, timeline';
+type TakesPage = { id: number; slug: string; source_id: string; body_storage?: BodyStorage | null; compiled_truth: string | null; timeline: string | null; frontmatter?: Record<string, unknown> | null };
+const TAKES_PAGE_COLUMNS = 'id, slug, source_id, body_storage, compiled_truth, timeline, frontmatter';
 
-/** parseTakesFence over the page's `${compiled_truth}\n${timeline}`; a segmented body is read block by block (page-body/segment-takes.ts). */
-async function readPageTakes(engine: BrainEngine, page: TakesPage): Promise<StreamedTakes> {
-  if (isSegmentedPage(page)) return parseTakesFenceBlocks(bodyBlocks(engine, page), page);
-  const body = `${page.compiled_truth ?? ''}\n${page.timeline ?? ''}`;
-  return { parsed: parseTakesFence(body), hasBegin: body.includes(TAKES_FENCE_BEGIN), hasMarker: body.includes('gbrain:takes:') };
-}
+const readPageTakes = async (engine: BrainEngine, page: TakesPage): Promise<StreamedTakes> => joinTakesSections(await takesSections(engine, page));
 
 /**
- * Record one page's takes warnings, then prune rows that left a cleanly parsed
- * fence (and, under rebuild, clear the page). Returns the takes the caller upserts.
+ * Record one page's takes warnings, then write its takes (writePageTakes). Returns how many it upserted.
  */
 async function reconcilePageTakes(
-  db: BrainEngine,
-  inTx: boolean,
+  tx: BrainEngine,
   page: TakesPage,
   read: StreamedTakes,
   slug: string,
   rebuild: boolean,
   dryRun: boolean,
   result: ExtractTakesResult,
-): Promise<ParsedTake[]> {
-  const { takes, warnings } = read.parsed;
-  for (const w of warnings) {
+): Promise<number> {
+  for (const w of read.parsed.warnings) {
     result.warnings.push(`${slug}: ${w}`);
     if (w.startsWith('TAKES_HOLDER_INVALID')) {
       // DB-source path: no on-disk file path, use slug as the failedFiles
@@ -399,31 +410,34 @@ async function reconcilePageTakes(
       result.failedFiles.push({ path: slug, error: w });
     }
   }
-  if (!await reconcileTakesGeneration(db, inTx, page, takesFenceRead(page), takes, warnings, rebuild, dryRun, read.hasBegin, result)) return [];
-  if (takes.length === 0) return [];
-  result.pagesWithTakes++;
-  return takes;
+  const count = await writePageTakes(tx, page, takesFenceRead(page), read.parsed, rebuild, dryRun, read.hasBegin, result);
+  if (count !== null) result.pagesWithTakes++;
+  return count ?? 0;
 }
 
 export const TAKES_REEXTRACT_INTENT = 'managed_maintenance_takes_reextract';
 
 /** The page's takes reconcile as it stands: what a write would prune, rebuild and upsert. */
-async function plannedTakes(db: BrainEngine, page: { id: number }, read: StreamedTakes, rebuild: boolean) {
-  const { takes, warnings } = read.parsed;
-  const { rows } = buildTakeRows(takes.map(t => takesPreparation.toCanonicalBatchInput(page.id, t)));
-  const stored = await db.executeRaw<{ row_num: number; claim: string; kind: string; holder: string; weight: number | string; since_date: string | null;
+async function plannedTakes(db: BrainEngine, page: { id: number; slug: string; source_id: string }, read: StreamedTakes, rebuild: boolean) {
+  const { warnings } = read.parsed;
+  const stored = await db.executeRaw<StoredTakeRef & { weight: number | string; since_date: string | null;
     until_date: string | null; source: string | null; superseded_by: number | null; active: boolean }>(
-    'SELECT row_num, claim, kind, holder, weight, since_date, until_date, source, superseded_by, active FROM takes WHERE page_id = $1', [page.id]);
+    `SELECT ${STORED_TAKE_COLUMNS}, weight, since_date, until_date, source, superseded_by, active FROM takes WHERE page_id = $1`, [page.id]);
+  const { left, kept, clashing } = await splitStoredTakes(db, page, read.hasBegin ? stored : [], read.parsed);
+  const { rows } = buildTakeRows(takeRows(page.id, read.parsed.takes, clashing));
   const byRow = new Map(stored.map(r => [Number(r.row_num), r]));
-  const prunes = warnings.length === 0 && read.hasBegin && stored.some(r => !takes.some(t => t.rowNum === Number(r.row_num)));
-  const diverged = rebuild && stored.some(r => !takes.some(t => t.rowNum === Number(r.row_num) && t.claim === r.claim));
+  const claims = new Map(rows.map(row => [row.row_num, row.claim]));
+  const prunes = warnings.length === 0 && left.some(row => !claims.has(Number(row.row_num)) || (rebuild && claims.get(Number(row.row_num)) !== row.claim));
   const upserts = rows.some(row => {
     const s = byRow.get(row.row_num);
     return !s || s.claim !== row.claim || s.kind !== row.kind || s.holder !== row.holder
       || Math.abs(Number(s.weight) - row.weight) > 1e-4 || (s.since_date ?? null) !== row.since_date || (s.until_date ?? null) !== row.until_date
       || (s.source ?? null) !== row.source || (s.superseded_by == null ? null : Number(s.superseded_by)) !== row.superseded_by || s.active !== row.active;
   });
-  return { changed: prunes || diverged || upserts, takes };
+  // A rebuild that stores nothing new still records which rows are not stored, and clears the ones that are gone.
+  const recorded = await recordedUnstoredTakes(db, page.id), relist = warnings.length === 0 && (recorded.size !== clashing.size || [...clashing].some(row => !recorded.has(row)));
+  return { changed: prunes || upserts || relist, rows, kept: kept.length,
+    unstored: (await unstoredTakes(db, page, clashing, read.parsed)).map(row => ({ source_id: page.source_id, slug: page.slug, ...row })) };
 }
 
 /**
@@ -434,8 +448,8 @@ async function plannedTakes(db: BrainEngine, page: { id: number }, read: Streame
  * canonical publication projects (the shared
  * `takesPreparation.toCanonicalBatchInput`), so a page it already projected
  * keeps the same values and admits nothing. Resolution columns stay
- * untouched, as on the unmanaged path: some resolutions live only in the
- * database.
+ * untouched unless the claim changed, as on the unmanaged path: some
+ * resolutions live only in the database.
  */
 async function reextractCoordinated(
   engine: BrainEngine,
@@ -448,12 +462,15 @@ async function reextractCoordinated(
   const snapshot = await engine.readPageSnapshot(slug, { sourceId });
   const [page] = await engine.executeRaw<TakesPage>(
     `SELECT ${TAKES_PAGE_COLUMNS} FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL`, [sourceId, slug]);
-  if (!snapshot || !page || Number(page.id) !== snapshot.page.id) return;
+  // #6259: the page may have been quarantined since it was listed; the request's own read under the lock checks again.
+  if (!snapshot || !page || Number(page.id) !== snapshot.page.id || isQuarantined(page.frontmatter ?? null)) return;
   const read = await readPageTakes(engine, page);
   const plan = await plannedTakes(engine, page, read, rebuild);
   if (!plan.changed) {
     recordTakesWarnings(slug, read.parsed.warnings, result);
-    if (plan.takes.length) result.pagesWithTakes++;
+    if (plan.rows.length) result.pagesWithTakes++;
+    if (plan.unstored.length) (result.takesNotStored ??= []).push(...plan.unstored);
+    if (plan.kept) result.takesKept = (result.takesKept ?? 0) + plan.kept;
     return;
   }
   const authority = await authorityFor(sourceId);
@@ -469,11 +486,14 @@ async function reextractCoordinated(
       const gate = receipt.write_gate as GateTally | undefined;
       if (gate) { const t = result.writeGate ??= emptyGateTally(); t.flagged += gate.flagged; t.held += gate.held; t.rejected += gate.rejected; }
       if (receipt.with_takes === true) result.pagesWithTakes++;
+      if (receipt.takes_kept) result.takesKept = (result.takesKept ?? 0) + Number(receipt.takes_kept);
+      if (receipt.takes_not_stored) (result.takesNotStored ??= []).push(...receipt.takes_not_stored as NonNullable<ExtractTakesResult['takesNotStored']>);
       recordTakesWarnings(slug, Array.isArray(receipt.warnings) ? receipt.warnings.map(String) : [], result);
       return;
     } catch (error) {
       if (error instanceof OperationError && ['revision_conflict', 'page_not_found', 'page_identity_changed', 'write_pending'].includes(error.code)) {
-        result.warnings.push(`${slug}: TAKES_REEXTRACT_DEFERRED: the page changed or its request is still pending (${error.code}); rerun to extract it`);
+        result.warnings.push(`${slug}: TAKES_REEXTRACT_DEFERRED: the page changed or its request is still pending (${error.code}); rerun to extract it`
+          + (error.code === 'write_pending' ? `. Its request ${requestId} can still finish on its own: gbrain write-request ${requestId} --json shows the result, with any fence row it did not store under takes_not_stored` : ''));
         return;
       }
       throw error;
@@ -505,10 +525,9 @@ export async function prepareTakesReextract(engine: BrainEngine, row: WriteReque
       const [page] = await tx.executeRaw<TakesPage>(
         `SELECT ${TAKES_PAGE_COLUMNS} FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL`, [row.source_id, row.slug]);
       const local: ExtractTakesResult = { pagesScanned: 0, pagesWithTakes: 0, takesUpserted: 0, warnings: [], failedFiles: [] };
-      const read = page && (isSegmentedPage(page) ? segmented : await readPageTakes(tx, page));
-      const takes = page && read ? await reconcilePageTakes(tx, true, page, read, row.slug, rebuild, false, local) : [];
-      const upserted = takes.length ? await upsertProjectedTakes(tx, takes.map(t => takesPreparation.toCanonicalBatchInput(page!.id, t)), local, tx) : 0;
-      return { status: 'completed', takes_upserted: upserted, with_takes: local.pagesWithTakes > 0, ...(local.writeGate ? { write_gate: local.writeGate } : {}),
+      const read = page && !isQuarantined(page.frontmatter ?? null) && (isSegmentedPage(page) ? segmented : await readPageTakes(tx, page));
+      const upserted = page && read ? await reconcilePageTakes(tx, page, read, row.slug, rebuild, false, local) : 0;
+      return { status: 'completed', takes_upserted: upserted, with_takes: local.pagesWithTakes > 0, ...(local.takesKept ? { takes_kept: local.takesKept } : {}), ...(local.takesNotStored ? { takes_not_stored: local.takesNotStored } : {}), ...(local.writeGate ? { write_gate: local.writeGate } : {}),
         warnings: local.warnings.map(w => w.slice(row.slug.length + 2)) };
     } };
 }

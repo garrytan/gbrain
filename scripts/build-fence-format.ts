@@ -271,6 +271,7 @@ export function renderFenceFormatRegion(): string {
     '- A struck row keeps its number, and `superseded by #N` must name a row on the page.',
     '- gbrain renumbers a row whose number is zero, negative, not a number or a duplicate. When two rows share a number, the row that matches the stored row keeps it. A new number is one above every number on the page (live and struck, both sections) and every stored row number of the page, so a freed number is not reused. A number whose only trace was deleted before this release is not known and could be reused.',
     '- gbrain does not renumber a duplicate that a `superseded by #N` reference names (`superseded_ambiguous`), or rows hidden from a remote caller.',
+    '- Numbers above 100000 are expected on a page that another page was renamed onto or merged into. A take that moved there and is not in the page\'s takes section starts at 100001 or, when the page already has numbers that high, above the next multiple of 100000. Takes added later continue from there. If both pages had the same take, both rows stay, and the rename or merge names them with the `gbrain takes remove` command that drops one. While both are graded, that take counts twice in `gbrain takes scorecard`.',
     '',
     '<a id="examples"></a>',
     '## Examples',

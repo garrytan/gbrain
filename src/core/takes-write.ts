@@ -6,8 +6,8 @@
  * extract-takes.ts): the md→DB reconcile upserts ON CONFLICT(page_id,row_num)
  * and the extract rebuild lane deletes+reinserts from md, so any writer that
  * creates DB-only rows gets silently clobbered by the next sync/extract. Every
- * mutation here is therefore md-FIRST — row numbers derive from the fence
- * (takes-fence.ts), the .md file is written before the DB — and the markdown
+ * mutation here is therefore md-FIRST — new rows number past the fence's and the
+ * stored ones (nextTakeRow), the .md file is written before the DB — and the markdown
  * write is REQUIRED: when the page file can't be located the write REFUSES
  * (TakesWriteError 'mirror_unavailable') instead of creating divergence.
  *
@@ -52,8 +52,13 @@ import {
   type TakeQuality,
 } from './takes-fence.ts';
 import { locateOutsideCode } from './fence-scan.ts';
+import { storedFenceRows } from './fence-repair/import-step.ts';
+import { nextFreeRowNum } from './fence-repair/normalize.ts';
 import { withPageLock } from './page-lock.ts';
-import { resolvePageFilePath, resolveSourceLocalFilePath } from './markdown.ts';
+import { readFenceBlocks, takeRowIdentity } from './generations/fence.ts';
+import { fenceTakeIdentity, joinTakesSections, recordedUnstoredTakes, recordTakesSection, splitStoredTakes, STORED_TAKE_COLUMNS, takesSections, type StoredTakeRef } from './generations/fence-evidence.ts';
+import { guardTakeRows } from './trust/fence-guard.ts';
+import { parseMarkdown, resolvePageFilePath, resolveSourceLocalFilePath } from './markdown.ts';
 import { sanitizeRecordedSourcePath, recordedPathFromFileUri, scannerSlugRootMode } from './write-through.ts';
 import { isWriteTargetContained, msysToNativePath } from './path-confine.ts';
 import { atomicWriteFileSync } from './atomic-write.ts';
@@ -99,6 +104,8 @@ export interface TakesWriteTarget {
   lockTimeoutMs?: number;
   /** #5575 I2: a deriver's tier for the added row (`think --take`); absent, the row is undeclared. */
   trust?: WriteTrust;
+  /** `add` refuses (`mirror_unavailable`) a page whose file is missing instead of creating it. */
+  requireFile?: boolean;
 }
 
 /**
@@ -224,20 +231,27 @@ export async function resolveTakesWritePath(
   return resolveTakesFilePath(engine, brainDir, slug, sourceId);
 }
 
-async function getPageId(engine: BrainEngine, slug: string, sourceId?: string): Promise<number> {
-  const rows = sourceId
-    ? await engine.executeRaw<{ id: number }>(
-        `SELECT id FROM pages WHERE slug = $1 AND source_id = $2 LIMIT 1`,
-        [slug, sourceId],
-      )
-    : await engine.executeRaw<{ id: number }>(
-        `SELECT id FROM pages WHERE slug = $1 LIMIT 1`,
-        [slug],
-      );
+/** The text of a page's Markdown file, or null when the page has none (a database-only brain, or a file not written yet). */
+export async function readTakesFile(engine: BrainEngine, slug: string, sourceId: string): Promise<string | null> {
+  try {
+    const { path } = await resolveTakesFilePath(engine, await resolveTakesRepoDir(engine), slug, sourceId);
+    return existsSync(path) ? readFileSync(path, 'utf-8') : null;
+  } catch (error) {
+    if (error instanceof TakesWriteError && error.code === 'mirror_unavailable') return null;
+    throw error;
+  }
+}
+
+/** The page of `slug` in `sourceId`; an unnamed source is 'default', whose file `resolveTakesFilePath` reads. */
+async function getPageId(engine: BrainEngine, slug: string, sourceId = 'default'): Promise<number> {
+  const rows = await engine.executeRaw<{ id: number }>(
+    `SELECT id FROM pages WHERE slug = $1 AND source_id = $2 AND deleted_at IS NULL LIMIT 1`,
+    [slug, sourceId],
+  );
   if (!rows[0]) {
     throw new TakesWriteError(
       'page_not_found',
-      `Page not found in brain: ${slug}${sourceId ? ` (source=${sourceId})` : ''}.`,
+      `Page not found in brain: ${slug} (source=${sourceId}).`,
       'Run a brain sync first, or check the slug/source.',
     );
   }
@@ -460,18 +474,19 @@ export interface AddTakeInput {
 /**
  * Carry take resolutions recorded only in the database into the page's takes
  * fence, so a republication of the page keeps them: the canonical projection
- * writes every resolution column from the fence. A resolution the fence
+ * writes every resolution column from the fence. A take that is not the one the fence lists at its number (#13283) gives
+ * that row no grade. A resolution the fence
  * cannot carry losslessly (no quality, a multi-line or fence-breaking cell)
  * and a fence with rows the parser skipped refuse with a TakesWriteError
  * instead of publishing a body that would clear or drop data.
  */
 export async function materializeTakeResolutions(engine: BrainEngine, pageId: number, body: string): Promise<string> {
   const parsed = parseTakesFence(body);
-  const rows = parsed.takes.length ? await engine.executeRaw<{ row_num: number; resolved_at: Date | string; resolved_quality: TakeQuality | null;
+  const rows = parsed.takes.length ? await engine.executeRaw<{ row_num: number; claim: string; kind: string; holder: string; resolved_at: Date | string; resolved_quality: TakeQuality | null;
     resolved_source: string | null; resolved_value: number | string | null; resolved_unit: string | null; resolved_by: string | null }>(
-    `SELECT row_num,resolved_at,resolved_quality,resolved_source,resolved_value,resolved_unit,resolved_by FROM takes
+    `SELECT row_num,claim,kind,holder,resolved_at,resolved_quality,resolved_source,resolved_value,resolved_unit,resolved_by FROM takes
       WHERE page_id=$1 AND resolved_at IS NOT NULL`, [pageId]) : [];
-  const missing = new Map(rows.filter(row => parsed.takes.some(take => take.rowNum === Number(row.row_num)
+  const missing = new Map(rows.filter(row => parsed.takes.some(take => take.rowNum === Number(row.row_num) && fenceTakeIdentity(take) === takeRowIdentity(row)
     && take.resolvedAt === undefined && take.resolvedQuality === undefined)).map(row => [Number(row.row_num), row]));
   if (!missing.size) return body;
   assertFenceRoundTrips(parsed);
@@ -514,7 +529,7 @@ async function storedTakeRows(engine: BrainEngine, pageId: number): Promise<Pars
     source: string | null; active: boolean; resolved_at: Date | string | null; resolved_quality: TakeQuality | null; resolved_outcome: boolean | null; resolved_source: string | null;
     resolved_value: number | string | null; resolved_unit: string | null; resolved_by: string | null }>(`SELECT row_num, claim, kind, holder, weight, since_date, until_date, source, active,
       resolved_at, resolved_quality, resolved_outcome, resolved_source, resolved_value, resolved_unit, resolved_by FROM takes WHERE page_id=$1 ORDER BY row_num`, [pageId]);
-  return rows.map(t => {
+  return withoutUnstoredPointers(engine, pageId, rows.map(t => {
     if (t.resolved_at !== null && !t.resolved_quality) {
       throw new TakesWriteError('invalid_input', `Take row #${t.row_num} has a resolution without a quality, which the takes fence cannot carry; re-creating the takes section would clear it.`);
     }
@@ -524,7 +539,18 @@ async function storedTakeRows(engine: BrainEngine, pageId: number): Promise<Pars
         ...(t.resolved_outcome !== null ? { resolvedOutcome: t.resolved_outcome } : {}), ...(t.resolved_source ? { resolvedEvidence: t.resolved_source } : {}),
         ...(t.resolved_value !== null ? { resolvedValue: Number(t.resolved_value) } : {}), ...(t.resolved_unit ? { resolvedUnit: t.resolved_unit } : {}),
         ...(t.resolved_by ? { resolvedBy: t.resolved_by } : {}) } : {}) };
-  });
+  }));
+}
+
+/**
+ * #13283: the stored takes `takes` of a page as a new section lists them. One that says it was superseded by a row that is
+ * not stored names no row there: the take that has the number is another one.
+ */
+export async function withoutUnstoredPointers(engine: BrainEngine, pageId: number, takes: ParsedTake[]): Promise<ParsedTake[]> {
+  const cited = (take: ParsedTake) => take.active ? 0 : Number(take.source?.match(/superseded by #(\d+)/)?.[1] ?? 0);
+  if (!takes.some(cited)) return takes;
+  const unstored = await recordedUnstoredTakes(engine, pageId);
+  return takes.map(take => unstored.has(cited(take)) ? { ...take, source: take.source!.replace(/superseded by #\d+/, 'superseded') } : take);
 }
 
 /**
@@ -561,8 +587,89 @@ export async function withStoredTakesFence(engine: BrainEngine, pageId: number, 
   return next;
 }
 
-/** Compose the same append sequence used by the legacy md-first writer. */
-export function appendTakesToPageBody(body: string, rows: ReadonlyArray<AddTakeInput>): { body: string; rowNums: number[] } {
+/**
+ * The number for a take added to `body`, as `takes_add` allocates it: past every fence row and every take and fact row
+ * stored for the page. #12365: the fence alone does not show a take stored only in the database, such as the one an
+ * unmanaged `consolidate` promotes from facts, and a new row with its number replaces it in the mirror upsert.
+ */
+export async function nextTakeRow(engine: BrainEngine, page: { id: number; source_id: string; slug: string }, body: string): Promise<number> {
+  return nextFreeRowNum({ compiled_truth: body, timeline: '' }, await storedFenceRows(engine, page.source_id, page.slug, page.id));
+}
+
+/**
+ * Holds the page's row until the transaction ends: a writer that numbers and stores a new take of the page takes it
+ * before it reads the used numbers. Returns false when the page was deleted or renamed since the caller looked it up.
+ */
+export async function lockTakeNumbers(tx: BrainEngine, page: { id: number; source_id: string; slug: string }): Promise<boolean> {
+  return (await tx.executeRaw('SELECT 1 FROM pages WHERE id = $1 AND source_id = $2 AND slug = $3 AND deleted_at IS NULL FOR NO KEY UPDATE',
+    [page.id, page.source_id, page.slug])).length > 0;
+}
+
+/**
+ * Publishes new take rows of one page: numbers them, writes the file, then mirrors them, in one transaction that holds
+ * the page's take-number lock, so no other writer stores a take under a number this file already carries. `read` runs
+ * after the lock is held, and again until the file did not change while the stored rows were read: an edit saved during
+ * the wait is composed onto, not written over.
+ * P1-4/F4: once the file is written it is canonical, so a failed database step is a warning the next reconcile heals (a
+ * throw would make the caller retry and duplicate the durable row); before that it throws with nothing written.
+ */
+async function publishNewTakes(target: TakesTransactionTarget, pageId: number, read: () => string, compose: (body: string, firstRow: number) => { body: string; mirror: TakeBatchInput[] },
+  write: (body: string) => void, carryStored: boolean, changedRow?: number): Promise<string | undefined> {
+  return inTakesTransaction(target, pageId, async (tx, page, written) => {
+    let file: string, body: string, firstRow: number;
+    do {
+      file = read();
+      body = carryStored ? await withStoredTakesFence(tx, pageId, file) : file;
+      if (changedRow !== undefined) await assertStoredAsListed(tx, page, body, changedRow);
+      firstRow = await nextTakeRow(tx, page, body);
+    } while (read() !== file);
+    const next = compose(body, firstRow);
+    write(next.body);
+    written();
+    await tx.addTakesBatch(next.mirror);
+    // The page body in the database gets these rows only with the next sync: until then this record alone shows that the section listed them.
+    const sections = parseMarkdown(next.body);
+    await recordTakesSection(tx, page, readFenceBlocks(sections, 'takes'), joinTakesSections(await takesSections(tx, { ...page, compiled_truth: sections.compiled_truth, timeline: sections.timeline })).parsed, 'takes_write');
+  });
+}
+
+type TakesTransactionTarget = Pick<TakesWriteTarget, 'engine' | 'slug' | 'sourceId' | 'trust'>;
+type TakesPageRef = { id: number; source_id: string; slug: string };
+
+/** Runs a file-first takes write in one transaction that holds the page's take-number lock. Once `written` was called a failure is returned as a mirror warning, not thrown. */
+async function inTakesTransaction(target: TakesTransactionTarget, pageId: number, run: (tx: BrainEngine, page: TakesPageRef, written: () => void) => Promise<void>): Promise<string | undefined> {
+  const page = { id: pageId, source_id: target.sourceId ?? 'default', slug: target.slug };
+  let written = false;
+  try {
+    await maintenanceTransaction(target.engine, async tx => {
+      if (!await lockTakeNumbers(tx, page)) throw new TakesWriteError('page_not_found', `Page ${page.slug} (source=${page.source_id}) was deleted or renamed before its take was written.`, 'Look the page up again.');
+      await run(tx, page, () => { written = true; });
+    }, target.trust);
+  } catch (err) {
+    if (!written) throw err;
+    return mirrorErrorMessage(err);
+  }
+  return undefined;
+}
+
+/**
+ * #13283: whether the take stored at number `rowNum` is the row the page's section lists there (`stored`), an older text of
+ * that row (`edited`) or missing. Refuses when it is a take the section never listed, or one this writer may not replace:
+ * a change of the row would land on that take. The caller holds the page's take-number lock.
+ */
+async function assertStoredAsListed(tx: BrainEngine, page: TakesPageRef, body: string, rowNum: number): Promise<'stored' | 'edited' | 'missing'> {
+  const [stored] = await tx.executeRaw<StoredTakeRef>(`SELECT ${STORED_TAKE_COLUMNS} FROM takes WHERE page_id = $1 AND row_num = $2 FOR UPDATE`, [page.id, rowNum]);
+  const parsed = parseTakesFence(body), row = parsed.takes.find(take => take.rowNum === rowNum);
+  if (!stored) return 'missing';
+  if (!row || fenceTakeIdentity(row) === takeRowIdentity(stored)) return 'stored';
+  const { clashing } = await splitStoredTakes(tx, page, [stored], parsed);
+  if (!clashing.size && !(await guardTakeRows(tx, [{ page_id: page.id, row_num: rowNum, claim: row.claim, kind: row.kind, holder: row.holder, active: row.active }], [], { pending: true })).length) return 'edited';
+  throw new TakesWriteError('invalid_input', `Row #${rowNum} on ${page.slug} is not stored: another take has number ${rowNum} in the takes index, and it was kept.`,
+    `Give the row a free number in the page's takes section, sync, and run \`gbrain takes rebuild ${page.slug} --source-id ${page.source_id}\`, which names a free number. Nothing was changed.`);
+}
+
+/** Compose the same append sequence used by the legacy md-first writer; the rows number from `firstRow` (`nextTakeRow`), or without it after the fence's last. */
+export function appendTakesToPageBody(body: string, rows: ReadonlyArray<AddTakeInput>, firstRow?: number): { body: string; rowNums: number[] } {
   for (const row of rows) {
     assertHolderAllowed(row.holder, null);
     assertSafeCellText('claim', row.claim);
@@ -575,8 +682,9 @@ export function appendTakesToPageBody(body: string, rows: ReadonlyArray<AddTakeI
   assertFenceRoundTrips(parseTakesFence(body));
   let nextBody = body;
   const rowNums: number[] = [];
-  for (const row of rows) {
+  for (const [i, row] of rows.entries()) {
     const result = upsertTakeRow(nextBody, {
+      ...(firstRow !== undefined && { rowNum: firstRow + i }),
       claim: row.claim,
       kind: row.kind,
       holder: row.holder,
@@ -615,35 +723,33 @@ export async function addTakeToPage(
     const { path, writeRoot } = await resolveTakesFilePath(
       target.engine, target.brainDir, target.slug, target.sourceId,
     );
-    const body = await withStoredTakesFence(target.engine, pageId, existsSync(path) ? readFileSync(path, 'utf-8') : '');
-    // F1: guard only fires when a fence ALREADY exists (an empty/fence-less body
-    // parses to zero warnings) — a whole-fence re-render must not delete rows
-    // this version couldn't parse.
-    assertFenceRoundTrips(parseTakesFence(body));
-    const { body: nextBody, rowNum } = upsertTakeRow(body, {
-      claim: input.claim,
-      kind: input.kind,
-      holder: input.holder,
-      weight: input.weight ?? 0.5,
-      source: input.source,
-      sinceDate: input.sinceDate,
-      active: true,
-    });
-    writePageBody(path, nextBody, writeRoot, target.slug);
-    let mirrorWarning: string | undefined;
-    try {
-      await maintenanceTransaction(target.engine, tx => tx.addTakesBatch([{
+    let rowNum = 0;
+    // A file this write has seen stays required: one deleted meanwhile would come back holding the takes only.
+    let present = target.requireFile === true;
+    const read = () => ((present ||= existsSync(path)) ? readPageBody(path) : '');
+    const mirrorWarning = await publishNewTakes(target, pageId, read, (body, firstRow) => {
+      // F1: guard only fires when a fence ALREADY exists (an empty/fence-less body
+      // parses to zero warnings) — a whole-fence re-render must not delete rows
+      // this version couldn't parse.
+      assertFenceRoundTrips(parseTakesFence(body));
+      const added = upsertTakeRow(body, {
+        rowNum: firstRow,
+        claim: input.claim,
+        kind: input.kind,
+        holder: input.holder,
+        weight: input.weight ?? 0.5,
+        source: input.source,
+        sinceDate: input.sinceDate,
+        active: true,
+      });
+      rowNum = added.rowNum;
+      return { body: added.body, mirror: [{
         page_id: pageId, row_num: rowNum, claim: input.claim, kind: input.kind,
         holder: input.holder, weight: input.weight ?? 0.5,
         since_date: input.sinceDate, source: input.source,
         active: true, superseded_by: null,
-      }]), target.trust);
-    } catch (err) {
-      // P1-4/F4: md is canonical + already written — a failed DB mirror is
-      // healed by the next reconcile, so surface a warning instead of throwing
-      // (a throw would make the caller retry and duplicate the durable md row).
-      mirrorWarning = mirrorErrorMessage(err);
-    }
+      }] };
+    }, next => writePageBody(path, next, writeRoot, target.slug), true);
     return { rowNum, mirror: { written: true, path, ...(mirrorWarning ? { mirror_warning: mirrorWarning } : {}) } };
   });
 }
@@ -665,8 +771,8 @@ export async function addTakeToPage(
  *     divergence at scale (#3605's stray-twin lesson) — a missing file is a
  *     per-page 'mirror_unavailable' skip, never a create.
  *
- * Row numbers derive from the fence (max existing + 1, appended in order),
- * so the historical (page_id, row_num=1) collision posture is gone.
+ * Row numbers follow the fence's and the stored rows' (`nextTakeRow`, appended in order),
+ * so no new row takes the number of a stored take.
  */
 export async function appendTakesToPageMdFirst(
   target: Omit<TakesWriteTarget, 'brainDir'> & { brainDir: string | null },
@@ -686,21 +792,16 @@ export async function appendTakesToPageMdFirst(
     const { path, writeRoot } = await resolveTakesFilePath(
       target.engine, target.brainDir, target.slug, target.sourceId,
     );
-    // Unlike addTakeToPage, a missing file REFUSES (readPageBody's
-    // mirror_unavailable) — see the contract note above.
-    const body = await withStoredTakesFence(target.engine, pageId, readPageBody(path));
-    const { body: nextBody, rowNums } = appendTakesToPageBody(body, rows);
-    writePageBody(path, nextBody, writeRoot, target.slug);
+    let rowNums: number[] = [];
     // Mirror md→DB with the reconcile primitive, exactly as the fence now
-    // states the appended rows.
-    const appended = new Set(rowNums);
-    const after = parseTakesFence(nextBody).takes.filter(t => appended.has(t.rowNum));
-    let mirrorWarning: string | undefined;
-    try {
-      await maintenanceTransaction(target.engine, tx => tx.addTakesBatch(after.map(t => toBatchInput(pageId, t))));
-    } catch (err) {
-      mirrorWarning = mirrorErrorMessage(err); // P1-4/F4: md written; DB mirror deferred to reconcile.
-    }
+    // states the appended rows. Unlike addTakeToPage, a missing file REFUSES
+    // (readPageBody's mirror_unavailable) — see the contract note above.
+    const mirrorWarning = await publishNewTakes(target, pageId, () => readPageBody(path), (body, firstRow) => {
+      const next = appendTakesToPageBody(body, rows, firstRow);
+      rowNums = next.rowNums;
+      const appended = new Set(rowNums);
+      return { body: next.body, mirror: parseTakesFence(next.body).takes.filter(t => appended.has(t.rowNum)).map(t => toBatchInput(pageId, t)) };
+    }, next => writePageBody(path, next, writeRoot, target.slug), true);
     return { rowNums, mirror: { written: true, path, ...(mirrorWarning ? { mirror_warning: mirrorWarning } : {}) } };
   });
 }
@@ -727,34 +828,34 @@ export async function updateTakeOnPage(
     const { path, writeRoot } = await resolveTakesFilePath(
       target.engine, target.brainDir, target.slug, target.sourceId,
     );
-    const body = readPageBody(path);
-    const parsed = parseTakesFence(body);
-    assertFenceRoundTrips(parsed); // F1: refuse a whole-fence re-render that would drop skipped rows.
-    const targetRow = findFenceRow(parsed.takes, rowNum, target.allowList, target.slug);
-    if (targetRow.resolvedAt) {
-      throw new TakesWriteError('already_resolved', `Row #${rowNum} on ${target.slug} is resolved — resolved takes are immutable.`, 'Supersede instead.');
-    }
-    if (!targetRow.active) {
-      // A superseded row's mirror upsert would also wipe its superseded_by
-      // pointer — refuse, matching supersedeTakeOnPage's guard.
-      throw new TakesWriteError('row_inactive', `Row #${rowNum} on ${target.slug} is already superseded.`);
-    }
-    const updated: ParsedTake = {
-      ...targetRow,
-      weight: fields.weight ?? targetRow.weight,
-      source: fields.source ?? targetRow.source,
-      sinceDate: fields.sinceDate ?? targetRow.sinceDate,
-    };
-    const allRows = parsed.takes.map(t => (t.rowNum === rowNum ? updated : t));
-    writePageBody(path, replaceFence(body, allRows), writeRoot, target.slug);
-    // Mirror md→DB with the reconcile primitive (upsert on (page_id,row_num));
-    // base columns only, resolution columns preserved by the DO UPDATE list.
-    let mirrorWarning: string | undefined;
-    try {
-      await maintenanceTransaction(target.engine, tx => tx.addTakesBatch([toBatchInput(pageId, updated)]));
-    } catch (err) {
-      mirrorWarning = mirrorErrorMessage(err); // P1-4/F4: md written; DB mirror deferred to reconcile.
-    }
+    const mirrorWarning = await inTakesTransaction(target, pageId, async (tx, page, written) => {
+      const body = readPageBody(path);
+      const parsed = parseTakesFence(body);
+      assertFenceRoundTrips(parsed); // F1: refuse a whole-fence re-render that would drop skipped rows.
+      const targetRow = findFenceRow(parsed.takes, rowNum, target.allowList, target.slug);
+      if (targetRow.resolvedAt) {
+        throw new TakesWriteError('already_resolved', `Row #${rowNum} on ${target.slug} is resolved — resolved takes are immutable.`, 'Supersede instead.');
+      }
+      if (!targetRow.active) {
+        // A superseded row's mirror upsert would also wipe its superseded_by
+        // pointer — refuse, matching supersedeTakeOnPage's guard.
+        throw new TakesWriteError('row_inactive', `Row #${rowNum} on ${target.slug} is already superseded.`);
+      }
+      const updated: ParsedTake = {
+        ...targetRow,
+        weight: fields.weight ?? targetRow.weight,
+        source: fields.source ?? targetRow.source,
+        sinceDate: fields.sinceDate ?? targetRow.sinceDate,
+      };
+      const allRows = parsed.takes.map(t => (t.rowNum === rowNum ? updated : t));
+      await assertStoredAsListed(tx, page, body, rowNum);
+      writePageBody(path, replaceFence(body, allRows), writeRoot, target.slug);
+      written();
+      // Mirror md→DB with the reconcile primitive (upsert on (page_id,row_num));
+      // base columns only, resolution columns preserved by the DO UPDATE list.
+      // P1-4/F4: md written; a failed DB mirror is deferred to reconcile.
+      await tx.addTakesBatch([toBatchInput(pageId, updated)]);
+    });
     return { rowNum, mirror: { written: true, path, ...(mirrorWarning ? { mirror_warning: mirrorWarning } : {}) } };
   });
 }
@@ -784,45 +885,37 @@ export async function supersedeTakeOnPage(
     const { path, writeRoot } = await resolveTakesFilePath(
       target.engine, target.brainDir, target.slug, target.sourceId,
     );
-    const body = readPageBody(path);
-    const parsed = parseTakesFence(body);
-    assertFenceRoundTrips(parsed); // F1: refuse a whole-fence re-render that would drop skipped rows.
-    const targetRow = findFenceRow(parsed.takes, rowNum, target.allowList, target.slug);
-    if (!targetRow.active) {
-      throw new TakesWriteError('row_inactive', `Row #${rowNum} on ${target.slug} is already superseded.`);
-    }
-    if (targetRow.resolvedAt) {
-      throw new TakesWriteError('already_resolved', `Row #${rowNum} on ${target.slug} is resolved — resolved takes are immutable.`, 'Add a new take instead.');
-    }
-    const holder = input.holder ?? targetRow.holder;
-    // An explicit replacement holder must clear the fence too (an allow-listed
-    // caller must not mint rows held by identities it can't see).
-    if (input.holder !== undefined) assertHolderAllowed(input.holder, target.allowList);
-    // CLI-parity default: unset weight decays the target's by 0.1.
-    const weight = input.weight ?? Math.max(0, targetRow.weight - 0.1);
-    const { body: nextBody, newRowNum } = supersedeRow(body, rowNum, {
-      claim: input.claim,
-      kind: input.kind ?? targetRow.kind,
-      holder,
-      weight,
-      sinceDate: input.sinceDate,
-      source: input.source,
-    });
-    writePageBody(path, nextBody, writeRoot, target.slug);
+    let newRowNum = 0;
     // Mirror BOTH affected rows exactly as the fence now states them:
     // old → inactive + superseded_by pointer, new → active append.
-    const after = parseTakesFence(nextBody).takes;
-    const oldAfter = after.find(t => t.rowNum === rowNum);
-    const newAfter = after.find(t => t.rowNum === newRowNum);
-    const mirrorRows: TakeBatchInput[] = [];
-    if (oldAfter) mirrorRows.push(toBatchInput(pageId, oldAfter, newRowNum));
-    if (newAfter) mirrorRows.push(toBatchInput(pageId, newAfter, null));
-    let mirrorWarning: string | undefined;
-    try {
-      await maintenanceTransaction(target.engine, tx => tx.addTakesBatch(mirrorRows));
-    } catch (err) {
-      mirrorWarning = mirrorErrorMessage(err); // P1-4/F4: md written; DB mirror deferred to reconcile.
-    }
+    const mirrorWarning = await publishNewTakes(target, pageId, () => readPageBody(path), (body, firstRow) => {
+      const parsed = parseTakesFence(body);
+      assertFenceRoundTrips(parsed); // F1: refuse a whole-fence re-render that would drop skipped rows.
+      const targetRow = findFenceRow(parsed.takes, rowNum, target.allowList, target.slug);
+      if (!targetRow.active) {
+        throw new TakesWriteError('row_inactive', `Row #${rowNum} on ${target.slug} is already superseded.`);
+      }
+      if (targetRow.resolvedAt) {
+        throw new TakesWriteError('already_resolved', `Row #${rowNum} on ${target.slug} is resolved — resolved takes are immutable.`, 'Add a new take instead.');
+      }
+      const holder = input.holder ?? targetRow.holder;
+      // An explicit replacement holder must clear the fence too (an allow-listed
+      // caller must not mint rows held by identities it can't see).
+      if (input.holder !== undefined) assertHolderAllowed(input.holder, target.allowList);
+      // CLI-parity default: unset weight decays the target's by 0.1.
+      const weight = input.weight ?? Math.max(0, targetRow.weight - 0.1);
+      const superseded = supersedeRow(body, rowNum, {
+        claim: input.claim,
+        kind: input.kind ?? targetRow.kind,
+        holder,
+        weight,
+        sinceDate: input.sinceDate,
+        source: input.source,
+      }, firstRow);
+      newRowNum = superseded.newRowNum;
+      return { body: superseded.body, mirror: parseTakesFence(superseded.body).takes.flatMap(t =>
+        t.rowNum === rowNum ? [toBatchInput(pageId, t, newRowNum)] : t.rowNum === newRowNum ? [toBatchInput(pageId, t, null)] : []) };
+    }, next => writePageBody(path, next, writeRoot, target.slug), false, rowNum);
     return { oldRow: rowNum, newRow: newRowNum, mirror: { written: true, path, ...(mirrorWarning ? { mirror_warning: mirrorWarning } : {}) } };
   });
 }
@@ -851,68 +944,48 @@ export async function resolveTakeOnPage(
     const { path, writeRoot } = await resolveTakesFilePath(
       target.engine, target.brainDir, target.slug, target.sourceId,
     );
-    const body = readPageBody(path);
-    const parsed = parseTakesFence(body);
-    assertFenceRoundTrips(parsed); // F1: refuse a whole-fence re-render that would drop skipped rows.
-    const targetRow = findFenceRow(parsed.takes, rowNum, target.allowList, target.slug);
-    if (targetRow.resolvedAt) {
-      throw new TakesWriteError('already_resolved', `Row #${rowNum} on ${target.slug} is already resolved.`);
-    }
-    if (!targetRow.active) {
-      // Resolving a superseded row would feed calibration with an already-
-      // revised claim — resolve the replacement row instead.
-      throw new TakesWriteError('row_inactive', `Row #${rowNum} on ${target.slug} is already superseded.`, 'Resolve the replacement row instead.');
-    }
-    // quality → outcome per the schema CHECK (v74): correct↔true,
-    // incorrect↔false, partial/unresolvable↔NULL.
-    const outcome = input.quality === 'correct' ? true
-      : input.quality === 'incorrect' ? false : undefined;
-    const updated: ParsedTake = {
-      ...targetRow,
-      resolvedAt: new Date().toISOString().slice(0, 10),
-      resolvedQuality: input.quality,
-      resolvedOutcome: outcome,
-      resolvedEvidence: input.evidence,
-      resolvedValue: input.value,
-      resolvedUnit: input.unit,
-      resolvedBy: input.resolvedBy,
-    };
-    const allRows = parsed.takes.map(t => (t.rowNum === rowNum ? updated : t));
-    writePageBody(path, replaceFence(body, allRows), writeRoot, target.slug);
-    // Resolution fields aren't in TakeBatchInput — mirror via resolveTake.
-    // A drifted DB missing the row is self-healed md→DB (upsert the base row,
-    // then resolve): the markdown is the truth being propagated.
-    // One shared argument object so the self-heal retry can never silently
-    // diverge from the primary call.
-    const resolveArgs = {
-      quality: input.quality,
-      outcome,
-      value: input.value,
-      unit: input.unit,
-      source: input.evidence,
-      resolvedBy: input.resolvedBy,
-    };
-    // P1-4/F4: md is canonical + already written — a failed DB mirror (incl. a
-    // failed self-heal) is healed by the next reconcile, so it surfaces as a
-    // warning, never a throw (a throw would make the caller retry the durable
-    // md write and duplicate the row).
-    let mirrorWarning: string | undefined;
-    try {
-      await maintenanceTransaction(target.engine, tx => tx.resolveTake(pageId, rowNum, resolveArgs));
-    } catch (err) {
-      if (err instanceof Error && err.message.includes('TAKE_ROW_NOT_FOUND')) {
-        try {
-          await maintenanceTransaction(target.engine, async tx => {
-            await tx.addTakesBatch([toBatchInput(pageId, targetRow)]);
-            await tx.resolveTake(pageId, rowNum, resolveArgs);
-          });
-        } catch (healErr) {
-          mirrorWarning = mirrorErrorMessage(healErr);
-        }
-      } else {
-        mirrorWarning = mirrorErrorMessage(err);
+    const mirrorWarning = await inTakesTransaction(target, pageId, async (tx, page, written) => {
+      const body = readPageBody(path);
+      const parsed = parseTakesFence(body);
+      assertFenceRoundTrips(parsed); // F1: refuse a whole-fence re-render that would drop skipped rows.
+      const targetRow = findFenceRow(parsed.takes, rowNum, target.allowList, target.slug);
+      if (targetRow.resolvedAt) {
+        throw new TakesWriteError('already_resolved', `Row #${rowNum} on ${target.slug} is already resolved.`);
       }
-    }
+      if (!targetRow.active) {
+        // Resolving a superseded row would feed calibration with an already-
+        // revised claim — resolve the replacement row instead.
+        throw new TakesWriteError('row_inactive', `Row #${rowNum} on ${target.slug} is already superseded.`, 'Resolve the replacement row instead.');
+      }
+      // quality → outcome per the schema CHECK (v74): correct↔true,
+      // incorrect↔false, partial/unresolvable↔NULL.
+      const outcome = input.quality === 'correct' ? true
+        : input.quality === 'incorrect' ? false : undefined;
+      const updated: ParsedTake = {
+        ...targetRow,
+        resolvedAt: new Date().toISOString().slice(0, 10),
+        resolvedQuality: input.quality,
+        resolvedOutcome: outcome,
+        resolvedEvidence: input.evidence,
+        resolvedValue: input.value,
+        resolvedUnit: input.unit,
+        resolvedBy: input.resolvedBy,
+      };
+      const allRows = parsed.takes.map(t => (t.rowNum === rowNum ? updated : t));
+      const at = await assertStoredAsListed(tx, page, body, rowNum);
+      writePageBody(path, replaceFence(body, allRows), writeRoot, target.slug);
+      written();
+      // Resolution fields aren't in TakeBatchInput — mirror via resolveTake.
+      // A drifted DB missing the row, or holding an older text of it, is healed
+      // md→DB first (upsert the base row, then resolve): the markdown is the
+      // truth being propagated, and the grade is for the row as it lists it.
+      // P1-4/F4: md is canonical + already written — a failed DB mirror (incl. a
+      // failed heal) is healed by the next reconcile, so it surfaces as a
+      // warning, never a throw (a throw would make the caller retry the durable
+      // md write and duplicate the row).
+      if (at !== 'stored') await tx.addTakesBatch([toBatchInput(pageId, targetRow)]);
+      await tx.resolveTake(pageId, rowNum, { quality: input.quality, outcome, value: input.value, unit: input.unit, source: input.evidence, resolvedBy: input.resolvedBy });
+    });
     return { rowNum, quality: input.quality, mirror: { written: true, path, ...(mirrorWarning ? { mirror_warning: mirrorWarning } : {}) } };
   });
 }

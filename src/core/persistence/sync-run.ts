@@ -50,6 +50,7 @@ import { fileMatchesSnapshot } from './page-prepare.ts';
 import { onlyDerivedKeysAdded, pageHoldsDriftBaseline, dryRunScreen, heldImageEntry, isSyncReadBound, loadSyncScreenRun, originConflictHold, oversizeHold, pinnedBlob, pinnedContent, pinnedFilterDriver, pinnedImageBytes, preparationStalledHold, prepareTimeFenceHold, screenFrozenImport, streamedRefusalHold, unreadableFileHold, type HeldEntry, type SyncScreenRun } from './sync-screen.ts';
 import { frozenImageIntent, sameImageBytes } from './sync-image.ts';
 import { fenceReceiptLocation } from '../fence-repair/refusal.ts';
+import { listUnstoredTakes } from '../generations/fence-evidence.ts';
 import { managedSyncWriteDiagnostic, writeWaitOf } from './sync-write-diagnostic.ts';
 import { checkpointSuperseded } from './sync-checkpoint-replaced.ts';
 import { publicFailureDetail } from './publication-failure.ts';
@@ -1308,9 +1309,11 @@ async function performManagedPass(engine: BrainEngine, opts: SyncOpts, slice?: {
     const fences = fencesNormalizedReport(state.sourceId, cursor?.counts.fences, state.remote === true);
     // #7199: a pass that synced but held files a person must decide does not read as plain synced.
     const humanHeld = report.held_needs_human && !synced.reason && ['synced', 'first_sync', 'up_to_date'].includes(synced.status);
+    // #13283: section rows this or an earlier sync did not store, named until they are settled.
+    const takeRows = state.remote ? null : await listUnstoredTakes(engine, [state.sourceId]);
     const released = await releasedHoldCount(engine, state.sourceId, holdsBefore).catch(() => 0);
     return { ...synced, ...report, ...(released ? { holds_released: released } : {}), ...(humanHeld ? { reason: 'held_needs_human' as const } : {}), ...(!state.remote && cursor?.convertedFromFailed?.length ? { converted_from_failed: cursor.convertedFromFailed } : {}),
-      ...(recovered ? { recovered_frontmatter: recovered } : {}), ...(fences ? { fences_normalized: fences } : {}) };
+      ...(recovered ? { recovered_frontmatter: recovered } : {}), ...(fences ? { fences_normalized: fences } : {}), ...(takeRows?.count ? { takes_not_stored: takeRows } : {}) };
   } catch {
     return synced;
   }

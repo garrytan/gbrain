@@ -145,7 +145,7 @@ describe('phases consume deadlineAtMs (red on master: option was ignored)', () =
   test('grade_takes breaks MID-LOOP on the deadline: partial banked, warn status (review gap G5)', async () => {
     let judgeCalls = 0;
     const inserts: string[] = [];
-    const engine = {
+    const engine: BrainEngine = {
       kind: 'pglite',
       async listTakes() {
         return [1, 2, 3].map(i => ({ id: i, row_num: i, page_slug: `p/${i}`, claim: `c${i}`, holder: 'h', weight: 0.5, since_date: '2020-01-01' }));
@@ -156,6 +156,10 @@ describe('phases consume deadlineAtMs (red on master: option was ignored)', () =
         return [] as T[];
       },
       async getConfig() { return null; },
+      // The verdict is written in a maintenance transaction; the mock is its own transaction engine.
+      async transaction<T>(fn: (tx: BrainEngine) => Promise<T>): Promise<T> { return fn(engine); },
+      async readTransactionSettings(names: readonly string[]) { return names.map(() => null); },
+      async applyTransactionSettings() {},
     } as unknown as BrainEngine;
     const result = await runPhaseGradeTakes(buildCtx(engine), {
       judge: (async () => {

@@ -1,5 +1,5 @@
 /**
- * GBRA-161 doctor checks over the generation ledger (docs/architecture/generations.md). Both are `WAVE_CHECKS` entries
+ * GBRA-161 doctor checks over the generation ledger (docs/architecture/generations.md). All are `WAVE_CHECKS` entries
  * and read-only.
  *
  * - `generation_retirements`: items live generations retired inside the restore window (`generations.restore_days`),
@@ -9,6 +9,8 @@
  *   previous generation stays live and nothing was retired; `warn` names each reason and the preview that lists them.
  *   Releasable reasons take `--mode release-held` after the user agrees; the others clear when the producer's input
  *   gives the proof it lacked.
+ * - `takes_not_stored` (#13283): rows of a page's takes section that are not stored, because a take the section never
+ *   listed has their number. Each is named with a free number until a write of its page stores it or finds it gone.
  * - `generation_pending` (GBRA-161 PR 1b, managed sources): items an activated generation still waits on a member
  *   request for (`retire_pending` retirements and pending overwrites, still live), which the next extraction run of the
  *   source resumes, and orphan candidates: pages a `create` member wrote for an activation that never happened, listed
@@ -24,6 +26,7 @@ import { listHeldGenerationsForInspect, listOrphanedOriginHoldRows, ORPHANED_ORI
 import { evaluateHeldRefusals, generationsPreviewArgv } from '../../../core/generations/repair.ts';
 import { listOrphanCandidates, listPendingMembers } from '../../../core/generations/managed.ts';
 import { fenceHoldEntries, listOrphanedFenceHolds } from '../../../core/generations/fence.ts';
+import { listUnstoredTakes, unstoredTakeLine } from '../../../core/generations/fence-evidence.ts';
 import { managedPersistenceEnabled } from '../../../core/persistence/ownership.ts';
 
 const DOCS = 'docs/guides/repair.md#generations';
@@ -181,6 +184,26 @@ export async function generationHeldCheck(engine: BrainEngine, sourceIds?: strin
     rethrowCapabilityRefusal(error);
     return { name: 'generation_held', status: 'warn', details: { count: 'unknown' },
       message: `Held generations could not be inspected: ${error instanceof Error ? error.message : String(error)}. Health is unknown.` };
+  }
+}
+
+export async function takesNotStoredCheck(engine: BrainEngine, sourceIds?: string[]): Promise<Check> {
+  const docs = 'docs/guides/memory-boundaries.md#takes-not-stored';
+  try {
+    const { count, rows } = await listUnstoredTakes(engine, await activeSources(engine, sourceIds));
+    if (!count) return { name: 'takes_not_stored', status: 'ok', details: { count: 0, rows: [], docs }, message: 'Every takes section row gbrain read is stored.' };
+    const first = rows[0]!;
+    return { name: 'takes_not_stored', status: 'warn', details: { count, rows, docs },
+      message: `${count} row(s) of takes sections are not stored, because another stored take has their number; nothing was deleted and no page was changed. ${unstoredTakeLine(first.slug, first.source_id, first)}`,
+      fix: { consent: [], actor: 'user', requires_exclusive: false, ask_user: true,
+        why: `The takes section of ${first.slug} (source ${first.source_id}) lists row #${first.row_num}, and number ${first.row_num} belongs to a take that is stored only in the database. gbrain kept that take and did not store the row. `
+          + `Edit the page: give the row a free number, such as ${first.free_row_num}, then sync the page and run gbrain takes rebuild ${first.slug} --source-id ${first.source_id}. If the row should not be kept, take it out of the section instead.`,
+        user_message: `Row #${first.row_num} in the takes section of ${first.slug} isn't stored, because its number belongs to another take. May I renumber it to ${first.free_row_num}? Both takes are then kept.`,
+        verify: { argv: ['gbrain', 'doctor', '--only', 'takes_not_stored', '--json'] }, docs } };
+  } catch (error) {
+    rethrowCapabilityRefusal(error);
+    return { name: 'takes_not_stored', status: 'warn', details: { count: 'unknown' },
+      message: `Takes section rows that are not stored could not be listed: ${error instanceof Error ? error.message : String(error)}. Health is unknown.` };
   }
 }
 

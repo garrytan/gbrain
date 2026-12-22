@@ -9,9 +9,10 @@
  * kept, joined across blocks up to BLOCK_MAX_BYTES, and parsed. The raw
  * marker scans the callers gate on (`includes`) are reported alongside.
  */
+import type { BrainEngine } from '../engine.ts';
 import { indexOfOutsideCode } from '../fence-scan.ts';
 import { parseTakesFence, TAKES_FENCE_BEGIN, TAKES_FENCE_END, type ParseResult } from '../takes-fence.ts';
-import { BLOCK_MAX_BYTES, blockTooLargeError, segmentedPassWork, type BodyBlock } from './segment-blocks.ts';
+import { BLOCK_MAX_BYTES, blockTooLargeError, bodyBlocks, segmentedPassWork, type BodyBlock } from './segment-blocks.ts';
 import { keyDigest } from './segment-derive.ts';
 
 export interface StreamedTakes {
@@ -117,3 +118,13 @@ export async function parseTakesFenceBlocks(blocks: AsyncIterable<BodyBlock>, pa
   }
   return scan.result();
 }
+
+/** Reads the takes fence of a segmented live page for `carryPageTakes`; null when a section is too large to read whole. */
+export const segmentedTakesFence = (tx: BrainEngine, page: { id: number; slug: string; source_id: string }) => async (): Promise<ParseResult | null> => {
+  try {
+    return (await parseTakesFenceBlocks(bodyBlocks(tx, page), page)).parsed;
+  } catch (error) {
+    if ((error as { code?: string }).code === 'page_body_segmented') return null;
+    throw error;
+  }
+};

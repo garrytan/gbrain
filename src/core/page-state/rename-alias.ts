@@ -4,6 +4,7 @@ import { MOVE_WITHDRAWAL_SUBJECT_SQL } from '../facts/withdrawal-schema.ts';
 import { dropRekeyDuplicates } from '../facts/ontology-rekey.ts';
 import { carryHoldsToPage } from '../write-gate-binding.ts';
 import { withTrustKeep } from '../persistence/context.ts';
+import { carryPageTakes, type CarriedTakes, type CarryPageTakesOptions } from './carry-page-takes.ts';
 
 /**
  * Record `old -> new` in slug_aliases when a page is renamed, inside the
@@ -122,12 +123,15 @@ async function moveBindings(tx: Pick<BrainEngine, 'transaction' | 'executeRaw'>,
     // The page's attachments bound by page_id (a row bound to another page never moves by slug).
     sql(`UPDATE files SET page_slug = $3 WHERE source_id = $1 AND page_slug = $2
        AND page_id IN (SELECT id FROM pages WHERE source_id = $1 AND slug IN ($2, $3))`),
+    // #13212: a takes fence recorded at the new slug belongs to the page that had it before, so it says nothing about this page's takes.
+    savepoint => savepoint.executeRaw(`UPDATE derived_generations SET state = 'superseded', updated_at = now()
+      WHERE source_id = $1 AND kind = 'take_fence' AND owner_key = 'page:' || $2::text AND state = 'live'`, [sourceId, newSlug]),
   ];
   for (const statement of statements) {
     try {
       await tx.transaction(savepoint => statement(savepoint));
     } catch (error) {
-      if (!isMissingSchemaObject(error, 'table', ['facts', 'page_aliases', 'secret_store_occurrence', 'files']) && !isMissingSchemaObject(error, 'column', ['dimension', 'value_hash'])) throw error;
+      if (!isMissingSchemaObject(error, 'table', ['facts', 'page_aliases', 'secret_store_occurrence', 'files', 'derived_generations']) && !isMissingSchemaObject(error, 'column', ['dimension', 'value_hash'])) throw error;
     }
   }
 }
@@ -137,7 +141,8 @@ async function moveBindings(tx: Pick<BrainEngine, 'transaction' | 'executeRaw'>,
  * semantics (#5431) onto the row that materialized at the destination, before
  * the stale row is soft-deleted: edges where it is the source, target or
  * origin, its timeline entries, its version history and its secret store
- * occurrences (the purge cascade finds a page's originals by page id), its attachments (page id and slug) and its quarantine holds
+ * occurrences (the purge cascade finds a page's originals by page id), its attachments (page id and slug), its takes with their grades
+ * (`carryPageTakes`, carry-page-takes.ts) and its quarantine holds
  * (`carryHoldsToPage`: a hold that differs from one the surviving page already has is kept and marked, never dropped).
  * Rows the surviving page already holds under the same unique key (`links` composite key,
  * timeline dedup indexes) are dropped from the stale side, never duplicated.
@@ -147,8 +152,11 @@ export async function movePageIdReferences(
   tx: Pick<BrainEngine, 'executeRaw'>,
   fromPageId: number,
   toPageId: number,
-): Promise<void> {
-  if (fromPageId === toPageId) return;
+  takes?: CarryPageTakesOptions,
+): Promise<CarriedTakes> {
+  if (fromPageId === toPageId) return { movedTakeIds: [], repeated: [] };
+  // Before the links move: a concept page's owner-only lineage is read from its provenance links.
+  const carried = await carryPageTakes(tx, fromPageId, toPageId, takes);
   const statements: Array<[string, unknown[]]> = [
     [`DELETE FROM links s WHERE s.from_page_id = $1 AND EXISTS (SELECT 1 FROM links o WHERE o.from_page_id = $2 AND o.to_page_id = s.to_page_id
         AND o.link_type = s.link_type AND o.link_source IS NOT DISTINCT FROM s.link_source AND o.origin_page_id IS NOT DISTINCT FROM s.origin_page_id)`, [fromPageId, toPageId]],
@@ -164,6 +172,10 @@ export async function movePageIdReferences(
     [`UPDATE timeline_entries SET page_id = $2 WHERE page_id = $1`, [fromPageId, toPageId]],
     [`DELETE FROM timeline_entries s WHERE s.event_page_id = $1 AND EXISTS (SELECT 1 FROM timeline_entries o WHERE o.event_page_id = $2 AND o.date = s.date)`, [fromPageId, toPageId]],
     [`UPDATE timeline_entries SET event_page_id = $2 WHERE event_page_id = $1`, [fromPageId, toPageId]],
+    // #13212, #12746: the versions that move here never held the surviving page's takes, and the text a rename puts here is another page's, so its
+    // section does not replace them; takesFenceHeld reads only versions newer than a take's last write. `liveFenceText` is a new copy of the page's own file.
+    [`UPDATE takes SET updated_at = clock_timestamp() WHERE page_id = $2 AND ($3::boolean OR EXISTS (SELECT 1 FROM page_versions WHERE page_id = $1))`,
+      [fromPageId, toPageId, takes?.liveFenceText === undefined]],
     [`UPDATE page_versions SET page_id = $2 WHERE page_id = $1`, [fromPageId, toPageId]],
     [`UPDATE secret_store_occurrence SET page_id = $2 WHERE page_id = $1`, [fromPageId, toPageId]],
     // Attachments: the surviving page owns them now (a purge of the retired row must not take them), under its slug.
@@ -171,4 +183,5 @@ export async function movePageIdReferences(
   ];
   for (const [sql, params] of statements) await tx.executeRaw(sql, params);
   await carryHoldsToPage(tx, fromPageId, toPageId);
+  return carried;
 }

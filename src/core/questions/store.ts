@@ -113,15 +113,16 @@ export async function getPin(engine: BrainEngine, sourceId: string, slug: string
   return rows[0] ? toPinRow(rows[0]) : null;
 }
 
-export async function listPins(engine: BrainEngine, opts: { sourceIds?: string[]; includeArchived?: boolean; states?: PinState[]; readablePage?: boolean } = {}): Promise<PinRow[]> {
+/** Pins whose source still exists (`liveSource`: and is not archived); an older version left a removed source's pins behind (#12599). */
+export async function listPins(engine: BrainEngine, opts: { sourceIds?: string[]; includeArchived?: boolean; states?: PinState[]; readablePage?: boolean; liveSource?: boolean } = {}): Promise<PinRow[]> {
   const params: unknown[] = [];
-  const where: string[] = [];
+  const where = [`EXISTS (SELECT 1 FROM sources s WHERE s.id = pinned_questions.source_id${opts.liveSource ? ' AND s.archived IS NOT TRUE' : ''})`];
   if (opts.sourceIds) { params.push(opts.sourceIds); where.push(`source_id = ANY($${params.length}::text[])`); }
   if (opts.states) { params.push(opts.states); where.push(`state = ANY($${params.length}::text[])`); }
   else if (!opts.includeArchived) where.push(`state <> 'archived'`);
   if (opts.readablePage) where.push(readablePageSql());
   const rows = await engine.executeRaw<Record<string, unknown>>(
-    `SELECT ${COLUMNS} FROM pinned_questions ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY source_id, created_at, id`, params);
+    `SELECT ${COLUMNS} FROM pinned_questions WHERE ${where.join(' AND ')} ORDER BY source_id, created_at, id`, params);
   return rows.map(toPinRow);
 }
 

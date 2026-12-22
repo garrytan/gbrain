@@ -19,6 +19,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { parseTakesFence } from '../takes-fence.ts';
 import { takesPreparation } from '../takes-write.ts';
+import { sanitizeForJsonb } from '../batch-rows.ts';
 import { maintenanceAttribution, principalAttribution } from '../persistence/attribution.ts';
 import { withCoordinatedWrite, withWriteAttribution, withWriteTrust } from '../persistence/context.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
@@ -35,7 +36,7 @@ import { markBeliefCommits } from '../belief/append.ts';
 interface HeldPageRow { id: number; page_id: number; source_id: string; slug: string; body_storage: 'inline' | 'segmented' | null; body_bytes: number | null; compiled_truth: string | null; timeline: string | null }
 
 async function heldRow(engine: BrainEngine, table: string, id: number): Promise<(HeldPageRow & Record<string, unknown>) | undefined> {
-  const columns = table === 'takes' ? 'x.row_num, x.claim' : 'x.date::text AS date, x.source, x.summary';
+  const columns = table === 'takes' ? 'x.row_num, x.claim, x.kind, x.holder' : 'x.date::text AS date, x.source, x.summary';
   const [row] = await engine.executeRaw<HeldPageRow & Record<string, unknown>>(`SELECT x.id, x.page_id, ${columns}, p.source_id, p.slug, p.body_storage, p.body_bytes, p.compiled_truth, p.timeline
     FROM ${table === 'takes' ? 'takes' : 'timeline_entries'} x JOIN pages p ON p.id = x.page_id WHERE x.id = $1`, [id]);
   return row;
@@ -82,13 +83,17 @@ export async function acceptHeldRemoval(engine: BrainEngine, proposal: TrustProp
   const applied = await engine.transaction(async tx => {
     const run = async () => {
       await tx.lockPageKeys([{ sourceId: row.source_id, slug: row.slug }]);
+      // #13283: the take the owner decided on, not another one that has its number since.
+      if (table === 'takes' && !(await tx.executeRaw('SELECT 1 FROM takes WHERE id=$1 AND page_id=$2 AND row_num=$3 AND claim=$4 AND kind=$5 AND holder=$6 FOR UPDATE',
+        [row.id, row.page_id, row.row_num, row.claim, row.kind, row.holder])).length) return false;
       if (!await transitionTrustProposal(tx, proposal.id, 'pending', 'accepted', { decidedBy: ctx.decidedBy })) return false;
       // W1 #6783 §6.2: the accepted removal is the take's retraction, recorded at its preimage tier with the writer's tier beside it.
       await withWriteTrust(tx, writer, () => withBeliefBatch(tx, { sourceId: row.source_id, slugs: [row.slug], publicationId, op: 'trust_accept', remote: false, report,
         cause: { proposal: `tp${proposal.id}` } }, async () => {
         if (table === 'takes') {
+          // The section's own row takes the number; a row with another claim starts without the removed take's grade.
+          if (!fenceRow || sanitizeForJsonb(fenceRow.claim) !== row.claim) await tx.executeRaw('DELETE FROM takes WHERE id = $1', [row.id]);
           if (fenceRow) await tx.addTakesBatch([takesPreparation.toCanonicalBatchInput(row.page_id, fenceRow)]);
-          else await tx.executeRaw('DELETE FROM takes WHERE id = $1', [row.id]);
         } else {
           await tx.executeRaw('DELETE FROM timeline_entries WHERE id = $1', [row.id]);
           await reprojectTimelineRow(tx, row.page_id, body, row.slug, { date: String(row.date), source: row.source as string | null, summary: String(row.summary) });

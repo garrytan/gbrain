@@ -155,8 +155,7 @@ src/core/cycle/extract-facts.ts	canonicalCacheState	field	INLINE	inline arm; a s
 src/core/cycle/extract-facts.ts	expireDeletedPageFacts	sql	INLINE	reads the deleted page's stored fence through readFenceBlocks, which reads a segmented page as segmented: no fence proof, so its rows expire only when a live generation recorded them (GBRA-161 PR 2)
 src/core/cycle/extract-facts.ts	planFenceReconcile	field	NONE	view.timeline is the parsed facts fence of the timeline section (FactsFenceView); a segmented page reads it from its marker segments (segmentedFactsFenceView)
 src/core/cycle/extract-facts.ts	sameBody	field	INLINE	inline arm; segmented pages compare content_hash and body_bytes
-src/core/cycle/extract-takes.ts	readPageTakes	field	INLINE	inline arm; a segmented page streams through parseTakesFenceBlocks (page-body/segment-takes.ts)
-src/core/cycle/grade-takes.ts	GradeTakesPhase.process	field	STREAM	
+src/core/cycle/grade-takes.ts	applyManagedVerdict	field	STREAM	
 src/core/cycle/link-manifest.ts	buildLinkManifest	field	STREAM	
 src/core/cycle/pattern-claim-sources.ts	dedupePatternClaimSources	call:serializePageToMarkdown	SEGW	
 src/core/cycle/patterns.ts	gatherReflections	field	LEAD	bounded prefix row
@@ -386,9 +385,12 @@ src/core/generations/adapters/single-page.ts	publishSinglePage	field	NONE	hashes
 src/core/generations/adapters/single-page.ts	singlePageAdapter	field	NONE	restoreItem reads the body field of a ledger preimage JSON copy; segmented and oversize pages have no preimage
 src/core/generations/adapters/single-page.ts	writePage	call:putPage	SEGW	writes a single-item derived page (dream summary, think synthesis, drift report) from the writer's proposed content or a ledger preimage; a segmented live page is held segmented_unsupported by the generation before any write
 src/core/generations/adapters/single-page.ts	writePage	field	INLINE	passes the proposed content's compiled_truth to putPage; no stored page body is read (the prior page is versioned by createVersion)
-src/core/generations/fence-evidence.ts	factsFenceHeld	sql	INLINE	page_versions rows that hold a body copy (compiled_truth IS NOT NULL); a segmented version has none, is not read, and marks the evidence incomplete
+src/core/generations/fence-evidence.ts	factsFenceHeld	sql	INLINE	tests page_versions for a version without a body copy (a segmented page's), which marks the evidence incomplete
+src/core/generations/fence-evidence.ts	fenceVersions	sql	INLINE	page_versions bodies that hold the fence's marker; a segmented version has no body copy and is not read
 src/core/generations/fence-evidence.ts	fenceRowKeys	field	INLINE	inline arm only: a segmented body yields no rows here (pageFenceRowKeys reads it from its marker segments)
+src/core/generations/fence-evidence.ts	takesSections	field	INLINE	inline arm; a segmented page streams both regions through parseTakesFenceBlocks (page-body/segment-takes.ts)
 src/core/generations/fence-evidence.ts	pageFenceRowKeys	field	INLINE	inline arm; a segmented page reads its fence from its marker segments (segmentedFactsFenceView)
+src/core/generations/fence-evidence.ts	takesFenceHeld	field	INLINE	inline arm; a segmented page or version has no body string here, so it proves nothing and its stored takes are kept
 src/core/generations/fence-restore.ts	planFenceRestore	call:serializePageToMarkdown	INLINE	a segmented page is refused segmented_unsupported before the page is serialized for the guarded restore write
 src/core/generations/fence-restore.ts	planFenceRestore	field	INLINE	a segmented page is refused segmented_unsupported before its fence blocks are read
 src/core/generations/fence.ts	fenceInput	field	NONE	reads the fence block strings of a FenceRead (already parsed), never a stored page body
@@ -837,5 +839,7 @@ src/eval/longmemeval/call-plan.ts	planPages	call:prepareMarkdownChunks	INLINE
 src/eval/longmemeval/call-plan.ts	planPages	field	INLINE	
 src/shadow/seed-pieces.ts	PieceRunner.record	field	NONE	not the page body: the primary's Postgres timeline id in the seed binding (restore detection)
 src/core/repair/visibility.ts	readAtomLineageRows	sql	META	pure move from planLineage; length(compiled_truth) only, never returns body text
+src/core/takes-write.ts	publishNewTakes	field	NONE	not a stored page body: the sections of the Markdown file text this writer just wrote (parseMarkdown)
 src/mcp/scope-db-targets.ts	computeStep4PageSha256	field	INLINE	short-circuits segmented pages via isSegmentedPage(snap.page) before reading inline body fields for pre-budget expected_sha256
 src/mcp/scope-middleware.ts	derivePostResultSha256	field	NONE	not a stored Page row: reads the wire JSON compiled_truth field returned by get_page to verify post-dispatch expected_sha256
+src/core/page-state/carry-page-takes.ts	readLiveFence	field	STREAM	reads inlineRegions for inline pages only; a segmented page's fence is streamed by the caller (segmentedTakesFence), so rename-alias stays Node-loadable (#6906)

@@ -9,6 +9,7 @@
  *   2. timeline rows and timeline events that name the twin, raw data, file attachments, user-added tags (a survivor tag
  *      the import owns becomes user-added when the twin's was), free-text page aliases and facts other pages assert
  *      about the twin;
+ *      its takes with their grades (`carryPageTakes`), beside the survivor's own, which stay as they are;
  *   3. the twin's slug becomes a `slug_aliases` row for the survivor, so links written against it keep resolving;
  *   4. the twin forgets its recorded file (`source_path`, `source_uri` cleared, marked `origin_twin`) and is soft-deleted:
  *      the file stays, the 72 h retention purge removes the twin database-only, and a restored twin writes or removes
@@ -26,6 +27,8 @@ import type { BrainEngine } from '../engine.ts';
 import { opError } from '../ops/contract.ts';
 import { noteBelief } from '../belief/ledger.ts';
 import { recordRenameAlias } from '../page-state/rename-alias.ts';
+import { carryPageTakes, type RepeatedTake } from '../page-state/carry-page-takes.ts';
+import { segmentedTakesFence } from '../page-body/segment-takes.ts';
 import { dropRekeyDuplicates } from '../facts/ontology-rekey.ts';
 import { refreshRelationships, type RelationshipKey } from '../link-relationships.ts';
 import { SYNC_IMPORT_PROVENANCE_OP } from './sync-holds.ts';
@@ -37,7 +40,7 @@ export const DERIVED_LINK_SOURCES = ['markdown', 'frontmatter', 'mentions', 'wik
 const DERIVED_TRANSITION_PRODUCERS = ['timeline', 'frontmatter', 'inline', 'dream'];
 
 export interface TwinMergePage { page_id: number; slug: string }
-export interface TwinMergeResult { links_moved: number[]; facts_moved: number[]; transitions_moved: number; tags_moved: string[]; deduplicated: number }
+export interface TwinMergeResult { links_moved: number[]; facts_moved: number[]; transitions_moved: number; tags_moved: string[]; deduplicated: number; takes_repeated: RepeatedTake[] }
 export interface TwinMergeConflict { table: 'links' | 'link_transitions' | 'timeline_entries' | 'raw_data'; id: number; detail: string }
 
 type Exec = Pick<BrainEngine, 'executeRaw'>;
@@ -101,6 +104,8 @@ export async function mergeTwinInto(tx: BrainEngine, input: { sourceId: string; 
   }
   await tx.createVersion(twin.slug, { sourceId });
   await tx.executeRaw('UPDATE pages SET source_path=NULL, source_uri=NULL, database_only_reason=$2 WHERE id=$1', [twin.page_id, ORIGIN_TWIN_REASON]);
+  // Before the links move: a concept page's owner-only lineage is read from its provenance links.
+  const { movedTakeIds, repeated } = await carryPageTakes(tx, twin.page_id, survivor.page_id, { liveFence: segmentedTakesFence(tx, { id: survivor.page_id, slug: survivor.slug, source_id: sourceId }) });
   const before = [...await relationshipKeys(tx, 'links', [twin.page_id]), ...await relationshipKeys(tx, 'link_transitions', [twin.page_id])];
   const linkLosers = (await tx.executeRaw<{ id: number }>(LINK_LOSERS, params)).map(row => Number(row.id));
   const transitionLosers = (await tx.executeRaw<{ id: number }>(TRANSITION_LOSERS, params)).map(row => Number(row.id));
@@ -134,7 +139,8 @@ export async function mergeTwinInto(tx: BrainEngine, input: { sourceId: string; 
   await refreshRelationships(tx, [...before, ...after]);
   noteBelief({ kind: 'transferred', fromSlug: twin.slug, table: 'links', ids: movedLinks });
   noteBelief({ kind: 'transferred', fromSlug: twin.slug, table: 'facts', ids: factIds });
+  if (movedTakeIds.length) noteBelief({ kind: 'transferred', fromSlug: twin.slug, table: 'takes', ids: movedTakeIds });
   await tx.softDeletePage(twin.slug, { sourceId });
   await tx.executeRaw('DELETE FROM op_checkpoints WHERE op=$1 AND fingerprint=$2', [SYNC_IMPORT_PROVENANCE_OP, `${sourceId}:${input.incarnation}:${twin.page_id}`]);
-  return { links_moved: movedLinks, facts_moved: factIds, transitions_moved: movedTransitions.length, tags_moved: tagsMoved, deduplicated: linkLosers.length + transitionLosers.length };
+  return { links_moved: movedLinks, facts_moved: factIds, transitions_moved: movedTransitions.length, tags_moved: tagsMoved, deduplicated: linkLosers.length + transitionLosers.length, takes_repeated: repeated };
 }

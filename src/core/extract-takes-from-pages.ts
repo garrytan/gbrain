@@ -159,7 +159,7 @@ interface PageRow {
 }
 
 /** Whether an unmanaged page's database body is its copy of record: write-through off, or its target in a storage.db_only directory. */
-async function databaseOnlyPage(engine: BrainEngine, slug: string, sourceId: string): Promise<boolean> {
+export async function databaseOnlyPage(engine: BrainEngine, slug: string, sourceId: string): Promise<boolean> {
   if (await isWriteThroughDisabled(engine)) return true;
   const target = await resolvePageWriteTarget(engine, slug, sourceId);
   if (!target.ok) return false;
@@ -429,9 +429,9 @@ export async function extractTakesFromPages(
       continue;
     }
 
-    // #4473: md-first write through the fence pipeline (row numbers derive
-    // from the fence — max existing + 1 — so the historical row_num=1
-    // collision posture is gone). LLM output is pre-filtered against the
+    // #4473: md-first write through the fence pipeline (row numbers follow
+    // the fence's and the stored rows', so no new row takes a stored take's
+    // number; put_page refuses one that would). LLM output is pre-filtered against the
     // fence-cell guards so one garbled claim drops alone instead of sinking
     // the page's other claims.
     // Never append a claim the page's takes fence already holds (a rerun with

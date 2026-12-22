@@ -26,6 +26,9 @@ export function takeFenceItems(takes: readonly IncomingTake[]): FenceItem[] {
   });
 }
 
+/** The section rows that are not stored because a take the section never listed has their number, as the generation records them for doctor. */
+export const unstoredTakeItems = (takes: readonly IncomingTake[]): FenceItem[] => takeFenceItems(takes).map(item => ({ ...item, key: item.key.replace(/^row:/, 'unstored:') }));
+
 export const takeItem = (preimage: TakePreimage, key = `take:${preimage.id}`): FenceItem => ({ key, preimage: preimage as unknown as Record<string, unknown>,
   identityHash: takeRowIdentity({ row_num: Number(preimage.row_num), claim: preimage.claim, kind: preimage.kind, holder: preimage.holder }) });
 
@@ -43,10 +46,10 @@ export async function takePreimages(db: BrainEngine, pageId: number, ids: readon
 
 /**
  * Before a takes write: the stored takes it would delete (`gone` row numbers) and those it would replace (same number,
- * different claim, kind or holder), each with its full row. Held: the caller deletes and overwrites nothing.
+ * different claim, kind or holder), each with its full row. `unstored` are the fence rows the caller does not store. Held: the caller deletes and overwrites nothing.
  */
 export async function projectTakeFenceGeneration(tx: BrainEngine, input: { sourceId: string; slug: string; pageId: number; read: FenceRead;
-  takes: readonly IncomingTake[]; gone: readonly number[]; writer: string; runId?: string }): Promise<FenceGenerationOutcome> {
+  takes: readonly IncomingTake[]; gone: readonly number[]; unstored?: readonly IncomingTake[]; writer: string; runId?: string }): Promise<FenceGenerationOutcome> {
   const incoming = JSON.stringify(input.takes.map(take => ({ row_num: take.rowNum, claim: take.claim, kind: take.kind, holder: take.holder })));
   const rows = (input.gone.length || input.takes.length) ? await tx.executeRaw<{ preimage: TakePreimage; gone: boolean }>(
     `SELECT ${TAKE_PREIMAGE_SQL} AS preimage, k.row_num = ANY($2::integer[]) AS gone FROM takes k
@@ -55,7 +58,7 @@ export async function projectTakeFenceGeneration(tx: BrainEngine, input: { sourc
      ORDER BY k.row_num`, [input.pageId, [...input.gone], incoming]) : [];
   const items = takeFenceItems(input.takes);
   const byRow = new Map(input.takes.map((take, index) => [take.rowNum, items[index]!.key]));
-  return publishFenceGeneration(tx, { kind: TAKE_FENCE_KIND, sourceId: input.sourceId, slug: input.slug, read: input.read, items, writer: input.writer, runId: input.runId,
+  return publishFenceGeneration(tx, { kind: TAKE_FENCE_KIND, sourceId: input.sourceId, slug: input.slug, read: input.read, items: [...items, ...unstoredTakeItems(input.unstored ?? [])], writer: input.writer, runId: input.runId,
     retire: rows.filter(row => row.gone).map(row => takeItem(row.preimage)),
     overwrite: rows.filter(row => !row.gone).map(row => takeItem(row.preimage, byRow.get(Number(row.preimage.row_num)))) });
 }

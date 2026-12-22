@@ -15,7 +15,7 @@
       "tx": 1
     },
     "addTakesBatch#default": {
-      "raw": 1
+      "raw": 2
     },
     "addTimelineEntriesBatch#default": {
       "raw": 1
@@ -499,7 +499,7 @@
     "traversePathsDetailed#out+sourceId+linkType": {},
     "updatePageContextualRetrievalState#default": {},
     "updateSlug#moved": {
-      "raw": 19,
+      "raw": 20,
       "tx": 1
     },
     "updateSlug#noop": {
