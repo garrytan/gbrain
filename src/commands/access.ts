@@ -518,13 +518,11 @@ async function ownerCmd(engine: BrainEngine, sub: string | undefined, args: stri
     }
     case 'set': {
       const v = await setOwner(engine, positionals(args)[0]);
-      await recheckSavedTurn1Task(engine);
       await rescopeArchiveAfter(engine);
       return print(json, v, () => ownerLines(v));
     }
     case 'clear': {
       const v = await clearOwner(engine);
-      await recheckSavedTurn1Task(engine);
       return print(json, v, () => ownerLines(v));
     }
     case 'reads-restricted': {
@@ -570,14 +568,16 @@ export async function runAccess(engine: BrainEngine, args: string[]): Promise<vo
   if (args.length === 0 || args.includes('--help') || args.includes('-h')) { console.log(ACCESS_USAGE); return; }
   const json = args.includes('--json');
   const [cmd, ...rest] = args;
+  // Also after a failure: the change may already be stored.
+  const thenRecheck = <T>(change: Promise<T>) => change.finally(() => recheckSavedTurn1Task(engine));
   try {
     if (cmd !== 'check' && rest.some(a => a === '--as' || a.startsWith('--as='))) {
       throw usageError(`--as is not an option of gbrain access ${cmd}.`, 'gbrain access check --token <name> --as a,b evaluates an audience; operations take --as <member> to preview a member view.');
     }
     if (await runAccessRules(engine, cmd!, rest, json)) return;
     switch (cmd) {
-      case 'member': return await memberCmd(engine, rest[0], rest.slice(1), json);
-      case 'owner': return await ownerCmd(engine, rest[0], rest.slice(1), json);
+      case 'member': return await thenRecheck(memberCmd(engine, rest[0], rest.slice(1), json));
+      case 'owner': return await thenRecheck(ownerCmd(engine, rest[0], rest.slice(1), json));
       case 'members-read-lineage': {
         const value = positionals(rest)[0];
         if (value !== undefined && value !== 'on' && value !== 'off') throw usageError('access members-read-lineage takes on or off.', 'gbrain access members-read-lineage [on|off]');
@@ -586,8 +586,8 @@ export async function runAccess(engine: BrainEngine, args: string[]): Promise<vo
           ? 'Members read lineage: on (access.members_read_lineage). A member\'s credential speaking for itself reads derived pages and facts whose origins it reads, so summaries of a page reach everyone that page lists. Turn off: gbrain access members-read-lineage off'
           : 'Members read lineage: off. Derived pages and facts of a page that names readers or sits under a rule are hidden from every member but the owner. Turn on: gbrain access members-read-lineage on']);
       }
-      case 'serves': return await runAccessServes(engine, positionals(rest)[0], rest, json, flagValue);
-      case 'team': return await runTeamTemplate(engine, rest, json, flagValue);
+      case 'serves': return await thenRecheck(runAccessServes(engine, positionals(rest)[0], rest, json, flagValue));
+      case 'team': return await thenRecheck(runTeamTemplate(engine, rest, json, flagValue));
       case 'group': return await groupCmd(engine, rest[0], rest.slice(1), json);
       case 'who-can-read': {
         const slug = positionals(rest)[0];

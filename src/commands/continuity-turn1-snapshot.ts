@@ -108,10 +108,15 @@ async function confirmedOnePerson(engine: BrainEngine, home: string, taskOwner?:
   }
 }
 
-/** Whether `taskOwner` is the brain's owner now. On a brain that names no owner tasks get the id `owner`, unless a member has or had that id. */
+/**
+ * Whether `taskOwner` is certainly the brain's owner now: the enabled member it names, or the id `owner` on a brain that
+ * names none. A member with the id `owner` is never certain, because tasks from before anyone was named have that id too.
+ */
 async function isBrainOwner(engine: BrainEngine, taskOwner: string): Promise<boolean> {
   const owner = (await withLiveConfigReads(() => engine.getConfig(OWNER_MEMBER_KEY)))?.trim();
-  return owner ? taskOwner === owner : taskOwner === 'owner' && !(await getMember(engine, 'owner'));
+  if (taskOwner !== (owner || 'owner')) return false;
+  const member = await getMember(engine, taskOwner);
+  return owner ? owner !== 'owner' && member?.status === 'enabled' : !member;
 }
 
 let lastSync: Promise<void> = Promise.resolve();
@@ -134,7 +139,7 @@ export function onePersonTurn1Syncer(engine: BrainEngine, gbrainHome?: string, u
   });
 }
 
-/** At server start, and after `gbrain access` changed the owner: the saved task is written again from this brain while it serves one person and holds that task as active and that person's, else removed. */
+/** At server start, and after a `gbrain access` command that can change who uses the brain: the saved task is written again from this brain while it serves one person and holds that task as active and that person's, else removed. */
 export async function recheckSavedTurn1Task(engine: BrainEngine, gbrainHome?: string): Promise<void> {
   const home = gbrainHome?.trim() || configDir();
   const path = continuityTurn1SnapshotPath(home);

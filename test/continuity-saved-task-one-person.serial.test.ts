@@ -3,7 +3,7 @@
  * confirmed to serve one person: every task change and every server start decide it again, and any other answer, a
  * failed read included, saves nothing and removes the saved task.
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -190,13 +190,24 @@ for (const kind of testBackends()) describe(`the saved active task (${kind})`, (
       writeFileSync(saved(home), text);
       await recheck(engine, home);
       expect(existsSync(saved(home))).toBe(false);
-      // A member whose id is the one tasks get on a brain that names no owner.
+      // The id tasks get on a brain that names no owner says nothing about who a member with that id is.
+      await mounted(engine, home, async (post) => { await post('tasks', asOwner('Before anyone was named')); });
+      const unnamed = readFileSync(saved(home), 'utf8');
       await addMember(engine, 'owner');
       await setOwner(engine, 'owner');
-      await mounted(engine, home, async (post) => { await post('tasks', asOwner('Of a member named owner')); });
-      expect(block(home)).toContain('Of a member named owner');
-      await disableMember(engine, 'owner');
-      await engine.unsetConfig(OWNER_MEMBER_KEY);
+      for (const change of [async () => {}, () => disableMember(engine, 'owner'), () => engine.unsetConfig(OWNER_MEMBER_KEY)]) {
+        await change();
+        writeFileSync(saved(home), unnamed);
+        await recheck(engine, home);
+        expect(existsSync(saved(home))).toBe(false);
+        await mounted(engine, home, async (post) => { await post('tasks', asOwner('Of a member named owner')); });
+        expect(existsSync(saved(home))).toBe(false);
+      }
+      // An owner who was disabled while still named.
+      await enableMember(engine, 'alice-example');
+      await setOwner(engine, 'alice-example');
+      await disableMember(engine, 'alice-example');
+      writeFileSync(saved(home), text);
       await recheck(engine, home);
       expect(existsSync(saved(home))).toBe(false);
     } finally {
@@ -205,25 +216,31 @@ for (const kind of testBackends()) describe(`the saved active task (${kind})`, (
     }
   });
 
-  test('changing the owner with gbrain access removes the previous owner\'s saved task at once', async () => {
-    const access = (home: string, ...args: string[]) => withEnv({ GBRAIN_HOME: home }, () => runAccess(engine, args));
+  test('changing members or the owner with gbrain access removes a saved task the brain may no longer keep, at once', async () => {
+    const access = (home: string, on: BrainEngine, ...args: string[]) => withEnv({ GBRAIN_HOME: home }, () => runAccess(on, args));
+    // The new owner is stored, then the command fails when it reads the owner back.
+    const unread = withMember('getConfig', async (key: string) => { if (key === OWNER_MEMBER_KEY) throw new Error('unreadable'); return engine.getConfig(key); });
+    const exit = spyOn(process, 'exit').mockImplementation(((code?: number) => { throw new Error(`exit ${code}`); }) as never);
     try {
       await addMember(engine, 'alice-example');
       await setOwner(engine, 'alice-example');
-      for (const change of [['owner', 'set', 'bob-example'], ['owner', 'clear']]) {
+      for (const [on, ...change] of [[engine, 'owner', 'set', 'bob-example'], [unread, 'owner', 'set', 'bob-example'], [engine, 'owner', 'clear'], [engine, 'member', 'add', 'bob-example'], [engine, 'member', 'disable', 'alice-example']] as [BrainEngine, ...string[]][]) {
         const home = newHome();
         await mounted(engine, home, async (post) => { await post('tasks', { ...task('Of Alice'), owner_id: undefined }); });
-        await access(home, 'owner', 'set', 'alice-example');
+        await access(home, engine, 'owner', 'set', 'alice-example');
         expect(block(home)).toContain('Of Alice');
-        await disableMember(engine, 'alice-example');
+        if (change[0] === 'owner') await disableMember(engine, 'alice-example');
         if (change[1] === 'set') await addMember(engine, 'bob-example');
-        await access(home, ...change);
+        const changed = access(home, on, ...change);
+        if (on === unread) await expect(changed).rejects.toThrow('exit');
+        else await changed;
         expect(existsSync(saved(home))).toBe(false);
         await engine.executeRaw("DELETE FROM access_members WHERE id = 'bob-example'");
         await enableMember(engine, 'alice-example');
         await setOwner(engine, 'alice-example');
       }
     } finally {
+      exit.mockRestore();
       await engine.unsetConfig(OWNER_MEMBER_KEY);
       await engine.executeRaw("DELETE FROM access_members WHERE id IN ('alice-example', 'bob-example')");
     }
@@ -359,7 +376,8 @@ for (const kind of testBackends()) describe(`the saved active task (${kind})`, (
       await serve(async () => { expect(block(home)).toBe(mine); });
       const text = readFileSync(saved(home), 'utf8');
       for (const id of ['alice-example', 'bob-example']) await cli('access', 'member', 'add', id);
-      expect(readFileSync(saved(home), 'utf8')).toBe(text);
+      expect(existsSync(saved(home))).toBe(false);
+      writeFileSync(saved(home), text);
       await serve(async (post) => {
         expect(existsSync(saved(home))).toBe(false);
         await post('tasks', { title: 'Shared', source_id: 'default' });
