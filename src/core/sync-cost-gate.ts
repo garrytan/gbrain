@@ -9,6 +9,7 @@ import { promptYesNo } from './confirm-prompt.ts';
 import type { BrainEngine } from './engine.ts';
 import { collectSyncableFiles } from '../commands/import.ts';
 import { DEFAULT_METAFILE_PAGES_MODE, isSyncable, readMetafilePagesMode, type MetafilePagesMode } from './sync.ts';
+import { restoredWorkingTreePaths } from '../commands/sync/working-tree-paths.ts';
 import { diskMetafileHeads, metafilePagePredicate } from './sync-metafile-pages.ts';
 // v0.42.42.0 (#2139): `buildDetachedWorkingTreeManifest` relocated to
 // `src/core/sync-delta.ts` (re-imported below) so the inline cost estimator
@@ -212,7 +213,7 @@ export interface InlineEstimate {
  *        A drift in a language's grammar revision alone (`GRAMMAR_REVISIONS`,
  *        CHUNKER_VERSION unchanged) prices only that language's files: the
  *        walk re-imports nothing else. kind: ceiling_grammar_drift
- *   3. last_commit === fetch target           → 0 (mirrors `up_to_date` at
+ *   3. last_commit === fetch target, no file to restore after a discard (#12483) → 0 (mirrors `up_to_date` at
  *        sync.ts:1402 — NO clean-working-tree requirement; a dirty tree whose
  *        commits are caught up imports nothing). kind: unchanged
  *   4. last_commit === null (first sync)      → full-tree CEILING. kind: ceiling_first_sync
@@ -233,6 +234,8 @@ export function estimateInlineNewTokens(
     config: Record<string, unknown>;
     last_commit: string | null;
     chunker_version: string | null;
+    /** #12483: files a sync imports again because an uncommitted change it imported was discarded (local_path relative). */
+    restored_paths?: string[];
   }>,
   currentChunkerVersion: string,
   opts: { forceFullTree?: boolean; chunkerDriftWalks?: boolean; noPull?: boolean; metafilePages?: MetafilePagesMode } = {},
@@ -306,7 +309,7 @@ export function estimateInlineNewTokens(
         detachedManifest.modified.length > 0 ||
         detachedManifest.deleted.length > 0 ||
         detachedManifest.renamed.length > 0);
-    if (src.last_commit === resolved.target && !detachedHasChanges) {
+    if (src.last_commit === resolved.target && !detachedHasChanges && !src.restored_paths?.length) {
       unchangedSources++;
       continue;
     }
@@ -324,6 +327,7 @@ export function estimateInlineNewTokens(
       ...delta.manifest.added.filter(p => isSyncable(p, syncOpts)),
       ...delta.manifest.modified.filter(p => isSyncable(p, syncOpts)),
       ...delta.manifest.renamed.filter(r => isSyncable(r.to, syncOpts)).map(r => r.to),
+      ...(src.restored_paths ?? []).filter(p => isSyncable(p, syncOpts)),
     ]);
     tokens += estimateDeltaTokens(localPath, changedPaths);
     changedSources++;
@@ -553,7 +557,9 @@ export async function runInlineCostGate(
   }
 
   // ── Inline path ───────────────────────────────────────────────
-  const inline = estimateInlineNewTokens(sources, chunkerStamp(), {
+  const priced = await Promise.all(sources.map(async src => src.local_path && src.sourceId
+    ? { ...src, restored_paths: await restoredWorkingTreePaths(engine, src.sourceId, src.local_path) } : src));
+  const inline = estimateInlineNewTokens(priced, chunkerStamp(), {
     forceFullTree: ctx.includeGitignored === true,
     noPull: ctx.noPull === true,
     chunkerDriftWalks: full === true || !(await readManagedMode(engine).catch(() => false)),

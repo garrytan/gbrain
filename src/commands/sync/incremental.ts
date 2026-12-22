@@ -19,7 +19,7 @@ import { runRenamesPhase } from './renames.ts';
 import { readUpstreamDivergence, type UpstreamResultField } from '../../core/sync-upstream-rewrite.ts';
 import { createSyncRun, abortUnpersistedPin, registerCheckpointCleanup, type SyncPlan } from './sync-run.ts';
 import { scanClassicReasons, withReasonNotices } from './reasons.ts';
-import { noteWorkingTreePaths } from './working-tree-paths.ts';
+import { moveBackDiscardedRenames, noteWorkingTreePaths } from './working-tree-paths.ts';
 
 export async function performSyncInner(engine: BrainEngine, opts: SyncOpts): Promise<SyncResult & UpstreamResultField> {
   // #5988: content refusals are held, not failed; every exit reports the holds.
@@ -77,6 +77,7 @@ async function runPlannedPhases(engine: BrainEngine, plan: SyncPlan): Promise<Sy
     const { filtered, holds, workingTreePaths } = plan;
     const drains = new Set([...filtered.added, ...filtered.modified, ...filtered.deleted, ...filtered.renamed.flatMap(r => [r.from, r.to]), ...(holds?.rescreen ?? [])]);
     await noteWorkingTreePaths(engine, workingTreePaths, workingTreePaths.uncommitted.filter(path => drains.has(plan.modePath(path))));
+    await moveBackDiscardedRenames(engine, workingTreePaths);
   }
 
   registerCheckpointCleanup(run);

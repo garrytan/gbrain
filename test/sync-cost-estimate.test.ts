@@ -81,6 +81,16 @@ describe('estimateInlineNewTokens — ladder', () => {
     expect(r.unchangedSources).toBe(1);
   });
 
+  test('#12483: a caught-up source prices the files a discarded edit brings back', () => {
+    writeFileSync(join(repo, 'a.md'), '# A\n\nrestored body text\n');
+    const head = commitAll('restored');
+    const source = src({ last_commit: head, chunker_version: CURRENT });
+    const r = estimateInlineNewTokens([{ ...source, restored_paths: ['a.md', 'skipped.bin'] }], CURRENT);
+    expect(r.tokens).toBeGreaterThan(0);
+    expect(r.changedSources).toBe(1);
+    expect(estimateInlineNewTokens([source], CURRENT).tokens).toBe(0);
+  });
+
   test('first sync (last_commit null) → full-tree ceiling', () => {
     writeFileSync(join(repo, 'topics/a.md'), 'body content');
     commitAll('base');

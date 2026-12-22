@@ -60,7 +60,7 @@ import { heldRenameOrigins, holdClassicFile, holdRefusedImport, moveHeldRenames,
 import { sweepOrphanedRenameSentinels } from './rename-reconcile.ts';
 import { classifyItemFailure } from '../../core/item-failure.ts';
 import { fileHistory, scanClassicReasons, withReasonNotices } from './reasons.ts';
-import { noteWorkingTreePaths, openWorkingTreePaths, settleWorkingTreePaths, type WorkingTreePaths } from './working-tree-paths.ts';
+import { moveBackDiscardedRenames, noteWorkingTreePaths, openWorkingTreePaths, settleWorkingTreePaths, type WorkingTreePaths } from './working-tree-paths.ts';
 import { buildLosslessWorkingTreeManifest } from '../../core/sync-delta.ts';
 import { OperationError } from '../../core/ops/contract.ts';
 
@@ -127,7 +127,10 @@ export async function performFullSync(
   opts.onProgress?.({ phase: 'full_import' });
   await moveHeldRenames(engine, holds, holdRoot, gitContextRoot);
   const workingTreePaths = company ? null : await openFullSyncWorkingTreePaths(engine, opts, { gitContextRoot, syncScopeRoot, slugRoot, metafilePages, commits: [headCommit, previousCommit] });
-  if (workingTreePaths) await noteWorkingTreePaths(engine, workingTreePaths, workingTreePaths.uncommitted);
+  if (workingTreePaths) {
+    await noteWorkingTreePaths(engine, workingTreePaths, workingTreePaths.uncommitted);
+    await moveBackDiscardedRenames(engine, workingTreePaths);
+  }
   // GBRA-217: a re-import of a source that already has pages reads its reasons from the whole history (a first sync creates
   // every page, so it archives no snapshot to annotate and runs no scan).
   const [known] = await engine.executeRaw<{ any: boolean }>('SELECT EXISTS (SELECT 1 FROM pages WHERE source_id = $1) AS any', [opts.sourceId ?? 'default']);

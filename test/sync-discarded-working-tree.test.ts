@@ -6,11 +6,13 @@
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { persistSavedIdea } from '../src/commands/brainstorm.ts';
 import { performSync } from '../src/commands/sync.ts';
+import { restoredWorkingTreePaths } from '../src/commands/sync/working-tree-paths.ts';
 import { runSources } from '../src/commands/sources.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
@@ -157,6 +159,109 @@ for (const backend of testBackends()) {
       git('checkout', '--', 'notes/plan.md');
       await sync();
       expect(await pages()).toEqual(COMMITTED);
+    }, 120_000);
+
+    const record = async () => JSON.parse(await engine.getConfig('sync.working_tree_paths.notes') ?? '{}') as Record<string, unknown>;
+
+    test('a recorded file that never imported deletes no page that has its slug', async () => {
+      await sync(); write('memo', 'Saved without a file.');
+      const softDelete = engine.softDeletePages;
+      await sync({ workingTree: true });
+      await engine.executeRaw("UPDATE pages SET source_path=NULL WHERE source_id='notes' AND slug='notes/memo'");
+      unlinkSync(join(repo, 'notes/memo.md'));
+      const deleted: string[] = [];
+      engine.softDeletePages = function (this: BrainEngine, slugs, opts) { deleted.push(...slugs); return softDelete.call(this, slugs, opts); };
+      try { await sync(); await sync({ full: true }); } finally { engine.softDeletePages = softDelete; }
+      expect(deleted).toEqual([]);
+      expect((await pages())['notes/memo']).toBe('Saved without a file.');
+      expect(await record()).toEqual({});
+    }, 120_000);
+
+    for (const full of [false, true]) test(`a page whose file a full sync wrote again stays when that file is lost (then ${full ? '--full' : 'plain'})`, async () => {
+      await sync(); write('memo', 'Only the database holds this.'); await sync({ workingTree: true });
+      await engine.setConfig('sync.working_tree_paths.notes', '{}');
+      unlinkSync(join(repo, 'notes/memo.md'));
+      await sync({ full: true });
+      expect(existsSync(join(repo, 'notes/memo.md'))).toBe(true);
+      await sync({ workingTree: true }); await sync({ full: true });
+      git('clean', '-fdq'); await sync({ full });
+      expect((await pages())['notes/memo']).toBe('Only the database holds this.');
+    }, 120_000);
+
+    test('a saved idea stays when its uncommitted file is lost', async () => {
+      await sync();
+      const saved = await persistSavedIdea(engine, { slug: 'notes/idea', content: '---\ntype: note\ntitle: Idea\n---\n\nA saved idea.\n', sourceId: 'notes', provenanceVia: 'brainstorm' });
+      expect([saved.dbSaved, existsSync(join(repo, 'notes/idea.md'))]).toEqual([true, true]);
+      await sync({ workingTree: true }); await sync({ workingTree: true });
+      git('clean', '-fdq'); await sync();
+      expect((await pages())['notes/idea']).toBe('A saved idea.');
+    }, 120_000);
+
+    test('an untracked page that was deleted and written again is discarded like the first time', async () => {
+      await sync();
+      for (const text of ['Untracked.', 'Untracked again.']) {
+        write('scratch', text); await sync({ workingTree: true });
+        expect((await pages())['notes/scratch']).toBe(text);
+        git('clean', '-fdq'); await sync();
+        expect(await pages()).toEqual(COMMITTED);
+      }
+    }, 120_000);
+
+    test('a checkout deletes no page another checkout imported later at the same path', async () => {
+      await sync(); write('scratch', 'From the first checkout.'); await sync({ workingTree: true });
+      const other = mkdtempSync(join(tmpdir(), 'gbrain-discard-clone-'));
+      try {
+        execFileSync('git', ['clone', '-q', repo, other], { stdio: 'pipe' });
+        writeFileSync(join(other, 'notes/scratch.md'), '# scratch\n\nFrom the second checkout.\n');
+        await sync({ repoPath: other, workingTree: true });
+        await engine.executeRaw("UPDATE sources SET local_path=$1 WHERE id='notes'", [repo]);
+        discard(); await sync();
+        expect((await pages())['notes/scratch']).toBe('From the second checkout.');
+      } finally { rmSync(other, { recursive: true, force: true }); }
+    }, 120_000);
+
+    test('an imported untracked file that Git now ignores stays as it was imported', async () => {
+      await sync(); write('scratch', 'Untracked.'); await sync({ workingTree: true });
+      writeFileSync(join(repo, '.git/info/exclude'), 'notes/scratch.md\n');
+      write('scratch', 'Private text written after the ignore rule.');
+      await sync();
+      expect((await pages())['notes/scratch']).toBe('Untracked.');
+      unlinkSync(join(repo, 'notes/scratch.md')); await sync();
+      expect(await pages()).toEqual(COMMITTED);
+    }, 120_000);
+
+    for (const full of [false, true]) test(`a discarded rename keeps the page and its history (${full ? '--full' : 'plain'})`, async () => {
+      await sync(); write('plan', 'Second committed plan.'); git('commit', '-qam', 'second'); await sync();
+      const page = async () => (await engine.executeRaw<{ id: number; slug: string; versions: number }>(
+        "SELECT p.id, p.slug, (SELECT count(*)::int FROM page_versions v WHERE v.page_id=p.id) AS versions FROM pages p WHERE source_id='notes' AND deleted_at IS NULL AND slug LIKE 'notes/plan%'"));
+      const before = await page();
+      git('mv', 'notes/plan.md', 'notes/plan-b.md'); await sync({ workingTree: true });
+      expect((await page()).map(p => [p.id, p.slug])).toEqual([[before[0]!.id, 'notes/plan-b']]);
+      git('reset', '-q', '--hard'); await sync({ full });
+      const after = await page();
+      expect(after.map(p => [p.id, p.slug])).toEqual([[before[0]!.id, 'notes/plan']]);
+      expect(after[0]!.versions).toBeGreaterThanOrEqual(before[0]!.versions);
+      expect((await pages())['notes/plan']).toBe('Second committed plan.');
+      expect(await record()).toEqual({});
+    }, 120_000);
+
+    test('a page whose file is behind a symlink that no longer resolves stays', async () => {
+      await sync(); mkdirSync(join(repo, 'notes/later'));
+      writeFileSync(join(repo, 'notes/later/idea.md'), '# idea\n\nUntracked.\n'); await sync({ workingTree: true });
+      rmSync(join(repo, 'notes/later'), { recursive: true });
+      writeFileSync(join(repo, '.git/info/exclude'), 'notes/later\n');
+      symlinkSync('/nonexistent/unmounted', join(repo, 'notes/later')); await sync();
+      expect((await pages())['notes/later/idea']).toBe('Untracked.');
+    }, 120_000);
+
+    test('the cost estimate counts the files a discard brings back', async () => {
+      await sync(); write('plan', 'A draft.'); await sync({ workingTree: true });
+      expect(await restoredWorkingTreePaths(engine, 'notes', repo)).toEqual([]);
+      git('checkout', '--', 'notes');
+      expect(await restoredWorkingTreePaths(engine, 'notes', repo)).toEqual(['notes/plan.md']);
+      expect(await restoredWorkingTreePaths(engine, 'notes', join(repo, 'notes'))).toEqual(['plan.md']);
+      await sync();
+      expect(await restoredWorkingTreePaths(engine, 'notes', repo)).toEqual([]);
     }, 120_000);
   });
 }
