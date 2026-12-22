@@ -224,13 +224,13 @@ export async function checkPoolAndLoadSharedTypes(pool: ReturnType<typeof postgr
     rows = await pool.unsafe(`SELECT current_setting('server_version_num') AS server, (SELECT value FROM config WHERE key='version') AS schema,
       current_database() || '@' || coalesce(host(inet_server_addr()), '') || ':' || coalesce(inet_server_port()::text, '') || '?' || current_user AS database,${CHUNK_FTS_STARTUP_CATALOG_COLUMNS_SQL}`) as unknown as typeof rows;
   } catch (err) {
-    // Missing config table (42P01) or foreign config table lacking key/value or with incompatible types/keys:
+    // Missing config table (42P01) or foreign config table lacking key/value, with incompatible types/keys, or unreadable to this role:
     // verify the connection with SELECT 1 so startup guards (e.g. foreign-database refusal) can report the real cause.
     const code = (err as { code?: string }).code;
     if (
       code !== '42P01' &&
       !isMissingSchemaObject(err, 'column', ['key', 'value']) &&
-      code !== '42883' && code !== '22P02' && code !== '21000'
+      code !== '42883' && code !== '22P02' && code !== '21000' && code !== '42501'
     ) throw err;
     await pool`SELECT 1`;
     return;

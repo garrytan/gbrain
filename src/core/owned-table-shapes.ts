@@ -68,27 +68,31 @@ LIMIT 1`;
 
 interface ShapeMismatch { schema_name: string; table_name: string; column_name: string; expected_type: string; found_type: string | null }
 
-function foreignTableError(m: ShapeMismatch): OperationError {
+const APPLY = 'gbrain apply-migrations --force-schema --yes';
+
+/** `firstSetup`: no brain exists yet and nothing was saved, so only the command that stopped can finish the job. */
+function foreignTableError(m: ShapeMismatch, firstSetup: boolean): OperationError {
   const qualified = `${m.schema_name}.${m.table_name}`;
-  const command = 'gbrain apply-migrations --force-schema --yes';
+  const rerun = firstSetup ? `run the same gbrain command again (on a brain that already exists: ${APPLY})` : `run ${APPLY}`;
   return opError('foreign_table',
     `Schema setup stopped before changing anything: ${qualified}.${m.column_name} is ${m.found_type ?? 'missing'}, but gbrain's ${m.table_name} needs ${m.expected_type}. ` +
     `A table named ${m.table_name} that gbrain did not create (probably another application sharing this database) is in the way. ` +
     `Give gbrain its own database, or move that table to a schema of its own with ALTER TABLE ${qualified} SET SCHEMA <other_schema> ` +
-    `(its indexes and constraints move with it) and point that application there; then run ${command} (if gbrain init is what stopped, run the same gbrain init again instead).`,
+    `(its indexes and constraints move with it) and point that application there; then ${rerun}.`,
     'Ask the user before changing that table: it holds another application\'s data, and moving it affects that application.',
     { detail: qualified, fix: {
-      ask_user: true, argv: ['gbrain', 'apply-migrations', '--force-schema', '--yes'], consent: [], actor: 'user', requires_exclusive: false,
-      why: `Once ${qualified} has moved, this creates gbrain's own ${m.table_name} and applies the pending migrations.`,
+      ask_user: true, ...(firstSetup ? {} : { argv: APPLY.split(' ') }), consent: [], actor: 'user', requires_exclusive: false,
+      why: firstSetup ? `Once ${qualified} has moved, the same command creates gbrain's own ${m.table_name}.`
+        : `Once ${qualified} has moved, this creates gbrain's own ${m.table_name} and applies the pending migrations.`,
       user_message: `Your database already has a table named ${qualified} that gbrain did not create; it is probably another application's. ` +
         `gbrain stopped before changing anything. Either give gbrain its own database, or move that table with ALTER TABLE ${qualified} SET SCHEMA <other_schema> ` +
-        `and point its application at the new schema. Then run ${command} (if gbrain init is what stopped, run the same gbrain init again instead).`,
-      verify: { argv: ['gbrain', 'doctor', '--only', 'schema_version', '--json'] },
+        `and point its application at the new schema. Then ${rerun}.`,
+      ...(firstSetup ? {} : { verify: { argv: ['gbrain', 'doctor', '--only', 'schema_version', '--json'] } }),
     } });
 }
 
 /** Throws `foreign_table` when a table gbrain owns by name exists with a shape gbrain never gave it. */
-export async function assertOwnedTableShapes(queryOne: (sql: string) => Promise<Record<string, unknown> | undefined>): Promise<void> {
+export async function assertOwnedTableShapes(queryOne: (sql: string) => Promise<Record<string, unknown> | undefined>, opts: { firstSetup?: boolean } = {}): Promise<void> {
   const mismatch = await queryOne(SHAPE_PROBE_SQL);
-  if (mismatch?.table_name) throw foreignTableError(mismatch as unknown as ShapeMismatch);
+  if (mismatch?.table_name) throw foreignTableError(mismatch as unknown as ShapeMismatch, opts.firstSetup === true);
 }

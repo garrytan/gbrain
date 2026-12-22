@@ -1,6 +1,6 @@
 /**
- * #13352: a first `gbrain init` in a database another application already uses must stop, before it reads or changes
- * anything, when that application has a table under one of gbrain's names. It used to overwrite `version` in a foreign
+ * #13352: a first `gbrain init` in a database another application already uses must stop, before it changes anything,
+ * when that application has a table under one of gbrain's names. It used to overwrite `version` in a foreign
  * `config` and add its own settings there, add columns to foreign `pages`, `sources` and `facts`, or stop on a raw SQL
  * error. The names are read here from a freshly built schema, so a table a later migration adds is covered.
  * A schema with any sign of a brain (at head, damaged, or left by an interrupted setup) is never refused.
@@ -39,6 +39,10 @@ const REPORTED: ReadonlyArray<readonly [name: string, ...ddl: string[]]> = [
   ['files', 'CREATE TABLE files (id int, path text)', "INSERT INTO files VALUES (1, 'a.txt')"],
   ['access_tokens', 'CREATE TABLE access_tokens (id int, token text)', "INSERT INTO access_tokens VALUES (1, 'example')"],
 ];
+
+/** Each of these, with gbrain's own columns, is enough to show a brain. */
+const EVIDENCE_TABLES = ['pages', 'content_chunks', 'page_versions', 'sources', 'ingest_log', 'files', 'facts', 'takes',
+  'minion_jobs', 'gbrain_cycle_locks', 'persistence_brain'];
 
 const COLUMNS_SQL = `SELECT c.relname AS t, a.attname AS c, format_type(a.atttypid, a.atttypmod) AS type
   FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
@@ -97,17 +101,17 @@ for (const kind of testBackends()) {
       expect((error as OperationError).code).toBe('foreign_table');
       return error as OperationError;
     };
-    const check = (engine: BrainEngine) => assertTableNamesFree(q => engine.executeRaw(q));
+    const check = (engine: BrainEngine) => assertTableNamesFree(kind, q => engine.executeRaw(q));
     const contents = async (engine: BrainEngine, table: string) => ({
       columns: await engine.executeRaw(COLUMNS_SQL), rows: await engine.executeRaw(`SELECT * FROM public.${table}`),
     });
     /** `gbrain init` against `where` as its own process, with an empty home. */
-    const init = async (where: string) => {
+    const init = async (where: string, url = kind === 'pglite' ? '' : databaseUrl(where)) => {
       const home = mkdtempSync(join(work, 'home-'));
       const env: Record<string, string | undefined> = { ...process.env, HOME: home, GBRAIN_HOME: home, NO_COLOR: '1' };
       delete env.DATABASE_URL;
       delete env.GBRAIN_DATABASE_URL;
-      const target = kind === 'pglite' ? ['--pglite', '--path', where] : ['--url', databaseUrl(where)];
+      const target = kind === 'pglite' ? ['--pglite', '--path', where] : ['--url', url];
       const proc = Bun.spawn(['bun', CLI, 'init', ...target, '--no-embedding', '--non-interactive', '--json'], { env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
       const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
       return { code, stdout, stderr, savedConfig: existsSync(join(home, '.gbrain', 'config.json')) };
@@ -150,6 +154,36 @@ for (const kind of testBackends()) {
       expect(error.detail).toBe('public.tags, public.tasks');
     }, 300_000);
 
+    test('a first setup never sends the user to a command that needs a brain', async () => {
+      const engine = await connect(await create());
+      await engine.executeRaw('CREATE TABLE tasks (id int)');
+      const error = await refusal(engine.initSchema());
+      expect(error.message).toContain('tasks.owner_id is missing');
+      expect(error.message).toContain('then run the same gbrain command again');
+      expect(error.fix?.argv).toBeUndefined();
+      expect(error.fix?.verify).toBeUndefined();
+    }, 300_000);
+
+    test.if(kind === 'postgres')('gbrain init names a config table its role may not read', async () => {
+      const where = await create();
+      const engine = await connect(where);
+      const role = `gbrain_test_taken_${randomUUID().replace(/-/g, '')}`;
+      await engine.executeRaw('CREATE TABLE config (key text PRIMARY KEY, value text)');
+      await engine.executeRaw(`CREATE ROLE ${role} LOGIN PASSWORD 'example'`);
+      await engine.executeRaw(`GRANT CREATE, USAGE ON SCHEMA public TO ${role}`);
+      const url = new URL(databaseUrl(where));
+      url.username = role;
+      url.password = 'example';
+      try {
+        const refused = await init(where, url.toString());
+        expect(refused.code, refused.stderr).toBe(1);
+        expect(JSON.parse(refused.stdout)).toMatchObject({ code: 'foreign_table', detail: 'public.config' });
+      } finally {
+        await engine.executeRaw(`DROP OWNED BY ${role}`);
+        await engine.executeRaw(`DROP ROLE ${role}`);
+      }
+    }, 300_000);
+
     test('gbrain init stops with the message, saves no config, and works once the table has moved', async () => {
       const where = await create();
       let engine = await connect(where);
@@ -189,10 +223,26 @@ for (const kind of testBackends()) {
       await check(engine);
       await engine.executeRaw('DROP TABLE tags');
       await engine.executeRaw('ALTER TABLE tags_moved RENAME TO tags');
-      for (const gone of ['config', 'pages', 'content_chunks', 'sources', 'links', 'page_versions']) {
-        await engine.executeRaw(`DROP TABLE ${gone} CASCADE`);
-        await check(engine);
-      }
+      for (const gone of EVIDENCE_TABLES) await engine.executeRaw(`DROP TABLE ${gone} CASCADE`);
+      await check(engine);
+    }, 300_000);
+
+    test('another application\'s look-alike tables, or an index under a gbrain name, do not show a brain', async () => {
+      const engine = await connect(await create());
+      await engine.executeRaw('CREATE TABLE pages (id serial PRIMARY KEY, slug text, title text, body text)');
+      await engine.executeRaw('CREATE TABLE links (from_page_id int, to_page_id int, link_type text)');
+      await engine.executeRaw('CREATE TABLE raw_data (page_id int, source text, data jsonb, fetched_at timestamptz)');
+      await engine.executeRaw('CREATE TABLE documents (slug text, compiled_truth text, page_id int)');
+      await engine.executeRaw('CREATE INDEX page_versions ON documents (page_id, compiled_truth)');
+      const before = await contents(engine, 'pages');
+      expect((await refusal(engine.initSchema())).detail).toBe('public.links, public.pages, public.raw_data');
+      expect(await contents(engine, 'pages')).toEqual(before);
+    }, 300_000);
+
+    test('only names this engine creates are taken', async () => {
+      const engine = await connect(await create());
+      await engine.executeRaw(`CREATE TABLE ${kind === 'pglite' ? 'file_migration_ledger' : 'planner_stats_state'} (id int)`);
+      await check(engine);
     }, 300_000);
 
     test('a brain that lost a table still sets up, and gets it back', async () => {
@@ -204,8 +254,7 @@ for (const kind of testBackends()) {
 
     test('one core gbrain table on its own is enough to show a brain', async () => {
       const engine = await connect(await create(template));
-      for (const table of ['pages', 'content_chunks', 'page_versions', 'sources', 'links', 'timeline_entries', 'raw_data',
-        'ingest_log', 'files', 'minion_jobs', 'gbrain_cycle_locks', 'persistence_brain']) {
+      for (const table of EVIDENCE_TABLES) {
         await engine.executeRaw(`CREATE SCHEMA only_${table}`);
         await engine.executeRaw(`CREATE TABLE only_${table}.${table} (LIKE public.${table})`);
         await engine.transaction(async tx => {
