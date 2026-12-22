@@ -65,28 +65,37 @@ blob in a downloads folder.
 
 ## Before a bulk import: show the plan and wait
 
-This covers bulk imports you run, such as chat history files. The automatic
-archive (`gbrain transcripts archive`, on by default on a personal brain)
-needs no question.
+This covers every bulk import you start: chat history files, `gbrain
+transcripts ingest`, and `gbrain transcripts archive run`, `backfill` or
+`setup-import`. Only the archive's own automatic runs (on by default on a
+personal brain) need no question.
 
 1. **Preview, writing nothing.** Native: `gbrain transcripts ingest <file>
    --dry-run` (add `--json` for the slugs). Manual: convert into a private
    local folder and count there; `gbrain import` has no dry run.
-2. **Show one plan:** who can read the target brain (`gbrain whoami`), input,
-   destination, native or manual, counts, redactions, and paid background
-   work: event and atom extraction (`gbrain doctor --only
-   auto_chronicle,extract_atoms_backlog --json`), plus embeddings if a key is
-   set. Event extraction is on by default.
+2. **Show one plan:** exact brain and source, who can read it, input, native or
+   manual, counts, redactions, and which steps can send the imported text to a
+   provider for money, now or later (table below). `gbrain whoami` saying
+   `shared: false` doesn't prove that only the user can read it: access keys
+   tied to no member aren't counted. On the brain host check `gbrain auth list`
+   and `gbrain auth clients`; if you can't tell, say so.
 3. **Wait for a yes.** It covers the whole plan; ask again only if the plan
-   changes. If the user declines a paid step, turn it off (`gbrain config set
-   auto_chronicle false` stops event extraction for the whole brain) and
-   confirm it with the same check. If you can't confirm it, don't import.
-4. **Import one thread first** (native: `--limit 1`), then rerun that check: a
-   native import's receipt doesn't list queued paid work. Stop if anything the
-   user didn't approve is pending. Then import only what they approved.
+   changes. If the user declines a step, turn it off and read the setting back
+   before importing. If you can't confirm it's off, don't import.
+4. **Import one thread first** (native: `--limit 1`), read the page back, then
+   import only what they approved. A native import's receipt doesn't list queued
+   paid work, and an empty backlog in `gbrain doctor` doesn't mean a step is off.
 
-Fact extraction (`--facts`, `gbrain extract-conversation-facts`) and
-engineering episodes need a separate yes.
+| Step that can send imported chats to a provider | How to turn it off |
+|---|---|
+| Embeddings, if a key is set | no switch per import (`--no-embed` only postpones it); if declined, don't import |
+| Events (on by default) | `gbrain config set auto_chronicle false` (whole brain) |
+| Atoms (on by default) | `gbrain sources set-extract-atoms <id> off` |
+| Takes, in a full dream cycle (on by default) | `gbrain config set cycle.propose_takes.enabled false` |
+| Facts | `gbrain config set facts.extraction_enabled false` |
+
+Running fact extraction yourself (`--facts`, `gbrain
+extract-conversation-facts`) and engineering episodes need a separate yes.
 
 **A native importer now exists: `gbrain transcripts ingest`.** It parses
 agent session logs (Claude Code, Codex, OpenClaw, Hermes, Grok Build) AND
@@ -102,7 +111,7 @@ gbrain transcripts ingest                                  # discover harness lo
 gbrain transcripts ingest --max-bytes 4gb <store>          # oversized store (omit = per-format caps)
 gbrain transcripts ingest converted.json --format claude-export --provider muse-example
 gbrain transcripts status                                  # found vs imported gaps
-gbrain transcripts archive run                             # one page per conversation per local day (on by default on a personal brain, run by maintenance; `archive off` stops it)
+gbrain transcripts archive run                             # one page per conversation per local day (maintenance runs this by default on a personal brain; ask before you run it; `archive off` stops it)
 ```
 
 Use `--provider` for converted logs: it labels the origin under

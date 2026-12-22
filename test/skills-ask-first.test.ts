@@ -32,6 +32,8 @@ describe('skills that upload, import or go live ask first in SKILL.md', () => {
     expect(rule).toContain('a yes before any raw audio leaves the machine');
     expect(rule).toContain('show one preview and wait for a yes');
     expect(rule).toContain('Keep text only by default');
+    expect(rule).toContain("can't confirm it's off, keep the note in a private local file and don't file it");
+    expect(rule).toContain("Don't promise that only the user can read it");
     const text = read('voice-note-ingest');
     expect(text).not.toMatch(/Groq|OpenAI Whisper/);
     const steps = ['1. TRANSCRIBE', '3. ASK', '4. WRITE', '6. STORE'].map(s => text.indexOf(s));
@@ -43,7 +45,11 @@ describe('skills that upload, import or go live ask first in SKILL.md', () => {
     const rule = gate('conversation-archive', '## Before a bulk import: show the plan and wait', '```\ngbrain transcripts ingest');
     expect(rule).toContain('Wait for a yes');
     expect(rule).toContain('`gbrain config set auto_chronicle false`');
-    expect(rule).toContain('on by default on a personal brain) needs no question');
+    expect(rule).toContain('`backfill` or `setup-import`');
+    expect(rule).toContain("Only the archive's own automatic runs (on by default on a personal brain) need no question");
+    for (const off of ['auto_chronicle false', 'set-extract-atoms <id> off', 'cycle.propose_takes.enabled false', 'facts.extraction_enabled false']) expect(rule).toContain(off);
+    expect(rule).toContain("If you can't confirm it's off, don't import");
+    expect(rule).toContain("doesn't prove that only the user can read it");
     expect(rule).toContain('need a separate yes');
     expect(parseIngestArgs(['conversations.json', '--dry-run', '--json', '--limit', '1']))
       .toEqual({ paths: ['conversations.json'], dryRun: true, json: true, limit: 1 });
@@ -53,6 +59,7 @@ describe('skills that upload, import or go live ask first in SKILL.md', () => {
     const rule = gate('webhook-transforms', '## Ask before going live', '## Phases');
     for (const step of ['start a listener', 'register a webhook', 'connect a sender', 'send a test POST', 'write to the brain']) expect(rule).toContain(step);
     expect(rule).toContain('Wait for an explicit yes');
+    expect(rule).toContain('which providers each event's text goes to for money');
     expect(rule).toContain('A request for code or a sample is not a yes');
     expect(read('webhook-transforms')).toContain('2. **Register webhook URL,** only after that yes.');
   });

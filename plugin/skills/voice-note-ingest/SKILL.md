@@ -53,10 +53,18 @@ the transcript text. If not, transcribe it on this machine first, as below.
   user the provider, the likely cost and how long it keeps the audio, and get
   a yes before any raw audio leaves the machine. On a no, work from text they
   supply.
-- **Before filing, show one preview and wait for a yes:** target brain and who
-  can read it, slugs, changes, redactions, and whether facts will be extracted
-  (a paid step; `facts_backstop: false` in the page's frontmatter turns it
-  off). That yes covers the whole preview; ask again only if it changes.
+- **Before filing, show one preview and wait for a yes:** exact brain and
+  source, who can read it, slugs, changes, redactions, and where the text goes
+  next. That yes covers the whole preview; ask again only if it changes.
+- **Say that filing can send the text on.** The brain's embedding provider and
+  any model steps it has on (facts, events, atoms, takes) can read the page
+  now or later, for money. `facts_backstop: false` in the frontmatter stops only
+  the fact step. If the user doesn't want the rest and you can't confirm it's
+  off, keep the note in a private local file and don't file it.
+- **Don't promise that only the user can read it** because `gbrain whoami` says
+  `shared: false`: access keys tied to no member aren't counted. On the brain
+  host check `gbrain auth list` and `gbrain auth clients`; if you can't tell,
+  say so in the preview.
 - **Keep text only by default.** Keeping the audio is its own question in that
   preview, naming the file and the storage backend, and works only in the
   local CLI. If you found sensitive spans, don't keep the audio unless the user

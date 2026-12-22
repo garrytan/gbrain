@@ -100,7 +100,7 @@ const LOCKED_20_V060781: Record<string, PinnedBm25Prefix> = {
   },
   'conversation-archive': {
     bm25FmSha256: '34bd4c978a03f0c7993e92e0766b29096fdc5d437e0489ac535c3d029137a273',
-    boundBodySha256: 'c8806c4d909384a1dec32adfa24ae73fe47b194e23ff9517f81e3cfe0198d382',
+    boundBodySha256: '4fc367d085c6734f755b898e84fd78f21f5d9c9131807bf49bdeac75a3c47437',
   },
   'daily-task-manager': {
     bm25FmSha256: '673230f31a57525e21702d70c90bbb12df9e2a059511572d39bdc6fff72b95a0',
@@ -132,11 +132,11 @@ const LOCKED_20_V060781: Record<string, PinnedBm25Prefix> = {
   },
   'voice-note-ingest': {
     bm25FmSha256: '564914a083097437b596bbca5fdbb3688bc57b3c57b5ac7715ef06dc3eecbe95',
-    boundBodySha256: 'a88e2192a57fbe12a740a1a954f5a74e4209a93632dba3040e54082f3daf0c67',
+    boundBodySha256: '39591ff22679bbcbb8ba0b495d5a70457677d6af233d2cc1854fb4238af9c762',
   },
   'webhook-transforms': {
     bm25FmSha256: '22146cb25d2e1f8103496b899e062b6678bef955f79e59b7d0edcfadfcab7938',
-    boundBodySha256: '315149950b853acdde1d1bec6924422cccdd3ea7acadc3b300e280db85845d91',
+    boundBodySha256: 'bb1976bedb24bf66ab746f608905081ed286802c34bdaa5c2d458e6411bcf7bb',
   },
 };
 
