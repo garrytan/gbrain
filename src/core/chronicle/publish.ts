@@ -11,7 +11,7 @@
  *     change → `superseded`; no model call or transaction spans the judge.
  *   - Events carry the depth page's effective visibility.
  *   - Ownership is content-addressed: an event is the extractor's while its
- *     live content_hash is one the ledger recorded for this depth page. An
+ *     content matches the depth page's outcome hashes or its live generation. An
  *     operator-edited event (hash changed) is never overwritten or retired;
  *     an operator-deleted event (deleted without a verified retirement) is
  *     never resurrected.
@@ -31,6 +31,7 @@
 import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
+import { isSegmentedPage } from '../page-body/page-shape.ts';
 import type { PreparedMutation } from '../persistence/coordinator.ts';
 import { isTerminal, type WriteRequest } from '../persistence/model.ts';
 import { OperationError, opError } from '../ops/contract.ts';
@@ -99,16 +100,22 @@ export function buildChronicleEvent(ev: ChronicleEventProposal, ctx: {
 type TargetVerdict = { write: true; restore: boolean; expectedRevision: string | null } | { write: false; reason: 'operator_deleted' | 'operator_edited' };
 
 /** Whether an event slug may be written: absent, owned and live, or retired by a verified chronicle retirement (restored). */
-async function judgeTarget(db: BrainEngine, sourceId: string, existing: PageSnapshot | null, owned: Set<string>): Promise<TargetVerdict> {
+async function judgeTarget(db: BrainEngine, sourceId: string, depthSlug: string, existing: PageSnapshot | null, owned: Set<string>): Promise<TargetVerdict> {
   if (!existing) return { write: true, restore: false, expectedRevision: null };
   if (existing.page.deleted_at) {
     return await verifiedChronicleRetirement(db, sourceId, existing.page, existing.tags)
       ? { write: true, restore: true, expectedRevision: existing.revision }
       : { write: false, reason: 'operator_deleted' };
   }
-  return ownsEventPage(existing.page, owned, existing.tags)
-    ? { write: true, restore: false, expectedRevision: existing.revision }
-    : { write: false, reason: 'operator_edited' };
+  const { page, tags, revision } = existing;
+  if (ownsEventPage(page, owned, tags)) return { write: true, restore: false, expectedRevision: revision };
+  // Generation activation can commit before the cycle records its outcome hashes.
+  if (page.type === 'event' && !isSegmentedPage(page)) {
+    const recorded = await listLiveRecordedGenerationItems(db.executeRaw.bind(db),
+      { sourceId, kind: CHRONICLE_EVENT_KIND, ownerKey: chronicleOwnerKey(depthSlug) });
+    if (recorded.get(page.slug) === pageIdentityHash({ ...page, tags })) return { write: true, restore: false, expectedRevision: revision };
+  }
+  return { write: false, reason: 'operator_edited' };
 }
 
 function requestIdFor(value: unknown): string {
@@ -164,7 +171,7 @@ export async function publishChronicleGeneration(engine: BrainEngine, opts: {
     if (input?.pin !== depthInputPin(pin)) return { ...result, superseded: 'superseded' };
     const owned = await ownedEventHashes(engine, sourceId, pin.pageId);
     for (const event of await resolveChronicleEventSlugs(engine, sourceId, opts.events)) {
-      const verdict = await judgeTarget(engine, sourceId, await engine.readPageSnapshot(event.slug, { sourceId, includeDeleted: true }), owned);
+      const verdict = await judgeTarget(engine, sourceId, depthSlug, await engine.readPageSnapshot(event.slug, { sourceId, includeDeleted: true }), owned);
       if (!verdict.write) { result.protected.push({ slug: event.slug, reason: verdict.reason }); continue; }
       const markdown = serializeMarkdown(event.frontmatter, event.compiledTruth, '', { type: 'event', title: event.title, tags: [] });
       items.push(chronicleEventItem(event.slug, { markdown, title: event.title, compiledTruth: event.compiledTruth, frontmatter: event.frontmatter,
@@ -424,7 +431,7 @@ export async function prepareChronicleMutation(engine: BrainEngine, row: WriteRe
       if (!target || target.page.deleted_at || !ownsEventPage(target.page, owned, target.tags)) throw supersededError('event_changed');
       return;
     }
-    const verdict = await judgeTarget(tx, row.source_id, target, owned);
+    const verdict = await judgeTarget(tx, row.source_id, p.depth.slug, target, owned);
     if (!verdict.write) throw supersededError(verdict.reason);
   };
   await check(engine);
@@ -627,7 +634,7 @@ export async function releaseChronicleHold(
         owned.add(existing.page.content_hash);
       }
     }
-    const verdict = await judgeTarget(engine, opts.sourceId, existing, owned);
+    const verdict = await judgeTarget(engine, opts.sourceId, depthSlug, existing, owned);
     if (!verdict.write) continue;
     items.push(item);
     members.set(item.key, {
