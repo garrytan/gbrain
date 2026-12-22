@@ -976,15 +976,18 @@ for (const backend of testBackends()) describe(`openclaw full text in a git chec
     expect(readFileSync(join(root, slug + '.md'), 'utf8')).toContain('written elsewhere');
   });
 
-  test('a secret the session shows elsewhere does not make an untouched page look edited', async () => {
+  for (const where of ['before the reset', 'in the part that was cut']) test(`a secret named ${where} does not make an untouched page look edited`, async () => {
     const sim = new OpenClawSim();
-    const s = sim.session('agent:main:echo', 'echo-1');
+    const s = sim.session('agent:main:echo-' + where.length, 'echo-' + where.length);
     const token = 'tok_synth_' + '99887766554433221100';
     const run = (reader: ArchiveReader) => withEnv({ GBRAIN_HOME: root + '-home', DATABASE_URL: databaseUrl, GBRAIN_DATABASE_URL: databaseUrl }, () => runTranscriptArchive(engine, {
       mode: 'run', readers: [reader], now: NOW, commitPaths: (_root, paths) => commit(paths) }));
-    sim.say(s, '2026-11-10T08:00:00Z', 'user', 'Authorization: Bearer ' + token);
-    sim.say(s, '2026-11-10T08:01:00Z', 'reset');
-    sim.say(s, '2026-11-10T08:02:00Z', 'assistant', 'Using ' + token + ' for it. ' + LONG);
+    const named = 'Authorization: Bearer ' + token;
+    if (where === 'before the reset') {
+      sim.say(s, '2026-11-10T08:00:00Z', 'user', named);
+      sim.say(s, '2026-11-10T08:01:00Z', 'reset');
+    }
+    sim.say(s, '2026-11-10T08:02:00Z', 'assistant', 'Using ' + token + ' for it. ' + LONG + (where === 'before the reset' ? '' : '\n' + named));
     const slug = (await run(oldReader(sim))).days[0]!.slug!;
     const key = (await engine.executeRaw<{ key: string }>("SELECT key FROM config WHERE key LIKE 'transcripts.archive.ledger.%' AND value LIKE $1", ['%' + slug + '%']))[0]!.key;
     expect(readFileSync(join(root, slug + '.md'), 'utf8')).toContain(token);

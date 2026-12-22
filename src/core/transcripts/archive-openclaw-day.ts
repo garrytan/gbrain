@@ -202,7 +202,8 @@ function daySource({ conv, before, dayInput, raw, redact }: OpenClawDayOpts) {
   /** The session with every message the archive holds cut put back to that shorter text. */
   const asCut = () => {
     const texts = new Map([...(before?.ids ?? []), ...(before?.writing?.next.ids ?? [])].flatMap(id => { const c = copies.get(id); return c && !indexOf.has(id) ? [[c.of, c.text] as const] : []; }));
-    return redact({ ...conv.session, messages: raw.map(m => { const text = texts.get(archiveMessageId(m)); return text === undefined ? m : { ...m, text }; }) });
+    // Beside the whole messages, as the pages are (pageTexts): a secret can be named in the part that was cut off.
+    return redact({ ...conv.session, messages: [...raw.map(m => { const text = texts.get(archiveMessageId(m)); return text === undefined ? m : { ...m, text }; }), ...conv.session.messages] });
   };
   const render = (id: string): string[] => {
     const copy = indexOf.has(id) ? undefined : copies.get(id);
