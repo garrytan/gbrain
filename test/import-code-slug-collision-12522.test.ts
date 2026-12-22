@@ -1,0 +1,159 @@
+/**
+ * #12522: `slugifyCodePath` flattens a path into one segment, so `src/jobs-watch.ts` and `src/jobs/watch.ts` are both
+ * `src-jobs-watch-ts`. The file that holds the page keeps it, as for Markdown (#5668): importing, editing or deleting the
+ * other file never changes or removes it, and the skip names both paths.
+ *
+ * Classic and managed sources on PGLite, and on Postgres too when DATABASE_URL is set. No embeddings.
+ */
+import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
+import type { SyncOpts } from '../src/commands/sync.ts';
+import { importFromFile } from '../src/core/import-file.ts';
+import { performSync } from '../src/commands/sync/perform.ts';
+import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { performManagedSync } from '../src/core/persistence/sync-run.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { withEnv } from './helpers/with-env.ts';
+import { withProbeRepo } from './pathological/s-blockers-fixture.ts';
+
+const SLUG = 'src-jobs-watch-ts';
+const FLAT = 'src/jobs-watch.ts';
+const NESTED = 'src/jobs/watch.ts';
+const home = mkdtempSync(join(tmpdir(), 'gbrain-code-collision-'));
+
+for (const kind of ['pglite', ...(process.env.DATABASE_URL ? ['postgres'] : [])]) {
+  describe(`${kind}: code files whose paths flatten to one slug`, () => {
+    let engine: BrainEngine, close: () => Promise<void>, id: string, root: string;
+
+    beforeAll(async () => {
+      if (kind === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
+      else {
+        const lite = new PGLiteEngine();
+        await lite.connect({});
+        await lite.initSchema();
+        engine = lite;
+        close = () => lite.disconnect();
+      }
+    }, 120_000);
+
+    afterAll(async () => {
+      await withEnv({ GBRAIN_HOME: home }, () => disposePersistenceConsumer(engine));
+      await close();
+    }, 60_000);
+
+    const git = (...args: string[]) => execFileSync('git', ['-C', root, '-c', 'user.name=Example', '-c', 'user.email=writer@example.invalid', ...args], { stdio: 'pipe' });
+    const write = (path: string, text: string) => {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), text);
+    };
+    const commit = (message: string) => { git('add', '-A'); git('commit', '-qm', message); };
+    const importOne = (path: string) => withEnv({ GBRAIN_HOME: home }, () => importFromFile(engine, join(root, path), path, { noEmbed: true, sourceId: id }));
+    const sync = (extra: Partial<SyncOpts> = {}) => withEnv({ GBRAIN_HOME: home }, () =>
+      performSync(engine, { repoPath: root, sourceId: id, noPull: true, noEmbed: true, noExtract: true, strategy: 'code', concurrency: 1, ...extra }));
+    const pages = () => engine.executeRaw<{ id: number; slug: string; source_path: string; body: string }>(
+      `SELECT id::int AS id, slug, source_path, compiled_truth AS body FROM pages WHERE source_id = $1 AND deleted_at IS NULL ORDER BY slug`, [id]);
+
+    beforeEach(async () => {
+      id = `code-${randomUUID().slice(0, 8)}`;
+      root = join(home, id);
+      mkdirSync(root, { recursive: true });
+      await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ($1, $1, '{"federated": false}')`, [id]);
+      git('init', '-q');
+    });
+
+    test('the second file is skipped with a warning naming both paths; the first still updates its page', async () => {
+      write(FLAT, 'export const flat = 1;\n');
+      write(NESTED, 'export const nested = 2;\n');
+      expect((await importOne(FLAT)).status).toBe('imported');
+      const [owner] = await pages();
+
+      const stderr = spyOn(process.stderr, 'write').mockImplementation(() => true);
+      let second: Awaited<ReturnType<typeof importOne>>, warned: string;
+      try {
+        second = await importOne(NESTED);
+        warned = stderr.mock.calls.map(call => String(call[0])).join('');
+      } finally { stderr.mockRestore(); }
+      expect(second).toEqual({ slug: SLUG, status: 'skipped', chunks: 0, skip_reason: 'slug_collision' });
+      expect(warned).toContain(`${NESTED} and ${FLAT} both map to ${SLUG}`);
+      expect(await pages()).toEqual([owner!]);
+
+      write(FLAT, 'export const flat = 10;\n');
+      expect((await importOne(FLAT)).status).toBe('imported');
+      expect(await pages()).toEqual([{ ...owner!, body: 'export const flat = 10;\n' }]);
+    }, 120_000);
+
+    test('a classic sync keeps the page through an edit to the other file and its deletion', async () => {
+      write(FLAT, 'export const flat = 1;\n');
+      write(NESTED, 'export const nested = 2;\n');
+      commit('two files');
+      await sync();
+      const [owner] = await pages();
+      const other = owner!.source_path === FLAT ? NESTED : FLAT;
+
+      write(other, 'export const edited = 3;\n');
+      commit('edit the other file');
+      await sync();
+      expect(await pages()).toEqual([owner!]);
+
+      rmSync(join(root, other));
+      commit('delete the other file');
+      await sync();
+      expect(await pages()).toEqual([owner!]);
+      await sync({ full: true });
+      expect(await pages()).toEqual([owner!]);
+    }, 120_000);
+
+    test('a file takes the slug once the file that held it is gone', async () => {
+      write(FLAT, 'export const moved = 1;\n');
+      commit('first path');
+      await sync();
+      const [before] = await pages();
+      mkdirSync(join(root, 'src/jobs'), { recursive: true });
+      git('mv', FLAT, NESTED);
+      commit('move to a path with the same slug');
+      await sync();
+      expect(await pages()).toEqual([{ ...before!, source_path: NESTED }]);
+    }, 120_000);
+
+    test('a managed source settles the pair the same way, and its dry run previews it instead of refusing', () => withEnv({ GBRAIN_HOME: home }, async () => {
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+      await withProbeRepo(engine, 'managed', home, async repo => {
+        root = repo.root; id = repo.sourceId;
+        const managed = (dryRun = false) => performManagedSync(engine, { sourceId: id, noPull: true, noEmbed: true, noExtract: true, strategy: 'code', ...(dryRun ? { dryRun } : {}) });
+        const collision = [{ slug: SLUG, kept: FLAT, skipped: [NESTED] }];
+        try {
+          write(FLAT, 'export const flat = 1;\n');
+          write(NESTED, 'export const nested = 2;\n');
+          commit('two files');
+          expect(await managed(true)).toMatchObject({ status: 'dry_run', added: 1, slugCollisions: collision });
+          expect(await managed()).toMatchObject({ added: 1, slugCollisions: collision });
+          const held = await pages();
+          expect(held.map(page => page.source_path)).toEqual([FLAT]);
+
+          write(NESTED, 'export const nested = 22;\n');
+          commit('edit the other file');
+          expect(await managed(true)).toMatchObject({ status: 'dry_run', added: 0, modified: 0, slugCollisions: collision });
+          expect(await managed()).toMatchObject({ added: 0, modified: 0, slugCollisions: collision });
+          expect(await pages()).toEqual(held);
+
+          rmSync(join(root, FLAT));
+          commit('delete the file that holds the page');
+          expect(await managed(true)).toMatchObject({ status: 'dry_run' });
+          await managed();
+          expect(await pages()).toEqual([{ ...held[0]!, source_path: NESTED, body: 'export const nested = 22;\n' }]);
+        } finally {
+          await disposePersistenceConsumer(engine);
+          await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        }
+      }, { seed: false });
+    }), 180_000);
+  });
+}
+
+afterAll(() => rmSync(home, { recursive: true, force: true }));

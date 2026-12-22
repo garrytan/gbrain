@@ -729,8 +729,8 @@ export async function discoverManagedSync(engine: BrainEngine, opts: SyncOpts, c
     if (!slug && entry.action === 'import') slug = parseMarkdown(readSyncContent(discovered, entry), '').slug;
     if (!slug) throw opError('invalid_params', 'The imported file has no usable page slug.',
       `${entry.sourcePath} in ${sourceId} yields no page slug from its path or frontmatter; nothing was written. Rename the file or set a frontmatter slug and commit, then run gbrain sync --no-pull --source ${sourceId}.`);
-    if (!company && entry.action === 'import' && !origin && !isCodeFilePath(entry.sourcePath)) {
-      slug = await adoptLegacyPage(engine, discovered, identities, bySlug.get(slug), slug, entry);
+    if (!company && entry.action === 'import' && !origin) {
+      if (!isCodeFilePath(entry.sourcePath)) slug = await adoptLegacyPage(engine, discovered, identities, bySlug.get(slug), slug, entry);
       entry.slug = slug;
       claims.set(slug, [...(claims.get(slug) ?? []), entry]);
       continue;

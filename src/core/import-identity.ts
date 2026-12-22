@@ -7,7 +7,7 @@ import { existsSync, realpathSync } from 'fs';
 import { basename, resolve, sep } from 'path';
 import type { BrainEngine } from './engine.ts';
 import type { Page } from './types.ts';
-import { slugifyPath } from './sync.ts';
+import { resolveSlugForPath } from './sync.ts';
 
 export interface ImportIdentityInput {
   sourceId: string;
@@ -141,7 +141,7 @@ function canonicalPath(path: string): string {
 /**
  * The live file that already owns `slug`, when it is not the file being
  * imported. Two files that slugify to one slug (`notes/Foo Bar.md`,
- * `notes/foo-bar.md`) would otherwise overwrite each other on every edit. The
+ * `notes/foo-bar.md`; `src/a-b.ts`, `src/a/b.ts`) would otherwise overwrite each other on every edit. The
  * file named exactly like the slug owns it (the file the link extractor reads
  * for that slug); otherwise the current owner keeps it. An owner path that is
  * gone, or resolves to the same file (a case-only rename on a case-insensitive
@@ -151,7 +151,7 @@ export function collidingSlugOwner(existing: Pick<Page, 'source_path' | 'deleted
   sourceRoot: string | undefined, sourcePath: string | undefined): string | null {
   const owner = existing?.source_path;
   if (!owner || existing?.deleted_at || sourceRoot === undefined || sourcePath === undefined) return null;
-  if (owner === sourcePath || sourcePath === `${slug}.md` || slugifyPath(owner) !== slug) return null;
+  if (owner === sourcePath || sourcePath === `${slug}.md` || resolveSlugForPath(owner) !== slug) return null;
   const ownerFile = pathUnderRoot(sourceRoot, owner);
   const candidateFile = pathUnderRoot(sourceRoot, sourcePath);
   if (ownerFile === null || candidateFile === null) return null;
@@ -160,6 +160,15 @@ export function collidingSlugOwner(existing: Pick<Page, 'source_path' | 'deleted
   } catch {
     return null;
   }
+}
+
+/** The `slug_collision` skip of a file whose slug another live file owns (`collidingSlugOwner`), with a warning naming both; null when none does. */
+export function slugCollisionSkip(existing: Pick<Page, 'source_path' | 'deleted_at'> | null, slug: string, sourceId: string,
+  sourceRoot: string | undefined, sourcePath: string | undefined): { slug: string; status: 'skipped'; chunks: 0; skip_reason: 'slug_collision' } | null {
+  const owner = collidingSlugOwner(existing, slug, sourceRoot, sourcePath);
+  if (!owner) return null;
+  process.stderr.write(`[import] slug collision: ${sourcePath} and ${owner} both map to ${slug} in source ${sourceId}; keeping ${owner}. Rename one file to import both.\n`);
+  return { slug, status: 'skipped', chunks: 0, skip_reason: 'slug_collision' };
 }
 
 /**
