@@ -151,12 +151,15 @@ describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))(
     const note = (comment: string) => `---\n# ${comment}\nzip: 02134\n---\n\nText.\n`;
     await v.engine.executeRaw("UPDATE persistence_host_bindings SET git_durability='enabled'");
     const secret = note(`key ${'AKIA' + 'Z7QX4N2MPLR9TKWB'}`);
+    // The heading becomes the page's title, so gbrain's rendering shows its secret twice and the comment's not at all.
+    const titled = `---\n# key ${'AKIA' + 'Z7QX4N2MPLR9TKWB'}\n---\n\n# Key ${'AKIA' + 'Q3WN8RTB5KXJ7MDZ'}\n\nText.\n`;
     await importFile(v.engine, v.write('a.md', note('by hand')));
     await importFile(v.engine, v.write('b.md', secret));
+    await importFile(v.engine, v.write('c.md', titled));
     await settleManagedGitEffects(v.engine, S);
-    expect([v.read('a.md'), v.read('b.md')]).toEqual([note('by hand'), secret]);
+    expect([v.read('a.md'), v.read('b.md'), v.read('c.md')]).toEqual([note('by hand'), secret, titled]);
     expect(await page(v.engine, 'b')).toBeTruthy();
-    expect(inGit(v.dir, 'status', '--porcelain', '-uall').split('\n').filter(Boolean)).toEqual(['?? b.md']);
+    expect(inGit(v.dir, 'status', '--porcelain', '-uall').split('\n').filter(Boolean)).toEqual(['?? b.md', '?? c.md']);
     expect(inGit(v.dir, 'show', 'HEAD:a.md')).toBe(note('by hand'));
   }, true), 180_000);
 
@@ -165,6 +168,7 @@ describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))(
     const files: Record<string, [string, string]> = {
       'people/alice-example.md': [ALICE, ALICE.replace('[team, advisor]', '[team, advisor, database-only]')],
       'notes/percent.md': [table('90%'), table('0.9')],
+      'bare.md': [`After.  \n\n${FACTS.replace('| 1.0 |', '| 90% |')}\n`, `After.  \n\n${FACTS.replace('| 1.0 |', '| 0.9 |')}\n`],
       'misc/odd.md': ['---\ntags: &t [team]\nzip: 02134\n---\n\nText.\n', '---\ntags: &t [team]\nzip: 02134\n---\n\nText.\n'],
     };
     await v.engine.executeRaw("UPDATE persistence_host_bindings SET git_durability='enabled'");
@@ -186,6 +190,29 @@ describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))(
       inGit(v.dir, 'add', '.'); inGit(v.dir, 'commit', '-qm', `${round}, settled`, '--allow-empty');
       await v.sync();
     }
+  }, true), 180_000);
+
+  test('gbrain sync of a Git checkout keeps the line endings Git does not store', () => vault(url, { '.gitattributes': '*.md text eol=crlf\n', 'seed.md': 'Seed.\r\n' }, async v => {
+    await v.engine.executeRaw("UPDATE persistence_host_bindings SET git_durability='enabled'");
+    const note = (confidence: string) => `---\n# keep\nzip: 02134\n---\n\nIntro.  \n\n${FACTS.replace('| 1.0 |', `| ${confidence} |`)}\n\nAfter.\n`, crlf = (text: string) => text.replaceAll('\n', '\r\n');
+    v.write('sync.md', crlf(note('90%')));
+    inGit(v.dir, 'add', '.'); inGit(v.dir, 'commit', '-qm', 'notes');
+    expect(inGit(v.dir, 'show', 'HEAD:sync.md')).toBe(note('90%'));
+    await v.sync();
+    await importFile(v.engine, v.write('import.md', crlf(note('90%'))));
+    await settleManagedGitEffects(v.engine, S);
+    for (const path of ['sync.md', 'import.md']) expect([path, v.read(path), inGit(v.dir, 'show', `HEAD:${path}`)]).toEqual([path, crlf(note('0.9')), note('0.9')]);
+    expect(inGit(v.dir, 'status', '--porcelain', '-uall')).toBe('');
+  }, true), 180_000);
+
+  test('gbrain sync of an uncommitted file leaves a secret only its raw text shows for the owner to commit', () => vault(url, { 'note.md': 'Text.\n' }, async v => {
+    await v.engine.executeRaw("UPDATE persistence_host_bindings SET git_durability='enabled'");
+    await v.sync();
+    const edited = v.write('note.md', `---\n# key ${'AKIA' + 'Z7QX4N2MPLR9TKWB'}\n---\n\nText.\n\n${FACTS.replace('| 1.0 |', '| 90% |')}\n`) && v.read('note.md');
+    await performSync(v.engine, { sourceId: S, noPull: true, noEmbed: true, workingTree: true });
+    await settleManagedGitEffects(v.engine, S);
+    expect((await page(v.engine, 'note'))?.compiled_truth).toContain('| 0.9 |');
+    expect([v.read('note.md'), inGit(v.dir, 'show', 'HEAD:note.md')]).toEqual([edited, 'Text.\n']);
   }, true), 180_000);
 
   test('on a git-canonical source a file whose raw text holds a secret waits for its owner to commit it', () => vault(url, { 'seed.md': 'Seed.\n' }, async v => {

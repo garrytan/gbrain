@@ -3,13 +3,15 @@ import { comparableFrontmatter, parseMarkdown, resolveParsedSubtype, type ParseO
 import type { PageSnapshot } from '../page-state/types.ts';
 import { scanText } from '../secret-scan.ts';
 import { alignWithStored } from './align-stored.ts';
-import { digest } from './digest.ts';
+import { digest, sha256 } from './digest.ts';
 import type { PreparedContentImport } from './prepared-import.ts';
 import { readCanonicalAsImported } from './page-prepare.ts';
 import { withoutSafetyAssessments } from './reconcile-safety.ts';
 
 type ImportedPage = NonNullable<PreparedContentImport['parsedPage']>;
-export interface KeptImport { sourcePath: string; slug: string; page: ImportedPage; tags: string[]; snapshot: PageSnapshot | null; activePack?: ParseOpts['activePack'] }
+export interface KeptImport { sourcePath: string; slug: string; page: ImportedPage; tags: string[]; snapshot: PageSnapshot | null; activePack?: ParseOpts['activePack'];
+  /** Whether this import infers a missing frontmatter block from the file's folder, as `gbrain import` does; a Git sync reads the note as it is. */
+  infers: boolean }
 
 /**
  * #13398: what an import publishes over a canonical file that already holds the bytes it imports. The person who wrote the
@@ -28,21 +30,37 @@ export function keptImportFile(bytes: Buffer, input: KeptImport): Buffer | strin
   let edited: string | null = text;
   for (const part of ['compiled_truth', 'timeline'] as const) edited = edited && replaceBody(edited, file[part] ?? '', page[part] ?? '');
   const missing = tags.filter(tag => !file.tags.includes(tag));
-  if (edited && missing.length) edited = addTags(withFrontmatter(edited, input.sourcePath), missing);
+  if (edited && missing.length) edited = addTags(withFrontmatter(edited, input), missing);
   if (edited && digest(fields(readImported(edited, input))) === wanted) return edited;
-  console.warn(`[import] ${input.sourcePath} was left as it is: page ${input.slug} holds something the file does not say, and it could not be added without rewriting other lines. gbrain get ${input.slug} shows the page.`);
+  warnLeftAsItIs(input);
   return bytes;
 }
+const warnLeftAsItIs = ({ sourcePath, slug }: Pick<KeptImport, 'sourcePath' | 'slug'>) =>
+  console.warn(`[import] ${sourcePath} was left as it is: page ${slug} holds something the file does not say, and it could not be added without rewriting other lines. gbrain get ${slug} shows the page.`);
 
 /**
  * Whether the raw text of a note shows a secret that gbrain's own rendering of it does not (one in a YAML comment). gbrain's
  * own commit skips the pre-push secret scan (#8896), so such a file is left for its owner to commit.
  */
-export const secretOnlyInRawText = (raw: string, rendered: string): boolean => scanText(raw).length > scanText(rendered).length;
+export function secretOnlyInRawText(raw: string, rendered: string): boolean {
+  const known = new Set(scanText(rendered).map(finding => finding.fingerprint));
+  return scanText(raw).some(finding => !known.has(finding.fingerprint));
+}
+
+/**
+ * `edited`, made from the text Git holds (`pinned`), with the line endings of the checkout file that differs from it only in
+ * those (`eol=crlf`, `core.autocrlf`) and hashes to `rawHash`; null when the file mixes endings, so it is left as it is.
+ */
+export function withCheckoutLineEndings(edited: string, pinned: string, rawHash: string | null, file: Pick<KeptImport, 'sourcePath' | 'slug'>): string | null {
+  if (sha256(pinned) === rawHash) return edited;
+  for (const eol of ['\r\n', '\n']) if (sha256(pinned.replace(/\r?\n/g, eol)) === rawHash) return edited.replace(/\r?\n/g, eol);
+  warnLeftAsItIs(file);
+  return null;
+}
 
 /** The page `text` imports as over the stored page, read as import-file.ts reads it. */
 function readImported(text: string, input: KeptImport): ImportedPage {
-  const parsed = parseMarkdown(readCanonicalAsImported(text, input.sourcePath).content.replace(/^\uFEFF/, ''), `${input.slug}.md`, input.activePack ? { activePack: input.activePack } : {});
+  const parsed = parseMarkdown((input.infers ? readCanonicalAsImported(text, input.sourcePath).content : text).replace(/^\uFEFF/, ''), `${input.slug}.md`, input.activePack ? { activePack: input.activePack } : {});
   if (input.snapshot) alignWithStored(parsed, input.snapshot.page, false, true, true);
   else resolveParsedSubtype(parsed, null);
   return { ...parsed, timeline: parsed.timeline ?? '' };
@@ -63,10 +81,10 @@ function replaceBody(text: string, from: string, to: string): string | null {
 }
 
 /** `text`, with the frontmatter block its import infers (or an empty one) above it when it has none. */
-function withFrontmatter(text: string, sourcePath: string): string {
+function withFrontmatter(text: string, { sourcePath, infers }: KeptImport): string {
   if (FRONTMATTER.exec(text)?.index === 0) return text;
   const bom = text.startsWith('\uFEFF') ? '\uFEFF' : '', { content, inferred } = readCanonicalAsImported(text, sourcePath);
-  return bom + (inferred ? content : `---\n---\n${text.slice(bom.length)}`);
+  return bom + (infers && inferred ? content : `---\n---\n${text.slice(bom.length)}`);
 }
 
 const FRONTMATTER = /^(\uFEFF?---[ \t]*(\r?\n))([\s\S]*?)(^---[ \t]*(?:\r?\n|$))/m;

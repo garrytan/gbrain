@@ -685,6 +685,9 @@ in the database, or the corrected cells of a facts or takes table. If that
 can't be added without rewriting other lines, the file stays as it is and the
 import prints `was left as it is`.
 
+In a Git checkout, an edit that changes only a comment or the layout leaves the
+page as it was, so the import doesn't commit it. Commit such an edit yourself.
+
 A write to the page itself, such as `put_page` or `add_timeline_entry`, still
 writes the note's file.
 
