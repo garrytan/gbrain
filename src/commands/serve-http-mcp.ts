@@ -33,7 +33,7 @@ import { toAgentError } from '../core/agent-output.ts';
 import { STATUS_TOOL_NAME, statusModeOf, statusToolResult } from '../mcp/status-mode.ts';
 import { continuityWorkerRefusal } from '../mcp/continuity-guard.ts';
 import { publishGatesFromDisabled } from '../core/ops/callable.ts';
-import { scopeDeniedError } from '../core/ops/op-fix.ts';
+import { scopeDeniedError, workScopeRefusal } from '../core/ops/op-fix.ts';
 import { resolveStrictParamsMode } from '../mcp/validate-params.ts';
 import { GBRAIN_CLIENT_HEADER, isGbrainThinClient, isLegacyBridgeCatalogClient, resolveResultRowsMode, resultRowsForRequest, type ResultRowsMode } from '../mcp/result-rows.ts';
 import { buildVisibleToolDefs } from '../mcp/tool-defs.ts';
@@ -481,6 +481,8 @@ async function callMcpTool(ctx: ServeHttpContext, state: McpRequestState, reques
       scopedGrant: state.scopedGrant,
     });
   }
+  const workRefusal = workScopeRefusal(name, authInfo);
+  if (workRefusal) return qmMemoryToolResult(name, errorResult(workRefusal, { remote: true, transport: 'http', auth: authInfo }, { op: name }), state.actorHeader != null);
   // A server that recovered from status-only mode answers clients still holding the status tool list (never listed).
   const statusMode = name === STATUS_TOOL_NAME ? statusModeOf(engine) : null;
   if (statusMode && hasScope(authInfo.scopes, 'read')) return statusToolResult(statusMode, 'http');

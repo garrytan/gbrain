@@ -39,7 +39,7 @@ import { resolveAgentWriteback } from '../core/facts/writeback-settings.ts';
 import { OWNER_MEMBER_KEY } from '../core/search/private-visibility.ts';
 import { credentialHolders } from '../core/access/owner.ts';
 import { operations, operationsByName, opAllowedForBoundClient } from '../core/operations.ts';
-import { scopeDeniedError } from '../core/ops/op-fix.ts';
+import { scopeDeniedError, workScopeRefusal } from '../core/ops/op-fix.ts';
 import { ON_BEHALF_OF_HEADER } from '../core/access/audience.ts';
 import { ROOM_HEADER } from '../core/access/room.ts';
 import { GUEST_HEADER } from '../core/guests/admission.ts';
@@ -210,6 +210,10 @@ function qmAudienceRefusal(req: Request, body: { method?: string; params?: any; 
   const op = method === 'tools/call' ? String(params?.name ?? 'unknown') : method!;
   const refused = audienceRefusal(op, { auth, transport: 'http' });
   return method === 'tools/call' ? { log: `tools/call:${op}`, body: { jsonrpc: '2.0', id, result: refused.result } } : { log: op, body: { jsonrpc: '2.0', id, error: refused.rpc } };
+}
+
+function filterWorkTools<T extends { name: string }>(ops: readonly T[], auth: AuthInfo): T[] {
+  return ops.filter(op => !workScopeRefusal(op.name, auth));
 }
 
 export async function startHttpTransport(opts: HttpTransportOptions) {
@@ -527,7 +531,7 @@ export async function startHttpTransport(opts: HttpTransportOptions) {
         // catalog lie E5 (test/truthful-catalog.e2e-lite.test.ts) pins out.
         const gateDisabled = await disabledOpsForPublishGates(engine, fileConfig, { transport: 'http', auth: auth.auth, checkCaller: true });
         const publishGates = publishGatesFromDisabled(surfacedOps, gateDisabled);
-        const callerOps = surfacedOps.filter(op =>
+        const callerOps = filterWorkTools(surfacedOps, auth.auth!).filter(op =>
           isCallable(op, { transport: 'http', surface, scopes: auth.auth!.scopes, publishGates, allowedOps: surfaceAllowedOps })
           && opAllowedForBoundClient(auth.auth!, op));
         const visibleTools = buildVisibleToolDefs(callerOps, advertisedOps(callerOps, surface, advertisedSurface), { strictParams });
@@ -542,14 +546,14 @@ export async function startHttpTransport(opts: HttpTransportOptions) {
       if (method === 'tools/call') {
         const toolName: string = params?.name ?? 'unknown';
         const args: Record<string, unknown> = params?.arguments ?? {};
-        const op = operationsByName[toolName];
+        const op = operationsByName[toolName], workDenial = workScopeRefusal(toolName, auth.auth);
         // #5575: cliOnly ops reach the dispatcher's trusted_local_only refusal (the host command), never a grant-widening scope fix.
-        if (op && !op.localOnly && !op.cliOnly && !operationScopesAllowed(auth.auth!.scopes, op)) {
+        if (workDenial || (op && !op.localOnly && !op.cliOnly && !operationScopesAllowed(auth.auth!.scopes, op))) {
           logRequest(auth.tokenName!, `tools/call:${toolName}`, 'denied_after_list', Date.now() - startedMs);
-          const denial = toolName === EPISODE_QUERY_OP_NAME
+          const denial = workDenial ?? (toolName === EPISODE_QUERY_OP_NAME
             ? await episodeRemoteRefusalError(engine, operationConfig, { remote: true, transport: 'http' })
-            : scopeDeniedError({ op: toolName, required: [op.scope ?? 'read', ...(op.requiredScopes ?? [])], auth: auth.auth,
-              transport: 'http', message: `Tool requires ${op.scope ?? 'read'} scope`, legacy_error: 'permission_denied' });
+            : scopeDeniedError({ op: toolName, required: [op!.scope ?? 'read', ...(op!.requiredScopes ?? [])], auth: auth.auth,
+              transport: 'http', message: `Tool requires ${op!.scope ?? 'read'} scope`, legacy_error: 'permission_denied' }));
           return Response.json({ jsonrpc: '2.0', id, result: qmMemoryToolResult(toolName, errorResult(denial, { remote: true, transport: 'http', auth: auth.auth }, { op: toolName }), req.headers.get(ACTOR_HEADER) != null) },
             { headers: corsHeaders(origin) });
         }

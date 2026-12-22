@@ -7,7 +7,7 @@
  */
 import { opError, type OperationMeta, type OperationError } from './contract.ts';
 import type { Surface, Transport } from '../agent-output.ts';
-import { operationScopesAllowed } from '../scope.ts';
+import { hasAnyWorkScope, isWorkOperation, operationScopesAllowed } from '../scope.ts';
 import { filterOpsForSurface, type ToolPackName } from '../../mcp/surface.ts';
 
 export interface CallableContext {
@@ -30,6 +30,7 @@ export function isCallable(op: OperationMeta, ctx: CallableContext): boolean {
   if (ctx.allowedOps && !ctx.allowedOps.has(op.name)) return false;
   if (filterOpsForSurface([op], ctx.surface, ctx.enabledPacks, ctx.extraOps).length === 0) return false;
   if (ctx.transport === 'cli') return true;
+  if (hasAnyWorkScope(ctx.scopes) && !isWorkOperation(op.name)) return false;
   if (op.cliOnly) return false;
   if (op.localOnly && ctx.transport !== 'stdio') return false;
   if (op.publishGateKey && ctx.publishGates[op.publishGateKey] !== true) return false;

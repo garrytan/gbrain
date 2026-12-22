@@ -33,7 +33,7 @@ import { getCliOptions } from '../core/cli-options.ts';
 import { VERB_NAMES, MEMORY_VERBS_VERSION } from '../core/verbs.ts';
 import { cliRenderContext, orderNotices, redactForTransport, renderAction, renderNotice, toAgentError, toolErrorResult, toolResultWithNotices, type Notice, type RenderContext, type RenderedNotice } from '../core/agent-output.ts';
 import { cliOnlyRefusal, isCallable } from '../core/ops/callable.ts';
-import { hostFix, scopeDeniedError } from '../core/ops/op-fix.ts';
+import { hostFix, scopeDeniedError, workScopeRefusal } from '../core/ops/op-fix.ts';
 import { mutedNoticeCodes, processNoticeLedger, __resetProcessNoticeLedgerForTests, type NoticeLedger, type NoticeAudience } from '../core/notice-ledger.ts';
 import { applySessionAdvisoryDedup, attachAdvisoryCallSidecar, type SessionAdvisoryDedup } from '../core/persistence/page-advisories.ts';
 import { logVerbUsage, recordsFiring, type RecordsFiring } from '../core/verbs/usage-log.ts';
@@ -63,7 +63,7 @@ import {
 } from './validate-params.ts';
 import { backupCheckDisabled, backupNagGate, backupNoticeText, loadBackupStatus } from '../core/backup/status-file.ts';
 import { maybeRefreshBackupStatusInProcess } from '../core/backup/coverage.ts';
-import { operationScopesAllowed } from '../core/scope.ts';
+import { hasAnyWorkScope, isWorkOperation, operationScopesAllowed } from '../core/scope.ts';
 import { enforceReadTrustFloor } from '../core/eligibility/registry.ts';
 import { invalidateHotMemoryForEngine } from '../core/facts/meta-hook.ts';
 import { isReadOnlyEngine } from '../core/read-only-state.ts';
@@ -1029,7 +1029,7 @@ export async function dispatchToolCall(
   // handler, cache, retry call or stored write intent sees it, and a trusted local caller's is ignored.
   // An engine without `access_control` (the Rust engine) answers only the trusted local caller (mcp/engine-access-refusal.ts).
   const accessRefusal = remoteAccessRefusal(engine, name, opts.scopedGrant ? true : opts.remote); if (accessRefusal) return opts.scopedGrant ? scopeRefusalForEngine(opts.scopedGrant, name) : errorResult(accessRefusal, opts, { op: name });
-  if (opts.scopedGrant) return dispatchScopedToolCall(engine, name, params, opts, dispatchToolCall);
+  if (opts.scopedGrant) return dispatchScopedToolCall(engine, name, params, opts, dispatchToolCall); const workRefusal = opts.remote === false ? null : workScopeRefusal(name, opts.auth); if (workRefusal) return errorResult(workRefusal, opts, { op: name });
   const roomRead = currentScopedGrant() ? { args: params, declaration: null } : readRoomDeclaration(opts.remote === false ? undefined : opts.room, params);
   params = roomRead.args;
   const roomDeclaration = opts.remote === false ? undefined : roomRead.declaration ?? undefined;
@@ -1039,7 +1039,7 @@ export async function dispatchToolCall(
   const { fullMeta, wantHotMemory } = resolveDispatchMetaMode(opts, params); params = stripResponseMetaParams(params);
   const args = op && params ? normalizeOptionalParams(op, params) : params;
   const [privateSources, privateFactSources] = readOnly && opts.remote !== false && !WORLD_ONLY_PACK_OPS.has(name) ? [opts.auth?.privatePages?.sources, opts.auth?.privateFacts?.sources] : [];
-  const resolved: DispatchOpts = { ...opts, includeMeta: fullMeta, ...(opts.metaHook && !wantHotMemory ? { metaHook: undefined } : {}) };
+  const resolved: DispatchOpts = { ...opts, includeMeta: fullMeta, ...(opts.metaHook && (!wantHotMemory || isWorkOperation(name) || hasAnyWorkScope(opts.auth?.scopes)) ? { metaHook: undefined } : {}) };
   // GBRA-218: a remote call also carries its credential's member identity, which every caller-aware read checks page readers against.
   // GBRA-231: or the audience a shared agent's harness asserts, resolved (and refused) on every call before any work.
   const run = async () => {

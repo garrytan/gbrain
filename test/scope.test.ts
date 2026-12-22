@@ -1,9 +1,14 @@
 import { test, expect, describe } from 'bun:test';
 import {
   hasScope,
+  hasAnyWorkScope,
   isScope,
+  isWorkOperation,
+  requiredWorkScopeForOperation,
   ALLOWED_SCOPES,
   ALLOWED_SCOPES_LIST,
+  WORK_SCOPES,
+  WORK_OPERATIONS,
   DCR_REGISTRABLE_SCOPES,
   dcrScopeViolation,
   scopesSupportedForDiscovery,
@@ -133,8 +138,8 @@ describe('F3 refresh-token subset semantics under hasScope', () => {
 // ---------------------------------------------------------------------------
 
 describe('ALLOWED_SCOPES — exact list pinned', () => {
-  test('contains the 6 canonical scopes (v0.38: agent added)', () => {
-    expect(ALLOWED_SCOPES.size).toBe(11);
+  test('contains the canonical scopes including disjoint work_* scopes', () => {
+    expect(ALLOWED_SCOPES.size).toBe(15);
     expect(ALLOWED_SCOPES.has('known_names')).toBe(true);
     expect(ALLOWED_SCOPES.has('read')).toBe(true);
     expect(ALLOWED_SCOPES.has('write')).toBe(true);
@@ -146,6 +151,10 @@ describe('ALLOWED_SCOPES — exact list pinned', () => {
     expect(ALLOWED_SCOPES.has('skill_publisher')).toBe(true);
     expect(ALLOWED_SCOPES.has('skills_member_self')).toBe(true);
     expect(ALLOWED_SCOPES.has('memory_confirm')).toBe(true);
+    expect(ALLOWED_SCOPES.has('work_read')).toBe(true);
+    expect(ALLOWED_SCOPES.has('work_claim')).toBe(true);
+    expect(ALLOWED_SCOPES.has('work_report')).toBe(true);
+    expect(ALLOWED_SCOPES.has('work_verify')).toBe(true);
   });
   test('list is sorted alphabetically (deterministic for wire/drift check)', () => {
     expect([...ALLOWED_SCOPES_LIST]).toEqual([
@@ -159,8 +168,73 @@ describe('ALLOWED_SCOPES — exact list pinned', () => {
       'skills_member_self',
       'sources_admin',
       'users_admin',
+      'work_claim',
+      'work_read',
+      'work_report',
+      'work_verify',
       'write',
     ]);
+  });
+});
+
+describe('disjoint non-implying work_* scopes', () => {
+  const workScopes: Scope[] = ['work_read', 'work_claim', 'work_report', 'work_verify'];
+  const legacyScopes: Scope[] = [
+    'admin', 'write', 'read', 'sources_admin', 'users_admin',
+    'agent', 'skill_editor', 'skill_publisher', 'skills_member_self', 'memory_confirm', 'known_names',
+  ];
+
+  test('each work_* scope implies ONLY itself and never another work_* or legacy scope', () => {
+    for (const granted of workScopes) {
+      for (const req of ALLOWED_SCOPES_LIST) {
+        expect(hasScope([granted], req)).toBe(granted === req);
+      }
+    }
+  });
+
+  test('legacy scopes (including admin, write, read) NEVER imply any work_* scope', () => {
+    for (const legacy of legacyScopes) {
+      for (const work of workScopes) {
+        expect(hasScope([legacy], work)).toBe(false);
+      }
+    }
+    expect(hasScope(legacyScopes, 'work_read')).toBe(false);
+    expect(hasScope(legacyScopes, 'work_claim')).toBe(false);
+    expect(hasScope(legacyScopes, 'work_report')).toBe(false);
+    expect(hasScope(legacyScopes, 'work_verify')).toBe(false);
+  });
+
+  test('work_* scopes are rejected by DCR and excluded from OAuth discovery', () => {
+    for (const w of workScopes) {
+      expect(DCR_REGISTRABLE_SCOPES.has(w)).toBe(false);
+      expect(dcrScopeViolation([w], ['authorization_code'])).not.toBeNull();
+      expect(scopesSupportedForDiscovery({ enableDcr: true })).not.toContain(w);
+      expect(scopesSupportedForDiscovery({ enableDcr: false })).not.toContain(w);
+    }
+    expect(WORK_SCOPES.size).toBe(4);
+    expect(WORK_OPERATIONS.length).toBe(13);
+    expect(hasAnyWorkScope(['work_read'])).toBe(true);
+    expect(hasAnyWorkScope(['admin', 'read', 'write'])).toBe(false);
+    expect(isWorkOperation('work_verify_close')).toBe(true);
+    expect(isWorkOperation('work_shadow_diff')).toBe(true);
+    expect(isWorkOperation('work_recover_unclaimed')).toBe(true);
+    expect(isWorkOperation('search')).toBe(false);
+    expect(requiredWorkScopeForOperation('work_verify_close')).toBe('work_verify');
+    expect(requiredWorkScopeForOperation('work_get_status')).toBe('work_read');
+    expect(requiredWorkScopeForOperation('work_shadow_diff')).toBe('work_read');
+    expect(requiredWorkScopeForOperation('work_claim')).toBe('work_claim');
+    expect(requiredWorkScopeForOperation('work_recover_unclaimed')).toBe('work_claim');
+    expect(requiredWorkScopeForOperation('work_report')).toBe('work_report');
+    expect(requiredWorkScopeForOperation('work_list_actionable')).toBe('work_read');
+    expect(requiredWorkScopeForOperation('work_create_objective')).toBe('work_claim');
+  });
+
+  test('work scopes stay disjoint from skills_read', () => {
+    for (const scope of workScopes) {
+      expect(hasScope(['skills_read'], scope)).toBe(false);
+      expect(hasScope([scope], 'skills_read' as Scope)).toBe(false);
+    }
+    expect(hasAnyWorkScope(['skills_read'])).toBe(false);
   });
 });
 
@@ -253,10 +327,10 @@ describe('scopesSupportedForDiscovery', () => {
   test('DCR on: exactly the self-registration ceiling, in ALLOWED_SCOPES_LIST order', () => {
     expect(scopesSupportedForDiscovery({ enableDcr: true })).toEqual(['read', 'write']);
   });
-  test('DCR off: every scope except operator-only agent and local-CLI-only memory_confirm (the pre-ceiling advertisement)', () => {
+  test('DCR off: every scope except operator-only agent, local-CLI-only memory_confirm, and work_* scopes', () => {
     const list = scopesSupportedForDiscovery({ enableDcr: false });
     expect(list).toEqual(['admin', 'known_names', 'read', 'skill_editor', 'skill_publisher', 'skills_member_self', 'sources_admin', 'users_admin', 'write']);
-    expect(list).toEqual(ALLOWED_SCOPES_LIST.filter((s) => s !== 'agent' && s !== 'memory_confirm'));
+    expect(list).toEqual(ALLOWED_SCOPES_LIST.filter((s) => s !== 'agent' && s !== 'memory_confirm' && !WORK_SCOPES.has(s)));
   });
   test('neither list advertises agent (delegation bindings are operator-only)', () => {
     expect(scopesSupportedForDiscovery({ enableDcr: true })).not.toContain('agent');
