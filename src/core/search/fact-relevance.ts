@@ -42,6 +42,7 @@ import { notWithdrawnFactSql } from '../facts/withdrawal-join-sql.ts';
 import { fallbackSlugify } from '../entities/resolve.ts';
 import { namedEntity } from './entity-anchor.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
+import { pipelined } from '../page-state/transactions.ts';
 import { escapeLikePattern } from '../cjk.ts';
 import { supportsHnswIterativeScan } from '../vector-index.ts';
 import { VECTOR_EXTENSION_VERSION_SQL } from './vector-statement.ts';
@@ -298,8 +299,12 @@ const comparable = (model: string, dims: string | null) =>
  */
 function customPlan<T>(engine: BrainEngine, sql: string, params: unknown[], jitOff = false): Promise<T[]> {
   return engine.transaction(async tx => {
-    await tx.executeRaw('SET LOCAL plan_cache_mode = force_custom_plan');
-    return tx.executeRaw<T>(sql, params, jitOff ? { jitOff: true } : undefined);
+    // #12456: sent together, in order on the transaction's connection, so the setting costs no round trip of its own.
+    const [, rows] = await pipelined(tx, [
+      () => tx.executeRaw('SET LOCAL plan_cache_mode = force_custom_plan'),
+      () => tx.executeRaw<T>(sql, params, jitOff ? { jitOff: true } : undefined),
+    ]);
+    return rows as T[];
   });
 }
 

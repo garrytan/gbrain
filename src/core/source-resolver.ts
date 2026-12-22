@@ -398,6 +398,11 @@ function requestSourceRows(
   }));
 }
 
+/** Starts the request snapshot's source rows read, so the resolution that needs them finds it under way; its failure surfaces there. */
+export function warmRequestSourceRows(engine: BrainEngine): void {
+  requestSourceRows(engine)?.catch(() => {});
+}
+
 const AUXILIARY_SKILL_SOURCE_KINDS: ReadonlySet<unknown> = new Set([
   'personal_skills',
   'shared_skills',

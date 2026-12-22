@@ -12,8 +12,9 @@ import { type RelationalEvidenceSlotDecision, ensureRelationalEvidenceSlot } fro
 import type { SearchResult } from '../../types.ts';
 import type { FusionListEntry } from '../fusion-lists.ts';
 import { subqueryMaxRrfFusion } from '../subquery-rrf.ts';
-import { applyAliasHopLookup, lookupAliasHop } from '../alias-hop.ts';
-import { applyExactLookupTier } from '../exact-lookup.ts';
+import { applyAliasHopLookup } from '../alias-hop.ts';
+import { applyExactLookupHits } from '../exact-lookup.ts';
+import { type IdentityLookups, readIdentityLookups } from './rerank-gate.ts';
 import { dedupResults, segmentRegions } from '../dedup.ts';
 import { enforceTokenBudget } from '../token-budget.ts';
 import { isTimeoutError, pushDegraded, stampBudgetStage } from './degraded.ts';
@@ -69,13 +70,14 @@ function rejoinKeywordTier(r: SearchResult, tier: number | undefined): number {
  */
 async function keylessRowStages(
   req: HybridRequest,
-  { keywordResults, titleResults, exactLookupOpts }: LexicalArms,
+  { keywordResults, titleResults }: LexicalArms,
+  identity: Promise<IdentityLookups>,
   relationalList: SearchResult[],
   postFusionOpts: PostFusionOpts,
   held: SearchResult[],
   temporalList: SearchResult[] = [],
 ): Promise<SearchResult[]> {
-  const { engine, query, opts, resolvedMode, ctBoost, aliasHopOpts } = req;
+  const { engine, opts, resolvedMode, ctBoost } = req;
   // v0.43 — fuse the relational arm with keyword so typed-edge answers
   // survive on the no-embedding-provider path (the relational win is most
   // valuable exactly when vector is unavailable). The title arm fuses here
@@ -156,13 +158,13 @@ async function keylessRowStages(
   // exact-lookup tier or the alias hop, which find it at any depth) stays ahead of every block.
   const blockAt = (r: SearchResult) => r.exact_lookup || r.alias_hit || r.qualified_alias_hit ? -1 : pageBlock!.get(pagesOf(r)[0]!) ?? 0;
   const inBlocks = (rows: SearchResult[]) => pageBlock ? rows.sort((a, b) => blockAt(a) - blockAt(b)) : rows;
-  const aliasLookup = await lookupAliasHop(engine, query, aliasHopOpts);
+  const { alias: aliasLookup, exactHits } = await identity;
   recordFullQueryAliasHits(req, aliasLookup);
   const noEmbedDeduped = inBlocks(prioritize(req, own(await collapsePool(req, dedupResults(pooled, { regions: await segmentRegions(engine, pooled), collapseTemplateEchoes: resolvedMode.supersession_promote })))));
   trace?.observe('deduped', noEmbedDeduped);
   const noEmbedPreExact = filterExcludedRows(await applyAliasHopLookup(engine, noEmbedDeduped, aliasLookup, aliasHopOptsWithHygiene(req)), req.operators);
   // #1663 — structural exact-lookup tier (slug / exact-title identity).
-  const noEmbedExact = filterExcludedRows(own(await applyExactLookupTier(engine, noEmbedPreExact, query, exactLookupOpts)), req.operators);
+  const noEmbedExact = filterExcludedRows(own(applyExactLookupHits(noEmbedPreExact, exactHits)), req.operators);
   const noEmbedCollapsed = own(await collapsePool(req, held.length ? [...held, ...noEmbedExact] : noEmbedExact));
   let noEmbedHopped: SearchResult[];
   if (pageBlock) {
@@ -217,7 +219,7 @@ async function keylessRowStages(
  * ops/search.ts), and a fill row passes every stage a normal row passes,
  * visibility and source scope included.
  */
-async function anyWordFill(req: HybridRequest, lexical: LexicalArms, postFusionOpts: PostFusionOpts, pool: SearchResult[]): Promise<SearchResult[]> {
+async function anyWordFill(req: HybridRequest, lexical: LexicalArms, identity: Promise<IdentityLookups>, postFusionOpts: PostFusionOpts, pool: SearchResult[]): Promise<SearchResult[]> {
   const { engine, query, opts, limit, offset, degraded, searchOpts } = req;
   const { earlyModality, keywordResults } = lexical;
   const room = limit - pool.length;
@@ -252,7 +254,7 @@ async function anyWordFill(req: HybridRequest, lexical: LexicalArms, postFusionO
   let judged: SearchResult[] | null;
   try {
     markKeywordHits(candidates);
-    const staged = await keylessRowStages(req, { ...lexical, keywordResults: candidates, titleResults: [] }, [], postFusionOpts, pool);
+    const staged = await keylessRowStages(req, { ...lexical, keywordResults: candidates, titleResults: [] }, identity, [], postFusionOpts, pool);
     let ceiling = Math.min(Infinity, ...pool.map(r => r.score).filter(Number.isFinite));
     const marked = staged.map(r => {
       const cap = ceiling > 0 ? ceiling * 0.99 : ceiling;
@@ -285,7 +287,10 @@ export async function searchWithoutEmbeddings(
   const { engine, query, opts, resolvedMode, resolvedCol, limit, offset, suggestions, detailResolved, degraded } = req;
   const { earlyModality, keywordResults } = lexical;
   const trace = opts?.explainTarget;
-  const noEmbedHopped = await keylessRowStages(req, lexical, relationalList, postFusionOpts, [], temporalList);
+  // #12456: the identity lookups take the query alone, so they run beside the row stages and serve the any-word fill too.
+  const identity = readIdentityLookups(req, lexical.exactLookupOpts);
+  identity.catch(() => {});
+  const noEmbedHopped = await keylessRowStages(req, lexical, identity, relationalList, postFusionOpts, [], temporalList);
   // System One S3 evidence gate (no-op when the slot is off), at the fused path's position.
   const noEmbedGated = await applyEvidenceGate(req.decide, query, noEmbedHopped);
   // #3995 — guaranteed page-1 relational evidence: a fired arm's answer is
@@ -302,7 +307,7 @@ export async function searchWithoutEmbeddings(
     noEmbedPool = r.pool;
     noEmbedRelSlot = r.decision;
   }
-  const noEmbedFill = await anyWordFill(req, lexical, postFusionOpts, noEmbedPool);
+  const noEmbedFill = await anyWordFill(req, lexical, identity, postFusionOpts, noEmbedPool);
   if (noEmbedFill.length > 0) noEmbedPool = [...noEmbedPool, ...noEmbedFill];
   trace?.observe('return_pool', noEmbedPool);
   const noEmbedSliced = noEmbedPool.slice(offset, offset + limit);
@@ -420,6 +425,8 @@ export async function searchVectorFallback(
     if (temporalList.length > 0) fallbackLists.push({ list: temporalList, k: fk, arm: 'temporal_date' });
     fallbackResults = rrfFusionWeighted(fallbackLists, ctBoost, opts?.explain === true || trace !== undefined);
   }
+  const identity = readIdentityLookups(req, exactLookupOpts); // #12456: beside the post-fusion stages, not after them
+  identity.catch(() => {});
   if (fallbackResults.length > 0) {
     const generatedRead = readGeneratedPages(engine, fallbackResults);
     await runPostFusionStages(engine, fallbackResults, postFusionOpts, req.degraded);
@@ -428,13 +435,13 @@ export async function searchVectorFallback(
     fallbackResults = await applyFeedbackStage(engine, fallbackResults, { reranked: false, ...(req.searchOpts.beforeDate ? { beforeDate: req.searchOpts.beforeDate } : {}) });
   }
   trace?.observe('fused', fallbackResults);
-  const aliasLookup = await lookupAliasHop(engine, query, aliasHopOpts);
+  const { alias: aliasLookup, exactHits } = await identity;
   recordFullQueryAliasHits(req, aliasLookup);
   const kwDeduped = prioritize(req, await collapsePool(req, dedupResults(fallbackResults, { regions: await segmentRegions(engine, fallbackResults), collapseTemplateEchoes: resolvedMode.supersession_promote })));
   trace?.observe('deduped', kwDeduped);
   const kwPreExact = filterExcludedRows(await applyAliasHopLookup(engine, kwDeduped, aliasLookup, aliasHopOptsWithHygiene(req)), req.operators);
   // #1663 — structural exact-lookup tier (slug / exact-title identity).
-  const kwHopped = prioritizePostCollapse(req, await collapsePool(req, filterExcludedRows(await applyExactLookupTier(engine, kwPreExact, query, exactLookupOpts), req.operators)));
+  const kwHopped = prioritizePostCollapse(req, await collapsePool(req, filterExcludedRows(applyExactLookupHits(kwPreExact, exactHits), req.operators)));
   stampEvidence(kwHopped, { cosineFloor: resolvedMode.evidence_cosine_floor, vectorRan: false });
   // System One S3 evidence gate (no-op when the slot is off), at the fused path's position.
   const kwGated = await applyEvidenceGate(req.decide, query, kwHopped);

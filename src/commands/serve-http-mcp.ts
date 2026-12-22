@@ -38,6 +38,7 @@ import { resolveStrictParamsMode } from '../mcp/validate-params.ts';
 import { GBRAIN_CLIENT_HEADER, isGbrainThinClient, isLegacyBridgeCatalogClient, resolveResultRowsMode, resultRowsForRequest, type ResultRowsMode } from '../mcp/result-rows.ts';
 import { buildVisibleToolDefs } from '../mcp/tool-defs.ts';
 import { withEngineScope } from '../core/engine-scope.ts';
+import { warmRequestSourceRows } from '../core/source-resolver.ts';
 import {
   filterOpsForSurface,
   grantedCompatOpsForAuth,
@@ -63,7 +64,7 @@ const actorResourceRefusal = () => new McpError(ErrorCode.InvalidRequest,
 import { serializeError } from '../core/errors.ts';
 import { VERSION } from '../version.ts';
 import { safeHexEqual } from '../core/timing-safe.ts';
-import { executeRawJsonb } from '../core/sql-query.ts';
+import { writeRequestLog } from '../mcp/request-log.ts';
 import { withRequestConfigSnapshot } from '../core/config-snapshot.ts';
 import { withBearerScopeHint } from './serve-http-oauth.ts';
 import { mcpForegroundMiddleware } from '../core/foreground-activity.ts';
@@ -215,6 +216,8 @@ export function mountMcp(app: Express, ctx: ServeHttpContext): void {
     // SELECT). No per-request DB roundtrip needed. Falls back to clientId
     // for legacy tokens or when the JOIN row's client_name is NULL.
     const agentName = authInfo.clientName ?? authInfo.clientId;
+    // #12456: a no-grant caller's read scope needs the source rows; read them beside the config snapshot, not after it.
+    if (authInfo.hasSourceGrant === false) warmRequestSourceRows(engine);
 
     // WP4 (D2): per-request effective surface + fail-closed allow-set,
     // recomputed per request (amendment 20) so rescopes/request_tools
@@ -446,15 +449,13 @@ async function listMcpTools(ctx: ServeHttpContext, state: McpRequestState) {
   // params carry the listed-tool count so per-token-class list sizes are
   // queryable (`params->>'tool_count'`) without new telemetry plumbing.
   const latency = Date.now() - startTime;
-  try {
-    await executeRawJsonb(
-      engine,
-      `INSERT INTO mcp_request_log (token_name, agent_name, operation, latency_ms, status, params)
-       VALUES ($1, $2, $3, $4, $5, $6::jsonb)`,
-      [authInfo.clientId, agentName, 'tools/list', latency, 'success'],
-      [{ tool_count: tools.length }],
-    );
-  } catch { /* best effort */ }
+  await writeRequestLog(
+    engine,
+    `INSERT INTO mcp_request_log (token_name, agent_name, operation, latency_ms, status, params)
+     VALUES ($1, $2, $3, $4, $5, $6::jsonb)`,
+    [authInfo.clientId, agentName, 'tools/list', latency, 'success'],
+    [{ tool_count: tools.length }],
+  );
   broadcastEvent({
     agent: agentName,
     operation: 'tools/list',
@@ -639,15 +640,13 @@ async function callMcpTool(ctx: ServeHttpContext, state: McpRequestState, reques
     // real object, not a JSON-encoded string.
     const latency = Date.now() - startTime;
     const errorPayload = serializeError(e);
-    try {
-      await executeRawJsonb(
-        engine,
-        `INSERT INTO mcp_request_log (token_name, agent_name, operation, latency_ms, status, error_message, params)
-         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)`,
-        [authInfo.clientId, agentName, name, latency, 'error', errorPayload.message],
-        [logParamsObj],
-      );
-    } catch { /* best effort */ }
+    await writeRequestLog(
+      engine,
+      `INSERT INTO mcp_request_log (token_name, agent_name, operation, latency_ms, status, error_message, params)
+       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)`,
+      [authInfo.clientId, agentName, name, latency, 'error', errorPayload.message],
+      [logParamsObj],
+    );
     broadcastEvent({
       agent: agentName,
       operation: name,
@@ -672,15 +671,13 @@ async function rejectUnknownMcpOperation(ctx: ServeHttpContext, state: McpReques
   // misbehaving agents need to see the full attempt log, not just
   // valid-op success/error.
   const latency = Date.now() - startTime;
-  try {
-    await executeRawJsonb(
-      engine,
-      `INSERT INTO mcp_request_log (token_name, agent_name, operation, latency_ms, status, error_message, params)
-       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)`,
-      [authInfo.clientId, agentName, name, latency, 'error', `unknown_operation: ${name}`],
-      [null],
-    );
-  } catch { /* best effort */ }
+  await writeRequestLog(
+    engine,
+    `INSERT INTO mcp_request_log (token_name, agent_name, operation, latency_ms, status, error_message, params)
+     VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)`,
+    [authInfo.clientId, agentName, name, latency, 'error', `unknown_operation: ${name}`],
+    [null],
+  );
   broadcastEvent({
     agent: agentName,
     operation: name,
@@ -715,15 +712,13 @@ async function rejectInsufficientMcpScope(
   // list, or list/call drifted). status='denied_after_list' makes the
   // honest-catalog metric a one-line count that trends to zero.
   const latency = Date.now() - startTime;
-  try {
-    await executeRawJsonb(
-      engine,
-      `INSERT INTO mcp_request_log (token_name, agent_name, operation, latency_ms, status, error_message, params)
-       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)`,
-      [authInfo.clientId, agentName, name, latency, 'denied_after_list', `insufficient_scope: requires '${requiredScope}'`],
-      [null],
-    );
-  } catch { /* best effort */ }
+  await writeRequestLog(
+    engine,
+    `INSERT INTO mcp_request_log (token_name, agent_name, operation, latency_ms, status, error_message, params)
+     VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)`,
+    [authInfo.clientId, agentName, name, latency, 'denied_after_list', `insufficient_scope: requires '${requiredScope}'`],
+    [null],
+  );
   broadcastEvent({
     agent: agentName,
     operation: name,
@@ -771,15 +766,13 @@ async function recordMcpToolResult(
     const errStatus = requestLogStatusForResult(toolResult);
     // #5249: the opaque request id lets admin stats count pending writes that later fail.
     const pending = errStatus === 'accepted_pending' ? acceptedPendingReceipt(toolResult) : null;
-    try {
-      await executeRawJsonb(
-        engine,
-        `INSERT INTO mcp_request_log (token_name, agent_name, operation, latency_ms, status, error_message, params)
-         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)`,
-        [authInfo.clientId, agentName, name, latency, errStatus, errMsg],
-        [pending ? { ...(logParamsObj && typeof logParamsObj === 'object' ? logParamsObj : {}), write_request_id: pending.request_id } : logParamsObj],
-      );
-    } catch { /* best effort */ }
+    await writeRequestLog(
+      engine,
+      `INSERT INTO mcp_request_log (token_name, agent_name, operation, latency_ms, status, error_message, params)
+       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)`,
+      [authInfo.clientId, agentName, name, latency, errStatus, errMsg],
+      [pending ? { ...(logParamsObj && typeof logParamsObj === 'object' ? logParamsObj : {}), write_request_id: pending.request_id } : logParamsObj],
+    );
     broadcastEvent({
       agent: agentName,
       operation: name,
@@ -798,15 +791,13 @@ async function recordMcpToolResult(
   // the reject-flip decision is evidence-based (count per client via the
   // status column). Warn CONTENTS (the raw unknown keys) are never logged.
   const successStatus = requestLogStatusForResult(toolResult);
-  try {
-    await executeRawJsonb(
-      engine,
-      `INSERT INTO mcp_request_log (token_name, agent_name, operation, latency_ms, status, params)
-       VALUES ($1, $2, $3, $4, $5, $6::jsonb)`,
-      [authInfo.clientId, agentName, name, latency, successStatus],
-      [successStatus === 'accepted_pending' ? { ...(logParamsObj && typeof logParamsObj === 'object' ? logParamsObj : {}), write_request_id: acceptedPendingReceipt(toolResult)?.request_id } : logParamsObj],
-    );
-  } catch { /* best effort */ }
+  await writeRequestLog(
+    engine,
+    `INSERT INTO mcp_request_log (token_name, agent_name, operation, latency_ms, status, params)
+     VALUES ($1, $2, $3, $4, $5, $6::jsonb)`,
+    [authInfo.clientId, agentName, name, latency, successStatus],
+    [successStatus === 'accepted_pending' ? { ...(logParamsObj && typeof logParamsObj === 'object' ? logParamsObj : {}), write_request_id: acceptedPendingReceipt(toolResult)?.request_id } : logParamsObj],
+  );
   broadcastEvent({
     agent: agentName,
     operation: name,
