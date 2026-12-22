@@ -15,7 +15,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
-import type { AuthInfo } from '../src/core/ops/contract.ts';
+import type { AuthInfo, OperationError } from '../src/core/ops/contract.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
@@ -26,7 +26,7 @@ import { setOwner } from '../src/core/access/owner.ts';
 import { bindCredential } from '../src/core/access/members.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
 import { quarantineRestoredExecution } from '../src/core/backup/quarantine.ts';
-import { planRestoredSources, settingsKeptOnRestore } from '../src/core/backup/restored-sources.ts';
+import { checkRestoredSources, planRestoredSources, settingsKeptOnRestore } from '../src/core/backup/restored-sources.ts';
 import { createBackup, restoreBackup } from '../src/core/backup/rust-snapshot.ts';
 import { loadRustAddon } from '../src/core/rust-engine/addon-loader.ts';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
@@ -53,9 +53,9 @@ let temporary: string;
 beforeAll(() => { temporary = mkdtempSync(join(tmpdir(), 'gbrain-restored-sources-')); });
 afterAll(() => { rmSync(temporary, { recursive: true, force: true }); });
 
-async function cli(home: string, args: string[]): Promise<{ code: number; out: string }> {
+async function cli(home: string, args: string[], extra: Record<string, string> = {}): Promise<{ code: number; out: string }> {
   const { DATABASE_URL: _d, GBRAIN_DATABASE_URL: _g, ...env } = process.env;
-  const child = Bun.spawn([process.execPath, '--no-env-file', join(REPO, 'src', 'cli.ts'), ...args], { cwd: home, env: { ...env, GBRAIN_HOME: home }, stdout: 'pipe', stderr: 'pipe' });
+  const child = Bun.spawn([process.execPath, '--no-env-file', join(REPO, 'src', 'cli.ts'), ...args], { cwd: home, env: { ...env, GBRAIN_HOME: home, ...extra }, stdout: 'pipe', stderr: 'pipe' });
   const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
   if (code !== 0 && !out) throw new Error(`gbrain ${args.join(' ')} exited ${code}: ${err}`);
   return { code, out };
@@ -120,7 +120,10 @@ const digest = async (engine: BrainEngine): Promise<unknown> => engine.executeRa
   (SELECT md5(string_agg(d::text, '|' ORDER BY d.derived_table, d.derived_id, d.input_id)) FROM derivation_inputs d) AS derivations`);
 
 /** What v0.60.738.0 to v0.60.881.0 left behind: the detached config without the two settings. */
-const dropSettings = (engine: BrainEngine) => engine.executeRaw(`UPDATE sources SET config = config - 'owner_only' - 'extract_atoms' WHERE config ? 'restore_detached'`);
+const dropSettings = async (engine: BrainEngine) => {
+  await engine.executeRaw(`UPDATE sources SET config = config - 'owner_only' - 'extract_atoms' WHERE config ? 'restore_detached'`);
+  await engine.executeRaw(`UPDATE config SET value = (value::jsonb - 'settings_kept')::text WHERE key LIKE 'restore.%.detached_execution'`);
+};
 
 describe('a restore through the CLI keeps the settings of a detached source', () => {
   test('another member still reads none of the owner-only pages, the owner reads all, and every connector stays off', async () => {
@@ -159,7 +162,7 @@ for (const kind of testBackends()) {
       __resetPrivateVisibilityCacheForTests();
       try { return await fn(engine); } finally { await engine.disconnect(); }
     }
-    async function brain(backend: TestBackend, name: string): Promise<void> {
+    async function brain(backend: TestBackend, name: string, dropped = true): Promise<void> {
       await close();
       close = async () => {};
       home = join(temporary, `${backend}-${name}`);
@@ -172,7 +175,7 @@ for (const kind of testBackends()) {
       await withBrain(async engine => {
         await seed(engine);
         await restoreAs(engine, 'restore-1');
-        await dropSettings(engine);
+        if (dropped) await dropSettings(engine);
       });
     }
     async function restoreAs(engine: BrainEngine, restoreId: string): Promise<void> {
@@ -245,6 +248,59 @@ for (const kind of testBackends()) {
       expect((await run('check-restored')).untraced_rows).toBe(0);
     }, 240_000);
 
+    test('a page deleted after the restore and a repair without --include-untraced: the check still counts the rows, warns and names the next step', async () => {
+      await brain(kind, 'deleted-two-step');
+      await withBrain(engine => engine.executeRaw(`DELETE FROM pages WHERE slug = 'notes/src-imessage'`));
+      expect((await run('repair-restored', '--apply')).repaired).toHaveLength(4);
+      expect(await run('check-restored')).toMatchObject({ needs_repair: false, untraced_rows: 1, notice: expect.stringContaining('checked independently'), next: ['gbrain', 'sources', 'repair-restored', '--include-untraced'] });
+      expect((await run('repair-restored', '--include-untraced')).next).toEqual(['gbrain', 'sources', 'repair-restored', '--apply', '--include-untraced']);
+      expect(await run('repair-restored', '--include-untraced', '--apply')).toMatchObject({ marked_rows: 1, repaired: [] });
+      expect((await withBrain(readers))[MEMBER]).toEqual([OPEN]);
+      const settled = await run('check-restored');
+      expect(settled).toMatchObject({ needs_repair: false, untraced_rows: 0, next: null });
+      expect(settled.notice).toBeUndefined();
+    }, 240_000);
+
+    test('the repair re-creates a missing delete trigger; after a restore that kept the settings no row is suspect', async () => {
+      await brain(kind, 'triggers');
+      const missing = () => withBrain(async engine => (await engine.ownerOnlyMarkTriggers()).missing.length);
+      await withBrain(async engine => {
+        const [{ tgname }] = await engine.executeRaw<{ tgname: string }>(`SELECT tgname FROM pg_trigger WHERE tgrelid = 'pages'::regclass AND NOT tgisinternal AND tgfoid IN (SELECT oid FROM pg_proc WHERE proname LIKE 'gbrain_owner_only%')`);
+        await engine.executeRaw(`DROP TRIGGER ${tgname} ON pages`);
+      });
+      expect(await missing()).toBe(1);
+      await run('repair-restored', '--apply');
+      expect(await missing()).toBe(0);
+
+      await brain(kind, 'kept', false);
+      await withBrain(async engine => {
+        await engine.executeRaw(`INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id) SELECT 'pages', id::text, 'pages', '999999', source_id FROM pages WHERE slug = 'notes/${OPEN}'`);
+      });
+      expect(await run('check-restored')).toMatchObject({ needs_repair: false, untraced_rows: 0, next: null });
+    }, 240_000);
+
+    test.skipIf(kind !== 'postgres')('a database role that row-level security hides rows from is refused, and nothing changes', async () => {
+      await brain(kind, 'rls');
+      const role = `gbrain_restored_${crypto.randomUUID().slice(0, 8)}`;
+      await withBrain(async engine => {
+        await engine.executeRaw(`CREATE ROLE ${role} LOGIN PASSWORD 'example' NOSUPERUSER NOBYPASSRLS`);
+        try {
+          await engine.executeRaw(`GRANT USAGE ON SCHEMA public TO ${role}`);
+          await engine.executeRaw(`GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ${role}`);
+          const before = await digest(engine);
+          const limited = await engine.transaction(async tx => {
+            await tx.executeRaw(`SET LOCAL ROLE ${role}`);
+            return checkRestoredSources(tx).then(() => 'reported', e => `${(e as OperationError).code}: ${(e as OperationError).message}`);
+          });
+          expect(limited).toMatch(/^writer_coordinator_required: .*\bconfig, .*\bsources, /);
+          expect(await digest(engine)).toEqual(before);
+        } finally {
+          await engine.executeRaw(`DROP OWNED BY ${role}`);
+          await engine.executeRaw(`DROP ROLE ${role}`);
+        }
+      });
+    }, 240_000);
+
     test('a second restore of an affected brain still leads back to the first one\'s settings; a broken record is reported', async () => {
       await brain(kind, 'twice');
       await withBrain(async engine => {
@@ -283,4 +339,19 @@ test.skipIf(!HAVE_ADDON)('a Rust brain: the restore keeps the same settings on a
     expect(settingsKeptOnRestore(state.ext!.config)).toEqual({});
   } finally { await store.close(); }
   expect(JSON.parse(readFileSync(join(into, 'restore-receipt.json'), 'utf8')).state).toBe('ready');
+}, 120_000);
+
+test.skipIf(!HAVE_ADDON)('a Rust brain restored without the settings: the check finds it through the CLI, the repair puts them back, --include-untraced is refused', async () => {
+  const addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
+  const root = join(temporary, 'rust-affected');
+  makeHome(root);
+  await seedBrain(addon, root, async b => {
+    await b.setConfig('restore.restore-1.detached_execution', JSON.stringify({ sources: Object.entries(GUARDED).map(([id, { config }]) => ({ id, config })) }));
+    for (const id of Object.keys(GUARDED)) await b.upsertSource({ id, name: id, local_path: null, config: { federated: true, syncEnabled: false, restore_detached: 'restore-1' } });
+  });
+  const run = async (...args: string[]) => JSON.parse((await cli(root, ['sources', ...args, '--json'], { GBRAIN_RUST_ENGINE_ADDON: BUILT })).out);
+  expect(await run('check-restored')).toMatchObject({ restored: true, needs_repair: true, pages_affected: null, untraced_rows: null, next: ['gbrain', 'sources', 'repair-restored'] });
+  expect(JSON.stringify(await run('repair-restored', '--include-untraced', '--apply'))).toContain('not available on the Rust engine');
+  expect((await run('repair-restored', '--apply')).repaired).toHaveLength(4);
+  expect(await run('check-restored')).toMatchObject({ needs_repair: false, next: null });
 }, 120_000);

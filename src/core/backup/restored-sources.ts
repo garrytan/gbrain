@@ -14,9 +14,10 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { isOwnerOnlySourceConfig, OWNER_ONLY_FLAG } from '../access/owner-only.ts';
-import { OWNER_ONLY_MARKS_SINCE } from '../access/owner-only-marks.ts';
+import { ensureOwnerOnlyMarkTriggersAtRun, OWNER_ONLY_MARKS_SINCE } from '../access/owner-only-marks.ts';
 import { extractAtomsOffConfig } from '../cycle/source-atom-policy.ts';
-import { countUntracedDerivedRows, derivedFromRestoredSources, lockRestoredSource, markUntracedDerivedRows, restoredSourceRows } from '../engine-sql/restored-sources.ts';
+import { countUntracedDerivedRows, derivedFromRestoredSources, lockRestoredSource, markUntracedDerivedRows, restoredSourceRows, rowSecurityLimitedTables } from '../engine-sql/restored-sources.ts';
+import { opError } from '../ops/contract.ts';
 import { parseSourceConfig } from '../sources-load.ts';
 
 type SourceConfig = Record<string, unknown>;
@@ -50,12 +51,16 @@ export interface RestoredSourcesPlan {
   /** Detached sources whose restore record is gone, so their earlier settings are unknown. */
   no_record: string[];
   sources: RestoredSourceFinding[];
+  /** An owner-only row may have been deleted while its source lacked the setting, which leaves no mark; true too when a record cannot tell. */
+  origin_may_be_gone: boolean;
 }
 
 const RECORD_KEY = /^restore\.(.+)\.detached_execution$/;
 
 export async function planRestoredSources(engine: Pick<BrainEngine, 'listConfigKeys' | 'getConfig' | 'listAllSources'>): Promise<RestoredSourcesPlan> {
   const records = new Map<string, Map<string, SourceConfig>>();
+  /** Restores by a release that dropped the settings. */
+  const dropping = new Set<string>();
   const unreadable: string[] = [];
   let restores = 0;
   for (const key of await engine.listConfigKeys('restore.')) {
@@ -63,43 +68,50 @@ export async function planRestoredSources(engine: Pick<BrainEngine, 'listConfigK
     if (!id) continue;
     restores++;
     try {
-      const { sources } = JSON.parse((await engine.getConfig(key))!) as { sources: Array<{ id: string; config: unknown }> };
+      const { sources, settings_kept: kept } = JSON.parse((await engine.getConfig(key))!) as { sources: Array<{ id: string; config: unknown }>; settings_kept?: boolean };
       records.set(id, new Map(sources.map(s => [s.id, parseSourceConfig(s.config)])));
+      if (kept !== true) dropping.add(id);
     } catch { unreadable.push(key); }
   }
   const current = new Map((await engine.listAllSources({ includeArchived: true })).map(s => [s.id, s.config as SourceConfig]));
 
   /** What the source had before the restores its config links to. A restore of a restored brain links to the earlier one. */
-  const before = (id: string, config: SourceConfig): { had: SourceConfig; recorded: boolean } => {
+  const before = (id: string, config: SourceConfig): { had: SourceConfig; recorded: boolean; dropped: boolean } => {
     const had: SourceConfig = {}, decided = new Set<string>(), seen = new Set<string>();
-    let recorded = true;
+    let recorded = true, dropped = false;
     for (let at = config; typeof at.restore_detached === 'string' && !seen.has(at.restore_detached);) {
       seen.add(at.restore_detached);
       const earlier = records.get(at.restore_detached)?.get(id);
       if (!earlier) { recorded = false; break; }
       const kept = settingsKeptOnRestore(earlier);
+      dropped ||= dropping.has(at.restore_detached) && OWNER_ONLY_FLAG in kept;
       for (const [key, value] of Object.entries(kept)) if (!decided.has(key)) had[key] = value;
       for (const key of [OWNER_ONLY_FLAG, 'extract_atoms']) if (key in earlier || key in kept) decided.add(key);
       at = earlier;
     }
-    return { had, recorded };
+    return { had, recorded, dropped };
   };
 
   const sources: RestoredSourceFinding[] = [], noRecord: string[] = [];
+  let originMayBeGone = unreadable.length > 0;
   for (const [id, config] of current) {
     if (typeof config.restore_detached !== 'string') continue;
-    const { had, recorded } = before(id, config);
+    const { had, recorded, dropped } = before(id, config);
     if (!recorded) noRecord.push(id);
     if (!Object.keys(had).length) continue;
     const now = settingsKeptOnRestore(config);
     const missing = Object.fromEntries(Object.entries(had).filter(([key]) => !(key in now) && !(key in config)));
+    // Set to false since: the owner opened the source, so what came from it is open too.
+    originMayBeGone ||= dropped && !(OWNER_ONLY_FLAG in config && !(OWNER_ONLY_FLAG in now));
     const changed = Object.keys(had).some(key => !(key in now) && key in config);
     sources.push({ source_id: id, status: Object.keys(missing).length ? 'needs_repair' : changed ? 'changed_since' : 'ok', had, missing, not_in_force: Object.keys(had).filter(key => !(key in now)) });
   }
   const replaced = new Map<string, SourceConfig>();
-  for (const record of records.values()) for (const [id, config] of record) {
+  for (const [restoreId, record] of records) for (const [id, config] of record) {
     const had = settingsKeptOnRestore(config);
-    if (Object.keys(had).length && typeof current.get(id)?.restore_detached !== 'string') replaced.set(id, { ...replaced.get(id), ...had });
+    if (!Object.keys(had).length || typeof current.get(id)?.restore_detached === 'string') continue;
+    replaced.set(id, { ...replaced.get(id), ...had });
+    originMayBeGone ||= dropping.has(restoreId) && OWNER_ONLY_FLAG in had;
   }
   for (const [id, had] of replaced) {
     const config = current.get(id);
@@ -107,10 +119,10 @@ export async function planRestoredSources(engine: Pick<BrainEngine, 'listConfigK
     sources.push({ source_id: id, status: 'replaced', had, missing: {}, not_in_force: Object.keys(had).filter(key => !(key in now)) });
   }
   sources.sort((a, b) => a.source_id < b.source_id ? -1 : 1);
-  return { restores, unreadable_records: unreadable.sort(), no_record: noRecord.sort(), sources };
+  return { restores, unreadable_records: unreadable.sort(), no_record: noRecord.sort(), sources, origin_may_be_gone: originMayBeGone || noRecord.length > 0 };
 }
 
-export interface RestoredSourcesReport extends Omit<RestoredSourcesPlan, 'sources'> {
+export interface RestoredSourcesReport extends Omit<RestoredSourcesPlan, 'sources' | 'origin_may_be_gone'> {
   restored: boolean;
   needs_repair: boolean;
   sources: Array<RestoredSourceFinding & { pages: number | null; facts: number | null }>;
@@ -123,11 +135,30 @@ export interface RestoredSourcesReport extends Omit<RestoredSourcesPlan, 'source
 }
 
 export const lostOwnerOnly = (source: RestoredSourceFinding): boolean => OWNER_ONLY_FLAG in source.missing;
-const originMayBeGone = (plan: RestoredSourcesPlan): boolean => plan.sources.some(s => lostOwnerOnly(s) || (s.status === 'replaced' && OWNER_ONLY_FLAG in s.had));
+
+/** Refused before anything is read: a row the running role cannot see would be reported as "never restored", or its live children as orphans. */
+async function assertAllRowsReadable(engine: BrainEngine): Promise<void> {
+  if (engine.kind === 'rust') return;
+  const tables = await rowSecurityLimitedTables(engine);
+  if (!tables.length) return;
+  const run = `Run it as the owner of ${tables.join(', ')} (with FORCE ROW LEVEL SECURITY off) or as a role with BYPASSRLS.`;
+  throw opError('writer_coordinator_required', `Restored sources were not checked: row-level security applies to ${tables.join(', ')} for this database role, so rows may be hidden from it; nothing was written.`, run, {
+    docs: 'docs/guides/repair.md#restored-source-settings',
+    fix: { consent: [], actor: 'user', why: 'Row-level security can hide rows from the running role, so the result could wrongly say that nothing needs a repair.', user_message: run, requires_exclusive: false },
+  });
+}
+
+/** Marks need the owner_only_marks table and SQL: refused by name, before anything is changed. */
+export async function assertUntracedSupported(engine: BrainEngine): Promise<void> {
+  if (engine.kind === 'rust') throw opError('invalid_params', '--include-untraced is not available on the Rust engine; nothing was changed.', 'Run gbrain sources repair-restored without --include-untraced.');
+  if (!await hasMarks(engine)) throw opError('invalid_params', `--include-untraced needs database schema v${OWNER_ONLY_MARKS_SINCE} or later; nothing was changed.`, 'Run gbrain apply-migrations --yes, then try again.');
+}
+const hasMarks = async (engine: BrainEngine): Promise<boolean> => Number(await engine.getConfig('version')) >= OWNER_ONLY_MARKS_SINCE;
 
 /** Read-only: which restored sources lost a setting, and how many rows that touches. */
 export async function checkRestoredSources(engine: BrainEngine): Promise<RestoredSourcesReport> {
-  const plan = await planRestoredSources(engine);
+  await assertAllRowsReadable(engine);
+  const { origin_may_be_gone: originMayBeGone, ...plan } = await planRestoredSources(engine);
   const lost = plan.sources.filter(lostOwnerOnly).map(s => s.source_id);
   const counts = engine.kind !== 'rust';
   const rows = new Map(counts && plan.sources.length ? (await restoredSourceRows(engine, plan.sources.map(s => s.source_id))).map(r => [r.source_id, r]) : []);
@@ -140,7 +171,7 @@ export async function checkRestoredSources(engine: BrainEngine): Promise<Restore
     pages_affected: derived && lost.reduce((n, id) => n + Number(rows.get(id)?.pages ?? 0), derived.pages),
     derived_pages: derived && derived.pages,
     derived_facts: derived && derived.facts,
-    untraced_rows: !counts ? null : !originMayBeGone(plan) ? 0 : Number(await engine.getConfig('version')) >= OWNER_ONLY_MARKS_SINCE ? await countUntracedDerivedRows(engine) : null,
+    untraced_rows: !counts ? null : !originMayBeGone ? 0 : await hasMarks(engine) ? await countUntracedDerivedRows(engine) : null,
   };
 }
 
@@ -148,7 +179,9 @@ export interface RestoredSourcesRepair { repaired: Array<{ source_id: string; se
 
 /** Puts back what the check names, for `only` or for every source that needs it. Each source is read again under its row lock. */
 export async function repairRestoredSources(engine: BrainEngine, opts: { only?: readonly string[]; includeUntraced?: boolean }): Promise<RestoredSourcesRepair> {
-  return engine.transaction(async tx => {
+  if (opts.includeUntraced) await assertUntracedSupported(engine);
+  const result = await engine.transaction(async tx => {
+    await assertAllRowsReadable(tx);
     const wanted = (plan: RestoredSourcesPlan) => plan.sources.filter(s => s.status === 'needs_repair' && (!opts.only?.length || opts.only.includes(s.source_id)));
     if (engine.kind !== 'rust') for (const { source_id } of wanted(await planRestoredSources(tx))) await lockRestoredSource(tx, source_id);
     const plan = await planRestoredSources(tx);
@@ -157,6 +190,9 @@ export async function repairRestoredSources(engine: BrainEngine, opts: { only?: 
       if (!await tx.updateSourceConfig(source_id, missing)) throw new Error(`source ${source_id} went away during the repair; nothing was changed`);
       repaired.push({ source_id, set: missing });
     }
-    return { repaired, marked_rows: opts.includeUntraced && originMayBeGone(plan) ? await markUntracedDerivedRows(tx) : 0 };
+    return { repaired, marked_rows: opts.includeUntraced && plan.origin_may_be_gone ? await markUntracedDerivedRows(tx) : 0 };
   });
+  // The brain holds an owner-only source again: a delete trigger missing until now would let a later delete leave no mark.
+  if (engine.kind !== 'rust' && (result.marked_rows || result.repaired.some(r => OWNER_ONLY_FLAG in r.set))) await ensureOwnerOnlyMarkTriggersAtRun(engine, true);
+  return result;
 }

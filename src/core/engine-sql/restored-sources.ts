@@ -8,6 +8,12 @@ type Exec = Pick<BrainEngine, 'executeRaw'>;
 
 export interface RestoredSourceRows { source_id: string; pages: number; facts: number }
 
+/** The tables of the check and the repair that row-level security applies to for the running role: a read of one can come back short. */
+export async function rowSecurityLimitedTables(exec: Exec): Promise<string[]> {
+  return (await exec.executeRaw<{ t: string }>(`SELECT t FROM unnest(ARRAY['config', 'sources', 'pages', 'facts', 'takes', 'timeline_entries', 'links', 'derivation_inputs', 'owner_only_marks']) AS t
+     WHERE to_regclass(t) IS NOT NULL AND pg_catalog.row_security_active(to_regclass(t)::oid) ORDER BY t`)).map(row => row.t);
+}
+
 /** Live pages and facts held in each of these sources. */
 export async function restoredSourceRows(exec: Exec, sourceIds: readonly string[]): Promise<RestoredSourceRows[]> {
   return exec.executeRaw<RestoredSourceRows>(
