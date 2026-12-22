@@ -6,7 +6,7 @@
  */
 import { isEmbeddedEngine } from './embedded-engine.ts';
 import type { BrainEngine } from './engine.ts';
-import { readPageSearchVectorFunctionSource } from './engine-sql/search-vector.ts';
+import { readPageSearchVectorFunctionSource } from './engine-sql/search-vector-stamp.ts';
 import { setBrainFtsLanguage } from './fts-language.ts';
 import { isSqlEngineKind } from './sql-engine-kind.ts';
 

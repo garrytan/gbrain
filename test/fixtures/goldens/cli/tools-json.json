@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 362914,
-    "stdoutSha256": "37043a66ba740d902ce64e19baec019f27f7b5f9cf3dc2f0749965dad3144549",
+    "stdoutBytes": 362862,
+    "stdoutSha256": "f56fcc1c9a899706859fab41da9f36089ca2339cacc3b81c63eb8bfcf7794168",
     "toolNames": [
       "remember",
       "entity",
@@ -853,7 +853,7 @@
         "scope": "write"
       },
       {
-        "description": "List pages by type, slug_prefix, frontmatter where; what did I touch this week: sort=updated_desc. Default 50; truncated: continue with offset, or walk all with sort=updated_asc and updated_after + updated_after_slug + updated_after_source_id from the last row.",
+        "description": "List pages by type, slug_prefix, frontmatter where; what did I touch this week: sort=updated_desc. Default 50; truncated: use offset, or sort=updated_asc + updated_after + updated_after_slug from the last row.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,

@@ -627,7 +627,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "name": "list_pages",
     "idempotent": true,
     "outputRedaction": "retrieval",
-    "description": "List pages by type, slug_prefix, frontmatter where; what did I touch this week: sort=updated_desc. Default 50; truncated: continue with offset, or walk all with sort=updated_asc and updated_after + updated_after_slug + updated_after_source_id from the last row.",
+    "description": "List pages by type, slug_prefix, frontmatter where; what did I touch this week: sort=updated_desc. Default 50; truncated: use offset, or sort=updated_asc + updated_after + updated_after_slug from the last row.",
     "params": {
       "type": {
         "type": "string",
