@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { runFiles } from '../src/commands/files.ts';
 import { performSync } from '../src/commands/sync.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -41,10 +41,13 @@ for (const kind of testBackends()) describe(`files redirect leaves Markdown note
     const sync = () => withEnv(env, () => performSync(engine, { repoPath: repo, sourceId: 'files-mdx', noPull: true, noEmbed: true, noExtract: true, concurrency: 1 }));
     await sync();
     await engine.executeRaw("INSERT INTO takes(page_id,row_num,claim,kind,holder,weight) SELECT id,1,'database only','take','brain',0.5 FROM pages WHERE source_id='files-mdx' AND slug='notes/guide'");
-    const log = spyOn(console, 'log').mockImplementation(() => {});
+    const said: string[] = [];
+    const log = spyOn(console, 'log').mockImplementation((...line) => { said.push(line.join(' ')); });
     try {
-      await withEnv(env, async () => { await runFiles(engine, ['mirror', repo]); await runFiles(engine, ['redirect', repo]); });
+      await withEnv(env, async () => { for (const command of ['status', 'mirror', 'redirect']) await runFiles(engine, [command, repo]); });
     } finally { log.mockRestore(); }
+    expect(said).toContain('  Local binary files: 1');
+    expect((readdirSync(store, { recursive: true }) as string[]).filter(path => /\.(mdx?|png)$/i.test(path)).map(path => basename(path))).toEqual(['photo.png']);
     expect(readdirSync(join(repo, 'notes')).sort()).toEqual(['UPPER.MD', 'guide.mdx', 'photo.png.redirect.yaml', 'plan.md']);
     commit();
     await sync();
