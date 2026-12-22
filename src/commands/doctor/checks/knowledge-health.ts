@@ -288,7 +288,7 @@ async function runFactsExtraction(ctx: DoctorContext): Promise<Check[]> {
       const reasons = new Set(rows.map(r => r.reason));
       const notes = [
         reasons.has(WRITE_PENDING_ACCEPTED) ? `${WRITE_PENDING_ACCEPTED} rows are accepted facts writes still committing when the job stopped waiting; they are not failures.` : '',
-        reasons.has(WRITE_DEFERRED_UNADMITTED) ? `${WRITE_DEFERRED_UNADMITTED} rows found the canonical writer busy before anything was admitted; the job retries.` : '',
+        reasons.has(WRITE_DEFERRED_UNADMITTED) ? `${WRITE_DEFERRED_UNADMITTED} rows found the canonical writer busy, or its checkout refreshing, before anything was admitted; the job retries.` : '',
       ].filter(Boolean).join(' ');
       check = {
         name: 'facts_extraction_health',
@@ -722,7 +722,7 @@ async function persistentWriterContention(engine: ReturnType<typeof connectedEng
 interface WriterContentionRow { source_id: string; n: number; oldest: string | Date }
 
 /**
- * GST-6991: live facts-absorb jobs still delayed on pre-extraction writer_lock_unavailable for >1h.
+ * GST-6991: live facts-absorb jobs still delayed before extraction for >1h, on a busy writer or a checkout refresh.
  * Keeps stale deferred waits visible even after ingest_log's 24h window ages out.
  */
 async function staleDeferredWriterJobs(engine: ReturnType<typeof connectedEngine>, sourceIds: string[] | null): Promise<WriterContentionRow[]> {
@@ -735,7 +735,7 @@ async function staleDeferredWriterJobs(engine: ReturnType<typeof connectedEngine
          FROM minion_jobs
         WHERE name = 'facts-absorb'
           AND status IN ('delayed', 'waiting', 'active')
-          AND error_text LIKE 'deferred (writer_lock_unavailable):%'
+          AND (error_text LIKE 'deferred (writer_lock_unavailable):%' OR error_text LIKE 'deferred (worktree_refreshing):%')
           AND created_at < now() - INTERVAL '1 hour'
           ${sourceIds !== null ? "AND COALESCE(data->>'sourceId', 'default') = ANY($1::text[])" : ''}
         GROUP BY COALESCE(data->>'sourceId', 'default')

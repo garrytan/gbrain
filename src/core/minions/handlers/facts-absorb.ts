@@ -99,6 +99,25 @@ function isBenignDeferralError(err: unknown): boolean {
   });
 }
 
+/** Nothing was sent or admitted: the job waits without using an attempt. The log row thins out as the wait goes on. */
+async function deferBeforeExtraction(engine: BrainEngine, job: MinionJobContext, slug: string, sourceId: string, err: OperationError): Promise<never> {
+  const started = attemptsStartedForJob(job) ?? (job.attempts_made + 1);
+  const priorDeferrals = Math.max(0, started - job.attempts_made - 1);
+  if (priorDeferrals === 0 || (priorDeferrals & (priorDeferrals - 1)) === 0) {
+    const { writeFactsAbsorbFailure } = await import('../../facts/absorb-log.ts');
+    await writeFactsAbsorbFailure(engine, slug, err, sourceId);
+  }
+  throw new JobDeferredError(err.code, err.message, writerBusyDeferDelayMs(priorDeferrals), { cause: err });
+}
+
+/** GST-6991: waits while a refresh holds the checkout; its answer would be refused at admission, after it was paid for. */
+async function deferWhileCheckoutRefreshes(engine: BrainEngine, job: MinionJobContext, slug: string, sourceId: string): Promise<void> {
+  if (job.signal?.aborted) return;
+  const { factsWriteRefreshRefusal } = await import('../../persistence/facts-maintenance.ts');
+  const refusal = await factsWriteRefreshRefusal(engine, sourceId);
+  if (refusal) await deferBeforeExtraction(engine, job, slug, sourceId, refusal);
+}
+
 async function handleFactsAbsorbRefusal(
   engine: BrainEngine,
   job: MinionJobContext,
@@ -109,14 +128,7 @@ async function handleFactsAbsorbRefusal(
   if (isBenignDeferralError(err) || job.signal?.aborted) throw err;
   const { writeFactsAbsorbFailure, writeRefusalCode, DETERMINISTIC_WRITE_REFUSALS } = await import('../../facts/absorb-log.ts');
   const { isPreExtractionWriterBusy } = await import('../../persistence/facts-maintenance.ts');
-  if (!job.signal?.aborted && isPreExtractionWriterBusy(err)) {
-    const started = attemptsStartedForJob(job) ?? (job.attempts_made + 1);
-    const priorDeferrals = Math.max(0, started - job.attempts_made - 1);
-    if (priorDeferrals === 0 || (priorDeferrals & (priorDeferrals - 1)) === 0) {
-      await writeFactsAbsorbFailure(engine, slug, err, sourceId);
-    }
-    throw new JobDeferredError('writer_lock_unavailable', err.message, writerBusyDeferDelayMs(priorDeferrals), { cause: err });
-  }
+  if (!job.signal?.aborted && isPreExtractionWriterBusy(err)) return deferBeforeExtraction(engine, job, slug, sourceId, err);
   await writeFactsAbsorbFailure(engine, slug, err, sourceId);
   const attr = err instanceof Error ? (err as unknown as Record<symbol, unknown>)[Symbol.for('gbrain.factsRefusalAttribution')] as {
     target_slug?: string;
@@ -445,6 +457,7 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
           policyHash,
           strictCoverage: attemptId !== null,
           onBeforeLlmDispatch: async () => {
+            await deferWhileCheckoutRefreshes(engine, job, slug, sourceId);
             if (attemptId) {
               const ok = llmDispatched
                 ? await renewFactsLease(engine, pageId, attemptId, DEFAULT_IN_FLIGHT_LEASE_MS, { readRevision, policyHash })

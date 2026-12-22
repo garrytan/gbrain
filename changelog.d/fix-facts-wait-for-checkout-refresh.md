@@ -1,0 +1,8 @@
+**A checkout refresh no longer uses up a fact job's attempts or its paid model calls.**
+
+### Fixed
+- On a brain with a managed checkout, a `facts-absorb` job that runs while `gbrain sources refresh` holds the checkout now waits before it calls the model, and extracts once the refresh ends. Before, each try paid for an extraction whose write was then refused, and the job died after five tries with no fact saved.
+- A refresh that starts during the model call still costs that attempt and one repeated call. The next try waits for the refresh to end, and the job still stops at its attempt limit.
+- `gbrain doctor` warns about fact jobs that have waited more than an hour on a checkout refresh, with the read-only `gbrain sources writer status` command as the fix, so a refresh that never ends stays visible.
+
+Jobs that already died this way are not retried automatically.

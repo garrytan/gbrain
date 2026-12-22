@@ -1,0 +1,377 @@
+/**
+ * GST-6991: a checkout refresh (`worktree_refreshing`) makes facts-absorb wait before its model call, as a busy writer does.
+ *   - while a refresh holds the checkout the job defers: no attempt used, no paid call, then one extraction once it ends
+ *   - a refresh that starts during the call costs that attempt and one repeated call; the next try waits for it to end
+ *   - a refresh that starts between two windows of a long page costs nothing: the window already extracted is not paid for again
+ *   - a refresh during every call still stops at max_attempts
+ *   - a refresh that never ends shows in doctor facts_extraction_health after an hour
+ *   - a refresh that admission would let the write past does not hold the job
+ */
+import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { type OperationContext } from '../src/core/ops/contract.ts';
+import { configureGateway, resetGateway, __setChatTransportForTests, __setEmbedTransportForTests, type ChatOpts, type ChatResult } from '../src/core/ai/gateway.ts';
+import { operationsByName } from '../src/core/operations.ts';
+import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { claimWorktree } from '../src/core/persistence/ownership.ts';
+import { localHostId, registerLocalWriter } from '../src/core/persistence/identity.ts';
+import { claimPersistenceEffect } from '../src/core/persistence/effect-journal.ts';
+import { dispatchFactsBackstopEffect } from '../src/core/persistence/effect-facts.ts';
+import { installFaultHook } from '../src/core/persistence/fault-points.ts';
+import { serializePageToMarkdown } from '../src/core/markdown.ts';
+import { MinionWorker } from '../src/core/minions/worker.ts';
+import { JobDeferredError } from '../src/core/minions/errors.ts';
+import type { MinionJobContext } from '../src/core/minions/types.ts';
+import { makeFactsAbsorbHandler } from '../src/core/minions/handlers/facts-absorb.ts';
+import { WRITE_DEFERRED_UNADMITTED } from '../src/core/facts/absorb-log.ts';
+import { __resetFactsDrainNoticesForTests, runFactsDrain } from '../src/core/facts/drain.ts';
+import { factsExtractionEntry } from '../src/commands/doctor/checks/knowledge-health.ts';
+import type { DoctorContext } from '../src/commands/doctor/context.ts';
+import type { Check } from '../src/commands/doctor.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+const usage = { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_creation_tokens: 0 };
+
+for (const backend of testBackends()) {
+  describe(`GST-6991 (${backend}): facts-absorb waits for a checkout refresh`, () => {
+    let engine: BrainEngine;
+    let closeEngine: () => Promise<void>;
+    let chatCalls = 0;
+    const EXTRACTED_CLAIM = 'Alice-example reviews quarterly roadmap memos.';
+
+    beforeAll(async () => {
+      if (backend === 'postgres') {
+        const pg = await isolatedPersistencePostgres(requirePostgresTestDatabase());
+        engine = pg.engine;
+        closeEngine = pg.close;
+      } else {
+        const pglite = new PGLiteEngine();
+        await pglite.connect({});
+        await pglite.initSchema();
+        engine = pglite;
+        closeEngine = () => pglite.disconnect();
+      }
+    }, 90_000);
+
+    afterEach(async () => {
+      installFaultHook(undefined);
+      __resetFactsDrainNoticesForTests();
+      await disposePersistenceConsumer(engine);
+    });
+
+    afterAll(async () => {
+      __setChatTransportForTests(null);
+      __setEmbedTransportForTests(null);
+      resetGateway();
+      installFaultHook(undefined);
+      __resetFactsDrainNoticesForTests();
+      await disposePersistenceConsumer(engine);
+      await closeEngine();
+    });
+
+    interface Fixture {
+      home: string;
+      root: string;
+      sourceId: string;
+      ctx: OperationContext;
+      job: { id: number; data: Record<string, unknown> };
+    }
+
+    async function withManagedFactsJob(name: string, run: (f: Fixture) => Promise<void>, body = 'Alice Example reviews quarterly roadmap memos and tracks engineering delivery milestones carefully. '.repeat(4)): Promise<void> {
+      const home = mkdtempSync(join(tmpdir(), `gbrain-6991r-${backend}-`));
+      const sourceId = `defer-${name}-${randomUUID().slice(0, 8)}`;
+      try {
+        await withEnv({ GBRAIN_HOME: home }, async () => {
+          configureGateway({
+            chat_model: 'anthropic:claude-sonnet-4-6',
+            embedding_model: 'openai:text-embedding-3-large',
+            embedding_dimensions: 1536,
+            env: { ANTHROPIC_API_KEY: 'sk-ant-test', OPENAI_API_KEY: 'sk-test' },
+          });
+          __setChatTransportForTests(async (): Promise<ChatResult> => {
+            chatCalls++;
+            return {
+              text: JSON.stringify({
+                facts: [
+                  { fact: EXTRACTED_CLAIM, kind: 'fact', entity: 'people/alice-example', confidence: 0.9, notability: 'high' },
+                ],
+              }),
+              blocks: [],
+              stopReason: 'end',
+              usage,
+              model: 'anthropic:claude-sonnet-4-6',
+              providerId: 'anthropic',
+            };
+          });
+          __setEmbedTransportForTests((async ({ values }: { values: string[] }) => ({
+            embeddings: values.map(() => Array(1536).fill(0.01)),
+          })) as never);
+
+          await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+          await engine.setConfig('facts.extraction_enabled', 'true');
+          const root = join(home, 'repo');
+          await engine.executeRaw('INSERT INTO sources(id,name,local_path) VALUES($1,$1,$2)', [sourceId, root]);
+          await engine.putPage('people/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'A registered person.' } as never, { sourceId });
+          mkdirSync(join(root, 'people'), { recursive: true });
+          writeFileSync(join(root, 'people/alice-example.md'), serializePageToMarkdown((await engine.getPage('people/alice-example', { sourceId }))!, []));
+          await registerLocalWriter(engine, 'cli');
+          await claimWorktree(engine, sourceId, root);
+          await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+
+          const ctx = {
+            engine,
+            config: { engine: engine.kind },
+            remote: false,
+            sourceId,
+            dryRun: false,
+            logger: { info() {}, warn() {}, error() {} },
+          } as unknown as OperationContext;
+          const content = ['---', 'type: meeting', 'title: Quarterly review', '---', '', body].join('\n');
+          await operationsByName.put_page.handler(ctx, { slug: 'meetings/quarterly', content, request_id: randomUUID() });
+          await disposePersistenceConsumer(engine);
+          await engine.executeRaw("UPDATE persistence_effects SET next_attempt_at=now()+interval '1 hour' WHERE kind<>'facts-backstop'");
+          const effect = (await claimPersistenceEffect(engine, localHostId()))!;
+          expect(effect.kind).toBe('facts-backstop');
+          await dispatchFactsBackstopEffect(engine, effect, localHostId());
+          const [job] = await engine.executeRaw<{ id: number; data: Record<string, unknown> }>(
+            "SELECT id,data FROM minion_jobs WHERE name='facts-absorb' AND data->>'sourceId'=$1 ORDER BY id DESC LIMIT 1",
+            [sourceId],
+          );
+          expect(job).toBeDefined();
+          await engine.executeRaw('UPDATE minion_jobs SET backoff_delay=25, max_attempts=5 WHERE id=$1', [job.id]);
+          chatCalls = 0;
+          await run({ home, root, sourceId, ctx, job: { id: Number(job.id), data: job.data } });
+        });
+      } finally {
+        installFaultHook(undefined);
+        await disposePersistenceConsumer(engine);
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        await engine.executeRaw("DELETE FROM minion_jobs WHERE data->>'sourceId'=$1", [sourceId]).catch(() => {});
+        await engine.executeRaw("DELETE FROM page_extraction_state WHERE page_id IN (SELECT id FROM pages WHERE source_id=$1)", [sourceId]).catch(() => {});
+        await engine.executeRaw("DELETE FROM ingest_log WHERE source_type='facts:absorb' AND source_id=$1", [sourceId]).catch(() => {});
+        rmSync(home, { recursive: true, force: true });
+      }
+    }
+
+    function inlineJobContext(job: Fixture['job'], abortController = new AbortController()): MinionJobContext {
+      return {
+        id: job.id,
+        name: 'facts-absorb',
+        data: job.data,
+        attempts_made: 0,
+        idempotency_key: null,
+        signal: abortController.signal,
+        deadlineAtMs: null,
+        shutdownSignal: abortController.signal,
+        updateProgress: async () => {},
+        updateTokens: async () => {},
+        log: async () => {},
+        isActive: async () => true,
+        readInbox: async () => [],
+      } as MinionJobContext;
+    }
+
+    async function readJob(jobId: number) {
+      const [row] = await engine.executeRaw<{
+        status: string;
+        attempts_made: number;
+        attempts_started: number;
+        error_text: string | null;
+        delay_until: Date | string | null;
+        updated_at: Date | string | null;
+        result: Record<string, unknown> | null;
+      }>('SELECT status, attempts_made, attempts_started, error_text, delay_until, updated_at, result FROM minion_jobs WHERE id=$1', [jobId]);
+      return row!;
+    }
+
+    async function waitUntil(pred: () => Promise<boolean>, ms: number): Promise<void> {
+      const end = performance.now() + ms;
+      while (performance.now() < end) {
+        if (await pred()) return;
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      throw new Error(`waitUntil timed out after ${ms}ms`);
+    }
+
+
+    const refreshStarts = async (sourceId: string, state = 'syncing') => {
+      const [r] = await engine.executeRaw<{ id: string }>(`INSERT INTO persistence_worktree_refreshes (worktree_id,source_ids,principal_id,owner_epoch,topology_generation,state,old_head,target_head,upstream_ref)
+        SELECT b.worktree_id, ARRAY[$1::text], gen_random_uuid(), w.owner_epoch, b.topology_generation, $2, repeat('a',40), repeat('b',40), 'origin/main'
+          FROM persistence_source_bindings b JOIN persistence_worktrees w ON w.id=b.worktree_id WHERE b.source_id=$1 RETURNING id::text`, [sourceId, state]);
+      return r!.id;
+    };
+    const refreshEnds = (id: string) => engine.executeRaw("UPDATE persistence_worktree_refreshes SET state='completed',completed_at=now() WHERE id=$1::uuid", [id]);
+    const factCount = async (sourceId: string) => Number((await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM facts WHERE source_id=$1 AND expired_at IS NULL', [sourceId]))[0]!.n);
+    const absorbLog = async (sourceId: string) => (await engine.executeRaw<{ summary: string }>("SELECT summary FROM ingest_log WHERE source_type='facts:absorb' AND source_id=$1 ORDER BY id", [sourceId])).map(r => r.summary);
+    const ended = (r: { status: string }) => r.status === 'dead' || r.status === 'completed';
+    const doctor = async (sourceId: string) => (await factsExtractionEntry.run({ engine, sourceIds: [sourceId], progress: { heartbeat() {} } } as unknown as DoctorContext) as Check[])[0]!;
+    const reply = (): ChatResult => ({
+      text: JSON.stringify({ facts: [{ fact: EXTRACTED_CLAIM, kind: 'fact', entity: 'people/alice-example', confidence: 0.9, notability: 'high' }] }),
+      blocks: [], stopReason: 'end', usage, model: 'anthropic:claude-sonnet-4-6', providerId: 'anthropic',
+    });
+
+    /** Runs the real worker with every retry wait cut short; `whenDelayed` runs before each retry becomes due. */
+    async function drive(jobId: number, until: (r: Awaited<ReturnType<typeof readJob>>) => boolean, whenDelayed: () => Promise<unknown> = async () => {}) {
+      const worker = new MinionWorker(engine, { queue: 'default', pollInterval: 25, stalledInterval: 5_000 });
+      worker.register('facts-absorb', makeFactsAbsorbHandler(engine));
+      const running = worker.start();
+      try {
+        await waitUntil(async () => {
+          const r = await readJob(jobId);
+          if (until(r)) return true;
+          if (r.status === 'delayed') {
+            await whenDelayed();
+            await engine.executeRaw("UPDATE minion_jobs SET delay_until=now()-interval '1 second' WHERE id=$1 AND status='delayed'", [jobId]);
+          }
+          return false;
+        }, 30_000);
+        return await readJob(jobId);
+      } finally { worker.stop(); await running; }
+    }
+    const heldFor = (tries: number) => (r: { status: string; attempts_started: number }) => ended(r) || (r.attempts_started >= tries && r.status === 'delayed');
+
+    for (const state of ['draining', 'fenced', 'merged', 'syncing', 'recovery_required']) {
+      test(`a refresh in ${state} defers more than five times with no attempt and no paid call, then one extraction lands`, async () => {
+        await withManagedFactsJob(`hold-${state.replace('_', '-')}`, async ({ sourceId, job }) => {
+          const refresh = await refreshStarts(sourceId, state);
+          const held = await drive(job.id, heldFor(7));
+          expect([held.status, held.attempts_made, chatCalls]).toEqual(['delayed', 0, 0]);
+          expect(held.error_text).toStartWith('deferred (worktree_refreshing):');
+          expect((await absorbLog(sourceId)).every(line => line.startsWith(`${WRITE_DEFERRED_UNADMITTED}: worktree_refreshing`))).toBe(true);
+          await refreshEnds(refresh);
+          const done = await drive(job.id, ended);
+          expect([done.status, done.attempts_made, chatCalls, await factCount(sourceId)]).toEqual(['completed', 0, 1, 1]);
+        });
+      }, 60_000);
+    }
+
+    test('the wait before the next look is bounded and never a hot loop', async () => {
+      await withManagedFactsJob('delay', async ({ sourceId, job }) => {
+        await refreshStarts(sourceId);
+        const thrown = await makeFactsAbsorbHandler(engine)(inlineJobContext(job)).catch((e: unknown) => e) as JobDeferredError;
+        expect(thrown).toBeInstanceOf(JobDeferredError);
+        expect(thrown.reason).toBe('worktree_refreshing');
+        expect(thrown.retryInMs).toBeGreaterThanOrEqual(3_750);
+        expect(thrown.retryInMs).toBeLessThanOrEqual(60_000);
+        const cancelled = new AbortController();
+        cancelled.abort(new Error('cancelled'));
+        expect(await makeFactsAbsorbHandler(engine)(inlineJobContext(job, cancelled)).catch((e: unknown) => e)).not.toBeInstanceOf(JobDeferredError);
+        expect(chatCalls).toBe(0);
+      });
+    }, 60_000);
+
+    test('a refresh that starts during the model call costs one attempt and one repeated call; the next try waits for it to end', async () => {
+      await withManagedFactsJob('mid-call', async ({ sourceId, job }) => {
+        let refresh = '';
+        __setChatTransportForTests(async () => { chatCalls++; refresh ||= await refreshStarts(sourceId); return reply(); });
+        const held = await drive(job.id, heldFor(8));
+        expect([held.status, held.attempts_made, chatCalls]).toEqual(['delayed', 1, 1]);
+        await refreshEnds(refresh);
+        const done = await drive(job.id, ended);
+        expect([done.status, done.attempts_made, chatCalls, await factCount(sourceId)]).toEqual(['completed', 1, 2, 1]);
+      });
+    }, 60_000);
+
+    test('a refresh that starts between two windows of a long page repeats no paid call', async () => {
+      const section = (name: string) => Array.from({ length: 75 }, (_, i) => `${name} paragraph ${i}: Alice Example reviews the roadmap memo for milestone ${name.toLowerCase()}-${i} at Acme Example.`).join('\n');
+      const body = `${section('Alpha')}\n\n\`\`\`text\n${'x'.repeat(1_060_000)}\n\`\`\`\n\n${section('Beta')}`;
+      await withManagedFactsJob('windows', async ({ sourceId, job }) => {
+        await engine.setConfig('facts.page_budget_usd', '5.0');
+        expect((await engine.executeRaw<{ body_storage: string }>("SELECT body_storage FROM pages WHERE source_id=$1 AND slug='meetings/quarterly'", [sourceId]))[0]!.body_storage).toBe('segmented');
+        const prompts: string[] = [];
+        __setChatTransportForTests(async (opts: ChatOpts) => { chatCalls++; prompts.push(JSON.stringify(opts.messages)); return reply(); });
+        let refresh = '';
+        const executeRaw = engine.executeRaw;
+        const spy = spyOn(engine, 'executeRaw').mockImplementation((async function (this: BrainEngine, sql: string, ...rest: unknown[]) {
+          if (!refresh && chatCalls === 1 && sql.includes('JOIN persistence_worktree_refreshes f ON f.worktree_id=b.worktree_id')) {
+            refresh = 'starting';
+            refresh = await refreshStarts(sourceId);
+          }
+          return (executeRaw as (...a: unknown[]) => Promise<unknown>).call(this, sql, ...rest);
+        }) as never);
+        try {
+          const held = await drive(job.id, heldFor(6));
+          expect(refresh).not.toBe('');
+          expect([held.status, held.attempts_made, chatCalls]).toEqual(['delayed', 0, 1]);
+          await refreshEnds(refresh);
+          const done = await drive(job.id, ended);
+          expect([done.status, done.attempts_made]).toEqual(['completed', 0]);
+          expect(prompts.length).toBeGreaterThan(1);
+          expect(new Set(prompts).size).toBe(prompts.length);
+        } finally {
+          spy.mockRestore();
+          await engine.executeRaw("DELETE FROM config WHERE key='facts.page_budget_usd'");
+        }
+      }, body);
+    }, 120_000);
+
+    test('a new refresh during every model call cannot loop: the job stops at its fifth attempt', async () => {
+      await withManagedFactsJob('every-call', async ({ sourceId, job }) => {
+        let refresh = '';
+        __setChatTransportForTests(async () => { chatCalls++; refresh = await refreshStarts(sourceId); return reply(); });
+        const dead = await drive(job.id, ended, () => refreshEnds(refresh));
+        expect([dead.status, dead.attempts_made, chatCalls, await factCount(sourceId)]).toEqual(['dead', 5, 5, 0]);
+      });
+    }, 60_000);
+
+    test('a refresh that never ends: the waiting job shows in doctor after an hour, also once its log rows aged out', async () => {
+      await withManagedFactsJob('never-ends', async ({ sourceId, job }) => {
+        await refreshStarts(sourceId);
+        await drive(job.id, heldFor(3));
+        expect((await doctor(sourceId)).status).toBe('ok');
+        await engine.executeRaw("UPDATE minion_jobs SET created_at=now()-interval '2 days' WHERE id=$1", [job.id]);
+        await engine.executeRaw("UPDATE ingest_log SET created_at=now()-interval '2 days' WHERE source_type='facts:absorb' AND source_id=$1", [sourceId]);
+        const warned = await doctor(sourceId);
+        expect(warned.status).toBe('warn');
+        expect(warned.message).toContain(sourceId);
+        expect(warned.details).toMatchObject({ persistent_writer_contention: [{ source_id: sourceId, deferred: 1 }] });
+        expect(warned.fix).toMatchObject({ argv: ['gbrain', 'sources', 'writer', 'status', '--source', sourceId, '--json'] });
+        const still = await drive(job.id, heldFor(6));
+        expect([still.status, still.attempts_made, chatCalls]).toEqual(['delayed', 0, 0]);
+      });
+    }, 60_000);
+
+    test('a syncing refresh whose sources all reached its target does not hold the job', async () => {
+      await withManagedFactsJob('at-target', async ({ sourceId, job }) => {
+        await refreshStarts(sourceId);
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        await engine.executeRaw("UPDATE sources SET last_commit=repeat('b',40) WHERE id=$1", [sourceId]);
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        const done = await drive(job.id, r => ended(r) || heldFor(2)(r));
+        expect([done.status, done.attempts_made, chatCalls, await factCount(sourceId)]).toEqual(['completed', 0, 1, 1]);
+      });
+    }, 60_000);
+
+    test('with sync.write_through off no checkout is written, so a refresh does not hold the job', async () => {
+      await withManagedFactsJob('db-only', async ({ sourceId, job }) => {
+        await refreshStarts(sourceId);
+        await engine.setConfig('sync.write_through', 'false');
+        try {
+          const done = await drive(job.id, r => ended(r) || heldFor(2)(r));
+          expect([done.status, chatCalls, await factCount(sourceId)]).toEqual(['completed', 1, 1]);
+        } finally { await engine.executeRaw("DELETE FROM config WHERE key='sync.write_through'"); }
+      });
+    }, 60_000);
+
+    if (backend === 'pglite') {
+      test('the PGLite facts drain defers the same way and extracts once after the refresh', async () => {
+        await withManagedFactsJob('drain', async ({ sourceId, job }) => {
+          const refresh = await refreshStarts(sourceId);
+          expect(await runFactsDrain(engine, { owner: 'cycle', yieldMs: 5 })).toMatchObject({ deferred: 1, failed: 0, completed: 0 });
+          expect([(await readJob(job.id)).attempts_made, chatCalls]).toEqual([0, 0]);
+          await refreshEnds(refresh);
+          await engine.executeRaw("UPDATE minion_jobs SET status='waiting', delay_until=NULL WHERE id=$1", [job.id]);
+          expect(await runFactsDrain(engine, { owner: 'cycle', yieldMs: 5 })).toMatchObject({ completed: 1, failed: 0 });
+          expect([chatCalls, await factCount(sourceId)]).toEqual([1, 1]);
+        });
+      }, 60_000);
+    }
+  });
+}
