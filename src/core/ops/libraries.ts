@@ -102,6 +102,7 @@ async function resolveCallerAgain(ctx: OperationContext): Promise<LibraryCallerD
     : ctx.transport === 'stdio' && stdioMember ? await memberNow(stdioMember) : [];
   const memberOf = (identity: readonly string[]) => identity.find((p) => p.startsWith('member:'))?.slice('member:'.length);
   const boundMember = memberOf(bound);
+  if (ctx.auth?.member && boundMember !== ctx.auth.member.id) return null;
   const auth = ctx.auth && {
     ...ctx.auth,
     member: boundMember ? { id: boundMember, groups: bound.filter((p) => p.startsWith('group:')).map((p) => p.slice('group:'.length)) } : null,

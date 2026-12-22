@@ -94,6 +94,7 @@ for (const backend of testBackends()) {
       ['the member is disabled', 'member:alice-example', () => engine.executeRaw("UPDATE access_members SET disabled_at = now() WHERE id = 'alice-example'")],
       ['the token is bound to another member', 'member:alice-example', id => engine.executeRaw("UPDATE access_tokens SET member_id = 'bob-example' WHERE id::text = $1", [id])],
       ['the member behind a token with its own grant is disabled', 'client:token', () => engine.executeRaw("UPDATE access_members SET disabled_at = now() WHERE id = 'alice-example'")],
+      ['a token with its own grant is bound to another member', 'client:token', id => engine.executeRaw("UPDATE access_tokens SET member_id = 'bob-example' WHERE id::text = $1", [id])],
       ['the token is revoked', 'member:alice-example', id => engine.executeRaw('UPDATE access_tokens SET revoked_at = now() WHERE id::text = $1', [id])],
     ];
     for (const [what, principal, change] of losses) {
