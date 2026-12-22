@@ -606,7 +606,7 @@ async function planChain(
       plan: RelationalPlan;
     }> = [];
     for (const { group, plan } of planned) {
-      const refs = await resolveSeedScoped(engine, group.sources, plan.anchor, scopedOpts);
+      const refs = await resolveSeedScoped(engine, group.sources, plan.anchor, scopedOpts, chainAnchorTypes(plan, group.signatures));
       const anchors: ChainAnchor[] = hasBounds
         ? await resolveCutoffChainAnchors(engine, refs, scopedOpts, bounds)
         : (await Promise.all(refs.map(ref => resolveChainAnchors(engine, ref.slug, { ...scopedOpts, sourceIds: undefined, sourceId: ref.source_id })))).flat();
@@ -652,6 +652,19 @@ interface ChainPackGroup {
   signatures: ChainSignatureMap;
   extraLexicon: LexEntry[];
   headTypes: Record<string, string>;
+}
+
+/** Page types the chain starts from: subject types when walking toward the object, object types when walking back toward the subject. */
+function chainAnchorTypes(plan: RelationalPlan, signatures: ChainSignatureMap): string[] {
+  const hop = plan.hops[0];
+  if (!hop) return [];
+  const out = new Set<string>();
+  for (const lt of hop.linkTypes) {
+    const sig = signatures[lt];
+    if (!sig) continue;
+    for (const type of hop.toward === 'object' ? sig.subject : sig.object) out.add(type);
+  }
+  return [...out].sort();
 }
 
 /** Group the request's effective sources by their resolved schema-pack chain vocabulary. */

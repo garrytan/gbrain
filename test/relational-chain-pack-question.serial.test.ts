@@ -26,6 +26,13 @@ name: chain-question-fixture
 version: 0.1.0
 description: chain question fixture
 extends: gbrain-base-v2
+page_types:
+  - name: artifact
+    primitive: concept
+    path_prefixes: [artifacts/]
+  - name: lab
+    primitive: entity
+    path_prefixes: [labs/]
 link_types:
   - name: built
     inverse: built_by
@@ -43,6 +50,22 @@ link_types:
       object_types: [deal]
       question:
         verbs: [support, supports]
+  - name: validates
+    inverse: validated_by
+    temporal: event
+    chain:
+      subject_types: [project]
+      object_types: [artifact]
+      question:
+        verbs: [validate, validates]
+  - name: commissioned
+    inverse: commissioned_by
+    temporal: event
+    chain:
+      subject_types: [lab]
+      object_types: [project]
+      question:
+        verbs: [commissioned]
 frontmatter_links: []
 `;
 
@@ -90,6 +113,12 @@ beforeAll(async () => {
     }
     await engine.addLink('projects/widget-tool', 'companies/acme-example', 'the tool names acme as builder', 'built', 'frontmatter');
     await engine.addLink('projects/widget-tool', 'deals/widget-deal', 'the tool is proof for the deal', 'reference_for', 'markdown');
+    for (const [slug, type, title] of [['artifacts/widget-artifact', 'artifact', 'Widget Artifact'], ['labs/river-lab', 'lab', 'River Lab']] as const) {
+      await engine.putPage(slug, { type: type as never, title, compiled_truth: `${title} body`, timeline: '' });
+      await installFixtureChunks(engine, slug, [{ chunk_index: 0, chunk_source: 'compiled_truth', chunk_text: `${title} body` }]);
+    }
+    await engine.addLink('projects/widget-tool', 'artifacts/widget-artifact', 'the tool validates the artifact', 'validates', 'markdown');
+    await engine.addLink('labs/river-lab', 'projects/widget-tool', 'the lab commissioned the tool', 'commissioned', 'markdown');
     await engine.executeRaw(`INSERT INTO sources (id, name) VALUES ('projects', 'projects') ON CONFLICT (id) DO NOTHING`);
     await engine.setConfig('schema_pack.source.projects', 'chain-source-fixture');
     for (const [slug, type] of [['companies/source-acme-example', 'company'], ['projects/source-widget-tool', 'project'], ['deals/source-widget-deal', 'deal']] as const) {
@@ -152,6 +181,20 @@ describe('schema-pack custom chain signatures', () => {
         { link_types: ['reference_for'], toward: 'object' },
       ],
     });
+  }));
+
+  test('pack endpoint types classify custom answer nouns', () => withEnv({ GBRAIN_HOME: home, HOME: home }, async () => {
+    const rows = await buildRelationalArm(engine, 'Which artifacts do the projects Acme Example built validate?', {
+      planner: true,
+    });
+    expect(rows.find(r => r.relational?.role === 'answer')?.slug).toBe('artifacts/widget-artifact');
+  }));
+
+  test('typed exact-title fallback seeds a pack-defined anchor type', () => withEnv({ GBRAIN_HOME: home, HOME: home }, async () => {
+    const rows = await buildRelationalArm(engine, 'Which deals do the projects River Lab commissioned support?', {
+      planner: true,
+    });
+    expect(rows.find(r => r.relational?.role === 'answer')?.slug).toBe('deals/widget-deal');
   }));
 
   test('date-bounded custom chains orient reverse frontmatter rows', () => withEnv({ GBRAIN_HOME: home, HOME: home }, async () => {

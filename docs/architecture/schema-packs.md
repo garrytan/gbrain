@@ -228,7 +228,8 @@ the reverse endpoint. Built-in chain relations keep their core signatures; a
 pack cannot override them. When a read selects one or more sources, chain
 validation and natural-language planning use each selected source's effective
 pack and merge only the answers walked inside those sources. `schema lint`
-rejects chain subject/object types the merged pack does not declare.
+and schema mutations reject chain subject/object types the merged pack does
+not declare; inherited endpoint types count through the same merge rules.
 
 This makes exact agent-structured chains work, for example
 `[{"link_type":"built","toward":"object"},{"link_type":"reference_for","toward":"object"}]`.
@@ -251,8 +252,12 @@ the object. With `reference_for` declaring `verbs: [support, supports]`, a
 question such as "Which deals do the projects Acme Example built support?"
 can plan `built → reference_for` without an LLM. Phrases are deliberately not
 automatic: broad words can make the planner fire on ordinary prose, so pack
-authors own their precision. Single-hop relational vocabulary remains a
-separate surface.
+authors own their precision. Single-token endpoint type names supply
+singular/plural question-head nouns (for example `artifact`/`artifacts`), and
+a typed exact-title lookup can seed a pack-only anchor type. Capitalized type
+words inside a proper name stay part of that name unless they occupy an
+explicit grammatical type position. Single-hop relational vocabulary remains
+a separate surface.
 
 ## How the agent uses the active pack
 
