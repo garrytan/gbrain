@@ -63,9 +63,10 @@ export const SPEC_TARGET: HostSpecTarget = {
     '{type: "attachment", attachment: {type: "queued_command", commandMode: "prompt", prompt}} ' +
     'records. content is a string or a block array ({type: "text"|"tool_use"|"tool_result"|"thinking"|"image", …}). ' +
     'Host-provenanced user tool-rejection reasons (is_error:true + host denial metadata + anchored prefix) ' +
-    'and tool_use_id-joined AskUserQuestion answers (emitted as assistant question + user answer pairs) ' +
+    'and tool_use_id-joined AskUserQuestion answers (questions anchored from tool_use.input.questions, ' +
+    'emitted as assistant question + user answer pairs and numbered when multi-pair) ' +
     'are extracted alongside [tool result]. Root isSidechain/isMeta/isCompactSummary: true, non-human ' +
-    'origin.kind, and relayed cross-session/teammate/agent envelopes are excluded. Unknown fields tolerated elsewhere.',
+    'origin.kind, and standalone non-human-origin relayed cross-session/teammate/agent envelopes are excluded. Unknown fields tolerated elsewhere.',
 };
 
 // ── Byte caps ───────────────────────────────────────────────────────────────
@@ -394,7 +395,7 @@ export function parseTranscript(
   const toolCalls: ToolCallWithId[] = [];
   const toolCallTurnIndexes: number[] = [];
   const toolResults = new Map<string, boolean>();
-  const askUserQuestionIds = new Set<string>();
+  const askUserQuestionInputs = new Map<string, string[]>();
   let parsedLines = 0;
   let skippedLines = 0;
   let compactBoundaries = 0;
@@ -449,7 +450,7 @@ export function parseTranscript(
       injectedContextBlocks.push(injected);
       continue;
     }
-    recordAskUserQuestionToolUses(entry, askUserQuestionIds);
+    recordAskUserQuestionToolUses(entry, askUserQuestionInputs);
     // turns.length is this entry's own index in turn space (entryToTurns runs
     // just below), so a call is stamped with the turn it belongs to.
     if (collectToolCalls) {
@@ -469,7 +470,7 @@ export function parseTranscript(
         }
       }
     }
-    const parsedTurns = entryToTurns(entry, askUserQuestionIds);
+    const parsedTurns = entryToTurns(entry, askUserQuestionInputs);
     for (const parsedTurn of parsedTurns) {
       if (parsedTurn.genuineUser) genuineUserTurnIndexes.push(turns.length);
       turns.push(parsedTurn.turn);
@@ -627,11 +628,14 @@ function isSkippedTurnEntry(e: Record<string, unknown>): boolean {
   return e.isSidechain === true || e.isMeta === true || e.isCompactSummary === true;
 }
 
-/** Claude Code's lead-in on a message another Claude session sent (#9768): an agent wrote it, not the owner. */
-const RELAYED_SESSION_MESSAGE_RE = /^\s*Another Claude session sent a message(?: while you were working)?:\s*<(?:cross-session|teammate|agent)-message[\s>]/;
-const CROSS_SESSION_ENVELOPE_RE = /^\s*<cross-session-message[\s>]/;
-const TASK_NOTIFICATION_RE = /^\s*<task-notification[\s>]/;
-const TEAMMATE_MESSAGE_RE = /^\s*<(?:teammate|agent)-message[\s>]/;
+/**
+ * Claude Code's lead-in on a message another Claude session sent (#9768): an agent wrote it, not the owner.
+ * Only a standalone envelope with a matching closing tag and nothing after the first closing tag (and no
+ * explicit human origin or sibling blocks) is treated as synthetic; any user-typed text keeps the whole turn.
+ */
+const RELAYED_LEADIN_RE = /^\s*Another Claude session sent a message(?: while you were working)?:\s*/;
+const ENVELOPE_OPEN_RE = /^<(cross-session|teammate|agent)-message(?:\s[^>]*)?>/;
+const TASK_NOTIFICATION_OPEN_RE = /^<task-notification(?:\s[^>]*)?>/;
 
 /**
  * Anchored exact Claude Code tool-rejection-with-reason prefixes.
@@ -646,17 +650,69 @@ const TOOL_REJECTION_MEMORY_NOTE_RE =
   /\r?\n\r?\nNote: The user's next message may contain a correction or preference\.(?: Pay close attention — if they explain what went wrong or how they'd prefer you to work, consider saving that to memory for future sessions\.)?[ \t]*$/;
 const CLAUDE_CLARIFY_QUESTIONS_SENTENCE = 'The user wants to clarify these questions.';
 
-const ASK_USER_QUESTION_PREFIX = 'User has answered your questions:';
+const ASK_USER_QUESTION_PREFIX_RE =
+  /^(?:User has answered your questions:|Your questions have been answered:|The user answered:)/;
 const ASK_USER_QUESTION_SUFFIX_RE =
   /(?:\.\s*|\s+)You can now continue with the user's answers in mind\.?$/;
 const EMPTY_ASK_ANSWERS_RE = /^"[^"]*"=""(?:,\s*"[^"]*"="")*$/;
+const ASK_ANSWER_NOTE_SUFFIX_RE = /"\s+((?:user notes|selected preview):[\s\S]*)$/;
+const UNCONSUMED_ASK_PAIR_RE = /",\s*"[\s\S]*?"="/;
+const UNCONSUMED_ASK_PAIR_IN_NOTE_RE = /,?\s*"[\s\S]*?"="/;
+const QUOTED_ASK_PAIR_START_RE = /^"[\s\S]*?"="/;
+
+function hasExplicitHumanOrigin(origin: unknown): boolean {
+  return typeof origin === 'object' && origin !== null && (origin as Record<string, unknown>).kind === 'human';
+}
+
+function isStandaloneEnvelopeText(raw: string, allowBare: boolean): boolean {
+  let rest = raw;
+  const leadin = RELAYED_LEADIN_RE.exec(rest);
+  if (leadin) {
+    rest = rest.slice(leadin[0].length);
+  } else if (!allowBare) {
+    return false;
+  } else {
+    rest = rest.trimStart();
+  }
+  let closeTag: string;
+  const envMatch = ENVELOPE_OPEN_RE.exec(rest);
+  if (envMatch) {
+    closeTag = `</${envMatch[1]}-message>`;
+    rest = rest.slice(envMatch[0].length);
+  } else if (allowBare && !leadin) {
+    const taskMatch = TASK_NOTIFICATION_OPEN_RE.exec(rest);
+    if (!taskMatch) return false;
+    closeTag = '</task-notification>';
+    rest = rest.slice(taskMatch[0].length);
+  } else {
+    return false;
+  }
+  const closeIdx = rest.indexOf(closeTag);
+  if (closeIdx < 0) return false;
+  return rest.slice(closeIdx + closeTag.length).trim().length === 0;
+}
+
+function singleStandaloneEnvelopeContent(content: unknown, allowBare: boolean): boolean {
+  if (typeof content === 'string') {
+    return isStandaloneEnvelopeText(content, allowBare);
+  }
+  if (!Array.isArray(content)) return false;
+  let envelopeText: string | undefined;
+  for (const block of content) {
+    if (typeof block !== 'object' || block === null) return false;
+    const b = block as Record<string, unknown>;
+    if (b.type !== 'text' || typeof b.text !== 'string') return false;
+    if (b.text.trim().length === 0) continue;
+    if (envelopeText !== undefined) return false;
+    envelopeText = b.text;
+  }
+  return envelopeText !== undefined && isStandaloneEnvelopeText(envelopeText, allowBare);
+}
 
 function isRelayedSessionMessage(e: Record<string, unknown>): boolean {
+  if (hasExplicitHumanOrigin(e.origin)) return false;
   const content = typeof e.message === 'object' && e.message !== null ? (e.message as Record<string, unknown>).content : undefined;
-  const first = Array.isArray(content)
-    ? (content.find(b => typeof b === 'object' && b !== null && (b as Record<string, unknown>).type === 'text') as Record<string, unknown> | undefined)?.text
-    : content;
-  return typeof first === 'string' && RELAYED_SESSION_MESSAGE_RE.test(first);
+  return singleStandaloneEnvelopeContent(content, false);
 }
 
 function hasNonHumanOriginValue(origin: unknown): boolean {
@@ -670,28 +726,8 @@ function hasNonHumanOrigin(e: Record<string, unknown>): boolean {
   return hasNonHumanOriginValue(e.origin);
 }
 
-function firstNonEmptyText(content: unknown): string | undefined {
-  if (typeof content === 'string') return content;
-  if (!Array.isArray(content)) return undefined;
-  for (const block of content) {
-    if (typeof block !== 'object' || block === null) continue;
-    const b = block as Record<string, unknown>;
-    if (b.type === 'text' && typeof b.text === 'string' && b.text.trim().length > 0) {
-      return b.text;
-    }
-  }
-  return undefined;
-}
-
 function isNonHumanQueuedPrompt(prompt: unknown): boolean {
-  const first = firstNonEmptyText(prompt);
-  if (first === undefined) return false;
-  return (
-    RELAYED_SESSION_MESSAGE_RE.test(first) ||
-    CROSS_SESSION_ENVELOPE_RE.test(first) ||
-    TASK_NOTIFICATION_RE.test(first) ||
-    TEAMMATE_MESSAGE_RE.test(first)
-  );
+  return singleStandaloneEnvelopeContent(prompt, true);
 }
 
 function classifyQueuedCommandEntry(e: Record<string, unknown>): 'none' | 'accepted' | 'excluded' {
@@ -703,7 +739,9 @@ function classifyQueuedCommandEntry(e: Record<string, unknown>): 'none' | 'accep
   if (isSkippedTurnEntry(e) || a.isMeta === true || a.humanTurn === false) return 'excluded';
   if (a.commandMode !== 'prompt') return 'excluded';
   if (hasNonHumanOriginValue(e.origin) || hasNonHumanOriginValue(a.origin)) return 'excluded';
-  if (isNonHumanQueuedPrompt(a.prompt)) return 'excluded';
+  if (!hasExplicitHumanOrigin(e.origin) && !hasExplicitHumanOrigin(a.origin) && isNonHumanQueuedPrompt(a.prompt)) {
+    return 'excluded';
+  }
   return 'accepted';
 }
 
@@ -741,11 +779,31 @@ function renderQueuedPromptContent(prompt: unknown): { text: string; genuineUser
   return { text, genuineUser: hasGenuineText };
 }
 
+function extractAskUserQuestionInputQuestions(input: unknown): string[] {
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) return [];
+  const rec = input as Record<string, unknown>;
+  if (Array.isArray(rec.questions)) {
+    const out: string[] = [];
+    for (const item of rec.questions) {
+      if (typeof item === 'object' && item !== null && !Array.isArray(item)) {
+        const q = (item as Record<string, unknown>).question;
+        if (typeof q === 'string' && q.trim()) out.push(q.trim());
+      }
+    }
+    return out;
+  }
+  if (typeof rec.question === 'string' && rec.question.trim()) {
+    return [rec.question.trim()];
+  }
+  return [];
+}
+
 /**
- * Record tool_use ids for non-skipped assistant AskUserQuestion calls so only
- * matching subsequent tool_results can unlock AskUserQuestion answer extraction.
+ * Record tool_use ids and input questions for non-skipped assistant AskUserQuestion
+ * calls so matching subsequent tool_results anchor question boundaries directly to
+ * the tool call's own input rather than guessing from answer text.
  */
-function recordAskUserQuestionToolUses(entry: unknown, askUserQuestionIds: Set<string>): void {
+function recordAskUserQuestionToolUses(entry: unknown, askUserQuestionInputs: Map<string, string[]>): void {
   if (typeof entry !== 'object' || entry === null) return;
   const e = entry as Record<string, unknown>;
   if (isSkippedTurnEntry(e) || e.type !== 'assistant') return;
@@ -758,7 +816,7 @@ function recordAskUserQuestionToolUses(entry: unknown, askUserQuestionIds: Set<s
     if (typeof block !== 'object' || block === null) continue;
     const b = block as Record<string, unknown>;
     if (b.type === 'tool_use' && b.name === 'AskUserQuestion' && typeof b.id === 'string' && b.id.length > 0) {
-      askUserQuestionIds.add(b.id);
+      askUserQuestionInputs.set(b.id, extractAskUserQuestionInputQuestions(b.input));
     }
   }
 }
@@ -872,80 +930,106 @@ function extractToolRejectionReason(block: Record<string, unknown>): { text: str
   return { text: cleaned, genuineUser: hasGenuineText };
 }
 
-/**
- * Parse Claude Code's `"question"="answer", "q2"="a2"` body into ordered pairs.
- * Returns null if the quoted body is malformed so assistant question wording can
- * never fall through into a `[user]` turn.
- */
-function parseAskUserQuestionPairs(body: string): Array<{ question: string; answer: string }> | null {
-  const pairs: Array<{ question: string; answer: string }> = [];
-  let i = 0;
-  const n = body.length;
-  const isUnescapedQuote = (idx: number): boolean => {
-    if (body[idx] !== '"') return false;
-    let slashes = 0;
-    for (let k = idx - 1; k >= 0 && body[k] === '\\'; k--) slashes++;
-    return slashes % 2 === 0;
-  };
-  while (i < n) {
-    while (i < n && (body[i] === ' ' || body[i] === '\t' || body[i] === '\r' || body[i] === '\n')) i++;
-    if (i >= n) break;
-    if (body[i] !== '"') return null;
-    const qStart = i + 1;
-    let qEnd = -1;
-    for (let p = qStart; p < n - 2; p++) {
-      if (isUnescapedQuote(p) && body[p + 1] === '=' && body[p + 2] === '"') {
-        qEnd = p;
-        break;
-      }
-    }
-    if (qEnd < 0) return null;
-    const question = body.slice(qStart, qEnd).trim();
-    const aStart = qEnd + 3;
-    let aEnd = -1;
-    let nextPos = n;
-    for (let p = aStart; p < n; p++) {
-      if (!isUnescapedQuote(p)) continue;
-      let j = p + 1;
-      while (j < n && (body[j] === ' ' || body[j] === '\t')) j++;
-      if (j >= n) {
-        aEnd = p;
-        nextPos = n;
-        break;
-      }
-      if (body[j] === ',') {
-        let k = j + 1;
-        while (k < n && (body[k] === ' ' || body[k] === '\t' || body[k] === '\r' || body[k] === '\n')) k++;
-        if (k < n && body[k] === '"') {
-          let qClose = -1;
-          for (let q = k + 1; q < n - 2; q++) {
-            if (isUnescapedQuote(q)) {
-              qClose = q;
-              break;
-            }
-          }
-          if (qClose >= 0 && body[qClose + 1] === '=' && body[qClose + 2] === '"') {
-            aEnd = p;
-            nextPos = k;
-            break;
-          }
-        }
-      }
-    }
-    if (aEnd < 0) return null;
-    const answer = body.slice(aStart, aEnd).trim();
-    pairs.push({ question, answer });
-    i = nextPos;
+function cleanExpectedAnswerSlice(rawSlice: string): string | null {
+  const s = rawSlice.trim();
+  if (!s) return null;
+  const noteMatch = ASK_ANSWER_NOTE_SUFFIX_RE.exec(s);
+  if (noteMatch) {
+    const mainPart = s.slice(0, noteMatch.index).trim();
+    const notePart = noteMatch[1]!.trim();
+    if (UNCONSUMED_ASK_PAIR_RE.test(mainPart) || UNCONSUMED_ASK_PAIR_IN_NOTE_RE.test(notePart)) return null;
+    return mainPart ? `${mainPart} (${notePart})` : notePart;
   }
-  return pairs.length > 0 ? pairs : null;
+  const inner = s.endsWith('"') ? s.slice(0, -1).trim() : s.endsWith('".') ? s.slice(0, -2).trim() : null;
+  if (inner === null) return null;
+  if (UNCONSUMED_ASK_PAIR_RE.test(inner)) return null;
+  return inner;
 }
 
 /**
- * Extract AskUserQuestion answers as paired assistant-question + user-answer turns
- * (matching hermes.ts:530-533), so assistant-authored question wording is preserved
- * in context without ever being attributed as genuine user speech.
+ * Match Claude Code's `"question"="answer", ...` body strictly against the exact
+ * question strings from the joined `AskUserQuestion` `tool_use.input.questions`,
+ * never guessing quote boundaries inside the answer text.
  */
-function extractAskUserQuestionTurns(block: Record<string, unknown>): Array<{ turn: WindowTurn; genuineUser: boolean }> {
+function matchAskUserQuestionBodyWithExpected(
+  body: string,
+  expectedQuestions: string[],
+): { matched: boolean; pairs: Array<{ question: string; answer: string }> } {
+  if (expectedQuestions.length === 0) return { matched: false, pairs: [] };
+  const remaining = expectedQuestions.map((q) => ({ question: q, anchor: `"${q}"="` }));
+  let firstIdx = -1;
+  for (let i = 0; i < remaining.length; i++) {
+    if (body.startsWith(remaining[i]!.anchor)) {
+      firstIdx = i;
+      break;
+    }
+  }
+  if (firstIdx < 0) return { matched: false, pairs: [] };
+
+  const matchedAnchors: Array<{ question: string; anchorStart: number; valStart: number }> = [];
+  const first = remaining.splice(firstIdx, 1)[0]!;
+  matchedAnchors.push({ question: first.question, anchorStart: 0, valStart: first.anchor.length });
+
+  let searchFrom = first.anchor.length;
+  while (remaining.length > 0) {
+    let bestRemIdx = -1;
+    let bestCommaPos = -1;
+    let bestAnchorPos = -1;
+    for (let i = 0; i < remaining.length; i++) {
+      const anchor = remaining[i]!.anchor;
+      let pos = body.indexOf(anchor, searchFrom);
+      while (pos >= 0) {
+        let k = pos - 1;
+        while (k >= searchFrom && (body[k] === ' ' || body[k] === '\t' || body[k] === '\r' || body[k] === '\n')) k--;
+        if (k >= searchFrom && body[k] === ',') {
+          const candidateSlice = body.slice(matchedAnchors[matchedAnchors.length - 1]!.valStart, k);
+          if (cleanExpectedAnswerSlice(candidateSlice) !== null) {
+            if (bestAnchorPos < 0 || pos < bestAnchorPos) {
+              bestRemIdx = i;
+              bestCommaPos = k;
+              bestAnchorPos = pos;
+            }
+            break;
+          }
+        }
+        pos = body.indexOf(anchor, pos + 1);
+      }
+    }
+    if (bestRemIdx < 0) break;
+    const next = remaining.splice(bestRemIdx, 1)[0]!;
+    matchedAnchors.push({ question: next.question, anchorStart: bestCommaPos, valStart: bestAnchorPos + next.anchor.length });
+    searchFrom = bestAnchorPos + next.anchor.length;
+  }
+
+  const pairs: Array<{ question: string; answer: string }> = [];
+  for (let i = 0; i < matchedAnchors.length; i++) {
+    const cur = matchedAnchors[i]!;
+    const sliceEnd = i + 1 < matchedAnchors.length ? matchedAnchors[i + 1]!.anchorStart : body.length;
+    const cleaned = cleanExpectedAnswerSlice(body.slice(cur.valStart, sliceEnd));
+    if (cleaned === null) return { matched: false, pairs: [] };
+    if (cleaned.length > 0) {
+      pairs.push({ question: cur.question, answer: cleaned });
+    }
+  }
+  return { matched: true, pairs };
+}
+
+type ExtractedToolItem =
+  | { kind: 'turn'; turn: WindowTurn; genuineUser: boolean }
+  | { kind: 'ask_pair'; question: string; answer: string };
+
+/**
+ * Extract AskUserQuestion answers using the joined tool_use's own input questions.
+ * Matched pairs become [assistant] question + [user] answer items (numbered across
+ * the entry when >1 pair so identical answers keep distinct archiveMessageIds).
+ * If the answer text does not match the tool call's input questions, save the raw
+ * answer without guessing which part the user wrote (and without marking unparsed
+ * quoted question=answer text as genuineUser).
+ */
+function extractAskUserQuestionItems(
+  block: Record<string, unknown>,
+  expectedQuestions: string[],
+): ExtractedToolItem[] {
   if (block.is_error === true) return [];
   const content = block.content;
   let raw: string;
@@ -963,25 +1047,24 @@ function extractAskUserQuestionTurns(block: Record<string, unknown>): Array<{ tu
     return [];
   }
   const trimmed = raw.trim();
-  if (!trimmed.startsWith(ASK_USER_QUESTION_PREFIX)) return [];
-  const body = trimmed.slice(ASK_USER_QUESTION_PREFIX.length).trim().replace(ASK_USER_QUESTION_SUFFIX_RE, '').trim();
+  const prefixMatch = ASK_USER_QUESTION_PREFIX_RE.exec(trimmed);
+  if (!prefixMatch) return [];
+  const body = trimmed.slice(prefixMatch[0].length).trim().replace(ASK_USER_QUESTION_SUFFIX_RE, '').trim();
   if (!body || body === '.' || EMPTY_ASK_ANSWERS_RE.test(body)) return [];
 
-  if (body.startsWith('"')) {
-    const pairs = parseAskUserQuestionPairs(body);
-    if (!pairs) return [];
-    const out: Array<{ turn: WindowTurn; genuineUser: boolean }> = [];
-    for (const { question, answer } of pairs) {
-      if (!answer) continue;
-      if (question) {
-        out.push({ turn: { role: 'assistant', text: question }, genuineUser: false });
-      }
-      out.push({ turn: { role: 'user', text: answer }, genuineUser: isGenuineUserText(answer) });
-    }
-    return out;
+  const matched = matchAskUserQuestionBodyWithExpected(body, expectedQuestions);
+  if (matched.matched) {
+    return matched.pairs.map(({ question, answer }) => ({ kind: 'ask_pair', question, answer }));
   }
 
-  return [{ turn: { role: 'user', text: body }, genuineUser: isGenuineUserText(body) }];
+  if (QUOTED_ASK_PAIR_START_RE.test(body)) {
+    return [{ kind: 'turn', turn: { role: 'user', text: body }, genuineUser: false }];
+  }
+
+  if (expectedQuestions.length === 1) {
+    return [{ kind: 'ask_pair', question: expectedQuestions[0]!, answer: body }];
+  }
+  return [{ kind: 'turn', turn: { role: 'user', text: body }, genuineUser: isGenuineUserText(body) }];
 }
 
 /**
@@ -1036,7 +1119,7 @@ function renderFilteredRelayedTurn(e: Record<string, unknown>): WindowTurn | nul
 /** One transcript line → zero, one, or more turns plus structural human-prompt origin. */
 function entryToTurns(
   entry: unknown,
-  askUserQuestionIds: Set<string>,
+  askUserQuestionInputs: Map<string, string[]>,
 ): Array<{ turn: WindowTurn; genuineUser: boolean }> {
   if (typeof entry !== 'object' || entry === null) return [];
   const e = entry as Record<string, unknown>;
@@ -1063,8 +1146,8 @@ function entryToTurns(
   let text = '';
   let hasGenuineText = false;
   let sawAcceptedText = false;
-  const beforeMainTurns: Array<{ turn: WindowTurn; genuineUser: boolean }> = [];
-  const afterMainTurns: Array<{ turn: WindowTurn; genuineUser: boolean }> = [];
+  const beforeMainItems: ExtractedToolItem[] = [];
+  const afterMainItems: ExtractedToolItem[] = [];
   if (typeof content === 'string') {
     if (!acceptText) return [];
     text = content;
@@ -1093,21 +1176,24 @@ function entryToTurns(
           break;
         case 'tool_result': {
           parts.push('[tool result]');
-          const joinedAsk =
-            type === 'user' && role === 'user' && typeof b.tool_use_id === 'string' && askUserQuestionIds.delete(b.tool_use_id);
+          let expectedQuestions: string[] | undefined;
+          if (type === 'user' && role === 'user' && typeof b.tool_use_id === 'string' && askUserQuestionInputs.has(b.tool_use_id)) {
+            expectedQuestions = askUserQuestionInputs.get(b.tool_use_id);
+            askUserQuestionInputs.delete(b.tool_use_id);
+          }
           if (canExtractToolUserInput) {
-            let extracted: Array<{ turn: WindowTurn; genuineUser: boolean }> = [];
+            let extracted: ExtractedToolItem[] = [];
             if (b.is_error === true) {
               if (hasTrustedToolRejectionProvenance(e, b, toolResultBlockCount)) {
                 const reason = extractToolRejectionReason(b);
-                if (reason) extracted = [{ turn: { role: 'user', text: reason.text }, genuineUser: reason.genuineUser }];
+                if (reason) extracted = [{ kind: 'turn', turn: { role: 'user', text: reason.text }, genuineUser: reason.genuineUser }];
               }
-            } else if (joinedAsk && !hasMcpMeta) {
-              extracted = extractAskUserQuestionTurns(b);
+            } else if (expectedQuestions !== undefined && !hasMcpMeta) {
+              extracted = extractAskUserQuestionItems(b, expectedQuestions);
             }
             if (extracted.length > 0) {
-              if (!sawAcceptedText) beforeMainTurns.push(...extracted);
-              else afterMainTurns.push(...extracted);
+              if (!sawAcceptedText) beforeMainItems.push(...extracted);
+              else afterMainItems.push(...extracted);
             }
           }
           break;
@@ -1126,6 +1212,34 @@ function entryToTurns(
   }
   text = text.trim();
   if (!text) return [];
+
+  let totalAskPairs = 0;
+  for (const item of beforeMainItems) if (item.kind === 'ask_pair') totalAskPairs++;
+  for (const item of afterMainItems) if (item.kind === 'ask_pair') totalAskPairs++;
+  const numberPairs = totalAskPairs > 1;
+  let pairOrdinal = 0;
+  const materialize = (items: ExtractedToolItem[]): Array<{ turn: WindowTurn; genuineUser: boolean }> => {
+    const out: Array<{ turn: WindowTurn; genuineUser: boolean }> = [];
+    for (const item of items) {
+      if (item.kind === 'turn') {
+        out.push({ turn: item.turn, genuineUser: item.genuineUser });
+      } else {
+        pairOrdinal++;
+        const prefix = numberPairs ? `${pairOrdinal}. ` : '';
+        if (item.question) {
+          out.push({ turn: { role: 'assistant', text: `${prefix}${item.question}` }, genuineUser: false });
+        }
+        out.push({
+          turn: { role: 'user', text: `${prefix}${item.answer}` },
+          genuineUser: isGenuineUserText(item.answer),
+        });
+      }
+    }
+    return out;
+  };
+  const beforeMainTurns = materialize(beforeMainItems);
+  const afterMainTurns = materialize(afterMainItems);
+
   const mainTurn = { turn: { role, text }, genuineUser: role === 'user' && hasGenuineText };
   if (sawAcceptedText) {
     return [...beforeMainTurns, mainTurn, ...afterMainTurns];
@@ -1341,7 +1455,7 @@ export function parseClaudeSessionFile(
   let turnShapedLines = 0;
   let excludedUserLines = 0;
   const userEntrypoints = new Set<unknown>();
-  const askUserQuestionIds = new Set<string>();
+  const askUserQuestionInputs = new Map<string, string[]>();
   for (const line of raw.split('\n')) {
     const t = line.trim();
     if (!t) continue;
@@ -1356,13 +1470,13 @@ export function parseClaudeSessionFile(
     const e = entry as Record<string, unknown>;
     if (!sessionId && typeof e.sessionId === 'string' && e.sessionId) sessionId = e.sessionId;
     if (!cwd && typeof e.cwd === 'string' && e.cwd) cwd = e.cwd;
-    recordAskUserQuestionToolUses(entry, askUserQuestionIds);
+    recordAskUserQuestionToolUses(entry, askUserQuestionInputs);
     const timestamp = typeof e.timestamp === 'string' ? e.timestamp : '';
     const filteredRelayed = renderFilteredRelayedTurn(e);
     if (filteredRelayed) {
       filteredTurns.push({ role: filteredRelayed.role, text: filteredRelayed.text, timestamp });
     }
-    const parsedTurns = entryToTurns(entry, askUserQuestionIds);
+    const parsedTurns = entryToTurns(entry, askUserQuestionInputs);
     const queuedKind = classifyQueuedCommandEntry(e);
     if (
       queuedKind === 'accepted' ||
