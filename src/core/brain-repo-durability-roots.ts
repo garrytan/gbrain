@@ -19,6 +19,10 @@ export interface DurabilityRootFs {
   readConfigAll(top: string, key: string): string[];
   addConfigValue(top: string, key: string, value: string): void;
   unsetConfigValue(top: string, key: string, value: string): void;
+  /** Whether gbrain's hook or managed credential is wired at this root. */
+  isWired(top: string): boolean;
+  /** Run `fn` holding the repository's durability lock; throws when it cannot be taken. */
+  withLock<T>(top: string, fn: () => T): T;
 }
 
 export interface TeardownTarget {
@@ -86,7 +90,8 @@ export function planHardenedSourceAdd(opts: {
   topCanon: string;
   sourceId: string;
   ownRel: string;
-  trackedRel?: string;
+  /** The hardened checkout is the repository root itself, even when the source it tracks is a folder inside it. */
+  wholeCheckout?: boolean;
   alreadyHardenedBefore: boolean;
   canonicalPath?: (path: string) => string;
 }): {
@@ -100,11 +105,10 @@ export function planHardenedSourceAdd(opts: {
   const parsed = opts.existingSources
     .map(parseHardenedSource)
     .filter((entry): entry is HardenedSourceEntry => entry !== null);
-  const trackedRel = opts.trackedRel ?? opts.ownRel;
   const nextSources = [...opts.existingSources];
   const addedSources: string[] = [];
-  if (!parsed.some(entry => entry.sourceId === opts.sourceId && entry.rel === trackedRel)) {
-    const encoded = encodeHardenedSource(opts.sourceId, trackedRel);
+  if (!parsed.some(entry => entry.sourceId === opts.sourceId && entry.rel === opts.ownRel)) {
+    const encoded = encodeHardenedSource(opts.sourceId, opts.ownRel);
     nextSources.push(encoded);
     addedSources.push(encoded);
   }
@@ -122,8 +126,8 @@ export function planHardenedSourceAdd(opts: {
     }
   };
 
-  if (opts.ownRel === '.') {
-    if (nextSourceRoots.length > 0) addRoot('.');
+  if (opts.wholeCheckout || opts.ownRel === '.') {
+    if (nextSourceRoots.length > 0) addRoot(opts.ownRel);
   } else {
     const hasLegacyToplevel = opts.alreadyHardenedBefore && parsed.length === 0 && normalizedExistingRoots.length === 0;
     if (hasLegacyToplevel) addRoot('.');
@@ -213,7 +217,7 @@ export function recordHardenedSource(
   sourcePath: string,
   sourceId: string,
   alreadyHardenedBefore: boolean,
-  trackedRelOverride?: string,
+  trackedRel?: string,
 ): void {
   let topCanon: string;
   let sourceCanon: string;
@@ -225,17 +229,15 @@ export function recordHardenedSource(
   }
   const rel = relative(topCanon, sourceCanon).split(sep).join('/');
   if (relativeEscapesRoot(rel)) return;
-  const sourceRootRel = rel || '.';
-  const trackedRel = trackedRelOverride
-    ? (normalizeSourceRootValue(topCanon, trackedRelOverride, fs.canonicalPath) ?? sourceRootRel)
-    : sourceRootRel;
+  const checkoutRel = rel || '.';
+  const ownRel = trackedRel ? normalizeSourceRootValue(topCanon, rel ? `${rel}/${trackedRel}` : trackedRel) ?? checkoutRel : checkoutRel;
   const plan = planHardenedSourceAdd({
     existingSources: fs.readConfigAll(top, HARDENED_SOURCE_KEY),
     existingSourceRoots: fs.readConfigAll(top, SOURCE_ROOT_CONFIG),
     topCanon,
     sourceId,
-    ownRel: sourceRootRel,
-    trackedRel,
+    ownRel,
+    wholeCheckout: checkoutRel === '.',
     alreadyHardenedBefore,
     canonicalPath: fs.canonicalPath,
   });
@@ -336,6 +338,31 @@ export function planHardenedSourceTeardown(
   });
 }
 
+/**
+ * Move one source's ownership record to a new source id. `moveJob` moves its pull job, first so an interrupted rename is
+ * finished by the next one, and only when no other folder of this repository is still hardened under the old id.
+ */
+export function renameHardenedSource(
+  fs: DurabilityRootFs,
+  top: string,
+  sourcePath: string,
+  from: string,
+  to: string,
+  moveJob: () => void,
+): void {
+  const rel = relative(fs.realpath(top), fs.canonicalPath(sourcePath)).split(sep).join('/') || '.';
+  const entries = () => fs.readConfigAll(top, HARDENED_SOURCE_KEY).map(parseHardenedSource)
+    .filter((entry): entry is HardenedSourceEntry => entry !== null);
+  const before = entries().filter(entry => entry.sourceId === from);
+  if (before.every(entry => entry.rel === rel)) moveJob();
+  if (!before.some(entry => entry.rel === rel)) return;
+  fs.withLock(top, () => {
+    const current = entries().filter(entry => entry.rel === rel);
+    if (!current.some(entry => entry.sourceId === to)) fs.addConfigValue(top, HARDENED_SOURCE_KEY, encodeHardenedSource(to, rel));
+    for (const entry of current) if (entry.sourceId === from) fs.unsetConfigValue(top, HARDENED_SOURCE_KEY, entry.raw);
+  });
+}
+
 export function applyHardenedSourceTeardown(
   fs: DurabilityRootFs,
   target: TeardownTarget,
@@ -375,34 +402,28 @@ export function executeDurabilityTeardown(opts: {
       return false;
     }
   };
-  let target: TeardownTarget | null = null;
-  let plan: TeardownSourcePlan | null = null;
-  let configErr: Error | null = null;
-  try {
-    target = resolveTeardownTarget(fs, repoPath, sourceId);
-    if (target) plan = planHardenedSourceTeardown(fs, target, sourceId);
-  } catch (e) {
-    configErr = e instanceof Error ? e : new Error(String(e));
-    failures.push(configErr);
-  }
+  // The pull job goes first: proving it is ours reads the ownership records removed below, and it may run other programs.
   runStep('cron', opts.removeCron, 'cron', 'no cron');
-  if (configErr) {
-    steps.push({ step: 'hook', status: 'needs_attention', detail: `durability config unreadable: ${configErr.message.slice(0, 120)}` });
-    steps.push({ step: 'credential', status: 'skipped', detail: 'skipped: durability config unreadable' });
-    return { steps, failures };
-  }
-  const top = target && plan && !plan.shared ? target.top : null;
-  const kept = plan?.shared ? 'kept: another hardened source lives in this repository' : null;
-  const hookOk = runStep('hook', () => (top ? opts.removeHook(top) : false), 'hook', kept ?? 'no gbrain hook');
-  const credOk = runStep('credential', () => (top ? opts.removeCredential(top) : false), 'credential wiring', kept ?? 'no gbrain credential wiring');
-  if (target && plan && !dryRun && (plan.shared || (hookOk && credOk))) {
-    try {
-      applyHardenedSourceTeardown(fs, target, plan);
-    } catch (e) {
-      const err = e instanceof Error ? e : new Error(String(e));
-      failures.push(err);
-      steps.push({ step: 'hook', status: 'needs_attention', detail: `durability config cleanup failed: ${err.message.slice(0, 120)}` });
-    }
+  // Whether a sibling still needs the shared wiring is decided and acted on under one lock, so two removals cannot each defer to the other.
+  const removeWiring = (): void => {
+    const target = resolveTeardownTarget(fs, repoPath, sourceId);
+    const plan = target ? planHardenedSourceTeardown(fs, target, sourceId) : null;
+    const top = target && plan && !plan.shared ? target.top : null;
+    const kept = plan?.shared ? 'kept: another hardened source lives in this repository' : null;
+    const hookOk = runStep('hook', () => (top ? opts.removeHook(top) : false), 'hook', kept ?? 'no gbrain hook');
+    const credOk = runStep('credential', () => (top ? opts.removeCredential(top) : false), 'credential wiring', kept ?? 'no gbrain credential wiring');
+    if (target && plan && !dryRun && (plan.shared || (hookOk && credOk))) applyHardenedSourceTeardown(fs, target, plan);
+  };
+  try {
+    const target = resolveTeardownTarget(fs, repoPath, sourceId);
+    const plan = target ? planHardenedSourceTeardown(fs, target, sourceId) : null;
+    const writes = !dryRun && target && plan && (plan.sourcesChanged || plan.sourceRootsChanged || fs.isWired(target.top));
+    if (writes) fs.withLock(target.top, removeWiring);
+    else removeWiring();
+  } catch (e) {
+    const err = e instanceof Error ? e : new Error(String(e));
+    failures.push(err);
+    steps.push({ step: 'hook', status: 'needs_attention', detail: `durability ownership could not be read or updated: ${err.message.slice(0, 120)}` });
   }
   return { steps, failures };
 }

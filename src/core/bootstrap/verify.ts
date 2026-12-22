@@ -86,6 +86,7 @@ import {
 import { localBrainEngine } from '../persistence/resident-owner.ts';
 import { assembleTurnContext } from '../context/turn-context.ts';
 import { gitChildEnv } from '../git-env.ts';
+import { renameDurabilitySource } from '../brain-repo-durability.ts';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -879,6 +880,7 @@ async function resolveSourceIdCollision(
       return { sourceId: null, check: null }; // same checkout — no collision
     }
     const derived = deriveWorkspaceSourceId(ws);
+    renameDurabilitySource(ws, brainDir, current, derived); // before the manifest, so a failure here is retried by the next verify
     writeManifest(ws, { ...state.manifest, source_id: derived });
     return {
       sourceId: derived,

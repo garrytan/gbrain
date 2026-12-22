@@ -27,9 +27,13 @@ import type { OperationContext } from '../src/core/ops/contract.ts';
 import {
   hardenBrainRepo,
   isDurabilityHardened,
+  type HardenOpts,
   teardownDeletedSourceDurability,
   unhardenBrainRepo,
 } from '../src/core/brain-repo-durability.ts';
+import { readManifest, writeManifest } from '../src/core/bootstrap/format.ts';
+import { deriveWorkspaceSourceId, verifyWorkspace } from '../src/core/bootstrap/verify.ts';
+import type { CapabilityReport } from '../src/core/capability.ts';
 import { executeDurabilityTeardown } from '../src/core/brain-repo-durability-roots.ts';
 import { configuredSourceRoots } from '../src/core/git/commit-push.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -151,6 +155,50 @@ async function waitForOrigin(bare: string, expectedSha: string, ms = 25_000): Pr
     await new Promise((r) => setTimeout(r, 150));
   }
   return false;
+}
+
+const KEYLESS: CapabilityReport = {
+  embeddings: { available: false }, extraction: { available: false }, search: 'keyword-only', mode: 'keyless',
+};
+
+async function withDurabilityEnv(name: string, fn: (homeDir: string) => Promise<void>): Promise<void> {
+  const homeDir = join(tmpRoot, 'home-' + name + '-' + (++seq));
+  mkdirSync(homeDir, { recursive: true });
+  writeFileSync(cronStore, '', 'utf8');
+  await withEnv({
+    HOME: homeDir, GBRAIN_HOME: homeDir, PATH: binDir + ':' + (process.env.PATH ?? ''), GBRAIN_GIT_ALLOW_FILE_TRANSPORT: '1',
+  }, () => fn(homeDir));
+}
+
+async function registerSource(engine: BrainEngine, id: string, localPath: string): Promise<void> {
+  await engine.executeRaw("INSERT INTO sources (id, name, local_path, config) VALUES ($1, $1, $2, '{}'::jsonb)", [id, localPath]);
+}
+
+function hardenLocal(repoPath: string, sourceId: string, extra: Partial<HardenOpts> = {}) {
+  return hardenBrainRepo({ repoPath, sourceId, pat: 'synthetic-pat', installCron: false, verify: false, ...extra });
+}
+
+function expectUnwired(work: string): void {
+  expect(hardeningState(work)).toEqual({ hook: false, hookFile: false, managedCredential: false, credHelper: '' });
+  expect(gitConfigAll(work, 'gbrain.sourceRoot')).toEqual([]);
+  expect(gitConfigAll(work, 'gbrain.durability.source')).toEqual([]);
+}
+
+/** A PATH whose git runs the given lines before the real one. */
+function gitShim(homeDir: string, lines: string[]): string {
+  const dir = join(homeDir, 'git-shim-' + (++seq));
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'git'), ['#!/usr/bin/env bash', ...lines, 'exec "' + Bun.which('git') + '" "$@"', ''].join('\n'), { mode: 0o755 });
+  return dir + ':' + process.env.PATH;
+}
+
+function durabilityCommand(fn: 'hardenBrainRepo' | 'unhardenBrainRepo', opts: Record<string, unknown>): string[] {
+  const mod = join(import.meta.dir, '..', 'src', 'core', 'brain-repo-durability.ts');
+  return [process.execPath, '-e', 'const m = await import(' + JSON.stringify(mod) + '); await m.' + fn + '(' + JSON.stringify(opts) + ');'];
+}
+
+function spawnDurability(fn: 'hardenBrainRepo' | 'unhardenBrainRepo', opts: Record<string, unknown>, path: string): Promise<number> {
+  return Bun.spawn(durabilityCommand(fn, opts), { env: { ...process.env, PATH: path }, stdout: 'ignore', stderr: 'inherit' }).exited;
 }
 
 beforeAll(async () => {
@@ -474,6 +522,161 @@ for (const backend of ['pglite', 'postgres'] as const) {
       },
       120_000,
     );
+
+    describe.skipIf(backend === 'postgres' && !process.env.DATABASE_URL)('blocking teardown defects', () => {
+      test('sources harden then bootstrap repo leaves no unowned "." root, so removing the source clears the hook and token', async () => {
+        const engine = engineOf();
+        await withDurabilityEnv('unowned-root-' + backend, async () => {
+          const { work } = makeWorkspaceRepo('unowned-root-' + backend, ['brain', 'notes']);
+          const id = 'ur-' + backend + '-' + (++seq);
+          await registerSource(engine, id, join(work, 'brain'));
+          await hardenLocal(join(work, 'brain'), id);
+          await hardenLocal(work, id, { trackedRel: 'brain' });
+          expect(gitConfigAll(work, 'gbrain.sourceRoot')).toEqual(['brain']);
+          expect((await captureRun(() => runSources(engine, ['remove', id, '--confirm-destructive']))).exit).toBeNull();
+          expectUnwired(work);
+
+          const sibling = 'ur-notes-' + backend + '-' + (++seq);
+          await registerSource(engine, id, join(work, 'brain'));
+          await registerSource(engine, sibling, join(work, 'notes'));
+          await hardenLocal(join(work, 'notes'), sibling);
+          await hardenLocal(work, id, { trackedRel: 'brain' });
+          expect(gitConfigAll(work, 'gbrain.sourceRoot').sort()).toEqual(['brain', 'notes']);
+          expect((await captureRun(() => runSources(engine, ['remove', id, '--confirm-destructive']))).exit).toBeNull();
+          expect(hardeningState(work).hook).toBe(true);
+          expect(gitConfigAll(work, 'gbrain.sourceRoot')).toEqual(['notes']);
+          expect((await captureRun(() => runSources(engine, ['remove', sibling, '--confirm-destructive']))).exit).toBeNull();
+          expectUnwired(work);
+
+          // A workspace nested below the repository root records its brain relative to the workspace, not the root.
+          const { work: outer } = makeWorkspaceRepo('nested-ws-' + backend, ['team/brain']);
+          const nested = 'ur-nested-' + backend + '-' + (++seq);
+          await registerSource(engine, nested, join(outer, 'team', 'brain'));
+          await hardenLocal(join(outer, 'team'), nested, { trackedRel: 'brain' });
+          expect(gitConfigAll(outer, 'gbrain.durability.source')).toEqual([nested + ':team%2Fbrain']);
+          expect((await captureRun(() => runSources(engine, ['remove', nested, '--confirm-destructive']))).exit).toBeNull();
+          expectUnwired(outer);
+        });
+      }, 120_000);
+
+      test('bootstrap verify moves recorded ownership and the pull job when it renames a colliding source id', async () => {
+        const engine = engineOf();
+        await withDurabilityEnv('collision-' + backend, async (homeDir) => {
+          const { work: first } = makeWorkspaceRepo('collision-first-' + backend, ['brain']);
+          const { work: second } = makeWorkspaceRepo('collision-second-' + backend, ['brain']);
+          const taken = 'taken-' + backend + '-' + (++seq);
+          await registerSource(engine, taken, join(first, 'brain'));
+          writeManifest(second, {
+            format_version: 1, initialized: true, agent_name: 'Second', created_by: 'test',
+            created_at: new Date().toISOString(), source_id: taken,
+          });
+          await hardenLocal(second, taken, { trackedRel: 'brain', installCron: true });
+          expect(hasScheduledJob(homeDir, taken)).toBe(true);
+
+          await verifyWorkspace(engine, second, {
+            sourceId: taken, gbrainHomeDir: join(homeDir, '.gbrain'), capabilities: KEYLESS, skipHooksSmoke: true, sweepBudgetMs: 1_000,
+          });
+          const derived = deriveWorkspaceSourceId(second);
+          const manifest = readManifest(second);
+          expect(manifest.state === 'initialized' && manifest.manifest.source_id).toBe(derived);
+          expect(gitConfigAll(second, 'gbrain.durability.source')).toEqual([derived + ':brain']);
+          expect(hasScheduledJob(homeDir, taken)).toBe(false);
+          expect(hasScheduledJob(homeDir, derived)).toBe(true);
+
+          await registerSource(engine, derived, join(second, 'brain'));
+          expect((await captureRun(() => runSources(engine, ['remove', derived, '--confirm-destructive']))).exit).toBeNull();
+          expectUnwired(second);
+          expect(hasScheduledJob(homeDir, derived)).toBe(false);
+        });
+      }, 240_000);
+
+      test('two processes removing sibling sources at once clear the shared hook and token', async () => {
+        const engine = engineOf();
+        await withDurabilityEnv('race-' + backend, async (homeDir) => {
+          const { work } = makeWorkspaceRepo('race-' + backend, ['a', 'b']);
+          const a = 'race-a-' + backend + '-' + (++seq);
+          const b = 'race-b-' + backend + '-' + (++seq);
+          await registerSource(engine, a, join(work, 'a'));
+          await hardenLocal(join(work, 'a'), a);
+          await hardenLocal(join(work, 'b'), b);
+
+          // The child stops at its first ownership write, after it has decided b's teardown, until a's removal has had time to run.
+          const planned = join(homeDir, 'planned');
+          const shim = gitShim(homeDir, [
+            'if [[ "$*" == *"--unset-all gbrain.durability.source"* && ! -e "' + planned + '" ]]; then touch "' + planned + '"; sleep 3; fi',
+          ]);
+          const child = spawnDurability('unhardenBrainRepo', { repoPath: join(work, 'b'), sourceId: b }, shim);
+          const deadline = Date.now() + 30_000;
+          while (!existsSync(planned) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
+          expect(existsSync(planned)).toBe(true);
+          expect((await captureRun(() => runSources(engine, ['remove', a, '--confirm-destructive']))).exit).toBeNull();
+          expect(await child).toBe(0);
+          expectUnwired(work);
+        });
+      }, 120_000);
+
+      test('a sibling hardened while removal is stopping the pull job keeps its hook and token', async () => {
+        const engine = engineOf();
+        await withDurabilityEnv('reverse-race-' + backend, async (homeDir) => {
+          const { work } = makeWorkspaceRepo('reverse-race-' + backend, ['a', 'b']);
+          const a = 'rev-a-' + backend + '-' + (++seq);
+          const b = 'rev-b-' + backend + '-' + (++seq);
+          await registerSource(engine, a, join(work, 'a'));
+          await hardenLocal(join(work, 'a'), a, { installCron: true });
+
+          const once = join(homeDir, 'hardened-b');
+          const cronBin = join(homeDir, 'cron-bin');
+          mkdirSync(cronBin, { recursive: true });
+          const hardenB = durabilityCommand('hardenBrainRepo', {
+            repoPath: join(work, 'b'), sourceId: b, pat: 'synthetic-pat', installCron: false, verify: false,
+          });
+          for (const name of ['crontab', 'launchctl']) {
+            writeFileSync(join(cronBin, name), [
+              '#!/usr/bin/env bash',
+              'if [ ! -e "' + once + '" ]; then touch "' + once + '"; PATH="' + process.env.PATH + '" ' + hardenB.map((x) => "'" + x + "'").join(' ') + ' >/dev/null 2>&1; fi',
+              'exec "' + join(binDir, name) + '" "$@"', '',
+            ].join('\n'), { mode: 0o755 });
+          }
+          await withEnv({ PATH: cronBin + ':' + process.env.PATH }, async () => {
+            expect((await captureRun(() => runSources(engine, ['remove', a, '--confirm-destructive']))).exit).toBeNull();
+          });
+          expect(existsSync(once)).toBe(true);
+          expect(gitConfigAll(work, 'gbrain.durability.source')).toEqual([b + ':b']);
+          expect(hardeningState(work).hook).toBe(true);
+          expect(hardeningState(work).managedCredential).toBe(true);
+          await unhardenBrainRepo({ repoPath: join(work, 'b'), sourceId: b });
+          expectUnwired(work);
+        });
+      }, 120_000);
+
+      test('a locked Git config never reports the token removed while it is still wired', async () => {
+        const engine = engineOf();
+        await withDurabilityEnv('cred-lock-' + backend, async (homeDir) => {
+          const { work } = makeWorkspaceRepo('cred-lock-' + backend, ['brain']);
+          const id = 'cl-' + backend + '-' + (++seq);
+          await registerSource(engine, id, join(work, 'brain'));
+          await hardenLocal(join(work, 'brain'), id);
+
+          const locked = gitShim(homeDir, ['if [[ "$*" == *"--unset-all credential.helper"* ]]; then echo "error: could not lock config file" >&2; exit 255; fi']);
+          await withEnv({ PATH: locked }, async () => {
+            await expect(captureRun(() => runUnharden(engine, [id]))).rejects.toThrow();
+          });
+          expect(hardeningState(work).credHelper).not.toBe('');
+          expect(hasCredentialManaged(work)).toBe(true);
+          expect(gitConfigAll(work, 'gbrain.durability.source')).toEqual([id + ':brain']);
+          expect(gitConfigAll(work, 'gbrain.sourceRoot')).toEqual(['brain']);
+
+          // A lock that clears is waited out, and the retry finishes the job.
+          const once = join(homeDir, 'locked-once');
+          const brief = gitShim(homeDir, ['if [[ "$*" == *"--unset-all credential.helper"* && ! -e "' + once + '" ]]; then touch "' + once + '"; exit 255; fi']);
+          await withEnv({ PATH: brief }, async () => {
+            expect((await captureRun(() => runUnharden(engine, [id]))).exit).toBeNull();
+          });
+          expect(existsSync(once)).toBe(true);
+          expectUnwired(work);
+        });
+      }, 120_000);
+    });
   });
 }
 
@@ -935,6 +1138,8 @@ describe('#13111 shared repository ref-counting, toplevel+subdir ordering, and s
           key === 'gbrain.durability.source' ? ['wiki:brain'] : ['brain'],
         addConfigValue: () => {},
         unsetConfigValue: (_top: string, key: string, value: string) => { unsetCalls.push([key, value]); },
+        isWired: () => true,
+        withLock: <T>(_top: string, fn: () => T): T => fn(),
       };
       const hookFail = executeDurabilityTeardown({
         fs: mockFs,
@@ -945,7 +1150,7 @@ describe('#13111 shared repository ref-counting, toplevel+subdir ordering, and s
         removeHook: () => { throw new Error('EACCES removing post-commit'); },
         removeCredential: () => true,
       });
-      expect(hookFail.failures.length).toBe(1);
+      expect(hookFail.failures.map(e => e.message)).toEqual(['EACCES removing post-commit']);
       expect(unsetCalls).toEqual([]);
 
       const credFail = executeDurabilityTeardown({
@@ -957,7 +1162,7 @@ describe('#13111 shared repository ref-counting, toplevel+subdir ordering, and s
         removeHook: () => true,
         removeCredential: () => { throw new Error('EACCES removing cred helper'); },
       });
-      expect(credFail.failures.length).toBe(1);
+      expect(credFail.failures.map(e => e.message)).toEqual(['EACCES removing cred helper']);
       expect(unsetCalls).toEqual([]);
 
       // 2. Real-repo failure + retry (when running non-root so chmod 0o500 blocks unlink).
@@ -985,4 +1190,30 @@ describe('#13111 shared repository ref-counting, toplevel+subdir ordering, and s
       }
     });
   });
+
+  test('bare and non-Git source paths are skipped in any locale, and a symlinked parent with an absolute root still tears down', async () => {
+    await withDurabilityEnv('paths', async (homeDir) => {
+      const { work, bare } = makeWorkspaceRepo('paths', ['brain']);
+      const plain = join(tmpRoot, 'plain-' + (++seq));
+      mkdirSync(plain);
+      const localized = gitShim(homeDir, [
+        'if [[ "$*" == *"--show-toplevel"* && "${LC_ALL:-}" != C ]]; then echo "fatal : ni ceci ni aucun de ses parents" >&2; exit 128; fi',
+      ]);
+      await withEnv({ PATH: localized, LC_ALL: 'fr_FR.UTF-8' }, async () => {
+        for (const repoPath of [bare, plain]) {
+          const steps = await unhardenBrainRepo({ repoPath, sourceId: 'none' });
+          expect(steps.map((s) => s.status)).toEqual(['skipped', 'skipped', 'skipped']);
+        }
+      });
+
+      const link = join(tmpRoot, 'link-' + (++seq));
+      symlinkSync(work, link);
+      await hardenLocal(join(work, 'brain'), 'linked');
+      runGit(work, 'config', '--local', '--unset-all', 'gbrain.durability.source');
+      runGit(work, 'config', '--local', '--replace-all', 'gbrain.sourceRoot', join(link, 'brain'));
+      rmSync(join(work, 'brain'), { recursive: true, force: true });
+      await unhardenBrainRepo({ repoPath: join(link, 'brain'), sourceId: 'linked' });
+      expectUnwired(work);
+    });
+  }, 60_000);
 });
