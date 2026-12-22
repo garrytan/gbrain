@@ -56,10 +56,10 @@ export interface SlackChannelState {
   private: boolean;
   /**
    * Days published in the lookback horizon: the page path and the fingerprint it was rendered from. A day found empty
-   * upstream on a Git-recorded source without the managed writer has `deleting`, what was committed of its page then, and
-   * stays past the horizon until its page and file are gone.
+   * upstream on a Git-recorded source without the managed writer has `deleting`, what was committed of its page then (null
+   * when Git could not say), and stays past the horizon until its page and file are gone.
    */
-  days: Record<string, { path: string; fp: string; deleting?: string }>;
+  days: Record<string, { path: string; fp: string; deleting?: string | null }>;
   /** Unheld failing days retried individually on subsequent runs without keeping older days open to deletion. */
   retry_days?: string[];
 }
@@ -232,18 +232,22 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
     state.channels[info.id]!.days[day] = { path: relPath, fp };
   };
 
+  const finishesRemovals = !managed && cfg.record === 'git';
   const deleteDay = async (channelId: string, day: string) => {
     const days = state.channels[channelId]!.days;
     const entry = days[day] ?? { path: slackPagePath(channelId, day), fp: '' };
-    const finishesRemovals = !managed && cfg.record === 'git';
     const identity = { slack_channel_id: channelId };
-    if (finishesRemovals && entry.deleting === undefined) {
-      // Recorded before anything is removed, so an interrupted run finishes that removal and no other.
-      days[day] = Object.assign(entry, { deleting: await committedPageBlob(ctx, entry.path, identity) });
+    if (finishesRemovals && typeof entry.deleting !== 'string') {
+      // Recorded before anything is removed, so an interrupted run finishes that removal and no other; null while Git
+      // cannot say what is committed, and a later run then records only a gbrain version. A day read again because it
+      // was held or failing, with no entry left, is as late.
+      const late = entry.deleting === null || !days[day];
+      days[day] = Object.assign(entry, { deleting: null });
+      entry.deleting = await committedPageBlob(ctx, entry.path, { identity, late });
       await save(false);
     }
     const finished = await deleteConnectorPage(ctx, entry.path, `slack(${sourceId}): ${channelId} ${day} has no messages upstream`,
-      'the Slack day was deleted upstream', finishesRemovals ? { identity, base: entry.deleting } : {});
+      'the Slack day was deleted upstream', finishesRemovals ? { identity, base: entry.deleting ?? '' } : {});
     if (finished) delete days[day];
   };
 
@@ -323,13 +327,14 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
       if (!opts.full && ch.days[day]?.fp === fp && ch.days[day]!.deleting === undefined && !retryDays.has(day) && !dueHeld.has(day)) continue;
       track(day, await handle(key, () => publishDay(info, day, messages, fp), slugifyPath(slackPagePath(channelId, day))));
     }
-    // A day with nothing in the window, or whose removal is unfinished however old it is now, is read again in full: the
-    // window can end inside the day. It is removed when it is still empty and published when its messages are back.
+    // A day with nothing in the window is removed. One whose removal is unfinished, however old it is now, and one the
+    // resumed window ends inside are read again in full first, and published when they have messages.
     for (const [day, entry] of Object.entries(ch.days)) {
       const start = slackDayStartMs(day, cfg.timezone);
       if (byDay.has(day) || (entry.deleting === undefined && (start < from || start >= to))) continue;
       attemptedDays.add(day);
-      track(day, await handle(`${channelId}/${day}`, () => rebuildDay(info, day), slugifyPath(entry.path)));
+      const reread = finishesRemovals && (start < from || (slackDayStartMs(nextSlackDay(day), cfg.timezone) > to && to < runStart));
+      track(day, await handle(`${channelId}/${day}`, () => reread ? rebuildDay(info, day) : deleteDay(channelId, day), slugifyPath(entry.path)));
     }
     // Held or previously failing days now outside the window are read again on their own without reopening older days to deletion.
     const deleteFloor = Math.max(from, runStart - cfg.lookbackDays * 86_400_000);

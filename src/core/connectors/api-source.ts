@@ -31,11 +31,12 @@ import { atomicWriteFileSync } from '../atomic-write.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
 import { slugifyPath } from '../sync.ts';
 import { assertInlineBody, isSegmentedPage } from '../page-body/page-shape.ts';
-import { connectorFactsSession, factRowsExtractedFromPage, ITEM_RETIRE_REASONS, retireFactsFromPage, type ExtractedFactRow } from '../facts/retire.ts';
+import { connectorFactsSession, retireFactsFromPage } from '../facts/retire.ts';
+import { dropOwnText, gitUnavailable, headBlob, ownTextOf, textSha, type GitRunner, type OwnText } from './own-text.ts';
 import { sameContentAnyKeyOrder } from '../page-state/import-guard.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from '../persistence/content-author-schema.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
-import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFence, renderFactsTable, replaceOrInsertFactsFence, type ParsedFact } from '../facts-fence.ts';
+import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFence } from '../facts-fence.ts';
 import { isSeparatorRow, parseRowCells } from '../fence-shared.ts';
 import { protectedRegions } from '../fence-scan.ts';
 import { literalPathspecs } from '../git-env.ts';
@@ -154,16 +155,6 @@ function markdownContentHash(text: string, relPath: string): string {
   return contentHash({ ...parseMarkdown(text, relPath) });
 }
 
-type GitRunner = typeof import('../git/git-run.ts').git;
-
-/** The path's blob in the latest commit ('' when it has none). A Git failure throws: it is never read as "not there". */
-function headBlob(git: GitRunner, root: string, path: string): string {
-  const entry = git(root, ['ls-tree', '-z', 'HEAD', '--', ...literalPathspecs([path])]);
-  if (entry.code === 0) return /^\d+ blob ([0-9a-f]+)\t/.exec(entry.stdout)?.[1] ?? '';
-  if (git(root, ['rev-parse', '--verify', '--quiet', 'HEAD']).code === 1) return '';
-  throw gitUnavailable(root, 'ls-tree', entry.stderr);
-}
-
 /** The blob `git add` would store for the working-tree file ('' when there is no file). */
 function diskBlob(git: GitRunner, root: string, path: string): string {
   const disk = git(root, ['hash-object', '--', path]);
@@ -172,24 +163,47 @@ function diskBlob(git: GitRunner, root: string, path: string): string {
   throw gitUnavailable(root, 'hash-object', disk.stderr);
 }
 
-/** Whether the index holds a version of the path that is neither `head` nor a removal: an edit someone staged. */
-function hasStagedEdit(git: GitRunner, root: string, path: string, head: string): boolean {
+/** The blobs the index holds at the path: none for one that is untracked or staged as deleted, several during a merge. */
+function stagedBlobs(git: GitRunner, root: string, path: string): string[] {
   const index = git(root, ['ls-files', '--stage', '-z', '--', ...literalPathspecs([path])]);
   if (index.code !== 0) throw gitUnavailable(root, 'ls-files', index.stderr);
-  return index.stdout.split('\0').some(entry => entry !== '' && entry.split(' ')[1] !== head);
+  return index.stdout.split('\0').filter(Boolean).map(entry => entry.split(' ')[1]!);
 }
 
-const gitUnavailable = (root: string, command: string, stderr: string) =>
-  new OperationError('git_unavailable', `git ${command} failed in ${root}: ${stderr.trim().slice(0, 300)}`, 'Check that git works in this checkout (git status).');
+/** A committed or staged blob as the checkout would hold it at `path`. */
+function blobText(git: GitRunner, root: string, path: string, blob: string): string {
+  const shown = git(root, ['cat-file', '--filters', '--path', path, blob]);
+  if (shown.code !== 0) throw gitUnavailable(root, 'cat-file', shown.stderr);
+  return shown.stdout;
+}
+
+/** A connector file as Git and the disk hold it, read once: what a write or a removal would overwrite. */
+interface FileVersions { head: string; disk: { sha: string; text: string } | null; diskBlob: string; staged: string[] }
+
+function readVersions(git: GitRunner, root: string, path: string, disk: FileVersions['disk']): FileVersions {
+  return { head: headBlob(git, root, path), disk, diskBlob: disk ? diskBlob(git, root, path) : '', staged: stagedBlobs(git, root, path) };
+}
+
+/** Whether anything at the path changed since `was` was read; checked again under the commit lock. */
+function versionsMoved(git: GitRunner, root: string, path: string, filePath: string, was: FileVersions): boolean {
+  return sha256FileIfExists(filePath) !== (was.disk?.sha ?? null) || headBlob(git, root, path) !== was.head || stagedBlobs(git, root, path).join() !== was.staged.join();
+}
 
 /**
- * True when the working-tree file holds exactly the blob HEAD has at its path (hashed as `git add` would), so its
- * bytes stay in Git history whatever replaces them. An untracked file, or one with any uncommitted change, staged ones
- * included, is not.
+ * Whether replacing or removing the file loses nothing: the version on disk and every staged one is in the latest
+ * commit, or is byte for byte the incoming render or a text gbrain recorded writing on top of that commit
+ * (own-text.ts). Anything else is a person's, however small the difference and wherever in the file it is.
  */
-function isCommittedBlob(git: GitRunner, root: string, path: string): boolean {
-  const head = headBlob(git, root, path);
-  return head !== '' && !hasStagedEdit(git, root, path, head) && diskBlob(git, root, path) === head;
+function losesNothing(git: GitRunner, root: string, path: string, at: FileVersions, own: OwnText, incoming: string | null): boolean {
+  const incomingSha = incoming === null ? null : textSha(incoming);
+  const known = (sha: string) => sha === incomingSha || own(sha, at.head);
+  const diskSafe = !at.disk || (at.head !== '' && at.diskBlob === at.head) || known(at.disk.sha);
+  return diskSafe && at.staged.every(blob => blob === at.head || blob === at.diskBlob || known(textSha(blobText(git, root, path, blob))));
+}
+
+/** True when the file on disk is the blob HEAD has at its path and nothing else is staged there. */
+function isCommittedBlob(at: FileVersions): boolean {
+  return at.head !== '' && at.diskBlob === at.head && at.staged.every(blob => blob === at.head);
 }
 
 /** The message of the newest commit that touched the path ('' when there is none). */
@@ -201,34 +215,40 @@ function lastCommitMessage(git: GitRunner, root: string, path: string): string {
 }
 
 /**
- * Whether the staged batch may replace or delete the file now at `filePath` without losing anyone's bytes. The file
- * is byte-for-byte the incoming render (a write that reached the tree before its commit), or it is the blob HEAD
- * holds and either parses to the indexed page or was last committed by this connector (`<tag>(<source>):`, a commit
- * that landed before its database import). Equal parsed content is never enough: a YAML comment is in no content
- * hash, so a file that only parses the same and is not in HEAD is an operator's work and refuses `revision_conflict`.
- * With `base`, what was committed of the page when its item was found deleted, only a file back to that blob is
- * replaceable: the operator's edit it was kept for is discarded. Anything else committed since is the operator's.
+ * The guard before gbrain writes or removes the file of a page on an unmanaged Git-recorded source; throws
+ * `revision_conflict` and changes nothing when that could lose someone's work.
+ *  - Every version on disk and in the index must pass losesNothing.
+ *  - `base` is set for an item that is back after its deletion was found: what was committed of its page then. A later
+ *    commit that is not gbrain's own text belongs to whoever made it.
+ *  - `strict` (a staged batch, or a page the brain has no row for): the committed file must also be this connector's: it
+ *    parses to the indexed page, or this connector committed it last (`<tag>(<source>):`, a commit that landed before
+ *    its database import). Equal parsed content never stands in for committed bytes: a YAML comment is in no content hash.
  */
-async function assertReplaceableWorkingFile(
+async function assertReplaceable(
   ctx: ConnectorPublishCtx,
   root: string,
-  relPath: string,
-  disk: { sha: string; text: string },
+  page: { relPath: string; slug: string; indexed: boolean; strict: boolean; indexedHash?: string | null; base?: string },
+  disk: { sha: string; text: string } | null,
   incoming: string | null,
-  indexedHash: string | null | undefined,
-  indexed: boolean,
-  base?: string,
-): Promise<void> {
-  if (incoming !== null && disk.text === incoming) return;
-  if (ctx.dir) {
-    const { git } = await import('../git/git-run.ts');
-    const path = checkoutPath(root, ctx.dir, relPath);
-    if (base) {
-      if (headBlob(git, root, path) === base && isCommittedBlob(git, root, path)) return;
-    } else if (isCommittedBlob(git, root, path)) {
-      if (indexedHash && markdownContentHash(disk.text, relPath) === indexedHash) return;
-      if (lastCommitMessage(git, root, path).startsWith(`${ctx.tag}(${ctx.sourceId}):`)) return;
-    }
+): Promise<FileVersions> {
+  const { relPath, indexed, indexedHash, base } = page;
+  const { git } = await import('../git/git-run.ts');
+  const path = checkoutPath(root, ctx.dir!, relPath);
+  const at = readVersions(git, root, path, disk);
+  const own = await ownTextOf(ctx.engine, ctx.sourceId, page.slug);
+  const later = base !== undefined && at.head !== '' && !isItemVersion(git, root, path, at, own, base);
+  if (losesNothing(git, root, path, at, own, incoming) && !later) {
+    if (!page.strict || base !== undefined || !disk || disk.text === incoming) return at;
+    if (indexedHash && markdownContentHash(disk.text, relPath) === indexedHash) return at;
+    if (lastCommitMessage(git, root, path).startsWith(`${ctx.tag}(${ctx.sourceId}):`)) return at;
+  }
+  if (later) {
+    throw new OperationError('revision_conflict', `${relPath} was committed again after its item was found deleted, so it is no longer the connector's file.`,
+      `Move or remove ${relPath} and commit that before re-running gbrain sync --source ${ctx.sourceId}.`);
+  }
+  if (indexed && !page.strict) {
+    throw new OperationError('revision_conflict', `Working-tree file ${relPath} has uncommitted local edits.`,
+      `Commit or discard local edits to ${relPath}, staged ones too, then re-run gbrain sync --source ${ctx.sourceId} (or gbrain sources retry-held ${ctx.sourceId} if the item is held).`);
   }
   throw new OperationError(
     'revision_conflict',
@@ -239,121 +259,14 @@ async function assertReplaceableWorkingFile(
   );
 }
 
-/** The text's one facts fence and its rows; `rows` is null when the fence is repeated, unbalanced or not fully read. */
-function readFactsFence(text: string): { fence: string | null; rows: ParsedFact[] | null } {
-  if (!text.includes(FACTS_FENCE_BEGIN) && !text.includes(FACTS_FENCE_END)) return { fence: null, rows: [] };
-  if (markerCount(text, FACTS_FENCE_BEGIN) !== 1 || markerCount(text, FACTS_FENCE_END) !== 1) return { fence: null, rows: null };
-  const start = text.indexOf(FACTS_FENCE_BEGIN);
-  const end = text.indexOf(FACTS_FENCE_END);
-  if (end < start) return { fence: null, rows: null };
-  const fence = text.slice(start, end + FACTS_FENCE_END.length);
-  const parsed = parseFactsFence(fence);
-  const read = parsed.warnings.length === 0 && factsFenceFullyRead(text.slice(start + FACTS_FENCE_BEGIN.length, end), parsed.facts.length);
-  return { fence, rows: read ? parsed.facts : null };
-}
-
-const textSha = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
-
-const FENCE_DATE = /^\d{4}-\d{2}-\d{2}$/;
-
-/** The row as it was before gbrain retired it for a changed or deleted item, its end date left out; null for any other row. */
-function beforeRetirement(row: ParsedFact): ParsedFact | null {
-  const marker = ITEM_RETIRE_REASONS.map(reason => `retired: ${reason}`).find(text => row.context === text || row.context?.startsWith(`${text} | `));
-  if (!marker || row.active || !FENCE_DATE.test(row.validUntil ?? '')) return null;
-  return { ...row, active: true, validUntil: undefined, context: row.context!.slice(marker.length + 3) || undefined };
-}
-
-const sameCells = (a: ParsedFact, b: ParsedFact) => renderFactsTable([a]) === renderFactsTable([b]);
-
-/** Whether the row still reads as the fact gbrain extracted from `slug`: every cell is the stored fact's, and its context names the page or nothing. */
-function isExtractedRow(row: ParsedFact, slug: string, stored: ExtractedFactRow | undefined): boolean {
-  if (row.context && row.context !== slug && !row.context.startsWith(`${slug} `)) return false;
-  const day = (value: Date | string | null) => value === null ? undefined : new Date(value).toISOString().slice(0, 10);
-  return !!stored && sameCells(row, { ...row, claim: stored.fact, kind: stored.kind, visibility: stored.visibility, notability: stored.notability,
-    confidence: Number(stored.confidence), source: stored.source ?? undefined, context: stored.context ?? undefined,
-    validFrom: row.validFrom && day(stored.valid_from), validUntil: row.validUntil && day(stored.valid_until),
-    claimMetric: stored.claim_metric ?? undefined, claimValue: stored.claim_value === null ? undefined : Number(stored.claim_value),
-    claimUnit: stored.claim_unit ?? undefined, claimPeriod: stored.claim_period ?? undefined });
-}
-
-/**
- * Whether the file differs from the committed blob `base` only by gbrain's own facts bookkeeping: rows it retired because
- * the item changed or was deleted, and rows it extracted from this page. Everything outside the facts fence must be the
- * committed bytes, and the fence must be the one the stored page holds. An extracted row is known by its stored fact:
- * a claim changed by hand and imported is stored as a new fact without the extraction session. An incoming render that
- * carries the fence as it is loses nothing, whoever wrote its rows. Anything else, or anything unreadable, counts as an
- * operator's edit.
- */
-async function hasOnlyOwnFactEdits(ctx: ConnectorPublishCtx, git: GitRunner, root: string, path: string, base: string, file: { sha: string; text: string }, incoming: string | null, indexed: Page): Promise<boolean> {
-  const { text } = file;
-  if (textSha(text) !== file.sha) return false;
-  const now = readFactsFence(text);
-  if (now.fence === null || !now.rows) return false;
-  const committedText = blobText(git, root, path, base);
-  const committed = readFactsFence(committedText);
-  if (!committed.rows || replaceOrInsertFactsFence(committedText, now.fence) !== text) return false;
-  if (incoming?.includes(now.fence)) return true;
-  if (isSegmentedPage(indexed) || ![indexed.compiled_truth, indexed.timeline].some(body => body && readFactsFence(body).fence === now.fence)) return false;
-  const before = new Map(committed.rows.map(row => [row.rowNum, row]));
-  const added: ParsedFact[] = [];
-  for (const row of now.rows) {
-    const was = before.get(row.rowNum);
-    before.delete(row.rowNum);
-    if (!was) added.push(beforeRetirement(row) ?? row);
-    else if (!sameCells(row, was)) {
-      const live = beforeRetirement(row);
-      if (!live || !sameCells(live, { ...was, validUntil: undefined })) return false;
-    }
-  }
-  if (before.size) return false;
-  if (!added.length) return true;
-  const extracted = await factRowsExtractedFromPage(ctx.engine, ctx.sourceId, indexed.slug);
-  return added.every(row => isExtractedRow(row, indexed.slug, extracted.get(row.rowNum)));
-}
-
-/** A committed blob as the checkout would hold it at `path`. */
-function blobText(git: GitRunner, root: string, path: string, blob: string): string {
-  const shown = git(root, ['cat-file', '--filters', '--path', path, blob]);
-  if (shown.code !== 0) throw gitUnavailable(root, 'cat-file', shown.stderr);
-  return shown.stdout;
+/** Whether the latest commit still holds the item's page: `base`, or gbrain's own text on top of it that another writer committed. */
+function isItemVersion(git: GitRunner, root: string, path: string, at: FileVersions, own: OwnText, base: string): boolean {
+  return at.head === base || (at.head !== '' && own(textSha(blobText(git, root, path, at.head)), base));
 }
 
 /** `page` when it is the item's own page: it carries the item's identity in its frontmatter (always so when the caller names none). */
 const itemPage = (page: Page | null, identity?: Record<string, string>): Page | null =>
   page && Object.entries(identity ?? {}).every(([key, value]) => page.frontmatter?.[key] === value) ? page : null;
-
-/**
- * Unmanaged one-commit-per-page working-tree guard (meetings, Slack, and direct deletes):
- * refuses to overwrite or delete uncommitted working-tree edits, while letting an already-indexed
- * page whose file matches HEAD be replaced (its prior committed bytes remain in Git history), or
- * differs from it only by gbrain's own facts bookkeeping.
- */
-async function assertNoUncommittedLocalEdit(
-  ctx: ConnectorPublishCtx,
-  root: string,
-  relPath: string,
-  disk: { sha: string; text: string },
-  incoming: string | null,
-  indexed: Page | null,
-  base?: string,
-): Promise<void> {
-  if (incoming !== null && disk.text === incoming) return;
-  if (indexed) {
-    if (ctx.dir) {
-      const { git } = await import('../git/git-run.ts');
-      const path = checkoutPath(root, ctx.dir, relPath);
-      const head = headBlob(git, root, path);
-      if (head && !hasStagedEdit(git, root, path, head)
-        && (diskBlob(git, root, path) === head || await hasOnlyOwnFactEdits(ctx, git, root, path, head, disk, incoming, indexed))) return;
-    }
-    throw new OperationError(
-      'revision_conflict',
-      `Working-tree file ${relPath} has uncommitted local edits.`,
-      `Commit or discard local edits to ${relPath}, then re-run gbrain sync --source ${ctx.sourceId} (or gbrain sources retry-held ${ctx.sourceId} if the item is held).`,
-    );
-  }
-  await assertReplaceableWorkingFile(ctx, root, relPath, disk, incoming, null, false, base);
-}
 
 async function isIncomingUnchanged(
   engine: BrainEngine,
@@ -406,8 +319,8 @@ export interface ConnectorPage {
   retireReason: string;
   /** The item's own frontmatter keys, which tell its page and file from another one at the same path. */
   identity?: Record<string, string>;
-  /** Set for an item that is back after its deletion was found: what committedPageBlob returned then. */
-  base?: string;
+  /** Set for an item that is back after its deletion was found: what committedPageBlob returned then, null when Git could not say. */
+  base?: string | null;
   /** Optional stage callback for staged unmanaged-Git mode. */
   onStage?: (stage: 'committed' | 'imported') => Promise<void> | void;
 }
@@ -461,7 +374,7 @@ function hasPrivateFactsRow(text: string | null | undefined): boolean {
 
 /**
  * Queues the removal of a private or quarantined page's working-tree file. The file is read once and must hold bytes
- * the removal cannot lose (assertReplaceableWorkingFile), so an operator's uncommitted or unindexed edit refuses
+ * the removal cannot lose (assertReplaceable), so an operator's uncommitted or unindexed edit refuses
  * `revision_conflict` instead of being deleted. A write staged for the page earlier in the batch is dropped, and a path
  * queued twice keeps its first preimage.
  */
@@ -480,15 +393,11 @@ async function stagePrivateRemoval(
     return;
   }
   if (queued) return;
+  if (!ctx.dir) return;
   const disk = readWorkingFile(filePath);
-  if (!disk) {
-    // An earlier removal whose commit failed: the file left the checkout and is still in the latest commit.
-    const { git } = await import('../git/git-run.ts');
-    if (ctx.dir && headBlob(git, root, checkoutPath(root, ctx.dir, relPath))) batch.removals.push({ relPath, filePath, expectedFileSha: null, commitMessage });
-    return;
-  }
-  await assertReplaceableWorkingFile(ctx, root, relPath, disk, target.markdown, target.indexedHash, target.indexed);
-  batch.removals.push({ relPath, filePath, expectedFileSha: disk.sha, commitMessage });
+  const at = await assertReplaceable(ctx, root, { relPath, slug: target.slug, indexed: target.indexed, strict: true, indexedHash: target.indexedHash }, disk, target.markdown);
+  // A file missing from the checkout and still in the latest commit is an earlier removal whose commit failed.
+  if (disk || at.head) batch.removals.push({ relPath, filePath, expectedFileSha: disk?.sha ?? null, commitMessage });
 }
 
 /** Publishes one page in the source's record mode; counts it and retires the facts of a changed page. */
@@ -578,8 +487,8 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
         else {
           // One read: the bytes that pass the check are the bytes the flush expects to find.
           const disk = readWorkingFile(filePath);
-          if (disk && (!existing || existing.content_hash)) {
-            await assertReplaceableWorkingFile(ctx, root, relPath, disk, markdown, existing?.content_hash, !!existing);
+          if (!existing || existing.content_hash) {
+            await assertReplaceable(ctx, root, { relPath, slug, indexed: !!existing, strict: true, indexedHash: existing?.content_hash }, disk, markdown);
           }
           expectedFileSha = disk?.sha ?? null;
         }
@@ -615,26 +524,30 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
           const disk = readWorkingFile(filePath);
           const head = headBlob(git, root, relCheckout);
           const text = disk?.text ?? (head && blobText(git, root, relCheckout, head));
-          if (text && page.identity && !itemPage(existing, page.identity) && !carriesIdentity(text, relPath, page.identity)) {
+          // A page that is private already has no file here, so one that does not name the item is someone else's.
+          const known = itemPage(existing, page.identity);
+          if (text && page.identity && (!known || known.frontmatter?.visibility === 'private') && !carriesIdentity(text, relPath, page.identity)) {
             process.stderr.write(`[${ctx.tag}] ${sourceId}: ${relPath} is private and stays in the database only; the file at that path is not its page and was kept\n`);
           } else if (disk || head) {
-            if (disk && !isCommittedBlob(git, root, relCheckout)) {
+            if (!isCommittedBlob(readVersions(git, root, relCheckout, disk)) && disk) {
               process.stderr.write(`[${ctx.tag}] ${sourceId}: ${relPath} became private and was removed from the checkout (it had uncommitted local edits)\n`);
             }
             rmSync(filePath, { force: true });
-            commitPathsLocked(ctx.dir, [relCheckout], page.privateMessage, { lockWaitMs: 30_000 });
+            commitPathsLocked(ctx.dir, [relCheckout], page.privateMessage, { lockWaitMs: 30_000, withoutRenamePartners: true });
+            await dropOwnText(engine, sourceId, slug);
           }
         } else {
           const disk = readWorkingFile(filePath);
-          if (disk) await assertNoUncommittedLocalEdit(ctx, root, relPath, disk, markdown, existing, page.base);
-          const expectedFileSha = disk?.sha ?? null;
+          const base = page.base === null ? await committedPageBlob(ctx, relPath, { late: true }) : page.base;
+          const at = await assertReplaceable(ctx, root, { relPath, slug, indexed: !!existing, strict: !existing, base }, disk, markdown);
           const writtenSha = createHash('sha256').update(markdown, 'utf8').digest('hex');
           let wrote = false;
           commitPathsLocked(ctx.dir, [relCheckout], page.commitMessage, {
             lockWaitMs: 30_000,
             notePendingOnError: false,
+            withoutRenamePartners: true,
             beforeCommit: () => {
-              if (sha256FileIfExists(filePath) !== expectedFileSha) {
+              if (versionsMoved(git, root, relCheckout, filePath, at)) {
                 throw new OperationError(
                   'revision_conflict',
                   `Working-tree file ${relPath} changed before sync could commit.`,
@@ -647,7 +560,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
             },
             onCommitError: () => {
               let landed = false;
-              try { landed = isCommittedBlob(git, root, relCheckout); } catch { /* Git cannot say; the bytes the commit was to replace come back */ }
+              try { landed = isCommittedBlob(readVersions(git, root, relCheckout, readWorkingFile(filePath))); } catch { /* Git cannot say; the bytes the commit was to replace come back */ }
               if (wrote && !landed && sha256FileIfExists(filePath) === writtenSha) {
                 if (disk) atomicWriteFileSync(filePath, disk.text, { mode: 0o600 });
                 else rmSync(filePath, { force: true });
@@ -716,6 +629,7 @@ export async function flushStagedConnectorGit(
     const { commitPathsLocked } = await import('../git/commit-push.ts');
     commitPathsLocked(ctx.dir, uniquePaths, commitMessage, {
       lockWaitMs: 30_000,
+      withoutRenamePartners: true,
       beforeCommit: () => {
         // Every path is checked against its staged preimage before any file changes, so a conflict leaves the tree as it was.
         for (const w of batch.writes) {
@@ -800,61 +714,64 @@ async function pageFile(ctx: ConnectorPublishCtx, relPath: string): Promise<{ gi
 /**
  * What is committed of an item's page: the version its deletion may remove, and no later one. '' when nothing is, or
  * when the item has no page in the brain and the file was last committed by someone else. A caller that retries records
- * it before it calls deleteConnectorPage, so an interrupted run never takes a later commit for the page.
+ * it before it calls deleteConnectorPage, so an interrupted run never takes a later commit for the page. `late`: the
+ * deletion was found in an earlier run that could not record this, so a person may have committed since, and only a
+ * version this connector committed or gbrain wrote counts.
  */
-export async function committedPageBlob(ctx: ConnectorPublishCtx, relPath: string, identity?: Record<string, string>): Promise<string> {
+export async function committedPageBlob(ctx: ConnectorPublishCtx, relPath: string, opts: { identity?: Record<string, string>; late?: boolean } = {}): Promise<string> {
   const file = await pageFile(ctx, relPath);
   if (!file) return '';
   const { git, root, path } = file;
+  const slug = slugifyPath(relPath);
   const head = headBlob(git, root, path);
-  const ours = head && (itemPage(await ctx.engine.getPage(slugifyPath(relPath), { sourceId: ctx.sourceId }), identity)
-    || lastCommitMessage(git, root, path).startsWith(`${ctx.tag}(${ctx.sourceId}):`));
-  return ours ? head : '';
+  if (!head) return '';
+  if (lastCommitMessage(git, root, path).startsWith(`${ctx.tag}(${ctx.sourceId}):`)) return head;
+  if (!opts.late) return itemPage(await ctx.engine.getPage(slug, { sourceId: ctx.sourceId }), opts.identity) ? head : '';
+  return (await ownTextOf(ctx.engine, ctx.sourceId, slug)).anyBase(textSha(blobText(git, root, path, head))) ? head : '';
 }
 
 /**
- * Takes a deleted item's page out of the checkout and the latest commit, when the file is still `base` or differs from
- * it only by gbrain's own facts bookkeeping. A file already missing from the checkout (an interrupted removal) is still
- * removed from the latest commit. 'waits': an uncommitted edit on top of `base` is in the way, and the removal can finish
- * once it is discarded. 'kept': the file is the operator's now. Throws when Git cannot answer or the commit fails, with
- * the file restored so the next run finds it.
+ * Takes a deleted item's page out of the checkout and the latest commit when the commit still holds the item's version
+ * (`base`, isItemVersion) and nothing uncommitted would be lost (losesNothing). A file already missing from the checkout
+ * (an interrupted removal) is still removed from the latest commit. 'waits': an uncommitted edit is in the way, and the
+ * removal can finish once it is discarded. 'kept': the file is the operator's now. Throws when Git cannot answer or the
+ * commit fails, with the file restored so the next run finds it.
  */
-async function removePageFile(ctx: ConnectorPublishCtx, relPath: string, commitMessage: string, base: string, indexed: Page | null): Promise<'gone' | 'waits' | 'kept'> {
+async function removePageFile(ctx: ConnectorPublishCtx, relPath: string, commitMessage: string, base: string): Promise<'gone' | 'waits' | 'kept'> {
   const file = await pageFile(ctx, relPath);
   if (!file) return 'gone';
   const { git, root, path, filePath } = file;
+  const slug = slugifyPath(relPath);
   const disk = readWorkingFile(filePath);
-  const head = headBlob(git, root, path);
-  if (!disk && !head) return 'gone';
-  if (!base || !head) return 'kept';
-  const blocked = head === base ? 'waits' : 'kept';
-  const current = disk ? diskBlob(git, root, path) : head;
-  if (hasStagedEdit(git, root, path, head) || (head !== base && head !== current)) return blocked;
-  if (current !== base) {
-    const text = disk ? '' : blobText(git, root, path, head);
-    if (!indexed || !await hasOnlyOwnFactEdits(ctx, git, root, path, base, disk ?? { sha: textSha(text), text }, null, indexed)) return blocked;
+  const at = readVersions(git, root, path, disk);
+  if (disk || at.head) {
+    const own = await ownTextOf(ctx.engine, ctx.sourceId, slug);
+    if (!base || !isItemVersion(git, root, path, at, own, base)) return 'kept';
+    if (!losesNothing(git, root, path, at, own, null)) return 'waits';
+    const { commitPathsLocked } = await import('../git/commit-push.ts');
+    let removed = false;
+    commitPathsLocked(ctx.dir!, [path], commitMessage, {
+      lockWaitMs: 30_000,
+      notePendingOnError: false,
+      withoutRenamePartners: true,
+      beforeCommit: () => {
+        if (versionsMoved(git, root, path, filePath, at)) {
+          throw new OperationError(
+            'revision_conflict',
+            `Working-tree file ${relPath} changed before removal could commit.`,
+            `Commit or discard local changes to ${relPath} and re-run gbrain sync --source ${ctx.sourceId}.`,
+          );
+        }
+        if (!disk) return;
+        rmSync(filePath);
+        removed = true;
+      },
+      onCommitError: () => {
+        if (removed && !existsSync(filePath) && headBlob(git, root, path)) atomicWriteFileSync(filePath, disk!.text, { mode: 0o600 });
+      },
+    });
   }
-  const { commitPathsLocked } = await import('../git/commit-push.ts');
-  let removed = false;
-  commitPathsLocked(ctx.dir!, [path], commitMessage, {
-    lockWaitMs: 30_000,
-    notePendingOnError: false,
-    beforeCommit: () => {
-      if (sha256FileIfExists(filePath) !== (disk?.sha ?? null) || headBlob(git, root, path) !== head || hasStagedEdit(git, root, path, head)) {
-        throw new OperationError(
-          'revision_conflict',
-          `Working-tree file ${relPath} changed before removal could commit.`,
-          `Commit or discard local changes to ${relPath} and re-run gbrain sync --source ${ctx.sourceId}.`,
-        );
-      }
-      if (!disk) return;
-      rmSync(filePath);
-      removed = true;
-    },
-    onCommitError: () => {
-      if (removed && !existsSync(filePath) && headBlob(git, root, path)) atomicWriteFileSync(filePath, disk!.text, { mode: 0o600 });
-    },
-  });
+  await dropOwnText(ctx.engine, ctx.sourceId, slug);
   return 'gone';
 }
 
@@ -878,7 +795,7 @@ export async function deleteConnectorPage(ctx: ConnectorPublishCtx, relPath: str
   const page = itemPage(stored, opts.identity);
   let file: 'gone' | 'waits' | 'kept' = 'gone';
   try {
-    if (ctx.record === 'git') file = await removePageFile(ctx, relPath, commitMessage, opts.base ?? await committedPageBlob(ctx, relPath, opts.identity), page);
+    if (ctx.record === 'git') file = await removePageFile(ctx, relPath, commitMessage, opts.base ?? await committedPageBlob(ctx, relPath, { identity: opts.identity }));
   } finally {
     if (page || !stored) {
       const retired = await retireFactsFromPage(engine, { sourceId, slug, reason: retireReason, managed: false });

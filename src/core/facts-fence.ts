@@ -454,6 +454,8 @@ function parseFactsTable(inner: string, opts?: FactsFenceParseOpts): FactsFenceP
       continue;
     }
     seenRowNums.add(rowNum);
+    // Only the number is kept, so a re-render would drop anything else written in the cell.
+    if (!/^\d+\.?$/.test(rowNumStr.trim())) rewriteWarnings.push(`FACTS_ROW_NUM_NOTE: text beside row_num ${rowNum}`);
 
     const kind = kindRaw.trim().toLowerCase();
     if (!KIND_VALUES.has(kind)) {

@@ -64,9 +64,9 @@ export interface MeetingsState extends Record<string, unknown> {
   /**
    * Meetings published in the lookback horizon, for deletion detection: id → page path and start time. One found
    * deleted upstream on a Git-recorded source without the managed writer has `deleting`, what was committed of its page
-   * then, and stays past the horizon until its page and file are gone.
+   * then (null when Git could not say), and stays past the horizon until its page and file are gone.
    */
-  seen: Record<string, { path: string; started_at: string; deleting?: string }>;
+  seen: Record<string, { path: string; started_at: string; deleting?: string | null }>;
   /** Meetings the provider was still processing: fetched directly every run until final or gone. */
   pending: Record<string, { started_at: string }>;
   /** Unmanaged account pin (managed brains pin in the connector state row). */
@@ -183,10 +183,14 @@ async function runMeetingsSyncInner(engine: BrainEngine, sourceId: string, cfg: 
   };
 
   const finishesRemovals = !managed && cfg.record === 'git';
-  /** Records a deletion before anything is removed, so an interrupted run finishes that removal and no other. */
-  const markDeleting = async (id: string, entry: MeetingsState['seen'][string]) => {
-    if (!finishesRemovals || entry.deleting !== undefined) return;
-    state.seen[id] = Object.assign(entry, { deleting: await committedPageBlob(ctx, entry.path, { meeting_id: id }) });
+  /**
+   * Records a deletion before anything is removed, so an interrupted run finishes that removal and no other. When Git
+   * cannot say what is committed the deletion is still remembered (null), and a later run records only a gbrain version.
+   */
+  const markDeleting = async (id: string, entry: MeetingsState['seen'][string], late = entry.deleting === null) => {
+    if (!finishesRemovals || typeof entry.deleting === 'string') return;
+    state.seen[id] = Object.assign(entry, { deleting: null });
+    entry.deleting = await committedPageBlob(ctx, entry.path, { identity: { meeting_id: id }, late });
     await save(false);
   };
   const publish = async (id: string, record: MeetingRecord) => {
@@ -235,7 +239,7 @@ async function runMeetingsSyncInner(engine: BrainEngine, sourceId: string, cfg: 
         const record = await provider!.fetchMeeting(key, { transcript: cfg.transcript === 'full', signal });
         if (!record) {
           const path = await existingPath(engine, sourceId, key);
-          if (path) await markDeleting(key, state.seen[key] ?? { path, started_at: window.from });
+          if (path) await markDeleting(key, state.seen[key] ?? { path, started_at: window.from }, !state.seen[key]);
           holds.drop(key);
           return;
         }
@@ -255,7 +259,7 @@ async function runMeetingsSyncInner(engine: BrainEngine, sourceId: string, cfg: 
           }
           await markDeleting(id, entry);
           const finished = await deleteConnectorPage(ctx, entry.path, `meetings(${sourceId}): ${id} deleted upstream`, 'the meeting was deleted upstream',
-            finishesRemovals ? { identity: { meeting_id: id }, base: entry.deleting } : {});
+            finishesRemovals ? { identity: { meeting_id: id }, base: entry.deleting ?? '' } : {});
           if (finished) delete state.seen[id];
           holds.drop(id);
         }, null);
