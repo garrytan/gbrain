@@ -234,15 +234,17 @@ each('managed: forget_fact and the withdrawal rewrites it queues leave a file th
   expect(refused.error).toBe(true); expect(refused.text).toContain('file_not_utf8');
   expect(f.bytes('menu').equals(menu.original)).toBe(true);
   expect(await op(f, 'forget_fact', { id: plain.ids[0]!, request_id: randomUUID() })).toMatchObject({ error: false });
-  for (let pass = 0; pass < 6; pass++) {
-    await engine.executeRaw("UPDATE persistence_effects SET next_attempt_at=now() WHERE source_id=$1 AND state NOT IN ('committed','failed')", [f.id]);
+  const effects = () => engine.executeRaw<{ kind: string; state: string }>("SELECT kind,state FROM persistence_effects WHERE source_id=$1 AND kind IN ('git','withdrawal-mirror')", [f.id]);
+  // The resident consumer may hold a claim on an effect, so the drain runs until every effect settled.
+  for (const deadline = Date.now() + 60_000; Date.now() < deadline && (await effects()).some(e => e.state !== 'committed' && e.state !== 'failed');) {
+    await engine.executeRaw("UPDATE persistence_effects SET next_attempt_at=now() WHERE source_id=$1 AND state='queued'", [f.id]);
     await runPersistenceEffects(engine, { engine: engine.kind, embedding_disabled: true } as Parameters<typeof runPersistenceEffects>[1], { hostId: localHostId(), limit: 10 });
   }
   expect(f.bytes('menu').equals(menu.original)).toBe(true);
   expect(f.bytes('plain').toString('utf8')).toContain(`~~${claim}~~`);
-  const effects = await engine.executeRaw<{ kind: string; state: string }>("SELECT kind,state FROM persistence_effects WHERE source_id=$1 AND kind IN ('git','withdrawal-mirror')", [f.id]);
-  expect(effects.length).toBeGreaterThan(0);
-  expect(effects.filter(e => e.state !== 'committed')).toEqual([]);
+  const settled = await effects();
+  expect(settled.length).toBeGreaterThan(0);
+  expect(settled.filter(e => e.state !== 'committed')).toEqual([]);
 });
 
 test('gbrain lint --fix, frontmatter --fix and backlinks fix report a file that is not UTF-8 and leave it unchanged', async () => withEnv(env(), async () => {
