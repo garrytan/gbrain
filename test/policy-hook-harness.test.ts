@@ -73,7 +73,7 @@ describe('Claude Code writer', () => {
     mkdirSync(join(r, 'claude'), { recursive: true });
     const foreign = { matcher: 'Bash', hooks: [{ type: 'command', command: '/usr/bin/true' }] };
     writeFileSync(p.claudeSettings, JSON.stringify({ model: 'opus', hooks: { PreToolUse: [foreign] } }));
-    const first = syncPolicyHook({ harness: 'claude-code', gbrainBin: BIN, paths: p, rerun: 'gbrain policy setup --harness claude-code' });
+    const first = syncPolicyHook({ harness: 'claude-code', enforced: true, gbrainBin: BIN, paths: p, rerun: 'gbrain policy setup --harness claude-code' });
     expect(first).toMatchObject({ action: 'write', restart: true });
     const doc = JSON.parse(readFileSync(p.claudeSettings, 'utf8'));
     expect(doc.model).toBe('opus');
@@ -88,7 +88,7 @@ describe('Claude Code writer', () => {
     }
     expect((statSync(join(p.policyDir, 'prefilter.sh')).mode & 0o777).toString(8)).toBe('700');
     expect(inspectPolicyHook('claude-code', p).state).toBe('active');
-    expect(syncPolicyHook({ harness: 'claude-code', gbrainBin: BIN, paths: p, rerun: 'x' })).toMatchObject({ action: 'keep', restart: false });
+    expect(syncPolicyHook({ harness: 'claude-code', enforced: true, gbrainBin: BIN, paths: p, rerun: 'x' })).toMatchObject({ action: 'keep', restart: false });
     expect(removePolicyHook({ harness: 'claude-code', paths: p })).toMatchObject({ action: 'remove', restart: true });
     expect(JSON.parse(readFileSync(p.claudeSettings, 'utf8')).hooks).toEqual({ PreToolUse: [foreign] });
     expect(inspectPolicyHook('claude-code', p).state).toBe('missing');
@@ -99,10 +99,10 @@ describe('Claude Code writer', () => {
     const p = paths(r);
     mkdirSync(join(r, 'claude'), { recursive: true });
     writeFileSync(p.claudeSettings, '{ not json');
-    expect(syncPolicyHook({ harness: 'claude-code', gbrainBin: BIN, paths: p, rerun: 'gbrain policy setup --harness claude-code' })).toMatchObject({ action: 'print', next: 'gbrain policy setup --harness claude-code' });
+    expect(syncPolicyHook({ harness: 'claude-code', enforced: true, gbrainBin: BIN, paths: p, rerun: 'gbrain policy setup --harness claude-code' })).toMatchObject({ action: 'print', next: 'gbrain policy setup --harness claude-code' });
     expect(readFileSync(p.claudeSettings, 'utf8')).toBe('{ not json');
     expect(inspectPolicyHook('claude-code', p).state).toBe('unreadable');
-    expect(syncPolicyHook({ harness: 'claude-code', gbrainBin: 'gbrain', paths: p, rerun: 'x' }).action).toBe('print');
+    expect(syncPolicyHook({ harness: 'claude-code', enforced: true, gbrainBin: 'gbrain', paths: p, rerun: 'x' }).action).toBe('print');
   });
 });
 
@@ -110,7 +110,7 @@ describe('Codex writer', () => {
   test('writes both groups with trust entries; a tool-map change keeps the hook trusted; a dropped trust reads needs_retrust', () => {
     const r = root();
     const p = paths(r);
-    expect(syncPolicyHook({ harness: 'codex', gbrainBin: BIN, paths: p, rerun: 'x' })).toMatchObject({ action: 'write', restart: true });
+    expect(syncPolicyHook({ harness: 'codex', enforced: true, gbrainBin: BIN, paths: p, rerun: 'x' })).toMatchObject({ action: 'write', restart: true });
     const hooks = JSON.parse(readFileSync(p.codexHooks, 'utf8')).hooks;
     for (const [event, state] of [['PreToolUse', 'pre_tool_use'], ['PostToolUse', 'post_tool_use']] as const) {
       const h = hooks[event][0].hooks[0];
@@ -122,10 +122,10 @@ describe('Codex writer', () => {
     expect(inspectPolicyHook('codex', p).state).toBe('active');
     writeFileSync(join(p.policyDir, 'prefilter.tsv'), 'mcp__*__buy_*\t\n');
     expect(inspectPolicyHook('codex', p).state).toBe('active');
-    expect(syncPolicyHook({ harness: 'codex', gbrainBin: BIN, paths: p, rerun: 'x' }).action).toBe('keep');
+    expect(syncPolicyHook({ harness: 'codex', enforced: true, gbrainBin: BIN, paths: p, rerun: 'x' }).action).toBe('keep');
     removeCodexTomlTable(p.codexConfig, ['hooks', 'state', p.codexHooks + ':pre_tool_use:0:0']);
     expect(inspectPolicyHook('codex', p)).toMatchObject({ state: 'needs_retrust' });
-    expect(syncPolicyHook({ harness: 'codex', gbrainBin: BIN, paths: p, rerun: 'x' }).action).toBe('write');
+    expect(syncPolicyHook({ harness: 'codex', enforced: true, gbrainBin: BIN, paths: p, rerun: 'x' }).action).toBe('write');
     expect(inspectPolicyHook('codex', p).state).toBe('active');
     expect(removePolicyHook({ harness: 'codex', paths: p }).action).toBe('remove');
     expect(readCodexTomlTable(p.codexConfig, ['hooks', 'state', p.codexHooks + ':post_tool_use:0:0'])).toBeUndefined();

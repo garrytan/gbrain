@@ -260,7 +260,8 @@ export async function runPolicy(engine: BrainEngine, args: string[]): Promise<vo
         if (!mode) throw opError('invalid_params', 'enforce needs a mode.', `Run gbrain policy enforce ${ENFORCEMENT_MODES.join('|')} (on and off are aliases for enforced and advisory).`);
         const result = await setEnforcement(engine, mode);
         await republish(engine);
-        out(result, result.status === 'unchanged' ? `Enforcement already is ${mode}.` : `Enforcement is now ${describeMode(mode)}`);
+        const hooks = (await import('../core/setup/policy-hook.ts')).markPolicyHooks({ enforced: mode === 'enforced' });
+        out({ ...result, hooks }, [result.status === 'unchanged' ? `Enforcement already is ${mode}.` : `Enforcement is now ${describeMode(mode)}`, ...hooks.filter(h => h.state !== 'kept').map(h => `${h.harness}: ${h.detail}.`)].join('\n'));
         return;
       }
       case 'approve': {

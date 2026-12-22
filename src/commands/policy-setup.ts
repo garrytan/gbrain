@@ -29,7 +29,7 @@ import { readToolMap } from '../core/policy/tool-map.ts';
 import { readServedFile, tryPublishServedPolicy } from '../core/policy/served.ts';
 import { decideFromFile, HOOK_HARNESSES, isHookHarness, renderHookOutput, type HookHarness } from '../core/policy/hook.ts';
 import { previewPreTool } from '../core/policy/hook-serve.ts';
-import { inspectPolicyHook, syncPolicyHook, type PolicyHookPaths } from '../core/setup/policy-hook.ts';
+import { inspectPolicyHook, markPolicyHooks, syncPolicyHook, type PolicyHookPaths } from '../core/setup/policy-hook.ts';
 
 export type SetupStepName = 'policy' | 'hooks' | 'enforcement' | 'served';
 export interface SetupStep { step: SetupStepName; state: 'done' | 'kept' | 'pending' | 'failed' | 'planned'; detail: string; next?: string[] }
@@ -118,7 +118,7 @@ export async function policySetup(engine: BrainEngine, o: PolicySetupOptions): P
       : { step: 'hooks', state: 'pending', detail: version === null ? 'gbrain\'s OpenClaw plugin is not installed, so nothing gates OpenClaw\'s tool calls'
         : `gbrain's OpenClaw plugin is code ${version}, older than this gbrain's policy gate (code ${need}: stale-copy gating and dispatched MCP tool names)`, next: ['gbrain', 'setup', 'openclaw'] });
   } else {
-    const out = syncPolicyHook({ harness: o.harness, gbrainBin: o.gbrainBin, ...(o.gbrainHome ? { gbrainHome: o.gbrainHome } : {}), ...(o.paths ? { paths: o.paths } : {}), dryRun: o.dryRun, rerun: argvOf(o).join(' ') });
+    const out = syncPolicyHook({ harness: o.harness, enforced: (await readEnforcement(engine)).mode === 'enforced', gbrainBin: o.gbrainBin, ...(o.gbrainHome ? { gbrainHome: o.gbrainHome } : {}), ...(o.paths ? { paths: o.paths } : {}), dryRun: o.dryRun, rerun: argvOf(o).join(' ') });
     if (out.action === 'print') { diagnostic ??= out.detail; steps.push({ step: 'hooks', state: 'failed', detail: out.detail, ...(out.next ? { next: out.next.split(' ') } : {}) }); }
     else steps.push({ step: 'hooks', state: o.dryRun ? 'planned' : out.action === 'keep' ? 'kept' : 'done', detail: out.detail });
     if (!o.dryRun) {
@@ -135,6 +135,11 @@ export async function policySetup(engine: BrainEngine, o: PolicySetupOptions): P
   else try {
     await setEnforcement(engine, 'enforced', { probe: o.probe });
     steps.push({ step: 'enforcement', state: 'done', detail: `${before.mode} → enforced` });
+    for (const m of markPolicyHooks({ enforced: true, ...(o.paths ? { paths: o.paths } : {}) })) {
+      if (m.harness === o.harness && m.state === 'updated' && hookState === 'active') hookState = 'restart';
+      if (m.state === 'failed') fail('hooks', new Error(m.detail));
+      else if (m.state === 'unmarked') steps.push({ step: 'hooks', state: 'pending', detail: m.detail, next: ['gbrain', 'policy', 'setup', '--harness', m.harness] });
+    }
   } catch (e) { fail('enforcement', e, confirmNext(e) ?? ['gbrain', 'policy', 'enforce', 'enforced']); }
 
   // 4. served

@@ -2,13 +2,21 @@
  * policy-hook.ts — the enforcing pre/post tool hooks for Claude Code and Codex (GST-4183, plan R2-I).
  *
  * Each harness gets one PreToolUse group and one PostToolUse group with no matcher. The command is
- * `env GBRAIN_HOOK_LANE=policy /bin/sh <policy>/prefilter.sh <policy>/prefilter.tsv <launcher> <gbrain> hook pre-tool --harness X`:
- * the POSIX prefilter reads the hook input and starts gbrain only when a tool-map glob (and its fixed string) matches, so an
+ * `env GBRAIN_POLICY_ENFORCEMENT=<enforced|not_enforced> /bin/sh -c '<guard>' gbrain-policy-hook <policy>/prefilter.sh <settings file>
+ * env GBRAIN_HOOK_LANE=policy /bin/sh <policy>/prefilter.sh <policy>/prefilter.tsv <launcher> <gbrain> hook pre-tool --harness X`.
+ *
+ * The guard (#13626) is for the day gbrain's folder is gone and only this command is left. While the owner's policy is
+ * enforced, a missing prefilter blocks the call (exit 2 in every shell, one message); otherwise the call goes through
+ * with one stderr line. The command itself has to say which, so gbrain policy setup and every enforcement change on this
+ * machine write it (markPolicyHooks). A hook from an older gbrain has no mark: it keeps working as it did until setup
+ * runs again.
+ *
+ * The POSIX prefilter reads the hook input and starts gbrain only when a tool-map glob (and its fixed string) matches, so an
  * ordinary Bash call or an unmapped tool costs one shell and gbrain stays silent. gbrain serve rewrites prefilter.tsv
  * from the tool map on every publication (served.ts); an empty file (enforcement off) skips gbrain entirely, and a
  * missing one falls back to the shipped default map embedded in the script.
  *
- * The command never changes when the map does, so Codex keeps trusting it: the trust entry Codex requires
+ * The command never changes when the map does (only when enforcement does, and then its trust entry changes with it), so Codex keeps trusting it: the trust entry Codex requires
  * (`[hooks.state."<hooks.json>:pre_tool_use:<index>:0"]`) is written beside the group and owned by its hash.
  *
  * Ownership: Claude Code entries carry the `policy-hook-v1` marker; the lane token plus the subcommand identifies them
@@ -23,11 +31,16 @@ import { appendCodexTomlTable, readCodexTomlTable, removeCodexTomlTable } from '
 import { GBRAIN_HOOK_MARKER_KEY, claudeUserSettingsPath, codexConfigPath, codexHooksPath } from '../bootstrap/host-specs.ts';
 import { DEFAULT_TOOL_MAP, prefilterLines } from '../policy/tool-map.ts';
 import { policyDir, PREFILTER_SILENT_UNTIL } from '../policy/served.ts';
-import { ensureHookLauncher, hookLauncherPath, hookShellPath } from './hook-launcher.ts';
+import { ensureHookLauncher, hookLauncherPath, hookShellPath, shellWords } from './hook-launcher.ts';
 
 export const POLICY_HOOK_MARKER = 'policy-hook-v1';
 export const POLICY_HOOK_LANE_TOKEN = 'GBRAIN_HOOK_LANE=policy';
 export const POLICY_HOOK_TIMEOUT_SECS = 5;
+/** What the hook's command says about enforcement; it decides what a missing prefilter does. */
+export const POLICY_ENFORCEMENT_ENV = 'GBRAIN_POLICY_ENFORCEMENT';
+export type PolicyHookMark = 'enforced' | 'not_enforced';
+const MARKED = new RegExp(`^env ${POLICY_ENFORCEMENT_ENV}=(enforced|not_enforced) .* gbrain-policy-hook `);
+const markFor = (enforced: boolean): PolicyHookMark => enforced ? 'enforced' : 'not_enforced';
 const EVENTS = { PreToolUse: { sub: 'pre-tool', state: 'pre_tool_use' }, PostToolUse: { sub: 'post-tool', state: 'post_tool_use' } } as const;
 export type PolicyHookEvent = keyof typeof EVENTS;
 export const POLICY_HOOK_EVENTS = Object.keys(EVENTS) as PolicyHookEvent[];
@@ -82,8 +95,13 @@ export function prefilterScript(): string {
     'for last; do :; done',
     'case "$last" in claude-code|codex) : > "${map%/*}/seen-$last" 2>/dev/null ;; esac',
     'input=$(cat) || exit 0',
+    'hit=',
     'if [ -f "$map" ]; then',
     '  table=$(cat "$map") || exit 0',
+    '# Enforced, and the map gbrain published is gone: gbrain itself decides about every call until it publishes again.',
+    `elif [ "$${POLICY_ENFORCEMENT_ENV}" = enforced ]; then`,
+    '  table=all',
+    '  hit=1',
     'else',
     "  table=$(cat <<'POLICY_DEFAULT_MAP'",
     ...prefilterLines(DEFAULT_TOOL_MAP).trimEnd().split('\n'),
@@ -93,8 +111,7 @@ export function prefilterScript(): string {
     '[ -n "$table" ] || exit 0',
     "tab=$(printf '\\t')",
     'now=$(date +%s 2>/dev/null) || now=0',
-    'hit=',
-    'while IFS="$tab" read -r glob hint; do',
+    '[ -n "$hit" ] || while IFS="$tab" read -r glob hint; do',
     '  [ -n "$glob" ] || continue',
     `  case "$glob" in '${PREFILTER_SILENT_UNTIL}') [ "$now" -lt "$hint" ] 2>/dev/null && exit 0; continue ;; '#'*) continue ;; esac`,
     String.raw`  re=$(printf '%s' "$glob" | sed -e 's/[.]/\\./g' -e 's/[*]/[^"]*/g')`,
@@ -107,13 +124,42 @@ export function prefilterScript(): string {
     'POLICY_TABLE',
     '[ -n "$hit" ] || exit 0',
     String.raw`printf '%s' "$input" | "$@"`,
+    'code=$?',
+    '# 126 and 127: the launcher or gbrain could not be started, so nobody checked this call.',
+    `case "$${POLICY_ENFORCEMENT_ENV}:$4:$code" in`,
+    '  enforced:pre-tool:126|enforced:pre-tool:127)',
+    `    echo "gbrain policy: blocked. Your agent policy is enforced, but gbrain could not be started, so it can't check this call. Reinstall gbrain, then run in your own terminal: gbrain policy setup --harness $last" >&2`,
+    '    exit 2 ;;',
+    'esac',
+    'exit "$code"',
     '',
   ].join('\n');
 }
 
-export function policyHookCommand(o: { harness: PolicyHookHarness; event: PolicyHookEvent; gbrainBin: string; gbrainHome?: string; launcher: string; policyDir: string }): string {
+/**
+ * What runs before the prefilter: $1 is the prefilter, $2 the settings file that holds this hook, the rest the command to
+ * run. It holds only the message for its own enforcement, because Claude Code prints a failing hook's whole command. The
+ * post hook stays quiet: its call has already run, and the pre hook has said it.
+ */
+function guardScript(harness: PolicyHookHarness, event: PolicyHookEvent, enforced: boolean): string {
+  const run = 'p=$1; s=$2; shift 2; if [ -f "$p" ] && [ -r "$p" ] && [ -s "$p" ]; then exec "$@"; fi; ';
+  if (event === 'PostToolUse') return `${run}exit 0`;
+  const byHand = `delete the PreToolUse and PostToolUse entries that contain ${POLICY_HOOK_LANE_TOKEN} from $s`;
+  const say = (text: string, code: number) => `${run}printf "%s\\n" "gbrain policy: ${text}" >&2; exit ${code}`;
+  return enforced
+    ? say(`blocked. Your agent policy is enforced, but the gbrain folder is missing ($p is not there), so nothing can check this call. Reinstall gbrain and run gbrain policy setup --harness ${harness} in your own terminal, or ${byHand} by hand. Then start a new session.`, 2)
+    : say(`not checked. The gbrain folder is missing ($p is not there); your agent policy is not enforced, so the call goes through. To stop this line, ${byHand}.`, 0);
+}
+
+const GUARD_NAME = 'gbrain-policy-hook';
+/** The part of the command that says the enforcement: everything before GUARD_NAME. */
+const markedPrefix = (harness: PolicyHookHarness, event: PolicyHookEvent, enforced: boolean) =>
+  ['env', `${POLICY_ENFORCEMENT_ENV}=${markFor(enforced)}`, '/bin/sh', '-c', guardScript(harness, event, enforced)].map(shellQuote).join(' ');
+
+export function policyHookCommand(o: { harness: PolicyHookHarness; event: PolicyHookEvent; enforced: boolean; settingsPath: string; gbrainBin: string; gbrainHome?: string; launcher: string; policyDir: string }): string {
   const sp = o.harness === 'claude-code' ? hookShellPath : (s: string) => s;
-  return ['env', POLICY_HOOK_LANE_TOKEN, ...(o.gbrainHome ? [`GBRAIN_HOME=${o.gbrainHome}`] : []), '/bin/sh', sp(prefilterScriptPath(o.policyDir)), sp(mapPath(o.policyDir)),
+  return `${markedPrefix(o.harness, o.event, o.enforced)} ` + [GUARD_NAME, sp(prefilterScriptPath(o.policyDir)), o.settingsPath,
+    'env', POLICY_HOOK_LANE_TOKEN, ...(o.gbrainHome ? [`GBRAIN_HOME=${o.gbrainHome}`] : []), '/bin/sh', sp(prefilterScriptPath(o.policyDir)), sp(mapPath(o.policyDir)),
     sp(o.launcher), sp(o.gbrainBin), 'hook', EVENTS[o.event].sub, '--harness', o.harness].map(shellQuote).join(' ');
 }
 
@@ -162,8 +208,8 @@ const trustHashOf = (event: PolicyHookEvent, g: Group | undefined) => {
   return h ? codexHookTrustHash(EVENTS[event].state, h.command, typeof h.timeout === 'number' ? Math.max(1, h.timeout) : 600) : null;
 };
 
-/** Install or refresh both hooks and the prefilter. Never throws; what it cannot write safely comes back as `print` with the command that wires it. */
-export function syncPolicyHook(opts: { harness: PolicyHookHarness; gbrainBin: string | null; gbrainHome?: string; paths?: PolicyHookPaths; dryRun?: boolean; rerun: string }): PolicyHookOutcome {
+/** Install or refresh both hooks and the prefilter. `enforced` is the brain's enforcement now. Never throws; what it cannot write safely comes back as `print` with the command that wires it. */
+export function syncPolicyHook(opts: { harness: PolicyHookHarness; enforced: boolean; gbrainBin: string | null; gbrainHome?: string; paths?: PolicyHookPaths; dryRun?: boolean; rerun: string }): PolicyHookOutcome {
   const paths = opts.paths ?? {};
   const path = fileOf(opts.harness, paths);
   const print = (why: string): PolicyHookOutcome => ({ harness: opts.harness, action: 'print', path, detail: `policy hooks not installed: ${why}`, restart: false, next: opts.rerun });
@@ -175,7 +221,7 @@ export function syncPolicyHook(opts: { harness: PolicyHookHarness; gbrainBin: st
     const script = prefilterScript();
     const scriptFresh = existsSync(prefilterScriptPath(dir)) && readFileSync(prefilterScriptPath(dir), 'utf8') === script;
     const doc = load(path);
-    const groups = Object.fromEntries(POLICY_HOOK_EVENTS.map(event => [event, { hooks: [{ type: 'command', command: policyHookCommand({ harness: opts.harness, event, gbrainBin: opts.gbrainBin!, gbrainHome: opts.gbrainHome, launcher, policyDir: dir }), timeout: POLICY_HOOK_TIMEOUT_SECS, ...(opts.harness === 'claude-code' ? { [GBRAIN_HOOK_MARKER_KEY]: POLICY_HOOK_MARKER } : {}) }] }])) as unknown as Record<PolicyHookEvent, Group>;
+    const groups = Object.fromEntries(POLICY_HOOK_EVENTS.map(event => [event, { hooks: [{ type: 'command', command: policyHookCommand({ harness: opts.harness, event, enforced: opts.enforced, settingsPath: path, gbrainBin: opts.gbrainBin!, gbrainHome: opts.gbrainHome, launcher, policyDir: dir }), timeout: POLICY_HOOK_TIMEOUT_SECS, ...(opts.harness === 'claude-code' ? { [GBRAIN_HOOK_MARKER_KEY]: POLICY_HOOK_MARKER } : {}) }] }])) as unknown as Record<PolicyHookEvent, Group>;
     const results = POLICY_HOOK_EVENTS.map(event => ({ event, ...converge(doc, event, groups[event]) }));
     const config = configOf(paths);
     const trust = opts.harness === 'codex' ? results.map(r => ({ event: r.event, key: trustKey(path, r.event, r.index!), hash: trustHashOf(r.event, groups[r.event])!, dropped: r.dropped })) : [];
@@ -188,8 +234,9 @@ export function syncPolicyHook(opts: { harness: PolicyHookHarness; gbrainBin: st
     for (const t of trust) {
       for (let i = 0; i < 64; i++) {
         const key = trustKey(path, t.event, i);
-        const table = readCodexTomlTable(config, trustPath(key)) as { trusted_hash?: unknown } | undefined;
-        if (table && key !== t.key && t.dropped.some(g => trustHashOf(t.event, g) === table.trusted_hash)) removeCodexTomlTable(config, trustPath(key));
+        const table = readCodexTomlTable(config, trustPath(key)) as { enabled?: unknown; trusted_hash?: unknown } | undefined;
+        // At this hook's own key the trust moves to the new command, unless the user turned the hook off in Codex.
+        if (table && (key !== t.key || (table.trusted_hash !== t.hash && table.enabled !== false)) && t.dropped.some(g => trustHashOf(t.event, g) === table.trusted_hash)) removeCodexTomlTable(config, trustPath(key));
       }
     }
     if (results.some(r => r.changed)) atomicWriteTextFile(path, `${JSON.stringify(doc, null, 2)}\n`, { freshMode: 0o600 });
@@ -204,8 +251,55 @@ export function syncPolicyHook(opts: { harness: PolicyHookHarness; gbrainBin: st
   }
 }
 
-/** What a harness runs today (R2-I): active, missing, partial (one event or the prefilter missing), needs_retrust (Codex), unreadable. */
-export function inspectPolicyHook(harness: PolicyHookHarness, paths: PolicyHookPaths = {}): { state: PolicyHookState; path: string; detail: string } {
+export interface PolicyHookMarking { harness: PolicyHookHarness; state: 'updated' | 'kept' | 'unmarked' | 'failed'; path: string; detail: string }
+
+/**
+ * Write the enforcement into the hooks this machine runs for this brain, after enforcement changed. Only a hook that
+ * already carries the mark and runs this brain's prefilter is changed; one from an older gbrain comes back `unmarked`
+ * and another brain's hook is not mentioned. A Codex trust entry is moved to the new command only when it trusted the
+ * old one and the user has not turned the hook off. A harness without a policy hook has no row. Never throws.
+ */
+export function markPolicyHooks(opts: { enforced: boolean; paths?: PolicyHookPaths }): PolicyHookMarking[] {
+  const paths = opts.paths ?? {};
+  const mark = markFor(opts.enforced);
+  return (['claude-code', 'codex'] as const).flatMap((harness): PolicyHookMarking[] => {
+    const path = fileOf(harness, paths);
+    const setup = `gbrain policy setup --harness ${harness}`;
+    try {
+      const script = prefilterScriptPath(dirOf(paths));
+      const names = [script, hookShellPath(script)];
+      const doc = load(path);
+      const mine = POLICY_HOOK_EVENTS.flatMap(event => (Array.isArray(doc.hooks?.[event]) ? doc.hooks![event]! : []).flatMap((group, index) =>
+        (Array.isArray(group?.hooks) ? group.hooks : []).filter(h => isPolicyHookEntry(h, event) && typeof h.command === 'string' && (shellWords(h.command) ?? []).some(w => names.includes(w)))
+          .map(entry => ({ event, index, group, entry: entry as { command: string } }))));
+      if (!mine.length) return [];
+      if (mine.some(m => !MARKED.test(m.entry.command))) return [{ harness, state: 'unmarked', path, detail: `the policy hook in ${path} is from an older gbrain and does not record whether the policy is enforced; run ${setup} to refresh it` }];
+      const stale = mine.filter(m => MARKED.exec(m.entry.command)![1] !== mark);
+      if (!stale.length) return [{ harness, state: 'kept', path, detail: `the policy hook in ${path} already says ${mark}` }];
+      const config = configOf(paths);
+      const moved = stale.map(m => {
+        const was = trustHashOf(m.event, m.group);
+        m.entry.command = `${markedPrefix(harness, m.event, opts.enforced)}${m.entry.command.slice(m.entry.command.indexOf(` ${GUARD_NAME} `))}`;
+        return { key: trustKey(path, m.event, m.index), was, now: trustHashOf(m.event, m.group)! };
+      });
+      const trusted = harness === 'codex' ? moved.filter(t => {
+        const table = readCodexTomlTable(config, trustPath(t.key)) as { enabled?: unknown; trusted_hash?: unknown } | undefined;
+        return table?.trusted_hash === t.was && table.enabled !== false;
+      }) : [];
+      atomicWriteTextFile(path, `${JSON.stringify(doc, null, 2)}\n`, { freshMode: 0o600 });
+      for (const t of trusted) {
+        removeCodexTomlTable(config, trustPath(t.key));
+        appendCodexTomlTable(config, trustPath(t.key), { trusted_hash: t.now }, 'gbrain policy setup: trusts the policy hook; owned by its hash');
+      }
+      return [{ harness, state: 'updated', path, detail: `the policy hook in ${path} now says ${mark}; start a new ${harness} session to load it` }];
+    } catch (e) {
+      return [{ harness, state: 'failed', path, detail: `the policy hook in ${path} still has the old enforcement (${(e as Error).message}); fix that, then run ${setup}` }];
+    }
+  });
+}
+
+/** What a harness runs today (R2-I): active, missing, partial (one event or the prefilter missing), needs_retrust (Codex), unreadable. `mark` is what the pre-tool hook says about enforcement, null when it does not say. */
+export function inspectPolicyHook(harness: PolicyHookHarness, paths: PolicyHookPaths = {}): { state: PolicyHookState; path: string; detail: string; mark?: PolicyHookMark | null } {
   const path = fileOf(harness, paths);
   let doc: HookFile;
   try { doc = load(path); } catch (e) { return { state: 'unreadable', path, detail: (e as Error).message }; }
@@ -215,14 +309,16 @@ export function inspectPolicyHook(harness: PolicyHookHarness, paths: PolicyHookP
     return { event, index, group: index < 0 ? undefined : groups[index] };
   });
   if (found.every(f => f.index < 0)) return { state: 'missing', path, detail: `no policy hook in ${path}` };
-  if (found.some(f => f.index < 0) || !existsSync(prefilterScriptPath(dirOf(paths)))) return { state: 'partial', path, detail: `policy hook incomplete in ${path} (${found.filter(f => f.index < 0).map(f => f.event).join(', ') || 'prefilter script missing'})` };
+  const pre = found.find(f => f.event === 'PreToolUse')?.group?.hooks?.find(h => isPolicyHookEntry(h, 'PreToolUse'))?.command;
+  const mark = (typeof pre === 'string' ? MARKED.exec(pre)?.[1] ?? null : null) as PolicyHookMark | null;
+  if (found.some(f => f.index < 0) || !existsSync(prefilterScriptPath(dirOf(paths)))) return { state: 'partial', path, detail: `policy hook incomplete in ${path} (${found.filter(f => f.index < 0).map(f => f.event).join(', ') || 'prefilter script missing'})`, mark };
   if (harness === 'codex') {
     let states: Record<string, { enabled?: unknown; trusted_hash?: unknown } | undefined> | undefined;
     try { states = readCodexTomlTable(configOf(paths), ['hooks', 'state']) as typeof states; } catch (e) { return { state: 'unreadable', path: configOf(paths), detail: (e as Error).message }; }
     const stale = found.filter(f => { const s = states?.[trustKey(path, f.event, f.index)]; return !s || s.enabled === false || s.trusted_hash !== trustHashOf(f.event, f.group); });
-    if (stale.length) return { state: 'needs_retrust', path, detail: `Codex does not trust gbrain's ${stale.map(f => f.event).join(' and ')} hook; trust it in Codex's /hooks` };
+    if (stale.length) return { state: 'needs_retrust', path, detail: `Codex does not trust gbrain's ${stale.map(f => f.event).join(' and ')} hook; trust it in Codex's /hooks`, mark };
   }
-  return { state: 'active', path, detail: `policy hooks active in ${path}` };
+  return { state: 'active', path, detail: `policy hooks active in ${path}`, mark };
 }
 
 export interface PolicyHookHealth {
@@ -231,6 +327,8 @@ export interface PolicyHookHealth {
   present: boolean;
   state: PolicyHookState;
   detail: string;
+  /** What the installed hook says about enforcement; null when it does not say (an older gbrain wrote it) or there is none. */
+  mark: PolicyHookMark | null;
   /** When the harness last ran the policy hook (the prefilter's liveness mark), or null. */
   last_seen: string | null;
   /** When gbrain policy setup last wrote the prefilter, or null. */
@@ -245,7 +343,7 @@ export function policyHookHealth(paths: PolicyHookPaths = {}): PolicyHookHealth[
     const file = fileOf(harness, paths);
     const present = existsSync(file) || existsSync(harness === 'codex' ? dirname(configOf(paths)) : dirname(file));
     const seen = inspectPolicyHook(harness, paths);
-    return { harness, present, state: seen.state, detail: seen.detail, last_seen: mtimeIso(join(dirOf(paths), `seen-${harness}`)), wired_at: mtimeIso(prefilterScriptPath(dirOf(paths))) };
+    return { harness, present, state: seen.state, detail: seen.detail, mark: seen.mark ?? null, last_seen: mtimeIso(join(dirOf(paths), `seen-${harness}`)), wired_at: mtimeIso(prefilterScriptPath(dirOf(paths))) };
   });
 }
 
