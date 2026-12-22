@@ -450,6 +450,12 @@ describe('a home that was copied while a command was changing it', () => {
     expect(named).toBeGreaterThan(1);
   }, 240_000);
 
+  test('a look makes no lock, and says the same without one', async () => {
+    const { m, key, folder, apply } = await ready(); expect(kill(m, 'exported', await apply(), key).signal).toBe('SIGKILL');
+    rmSync(join(m.gbrain, 'custody.lock')); const before = tree(m.root);
+    for (const look of [['status'], ['doctor'], ['list']]) expect([look, (await m.text(look)).out.includes(join(folder, 'files', 'file-0')), tree(m.root)]).toEqual([look, true, before]);
+  });
+
   test('a home is known by its number and creation time: the disk may get another number, a copy never counts as the same, and a disk without creation times still works', () => {
     const m = machine(); mkdirSync(m.gbrain, { recursive: true }); const copy = join(m.root, 'copy'); cpSync(m.gbrain, copy, { recursive: true });
     for (const born of [true, false]) {

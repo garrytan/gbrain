@@ -182,8 +182,9 @@ brain is needed.
   there. See [a copy on a USB drive](#a-copy-on-a-usb-drive).
 - **A few disks don't record when a folder was made,** such as some network disks and some that were formatted long ago.
   gbrain then can't tell your gbrain folder from a copy of it. After a kill it names each file and prints the command that
-  deletes it, but deletes nothing itself. The trial restore of `gbrain custody recovery confirm` refuses to start there.
-  Move your gbrain folder to another disk. The usual disks of Linux and macOS are fine, and so are containers on them.
+  deletes it, but deletes nothing itself. The trial restore of `gbrain custody recovery confirm` refuses to start there,
+  so no credential there ever counts as protected. Move your gbrain folder to another disk. The usual disks of Linux and
+  macOS are fine, and so are containers on them.
 - **Very many credentials at once:** when the system doesn't let gbrain have that many files open, it refuses before it
   writes anything and says how many are allowed. Restore them in parts with `--only`, each part into its own new folder.
 

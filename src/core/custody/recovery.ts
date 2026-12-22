@@ -26,7 +26,7 @@ export async function confirmRecovery(dirs: CustodyDirs, given: GivenKey, target
   const before = readState(dirs);
   requireRecoveryKey(before, given.key);
   if (target) {
-    if (!hasBirth(dirs.home)) throw custodyError('custody_destination_unsafe', 'The disk of this gbrain folder keeps no creation times. After a kill, gbrain could not tell whether the folder of a trial restore is its own, so it makes none. Nothing was written.', { reason: 'no_creation_time', next: `Move ${shellPath(dirs.home)} to another disk of this computer, and run this again. The usual disks of Linux and macOS keep creation times, and so does a Docker volume on them. Network disks and disks that were made long ago often do not.` });
+    if (!hasBirth(dirs.home)) throw custodyError('custody_destination_unsafe', 'The disk of this gbrain folder keeps no creation times. After a kill, gbrain could not tell whether the folder of a trial restore is its own, so it makes none. Without that trial no credential here can count as protected. Nothing was written.', { reason: 'no_creation_time', next: `Move ${shellPath(dirs.home)} to another disk of this computer, and run this again. The usual disks of Linux and macOS keep creation times, and so does a Docker volume on them. Network disks and disks that were made long ago often do not.` });
     requireOwnerOnly(join(tmpdir(), 'proof'), 'temporary');
   }
   const { opened, damaged } = await openAllWithRecoveryKey(dirs, before, given.key);

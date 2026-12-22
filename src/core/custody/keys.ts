@@ -123,8 +123,7 @@ export function writeKeyFile(path: string, identity: string): void {
   } finally { ready?.close(); }
   if (fd !== null) try {
     assertOwnerOnly(fd, folder);
-    reachedStep(`write ${path}`);
-    writeSync(fd, line);
+    for (let at = 0; at < line.length;) { reachedStep(`write ${path}`); at += writeSync(fd, line, at, line.length - at); }
     reachedStep(`sync ${path}`);
     fsyncSync(fd);
   } catch (error) { rmSync(path, { force: true }); throw error; } finally { closeSync(fd); }

@@ -2,7 +2,7 @@
  * Readable files that a restore with `--write-files` had written when it did not finish. The store's record names each one
  * before it is written. Only a file that still holds exactly the stored value is ever deleted.
  */
-import { lstatSync, readFileSync, rmdirSync, unlinkSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, rmdirSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { acquireNativeLockSync } from '../persistence/native-lock.ts';
 import { reachedStep, writeState, type CustodyDirs } from './change.ts';
@@ -34,7 +34,7 @@ async function changedFiles(pending: Pending, valueOf: ValueOf): Promise<Pending
   return changed;
 }
 
-/** Deletes them, then the folder when nothing else is in it. A file that was changed since stays, and stays on the record. `own` is for the command that wrote them, which needs no proof of it. */
+/** Deletes them, then the folder when nothing else is in it. A file that was changed since stays, and stays on the record. `own` is for the command that wrote them: it needs no proof of it, and anything else at one of those names is not its file. */
 export async function dropReadable(dirs: CustodyDirs, state: CustodyState, valueOf: ValueOf, own = false): Promise<CustodyState> {
   const pending = state.readable_pending;
   if (!pending) return state;
@@ -42,7 +42,7 @@ export async function dropReadable(dirs: CustodyDirs, state: CustodyState, value
   const changed = elsewhere ? present(pending) : await changedFiles(pending, valueOf);
   if (!elsewhere) for (const file of present(pending)) if (!changed.includes(file)) { const path = pathOf(pending, file.id); reachedStep(`delete ${path}`); unlinkSync(path); }
   if (!elsewhere && isSameFolder(pending)) for (const path of [join(pending.folder, 'files'), pending.folder]) try { rmdirSync(path); } catch { /* holds something that this did not write */ }
-  const next = { ...state, readable_pending: changed.length > 0 ? { ...pending, files: changed, changed: true } : null };
+  const next = { ...state, readable_pending: changed.length > 0 && !own ? { ...pending, files: changed, changed: true } : null };
   writeState(dirs, next);
   return next;
 }
@@ -71,12 +71,13 @@ export interface ReadableLeft { folder: string; files: string[]; changed: boolea
 export function readableLeft(dirs: CustodyDirs): ReadableLeft | null {
   const statePath = join(dirs.custody, 'state.json');
   if (!recordAt(statePath)?.readable_pending) return null;
-  const lock = acquireNativeLockSync(join(dirs.home, 'custody.lock'), { timeoutMs: 0 });
-  if (!lock) return null;
+  // A look must not make the lock.
+  const path = join(dirs.home, 'custody.lock'), exists = existsSync(path), lock = exists ? acquireNativeLockSync(path, { timeoutMs: 0 }) : null;
+  if (exists && !lock) return null;
   try {
     const pending = recordAt(statePath)?.readable_pending;
     return pending ? { folder: pending.folder, files: present(pending).map(file => pathOf(pending, file.id)), changed: pending.changed, away: awayOf(dirs, pending) } : null;
-  } finally { lock.release(); }
+  } finally { lock?.release(); }
 }
 
 const CLEAR = 'gbrain custody remove --readable-files';

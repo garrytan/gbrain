@@ -273,6 +273,19 @@ describe('a restore that does not finish', () => {
     }
   });
 
+  test('a file that something else puts at one of the names stays as it is, and is not called a file of gbrain', async () => {
+    for (const at of [0, 2]) {
+      const m = machine(); const { key, file } = await saved(m, items), folder = join(m.root, 'w'), other = join(folder, 'files', items[at]!.id);
+      __setChangeStepForTest(name => { if (name === `name ${other}`) writeFileSync(other, 'not from gbrain'); });
+      const done = await restore(m, [file, '--write-files', folder], key);
+      __setChangeStepForTest(null);
+      expect([done.exit, done.json.readable_export, readdirSync(join(folder, 'files')), readFileSync(other, 'utf8'), m.state().readable_pending]).toEqual([1, 'failed', [items[at]!.id], 'not from gbrain', null]);
+      await m.run(['auto-backup', 'off']); await m.run(['remove', '--readable-files']);
+      expect(readFileSync(other, 'utf8')).toBe('not from gbrain');
+      expect((await restore(m, [file, '--write-files', join(m.root, 'again')], key)).json.readable_export).toBe('complete');
+    }
+  });
+
   test('after a real kill at any step, the next command removes what was left', async () => {
     const child = join(import.meta.dir, 'helpers', 'custody-kill-child.ts');
     let killedWhileWriting = 0, waiting = 0;

@@ -4,10 +4,10 @@
  * the work ends, so later commands name it and delete it.
  */
 import { randomBytes } from 'node:crypto';
-import { closeSync, constants, existsSync, fchmodSync, fsyncSync, linkSync, lstatSync, openSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
+import { closeSync, constants, existsSync, fchmodSync, linkSync, lstatSync, openSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { mkdirPrivate } from '../atomic-write.ts';
-import { flushDirectory } from '../fs-durable.ts';
+import { flushDirectory, flushFile } from '../fs-durable.ts';
 import { acquireNativeLockSync } from '../persistence/native-lock.ts';
 import { reachedStep, writeNewPrivateFile, type CustodyDirs } from './change.ts';
 import { custodyError } from './errors.ts';
@@ -131,7 +131,8 @@ function nameNew(file: UnnamedFile, path: string): void {
 
 function setMode(path: string, mode: number): void {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
-  try { fchmodSync(fd, mode); fsyncSync(fd); } finally { closeSync(fd); }
+  try { fchmodSync(fd, mode); } finally { closeSync(fd); }
+  flushFile(path);
 }
 
 /** A swap needs a second name for the finished file for a moment. Under that one it is always 0600. */
@@ -161,7 +162,7 @@ export async function writeOutputs(dirs: CustodyDirs, files: ReadonlyArray<{ pat
       for (const [index, { path }] of files.entries()) { if (replace) await swap(dirs, path, ready[index]!, mode); else nameNew(ready[index]!, path); }
       for (const folder of folders) { reachedStep(`sync ${folder}`); flushDirectory(folder); }
     } finally { for (const file of ready) file.close(); }
-    if (!replace) try { await throwIfStopped(); } catch (error) { for (const { path } of files) rmSync(path, { force: true }); throw error; }
+    if (!replace) try { await throwIfStopped(); } catch (error) { for (const { path, bytes } of files) if (readFileSync(path).equals(bytes)) rmSync(path); throw error; }
   });
 }
 /** An encrypted backup. It holds nothing readable, so it may go to any disk, a USB drive included. It gets its real name when it is whole. */
