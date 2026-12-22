@@ -92,17 +92,19 @@ export interface GitDurabilityCatchUpEffect { id: string; request_id: string; re
  */
 export async function planGitDurabilityCatchUp(engine: SqlEngine, binding: Pick<WorktreeBinding, 'worktree_id' | 'source_id' | 'source_incarnation'>): Promise<GitDurabilityCatchUpEffect[]> {
   return engine.executeRaw<GitDurabilityCatchUpEffect>(`
-    SELECT DISTINCT ON (COALESCE(e.data->>'relative_path', 'skill_bundle:' || e.id::text))
+    SELECT DISTINCT ON (COALESCE(e.data->>'relative_path', CASE WHEN COALESCE((e.data->>'skill_bundle')::boolean,false)=true THEN 'skill_bundle:' ELSE 'deleted_targets:' END || e.id::text))
            e.id::text AS id,
            e.request_id::text AS request_id,
-           COALESCE(e.data->>'relative_path', e.data->'bundle_files'->0->>'relative_path') AS relative_path,
-           e.data->>'slug' AS slug
+           COALESCE(e.data->>'relative_path', e.data->'bundle_files'->0->>'relative_path', e.data->'deleted_target'->>'relative_path', e.data->'deleted_targets'->0->>'relative_path') AS relative_path,
+           COALESCE(e.data->>'slug', e.data->'deleted_target'->>'slug', e.data->'deleted_targets'->0->>'slug') AS slug
       FROM persistence_effects e
      WHERE e.worktree_id=$1::uuid AND e.source_id=$2 AND e.source_incarnation=$3::uuid AND e.kind='git' AND e.state='committed'
        AND e.outcome->>'reason'=$4 AND e.recovery IS NULL AND e.execution_token IS NULL
        AND COALESCE((e.data->>'source_scan')::boolean,false)=false
-       AND (e.data->>'relative_path' IS NOT NULL OR COALESCE((e.data->>'skill_bundle')::boolean,false)=true)
-     ORDER BY COALESCE(e.data->>'relative_path', 'skill_bundle:' || e.id::text),e.id DESC`, [binding.worktree_id, binding.source_id, binding.source_incarnation, DURABILITY_NOT_ENABLED_REASON]);
+       AND (e.data->>'relative_path' IS NOT NULL OR COALESCE((e.data->>'skill_bundle')::boolean,false)=true
+            OR e.data->'deleted_target' IS NOT NULL
+            OR (jsonb_typeof(e.data->'deleted_targets')='array' AND jsonb_array_length(e.data->'deleted_targets')>0))
+     ORDER BY COALESCE(e.data->>'relative_path', CASE WHEN COALESCE((e.data->>'skill_bundle')::boolean,false)=true THEN 'skill_bundle:' ELSE 'deleted_targets:' END || e.id::text),e.id DESC`, [binding.worktree_id, binding.source_id, binding.source_incarnation, DURABILITY_NOT_ENABLED_REASON]);
 }
 
 /**
@@ -116,7 +118,7 @@ export async function requeueGitDurabilityCatchUp(tx: SqlEngine & Pick<BrainEngi
   await declarePersistenceProtocol(tx);
   const rows = await tx.executeRaw<{ id: string }>(`
     UPDATE persistence_effects SET state='queued',execution_token=NULL,claim_expires_at=NULL,claim_owner=NULL,error_code=NULL,outcome=NULL,
-           next_attempt_at=now(),updated_at=now(),data=data||jsonb_build_object('durability_catch_up',COALESCE((data->>'durability_catch_up')::int,0)+1)
+           next_attempt_at=now(),updated_at=now(),data=(data - 'deleted_target_done' - 'deleted_targets_done')||jsonb_build_object('durability_catch_up',COALESCE((data->>'durability_catch_up')::int,0)+1)
      WHERE id=ANY($1::text[]::bigint[]) AND kind='git' AND state='committed' AND outcome->>'reason'=$4 AND worktree_id=$2::uuid AND source_incarnation=$3::uuid
        AND recovery IS NULL AND execution_token IS NULL AND ${PERSISTENCE_PROTOCOL_PREDICATE}
      RETURNING id::text AS id`, [[...ids], binding.worktree_id, binding.source_incarnation, DURABILITY_NOT_ENABLED_REASON]);

@@ -183,7 +183,7 @@ function normalizeBlobMode(mode: string | undefined): '100644' | '100755' | null
  *   1. `unsafe_git_state` -> 2. `conversion_or_crlf` -> 3. `clean_committed` -> 4. `dirty_unstaged` / `dirty_staged_equal`.
  */
 /** Stream SHA-256 + Git blob OIDs for any regular contained file (including large segmented pages) without buffering whole contents. */
-async function streamRegularFileDigests(
+export async function streamRegularFileDigests(
   root: string,
   path: string,
   signal?: AbortSignal,
@@ -413,6 +413,7 @@ export async function hasUnexportedDbMutation(
        AND (e.data->>'relative_path' = $6 OR right(COALESCE(e.data->>'relative_path',''), length($6)+1) = '/' || $6
             OR (
               NOT (e.data ? 'deleted_target')
+              AND NOT (e.data ? 'deleted_targets')
               AND COALESCE(e.data->>'version', '') <> '2'
               AND (r.slug = $4 OR ($5::int IS NOT NULL AND r.page_id = $5::int)
                 OR COALESCE(e.data->>'source_scan', 'false') = 'true')
@@ -431,6 +432,24 @@ export async function hasUnexportedDbMutation(
               )
               AND (r.slug = $4 OR ($5::int IS NOT NULL AND r.page_id = $5::int)
                 OR e.data->'deleted_target'->>'relative_path' = $6 OR right(COALESCE(e.data->'deleted_target'->>'relative_path',''), length($6)+1) = '/' || $6)
+            )
+            OR (
+              e.data ? 'deleted_targets' AND jsonb_typeof(e.data->'deleted_targets') = 'array'
+              AND EXISTS (
+                SELECT 1 FROM jsonb_array_elements(e.data->'deleted_targets') dt
+                WHERE COALESCE(dt->>'push_only', 'false') <> 'true'
+                  AND (
+                    NOT (e.data ? 'deleted_targets_done' AND jsonb_typeof(e.data->'deleted_targets_done') = 'array'
+                         AND e.data->'deleted_targets_done' @> to_jsonb(COALESCE(dt->>'slug', dt->>'relative_path')))
+                    OR (e.data ? 'retry_slugs' AND jsonb_typeof(e.data->'retry_slugs') = 'array'
+                        AND e.data->'retry_slugs' @> to_jsonb(COALESCE(dt->>'slug', dt->>'relative_path')))
+                    OR (e.data ? 'parked' AND jsonb_typeof(e.data->'parked') = 'array' AND EXISTS (
+                        SELECT 1 FROM jsonb_array_elements(e.data->'parked') p
+                        WHERE COALESCE(p->>'slug', '') = '' OR p->>'slug' = COALESCE(dt->>'slug', dt->>'relative_path')
+                    ))
+                  )
+                  AND (dt->>'slug' = $4 OR dt->>'relative_path' = $6 OR right(COALESCE(dt->>'relative_path',''), length($6)+1) = '/' || $6)
+              )
             )
             OR (e.data->>'version' = '2' AND (
               NOT (e.data ? 'targets') OR jsonb_typeof(e.data->'targets') IS DISTINCT FROM 'array'
@@ -1132,7 +1151,21 @@ export async function refreshExpectedHeadPinUnderLock(
   const relToRoot = relative(file.root, file.path).split(sep).join('/');
   // Brand-new file creation (expectedBeforeHash === null, pin.mode === 'absent'): verify HEAD still has no entry and nothing is staged at relToRoot.
   if (file.expectedBeforeHash == null) {
-    if (pin.mode !== 'absent') return { ok: true, pin };
+    if (pin.mode !== 'absent') {
+      const status = await headCommitStatus(file.root, signal);
+      if (status.status !== 'commit') return { ok: false, reason: 'head_unreadable_before_publish' };
+      const [entry, idx] = await Promise.all([
+        lsTreeEntry(file.root, status.sha, relToRoot, signal),
+        lsFilesEol(file.root, relToRoot, signal),
+      ]);
+      if (entry === 'error' || idx === null) return { ok: false, reason: 'head_unreadable_before_publish' };
+      if (entry === null && idx.length === 0) return { ok: true, pin };
+      if (entry !== null && entry.type === 'blob' && entry.mode === pin.mode && entry.oid === pin.head_blob_before
+        && idx.length === 1 && idx[0]!.stage === '0' && idx[0]!.mode === pin.mode && idx[0]!.oid === pin.head_blob_before) {
+        return { ok: true, pin };
+      }
+      return { ok: false, reason: 'head_changed_before_publish:absent_delete_pin_mismatch' };
+    }
     const status = await headCommitStatus(file.root, signal);
     if (status.status === 'error') return { ok: false, reason: 'head_unreadable_before_publish' };
     const idx = await lsFilesEol(file.root, relToRoot, signal);

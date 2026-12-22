@@ -1,14 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { relative, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
-import { readFreshGitHeadPins } from '../facts/derived-page-purge.ts';
+import { assertDerivedPagePurgeGitConsumers, readFreshGitHeadPins } from '../facts/derived-page-purge.ts';
 import { ENGINE_ROOT } from '../engine-root.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import type { PreparedMutation } from './coordinator.ts';
 import { fileContentHash } from './large-file.ts';
-import { isGitHeadPin, PARK_AFTER_FAILURES, REMOTE_AUTO_LINKS_KEY, REMOTE_MENTION_OPERATIONS, WITHHELD_BY_MIRROR, type EffectKind, type GitHeadPin, type PersistenceEffect, type EffectRequest } from './effect-model.ts';
+import { isGitHeadPin, PARK_AFTER_FAILURES, REMOTE_AUTO_LINKS_KEY, REMOTE_MENTION_OPERATIONS, WITHHELD_BY_MIRROR, type DeletedGitTarget, type EffectKind, type GitHeadPin, type PersistenceEffect, type EffectRequest } from './effect-model.ts';
 import type { SqlEngine, WriteRequest } from './model.ts';
 import { recordChronicleDecision } from '../chronicle/ledger.ts';
 import { loadConfig } from '../config.ts';
@@ -77,7 +77,9 @@ export async function queuePublicationEffects(tx: BrainEngine, row: EffectReques
     /** Pre-apply locked page snapshot for soft-delete resurrection (#6042) and exact segmented fence-rewrite proofs (0 extra SQL). */
     beforeSnapshot?: PageSnapshot | null;
     /** GBRA-190 G4 (D2): every page a multi-page publication wrote, sorted by slug; its Git and embedding effects walk them (effect-targets.ts). */
-    pageTargets?: readonly { slug: string; page_id: number; revision: string }[] } = {}): Promise<void> {
+    pageTargets?: readonly { slug: string; page_id: number; revision: string }[];
+    /** #13108: deleted files (purged source + cascade-hidden derived pages) removed in this publication. */
+    deletedTargets?: readonly { slug: string; file: NonNullable<PreparedMutation['file']> }[] } = {}): Promise<void> {
   if (prepared?.noop) return;
   if (prepared?.target === 'skill_bundle') {
     if (!prepared.gitCommit || !row.worktree_id || !prepared.files.length) return;
@@ -125,18 +127,83 @@ export async function queuePublicationEffects(tx: BrainEngine, row: EffectReques
   const queued: { kind: EffectKind; data: Record<string, unknown>; gated?: boolean }[] = [];
   const queue = (kind: EffectKind, extra: Record<string, unknown> = {}) => { queued.push({ kind, data: { ...data, ...extra } }); };
   const companionFiles = (prepared?.companions ?? []).some(companion => companion.file);
-  if (opts.pageTargets && (prepared?.file || companionFiles) && row.worktree_id) {
-    const allFiles = [...(prepared?.file ? [prepared.file] : []), ...(prepared?.companions ?? []).flatMap(c => c.file ? [c.file] : [])];
-    const pinnedFiles = allFiles.filter(f => f.expectedHeadPin !== undefined);
-    let headPins: Record<string, GitHeadPin> | undefined;
-    if (pinnedFiles.length) {
-      const ownerPath = await (await tx.publicationJournalStore()).ownerPath(row.worktree_id);
-      if (ownerPath) {
-        headPins = {};
-        for (const f of pinnedFiles) headPins[relative(ownerPath, f.path).split(sep).join('/')] = f.expectedHeadPin!;
+  const deletedList = opts.deletedTargets ?? [];
+  const hasPageTargets = Boolean(opts.pageTargets?.length);
+  if (deletedList.length && !hasPageTargets && row.worktree_id) {
+    const ownerPath = await (await tx.publicationJournalStore()).ownerPath(row.worktree_id);
+    if (!ownerPath) throw opError('owner_unavailable', 'Cannot record the canonical Git target without its owner binding.',
+      `Worktree ${row.worktree_id} of source ${row.source_id} has no host binding for its owner, so request ${row.id} could not record its Git target. Read the request's receipt; the owner host's binding is restored by its claim or transfer.`,
+      row.principal_kind === 'local_cli' ? { fix: readFix(`Reads request ${row.id}'s durable receipt, read-only.`, { argv: ['gbrain', 'write-request', '--', row.id] }) } : {});
+    if (deletedList.length === 1) {
+      const only = deletedList[0]!;
+      const commit = only.file.commit;
+      const headPin = only.file.expectedHeadPin;
+      queue('git', {
+        slug: only.slug,
+        relative_path: relative(ownerPath, only.file.path).split(sep).join('/'),
+        expected_hash: null,
+        ...(headPin ? { head_pin: headPin } : {}),
+        ...(opts.pushOnly ? { push_only: true } : commit ? { commit_subject: commit.subject, commit_line: commit.line, ...(commit.trailers?.length ? { commit_trailers: commit.trailers } : {}) } : {}),
+      });
+    } else {
+      await assertDerivedPagePurgeGitConsumers(tx, row.worktree_id);
+      const deletedTargets: DeletedGitTarget[] = [];
+      for (const entry of deletedList) {
+        const rel = relative(ownerPath, entry.file.path).split(sep).join('/');
+        const headPin = !opts.pushOnly ? entry.file.expectedHeadPin : undefined;
+        deletedTargets.push({
+          relative_path: rel,
+          slug: entry.slug,
+          expected_hash: null,
+          ...(headPin ? { head_pin: headPin } : {}),
+          ...(opts.pushOnly ? { push_only: true } : {}),
+        });
       }
+      deletedTargets.sort((a, b) => (a.slug ?? a.relative_path) < (b.slug ?? b.relative_path) ? -1 : (a.slug ?? a.relative_path) > (b.slug ?? b.relative_path) ? 1 : 0);
+      queue('git', {
+        version: 2,
+        targets: [],
+        deleted_targets: deletedTargets,
+        ...(opts.pushOnly ? { push_only: true } : {}),
+      });
     }
-    queue('git', { version: 2, targets: opts.pageTargets, ...(opts.pushOnly ? { push_only: true } : {}), ...(headPins ? { head_pins: headPins } : {}) });
+    if (!opts.pushOnly && outcome.persistence && typeof outcome.persistence === 'object') Object.assign(outcome.persistence, { git_state: 'queued' });
+  } else if (opts.pageTargets && (prepared?.file || companionFiles) && row.worktree_id) {
+    const allFiles = [...(prepared?.file ? [prepared.file] : []), ...(prepared?.companions ?? []).flatMap(c => c.file ? [c.file] : [])];
+    const pinnedFiles = allFiles.filter(f => f.content !== null && f.expectedHeadPin !== undefined);
+    let headPins: Record<string, GitHeadPin> | undefined;
+    let deletedTargets: DeletedGitTarget[] | undefined;
+    const ownerPath = (pinnedFiles.length || deletedList.length)
+      ? await (await tx.publicationJournalStore()).ownerPath(row.worktree_id)
+      : null;
+    if (pinnedFiles.length && ownerPath) {
+      headPins = {};
+      for (const f of pinnedFiles) headPins[relative(ownerPath, f.path).split(sep).join('/')] = f.expectedHeadPin!;
+    }
+    if (deletedList.length) {
+      if (!ownerPath) throw opError('owner_unavailable', 'Cannot record the canonical Git target without its owner binding.',
+        `Worktree ${row.worktree_id} of source ${row.source_id} has no host binding for its owner, so request ${row.id} could not record its Git target. Read the request's receipt; the owner host's binding is restored by its claim or transfer.`,
+        row.principal_kind === 'local_cli' ? { fix: readFix(`Reads request ${row.id}'s durable receipt, read-only.`, { argv: ['gbrain', 'write-request', '--', row.id] }) } : {});
+      await assertDerivedPagePurgeGitConsumers(tx, row.worktree_id);
+      deletedTargets = deletedList.map(entry => {
+        const rel = relative(ownerPath, entry.file.path).split(sep).join('/');
+        const headPin = !opts.pushOnly ? entry.file.expectedHeadPin : undefined;
+        return {
+          relative_path: rel,
+          slug: entry.slug,
+          expected_hash: null,
+          ...(headPin ? { head_pin: headPin } : {}),
+          ...(opts.pushOnly ? { push_only: true } : {}),
+        };
+      }).sort((a, b) => (a.slug ?? a.relative_path) < (b.slug ?? b.relative_path) ? -1 : (a.slug ?? a.relative_path) > (b.slug ?? b.relative_path) ? 1 : 0);
+    }
+    queue('git', {
+      version: 2,
+      targets: opts.pageTargets,
+      ...(deletedTargets?.length ? { deleted_targets: deletedTargets } : {}),
+      ...(opts.pushOnly ? { push_only: true } : {}),
+      ...(headPins ? { head_pins: headPins } : {}),
+    });
     if (!opts.pushOnly && outcome.persistence && typeof outcome.persistence === 'object') Object.assign(outcome.persistence, { git_state: 'queued' });
   } else if (prepared?.file && row.worktree_id) {
     const ownerPath = await (await tx.publicationJournalStore()).ownerPath(row.worktree_id);
@@ -641,6 +708,19 @@ export async function findOldestUnresolvedGitEffectPin(
       ))
     )
   )`;
+  const deletedTargetsLiveItemSql = `(
+    COALESCE(dt->>'push_only', 'false') <> 'true'
+    AND (
+      NOT (e.data ? 'deleted_targets_done' AND jsonb_typeof(e.data->'deleted_targets_done') = 'array'
+           AND e.data->'deleted_targets_done' @> to_jsonb(COALESCE(dt->>'slug', dt->>'relative_path')))
+      OR (e.data ? 'retry_slugs' AND jsonb_typeof(e.data->'retry_slugs') = 'array'
+          AND e.data->'retry_slugs' @> to_jsonb(COALESCE(dt->>'slug', dt->>'relative_path')))
+      OR (e.data ? 'parked' AND jsonb_typeof(e.data->'parked') = 'array' AND EXISTS (
+          SELECT 1 FROM jsonb_array_elements(e.data->'parked') p
+          WHERE COALESCE(p->>'slug', '') = '' OR p->>'slug' = COALESCE(dt->>'slug', dt->>'relative_path')
+      ))
+    )
+  )`;
   const rows = await engine.executeRaw<{ data: PersistenceEffect['data'] }>(
     `SELECT e.data FROM persistence_effects e
      JOIN persistence_requests r ON r.id = e.request_id
@@ -652,6 +732,7 @@ export async function findOldestUnresolvedGitEffectPin(
          e.data->>'relative_path' = $4
          OR (
            NOT (e.data ? 'deleted_target')
+           AND NOT (e.data ? 'deleted_targets')
            AND COALESCE(e.data->>'version', '') <> '2'
            AND (r.slug = $5 OR ($6::int IS NOT NULL AND r.page_id = $6::int))
          )
@@ -664,11 +745,26 @@ export async function findOldestUnresolvedGitEffectPin(
            )
          )
          OR (
+           e.data ? 'deleted_targets' AND jsonb_typeof(e.data->'deleted_targets') = 'array'
+           AND EXISTS (
+             SELECT 1 FROM jsonb_array_elements(e.data->'deleted_targets') dt
+             WHERE ${deletedTargetsLiveItemSql}
+               AND (dt->>'relative_path' = $4 OR dt->>'slug' = $5)
+           )
+         )
+         OR (
            e.data ? 'head_pins' AND jsonb_typeof(e.data->'head_pins') = 'object' AND (e.data->'head_pins' ? $4)
            AND NOT (
              e.data ? 'deleted_target'
              AND e.data->'deleted_target'->>'relative_path' = $4
              AND NOT ${deletedTargetLiveSql}
+           )
+           AND NOT (
+             e.data ? 'deleted_targets' AND jsonb_typeof(e.data->'deleted_targets') = 'array'
+             AND EXISTS (
+               SELECT 1 FROM jsonb_array_elements(e.data->'deleted_targets') dt
+               WHERE dt->>'relative_path' = $4 AND NOT ${deletedTargetsLiveItemSql}
+             )
            )
          )
          OR (e.data->>'version' = '2' AND (
@@ -690,11 +786,24 @@ export async function findOldestUnresolvedGitEffectPin(
       && data.parked.some(entry => !entry?.slug || entry.slug === dtKey);
     const deletedLive = Boolean(dt) && dt?.push_only !== true
       && (data.deleted_target_done !== true || dtRetrying || dtParked);
-    const headPin = data.head_pins && typeof data.head_pins === 'object'
-      && !(dt?.relative_path === relPath && !deletedLive)
+    const doneSet = new Set(Array.isArray(data.deleted_targets_done) ? data.deleted_targets_done : []);
+    const matchedMulti = Array.isArray(data.deleted_targets)
+      ? data.deleted_targets.find(item => item.relative_path === relPath || item.slug === slug)
+      : undefined;
+    const multiKey = matchedMulti ? (matchedMulti.slug ?? matchedMulti.relative_path) : undefined;
+    const multiRetrying = multiKey !== undefined && Array.isArray(data.retry_slugs) && data.retry_slugs.includes(multiKey);
+    const multiParked = multiKey !== undefined && Array.isArray(data.parked)
+      && data.parked.some(entry => !entry?.slug || entry.slug === multiKey);
+    const multiLive = Boolean(matchedMulti) && matchedMulti?.push_only !== true
+      && (!doneSet.has(multiKey!) || multiRetrying || multiParked);
+    const stalePin = (dt?.relative_path === relPath && !deletedLive)
+      || (matchedMulti?.relative_path === relPath && !multiLive);
+    const headPin = data.head_pins && typeof data.head_pins === 'object' && !stalePin
       ? data.head_pins[relPath]
       : undefined;
-    const pin = headPin ?? (deletedLive && dt?.relative_path === relPath ? dt.head_pin : undefined);
+    const pin = headPin
+      ?? (deletedLive && dt?.relative_path === relPath ? dt.head_pin : undefined)
+      ?? (multiLive && matchedMulti?.relative_path === relPath ? matchedMulti.head_pin : undefined);
     return isGitHeadPin(pin) ? { status: 'pinned', pin } : { status: 'unproven' };
   }
   return isGitHeadPin(data.head_pin) ? { status: 'pinned', pin: data.head_pin } : { status: 'unproven' };

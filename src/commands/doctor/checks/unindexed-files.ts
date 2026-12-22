@@ -47,14 +47,33 @@ function sourceLine(state: UnindexedState): string {
     + `${hours(state.age_ms)} h ago${samples ? `; e.g. ${samples}` : ''})`;
 }
 
-/** The read-only note on files a re-screen cannot import (slug collisions, deleted pages), or '' when there are none. */
+function blockedSampleLabel(sample: { slug_taken?: true; deleted_page?: true; deleted_reason?: 'soft_deleted' | 'purge_cascade' | 'purged' }): string {
+  if (sample.slug_taken) return 'its slug belongs to another page';
+  if (sample.deleted_reason === 'purge_cascade') return 'hidden by a purge cascade';
+  if (sample.deleted_reason === 'purged') return 'its page was purged';
+  return 'its page was deleted';
+}
+
+/** The read-only note on files a re-screen cannot import (slug collisions, deleted/purged pages), or '' when there are none. */
 function blockedNote(states: UnindexedState[]): string {
   const found = states.filter(state => state.state !== 'missing' && state.blocked);
   if (!found.length) return '';
+  const blockedSamples = found.flatMap(state => state.record!.samples.filter(sample => sample.slug_taken || sample.deleted_page));
   const samples = found.flatMap(state => state.record!.samples.filter(sample => sample.slug_taken || sample.deleted_page).slice(0, 3)
-    .map(sample => `${state.source_id}:${sample.path} (${sample.slug_taken ? 'its slug belongs to another page' : 'its page was deleted'})`)).slice(0, 5).join(', ');
+    .map(sample => `${state.source_id}:${sample.path} (${blockedSampleLabel(sample)})`)).slice(0, 5).join(', ');
+  const hasSlugTaken = found.some(state => (state.record?.slug_taken ?? 0) > 0);
+  const hasPurgeCascade = blockedSamples.some(sample => sample.deleted_reason === 'purge_cascade');
+  const hasPurged = blockedSamples.some(sample => sample.deleted_reason === 'purged');
+  const hasSoftDeleted = blockedSamples.some(sample => sample.deleted_page && (!sample.deleted_reason || sample.deleted_reason === 'soft_deleted'));
+  const actions: string[] = [];
+  if (hasSlugTaken) actions.push('rename one of two files that share a slug');
+  if (hasPurgeCascade) actions.push('remove obsolete files hidden by a purge cascade (or wait for retention purge)');
+  if (hasPurged) actions.push('remove files of permanently purged pages (gbrain restore cannot recover a purged page)');
+  if (hasSoftDeleted || (!hasSlugTaken && !hasPurgeCascade && !hasPurged)) {
+    actions.push('remove the file of a deleted page (or restore a soft-deleted page with gbrain restore)');
+  }
   return `${found.reduce((n, state) => n + state.blocked, 0)} committed file(s) cannot be imported as they are${samples ? ` (e.g. ${samples})` : ''}: `
-    + 'rename one of two files that share a slug, or delete the file of a deleted page (or restore the page with gbrain restore), commit, then sync.';
+    + `${actions.join('; ')}; in a managed checkout commit and push with gbrain git commit-push -m "<msg>" -- <paths>, then sync.`;
 }
 
 /** The read-only note on scaffolding-named files sync skips on purpose, or '' when there are none. */
@@ -64,7 +83,7 @@ function metafileNote(states: UnindexedState[]): string {
   const count = found.reduce((n, state) => n + state.record!.metafile_skipped, 0);
   const samples = found.flatMap(state => state.record!.metafile_samples.slice(0, 3).map(path => `${state.source_id}:${path}`)).slice(0, 5).join(', ');
   return `${count} file(s) with a frontmatter type: or title: are named like folder scaffolding (index.md, README.md, schema.md, log.md, RESOLVER.md), which sync skips on purpose (e.g. ${samples}). `
-    + 'To index one, rename it (for example investors/fund-a/index.md -> investors/fund-a.md), commit, then sync.';
+    + 'To index one, rename it (for example investors/fund-a/index.md -> investors/fund-a.md), commit and push with gbrain git commit-push -m "<msg>" -- <paths>, then sync.';
 }
 
 async function runUnindexedFiles(ctx: DoctorContext): Promise<Check[]> {
@@ -125,7 +144,7 @@ async function runUnindexedFiles(ctx: DoctorContext): Promise<Check[]> {
         why: metafile ? 'Sync skips index.md and the other scaffolding names on purpose; a file renamed to an ordinary name is imported by the next sync.'
           : 'A re-screen cannot import these files as they are; after the rename, delete or restore is committed, the next sync settles them.',
         user_message: metafile ? `Sync skips files named index.md (and README.md, schema.md, log.md, RESOLVER.md) on purpose, as folder scaffolding, so ${metafile} is not in search. `
-          + 'To index such a file, rename it, for example investors/fund-a/index.md -> investors/fund-a.md, commit, then run this sync.' : blockedNote([first]) }, details));
+          + 'To index such a file, rename it, for example investors/fund-a/index.md -> investors/fund-a.md, commit and push with gbrain git commit-push -m "<msg>" -- <paths>, then run this sync.' : blockedNote([first]) }, details));
       return checks;
     }
     checks.push({ name: 'unindexed_files', status: 'ok', details,

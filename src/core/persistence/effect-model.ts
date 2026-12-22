@@ -110,6 +110,14 @@ export interface EffectRecovery {
   revision: string;
   staging?: import('./staging.ts').RecoveryStaging;
 }
+export interface DeletedGitTarget {
+  relative_path: string;
+  slug?: string;
+  expected_hash?: string | null;
+  head_pin?: GitHeadPin;
+  push_only?: boolean;
+}
+
 export interface PersistenceEffect {
   id: string | number;
   request_id: string;
@@ -132,8 +140,11 @@ export interface PersistenceEffect {
     /** G2 (git-door.ts): the file was committed with its publication (a strict source); the effect only pushes. */
     push_only?: boolean;
     /** #12022: page A's deleted canonical file committed ahead of walking rewritten derived target pages B. */
-    deleted_target?: { relative_path: string; slug?: string; expected_hash?: string | null; head_pin?: GitHeadPin; push_only?: boolean };
+    deleted_target?: DeletedGitTarget;
     deleted_target_done?: boolean;
+    /** #13108: multiple deleted canonical files (purged source + cascade-hidden derived pages) committed ahead of any v2 target-page walk. */
+    deleted_targets?: DeletedGitTarget[];
+    deleted_targets_done?: string[];
     /** #12022: text-free hashes of non-tombstoned derived fence rows stripped from target pages B so withdrawal-mirror matches clean pre-scrub files (inline and segmented, including mixed tombstoned + multi-input). */
     stripped_rows?: Record<string, Array<{ row_num: number; claim_sha256: string; visibility: string }>>;
     /** #10357: coordinated multi-file Git target for a shared-skill bundle publication. */

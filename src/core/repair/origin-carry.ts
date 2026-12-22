@@ -266,7 +266,7 @@ export function midPurgeHold(owner?: { sourceId: string; slug: string; requestId
  * parked here, in the same transaction, and the caller skips its row delete; the next purge labels the page and the one
  * after removes the origin. The parks written, by origin.
  */
-export async function parkUncarriedInPurge(tx: BrainEngine, ids: readonly number[], opts: { recheckParked?: boolean; heldRequestId?: string } = {}): Promise<DerivedOriginPark[]> {
+async function findUncarriedOrigins(tx: BrainEngine, ids: readonly number[], opts: { recheckParked?: boolean } = {}): Promise<Array<{ origin: Origin; blocking: Dependent }>> {
   if (!ids.length) return [];
   return withoutCallerAccess(async () => {
     await readHonorAliases(tx);
@@ -276,10 +276,25 @@ export async function parkUncarriedInPurge(tx: BrainEngine, ids: readonly number
     if (!origins.length) return [];
     const first = new Map<number, Dependent>();
     for (const page of await dependentsOf(tx, origins)) if (!first.has(page.origin_id)) first.set(page.origin_id, page);
-    const parks: DerivedOriginPark[] = [];
+    const hits: Array<{ origin: Origin; blocking: Dependent }> = [];
     for (const origin of origins) {
-      const page = first.get(origin.id);
-      if (!page) continue;
+      const blocking = first.get(origin.id);
+      if (blocking) hits.push({ origin, blocking });
+    }
+    return hits;
+  });
+}
+
+export async function hasUncarriedPrivacyDependents(tx: BrainEngine, ids: readonly number[], opts: { recheckParked?: boolean } = {}): Promise<boolean> {
+  return (await findUncarriedOrigins(tx, ids, opts)).length > 0;
+}
+
+export async function parkUncarriedInPurge(tx: BrainEngine, ids: readonly number[], opts: { recheckParked?: boolean; heldRequestId?: string } = {}): Promise<DerivedOriginPark[]> {
+  const hits = await findUncarriedOrigins(tx, ids, opts);
+  if (!hits.length) return [];
+  return withoutCallerAccess(async () => {
+    const parks: DerivedOriginPark[] = [];
+    for (const { origin, blocking: page } of hits) {
       const park = { source_id: origin.source_id, slug: origin.slug, page_id: origin.id, blocking_slug: page.slug, code: 'dependent_written_mid_purge',
         reason: `${page.slug} was written while ${origin.slug} was being purged and is private only through it; the next purge labels it.`,
         ...(opts.heldRequestId ? { held_request_id: opts.heldRequestId } : {}) };

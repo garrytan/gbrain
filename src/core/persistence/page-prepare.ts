@@ -30,7 +30,6 @@ import { tagLengthHold } from '../tag-limit.ts';
 import { ContentSanityBlockError } from '../content-sanity.ts';
 import { assertPageRevision, type PageSnapshot } from '../page-state/types.ts';
 import { GIT_HOLD_OP, gitHoldFingerprint, gitHoldFix, readGitHold } from './sync-holds.ts';
-import { clearDeletedPageHolds } from './sync-hold-delete.ts';
 import { hostOperatorFix, recordRoute } from './held-reads.ts';
 import { heldFileMessage, PAGE_CHANGED_DURING_PREPARATION_MESSAGE, sourceCheckoutMissingRefusal } from './verb-errors.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
@@ -49,13 +48,14 @@ import { digest, sha256 } from './digest.ts';
 import { replaceableFile } from '../facts/file-body-guard.ts';
 import { stripMirroredRows, type StrippedFenceRow } from '../facts/derived-page-purge.ts';
 import { releaseHiddenMoment } from '../facts/derivation-inputs.ts';
+import { buildDeleteHoldCleanup, isCascadeHiddenUnremovedPage, prepareDerivedPurgeCompanions, validateDerivedPurgeCompanions } from './derived-page-purge-companions.ts';
 import { tombstoneWindow } from './concept-rebuild.ts';
 import { existingHostIdFor } from './identity.ts';
 import { getWorktreeBinding, type WorktreeBinding } from './ownership.ts';
 import { writeSwitchOn } from './switches.ts';
 import { assertMatchedFileHeadFence, assertNewFileHeadFence, observeShadowDriftReason, resolveClassifiedFileDrift } from './drift-classify.ts';
 import type { PreparedContentImport } from './prepared-import.ts';
-import type { PreparedMutation } from './coordinator.ts';
+import type { CompanionPage, PreparedMutation } from './coordinator.ts';
 import { requestPrincipal, type SqlEngine, type WriteRequest } from './model.ts';
 import { isUnboundSourcePage } from './unbound-source.ts';
 import { slugPathFile } from './unbound-pages.ts';
@@ -586,9 +586,11 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
       AND COALESCE(s.last_commit,'')=r.deferred_import_from ORDER BY r.sequence LIMIT 1`, [row.source_id, row.slug, String(row.sequence)]);
   if (heldFirst) throw pendingImportRefusal(row, options.remote === true, heldFirst.deferred_import_from, { root, path });
   const beforeHash = () => before instanceof FileBytes ? before.hash() : sha256(before!);
-  if (options.deleting === true && options.sharedOrigin && snapshot && before) {
-    const target: FileClaimTarget = { sourceId: row.source_id, slug: row.slug, pageId: snapshot.page.id, root, path, canonicalPath: realpathSync(path),
-      mode: mode ?? await scannerSlugRootMode(engine, row.source_id, root), recordedUri: capturedPath ? snapshot.page.source_uri ?? null : null };
+  if (options.deleting === true && options.sharedOrigin && snapshot) {
+    const target: FileClaimTarget = { sourceId: row.source_id, slug: row.slug, pageId: snapshot.page.id, root, path,
+      canonicalPath: before ? realpathSync(path) : absentCanonicalPath(path),
+      mode: mode ?? await scannerSlugRootMode(engine, row.source_id, root), recordedUri: capturedPath ? snapshot.page.source_uri ?? null : null,
+      ...(before ? {} : { absent: true }) };
     const claimants = await findLiveFileClaimants(engine, target);
     if (claimants.length) { options.sharedOrigin.onShared({ target, claimants }); return undefined; }
   }
@@ -857,7 +859,8 @@ async function prepareDeletePageMutation(engine: BrainEngine, row: WriteRequest,
     && (await exec.executeRaw(`SELECT 1 FROM persistence_requests r JOIN pages p ON p.id=$3 WHERE r.source_id=$1 AND r.slug=$2 AND (r.page_id IS NULL OR r.page_id=$3)
       AND r.operation='delete_page' AND r.state='committed' AND r.outcome->'write_through'->>'written'='false' AND NOT ${syncDeleteOrigin('p')}
       AND NOT EXISTS (SELECT 1 FROM persistence_requests l WHERE l.source_id=r.source_id AND l.slug=r.slug AND l.state='committed' AND l.sequence > r.sequence
-        AND l.operation IN ('restore_page', 'delete_page')) LIMIT 1`, [row.source_id, row.slug, snapshot.page.id])).length === 0;
+        AND l.operation IN ('restore_page', 'delete_page')) LIMIT 1`, [row.source_id, row.slug, snapshot.page.id])).length === 0
+    && !(await isCascadeHiddenUnremovedPage(exec, row.source_id, row.slug, Number(snapshot.page.id)));
   const committedFile = retentionFile && await committedNow(engine);
   let keepOrigin = false;
   if (committedFile) {
@@ -878,31 +881,25 @@ async function prepareDeletePageMutation(engine: BrainEngine, row: WriteRequest,
     throw error;
   }
   const hostId = (() => { try { return existingHostIdFor(engine); } catch { return null; } })(); // silent-read-ok: embedded engine without host id skips immediate database-only hold cleanup
-  const rawHoldBinding = !shared && !committedFile && hostId ? await getWorktreeBinding(engine, row.source_id, hostId) : null;
-  const verifiedBinding = rawHoldBinding && rawHoldBinding.local_path && rawHoldBinding.owner_host_id === hostId && rawHoldBinding.state === 'active'
-    ? rawHoldBinding : null;
-  const fileRemoved = !committedFile && file !== undefined && !noop;
-  const holdRoot = file?.root ?? (verifiedBinding ? join(verifiedBinding.local_path!, verifiedBinding.relative_path) : null);
-  const holdGitRoot = verifiedBinding?.local_path ?? null;
-  const removedPath = fileRemoved && file ? relative(file.root, file.path).split(sep).join('/') : null;
-  const relScope = verifiedBinding?.relative_path ? `${verifiedBinding.relative_path.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')}/` : '';
-  const holdPaths = [...new Set([removedPath, excludedPath, snapshot.page.source_path, snapshot.page.withheld_source_path,
-    ...(relScope && snapshot.page.source_path?.startsWith(relScope) ? [snapshot.page.source_path.slice(relScope.length)] : []),
-    ...(holdRoot ? [recordedPathFromFileUri(snapshot.page.source_uri, holdRoot)] : [])].filter((v): v is string => !!v))];
-  const clearOrphanedHolds = async (tx: BrainEngine) => {
-    if (options.skipHoldCleanup || shared || committedFile) return;
-    if (!fileRemoved && !holdRoot) return;
-    await clearDeletedPageHolds(tx, { sourceId: row.source_id, incarnation: row.source_incarnation, pageId: Number(snapshot.page.id),
-      slug: row.slug, paths: holdPaths, checkoutRoot: holdRoot, gitRoot: holdGitRoot, fileRemoved, removedPath });
-  };
+  const clearOrphanedHolds = await buildDeleteHoldCleanup(engine, row, snapshot, hostId, file,
+    { shared: Boolean(shared), committedFile, noop, excludedPath, skipHoldCleanup: options.skipHoldCleanup });
+  const primaryFile = committedFile ? undefined : file;
+  const derivedCompanions: CompanionPage[] = preparedPurge?.hiddenDerivedPages.length && row.worktree_id && !noop
+    ? await prepareDerivedPurgeCompanions(engine, row, Number(snapshot.page.id), preparedPurge.hiddenDerivedPages, primaryFile, hostId, {
+        activePack: options.activePack, skipHoldCleanup: options.skipHoldCleanup, onBudgetBytes: b => { preparedPurge.deletedTargetsBytes = b; },
+        prepareTarget: (dRow, dSnap) => prepareDeleteFileTarget(engine, dRow, dSnap, false, { allowMissing: true, deleting: true, activePack: options.activePack, remote: row.authority.remote }) })
+    : [];
   const purgeHooks = deletePagePurgeHooks(engine, row, preparedPurge);
-  const prepared: PreparedMutation = { observedRevision, noop, file: committedFile ? undefined : file, ...await pageDatabaseOnlyPublication(engine, row, committedFile ? undefined : file),
+  const needsValidate = Boolean(shared || (retentionFile && !committedFile) || verifyAbsentOverlong || purgeHooks.validate || derivedCompanions.length > 0);
+  const prepared: PreparedMutation = { observedRevision, noop, file: primaryFile, ...await pageDatabaseOnlyPublication(engine, row, primaryFile),
+    ...(derivedCompanions.length ? { companions: derivedCompanions } : {}),
     ...(purge && !preparedPurge?.retention ? { sourceExclusive: true } : {}),
     ...purgeHooks,
     ...(excludedPath !== null ? { databaseOnlyReason: 'sync_excluded' as const } : {}), ...(shared ? { databaseOnlyReason: 'shared_origin' as const } : {}),
     ...(committedFile ? { databaseOnlyReason: 'committed_file' as const } : {}),
-    ...(shared || (retentionFile && !committedFile) || verifyAbsentOverlong || purgeHooks.validate ? { validate: async (tx: BrainEngine) => {
+    ...(needsValidate ? { validate: async (tx: BrainEngine) => {
       await purgeHooks.validate?.(tx);
+      if (derivedCompanions.length) await validateDerivedPurgeCompanions(tx, row, snapshot, derivedCompanions, (primaryFile ? 1 : 0) + derivedCompanions.length);
       if (shared) prepared.databaseOnlyWarning = await validateSharedOrigin(tx, row, shared, sharedRetention);
       if (verifyAbsentOverlong && !(await verifyAbsentOverlong(tx))) throw pageRefusal('revision_conflict', 'The overlong file or its claimants changed before publication, so the purge left the page alone; retry after checking the file.', row, `Page ${row.slug}'s overlong target changed in source ${row.source_id}.`, pageFix(row.source_id, row.slug));
       if (retentionFile && !committedFile && await committedNow(tx)) throw pageRefusal('revision_conflict', 'The page\'s file was committed while the retention purge was prepared, so the purge left the page and the file alone; the next run re-reads it.', row, `Page ${row.slug}'s file is committed in source ${row.source_id}'s checkout.`, pageFix(row.source_id, row.slug));
@@ -916,8 +913,13 @@ async function prepareDeletePageMutation(engine: BrainEngine, row: WriteRequest,
       if (unheld) throw pageRefusal('revision_conflict', `The concept rebuild's purge left the page alone: ${unheld}.`, row,
         `Page ${row.slug} of source ${row.source_id} changed after concept synthesis read it.`, pageFix(row.source_id, row.slug));
       // #7311: the tombstone forgets the survivor's file, as an origin_twin page has, so its purge writes no deletion marker for it.
-      if (preparedPurge && sharedRetention) return purgePageInTransaction(tx, row, { ...snapshot, page: { ...(bodyUnread(snapshot.page) ? withoutBody(snapshot.page) : snapshot.page), source_path: null, source_uri: null } as Page }, preparedPurge);
-      if (preparedPurge) { const purged = await purgePageInTransaction(tx, row, snapshot, preparedPurge); await clearOrphanedHolds(tx); return purged; }
+      if (preparedPurge) {
+        const purgeSnap = sharedRetention ? { ...snapshot, page: { ...(bodyUnread(snapshot.page) ? withoutBody(snapshot.page) : snapshot.page), source_path: null, source_uri: null } as Page } : snapshot;
+        const purged = await purgePageInTransaction(tx, row, purgeSnap, preparedPurge);
+        if (purged.purge_held && derivedCompanions.length) throw pageRefusal('revision_conflict', 'Purge was held mid-transaction; rolling back derived file removals to retry safely.', row, `Page ${row.slug} was held by an uncarried privacy-dependent page.`, pageFix(row.source_id, row.slug));
+        if (!sharedRetention) await clearOrphanedHolds(tx);
+        return purged;
+      }
       // GST-2518: a soft delete authors no content, so the tombstone keeps its tier (and a write over it the page's label guard).
       if (!noop) { await tx.createVersion(row.slug, source); await withTrustKeep(tx, ['pages'], () => tx.softDeletePage(row.slug, source)); }
       else await releaseHiddenMoment(tx, Number(snapshot.page.id));

@@ -502,13 +502,8 @@ async function publishGitPage(engine: BrainEngine, effect: PersistenceEffect, bi
     await completeEffect(engine, effect, commits.has(target) ? { ...outcome, commit: commits.get(target) } : outcome);
     return;
   }
-  // #12022: a page purge that both removed page A's file and rewrote derived target pages B commits page A's removal first,
-  // and re-runs it when an operator explicitly retries a parked deleted_target via retry_slugs.
-  const dtKey = effect.data.deleted_target ? (effect.data.deleted_target.slug ?? effect.data.deleted_target.relative_path) : undefined;
-  const dtRetrying = dtKey !== undefined && (effect.data.retry_slugs ?? []).includes(dtKey);
-  if (effect.data.deleted_target && (!effect.data.deleted_target_done || dtRetrying)) {
-    const dt = effect.data.deleted_target;
-    attempt.target = dtKey;
+  const runDeletedGitTarget = async (dt: NonNullable<PersistenceEffect['data']['deleted_target']>, key: string, retrying: boolean, doneKey: 'deleted_target_done' | 'deleted_targets_done', nextDone: unknown): Promise<'done' | 'durability_not_enabled'> => {
+    attempt.target = key;
     attempt.deletedTarget = true;
     if (!dt.push_only) {
       const sourceRoot = join(root, binding.relative_path);
@@ -521,32 +516,65 @@ async function publishGitPage(engine: BrainEngine, effect: PersistenceEffect, bi
       if (!dtDbOnly && persistenceFileHash(dtPath) === dtExpected) {
         const dtTarget = relative(root, dtPath).split(sep).join('/');
         const headPin = isGitHeadPin(dt.head_pin) ? dt.head_pin : undefined;
-        await publishGitEffect(root, dtTarget, opts.signal, hardened, await gitCommitNote(engine, effect), undefined, owner, dtExpected, undefined, headPin);
+        const dtRes = await publishGitEffect(root, dtTarget, opts.signal, hardened, await gitCommitNote(engine, effect), undefined, owner, dtExpected, undefined, headPin);
+        if (dtRes.reason === 'durability_not_enabled') {
+          attempt.target = undefined;
+          attempt.deletedTarget = false;
+          return 'durability_not_enabled';
+        }
       }
     }
-    const remainingRetry = dtRetrying ? (effect.data.retry_slugs ?? []).filter(s => s !== dtKey) : undefined;
+    const remainingRetry = retrying ? (effect.data.retry_slugs ?? []).filter(s => s !== key) : undefined;
+    const donePatch = JSON.stringify({ [doneKey]: nextDone });
     await engine.transaction(async tx => {
       await declarePersistenceProtocol(tx);
       await tx.executeRaw(
         `UPDATE persistence_effects
             SET data = CASE
-                  WHEN $3::boolean AND $4::int > 0 THEN jsonb_set(data || '{"deleted_target_done":true}'::jsonb, '{retry_slugs}', $5::text::jsonb, true)
-                  WHEN $3::boolean THEN (data - 'retry_slugs') || '{"deleted_target_done":true}'::jsonb
-                  ELSE data || '{"deleted_target_done":true}'::jsonb
+                  WHEN $3::boolean AND $4::int > 0 THEN jsonb_set(data || $6::text::jsonb, '{retry_slugs}', $5::text::jsonb, true)
+                  WHEN $3::boolean THEN (data - 'retry_slugs') || $6::text::jsonb
+                  ELSE data || $6::text::jsonb
                 END,
                 updated_at = now()
           WHERE id = $1 AND execution_token = $2::uuid`,
-        [effect.id, effect.execution_token, dtRetrying, remainingRetry?.length ?? 0, JSON.stringify(remainingRetry ?? [])],
+        [effect.id, effect.execution_token, retrying, remainingRetry?.length ?? 0, JSON.stringify(remainingRetry ?? []), donePatch],
       );
     });
-    // Mutate in place so run()'s catch -> recordFailure preserves deleted_target_done and updated retry_slugs on requeue/park.
-    effect.data.deleted_target_done = true;
-    if (dtRetrying) {
+    if (doneKey === 'deleted_target_done') effect.data.deleted_target_done = true;
+    else effect.data.deleted_targets_done = nextDone as string[];
+    if (retrying) {
       if (remainingRetry?.length) effect.data.retry_slugs = remainingRetry;
       else delete effect.data.retry_slugs;
     }
     attempt.target = undefined;
     attempt.deletedTarget = false;
+    return 'done';
+  };
+  // #12022: a page purge that both removed page A's file and rewrote derived target pages B commits page A's removal first,
+  // and re-runs it when an operator explicitly retries a parked deleted_target via retry_slugs.
+  const dtKey = effect.data.deleted_target ? (effect.data.deleted_target.slug ?? effect.data.deleted_target.relative_path) : undefined;
+  const dtRetrying = dtKey !== undefined && (effect.data.retry_slugs ?? []).includes(dtKey);
+  if (effect.data.deleted_target && (!effect.data.deleted_target_done || dtRetrying)) {
+    if (await runDeletedGitTarget(effect.data.deleted_target, dtKey!, dtRetrying, 'deleted_target_done', true) === 'durability_not_enabled') {
+      await completeEffect(engine, effect, { ...DURABILITY_NOT_ENABLED });
+      return;
+    }
+  }
+  // #13108: commit multiple deleted canonical files (purged source + cascade-hidden derived pages) ahead of any
+  // v2 target-page walk, persisting per-target completion so a failure on one target parks only that target.
+  if (Array.isArray(effect.data.deleted_targets) && effect.data.deleted_targets.length) {
+    const doneSet = new Set(Array.isArray(effect.data.deleted_targets_done) ? effect.data.deleted_targets_done : []);
+    for (const dt of effect.data.deleted_targets) {
+      const key = dt.slug ?? dt.relative_path;
+      const retrying = (effect.data.retry_slugs ?? []).includes(key);
+      if (doneSet.has(key) && !retrying) continue;
+      const nextDone = doneSet.has(key) ? [...doneSet] : [...doneSet, key];
+      if (await runDeletedGitTarget(dt, key, retrying, 'deleted_targets_done', nextDone) === 'durability_not_enabled') {
+        await completeEffect(engine, effect, { ...DURABILITY_NOT_ENABLED });
+        return;
+      }
+      doneSet.add(key);
+    }
   }
   // Only a page walk reads snapshots; a single-file effect completes by its recorded hash.
   const snapshot = await selectedEffectPage(engine, effect);
@@ -973,12 +1001,17 @@ async function parkEffectTarget(engine: BrainEngine, effect: PersistenceEffect, 
   const parked = [...(effect.data.parked ?? []), { ...(target ?? effect.data.slug ? { slug: target ?? effect.data.slug } : {}), error_code: code, ...(rule ? { rule } : {}) }];
   if (!scanning) { await parkEffect(engine, effect, { ...data, ...(retrying.length ? { retry_slugs: retrying } : {}), parked }); return; }
   if (deletedTarget) {
-    // Park page A's deleted_target and mark it done so the v2 walk still commits/pushes derived target pages B,
-    // while keeping any remaining retry_slugs intact.
+    // Park a failing deleted target and mark it done so remaining deleted_targets and any v2 target-page walk
+    // still commit/push cleanly, while keeping remaining retry_slugs intact.
     const remaining = retrying.filter(slug => slug !== target);
+    const matchesMulti = Array.isArray(effect.data.deleted_targets)
+      && effect.data.deleted_targets.some(dt => (dt.slug ?? dt.relative_path) === target);
+    const donePatch = matchesMulti
+      ? { deleted_targets_done: [...new Set([...(Array.isArray(data.deleted_targets_done) ? data.deleted_targets_done : []), target])] }
+      : { deleted_target_done: true };
     await requeueEffect(engine, effect, {
       ...data,
-      deleted_target_done: true,
+      ...donePatch,
       parked,
       ...(remaining.length ? { retry_slugs: remaining, target_failures: PARK_AFTER_FAILURES - 1 } : {}),
     }, code, 0);

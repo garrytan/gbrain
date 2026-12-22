@@ -1,0 +1,294 @@
+import { join, relative, sep } from 'node:path';
+import type { BrainEngine } from '../engine.ts';
+import { classifyItemFailure } from '../item-failure.ts';
+import type { ParseOpts } from '../markdown.ts';
+import { recordedPathFromFileUri, scannerSlugRootMode, scannerSourcePath } from '../write-through.ts';
+import { insideGitCheckout } from '../hardened-git.ts';
+import { bodyUnread } from '../page-body/page-shape.ts';
+import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
+import type { GitHeadPin } from './effect-model.ts';
+import { blobBytes, headCommitStatus, lsFilesEol, lsTreeEntry } from './pending-import.ts';
+import { streamRegularFileDigests } from './drift-classify.ts';
+import { derivedRowsFrom } from '../facts/derivation-inputs.ts';
+import { assertDerivedPagePurgeGitConsumers, readReferencedPageDerivationInputs } from '../facts/derived-page-purge.ts';
+import type { PageSnapshot } from '../page-state/types.ts';
+import type { CompanionPage, PageMutationFile } from './coordinator.ts';
+import { absentCanonicalPath, findLiveFileClaimants } from './file-claims.ts';
+import { PAGES_RECOVERY_MAX_FILES, type WriteRequest } from './model.ts';
+import { getWorktreeBinding } from './ownership.ts';
+import { clearDeletedPageHolds } from './sync-hold-delete.ts';
+import { syncDeleteOrigin } from './sync-delete-tombstones.ts';
+import { hasUncarriedPrivacyDependents } from '../repair/origin-carry.ts';
+import { opError } from '../ops/contract.ts';
+import type { RegistryCode } from '../error-registry.ts';
+import { fileMatchesSnapshot, pageFix, type SharedOrigin } from './page-prepare.ts';
+
+function companionRefusal(code: RegistryCode, message: string, row: WriteRequest, why: string) {
+  return opError(code, message, why, { fix: pageFix(row.source_id, row.slug) });
+}
+
+function canonicalTargetPath(path: string): string {
+  return absentCanonicalPath(path);
+}
+
+async function verifyDerivedHeadPinForRemoval(
+  engine: BrainEngine,
+  dSnap: PageSnapshot,
+  dFile: PageMutationFile,
+  relPath: string,
+  rootMode: Awaited<ReturnType<typeof scannerSlugRootMode>>,
+  activePack?: ParseOpts['activePack'],
+): Promise<{ allow: true; headPin?: GitHeadPin } | { allow: false }> {
+  const absentOnDisk = dFile.expectedBeforeHash === null;
+  if (!insideGitCheckout(dFile.root)) return absentOnDisk ? { allow: false } : { allow: true };
+  if (!absentOnDisk && dFile.expectedHeadPin) return { allow: true, headPin: dFile.expectedHeadPin };
+  const status = await headCommitStatus(dFile.root);
+  if (status.status === 'error') return { allow: false };
+  if (status.status === 'unborn') {
+    if (absentOnDisk) return { allow: false };
+    const idx = await lsFilesEol(dFile.root, relPath);
+    return idx !== null && idx.length === 0 ? { allow: true } : { allow: false };
+  }
+  const [headEntry, idxEntries] = await Promise.all([
+    lsTreeEntry(dFile.root, status.sha, relPath),
+    lsFilesEol(dFile.root, relPath),
+  ]);
+  if (headEntry === 'error' || idxEntries === null) return { allow: false };
+  if (headEntry === null) {
+    if (absentOnDisk || idxEntries.length > 0) return { allow: false };
+    return { allow: true, headPin: { mode: 'absent', head_blob_before: 'absent' } };
+  }
+  if (headEntry.type !== 'blob' || (headEntry.mode !== '100644' && headEntry.mode !== '100755')) return { allow: false };
+  if (idxEntries.length !== 1 || idxEntries[0]!.stage !== '0' || idxEntries[0]!.oid !== headEntry.oid || idxEntries[0]!.mode !== headEntry.mode) {
+    return { allow: false };
+  }
+  if (bodyUnread(dSnap.page)) {
+    if (absentOnDisk) return { allow: false };
+    const streamed = await streamRegularFileDigests(dFile.root, dFile.path);
+    if (!streamed.ok) return { allow: false };
+    const diskOid = headEntry.oid.length === 64 ? streamed.gitSha256 : streamed.gitSha1;
+    if (diskOid !== headEntry.oid) return { allow: false };
+  } else {
+    const raw = await blobBytes(dFile.root, headEntry.oid, PAGE_MAX_BYTES);
+    if (!raw) return { allow: false };
+    const text = raw.toString('utf8');
+    if (!Buffer.from(text, 'utf8').equals(raw)) return { allow: false };
+    const importPath = scannerSourcePath(dFile.root, dFile.path, rootMode);
+    if (!(await fileMatchesSnapshot(engine, dSnap.page.slug, text, dSnap, importPath, activePack))) return { allow: false };
+  }
+  return { allow: true, headPin: { mode: headEntry.mode, head_blob_before: headEntry.oid } };
+}
+
+function estimateDeletedTargetBytes(file: PageMutationFile, slug: string): number {
+  const rel = relative(file.root, file.path).split(sep).join('/');
+  return Buffer.byteLength(JSON.stringify({
+    relative_path: rel,
+    slug,
+    expected_hash: null,
+    ...(file.expectedHeadPin ? { head_pin: file.expectedHeadPin } : {}),
+  }), 'utf8') + 16;
+}
+
+export async function isCascadeHiddenUnremovedPage(
+  exec: BrainEngine,
+  sourceId: string,
+  slug: string,
+  pageId: number,
+): Promise<boolean> {
+  const rows = await exec.executeRaw(
+    `SELECT 1 FROM pages p
+      JOIN needs_rederive n ON n.derived_table='pages' AND n.derived_id=p.id::text AND n.marked_at=p.deleted_at
+      WHERE p.id=$3 AND p.deleted_at IS NOT NULL AND NOT ${syncDeleteOrigin('p')}
+        AND n.reason NOT LIKE '%:file_removed%'
+        AND NOT EXISTS (SELECT 1 FROM persistence_requests l WHERE l.source_id=$1 AND l.slug=$2 AND l.state='committed'
+          AND l.operation IN ('restore_page', 'delete_page') AND l.completed_at > p.deleted_at)
+      LIMIT 1`,
+    [sourceId, slug, pageId],
+  );
+  return rows.length > 0;
+}
+
+export async function buildDeleteHoldCleanup(
+  engine: BrainEngine,
+  row: WriteRequest,
+  snapshot: PageSnapshot,
+  hostId: string | null,
+  file: PageMutationFile | undefined,
+  opts: { shared: boolean; committedFile: boolean; noop: boolean; excludedPath: string | null; skipHoldCleanup?: boolean },
+): Promise<(tx: BrainEngine) => Promise<void>> {
+  const rawHoldBinding = !opts.shared && !opts.committedFile && hostId ? await getWorktreeBinding(engine, row.source_id, hostId) : null;
+  const verifiedBinding = rawHoldBinding && rawHoldBinding.local_path && rawHoldBinding.owner_host_id === hostId && rawHoldBinding.state === 'active'
+    ? rawHoldBinding : null;
+  const fileRemoved = !opts.committedFile && file !== undefined && !opts.noop;
+  const holdRoot = file?.root ?? (verifiedBinding ? join(verifiedBinding.local_path!, verifiedBinding.relative_path) : null);
+  const holdGitRoot = verifiedBinding?.local_path ?? null;
+  const removedPath = fileRemoved && file ? relative(file.root, file.path).split(sep).join('/') : null;
+  const relScope = verifiedBinding?.relative_path ? `${verifiedBinding.relative_path.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')}/` : '';
+  const holdPaths = [...new Set([removedPath, opts.excludedPath, snapshot.page.source_path, snapshot.page.withheld_source_path,
+    ...(relScope && snapshot.page.source_path?.startsWith(relScope) ? [snapshot.page.source_path.slice(relScope.length)] : []),
+    ...(holdRoot ? [recordedPathFromFileUri(snapshot.page.source_uri, holdRoot)] : [])].filter((v): v is string => !!v))];
+  return async (tx: BrainEngine) => {
+    if (opts.skipHoldCleanup || opts.shared || opts.committedFile) return;
+    if (!fileRemoved && !holdRoot) return;
+    await clearDeletedPageHolds(tx, { sourceId: row.source_id, incarnation: row.source_incarnation, pageId: Number(snapshot.page.id),
+      slug: row.slug, paths: holdPaths, checkoutRoot: holdRoot, gitRoot: holdGitRoot, fileRemoved, removedPath });
+  };
+}
+
+export interface DerivedDeleteFileTargetResult {
+  file: PageMutationFile | undefined;
+  excludedPath: string | null;
+  shared: SharedOrigin | null;
+  verifyAbsentOverlong: ((tx: BrainEngine) => Promise<boolean>) | null;
+}
+
+const DERIVED_DELETED_TARGETS_MAX_BYTES = 32 * 1024;
+
+export async function prepareDerivedPurgeCompanions(
+  engine: BrainEngine,
+  row: WriteRequest,
+  originPageId: number,
+  hiddenDerivedPages: ReadonlyArray<{ id: number; slug: string }>,
+  primaryFile: PageMutationFile | undefined,
+  hostId: string | null,
+  options: {
+    activePack?: ParseOpts['activePack'];
+    skipHoldCleanup?: boolean;
+    onBudgetBytes?: (bytes: number) => void;
+    prepareTarget: (dRow: WriteRequest, dSnap: PageSnapshot) => Promise<DerivedDeleteFileTargetResult>;
+  },
+): Promise<CompanionPage[]> {
+  const derivedCompanions: CompanionPage[] = [];
+  if (!hiddenDerivedPages.length || !row.worktree_id) return derivedCompanions;
+  if (await hasUncarriedPrivacyDependents(engine, [originPageId], { recheckParked: true })) return derivedCompanions;
+  const maxCompanions = Math.max(0, PAGES_RECOVERY_MAX_FILES - (primaryFile ? 1 : 0));
+  const reservation = Number(row.terminal_reservation ?? 0);
+  const deletedTargetsBudget = Number.isFinite(reservation) && reservation > 0
+    ? Math.min(DERIVED_DELETED_TARGETS_MAX_BYTES, Math.floor(reservation * 0.25))
+    : DERIVED_DELETED_TARGETS_MAX_BYTES;
+  let accumulatedBytes = primaryFile ? estimateDeletedTargetBytes(primaryFile, row.slug) : 0;
+  let expectedRoot = primaryFile?.root;
+  const seenPaths = new Set<string>(primaryFile ? [canonicalTargetPath(primaryFile.path)] : []);
+  const rootModes = new Map<string, Awaited<ReturnType<typeof scannerSlugRootMode>>>();
+  const modeForRoot = async (root: string) => {
+    let m = rootModes.get(root);
+    if (!m) { m = await scannerSlugRootMode(engine, row.source_id, root); rootModes.set(root, m); }
+    return m;
+  };
+  const companionBinding = hostId ? await getWorktreeBinding(engine, row.source_id, hostId) : null;
+  const verifiedCompanionBinding = companionBinding && companionBinding.local_path && companionBinding.owner_host_id === hostId && companionBinding.state === 'active'
+    ? companionBinding : null;
+  const companionGitRoot = verifiedCompanionBinding?.local_path ?? null;
+  const companionRelScope = verifiedCompanionBinding?.relative_path
+    ? `${verifiedCompanionBinding.relative_path.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')}/` : '';
+  for (const hidden of hiddenDerivedPages) {
+    if (derivedCompanions.length >= maxCompanions) break;
+    const dSnap = await engine.readPageSnapshot(hidden.slug, { sourceId: row.source_id, includeDeleted: true });
+    if (!dSnap || Number(dSnap.page.id) !== hidden.id || dSnap.page.deleted_at != null) continue;
+    let dTarget: DerivedDeleteFileTargetResult;
+    try {
+      dTarget = await options.prepareTarget({ ...row, slug: dSnap.page.slug, page_id: Number(dSnap.page.id) }, dSnap);
+    } catch (err) {
+      if (classifyItemFailure(err).scope === 'item') continue;
+      throw err;
+    }
+    if (!dTarget.file || dTarget.shared !== null || dTarget.excludedPath !== null || dTarget.verifyAbsentOverlong !== null) continue;
+    if (expectedRoot !== undefined && dTarget.file.root !== expectedRoot) continue;
+    const dFile = dTarget.file;
+    const canonPath = canonicalTargetPath(dFile.path);
+    if (seenPaths.has(canonPath)) continue;
+    const rootMode = await modeForRoot(dFile.root);
+    const dRemovedPath = relative(dFile.root, dFile.path).split(sep).join('/');
+    const headCheck = await verifyDerivedHeadPinForRemoval(engine, dSnap, dFile, dRemovedPath, rootMode, options.activePack);
+    if (!headCheck.allow) continue;
+    if (headCheck.headPin && !dFile.expectedHeadPin) dFile.expectedHeadPin = headCheck.headPin;
+    if (dFile.expectedBeforeHash === null) {
+      const absentClaimants = await findLiveFileClaimants(engine, {
+        sourceId: row.source_id, slug: dSnap.page.slug, pageId: Number(dSnap.page.id),
+        root: dFile.root, mode: rootMode, path: dFile.path,
+        canonicalPath: absentCanonicalPath(dFile.path), recordedUri: dSnap.page.source_uri ?? null,
+        absent: true,
+      });
+      if (absentClaimants.length) continue;
+    }
+    const entryBytes = estimateDeletedTargetBytes(dFile, dSnap.page.slug);
+    if (accumulatedBytes + entryBytes > deletedTargetsBudget) break;
+    accumulatedBytes += entryBytes;
+    seenPaths.add(canonPath);
+    expectedRoot = dFile.root;
+    const dHoldPaths = [...new Set([dRemovedPath, dSnap.page.source_path, dSnap.page.withheld_source_path,
+      ...(companionRelScope && dSnap.page.source_path?.startsWith(companionRelScope) ? [dSnap.page.source_path.slice(companionRelScope.length)] : []),
+      recordedPathFromFileUri(dSnap.page.source_uri, dFile.root)].filter((v): v is string => !!v))];
+    derivedCompanions.push({
+      slug: dSnap.page.slug,
+      pageId: Number(dSnap.page.id),
+      observedRevision: dSnap.revision,
+      lockOnly: true,
+      file: dFile,
+      validate: async tx => {
+        const claimants = await findLiveFileClaimants(tx, {
+          sourceId: row.source_id, slug: dSnap.page.slug, pageId: Number(dSnap.page.id),
+          root: dFile.root, mode: rootMode, path: dFile.path,
+          canonicalPath: absentCanonicalPath(dFile.path),
+          recordedUri: dSnap.page.source_uri ?? null,
+          absent: true,
+        });
+        if (claimants.length) {
+          throw companionRefusal('revision_conflict', `Derived page ${dSnap.page.slug}'s canonical file became shared before publication; retry the purge with a new request_id.`,
+            row, `Another live page of source ${row.source_id} now records the file of ${dSnap.page.slug}.`);
+        }
+      },
+      apply: async tx => {
+        if (!options.skipHoldCleanup) {
+          await clearDeletedPageHolds(tx, {
+            sourceId: row.source_id,
+            incarnation: row.source_incarnation,
+            pageId: Number(dSnap.page.id),
+            slug: dSnap.page.slug,
+            paths: dHoldPaths,
+            checkoutRoot: dFile.root,
+            gitRoot: companionGitRoot,
+            fileRemoved: true,
+            removedPath: dRemovedPath,
+          });
+        }
+        await tx.executeRaw(
+          `UPDATE needs_rederive
+              SET reason = reason || ':file_removed'
+            WHERE derived_table = 'pages'
+              AND derived_id = $1
+              AND reason NOT LIKE '%:file_removed%'`,
+          [String(dSnap.page.id)],
+        );
+      },
+    });
+  }
+  if (derivedCompanions.length) options.onBudgetBytes?.(accumulatedBytes);
+  return derivedCompanions;
+}
+
+export async function validateDerivedPurgeCompanions(
+  tx: BrainEngine,
+  row: WriteRequest,
+  snapshot: PageSnapshot,
+  derivedCompanions: readonly CompanionPage[],
+  totalRemovedFiles: number,
+): Promise<void> {
+  if (!derivedCompanions.length) return;
+  if (await hasUncarriedPrivacyDependents(tx, [Number(snapshot.page.id)], { recheckParked: true })) {
+    throw companionRefusal('revision_conflict', `Purge of ${row.slug} is held by an uncarried privacy-dependent page; retry without removing derived files.`,
+      row, `Page ${row.slug} has an uncarried privacy-dependent page that must be labelled before derived files are removed.`);
+  }
+  const refInputs = await readReferencedPageDerivationInputs(tx, row.source_id, snapshot.page.slug, Number(snapshot.page.id));
+  const liveWalk = await derivedRowsFrom(tx, [{ table: 'pages', id: Number(snapshot.page.id) }, ...refInputs.inputs], {
+    excludeOwnOf: { sourceId: row.source_id, slugs: [snapshot.page.slug], pageIds: [Number(snapshot.page.id)] },
+  });
+  const liveDerivedIds = new Set(liveWalk.rows.filter(r => r.table === 'pages' && /^\d+$/.test(r.id)).map(r => Number(r.id)));
+  for (const c of derivedCompanions) {
+    if (c.pageId == null || !liveDerivedIds.has(c.pageId)) {
+      throw companionRefusal('revision_conflict', `Derived page ${c.slug} is no longer derived from ${row.slug}; retry the purge with a new request_id.`,
+        row, `Derivation inputs for ${c.slug} changed before publication.`);
+    }
+  }
+  if (totalRemovedFiles > 1) await assertDerivedPagePurgeGitConsumers(tx, row.worktree_id);
+}

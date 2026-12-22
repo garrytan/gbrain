@@ -171,7 +171,10 @@ export async function hideDerivedRows(tx: BrainEngine, rows: readonly DerivedRow
         END,$3),$4::uuid,$5,COALESCE((SELECT p.deleted_at FROM pages p WHERE d.id=ANY($6::text[]) AND p.id=d.row_id),now())
       FROM unnest($2::text[],$7::bigint[]) AS d(id,row_id)
       ON CONFLICT (derived_table,derived_id) DO UPDATE SET source_id=EXCLUDED.source_id,
-        reason=CASE WHEN EXCLUDED.reason<>'input_lowered' AND needs_rederive.reason LIKE '%:scrubbed' AND EXCLUDED.reason NOT LIKE '%:scrubbed' THEN EXCLUDED.reason || ':scrubbed' ELSE EXCLUDED.reason END,
+        reason=(
+          CASE WHEN EXCLUDED.reason<>'input_lowered' AND needs_rederive.reason LIKE '%:scrubbed' AND EXCLUDED.reason NOT LIKE '%:scrubbed' THEN EXCLUDED.reason || ':scrubbed' ELSE EXCLUDED.reason END
+          || CASE WHEN NOT (EXCLUDED.derived_id=ANY($6::text[])) AND needs_rederive.reason LIKE '%:file_removed%' AND EXCLUDED.reason NOT LIKE '%:file_removed%' THEN ':file_removed' ELSE '' END
+        ),
         request_id=EXCLUDED.request_id,
         marked_at=CASE WHEN EXCLUDED.derived_id=ANY($6::text[]) THEN EXCLUDED.marked_at ELSE ${KEEP_HIDDEN_AT} END
       RETURNING derived_table, derived_id
