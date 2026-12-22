@@ -265,6 +265,32 @@ for (const backend of testBackends()) {
       });
     }, 60_000);
 
+    test('a note is cut at a whole character; a note in a form a redirect cannot hold keeps its page', async () => {
+      await withBrain(backend, [], async ({ engine, put, run, pack, live }) => {
+        await put(ACME, 'company');
+        await put(ALICE, 'person');
+        const note = `[[${ACME}]] `.padEnd(239, 'x');
+        await put('names/long', 'named', { body: `${note}🚀 and more` });
+        await put('edges/long', 'edge', { frontmatter: ends, body: `${note}🚀 and more` });
+        await put('fields/list', 'field', { frontmatter: { page: ACME, note: ['kept', 'here'] } });
+        await put('fields/none', 'field', { frontmatter: { page: ACME } });
+        await put('fields/text', 'field', { frontmatter: { page: ACME, note: 'An old spelling.' } });
+        await put('whole/any', 'whole', { frontmatter: { page: ACME, note: 'An old spelling.' } });
+        const alias = (from_type: string, canonical_from: unknown, notes_from: unknown) => ({ kind: 'page_to_alias', from_type, canonical_from, alias_slug_from: 'slug', notes_from });
+        const target_pack = pack('notes-form-pack', [
+          { kind: 'page_to_link', from_type: 'edge', link_type: 'partner_of', source_slug_from: { frontmatter_field: 'source' }, target_slug_from: { frontmatter_field: 'target' }, preserve_notes: true },
+          alias('named', 'body_first_link', 'body_excerpt'), alias('field', { frontmatter_field: 'page' }, { frontmatter_field: 'note' }), alias('whole', { frontmatter_field: 'page' }, 'frontmatter')]);
+        const preview = await run({ target_pack, apply: false });
+        const kept = ['default:fields/list note_not_stored', 'default:whole/any note_not_stored'];
+        expect(phases(await run({ target_pack }))).toEqual({ link: [1, 1], alias: [3, 3], kept });
+        expect(phases(preview)).toEqual({ link: [1, 0], alias: [3, 0], kept });
+        expect(await live()).toEqual([`default:${ACME}`, 'default:fields/list', `default:${ALICE}`, 'default:whole/any']);
+        expect(await engine.executeRaw('SELECT alias_slug, notes FROM slug_aliases ORDER BY 1')).toEqual([
+          { alias_slug: 'fields/none', notes: null }, { alias_slug: 'fields/text', notes: 'An old spelling.' }, { alias_slug: 'names/long', notes: note }]);
+        expect(await engine.executeRaw('SELECT context FROM links')).toEqual([{ context: note }]);
+      });
+    }, 60_000);
+
     test('a page whose text is stored in parts stays', async () => {
       await withBrain(backend, [], async ({ engine, put, run, pack, live }) => {
         await put(ALICE, 'person');
@@ -290,8 +316,9 @@ for (const backend of testBackends()) {
         await put('concepts/logo', 'concept-redirect', { body: '![[concepts/two]] Redirect: [![logo](concepts/two)](concepts/one).' });
         await put('concepts/comment', 'concept-redirect', { body: '<!-- was [two](concepts/two)\nand [[concepts/two]] --> Redirect: [[concepts/one]].' });
         await put('concepts/escaped', 'concept-redirect', { body: 'Not \\[two](concepts/two) or \\[\\[concepts/two]] but \\\\[one](concepts/one).' });
+        await put('concepts/unclosed', 'concept-redirect', { body: 'Not [[concepts/two\\]] or [[concepts/two\nor [[concepts/two] but [[concepts/one|the first]].' });
         await run();
-        for (const slug of ['concepts/old', 'concepts/code', 'concepts/logo', 'concepts/comment', 'concepts/escaped']) expect(await engine.resolveSlugWithAlias(slug, 'default')).toBe('concepts/one');
+        for (const slug of ['concepts/old', 'concepts/code', 'concepts/logo', 'concepts/comment', 'concepts/escaped', 'concepts/unclosed']) expect(await engine.resolveSlugWithAlias(slug, 'default')).toBe('concepts/one');
         expect(await links()).toEqual(['default:concepts/two relates_to default:concepts/three']);
       });
     }, 60_000);
@@ -406,7 +433,7 @@ for (const backend of testBackends()) {
       });
     }, 60_000);
 
-    test('a page edited after the job read it is judged as it is now, and a link that was not stored keeps its page', async () => {
+    test('a page edited after the job read it is judged as it is now; a link that was not stored keeps its page and undoes what was written for it', async () => {
       await withBrain(backend, [], async ({ engine, put, live, links }) => {
         await put(ALICE, 'person');
         await put(ACME, 'company');
@@ -420,13 +447,13 @@ for (const backend of testBackends()) {
               await put('atoms/c-retyped', 'note');
             }
             return target.transaction(tx => fn(transactions < 4 ? tx : new Proxy(tx, { get: (inner, name) => name === 'addLinksBatch'
-              ? async () => { await inner.executeRaw('DELETE FROM links'); return 1; } : bound(inner, name) })));
+              ? async (rows: never) => { await inner.addLinksBatch(rows); await inner.executeRaw("UPDATE links SET link_type = 'half_written'"); return 1; } : bound(inner, name) })));
           } : bound(target, key) });
         const { per_rule: [result] } = await runPageToLinkCore({ engine: run, config: {}, remote: false } as unknown as OperationContext, { rules: [rule], apply: true });
         expect(result!.converted).toBe(1);
         expect(result!.unresolved.map(page => `${page.slug} ${page.reason}`)).toEqual(['atoms/b-edited target_missing', 'atoms/c-retyped page_changed', 'atoms/d-dropped link_not_stored']);
         expect(await live()).toEqual(['default:atoms/b-edited', 'default:atoms/c-retyped', 'default:atoms/d-dropped', `default:${ACME}`, `default:${ALICE}`]);
-        expect(await links()).toEqual([]);
+        expect(await links()).toEqual([`default:${ALICE} partner_of default:${ACME}`]);
       });
     }, 60_000);
 

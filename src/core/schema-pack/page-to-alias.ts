@@ -14,7 +14,8 @@
 //   - canonical_missing: target page doesn't exist in the page's source
 //   - canonical_converted: this migration converts and deletes the target too
 //   - alias_taken: the alias already leads to a different page, or is one
-//   - note_not_stored: the same alias already holds a different note
+//   - note_not_stored: the same alias already holds a different note, or the
+//     page's note is not text
 //   - still_linked: a saved link of the page, or another name, depends on it
 //   - self_reference: alias === canonical
 //   - canonical_unreachable: resolver couldn't extract canonical from body
@@ -26,7 +27,7 @@ import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../operations.ts';
 import { loadActivePackBestEffort } from './best-effort.ts';
 import type { PackResolverSpec } from './manifest-v1.ts';
-import { firstBodyLink, pageRef, readConversionPages, readDependedOn, readLivePageTypes, replacePage, unreadable, type ConversionPage, type KeptPage, type ReadablePage, type SharedKeptReason } from './page-conversion.ts';
+import { firstBodyLink, noteExcerpt, pageRef, readConversionPages, readDependedOn, readLivePageTypes, replacePage, unreadable, type ConversionPage, type KeptPage, type ReadablePage, type SharedKeptReason } from './page-conversion.ts';
 
 export interface PageToAliasRule {
   from_type: string;
@@ -93,8 +94,7 @@ function resolveValue(
 ): string | undefined {
   if (spec === 'slug') return page.slug;
   if (spec === 'body_excerpt') {
-    const body = page.compiled_truth ?? '';
-    return body.slice(0, 240);
+    return noteExcerpt(page.compiled_truth);
   }
   if (spec === 'frontmatter') return undefined;
   if (spec === 'body_first_link') return firstBodyLink(page.compiled_truth);
@@ -105,6 +105,10 @@ function resolveValue(
   }
   return undefined;
 }
+
+/** The page has a note that `resolveValue` cannot turn into text: a list or number, or a rule that names no field. */
+const hasUnstorableNote = (spec: PackResolverSpec | undefined, page: ReadablePage) => spec === 'frontmatter'
+  || (typeof spec === 'object' && !['string', 'undefined'].includes(typeof (page.frontmatter[spec.frontmatter_field] ?? undefined)));
 
 /** Each alias in use or planned: `source:alias` to the slug it leads to and its note. */
 type Aliases = Map<string, { canonical: string; notes: string | null }>;
@@ -135,6 +139,7 @@ async function planAliases(engine: BrainEngine, rule: PageToAliasRule, pages: Co
     const canonical = resolveValue(rule.canonical_from, view);
     if (!alias || !canonical) keep(page, 'canonical_unreachable');
     else if (alias === canonical) keep(page, 'self_reference');
+    else if (hasUnstorableNote(rule.notes_from, view)) keep(page, 'note_not_stored');
     else planned.push({ page, alias, canonical, notes: (rule.notes_from && resolveValue(rule.notes_from, view)) || null });
   }
   const live = await readLivePageTypes(engine, planned.flatMap(({ page: { source_id }, alias, canonical }) => [{ source_id, slug: canonical }, { source_id, slug: alias }]), hold);

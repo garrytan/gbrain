@@ -8,6 +8,7 @@ import { MANAGED_LINK_SOURCES } from '../links-fence.ts';
 import { stripCodeBlocks } from '../markdown-code.ts';
 import { parseMarkdown } from '../markdown.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
+import { truncateUtf8 } from '../text-safe.ts';
 
 export interface ConversionPage {
   source_id: string;
@@ -27,6 +28,9 @@ export type SharedKeptReason = 'text_too_large' | 'parse_failed' | 'still_linked
 export type ReadablePage = ConversionPage & { compiled_truth: string; frontmatter: Record<string, unknown> };
 export const unreadable = (page: ConversionPage): 'text_too_large' | 'parse_failed' | null =>
   page.compiled_truth === null ? 'text_too_large' : page.frontmatter === null ? 'parse_failed' : null;
+
+/** The first ~240 characters of a page's text, as the note of its link or alias; never half a character, which the database would store as another one. */
+export const noteExcerpt = (text: string) => truncateUtf8(text, 240);
 
 export const pageRef = (page: { source_id: string; slug: string }) => `${page.source_id}:${page.slug}`;
 
@@ -60,10 +64,10 @@ function readFrontmatter(stored: Record<string, unknown> | string | null, body: 
   }
 }
 
-/** The slug of the first link in a page's text, `[[slug]]` or `[text](slug)`; code, comments, escaped brackets, images and web addresses are not links to a page. */
+/** The slug of the first link in a page's text, `[[slug]]` or `[text](slug)`; code, comments, escaped brackets, images and web addresses are not links to a page, nor is a `[[` without its `]]`. */
 export function firstBodyLink(body: string): string | undefined {
-  const text = stripCodeBlocks(body, { onHtmlComment: () => {} }).replace(/\\[\\[\]]/g, ' ').replace(/!\[\[[^\]]*\]\]|!\[[^\]]*\]\([^)]*\)/g, 'image');
-  for (const [, wiki, target] of text.matchAll(/\[\[([^\]|]+)|\[[^\]]+\]\(([^)]+)\)/g)) {
+  const text = stripCodeBlocks(body, { onHtmlComment: () => {} }).replace(/\\[\\[\]]/g, '\uFFFD').replace(/!\[\[[^\]]*\]\]|!\[[^\]]*\]\([^)]*\)/g, 'image');
+  for (const [, wiki, target] of text.matchAll(/\[\[([^[\]|\n]+)(?:\|(?:(?!\[\[)[^\n])*?)?\]\]|\[[^\]]+\]\(([^)]+)\)/g)) {
     if (wiki) return wiki.trim();
     if (target && !/^(?:[a-z][a-z0-9+.-]*:\/\/|mailto:)/i.test(target.trim())) return target.trim();
   }
@@ -98,6 +102,9 @@ export async function readDependedOn(engine: BrainEngine, pages: ReadonlyArray<{
   return new Set(rows.map(pageRef));
 }
 
+/** Undoes the transaction of a page that has to stay, so nothing written for its replacement is left behind. */
+class PageKept<Reason> { constructor(readonly reason: Reason) {} }
+
 /**
  * Replaces one page in one transaction. `store` judges the page again as it is now, writes the replacement and reads it
  * back; it returns why the page must stay, or null once the replacement is stored, and only then is the page deleted.
@@ -112,8 +119,11 @@ export async function replacePage<Reason extends string>(engine: BrainEngine, { 
     );
     if (!row) return 'page_changed';
     const reason = await store(tx, readPage(row));
-    if (reason) return reason;
+    if (reason) throw new PageKept(reason);
     if (!await tx.softDeletePage(slug, { sourceId: source_id })) throw new Error(`[unify-types] ${source_id}:${slug} was not deleted; its replacement was rolled back`);
     return null;
+  }).catch((error: unknown) => {
+    if (error instanceof PageKept) return error.reason as Reason;
+    throw error;
   });
 }

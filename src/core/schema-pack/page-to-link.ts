@@ -22,7 +22,7 @@ import { stripTakesFence } from '../takes-fence.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
 import { loadActivePackBestEffort } from './best-effort.ts';
 import type { PackResolverSpec } from './manifest-v1.ts';
-import { firstBodyLink, pageRef, readConversionPages, readDependedOn, readLivePageTypes, replacePage, unreadable, type ConversionPage, type KeptPage, type ReadablePage, type SharedKeptReason } from './page-conversion.ts';
+import { firstBodyLink, noteExcerpt, pageRef, readConversionPages, readDependedOn, readLivePageTypes, replacePage, unreadable, type ConversionPage, type KeptPage, type ReadablePage, type SharedKeptReason } from './page-conversion.ts';
 
 export interface PageToLinkRule {
   from_type: string;
@@ -148,7 +148,7 @@ async function planLinks(engine: BrainEngine, rule: PageToLinkRule, pages: Conve
     if (!from) keep(page, 'no_source');
     else if (!to) keep(page, 'no_target');
     else if (from === to) keep(page, 'cycle');
-    else planned.push({ page, from, to, note: rule.preserve_notes ? sanitizeForJsonb(stripTakesFence(stripFactsFence(view.compiled_truth)).slice(0, 240)) : '' });
+    else planned.push({ page, from, to, note: rule.preserve_notes ? sanitizeForJsonb(noteExcerpt(stripTakesFence(stripFactsFence(view.compiled_truth)))) : '' });
   }
   const live = await readLivePageTypes(engine, planned.flatMap(({ page: { source_id }, from, to }) => [{ source_id, slug: from }, { source_id, slug: to }]), hold);
   const dependedOn = await readDependedOn(engine, planned.map(({ page }) => page));

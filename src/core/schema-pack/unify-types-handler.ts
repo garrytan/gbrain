@@ -138,7 +138,7 @@ const KEPT_BECAUSE: Record<PageToLinkKeptReason | PageToAliasKeptReason, string>
   source_converted: 'the page its link starts from is itself of a type this upgrade replaces',
   target_converted: 'the page its link goes to is itself of a type this upgrade replaces',
   link_not_stored: 'its link was not stored',
-  note_not_stored: 'the same link or name already holds a different note',
+  note_not_stored: 'its note could not be kept on the link or name that replaces it',
   still_linked: 'a saved link of this page, or another name that leads to it, would be lost',
   canonical_unreachable: 'it does not say which page it redirects to',
   canonical_missing: 'the page it redirects to does not exist in its source',
