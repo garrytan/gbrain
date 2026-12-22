@@ -328,7 +328,6 @@ describeDb('parallel import and sync beside another PostgreSQL brain', () => {
   test('a direct connection that nothing proves is refused', () => asOwnComputer(async () => {
     const [named, other] = [await createDatabase(), await createDatabase()];
     const role = `gbrain_test_role_${randomUUID().replaceAll('-', '')}`;
-    const team = new PostgresEngine();
     const withRole = (url: string) => Object.assign(new URL(url), { username: role, password: 'example' }).toString();
     try {
       await admin.unsafe(`CREATE ROLE ${role} LOGIN BYPASSRLS PASSWORD 'example'`);
@@ -336,14 +335,16 @@ describeDb('parallel import and sync beside another PostgreSQL brain', () => {
         for (const what of ['SCHEMA public', 'ALL TABLES IN SCHEMA public', 'ALL SEQUENCES IN SCHEMA public']) await engine.executeRaw(`GRANT ALL ON ${what} TO ${role}`);
       }
       for (const what of ['current_database()', 'pg_control_system()']) await other.engine.executeRaw(`REVOKE EXECUTE ON FUNCTION ${what} FROM PUBLIC`);
-      await withEnv({ GBRAIN_DIRECT_DATABASE_URL: withRole(other.url) }, async () => {
+      for (const [query, derived] of [['', false], ['?application_name=CONNECT_TIMEOUT', false], ['', true]] as const) await withEnv({ GBRAIN_DIRECT_DATABASE_URL: withRole(other.url) + query }, async () => {
+        const team = new PostgresEngine();
         await team.connect({ database_url: withRole(named.url), poolSize: 2 });
+        if (derived) Object.assign(team.connectionManager!, { _isSupabase: true, _directUrlAutoDerived: true });
         const refusal = await team.transactionDirect(tx => tx.executeRaw("INSERT INTO config (key, value) VALUES ('example.direct', 'yes')")).then(() => null, (err: unknown) => err);
+        await team.disconnect();
         for (const { engine } of [named, other]) expect(await engine.getConfig('example.direct')).toBeNull();
         expect(refusal).toMatchObject({ code: 'direct_database_mismatch', message: expect.stringContaining('could not be shown to reach the same database') });
       });
     } finally {
-      await team.disconnect();
       for (const { engine } of [named, other]) {
         await engine.executeRaw(`DROP OWNED BY ${role}`).catch(() => {});
         await engine.disconnect();

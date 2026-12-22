@@ -45,7 +45,7 @@ import { logConnectionEvent } from './connection-audit.ts';
 import { directPoolProfile, type DirectPoolProfile } from './direct-pool-profile.ts';
 import { deriveDirectUrl, deriveSessionPoolerUrl, isSupabasePoolerUrl } from './supabase-pooler-url.ts';
 import { settingsConnectionOptions } from './embedded-engine.ts';
-import { MainPoolCrossCheckError, verifyPoolsReachSameDatabase } from './postgres-engine/direct-route-crosscheck.ts';
+import { MainPoolCrossCheckError, isDirectDatabaseMismatch, verifyPoolsReachSameDatabase } from './postgres-engine/direct-route-crosscheck.ts';
 import { addressOf } from './postgres-engine/remembered-address.ts';
 
 export { deriveDirectUrl, deriveSessionPoolerUrl, isSupabasePoolerUrl };
@@ -404,6 +404,8 @@ export class ConnectionManager {
       if (this._epoch !== epoch) throw err;
       // #13130: never blame the direct route (or trip _killSwitch) when the main read pool failed during cross-check.
       if (err instanceof MainPoolCrossCheckError) throw err.cause;
+      // #13418: a refused address is no outage, even when its text holds a network error's name.
+      if (isDirectDatabaseMismatch(err)) throw err;
       // #1641: the derived direct host (db.<ref>.supabase.co) is IPv6-only
       // without Supabase's IPv4 add-on. On IPv4-only networks the direct
       // pool can never connect — permanently fall back to the read pool
@@ -445,7 +447,7 @@ export class ConnectionManager {
               return p;
             }
           } catch (sessionErr) {
-            if (this._epoch !== epoch) throw sessionErr;
+            if (this._epoch !== epoch || isDirectDatabaseMismatch(sessionErr)) throw sessionErr;
             // Session pooler also failed → fall through to the #1641
             // read-pool kill-switch below (the original behavior).
           }
@@ -535,7 +537,7 @@ export class ConnectionManager {
         await verifyPoolsReachSameDatabase(this._readPool, pool, {
           mainTarget: redactPgUrl(this.opts.url),
           directTarget: redactPgUrl(this._directUrl),
-          requireServerProof: !this._directUrlAutoDerived, // a derived address belongs to the same project as the main one
+          requireServerProof: true,
         });
       }
       logConnectionEvent({

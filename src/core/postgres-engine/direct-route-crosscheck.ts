@@ -43,13 +43,17 @@ export function directDatabaseMismatchError(
 
 /** Same refusal, for a role that may not read the proof: the two addresses may well match, but nothing shows it. */
 function directDatabaseUnprovenError(mainTarget: string, directTarget: string): OperationError {
-  const cause = `GBRAIN_DIRECT_DATABASE_URL (${directTarget}) could not be shown to reach the same database as database_url (${mainTarget}), because the database role may not run the checks that show it`;
-  const remedy = 'Remove GBRAIN_DIRECT_DATABASE_URL from your shell environment, ~/.gbrain/env, and ~/.gbrain/.env, or let the role read pg_locks and run current_database() on both addresses; then restart gbrain serve and autopilot and run gbrain engine status --probe.';
+  const cause = `The direct database address (${directTarget}) could not be shown to reach the same database as database_url (${mainTarget}), because the database role may not run the checks that show it`;
+  const remedy = 'Set GBRAIN_DISABLE_DIRECT_POOL=1 to use only database_url, or correct GBRAIN_DIRECT_DATABASE_URL in your shell environment, ~/.gbrain/env, and ~/.gbrain/.env and let the role read pg_locks and run current_database() on both addresses; then restart gbrain serve and autopilot and run gbrain engine status --probe.';
   const err = directDatabaseMismatchError(mainTarget, directTarget);
   err.message = `${cause}. Nothing was written over the direct connection. ${remedy}`;
   err.suggestion = remedy;
   if (err.fix) Object.assign(err.fix, { why: `${cause}.`, user_message: `${cause}. ${remedy}` });
   return err;
+}
+
+export function isDirectDatabaseMismatch(err: unknown): boolean {
+  return (err as { code?: unknown } | null)?.code === 'direct_database_mismatch';
 }
 
 /** Marks errors raised by the main read pool during dual-pool cross-check so direct-host fallback does not blame the direct route. */
@@ -130,7 +134,7 @@ export async function verifyPoolsReachSameDatabase(
       throw directDatabaseMismatchError(labels.mainTarget, labels.directTarget, dbDetail);
     }
   } catch (err) {
-    if (err instanceof Error && (err as { code?: unknown }).code === 'direct_database_mismatch') throw err;
+    if (isDirectDatabaseMismatch(err)) throw err;
     if (err instanceof MainPoolCrossCheckError) throw err;
     if (!isPrivilegeDenied(err)) throw err;
     const readId = async (pool: Sql, isMain: boolean) => {
