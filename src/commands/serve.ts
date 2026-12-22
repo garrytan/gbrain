@@ -222,7 +222,8 @@ export interface ServeOptions {
   // 15s floor, garbage values warn and stay off.
   stallWatchdogMs?: number;
   // Test seam (#4409): live in-flight stdio RPC count consulted by the
-  // stdin-EOF drain. Defaults to mcp/server.ts's stdioRpcsInFlightCount.
+  // stdin-EOF drain and the --stdio-idle-timeout watch. Defaults to
+  // mcp/server.ts's stdioRpcsInFlightCount.
   pendingRpcs?: () => number;
   // Test seam (#4409): stdin-EOF drain bound in ms; 0 = immediate shutdown
   // (pre-#4409 behavior). Defaults to GBRAIN_SERVE_EOF_DRAIN_MS (30s when
@@ -288,9 +289,35 @@ export async function finishHttpServe(
   exitOnce(0);
 }
 
+const SERVE_DIRECT_ROUTE_CHECK_TIMEOUT_MS = 2500;
+
+/** #13130: verify an active Postgres direct route reaches the same database before starting resident consumers. */
+async function verifyServeDirectRoute(engine: BrainEngine, args: string[]): Promise<void> {
+  if (readOnlyServeSkipsResidentDuties(isReadOnlyServeArgs(args), engine.kind)) return;
+  const cm = (engine as unknown as {
+    connectionManager?: {
+      isDualPoolActive?: () => boolean;
+      verifyDirectRoute?: (opts?: { timeoutMs?: number }) => Promise<void>;
+    } | null;
+  }).connectionManager;
+  if (!cm?.isDualPoolActive?.() || !cm.verifyDirectRoute) return;
+  try {
+    await cm.verifyDirectRoute({ timeoutMs: SERVE_DIRECT_ROUTE_CHECK_TIMEOUT_MS });
+  } catch (err: unknown) {
+    if (err && typeof err === 'object' && (err as { code?: unknown }).code === 'direct_database_mismatch') {
+      throw err;
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error(`GBrain MCP server: direct-route startup check deferred (${msg}); continuing on database_url.`);
+  }
+}
+
 /** gbrain serve (stdio and --http) runs in a local scope, so its own AI calls use the process gateway (engine-scope.ts). */
 export function runServe(engine: BrainEngine, args: string[] = [], opts: ServeOptions = {}) {
-  return withLocalScope(() => serveBrain(engine, args, opts));
+  return withLocalScope(async () => {
+    await verifyServeDirectRoute(engine, args);
+    return serveBrain(engine, args, opts);
+  });
 }
 
 async function serveBrain(
@@ -997,7 +1024,7 @@ function installStdioLifecycle(
   armResidentTickers(engine, opts, deps, lean, isClosing, (h) => { if (!factsDrain) factsDrain = h; });
 
   if (!isClosing()) {
-    const idleWatch = installStdioIdleTimeoutWatch(args, deps, isClosing, beginShutdown);
+    const idleWatch = installStdioIdleTimeoutWatch(args, deps, isClosing, beginShutdown, opts.pendingRpcs ?? stdioRpcsInFlightCount);
     activateIdleActivityTracking = idleWatch.activate;
     idleTimer = idleWatch.clear;
   }
@@ -1036,20 +1063,37 @@ function installStdioLifecycle(
   };
 }
 
+/** How often an expired idle timer looks again while a request is still in flight. */
+const IDLE_BUSY_RECHECK_MS = 1_000;
+
 function installStdioIdleTimeoutWatch(
   args: string[],
   deps: Pick<StdioLifecycleDeps, 'stdin' | 'log'>,
   isShuttingDown: () => boolean,
   beginShutdown: (reason: string) => void,
+  pendingRpcs: () => number,
 ): { activate: () => void; clear: () => void } {
   const idleTimeoutSec = parseStdioIdleTimeout(args);
   if (idleTimeoutSec <= 0) return { activate: () => {}, clear: () => {} };
   let timer: ReturnType<typeof setTimeout> | null = null;
   let activityListenerAttached = false;
-  const armIdle = (): void => {
+  let waitedOnRequest = false;
+  const schedule = (ms: number): void => {
     if (timer) clearTimeout(timer);
-    timer = setTimeout(() => beginShutdown(`stdio-idle-timeout (${idleTimeoutSec}s)`), idleTimeoutSec * 1000);
+    timer = setTimeout(onExpiry, ms);
     timer.unref?.();
+  };
+  // #12693: a request still in flight is not idleness (a long tool call sends nothing on stdin). Look again until it
+  // has settled, then give the client the whole window from there, as the stdin-EOF drain (#4409) waits for requests.
+  const onExpiry = (): void => {
+    if (isShuttingDown()) return;
+    if (pendingRpcs() > 0) { waitedOnRequest = true; schedule(IDLE_BUSY_RECHECK_MS); return; }
+    if (waitedOnRequest) { waitedOnRequest = false; schedule(idleTimeoutSec * 1000); return; }
+    beginShutdown(`stdio-idle-timeout (${idleTimeoutSec}s)`);
+  };
+  const armIdle = (): void => {
+    waitedOnRequest = false;
+    schedule(idleTimeoutSec * 1000);
   };
   armIdle();
   deps.log(`GBrain MCP server: stdio idle timeout = ${idleTimeoutSec}s`);

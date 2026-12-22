@@ -46,7 +46,7 @@ const withMeta = (meta: Partial<GitHoldRecord['meta']>) => fenceHold({ meta: { .
 const manualHold = () => withMeta({ reason: 'takes_kind_unsupported', fence: { reason: 'takes_kind_unsupported', fence: 'takes', section: 'body', rows: [2], columns: ['kind'], line: 6 } });
 const tier3Hold = () => withMeta({ reason: 'short_row', fence: { reason: 'short_row', fence: 'facts', section: 'body', rows: [4], columns: [], line: 9 } });
 const frontmatterHold = (): GitHoldRecord => ({ ...fenceHold(), path: 'notes/broken.md', code: 'invalid_frontmatter',
-  message: 'Invalid YAML frontmatter: key "title" at line 2 continues on unquoted lines.', meta: { reason: 'needs_interpretation', key: 'title', line: 2, recovery_version: RECOVERY_VERSION } });
+  message: 'Invalid YAML frontmatter: key "title" at line 2 continues on unquoted lines.', meta: { reason: 'needs_interpretation', key: 'title', line: 2, recovery_version: RECOVERY_VERSION } }); // pregate-literal: RECOVERY_VERSION=2 line: 2 is the YAML line number; recovery_version uses RECOVERY_VERSION
 const repaired = (reason: string, next: string | null, extra: Record<string, unknown> = {}) =>
   ({ reason, tier: 'llm', at: '2026-10-05T00:00:00.000Z', next_attempt_after: next, ...extra }) as GitHoldRecord['meta']['fence_repair'];
 
