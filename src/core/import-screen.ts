@@ -415,8 +415,6 @@ export interface ImportScreenInput {
   normalize?: boolean;
   /** #5575: the source's page purge tombstones (content hash -> purged slug), prefetched by the caller. */
   purgedPages?: ReadonlyMap<string, string>;
-  /** #12572: the code page this Markdown content holds, which a purge may have recorded in either form. */
-  codePage?: Parameters<typeof contentHash>[0] | null;
   /** #5575: tier and origin of this write; under `write_gate.external_mode: reject` (from `sanity`) a gate reject refuses `write_gate_rejected`. */
   writeGate?: WriteGateInput;
   /** #6712 PR 2: the owner's trust allow rules that preparation applies (`applyTrustAllowRules`); a reject they cover is not refused. */
@@ -450,7 +448,7 @@ export function screenImportContent(input: ImportScreenInput): ImportScreenResul
   const hold = classifyImportHold(parsed, { expectedSlug: input.expectedSlug, slugExempt: input.slugExempt, slugConflictMessage: input.slugConflictMessage, createsPage: input.createsPage })
     ?? (input.holdNoncanonicalPrivate ? noncanonicalPrivateHold(input.content, parsed.frontmatter) ?? noncanonicalReadersHold(input.content, parsed.frontmatter) : null);
   if (hold) return { status: 'refused', refusal: hold };
-  const purgedAs = input.purgedPages?.size ? input.purgedPages.get(contentHash(parsed)) ?? (input.codePage ? input.purgedPages.get(contentHash(input.codePage)) : undefined) : undefined;
+  const purgedAs = input.purgedPages?.size ? input.purgedPages.get(contentHash(parsed)) : undefined;
   if (purgedAs !== undefined) return { status: 'refused', refusal: { code: 'purged_content',
     message: `${input.path} carries the content of page ${purgedAs}, which the owner purged; it was not imported.` } };
   let fences: FenceScreen | undefined;

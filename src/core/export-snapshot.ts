@@ -71,10 +71,7 @@ function exportHeader(snapshot: ExportSnapshot, escaped: boolean) {
 /** The exported Markdown of an inline page read by readExportPage, so its withdrawal overlay is applied. */
 export function inlineExportMarkdown(snapshot: ExportSnapshot, escaped = false): string {
   const { frontmatter, meta } = exportHeader(snapshot, escaped);
-  const markdown = serializeMarkdown(frontmatter, snapshot.page.compiled_truth, snapshot.page.timeline, meta);
-  // #12572: code that itself holds a timeline marker ends with an empty one, so the import (exportedCodePage) can tell it from code with a timeline.
-  return meta.type === 'code' && !snapshot.page.timeline && snapshot.page.compiled_truth.includes(EMPTY_TIMELINE_SENTINEL)
-    ? `${markdown.slice(0, -1)}${EMPTY_TIMELINE_SENTINEL}\n` : markdown;
+  return serializeMarkdown(frontmatter, snapshot.page.compiled_truth, snapshot.page.timeline, meta);
 }
 
 /** The `head` segmentedExportMarkdown starts a segmented page's file with. */

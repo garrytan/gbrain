@@ -13,7 +13,6 @@ import { parseMarkdown, parseMarkdownHead, serializePageToMarkdown } from '../ma
 import { applyInference } from '../frontmatter-inference.ts';
 import { getCompanyBrainProfile } from '../company-brain/profile.ts';
 import { hasMalformedPathSegment, isCodeFilePath, slugifyCodePath, slugifyPath } from '../sync.ts';
-import { exportedCodePage, importedCodePage } from '../exported-code-page.ts';
 import { OperationError, opError } from '../ops/contract.ts';
 import { contentRefusalError, importSizeLimit, screenImportContent, type ContentRefusal } from '../import-screen.ts';
 import { fenceWhere } from '../fence-repair/refusal.ts';
@@ -130,8 +129,6 @@ export function managedImportContent(sourcePath: string, bytes: Buffer, activePa
   if (isCodeFilePath(sourcePath)) return { slug: slugifyCodePath(sourcePath), content };
   if (!/\.mdx?$/i.test(sourcePath)) throw opError('invalid_params', 'Managed import supports Markdown, code and supported image files.',
     `${sourcePath} is not a Markdown (.md, .mdx), code or supported image file, so it was not imported. Convert it to Markdown or leave it out.`);
-  // Code is never read for fences or inferred frontmatter, in a code file or in the Markdown file an export wrote for one (#12572).
-  if (exportedCodePage(content, sourcePath)) return { slug: slugifyPath(sourcePath), content };
   const screen = screenImportContent({ content, path: sourcePath, byteLength: bytes.length, expectedSlug: slugifyPath(sourcePath), fences: 'coordinated', holdNoncanonicalPrivate: true,
     slugConflictMessage: (found, expected) => `Frontmatter slug "${found}" does not match path-derived slug "${expected}".` });
   if (screen.status === 'refused') throw managedImportRefusal(screen.refusal, sourcePath);
@@ -270,9 +267,8 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
   assertImportBaseSnapshot(row, p, snapshot);
   let prepared: (Omit<PreparedContentImport, 'parsedPage'> & { parsedPage?: PreparedContentImport['parsedPage'] }) | undefined;
   const prepare = async (value: NonNullable<typeof prepared>) => { prepared = value; return value.result; };
+  const code = isCodeFilePath(p.sourcePath);
   const image = isImageFilePath(p.sourcePath);
-  const codePage = image ? null : await importedCodePage(engine, row.source_id, content, p.sourcePath);
-  const code = codePage !== null || isCodeFilePath(p.sourcePath);
   const dbOnly = !code && !image && isSourceDbOnlySlug(root, row.slug, 'not_db_only');
   const imageBytes = image ? Buffer.from(content, 'base64') : undefined;
   const externalOriginUri = realpathOrResolve(p.inputPath) !== realpathOrResolve(path)
@@ -281,10 +277,10 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
     : undefined;
   const result = image
     ? await importImageFile(engine, p.inputPath, p.sourcePath, tagImportOriginUri({ ...source, noEmbed: p.noEmbed, bytes: imageBytes, prepare }, externalOriginUri))
-    : code && !codePage
+    : code
     ? await importCodeFile(engine, p.sourcePath, content, tagImportOriginUri({ ...source, noEmbed: true, prepare }, externalOriginUri))
-    : await importFromContent(engine, row.slug, content, { ...source, noEmbed: true, remote: false, preserveGateMarkers: true, preserveDbOnlyFences: dbOnly, prepare, fences: 'coordinated', ...(codePage ? { codePage } : { boundedChunkWrites: true, coordinated: true }), writeGate: await ownerGateInput(engine, row, parseMarkdown(content, row.slug).frontmatter, p.sourcePath),
-      existingSnapshot: snapshot, activePack: p.activePack, sourcePath: p.sourcePath, filename: basename(p.sourcePath, '.md'), allowEmptyOverwrite: true,
+    : await importFromContent(engine, row.slug, content, { ...source, noEmbed: true, remote: false, preserveGateMarkers: true, preserveDbOnlyFences: dbOnly, prepare, fences: 'coordinated', boundedChunkWrites: true, writeGate: await ownerGateInput(engine, row, parseMarkdown(content, row.slug).frontmatter, p.sourcePath),
+      coordinated: true, existingSnapshot: snapshot, activePack: p.activePack, sourcePath: p.sourcePath, filename: basename(p.sourcePath, '.md'), allowEmptyOverwrite: true,
       ...(externalOriginUri ? { source_uri: externalOriginUri } : {}),
       segmentedOwner: { kind: 'import', principalKind: row.principal_kind, principalId: row.principal_id, baseRevision: snapshot?.revision ?? null } });
   if (!prepared && result.refusal?.code === 'invalid_fence') throw managedImportRefusal(result.refusal, p.sourcePath);
