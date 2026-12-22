@@ -241,6 +241,10 @@ never touched.
 A failed read is retried. When the retries stop, `gbrain doctor` names the day and
 the command that reads it again, `gbrain jobs retry <id>`.
 
+A claim made on two days is stored once, filed under the first. Editing that day
+retires it even though the other day still says it; it comes back when the other day
+is next read again whole.
+
 Text the new read does not cover keeps no facts, and the sync output says so:
 
 - **Extraction is off** (`--no-extract` or `facts.extraction_enabled`), or more than
