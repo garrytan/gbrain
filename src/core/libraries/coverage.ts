@@ -97,6 +97,11 @@ export function buildBoundedFts5Query(rawQuery: string): QuerySignals {
   };
 }
 
+/** Index and query share these predicates, so the coverage checks stay on small partial indexes. */
+export const POOR_OCR_SQL = "ocr_status IN ('partial', 'missing_text_layer')";
+/** No calendar date: SQLite rolls 1906-02-31 over to March 3, so a real date is one that comes back unchanged. */
+export const UNDATED_SQL = '(doc_date IS NULL OR date(substr(doc_date, 1, 10)) IS NOT substr(doc_date, 1, 10))';
+
 export interface RelevanceCandidate {
   title: string;
   body: string;
@@ -185,8 +190,8 @@ export function classifyLibraryCoverage(input: {
   until?: string | null;
   matchedItems: readonly LibraryEvidenceItem[];
   inWindowIncompleteOcrDocs?: ReadonlyArray<{ doc_date: string | null; scan_ref: string | null; ocr_status: string }>;
-  /** Items in scope the search could not vouch for; when absent, every declared uncertain item counts. */
-  unverifiedInScope?: { uncertain_items: number; undated_documents: number };
+  /** Items in scope the search could not vouch for; without a count, every declared uncertain item counts. */
+  unverifiedInScope?: { uncertain_items?: number; undated_documents: number };
   explicitScope: boolean;
 }): LibraryCoverageNotice[] {
   const notices: LibraryCoverageNotice[] = [];

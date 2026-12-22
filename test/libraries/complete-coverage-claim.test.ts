@@ -3,6 +3,7 @@
  * dates covers the whole library, so every declared gap and every poorly scanned page counts against it.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { Database } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -164,7 +165,7 @@ describe('a zero-match search claims complete coverage only when it is true', ()
     const undated = await attachNewspapers('undated-pages', noDeclaredGaps, (row) => {
       row.ocr_status = 'complete';
       row.ocr_confidence = 0.99;
-      if (row.issue_date === '1906-04-22') row.issue_date = '0000-00-00';
+      if (row.issue_date === '1906-04-22') row.issue_date = '1906-02-31';
     });
     expect(await states('undated-pages', undated, APRIL_18)).toEqual([['unknown_inventory', true]]);
     expect(await states('undated-pages', undated)).toEqual([['searched_no_match', false]]);
@@ -178,6 +179,21 @@ describe('a zero-match search claims complete coverage only when it is true', ()
     });
     expect(await states(slug, home, APRIL_18)).toEqual([['unknown_inventory', true]]);
     expect(await states(slug, home, { since: '1906-04-22', until: '1906-04-22' })).toEqual([['searched_no_match', false]]);
+  });
+
+  test('an index with no coverage record falls back to every uncertain item the manifest declares', async () => {
+    const slug = 'no-coverage-record';
+    const home = await attachNewspapers(slug, (d) => {
+      noDeclaredGaps(d);
+      d.uncertain_items = [{ key: 'issues/1906-04-18.jsonl', reason: 'Column illegible.' }];
+    }, (row) => { row.ocr_status = 'complete'; row.ocr_confidence = 0.99; });
+    expect(await states(slug, home)).toEqual([['unknown_inventory', true]]);
+    const snapshots = [...new Bun.Glob('**/*').scanSync({ cwd: home, absolute: true, dot: true })].filter((f) => /snap_[^/]*$/.test(f) && !/-(wal|shm)$/.test(f));
+    expect(snapshots.length).toBe(1);
+    const db = new Database(snapshots[0]!);
+    db.run('DELETE FROM coverage_ledger');
+    db.close();
+    expect(await states(slug, home)).toEqual([['unknown_inventory', true]]);
   });
 
   test('a follow-up scoped to one publication ignores poor scans in another', async () => {

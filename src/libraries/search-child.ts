@@ -10,6 +10,8 @@ import { Database } from 'bun:sqlite';
 import {
   buildBoundedFts5Query,
   evaluateLibraryRelevance,
+  POOR_OCR_SQL,
+  UNDATED_SQL,
 } from '../core/libraries/coverage.ts';
 import type { LibraryCoverageDeclarations } from '../core/libraries/types.ts';
 
@@ -55,15 +57,12 @@ export interface RawFtsHitRow {
 export interface SearchChildResult {
   hits: RawFtsHitRow[];
   inWindowIncompleteOcr: Array<{ doc_date: string | null; scan_ref: string | null; ocr_status: string }>;
-  unverifiedInScope?: { uncertain_items: number; undated_documents: number };
+  unverifiedInScope?: { uncertain_items?: number; undated_documents: number };
   declarationsJson: string | null;
 }
 
 /** Sorts after any time of day, so an `until` date includes timestamps on that day. */
 const endOfDay = (until: string): string => `${until.slice(0, 10)}~`;
-
-const UNDATED_SQL = `(doc_date IS NULL OR doc_date NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
-  OR date(substr(doc_date, 1, 10)) IS NULL)`;
 
 export function executeSnapshotFtsQuerySync(req: SearchChildReq): SearchChildResult {
   const db = new Database(req.snapshotDbPath, { readonly: true });
@@ -133,16 +132,17 @@ export function executeSnapshotFtsQuerySync(req: SearchChildReq): SearchChildRes
       const scopeParams: string[] = [];
       if (req.since) { windowSql.push('doc_date >= ?'); scopeParams.push(req.since.slice(0, 10)); }
       if (req.until) { windowSql.push('doc_date <= ?'); scopeParams.push(endOfDay(req.until)); }
-      let scopeSql = `(${UNDATED_SQL} OR (${windowSql.join(' AND ')}))`;
+      let scopeSql = windowSql.join(' AND ');
+      if (dated && zeroMatch) scopeSql = `(${UNDATED_SQL} OR (${scopeSql}))`;
       if (req.publicationKey) { scopeSql += ' AND publication_key = ?'; scopeParams.push(req.publicationKey); }
       inWindowIncompleteOcr = db.query(
         `SELECT doc_date, scan_ref, ocr_status FROM documents
-          WHERE ocr_status IN ('partial', 'missing_text_layer') AND ${scopeSql} LIMIT 20`,
+          WHERE ${POOR_OCR_SQL} AND ${scopeSql} LIMIT 20`,
       ).all(...scopeParams) as typeof inWindowIncompleteOcr;
 
       if (zeroMatch) {
-        const declared = covRow ? (JSON.parse(covRow.declarations_json) as LibraryCoverageDeclarations).uncertain_items ?? [] : [];
-        const keys = [...new Set(declared.map((u) => u.key))];
+        const declared = covRow && (JSON.parse(covRow.declarations_json) as LibraryCoverageDeclarations).uncertain_items;
+        const keys = [...new Set((declared ?? []).map((u) => u.key))];
         const placed = keys.length === 0 ? [] : db.query(
           `SELECT object_key, MAX(CASE WHEN ${scopeSql} THEN 1 ELSE 0 END) AS in_scope
              FROM documents WHERE object_key IN (SELECT value FROM json_each(?)) GROUP BY object_key`,
@@ -151,7 +151,7 @@ export function executeSnapshotFtsQuerySync(req: SearchChildReq): SearchChildRes
           `SELECT COUNT(*) AS n FROM documents WHERE ${UNDATED_SQL}${req.publicationKey ? ' AND publication_key = ?' : ''}`,
         ).get(...(req.publicationKey ? [req.publicationKey] : [])) as { n: number }).n;
         unverifiedInScope = {
-          uncertain_items: keys.length - placed.filter((p) => !p.in_scope).length,
+          ...(covRow ? { uncertain_items: keys.length - placed.filter((p) => !p.in_scope).length } : {}),
           undated_documents: undated,
         };
       }

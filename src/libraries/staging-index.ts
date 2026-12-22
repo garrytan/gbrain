@@ -11,6 +11,7 @@
 import { Database } from 'bun:sqlite';
 import { existsSync, renameSync, unlinkSync } from 'node:fs';
 import { buildCitationId } from '../core/libraries/citation-id.ts';
+import { POOR_OCR_SQL, UNDATED_SQL } from '../core/libraries/coverage.ts';
 import type {
   LibraryCoverageDeclarations,
   LibraryDocumentInput,
@@ -119,6 +120,8 @@ export function openStagingSnapshotDb(dbPath: string): Database {
     UNIQUE (object_key, doc_canonical_key)
   );`);
   db.run('CREATE INDEX IF NOT EXISTS idx_docs_date ON documents (doc_date);');
+  db.run(`CREATE INDEX IF NOT EXISTS idx_docs_poor_ocr ON documents (doc_date) WHERE ${POOR_OCR_SQL};`);
+  db.run(`CREATE INDEX IF NOT EXISTS idx_docs_undated ON documents (publication_key, doc_date) WHERE ${UNDATED_SQL};`);
   db.run('CREATE INDEX IF NOT EXISTS idx_docs_pub_rev ON documents (publication_key, revision_id);');
   db.run('CREATE INDEX IF NOT EXISTS idx_docs_obj_frag ON documents (object_key, fragment_seq);');
 
