@@ -8,9 +8,17 @@
  */
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
+import { queuePageProjectionJob } from '../engine-sql/projection-rebuild.ts';
 import { JobEffectCheckpoint } from '../work-lease/effect-checkpoint.ts';
 import { MonotonicLease } from '../work-lease/monotonic-lease.ts';
+import type { WorkLeaseSqlExec } from '../work-lease/types.ts';
 import { buildRevisionReceipt } from './sql-adapter.ts';
+
+export type ReplayEffectExecutor = (action: ReplayEffectAction, tx: WorkLeaseSqlExec) => Promise<void>;
+
+function pathToSlug(p: string): string {
+  return p.replace(/\\/g, '/').replace(/^\/+/, '').trim().replace(/\.md$/i, '');
+}
 import {
   REVISION_RECEIPT_CONTRACT_REVISION,
   REVISION_RECEIPT_SCHEMA_VERSION,
@@ -104,6 +112,7 @@ export function planReplayActions(
 export async function replayRevisionEffects(
   engine: BrainEngine,
   req: ReplayRevisionEffectsRequest,
+  opts: { executor?: ReplayEffectExecutor } = {},
 ): Promise<ReplayRevisionEffectsResult> {
   const dryRun = req.dry_run !== false;
   const receipt = await buildRevisionReceipt(engine, req);
@@ -171,17 +180,44 @@ export async function replayRevisionEffects(
 
   let executedCount = 0;
   let skippedCount = 0;
+  let refusedAny = false;
   const results: ReplayEffectAction[] = [];
 
   try {
+    const pathEntryByPath = new Map(receipt.paths.map((p) => [p.path, p]));
     for (const action of planned) {
+      const targetEntry = action.path ? pathEntryByPath.get(action.path) : undefined;
+      const canQueueProjection =
+        action.effect === 'index' &&
+        action.path !== null &&
+        action.path.length > 0 &&
+        targetEntry !== undefined &&
+        targetEntry.page_id !== null &&
+        targetEntry.status !== 'deleted' &&
+        targetEntry.status !== 'held' &&
+        targetEntry.status !== 'skipped' &&
+        targetEntry.status !== 'absent';
+      if (!opts.executor && !canQueueProjection) {
+        refusedAny = true;
+        results.push({ ...action, status: 'refused' });
+        continue;
+      }
+
       const outcome = await ckpt.runIdempotentEffect({
         checkpointKey: ckptKey,
         effectKey: action.effect_key,
         lease: acq.handle,
-        run: async () => {
-          // Idempotent durable marker recorded atomically inside JobEffectCheckpoint tx;
-          // downstream sync/embed sweeps consume pending/replayable effects idempotently.
+        run: async (tx) => {
+          if (opts.executor) {
+            await opts.executor(action, tx);
+            return;
+          }
+          await queuePageProjectionJob(
+            tx.executeRaw.bind(tx),
+            receipt.source_id,
+            pathToSlug(action.path!),
+            'replay_revision_effects',
+          );
         },
       });
       if (outcome.alreadyCommitted) {
@@ -192,10 +228,12 @@ export async function replayRevisionEffects(
         results.push({ ...action, status: 'executed' });
       }
     }
-    await ckpt.markComplete(ckptKey, acq.handle, {
-      executed_count: executedCount,
-      skipped_already_applied_count: skippedCount,
-    });
+    if (!refusedAny) {
+      await ckpt.markComplete(ckptKey, acq.handle, {
+        executed_count: executedCount,
+        skipped_already_applied_count: skippedCount,
+      });
+    }
   } finally {
     await leaseMgr.release(acq.handle);
   }
@@ -208,8 +246,8 @@ export async function replayRevisionEffects(
     requested_revision: receipt.requested_revision,
     resolved_revision: receipt.resolved_revision,
     dry_run: false,
-    refused: false,
-    refusal_reason: null,
+    refused: refusedAny,
+    refusal_reason: refusedAny ? 'live_replay_executor_required' : null,
     receipt_verdict: receipt.verdict,
     planned_actions: results,
     executed_count: executedCount,

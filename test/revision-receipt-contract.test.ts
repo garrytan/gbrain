@@ -24,7 +24,7 @@ import {
   validateRevisionReceiptShape,
 } from '../src/core/receipts/verdict.ts';
 import { buildRevisionReceipt } from '../src/core/receipts/sql-adapter.ts';
-import { replayRevisionEffects } from '../src/core/receipts/replay-plan.ts';
+import { planReplayActions, replayRevisionEffects } from '../src/core/receipts/replay-plan.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 
@@ -657,7 +657,8 @@ describe('T-RC-2..5: live PGLite SQL adapter, deletion proof, unauthorized zero-
     expect(dry.executed_count).toBe(0);
     expect(dry.planned_actions.length).toBeGreaterThan(0);
 
-    // Live replay #1 schedules/records idempotent actions
+    // Live replay #1 without executor: durably enqueues index into page_projection_jobs,
+    // and refuses unbacked embed action without recording a fake checkpoint.
     const run1 = await replayRevisionEffects(engine, {
       source_id: 'default',
       revision: 'rev-live-100',
@@ -667,23 +668,67 @@ describe('T-RC-2..5: live PGLite SQL adapter, deletion proof, unauthorized zero-
       caller: { principals: ['owner:local'], role: 'owner', remote: false },
     });
     expect(run1.dry_run).toBe(false);
-    expect(run1.executed_count).toBeGreaterThan(0);
+    expect(run1.executed_count).toBe(1);
+    expect(run1.refused).toBe(true);
+    expect(run1.refusal_reason).toBe('live_replay_executor_required');
+    expect(run1.planned_actions.find((a) => a.effect === 'index')?.status).toBe('executed');
+    expect(run1.planned_actions.find((a) => a.effect === 'embed')?.status).toBe('refused');
 
-    // Live replay #2 for identical revision/paths is an idempotent no-op (zero duplicate actions)
-    const run2 = await replayRevisionEffects(engine, {
-      source_id: 'default',
-      revision: 'rev-live-100',
-      paths: ['companies/beta-example.md'],
-      embedding_enabled: true,
-      dry_run: false,
-      caller: { principals: ['owner:local'], role: 'owner', remote: false },
-    });
-    expect(run2.executed_count).toBe(0);
-    expect(run2.skipped_already_applied_count).toBe(run1.executed_count);
+    const projRows = await engine.executeRaw<{ slug: string; reason: string }>(
+      `SELECT slug, reason FROM page_projection_jobs WHERE slug = 'companies/beta-example'`,
+    );
+    expect(projRows).toHaveLength(1);
+    expect(projRows[0]!.reason).toBe('replay_revision_effects');
 
-    // Public operation wiring + empty optional arg normalization ("" and null treated as omitted)
+    // Live replay #2 with an explicit executor skips already-queued index and executes embed exactly once.
+    const executedByCallback: string[] = [];
+    const run2 = await replayRevisionEffects(
+      engine,
+      {
+        source_id: 'default',
+        revision: 'rev-live-100',
+        paths: ['companies/beta-example.md'],
+        embedding_enabled: true,
+        dry_run: false,
+        caller: { principals: ['owner:local'], role: 'owner', remote: false },
+      },
+      {
+        executor: async (action) => {
+          executedByCallback.push(`${action.effect}:${action.path}`);
+        },
+      },
+    );
+    expect(run2.refused).toBe(false);
+    expect(run2.skipped_already_applied_count).toBe(1);
+    expect(run2.executed_count).toBe(1);
+    expect(executedByCallback).toEqual(['embed:companies/beta-example.md']);
+
+    // Live replay #3 with executor is a full idempotent no-op.
+    const run3 = await replayRevisionEffects(
+      engine,
+      {
+        source_id: 'default',
+        revision: 'rev-live-100',
+        paths: ['companies/beta-example.md'],
+        embedding_enabled: true,
+        dry_run: false,
+        caller: { principals: ['owner:local'], role: 'owner', remote: false },
+      },
+      {
+        executor: async (action) => {
+          executedByCallback.push(`${action.effect}:${action.path}`);
+        },
+      },
+    );
+    expect(run3.executed_count).toBe(0);
+    expect(run3.skipped_already_applied_count).toBe(2);
+    expect(executedByCallback).toEqual(['embed:companies/beta-example.md']);
+
+    // Public operation wiring + canonical GBrainConfig.embedding_model + empty optional arg normalization
     const op = operationsByName.get_revision_receipt;
+    const replayOp = operationsByName.replay_revision_effects;
     expect(op).toBeDefined();
+    expect(replayOp).toBeDefined();
     const ctx: OperationContext = {
       engine,
       config: { engine: 'pglite' } as GBrainConfig,
@@ -705,5 +750,179 @@ describe('T-RC-2..5: live PGLite SQL adapter, deletion proof, unauthorized zero-
     }) as RevisionReceipt;
     expect(rEmpty.verdict).toBe(rOmitted.verdict);
     expect(rEmpty.paths).toEqual(rOmitted.paths);
+
+    // Canonical GBrainConfig embedding_model activates embedding enforcement (unless embedding_disabled=true).
+    const unembeddedBody = 'Gamma page indexed without vectors.';
+    const unembeddedSha = createHash('sha256').update(unembeddedBody).digest('hex');
+    const [gamma] = await engine.executeRaw<{ id: number }>(
+      `INSERT INTO pages (source_id, slug, source_path, type, title, compiled_truth, content_hash)
+       VALUES ('default', 'companies/gamma-example', 'companies/gamma-example.md', 'company', 'Gamma Example', $1, $2)
+       RETURNING id`,
+      [unembeddedBody, unembeddedSha],
+    );
+    await engine.executeRaw(`UPDATE pages SET text_projection_revision = knowledge_revision WHERE id = $1`, [gamma!.id]);
+    await engine.executeRaw(
+      `INSERT INTO content_chunks (page_id, chunk_index, chunk_text, model, search_vector)
+       VALUES ($1, 0, $2, 'text-embedding-3-large', to_tsvector('english', $2))`,
+      [gamma!.id, unembeddedBody],
+    );
+    const ctxWithEmbedModel: OperationContext = {
+      ...ctx,
+      config: { engine: 'pglite', embedding_model: 'openai:text-embedding-3-large' } as GBrainConfig,
+    };
+    const gammaEmbedRequired = await op!.handler(ctxWithEmbedModel, {
+      source_id: 'default',
+      revision: 'rev-live-100',
+      paths: ['companies/gamma-example.md'],
+    }) as RevisionReceipt;
+    expect(gammaEmbedRequired.verdict).toBe('incomplete');
+    expect(gammaEmbedRequired.paths[0]!.applied_evidence!.embed.state).toBe('pending');
+    const gammaReplayDry = await replayOp!.handler(ctxWithEmbedModel, {
+      source_id: 'default',
+      revision: 'rev-live-100',
+      paths: ['companies/gamma-example.md'],
+      dry_run: true,
+    }) as { planned_actions: Array<{ effect: string }> };
+    expect(gammaReplayDry.planned_actions.some((a) => a.effect === 'embed')).toBe(true);
+
+    const ctxEmbedDisabled: OperationContext = {
+      ...ctx,
+      config: { engine: 'pglite', embedding_model: 'openai:text-embedding-3-large', embedding_disabled: true } as GBrainConfig,
+    };
+    const gammaDisabled = await op!.handler(ctxEmbedDisabled, {
+      source_id: 'default',
+      revision: 'rev-live-100',
+      paths: ['companies/gamma-example.md'],
+    }) as RevisionReceipt;
+    expect(gammaDisabled.verdict).toBe('pass');
+    expect(gammaDisabled.paths[0]!.applied_evidence!.embed.state).toBe('not_applicable');
+  });
+
+  test('T-RC-6: unsealed projection (NULL text_projection_revision), pagination cursor, queued write_request, and pending facts-backstop never certify pass', async () => {
+    // 1. Unsealed text_projection_revision = NULL with stale chunks MUST NOT certify pass
+    const unsealedBody = 'Updated canonical body awaiting projection rebuild.';
+    const unsealedSha = createHash('sha256').update(unsealedBody).digest('hex');
+    const [unsealedPage] = await engine.executeRaw<{ id: number }>(
+      `INSERT INTO pages (source_id, slug, source_path, type, title, compiled_truth, content_hash)
+       VALUES ('default', 'companies/unsealed-example', 'companies/unsealed-example.md', 'company', 'Unsealed', $1, $2)
+       RETURNING id`,
+      [unsealedBody, unsealedSha],
+    );
+    await engine.executeRaw(`UPDATE pages SET text_projection_revision = NULL WHERE id = $1`, [unsealedPage!.id]);
+    await engine.executeRaw(
+      `INSERT INTO content_chunks (page_id, chunk_index, chunk_text, model, search_vector)
+       VALUES ($1, 0, 'Old chunk text from prior revision', 'text-embedding-3-large', to_tsvector('english', 'Old chunk text'))`,
+      [unsealedPage!.id],
+    );
+    const unsealedReceipt = await buildRevisionReceipt(engine, {
+      source_id: 'default',
+      revision: 'rev-live-100',
+      paths: ['companies/unsealed-example.md'],
+      embedding_enabled: false,
+      caller: { principals: ['owner:local'], role: 'owner', remote: false },
+    });
+    expect(unsealedReceipt.verdict).toBe('incomplete');
+    expect(unsealedReceipt.paths[0]!.applied_evidence!.index.state).toBe('stale');
+    expect(unsealedReceipt.paths[0]!.applied_evidence!.index.matched).toBe(false);
+    expect(unsealedReceipt.paths[0]!.applied_evidence!.index.applied_content_sha256).toBeNull();
+
+    // 2. Pagination with non-zero cursor (even on final healthy slice or past end) MUST stay non-exhaustive -> fail_closed
+    const tailSlice = await buildRevisionReceipt(engine, {
+      source_id: 'default',
+      revision: 'rev-live-100',
+      limit: 100,
+      cursor: '1',
+      embedding_enabled: false,
+      caller: { principals: ['owner:local'], role: 'owner', remote: false },
+    });
+    expect(tailSlice.path_set.truncated).toBe(true);
+    expect(tailSlice.path_set.exhaustive).toBe(false);
+    expect(tailSlice.path_set.completeness).toBe('sampled');
+    expect(tailSlice.path_set.omitted_count).toBeGreaterThan(0);
+    expect(tailSlice.verdict).toBe('fail_closed');
+
+    const pastEnd = await buildRevisionReceipt(engine, {
+      source_id: 'default',
+      revision: 'rev-live-100',
+      limit: 10,
+      cursor: '9999',
+      embedding_enabled: false,
+      caller: { principals: ['owner:local'], role: 'owner', remote: false },
+    });
+    expect(pastEnd.path_set.truncated).toBe(true);
+    expect(pastEnd.path_set.exhaustive).toBe(false);
+    expect(pastEnd.verdict).toBe('fail_closed');
+
+    // 3. Queued (uncommitted) persistence_request MUST NOT satisfy expected_write_request_id or pass
+    const queuedReqId = randomUUID();
+    const queuedRowId = randomUUID();
+    await engine.executeRaw(
+      `INSERT INTO persistence_requests (
+         id, principal_kind, principal_id, request_id, operation, source_id, source_incarnation,
+         slug, digest, authority, state, intent_bytes, terminal_reservation
+       ) VALUES ($1::uuid, 'local_cli', 'owner', $2::uuid, 'put_page', 'default', $3::uuid,
+                 'companies/acme-example', 'dig-queued', '{"version":1}'::jsonb, 'queued', 10, 0)`,
+      [queuedRowId, queuedReqId, sourceIncarnation],
+    );
+    const queuedReceipt = await buildRevisionReceipt(engine, {
+      source_id: 'default',
+      revision: 'rev-live-100',
+      paths: ['companies/acme-example.md'],
+      write_request_id: queuedReqId,
+      expected_write_request_id: queuedReqId,
+      embedding_enabled: false,
+      caller: { principals: ['owner:local'], role: 'owner', remote: false },
+    });
+    expect(queuedReceipt.write_request_id).toBeNull();
+    expect(queuedReceipt.effects.git.state).toBe('pending');
+    expect(queuedReceipt.verdict).toBe('fail_closed');
+
+    // 4. Committed request with queued/failed facts-backstop effect MUST block pass and plan facts_backstop replay
+    const factsReqId = randomUUID();
+    const factsRowId = randomUUID();
+    await engine.executeRaw(
+      `INSERT INTO persistence_requests (
+         id, principal_kind, principal_id, request_id, operation, source_id, source_incarnation,
+         slug, digest, authority, state, intent_bytes, terminal_reservation
+       ) VALUES ($1::uuid, 'local_cli', 'owner', $2::uuid, 'put_page', 'default', $3::uuid,
+                 'companies/acme-example', 'dig-facts', '{"version":1}'::jsonb, 'committed', 10, 0)`,
+      [factsRowId, factsReqId, sourceIncarnation],
+    );
+    await engine.executeRaw(
+      `UPDATE pages SET revision_write_request_id = $1::uuid WHERE source_id = 'default' AND slug = 'companies/acme-example'`,
+      [factsRowId],
+    );
+    await engine.executeRaw(
+      `INSERT INTO persistence_effects (request_id, kind, state, data, source_id, source_incarnation)
+       VALUES ($1::uuid, 'facts-backstop', 'queued', '{}'::jsonb, 'default', $2::uuid)`,
+      [factsRowId, sourceIncarnation],
+    );
+    const pendingFactsReceipt = await buildRevisionReceipt(engine, {
+      source_id: 'default',
+      revision: 'rev-live-100',
+      paths: ['companies/acme-example.md'],
+      write_request_id: factsReqId,
+      expected_write_request_id: factsReqId,
+      embedding_enabled: false,
+      caller: { principals: ['owner:local'], role: 'owner', remote: false },
+    });
+    expect(pendingFactsReceipt.write_request_id).toBe(factsReqId);
+    expect(pendingFactsReceipt.effects.facts_backstop.state).toBe('pending');
+    expect(pendingFactsReceipt.verdict).toBe('incomplete');
+    expect(planReplayActions(pendingFactsReceipt).some((a) => a.effect === 'facts_backstop')).toBe(true);
+
+    // Clean up pending facts effect so later assertions remain isolated
+    await engine.executeRaw(`UPDATE persistence_effects SET state = 'committed' WHERE request_id = $1::uuid`, [factsRowId]);
+    const settledFactsReceipt = await buildRevisionReceipt(engine, {
+      source_id: 'default',
+      revision: 'rev-live-100',
+      paths: ['companies/acme-example.md'],
+      write_request_id: factsReqId,
+      expected_write_request_id: factsReqId,
+      embedding_enabled: false,
+      caller: { principals: ['owner:local'], role: 'owner', remote: false },
+    });
+    expect(settledFactsReceipt.effects.facts_backstop.state).toBe('complete');
+    expect(settledFactsReceipt.verdict).toBe('pass');
   });
 });

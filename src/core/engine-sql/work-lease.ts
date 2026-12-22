@@ -81,7 +81,7 @@ export async function acquireMonotonicLeaseTxSql(
     ttl_expires_at: string | null;
     is_active: boolean;
   }>(
-    `SELECT holder_host, ttl_expires_at::text AS ttl_expires_at, (ttl_expires_at > now()) AS is_active
+    `SELECT holder_host, ttl_expires_at::text AS ttl_expires_at, (ttl_expires_at > clock_timestamp()) AS is_active
      FROM gbrain_cycle_locks
      WHERE id = $1
      FOR UPDATE`,
@@ -101,10 +101,10 @@ export async function acquireMonotonicLeaseTxSql(
   const nextEpoch = prevEpoch + 1n;
   const [lockRow] = await tx.executeRaw<{ acquired_at: string; ttl_expires_at: string }>(
     `INSERT INTO gbrain_cycle_locks (id, holder_pid, holder_host, acquired_at, ttl_expires_at, last_refreshed_at, acquisition_token)
-     VALUES ($1, $2, $3, now(), now() + ($4::double precision * interval '1 millisecond'), now(), $5::uuid)
+     VALUES ($1, $2, $3, clock_timestamp(), clock_timestamp() + ($4::double precision * interval '1 millisecond'), clock_timestamp(), $5::uuid)
      ON CONFLICT (id) DO UPDATE
        SET id = EXCLUDED.id,
-           acquisition_token = EXCLUDED.acquisition_token,
+           acquisition_token = $5::uuid,
            holder_pid = EXCLUDED.holder_pid,
            holder_host = EXCLUDED.holder_host,
            acquired_at = EXCLUDED.acquired_at,
@@ -155,9 +155,9 @@ export async function renewMonotonicLeaseTxSql(
   }
   const rows = await tx.executeRaw<{ ttl_expires_at: string }>(
     `UPDATE gbrain_cycle_locks
-     SET ttl_expires_at = now() + ($3::double precision * interval '1 millisecond'),
-         last_refreshed_at = now()
-     WHERE id = $1 AND acquisition_token = $2::uuid AND ttl_expires_at > now()
+     SET ttl_expires_at = clock_timestamp() + ($3::double precision * interval '1 millisecond'),
+         last_refreshed_at = clock_timestamp()
+     WHERE id = $1 AND acquisition_token = $2::uuid AND ttl_expires_at > clock_timestamp()
      RETURNING ttl_expires_at::text AS ttl_expires_at`,
     [handle.leaseKey, handle.acquisitionToken, safeTtlMs],
   );
@@ -181,8 +181,8 @@ export async function assertLeaseFencedTxSql(
   }
   const lockRows = await tx.executeRaw<{ ok: number }>(
     `SELECT 1 AS ok FROM gbrain_cycle_locks
-     WHERE id = $1 AND acquisition_token = $2::uuid AND ttl_expires_at > now()
-     FOR SHARE`,
+     WHERE id = $1 AND acquisition_token = $2::uuid AND ttl_expires_at > clock_timestamp()
+     FOR KEY SHARE`,
     [handle.leaseKey, handle.acquisitionToken],
   );
   if (lockRows.length === 0) {

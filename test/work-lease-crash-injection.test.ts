@@ -87,6 +87,22 @@ describe('T-WL-1..5: MonotonicLease, JobEffectCheckpoint, and MinionQueue fencin
     if (!c.acquired) throw new Error('expected acquire c');
     expect(c.handle.epoch).toBe(3n);
     await leaseMgr.release(c.handle);
+
+    // Mid-transaction lease expiry: clock_timestamp() advances past TTL inside an open tx,
+    // so post-body fence check MUST throw LeaseFencedError and roll back the in-tx write.
+    const shortAcq = await leaseMgr.acquire('lease:mid-tx-expiry', 'holder-short', 120);
+    expect(shortAcq.acquired).toBe(true);
+    if (!shortAcq.acquired) throw new Error('expected short lease acquire');
+    await expect(
+      leaseMgr.withFencedTransaction(shortAcq.handle, async (tx) => {
+        await tx.executeRaw(
+          `INSERT INTO config (key, value) VALUES ('mid_tx_expired_write', '"bad"'::jsonb) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+        );
+        await tx.executeRaw(`SELECT pg_sleep(0.25)`);
+      }),
+    ).rejects.toBeInstanceOf(LeaseFencedError);
+    const leakedMidTx = await engine.executeRaw(`SELECT key FROM config WHERE key = 'mid_tx_expired_write'`);
+    expect(leakedMidTx).toEqual([]);
   });
 
   test('T-WL-2: JobEffectCheckpoint recovers from injected mid-batch crash with zero duplicate side effects', async () => {

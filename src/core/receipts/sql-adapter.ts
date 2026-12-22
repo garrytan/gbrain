@@ -16,6 +16,7 @@ import {
   readPagePurgesBySlugsSql,
   readSourceHoldsSql,
   readSourcePagesForReceiptSql,
+  readSourcePendingOrFailedEffectsSql,
   readSourceReceiptMetaSql,
   readWriteRequestAndEffectsSql,
   type ChunkEvidenceRow,
@@ -23,6 +24,7 @@ import {
   type PageReceiptRow,
   type PersistenceEffectRow,
   type SourceReceiptRow,
+  type WriteRequestReceiptRow,
 } from '../engine-sql/revision-receipt.ts';
 import {
   REVISION_RECEIPT_CONTRACT_REVISION,
@@ -100,10 +102,10 @@ function isCallerPrivilegedOperator(req: RevisionReceiptRequest): boolean {
   return (req.caller.role === 'owner' || req.caller.role === 'service') && isCallerSourceAuthorized(req);
 }
 
-function parseCursorOffset(cursor: string | null | undefined): number {
-  if (!cursor) return 0;
-  const m = /^offset:(\d+)$/.exec(cursor.trim());
-  return m ? Number(m[1]) : 0;
+function parseCursorOffset(cursor: string | null | undefined): { offset: number; invalid: boolean } {
+  if (!cursor || cursor.trim().length === 0) return { offset: 0, invalid: false };
+  const m = /^(?:offset:)?(\d+)$/.exec(cursor.trim());
+  return m ? { offset: Number(m[1]), invalid: false } : { offset: 0, invalid: true };
 }
 
 function finalizeReceipt(base: Omit<RevisionReceipt, 'verdict' | 'verified_complete'>): RevisionReceipt {
@@ -204,7 +206,7 @@ function evaluateLivePathEntry(args: {
   const expectedSha = readContentSha256(live);
   const revSuffix = live.knowledge_revision.slice(0, 12);
   const projMatches =
-    live.text_projection_revision === null || live.text_projection_revision === live.knowledge_revision;
+    live.text_projection_revision !== null && live.text_projection_revision === live.knowledge_revision;
 
   let indexState: PathAppliedEvidence['index'];
   if (!chunks || chunks.total_chunks === 0) {
@@ -387,6 +389,40 @@ async function evaluateDeletedPathEntry(
   };
 }
 
+function mapPersistenceEffectState(raw: string): EffectState['state'] {
+  if (raw === 'committed' || raw === 'settled' || raw === 'retired') return 'complete';
+  if (raw === 'failed' || raw === 'parked') return 'failed';
+  if (raw === 'running') return 'running';
+  if (raw === 'queued' || raw === 'deferred' || raw === 'pending') return 'pending';
+  return 'unknown';
+}
+
+function mapWriteRequestStateToEffect(raw: string): EffectState['state'] {
+  if (raw === 'committed') return 'complete';
+  if (raw === 'failed' || raw === 'conflict' || raw === 'cancelled') return 'failed';
+  if (raw === 'running' || raw === 'recovering') return 'running';
+  if (raw === 'queued' || raw === 'deferred') return 'pending';
+  return 'unknown';
+}
+
+function pickWorstEffectRow(
+  rows: PersistenceEffectRow[],
+  kinds: readonly string[],
+): PersistenceEffectRow | undefined {
+  const matching = rows.filter((r) => kinds.includes(r.kind));
+  if (matching.length === 0) return undefined;
+  const rank = (s: EffectState['state']): number =>
+    s === 'failed' ? 4 : s === 'unknown' ? 3 : s === 'running' ? 2 : s === 'pending' ? 1 : 0;
+  let best = matching[0]!;
+  for (let i = 1; i < matching.length; i++) {
+    const candidate = matching[i]!;
+    if (rank(mapPersistenceEffectState(candidate.state)) > rank(mapPersistenceEffectState(best.state))) {
+      best = candidate;
+    }
+  }
+  return best;
+}
+
 function buildReceiptEffects(args: {
   sourceMeta: SourceReceiptRow;
   resolvedRevision: string;
@@ -394,25 +430,48 @@ function buildReceiptEffects(args: {
   embedEnabled: boolean;
   hasLoops: boolean;
   counters: LiveEvalCounters;
+  wreqRequest: WriteRequestReceiptRow | null;
   wreqEffects: PersistenceEffectRow[];
+  sourcePendingEffects: PersistenceEffectRow[];
 }): RevisionReceiptEffects {
-  const { sourceMeta, resolvedRevision, nowIso, counters } = args;
+  const { sourceMeta, resolvedRevision, nowIso, counters, wreqRequest } = args;
+  const allEffects = [...args.wreqEffects, ...args.sourcePendingEffects];
   const gitCommit = sourceMeta.last_commit ?? null;
-  const gitRow = args.wreqEffects.find((e) => e.kind === 'git');
+  const uncommittedReq = wreqRequest !== null && wreqRequest.state !== 'committed';
+
+  const gitRow = pickWorstEffectRow(allEffects, ['git']);
   const git: EffectState = gitRow
     ? {
-        state: gitRow.state === 'committed' ? 'complete' : gitRow.state === 'failed' ? 'failed' : 'pending',
-        applied_version: gitCommit ?? gitRow.revision,
+        state: mapPersistenceEffectState(gitRow.state),
+        applied_version: mapPersistenceEffectState(gitRow.state) === 'complete' ? (gitCommit ?? gitRow.revision) : null,
         covered_revision: resolvedRevision,
         updated_at: new Date(gitRow.updated_at).toISOString(),
-        error_code: null,
+        error_code: gitRow.error_code ?? null,
       }
-    : defaultEffect(
-        'complete',
-        resolvedRevision,
-        gitCommit ? `git-${gitCommit}` : null,
-        sourceMeta.last_sync_at ? new Date(sourceMeta.last_sync_at).toISOString() : nowIso,
-      );
+    : uncommittedReq
+      ? {
+          state: mapWriteRequestStateToEffect(wreqRequest.state),
+          applied_version: null,
+          covered_revision: resolvedRevision,
+          updated_at: new Date(wreqRequest.updated_at).toISOString(),
+          error_code: wreqRequest.error_code ?? `write_request_${wreqRequest.state}`,
+        }
+      : defaultEffect(
+          'complete',
+          resolvedRevision,
+          gitCommit ? `git-${gitCommit}` : null,
+          sourceMeta.last_sync_at ? new Date(sourceMeta.last_sync_at).toISOString() : nowIso,
+        );
+
+  const worktree: EffectState = uncommittedReq
+    ? {
+        state: mapWriteRequestStateToEffect(wreqRequest.state),
+        applied_version: null,
+        covered_revision: resolvedRevision,
+        updated_at: new Date(wreqRequest.updated_at).toISOString(),
+        error_code: wreqRequest.error_code ?? `write_request_${wreqRequest.state}`,
+      }
+    : defaultEffect('complete', resolvedRevision, `wt-${resolvedRevision}`, nowIso);
 
   const index = defaultEffect(
     counters.anyIndexPending ? 'pending' : 'complete',
@@ -421,23 +480,55 @@ function buildReceiptEffects(args: {
     nowIso,
   );
 
-  const embed = !args.embedEnabled || !counters.anyEmbedApplicable
-    ? defaultEffect('not_applicable', resolvedRevision, null, nowIso)
-    : counters.anyEmbedPending
-      ? defaultEffect('pending', resolvedRevision, null, nowIso)
-      : defaultEffect(
-          counters.anyEmbedComplete ? 'complete' : 'not_applicable',
-          resolvedRevision,
-          counters.anyEmbedComplete ? `emb-${resolvedRevision}` : null,
-          nowIso,
-        );
+  const embedRow = pickWorstEffectRow(allEffects, ['embedding', 'embed']);
+  const embed: EffectState =
+    embedRow && mapPersistenceEffectState(embedRow.state) !== 'complete'
+      ? {
+          state: mapPersistenceEffectState(embedRow.state),
+          applied_version: null,
+          covered_revision: resolvedRevision,
+          updated_at: new Date(embedRow.updated_at).toISOString(),
+          error_code: embedRow.error_code ?? null,
+        }
+      : !args.embedEnabled || !counters.anyEmbedApplicable
+        ? defaultEffect('not_applicable', resolvedRevision, null, nowIso)
+        : counters.anyEmbedPending
+          ? defaultEffect('pending', resolvedRevision, null, nowIso)
+          : defaultEffect(
+              counters.anyEmbedComplete ? 'complete' : 'not_applicable',
+              resolvedRevision,
+              counters.anyEmbedComplete ? `emb-${resolvedRevision}` : null,
+              nowIso,
+            );
+
+  const factsRow = pickWorstEffectRow(allEffects, ['facts-backstop', 'facts_backstop']);
+  const factsBackstop: EffectState = factsRow
+    ? (() => {
+        const mapped = mapPersistenceEffectState(factsRow.state);
+        return {
+          state: mapped,
+          applied_version: mapped === 'complete' ? (factsRow.revision ?? `facts-${resolvedRevision}`) : null,
+          covered_revision: resolvedRevision,
+          updated_at: new Date(factsRow.updated_at).toISOString(),
+          error_code: factsRow.error_code ?? null,
+        };
+      })()
+    : uncommittedReq
+      ? {
+          state: mapWriteRequestStateToEffect(wreqRequest.state),
+          applied_version: null,
+          covered_revision: resolvedRevision,
+          updated_at: new Date(wreqRequest.updated_at).toISOString(),
+          error_code: wreqRequest.error_code ?? `write_request_${wreqRequest.state}`,
+        }
+      : defaultEffect('complete', resolvedRevision, `facts-${resolvedRevision}`, nowIso);
 
   return {
     git,
-    worktree: defaultEffect('complete', resolvedRevision, `wt-${resolvedRevision}`, nowIso),
+    worktree,
     index,
     embed,
-    facts_backstop: defaultEffect('complete', resolvedRevision, `facts-${resolvedRevision}`, nowIso),
+    facts_backstop: factsBackstop,
     loops: defaultEffect(
       args.hasLoops ? 'complete' : 'not_applicable',
       resolvedRevision,
@@ -527,13 +618,15 @@ export async function buildRevisionReceipt(
   const headRevision = sourceMeta.last_commit ?? `gen-${sourceMeta.incarnation.slice(0, 8)}`;
   const resolvedRevision = requestedRevision === 'HEAD' ? headRevision : requestedRevision;
   const revisionMatchesHead = headRevision === resolvedRevision;
-  const offset = parseCursorOffset(req.cursor);
+  const { offset, invalid: invalidCursor } = parseCursorOffset(req.cursor);
 
-  const [genClock, holdsRaw, hasLoops, wreqLookup, pagesQuery] = await Promise.all([
+  const requestedSlugs = requestedPaths.length > 0 ? requestedPaths.map(pathToSlug) : null;
+  const [genClock, holdsRaw, hasLoops, wreqLookup, sourcePendingEffects, pagesQuery] = await Promise.all([
     readGenerationClockSql(engine, req.source_id),
     readSourceHoldsSql(engine, req.source_id, sourceMeta.incarnation),
     hasSourceOpenLoopsSql(engine, req.source_id),
     readWriteRequestAndEffectsSql(engine, req.source_id, req.write_request_id ?? req.expected_write_request_id ?? null),
+    readSourcePendingOrFailedEffectsSql(engine, req.source_id, sourceMeta.incarnation, requestedSlugs),
     readSourcePagesForReceiptSql(engine, req.source_id, {
       paths: requestedPaths.length > 0 ? requestedPaths : undefined,
       includeDeleted: true,
@@ -672,8 +765,24 @@ export async function buildRevisionReceipt(
   }
 
   let resolvedWriteRequestId: string | null = null;
-  if (wreqLookup.request) {
-    resolvedWriteRequestId = wreqLookup.request.request_id;
+  const reqRow = wreqLookup.request;
+  if (reqRow) {
+    const incarnationOk = reqRow.source_incarnation === sourceMeta.incarnation;
+    const slugInScope = requestedPaths.length === 0 || requestedPaths.some((p) => pathToSlug(p) === reqRow.slug);
+    const liveMatch = liveByKey.get(reqRow.slug);
+    const deletedMatch = deletedByKey.get(reqRow.slug);
+    const purgeMatch = purgeMap.get(reqRow.slug);
+    const matchesRowBinding =
+      (liveMatch !== undefined &&
+        (liveMatch.revision_write_request_id === reqRow.id || liveMatch.revision_write_request_id === reqRow.request_id)) ||
+      (deletedMatch !== undefined &&
+        (deletedMatch.revision_write_request_id === reqRow.id || deletedMatch.revision_write_request_id === reqRow.request_id)) ||
+      (purgeMatch !== undefined &&
+        (purgeMatch.request_id === reqRow.id || purgeMatch.request_id === reqRow.request_id));
+    if (reqRow.state === 'committed' && incarnationOk && slugInScope && matchesRowBinding) {
+      const requestedId = req.write_request_id ?? req.expected_write_request_id;
+      resolvedWriteRequestId = requestedId === reqRow.id ? reqRow.id : reqRow.request_id;
+    }
   } else if (req.write_request_id && req.write_request_id.trim().length > 0) {
     const bound = pageRows.find((r) => r.revision_write_request_id === req.write_request_id);
     if (bound) resolvedWriteRequestId = bound.revision_write_request_id;
@@ -686,11 +795,17 @@ export async function buildRevisionReceipt(
     embedEnabled,
     hasLoops,
     counters,
+    wreqRequest: reqRow,
     wreqEffects: wreqLookup.effects,
+    sourcePendingEffects,
   });
 
-  const truncated = requestedPaths.length === 0 && typeof req.limit === 'number' && offset + pathEntries.length < totalMatching;
-  const omittedCount = truncated ? Math.max(0, totalMatching - (offset + pathEntries.length)) : 0;
+  const hasPaginationSlice =
+    invalidCursor ||
+    (requestedPaths.length === 0 &&
+      (offset > 0 || (typeof req.limit === 'number' && offset + pathEntries.length < totalMatching)));
+  const truncated = hasPaginationSlice;
+  const omittedCount = hasPaginationSlice ? Math.max(0, totalMatching - pathEntries.length) : 0;
   const observedIso = computeObservedIso(nowIso, genClock.activated_at_utc, effects, pathEntries);
 
   return finalizeReceipt({
@@ -724,7 +839,14 @@ export async function buildRevisionReceipt(
       head_revision: headRevision,
       covered_through_revision: headRevision,
       git_published_rev: sourceMeta.last_commit ?? null,
-      complete: revisionMatchesHead && !counters.anyIndexPending && !counters.anyEmbedPending && holdsAndSkips.length === 0,
+      complete:
+        revisionMatchesHead &&
+        !counters.anyIndexPending &&
+        !counters.anyEmbedPending &&
+        holdsAndSkips.length === 0 &&
+        (reqRow === null || reqRow.state === 'committed') &&
+        effects.git.state === 'complete' &&
+        effects.facts_backstop.state === 'complete',
       as_of_utc: nowIso,
     },
     path_set: {
@@ -734,7 +856,7 @@ export async function buildRevisionReceipt(
       returned_count: pathEntries.length,
       omitted_count: omittedCount,
       truncated,
-      cursor: truncated ? `offset:${offset + pathEntries.length}` : null,
+      cursor: !invalidCursor && truncated && offset + pathEntries.length < totalMatching ? `offset:${offset + pathEntries.length}` : null,
     },
     effects,
     holds_and_skips: holdsAndSkips,

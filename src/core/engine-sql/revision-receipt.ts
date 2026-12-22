@@ -68,6 +68,7 @@ export interface PersistenceEffectRow {
   kind: string;
   state: string;
   revision: string | null;
+  error_code: string | null;
   updated_at: string;
 }
 
@@ -415,12 +416,31 @@ export async function readWriteRequestAndEffectsSql(
   );
   if (!req) return { request: null, effects: [] };
   const effects = await engine.executeRaw<PersistenceEffectRow>(
-    `SELECT kind, state, revision::text AS revision, updated_at::text AS updated_at
+    `SELECT kind, state, revision::text AS revision, error_code, updated_at::text AS updated_at
      FROM persistence_effects
      WHERE request_id = $1::uuid`,
     [req.id],
   );
   return { request: req, effects };
+}
+
+export async function readSourcePendingOrFailedEffectsSql(
+  engine: BrainEngine,
+  sourceId: string,
+  sourceIncarnation: string,
+  slugs: string[] | null,
+): Promise<PersistenceEffectRow[]> {
+  return engine.executeRaw<PersistenceEffectRow>(
+    `SELECT pe.kind, pe.state, pe.revision::text AS revision, pe.error_code, pe.updated_at::text AS updated_at
+     FROM persistence_effects pe
+     JOIN persistence_requests pr ON pr.id = pe.request_id
+     WHERE pr.source_id = $1
+       AND pr.source_incarnation = $2::uuid
+       AND pe.state NOT IN ('committed', 'settled', 'retired')
+       AND ($3::text[] IS NULL OR pr.slug = ANY($3::text[]))
+     ORDER BY pe.updated_at DESC`,
+    [sourceId, sourceIncarnation, slugs && slugs.length > 0 ? slugs : null],
+  );
 }
 
 export async function hasSourceOpenLoopsSql(engine: BrainEngine, sourceId: string): Promise<boolean> {

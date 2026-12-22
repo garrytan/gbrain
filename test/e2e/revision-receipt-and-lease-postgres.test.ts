@@ -178,6 +178,21 @@ describe.skipIf(!hasDatabase)('T-PG-1: live Postgres revision receipts and monot
     expect(ran).toEqual(['eff-1']);
     await leaseMgr.release(successor.handle);
 
+    // Wall-clock mid-transaction lease expiry on real Postgres (clock_timestamp() advances inside tx).
+    const shortPg = await leaseMgr.acquire('pg-mid-tx-expiry', 'pg-short', 120);
+    expect(shortPg.acquired).toBe(true);
+    if (!shortPg.acquired) throw new Error('expected short pg lease');
+    await expect(
+      leaseMgr.withFencedTransaction(shortPg.handle, async (tx) => {
+        await tx.executeRaw(
+          `INSERT INTO config (key, value) VALUES ('pg_mid_tx_expired_write', '"bad"'::jsonb) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+        );
+        await tx.executeRaw(`SELECT pg_sleep(0.25)`);
+      }),
+    ).rejects.toBeInstanceOf(LeaseFencedError);
+    const pgLeaked = await engine.executeRaw(`SELECT key FROM config WHERE key = 'pg_mid_tx_expired_write'`);
+    expect(pgLeaked).toEqual([]);
+
     // MinionQueue claim_generation fencing on Postgres
     const queue = new MinionQueue(engine);
     const job = await queue.add('pg-fenced-job', {}, { queue: 'pg-fenced-q' });

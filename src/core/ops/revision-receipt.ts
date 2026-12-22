@@ -98,8 +98,13 @@ function resolveCallerContext(ctx: OperationContext, authorityMode: 'read_only' 
 
 function embeddingConfigured(ctx: OperationContext): boolean {
   const cfg = ctx.config as unknown as Record<string, unknown> | undefined;
-  const provider = cfg?.embedding_provider ?? (cfg?.embedding as Record<string, unknown> | undefined)?.provider;
-  return typeof provider === 'string' && provider.trim().length > 0 && provider !== 'none';
+  if (!cfg || cfg.embedding_disabled === true) return false;
+  const model = cfg.embedding_model;
+  if (typeof model === 'string' && model.trim().length > 0 && model.trim().toLowerCase() !== 'none') {
+    return true;
+  }
+  const provider = cfg.embedding_provider ?? (cfg.embedding as Record<string, unknown> | undefined)?.provider;
+  return typeof provider === 'string' && provider.trim().length > 0 && provider.trim().toLowerCase() !== 'none';
 }
 
 const get_revision_receipt: Operation = {
