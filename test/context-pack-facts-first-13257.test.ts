@@ -6,7 +6,8 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { assembleContextPack, packGapLine } from '../src/core/context/turn-context.ts';
+import { packGapLine } from '../src/core/context/pack-gaps.ts';
+import { assembleContextPack } from '../src/core/context/turn-context.ts';
 import { PACK_GAPS_PREFIX } from '../src/core/context/pack-headings.ts';
 import { composeSessionStart } from '../src/core/context/session-start-output.ts';
 import { makeContextPackIpcHandler } from '../src/mcp/context-pack-handler.ts';

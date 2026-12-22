@@ -22,6 +22,8 @@ import type { BrainEngine } from '../engine.ts';
 import { readReferrerPage } from './referrers.ts';
 import { renderTrustedInline, type TrustFields } from '../eligibility/labels.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
+import { pageKey } from '../eligibility/activation.ts';
+import type { EntityCard } from '../verbs/entity-card.ts';
 import { NEWER_MENTIONS_HEADER } from '../context/pack-headings.ts';
 
 export const NEWER_MENTIONS_CONFIG_KEY = 'mentions.newer_on_cards';
@@ -103,4 +105,26 @@ export async function readNewerMentions(engine: BrainEngine, sourceId: string, s
     opts.onIncomplete?.();
     return null;
   }
+}
+
+/**
+ * Reads a pack's newer mentions into `into` (keyed by the card's source and slug), card by card within
+ * NEWER_MENTIONS_PACK_CHARS. `cost` prices a card's rendered mentions and `run` is the pack's own access wrapper.
+ * 'incomplete' means a read failed or did not fit; 'deadline' means no time was left for the next card.
+ */
+export async function readPackMentions(engine: BrainEngine, cards: readonly EntityCard[], into: Map<string, NewerMentions>, opts: Pick<Parameters<typeof readNewerMentions>[3], 'excludePrivate' | 'keepVisibility' | 'eligibility' | 'includeQuarantined'> & {
+  deadlineAt: number | null; cost: (card: EntityCard) => number; run: <T>(read: () => Promise<T>) => Promise<T>;
+}): Promise<'complete' | 'incomplete' | 'deadline'> {
+  const { deadlineAt, cost, run, ...policy } = opts;
+  let left = NEWER_MENTIONS_PACK_CHARS;
+  let missed = false;
+  for (const card of cards) {
+    if (left <= 0) return 'incomplete';
+    if (deadlineAt !== null && Date.now() >= deadlineAt) return 'deadline';
+    const m = await run(() => readNewerMentions(engine, card.entity.source_id, card.entity.slug, { ...policy, charBudget: left, onIncomplete: () => { missed = true; } }));
+    if (!m) continue;
+    into.set(pageKey(card.entity), m);
+    left -= cost({ ...card, newer_mentions: m });
+  }
+  return missed ? 'incomplete' : 'complete';
 }
