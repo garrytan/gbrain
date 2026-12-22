@@ -9,6 +9,7 @@
  * Runs on PGLite by default and on PostgreSQL 16 when `DATABASE_URL` is set.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import postgres from '#postgres';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -21,6 +22,9 @@ import { renamePageOntoSlug } from '../src/commands/sync/rename-collision.ts';
 import { derivedVisibilityCheck } from '../src/commands/doctor/checks/derived-visibility.ts';
 import { scanBeliefDrift } from '../src/core/belief/coverage-report.ts';
 import { runPhaseChronicle } from '../src/core/cycle/chronicle.ts';
+import { recordOnTracker } from '../src/core/ai/budget-record.ts';
+import { configureGateway, getCurrentBudgetTracker, resetGateway } from '../src/core/ai/gateway.ts';
+import { campaignSpentUsd, queueCampaignRow } from '../src/core/chronicle/campaign.ts';
 import { CHRONICLE_EXTRACTOR_VERSION } from '../src/core/chronicle/contract.ts';
 import type { ChronicleJudge, ChronicleJudgeResult } from '../src/core/chronicle/extract-events.ts';
 import {
@@ -30,6 +34,7 @@ import {
   ownsEventPage,
   verifiedChronicleRetirement,
 } from '../src/core/generations/adapters/chronicle-events.ts';
+import { EXTRACTED_FACTS_KIND, publishExtractedFacts } from '../src/core/generations/adapters/extracted-facts.ts';
 import { moveChronicleGenerations } from '../src/core/engine-sql/rename-derived-bindings.ts';
 import { pageIdentityHash } from '../src/core/generations/adapters/page.ts';
 import { generationsRepair } from '../src/core/generations/repair.ts';
@@ -1347,5 +1352,185 @@ for (const backend of testBackends()) {
         await close();
       }
     }, 120_000);
+
+    test('a fallback carry never drops the destination\'s held result, with or without live events to move', async () => {
+      const { engine, close } = await openClassicBrain(backend);
+      try {
+        const A = 'meetings/first', B = 'meetings/second';
+        for (const slug of [A, B]) {
+          await meeting(engine, slug, slug);
+          await engine.executeRaw(
+            `INSERT INTO derived_generations (source_id, kind, owner_key, generation, state, operation_id, hold_id, item_set_hash, held_reason, held_context, proposal)
+             VALUES ('default', 'chronicle_event', $1, 0, 'held', $2, $3, 'hash', 'shrunk', '{}'::jsonb, '[]'::jsonb)`, [`depth:${slug}`, `op:${slug}`, slug]);
+        }
+        const heldAtB = () => engine.executeRaw(`SELECT hold_id FROM derived_generations WHERE owner_key = $1 AND state = 'held'`, [`depth:${B}`]);
+        await carryRenameIdentity(engine, 'default', A, B);
+        expect(await heldAtB()).toEqual([{ hold_id: B }]);
+        await engine.executeRaw(
+          `INSERT INTO derived_generations (source_id, kind, owner_key, generation, state, operation_id, item_set_hash) VALUES ('default', 'chronicle_event', $1, 1, 'live', 'moving', 'live-hash')`, [`depth:${A}`]);
+        await carryRenameIdentity(engine, 'default', A, B);
+        expect(await heldAtB()).toEqual([{ hold_id: B }]);
+        expect(await engine.executeRaw(`SELECT owner_key FROM derived_generations WHERE state = 'live'`)).toEqual([{ owner_key: `depth:${B}` }]);
+      } finally {
+        await close();
+      }
+    }, 120_000);
+
+    test('no kind of rename touches the generations, items or held results of facts and takes', async () => {
+      const { engine, close } = await openClassicBrain(backend);
+      try {
+        const slugs = ['old', 'gone', 'stale', 'dest'].map(name => `meetings/${name}`);
+        for (const slug of slugs) {
+          if (slug !== 'meetings/gone') await meeting(engine, slug, slug);
+          for (const [kind, owner] of [['fact_fence', `page:${slug}`], ['take_fence', `page:${slug}`], [EXTRACTED_FACTS_KIND, `page:${slug}:conversation`], [EXTRACTED_FACTS_KIND, `page:${slug}:backstop`]] as const) {
+            await engine.executeRaw(
+              `INSERT INTO derived_generations (source_id, kind, owner_key, generation, state, operation_id, hold_id, item_set_hash, held_reason, held_context, proposal)
+               VALUES ('default', $1, $2, 1, 'live', $3 || ':live', NULL, 'live', NULL, NULL, NULL),
+                      ('default', $1, $2, 0, 'held', $3 || ':held', $3, 'held', 'shrunk', jsonb_build_object('slug', $4::text), '[{"key":"kept"}]'::jsonb)`,
+              [kind, owner, `${kind}:${owner}`, slug]);
+          }
+        }
+        await engine.executeRaw(
+          `INSERT INTO derived_generation_items (generation_id, item_key, identity_hash, action) SELECT id, 'item:' || id, 'hash:' || id, 'published' FROM derived_generations WHERE state = 'live'`);
+        const recorded = async () => ({
+          generations: await engine.executeRaw("SELECT * FROM derived_generations WHERE kind <> 'chronicle_event' ORDER BY id"),
+          items: await engine.executeRaw('SELECT * FROM derived_generation_items ORDER BY generation_id, item_key'),
+        });
+        const before = await recorded();
+        expect([before.generations.length, before.items.length]).toEqual([32, 16]);
+        expect(await rename(engine, 'meetings/old', 'meetings/gone')).toBe('renamed');
+        expect(await recorded()).toEqual(before);
+        await carryRenameIdentity(engine, 'default', 'meetings/stale', 'meetings/dest');
+        expect(await recorded()).toEqual(before);
+      } finally {
+        await close();
+      }
+    }, 120_000);
+
+    test('a held fact proposal survives a rename and back, and releasing one after its subject was renamed retires none of the subject\'s facts', async () => {
+      const { engine, close } = await openClassicBrain(backend);
+      configureGateway({ chat_model: 'anthropic:claude-sonnet-4-6', env: {} });
+      try {
+        const note = (slug: string) => maintenanceTransaction(engine, tx => tx.putPage(slug, { type: 'note', title: 'Test', compiled_truth: 'Example notes.' }, { sourceId: 'default' }));
+        const publish = async (slug: string, pin: string, facts: string[], entity_slug?: string) =>
+          (await publishExtractedFacts(engine, { sourceId: 'default', slug, writer: 'conversation', coverage: 'whole_body', input: { pin, size: 100 },
+            facts: facts.map(fact => ({ fact, kind: 'preference', visibility: 'world', ...(entity_slug ? { entity_slug } : {}) })) } as never)).state;
+        const release = async (slug: string) => {
+          const generations = { kind: EXTRACTED_FACTS_KIND, mode: 'release-held' as const, key: `page:${slug}:conversation` };
+          const scope = { brain_id: 'test', source_ids: ['default'] };
+          const preview = await generationsRepair.plan(engine, scope, null, { apply: false, generations });
+          expect(preview.items).toHaveLength(1);
+          const approved = await generationsRepair.plan(engine, scope, null, { apply: true, expect: preview.preview_hash, generations });
+          return generationsRepair.apply(localOpCtx(engine), approved.items[0]!);
+        };
+        const active = async (column: 'entity_slug' | 'source_markdown_slug', slug: string) =>
+          (await engine.executeRaw<{ fact: string }>(`SELECT fact FROM facts WHERE ${column} = $1 AND expired_at IS NULL ORDER BY fact`, [slug])).map(row => row.fact);
+
+        const FOUR = ['Fact 1', 'Fact 2', 'Fact 3', 'Fact 4'];
+        await note('notes/project');
+        expect([await publish('notes/project', 'p1', FOUR), await publish('notes/project', 'p2', ['Fact 5'])]).toEqual(['published', 'held']);
+        await maintenanceTransaction(engine, tx => tx.updateSlug('notes/project', 'notes/project-new', { sourceId: 'default' }));
+        expect(await active('source_markdown_slug', 'notes/project-new')).toEqual(FOUR);
+        await maintenanceTransaction(engine, tx => tx.updateSlug('notes/project-new', 'notes/project', { sourceId: 'default' }));
+        expect(await release('notes/project')).toMatchObject({ applied: true });
+        expect(await active('source_markdown_slug', 'notes/project')).toEqual(['Fact 5']);
+
+        await note('people/alice-example');
+        await note('notes/host');
+        expect([await publish('notes/host', 'h1', FOUR, 'people/alice-example'), await publish('notes/host', 'h2', ['Fact 1'], 'people/alice-example')]).toEqual(['published', 'held']);
+        await maintenanceTransaction(engine, tx => tx.updateSlug('people/alice-example', 'people/alice-renamed', { sourceId: 'default' }));
+        await note('people/alice-example');
+        await release('notes/host');
+        expect(await active('entity_slug', 'people/alice-renamed')).toEqual(FOUR);
+      } finally {
+        resetGateway();
+        await close();
+      }
+    }, 120_000);
+
+    test('a carry between two pages with the same text keeps each campaign\'s spend, attempts and refusal', async () => {
+      const { engine, close } = await openClassicBrain(backend);
+      try {
+        await chronicleOn(engine);
+        const rows = [['meetings/camp-old', 0.25, 'judge_refused'], ['meetings/camp-new', 0.1, 'judge_chat_error']] as const;
+        for (const [slug, cost, reason] of rows) {
+          await meeting(engine, slug, 'Same meeting');
+          const page = (await engine.getPage(slug, { sourceId: 'default' }))!;
+          expect(await queueCampaignRow(engine, { slug, sourceId: 'default', pageId: page.id, contentHash: page.content_hash! }, { campaignId: slug, attemptCapUsd: 0.5, maxAttempts: 3, maxUsd: 10 })).toBe(true);
+          await engine.executeRaw("UPDATE chronicle_page_state SET state = 'failed', attempts = 3, cost_attempts = ARRAY[1,2,3], cost_usd = $2, reason = $3 WHERE slug = $1", [slug, cost, reason]);
+        }
+        const hashes = await engine.executeRaw<{ n: number }>('SELECT count(DISTINCT content_hash)::int AS n FROM chronicle_page_state');
+        expect(hashes).toEqual([{ n: 1 }]);
+        const ledger = () => engine.executeRaw('SELECT page_id, campaign_id, state, reason, attempts, max_attempts, cost_usd::text, cost_attempts FROM chronicle_page_state ORDER BY page_id');
+        const before = await ledger();
+        await carryRenameIdentity(engine, 'default', 'meetings/camp-old', 'meetings/camp-new');
+        expect([await campaignSpentUsd(engine, 'meetings/camp-old'), await campaignSpentUsd(engine, 'meetings/camp-new')]).toEqual([0.25, 0.1]);
+        expect(await ledger()).toEqual(before);
+      } finally {
+        await close();
+      }
+    }, 120_000);
+
+    test('a carry while a paid extraction of the old page is running records its cost and never pays for it twice', async () => {
+      const { engine, close } = await openClassicBrain(backend);
+      const model = 'anthropic:claude-sonnet-4-6';
+      configureGateway({ chat_model: model, env: {} });
+      try {
+        await engine.setConfig('auto_chronicle', 'false');
+        await meeting(engine, 'meetings/running', 'Running');
+        const page = (await engine.getPage('meetings/running', { sourceId: 'default' }))!;
+        await queueCampaignRow(engine, { slug: 'meetings/running', sourceId: 'default', pageId: page.id, contentHash: page.content_hash! }, { campaignId: 'c1', attemptCapUsd: 0.25, maxAttempts: 5, maxUsd: 100 });
+        let calls = 0;
+        const judge: ChronicleJudge = async () => {
+          if (++calls === 1) {
+            recordOnTracker(getCurrentBudgetTracker(), { modelId: model, inputTokens: 1000, outputTokens: 100, label: 'chronicle', kind: 'chat' });
+            await meeting(engine, 'meetings/carried', 'Running');
+            await carryRenameIdentity(engine, 'default', 'meetings/running', 'meetings/carried');
+            await maintenanceTransaction(engine, tx => tx.softDeletePage('meetings/running', { sourceId: 'default' }));
+          }
+          return { events: [{ when: TODAY, who: ['people/alice-example'], what: 'Milestone', kind: 'commitment' }] };
+        };
+        const first = await runPhaseChronicle(engine, { judge });
+        expect(calls).toBe(1);
+        const spent = await campaignSpentUsd(engine, 'c1');
+        expect(spent).toBeGreaterThan(0);
+        expect(spent).toBe((first.details as { spent_usd: number }).spent_usd);
+        await engine.executeRaw("UPDATE chronicle_page_state SET next_attempt_at = now() - interval '1 second' WHERE state = 'pending'");
+        await runPhaseChronicle(engine, { judge });
+        expect(calls).toBe(1);
+        expect(await campaignSpentUsd(engine, 'c1')).toBe(spent);
+      } finally {
+        resetGateway();
+        await close();
+      }
+    }, 120_000);
+
+    if (backend === 'postgres') {
+      test('a rename neither waits for nor overwrites an event page someone is saving at that moment', async () => {
+        const brain = await isolatedPersistencePostgres(databaseUrl!);
+        const editor = postgres(brain.databaseUrl, { max: 1, prepare: false });
+        const { engine } = brain;
+        try {
+          await engine.executeRaw('UPDATE persistence_brain SET enabled = false WHERE singleton = 1');
+          await chronicleOn(engine);
+          await meeting(engine, 'meetings/busy', 'Busy');
+          expect(await runTitled(engine)).toMatchObject({ written: 1 });
+          const [event] = await liveEventRows(engine);
+          let outcome: unknown;
+          await editor.begin(async tx => {
+            await tx`UPDATE pages SET compiled_truth = compiled_truth || ' Hand-edited.', content_hash = 'hand-edited' WHERE id = ${event!.id}`;
+            outcome = await Promise.race([rename(engine, 'meetings/busy', 'meetings/busy-renamed'), Bun.sleep(10_000).then(() => 'blocked')]);
+          });
+          expect(outcome).toBe('renamed');
+          await maintenanceTransaction(engine, tx => tx.softDeletePage('meetings/busy-renamed', { sourceId: 'default' }));
+          expect(await runTitled(engine)).toMatchObject({ retired: 0 });
+          const [after] = await liveEventRows(engine);
+          expect([after!.slug, after!.content_hash, after!.compiled_truth!.endsWith(' Hand-edited.')]).toEqual([event!.slug, 'hand-edited', true]);
+        } finally {
+          await editor.end();
+          await brain.close();
+        }
+      }, 120_000);
+    }
   });
 }
