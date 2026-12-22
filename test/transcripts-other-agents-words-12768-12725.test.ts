@@ -326,6 +326,15 @@ for (const backend of testBackends()) describe(`[${backend}] pages (repo-less)`,
       expect(calls.filter(c => c === 'backfill 2000-01-01')).toHaveLength(1);
     });
 
+    test('the recheck archives no day the archive does not already hold', async () => {
+      await seed();
+      await engine.setConfig(ARCHIVE_BACKFILL_STATE_KEY, JSON.stringify({ done: true, at: '2026-04-01T00:00:00.000Z', through: '2026-04-18' }));
+      jsonl('fresh/rollout-other.jsonl', codexLines('other', { source: 'cli' }, '2026-02-01'));
+      const pass = await runArchiveMaintenance(engine, { runner: 'test', now: NOW, readers: [root('fresh', 'codex')] });
+      expect(pass.record).toMatchObject({ status: 'ok', written: 0, errors: [] });
+      expect(await day('codex', '2026-02-01')).toBeUndefined();
+    });
+
     test('a page whose session file is gone is left as it was', async () => {
       await seed();
       mkdirSync(join(dir, 'gone'), { recursive: true });

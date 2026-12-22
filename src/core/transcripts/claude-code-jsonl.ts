@@ -628,6 +628,14 @@ function isSkippedTurnEntry(e: Record<string, unknown>): boolean {
  */
 const TEAM_MESSAGE_RE = /^\s*(?:Another Claude session sent a message(?: while you were working)?:\s*)?<(?:teammate|agent)-message[\s>]/;
 
+/** The text blocks of a line's message. */
+function messageTexts(e: Record<string, unknown>): string[] {
+  const content = (e.message as { content?: unknown } | null | undefined)?.content;
+  if (typeof content === 'string') return [content];
+  if (!Array.isArray(content)) return [];
+  return content.flatMap(b => (b?.type === 'text' && typeof b.text === 'string' && b.text.trim() ? [b.text as string] : []));
+}
+
 /** Whether a prompt's text is a message Claude Code relayed from another session or a teammate. */
 export function isRelayedMessageText(text: string): boolean {
   return TEAM_MESSAGE_RE.test(text) || RELAYED_SESSION_MESSAGE_RE.test(text);
@@ -928,9 +936,10 @@ export function parseClaudeSessionFile(
       continue;
     }
     const e = entry as Record<string, unknown>;
-    if (e.type === 'user' && isRelayedSessionMessage(e)) {
-      const relayed = entryToTurn({ ...e, origin: { kind: 'human' } });
-      if (relayed) relayedTurns.push({ ...relayed.turn, timestamp: typeof e.timestamp === 'string' ? e.timestamp : '' });
+    if (e.type === 'user' && !isSkippedTurnEntry(e)) {
+      const texts = messageTexts(e);
+      if (isRelayedSessionMessage(e)) relayedTurns.push({ role: 'user', text: texts.join('\n').trim(), timestamp: typeof e.timestamp === 'string' ? e.timestamp : '' });
+      else if (!hasNonHumanOrigin(e) && texts.some(isGenuineUserText)) typedTurns++;
     }
     if (!sessionId && typeof e.sessionId === 'string' && e.sessionId) sessionId = e.sessionId;
     if (!cwd && typeof e.cwd === 'string' && e.cwd) cwd = e.cwd;
@@ -944,7 +953,6 @@ export function parseClaudeSessionFile(
     if (e.type === 'user' && (isSkippedTurnEntry(e) || hasNonHumanOrigin(e))) excludedUserLines++;
     if (!turn) continue;
     if (turn.turn.role === 'user') userEntrypoints.add(e.entrypoint);
-    if (turn.genuineUser) typedTurns++;
     const timestamp = typeof e.timestamp === 'string' ? e.timestamp : '';
     turns.push({ role: turn.turn.role, text: turn.turn.text, timestamp });
   }

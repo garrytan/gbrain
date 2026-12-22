@@ -115,16 +115,18 @@ async function save(engine: BrainEngine, record: ArchiveMaintenanceRecord): Prom
   await engine.setConfig(ARCHIVE_MAINTENANCE_KEY, JSON.stringify(record)).catch(() => undefined);
 }
 
+const isRecheckedHarness = (harness: string): boolean => harness === 'claude-code' || harness === 'codex';
+
 /**
  * #12768, #12725: days archived before a speaker rule changed can credit the owner with another agent's words, and the
- * finished backfill never returns to them. One backfill over the sessions Claude Code and Codex still hold corrects
- * them; it writes only days whose messages or owner marker changed. It is repeated by later passes until it reaches
- * every day.
+ * finished backfill never returns to them. One backfill of the saved days, over the sessions Claude Code and Codex
+ * still hold, corrects them; it writes only days whose messages or owner marker changed and archives no new day. It
+ * waits for a pass with no backfill of its own to run, and later passes repeat it until it has reached every day.
  */
-async function recheckArchivedSpeakers(engine: BrainEngine, run: typeof runTranscriptArchive, record: ArchiveMaintenanceRecord, opts: Omit<ArchiveRunOpts, 'mode' | 'from'>): Promise<void> {
+async function recheckArchivedSpeakers(engine: BrainEngine, run: typeof runTranscriptArchive, record: ArchiveMaintenanceRecord, opts: Omit<ArchiveRunOpts, 'mode' | 'from' | 'savedDaysOnly'>): Promise<void> {
   if (await engine.getConfig(ARCHIVE_SPEAKER_RULES_KEY) === ARCHIVE_SPEAKER_RULES_VERSION) return;
-  const readers = (opts.readers ?? await (await import('./archive.ts')).defaultArchiveReaders()).filter(r => r.harness === 'claude-code' || r.harness === 'codex');
-  const result = await run(engine, { ...opts, mode: 'backfill', from: ARCHIVE_BACKFILL_EARLIEST, readers });
+  const readers = (opts.readers ?? await (await import('./archive.ts')).defaultArchiveReaders()).filter(r => isRecheckedHarness(r.harness));
+  const result = await run(engine, { ...opts, mode: 'backfill', from: ARCHIVE_BACKFILL_EARLIEST, savedDaysOnly: true, readers });
   const errors = resultErrors(result);
   record.written += result.written;
   if (result.accepted) record.accepted = (record.accepted ?? 0) + result.accepted;
@@ -166,7 +168,6 @@ export async function runArchiveMaintenance(engine: BrainEngine, opts: ArchiveMa
       const record: ArchiveMaintenanceRecord = { at, runner: opts.runner, status: 'ok', written: 0, held: 0, errors: [] };
       try {
         const deadlineAtMs = Date.now() + (opts.budgetMs ?? ARCHIVE_MAINTENANCE_BUDGET_MS);
-        const backfilled = !!await engine.getConfig(ARCHIVE_BACKFILL_STATE_KEY);
         const forward = await run(engine, { mode: 'run', now, deadlineAtMs, makeContext, ...(readers ? { readers } : {}) });
         record.written += forward.written;
         if (forward.accepted) record.accepted = (record.accepted ?? 0) + forward.accepted;
@@ -186,7 +187,7 @@ export async function runArchiveMaintenance(engine: BrainEngine, opts: ArchiveMa
           record.backfill = { written: backfill.written, deferred: backfill.deferred_days.length, done: backfill.deferred_days.length === 0 && errors.length === 0 && !backfill.stopped_at_deadline && backfill.held === 0 && !backfill.accepted };
           if (record.backfill.done) await engine.setConfig(ARCHIVE_BACKFILL_STATE_KEY, JSON.stringify({ done: true, at }));
         }
-        if (backfilled && forward.from && !record.stopped_at_deadline && Date.now() < deadlineAtMs) {
+        if (!record.backfill && forward.from && !record.stopped_at_deadline && Date.now() < deadlineAtMs && !forward.errors.some(e => e.reader && isRecheckedHarness(e.harness))) {
           await recheckArchivedSpeakers(engine, run, record, { to: addDays(forward.from, -1), now, deadlineAtMs, makeContext, ...(readers ? { readers } : {}) });
         }
         if (record.errors.length) {
