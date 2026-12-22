@@ -138,6 +138,12 @@ async function localGrant(engine: BrainEngine): Promise<LocalGrant | null> {
   }
 }
 
+/** True unless `gbrain auth local-writer` narrowed this installation's CLI writer to some sources, operations or slugs (#12976). */
+export async function localCliUnrestricted(engine: BrainEngine): Promise<boolean> {
+  const grant = await localGrant(engine);
+  return !grant || grant.sourceIds.includes('*') && grant.operations === null && grant.slugPrefixes === null;
+}
+
 /** Restricted source set for the host local_cli writer grant; null when unrestricted or unregistered, empty set (fail closed) on verification error. */
 export async function localWriterAllowedSourceIds(engine: BrainEngine): Promise<ReadonlySet<string> | null> {
   if (!engine?.capabilities || !hasCapability(engine, 'persistence_journal')) return null;

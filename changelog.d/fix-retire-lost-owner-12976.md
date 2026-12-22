@@ -7,5 +7,6 @@
 
 ### Fixed
 - `gbrain sources set-path` on a classic brain moves the fallback folder (`sync.repo_path`) along with the source it pointed at, and clears a retired owner's markers from the new folder.
+- Registering a source path now sees an overlap with another source whose folder is absent below a symlinked parent, and uses the platform's own path separator.
 
 Contributed by @KusumaBrata-dev. Contributed by @Masashi-Ono0611.

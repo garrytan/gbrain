@@ -259,6 +259,41 @@ describe('#12976 the fence', () => {
     });
   });
 
+  test('an installation whose CLI writer is limited cannot retire an owner or read other callers\' kept content', async () => {
+    const root = temp('limited');
+    await engine.executeRaw("UPDATE sources SET local_path=$1 WHERE id='default'", [root]);
+    await on(oldHome, () => claimWorktree(engine, 'default', root));
+    await on(newHome, async () => {
+      await registerLocalWriter(engine, 'cli');
+      await queue('default', 'put_page', { slug: 'private/plan', content: page('Plan', 'Secret plan.') });
+      await engine.executeRaw(`UPDATE persistence_local_writers SET grant_ceiling=jsonb_set(grant_ceiling,'{slugPrefixes}','["notes/"]')`);
+      await expect(retire({ dryRun: true })).rejects.toMatchObject({ code: 'permission_denied' });
+      await engine.executeRaw(`UPDATE persistence_local_writers SET grant_ceiling=jsonb_set(grant_ceiling,'{slugPrefixes}','null')`);
+      await retire();
+      await engine.transaction(async tx => {
+        await declarePersistenceProtocol(tx);
+        await tx.executeRaw(`UPDATE persistence_requests SET error_detail=error_detail||'{"half_finished":true}' WHERE error_code='owner_retired'`);
+      });
+      expect(JSON.stringify((await repair('default')).listing)).toContain('Secret plan.');
+      await engine.executeRaw(`UPDATE persistence_local_writers SET grant_ceiling=jsonb_set(grant_ceiling,'{slugPrefixes}','["notes/"]')`);
+      const limited = JSON.stringify((await repair('default')).listing);
+      expect(limited).toContain('withheld');
+      expect(limited).not.toContain('Secret plan.');
+    });
+  }, 120_000);
+
+  test('an activated brain is taken over from a home that never wrote to it', async () => {
+    const root = temp('activated');
+    await engine.executeRaw("UPDATE sources SET local_path=$1 WHERE id='default'", [root]);
+    await on(oldHome, () => claimWorktree(engine, 'default', root));
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=true');
+    await on(newHome, async () => {
+      expect(await retire()).toMatchObject({ mode: 'classic', deactivated: true });
+      await write('default', 'put_page', { slug: 'notes/fresh', content: page('Fresh', 'Fresh.') });
+    });
+    expect(readFileSync(join(root, 'notes', 'fresh.md'), 'utf8')).toContain('Fresh.');
+  }, 120_000);
+
   test('a transaction that names the old id as the publisher is refused by the database', async () => {
     const { old } = await movedAway();
     await on(newHome, () => write('default', 'put_page', { slug: 'notes/a', content: page('A', 'A.') }));

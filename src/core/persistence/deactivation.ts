@@ -35,7 +35,7 @@ import { configDir } from '../config.ts';
 import { opError, OperationError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { acquireWorktree, getWorktreeBinding, readPersistenceBrain, type PersistenceBrainRow } from './ownership.ts';
-import { existingHostIdFor } from './identity.ts';
+import { currentVerifiedLocalWriter, existingHostIdFor, registerLocalWriter } from './identity.ts';
 import type { NativeLockHandle } from './native-lock.ts';
 import { assertWriterAdminState } from './admin-intent.ts';
 import { assertWriterAdminUnlocked, readWriterAdminLock, WRITER_ADMIN_LOCKED_DOCS } from './admin-lock.ts';
@@ -285,6 +285,7 @@ export async function deactivatePersistence(engine: BrainEngine, opts: { dryRun?
     return { ...base, mode: 'managed', deactivated: false, mode_epoch: Number(brain.mode_epoch), blockers, carried_holds, failed_effects: await failedEffectHistory(engine) };
   }
   if (blockers.length) throw blockedError(blockers);
+  if (plan && !currentVerifiedLocalWriter()) await registerLocalWriter(engine, 'cli');
   const principal = await topologyPrincipal(engine);
   const requestId = opts.requestId ?? randomUUID();
   const hostId = plan ? identityAfterRetirement(engine, plan) : keptHost;

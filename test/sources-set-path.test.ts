@@ -254,6 +254,31 @@ describe('gbrain sources set-path', () => {
     expect(await readLocalPath('default')).toBeNull();
   });
 
+  test('rejection: another source whose folder is gone, below a symlinked parent, still overlaps (#12976)', async () => {
+    const parent = makeDir();
+    const alias = join(makeDir(), 'alias');
+    symlinkSync(parent, alias);
+    mkdirSync(join(parent, 'notes'));
+    await seedSource('other-src', join(alias, 'notes', 'missing'));
+    const origErr = console.error;
+    const errs: string[] = [];
+    console.error = (...args: unknown[]) => { errs.push(args.join(' ')); };
+    try { await runSources(engine, ['set-path', 'default', join(parent, 'notes')]); } catch (err) { expect((err as Error).message).toContain('__test_exit_6__'); } finally { console.error = origErr; }
+    expect(errs.join('\n')).toContain('overlapping_path');
+    expect(await readLocalPath('default')).toBeNull();
+  });
+
+  test('a moved source takes the fallback folder with it; another source leaves it alone (#12976)', async () => {
+    const [first, second, other] = [makeDir(), makeDir(), makeDir()];
+    await engine.setConfig('sync.repo_path', first);
+    await runSources(engine, ['set-path', 'default', first]);
+    await seedSource('other-src', null as never);
+    await runSources(engine, ['set-path', 'other-src', other]);
+    expect(await engine.getConfig('sync.repo_path')).toBe(first);
+    await runSources(engine, ['set-path', 'default', second]);
+    expect(await engine.getConfig('sync.repo_path')).toBe(second);
+  });
+
   test('--force still bypasses the realpath overlap guard', async () => {
     const otherRoot = makeDir();
     await seedSource('other-src', otherRoot);

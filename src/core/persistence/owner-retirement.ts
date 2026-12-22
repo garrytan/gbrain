@@ -18,6 +18,7 @@ import { completeWrite, lockCounters } from './journal.ts';
 import { recoveryFiles, type WriteRequest } from './model.ts';
 import { ownerActivity } from './owner-activity.ts';
 import { declarePersistenceProtocol } from './protocol.ts';
+import { localCliUnrestricted } from './unsourced-put-fork.ts';
 
 export const OWNER_RETIRED = 'owner_retired';
 const RETIRE_ARGV = ['gbrain', 'sources', 'writer', 'deactivate', '--retire-lost-owner'];
@@ -63,6 +64,9 @@ export async function planOwnerRetirement(engine: BrainEngine, copiedIdentity: b
     { fix: readFix('Shows this machine\'s id and each worktree\'s owner, read-only.', { argv: ['gbrain', 'sources', 'writer', 'status', '--json'] }) });
   if (engine.kind !== 'pglite') throw refuse('--retire-lost-owner works only on a PGLite brain.',
     'On Postgres the owner may still be running against the same database. Move ownership with gbrain sources writer transfer prepare on the owner and transfer accept here.');
+  if (!await localCliUnrestricted(engine)) throw opError('permission_denied', "This installation's CLI writer is limited to some sources, operations or pages, so it cannot retire a brain's owner.",
+    'The retirement ends the waiting writes of every caller. The user runs it from an installation with the full grant.',
+    { fix: readFix('Lists the local writer registrations with their grants, read-only.', { argv: ['gbrain', 'auth', 'local-writer', 'list', '--json'] }) });
   const self = existingHostIdFor(engine);
   const rows = await engine.executeRaw<{ id: string; owner: string; sources: string[] | null }>(`SELECT w.id::text AS id, w.owner_host_id::text AS owner,
       (SELECT array_agg(b.source_id ORDER BY b.source_id) FROM persistence_source_bindings b WHERE b.worktree_id=w.id) AS sources

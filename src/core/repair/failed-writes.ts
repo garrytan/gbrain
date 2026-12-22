@@ -66,6 +66,7 @@ import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, sa
 import { resolveEntitySlugWithSource } from '../entities/resolve.ts';
 import { CALLER_REPLAYABLE_OPERATIONS, dispositionOf, DRIFT_REFUSAL_SQL, GUARD_REFUSAL_SQL, PAGE_REMOVAL_OPERATIONS, RETIRED_REFUSAL_SQL, supersessionOrderSql, supersessionSql } from '../persistence/terminal-classify.ts';
 import { isStatementTimeout } from '../persistence/bounded-reads.ts';
+import { localCliUnrestricted } from '../persistence/unsourced-put-fork.ts';
 import { readRequestIndexStates } from '../persistence/checkpoint-validation.ts';
 import { PERSISTENCE_REQUEST_REPLAY_ID_INDEX, PERSISTENCE_REQUEST_SLUG_SEQUENCE_INDEX } from '../persistence/schema.ts';
 import { StatementDeadlineError, withStatementDeadline } from '../statement-deadline.ts';
@@ -506,6 +507,7 @@ export const failedWritesRepair: RepairHandler = {
         const listing: NonNullable<RepairPlan['listing']> = [];
         const producers = new Map<string, string>();
         const replay: ApprovedWrite[] = [];
+        const full = await localCliUnrestricted(engine);
         for (const write of rows) {
           const label = `${write.source_id}:${write.slug} ${write.operation} (${write.state} ${write.created_at}, request ${write.id})`;
           if (write.producer) {
@@ -525,7 +527,8 @@ export const failedWritesRepair: RepairHandler = {
           if (verdict.class === 'replay') replay.push({ ...write, revision: await pageRevision(engine, write.source_id, write.slug), selection: scope.source_ids });
           else residuals[verdict.class] = (residuals[verdict.class] ?? 0) + 1;
           listing.push({ item: label, class: verdict.class, ...(verdict.detail ? { detail: verdict.detail } : {}),
-            ...(write.retired && verdict.class !== 'replay' && verdict.class !== 'already_written' ? { write: { principal: write.authority.principal, content: write.intent, ...(write.files ? { files: write.files } : {}) } } : {}) });
+            ...(write.retired && verdict.class !== 'replay' && verdict.class !== 'already_written' ? { write: { principal: write.authority.principal, ...(full ? { content: write.intent, ...(write.files ? { files: write.files } : {}) }
+              : { withheld: "this installation's CLI writer is limited to some sources, operations or pages; list it from one with the full grant" }) } } : {}) });
         }
         const sources = await engine.executeRaw<{ id: string; incarnation: string }>(
           'SELECT id, incarnation::text AS incarnation FROM sources WHERE id=ANY($1::text[]) ORDER BY id', [scope.source_ids]);

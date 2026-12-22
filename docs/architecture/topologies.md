@@ -904,7 +904,7 @@ runbook above.
 A brain copied to a new machine still names the old one as its owner, so writes
 on the new machine wait for a host that never returns, and a plain deactivation
 is blocked by them. `--retire-lost-owner` ends that ownership. It works on
-PGLite only; on Postgres, where the owner may still be running against the same
+PGLite only, from an installation whose CLI writer has the full grant; on Postgres, where the owner may still be running against the same
 database, use writer transfer.
 
 **Say to your agent:** *"This brain moved here from my old computer, which no
