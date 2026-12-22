@@ -181,6 +181,7 @@ test('managed: the nightly run lists a likely duplicate, and a merge or delete q
     expect(result.likelyDuplicates).toEqual([{ page: 'alice', duplicate_of: 'people/alice-example', reason: 'longer_name' }]);
     expect(await seen(engine, sourceId, root)).toEqual(before);
 
+    // Intents an older gbrain queued from src/core/cycle/phantom-redirect-managed.ts, which is gone.
     const [stub, kept] = [before.pages[0]!, before.pages[1]!];
     const authority = (await maintenancePreflight(engine, sourceId))!;
     for (const [slug, intent] of [
