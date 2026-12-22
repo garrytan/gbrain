@@ -11,6 +11,7 @@
  *   gbrain access check --token <name>|--client <id> [--as a,b]
  *   gbrain access log [--member <id>] [--since 7d] [--limit N]
  *   gbrain access who-read <slug> [--source <id>] [--since 30d] [--limit N]
+ *   gbrain access derived [--source <id>] [--limit N]
  *
  * Trusted local CLI only; everything lives in the database, so a repo-less
  * brain works the same as a git-backed one. Refusals follow the agent
@@ -21,6 +22,7 @@ import { exitCliError, usageError } from '../cli/cli-error.ts';
 import { runAccessRules } from './access-rules.ts';
 import { runAccessServes } from './access-serves.ts';
 import { runTeamTemplate } from './access-team.ts';
+import { derivedHiddenLines, parseDerivedLimit, readDerivedHidden } from './access-derived.ts';
 import { readAccessLog, readLogLines, whoRead, whoReadLines } from './access-read-log.ts';
 import { disableReadByNobodyLines, readByNobodyNote } from './access-read-by-nobody.ts';
 import { rescopeArchiveAfter, rescopeArchiveBefore } from './archive-rescope.ts';
@@ -154,6 +156,9 @@ Checks (read-only):
                                              returned; never text or query terms. Owner reads are not logged
   gbrain access who-read <slug> [--source <id>] [--since 30d] [--limit 100]
                                              Which members and audiences read the page, how often, and when
+  gbrain access derived [--source <id>] [--limit 100]
+                                             Pages only the owner reads because of a page they were derived from,
+                                             each with the way to that page and why it is private
 
 Bind credentials: gbrain auth create|rescope|register-client ... --member <id>|none [--may-act-for <list>|none]
 Preview a member's view: gbrain search "<query>" --as <member>
@@ -620,8 +625,12 @@ export async function runAccess(engine: BrainEngine, args: string[]): Promise<vo
         const r = await whoRead(engine, slug, { source: flagValue(rest, '--source'), since: flagValue(rest, '--since'), limit: flagValue(rest, '--limit') });
         return print(json, r, () => whoReadLines(r));
       }
+      case 'derived': {
+        const report = await readDerivedHidden(engine, { source: flagValue(rest, '--source'), limit: parseDerivedLimit(flagValue(rest, '--limit')) });
+        return print(json, report, () => derivedHiddenLines(report));
+      }
       default:
-        throw usageError(`Unknown access subcommand: ${cmd}.`, 'Use member, owner, members-read-lineage, serves, team, group, rule, apply, resume, who-can-read, who-read, log or check (gbrain access --help).', { code: 'unknown_command' });
+        throw usageError(`Unknown access subcommand: ${cmd}.`, 'Use member, owner, members-read-lineage, serves, team, group, rule, apply, resume, who-can-read, who-read, derived, log or check (gbrain access --help).', { code: 'unknown_command' });
     }
   } catch (e) {
     exitCliError(e, 'access');

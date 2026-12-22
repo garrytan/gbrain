@@ -168,11 +168,11 @@ export async function membersUnchanged(engine: Sql, sourceId: string, members: C
 
 /** Who may read a page, as the read predicate decides it: compared before and after a rebuild (rebuildWidens). */
 export interface RebuildAccess { open: boolean; public_part: boolean; readers: string[] | null; page_readers: string[] | null; folder_rule_ids: string[] | null }
-const ACCESS_SQL = `SELECT ${privatePagesFilterFragment('p')} AS open, ${privacyPartSql('p')} AS public_part, gbrain_access_readers(p.frontmatter) AS readers,
+const accessSql = () => `SELECT ${privatePagesFilterFragment('p')} AS open, ${privacyPartSql('p')} AS public_part, gbrain_access_readers(p.frontmatter) AS readers,
   p.page_readers, p.folder_rule_ids FROM pages p WHERE p.id = $1`;
 
 export async function readRebuildAccess(engine: Sql, pageId: number): Promise<RebuildAccess | null> {
-  return (await engine.executeRaw<RebuildAccess>(ACCESS_SQL, [pageId]))[0] ?? null;
+  return (await engine.executeRaw<RebuildAccess>(accessSql(), [pageId]))[0] ?? null;
 }
 
 /** Why the fresh page would be readable by someone who could not read the tombstone, or null. Anything it cannot tell widens. */

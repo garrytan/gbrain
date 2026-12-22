@@ -1,0 +1,47 @@
+import type { Migration } from './types.ts';
+
+// Applied by src/core/migrate.ts on the next initSchema(); see docs/ENGINES.md
+// ("Canonical schema sources") for when schema.sql or a TS fragment also changes.
+//
+// GST-7149: gbrain_declared_lineage_private(source_id, derived_from, honor_aliases) is the declared-origin arm of the
+// read-time privacy rule as a function. The body is declaredLineagePrivateSql (src/core/search/private-visibility.ts)
+// with the page's values as parameters; the comment there states the rule. The planner prices one call per page that
+// declares an origin instead of a recursive query, whose estimate alone passes jit_above_cost on Postgres. The function
+// turns jit off for its own statement for the same reason, and is plpgsql so a session plans that statement once
+// (force_generic_plan: the plan never depends on the values). Reads only.
+// No schema.sql mirror: like v282-v311, it exists only through migrations.
+export const v360: Migration = {
+  version: 360,
+  name: 'declared_lineage_private',
+  idempotent: true,
+  sql: `
+CREATE OR REPLACE FUNCTION gbrain_declared_lineage_private(p_source_id TEXT, p_derived_from JSONB, p_honor_aliases BOOLEAN) RETURNS boolean
+  LANGUAGE plpgsql STABLE PARALLEL SAFE SET search_path = pg_catalog, public, pg_temp SET jit = off SET plan_cache_mode = force_generic_plan AS $fn$
+BEGIN
+  RETURN EXISTS (
+    WITH RECURSIVE lineage(slug) AS (SELECT regexp_replace(declared.slug, '\\.md$', '') AS slug FROM jsonb_array_elements_text(
+    CASE jsonb_typeof(p_derived_from) WHEN 'array' THEN p_derived_from
+      WHEN 'string' THEN jsonb_build_array(p_derived_from) ELSE '[]'::jsonb END) AS declared(slug)
+      UNION SELECT step.slug FROM lineage CROSS JOIN LATERAL (
+        SELECT renamed.canonical_slug AS slug FROM slug_aliases renamed
+          WHERE renamed.source_id = p_source_id AND renamed.alias_slug = lineage.slug AND renamed.notes = 'rename'
+        UNION ALL SELECT moved.new_slug FROM slug_rename_history moved WHERE moved.source_id = p_source_id AND moved.old_slug = lineage.slug
+        UNION ALL SELECT origin.slug FROM pages lineage_page CROSS JOIN LATERAL (SELECT regexp_replace(declared.slug, '\\.md$', '') AS slug FROM jsonb_array_elements_text(
+    CASE jsonb_typeof(lineage_page.frontmatter->'derived_from') WHEN 'array' THEN lineage_page.frontmatter->'derived_from'
+      WHEN 'string' THEN jsonb_build_array(lineage_page.frontmatter->'derived_from') ELSE '[]'::jsonb END) AS declared(slug)
+            UNION ALL SELECT lineage_page.frontmatter->>'source_slug' WHERE lineage_page.type = 'atom'
+            UNION ALL SELECT lineage_page.frontmatter->'event'->>'depth' WHERE (lineage_page.type = 'event' AND lineage_page.frontmatter->>'captured_via' LIKE 'life-chronicle:%')) origin
+          WHERE lineage_page.source_id = p_source_id AND lineage_page.slug = lineage.slug) step
+        WHERE step.slug IS NOT NULL)
+    SELECT 1 FROM (SELECT lineage.slug, row_number() OVER () AS n FROM lineage) named
+      LEFT JOIN LATERAL (SELECT lineage_origin.id, lineage_origin.source_id, lineage_origin.type, lineage_origin.frontmatter FROM pages lineage_origin
+        WHERE lineage_origin.source_id = p_source_id AND lineage_origin.slug = named.slug OFFSET 0) declared_origin ON true
+    WHERE named.n > 10000 OR (declared_origin.id IS NOT NULL AND (NOT (COALESCE(declared_origin.frontmatter->>'visibility', CASE WHEN (declared_origin.type IN ('atom', 'question') OR (declared_origin.type = 'concept' AND declared_origin.frontmatter->>'synthesized_by' IS NOT NULL)) THEN 'private' ELSE 'world' END) <> 'private'
+    AND NOT COALESCE(declared_origin.frontmatter ? 'pinned_question', false)
+    AND NOT (p_honor_aliases AND declared_origin.frontmatter->>'visibility' IS NULL AND (COALESCE(translate(btrim(declared_origin.frontmatter->>'access', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') IN ('private','restricted','confidential'), false) OR COALESCE(translate(btrim(declared_origin.frontmatter->>'confidentiality', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') IN ('confidential','secret','private','restricted'), false))))
+      OR ((declared_origin.type IN ('atom', 'question') OR (declared_origin.type = 'concept' AND declared_origin.frontmatter->>'synthesized_by' IS NOT NULL)) AND gbrain_concept_inputs_private(declared_origin.id::integer))
+      OR ((declared_origin.type = 'event' AND declared_origin.frontmatter->>'captured_via' LIKE 'life-chronicle:%') AND NOT EXISTS (SELECT 1 FROM pages event_origin WHERE event_origin.source_id = p_source_id AND event_origin.slug = declared_origin.frontmatter->'event'->>'depth')))));
+END
+$fn$;
+`,
+};

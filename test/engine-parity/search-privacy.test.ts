@@ -41,6 +41,8 @@ const PAGES: readonly Fixture[] = [
   { source: 'default', slug: 'notes/private', title: 'Heliotrope Private', frontmatter: { visibility: 'private' } },
   { source: 'default', slug: 'notes/alias', title: 'Heliotrope Alias', frontmatter: { access: 'private' } },
   { source: 'default', slug: 'notes/readers', title: 'Heliotrope Readers', frontmatter: { readable_by: ['member:alice-example'] } },
+  { source: 'default', slug: 'digests/from-alias', title: 'Heliotrope Digest', frontmatter: { derived_from: ['notes/alias.md', 'notes/open'] } },
+  { source: 'default', slug: 'digests/from-digest', title: 'Heliotrope Digest Week', frontmatter: { derived_from: 'digests/from-alias' } },
   { source: 'other', slug: 'notes/other', title: 'Heliotrope Other' },
   { source: 'other', slug: 'notes/other-private', title: 'Heliotrope Other Private', frontmatter: { visibility: 'private' } },
   { source: 'vault', slug: 'notes/vault', title: 'Heliotrope Vault' },

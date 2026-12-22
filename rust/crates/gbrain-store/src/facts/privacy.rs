@@ -2051,7 +2051,7 @@ pub(crate) fn privacy_allows(
 ) -> Result<bool> {
     Ok(snapshot_allows(page, honor_aliases)
         && !derived_origin_private(read, page, honor_aliases)?
-        && !declared_lineage_private(read, page)?)
+        && !declared_lineage_private(read, page, honor_aliases)?)
 }
 
 /// `privateSnapshotFilterFragment`: `visibility` (an absent one is private on a derived page),
@@ -2101,20 +2101,7 @@ fn derived_origin_private(
         return atom_origin_private(read, page);
     }
     if derived_page(page) {
-        for input in concept_inputs(read, page)? {
-            let visibility = text(&input.frontmatter, "visibility");
-            let default = if input.page_type == "atom" {
-                "private"
-            } else {
-                "world"
-            };
-            if visibility.as_deref().unwrap_or(default) == "private"
-                || atom_origin_private(read, &input)?
-            {
-                return Ok(true);
-            }
-        }
-        return Ok(false);
+        return concept_inputs_private(read, page);
     }
     if page.page_type == "event" && life_chronicle(page) {
         let Some(depth) = chronicle_depth(page) else {
@@ -2122,7 +2109,8 @@ fn derived_origin_private(
         };
         let visible = match read_page(read, source, &depth)? {
             Some(origin) => {
-                snapshot_allows(&origin, honor_aliases) && !declared_lineage_private(read, &origin)?
+                snapshot_allows(&origin, honor_aliases)
+                    && !declared_lineage_private(read, &origin, honor_aliases)?
             }
             None => false,
         };
@@ -2150,12 +2138,71 @@ fn atom_origin_private(read: &dyn KvRead, page: &PageRecord) -> Result<bool> {
     any_page_where(read, source, &slugs, |p| Ok(explicitly_private(p)))
 }
 
-/// `declaredLineagePrivateSql`: a page named in `derived_from` is explicitly private.
-fn declared_lineage_private(read: &dyn KvRead, page: &PageRecord) -> Result<bool> {
-    match declared_slugs(&page.frontmatter) {
-        Some(slugs) => any_page_where(read, &page.source_id, &slugs, |p| Ok(explicitly_private(p))),
-        None => Ok(false),
+/// `conceptInputsPrivateSql`: an input of a synthesized concept or question, or that input's origin, is private.
+fn concept_inputs_private(read: &dyn KvRead, page: &PageRecord) -> Result<bool> {
+    for input in concept_inputs(read, page)? {
+        let visibility = text(&input.frontmatter, "visibility");
+        let default = if input.page_type == "atom" {
+            "private"
+        } else {
+            "world"
+        };
+        if visibility.as_deref().unwrap_or(default) == "private"
+            || atom_origin_private(read, &input)?
+        {
+            return Ok(true);
+        }
     }
+    Ok(false)
+}
+
+/// `LINEAGE_NAME_LIMIT`: the names a lineage may lead through before the page is private.
+const LINEAGE_NAME_LIMIT: usize = 10_000;
+
+/// `declaredLineagePrivateSql`: a page the lineage leads to is private: by its own fields, by an input (a synthesized
+/// concept or question), or by a missing meeting page (a Life Chronicle event). The walk starts at the `derived_from`
+/// names and follows each to the pages a rename moved it to, then to that page's own origins. A name is read once, so
+/// a loop ends; a lineage past [`LINEAGE_NAME_LIMIT`] names is private.
+fn declared_lineage_private(
+    read: &dyn KvRead,
+    page: &PageRecord,
+    honor_aliases: bool,
+) -> Result<bool> {
+    let source = page.source_id.as_str();
+    let mut next = declared_slugs(&page.frontmatter).unwrap_or_default();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    while let Some(slug) = next.pop() {
+        if !seen.insert(slug.clone()) {
+            continue;
+        }
+        if seen.len() > LINEAGE_NAME_LIMIT {
+            return Ok(true);
+        }
+        if let Some(origin) = read_page(read, source, &slug)? {
+            if !snapshot_allows(&origin, honor_aliases)
+                || (derived_page(&origin) && concept_inputs_private(read, &origin)?)
+            {
+                return Ok(true);
+            }
+            if origin.page_type == "event" && life_chronicle(&origin) {
+                match chronicle_depth(&origin) {
+                    Some(depth) if read_page(read, source, &depth)?.is_some() => next.push(depth),
+                    _ => return Ok(true),
+                }
+            }
+            if origin.page_type == "atom" {
+                next.extend(origin.frontmatter.field_text("source_slug"));
+            }
+            next.extend(declared_slugs(&origin.frontmatter).unwrap_or_default());
+        }
+        if let Some(alias) = read_slug_alias(read, source, &slug)?
+            && alias.notes.as_deref() == Some("rename")
+        {
+            next.push(alias.canonical_slug);
+        }
+        next.extend(renamed_to(read, source, &slug)?);
+    }
+    Ok(false)
 }
 
 #[cfg(test)]

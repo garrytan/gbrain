@@ -123,8 +123,8 @@ struct PageRef {
     target: String,
 }
 
-/// The references the pages of one source make (`refs`): `source_slug` and the slugs its rename alias and
-/// rename history move it to, the chronicle depth parent, and each declared lineage slug. The scan keeps
+/// The references the pages of one source make (`refs`): `source_slug` and each declared lineage slug, with the slugs a
+/// rename alias and the rename history move them to, and the chronicle depth parent. The scan keeps
 /// only the reference fields of each page; the alias and rename lookups run after it.
 fn source_refs(read: &dyn KvRead, source_id: &str) -> Result<Vec<PageRef>> {
     let mut out = Vec::new();
@@ -168,12 +168,12 @@ fn source_refs(read: &dyn KvRead, source_id: &str) -> Result<Vec<PageRef>> {
         return Err(e);
     }
     let mut moved = Vec::new();
-    for r in out.iter().filter(|r| r.kind == Kind::SourceSlug) {
+    for r in out.iter().filter(|r| r.kind != Kind::Depth) {
         let also = |target| PageRef {
             id: r.id,
             source_id: r.source_id.clone(),
             slug: r.slug.clone(),
-            kind: Kind::SourceSlug,
+            kind: r.kind,
             target,
         };
         if let Some(alias) = read_slug_alias(read, &r.source_id, &r.target)?

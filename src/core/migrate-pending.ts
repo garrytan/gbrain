@@ -6,10 +6,13 @@ import { LATEST_SCHEMA_VERSION } from './schema-migrations/latest.generated.ts';
 const SCHEMA_VERSION_SEEN = Symbol('gbrain.schemaVersionSeen');
 const SCHEMA_VERSION_AT_CONNECT = Symbol('gbrain.schemaVersionAtConnect');
 type Recorded = { [SCHEMA_VERSION_SEEN]?: number; [SCHEMA_VERSION_AT_CONNECT]?: number };
+/** Every live engine that recorded a version, for a call that names no engine (lowestSchemaVersionSeen). */
+const recordedEngines = new Set<WeakRef<Recorded>>();
 
 /** GST-2687: records config `version` on the engine as it just read or wrote it (the connect gate below, migrations); a transaction or view records on its engine. */
 export function noteSchemaVersion(engine: object, version: number): void {
   const recorded = engineKey(engine) as Recorded;
+  if (!(SCHEMA_VERSION_SEEN in recorded) && 'executeRaw' in recorded) recordedEngines.add(new WeakRef(recorded));
   recorded[SCHEMA_VERSION_SEEN] = Number.isInteger(version) ? version : undefined;
   if (recorded[SCHEMA_VERSION_AT_CONNECT] === undefined && Number.isInteger(version)) recorded[SCHEMA_VERSION_AT_CONNECT] = version;
 }
@@ -22,6 +25,19 @@ export function schemaVersionAtConnect(engine: object): number | undefined {
 /** The schema version `engine` (or the engine a transaction or view belongs to) last recorded, read with no query; undefined when none was. */
 export function schemaVersionSeen(engine: object): number | undefined {
   return (engineKey(engine) as Recorded)[SCHEMA_VERSION_SEEN];
+}
+
+/** The lowest schema version any live engine of this process recorded, for a call that entered no engine scope; undefined when none did. */
+export function lowestSchemaVersionSeen(): number | undefined {
+  let lowest: number | undefined;
+  for (const ref of recordedEngines) {
+    const recorded = ref.deref();
+    if (!recorded) { recordedEngines.delete(ref); continue; }
+    const version = recorded[SCHEMA_VERSION_SEEN];
+    if (version === undefined) return undefined;
+    if (lowest === undefined || version < lowest) lowest = version;
+  }
+  return lowest;
 }
 
 /**

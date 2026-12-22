@@ -781,6 +781,133 @@ fn exclude_private_hides_rows_the_private_provenance_policy_hides() {
     assert_eq!(entity(false), 1);
 }
 
+/// The declared lineage is followed through every page it leads to, across renames, by every privacy label; a loop ends
+/// and a lineage past 10,000 names is private.
+#[test]
+fn exclude_private_follows_a_declared_lineage_through_renames_and_chains() {
+    let b = brain("facts-declared-lineage");
+    let event = |depth: &str| json!({ "visibility": "world", "captured_via": "life-chronicle:x", "event": { "depth": depth } });
+    let names = |n: usize| (0..n).map(|i| format!("x/{i}")).collect::<Vec<_>>();
+    let pages = [
+        ("notes/plan", "note", json!({ "visibility": "private" })),
+        ("notes/alias", "note", json!({ "access": "private" })),
+        ("notes/open", "note", json!({})),
+        (
+            "notes/day",
+            "note",
+            json!({ "derived_from": "notes/plan.md" }),
+        ),
+        (
+            "notes/week",
+            "note",
+            json!({ "derived_from": ["notes/day"] }),
+        ),
+        (
+            "notes/from-alias",
+            "note",
+            json!({ "derived_from": ["notes/alias"] }),
+        ),
+        (
+            "atoms/a",
+            "atom",
+            json!({ "visibility": "world", "source_slug": "notes/plan" }),
+        ),
+        (
+            "notes/from-atom",
+            "note",
+            json!({ "derived_from": ["atoms/a"] }),
+        ),
+        ("events/e", "event", event("notes/day")),
+        (
+            "notes/from-event",
+            "note",
+            json!({ "derived_from": ["events/e"] }),
+        ),
+        ("events/lost", "event", event("notes/never-written")),
+        (
+            "notes/from-lost",
+            "note",
+            json!({ "derived_from": ["events/lost"] }),
+        ),
+        (
+            "notes/open-day",
+            "note",
+            json!({ "derived_from": ["notes/open", "notes/never-written"] }),
+        ),
+        (
+            "notes/open-week",
+            "note",
+            json!({ "derived_from": ["notes/open-day"] }),
+        ),
+        (
+            "notes/loop-a",
+            "note",
+            json!({ "derived_from": ["notes/loop-b"] }),
+        ),
+        (
+            "notes/loop-b",
+            "note",
+            json!({ "derived_from": ["notes/loop-a", "notes/loop-b"] }),
+        ),
+        (
+            "notes/at-limit",
+            "note",
+            json!({ "derived_from": names(10_000) }),
+        ),
+        (
+            "notes/past-limit",
+            "note",
+            json!({ "derived_from": names(10_001) }),
+        ),
+    ];
+    for (slug, kind, frontmatter) in &pages {
+        let page: gbrain_store::pages::PageInput = args(json!({
+            "type": kind, "title": slug, "compiled_truth": "x", "frontmatter": frontmatter }));
+        b.put_page(slug, &page, &args(json!({}))).unwrap();
+    }
+    let rows: Vec<(&str, &str)> = pages.iter().map(|(slug, ..)| (*slug, "subject")).collect();
+    batch(&b, Value::Array(pages_rows(&rows)));
+    let kept = |honor: bool| {
+        let policy = json!({ "honorAliases": honor, "entityPrivacy": true, "ownerOnly": "fn" });
+        let rows = by_entity(
+            &b,
+            "subject",
+            json!({ "excludePrivate": policy, "limit": 100 }),
+        );
+        let mut kept: Vec<String> = facts(&rows).into_iter().map(str::to_string).collect();
+        kept.sort_unstable();
+        kept
+    };
+    let open = [
+        "notes/at-limit",
+        "notes/loop-a",
+        "notes/loop-b",
+        "notes/open",
+        "notes/open-day",
+        "notes/open-week",
+    ];
+    assert_eq!(kept(true), open);
+    for (from, to) in [("notes/plan", "archive/plan"), ("notes/day", "archive/day")] {
+        assert_eq!(b.update_slug(from, to, None).unwrap(), 1);
+    }
+    // The facts of the two moved pages name slugs no page holds now, so they read as facts with no page.
+    let hidden = |kept: Vec<String>| {
+        [
+            "notes/week",
+            "notes/from-alias",
+            "notes/from-atom",
+            "notes/from-event",
+            "notes/from-lost",
+            "notes/past-limit",
+        ]
+        .into_iter()
+        .filter(|slug| !kept.iter().any(|k| k == slug))
+        .count()
+    };
+    assert_eq!(hidden(kept(true)), 6);
+    assert!(kept(false).iter().any(|slug| slug == "notes/from-alias"));
+}
+
 fn pages_rows(rows: &[(&str, &str)]) -> Vec<Value> {
     rows.iter()
         .enumerate()

@@ -25,7 +25,7 @@ import type { BrainEngine } from '../engine.ts';
 import { isEngineDegraded, onEngineRecovered } from '../degraded-marker.ts';
 import { engineKey } from '../engine-key.ts';
 import { embeddedKey, embeddedKeyInScope, engineScopeStore, unscopedWithOpenEmbeddedEngines } from '../engine-scope-store.ts';
-import { noteSchemaVersion, schemaVersionSeen } from '../migrate-pending.ts';
+import { lowestSchemaVersionSeen, noteSchemaVersion, schemaVersionSeen } from '../migrate-pending.ts';
 import { requestConfigRows } from '../config-snapshot.ts';
 import { isValidSourceId } from '../source-id.ts';
 import { asciiLower, asciiLowerSql, edgeTrimSql } from '../edge-whitespace.ts';
@@ -95,7 +95,7 @@ export function privatePagesFilterFragment(pageAlias: string, derived = false): 
 export function privacyPartSql(pageAlias: string, shadowedPages = false): string {
   return `(${privateSnapshotFilterFragment(pageAlias)}
     AND NOT ${derivedOriginPrivateSql(pageAlias, shadowedPages)}
-    AND NOT ${declaredLineagePrivateSql(pageAlias)})`;
+    AND NOT ${declaredLineagePrivateSql(pageAlias, shadowedPages)})`;
 }
 
 /**
@@ -735,22 +735,69 @@ export function isPrivatePageForCaller(page: { type?: string | null; frontmatter
 }
 
 /**
- * Declared lineage: a page whose frontmatter `derived_from` names a page (one
- * slug or a list, `.md` optional) that is explicitly `visibility: private` in
- * the same source is private too, whatever its own field says. Summaries,
- * digests and reports written from finance-only or other private material
- * therefore stay behind the same boundary as their inputs. Only an explicitly
- * private input propagates; a missing input does not hide the page.
+ * The names one page's lineage may lead through before the page is hidden (declaredLineagePrivateSql): past it the walk
+ * stops, so a chain too long to follow reads as private instead of costing a read without bound.
  */
-function declaredLineagePrivateSql(p: string): string {
+export const LINEAGE_NAME_LIMIT = 10_000;
+
+/** SQL rows (slug): the pages a page names in `derived_from` (one slug or a list, `.md` optional). */
+export function declaredOriginSlugsSql(p: string): string {
+  return `SELECT regexp_replace(declared.slug, '\\.md$', '') AS slug FROM jsonb_array_elements_text(
+    CASE jsonb_typeof(${p}.frontmatter->'derived_from') WHEN 'array' THEN ${p}.frontmatter->'derived_from'
+      WHEN 'string' THEN jsonb_build_array(${p}.frontmatter->'derived_from') ELSE '[]'::jsonb END) AS declared(slug)`;
+}
+
+const chroniclePageSql = (p: string): string => `(${p}.type = 'event' AND ${p}.frontmatter->>'captured_via' LIKE 'life-chronicle:%')`;
+
+/**
+ * Declared lineage: a page whose frontmatter `derived_from` names a page of the same source that is private to remote
+ * readers is private too, whatever its own field says, and so is every page further down the chain. Summaries, digests
+ * and reports written from finance-only or other private material therefore stay behind the same boundary as their
+ * inputs. An origin is private by its own fields (privateSnapshotFilterFragment: `visibility`, a privacy alias, a
+ * pinned question, a derived type with no `visibility`), by a private input (a synthesized concept or question), or by a
+ * missing meeting page (a Life Chronicle event). The walk follows each name to the page that holds it and to every page a rename moved it to (slug_aliases and
+ * slug_rename_history, as an atom's origin is followed), then that page's own origins: `derived_from`, an atom's
+ * `source_slug`, a Life Chronicle event's `event.depth`. UNION keeps each name once, so a loop ends; a page whose
+ * lineage runs past LINEAGE_NAME_LIMIT names is private. A name no page holds does not hide the page.
+ */
+function declaredLineagePrivateSql(p: string, shadowedPages = false): string {
+  // The inline walk is far dearer to plan than one call, so a render outside every engine scope goes by the engines of this process.
+  const schema = readSchemaVersion() ?? (engineScopeStore.getStore() || currentCallerAccess().remotePolicy ? undefined : lowestSchemaVersionSeen());
+  if (!shadowedPages && schema !== undefined && schema >= DECLARED_LINEAGE_PRIVATE_SINCE) {
+    return `(CASE WHEN jsonb_typeof(${p}.frontmatter->'derived_from') IN ('array', 'string')
+      THEN gbrain_declared_lineage_private(${p}.source_id, ${p}.frontmatter->'derived_from', ${honorAliases()}) ELSE false END)`;
+  }
   return `(CASE WHEN jsonb_typeof(${p}.frontmatter->'derived_from') IN ('array', 'string') THEN EXISTS (
-    SELECT 1 FROM pages declared_origin
-    WHERE declared_origin.source_id = ${p}.source_id
-      AND declared_origin.frontmatter->>'visibility' = 'private'
-      AND declared_origin.slug = ANY(ARRAY(
-        SELECT regexp_replace(declared.slug, '\\.md$', '') FROM jsonb_array_elements_text(
-          CASE WHEN jsonb_typeof(${p}.frontmatter->'derived_from') = 'array' THEN ${p}.frontmatter->'derived_from'
-            ELSE jsonb_build_array(${p}.frontmatter->'derived_from') END) AS declared(slug)))) ELSE false END)`;
+    WITH RECURSIVE lineage(slug) AS (${declaredOriginSlugsSql(p)}
+      UNION SELECT step.slug FROM lineage CROSS JOIN LATERAL (
+        SELECT renamed.canonical_slug AS slug FROM slug_aliases renamed
+          WHERE renamed.source_id = ${p}.source_id AND renamed.alias_slug = lineage.slug AND renamed.notes = 'rename'
+        UNION ALL SELECT moved.new_slug FROM slug_rename_history moved WHERE moved.source_id = ${p}.source_id AND moved.old_slug = lineage.slug
+        UNION ALL SELECT origin.slug FROM pages lineage_page CROSS JOIN LATERAL (${declaredOriginSlugsSql('lineage_page')}
+            UNION ALL SELECT lineage_page.frontmatter->>'source_slug' WHERE lineage_page.type = 'atom'
+            UNION ALL SELECT lineage_page.frontmatter->'event'->>'depth' WHERE ${chroniclePageSql('lineage_page')}) origin
+          WHERE lineage_page.source_id = ${p}.source_id AND lineage_page.slug = lineage.slug) step
+        WHERE step.slug IS NOT NULL)
+    SELECT 1 FROM (SELECT lineage.slug, row_number() OVER () AS n FROM lineage) named
+      LEFT JOIN LATERAL (SELECT lineage_origin.id, lineage_origin.source_id, lineage_origin.type, lineage_origin.frontmatter FROM pages lineage_origin
+        WHERE lineage_origin.source_id = ${p}.source_id AND lineage_origin.slug = named.slug OFFSET 0) declared_origin ON true
+    WHERE named.n > ${LINEAGE_NAME_LIMIT} OR (declared_origin.id IS NOT NULL AND (NOT ${privateSnapshotFilterFragment('declared_origin')}
+      OR (${derivedPageSql('declared_origin')} AND ${conceptInputsPrivateSql('declared_origin', shadowedPages)})
+      OR (${chroniclePageSql('declared_origin')} AND NOT EXISTS (SELECT 1 FROM pages event_origin WHERE event_origin.source_id = ${p}.source_id AND event_origin.slug = declared_origin.frontmatter->'event'->>'depth'))))) ELSE false END)`;
+}
+
+/** Page `p` is not private by its own fields, and a page of its declared lineage, or of its Life Chronicle meeting page's, is. */
+export function hiddenByLineageSql(p: string): string {
+  return `(${privateSnapshotFilterFragment(p)} AND (${declaredLineagePrivateSql(p)} OR (${chroniclePageSql(p)} AND EXISTS (SELECT 1 FROM pages meeting
+    WHERE meeting.source_id = ${p}.source_id AND meeting.slug = ${p}.frontmatter->'event'->>'depth' AND ${privateSnapshotFilterFragment('meeting')} AND ${declaredLineagePrivateSql('meeting')}))))`;
+}
+
+/** SQL text: why page `o` is private as an origin (declaredLineagePrivateSql), or null when it is not. */
+export function originPrivateReasonSql(o: string): string {
+  return `CASE WHEN ${o}.frontmatter->>'visibility' = 'private' THEN 'private' WHEN COALESCE(${o}.frontmatter ? 'pinned_question', false) THEN 'pinned_question'
+    WHEN NOT ${privateSnapshotFilterFragment(o)} THEN CASE WHEN ${derivedPageSql(o)} THEN 'no_visibility' ELSE 'privacy_label' END
+    WHEN ${derivedPageSql(o)} AND ${conceptInputsPrivateSql(o, false)} THEN 'private_input'
+    WHEN ${chroniclePageSql(o)} AND NOT EXISTS (SELECT 1 FROM pages meeting WHERE meeting.source_id = ${o}.source_id AND meeting.slug = ${o}.frontmatter->'event'->>'depth') THEN 'meeting_page_missing' END`;
 }
 
 /**
@@ -787,6 +834,8 @@ export function privateSnapshotFilterFragment(alias: string): string {
  */
 /** The schema version (migration v311) that creates gbrain_concept_inputs_private; a literal so the CLI dispatcher never loads a migration module. */
 export const CONCEPT_INPUTS_PRIVATE_SINCE = 311;
+/** The schema version (migration v360) that creates gbrain_declared_lineage_private; below it declaredLineagePrivateSql runs inline. */
+export const DECLARED_LINEAGE_PRIVATE_SINCE = 360;
 
 /** The read's schema version: the one its remote, scope or attested caller record carries, else the one the engine in scope recorded (schemaVersionSeen); undefined when neither. */
 function readSchemaVersion(): number | undefined {
@@ -815,20 +864,28 @@ export function withSchemaVersion<T>(version: number, fn: () => T): T {
   return engineScopeStore.run(scope, fn);
 }
 
-function derivedOriginPrivateSql(p: string, shadowedPages: boolean): string {
-  const privateOrigin = (atom: string, alias: string) => `EXISTS (SELECT 1 FROM pages ${alias} WHERE ${alias}.source_id = ${atom}.source_id
-      AND ${alias}.slug = ANY(${atomOriginSlugsSql(atom)}) AND ${alias}.frontmatter->>'visibility' = 'private')`;
+/** An origin page of atom `atom` (its `source_slug` or the page a rename moved it to) is explicitly private. */
+function atomOriginPrivateSql(atom: string, alias: string): string {
+  return `(EXISTS (SELECT 1 FROM pages ${alias} WHERE ${alias}.source_id = ${atom}.source_id
+      AND ${alias}.slug = ANY(${atomOriginSlugsSql(atom)}) AND ${alias}.frontmatter->>'visibility' = 'private') OR ${atomMovedOriginPrivateSql(atom)})`;
+}
+
+/** An input atom of synthesized concept `p`, or that atom's origin, is private. */
+function conceptInputsPrivateSql(p: string, shadowedPages: boolean): string {
   const schema = readSchemaVersion();
-  const conceptInputsPrivate = !shadowedPages && schema !== undefined && schema >= CONCEPT_INPUTS_PRIVATE_SINCE ? `gbrain_concept_inputs_private((${p}.id)::integer)`
+  return !shadowedPages && schema !== undefined && schema >= CONCEPT_INPUTS_PRIVATE_SINCE ? `gbrain_concept_inputs_private((${p}.id)::integer)`
     : `EXISTS (SELECT 1 FROM links derived_input_link
       JOIN pages derived_input ON derived_input.id = derived_input_link.to_page_id
       WHERE derived_input_link.from_page_id = ${p}.id AND derived_input_link.link_source = 'concept-provenance'
         AND derived_input_link.link_type = 'synthesized_from'
         AND (COALESCE(derived_input.frontmatter->>'visibility', CASE WHEN derived_input.type = 'atom' THEN 'private' ELSE 'world' END) = 'private'
-          OR ${privateOrigin('derived_input', 'derived_input_origin')} OR ${atomMovedOriginPrivateSql('derived_input')}))`;
-  return `(CASE WHEN ${p}.type = 'atom' THEN (${privateOrigin(p, 'derived_origin')} OR ${atomMovedOriginPrivateSql(p)})
-    WHEN ${derivedPageSql(p)} THEN ${conceptInputsPrivate}
-    WHEN ${p}.type = 'event' AND ${p}.frontmatter->>'captured_via' LIKE 'life-chronicle:%' THEN ${chronicleOriginNotVisibleSql(p)}
+          OR ${atomOriginPrivateSql('derived_input', 'derived_input_origin')}))`;
+}
+
+function derivedOriginPrivateSql(p: string, shadowedPages: boolean): string {
+  return `(CASE WHEN ${p}.type = 'atom' THEN ${atomOriginPrivateSql(p, 'derived_origin')}
+    WHEN ${derivedPageSql(p)} THEN ${conceptInputsPrivateSql(p, shadowedPages)}
+    WHEN ${p}.type = 'event' AND ${p}.frontmatter->>'captured_via' LIKE 'life-chronicle:%' THEN ${chronicleOriginNotVisibleSql(p, shadowedPages)}
     ELSE false END)`;
 }
 
@@ -839,11 +896,11 @@ function derivedOriginPrivateSql(p: string, shadowedPages: boolean): string {
  * closed when that origin is missing (renamed or purged). Covers events
  * written before the rule existed, at read time.
  */
-function chronicleOriginNotVisibleSql(p: string): string {
+function chronicleOriginNotVisibleSql(p: string, shadowedPages: boolean): string {
   return `NOT EXISTS (SELECT 1 FROM pages chronicle_origin WHERE chronicle_origin.source_id = ${p}.source_id
       AND chronicle_origin.slug = ${p}.frontmatter->'event'->>'depth'
       AND ${privateSnapshotFilterFragment('chronicle_origin')}
-      AND NOT ${declaredLineagePrivateSql('chronicle_origin')})`;
+      AND NOT ${declaredLineagePrivateSql('chronicle_origin', shadowedPages)})`;
 }
 
 export type Visibility = 'private' | 'world';

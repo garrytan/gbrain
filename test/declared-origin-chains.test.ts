@@ -1,0 +1,226 @@
+/**
+ * A page's `derived_from` origins are followed the way the rest of the page rules follow a page: across a rename, by
+ * every privacy label, and through the origins of its origins.
+ * 1. Protects: a remote caller reads a derived page only while no page it was derived from, at any distance, is private
+ *    to that caller: after the origin was renamed (once, twice, onto a slug since reused, or deleted and restored),
+ *    when the origin is private by an alias (`access`, `confidentiality`), and through other derived pages, atoms,
+ *    Life Chronicle events and synthesized concepts. Loops end, and a lineage past LINEAGE_NAME_LIMIT names is private.
+ *    A purge of a renamed origin labels the derived page first, on an explicit purge and on expiry. Clearing a label
+ *    names every page down the chain that the clear would expose, and a page in Git keeps its place class. `gbrain access
+ *    derived` lists the pages the owner alone reads for this reason. The SQL function and the inline rule agree.
+ * 2. Fails when: one of those reads opens, a page whose origins are all public (or never existed) is hidden, the owner's
+ *    local reads change, or the visibility.honor_aliases opt-out is ignored.
+ * 3. Real seams: dispatchToolCall with remote: true, the sync rename (renamePageOntoSlug), delete_page and the expiry
+ *    purge, privacyClass, windowDependents; PGLite and (with DATABASE_URL) Postgres.
+ */
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import { runAccess } from '../src/commands/access.ts';
+import { renamePageOntoSlug } from '../src/commands/sync/rename-collision.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { importFromContent } from '../src/core/import-file.ts';
+import { privacyClass } from '../src/core/persistence/git-declared.ts';
+import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { windowDependents } from '../src/core/repair/private-labels.ts';
+import { LATEST_SCHEMA_VERSION } from '../src/core/schema-migrations/latest.generated.ts';
+import { v360 } from '../src/core/schema-migrations/v360-declared-lineage-private.ts';
+import { __resetPrivateVisibilityCacheForTests, DECLARED_LINEAGE_PRIVATE_SINCE, HONOR_ALIASES_KEY, LINEAGE_NAME_LIMIT, privacyPartSql, readHonorAliases, withSchemaVersion } from '../src/core/search/private-visibility.ts';
+import { dispatchToolCall } from '../src/mcp/dispatch.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { testBackends } from './helpers/test-backends.ts';
+
+const canary = (sourceId: string, slug: string) => `canary${(sourceId + slug).replace(/[^a-z0-9]/g, '')}`;
+const PRIVATE = ['visibility: private'];
+const from = (...slugs: string[]) => [`derived_from: [${slugs.join(', ')}]`];
+
+for (const backend of testBackends()) {
+  describe(`declared origins (${backend})`, () => {
+    let engine: BrainEngine;
+    let close: () => Promise<void>;
+    let sources = 0;
+
+    beforeAll(async () => {
+      if (backend === 'postgres') {
+        const pg = await isolatedPersistencePostgres(process.env.DATABASE_URL!);
+        engine = pg.engine; close = pg.close;
+        return;
+      }
+      const lite = new PGLiteEngine();
+      await lite.connect({ engine: 'pglite' } as never);
+      await lite.initSchema();
+      engine = lite; close = () => lite.disconnect();
+    }, 120_000);
+    afterAll(async () => { await close(); });
+
+    /** A new source holding `pages` ([slug, frontmatter lines, type]). */
+    async function seed(...pages: Array<[slug: string, fm: string[], type?: string]>): Promise<string> {
+      const sourceId = `s${++sources}`;
+      await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1)', [sourceId]);
+      for (const page of pages) await put(sourceId, ...page);
+      return sourceId;
+    }
+    const put = (sourceId: string, slug: string, fm: string[], type = 'note') => importFromContent(engine, slug,
+      ['---', `type: ${type}`, `title: ${slug}`, ...fm, '---', '', `Harbor ledger planning notes ${canary(sourceId, slug)}.`, ''].join('\n'), { sourceId, noEmbed: true });
+    const move = async (sourceId: string, oldSlug: string, newSlug: string) => {
+      expect(await renamePageOntoSlug(engine, { sourceId, oldSlug, newSlug, to: `${newSlug}.md` })).toBe('renamed');
+    };
+    const call = async (remote: boolean, op: string, params: Record<string, unknown>, sourceId: string) => {
+      __resetPrivateVisibilityCacheForTests();
+      const out = await dispatchToolCall(engine, op, params, remote ? { remote: true, transport: 'stdio', sourceId, takesHoldersAllowList: ['world'] } : { remote: false, sourceId });
+      return out.content.map(c => c.text).join('\n');
+    };
+    /** Which reads return the page: a remote caller's, and that the local owner still reads it. */
+    async function readable(sourceId: string, slug: string): Promise<string[]> {
+      const text = canary(sourceId, slug);
+      expect(await call(false, 'get_page', { slug, include_content: true }, sourceId)).toContain(text);
+      const got: string[] = [];
+      if ((await call(true, 'get_page', { slug, include_content: true }, sourceId)).includes(text)) got.push('get_page');
+      if ((await call(true, 'list_pages', { limit: 100 }, sourceId)).includes(`"${slug}"`)) got.push('list_pages');
+      if ((await call(true, 'search', { query: text, match: 'keyword' }, sourceId)).includes(slug)) got.push('search');
+      return got;
+    }
+    const hidden = async (sourceId: string, slug: string) => expect({ slug, reads: await readable(sourceId, slug) }).toEqual({ slug, reads: [] });
+    const open = async (sourceId: string, slug: string) => expect({ slug, reads: await readable(sourceId, slug) }).toEqual({ slug, reads: ['get_page', 'list_pages', 'search'] });
+    const pageOf = async (sourceId: string, slug: string) => (await engine.executeRaw<{ id: number; type: string; frontmatter: Record<string, unknown>; revision: string }>(
+      'SELECT id, type, frontmatter, knowledge_revision::text AS revision FROM pages WHERE source_id = $1 AND slug = $2', [sourceId, slug]))[0]!;
+
+    test('a rename of the origin, a second one, and a new page at the old slug change nothing', async () => {
+      const s = await seed(['notes/plan', PRIVATE], ['notes/digest', ['derived_from: notes/plan.md']], ['notes/open', []], ['notes/open-digest', from('notes/open')]);
+      await hidden(s, 'notes/digest');
+      await move(s, 'notes/plan', 'archive/plan');
+      await hidden(s, 'notes/digest');
+      const page = await pageOf(s, 'notes/digest');
+      expect(await privacyClass(engine, s, { id: page.id, slug: 'notes/digest', type: page.type, frontmatter: page.frontmatter })).toBe('lineage_private');
+      await move(s, 'archive/plan', 'archive/plan-2026');
+      await hidden(s, 'notes/digest');
+      await put(s, 'notes/plan', []);
+      await hidden(s, 'notes/digest');
+      await move(s, 'notes/plan', 'notes/plan-open');
+      await hidden(s, 'notes/digest');
+      await move(s, 'notes/open', 'archive/open');
+      await open(s, 'notes/open-digest');
+    }, 120_000);
+
+    test('an origin private by an alias counts, and the operator opt-out of aliases covers it', async () => {
+      const s = await seed(['notes/a', ['access: private']], ['notes/c', ['confidentiality: secret']], ['notes/from-a', from('notes/a')], ['notes/from-c', from('notes/c')],
+        ['notes/world-a', ['access: private', 'visibility: world']], ['notes/from-world-a', from('notes/world-a')]);
+      await hidden(s, 'notes/from-a');
+      await hidden(s, 'notes/from-c');
+      await open(s, 'notes/from-world-a');
+      await engine.setConfig(HONOR_ALIASES_KEY, 'false');
+      try { await open(s, 'notes/from-a'); } finally { await engine.setConfig(HONOR_ALIASES_KEY, 'true'); }
+      await hidden(s, 'notes/from-a');
+    }, 120_000);
+
+    test('the origins of an origin count: digests, atoms, chronicle events and concepts, across a rename in the middle', async () => {
+      const s = await seed(['notes/plan', PRIVATE], ['notes/day', from('notes/plan')], ['notes/week', from('notes/day')], ['notes/month', from('notes/week')],
+        ['atoms/claim', ['visibility: world', 'source_slug: notes/plan'], 'atom'], ['notes/from-atom', from('atoms/claim')],
+        ['events/call', ['visibility: world', 'captured_via: life-chronicle:test', 'event: { depth: notes/day }'], 'event'], ['notes/from-event', from('events/call')],
+        ['concepts/idea', ['visibility: world', 'synthesized_by: test'], 'concept'], ['notes/from-concept', from('concepts/idea')],
+        ['notes/open', []], ['notes/open-day', from('notes/open', 'notes/never-written')], ['notes/open-week', from('notes/open-day')]);
+      await engine.executeRaw(`INSERT INTO links (from_page_id, to_page_id, link_type, link_source) VALUES ($1, $2, 'synthesized_from', 'concept-provenance')`,
+        [(await pageOf(s, 'concepts/idea')).id, (await pageOf(s, 'atoms/claim')).id]);
+      const derived = ['notes/day', 'notes/week', 'notes/month', 'notes/from-atom', 'notes/from-event', 'notes/from-concept'];
+      for (const slug of derived) await hidden(s, slug);
+      await move(s, 'notes/day', 'archive/day');
+      await move(s, 'notes/plan', 'archive/plan');
+      for (const slug of ['notes/week', 'notes/month', 'notes/from-atom', 'notes/from-event', 'notes/from-concept']) await hidden(s, slug);
+      await open(s, 'notes/open-week');
+      await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id = $1 AND slug = 'notes/open'`, [s]);
+      await hidden(s, 'notes/open-week');
+    }, 120_000);
+
+    test('gbrain access derived lists each page only the owner reads for this reason, with the way to the private page', async () => {
+      const s = await seed(['notes/plan', PRIVATE], ['notes/direct', from('notes/plan', 'notes/open')], ['notes/open', []], ['notes/open-digest', from('notes/open')],
+        ['notes/label', ['access: private']], ['notes/from-label', from('notes/label')], ['notes/moved', PRIVATE], ['notes/from-moved', from('notes/moved')], ['notes/week', from('notes/from-moved')],
+        ['notes/own', ['visibility: private', ...from('notes/plan')]],
+        ['events/call', ['visibility: world', 'captured_via: life-chronicle:test', 'event: { depth: notes/week }'], 'event']);
+      await move(s, 'notes/moved', 'archive/moved');
+      const run = async (...args: string[]) => {
+        const lines: string[] = [];
+        const spy = spyOn(console, 'log').mockImplementation((line: unknown) => { lines.push(String(line)); });
+        try { await runAccess(engine, ['derived', '--source', s, ...args]); } finally { spy.mockRestore(); }
+        return lines.join('\n');
+      };
+      const page = (slug: string, direct: boolean, reason: string, ...path: string[]) => ({ source_id: s, slug, direct, reason, path });
+      const all = [
+        page('events/call', false, 'private', 'notes/week', 'notes/from-moved', 'notes/moved', 'archive/moved'), page('notes/direct', true, 'private', 'notes/plan'),
+        page('notes/from-label', false, 'privacy_label', 'notes/label'), page('notes/from-moved', false, 'private', 'notes/moved', 'archive/moved'),
+        page('notes/week', false, 'private', 'notes/from-moved', 'notes/moved', 'archive/moved')];
+      expect(JSON.parse(await run('--json'))).toEqual({ total: 5, pages: all, truncated: false });
+      expect(JSON.parse(await run('--json', '--limit', '2'))).toEqual({ total: 5, pages: all.slice(0, 2), truncated: true });
+      expect(await run()).toContain(`${s}:notes/from-moved  <- notes/moved <- archive/moved  (visibility: private)`);
+    }, 120_000);
+
+    test('the SQL function (v360) and the inline form hide the same pages', async () => {
+      const labels = [[], PRIVATE, ['visibility: world'], ['access: restricted'], ['confidentiality: " Secret "'], ['access: private', 'visibility: world'], ['pinned_question: true']];
+      const types: Array<[string, string[]]> = [['note', []], ['question', []], ['concept', ['synthesized_by: test']], ['atom', ['source_slug: base/1']], ['atom', ['source_slug: base/0']],
+        ['event', ['captured_via: life-chronicle:test', 'event: { depth: base/0 }']], ['event', ['captured_via: life-chronicle:test', 'event: { depth: base/none }']]];
+      const cases = types.flatMap(([type, fm], t) => labels.map((label, l) => ({ slug: `base/k${t}-${l}`, type, fm: [...fm, ...label] })));
+      const s = await seed(['base/0', []], ['base/1', PRIVATE], ...cases.map(c => [c.slug, c.fm, c.type] as [string, string[], string]),
+        ...cases.map((c, i) => [`up/${i}`, from(c.slug)] as [string, string[]]), ...cases.map((_, i) => [`top/${i}`, from(`up/${i}`, 'base/0')] as [string, string[]]));
+      for (let i = 0; i < cases.length; i += 3) await move(s, `up/${i}`, `moved/${i}`);
+      expect(DECLARED_LINEAGE_PRIVATE_SINCE).toBe(v360.version);
+      for (const honor of ['true', 'false']) {
+        await engine.setConfig(HONOR_ALIASES_KEY, honor);
+        await readHonorAliases(engine);
+        const inline = privacyPartSql('p', true), fn = withSchemaVersion(LATEST_SCHEMA_VERSION, () => privacyPartSql('p'));
+        expect([inline.includes('gbrain_declared_lineage_private('), fn.includes('gbrain_declared_lineage_private(')]).toEqual([false, true]);
+        const rows = await engine.executeRaw<{ slug: string; inline: boolean; fn: boolean }>(`SELECT p.slug, ${inline} AS inline, ${fn} AS fn FROM pages p WHERE p.source_id = $1`, [s]);
+        expect(rows.filter(r => r.inline !== r.fn)).toEqual([]);
+        expect(rows.filter(r => r.slug.startsWith('top/') && r.fn).length).toBeGreaterThan(5);
+        expect(rows.filter(r => r.slug.startsWith('top/') && !r.fn).length).toBeGreaterThan(20);
+      }
+      await engine.setConfig(HONOR_ALIASES_KEY, 'true');
+    }, 120_000);
+
+    test('a loop ends: it is readable while no page in it is private, and hidden when one is', async () => {
+      const s = await seed(['notes/a', from('notes/b')], ['notes/b', from('notes/c', 'notes/a')], ['notes/c', from('notes/c', 'notes/a')]);
+      for (const slug of ['notes/a', 'notes/b', 'notes/c']) await open(s, slug);
+      await put(s, 'notes/plan', PRIVATE);
+      await put(s, 'notes/c', from('notes/a', 'notes/plan'));
+      for (const slug of ['notes/a', 'notes/b', 'notes/c']) await hidden(s, slug);
+    }, 120_000);
+
+    test('a lineage longer than the limit is private', async () => {
+      const names = (n: number) => from(...Array.from({ length: n }, (_, i) => `x/${i}`));
+      const s = await seed(['notes/at-limit', names(LINEAGE_NAME_LIMIT)], ['notes/past-limit', names(LINEAGE_NAME_LIMIT + 1)]);
+      await open(s, 'notes/at-limit');
+      await hidden(s, 'notes/past-limit');
+    }, 120_000);
+
+    test('a deleted or restored origin still counts, and a purge of a renamed origin labels the derived page first', async () => {
+      const s = await seed(['notes/plan', PRIVATE], ['notes/digest', from('notes/plan')], ['notes/week', from('notes/digest')], ['notes/old', ['access: private']], ['notes/old-digest', from('notes/old')]);
+      await move(s, 'notes/plan', 'archive/plan');
+      await call(false, 'delete_page', { slug: 'archive/plan', expected_revision: (await pageOf(s, 'archive/plan')).revision }, s);
+      await hidden(s, 'notes/digest');
+      await call(false, 'restore_page', { slug: 'archive/plan', expected_revision: (await pageOf(s, 'archive/plan')).revision }, s);
+      await hidden(s, 'notes/digest');
+      await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter - 'visibility' WHERE source_id = $1 AND slug = 'notes/digest'`, [s]);
+      await call(false, 'delete_page', { slug: 'archive/plan', purge: true, expected_revision: (await pageOf(s, 'archive/plan')).revision }, s);
+      expect(await pageOf(s, 'archive/plan')).toBeUndefined();
+      expect((await pageOf(s, 'notes/digest')).frontmatter.visibility).toBe('private');
+      await hidden(s, 'notes/digest');
+      await hidden(s, 'notes/week');
+
+      await move(s, 'notes/old', 'archive/old');
+      await engine.executeRaw(`UPDATE pages SET deleted_at = now() - interval '100 days' WHERE source_id = $1 AND slug = 'archive/old'`, [s]);
+      await purgeDeletedPagesCoordinated(engine, 72);
+      expect(await pageOf(s, 'archive/old')).toBeUndefined();
+      expect((await pageOf(s, 'notes/old-digest')).frontmatter.visibility).toBe('private');
+      await hidden(s, 'notes/old-digest');
+    }, 120_000);
+
+    test('clearing a label names every page down the chain it would expose', async () => {
+      const s = await seed(['notes/plan', ['access: private']], ['notes/day', from('notes/plan')], ['notes/week', from('notes/day')], ['notes/loop', from('notes/week', 'notes/loop')],
+        ['notes/other', PRIVATE], ['notes/both', from('notes/week', 'notes/other')]);
+      await move(s, 'notes/plan', 'archive/plan');
+      await move(s, 'notes/day', 'archive/day');
+      const plan = await pageOf(s, 'archive/plan');
+      const found = await windowDependents(engine, [{ mode: 'clear', page_id: Number(plan.id), source_id: s, slug: 'archive/plan', labels: { access: 'private' } }] as never);
+      const ids = await Promise.all(['archive/day', 'notes/week', 'notes/loop'].map(async slug => Number((await pageOf(s, slug)).id)));
+      expect(found.counts).toEqual({ derived_from: 3, atom: 0, concept: 0, life_chronicle: 0 });
+      expect([...found.exposes.get(Number(plan.id))!].sort((a, b) => a - b)).toEqual(ids.sort((a, b) => a - b));
+    }, 120_000);
+  });
+}

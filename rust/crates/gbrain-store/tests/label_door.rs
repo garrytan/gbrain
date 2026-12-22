@@ -242,6 +242,45 @@ fn a_renamed_source_slug_ties_the_dependent_to_the_moved_origin() {
 }
 
 #[test]
+fn a_renamed_declared_origin_ties_the_dependent_to_the_moved_page() {
+    let (_dir, store) = brain("label-door-declared-rename");
+    let moved = put(
+        &store,
+        "default",
+        "notes/old",
+        "note",
+        json!({ "visibility": "private" }),
+    );
+    let digest = put(
+        &store,
+        "default",
+        "notes/digest",
+        "note",
+        json!({ "derived_from": "notes/old.md" }),
+    );
+    // One step further down the chain: it stays hidden once `notes/digest` is labelled.
+    put(
+        &store,
+        "default",
+        "notes/week",
+        "note",
+        json!({ "derived_from": ["notes/digest"] }),
+    );
+    for (from, to) in [("notes/old", "notes/new"), ("notes/new", "archive/new")] {
+        assert_eq!(store.update_slug(from, to, Some("default")).unwrap(), 1);
+    }
+    let rows = store
+        .list_origin_dependents(&[origin(moved, "default", "archive/new")], false)
+        .unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|r| (r.id, r.cleared_id))
+            .collect::<Vec<_>>(),
+        vec![(digest, moved)]
+    );
+}
+
+#[test]
 fn checkout_files_are_the_recorded_files_with_their_source_checkout() {
     let (_dir, store) = brain("label-door-checkout");
     let filed = put_with(

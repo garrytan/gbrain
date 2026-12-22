@@ -23,7 +23,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { EDGE_WHITESPACE } from '../src/core/edge-whitespace.ts';
 import { ANY_OWNER_ONLY_SQL, OWNER_ONLY_FLAG, OWNER_ONLY_KINDS, ownerOnlyFactSql, ownerOnlyPageSql } from '../src/core/access/owner-only.ts';
-import { normalizeConceptInputs, storePagePolicy } from '../src/core/rust-engine/store-members/private-provenance.ts';
+import { DECLARED_LINEAGE, normalizeConceptInputs, storePagePolicy } from '../src/core/rust-engine/store-members/private-provenance.ts';
 import {
   PRIVACY_ALIASES,
   privatePagesFilterForCaller,
@@ -46,12 +46,15 @@ const HOW = `private-visibility.ts (or owner-only.ts) now renders a different pr
 
 const pagesBaseline = (): string => normalizeConceptInputs(withoutCallerAccess(() => privatePagesFilterForCaller('p')));
 const factsBaseline = (): string => normalizeConceptInputs(withoutCallerAccess(() => privateProvenanceFilterUnderPolicy('facts')));
+/** The declared-lineage walk of page `p`, which normalizeConceptInputs reads as a placeholder; rendered inline here, outside an engine scope. */
+const lineageBaseline = (): string => [...withoutCallerAccess(() => privatePagesFilterForCaller('p')).matchAll(DECLARED_LINEAGE)].find(m => m[1] === 'p')![0];
 const digest = (text: string): string => createHash('sha256').update(text).digest('hex');
 
 /** The digest of what the store implements. Moving it is a statement that privacy.rs was read against the new text. */
 const PINNED = {
-  pages: '8cc7103089570095ad990776c6a7ff7dc7edc6ebaf1646c83e9184a573ec670b',
-  facts: '2e6badd1b2fd37e345f939035a8f85e77ca29c60c15fe9bb8a09d42efe0dbc2a',
+  pages: '45da30ac1ea4c3cc927aa01f5299744bb0ff137ed463037c3d4c154406f2bdb7',
+  facts: '3ea4e6ac75741c893966da09048647b6cdbe0e7555888bf1420779e4bf00da8f',
+  declaredLineage: '01a5f84e208906f5491580634eadd8ed305dddbb47977a2b440c59194eac79d3',
   ownerOnlyLineage: digest(`((SELECT gbrain_owner_only_lineage()) AND gbrain_owner_only_lineage('pages', p.id))`),
   ownerOnlyFactLineage: digest(`((SELECT gbrain_owner_only_lineage()) AND gbrain_owner_only_lineage('facts', facts.id))`),
   ownerOnlyModeLineage: digest(`((SELECT gbrain_owner_only_lineage()) AND gbrain_owner_only_lineage('pages', p.id, (SELECT gbrain_owner_only_read_mode())))`),
@@ -66,6 +69,8 @@ const TABLES: Record<string, boolean> = {
   access_pending_coverage: false, // the store keeps no access rules or pending coverage: empty
   slug_aliases: true, // read_slug_alias (aliases.rs)
   slug_rename_history: true, // renamed_to (aliases.rs)
+  links: true, // concept_inputs (out_links)
+  lineage: true, // the names declared_lineage_private walks (a CTE, no table)
   jsonb_array_elements_text: true, // declared_slugs
   pg_catalog: true, // the held flag (a comment on owner_only_marks): a mark (any_marked, owner_only_marks.rs)
 };
@@ -85,6 +90,7 @@ describe('the no-caller page policy PGLite renders, against privacy.rs', () => {
     const now = {
       pages: digest(pagesBaseline()),
       facts: digest(factsBaseline()),
+      declaredLineage: digest(lineageBaseline()),
       ownerOnlyLineage: digest(ownerOnlyPageSql('p', 'fn')),
       ownerOnlyFactLineage: digest(ownerOnlyFactSql('facts', 'fn')),
       ownerOnlyModeLineage: digest(ownerOnlyPageSql('p', 'mode')),
@@ -95,7 +101,7 @@ describe('the no-caller page policy PGLite renders, against privacy.rs', () => {
   });
 
   test('the rendering reads the tables, functions and frontmatter keys privacy.rs knows', () => {
-    for (const [name, text] of [['pages', pagesBaseline()], ['facts', factsBaseline()]] as const) {
+    for (const [name, text] of [['pages', pagesBaseline()], ['facts', factsBaseline()], ['declared lineage', lineageBaseline()]] as const) {
       const tables = found(text, /\b(?:FROM|JOIN)\s+([a-z_]+)/g);
       const fns = found(text, /\b(gbrain_[a-z_]+)\s*\(/g);
       const keys = found(text, /(?:frontmatter\s*(?:->>|->|\?)\s*|\? )'([a-z_]+)'/g);

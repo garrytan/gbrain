@@ -26,7 +26,8 @@
  * the part always applies; an owner caller renders other text and refuses.
  *
  * The concept-input test is rendered either inline or as a call of `gbrain_concept_inputs_private` (migration v311),
- * by the schema version the context carries. The two forms are the same test, so the comparison reads both as one.
+ * by the schema version the context carries, and so is the declared-lineage test (`gbrain_declared_lineage_private`,
+ * migration v360). The two forms of each are the same test, so the comparison reads both as one.
  */
 import { ownerOnlyPageSql } from '../../access/owner-only.ts';
 import { requestSignal } from '../../request-signal.ts';
@@ -106,9 +107,12 @@ const conceptBranchStart = (p: string): string =>
   `\n    WHEN (${p}.type IN ('atom', 'question') OR (${p}.type = 'concept' AND ${p}.frontmatter->>'synthesized_by' IS NOT NULL)) THEN `;
 const conceptBranchEnd = (p: string): string => `\n    WHEN ${p}.type = 'event'`;
 
-/** The policy text with each concept-input test, inline or a function call, read as one placeholder. */
+/** A declared-lineage test as declaredLineagePrivateSql opens and closes it, inline or a function call; group 1 is the page alias. */
+export const DECLARED_LINEAGE = /\(CASE WHEN jsonb_typeof\((\w+)\.frontmatter->'derived_from'\) IN \('array', 'string'\)\s+THEN .*? ELSE false END\)/gs;
+
+/** The policy text with each concept-input and declared-lineage test, inline or a function call, read as one placeholder. */
 export function normalizeConceptInputs(sql: string): string {
-  let out = sql;
+  let out = sql.replace(DECLARED_LINEAGE, '<declared-lineage $1>');
   for (const p of PAGE_ALIASES) {
     const start = conceptBranchStart(p);
     const end = conceptBranchEnd(p);

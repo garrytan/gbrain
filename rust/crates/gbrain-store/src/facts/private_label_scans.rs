@@ -5,15 +5,15 @@
 //! - `listLiveLabelRows`: the live rows a restore rereads.
 //! - `listClearDependents`: `dependentsSql('clear')`, the pages a window of clears exposes besides themselves. A
 //!   candidate is a page of a cleared page's source tied to it the way the remote privacy rules follow privacy: it names
-//!   the cleared page in `source_slug`, `event.depth` or `derived_from` (a `derived_from` tie also reaches the events whose
-//!   `event.depth` names the tied page), or a concept-provenance link reaches it from the cleared page or from an atom of
-//!   it. A candidate is returned when it is private now (`privacyPartSql`) and public once the window applies, judged on
-//!   the pages with the window's label keys removed ([`Shadowed`]).
+//!   the cleared page in `source_slug`, `event.depth` or `derived_from` (across a rename of a `source_slug` or
+//!   `derived_from` page), a concept-provenance link reaches it, or it is tied so to another tied page. A candidate is
+//!   returned when it is private now (`privacyPartSql`) and public once the window applies, judged on the pages with the window's label keys removed ([`Shadowed`]).
 //!
 //! Texts compare by bytes; rows come back by id (and cleared id), as the statements order them.
 
-use super::privacy::{alias_private, privacy_allows};
+use super::privacy::{alias_private, declared_slugs, privacy_allows};
 use crate::Store;
+use crate::aliases::{read_slug_alias, renamed_to};
 use crate::error::Result;
 use crate::keys;
 use crate::kv::KvRead;
@@ -95,34 +95,28 @@ impl KvRead for Shadowed<'_> {
     }
 }
 
-/// The references a page names (`refs`): its `source_slug`, its `event.depth`, and each `derived_from` slug without `.md`.
-fn refs_of(page: &PageRecord) -> Vec<(&'static str, String)> {
+/// The slugs a page names as an origin (`refs`): its `source_slug`, its `event.depth`, and each `derived_from` slug without
+/// `.md`; and the slugs a rename moved a `source_slug` or `derived_from` page to.
+fn refs_of(read: &dyn KvRead, page: &PageRecord) -> Result<BTreeSet<String>> {
     let fm = &page.frontmatter;
-    let mut out = Vec::new();
-    if let Some(slug) = field(fm, "source_slug") {
-        out.push(("source_slug", slug));
-    }
-    if let Some(depth) = fm
-        .get("event")
-        .and_then(|e| e.get("depth"))
-        .and_then(jsonb_field_text)
-    {
-        out.push(("depth", depth));
-    }
-    let declared: Vec<&Value> = match fm.get("derived_from") {
-        Some(Value::Array(items)) => items.iter().collect(),
-        Some(one @ Value::String(_)) => vec![one],
-        _ => Vec::new(),
-    };
-    for item in declared {
-        if let Some(slug) = jsonb_field_text(item) {
-            out.push((
-                "declared",
-                slug.strip_suffix(".md").map(str::to_string).unwrap_or(slug),
-            ));
+    let mut named = declared_slugs(fm).unwrap_or_default();
+    named.extend(field(fm, "source_slug"));
+    let mut out = BTreeSet::new();
+    for slug in named {
+        if let Some(alias) = read_slug_alias(read, &page.source_id, &slug)?
+            && alias.notes.as_deref() == Some("rename")
+        {
+            out.insert(alias.canonical_slug);
         }
+        out.extend(renamed_to(read, &page.source_id, &slug)?);
+        out.insert(slug);
     }
-    out
+    out.extend(
+        fm.get("event")
+            .and_then(|e| e.get("depth"))
+            .and_then(jsonb_field_text),
+    );
+    Ok(out)
 }
 
 fn category(page: &PageRecord) -> &'static str {
@@ -253,70 +247,49 @@ impl Store {
         let cleared_ids: BTreeSet<u64> = cleared.iter().map(|c| c.0).collect();
         let sources: BTreeSet<&str> = cleared.iter().map(|c| c.1).collect();
         let pages: Vec<PageRecord> = all_pages(&*read)?;
-        // refs: every page of the cleared sources (deleted or not) and the references it names.
-        let refs: Vec<(&PageRecord, &'static str, String)> = pages
+        let by_id: HashMap<u64, &PageRecord> = pages.iter().map(|p| (p.id, p)).collect();
+        let by_slug: HashMap<(&str, &str), u64> = pages
+            .iter()
+            .map(|p| ((p.source_id.as_str(), p.slug.as_str()), p.id))
+            .collect();
+        // edges: from a page of the cleared sources (deleted or not) to each page of its source it names or was synthesized from.
+        let mut inbound: HashMap<u64, Vec<u64>> = HashMap::new();
+        for page in pages
             .iter()
             .filter(|p| sources.contains(p.source_id.as_str()))
-            .flat_map(|p| refs_of(p).into_iter().map(move |(kind, r)| (p, kind, r)))
-            .collect();
-        // hits: a reference to a cleared page of the same source.
-        let mut hits: Vec<(&PageRecord, &'static str, u64)> = Vec::new();
-        for (page, kind, r) in &refs {
-            for (cid, source, slug, _) in &cleared {
-                if page.source_id == *source && r == slug {
-                    hits.push((page, kind, *cid));
+        {
+            for slug in refs_of(&*read, page)? {
+                if let Some(to) = by_slug.get(&(page.source_id.as_str(), slug.as_str())) {
+                    inbound.entry(*to).or_default().push(page.id);
                 }
             }
-        }
-        let mut ties: Vec<(u64, u64)> = Vec::new();
-        for (page, kind, cid) in &hits {
-            if page.deleted_at_us.is_none() {
-                ties.push((page.id, *cid));
-            }
-            if *kind == "declared" {
-                for (other, other_kind, r) in &refs {
-                    if *other_kind == "depth"
-                        && other.source_id == page.source_id
-                        && *r == page.slug
-                        && other.deleted_at_us.is_none()
-                    {
-                        ties.push((other.id, *cid));
-                    }
-                }
-            }
-        }
-        // provenance: concept-provenance links to a cleared page or to an atom tied to one by its source_slug.
-        let mut provenance_targets: Vec<(u64, u64, &str)> =
-            cleared.iter().map(|c| (c.0, c.0, c.1)).collect();
-        for (page, kind, cid) in &hits {
-            if *kind == "source_slug" {
-                provenance_targets.push((page.id, *cid, page.source_id.as_str()));
-            }
-        }
-        let by_id: HashMap<u64, &PageRecord> = pages.iter().map(|p| (p.id, p)).collect();
-        let mut inbound: HashMap<u64, Vec<u64>> = HashMap::new();
-        for page in &pages {
             for link in out_links(&*read, page.id)? {
                 if link.link_source.as_deref() == Some("concept-provenance")
                     && link.link_type == "synthesized_from"
+                    && by_id
+                        .get(&link.to_page_id)
+                        .is_some_and(|to| to.source_id == page.source_id)
                 {
                     inbound.entry(link.to_page_id).or_default().push(page.id);
                 }
             }
         }
-        for (target, cid, source) in provenance_targets {
-            for from in inbound.get(&target).into_iter().flatten() {
-                if let Some(p) = by_id.get(from)
-                    && p.source_id == source
-                    && p.deleted_at_us.is_none()
-                {
-                    ties.push((p.id, cid));
+        // reach: every page down the chain from each cleared page, each pair once.
+        let mut ties: BTreeSet<(u64, u64)> = BTreeSet::new();
+        for (cid, ..) in &cleared {
+            let mut next = vec![*cid];
+            while let Some(id) = next.pop() {
+                if ties.insert((id, *cid)) {
+                    next.extend(inbound.get(&id).into_iter().flatten());
                 }
             }
         }
         let candidates: BTreeSet<(u64, u64)> = ties
             .into_iter()
-            .filter(|(id, _)| !cleared_ids.contains(id))
+            .filter(|(id, _)| {
+                !cleared_ids.contains(id)
+                    && by_id.get(id).is_some_and(|p| p.deleted_at_us.is_none())
+            })
             .collect();
         // The postimage: each cleared page's record with its label keys removed.
         let mut patched = HashMap::new();
