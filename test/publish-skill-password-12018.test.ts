@@ -63,8 +63,11 @@ describe('publish skill keeps the password out of the chat', () => {
     const text = (path: string) => readFileSync(join(ROOT, path), 'utf8');
     for (const path of linkSkills) expect({ path, safe: /`publish` skill says[\s\S]*`--password` prints it to\s+stderr[\s\S]*new private file/.test(text(path)) }).toEqual({ path, safe: true });
     const migration = text('skills/migrations/v0.9.0.md');
-    const replaces = migration.slice(migration.indexOf('| Old pattern'));
-    expect({ plain: /^gbrain publish .*--password/m.test(replaces), points: replaces.split('skills/publish/SKILL.md').length - 1 }).toEqual({ plain: false, points: 2 });
+    expect({
+      plain: /^gbrain publish <page> --password/m.test(migration),
+      table: /^\| `node scripts\/brain-publish\.mjs.*skills\/publish\/SKILL\.md/m.test(migration),
+      block: /^# New: .*skills\/publish\/SKILL\.md/m.test(migration),
+    }).toEqual({ plain: false, table: true, block: true });
   });
 
   test('it shows the agent only the path of a private file, which holds the password that opens the page', () => {
