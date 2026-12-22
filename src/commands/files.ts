@@ -9,11 +9,14 @@ import { executeRawJsonb, FILES_METADATA_MERGE_SQL, sqlQueryForEngine } from '..
 import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import {
+  ATTACHMENT_ORIGIN,
   classifyFileUploadOwnership,
   ensureUnboundOwnerClaimed,
   FILES_OWNERSHIP_UPSERT_WHERE_SQL,
+  fileSyncRoot,
   inspectFileUploadOwnership,
   inspectStoredPicture,
+  isEarlierReleaseRow,
   isOwnImagePageRow,
   isStoragePathUnrecorded,
   normalizeFileHash,
@@ -266,7 +269,7 @@ async function upsertGuardedFileRow(
      WHERE ${FILES_OWNERSHIP_UPSERT_WHERE_SQL}
      RETURNING 1`,
     [p.pageSlug, p.filename, p.storagePath, p.mimeType, p.sizeBytes, p.contentHash, p.sourceId, p.targetPageId],
-    [p.metadata],
+    [{ origin: ATTACHMENT_ORIGIN, ...p.metadata }],
   );
   return written.length > 0;
 }
@@ -661,7 +664,7 @@ async function syncFiles(engine: BrainEngine, args: string[]) {
   const defaultSourceId = resolvedSource.source_id;
   const sourcePinned = resolvedSource.tier !== 'seed_default';
   const sourceNamed = resolvedSource.tier === 'flag' || resolvedSource.tier === 'env';
-  const syncRoot = realpathSync(dir);
+  const syncRoot = fileSyncRoot(engine, dir);
 
   console.log(`Found ${files.length} files to sync`);
 
@@ -724,7 +727,7 @@ async function syncFiles(engine: BrainEngine, args: string[]) {
     const { sourceId, pageSlug, targetPageId } = target;
     const ownership = classifyFileUploadOwnership(recorded, target);
     // Such a row stays unmarked: any source may continue it, from any checkout of the folder.
-    const fromEarlierRelease = recorded?.source_id === 'default' && recorded.synced_from === null;
+    const staysUnmarked = recorded !== null && isEarlierReleaseRow(recorded) && (targetPageId === null || isOwnImagePageRow(recorded, storagePath));
     if (ownership.kind === 'conflict') {
       console.error(`  CONFLICT ${storagePath}: ${ownership.error.message}`);
       conflicts++;
@@ -768,7 +771,7 @@ async function syncFiles(engine: BrainEngine, args: string[]) {
     const conflict = await uploadAndRecordGuarded(engine, storage, {
       filePath, storagePath, pageSlug, filename, mimeType, sizeBytes: stat.size, hash, contentHash: hash,
       sourceId, targetPageId, exclusive: ownership.kind === 'free', claimRollback,
-      metadata: { storage: storageConfig.backend, ...(targetPageId === null && !fromEarlierRelease ? { synced_from: syncRoot } : {}) },
+      metadata: { storage: storageConfig.backend, origin: staysUnmarked ? undefined : targetPageId === null ? syncRoot : ATTACHMENT_ORIGIN },
       keepObjectOnDbError: true,
     });
     if (conflict) {

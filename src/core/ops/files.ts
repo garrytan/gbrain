@@ -15,6 +15,7 @@ import { hookSessionCwd } from '../session-cwd.ts';
 import { embeddedSettingsRecord, isEmbeddedEngine } from '../embedded-engine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import {
+  ATTACHMENT_ORIGIN,
   ensureUnboundOwnerClaimed,
   FILES_OWNERSHIP_UPSERT_WHERE_SQL,
   inspectFileUploadOwnership,
@@ -208,7 +209,7 @@ const file_upload: Operation = {
          WHERE ${FILES_OWNERSHIP_UPSERT_WHERE_SQL}
          RETURNING 1`,
         [pageSlug, filename, storagePath, mimeType, stat.size, hash, sourceId, targetPageId],
-        [embedded?.metadata ?? { storage: (ctx.config.storage as { backend: string }).backend }],
+        [embedded?.metadata ?? { storage: (ctx.config.storage as { backend: string }).backend, origin: ATTACHMENT_ORIGIN }],
       );
     } catch (dbErr) {
       await releaseUnboundOwnerClaim(ctx.engine, claimRollback);
@@ -290,7 +291,7 @@ async function embeddedStorage(ctx: OperationContext, op: string) {
 async function embeddedFileStore(ctx: OperationContext, op: string) {
   const storage = await embeddedStorage(ctx, op);
   const { backend, prefix } = embeddedSettingsRecord(ctx.engine)!.storage!;
-  return { storage, metadata: { storage: backend, ...(prefix ? { prefix } : {}) } };
+  return { storage, metadata: { storage: backend, ...(prefix ? { prefix } : { origin: ATTACHMENT_ORIGIN }) } };
 }
 
 function storeUnavailable(op: string, error: unknown) {

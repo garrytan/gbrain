@@ -22,9 +22,11 @@ import { runFiles } from '../src/commands/files.ts';
 import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-force-exit.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { importImageFile } from '../src/core/import-file.ts';
+import { operationsByName, type OperationContext } from '../src/core/operations.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { captureHookSessionCwd, HOOK_CWD_ENV } from '../src/core/session-cwd.ts';
+import { executeRawJsonb } from '../src/core/sql-query.ts';
 import { slugifyPath } from '../src/core/sync.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -110,12 +112,12 @@ for (const backend of testBackends()) {
         [folder, basename(path), path, Buffer.byteLength(bytes), sha256(bytes)]);
     };
 
-    const sync = async (opts: { dir?: string; cwd?: string; flags?: string[]; envSource?: string } = {}) => {
+    const sync = async (opts: { dir?: string; cwd?: string; flags?: string[]; envSource?: string; home?: string } = {}) => {
       const lines: string[] = [];
       const { log, error } = console;
       _resetCliExitVerdictForTests();
       process.exitCode = 0;
-      await withEnv({ GBRAIN_HOME: homeDir, GBRAIN_SOURCE: opts.envSource, CI: '1', [HOOK_CWD_ENV]: opts.cwd ?? root }, async () => {
+      await withEnv({ GBRAIN_HOME: opts.home ?? homeDir, GBRAIN_SOURCE: opts.envSource, CI: '1', [HOOK_CWD_ENV]: opts.cwd ?? root }, async () => {
         captureHookSessionCwd();
         console.log = console.error = (...parts: unknown[]) => { lines.push(parts.map(String).join(' ')); };
         try {
@@ -233,26 +235,31 @@ for (const backend of testBackends()) {
       expect(stored('Photos/Harbor.png')).toBe('harbor, retouched');
     }, 60_000);
 
-    test('row 4: a picture an earlier release uploaded under default keeps syncing after it became an image page', async () => {
-      const path = 'photos/harbor.png';
-      const picture = readFileSync('test/fixtures/images/tiny.avif');
-      await uploadedByOldRelease(path, '');
-      writeFileSync(join(store, path), picture);
-      await importPicture(path, 'notes');
-      expect(await row(path)).toMatchObject({ source_id: 'default', page_slug: path });
-      expect(await sync({ cwd: folders.notes! })).toEqual(clean(0, 1));
-      put(media, path, 'harbor, retouched');
-      expect(await sync({ cwd: folders.notes! })).toEqual(clean(1, 0));
-      expect(stored(path)).toBe('harbor, retouched');
-    }, 60_000);
+    for (const uploadedSince of [true, false]) {
+      test(`row 4: a picture an earlier release uploaded under default ${uploadedSince ? 'keeps syncing' : 'is skipped, and its edit refused,'} when that release ${uploadedSince ? 'uploaded it again' : 'never uploaded it'} after it became an image page`, async () => {
+        const path = 'photos/harbor.png';
+        const picture = readFileSync('test/fixtures/images/tiny.avif');
+        await uploadedByOldRelease(path, '');
+        writeFileSync(join(store, path), picture);
+        await importPicture(path, 'notes');
+        if (uploadedSince) await engine.executeRaw(`UPDATE files SET metadata = '{"storage":"local"}'::jsonb WHERE storage_path = $1`, [path]);
+        expect(await row(path)).toMatchObject({ source_id: 'default', page_slug: path });
+        expect(await sync({ cwd: folders.notes! })).toEqual(clean(0, 1));
+        for (const edit of ['harbor, retouched', 'harbor, retouched twice']) {
+          put(media, path, edit);
+          expect(await sync({ cwd: folders.notes! })).toEqual(uploadedSince ? clean(1, 0) : refused(path));
+          expect(readFileSync(join(store, path)).equals(uploadedSince ? Buffer.from(edit) : picture)).toBe(true);
+        }
+      }, 60_000);
+    }
 
-    for (const first of ['image page of notes', 'upload of notes', 'image page of default']) test(`a source never overwrites a stored picture it imported at the same path after the ${first}`, async () => {
+    for (const first of ['image page of notes', 'upload of notes', 'image page of default', 'upload of default']) test(`a source never overwrites a stored picture it imported at the same path after the ${first}`, async () => {
       const path = 'photos/harbor.png';
       const picture = readFileSync('test/fixtures/images/tiny.avif');
       const owner = first.endsWith('notes') ? 'notes' : 'default';
       put(media, path, '');
       writeFileSync(join(media, path), picture);
-      if (first === 'upload of notes') expect(await sync({ cwd: folders.notes! })).toEqual(clean(1, 0));
+      if (first.startsWith('upload')) expect(await sync({ cwd: owner === 'notes' ? folders.notes! : root })).toEqual(clean(1, 0));
       else {
         await importPicture(path, owner);
         put(store, path, '');
@@ -418,6 +425,115 @@ for (const backend of testBackends()) {
       put(elsewhere, 'banner.png', 'other banner');
       expect((await sync({ dir: elsewhere, cwd: folders.work! })).conflicts).toEqual(['banner.png', 'logo.png']);
       expect(stored('banner.png')).toBe('banner');
+    }, 60_000);
+
+    for (const [name, idSaved] of [['another machine', true], ['a machine that cannot save its id', false]] as const) {
+      test(`the same path on ${name} is another folder, so a file of another source stays refused`, async () => {
+        const home = mkdtempSync(join(root, 'home-'));
+        mkdirSync(join(home, '.gbrain'));
+        copyFileSync(join(homeDir, '.gbrain', 'config.json'), join(home, '.gbrain', 'config.json'));
+        if (!idSaved) writeFileSync(join(home, '.gbrain', 'persistence'), '');
+
+        put(media, 'logo.png', 'logo of notes');
+        expect(await sync({ cwd: folders.notes! })).toEqual(clean(1, 0));
+        const before = await row('logo.png');
+        put(media, 'logo.png', 'another logo');
+        expect(await sync({ home, cwd: folders.work! })).toEqual(refused('logo.png'));
+        expect(await sync({ home })).toEqual(refused('logo.png'));
+        expect(stored('logo.png')).toBe('logo of notes');
+        expect(await row('logo.png')).toEqual(before!);
+
+        put(media, 'banner.png', 'banner');
+        expect(await sync({ home })).toEqual({ exit: 1, uploaded: 1, skipped: 0, conflicts: ['logo.png'] });
+        put(media, 'banner.png', 'other banner');
+        expect((await sync({ cwd: folders.work! })).conflicts).toEqual(['banner.png']);
+        expect(stored('banner.png')).toBe('banner');
+      }, 60_000);
+    }
+
+    test('a gbrain id copied to another machine does not make its folder the same folder', async () => {
+      put(media, 'logo.png', 'logo of notes');
+      expect(await sync({ cwd: folders.notes! })).toEqual(clean(1, 0));
+      const [recorded] = await engine.executeRaw<{ origin: string }>(`SELECT metadata->>'origin' AS origin FROM files WHERE storage_path = 'logo.png'`);
+      const [host, , ...path] = recorded!.origin.split(':');
+      await engine.executeRaw(`UPDATE files SET metadata = metadata || jsonb_build_object('origin', $1::text) WHERE storage_path = 'logo.png'`,
+        [[host, 'f'.repeat(32), ...path].join(':')]);
+      put(media, 'logo.png', 'another logo');
+      expect(await sync({ cwd: folders.work! })).toEqual(refused('logo.png'));
+      expect(stored('logo.png')).toBe('logo of notes');
+    }, 60_000);
+
+    test('a picture imported under default stays refused after its page was permanently deleted', async () => {
+      const path = 'photos/harbor.png';
+      await importPicture(path, 'default');
+      put(store, path, 'harbor of default');
+      await engine.deletePage(path, { sourceId: 'default' });
+      expect(await row(path)).toMatchObject({ source_id: 'default', page_id: null });
+      put(media, path, 'harbor of work');
+      expect(await sync({ cwd: folders.work! })).toEqual(refused(path));
+      expect(stored(path)).toBe('harbor of default');
+    }, 60_000);
+
+    const UPLOADS: Array<{ name: string; act: (file: string) => Promise<unknown> }> = [
+      { name: 'files upload', act: file => runFiles(engine, ['upload', file, '--page', 'photos', '--source', 'default']) },
+      { name: 'files upload-raw', act: file => runFiles(engine, ['upload-raw', file, '--page', 'photos', '--source', 'default', '--no-pointer']) },
+      { name: 'file_upload', act: file => operationsByName.file_upload!.handler({
+        engine, config: JSON.parse(readFileSync(join(homeDir, '.gbrain', 'config.json'), 'utf8')), logger: console, dryRun: false, remote: false, sourceId: 'default',
+      } as OperationContext, { path: file, page_slug: 'photos' }) },
+    ];
+    for (const upload of UPLOADS) {
+      test(`a file that ${upload.name} stored under default for a page that does not exist yet stays refused`, async () => {
+        const path = 'photos/harbor.png';
+        put(root, 'harbor.png', 'harbor of default');
+        await withEnv({ GBRAIN_HOME: homeDir, GBRAIN_SOURCE: undefined, CI: '1' }, () => upload.act(join(root, 'harbor.png')));
+        const before = await row(path);
+        expect(before).toMatchObject({ source_id: 'default', page_id: null, page_slug: 'photos' });
+        expect(await engine.executeRaw(`SELECT metadata->>'origin' AS origin FROM files WHERE storage_path = $1`, [path])).toEqual([{ origin: 'attachment' }]);
+        put(media, path, 'harbor of work');
+        expect(await sync({ cwd: folders.work! })).toEqual(refused(path));
+        expect(await sync({ flags: ['--source', 'work'] })).toEqual(refused(path));
+        expect(stored(path)).toBe('harbor of default');
+        expect(await row(path)).toEqual(before!);
+      }, 60_000);
+    }
+
+    for (const release of ['this', 'an earlier'] as const) {
+      test(`a file that ${release} release uploaded without a page stays refused`, async () => {
+        put(root, 'harbor.png', 'harbor of default');
+        const path = `unsorted/${sha256('harbor of default').slice(0, 8)}-harbor.png`;
+        if (release === 'this') await withEnv({ GBRAIN_HOME: homeDir, GBRAIN_SOURCE: undefined, CI: '1' }, () => runFiles(engine, ['upload', join(root, 'harbor.png'), '--source', 'default']));
+        else await uploadedByOldRelease(path, 'harbor of default', null);
+        put(media, path, 'another harbor');
+        expect(await sync()).toEqual(refused(path));
+        expect(await sync({ cwd: folders.work! })).toEqual(refused(path));
+        expect(stored(path)).toBe('harbor of default');
+      }, 60_000);
+    }
+
+    for (const [name, metadata] of [
+      ['files upload-raw', { storage: 'local', upload_method: 'standard' }],
+      ['a store with a prefix', { storage: 'local', prefix: 'brain-a' }],
+    ] as const) {
+      test(`a file that an earlier release stored through ${name} is not taken for a synced one`, async () => {
+        const path = 'photos/harbor.png';
+        await uploadedByOldRelease(path, 'harbor of default');
+        await executeRawJsonb(engine, 'UPDATE files SET metadata = $2::jsonb WHERE storage_path = $1', [path], [metadata]);
+        put(media, path, 'harbor of work');
+        expect(await sync({ cwd: folders.work! })).toEqual(refused(path));
+        expect(stored(path)).toBe('harbor of default');
+      }, 60_000);
+    }
+
+    test('an attachment synced into a page stays refused after the page was permanently deleted', async () => {
+      const path = 'people/alice-example/portrait.png';
+      await makePage('people/alice-example', 'default');
+      put(media, path, 'portrait of default');
+      expect(await sync()).toEqual(clean(1, 0));
+      await engine.deletePage('people/alice-example', { sourceId: 'default' });
+      expect(await row(path)).toMatchObject({ source_id: 'default', page_id: null });
+      put(media, path, 'portrait of work');
+      expect(await sync({ cwd: folders.work! })).toEqual(refused(path));
+      expect(stored(path)).toBe('portrait of default');
     }, 60_000);
 
     const GONE: Array<{ name: string; act: (slug: string) => Promise<unknown> }> = [

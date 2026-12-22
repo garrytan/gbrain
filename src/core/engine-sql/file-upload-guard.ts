@@ -9,9 +9,12 @@
  * uploading to a reused or soft-deleted page slug can never overwrite another
  * page's stored bytes or steal its files row.
  */
+import { randomUUID } from 'node:crypto';
+import { realpathSync } from 'node:fs';
 import type { BrainEngine } from '../engine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
+import { hostIdFor, readMachineId } from '../persistence/identity.ts';
 import { hashStoredObject, type StorageBackend } from '../storage.ts';
 import { slugifyPath } from '../sync.ts';
 import { normalizeSlug } from '../utils.ts';
@@ -25,8 +28,12 @@ export interface FileUploadOwnerRow {
   filename: string;
   content_hash: string;
   storage_lane: string | null;
-  /** The folder `gbrain files sync` uploaded a page-less file from; null on rows from before #13280 and on every other lane. */
-  synced_from: string | null;
+  /**
+   * What stored the bytes: the folder a `files sync` run uploaded a page-less file from (fileSyncRoot), or
+   * ATTACHMENT_ORIGIN. `upload-raw` and stores with a prefix always recorded something `files sync` never did, which
+   * counts too. Null on other rows from before #13280, and once an import has replaced the row's metadata.
+   */
+  origin: string | null;
   owner_page_source_id: string | null;
   owner_page_slug: string | null;
   owner_page_deleted_at: unknown;
@@ -49,6 +56,9 @@ export type FileUploadOwnership =
   | { kind: 'owned'; row: FileUploadOwnerRow; remote: boolean }
   | { kind: 'conflict'; row: FileUploadOwnerRow; error: OperationError };
 
+/** The `origin` of every stored file that `files sync` did not upload as a page-less file, so only an old row has none. */
+export const ATTACHMENT_ORIGIN = 'attachment';
+
 const ACTIVE_PAGE_ID_SQL = 'SELECT id FROM pages WHERE slug = $1 AND source_id = $2 AND deleted_at IS NULL';
 
 const UNIQUE_ACTIVE_PAGE_BY_SLUG_SQL = 'SELECT p.id, p.source_id FROM pages p JOIN sources s ON s.id = p.source_id AND s.archived IS NOT TRUE WHERE p.slug = $1 AND p.deleted_at IS NULL LIMIT 2';
@@ -60,7 +70,7 @@ const FILE_UPLOAD_OWNER_SQL = `SELECT
   f.filename,
   f.content_hash,
   f.metadata->>'storage' AS storage_lane,
-  f.metadata->>'synced_from' AS synced_from,
+  COALESCE(f.metadata->>'origin', f.metadata->>'upload_method', f.metadata->>'prefix') AS origin,
   p.source_id AS owner_page_source_id,
   p.slug AS owner_page_slug,
   p.deleted_at AS owner_page_deleted_at,
@@ -282,12 +292,13 @@ export async function inspectFileUploadOwnership(exec: RawExec, target: FileUplo
  * before #13163 recorded every synced file under `default` without a page (on Windows without its folder too), so a
  * difference in source alone does not make the file somebody else's. Two rows keep the owner they were recorded with,
  * unless SYNCED_FILE_HELD_SQL finds another page behind the file's folder or an archived source behind the row:
- *   - a page-less row. Under another source than the run's it must be a `default` row that does not name the folder it
- *     was synced from, or come from this same folder (`syncRoot`); a run that names its source (`sourceNamed`) never
+ *   - a page-less row. Under another source than the run's it must be a `default` row without an `origin`, or come
+ *     from this same folder on this same machine (`syncRoot`); a run that names its source (`sourceNamed`) never
  *     takes a row that another source than `default` recorded.
- *   - an image page's own picture, when the run's source is the page's source and recorded the row, or `default` did.
- *     Importing a picture hands an existing row to the new page but keeps its source, whose bytes may be in storage. A
- *     page any other source has or had for the same picture holds it too.
+ *   - an image page's own picture, when the run's source is the page's source and recorded the row, or an earlier
+ *     release uploaded it under `default`. Importing a picture hands an existing row to the new page and drops its upload
+ *     record but keeps its source, whose bytes may be in storage. A page any other source has or had for the same picture
+ *     holds it too.
  * Every other row is judged against the run's own target.
  */
 export async function resolveSyncedFileTarget(
@@ -305,6 +316,26 @@ export async function resolveSyncedFileTarget(
   return { ...target, sourceId: row.source_id, pageSlug: row.owner_page_slug ?? row.page_slug, targetPageId: row.page_id };
 }
 
+/** True when nothing says what stored the row's bytes, as on every row `files sync` recorded before #13163. */
+export function isEarlierReleaseRow(row: FileUploadOwnerRow): boolean {
+  return row.source_id === 'default' && row.origin === null;
+}
+
+/**
+ * The folder of a `files sync` run as its rows record it. Machines that share a brain can use one path for different
+ * folders, so it names the machine too: gbrain's host id, and the system's machine id for a host id that was copied to
+ * another machine. Without a saved host id no later run matches the folder.
+ */
+export function fileSyncRoot(engine: BrainEngine, dir: string): string {
+  let host: string;
+  try {
+    host = hostIdFor(engine);
+  } catch { // silent-read-ok: an id that cannot be saved only means that a run of another source is refused
+    host = randomUUID();
+  }
+  return [host, readMachineId() ?? '', realpathSync(dir)].join(':');
+}
+
 function syncContinuesRow(
   row: FileUploadOwnerRow,
   target: FileUploadTarget,
@@ -313,14 +344,15 @@ function syncContinuesRow(
   if (row.page_id !== null) {
     return isOwnImagePageRow(row, target.storagePath)
       && row.owner_page_source_id === target.sourceId
-      && (row.source_id === target.sourceId || row.source_id === 'default');
+      && (row.source_id === target.sourceId || (isEarlierReleaseRow(row) && row.storage_lane !== null));
   }
   if (row.storage_lane === 'git') return false;
-  const folderUnrecorded = row.page_slug === null && target.pageSlug !== null;
+  // Only a Windows run of an earlier release left the folder out. An upload without a page has none either (`unsorted/`).
+  const folderUnrecorded = isEarlierReleaseRow(row) && row.page_slug === null && target.pageSlug !== null && target.pageSlug !== 'unsorted';
   if (!folderUnrecorded && (row.page_slug !== target.pageSlug || target.targetPageId !== null)) return false;
   if (row.source_id === target.sourceId) return true;
-  if (row.source_id === 'default' && row.synced_from === null) return true;
-  return row.synced_from === run.syncRoot && (row.source_id === 'default' || !run.sourceNamed);
+  if (isEarlierReleaseRow(row)) return true;
+  return row.origin === run.syncRoot && (row.source_id === 'default' || !run.sourceNamed);
 }
 
 /** True when the row is the picture of its own live image page: the page's slug is the picture's path (importImageFile). */
