@@ -154,14 +154,14 @@ embedding is held until you approve its cost (`gbrain embed --held --dry-run` sh
 
 ## Whose words a page holds
 
-An archive page names the brain owner as a speaker only when the session file shows a person typed it. Messages that
-other Claude Code sessions or agent-team teammates sent are left out of the page, and a Codex thread another program
-opened (its `originator` is not one of Codex's own apps, for example Claude Code's Codex plugin) keeps its user turns
-without naming you as the speaker.
+An archive page names the brain owner as a speaker only when the session file shows a person typed it. A message a
+Claude Code agent-team teammate sent is saved under the speaker "Another agent". A Codex thread another program opened
+(its `originator` is not one of Codex's own apps, for example Claude Code's Codex plugin) keeps its user turns without
+naming you as the speaker.
 
-A day archived before gbrain knew these rules stays as it was saved, so it can still name you as the speaker of
-another agent's words. It is written again, without them, when the session adds a message to that day, or when
-redaction rules you changed since match its text.
+A day archived before gbrain knew these rules keeps its old speakers, so it can still name you as the speaker of another
+agent's words. It gets the right ones when gbrain writes that day again for another reason: the session adds a message
+to it, or redaction rules you changed since match its text.
 
 ## Setup history import
 

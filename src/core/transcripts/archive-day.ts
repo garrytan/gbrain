@@ -154,6 +154,8 @@ export interface ArchiveDayInput {
   owner?: SpeakerOwnerStamp;
   /** Hash-stability flag: omit cron_job frontmatter stamp when checking pre-upgrade ledger hashes. */
   omitCronJobStamp?: boolean;
+  /** Label other agents' words as a day saved before #12768 and #12725 has them, to tell such a day from a changed one. */
+  savedSpeakers?: boolean;
   /** Optional user redaction patterns applied alongside built-in secret rules to cron_job metadata. */
   redactionPatterns?: readonly ImportRedactionPattern[];
 }
@@ -161,10 +163,12 @@ export interface ArchiveDayInput {
 export interface ArchiveDayRender { baseSlug: string; parts: RenderedPart[]; messages: number }
 
 export function renderArchiveDay(input: ArchiveDayInput): ArchiveDayRender {
-  const { harness, conversationKey, day, slice, redacted } = input;
+  const { harness, conversationKey, day, redacted } = input;
+  const slice = input.savedSpeakers ? { ...input.slice, messages: input.slice.messages.map(m => (m.fromAgent ? { ...m, speaker: undefined, fromAgent: undefined } : m)) } : input.slice;
+  const ownerBasis = (input.savedSpeakers && redacted.session.meta.savedOwnerBasis) || redacted.session.meta.ownerBasis;
   const flags = redacted.imperativeFlags;
   const sub: RedactedSession = {
-    session: { meta: { ...redacted.session.meta, startedAt: slice.messages.find(m => m.timestamp)?.timestamp }, messages: slice.messages },
+    session: { meta: { ...redacted.session.meta, ownerBasis, startedAt: slice.messages.find(m => m.timestamp)?.timestamp }, messages: slice.messages },
     redactionCount: 0,
     imperativesFlagged: flags ? slice.indexes.filter(i => flags[i]).length : 0,
     ...(flags ? { imperativeFlags: slice.indexes.map(i => flags[i] === true) } : {}),

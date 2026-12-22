@@ -336,7 +336,7 @@ function speakerLabel(m: TranscriptMessage): string {
 
 /** GST-3216: the speaker_owner marker for one page's messages, when the adapter showed the user-role turns are the owner's. */
 function speakerOwnerOf(messages: readonly TranscriptMessage[], basis: NonNullable<TranscriptSessionMeta['ownerBasis']>, member: string | null): SpeakerOwnerMarker | null {
-  return speakerOwnerFromTurns(messages.map((m) => ({ label: speakerLabel(m), owner: m.role === 'user' })), basis, member);
+  return speakerOwnerFromTurns(messages.map((m) => ({ label: speakerLabel(m), owner: m.role === 'user' && !m.fromAgent })), basis, member);
 }
 
 const utf8Bytes = (cp: number): number => (cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4);

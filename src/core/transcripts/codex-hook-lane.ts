@@ -175,6 +175,11 @@ export function parseCodexHookTranscript(
       entry = JSON.parse(t);
     } catch {
       skippedLines++; // includes head/tail torn join lines
+      // A header longer than the head window: the client's name is written before the instructions that make it long.
+      if (parsedLines === 0 && skippedLines === 1 && t.includes('"session_meta"')) {
+        const field = (name: string) => new RegExp(`"${name}"\\s*:\\s*"([^"\\\\]*)"`).exec(t)?.[1];
+        openedByOtherClient = field('source') === 'vscode' && isOtherCodexClient(field('originator'));
+      }
       continue;
     }
     parsedLines++;
@@ -183,7 +188,7 @@ export function parseCodexHookTranscript(
       case 'session':
         headerLines++;
         // #12725: `exec` runs keep the launcher rule; only the app-server hides its client behind `vscode`.
-        if (!sessionId) openedByOtherClient = mapped.source === 'vscode' && isOtherCodexClient(mapped.originator);
+        if (!sessionId && headerLines === 1) openedByOtherClient ||= mapped.source === 'vscode' && isOtherCodexClient(mapped.originator);
         // #4981: first header wins (a forked rollout inherits its parent's header
         // later in the file); identity is payload.id, the id in the rollout filename.
         if (!sessionId && mapped.sessionId) sessionId = mapped.sessionId;

@@ -84,7 +84,6 @@ import { resolveNoiseScrubberConfigFromFile, resolveWritebackConfigFromFile } fr
 import { recordCaptureIfOff } from '../core/context/capture-consent.ts';
 import { memorableGateAllowed, recordAndRelayReceipt, redactedToolCallsJson } from '../core/context/hook-heartbeat.ts';
 import { captureSpecFor } from '../core/transcripts/capture-spec.ts';
-import { scrubRelayedSecrets } from '../core/transcripts/relayed-secrets.ts';
 import {
   heartbeatPath,
   hookStatusPath,
@@ -1423,9 +1422,9 @@ async function hookCompact(io: HookIo): Promise<number> {
       transcriptPath = conf.path;
       try {
         const parsed = parseTranscript(conf.path, { maxBytes: USER_PROMPT_TRANSCRIPT_MAX_BYTES });
-        allTurns = await scrubRelayedSecrets(parsed.turns, parsed.relayedTexts);
+        allTurns = parsed.turns;
         boundaryTurnIndexes = parsed.boundaryTurnIndexes;
-        turns = allTurns.slice(-COMPACT_WINDOW_TURNS);
+        turns = parsed.turns.slice(-COMPACT_WINDOW_TURNS);
       } catch {
         turns = [];
       }
@@ -1850,7 +1849,7 @@ async function hookSessionEnd(io: HookIo): Promise<number> {
         // corpus is still written; the heartbeat says the human side is gone.
         // Whole-file reads only: a bounded tail of a long agentic run can
         // legitimately hold assistant turns alone.
-        if (parsed.genuineUserTurnIndexes.length === 0 && !parsed.relayedTexts && bytesN >= conf.size) degrade('no_user_turns');
+        if (parsed.genuineUserTurnIndexes.length === 0 && !parsed.turns.some(t => isRelayedMessageText(t.text)) && bytesN >= conf.size) degrade('no_user_turns');
         const { root, dir, stamp, source } = await sessionCorpus(io, cfg, sessionId, ws ?? hookSessionCwd());
         const speaker = hookSpeaker(io, dir, sessionId, parsed.openedByOtherClient);
         if (speaker.bank !== true) {
@@ -1865,7 +1864,7 @@ async function hookSessionEnd(io: HookIo): Promise<number> {
         // redacted hash is banked in the segment ledger (exact-set), write
         // only the post-last-boundary REMAINDER; any mismatch ⇒ full
         // transcript exactly as before (at-least-once).
-        const decided = await decideCorpusMode(dir, sessionId, await scrubRelayedSecrets(parsed.turns, parsed.relayedTexts, { highEntropy: memorableAllowed }), parsed.boundaryTurnIndexes);
+        const decided = await decideCorpusMode(dir, sessionId, parsed.turns, parsed.boundaryTurnIndexes);
         const corpusTurns = decided.turns;
         if (decided.mode !== 'full' && speaker.bank === true) segmentMode = decided.mode;
         if (segmentMode !== 'skip_covered' && speaker.bank === true) {
