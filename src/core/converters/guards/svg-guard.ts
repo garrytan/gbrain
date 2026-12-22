@@ -82,6 +82,12 @@ const LINE_BREAK = '\v';
 /** Chinese and Japanese wrap inside a sentence without a space, so a line break between two such characters adds none. */
 const CJK_LINE_BREAK_RE = /(?<=[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}])\v(?=[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}])/gu;
 
+/** The font size `el` sets in user units or px, else the one it inherits. */
+const fontSizeOf = (el: XmlElement, inherited: number): number => {
+  const value = /(?:^|;)\s*font-size\s*:([^;]+)/i.exec(el.attrs.style ?? '')?.[1] ?? el.attrs['font-size'] ?? '';
+  return Number.parseFloat(/^\s*([\d.]+)(?:px)?\s*$/.exec(value)?.[1] ?? '') || inherited;
+};
+
 /**
  * Follows where SVG text is drawn. SVG text has no line break: a <tspan> placed by `x` on another `y` is the next line,
  * unless it stands a little higher or lower and further right, which is a superscript or a subscript.
@@ -90,13 +96,13 @@ class TextPen {
   wrote = false;
   private lineX = 0;
   private y = 0;
-  private fontSize = 16;
+
+  constructor(private fontSize: number) {}
 
   /** Applies the position of `el`; true when it starts a new line after some text. */
   move(el: XmlElement): boolean {
-    const { x, y, dy, style } = el.attrs;
-    const size = /^\s*([\d.]+)(?:px)?\s*$/.exec(/(?:^|;)\s*font-size\s*:([^;]+)/i.exec(style ?? '')?.[1] ?? el.attrs['font-size'] ?? '');
-    const fontSize = Number.parseFloat(size?.[1] ?? '') || this.fontSize;
+    const { x, y, dy } = el.attrs;
+    const fontSize = fontSizeOf(el, this.fontSize);
     const shift = Number.parseFloat(dy ?? '') || 0;
     const from = this.y;
     this.y = (y === undefined ? from : Number.parseFloat(y) || 0) + (/em\s*$/i.test(dy ?? '') ? shift * fontSize : shift);
@@ -223,7 +229,7 @@ export function extractSafeSvgText(
     }
   };
 
-  let pen = new TextPen();
+  let pen = new TextPen(16);
 
   const collectSafeSubtreeText = (el: XmlElement, inForeignObject: boolean): string => {
     const local = el.localName.toLowerCase();
@@ -256,7 +262,7 @@ export function extractSafeSvgText(
     return parts.join('');
   };
 
-  const walk = (el: XmlElement): void => {
+  const walk = (el: XmlElement, inheritedFontSize: number): void => {
     if (writer.truncated) return;
     const local = el.localName.toLowerCase();
     if (STRIPPED_SUBTREE_ELEMENTS.has(local)) {
@@ -281,7 +287,7 @@ export function extractSafeSvgText(
     }
 
     if (local === 'text') {
-      pen = new TextPen();
+      pen = new TextPen(inheritedFontSize);
       pen.move(el);
       const t = collectSafeSubtreeText(el, false)
         .replace(/\v+/g, LINE_BREAK)
@@ -301,12 +307,13 @@ export function extractSafeSvgText(
       return;
     }
 
+    const fontSize = fontSizeOf(el, inheritedFontSize);
     for (const child of el.children) {
-      if (isXmlElement(child)) walk(child);
+      if (isXmlElement(child)) walk(child, fontSize);
     }
   };
 
-  walk(root);
+  walk(root, 16);
 
   if (docTitle) {
     writer.appendLine(`# ${escapeMarkdownPlainText(docTitle)}`);

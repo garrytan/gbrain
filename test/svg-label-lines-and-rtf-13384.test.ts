@@ -37,6 +37,7 @@ describe('SVG labels drawn on more than one line', () => {
 
   test('a centered second line, which starts further right', () => {
     expect(labels('<text><tspan x="0" y="0">Billing batch</tspan><tspan x="12.3" y="14.4">Service</tspan></text>')).toEqual(['Billing batch Service']);
+    expect(labels('<g font-size="8"><text><tspan x="0" y="0">Billing batch</tspan><tspan x="9" y="9.6">Service</tspan></text></g>')).toEqual(['Billing batch Service']);
     expect(labels('<text style="font-size:8px"><tspan x="0" y="0">Billing batch</tspan><tspan x="9" y="9.6">Service</tspan></text>')).toEqual(['Billing batch Service']);
   });
 
@@ -49,6 +50,9 @@ describe('SVG labels drawn on more than one line', () => {
     expect(labels('<text x="0" y="10">H<tspan dy="3">2</tspan><tspan dy="-3">O</tspan></text>')).toEqual(['H2O']);
     expect(labels('<text x="0" y="10">H<tspan x="9" y="14">2</tspan><tspan x="14" y="10">O</tspan></text>')).toEqual(['H2O']);
     expect(labels('<text font-size="48" x="0" y="50">m<tspan x="40" y="34" font-size="24">2</tspan></text>')).toEqual(['m2']);
+    for (const size of ['font-size="48"', 'style="font-size: 48px"']) {
+      expect(labels(`<g ${size}><g><text x="0" y="50">m<tspan x="40" y="34" font-size="24">2</tspan></text></g></g>`)).toEqual(['m2']);
+    }
     expect(labels('<text x="0" y="10"><tspan x="0" y="10">Post</tspan><tspan x="24" y="10">gres</tspan></text>')).toEqual(['Postgres']);
     expect(labels('<text x="0" y="10"><tspan x="0" y="10">請求</tspan><tspan x="0" y="30">処理</tspan></text>')).toEqual(['請求処理']);
     expect(labels('<text x="0" y="10"><tspan x="0" y="10">財務チ</tspan><tspan x="0" y="30">ームへ</tspan></text>')).toEqual(['財務チームへ']);
