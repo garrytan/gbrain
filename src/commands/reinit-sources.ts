@@ -29,6 +29,12 @@ const CARRIED_CONFIG_KEYS = [REPO_PATH_KEY, ...SYNC_TUNABLE_KEYS.filter(key => k
 const RUN_STATE_KEYS = ['last_source_cycle_at', 'last_full_cycle_at', 'last_source_cycle_window_at', 'last_source_cycle_window_slug',
   'last_extract_atoms_at', 'upstream_baseline', 'upstream_divergence'];
 
+/**
+ * Stands for the commit a Git folder was last synced at. The new brain has none of its pages, so the real commit would
+ * hide them; one no repository has makes sync read everything, and still refuse the folder once it is no Git checkout.
+ */
+const SYNCED_FROM_GIT = '0'.repeat(40);
+
 /** What the user removed for good: without these rows an import brings purged pages and withdrawn facts back from their files. */
 const REMOVAL_TABLES = { page_purges: 'source_id,content_hash', fact_purges: 'source_id,visibility,subject,fact_hash', take_purges: 'source_id,subject,claim_hash',
   fact_withdrawals: 'source_id,visibility,subject,fact_hash' } as const;
@@ -107,7 +113,7 @@ export async function readOldBrain(dbPath: string, held: HeldUnmanagedPglite): P
     // Without its source this path would make a plain `gbrain sync` read a folder nobody registered.
     const carried = folders.some(f => f.id === 'default') ? settings : settings.filter(s => s.key !== REPO_PATH_KEY);
     return { readable: true, folders, left_out, settings: carried, removals, access };
-  } catch (error) {
+  } catch (error) { // capability-refusal-ok: always a PGLite copy; any failure reports the old brain as unreadable, with its message, and registers nothing
     if (!existsSync(join(copy, 'PG_VERSION'))) throw error;
     return { readable: false, error: error instanceof Error ? error.message.split('\n')[0]! : String(error) };
   } finally {
@@ -121,10 +127,10 @@ export async function readOldBrain(dbPath: string, held: HeldUnmanagedPglite): P
 export async function restoreFolders(engine: BrainEngine, old: Extract<OldBrain, { readable: true }>): Promise<void> {
   await engine.transaction(async tx => {
     for (const { key, value } of old.settings) await tx.setConfig(key, value);
-    for (const f of old.folders) await executeRawJsonb(tx, `INSERT INTO sources(id,name,local_path,contextual_retrieval_mode,trust_frontmatter_overrides,config)
-      VALUES($1,$2,$3,$4,$5,$6::jsonb) ON CONFLICT(id) DO UPDATE SET name=EXCLUDED.name,local_path=EXCLUDED.local_path,
+    for (const f of old.folders) await executeRawJsonb(tx, `INSERT INTO sources(id,name,local_path,contextual_retrieval_mode,trust_frontmatter_overrides,last_commit,config)
+      VALUES($1,$2,$3,$4,$5,$6,$7::jsonb) ON CONFLICT(id) DO UPDATE SET name=EXCLUDED.name,local_path=EXCLUDED.local_path,last_commit=EXCLUDED.last_commit,
         contextual_retrieval_mode=EXCLUDED.contextual_retrieval_mode,trust_frontmatter_overrides=EXCLUDED.trust_frontmatter_overrides,config=EXCLUDED.config`,
-    [f.id, f.name, f.path, f.contextual_retrieval_mode, f.trust_frontmatter_overrides], [f.config]);
+    [f.id, f.name, f.path, f.contextual_retrieval_mode, f.trust_frontmatter_overrides, f.last_commit ? SYNCED_FROM_GIT : null], [f.config]);
     const restored = new Set(old.folders.map(f => f.id));
     for (const [table, all] of Object.entries(old.removals)) {
       const rows = all.filter(row => restored.has(String(row.source_id)));

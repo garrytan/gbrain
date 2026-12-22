@@ -174,6 +174,7 @@ src/eval/brainbench/seed.ts	3	isolated_eval	Explicit isolated evaluation databas
 src/eval/chronicle/harness.ts	2	isolated_eval	Explicit isolated evaluation database only; never opened against the active managed brain.
 src/eval/longmemeval/extract.ts	1	isolated_eval	Explicit isolated evaluation database only; never opened against the active managed brain.
 src/commands/reinit-pglite.ts	0	filesystem_guard	Managed datastore registry refuses destructive reinit even offline; unmanaged rename requires the stable native lock.
+src/commands/reinit-sources.ts	1	filesystem_guard	restoreFolders writes the old brain's source rows into the brain reinit-pglite has just created, in one transaction, before any page exists there; reinit-pglite refuses a managed brain and holds the stable native lock.
 src/core/persistence/maintenance.ts	0	filesystem_guard	Legacy managed writers refuse before effects; unmanaged datastore backup retains native exclusion through rename.
 src/commands/files.ts	0	filesystem_guard	Attachment copying, redirection, restore and cleanup refuse paths in managed canonical trees before file effects.
 src/commands/schema.ts	0	filesystem_guard	Schema manifest scaffolding and forks check managed roots before creating files; separate config settings are control data.

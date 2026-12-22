@@ -181,7 +181,7 @@ export async function runReinitPglite(args: string[]): Promise<void> {
     process.env.GBRAIN_SOURCE = 'default';
     try {
       await runInit(['--pglite', '--db-only', '--path', dbPath, '--embedding-model', opts.embeddingModel, '--embedding-dimensions', String(opts.embeddingDimensions),
-        ...(opts.jsonOutput ? ['--non-interactive'] : [])]);
+        ...(opts.jsonOutput ? ['--json', '--non-interactive'] : [])]);
     } finally {
       if (ambientSource === undefined) delete process.env.GBRAIN_SOURCE; else process.env.GBRAIN_SOURCE = ambientSource;
     }

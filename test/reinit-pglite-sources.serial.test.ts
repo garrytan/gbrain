@@ -5,7 +5,7 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { runReinitPglite } from '../src/commands/reinit-pglite.ts';
@@ -266,6 +266,38 @@ describe('reinit-pglite says what it could not bring back and exits 1', () => {
     expect(r.exits).toEqual([1]);
     expect(r.json.sources[0]).toMatchObject({ status: 'failed', error: expect.stringContaining('Git checkout') });
     expect(r.pages).toEqual([]);
+  }, 240_000);
+
+  for (const args of [[], ['--no-sync']]) test(`a later sync refuses that folder too, and reads all of it once the checkout is back (${args[0] ?? 'imported now'})`, async () => {
+    let docs = '';
+    const r = await rebuild(async (old, home) => {
+      docs = repo(home, 'docs', { 'widget-plan.md': 'Widget plan' });
+      writeFileSync(join(docs, '.gitignore'), 'private.md\n');
+      writeFileSync(join(docs, 'private.md'), '# Private\n\nIgnored by Git.\n');
+      await addSource(old, 'docs', docs);
+      await old.executeRaw("UPDATE sources SET last_commit='0123456789012345678901234567890123456789' WHERE id='docs'");
+      renameSync(join(docs, '.git'), join(home, 'docs.git'));
+    }, { args });
+    const next = new PGLiteEngine();
+    await next.connect({ engine: 'pglite', database_path: r.bak.replace(/\.bak$/, '') });
+    const pages = async () => (await next.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE deleted_at IS NULL')).map(p => p.slug);
+    try {
+      await expect(performSync(next, { sourceId: 'docs', noPull: true, noEmbed: true })).rejects.toMatchObject({ reason: 'checkout_missing' });
+      expect(await pages()).toEqual([]);
+      renameSync(join(docs, '..', 'docs.git'), join(docs, '.git'));
+      await performSync(next, { sourceId: 'docs', noPull: true, noEmbed: true });
+      expect(await pages()).toEqual(['widget-plan']);
+    } finally { await next.disconnect(); }
+  }, 240_000);
+
+  test('--json asks nothing in a terminal', async () => {
+    const tty = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
+    Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
+    try {
+      const r = await rebuild(async (old, home) => { await setDefault(old, repo(home, 'notes', { 'widget-plan.md': 'Widget plan' })); });
+      expect(r.exits).toEqual([]);
+      expect(r.errors).toContain('"phase":"search_mode_picker"');
+    } finally { if (tty) Object.defineProperty(process.stdin, 'isTTY', tty); else delete (process.stdin as { isTTY?: boolean }).isTTY; }
   }, 240_000);
 
   test('an archived source alone is reported but is no failure', async () => {

@@ -229,6 +229,7 @@ src/commands/reindex-search-vector.ts	execute_raw	3
 src/commands/reindex-synopsis.ts	execute_raw	2
 src/commands/reindex-vectors.ts	execute_raw	2
 src/commands/reindex.ts	execute_raw	4
+src/commands/reinit-sources.ts	execute_raw	6	#13323: reads a private copy of a possibly damaged brain table by table, each through the table and through its primary key with the planner's scan settings switched, and writes the old folders and removal records into the new one in one transaction; every typed engine method assumes a whole, migrated brain
 src/commands/repair-jsonb.ts	driver_call	4
 src/commands/repair-propose.ts	execute_raw	1
 src/commands/serve-health.ts	execute_raw	1
