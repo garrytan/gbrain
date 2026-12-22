@@ -644,7 +644,7 @@ async function runPublish(d: Resolved, s: Session, opts: ExposeOptions): Promise
   const tailscaleReceipt = opts.noTailscale && existing?.tailscale.dns_name ? existing : null;
   const plan: string[] = [];
   plan.push(`Server    gbrain serve (HTTP) on 127.0.0.1:${opts.port} (surface ${opts.surface}${advertise ? `, listing ${advertise === 'verbs' ? 'the memory verbs and request_tools' : advertise}` : ''}${opts.enableDcr ? ', DCR on' : ''}); engine ${engine}`);
-  if (tailscaleReceipt) plan.push(`Tailscale ${opts.dryRun ? 'WOULD BE REFUSED' : 'REFUSED'} (--no-tailscale): this brain is already published on your tailnet at ${tailscaleReceipt.public_url} — run \`gbrain mcp expose --remove --yes\` first, or re-run without --no-tailscale`);
+  if (tailscaleReceipt) plan.push(`Tailscale ${opts.dryRun ? 'WOULD BE REFUSED' : 'REFUSED'} (--no-tailscale): this brain is already published on your tailnet at ${tailscaleReceipt.public_url} — run \`gbrain mcp expose --remove --yes\` first`);
   else if (opts.noTailscale) plan.push('Tailscale skipped (--no-tailscale): you publish the port yourself');
   else if (tailscaleBinary) plan.push(`Tailscale ${tailscaleBinary} — sign in if needed, then \`tailscale ${tailscaleServeArgv(opts.port, { funnel: opts.funnel }).join(' ')}\``);
   else if (opts.noInstall) plan.push(`Tailscale NOT installed and --no-install set — would stop with: ${installPlan.command}`);
@@ -685,9 +685,8 @@ async function runPublish(d: Resolved, s: Session, opts: ExposeOptions): Promise
     return s.finish('error', 1, { receipt: existing, reason: 'no_brain_config', message: 'No brain is configured on this host (gbrain init first), so a service would only crash-loop; pass --no-service to publish a server you run yourself.' });
   }
   if (tailscaleReceipt) {
-    const { command } = exposeRepair(tailscaleReceipt, { defaultPort: DEFAULT_EXPOSE_PORT, wrapperPath: wrapperPathFor(d.serveDir), liveFunnel: 'unknown' });
-    s.nextActions.push('gbrain mcp expose --remove --yes', ...(command ? [command] : []));
-    return s.finish('error', 1, { receipt: existing, reason: 'tailscale_receipt_present', message: `This brain is already published on your tailnet at ${tailscaleReceipt.public_url}; run \`gbrain mcp expose --remove --yes\` first, or re-run without --no-tailscale.` });
+    s.nextActions.push('gbrain mcp expose --remove --yes');
+    return s.finish('error', 1, { receipt: existing, reason: 'tailscale_receipt_present', message: `This brain is already published on your tailnet at ${tailscaleReceipt.public_url}; nothing was changed. To take it off the tailnet, run \`gbrain mcp expose --remove --yes\` first, then publish again with --no-tailscale and the other flags you used.` });
   }
   // Probe the local port NOW so a foreign listener is refused before anything
   // is published or installed (never after `tailscale serve --bg`). ANY

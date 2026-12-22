@@ -1117,29 +1117,21 @@ describe('--status repair command', () => {
     expect(publishes(doc)).toEqual([]);
     expect(doc.message).toContain('says about --funnel does not match what is installed');
   });
-  test('a refused --no-tailscale re-run suggests only a command that keeps the published settings', async () => {
-    for (const [flags, suggested] of [
-      [[], ['gbrain mcp expose --yes']],
-      [['--surface', 'verbs', '--port', '4000', '--enable-dcr'], ['gbrain mcp expose --port 4000 --surface verbs --enable-dcr --yes']],
-      [['--funnel', '--surface', 'verbs'], []],
-    ]) {
-      for (const more of [[], ['--surface', 'full', '--enable-dcr']]) {
-        const f = fakeTailnet({ funnelCapable: true });
-        expect(await runMcpExpose([...flags, '--yes'], f.deps)).toBe(0);
-        f.stdout.length = 0;
-        expect(await runMcpExpose(['--no-tailscale', ...more, '--yes', '--json'], f.deps)).toBe(1);
-        const doc = jsonDoc(f);
-        expect(doc.reason).toBe('tailscale_receipt_present');
-        expect(doc.next_actions).toEqual(['gbrain mcp expose --remove --yes', ...suggested]);
+  test('a refused --no-tailscale re-run suggests no publish command, in the plan, the message or next_actions', async () => {
+    for (const flags of [[], ['--surface', 'verbs'], ['--funnel', '--surface', 'verbs']]) {
+      const f = fakeTailnet({ funnelCapable: true });
+      expect(await runMcpExpose([...flags, '--yes'], f.deps)).toBe(0);
+      const before = readExposeReceipt(receiptPath(f.serveDir));
+      for (const run of [['--yes'], ['--dry-run'], ['--yes', '--json']]) {
+        f.stdout.length = 0; f.stderr.length = 0;
+        await runMcpExpose(['--no-tailscale', ...run], f.deps);
+        const output = [...f.stdout, ...f.stderr].join('\n');
+        expect(output).toContain('gbrain mcp expose --remove --yes');
+        expect(output).not.toContain('without --no-tailscale');
+        expect(output).not.toMatch(/gbrain mcp expose (?!--remove)/);
       }
+      expect(readExposeReceipt(receiptPath(f.serveDir))).toEqual(before);
     }
-    const g = fakeTailnet();
-    expect(await runMcpExpose(['--surface', 'verbs', '--yes'], g.deps)).toBe(0);
-    const { surface: _dropped, ...older } = readExposeReceipt(receiptPath(g.serveDir))!;
-    writeExposeReceipt(receiptPath(g.serveDir), older as ExposeReceipt);
-    g.stdout.length = 0;
-    expect(await runMcpExpose(['--no-tailscale', '--yes', '--json'], g.deps)).toBe(1);
-    expect(jsonDoc(g).next_actions).toEqual(['gbrain mcp expose --remove --yes']);
   });
   test('the human output prints the same command', async () => {
     const f = fakeTailnet();
@@ -2556,11 +2548,11 @@ describe('scoped off + honest recovery (adversarial-review batch)', () => {
     expect(await runMcpExpose(['--yes', '--no-tailscale', '--json'], f.deps)).toBe(1);
     const doc = jsonDoc(f);
     expect(doc).toMatchObject({ status: 'error', reason: 'tailscale_receipt_present' });
-    expect(doc.message).toBe(`This brain is already published on your tailnet at https://${DNS}; run \`gbrain mcp expose --remove --yes\` first, or re-run without --no-tailscale.`);
+    expect(doc.message).toBe(`This brain is already published on your tailnet at https://${DNS}; nothing was changed. To take it off the tailnet, run \`gbrain mcp expose --remove --yes\` first, then publish again with --no-tailscale and the other flags you used.`);
     expect(checkOf(doc, 'plan')).toMatchObject({ status: 'fail' });
     expect(checkOf(doc, 'plan')?.detail).toContain(`Tailscale REFUSED (--no-tailscale): this brain is already published on your tailnet at https://${DNS}`);
     expect(checkOf(doc, 'consent')).toBeUndefined();
-    expect(doc.next_actions).toEqual(['gbrain mcp expose --remove --yes', 'gbrain mcp expose --yes']);
+    expect(doc.next_actions).toEqual(['gbrain mcp expose --remove --yes']);
     expect(doc.receipt).toEqual(before);
     expect(readExposeReceipt(receiptPath(f.serveDir))).toEqual(before);
     expect(joinedCalls(f).some(c => c.includes('--bg') || c.startsWith('systemctl --user enable') || c.startsWith('systemctl --user restart'))).toBe(false);
