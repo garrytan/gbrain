@@ -119,14 +119,16 @@ const isRecheckedHarness = (harness: string): boolean => harness === 'claude-cod
 
 /**
  * #12768, #12725: days archived before a speaker rule changed can credit the owner with another agent's words, and the
- * finished backfill never returns to them. One backfill of the saved days, over the sessions Claude Code and Codex
- * still hold, corrects them; it writes only days whose messages or owner marker changed and archives no new day. It
- * waits for a pass with no backfill of its own to run, and later passes repeat it until it has reached every day.
+ * finished backfill never returns to them. One backfill over the sessions Claude Code and Codex still hold corrects
+ * them and writes nothing else (`correctionsOnly`). It waits for a pass with no backfill of its own to run, and later
+ * passes repeat it until it has reached every day. Like the backfill state, the marker is the brain's, not the
+ * machine's: another machine that archives into the brain corrects its days with `archive backfill`.
  */
-async function recheckArchivedSpeakers(engine: BrainEngine, run: typeof runTranscriptArchive, record: ArchiveMaintenanceRecord, opts: Omit<ArchiveRunOpts, 'mode' | 'from' | 'savedDaysOnly'>): Promise<void> {
+async function recheckArchivedSpeakers(engine: BrainEngine, run: typeof runTranscriptArchive, record: ArchiveMaintenanceRecord, opts: Omit<ArchiveRunOpts, 'mode' | 'from' | 'correctionsOnly'>): Promise<void> {
   if (await engine.getConfig(ARCHIVE_SPEAKER_RULES_KEY) === ARCHIVE_SPEAKER_RULES_VERSION) return;
-  const readers = (opts.readers ?? await (await import('./archive.ts')).defaultArchiveReaders()).filter(r => isRecheckedHarness(r.harness));
-  const result = await run(engine, { ...opts, mode: 'backfill', from: ARCHIVE_BACKFILL_EARLIEST, savedDaysOnly: true, readers });
+  const readers = (opts.readers ?? await (await import('./archive.ts')).defaultArchiveReaders()).filter(r => isRecheckedHarness(r.harness) && !r.unavailable);
+  if (!readers.length) return;
+  const result = await run(engine, { ...opts, mode: 'backfill', from: ARCHIVE_BACKFILL_EARLIEST, correctionsOnly: true, readers });
   const errors = resultErrors(result);
   record.written += result.written;
   if (result.accepted) record.accepted = (record.accepted ?? 0) + result.accepted;

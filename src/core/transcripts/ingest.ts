@@ -54,6 +54,7 @@ import { classifyItemFailure, ItemRun } from '../item-failure.ts';
 import { unchangedPutPage } from '../persistence/put-page-screen.ts';
 import { SPEAKER_OWNER_KEY, sourceSpeakerOwnerStamp, type SpeakerOwnerStamp } from '../identity/speaker-owner.ts';
 import { canonicalJson } from '../remediation-step.ts';
+import { releaseOwnerFacts } from './archive-saved-days.ts';
 import { TRANSCRIPT_PROVIDER_ERROR, TRANSCRIPT_PROVIDER_RE, type FileDiagnostics, type ParsedSession, type TranscriptAdapter, type TranscriptFormat } from './types.ts';
 import { isCodexGuardianIncluded } from './codex.ts';
 import { detectAdapter, type DetectResult } from './detect.ts';
@@ -364,7 +365,7 @@ export async function runTranscriptsIngest(
           outcome.imperatives = redacted.imperativesFlagged;
           pageCeiling ??= opts.dryRun ? Math.floor(PAGE_MAX_BYTES * PAGE_CEILING_FILL) : await transcriptPageCeiling(engine);
           const stored = opts.dryRun
-            ? { layout: 'single' as const, partTargetBytes: pageCeiling, existingSlug: null, titleOverCap: false, unmarked: false, ownerMarkedPageId: null }
+            ? { layout: 'single' as const, partTargetBytes: pageCeiling, existingSlug: null, titleOverCap: false, unmarked: false }
             : await storedTranscriptLayout(engine, opts.sourceId ?? 'default', session.meta, pageCeiling, opts.provider);
           if (ownerStamp === undefined) ownerStamp = opts.dryRun ? { member: null } : await sourceSpeakerOwnerStamp(engine, opts.sourceId ?? 'default');
           const rendered = renderSessionParts(redacted, { sourcePath: path, layout: stored.layout, partTargetBytes: stored.partTargetBytes, existing: stored.titleOverCap, provider: opts.provider,
@@ -382,7 +383,7 @@ export async function runTranscriptsIngest(
             // the first N eligible sessions — an upper bound on what the write
             // path would import.
             newWorkSessions++;
-          } else if (await importSession(engine, opts, { coordinator, items, path, session, redacted, rendered, outcome, result, ownerMarkedPageId: stored.ownerMarkedPageId })) {
+          } else if (await importSession(engine, opts, { coordinator, items, path, session, redacted, rendered, outcome, result })) {
             newWorkSessions++;
           }
           if (outcome.pending) {
@@ -436,14 +437,10 @@ export async function runTranscriptsIngest(
  */
 async function importSession(engine: BrainEngine, opts: TranscriptsIngestOpts, run: {
   coordinator: OperationContext | null; items: ItemRun; path: string; session: ParsedSession; redacted: RedactedSession;
-  rendered: RenderSessionResult; outcome: IngestSessionOutcome; result: TranscriptsIngestResult; ownerMarkedPageId: number | null;
+  rendered: RenderSessionResult; outcome: IngestSessionOutcome; result: TranscriptsIngestResult;
 }): Promise<boolean> {
-  const { coordinator, items, path, session, redacted, rendered, outcome, result, ownerMarkedPageId } = run;
-  // #12725: a segmented page reuses the facts of windows whose text is unchanged, and the owner label is not in that text.
-  // Dropping the reuse records first makes the next extraction take the facts off the owner.
-  if (!coordinator && ownerMarkedPageId !== null && !rendered.parts.some(part => part.frontmatter[SPEAKER_OWNER_KEY])) {
-    await engine.retireSegmentDerivations(ownerMarkedPageId, [], { kind: 'conversation_facts' });
-  }
+  const { coordinator, items, path, session, redacted, rendered, outcome, result } = run;
+  if (!coordinator) await releaseOwnerFacts(engine, opts.sourceId ?? 'default', rendered.parts);
   const sourceKind = `transcript:${outcome.harness}`;
   // The RESOLVED base slug: identity dedup can resolve part 1 to an
   // EXISTING page under a different slug (same session id, changed
@@ -718,10 +715,10 @@ export async function transcriptPageCeiling(engine: BrainEngine): Promise<number
  * (or the ceiling, when that is lower) and the current ceiling.
  */
 async function storedTranscriptLayout(engine: BrainEngine, sourceId: string, meta: ParsedSession['meta'], pageCeiling: number, provider?: string):
-  Promise<{ layout: TranscriptLayout; partTargetBytes: number; existingSlug: string | null; titleOverCap: boolean; unmarked: boolean; ownerMarkedPageId: number | null }> {
+  Promise<{ layout: TranscriptLayout; partTargetBytes: number; existingSlug: string | null; titleOverCap: boolean; unmarked: boolean }> {
   const [first, second] = [transcriptPartId(meta, 1, provider), transcriptPartId(meta, 2, provider)];
-  const rows = await engine.executeRaw<{ id: number; slug: string; title: string; fid: string; ti: unknown; trusted: boolean; marked: boolean }>(
-    `SELECT p.id, p.slug, p.title, p.frontmatter->>'id' AS fid, p.frontmatter->'transcript_import' AS ti,
+  const rows = await engine.executeRaw<{ slug: string; title: string; fid: string; ti: unknown; trusted: boolean; marked: boolean }>(
+    `SELECT p.slug, p.title, p.frontmatter->>'id' AS fid, p.frontmatter->'transcript_import' AS ti,
             (p.frontmatter->'${SPEAKER_OWNER_KEY}') IS NOT NULL AS marked,
             ${importerWroteLiveTextSql('p', '$4', { legacy: true })} AS trusted
        FROM pages p
@@ -740,12 +737,11 @@ async function storedTranscriptLayout(engine: BrainEngine, sourceId: string, met
   const split = partTwo !== undefined || (one !== null && !(Number(one.of) <= 1));
   const titleOverCap = [...(partOne?.title ?? '')].length > TRANSCRIPT_TITLE_MAX_CHARS;
   const unmarked = partOne !== undefined && partOne.marked !== true;
-  const ownerMarkedPageId = partOne?.marked === true ? Number(partOne.id) : null;
-  if (!split) return { layout: 'single', partTargetBytes: pageCeiling, existingSlug: partOne?.slug ?? null, titleOverCap, unmarked, ownerMarkedPageId };
+  if (!split) return { layout: 'single', partTargetBytes: pageCeiling, existingSlug: partOne?.slug ?? null, titleOverCap, unmarked };
   const floor = Math.min(PART_TARGET_BYTES, pageCeiling);
   const pinned = [one?.part_bytes, importMeta(partTwo)?.part_bytes]
     .find(v => Number.isSafeInteger(v) && (v as number) >= floor && (v as number) <= pageCeiling) as number | undefined;
-  return { layout: 'split', partTargetBytes: pinned ?? floor, existingSlug: partOne?.slug ?? null, titleOverCap, unmarked, ownerMarkedPageId };
+  return { layout: 'split', partTargetBytes: pinned ?? floor, existingSlug: partOne?.slug ?? null, titleOverCap, unmarked };
 }
 
 /** Fold one file's adapter diagnostics into its outcome and the run result (drift, skipped lines, truncation). */

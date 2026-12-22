@@ -16,6 +16,7 @@ import type {
 import { TRANSCRIPT_JSONL_HARD_CAP, utcTimestamp } from './types.ts';
 import { parseClaudeSessionFile, SPEC_TARGET } from './claude-code-jsonl.ts';
 import { archiveMessageId } from './archive-message-id.ts';
+import { addScanOnlyTurn, setScanOnlyTurns, type ScanOnlyTurns } from './render.ts';
 import { basename } from 'node:path';
 import { closeSync, openSync, readSync } from 'node:fs';
 
@@ -210,7 +211,9 @@ export const claudeCodeAdapter: TranscriptAdapter = {
     let sessions = 0;
     if (r.turns.length > 0) {
       sessions = 1;
-      yield {
+      const messages = r.turns.map((t) => ({ role: t.role, timestamp: utcTimestamp(t.timestamp), text: t.text }));
+      const relayed = r.relayedTurns.map((t) => ({ ...t, timestamp: utcTimestamp(t.timestamp) }));
+      const session: ParsedSession = {
         meta: {
           harness: 'claude-code',
           sessionId,
@@ -219,13 +222,14 @@ export const claudeCodeAdapter: TranscriptAdapter = {
           raw: { sessionId, cwd: r.cwd ?? null, source_path: path },
           ...(r.interactive ? { ownerBasis: 'session_user' as const } : {}),
         },
-        messages: r.turns.map((t) => ({
-          role: t.role,
-          timestamp: utcTimestamp(t.timestamp),
-          text: t.text,
-        })),
-        ...(r.relayedTurns.length ? { filteredMessageIds: r.relayedTurns.map((t) => archiveMessageId({ ...t, timestamp: utcTimestamp(t.timestamp) })) } : {}),
+        messages,
+        ...(relayed.length ? { filteredMessageIds: relayed.map(archiveMessageId) } : {}),
       };
+      // A secret a teammate's message labels is still scrubbed where a kept turn repeats it.
+      const scanOnly: ScanOnlyTurns = new Map();
+      for (const t of relayed) addScanOnlyTurn(scanOnly, messages[t.before], t.text);
+      setScanOnlyTurns(session, scanOnly);
+      yield session;
     }
     // A file with NO turn-shaped records never had anything to import: a
     // title/metadata-only stub (`last-prompt` + `custom-title` and nothing

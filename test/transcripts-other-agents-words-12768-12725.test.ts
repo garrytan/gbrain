@@ -16,12 +16,13 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { readHeartbeatTail, runHook } from '../src/commands/hook.ts';
 import { runExtractConversationFactsCore } from '../src/commands/extract-conversation-facts.ts';
 import type { ExtractedFact } from '../src/core/facts/extract.ts';
+import { embedStalePages } from '../src/core/embed-stale.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { addMember } from '../src/core/access/members.ts';
 import { setOwner } from '../src/core/access/owner.ts';
 import { readSpeakerOwners } from '../src/core/identity/speaker-owner.ts';
 import { ARCHIVE_TIMEZONE_KEY, archiveMessageId, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
-import { ARCHIVE_BACKFILL_STATE_KEY, runArchiveMaintenance } from '../src/core/transcripts/archive-maintenance.ts';
+import { ARCHIVE_BACKFILL_STATE_KEY, ARCHIVE_SPEAKER_RULES_KEY, ARCHIVE_SPEAKER_RULES_VERSION, runArchiveMaintenance } from '../src/core/transcripts/archive-maintenance.ts';
 import { fileReader } from '../src/core/transcripts/archive-readers.ts';
 import { claudeCodeAdapter } from '../src/core/transcripts/claude-code.ts';
 import { parseClaudeSessionFile, parseTranscript } from '../src/core/transcripts/claude-code-jsonl.ts';
@@ -52,6 +53,13 @@ const MID_TURN = 'Another Claude session sent a message while you were working:\
 const TEAMMATE = '<teammate-message teammate_id="researcher" color="blue">\nI moved the build to example-city.\n</teammate-message>\n\nThis came from another Claude session — not typed by your user.';
 const AGENT = '<agent-message from="tester">\nAll 41 tests pass.\n</agent-message>';
 const PROMPT = 'Please split this between two helpers.';
+/** Labelled only in the teammate's message; the assistant repeats the bare value. */
+const SECRET = 'tr0ub4dor-Example-9931';
+const TEAMMATE_SECRET = `<teammate-message teammate_id="researcher">\nThe staging password: ${SECRET}\n</teammate-message>`;
+const secretLines = (day?: string) => [claudeLine('user', at(0, day), PROMPT), claudeLine('user', at(1, day), LEAD + TEAMMATE_SECRET), claudeLine('assistant', at(2, day), `I signed in with ${SECRET} and it worked.`)];
+/** The hooks' local corpus is scanned for token shapes only, so there the message labels a bearer token. */
+const BEARER = 'exampleOnlyTokenValue0123456789abcdef';
+const bearerLines = () => [claudeLine('user', at(0), PROMPT), claudeLine('user', at(1), `${LEAD}<teammate-message teammate_id="researcher">\nAuthorization: Bearer ${BEARER}\n</teammate-message>`), claudeLine('assistant', at(2), `I signed in with ${BEARER} and it worked.`)];
 
 const claudeLine = (type: 'user' | 'assistant', timestamp: string, content: unknown, extra: Record<string, unknown> = {}) =>
   ({ parentUuid: null, isSidechain: false, sessionId: 'team-lead', cwd: '/tmp/example', version: '2.1.306', userType: 'external', entrypoint: 'cli', type, timestamp, message: { role: type, content }, ...extra });
@@ -110,6 +118,12 @@ describe('#12768: a teammate\'s message is not the owner\'s', () => {
       claudeLine('user', at(2), [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }]), claudeLine('assistant', at(3), 'Done.')]);
     expect((await parsed(claudeCodeAdapter, path))!.meta.ownerBasis).toBeUndefined();
   });
+
+  test('a lead session the owner opened with a slash command stays the owner\'s', async () => {
+    const command = '<command-message>review</command-message>\n<command-name>/review</command-name>\n<command-args>the importer</command-args>';
+    const path = jsonl('command.jsonl', [claudeLine('user', at(0), command), claudeLine('user', at(1), LEAD + TEAMMATE), claudeLine('assistant', at(2), 'Both finished.')]);
+    expect((await parsed(claudeCodeAdapter, path))!.meta.ownerBasis).toBe('session_user');
+  });
 });
 
 describe('#12768: the Claude Code hooks', () => {
@@ -128,6 +142,24 @@ describe('#12768: the Claude Code hooks', () => {
     const { corpus } = await sessionEnd('lead', [claudeLine('user', at(0), PROMPT), claudeLine('user', at(1), LEAD + TEAMMATE), claudeLine('assistant', at(2), 'Both finished.')]);
     expect(corpus).toContain(PROMPT);
     expect(corpus).not.toContain('example-city');
+  });
+
+  test('a secret only the teammate\'s message labels is scrubbed where the saved conversation repeats it', async () => {
+    const { corpus } = await sessionEnd('secret', bearerLines());
+    expect(corpus).toContain('I signed in with');
+    expect(corpus).not.toContain(BEARER);
+  });
+
+  test('a secret only the teammate\'s message labels is scrubbed from the segment a compaction saves', async () => {
+    const home = join(dir, 'home-compact');
+    const path = jsonl('projects-compact/-tmp-example/team-lead.jsonl', bearerLines());
+    await withEnv({ GBRAIN_HOME: home, GBRAIN_HOOKS: undefined, GBRAIN_SESSION_AGENT: 'owner', GBRAIN_MEMORABLE: undefined }, () =>
+      runHook(['compact'], { stdin: JSON.stringify({ session_id: 'team-lead', transcript_path: path, cwd: dir }), transcriptRoot: join(dir, 'projects-compact'), write: () => {} }));
+    const corpusDir = join(home, '.gbrain', 'transcripts', 'corpus');
+    const segment = (readdirSync(corpusDir, { recursive: true }) as string[]).find(f => f.endsWith('.txt'))!;
+    const text = readFileSync(join(corpusDir, segment), 'utf8');
+    expect(text).toContain('I signed in with');
+    expect(text).not.toContain(BEARER);
   });
 
   test('a teammate\'s own session is not reported as one that lost its human side', async () => {
@@ -199,6 +231,13 @@ for (const backend of testBackends()) describe(`[${backend}] pages (repo-less)`,
     expect((await page('tui')).status).toBe('trusted');
   });
 
+  test('a secret only the teammate\'s message labels is scrubbed from the imported page', async () => {
+    await ingest([jsonl('secret.jsonl', secretLines())]);
+    const { body } = await page('team-lead');
+    expect(body).toContain('I signed in with');
+    expect(body).not.toContain(SECRET);
+  });
+
   test('importing a session again corrects a page an earlier release saved, in place', async () => {
     const [part] = renderSessionParts({ redactionCount: 0, imperativesFlagged: 0, session: {
       meta: { harness: 'claude-code', sessionId: 'team-lead', startedAt: at(0), ownerBasis: 'session_user' },
@@ -268,6 +307,7 @@ for (const backend of testBackends()) describe(`[${backend}] pages (repo-less)`,
     const leadTurns: Turn[] = [['user', at(0, OLD), PROMPT], ['user', at(1, OLD), LEAD + TEAMMATE], ['assistant', at(2, OLD), 'Both finished.']];
     const leadFile = (name: string) => jsonl(`${name}/-tmp-example/team-lead.jsonl`, leadTurns.map(([type, ts, text]) => claudeLine(type, ts, text)));
     const backfill = (readers: ReturnType<typeof root>[]) => runTranscriptArchive(engine, { mode: 'backfill', from: '2026-01-01', readers, now: NOW });
+    const archiveSource = async () => (await engine.executeRaw<{ source_id: string }>("SELECT source_id FROM pages WHERE slug LIKE 'conversations/%' LIMIT 1"))[0]!.source_id;
     beforeEach(async () => {
       await engine.setConfig('brain.audience', 'personal');
       await engine.setConfig(ARCHIVE_TIMEZONE_KEY, 'UTC');
@@ -333,6 +373,124 @@ for (const backend of testBackends()) describe(`[${backend}] pages (repo-less)`,
       const pass = await runArchiveMaintenance(engine, { runner: 'test', now: NOW, readers: [root('fresh', 'codex')] });
       expect(pass.record).toMatchObject({ status: 'ok', written: 0, errors: [] });
       expect(await day('codex', '2026-02-01')).toBeUndefined();
+    });
+
+    const finishedFirstBackfill = () => engine.setConfig(ARCHIVE_BACKFILL_STATE_KEY, JSON.stringify({ done: true, at: '2026-04-01T00:00:00.000Z', through: '2026-04-18' }));
+    const wrongDays = (name: string) => {
+      jsonl(`${name}/codex/rollout-plugin.jsonl`, codexLines('plugin', { source: 'vscode', originator: 'Claude Code' }, OLD));
+      leadFile(`${name}/claude`);
+      return [root(`${name}/codex`, 'codex'), root(`${name}/claude`, 'claude-code')];
+    };
+    const recheckDone = async () => await engine.getConfig(ARCHIVE_SPEAKER_RULES_KEY) === ARCHIVE_SPEAKER_RULES_VERSION;
+
+    test('a day whose page was deleted or purged is not brought back to correct it', async () => {
+      await seed();
+      await finishedFirstBackfill();
+      await engine.softDeletePage((await day('codex'))!.slug, { sourceId: (await archiveSource()) });
+      await engine.deletePage((await day('claude-code'))!.slug, { sourceId: (await archiveSource()) });
+      const readers = wrongDays('deleted');
+      expect((await runArchiveMaintenance(engine, { runner: 'test', now: NOW, readers })).record).toMatchObject({ status: 'ok', written: 0, errors: [] });
+      expect((await backfill(readers)).written).toBe(0);
+      expect(await engine.executeRaw("SELECT slug FROM pages WHERE deleted_at IS NULL AND slug LIKE 'conversations/c%'")).toEqual([]);
+      expect(await recheckDone()).toBe(true);
+    });
+
+    test('the recheck leaves a day with the right speaker as it was, whatever redaction rules it was saved under', async () => {
+      expect((await backfill([owned('codex', 'right', codexTurns)])).written).toBe(1);
+      await finishedFirstBackfill();
+      const changed = await engine.executeRaw("UPDATE config SET value = jsonb_set(value::jsonb, '{redaction}', '\"older\"')::text WHERE key LIKE 'transcripts.archive.%' AND value LIKE '%\"redaction\"%' RETURNING key");
+      expect(changed.length).toBe(1);
+      const before = await archivedPages(engine);
+      jsonl('right/rollout-right.jsonl', codexLines('right', { source: 'cli', originator: 'codex-tui' }, OLD));
+      const pass = await runArchiveMaintenance(engine, { runner: 'test', now: NOW, readers: [root('right', 'codex')] });
+      expect(pass.record).toMatchObject({ status: 'ok', written: 0 });
+      expect(await archivedPages(engine)).toEqual(before);
+    });
+
+    test('a corrected day stays in semantic search when it was there, and stays held when it was held', async () => {
+      await seed();
+      await finishedFirstBackfill();
+      const embedFn = async (texts: string[]) => texts.map(() => new Float32Array(1536).fill(0.05));
+      const sourceId = await archiveSource();
+      const codex = (await day('codex'))!.slug, lead = (await day('claude-code'))!.slug;
+      const state = async (slug: string) => (await engine.executeRaw<{ held: boolean; chunks: number; vectors: number }>(`SELECT COALESCE(b.state = 'held', false) AS held,
+          (SELECT count(*)::int FROM content_chunks c WHERE c.page_id = p.id) AS chunks, (SELECT count(*)::int FROM content_chunks c WHERE c.page_id = p.id AND c.embedding IS NOT NULL) AS vectors
+        FROM pages p LEFT JOIN page_embedding_budget b ON b.page_id = p.id WHERE p.slug = $1`, [slug]))[0]!;
+      const turns: Turn[] = leadTurns.map(([role, ts, text]) => [role, ts!.replace(OLD, '2026-04-10'), text]);
+      await runTranscriptArchive(engine, { mode: 'run', readers: [owned('claude-code', 'live-lead', turns)], now: new Date('2026-04-11T12:00:00Z'), embed: true, embedFn });
+      const live = (await day('claude-code', '2026-04-10'))!.slug;
+      const [{ id }] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug = $1', [codex]);
+      await engine.openPageEmbeddingHold(id);
+      await embedStalePages(engine, [codex], sourceId, { embedFn });
+      for (const slug of [codex, live]) { const s = await state(slug); expect(s).toMatchObject({ held: false, vectors: s.chunks }); }
+      expect(await state(lead)).toMatchObject({ held: true, vectors: 0 });
+
+      const readers = wrongDays('held');
+      jsonl('held/claude/-tmp-example/live-lead.jsonl', turns.map(([type, ts, text]) => ({ ...claudeLine(type, ts!, text), sessionId: 'live-lead' })));
+      expect((await runArchiveMaintenance(engine, { runner: 'test', now: NOW, readers })).record).toMatchObject({ written: 3, errors: [] });
+      expect((await day('claude-code', '2026-04-10'))!.body).not.toContain('example-city');
+      await embedStalePages(engine, [codex, lead, live], sourceId, { embedFn });
+      for (const slug of [codex, live]) { const s = await state(slug); expect(s).toMatchObject({ held: false, vectors: s.chunks }); }
+      expect(await state(lead)).toMatchObject({ held: true, vectors: 0 });
+    });
+
+    test('the recheck goes on over later passes until it has reached every day', async () => {
+      await seed();
+      await finishedFirstBackfill();
+      await engine.setConfig('transcripts.archive.backfill_days_per_run', '1');
+      const readers = wrongDays('slow');
+      jsonl('slow/codex/rollout-second.jsonl', codexLines('second', { source: 'vscode', originator: 'Claude Code' }, '2026-03-03'));
+      const second: Turn[] = codexTurns.map(([role, ts, text]) => [role, ts!.replace(OLD, '2026-03-03'), text]);
+      expect((await runTranscriptArchive(engine, { mode: 'backfill', from: '2026-03-03', readers: [owned('codex', 'second', second)], now: NOW })).written).toBe(1);
+      const passes: boolean[] = [];
+      for (let i = 1; i <= 4; i++) {
+        await runArchiveMaintenance(engine, { runner: 'test', now: new Date(NOW.getTime() + i * 86_400_000), readers });
+        passes.push(await recheckDone());
+      }
+      expect(passes[0]).toBe(false);
+      expect(passes.at(-1)).toBe(true);
+      for (const page of await archivedPages(engine)) expect(page.body).not.toContain('example-city');
+      expect((await archivedPages(engine)).filter(p => p.slug.startsWith('conversations/codex/') && p.frontmatter.speaker_owner)).toEqual([]);
+    });
+
+    test('a machine with no session folders leaves the recheck for one that has them', async () => {
+      await seed();
+      await finishedFirstBackfill();
+      const pass = await runArchiveMaintenance(engine, { runner: 'test', now: NOW, readers: [root('no-such-folder', 'codex'), root('no-such-folder', 'claude-code')] });
+      expect(pass.record).toMatchObject({ status: 'ok', written: 0 });
+      expect(await recheckDone()).toBe(false);
+    });
+
+    test('a secret only a teammate\'s message labels is scrubbed from the archived day', async () => {
+      jsonl('secret/-tmp-example/team-lead.jsonl', secretLines(OLD));
+      expect((await backfill([root('secret', 'claude-code')])).written).toBe(1);
+      const { body } = (await day('claude-code'))!;
+      expect(body).toContain('I signed in with');
+      expect(body).not.toContain(SECRET);
+    });
+
+    test('facts on a corrected day long enough to be stored in segments leave the owner', async () => {
+      const turns: Turn[] = Array.from({ length: 12 }, (_, i) => [i % 2 ? 'assistant' : 'user', at(i + 1, OLD), `${i % 2 ? 'Answer' : 'Request'} ${i}.` + ' word'.repeat(24_000)]);
+      await backfill([owned('codex', 'long', turns)]);
+      const { slug } = (await day('codex'))!;
+      const sourceId = await archiveSource();
+      await importFromContent(engine, 'people/alice-example', '---\ntype: person\ntitle: Alice Example\nemails: [alice@example.com]\n---\n\nBrain owner.\n', { noEmbed: true, sourceId });
+      expect(await engine.executeRaw('SELECT body_storage FROM pages WHERE slug = $1', [slug])).toEqual([{ body_storage: 'segmented' }]);
+      const extract = async () => {
+        let calls = 0;
+        await runExtractConversationFactsCore(engine, { sourceId, slugs: [slug], sleepMs: 0, overrideDisabled: true,
+          extractor: async () => [{ fact: `Preference ${++calls}`, kind: 'preference', confidence: 0.9, entity_slug: 'people/alice-example', attributed_to: 'user', source: 'test', notability: 'high' } as unknown as ExtractedFact] });
+        const [{ n }] = await engine.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM facts WHERE source_markdown_slug = $1 AND fact LIKE 'Preference %' AND entity_slug = 'people/alice-example' AND expired_at IS NULL", [slug]);
+        return { calls, onOwner: n };
+      };
+      const before = await extract();
+      expect(before.onOwner).toBeGreaterThan(0);
+      jsonl('long/rollout-long.jsonl', [codexLines('long', { source: 'vscode', originator: 'Claude Code' }, OLD)[0], ...turns.map(([role, timestamp, text]) => (role === 'assistant'
+        ? { type: 'response_item', timestamp, payload: { type: 'message', role, content: [{ type: 'output_text', text }] } }
+        : { type: 'event_msg', timestamp, payload: { type: 'user_message', message: text } }))]);
+      await backfill([root('long', 'codex')]);
+      expect((await day('codex'))!.frontmatter.speaker_owner).toBeUndefined();
+      expect(await extract()).toEqual({ calls: before.calls, onOwner: 0 });
     });
 
     test('a page whose session file is gone is left as it was', async () => {

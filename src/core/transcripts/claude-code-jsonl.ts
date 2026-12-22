@@ -223,8 +223,11 @@ export interface ParsedTranscript {
    * consumers can select structurally without matching rendered text.
    */
   genuineUserTurnIndexes: number[];
-  /** Set when messages other agents sent were set aside (#12768): a session with them and no typed turn is a teammate's own, not one that lost its human side. */
-  relayedMessages?: number;
+  /**
+   * The messages other agents sent, set aside from `turns` (#12768). A session with them and no typed turn is a
+   * teammate's own, not one that lost its human side; a secret one of them labels is still scrubbed where a turn repeats it.
+   */
+  relayedTexts?: string[];
   /**
    * Context blocks a gbrain hook previously INJECTED this session, oldest →
    * newest. Claude Code records a UserPromptSubmit hook's additionalContext
@@ -397,7 +400,7 @@ export function parseTranscript(
   // commands, meta user records) is empty, not drifted.
   let messageRecords = 0;
   let scaffoldRecords = 0;
-  let relayedMessages = 0;
+  const relayedTexts: string[] = [];
 
   // Opt-in write-promise diagnostic state (strictly unused when collectWriteResultMeta is false).
   let sessionId = '';
@@ -432,7 +435,7 @@ export function parseTranscript(
     }
     if (carriesConversationMessage(entry)) messageRecords++;
     else if (isSessionScaffold(entry)) scaffoldRecords++;
-    if ((entry as { type?: unknown } | null)?.type === 'user' && isRelayedSessionMessage(entry as Record<string, unknown>)) relayedMessages++;
+    if ((entry as { type?: unknown } | null)?.type === 'user' && isRelayedSessionMessage(entry as Record<string, unknown>)) relayedTexts.push(messageTexts(entry as Record<string, unknown>).join('\n'));
     // v0.45.7: count compaction boundaries (system entries — disjoint from
     // attachments and turns) so post-compaction rehydration can detect them.
     // Cathedral 5: also record the boundary's position in turns-index space.
@@ -521,7 +524,7 @@ export function parseTranscript(
     toolCalls: joinedToolCalls,
     toolCallTurnIndexes,
     ...(recognizedOnly ? { recognizedOnly } : {}),
-    ...(relayedMessages ? { relayedMessages } : {}),
+    ...(relayedTexts.length ? { relayedTexts } : {}),
     ...(writeMeta ? { writeMeta } : {}),
   };
 }
@@ -888,9 +891,10 @@ export interface ParsedClaudeSession {
   excludedUserLines: number;
   /**
    * #12768: the messages other agents sent that were set aside, as a reader without that rule took them, so the
-   * conversation archive can tell one it wrote earlier from a message the source lost.
+   * conversation archive can tell one it wrote earlier from a message the source lost. `before` is the index in `turns`
+   * of the turn it preceded.
    */
-  relayedTurns: TimedTurn[];
+  relayedTurns: Array<TimedTurn & { before: number }>;
   /**
    * GST-3216: every user turn came from a record whose `entrypoint` is `cli`, the interactive terminal a person types
    * into. An SDK or `claude -p` run (`sdk-ts`, `sdk-cli`, ...) or a record with no entrypoint is driven by a
@@ -923,7 +927,7 @@ export function parseClaudeSessionFile(
   let turnShapedLines = 0;
   let excludedUserLines = 0;
   let typedTurns = 0;
-  const relayedTurns: TimedTurn[] = [];
+  const relayedTurns: ParsedClaudeSession['relayedTurns'] = [];
   const userEntrypoints = new Set<unknown>();
   for (const line of raw.split('\n')) {
     const t = line.trim();
@@ -938,8 +942,8 @@ export function parseClaudeSessionFile(
     const e = entry as Record<string, unknown>;
     if (e.type === 'user' && !isSkippedTurnEntry(e)) {
       const texts = messageTexts(e);
-      if (isRelayedSessionMessage(e)) relayedTurns.push({ role: 'user', text: texts.join('\n').trim(), timestamp: typeof e.timestamp === 'string' ? e.timestamp : '' });
-      else if (!hasNonHumanOrigin(e) && texts.some(isGenuineUserText)) typedTurns++;
+      if (isRelayedSessionMessage(e)) relayedTurns.push({ before: turns.length, role: 'user', text: texts.join('\n').trim(), timestamp: typeof e.timestamp === 'string' ? e.timestamp : '' });
+      else if (!hasNonHumanOrigin(e) && texts.some(text => isGenuineUserText(text) || text.includes('<command-name>'))) typedTurns++; // a slash command is typed too
     }
     if (!sessionId && typeof e.sessionId === 'string' && e.sessionId) sessionId = e.sessionId;
     if (!cwd && typeof e.cwd === 'string' && e.cwd) cwd = e.cwd;

@@ -1,6 +1,6 @@
 /**
  * What a run does with a day by what is already saved for it (archive.ts): the days an adopted old archive folder covers,
- * and the finished days whose page names the brain owner wrongly.
+ * and the saved days that credit the brain owner with another agent's words.
  */
 import type { BrainEngine } from '../engine.ts';
 import { SPEAKER_OWNER_KEY } from '../identity/speaker-owner.ts';
@@ -34,19 +34,54 @@ function partSlugs(day: ArchiveLedgerEntry): string[] {
   return Array.from({ length: Math.max(1, day.parts ?? 1) }, (_, i) => (i === 0 ? day.slug! : `${day.slug}-p${i + 1}`));
 }
 
+export interface SavedDayRules {
+  /** Settles a day before its messages are compared ('rewrite' or 'skip'), or leaves it open. */
+  rule(entry: ArchiveScanEntry, saved: ArchiveLedgerEntry | undefined): 'rewrite' | 'skip' | undefined;
+  /** Whether a day is being corrected and its page was not waiting for embedding approval, so the new page is not held. */
+  corrects(saved: ArchiveLedgerEntry | undefined): boolean;
+}
+
 /**
- * Settles a day before its messages are compared, or leaves it open (undefined).
- *   - 'rewrite', in a backfill: the day's page names an owner its session, read under today's rules, no longer shows
- *     (#12725). The messages are unchanged, so the ledger calls the day finished; only its page says it is wrong.
- *   - 'skip', under `savedDaysOnly`: the archive holds nothing for the day.
+ * How a backfill treats the days it has already written, now that a session is read under today's speaker rules
+ * (#12768, #12725). A saved day is wrong when it holds a message the reader sets aside, or its page names an owner the
+ * session no longer shows; the second has unchanged messages, so only the page tells. A wrong day is written again while
+ * its page is live, and never when the page was deleted: a correction does not bring back what a person removed. Under
+ * `correctionsOnly` every other day is skipped.
  */
-export async function savedDayRule(engine: BrainEngine, sourceId: string, opts: Pick<ArchiveRunOpts, 'mode' | 'savedDaysOnly'>): Promise<(entry: ArchiveScanEntry, saved: ArchiveLedgerEntry | undefined) => 'rewrite' | 'skip' | undefined> {
-  if (opts.mode !== 'backfill') return () => undefined;
-  const rows = await engine.executeRaw<{ slug: string }>(
-    `SELECT slug FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND (frontmatter->'${SPEAKER_OWNER_KEY}') IS NOT NULL`, [sourceId]);
-  const ownerNamed = new Set(rows.map(r => r.slug));
-  return (entry, saved) => {
-    if (!saved) return opts.savedDaysOnly ? 'skip' : undefined;
-    return entry.ownerSpoke === false && partSlugs(saved).some(slug => ownerNamed.has(slug)) ? 'rewrite' : undefined;
+export async function savedDayRules(engine: BrainEngine, sourceId: string, opts: Pick<ArchiveRunOpts, 'mode' | 'correctionsOnly'>): Promise<SavedDayRules> {
+  if (opts.mode !== 'backfill') return { rule: () => undefined, corrects: () => false };
+  const rows = await engine.executeRaw<{ slug: string; names_owner: boolean; held: boolean }>(
+    `SELECT p.slug, (p.frontmatter->'${SPEAKER_OWNER_KEY}') IS NOT NULL AS names_owner,
+            COALESCE(b.state = 'held', p.frontmatter->'transcript_archive'->>'embedding_hold' IS NOT NULL) AS held
+       FROM pages p LEFT JOIN page_embedding_budget b ON b.page_id = p.id
+      WHERE p.source_id = $1 AND p.deleted_at IS NULL AND p.frontmatter->'transcript_archive' IS NOT NULL`, [sourceId]);
+  const pages = new Map(rows.map(r => [r.slug, r]));
+  const correcting = new Set<ArchiveLedgerEntry>();
+  return {
+    rule(entry, saved) {
+      const other = opts.correctionsOnly ? 'skip' as const : undefined;
+      if (!saved?.hash) return other;
+      const setAside = entry.setAsideIds && new Set(entry.setAsideIds);
+      const live = partSlugs(saved).flatMap(slug => pages.get(slug) ?? []);
+      const holdsOthers = !!setAside && (saved.ids ?? []).some(id => setAside.has(id));
+      if (!holdsOthers && !(entry.ownerSpoke === false && live.some(p => p.names_owner))) return other;
+      if (!live.length) return 'skip';
+      if (!live.some(p => p.held)) correcting.add(saved);
+      return 'rewrite';
+    },
+    corrects: saved => saved !== undefined && correcting.has(saved),
   };
+}
+
+/**
+ * Before pages are written without an owner marker their stored copies carry: a page stored in segments reuses the facts
+ * of windows whose text is unchanged, and the owner label is not in that text. Dropping the reuse records makes the next
+ * extraction take the facts off the owner. A page a coordinator writes is extracted whole and keeps no such records.
+ */
+export async function releaseOwnerFacts(engine: BrainEngine, sourceId: string, parts: ReadonlyArray<{ slug: string; frontmatter: Record<string, unknown> }>): Promise<void> {
+  const unmarked = parts.filter(p => !p.frontmatter[SPEAKER_OWNER_KEY]).map(p => p.slug);
+  if (!unmarked.length) return;
+  const rows = await engine.executeRaw<{ id: number }>(
+    `SELECT id FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL AND (frontmatter->'${SPEAKER_OWNER_KEY}') IS NOT NULL`, [sourceId, unmarked]);
+  for (const { id } of rows) await engine.retireSegmentDerivations(id, [], { kind: 'conversation_facts' });
 }

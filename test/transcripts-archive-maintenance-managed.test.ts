@@ -10,6 +10,9 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:tes
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { runExtractConversationFactsCore } from '../src/commands/extract-conversation-facts.ts';
+import type { ExtractedFact } from '../src/core/facts/extract.ts';
+import { importFromContent } from '../src/core/import-file.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { disposePersistenceConsumer, startPersistenceConsumer, stopPersistenceConsumer } from '../src/core/persistence/service.ts';
 import { readLocalWriter, registerLocalWriter } from '../src/core/persistence/identity.ts';
@@ -24,7 +27,7 @@ import { fileReader } from '../src/core/transcripts/archive-readers.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { waitFor } from './helpers/wait-for.ts';
-import { archivedPages, conversation, staticReader } from './helpers/transcript-archive.ts';
+import { archivedPages, conversation, staticReader, type Turn } from './helpers/transcript-archive.ts';
 
 const NOW = new Date('2026-11-10T09:00:00Z');
 let engine: PGLiteEngine;
@@ -107,6 +110,41 @@ describe('the maintenance pass on a writer-claimed brain', () => {
     expect((await requests()).every(r => r.state === 'committed')).toBe(true);
     expect(await engine.getConfig(ARCHIVE_SPEAKER_RULES_KEY)).toBe('1');
   }, 120_000);
+
+  test('facts on a corrected day long enough to be stored in segments leave the owner (#12725)', async () => {
+    await addMember(engine, 'alice-example', { email: 'alice@example.com' });
+    await setOwner(engine, 'alice-example');
+    await engine.setConfig('brain.audience', 'personal');
+    const env = <T>(fn: () => Promise<T>) => withEnv({ GBRAIN_HOME: dir, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, GBRAIN_WRITE_WAIT_MS: undefined }, fn);
+    const run = (readers: ReturnType<typeof sessions>) => env(() => runArchiveMaintenance(engine, { runner: 'test', now: NOW, readers }));
+    const turns = Array.from({ length: 12 }, (_, i): Turn => [i % 2 ? 'assistant' : 'user', `2026-10-01T08:${10 + i}:00.000Z`, `${i % 2 ? 'Answer' : 'Request'} ${i}.` + ' word'.repeat(24_000)]);
+    const c = conversation('codex', 'long', turns);
+    await run([staticReader('codex', [{ ...c, session: { ...c.session, meta: { ...c.session.meta, ownerBasis: 'session_user' } } }])]);
+    const day = async () => (await engine.executeRaw<{ slug: string; source_id: string; body_storage: string; owner: unknown }>("SELECT slug, source_id, body_storage, frontmatter->'speaker_owner' AS owner FROM pages WHERE slug LIKE 'conversations/codex/2026-10-01/%'"))[0]!;
+    const { slug, source_id: sourceId, ...stored } = await day();
+    expect(stored).toMatchObject({ body_storage: 'segmented', owner: { turns: 6 } });
+    await engine.executeRaw('UPDATE persistence_brain SET enabled = false WHERE singleton = 1');
+    await importFromContent(engine, 'people/alice-example', '---\ntype: person\ntitle: Alice Example\nemails: [alice@example.com]\n---\n\nBrain owner.\n', { noEmbed: true, sourceId });
+    await engine.executeRaw('UPDATE persistence_brain SET enabled = true WHERE singleton = 1');
+    const filedOn = async () => {
+      await env(() => runExtractConversationFactsCore(engine, { sourceId, slugs: [slug], sleepMs: 0, overrideDisabled: true,
+        extractor: async () => [{ fact: 'Wants the risks listed', kind: 'preference', confidence: 0.9, entity_slug: 'people/alice-example', attributed_to: 'user', source: 'test', notability: 'high' } as unknown as ExtractedFact] }));
+      const rows = await engine.executeRaw<{ entity_slug: string | null }>("SELECT DISTINCT entity_slug FROM facts WHERE source_markdown_slug = $1 AND fact = 'Wants the risks listed' AND expired_at IS NULL", [slug]);
+      return rows.map(r => r.entity_slug);
+    };
+    expect(await filedOn()).toContain('people/alice-example');
+
+    mkdirSync(join(dir, 'codex'));
+    writeFileSync(join(dir, 'codex', 'rollout-long.jsonl'), [
+      { type: 'session_meta', timestamp: '2026-10-01T08:00:00.000Z', payload: { id: 'long', cwd: '/tmp/example', timestamp: '2026-10-01T08:00:00.000Z', source: 'vscode', originator: 'Claude Code' } },
+      ...turns.map(([role, timestamp, text]) => (role === 'assistant'
+        ? { type: 'response_item', timestamp, payload: { type: 'message', role, content: [{ type: 'output_text', text }] } }
+        : { type: 'event_msg', timestamp, payload: { type: 'user_message', message: text } })),
+    ].map(l => JSON.stringify(l)).join('\n') + '\n');
+    expect((await run([fileReader({ root: join(dir, 'codex'), format: 'codex', extension: '.jsonl' })])).record).toMatchObject({ status: 'ok', written: 1, errors: [] });
+    expect((await day()).owner).toBeNull();
+    expect(await filedOn()).toEqual([null]);
+  }, 180_000);
 
   test('a pass called inside a coordinated write (the owner publishing) submits nothing and records archive_inside_publication', async () => {
     const cli = await withEnv({ GBRAIN_HOME: dir }, () => readLocalWriter(engine, 'cli'));

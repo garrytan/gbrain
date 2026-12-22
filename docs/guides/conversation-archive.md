@@ -161,9 +161,13 @@ without naming you as the speaker.
 
 Days archived before gbrain knew these rules are corrected by themselves: after its first backfill has finished, the
 maintenance pass reads the Claude Code and Codex sessions still on disk once more and rewrites only the days that
-were wrong. `gbrain transcripts archive backfill --from <date>` does the same at once. A day whose session file is
-gone stays as it was saved. Facts already extracted from a corrected page leave the owner the next time facts are
-extracted from it.
+were wrong. `gbrain transcripts archive backfill --from <date>` does the same at once. The pass runs once per brain,
+so run that command on any other machine that archives into the same brain. A day whose session file is gone, or on
+which only teammates wrote, stays as it was saved, and a page you deleted is not brought back.
+
+A corrected day whose embedding was held stays held. One that was already in semantic search is embedded again by
+the next embed run, like any page whose text changed, which your embedding provider may charge for. Facts already
+extracted from a corrected page leave the owner the next time facts are extracted from it.
 
 ## Setup history import
 
