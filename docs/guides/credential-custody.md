@@ -363,9 +363,16 @@ why. It never replaces an existing file. If the backup was made without somethin
 
 **While it writes, the folder is called `opened.unfinished`.** It gets its real name when every file is complete. If you stop
 the script or it fails, it deletes only what it wrote itself, and nothing at all when something in that folder looks
-different. Then it says so. **If the script says that `opened.unfinished` is still there, or the computer stops, delete that
-folder yourself:** it can hold readable secrets. The script checks the owner and the permissions that this computer shows for
-the new folder, and refuses when it isn't yours alone, as on many USB drives.
+different. Then it says so. **If the script says that `opened.unfinished` is still there, delete that folder yourself:** it can
+hold readable secrets.
+
+**After a crash, a kill or a power cut, look for both folders, `opened` and `opened.unfinished`,** beside each other where you
+told the script to write. Look also when the script printed nothing. When the stop came at the very end, `opened` is there with
+every file complete and readable. Copy what you need from it, then delete it. Delete `opened.unfinished`, and run the script
+again if `opened` isn't there.
+
+The script checks the owner and the permissions that this computer shows for the new folder, and refuses when it isn't yours
+alone, as on many USB drives.
 
 Without the SHA-256 the script still works, but it can't tell your backup from one made by someone who took your machine's
 key and record.
