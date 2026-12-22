@@ -64,8 +64,12 @@ export async function trueUpRequests(engine: BrainEngine, requestIds: Iterable<s
   }, { pipelineFirst: isPersistenceDeclaration });
 }
 
-/** Config row: the sequence the one-shot compacted-receipt sweep has walked through (`done` once it reached the end). */
-export const COMPACTED_SWEEP_KEY = 'persistence.true_up.compacted_through';
+/**
+ * Config row: the sequence the one-shot compacted-receipt sweep has walked through (`done` once it reached the end).
+ * #12181: a new key, so a brain whose earlier sweep (`persistence.true_up.compacted_through`) skipped receipts and
+ * recorded `done` is swept once more.
+ */
+export const COMPACTED_SWEEP_KEY = 'persistence.true_up.compacted_swept_through';
 
 /**
  * #6696: receipts compacted before this release (redacted for purged content,
@@ -74,14 +78,14 @@ export const COMPACTED_SWEEP_KEY = 'persistence.true_up.compacted_through';
  * the stored cursor and trues up the compacted ones; the cursor reaches
  * `done` at the end of the journal, after which the pass costs one config
  * read. Receipts compacted from now on shrink at compaction. Returns the bytes
- * given back.
+ * given back. `ORDER BY` names the column: a bare `sequence` is the text alias, whose order skips rows under a numeric cursor.
  */
 export async function sweepCompactedReservations(engine: BrainEngine, scan = 1000): Promise<{ freed_bytes: number; done: boolean }> {
   const cursor = await engine.getConfig(COMPACTED_SWEEP_KEY);
   if (cursor === 'done') return { freed_bytes: 0, done: true };
   const after = cursor && /^\d+$/.test(cursor) ? cursor : '0';
-  const window = await engine.executeRaw<{ id: string; sequence: string; compacted: boolean }>(`SELECT id,sequence::text AS sequence,compacted
-    FROM persistence_requests WHERE sequence>$1::bigint ORDER BY sequence LIMIT $2`, [after, scan]);
+  const window = await engine.executeRaw<{ id: string; sequence: string; compacted: boolean }>(`SELECT r.id,r.sequence::text AS sequence,r.compacted
+    FROM persistence_requests r WHERE r.sequence>$1::bigint ORDER BY r.sequence LIMIT $2`, [after, scan]);
   if (!window.length) {
     await engine.setConfig(COMPACTED_SWEEP_KEY, 'done');
     return { freed_bytes: 0, done: true };

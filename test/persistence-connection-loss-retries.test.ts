@@ -1,0 +1,129 @@
+/**
+ * #12168 / #12167: a lost database connection is never the write's own failure, whatever code reports it.
+ *
+ * - A publication that loses its connection is queued again and published by a later claim. The persistence classifier
+ *   knew ECONNRESET, CONNECTION_CLOSED and CONNECTION_ENDED only, so the same loss under another code ended the
+ *   accepted write `failed`/`storage_error`.
+ * - An embedding effect's attempts bound provider calls. A claim that lost its connection before the provider was called
+ *   spent one anyway, so five drops ended the effect `embedding_attempts_exhausted` with the provider never called.
+ */
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { invokeAI } from '../src/core/ai/invocation-guard.ts';
+import { MAX_RATE_LIMIT_RETRIES } from '../src/core/embed-retry.ts';
+import { installPageProjection, readProjectionSnapshot } from '../src/core/page-state/projections.ts';
+import { publishMutation } from '../src/core/persistence/coordinator.ts';
+import { runPersistenceEffects } from '../src/core/persistence/effects.ts';
+import { localHostId } from '../src/core/persistence/identity.ts';
+import { claimNextWrite, getWriteRequestById } from '../src/core/persistence/journal.ts';
+import { transientDatabaseFailure } from '../src/core/persistence/transient-retry.ts';
+import { freshBrainFactory, requestFixture } from './helpers/persistence-request-fixture.ts';
+import { segmentPage } from './helpers/segmented-chunks-fixture.ts';
+import { testBackends } from './helpers/test-backends.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+/** postgres.js puts the server's address on every connection error it raises itself, and tags a raw socket error with the query it rejected. */
+const driverError = (code: string) => Object.assign(new Error(`write ${code} 192.0.2.1:5432`), { code, errno: code, address: '192.0.2.1', port: 5432 });
+const LOST: Array<[string, () => Error]> = [
+  ...['ECONNRESET', 'CONNECTION_CLOSED', 'ECONNABORTED', 'CONNECTION_DESTROYED', 'CONNECT_TIMEOUT', 'CONNECTION_STUCK', 'CONNECTION_DESYNC'].map((code): [string, () => Error] => [code, () => driverError(code)]),
+  ['EPIPE', () => Object.defineProperties(Object.assign(new Error('write EPIPE'), { code: 'EPIPE', syscall: 'write' }), { query: { value: 'SELECT 1' } })],
+  ['EAI_AGAIN', () => Object.assign(new Error('getaddrinfo EAI_AGAIN db.example.invalid'), { code: 'EAI_AGAIN', syscall: 'getaddrinfo' })],
+];
+
+test('a pipe closed by a child process and a name that does not resolve are not lost database connections', () => {
+  expect(transientDatabaseFailure(Object.assign(new Error('write EPIPE'), { code: 'EPIPE', syscall: 'write' }))).toBe(false);
+  expect(transientDatabaseFailure(Object.assign(new Error('getaddrinfo ENOTFOUND db.example.invalid'), { code: 'ENOTFOUND', syscall: 'getaddrinfo' }))).toBe(false);
+});
+
+for (const kind of testBackends()) describe(`a lost database connection [${kind}]`, () => {
+  let factory: Awaited<ReturnType<typeof freshBrainFactory>>;
+  let scratch: string;
+  beforeAll(async () => {
+    scratch = mkdtempSync(join(tmpdir(), 'gbrain-connection-loss-'));
+    factory = await freshBrainFactory(kind, process.env.DATABASE_URL);
+  }, 120_000);
+  afterAll(async () => {
+    await factory?.dispose();
+    if (scratch) rmSync(scratch, { recursive: true, force: true });
+  });
+  const check = (name: string, fn: (engine: BrainEngine) => Promise<void>) => test(name, async () => {
+    const engine = await factory.fresh();
+    await withEnv({ GBRAIN_HOME: scratch, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, () => fn(engine));
+  }, 120_000);
+
+  for (const [code, make] of LOST) check(`${code} during a publication: the write is queued again and the next claim commits it`, async engine => {
+    const requests = await requestFixture(engine);
+    const admitted = await requests.admit('kept');
+    await publishMutation(engine, (await claimNextWrite(engine, localHostId()))!, { observedRevision: null, apply: async () => { throw make(); } }, localHostId());
+    expect(await getWriteRequestById(engine, admitted.id)).toMatchObject({ state: 'queued', blocked_reason: 'database_contention', error_code: null });
+    expect((await requests.publish(admitted)).state).toBe('committed');
+    expect((await engine.getPage('kept', { sourceId: requests.sourceId }))!.compiled_truth).toBe('kept');
+  });
+
+  /** A committed page with one due embedding effect; `pass` runs one effect pass over it. */
+  async function embeddingEffect(engine: BrainEngine, segmented = false) {
+    const requests = await requestFixture(engine);
+    const row = await requests.publish(await requests.admit('page'));
+    const [column] = await engine.executeRaw<{ dims: number }>("SELECT atttypmod::int AS dims FROM pg_attribute WHERE attrelid='content_chunks'::regclass AND attname='embedding'");
+    if (segmented) {
+      await segmentPage(engine, 'page', { sourceId: requests.sourceId, generation: 1, title: 'Example', occurrences: [{ id: 1, byteStart: 0, genFrom: 1, chunks: [{ text: 'page' }] }] });
+      await engine.executeRaw(`UPDATE persistence_effects e SET revision=p.knowledge_revision, data=jsonb_set(e.data,'{page_id}',to_jsonb(p.id))
+        FROM pages p WHERE p.slug='page' AND p.source_id=$2 AND e.request_id=$1::uuid AND e.kind='embedding'`, [row.id, requests.sourceId]);
+    } else await installPageProjection(engine, (await readProjectionSnapshot(engine, 'page', requests.sourceId, { allowUnsealed: true }))!,
+      [{ chunk_index: 0, chunk_source: 'compiled_truth', chunk_text: 'page' }], { seal: true });
+    const read = async () => (await engine.executeRaw<{ state: string; error_code: string | null }>(
+      "SELECT state,error_code FROM persistence_effects WHERE request_id=$1::uuid AND kind='embedding'", [row.id]))[0]!;
+    const pass = async (opts: { drop?: () => Error; dropChecks?: () => Error; provider?: () => void } = {}) => {
+      await engine.executeRaw("UPDATE persistence_effects SET next_attempt_at=CASE WHEN kind='embedding' THEN now() ELSE now()+interval '1 hour' END WHERE request_id=$1::uuid", [row.id]);
+      let embedding = false;
+      const flaky = new Proxy(engine, { get(target, prop) {
+        if (prop === 'readPageSnapshot' && opts.drop) return async () => { throw opts.drop!(); };
+        // The claim renewal the invocation guard runs right before the request is sent.
+        if (prop === 'renewEffectClaim' && opts.dropChecks && embedding) return async () => { throw opts.dropChecks!(); };
+        const value = Reflect.get(target, prop, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      } });
+      let calls = 0;
+      await runPersistenceEffects(flaky, { engine: engine.kind, embedding_disabled: false }, { hostId: localHostId(), limit: 1,
+        embedding: { signature: `test:model:${column!.dims}`, model: 'test:model',
+          embed: async (texts: string[]) => {
+            embedding = true;
+            return invokeAI({ operation: 'embed', kind: 'embedding', model: 'test:model' }, async () => { calls++; opts.provider?.(); return texts.map(() => new Float32Array(column!.dims).fill(0.1)); }, () => null);
+          } } });
+      return { calls, ...await read() };
+    };
+    return { pass };
+  }
+  const dropped = () => driverError('CONNECTION_CLOSED');
+
+  check('drops before the provider call never spend an embedding attempt; the page embeds once the database is back', async engine => {
+    const { pass } = await embeddingEffect(engine);
+    for (let i = 0; i < MAX_RATE_LIMIT_RETRIES + 2; i++) expect(await pass({ drop: dropped })).toMatchObject({ calls: 0, state: 'queued' });
+    expect(await pass()).toEqual({ calls: 1, state: 'committed', error_code: null });
+  });
+
+  for (const segmented of [false, true]) check(`drops in the checks right before the request are not charged either (${segmented ? 'segmented' : 'inline'} page)`, async engine => {
+    const { pass } = await embeddingEffect(engine, segmented);
+    for (let i = 0; i < MAX_RATE_LIMIT_RETRIES + 2; i++) expect(await pass({ dropChecks: dropped })).toMatchObject({ calls: 0, state: 'queued' });
+    expect(await pass()).toEqual({ calls: 1, state: 'committed', error_code: null });
+  });
+
+  check('drops in between do not lift the bound on a provider that keeps failing', async engine => {
+    const { pass } = await embeddingEffect(engine);
+    for (let i = 1; i <= MAX_RATE_LIMIT_RETRIES; i++) {
+      expect(await pass({ drop: dropped })).toMatchObject({ calls: 0, state: 'queued' });
+      expect(await pass({ provider: () => { throw new Error('the provider failed this batch'); } })).toMatchObject(
+        i < MAX_RATE_LIMIT_RETRIES ? { calls: 1, state: 'queued' } : { calls: 1, state: 'failed', error_code: 'embedding_attempts_exhausted' });
+    }
+  });
+
+  check('a drop after the provider was called is charged, so a paid call is never repeated without bound', async engine => {
+    const { pass } = await embeddingEffect(engine);
+    for (let i = 1; i <= MAX_RATE_LIMIT_RETRIES; i++) expect(await pass({ provider: () => { throw dropped(); } })).toMatchObject(
+      i < MAX_RATE_LIMIT_RETRIES ? { calls: 1, state: 'queued' } : { calls: 1, state: 'failed', error_code: 'embedding_attempts_exhausted' });
+  });
+});

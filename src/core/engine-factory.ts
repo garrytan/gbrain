@@ -20,12 +20,20 @@ export async function createEngine(config: EngineConfig): Promise<BrainEngine> {
   // route to a closed engine. Concurrent multi-engine attribution remains
   // top-of-stack best-effort; the sink is fail-open, so a not-yet-migrated
   // engine never breaks a chat call. An engine opened from settings never
-  // comes through here (engine-open.ts): its sink is its own.
+  // comes through here (engine-open.ts): its sink is its own. #12783: the entry
+  // is made when a connect succeeds, since no caller disconnects an engine that
+  // never connected; it survives a failed reconnect.
   const usageSink = makeEngineChatUsageSink(engine);
-  const deregisterUsageSink = registerChatUsageSink(usageSink, engine);
+  let deregisterUsageSink: (() => void) | undefined;
+  const origConnect = engine.connect.bind(engine);
+  engine.connect = async (...args: Parameters<BrainEngine['connect']>): Promise<void> => {
+    await origConnect(...args);
+    deregisterUsageSink ??= registerChatUsageSink(usageSink, engine);
+  };
   const origDisconnect = engine.disconnect.bind(engine);
   engine.disconnect = async (): Promise<void> => {
-    deregisterUsageSink();
+    deregisterUsageSink?.();
+    deregisterUsageSink = undefined;
     await usageSink.drain();
     await origDisconnect();
   };

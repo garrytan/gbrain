@@ -202,6 +202,11 @@ interface EffectAttempt {
   target?: string;
   /** #12022: true while publishing page A's deleted_target step before the v2 target-page walk. */
   deletedTarget?: boolean;
+  /**
+   * #12167: how far this embedding attempt got toward the provider; unset and `checking` mean nothing was sent. The embed call
+   * is `entered` before its invocation guard runs, `checking` while the guard's database checks do, `called` once they passed.
+   */
+  provider?: 'entered' | 'checking' | 'called';
   /** GBRA-130 A-12: the request's withdrawal mirror, read when this Git or embedding attempt executes. */
   gate?: MirrorGate;
 }
@@ -667,7 +672,7 @@ async function embedPage(engine: BrainEngine, config: GBrainConfig, effect: Pers
     { fix: embeddingsFix() });
   if (isEmbedSkipped(snapshot.page.frontmatter)) { await completeEffect(engine, effect, { embedding: 'skipped', reason: 'embed_skip' }); return; }
   const segmented = await readSegmentedEmbedPage(engine, { id: snapshot.page.id });
-  if (segmented) { await embedSegmentedEffect(engine, config, effect, snapshot, segmented, signature, opts); return; }
+  if (segmented) { await embedSegmentedEffect(engine, config, effect, snapshot, segmented, signature, opts, attempt); return; }
   await faultPoint('effect:embedding:page_read', { effectId: effect.id, requestId: effect.request_id, sourceId: effect.source_id });
   // A stale drain or another worker embedding this page finishes first; the projection read below then finds its chunks complete.
   await using pageLease = await acquirePageEmbeddingLease(engine, snapshot.page.id, { signal: opts.signal, whileWaiting: async () => {
@@ -718,7 +723,7 @@ async function embedPage(engine: BrainEngine, config: GBrainConfig, effect: Pers
     try {
       await renew();
       signal.throwIfAborted();
-      vectors = await withAIInvocationPreflight(async () => {
+      vectors = await providerCall(attempt, async () => {
         signal.throwIfAborted();
         await renew();
         signal.throwIfAborted();
@@ -797,7 +802,7 @@ async function embedPage(engine: BrainEngine, config: GBrainConfig, effect: Pers
  * the embedding switch under the page guard.
  */
 async function embedSegmentedEffect(engine: BrainEngine, config: GBrainConfig, effect: PersistenceEffect, snapshot: PageSnapshot,
-  page: SegmentedEmbedPage, signature: string, opts: EffectWorkerOptions): Promise<void> {
+  page: SegmentedEmbedPage, signature: string, opts: EffectWorkerOptions, attempt: EffectAttempt): Promise<void> {
   await assertEmbeddingEffectEnabled(engine, config);
   if (effect.attempts - (effect.data.embedding_retry_base ?? effect.data.embedding_attempt_base ?? 0) > MAX_RATE_LIMIT_RETRIES) {
     await exhaustEmbedding(engine, effect, snapshot.page.slug); return;
@@ -809,7 +814,7 @@ async function embedSegmentedEffect(engine: BrainEngine, config: GBrainConfig, e
   const embed = opts.embedding?.embed ?? embedBatch;
   const result = await embedSegmentedPage(engine, page, { signature, signal: opts.signal, occurrenceIds: effect.data.occurrence_ids,
     whileWaiting: async () => { if (!await renewPersistenceEffectClaim(engine, effect, { direct: true })) throw claimLost(); },
-    embedFn: (texts, o) => withAIInvocationPreflight(async () => {
+    embedFn: (texts, o) => providerCall(attempt, async () => {
       opts.signal?.throwIfAborted();
       if (!await renewPersistenceEffectClaim(engine, effect, { direct: true })) throw claimLost();
       await assertEmbeddingEffectEnabled(engine, config);
@@ -826,6 +831,15 @@ async function embedSegmentedEffect(engine: BrainEngine, config: GBrainConfig, e
   const stamp = await resolveProvenanceStamp(engine, signature);
   if (stamp) await stampIfPageProvenanceComplete(engine, page.slug, page.source_id, stamp);
   await finishPage(engine, effect, snapshot);
+}
+
+/** One guarded provider call of an embedding attempt, which records on `attempt` whether the checks before it passed. */
+function providerCall<T>(attempt: EffectAttempt, preflight: () => Promise<void>, call: () => Promise<T>): Promise<T> {
+  return withAIInvocationPreflight(async () => {
+    if (attempt.provider === 'entered') attempt.provider = 'checking';
+    await preflight();
+    attempt.provider = 'called';
+  }, () => { attempt.provider ??= 'entered'; return call(); });
 }
 
 /**
@@ -858,7 +872,7 @@ function embeddingStorageFailure(error: unknown): unknown {
       { fix: readFix('Checks the brain database connection and schema health, read-only.', { argv: ['gbrain', 'doctor', '--json'] }) }) : error;
 }
 
-async function recordFailure(engine: BrainEngine, effect: PersistenceEffect, error: unknown, signal?: AbortSignal, target?: string, derived?: DerivedFailures, deletedTarget?: boolean): Promise<void> {
+async function recordFailure(engine: BrainEngine, effect: PersistenceEffect, error: unknown, signal?: AbortSignal, target?: string, derived?: DerivedFailures, deletedTarget?: boolean, provider?: EffectAttempt['provider']): Promise<void> {
   const code = error instanceof OperationError ? error.code : isLockOpenFailure(error) ? error.code : 'effect_unavailable';
   // Source replacement is final only without recovery. Unknown physical bytes
   // retain their record and continue to block this root for explicit repair.
@@ -873,6 +887,13 @@ async function recordFailure(engine: BrainEngine, effect: PersistenceEffect, err
     }
     if (code === 'embedding_configuration') {
       await failEffect(engine, effect, 'embedding_configuration'); return;
+    }
+    // #12167: the attempts bound provider calls. A database that went away before one was made spends none: the base moves with the claim.
+    // A statement timeout (57014) stays charged, since a page whose own read always times out must still end.
+    if ((provider === undefined || provider === 'checking') && !signal?.aborted && (code === 'embedding_storage_unavailable' || (transientDatabaseFailure(error) && (error as { code?: unknown }).code !== '57014'))) {
+      const base = effect.data.embedding_retry_base === undefined ? 'embedding_attempt_base' : 'embedding_retry_base';
+      await whenDatabaseAnswers(() => requeueEffect(engine, effect, { ...effect.data, [base]: (effect.data[base] ?? 0) + 1 }, code, UNPAID_RETRY_MS), signal);
+      return;
     }
     // #7772: the guard marks whatever the invocation preflight throws as a refusal, the stop signal's abort included; a stopped consumer retries below.
     if ((code !== 'embedding_storage_unavailable' && !signal?.aborted && isAIInvocationPolicyError(error)) || (error as { tag?: string } | null)?.tag === 'BUDGET_EXHAUSTED') {
@@ -1045,19 +1066,24 @@ export async function runPersistenceEffects(engine: BrainEngine, config: GBrainC
  * rest to their lease as before; a retry resumes after the last claim given back.
  */
 async function releaseAfterConnectionLoss(engine: BrainEngine, effects: PersistenceEffect[], signal?: AbortSignal): Promise<void> {
+  let next = 0;
+  await whenDatabaseAnswers(async live => {
+    for (; next < effects.length && live(); next++) await retryEffect(engine, effects[next]!, 'database_contention', 0);
+  }, signal).catch(() => {});
+}
+
+/** Runs `settle` once the database answers again, trying for 30 s; past that it throws and the claims are left to their lease, as on abort. */
+async function whenDatabaseAnswers(settle: (live: () => boolean) => Promise<void>, signal?: AbortSignal): Promise<void> {
   const deadline = Date.now() + 30_000;
   const live = () => !signal?.aborted && Date.now() < deadline;
-  let next = 0;
-  for (let attempt = 0; next < effects.length && live(); attempt++) {
-    try {
-      for (; next < effects.length && live(); next++) await retryEffect(engine, effects[next]!, 'database_contention', 0);
-      return;
-    } catch (error) {
-      if (!transientDatabaseFailure(error)) return;
-    }
+  for (let attempt = 0; live(); attempt++) {
+    try { await settle(live); return; }
+    catch (error) { if (!transientDatabaseFailure(error) || Date.now() >= deadline) throw error; }
     await new Promise(resolve => setTimeout(resolve, Math.min(2000, 250 * 2 ** attempt)));
   }
 }
+/** #12167: the wait before an embedding effect that lost the database before its provider call is claimed again. */
+const UNPAID_RETRY_MS = 5_000;
 
 function collectBatchHeadPins(targets: ReadonlyArray<{ path: string; effect: PersistenceEffect }>): Map<string, GitHeadPin | 'conflict'> {
   const pins = new Map<string, GitHeadPin | 'conflict'>();
@@ -1133,7 +1159,7 @@ async function runEffectPass(engine: BrainEngine, config: GBrainConfig, opts: Ef
         : effect.kind === 'links' ? runLinksEffect(engine, effect, opts.hostId)
           : embedPage(engine, config, effect, opts, attempt));
       if (DERIVED_KINDS.includes(effect.kind)) derived.run.succeed();
-    } catch (error) { await recordFailure(engine, effect, error, opts.signal, attempt.target, derived, attempt.deletedTarget); }
+    } catch (error) { await recordFailure(engine, effect, error, opts.signal, attempt.target, derived, attempt.deletedTarget, attempt.provider); }
     finally { await lock?.release(); }
   };
   // A git effect first needs its durability probe (git child processes, one

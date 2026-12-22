@@ -1,0 +1,26 @@
+/**
+ * #12783: an engine whose connect fails is held by nothing. createEngine puts each engine's chat-usage sink on a process
+ * stack that only disconnect() cleared, and no caller disconnects an engine that never connected, so a degraded serve
+ * kept every engine its reconnect attempts built, and a failed secondary engine sat on top of the live one's sink.
+ */
+import { expect, test } from 'bun:test';
+import { __chatUsageSinkCountForTests } from '../src/core/ai/chat-usage.ts';
+import { createEngine } from '../src/core/engine-factory.ts';
+import type { EngineConfig } from '../src/core/types.ts';
+
+const unreachable: EngineConfig = { engine: 'postgres', database_url: 'postgres://nobody:nothing@127.0.0.1:1/gbrain_test_unreachable' };
+
+test('engines whose connect failed leave the chat-usage sink stack', async () => {
+  const before = __chatUsageSinkCountForTests();
+  for (let i = 0; i < 3; i++) await expect((await createEngine(unreachable)).connect(unreachable)).rejects.toThrow();
+  expect(__chatUsageSinkCountForTests()).toBe(before);
+});
+
+test('an engine takes its place on connect, once, and gives it up on disconnect', async () => {
+  const before = __chatUsageSinkCountForTests();
+  const engine = await createEngine({ engine: 'pglite' });
+  await engine.connect({});
+  expect(__chatUsageSinkCountForTests()).toBe(before + 1);
+  await engine.disconnect();
+  expect(__chatUsageSinkCountForTests()).toBe(before);
+});

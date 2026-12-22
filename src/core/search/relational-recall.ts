@@ -40,7 +40,7 @@ import { hasReadPolicy, pageReadFilter } from './read-policy-sql.ts';
 import { boundedProjectedPrefix } from '../page-window/document.ts';
 import { boundedBodyPrefixSql, overlaidBoundedRows } from '../page-window/bounded-lead.ts';
 import { parseRelationalQuery, type RelationalQuery, type RelationVocab } from './relational-intent.ts';
-import { edgeValidityEnabled, normalizeStrictUtcTimestamp, parseStrictUtcMicros, strictUtcCutoffDay, temporalRelationshipFilterSql, type EdgeTemporalOpts } from '../link-validity.ts';
+import { bindDays, edgeValidityEnabled, normalizeStrictUtcTimestamp, parseStrictUtcMicros, strictUtcCutoffDay, temporalRelationshipFilterSql, type EdgeTemporalOpts } from '../link-validity.ts';
 import { stampEvidence, type EvidenceOpts } from './evidence.ts';
 import { parseRelationalPlan } from './relational-plan.ts';
 import { chainStoredEdge, LINK_SIGNATURES, presentEdgeContext, resolveChainAnchors, runRelationalChain, type ChainAnchor, type ChainDiagnostics, type ChainStatus, type RelationalChainRow } from './relational-chain.ts';
@@ -744,7 +744,7 @@ function linkTemporalSql(
     beforeDateInclusive: bounds.beforeDateInclusive,
     excludePrivate,
     ...(excludePrivate ? { originPublicFilter: privatePagesFilterForCaller } : {}),
-  }, params);
+  }, params, bindDays(params));
   return pred === 'TRUE' ? '' : `AND ${pred}`;
 }
 

@@ -426,36 +426,55 @@ function compareIsoDate(a: string, b: string): number {
 
 /** SQL literal for a validated YYYY-MM-DD date (or exclusive 10000-01-01 upper bound; never user free text). */
 function dateLiteral(date: string): string {
-  if (date !== MAX_EXCLUSIVE_END && !isCalendarDate(date)) throw new TypeError(`temporal edge filter: invalid date ${JSON.stringify(date)}`);
   return `DATE '${date}'`;
+}
+
+/** Renders a validated day of a temporal policy as SQL. */
+export type DayRenderer = (date: string) => string;
+
+/**
+ * #12516: binds each day as the statement's next parameter. A day written into the text makes a prepared statement per
+ * day, which the driver and the server keep for the connection's life, so every pooled read binds.
+ */
+export function bindDays(params: unknown[]): DayRenderer {
+  return date => { params.push(date); return `$${params.length}::text::date`; };
+}
+
+function checkedDay(render: DayRenderer): DayRenderer {
+  return date => {
+    if (date !== MAX_EXCLUSIVE_END && !isCalendarDate(date)) throw new TypeError(`temporal edge filter: invalid date ${JSON.stringify(date)}`);
+    return render(date);
+  };
 }
 
 /**
  * WHERE-clause fragment for a `links` row alias. Returns `TRUE` when no
- * filtering applies. Dates are validated and inlined as literals so the
- * fragment composes into statements with any parameter numbering.
+ * filtering applies. Dates are validated, then inlined as literals so the
+ * fragment composes into statements with any parameter numbering, unless
+ * `renderDay` binds them (`bindDays`).
  *
  * A row passes when its relationship has no state row (reference type, or not
  * yet refreshed), its type is liveness-exempt (outside `ended` reads), or its
  * state row matches the requested status.
  */
-export function relationshipFilterSql(linkAlias: string, opts: EdgeTemporalOpts = {}): string {
+export function relationshipFilterSql(linkAlias: string, opts: EdgeTemporalOpts = {}, renderDay: DayRenderer = dateLiteral): string {
+  const dayOf = checkedDay(renderDay);
   const status = opts.status ?? 'live';
   if (opts.disabled || (status === 'all' && !opts.during)) return 'TRUE';
   const scope = opts.excludePrivate ? 'world' : 'all';
-  const day = opts.asOf ? dateLiteral(opts.asOf) : `(now() AT TIME ZONE 'UTC')::date`;
+  const day = () => opts.asOf ? dayOf(opts.asOf) : `(now() AT TIME ZONE 'UTC')::date`;
   const probe = `lr.from_page_id = ${linkAlias}.from_page_id AND lr.to_page_id = ${linkAlias}.to_page_id
       AND lr.link_type = ${linkAlias}.link_type AND lr.scope = '${scope}'`;
   if (opts.during) {
-    const range = `daterange(${dateLiteral(opts.during.from)}, ${dateLiteral(opts.during.until)})`;
+    const range = `daterange(${dayOf(opts.during.from)}, ${dayOf(opts.during.until)})`;
     return `NOT EXISTS (SELECT 1 FROM link_relationships lr WHERE ${probe} AND ${livenessExemptSql} AND NOT (lr.valid_ranges && ${range}))`;
   }
   if (status === 'ended') {
     return `EXISTS (SELECT 1 FROM link_relationships lr WHERE ${probe} AND lr.semantics = 'state'
-      AND NOT (lr.valid_ranges @> ${day}) AND (lr.first_start IS NULL OR lr.first_start <= ${day}))`;
+      AND NOT (lr.valid_ranges @> ${day()}) AND (lr.first_start IS NULL OR lr.first_start <= ${day()}))`;
   }
   const disputedClause = opts.asOf ? ' OR lr.disputed' : '';
-  return `NOT EXISTS (SELECT 1 FROM link_relationships lr WHERE ${probe} AND ${livenessExemptSql} AND (NOT (lr.valid_ranges @> ${day})${disputedClause}))`;
+  return `NOT EXISTS (SELECT 1 FROM link_relationships lr WHERE ${probe} AND ${livenessExemptSql} AND (NOT (lr.valid_ranges @> ${day()})${disputedClause}))`;
 }
 
 export interface CutoffRelationshipFilterOpts extends EdgeTemporalOpts {
@@ -480,7 +499,9 @@ export function temporalRelationshipFilterSql(
   linkAlias: string,
   opts: CutoffRelationshipFilterOpts,
   params: unknown[],
+  renderDay: DayRenderer = dateLiteral,
 ): string {
+  const dayOf = checkedDay(renderDay);
   const status = opts.status ?? 'live';
   const normalizedBeforeDate = opts.beforeDate !== undefined
     ? normalizeStrictUtcTimestamp(opts.beforeDate, 'beforeDate')
@@ -527,19 +548,20 @@ export function temporalRelationshipFilterSql(
     return hasCutoff || customOriginPolicy ? outerOriginVisible : 'TRUE';
   }
   if (!hasCutoff && !customOriginPolicy) {
-    return relationshipFilterSql(linkAlias, opts);
+    return relationshipFilterSql(linkAlias, opts, renderDay);
   }
 
-  const day = opts.asOf
-    ? dateLiteral(opts.asOf)
+  // A `during` policy reads no reference day; binding one it never uses would leave the statement a parameter of no type.
+  const day = opts.during ? '' : opts.asOf
+    ? dayOf(opts.asOf)
     : hasCutoff
       ? `((${cutoffParam}${opts.beforeDateInclusive ? '' : " - interval '1 microsecond'"}) AT TIME ZONE 'UTC')::date`
       : `(now() AT TIME ZONE 'UTC')::date`;
   const scope = opts.excludePrivate ? 'world' : 'all';
   const canUseCachedScope = hasCutoff && !customOriginPolicy;
   const probe = `lr.from_page_id = ${linkAlias}.from_page_id AND lr.to_page_id = ${linkAlias}.to_page_id AND lr.link_type = ${linkAlias}.link_type AND lr.scope = '${scope}'`;
-  const fastSql = (opts.asOf || opts.during)
-    ? relationshipFilterSql(linkAlias, opts)
+  const fastSql = !canUseCachedScope ? '' : (opts.asOf || opts.during)
+    ? relationshipFilterSql(linkAlias, opts, renderDay)
     : status === 'ended'
       ? `EXISTS (SELECT 1 FROM link_relationships lr WHERE ${probe} AND lr.semantics = 'state' AND NOT (lr.valid_ranges @> ${day}) AND (lr.first_start IS NULL OR lr.first_start <= ${day}))`
       : `NOT EXISTS (SELECT 1 FROM link_relationships lr WHERE ${probe} AND ${livenessExemptSql} AND (NOT (lr.valid_ranges @> ${day}) OR lr.disputed))`;
@@ -602,8 +624,8 @@ export function temporalRelationshipFilterSql(
 
   let preSql: string;
   if (opts.during) {
-    const fromDay = dateLiteral(opts.during.from);
-    const untilDay = dateLiteral(opts.during.until);
+    const fromDay = dayOf(opts.during.from);
+    const untilDay = dayOf(opts.during.until);
     const stateStartsInWindow = `EXISTS (SELECT 1 FROM vis_t WHERE kind = 'start' AND occurred_on >= ${fromDay} AND occurred_on < ${untilDay})`;
     const eventOverlapsWindow = `(NOT ${hasAnyEvent} OR EXISTS (SELECT 1 FROM vis_t WHERE occurred_on < ${untilDay}))`;
     preSql = `(${linkAlias}.link_type = ANY(${exemptParam})

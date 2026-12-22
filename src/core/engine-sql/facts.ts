@@ -27,7 +27,7 @@ import { escapeLikePattern } from '../cjk.ts';
 import { getFtsLanguage } from '../fts-language.ts';
 import type { SqlExecutor } from './executor.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
-import { sqlFragment, trustedSql } from './fragment.ts';
+import { sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 import { compileRowNormalizer } from './normalize.ts';
 import { deletedPageProjectionHiddenSql, projectionEligibleSql, rederiveHiddenSql, withdrawnFactHiddenSql } from '../eligibility/sql.ts';
 import { FACT_WITHDRAWAL_STAMP_DEFERRED_SETTING } from '../facts/insert-guard-schema.ts';
@@ -139,7 +139,7 @@ export async function insertFact(
           ) VALUES (
             ${ctx.source_id}, ${entitySlug}, ${input.fact}, ${kind}, ${visibility}, ${notability}, ${context},
             ${validFrom}, ${validUntil}, ${input.source}, ${sourceSession}, ${confidence},
-            ${embedLit === null ? null : trustedSql(vectorLiteralSql(embedLit, castSuffix))}, ${embeddedAt}, ${embedding ? input.embedding_model ?? null : null}, ${embedding && input.embedding_model ? sqlFragment`md5(${input.fact})` : null},
+            ${vectorParam(embedLit, castSuffix)}, ${embeddedAt}, ${embedding ? input.embedding_model ?? null : null}, ${embedding && input.embedding_model ? sqlFragment`md5(${input.fact})` : null},
             ${claimMetric}, ${claimValue}, ${claimUnit}, ${claimPeriod}, ${input.attributed_to ?? null}
           ) RETURNING id
         `)).rows;
@@ -168,7 +168,7 @@ export async function insertFact(
         ) VALUES (
           ${ctx.source_id}, ${entitySlug}, ${input.fact}, ${kind}, ${visibility}, ${notability}, ${context},
           ${validFrom}, ${validUntil}, ${input.source}, ${sourceSession}, ${confidence},
-          ${embedLit === null ? null : trustedSql(vectorLiteralSql(embedLit, castSuffix))}, ${embeddedAt}, ${embedding ? input.embedding_model ?? null : null}, ${embedding && input.embedding_model ? sqlFragment`md5(${input.fact})` : null},
+          ${vectorParam(embedLit, castSuffix)}, ${embeddedAt}, ${embedding ? input.embedding_model ?? null : null}, ${embedding && input.embedding_model ? sqlFragment`md5(${input.fact})` : null},
           ${claimMetric}, ${claimValue}, ${claimUnit}, ${claimPeriod}, ${input.attributed_to ?? null}
         ) RETURNING id
       `)).rows;
@@ -642,7 +642,7 @@ export async function findCandidateDuplicates(
             ${speaker}${members}
         )
         SELECT * FROM candidates
-        ORDER BY embedding <=> ${trustedSql(vectorLiteralSql(lit, '::vector'))}
+        ORDER BY embedding <=> ${vectorParam(lit, '::vector')}
         LIMIT ${k}
       `)).rows;
       return rows.map(rowToFact);
@@ -936,14 +936,12 @@ export function rowToFact(raw: FactRowSqlShape): FactRow {
 }
 
 /**
- * The inlined vector literal master used (`'[0.1,...]'::vector`): kept as
- * literal text, not a bound param, so the planner sees a constant (HNSW
- * ordering). Registered in scripts/check-engine-sql-dynamic.ts VETTED_BUILDERS:
- * `literal` is always toPgVectorLiteral output (numbers joined by commas) and
- * `cast` one of two constants.
+ * #12211: an embedding is bound, never written into the text: a text per embedding is a prepared statement per call that
+ * the driver and the server keep for the connection's life. No index orders by it here (the duplicate lookup sorts one
+ * entity's materialized rows), so the planner loses nothing.
  */
-function vectorLiteralSql(literal: string, cast: EmbeddingCast): string {
-  return `'${literal}'${cast}`;
+function vectorParam(literal: string | null, cast: EmbeddingCast): SqlFragment {
+  return sqlFragment`${literal}${cast === '::halfvec' ? trustedSql('::halfvec') : trustedSql('::vector')}`;
 }
 
 function toPgVectorLiteral(v: Float32Array | number[]): string {

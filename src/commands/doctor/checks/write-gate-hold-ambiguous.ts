@@ -19,7 +19,7 @@ async function runWriteGateHoldAmbiguous(ctx: DoctorContext): Promise<Check[]> {
   try {
     const rows = await connectedEngine(ctx).executeRaw<{ id: string; source_id: string; slug: string; candidates: number; total: number }>(
       `SELECT id::text AS id, source_id, slug, cardinality(page_candidates) AS candidates, COUNT(*) OVER () AS total
-         FROM write_gate_holds WHERE status = 'held' AND page_id IS NULL AND page_candidates IS NOT NULL ORDER BY id LIMIT ${LIMIT}`);
+         FROM write_gate_holds WHERE status = 'held' AND page_id IS NULL AND page_candidates IS NOT NULL ORDER BY write_gate_holds.id LIMIT ${LIMIT}`);
     const items = rows.map(r => ({ hold_ref: `h${r.id}`, source_id: r.source_id, slug: r.slug, candidate_pages: Number(r.candidates) }));
     const total = rows.length ? Number(rows[0]!.total) : 0;
     const details = { total, items };
