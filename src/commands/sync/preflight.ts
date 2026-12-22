@@ -26,7 +26,7 @@ import { formatUncheckableWarning, isPrunedUnreadableDir, isSubtreeExcludedDir, 
 import { classifyRemovableVolumeTccFailure, removableVolumeTccOpError } from '../../core/macos-removable-volume.ts';
 import { hostMacOsVolumeProbe } from '../macos-removable-volume-host.ts';
 import { assertHostRemovableVolumeReadable } from '../macos-removable-volume-host.ts';
-import { confirmRenameIdentities, redecideHeldRename, type ConfirmedManifest } from '../../core/sync-rename-identity.ts';
+import { adoptSkippedCopies, confirmRenameIdentities, redecideHeldRename, type ConfirmedManifest } from '../../core/sync-rename-identity.ts';
 import {
   gitAsync,
   isWithinRoot,
@@ -1132,6 +1132,13 @@ async function computeFilteredDelta(
     return { done: await performFullSync(engine, fullSyncRoots, headCommit, opts, holds) };
   }
   const confirmed = await confirmRenameIdentities(engine, gitContextRoot, lastCommit, pin, delta.manifest, { sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID, sourcePathOf: scopeRel, holdUnreadable: !!holds?.active });
+  if (!company && !importWorkingTree) {
+    await adoptSkippedCopies(engine, confirmed, {
+      root: gitContextRoot, base: lastCommit, target: pin, scope: syncScopeRelPath, sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID,
+      changes: delta.manifest, pagePath: path => slugRootMode === 'source-root' ? scopeRel(path) : path,
+      selected: path => inScope(path) && !excluded(path) && isSelectedForRun(path, syncOpts),
+    });
+  }
   const manifest = importWorkingTree ? mergeSyncManifests(confirmed, workingTreeManifest) : confirmed;
   if (company) {
     manifest.added.push(...manifest.renamed.map(rename => rename.to));

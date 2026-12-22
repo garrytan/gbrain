@@ -29,13 +29,14 @@
  */
 import { createHash } from 'node:crypto';
 import { lstatSync, openSync, readSync, closeSync } from 'node:fs';
-import { resolve, sep } from 'node:path';
+import { basename, resolve, sep } from 'node:path';
 import { JSON_SCHEMA } from 'js-yaml';
 import { loadBoundedYaml as yamlLoad } from './data-frontmatter.ts';
 import type { BrainEngine } from './engine.ts';
 import { spawn } from './spawn.ts';
-import { GIT_READ_ENV, gitChildEnv } from './git-env.ts';
-import { HARDENED_GIT_ARGS, NO_LAZY_FETCH_ENV } from './hardened-git.ts';
+import { GIT_READ_ENV, gitChildEnv, literalPathspecs } from './git-env.ts';
+import { HARDENED_GIT_ARGS, NO_LAZY_FETCH_ENV, hardenedGitStream, hardenedStreamComplete, NulRecordSplitter } from './hardened-git.ts';
+import { classifyGitPathBytes } from './sync-byte-paths.ts';
 import { explicitMarkdownTitle } from './markdown.ts';
 import { isMarkdownFilePath, resolveSlugForPath, type DowngradedRename, type RenameDowngradeReason, type RenameSideSource, type SyncManifest } from './sync.ts';
 import { computeSyncDelta, type SyncDeltaResult } from './sync-delta.ts';
@@ -157,6 +158,21 @@ export function explicitIdVeto(incomingId: string | null, holderId: string | nul
 
 /** A live page that shares an identity value with a renamed file; `source_path` and `slug` tell whether it belongs to a path of this range. */
 export interface LiveIdentityHolder { slug: string; source_path: string | null; fm_id: string | null; title: string | null }
+
+/** Live claimants at either the file origin or the destination slug of a possible rename. */
+function liveRenamePages(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, paths: string[], slugs: string[]) {
+  return engine.executeRaw<Pick<LiveIdentityHolder, 'slug' | 'source_path' | 'fm_id'>>(
+    `SELECT slug, source_path, CASE WHEN jsonb_typeof(frontmatter->'id') = 'string' THEN frontmatter->>'id' END AS fm_id
+       FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND (source_path = ANY($2::text[]) OR slug = ANY($3::text[]))`,
+    [sourceId, paths, slugs]);
+}
+
+function liveIdentityHolders(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, ids: string[], titles: string[]) {
+  return engine.executeRaw<LiveIdentityHolder>(
+    `SELECT slug, source_path, frontmatter->>'id' AS fm_id, title FROM pages
+      WHERE source_id = $1 AND deleted_at IS NULL AND (frontmatter->>'id' = ANY($2::text[]) OR title = ANY($3::text[]))`,
+    [sourceId, ids, titles]);
+}
 
 export interface RenameIdentityInputs {
   /** Frontmatter of the base side (deleted and renamed-from paths) and the target side (added and renamed-to paths). */
@@ -327,10 +343,8 @@ export async function confirmRenameIdentities(engine: Pick<BrainEngine, 'execute
   const valued = [...new Set([...basePaths, ...targetPaths])].filter(path => identityOf(path).some(identity => identity.id || identity.title));
   const live = await perPath(valued, paths => {
     const identities = paths.flatMap(identityOf);
-    return engine.executeRaw<LiveIdentityHolder>(
-      `SELECT slug, source_path, frontmatter->>'id' AS fm_id, title FROM pages
-        WHERE source_id = $1 AND deleted_at IS NULL AND (frontmatter->>'id' = ANY($2::text[]) OR title = ANY($3::text[]))`,
-      [opts.sourceId, [...new Set(identities.flatMap(identity => identity.id ? [identity.id] : []))], [...new Set(identities.flatMap(identity => identity.title ? [identity.title] : []))]]);
+    return liveIdentityHolders(engine, opts.sourceId, [...new Set(identities.flatMap(identity => identity.id ? [identity.id] : []))],
+      [...new Set(identities.flatMap(identity => identity.title ? [identity.title] : []))]);
   });
   // A path whose identity the database refused: an inexact pair carrying it is held (the old page stays whole); on an
   // unpaired add or delete its identity is absent, which today's rules already treat as a plain add or delete.
@@ -374,9 +388,7 @@ export async function redecideHeldRename(engine: Pick<BrainEngine, 'executeRaw'>
   const titles = [...new Set([before.title, after.title].filter((value): value is string => !!value))];
   let live: LiveIdentityHolder[];
   try {
-    live = ids.length || titles.length ? await engine.executeRaw<LiveIdentityHolder>(
-      `SELECT slug, source_path, frontmatter->>'id' AS fm_id, title FROM pages
-        WHERE source_id = $1 AND deleted_at IS NULL AND (frontmatter->>'id' = ANY($2::text[]) OR title = ANY($3::text[]))`, [opts.sourceId, ids, titles]) : [];
+    live = ids.length || titles.length ? await liveIdentityHolders(engine, opts.sourceId, ids, titles) : [];
   } catch (error) {
     if (unreadableIdentity(error)) return 'held';
     throw error;
@@ -391,4 +403,78 @@ export async function redecideHeldRename(engine: Pick<BrainEngine, 'executeRaw'>
 export async function confirmedSyncDelta(engine: Pick<BrainEngine, 'executeRaw'>, repo: string, from: string, to: string, opts: ConfirmRenameOpts): Promise<Exclude<SyncDeltaResult, { status: 'ok' }> | { status: 'ok'; manifest: ConfirmedManifest }> {
   const delta = computeSyncDelta(repo, from, to);
   return delta.status === 'ok' ? { status: 'ok', manifest: await confirmRenameIdentities(engine, repo, from, to, delta.manifest, opts) } : delta;
+}
+
+/** Stream regular Markdown blobs without ever turning an unsupported Git name into a candidate path. */
+async function visitNotes(root: string, rev: string, paths: string[], visit: (path: string, oid: string) => void) {
+  const records = new NulRecordSplitter();
+  const result = await hardenedGitStream(root, ['ls-tree', '-r', '-z', rev, '--', ...literalPathspecs(paths)], {
+    timeoutMs: 120_000,
+    onChunk(chunk) {
+      for (const entry of records.push(chunk)) {
+        const tab = entry.indexOf(9);
+        const [mode, type, oid] = entry.toString('ascii', 0, tab).split(' ');
+        if (type !== 'blob' || !oid || (mode !== '100644' && mode !== '100755')) continue;
+        const name = classifyGitPathBytes(entry.subarray(tab + 1));
+        if ('path' in name && isMarkdownFilePath(name.path)) visit(name.path, oid);
+      }
+    },
+  });
+  if (!hardenedStreamComplete(result) || !records.atRecordBoundary) throw new Error('Incomplete Git tree while checking for surviving copies');
+}
+
+/** An unchanged copy skipped by id never appears as an add in the delta that deletes its original. */
+export async function adoptSkippedCopies(engine: BrainEngine, manifest: SyncManifest, opts: {
+  root: string; base: string; target: string; scope: string; sourceId: string;
+  changes: SyncManifest; pagePath: (path: string) => string; selected: (path: string) => boolean;
+}) {
+  const { root, sourceId, pagePath, selected, changes } = opts;
+  const remaining = new Set(manifest.deleted);
+  const deleted = changes.deleted.filter(path => remaining.has(path) && isMarkdownFilePath(path) && selected(path));
+  if (!deleted.length) return;
+  const pages = await liveRenamePages(engine, sourceId, deleted.map(pagePath), []);
+  const ids = new Map<string, string | null>();
+  for (const page of pages) {
+    if (page.source_path !== null) ids.set(page.source_path, ids.has(page.source_path) ? null : page.fm_id);
+  }
+  const origins = deleted.filter(path => ids.get(pagePath(path)));
+  if (!origins.length) return;
+
+  const byBlob = new Map<string, string | null>();
+  for (let i = 0; i < origins.length; i += 100) {
+    await visitNotes(root, opts.base, origins.slice(i, i + 100), (path, oid) => {
+      byBlob.set(oid, byBlob.has(oid) ? null : path);
+    });
+  }
+  const named = new Set([...changes.added, ...changes.modified, ...changes.renamed.map(pair => pair.to)]);
+  const candidates = new Map<string, string[]>();
+  await visitNotes(root, opts.target, opts.scope ? [opts.scope] : [], (path, oid) => {
+    if (!byBlob.get(oid) || named.has(path) || !selected(path)) return;
+    const group = candidates.get(oid);
+    if (group) group.push(path);
+    else candidates.set(oid, [path]);
+  });
+  if (!candidates.size) return;
+
+  const destinations = [...candidates.values()].flat().map(pagePath);
+  const owners = await liveRenamePages(engine, sourceId, destinations, destinations.map(path => resolveSlugForPath(path)));
+  const occupiedPaths = new Set(owners.map(page => page.source_path));
+  const occupiedSlugs = new Set(owners.map(page => page.slug));
+  for (const path of named) {
+    if (selected(path)) occupiedSlugs.add(resolveSlugForPath(pagePath(path)));
+  }
+  const blobs = [...candidates.keys()];
+  const heads = await catFileHeads(root, blobs);
+  for (const [index, oid] of blobs.entries()) {
+    const from = byBlob.get(oid)!;
+    if (frontmatterIdentity(heads[index] ?? null).id !== ids.get(pagePath(from))!.trim()) continue;
+    const free = candidates.get(oid)!.filter(path => !occupiedPaths.has(pagePath(path)) && !occupiedSlugs.has(resolveSlugForPath(pagePath(path))));
+    // Like an exact Git rename, prefer the original basename. Git tree order breaks ties.
+    const to = free.find(path => basename(path) === basename(from)) ?? free[0];
+    if (!to) continue;
+    occupiedSlugs.add(resolveSlugForPath(pagePath(to)));
+    manifest.renamed.push({ from, to, similarity: 100 });
+    remaining.delete(from);
+  }
+  manifest.deleted = manifest.deleted.filter(path => remaining.has(path));
 }
