@@ -42,7 +42,7 @@ import { boundedBodyPrefixSql, overlaidBoundedRows } from '../page-window/bounde
 import { parseRelationalQuery, type RelationalQuery, type RelationVocab } from './relational-intent.ts';
 import { edgeValidityEnabled, normalizeStrictUtcTimestamp, parseStrictUtcMicros, strictUtcCutoffDay, temporalRelationshipFilterSql, type EdgeTemporalOpts } from '../link-validity.ts';
 import { stampEvidence, type EvidenceOpts } from './evidence.ts';
-import { chainLexiconWithLinkTypes, parseRelationalPlan, type LexEntry, type RelationalPlan } from './relational-plan.ts';
+import { chainHeadTypesWithPageTypes, chainLexiconWithLinkTypes, parseRelationalPlan, type LexEntry, type RelationalPlan } from './relational-plan.ts';
 import { chainSignaturesWithLinkTypes, chainStoredEdge, DEFAULT_CHAIN_LIMITS, LINK_SIGNATURES, presentEdgeContext, resolveChainAnchors, runRelationalChain, mergeChainResults, type ChainAnchor, type ChainDiagnostics, type ChainStatus, type RelationalChainRow, type ChainSignatureMap } from './relational-chain.ts';
 import { worldLinkContexts } from '../eligibility/fence-overlay.ts';
 import { chunkGenerationProbe, chunkManifestReads, protectedBodyFilter, protectedTakesFilter, requiresSafeChunks, safeChunksFilter } from './safe-chunks.ts';
@@ -587,7 +587,7 @@ async function planChain(
     const groups = await chainPackGroups(engine, sources);
     const parsedGroups = groups.map(group => ({
       group,
-      result: parseRelationalPlan(query, { signatures: group.signatures, extraLexicon: group.extraLexicon }),
+      result: parseRelationalPlan(query, { signatures: group.signatures, extraLexicon: group.extraLexicon, headTypes: group.headTypes }),
     }));
     const planned = parsedGroups.flatMap(entry => entry.result.kind === 'plan' ? [{ group: entry.group, plan: entry.result.plan }] : []);
     if (planned.length === 0) {
@@ -651,6 +651,7 @@ interface ChainPackGroup {
   sources: string[];
   signatures: ChainSignatureMap;
   extraLexicon: LexEntry[];
+  headTypes: Record<string, string>;
 }
 
 /** Group the request's effective sources by their resolved schema-pack chain vocabulary. */
@@ -660,19 +661,21 @@ async function chainPackGroups(engine: BrainEngine, sources: string[]): Promise<
     let key = 'core-chain-vocabulary';
     let signatures: ChainSignatureMap = LINK_SIGNATURES;
     let extraLexicon: LexEntry[] = [];
+    let headTypes: Record<string, string> = {};
     try {
       const pack = await loadActivePackForEngine(engine, { remote: true, sourceId });
       key = pack.identity;
       signatures = chainSignaturesWithLinkTypes(pack.manifest.link_types);
       extraLexicon = chainLexiconWithLinkTypes(pack.manifest.link_types);
+      headTypes = chainHeadTypesWithPageTypes(pack.manifest.page_types, signatures);
     } catch {
       // Pack resolution is best-effort on the search hot path; the core chain vocabulary remains available.
     }
-    const group = groups.get(key) ?? { sources: [], signatures, extraLexicon };
+    const group = groups.get(key) ?? { sources: [], signatures, extraLexicon, headTypes };
     group.sources.push(sourceId);
     groups.set(key, group);
   }));
-  if (groups.size === 0) groups.set('core-chain-vocabulary', { sources: [], signatures: LINK_SIGNATURES, extraLexicon: [] });
+  if (groups.size === 0) groups.set('core-chain-vocabulary', { sources: [], signatures: LINK_SIGNATURES, extraLexicon: [], headTypes: {} });
   return [...groups.values()].map(group => ({ ...group, sources: group.sources.sort() }))
     .sort((a, b) => (a.sources[0] ?? '').localeCompare(b.sources[0] ?? ''));
 }

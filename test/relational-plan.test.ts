@@ -9,7 +9,7 @@
  * stay `not_applicable` so the one-hop parser keeps them.
  */
 import { describe, test, expect } from 'bun:test';
-import { chainLexiconWithLinkTypes, parseRelationalPlan, isRelationalQuery } from '../src/core/search/relational-plan.ts';
+import { chainHeadTypesWithPageTypes, chainLexiconWithLinkTypes, parseRelationalPlan, isRelationalQuery } from '../src/core/search/relational-plan.ts';
 import { chainSignaturesWithLinkTypes } from '../src/core/search/relational-chain.ts';
 import { cpuMs } from './helpers/cpu-time.ts';
 
@@ -162,6 +162,36 @@ describe('isRelationalQuery', () => {
   });
 });
 
+describe('type nouns and entity names', () => {
+  test('a capitalized type word inside an entity name remains part of the anchor', () => {
+    const r = parseRelationalPlan('Who founded the companies that Widget Project Example invested in?');
+    expect(r).toMatchObject({ kind: 'plan', plan: {
+      anchor: 'Widget Project Example',
+      hops: [
+        { linkTypes: ['invested_in', 'led_round'], toward: 'object' },
+        { linkTypes: ['founded'], toward: 'subject' },
+      ],
+    } });
+  });
+
+  test('capitalized type nouns in explicit grammatical positions remain scaffold', () => {
+    const r = parseRelationalPlan('Who founded the Companies that Widget Project Example invested in?');
+    expect(r).toMatchObject({ kind: 'plan', plan: { anchor: 'Widget Project Example' } });
+  });
+
+  test('the lowercase project/deal nouns still classify the documented chain question', () => {
+    const linkTypes = [
+      { name: 'built', chain: { subject_types: ['company'], object_types: ['project'], question: { verbs: ['built'] } } },
+      { name: 'reference_for', chain: { subject_types: ['project'], object_types: ['deal'], question: { verbs: ['support'] } } },
+    ];
+    const r = parseRelationalPlan('Which deals do the projects Acme Example built support?', {
+      signatures: chainSignaturesWithLinkTypes(linkTypes),
+      extraLexicon: chainLexiconWithLinkTypes(linkTypes),
+    });
+    expect(r).toMatchObject({ kind: 'plan', plan: { anchor: 'Acme Example' } });
+  });
+});
+
 describe('pack-supplied chain lexicon', () => {
   test('custom chain phrases plan in signature order', () => {
     const linkTypes = [
@@ -177,6 +207,26 @@ describe('pack-supplied chain lexicon', () => {
       hops: [
         { linkTypes: ['built'], toward: 'object' },
         { linkTypes: ['reference_for'], toward: 'object' },
+      ],
+    } });
+  });
+
+  test('pack endpoint types supply singular and plural answer head nouns', () => {
+    const linkTypes = [
+      { name: 'built', chain: { subject_types: ['company'], object_types: ['project'], question: { verbs: ['built'] } } },
+      { name: 'validates', chain: { subject_types: ['project'], object_types: ['artifact'], question: { verbs: ['validate'] } } },
+    ];
+    const signatures = chainSignaturesWithLinkTypes(linkTypes);
+    const r = parseRelationalPlan('Which artifacts do the projects Acme Example built validate?', {
+      signatures,
+      extraLexicon: chainLexiconWithLinkTypes(linkTypes),
+      headTypes: chainHeadTypesWithPageTypes([{ name: 'company' }, { name: 'project' }, { name: 'artifact' }], signatures),
+    });
+    expect(r).toMatchObject({ kind: 'plan', plan: {
+      anchor: 'Acme Example',
+      hops: [
+        { linkTypes: ['built'], toward: 'object' },
+        { linkTypes: ['validates'], toward: 'object' },
       ],
     } });
   });

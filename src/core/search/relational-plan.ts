@@ -89,6 +89,40 @@ export function chainLexiconWithLinkTypes(linkTypes: readonly LinkTypeChainDecla
   return out;
 }
 
+function pluralizeNoun(word: string): string {
+  if (/(s|x|z|ch|sh)$/.test(word)) return `${word}es`;
+  if (/[^aeiou]y$/.test(word)) return `${word.slice(0, -1)}ies`;
+  return `${word}s`;
+}
+
+/**
+ * Single-token singular/plural head nouns for the page types a chain can
+ * return. Multi-word or punctuation-bearing type names stay out of the
+ * fixed noun classifier rather than being guessed across token boundaries.
+ */
+export function chainHeadTypesWithPageTypes(
+  pageTypes: readonly { name: string; aliases?: readonly string[] }[] | null | undefined,
+  signatures: ChainSignatureMap,
+): Record<string, string> {
+  const endpointTypes = new Set<string>();
+  for (const sig of Object.values(signatures)) {
+    sig.subject.forEach(t => endpointTypes.add(t));
+    sig.object.forEach(t => endpointTypes.add(t));
+  }
+  const out: Record<string, string> = {};
+  const add = (noun: string, type: string) => {
+    if (!/^[a-z][a-z0-9]*$/.test(noun)) return;
+    out[noun] ??= type;
+    out[pluralizeNoun(noun)] ??= type;
+  };
+  for (const type of pageTypes ?? []) {
+    if (!endpointTypes.has(type.name)) continue;
+    add(type.name.toLowerCase(), type.name);
+    for (const alias of type.aliases ?? []) add(alias.toLowerCase(), type.name);
+  }
+  return out;
+}
+
 const LEXICON: LexEntry[] = [
   // founded
   ...entries('founded', 'verb', ['founded', 'co-founded', 'cofounded', 'started', 'founds', 'starts', 'established']),
@@ -189,7 +223,7 @@ function tokenize(q: string): Tok[] {
 interface Rel { entry: LexEntry; from: number; to: number }
 
 /** Plan a multi-relation question, or say why not. */
-export function parseRelationalPlan(query: string, opts: { signatures?: ChainSignatureMap; extraLexicon?: LexEntry[] } = {}): PlanResult {
+export function parseRelationalPlan(query: string, opts: { signatures?: ChainSignatureMap; extraLexicon?: LexEntry[]; headTypes?: Readonly<Record<string, string>> } = {}): PlanResult {
   if (!query || query.length > 512) return { kind: 'not_applicable' };
   const toks = tokenize(query);
   let lead = 0;
@@ -197,6 +231,7 @@ export function parseRelationalPlan(query: string, opts: { signatures?: ChainSig
   const hasAux = toks.some(t => AUX.has(t.lower));
 
   const signatures = opts.signatures ?? LINK_SIGNATURES;
+  const headTypes: Readonly<Record<string, string>> = { ...(opts.headTypes ?? {}), ...HEAD_TYPES };
   const lexicon = opts.extraLexicon?.length ? [...LEXICON, ...opts.extraLexicon].sort((a, b) => b.words.length - a.words.length) : LEXICON;
   const rels: Rel[] = [];
   const used = new Array<boolean>(toks.length).fill(false);
@@ -265,9 +300,24 @@ export function parseRelationalPlan(query: string, opts: { signatures?: ChainSig
       if ((l === 'who' || l === 'whom') && headType === null && i === lead) headType = 'person';
       continue;
     }
-    if (HEAD_TYPES[l]) {
-      const leading = toks.slice(0, i).every(t => WH.has(t.lower) || POLITE.has(t.lower) || DETERMINERS.has(t.lower));
-      if (headType === null && leading) headType = HEAD_TYPES[l];
+    if (headTypes[l]) {
+      const leading = toks.slice(0, i).every(t =>
+        WH.has(t.lower) || POLITE.has(t.lower) || DETERMINERS.has(t.lower) || HEAD_LEAD.has(t.lower) || OTHER_MARKERS.has(t.lower));
+      // A capitalized type word inside a candidate proper name ("Widget Project
+      // Example") is evidence for the name, not a lowercase common noun in a
+      // type position ("the projects Acme built"). Explicit grammatical type
+      // positions — the question head, a relative pronoun, or a following
+      // relation — still count even when sentence capitalization uppercases
+      // the noun; the zero-relative form ("the projects Acme built") uses the
+      // lowercase common-noun signal because it is otherwise indistinguishable
+      // from a lowercase entity name in a pure parser.
+      const followedByRelative = RELATIVE.has(toks[i + 1]?.lower ?? '');
+      const followedByRelation = rels.some(r => r.from === i + 1);
+      if (!leading && !followedByRelative && !followedByRelation && toks[i].text !== l) {
+        leftover.push(i);
+        continue;
+      }
+      if (headType === null && leading) headType = headTypes[l];
       continue;
     }
     leftover.push(i);
@@ -284,7 +334,7 @@ export function parseRelationalPlan(query: string, opts: { signatures?: ChainSig
   // "which companies DID ... back") is always outermost; the rest order by
   // how many content tokens separate them from the anchor, nouns binding
   // tighter than verbs at equal distance.
-  const scaffold = (l: string) => TENSE[l] !== undefined || WH.has(l) || AUX.has(l) || DETERMINERS.has(l) || POLITE.has(l) || OTHER_MARKERS.has(l) || GENERIC_HEADS.has(l) || HEAD_TYPES[l] !== undefined;
+  const scaffold = (l: string) => TENSE[l] !== undefined || WH.has(l) || AUX.has(l) || DETERMINERS.has(l) || POLITE.has(l) || OTHER_MARKERS.has(l) || GENERIC_HEADS.has(l) || headTypes[l] !== undefined;
   const isVerb = (r: Rel) => r.entry.form === 'verb' || r.entry.form === 'passive';
   const startsWithWh = lead < toks.length && WH.has(toks[lead].lower);
   // "which companies DID alice back": the auxiliary is followed by its subject,
