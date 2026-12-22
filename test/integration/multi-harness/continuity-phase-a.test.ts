@@ -1643,7 +1643,7 @@ for (const kind of testBackends()) {
           expect(activeOut.context).toContain(dynTask.task.task_id);
           expect(activeOut.context).toContain('$2.4M');
 
-          // Verify hermesContinuityHookCommand starts bun by path, never the gbrain binary (safe on compiled gbrain binaries)
+          // Verify hermesContinuityHookCommand starts bun, never the gbrain binary (safe on compiled gbrain binaries)
           expect(hermesCmd.startsWith('/bin/sh -c \'for b in "$1" bun; do o=$("$b" --no-env-file --config=/dev/null -e ')).toBe(true);
 
           // Verify generated OpenClaw turn-rule plugin NEVER leaks private owner Turn-1 into unscoped group/channel sessions

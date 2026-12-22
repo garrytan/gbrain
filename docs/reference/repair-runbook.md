@@ -5597,12 +5597,17 @@ the install check found:
   `shell-hooks-allowlist.json`).
 - `hook_failed`: the Claude Code or Codex hook command exited non-zero, or the
   Hermes one did with the PATH of Hermes's gateway service. A Hermes hook written
-  by 0.60.877 to 0.60.881 looks for `bun` on that PATH, which has no `~/.bun/bin`.
+  by 0.60.877.0 to 0.60.881.0 looks for `bun` on that PATH, which has no
+  `~/.bun/bin`.
 - `rule_only` (Hermes, `gbrain doctor` only): the hook adds the rule, but the
   `bun` it names is gone, so the active task is left out.
 - `no_rule`: the hook ran but added no rule, usually because the
   brain-first block for that harness was opted out.
 - `not_loaded`: the harness's own check does not show the hook loaded.
+
+For Hermes, `gbrain doctor` can also show `unverified`, without a warning: the
+hook was edited, or names a `bun` this shell does not have, so gbrain did not
+run it.
 
 Run `fix.argv` (it re-runs the install that writes the hook), then check
 with the harness's own command:

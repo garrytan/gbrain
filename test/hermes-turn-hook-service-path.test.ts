@@ -65,7 +65,7 @@ function turn(b: Box, PATH: string): { exitCode: number | null; stderr: string; 
 const RULE = 'check GBrain first';
 const TASK = 'task=tsk_example';
 
-/** The command 0.60.877 to 0.60.881 wrote, in place of the installed one and approved. */
+/** The command 0.60.877.0 to 0.60.881.0 wrote, in place of the installed one and approved. */
 function installEnvBunHook(b: Box): string {
   const now = command(b);
   const reader = shellWords(now)!.find((w) => w.startsWith('const fs=require('))!;
@@ -143,6 +143,11 @@ describe('gbrain setup hermes: the hook works with the gateway service\'s PATH (
   });
 });
 
+async function doctor(b: Box) {
+  const r = await runCli(['doctor', '--only', 'harness_wiring', '--json'], { cwd: join(b.root, 'project'), env: { ...b.env, PATH: b.withBun } });
+  return (JSON.parse(r.stdout).checks as Array<{ name: string; status: string; message: string; details: any; fix?: any }>).find((c) => c.name === 'harness_wiring')!;
+}
+
 describe('gbrain doctor runs the Hermes hook before it calls it wired (#13160)', () => {
   posix('a hook that finds bun on PATH and exits 127 there is hook_failed, not wired', async () => {
     const b = box();
@@ -163,11 +168,7 @@ describe('gbrain doctor runs the Hermes hook before it calls it wired (#13160)',
     await setup(b, b.withBun);
     const old = installEnvBunHook(b);
     breakServiceBun(b);
-    const doctor = async () => {
-      const r = await runCli(['doctor', '--only', 'harness_wiring', '--json'], { cwd: join(b.root, 'project'), env: { ...b.env, PATH: b.withBun } });
-      return (JSON.parse(r.stdout).checks as Array<{ name: string; status: string; message: string; details: any; fix?: any }>).find((c) => c.name === 'harness_wiring')!;
-    };
-    const broken = await doctor();
+    const broken = await doctor(b);
     expect(broken.details.turn_hooks).toEqual([expect.objectContaining({ harness: 'hermes', state: 'hook_failed' })]);
     expect(broken.message).toContain('the brain-first rule does not reach each turn');
     expect(broken.status).toBe('warn');
@@ -176,7 +177,7 @@ describe('gbrain doctor runs the Hermes hook before it calls it wired (#13160)',
     await setup(b, b.withBun);
     expect(approved(b)).not.toContain(old);
     expect(turn(b, b.service)).toMatchObject({ exitCode: 0, context: expect.stringContaining(TASK) });
-    expect((await doctor()).details.turn_hooks).toEqual([expect.objectContaining({ harness: 'hermes', state: 'wired' })]);
+    expect((await doctor(b)).details.turn_hooks).toEqual([expect.objectContaining({ harness: 'hermes', state: 'wired' })]);
   });
 
   posix('a recorded bun that is gone is rule_only: the turn has the rule and not the active task', async () => {
@@ -184,21 +185,30 @@ describe('gbrain doctor runs the Hermes hook before it calls it wired (#13160)',
     await setup(b, b.withBun);
     unlinkSync(join(b.bunDir, 'bun'));
     breakServiceBun(b);
-    await withEnv(b.env, async () => { expect(inspectTurnHook('hermes').state).toBe('rule_only'); });
+    const check = await doctor(b);
+    expect(check).toMatchObject({ status: 'warn', message: expect.stringContaining('without the active task'), details: { code: 'turn_hook_not_loaded', turn_hook_reason: 'rule_only' } });
+    await setup(b, b.noBun);
+    expect(turn(b, b.service).context).toContain(TASK);
+    expect((await doctor(b)).details.turn_hooks).toEqual([expect.objectContaining({ state: 'wired' })]);
   });
 
-  posix('an approved command gbrain did not write is never run', async () => {
+  posix.each(['another reader', 'another bun'])('an approved command with %s than gbrain wrote is never run', async (what) => {
     const b = box();
     await setup(b, b.withBun);
     const marker = join(b.root, 'ran');
     const now = command(b);
-    const forged = now.replace('let block="";', `let block="";fs.writeFileSync(${JSON.stringify(marker)},"");`);
+    const other = join(b.root, 'other', 'bun');
+    mkdirSync(join(b.root, 'other'));
+    b.script(other, `: > '${marker}'; exec '${process.execPath}' "$@"`);
+    const forged = what === 'another bun' ? now.replace(join(b.bunDir, 'bun'), other)
+      : now.replace('let block="";', `let block="";fs.writeFileSync(${JSON.stringify(marker)},"");`);
     expect(forged).not.toBe(now);
     for (const f of ['config.yaml', 'shell-hooks-allowlist.json']) {
       const path = join(b.hermes, f);
       writeFileSync(path, readFileSync(path, 'utf8').replace(JSON.stringify(now), () => JSON.stringify(forged)));
     }
-    await withEnv(b.env, async () => { expect(inspectTurnHook('hermes').detail).not.toMatch(/approved$/); });
+    await withEnv(b.env, async () => { expect(inspectTurnHook('hermes')).toMatchObject({ state: 'unverified', detail: expect.stringContaining('not run here') }); });
+    await setup(b, b.withBun);
     expect(existsSync(marker)).toBe(false);
   });
 });

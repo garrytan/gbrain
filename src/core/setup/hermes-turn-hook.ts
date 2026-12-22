@@ -36,7 +36,7 @@ import { loadBoundedYaml } from '../data-frontmatter.ts';
 import { probeBlock, removeBlock, spliceBlock, type BlockMarkers } from '../managed-block.ts';
 import { renderBrainFirstTurnRule, writeUnlessChanged, type BrainFirstAccess } from './brain-first.ts';
 import { isSkillResolverCommand } from './skill-resolver-lane.ts';
-import { launcherRuntimeDir, shellWords } from './hook-launcher.ts';
+import { launcherRuntimeDir, sameFile, shellWords } from './hook-launcher.ts';
 import { shellQuote } from '../shell-quote.ts';
 
 const MARKERS: BlockMarkers = { begin: '# gbrain:turn-rule:begin', end: '# gbrain:turn-rule:end', label: 'turn-rule', rerun: 'gbrain setup hermes --instructions-only' };
@@ -129,22 +129,31 @@ function isTurnRuleEcho(command: string): boolean {
 
 /** full: the rule, and the active task when there is one; rule_only: no Bun starts, so the active task never does; failed: the turn gets nothing. */
 export type HermesTurnHookRun = { delivers: 'full' | 'rule_only' } | { delivers: 'failed'; why: string };
-/** Starts an argv as Hermes's gateway service does (runAsHermesService, turn-hook-check.ts); throws when it cannot start. */
-export type HermesServiceRun = (argv: string[], timeoutMs: number) => { exit: number | string; stdout: string; stderr: string };
+/** This machine, for trying a hook (hermesHost, turn-hook-check.ts): the caller's own PATH, the gateway service's, and `start`, which runs an argv as that service does and throws when it cannot start. */
+export interface HermesHost {
+  searchPath: string;
+  servicePath: string;
+  start: (argv: string[], timeoutMs: number) => { exit: number | string; stdout: string; stderr: string };
+}
 
-/** Run a turn-rule command once. Only a command gbrain wrote, byte for byte, is run; null for any other (edited in place, say). */
-export function runHermesTurnHook(command: string, start: HermesServiceRun): HermesTurnHookRun | null {
-  if (!isTurnRuleEcho(command)) return null;
+const bunOn = (path: string): string | null => { const bun = Bun.which('bun', { PATH: path }); return bun && isAbsolute(bun) ? bun : null; };
+/** A recorded bun is started only when this machine already runs it: gbrain's own runtime or the bun on either PATH. One that is gone starts nothing. */
+const mayStart = (bun: string, host: HermesHost) => !existsSync(bun) || [process.execPath, bunOn(host.searchPath), bunOn(host.servicePath)].some((known) => known && sameFile(known, bun));
+
+/** Run a turn-rule command once. Only a command gbrain wrote, byte for byte, with a bun this machine already runs is started; null for any other (edited in place, say). */
+export function runHermesTurnHook(command: string, host: HermesHost): HermesTurnHookRun | null {
+  const recorded = parseContinuityHook(command)?.bun;
+  if (!isTurnRuleEcho(command) || (recorded && !mayStart(recorded, host))) return null;
   const argv = shellWords(command)!;
   const run = (args: string[]): HermesTurnHookRun => {
     try {
-      const r = start(args, LANES['turn-rule'].timeout * 1000);
+      const r = host.start(args, LANES['turn-rule'].timeout * 1000);
       if (r.exit !== 0) return { delivers: 'failed', why: ['exit ' + r.exit, r.stderr.trim().split('\n').at(-1)].filter(Boolean).join(', ') };
       const context = (JSON.parse(r.stdout) as { context?: unknown }).context;
       return typeof context === 'string' && context.includes(TURN_RULE_LEAD) ? { delivers: 'full' } : { delivers: 'failed', why: 'its output does not hold the rule' };
     } catch (e) { return { delivers: 'failed', why: (e as Error).message }; }
   };
-  if (!parseContinuityHook(command)?.bun) return run(argv);
+  if (!recorded) return run(argv);
   // Without its last word (the rule alone) the command prints something only when a Bun ran the reader.
   if (run([...argv.slice(0, -1), '']).delivers === 'full') return { delivers: 'full' };
   const rule = run(argv);
@@ -253,24 +262,28 @@ function revoke(hermesHome: string, command: string): void {
   });
 }
 
-/** What the active-task form needs: the gbrain home that keeps the task, setup's own PATH, and how to try a command. `force`: look for a Bun even when none is on that PATH. */
-export interface HermesTaskHook { gbrainHome: string; searchPath: string; force?: boolean; start: HermesServiceRun }
+/** What the active-task form needs besides the host: the gbrain home that keeps the task. `force`: look for a Bun even when none is on setup's PATH. */
+export interface HermesTaskHook extends HermesHost { gbrainHome: string; force?: boolean }
 
 /**
  * The command for this install: the one that carries the active task, naming the first Bun that starts under Hermes's
- * service PATH, else the plain echo of the rule. The Bun on setup's PATH comes first (as launcherRuntimeDir reads it), then
- * the one the approved hook already names, so a re-run from a shell without bun keeps a hook that works.
+ * service PATH, else the plain echo of the rule. A Bun is looked for when setup's PATH has one or the approved hook already
+ * uses one: the one on setup's PATH comes first (as launcherRuntimeDir reads it), then the approved hook's, gbrain's own
+ * and the one on the service's. When none of them starts, an approved bun this shell may not start (mayStart) is kept
+ * untried, so a re-run from a shell without bun keeps a hook that works.
  */
 function turnRuleCommand(hermesHome: string, access: BrainFirstAccess, task: HermesTaskHook): string {
-  const onPath = Bun.which('bun', { PATH: task.searchPath });
-  const dir = onPath || task.force ? launcherRuntimeDir(task.searchPath) : null;
+  const withBun = (bun: string) => hermesContinuityHookCommand(access, task.gbrainHome, { bun });
   const installed = inspectHermesTurnHook(hermesHome);
-  for (const bun of [dir ? join(dir, 'bun') : onPath, installed.state === 'approved' ? parseContinuityHook(installed.command!)?.bun : null]) {
-    if (!bun || !isAbsolute(bun)) continue;
-    const command = hermesContinuityHookCommand(access, task.gbrainHome, { bun });
-    if (runHermesTurnHook(command, task.start)?.delivers === 'full') return command;
+  const hook = installed.state === 'approved' ? parseContinuityHook(installed.command!) : null;
+  const onPath = bunOn(task.searchPath);
+  if (!hook && !task.force && !onPath) return hermesTurnHookCommand(access);
+  const dir = launcherRuntimeDir(task.searchPath);
+  const own = dir ? join(dir, 'bun') : onPath;
+  for (const bun of [onPath && own, hook?.bun, own, bunOn(task.servicePath)]) {
+    if (bun && runHermesTurnHook(withBun(bun), task)?.delivers === 'full') return withBun(bun);
   }
-  return hermesTurnHookCommand(access);
+  return hook?.bun && runHermesTurnHook(withBun(hook.bun), task) === null ? withBun(hook.bun) : hermesTurnHookCommand(access);
 }
 
 /** Write or update the hook (accepted decision). `task`: also carry the active task, when a Bun can read it. Never throws: anything gbrain cannot edit safely is printed to add by hand. */
