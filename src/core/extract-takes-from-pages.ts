@@ -35,8 +35,6 @@ import { isDbOnly, loadStorageConfig } from './storage-config.ts';
 import { serializePageToMarkdown } from './markdown.ts';
 import { BudgetMeter, loadPricingOverrides } from './cycle/budget-meter.ts';
 import { parseTakesFence } from './takes-fence.ts';
-import { storedFenceRows } from './fence-repair/import-step.ts';
-import { nextFreeRowNum } from './fence-repair/normalize.ts';
 
 export const ALLOWED_PAGE_TYPES = [
   'concept', 'atom', 'lore', 'briefing', 'writing', 'originals',
@@ -238,33 +236,6 @@ async function classifyPageClaims(opts: {
   return { status: 'ok', claims: parseClaimsJson(response.text) };
 }
 
-/**
- * Append new takes to a page whose copy of record is the database, through put_page; returns how many it stored, or null
- * with nothing written when a stored take has the number of another take in the page's fence: put_page writes every fence
- * row, so it would replace that take. put_page itself refuses a new row's number taken since it was read: number again.
- */
-async function publishTakesToDatabase(
-  engine: BrainEngine, page: PageRow, revision: string, body: string, rows: Parameters<typeof appendTakesToPageBody>[1], attempts = 3,
-): Promise<number | null> {
-  const stored = await storedFenceRows(engine, page.source_id, page.slug, page.id);
-  if (parseTakesFence(body).takes.some(take => (stored.takes.get(take.rowNum) ?? take.claim) !== take.claim)) return null;
-  const composed = appendTakesToPageBody(body, rows, nextFreeRowNum({ compiled_truth: body, timeline: '' }, stored));
-  const { operations } = await import('./operations.ts');
-  const putPage = operations.filter(operation => !operation.localOnly).find(operation => operation.name === 'put_page');
-  if (!putPage) throw new Error('put_page operation missing (gbrain build issue)');
-  const ctx: OperationContext = {
-    engine, config: loadConfig() ?? { engine: engine.kind }, logger: { info: () => {}, warn: () => {}, error: () => {} },
-    dryRun: false, remote: false, sourceId: page.source_id,
-  };
-  try {
-    await putPage.handler(ctx, { slug: page.slug, content: composed.body, expected_revision: revision });
-  } catch (err) {
-    if ((err as { code?: string } | null)?.code !== 'take_row_collision') throw err;
-    return attempts > 1 ? publishTakesToDatabase(engine, page, revision, body, rows, attempts - 1) : null;
-  }
-  return composed.rowNums.length;
-}
-
 export async function extractTakesFromPages(
   engine: BrainEngine,
   opts: ExtractTakesFromPagesOpts,
@@ -460,7 +431,7 @@ export async function extractTakesFromPages(
 
     // #4473: md-first write through the fence pipeline (row numbers follow
     // the fence's and the stored rows', so no new row takes a stored take's
-    // number). LLM output is pre-filtered against the
+    // number; put_page refuses one that would). LLM output is pre-filtered against the
     // fence-cell guards so one garbled claim drops alone instead of sinking
     // the page's other claims.
     // Never append a claim the page's takes fence already holds (a rerun with
@@ -507,9 +478,21 @@ export async function extractTakesFromPages(
           stoppedMidPage = true;
           break;
         }
-        const published = await publishTakesToDatabase(engine, page, managedSnapshot!.revision, body, rows);
-        if (published === null) skipPage(page.slug, 'take_row_collision');
-        else claimsExtracted += published;
+        const composed = appendTakesToPageBody(body, rows);
+        const { operations } = await import('./operations.ts');
+        const putPage = operations.filter(operation => !operation.localOnly).find(operation => operation.name === 'put_page');
+        if (!putPage) throw new Error('put_page operation missing (gbrain build issue)');
+        const config = loadConfig() ?? { engine: engine.kind };
+        const ctx: OperationContext = {
+          engine, config, logger: { info: () => {}, warn: () => {}, error: () => {} },
+          dryRun: false, remote: false, sourceId: page.source_id,
+        };
+        await putPage.handler(ctx, {
+          slug: page.slug,
+          content: composed.body,
+          expected_revision: managedSnapshot!.revision,
+        });
+        claimsExtracted += composed.rowNums.length;
       } else {
         const { rowNums, mirror } = await appendTakesToPageMdFirst(
           { engine, slug: page.slug, brainDir: repoDir, sourceId: page.source_id }, rows,

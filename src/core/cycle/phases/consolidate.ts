@@ -48,6 +48,7 @@ import type { TaintInput, WriteTrust } from '../../trust/tier.ts';
 import { factOriginAllowedOnTargetSql, readersSourcedFactSql } from '../../access/member-facts.ts';
 import { rethrowCapabilityRefusal } from '../../engine-capability-refusal.ts';
 import { nextFreeRowNum } from '../../fence-repair/normalize.ts';
+import { isSegmentedPage } from '../../page-body/page-shape.ts';
 import { lockTakeNumbers } from '../../takes-write.ts';
 import { projectionEligibleSql } from '../../eligibility/sql.ts';
 import { ownerOnlyPageSql, ownerOnlySourceSql } from '../../access/owner-only.ts';
@@ -514,12 +515,14 @@ export async function runPhaseConsolidate(
 
 /**
  * The number after the page's highest stored take and the highest row of its fences: an imported fence can be stored
- * before its rows are, and the next projection of a row replaces the take that has its number (#12365).
+ * before its rows are, and the next projection of a row replaces the take that has its number (#12365). A segmented
+ * page's fences are not read: it is numbered by its stored takes alone.
  */
 async function nextUnusedTakeRow(db: BrainEngine, pageId: number, slug: string, sourceId: string): Promise<number> {
   const [row] = await db.executeRaw<{ max: number }>('SELECT COALESCE(MAX(row_num), 0)::int AS max FROM takes WHERE page_id = $1', [pageId]);
   const page = await db.getPage(slug, { sourceId });
-  return Math.max((row?.max ?? 0) + 1, nextFreeRowNum({ compiled_truth: page?.compiled_truth ?? '', timeline: page?.timeline ?? '' }));
+  const stored = (row?.max ?? 0) + 1;
+  return page && !isSegmentedPage(page) ? Math.max(stored, nextFreeRowNum({ compiled_truth: page.compiled_truth, timeline: page.timeline ?? '' })) : stored;
 }
 
 /**

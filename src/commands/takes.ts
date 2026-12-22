@@ -854,21 +854,13 @@ async function cmdExtract(engine: BrainEngine, rest: string[]): Promise<void> {
   }
   // #4473: takes are markdown-canonical — pages the fence writer refused are
   // skipped (never written DB-only). Say so instead of silently undercounting.
-  const unlocatable = result.skipped.filter((s) => !s.reason.startsWith('llm_error:') && s.reason !== 'take_row_collision');
+  const unlocatable = result.skipped.filter((s) => !s.reason.startsWith('llm_error:'));
   if (unlocatable.length > 0) {
     const reasons = [...new Set(unlocatable.map((s) => s.reason))].join(', ');
     process.stderr.write(
       `[takes extract] ${unlocatable.length} page(s) skipped (${reasons}) — takes are ` +
       `markdown-canonical; a page with no locatable .md file is not written. ` +
       `Configure sync.repo_path (or the source's local_path) and re-run.\n`,
-    );
-  }
-  const collided = result.skipped.filter((s) => s.reason === 'take_row_collision');
-  if (collided.length > 0) {
-    process.stderr.write(
-      `[takes extract] ${collided.length} page(s) skipped (take_row_collision): ${collided.map((s) => s.slug).join(', ')}. ` +
-      `A stored take has the number of another take in the page's takes section, or takes kept being stored during the run. ` +
-      `Nothing was written there; compare the section with \`gbrain takes list <slug>\`, then re-run with --include-covered.\n`,
     );
   }
   const llmErrors = result.skipped.filter((s) => s.reason.startsWith('llm_error:'));
