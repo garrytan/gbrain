@@ -62,6 +62,25 @@ describe('#12346 plain init keeps a configured Postgres brain', () => {
     });
   }
 
+  test('--path names a local brain: a database_url without an engine is never connected to in its place', async () => {
+    const config = { database_url: CLOSED_URL };
+    const home = setup(() => config);
+    const named = join(home, 'named.pglite');
+    const refused = await gbrain(home, ['init', '--non-interactive', '--no-embedding', '--path', named]);
+    expect(refused.code).toBe(1);
+    expect(refused.stderr).toContain('--non-interactive requires --url');
+    expect(readConfig(home)).toEqual(config);
+    const forced = await gbrain(home, ['init', '--force', '--no-embedding', '--path', named]);
+    expect(forced.code, forced.stderr).toBe(0);
+    expect(forced.stderr).not.toContain('postgres engine preserved');
+    expect(readConfig(home)).toMatchObject({ engine: 'pglite', database_path: named });
+
+    const local = setup((h) => ({ database_path: join(h, 'work.pglite') })), other = join(local, 'other.pglite');
+    const kept = await gbrain(local, ['init', '--non-interactive', '--no-embedding', '--path', other]);
+    expect(kept.code, kept.stderr).toBe(0);
+    expect(readConfig(local)).toMatchObject({ engine: 'pglite', database_path: other });
+  });
+
   test('control: --pglite still switches a Postgres config to the default PGLite path', async () => {
     const home = setup(() => ({ engine: 'postgres', database_url: CLOSED_URL }));
     const r = await gbrain(home, ['init', '--pglite', '--no-embedding']);

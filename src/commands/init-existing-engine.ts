@@ -15,9 +15,9 @@ import { setInitJsonResult } from './init-json.ts';
 /** The engines whose brain lives on this machine; a postgres config keeps its own preservation path in init.ts. */
 const LOCAL_ENGINES: readonly string[] = ['rust', 'pglite'];
 
-/** The engine a config file selects, by `loadConfig`'s rule: a file without `engine` is PGLite when it names a path, else Postgres. Undefined when it names no brain. */
-export function configuredEngine(config: Partial<GBrainConfig> | null): GBrainConfig['engine'] | undefined {
-  return config?.engine || (config?.database_path ? 'pglite' : config?.database_url ? 'postgres' : undefined);
+/** The engine a config file selects, by `loadConfig`'s rule: a file without `engine` is PGLite when it names a path, else Postgres. Undefined when it names no brain, or only a URL while `init --path` names a local one. */
+export function configuredEngine(config: Partial<GBrainConfig> | null, pathGiven = false): GBrainConfig['engine'] | undefined {
+  return config?.engine || (config?.database_path ? 'pglite' : config?.database_url && !pathGiven ? 'postgres' : undefined);
 }
 
 /** The existing config when it names one of `engines` (rust or pglite) and no engine flag overrides it, else null. */
@@ -41,7 +41,7 @@ export function reportKeptRustBrain(config: GBrainConfig, jsonOutput: boolean): 
  * asks for a brain there, so init builds a new one and says so; a plain re-run asks for nothing and is refused.
  */
 export async function admitPgliteInitPath(dir: string, explicit: boolean, jsonOutput: boolean): Promise<void> {
-  const { connectWouldCreate, consentToCreateDatastore, isConfiguredBrain, refuseRecreatingBrain } = await import('./doctor/missing-brain.ts');
+  const { connectWouldCreate, consentToCreateDatastore, consentUnlessConfigured, refuseRecreatingBrain } = await import('./doctor/missing-brain.ts');
   const canonical = dirname(pgliteLockDirFor(dir));
   try {
     refuseRecreatingBrain(canonical, 'init', true);
@@ -51,5 +51,6 @@ export async function admitPgliteInitPath(dir: string, explicit: boolean, jsonOu
     console.error(`[init] The brain that was at ${dir} is not there; creating a new, empty one. Notes from the old brain are not in it.`);
   }
   // A brain that is there now was not asked to be replaced, should it go while init waits for its lock.
-  if ((explicit && connectWouldCreate(canonical)) || !isConfiguredBrain(canonical)) consentToCreateDatastore(dir);
+  if (explicit && connectWouldCreate(canonical)) consentToCreateDatastore(dir);
+  else consentUnlessConfigured(dir);
 }

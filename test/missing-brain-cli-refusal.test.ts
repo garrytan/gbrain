@@ -16,6 +16,7 @@ import { setProcessPgliteCreateGuard } from '../src/core/pglite-create-guard.ts'
 import { acquireLock, releaseLock } from '../src/core/pglite-lock.ts';
 import { runCli } from './helpers/cli-spawn.ts';
 import { deadPid } from './helpers/dead-pid.ts';
+import { launchTty, ptySupported } from './helpers/tty-harness.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const test = (name: string, fn: () => Promise<void>) => testRaw(name, fn, 300_000);
@@ -342,6 +343,29 @@ describe('#12353 the first run after an upgrade, when this home has no record of
     const r = await run(['stats']);
     expect(r.stdout + r.stderr).toContain('brain_missing');
     expect(readdirSync(mountPoint)).toEqual([]);
+  });
+
+  (ptySupported() || process.env.CI ? test : testRaw.skip)('a brain moved while plain init waits at the provider prompt is not rebuilt, and the corrected config is kept', async () => {
+    const h = newRoot();
+    const path = join(h, 'brain.pglite'), moved = join(h, 'moved.pglite'), config = join(h, '.gbrain', 'config.json');
+    const init = await runCli(['init', '--pglite', '--no-embedding', '--db-only', '--path', path], { home: h, cwd: h, timeoutMs: 120_000 });
+    expect(init.exitCode, init.stderr).toBe(0);
+    const { embedding_disabled: _, ...saved } = JSON.parse(readFileSync(config, 'utf8'));
+    writeFileSync(config, JSON.stringify(saved));
+    const session = launchTty(['bun', 'run', join(import.meta.dir, '..', 'src', 'cli.ts'), 'init', '--search-mode', 'balanced'], {
+      cwd: h, env: { HOME: h, GBRAIN_HOME: h }, dropEnv: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'], timeoutMs: 240_000,
+    });
+    try {
+      await session.waitFor('0) none', { timeoutMs: 60_000 });
+      renameSync(path, moved);
+      const corrected = JSON.stringify({ ...saved, database_path: moved });
+      writeFileSync(config, corrected);
+      session.send('0\r');
+      expect(await session.waitForExit(120_000), session.visible()).not.toBe(0);
+      expect(session.visible()).toContain('brain_missing');
+      expect(existsSync(path)).toBe(false);
+      expect(readFileSync(config, 'utf8')).toBe(corrected);
+    } finally { await session.close(); }
   });
 
   test('serve answers in status-only mode for a brain the open refuses, as it does for one its own probe misses', async () => {

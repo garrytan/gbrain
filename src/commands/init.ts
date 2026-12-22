@@ -121,6 +121,7 @@ async function runInitBranches(args: string[]) {
   // and left unchanged (the store is never opened here); --non-interactive routing for a kept local config is split out.
   const kept = keptEngineConfig(fileState, isPGLite || isSupabase || !!manualUrl || args.includes('--prefer-postgres'));
   if (kept?.engine === 'rust') return reportKeptRustBrain(kept, jsonOutput);
+  if (kept) (await import('./doctor/missing-brain.ts')).readConfiguredBrains(); // the brain this run opens, before a prompt gives time to edit config.json
 
   // v0.14: AI provider selection.
   // --embedding-model PROVIDER:MODEL (verbose) or --model PROVIDER (shorthand, picks recipe default)
@@ -170,14 +171,13 @@ async function runInitBranches(args: string[]) {
   // below swallows a postgres config: config.json flips to engine=pglite,
   // orphaning the postgres data behind a config that no longer points at it.
   // Switching engines stays available by saying so (--pglite / --supabase /
-  // --url, or --path naming a PGLite folder without --force). loadConfigFileOnly, NOT
-  // loadConfig: a transient env DATABASE_URL must not count as a configured
-  // engine here (CDX2-7); the env plane keeps its existing precedence in
-  // the non-interactive branch below.
+  // --url, or --path without --force; --path also wins over a URL with no engine beside it).
+  // loadConfigFileOnly, NOT loadConfig: a transient env DATABASE_URL must not count as a configured
+  // engine here (CDX2-7); the env plane keeps its precedence in the non-interactive branch below.
   let preservedPostgresUrl: string | null = null;
   if ((isForce || customPath === null) && !isPGLite && !isSupabase && !manualUrl) {
     const fileCfg = loadConfigFileOnly();
-    if (configuredEngine(fileCfg) === 'postgres' && fileCfg?.database_url) {
+    if (configuredEngine(fileCfg, customPath !== null) === 'postgres' && fileCfg?.database_url) {
       preservedPostgresUrl = fileCfg.database_url;
       console.error('[init] Existing postgres engine preserved (pass --pglite to switch engines).');
     }
@@ -188,7 +188,7 @@ async function runInitBranches(args: string[]) {
   const keptCfg = isNonInteractive && !isPGLite && !isSupabase && !manualUrl && !args.includes('--prefer-postgres') && !isThinClient(existing) ? existing : null;
   let keptPglitePath: string | null = null;
   let keptPostgresUrl: string | null = null;
-  const keptEngine = configuredEngine(keptCfg);
+  const keptEngine = configuredEngine(keptCfg, customPath !== null);
   switch (keptEngine) {
     case undefined: break; // no config: the routing below is unchanged
     case 'pglite': if (!effectiveEnvDatabaseUrl()) keptPglitePath = keptCfg?.database_path ?? gbrainPath('brain.pglite'); break;
@@ -1876,7 +1876,7 @@ NOTES
   - With no brain configured, bare \`gbrain init\` uses PGLite at
     ~/.gbrain/brain.pglite; with 1000+ .md files here it suggests --supabase.
   - A re-run keeps the brain config.json names; only --pglite, --supabase,
-    --url or --path picks another (--pglite keeps a PGLite brain's own path).
+    --url or --path picks another (--pglite keeps a PGLite brain's own path;\n    --force keeps a Postgres brain even with --path).
   - Existing config is preserved unless --force is passed.\n  - Thin-client (--mcp-only): --issuer-url, --mcp-url, --oauth-client-id, and\n    --oauth-client-secret also read GBRAIN_REMOTE_ISSUER_URL, GBRAIN_REMOTE_MCP_URL,\n    GBRAIN_REMOTE_CLIENT_ID, and GBRAIN_REMOTE_CLIENT_SECRET. Prefer\n    GBRAIN_REMOTE_CLIENT_SECRET over --oauth-client-secret to avoid exposing the\n    secret in command arguments or shell history; init does not save a matching env\n    secret to config.json or write ~/.gbrain/.env (keep KEY=VALUE in chmod 600 ~/.gbrain/.env or process env; see docs/architecture/topologies.md).
 `.trim());
 }

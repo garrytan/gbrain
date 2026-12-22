@@ -7,7 +7,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import postgres from '#postgres';
@@ -93,4 +93,28 @@ describeE2E('datastore targeting on a Postgres host brain', () => {
       expect(existsSync(join(home, '.gbrain', 'brain.pglite'))).toBe(false);
     } finally { writeFileSync(configFile(), before); }
   }, 300_000);
+
+  test('#12353 a brain `gbrain migrate --to pglite` just built on a drive is refused, not rebuilt, once that drive is unmounted', async () => {
+    const h = realpathSync(mkdtempSync(join(tmpdir(), 'gbrain-datastore-migrate-')));
+    const database = `gbrain_test_datastore_migrate_${randomUUID().replaceAll('-', '')}`, target = new URL(url);
+    target.pathname = `/${database}`;
+    await admin!.unsafe(`CREATE DATABASE ${database}`);
+    try {
+      const run = (args: string[]) => runCli(args, { home: h, cwd: h, timeoutMs: 240_000 });
+      const mountPoint = join(h, 'drive'), path = join(mountPoint, 'brain.pglite');
+      for (const args of [['init', '--url', target.toString(), '--no-embedding', '--db-only'], ['migrate', '--to', 'pglite', '--path', path]]) {
+        const r = await run(args);
+        expect(r.exitCode, r.stdout + r.stderr).toBe(0);
+      }
+      expect(JSON.parse(readFileSync(join(h, '.gbrain', 'config.json'), 'utf8')).database_path).toBe(path);
+      renameSync(mountPoint, join(h, 'unmounted'));
+      mkdirSync(mountPoint);
+      const gone = await run(['stats']);
+      expect(gone.stdout + gone.stderr).toContain('brain_missing');
+      expect(readdirSync(mountPoint)).toEqual([]);
+    } finally {
+      await admin!.unsafe(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`);
+      rmSync(h, { recursive: true, force: true });
+    }
+  }, 600_000);
 });

@@ -112,8 +112,8 @@ export function consentToCreateDatastore(dir: string): void {
  */
 const configuredBrains = new Map<string, MissingState>();
 
-/** Add the host brain config.json names (an env Postgres URL hides it from `loadConfig`, but plain init still opens it) and every enabled mount's. */
-function readConfiguredBrains(): void {
+/** Read the configured brains into this process: the host brain config.json names (an env Postgres URL hides it from `loadConfig`, but plain init still opens it) and every enabled mount's. */
+export function readConfiguredBrains(): void {
   const add = (found: MissingState) => {
     if (!found.brain_path || inspectPgliteDatabasePath(found.brain_path)) return;
     let lockDir: string;
@@ -179,6 +179,11 @@ export function isConfiguredBrain(dir: string): boolean {
   const lockDir = join(dir, '.gbrain-lock');
   if (!configuredBrains.has(lockDir)) readConfiguredBrains();
   return configuredBrains.has(lockDir);
+}
+
+/** For a command that builds a brain at a path no config names yet (`init --path`, `migrate --to pglite`): let it, so opening it records it. A configured brain that is missing stays refused. */
+export function consentUnlessConfigured(dir: string): void {
+  if (!isConfiguredBrain(dirname(pgliteLockDirFor(dir)))) consentToCreateDatastore(dir);
 }
 
 /**
