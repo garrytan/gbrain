@@ -1718,5 +1718,49 @@ for (const backend of testBackends()) {
       expect(reqRow?.outcome?.persistence?.file_written).toBe(false);
       expect(reqRow?.outcome?.persistence?.derived_files_removed).toBe(1);
     }, { databaseUrl }), 120_000);
+
+    test('v3 multi-file Git effect reports git_state superseded when all targets are recreated before commit, and surfaces skipped_targets on partial skip', () => managedBrain(async ({ engine, ctx, root }) => {
+      durableGitRepo(root, ['.']);
+      const aSlug = 'notes/sup-src';
+      const dSlug = 'wiki/reflections/sup-der';
+      await submitPageMutation(ctx, { operation: 'put_page', params: { slug: aSlug, content: md('Sup Src', 'note', 'Source A.'), source_id: 'default', request_id: randomUUID() } });
+      await submitPageMutation(ctx, { operation: 'put_page', params: { slug: dSlug, content: md('Sup Der', 'reflection', 'Derived D.'), source_id: 'default', request_id: randomUUID() } });
+      await runPersistenceEffects(engine, { engine: engine.kind, embedding_disabled: true }, { hostId: localHostId(), limit: 20 });
+      const aId = await pageIdOf(engine, aSlug);
+      const dId = await pageIdOf(engine, dSlug);
+      await engine.executeRaw(
+        "INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id) VALUES ('pages', $1, 'pages', $2, 'default')",
+        [String(dId), String(aId)],
+      );
+      const aFile = join(root, aSlug + '.md');
+      const dFile = join(root, dSlug + '.md');
+      const aBytes = readFileSync(aFile, 'utf8');
+      const dBytes = readFileSync(dFile, 'utf8');
+      const snap = await engine.readPageSnapshot(aSlug, { sourceId: 'default' });
+      await disposePersistenceConsumer(engine);
+      await submitPageMutation(ctx, {
+        operation: 'delete_page',
+        params: { slug: aSlug, source_id: 'default', purge: true, expected_revision: snap!.revision, request_id: randomUUID() },
+      });
+      await disposePersistenceConsumer(engine);
+      const [reqRow] = await engine.executeRaw<{ id: string }>(
+        "SELECT id::text AS id FROM persistence_requests WHERE slug = $1 AND operation = 'delete_page' ORDER BY sequence DESC LIMIT 1",
+        [aSlug],
+      );
+      expect(reqRow?.id).toBeTruthy();
+      writeFileSync(aFile, aBytes);
+      writeFileSync(dFile, dBytes);
+      await runPersistenceEffects(engine, { engine: engine.kind, embedding_disabled: true }, { hostId: localHostId(), limit: 20 });
+      const { gitReceiptState } = await import('../src/core/persistence/effect-journal.ts');
+      const receipt = await gitReceiptState(engine, reqRow!.id);
+      expect(receipt?.git_state).toBe('superseded');
+      expect(receipt?.git_commit).toBeUndefined();
+      const [effRow] = await engine.executeRaw<{ outcome: { git?: string; skipped_deleted_targets?: string[] } }>(
+        "SELECT outcome FROM persistence_effects WHERE request_id = $1::uuid AND kind = 'git' ORDER BY id DESC LIMIT 1",
+        [reqRow!.id],
+      );
+      expect(effRow?.outcome?.git).toBe('superseded');
+      expect(effRow?.outcome?.skipped_deleted_targets?.sort()).toEqual([aSlug, dSlug]);
+    }, { databaseUrl }), 120_000);
   });
 }

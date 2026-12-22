@@ -924,9 +924,11 @@ export function deletePagePurgeHooks(engine: BrainEngine, row: WriteRequest, pre
                   const { relative: relPath, sep: pathSep } = await import('node:path');
                   const { verifyDerivedHeadPinForRemoval } = await import('./derived-page-purge-companions.ts');
                   const relToRoot = relPath(claimRoot, canonicalPath).split(pathSep).join('/');
+                  const { sha256 } = await import('./digest.ts');
+                  const expectedDigest = sha256(file.expectedFileBytes);
                   const verifyHeadUnderLock = async () => (await verifyDerivedHeadPinForRemoval(
                     engine, post,
-                    { root: claimRoot, path: canonicalPath, expectedBeforeHash: 'disk-present', content: null },
+                    { root: claimRoot, path: canonicalPath, expectedBeforeHash: expectedDigest, content: null },
                     relToRoot, mode,
                   )).allow;
                   if (!(await verifyHeadUnderLock())) continue;

@@ -580,6 +580,7 @@ async function publishGitPage(engine: BrainEngine, effect: PersistenceEffect, bi
       const sourceRoot = join(root, binding.relative_path);
       const toCommit: Array<{ dt: DeletedGitTarget; key: string; target: string; expected: string | null; headPin?: GitHeadPin }> = [];
       const skippedKeys: string[] = [];
+      const supersededKeys: string[] = [];
       for (const dt of pending) {
         const key = dt.slug ?? dt.relative_path;
         attempt.target = key;
@@ -591,7 +592,7 @@ async function publishGitPage(engine: BrainEngine, effect: PersistenceEffect, bi
         if (!isWriteTargetContained(dtPath, sourceRoot)) throw gitTargetEscaped(effect);
         const dtExpected = dt.expected_hash ?? null;
         const dtDbOnly = typeof dt.slug === 'string' && isSourceDbOnlySlug(sourceRoot, dt.slug, 'not_db_only');
-        if (dtDbOnly || persistenceFileHash(dtPath) !== dtExpected) { skippedKeys.push(key); continue; }
+        if (dtDbOnly || persistenceFileHash(dtPath) !== dtExpected) { skippedKeys.push(key); supersededKeys.push(key); continue; }
         toCommit.push({
           dt,
           key,
@@ -629,16 +630,23 @@ async function publishGitPage(engine: BrainEngine, effect: PersistenceEffect, bi
         }
       }
       const nextDone = [...new Set([...doneSet, ...succeededKeys])];
+      const prevSkipped = Array.isArray(effect.data.deleted_targets_skipped) ? effect.data.deleted_targets_skipped : [];
+      const nextSkipped = [...new Set([...prevSkipped, ...supersededKeys])];
       const committedSha = [...commits.values()].at(-1) ?? (typeof effect.data.deleted_targets_commit === 'string' ? effect.data.deleted_targets_commit : undefined);
       const remainingRetry = (effect.data.retry_slugs ?? []).filter(s => !succeededKeys.has(s));
       const hadRetry = (effect.data.retry_slugs ?? []).some(s => succeededKeys.has(s));
       await persistDeletedDone(
-        { deleted_targets_done: nextDone, ...(committedSha ? { deleted_targets_commit: committedSha } : {}) },
+        {
+          deleted_targets_done: nextDone,
+          ...(committedSha ? { deleted_targets_commit: committedSha } : {}),
+          ...(nextSkipped.length ? { deleted_targets_skipped: nextSkipped } : {}),
+        },
         hadRetry,
         remainingRetry,
       );
       effect.data.deleted_targets_done = nextDone;
       if (committedSha) effect.data.deleted_targets_commit = committedSha;
+      if (nextSkipped.length) effect.data.deleted_targets_skipped = nextSkipped;
       if (hadRetry) {
         if (remainingRetry.length) effect.data.retry_slugs = remainingRetry;
         else delete effect.data.retry_slugs;
@@ -659,10 +667,17 @@ async function publishGitPage(engine: BrainEngine, effect: PersistenceEffect, bi
     // edited), so a walk that ends while the root is ahead of its upstream pushes before it completes.
     const durable = hardened ?? (await gitDurabilityPolicy(binding, root)).durable;
     const savedCommit = typeof effect.data.deleted_targets_commit === 'string' ? effect.data.deleted_targets_commit : undefined;
+    const skippedTargets = Array.isArray(effect.data.deleted_targets_skipped) ? effect.data.deleted_targets_skipped : [];
     const pushed = durable && (Boolean(savedCommit) || await gitRootAhead(root, opts.signal))
       ? await pushGitRoot(root, opts.signal) : {};
     await (await import('../git/redact-finish.ts')).settleIfRedacted(engine, root, pushed);
-    await completeEffect(engine, effect, savedCommit ? { ...pushed, commit: savedCommit } : pushed);
+    const allDeletedSuperseded = !savedCommit && skippedTargets.length > 0 && !(effect.data.targets?.length);
+    await completeEffect(engine, effect, {
+      ...pushed,
+      ...(savedCommit ? { commit: savedCommit } : {}),
+      ...(allDeletedSuperseded ? { git: 'superseded' } : {}),
+      ...(skippedTargets.length ? { skipped_deleted_targets: skippedTargets } : {}),
+    });
     return;
   }
   attempt.target = snapshot.page.slug;

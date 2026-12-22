@@ -146,6 +146,7 @@ export interface PersistenceEffect {
     deleted_targets?: DeletedGitTarget[];
     deleted_targets_done?: string[];
     deleted_targets_commit?: string;
+    deleted_targets_skipped?: string[];
     /** #12022: text-free hashes of non-tombstoned derived fence rows stripped from target pages B so withdrawal-mirror matches clean pre-scrub files (inline and segmented, including mixed tombstoned + multi-input). */
     stripped_rows?: Record<string, Array<{ row_num: number; claim_sha256: string; visibility: string }>>;
     /** #10357: coordinated multi-file Git target for a shared-skill bundle publication. */
