@@ -1512,18 +1512,22 @@ for (const backend of testBackends()) {
       expect((await pageRow(engine, 'notes/freeze-tomb'))?.compiled_truth).toContain('Concurrent commit.');
       expect(await pageRow(engine, 'notes/freeze-src')).toBeNull();
 
-      // 5. Remote sync with clean exact rename onto tombstone + unrelated dirty non-tombstone twin MUST rename cleanly (never soft-delete live source!).
+      // 5. Remote sync where Git confirms rtwin-src -> dirty rtwin-copy alongside clean tombstone twin rtwin-tomb
+      // MUST keep live rtwin-src alive (deleted=0, reconcile_host_required) and MUST NOT let rtwin-tomb steal rtwin-src!
       await gitAsync(root, 'rm', '-q', 'notes/rtwin-src.md');
       writeFileSync(join(root, 'notes/rtwin-tomb.md'), twinExact);
       writeFileSync(join(root, 'notes/rtwin-copy.md'), twinExact);
-      await commitAll(root, 'exact mv rtwin-src -> rtwin-tomb + unrelated twin copy');
+      await commitAll(root, 'exact mv rtwin-src -> rtwin-copy alongside rtwin-tomb twin');
       writeFileSync(join(root, 'notes/rtwin-copy.md'), note('Remote Twin', 'Uncommitted edit on non-tombstone copy.'));
       const rtwinRes = await runRemote();
-      expect(rtwinRes.res.deleted).toBe(0);
-      expect((await pageRow(engine, 'notes/rtwin-tomb'))?.id).toBe(rtwinSrc.id);
-      expect((await pageRow(engine, 'notes/rtwin-tomb'))?.deleted_at).toBeNull();
-      expect(await pageRow(engine, 'notes/rtwin-src')).toBeNull();
+      expect(rtwinRes.res).toMatchObject({ status: 'blocked_by_failures', reason: 'reconcile_host_required', deleted: 0, renamed: 0 });
+      expect((await pageRow(engine, 'notes/rtwin-src'))?.id).toBe(rtwinSrc.id);
+      expect((await pageRow(engine, 'notes/rtwin-src'))?.deleted_at).toBeNull();
+      expect((await pageRow(engine, 'notes/rtwin-tomb'))?.deleted_at).not.toBeNull();
       await gitAsync(root, 'checkout', '--', 'notes/rtwin-copy.md');
+      expect(await performManagedSync(engine, SYNC_OPTS)).toMatchObject({ status: 'synced', renamed: 1, deleted: 0 });
+      expect((await pageRow(engine, 'notes/rtwin-copy'))?.id).toBe(rtwinSrc.id);
+      expect((await pageRow(engine, 'notes/rtwin-tomb'))?.deleted_at).not.toBeNull();
     }, { setup: setupRepo, ...open() }), 240_000);
 
     test('state-matrix completeness: dirty local & remote holds and imports_only across deleted_same, sync_deleted, held, and claimless tombstones', () => managedBrain(async ({ engine, ctx, root }) => {
@@ -1789,6 +1793,158 @@ for (const backend of testBackends()) {
         const imgRes2 = await performManagedSync(engine, SYNC_OPTS);
         expect(imgRes2).toMatchObject({ status: 'synced' });
       });
+    }, { setup: setupRepo, ...open() }), 240_000);
+
+    test('r5 Pass 2 regressions: losing slug claimant obeys max_deletes=0, Git rename beats unchanged deleted_same/sync_deleted twin, and edited held dirty move writes worktree_dirty', () => managedBrain(async ({ engine, ctx, root }) => {
+      const storageCtx = withLocalStorage(ctx, root);
+      mkdirSync(join(root, 'notes'), { recursive: true });
+
+      // 1. Losing slug claimants (edited + exact-bytes) must NOT exempt live origins from sync.max_deletes=0.
+      const loserEditBody = note('Loser Edit Source', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nEdited move onto losing spelling.', 'loser-edit-id');
+      const loserExactBody = note('Loser Exact Source', 'Exact move onto losing spelling.', 'loser-exact-id');
+      writeFileSync(join(root, 'notes/loser-edit-src.md'), loserEditBody);
+      writeFileSync(join(root, 'notes/loser-exact-src.md'), loserExactBody);
+
+      // 2A. Identical a.md + b.md where b is deleted_same (write_through=false) and a is edited-moved to c.md keeping unique live title.
+      const twinBody = note('Unique Twin Live', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nShared initial body.');
+      writeFileSync(join(root, 'notes/twin-live.md'), twinBody);
+      writeFileSync(join(root, 'notes/twin-tomb.md'), twinBody);
+
+      // 2B. sync_deleted tombstone re-added in HEAD with a.md's exact bytes while a.md is edited-moved to c.md in working tree.
+      const sdTwinRaw = note('Unique SyncDel Twin', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nShared sd body.');
+      writeFileSync(join(root, 'notes/sd-twin-live.md'), sdTwinRaw);
+      writeFileSync(join(root, 'notes/sd-twin-tomb.md'), note('Old SD Tomb', 'Will be git-rm sync-deleted first.'));
+
+      // 3. Edited held rename onto a tombstone cleared after exact access rule removal, then dirtied locally.
+      const heldEditBody = note('Held Edited Move', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nHeld edited body.', 'held-edit-id');
+      writeFileSync(join(root, 'notes/held-edit-src.md'), heldEditBody);
+      writeFileSync(join(root, 'notes/held-edit-tomb.md'), note('Held Edit Tomb', 'Will be protected and deleted.'));
+
+      await commitAll(root, 'seed r5 pass 2 fixtures');
+      expect(await performManagedSync(engine, SYNC_OPTS)).toMatchObject({ status: 'first_sync', filesImported: 8 });
+
+      const loserEditSrc = (await pageRow(engine, 'notes/loser-edit-src'))!;
+      const loserExactSrc = (await pageRow(engine, 'notes/loser-exact-src'))!;
+      const twinLive = (await pageRow(engine, 'notes/twin-live'))!;
+      const twinTomb = (await pageRow(engine, 'notes/twin-tomb'))!;
+      const sdTwinLive = (await pageRow(engine, 'notes/sd-twin-live'))!;
+      const sdTwinTomb = (await pageRow(engine, 'notes/sd-twin-tomb'))!;
+      const heldEditSrc = (await pageRow(engine, 'notes/held-edit-src'))!;
+
+      await uploadAttachment(storageCtx, root, 'notes/twin-live', 'twin.txt', 'twin attachment payload');
+      await uploadAttachment(storageCtx, root, 'notes/sd-twin-live', 'sd-twin.txt', 'sd twin attachment payload');
+
+      // Seed NULL-origin tombstones at notes/foo-bar and notes/baz-qux.
+      await engine.setConfig('sync.write_through', 'false');
+      try {
+        for (const [slug, title] of [['notes/foo-bar', 'Null Foo Bar'], ['notes/baz-qux', 'Null Baz Qux']] as const) {
+          await operationsByName.put_page!.handler(ctx, { slug, title, type: 'note', content: note(title, 'NULL-origin page.'), request_id: randomUUID() });
+          const snap = await engine.readPageSnapshot(slug, { sourceId: SOURCE, includeDeleted: true });
+          await operationsByName.delete_page!.handler(ctx, { slug, expected_revision: snap!.revision, request_id: randomUUID() });
+        }
+        // Delete twin-tomb in DB with write_through=false so notes/twin-tomb.md stays on disk as deleted_same.
+        const twinSnap = await engine.readPageSnapshot('notes/twin-tomb', { sourceId: SOURCE, includeDeleted: true });
+        await operationsByName.delete_page!.handler(ctx, { slug: 'notes/twin-tomb', expected_revision: twinSnap!.revision, request_id: randomUUID() });
+      } finally {
+        await engine.unsetConfig('sync.write_through');
+      }
+
+      // Sync-delete sd-twin-tomb and delete held-edit-tomb (write_through=true) behind an exact access rule.
+      await gitAsync(root, 'rm', '-q', 'notes/sd-twin-tomb.md');
+      await commitAll(root, 'sync-delete sd-twin-tomb');
+      expect(await performManagedSync(engine, SYNC_OPTS)).toMatchObject({ status: 'synced', deleted: 1 });
+
+      await proposeRevision(engine, SOURCE, [
+        { id: 'held-edit-rule', prefix: 'notes/held-edit-tomb', readable_by: ['member:alice-example'] },
+      ], { origin: 'cli', store: 'database', approved: true });
+      const heldSnap = await engine.readPageSnapshot('notes/held-edit-tomb', { sourceId: SOURCE, includeDeleted: true });
+      await operationsByName.delete_page!.handler(ctx, { slug: 'notes/held-edit-tomb', expected_revision: heldSnap!.revision, request_id: randomUUID() });
+      await settleManagedGitEffects(engine, SOURCE);
+      await performManagedSync(engine, SYNC_OPTS);
+
+      // Step 3a: commit edited move onto exact-rule tombstone to establish a persisted tombstone_access_rule hold with rename_from.
+      await gitAsync(root, 'mv', 'notes/held-edit-src.md', 'notes/held-edit-tomb.md');
+      writeFileSync(join(root, 'notes/held-edit-tomb.md'), note('Held Edited Move', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nHeld edited body.\nCommitted edit.', 'held-edit-id'));
+      await commitAll(root, 'edited move onto protected tombstone');
+      await performManagedSync(engine, SYNC_OPTS);
+      const heldRule = (await readGitSourceHolds(engine, { sourceIds: [SOURCE] }))[0]?.holds.find(h => h.path === 'notes/held-edit-tomb.md');
+      expect(heldRule?.code).toBe('page_identity_changed');
+      expect(heldRule?.meta.reason).toBe('tombstone_access_rule');
+      expect(heldRule?.meta.rename_from?.pageId).toBe(heldEditSrc.id);
+
+      // Remove exact access rule so notes/held-edit-tomb.md becomes eligible, then dirty it locally.
+      await proposeRevision(engine, SOURCE, [], { origin: 'cli' });
+      const clearPrev = await previewApply(engine, SOURCE);
+      await applyApproved(engine, SOURCE, { expect: clearPrev.plan_hash!, approvedBy: 'test-owner' });
+      writeFileSync(join(root, 'notes/held-edit-tomb.md'), note('Held Edited Move', 'Uncommitted local edit on held edited move.', 'held-edit-id'));
+
+      const heldDirtyRes = await performManagedSync(engine, SYNC_OPTS);
+      expect(heldDirtyRes).toMatchObject({ renamed: 0, deleted: 0 });
+      const heldWorktree = (await readGitSourceHolds(engine, { sourceIds: [SOURCE] }))[0]?.holds.find(h => h.path === 'notes/held-edit-tomb.md');
+      expect(heldWorktree?.code).toBe('worktree_dirty');
+      expect(heldWorktree?.meta.rename_from?.pageId).toBe(heldEditSrc.id);
+      expect((await pageRow(engine, 'notes/held-edit-src'))?.id).toBe(heldEditSrc.id);
+      expect((await pageRow(engine, 'notes/held-edit-src'))?.deleted_at).toBeNull();
+      await commitAll(root, 'commit dirty edit on held edited move');
+      expect(await performManagedSync(engine, SYNC_OPTS)).toMatchObject({ status: 'synced', renamed: 1, deleted: 0 });
+      expect((await pageRow(engine, 'notes/held-edit-tomb'))?.id).toBe(heldEditSrc.id);
+
+      // Step 2A: confirmed Git rename beats unchanged deleted_same old-blob twin (sync-pass-apply.ts).
+      await gitAsync(root, 'mv', 'notes/twin-live.md', 'notes/twin-dest.md');
+      writeFileSync(join(root, 'notes/twin-dest.md'), note('Unique Twin Live', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nShared initial body.\nEdited destination.'));
+      await commitAll(root, 'edited git move alongside unchanged deleted_same twin');
+
+      const twinRes = await performManagedSync(engine, SYNC_OPTS);
+      expect(twinRes).toMatchObject({ status: 'synced', renamed: 1, deleted: 0 });
+      expect((await pageRow(engine, 'notes/twin-dest'))?.id).toBe(twinLive.id);
+      expect((await pageRow(engine, 'notes/twin-dest'))?.deleted_at).toBeNull();
+      expect((await pageRow(engine, 'notes/twin-tomb'))?.id).toBe(twinTomb.id);
+      expect((await pageRow(engine, 'notes/twin-tomb'))?.deleted_at).not.toBeNull();
+      const twinFiles = await engine.executeRaw<{ page_slug: string | null }>('SELECT page_slug FROM files WHERE filename=$1', ['twin.txt']);
+      expect(twinFiles.map(r => r.page_slug)).toEqual(['notes/twin-dest']);
+
+      // Step 2B: confirmed working-tree Git rename beats re-added sync_deleted old-blob twin in batchEntries (sync-pass-run.ts).
+      writeFileSync(join(root, 'notes/sd-twin-tomb.md'), sdTwinRaw);
+      await commitAll(root, 're-add sync_deleted twin with sd-twin-live bytes');
+      await gitAsync(root, 'mv', 'notes/sd-twin-live.md', 'notes/sd-twin-dest.md');
+      writeFileSync(join(root, 'notes/sd-twin-dest.md'), note('Unique SyncDel Twin', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nShared sd body.\nEdited working-tree move.'));
+      await gitAsync(root, 'add', 'notes/sd-twin-dest.md');
+
+      const sdTwinRes = await performManagedSync(engine, { ...SYNC_OPTS, workingTree: true });
+      expect(sdTwinRes).toMatchObject({ status: 'synced', renamed: 1, deleted: 0 });
+      expect((await pageRow(engine, 'notes/sd-twin-dest'))?.id).toBe(sdTwinLive.id);
+      expect((await pageRow(engine, 'notes/sd-twin-dest'))?.deleted_at).toBeNull();
+      expect((await pageRow(engine, 'notes/sd-twin-tomb'))?.id).toBe(sdTwinTomb.id);
+      expect((await pageRow(engine, 'notes/sd-twin-tomb'))?.deleted_at).toBeNull();
+      const sdTwinFiles = await engine.executeRaw<{ page_slug: string | null }>('SELECT page_slug FROM files WHERE filename=$1', ['sd-twin.txt']);
+      expect(sdTwinFiles.map(r => r.page_slug)).toEqual(['notes/sd-twin-dest']);
+      await commitAll(root, 'commit working-tree rename for clean tree before step 1');
+
+      // Step 1: test losing slug claimants (edited + exact-bytes) under sync.max_deletes='0'.
+      await gitAsync(root, 'mv', 'notes/loser-edit-src.md', 'notes/foo bar.md');
+      writeFileSync(join(root, 'notes/foo bar.md'), note('Loser Edit Source', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nEdited move onto losing spelling.\nExtra edit.', 'loser-edit-id'));
+      writeFileSync(join(root, 'notes/foo-bar.md'), note('Canonical Foo Bar', 'Unrelated canonical winner for foo-bar.'));
+      await gitAsync(root, 'mv', 'notes/loser-exact-src.md', 'notes/baz qux.md');
+      writeFileSync(join(root, 'notes/baz-qux.md'), note('Canonical Baz Qux', 'Unrelated canonical winner for baz-qux.'));
+      await commitAll(root, 'edited and exact moves to losing slug spellings alongside canonical winners');
+
+      await engine.setConfig('sync.max_deletes', '0');
+      try {
+        const capRes = await performManagedSync(engine, SYNC_OPTS);
+        expect(capRes.deleted).toBe(0);
+        expect(capRes.renamed).toBe(0);
+        expect(capRes.deletes_withheld?.count).toBe(2);
+        expect((await pageRow(engine, 'notes/loser-edit-src'))?.id).toBe(loserEditSrc.id);
+        expect((await pageRow(engine, 'notes/loser-edit-src'))?.deleted_at).toBeNull();
+        expect((await pageRow(engine, 'notes/loser-exact-src'))?.id).toBe(loserExactSrc.id);
+        expect((await pageRow(engine, 'notes/loser-exact-src'))?.deleted_at).toBeNull();
+        expect(capRes.slugCollisions).toEqual(expect.arrayContaining([
+          { slug: 'notes/foo-bar', kept: 'notes/foo-bar.md', skipped: ['notes/foo bar.md'] },
+          { slug: 'notes/baz-qux', kept: 'notes/baz-qux.md', skipped: ['notes/baz qux.md'] },
+        ]));
+      } finally {
+        await engine.unsetConfig('sync.max_deletes');
+      }
     }, { setup: setupRepo, ...open() }), 240_000);
 
     test('controls: ordinary tombstone revival without rename and live-to-live slug collision stay unchanged', () => managedBrain(async ({ engine, root }) => {

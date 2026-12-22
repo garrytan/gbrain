@@ -263,19 +263,26 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
   const recheckOf = (entry: ShadowPath) => ({ ...(entry.state.hold?.moved ? { basisMoved: true as const } : {}), ...(entry.state.hold?.retryOnly ? { retryOnly: true as const } : {}) });
   const entries: PassEntry[] = [], collisions: SyncSlugCollision[] = [], skipped: ShadowPath[] = [], identity: Array<PassIdentityHoldItem & { origin: ShadowPath | null }> = [];
   const renamed = new Set<string>();
-  let renames: Promise<Map<string, { from: string; identityHead?: string }> | null> | null = null;
+  let renames: Promise<{ map: Map<string, { from: string; identityHead?: string }> | null; reservedDest: Map<string, string> }> | null = null;
   const downgrades: DowngradedRename[] = [];
+  const importPaths = new Set(imports.map(entry => entry.path));
   const gitRenames = () => renames ??= (async () => {
-    if (!deleteEntries.size && !level.heldRenames.length) return null;
+    const reservedDest = new Map<string, string>();
+    if (!deleteEntries.size && !level.heldRenames.length) return { map: null, reservedDest };
     const result = await readPassGitRenames(engine, level);
     downgrades.push(...result.downgrades);
-    return result.map;
+    if (result.map) {
+      for (const [destPath, pair] of result.map) {
+        if (deleteEntries.has(pair.from) && importPaths.has(destPath)) reservedDest.set(pair.from, destPath);
+      }
+    }
+    return { map: result.map, reservedDest };
   })();
   // #5988: a held rename destination still owes its page the move: re-bound while the origin page is unchanged, else held rename_held.
   const matchHeldRename = async (entry: ShadowPath): Promise<{ renameFrom?: SyncRename; renameHeld?: SyncRename } | null> => {
     if (!level.heldRenames.length) return null;
     const heldAt = (path: string | undefined) => path === undefined ? undefined : level.heldRenames.find(row => row.path === path)?.rename;
-    const held = heldAt(entry.path) ?? heldAt((await gitRenames())?.get(entry.path)?.from);
+    const held = heldAt(entry.path) ?? heldAt((await gitRenames()).map?.get(entry.path)?.from);
     const origin = held ? (await engine.executeRaw<{ source_path: string | null; revision: string; deleted: boolean; fm_id: string | null }>(
       "SELECT source_path, knowledge_revision::text AS revision, deleted_at IS NOT NULL AS deleted, frontmatter->>'id' AS fm_id FROM pages WHERE source_id=$1 AND id=$2", [level.sourceId, held.pageId]))[0] : undefined;
     if (held && origin && !origin.deleted && origin.source_path !== null && syncOriginPath(origin.source_path) === syncOriginPath(held.sourcePath)
@@ -287,11 +294,15 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
   const matchLiveRename = async (entry: ShadowPath): Promise<{ gone: ShadowPath; identityHead?: string } | null> => {
     const moved = (leavingAt.get(entry.state.level ?? '') ?? []).filter(gone => deleteEntries.has(gone.path) && !renamed.has(gone.path));
     const twins = twinsAt.get(entry.state.level) ?? 0;
-    // #6729: a Git rename with an edit keeps its page when Git pairs it and the identity is confirmed, as discovery's delta does.
-    const inexact = moved.length === 1 && twins === 1 ? null : (await gitRenames())?.get(entry.path);
+    // #6729 / #13015: reserve confirmed Git renames before assigning unchanged exact-blob matches.
+    const { map, reservedDest } = await gitRenames();
+    const inexact = map?.get(entry.path);
     const gitMoved = inexact && deleteEntries.has(inexact.from) && !renamed.has(inexact.from) ? leaving.get(inexact.from) : undefined;
     if (gitMoved?.pageId != null) return { gone: gitMoved, ...(inexact?.identityHead ? { identityHead: inexact.identityHead } : {}) };
-    if (moved.length === 1 && twins === 1 && moved[0]!.pageId != null) return { gone: moved[0]! };
+    if (moved.length === 1 && twins === 1 && moved[0]!.pageId != null) {
+      const reserved = reservedDest.get(moved[0]!.path);
+      if (!reserved || reserved === entry.path) return { gone: moved[0]! };
+    }
     return null;
   };
   const matchTombstoneRename = async (
@@ -322,6 +333,7 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
     return true;
   };
   const unmatchedPromoted: ShadowPath[] = [];
+  const directSlugOwner = new Map<string, string>();
   const claims = new Map<string, ShadowPath[]>();
   for (const entry of imports) {
     if (step.due()) await step.pause();
@@ -329,10 +341,14 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
     const base = { ...paths, ...committedOnly, action: 'import' as const, working: working(entry), level: entry.state.level, ...recheckOf(entry), ...(entry.result.cls === 'drift' && entry.result.side && entry.result.side !== 'deleted' ? { drift: entry.result.side, ...(driftBaseline(entry) ? { driftBaseline: driftBaseline(entry) } : {}) } : {}) };
     if (entry.state.page) {
       if (!entry.state.page.live && entry.pageId !== null && isMarkdownTombstoneRenamePath(paths.sourcePath) && entry.slug === resolveSlugForPath(paths.sourcePath)
-        && await matchTombstoneRename(entry, base, entry.slug!, entry.pageId, entry.revision)) continue;
+        && await matchTombstoneRename(entry, base, entry.slug!, entry.pageId, entry.revision)) {
+        if (entry.slug) directSlugOwner.set(entry.slug, paths.sourcePath);
+        continue;
+      }
       if (promotedTombstones.has(entry.path)) { unmatchedPromoted.push(entry); continue; }
       const built: PassEntry = { ...base, slug: entry.slug!, pageId: entry.pageId, revision: entry.revision };
       if (entry.result.cls === 'drift' && entry.result.side === 'unknown' && entry.pageId !== null) historyOwed.set(built, entry);
+      if (entry.slug) directSlugOwner.set(entry.slug, paths.sourcePath);
       entries.push(built); continue;
     }
     const slug = slugOf.get(entry.path);
@@ -343,9 +359,12 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
     if (step.due()) await step.pause();
     const holder = holders.get(slug);
     const holderPath = holder?.source_path ? gitPathOfOrigin(holder.source_path) : null;
-    const kept = holder && !holder.deleted && holderPath !== null && !leaving.has(holderPath) ? holderPath : null;
+    const kept = holder && !holder.deleted && holderPath !== null && !leaving.has(holderPath)
+      ? holderPath
+      : (directSlugOwner.get(slug) ?? null);
     const winner = kept === null ? claimants.find(entry => /\.mdx?$/i.test(entry.path) && entryPaths(level, entry.path).sourcePath.replace(/\.mdx?$/i, '') === slug) ?? claimants[0]! : null;
     const losers = claimants.filter(entry => entry !== winner);
+    for (const loser of losers) if (promotedTombstones.has(loser.path)) unmatchedPromoted.push(loser);
     if (losers.length) collisions.push({ slug, kept: kept ?? entryPaths(level, winner!.path).sourcePath, skipped: losers.map(entry => entryPaths(level, entry.path).sourcePath) });
     if (!winner) continue;
     const paths = entryPaths(level, winner.path);
