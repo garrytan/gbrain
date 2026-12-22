@@ -8,7 +8,8 @@
  * would bring them back.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -68,7 +69,7 @@ for (const kind of testBackends()) describe(`a busy Slack day (${kind})`, () => 
   });
 
   /** One Slack channel and a stubbed model that answers with the claims it was shown, and records what it was shown. */
-  async function slackBrain(managed: boolean, opts: { entityPage?: boolean } = {}) {
+  async function slackBrain(managed: boolean, opts: { entityPage?: boolean; git?: boolean } = {}) {
     configureGateway({ embedding_disabled: true, env: KEYS } as never);
     const prompts: string[] = [];
     __setChatTransportForTests((async (request: { messages: unknown }) => {
@@ -80,10 +81,19 @@ for (const kind of testBackends()) describe(`a busy Slack day (${kind})`, () => 
     }) as never);
 
     const id = `busy-${kind}-${++n}`;
-    const config = { kind: 'slack', s_channels: ['CGENERAL01'], s_record: 'database' };
+    const dir = opts.git ? join(home, id) : null;
+    const git = (...args: string[]) => execFileSync('git', ['-C', dir!, ...args], { encoding: 'utf8' });
+    if (dir) {
+      mkdirSync(dir);
+      git('init', '-q', '-b', 'main');
+      git('config', 'user.name', 'Test Example');
+      git('config', 'user.email', 'test@example.invalid');
+      git('commit', '-q', '--allow-empty', '-m', 'init');
+    }
+    const config = { kind: 'slack', s_channels: ['CGENERAL01'], s_record: dir ? 'git' : 'database', ...(dir ? { s_dir: dir } : {}) };
     await disposePersistenceConsumer(engine);
     await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
-    await engine.executeRaw('INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,NULL,$2::text::jsonb)', [id, JSON.stringify({ ...config, federated: false })]);
+    await engine.executeRaw('INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,$3::text::jsonb)', [id, dir, JSON.stringify({ ...config, federated: false })]);
     if (opts.entityPage) {
       await engine.putPage(ENTITY, { type: 'company', title: 'Beta Example', compiled_truth: 'Beta Example is a synthetic company.', timeline: '' } as never, { sourceId: id });
       await engine.putPage(about(LATE), { type: 'person', title: 'Bob Example', compiled_truth: 'Bob Example is a synthetic person.', timeline: '' } as never, { sourceId: id });
@@ -113,8 +123,9 @@ for (const kind of testBackends()) describe(`a busy Slack day (${kind})`, () => 
       `SELECT length(compiled_truth) AS n FROM pages WHERE source_id=$1 AND type='slack' AND deleted_at IS NULL`, [id]))[0]!.n);
     const rows = () => engine.executeRaw<{ fact: string; row_num: number | null }>(
       'SELECT fact,row_num FROM facts WHERE source_id=$1 AND expired_at IS NULL ORDER BY fact', [id]);
+    const pageFile = async () => join(dir!, (await engine.executeRaw<{ p: string }>(`SELECT source_path AS p FROM pages WHERE source_id=$1 AND type='slack' AND deleted_at IS NULL`, [id]))[0]!.p);
     const active = async () => (await rows()).map(r => r.fact);
-    return { id, channel, prompts, sync, bodyLength, rows, active };
+    return { id, channel, prompts, sync, bodyLength, rows, active, git, pageFile };
   }
   const scenario = (name: string, run: () => Promise<void>) => test(name, () => withEnv({ GBRAIN_HOME: home, ...KEYS }, run), 180_000);
 
@@ -266,6 +277,31 @@ for (const kind of testBackends()) describe(`a busy Slack day (${kind})`, () => 
     channel.messages.push(say(41, LAST));
     const sent = await sync();
     expect(sent.join('')).not.toContain(EARLY);
+    expect(await active()).toEqual([EARLY, LATE, LAST].sort());
+  });
+
+  scenario('unmanaged, recorded in Git: a local note not yet committed keeps its file and the facts of the day, and once committed only the new messages are read', async () => {
+    const { channel, sync, active, git, pageFile } = await slackBrain(false, { git: true });
+    channel.messages.push(say(0, EARLY), ...talk(1, 20));
+    await sync();
+    channel.messages.push(...talk(20, 40), say(40, LATE));
+    await sync();
+    expect(await active()).toEqual([EARLY, LATE]);
+
+    const file = await pageFile();
+    appendFileSync(file, '\nMy own note about this day.\n');
+    const edited = readFileSync(file, 'utf8');
+    channel.messages.push(say(41, LAST));
+    expect(await sync()).toEqual([]);
+    expect(readFileSync(file, 'utf8')).toBe(edited);
+    expect(await active()).toEqual([EARLY, LATE]);
+
+    git('commit', '-qam', 'my note');
+    const sent = await sync();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toContain(LAST);
+    expect(sent[0]).not.toContain(note(39));
+    expect(readFileSync(file, 'utf8')).toContain(LAST);
     expect(await active()).toEqual([EARLY, LATE, LAST].sort());
   });
 
