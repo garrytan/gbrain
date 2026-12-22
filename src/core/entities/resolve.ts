@@ -168,6 +168,15 @@ async function selectLiveSlugs(
 }
 
 /**
+ * A reference as resolution reads it: trimmed, and a markdown file name with no whitespace
+ * (`people/alice-example.md`, `alice-example.mdx`) names the page its file holds (#12452).
+ */
+function referenceText(raw: string): string {
+  const trimmed = raw.trim();
+  return /^(?:\S*[^/\s])\.mdx?$/i.test(trimmed) ? trimmed.replace(/\.mdx?$/i, '') : trimmed;
+}
+
+/**
  * Canonicalize a free-form entity reference to a page slug.
  *
  * Resolution order:
@@ -197,7 +206,7 @@ export async function resolveEntitySlug(
   opts?: EntityResolveOpts,
 ): Promise<string | null> {
   if (!raw) return null;
-  const trimmed = raw.trim();
+  const trimmed = referenceText(raw);
   if (!trimmed) return null;
   const ctx = normalizeResolveOpts(opts, true);
   assertCutoffSqlCapable(engine, ctx.beforeDate);
@@ -697,7 +706,7 @@ export async function resolveEntitySlugWithSource(
   opts?: EntityResolveOpts,
 ): Promise<ResolveResult | null> {
   if (!raw) return null;
-  const trimmed = raw.trim();
+  const trimmed = referenceText(raw);
   if (!trimmed) return null;
   const ctx = normalizeResolveOpts(opts, true);
   assertCutoffSqlCapable(engine, ctx.beforeDate);
@@ -775,9 +784,9 @@ export async function resolveStrictEntityReference(
   engine: BrainEngine,
   source_id: string,
   raw: string,
-  opts: EntityResolveOpts & { sameName?: boolean } = {},
+  opts: EntityResolveOpts & { sameName?: boolean; wholeWordBasename?: boolean } = {},
 ): Promise<StrictResolution> {
-  const trimmed = raw.trim();
+  const trimmed = referenceText(raw);
   if (!trimmed) return { slug: null, miss: 'no_page' };
   const ctx = normalizeResolveOpts(opts, false);
   assertCutoffSqlCapable(engine, ctx.beforeDate);
@@ -806,7 +815,9 @@ export async function resolveStrictEntityReference(
     if (exact) return exact;
   }
   const token = slugify(trimmed);
-  if (!trimmed.includes('/') && token.includes('-')) {
+  // #12451: a one-word name matches a page's whole basename only when the caller explicitly named the entity;
+  // inferred subjects keep the multi-word rule so bare prose words never attach to a page.
+  if (!trimmed.includes('/') && (token.includes('-') || (opts.wholeWordBasename === true && token !== ''))) {
     const basename = await pick(await live(BASENAME_DIRS.map(dir => `${dir}/${token}`)), 'basename');
     if (basename) return basename;
   }
@@ -857,7 +868,7 @@ export async function entityReferenceCandidates(
   raw: string,
   opts: EntityResolveOpts = {},
 ): Promise<string[]> {
-  const trimmed = raw.trim();
+  const trimmed = referenceText(raw);
   const token = slugify(trimmed);
   if (!token) return [];
   const ctx = normalizeResolveOpts(opts, false);
