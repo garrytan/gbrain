@@ -12,10 +12,9 @@
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { cpSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import postgres from '#postgres';
 import { replayPurgesCli } from '../src/commands/beliefs-replay-purges.ts';
 import { extractTimelineFromDB } from '../src/commands/extract-timeline-db.ts';
 import { beliefLedgerEntry } from '../src/commands/doctor/checks/belief-ledger.ts';
@@ -28,9 +27,7 @@ import type { OperationContext } from '../src/core/ops/contract.ts';
 import { installFaultHook } from '../src/core/persistence/fault-points.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { disposePersistenceConsumer, startPersistenceConsumer } from '../src/core/persistence/service.ts';
-import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { PostgresEngine } from '../src/core/postgres-engine.ts';
-import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { openCopyableBrain, type CopyableBrain } from './helpers/copyable-brain.ts';
 import { createSegmentedPage } from './helpers/segmented-page.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -77,51 +74,14 @@ async function heard(engine: BrainEngine, token: string): Promise<string[]> {
 }
 const doctor = async (engine: BrainEngine) => (await beliefLedgerEntry.run({ engine } as never) as Outcome[])[0]!;
 
-interface Brain { engine: BrainEngine; copy: () => Promise<BrainEngine>; close: () => Promise<void> }
-async function openBrain(kind: string): Promise<Brain> {
-  const copies: BrainEngine[] = [];
-  if (kind === 'pglite') {
-    const dir = join(root, randomUUID());
-    const open = async (path: string) => { const e = new PGLiteEngine(); await e.connect({ database_path: path }); return e; };
-    const brain: Brain = { engine: await open(dir),
-      copy: async () => { await brain.engine.disconnect(); const to = join(root, randomUUID()); cpSync(dir, to, { recursive: true }); brain.engine = await open(dir); const c = await open(to); copies.push(c); return c; },
-      close: async () => { for (const e of [...copies, brain.engine]) { await disposePersistenceConsumer(e); await e.disconnect(); } } };
-    await brain.engine.initSchema();
-    return brain;
-  }
-  const iso = await isolatedPersistencePostgres(process.env.DATABASE_URL!);
-  const admin = postgres(process.env.DATABASE_URL!, { max: 1, prepare: false });
-  const name = new URL(iso.databaseUrl).pathname.slice(1), names: string[] = [];
-  const open = async (url: string) => { const e = new PostgresEngine(); await e.connect({ database_url: url, poolSize: 4 }); return e; };
-  const brain: Brain = { engine: iso.engine,
-    copy: async () => {
-      await disposePersistenceConsumer(brain.engine);
-      await brain.engine.disconnect();
-      const to = `${name}_${names.length}`;
-      await admin.unsafe(`CREATE DATABASE ${to} WITH TEMPLATE ${name}`);
-      names.push(to);
-      brain.engine = await open(iso.databaseUrl);
-      const c = await open(iso.databaseUrl.replace(name, to));
-      copies.push(c);
-      return c;
-    },
-    close: async () => {
-      for (const e of [...copies, brain.engine]) { await disposePersistenceConsumer(e); await e.disconnect(); }
-      for (const n of names) await admin.unsafe(`DROP DATABASE ${n} WITH (FORCE)`);
-      await admin.end();
-      await iso.close();
-    } };
-  return brain;
-}
-
 afterEach(() => { __setPurgeMarkerLimitsForTests(null); installFaultHook(undefined); });
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 for (const kind of testBackends()) {
   describe(`fact purge marker search (${kind})`, () => {
-    let brain: Brain;
+    let brain: CopyableBrain;
     beforeAll(() => withEnv(env, async () => {
-      brain = await openBrain(kind);
+      brain = await openCopyableBrain(kind, root);
       await registerLocalWriter(brain.engine, 'cli');
       for (const slug of ['people/alice-example', 'notes/entry', 'notes/row-only', 'notes/neighbour', 'notes/late']) await inline(brain.engine, slug);
       await mirror(brain.engine, 'notes/neighbour', 'Unrelated KEEPNEIGHBOUR', 'manual_note');
