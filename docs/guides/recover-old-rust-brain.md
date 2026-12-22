@@ -106,6 +106,19 @@ A fact withdrawn after that time has the status `unknown` in `records/facts.json
 so do the notes in `backup-files/`: check those too before you use that folder as a source. If you copied the brain folder by hand some
 time ago, all of this is true for that copy as well, but the script cannot tell.
 
+### Pages the old brain did not trust
+
+An import treats every page as your own text. The old brain could have marked a page as someone else's, for example a mail or a saved
+web page, or held it back because its text gives orders to an agent. If only the old record has that mark, it is not in the Markdown.
+This lists those pages:
+
+```bash
+grep -E '"trust_tier":"(external_untrusted|unknown|agent_written|tool_observed)"|"quarantine":' ~/old-brain-export/records/pages.jsonl
+```
+
+Before you import, add the line's own `trust_tier`, for example `trust_tier: external_untrusted`, between the two `---` of the page's
+file, unless it has such a line already. Move a page with `quarantine` out of the folder unless you have read it and want it.
+
 ### Let your agent read the pages
 
 The script does not work out who could read a page in the old brain. So each Markdown page has `visibility: private`, and after the
@@ -170,8 +183,9 @@ The `status` on each line helps:
 
 - `withdrawn_or_expired`: the fact was withdrawn, replaced, held back by a purge, or is past its end date. `status_reason` says which.
 - `inactive`: the take had been replaced, closed, or held back by a purge.
-- `unknown`: nothing says that it ended. That does not mean it is still true: the page or the note it came from can be gone. The script
-  does not work this out, so check it yourself.
+- `unknown`: nothing on the record says that it ended. That does not mean it is still true: the page or the note it came from can be
+  gone, or the page can be one the old brain no longer showed (see `hidden_pages` in `manifest.json`). The script does not work this
+  out, so check it yourself.
 
 ### Pages in `_by-id/`
 
@@ -233,7 +247,7 @@ still encrypted. Settings are exported as they are, so `config.jsonl` can hold a
 
 - `corrupt`: part of the record file is damaged. Try a backup of the brain, and read [what a backup can still hold](#look-first-pages-to-check).
 - `not_a_store`: the folder does not have the files `FORMAT` and `records.redb`, or only one of them. If `FORMAT` is missing, the release
-  below writes it again when it opens the brain.
+  below writes it again when it opens the brain. For an older shadow copy it does not: use your Postgres or PGLite brain, or a backup.
 - `bad_format_file`: the file `FORMAT` is damaged. Take the one from a backup of the same brain.
 - `mixed_brains`: the files `FORMAT` and `records.redb` in the folder come from two different brains. Put the two that belong together
   in one folder.
