@@ -5,8 +5,14 @@
  */
 import { FACTS_FENCE_BEGIN } from '../facts-fence.ts';
 import { TAKES_FENCE_BEGIN } from '../takes-fence.ts';
+import { MANAGED_LINK_SOURCES } from '../links-fence.ts';
+import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
+import { materializeTimeline } from '../persistence/canonical-projections.ts';
+import { slugifyPath } from '../sync.ts';
 import type { GoogleSyncDeps } from './sweep-shared.ts';
-import { isExcludedGmailMessage, type GmailThreadData } from './types.ts';
+import { isPrivateAddress, isPrivateThread, type PrivateSenders } from './ingest-tiers.ts';
+import { pageLabelIds } from './loops-exclusion.ts';
+import { hasExcludedGmailPageLabel, isExcludedGmailMessage, type GmailThreadData } from './types.ts';
 
 export interface SourceEmailPage {
   slug: string;
@@ -29,29 +35,42 @@ function frontmatterOf(page: SourceEmailPage): Record<string, unknown> {
   return (typeof page.frontmatter === 'string' ? JSON.parse(page.frontmatter) : page.frontmatter ?? {}) as Record<string, unknown>;
 }
 
-export function savedTier(page: SourceEmailPage): unknown {
-  return frontmatterOf(page).ingest_tier;
-}
-
 export function hasVisibleMessage(thread: GmailThreadData): boolean {
   return thread.messages.some((m) => !isExcludedGmailMessage(m.labelIds));
 }
 
 /**
  * Whether a saved page holds a message its thread no longer shows: a draft, trashed or spam message, or one gone from
- * Gmail. A page with no recorded message ids counts when the thread has any excluded message. A thread gbrain.io cut
- * to fit (`omitted`) proves nothing about the messages it leaves out.
+ * Gmail. A page with no recorded message ids counts when the thread has any excluded message, and any page saved with
+ * an excluded label counts. A thread gbrain.io cut to fit (`omitted`) proves nothing about the messages it leaves out.
  */
-export function holdsRemovedMessage(page: SourceEmailPage, thread: GmailThreadData): boolean {
+function holdsRemovedMessage(page: SourceEmailPage, thread: GmailThreadData): boolean {
+  const fm = frontmatterOf(page);
+  if (hasExcludedGmailPageLabel(pageLabelIds(fm))) return true;
   if (thread.messages.some((m) => m.omitted)) return false;
   const visible = new Set(thread.messages.filter((m) => !isExcludedGmailMessage(m.labelIds)).map((m) => m.id));
-  const fm = frontmatterOf(page);
   if (Array.isArray(fm.message_ids)) return fm.message_ids.some((id) => !visible.has(String(id)));
   return (thread.excludedMessageCount ?? 0) > 0 || visible.size < thread.messages.length
     || (typeof fm.message_id === 'string' && !visible.has(fm.message_id));
 }
 
-/** The slugs among these pages that carry more than the provider's render: a facts or takes fence, a fact, a take, a timeline entry, a tag or a link someone added. */
+/**
+ * The tier to write a thread's saved pages at when the thread itself renders no page now, or null to leave them as they
+ * are. `private` when the thread, or a participant recorded on a page, is on the private-senders list and a page is not
+ * private yet; `record`, which no model reads, when a page holds a removed message or the thread has more than one page.
+ */
+export function savedPagesRewriteTier(pages: SourceEmailPage[], thread: GmailThreadData, privateSenders: PrivateSenders | null): 'private' | 'record' | null {
+  if (pages.length === 0) return null;
+  const listed = privateSenders !== null && (isPrivateThread(thread, privateSenders) || pages.some((p) => {
+    const participants = frontmatterOf(p).participants;
+    return Array.isArray(participants) && participants.some((a) => isPrivateAddress(String(a), privateSenders));
+  }));
+  if (listed && pages.some((p) => frontmatterOf(p).ingest_tier !== 'private')) return 'private';
+  const duplicates = pages.length > 1 && !thread.messages.some((m) => m.omitted);
+  return duplicates || pages.some((p) => holdsRemovedMessage(p, thread)) ? (listed ? 'private' : 'record') : null;
+}
+
+/** The slugs among these pages that carry more than the provider's render: a facts or takes fence, a fact, a take, a timeline entry, a tag, or a link that is not gbrain's own. */
 export async function pagesWithAdditions(deps: GoogleSyncDeps, pages: SourceEmailPage[]): Promise<Set<string>> {
   if (pages.length === 0) return new Set();
   const rows = await deps.engine.executeRaw<{ slug: string }>(
@@ -62,9 +81,22 @@ export async function pagesWithAdditions(deps: GoogleSyncDeps, pages: SourceEmai
           OR EXISTS (SELECT 1 FROM timeline_entries e WHERE e.page_id = p.id)
           OR EXISTS (SELECT 1 FROM tags t WHERE t.page_id = p.id)
           OR EXISTS (SELECT 1 FROM takes k WHERE k.page_id = p.id)
-          OR EXISTS (SELECT 1 FROM links l WHERE (l.from_page_id = p.id OR l.to_page_id = p.id) AND l.link_source = 'manual')
+          OR EXISTS (SELECT 1 FROM links l WHERE (l.from_page_id = p.id OR l.to_page_id = p.id)
+              AND l.link_source IS NOT NULL AND NOT (l.link_source = ANY($5::text[])))
           OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = p.source_id AND f.source_markdown_slug = p.slug AND f.expired_at IS NULL))`,
-    [deps.sourceId, pages.map((p) => p.slug), FACTS_FENCE_BEGIN, TAKES_FENCE_BEGIN],
+    [deps.sourceId, pages.map((p) => p.slug), FACTS_FENCE_BEGIN, TAKES_FENCE_BEGIN, [...MANAGED_LINK_SOURCES]],
   );
   return new Set(rows.map((r) => r.slug));
+}
+
+/** The render with the saved page's timeline entries under it, on an unmanaged brain; the managed connector carries them itself (`connector-sync.ts`). */
+export async function withStoredTimeline(deps: GoogleSyncDeps, relPath: string, markdown: string): Promise<string> {
+  if (deps.managed) return markdown;
+  const slug = slugifyPath(relPath);
+  const snapshot = await deps.engine.readPageSnapshot(slug, { sourceId: deps.sourceId });
+  if (!snapshot) return markdown;
+  const parsed = parseMarkdown(markdown, relPath);
+  const carried = await materializeTimeline(deps.engine, parsed, slug, snapshot, 'preserving');
+  if (!carried.materialized) return markdown;
+  return serializePageToMarkdown({ ...snapshot.page, ...parsed, timeline: carried.timeline, type: parsed.typeExplicit ? parsed.type : snapshot.page.type }, parsed.tags);
 }

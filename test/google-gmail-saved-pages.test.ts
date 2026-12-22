@@ -6,9 +6,11 @@ import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseGoogleSourceConfig, runGoogleSync } from '../src/core/google/google-source.ts';
+import { readGoogleState, writeGoogleState } from '../src/core/google/sweep-shared.ts';
 import { gbrainioRunner, type GbrainioRunResult } from '../src/core/google/gbrainio-gmail.ts';
 import { writeSingleFact } from '../src/core/facts/write-single.ts';
 import { upsertOpenLoop } from '../src/core/loops/loops-store.ts';
+import { serializePageToMarkdown } from '../src/core/markdown.ts';
 import { operationsByName, type OperationContext } from '../src/core/operations.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -31,7 +33,7 @@ const T = '17ffb00000000001';
 const M1 = '18ffb00000000001';
 const M2 = '18ffb00000000002';
 
-interface Msg { id: string; from: string; to?: string; labels: string[]; ms: number; body: string; subject?: string; tid?: string }
+interface Msg { id: string; from: string; to?: string; labels: string[]; ms: number; body: string; subject?: string; tid?: string; omitted?: boolean }
 const m1 = (over: Partial<Msg> = {}): Msg => ({ id: M1, from: ALICE, to: GROUP, labels: ['INBOX'], ms: NOW - 6 * DAY, body: 'Marigolds go by the gate.', ...over });
 const m2 = (over: Partial<Msg> = {}): Msg => ({ id: M2, from: ALICE, to: GROUP, labels: ['INBOX'], ms: NOW - 5 * DAY, body: 'Foxgloves go by the wall.', ...over });
 
@@ -78,7 +80,7 @@ async function mailbox(engine: BrainEngine, mode: Mode, mail: Msg[], opts: { tie
       const label = tag === 'is:starred' ? 'STARRED' : tag === 'category:promotions' ? 'CATEGORY_PROMOTIONS' : tag;
       return out({ more: false, next_cursor: null, messages: box.mail.filter((m) => !m.labels.includes('TRASH') && m.ms >= after && m.ms < before && (!tag || m.labels.includes(label))).map(row) });
     }
-    return out({ thread_id: args[4], messages: box.mail.filter((m) => tidOf(m) === args[4]).map((m) => ({ ...row(m), body: m.body, attachments: [] })) });
+    return out({ thread_id: args[4], messages: box.mail.filter((m) => tidOf(m) === args[4]).map((m) => ({ ...row(m), ...(m.omitted ? { omitted: true, body: '' } : { body: m.body }), attachments: [] })) });
   };
   const configure = async (change: Record<string, unknown>) => {
     Object.assign(config, change);
@@ -100,7 +102,7 @@ async function mailbox(engine: BrainEngine, mode: Mode, mail: Msg[], opts: { tie
   const only = async () => { const l = await live(); expect(l).toHaveLength(1); return l[0]!; };
   const fileText = (r: Row) => { const p = join(f.dir, r.source_path ?? ''); return existsSync(p) ? readFileSync(p, 'utf8') : null; };
   const ctx = (remote: boolean) => ({ engine, config: { engine: engine.kind }, logger: { info() {}, warn() {}, error() {} }, dryRun: false, remote, sourceId: f.id }) as unknown as OperationContext;
-  const revision = async (slug: string) => (await engine.readPageSnapshot(slug, { sourceId: f.id, includeDeleted: true }))!.revision;
+  const revision = async (slug: string) => (await engine.readPageSnapshot(slug, { sourceId: f.id, includeDeleted: true }))?.revision;
   const op = async (name: string, params: Record<string, unknown>, remote = false) =>
     operationsByName[name]!.handler(ctx(remote), { ...params, source_id: f.id, expected_revision: await revision(String(params.slug)) });
   /** What a person can add to a saved page: a fact, a tag, a dated entry. */
@@ -116,8 +118,9 @@ async function mailbox(engine: BrainEngine, mode: Mode, mail: Msg[], opts: { tie
     expect(facts).toEqual([{ slug }]);
     expect(await engine.getTags(slug, { sourceId: f.id })).toContain('keep-me');
     expect((await engine.getTimeline(slug, { sourceId: f.id })).map((e) => e.summary)).toContain('Planted the beds');
-    const text = fileText(page!);
-    for (const added of mode === 'managed' ? ['tulips', 'Planted the beds'] : ['tulips']) expect(text).toContain(added);
+    expect((await engine.readPageSnapshot(slug, { sourceId: f.id }))!.page.timeline).toContain('Planted the beds');
+    expect(fileText(page!)).toContain('tulips');
+    if (mode === 'managed') expect(fileText(page!)).toContain('Planted the beds');
   };
   const expectTextGone = async (page: Row, text: string) => {
     expect(page.compiled_truth).not.toContain(text);
@@ -127,7 +130,7 @@ async function mailbox(engine: BrainEngine, mode: Mode, mail: Msg[], opts: { tie
     const found = await engine.searchKeyword(text.split(' ')[0]!, { sourceId: f.id });
     expect(found.filter((h) => h.slug === page.slug)).toEqual([]);
   };
-  return { ...f, sync, rows, live, only, fileText, op, addToPage, expectAdditions, expectTextGone, configure };
+  return { ...f, ctx, sync, rows, live, only, fileText, op, addToPage, expectAdditions, expectTextGone, configure };
 }
 
 const loops = (engine: BrainEngine, id: string) => engine.executeRaw<{ dedup_key: string; status: string; page_slug: string | null }>(
@@ -195,7 +198,6 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     await box.addToPage(slug);
     if (visibility === 'private') {
       const page = (await engine.readPageSnapshot(slug, { sourceId: box.id }))!;
-      const { serializePageToMarkdown } = await import('../src/core/markdown.ts');
       await box.op('put_page', { slug, content: serializePageToMarkdown({ ...page.page, frontmatter: { ...page.page.frontmatter, visibility: 'private' } }, page.tags) });
       expect((await box.only()).visibility).toBe('private');
     }
@@ -236,6 +238,77 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     await box.expectAdditions(slug);
   }), 120_000);
 
+  const cut = (over: Partial<Msg> = {}) => m1({ to: GROUP, labels: ['INBOX', 'CATEGORY_PROMOTIONS'], ...over });
+  test('a conversation gbrain.io cut to fit leaves its page as it is, and private once a sender on it is listed', () => each(mode, async (engine) => {
+    const starred = cut({ labels: ['INBOX', 'CATEGORY_PROMOTIONS', 'STARRED'] });
+    const second = m2({ from: 'Bob Example <bob-example@example.invalid>', labels: ['INBOX', 'CATEGORY_PROMOTIONS'] });
+    const peer = m2({ tid: '17ffb000000000ff', id: '18ffb000000000ff', to: OWNER, ms: NOW - 2 * DAY, body: 'Hello.' });
+    const box = await mailbox(engine, mode, [starred, second, peer], { access: 'gbrainio' });
+    await box.sync();
+    const saved = await box.only();
+    const newest = cut({ id: '18ffb00000000003', ms: NOW - 3_600_000, body: 'Another offer.' });
+    await box.sync([cut({ omitted: true }), newest, peer]);
+    expect(await box.only()).toEqual(saved);
+    const list = join(box.dir, '..', `${box.id}-private.txt`);
+    writeFileSync(list, 'bob-example@example.invalid\n');
+    await box.configure({ g_private_senders_file: list });
+    await box.sync([cut({ omitted: true }), newest, peer]);
+    expect((await box.only()).visibility).toBe('private');
+    await box.expectTextGone(await box.only(), 'Foxgloves');
+  }), 120_000);
+
+  test('a page saved with a draft label is written again without the draft', () => each(mode, async (engine) => {
+    const box = await mailbox(engine, mode, [m1({ labels: ['INBOX', 'STARRED'] })], { tiers: true });
+    await box.sync();
+    const slug = (await box.only()).slug;
+    await disposePersistenceConsumer(engine);
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+    await engine.executeRaw(`UPDATE pages SET compiled_truth = compiled_truth || E'\\nForget-me-nots, unsent.', frontmatter = (frontmatter - 'message_ids') || '{"labels":["INBOX","DRAFT"]}'::jsonb WHERE source_id=$1 AND slug=$2`, [box.id, slug]);
+    const stored = (await engine.readPageSnapshot(slug, { sourceId: box.id }))!;
+    writeFileSync(join(box.dir, `${slug}.md`), serializePageToMarkdown(stored.page, stored.tags));
+    if (mode === 'managed') await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    await box.sync([m1()]);
+    const page = await box.only();
+    expect(page.slug).toBe(slug);
+    expect(page.compiled_truth).not.toContain('Forget-me-nots');
+    expect((await engine.getPage(slug, { sourceId: box.id }))!.frontmatter.labels).toEqual(['INBOX']);
+  }), 120_000);
+
+  test('without tiers, a rewritten noise page opts out of model reads', () => each(mode, async (engine) => {
+    const notice = m1({ from: 'noreply@example.invalid', to: OWNER });
+    const reply = m2({ from: OWNER, to: 'alice-example@example.invalid', labels: ['SENT'] });
+    const box = await mailbox(engine, mode, [notice, reply]);
+    await box.sync();
+    const slug = (await box.only()).slug;
+    await box.sync([notice, { ...reply, labels: ['SENT', 'TRASH'] }]);
+    const fm = (await engine.getPage(slug, { sourceId: box.id }))!.frontmatter;
+    expect({ ...fm }).toMatchObject({ ingest_tier: 'record', facts_backstop: false, extract_atoms: false });
+  }), 120_000);
+
+  test('a kept page drops only the loops its removed messages opened, and a waiting reply reminder ends', () => each(mode, async (engine) => {
+    const box = await mailbox(engine, mode, [m1({ labels: ['INBOX', 'STARRED'] })], { tiers: true });
+    await box.sync();
+    const slug = (await box.only()).slug;
+    await engine.executeRaw('DELETE FROM open_loops WHERE source_id=$1', [box.id]);
+    const at = new Date(NOW - 6 * DAY).toISOString();
+    for (const [key, id, quote] of [['kept', M1, 'Marigolds go by the gate.'], ['removed', M2, 'Foxgloves go by the wall.']] as const) {
+      await upsertOpenLoop(engine, { sourceId: box.id, dedupKey: `${T}:${key}`, loopType: 'unanswered_outbound', counterpartyEmail: 'alice-example@example.invalid', summary: key,
+        evidence: [{ message_id: id, quote }], threadId: T, pageSlug: slug, detector: 'deterministic_thread', lastActivityAt: at, openedAt: at });
+      await upsertOpenLoop(engine, { sourceId: box.id, dedupKey: `${T}:llm-${key}`, loopType: 'commitment_owed_to_me', counterpartyEmail: 'alice-example@example.invalid', summary: key,
+        evidence: [{ page_slug: slug, quote }], threadId: T, pageSlug: slug, detector: 'llm_extract', lastActivityAt: at, openedAt: at });
+    }
+    if (mode === 'unmanaged') {
+      const state = readGoogleState(box.dir);
+      state.loop_grace_holds = { [T]: { due_ms: 1, slug, rev: M1, spec: { loopType: 'unanswered_inbound', summary: 'Reply owed', counterpartyEmail: 'alice-example@example.invalid', evidence: [{ message_id: M1, quote: '' }], lastActivityMs: NOW, openedMs: NOW } } } as never;
+      writeGoogleState(box.dir, state);
+    }
+    const result = await box.sync([m1()]);
+    expect(result.deleted).toBe(0);
+    expect(Object.fromEntries((await loops(engine, box.id)).map((l) => [l.dedup_key, l.status]))).toEqual({
+      [`${T}:kept`]: 'open', [`${T}:llm-kept`]: 'open', [`${T}:llm-removed`]: 'dropped', [`${T}:removed`]: 'dropped' });
+    if (mode === 'unmanaged') expect(readGoogleState(box.dir).loop_grace_holds?.[T]).toBeUndefined();
+  }), 120_000);
+
   test('a page leaves when none of its messages is left', () => each(mode, async (engine) => {
     const box = await mailbox(engine, mode, [m1({ labels: ['INBOX', 'STARRED'] })], { tiers: true });
     await box.sync();
@@ -263,6 +336,34 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     const next = await box.only();
     expect(next.slug).toBe(slug);
     expect(next.compiled_truth).toContain('Lupins');
+    await box.expectAdditions(slug);
+  }), 120_000);
+
+  test('the first message is gone and the page has only a link someone added: the page keeps its slug and the link', () => each(mode, async (engine) => {
+    const box = await mailbox(engine, mode, [m1({ to: OWNER }), m2({ to: OWNER })]);
+    await box.sync();
+    const slug = (await box.only()).slug;
+    await box.op('put_page', { slug: 'projects/garden', content: '---\ntype: project\ntitle: Garden\n---\n\nThe garden.\n' });
+    await operationsByName.add_link!.handler(box.ctx(false), { from: slug, to: 'projects/garden', link_source: 'citation-graph', context: 'garden mail' });
+    const links = () => engine.executeRaw<{ slug: string }>("SELECT p.slug FROM links l JOIN pages p ON p.id=l.from_page_id WHERE p.source_id=$1 AND l.link_source='citation-graph'", [box.id]);
+    expect(await links()).toEqual([{ slug }]);
+    await box.sync([m2({ to: OWNER })]);
+    expect((await box.only()).slug).toBe(slug);
+    expect(await links()).toEqual([{ slug }]);
+  }), 120_000);
+
+  if (mode === 'managed') test('two saved pages of a thread that writes no page now become the one with additions', () => each(mode, async (engine) => {
+    const box = await mailbox(engine, mode, [m1({ labels: ['INBOX', 'STARRED'] }), m2({ labels: ['INBOX', 'STARRED'] })], { tiers: true });
+    await box.sync();
+    const slug = (await box.only()).slug;
+    await box.addToPage(slug);
+    await box.op('delete_page', { slug });
+    await box.sync([m2({ labels: ['INBOX', 'STARRED'] })]);
+    await box.op('restore_page', { slug });
+    expect(await box.live()).toHaveLength(2);
+    await box.sync([m2()]);
+    expect((await box.only()).slug).toBe(slug);
+    await box.expectTextGone(await box.only(), 'Marigolds');
     await box.expectAdditions(slug);
   }), 120_000);
 

@@ -73,9 +73,9 @@ import {
 } from './types.ts';
 import { LOOPS_EXTRACT_WINDOW_DAYS, loopExtractionEligibility } from './loops-extract.ts';
 import { dropExcludedThreadLoops, repointThreadLoopPageSlugs, settleMuteRecheck } from '../loops/loops-store.ts';
-import { hasVisibleMessage, holdsRemovedMessage, pagesWithAdditions, querySourceEmailPages, savedTier, type SourceEmailPage } from './gmail-saved-pages.ts';
+import { hasVisibleMessage, pagesWithAdditions, querySourceEmailPages, savedPagesRewriteTier, withStoredTimeline, type SourceEmailPage } from './gmail-saved-pages.ts';
 import { slugifyPath } from '../sync.ts';
-import { clearMuteRecheckCacheEntry, hasMuteRecheckThread, markExcludedLlmCacheEntry } from './loop-detect.ts';
+import { clearMuteRecheckCacheEntry, dropRemovedMessageLoops, hasMuteRecheckThread, markExcludedLlmCacheEntry } from './loop-detect.ts';
 import { recordGraceVerdict, recordWithheldVerdict, runLoopsCatchup, seedGraceBackfill, seedLoopRechecks, settleDueGraceHolds, type LoopsEnqueueReport } from './loop-catchup.ts';
 
 export type { GoogleSourceConfig } from './types.ts';
@@ -239,10 +239,13 @@ async function processThread(
   const thread = redactThreadBodies(fetched, deps.redactCredentials);
   seen.thread = thread;
   summary.threadsSeen++;
-  /** The thread has no page to write: its saved pages leave only when none of its messages is visible, and otherwise stay with their loops. */
+  /** The thread has no page to write: its saved pages leave only when none of its messages is visible, and otherwise stay with the loops their visible messages support. */
   const settleUnrendered = async (saved?: SourceEmailPage[]): Promise<void> => {
     const stalePages = saved ?? await querySourceEmailPages(deps, thread.threadId);
     if (stalePages.length > 0 && hasVisibleMessage(thread)) {
+      deps.processedThreads.add(thread.threadId);
+      delete deps.loopState?.loop_grace_holds?.[thread.threadId];
+      await dropRemovedMessageLoops(deps.engine, deps.sourceId, thread);
       if (await hasMuteRecheckThread(deps.engine, deps.sourceId, thread.threadId)) {
         await settleMuteRecheck(deps.engine, deps.sourceId, thread.threadId);
         clearMuteRecheckCacheEntry(deps.engine, deps.sourceId, thread.threadId);
@@ -293,26 +296,24 @@ async function processThread(
     seen.tier = tier;
   }
   const priorPages = existingPages ?? await querySourceEmailPages(deps, thread.threadId);
-  // Pure noise and tier none write no new page and skip detection: nothing opens and nothing closes. A saved page that
-  // holds a removed message is written again from the messages that remain, as a record page no model reads, and one
-  // whose thread is on the private list now is written again as private.
+  // Pure noise and tier none write no new page and skip detection: nothing opens and nothing closes. A saved page is
+  // written again only when it must change (`savedPagesRewriteTier`).
   if (!rendered || tier === 'none') {
-    const listedPrivate = Boolean(deps.privateSenders && isPrivateThread(thread, deps.privateSenders));
-    rendered = priorPages.some((p) => holdsRemovedMessage(p, thread) || (listedPrivate && savedTier(p) !== 'private'))
-      ? renderThreadPage(thread, ownerStamp ?? undefined, { keepNoise: true }) : null;
-    if (!rendered) {
+    const rewriteTier = savedPagesRewriteTier(priorPages, thread, deps.privateSenders ?? null);
+    rendered = rewriteTier ? renderThreadPage(thread, ownerStamp ?? undefined, { keepNoise: true }) : null;
+    if (!rendered || !rewriteTier) {
       await settleUnrendered(priorPages);
       return thread;
     }
-    tier = listedPrivate ? 'private' : 'record';
+    tier = rewriteTier;
   }
-  let markdown = tiered ? applyTierFrontmatter(rendered.markdown, tier) : rendered.markdown;
+  let markdown = tiered || tier !== 'full' ? applyTierFrontmatter(rendered.markdown, tier) : rendered.markdown;
   if (priorPages.some((p) => isPrivatePage(p))) markdown = withPrivateVisibility(markdown);
   const renderedSlug = slugifyPath(rendered.relPath);
   const withAdditions = priorPages.some((p) => p.slug !== renderedSlug) ? await pagesWithAdditions(deps, priorPages) : new Set<string>();
   // A page that carries more than the render keeps its slug, so what was added to it stays with it.
   const target = withAdditions.has(renderedSlug) ? undefined : priorPages.find((p) => withAdditions.has(p.slug));
-  const writePage = (relPath: string, out: { pendingWriteId?: string }) => importRendered(deps, relPath, markdown, activePack, summary, countedSlugs,
+  const writePage = async (relPath: string, out: { pendingWriteId?: string }) => importRendered(deps, relPath, await withStoredTimeline(deps, relPath, markdown), activePack, summary, countedSlugs,
     { thread_id: thread.threadId, message_ids: thread.messages.map((m) => m.id) }, undefined, out);
   const pathOf = (page: SourceEmailPage) => page.source_path ?? `${page.slug}.md`;
   const importOut: { pendingWriteId?: string } = {};

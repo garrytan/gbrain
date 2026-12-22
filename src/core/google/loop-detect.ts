@@ -337,6 +337,19 @@ export function markExcludedLlmCacheEntry(engine: BrainEngine, sourceId: string,
   suppressionCache.get(engine)?.get(sourceId)?.set.excludedLlmThreads?.add(threadId);
 }
 
+/** Drops the thread's open automatic loops whose evidence is in a message it no longer shows, for a thread that keeps its page but gets no new verdict. */
+export async function dropRemovedMessageLoops(engine: BrainEngine, sourceId: string, thread: GmailThreadData): Promise<void> {
+  const visible = thread.messages.filter((m) => !isExcludedGmailMessage(m.labelIds));
+  if (visible.length === 0 || visible.some((m) => m.omitted)) return;
+  await dropOrphanedEvidenceThreadLoops(engine, sourceId, thread.threadId, visible.map((m) => m.id), []);
+  if (visible.some((m) => m.bodyTruncated)) return;
+  const newestMs = Math.max(...visible.map((m) => m.internalDateMs));
+  if (newestMs <= 0) return;
+  const { dropped } = await reconcileStaleLlmThreadLoops(engine, sourceId, thread.threadId, new Date(newestMs).toISOString(),
+    () => [...visible.flatMap((m) => [m.subject, m.bodyText]), renderThreadPage(thread, undefined, { keepNoise: true })?.markdown ?? '']);
+  if (dropped > 0) markExcludedLlmCacheEntry(engine, sourceId, thread.threadId);
+}
+
 /**
  * Apply the verdict: close thread loops that no longer hold, upsert the ones
  * that do (dedup key 'thread:<threadId>:<loop_type>' — reopen on conflict).
