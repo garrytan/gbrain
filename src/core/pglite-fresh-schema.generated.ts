@@ -1,5 +1,5 @@
 // Generated from full legacy PGLite replays. Regenerate with bun run build:pglite-fresh-schema.
-export const PGLITE_FRESH_SCHEMA_VERSION = 359;
+export const PGLITE_FRESH_SCHEMA_VERSION = 360;
 export const PGLITE_FRESH_SCHEMA_TEMPLATE = `SET LOCAL check_function_bodies = off;
 
 CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
@@ -5517,7 +5517,7 @@ INSERT INTO public.config (key, value) VALUES ('engine', 'pglite');
 
 INSERT INTO public.config (key, value) VALUES ('trust.backfill_completed_at', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'));
 
-INSERT INTO public.config (key, value) VALUES ('version', '359');
+INSERT INTO public.config (key, value) VALUES ('version', '360');
 
 INSERT INTO public.config (key, value) VALUES ('write_gate.scan_baseline', jsonb_set('{"until":{"facts":0,"pages":0,"takes":0,"timeline_entries":0}}'::jsonb, '{detector_version}', to_jsonb(__WRITE_GATE_DETECTOR_VERSION__))::text);
 
@@ -6763,6 +6763,8 @@ CREATE INDEX idx_eval_capture_failures_ts ON public.eval_capture_failures USING 
 
 CREATE INDEX idx_extract_rollup_7d_day ON public.extract_rollup_7d USING btree (day);
 
+CREATE INDEX idx_fact_withdrawals_hash ON public.fact_withdrawals USING btree (source_id, visibility, fact_hash);
+
 CREATE INDEX idx_facts_belief_stream ON public.facts USING btree (source_id, source_markdown_slug) WHERE (expired_at IS NULL);
 
 CREATE INDEX idx_facts_context_head ON public.facts USING btree (source_id, md5(split_part(context, ' — '::text, 1))) WHERE (source_markdown_slug IS NULL);
@@ -7806,6 +7808,8 @@ CREATE CONSTRAINT TRIGGER trust_generation_update AFTER UPDATE ON write_gate_rec
 CREATE STATISTICS public.pages_text_projection_current_stats ON (text_projection_revision = knowledge_revision) FROM pages;
 
 ANALYZE public.content_chunks;
+
+ANALYZE public.fact_withdrawals;
 
 ANALYZE public.facts;
 

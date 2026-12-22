@@ -162,6 +162,16 @@ export const FACT_WITHDRAWAL_SCHEMA_STATEMENTS = [
     FOR EACH ROW EXECUTE FUNCTION gbrain_preserve_fact_withdrawal()`,
 ] as const;
 
+/**
+ * #13172: the lookup by fingerprint alone. The primary key puts `subject` before `fact_hash`, and the read policy accepts
+ * more than one subject, so without this index every fact checked scans all the source's withdrawals of its visibility.
+ */
+export const FACT_WITHDRAWALS_HASH_INDEX = {
+  name: 'idx_fact_withdrawals_hash',
+  table: 'fact_withdrawals',
+  sql: 'CREATE INDEX IF NOT EXISTS idx_fact_withdrawals_hash ON fact_withdrawals (source_id, visibility, fact_hash)',
+} as const;
+
 export const FACT_WITHDRAWAL_SCHEMA_SQL = FACT_WITHDRAWAL_SCHEMA_STATEMENTS.join(';\n') + ';\n';
 
 /** Only explicit existing withdrawal markers are safe to infer on upgrade. */
