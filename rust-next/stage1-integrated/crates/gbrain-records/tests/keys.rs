@@ -632,6 +632,15 @@ fn losing_one_copy_of_the_keys_loses_nothing() {
                 && bytes(&copies[0])[80..] == bytes(&copies[1])[80..]
         );
     }
+    // The same path that named it, through a link or not, takes it out again.
+    std::os::unix::fs::symlink(d.join("b"), d.join("link")).unwrap();
+    e.store.forget_key_copy(&d.join("link/keys.bin")).unwrap();
+    assert!(
+        e.store.copies().len() == 1
+            && why(e.store.forget_key_copy(&copies[1])).contains("not a known copy")
+    );
+    e.store.add_key_copy(&d.join("link/keys.bin")).unwrap();
+    e.store.update_copies().unwrap();
     drop(e);
     std::fs::remove_file(live.join("keys.bin")).unwrap();
     put_keys_back(&live, &copies[0]).unwrap();

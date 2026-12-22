@@ -702,14 +702,52 @@ impl<'a> Writer<'a, '_> {
                 _ => serde_json::Map::new(),
             };
             map.insert("visibility".into(), "private".into());
+            // Whoever read it had to be on both lists, so only names on both stay.
             if let Some(r) = &inherit.readers {
-                map.entry("readable_by")
-                    .or_insert_with(|| serde_json::json!(r));
+                let own = map.get("readable_by").map(access::readers);
+                map.insert(
+                    "readable_by".into(),
+                    match own {
+                        Some(own) => own.into_iter().filter(|n| r.contains(n)).collect(),
+                        None => serde_json::json!(r),
+                    },
+                );
             }
             new.frontmatter = map.into();
             self.put_page(m, Some(&old), &new)?;
         }
         Ok(())
+    }
+
+    /// The live page of that name, if any. What a page was made from still counts when it has been deleted or renamed, also if another page has its
+    /// name now, so saving the page again doesn't open it.
+    fn link_targets(
+        &self,
+        source: &str,
+        slug: &str,
+        link: &Link,
+        made_from: &[u64],
+    ) -> Result<Vec<u64>> {
+        let mut to: Vec<u64> = self.r.page_at(source, slug)?.into_iter().collect();
+        if link.is_input() {
+            let gone: Vec<u64> = self
+                .r
+                .called(&self.r.store.hash(&[source, slug]))?
+                .into_iter()
+                .filter(|(p, how)| {
+                    matches!(how, Called::Deleted | Called::Before) && !to.contains(p)
+                })
+                .map(|c| c.0)
+                .collect();
+            to.extend(gone.iter().filter(|p| made_from.contains(p)));
+            if to.is_empty() {
+                to.extend(gone.into_iter().max());
+            }
+            if to.is_empty() {
+                return refuse(format!("input_missing: {slug}"));
+            }
+        }
+        Ok(to)
     }
 
     pub fn applied(&self) -> Result<u64> {
@@ -775,6 +813,11 @@ impl<'a> Writer<'a, '_> {
                 if !new.frontmatter.is_object() && !new.frontmatter.is_null() {
                     return refuse("frontmatter_not_a_map");
                 }
+                let made_from = found.map_or(Ok(Vec::new()), |id| self.r.inputs(id))?;
+                let to = links
+                    .iter()
+                    .map(|(slug, link)| self.link_targets(&new.source, slug, link, &made_from))
+                    .collect::<Result<Vec<_>>>()?;
                 let page = match found {
                     Some(id) => id,
                     None => self.new_owner()?,
@@ -822,10 +865,11 @@ impl<'a> Writer<'a, '_> {
                     self.drop_row::<Chunk>(page, *id)?;
                 }
                 let mut had = self.r.children::<Link>(page)?;
-                for (slug, link) in links {
-                    let Some(to) = self.r.page_at(&new.source, slug)? else {
-                        continue;
-                    };
+                for (to, link) in to
+                    .into_iter()
+                    .zip(links)
+                    .flat_map(|(to, (_, link))| to.into_iter().map(move |to| (to, link)))
+                {
                     let link = Link { to, ..link.clone() };
                     if let Some(i) = had.iter().position(|(_, h)| *h == link) {
                         had.swap_remove(i);

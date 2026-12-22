@@ -404,6 +404,24 @@ fn a_page_made_from_a_private_page_stays_closed_when_that_page_is_renamed() {
         who_reads(&dir("renamed-open"), &changes, "summary"),
         ["alice", "bob", "nobody"]
     );
+    // A snapshot from before it was opened still finds the origin by its old name.
+    let e = open(&dir("renamed-snapshot"));
+    let last = changes.pop().unwrap();
+    for c in [member("bob")].iter().chain(&changes) {
+        e.commit(c, None).unwrap();
+    }
+    let (old, bob) = (e.store.snapshot().unwrap(), Caller::member("bob"));
+    let summary = old.unchecked().page_at("s", "summary").unwrap().unwrap();
+    e.commit(&last, None).unwrap();
+    assert!(
+        e.store
+            .snapshot()
+            .unwrap()
+            .read_page(&bob, summary)
+            .unwrap()
+            .is_some()
+            && old.read_page(&bob, summary).unwrap().is_none()
+    );
 }
 #[test]
 fn a_folder_kept_for_one_member_closes_the_open_pages_in_it() {
@@ -585,4 +603,129 @@ fn purging_a_page_opens_nothing_that_was_made_from_it() {
             }
         }
     }
+}
+
+/// A page with a wider list than the page it was made from is read by nobody new once that page is purged, even by callers who may read private pages.
+#[test]
+fn purging_a_page_adds_no_reader_to_what_was_made_from_it() {
+    let open_to_all = Change::PutSettings(Settings {
+        private_pages_open: true,
+        ..Settings::default()
+    });
+    for (i, (origin, own, left)) in [
+        (&["alice"][..], &["alice", "bob"][..], &["alice"][..]),
+        (&["alice"], &["bob"], &[]),
+        (&["alice", "bob"], &["bob"], &["bob"]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut changes = vec![
+            open_to_all.clone(),
+            page(
+                "m",
+                "note",
+                serde_json::json!({ "readable_by": origin }),
+                &[],
+            ),
+            page(
+                "summary",
+                "note",
+                serde_json::json!({ "derived_from": "m", "readable_by": own }),
+                &[],
+            ),
+        ];
+        assert!(
+            who_reads(&dir(&format!("wider-{i}")), &changes, "summary").is_empty(),
+            "control: without the lineage option nobody reads it"
+        );
+        changes.push(Change::PurgePage { page: 1 });
+        assert_eq!(
+            who_reads(&dir(&format!("wider-{i}-purged")), &changes, "summary"),
+            left,
+            "case {i}"
+        );
+    }
+}
+
+/// Saving a synthesized page again, unchanged, while what it was made from is deleted, renamed or replaced under the same name.
+#[test]
+fn saving_a_page_again_forgets_nothing_it_was_made_from() {
+    let concept = || {
+        page(
+            "concept",
+            "concept",
+            serde_json::json!({ "visibility": "world", "synthesized_by": "cycle" }),
+            &["m"],
+        )
+    };
+    let gone = || Change::DeletePage {
+        source: "s".into(),
+        slug: "m".into(),
+        at: String::new(),
+    };
+    let made = || {
+        vec![
+            page(
+                "m",
+                "note",
+                serde_json::json!({ "readable_by": ["alice"] }),
+                &[],
+            ),
+            concept(),
+        ]
+    };
+    let cases = [
+        vec![gone()],
+        vec![
+            gone(),
+            page(
+                "m",
+                "note",
+                serde_json::json!({ "visibility": "world" }),
+                &[],
+            ),
+        ],
+        vec![Change::Rename {
+            source: "s".into(),
+            from: "m".into(),
+            to: "moved".into(),
+        }],
+    ];
+    for (i, case) in cases.into_iter().enumerate() {
+        let changes: Vec<_> = made().into_iter().chain(case).chain([concept()]).collect();
+        assert!(
+            who_reads(&dir(&format!("again-{i}")), &changes, "concept").is_empty(),
+            "case {i}"
+        );
+    }
+    // The control: made from an open page, everybody reads it.
+    assert_eq!(
+        who_reads(
+            &dir("again-open"),
+            &[
+                page(
+                    "m",
+                    "note",
+                    serde_json::json!({ "visibility": "world" }),
+                    &[]
+                ),
+                concept(),
+                gone(),
+                concept()
+            ],
+            "concept"
+        ),
+        ["alice", "bob", "nobody"]
+    );
+    let d = dir("again-purged");
+    let e = open(&d);
+    for c in made() {
+        e.commit(&c, None).unwrap();
+    }
+    e.commit(&Change::PurgePage { page: 1 }, None).unwrap();
+    assert!(
+        format!("{:?}", e.commit(&concept(), None)).contains("input_missing"),
+        "what can't be found is said, not dropped"
+    );
 }

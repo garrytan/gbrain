@@ -170,9 +170,26 @@ impl Store {
     /// Stops updating a copy. The file stays where it is, with the keys it holds.
     pub fn forget_key_copy(&self, path: &Path) -> Result<()> {
         let _one = self.copying.lock().unwrap();
+        // Known by its real path. Its folder may be gone.
+        let real = parent(path)
+            .ok()
+            .and_then(|f| std::fs::canonicalize(f).ok())
+            .zip(path.file_name())
+            .map(|(f, n)| f.join(n));
+        let Some(known) = self
+            .copies()
+            .into_iter()
+            .map(|c| c.path)
+            .find(|p| p == path || Some(p) == real.as_ref())
+        else {
+            return refuse(format!(
+                "{} is not a known copy of the keys",
+                path.display()
+            ));
+        };
         self.write(Durability::Immediate, |w| {
-            w.drop_key_copy(&text(path))?;
-            self.copies.lock().unwrap().0.retain(|c| c.path != path);
+            w.drop_key_copy(&text(&known))?;
+            self.copies.lock().unwrap().0.retain(|c| c.path != known);
             Ok(())
         })
     }
