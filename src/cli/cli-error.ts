@@ -199,10 +199,10 @@ export function writeFatalCliError(e: unknown, opts: { argv?: readonly string[];
   return writeCliError(e, command, { argv });
 }
 
-/** A page purge that is not finished, or that kept the page, is no success on any CLI path: its answer is on stdout and its exit code is set here. */
+/** A page purge answers with an exit code of its own, also when it kept the page: its answer is on stdout and the code is set here. */
 export function markUnfinishedPurge(result: unknown): boolean {
-  const { status, exit_code, purge_held } = (result ?? {}) as { status?: unknown; exit_code?: unknown; purge_held?: unknown };
-  if (status !== 'purge_unfinished' && !purge_held) return false;
+  const { page_deleted, exit_code, purge_held } = (result ?? {}) as { page_deleted?: unknown; exit_code?: unknown; purge_held?: unknown };
+  if (page_deleted !== true && !purge_held) return false;
   setCliExitVerdict(typeof exit_code === 'number' ? exit_code : PURGE_UNPROVEN_EXIT_CODE);
   return true;
 }

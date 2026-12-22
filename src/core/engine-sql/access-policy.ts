@@ -48,7 +48,9 @@ export const REVISION_SQL = 'SELECT * FROM access_policy_revisions WHERE source_
 
 export const OPERATION_REVISION_SQL = 'SELECT * FROM access_policy_revisions WHERE operation_id = $1';
 
-export const COVERAGE_ROWS_SQL = 'SELECT prefix, reason, revision, detail FROM access_pending_coverage WHERE source_id = $1 ORDER BY reason COLLATE "C", prefix COLLATE "C"';
+/** Without the rows a restore made (closed-sources.ts): the rule commands neither list nor clear those. */
+export const COVERAGE_ROWS_SQL = `SELECT prefix, reason, revision, CASE WHEN detail -> 'purge_replay' IS NULL THEN detail ELSE detail - 'purge_replay' END AS detail FROM access_pending_coverage
+  WHERE source_id = $1 AND (detail -> 'purge_replay' IS NULL OR detail - 'purge_replay' <> '{}'::jsonb) ORDER BY reason COLLATE "C", prefix COLLATE "C"`;
 
 export const STATE_UNREADABLE_SQL = 'SELECT gbrain_access_state_unreadable() AS unreadable';
 
@@ -191,9 +193,14 @@ export const RESTAMP_ALL_SQL = `UPDATE pages SET folder_rule_ids = gbrain_access
 
 export const DELETE_PENDING_SQL = `DELETE FROM access_pending_coverage WHERE source_id = $1 AND reason = 'pending'`;
 
-export const DELETE_INVALID_SQL = `DELETE FROM access_pending_coverage WHERE source_id = $1 AND reason = 'invalid'`;
+/** A source a restore closed (closed-sources.ts) has a row whose detail is only its marks; one row can stand for both. */
+export const DELETE_INVALID_SQL = `WITH both_reasons AS (UPDATE access_pending_coverage SET detail = jsonb_build_object('purge_replay', detail -> 'purge_replay')
+    WHERE source_id = $1 AND reason = 'invalid' AND detail -> 'purge_replay' IS NOT NULL)
+  DELETE FROM access_pending_coverage WHERE source_id = $1 AND reason = 'invalid' AND detail -> 'purge_replay' IS NULL`;
 
-export const INSERT_INVALID_SQL = `INSERT INTO access_pending_coverage (source_id, prefix, reason, detail) VALUES ($1, $2, 'invalid', $3::text::jsonb)`;
+export const INSERT_INVALID_SQL = `WITH both_reasons AS (UPDATE access_pending_coverage SET detail = $3::text::jsonb || jsonb_build_object('purge_replay', detail -> 'purge_replay')
+    WHERE source_id = $1 AND prefix = $2 AND reason = 'invalid' AND detail -> 'purge_replay' IS NOT NULL RETURNING 1)
+  INSERT INTO access_pending_coverage (source_id, prefix, reason, detail) SELECT $1, $2, 'invalid', $3::text::jsonb WHERE NOT EXISTS (SELECT 1 FROM both_reasons)`;
 
 export async function applyAccessRuleChanges(exec: AccessPolicyExec, sourceId: string, changes: AccessRuleChanges): Promise<void> {
   for (const id of changes.remove) await exec.executeRaw(DELETE_RULE_SQL, [sourceId, id]);

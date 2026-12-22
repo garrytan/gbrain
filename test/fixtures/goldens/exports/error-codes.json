@@ -627,6 +627,7 @@
     "purge_lookup_timeout",
     "purge_mirror_unwritable",
     "purge_replay_incomplete",
+    "purge_replay_required",
     "purged_content",
     "push_credential_refused",
     "push_unconfirmed",

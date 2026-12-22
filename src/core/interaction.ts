@@ -94,6 +94,9 @@ export function isInteractive(probe: InteractiveProbe = {}): boolean {
   return false;
 }
 
+/** Whether the brain's owner can answer here: a prompt at a terminal, and none of the marks of an agent's process, which GBRAIN_INTERACTIVE does not lift. */
+export const isOwnerAtTerminal = (probe: InteractiveProbe = {}): boolean => isInteractive(probe) && ownerWriteAgentMarker(probe.env) === null;
+
 export interface HumanTerminalProbe {
   /** Whether the stream being written to is a TTY (pass stdout or stderr). Defaults to stdout. */
   streamIsTTY?: boolean;

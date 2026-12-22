@@ -98,6 +98,8 @@ export interface PersistenceIpcCapabilities {
   meta?: true;
   /** GST-4183: the owner runs its trusted local CLI's call under the `agent_marker` it names. */
   agent_marker?: true;
+  /** The owner purges no fact without the revision of its preview (facts/purge.ts). */
+  purge_revision?: true;
   /** G8: the reads beyond `operations` this owner answers (PERSISTENCE_IPC_READ_EXTENSIONS); an entry this build does not know is ignored. */
   read_extensions?: readonly PersistenceIpcOperation[];
   /** G8: the owner's read-behavior environment (cli-socket behaviorEnv: value hashes and credential names, never a value). */
@@ -296,6 +298,7 @@ export async function startPersistenceIpcServer(
               room: true,
               meta: true,
               agent_marker: true,
+              purge_revision: true,
               read_extensions: PERSISTENCE_IPC_READ_EXTENSIONS,
               read_env: readEnv,
             } satisfies PersistenceIpcCapabilities }));

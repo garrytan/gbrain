@@ -235,7 +235,7 @@ for (const kind of testBackends()) {
         const request_id = randomUUID();
         const status = (match?: string) => call(brain.engine, 'purge_fact', { status: true, request_id, ...(match ? { match } : {}) });
         interrupt();
-        const done = await call(brain.engine, 'purge_fact', { id, confirm: dry.confirm_token, request_id }).catch((error: { code?: string }) => { if (name === 'crash' && error.code === '08006') return null; throw error; });
+        const done = await call(brain.engine, 'purge_fact', { id, confirm: dry.confirm_token, expected_revision: dry.expected_revision, request_id }).catch((error: { code?: string }) => { if (name === 'crash' && error.code === '08006') return null; throw error; });
         if (done) {
           expect({ name, left: left(done), exit: done.effects.some((x: Outcome) => x.state !== 'committed') ? done.exit_code : 10 }).toEqual({ name, left: reason, exit: 10 });
           expect(done.message).toContain('GBrain could not check ');

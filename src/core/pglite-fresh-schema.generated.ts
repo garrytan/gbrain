@@ -1,5 +1,5 @@
 // Generated from full legacy PGLite replays. Regenerate with bun run build:pglite-fresh-schema.
-export const PGLITE_FRESH_SCHEMA_VERSION = 359;
+export const PGLITE_FRESH_SCHEMA_VERSION = 360;
 export const PGLITE_FRESH_SCHEMA_TEMPLATE = `SET LOCAL check_function_bodies = off;
 
 CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
@@ -89,6 +89,46 @@ CREATE OR REPLACE FUNCTION public.gbrain_access_folder_rules(p_source text, p_sl
 AS \$function\$
   SELECT array_agg(p_source || ':' || r.rule_id ORDER BY r.rule_id COLLATE "C")
     FROM access_rules r WHERE r.source_id = p_source AND starts_with(p_slug, r.prefix) AND (right(r.prefix, 1) = '/' OR p_slug = r.prefix)
+\$function\$;
+
+CREATE OR REPLACE FUNCTION public.gbrain_access_keep_closing_marks()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path TO 'pg_catalog', 'public', 'pg_temp'
+AS \$function\$
+DECLARE
+  marks JSONB;
+  added JSONB;
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.detail -> 'purge_replay' IS NULL THEN
+      UPDATE access_pending_coverage c SET detail = NEW.detail
+        WHERE c.source_id = NEW.source_id AND c.prefix = NEW.prefix AND c.reason = NEW.reason AND c.detail -> 'purge_replay' IS NOT NULL;
+      IF FOUND THEN RETURN NULL; END IF;
+    END IF;
+    RETURN NEW;
+  END IF;
+  marks := OLD.detail -> 'purge_replay';
+  IF marks IS NULL OR current_setting('gbrain.open_closed_source', true) = 'on'
+    OR (NOT EXISTS (SELECT 1 FROM access_policy_state s WHERE s.source_id = OLD.source_id) AND NOT gbrain_access_state_unreadable()) THEN
+    IF TG_OP <> 'DELETE' THEN RETURN NEW; END IF;
+    IF marks IS NOT NULL THEN DELETE FROM config WHERE key = 'purge_replay.closed.' || OLD.source_id; END IF;
+    RETURN OLD;
+  END IF;
+  added := CASE TG_OP WHEN 'UPDATE' THEN NEW.detail -> 'purge_replay' END;
+  IF added IS NULL OR NOT added @> marks THEN
+    RAISE WARNING 'Source % stays closed after a restore. Its owner opens it with a current version of gbrain: gbrain beliefs open', OLD.source_id;
+  END IF;
+  IF TG_OP = 'DELETE' THEN
+    UPDATE access_pending_coverage c SET detail = jsonb_build_object('purge_replay', marks)
+      WHERE c.source_id = OLD.source_id AND c.prefix = OLD.prefix AND c.reason = OLD.reason AND c.detail - 'purge_replay' <> '{}'::jsonb;
+    RETURN NULL;
+  END IF;
+  IF jsonb_typeof(marks) <> 'object' THEN marks := jsonb_build_object('unread', marks); END IF;
+  NEW.detail := CASE jsonb_typeof(NEW.detail) WHEN 'object' THEN NEW.detail ELSE '{}'::jsonb END
+    || jsonb_build_object('purge_replay', marks || CASE jsonb_typeof(added) WHEN 'object' THEN added ELSE '{}'::jsonb END);
+  RETURN NEW;
+END
 \$function\$;
 
 CREATE OR REPLACE FUNCTION public.gbrain_access_lineage_rules(p_source text, p_rules text[])
@@ -5517,7 +5557,7 @@ INSERT INTO public.config (key, value) VALUES ('engine', 'pglite');
 
 INSERT INTO public.config (key, value) VALUES ('trust.backfill_completed_at', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'));
 
-INSERT INTO public.config (key, value) VALUES ('version', '359');
+INSERT INTO public.config (key, value) VALUES ('version', '360');
 
 INSERT INTO public.config (key, value) VALUES ('write_gate.scan_baseline', jsonb_set('{"until":{"facts":0,"pages":0,"takes":0,"timeline_entries":0}}'::jsonb, '{detector_version}', to_jsonb(__WRITE_GATE_DETECTOR_VERSION__))::text);
 
@@ -7585,6 +7625,8 @@ CREATE VIEW public.page_links AS  SELECT id,
 CREATE TRIGGER access_members_mark_restricted AFTER INSERT ON public.access_members FOR EACH ROW EXECUTE FUNCTION gbrain_access_mark_restricted();
 
 CREATE TRIGGER access_members_refresh_serves AFTER INSERT OR DELETE OR UPDATE OF disabled_at, tombstoned_at ON public.access_members FOR EACH STATEMENT EXECUTE FUNCTION gbrain_access_refresh_serves_trigger();
+
+CREATE TRIGGER access_pending_coverage_keep_closing_marks BEFORE INSERT OR DELETE OR UPDATE ON public.access_pending_coverage FOR EACH ROW EXECUTE FUNCTION gbrain_access_keep_closing_marks();
 
 CREATE TRIGGER access_pending_coverage_mark_restricted AFTER INSERT ON public.access_pending_coverage FOR EACH ROW EXECUTE FUNCTION gbrain_access_mark_restricted();
 

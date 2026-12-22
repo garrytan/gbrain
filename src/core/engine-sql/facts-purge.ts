@@ -6,7 +6,7 @@
  */
 import { FACTS_FENCE_BEGIN } from '../facts-fence.ts';
 import { outcomeMarkerSql } from '../facts/audit-sources.ts';
-import { ownedMemorySubjectSql, unbackedEntitySql } from '../facts/withdrawal-schema.ts';
+import { ownedMemoryPageRowSql, ownedMemorySubjectSql, unbackedEntitySql } from '../facts/withdrawal-schema.ts';
 import { factOriginAllowedInSourceSql, factOriginAllowedOnTargetSql, onOwnedMemoryPageSql, readersSourcedFactSql } from '../access/member-facts.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { privateProvenanceFilterFragment, privateProvenanceFilterUnderPolicy, privatePagesFilterFragment, remoteProvenanceFloorSql, withoutCallerAccess } from '../search/private-visibility.ts';
@@ -707,9 +707,13 @@ export const anyClaimHasFingerprint = async (raw: EngineRawRead, claims: readonl
 export const listPurgedFactHashes = async (raw: EngineRawRead, request: string): Promise<string[]> =>
   (await raw<{ fact_hash: string }>('SELECT DISTINCT fact_hash FROM fact_purges WHERE request_id=$1::uuid', [request])).map(r => r.fact_hash);
 
-/** Which of `paths` a live page of the source records as its file. */
+/** Which of `paths` are a live page's file: the one it records, or without a record the one named after it. */
 export const listLivePagePaths = async (raw: EngineRawRead, sourceId: string, paths: readonly string[]): Promise<string[]> =>
-  (await raw<{ source_path: string }>('SELECT DISTINCT source_path FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND source_path=ANY($2::text[])', [sourceId, [...paths]])).map(r => r.source_path);
+  (await raw<{ path: string }>("SELECT DISTINCT COALESCE(source_path, slug || '.md') AS path FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND COALESCE(source_path, slug || '.md')=ANY($2::text[])", [sourceId, [...paths]])).map(r => r.path);
+
+/** Which of these storage paths belong to a file record. */
+export const listFilesInUse = async (raw: EngineRawRead, paths: readonly string[]): Promise<string[]> =>
+  (await raw<{ storage_path: string }>('SELECT storage_path FROM files WHERE storage_path=ANY($1::text[])', [[...paths]])).map(r => r.storage_path);
 
 /** purgeCompletion: the request's effects in kind order, each with whether any target is parked. */
 export async function listPurgeEffects(raw: EngineRawRead, requestId: string): Promise<Array<{ kind: string; state: string; error_code: string | null; parked: boolean }>> {
@@ -998,27 +1002,61 @@ export async function readPageIdBySlug(raw: EngineRawRead, sourceId: string, slu
 export const readPageName = async (raw: EngineRawRead, sourceId: string, pageId: number): Promise<string | null> =>
   (await raw<{ slug: string }>('SELECT slug FROM pages WHERE source_id = $1 AND id = $2::int', [sourceId, pageId]))[0]?.slug ?? null;
 
-/** The rows a purge recorded that a restored brain has, by id and fingerprint; `shared` when another fact there has the same entity, visibility and claim. */
-export async function readPurgedRowsHere(raw: EngineRawRead, sourceId: string, ids: readonly number[], factHash: string): Promise<Array<{ id: number; subject: string | null; visibility: string; shared: boolean }>> {
-  const { text, params } = renderFragment(sqlFragment`SELECT f.id, f.entity_slug AS subject, f.visibility, EXISTS (SELECT 1 FROM facts o WHERE o.source_id = f.source_id AND NOT o.id = ANY(${[...ids]}::bigint[])
-        AND o.entity_slug IS NOT DISTINCT FROM f.entity_slug AND o.visibility = f.visibility AND gbrain_fact_fingerprint(o.fact) = ${factHash}) AS shared
-      FROM facts f WHERE f.source_id = ${sourceId} AND f.id = ANY(${[...ids]}::bigint[]) AND gbrain_fact_fingerprint(f.fact) = ${factHash} AND NOT ${trustedSql(outcomeMarkerSql('f'))} ORDER BY f.id`);
-  return (await raw<{ id: number; subject: string | null; visibility: string; shared: boolean }>(text, params)).map(r => ({ ...r, id: Number(r.id) }));
+/** A fact of a restored brain that says what a purge removed. `named`: it is about one of `names`, by the rule a purge plans with. `older`: it was there before `purgedAt`; a later one is not what that purge removed. */
+export interface SameStatement { id: number; older: boolean; fact: string; slug: string | null; entity_slug: string | null; visibility: string; named: boolean }
+export async function listSameStatements(raw: EngineRawRead, sourceId: string, factHashes: readonly string[], names: readonly string[], purgedAt: string): Promise<SameStatement[]> {
+  const { text, params } = renderFragment(sqlFragment`SELECT f.id, f.fact, f.source_markdown_slug AS slug, f.entity_slug, f.visibility, f.created_at <= ${purgedAt}::timestamptz AS older,
+      ('*' = ANY(${[...names]}::text[]) OR COALESCE(f.entity_slug = ANY(${[...names]}::text[]), false)
+        OR (${trustedSql(unbackedEntitySql('f'))} AND EXISTS (SELECT 1 FROM unnest(${[...names]}::text[]) AS n WHERE NOT ${trustedSql(ownedMemorySubjectSql('n'))}))
+        OR COALESCE((${trustedSql(holdingSlugSql('f.source_markdown_slug'))} OR ${trustedSql(ownedMemoryPageRowSql('f'))}) AND f.source_markdown_slug = ANY(${[...names]}::text[]), false)) AS named
+    FROM facts f WHERE f.source_id = ${sourceId} AND gbrain_fact_fingerprint(f.fact) = ANY(${[...factHashes]}::text[]) AND NOT ${trustedSql(outcomeMarkerSql('f'))} ORDER BY f.id`);
+  return (await raw<SameStatement>(text, params)).map(r => ({ ...r, id: Number(r.id) }));
+}
+/** The takes that say what a purge removed, or that a restored copy of the purged fact (`factIds`) was made into. */
+export interface SameTake { id: number; older: boolean; claim: string; page_id: number; slug: string; row_num: number | null }
+export async function listSameTakes(raw: EngineRawRead, sourceId: string, factHashes: readonly string[], factIds: readonly number[], names: readonly string[], purgedAt: string): Promise<SameTake[]> {
+  const { text, params } = renderFragment(sqlFragment`SELECT k.id, k.claim, k.page_id, p.slug, k.row_num, k.created_at <= ${purgedAt}::timestamptz AS older FROM takes k JOIN pages p ON p.id = k.page_id
+    WHERE p.source_id = ${sourceId} AND (k.id IN (SELECT consolidated_into FROM facts WHERE id = ANY(${[...factIds]}::bigint[]))
+      OR (gbrain_fact_fingerprint(k.claim) = ANY(${[...factHashes]}::text[]) AND ('*' = ANY(${[...names]}::text[]) OR p.slug = ANY(${[...names]}::text[])))) ORDER BY k.id`);
+  return (await raw<SameTake>(text, params)).map(t => ({ ...t, id: Number(t.id), page_id: Number(t.page_id), row_num: t.row_num === null ? null : Number(t.row_num) }));
 }
 /** Whether this brain holds what the purge `request` recorded; null asks for any purge. */
 export const holdsPurge = async (raw: EngineRawRead, request: string | null): Promise<boolean> =>
   (await raw<{ present: boolean }>(`SELECT (EXISTS (SELECT 1 FROM fact_purges WHERE $1::uuid IS NULL OR request_id = $1::uuid)
     OR EXISTS (SELECT 1 FROM take_purges WHERE $1::uuid IS NULL OR request_id = $1::uuid) OR EXISTS (SELECT 1 FROM page_purges WHERE $1::uuid IS NULL OR request_id = $1::uuid)) AS present`, [request]))[0]?.present === true;
+/** Every purge this database records, by its own id and the user's. */
+export const listRecordedPurges = async (raw: EngineRawRead): Promise<Array<{ request: string; request_id?: string }>> =>
+  (await raw<{ request: string; request_id: string | null }>(`SELECT q.request::text AS request, r.request_id::text AS request_id FROM (SELECT request_id AS request FROM fact_purges
+    UNION SELECT request_id FROM take_purges UNION SELECT request_id FROM page_purges) q LEFT JOIN persistence_requests r ON r.id = q.request WHERE q.request IS NOT NULL ORDER BY 1`)).map(p => ({ request: p.request, ...(p.request_id ? { request_id: p.request_id } : {}) }));
+/** The recorded purges of this brain's sources that nothing in the database names, oldest first: no tombstone, no request and no replay. */
+export async function listUnknownPurges<T extends { request: string; request_id: string; source_id: string; source_incarnation: string }>(raw: EngineRawRead, purges: readonly T[]): Promise<T[]> {
+  if (!purges.length) return [];
+  const unknown = new Set((await raw<{ request: string }>(`SELECT q.request FROM unnest($1::text[], $2::text[], $3::text[], $4::text[]) AS q(request, request_id, source_id, incarnation)
+    JOIN sources s ON s.id = q.source_id AND s.incarnation::text = q.incarnation
+    WHERE NOT EXISTS (SELECT 1 FROM persistence_requests r WHERE r.id::text = q.request) AND NOT EXISTS (SELECT 1 FROM config c WHERE c.key = 'purge_replay.applied.' || q.request_id)
+      AND NOT EXISTS (SELECT 1 FROM fact_purges f WHERE f.request_id::text = q.request) AND NOT EXISTS (SELECT 1 FROM take_purges t WHERE t.request_id::text = q.request)
+      AND NOT EXISTS (SELECT 1 FROM page_purges p WHERE p.request_id::text = q.request)`,
+  [purges.map(p => p.request), purges.map(p => p.request_id), purges.map(p => p.source_id), purges.map(p => p.source_incarnation)])).map(r => r.request));
+  return purges.filter(p => unknown.has(p.request));
+}
+/** Where the purges of this database are: a table made anew by a restore has another number, and a cluster recovered to an earlier time another history (PostgreSQL calls it a timeline). */
+export async function readPurgeTablePlace(raw: EngineRawRead): Promise<{ table: string | null; history: string | null }> {
+  const [at] = await raw<{ table: string | null }>("SELECT to_regclass('fact_purges')::oid::text AS table");
+  // silent-read-ok: a managed server may keep its write-ahead log from this role; the other marks still tell
+  const [log] = await raw<{ history: string | null }>('SELECT CASE WHEN pg_is_in_recovery() THEN NULL ELSE left(pg_walfile_name(pg_current_wal_lsn()), 8) END AS history').catch(() => []);
+  return { table: at?.table ?? null, history: log?.history ?? null };
+}
+/** Which of the facts and takes a restore withheld are still there, also when a rebuild or repair made one active again, and where a take is now. */
+export async function readWithheldLeft(raw: EngineRawRead, sourceId: string, facts: readonly number[], takes: ReadonlyArray<{ id: number }>): Promise<{ facts: number[]; takes: Array<{ id: number; slug: string; row: number | null }> }> {
+  const here = facts.length ? (await raw<{ id: number }>('SELECT id FROM facts WHERE source_id = $1 AND id = ANY($2::bigint[]) ORDER BY id', [sourceId, [...facts]])).map(r => Number(r.id)) : [];
+  const rows = takes.length ? await raw<{ id: number; slug: string; row: number | null }>('SELECT k.id, p.slug, k.row_num AS row FROM takes k JOIN pages p ON p.id = k.page_id WHERE p.source_id = $1 AND k.id = ANY($2::bigint[]) ORDER BY k.id', [sourceId, takes.map(t => t.id)]) : [];
+  return { facts: here, takes: rows.map(r => ({ id: Number(r.id), slug: r.slug, row: r.row === null ? null : Number(r.row) })) };
+}
 export const readTakenFactIds = async (raw: EngineRawRead, ids: readonly number[]): Promise<number[]> =>
   (await raw<{ id: number }>('SELECT id FROM facts WHERE id = ANY($1::bigint[])', [[...ids]])).map(r => Number(r.id));
 
 /** Names the one source this transaction writes to. */
 export const declareWriteSource = (raw: EngineRawRead, sourceId: string) => raw("SELECT set_config('gbrain.write_sources', $1, true)", [JSON.stringify([sourceId])]);
-export async function readLastPageVersionId(raw: EngineRawRead): Promise<string> {
-  return (await raw<{ id: string }>('SELECT COALESCE(max(id), 0)::text AS id FROM page_versions'))[0]!.id;
-}
-export const deletePageVersionsAfter = (raw: EngineRawRead, sourceId: string, slugs: readonly string[], after: string) =>
-  raw('DELETE FROM page_versions v USING pages p WHERE p.id = v.page_id AND p.source_id = $1 AND p.slug = ANY($2::text[]) AND v.id > $3::text::bigint', [sourceId, [...slugs], after]);
 export async function readLivePageStorage(raw: EngineRawRead, sourceId: string, slugs: readonly string[]): Promise<Array<{ id: number; slug: string; segmented: boolean; chunked: boolean }>> {
   return (await raw<{ id: number; slug: string; segmented: boolean; chunked: boolean }>("SELECT id, slug, body_storage = 'segmented' AS segmented, page_kind IN ('markdown', 'code') AS chunked FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL",
     [sourceId, [...slugs]])).map(p => ({ ...p, id: Number(p.id) }));
@@ -1061,27 +1099,27 @@ export async function deletePurgedMirroredTimelineEntries(
   sourceId: string,
   factIds: readonly number[],
   opts?: { sweepTrustProposals?: boolean; sweepGateReceipts?: boolean },
-): Promise<{ timelineIds: number[]; pageIds: number[]; trustProposals: number; gateReceipts: number }> {
+): Promise<{ timelineIds: number[]; pageIds: number[]; trustProposals: string[]; gateReceipts: string[] }> {
   const details = mirroredFactTimelineDetails(factIds);
-  if (!details.length) return { timelineIds: [], pageIds: [], trustProposals: 0, gateReceipts: 0 };
+  if (!details.length) return { timelineIds: [], pageIds: [], trustProposals: [], gateReceipts: [] };
   const { text, params } = renderFragment(sqlFragment`DELETE FROM timeline_entries t USING pages p
      WHERE t.page_id = p.id AND p.source_id = ${sourceId} AND strpos(t.detail, 'fact_id=') > 0 AND ${trustedSql(mirrorDetailSql('t.detail'))} = ANY(${details}::text[])
      RETURNING t.id, t.page_id`);
   const deleted = await raw<{ id: number | string | bigint; page_id: number | string | bigint }>(text, params);
   const timelineIds = deleted.map(r => Number(r.id));
   const pageIds = [...new Set(deleted.map(r => Number(r.page_id)))];
-  if (!timelineIds.length) return { timelineIds, pageIds, trustProposals: 0, gateReceipts: 0 };
-  const trustProposals = opts?.sweepTrustProposals === false ? 0 : (await raw(
+  if (!timelineIds.length) return { timelineIds, pageIds, trustProposals: [], gateReceipts: [] };
+  const trustProposals = opts?.sweepTrustProposals === false ? [] : (await raw<{ id: string }>(
     `DELETE FROM trust_proposals WHERE source_id = $1
      AND ((target_table = 'timeline_entries' AND target_id = ANY($2::bigint[]))
        OR (related_table = 'timeline_entries' AND related_id = ANY($2::bigint[])))
-     RETURNING 1`,
+     RETURNING id::text AS id`,
     [sourceId, timelineIds],
-  )).length;
-  const gateReceipts = opts?.sweepGateReceipts === false ? 0 : (await raw(
-    `DELETE FROM write_gate_receipts WHERE target_table = 'timeline_entries' AND target_id = ANY($1::text[]) RETURNING 1`,
+  )).map(r => r.id);
+  const gateReceipts = opts?.sweepGateReceipts === false ? [] : (await raw<{ id: string }>(
+    `DELETE FROM write_gate_receipts WHERE target_table = 'timeline_entries' AND target_id = ANY($1::text[]) RETURNING id::text AS id`,
     [timelineIds.map(String)],
-  )).length;
+  )).map(r => r.id);
   return { timelineIds, pageIds, trustProposals, gateReceipts };
 }
 

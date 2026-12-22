@@ -27,6 +27,12 @@ type Outcome = Record<string, any>;
 const settled = (text: string, brain: FileBrain) => text.replaceAll(brain.home, '<home>').replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, '<uuid>')
   .replace(/\b[0-9a-f]{40,64}\b/g, '<hash>').replace(/(expected[-_]revision"?:? "?)[0-9a-f]{16}/g, '$1<revision>').replaceAll('"state": "running"', '"state": "queued"').replaceAll(' is running or still recovering', ' is queued or still recovering').replace(/\d{4}-\d{2}-\d{2}T[\d:.]+Z/g, '<time>');
 
+/** The page's revision, read as a user reads it. */
+function revisionOf(brain: FileBrain, name: string): string {
+  const { stdout } = spawnSync(process.execPath, ['--no-env-file', resolve('src/cli.ts'), 'get', `people/${name}`, '--include-deleted', '--source', 'notes', '--json'], { cwd: brain.home, env: brain.env, encoding: 'utf8', timeout: 120_000 });
+  return String((JSON.parse(stdout) as Outcome).revision);
+}
+
 async function runPurges(kind: TestBackend, server: boolean): Promise<Array<Record<string, unknown>>> {
   const brain = await fileBrain(kind), seen: Array<Record<string, unknown>> = [];
   const serve = server ? await startServeHttp({ cwd: brain.home, env: brain.env }) : null;
@@ -69,9 +75,9 @@ async function runPurges(kind: TestBackend, server: boolean): Promise<Array<Reco
     // The user commits the page folder, as GBrain does only where Git durability is on.
     commit('purges done');
     await run('its status after a commit', status(third[5]!, ['--json']));
-    const purge = (name: string) => ['delete', `people/${name}`, '--purge', '--force', '--request-id', randomUUID(), '--source', 'notes', '--json'];
+    const purge = async (name: string) => ['delete', `people/${name}`, '--purge', '--request-id', randomUUID(), '--expected-revision', revisionOf(brain, name), '--source', 'notes', '--json'];
     const left = (name: string) => seen.push({ step: `files of ${name}`, left: existsSync(join(brain.root, 'people', `${name}.md`)), committed: committed(name) !== '' });
-    const bob = purge('bob-example');
+    const bob = await purge('bob-example');
     const { answer } = await run('page purge', bob);
     left('bob-example');
     await run('the same page purge again', bob);
@@ -86,11 +92,11 @@ async function runPurges(kind: TestBackend, server: boolean): Promise<Array<Reco
     expect(spawnSync('sh', ['-c', printed], { env: { ...process.env, HOME: brain.home } }).status).toBe(0);
     expect(git('show', '--name-status', '--format=', 'HEAD').trim()).toBe('D\tpeople/bob-example.md');
     expect(changes()).toEqual(before);
-    await run('page status after the printed commit', status(bob[5]!, ['--json']));
+    await run('page status after the printed commit', status(bob[4]!, ['--json']));
     left('bob-example');
     // Deleted for 72 hours first, then for good.
     await run('plain delete', ['delete', 'people/carol-example', '--force', '--request-id', randomUUID(), '--source', 'notes', '--json']);
-    await run('page purge after a plain delete', purge('carol-example'));
+    await run('page purge after a plain delete', await purge('carol-example'));
     left('carol-example');
     if (serve) expect(serve.child.exitCode).toBeNull();
   } finally { await serve?.stop(); await brain.close(); }
@@ -106,22 +112,22 @@ describe.each(testBackends())('purges with and without a server (%s)', kind => {
       ['preview BETATOKEN', 0, 2, 3], ['purge while the folder is in use', 10, 2, 3], ['status while the folder is in use', 10, 2, 3],
       ['preview GAMMATOKEN', 0, 2, 3], ['a purge behind it', 75, 2, 3],
       ['continue', 19, 1, 3], ['the purge behind it again', 19, 0, 3], ['its status', 19, 0, 3], ['its status after a commit', 19, 0, 0],
-      ['page purge', 19, 0, 0], ['files of bob-example'], ['the same page purge again', 19, 0, 0], ['page status after the printed commit', 0, 0, 0], ['files of bob-example'],
+      ['page purge', 19, 0, 0], ['files of bob-example'], ['the same page purge again', 19, 0, 0], ['page status after the printed commit', 19, 0, 0], ['files of bob-example'],
       ['plain delete', 0, 0, 0], ['page purge after a plain delete', 19, 0, 0], ['files of carol-example'],
     ]);
     expect(alone.filter(s => String(s.step).startsWith('files of')).map(s => [s.left, s.committed])).toEqual([[false, true], [false, false], [false, true]]);
-    const answer = (step: string) => alone.find(s => s.step === step)!.stdout as Outcome, heldBy = 'The last commit of the page folder still holds it in the file of people/alice-example, until the changed file is committed.';
+    const answer = (step: string) => alone.find(s => s.step === step)!.stdout as Outcome, heldBy = 'The last commit of the page folder still has it in people/alice-example.md, until the change is committed.';
     expect(answer('purge').last_commit).toEqual(['people/alice-example']);
     expect(answer('purge').message).toStartWith(`The fact is deleted from the database. ${heldBy}`);
     expect(answer('status while the folder is in use').message).toContain(`The fact is deleted from the database. Until queued work has run, it can still be read in the file of people/alice-example. ${heldBy}`);
     expect(answer('its status after a commit').message).toStartWith('The fact is deleted. ');
     expect(answer('its status after a commit').last_commit).toBeUndefined();
     for (const [step, path] of [['page purge', 'people/bob-example.md'], ['the same page purge again', 'people/bob-example.md'], ['page purge after a plain delete', 'people/carol-example.md']] as const) {
-      expect(answer(step)).toMatchObject({ status: 'purge_unfinished', completion: 'incomplete', incomplete_reason: 'last_commit_not_updated', exit_code: 19, last_commit: [path] });
-      expect(answer(step).message).toStartWith(`The page is deleted from the database. The last commit of the page folder still has the page's text in ${path}, until that change is committed.`);
+      expect(answer(step)).toMatchObject({ status: 'purged', page_deleted: true, completion: 'incomplete', incomplete_reason: 'last_commit_not_updated', exit_code: 19, last_commit: [path.slice(0, -3)] });
+      expect(answer(step).message).toStartWith(`The page is deleted from the database. The last commit of the page folder still has what the page stated in ${path}, until the change is committed.`);
     }
     expect((answer('page purge').next as string[]).join('\n')).toContain('Older commits keep the text.');
-    expect(answer('page status after the printed commit')).toMatchObject({ status: 'purged', completion: 'complete', exit_code: 0 });
+    expect(answer('page status after the printed commit')).toMatchObject({ page_deleted: true, completion: 'incomplete', incomplete_reason: 'text_removal_not_supported', exit_code: 19 });
     // Which process does queued work is all that differs, and it is said.
     const waits = (worker: boolean) => [worker ? 'A running gbrain process does the queued work, usually within a minute. To check, run gbrain forget --purge --status --request-id <uuid>. To finish it now, run gbrain forget --purge --status --request-id <uuid> --continue.' : 'No running gbrain process does the queued work. To finish it, run gbrain forget --purge --status --request-id <uuid> --continue.', `"worker":${worker}`];
     const text = (seen: Array<Record<string, unknown>>) => seen.map(s => JSON.stringify(s));
@@ -134,52 +140,52 @@ describe.each(testBackends())('purges with and without a server (%s)', kind => {
     expect(replayed(same(servedText, true))).toEqual(replayed(same(aloneText, false)));
   }, 600_000);
 
-  test.each([['without', false], ['with', true]] as const)('where Git durability is on, a page purge %s a server ends 0 once the last commit is clean, and otherwise the command it prints finishes it', async (_name, server) => {
+  test.each([['without', false], ['with', true]] as const)('where Git durability is on, a page purge %s a server leaves the last commit clean, and otherwise the command it prints finishes it', async (_name, server) => {
     const brain = await fileBrain(kind, true), serve = server ? await startServeHttp({ cwd: brain.home, env: brain.env }) : null, held = join(brain.root, '.git', 'refs', 'heads', 'main.lock');
     const run = (args: string[]) => {
       const { status, stdout, stderr } = spawnSync(process.execPath, ['--no-env-file', resolve('src/cli.ts'), ...args], { cwd: brain.home, env: brain.env, encoding: 'utf8', timeout: 120_000 });
       try { return { exit: status, answer: JSON.parse(stdout) as Outcome }; } catch { throw new Error(`${status} ${stdout}${stderr}`); }
     };
-    const remove = (name: string, more: string[]) => ['delete', `people/${name}`, '--force', '--request-id', randomUUID(), '--source', 'notes', '--json', ...more];
+    const remove = (name: string) => ['delete', `people/${name}`, '--force', '--request-id', randomUUID(), '--source', 'notes', '--json'];
     const committed = (name: string) => spawnSync('git', ['-C', brain.root, 'show', `HEAD:people/${name}.md`]).status === 0;
     try {
       expect(committed('bob-example')).toBe(true);
-      const bob = run([...finishPurgeArgv('notes', 'people/bob-example').slice(1), '--json']);
-      expect({ exit: bob.exit, status: bob.answer.status, completion: bob.answer.completion, committed: committed('bob-example') }).toEqual({ exit: 0, status: 'purged', completion: 'complete', committed: false });
+      const shown = (argv: string[]) => run([...argv, '--json']).answer as Outcome & { command: string };
+      const bob = run([...shown(finishPurgeArgv('notes', 'people/bob-example').slice(1)).command.split(' ').slice(1), '--json']);
+      expect({ exit: bob.exit, reason: bob.answer.incomplete_reason, deleted: bob.answer.page_deleted, committed: committed('bob-example') }).toEqual({ exit: 19, reason: 'text_removal_not_supported', deleted: true, committed: false });
       for (const name of ['carol-example', 'dave-example']) {
         writeFileSync(held, '');
         // dave-example is deleted for 72 hours first: the commit that removes its file belongs to that delete.
-        if (name === 'dave-example') expect(run(remove(name, [])).answer.status).toBe('soft_deleted');
-        const waits = run(remove(name, ['--purge']));
-        expect({ exit: waits.exit, status: waits.answer.status, completion: waits.answer.completion, last_commit: waits.answer.last_commit, left: existsSync(join(brain.root, 'people', `${name}.md`)), committed: committed(name) })
-          .toEqual({ exit: 10, status: 'purge_unfinished', completion: 'committed', last_commit: [`people/${name}.md`], left: false, committed: true });
+        if (name === 'dave-example') expect(run(remove(name)).answer.status).toBe('soft_deleted');
+        const waits = run([...shown(['delete', `people/${name}`, '--purge', '--dry-run', '--source', 'notes']).command.split(' ').slice(1), '--json']);
+        expect({ exit: waits.exit, deleted: waits.answer.page_deleted, completion: waits.answer.completion, last_commit: waits.answer.last_commit, left: existsSync(join(brain.root, 'people', `${name}.md`)), committed: committed(name) })
+          .toEqual({ exit: 10, deleted: true, completion: 'committed', last_commit: [`people/${name}`], left: false, committed: true });
         const printed = /To finish it(?: now)?, run gbrain (forget --purge --status --request-id \S+ --continue)\.$/m.exec((waits.answer.next as string[]).join('\n'))![1]!;
         rmSync(held);
         const done = run([...printed.split(' '), '--json']);
-        expect({ exit: done.exit, status: done.answer.status, completion: done.answer.completion, last_commit: done.answer.last_commit, committed: committed(name) }).toEqual({ exit: 0, status: 'purged', completion: 'complete', last_commit: undefined, committed: false });
+        expect({ exit: done.exit, deleted: done.answer.page_deleted, reason: done.answer.incomplete_reason, last_commit: done.answer.last_commit, committed: committed(name) }).toEqual({ exit: 19, deleted: true, reason: 'text_removal_not_supported', last_commit: undefined, committed: false });
       }
       if (serve) expect(serve.child.exitCode).toBeNull();
     } finally { await serve?.stop(); await brain.close(); }
   }, 600_000);
 
-  test('an attached file that cannot be deleted from the file storage is named, and the printed command finishes the purge once it can', async () => {
-    const brain = await fileBrain(kind, true, ['people/bob-example/plan.pdf']), storage = join(brain.home, 'storage'), config = join(brain.home, '.gbrain', 'config.json');
+  test('an attached file the purge could not delete is named, and no later command deletes it', async () => {
+    const brain = await fileBrain(kind, true, ['people/bob-example/plan.pdf']), storage = join(brain.home, 'storage'), config = join(brain.home, '.gbrain', 'config.json'), object = join(storage, 'people', 'bob-example', 'plan.pdf');
     const run = (args: string[]) => {
       const { status, stdout, stderr } = spawnSync(process.execPath, ['--no-env-file', resolve('src/cli.ts'), ...args], { cwd: brain.home, env: brain.env, encoding: 'utf8', timeout: 120_000 });
-      try { const { status: said, completion, incomplete_reason, next } = JSON.parse(stdout) as Outcome; return { exit: status, said, completion, incomplete_reason, next: next as string[] | undefined }; } catch { throw new Error(`${status} ${stdout}${stderr}`); }
+      try { const answer = JSON.parse(stdout) as Outcome; return { exit: status, deleted: answer.page_deleted, reason: answer.incomplete_reason, named: String(answer.message).includes('people/bob-example/plan.pdf'), next: (answer.next as string[]).join('\n'), id: String(answer.request_id) }; } catch { throw new Error(`${status} ${stdout}${stderr}`); }
     };
-    const left = { exit: 19, said: 'purge_unfinished', completion: 'incomplete', incomplete_reason: 'attached_file_present' };
+    const left = { exit: 19, deleted: true, reason: 'attached_file_present', named: true };
     try {
-      const id = randomUUID(), first = run(['delete', 'people/bob-example', '--purge', '--force', '--request-id', id, '--source', 'notes', '--json']);
+      const first = run(['delete', 'people/bob-example', '--purge', '--expected-revision', revisionOf(brain, 'bob-example'), '--source', 'notes', '--json']), status = ['forget', '--purge', '--status', '--request-id', first.id, '--json'];
       expect(first).toMatchObject(left);
-      const printed = /then run gbrain (forget --purge --status --request-id \S+ --continue)\./.exec(first.next!.join('\n'))![1]!.split(' ');
-      expect(run(['forget', '--purge', '--status', '--request-id', id, '--json'])).toMatchObject(left);
-      expect(run([...printed, '--json'])).toMatchObject(left);
+      expect(first.next).toContain('delete those files there, unless another page uses them');
+      expect(run(status)).toMatchObject(left);
       mkdirSync(join(storage, 'people', 'bob-example'), { recursive: true });
-      writeFileSync(join(storage, 'people', 'bob-example', 'plan.pdf'), 'attached');
+      writeFileSync(object, 'attached');
       writeFileSync(config, JSON.stringify({ ...JSON.parse(readFileSync(config, 'utf8')), storage: { backend: 'local', bucket: 'files', localPath: storage } }), { mode: 0o600 });
-      expect(run([...printed, '--json'])).toEqual({ exit: 0, said: 'purged', completion: 'complete', incomplete_reason: undefined, next: undefined });
-      expect(existsSync(join(storage, 'people', 'bob-example', 'plan.pdf'))).toBe(false);
+      expect(run([...status, '--continue'])).toMatchObject(left);
+      expect(existsSync(object)).toBe(true);
     } finally { await brain.close(); }
   }, 600_000);
 });

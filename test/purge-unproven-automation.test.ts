@@ -73,11 +73,12 @@ test('after a purge ends at 19 with its entry still in a page file, upkeep and r
     const dry = await call(b.engine, 'purge_fact', { id, dry_run: true }, source);
     const done = await call(b.engine, 'purge_fact', { id, confirm: dry.confirm_token, expected_revision: dry.expected_revision, request_id: randomUUID() }, source);
     await settled(b.engine);
-    expect(await purgeStatus(b.engine, done.request_id, source)).toMatchObject({ exit_code: 19, incomplete_reason: 'text_removal_not_supported' });
+    expect(await purgeStatus(b.engine, done.request_id, source)).toMatchObject({ exit_code: 19, incomplete_reason: 'last_commit_not_updated' });
     const before = await work(b.engine);
     expect(before.requests).toHaveLength(1);
 
     git('add', '-A'); git('commit', '-qm', 'after', '--allow-empty');
+    expect(await purgeStatus(b.engine, done.request_id, source)).toMatchObject({ exit_code: 19, incomplete_reason: 'text_removal_not_supported' });
     const first = await sync() as Outcome;
     const second = await sync() as Outcome;
     const upkeep = await runUnattendedMaintenance(b.engine, { runner: 'test' } as never);
@@ -97,7 +98,7 @@ for (const kind of testBackends()) describe(`a queued command that exits 19 (${k
     try {
       const queue = new MinionQueue(engine), runs = join(root, `runs-${kind}`);
       writeFileSync(runs, '');
-      let command = 'exit 19', request = '';
+      let command = 'exit 19', request = '', url: string | undefined;
       if (kind === 'postgres') {
         // The purge itself, by the real CLI: the first attempt runs it, the others get the same answer for the same request.
         await registerLocalWriter(engine, 'cli');
@@ -105,16 +106,17 @@ for (const kind of testBackends()) describe(`a queued command that exits 19 (${k
         const id = await remember(engine, 'Acme Example queued a crate.');
         await settled(engine);
         request = randomUUID();
-        const url = (engine as PostgresEngine).connectedDatabaseUrl;
-        command = `GBRAIN_DATABASE_URL='${url}' '${process.execPath}' '${resolve(import.meta.dir, '../src/cli.ts')}' forget ${id} --purge --yes --request-id ${request}; code=$?; echo "$code" >> '${runs}.codes'; for i in 1 2 3 4 5 6 7 8 9 10; do [ "$code" = 10 ] || break; sleep 1; GBRAIN_DATABASE_URL='${url}' '${process.execPath}' '${resolve(import.meta.dir, '../src/cli.ts')}' forget --purge --status --request-id ${request} >/dev/null; code=$?; done; exit $code`;
+        const { expected_revision } = await call(engine, 'purge_fact', { id, dry_run: true });
+        url = (engine as PostgresEngine).connectedDatabaseUrl;
+        command = `'${process.execPath}' '${resolve(import.meta.dir, '../src/cli.ts')}' forget ${id} --purge --yes --request-id ${request} --expected-revision ${expected_revision}; code=$?; echo "$code" >> '${runs}.codes'; for i in 1 2 3 4 5 6 7 8 9 10; do [ "$code" = 10 ] || break; sleep 1; '${process.execPath}' '${resolve(import.meta.dir, '../src/cli.ts')}' forget --purge --status --request-id ${request} >/dev/null; code=$?; done; exit $code`;
       }
-      const job = await queue.add('shell', { cmd: `echo run >> '${runs}'; ${command}`, cwd: root, env: { HOME: root, GBRAIN_HOME: env.GBRAIN_HOME } }, { backoff_type: 'fixed', backoff_delay: 1, backoff_jitter: 0 }, { allowProtectedSubmit: true });
-      const work = async (until: () => Promise<boolean>) => {
+      const job = await queue.add('shell', { cmd: `echo run >> '${runs}'; ${command}`, cwd: root, env: { HOME: root, GBRAIN_HOME: env.GBRAIN_HOME }, ...(request ? { inherit: ['database_url'] } : {}) }, { backoff_type: 'fixed', backoff_delay: 1, backoff_jitter: 0 }, { allowProtectedSubmit: true });
+      const work = (until: () => Promise<boolean>) => withEnv(url ? { GBRAIN_DATABASE_URL: url } : {}, async () => {
         const worker = new MinionWorker(engine, { pollInterval: 25 });
         worker.register('shell', shellHandler as never);
         const running = worker.start();
         try { await waitFor(until, { timeoutMs: 180_000, label: 'job settled' }); } finally { worker.stop(); await running; }
-      };
+      });
       await work(async () => (await queue.getJob(job.id))?.status === 'dead');
       const dead = (await queue.getJob(job.id))!;
       expect({ status: dead.status, attempts: dead.attempts_made, said: dead.error_text?.startsWith('exit 19') }).toEqual({ status: 'dead', attempts: 3, said: true });

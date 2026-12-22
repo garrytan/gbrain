@@ -26,7 +26,6 @@ import { gbrainPath } from '../config.ts';
 import type { WriteRequest } from '../persistence/model.ts';
 import { DELETION_INVENTORY, DELETION_INVENTORY_BY_TABLE, OUT_OF_REACH_RESIDUALS, type InventoryEntry } from '../deletion-inventory.ts';
 import type { PurgePlan, PurgeTarget } from './purge.ts';
-import { shellQuote } from '../shell-quote.ts';
 import { gitChildEnv, literalPathspecs } from '../git-env.ts';
 import { segmentedBodyContains } from '../page-body/segment-rewrite.ts';
 import { derivationAfterSql, derivationBatchRows, derivationNeedles, derivationPurgeState, recordDerivationStatement,
@@ -43,8 +42,9 @@ import { NAMED_ROW_PROBES, purgeProbeSelect, type PurgeProbe } from './purge-pla
 import { holdResidueOfDeletedPageSql } from '../write-gate-binding.ts';
 import { checkChunkFtsReadability } from '../postgres-engine/chunk-fts-readiness.ts';
 import { readClaimFingerprint, type SeparateFact } from '../engine-sql/purge-places.ts';
-import { anyClaimHasFingerprint, hasQueuedPurgeWork, listLivePagePaths, listPurgedFactHashes, listPurgeFilePages, readQueuedPurgeWork } from '../engine-sql/facts-purge.ts';
-import { execFileBounded } from '../bounded-child-exec.ts';
+import { anyClaimHasFingerprint, hasQueuedPurgeWork, listFilesInUse, listPurgedFactHashes, listPurgeFilePages, readQueuedPurgeWork } from '../engine-sql/facts-purge.ts';
+import { readFolderCopies, type FolderCopies, type PageFile } from './folder-copies.ts';
+import { sourcePageFolder } from '../page-folder.ts';
 import { parseTakesFence } from '../takes-fence.ts';
 import { withdrawalFenceBlocks } from './withdrawal-overlay.ts';
 import { claimOwnerKind } from '../persistence/claim-phase.ts';
@@ -78,7 +78,7 @@ export type PurgeCompletion = 'committed' | 'complete' | 'incomplete';
  * `text_removal_not_supported`: this version cannot remove or rule out every copy of the text.
  * A page purge: `page_file_present` (its file is still there, or there again), `attached_file_present` (a file attached to it could not be deleted from the file storage) and `last_commit_not_updated` (the last commit has its text until the user commits).
  */
-export type PurgeIncompleteReason = 'temporary' | 'search_cut_short' | 'text_removal_not_supported' | 'page_file_present' | 'attached_file_present' | 'last_commit_not_updated';
+export type PurgeIncompleteReason = 'temporary' | 'search_cut_short' | 'text_removal_not_supported' | 'page_file_present' | 'attached_file_present' | 'last_commit_not_updated' | 'page_folder_not_checked';
 export interface PurgeReceipt {
   summary: string;
   fact_id: number;
@@ -450,48 +450,17 @@ export async function gitResidualCommits(root: string, paths: readonly string[],
   });
 }
 
-/** A file in the last commit of the page folder: `held` says it is there. No repository, no commit and a file no commit has all end in an error of git's own; one it could not finish reading counts as held. */
-async function lastCommitFile(root: string, path: string): Promise<{ held: boolean; text: string | null }> {
-  const { error, stdout } = await execFileBounded('git', ['-C', root, 'show', `HEAD:./${path}`], { timeout: PURGE_PROBE_LIMITS.gitMs, maxBuffer: PURGE_PROBE_LIMITS.gitBytes, env: gitChildEnv({ GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_NOSYSTEM: '1' }) });
-  return error ? { held: typeof error.code !== 'number' && error.code !== 'ENOENT', text: null } : { held: true, text: stdout };
+/** The files of the pages a fact purge rewrote, where Git still has a row of the fact. GBrain commits page files only where Git durability is on; elsewhere the user does. */
+async function rewrittenFileCopies(engine: BrainEngine, request: string, sourceId: string, purged: { hashes: string[]; visibility?: string }): Promise<FolderCopies> {
+  const files = purged.hashes.length ? await engine.listPageSourcePathsForPurge(await listPurgeFilePages(engine.executeRaw.bind(engine), request)) : [];
+  return readFolderCopies(engine, sourceId, files.map(f => ({ slug: f.slug, path: f.source_path })), async text => {
+    const claims = [...withdrawalFenceBlocks(text).flatMap(block => block.parsed.facts.filter(f => !purged.visibility || f.visibility === purged.visibility)), ...parseTakesFence(text).takes].map(row => row.claim);
+    return claims.length > 0 && await anyClaimHasFingerprint(engine.executeRaw.bind(engine), claims, purged.hashes);
+  });
 }
-
-interface CommittedFile { slug: string; path: string }
-
-/** The pages whose file in the last commit still has a row of a purged fact. GBrain commits page files only where Git durability is on; elsewhere the user does. */
-async function pagesInLastCommit(engine: BrainEngine, request: string, sourceId: string, purged: { hashes: string[]; visibility?: string }): Promise<CommittedFile[]> {
-  const { root, paths, slugs } = await pageFilePaths(engine, sourceId, purged.hashes.length ? await listPurgeFilePages(engine.executeRaw.bind(engine), request) : []);
-  const held: CommittedFile[] = [];
-  if (root) for (const path of paths) {
-    const last = await lastCommitFile(root, path);
-    const claims = last.text === null ? [] : [...withdrawalFenceBlocks(last.text).flatMap(block => block.parsed.facts.filter(f => !purged.visibility || f.visibility === purged.visibility)), ...parseTakesFence(last.text).takes].map(row => row.claim);
-    if (last.text === null ? last.held : claims.length && await anyClaimHasFingerprint(engine.executeRaw.bind(engine), claims, purged.hashes)) held.push({ slug: slugs.get(path)!, path });
-  }
-  return held;
-}
-
-/**
- * The files of a purged page (`files`, relative to the page folder) that are still there, and those the last commit still
- * has. A file a live page has since recorded is that page's; the last commit then holds the old one until it is committed.
- */
-async function purgedPageFiles(engine: BrainEngine, sourceId: string, root: string | null, files: readonly string[]): Promise<{ present: string[]; committed: string[] }> {
-  const paths = root ? files.filter(path => !path.startsWith('/') && !path.split('/').includes('..')) : [], present: string[] = [], committed: string[] = [];
-  const reused = new Set(paths.length ? await listLivePagePaths(engine.executeRaw.bind(engine), sourceId, paths) : []);
-  for (const path of paths) {
-    const file = join(root!, path), there = existsSync(file), last = await lastCommitFile(root!, path);
-    if (there && !reused.has(path)) present.push(path);
-    const same = last.text !== null && there && reused.has(path) && readFileSync(file, 'utf8').replaceAll('\r\n', '\n') === last.text.replaceAll('\r\n', '\n');
-    if (last.held && !same) committed.push(path);
-  }
-  return { present, committed };
-}
-
-/** The checkout of the source; the default source without a path uses `sync.repo_path`, as page writes do. */
-const pageFolder = async (engine: BrainEngine, sourceId: string): Promise<string | null> =>
-  (await engine.getSource(sourceId))?.local_path || (sourceId === 'default' ? await engine.getConfig('sync.repo_path') : null) || null;
 
 async function pageFilePaths(engine: BrainEngine, sourceId: string, pageIds: number[]): Promise<{ root: string | null; paths: string[]; files: string[]; slugs: Map<string, string> }> {
-  const root = await pageFolder(engine, sourceId);
+  const root = (await sourcePageFolder(engine, sourceId))?.path ?? null;
   if (!root || !pageIds.length) return { root, paths: [], files: [], slugs: new Map() };
   const rows = await engine.listPageSourcePathsForPurge(pageIds);
   const paths = rows.map(r => r.source_path);
@@ -536,7 +505,7 @@ export const claimTexts = (claim: string): string[] => [...new Set([claim, escap
 function mirroredTimelineReport(search: PlaceSearch, count: { planned: readonly { slug: string }[]; records?: PurgePlan['mirroredRecords'] } | { removed: number }): StoreReport {
   const store = 'mirrored_timeline_entries';
   const records = 'planned' in count && count.records ? Object.entries(count.records).filter(([, ids]) => ids.length).map(([kind, ids]) => `${ids.length} ${kind === 'trust_proposals' ? 'trust proposal(s)' : 'write-gate receipt(s)'}`) : [];
-  if ('planned' in count) return { store, ...(records.length ? { detail: `with ${records.join(' and ')} about them` } : {}), status: count.planned.length ? 'would_remove' : 'not_present', removed: count.planned.length, ...(count.planned.length ? { items: count.planned.map(t => ({ slug: t.slug })) } : {}) };
+  if ('planned' in count) return { store, ...(records.length ? { detail: `with ${records.join(' and ')} about them` } : {}), status: count.planned.length ? 'would_remove' : 'not_present', removed: count.planned.length, ...(count.planned.length ? { items: count.planned.map(t => ({ slug: shownName(t.slug, search.withheld) })) } : {}) };
   const left = search.places.find(p => p.place === 'timeline_entries' && p.status === 'found' && p.holds !== 'quoted');
   if (left) return { store, status: 'incomplete', removed: count.removed, remaining: left.count, items: left.where.map(slug => ({ slug })) };
   const open = search.places.find(p => p.status === 'unchecked' && ['timeline_entries', 'every_place'].includes(p.place));
@@ -555,7 +524,7 @@ export async function verifyFactPurge(engine: BrainEngine, input: { target: Purg
   const files = await pageFilePaths(engine, target.source_id, plan.pages.map(page => page.page_id));
   // A page file whose rewrite is still queued is named by `purgeCompletion`; once nothing is queued, a file that holds the fact is a leftover like any other.
   const rewriting = dryRun || input.request && await hasQueuedPurgeWork(engine.executeRaw.bind(engine), target.source_id, input.request) ? files.slugs : undefined;
-  const search = await searchPurgePlaces(engine, { sourceId: target.source_id, factIds: plan.factIds, ...(dryRun ? { names: claimTexts(target.fact) } : { claims: claimTexts(target.fact) }), rewriting, request: input.request, sweeps: input.request ? [input.request] : [] });
+  const search = await searchPurgePlaces(engine, { sourceId: target.source_id, factIds: plan.factIds, ...(dryRun ? { names: claimTexts(target.fact), planned: (plan.mirroredTimeline ?? []).map(t => t.slug) } : { claims: claimTexts(target.fact) }), rewriting, request: input.request, sweeps: input.request ? [input.request] : [] });
   const deadline = performance.now() + probeLimits.totalMs;
   const claim = target.fact, needle = claim.toLowerCase(), src = target.source_id;
   const removed = input.removed ?? {};
@@ -872,57 +841,62 @@ export async function verifyPagePurge(engine: BrainEngine, input: { sourceId: st
       why: 'Deleted rows stay in Postgres table pages and WAL until VACUUM and WAL recycling; the operator runs it (gbrain does not on Postgres).' } } : {}) };
 }
 
+/** The purged text, supplied again; `keep` stores what its search found. */
+interface GivenText { text: string; keep: boolean }
+
 /**
  * Where a purged fact may still be read, searched now: what names its ids, and what the last search with the claim found
- * (`readPurgeCheck`). `text`, when the owner supplies the claim again, repeats that whole search and replaces its answer;
+ * (`readPurgeCheck`). `given`, when the owner supplies the claim again, repeats that whole search and replaces its answer;
  * it must be the purged text (same fingerprint).
  */
-async function openPlaces(engine: BrainEngine, row: Pick<WriteRequest, 'id' | 'source_id'>, purge: { fact_id: number; fact_ids?: number[]; fact_hash?: string; removed?: { facts?: number } }, text?: string):
+async function openPlaces(engine: BrainEngine, row: Pick<WriteRequest, 'id' | 'source_id'>, purge: { fact_id: number; fact_ids?: number[]; fact_hash?: string; removed?: { facts?: number } }, given?: GivenText):
   Promise<Pick<PlaceSearch, 'places' | 'separate'>> {
   const kept = await readPurgeCheck(engine, row.id);
   const base = { sourceId: row.source_id, factIds: purge.fact_ids ?? [purge.fact_id], request: row.id, sweeps: [row.id], withheld: kept.withheld };
-  if (text === undefined) {
+  if (!given) {
     const now = await searchPurgePlaces(engine, base);
     return { places: withKept(kept.quoted, now.places), separate: now.separate };
   }
-  if (await readClaimFingerprint(engine.executeRaw.bind(engine), text) !== purge.fact_hash) {
+  if (await readClaimFingerprint(engine.executeRaw.bind(engine), given.text) !== purge.fact_hash) {
     throw opError('invalid_params', 'The text given with --match is not the text this purge removed, so nothing was checked.', 'Pass the purged fact\'s whole text, word for word.');
   }
-  const search = await searchPurgePlaces(engine, { ...base, claims: claimTexts(text) });
+  const search = await searchPurgePlaces(engine, { ...base, claims: claimTexts(given.text) });
   // An older version recorded one id for a purge that removed several rows; what names the others cannot be looked for.
   if (!purge.fact_ids && Number(purge.removed?.facts ?? 0) !== 1) search.places.push(unchecked('every_place', 'other_fact_ids_not_recorded'));
-  await savePurgeCheck(engine, row.id, search);
+  if (given.keep) await savePurgeCheck(engine, row.id, search);
   return search;
 }
 
-/** The attached files of a purged page that are still in the file storage; all of them until their deletion was tried and recorded. */
+/** The attached files of a purged page that were still in the file storage when it was purged; all of them until their deletion was tried and recorded. One another page has attached since is that page's. */
 const FILES_LEFT_KEY = 'purge_page.files_left.';
 export const saveAttachedFilesLeft = (engine: BrainEngine, request: string, paths: string[]) => engine.setConfig(`${FILES_LEFT_KEY}${request}`, JSON.stringify(paths));
 export async function attachedFilesLeft(engine: BrainEngine, request: string, paths: string[]): Promise<string[]> {
   const raw = paths.length ? await engine.readStoredConfigValue(`${FILES_LEFT_KEY}${request}`) : null;
-  return raw ? JSON.parse(raw) as string[] : paths;
+  const left = raw ? JSON.parse(raw) as string[] : paths, used = left.length ? await listFilesInUse(engine.executeRaw.bind(engine), left) : [];
+  return left.filter(path => !used.includes(path));
 }
+/** Whether the deletion of the page's attached files was tried: it is tried once, by the purge itself. */
+export const attachedFilesTried = async (engine: BrainEngine, request: string): Promise<boolean> => await engine.readStoredConfigValue(`${FILES_LEFT_KEY}${request}`) !== null;
 
 /**
  * DX-12: `committed` once the transaction committed and effects are pending,
  * `complete` once every effect committed and no swept store reported a
  * residual, `incomplete` when an effect failed or parked or a swept store
  * still holds the claim. Out-of-reach residuals never make it incomplete.
- * A fact purge never is `complete`: `fact_deleted` answers for the fact, and
- * `text_elsewhere` stays `incomplete` because GBrain cannot prove that no copy
- * of its text is left. A page purge is `complete` only when the page's file and
- * the last commit of the page folder no longer have the text either.
+ * No purge of a fact or a page is `complete`: `fact_deleted` and `page_deleted` answer for the row, and `text_elsewhere` stays
+ * `incomplete` because GBrain cannot prove that no copy of the text is left. What is left in the page folder is named, and so
+ * is what could not be read there.
  * `incomplete_reason` tells what can help.
  */
 export async function purgeCompletion(engine: BrainEngine, row: Pick<WriteRequest, 'id' | 'request_id' | 'state' | 'source_id' | 'outcome'>,
-  receipt?: Pick<PurgeReceipt, 'stores'> & Partial<Pick<PurgeReceipt, 'places' | 'separate_facts'>>, text?: string):
+  receipt?: Pick<PurgeReceipt, 'stores'> & Partial<Pick<PurgeReceipt, 'places' | 'separate_facts'>>, given?: GivenText):
   Promise<{ completion: PurgeCompletion; effects: Array<{ kind: string; state: string; error_code: string | null }>; exit_code: number; fingerprint_probe?: Record<string, number>;
-    fact_deleted?: boolean; text_elsewhere?: 'incomplete'; incomplete_reason?: PurgeIncompleteReason;
-    derivation_sweep?: DerivationSweepState; derivation_sweep_reason?: DerivationStallReason | DerivationPendingReason; waiting?: { pages: string[]; git: boolean; worker: boolean }; last_commit?: string[]; places?: PurgePlace[]; separate_facts?: SeparateFact[]; message?: string; next?: string[] }> {
+    fact_deleted?: boolean; page_deleted?: true; text_elsewhere?: 'incomplete'; incomplete_reason?: PurgeIncompleteReason;
+    derivation_sweep?: DerivationSweepState; derivation_sweep_reason?: DerivationStallReason | DerivationPendingReason; waiting?: { pages: string[]; git: boolean; worker: boolean }; last_commit?: string[]; staged?: string[]; not_checked?: string[]; places?: PurgePlace[]; separate_facts?: SeparateFact[]; message?: string; next?: string[] }> {
   if (row.state !== 'committed') return { completion: 'incomplete', effects: [], exit_code: 75 };
   const purge = (row.outcome as { status?: string; slug?: string; purge?: { files?: string[]; blobs?: string[]; fact_id?: number; fact_ids?: number[]; fact_hash?: string; subject?: string; visibility?: string; removed?: { facts?: number } } } | null)?.purge;
   const factPurge = purge?.fact_id !== undefined ? { ...purge, fact_id: purge.fact_id } : null;
-  const { places, separate } = !factPurge ? { places: [], separate: [] } : receipt ? { places: receipt.places ?? [], separate: receipt.separate_facts ?? [] } : await openPlaces(engine, row, factPurge, text);
+  const { places, separate } = !factPurge ? { places: [], separate: [] } : receipt ? { places: receipt.places ?? [], separate: receipt.separate_facts ?? [] } : await openPlaces(engine, row, factPurge, given);
   const pagePurge = !factPurge && row.outcome?.status === 'purged';
   const effects = await engine.listPurgeEffects(row.id);
   const work = pagePurge || effects.some(e => e.state !== 'committed') ? await readQueuedPurgeWork(engine.executeRaw.bind(engine), row.id, RESIDENT_CONSUMER_KINDS, CONSUMER_LIVE_MS) : null;
@@ -936,41 +910,47 @@ export async function purgeCompletion(engine: BrainEngine, row: Pick<WriteReques
   const residue = fingerprint && (fingerprint.facts || fingerprint.takes);
   const sweptResidual = sweep || receipt?.stores.some(s => s.status === 'incomplete' && !(pagePurge && ['canonical_markdown', 'file_blobs'].includes(s.store))) || residue;
   const cutShort = places.some(p => p.status === 'unchecked' && ['time_limit', 'search_failed', SEARCH_DID_NOT_FINISH].includes(p.reason!));
-  // The purge command and --status do not have the text, so repeating them cannot finish its search; --match can.
-  const temporary = failed || sweptResidual || cutShort && text !== undefined;
-  const folder = pagePurge ? await pageFolder(engine, row.source_id) : null;
-  const old = pagePurge ? await purgedPageFiles(engine, row.source_id, folder, purge?.files ?? [`${row.outcome?.slug}.md`]) : { present: [], committed: [] };
-  const attached = pagePurge ? await attachedFilesLeft(engine, row.id, purge?.blobs ?? []) : [];
-  const committedStill = factPurge || pagePurge ? await pagesInLastCommit(engine, row.id, row.source_id, { hashes: pagePurge ? await listPurgedFactHashes(engine.executeRaw.bind(engine), row.id) : factPurge?.fact_hash ? [factPurge.fact_hash] : [], visibility: factPurge?.visibility }) : [];
-  const reason: PurgeIncompleteReason = temporary ? 'temporary' : old.present.length ? 'page_file_present' : attached.length ? 'attached_file_present' : pagePurge ? 'last_commit_not_updated' : cutShort ? 'search_cut_short' : 'text_removal_not_supported';
-  const completion: PurgeCompletion = failed || sweptResidual ? 'incomplete' : pending ? 'committed' : factPurge || old.present.length || attached.length || old.committed.length || committedStill.length ? 'incomplete' : 'complete';
-  const open = factPurge ? describePlaces(places, { again: `gbrain forget --purge --status --request-id ${row.request_id}`, source: row.source_id, separate }) : null;
+  const finish = `gbrain forget --purge --status --request-id ${row.request_id} --continue`, again = finish.slice(0, -' --continue'.length);
+  const withheld = factPurge ? (await readPurgeCheck(engine, row.id)).withheld ?? [] : [];
   const queued = pending && !failed ? work : null;
   // A PGLite brain records no processes: the resident one has it open, and gives this answer.
   if (queued && RESIDENT_CONSUMER_KINDS.includes(claimOwnerKind()) && persistenceConsumerConfig(engine)) queued.worker = true;
-  const finish = `gbrain forget --purge --status --request-id ${row.request_id} --continue`;
-  const withheld = factPurge && (queued?.pages.length || committedStill.length) ? (await readPurgeCheck(engine, row.id)).withheld ?? [] : [];
-  const named = (names: string[]) => `${names.slice(0, 20).map(name => shownName(name, withheld)).join(', ')}${names.length > 20 ? ` and ${names.length - 20} more` : ''}`;
-  const slugsStill = committedStill.map(page => page.slug), waiting = queued && (factPurge || pagePurge) ? { ...queued, pages: queued.pages.map(slug => shownName(slug, withheld)) } : null;
-  const left = [...(old.present.length ? [`A file is still at ${named(old.present)} in the page folder, and gbrain has no page for it.`] : []),
-    ...(attached.length ? [`GBrain could not confirm that the page's attached files are deleted from the file storage: ${named(attached)}.`] : []),
-    ...(waiting?.pages.length ? [`Until queued work has run, ${factPurge ? 'it' : 'what it stated'} can still be read in the file of ${named(queued!.pages)}.`] : []),
-    ...(old.committed.length ? [`The last commit of the page folder still has the page's text in ${named(old.committed)}, until that change is committed.`] : []),
-    ...(committedStill.length ? [`The last commit of the page folder still holds ${factPurge ? 'it' : 'what the page stated'} in the file of ${named(slugsStill)}, until the changed file is committed.`] : [])].join(' ');
-  // What a commit has to hold (its command commits these files only); a name that states the fact is not printed, so its command is not either.
-  const toCommit = [...old.committed, ...committedStill.map(page => page.path)], root = toCommit.length && !queued ? await pageFolder(engine, row.source_id) : null;
-  const commit = root && toCommit.length <= 20 && !toCommit.some(path => shownName(path, withheld) !== path) && slugsStill.every(slug => shownName(slug, withheld) === slug)
-    ? ` To do it, run: git -C ${shellQuote(root)} commit -m ${shellQuote('Commit what a purge changed')} -- ${literalPathspecs(toCommit).map(shellQuote).join(' ')}` : '';
-  const next = [...(attached.length ? [`Check that the file storage of this brain is set up and can be reached, then run ${finish}. Files you delete there yourself can stay listed here.`] : []), ...(old.present.length ? [`Delete ${named(old.present)} in the page folder if it is the purged page's file.`] : []),
-    ...(queued ? [queued.worker ? `A running gbrain process does the queued work, usually within a minute. To check, run ${finish.slice(0, -' --continue'.length)}. To finish it now, run ${finish}.` : `No running gbrain process does the queued work. To finish it, run ${finish}.`] : []),
-    ...(failed ? [`A step of this purge failed (${effects.filter(e => e.state === 'failed' || e.parked).map(e => `${e.kind}: ${e.error_code ?? 'no code'}`).join(', ')}). To try it again, run ${finish}.`] : []),
-    ...(toCommit.length && !queued && !failed ? [`Commit the changed file of ${named([...old.committed, ...slugsStill])} in the page folder. GBrain commits page files itself only where Git durability is on. Older commits keep the text.${commit}`] : []), ...open?.next ?? [], ...(sweep ? [sweepNext(sweep, row.request_id)] : [])];
+  // The page's own files, and those of the pages this purge rewrote.
+  const own = pagePurge ? await readFolderCopies(engine, row.source_id, (purge?.files?.length ? purge.files : [`${row.outcome?.slug}.md`]).map(path => ({ slug: String(row.outcome?.slug), path }))) : null;
+  const rewritten = factPurge || pagePurge ? await rewrittenFileCopies(engine, row.id, row.source_id, { hashes: pagePurge ? await listPurgedFactHashes(engine.executeRaw.bind(engine), row.id) : factPurge?.fact_hash ? [factPurge.fact_hash] : [], visibility: factPurge?.visibility }) : null;
+  const both = [own, rewritten].filter(c => c !== null), attached = pagePurge ? await attachedFilesLeft(engine, row.id, purge?.blobs ?? []) : [];
+  const present = own?.present ?? [], staged = both.flatMap(c => c.staged), committed = both.flatMap(c => c.committed), unread = [...new Set(both.flatMap(c => c.unread).map(u => `${shownName(u.path, withheld)} (${u.said})`))];
+  const names = (list: string[]) => `${list.slice(0, 20).map(name => shownName(name, withheld)).join(', ')}${list.length > 20 ? ` and ${list.length - 20} more` : ''}`, paths = (list: PageFile[]) => names(list.map(f => f.path));
+  const failures = effects.filter(e => e.state === 'failed' || e.parked), gitBlocked = both.some(c => !c.gitReadable) && failures.every(e => e.error_code === 'git_unavailable');
+  // The purge command and --status do not have the text, so repeating them cannot finish its search; --match can.
+  const temporary = failed && !gitBlocked || sweptResidual || cutShort && given !== undefined;
+  const reason: PurgeIncompleteReason = temporary ? 'temporary' : present.length ? 'page_file_present' : attached.length ? 'attached_file_present' : staged.length || committed.length ? 'last_commit_not_updated' : unread.length ? 'page_folder_not_checked'
+    : cutShort ? 'search_cut_short' : 'text_removal_not_supported';
+  const completion: PurgeCompletion = !factPurge && !pagePurge && !failed && !sweptResidual && !pending ? 'complete' : pending && !failed && !sweptResidual ? 'committed' : 'incomplete';
+  const open = factPurge ? describePlaces(places, { again, source: row.source_id, separate }) : null;
+  const waiting = queued && (factPurge || pagePurge) ? { ...queued, pages: queued.pages.map(slug => shownName(slug, withheld)) } : null;
+  const it = factPurge ? 'it' : 'what the page stated', hidden = (list: string[]) => list.some(name => shownName(name, withheld) !== name);
+  const left = [...(present.length ? [`Its file is still at ${paths(present)} in the page folder, and gbrain has no page for it.`] : []),
+    ...(attached.length ? [`When the page was purged, GBrain could not confirm that its attached files are deleted from the file storage: ${names(attached)}. It has not looked again.`] : []),
+    ...(waiting?.pages.length ? [`Until queued work has run, ${factPurge ? 'it' : 'what it stated'} can still be read in the file of ${names(queued!.pages)}.`] : []),
+    ...(staged.length ? [`Git still has ${it} staged in ${paths(staged)}, so your next commit would hold it.`] : []),
+    ...(committed.length ? [`The last commit of the page folder still has ${it} in ${paths(committed)}, until the change is committed.`] : []),
+    ...(unread.length ? [`GBrain could not check ${unread.join('; ')}.`] : [])].join(' ');
+  // A name that states the fact is not printed, so its command is not either.
+  const commands = [...staged, ...committed].length > 20 || hidden([...both.flatMap(c => c.folder ?? []), ...[...staged, ...committed].flatMap(f => [f.path, f.slug])]) ? [] : both.flatMap(c => c.commands);
+  const next = [...(attached.length ? ['Check the file storage of this brain yourself and delete those files there, unless another page uses them. GBrain does not delete them later; they stay listed here.'] : []), ...(present.length ? [`Delete ${paths(present)} in the page folder if it is the purged page's file.`] : []),
+    ...(queued ? [queued.worker ? `A running gbrain process does the queued work, usually within a minute. To check, run ${again}. To finish it now, run ${finish}.` : `No running gbrain process does the queued work. To finish it, run ${finish}.`] : []),
+    ...(failed ? [`A step of this purge failed (${failures.map(e => `${e.kind}: ${e.error_code ?? 'no code'}`).join(', ')}). ${gitBlocked ? `Trying again helps only once Git can read the page folder; then run ${finish}.` : `To try it again, run ${finish}.`}`] : []),
+    ...([...staged, ...committed].length && !queued && !(failed && !gitBlocked) ? [`Commit the changed file of ${names([...staged, ...committed].map(f => f.slug))} in the page folder. GBrain commits page files itself only where Git durability is on. Older commits keep the text.${commands.length ? ` To do it, run: ${commands.join(' && ')}` : ''}`] : []),
+    ...(unread.length && !queued ? [`Once GBrain can read what it could not check, run ${again} to check it.`] : []), ...open?.next ?? [], ...(sweep ? [sweepNext(sweep, row.request_id)] : [])];
+  const certain = temporary || completion === 'committed' ? '' : ', and trying again does not change it';
   return { completion, effects: effects.map(({ kind, state, error_code }) => ({ kind, state, error_code })),
     exit_code: completion === 'complete' ? 0 : completion === 'committed' ? PENDING_WRITE_EXIT_CODE : temporary ? 75 : PURGE_UNPROVEN_EXIT_CODE, ...(fingerprint ? { fingerprint_probe: fingerprint } : {}),
-    ...(open ? { fact_deleted: !residue, text_elsewhere: 'incomplete' as const, ...(completion === 'incomplete' ? { incomplete_reason: reason } : {}), ...(waiting ? { waiting } : {}), ...(committedStill.length ? { last_commit: slugsStill.map(slug => shownName(slug, withheld)) } : {}), places, separate_facts: separate,
-      message: `${residue ? 'A copy of the fact is still stored.' : left ? `The fact is deleted from the database. ${left}` : 'The fact is deleted.'} This is a targeted deletion, not a full erasure: GBrain cannot yet prove that its text is gone everywhere else, so that part stays incomplete${temporary || completion === 'committed' ? '' : cutShort ? '. The search for other copies stopped before its end, and only a search with the purged text can finish it' : ', and trying again does not change it'}. ${open.message}` } : {}),
-    ...(pagePurge ? { ...(completion === 'incomplete' ? { incomplete_reason: reason } : {}), ...(waiting ? { waiting } : {}), ...(old.committed.length || slugsStill.length ? { last_commit: [...old.committed, ...slugsStill] } : {}),
-      message: `The page is deleted from the database${completion === 'complete' ? ', and its text is in neither its file nor the last commit of the page folder' : left ? `. ${left.slice(0, -1)}` : temporary ? ', but part of the purge failed or is still running' : ''}. This is not physical erasure: older commits, backups and other copies can still have it.` } : {}),
+    ...(factPurge || pagePurge ? { ...(factPurge ? { fact_deleted: !residue } : { page_deleted: true }), text_elsewhere: 'incomplete' as const, ...(completion === 'incomplete' ? { incomplete_reason: reason } : {}), ...(waiting ? { waiting } : {}),
+      ...(committed.length ? { last_commit: committed.map(f => shownName(f.slug, withheld)) } : {}), ...(staged.length ? { staged: staged.map(f => shownName(f.slug, withheld)) } : {}), ...(unread.length ? { not_checked: unread } : {}) } : {}),
+    ...(open ? { places, separate_facts: separate,
+      message: `${residue ? 'A copy of the fact is still stored.' : left ? `The fact is deleted from the database. ${left}` : 'The fact is deleted.'} This is a targeted deletion, not a full erasure: GBrain cannot yet prove that its text is gone everywhere else, so that part stays incomplete${certain && cutShort ? '. The search for other copies stopped before its end, and only a search with the purged text can finish it' : certain}. ${open.message}` } : {}),
+    ...(pagePurge ? { message: `The page is deleted from the database. ${left || !own?.folder ? left && `${left} ` : 'Nothing of it is left in its file, in what is staged in Git or in the last commit. '}This is a targeted deletion, not a full erasure: GBrain cannot prove that its text is gone from other pages, older commits, backups and other copies, so that part stays incomplete${certain}.` } : {}),
     ...(sweep ? { derivation_sweep: sweep.state, ...(sweep.reason ? { derivation_sweep_reason: sweep.reason } : {}) } : {}), ...(next.length ? { next } : {}) };
 }
 

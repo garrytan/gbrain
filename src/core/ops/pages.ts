@@ -444,7 +444,7 @@ const delete_page: Operation = {
     ...PAGE_MUTATION_PARAMS, expected_revision: { type: 'string', description: 'Revision read; required unless force.' },
     slug: { type: 'string', required: true, description: "Slug of the page to soft-delete, e.g. 'people/alice-example'." },
     source_id: { type: 'string', strictOptional: true, description: "#4329: source holding the row to soft-delete (a multi-source brain can hold the same slug in several sources). Defaults to ctx.sourceId. Remote callers may only target their write source — federated read grants do not confer delete access." },
-    purge: { type: 'boolean', description: 'Hard-delete after coordinated artifact removal (no 72h recovery; status purged once the page, its file and the last commit no longer have the text, else purge_unfinished with what is left and what finishes it). Honored only for the trusted local CLI; remote/MCP callers get permission_denied (a non-boolean value is invalid_params) and keep the soft-delete path.' },
+    purge: { type: 'boolean', description: 'Hard-delete after coordinated artifact removal (no 72h recovery). The answer says that the page is deleted, then what of its text is left and what clears that; it never says the text is gone everywhere. Honored only for the trusted local CLI; remote/MCP callers get permission_denied (a non-boolean value is invalid_params) and keep the soft-delete path.' },
   },
   mutating: true,
   scope: 'write',
@@ -458,8 +458,9 @@ const delete_page: Operation = {
         enforceClientSlugFence(ctx, p.slug, 'delete_page');
         enforceSubagentSlugFence(ctx, p.slug, 'delete_page');
       }
-      return { dry_run: true, action: p.purge === true ? 'purge_page' : 'delete_page', slug: p.slug };
+      return p.purge === true && typeof p.slug === 'string' ? (await import('../belief/purge-gate.ts')).previewPagePurge(ctx.engine, sourceId, p.slug) : { dry_run: true, action: p.purge === true ? 'purge_page' : 'delete_page', slug: p.slug };
     }
+    if (p.purge === true) delete p.force; // a purge names the revision that was shown (belief/purge-gate.ts)
     if (typeof p.slug === 'string') await (await import('../household/placement.ts')).householdDeleteAdmission(ctx.engine, sourceId, normalizeSlug(p.slug), ctx.remote, callerIsOwner());
     return (await import('../repair/origin-carry.ts')).deletePageCarryingPrivate(ctx, p, sourceId);
   },

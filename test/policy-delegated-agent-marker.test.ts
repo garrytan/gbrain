@@ -8,6 +8,9 @@
  * 3. Real seams: maybeDelegateLocalOperation against a real persistence IPC socket (its request validator) and a serve
  *    lock holder. The older-serve case puts a proxy in front of that socket that drops `agent_marker` from the
  *    capabilities answer, as a serve from before this release answers.
+ *
+ * The same for `purge_fact`: an owner that would purge on the confirmation token alone gets no purge without the
+ * revision of its preview.
  */
 import { describe, expect, test } from 'bun:test';
 import { once } from 'node:events';
@@ -56,6 +59,7 @@ async function servePolicyFixture(olderServe: boolean) {
       upstream.on('end', () => {
         const frame = JSON.parse(answer);
         delete frame.result.agent_marker;
+        delete frame.result.purge_revision;
         client.end(JSON.stringify(frame) + '\n');
       });
       upstream.write(head);
@@ -107,6 +111,29 @@ describe('an agent call delegated to a resident serve carries its agent marker (
         await expect(maybeDelegateLocalOperation('delete_page', { slug: 'notes/board-prep', purge: true }, fx.config, { brain: 'host', cwd: fx.dir }))
           .rejects.toMatchObject({ code: 'owner_unavailable' });
         expect(fx.calls.length).toBe(before);
+      });
+    } finally {
+      await fx.close();
+    }
+  }, 60_000);
+});
+
+describe('a fact purge delegated to a resident serve names its preview', () => {
+  for (const older of [true, false]) test(older ? 'a serve that would purge on the token alone gets no purge without a revision, and every other call' : 'a current serve gets every call and refuses that purge itself', async () => {
+    const fx = await servePolicyFixture(older);
+    try {
+      await withEnv(fx.base, async () => {
+        const send = (params: Record<string, unknown>) => maybeDelegateLocalOperation('purge_fact', { id: 7, ...params }, fx.config, { brain: 'host', cwd: fx.dir });
+        const purge = send({ confirm: '0a1b2c3d' });
+        // A current serve refuses it itself (submitPurgeFactMutation).
+        if (older) await expect(purge).rejects.toMatchObject({ code: 'confirmation_required', fix: { argv: ['gbrain', 'forget', '7', '--purge', '--dry-run', '--json'] } });
+        else expect((await purge).handled).toBe(true);
+        expect(fx.calls).toHaveLength(older ? 0 : 1);
+        for (const params of [{ confirm: '0a1b2c3d', expected_revision: 'e'.repeat(16) }, { dry_run: true }, { status: true, request_id: BRAIN }, { match: 'a kite' }]) {
+          const before = fx.calls.length;
+          expect((await send(params)).handled).toBe(true);
+          expect(fx.calls.slice(before).map(c => c.params)).toMatchObject([params]);
+        }
       });
     } finally {
       await fx.close();

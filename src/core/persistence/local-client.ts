@@ -1,4 +1,5 @@
 /** Engine-free CLI routing to the process that already owns a PGLite brain (and, for administration, a Rust brain). */
+import { assertPreviewNamed } from './purge-params.ts';
 import { randomUUID } from 'node:crypto';
 import { hookSessionCwd } from '../session-cwd.ts';
 import { readFileSync } from 'node:fs';
@@ -214,6 +215,8 @@ export async function maybeDelegateLocalOperation(
   // These belong to the CLI context/renderer, not the operation schema.
   if (sourceInParams) delete wireParams.source;
   delete wireParams.json;
+  // An owner from before purges needed a revision would still take `force` for one (ops/pages.ts).
+  if (operation === 'delete_page' && wireParams.purge === true) delete wireParams.force;
   let capability: PersistenceIpcCapabilities;
   try { capability = await residentOwnerCapabilities(socketPath, () => inspectLockHolder(pglitePath), holder, options.startupWaitMs); }
   catch (error) {
@@ -249,6 +252,10 @@ export async function maybeDelegateLocalOperation(
         return { handled: false };
       }
     } else if (behaviorEnvMismatch(capability.read_env, env) !== null) return { handled: false };
+  }
+  // An owner from before a fact purge needed the revision of its preview would delete on the token alone.
+  if (operation === 'purge_fact' && !capability.purge_revision && params.dry_run !== true && params.status !== true && params.match === undefined) {
+    assertPreviewNamed(params, String(params.id), typeof params.source_id === 'string' ? ['--source', params.source_id] : []);
   }
   const registration = readPersistenceCliRegistration(capability.brain_id);
   const roomSent = options.room !== undefined && options.room.length <= PERSISTENCE_ROOM_MAX_CHARS && capability.room === true;

@@ -948,6 +948,15 @@ and none of them ever refuses the work:
 | `room_hints_unavailable` | `degraded` | the room could not be judged (`_meta.room.unavailable` names why): the answer is complete, treat every item as above the room, and follow `fix` when one is given |
 | `room_conflict` | `safety` | the `room` argument named a different room than the harness did: the answer was marked for everyone either names; trust the harness's room |
 
+### Closed source
+
+After a restore, a source can be closed until its owner opens it. Every
+answer to a connection that reads it then carries the `source_closed` notice
+(`kind: degraded`), refusals included. It is not proof of "no notes" and a retry
+does not help. Tell the user that the owner has to run `gbrain beliefs open` at a
+terminal on the brain's machine. Only they can
+([after a restore](../guides/memory-boundaries.md#hidden-after-restore)).
+
 ## Degraded stamp
 
 Every successful read whose result is partial or degraded carries one stamp,

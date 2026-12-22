@@ -34,6 +34,7 @@ import { carryChunkMetadata } from '../core/embed-stale.ts';
 import { normalizeAliasList } from '../core/search/alias-normalize.ts';
 import { normalizeSlug, withStoredSlug } from '../core/utils.ts';
 import { withReservedConfigWrite } from '../core/config-snapshot.ts';
+import { readClosedSources } from '../core/belief/closed-sources.ts';
 import { copyPurgedFactIds, skipPurgedFactIds } from '../core/facts/purge-places.ts';
 import { copyMigrationEventTimeline, copyMigrationNeedsRederive } from './migrate-needs-rederive.ts';
 import {
@@ -1001,6 +1002,9 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
   const migration = { from: sourceKind, to: opts.targetEngine };
   await assertMigrationSeesEveryRow(sourceEngine, { side: 'source', ...migration });
   await assertUnmanagedCanonicalWriter(sourceEngine, 'engine migration', { migration: { side: 'source', ...migration } });
+  // The target would not know that a restore closed a source.
+  const closed = await readClosedSources(sourceEngine);
+  if (closed.length) throw opError('confirmation_required', `Source ${closed.join(', ')} is closed after a restore, so this brain cannot move to another engine yet. Nothing was changed.`, 'Ask the owner to run gbrain beliefs open at a terminal on this machine, then migrate again.');
   await assertLegacyEngineMigration(sourceEngine, { side: 'source', ...migration });
   const config = loadConfig();
   if (!config) {

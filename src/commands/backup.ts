@@ -15,7 +15,8 @@
  * back to the cached verdict + age (cache-derived exit code), never a crash;
  */
 
-import { isAbsolute } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
+import { purgeMirrorPath } from '../core/belief/purge-record.ts';
 import { OperationError, opError } from '../core/ops/contract.ts';
 import { redactUrlsInText } from '../core/url-redact.ts';
 import { redactConnectionInfo } from '../core/audit/redact-connection-info.ts';
@@ -196,6 +197,12 @@ async function runVerifyStore(args: string[]): Promise<BackupCliResult> {
   }
 }
 
+/** Where the archive's own brain keeps its record of purges; the restore reports an archive that cannot be read. */
+async function originalPurgeMirror(archive: string): Promise<string | undefined> {
+  const { readBackupManifest } = await import('../core/backup/archive.ts');
+  try { return purgeMirrorPath(join(String((readBackupManifest(resolve(archive)) as { original_root?: unknown }).original_root), '.gbrain')); } catch { return undefined; } // silent-read-ok: restoreBackup names the fault
+}
+
 export async function runBackupCli(
   args: string[],
   connect: () => Promise<BrainEngine>,
@@ -236,7 +243,9 @@ export async function runBackupCli(
         if (!values['--into'] || values['--output'] || positional.length !== 1) throw backupUsageError(sub, 'gbrain backup restore takes one ARCHIVE and --into <absolute new root>.');
         if (values['--mode'] !== undefined && !['new-brain', 'recovery'].includes(values['--mode'])) throw new Error('Restore --mode must be new-brain or recovery.');
         if (values['--purge-mirror'] !== undefined && !isAbsolute(values['--purge-mirror'])) throw backupUsageError(sub, '--purge-mirror takes an absolute path to a copy of the original brain\'s .gbrain/purge-events.jsonl.');
-        const result = await restoreBackup({ archive: positional[0], into: values['--into'], mode: values['--mode'] === 'recovery' ? 'recovery' : 'new_brain',
+        const { ownerConfirmsRecord } = await import('./beliefs-replay-purges.ts'), mirror = values['--purge-mirror'] ?? await originalPurgeMirror(positional[0]);
+        const recordConfirmed = mirror !== undefined && await ownerConfirmsRecord(mirror);
+        const result = await restoreBackup({ recordConfirmed, archive: positional[0], into: values['--into'], mode: values['--mode'] === 'recovery' ? 'recovery' : 'new_brain',
           confirmQuiesced: confirmations.has('--confirm-quiesced'), confirmBackupCompatible: confirmations.has('--confirm-backup-compatible'),
           confirmAuthorityReviewed: confirmations.has('--confirm-authority-reviewed'), ...(values['--purge-mirror'] ? { purgeMirror: values['--purge-mirror'] } : {}) });
         if (json) console.log(JSON.stringify({ ok: true, ...result }));

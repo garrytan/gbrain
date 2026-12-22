@@ -1582,6 +1582,15 @@ and none of them ever refuses the work:
 | `room_hints_unavailable` | `degraded` | the room could not be judged (`_meta.room.unavailable` names why): the answer is complete, treat every item as above the room, and follow `fix` when one is given |
 | `room_conflict` | `safety` | the `room` argument named a different room than the harness did: the answer was marked for everyone either names; trust the harness's room |
 
+### Closed source
+
+After a restore, a source can be closed until its owner opens it. Every
+answer to a connection that reads it then carries the `source_closed` notice
+(`kind: degraded`), refusals included. It is not proof of "no notes" and a retry
+does not help. Tell the user that the owner has to run `gbrain beliefs open` at a
+terminal on the brain's machine. Only they can
+([after a restore](../guides/memory-boundaries.md#hidden-after-restore)).
+
 ## Degraded stamp
 
 Every successful read whose result is partial or degraded carries one stamp,
@@ -4726,7 +4735,7 @@ Current builds open an isolated single-connection pool for `--from-url-env` (clo
 5. Verify that previously purged data is erased and no pending purges remain (read-only):
    - Re-run the dry run from step 3 and confirm `replays` is empty (`0 purge(s)`).
    - Check known purged slugs and topics with `gbrain get <slug>` (must return not found) and `gbrain recall "<topic>" --json` (must return no resurrected facts).
-6. If neither the pre-restore Postgres database nor `purge-events.jsonl` was retained, automatic replay cannot reconstruct the purge list. Audit known erased slugs or facts manually with `gbrain get <slug>` / `gbrain recall "<topic>" --json` and re-run `gbrain delete <slug> --purge --force` (one page at a time with explicit owner approval) or `gbrain forget <fact-id> --purge` (with explicit owner approval) for any resurrected purged facts.
+6. If neither the pre-restore Postgres database nor `purge-events.jsonl` was retained, automatic replay cannot reconstruct the purge list. Audit known erased slugs or facts manually with `gbrain get <slug>` / `gbrain recall "<topic>" --json` and re-run `gbrain delete <slug> --purge --dry-run` and the command it prints (one page at a time with explicit owner approval) or `gbrain forget <fact-id> --purge` (with explicit owner approval) for any resurrected purged facts.
 
 ---
 

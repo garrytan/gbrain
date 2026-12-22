@@ -9,7 +9,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
-import { PURGE_MIRROR_FILE } from '../src/core/belief/purge-mirror.ts';
+import { markExistingRecord, PURGE_MIRROR_FILE } from '../src/core/belief/purge-mirror.ts';
 import { checkPurgeMirror } from '../src/commands/doctor/checks/purge-mirror.ts';
 
 let root: string;
@@ -29,6 +29,7 @@ async function runWithCount(dbRequests: string[], mirroredRequests: string[]) {
     join(home, PURGE_MIRROR_FILE),
     mirroredRequests.map(request => JSON.stringify({ kind: 'intent', request })).join('\n') + '\n',
   );
+  await markExistingRecord({ executeRaw: async () => mirroredRequests.map(request => ({ request })) } as never, home);
   return checkPurgeMirror(engine, home);
 }
 

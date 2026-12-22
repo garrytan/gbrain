@@ -154,6 +154,8 @@ export async function deletePageCarryingPrivate(ctx: OperationContext, p: Record
     if (origin && (await originOf(ctx.engine, sourceId, origin.slug).catch(() => null))?.deleted) await carryPrivate(ctx.engine, [origin], batch).catch(() => undefined);
     return finishPagePurge(ctx, result);
   }
+  // Before the pages derived from it are labelled: a refused purge changes nothing.
+  if (!await ctx.engine.readDeletePageRequest(sourceId, String(p.request_id))) await (await import('../belief/purge-gate.ts')).assertPagePurgeStarts(ctx.engine, sourceId, String(p.request_id), p);
   let origin: (Origin & { deleted: boolean }) | null;
   try { origin = slug ? await originOf(ctx.engine, sourceId, slug) : null; }
   catch {

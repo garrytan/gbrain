@@ -1027,6 +1027,9 @@ test/prune-noisy-mentions-belief-fastpath.test.ts
 test/publish-redact-unpushed-gst2988.test.ts
 test/published-works-gates.test.ts
 test/purge-age-coordinated.test.ts
+test/purge-closed-source-cli.test.ts
+test/purge-closed-source-derived.test.ts
+test/purge-closing-mark-database.test.ts
 test/purge-context-facts-8859.test.ts
 test/purge-cross-source-rederive-10924.test.ts
 test/purge-deleted-overlong-filename-11404.test.ts
@@ -1039,10 +1042,13 @@ test/purge-global-marker.test.ts
 test/purge-mirror-fact-replay-12501.test.ts
 test/purge-missing-cache-6911.test.ts
 test/purge-name-stores-9068.test.ts
+test/purge-page-folder.test.ts
 test/purge-pending-not-failed-9742.test.ts
 test/purge-read-surfaces.test.ts
 test/purge-rederive-concept-hold-9653.test.ts
+test/purge-repeated-after-restore.test.ts
 test/purge-replay-identity-and-record.test.ts
+test/purge-replay-proof.test.ts
 test/purge-root-metafile-7613.test.ts
 test/purge-scrub-followups-9068.test.ts
 test/purge-slug-stores-9146.test.ts
@@ -1050,6 +1056,7 @@ test/purge-sync-tombstone-hold-7130.test.ts
 test/purge-unmanaged-redacts-managed-journal.test.ts
 test/purge-unproven-automation.test.ts
 test/purge-with-and-without-server.test.ts
+test/purge-withheld-from-others.test.ts
 test/purged-change-reason-8635.test.ts
 test/purged-change-reasons-repair-gst2886.test.ts
 test/qm-attest-write-boundary.test.ts

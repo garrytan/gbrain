@@ -35,6 +35,7 @@ export const RULES_SUBCOMMANDS = ['list', 'show', 'approve', 'retire', 'check'] 
 export const GUESTS_SUBCOMMANDS = ['init', 'promote', 'grant-owner-clients'] as const;
 export const PEOPLE_SUBCOMMANDS = ['candidates', 'promote', 'reject', 'hold', 'undo'] as const;
 export const CLAIMS_SUBCOMMANDS = ['check'] as const;
+export const BELIEFS_SUBCOMMANDS = ['enable', 'disable', 'status', 'changes', 'reconcile', 'backfill', 'replay-purges', 'hidden', 'open'] as const;
 export const EPISODE_SUBCOMMANDS = ['preview', 'enable', 'status', 'sync', 'disable', 'revoke', 'import', 'report', 'query', 'export', 'purge'] as const;
 export const WORKS_SUBCOMMANDS = ['feeds', 'add', 'refresh', 'import', 'attach-transcript', 'transcript', 'confirm-role', 'adopt', 'remove', 'restore', 'list', 'status'] as const;
 export const SCHEMA_SUBCOMMANDS = [
@@ -75,6 +76,7 @@ export const ROUTERS: Readonly<Record<string, RouterInventory>> = {
   guests: { subcommands: GUESTS_SUBCOMMANDS, bareHelpFirst: true },
   people: { subcommands: PEOPLE_SUBCOMMANDS, bareHelpFirst: true },
   claims: { subcommands: CLAIMS_SUBCOMMANDS, bareHelpFirst: true },
+  beliefs: { subcommands: BELIEFS_SUBCOMMANDS, bareHelpFirst: true },
   // `gbrain correct "<rule>"` takes free text; a one-word rule `help` prints usage instead, so --help never opens the brain.
   correct: { subcommands: CORRECT_SUBCOMMANDS, bareHelpFirst: true },
   rules: { subcommands: RULES_SUBCOMMANDS, bareHelpFirst: true },

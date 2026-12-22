@@ -590,6 +590,14 @@ REVOKE TRUNCATE, TRIGGER, REFERENCES ON access_policy_state, access_rules, acces
 ```
 <!-- gbrain:access-rls-recipe:end -->
 
+A row of `access_pending_coverage` can also say that a source is closed after a
+restore (`detail.purge_replay`). Migration v361 adds a trigger that keeps that part
+through any delete, insert or update of the row, such as the folder-rule statements
+of an older version, which then succeed with a warning. Only `gbrain beliefs open`
+sets `gbrain.open_closed_source` in its transaction and takes it away. A role that
+cannot read the row finds the closed sources in `config`, under
+`purge_replay.closed.<source>`.
+
 **In engine-sql.** A read in a migrated domain takes a `ScopedRead` when it
 runs through this helper and a `LegacyUnscopedRead` when it runs on the pool
 (`src/core/engine-sql/brands.ts`); the engine obtains the branded executor, so

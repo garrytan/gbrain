@@ -42,11 +42,14 @@ export async function listPurgePlaceTables(raw: EngineRawRead): Promise<PlaceTab
   return [...tables.values()];
 }
 
-/** Everything that is not a letter or a digit, written so that JavaScript and PostgreSQL read it the same way: spaces, punctuation and symbols. */
-const BETWEEN = '[\\u0001-\\u002f\\u003a-\\u0040\\u005b-\\u0060\\u007b-\\u00a9\\u00ab-\\u00b1\\u00b4\\u00b6-\\u00b8\\u00bb\\u00bf\\u00d7\\u00f7\\u1680\\u180e\\u2000-\\u206f\\u20a0-\\u20cf\\u2190-\\u245f\\u2500-\\u2775\\u2794-\\u2bff\\u3000-\\u3004\\u3008-\\u3020\\u3030\\ufe00-\\ufe6f\\uff01-\\uff0f\\uff1a-\\uff20\\uff3b-\\uff40\\uff5b-\\uff65\\ufeff]';
-/** What may stand between two letters of a fact in a stored copy: any of that, and the letter of an escape stored JSON writes (`\\n`), however often it was escaped. */
-const GAP = `(?:\\\\(?:[nrtbf]|u00[01][0-9a-f])|${BETWEEN})*`;
-const RUN = new RegExp(`${BETWEEN}{2,}`, 'gu'), NOT_LETTERS = new RegExp(BETWEEN, 'gu');
+/** Everything that is not a letter, a digit or a backslash, written so that JavaScript and PostgreSQL read it the same way: spaces, punctuation and symbols. */
+const OTHERS = '\\u0001-\\u002f\\u003a-\\u0040\\u005b\\u005d-\\u0060\\u007b-\\u00a9\\u00ab-\\u00b1\\u00b4\\u00b6-\\u00b8\\u00bb\\u00bf\\u00d7\\u00f7\\u1680\\u180e\\u2000-\\u206f\\u20a0-\\u20cf\\u2190-\\u245f\\u2500-\\u2775\\u2794-\\u2bff\\u3000-\\u3004\\u3008-\\u3020\\u3030\\ufe00-\\ufe6f\\uff01-\\uff0f\\uff1a-\\uff20\\uff3b-\\uff40\\uff5b-\\uff65\\ufeff';
+/**
+ * What may stand between two letters of a fact in a stored copy: any of that, a backslash, and the letter of an escape stored
+ * JSON writes (`\\n`), however often it was escaped. Each character is read in one way only, so a long run costs no more than its length.
+ */
+const GAP = `(?:\\\\(?:(?=\\\\)|(?!\\\\)(?:[nrtbf]|u00[01][0-9a-f])?)|[${OTHERS}])*`;
+const RUN = new RegExp(`[${OTHERS}\\\\]{2,}`, 'gu'), NOT_LETTERS = new RegExp(`[${OTHERS}\\\\]`, 'gu');
 /** Runs between letters, shortened to their last character: enough to compare, and bounded however much stands between two words. */
 export const squeeze = (text: string): string => text.replace(RUN, run => run.at(-1)!);
 /** A longer fact is looked for by its first 200 letters and digits. */
@@ -76,10 +79,10 @@ export interface PlaceRow { source: string | null; slug: string | null; state: s
 
 /**
  * The rows of one table that hold a needle, grouped by the page they belong to: the first 20 groups, `total` counting all
- * of them. The fact's words on one of `separatePages` are that page's own fact (`readSeparateFacts`). Rows a sweep of
+ * of them (`limit` null: every group). The fact's words on one of `separatePages` are that page's own fact (`readSeparateFacts`). Rows a sweep of
  * stored derivation results still running for one of `sweeps` deletes are left out.
  */
-export async function searchPurgePlaceTable(raw: EngineRawRead, place: PlaceTable, sourceId: string, needles: PlaceNeedles, separatePages: readonly string[], sweeps: readonly string[]): Promise<PlaceRow[]> {
+export async function searchPurgePlaceTable(raw: EngineRawRead, place: PlaceTable, sourceId: string, needles: PlaceNeedles, separatePages: readonly string[], sweeps: readonly string[], limit: number | null = 20): Promise<PlaceRow[]> {
   if (!place.columns.length) return [];
   const column = (c: PlaceTable['columns'][number]) => c.bytes ? sqlFragment`encode(t.${trustedSql(quoteIdentifier(c.name))},'escape')` : sqlFragment`t.${trustedSql(quoteIdentifier(c.name))}::text`;
   const any = (parts: SqlFragment[]) => parts.length ? sqlFragment`COALESCE(${joinFragments(parts, ' OR ')},false)` : sqlFragment`false`;
@@ -101,7 +104,7 @@ export async function searchPurgePlaceTable(raw: EngineRawRead, place: PlaceTabl
       FROM ${trustedSql(quoteIdentifier(place.table))} t${joined ? sqlFragment` LEFT JOIN pages p ON p.id=t.${trustedSql(quoteIdentifier(page))}` : sqlFragment``}
       WHERE (${source}=${sourceId} OR ${source} IS NULL)${skip} AND (${linked} OR ${quoted})) q
     WHERE q.linked OR q.slug IS NULL OR q.slug <> ALL(${[...separatePages]}::text[])
-    GROUP BY 1, 2, 3 ORDER BY q.slug COLLATE "C" NULLS LAST, 3 LIMIT 20`);
+    GROUP BY 1, 2, 3 ORDER BY q.slug COLLATE "C" NULLS LAST, 3 LIMIT ${limit}`);
   return raw<PlaceRow>(text, params);
 }
 

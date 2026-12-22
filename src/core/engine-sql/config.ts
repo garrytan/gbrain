@@ -14,11 +14,6 @@ export async function getConfigValues(exec: LegacyUnscopedRead, keys: readonly s
   return exec.executeRaw<{ key: string; value: string }>('SELECT key, value FROM config WHERE key = ANY($1::text[]) ORDER BY key COLLATE "C"', [[...keys]]);
 }
 
-/** The rest of every key under `prefix` whose value starts with `start`. */
-export async function listConfigKeysHolding(raw: BrainEngine['executeRaw'], prefix: string, start: string): Promise<string[]> {
-  return (await raw<{ rest: string }>('SELECT substr(key, length($1::text)+1) AS rest FROM config WHERE starts_with(key, $1) AND starts_with(value, $2) ORDER BY 1', [prefix, start])).map(r => r.rest);
-}
-
 /** Every key with `prefix`, with its value. */
 export const readConfigWithPrefix = (raw: BrainEngine['executeRaw'], prefix: string): Promise<Array<{ key: string; value: string }>> =>
   raw<{ key: string; value: string }>('SELECT key, value FROM config WHERE starts_with(key, $1) ORDER BY key', [prefix]);

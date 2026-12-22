@@ -22,7 +22,8 @@ import {
   DRIFT_SAMPLE_PAGES, coverageIntervals, coveredSources, fillCommitMarks, orphanLifetimes, reconcileBeliefDrift, scanBeliefDrift, unmarkedPublications,
 } from '../../../core/belief/coverage-report.ts';
 import { preimageGaps } from '../../../core/belief/preimages.ts';
-import { listPartialReplays, readPendingPurgeReplays } from '../../../core/belief/purge-mirror.ts';
+import { HIDDEN_MARKS, readClosed, readClosedSources } from '../../../core/belief/closed-sources.ts';
+import { listOpenReplays, readPendingPurgeReplays } from '../../../core/belief/purge-mirror.ts';
 
 const DOCS = 'docs/designs/BELIEF_LEDGER.md#73-the-doctor-coverage-check';
 const UNSAFE_REPLAY = new Set(['unavailable', 'incomplete', 'partial', 'unverified']);
@@ -32,6 +33,17 @@ async function runBeliefLedger(ctx: DoctorContext): Promise<Check[]> {
   try {
     const engine = connectedEngine(ctx);
     const scope = doctorSourceIds(ctx);
+    const closed = (await readClosedSources(engine)).filter(id => !scope || scope.includes(id));
+    if (closed.length) {
+      const hidden = await readClosed(engine).then(all => all.some(c => c.text === null), () => false);
+      checks.push({ name: 'belief_ledger_coverage', status: 'warn', details: { closed_sources: closed, docs: DOCS },
+        message: `Source ${closed.join(', ')} is closed after a restore: something in it may be what you purged after the backup was made. Until you open it, no other connection can read or change it, agents connected through MCP included.${hidden ? ` ${HIDDEN_MARKS}` : ''}`,
+        fix: { argv: ['gbrain', 'beliefs', 'open'], consent: [], actor: 'user', ask_user: true, requires_exclusive: false, docs: DOCS,
+          why: 'Shows what may be the purged text, asks once and opens the source. Only its owner can, at a terminal; gbrain beliefs hidden lists the same without the words.',
+          user_message: `Your restored brain may contain something you purged after the backup was made, so source ${closed.join(', ')} is closed. Please run gbrain beliefs open in a terminal on this machine: it shows what may be purged text, how to delete it, and asks once before it opens the source.`,
+          verify: doctorVerify('belief_ledger_coverage') } });
+      return checks;
+    }
     const pendingReplays = await readPendingPurgeReplays(engine, scope);
     if (pendingReplays.length) {
       const names = pendingReplays.map(p => p.source_id).join(', ');
@@ -58,7 +70,7 @@ async function runBeliefLedger(ctx: DoctorContext): Promise<Check[]> {
     }
     const sources = (await coveredSources(engine)).filter(id => !scope || scope.includes(id));
     if (!sources.length) {
-      const partial = await listPartialReplays(engine);
+      const partial = await listOpenReplays(engine);
       if (partial.length) {
         checks.push({ name: 'belief_ledger_coverage', status: 'warn', details: { partial_purge_replays: partial, docs: DOCS },
           message: `This brain was restored from a backup, and GBrain could not confirm every purge made after it: ${partial.join(', ')}. What they purged may be readable again.`,

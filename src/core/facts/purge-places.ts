@@ -21,6 +21,7 @@ import { readConfigWithPrefix } from '../engine-sql/config.ts';
 import { PURGED_FACT_IDS_KEY } from '../engine-sql/timeline.ts';
 import { advanceFactIds, COMPARED, listLoosePieces, listPieceBodies, listPurgePlaceTables, listUploads, placeNeedles, readOneSnapshot, readPieces, readSeparateFacts, readUploadPart, searchPurgePlaceTable,
   squeeze, staleSearchIndex, type PieceBody, type PlaceNeedles, type SeparateFact } from '../engine-sql/purge-places.ts';
+import { escapeFenceCell } from '../fence-shared.ts';
 import { dropPurgedFenceRows } from './purge-overlay.ts';
 
 /** A place that holds the words (`found`) or was not read to its end (`unchecked`, with the `reason`). */
@@ -53,7 +54,7 @@ export function __setPurgePlaceBudgetForTests(ms: number | null): void { budgetM
 class SearchStopped extends Error {}
 
 /** Said with every answer: GBrain cannot see a copy in any of these. */
-export const NOT_SEARCHED = 'GBrain does not search other sources, Git history, backups, attachments and other files that are not Markdown, files outside the page folder, logs, or copies on other machines, and it recognizes the fact in other words only where they name its id.';
+export const NOT_SEARCHED = 'GBrain does not search other sources, Git history, backups, attachments and other files that are not Markdown, files outside the page folder, logs, or copies on other machines, and a backup made before the purge still has the text. It recognizes the fact in other words only where they name its id.';
 
 const list = (names: readonly string[], count: number) => names.length ? `${names.join(', ')}${count > names.length ? ` and ${count - names.length} more` : ''}` : `${count} row(s)`;
 const NAMES: Record<string, (where: string) => string> = {
@@ -135,6 +136,8 @@ export interface PlaceSearchInput {
   names?: readonly string[];
   /** Files whose rewrite by this purge is still queued, by path, with their page. */
   rewriting?: ReadonlyMap<string, string>;
+  /** Pages whose entries this purge deletes: the answer names them. */
+  planned?: readonly string[];
   /** Hashes of names an earlier search with the text withheld. */
   withheld?: readonly string[];
   /** Inside a restore's own transaction, whose statement timeout stays its own. `folder` maps a page folder to where the restore put it. */
@@ -181,7 +184,7 @@ export async function searchPurgePlaces(engine: BrainEngine, input: PlaceSearchI
     };
     const sweeps = has('page_segment_derivations') && (await raw<{ there: boolean }>("SELECT to_regclass('page_segment_derivation_purges') IS NOT NULL AS there"))[0]?.there ? input.sweeps ?? [] : [];
     for (const table of tables) await read(table.table, async sub => {
-      for (const row of await searchPurgePlaceTable(sub, table, sourceId, needles, [...own.pages], sweeps)) {
+      for (const row of await searchPurgePlaceTable(sub, table, sourceId, needles, [...own.pages], sweeps, 20)) {
         const place = row.state === 'trashed' ? 'trashed_pages' : row.state === 'queued' ? 'queued_writes' : table.table;
         hit(place, row.slug, row, row.rows);
         if (row.total > 20 && row.slug !== null) hits.get(place)!.count = Math.max(hits.get(place)!.count, row.total);
@@ -258,8 +261,8 @@ export async function searchPurgePlaces(engine: BrainEngine, input: PlaceSearchI
     out.places.push({ place, status: 'found', holds: at.linked && at.quoted ? 'both' : at.linked ? 'linked' : 'quoted', where, count: at.count, say: saying(place, list(where, at.count)) });
   }
   out.separate = out.separate.map(s => ({ ...s, about: s.about === null ? null : named(s.about) }));
-  // The answer also names the pages whose files wait for their rewrite.
-  for (const slug of input.rewriting?.values() ?? []) named(slug);
+  // The answer also names the page folder, the pages whose files wait for their rewrite, and those whose entries the purge deletes.
+  for (const name of [...input.rewriting?.values() ?? [], ...input.planned ?? [], ...folder ? [folder.path] : []]) named(name);
   out.withheld = [...withheld];
   out.places.sort((a, b) => a.status === b.status ? ORDER(a.place) - ORDER(b.place) || (a.place < b.place ? -1 : 1) : a.status === 'found' ? -1 : 1);
   return out;
@@ -303,7 +306,7 @@ export function describePlaces(places: readonly PurgePlace[], opts: { again?: st
   if (at.has('pages') || at.has('page_files')) next.push('Look at each page or file named above, and edit the wording out if it is the fact and not only a mention.');
   if (at.has('facts')) next.push('List the facts that still say it with gbrain forget --purge --match "<the fact\'s text>"' + from + ', and purge or edit each one.');
   if (at.has('timeline_entries')) next.push('Once no page carries the entry, run gbrain extract timeline --prune-orphans' + from.replace('--source', '--source-id') + '.');
-  if (at.has('trashed_pages')) next.push('Purge a trashed page you no longer need with gbrain delete <slug> --purge --force' + from + '.');
+  if (at.has('trashed_pages')) next.push('Purge a trashed page you no longer need with the command that gbrain delete <slug> --purge --dry-run' + from + ' prints.');
   if (at.has('queued_writes')) next.push('Let the queued write finish, then edit its page.');
   if (opts.again && places.length) next.push(`To look again, run ${opts.again} --match "<the fact's text>"; GBrain does not keep purged wording, so only you can supply it.`);
   if (others.length) next.push(`To see whose fact that is, run gbrain forget ${others.length === 1 ? others[0]!.id : '<id>'} --purge --dry-run${from}${others.length === 1 ? '' : ' with one of those ids'}, which changes nothing; without --dry-run it purges that fact too.`);

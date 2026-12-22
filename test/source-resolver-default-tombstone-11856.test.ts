@@ -211,7 +211,7 @@ for (const kind of testBackends()) {
         const purged = await delete_page.handler(await bareContext(), {
           slug: 'notes/alpha-example',
           purge: true,
-          force: true,
+          expected_revision: (await engine.readPageSnapshot('notes/alpha-example', { sourceId: 'default', includeDeleted: true }))!.revision,
         }) as Record<string, unknown>;
         expect(purged.status).toBe('purged');
         expect(purged.source_id).toBe('default');
@@ -311,7 +311,7 @@ for (const kind of testBackends()) {
         });
 
         // After purging the tombstone, legacy fallback (countSourcePages === 0) routes back to sole_non_default.
-        await delete_page.handler(await bareContext(), { slug: 'notes/alpha-example', purge: true, force: true });
+        await delete_page.handler(await bareContext(), { slug: 'notes/alpha-example', purge: true, expected_revision: (await engine.readPageSnapshot('notes/alpha-example', { sourceId: 'default', includeDeleted: true }))!.revision });
         expect(await resolveSourceWithTier(legacyProxy, null, neutralCwd)).toMatchObject({
           source_id: 'side',
           tier: 'sole_non_default',

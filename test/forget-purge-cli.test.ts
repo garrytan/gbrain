@@ -65,12 +65,16 @@ describe('gbrain forget --purge', () => {
     expect(await engine.executeRaw('SELECT 1 FROM facts WHERE id=$1', [factId])).toHaveLength(0);
   }, 60_000);
 
-  test('no terminal: refuses without --yes and --request-id (exit 3); with both it purges and --status reports it', async () => {
+  test('no terminal: refuses without --yes, --request-id and the shown revision (exit 3); with all of them it purges and --status reports it', async () => {
     const refused = await capture(() => runForgetPurge(engine, [String(factId), '--purge', '--yes', '--json'], { interactive: () => false }));
     expect(refused.code).toBe(3);
     expect(await engine.executeRaw('SELECT 1 FROM facts WHERE id=$1', [factId])).toHaveLength(1);
     const requestId = randomUUID();
-    const done = await capture(() => runForgetPurge(engine, [String(factId), '--purge', '--yes', '--request-id', requestId, '--json'], { interactive: () => false }));
+    const unseen = await capture(() => runForgetPurge(engine, [String(factId), '--purge', '--yes', '--request-id', requestId, '--json'], { interactive: () => false }));
+    expect(unseen.code).toBe(3);
+    expect(await engine.executeRaw('SELECT 1 FROM facts WHERE id=$1', [factId])).toHaveLength(1);
+    const { expected_revision } = JSON.parse((await capture(() => runForgetPurge(engine, [String(factId), '--purge', '--dry-run', '--json'], { interactive: () => false }))).out);
+    const done = await capture(() => runForgetPurge(engine, [String(factId), '--purge', '--yes', '--request-id', requestId, '--expected-revision', expected_revision, '--json'], { interactive: () => false }));
     const receipt = JSON.parse(done.out);
     expect(receipt.request_id).toBe(requestId);
     expect([10, 19]).toContain(receipt.exit_code);

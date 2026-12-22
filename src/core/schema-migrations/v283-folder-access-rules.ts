@@ -163,6 +163,17 @@ CREATE TRIGGER access_rules_mark_restricted AFTER INSERT ON access_rules
 DROP TRIGGER IF EXISTS access_pending_coverage_mark_restricted ON access_pending_coverage;
 CREATE TRIGGER access_pending_coverage_mark_restricted AFTER INSERT ON access_pending_coverage
   FOR EACH ROW EXECUTE FUNCTION gbrain_access_mark_restricted();
+-- A restore of a backup from before this table left its closing marks in config (src/core/belief/closed-sources.ts).
+INSERT INTO access_policy_state (source_id) SELECT DISTINCT s.id FROM config c CROSS JOIN LATERAL jsonb_object_keys(c.value::jsonb) AS k(id) JOIN sources s ON s.id = k.id
+  WHERE starts_with(c.key, 'purge_replay.mark.') ON CONFLICT (source_id) DO NOTHING;
+INSERT INTO access_pending_coverage AS a (source_id, prefix, reason, detail)
+  SELECT s.id, '', 'invalid', jsonb_build_object('purge_replay', jsonb_object_agg(substr(c.key, length('purge_replay.mark.') + 1), m.value))
+    FROM config c CROSS JOIN LATERAL jsonb_each(c.value::jsonb) AS m JOIN sources s ON s.id = m.key WHERE starts_with(c.key, 'purge_replay.mark.') GROUP BY s.id
+  ON CONFLICT (source_id, prefix, reason) DO UPDATE SET detail = COALESCE(a.detail, '{}'::jsonb)
+    || jsonb_build_object('purge_replay', COALESCE(a.detail -> 'purge_replay', '{}'::jsonb) || (EXCLUDED.detail -> 'purge_replay'));
+INSERT INTO config (key, value) SELECT DISTINCT 'purge_replay.closed.' || k.id, '1' FROM config c CROSS JOIN LATERAL jsonb_object_keys(c.value::jsonb) AS k(id)
+  WHERE starts_with(c.key, 'purge_replay.mark.') ON CONFLICT (key) DO NOTHING;
+DELETE FROM config WHERE starts_with(key, 'purge_replay.mark.');
 DO $rls$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles pr WHERE pg_has_role(current_user, pr.oid, 'USAGE') AND (pr.rolbypassrls OR pr.rolsuper)) THEN
     ALTER TABLE access_policy_state ENABLE ROW LEVEL SECURITY;

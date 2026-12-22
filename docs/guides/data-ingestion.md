@@ -80,7 +80,7 @@ assignments (quoted values may contain punctuation), and typed passwords
 after a credential label (see [Credential redaction](#credential-redaction)) become `<REDACTED:…>` placeholders (preview with
 `--dry-run`; no pattern set is complete, so if a secret still lands see
 ["If a secret reached the brain"](../../SECURITY.md#if-a-secret-reached-the-brain):
-rotate it, then `gbrain delete <slug> --purge`). Embedding is off by default
+rotate it, then run the command `gbrain delete <slug> --purge --dry-run` prints). Embedding is off by default
 for bulk backfills, and re-runs are free — unchanged sessions skip on content hash:
 
 ```bash
@@ -191,8 +191,8 @@ never the text. The doctor check `transcript_secret_exposure` reads the
 audit's cached summary (it never scans pages itself) and says when no audit
 has run or what the last one found and how long ago. Review, edit and
 removal are separate steps: `gbrain get <slug>`, then `gbrain put <slug> <
-edited.md` to remove the credential, or `gbrain delete <slug> --purge` after
-asking the user. Rotate any real credential that reached a page (see
+edited.md` to remove the credential, or the command `gbrain delete <slug> --purge --dry-run`
+prints, after asking the user. Rotate any real credential that reached a page (see
 ["If a secret reached the brain"](../../SECURITY.md#if-a-secret-reached-the-brain)),
 then re-run the audit.
 

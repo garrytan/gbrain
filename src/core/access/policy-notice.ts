@@ -7,6 +7,8 @@
  * and check again, then the brain host finishes or fixes it.
  */
 import type { Notice } from '../agent-output.ts';
+import { readClosedSources } from '../belief/closed-sources.ts';
+import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { federatedSearchScope } from '../ops/context.ts';
 import { hostFix } from '../ops/op-fix.ts';
@@ -14,9 +16,10 @@ import { currentCallerAccess } from '../search/private-visibility.ts';
 
 const READ_OPS: ReadonlySet<string> = new Set(['search', 'query', 'recall', 'list_pages', 'get_page', 'fetch', 'get_links', 'get_backlinks', 'traverse_graph', 'resolve_slugs', 'get_timeline']);
 
-export function accessPolicyNotices(op: string, ctx: OperationContext): Notice[] {
+/** `closed`: `source_closed` rides this call and speaks for the whole sources in its coverage. */
+export function accessPolicyNotices(op: string, ctx: OperationContext, closed = false): Notice[] {
   if (ctx.remote === false || !READ_OPS.has(op)) return [];
-  return [...readSharedNotices(ctx), ...folderPolicyNotices(ctx)];
+  return [...readSharedNotices(ctx), ...folderPolicyNotices(ctx, closed)];
 }
 
 /**
@@ -35,12 +38,38 @@ function readSharedNotices(ctx: OperationContext): Notice[] {
   }];
 }
 
-function folderPolicyNotices(ctx: OperationContext): Notice[] {
-  const coverage = currentCallerAccess().folderCoverage;
+function readableSources(ctx: OperationContext): string[] {
+  const scope = federatedSearchScope(ctx);
+  return scope.sourceIds ?? (scope.sourceId !== undefined ? [scope.sourceId] : []);
+}
+
+/**
+ * `source_closed`, on every call of a connection that reads a source its owner has not opened again after a restore
+ * (belief/closed-sources.ts), refusals included. It says that and nothing else: no name, no number, nothing of what is undecided.
+ */
+export async function closedSourceNotices(engine: BrainEngine, ctx: OperationContext): Promise<Notice[]> {
+  if (ctx.remote === false || !currentCallerAccess().folderCoverage.some(c => c.prefix === '')) return [];
+  try {
+    const readable = readableSources(ctx), closed = (await readClosedSources(engine)).filter(id => readable.includes(id));
+    if (!closed.length) return [];
+    return [{
+      code: 'source_closed',
+      kind: 'degraded',
+      why: `${readable.length === 1 ? 'The source this connection reads is' : 'A source this connection reads is'} closed after a restore, and only its owner can open it again, on the machine of this brain. `
+        + 'An empty answer or a refusal does not mean that there are no notes. Tell the user; a retry does not help.',
+      // Without --all-sources the fix would be pinned to the source this connection writes to, which need not be the closed one.
+      fix: hostFix(ctx, ['gbrain', 'beliefs', 'open', '--all-sources'], 'Shows the owner at a terminal what is undecided, asks once and opens the source.'),
+    }];
+  } catch { // silent-read-ok: folderPolicyNotices then says that a source is not fully readable
+    return [];
+  }
+}
+
+function folderPolicyNotices(ctx: OperationContext, closed: boolean): Notice[] {
+  const coverage = currentCallerAccess().folderCoverage.filter(c => !closed || c.prefix !== '');
   if (!coverage.length) return [];
   try {
-    const scope = federatedSearchScope(ctx);
-    const readable = scope.sourceIds ?? (scope.sourceId !== undefined ? [scope.sourceId] : []);
+    const readable = readableSources(ctx);
     const sources = [...new Set(coverage.map(c => c.source_id))].filter(s => readable.includes(s)).sort();
     if (!sources.length) return [];
     const source = sources[0]!;

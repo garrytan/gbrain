@@ -160,3 +160,15 @@ export async function mergeHiddenFactRows(engine: BrainEngine, slug: string, par
   }
   return kept;
 }
+
+/** Puts back the facts a restore withheld that a file leaves out or rewords: they stay on their page until the owner decides. */
+export async function keepWithheldRows(engine: BrainEngine, slug: string, parsed: { compiled_truth: string; timeline: string }, existing: Page | null): Promise<void> {
+  if (!existing) return;
+  const { readWithheldStatements } = await import('./belief/closed-sources.ts'), stored = fenceBody(existing);
+  const withheld = new Set((await readWithheldStatements(engine, existing.source_id, Object.values(stored))).map(claim => claim.trim()));
+  if (withheld.size) for (const column of ['compiled_truth', 'timeline'] as const) {
+    const facts = parseAllFactsFencesFor(stored[column], { slug }).facts.filter(f => !f.active && withheld.has(f.claim.trim()));
+    const merge = restoreHiddenFactRows(parseFactsFenceFor(parsed[column], { slug }), { facts, warnings: [] }, new Set(facts.map(f => f.rowNum)));
+    if (merge) parsed[column] = replaceOrInsertFactsFence(parsed[column], renderFactsTable(merge.merged));
+  }
+}

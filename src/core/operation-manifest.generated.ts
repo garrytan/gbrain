@@ -603,7 +603,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "purge": {
         "type": "boolean",
-        "description": "Hard-delete after coordinated artifact removal (no 72h recovery; status purged once the page, its file and the last commit no longer have the text, else purge_unfinished with what is left and what finishes it). Honored only for the trusted local CLI; remote/MCP callers get permission_denied (a non-boolean value is invalid_params) and keep the soft-delete path."
+        "description": "Hard-delete after coordinated artifact removal (no 72h recovery). The answer says that the page is deleted, then what of its text is left and what clears that; it never says the text is gone everywhere. Honored only for the trusted local CLI; remote/MCP callers get permission_denied (a non-boolean value is invalid_params) and keep the soft-delete path."
       },
       "approval_id": {
         "type": "string",
@@ -8223,7 +8223,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "name": "purge_fact",
     "idempotent": true,
     "outputRedaction": "no_stored_text",
-    "description": "Owner-only, trusted local CLI on the brain host (`gbrain forget <id> --purge`). Removes a fact's claim from every live store the deletion inventory sweeps (fact rows, verbatim takes, fence rows in page bodies and versions, chunks, stored write intents, review rows), blocks it from returning (text-free tombstone), hides model-derived rows for re-derivation, and returns a receipt listing residuals first. Not a mode of forget: forget expires, purge deletes. dry_run returns the receipt and a confirmation token; a real run needs confirm equal to that token. The result answers twice: fact_deleted, and text_elsewhere, which stays incomplete because no search proves that every other copy is gone; it is never a full or physical erasure.",
+    "description": "Owner-only, trusted local CLI on the brain host (`gbrain forget <id> --purge`). Removes a fact's claim from every live store the deletion inventory sweeps (fact rows, verbatim takes, fence rows in page bodies and versions, chunks, stored write intents, review rows), blocks it from returning (text-free tombstone), hides model-derived rows for re-derivation, and returns a receipt listing residuals first. Not a mode of forget: forget expires, purge deletes. dry_run returns the receipt and a confirmation token; a real run needs confirm equal to that token and the expected_revision it returned. The result answers twice: fact_deleted, and text_elsewhere, which stays incomplete because no search proves that every other copy is gone; it is never a full or physical erasure.",
     "params": {
       "request_id": {
         "type": "string",
@@ -8251,7 +8251,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "expected_revision": {
         "type": "string",
-        "description": "The expected_revision from the dry run; refuses when the target set changed since. Required when the purge would delete linked timeline entries."
+        "description": "The expected_revision from the dry run; required for a real run, which refuses when the target set changed since."
       },
       "match": {
         "type": "string",

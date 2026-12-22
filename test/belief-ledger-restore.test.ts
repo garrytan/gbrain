@@ -29,6 +29,7 @@ import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
 import { beliefBrain, beliefEngineCase, beliefPage, openFileBeliefBrain, withFileBeliefBrain, type BeliefBrain, type FileBeliefBrain } from './helpers/belief-ledger.ts';
+import { withoutOriginal } from './helpers/purge-restored.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -74,7 +75,7 @@ async function backupAndRestore(fb: FileBeliefBrain, between: () => Promise<void
   await createPgliteBackup({ root: fb.home, output: archive });
   await between();
   const into = join(fb.home, `restored-${randomUUID().slice(0, 8)}`);
-  const result = await restorePgliteBackup({ archive, into, ...opts });
+  const result = await withoutOriginal(fb.home, () => restorePgliteBackup({ archive, into, ...opts }));
   const { brain: restored, close } = await openFileBeliefBrain(join(into, '.gbrain', 'brain.pglite'), SOURCE, join(into, 'content'));
   return { archived, result, restored, receipt: JSON.parse(readFileSync(join(into, 'restore-receipt.json'), 'utf8')), close };
 }
@@ -254,7 +255,7 @@ describe('belief ledger restore (pglite archive)', () => {
         finally { console.log = original; }
       };
       const named = await cli(['restore', archive, '--into', join(fb.home, 'restored-named'), '--purge-mirror', copy, '--json']);
-      const lost = await restorePgliteBackup({ archive, into: join(fb.home, 'restored-lost'), purgeMirror: join(fb.home, 'missing', '.gbrain', PURGE_MIRROR_FILE) });
+      const lost = await withoutOriginal(fb.home, () => restorePgliteBackup({ archive, into: join(fb.home, 'restored-lost'), purgeMirror: join(fb.home, 'missing', '.gbrain', PURGE_MIRROR_FILE) }));
       resolve({ exitCode: named.exitCode, state: named.out.purge_replay.state, warning: lost.reconnect_required.find(l => l.includes('were not replayed'))?.includes('--purge-mirror') });
     }));
     expect(r).toEqual({ exitCode: 0, state: 'complete', warning: true });
@@ -382,9 +383,7 @@ describe('belief ledger restore (pglite archive)', () => {
       const restored = await backupAndRestore(fb, () => fb.open(async b => {
         const ctx = { ...b.ctx, sourceId };
         const snapshot = await b.engine.readPageSnapshot(purged.slug, { sourceId, includeDeleted: true });
-        // This brain has no file storage, so the page's attached file cannot be deleted there.
-        expect(await deleteOp.handler(ctx as never, { slug: purged.slug, source_id: sourceId, purge: true, expected_revision: snapshot!.revision, request_id: randomUUID() }))
-          .toMatchObject({ status: 'purge_unfinished', completion: 'incomplete', incomplete_reason: 'attached_file_present', exit_code: 19 });
+        expect((await deleteOp.handler(ctx as never, { slug: purged.slug, source_id: sourceId, purge: true, expected_revision: snapshot!.revision, request_id: randomUUID() }) as { status: string }).status).toBe('purged');
         live = await parityStores(b.engine, purged);
       }));
       const out = { seeded, effects: effects > 0, live, replayed: await parityStores(restored.restored.engine, purged),
@@ -478,7 +477,7 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
           codes.push(await replayPurgesCli(b.engine, args).then(() => 'ok', (e: { code?: string; message: string }) => `${e.code}:${/PGLite|exactly one|absolute/.exec(e.message)?.[0]}`));
         resolve(codes);
       }, { databaseUrl: engineCase.databaseUrl }));
-      expect(r).toEqual(engineCase.name === 'postgres' ? ['invalid_params:exactly one', 'invalid_params:absolute'] : ['invalid_params:PGLite', 'invalid_params:PGLite']);
+      expect(r).toEqual(engineCase.name === 'postgres' ? ['invalid_params:exactly one', 'invalid_params:absolute'] : ['invalid_params:PGLite', 'invalid_params:absolute']);
     }, 120_000);
 
     if (engineCase.name !== 'postgres') return;

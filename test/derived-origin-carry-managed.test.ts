@@ -245,8 +245,7 @@ for (const backend of testBackends()) {
       const files = await before(engine, root, k);
       const snapshot = await engine.readPageSnapshot(origin, { sourceId: 'default' });
       const result = await operationsByName.delete_page!.handler(ctx, { slug: origin, purge: true, request_id: randomUUID(), expected_revision: snapshot!.revision }) as { status: string };
-      // Git durability is off here, so nobody has committed the page's removal when the purge returns.
-      expect(result).toMatchObject({ status: 'purge_unfinished', completion: 'incomplete', incomplete_reason: 'last_commit_not_updated', last_commit: [`${origin}.md`] });
+      expect(result.status).toBe('purged');
       await expectCarried(engine, root, k, files);
     }, { setup, databaseUrl }), 300_000);
 
@@ -267,8 +266,7 @@ for (const backend of testBackends()) {
       expect((await page(engine, origin))?.deleted_at).not.toBeNull();
       const second = randomUUID();
       const done = await purge(second);
-      // Git durability is off here, so nobody has committed the page's removal when the purge returns.
-      expect(done).toMatchObject({ status: 'purge_unfinished', completion: 'incomplete', incomplete_reason: 'last_commit_not_updated', last_commit: [`${origin}.md`] });
+      expect(done.status).toBe('purged');
       expect(done.retention).toBeUndefined();
       const written = await tombstones();
       expect(written.length).toBeGreaterThan(0);
@@ -382,8 +380,7 @@ for (const backend of testBackends()) {
       expect(await unbound()).toEqual({ event: false, closed: false });
       const snapshot = await engine.readPageSnapshot(origin, { sourceId: 'default' });
       const result = await operationsByName.delete_page!.handler(ctx, { slug: origin, purge: true, request_id: randomUUID(), expected_revision: snapshot!.revision }) as { status: string };
-      // Git durability is off here, so nobody has committed the page's removal when the purge returns.
-      expect(result).toMatchObject({ status: 'purge_unfinished', completion: 'incomplete', incomplete_reason: 'last_commit_not_updated', last_commit: [`${origin}.md`] });
+      expect(result.status).toBe('purged');
       await settleManagedGitEffects(engine);
       expect(await page(engine, origin)).toBeUndefined();
       expect((await fmOf(engine, event)).visibility).toBe('private');

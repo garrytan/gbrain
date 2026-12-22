@@ -24,6 +24,7 @@ import type { DoctorContext } from '../src/commands/doctor/context.ts';
 import { extractTimelineFromDB } from '../src/commands/extract-timeline-db.ts';
 import { createPgliteBackup, restorePgliteBackup } from '../src/core/backup/snapshot.ts';
 import { purgeLinesFromDatabase, PURGE_LAST_FILE, PURGE_MIRROR_FILE, purgeMirrorPath, purgeReplayExitCode, purgeReplayNotes, readPurgeMirror, readPurgeRecord, replayPurges, type PurgeMirrorLine } from '../src/core/belief/purge-mirror.ts';
+import { openCli } from '../src/commands/beliefs-hidden.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { tightenDatabaseFactVisibility, tightenFencedFactVisibility } from '../src/core/engine-sql/repair-applies.ts';
 import { importFromContent } from '../src/core/import-file.ts';
@@ -40,6 +41,7 @@ import { assertSafeE2eDatabaseUrl } from './helpers/db-guard.ts';
 import { openCopyableBrain, type CopyableBrain } from './helpers/copyable-brain.ts';
 import { durableGitRepo } from './helpers/git-publication.ts';
 import { createSegmentedPage } from './helpers/segmented-page.ts';
+import { withoutOriginal } from './helpers/purge-restored.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
@@ -155,12 +157,12 @@ for (const kind of testBackends()) {
       const { restored, replay, again } = await restoreAfter(here, undefined, lines => lines.map(l => l.kind === 'intent' ? { ...l, fact_ids: [987_654], facts: l.facts.map(f => ({ ...f, page_id: 987_654 })) } : l));
       expect({ facts: await factIds(restored, fact), shown: await shown(restored, 'PIERTOKEN', entity) }).toEqual({ facts: [here], shown: [] });
       expect({ state: replay.state, exit: purgeReplayExitCode(replay), withheld: replay.replays[0]!.withheld }).toEqual({ state: 'partial', exit: 19, withheld: [here] });
-      expect(purgeReplayNotes(replay)[0]).toContain(`as fact ${here}, which may be the purged fact or another one`);
+      expect(purgeReplayNotes(replay)[0]).toContain(`as fact ${here}, which may be the purged one or another one`);
       expect(purgeReplayNotes(replay).join('\n')).not.toContain('are deleted');
       expect(purgeReplayExitCode(await again())).toBe(19);
       await remember(restored, 'A PIERTOKEN was rented by Acme Example.', entity);
       expect(await shown(restored, 'PIERTOKEN', entity)).toContain('recall entity');
-      expect(purgeReplayNotes(replay)[0]).toContain('to keep it, save it in other words');
+      expect(purgeReplayNotes(replay).join('\n')).toContain('run gbrain beliefs open at a terminal');
     }), 180_000);
 
     test('a take with the same words does not pass for the purged fact: exit 19, also when the replay is repeated', () => withEnv(env, async () => {
@@ -203,7 +205,7 @@ for (const kind of testBackends()) {
       await published(engine);
       const archivedAt = new Date().toISOString(), copies = { whole: await brain.copy(), missing: await brain.copy(), damaged: await brain.copy() };
       const { revision } = await call(brain.engine, 'get_page', { slug }), done = await call(brain.engine, 'delete_page', { slug, purge: true, expected_revision: revision, request_id: randomUUID() });
-      expect({ status: done.status, completion: done.completion }).toEqual({ status: 'purged', completion: 'complete' });
+      expect({ status: done.status, deleted: done.page_deleted, completion: done.completion }).toEqual({ status: 'purged', deleted: true, completion: 'incomplete' });
       const record = readFileSync(join(home, PURGE_MIRROR_FILE), 'utf8'), own = record.trimEnd().split('\n').findIndex(l => l.includes(done.request_id));
       for (const [name, restored] of Object.entries(copies)) {
         const at = join(root, `record-${name}-${randomUUID()}`);
@@ -324,7 +326,7 @@ for (const kind of testBackends()) {
       mkdirSync(dirname(path), { recursive: true });
       writeFileSync(path, `${kept ?? ''}${`${JSON.stringify({ kind: 'committed', request: randomUUID(), pad: 'x'.repeat(1 << 20) })}\n`.repeat(20)}`);
       const unchanged = async () => expect({ record: readFileSync(path).equals(before), last: existsSync(marker) && !statSync(marker).isDirectory() ? readFileSync(marker, 'utf8') : last, facts: await factIds(engine, fact), entries: await summaries(engine, 'FULLDISK') }).toEqual({ record: true, last, facts: [id], entries: ['Original FULLDISK'] });
-      const before = readFileSync(path), linesBefore = readPurgeRecord(path).lines.length, last = existsSync(marker) ? readFileSync(marker, 'utf8') : '';
+      const before = readFileSync(path), { lines: { length: linesBefore }, lost: lostBefore } = readPurgeRecord(path), last = existsSync(marker) ? readFileSync(marker, 'utf8') : '';
       process.on('SIGXFSZ', ignore);
       try {
         const dry = await dryRun(engine, id);
@@ -341,11 +343,12 @@ for (const kind of testBackends()) {
         await purge(engine, id);
         expect(await factIds(engine, fact)).toEqual([]);
         const { damaged, lost, lines } = readPurgeRecord(path);
-        expect({ damaged, lost, added: lines.slice(linesBefore).map(l => l.kind) }).toEqual({ damaged: [], lost: [], added: ['intent', 'committed'] });
+        expect({ damaged, lost, added: lines.slice(linesBefore).map(l => l.kind) }).toEqual({ damaged: [], lost: lostBefore, added: ['intent', 'committed'] });
       } finally {
         process.off('SIGXFSZ', ignore);
         const now = readFileSync(path).subarray(before.length);
         writeFileSync(path, Buffer.concat([kept ?? Buffer.alloc(0), now]));
+        if (last) writeFileSync(marker, last); // Without the padding lines, whose purges the marker now names as lost.
       }
     }), 120_000);
 
@@ -354,6 +357,8 @@ for (const kind of testBackends()) {
       mkdirSync(files, { recursive: true });
       writeFileSync(join(files, 'Acme Example chose a new vendor.md'), `- a line\n  fact_id=${id}\n`);
       await engine.executeRaw("UPDATE sources SET local_path=$1 WHERE id='default'", [files]);
+      // The page has a file, so once the folder is gone the answer has to name the folder it could not check.
+      await engine.executeRaw("UPDATE pages SET source_path='people/alice-example.md' WHERE slug='people/alice-example'");
       try {
         await published(engine);
         const said: Outcome[] = [await dryRun(engine, id)];
@@ -362,11 +367,37 @@ for (const kind of testBackends()) {
         said.push(await purge(engine, id));
         rmSync(files, { recursive: true });
         said.push(await call(engine, 'purge_fact', { status: true, request_id: said[1]!.request_id }), await call(engine, 'purge_fact', { status: true, request_id: said[1]!.request_id, match: fact }));
-        for (const one of said.slice(1)) expect(JSON.stringify([one.places, one.message, one.next]).toLowerCase()).not.toMatch(/chose.a.new.vendor/);
+        for (const one of said.slice(2)) expect(one.not_checked.join()).toContain('the page folder is not on this machine');
+        for (const one of said.slice(1)) expect(JSON.stringify([one.places, one.message, one.next, one.not_checked]).toLowerCase()).not.toMatch(/chose.a.new.vendor/);
         const stored = await engine.executeRaw<{ said: string }>("SELECT COALESCE(outcome::text,'')||COALESCE(intent::text,'') AS said FROM persistence_requests WHERE operation='purge_fact' UNION ALL SELECT value FROM config WHERE key LIKE 'purge_%' UNION ALL SELECT reason FROM fact_purges WHERE reason IS NOT NULL");
         expect(stored.map(r => r.said).join('\n').toLowerCase()).not.toMatch(/chose.a.new.vendor/);
-      } finally { await engine.executeRaw("UPDATE sources SET local_path=NULL WHERE id='default'"); }
+      } finally { await engine.executeRaw("UPDATE sources SET local_path=NULL WHERE id='default'"); await engine.executeRaw("UPDATE pages SET source_path=NULL WHERE slug='people/alice-example'"); }
     }), 120_000);
+
+    test('a withheld take stays withheld and kept from others when its page is renamed, until the owner opens the source', () => withEnv(env, async () => {
+      const { engine } = brain, take = 'Acme Example hid the RENAMECRATE.', old = 'people/dana-example', now = 'people/dana-moved';
+      await inline(engine, old, `Body.\n\n## Takes\n\n<!--- gbrain:takes:begin -->\n\n| # | claim | kind | who | weight | since | source |\n|---|-------|------|-----|--------|-------|--------|\n| 7 | ${take} | fact | brain | 0.5 |  |  |\n<!--- gbrain:takes:end -->`);
+      if (!(await engine.executeRaw('SELECT 1 FROM takes WHERE claim=$1', [take])).length) await call(engine, 'takes_rebuild', { slug: old });
+      await published(engine);
+      const archivedAt = new Date().toISOString(), restored = await brain.copy(), live = brain.engine;
+      const lines = (await linesOf(live, await purge(live, await remember(live, take, old)))).filter(l => l.kind === 'intent');
+      const replay = () => replayPurges(restored, { lines, archivedAt, apply: true });
+      expect((await replay()).replays[0]).toMatchObject({ outcome: 'unverified', withheld_takes: [{ slug: old, row: 7 }] });
+      await restored.updateSlug(old, now, { sourceId: 'default' });
+      const covered = async () => (await restored.executeRaw<{ prefix: string }>("SELECT prefix FROM access_pending_coverage WHERE source_id='default' ORDER BY 1")).map(r => r.prefix);
+      expect(await covered()).toEqual(['']);
+      const again = await replay();
+      expect({ state: again.state, exit: purgeReplayExitCode(again), takes: again.replays[0]!.withheld_takes!.map(({ slug, row }) => ({ slug, row })) }).toEqual({ state: 'unverified', exit: 19, takes: [{ slug: now, row: 7 }] });
+      expect(purgeReplayNotes(again).join('\n')).toContain(`take 7 on ${now}`);
+      expect(await covered()).toEqual(['']);
+      // A rebuild from the page makes the row active again, and deleting it opens nothing: only the owner does.
+      await call(restored, 'takes_rebuild', { slug: now });
+      expect({ state: (await replay()).state, covered: await covered() }).toEqual({ state: 'unverified', covered: [''] });
+      await call(restored, 'takes_remove', { slug: now, row_num: 7 });
+      expect({ state: (await replay()).state, covered: await covered() }).toEqual({ state: 'unverified', covered: [''] });
+      await openCli(restored, undefined, { interactive: () => true, print: () => {}, ask: async () => 'open' });
+      expect({ state: (await replay()).state, covered: await covered() }).toEqual({ state: 'none', covered: [] });
+    }), 180_000);
 
     if (kind === 'postgres') test('an extraction that still reads the brain as it was before the purge fails instead of filing the entry again', () => withEnv(env, async () => {
       const { engine } = brain, id = await remember(engine, 'Acme Example stacked a crate.', 'people/alice-example'), second = new PostgresEngine();
@@ -415,8 +446,10 @@ describe('the purge record on disk', () => {
     });
     return { archive, ids };
   };
-  const restore = async (fb: FileBeliefBrain, archive: string) => {
-    const into = join(fb.home, `restored-${randomUUID()}`), { purge_replay: replay, reconnect_required } = await restorePgliteBackup({ archive, into });
+  /** Restores without the original database, unless `beside`: then the restore can compare it with the record. */
+  const restore = async (fb: FileBeliefBrain, archive: string, beside = false) => {
+    const into = join(fb.home, `restored-${randomUUID()}`), run = () => restorePgliteBackup({ archive, into });
+    const { purge_replay: replay, reconnect_required } = await (beside ? run() : withoutOriginal(fb.home, run));
     const { brain, close } = await openFileBeliefBrain(join(into, '.gbrain', 'brain.pglite'), source, join(into, 'content'));
     try {
       return { into, said: reconnect_required.join('\n'), replay, exit: purgeReplayExitCode(replay), facts: [...await factIds(brain.engine, gone), ...await factIds(brain.engine, later)],
@@ -424,14 +457,22 @@ describe('the purge record on disk', () => {
     } finally { await close(); }
   };
 
-  test('a last line cut short loses nothing else, the next purge starts a new line, and the restore says that a line is damaged', async () => {
+  test('a last line cut short is named, loses nothing else, the next purge starts a new line, and the restore says that a line is damaged', async () => {
     await withFileBeliefBrain(source, async fb => {
       const { archive, ids } = await setUp(fb), whole = readFileSync(mirrorOf(fb), 'utf8'), lines = whole.trimEnd().split('\n');
       expect(lines).toHaveLength(4);
-      // Cut inside the last `committed` line's time: the purge it names is still known to have committed.
+      // Cut inside the last `committed` line's time: a damaged line finishes no purge, so its page stays, in a closed source.
       writeFileSync(mirrorOf(fb), whole.slice(0, -12));
       const cut = await restore(fb, archive);
-      expect({ state: cut.replay.state, exit: cut.exit, facts: cut.facts, pages: cut.pages }).toEqual({ state: 'complete', exit: 0, facts: [ids[1]!], pages: 0 });
+      expect({ state: cut.replay.state, exit: cut.exit, facts: cut.facts, pages: cut.pages, closed: cut.replay.record?.closed }).toEqual({ state: 'incomplete', exit: 19, facts: [ids[1]!], pages: 1, closed: true });
+      expect(cut.said).toContain('line 4 is damaged');
+      const compared = await restore(fb, archive, true);
+      expect({ exit: compared.exit, facts: compared.facts, record: compared.replay.record }).toEqual({ exit: 19, facts: [ids[1]!], record: { state: 'incomplete', damaged_lines: [4], damaged_requests: [], compared: true, closed: true } });
+      // The same cut without the file that counts the purges.
+      const marker = join(dirname(mirrorOf(fb)), PURGE_LAST_FILE), counted = readFileSync(marker, 'utf8');
+      rmSync(marker);
+      expect(await restore(fb, archive)).toMatchObject({ exit: 19, replay: { state: 'incomplete' }, facts: [ids[1]!], pages: 1 });
+      writeFileSync(marker, counted);
       // A line of a purge nothing else names, cut short, then a purge by this version.
       const lost = randomUUID();
       writeFileSync(mirrorOf(fb), `${whole}{"kind":"intent","request":"${randomUUID()}","request_id":"${lost}","source_id":"${source}","sour`);
@@ -454,24 +495,38 @@ describe('the purge record on disk', () => {
       await createPgliteBackup({ root: fb.home, output: never });
       const clean = await restore(fb, never);
       expect({ state: clean.replay.state, exit: clean.exit }).toEqual({ state: 'none', exit: 0 });
-      expect(clean.said).toMatch(/Purges made after the archive \(20\d\d-[^)]+\) were not replayed: no purge mirror could be read .* so GBrain cannot tell whether there were any/);
-      const { archive, ids } = await setUp(fb), whole = readFileSync(mirrorOf(fb), 'utf8');
+      expect(clean.said).toMatch(/This backup can't show what was purged after it was made\. Purges made after the archive \(20\d\d-[^)]+\) were not replayed: no purge mirror could be read .* so GBrain cannot tell whether there were any/);
+      const { archive, ids } = await setUp(fb), whole = readFileSync(mirrorOf(fb), 'utf8'), marker = join(dirname(mirrorOf(fb)), PURGE_LAST_FILE), counted = readFileSync(marker, 'utf8');
       for (const [name, break_] of [['missing', () => rmSync(mirrorOf(fb))], ['empty', () => writeFileSync(mirrorOf(fb), '')], ['short', () => writeFileSync(mirrorOf(fb), whole.split('\n').slice(0, 2).join('\n'))]] as const) {
         break_();
         const back = await restore(fb, archive);
         expect({ name, state: back.replay.state, exit: back.exit, facts: back.facts, pages: back.pages }).toEqual({ name, state: 'incomplete', exit: 19, facts: name === 'short' ? [ids[1]!] : ids, pages: 1 });
         expect(back.said).toMatch(/The record of purges \(purge-events\.jsonl\) is incomplete: purge [\w-]+ is not in it any more/);
+        // The original database knows both purges, so with it beside the backup nothing is missing.
+        const beside = await restore(fb, archive, true);
+        expect({ name, state: beside.replay.state, exit: beside.exit, facts: beside.facts, pages: beside.pages }).toEqual({ name, state: 'complete', exit: 0, facts: [ids[1]!], pages: 0 });
       }
       // The next purge does not cover up the one that was lost.
       writeFileSync(mirrorOf(fb), `${whole.split('\n').slice(0, 2).join('\n')}\n`);
       await fb.open(async b => { await purge(b.engine, ids[1]!, source); });
       expect(await restore(fb, archive)).toMatchObject({ exit: 19, replay: { state: 'incomplete', record: { lost_requests: [JSON.parse(whole.split('\n')[2]!).request_id] } }, facts: [], pages: 1 });
       // A restored brain that purged nothing since does not mistake the purges in its backup for lost ones.
+      const again = async (second: string) => {
+        const first = await restore(fb, archive);
+        expect(existsSync(join(first.into, '.gbrain', PURGE_MIRROR_FILE))).toBe(false);
+        await createPgliteBackup({ root: first.into, output: second });
+        return { first, then: await restore(fb, second) };
+      };
+      // The file that counts the purges still knows the last one, so this restore closes every source, and a backup of it stays closed.
       writeFileSync(mirrorOf(fb), whole);
-      const { into } = await restore(fb, archive), second = join(fb.home, 'second.gbrain-backup');
-      expect(existsSync(join(into, '.gbrain', PURGE_MIRROR_FILE))).toBe(false);
-      await createPgliteBackup({ root: into, output: second });
-      expect(await restore(fb, second)).toMatchObject({ exit: 0, replay: { state: 'none' }, facts: [ids[1]!], pages: 0 });
+      const closed = await again(join(fb.home, 'closed.gbrain-backup'));
+      expect(closed.first).toMatchObject({ exit: 19, replay: { state: 'incomplete' } });
+      expect(closed.then).toMatchObject({ exit: 19, replay: { replays: [], closed_sources: ['default', source] }, facts: [ids[1]!], pages: 0 });
+      writeFileSync(marker, counted);
+      const { first, then } = await again(join(fb.home, 'second.gbrain-backup'));
+      expect(first).toMatchObject({ exit: 0, replay: { state: 'complete' } });
+      expect(first.replay.closed_sources).toBeUndefined();
+      expect(then).toMatchObject({ exit: 0, replay: { state: 'none' }, facts: [ids[1]!], pages: 0 });
     });
   }, 600_000);
 
@@ -489,7 +544,7 @@ describe('the purge record on disk', () => {
       expect({ state: open.replay.state, facts: open.facts, pages: open.pages }).toEqual({ state: 'unverified', facts: ids, pages: 1 });
       const copy = await openFileBeliefBrain(join(open.into, '.gbrain', 'brain.pglite'), source, join(open.into, 'content'));
       try { await copy.brain.put('notes/copy', page('notes/copy', gone)); } finally { await copy.close(); }
-      run(printed(open.said, /gbrain delete \S+ --source \S+ --purge --force/), [0]);
+      run(printed(run(printed(open.said, /gbrain delete \S+ --source \S+ --purge --dry-run/), [0]), /gbrain delete \S+ --purge --source-id \S+ --expected-revision [\w-]+/), [19]);
       const dry = run(printed(open.said, /gbrain forget \d+ --purge --dry-run --source \S+/), [0]);
       const done = run(printed(dry, /gbrain forget \d+ --purge --yes --request-id \S+ --expected-revision \w+ --source \S+/), [10, 19]);
       const status = run(printed(done, /gbrain forget --purge --status --request-id [\w-]+/), [10, 19]);
@@ -521,7 +576,7 @@ describe('the purge record on disk', () => {
       for (let look = 0; look < 2; look++) {
         const status = cli(['forget', '--purge', '--status', '--request-id', queued.request_id, '--json']), answer = status.json();
         expect({ exit: status.status, work: work(answer), waiting: answer.waiting }).toEqual({ exit: 10, work: 2, waiting: { pages: ['people/alice-example'], git: true, worker: false } });
-        expect(answer.message).toContain('The fact is deleted from the database. Until queued work has run, it can still be read in the file of people/alice-example. The last commit of the page folder still holds it in the file of people/alice-example, until the changed file is committed.');
+        expect(answer.message).toContain('The fact is deleted from the database. Until queued work has run, it can still be read in the file of people/alice-example. The last commit of the page folder still has it in people/alice-example.md, until the change is committed.');
       }
       const said = cli(['forget', '--purge', '--status', '--request-id', queued.request_id]).stdout, printed = /No running gbrain process does the queued work\. To finish it, run (gbrain [^\n]*--continue)\./.exec(said)?.[1];
       expect({ printed: !!printed, said: printed ? '' : said }).toEqual({ printed: true, said: '' });

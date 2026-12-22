@@ -1,7 +1,7 @@
 /** Full PGLite state recovery for managed in-agent installations. Never starts workers. */
 import { trueUpRequests } from '../persistence/receipt-true-up.ts';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
+import { chmodSync, closeSync, cpSync, existsSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { VERSION } from '../../version.ts';
 import { PGLiteEngine } from '../pglite-engine.ts';
@@ -16,7 +16,8 @@ import { quarantineSharedSkillRestore, validateSharedSkillRestoreMode, type Shar
 import { isPhysicalRootMetadata } from '../persistence/physical-root-record.ts';
 import { protectNewBackupPath } from './private-path.ts';
 import { relativeEscapesRoot } from '../path-confine.ts';
-import { finalizeReplayedPurgeRestore, PURGE_MIRROR_FILE, purgeReplayNotes, readPurgeMirror, readPurgeRecord, replayPurgesInRestore, writeLastPurge, type DeferredCoverageRestored, type PurgeReplayResult, type ReplayedPurgeSourceRebuild } from '../belief/purge-mirror.ts';
+import { finalizeReplayedPurgeRestore, PURGE_MIRROR_FILE, purgeReplayNotes, readPurgeMirror, readPurgeRecord, replayPurgesInRestore, purgeLinesFromDatabase, startPurgeRecord, markExistingRecord, type PurgeMirrorLine, type DeferredCoverageRestored, type PurgeReplayResult, type ReplayedPurgeSourceRebuild } from '../belief/purge-mirror.ts';
+import { inspectLockHolder } from '../pglite-lock.ts';
 import { pgliteBackupPreflight, postgresBackupRefusal } from './preflight.ts';
 
 interface SourceInventory { id: string; local_path: string | null; managed_relative_path: string | null }
@@ -158,6 +159,8 @@ export async function createPgliteBackup(options: { output: string; root?: strin
     const receipt = readInstallReceipt(root);
     // The engine holds its real PGLite writer lock until publication completes.
     await engine.connect({ engine: 'pglite', database_path: dbPath });
+    // A record from before there were markers gets its own now, while the database that knows every purge is open.
+    await markExistingRecord(engine, join(root, '.gbrain'));
     const rows = await engine.executeRaw<{ id: string; local_path: string | null }>('SELECT id, local_path FROM sources ORDER BY id');
     const managedPaths = checkedManagedPaths(root, receipt?.managed_paths ?? []);
     const sources: SourceInventory[] = rows.map(row => {
@@ -230,11 +233,25 @@ function metadataOf(manifest: ArchiveManifest): BackupMetadata {
   return value;
 }
 
+/** The purges the original brain's database holds, when it is still there: read from a private copy, so the original stays as it is. */
+async function originalPurges(originalRoot: string, stage: string): Promise<PurgeMirrorLine[] | 'in_use' | 'unreadable' | undefined> {
+  const path = join(originalRoot, '.gbrain', 'brain.pglite');
+  if (!existsSync(join(path, 'PG_VERSION'))) return undefined;
+  if (inspectLockHolder(path).held) return 'in_use';
+  const copy = join(stage, 'original'), engine = new PGLiteEngine();
+  try {
+    cpSync(path, copy, { recursive: true });
+    await engine.connectForRestore({ engine: 'pglite', database_path: copy });
+    return await purgeLinesFromDatabase(engine);
+  } catch { return 'unreadable'; // silent-read-ok: the restore says that it was not compared
+  } finally { await engine.disconnect().catch(() => undefined); rmSync(copy, { recursive: true, force: true }); }
+}
+
 /**
  * `purgeMirror` names a copy of the original brain's purge mirror when its root is gone (default:
  * `<original_root>/.gbrain/purge-events.jsonl`); the restore replays the purges recorded there after the archive.
  */
-export async function restorePgliteBackup(options: { archive: string; into: string; purgeMirror?: string } & SharedSkillRestoreOptions): Promise<{ root: string; quarantined_jobs: number;
+export async function restorePgliteBackup(options: { archive: string; into: string; purgeMirror?: string; recordConfirmed?: boolean } & SharedSkillRestoreOptions): Promise<{ root: string; quarantined_jobs: number;
   reconnect_required: string[]; shared_skills: SharedSkillRestore | null; purge_replay: PurgeReplayResult }> {
   const mode = validateSharedSkillRestoreMode(options);
   const root = checkedRoot(options.into);
@@ -282,6 +299,7 @@ export async function restorePgliteBackup(options: { archive: string; into: stri
     let purgeReplay: PurgeReplayResult = { state: 'none', replays: [] };
     let rebuiltDerived: Map<string, ReplayedPurgeSourceRebuild> | undefined;
     let deferredCoverage: DeferredCoverageRestored | undefined;
+    const live = await originalPurges(metadata.original_root, stage);
     await engine.transaction(async tx => {
       sharedSkills = await quarantineSharedSkillRestore(tx, restoreId, options);
       await tx.executeRaw("SELECT set_config('gbrain.topology_change','on',true)");
@@ -293,6 +311,8 @@ export async function restorePgliteBackup(options: { archive: string; into: stri
       purgeReplay = await replayPurgesInRestore(tx, {
         lines: readPurgeMirror(mirror),
         record: readPurgeRecord(mirror),
+        confirmed: options.recordConfirmed,
+        ...(live ? { live } : {}),
         archivedAt: metadata.created_at,
         restoreId,
         deferCoverageRestored: true,
@@ -320,7 +340,7 @@ export async function restorePgliteBackup(options: { archive: string; into: stri
     delete config.database_url;
     privateWrite(join(home, 'config.json'), JSON.stringify(config, null, 2) + '\n');
     privateWrite(join(home, 'restore-detached.json'), JSON.stringify({ restore_id: restoreId, ...execution! }, null, 2) + '\n');
-    writeLastPurge(null, home);
+    startPurgeRecord(home);
     privateWrite(join(home, 'autopilot-paused'), `Paused by backup restore ${restoreId}. Review the reconnect inventory before explicitly resuming automation.\n`);
     if (sharedSkills) for (const entry of manifest.entries) {
       if (!entry.path.startsWith('files/') || !isPhysicalRootMetadata(basename(entry.path))) continue;
@@ -359,9 +379,9 @@ export async function restorePgliteBackup(options: { archive: string; into: stri
     }
     const unlisted = purgeReplay.state === 'unavailable' || purgeReplay.record?.state === 'missing', unapplied = purgeReplay.replays.filter(r => r.outcome !== 'complete');
     const replayWarning = !unlisted && !unapplied.length ? [] : [unlisted
-      ? `Purges made after the archive (${metadata.created_at}) were not replayed: no purge mirror could be read under ${metadata.original_root}, so GBrain cannot tell whether there were any. Restore again into a new root with the original brain's .gbrain/${PURGE_MIRROR_FILE} in place, or name a copy of it with gbrain backup restore --purge-mirror <absolute path>; otherwise what was purged after that time may be back: purge it again (gbrain forget <id> --purge for a fact, gbrain delete <slug> --purge --force for a page).`
+      ? `This backup can't show what was purged after it was made. Purges made after the archive (${metadata.created_at}) were not replayed: no purge mirror could be read under ${metadata.original_root}, so GBrain cannot tell whether there were any. Restore again into a new root with the original brain's .gbrain/${PURGE_MIRROR_FILE} in place, or name a copy of it with gbrain backup restore --purge-mirror <absolute path>; otherwise what was purged after that time may be back: purge it again (gbrain forget <id> --purge for a fact, gbrain delete <slug> --purge --dry-run for a page).`
       : `Purge replay is ${purgeReplay.state} for request(s) ${unapplied.map(r => `${r.request_id} (${r.outcome})`).join(', ')}: review them and run those purges again if the content is still present.`];
-    const reconnect = [...new Set([...metadata.credential_references.map(key => `Configure credential: ${key}`), ...metadata.omitted, ...detachedConfig, ...execution!.reconnect, ...replayWarning, ...purgeReplayNotes(purgeReplay), 'Autopilot is paused; review .gbrain/restore-detached.json before explicitly resuming automation.'])];
+    const reconnect = [...new Set([...metadata.credential_references.map(key => `Configure credential: ${key}`), ...metadata.omitted, ...detachedConfig, ...execution!.reconnect, ...replayWarning, ...purgeReplayNotes(purgeReplay, metadata.created_at), 'Autopilot is paused; review .gbrain/restore-detached.json before explicitly resuming automation.'])];
     privateWrite(receiptPath, JSON.stringify({ format_version: 1, restore_id: restoreId, state: 'ready', original_root: metadata.original_root, shared_skills: sharedSkills, quarantined_jobs: quarantined, reconnect_required: reconnect, purge_replay: purgeReplay, launcher_ready: false, setup_required: true, native_automation_started: false }, null, 2) + '\n');
     syncDirectory(root);
     published = true;

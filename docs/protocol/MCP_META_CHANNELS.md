@@ -177,6 +177,7 @@ The codes in `_meta.degraded.reasons` ([AGENT_OPERATOR_v1.md, Degraded stamp](AG
 | `file_held` | get_page | the page's newer file is held by sync; this is its last good revision |
 | `gather_hybrid_failed`, `gather_takes_keyword_failed`, `gather_takes_vector_failed`, `gather_graph_failed`, `gather_anchor_hydrate_failed`, `gather_window_floor_failed` | think, synthesize | an evidence stream failed (the matching `GATHER_*_FAILED` warning) |
 | `held_files`, `references_unavailable`, `mention_index`, `relational_chain`, `graph_walk_truncated`, `pinned_answer_stale` | the ops that emit the notice of that code | a `kind: degraded` notice about this result |
+| `source_closed` | every op, for a connection that reads the source | a source is closed after a restore until its owner decides, so what is missing from the answer may be in it |
 | `room_hints_unavailable` | every op answered with a room declared | the room's marks could not be computed (`_meta.room.unavailable` says why): the body is complete, but every item is marked unknown |
 | `scan_deadline`, `unreadable_pages` | search_exact | `incomplete_reasons` other than the caller's `limit` |
 | `source_stale`, `held_items` | open_loops | `stale` or `completeness: "partial"` |

@@ -25,6 +25,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { userInfo } from 'node:os';
 import type { BrainEngine } from '../engine.ts';
 import { opError } from '../ops/contract.ts';
+import { DELETE_INVALID_SQL, INSERT_INVALID_SQL } from '../engine-sql/access-policy.ts';
 import { classifyRulebook, coversDerived, folderRulesAllow, ruleCovers, rulebookDigest, rulesFromJson, sortRules, type Classification, type FolderRule, type RuleChange } from './folder-rules.ts';
 import { identityFor } from './principals.ts';
 import { listMembers } from './members.ts';
@@ -134,7 +135,8 @@ export async function getRevision(engine: Exec, sourceId: string, revision?: num
 
 export async function coverageRows(engine: Exec, sourceId: string): Promise<CoverageRow[]> {
   const rows = await engine.executeRaw<Record<string, unknown>>(
-    'SELECT prefix, reason, revision, detail FROM access_pending_coverage WHERE source_id = $1 ORDER BY reason, prefix', [sourceId]);
+    `SELECT prefix, reason, revision, CASE WHEN detail -> 'purge_replay' IS NULL THEN detail ELSE detail - 'purge_replay' END AS detail FROM access_pending_coverage
+      WHERE source_id = $1 AND (detail -> 'purge_replay' IS NULL OR detail - 'purge_replay' <> '{}'::jsonb) ORDER BY reason, prefix`, [sourceId]);
   return rows.map(r => ({ prefix: String(r.prefix), reason: r.reason as CoverageRow['reason'], revision: r.revision === null ? null : Number(r.revision),
     detail: typeof r.detail === 'string' ? JSON.parse(r.detail) : r.detail ?? null }));
 }
@@ -459,14 +461,14 @@ export async function markPolicyInvalid(engine: BrainEngine, sourceId: string, p
   await ensurePolicyState(engine, sourceId);
   await engine.transaction(async tx => {
     await lockSource(tx, sourceId);
-    await tx.executeRaw(`DELETE FROM access_pending_coverage WHERE source_id = $1 AND reason = 'invalid'`, [sourceId]);
+    await tx.executeRaw(DELETE_INVALID_SQL, [sourceId]);
     for (const prefix of prefixes ?? ['']) {
-      await tx.executeRaw(`INSERT INTO access_pending_coverage (source_id, prefix, reason, detail) VALUES ($1, $2, 'invalid', $3::text::jsonb)`, [sourceId, prefix, JSON.stringify(detail)]);
+      await tx.executeRaw(INSERT_INVALID_SQL, [sourceId, prefix, JSON.stringify(detail)]);
     }
   });
 }
 
 export async function clearPolicyInvalid(engine: Exec, sourceId: string): Promise<void> {
   await requireReadableAccessState(engine);
-  await engine.executeRaw(`DELETE FROM access_pending_coverage WHERE source_id = $1 AND reason = 'invalid'`, [sourceId]);
+  await engine.executeRaw(DELETE_INVALID_SQL, [sourceId]);
 }
