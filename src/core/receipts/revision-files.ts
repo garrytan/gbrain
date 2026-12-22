@@ -1,0 +1,179 @@
+/**
+ * What a source's files say at one Git revision, compared with what the brain holds now. A receipt may tie a page to a
+ * revision only when the committed file carries the page's current text, and a deletion only when the file is gone from it.
+ */
+import { join, relative } from 'node:path';
+import type { BrainEngine } from '../engine.ts';
+import { readExportPages, readExportWithdrawals, type ExportSnapshot, type ExportWithdrawal } from '../export-snapshot.ts';
+import { parseMarkdown } from '../markdown.ts';
+import { isSegmentedPage } from '../page-body/page-shape.ts';
+import { compareInlineExportFile, compareSegmentedExportBlob, isGitCheckout, readBlobs, readHeadTree, type HeadTree, type TreeBlob } from '../persistence/git-gap.ts';
+import { existingHostIdFor } from '../persistence/identity.ts';
+import { getWorktreeBinding } from '../persistence/ownership.ts';
+import { SYNC_READ_BOUND } from '../persistence/sync-blobs.ts';
+import { loadSyncEligibility, type SyncEligibility } from '../persistence/sync-discovery.ts';
+import { sameImageBytes } from '../persistence/sync-image.ts';
+import { isImageFilePath, METAFILE_HEAD_BYTES, resolveSlugForPath, slugifyPath } from '../sync.ts';
+import { scannerSlugRootMode } from '../write-through.ts';
+import { readNeedsRederivePageIdsSql, readSourcePageFilesSql, type PageFileRow, type PageReceiptRow, type SourceReceiptRow } from '../engine-sql/revision-receipt.ts';
+
+export type FileMismatch =
+  /** The revision holds other text at the page's path. */
+  | 'text_not_in_revision'
+  /** The revision holds no file at the page's path. */
+  | 'file_not_in_revision'
+  /** The committed file cannot be compared with the page: too large, not a regular file, not readable text, or neither Markdown nor an image. */
+  | 'file_not_comparable'
+  /** The brain dropped the page, but the revision still holds its file. */
+  | 'file_still_in_revision'
+  /** This machine has no checkout of the source. */
+  | 'no_checkout'
+  /** The checkout does not have the commit. */
+  | 'revision_not_readable';
+
+type PageFile = Pick<PageReceiptRow, 'id' | 'slug' | 'source_path'>;
+
+const BATCH_PAGES = 256;
+const BATCH_BYTES = 64 * 1024 * 1024;
+const MARKDOWN = /\.mdx?$/i;
+
+export class RevisionFiles {
+  private withdrawals: ExportWithdrawal[] | undefined;
+  private sourcePages: Promise<PageFileRow[]> | undefined;
+  private slugPaths: Map<string, string[]> | undefined;
+
+  private constructor(
+    private readonly sourceId: string,
+    private readonly root: string,
+    private readonly tree: HeadTree,
+    private readonly sourceRooted: boolean,
+    private readonly eligibility: SyncEligibility,
+  ) {}
+
+  /** The files of `revision`, or why they cannot be read here. Git answers from the commit alone, never from the working tree. */
+  static async open(engine: BrainEngine, source: SourceReceiptRow, revision: string): Promise<RevisionFiles | FileMismatch> {
+    const binding = await getWorktreeBinding(engine, source.id, existingHostIdFor(engine));
+    const root = binding?.local_path ? join(binding.local_path, binding.relative_path ?? '') : source.local_path;
+    if (!root || !isGitCheckout(root)) return 'no_checkout';
+    const tree = await readHeadTree(root, revision);
+    if (!tree?.commit) return 'revision_not_readable';
+    const eligibility = await loadSyncEligibility(engine, { root, gitRoot: tree.gitRoot, sourceId: source.id, source: { last_commit: tree.commit, config: source.config ?? {} } });
+    return new RevisionFiles(source.id, root, tree, (await scannerSlugRootMode(engine, source.id, root)) === 'source-root', eligibility);
+  }
+
+  /** Paths in the repository by the slug their file name imports to; a name that yields no slug is under the empty one. */
+  private pathsBySlug(slug: string): string[] {
+    if (!this.slugPaths) {
+      this.slugPaths = new Map();
+      for (const path of this.tree.blobs.keys()) {
+        const key = resolveSlugForPath(this.recordedPath(path));
+        const paths = this.slugPaths.get(key);
+        if (paths) paths.push(path);
+        else this.slugPaths.set(key, [path]);
+      }
+    }
+    return this.slugPaths.get(slug) ?? [];
+  }
+
+  /**
+   * A page's path in the repository. Pages record it from the repository root, or from the source's folder when slugs are
+   * rooted there; one that records none is found by its slug.
+   */
+  private gitPath(page: Pick<PageFile, 'slug' | 'source_path'>): string {
+    const recorded = page.source_path ?? `${page.slug}.md`;
+    const path = this.sourceRooted && this.eligibility.scope ? `${this.eligibility.scope}/${recorded}` : recorded;
+    const named = page.source_path === null && !this.tree.blobs.has(path) ? this.pathsBySlug(page.slug) : [];
+    return named.length === 1 ? named[0]! : path;
+  }
+
+  private recordedPath(gitPath: string): string {
+    return this.sourceRooted && this.eligibility.scope ? relative(this.eligibility.scope, gitPath) : gitPath;
+  }
+
+  /** Every given live page whose current text the revision does not hold, with the reason. */
+  async compare(tx: BrainEngine, pages: readonly PageFile[]): Promise<Map<number, FileMismatch>> {
+    const out = new Map<number, FileMismatch>();
+    const found: Array<{ page: PageFile; blob: TreeBlob }> = [];
+    // The export view leaves out a page waiting to be derived again.
+    const rederiving = await readNeedsRederivePageIdsSql(tx, pages.map((page) => page.id));
+    for (const page of pages) {
+      const blob = this.tree.blobs.get(this.gitPath(page));
+      if (rederiving.has(page.id)) out.set(page.id, 'file_not_comparable');
+      else if (!blob) out.set(page.id, 'file_not_in_revision');
+      else if ((blob.mode !== '100644' && blob.mode !== '100755') || blob.size > SYNC_READ_BOUND) out.set(page.id, 'file_not_comparable');
+      else found.push({ page, blob });
+    }
+    for (let start = 0; start < found.length; ) {
+      let end = start;
+      let bytes = 0;
+      while (end < found.length && end - start < BATCH_PAGES && (end === start || bytes + found[end]!.blob.size <= BATCH_BYTES)) bytes += found[end++]!.blob.size;
+      const batch = found.slice(start, end);
+      start = end;
+      this.withdrawals ??= await readExportWithdrawals(tx, this.sourceId);
+      const snapshots = await readExportPages(tx, batch.map(({ page }) => ({ id: String(page.id), source_id: this.sourceId, slug: page.slug })), this.withdrawals);
+      const inline = batch.filter((_, i) => !isSegmentedPage(snapshots[i]!.page)).map(({ blob }) => blob);
+      const contents = await readBlobs(this.root, inline);
+      for (const [i, { page, blob }] of batch.entries()) {
+        const mismatch = contents ? await this.compareOne(tx, snapshots[i]!, page, blob, contents) : 'revision_not_readable';
+        if (mismatch) out.set(page.id, mismatch);
+      }
+    }
+    return out;
+  }
+
+  private async compareOne(tx: BrainEngine, snapshot: ExportSnapshot, page: PageFile, blob: TreeBlob, contents: Map<string, Buffer>): Promise<FileMismatch | null> {
+    const path = this.recordedPath(this.gitPath(page));
+    if (isSegmentedPage(snapshot.page)) {
+      if (!MARKDOWN.test(path)) return 'file_not_comparable';
+      return (await compareSegmentedExportBlob(tx, snapshot, this.withdrawals!, blob, this.tree.format)).state === 'equal' ? null : 'text_not_in_revision';
+    }
+    const raw = contents.get(blob.oid)!;
+    if (isImageFilePath(path)) return sameImageBytes(raw, snapshot.page) ? null : 'text_not_in_revision';
+    if (!MARKDOWN.test(path)) return 'file_not_comparable';
+    const { state } = compareInlineExportFile(raw, path, snapshot);
+    return state === 'equal' ? null : state === 'differs' ? 'text_not_in_revision' : 'file_not_comparable';
+  }
+
+  /** Files whose name yields no slug and whose own text gives this one. */
+  private async namedInside(slug: string): Promise<string[]> {
+    const paths = this.pathsBySlug('').filter((path) => MARKDOWN.test(path) && this.tree.blobs.get(path)!.size <= SYNC_READ_BOUND);
+    const contents = paths.length > 0 ? await readBlobs(this.root, paths.map((path) => this.tree.blobs.get(path)!)) : new Map<string, Buffer>();
+    return paths.filter((path) => {
+      const raw = contents?.get(this.tree.blobs.get(path)!.oid);
+      return !raw || parseMarkdown(raw.toString('utf8'), path).slug === slug;
+    });
+  }
+
+  private pages(tx: BrainEngine): Promise<PageFileRow[]> {
+    return (this.sourcePages ??= readSourcePageFilesSql(tx, this.sourceId));
+  }
+
+  /**
+   * Whether the revision still holds the file of a page the brain dropped. A tombstone records its path; a purge records
+   * only a slug, so any file that imports to that slug counts. A file that carries the current text of the page now at its
+   * path belongs to that page.
+   */
+  async stillHolds(tx: BrainEngine, dropped: { slug: string; source_path: string | null }): Promise<boolean> {
+    const candidates = dropped.source_path
+      ? [this.gitPath(dropped)].filter((path) => this.tree.blobs.has(path))
+      : [...[...new Set([dropped.slug, slugifyPath(`${dropped.slug}.md`)])].flatMap((slug) => this.pathsBySlug(slug)), ...(await this.namedInside(dropped.slug))];
+    if (candidates.length === 0) return false;
+    const owners = new Map((await this.pages(tx)).filter((page) => !page.deleted).map((page) => [this.gitPath(page), page]));
+    const owned = candidates.map((path) => owners.get(path));
+    if (owned.includes(undefined)) return true;
+    return (await this.compare(tx, owned as PageFile[])).size > 0;
+  }
+
+  /** Recorded paths of the files sync imports from this revision that no page, live or deleted, records as its own. */
+  async withoutPage(tx: BrainEngine): Promise<string[]> {
+    const owned = new Set((await this.pages(tx)).map((page) => this.gitPath(page)));
+    const open = [...this.tree.blobs].filter(([path, blob]) => (blob.mode === '100644' || blob.mode === '100755') && !owned.has(path));
+    this.eligibility.metafileHeads.prime(open.filter(([, blob]) => blob.size <= METAFILE_HEAD_BYTES).map(([path, blob]) => ({ path, oid: blob.oid, size: blob.size })));
+    return open.filter(([path]) => this.eligibility.eligible(path)).map(([path]) => this.recordedPath(path));
+  }
+
+  /** Whether the revision holds a file at a recorded path. */
+  has(recordedPath: string): boolean {
+    return this.tree.blobs.has(this.gitPath({ slug: '', source_path: recordedPath }));
+  }
+}

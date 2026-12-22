@@ -7,6 +7,7 @@
  */
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
+import { resolveSlugForPath } from '../sync.ts';
 import { normalizeSlug } from '../utils.ts';
 import {
   canonicalPageId,
@@ -18,6 +19,7 @@ import {
   readPageClockSql,
   readPagePurgesBySlugsSql,
   readPurgedSlugsWithResidueSql,
+  readSkippedGitCommitsSql,
   readSourceContentVersionSql,
   readSourceHoldsSql,
   readSourcePagesForReceiptSql,
@@ -45,6 +47,7 @@ import {
   type RevisionReceiptPathEntry,
   type RevisionReceiptRequest,
 } from './types.ts';
+import { RevisionFiles, type FileMismatch } from './revision-files.ts';
 import { areAllDerivedViewsCleared, evaluateRevisionReceipt } from './verdict.ts';
 
 function normalizePath(p: string): string {
@@ -189,6 +192,9 @@ function buildFailClosedRedactedReceipt(args: {
   });
 }
 
+/** Why an entry's evidence does not belong to the revision asked for: the revision is not the source's head, or its files disagree. */
+type RevisionMismatch = 'revision_not_head' | FileMismatch;
+
 interface LiveEvalCounters {
   anyIndexPending: boolean;
   anyEmbedPending: boolean;
@@ -203,7 +209,7 @@ function evaluateLivePathEntry(args: {
   isNeedsRederive: boolean;
   embedEnabled: boolean;
   headRevision: string;
-  revisionMatchesHead: boolean;
+  mismatch: RevisionMismatch | null;
   counters: LiveEvalCounters;
 }): RevisionReceiptPathEntry {
   const { live, chunks, embedEnabled, counters } = args;
@@ -304,11 +310,11 @@ function evaluateLivePathEntry(args: {
     path: args.path,
     page_id: `pg-${live.id}`,
     bound_revision: args.headRevision,
-    revision_matched: args.revisionMatchesHead,
+    revision_matched: args.mismatch === null,
     status,
     content_sha256: expectedSha,
     replay_eligible: replayEligible,
-    reason_code: reasonCode,
+    reason_code: reasonCode ?? args.mismatch,
     hold_or_skip: null,
     applied_evidence: { expected_content_sha256: expectedSha, index: indexState, embed: embedState },
     deletion_proof: null,
@@ -324,7 +330,7 @@ async function evaluateDeletedPathEntry(
     sourceIncarnation: string;
     resolvedRevision: string;
     headRevision: string;
-    revisionMatchesHead: boolean;
+    mismatch: RevisionMismatch | null;
     deletedRow: PageReceiptRow | undefined;
     purgeRow: PagePurgeRow | undefined;
   },
@@ -369,12 +375,12 @@ async function evaluateDeletedPathEntry(
     path: args.path,
     page_id: priorPageId,
     bound_revision: args.headRevision,
-    revision_matched: args.revisionMatchesHead,
+    revision_matched: args.mismatch === null,
     status: 'deleted',
     content_sha256: null,
     replay_eligible: !verifiedAbsent,
     reason_code: verifiedAbsent
-      ? (kind === 'physical_purge' ? 'physical_purge_verified' : 'tombstone_verified')
+      ? (args.mismatch ?? (kind === 'physical_purge' ? 'physical_purge_verified' : 'tombstone_verified'))
       : firstUnclearedViewReason(cleared),
     hold_or_skip: null,
     applied_evidence: null,
@@ -435,6 +441,8 @@ function buildReceiptEffects(args: {
   wreqRequest: WriteRequestReceiptRow | null;
   wreqEffects: PersistenceEffectRow[];
   sourcePendingEffects: PersistenceEffectRow[];
+  mismatch: RevisionMismatch | null;
+  skippedCommit: { reason: string | null; updated_at: string } | undefined;
 }): RevisionReceiptEffects {
   const { sourceMeta, resolvedRevision, nowIso, counters, wreqRequest } = args;
   const allEffects = [...args.wreqEffects, ...args.sourcePendingEffects];
@@ -442,28 +450,38 @@ function buildReceiptEffects(args: {
   const uncommittedReq = wreqRequest !== null && wreqRequest.state !== 'committed';
 
   const gitRow = pickWorstEffectRow(allEffects, ['git']);
-  const git: EffectState = gitRow
-    ? {
-        state: mapPersistenceEffectState(gitRow.state),
-        applied_version: mapPersistenceEffectState(gitRow.state) === 'complete' ? (gitCommit ?? gitRow.revision) : null,
-        covered_revision: resolvedRevision,
-        updated_at: new Date(gitRow.updated_at).toISOString(),
-        error_code: gitRow.error_code ?? null,
-      }
-    : uncommittedReq
+  const gitRowState = gitRow ? mapPersistenceEffectState(gitRow.state) : 'complete';
+  const git: EffectState =
+    gitRow && gitRowState !== 'complete'
       ? {
-          state: mapWriteRequestStateToEffect(wreqRequest.state),
+          state: gitRowState,
           applied_version: null,
           covered_revision: resolvedRevision,
-          updated_at: new Date(wreqRequest.updated_at).toISOString(),
-          error_code: wreqRequest.error_code ?? `write_request_${wreqRequest.state}`,
+          updated_at: new Date(gitRow.updated_at).toISOString(),
+          error_code: gitRow.error_code ?? null,
         }
-      : defaultEffect(
-          'complete',
-          resolvedRevision,
-          gitCommit,
-          sourceMeta.last_sync_at ? new Date(sourceMeta.last_sync_at).toISOString() : nowIso,
-        );
+      : uncommittedReq
+        ? {
+            state: mapWriteRequestStateToEffect(wreqRequest.state),
+            applied_version: null,
+            covered_revision: resolvedRevision,
+            updated_at: new Date(wreqRequest.updated_at).toISOString(),
+            error_code: wreqRequest.error_code ?? `write_request_${wreqRequest.state}`,
+          }
+        : args.mismatch || (gitCommit === null && args.skippedCommit)
+          ? {
+              state: gitCommit === null ? 'not_applicable' : args.skippedCommit ? 'failed' : 'pending',
+              applied_version: null,
+              covered_revision: resolvedRevision,
+              updated_at: args.skippedCommit ? new Date(args.skippedCommit.updated_at).toISOString() : nowIso,
+              error_code: args.skippedCommit?.reason ?? args.mismatch,
+            }
+          : defaultEffect(
+              gitCommit === null ? 'not_applicable' : 'complete',
+              resolvedRevision,
+              gitCommit,
+              gitRow || sourceMeta.last_sync_at ? new Date((gitRow?.updated_at ?? sourceMeta.last_sync_at)!).toISOString() : nowIso,
+            );
 
   const worktree: EffectState = uncommittedReq
     ? {
@@ -742,10 +760,10 @@ function targetSlugs(target: ReceiptTarget): string[] {
 }
 
 /**
- * One target per page row, then one per purged slug with surviving facts. A tombstone whose path was reused is listed
- * under its own slug, so it is never hidden behind the page that replaced it.
+ * One target per page row, then one per purged slug with surviving facts and one per file no page records. A tombstone
+ * whose path was reused is listed under its own slug, so it is never hidden behind the page that replaced it.
  */
-function listSourceTargets(pageRows: PageReceiptRow[], purgedWithResidue: string[]): ReceiptTarget[] {
+function listSourceTargets(pageRows: PageReceiptRow[], withoutPage: Array<{ slug: string; path?: string }>): ReceiptTarget[] {
   const taken = new Set<string>();
   const claim = (candidates: string[], fallback: string): string => {
     let label = candidates.find((l) => !taken.has(l)) ?? fallback;
@@ -765,7 +783,7 @@ function listSourceTargets(pageRows: PageReceiptRow[], purgedWithResidue: string
       deleted: row.deleted_at ? [row] : [],
       purgeSlug: null,
     })),
-    ...purgedWithResidue.map((slug) => ({ path: claim([`${slug}.md`], `purged-${slug}`), slug, live: undefined, deleted: [], purgeSlug: slug })),
+    ...withoutPage.map(({ slug, path }) => ({ path: claim([path ?? `${slug}.md`], path ?? `purged-${slug}`), slug, live: undefined, deleted: [], purgeSlug: slug })),
   ];
 }
 
@@ -781,11 +799,14 @@ export interface ReceiptWithPages {
 
 /** Every read shares one snapshot, so a concurrent write can never pair one version's identity with another's evidence. */
 export async function buildReceiptWithPages(engine: BrainEngine, req: RevisionReceiptRequest): Promise<ReceiptWithPages> {
-  const pageClock = isCallerPrivilegedOperator(req) ? await readPageClockSql(engine) : { seq: '0', settled: true };
+  const privileged = isCallerPrivilegedOperator(req);
+  const pageClock = privileged ? await readPageClockSql(engine) : { seq: '0', settled: true };
+  const source = privileged ? await readSourceReceiptMetaSql(engine, req.source_id) : null;
+  const files = source?.last_commit && !source.archived ? { commit: source.last_commit, read: await RevisionFiles.open(engine, source, source.last_commit) } : null;
   return engine.transaction(
     async (tx) => {
       await tx.beginSnapshotRead({ readOnly: true });
-      return buildReceiptInSnapshot(tx, req, pageClock);
+      return buildReceiptInSnapshot(tx, req, pageClock, files);
     },
     { readOnly: true },
   );
@@ -795,6 +816,7 @@ async function buildReceiptInSnapshot(
   engine: BrainEngine,
   req: RevisionReceiptRequest,
   pageClock: PageClock,
+  openedFiles: { commit: string; read: RevisionFiles | FileMismatch } | null,
 ): Promise<ReceiptWithPages> {
   const nowIso = new Date().toISOString();
   const requestedPaths = req.paths ?? [];
@@ -868,13 +890,24 @@ async function buildReceiptInSnapshot(
 
   const { rows: pageRows } = pagesQuery;
   const sourceWide = requestedPaths.length === 0;
-  const residueStart = Math.max(0, offset - pagesQuery.totalMatching);
-  const residueSlice = purgedWithResidue.slice(
-    residueStart,
-    typeof req.limit === 'number' ? residueStart + req.limit - pageRows.length : undefined,
-  );
-  const targets = sourceWide ? listSourceTargets(pageRows, residueSlice) : resolveRequestedTargets(requestedPaths, pageRows);
-  const totalTargets = sourceWide ? pagesQuery.totalMatching + purgedWithResidue.length : targets.length;
+  const holdIndex = buildHoldIndex(holdsRaw);
+  const files =
+    sourceMeta.last_commit === null || !revisionMatchesHead
+      ? null
+      : openedFiles?.commit === sourceMeta.last_commit
+        ? openedFiles.read
+        : await RevisionFiles.open(engine, sourceMeta, sourceMeta.last_commit);
+  const unreadable: RevisionMismatch | null = !revisionMatchesHead ? 'revision_not_head' : typeof files === 'string' ? files : null;
+  const readable = files instanceof RevisionFiles ? files : null;
+  const filesWithoutPage = (sourceWide && readable ? await readable.withoutPage(engine) : [])
+    .map((path) => ({ path, slug: resolveSlugForPath(path) }))
+    .filter(({ path, slug }) => !findMatchingHold(holdIndex, { path, slug, live: undefined, deleted: [], purgeSlug: null }));
+  const listedByFile = new Set(filesWithoutPage.map(({ slug }) => slug));
+  const withoutPage = [...purgedWithResidue.filter((slug) => !listedByFile.has(slug)).map((slug) => ({ slug })), ...filesWithoutPage];
+  const extraStart = Math.max(0, offset - pagesQuery.totalMatching);
+  const extraSlice = withoutPage.slice(extraStart, typeof req.limit === 'number' ? extraStart + req.limit - pageRows.length : undefined);
+  const targets = sourceWide ? listSourceTargets(pageRows, extraSlice) : resolveRequestedTargets(requestedPaths, pageRows);
+  const totalTargets = sourceWide ? pagesQuery.totalMatching + withoutPage.length : targets.length;
   const slugs = [...new Set(targets.flatMap(targetSlugs))];
 
   const livePageIds = [...new Set(pageRows.filter((r) => !r.deleted_at).map((r) => r.id))];
@@ -885,7 +918,8 @@ async function buildReceiptInSnapshot(
     readSourcePendingOrFailedEffectsSql(engine, req.source_id, sourceMeta.incarnation, sourceWide ? null : slugs),
   ]);
 
-  const holdIndex = buildHoldIndex(holdsRaw);
+  const mismatches = readable ? await readable.compare(engine, targets.flatMap(({ live }) => (live ? [live] : []))) : new Map<number, RevisionMismatch>();
+  const uncommitted = new Map<string, RevisionMismatch>();
   const embedEnabled = req.embedding_enabled ?? false;
   const pathEntries: RevisionReceiptPathEntry[] = [];
   const described: DescribedPage[] = [];
@@ -905,6 +939,8 @@ async function buildReceiptInSnapshot(
   for (const target of targets) {
     const { path: p, slug, live, deleted } = target;
     const hold = findMatchingHold(holdIndex, target);
+    const mismatch = unreadable ?? (live ? mismatches.get(live.id) : undefined) ?? null;
+    if (live && mismatch) uncommitted.set(live.slug, mismatch);
 
     if (hold) {
       matchedHolds.add(hold);
@@ -923,7 +959,7 @@ async function buildReceiptInSnapshot(
           isNeedsRederive: needsRederiveSet.has(live.id),
           embedEnabled,
           headRevision,
-          revisionMatchesHead,
+          mismatch,
           counters,
         }),
         { row: live },
@@ -936,14 +972,18 @@ async function buildReceiptInSnapshot(
       // A purge removes the page row, so one recorded beside a tombstone belongs to an earlier page at that slug.
       const purgeRow = deletedRow || target.purgeSlug === null ? undefined : purgeMap.get(target.purgeSlug);
       if (!deletedRow && !purgeRow) continue;
+      const droppedSlug = deletedRow?.slug ?? target.purgeSlug ?? slug;
+      const stillHeld = readable && (await readable.stillHolds(engine, { slug: droppedSlug, source_path: deletedRow?.source_path ?? null }));
+      const kept = unreadable ?? (stillHeld ? 'file_still_in_revision' : null);
+      if (kept) uncommitted.set(droppedSlug, kept);
       const entry = await evaluateDeletedPathEntry(engine, {
         path: p,
-        slug: deletedRow?.slug ?? target.purgeSlug ?? slug,
+        slug: droppedSlug,
         sourceId: req.source_id,
         sourceIncarnation: sourceMeta.incarnation,
         resolvedRevision,
         headRevision,
-        revisionMatchesHead,
+        mismatch: kept,
         deletedRow,
         purgeRow,
       });
@@ -963,7 +1003,7 @@ async function buildReceiptInSnapshot(
       status: 'absent',
       content_sha256: null,
       replay_eligible: false,
-      reason_code: 'path_not_found',
+      reason_code: readable?.has(p) ? 'file_not_imported' : 'path_not_found',
       hold_or_skip: null,
       applied_evidence: null,
       deletion_proof: null,
@@ -987,6 +1027,9 @@ async function buildReceiptInSnapshot(
     described,
   });
 
+  const checkedForSkip = sourceMeta.last_commit === null ? slugs : unreadable ? [] : [...uncommitted.keys()];
+  const [skippedCommit] = checkedForSkip.length > 0 ? await readSkippedGitCommitsSql(engine, req.source_id, sourceMeta.incarnation, checkedForSkip) : [];
+
   const effects = buildReceiptEffects({
     sourceMeta,
     resolvedRevision,
@@ -997,6 +1040,8 @@ async function buildReceiptInSnapshot(
     wreqRequest: reqRow,
     wreqEffects: wreqLookup.effects,
     sourcePendingEffects,
+    mismatch: unreadable ?? [...uncommitted.values()][0] ?? null,
+    skippedCommit,
   });
 
   const truncated = invalidCursor || (sourceWide && targets.length < totalTargets);
@@ -1045,7 +1090,7 @@ async function buildReceiptInSnapshot(
         !counters.anyEmbedPending &&
         holdsAndSkips.length === 0 &&
         (reqRow === null || reqRow.state === 'committed') &&
-        effects.git.state === 'complete' &&
+        (effects.git.state === 'complete' || effects.git.state === 'not_applicable') &&
         effects.facts_backstop.state === 'complete',
       as_of_utc: coverageAsOfUtc,
     },

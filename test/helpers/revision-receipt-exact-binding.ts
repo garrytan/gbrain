@@ -5,10 +5,9 @@
 import { expect } from 'bun:test';
 import { createHash, randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import { buildRevisionReceipt } from '../../src/core/receipts/sql-adapter.ts';
+import { buildRevisionReceipt, commitSource, replayRevisionEffects } from './committed-source.ts';
 import type { RevisionReceipt, RevisionReceiptRequest } from '../../src/core/receipts/types.ts';
 import { readSourceHoldsSql } from '../../src/core/engine-sql/revision-receipt.ts';
-import { replayRevisionEffects } from '../../src/core/receipts/replay-plan.ts';
 import { holdAppliesToPageSql } from '../../src/core/write-gate-binding.ts';
 import { operationsByName, type OperationContext } from '../../src/core/operations.ts';
 
@@ -702,8 +701,10 @@ export async function proveLocalCommandKeepsSourcesApart(engine: BrainEngine, pr
     dryRun: false,
     logger: { info() {}, warn() {}, error() {} },
   } as unknown as OperationContext);
-  const receipt = async (sourceId: string, params: Record<string, unknown> = {}) =>
-    (await operationsByName.get_revision_receipt!.handler(local(sourceId), params)) as RevisionReceipt;
+  const receipt = async (sourceId: string, params: Record<string, unknown> = {}) => {
+    await commitSource(engine, sourceId);
+    return (await operationsByName.get_revision_receipt!.handler(local(sourceId), params)) as RevisionReceipt;
+  };
   const expectClean = async () => {
     for (const params of [{ paths: [path] }, { paths: ['notes/shared'] }, {}]) {
       const r = await receipt(clean.id, { ...params, expected_source_incarnation: clean.incarnation, expected_write_request_id: clean.requestId });

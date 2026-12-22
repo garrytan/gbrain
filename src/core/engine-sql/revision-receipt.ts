@@ -17,6 +17,7 @@ import type { WorkLeaseSqlExec } from './work-lease.ts';
 export interface SourceReceiptRow {
   id: string;
   incarnation: string;
+  local_path: string | null;
   last_commit: string | null;
   last_sync_at: string | null;
   archived: boolean;
@@ -114,7 +115,7 @@ export async function readSourceReceiptMetaSql(
   sourceId: string,
 ): Promise<SourceReceiptRow | null> {
   const [row] = await engine.executeRaw<SourceReceiptRow>(
-    `SELECT id, incarnation::text AS incarnation, last_commit, last_sync_at::text AS last_sync_at, archived, config
+    `SELECT id, incarnation::text AS incarnation, local_path, last_commit, last_sync_at::text AS last_sync_at, archived, config
      FROM sources WHERE id = $1`,
     [sourceId],
   );
@@ -321,6 +322,32 @@ export async function readPagePurgesBySlugsSql(
     if (!out.has(r.slug)) out.set(r.slug, r);
   }
   return out;
+}
+
+export interface PageFileRow {
+  id: number;
+  slug: string;
+  source_path: string | null;
+  deleted: boolean;
+}
+
+export async function readSourcePageFilesSql(engine: BrainEngine, sourceId: string): Promise<PageFileRow[]> {
+  return engine.executeRaw<PageFileRow>(`SELECT id, slug, source_path, deleted_at IS NOT NULL AS deleted FROM pages WHERE source_id = $1 ORDER BY id`, [sourceId]);
+}
+
+/** Those of `slugs` whose latest Git effect ended without a commit, newest first, with the reason gbrain recorded. */
+export async function readSkippedGitCommitsSql(engine: BrainEngine, sourceId: string, sourceIncarnation: string, slugs: string[]): Promise<Array<{ slug: string; reason: string | null; updated_at: string }>> {
+  return engine.executeRaw(
+    `SELECT slug, outcome->>'reason' AS reason, updated_at::text AS updated_at FROM (
+       SELECT DISTINCT ON (pr.slug) pr.slug, pe.state, pe.outcome, pe.updated_at
+       FROM persistence_effects pe JOIN persistence_requests pr ON pr.id = pe.request_id
+       WHERE pe.kind = 'git' AND pr.source_id = $1 AND pr.source_incarnation = $2::uuid AND pr.slug = ANY($3::text[])
+       ORDER BY pr.slug, pe.id DESC
+     ) latest
+     WHERE state = 'committed' AND outcome->>'git' = 'skipped'
+     ORDER BY updated_at DESC`,
+    [sourceId, sourceIncarnation, slugs],
+  );
 }
 
 /** SQL true for an active fact about, filed on, or extracted from the page at `slug`. */

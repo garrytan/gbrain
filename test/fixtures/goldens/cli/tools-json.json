@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 367957,
-    "stdoutSha256": "511dda0e1e3fe88b758b89a543a17eeb8a06f14dcb494a2b8bfd465e6681eb42",
+    "stdoutBytes": 368417,
+    "stdoutSha256": "c1be1b65a09092b260dcb1bf43c69feb69caf2c7962a88bd1ff7a3f81810781c",
     "toolNames": [
       "remember",
       "entity",
@@ -11347,7 +11347,7 @@
         "scope": "write"
       },
       {
-        "description": "Return an engine-neutral revision delivery receipt (gbrain.revision_receipt.v1) with per-path applied evidence, deletion clearance proofs, and fail-closed verdict. A path with status indexed proves only the text index; only embedding_complete with matched embed evidence proves embeddings. Evidence is returned to the local gbrain command only: every MCP caller, the brain owner and local stdio included, gets a redacted fail_closed receipt.",
+        "description": "Return an engine-neutral revision delivery receipt (gbrain.revision_receipt.v1) with per-path applied evidence, deletion clearance proofs, and fail-closed verdict. A path with status indexed proves only the text index; only embedding_complete with matched embed evidence proves embeddings. A page counts for a Git revision only when the file committed there carries its current text; otherwise revision_matched is false and reason_code says why. A deletion passes once its removal is committed and synced and nothing derived from the page is left: delete with purge records that proof, while a page removed through Git and cleaned up later leaves none and stays incomplete. The command exits 0 for every verdict, so read verdict: only pass is proof. Evidence is returned to the local gbrain command only: every MCP caller, the brain owner and local stdio included, gets a redacted fail_closed receipt.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,

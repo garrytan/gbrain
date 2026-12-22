@@ -23,8 +23,8 @@ import {
   isIndexEvidenceMatched,
   validateRevisionReceiptShape,
 } from '../src/core/receipts/verdict.ts';
-import { buildRevisionReceipt } from '../src/core/receipts/sql-adapter.ts';
-import { planReplayActions, replayRevisionEffects } from '../src/core/receipts/replay-plan.ts';
+import { buildRevisionReceipt, commitSource, replayRevisionEffects } from './helpers/committed-source.ts';
+import { planReplayActions } from '../src/core/receipts/replay-plan.ts';
 import { canonicalPageId, readSourceHoldsSql } from '../src/core/engine-sql/revision-receipt.ts';
 import { proveExactReceiptBinding, proveReceiptDescribesReturnedRow, proveReceiptEvidenceIdentity, proveLocalCommandKeepsSourcesApart, proveReceiptRefusesWhatItCannotTie } from './helpers/revision-receipt-exact-binding.ts';
 import { operationsByName } from '../src/core/operations.ts';
@@ -797,6 +797,7 @@ describe('T-RC-2..5: live PGLite SQL adapter, deletion proof, unauthorized zero-
       ...ctx,
       config: { engine: 'pglite', embedding_model: 'openai:text-embedding-3-large' } as GBrainConfig,
     };
+    await commitSource(engine, 'default');
     const gammaEmbedRequired = await op!.handler(ctxWithEmbedModel, {
       source_id: 'default',
       revision: 'rev-live-100',
@@ -1358,6 +1359,7 @@ describe('T-RC-2..5: live PGLite SQL adapter, deletion proof, unauthorized zero-
     const secrets = [`pg-${page!.id}`, HASH_1, restricted];
     const parse = (r: { content: Array<{ text: string }> }) => JSON.parse(r.content[0]!.text);
     const auth = { token: 'test-only', clientId: 'owner-client', principal: { kind: 'oauth_client', id: 'owner-client' }, scopes: ['read', 'write', 'admin'], sourceId: 'default', allowedSources: ['default'], member: { id: 'alice-example', groups: [] } } as unknown as NonNullable<OperationContext['auth']>;
+    await engine.executeRaw(`INSERT INTO sources (id, name, local_path, last_commit) VALUES ('hidden-example', 'hidden-example', '/tmp/hidden-example', 'rev-hidden-secret')`);
     await addMember(engine, 'alice-example');
     await engine.setConfig('access.owner_member', 'alice-example');
     await engine.setConfig('mcp.stdio_member', 'alice-example');
@@ -1373,6 +1375,14 @@ describe('T-RC-2..5: live PGLite SQL adapter, deletion proof, unauthorized zero-
         for (const secret of secrets) expect(JSON.stringify(whole)).not.toContain(secret);
         const [known, unknown] = [await call('get_revision_receipt', { paths: [`${restricted}.md`] }), await call('get_revision_receipt', { paths: ['notes/never-existed.md'] })];
         expect({ ...known.paths[0], path: '' }).toEqual({ ...unknown.paths[0], path: '' });
+        for (const [name, params] of [['get_revision_receipt', {}], ['get_revision_receipt', { paths: ['notes/a.md'] }], ['get_revision_receipt', { revision: 'rev-hidden' }], ['replay_revision_effects', {}]] as const) {
+          const [hidden, missing] = await Promise.all(['hidden-example', 'absent-example'].map(async (source_id) => {
+            const reply = await dispatchToolCall(engine, name, { ...params, source_id }, opts as Parameters<typeof dispatchToolCall>[3]);
+            return JSON.stringify(reply).replaceAll(source_id, 'S').replace(/20\d\d-\d\d-\d\dT[\d:.]+Z/g, 'T');
+          }));
+          expect(hidden).toBe(missing!);
+          expect(hidden).not.toContain('rev-hidden-secret');
+        }
         const replay = await call('replay_revision_effects', { paths: [`${restricted}.md`], dry_run: false });
         expect([replay.refused, replay.refusal_reason, replay.planned_actions, replay.executed_count]).toEqual([true, 'receipt_fail_closed', [], 0]);
       }
