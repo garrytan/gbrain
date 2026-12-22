@@ -52,6 +52,12 @@ impl<'a> Gate<'a> {
         &self.within
     }
 
+    /// Live pages of these types, whoever may read them. Combine with `within` before use.
+    pub(crate) fn of_kinds(&self, kinds: &[&str]) -> Pages {
+        let newest = self.store.newest();
+        kinds.iter().filter_map(|k| newest.by_kind.get(*k)).fold(Pages::new(), |all, p| all | p)
+    }
+
     /// The last save this gate reads.
     pub fn read_at(&self) -> u64 {
         self.snapshot.applied

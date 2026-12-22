@@ -7,13 +7,19 @@
 pub mod brain;
 pub mod fuse;
 pub mod gate;
+pub mod lookup;
+pub mod steps;
 
 use fuse::{Arm, Entry, Ranked, Vote, alike, fuse};
 use gate::Gate;
+use steps::Seen;
 use gbrain_records::access::Caller;
 use gbrain_records::rows::Page;
 use gbrain_records::store::{Error, Result, Store};
 use gbrain_search::{Found, Hit, Indexes, Pages};
+use gbrain_steps::day::{Day, Zone};
+use gbrain_steps::Outcome;
+use lookup::Lookup;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::ops::Range;
@@ -53,6 +59,11 @@ pub struct Ask {
     pub offset: usize,
     /// Only pages of these types.
     pub kinds: Vec<String>,
+    /// The caller's day and time zone. Without a day, questions aren't taken apart: "last year" would mean nothing.
+    pub today: Option<Day>,
+    pub zone: Zone,
+    /// The stages that may run, of `steps::STAGES`. None is all of them.
+    pub stages: Option<Vec<String>>,
 }
 
 /// Something that didn't run, or may have left results out. Stages are named as in `DEGRADED_STAGES` of `src/core/types.ts`.
@@ -79,6 +90,9 @@ pub struct Answer {
     pub complete: bool,
     pub degraded: Vec<Degraded>,
     pub results: Vec<Row>,
+    /// What following links, names and dates came to, with its evidence. None if no day was given or no stage may run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub steps: Option<Outcome>,
     /// The last save the answer was read at, and the last one it was checked against before it left. For the host only: how far they moved
     /// tells a caller about saves it may not see.
     #[serde(skip)]
@@ -160,6 +174,8 @@ pub enum Step {
 pub struct Search<'a> {
     pub store: &'a Store,
     pub indexes: &'a Indexes,
+    /// Names and days. Without it, questions aren't taken apart.
+    pub lookup: Option<&'a Lookup>,
     pub watch: Option<&'a dyn Fn(Step)>,
 }
 
@@ -168,6 +184,7 @@ impl<'a> Search<'a> {
         Self {
             store,
             indexes,
+            lookup: None,
             watch: None,
         }
     }
@@ -206,6 +223,7 @@ impl<'a> Search<'a> {
             complete: true,
             degraded: Vec::new(),
             results: Vec::new(),
+            steps: None,
             read_at: gate.read_at(),
             checked_at: 0,
             took: Took::default(),
@@ -213,14 +231,7 @@ impl<'a> Search<'a> {
         self.at(Step::Admitted);
         let mut within = gate.within().clone();
         if !ask.kinds.is_empty() {
-            let newest = self.store.newest();
-            let mut of_kinds = Pages::new();
-            for kind in &ask.kinds {
-                if let Some(pages) = newest.by_kind.get(kind.as_str()) {
-                    of_kinds |= pages;
-                }
-            }
-            within &= of_kinds;
+            within &= gate.of_kinds(&ask.kinds.iter().map(String::as_str).collect::<Vec<_>>());
         }
         let pool = POOL_LEAST.max(2 * ask.limit).max(ask.offset + ask.limit);
         let mut pages = HashMap::new();
@@ -253,11 +264,29 @@ impl<'a> Search<'a> {
             [Arm::Vector] => Mode::Vector,
             _ => Mode::Hybrid,
         };
-        let rows = self.rows(gate, caller, ask, fuse(&lists), &pages, &titles)?;
+        let mut ranked = fuse(&lists);
+        let stages = steps::stages(ask.stages.as_deref())?;
+        let mut outcome = None;
+        if let Some(lookup) = self.lookup {
+            let seen = Seen::new(gate, self.indexes, lookup, ask, caller.local);
+            outcome = seen.run(ranked.iter().map(|e| (e.page, e.chunk)).collect(), stages)?;
+            if let Some(o) = &outcome {
+                ranked = seen.placed(ranked, o, &within, &mut pages)?;
+                if !o.complete {
+                    answer.failed("steps_incomplete", "limit_reached");
+                }
+            }
+        }
+        let rows = self.rows(gate, caller, ask, ranked, &pages, &titles)?;
         self.at(Step::Read);
-        let out = gate.deliver(rows, |r| vec![(r.citation.page, r.citation.text_lsn)])?;
+        // `None` stands for the steps: they go only if everything they relied on is still there.
+        let relied = outcome.as_ref().map(Outcome::depends);
+        let all: Vec<Option<Row>> = rows.into_iter().map(Some).chain(relied.is_some().then_some(None)).collect();
+        let shows = |r: &Option<Row>| r.as_ref().map_or_else(|| relied.clone().unwrap_or_default(), |r| vec![(r.citation.page, r.citation.text_lsn)]);
+        let out = gate.deliver(all, shows)?;
         answer.checked_at = out.checked_at;
-        answer.results = out.rows;
+        answer.steps = outcome.filter(|_| out.rows.iter().any(Option::is_none));
+        answer.results = out.rows.into_iter().flatten().collect();
         Ok((answer, out.dropped > 0))
     }
 

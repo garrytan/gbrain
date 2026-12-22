@@ -1,6 +1,7 @@
 //! The store and its search indexes, kept together: every save reaches both. The engine that will own this isn't there yet. Until it is,
 //! embeddings live only in the index, and a crash can lose those of the last saves. Search then says that it isn't complete.
 
+use crate::lookup::Lookup;
 use crate::{Search, TITLE};
 use gbrain_records::engine::Engine;
 use gbrain_records::rows::{Change, Chunk, Page};
@@ -22,6 +23,7 @@ pub type Embeddings = BTreeMap<String, Vec<(u32, Vec<f32>)>>;
 pub struct Brain {
     pub engine: Engine,
     pub indexes: Indexes,
+    lookup: Lookup,
     columns: Columns,
     saving: Mutex<()>,
 }
@@ -67,6 +69,7 @@ impl Brain {
         let brain = Self {
             engine,
             indexes,
+            lookup: Lookup::default(),
             columns,
             saving: Mutex::default(),
         };
@@ -74,7 +77,7 @@ impl Brain {
         Ok(brain)
     }
 
-    /// Puts what the keyword index lacks, and removes what the store no longer has.
+    /// Fills the lookup, puts what the keyword index lacks, and removes what the store no longer has.
     fn compare(&self) -> Result<()> {
         let snapshot = self.engine.store.snapshot()?;
         let mut gone = self.indexes.text().pages();
@@ -86,6 +89,7 @@ impl Brain {
             .unchecked()
             .scan::<Page>((0, 0), None, |page, _, row| {
                 gone.remove(page as u32);
+                self.lookup.put(page as u32, &row);
                 if self
                     .indexes
                     .text()
@@ -136,6 +140,12 @@ impl Brain {
                 .map_err(|_| Error::Refused(format!("no_such_column: {name}")))?;
         }
         let done = self.engine.commit(change, None)?;
+        // Every change to a page's name or fields says which page it was.
+        if let Some(page) = done["page"].as_u64()
+            && let Some(row) = self.engine.store.snapshot()?.unchecked().get::<Page>(page, 0)?
+        {
+            self.lookup.put(page as u32, &row);
+        }
         match change {
             Change::PutPage { chunks, .. } => {
                 let page = done["page"].as_u64().unwrap_or_default();
@@ -154,7 +164,10 @@ impl Brain {
                         .put_vectors(name, page as u32, row.text_lsn, &vectors)?;
                 }
             }
-            Change::PurgePage { page } => self.indexes.purge(&[*page as u32])?,
+            Change::PurgePage { page } => {
+                self.lookup.forget(*page as u32);
+                self.indexes.purge(&[*page as u32])?;
+            }
             _ => {}
         }
         Ok(done)
@@ -184,6 +197,6 @@ impl Brain {
     }
 
     pub fn search(&self) -> Search<'_> {
-        Search::new(&self.engine.store, &self.indexes)
+        Search { lookup: Some(&self.lookup), ..Search::new(&self.engine.store, &self.indexes) }
     }
 }
