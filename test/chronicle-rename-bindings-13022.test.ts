@@ -1064,7 +1064,7 @@ for (const backend of testBackends()) {
         await meeting(engine, 'meetings/purged', 'Purged');
         expect(await runTitled(engine)).toMatchObject({ written: 2 });
         await maintenanceTransaction(engine, tx => tx.softDeletePage('meetings/purged', { sourceId: 'default' }));
-        await maintenanceTransaction(engine, tx => tx.purgeDeletedPages(0, { sourceId: 'default' }));
+        await maintenanceTransaction(engine, tx => tx.purgeDeletedPages(0));
         expect(await rename(engine, 'meetings/mover', 'meetings/purged')).toBe('renamed');
         expect(await runTitled(engine)).toMatchObject({ judged: 0, retired: 1 });
         expect(await liveWhats(engine)).toEqual(['Commitment for Mover']);
