@@ -890,6 +890,12 @@ fn a_version_put_in_without_its_origins_is_closed() {
             serde_json::json!({ "visibility": "world" }),
             false,
         ),
+        // Whoever wrote it, a concept made from a page of an owner-only source is the owner's.
+        (
+            "concept",
+            serde_json::json!({ "visibility": "world" }),
+            false,
+        ),
     ];
     e.store
         .write(redb::Durability::Immediate, |w| {
@@ -918,6 +924,6 @@ fn a_version_put_in_without_its_origins_is_closed() {
             .collect::<Vec<_>>()
     };
     assert_eq!(read(&Caller::default()), [1]);
-    assert_eq!(read(&Caller::local()), [1, 2, 3, 4]);
+    assert_eq!(read(&Caller::local()), [1, 2, 3, 4, 5]);
     std::fs::remove_dir_all(&d).unwrap();
 }

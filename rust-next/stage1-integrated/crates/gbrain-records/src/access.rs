@@ -718,7 +718,12 @@ impl Access {
         }
         let made_from = match made_from {
             Some(m) => m,
-            None if version.made == Made::ByHand && version.declared.is_none() => &[],
+            None if version.made == Made::ByHand
+                && version.declared.is_none()
+                && &*version.kind != "concept" =>
+            {
+                &[]
+            }
             None => return Ok(false),
         };
         for (_, o) in made_from {
