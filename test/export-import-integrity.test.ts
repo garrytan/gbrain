@@ -99,7 +99,7 @@ async function withMode<T>(path: string, mode: number, body: () => Promise<T>): 
 }
 
 function git(root: string, ...args: string[]): string {
-  return execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' }).trim();
+  return execFileSync('git', ['-C', root, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args], { encoding: 'utf8' }).trim();
 }
 
 function commitAll(root: string): string {
@@ -434,6 +434,13 @@ for (const backend of testBackends()) {
         write(dir, 'src-planner-py.md', serializeMarkdown({ file: 'src/planner.py', language: 'python' }, PLANNER.trimEnd(), 'The team shipped the planner on Friday.', { type: 'code', title: 'src/planner.py (python)', tags: [] }));
         expect((await importDir(dir)).errors).toBe(0);
         expect(await structure(target, 'src-planner-py')).toMatchObject({ page_kind: 'markdown', text: PLANNER.trimEnd(), timeline: 'The team shipped the planner on Friday.' });
+      }, 60_000);
+
+      test('a quote mark in the code never folds a prose timeline into it', async () => {
+        const dir = tempDir('comment-backtick'), code = `# a lone \` in a comment\n${PLANNER}`.trimEnd();
+        write(dir, 'src-planner-py.md', serializeMarkdown({ file: 'src/planner.py', language: 'python' }, code, 'The team shipped the planner on Friday.', { type: 'code', title: 'src/planner.py (python)', tags: [] }));
+        expect((await importDir(dir)).errors).toBe(0);
+        expect(await structure(target, 'src-planner-py')).toMatchObject({ page_kind: 'markdown', text: code, timeline: 'The team shipped the planner on Friday.' });
       }, 60_000);
 
       test('a content gate still acts on an exported code page', async () => {

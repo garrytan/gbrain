@@ -4,7 +4,7 @@
  * file extension no longer says "code", so every file importer asks here before it reads a `.md` file as Markdown. The page then
  * runs the whole Markdown import (`importFromContent` `codePage`): only its body, chunks, call edges and page kind differ.
  */
-import { bareTimelineSectionLine, classifyImportHold, isBareTimelineHeading, needsEmptyTimelineSentinel, parseMarkdown } from './markdown.ts';
+import { classifyImportHold, needsEmptyTimelineSentinel, parseMarkdown } from './markdown.ts';
 import { TIMELINE_SEPARATOR } from './page-window/separator.ts';
 import { isCodeFilePath, slugifyCodePath, slugifyPath } from './sync.ts';
 import { EMPTY_TIMELINE_SENTINEL } from './streamed-timeline-sentinel.ts';
@@ -43,7 +43,7 @@ export function exportedCodePage(content: string, sourcePath: string): ExportedC
   if (parsed.slug !== slug || slugifyCodePath(file) !== slug) return null;
   if (classifyImportHold(parsed) || noncanonicalPrivateHold(head, parsed.frontmatter) || noncanonicalReadersHold(head, parsed.frontmatter)) return null;
   const code = exportedCode(text.slice(head.length));
-  if (endsWithTimeline(code)) return null;
+  if (code === null) return null;
   const currentLanguage = detectCodeLanguage(file) || 'unknown';
   const page: ParsedPage = {
     type: 'code', title: parsed.title, compiled_truth: code, timeline: '',
@@ -69,29 +69,17 @@ export async function importedCodePage(engine: BrainEngine, sourceId: string, co
   }
 }
 
-/** The stored code in an exported body: without the newline serializeMarkdown ends every file with, and without its empty timeline sentinel. */
-function exportedCode(body: string): string {
-  const code = body.endsWith('\n') ? body.slice(0, -1) : body;
-  if (!code.endsWith(EMPTY_TIMELINE_SENTINEL)) return code;
-  const unsealed = code.slice(0, -EMPTY_TIMELINE_SENTINEL.length);
-  return needsEmptyTimelineSentinel(unsealed) ? unsealed : code;
-}
-
 /**
- * True when the body ends with a page timeline: a code page has none, so a page that gained one is stored as Markdown
- * and imports back as it was. The separator in valid code (gbrain's own source has it) sits inside an open string.
+ * The stored code in an exported body, without the newline serializeMarkdown ends every file with; null when the body holds
+ * a page timeline, which a code page has none of: a page that gained one is stored as Markdown and imports back as it was.
+ * Export ends code that holds a timeline marker of its own with an empty sentinel (inlineExportMarkdown). An older export
+ * of such code has none, cannot be told from code with a timeline, and stays Markdown too.
  */
-function endsWithTimeline(body: string): boolean {
-  const at = body.lastIndexOf(TIMELINE_SEPARATOR);
-  if (at < 0) return false;
-  const before = body.slice(0, at);
-  if (!['`', '"""', "'''"].some(quote => before.split(quote).length % 2 === 0)) return true;
-  let bullets = 0;
-  for (const line of body.slice(at + TIMELINE_SEPARATOR.length).split('\n')) {
-    if (isBareTimelineHeading(line)) continue;
-    const kind = bareTimelineSectionLine(line, bullets);
-    if (kind === 'end' || kind === 'other') return false;
-    if (kind === 'bullet') bullets++;
+function exportedCode(body: string): string | null {
+  const code = body.endsWith('\n') ? body.slice(0, -1) : body;
+  if (code.endsWith(EMPTY_TIMELINE_SENTINEL)) {
+    const unsealed = code.slice(0, -EMPTY_TIMELINE_SENTINEL.length);
+    if (unsealed.includes(EMPTY_TIMELINE_SENTINEL) || needsEmptyTimelineSentinel(unsealed)) return unsealed;
   }
-  return bullets > 0;
+  return code.includes(TIMELINE_SEPARATOR) ? null : code;
 }
