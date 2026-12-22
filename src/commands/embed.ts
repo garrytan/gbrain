@@ -36,6 +36,7 @@ import { contentDriftSweepLine, runContentDriftSweep, type ContentDriftSweepStat
 import { loadConfig, type GBrainConfig } from '../core/config.ts';
 import { slog, serr } from '../core/console-prefix.ts';
 import { embedBudgetStopVerdict, noteEmbedBudgetStop } from '../core/embed-budget-stop.ts';
+import { AFTER_LAST_CHUNK, StaleWalkPlace } from '../core/embed-stale-place.ts';
 import { embedCostCap, embedCostStopVerdict, isCostCapAbort, noteEmbedCostStop } from '../core/embed-cost-cap.ts';
 import type { Authorization } from '../core/consent.ts';
 import { BudgetExhausted, loadPricingOverrides } from '../core/budget/budget-tracker.ts';
@@ -528,9 +529,10 @@ export async function runEmbedCore(engine: BrainEngine, opts: EmbedOpts): Promis
     if (callerHeld === false && !opts.dryRun && (everyPage || (opts.singleFlight && opts.stale))) {
       const { locks, busy } = await takeBackfillLocks(engine, opts.sourceId, everyPage);
       if (busy !== undefined) {
-        serr(`  [embed] another backfill is already running for source "${busy}"; skipping (single-flight).`);
+        const why = `another embedding run is active for source "${busy}", so this run embedded nothing; run the same command again when that one has finished`;
+        serr(`  [embed] ${why}.`);
         result.lock_skipped = true;
-        if (everyPage) recordFailure(result, 1, '<embed --all>', new Error(`another embedding run is active for source "${busy}", so nothing was embedded; run the same command again when it has finished`));
+        if (everyPage) recordFailure(result, 1, '<embed --all>', new Error(why));
         return result;
       }
       sfLocks.push(...locks);
@@ -1025,7 +1027,7 @@ export async function runEmbed(engine: BrainEngine, args: string[], selectedConf
     }
     // A budget stop with work left is partial: verdict on stdout, and
     // src/cli/commands/embed.ts exits with BUDGET_STOP_EXIT_CODE.
-    if (result.reason === 'time_budget') slog(embedBudgetStopVerdict(result));
+    if (result.reason === 'time_budget') slog(embedBudgetStopVerdict(result, { newestFirst: priority === 'recent' }));
     return result;
   } catch (e) {
     if (progressDone !== null) progress.finish();
@@ -1969,8 +1971,21 @@ async function embedAllStale(
 
   const processedPageKeys = new Set<string>(); // #5226: a page spanning listing batches counts once
   const unavailablePages = new Map<string, string>(); // #5804: key -> slug, summarized once after the drain
-  let afterPageId = 0;
-  let afterChunkIndex = -1;
+  // #13443: go on after the last page a stopped run tried, then come back to the front. Newest-first starts at the top.
+  const place = orderBy === 'page_id' ? await StaleWalkPlace.load(engine, sourceId) : null;
+  let afterPageId = place?.start ?? 0;
+  let afterChunkIndex = afterPageId > 0 ? AFTER_LAST_CHUNK : -1;
+  let endPageId = Infinity;
+  let frontOwed = afterPageId > 0;
+  const comeBackToFront = (): boolean => {
+    if (!place || !frontOwed || effectiveSignal.aborted) return false;
+    frontOwed = false;
+    afterPageId = 0;
+    afterChunkIndex = -1;
+    endPageId = place.start;
+    return true;
+  };
+  let walked = false;
   let afterUpdatedAt: string | null = null;
   let totalChunksLoaded = 0;
   let budgetExitNotified = false;
@@ -1999,6 +2014,7 @@ async function embedAllStale(
     reentries++; staleProgress.reentered(remaining);
     afterPageId = 0;
     afterChunkIndex = -1;
+    endPageId = Infinity;
     afterUpdatedAt = null;
     serr(`\n  [embed] re-entry ${reentries}/${MAX_REENTRIES}: ${remaining} stale chunk(s) appeared during the run; rescanning from start.`);
     return true;
@@ -2019,7 +2035,7 @@ async function embedAllStale(
         break;
       }
 
-      const batch = await observed(pacer, () =>
+      const listed = await observed(pacer, () =>
         engine.listStaleChunks({
           batchSize: PAGE_SIZE,
           afterPageId,
@@ -2031,8 +2047,10 @@ async function embedAllStale(
           ...(sourceId && { sourceId }),
         }),
       );
+      const batch = endPageId === Infinity ? listed : listed.filter(row => row.page_id <= endPageId);
       if (batch.length === 0) {
-        if (await maybeReenter()) continue;
+        if (comeBackToFront() || await maybeReenter()) continue;
+        walked = !effectiveSignal.aborted;
         break;
       }
       totalChunksLoaded += batch.length; staleProgress.listed(batch.length);
@@ -2076,6 +2094,7 @@ async function embedAllStale(
         const census = stale.length;
         const keySourceId = stale[0]?.source_id ?? 'default';
         const slug = stale[0].slug;
+        place?.tried(stale[0].page_id);
         try {
           const segmented = await observed(pacer, () => readSegmentedEmbedPage(engine, { sourceId: keySourceId, slug }));
           if (segmented) { await embedSegmented(engine, segmented, result, { dryRun: false, signal: effectiveSignal, signature }); processedPageKeys.add(key); return; }
@@ -2206,12 +2225,15 @@ async function embedAllStale(
 
       // If we got fewer rows than PAGE_SIZE, we've reached the end.
       if (batch.length < PAGE_SIZE) {
-        if (await maybeReenter()) continue;
+        if (comeBackToFront() || await maybeReenter()) continue;
+        walked = !effectiveSignal.aborted;
         break;
       }
+      if (!effectiveSignal.aborted) await place?.save(last.page_id);
     }
   } finally {
     if (budgetTimer) clearTimeout(budgetTimer);
+    await (walked ? place?.clear() : place?.save());
     await reportArchived();
     if (unavailablePages.size > 0) {
       const slugs = [...unavailablePages.values()];

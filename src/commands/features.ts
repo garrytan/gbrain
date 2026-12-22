@@ -254,6 +254,7 @@ async function executeAutoFix(rec: FeatureRecommendation, engine: BrainEngine): 
         const { assertEmbedNotStalled } = await import('../core/embed-stall.ts');
         const result = await runEmbedCore(engine, { stale: true, singleFlight: true });
         assertEmbedNotStalled(result);
+        if (result.lock_skipped) return { success: false, output: 'Another embedding run is active, so nothing was embedded' };
         return { success: true, output: 'Stale embeddings refreshed' };
       }
       case 'zero-links': {

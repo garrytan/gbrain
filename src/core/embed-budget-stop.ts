@@ -37,10 +37,12 @@ export async function noteEmbedBudgetStop(
     opts.includeNullSignature && '--include-null-signature'].filter(Boolean).join(' ');
 }
 
-/** The stdout verdict line for a budget stop. */
-export function embedBudgetStopVerdict(result: EmbedBudgetStopFields): string {
+/** The stdout verdict line for a budget stop. `newestFirst` (--priority recent) keeps no place, so it starts at the top again. */
+export function embedBudgetStopVerdict(result: EmbedBudgetStopFields, opts: { newestFirst?: boolean } = {}): string {
   return `[embed] stopped (reason: time_budget): the --stale run reached its time budget (GBRAIN_EMBED_TIME_BUDGET_MS, default 30 min) ` +
     `with ${result.remaining_stale} stale chunk(s) left after embedding ${result.embedded} this run. ` +
     `Finish without a time cap: ${result.resume_command} (paid embedding calls for the remaining chunks), ` +
-    'or rerun gbrain embed --stale for another budget window; either resumes where this run stopped.';
+    'or rerun gbrain embed --stale for another budget window. ' +
+    (opts.newestFirst ? 'With --priority recent every run starts with the newest pages.'
+      : 'Either starts after the last page this run tried, then comes back to the pages it left.');
 }

@@ -50,7 +50,8 @@ export async function run(engine: BrainEngine, args: string[], ctx: CliDispatchC
   if (embedResult && 'reason' in embedResult && embedResult.reason === 'cost_cap') {
     // Fix wave 13 P1.18: a stop at the approved cap is a budget stop, not a failure, even when earlier pages failed.
     setCliExitVerdict(BUDGET_STOP_EXIT_CODE);
-  } else if (embedResult && embedResult.failures > 0) {
+  } else if (embedResult && (embedResult.failures > 0 || ('lock_skipped' in embedResult && embedResult.lock_skipped))) {
+    // #13443: a run that embedded nothing because another one is active is not a success.
     setCliExitVerdict(1);
   } else if (embedResult && 'reason' in embedResult && embedResult.reason === 'time_budget') {
     setCliExitVerdict(BUDGET_STOP_EXIT_CODE);
