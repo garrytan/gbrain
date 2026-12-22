@@ -95,6 +95,16 @@ for (const backend of testBackends()) describe(`[${backend}] #7292: brain-added 
     expect(await b.activeFacts()).toBe(1);
   }), 180_000);
 
+  test('#11623: a re-render holds a file that is not UTF-8 as file_not_utf8 and leaves its bytes alone', async () => withBrain(databaseUrl, async b => {
+    const original = Buffer.concat([Buffer.from(`${b.file().trimEnd()}\n\nMet at the caf`), Buffer.from([0xe9]), Buffer.from('.\n')]);
+    writeFileSync(b.path, original);
+    await b.engine.executeRaw('UPDATE pages SET compiled_truth=$3 WHERE source_id=$1 AND slug=$2', [SOURCE, SLUG, `${(await b.body()).trimEnd()}\n\nMet at the caf\uFFFD.`]);   // as a sync of the file stores it
+    b.bump();
+    expect((await b.sync()).failedFiles).toBe(1);
+    expect(readFileSync(b.path).equals(original)).toBe(true);
+    expect(holds(b.root)['contact:people/c1']).toMatchObject({ code: 'file_not_utf8' });
+  }), 180_000);
+
   test('a page already held for a real edit imports on retry-held once only the fence differs; a real edit is still held', async () => withBrain(databaseUrl, async b => {
     await b.remember();
     const bare = stripFactsFence(b.file()).replace(/\n## Facts\n+/, '\n');

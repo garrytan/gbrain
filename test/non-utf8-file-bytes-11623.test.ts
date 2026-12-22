@@ -125,6 +125,20 @@ each('managed: the refusal is stored with its cause, and saving the file as UTF-
   expect(text).toContain(PROSE); expect(text).toContain('lunch');
 });
 
+each('managed: a page stored in segments names the encoding of its file and keeps its bytes', async engine => {
+  await engine.setConfig('pages.segmented_storage', 'on');
+  try {
+    const text = note('Menu', Array.from({ length: 16_000 }, (_, i) => `${i}: ${PROSE} The kitchen opens at noon.`).join('\n\n'));
+    const f = await fixture(engine, true, { menu: text });
+    expect(await engine.executeRaw("SELECT body_storage FROM pages WHERE source_id=$1 AND slug='menu'", [f.id])).toEqual([{ body_storage: 'segmented' }]);
+    const original = cp1252(text);
+    writeFileSync(f.path('menu'), original);
+    const refused = await op(f, 'append_page', { slug: 'menu', text: 'Closed on Sunday.', request_id: randomUUID() });
+    expect(refused.error).toBe(true); expect(refused.text).toContain('file_not_utf8');
+    expect(f.bytes('menu').equals(original)).toBe(true);
+  } finally { await engine.unsetConfig('pages.segmented_storage'); }
+});
+
 each('managed: a page whose file is not UTF-8 can still be deleted', async engine => {
   const f = await fixture(engine, true, { menu: cp1252(note('Menu')) });
   expect(await op(f, 'delete_page', { slug: 'menu', expected_revision: await revision(f, 'menu'), request_id: randomUUID() })).toMatchObject({ error: false });

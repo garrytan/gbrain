@@ -5,7 +5,7 @@
  * destroy the only copy of them. Such a file is never rewritten: the owner saves it as UTF-8 and syncs the source.
  */
 import { isUtf8 } from 'node:buffer';
-import { existsSync, readFileSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync } from 'node:fs';
 import { OperationError, opError } from './ops/contract.ts';
 
 export const FILE_NOT_UTF8 = 'file_not_utf8';
@@ -16,9 +16,31 @@ export function readUtf8File(path: string): string | null {
   return isUtf8(bytes) ? bytes.toString('utf-8') : null;
 }
 
+const PIECE_BYTES = 1024 * 1024;
+
+/** Whether `length` bytes are UTF-8, read in pieces: a page stored in segments can have a file too large to hold at once. */
+export function piecesAreUtf8(length: number, read: (start: number, end: number) => Uint8Array): boolean {
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  try {
+    for (let at = 0; at < length; at += PIECE_BYTES) decoder.decode(read(at, Math.min(at + PIECE_BYTES, length)), { stream: true });
+    decoder.decode();
+    return true;
+  } catch (error) {
+    if (error instanceof TypeError) return false;
+    throw error;
+  }
+}
+
 /** Whether a file is at `path` and its bytes are not UTF-8. */
 export function fileNotUtf8(path: string): boolean {
-  return existsSync(path) && !isUtf8(readFileSync(path));
+  if (!existsSync(path)) return false;
+  const fd = openSync(path, 'r');
+  try {
+    return !piecesAreUtf8(fstatSync(fd).size, (start, end) => {
+      const piece = Buffer.allocUnsafe(end - start);
+      return piece.subarray(0, readSync(fd, piece, 0, piece.length, start));
+    });
+  } finally { closeSync(fd); }
 }
 
 /** The diagnostic of a page whose file was left alone; `disposition` says where the change went instead. */
