@@ -1131,6 +1131,7 @@ test/retrieval-coverage-notices.test.ts
 test/rules-approve-rerun-13264.test.ts
 test/run-child-engine-scope.test.ts
 test/salience-enrich-parity.test.ts
+test/saved-rule-shared-check.test.ts
 test/schema-missing-tables.test.ts
 test/schema-replay-deadlock-6143.test.ts
 test/scripts/test-stress-postgres.test.ts

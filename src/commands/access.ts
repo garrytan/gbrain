@@ -17,6 +17,7 @@
  * operator contract (code, message, why, fix) through exitCliError.
  */
 import type { BrainEngine } from '../core/engine.ts';
+import type { TerminalProbe } from '../core/policy/authority.ts';
 import { exitCliError, usageError } from '../cli/cli-error.ts';
 import { runAccessRules } from './access-rules.ts';
 import { runAccessServes } from './access-serves.ts';
@@ -189,6 +190,14 @@ export interface WhoCanReadEntry {
   private: boolean;
   members: string[] | 'every_source_reader';
   note: string;
+}
+
+/** `access member rm --yes`: permanent, so the owner confirms it at their terminal while enforcement is on. */
+export async function removeMemberForGood(engine: BrainEngine, id: unknown, opts: { probe?: TerminalProbe } = {}) {
+  const { member } = await previewRemoveMember(engine, id);
+  await (await import('../core/policy/saved-rules.ts')).confirmWhileEnforced(engine, { argv: ['gbrain', 'access', 'member', 'rm', member.id, '--yes'],
+    subject: 'removal of a member', summary: `Remove member ${member.id} for good`, probe: opts.probe });
+  return removeMember(engine, member.id);
 }
 
 /** Who may read `slug` remotely: its normalized readers, privacy and the enabled members those readers admit. */
@@ -415,7 +424,7 @@ async function memberCmd(engine: BrainEngine, sub: string | undefined, args: str
     }
     case 'rm': {
       const yes = args.includes('--yes');
-      const r = yes ? await removeMember(engine, id) : await previewRemoveMember(engine, id);
+      const r = yes ? await removeMemberForGood(engine, id) : await previewRemoveMember(engine, id);
       return print(json, { ...r, applied: yes }, () => [
         `${yes ? 'Removed' : 'Would remove'} member ${r.member.id}`,
         `  Bound credentials (${r.bound_credentials.length}): ${r.bound_credentials.map(c => `${c.kind} ${c.name}`).join(', ') || 'none'}`,

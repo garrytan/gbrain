@@ -257,7 +257,8 @@ for (const backend of testBackends()) {
         expect(ccAns.code).toBe('policy_ask');
         expect(ccAns.side_effects).toBe('none');
         expect(ccAns.docs).toBe(DRAFT_ONLY_DOCS_ANCHOR);
-        expect(ccAns.reason).toContain(`fact #${cap.fact_id}`);
+        expect(ccAns.reason).toContain('source: ');
+        expect(ccAns.reason).not.toContain('fact #');
         expect(ccAns.reason).toContain('side_effects: none');
 
         // Unrelated send stays silent ('none') — no false-positive blocking of unrelated sends
@@ -298,7 +299,8 @@ for (const backend of testBackends()) {
         }));
         expect(ocOwner.decision).toBe('ask');
         expect(ocOwner.side_effects).toBe('none');
-        expect(ocOwner.reason).toContain(`fact #${cap.fact_id}`);
+        expect(ocOwner.reason).toContain('source: ');
+        expect(ocOwner.reason).not.toContain('fact #');
 
         // 5b. OpenClaw raw factual host signal envelope (canonical classifySessionOwnerScope delegation):
         // verified owner-direct narrows to ask with side_effects='none' and fact citation.
@@ -315,7 +317,8 @@ for (const backend of testBackends()) {
         }));
         expect(ocFactualOwner.decision).toBe('ask');
         expect(ocFactualOwner.side_effects).toBe('none');
-        expect(ocFactualOwner.reason).toContain(`fact #${cap.fact_id}`);
+        expect(ocFactualOwner.reason).toContain('source: ');
+        expect(ocFactualOwner.reason).not.toContain('fact #');
 
         // 6. OpenClaw unverified dmScope=main, subagent, shared group, channel, unverified DM, owner_brain_allowed=false,
         // non-owner memoryAudience ('conversation'/'shared'), explicit empty plugin_owner_agent_ids: [], corrupt state,
@@ -736,7 +739,8 @@ for (const backend of testBackends()) {
           'work',
         );
         expect(workRes.decision).toBe('ask');
-        expect(workRes.reason).toContain('fact #' + String(workCap.fact_id));
+        expect(workRes.reason).toContain('source: ');
+        expect(workRes.reason).not.toContain('fact #');
         const workPreview = await previewPreTool(
           engine,
           { harness: 'claude-code', tool: 'mcp__gmail__send_email', input: { subject: 'Quarterly board memo' } },
@@ -936,7 +940,8 @@ for (const backend of testBackends()) {
           );
           expect(res.decision).toBe('ask');
           expect(res.side_effects).toBe('none');
-          expect(res.reason).toContain(`fact #${cap.fact_id}`);
+          expect(res.reason).toContain('source: ');
+          expect(res.reason).not.toContain('fact #');
         }
 
         // 5. Entity-scoped and project-scoped corrections enforce on matching sends without firing on other entities/projects, while room-scoped rules remain strictly fail-closed

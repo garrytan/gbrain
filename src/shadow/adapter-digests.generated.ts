@@ -91,7 +91,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/common.ts", "db79100ede54ab88d05575ee46cf104e9b2c78de19544ce55331fef1029b7bff"],
 
-  ["store-members/config.ts", "c3372f2a139d828d93b0f97172ab935d38b9be2d22536040ef3a10faa646841f"],
+  ["store-members/config.ts", "547ad98528686cce50d7d8809eaf1633eed229e12904588bdffefa5a5b80b5a4"],
 
   ["store-members/constraint-errors.ts", "1ac7c882defb0917d09ef843d96101640d97295b4364c39a0c7332a581498e86"],
 

@@ -339,6 +339,12 @@ export async function runMemoryWrite<T>(run: () => Promise<T>): Promise<T> {
       Object.assign(secret, { canonical: 'secret_in_write', docs: error.docs, why: error.why, detail: error.detail });
       throw secret;
     }
+    // A withdrawal that needs the owner's typed code keeps the frozen scope_denied; the canonical code and the owner's step ride along.
+    if (error.code === 'policy_confirm_required') {
+      const owner = verbError('scope_denied', error.message, error.suggestion ?? 'Ask the owner; do not retry.', error.detail);
+      Object.assign(owner, { canonical: 'policy_confirm_required', reason: error.reason, docs: error.docs, fix: error.fix });
+      throw markNotAdmitted(owner);
+    }
     // GBRA-585: an entity page this connection cannot read or write keeps the frozen code; page_not_found is the canonical
     // code (a caller refusal, not an outage, so no doctor step), and the next step is the save this connection can make.
     if (error.code === 'page_not_found') {
