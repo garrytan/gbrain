@@ -509,10 +509,13 @@ export class ConnectionManager {
    * stays free for cycle-lock heartbeats and `pg_cancel_backend` abort signals.
    * Returns null when only a transaction-mode pooler is available.
    */
-  async openDedicatedDdlClient(): Promise<{ sql: Sql; close: () => Promise<void>; startupWorkMem?: boolean } | null> {
+  async openDedicatedDdlClient(
+    clientOpts?: { skipStartupWorkMem?: boolean },
+  ): Promise<{ sql: Sql; close: () => Promise<void>; startupWorkMem?: boolean } | null> {
     const targetPool = await this.ddl();
     if (targetPool.options?.prepare === false) return null;
     const useDirect = this.isDirectRouteConfigured() && Boolean(this._directUrl);
+    const injectWorkMem = useDirect && !clientOpts?.skipStartupWorkMem;
     const targetUrl = useDirect ? this._directUrl! : this.opts.url;
     if (!targetUrl) return null;
     const opts: Record<string, unknown> = {
@@ -530,7 +533,7 @@ export class ConnectionManager {
       opts.connection = {
         statement_timeout: String(DDL_STMT_TIMEOUT_MS),
         idle_in_transaction_session_timeout: String(DDL_IDLE_TX_TIMEOUT_MS),
-        maintenance_work_mem: BULK_MAINTENANCE_WORK_MEM,
+        ...(injectWorkMem ? { maintenance_work_mem: BULK_MAINTENANCE_WORK_MEM } : {}),
         application_name: gbrainApplicationName(),
       };
     } else {
@@ -544,7 +547,7 @@ export class ConnectionManager {
     }
     const directOpts = this.opts.settingsConnection ? { ...opts, ...settingsConnectionOptions(targetUrl) } : opts;
     const client = postgres(targetUrl, traceSqlOptions(withPgTls(targetUrl, directOpts), 'direct'));
-    return { sql: client, close: () => endPoolBounded(client), startupWorkMem: useDirect };
+    return { sql: client, close: () => endPoolBounded(client), startupWorkMem: injectWorkMem };
   }
 
   /**

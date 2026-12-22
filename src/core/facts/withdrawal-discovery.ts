@@ -31,11 +31,26 @@ async function refuseAffected(engine: BrainEngine, sourceId: string, affected: S
 
 export function ambiguousFenceClaims(body: string): Array<{ claim: string; visibility: string | null }> {
   const claims: Array<{ claim: string; visibility: string | null }> = [];
-  for (const segment of ambiguousWithdrawalFenceSegments(body)) for (const line of segment.split('\n')) {
-    const cells = parseRowCells(line);
-    if (!cells || isSeparatorRow(cells) || cells[1]?.trim().toLowerCase() === 'claim') continue;
-    const { text, struck } = stripStrikethrough((cells[1] ?? '').trim());
-    if (!struck && text) claims.push({ claim: text, visibility: ['private', 'world'].includes(cells[4]?.toLowerCase()) ? cells[4].toLowerCase() : null });
+  for (const segment of ambiguousWithdrawalFenceSegments(body)) {
+    let sawHeader = false;
+    let claimIdx = 1;
+    let visIdx = 4;
+    for (const line of segment.split('\n')) {
+      const cells = parseRowCells(line);
+      if (!cells || isSeparatorRow(cells)) continue;
+      const lower = cells.map(c => c.trim().toLowerCase());
+      if (!sawHeader && !/^\d+$/.test(lower[0] ?? '') && lower.includes('claim') && lower.includes('kind')) {
+        sawHeader = true;
+        claimIdx = lower.indexOf('claim');
+        visIdx = lower.indexOf('visibility');
+        continue;
+      }
+      if (/^\d+$/.test(lower[0] ?? '')) sawHeader = true;
+      if (lower[claimIdx] === 'claim') continue;
+      const { text, struck } = stripStrikethrough((cells[claimIdx] ?? '').trim());
+      const rawVis = visIdx >= 0 ? cells[visIdx]?.toLowerCase() : undefined;
+      if (!struck && text) claims.push({ claim: text, visibility: rawVis && ['private', 'world'].includes(rawVis) ? rawVis : null });
+    }
   }
   return claims;
 }
