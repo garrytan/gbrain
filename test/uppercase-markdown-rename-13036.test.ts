@@ -5,7 +5,7 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -24,6 +24,7 @@ const note = (title: string, body: string) => `---\ntitle: ${title}\ntype: note\
 
 const temps: string[] = [];
 const temp = () => { const dir = mkdtempSync(join(tmpdir(), 'gbrain-13036-')); temps.push(dir); return dir; };
+const caseInsensitive = (() => { const dir = temp(); writeFileSync(join(dir, 'a.MD'), ''); return existsSync(join(dir, 'a.md')); })();
 afterAll(() => { for (const dir of temps) rmSync(dir, { recursive: true, force: true }); });
 
 for (const kind of testBackends()) describe(`renaming to .MD (${kind})`, () => {
@@ -191,7 +192,27 @@ for (const kind of testBackends()) describe(`renaming to .MD (${kind})`, () => {
       expect(await s.page('notes/plan')).toEqual(before);
     });
 
-    it('sparing pages does not let another deletion under the delete limit', async () => {
+    for (const [what, hide, show] of [
+      ['is left out of the checkout', (root: string) => { git(root, 'update-index', '--skip-worktree', 'notes/plan.MD'); unlinkSync(join(root, 'notes/plan.MD')); },
+        (root: string) => { git(root, 'update-index', '--no-skip-worktree', 'notes/plan.MD'); git(root, 'checkout', '--', 'notes/plan.MD'); }],
+      ['has an uncommitted staged removal', (root: string) => git(root, 'rm', '-q', 'notes/plan.MD'), (root: string) => git(root, 'restore', '--staged', '--worktree', 'notes/plan.MD')],
+    ] as const) it(`a copy with the same frontmatter id does not take the page while the .MD file ${what}`, async () => {
+      const withId = note('Plan', text).replace('type: note', 'type: note\nid: plan-0002');
+      const s = await source(mode, { 'notes/plan.md': withId, 'notes/other.md': note('Other', 'Other.') });
+      await s.sync();
+      await s.dbTake('notes/plan');
+      const before = await s.page('notes/plan');
+      git(s.root, 'mv', 'notes/plan.md', 'notes/plan.MD'); write(s.root, 'notes/a-copy.md', withId); commit(s.root);
+      hide(s.root);
+      await s.sync();
+      expect(await s.page('notes/plan')).toEqual(before);
+      show(s.root); unlinkSync(join(s.root, 'notes/a-copy.md')); commit(s.root);
+      await s.sync();
+      expect(await s.page('notes/plan')).toEqual(before);
+    });
+
+    // Where one.MD answers to the name one.md, managed sync never sees the note as gone, so there is one deletion and nothing to spare.
+    (mode === 'managed' && caseInsensitive ? test.skip : it)('sparing pages does not let another deletion under the delete limit', async () => {
       const s = await source(mode, { 'notes/one.md': note('One', text), 'notes/two.md': note('Two', 'Second.'), 'notes/gone.md': note('Gone', 'Gone.'), 'notes/other.md': note('Other', 'Other.') });
       await s.sync();
       await engine.setConfig('sync.max_deletes', '2');

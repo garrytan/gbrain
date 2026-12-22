@@ -97,7 +97,7 @@ export async function buildConvergenceReceipt(engine: BrainEngine, level: Shadow
   const ratio = level.reconcilable ? deletes.length / level.reconcilable : 0;
   // #7130: the same limits the pass applies (sync-pass-apply.ts): the 50% valve and the absolute caps.
   const caps = deletes.length ? await readSyncDeleteCaps(engine, level.sourceId) : null;
-  const spared = deletes.length ? level.paths.filter(entry => entry.result.cls === 'kept' && entry.state.uppercaseNamed === true).length : 0;
+  const spared = deletes.length ? level.paths.filter(entry => entry.state.uppercaseNamed === true).length : 0;
   const trip = caps ? syncDeleteTrip(deletes.length + spared, level.reconcilable, caps) : null;
   const tripped = trip !== null;
   const verdict = !tripped ? 'apply' : massReconcileAllowed() ? 'allowed_by_env' : 'withheld';

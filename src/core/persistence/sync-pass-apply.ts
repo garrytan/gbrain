@@ -249,7 +249,7 @@ async function applyDeleteValve(engine: BrainEngine, level: ShadowLevel, input: 
   const deletes = await filterYielding(level.paths, entry => entry.result.action === 'delete' && !entry.result.settled && !entry.result.inFlight && !moving(entry));
   // The valve plans over every live page only when the round deletes something (no delete never trips it).
   // #13036: a page spared because its note is now named `.MD` still counts here, so sparing it never lets another delete through.
-  const spared = deletes.length ? await filterYielding(level.paths, entry => entry.result.cls === 'kept' && entry.state.uppercaseNamed === true) : [];
+  const spared = deletes.length ? await filterYielding(level.paths, entry => entry.state.uppercaseNamed === true) : [];
   const plan = deletes.length ? await (async () => {
     const deleting = new Set([...deletes, ...spared].map(entry => entry.path));
     const live = await filterYielding(level.paths, entry => (isCompactMatched(entry) || entry.state.page?.live === true) && !!entry.slug);

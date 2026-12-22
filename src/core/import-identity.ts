@@ -8,7 +8,7 @@ import { basename, resolve, sep } from 'path';
 import type { BrainEngine } from './engine.ts';
 import type { Page } from './types.ts';
 import { slugifyPath } from './sync.ts';
-import { besideOnDisk } from './uppercase-markdown.ts';
+import { stillThereUppercase } from './uppercase-markdown.ts';
 
 export interface ImportIdentityInput {
   sourceId: string;
@@ -91,7 +91,7 @@ async function hasMoveEvidence(engine: BrainEngine, sourceId: string, dup: Page,
   const incoming = pathUnderRoot(sourceRoot, sourcePath);
   if (!origin || !incoming) return false;
   if (existsSync(origin.file)) return canonicalPath(origin.file) === canonicalPath(incoming);
-  if (canonicalPath(origin.root) !== canonicalPath(sourceRoot) || besideOnDisk(origin.file)) return false;
+  if (canonicalPath(origin.root) !== canonicalPath(sourceRoot) || stillThereUppercase(origin.root, dupSourcePath)) return false;
   return sameContent || basename(dupSourcePath) === basename(sourcePath) || dup.title === title;
 }
 
