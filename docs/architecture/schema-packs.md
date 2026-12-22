@@ -358,7 +358,11 @@ what they mean in any YAML tool. What is specific to packs:
   `description: Note: old beds` or `regex: [A-Z]+ Ltd`, is taken as plain text,
   as older releases did. Quoting it is safer.
 - The line break that ends a `|` or `>` block is not part of the value.
-- An anchor (`&name`, `*name`) may repeat a single value, not a list or mapping.
+- An anchor (`&name`, `*name`) may repeat a single value, not a list or mapping,
+  and a repeated block of text needs `|-` or `>-`.
+- What YAML would read with something missing refuses: a `#` inside quotes in the
+  middle of an unquoted value (`See "issue # 4" first`), and a number with more
+  digits than gbrain can hold. Put the whole value in quotes.
 - The file is UTF-8. Another encoding refuses, because a command would write its
   accented letters back as `�`.
 

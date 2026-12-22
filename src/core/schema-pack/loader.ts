@@ -93,6 +93,12 @@ export function loadPackFromFile(path: string, opts: { maxBytes?: number } = {})
   return loadPackFromString(content, path);
 }
 
+/** Refuses to write a pack that the next command would refuse to read; a value repeated through an anchor is written out each time. */
+export function assertPackFits(path: string, body: string): void {
+  const size = Buffer.byteLength(body);
+  if (size > schemaPackMaxBytes()) throw new SchemaPackLoaderError('PACK_TOO_LARGE', `the changed pack would be ${formatPackBytes(size)}, above the ${formatPackBytes(schemaPackMaxBytes())} bound, so ${path} was not written`, path);
+}
+
 /** A byte that isn't UTF-8 would decode to U+FFFD, and the next mutation would write that over the author's letter. */
 function decodeUtf8(bytes: Uint8Array, path: string): string {
   try {
@@ -120,7 +126,7 @@ export function loadPackFromString(content: string, hint: string): SchemaPackMan
   if (ext === '.json') {
     try {
       raw = JSON.parse(content);
-      refuseRepeatedJsonKey(content);
+      refuseLossyJson(content);
     } catch (e) {
       throw new SchemaPackLoaderError('PARSE_ERROR', `JSON parse error: ${(e as Error).message}`, hint);
     }
@@ -161,6 +167,8 @@ export function parseYamlMini(content: string): unknown {
 }
 
 const DUPLICATE_KEY = 'duplicated mapping key';
+const KEY_TWICE = 'a key is given twice; keep one, because only one of them can be read';
+const LONG_NUMBER = 'gbrain cannot keep every digit of this number; put it in quotes';
 
 /** Each retry parses the file again; a pack with more unreadable values than this is refused. */
 const MAX_QUOTED_VALUES = 1000;
@@ -176,7 +184,8 @@ function loadQuotingBareValues(content: string): unknown {
       first ??= e;
       const at = e instanceof YAMLException && e.mark && e.reason !== DUPLICATE_KEY ? e.mark.line * 2 : -1;
       const m = /^(\s*(?:-\s+)*(?:[\w./-]+:\s+)?)([^\s"'#|>].*)$/.exec(lines[at] ?? '');
-      if (!m || m[1]!.trim() === '' || quoted.has(at) || quoted.size >= MAX_QUOTED_VALUES) throw new Error(whereAndWhy(first));
+      // Before a `#`, a quote makes it unclear whether the text or a comment goes on; guessing could cut the value.
+      if (!m || m[1]!.trim() === '' || /["'].*\s#/.test(m[2]!) || quoted.has(at) || quoted.size >= MAX_QUOTED_VALUES) throw new Error(whereAndWhy(first));
       quoted.add(at);
       lines[at] = `${m[1]}${JSON.stringify(m[2]!.replace(/\s+#.*$/, '').trimEnd())}`;
     }
@@ -199,38 +208,72 @@ function loadOneDocument(content: string): unknown {
           return;
         }
         const start = starts.pop()!;
+        if (state.kind !== 'scalar') return;
+        const text = state.input.slice(start, state.position).trim();
+        const refuse = (why: string): never => { throw new Error(`line ${lineAt(start + 1)}: ${why}`); };
+        if (typeof state.result === 'number' && !readsExactly(text, state.result)) refuse(LONG_NUMBER);
         // The line break that ends a `|` or `>` block has never been part of a pack value.
-        if (state.kind === 'scalar' && typeof state.result === 'string' && state.result.endsWith('\n')
-          && /^\s*(?:[&!]\S*\s+)*[|>]\d?[ \t]*(?:#.*)?[\r\n]/.test(state.input.slice(start, state.position))) state.result = state.result.replace(/\n+$/, '');
+        if (typeof state.result === 'string' && state.result.endsWith('\n') && /^(?:[&!]\S*\s+)*[|>]\d?[ \t]*(?:#.*)?[\r\n]/.test(text)) {
+          if (/^(?:!\S*\s+)*&/.test(text)) refuse('write `|-` or `>-` for a block of text that is repeated through an anchor');
+          state.result = state.result.replace(/\n+$/, '');
+        }
+        // `See "issue # 4" first` is `See "issue` in YAML, and the rest would be gone after the next write.
+        if (/^[^"'|>]/.test(text) && text.split('"').length % 2 === 0) {
+          const end = start + state.input.slice(start, state.position).trimEnd().length;
+          if (/^[ \t]+#.*"/.test(state.input.slice(end, end + 1000))) refuse('a `#` inside quotes starts a comment here; put the whole value in quotes');
+        }
       },
     });
   } catch (e) {
-    if (e instanceof YAMLException && e.reason?.startsWith('unexpected end of the stream')) throw new Error(`line ${lineAt(starts.at(-1) ?? 0)}: the quote or bracket opened here is never closed`);
+    if (!(e instanceof YAMLException)) throw e;
+    if (e.reason?.startsWith('unexpected end of the stream')) throw new Error(`line ${lineAt(starts.at(-1) ?? 0)}: the quote or bracket opened here is never closed`);
+    // Inside `[ ]` or `{ }` opened on an earlier line, a line holds more than one value and must not be quoted as one.
+    const openedAbove = starts.some(start => {
+      const bracket = /\s*(?:[&!]\S*\s+)*[[{]/y;
+      bracket.lastIndex = start;
+      return bracket.test(content) && e.mark && lineAt(bracket.lastIndex) <= e.mark.line;
+    });
+    if (openedAbove) throw new Error(whereAndWhy(e));
     throw e;
   }
-  if (values.slice(1).some(value => value !== null)) throw new Error(`line ${lineAt(documents[1]!)}: a second document starts here; keep one`);
+  // A closing `---` or `...` opens nothing, but `--- null` is a document that would be gone after the next write.
+  const rest = documents.length > 1 ? content.slice(documents[1]!).split(/\r\n|\r|\n/) : [];
+  if (rest.some(line => !/^\s*(?:(?:---|\.\.\.)\s*)?(?:#.*)?$/.test(line))) throw new Error(`line ${lineAt(documents[1]!)}: a second document starts here; keep one`);
   return values[0] ?? null;
 }
 
 function whereAndWhy(e: unknown): string {
   if (!(e instanceof YAMLException)) return (e as Error).message;
-  const reason = e.reason === DUPLICATE_KEY ? 'a key is given twice; keep one, because only one of them can be read'
+  const reason = e.reason === DUPLICATE_KEY ? KEY_TWICE
     : e.reason === 'unknown escape sequence' ? 'a double-quoted value has a backslash escape YAML does not know; use single quotes for literal text'
     : e.reason?.includes('implicit key') ? 'this line, or the one above it, is not `key: value`' : e.reason;
   return `${e.mark ? `line ${e.mark.line + 1}: ` : ''}${reason}`;
 }
 
-/** JSON.parse keeps the last of two equal keys and drops the first without a word. `content` is valid JSON. */
-function refuseRepeatedJsonKey(content: string): void {
+/** Whether the number holds every digit written; a long id would come back rounded and no longer match its page. */
+function readsExactly(written: string, value: number): boolean {
+  const text = written.replace(/^(?:[&!]\S*\s+)*/, '');
+  if (text.startsWith('*')) return true;
+  if (/^[-+]?0[xob]/.test(text)) return Number.isSafeInteger(value);
+  const digits = (n: string) => n.replace(/e.*$/i, '').replace(/\D/g, '').replace(/^0+|0+$/g, '');
+  return digits(text) === digits(String(value));
+}
+
+/**
+ * JSON.parse keeps the last of two equal keys and drops the first, and rounds a long number, without a word. `content`
+ * is valid JSON.
+ */
+function refuseLossyJson(content: string): void {
   const open: Array<Set<string>> = [];
-  for (const m of content.matchAll(/("[^"\\]*(?:\\.[^"\\]*)*")(\s*:)?|[{}]/g)) {
+  for (const m of content.matchAll(/("[^"\\]*(?:\\.[^"\\]*)*")(\s*:)?|[{}]|-?\d[\d.eE+-]*/g)) {
+    const refuse = (why: string): never => { throw new Error(`line ${content.slice(0, m.index).split('\n').length}: ${why}`); };
     if (m[0] === '{') open.push(new Set());
     else if (m[0] === '}') open.pop();
     else if (m[2]) {
       const key = JSON.parse(m[1]!) as string;
       const keys = open.at(-1)!;
-      if (keys.has(key)) throw new Error(`line ${content.slice(0, m.index).split('\n').length}: a key is given twice; keep one, because only one of them can be read`);
+      if (keys.has(key)) refuse(KEY_TWICE);
       keys.add(key);
-    }
+    } else if (!m[1] && !readsExactly(m[0], Number(m[0]))) refuse(LONG_NUMBER);
   }
 }

@@ -61,7 +61,7 @@ import type {
 } from './manifest-v1.ts';
 import { PACK_PRIMITIVES } from './manifest-v1.ts';
 import { CORE_SCHEMA, load } from 'js-yaml';
-import { loadPackFromFile, parseYamlMini, SchemaPackLoaderError } from './loader.ts';
+import { assertPackFits, loadPackFromFile, parseYamlMini, SchemaPackLoaderError } from './loader.ts';
 import { invalidatePackCache } from './registry.ts';
 import { invalidateQueryCache } from './query-cache-invalidator.ts';
 import { logMutationFailure, logMutationSuccess, type MutationActor, type MutationOp } from './mutate-audit.ts';
@@ -291,6 +291,11 @@ function emitYamlMapping(obj: Record<string, unknown>, indent: number): string {
 
 /** Write `body` to `path` atomically via .tmp + fsync + rename. */
 function writeAtomic(path: string, body: string): void {
+  try {
+    assertPackFits(path, body);
+  } catch (e) {
+    throw new SchemaPackMutationError('PACK_TOO_LARGE', (e as Error).message, { path });
+  }
   const tmpPath = `${path}.tmp.${process.pid}.${Date.now()}`;
   let fd = -1;
   try {

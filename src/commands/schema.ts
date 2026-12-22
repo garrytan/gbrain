@@ -38,6 +38,7 @@ import {
   removeTypeFromPack,
   resolveActivePackNameOnly,
   resolveLoadedPack,
+  assertPackFits,
   loadPackFromFile,
   parseSchemaPackManifest,
   runStatsCore,
@@ -686,9 +687,10 @@ async function runForkCmd(args: string[]): Promise<void> {
   }
   assertManagedFilesystemWrite(toDir);
   const sourceManifest = loadPackFromFile(fromPath);
+  const forked = JSON.stringify({ ...sourceManifest, name: to, version: '0.0.1' }, null, 2);
+  assertPackFits(toDir, forked);
   mkdirSync(toDir, { recursive: true });
-  const forked = { ...sourceManifest, name: to, version: '0.0.1' };
-  writeFileSync(join(toDir, 'pack.json'), JSON.stringify(forked, null, 2));
+  writeFileSync(join(toDir, 'pack.json'), forked);
   if (json) {
     console.log(JSON.stringify({ schema_version: 1, from, to, path: toDir, tier: 'experimental' }, null, 2));
     return;

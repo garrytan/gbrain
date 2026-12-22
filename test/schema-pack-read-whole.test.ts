@@ -85,6 +85,14 @@ describe('what cannot be placed is refused with its line', () => {
     ['a second document', `${HEAD}${TYPES}---\n${HEAD}`, 17],
     ['the same key twice, where the first list would be dropped', `${HEAD}${TYPES}page_types:\n  - name: tool\n    primitive: entity\n`, 17],
     ['the same key twice in a list entry', `${HEAD}page_types:\n  - name: bed\n    primitive: entity\n    aliases: [plot]\n    aliases: [patch]\n`, 9],
+    ['a bare value inside { } that also holds other keys', `${HEAD}link_types:\n  - name: grown_in\n    inference: {\n      regex: @foo, page_type: harvest, target_type: bed,\n    }\n`, 8],
+    ['a list of { } over several lines with a bare value', `${HEAD}link_types: [\n  {\n    name: @grows }, { name: gone\n  }\n]\n`, 7],
+    ['a # inside quotes in a value YAML cannot read', `${HEAD}description: Note: "farmer #42 needs a bed" # note\n${TYPES}`, 5],
+    ['a # inside single quotes in a value YAML cannot read', `${HEAD}description: Note: 'farmer #42' # note\n${TYPES}`, 5],
+    ['a # inside quotes in a value YAML would cut there', `${HEAD}description: See "issue # 4" before filing\n${TYPES}`, 5],
+    ['a block of text repeated through an anchor, which YAML gives a line break', `${HEAD}link_types:\n  - name: grown_in\n    inference:\n      regex: &p |\n        ^bed$\n  - name: next_to\n    inference:\n      regex: *p\n`, 8],
+    ['an explicit null document', `${HEAD}description: a\n--- null\n`, 6],
+    ...['0x20000000000001', '9007199254740993', '1.00000000000000000001'].map(n => [`the number ${n}, whose digits would be rounded`, `${HEAD}page_types:\n  - name: bed\n    primitive: entity\n    subtypes:\n      - name: old\n        when:\n          frontmatter_field: external_id\n          frontmatter_value: ${n}\n`, 12] as [string, string, number]),
     ['the same key twice inside {}', `${HEAD}page_types: [{"name": "bed", "primitive": "entity", "aliases": ["plot"], "aliases": ["patch"]}]\n`, 5],
   ])('%s', (_name, yaml, line) => {
     let error: unknown = null;
@@ -105,8 +113,13 @@ describe('what cannot be placed is refused with its line', () => {
   test('a key given twice in pack.json, however it is escaped, and not a key in another object', () => {
     const json = (more: string) => `{"api_version": "gbrain-schema-pack-v1", "name": "garden", "version": "0.0.1", "extends": null,\n"page_types": [{"name": "bed", "primitive": "entity"}, {"name": "tool", "primitive": "entity"}]${more}}`;
     expect(loadPackFromString(json(',\n"description": "\\"name\\": {"'), 'pack.json').page_types.length).toBe(2);
+    expect(() => loadPackFromString(json(',\n"description": 9007199254740993'), 'pack.json')).toThrow('line 3: gbrain cannot keep every digit');
     expect(() => loadPackFromString(json(',\n"page_\\u0074ypes": []'), 'pack.json')).toThrow('line 3: a key is given twice');
   });
+});
+
+test('numbers with no lost digit are read', () => {
+  for (const [written, value] of [['0x10', 16], ['1e3', 1000], ['1.50', 1.5], ['-0.10', -0.1], ['9007199254740991', 9007199254740991], ['&n 12', 12]] as const) expect(parseYamlMini(`a: ${written}\n`)).toEqual({ a: value });
 });
 
 describe('a bare value older releases read, and YAML does not, keeps its text', () => {
@@ -175,6 +188,15 @@ describe('a schema command never writes back less than the file holds', () => {
       await expect(addTypeToPack('garden', tool, { lockDir: join(home, 'locks') })).rejects.toThrow('UTF-8');
     });
     expect(readFileSync(path).equals(latin1)).toBe(true);
+  });
+
+  test('a value repeated through an anchor never makes a file the next command cannot read', async () => {
+    const before = `${HEAD}takes_kinds:\n  - &t ${'x'.repeat(2000)}\n${'  - *t\n'.repeat(32)}${TYPES}`;
+    writeFileSync(path, before);
+    await withEnv({ GBRAIN_HOME: home, GBRAIN_AUDIT_DIR: join(home, 'audit'), GBRAIN_SCHEMA_PACK_MAX_BYTES: '4096' }, async () => {
+      await expect(addTypeToPack('garden', tool, { lockDir: join(home, 'locks') })).rejects.toMatchObject({ code: 'PACK_TOO_LARGE' });
+    });
+    expect(readFileSync(path, 'utf-8')).toBe(before);
   });
 
   test('the CLI names the line, and a refused fork leaves no folder behind', async () => {
