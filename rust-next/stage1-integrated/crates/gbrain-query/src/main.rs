@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fs::{File, Permissions};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst};
@@ -273,6 +273,10 @@ fn serve(dir: &Path, idle: u64) -> Result<()> {
     let listener = UnixListener::bind(&private)?;
     std::fs::set_permissions(&private, Permissions::from_mode(0o600))?;
     std::fs::rename(&private, &socket)?;
+    let socket = Socket {
+        file: std::fs::symlink_metadata(&socket)?.ino(),
+        path: socket,
+    };
     let activity = Activity {
         started: Instant::now(),
         last: AtomicU64::new(0),
@@ -310,14 +314,22 @@ fn serve(dir: &Path, idle: u64) -> Result<()> {
     Ok(())
 }
 
+/// Where the socket is, and which file it is. The folder may have been replaced, and then the socket there is another engine's.
+struct Socket {
+    path: PathBuf,
+    file: u64,
+}
+
 /// Every save it confirmed is on disk in the log. The flush only saves the next start some work.
-fn stop(brain: &Brain, socket: &PathBuf) -> ! {
-    let _ = std::fs::remove_file(socket);
+fn stop(brain: &Brain, socket: &Socket) -> ! {
+    if std::fs::symlink_metadata(&socket.path).is_ok_and(|m| m.ino() == socket.file) {
+        let _ = std::fs::remove_file(&socket.path);
+    }
     let done = brain.flush();
     std::process::exit(i32::from(done.is_err()));
 }
 
-fn answer(brain: &Brain, connection: UnixStream, socket: &PathBuf) -> std::io::Result<()> {
+fn answer(brain: &Brain, connection: UnixStream, socket: &Socket) -> std::io::Result<()> {
     let mut out = connection.try_clone()?;
     let mut lines = BufReader::new(connection);
     loop {

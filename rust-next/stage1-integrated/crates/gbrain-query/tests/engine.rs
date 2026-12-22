@@ -239,6 +239,7 @@ fn a_load_stops_at_a_missing_embedding_and_a_brain_has_one_engine() {
         .output()
         .unwrap();
     assert!(!second.status.success());
+    assert!(String::from_utf8_lossy(&second.stderr).contains("brain_in_use"));
     // The second one left the first one's socket alone.
     let again = UnixStream::connect(dir.0.join("brain/engine.sock")).unwrap();
     assert_eq!(
@@ -269,4 +270,19 @@ fn a_load_stops_at_a_missing_embedding_and_a_brain_has_one_engine() {
     assert!(!load(&dir.0, &[purge]).status.success());
     ask(&socket, &json!({ "op": "stop" }));
     child.0.wait().unwrap();
+}
+
+#[test]
+fn an_engine_leaves_a_socket_that_is_not_its_own() {
+    let dir = folder("moved");
+    let alice = json!({ "change": { "PutMember": { "id": "alice" } } });
+    assert!(load(&dir.0, std::slice::from_ref(&alice)).status.success());
+    let (mut old, to_old) = serve(&dir.0);
+    std::fs::rename(dir.0.join("brain"), dir.0.join("away")).unwrap();
+    assert!(load(&dir.0, std::slice::from_ref(&alice)).status.success());
+    let (_new, to_new) = serve(&dir.0);
+    ask(&to_old, &json!({ "op": "stop" }));
+    old.0.wait().unwrap();
+    assert!(dir.0.join("brain/engine.sock").exists());
+    assert!(ask(&to_new, &json!({ "op": "status" }))["status"].is_object());
 }

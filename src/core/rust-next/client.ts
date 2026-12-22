@@ -12,6 +12,8 @@ import { opError } from '../ops/contract.ts';
 /** Unix limits a socket's path: 104 bytes on macOS, 108 on Linux. */
 const SOCKET_PATH_MOST = 103;
 const START_MS = 120_000;
+/** An engine that is stopping, or was just started, has this long to let go of the brain or to answer. */
+const IN_USE_MS = 30_000;
 /** An engine started by one command stays this long for the next. */
 const IDLE_SECONDS = 60;
 
@@ -47,19 +49,27 @@ async function connect(config: RustNextConfig): Promise<Socket> {
   if (running) return running;
   if (!existsSync(config.dir)) throw opError('config_error', `There is no rust-next brain in ${config.dir}.`, 'Create one with `gbrain-engine create`.');
   const log = join(config.dir, 'engine.log');
-  const file = openSync(log, 'w', 0o600);
-  const child = spawn(config.bin, ['serve', config.dir, '--idle-seconds', String(IDLE_SECONDS)], { detached: true, stdio: ['ignore', 'ignore', file] });
-  closeSync(file);
-  child.unref();
-  let ended: number | null = null;
-  child.once('exit', () => { ended = Date.now(); });
-  child.once('error', () => { ended = 0; });
-  const deadline = Date.now() + START_MS;
-  while (Date.now() < deadline) {
+  let ended = true;
+  const start = () => {
+    ended = false;
+    const file = openSync(log, 'w', 0o600);
+    const child = spawn(config.bin, ['serve', config.dir, '--idle-seconds', String(IDLE_SECONDS)], { detached: true, stdio: ['ignore', 'ignore', file] });
+    closeSync(file);
+    child.unref();
+    child.once('exit', () => { ended = true; });
+    child.once('error', () => { ended = true; });
+  };
+  const began = Date.now();
+  start();
+  while (Date.now() - began < START_MS) {
     const socket = await connectOnce(config.dir);
     if (socket) return socket;
-    // Another command may have started one at the same moment. Only one can have the brain, and it may still be opening it.
-    if (ended !== null && Date.now() - ended > 2_000) break;
+    if (ended) {
+      // Only one engine can have the brain: another command may have started one just now, or the last one is still stopping.
+      if (lastError(log)?.code !== 'brain_in_use' || Date.now() - began > IN_USE_MS) break;
+      await new Promise(r => setTimeout(r, 100));
+      start();
+    }
     await new Promise(r => setTimeout(r, 10));
   }
   const said = lastError(log);

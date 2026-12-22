@@ -53,7 +53,12 @@ impl Brain {
             }
             Err(e) => return Err(e.into()),
         };
-        let engine = Engine::open(dir, CACHE_BYTES)?;
+        let engine = Engine::open(dir, CACHE_BYTES).map_err(|e| match e {
+            Error::Refused(why) if why == "another process has this brain open" => {
+                Error::Refused(format!("brain_in_use: {why}"))
+            }
+            e => e,
+        })?;
         let named: Vec<(&str, usize)> = columns
             .iter()
             .map(|(name, dims)| (name.as_str(), *dims))
