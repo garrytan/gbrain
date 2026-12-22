@@ -47,6 +47,10 @@ async function purge(engine: BrainEngine, sourceId: string, slug: string) {
   const snapshot = await engine.readPageSnapshot(slug, { sourceId });
   await submitPageMutation(ctx(engine, sourceId) as never, { operation: 'delete_page', params: { slug, purge: true, expected_revision: snapshot!.revision } });
   expect(await engine.getPage(slug, { sourceId })).toBeNull();
+  // A purged contact or event stays away under any name (purged-items.test.ts). These tests need one that can still be
+  // written until it carries purged text, so the purge is kept as another page's: only the text is refused.
+  const [purged] = await engine.executeRaw<{ content_hash: string }>('DELETE FROM page_purges WHERE source_id=$1 AND slug=$2 RETURNING content_hash', [sourceId, slug]);
+  await engine.executeRaw("INSERT INTO page_purges(source_id,content_hash,slug) VALUES($1,$2,'notes/another-page')", [sourceId, purged!.content_hash]);
 }
 const live = async (engine: BrainEngine, sourceId: string) => (await engine.executeRaw<{ slug: string }>(
   'SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL ORDER BY slug', [sourceId])).map(r => r.slug);

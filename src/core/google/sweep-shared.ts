@@ -268,7 +268,7 @@ export async function importRendered(
     const privateLegacy = withPrivateVisibility(legacy);
     const legacyVariants = privateLegacy === legacy ? [legacy] : [legacy, privateLegacy];
     for (const candidate of legacyVariants) {
-      if (await intentCarriesPurgedContent(deps.engine, { source_id: deps.sourceId, slug, intent: { content: candidate } }, { facts: false, pages: true, activePack })) {
+      if (await intentCarriesPurgedContent(deps.engine, { source_id: deps.sourceId, slug, intent: { content: candidate } }, { facts: false, pages: true, items: false, activePack })) {
         deps.log(`[google] skipped ${slug}: its content matches a page purge tombstone; the rest of the sync continues. To let it back in: gbrain pages unpurge ${slug} --source ${deps.sourceId}`);
         return null;
       }

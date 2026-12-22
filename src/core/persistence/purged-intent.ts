@@ -7,7 +7,7 @@
  *
  * Checks the claims a memory or take write names (`fact`, `claim`) and the
  * facts-fence rows of page content against fact_purges, and page content's
- * content hash against page_purges. Whether the source holds any tombstone
+ * content hash and outside item (`gbrain_page_is_purged`) against page_purges. Whether the source holds any tombstone
  * rides completeWrite's terminal statement (PURGE_PRESENCE_COLUMNS), so a
  * source with none needs no parsing and no extra statement.
  */
@@ -30,7 +30,7 @@ export const PURGE_PRESENCE_COLUMNS = `EXISTS (SELECT 1 FROM fact_purges WHERE s
     EXISTS (SELECT 1 FROM page_purges WHERE source_id=done.source_id) AS purge_has_pages`;
 
 export async function intentCarriesPurgedContent(tx: BrainEngine, row: Pick<WriteRequest, 'source_id' | 'slug' | 'intent'>,
-  has: { facts: boolean; pages: boolean; activePack?: ParseOpts['activePack'] }): Promise<boolean> {
+  has: { facts: boolean; pages: boolean; /** false: only this exact content, not the item it shows. */ items?: false; activePack?: ParseOpts['activePack'] }): Promise<boolean> {
   const intent = row.intent as Record<string, unknown> | null;
   if (!intent || !intentCarriesContent(intent)) return false;
   if (!has.facts && !has.pages) return false;
@@ -72,8 +72,16 @@ export async function intentCarriesPurgedContent(tx: BrainEngine, row: Pick<Writ
         hashes.add(contentHash({ ...sanitized, frontmatter: { ...parsed.frontmatter, subtype: slugInferred.subtype } }));
       }
     }
-    const hit = await tx.executeRaw('SELECT 1 FROM page_purges WHERE source_id=$1 AND content_hash = ANY($2::text[]) LIMIT 1', [row.source_id, [...hashes]]);
-    if (hit.length) return true;
+    const [hit] = await tx.executeRaw<{ purged: boolean }>('SELECT gbrain_page_is_purged($1, $2, $3::text[], $4::text::jsonb) AS purged',
+      [row.source_id, row.slug, [...hashes], JSON.stringify(has.items === false ? {} : parsed.frontmatter)]);
+    if (hit?.purged) return true;
   }
   return false;
+}
+
+/** Is this connector page one the owner purged? Says so, and is asked before any file is written or committed for it. */
+export async function skipPurgedConnectorPage(engine: BrainEngine, page: { tag: string; sourceId: string; slug: string; markdown: string }): Promise<boolean> {
+  if (!await intentCarriesPurgedContent(engine, { source_id: page.sourceId, slug: page.slug, intent: { content: page.markdown } }, { facts: false, pages: true })) return false;
+  process.stderr.write(`[${page.tag}] ${page.sourceId}: skipped ${page.slug}: it was purged; the rest of the sync continues. To let it back in: gbrain pages purges list --source ${page.sourceId}, then gbrain pages unpurge <slug> --source ${page.sourceId}\n`);
+  return true;
 }

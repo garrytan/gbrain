@@ -733,11 +733,11 @@ export async function finishPagePurge(ctx: Pick<OperationContext, 'engine' | 'co
   return { ...result, ...extra };
 }
 
-export const PAGE_PURGE_TOMBSTONES_SQL = 'SELECT content_hash,slug FROM page_purges WHERE source_id=$1 ORDER BY purged_at DESC LIMIT $2';
-/** Prefetch for import screens: every page tombstone of a source, content hash -> slug (bounded). */
+export const PAGE_PURGE_TOMBSTONES_SQL = 'SELECT content_hash,slug,item_keys FROM page_purges WHERE source_id=$1 ORDER BY purged_at DESC LIMIT $2';
+/** Prefetch for import screens: every page tombstone of a source, content hash and item keys (`page-items.ts`) -> slug (bounded). */
 export async function readPagePurgeTombstones(engine: BrainEngine, sourceId: string, limit = 10_000): Promise<Map<string, string>> {
-  const rows = await engine.executeRaw<{ content_hash: string; slug: string }>(PAGE_PURGE_TOMBSTONES_SQL, [sourceId, limit]);
-  return new Map(rows.map(r => [r.content_hash, r.slug]));
+  const rows = await engine.executeRaw<{ content_hash: string; slug: string; item_keys: string[] | null }>(PAGE_PURGE_TOMBSTONES_SQL, [sourceId, limit]);
+  return new Map(rows.flatMap(r => [r.content_hash, ...(r.item_keys ?? [])].map(key => [key, r.slug] as const)));
 }
 
 export async function listPagePurges(ctx: OperationContext, p: Record<string, unknown>): Promise<Record<string, unknown>> {

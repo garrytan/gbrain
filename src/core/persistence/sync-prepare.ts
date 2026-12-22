@@ -344,7 +344,7 @@ export function screenSyncImport(input: SyncImportScreenInput): { screen: Import
     slugExempt: declared => snapshot?.page.source_path != null && syncOriginPath(snapshot.page.source_path) === syncOriginPath(sourcePath) && declared === snapshot.page.slug,
     slugConflictMessage: (found, expected) => frontmatterSlugConflictMessage(sourcePath, found, expected),
     ...(input.sanity ? { sanity: input.sanity } : {}),
-    ...(input.purgedPages ? { purgedPages: input.purgedPages } : {}),
+    ...(input.purgedPages ? { purgedPages: input.purgedPages, storedFrontmatter: (snapshot ?? base)?.page.frontmatter } : {}),
     ...(gateSource ? { writeGate: { tier: gateTrust!.tier, origin: { channel: gateTrust!.origin?.channel ?? null, source_uri: gateTrust!.origin?.source_uri ?? null } },
       gateAllowed: gate => !gate.detectorError
         && !!matchTrustAllowRule(gateSource.allowRules, { sourceId: gateSource.sourceId, sourceUri: gateTrust!.origin?.source_uri ?? null, families: gate.families as never }) } : {}),

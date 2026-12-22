@@ -29,6 +29,7 @@ import { TAG_MAX_BYTES } from './tag-limit.ts';
 import { classifyImportHold, contentSizeHold, parseMarkdown, type ContentHold, type ParseOpts, type ParsedMarkdown } from './markdown.ts';
 import { isCodeFilePath } from './sync.ts';
 import { contentHash } from './utils.ts';
+import { pageItemKeys, slugItemKeys } from './facts/page-items.ts';
 import { opError, type OperationError } from './ops/contract.ts';
 import type { Action } from './agent-output.ts';
 import { fenceFixText, fenceLocationFromMessage, fenceRefusal } from './fence-repair/refusal.ts';
@@ -413,8 +414,10 @@ export interface ImportScreenInput {
   fences?: 'coordinated' | 'lenient';
   /** #6188: `fences.normalize`; false treats a fixable fence as residual. Default true. */
   normalize?: boolean;
-  /** #5575: the source's page purge tombstones (content hash -> purged slug), prefetched by the caller. */
+  /** #5575: the source's page purge tombstones (content hash or item key -> purged slug), prefetched by the caller. */
   purgedPages?: ReadonlyMap<string, string>;
+  /** Frontmatter of the page now at this slug: one that shows the purged item was kept, and can still be written. */
+  storedFrontmatter?: Record<string, unknown> | null;
   /** #5575: tier and origin of this write; under `write_gate.external_mode: reject` (from `sanity`) a gate reject refuses `write_gate_rejected`. */
   writeGate?: WriteGateInput;
   /** #6712 PR 2: the owner's trust allow rules that preparation applies (`applyTrustAllowRules`); a reject they cover is not refused. */
@@ -438,6 +441,14 @@ export function screenNormalized(result: ImportScreenResult): boolean {
   return result.status === 'importable' && !!result.fences?.fixes.length;
 }
 
+/** `gbrain_page_is_purged`'s item check over the prefetched tombstones: the purged page that showed this page's item. */
+function purgedItemPage(input: ImportScreenInput, parsed: ParsedMarkdown): string | undefined {
+  const keys = pageItemKeys(parsed.frontmatter);
+  if (!keys.length || pageItemKeys(input.storedFrontmatter).some(key => keys.includes(key))) return undefined;
+  const hit = [...keys, ...slugItemKeys(input.expectedSlug ?? parsed.slug)].find(key => input.purgedPages!.has(key));
+  return hit === undefined ? undefined : input.purgedPages!.get(hit);
+}
+
 export function screenImportContent(input: ImportScreenInput): ImportScreenResult {
   if (input.published?.()) return { status: 'published' };
   const codeFile = isCodeFilePath(input.path);
@@ -449,8 +460,9 @@ export function screenImportContent(input: ImportScreenInput): ImportScreenResul
     ?? (input.holdNoncanonicalPrivate ? noncanonicalPrivateHold(input.content, parsed.frontmatter) ?? noncanonicalReadersHold(input.content, parsed.frontmatter) : null);
   if (hold) return { status: 'refused', refusal: hold };
   const purgedAs = input.purgedPages?.size ? input.purgedPages.get(contentHash(parsed)) : undefined;
-  if (purgedAs !== undefined) return { status: 'refused', refusal: { code: 'purged_content',
-    message: `${input.path} carries the content of page ${purgedAs}, which the owner purged; it was not imported.` } };
+  const purgedItemAs = purgedAs === undefined && input.purgedPages?.size ? purgedItemPage(input, parsed) : undefined;
+  if (purgedAs !== undefined || purgedItemAs !== undefined) return { status: 'refused', refusal: { code: 'purged_content',
+    message: `${input.path} ${purgedAs !== undefined ? `carries the content of page ${purgedAs}` : `shows the same item as page ${purgedItemAs}`}, which the owner purged; it was not imported.` } };
   let fences: FenceScreen | undefined;
   if (input.fences) {
     const before = { compiled_truth: parsed.compiled_truth, timeline: parsed.timeline ?? '' };

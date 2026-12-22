@@ -121,6 +121,45 @@ test('#6831: a purged recurring occurrence is skipped per item; the rest of the 
   }
 }), 240_000);
 
+test('a purged item stays skipped when it is edited, moved or renamed, on a source with and without a checkout, until it is unpurged', async () => withEnv(env, async () => {
+  for (const engine of engines) for (const make of [source, boundSource]) {
+    const f = await make(engine, config);
+    const cfg = parseGoogleSourceConfig(config, f.dir);
+    const fx = { event: occurrence(0) as Record<string, any>, person: contact('first', 'First Example') };
+    const fetcher = async (url: string) => {
+      if (url.includes('/calendars/')) return json({ items: [fx.event], nextSyncToken: 'calendar' });
+      if (url.includes('/people/me/connections')) return json({ connections: [fx.person], nextSyncToken: 'contacts' });
+      throw new Error(`Unexpected fixture route ${url}`);
+    };
+    const quiet = spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      const run = async () => { const result = await runGoogleSync(engine, f.id, cfg, options, withGoogleAccount(fetcher, account)); await settleConnectorWrites(engine, f.id).catch(() => {}); return result; };
+      await run();
+      const slugs = await liveSlugs(engine, f.id);
+      expect(slugs).toEqual([occurrenceSlug(0), 'people/first-example']);
+      for (const slug of slugs) {
+        await submitPageMutation(ctx(engine, f.id), { operation: 'delete_page', params: { slug, purge: true, expected_revision: (await engine.readPageSnapshot(slug, { sourceId: f.id }))!.revision } });
+        await settleConnectorWrites(engine, f.id);
+      }
+      const moved = occurrence(1);
+      fx.event = { ...fx.event, summary: 'Another title', start: moved.start, end: moved.end };
+      fx.person = { ...contact('first', 'Renamed Example') };
+      const admissions = async () => (await engine.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM persistence_requests WHERE source_id=$1 AND intent->>'content' IS NOT NULL", [f.id]))[0]!.n;
+      const before = await admissions();
+      for (let i = 0; i < 2; i++) {
+        expect((await run()).status).not.toBe('partial');
+        expect(await liveSlugs(engine, f.id)).toEqual([]);
+        expect((await connectorState(engine, f.id)).last_run).toMatchObject({ purged_skipped: 2 });
+      }
+      expect(await admissions()).toBe(before);
+      await unpurgePage(ctx(engine, f.id), { slug: 'people/first-example', source_id: f.id });
+      await run();
+      expect(await liveSlugs(engine, f.id)).toEqual(['people/renamed-example']);
+    } finally { quiet.mockRestore(); }
+    await disposePersistenceConsumer(engine);
+  }
+}), 240_000);
+
 test('#6831: a purge that lands after the run started is refused by the pages guard at publication, and that refusal is skipped per item too', async () => withEnv(env, async () => {
   for (const engine of engines) {
     const f = await source(engine, config);

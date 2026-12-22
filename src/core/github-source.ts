@@ -4,6 +4,7 @@ import { isValidRepoName } from './github-source-config.ts';
 import { connectorRender } from './connectors/connector-text.ts';
 import { ConnectorHoldSession, connectorHoldsResult } from './connectors/connector-hold-session.ts';
 import { connectorDryRunResult } from './connectors/api-source.ts';
+import { skipPurgedConnectorPage } from './persistence/purged-intent.ts';
 import { gitHubStateFile, parseGitHubState, SweepLedger, type GitHubState } from './github-sweep-state.ts';
 export { isValidRepoName, parseGitHubSourceConfig } from './github-source-config.ts';
 export { AppTokenProvider, mintAppInstallationToken } from './github-app-token.ts';
@@ -949,6 +950,7 @@ async function materializePage(deps: GitHubSyncDeps, filePath: string, content: 
   const slug = slugifyPath(rel);
   const existing = await deps.engine.getPage(slug, { sourceId: deps.sourceId });
   if (existing) assertInlineBody(existing, 'GitHub connector materialization');
+  if (await skipPurgedConnectorPage(deps.engine, { tag: 'github', sourceId: deps.sourceId, slug, markdown: content })) return { slug, chunks: 0, status: 'skipped' as const, created: false };
   const databaseOnly = await isWriteThroughDisabled(deps.engine) || isSourceDbOnlySlug(deps.cfg.dir, slug, 'refuse');
   if (databaseOnly) return { ...await importPage(deps, filePath, activePack, rel, content), created: !existing };
   const guard = await replaceableFile(deps.engine, deps.sourceId, slug, filePath);

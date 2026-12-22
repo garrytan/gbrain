@@ -10,7 +10,7 @@
 
 import type { BrainEngine } from './engine.ts';
 import { FACT_INSERT_GUARD_FUNCTION_SQL } from './facts/insert-guard-schema.ts';
-import { REFUSE_PURGED_FACT_FUNCTION_SQL, REFUSE_PURGED_PAGE_FUNCTION_SQL, REFUSE_PURGED_TAKE_FUNCTION_SQL } from './facts/purge-schema.ts';
+import { PAGE_PURGE_ITEMS_STATEMENTS, REFUSE_PURGED_FACT_FUNCTION_SQL, REFUSE_PURGED_PAGE_FUNCTION_SQL, REFUSE_PURGED_TAKE_FUNCTION_SQL } from './facts/purge-schema.ts';
 import { FACT_WITHDRAWAL_PRESERVE_FUNCTION_SQL } from './facts/withdrawal-schema.ts';
 import { DERIVATION_SCOPE_ENTRY_FUNCTION_SQL, REFUSE_PURGING_DERIVATION_FUNCTION_SQL } from './page-body/schema.ts';
 
@@ -20,12 +20,12 @@ const SCOPE_PAGE_MARKER = "source_markdown_slug, '') = 'memory/scope'";
 /**
  * Each guard, the ledger whose check marks its current body, that body, and for a guard a later migration changed again
  * a text only its current body holds (GBRA-574 v321: the facts guards' name-key branch; v350 for the two withdrawal guards:
- * their scope-page arm), so the migration run of a role that owns it re-creates it too.
+ * their scope-page arm), so the migration run of a role that owns it re-creates it too. `reads` is what the body calls (v360: the item ids of a purge).
  */
-const LEDGER_GUARDS: ReadonlyArray<{ name: string; ledger: string; sql: string; marker?: string }> = [
+const LEDGER_GUARDS: ReadonlyArray<{ name: string; ledger: string; sql: string; marker?: string; reads?: readonly string[] }> = [
   { name: 'gbrain_refuse_purged_fact', ledger: 'fact_purges', sql: REFUSE_PURGED_FACT_FUNCTION_SQL, marker: 'unbacked_page' },
   { name: 'gbrain_refuse_purged_take', ledger: 'take_purges', sql: REFUSE_PURGED_TAKE_FUNCTION_SQL },
-  { name: 'gbrain_refuse_purged_page', ledger: 'page_purges', sql: REFUSE_PURGED_PAGE_FUNCTION_SQL },
+  { name: 'gbrain_refuse_purged_page', ledger: 'page_purges', sql: REFUSE_PURGED_PAGE_FUNCTION_SQL, marker: 'gbrain_page_is_purged', reads: PAGE_PURGE_ITEMS_STATEMENTS },
   { name: 'gbrain_preserve_fact_withdrawal', ledger: 'fact_withdrawals', sql: FACT_WITHDRAWAL_PRESERVE_FUNCTION_SQL, marker: SCOPE_PAGE_MARKER },
   { name: 'gbrain_guard_inserted_facts', ledger: 'fact_withdrawals', sql: FACT_INSERT_GUARD_FUNCTION_SQL, marker: SCOPE_PAGE_MARKER },
   { name: 'gbrain_mark_derivation_scope_entry', ledger: 'page_segment_derivation_purges', sql: DERIVATION_SCOPE_ENTRY_FUNCTION_SQL },
@@ -65,7 +65,8 @@ export async function failClosedLedgerGuards(engine: Pick<BrainEngine, 'executeR
   const left: string[] = [];
   for (const row of rows) {
     if (!row.owned) { left.push(row.sig); continue; }
-    await engine.executeRaw(LEDGER_GUARDS.find(g => g.name === row.name)!.sql);
+    const guard = LEDGER_GUARDS.find(g => g.name === row.name)!;
+    for (const statement of [...(guard.reads ?? []), guard.sql]) await engine.executeRaw(statement);
   }
   return { left, role: rows[0]?.role ?? '' };
 }

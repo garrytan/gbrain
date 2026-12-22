@@ -32,6 +32,7 @@ import { isWriteTargetContained } from '../path-confine.ts';
 import { slugifyPath } from '../sync.ts';
 import { assertInlineBody, isSegmentedPage } from '../page-body/page-shape.ts';
 import { connectorFactsSession, retireFactsFromPage } from '../facts/retire.ts';
+import { skipPurgedConnectorPage } from '../persistence/purged-intent.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from '../persistence/content-author-schema.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFence } from '../facts-fence.ts';
@@ -338,6 +339,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
     const existing = await engine.getPage(slug, { sourceId });
     if (existing) assertInlineBody(existing, `${ctx.tag} staged connector publish`);
     markdown = await carryStoredFences(sourceId, slug, relPath, existing, markdown, `${ctx.tag} connector fence carry`);
+    if (await skipPurgedConnectorPage(engine, { tag: ctx.tag, sourceId, slug, markdown })) return 'unchanged';
     const parsed = parseMarkdown(markdown, relPath);
     const folderRestr = await folderRestricted(engine, sourceId, slug);
     const hasPrivateFence = hasPrivateFactsRow(parsed.compiled_truth) || hasPrivateFactsRow(parsed.timeline)
@@ -430,6 +432,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   } else {
     const existing = await engine.getPage(slug, { sourceId });
     markdown = await carryStoredFences(sourceId, slug, relPath, existing, markdown, `${ctx.tag} connector fence carry`);
+    if (await skipPurgedConnectorPage(engine, { tag: ctx.tag, sourceId, slug, markdown })) return 'unchanged';
     const isPrivate = /^visibility: private$/m.test(markdown.split('\n---\n')[0] ?? '');
     if (ctx.record === 'git') {
       const root = await gitCheckoutOf(ctx.dir);

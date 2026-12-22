@@ -631,8 +631,18 @@ version, so the same content or an older version of it is refused under any slug
 until `gbrain pages unpurge <slug>` (which also clears the purge request's
 `needs_rederive` marks on facts); `gbrain pages purges list` shows the
 tombstones, and `gbrain forget --purge --status --request-id <id>` also accepts
-a page-purge request id. An edited file imports normally. Its response carries
-the same store-by-store `receipt` as a fact purge, naming other pages whose
+a page-purge request id. A file you edit yourself imports normally.
+
+A page that shows something from outside gbrain (a contact, a mail thread, a
+calendar event, a meeting, a Slack or iMessage day, a GitHub item, a published
+work, a chat) stays away with its item. The purge keeps a hash of the item's own
+id, so the item is refused when it changes, gets another name or is shown in a
+newer page format, and one new message does not bring a purged thread back. For a
+purge from before gbrain kept that hash, only the page's name and the id hash at
+its end are known: a contact purged back then can return once its name changes,
+and a different contact with the same name is refused until you unpurge that page.
+
+The purge's response carries the same store-by-store `receipt` as a fact purge, naming other pages whose
 prose still states one of the purged page's facts. A write refused because it
 carries purged content, or accepted as a no-op after its purged rows were
 dropped, keeps no copy of that content in its stored write request.
