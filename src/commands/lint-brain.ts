@@ -3,8 +3,8 @@
  * Extracted from src/commands/lint.ts to keep the lint module focused and
  * reuse shared thin-client, mount, and missing-brain guards cleanly.
  */
-import { lstatSync, realpathSync } from 'node:fs';
-import { dirname, relative, resolve, sep } from 'node:path';
+import { lstatSync, realpathSync, statSync } from 'node:fs';
+import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
 import { gbrainPath, loadConfig, isThinClient, toEngineConfig, type GBrainConfig } from '../core/config.ts';
 import { overlayMountConfig, tryLoadConfig } from '../cli/safe-config.ts';
 import { redactConnectionInfo } from '../core/audit/redact-connection-info.ts';
@@ -17,12 +17,20 @@ import { suppressConnectRootRefresh } from '../core/persistence/filesystem-guard
 
 export interface SelectedLintBrain {
   brainId: string;
+  naturalBrainId: string;
   baseCfg: GBrainConfig | null;
   engineCfg: EngineConfig | null;
   isMount: boolean;
   explicitlySelected: boolean;
   envSelected: boolean;
   crossBrainSymlink: { lexicalId: string; realId: string } | null;
+}
+
+export interface SymlinkHop {
+  /** Real enclosing directory BEFORE dereferencing the symlink segment. */
+  entryDir: string;
+  /** Real destination directory AFTER dereferencing the symlink segment (null if dangling/unreadable). */
+  destDir: string | null;
 }
 
 export function formatLintWarningReason(err: unknown): string {
@@ -66,24 +74,59 @@ function relativeStrictlyInside(rel: string): boolean {
   return rel !== '' && rel !== '.' && rel !== '..' && !rel.startsWith(`..${sep}`) && !rel.startsWith('../');
 }
 
-function lstatIsSymlink(path: string): boolean {
-  try {
-    return lstatSync(path).isSymbolicLink();
-  } catch { // silent-read-ok: missing or unreadable path is treated as non-symlink
-    return false;
+/**
+ * Walk `targetPath` segment-by-segment in POSIX resolution order (WITHOUT
+ * pre-collapsing `..`) and record every symlink hop's pre-dereference enclosing
+ * directory and post-dereference destination directory.
+ */
+export function collectSymlinkHops(targetPath: string): SymlinkHop[] {
+  const absRaw = isAbsolute(targetPath) ? targetPath : `${process.cwd()}${sep}${targetPath}`;
+  const { root } = parse(absRaw);
+  const segments = absRaw.slice(root.length).split(/[\\/]+/).filter(s => s !== '' && s !== '.');
+  const hops: SymlinkHop[] = [];
+  let osCur = root;
+
+  for (const seg of segments) {
+    if (seg === '..') {
+      osCur = dirname(osCur);
+      continue;
+    }
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- POSIX segment-by-segment symlink boundary walk on caller target path
+    const next = join(osCur, seg);
+    let st: ReturnType<typeof lstatSync> | null = null;
+    try {
+      st = lstatSync(next);
+    } catch { // silent-read-ok: vanished or unreadable segment stops walk cleanly
+      break;
+    }
+    if (st.isSymbolicLink()) {
+      let dest: string | null = null;
+      let destDir: string | null = null;
+      try {
+        dest = realpathSync.native(next);
+        destDir = statSync(dest).isDirectory() ? dest : dirname(dest);
+      } catch { // silent-read-ok: broken or vanished symlink records null destDir so callers fail closed
+        dest = null;
+        destDir = null;
+      }
+      hops.push({ entryDir: osCur, destDir });
+      if (!dest) break;
+      osCur = dest;
+    } else {
+      osCur = next;
+    }
   }
+  return hops;
 }
 
-async function probeNaturalTargetBrainIds(
+async function probeTargetBrainBoundary(
   targetPath: string,
   targetIsFile: boolean,
-): Promise<{ lexicalId: string; realId: string }> {
+): Promise<{ realId: string; crossBrainSymlink: { lexicalId: string; realId: string } | null }> {
   const { __testing } = await import('../core/brain-resolver.ts');
   const { HOST_BRAIN_ID, loadMounts } = await import('../core/brain-registry.ts');
-  const { checkMountPathBoundary, isPathUnderMount, unsafeMountRoutingError } = await import('../core/mount-boundary-guard.ts');
-  const { realpathOrResolve } = await import('../core/path-confine.ts');
+  const { checkMountPathBoundary, unsafeMountRoutingError } = await import('../core/mount-boundary-guard.ts');
   const mounts = loadMounts();
-  const enabledMounts = mounts.filter(m => m.enabled !== false);
 
   const probeReal = (dir: string): string => {
     const dotfile = __testing.readDotfileWalk(dir);
@@ -97,60 +140,44 @@ async function probeNaturalTargetBrainIds(
     return HOST_BRAIN_ID;
   };
 
-  // Pure lexical probe: never lets a directory symlink leaf (e.g. workRepo/link-to-host)
-  // dereference out of its lexical mount prefix before comparing lexicalId vs realId.
-  const probeLexical = (dir: string): string => {
-    const dotfile = __testing.readDotfileWalk(dir);
-    if (dotfile) return dotfile;
-    let best: { mount: (typeof enabledMounts)[number]; pathLen: number } | null = null;
-    for (const m of enabledMounts) {
-      // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- comparing normalized lexical target dir against configured mount paths
-      for (const candidate of [resolve(m.path), realpathOrResolve(m.path)]) {
-        if (isPathUnderMount(dir, candidate)) {
-          if (!best || candidate.length > best.pathLen) {
-            best = { mount: m, pathLen: candidate.length };
-          }
-        }
-      }
-    }
-    if (best) {
-      const boundary = checkMountPathBoundary(best.mount.path);
-      if (boundary.unsafe) throw unsafeMountRoutingError(best.mount, boundary);
-      return best.mount.id;
-    }
-    // Fallback for OS-level parent aliases (e.g. macOS /var -> /private/var) when dir is not a symlink leaf.
-    if (!lstatIsSymlink(dir)) {
-      const matched = __testing.longestPathPrefixMount(mounts, dir);
-      if (matched) {
-        const boundary = checkMountPathBoundary(matched.path);
-        if (boundary.unsafe) throw unsafeMountRoutingError(matched, boundary);
-        return matched.id;
-      }
-    }
-    return HOST_BRAIN_ID;
-  };
-
-  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- probing target path against .gbrain-mount and mounts.json
-  const probeDir = targetIsFile ? dirname(resolve(targetPath)) : resolve(targetPath);
-  const lexicalId = probeLexical(probeDir);
-  let realId = lexicalId;
+  let realTarget: string | null = null;
   try {
-    const realTarget = realpathSync.native(targetPath);
-    const realProbeDir = targetIsFile ? dirname(realTarget) : realTarget;
-    realId = probeReal(realProbeDir);
-  } catch { // silent-read-ok: missing or unreadable target keeps lexical mount probe
-    // keep lexical probe result
+    realTarget = realpathSync.native(targetPath);
+  } catch { // silent-read-ok: missing or unreadable target falls back to resolved lexical path
+    realTarget = null;
   }
-  return { lexicalId, realId };
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- probing canonicalized target directory against .gbrain-mount and mounts.json
+  const effectiveTarget = realTarget ?? resolve(targetPath);
+  const realProbeDir = targetIsFile ? dirname(effectiveTarget) : effectiveTarget;
+  // Probe outside realpathSync's try/catch so unsafeMountRoutingError / unsafeDotfileRoutingError always fail closed.
+  const realId = probeReal(realProbeDir);
+
+  let crossBrainSymlink: { lexicalId: string; realId: string } | null = null;
+  for (const hop of collectSymlinkHops(targetPath)) {
+    const entryBrain = probeReal(hop.entryDir);
+    const destBrain = hop.destDir ? probeReal(hop.destDir) : realId;
+    if (entryBrain !== destBrain) {
+      crossBrainSymlink = { lexicalId: entryBrain, realId: destBrain };
+      break;
+    }
+    // Catch a symlink inside a mount followed by '..' walking back out into another brain,
+    // without false-positiving on OS root aliases like macOS /var -> /private/var (entryBrain === 'host').
+    if (entryBrain !== HOST_BRAIN_ID && entryBrain !== realId) {
+      crossBrainSymlink = { lexicalId: entryBrain, realId };
+      break;
+    }
+  }
+
+  return { realId, crossBrainSymlink };
 }
 
 /**
  * Resolve which brain standalone `gbrain lint` targets, reusing the shared CLI
  * thin-client and mount-resolution semantics (src/cli/main.ts:607-648):
  * 1. Thin clients refuse explicit `--brain` and ignore ambient `GBRAIN_BRAIN_ID` / `.gbrain-mount`.
- * 2. When a target path is supplied and neither `--brain` nor `GBRAIN_BRAIN_ID` is set,
- *    resolve BOTH lexical and OS realpath target brains BEFORE `process.cwd()` so CWD inside
- *    mount A never hijacks host/mount B and symlinks crossing brain boundaries are detected.
+ * 2. When a target path is supplied, always inspect every symlink hop along the
+ *    target path against `.gbrain-mount` and `mounts.json` so cross-brain symlinks
+ *    are detected regardless of `--brain` / `GBRAIN_BRAIN_ID` / CWD.
  * 3. Mount configs overlay caller settings via `overlayMountConfig` so host `database_path`
  *    never leaks into a mounted brain's config.
  */
@@ -169,6 +196,7 @@ export async function resolveLintBrainTarget(
     }
     return {
       brainId: 'host',
+      naturalBrainId: 'host',
       baseCfg: hostCfg,
       engineCfg: null,
       isMount: false,
@@ -183,18 +211,28 @@ export async function resolveLintBrainTarget(
   const explicitlySelected = Boolean(cliBrain);
   const envSelected = !explicitlySelected && Boolean(process.env.GBRAIN_BRAIN_ID);
   let brainId: string;
+  let naturalBrainId: string;
   let crossBrainSymlink: { lexicalId: string; realId: string } | null = null;
 
-  if (explicitlySelected || envSelected || !targetPath) {
+  if (explicitlySelected || envSelected) {
     // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- normalizing caller target path for explicit/env brain resolution
     const probeDir = targetPath ? (targetIsFile ? dirname(resolve(targetPath)) : resolve(targetPath)) : undefined;
     brainId = resolveBrainId(cliBrain, probeDir);
-  } else {
-    const { lexicalId, realId } = await probeNaturalTargetBrainIds(targetPath, targetIsFile);
-    brainId = realId;
-    if (lexicalId !== realId) {
-      crossBrainSymlink = { lexicalId, realId };
+    if (targetPath) {
+      const boundary = await probeTargetBrainBoundary(targetPath, targetIsFile);
+      naturalBrainId = boundary.realId;
+      crossBrainSymlink = boundary.crossBrainSymlink;
+    } else {
+      naturalBrainId = brainId;
     }
+  } else if (targetPath) {
+    const boundary = await probeTargetBrainBoundary(targetPath, targetIsFile);
+    brainId = boundary.realId;
+    naturalBrainId = boundary.realId;
+    crossBrainSymlink = boundary.crossBrainSymlink;
+  } else {
+    brainId = resolveBrainId(cliBrain, undefined);
+    naturalBrainId = brainId;
   }
 
   if (brainId === HOST_BRAIN_ID) {
@@ -205,6 +243,7 @@ export async function resolveLintBrainTarget(
     const engineCfg = hostHasConfiguredEngine(effectiveHost) ? toEngineConfig(effectiveHost) : null;
     return {
       brainId,
+      naturalBrainId,
       baseCfg: effectiveHost,
       engineCfg,
       isMount: false,
@@ -226,6 +265,7 @@ export async function resolveLintBrainTarget(
   );
   return {
     brainId,
+    naturalBrainId,
     baseCfg,
     engineCfg,
     isMount: true,
@@ -262,6 +302,7 @@ export async function selectStandaloneLintBrain(
     console.error(`[lint] warning: could not load brain configuration (${formatLintWarningReason(err)}); running report-only without DB-backed sync scope.`);
     return {
       brainId: 'host',
+      naturalBrainId: 'host',
       baseCfg: null,
       engineCfg: null,
       isMount: false,
@@ -315,36 +356,22 @@ export async function openStandaloneLintEngine(
   }
 }
 
-export async function assertClassicSingleFileInSource(
-  target: string,
-  ownerId: string,
-  findRealOwner: (realDir: string) => Promise<{ id: string } | null>,
-): Promise<void> {
-  let realDir: string | null = null;
-  // silent-read-ok: target existence already verified; unreadable realpath fails closed below
-  try { realDir = dirname(realpathSync.native(target)); } catch { realDir = null; }
-  const realOwner = realDir ? await findRealOwner(realDir) : null;
-  if (!realOwner || realOwner.id !== ownerId) {
-    throw opError('source_changed', `Target "${target}" traverses a symbolic link outside source "${ownerId}".`, 'Lint the canonical file inside its owning source root.');
-  }
-}
-
 export interface StandaloneOwnerResolution<T extends { id: string; root: string }> {
   owner: T | null;
   escapedSource: T | null;
 }
 
 /**
- * Resolve source ownership for standalone `gbrain lint` using OS realpath first
- * and also checking lexical ancestors. When a symlink or `symlink/..` inside a
- * registered source (classic or managed) escapes outside that source root, report
- * `escapedSource` so `--fix` refuses with `source_changed` rather than following
- * the symlink into another brain or unscoped disk location.
+ * Resolve source ownership using OS realpath and inspect every symlink hop along
+ * `target`. Whenever any symlink entered from inside a registered source jumps
+ * outside that source (to an unregistered path or a sibling source, via file
+ * symlink, dir symlink, or `symlink/..`), report `escapedSource` so `--fix`
+ * refuses with `source_changed` rather than mutating outside the source root.
  */
 export async function resolveStandaloneOwner<T extends { id: string; root: string }>(
   target: string,
   targetIsFile: boolean,
-  targetProbeDir: string,
+  _targetProbeDir: string,
   findOwner: (dir: string) => Promise<T | null>,
 ): Promise<StandaloneOwnerResolution<T>> {
   let realOwner: T | null = null;
@@ -352,28 +379,46 @@ export async function resolveStandaloneOwner<T extends { id: string; root: strin
     const realTarget = realpathSync.native(target);
     const realDir = targetIsFile ? dirname(realTarget) : realTarget;
     realOwner = await findOwner(realDir);
-  } catch { // silent-read-ok: broken or vanished target falls back to lexical check
+  } catch { // silent-read-ok: broken or vanished target falls back to hop check
     realOwner = null;
   }
 
-  let lexicalOwner: T | null = null;
-  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- walking upward from caller targetProbeDir only to check registered source ownership
-  let anc = resolve(targetProbeDir);
-  for (;;) {
-    const ancOwner = await findOwner(anc);
-    if (ancOwner) {
-      lexicalOwner = ancOwner;
-      break;
+  for (const hop of collectSymlinkHops(target)) {
+    const entryOwner = await findOwner(hop.entryDir);
+    if (!entryOwner) continue;
+    const destOwner = hop.destDir ? await findOwner(hop.destDir) : null;
+    if (
+      !destOwner ||
+      destOwner.id !== entryOwner.id ||
+      !realOwner ||
+      realOwner.id !== entryOwner.id
+    ) {
+      return { owner: null, escapedSource: entryOwner };
     }
-    const next = dirname(anc);
-    if (next === anc) break;
-    anc = next;
   }
 
-  if (lexicalOwner && (!realOwner || realOwner.id !== lexicalOwner.id)) {
-    return { owner: null, escapedSource: lexicalOwner };
-  }
   return { owner: realOwner, escapedSource: null };
+}
+
+export async function resolveClassicLintOwnerOrThrow<T extends { id: string; root: string }>(
+  target: string,
+  targetIsFile: boolean,
+  findOwner: (dir: string) => Promise<T | null>,
+): Promise<T | null> {
+  const { owner, escapedSource } = await resolveStandaloneOwner(
+    target,
+    targetIsFile,
+    targetIsFile ? dirname(target) : target,
+    findOwner,
+  );
+  if (escapedSource) {
+    throw opError(
+      'source_changed',
+      `Target "${target}" traverses a symbolic link outside source "${escapedSource.id}".`,
+      'Lint the canonical path inside its owning source root.',
+    );
+  }
+  return owner;
 }
 
 export interface StandaloneGuardOpts {
@@ -406,11 +451,13 @@ function findEnclosedRoot(
 
 /**
  * Guard standalone `gbrain lint` against:
- * 1. Cross-brain symlinks (`lexicalId !== realId`).
+ * 1. Cross-brain symlinks (`selectedBrain.crossBrainSymlink`).
  * 2. Directory targets enclosing a sibling/child registered source root or mounted brain
  *    without an intervening `.git` boundary — checked BOTH when `owner` is null and
  *    when `owner` is a parent registered source.
- * 3. Unowned targets under explicit `--brain`, ambient mount routing, or `GBRAIN_BRAIN_ID`
+ * 3. Explicit `--brain` or `GBRAIN_BRAIN_ID` targeting a mounted brain's subtree even when
+ *    a parent host source encloses the mount.
+ * 4. Unowned targets under explicit `--brain`, ambient mount routing, or `GBRAIN_BRAIN_ID`
  *    mismatch (including checking `host` when `GBRAIN_BRAIN_ID` selects a mount).
  */
 export async function checkStandaloneTargetGuards(opts: StandaloneGuardOpts): Promise<void> {
@@ -497,16 +544,33 @@ export async function checkStandaloneTargetGuards(opts: StandaloneGuardOpts): Pr
     }
   }
 
+  const { HOST_BRAIN_ID } = await import('../core/brain-registry.ts');
+  const naturalId = selectedBrain.naturalBrainId;
+
+  // Check mount mismatch BEFORE returning on `owner`: a parent host source enclosing
+  // a mounted brain (e.g. mono enclosing mono/team-kb) must never let `--brain host`
+  // or `GBRAIN_BRAIN_ID=host` overwrite files belonging to the enclosed mount.
+  if (
+    (selectedBrain.explicitlySelected || selectedBrain.envSelected) &&
+    naturalId !== selectedBrain.brainId &&
+    naturalId !== HOST_BRAIN_ID
+  ) {
+    const selector = selectedBrain.explicitlySelected ? '--brain' : 'GBRAIN_BRAIN_ID';
+    if (applyFixes) {
+      throw opError(
+        'source_changed',
+        `Target "${target}" belongs to mounted brain "${naturalId}", but ${selector} selected "${selectedBrain.brainId}".`,
+        `Re-run with --brain ${naturalId} or unset GBRAIN_BRAIN_ID.`,
+      );
+    }
+    console.error(`[lint] warning: target belongs to mounted brain "${naturalId}" while ${selector} selected "${selectedBrain.brainId}"; running report-only without DB-backed sync scope.`);
+    return;
+  }
+
   if (owner) return;
 
-  const { lexicalId, realId } = await probeNaturalTargetBrainIds(target, targetIsFile);
-
   // Explicit --brain, or any unowned target routed to a mounted brain (ambient mount or matching GBRAIN_BRAIN_ID)
-  const unownedInMount = selectedBrain.isMount && (
-    !selectedBrain.envSelected ||
-    realId === selectedBrain.brainId ||
-    lexicalId === selectedBrain.brainId
-  );
+  const unownedInMount = selectedBrain.isMount && (!selectedBrain.envSelected || naturalId === selectedBrain.brainId);
   if (selectedBrain.explicitlySelected || unownedInMount) {
     if (applyFixes) {
       throw opError(
@@ -519,25 +583,7 @@ export async function checkStandaloneTargetGuards(opts: StandaloneGuardOpts): Pr
     return;
   }
 
-  if (!selectedBrain.envSelected) return;
-
-  const { HOST_BRAIN_ID } = await import('../core/brain-registry.ts');
-  const mismatchMount = realId !== selectedBrain.brainId && realId !== HOST_BRAIN_ID
-    ? realId
-    : (lexicalId !== selectedBrain.brainId && lexicalId !== HOST_BRAIN_ID ? lexicalId : null);
-  if (mismatchMount) {
-    if (applyFixes) {
-      throw opError(
-        'source_changed',
-        `Target "${target}" belongs to mounted brain "${mismatchMount}", but GBRAIN_BRAIN_ID selected "${selectedBrain.brainId}".`,
-        `Re-run with --brain ${mismatchMount} or unset GBRAIN_BRAIN_ID.`,
-      );
-    }
-    console.error(`[lint] warning: target belongs to mounted brain "${mismatchMount}" while GBRAIN_BRAIN_ID selected "${selectedBrain.brainId}"; running report-only without DB-backed sync scope.`);
-    return;
-  }
-
-  if (realId === selectedBrain.brainId && lexicalId === selectedBrain.brainId) return;
+  if (!selectedBrain.envSelected || naturalId === selectedBrain.brainId) return;
 
   // GBRAIN_BRAIN_ID forced a mounted brain while the target lies outside all mounts;
   // check whether the host brain owns or encloses this target before allowing unscoped writes.

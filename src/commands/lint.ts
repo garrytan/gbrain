@@ -32,7 +32,7 @@ import { loadOperatorLiterals } from '../core/content-sanity-literals.ts';
 import { loadConfigWithEngine, gbrainPath, type GBrainConfig } from '../core/config.ts';
 import { tryLoadConfig } from '../cli/safe-config.ts';
 import type { EngineConfig } from '../core/types.ts';
-import { assertClassicSingleFileInSource, checkStandaloneTargetGuards, formatLintWarningReason, openStandaloneLintEngine, resolveLintBrainTarget, resolveStandaloneOwner, selectStandaloneLintBrain } from './lint-brain.ts';
+import { checkStandaloneTargetGuards, formatLintWarningReason, openStandaloneLintEngine, resolveClassicLintOwnerOrThrow, resolveLintBrainTarget, resolveStandaloneOwner, selectStandaloneLintBrain } from './lint-brain.ts';
 import { parseSourceConfig } from '../core/sources-load.ts';
 import { isDurabilityHardened, commitWriteThroughFile } from '../core/brain-repo-durability.ts';
 import type { BrainEngine } from '../core/engine.ts';
@@ -1113,13 +1113,12 @@ export async function runLintCore(opts: LintOpts): Promise<LintResult> {
 
   const isSingleFile = statSync(opts.target).isFile();
   const owner = opts.engine
-    ? await findRegisteredSourceRoot(opts.engine, isSingleFile ? dirname(opts.target) : opts.target, opts.sourceId, managed)
+    ? (!managed && opts.fix && !opts.dryRun
+      ? await resolveClassicLintOwnerOrThrow(opts.target, isSingleFile, (dir) => findRegisteredSourceRoot(opts.engine!, dir, opts.sourceId, false))
+      : await findRegisteredSourceRoot(opts.engine, isSingleFile ? dirname(opts.target) : opts.target, opts.sourceId, managed))
     : null;
   let pages: string[];
   if (isSingleFile) {
-    if (!managed && opts.engine && opts.fix && !opts.dryRun && owner) {
-      await assertClassicSingleFileInSource(opts.target, owner.id, (dir) => findRegisteredSourceRoot(opts.engine!, dir, opts.sourceId, false));
-    }
     pages = [opts.target];
   } else if (owner) {
     // #10442 / #13005: a registered source's directory lint (classic or managed)
