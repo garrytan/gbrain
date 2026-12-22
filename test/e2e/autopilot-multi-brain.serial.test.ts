@@ -285,7 +285,7 @@ describe('#5195 legacy shared-name jobs and moved brains', () => {
     expect(readFileSync(cronState, 'utf-8').trim()).toBe(FOREIGN.trim());
   }, 240_000);
 
-  test('mv keeps one job: status flags the missing wrapper, reinstall repoints the same job', () => {
+  test('mv keeps the job\'s names but not its cron line: reinstall adds this path\'s line, and names the old one for the user to remove (#12798)', () => {
     expect(install(brainB, 'linux-cron').status).toBe(0);
     const sb = suffixOf(brainB);
     const moved = join(root, 'brain-b-moved');
@@ -295,19 +295,27 @@ describe('#5195 legacy shared-name jobs and moved brains', () => {
     // would then read as a copy, correctly, and mint a new id).
     seedBrain(moved);
     const s = status(moved);
-    expect(s.installed).toBe(true);
+    expect(s.installed).toBe(false);
     expect(s.job.suffix).toBe(sb);
-    expect(s.job.needs_reinstall).toBe('wrapper_missing');
-    expect(s.job.installed_definition.wrapper_exists).toBe(false);
 
-    expect(install(moved, 'linux-cron').status).toBe(0);
+    const before = readFileSync(cronState, 'utf-8');
+    const old = before.split('\n').findIndex(l => l.includes(`gbrain-autopilot:${sb}`));
+    const reinstalled = install(moved, 'linux-cron');
+    expect(reinstalled.status).toBe(0);
+    expect(reinstalled.out).toContain(`crontab line ${old + 1} unchanged`);
     expect(suffixOf(moved)).toBe(sb);
     const table = readFileSync(cronState, 'utf-8');
     const own = table.split('\n').filter(l => l.includes(`gbrain-autopilot:${sb}`));
-    expect(own).toHaveLength(1);
-    expect(own[0]).toContain(`'${moved}/.gbrain/autopilot-run.sh'`);
+    expect(table.startsWith(before)).toBe(true);
+    expect(own).toHaveLength(2);
+    expect(own[1]).toContain(`'${moved}/.gbrain/autopilot-run.sh'`);
+    expect(status(moved).installed).toBe(true);
     expect(status(moved).job.needs_reinstall).toBeNull();
-    expect(run(moved, ['--uninstall']).status).toBe(0);
+    const removed = run(moved, ['--uninstall']);
+    expect(removed.status).toBe(0);
+    expect(removed.out).toContain(`crontab line ${old + 1} unchanged`);
+    expect(readFileSync(cronState, 'utf-8')).toBe(before);
+    writeFileSync(cronState, before.split('\n').filter((_, i) => i !== old).join('\n'));
   }, 240_000);
 
   test('cp -r gives the copy its own job; the original keeps its own', () => {
