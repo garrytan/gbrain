@@ -11,4 +11,4 @@ important: security
 - "conference", "confidence", "configuration" and `Confirmation: pending` are published as written.
 - The publish and brain-pdf skills now say what publish does not recognize, such as codes labelled "PNR" or "booking reference".
 
-**If you shared a trip or booking page before this version, open the copy and look for "on file" beside a code.** Publish the page again to replace it.
+**If you shared a trip or booking page before this version, check the copy.** Publish keeps no list of copies. In the folder that holds them, `grep -l "on file" *.html *.md` names the unprotected ones to look at; open a password-protected one with its password. Publishing the page again with the same `--out` replaces that file. A copy you already sent or uploaded has to be replaced where it is.

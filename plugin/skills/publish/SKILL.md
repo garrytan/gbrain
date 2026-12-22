@@ -92,7 +92,8 @@ Stripping fails closed: anything after a section that never closes (a fence or c
 Publish masks a code after "confirmation" or "conf", with or without "number", "code" or "no.", in bold, in backticks, in a table, on the next line, or split by hyphens or spaces.
 
 - **It stops when it is not certain.** A line that looks like a booking confirmation but whose code it cannot tell apart is named by number (`confirmation_required`, exit 3), and nothing is written. Show the user those lines. Remove the code and publish again, or pass `--publish-anyway` only after the user has seen the lines and agreed; that run lists them again.
-- **It does not catch everything.** It misses codes under other labels ("PNR", "locator", "booking reference", "order", "ticket"), codes in a sentence that never says "confirmation" or "conf", codes in images, codes under four characters, and all-lowercase codes with no digit and no separator before them ("confirmation qxkrtm").
+- **It does not catch everything.** It misses codes under other labels ("PNR", "locator", "booking reference", "order", "ticket"), codes in a sentence that never says "confirmation" or "conf", codes in images, codes under four characters, and codes written like a word ("Confirmation: Qxkrtm", or "confirmation qxkrtm" with no colon).
+- **Copies published before this was fixed keep what they show.** Publish keeps no list of copies. In a folder that holds them, `grep -l "on file" *.html *.md` names the unprotected ones to check; open a password-protected one with its password. Publishing the page again with the same `--out` replaces that file. A copy already sent or uploaded has to be replaced where it is.
 
 **Read the copy before you share it**, above all for trip and booking pages.
 

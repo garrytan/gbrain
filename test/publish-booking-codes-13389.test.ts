@@ -40,6 +40,8 @@ describe('a labelled booking code is masked and its label stays', () => {
     ['Confirmation: 44 12 99 83', 'Confirmation: on file'],
     ['Confirmation: AB12', 'Confirmation: on file'],
     ['Confirmation: ab12cd34', 'Confirmation: on file'],
+    ['Confirmation: QX7RT2 2026-03-04', 'Confirmation: on file 2026-03-04'],
+    ['Conf. QX7RT2', 'Conf. on file'],
     ['Confirmation (hotel): QX7RT2', 'Confirmation (hotel): on file'],
     ['Confirmation for Alice Example: QX7RT2', 'Confirmation for Alice Example: on file'],
     ['Confirmation received: QX7RT2', 'Confirmation received: on file'],
@@ -74,6 +76,7 @@ describe('ordinary words are not codes', () => {
     'The order confirmation arrived on Monday.',
     'The confirmation number arrived on Monday.',
     'Confirmation of the 3-night stay for $12500.',
+    'Confirmation of GPT-5 results.',
     'Conf call at 10:30 with 12 people.',
     'We are waiting for confirmation\nThe budget is 12000 for 2026.',
   ]) test(JSON.stringify(text), () => { expect(makeShareable(text)).toBe(text); });

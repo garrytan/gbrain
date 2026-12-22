@@ -27,12 +27,12 @@ const ORDINARY = words('pending waiting awaiting awaited needed required request
   + 'june july august september october november december monday tuesday wednesday thursday friday saturday sunday alphanumeric');
 
 const DESIGNATOR = /[\s_-]*(?:numbers?|nos?|nr|num|codes?|ids?|refs?|references?)(?![A-Za-z0-9])\.?/iy;
-const LABEL = /(?<![A-Za-z0-9./])(?:confirmations?(?![A-Za-z0-9]*[a-z])|conf(?![A-Za-z0-9/]|\.\S))|\bconfirmation(?=(?:Number|Code|No|Id|Ref)\b)/gi;
+const LABEL = /(?<![A-Za-z0-9./])(?:confirmations?(?![A-Za-z0-9]*[a-z])|conf(?![A-Za-z0-9/]|\.\S)\.?)|\bconfirmation(?=(?:Number|Code|No|Id|Ref)\b)/gi;
 /** "conf123456": the code runs on from the label. "conference2027" and "config12345" are words. */
 const ATTACHED = /(?<![A-Za-z0-9./#-])conf(?!eren|ig|irm|id|lu|li|us|or|er|es|ed)([A-Za-z0-9]{5,}(?:-[A-Za-z0-9]+)*)/gi;
 const URL = /\b(?:https?:\/\/|www\.)[^\s<>"')\]]+/gi;
 const ITEM = /(?<url>\b(?:https?:\/\/|www\.)[^\s<>"')\]]+)|(?<skip>[\w.+-]+@[\w-]+\.[\w.-]+|&#?\w+;)|(?<tag><\/?[A-Za-z][^<>]*>)|(?<token>[A-Za-z0-9]+(?:\\?[-–_.][A-Za-z0-9]+)*)/g;
-const SPACED_CODE = /[A-Z0-9]{2,}(?:[ \u00a0][A-Z0-9]{2,})+(?![A-Za-z0-9])/y;
+const SPACED_CODE = /[A-Z0-9]{2,}(?:[ \u00a0][A-Z0-9]{2,})+(?![A-Za-z0-9-])/y;
 
 const MONTH = '(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*';
 const NOT_A_CODE = [
@@ -146,7 +146,7 @@ class Line {
     if (plain) return;
     const size = alnum(token).length;
     const year = /^(?:19|20)\d{2}$/.test(token);
-    if (state.mode === 'direct' && size >= 4 && (!year || (state.explicit && !state.below))) return this.found(token, at, state);
+    if (state.mode === 'direct' && size >= (state.explicit ? 4 : 5) && (!year || !state.below)) return this.found(token, at, state);
     if (size >= 5) {
       if (state.mode === 'list' || (state.mode === 'far' && LABELLED.test(gap))) return this.found(token, at, state);
       if (!state.below || /[A-Za-z]/.test(token)) this.unsure(at);
