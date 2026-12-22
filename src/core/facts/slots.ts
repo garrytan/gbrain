@@ -249,6 +249,9 @@ const LEADING_NAME_RE = new RegExp(
   'iu',
 );
 const SOFTWARE_NAME_RE = /^(?:the\s+)?(?:google\s+(?:workspace|cloud|docs|drive|meet|chat|sheets|calendar|photos)|microsoft|office\s+365|teams|slack|notion|discord|zoom|signal|telegram|whatsapp|imessage|gmail|outlook|linear|jira|confluence|asana|trello|airtable|figma|obsidian|dropbox|sharepoint|docusign|hubspot|salesforce|shopify|wordpress|webflow|github|gitlab|kubernetes|docker|postgres(?:ql)?|mysql|sqlite|mongodb|redis|kafka|snowflake|databricks|bigquery|aws|azure|gcp|vercel|netlify|cloudflare|heroku|python|rust|golang|typescript|javascript|react|node|bun|linux|ubuntu|windows|macos|mac|iphone|ipad|android|chrome|firefox|safari|chatgpt|claude|gemini|copilot|cursor|linkedin|twitter|facebook|instagram|tiktok|reddit|youtube|bluesky|mastodon|substack|spotify|netflix|strava|duolingo)\b|\s(?:workspace|cloud|suite|platform|api|sdk|app|os|db|sql|database|framework|server)$/iu;
+/** Software makers nobody signs up to by "joining" them, so "joined Microsoft" is a job while "joined Slack" may be an account. */
+const SOFTWARE_EMPLOYER_RE = /^(?:microsoft|salesforce|shopify|hubspot|docusign|databricks|snowflake|cloudflare|vercel|netlify|aws)$/iu;
+const HIRED_TAIL_RE = /^(?:as\b|(?:full|part)[- ]time\b|to\s+(?:lead|head|run|manage|oversee)\s+(?:(?:its|their|the)\s+)?([\p{L}\s]+?)(?:\s+(?:team|department|org|organization))?$)/iu;
 const NON_PLACE_NAME_RE = /^(?:the\s+)?(?:series\s+[a-z]|seed|beta|ga|(?:first|business|economy)\s+class|(?:building|room|floor|suite|desk|table|row|seat|gate|chapter|level|section|zone)\s+[\p{L}\p{N}]+)$/iu;
 const BUSINESS_FUNCTION_RE = /^(?:operations|ops|engineering|product|security|finance|accounting|marketing|sales|infrastructure|infra|support|customer\s+(?:support|success)|communications|comms|hr|people|people\s+ops|human\s+resources|logistics|design|legal|data|growth|research|analytics|billing|payroll|compliance|recruiting|partnerships|strategy|business\s+development|management)$/iu;
 const PREMISES_RE = /(?:^|\s)(?:hq|headquarters|office|campus|branch|site|building|tower|desk)$/iu;
@@ -256,7 +259,7 @@ const PERSONAL_TITLE_RE = /^(?:dr|mr|mrs|ms|mx|prof|professor|sir|aunt|uncle)\b/
 const ORG_LIKE_SLUG_RE = /^(?:compan(?:y|ies)|orgs?|organi[sz]ations?|projects?|products?|funds?|startups?|clients?|customers?|vendors?)\//;
 const JOB_TITLE_RE = /\b(?:chief|c[a-z]{1,2}o|[esa]?vp|president|director|head|manager|lead|leader|principal|partner|(?:co-?)?founder|chair(?:man|woman|person)?|engineer|architect|analyst|designer|officer|counsel|scientist|researcher|developer|editor|producer|professor|dean|secretary|treasurer|coordinator|specialist|consultant|associate|administrator|supervisor|controller|advis[eo]r|strategist|recruiter|executive|fellow|captain|commissioner|minister|ambassador|judge|trustee|coach|curator|nurse|teacher|attorney|accountant|superintendent|programmer|writer|technician|planner|operator|surgeon|physician)\b/iu;
 const NON_JOB_ROLE_RE = /\b(?:of\s+the\s+(?:year|month|week|quarter|season|decade|day)|under\s+\d+|for\s+the\s+(?:evening|night|day|weekend|event|meeting|show)|awards?|prize|medal|club|gym|choir|band|league|society|committee|association|pta|hoa|play|musical|crime)\b|\b(?:best|top|most)\s/iu;
-const NON_JOB_ADVERBIAL_RE = /^(?:(?:a|an|the)\s+)?(?:expected|intended|designed|planned|advertised|usual|normal|before|well|part|one|if|though|long|much|hard|fast)\b/iu;
+const NON_JOB_ADVERBIAL_RE = /^(?:(?:a|an|the)\s+)?(?:expected|intended|designed|planned|advertised|usual|normal|before|well|if|though|part(?=\s+of\b)|one(?=\s+of\b|\s*$)|(?:long|much|hard|fast)(?=\s+as\b|\s*$))(?![\p{L}\p{N}-])/iu;
 const TIME_TAIL_RE = new RegExp(
   String.raw`^[\s,]*(?:(?:in|on|since|from|by|around|until|as\s+of|starting|effective|early|late|earlier|mid|back|the|at\s+the\s+(?:start|end|beginning)\s+of)[\s-]+){0,3}(?:(?:\d{1,2}\s+)?${TIME_WORD_PAT}(?:\s+\d{1,2}(?:st|nd|rd|th)?)?(?:,?\s+\d{4})?|\d{4}(?:-\d{2}(?:-\d{2})?)?|q[1-4]|spring|summer|fall|autumn|winter|(?:last|this|next|\d+|a\s+few|two|three|several)\s+(?:day|week|month|year|quarter|spring|summer|fall|autumn|winter|${TIME_WORD_PAT})s?(?:\s+ago)?|yesterday|today|recently|again|now|already|officially|permanently|earlier)(?![\p{L}\p{N}-])`,
   'iu',
@@ -317,7 +320,10 @@ function employerCueStatesChange(clause: string, following: string, stint: reado
     if (!tail.trim() && COMPANIONS_RE.test(following)) return false;
     const rest = withoutTime(tail);
     if (ORG_SUFFIX_RE.test(name.split(/\s/).at(-1)!)) return !/^as\b/i.test(rest) || EMPLOYMENT_TAIL_RE.test(rest);
-    return EMPLOYMENT_TAIL_RE.test(rest) && (!SOFTWARE_NAME_RE.test(name) || /^as\b/i.test(rest));
+    if (!EMPLOYMENT_TAIL_RE.test(rest)) return false;
+    if (!SOFTWARE_NAME_RE.test(name) || SOFTWARE_EMPLOYER_RE.test(name)) return true;
+    const hired = HIRED_TAIL_RE.exec(rest);
+    return Boolean(hired) && (hired![1] === undefined || BUSINESS_FUNCTION_RE.test(hired![1]));
   }
   const works = /^(?:(?:is|was)\s+now\s+working|now\s+works?)\s+(?:at|for)\s+(.+)$/iu.exec(clause)
     ?? /^(?:started|took)\s[^.]*?\b(?:job|position|role)\s+with\s+(.+)$/iu.exec(clause);
