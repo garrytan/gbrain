@@ -296,6 +296,25 @@ for (const backend of testBackends()) {
       expect((await pageState(engine, FOLDER))[OLD[0]!]).toBe('live with the note');
     }), 180_000);
 
+    test('a file saved again while Git commits its removal stays, and that save is not committed', () => unmanaged(databaseUrl, async (engine, home) => {
+      const root = join(home, 'brain'), bin = join(home, 'bin'), file = join(root, `${OLD[0]}.md`);
+      await heldSynthesis(engine, { root });
+      const hash = (await release(engine, 'synthesis')).preview_hash!;
+      const saved = serializeMarkdown(dreamFrontmatter, NOTE, '', { type: 'note', title: 'Storage plan', tags: [] });
+      writeFileSync(join(home, 'saved'), saved);
+      mkdirSync(bin);
+      writeFileSync(join(bin, 'git'), `#!/bin/sh
+export PATH="\${PATH#*:}"
+case " $* " in *" commit "*) [ -e '${home}/done' ] || { touch '${home}/done'; cp '${home}/saved' '${file}'; };; esac
+exec git "$@"
+`, { mode: 0o755 });
+      const applied = await withEnv({ PATH: `${bin}:${process.env.PATH}` }, () => release(engine, 'synthesis', hash));
+      expect(existsSync(join(home, 'done'))).toBe(true);
+      expect(applied.outcome_items).toEqual(released({ retired: 4, file_holds: [expect.stringContaining(OLD[0]!)] }));
+      expect(readFileSync(file, 'utf8')).toBe(saved);
+      expect(execFileSync('git', ['-C', root, 'log', '-p', '--all', '--format=%s'], { encoding: 'utf8' })).not.toContain(NOTE);
+    }), 180_000);
+
     test('what an editor writes into a file it still has open is not lost', () => unmanaged(databaseUrl, async (engine, home) => {
       const root = join(home, 'brain');
       await heldSynthesis(engine, { root });
