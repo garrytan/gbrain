@@ -10,7 +10,8 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { runImport } from '../src/commands/import.ts';
 import { performSync } from '../src/commands/sync.ts';
@@ -28,6 +29,8 @@ import { getWorktreeBinding } from '../src/core/persistence/ownership.ts';
 import { runManagedSourceLifecycle } from '../src/core/persistence/source-lifecycle.ts';
 import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { connectTemplateBrain } from './helpers/brain-template.ts';
+import { persistencePostgresTemplate } from './helpers/persistence-postgres.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
 import { contact, createConnectorFixture, googleConfig, json, options, settleConnectorWrites, withGoogleAccount } from './helpers/connector-fixture.ts';
@@ -48,6 +51,14 @@ const NOTES: Record<string, string> = {
 };
 
 interface Vault extends ManagedBrain { dir: string; write(path: string, text: string): string; read(path: string): string; sync(): ReturnType<typeof performSync> }
+/** One migrated database per engine; each test starts from its own copy. */
+const templates = new Map<string, Awaited<ReturnType<typeof persistencePostgresTemplate>>>();
+beforeAll(async () => { for (const url of backends) if (url) templates.set(url, await persistencePostgresTemplate(url)); }, 120_000);
+afterAll(async () => { for (const template of templates.values()) await template.dispose(); });
+const pgliteCopy = async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gbrain-import-13398-')), engine = await connectTemplateBrain(join(dir, 'brain'));
+  return { engine, close: async () => { await engine.disconnect(); rmSync(dir, { recursive: true, force: true }); } };
+};
 /** A managed brain and a folder of notes registered as a source the way `gbrain sources add --path` does; `git` commits the folder first. */
 const vault = (url: string | undefined, files: Record<string, string>, run: (v: Vault) => Promise<void>, git = false) => managedBrain(async brain => {
   const dir = join(brain.root, '..', 'vault');
@@ -57,7 +68,7 @@ const vault = (url: string | undefined, files: Record<string, string>, run: (v: 
   if (git) { inGit(dir, 'init', '-q'); inGit(dir, 'add', '.'); inGit(dir, 'commit', '-qm', 'notes'); }
   expect(await runManagedSourceLifecycle(brain.engine, { operation: 'add', sourceId: S, path: dir })).toMatchObject({ state: 'committed' });
   await run({ ...brain, dir, write, read: path => readFileSync(join(dir, path), 'utf8'), sync: () => performSync(brain.engine, { sourceId: S, noPull: true, noEmbed: true }) });
-}, { databaseUrl: url });
+}, { open: url ? () => templates.get(url)!.clone() : pgliteCopy });
 const inGit = (dir: string, ...args: string[]) => execFileSync('git', ['-C', dir, '-c', 'user.name=Example', '-c', 'user.email=example@example.com', ...args], { encoding: 'utf8' });
 const importFile = async (engine: BrainEngine, path: string) => expect(await runImport(engine, [path, '--no-embed'], { sourceId: S })).toMatchObject({ errors: 0 });
 const page = (engine: BrainEngine, slug: string) => engine.getPage(slug, { sourceId: S });
