@@ -82,8 +82,18 @@ export async function computeConversationFormatCoverageCheck(
     }
     const candidates = sample.length - summaryOnly - oversized;
     // #7145: a sample is named as one, in the text and in details.
-    const sampleNote = capped ? ` (a sample of up to ${TYPE_SAMPLE} pages per conversation type)` : '';
-    const details = { sampled: sample.length, exact: !capped, ...(capped ? { bound: 'sample', limit: TYPE_SAMPLE } : {}) };
+    // A skipped oversized sidecar was never compared, so it also makes the result inexact.
+    const sampleNote = (capped ? ` (a sample of up to ${TYPE_SAMPLE} pages per conversation type)` : '')
+      + (oversized ? ` (${oversized} oversized transcripts skipped)` : '');
+    const details = { sampled: sample.length, exact: !capped && oversized === 0, ...(oversized ? { oversized } : {}), ...(capped ? { bound: 'sample', limit: TYPE_SAMPLE } : {}) };
+    if (oversized && candidates === 0) {
+      return {
+        name,
+        status: 'warn',
+        details: { ...details, ...boundUnknownDetails('oversized') },
+        message: `Conversation format coverage unknown: no transcript comparisons in ${sample.length} pages${sampleNote}.`,
+      };
+    }
     const unmatchedPct = candidates > 0 ? (unmatched / candidates) * 100 : 0;
     const breakdown = Object.entries(hitsByPattern)
       .sort(([, a], [, b]) => b - a)
