@@ -11,7 +11,6 @@ const OPEN_WRITES = "worktree_id=ANY($1::uuid[]) AND (state IN ('queued','deferr
 const TERMINAL = "state IN ('committed','conflict','failed','cancelled')";
 const HALF_FINISHED = "(recovery IS NOT NULL OR publication_started OR state='recovering')";
 const OPEN_EFFECTS = "e.worktree_id=ANY($1::uuid[]) AND (e.state IN ('queued','running') OR e.recovery IS NOT NULL)";
-const LISTED_PAGES = 50;
 
 /** Read through the row's json: a preview of a brain older than v360 has no such column and lists nobody. */
 export async function readRetiredHosts(engine: RawSql): Promise<string[]> {
@@ -38,7 +37,7 @@ export async function countOpenWrites(engine: RawSql, worktrees: string[]): Prom
 }
 
 export async function readOpenEffects(engine: RawSql, worktrees: string[]): Promise<Array<{ kind: string; source_id: string; count: number; pages: string[] }>> {
-  return engine.executeRaw(`SELECT e.kind, r.source_id, count(*)::int AS count, (array_agg(DISTINCT r.slug))[1:${LISTED_PAGES}] AS pages
+  return engine.executeRaw(`SELECT e.kind, r.source_id, count(*)::int AS count, (array_agg(DISTINCT r.slug))[1:50] AS pages
     FROM persistence_effects e JOIN persistence_requests r ON r.id=e.request_id WHERE ${OPEN_EFFECTS} GROUP BY e.kind, r.source_id ORDER BY r.source_id, e.kind`, [worktrees]);
 }
 
@@ -61,7 +60,7 @@ export async function settleOpenEffects(tx: RawSql, worktrees: string[], code: s
       UNION ALL SELECT 'brain', sum(bytes) FROM held HAVING count(*)>0) h WHERE c.key=h.key`, [worktrees]);
   const rows = await tx.executeRaw<{ request_id: string }>(`UPDATE persistence_effects e SET state=CASE WHEN state='committed' THEN state ELSE 'failed' END, error_code=$2,
       execution_token=NULL,claim_expires_at=NULL,claim_owner=NULL,recovery=NULL,recovery_bytes=0,updated_at=now(),
-      data=data||jsonb_build_object('settled',jsonb_build_object('reason',$2::text,'at',now(),'host_id',$3::text)) WHERE ${OPEN_EFFECTS} RETURNING request_id::text`, [worktrees, code, host]);
+      data=data||jsonb_build_object('settled',jsonb_build_object('reason',$2::text,'at',now(),'host_id',$3::text)) WHERE e.worktree_id=ANY($1::uuid[]) AND (e.state IN ('queued','running') OR e.recovery IS NOT NULL) RETURNING request_id::text`, [worktrees, code, host]);
   return rows.map(row => row.request_id);
 }
 
@@ -72,9 +71,16 @@ export async function retireOwners(tx: RawSql, worktrees: string[], owners: stri
     [owners, self]);
 }
 
-/** Unbinds the sources and checkouts of retired `worktrees`, on a shared brain whose other worktrees stay. */
+/**
+ * Unbinds the sources and checkouts of retired `worktrees`, on a shared brain whose other worktrees stay. A source keeps
+ * a path, so a write to it is refused (`unbound_source`) until a machine claims it, instead of landing in the database only.
+ */
 export async function releaseBindings(tx: RawSql, worktrees: string[]): Promise<{ sources: string[]; roots: Array<{ id: string; root: string }> }> {
-  const sources = await tx.executeRaw<{ source_id: string }>('DELETE FROM persistence_source_bindings WHERE worktree_id=ANY($1::uuid[]) RETURNING source_id', [worktrees]);
+  const sources = await tx.executeRaw<{ source_id: string; path: string | null }>(`DELETE FROM persistence_source_bindings b WHERE worktree_id=ANY($1::uuid[]) RETURNING source_id,
+    (SELECT h.local_path||CASE WHEN b.relative_path IN ('','.') THEN '' ELSE '/'||b.relative_path END FROM persistence_worktrees w JOIN persistence_host_bindings h
+      ON h.worktree_id=w.id AND h.host_id=w.owner_host_id WHERE w.id=b.worktree_id) AS path`, [worktrees]);
+  await tx.executeRaw("SELECT set_config('gbrain.topology_change','on',true)");
+  for (const row of sources) await tx.executeRaw('UPDATE sources SET local_path=$2 WHERE id=$1 AND local_path IS NULL', [row.source_id, row.path]);
   const roots = await tx.executeRaw<{ id: string; root: string }>('DELETE FROM persistence_host_bindings WHERE worktree_id=ANY($1::uuid[]) RETURNING worktree_id::text AS id, local_path AS root', [worktrees]);
   return { sources: sources.map(row => row.source_id).sort(), roots };
 }
@@ -88,4 +94,9 @@ export async function lockTopologyRows(tx: RawSql): Promise<void> {
 
 export async function readSourcePaths(engine: RawSql): Promise<string[]> {
   return (await engine.executeRaw<{ local_path: string }>('SELECT local_path FROM sources WHERE local_path IS NOT NULL')).map(row => row.local_path);
+}
+
+/** True for an unbound source whose owner a retirement released: the machine that claims it brings its own folder. */
+export async function sourceReleasedByRetirement(tx: RawSql, sourceId: string): Promise<boolean> {
+  return (await tx.executeRaw("SELECT 1 FROM persistence_topology_changes WHERE operation='writer_deactivate' AND outcome->'retire_lost_owner'='true'::jsonb AND outcome->'sources' ? $1 LIMIT 1", [sourceId])).length > 0;
 }

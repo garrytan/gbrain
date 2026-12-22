@@ -3427,14 +3427,18 @@ gbrain repair failed-writes --source <id>                 # replayed writes now 
 **Writes a retired machine left** (`owner_retired`, after
 [`--retire-lost-owner`](../architecture/topologies.md#retire-lost-owner)) are
 candidates too. A page save, timeline entry or `remember` replays under its
-original author. Two classes are only listed, each with a `write` field (in
-`--json`) that holds the author and the full content:
+original author. Three classes are only listed, each with a `write` field (in
+`--json`) that holds the author and, for the first two, the full content (a
+shared skill's files are base64):
 
 - `page_changed`: a page save whose page was updated or deleted after the save
   was made. Compare them and save again only what is missing.
 - `review`: every other operation (edits, tags, links, takes, deletes and
   `forget`), and any write the old machine had started publishing, with the
   `files` it touched. Nothing here is ever replayed for you.
+- `no_access`: the author can no longer write that page (a revoked or narrowed
+  writer or token). The text stays stored but is not shown; restore the access
+  and preview again.
 
 These receipts keep their content until the same write commits later, however
 old they are.

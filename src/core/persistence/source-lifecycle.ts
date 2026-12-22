@@ -12,6 +12,8 @@ import { EXPIRED_ARCHIVE_SQL, removedSourceScrubCtes } from '../source-delete.ts
 import { parseSourceConfig } from '../sources-load.ts';
 import { defaultCloneDir, isInsideManagedClonesDir } from '../url-clone.ts';
 import { redactSourceConfig } from '../source-config-redact.ts';
+import { canonicalizePathWithAncestors } from '../path-confine.ts';
+import { sourceReleasedByRetirement } from '../engine-sql/owner-retirement.ts';
 import { discoverGitRoot } from '../sync-git.ts';
 import { inGitCheckout, hasTrackedContent } from '../git-remote.ts';
 import { containsPath, getWorktreeBinding, humanManifestProgress, type WorktreeBinding, type WorktreeManifest, worktreeManifest } from './ownership.ts';
@@ -404,7 +406,7 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
       throw opError('writer_transfer_required','The source already has a different canonical binding. Use rebind or verified ownership transfer.',
         `Source '${input.sourceId}' is already bound to another directory or host; nothing was claimed. Inspect the binding with the command in fix. Moving it (gbrain sources set-path on this host, or a writer transfer between hosts) is a topology change for the user to decide.`,
         {fix:ownerStatusFix(input.sourceId)});
-    if(input.operation==='claim'&&!currentBinding&&source?.local_path&&realpathSync(source.local_path)!==root!.source)
+    if(input.operation==='claim'&&!currentBinding&&source?.local_path&&canonicalizePathWithAncestors(source.local_path)!==root!.source&&!await sourceReleasedByRetirement(tx,input.sourceId))
       throw opError('source_changed','The requested claim path differs from the configured source root.',
         `Claim '${input.sourceId}' at the local_path the command in fix reports, or move it to the new directory with gbrain sources set-path ${input.sourceId}; nothing was claimed.`,{fix:sourcesListFix()});
     const expired=input.expiredOnly?await tx.executeRaw(`SELECT id FROM sources WHERE id=$1 AND ${EXPIRED_ARCHIVE_SQL}`,[input.sourceId]):null;

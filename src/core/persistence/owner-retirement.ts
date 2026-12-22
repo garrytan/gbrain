@@ -25,6 +25,7 @@ import { managedFilesystemDatastorePath, refreshManagedFilesystemRoots } from '.
 import { currentVerifiedLocalWriter, existingHostIdFor, registerLocalWriter, replaceCopiedHostIdentity } from './identity.ts';
 import { completeWrite, lockCounters } from './journal.ts';
 import { readPersistenceBrain } from './managed-mode.ts';
+import { OWNER_RETIRED, ownerRetired } from './owner-retired-refusal.ts';
 import { recoveryFiles } from './model.ts';
 import { ownerActivity } from './owner-activity.ts';
 import { declarePersistenceProtocol } from './protocol.ts';
@@ -33,12 +34,10 @@ import { lockTopologyPrincipal, topologyPrincipal } from './topology-locks.ts';
 import { recordTopologyChange } from './topology-receipts.ts';
 import { localCliUnrestricted } from './unsourced-put-fork.ts';
 
-export const OWNER_RETIRED = 'owner_retired';
-const RETIRE_ARGV = ['gbrain', 'sources', 'writer', 'deactivate', '--retire-lost-owner'];
 const DOCS = 'docs/architecture/topologies.md#retire-lost-owner';
 /** What the command cannot do; printed by the preview, the prompt, the refusal and the result. */
 const COPY_LIMIT = 'GBrain cannot stop a computer it cannot reach. If the old computer runs gbrain again, it writes to its own separate copy: those changes never reach this brain, and if both computers push to one Git remote the old one can push first, so the two copies drift apart.';
-const SHARED_LIMIT = 'This database refuses the old computer from now on. GBrain cannot stop a computer it cannot reach: a program there can still change files in its own checkout, or push them to Git.';
+const SHARED_LIMIT = 'This database refuses every write from the old computer from now on, to any source, even if it only slept: it can read, and it writes again only after the current owner of a source transfers one to it (gbrain sources writer transfer prepare). GBrain cannot stop a computer it cannot reach: a program there can still change files in its own checkout, or push them to Git.';
 
 export interface LostOwner { host_id: string; worktree_ids: string[]; source_ids: string[]; last_active: string | null }
 export interface EndedEffects { kind: string; source_id: string; count: number; pages: string[]; next: string }
@@ -63,9 +62,7 @@ export async function assertHostNotRetired(engine: BrainEngine): Promise<void> {
   const host = hosts.length ? existingHostIdFor(engine) : null;
   if (!host || !hosts.includes(host)) return;
   if (await retiredHostReadmitted(engine, host)) return;
-  throw opError(OWNER_RETIRED, 'This machine no longer owns this brain: its ownership was retired when the brain moved to another machine.',
-    `Use the brain on the machine it moved to. If the user moved it back here on purpose and the other machine is stopped, ${RETIRE_ARGV.join(' ')} --dry-run previews taking it back.`,
-    { fix: readFix('Previews taking the brain back on this machine; changes nothing.', { argv: [...RETIRE_ARGV, '--dry-run', '--json'] }) });
+  throw ownerRetired(!hasCapability(engine, 'single_owner'));
 }
 
 /** The hosts whose ownership ends, or a refusal when no other host owns a worktree here. Read-only. */
@@ -79,10 +76,13 @@ export async function planOwnerRetirement(engine: BrainEngine, { copiedIdentity,
   const self = existingHostIdFor(engine);
   const rows = await readOwnedWorktrees(engine);
   const lost = rows.filter(row => (copiedIdentity || row.owner !== self) && (!ownerHost || row.owner === ownerHost));
-  if (!lost.length && !(self && (await readRetiredHosts(engine)).includes(self))) {
-    throw rows.length ? refuse('This machine has the same gbrain id as the owner, so there is no other owner to retire.',
+  const retired = await readRetiredHosts(engine);
+  if (shared && !lost.length && retired.length && !(ownerHost && !retired.includes(ownerHost)) && !retired.includes(self ?? '')) throw refuse('That machine is already retired.',
+    'Claim each source it owned for this machine: gbrain sources writer claim <source> --path <folder>. Then gbrain repair failed-writes lists the writes that waited for it.');
+  if (!lost.length && !(self && retired.includes(self))) {
+    throw rows.some(row => row.owner === self) && !ownerHost ? refuse('This machine has the same gbrain id as the owner, so there is no other owner to retire.',
       'If this machine is a copy of another one (its GBRAIN_HOME folder or the whole virtual machine), both carry one id: add --copied-identity to give this machine its own id and retire the old one. Otherwise this machine is the owner and needs no retirement.')
-      : refuse('No machine owns a worktree of this brain, so there is nothing to retire.', 'Write to the brain normally; the first write claims it for this machine.');
+      : refuse(ownerHost ? `No other machine with the id ${ownerHost} owns a worktree of this brain, so there is nothing to retire.` : 'No machine owns a worktree of this brain, so there is nothing to retire.', 'Read the owners with the command in fix; a source nobody owns is claimed by the first write (PGLite) or gbrain sources writer claim (Postgres).');
   }
   const activity = await ownerActivity(engine, lost.map(row => row.id));
   const owners = new Map<string, LostOwner>();
@@ -94,7 +94,7 @@ export async function planOwnerRetirement(engine: BrainEngine, { copiedIdentity,
     if (seen && (!owner.last_active || seen > owner.last_active)) owner.last_active = seen;
     owners.set(row.owner, owner);
   }
-  if (shared && owners.size > 1) throw refuse('Several other machines own checkouts of this brain, so name the one that is lost.',
+  if (shared && !ownerHost && owners.size + retired.length > 1) throw refuse('Several machines own or owned checkouts of this brain, so name the one that is lost.',
     `Ask the user which machine is gone, then add --owner-host with its id: ${[...owners.values()].map(owner => `${owner.host_id} (${owner.source_ids.join(', ')}; last active ${owner.last_active ?? 'at no recorded time'})`).join('; ')}.`);
   const live = shared ? lost.find(row => activity.get(row.id)?.live) : undefined;
   if (live) throw refuse(`The owner ${live.owner} is still running against this database, so it is not lost.`,
@@ -122,11 +122,11 @@ export async function confirmOwnerStopped(engine: BrainEngine, request: Retireme
   const limit = plan.shared ? SHARED_LIMIT : COPY_LIMIT;
   const token = plan.owners[0]?.host_id.slice(0, 8) ?? 'retire';
   const answer = currentVerifiedLocalWriter() ? 'non_interactive' : await promptTypedConfirmation({ ref: token, command,
-    summary: `${limit}\nThis ends the ownership of ${plan.owners.map(owner => `${owner.host_id} (${owner.source_ids.join(', ')}; last active ${owner.last_active ?? 'at no recorded time'})`).join(', ') || 'the machine this brain came back from'}. Confirm only if gbrain has stopped on that computer and nobody will run it there again.` });
+    summary: `${limit}\nThis ends the ownership of ${plan.owners.map(owner => `${owner.host_id} (${owner.source_ids.join(', ')}; last active ${owner.last_active ?? 'at no recorded time'})`).join(', ') || 'the machine this brain came back from'}. The person must type this: an agent that controls this terminal could answer the prompt, and GBrain cannot tell. Confirm only if gbrain has stopped on that computer and nobody will run it there again.` });
   if (answer === 'confirmed') return;
   throw opError('confirmation_required', answer === 'declined' ? `Not confirmed: what was typed is not ${token}. Nothing changed.` : 'Nothing changed. The owner of this brain must confirm, at a terminal, that the old computer has stopped writing.',
     `${limit} Give the user the command in fix to run in their own terminal; it asks them to type ${token}. No flag, pipe or --yes confirms it, and an agent must not answer for them.`,
-    { docs: DOCS, fix: { argv: command, consent: [], actor: 'user', why: "Ends the old computer's ownership of this brain.", user_message: `${limit} If gbrain has stopped on the old computer, run in your terminal: ${command.join(' ')}`, requires_exclusive: !plan.shared } });
+    { docs: DOCS, fix: { argv: command, consent: [], actor: 'user', why: "Ends the old computer's ownership of this brain.", user_message: `${limit} If gbrain has stopped on the old computer, run this command yourself, in your own terminal, and type ${token} when it asks.`, requires_exclusive: !plan.shared } });
 }
 
 /** The host id this run keeps: a copied identity is replaced by a fresh one first, so the old id can be retired. */
@@ -136,7 +136,7 @@ export function identityAfterRetirement(engine: BrainEngine, plan: RetirementPla
 
 const LIST_WRITES = 'gbrain repair failed-writes';
 const EFFECT_NEXT: Record<string, string> = {
-  git: 'commit these page files in the checkout if git status still shows them',
+  git: 'commit these page files in the checkout if git status still shows them; a page whose file this checkout lacks is still in the brain, and gbrain sources reconcile <source> --audit lists it',
   embedding: 'gbrain embed --stale',
   links: 'gbrain extract --stale',
   'facts-backstop': 'gbrain extract --stale',

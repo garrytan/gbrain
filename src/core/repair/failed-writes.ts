@@ -35,6 +35,7 @@
  * #12976: writes a retired owner left waiting (`owner_retired`) are candidates too. Any other write a caller made there
  * (an edit, tag, link, take, delete, forget) and one the old machine had half finished are listed as `review` with their
  * content and never replayed; a page save is held (`page_changed`) when its page changed or was deleted after it was made.
+ * A write whose author no longer has access to its page is `no_access`: never replayed, and its text is not shown.
  *
  * Explicit-only and preview-bound: the preview lists every candidate with its
  * class and saves the replay set, with each target page's revision, under its
@@ -114,7 +115,7 @@ interface FailedWrite {
   /** #6693: the refusal's recorded origin (`pending_import`, `sync_held`), when the receipt carries one. */
   origin?: string | null;
   /** #12976: a write a retired owner left; `page_changed` when its page was written or deleted after it was made. */
-  retired: boolean; half_finished: boolean; page_changed: boolean; files: unknown;
+  retired: boolean; half_finished: boolean; page_changed: boolean; files: unknown; source_incarnation: string; outcome: Record<string, unknown> | null;
 }
 type Disposition = 'replay' | 'review' | 'no_access' | 'page_changed' | 'already_written' | 'duplicate' | 'superseded' | 'unpinned_target' | 'file_database_drift';
 /** A replay bound to the page revision the preview saw (null: no live page). */
@@ -183,7 +184,7 @@ function producerCommand(producer: string, sourceId: string): string {
 async function failedWrites(engine: BrainEngine, sourceIds: string[], opts: { id?: string; facts?: boolean } = {}): Promise<FailedWrite[]> {
   const { id, facts } = opts;
   const rows = await engine.executeRaw<FailedWrite>(`SELECT r.id::text, r.request_id::text, r.sequence::text, r.operation, r.source_id, r.slug, r.digest, r.state, r.intent, r.authority,
-      to_char(r.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at, r.error_detail->>'origin' AS origin, r.error_code, r.page_id::text AS page_id,
+      to_char(r.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at, r.error_detail->>'origin' AS origin, r.error_code, r.page_id::text AS page_id, r.source_incarnation::text AS source_incarnation, r.outcome,
       ${RETIRED_REFUSAL} AS retired, ${HALF_FINISHED} AS half_finished, r.error_detail->'files' AS files,
       EXISTS (SELECT 1 FROM pages p WHERE p.source_id=r.source_id AND p.slug=r.slug AND GREATEST(p.updated_at,p.deleted_at)>r.created_at) AS page_changed,
       CASE WHEN r.operation = ANY($2::text[]) AND NOT (r.operation='put_page' AND r.intent ? 'kind') OR ${RETIRED_REFUSAL} AND NOT r.intent ? 'kind' THEN NULL
@@ -523,11 +524,13 @@ export const failedWritesRepair: RepairHandler = {
             listing.push({ item: label, class: 'producer_owned', detail: facts ? run : `${forget ? 'resubmit' : 're-run'}: ${run}` });
             continue;
           }
-          const verdict = verdicts.get(write.id)!;
+          const verdict = write.retired && !await authorHasAccess(engine, write)
+            ? { class: 'no_access' as const, detail: "its author no longer has access to this page, so it is not resubmitted and its text is not shown; restore the access (gbrain auth local-writer list, or the token's grant) and preview again" }
+            : verdicts.get(write.id)!;
           if (verdict.class === 'replay') replay.push({ ...write, revision: await pageRevision(engine, write.source_id, write.slug), selection: scope.source_ids });
           else residuals[verdict.class] = (residuals[verdict.class] ?? 0) + 1;
           listing.push({ item: label, class: verdict.class, ...(verdict.detail ? { detail: verdict.detail } : {}),
-            ...(write.retired && verdict.class !== 'replay' && verdict.class !== 'already_written' ? { write: { principal: write.authority.principal, ...(full ? { content: write.intent, ...(write.files ? { files: write.files } : {}) }
+            ...(write.retired && verdict.class !== 'replay' && verdict.class !== 'already_written' ? { write: { principal: write.authority.principal, ...(verdict.class === 'no_access' ? {} : full ? { content: write.intent, ...(write.files ? { files: write.files } : {}) }
               : { withheld: "this installation's CLI writer is limited to some sources, operations or pages; list it from one with the full grant" }) } } : {}) });
         }
         const sources = await engine.executeRaw<{ id: string; incarnation: string }>(
@@ -608,6 +611,14 @@ async function replayParams(ctx: OperationContext, write: ApprovedWrite, request
     if (write.revision) params.expected_revision = write.revision;
   }
   return { params };
+}
+
+/** Whether the write's stored authority would still be accepted; a replaced source is `replay`'s own refusal. */
+async function authorHasAccess(engine: BrainEngine, write: FailedWrite): Promise<boolean> {
+  try { await authorizeStoredRequest(engine, write as unknown as WriteRequest); return true; } catch (error) {
+    if (error instanceof OperationError) return error.code === 'source_changed';
+    throw error;
+  }
 }
 
 async function replay(ctx: OperationContext, failed: ApprovedWrite): Promise<RepairItemOutcome> {

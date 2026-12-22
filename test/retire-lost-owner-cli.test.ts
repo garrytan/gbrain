@@ -9,30 +9,14 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, 
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import type { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { movedBrainEngine } from './helpers/moved-brain.ts';
+import { atTerminal, confirmRetirement, machineCli as cli, machineOk as ok, movedBrainEngine, startMachineCli } from './helpers/moved-brain.ts';
 import { withEnv } from './helpers/with-env.ts';
 
-const CLI = join(import.meta.dir, '../src/cli.ts');
 const RETIRE = ['sources', 'writer', 'deactivate', '--retire-lost-owner'];
 const page = (body: string) => `---\ntitle: Example\ntype: note\n---\n\n${body}\n`;
 const homes: string[] = [];
 afterEach(() => { for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true }); });
 
-async function cli(home: string, args: string[], stdin?: string) {
-  const env: Record<string, string | undefined> = { ...process.env, GBRAIN_HOME: home, HOME: home, GBRAIN_BRAIN_ID: 'host', GBRAIN_NO_BANNER: '1', GBRAIN_BACKUP_CHECK: '0' };
-  for (const name of ['DATABASE_URL', 'GBRAIN_DATABASE_URL', 'GBRAIN_SOURCE', 'GBRAIN_ACCEPT_PENDING', 'GBRAIN_WRITE_WAIT_MS', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'VOYAGE_API_KEY', 'GEMINI_API_KEY']) delete env[name];
-  const child = Bun.spawn([process.execPath, CLI, ...args], { cwd: home, env, stdin: stdin === undefined ? 'ignore' : new Blob([stdin]), stdout: 'pipe', stderr: 'pipe' });
-  const watchdog = setTimeout(() => child.kill('SIGKILL'), 90_000);
-  try {
-    const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
-    return { stdout, stderr, code };
-  } finally { clearTimeout(watchdog); }
-}
-async function ok(home: string, args: string[], stdin?: string): Promise<any> {
-  const run = await cli(home, args, stdin);
-  expect({ args, code: run.code, stderr: run.code ? run.stderr + run.stdout : '' }).toEqual({ args, code: 0, stderr: '' });
-  try { return JSON.parse(run.stdout); } catch { return run.stdout; }
-}
 const database = (home: string) => join(home, 'db');
 async function db<T>(home: string, use: (engine: PGLiteEngine) => Promise<T>): Promise<T> {
   return withEnv({ GBRAIN_HOME: home, GBRAIN_BRAIN_ID: 'host' }, async () => {
@@ -65,8 +49,9 @@ function files(root: string, at = root): Record<string, string> {
   return Object.assign({}, ...readdirSync(at, { withFileTypes: true }).map(entry => entry.isDirectory() ? files(root, join(at, entry.name))
     : { [relative(root, join(at, entry.name))]: `${statSync(join(at, entry.name)).size}` }));
 }
-/** The printed command, with the owner's confirmation added when it retires a machine. */
-const applyArgs = (command: string) => [...command.split(' ').slice(1), ...(command.includes('--retire-lost-owner') ? ['--confirm-owner-stopped'] : [])];
+const applyArgs = (command: string) => command.split(' ').slice(1);
+/** The printed retirement command, confirmed at a terminal by typing the id the preview named. */
+const retire = (home: string, preview: any) => confirmRetirement(home, preview.apply_command, preview.retirement.owners[0].host_id);
 
 describe('#12976 --retire-lost-owner', () => {
   test('a moved brain is retired once, its waiting writes are resubmitted, and the old machine is refused', async () => {
@@ -83,15 +68,21 @@ describe('#12976 --retire-lost-owner', () => {
     const preview = await ok(b, [...RETIRE, '--dry-run', '--json']);
     expect(preview).toMatchObject({ dry_run: true, blockers: [], retirement: { owners: [{ host_id: hostId(a), source_ids: ['default'] }], writes: { waiting: 3, half_finished: 0 } } });
     expect(preview.retirement.owners[0].last_active).toBeTruthy();
-    expect(preview.retirement).toMatchObject({ limit: expect.stringContaining('cannot stop a computer it cannot reach'), confirmation: { flag: '--confirm-owner-stopped' } });
-    expect(preview.apply_command).not.toContain('--confirm-owner-stopped');
+    expect(preview.retirement.limit).toContain('cannot stop a computer it cannot reach');
 
-    const unconfirmed = await cli(b, [...preview.apply_command.split(' ').slice(1), '--json']);
-    expect(unconfirmed.code).toBe(3);
-    expect(JSON.parse(unconfirmed.stdout)).toMatchObject({ code: 'confirmation_required', fix: { next: 'ask_user', user_message: expect.stringContaining('cannot stop a computer') } });
-    expect((await cli(b, [...preview.apply_command.split(' ').slice(1), '--yes'])).code).not.toBe(0);
+    // Only a person at a terminal confirms: no terminal, a pipe that types the id, --yes, an agent's terminal and a wrong id all change nothing.
+    const token = hostId(a).slice(0, 8);
+    for (const stdin of [undefined, `${token}\n`]) {
+      const unconfirmed = await cli(b, [...applyArgs(preview.apply_command), '--json'], stdin);
+      expect(unconfirmed.code).toBe(3);
+      expect(JSON.parse(unconfirmed.stdout)).toMatchObject({ code: 'confirmation_required', fix: { next: 'tell_user_to_run', command: expect.stringContaining(preview.apply_command), user_message: expect.stringContaining('cannot stop a computer') } });
+    }
+    expect((await cli(b, [...applyArgs(preview.apply_command), '--yes'], `${token}\n`)).code).not.toBe(0);
+    expect((await atTerminal(b, preview.apply_command, token, { CLAUDECODE: '1' })).code).toBe(3);
+    const wrong = await atTerminal(b, preview.apply_command, 'yes');
+    expect(wrong).toMatchObject({ code: 3, screen: expect.stringContaining('cannot stop a computer it cannot reach') });
     expect((await db(b, engine => engine.executeRaw("SELECT 1 FROM persistence_brain WHERE retired_hosts<>'{}'")))).toEqual([]);
-    expect((await ok(b, applyArgs(preview.apply_command))).retirement.limit).toContain('cannot stop a computer it cannot reach');
+    expect(await retire(b, preview)).toContain('cannot stop a computer it cannot reach');
 
     // The old machine's identity on this database: refused in the gap before the new machine claims, and after it.
     const old = newHome();
@@ -143,7 +134,7 @@ describe('#12976 --retire-lost-owner', () => {
     });
     const preview = await ok(b, [...RETIRE, '--dry-run', '--json']);
     expect(await db(b, async engine => [await engine.executeRaw(column), await engine.getConfig('version')])).toEqual([[], '359']);
-    await ok(b, applyArgs(preview.apply_command));
+    await retire(b, preview);
     expect(await db(b, engine => engine.executeRaw('SELECT cardinality(retired_hosts)::int AS n FROM persistence_brain'))).toEqual([{ n: 1 }]);
   }, 180_000);
 
@@ -155,7 +146,7 @@ describe('#12976 --retire-lost-owner', () => {
     expect(same.stdout + same.stderr).toContain('--copied-identity');
     const preview = await ok(b, [...RETIRE, '--copied-identity', '--dry-run', '--json']);
     expect(hostId(b)).toBe(hostId(a));
-    await ok(b, applyArgs(preview.apply_command));
+    await retire(b, preview);
     expect(hostId(b)).not.toBe(hostId(a));
     await ok(b, ['sources', 'set-path', 'default', join(b, 'brain')]);
     await ok(b, ['put', 'notes/clone', '--json'], page('Clone.'));
@@ -170,16 +161,65 @@ describe('#12976 --retire-lost-owner', () => {
   test('a brain moved back is taken back by the same command', async () => {
     const a = await machineA();
     const b = moveTo(a);
-    await ok(b, applyArgs((await ok(b, [...RETIRE, '--dry-run', '--json'])).apply_command));
+    await retire(b, await ok(b, [...RETIRE, '--dry-run', '--json']));
     await ok(b, ['sources', 'set-path', 'default', join(b, 'brain')]);
     await ok(b, ['put', 'notes/on-b', '--json'], page('On B.'));
     const back = newHome();
     cpSync(b, back, { recursive: true }); pointAt(back);
     cpSync(join(a, '.gbrain', 'persistence', 'host.json'), join(back, '.gbrain', 'persistence', 'host.json'));
     expect((await cli(back, ['put', 'notes/back', '--json'], page('Back.'))).stderr).toContain('--retire-lost-owner');
-    await ok(back, applyArgs((await ok(back, [...RETIRE, '--dry-run', '--json'])).apply_command));
+    await retire(back, await ok(back, [...RETIRE, '--dry-run', '--json']));
     await ok(back, ['sources', 'set-path', 'default', join(back, 'brain')]);
     await ok(back, ['put', 'notes/back', '--json'], page('Back.'));
     expect(existsSync(join(back, 'brain', 'notes', 'back.md'))).toBe(true);
   }, 240_000);
+
+  test('a crash before the old markers are cleaned up, and one in the middle of the resubmission, both rerun safely', async () => {
+    const a = await machineA();
+    const b = moveTo(a);
+    const slugs = Array.from({ length: 5 }, (_, n) => `notes/r${n}`);
+    for (const slug of slugs) expect((await cli(b, ['put', slug, '--wait', '0', '--json'], page(`Body of ${slug}.`))).code).toBe(10);
+    const markers = readdirSync(join(b, 'brain')).filter(name => name.startsWith('.gbrain-owner')).map(name => join(b, 'brain', name));
+    expect(markers.length).toBeGreaterThan(0);
+    const bytes = markers.map(path => readFileSync(path));
+    await retire(b, await ok(b, [...RETIRE, '--dry-run', '--json']));
+    // The state a machine that died right after the database committed leaves: the old owner's markers still in the folder.
+    markers.forEach((path, n) => writeFileSync(path, bytes[n]));
+    await ok(b, ['sources', 'set-path', 'default', join(b, 'brain')]);
+
+    const listed = await ok(b, ['repair', 'failed-writes', '--json']);
+    const apply = applyArgs((listed.results?.[0] ?? listed).apply_command);
+    const crashed = startMachineCli(b, apply, undefined, { point: 'publication:after_commit', signal: 'SIGKILL', nth: 3 });
+    await crashed.done;
+    const landed = await db(b, engine => engine.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM pages WHERE slug LIKE 'notes/r%'"));
+    expect(landed[0].n).toBeGreaterThan(0);
+    expect(landed[0].n).toBeLessThan(5);
+    const again = await ok(b, ['repair', 'failed-writes', '--json']);
+    await ok(b, applyArgs((again.results?.[0] ?? again).apply_command));
+    for (const slug of slugs) expect(readFileSync(join(b, 'brain', `${slug}.md`), 'utf8')).toContain(`Body of ${slug}.`);
+    expect(await db(b, engine => engine.executeRaw("SELECT slug, count(*)::int AS n FROM persistence_requests WHERE state='committed' AND slug LIKE 'notes/r%' GROUP BY slug ORDER BY slug")))
+      .toEqual(slugs.map(slug => ({ slug, n: 1 })));
+    expect(((await ok(b, ['repair', 'failed-writes', '--json'])).results?.[0]?.listing ?? []).filter((entry: any) => entry.class === 'replay')).toEqual([]);
+  }, 300_000);
+
+  test('gbrain serve on the new machine saves pages after the retirement, and refuses to start for the old machine', async () => {
+    const a = await machineA();
+    const b = moveTo(a);
+    const doctor = await cli(b, ['doctor', '--only', 'owner_host_stale', '--json']);
+    expect(doctor.code).toBeLessThan(2);
+    await cli(b, ['put', 'notes/early', '--wait', '0', '--json'], page('Early.'));
+    expect((await cli(b, ['doctor', '--only', 'owner_host_stale', '--json'])).stdout).toContain('--retire-lost-owner --dry-run');
+    await retire(b, await ok(b, [...RETIRE, '--dry-run', '--json']));
+    await ok(b, ['sources', 'set-path', 'default', join(b, 'brain')]);
+    const calls = [{ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } } }, { jsonrpc: '2.0', method: 'notifications/initialized' },
+      { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'put_page', arguments: { slug: 'notes/served', content: page('Served.'), wait_ms: 20000 } } }].map(call => `${JSON.stringify(call)}\n`).join('');
+    const old = newHome();
+    cpSync(join(a, '.gbrain'), join(old, '.gbrain'), { recursive: true }); pointAt(old, b);
+    const refused = await cli(old, ['serve'], calls);
+    expect(refused.stdout + refused.stderr).toContain('owner_retired');
+    expect(existsSync(join(b, 'brain', 'notes', 'served.md'))).toBe(false);
+    const served = await cli(b, ['serve'], calls);
+    expect(served.stdout).toContain('"id":2');
+    expect(readFileSync(join(b, 'brain', 'notes', 'served.md'), 'utf8')).toContain('Served.');
+  }, 300_000);
 });

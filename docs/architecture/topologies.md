@@ -899,55 +899,75 @@ runbook above.
    `gbrain sync` ([unbound sources](../guides/write-refusals.md#unbound-sources-on-postgres)).
 
 <a id="retire-lost-owner"></a>
-#### A PGLite brain moved to another machine
+#### The owner machine is gone
 
-A brain copied to a new machine still names the old one as its owner, so writes
-on the new machine wait for a host that never returns, and a plain deactivation
-is blocked by them. `--retire-lost-owner` ends that ownership. It works on
-PGLite only, from an installation whose CLI writer has the full grant; on Postgres, where the owner may still be running against the same
-database, use writer transfer.
+A brain copied to a new machine still names the old one as its owner, and a
+shared Postgres brain keeps naming a machine that died. Writes then wait for a
+host that never returns. `gbrain sources writer deactivate --retire-lost-owner`
+ends that ownership. Run it from an installation whose CLI writer has the full
+grant.
 
-**Say to your agent:** *"This brain moved here from my old computer, which no
-longer runs gbrain. Show me what is still waiting for it, then take the brain
-over."*
+**Say to your agent:** *"The computer that owned this brain is gone and no longer
+runs gbrain. Show me what is still waiting for it, then take the brain over."*
 
-1. Stop gbrain on the old machine and `gbrain serve` on this one, and copy the
-   database directory as a backup.
+1. Make sure gbrain has stopped on the old machine. On PGLite also stop
+   `gbrain serve` on this one, and copy the database directory as a backup.
 2. Preview: `gbrain sources writer deactivate --retire-lost-owner --dry-run`.
    It changes nothing and names the old owner, when it was last active, how many
    writes wait (`writes.waiting`), how many it had started writing
    (`writes.half_finished`), and unfinished follow-up work (`effects`, each with
-   its next command).
-3. Apply: run the printed `apply_command` with `--confirm-owner-stopped` added,
-   once the brain's owner has answered the question in
-   `retirement.confirmation`. Without the flag the command changes nothing and
-   exits 3; `--yes` does not replace it. An agent asks the owner and never
-   answers for them.
+   its next command). On Postgres, `--owner-host <id>` names the lost machine
+   when several machines own or owned checkouts.
+3. The brain's owner runs the printed `apply_command` in a terminal and types the
+   first characters of the old machine's id. That confirms it has stopped
+   writing. No flag, pipe or `--yes` confirms it: without a terminal nothing
+   changes, the command exits 3 and prints what the owner has to run. An agent
+   passes that command on and never answers for them.
    A connector source with held items whose folder is not on this machine blocks,
    and the blocker says where to put it, so no held item is dropped.
-4. If the folder moved: `gbrain sources set-path <source> <folder>`.
+4. Take the sources over:
+   - *PGLite:* the brain is classic now, and the next write claims it for this
+     machine. If the folder moved, first run
+     `gbrain sources set-path <source> <folder>`.
+   - *Postgres:* the brain stays managed, and other machines keep their
+     checkouts. Run `gbrain sources writer claim <source> --path <folder>` with
+     this machine's own clone, for each source of the lost machine. Until then a
+     write to that source is refused with `unbound_source`. If this step was
+     interrupted, run it again. A page whose file only the lost machine had stays
+     in the brain, and sync holds it for your decision.
 5. `gbrain repair failed-writes` previews the writes that ended;
    `--apply --expect <hash>` resubmits the safe ones under their original author.
    The rest are listed with their full content
    ([classes](../reference/repair-runbook.md#failed-writes)).
 
-After step 3 the brain is classic, and the next write claims it for this
-machine. In this database the old machine's id is refused with
-[`owner_retired`](../guides/troubleshooting.md#owner-retired): it cannot open the
-brain, own a worktree or commit a write, whatever gbrain version it runs for the
-last two. Writer transfer from the current owner is the way back; or, if the
-brain is copied back, the same command run there.
+An owner that is still running against a Postgres brain is refused: move its
+sources with writer transfer. If the lost machine died in the middle of a
+transaction, the command waits until the server drops that connection.
 
-**What this cannot do.** GBrain cannot stop a computer it cannot reach. The old
-machine still holds its own separate copy of the database, and nothing written
-here changes that copy. If gbrain runs there again:
+The database refuses the old machine from then on with
+[`owner_retired`](../guides/troubleshooting.md#owner-retired), whatever gbrain
+version it runs: it cannot own a worktree, submit a write or commit one. A
+retired machine cannot open a moved PGLite brain at all. On Postgres it can
+still read.
 
-- it writes to its own copy, and those changes never reach this brain;
-- if both machines push to one Git remote, it can push first. This machine's
-  push is then refused, nothing is overwritten, and the two copies drift apart.
+**A machine that was only asleep** is refused like a lost one, for every source
+of that brain. A write it was in the middle of does not land, and its text is
+kept for step 5. To let it back in, the current owner runs
+`gbrain sources writer transfer prepare <source>`, and the old machine accepts
+it with `gbrain sources writer transfer accept`. A PGLite brain copied back to
+the old machine is taken back by the same command, run there.
 
-That is why the command asks the owner to confirm. Delete the old copy when you
-no longer need it.
+**What this cannot do.** GBrain cannot stop a computer it cannot reach.
+
+- *PGLite:* the old machine still holds its own separate copy of the database.
+  If gbrain runs there again, it writes to that copy, and those changes never
+  reach this brain. If both machines push to one Git remote, the old one can push
+  first. This machine's push is then refused, nothing is overwritten, and the two
+  copies drift apart. Delete the old copy when you no longer need it.
+- *Postgres:* a program on the old machine can still change files in its own
+  checkout, or push them to Git.
+- GBrain asks for typed confirmation at a terminal, but it cannot tell a person
+  from an agent that controls a real terminal.
 
 **Copied machine identity.** If the whole gbrain folder or a virtual machine was
 cloned, both machines have the same id and the command refuses, because retiring

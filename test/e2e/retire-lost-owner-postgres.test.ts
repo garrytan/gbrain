@@ -1,7 +1,7 @@
 /**
  * #12976 on both engines: the v360 fence refuses a retired host's claim and commit and readmits it through a prepared
- * transfer, `retired_hosts` survives a graduation copy, receipt cleanup keeps a retired owner's write, and Postgres
- * (where the owner may still be running against the same database) refuses `--retire-lost-owner`.
+ * transfer, `retired_hosts` survives a graduation copy, and receipt cleanup keeps a retired owner's write. Several real
+ * machines on one Postgres brain are in retire-lost-owner-machines-postgres.test.ts.
  */
 import { describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
@@ -69,9 +69,9 @@ for (const backend of testBackends()) {
       } finally { await source.close(); await target.close(); }
     }, 120_000);
 
-    if (backend === 'postgres') test('Postgres refuses --retire-lost-owner and names writer transfer', () => managedBrain(async ({ engine }) => {
+    if (backend === 'postgres') test('the machine that owns every checkout has nothing to retire', () => managedBrain(async ({ engine }) => {
       const before = await engine.executeRaw('SELECT id::text, state, owner_host_id::text FROM persistence_worktrees');
-      for (const params of [{ dry_run: true }, { confirm_owner_stopped: true }]) await expect(runPersistenceAdministration(engine, 'writer_deactivate' as never, { retire_lost_owner: true, ...params })).rejects.toThrow(/only on a PGLite brain|admin-intent/);
+      await expect(runPersistenceAdministration(engine, 'writer_deactivate' as never, { retire_lost_owner: true, dry_run: true })).rejects.toThrow('same gbrain id');
       expect(await engine.executeRaw('SELECT id::text, state, owner_host_id::text FROM persistence_worktrees')).toEqual(before);
     }, { databaseUrl }), 120_000);
   });

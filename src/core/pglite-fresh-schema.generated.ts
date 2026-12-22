@@ -901,7 +901,7 @@ AS \$function\$
       host uuid;
     BEGIN
       IF TG_TABLE_NAME='persistence_requests' THEN
-        host := NEW.consumer_host_id;
+        IF TG_OP='INSERT' THEN host := NEW.admitter_host_id; ELSE host := NEW.consumer_host_id; END IF;
       ELSE
         host := NEW.owner_host_id;
         IF TG_OP='UPDATE' AND OLD.state='draining' THEN RETURN NEW; END IF;
@@ -7751,6 +7751,8 @@ CREATE TRIGGER gbrain_effect_protocol BEFORE INSERT OR DELETE OR UPDATE ON publi
 CREATE TRIGGER gbrain_request_deferred BEFORE UPDATE OF state ON public.persistence_requests FOR EACH ROW WHEN (((old.state = 'deferred'::text) OR (new.state = 'deferred'::text))) EXECUTE FUNCTION gbrain_guard_deferred_request();
 
 CREATE TRIGGER gbrain_request_protocol BEFORE INSERT OR DELETE OR UPDATE ON public.persistence_requests FOR EACH ROW EXECUTE FUNCTION gbrain_guard_request_protocol();
+
+CREATE TRIGGER gbrain_request_retired_admitter BEFORE INSERT ON public.persistence_requests FOR EACH ROW WHEN ((new.admitter_host_id IS NOT NULL)) EXECUTE FUNCTION gbrain_guard_retired_owner();
 
 CREATE TRIGGER gbrain_request_retired_owner BEFORE UPDATE OF state ON public.persistence_requests FOR EACH ROW WHEN (((new.state = 'committed'::text) AND (old.state <> 'committed'::text) AND (new.consumer_host_id IS NOT NULL))) EXECUTE FUNCTION gbrain_guard_retired_owner();
 

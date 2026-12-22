@@ -14,6 +14,7 @@ import { runPersistenceAdministration } from '../src/core/persistence/administra
 import { deactivatePersistence } from '../src/core/persistence/deactivation.ts';
 import { localHostId, registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { compactWriteReceipts } from '../src/core/persistence/journal.ts';
+import { installFaultHook } from '../src/core/persistence/fault-points.ts';
 import { submitForgetMutation, submitRememberMutation } from '../src/core/persistence/memory-mutations.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
@@ -22,6 +23,7 @@ import { declarePersistenceProtocol } from '../src/core/persistence/protocol.ts'
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { carryLegacyFailCounts } from '../src/core/connectors/item-holds.ts';
 import { connectorCheckpointKey, connectorIdentity } from '../src/core/persistence/connector-identity.ts';
+import { submitSharedSkillMutation } from '../src/core/shared-skills/publication.ts';
 import { resolveRepairScope, type RepairResult } from '../src/core/repair/core.ts';
 import { repairRunner } from '../src/core/repair/registry.ts';
 import { movedBrainEngine } from './helpers/moved-brain.ts';
@@ -184,6 +186,58 @@ describe('#12976 the work a lost owner left', () => {
     });
   }, 120_000);
 
+  test('a write whose author lost access is never resubmitted and its text is not shown', async () => {
+    const root = temp('access');
+    await engine.executeRaw("UPDATE sources SET local_path=$1 WHERE id='default'", [root]);
+    await on(oldHome, () => claimWorktree(engine, 'default', root));
+    await on(newHome, async () => { await registerLocalWriter(engine, 'cli'); await queue('default', 'put_page', { slug: 'notes/kept', content: page('Kept', 'Kept text.') }); });
+    await on(temp('leaver'), async () => {
+      await registerLocalWriter(engine, 'cli');
+      await queue('default', 'put_page', { slug: 'notes/left', content: page('Left', 'Left text.') });
+      await queue('default', 'add_tag', { slug: 'notes/left', tag: 'left-tag' });
+    });
+    await on(newHome, async () => {
+      await retire();
+      const before = await repair('default');
+      expect(classes(before)).toEqual({ 'notes/kept put_page': 'replay', 'notes/left put_page': 'replay', 'notes/left add_tag': 'review' });
+      await engine.executeRaw(`UPDATE persistence_local_writers SET grant_ceiling=jsonb_set(grant_ceiling,'{slugPrefixes}','["elsewhere/"]')
+        WHERE id=(SELECT principal_id::uuid FROM persistence_requests WHERE slug='notes/left' LIMIT 1)`);
+      // A set previewed before the access ended writes only what is still allowed.
+      expect((await repair('default', before)).outcomes).toEqual({ replayed: 1, authority_revoked: 1 });
+      expect(await count("pages WHERE slug='notes/left'")).toBe(0);
+      const after = await repair('default');
+      expect(classes(after)).toMatchObject({ 'notes/left put_page': 'no_access', 'notes/left add_tag': 'no_access' });
+      expect(after.affected).toBe(0);
+      expect(JSON.stringify(after.listing)).not.toMatch(/Left text|left-tag/);
+    });
+  }, 120_000);
+
+  test('a queued shared-skill change ends with its files kept and is never republished', async () => {
+    const root = temp('skills');
+    await engine.executeRaw("UPDATE sources SET local_path=$1 WHERE id='default'", [root]);
+    await on(oldHome, async () => {
+      await claimWorktree(engine, 'default', root); await activateSharedSkillPersistence(engine, { confirmQuiesced: true });
+      // The old machine accepted the change and stopped before it published it.
+      let release = () => {};
+      installFaultHook(point => point === 'consumer:claiming' ? new Promise<void>((_, reject) => { release = () => reject(new Error('stopped')); }) : undefined);
+      const [{ incarnation }] = await engine.executeRaw<{ incarnation: string }>("SELECT incarnation::text AS incarnation FROM sources WHERE id='default'");
+      const sent = await submitSharedSkillMutation(ctxFor('default'), 'put_skill', { request_id: randomUUID(), expected_revision: null, source_id: 'default', source_incarnation: incarnation, pack_id: 'example', name: 'weekly-brief',
+        files: [{ path: 'skills/weekly-brief/SKILL.md', file_class: 'prose', content: '---\nname: weekly-brief\ndescription: Prepare a weekly brief\ntriggers: [weekly brief]\n---\n\nQueued skill text.\n' }] }).then(() => 'sent', error => error.code);
+      expect(sent).toBe('write_pending');
+      release(); await disposePersistenceConsumer(engine).finally(() => installFaultHook(undefined));
+    });
+    await on(newHome, async () => {
+      await registerLocalWriter(engine, 'cli');
+      expect((await retire()).retirement?.writes.waiting).toBe(1);
+      const listed = await repair('default');
+      expect(listed.affected).toBe(0);
+      expect(listed.listing).toMatchObject([{ class: 'review' }]);
+      const file = (listed.listing![0].write as any).content.proposals[0].files[0];
+      expect(Buffer.from(file.content, 'base64').toString()).toContain('Queued skill text.');
+      expect(existsSync(join(root, 'skills', 'weekly-brief'))).toBe(false);
+    });
+  }, 120_000);
+
   test('an archived source and shared-skill settings do not hold up a retirement', async () => {
     const root = temp('skills'), archived = temp('archived');
     await engine.executeRaw("UPDATE sources SET local_path=$1 WHERE id='default'", [root]);
@@ -262,7 +316,7 @@ describe('#12976 the fence', () => {
     });
   }, 120_000);
 
-  test('the command refuses without the confirmation, without a lost owner, and with stray flags', async () => {
+  test('the command refuses without a lost owner and with stray flags', async () => {
     const root = temp('own');
     await engine.executeRaw("UPDATE sources SET local_path=$1 WHERE id='default'", [root]);
     const admin = (params: Record<string, unknown>) => runPersistenceAdministration(engine, 'writer_deactivate' as never, params);
@@ -270,8 +324,7 @@ describe('#12976 the fence', () => {
       await expect(admin({ retire_lost_owner: true, dry_run: true })).rejects.toThrow('nothing to retire');
       await claimWorktree(engine, 'default', root);
       await expect(admin({ retire_lost_owner: true, dry_run: true })).rejects.toThrow('same gbrain id');
-      await expect(admin({ retire_lost_owner: true })).rejects.toMatchObject({ code: 'confirmation_required' });
-      await expect(admin({ confirm_owner_stopped: true })).rejects.toThrow('only with --retire-lost-owner');
+      await expect(admin({ owner_host: randomUUID() })).rejects.toThrow('only with --retire-lost-owner');
     });
   });
 
@@ -281,17 +334,18 @@ describe('#12976 the fence', () => {
     await on(oldHome, () => claimWorktree(engine, 'default', root));
     await on(newHome, async () => {
       await registerLocalWriter(engine, 'cli');
-      await queue('default', 'put_page', { slug: 'private/plan', content: page('Plan', 'Secret plan.') });
-      await engine.executeRaw(`UPDATE persistence_local_writers SET grant_ceiling=jsonb_set(grant_ceiling,'{slugPrefixes}','["notes/"]')`);
+      await on(temp('author'), async () => { await registerLocalWriter(engine, 'cli'); await queue('default', 'put_page', { slug: 'private/plan', content: page('Plan', 'Secret plan.') }); });
+      const own = (await registerLocalWriter(engine, 'cli')).id;
+      await engine.executeRaw(`UPDATE persistence_local_writers SET grant_ceiling=jsonb_set(grant_ceiling,'{slugPrefixes}','["notes/"]') WHERE id=$1::uuid`, [own]);
       await expect(retire({ dryRun: true })).rejects.toMatchObject({ code: 'permission_denied' });
-      await engine.executeRaw(`UPDATE persistence_local_writers SET grant_ceiling=jsonb_set(grant_ceiling,'{slugPrefixes}','null')`);
+      await engine.executeRaw(`UPDATE persistence_local_writers SET grant_ceiling=jsonb_set(grant_ceiling,'{slugPrefixes}','null') WHERE id=$1::uuid`, [own]);
       await retire();
       await engine.transaction(async tx => {
         await declarePersistenceProtocol(tx);
         await tx.executeRaw(`UPDATE persistence_requests SET error_detail=error_detail||'{"half_finished":true}' WHERE error_code='owner_retired'`);
       });
       expect(JSON.stringify((await repair('default')).listing)).toContain('Secret plan.');
-      await engine.executeRaw(`UPDATE persistence_local_writers SET grant_ceiling=jsonb_set(grant_ceiling,'{slugPrefixes}','["notes/"]')`);
+      await engine.executeRaw(`UPDATE persistence_local_writers SET grant_ceiling=jsonb_set(grant_ceiling,'{slugPrefixes}','["notes/"]') WHERE id=$1::uuid`, [own]);
       const limited = JSON.stringify((await repair('default')).listing);
       expect(limited).toContain('withheld');
       expect(limited).not.toContain('Secret plan.');
