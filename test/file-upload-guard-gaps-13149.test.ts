@@ -96,6 +96,7 @@ function startS3WithoutIfNoneMatch(opts: { missingHeadStatus: 404 | 403; preserv
   const multipartUploads = new Map<string, { meta: Record<string, string>; parts: Map<number, Buffer> }>();
   let uploadSeq = 0;
   let putAttemptCount = 0;
+  let getAttemptCount = 0;
   const xml = (body: string, status = 200) =>
     new Response(`<?xml version="1.0" encoding="UTF-8"?>${body}`, {
       status,
@@ -121,6 +122,7 @@ function startS3WithoutIfNoneMatch(opts: { missingHeadStatus: 404 | 403; preserv
         return existing ? new Response(null, { headers: objectHeaders(existing) }) : new Response(null, { status: 404 });
       }
       if (req.method === 'GET') {
+        getAttemptCount++;
         return existing
           ? new Response(new Uint8Array(existing.body), { headers: objectHeaders(existing) })
           : xml('<Error><Code>NoSuchKey</Code><Message>Not found</Message></Error>', 404);
@@ -163,7 +165,7 @@ function startS3WithoutIfNoneMatch(opts: { missingHeadStatus: 404 | 403; preserv
         const joined = Buffer.concat([...mp.parts.entries()].sort((a, b) => a[0] - b[0]).map(([, b]) => b));
         objects.set(key, { body: joined, meta: opts.preserveMultipartMetadata ? mp.meta : {} });
         multipartUploads.delete(uploadId);
-        return xml('<CompleteMultipartUploadResult><ETag>"multipart-done"</ETag></CompleteMultipartUploadResult>');
+        return xml(`<CompleteMultipartUploadResult><ETag>${md5Etag(joined)}</ETag></CompleteMultipartUploadResult>`);
       }
       if (req.method === 'PUT') {
         putAttemptCount++;
@@ -178,6 +180,7 @@ function startS3WithoutIfNoneMatch(opts: { missingHeadStatus: 404 | 403; preserv
   return {
     objects,
     getPutAttempts: () => putAttemptCount,
+    getGetAttempts: () => getAttemptCount,
     stop: () => server.stop(true),
     storageConfig: {
       backend: 's3' as const,
@@ -377,6 +380,28 @@ for (const backend of testBackends()) {
         await engine.setConfig('sources.default', '');
       }
 
+      // An archived (72h-recoverable) source keeps pages.deleted_at NULL; unpinned seed_default sync
+      // must ignore archived sources and refuse to overwrite their stored attachments.
+      const archSource = `arch-${tag}`;
+      const archSlug = `people/leah-example-${tag}`;
+      await engine.executeRaw(`INSERT INTO sources (id, name) VALUES ($1, $2) ON CONFLICT DO NOTHING`, [archSource, 'Archived Source']);
+      await makePage(archSlug, archSource);
+      const archV1 = writeTempInput(join(workDir, `leah-v1-${tag}`), 'cv.pdf', 'archived source original cv');
+      await operationsByName.file_upload!.handler(ctxFor(false, localStorageCfg(), archSource), { path: archV1, page_slug: archSlug });
+      await engine.executeRaw(`UPDATE sources SET archived = true, archived_at = now() WHERE id = $1`, [archSource]);
+      _resetCliExitVerdictForTests();
+      process.exitCode = 0;
+      const archSyncDir = join(workDir, `leah-sync-${tag}`);
+      writeTempInput(archSyncDir, `${archSlug}/cv.pdf`, 'clobber archived source');
+      const archRes = await runFilesCaptured(engine, ['sync', archSyncDir]);
+      expect(archRes.exitCode).toBe(1);
+      expect(archRes.stderr).toContain(`CONFLICT ${archSlug}/cv.pdf`);
+      expect(readFileSync(join(storageDir, `${archSlug}/cv.pdf`), 'utf8')).toBe('archived source original cv');
+      expect(await fileRow(`${archSlug}/cv.pdf`)).toMatchObject({
+        source_id: archSource,
+        content_hash: sha256('archived source original cv'),
+      });
+
       // When BOTH 'default' and 'notes' have a page at the same slug and 'notes' owns the key,
       // an unpinned sync targets 'default' and refuses to clobber 'notes'
       await makePage(notesSlug, 'default');
@@ -488,6 +513,7 @@ for (const backend of testBackends()) {
         const mpRes = await operationsByName.file_upload!.handler(ctxFor(false, s3.storageConfig), { path: videoPath, page_slug: slug });
         expect((mpRes as { status: string }).status).toBe('uploaded');
         expect(s3.objects.get(`${slug}/talk.mp4`)?.body.equals(videoBytes)).toBe(true);
+        expect(s3.getGetAttempts()).toBe(0);
 
         // Taken key with different bytes is refused without overwriting
         s3.objects.set(`${slug}/id.pdf`, { body: Buffer.from('not frank'), meta: {} });

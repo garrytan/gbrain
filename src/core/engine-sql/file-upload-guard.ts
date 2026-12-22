@@ -45,7 +45,7 @@ export type FileUploadOwnership =
 
 const ACTIVE_PAGE_ID_SQL = 'SELECT id FROM pages WHERE slug = $1 AND source_id = $2 AND deleted_at IS NULL';
 
-const UNIQUE_ACTIVE_PAGE_BY_SLUG_SQL = 'SELECT id, source_id FROM pages WHERE slug = $1 AND deleted_at IS NULL LIMIT 2';
+const UNIQUE_ACTIVE_PAGE_BY_SLUG_SQL = 'SELECT p.id, p.source_id FROM pages p JOIN sources s ON s.id = p.source_id AND s.archived IS NOT TRUE WHERE p.slug = $1 AND p.deleted_at IS NULL LIMIT 2';
 
 const FILE_UPLOAD_OWNER_SQL = `SELECT
   f.source_id,
