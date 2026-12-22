@@ -70,7 +70,7 @@ for (const backend of testBackends()) describe(`[${backend}] the person a promis
   afterAll(async () => { __setChatTransportForTests(null); resetGateway(); await close?.(); });
 
   /** One thread with one promise; where its loop, its fact and its typed edge point. */
-  async function promise(name: string, email: string, direction: 'owed_by_me' | 'owed_to_me' = 'owed_by_me', threadId = `thread-${++threads}`) {
+  async function promise(name: string, email: string, direction: 'owed_by_me' | 'owed_to_me' = 'owed_by_me', threadId = `thread-${++threads}`, reader = engine) {
     const slug = `emails/${threadId}`;
     await engine.putPage(slug, { type: 'email', title: threadId, compiled_truth: `${PROMISE}\n`,
       frontmatter: { thread_id: threadId, date: '2026-09-20T10:00:00Z' }, effective_date: new Date('2026-09-20T10:00:00Z') }, { sourceId: SRC });
@@ -79,7 +79,7 @@ for (const backend of testBackends()) describe(`[${backend}] the person a promis
       blocks: [], stopReason: 'end', usage: { input_tokens: 10, output_tokens: 10, cache_read_tokens: 0, cache_creation_tokens: 0 },
       model: 'anthropic:claude-sonnet-4-6', providerId: 'anthropic',
     }));
-    expect(await runLoopsExtract(engine, { slug, sourceId: SRC })).toMatchObject({ status: 'extracted', commitments: 1 });
+    expect(await runLoopsExtract(reader, { slug, sourceId: SRC })).toMatchObject({ status: 'extracted', commitments: 1 });
     const [row] = await engine.executeRaw<{ page: string | null; email: string | null; fact: string | null }>(
       `SELECT l.counterparty_slug AS page, l.counterparty_email AS email, f.entity_slug AS fact
          FROM open_loops l JOIN facts f ON f.id = l.fact_id WHERE l.source_id = $1 AND l.thread_id = $2`, [SRC, threadId]);
@@ -285,9 +285,28 @@ for (const backend of testBackends()) describe(`[${backend}] the person a promis
     expect(await promise('Alex Example', 'alex@elsewhere.example.invalid', 'owed_by_me', first.threadId)).toMatchObject({ page: null, email: 'alex@elsewhere.example.invalid', fact: null, edges: [] });
     expect(await promise('Alex Example', ALEX_GLOBEX, 'owed_by_me', first.threadId)).toMatchObject({ page: globex, fact: globex, edges: [globex] });
     await engine.executeRaw(`INSERT INTO open_loops (source_id, dedup_key, loop_type, counterparty_slug, summary, detector, thread_id, evidence)
-      VALUES ($1, 'second-promise-13293', 'commitment_owed_by_me', $2, 'A second promise', 'llm_extract', $3, '[]'::jsonb)`, [SRC, globex, first.threadId]);
+      VALUES ($1, $4, 'commitment_owed_by_me', $2, 'A second promise', 'llm_extract', $3, '[]'::jsonb)`, [SRC, globex, first.threadId, `${first.threadId}:second`]);
     expect((await promise('Alex Example', ALEX_ACME, 'owed_by_me', first.threadId)).edges.sort()).toEqual([acme, globex].sort());
-    await engine.executeRaw(`DELETE FROM open_loops WHERE dedup_key = 'second-promise-13293'`);
+    await engine.executeRaw(`DELETE FROM open_loops WHERE dedup_key = $1`, [`${first.threadId}:second`]);
+  }, 60_000);
+
+  test('a read that is overtaken before it writes its link leaves no link behind', async () => {
+    const threadId = `thread-${++threads}`;
+    let overtaken = false;
+    const slow = new Proxy(engine, { get(target, name) {
+      const member = Reflect.get(target, name, target);
+      if (typeof member !== 'function') return member;
+      if (name !== 'transaction' && name !== 'addLink') return member.bind(target);
+      return async (...args: unknown[]) => {
+        if (!overtaken && (await engine.executeRaw(`SELECT 1 FROM open_loops WHERE thread_id = $1`, [threadId])).length) {
+          overtaken = true;
+          expect(await promise('Alex Example', ALEX_GLOBEX, 'owed_by_me', threadId)).toMatchObject({ page: globex, edges: [globex] });
+        }
+        return member.apply(target, args);
+      };
+    } });
+    expect(await promise('Alex Example', ALEX_ACME, 'owed_by_me', threadId, slow)).toMatchObject({ page: globex, edges: [globex] });
+    expect(overtaken).toBe(true);
   }, 60_000);
 
   test('a later mail that gives only a name replaces the whole person', async () => {
@@ -327,9 +346,10 @@ for (const backend of testBackends()) describe(`[${backend}] the person a promis
   }, 60_000);
 
   test('an address the parser cannot take apart is kept and names nobody', async () => {
-    for (const email of ['"other person"@example.invalid', "'robin@acme.example.invalid"]) {
+    for (const email of ['"other person"@example.invalid', '"robin@acme.example.invalid"@example.invalid', "'robin@acme.example.invalid"]) {
       expect(await promise('Robin', email)).toMatchObject({ page: null, email, fact: null, edges: [] });
     }
+    for (const email of ['"Robin, Sales" <robin@acme.example.invalid>', '"robin@acme.example.invalid"']) expect(await promise('Robin', email)).toMatchObject({ page: robin, email: 'robin@acme.example.invalid' });
   }, 60_000);
 
   test('a name two people share is shared without its accents too', async () => {

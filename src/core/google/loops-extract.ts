@@ -473,34 +473,42 @@ async function projectCommitmentFact(
 
 const linkRel = (loopType: LoopType): PendingLoopLink['rel'] => loopType === 'commitment_owed_by_me' ? 'owes_to' : 'awaiting_reply_from';
 
+/** The edge a promise stands for, as one comparable key; null when it names no page. */
+const loopEdge = (row: ExistingThreadLoop): string | null => row.counterparty_slug && JSON.stringify([linkRel(row.loop_type), row.counterparty_source_id, row.counterparty_slug]);
+
 /** Takes this extractor's edge to a person a promise has left, unless another promise of the thread still names them. */
 async function dropLeftLoopLinks(tx: BrainEngine, sourceId: string, slug: string, before: readonly ExistingThreadLoop[], after: readonly ExistingThreadLoop[]): Promise<void> {
-  const person = (row: ExistingThreadLoop) => JSON.stringify([linkRel(row.loop_type), row.counterparty_source_id, row.counterparty_slug]);
-  const named = new Set(after.map(person));
+  const named = new Set(after.map(loopEdge));
   for (const row of before) {
-    if (!row.counterparty_slug || named.has(person(row))) continue;
+    if (!row.counterparty_slug || named.has(loopEdge(row))) continue;
     await tx.removeLink(slug, row.counterparty_slug, linkRel(row.loop_type), 'google-loops', { fromSourceId: sourceId, toSourceId: row.counterparty_source_id });
   }
 }
 
+/** Under the thread's row locks, and only while a promise still names the person: a newer read may have moved it since this one committed. */
 async function writePendingLoopLinks(
   engine: BrainEngine,
   sourceId: string,
   slug: string,
+  threadId: string,
   links: readonly PendingLoopLink[],
 ): Promise<void> {
   for (const link of links) {
     try {
-      await engine.addLink( // gbrain-allow-direct-insert: loops-extract writes its own provenance-tagged edges (link_source google-loops); auto-link reconciliation never manages these
-        slug,
-        link.counterparty.slug,
-        link.context,
-        link.rel,
-        'google-loops',
-        undefined,
-        undefined,
-        { fromSourceId: sourceId, toSourceId: link.counterparty.sourceId },
-      );
+      await engine.transaction(async (tx) => {
+        const named = (await loadThreadLlmLoops(tx, sourceId, threadId, true)).map(loopEdge);
+        if (!named.includes(JSON.stringify([link.rel, link.counterparty.sourceId, link.counterparty.slug]))) return;
+        await tx.addLink( // gbrain-allow-direct-insert: loops-extract writes its own provenance-tagged edges (link_source google-loops); auto-link reconciliation never manages these
+          slug,
+          link.counterparty.slug,
+          link.context,
+          link.rel,
+          'google-loops',
+          undefined,
+          undefined,
+          { fromSourceId: sourceId, toSourceId: link.counterparty.sourceId },
+        );
+      });
     } catch {
       /* edge is best-effort */
     }
@@ -853,7 +861,7 @@ export async function runLoopsExtract(
 
   // Projection 3 — typed edge thread-page → person-page (#5504).
   rethrowIfAborted(signal, 'loops_extract aborted');
-  await writePendingLoopLinks(engine, payload.sourceId, payload.slug, pendingLinks);
+  await writePendingLoopLinks(engine, payload.sourceId, payload.slug, threadId, pendingLinks);
 
   return {
     status: 'extracted',

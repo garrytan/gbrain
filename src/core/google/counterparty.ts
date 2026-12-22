@@ -90,7 +90,8 @@ export interface CounterpartyRef { name?: string | null; email?: string | null }
  */
 export function givenAddress(email: string | null | undefined): string | null {
   const text = (email ?? '').trim().toLowerCase();
-  const found = text.match(/[^\s<>()",;:]+@[^\s<>()",;:]+/g) ?? [];
+  // A quote or bracket next to the @ means a part we do not parse, which can itself look like someone else's address.
+  const found = /"\s*@|[()<>]@|@["()<>]/.test(text) ? [] : text.match(/[^\s<>()",;:]+@[^\s<>()",;:]+/g) ?? [];
   const addresses = [...new Set(found.map((address) => address.replace(/^'(.*)'$/, '$1')))];
   return addresses.join(', ') || (text.includes('@') ? text : null);
 }
