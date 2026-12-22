@@ -183,6 +183,32 @@ keeps one connection warm and lets the rest close
 (`test/postgres-driver-idle-lifo.test.ts`,
 `test/e2e/postgres-driver-idle-lifo-postgres.test.ts`).
 
+A busy pool shares its connections between statements and claims (`sql.begin`,
+`sql.reserve`), and routes around a slow statement (#12122, #12134). Stock
+postgres.js pipelines each new statement behind the busy connections in turn,
+while a claim waits for a connection with nothing in flight. Under steady reads
+over a real network no connection ever empties, so a transaction never starts,
+and a statement running for seconds keeps collecting its full share of new ones.
+With the patch:
+
+- Each waiting claim has one connection stop taking statements. The pool moves it
+  from `busy` to `full`, the queue for a connection at its pipeline limit, so it
+  answers what it has and reaches `onopen` like any other. It is the connection
+  with the fewest statements waiting, and never a stalled one. There is no flag
+  to clear when the claim is cancelled or the connection closes.
+- The last connection that takes statements is left alone, unless nothing else can
+  serve the claim. When it does free up while others are held, waiting statements
+  go before waiting claims: a held connection's owner may be waiting on one.
+- A new statement goes behind the connection with the fewest waiting, never behind
+  one whose current statement has run for 250 ms more than the pool's quickest
+  answer (its network round trip). With every connection stalled it waits in the
+  pool's queue for the first to finish. Statements already sent stay where they are.
+
+A pool with `max_pipeline: 0` never has a connection in `busy`, so none of this
+applies there and its queue keeps its order of arrival
+(`test/postgres-driver-pool-fairness.test.ts`,
+`test/e2e/postgres-driver-pool-fairness-postgres.test.ts`).
+
 ## Reproduce and update
 
 Run `bash vendor/update-postgres.sh --check` to download the pinned upstream
