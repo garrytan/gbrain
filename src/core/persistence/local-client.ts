@@ -17,8 +17,8 @@ import { isWriteRequestId } from './types.ts';
 import {
   isPersistenceIpcMutation, isPersistenceIpcOperation, isPersistenceIpcRegistration,
   persistenceSocketPathForConfig, requestPersistenceCapabilities, requestPersistenceOperation,
-  PersistenceIpcTransportError, type PersistenceIpcCapabilities, type PersistenceIpcRegistration,
-  requestPersistenceAdministration, ownerAdministers, readUsesProvider, PERSISTENCE_IPC_READ_EXTENSIONS, PERSISTENCE_META_KEY, PERSISTENCE_ROOM_MARKED_KEY, PERSISTENCE_ROOM_MAX_CHARS,
+  PersistenceIpcTransportError, type PersistenceIpcCapabilities, type PersistenceIpcRegistration, type PersistenceIpcRequest,
+  refusedUnadmitted, requestPersistenceAdministration, ownerAdministers, readUsesProvider, PERSISTENCE_IPC_READ_EXTENSIONS, PERSISTENCE_LISTENER_CAPACITY, PERSISTENCE_META_KEY, PERSISTENCE_ROOM_MARKED_KEY, PERSISTENCE_ROOM_MAX_CHARS,
 } from './ipc.ts';
 import type { PersistenceAdminOperation } from './admin-contract.ts';
 import type { BehaviorEnvDifference } from '../cli-socket/identity.ts';
@@ -222,18 +222,41 @@ function pgliteDatabasePath(config: GBrainConfig | null): string | null {
   return config?.engine === 'pglite' && typeof config.database_path === 'string' && !config.database_url && inspectPgliteDatabasePath(config.database_path) === null ? config.database_path.trim() : null;
 }
 
+interface LocalOperationOptions { brain?: string | null; source?: string | null; cwd?: string; timeoutMs?: number; writeWaitMs?: number; startupWaitMs?: number; room?: string;
+    /** Throw the named refusal when a serve's settings differ from this shell's, instead of falling through to an engine open that must fail. */
+    refuseEnvMismatch?: boolean;
+    /** The caller has just made up `params.request_id`: nothing was sent under it yet, so a refusal proves the write was never admitted. */
+    newRequestId?: boolean }
+
 export async function maybeDelegateLocalOperation(
   operation: string,
   params: Record<string, unknown>,
   hostConfig: GBrainConfig | null,
-  options: { brain?: string | null; source?: string | null; cwd?: string; timeoutMs?: number; writeWaitMs?: number; startupWaitMs?: number; room?: string;
-    /** Throw the named refusal when a serve's settings differ from this shell's, instead of falling through to an engine open that must fail. */
-    refuseEnvMismatch?: boolean } = {},
+  options: LocalOperationOptions = {},
 ): Promise<LocalDelegationResult> {
   if (!isPersistenceIpcOperation(operation)) return { handled: false };
-  if (isPersistenceIpcMutation(operation)) {
-    params.request_id = parseWriteRequestId(params.request_id) ?? randomUUID();
+  if (!isPersistenceIpcMutation(operation)) return delegateOperation(operation, params, hostConfig, options);
+  const neverSent = params.request_id === undefined || options.newRequestId === true;
+  const requestId = params.request_id = parseWriteRequestId(params.request_id) ?? randomUUID();
+  try { return await delegateOperation(operation, params, hostConfig, options); }
+  catch (error) {
+    if (!refusedUnadmitted(error)) throw error;
+    if (!neverSent) throw retryRefused(requestId);
+    error.requestId ??= requestId; // refused while asking what the owner supports, before the request was built
+    throw error;
   }
+}
+
+/** #12507: a full listener refuses an attempt without looking the write up, so a retry's refusal cannot say that nothing was saved: the attempt before it may have been. */
+function retryRefused(requestId: string): OperationError {
+  const error = opError('queue_capacity', `The persistence listener is at capacity, so this attempt was not taken. Whether an earlier attempt with request_id ${requestId} was saved is unknown.`,
+    `Run it again in a few seconds with the same arguments and the same request_id (${requestId}): it returns the saved result, or saves the write once. Never allocate a replacement ID.`,
+    { detail: PERSISTENCE_LISTENER_CAPACITY, retryable: true });
+  error.requestId = requestId;
+  return error;
+}
+
+async function delegateOperation(operation: PersistenceIpcRequest['operation'], params: Record<string, unknown>, hostConfig: GBrainConfig | null, options: LocalOperationOptions): Promise<LocalDelegationResult> {
   const cwd = options.cwd ?? process.cwd();
   const brainId = resolveBrainId(options.brain, cwd);
   let config: GBrainConfig | null;

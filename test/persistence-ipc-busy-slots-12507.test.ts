@@ -5,15 +5,18 @@
  */
 import { afterEach, expect, spyOn, test } from 'bun:test';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import net, { type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { maybeDelegateLocalOperation } from '../src/core/persistence/local-client.ts';
+import { acquireLock, releaseLock } from '../src/core/pglite-lock.ts';
 import {
   PERSISTENCE_IPC_MAX_CONNECTIONS, PERSISTENCE_LISTENER_CAPACITY, PersistenceIpcTransportError, requestPersistenceCapabilities, requestPersistenceOperation,
-  requestPersistenceProjectionStatus, startPersistenceIpcServer, type PersistenceIpcBinding, type PersistenceIpcRequest,
+  persistenceSocketPathForConfig, requestPersistenceProjectionStatus, startPersistenceIpcServer, type PersistenceIpcBinding, type PersistenceIpcRequest,
 } from '../src/core/persistence/ipc.ts';
 import { OperationError, provesNotAdmitted } from '../src/core/ops/contract.ts';
+import { withEnv } from './helpers/with-env.ts';
 import { pendingReceiptOf, replayWhilePending } from '../src/core/persistence/write-wait.ts';
 
 const BRAIN = '10000000-0000-4000-8000-000000000001';
@@ -245,3 +248,60 @@ test('a caller past the unread-frame slots reads the refusal even though its own
   for (const socket of slow) socket.destroy();
   expect(JSON.parse(answer)).toMatchObject({ ok: false, error: { error: 'queue_capacity', not_admitted: true } });
 }, 15_000);
+
+/** What `gbrain put` does beside a serve: the real client route, with this process holding the datastore lock as a serve. */
+test('a refused retry never says the write was not admitted: its first attempt may be saved, and the same request_id then returns that one save', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gbrain-ipc-retry-'));
+  dirs.push(dir);
+  const config = { engine: 'pglite' as const, database_path: join(dir, 'db') };
+  const folder = join(dir, '.gbrain', 'persistence');
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, `${BRAIN}.cli.json`), JSON.stringify({ id: '30000000-0000-4000-8000-000000000001', credential: 'a'.repeat(64), lane: 'cli' }), { mode: 0o600 });
+  const lock = await acquireLock(config.database_path, { timeoutMs: 1000 });
+  writeFileSync(lock.lockPath!, JSON.stringify({ ...JSON.parse(readFileSync(lock.lockPath!, 'utf8')), subcommand: 'serve' }));
+  try {
+    await withEnv({ GBRAIN_HOME: dir, GBRAIN_BRAIN_ID: 'host' }, async () => {
+      const saved = new Map<string, number>();
+      const release: Array<() => void> = [];
+      let loseReply = true;
+      const path = persistenceSocketPathForConfig(config)!;
+      bindings.push((await startPersistenceIpcServer(path, {
+        brainId: BRAIN,
+        dispatch: async request => {
+          if (request.operation === 'list_pages') { await new Promise<void>(resolve => release.push(resolve)); return []; }
+          const id = request.params.request_id as string;
+          if (!saved.has(id)) saved.set(id, 1);
+          if (loseReply) { loseReply = false; await new Promise<void>(resolve => release.push(resolve)); }
+          return { id };
+        },
+      }))!);
+      const put = (params: Record<string, unknown>, newRequestId?: boolean) => maybeDelegateLocalOperation('put_page', params, config, { brain: 'host', cwd: dir, timeoutMs: 600, writeWaitMs: 0, newRequestId })
+        .then(r => (r as { result: unknown }).result, e => e);
+      const first: Record<string, unknown> = { slug: 'example', content: 'Example' };
+      expect(await put(first)).toMatchObject({ sent: true });
+      release.splice(0).forEach(done => done());
+      await Bun.sleep(50);
+
+      const holders = Array.from({ length: PERSISTENCE_IPC_MAX_CONNECTIONS }, () => requestPersistenceOperation(path, write(1, { operation: 'list_pages', params: {} })));
+      while (release.length < PERSISTENCE_IPC_MAX_CONNECTIONS) await Bun.sleep(5);
+      // Retried in this process, and by a new command that was given the id.
+      for (const params of [{ ...first }, { ...first, request_id: String(first.request_id).toUpperCase() }, { ...first, request_id: 'given-by-the-user' }]) {
+        const refused = await put(params);
+        expect(refused).toMatchObject({ code: 'queue_capacity', detail: PERSISTENCE_LISTENER_CAPACITY, retryable: true, requestId: params.request_id });
+        expect(provesNotAdmitted(refused)).toBe(false);
+        expect(`${refused.message} ${refused.suggestion}`).toContain('unknown');
+        expect(`${refused.message} ${refused.suggestion}`).not.toContain('wrote nothing');
+      }
+      // A write never sent before is still known not to be saved.
+      for (const refused of [await put({ slug: 'other', content: 'Other' }), await put({ slug: 'other', content: 'Other', request_id: uuid(99) }, true)]) {
+        expect(provesNotAdmitted(refused)).toBe(true);
+        expect(refused.requestId).toBeString();
+      }
+
+      release.splice(0).forEach(done => done());
+      await Promise.all(holders);
+      expect(await put({ ...first })).toEqual({ id: first.request_id });
+      expect([...saved]).toEqual([[first.request_id as string, 1]]);
+    });
+  } finally { await releaseLock(lock); }
+});

@@ -1364,7 +1364,7 @@ export async function runForget(engine: BrainEngine | (() => Promise<BrainEngine
     const cli = getCliOptions();
     const source = sourceValue ?? null;
     const delegated = await maybeDelegateLocalOperation('forget', params, cfg, {
-      brain: cli.brain, source, timeoutMs: cli.timeoutMs ?? undefined,
+      brain: cli.brain, source, timeoutMs: cli.timeoutMs ?? undefined, newRequestId: requestIndex < 0,
     });
     let result: {
       id: string;
