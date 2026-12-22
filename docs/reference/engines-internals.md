@@ -2116,6 +2116,9 @@ steps (`stop --delete`, `seed`, `start --plan`, `start --yes --expect`), and it 
 (`rust-next/stage1-integrated/`). It is a hand edit, and nothing else about GBrain changes: PostgreSQL and PGLite stay the engines, and every
 other command refuses a `rust-next` brain with `engine_capability_missing`.
 
+> **Before you turn it on.** Other people who can search this brain may be able to work out how common a word is in pages they can't read, by
+> timing their searches. Don't use this preview for a shared brain that holds confidential information.
+
 ```json
 {
   "engine": "rust-next",

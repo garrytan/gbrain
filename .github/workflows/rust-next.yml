@@ -11,12 +11,18 @@ on:
     paths:
       - 'rust-next/stage1-integrated/**'
       - 'rust-next/Cargo.toml'
+      - 'src/cli/rust-next/**'
+      - 'src/core/rust-next/**'
+      - 'test/rust-next-query*.test.ts'
       - '.github/workflows/rust-next.yml'
   push:
     branches: [master]
     paths:
       - 'rust-next/stage1-integrated/**'
       - 'rust-next/Cargo.toml'
+      - 'src/cli/rust-next/**'
+      - 'src/core/rust-next/**'
+      - 'test/rust-next-query*.test.ts'
       - '.github/workflows/rust-next.yml'
   workflow_dispatch:
 
@@ -100,6 +106,20 @@ jobs:
       - name: Run full release test suite (including Linux strace fsync durability proof)
         working-directory: rust-next/stage1-integrated
         run: cargo test --workspace --release --locked
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
+      - name: Install dependencies (bounded, retried once)
+        timeout-minutes: 8
+        run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
+      - name: Ask the real engine through gbrain query
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --manifest-path rust-next/stage1-integrated/Cargo.toml -p gbrain-query --bin gbrain-engine
+          export GBRAIN_TEST_RUST_NEXT_BIN="$GITHUB_WORKSPACE/rust-next/stage1-integrated/target/release/gbrain-engine"
+          bun test --timeout=600000 test/rust-next-query-engine.test.ts 2>&1 | tee "$RUNNER_TEMP/query-engine.txt"
+          grep -qE '^ *[1-9][0-9]* pass$' "$RUNNER_TEMP/query-engine.txt"
 
   macos-26-arm64-fullfsync:
     name: macOS 26 arm64 build & F_FULLFSYNC file+dir runtime proof

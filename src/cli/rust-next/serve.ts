@@ -95,7 +95,7 @@ async function serveHttp(config: GBrainConfig, port: number): Promise<void> {
 const VALUED = ['--surface', '--advertise', '--access', '--stdio-member', '--port'];
 const BARE = ['--http', '--fail-fast'];
 
-export async function runRustNextServe(config: GBrainConfig, args: string[]): Promise<void> {
+export async function runRustNextServe(config: GBrainConfig, args: string[]): Promise<null> {
   redirectStdoutLoggingToStderr();
   const values = new Map<string, string>();
   for (let i = 0; i < args.length; i++) {
@@ -138,4 +138,5 @@ export async function runRustNextServe(config: GBrainConfig, args: string[]): Pr
   });
   mcp.onclose = () => triggers.drainThenShutdown('transport-close');
   await mcp.connect(mcpStdioTransport());
+  return null;
 }
