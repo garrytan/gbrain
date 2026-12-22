@@ -788,6 +788,7 @@ async function runCorpusIngestPass(
     const picked = await windows.selectCorpusCandidates(base, txtFiles, entrySet, batchLimit - candidates.length, overBudget,
       (full) => windows.corpusFileParked(full, fingerprint, parkedAt));
     skip('already_ingested', picked.alreadyIngested);
+    skip('corpus_mark_not_ours', picked.foreignMarks);
     const label = (name: string) => location === 'spool' ? join(CORPUS_SPOOL_SUBDIR, name) : name;
     for (const name of picked.candidates) candidates.push({ base, name, location, label: label(name) });
     for (const name of picked.deferred) deferred.push({ base, name, location, label: label(name) });

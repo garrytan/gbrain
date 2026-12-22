@@ -35,13 +35,12 @@
  * argument and lazy-imports the resolver.
  */
 
-import { mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, type Dirent } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, type Dirent } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { pruneDir } from '../sync.ts';
 import {
   CORPUS_UNRESOLVED_STAMP,
-  SESSION_SIDECAR_SUFFIXES,
   SESSION_SOURCE_LOCK_SUFFIX,
   SESSION_SOURCE_SUFFIX,
   corpusFileSessionId,
@@ -49,8 +48,6 @@ import {
   corpusSpoolDir,
   ensureCorpusSpoolDir,
   isCorpusSourceStamp,
-  parseSegmentFileName,
-  parseSessionCorpusFileName,
   parseWbFileName,
   sessionSourceFileName,
 } from './corpus-segments.ts';
@@ -127,7 +124,7 @@ function updateSessionSource(
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'EEXIST') return readSessionSource(spoolDir, sessionId);
       try {
-        if (Date.now() - statSync(lock).mtimeMs > LOCK_STALE_MS) rmSync(lock, { force: true });
+        if (Date.now() - statSync(lock).mtimeMs > LOCK_STALE_MS && isOwnMark(lock)) rmSync(lock, { force: true });
         else sleepSync(LOCK_RETRY_MS);
       } catch { /* lock vanished: retry */ }
     }
@@ -137,6 +134,7 @@ function updateSessionSource(
     const cur = readSessionSource(spoolDir, sessionId);
     const proposed = next(cur);
     if (!proposed) return cur;
+    if (!cur && !isOwnMark(path)) return null; // the user's own file has this name
     const tmp = `${path}.tmp-${process.pid}`;
     writeFileSync(tmp, JSON.stringify(proposed) + '\n', { mode: 0o600 });
     renameSync(tmp, path);
@@ -315,36 +313,32 @@ export async function resolveCorpusFileSource(
 }
 
 /**
- * Which files under `corpusDir` the capture wrote, for the cleanup that deletes old ones (#13401). Undefined for gbrain's
- * own default folder under `gbrainHome`, where only captures live. A folder the user chose also holds their files, so
- * there a file counts only by what no one else writes: the content hash in a segment's or writeback turn's name, or, in
- * the spool, the record its capture left for the session. A bare `<session>.txt` from before the spool does not count.
+ * Whether `corpusDir` is gbrain's own default folder under `gbrainHome`, the only one a cleanup may delete old files from
+ * (#13401). A folder the user chose, or one that a link leads to, holds their files too, and neither a name nor a
+ * session record proves who wrote a file, so nothing there is deleted by age.
  */
-export function capturedCorpusFiles(corpusDir: string, gbrainHome: string): ((dir: string, name: string) => boolean) | undefined {
-  try {
-    if (realpathSync(corpusDir) === join(realpathSync(gbrainHome), 'transcripts', 'corpus')) return undefined;
-  } catch { /* not provably gbrain's own folder */ }
+export function isOwnCorpusFolder(corpusDir: string, gbrainHome: string): boolean {
+  const own = join('transcripts', 'corpus');
   const spool = corpusSpoolDir(corpusDir);
-  const recorded = new Map<string, boolean>();
-  const captured = (sessionId: string): boolean => {
-    if (!recorded.has(sessionId)) {
-      const record = readSessionSource(spool, sessionId);
-      // An operator mapping also leaves a record, for any file name: it knows no harness.
-      recorded.set(sessionId, record !== null && record.harness !== 'unknown' && sessionSourceFileName(record.session_id) === sessionSourceFileName(sessionId));
-    }
-    return recorded.get(sessionId)!;
-  };
-  return (dir, fileName) => {
-    const name = fileName.replace(/\.tmp-\d+$/, '');
-    const text = /^.+?\.txt(?=$|\.[a-z])/.exec(name)?.[0];
-    if (text) {
-      if (parseSegmentFileName(text) || parseWbFileName(text)) return true;
-      const session = parseSessionCorpusFileName(text);
-      return dir === spool && session !== null && captured(session.sessionId);
-    }
-    const suffix = SESSION_SIDECAR_SUFFIXES.find(ending => name.endsWith(ending));
-    return dir === spool && suffix !== undefined && captured(name.slice(0, -suffix.length));
-  };
+  return isOwnFolder(corpusDir, gbrainHome, own) && (!existsSync(spool) || isOwnFolder(spool, gbrainHome, corpusSpoolDir(own)));
+}
+
+/** Whether `dir` really is `<gbrainHome>/<path>`, with no link below the home. False when it can't be read. */
+export function isOwnFolder(dir: string, gbrainHome: string, path: string): boolean {
+  try { return realpathSync(dir) === join(realpathSync(gbrainHome), path); } catch { return false; }
+}
+
+/** Whether nothing or only a mark gbrain writes (one JSON object, a lock's process id, or an empty file) is at `path`. */
+export function isOwnMark(path: string): boolean {
+  try {
+    if (!lstatSync(path).isFile()) return false;
+    const text = readFileSync(path, 'utf8').trim();
+    if (/^\d*$/.test(text)) return true;
+    const value: unknown = JSON.parse(text);
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'ENOENT';
+  }
 }
 
 export interface CorpusSourceHolds {
