@@ -278,11 +278,11 @@ export function readCanonicalAsImported(bytes: string, sourcePath: string): { co
  * `sourcePath` (the importer's path for the file, or a resolver for it) lets a
  * frontmatter-less file match the row an inferring import stored (#6605); the
  * raw reading still matches a row imported without inference (`gbrain reindex`
- * on an unmanaged brain passes `inferFrontmatter: false`).
+ * on an unmanaged brain passes `inferFrontmatter: false`). `flushStart`: align-stored.ts `keepStoredFlushStart`.
  */
 export async function fileMatchesSnapshot(engine: BrainEngine, slug: string, bytes: string, snapshot: PageSnapshot,
-  sourcePath: string | (() => Promise<string>), activePack?: ParseOpts['activePack'], strippedRows?: readonly StrippedFenceRow[]): Promise<boolean> {
-  return (await fileSnapshotDifference(engine, slug, bytes, snapshot, sourcePath, activePack, strippedRows)).length === 0;
+  sourcePath: string | (() => Promise<string>), activePack?: ParseOpts['activePack'], strippedRows?: readonly StrippedFenceRow[], flushStart = true): Promise<boolean> {
+  return (await fileSnapshotDifference(engine, slug, bytes, snapshot, sourcePath, activePack, strippedRows, flushStart)).length === 0;
 }
 /**
  * GST-2603: what file bytes differ from the snapshot's page in, compared as fileMatchesSnapshot compares them (the stamps
@@ -290,7 +290,7 @@ export async function fileMatchesSnapshot(engine: BrainEngine, slug: string, byt
  * title, type, tags, body and timeline. Empty when the file holds the page; otherwise the reading closer to the page.
  */
 export async function fileSnapshotDifference(engine: BrainEngine, slug: string, bytes: string, snapshot: PageSnapshot,
-  sourcePath: string | (() => Promise<string>), activePack?: ParseOpts['activePack'], strippedRows?: readonly StrippedFenceRow[]): Promise<string[]> {
+  sourcePath: string | (() => Promise<string>), activePack?: ParseOpts['activePack'], strippedRows?: readonly StrippedFenceRow[], flushStart = true): Promise<string[]> {
   snapshot = (await materializedSnapshot(engine, snapshot))!;
   const stored = { ...snapshot.page, frontmatter: withoutSafetyAssessments(snapshot.page.frontmatter ?? {}) };
   const expected = storedReadings(stored).map(page => canonical(page, snapshot.tags));
@@ -300,7 +300,7 @@ export async function fileSnapshotDifference(engine: BrainEngine, slug: string, 
     // Withdrawal overlays intentionally precede physical mirroring.
     const actual = canonical({ ...parsed, frontmatter: withoutSafetyAssessments(parsed.frontmatter), type, ...await overlayCanonicalBodies(engine.executeRaw.bind(engine),
       stripMirroredRows(parsed.compiled_truth, strippedRows), stripMirroredRows(parsed.timeline ?? '', strippedRows), snapshot.withdrawals, { sourceId: snapshot.page.source_id, marker: snapshot.globalPurges, withdrawalMarker: snapshot.globalWithdrawals }) }, parsed.tags);
-    return expected.map(page => canonicalDifference(keepStoredFlushStart({ ...actual }, page), page)).reduce((closer, keys) => keys.length < closer.length ? keys : closer);
+    return expected.map(page => canonicalDifference(flushStart ? keepStoredFlushStart({ ...actual }, page) : actual, page)).reduce((closer, keys) => keys.length < closer.length ? keys : closer);
   };
   const raw = await difference(bytes, false);
   if (!raw.length) return raw;
@@ -336,7 +336,7 @@ export async function frontmatterDriftWrite(engine: BrainEngine, slug: string, f
   const bodies = await overlayCanonicalBodies(engine.executeRaw.bind(engine), file.compiled_truth, file.timeline ?? '', snapshot.withdrawals,
     { sourceId: snapshot.page.source_id, marker: snapshot.globalPurges, withdrawalMarker: snapshot.globalWithdrawals });
   const bare = (page: Parameters<typeof canonical>[0], tags: string[]) => digest(canonical({ ...page, frontmatter: {} }, tags));
-  if (!storedReadings(snapshot.page).some(page => bare(keepStoredFlushStart({ ...file, type, ...bodies }, page), file.tags) === bare(page, snapshot.tags))) return null;
+  if (!storedReadings(snapshot.page).some(page => bare({ ...file, type, ...bodies }, file.tags) === bare(page, snapshot.tags))) return null;
   const fileFrontmatter = comparableFrontmatter(withoutSafetyAssessments(file.frontmatter));
   const stored = comparableFrontmatter(withoutSafetyAssessments(snapshot.page.frontmatter ?? {}));
   const drifted = [...new Set([...Object.keys(fileFrontmatter), ...Object.keys(stored)])].filter(key => digest(fileFrontmatter[key] ?? null) !== digest(stored[key] ?? null));
@@ -437,7 +437,7 @@ export function snapshotLedger(snapshot: PageSnapshot): BodyLedger {
  * that applies cannot be overlaid streamed, so it refuses (`page_body_segmented`) instead of reading as drift.
  */
 export async function segmentedFileMatches(engine: BrainEngine, slug: string, bytes: ByteSource, snapshot: PageSnapshot,
-  sourcePath: () => Promise<string>, activePack?: ParseOpts['activePack'], between?: () => Promise<void>, strippedRows?: readonly StrippedFenceRow[]): Promise<boolean> {
+  sourcePath: () => Promise<string>, activePack?: ParseOpts['activePack'], between?: () => Promise<void>, strippedRows?: readonly StrippedFenceRow[], flushStart = true): Promise<boolean> {
   const ledger = snapshotLedger(snapshot);
   const needsOverlay = ledgerApplies(ledger) || !!strippedRows?.length;
   let stored: RegionDigests | undefined, storedRaw: RegionDigests | undefined;
@@ -446,7 +446,7 @@ export async function segmentedFileMatches(engine: BrainEngine, slug: string, by
     await between?.();
     if (file.kind !== 'ok') return file.reason;
     const same = (fileDigests: FileRegionDigests, storedDigests: RegionDigests) => {
-      const { truth, timeline } = digestsAsStored(fileDigests, storedDigests);
+      const { truth, timeline } = flushStart ? digestsAsStored(fileDigests, storedDigests) : fileDigests;
       const parsed = { ...file.parsed, compiled_truth: truth, timeline };
       const type = importedFileType(parsed, snapshot.page, inferred);
       return digest(canonical({ ...parsed, frontmatter: withoutSafetyAssessments(parsed.frontmatter), type }, parsed.tags))
@@ -627,8 +627,10 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
     const beforeUtf8 = !bodyUnread(snapshot.page) && before.length <= PUSH_SCAN_MAX_FILE_BYTES
       ? (before instanceof FileBytes ? Buffer.from(before.subarray()) : before).toString('utf8') : null;
     const stripped = !snapshot.page.deleted_at ? options.mirrorStrippedRows : undefined;
-    const matches = bodyUnread(snapshot.page) ? await segmentedFileMatches(engine, row.slug, before, snapshot, importPath, options.activePack, options.between, stripped)
-      : beforeUtf8 !== null && await fileMatchesSnapshot(engine, row.slug, beforeUtf8, snapshot, importPath, options.activePack, stripped);
+    const holds = async (flushStart: boolean) => bodyUnread(snapshot.page) ? await segmentedFileMatches(engine, row.slug, before, snapshot, importPath, options.activePack, options.between, stripped, flushStart)
+      : beforeUtf8 !== null && await fileMatchesSnapshot(engine, row.slug, beforeUtf8, snapshot, importPath, options.activePack, stripped, flushStart);
+    // #11933: a file that differs by its first line's indentation is replaced only when Git holds it in a commit sync has read: otherwise it may be an edit.
+    const matches = await holds(false) || await holds(true) && await committedBlob(root, path) !== null && !await waitingOnWhile(options.clock, 'git', () => committedPendingImport(engine, row.source_id, root, path, options.clock?.signal));
     // #6986: a declared db_only page or a never-filed derive-phase page (atoms/, ...) is canonical in the database, so the
     // file at its path is a cache. A cache that holds a state the database already had (the live page or a recent
     // version), left behind by a writer that skipped it, is refreshed by this write under the bytes compared; a cache

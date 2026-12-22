@@ -1203,7 +1203,7 @@ export async function mirrorScrubbedDerivedPagesToDisk(
         const bytes = FileBytes.open(resolved.filePath);
         let matches = false;
         try {
-          matches = await segmentedFileMatches(engine, target.slug, bytes, snapshot, () => Promise.resolve(resolved.sourcePathToBind), undefined, undefined, stripped);
+          matches = await segmentedFileMatches(engine, target.slug, bytes, snapshot, () => Promise.resolve(resolved.sourcePathToBind), undefined, undefined, stripped, false);
         } finally {
           bytes.close();
         }

@@ -146,6 +146,40 @@ for (const backend of testBackends()) {
     expect((await stored(engine, 'notes/file')).body).toBe(CODE.trim());
     expect(await holds(engine)).toEqual([]);
   }, { databaseUrl, setup: setupWith({ 'notes/file': doc(CODE.trim(), '', 'file'), 'notes/put': doc(CODE.trim(), '', 'put') }) }), 180_000);
+
+  test(`[${backend}] a write never replaces a file edit that changed only the indentation and that only the file holds`, () => managedBrain(async ({ engine, root, ctx }) => {
+    expect((await performManagedSync(engine, OPTS)).status).toBe('first_sync');
+    const edits = { 'notes/indented': CODE.trim(), 'notes/committed': CODE.trim(), 'notes/timeline': 'Text.' };
+    write(root, 'notes/committed', doc(CODE, '', 'committed'));
+    commitAll(root, 'indent');
+    write(root, 'notes/indented', doc(CODE, '', 'indented'));
+    write(root, 'notes/timeline', doc('Text.', TIMELINE, 'timeline'));
+    for (const [slug, body] of Object.entries(edits)) {
+      const edited = file(root, slug);
+      const timeline = slug === 'notes/timeline' ? TIMELINE.trimStart() : '';
+      await expect(put(ctx, slug, doc(`${body}\n\nFrom another writer.`, timeline, slug.slice(6)))).rejects.toThrow();
+      await settleManagedGitEffects(engine);
+      const now = parseMarkdown(file(root, slug)), before = parseMarkdown(edited);
+      expect([slug, now.compiled_truth, now.timeline]).toEqual([slug, before.compiled_truth, before.timeline]);
+    }
+  }, { databaseUrl, setup: setupWith({ 'notes/indented': doc(CODE.trim(), '', 'indented'), 'notes/committed': doc(CODE.trim(), '', 'committed'),
+    'notes/timeline': doc('Text.', TIMELINE.trimStart(), 'timeline') }) }), 180_000);
+
+  test(`[${backend}] a write leaves an edited database-only cache file whose indentation changed`, () => managedBrain(async ({ engine, root, ctx }) => {
+    const slug = 'conversations/example', edited = doc(CODE.replace('    npm install', '  npm install'), '', 'Cache');
+    write(root, slug, edited);
+    await expect(put(ctx, slug, doc(`${CODE}\n\nFrom another writer.`, '', 'Cache'))).rejects.toMatchObject({ code: 'source_changed' });
+    expect(file(root, slug)).toBe(edited);
+    write(root, slug, doc(CODE, '', 'Cache'));
+    await put(ctx, slug, doc(`${CODE}\n\nFrom another writer.`, '', 'Cache'));
+    expect(file(root, slug)).toContain('From another writer.');
+  }, { databaseUrl, setup: async ({ engine, root }) => {
+    git(root, 'init', '-q');
+    writeFileSync(join(root, 'gbrain.yml'), 'storage:\n  db_only:\n    - conversations/\n');
+    writeFileSync(join(root, '.gitignore'), 'conversations/\n');
+    commitAll(root, 'config');
+    await importFromContent(engine, 'conversations/example', doc(CODE, '', 'Cache'), { sourceId: 'default', noEmbed: true });
+  } }), 180_000);
 }
 
 describe('importing an unchanged file over a page stored without its indentation', () => {
