@@ -23,13 +23,14 @@ const present = (pending: Pending): Pending['files'] => isSameFolder(pending) ? 
 /** Whose files they are. A disk that keeps no creation time, of the home or of the folder, can't say it. */
 const awayOf = (dirs: CustodyDirs, pending: Pending): Away => awayFrom(dirs, pending.home) ?? (isFolder(pending.folder) && !hasBirth(pending.folder) ? 'unknown_home' : null);
 
+const holds = (path: string, value: Buffer): boolean => lstatSync(path, { throwIfNoEntry: false })?.isFile() === true && readFileSync(path).equals(value);
 type ValueOf = (versionId: string) => Promise<Buffer | null>;
 /** The ones that don't hold exactly the stored value, or that nothing here can be compared with. */
 async function changedFiles(pending: Pending, valueOf: ValueOf): Promise<Pending['files']> {
   const changed: Pending['files'] = [];
   for (const file of present(pending)) {
     const path = pathOf(pending, file.id), value = await valueOf(file.version_id);
-    if (!value || !lstatSync(path).isFile() || !readFileSync(path).equals(value)) changed.push(file);
+    if (!value || !holds(path, value)) changed.push(file);
   }
   return changed;
 }
@@ -39,8 +40,13 @@ export async function dropReadable(dirs: CustodyDirs, state: CustodyState, value
   const pending = state.readable_pending;
   if (!pending) return state;
   const elsewhere = !own && awayOf(dirs, pending) !== null;
-  const changed = elsewhere ? present(pending) : await changedFiles(pending, valueOf);
-  if (!elsewhere) for (const file of present(pending)) if (!changed.includes(file)) { const path = pathOf(pending, file.id); reachedStep(`delete ${path}`); unlinkSync(path); }
+  const changed: Pending['files'] = [];
+  for (const file of present(pending)) {
+    const path = pathOf(pending, file.id), value = elsewhere ? null : await valueOf(file.version_id);
+    if (value) reachedStep(`delete ${path}`);
+    // Compared right before it goes, each one by itself: a file can change while another one is looked at.
+    if (value && holds(path, value)) unlinkSync(path); else changed.push(file);
+  }
   if (!elsewhere && isSameFolder(pending)) for (const path of [join(pending.folder, 'files'), pending.folder]) try { rmdirSync(path); } catch { /* holds something that this did not write */ }
   const next = { ...state, readable_pending: changed.length > 0 && !own ? { ...pending, files: changed, changed: true } : null };
   writeState(dirs, next);

@@ -114,22 +114,25 @@ export function writeKeyFile(path: string, identity: string): void {
   const folder = dirname(path);
   const created = existsSync(folder) ? undefined : mkdirSync(folder, { recursive: true, mode: 0o700 });
   const line = Buffer.from(`${identity}\n`), ready = writeUnnamed(path, line, 0o600);
-  let named = false, fd: number | null = null;
+  let made = false, fd: number | null = null;
   reachedStep(`name ${path}`);
-  try { named = ready?.name(path) ?? false; if (!named) fd = openSync(path, 'wx', 0o600); }
+  try { made = ready?.name(path) ?? false; if (!made) { fd = openSync(path, 'wx', 0o600); made = true; } }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw custodyError('custody_destination_exists', 'A file already exists where the key would go.');
     throw error;
   } finally { ready?.close(); }
-  if (fd !== null) try {
-    assertOwnerOnly(fd, folder);
-    for (let at = 0; at < line.length;) { reachedStep(`write ${path}`); at += writeSync(fd, line, at, line.length - at); }
-    reachedStep(`sync ${path}`);
-    fsyncSync(fd);
-  } catch (error) { rmSync(path, { force: true }); throw error; } finally { closeSync(fd); }
-  if (readFileSync(path, 'latin1') !== `${identity}\n`) throw custodyError('custody_storage_error', 'The key file did not read back as written.');
-  flushDirectory(folder);
-  if (created) flushDirectory(dirname(created));
+  try {
+    if (fd !== null) try {
+      assertOwnerOnly(fd, folder);
+      for (let at = 0; at < line.length;) { reachedStep(`write ${path}`); at += writeSync(fd, line, at, line.length - at); }
+      reachedStep(`sync ${path}`);
+      fsyncSync(fd);
+    } finally { closeSync(fd); }
+    reachedStep(`check ${path}`);
+    if (readFileSync(path, 'latin1') !== `${identity}\n`) throw custodyError('custody_storage_error', 'The key file did not read back as written.');
+    flushDirectory(folder);
+    if (created) flushDirectory(dirname(created));
+  } catch (error) { if (made) rmSync(path, { force: true }); throw error; } // It was made here a moment ago, and nothing uses it yet.
 }
 
 export async function newMachineKey(): Promise<OpenKey & { defaultPath: string }> {

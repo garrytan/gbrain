@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { cleanMachines, findLeaks, folderStorage, machine, memoryStorage, owner, piped, tree, type Answer, type Machine } from './helpers/custody-home.ts';
@@ -24,7 +24,7 @@ const values = [big('a synthetic secret line, number one'), big('a synthetic sec
 const environment = (m: Machine): Record<string, string> => Object.fromEntries(Object.entries({ ...process.env, ...m.env, NODE_ENV: undefined }).filter((item): item is [string, string] => item[1] !== undefined));
 /** Files get no name until they are complete. `NAMED` is a disk that can't do that: keys still go there, readable secrets don't. */
 const PLAIN: string[] = [], NAMED = ['named'];
-const run = (m: Machine, how: string, which: number, args: string[], input: string) => spawnSync(process.execPath, [CHILD, how, String(which), ...args], { env: environment(m), input });
+const run = (m: Machine, how: string, which: number | string, args: string[], input: string) => spawnSync(process.execPath, [CHILD, how, String(which), ...args], { env: environment(m), input });
 const KILL = join(import.meta.dir, 'helpers', 'custody-kill-child.ts');
 const kill = (m: Machine, at: string, args: string[], input: string, disk = PLAIN, more: Record<string, string> = {}): { signal: string | null; steps: string[]; exit: number } => {
   // With no umask, a file that is created open and restricted afterwards would show.
@@ -110,6 +110,17 @@ describe('an ordinary stop while a readable file is half written', () => {
     }
     expect(stopped).toBeGreaterThan(0);
   }, 120_000);
+
+  test('at the very end, after the files have their names', async () => {
+    for (const how of ['SIGTERM', 'SIGINT', 'EIO']) for (const step of ['sync <folder>/files', 'delete <record>', 'exported']) {
+      const { m, folder, key, apply } = await ready(), at = step.replace('<folder>', folder).replace('<record>', join(m.gbrain, 'custody-unfinished'));
+      const done = run(m, how, at, await apply(), key);
+      expect([how, step, done.status, readable(m), existsSync(folder), m.state().readable_pending]).toEqual([how, step, how === 'EIO' ? 1 : CODES[how as keyof typeof CODES], [], false, null]);
+      const out = join(m.root, 'folder', 'out'); mkdirSync(join(m.root, 'folder'));
+      if (step.startsWith('sync')) expect([how, run(m, how, `sync ${join(m.root, 'folder')}`, ['get', 'file-0', '--recovery-key-stdin', '--out', out], key).status, existsSync(out)]).toEqual([how, how === 'EIO' ? 1 : CODES[how as keyof typeof CODES], false]);
+      cleanMachines();
+    }
+  }, 60_000);
 
   test('a disk that really has no room for the second half', async () => {
     const { m, key, folder, args } = await ready();
@@ -578,6 +589,23 @@ describe('a restore that was cut short', () => {
     rmSync(kept, { recursive: true });
   }, 600_000);
 
+  test('a restore of one credential does not finish the restore of all of them', async () => {
+    const a = machine(); const { key } = await a.init(); for (const id of ['one', 'two']) await a.run(['put', id, '--type', 'secret_file', '--stdin'], piped(`readable text of ${id}`));
+    const m = machine(), file = join(a.root, 'o', 'b.age'); await a.run(['backup', '--out', file]);
+    const restore = async (...only: string[]) => { const args = ['restore', file, '--recovery-key-stdin', ...(only.length ? ['--only', only.join(',')] : [])]; return [...args, '--apply', '--expect', (await m.run(args, piped(key))).json.hash]; };
+    expect(kill(m, 'new_ready', await restore(), key).signal).toBe('SIGKILL');
+    expect([(await m.run(await restore('one'), piped(key))).exit, (await cutShort(m)).length]).toEqual([0, 1]);
+    expect([(await m.run(await restore(), piped(key))).exit, await cutShort(m)]).toEqual([0, []]);
+    expect(kill(m, 'delete', await restore('one'), key).signal).toBe('SIGKILL'); expect((await cutShort(m)).length).toBe(1);
+    expect([(await m.run(await restore('one', 'two'), piped(key))).exit, await cutShort(m)]).toEqual([0, []]);
+  });
+
+  test('a restore of an empty backup with --write-files is finished when it says so', async () => {
+    const a = machine(), { key } = await a.init(), m = machine(), file = join(a.root, 'o', 'b.age'); await a.run(['backup', '--out', file]);
+    const args = ['restore', file, '--recovery-key-stdin', '--write-files', join(m.root, 'opened')], done = await m.run([...args, '--apply', '--expect', (await m.run(args, piped(key))).json.hash], piped(key));
+    expect([done.exit, m.state().readable_pending, (await m.run(['doctor'])).json.findings.filter((item: any) => item.code === 'custody_restore_partial')]).toEqual([0, null, []]);
+  });
+
   test('a restore that fails and says so leaves no such notice', async () => {
     const { m, key, folder, args, apply } = await ready();
     expect(run(m, 'ENOSPC', 1, await apply(), key).status).toBe(1);
@@ -591,7 +619,7 @@ describe('a disk that does not keep a file to its owner', () => {
     const m = machine(), { key } = await m.init(); await m.run(['put', 'one', '--type', 'secret_file', '--stdin'], piped('readable text of one'));
     const file = join(m.root, 'o', 'b.age'); await m.run(['backup', '--out', file]);
     const other = machine(), at = (name: string) => join(m.root, name), there = (name: string) => join(other.root, name), restore = ['restore', file, '--recovery-key-stdin'], { hash } = (await other.run(restore, piped(key))).json;
-    for (const problem of ['other_owner', 'modes_ignored', 'owners_ignored', 'shared_by_list', 'decided_elsewhere', 'unknown'] as const) {
+    for (const problem of ['windows', 'other_owner', 'modes_ignored', 'owners_ignored', 'shared_by_list', 'decided_elsewhere', 'unknown'] as const) {
       __setOwnerOnlyForTest(problem);
       const before = [tree(m.root), tree(other.root)];
       const cases: Array<[Machine, string[], string]> = [
@@ -605,7 +633,7 @@ describe('a disk that does not keep a file to its owner', () => {
       }
       expect([tree(m.root), tree(other.root)].map(text => text.split('\n').filter(row => !/custody-unfinished|\.gbrain$/.test(row)))).toEqual(before.map(text => text.split('\n').filter(row => !/custody-unfinished|\.gbrain$/.test(row))));
       const said = await other.text(['init', '--recovery-out', there('r.key')]);
-      for (const way of ['password manager', 'encrypted disk that keeps permissions', 'USB drive']) expect(said.err).toContain(way);
+      for (const way of problem === 'windows' ? ['Linux or macOS', 'WSL'] : ['password manager', 'encrypted disk that keeps permissions', 'USB drive']) expect(said.err).toContain(way);
       expect((await m.run(['backup', '--out', at(`o/${problem}.age`)])).exit).toBe(0);
     }
   }, 60_000);
@@ -637,6 +665,35 @@ describe('a disk that does not keep a file to its owner', () => {
 });
 
 describe('cleaning up when the store itself is in trouble', () => {
+  test('a record whose key does not fit its own id never makes the key in use look unneeded', async () => {
+    const m = machine(), { key } = await m.init(), path = join(m.custody, 'state.json'); await m.run(['put', 'one', '--type', 'secret_file', '--stdin'], piped('readable text of one'));
+    expect(kill(m, 'committed', ['machine-key', 'new', '--recovery-key-stdin'], key).signal).toBe('SIGKILL');
+    const good = readFileSync(path, 'utf8'), { id, path: used } = m.state().machine_key, last = id.at(-1) === '0' ? '1' : '0'; writeFileSync(path, good.replace(`"${id}"`, `"${id.slice(0, -1)}${last}"`), { mode: 0o600 });
+    for (const command of ['status', 'doctor']) { const said = await m.text([command]), all = said.out + said.err; expect([command, all.includes(used), all.includes('Nothing here needs that key')]).toEqual([command, true, false]); }
+    for (const command of [['remove', '--readable-files'], ['auto-backup', 'off'], ['machine-key', 'new', '--recovery-key-stdin']]) { await m.run(command, piped(key)); expect([command, existsSync(used)]).toEqual([command, true]); }
+    writeFileSync(path, good, { mode: 0o600 }); expect((await m.run(['get', 'one', '--out', join(m.root, 'got')], owner)).exit).toBe(0);
+  });
+
+  test('starting over from a record that cannot be trusted still names the readable files on its list', async () => {
+    for (const how of ['mode', 'id']) {
+      const { m, folder, key, apply } = await ready(), path = join(m.custody, 'state.json'); expect(kill(m, 'exported', await apply(), key).signal).toBe('SIGKILL');
+      const { id } = m.state().machine_key; if (how === 'mode') chmodSync(path, 0o640); else writeFileSync(path, readFileSync(path, 'utf8').replace(`"${id}"`, `"${id.slice(0, -1)}${id.at(-1) === '0' ? '1' : '0'}"`), { mode: 0o600 });
+      expect((await m.run(['init', '--start-over', '--use-existing', '--recovery-key-stdin'], piped(key))).exit).toBe(0);
+      const said = await m.text(['remove', '--readable-files']); expect([how, said.out.includes(join(folder, 'files', 'file-0')) || (await m.text(['status'])).out.includes(join(folder, 'files', 'file-0'))]).toEqual([how, true]);
+      expect((await m.run(['status'])).json.readable_pending).toBe(folder); cleanMachines();
+    }
+  });
+
+  test('a new key that does not read back is deleted by its own command', async () => {
+    const keys = (m: Machine): string[] => existsSync(m.keys) ? readdirSync(m.keys) : [];
+    for (const command of [['machine-key', 'new', '--recovery-key-stdin'], ['recovery', 'rotate', '--recovery-key-stdin', '--recovery-out', 'next.key'], ['init', '--recovery-out', 'next.key']]) for (const disk of [PLAIN, NAMED]) {
+      const m = machine(), { key } = command[0] === 'init' ? { key: '' } : await m.init(), before = keys(m), next = join(m.root, 'next.key'); if (disk === NAMED) __setUnnamedForTest(false);
+      __setChangeStepForTest(step => { if (/^check .*\.key$/.test(step)) throw Object.assign(new Error('stub'), { code: 'EIO' }); });
+      const done = await m.run(command.map(word => word === 'next.key' ? next : word), piped(key)); __setChangeStepForTest(null); __setUnnamedForTest(true);
+      expect([command, done.exit, keys(m), existsSync(next), command[0] === 'init' ? [] : (await m.run(['status'])).json.leftovers]).toEqual([command, 1, before, false, []]); cleanMachines();
+    }
+  });
+
   test('the hidden readable file of a killed swap goes with a damaged record, a missing machine key or an unfinished start-over', async () => {
     for (const how of ['damaged', 'no key', 'switch']) {
       const m = machine(), { key } = await m.init(), out = join(m.root, 'out'); writeFileSync(out, 'what was there');
@@ -648,6 +705,7 @@ describe('cleaning up when the store itself is in trouble', () => {
       if (how === 'switch') { renameSync(records, aside); expect(kill(m, 'switch_recorded', ['init', '--start-over', '--use-existing', '--recovery-key-stdin'], key).signal).toBe('SIGKILL'); rmSync(records, { recursive: true, force: true }); renameSync(aside, records); }
       const done = await m.run(['remove', '--readable-files']);
       expect([how, done.exit, found(m), unfinished(m)]).toEqual([how, how === 'damaged' ? 1 : 0, [], []]);
+      if (how === 'damaged') expect([done.json.code, done.json.changed, done.json.message.includes('Deleted '), done.json.removed ?? done.json.detail.removed]).toEqual(['custody_state_unusable', 'partial', true, [expect.stringContaining('.gbrain-custody-')]]);
       cleanMachines();
     }
   });

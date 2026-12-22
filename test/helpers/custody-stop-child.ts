@@ -1,6 +1,7 @@
 /**
  * Runs one `gbrain custody` command as the real one would run, and stops it while an output file is half written: by a
- * signal to itself, or with a write error. The first argument says how, and the second which output file, counted from 1.
+ * signal to itself, or with a write error. The first argument says how, and the second which output file, counted from 1,
+ * or a part of the name of another step to stop at.
  * `named` before them turns off files without a name, as on a disk that has none.
  */
 import { runCustody } from '../../src/commands/custody.ts';
@@ -15,12 +16,16 @@ const [how, which, ...args] = words;
 installCleanupSignalHandlers(['custody', ...args]);
 const seen = new Map<string, number>();
 __setChangeStepForTest(step => {
+  if (Number.isNaN(Number(which))) { if (step.includes(which!)) stop(); return; }
   const path = /^write (.*(?:\.gbrain-custody-[0-9a-f]{16}\.tmp| unnamed))$/.exec(step)?.[1];
   if (!path || path.includes('.key ')) return;
   seen.set(path, (seen.get(path) ?? 0) + 1);
   if (seen.size !== Number(which) || seen.get(path) !== 2) return;
+  stop();
+});
+function stop(): void {
   if (how!.startsWith('SIG')) process.kill(process.pid, how as NodeJS.Signals);
   else throw Object.assign(new Error('stub'), { code: how });
-});
+}
 const exit = await runCustody(args, { person: false, target: null, openEngine: null });
 await flushThenExit(exit);

@@ -62,7 +62,8 @@ log or on the screen.
 computer can read what is on them. So `--recovery-out` refuses such a drive before it writes anything. The same holds for
 Windows folders, many network folders, a folder that a host shares into a container, and any disk on which a Mac ignores
 who owns the files. gbrain trusts the disk that the system itself runs from. On a network folder that it accepts, the
-administrators of that server can still read what you put there.
+administrators of that server can still read what you put there. **On Windows itself gbrain can't check this
+yet, so `gbrain custody` makes no store there.** It works in WSL, on the disk of WSL.
 
 Write the key to this computer's own disk first, as above. Then use one of these for the drive:
 

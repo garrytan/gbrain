@@ -7,7 +7,7 @@ import { closeSync, constants, existsSync, fchmodSync, fstatSync, openSync, read
 import { dirname, join } from 'node:path';
 import { custodyError } from './errors.ts';
 
-type Problem = 'other_owner' | 'modes_ignored' | 'owners_ignored' | 'shared_by_list' | 'decided_elsewhere' | 'unknown';
+type Problem = 'other_owner' | 'modes_ignored' | 'owners_ignored' | 'shared_by_list' | 'decided_elsewhere' | 'windows' | 'unknown';
 let forced: Problem | null = null;
 export function __setOwnerOnlyForTest(problem: Problem | null): void { forced = problem; }
 
@@ -62,7 +62,8 @@ function sharedByNfsList(fd: number): Problem | null {
 function linuxProblem(folder: string, fd: number): Problem | null {
   let mount: ReturnType<typeof mountOf>;
   try { mount = mountOf(realpathSync(folder), readFileSync('/proc/self/mounts', 'utf8')); } catch { return 'unknown'; } // silent-read-ok: what can't be checked is refused
-  return mount && decidedElsewhere(mount) ? 'decided_elsewhere' : sharedByNfsList(fd);
+  if (!mount) return 'unknown';
+  return decidedElsewhere(mount) ? 'decided_elsewhere' : sharedByNfsList(fd);
 }
 
 const IGNORE_OWNERSHIP = 0x00200000;
@@ -87,7 +88,7 @@ function macProblem(fd: number): Problem | null {
 
 /** The owner is this user, the file is private from the start, and nothing else lets others in. With `change`, a change of the mode has to happen too. */
 function problemOf(fd: number, folder: string, change: boolean): Problem | null {
-  if (process.platform === 'win32') return null;
+  if (process.platform === 'win32') return 'windows';
   const { uid, mode: first } = fstatSync(fd);
   if (uid !== process.geteuid?.()) return 'other_owner';
   if ((first & 0o777) !== 0o600) return 'modes_ignored';
@@ -104,6 +105,7 @@ const WHY: Record<Problem, string> = {
   owners_ignored: 'macOS ignores who owns the files on that disk.',
   shared_by_list: 'An access list on that folder lets others in.',
   decided_elsewhere: 'Windows, another computer or the host of this container decides who can read there, and gbrain cannot see that.',
+  windows: 'gbrain cannot check yet who can read a file on Windows.',
   unknown: 'gbrain could not check it.',
 };
 const WHERE = {
@@ -115,7 +117,7 @@ const WHERE = {
 
 /** Refuses before anything is written when others could read what goes to `path`. */
 export function requireOwnerOnly(path: string, use: keyof typeof WHERE): void {
-  const refuse = (reason: string, message: string): never => { throw custodyError('custody_destination_unsafe', `${message} Nothing was written.`, { reason, next: WHERE[use], detail: { field: use } }); };
+  const refuse = (reason: string, message: string, next: string = WHERE[use]): never => { throw custodyError('custody_destination_unsafe', `${message} Nothing was written.`, { reason, next, detail: { field: use } }); };
   let folder = dirname(path);
   while (!existsSync(folder) && dirname(folder) !== folder) folder = dirname(folder);
   const at = join(folder, `.gbrain-custody-${randomBytes(8).toString('hex')}.tmp`);
@@ -124,7 +126,7 @@ export function requireOwnerOnly(path: string, use: keyof typeof WHERE): void {
   catch { return refuse('not_writable', 'gbrain cannot make a file in that folder.'); }
   let problem: Problem | null;
   try { unlinkSync(at); problem = forced ?? problemOf(fd, folder, true); } finally { closeSync(fd); }
-  if (problem) refuse('not_owner_only', `Other users could read a file there, whatever its permissions say. ${WHY[problem]}`);
+  if (problem) refuse('not_owner_only', `Other users could read a file there, whatever its permissions say. ${WHY[problem]}`, problem === 'windows' ? 'Use gbrain custody on Linux or macOS, or inside WSL on the disk of WSL itself. Backups of it can go anywhere.' : undefined);
 }
 
 /** The last look, at the real file while it is still empty, before its first byte. */

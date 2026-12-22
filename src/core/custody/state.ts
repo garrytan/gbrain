@@ -220,6 +220,9 @@ export function isState(value: unknown): value is CustodyState {
   return new Set(ids).size === ids.length && new Set(versions).size === versions.length;
 }
 
+/** Whether both keys in a record are the ones that their ids name. Otherwise nothing says which key the store uses. */
+const keysMatch = ({ recovery, machine_key: machine }: CustodyState): boolean => isRecipient(recovery.recipient) && recoveryIdOf(recovery.recipient) === recovery.recovery_id && isRecipient(machine.recipient) && machineKeyIdOf(machine.recipient) === machine.id;
+
 /** Reads the record without any key. Throws when there is no store, or when it cannot be trusted. */
 export function readState(dirs: CustodyDirs): CustodyState {
   const status = storeStatus(dirs);
@@ -231,8 +234,7 @@ export function readState(dirs: CustodyDirs): CustodyState {
   try { parsed = JSON.parse(readFileSync(statePath(dirs), 'utf8')); } catch { return unusable('malformed', 'The store\'s record cannot be read.'); }
   if (!isState(parsed)) return unusable('malformed', 'The store\'s record does not have the expected shape.');
   if (parsed.creds_dir !== null && parsed.creds_dir !== dirs.creds) return unusable('other_credentials_folder', 'This store keeps its encrypted files in another folder than the one gbrain would use now.', `Its record names ${shellPath(parsed.creds_dir)}. Point gbrain at that folder again.`);
-  if (!isRecipient(parsed.recovery.recipient) || recoveryIdOf(parsed.recovery.recipient) !== parsed.recovery.recovery_id
-    || !isRecipient(parsed.machine_key.recipient) || machineKeyIdOf(parsed.machine_key.recipient) !== parsed.machine_key.id) {
+  if (!keysMatch(parsed)) {
     return unusable('check_failed', 'A key setting in the store\'s record does not match its own id.');
   }
   return fromRecord(dirs, parsed);
@@ -267,19 +269,19 @@ const unpublishedStores = (dirs: CustodyDirs): string[] => existsSync(dirs.home)
  * The ids of every key that a store here uses: the store in use, the new one while `--start-over` still moves folders, and
  * those moved aside. `known` is false when one of them has no record that can be read, so an id that is missing proves nothing.
  */
-export function keysInUse(dirs: CustodyDirs): { ids: ReadonlySet<string>; known: boolean } {
+export function keysInUse(dirs: CustodyDirs): { ids: ReadonlySet<string>; /** Where their machine keys are. */ paths: ReadonlySet<string>; known: boolean } {
   let paths: string[];
   try { paths = [
     ...(existsSync(dirs.custody) || sealedFilesIn(dirs).length > 0 ? [statePath(dirs)] : []),
     ...[...(existsSync(switchPath(dirs)) ? unpublishedStores(dirs) : []), ...oldStamps(dirs).map(stamp => `custody.old-${stamp}`)].map(name => join(dirs.home, name, 'state.json')),
-  ]; } catch { return { ids: new Set(), known: false }; } // silent-read-ok: the answer says that it isn't known
+  ]; } catch { return { ids: new Set(), paths: new Set(), known: false }; } // silent-read-ok: the answer says that it isn't known
   const records = paths.map(recordAt);
-  return { ids: new Set(records.flatMap(state => state ? [state.machine_key.id, state.recovery.recovery_id] : [])), known: !records.includes(null) };
+  return { ids: new Set(records.flatMap(state => state ? [state.machine_key.id, state.recovery.recovery_id] : [])), paths: new Set(records.flatMap(state => state ? [state.machine_key.path] : [])), known: records.every(state => state !== null && keysMatch(state)) };
 }
 /** The machine keys of stores that a killed command never put in place. In a copied home they are `away`: the first home may have put that store in place since. Call only under the lock. */
 export function unpublishedKeys(dirs: CustodyDirs): Array<{ id: string; path: string; store: string; away: Away; /** On the same disk as this home. */ beside: boolean }> {
-  const { ids } = keysInUse(dirs);
-  return unpublishedStores(dirs).flatMap(store => { const key = recordAt(join(dirs.home, store, 'state.json'))?.machine_key; return key && !ids.has(key.id) ? [{ id: key.id, path: key.path, store, away: nameAway(dirs, store), beside: keyWithHome(dirs, key.path) }] : []; });
+  const { ids, paths } = keysInUse(dirs);
+  return unpublishedStores(dirs).flatMap(store => { const key = recordAt(join(dirs.home, store, 'state.json'))?.machine_key; return key && !ids.has(key.id) && !paths.has(key.path) ? [{ id: key.id, path: key.path, store, away: nameAway(dirs, store), beside: keyWithHome(dirs, key.path) }] : []; });
 }
 
 export const unfinishedFolder = (dirs: Pick<CustodyDirs, 'home'>): string => join(dirs.home, 'custody-unfinished');

@@ -26,7 +26,7 @@ import { machineKeyFolder, type OpenKey } from './keys.ts';
 import { withRestoreRecord, writeOutputs, writeSealed } from './output.ts';
 import { requireOwnerOnly } from './owner-only.ts';
 import { dropReadable, requireNoReadable } from './readable.ts';
-import { holdStops } from './stop.ts';
+import { holdStops, throwIfStopped } from './stop.ts';
 import { neverReadable, openMatchKeys } from './recognition.ts';
 import {
   currentPath, damagedVersions, folderStamp, homeStamp, openStore, publishNewStore, readState, requireRoom, storeStatus, storedFiles, versionPath, whyUnprotected,
@@ -544,7 +544,7 @@ export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expec
       const values = new Map(readable.map(item => [item.version_id, item.value]));
       try { await dropReadable(dirs, next, async id => values.get(id) ?? null, true); } catch { /* silent-read-ok: what is left stays on the record, and every command names it */ }
     };
-    await withRestoreRecord(dirs, source, async () => {
+    const restoreAll = (): Promise<void> => withRestoreRecord(dirs, source, input.only, async () => {
       if (folder) {
         reachedStep(`folder ${folder.path}`);
         mkdirPrivate(join(folder.path, 'files'), folder.path);
@@ -558,16 +558,26 @@ export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expec
           versions: files.map(file => ({ versionId: basename(file.target, '.age'), bytes: file.bytes! })), current: [],
         });
       }
-      if (folder) await holdStops('files', async () => {
+      if (folder) {
         const path = (id: string): string => join(folder.path, 'files', id);
         try {
           await writeOutputs(dirs, readable.map(item => ({ path: path(item.id), bytes: item.value })));
           for (const { id, document } of readable) written.push({ id, path: path(id), described_path: document.descriptor.path, mode: `0${(document.descriptor.mode ?? 0o600).toString(8)}` });
         } catch { await drop(); }
-      });
+      }
     });
-    // Last of all, so a kill at any moment before this leaves the files on the record.
-    if (written.length > 0) { reachedStep('exported'); try { writeState(dirs, { ...next, readable_pending: null }); } catch { await drop(); } }
+    if (!folder) await restoreAll();
+    else await holdStops('files', async () => {
+      try {
+        await restoreAll();
+        if (written.length < readable.length) return;
+        reachedStep('exported');
+        await throwIfStopped();
+        // Last of all, so a kill at any moment before this leaves the files on the record.
+        writeState(dirs, { ...next, readable_pending: null });
+        await throwIfStopped();
+      } catch (error) { if (written.length === 0 && readable.length > 0) throw error; await drop(); }
+    });
     return {
       source: plan.source, unreadable: plan.unreadable, unreadable_total: plan.unreadable_total, missing: plan.missing, record_read: plan.record_read, omitted: plan.omitted, excluded: plan.excluded,
       origin_proof: plan.origin_proof, older: plan.older, machine_key: { id: base.machine_key.id, path: base.machine_key.path }, restored: plan.new, existing: plan.existing,

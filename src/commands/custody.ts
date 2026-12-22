@@ -21,7 +21,7 @@ import {
   requireId, rotateRecoveryKey, safetyNotices, summaryOf, type GivenKey, type HeldElsewhere, type Notice,
 } from '../core/custody/entries.ts';
 import { sealedDigest } from '../core/custody/envelope.ts';
-import { custodyError, invalid, isCustodyError } from '../core/custody/errors.ts';
+import { custodyError, invalid, isCustodyError, type CustodyError } from '../core/custody/errors.ts';
 import { custodyFailure } from '../core/custody/failure.ts';
 import { examineStore, listCredentials, statusOf, storeSummary } from '../core/custody/inspect.ts';
 import { parseRecoveryKey, readRecoveryKeyFile } from '../core/custody/keys.ts';
@@ -552,20 +552,30 @@ async function removeReadable({ parsed }: Run): Promise<Reply> {
   const dirs = custodyDirs(), fresh = storeStatus(dirs) === 'absent', others = await leftovers(dirs);
   // What needs no key and no record of the store goes first, so a damaged store never keeps a readable file.
   await sweepOutputs(dirs, true);
-  if (others.length > 0 || existsSync(switchPath(dirs))) await withStoreLock(dirs, async () => {});
-  await sweepOutputs(dirs, true);
-  const before = fresh ? null : readState(dirs).readable_pending ? readableLeft(dirs) : null;
-  const elsewhere = before?.away ? await withStoreLock(dirs, async () => forgetElsewhere(dirs, readState(dirs))) : [];
-  if (before && !before.away) await withStore(dirs, async () => {});
+  let before: ReturnType<typeof readableLeft> = null, elsewhere: string[] = [], trouble: CustodyError | null = null;
+  // A store that can't be opened stops the rest. The answer still says what is gone by then.
+  try {
+    if (others.length > 0 || existsSync(switchPath(dirs))) await withStoreLock(dirs, async () => {});
+    await sweepOutputs(dirs, true);
+    before = readableLeft(dirs);
+    if (!fresh) readState(dirs);
+    if (before?.away) elsewhere = await withStoreLock(dirs, async () => forgetElsewhere(dirs, readState(dirs)));
+    else if (before) await withStore(dirs, async () => {});
+  } catch (error) { if (!isCustodyError(error)) throw error; trouble = error; }
   const kept = readableLeft(dirs)?.files ?? [], still = new Set((await leftovers(dirs)).map(item => item.path));
   const [gone, forgotten] = [false, true].map(there => others.filter(item => item.kind !== 'restore' && !still.has(item.path) && existsSync(item.path) === there).map(item => item.path)) as [string[], string[]];
   forgotten.push(...elsewhere);
   const ended = others.some(item => item.kind === 'restore');
   const removed = [...(before?.files ?? []).filter(path => !kept.includes(path) && !elsewhere.includes(path)), ...gone];
+  const also = [...(ended ? ['gbrain no longer names the restore that was stopped. What it had restored stays.'] : []), ...(forgotten.length > 0 ? [`gbrain no longer names this, and did not delete it: ${forgotten.map(shellPath).join(' ')}.`] : [])];
+  if (trouble) {
+    const done = [...(removed.length > 0 ? [`Deleted ${removed.map(shellPath).join(' ')}.`] : []), ...also];
+    throw done.length === 0 ? trouble : custodyError(trouble.custodyCode, `${done.join(' ')} The rest could not be done. ${trouble.message}`, { reason: trouble.reason, next: trouble.suggestion, changed: 'partial', detail: { ...trouble.facts, removed, kept } });
+  }
   return {
     result: { ok: true, removed, kept, folder: before?.folder ?? null },
     text: [...(gone.length > 0 ? [`Deleted ${removed.map(shellPath).join(' ')}. The encrypted copies stay.`] : before ? [removed.length ? `Deleted ${removed.length} readable file${removed.length === 1 ? '' : 's'} in ${shellPath(before.folder)}: ${removed.map(path => shellPath(basename(path))).join(', ')}. The encrypted copies stay.` : 'There was no readable file to delete.']
-      : forgotten.length > 0 || ended ? [] : ['This store has no record of readable files that a stopped restore left, so nothing was deleted. If you know of a folder with some, look at it and delete it yourself.']), ...(ended ? ['gbrain no longer names the restore that was stopped. What it had restored stays.'] : []), ...(forgotten.length > 0 ? [`gbrain no longer names this, and did not delete it: ${forgotten.map(shellPath).join(' ')}.`] : [])],
+      : also.length > 0 ? [] : ['This store has no record of readable files that a stopped restore left, so nothing was deleted. If you know of a folder with some, look at it and delete it yourself.']), ...also],
   };
 }
 

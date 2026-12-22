@@ -4,13 +4,14 @@
  * the work ends, so later commands name it and delete it.
  */
 import { randomBytes } from 'node:crypto';
-import { closeSync, constants, existsSync, fchmodSync, linkSync, lstatSync, openSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
+import { closeSync, constants, existsSync, fchmodSync, linkSync, lstatSync, openSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { mkdirPrivate } from '../atomic-write.ts';
 import { flushDirectory, flushFile } from '../fs-durable.ts';
 import { acquireNativeLockSync } from '../persistence/native-lock.ts';
 import { reachedStep, writeNewPrivateFile, type CustodyDirs } from './change.ts';
 import { custodyError } from './errors.ts';
+import { shellPath } from './shown.ts';
 import { keyLeftAt } from './keys.ts';
 import { keysInUse, keyWithHome, nameAway, stampedName, unfinishedFolder, unpublishedKeys } from './state.ts';
 import { holdStops, throwIfStopped } from './stop.ts';
@@ -19,17 +20,17 @@ import { noUnnamedFiles, writeUnnamed, type UnnamedFile } from './unnamed.ts';
 /** Random names that only gbrain makes: a file beside an output, and the folder of a trial restore. */
 const TEMPORARY = /^(?:\.gbrain-custody-[0-9a-f]{16}\.tmp|gbrain-custody-proof-[A-Za-z0-9]+)$/;
 interface NewKey { id: string; path: string }
-interface Unfinished { /** What a restore was reading. */ restore?: string; temporary?: unknown; machine_key?: NewKey; recovery_key?: NewKey }
+interface Unfinished { /** What a restore was reading. */ restore?: string; /** The names given to --only. */ only?: readonly string[] | null; temporary?: unknown; machine_key?: NewKey; recovery_key?: NewKey }
 
 /** Runs work that needs a temporary path which can hold secrets. It is recorded first, so a killed command leaves something that later ones name and delete. */
 export const withTemporary = <T>(dirs: CustodyDirs, temporary: string, work: () => Promise<T>): Promise<T> => withRecord(dirs, { temporary }, work);
 /** The same for a new key, which nothing uses until its change is committed. A machine key is deleted by its own command when that fails. A recovery key is the owner's file, so it is only named. */
 export const withNewKey = <T>(dirs: CustodyDirs, key: { machine_key: NewKey } | { recovery_key: NewKey }, work: () => Promise<T>): Promise<T> => withRecord(dirs, key, work);
 
-/** A restore that a kill cut short stays named until the same restore is finished, or the owner ends the notice. A failure that is reported undoes or names its own part. */
-export async function withRestoreRecord<T>(dirs: CustodyDirs, source: string, work: () => Promise<T>): Promise<T> {
-  const done = await withRecord(dirs, { restore: source }, work, false);
-  await visitRecords(dirs, async (record, base) => { if (record.restore === source) dropRecord(base); });
+/** A restore that a kill cut short stays named until the same restore, or one that includes it, is finished, or the owner ends the notice. A failure that is reported undoes or names its own part. */
+export async function withRestoreRecord<T>(dirs: CustodyDirs, source: string, only: readonly string[] | null, work: () => Promise<T>): Promise<T> {
+  const done = await withRecord(dirs, { restore: source, only }, work, false);
+  await visitRecords(dirs, async (record, base) => { if (record.restore === source && (!only || record.only?.every(id => only.includes(id)))) dropRecord(base); });
   return done;
 }
 const dropRecord = (base: string): void => { for (const path of [`${base}.json`, `${base}.lock`]) rmSync(path, { force: true }); };
@@ -50,7 +51,7 @@ async function withRecord<T>(dirs: CustodyDirs, record: Unfinished, work: () => 
       return await work();
     } finally {
       if (typeof temporary === 'string') { reachedStep(`delete ${temporary}`); rmSync(temporary, { recursive: true, force: true }); }
-      if (tracked && !(record.recovery_key && await leftoverOf(dirs, record, base))) { reachedStep(`delete ${base}.json`); rmSync(`${base}.json`, { force: true }); }
+      if (tracked && !((record.recovery_key || record.machine_key) && await leftoverOf(dirs, record, base))) { reachedStep(`delete ${base}.json`); rmSync(`${base}.json`, { force: true }); }
       lock?.release();
       if (tracked) rmSync(`${base}.lock`, { force: true });
     }
@@ -78,9 +79,9 @@ async function leftoverOf(dirs: CustodyDirs, { restore, temporary, machine_key: 
   const key = machine ?? recovery;
   if (!key) return null;
   // The command can be killed after its change was committed and before its record is gone. Then the key is in use.
-  const { ids, known } = keysInUse(dirs);
+  const { ids, paths, known } = keysInUse(dirs);
   const left = ids.has(key.id) ? null : await keyLeftAt(key);
-  return left && { kind: machine ? 'machine_key' : 'recovery_key', path: key.path, keep: away ? away : left === 'cut_off' ? 'cut_off' : !known ? 'unknown_use' : keyWithHome(dirs, key.path) || recovery ? null : 'other_disk' };
+  return left && { kind: machine ? 'machine_key' : 'recovery_key', path: key.path, keep: away ? away : left === 'cut_off' ? 'cut_off' : !known || paths.has(key.path) ? 'unknown_use' : keyWithHome(dirs, key.path) || recovery ? null : 'other_disk' };
 }
 
 /** A record that was cut off names nothing: the work starts only when its record is whole and synced. */
@@ -142,6 +143,12 @@ async function swap(dirs: CustodyDirs, path: string, file: UnnamedFile, mode: nu
   if (mode !== 0o600) setMode(path, mode);
 }
 
+/** Undoes a name that was given a moment ago. Anything else that is there now is not ours. */
+function dropOwn({ path, bytes }: { path: string; bytes: Uint8Array }): void {
+  try { if (lstatSync(path, { throwIfNoEntry: false })?.isFile() && readFileSync(path).equals(bytes)) unlinkSync(path); }
+  catch { throw custodyError('custody_storage_error', `The disk failed, and a readable file could not be deleted again: ${shellPath(path)}. Delete it yourself.`); } // silent-read-ok: the error names the file
+}
+
 /**
  * Writes new private files. All of them are written and checked first, without a name, and then named one right after
  * another. `replace` swaps an existing file in one rename; without it no file is ever touched.
@@ -159,10 +166,12 @@ export async function writeOutputs(dirs: CustodyDirs, files: ReadonlyArray<{ pat
         ready.push(file);
         await throwIfStopped();
       }
-      for (const [index, { path }] of files.entries()) { if (replace) await swap(dirs, path, ready[index]!, mode); else nameNew(ready[index]!, path); }
-      for (const folder of folders) { reachedStep(`sync ${folder}`); flushDirectory(folder); }
+      try {
+        for (const [index, { path }] of files.entries()) { if (replace) await swap(dirs, path, ready[index]!, mode); else nameNew(ready[index]!, path); }
+        for (const folder of folders) { reachedStep(`sync ${folder}`); flushDirectory(folder); }
+        if (!replace) await throwIfStopped();
+      } catch (error) { if (!replace) for (const file of files) dropOwn(file); throw error; }
     } finally { for (const file of ready) file.close(); }
-    if (!replace) try { await throwIfStopped(); } catch (error) { for (const { path, bytes } of files) if (readFileSync(path).equals(bytes)) rmSync(path); throw error; }
   });
 }
 /** An encrypted backup. It holds nothing readable, so it may go to any disk, a USB drive included. It gets its real name when it is whole. */

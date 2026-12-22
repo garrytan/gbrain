@@ -286,6 +286,15 @@ describe('a restore that does not finish', () => {
     }
   });
 
+  test('each readable file is compared right before it goes, so one that changes meanwhile stays', async () => {
+    const m = machine(); const { key, file } = await saved(m, items), folder = join(m.root, 'w'), at = (n: number) => join(folder, 'files', items[n]!.id), args = ['restore', file, '--recovery-key-stdin', '--write-files', folder];
+    const { hash } = (await m.run(args, piped(key))).json, env = Object.fromEntries(Object.entries({ ...process.env, ...m.env }).filter((item): item is [string, string] => item[1] !== undefined));
+    expect(spawnSync(process.execPath, [join(import.meta.dir, 'helpers', 'custody-kill-child.ts'), 'exported', ...args, '--apply', '--expect', hash], { env, input: key }).signal).toBe('SIGKILL');
+    __setChangeStepForTest(name => { if (name === `delete ${at(0)}`) writeFileSync(at(1), 'edited meanwhile'); if (name === `delete ${at(2)}`) writeFileSync(at(2), 'edited just now'); });
+    await m.run(['remove', '--readable-files']); __setChangeStepForTest(null);
+    expect([existsSync(at(0)), readFileSync(at(1), 'utf8'), readFileSync(at(2), 'utf8'), m.state().readable_pending.files.length]).toEqual([false, 'edited meanwhile', 'edited just now', 2]);
+  });
+
   test('after a real kill at any step, the next command removes what was left', async () => {
     const child = join(import.meta.dir, 'helpers', 'custody-kill-child.ts');
     let killedWhileWriting = 0, waiting = 0;
