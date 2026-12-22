@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, beforeEach, describe, expect, setSystemTime, spyOn, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -8,7 +8,9 @@ import { currentExitCode, _resetCliExitVerdictForTests } from '../src/core/cli-f
 import { BudgetExhausted } from '../src/core/budget/budget-tracker.ts';
 import { noteEmbedCostStop } from '../src/core/embed-cost-cap.ts';
 import { embedAllClock } from '../src/core/engine-sql/embed-all-run.ts';
+import { runJobsSubmit } from '../src/commands/jobs/submit.ts';
 import { MinionQueue } from '../src/core/minions/queue.ts';
+import { spendRefusal } from '../src/core/minions/spend-authorization.ts';
 import { UnrecoverableError } from '../src/core/minions/errors.ts';
 import { makeEmbedHandler } from '../src/core/minions/handlers/embed.ts';
 import { planEmbedBackfill, requireEmbedBackfillConsent } from '../src/core/embed-consent.ts';
@@ -192,6 +194,42 @@ for (const kind of ['pglite', 'postgres']) {
       const stop: Parameters<typeof noteEmbedCostStop>[0] = { embedded: 3 } as never;
       noteEmbedCostStop(stop, new BudgetExhausted('cap', { reason: 'cost', spent: 1, cap: 1 }), ['--all', '--start-over', '--max-usd', '1']);
       expect(stop.resume_command).toBe('gbrain embed --all');
+    });
+
+    test('a job stopped at its cost cap is resumed without starting over', async () => {
+      const refusal = await spendRefusal(engine, { id: 1, name: 'embed' }, {
+        version: 1, kind: 'authorized', group_id: 'embed-13396', command: 'embed', of: 1, cap_usd: 1, cap_source: 'user', via: 'max_usd',
+        consented_effects: ['paid'], authorized_at: new Date().toISOString(), argv: ['gbrain', 'embed', '--all', '--start-over', '--background'],
+      }, { kind: 'cost' });
+      const text = JSON.stringify([refusal, refusal.message], (_, v) => v instanceof Error ? { ...v, message: v.message } : v);
+      expect(text).toContain('--background');
+      expect(text).not.toContain('--start-over');
+    });
+
+    test('jobs submit does not queue a restart that its price question leaves out', async () => {
+      const exit = spyOn(process, 'exit').mockImplementation((code?: unknown) => { throw new Error(`exit ${code}`); });
+      try {
+        for (const extra of [{ startOver: new Date().toISOString() }, { startOver: true }, { continueRun: 'x' }]) {
+          const args = ['submit', 'embed', '--params', JSON.stringify({ all: true, ...extra }), '--queue-only', '--yes'];
+          await expect(runJobsSubmit({ args, engine, queue: new MinionQueue(engine) } as never)).rejects.toThrow('exit 1');
+        }
+      } finally { exit.mockRestore(); }
+      expect(await engine.executeRaw("SELECT 1 FROM minion_jobs WHERE name = 'embed' AND data->>'startOver' IS NOT NULL AND created_at > now() - interval '1 second'")).toEqual([]);
+    });
+
+    test.skipIf(kind === 'pglite')('a queued --start-over from a computer whose clock is ahead restarts once', async () => {
+      setSystemTime(new Date(Date.now() + 90_000));
+      try { await embedCommand(capped(engine), ['--all', '--start-over', '--background', '--no-images', '--yes'], { SELECTED_CONFIG_BY_ENGINE: new Map() } as never); }
+      finally { setSystemTime(); _resetCliExitVerdictForTests(); process.exitCode = 0; }
+      const [row] = await engine.executeRaw<{ id: number; data: Record<string, unknown> }>("SELECT id, data FROM minion_jobs WHERE name = 'embed' ORDER BY id DESC LIMIT 1");
+      expect(row!.data.startOver).toBeTruthy();
+      const job = { ...row!, updateProgress: async () => {} } as never;
+      onText = text => { if (text.includes('body of n-007')) throw Object.assign(new Error('this text cannot be processed'), { status: 400 }); };
+      await expect(makeEmbedHandler(capped(engine))(job)).rejects.toThrow();
+      onText = undefined;
+      reset();
+      await makeEmbedHandler(capped(engine))(job);
+      expect(sent.length).toBe(1);
     });
 
     test('a page edited behind the walk is embedded with its new text, and only that page is sent twice', async () => {
