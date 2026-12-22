@@ -5,12 +5,10 @@ import type { Migration } from './types.ts';
 // journaled write, and ending one (a database-only write another machine queued included). It also keeps the text of the
 // writes the retirement ended (`owner_retired`): dropping it needs `gbrain.retired_text`, which this release sets where its
 // retention rules or a purge allow it. An older build knows neither the list nor the rule; it reads 55P03 as a busy receipt.
+// gbrain_refuse_older_writer covers what a trigger can't tie to a machine: an older gbrain checks no list when it connects, so
+// on a brain with a retired owner it may only read: pages, facts, sources, links, search data, access rules and settings are closed to it. This release says so on each connection.
 // Fresh installs get the column, function and triggers from this migration (as v294), so column ordinals match.
-export const v360: Migration = {
-  version: 360,
-  name: 'retired_owner_fence',
-  idempotent: true,
-  sql: `
+const FENCE = `
     ALTER TABLE persistence_brain ADD COLUMN IF NOT EXISTS retired_hosts uuid[] NOT NULL DEFAULT '{}';
     CREATE OR REPLACE FUNCTION gbrain_guard_retired_owner() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
     DECLARE
@@ -46,5 +44,30 @@ export const v360: Migration = {
     CREATE TRIGGER gbrain_request_retired_admitter BEFORE INSERT ON persistence_requests FOR EACH ROW
       WHEN (NEW.admitter_host_id IS NOT NULL)
       EXECUTE FUNCTION gbrain_guard_retired_owner();
-  `,
+`;
+
+/** Only PGLite brains retire owners, so a shared Postgres brain pays nothing for this. */
+const OLDER_WRITER = `
+    CREATE OR REPLACE FUNCTION gbrain_refuse_older_writer() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
+    BEGIN
+      IF COALESCE(current_setting('gbrain.retired_owner_aware',true),'')<>'1' AND EXISTS (SELECT 1 FROM persistence_brain WHERE retired_hosts<>'{}') THEN
+        RAISE EXCEPTION 'owner_retired: this brain moved to another machine, and this gbrain is too old to write to it. Update gbrain on this computer; until then it can only read' USING ERRCODE='42501';
+      END IF;
+      RETURN NULL;
+    END $$;
+    DO $$ DECLARE t text; BEGIN
+      FOREACH t IN ARRAY ARRAY['pages','sources','facts','takes','tags','timeline_entries','page_aliases','slug_aliases','page_body_manifest','page_segment_texts','page_versions','content_chunks','links','raw_data','files',
+        'access_members','access_groups','access_group_members','access_member_sources','access_rules','config','persistence_worktrees','persistence_source_bindings','persistence_host_bindings'] LOOP
+        EXECUTE format('DROP TRIGGER IF EXISTS gbrain_older_writer ON %I', t);
+        EXECUTE format('CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR UPDATE OR DELETE ON %I FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer()', t);
+      END LOOP;
+    END $$;
+`;
+
+export const v360: Migration = {
+  version: 360,
+  name: 'retired_owner_fence',
+  idempotent: true,
+  sql: FENCE,
+  sqlFor: { pglite: FENCE + OLDER_WRITER },
 };

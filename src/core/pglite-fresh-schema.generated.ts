@@ -1423,6 +1423,18 @@ AS \$function\$
       RETURN NULL;
     END \$function\$;
 
+CREATE OR REPLACE FUNCTION public.gbrain_refuse_older_writer()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path TO 'pg_catalog', 'public', 'pg_temp'
+AS \$function\$
+    BEGIN
+      IF COALESCE(current_setting('gbrain.retired_owner_aware',true),'')<>'1' AND EXISTS (SELECT 1 FROM persistence_brain WHERE retired_hosts<>'{}') THEN
+        RAISE EXCEPTION 'owner_retired: this brain moved to another machine, and this gbrain is too old to write to it. Update gbrain on this computer; until then it can only read' USING ERRCODE='42501';
+      END IF;
+      RETURN NULL;
+    END \$function\$;
+
 CREATE OR REPLACE FUNCTION public.gbrain_refuse_purged_fact()
  RETURNS trigger
  LANGUAGE plpgsql
@@ -7606,13 +7618,23 @@ CREATE VIEW public.page_links AS  SELECT id,
     to_page_id
    FROM links;
 
+CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.access_group_members FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
+
+CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.access_groups FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
+
+CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.access_member_sources FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
+
 CREATE TRIGGER access_members_mark_restricted AFTER INSERT ON public.access_members FOR EACH ROW EXECUTE FUNCTION gbrain_access_mark_restricted();
 
 CREATE TRIGGER access_members_refresh_serves AFTER INSERT OR DELETE OR UPDATE OF disabled_at, tombstoned_at ON public.access_members FOR EACH STATEMENT EXECUTE FUNCTION gbrain_access_refresh_serves_trigger();
 
+CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.access_members FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
+
 CREATE TRIGGER access_pending_coverage_mark_restricted AFTER INSERT ON public.access_pending_coverage FOR EACH ROW EXECUTE FUNCTION gbrain_access_mark_restricted();
 
 CREATE TRIGGER access_rules_mark_restricted AFTER INSERT ON public.access_rules FOR EACH ROW EXECUTE FUNCTION gbrain_access_mark_restricted();
+
+CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.access_rules FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
 
 CREATE CONSTRAINT TRIGGER trust_generation_update AFTER UPDATE ON access_tokens DEFERRABLE INITIALLY DEFERRED
       FOR EACH ROW WHEN (OLD.min_trust IS DISTINCT FROM NEW.min_trust) EXECUTE FUNCTION gbrain_bump_trust_generation();
@@ -7620,6 +7642,8 @@ CREATE CONSTRAINT TRIGGER trust_generation_update AFTER UPDATE ON access_tokens 
 CREATE TRIGGER config_serves_refresh AFTER INSERT OR UPDATE ON public.config FOR EACH ROW WHEN ((new.key = ANY (ARRAY['access.serves'::text, 'access.serves_derived'::text]))) EXECUTE FUNCTION gbrain_access_refresh_serves_trigger();
 
 CREATE TRIGGER config_serves_refresh_delete AFTER DELETE ON public.config FOR EACH ROW WHEN ((old.key = ANY (ARRAY['access.serves'::text, 'access.serves_derived'::text]))) EXECUTE FUNCTION gbrain_access_refresh_serves_trigger();
+
+CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.config FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
 
 CREATE CONSTRAINT TRIGGER trust_generation_delete AFTER DELETE ON public.config DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN ((old.key ~~ 'trust.%'::text)) EXECUTE FUNCTION gbrain_bump_trust_generation();
 
@@ -7629,6 +7653,8 @@ CREATE CONSTRAINT TRIGGER trust_generation_update AFTER UPDATE ON config DEFERRA
       FOR EACH ROW WHEN ((OLD.key LIKE 'trust.%' OR NEW.key LIKE 'trust.%') AND (OLD.key, OLD.value) IS DISTINCT FROM (NEW.key, NEW.value)) EXECUTE FUNCTION gbrain_bump_trust_generation();
 
 CREATE TRIGGER chunk_search_vector_trigger BEFORE INSERT OR UPDATE OF chunk_text, doc_comment, symbol_name_qualified ON public.content_chunks FOR EACH ROW EXECUTE FUNCTION update_chunk_search_vector();
+
+CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.content_chunks FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
 
 CREATE TRIGGER planner_stats_del AFTER DELETE ON public.content_chunks REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION gbrain_count_modifications();
 
@@ -7645,6 +7671,8 @@ CREATE TRIGGER facts_preserve_withdrawal BEFORE UPDATE OF fact, source_id, visib
 CREATE TRIGGER facts_preserve_withdrawal_insert BEFORE INSERT ON public.facts FOR EACH ROW WHEN (((new.expired_at IS NULL) AND (COALESCE(current_setting('gbrain.fact_withdrawal_stamp_deferred'::text, true), ''::text) <> 'on'::text))) EXECUTE FUNCTION gbrain_preserve_fact_withdrawal();
 
 CREATE TRIGGER facts_refuse_purged BEFORE UPDATE OF fact, source_id, visibility, entity_slug ON public.facts FOR EACH ROW EXECUTE FUNCTION gbrain_refuse_purged_fact();
+
+CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.facts FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
 
 CREATE TRIGGER gbrain_owner_only_row_deleted_trg BEFORE DELETE ON public.facts FOR EACH ROW EXECUTE FUNCTION gbrain_owner_only_row_deleted();
 
@@ -7663,9 +7691,13 @@ CREATE CONSTRAINT TRIGGER trust_generation_update AFTER UPDATE ON facts DEFERRAB
 
 CREATE TRIGGER trust_tier_stamp BEFORE INSERT OR UPDATE ON public.facts FOR EACH ROW EXECUTE FUNCTION gbrain_stamp_trust_tier();
 
+CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.files FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
+
 CREATE TRIGGER guest_marks_immutable BEFORE UPDATE ON public.guest_marks FOR EACH ROW EXECUTE FUNCTION gbrain_guard_guest_records();
 
 CREATE TRIGGER guest_source_database_only BEFORE INSERT OR UPDATE OF source_id ON public.guest_sources FOR EACH ROW EXECUTE FUNCTION gbrain_guard_guest_records();
+
+CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.links FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
 
 CREATE TRIGGER planner_stats_del AFTER DELETE ON public.links REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION gbrain_count_modifications();
 
@@ -7680,7 +7712,11 @@ CREATE CONSTRAINT TRIGGER trust_generation_insert AFTER INSERT ON public.needs_r
 CREATE CONSTRAINT TRIGGER trust_generation_update AFTER UPDATE ON oauth_clients DEFERRABLE INITIALLY DEFERRED
       FOR EACH ROW WHEN (OLD.min_trust IS DISTINCT FROM NEW.min_trust) EXECUTE FUNCTION gbrain_bump_trust_generation();
 
+CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.page_aliases FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
+
 CREATE TRIGGER managed_writer_guard BEFORE INSERT OR DELETE OR UPDATE ON public.page_aliases FOR EACH ROW EXECUTE FUNCTION gbrain_require_managed_writer();
+
+CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.page_body_manifest FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
 
 CREATE TRIGGER managed_writer_guard BEFORE INSERT OR DELETE OR UPDATE ON public.page_body_manifest FOR EACH ROW EXECUTE FUNCTION gbrain_require_managed_writer();
 
@@ -7692,7 +7728,11 @@ CREATE CONSTRAINT TRIGGER trust_generation_insert AFTER INSERT ON public.page_pu
 
 CREATE TRIGGER page_segment_derivations_refuse_purging BEFORE INSERT OR UPDATE OF output, receipt ON public.page_segment_derivations FOR EACH ROW EXECUTE FUNCTION gbrain_refuse_purging_derivation();
 
+CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.page_segment_texts FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
+
 CREATE TRIGGER managed_writer_guard BEFORE INSERT OR DELETE OR UPDATE ON public.page_segment_texts FOR EACH ROW EXECUTE FUNCTION gbrain_require_managed_writer();
+
+CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.page_versions FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
 
 CREATE TRIGGER page_versions_trust_snapshot BEFORE INSERT ON public.page_versions FOR EACH ROW EXECUTE FUNCTION gbrain_snapshot_version_trust();
 
@@ -7701,6 +7741,8 @@ CREATE TRIGGER page_versions_write_attribution BEFORE INSERT ON public.page_vers
 CREATE TRIGGER bump_page_generation_clock_trg AFTER INSERT OR DELETE OR UPDATE ON public.pages FOR EACH STATEMENT EXECUTE FUNCTION bump_page_generation_clock_fn();
 
 CREATE TRIGGER bump_page_generation_trg BEFORE INSERT OR UPDATE ON public.pages FOR EACH ROW EXECUTE FUNCTION bump_page_generation_fn();
+
+CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.pages FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
 
 CREATE TRIGGER gbrain_owner_only_row_deleted_trg BEFORE DELETE ON public.pages FOR EACH ROW EXECUTE FUNCTION gbrain_owner_only_row_deleted();
 
@@ -7750,6 +7792,8 @@ CREATE TRIGGER gbrain_protocol_activation BEFORE UPDATE ON public.persistence_br
 
 CREATE TRIGGER gbrain_effect_protocol BEFORE INSERT OR DELETE OR UPDATE ON public.persistence_effects FOR EACH ROW EXECUTE FUNCTION gbrain_guard_effect_protocol();
 
+CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.persistence_host_bindings FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
+
 CREATE TRIGGER gbrain_request_deferred BEFORE UPDATE OF state ON public.persistence_requests FOR EACH ROW WHEN (((old.state = 'deferred'::text) OR (new.state = 'deferred'::text))) EXECUTE FUNCTION gbrain_guard_deferred_request();
 
 CREATE TRIGGER gbrain_request_protocol BEFORE INSERT OR DELETE OR UPDATE ON public.persistence_requests FOR EACH ROW EXECUTE FUNCTION gbrain_guard_request_protocol();
@@ -7760,9 +7804,15 @@ CREATE TRIGGER gbrain_request_retired_owner BEFORE UPDATE OF state ON public.per
 
 CREATE TRIGGER gbrain_request_retired_text BEFORE UPDATE OF compacted ON public.persistence_requests FOR EACH ROW WHEN ((new.compacted AND (NOT old.compacted) AND (old.error_code = 'owner_retired'::text))) EXECUTE FUNCTION gbrain_guard_retired_owner();
 
+CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.persistence_source_bindings FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
+
 CREATE TRIGGER gbrain_refresh_release BEFORE UPDATE OF state ON public.persistence_worktree_refreshes FOR EACH ROW WHEN (((new.state = ANY (ARRAY['completed'::text, 'aborted'::text])) AND (old.state <> ALL (ARRAY['completed'::text, 'aborted'::text])))) EXECUTE FUNCTION gbrain_release_refresh_barrier();
 
+CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.persistence_worktrees FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
+
 CREATE TRIGGER gbrain_worktree_retired_owner BEFORE INSERT OR UPDATE OF owner_host_id ON public.persistence_worktrees FOR EACH ROW WHEN ((new.owner_host_id IS NOT NULL)) EXECUTE FUNCTION gbrain_guard_retired_owner();
+
+CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.raw_data FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
 
 CREATE TRIGGER shared_skill_delivery_lease AFTER INSERT OR UPDATE OF revisions ON public.shared_skill_delivery_batches FOR EACH ROW EXECUTE FUNCTION gbrain_lease_shared_skill_delivery();
 
@@ -7772,7 +7822,11 @@ CREATE TRIGGER gbrain_skill_publication BEFORE INSERT OR DELETE OR UPDATE ON pub
 
 CREATE TRIGGER gbrain_skill_publication BEFORE INSERT OR DELETE OR UPDATE ON public.shared_skill_revisions FOR EACH ROW EXECUTE FUNCTION gbrain_guard_skill_publication();
 
+CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.slug_aliases FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
+
 CREATE TRIGGER managed_writer_guard BEFORE INSERT OR DELETE OR UPDATE ON public.slug_aliases FOR EACH ROW EXECUTE FUNCTION gbrain_require_managed_writer();
+
+CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.sources FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
 
 CREATE TRIGGER gbrain_owner_only_source_changed_trg BEFORE INSERT OR DELETE OR UPDATE OF config ON public.sources FOR EACH ROW EXECUTE FUNCTION gbrain_owner_only_source_changed();
 
@@ -7786,11 +7840,15 @@ CREATE TRIGGER guest_source_database_only BEFORE UPDATE OF local_path ON public.
 
 CREATE TRIGGER managed_writer_guard BEFORE INSERT OR DELETE OR UPDATE ON public.sources FOR EACH ROW EXECUTE FUNCTION gbrain_require_managed_writer();
 
+CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.tags FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
+
 CREATE TRIGGER managed_writer_guard BEFORE INSERT OR DELETE OR UPDATE ON public.tags FOR EACH ROW EXECUTE FUNCTION gbrain_require_managed_writer();
 
 CREATE TRIGGER tags_knowledge_revision AFTER INSERT OR DELETE OR UPDATE ON public.tags FOR EACH ROW EXECUTE FUNCTION gbrain_advance_tag_revision();
 
 CREATE CONSTRAINT TRIGGER trust_generation_insert AFTER INSERT ON public.take_purges DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (true) EXECUTE FUNCTION gbrain_bump_trust_generation();
+
+CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.takes FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
 
 CREATE TRIGGER gbrain_owner_only_row_deleted_trg BEFORE DELETE ON public.takes FOR EACH ROW EXECUTE FUNCTION gbrain_owner_only_row_deleted();
 
@@ -7810,6 +7868,8 @@ CREATE CONSTRAINT TRIGGER trust_generation_update AFTER UPDATE ON takes DEFERRAB
       FOR EACH ROW WHEN (OLD.trust_tier IS DISTINCT FROM NEW.trust_tier) EXECUTE FUNCTION gbrain_bump_trust_generation();
 
 CREATE TRIGGER trust_tier_stamp BEFORE INSERT OR UPDATE ON public.takes FOR EACH ROW EXECUTE FUNCTION gbrain_stamp_trust_tier();
+
+CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.timeline_entries FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
 
 CREATE TRIGGER gbrain_owner_only_row_deleted_trg BEFORE DELETE ON public.timeline_entries FOR EACH ROW EXECUTE FUNCTION gbrain_owner_only_row_deleted();
 

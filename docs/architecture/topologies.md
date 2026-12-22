@@ -906,6 +906,17 @@ writes wait for a host that never returns.
 `gbrain sources writer deactivate --retire-lost-owner` ends that ownership. Run
 it from an installation whose CLI writer has the full grant.
 
+**There is no going back to an older gbrain.** After the takeover, every gbrain
+from before this command, on any computer, can only read this brain. One that
+tries to change something is refused, and nothing changes:
+
+```
+owner_retired: this brain moved to another machine, and this gbrain is too old to write to it. Update gbrain on this computer; until then it can only read
+```
+
+The older gbrain may add its own suggestion to run `gbrain db-repair`. That does
+not help; update gbrain instead.
+
 **This doesn't cover a shared Postgres brain.** There the command refuses and
 changes nothing. If one of the machines sharing a Postgres brain is lost, reads
 still work, and so do writes to sources other machines own. Writes to the lost
@@ -970,10 +981,9 @@ writer transfer does not open it.
   brain. If both machines push to one Git remote, the old one can push first.
   This machine's push is then refused, nothing is overwritten, and the two copies
   drift apart. Delete the old copy when you no longer need it.
-- If the old machine can open this machine's database directory, for example on a
-  shared drive, and runs a gbrain from before this command, its saves are refused
-  but `gbrain sources archive` is not, nor `gbrain import` before this machine's
-  first save. That is why step 1 comes first. Keep the directory where only this machine can open it.
+- Until the takeover is done, an older gbrain that can open this machine's
+  database directory, for example on a shared drive, can still change the brain.
+  That is why step 1 comes first.
 - GBrain asks for typed confirmation at a terminal, but it cannot tell a person
   from an agent that controls a real terminal.
 

@@ -5977,10 +5977,16 @@
         "idempotent": true,
         "name": "retired_owner_fence",
         "sql": {
-          "length": 2325,
-          "sha256": "35894b346df8efa79929388a6f56082cc425b52ea28efc4b0afb39af6d17cc3b"
+          "length": 2323,
+          "sha256": "1a9c4ee60ec3e03d60460dbcfe6c600f0b6181320ea124f696a8fd528340cfd7"
         },
-        "sqlFor": "absent",
+        "sqlFor": {
+          "pglite": {
+            "length": 3615,
+            "sha256": "9cb11719b787627bb19ed508f4b25dab2ece068bdc0665019bb1ecae0a480517"
+          },
+          "postgres": "absent"
+        },
         "transaction": "absent",
         "verify": "absent",
         "version": 360

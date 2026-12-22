@@ -988,6 +988,7 @@ export class PGLiteEngine implements BrainEngine {
       try {
         const openedPath = this._savedConfig?.database_path || normalizedPath;
         await configurePgliteCodecs(this.db);
+        await this.db.query("SELECT set_config('gbrain.retired_owner_aware','1',false)"); // v360
         if (registerRoots && openedPath) clearLegacyMigrationReceipt(openedPath);
         if (registerRoots) await registerManagedFilesystemEngine(this, openedPath);
         await preservingProcessExitCode(() => snapshotPglitePreOpenLocks(this, openedPath, () => cycleLocksImpl.hasCycleLocksTable(unscopedExecutor(this.cycleLockSql, 'cycle locks: table existence probe before pre-open snapshot')))); notifyPgliteOpened(this, openedPath);

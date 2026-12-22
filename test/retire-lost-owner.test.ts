@@ -20,6 +20,7 @@ import { compactWriteReceipts } from '../src/core/persistence/journal.ts';
 import { installFaultHook } from '../src/core/persistence/fault-points.ts';
 import { submitForgetMutation, submitRememberMutation } from '../src/core/persistence/memory-mutations.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
+import { claimPhysicalRoot } from '../src/core/persistence/physical-root.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { activeWorktreeRefreshes } from '../src/core/persistence/worktree-refresh.ts';
 import { activateSharedSkillPersistence } from '../src/core/persistence/skill-activation.ts';
@@ -550,6 +551,38 @@ describe('#12976 the fence', () => {
     });
     expect(readFileSync(join(root, 'notes', 'fresh.md'), 'utf8')).toContain('Fresh.');
   }, 120_000);
+
+  test('once an owner is retired, an older gbrain on any machine can no longer change pages, facts or sources', async () => {
+    const root = temp('older');
+    await engine.executeRaw("UPDATE sources SET local_path=$1 WHERE id='default'", [root]);
+    await engine.executeRaw("INSERT INTO sources(id,name) VALUES('extra','extra')");
+    await on(oldHome, async () => { await claimWorktree(engine, 'default', root); await write('default', 'put_page', { slug: 'notes/kept', content: page('Kept', 'Kept.') }); await disposePersistenceConsumer(engine); });
+    // An older gbrain does not say that it knows retired owners. It saves an import straight to the database, with no machine id.
+    const asOlder = (known: string) => engine.executeRaw("SELECT set_config('gbrain.retired_owner_aware',$1,false)", [known]);
+    const overwrite = () => engine.executeRaw("UPDATE pages SET compiled_truth='From the old computer.' WHERE slug='notes/kept'");
+    await asOlder('');
+    await engine.transaction(async tx => { await tx.executeRaw("UPDATE pages SET compiled_truth='x' WHERE slug='notes/kept'"); throw new Error('undo'); }).catch(error => expect(error.message).toBe('undo'));
+    await asOlder('1');
+    await on(newHome, async () => { await registerLocalWriter(engine, 'cli'); await retire(); });
+    const changes = [overwrite, () => engine.executeRaw("DELETE FROM pages WHERE slug='notes/kept'"), () => engine.executeRaw("UPDATE sources SET archived=true WHERE id='extra'"),
+      () => engine.executeRaw("DELETE FROM sources WHERE id='extra'"), () => engine.executeRaw('DELETE FROM facts'), () => engine.executeRaw("INSERT INTO sources(id,name) VALUES('new','new')")];
+    const refused = async () => { await asOlder(''); try { for (const change of changes) await expect(change()).rejects.toThrow('owner_retired: this brain moved to another machine'); } finally { await asOlder('1'); } };
+    await refused(); // before this machine's first save
+    await on(newHome, async () => { await claimWorktree(engine, 'default', root); await write('default', 'put_page', { slug: 'notes/first', content: page('First', 'First.') }); });
+    await refused(); // and after it
+    expect(await engine.executeRaw("SELECT slug FROM pages WHERE compiled_truth LIKE '%Kept.%'")).toEqual([{ slug: 'notes/kept' }]);
+    expect(await engine.executeRaw('SELECT id, archived FROM sources ORDER BY id')).toEqual([{ id: 'default', archived: false }, { id: 'extra', archived: false }]);
+  }, 120_000);
+
+  test('a claim a retired machine began and the database refused does not keep the new owner out of the folder', async () => {
+    const { old, root } = await movedAway();
+    await expect(engine.transaction(async tx => {
+      const left = await claimPhysicalRoot(tx, root, { hostId: old });
+      await tx.executeRaw('INSERT INTO persistence_worktrees(id,owner_host_id) VALUES($1::uuid,$2::uuid)', [left.worktreeId, old]);
+    })).rejects.toThrow('owner_retired');
+    await on(newHome, () => write('default', 'put_page', { slug: 'notes/a', content: page('A', 'A.') }));
+    expect(await engine.executeRaw("SELECT slug FROM pages WHERE slug='notes/a'")).toHaveLength(1);
+  });
 
   test('a transaction that names the old id as the publisher is refused by the database', async () => {
     const { old } = await movedAway();

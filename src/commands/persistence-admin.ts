@@ -96,8 +96,7 @@ afterwards; then gbrain sources set-path <source> <folder> if the folder moved, 
 resubmits the safe writes and lists the rest. GBrain cannot stop a computer it cannot reach: if the old one runs
 gbrain again it writes to its own separate copy, those changes never reach this brain, and if both push to one
 Git remote it can push first. Update gbrain on the old computer, or shut that computer down, before you move the
-brain: an older gbrain that can still open this brain's database folder can archive its sources, or import files
-into it until this computer saves something.
+brain: until the takeover is done, an older gbrain that can open this brain's database folder can still change it.
 --copied-identity: this machine was cloned with the old machine's id (host.json); it gets a new id first, so only
 the old one is retired. On a shared Postgres brain the command refuses and changes nothing.
 retry-effects handles parked Git/withdrawal effects and failed embedding effects.
