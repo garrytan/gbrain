@@ -29,7 +29,7 @@ const PATTERN = `${PREFIX}/walk-first`;
 const REFLECTIONS = [1, 2, 3].map(i => `wiki/personal/reflections/week-${i}`);
 const MINE = 'Alice Example told me this in March.';
 const FOUND = `Three weeks in a row you wrote "walk first" (${REFLECTIONS.map(slug => `[[${slug}]]`).join(', ')}).`;
-const EDIT = 'Added by hand: it also helped at Acme Example.';
+const EDIT = 'Added by hand: "it also helped at Acme Example".';
 const page = (body: string) => `---\ntitle: Walk first\ntype: note\n---\n${body}\n`;
 const setup = ({ root }: { root: string }) => { writeFileSync(join(root, '.gitignore'), '\n'); durableGitRepo(root, ['.gitignore']); };
 
@@ -114,8 +114,9 @@ for (const backend of testBackends()) describe(`[${backend}] patterns keep what 
     expect(await text(b)).toContain('Three weeks in a row');
   }), 180_000);
 
-  test('a page edited after a stopped run stays as it is and is named', () => brain(async b => {
+  for (const generated of [false, true]) test(`a page edited after a stopped run stays as it is and is named (${generated ? 'an earlier run wrote it and left its quotes unchecked' : 'the user wrote it'})`, () => brain(async b => {
     await reflect(b, MINE);
+    if (generated) await put(b, PATTERN, page(MINE).replace('type: note', 'type: note\ndream_generated: true'), await revision(b));
     model(async () => write({ content: page(`${MINE}\n\n${FOUND}`), expected_revision: await revision(b) }));
     await run(b, true);
     const mine = await edit(b);

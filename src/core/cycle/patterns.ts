@@ -450,7 +450,7 @@ async function runPatternsPass(engine: BrainEngine, opts: PatternsPhaseOpts, con
     const { putPageRefs, staged, keptEdited, appends, writtenRefs, appendedUnverified } = await collectPatternOutputs(engine, job.id, cycleSourceId, config.outputSlugPrefix);
 
     // #6052: `finalized` leaves out outputs whose managed publication is held (pending or contended); `held` counts them.
-    const { quoteVerify, finalized, held, grounding } = await stampPatternOutputs(engine, maintenance, putPageRefs, staged, appends, submitted, derivation, config, cycleSourceId, cycleDate, opts.signal);
+    const { quoteVerify, finalized, held, grounding } = await stampPatternOutputs(engine, maintenance, putPageRefs, staged, keptEdited, appends, submitted, derivation, config, cycleSourceId, cycleDate, opts.signal);
     const fileHolds: string[] = [];
     const reverseWriteCount = maintenance ? await verifyMaintenanceOutputs(engine, maintenance, finalized)
       : opts.brainDir === null ? 0 : await reverseWriteRefs(engine, opts.brainDir, writtenRefs, cycleSourceId, opts.signal, fileHolds);
@@ -847,13 +847,13 @@ When done, briefly list the pattern slugs you wrote/updated in your final messag
  * report (pattern-grounding.ts): a page whose grounding failed is neither stamped nor counted as written.
  */
 async function stampPatternOutputs(engine: BrainEngine, maintenance: MaintenanceAuthority | null, written: Array<{ slug: string; source_id: string }>,
-  staged: ReadonlyMap<string, StagedPage>, appends: TimelineAppend[], reflections: ReflectionRef[], derivation: Derivation & { declaration: DerivationDeclaration },
+  staged: ReadonlyMap<string, StagedPage>, keptEdited: readonly string[], appends: TimelineAppend[], reflections: ReflectionRef[], derivation: Derivation & { declaration: DerivationDeclaration },
   config: { outputSlugPrefix: string; sourceSlugPrefix: string }, sourceId: string, cycleDate: string, signal?: AbortSignal) {
   const heldSlugs = new Set<string>();
   const run = await beginGroundingRun(engine, sourceId);
   // G6: on a managed brain a page this run grounds carries its provenance stamp in the same publication.
   const stamp = { reason: `derived from reflections under ${config.sourceSlugPrefix}/; raw traces live on the cited reflection pages`, seat: sharedSeat(reflections) ?? null };
-  const pages = await groundPatternPages(engine, maintenance, written, reflections, config.outputSlugPrefix, sourceId, cycleDate, signal, heldSlugs, derivation, run, stamp, staged);
+  const pages = await groundPatternPages(engine, maintenance, written, reflections, config.outputSlugPrefix, sourceId, cycleDate, signal, heldSlugs, derivation, run, stamp, staged, keptEdited);
   const appended = await groundTimelineAppends(engine, maintenance, appends, reflections, sourceId, cycleDate, signal, heldSlugs, derivation, run);
   const grounding = await finishGroundingRun(engine, run);
   const outputs = [...written, ...[...new Set(appends.map(a => a.slug))].map(slug => ({ slug, source_id: sourceId }))]
@@ -993,18 +993,19 @@ async function stampProvenance(engine: BrainEngine, maintenance: MaintenanceAuth
  * there and the loop moves on; without it every publish error propagates.
  * `derivation` (#5575) is the pass's taint: a page this run wrote is written back at that tier. With `grounding`
  * (GBRA-130 A-23) one page whose write-back fails is recorded there and the loop moves on (run-scoped errors and a
- * systemic run still throw), and a leftover page held at its current content is skipped.
+ * systemic run still throw), and a leftover page held at its current content is skipped. A page in `keptEdited` is not a
+ * leftover (#13524).
  */
 export async function groundPatternPages(engine: BrainEngine, maintenance: MaintenanceAuthority | null, refs: Array<{ slug: string; source_id: string }>,
   reflections: ReflectionRef[], outputSlugPrefix: string, sourceId: string, cycleDate: string, signal?: AbortSignal, heldSlugs?: Set<string>,
-  derivation?: Derivation & { declaration: DerivationDeclaration }, grounding?: GroundingRun, stamp?: PatternStamp, staged?: ReadonlyMap<string, StagedPage>):
+  derivation?: Derivation & { declaration: DerivationDeclaration }, grounding?: GroundingRun, stamp?: PatternStamp, staged?: ReadonlyMap<string, StagedPage>, keptEdited: readonly string[] = []):
   Promise<{ pages: number; quarantined: number; repaired: number } | null> {
   const { dreamQuoteVerifyEnabled, groundSource, verifyBody } = await import('./synthesize-verify.ts');
   if (!await dreamQuoteVerifyEnabled(engine)) return null;
   const leftover = (await engine.executeRaw<{ slug: string; content_hash: string | null }>(
     `SELECT slug, content_hash FROM pages WHERE source_id = $1 AND slug LIKE $2 AND deleted_at IS NULL
        AND frontmatter->>'dream_generated' = 'true' AND frontmatter->>'quote_verified_at' IS NULL`, [sourceId, `${outputSlugPrefix}/%`]))
-    .filter(r => !grounding || !groundingHeld(grounding, r.slug, r.content_hash ?? null));
+    .filter(r => !keptEdited.includes(r.slug) && (!grounding || !groundingHeld(grounding, r.slug, r.content_hash ?? null)));
   const slugs = [...new Set([...refs.map(r => r.slug).filter(slug => slug.startsWith(`${outputSlugPrefix}/`)), ...leftover.map(r => r.slug)])];
   if (slugs.length === 0) return { pages: 0, quarantined: 0, repaired: 0 };
   const sources = await loadGroundingSources(engine, sourceId, reflections, groundSource);
