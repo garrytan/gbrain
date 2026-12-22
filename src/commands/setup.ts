@@ -33,6 +33,7 @@ import { runOpenclawSendGuardStatus } from './setup-openclaw-status.ts';
 import { describePiSkill, readPiSkillState, removePiSkillExtension, syncPiSkillExtension } from '../core/setup/pi-skill-extension.ts';
 import { hasTurnRuleHook, isTurnRuleHarness, removeTurnRuleHook, syncTurnRuleHook, type TurnHookOutcome, type TurnRuleHarness } from '../core/setup/turn-hook.ts';
 import { inspectTurnHook, TURN_HOOK_NATIVE_INSPECT, turnHookFix, verifyTurnHook, type TurnHookVerdict } from '../core/setup/turn-hook-check.ts';
+import { HOST_BRAIN_ID } from '../core/brain-registry.ts';
 import { opError, OperationError } from '../core/ops/contract.ts';
 import { cliRenderContext, docsUrl, renderCliError, renderNotice, shellQuote as shellQuoteArgv, type Action, type Notice } from '../core/agent-output.ts';
 import { writeCliNotices } from '../core/interop-notices.ts';
@@ -143,7 +144,7 @@ import { describeVoiceHintOutcome, isVoiceHintCapableHarness, priorVoiceHint, un
 import { HARNESS_ADAPTERS } from '../core/harness/registry.ts';
 import { HISTORY_VALUE_FLAGS, historyFor, parseHistoryFlags, recordHistoryReceipt, withHistoryDecision, type HistoryFlags, type HistoryOutcome } from './setup-history.ts';
 import { parseSuggestionFlag, suggestionFor, type SuggestionMarker } from './setup-suggestion.ts';
-import { applyBrainLayout, askBrainShape, brainShapeDecision, chosenBrainEnv, describeLayout, layoutNotices, parseLayoutFlags, pinSetupBrain, withBrainShape, type BrainShape, type LayoutOutcome } from './setup-brain-layout.ts';
+import { applyBrainLayout, askBrainShape, brainShapeDecision, chosenBrainEnv, describeLayout, layoutNotices, mountedCaptureRefusal, parseLayoutFlags, pinSetupBrain, withBrainShape, type BrainShape, type LayoutOutcome } from './setup-brain-layout.ts';
 import { isInteractive } from '../core/interaction.ts';
 import { SETUP_HELP } from './setup-help.ts';
 
@@ -618,6 +619,7 @@ export async function runSetup(argv: string[], deps: { openclaw?: { bin?: string
     let binding = entryBinding(flags, found.mcp.stdioMember);
     const brainId = pinSetupBrain(prior?.brain_id, labelsPeople(flags, binding));
     if (binding.member || brainId) { plan = { ...plan, ...(binding.member ? { stdioMember: binding.member } : {}), ...(brainId ? { brainId } : {}) }; found = inspectClaudeSetup(plan); }
+    if (flags.capture && brainId && brainId !== HOST_BRAIN_ID) return refuse(mountedCaptureRefusal(brainId), out);
     if (found.mcp.state === 'remote') return refuse(hostedConnection(found.mcp.url ?? 'a hosted brain', true, flags), out);
 
     const pluginOwner = flags.name === 'gbrain' ? claudePluginProvidesName(claudeUserSettingsPath(), 'gbrain') : null;
@@ -893,6 +895,7 @@ async function runCodexSetup(flags: SetupFlags, launcher: string, cfg: GBrainCon
     let binding = entryBinding(flags, found.mcp.stdioMember);
     const brainId = pinSetupBrain(prior?.brain_id, labelsPeople(flags, binding));
     if (binding.member || brainId) { plan = { ...plan, ...(binding.member ? { stdioMember: binding.member } : {}), ...(brainId ? { brainId } : {}) }; found = inspectCodexSetup(plan); }
+    if (flags.capture && brainId && brainId !== HOST_BRAIN_ID) return refuse(mountedCaptureRefusal(brainId), out);
     if (found.mcp.state === 'remote') return refuse(hostedConnection(found.mcp.url ?? 'a hosted brain', true, flags, 'codex'), out);
 
     const pluginOwner = codexPluginProvidesName(paths.configPath, flags.name);

@@ -56,7 +56,7 @@ describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))(
     mine = join(tmp, 'my-transcripts');
     hooks = join(tmp, '.gbrain', 'transcripts', 'corpus');
     for (const dir of [mine, join(tmp, 'ws')]) mkdirSync(dir, { recursive: true });
-    for (const key of ['GBRAIN_HOME', 'GBRAIN_BRAIN_ID', 'GBRAIN_SOURCE']) { saved[key] = process.env[key]; delete process.env[key]; }
+    for (const key of ['GBRAIN_HOME', 'GBRAIN_BRAIN_ID', 'GBRAIN_SOURCE', 'GBRAIN_DATABASE_URL', 'DATABASE_URL']) { saved[key] = process.env[key]; delete process.env[key]; }
     process.env.GBRAIN_HOME = tmp;
     __resetCheckpointHarvestForTests();
     await engine.executeRaw('DELETE FROM facts');

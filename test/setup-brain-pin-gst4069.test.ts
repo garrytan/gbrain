@@ -13,7 +13,7 @@
  *    stdio entry started from another directory over the MCP SDK's stdio client.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -127,5 +127,13 @@ describe('gbrain setup pins the labelled brain in the registration (GST-4069)', 
     expect(r.exitCode, r.stdout + r.stderr).toBe(0);
     expect(claudeEntry(b).env.GBRAIN_BRAIN_ID).toBeUndefined();
     expect(claudeReceipt(b).brain_id).toBeUndefined();
+  }, 600_000);
+
+  for (const harness of ['claude-code', 'codex']) test(`${harness}: transcripts are never captured for a mounted brain (#13376)`, async () => {
+    const { b, env, elsewhere } = await mountBox();
+    const r = await runCli(['--brain', 'example-mount', 'setup', harness, '--capture', '--json', '--gbrain-bin', b.bin], { env, cwd: elsewhere, timeoutMs: 240_000 });
+    expect(r.exitCode, r.stdout + r.stderr).not.toBe(0);
+    expect(r.stdout + r.stderr).toContain('--capture saves session transcripts for this computer');
+    for (const path of ['.claude.json', join('.claude', 'settings.json'), join('.codex', 'config.toml'), join('.codex', 'hooks.json')]) expect(existsSync(join(b.home, path)), path).toBe(false);
   }, 600_000);
 });

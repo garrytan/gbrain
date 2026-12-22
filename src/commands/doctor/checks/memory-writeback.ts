@@ -42,7 +42,7 @@ import { readClientOpUsage } from '../../../core/mcp-usage.ts';
 import { OPENCLAW_COMPACT_EVENT, readHeartbeatTail } from '../../../core/context/hook-heartbeat.ts';
 import { CORPUS_UNINGESTED_RETENTION_FACTOR, CORPUS_UNRESOLVED_STAMP, CORPUS_WINDOW_FAILURE_CAP, corpusBacklog, corpusFileAwaitsExtraction, corpusFileSessionId, corpusFileStamp, corpusFailureHeld, corpusSpoolDir, isCorpusSourceStamp, listCorpusFailures, parseWbFileName, readCorpusFailure } from '../../../core/context/corpus-segments.ts';
 import { isOwnCorpusFolder, readSessionSource, type SessionSourceRecord } from '../../../core/context/corpus-source.ts';
-import { corpusScans, heldCorpusSessions, sessionCorpusDirs } from '../../../core/context/session-corpus-dirs.ts';
+import { corpusScans, heldCorpusSessions, hookCorpusDirLeftUnread, sessionCorpusDirs } from '../../../core/context/session-corpus-dirs.ts';
 import { readHarnessReceiptState } from '../../../core/bootstrap/format.ts';
 import { mutedFirstRunDecisionsNotice } from '../../../core/onboard/mcp-onboarding.ts';
 import {
@@ -113,7 +113,7 @@ const LONG_UNREAD_NAMED = 5;
 
 /** The folders the sweep reads, or the hooks' alone when the database setting can't be read. */
 const corpusDirs = (engine: BrainEngine): Promise<string[]> =>
-  sessionCorpusDirs({ getConfig: (key) => engine.getConfig(key).catch(() => null) }); // silent-read-ok: the hooks' folder is still checked
+  sessionCorpusDirs(engine, (key) => engine.getConfig(key).catch(() => null)); // silent-read-ok: the hooks' folder is still checked
 
 /**
  * #6268: captured session files held because nothing proves their source
@@ -319,6 +319,17 @@ async function corpusBacklogProblem(engine: BrainEngine, fileCfg: ReturnType<typ
     + (gone ? `. Separately, ${gone}` : '');
 }
 
+/** #13376: captures this brain leaves alone because a database URL in the environment took the host brain's place. */
+async function leftUnreadProblem(engine: BrainEngine, details: Record<string, unknown>): Promise<string | null> {
+  const dir = hookCorpusDirLeftUnread(engine, await corpusDirs(engine));
+  if (!dir) return null;
+  const waiting = corpusScans([dir]).reduce((n, { base }) => n + filteredCorpusBacklog(base, DAY_MS, Date.now(), new Set(), () => {}).pending, 0);
+  if (!waiting) return null;
+  details.corpus_left_unread = { folder: dir, pending: waiting };
+  return `${waiting} captured session file(s) in ${dir} are not read, because GBRAIN_DATABASE_URL or DATABASE_URL names another database than config.json does. `
+    + `Ask the user whether this database is their own brain; if it is, run: gbrain config set dream.synthesize.session_corpus_dir ${/\s/.test(dir) ? JSON.stringify(dir) : dir}`;
+}
+
 /** #6785: the problem text a stopped corpus window carries; the check's fix keys on it. */
 const CORPUS_RETRY_COMMAND = 'gbrain sweep --retry-failed --apply';
 
@@ -479,6 +490,8 @@ export async function buildMemoryWritebackCheck(engine: BrainEngine | null): Pro
     const sourceIds = () => (cachedSources ??= brainSourceIdSet(engine));
     const corpusProblem = await corpusBacklogProblem(engine, fileCfg, details, sourceIds).catch(() => null);
     if (corpusProblem) problems.push(corpusProblem);
+    const leftUnread = await leftUnreadProblem(engine, details).catch(() => null);
+    if (leftUnread) problems.push(leftUnread);
     const holdProblem = await corpusSourceHoldProblem(engine, details, sourceIds).catch(() => null);
     if (holdProblem) problems.push(holdProblem);
     const compactProblem = await openclawCompactionProblem(details).catch(() => null);

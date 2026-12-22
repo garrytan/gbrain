@@ -131,9 +131,18 @@ the database. So the setting never moves where the hooks write: it adds a folder
 to read. The sweep, `gbrain sweep --retry-failed` and `--assign-corpus`,
 `gbrain doctor` and `gbrain serve` look in the setting's folder and in the
 hooks' folder, each once. Captured sessions in `sourced/` go first, the oldest
-ahead, 20 files a pass. A mounted brain learns only from
-the session folder its own settings name, and from none when it names none. Dream
-synthesis and `extract_atoms` still read only the setting's folder.
+ahead, 20 files a pass. Dream synthesis and `extract_atoms` still read only the
+setting's folder.
+
+**Your own sessions stay out of every other brain.** A mounted brain learns only
+from the session and meeting folders its own database names, and from none when
+it names none. A folder in `config.json` doesn't count for it. A `gbrain serve`
+for a mounted brain doesn't answer your session hooks either: they need a serve
+of your own brain. The same goes for a database that `GBRAIN_DATABASE_URL` or
+`DATABASE_URL` names instead of the one in `config.json`; `gbrain doctor` then
+says which sessions are left unread. If that database is your own brain, run
+`gbrain config set dream.synthesize.session_corpus_dir <folder>` with that
+variable set.
 
 **A folder of your own is safe to name there.** Only in gbrain's default folder
 does the end of a session delete old files. In any other folder nothing is

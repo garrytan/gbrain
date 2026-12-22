@@ -64,9 +64,13 @@ export async function retryManagedAtomBatch(engine: BrainEngine, sourceId: strin
       const retry = session.retry;
       const origin = retry.origin;
       if (origin.kind === 'transcript') {
-        const cfg = await (await import('../config.ts')).loadConfigWithEngine(engine) as unknown as { dream?: { synthesize?: { session_corpus_dir?: string } } } | null;
+        const { atomTranscriptDirs, transcriptIsOutsideBrain } = await import('../context/session-corpus-dirs.ts');
+        const dirs = await atomTranscriptDirs(engine);
+        if (transcriptIsOutsideBrain(engine, origin.locator, dirs)) throw opError('transcript_source_mismatch', `The transcript of atom batch ${requestId} is not in a folder this brain's own settings name, so nothing was started.`,
+          `Transcript ${origin.locator} can belong to this computer's own brain, and a mounted brain reads transcripts only from the folders its database names. Read the batch's receipt and report it to the user; if the transcript is this brain's, they set dream.synthesize.session_corpus_dir on it to that folder.`,
+          { reason: 'transcript_outside_brain', fix: receiptFix(requestId) });
         const { transcriptSourceHold } = await import('../cycle/synthesize-source-routing.ts');
-        const hold = await transcriptSourceHold(engine, origin.locator, { corpusDir: cfg?.dream?.synthesize?.session_corpus_dir ?? null, sourceId });
+        const hold = await transcriptSourceHold(engine, origin.locator, { corpusDir: dirs.session_corpus_dir ?? null, sourceId });
         check();
         if (hold) throw opError('transcript_source_mismatch', `The transcript of atom batch ${requestId} does not belong to source ${sourceId}, so nothing was started.`,
           hold.owner

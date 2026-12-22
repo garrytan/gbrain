@@ -23,6 +23,8 @@ import { opError } from './ops/contract.ts';
 import { openRequestConfigSnapshot, type RequestConfigSnapshot } from './config-snapshot.ts';
 import { recordSchemaVersionIfKnown } from './migrate-pending.ts';
 import { withPgliteClosingWaitCap } from './pglite-lifecycle.ts';
+import { HOST_BRAIN_ID } from './brain-registry.ts';
+import { markEngineBrain } from './host-brain.ts';
 import { assertNotForeignDatabase } from './foreign-database-guard.ts';
 import { assertValidPgliteDatabasePath } from './pglite-path-guard.ts';
 
@@ -716,6 +718,7 @@ export async function connectEngineForServe(hooks: EngineConnectHooks, opts: Eng
     ? await (await import('./engine-construct.ts')).constructEngine(engineConfig)
     : await (await import('./engine-factory.ts')).createEngine(engineConfig);
   hooks.SELECTED_CONFIG_BY_ENGINE.set(engine, config);
+  markEngineBrain(engine, HOST_BRAIN_ID);
   const noRetry = process.argv.includes('--no-retry-connect') || process.env.GBRAIN_NO_RETRY_CONNECT === '1';
   const { connectWithRetry } = await import('./db.ts');
   const explicitCap = noRetry ? 0 : opts.liveServeWaitMs;

@@ -32,7 +32,9 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync }
 import { homedir } from 'node:os';
 import { basename, dirname, join, posix, resolve, win32 } from 'node:path';
 import type { Decision, Notice } from '../core/agent-output.ts';
+import { HOST_BRAIN_ID } from '../core/brain-registry.ts';
 import { gbrainPath } from '../core/config.ts';
+import { opError, type OperationError } from '../core/ops/contract.ts';
 import { resolveBrainId } from '../core/brain-resolver.ts';
 import { getCliOptions, setCliOptions } from '../core/cli-options.ts';
 import { COMPANY_FIRST_ADD_ARGS } from '../core/setup/company-source.ts';
@@ -333,6 +335,11 @@ export function pinSetupBrain(prior: string | undefined, labels: boolean): strin
   setCliOptions({ ...getCliOptions(), brain });
   return brain;
 }
+
+/** #13376: hooks keep every transcript of this computer in one folder, and only the main brain reads it. */
+export const mountedCaptureRefusal = (brainId: string): OperationError => opError('invalid_params',
+  `--capture saves session transcripts for this computer's main brain, and this setup is for the added brain "${brainId}". Nothing was written.`,
+  `Run the setup again without --capture. \`gbrain --brain ${HOST_BRAIN_ID} setup\` with --capture saves them for the main brain.`);
 
 /** The --shape (and --team) of this run, for a printed setup re-run that has to keep them. */
 export const shapeArgv = (shape: BrainShape | undefined, team: boolean): string[] => [...(shape ? ['--shape', shape] : []), ...(team ? ['--team'] : [])];

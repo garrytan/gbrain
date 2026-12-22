@@ -46,7 +46,7 @@
 //   Reads dream.synthesize.session_corpus_dir + meeting_transcripts_dir
 //   via loadConfigWithEngine() (D9 #10: precedence is file > DB > defaults;
 //   no GBRAIN_DREAM_* env vars exist). Closes PR #1416's silent-config bug
-//   for this caller.
+//   for this caller. A brain other than the host reads its own database only (#13376).
 //
 // Budget: $0.30/source/run, key `cycle.extract_atoms.budget_usd`.
 // Exceeded budget halts with PhaseStatus='warn' + partial result.
@@ -107,6 +107,7 @@ import { atomGenerationOrigin, atomInputPin, heldAtomInputExclusionSql, publishM
 import { currentHoldIds, heldForInput } from '../generations/publish.ts';
 import { ATOM_TYPES, ATOMS_RESPONSE_SCHEMA } from './extract-atoms-schema.ts';
 import { parseAtomsOutcome } from './extract-atoms-parse.ts';
+import type { TranscriptDirs } from '../context/session-corpus-dirs.ts';
 export { parseAtomsOutcome, parseAtomsResponse, type AtomsParseOutcome } from './extract-atoms-parse.ts';
 
 const DEFAULT_BUDGET_USD = 0.3;
@@ -693,13 +694,9 @@ export async function runPhaseExtractAtoms(
   const chat = opts._chat ?? gatewayChat;
   const batchRun = await startAtomBatchRun(engine, sourceId, { dryRun: opts.dryRun || opts._managedRetry !== undefined, replayOnly: opts.batchReplayOnly, deps: opts._batchDeps, signal: opts.signal }); // #9820: an explicit retry reruns the model now
   const managed = await managedAtomSession(engine, sourceId, opts._managedRetry, opts.attempt?.writeWait, opts.signal);
-  // v0.41.2.1: loadConfigWithEngine() so the dream.* DB-plane merge from Phase 1 reaches this phase.
-  let transcriptDirs: { session_corpus_dir?: string; meeting_transcripts_dir?: string } | undefined;
-  try {
-    const cfg = (opts._loadConfig ? await opts._loadConfig() : await (await import('../config.ts')).loadConfigWithEngine(engine)) as unknown as
-      { dream?: { synthesize?: typeof transcriptDirs } } | null;
-    transcriptDirs = cfg?.dream?.synthesize;
-  } catch { transcriptDirs = undefined; }
+  let transcriptDirs: TranscriptDirs | undefined;
+  try { transcriptDirs = await (await import('../context/session-corpus-dirs.ts')).atomTranscriptDirs(engine, opts._loadConfig); }
+  catch { transcriptDirs = undefined; }
   const sourceRouting = emptySessionSourceRouting();
   if (managed && !opts.dryRun) { // GBRA-161 PR 1b: finish what a crash after an activation left
     for (const member of await resumeManagedGenerationMembers(engine, managed, { corpusDir: transcriptDirs?.session_corpus_dir ?? null })) {

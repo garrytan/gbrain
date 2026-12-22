@@ -6,17 +6,16 @@
  * lane that turns captured sessions into facts therefore looks in both; the setting adds a folder to read and never
  * takes the hooks' folder away.
  *
- * `config.json`, the hooks and the default folder belong to the host brain. A mounted brain learns only from the folder
- * its own database names.
+ * `config.json`, the hooks and the default folder belong to the host brain. A mounted brain, or another database named
+ * by a URL in the environment, learns only from the folder its own database names.
  */
-import { isAbsolute, join, relative } from 'node:path';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
-import { HOST_BRAIN_ID } from '../brain-registry.ts';
-import { resolveBrainId } from '../brain-resolver.ts';
-import { getCliOptions } from '../cli-options.ts';
-import { loadConfig } from '../config.ts';
+import { loadConfig, loadConfigWithEngine, type GBrainConfig } from '../config.ts';
 import { resolveGbrainHome } from '../gbrain-home.ts';
+import { brainOfEngine } from '../host-brain.ts';
 import { resolveCorpusDirValue } from './checkpoint-policy.ts';
+import { relativeEscapesRoot } from '../path-confine.ts';
 import { corpusDirIdentity, corpusSpoolDir } from './corpus-segments.ts';
 import { listCorpusSourceHolds, type CorpusSourceHolds } from './corpus-source.ts';
 
@@ -27,20 +26,45 @@ function fileSetting(): unknown {
   try { return loadConfig()?.dream?.synthesize?.session_corpus_dir; } catch { return undefined; }
 }
 
-function servesHostBrain(): boolean {
-  // silent-read-ok: when it isn't clear which brain this is, none of the host's folders is read
-  try { return resolveBrainId(getCliOptions().brain) === HOST_BRAIN_ID; } catch { return false; }
-}
+const defaultDir = (): string => join(resolveGbrainHome(), 'transcripts', 'corpus');
 
 /** The setting's folder, then the folder the session hooks write to when that is another one. */
-export async function sessionCorpusDirs(engine: Pick<BrainEngine, 'getConfig'>): Promise<string[]> {
-  const inDatabase = await engine.getConfig(CORPUS_KEY);
-  if (!servesHostBrain()) return inDatabase && isAbsolute(inDatabase.trim()) ? [inDatabase.trim()] : [];
-  const fallback = join(resolveGbrainHome(), 'transcripts', 'corpus');
+export async function sessionCorpusDirs(
+  engine: Pick<BrainEngine, 'getConfig'>,
+  read: (key: string) => Promise<string | null> = key => engine.getConfig(key),
+): Promise<string[]> {
+  const inDatabase = await read(CORPUS_KEY);
+  if (brainOfEngine(engine) !== 'host') return inDatabase && isAbsolute(inDatabase.trim()) ? [inDatabase.trim()] : [];
   const inFile = fileSetting();
-  const configured = resolveCorpusDirValue(inDatabase, inFile, fallback, isAbsolute);
-  const hooks = resolveCorpusDirValue(null, inFile, fallback, isAbsolute);
+  const configured = resolveCorpusDirValue(inDatabase, inFile, defaultDir(), isAbsolute);
+  const hooks = resolveCorpusDirValue(null, inFile, defaultDir(), isAbsolute);
   return corpusDirIdentity(hooks) === corpusDirIdentity(configured) ? [configured] : [configured, hooks];
+}
+
+/** The hooks' folder when this brain leaves it unread only because a database URL in the environment took the host's place. */
+export function hookCorpusDirLeftUnread(engine: Pick<BrainEngine, 'getConfig'>, readDirs: readonly string[]): string | null {
+  if (brainOfEngine(engine) !== 'replaced') return null;
+  const hooks = resolveCorpusDirValue(null, fileSetting(), defaultDir(), isAbsolute);
+  return readDirs.some(dir => corpusDirIdentity(dir) === corpusDirIdentity(hooks)) ? null : hooks;
+}
+
+type DreamSettings = NonNullable<NonNullable<GBrainConfig['dream']>['synthesize']>;
+export type TranscriptDirs = Pick<DreamSettings, 'session_corpus_dir' | 'meeting_transcripts_dir'>;
+
+/** The transcript folders atom extraction reads: `config.json` first on the host brain, the brain's own database alone on any other. */
+export async function atomTranscriptDirs(engine: BrainEngine, load: () => GBrainConfig | Promise<GBrainConfig | null> | null = () => loadConfigWithEngine(engine)): Promise<TranscriptDirs> {
+  if (brainOfEngine(engine) === 'host') return (await load())?.dream?.synthesize ?? {};
+  const [sessions, meetings] = await Promise.all([engine.getConfig(CORPUS_KEY), engine.getConfig('dream.synthesize.meeting_transcripts_dir')]);
+  return { ...(sessions ? { session_corpus_dir: sessions } : {}), ...(meetings ? { meeting_transcripts_dir: meetings } : {}) };
+}
+
+/** A brain other than the host reads no transcript outside the folders its own database names, also when an old batch still points at one. */
+export function transcriptIsOutsideBrain(engine: BrainEngine, filePath: string, dirs: TranscriptDirs): boolean {
+  if (brainOfEngine(engine) === 'host') return false;
+  return ![dirs.session_corpus_dir, dirs.meeting_transcripts_dir].some(dir => {
+    const inside = dir ? relative(resolve(dir), resolve(filePath)) : '';
+    return inside !== '' && !relativeEscapesRoot(inside);
+  });
 }
 
 export interface CorpusScan {

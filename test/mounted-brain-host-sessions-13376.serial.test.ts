@@ -1,0 +1,276 @@
+/**
+ * #13376: a brain opened next to the host's own one never receives the host's sessions. It reads only the folder its own
+ * database names, whichever command reads it and whatever the routing files say later, and its serve never answers on
+ * the socket the host's session hooks call. A database URL in the environment that replaces the host's database counts
+ * as another brain too.
+ * PGLite always; Postgres too when DATABASE_URL is set.
+ *
+ * SERIAL: changes the working directory and GBRAIN_HOME, and replaces the chat transport.
+ */
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { buildMemoryWritebackCheck } from '../src/commands/doctor/checks/memory-writeback.ts';
+import { runHook } from '../src/commands/hook.ts';
+import { __setChatTransportForTests, resetGateway, type ChatOpts, type ChatResult } from '../src/core/ai/gateway.ts';
+import { BrainRegistry, loadMounts } from '../src/core/brain-registry.ts';
+import { resolveBrainId } from '../src/core/brain-resolver.ts';
+import type { CapabilityReport } from '../src/core/capability.ts';
+import { resolveSocketPathForConfig, socketHasLiveListener } from '../src/core/context/resolve-ipc.ts';
+import { __drainCheckpointHarvestForTests, __resetCheckpointHarvestForTests } from '../src/core/context/checkpoint-harvest.ts';
+import { atomTranscriptDirs, sessionCorpusDirs } from '../src/core/context/session-corpus-dirs.ts';
+import { runPhaseExtractAtoms } from '../src/core/cycle/extract-atoms.ts';
+import { connectEngineForServe } from '../src/core/engine-connect.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { __resetFactsQueueForTests } from '../src/core/facts/queue.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { runMaintenanceSweep } from '../src/core/sweep.ts';
+import { bindResolveIpcForServe } from '../src/mcp/resolve-ipc-binding.ts';
+import { spoolPath } from './helpers/corpus-spool.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+
+const KEY = 'dream.synthesize.session_corpus_dir';
+const MEETINGS = 'dream.synthesize.meeting_transcripts_dir';
+const KEYED: CapabilityReport = {
+  embeddings: { available: false }, extraction: { available: true, provider: 'anthropic' }, search: 'keyword-only', mode: 'keyed',
+};
+const backends: Array<string | undefined> = [undefined, ...(process.env.DATABASE_URL ? [process.env.DATABASE_URL] : [])];
+const ENV = ['GBRAIN_HOME', 'GBRAIN_BRAIN_ID', 'GBRAIN_SOURCE', 'GBRAIN_DATABASE_URL', 'DATABASE_URL', 'CLAUDE_CONFIG_DIR'];
+
+describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))('a brain opened next to the host brain (%s)', (_name, url) => {
+  const saved: Record<string, string | undefined> = {};
+  const startDir = process.cwd();
+  let store: string;
+  let target: { engine: 'pglite'; database_path: string } | { engine: 'postgres'; database_url: string };
+  let drop: () => Promise<unknown> = async () => {};
+  let tmp: string;
+  let home: string;
+  let project: string;
+  let personal: string;
+  let registry: BrainRegistry;
+  let team: BrainEngine;
+  let read: string[];
+
+  beforeAll(async () => {
+    for (const key of ENV) saved[key] = process.env[key];
+    store = mkdtempSync(join(tmpdir(), 'gb-team-'));
+    if (url) {
+      const pg = await isolatedPersistencePostgres(url);
+      target = { engine: 'postgres', database_url: pg.databaseUrl };
+      drop = pg.close;
+      return;
+    }
+    target = { engine: 'pglite', database_path: join(store, 'team.pglite') };
+    const seed = new PGLiteEngine();
+    await seed.connect({ database_path: target.database_path });
+    await seed.initSchema();
+    await seed.disconnect();
+  }, 120_000);
+  afterAll(async () => { await drop(); rmSync(store, { recursive: true, force: true }); });
+
+  /** The host's own settings: a brain nobody opens here, and the folder its transcripts are in. */
+  const hostSettings = (extra: Record<string, unknown> = {}) => writeFileSync(join(home, 'config.json'), JSON.stringify({
+    engine: 'pglite', database_path: join(home, 'brain.pglite'),
+    dream: { synthesize: { session_corpus_dir: personal, meeting_transcripts_dir: join(tmp, 'meetings') } }, ...extra,
+  }));
+  const talk = (text: string) => `[user]\n${text}\n${'[assistant]\nNoted, we keep the plan in one place so everyone reads the same numbers.\n'.repeat(40)}`;
+  const reply = (opts: ChatOpts): ChatResult => {
+    read.push(JSON.stringify(opts.messages));
+    return {
+      text: JSON.stringify({ facts: [{ fact: 'Keeps the spare key with the neighbour.', kind: 'fact', entity: null, confidence: 0.9, notability: 'high' }], atoms: [] }),
+      blocks: [], stopReason: 'end', usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_creation_tokens: 0 },
+      model: 'anthropic:test-stub', providerId: 'anthropic',
+    };
+  };
+
+  beforeEach(async () => {
+    tmp = realpathSync(mkdtempSync(join(tmpdir(), 'gb-host-')));
+    home = join(tmp, '.gbrain');
+    project = join(tmp, 'team-project');
+    personal = join(tmp, 'personal');
+    for (const dir of [home, project, personal, join(tmp, 'meetings'), join(tmp, 'own'), join(tmp, 'repo')]) mkdirSync(dir, { recursive: true });
+    for (const key of ENV) delete process.env[key];
+    process.env.GBRAIN_HOME = tmp;
+    process.env.CLAUDE_CONFIG_DIR = join(tmp, 'claude');
+    hostSettings();
+    writeFileSync(join(home, 'mounts.json'), JSON.stringify({ version: 1, mounts: [{ id: 'team', path: join(tmp, 'repo'), ...target }] }));
+    writeFileSync(join(project, '.gbrain-mount'), 'team\n');
+    writeFileSync(spoolPath(personal, 'sess-private.txt'), talk('sess-private: the spare key is with the neighbour.'));
+    writeFileSync(join(tmp, 'meetings', 'one-to-one.txt'), talk('one-to-one: the raise was turned down.'));
+    process.chdir(project);
+    expect(resolveBrainId(null)).toBe('team');
+    registry = new BrainRegistry(loadMounts());
+    team = (await registry.getBrain('team')).engine;
+    __resetCheckpointHarvestForTests();
+    await team.executeRaw('DELETE FROM facts');
+    read = [];
+    __setChatTransportForTests(async opts => reply(opts));
+  }, 60_000);
+  afterEach(async () => {
+    process.chdir(startDir);
+    __setChatTransportForTests(null);
+    resetGateway();
+    __resetFactsQueueForTests();
+    for (const key of [KEY, MEETINGS, 'memory.auto_writeback']) await team.unsetConfig(key);
+    await team.executeRaw('DELETE FROM session_context_state');
+    await registry.disconnectAll();
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    rmSync(tmp, { recursive: true, force: true });
+  }, 60_000);
+
+  const sweep = (engine: BrainEngine) => runMaintenanceSweep(engine, { sourceId: 'default', capabilities: KEYED, budgetMs: 60_000 });
+  const extractAtoms = (engine: BrainEngine) => runPhaseExtractAtoms(engine, { sourceId: 'default', brainDir: join(tmp, 'repo'), _pages: [], _chat: async opts => reply(opts) });
+  /** The host's session compacts, as the harness fires it in a folder that selects no brain. */
+  async function compact(id: string): Promise<void> {
+    const projects = join(tmp, 'claude', 'projects', 'p1');
+    mkdirSync(projects, { recursive: true });
+    const transcript = join(projects, `${id}.jsonl`);
+    writeFileSync(transcript, [
+      JSON.stringify({ type: 'user', isSidechain: false, message: { role: 'user', content: 'I discussed the details with Alice Example yesterday.' } }),
+      JSON.stringify({ type: 'assistant', isSidechain: false, message: { role: 'assistant', content: [{ type: 'text', text: 'Noted.' }] } }),
+    ].join('\n') + '\n');
+    expect(await runHook(['compact'], {
+      stdin: JSON.stringify({ session_id: id, transcript_path: transcript, cwd: tmp }), cwd: tmp, transcriptRoot: join(tmp, 'claude', 'projects'),
+    })).toBe(0);
+  }
+  const banked = (engine: BrainEngine) => engine.executeRaw<{ session_id: string }>('SELECT session_id FROM session_context_state');
+
+  for (const [change, apply] of [
+    ['the project selects the host brain', () => writeFileSync(join(project, '.gbrain-mount'), 'host\n')],
+    ['the project selects no brain', () => rmSync(join(project, '.gbrain-mount'))],
+    ['the brain is taken off the list', () => { rmSync(join(project, '.gbrain-mount')); writeFileSync(join(home, 'mounts.json'), JSON.stringify({ version: 1, mounts: [] })); }],
+  ] as const) {
+    test(`an open brain keeps to its own folder after ${change}`, async () => {
+      await team.setConfig(KEY, join(tmp, 'own'));
+      expect(await sessionCorpusDirs(team)).toEqual([join(tmp, 'own')]);
+      apply();
+      expect(resolveBrainId(null)).toBe('host');
+      expect(await sessionCorpusDirs(team)).toEqual([join(tmp, 'own')]);
+      expect((await sweep(team)).corpusIngested).toBe(0);
+      expect(read).toEqual([]);
+    }, 60_000);
+  }
+
+  test('atoms come only from the folders its own database names', async () => {
+    await extractAtoms(team);
+    expect(read).toEqual([]);
+    writeFileSync(spoolPath(join(tmp, 'own'), 'sess-team.txt'), talk('sess-team: the launch moved to Friday.'));
+    await team.setConfig(KEY, join(tmp, 'own'));
+    await extractAtoms(team);
+    expect(read).toHaveLength(1);
+    expect(read[0]).toContain('sess-team');
+  }, 60_000);
+
+  test('meeting transcripts and the atom retry use the same folders', async () => {
+    expect(await atomTranscriptDirs(team)).toEqual({});
+    await team.setConfig(MEETINGS, join(tmp, 'own'));
+    expect(await atomTranscriptDirs(team)).toEqual({ meeting_transcripts_dir: join(tmp, 'own') });
+    await extractAtoms(team);
+    expect(read).toEqual([]);
+  }, 60_000);
+
+  test("a serve on it stays off the host's socket, so a host session leaves nothing in it", async () => {
+    const hostConfig = { engine: 'pglite' as const, database_path: join(home, 'brain.pglite') };
+    mkdirSync(hostConfig.database_path);
+    const binding = await bindResolveIpcForServe(team, 'default');
+    try {
+      expect(binding.socketPath).toBe(resolveSocketPathForConfig(target, 'resolve', 'default'));
+      expect(await socketHasLiveListener(resolveSocketPathForConfig(hostConfig)!)).toBe(false);
+      await compact('host-private');
+      await __drainCheckpointHarvestForTests();
+      expect(await banked(team)).toEqual([]);
+      expect(read).toEqual([]);
+    } finally { binding.close(); }
+  }, 60_000);
+
+  describe("control: the host's own brain", () => {
+    let host: BrainEngine;
+    beforeEach(async () => {
+      await registry.disconnectAll();
+      process.chdir(tmp);
+      hostSettings({ ...target, ...(target.engine === 'postgres' ? { database_path: undefined } : {}) });
+      host = await connectEngineForServe({ SELECTED_CONFIG_BY_ENGINE: new WeakMap(), completeStartup: async () => {} });
+    }, 60_000);
+    afterEach(async () => {
+      await host.disconnect();
+      registry = new BrainRegistry(loadMounts());
+      team = (await registry.getBrain('team')).engine;
+    }, 60_000);
+
+    test('reads its folder, also when a mounted brain is selected later', async () => {
+      process.chdir(project);
+      expect(resolveBrainId(null)).toBe('team');
+      expect(await sessionCorpusDirs(host)).toEqual([personal]);
+      await extractAtoms(host);
+      expect(read).toHaveLength(2);
+      expect((await sweep(host)).corpusIngested).toBe(1);
+    }, 60_000);
+
+    test('its serve answers the session hooks', async () => {
+      const binding = await bindResolveIpcForServe(host, 'default');
+      try {
+        await compact('host-session');
+        expect(await banked(host)).toEqual([{ session_id: 'host-session' }]);
+        await __drainCheckpointHarvestForTests();
+      } finally { binding.close(); }
+    }, 60_000);
+  });
+
+  describe('a database URL in the environment', () => {
+    const elsewhere = 'postgresql://owner:first@db.example.com:5432/notes';
+    /** The selection is all that changes here: the engine is opened without a mark, as a script does it. */
+    const dirs = () => sessionCorpusDirs({ getConfig: async () => null });
+    beforeEach(() => { process.chdir(tmp); });
+
+    for (const variable of ['GBRAIN_DATABASE_URL', 'DATABASE_URL']) {
+      test(`${variable} for another database than config.json names keeps the host's folders out`, async () => {
+        process.env[variable] = elsewhere;
+        expect(await dirs()).toEqual([]);
+        hostSettings({ engine: 'postgres', database_path: undefined, database_url: 'postgresql://owner:first@db.example.com:5432/diary' });
+        expect(await dirs()).toEqual([]);
+      });
+    }
+
+    test('control: the same database, or the only one configured, is the host brain', async () => {
+      process.env.GBRAIN_DATABASE_URL = elsewhere;
+      hostSettings({ engine: 'postgres', database_path: undefined, database_url: 'postgres://owner:rotated@db.example.com/notes' });
+      expect(await dirs()).toEqual([personal]);
+      hostSettings({ engine: undefined, database_path: undefined });
+      expect(await dirs()).toEqual([personal]);
+      hostSettings();
+      writeFileSync(join(home, '.env'), `GBRAIN_DATABASE_URL=${elsewhere}\n`);
+      expect(await dirs()).toEqual([personal]);
+      rmSync(join(home, '.env'));
+      rmSync(join(home, 'config.json'));
+      expect(await dirs()).toEqual([join(home, 'transcripts', 'corpus')]);
+    });
+
+    test('doctor names the sessions left unread and how to read them', async () => {
+      await registry.disconnectAll();
+      hostSettings({ ...target, ...(target.engine === 'postgres' ? { database_path: undefined } : {}) });
+      const opened = new PGLiteEngine();
+      await opened.connect({});
+      await opened.initSchema();
+      try {
+        await opened.setConfig('memory.auto_writeback', 'salient');
+        expect((await buildMemoryWritebackCheck(opened)).message).not.toContain('are not read');
+        process.env.GBRAIN_DATABASE_URL = elsewhere;
+        const check = await buildMemoryWritebackCheck(opened);
+        expect(check.status).toBe('warn');
+        expect(check.message).toContain(`1 captured session file(s) in ${personal} are not read`);
+        expect(check.message).toContain(`gbrain config set ${KEY} ${personal}`);
+        await opened.setConfig(KEY, personal);
+        expect((await buildMemoryWritebackCheck(opened)).message).not.toContain('are not read');
+      } finally {
+        await opened.disconnect();
+        delete process.env.GBRAIN_DATABASE_URL;
+        registry = new BrainRegistry(loadMounts());
+        team = (await registry.getBrain('team')).engine;
+      }
+    }, 60_000);
+  });
+});

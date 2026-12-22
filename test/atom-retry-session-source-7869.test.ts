@@ -23,6 +23,7 @@ import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { sha256 } from '../src/core/persistence/digest.ts';
 import { retryManagedAtomBatch } from '../src/core/persistence/atom-retry.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
+import { withEnv } from './helpers/with-env.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 
 const VALID = JSON.stringify([{ title: 'Measured progress', atom_type: 'insight', body: 'Measure progress against clear exit criteria.' }]);
@@ -90,6 +91,26 @@ for (const backend of testBackends()) {
         } finally { __setChatTransportForTests(null); }
         expect(calls).toBe(1);
         expect((await atoms(engine)).map(row => row.source_id)).toEqual(['default']);
+      }, { databaseUrl });
+    }, 180_000);
+
+    test('#13376: on a mounted brain a failed batch of a transcript outside its own folders is refused; nothing starts', async () => {
+      await managedBrain(async ({ engine, root }) => {
+        const personal = join(dirname(root), 'personal');
+        mkdirSync(personal);
+        const requestId = await failedBatch(engine, join(ensureCorpusSpoolDir(personal), sessionCorpusFileName('sess-host', 'default')));
+        let calls = 0;
+        __setChatTransportForTests(async () => { calls++; return reply(VALID); });
+        try {
+          await withEnv({ GBRAIN_BRAIN_ID: 'team' }, async () => {
+            expect(await retryManagedAtomBatch(engine, 'default', requestId, 'job:13376-host').catch(e => e))
+              .toMatchObject({ code: 'transcript_source_mismatch', reason: 'transcript_outside_brain' });
+            expect(calls).toBe(0);
+            await engine.setConfig('dream.synthesize.session_corpus_dir', personal);
+            expect(await retryManagedAtomBatch(engine, 'default', requestId, 'job:13376-own')).toMatchObject({ model_rerun: true });
+          });
+        } finally { __setChatTransportForTests(null); }
+        expect(calls).toBe(1);
       }, { databaseUrl });
     }, 180_000);
   });

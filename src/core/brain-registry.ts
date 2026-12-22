@@ -46,6 +46,7 @@ function isSingleWriterEngineKind(kind: EngineKind | undefined): boolean {
 import { withPgliteClosingWaitCap } from './pglite-lifecycle.ts';
 import { loadConfig, type GBrainConfig, gbrainPath } from './config.ts';
 import { diagnoseInvalidGbrainHome } from './gbrain-home-guard.ts';
+import { markEngineBrain } from './host-brain.ts';
 
 /** Host brain id. Reserved — users cannot create a mount with this id. */
 export const HOST_BRAIN_ID = 'host';
@@ -565,6 +566,7 @@ export class BrainRegistry {
     const engine = opts?.readOnly
       ? await (await import('./engine-construct.ts')).constructEngine(engineConfig)
       : await (await import('./engine-factory.ts')).createEngine(engineConfig);
+    markEngineBrain(engine, HOST_BRAIN_ID);
     if (opts?.closingWaitCapMs !== undefined) withPgliteClosingWaitCap(engine, opts.closingWaitCapMs);
     try { await engine.connect(engineConfig); }
     finally { if (opts?.closingWaitCapMs !== undefined) withPgliteClosingWaitCap(engine, undefined); }
@@ -577,6 +579,7 @@ export class BrainRegistry {
     const engine = opts?.readOnly
       ? await (await import('./engine-construct.ts')).constructEngine(engineConfig)
       : await (await import('./engine-factory.ts')).createEngine(engineConfig);
+    markEngineBrain(engine, mount.id);
     // Mounts MUST use per-instance connection pools, never the module
     // singleton in db.ts. Passing poolSize forces postgres-engine onto the
     // instance path (postgres-engine.ts:33-60). Without this, two mounts
