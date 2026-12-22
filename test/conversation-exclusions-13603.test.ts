@@ -26,7 +26,9 @@ import { makeSubagentHandler } from '../src/core/minions/handlers/subagent.ts';
 import { buildBrainTools } from '../src/core/minions/tools/brain-allowlist.ts';
 import type { MinionJobContext, SubagentHandlerData } from '../src/core/minions/types.ts';
 import { EXTRACT_ATOMS_ROUTE_KEY } from '../src/core/cycle/extract-atoms-batch-route.ts';
+import { atomSendDecision } from '../src/core/cycle/extract-atoms-limits.ts';
 import { runExtractAtomsDrainForSource } from '../src/core/cycle/extract-atoms-drain.ts';
+import { computeExtractAtomsBacklogCheck } from '../src/commands/doctor/checks/extraction-sync.ts';
 import { runDreamRetriage } from '../src/commands/dream-retriage.ts';
 import { runPhaseSynthesize } from '../src/core/cycle/synthesize.ts';
 import { retryManagedAtomBatch } from '../src/core/persistence/atom-retry.ts';
@@ -102,6 +104,24 @@ for (const backend of testBackends()) {
         const drained = await runExtractAtomsDrainForSource(w.engine, { sourceId: 'default', windowSeconds: 60, brainDir: w.root });
         expect(w.sent.sort()).toEqual(['medical', 'ordinary']); // the note is not a conversation
         expect(drained).toMatchObject({ status: 'ok', stopped: 'drained', remaining: 0 });
+      });
+    }, 180_000);
+
+    test('extract_atoms: meetings, Slack, email, iMessage and raw transcripts are conversations too; notes and other sources are not', async () => {
+      await world(async w => {
+        const put = (slug: string, type: string, word: string, extra = '') => operationsByName.put_page!.handler(w.ctx, { slug, content: `---\ntype: ${type}\ntitle: A page\ndate: 2026-12-01\n${extra}---\n${text(word)}\n${slug}\n` });
+        const talks: Array<[string, string, string?]> = [['meetings/a', 'meeting'], ['slack/a', 'slack'], ['slack/b', 'slack-thread'], ['emails/a', 'email'], ['messages/a', 'imessage'],
+          ['sources/meetings/2026-12-01-a-transcript', 'source'], ['archive/a', 'note', 'transcript_import:\n  harness: other\n']];
+        for (const [slug, type, extra] of talks) await put(slug, type, 'medical', extra);
+        for (const slug of ['notes/a', 'sources/a']) await put(slug, slug.startsWith('notes') ? 'note' : 'source', 'therapy');
+        await put('meetings/b', 'meeting', 'weekly');
+        expect(await countExtractAtomsBacklog(w.engine, 'default')).toBe(3);
+        await atoms(w);
+        expect(w.sent.sort()).toEqual(['therapy', 'therapy', 'weekly']);
+        w.sent.length = 0;
+        const direct = await Promise.all(talks.map(async ([slug]) => { const p = (await w.engine.getPage(slug, { sourceId: 'default' }))!; return { slug, content: p.compiled_truth, contentHash: p.content_hash! }; }));
+        await atoms(w, { _transcripts: [], _pages: direct });
+        expect(w.sent).toEqual([]);
       });
     }, 180_000);
 
@@ -406,15 +426,104 @@ for (const backend of testBackends()) {
           return makeSubagentHandler({ engine: w.engine, config: { engine: w.engine.kind } as never })(ctx).then(() => 'ran', (e: Error) => e.message);
         };
         const old = { exclusion_rules: undefined, dream_output: undefined, corpus_source: undefined };
-        expect(await child({ ...old, oneshot_slug_suffix: 'abc123' })).toContain('conversation_exclusions_changed');
-        expect(await child({ ...old, oneshot_slug_suffix: 'abc123-c1', prompt: 'the second part' })).toContain('conversation_exclusions_changed');
+        for (const prompt of ['the second part', 'other text']) expect(await child({ ...old, oneshot_slug_suffix: 'abc123', prompt })).toContain('conversation_exclusions_changed'); // queued by an older build
         const restore = failing(w.engine, EXCLUDE_PATTERNS_KEY);
         try { expect(await child({ ...old, oneshot_slug_suffix: 'abc123', prompt: 'other text' })).toContain('could not be read'); } finally { restore.mockRestore(); }
         expect(words).toEqual([]);
-        await child({ ...old, oneshot_slug_suffix: 'abc123', prompt: 'other text' });
-        expect(words[0]).toBe('child');
         await child({ exclusion_rules: exclusionRulesId(await loadConversationExclusions(w.engine)) });
         expect(words[0]).toBe('child');
+
+        await w.engine.unsetConfig(EXCLUDE_PATTERNS_KEY);
+        words.length = 0;
+        await runPhaseSynthesize(w.engine, { brainDir: w.root, dryRun: false, sourceId: 'default' });
+        expect(words).toContain('child'); // allowed again: the refused conversation is queued again
+      });
+    }, 180_000);
+
+    test('a pattern with ^ or $ is tested on each text by itself, in every step', async () => {
+      await world(async w => {
+        await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["^private:","canary$"]');
+        const put = async (slug: string, body: string, timeline = '') => { await operationsByName.put_page!.handler(w.ctx, { slug, content: `---\ntype: conversation\ntitle: A talk\ndate: 2026-12-01\n---\n${body}${timeline}` });
+          return (await w.engine.getPage(slug, { sourceId: 'default' }))!; };
+        const pages = [await put('conversations/start', `private: ${text('hidden')}`), await put('endvisit', `${text('hidden')}canary`, '\n\n<!-- timeline -->\n\n- **2026-12-01** | Someone called\n')];
+        writeFileSync(join(w.meetings, '2026-12-01-a.txt'), `private: ${text('hidden')}`);
+        await atoms(w);
+        await atoms(w, { _transcripts: [], _pages: pages.map(p => ({ slug: p.slug, content: p.compiled_truth, contentHash: p.content_hash! })) });
+        await runPhaseSynthesize(w.engine, { brainDir: w.root, dryRun: false, sourceId: 'default' });
+        expect(w.sent).toEqual([]);
+        const { block } = await buildLinkManifest(w.engine, await buildManifestContext(w.engine, 'default'), { entities: ['endvisit', 'start'], segments: [] }, 'talk', { outputRoot: 'wiki', sourceId: 'default' });
+        expect(block).toBe('');
+        const get = buildBrainTools({ subagentId: 1, engine: w.engine, config: { engine: w.engine.kind } as never, sourceId: 'default', hideExcludedConversations: true }).find(t => t.name === 'brain_get_page')!;
+        for (const { slug } of pages) await expect(get.execute({ slug, include_content: true }, { engine: w.engine, jobId: 1, remote: true } as never)).rejects.toThrow('No page is available');
+      });
+    }, 180_000);
+
+    test("a page that changes after it was picked for a prompt's link list is tested again", async () => {
+      await world(async w => {
+        await page(w, 'ordinary', 'conversation', 'conversations/alice-example');
+        const real = w.engine.getPage.bind(w.engine);
+        const spy = spyOn(w.engine, 'getPage').mockImplementation(async (slug, opts) => { spy.mockRestore(); await page(w, 'medical', 'conversation', 'conversations/alice-example'); return real(slug, opts); });
+        const list = await buildLinkManifest(w.engine, await buildManifestContext(w.engine, 'default'), { entities: ['Alice Example'], segments: [] }, 'talk', { outputRoot: 'wiki', sourceId: 'default' });
+        spy.mockRestore();
+        expect(list.block).not.toMatch(/medical/);
+        expect(list.slugs).toEqual([]);
+      });
+    }, 180_000);
+
+    test('a page deleted, cleaned or retyped after it was captured is tested by what would be sent', async () => {
+      await world(async w => {
+        const [first, gone] = [await page(w, 'first'), await page(w, 'acmeword')];
+        const input = [first, gone].map(p => ({ slug: p.slug, content: p.compiled_truth, contentHash: p.content_hash! }));
+        await atoms(w, { _transcripts: [], _pages: input, dryRun: true, _chat: async (o: ChatOpts) => { w.sent.push(wordIn(o)); await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["acmeword"]'); await w.engine.softDeletePage(gone.slug, { sourceId: 'default' }); return reply('{"atoms":[]}'); } });
+        expect(w.sent).toEqual(['first']);
+        expect(await atomSendDecision(w.engine, { kind: 'page', ...input[1]! }, null)).toBe('excluded'); // a brain without a writer sends what it captured
+      });
+      for (const change of [(w: World) => page(w, 'cleaned', 'conversation', 'conversations/acmeword'), (w: World) => page(w, 'acmeword', 'note', 'conversations/acmeword')]) await world(async w => {
+        await w.engine.setConfig(EXTRACT_ATOMS_ROUTE_KEY, 'batch');
+        await w.engine.setConfig('models.dream.extract_atoms', MODEL);
+        await page(w, 'acmeword');
+        const fake = new FakeBatches(), real = BatchLane.prototype.submit;
+        let captured = 0;
+        const spy = spyOn(BatchLane.prototype, 'submit').mockImplementation(async function (this: BatchLane, ...args) { await change(w); await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["acmeword"]'); const report = await real.apply(this, args); captured = report.captured; return report; });
+        try { await atoms(w, { _batchDeps: { transport: () => fake } }); } finally { spy.mockRestore(); }
+        expect(captured).toBe(1);
+        expect(fake.created).toEqual([]);
+      });
+    }, 180_000);
+
+    test("a folder's name counts for a file given by hand and on a retry too", async () => {
+      await world(async w => {
+        mkdirSync(join(w.meetings, 'therapy'));
+        const filePath = join(w.meetings, 'therapy', '2026-12-03-weekly.txt');
+        writeFileSync(filePath, plain);
+        await runPhaseSynthesize(w.engine, { brainDir: w.root, dryRun: false, sourceId: 'default', inputFile: filePath });
+        expect(w.sent).toEqual([]);
+        await w.engine.setConfig(DISABLED_DEFAULT_EXCLUSIONS_KEY, '["therapy"]');
+        await atoms(w, { _pages: [], _transcripts: [{ filePath, content: plain, contentHash: sha256(plain) }], _chat: async () => reply('not valid output') });
+        await disposePersistenceConsumer(w.engine);
+        await w.engine.unsetConfig(DISABLED_DEFAULT_EXCLUSIONS_KEY);
+        const [row] = await w.engine.executeRaw<{ id: string }>("SELECT completed_keys->0->>'requestId' AS id FROM op_checkpoints WHERE op='managed-atoms' AND completed_keys->0->>'failure' IS NOT NULL");
+        await expect(retryManagedAtomBatch(w.engine, 'default', row!.id, 'job:folder')).rejects.toThrow('matches an exclusion');
+        expect(w.sent).toEqual([]);
+      });
+    }, 180_000);
+
+    test('the run and doctor say how many pages were left out, by type, and how to turn a built-in word off', async () => {
+      await world(async w => {
+        await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["secretname"]');
+        for (const [word, type] of [['medical', 'meeting'], ['therapy', 'meeting'], ['medical', 'email'], ['secretname', 'conversation'], ['medical', 'note'], ['ordinary', 'meeting']] as const) await page(w, word, type);
+        const left = { total: 4, by_type: { conversation: 1, email: 1, meeting: 2 }, by_built_in_word: { medical: 2, therapy: 1 }, own_patterns: 1 };
+        const ran = await atoms(w);
+        expect(ran.details?.excluded_conversations).toMatchObject(left);
+        expect(ran.summary).toContain(`gbrain config set dream.synthesize.disabled_default_exclusions '["medical"]'`);
+        const check = await computeExtractAtomsBacklogCheck(w.engine);
+        expect(check.details?.excluded_conversations).toMatchObject(left);
+        expect(check.message).toContain('meeting 2');
+        expect(JSON.stringify([ran.summary, ran.details, check])).not.toContain('secretname');
+        await w.engine.setConfig(DISABLED_DEFAULT_EXCLUSIONS_KEY, '["medical","therapy"]');
+        w.sent.length = 0;
+        await atoms(w);
+        expect(w.sent.sort()).toEqual(['medical', 'medical', 'therapy']);
       });
     }, 180_000);
 
@@ -455,7 +564,7 @@ describe('#13603 which words are excluded', () => {
   });
 
   test('a word that ends in a hyphen matches before a space, a stop and the end', () => {
-    for (const body of ['visit dr- today', 'visit dr-.', 'visit dr-', 'visit dr-smith']) expect(isExcludedConversation(body, ['dr-'])).toBe(true);
-    expect(isExcludedConversation('visit adr- today', ['dr-'])).toBe(false);
+    for (const body of ['visit dr- today', 'visit dr-.', 'visit dr-', 'visit dr-smith']) expect(isExcludedConversation([body], ['dr-'])).toBe(true);
+    expect(isExcludedConversation(['visit adr- today'], ['dr-'])).toBe(false);
   });
 });

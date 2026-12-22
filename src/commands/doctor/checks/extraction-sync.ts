@@ -670,7 +670,8 @@ async function brainShapeCanCarryCycleStamps(engine: BrainEngine): Promise<boole
  * #9888: pages of a source with `extract_atoms` off are not backlog; the check names them apart (cycle/source-atom-policy.ts).
  */
 export async function computeExtractAtomsBacklogCheck(engine: BrainEngine, opts: { sourceIds?: string[] } = {}): Promise<Check> {
-  return (await import('../../../core/cycle/source-atom-policy.ts')).withSourcePolicyNote(engine, await extractAtomsBacklogCheck(engine, opts), opts.sourceIds);
+  const check = await (await import('../../../core/cycle/exclusion-report.ts')).withExclusionNote(engine, await extractAtomsBacklogCheck(engine, opts), opts.sourceIds);
+  return (await import('../../../core/cycle/source-atom-policy.ts')).withSourcePolicyNote(engine, check, opts.sourceIds);
 }
 
 async function extractAtomsBacklogCheck(

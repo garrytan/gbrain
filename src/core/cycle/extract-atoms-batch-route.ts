@@ -13,6 +13,8 @@ import * as ledger from '../ai/batch/ledger.ts';
 import type { BatchOrigin } from '../ai/batch/ledger.ts';
 import type { WriteReceipt } from '../persistence/types.ts';
 import { effectiveVisibility, folderRestricted } from '../search/private-visibility.ts';
+import type { ExcludedPage } from './conversation-exclusions.ts';
+import { exclusionNote, exclusionReport } from './exclusion-report.ts';
 import { atomSendDecision, type AtomSendItem } from './extract-atoms-limits.ts';
 import { sourceAtomPolicySkip } from './source-atom-policy.ts';
 import { sourceIsOwnerOnly } from '../access/owner-only.ts';
@@ -52,9 +54,10 @@ export interface AtomBatchRun {
   pending: number;
   applied: number;
   syncReasons: Record<string, number>;
-  slugs: Map<string, string>;
-  /** Origin key -> the transcript behind it, so its exclusions are read again when it joins a batch. */
-  transcripts: Map<string, Extract<AtomSendItem, { kind: 'transcript' }>>;
+  /** Origin key -> the page or transcript captured for it, so it is tested again when it joins a batch. */
+  items: Map<string, AtomSendItem>;
+  /** The conversation pages an exclusion kept out of this run, by page id, for its output. */
+  kept: Map<number, ExcludedPage>;
   /** Origin key -> ledger item id of each stored answer this run replayed and has not yet consumed. */
   answered: Map<string, number>;
 }
@@ -67,7 +70,7 @@ export interface AtomBatchRun {
  */
 export async function startAtomBatchRun(engine: BrainEngine, sourceId: string, opts: { dryRun?: boolean; replayOnly?: boolean; deps?: BatchLaneDeps; signal?: AbortSignal }): Promise<AtomBatchRun> {
   const run: AtomBatchRun = { route: opts.replayOnly ? 'batch' : await extractAtomsRoute(engine), replayOnly: opts.replayOnly === true, drain: false, lane: null, unavailable: null,
-    pickup: null, submit: null, readySlugs: [], inFlightPageIds: new Set(), readyTranscriptKeys: new Set(), pending: 0, applied: 0, syncReasons: {}, slugs: new Map(), transcripts: new Map(), answered: new Map() };
+    pickup: null, submit: null, readySlugs: [], inFlightPageIds: new Set(), readyTranscriptKeys: new Set(), pending: 0, applied: 0, syncReasons: {}, items: new Map(), kept: new Map(), answered: new Map() };
   if (opts.dryRun) return { ...run, route: 'sync' };
   run.pickup = await pickupBatches(engine, { phase: 'extract_atoms', sourceId, deps: opts.deps, signal: opts.signal }).catch(err => {
     console.error(`[extract_atoms] batch pickup failed (answers stay at the provider until the next run): ${err instanceof Error ? err.message : String(err)}`);
@@ -131,8 +134,7 @@ type AtomBatchItem = Parameters<typeof atomBatchOrigin>[0] & AtomSendItem;
 export async function atomBatchChat(engine: BrainEngine, sourceId: string, run: AtomBatchRun, item: AtomBatchItem, chatOpts: ChatOpts, isPrivate: boolean, normal: (o: ChatOpts) => Promise<ChatResult>): Promise<ChatResult | null> {
   if (!run.lane) return run.replayOnly ? null : normal(chatOpts);
   const origin = atomBatchOrigin(item);
-  if (item.kind === 'page') run.slugs.set(origin.key, item.slug);
-  else run.transcripts.set(origin.key, item);
+  run.items.set(origin.key, item);
   const outcome = await run.lane.chat(origin, chatOpts, { private: isPrivate || await sourceIsOwnerOnly(engine, sourceId) });
   if (outcome.kind === 'pending') { run.pending++; return null; }
   if (outcome.kind === 'skip') return null;
@@ -163,7 +165,8 @@ export async function atomBatchApplied(run: AtomBatchRun, item: AtomBatchItem, p
 
 /** The summary's batch suffix. */
 export function atomBatchSummary(run: AtomBatchRun): string {
-  return run.pending > 0 ? ` (${run.pending} waiting on a batch)` : '';
+  const excluded = exclusionReport(run.kept.values());
+  return (run.pending > 0 ? ` (${run.pending} waiting on a batch)` : '') + (excluded ? `; ${exclusionNote(excluded)}` : '');
 }
 
 /**
@@ -177,16 +180,16 @@ export function atomBatchSummary(run: AtomBatchRun): string {
 export function atomBatchRecheck(engine: BrainEngine, sourceId: string, run: AtomBatchRun): (origin: BatchOrigin) => Promise<boolean> {
   return async origin => {
     if (await sourceAtomPolicySkip(engine, sourceId)) return false;
+    const item = run.items.get(origin.key);
     if (origin.kind === 'transcript') {
-      const transcript = run.transcripts.get(origin.key);
-      return transcript !== undefined && await atomSendDecision(engine, transcript) === 'send' && ledger.hasSourceGrant(engine, sourceId);
+      return item?.kind === 'transcript' && await atomSendDecision(engine, item) === 'send' && ledger.hasSourceGrant(engine, sourceId);
     }
-    const slug = run.slugs.get(origin.key);
-    if (!slug) return false;
+    if (item?.kind !== 'page') return false;
+    const slug = item.slug;
     const page = await engine.getPage(slug, { sourceId });
     if (!page || (page as { deleted_at?: unknown }).deleted_at || (/^\d+$/.test(origin.key) && String(page.id) !== origin.key)) return false;
     if (String((page.frontmatter as Record<string, unknown> | null | undefined)?.extract_atoms) === 'false') return false;
-    if (await atomSendDecision(engine, { kind: 'page', slug, content: '' }, page) !== 'send') return false;
+    if (page.content_hash !== item.contentHash || await atomSendDecision(engine, item, page) !== 'send') return false; // a page edited since is offered again as it is now
     const visibility = effectiveVisibility({ kind: 'page', page: { ...page, folder_restricted: await folderRestricted(engine, sourceId, slug) } });
     return (visibility === 'world' && !await sourceIsOwnerOnly(engine, sourceId)) || ledger.hasSourceGrant(engine, sourceId);
   };
@@ -209,8 +212,11 @@ export async function submitAtomBatch(engine: BrainEngine, sourceId: string, run
 
 /** The report's batch block, present only when the batch route or a pickup did something. */
 export function atomBatchDetails(run: AtomBatchRun): Record<string, unknown> {
-  if (run.route !== 'batch' && !run.pickup?.batches_checked) return {};
+  const excluded = exclusionReport(run.kept.values());
+  const kept = excluded ? { excluded_conversations: excluded } : {};
+  if (run.route !== 'batch' && !run.pickup?.batches_checked) return kept;
   return {
+    ...kept,
     model_batch_pending: run.pending,
     model_batch: {
       route: run.route, ...(run.replayOnly ? { replay_only: true } : {}), ...(run.unavailable ? { unavailable: run.unavailable } : {}),

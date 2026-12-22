@@ -4,12 +4,12 @@
  * cannot be read or understood stops the run: `budget_usd 0` is an off
  * switch, so a failed read must not turn into the default budget.
  */
-import { basename, relative } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { PhaseResult } from '../cycle.ts';
 import { opError, OperationError } from '../ops/contract.ts';
-import { isSegmentedPage } from '../page-body/page-shape.ts';
-import { isExcludedConversation, loadConversationExclusions, readSendSetting } from './conversation-exclusions.ts';
+import type { Page } from '../types.ts';
+import { isConversationPage, isExcludedConversation, isExcludedPage, loadConversationExclusions, readSendSetting } from './conversation-exclusions.ts';
+import { transcriptNames } from './transcript-discovery.ts';
 
 export const EXTRACT_ATOMS_BUDGET_KEY = 'cycle.extract_atoms.budget_usd';
 
@@ -37,16 +37,17 @@ export async function readAtomSendLimits(engine: Pick<BrainEngine, 'getConfig'>,
   }
 }
 
-export type AtomSendItem = { kind: 'transcript'; filePath: string; content: string; root?: { path: string } } | { kind: 'page'; slug: string; content: string };
+export type AtomSendItem = { kind: 'transcript'; filePath: string; content: string; root?: { path: string } } | { kind: 'page'; slug: string; content: string; contentHash: string };
 
 /**
  * Whether an item may still be sent, read right before its model call and
- * again when it joins a batch: a run can take hours, and the exclusions, a
- * page's text, title or type can change meanwhile. `stop` means they could not
- * be read, so nothing more is sent. A conversation page whose text is not on
- * the row (stored in segments) counts as excluded.
+ * again when it joins a batch: a run can take hours, and the exclusions or the
+ * page can change meanwhile. Both what was captured (`item.content`) and the
+ * page as it is now are tested. A page that is gone is tested by what was
+ * captured, like a transcript. `stop` means the exclusions could not be read,
+ * so nothing more is sent.
  */
-export async function atomSendDecision(engine: Pick<BrainEngine, 'getConfig'>, item: AtomSendItem, page?: { type?: string; title?: string | null; compiled_truth?: string; timeline?: string | null; body_storage?: string } | null): Promise<'send' | 'excluded' | 'stop'> {
+export async function atomSendDecision(engine: Pick<BrainEngine, 'getConfig'>, item: AtomSendItem, page?: Page | null): Promise<'send' | 'excluded' | 'stop'> {
   let patterns: string[];
   try {
     patterns = await loadConversationExclusions(engine);
@@ -55,8 +56,7 @@ export async function atomSendDecision(engine: Pick<BrainEngine, 'getConfig'>, i
     console.error(`[extract_atoms] ${err.message} ${err.suggestion ?? ''}`.trimEnd());
     return 'stop';
   }
-  if (item.kind === 'transcript') return isExcludedConversation(item.content, patterns, [item.root ? relative(item.root.path, item.filePath) : basename(item.filePath)]) ? 'excluded' : 'send';
-  if (page?.type !== 'conversation') return 'send';
-  if (isSegmentedPage(page)) return 'excluded';
-  return isExcludedConversation(`${item.content}\n${page.compiled_truth ?? ''}\n${page.timeline ?? ''}`, patterns, [item.slug, page.title]) ? 'excluded' : 'send';
+  const names = item.kind === 'transcript' ? transcriptNames(item.filePath, [item.root?.path]) : [item.slug, page?.title];
+  if (page && !isConversationPage(page)) return 'send';
+  return isExcludedConversation([item.content], patterns, names) || (page && isExcludedPage(page, patterns)) ? 'excluded' : 'send';
 }

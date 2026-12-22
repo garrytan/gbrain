@@ -104,7 +104,7 @@ import { acceptedPendingReceipt } from '../persistence/accepted-pending.ts';
 import { AtomPageStateError, canonicalPageInputs, MAX_DETERMINISTIC_FAILURES, PAGE_ATOMS_CURRENT_EXCLUSION_SQL, readAtomPageIdentity, renamedPrivateReofferSql, reuseUnchangedAtoms, scanStillCurrentSql, currentPageInput, writeAtomPageState, type AtomPageInput } from './extract-atoms-page-state.ts';
 import { heldRowsForCaller } from '../eligibility/fence-overlay.ts';
 import { atomGenerationOrigin, atomInputPin, heldAtomInputExclusionSql, publishManagedAtomsWithRename, publishUnmanagedAtoms, resolveTranscriptAtomSlug, resolveTranscriptKeys, retireOnEmptyRescan, retireRenamedOriginAtoms, transcriptRoot } from './extract-atoms-generation.ts';
-import { excludedConversationPages, loadConversationExclusions } from './conversation-exclusions.ts';
+import { type ExcludedPage, excludedConversationPages, loadConversationExclusions } from './conversation-exclusions.ts';
 import { atomSendDecision, readAtomSendLimits } from './extract-atoms-limits.ts';
 import { currentHoldIds, heldForInput } from '../generations/publish.ts';
 import { ATOM_TYPES, ATOMS_RESPONSE_SCHEMA } from './extract-atoms-schema.ts';
@@ -423,7 +423,7 @@ export async function discoverExtractablePages(
   sourceId: string,
   affectedSlugs?: string[],
   limit: number = PAGE_DISCOVERY_BUDGET,
-  opts: { signal?: AbortSignal; stopSignal?: AbortSignal } = {},
+  opts: { signal?: AbortSignal; stopSignal?: AbortSignal; kept?: Map<number, ExcludedPage> } = {},
 ): Promise<AtomPageInput[]> {
   const hasFilter = Array.isArray(affectedSlugs) && affectedSlugs.length > 0;
   const connectorExclusion = await connectorAtomExclusionSql(engine);
@@ -439,8 +439,7 @@ export async function discoverExtractablePages(
     (SELECT ${cols}, 1 AS side FROM pages p WHERE ${where} ORDER BY p.updated_at ASC, p.id ASC LIMIT (${limitParam}::int / 2))) u LIMIT ${limitParam}`;
   try {
     const params: unknown[] = [sourceId, await resolveExtractableTypes(), MIN_PAGE_CHARS_FOR_EXTRACTION, limit, await currentHoldIds(engine, 'atom'), ...(hasFilter ? [affectedSlugs] : [])];
-    const excluded = await excludedConversationPages(engine, where, params, await loadConversationExclusions(engine), { signal: opts.signal });
-    if (excluded.length) process.stderr.write(`[extract_atoms] kept ${excluded.length} conversation page(s) matching an exclusion away from the model\n`);
+    const excluded = await excludedConversationPages(engine, where, params, await loadConversationExclusions(engine), { signal: opts.signal, kept: opts.kept });
     params.push(excluded.map(page => page.id));
     const raw = await engine.executeRaw<{ id: number; knowledge_revision: string; source_incarnation: string; slug: string; content_hash: string; updated_ms: number; side: number }>(sql(`${where} AND p.id <> ALL($${params.length}::int[])`, '$4'), params);
     const newest = raw.filter(r => Number(r.side) === 0).sort((a, b) => Number(b.updated_ms) - Number(a.updated_ms) || Number(b.id) - Number(a.id));
@@ -483,7 +482,7 @@ export async function discoverExtractablePages(
 export async function countExtractAtomsBacklog(
   engine: BrainEngine,
   sourceId?: string,
-  opts: { signal?: AbortSignal; sourcePolicy?: 'apply' | 'excluded' } = {},
+  opts: { signal?: AbortSignal; sourcePolicy?: 'apply' | 'excluded'; kept?: Map<number, ExcludedPage> } = {},
 ): Promise<number | null> {
   try {
     // Two modes: scoped (the phase's per-source `remaining`) vs brain-wide
@@ -529,7 +528,7 @@ export async function countExtractAtomsBacklog(
       ? [sourceId, extractableTypes, MIN_PAGE_CHARS_FOR_EXTRACTION, maxInputChars, holdIds]
       : [extractableTypes, MIN_PAGE_CHARS_FOR_EXTRACTION, maxInputChars, holdIds];
     // An excluded conversation is never extracted, so it is not backlog. Exclusions that cannot be read leave the count unknown.
-    const excluded = await excludedConversationPages(engine, where, params, await loadConversationExclusions(engine), { signal: opts.signal });
+    const excluded = await excludedConversationPages(engine, where, params, await loadConversationExclusions(engine), { signal: opts.signal, kept: opts.kept });
     const rows = await engine.executeRaw<{ cnt: string | number }>(`SELECT COUNT(*) AS cnt FROM pages p WHERE ${where} AND p.id <> ALL($${params.length + 1}::int[])`,
       [...params, excluded.map(page => page.id)], { signal: opts.signal });
     return Number(rows[0]?.cnt ?? 0);
@@ -762,7 +761,7 @@ export async function runPhaseExtractAtoms(
       ...page, identity: await readAtomPageIdentity(engine, sourceId, page),
     })));
   } else {
-    pages = await discoverAroundAtomBatches(batchRun, (slugs, limit) => discoverExtractablePages(engine, sourceId, slugs, limit, { signal: opts.signal, stopSignal: opts.stopSignal }),
+    pages = await discoverAroundAtomBatches(batchRun, (slugs, limit) => discoverExtractablePages(engine, sourceId, slugs, limit, { signal: opts.signal, stopSignal: opts.stopSignal, kept: batchRun.kept }),
       opts.affectedSlugs, await resolvePageDiscoveryLimit(engine)); // #9820: stored batch answers first; pages still in a batch skip the window
   }
 

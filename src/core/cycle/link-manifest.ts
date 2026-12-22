@@ -21,7 +21,7 @@
  * transcripts can carry adversarial text).
  */
 
-import { excludedConversationSlugs } from './conversation-exclusions.ts';
+import { excludedConversationSlugs, isExcludedPage, loadConversationExclusions } from './conversation-exclusions.ts';
 import type { BrainEngine, DreamVerdict } from '../engine.ts';
 import { buildBasenameIndex, queryBasenameIndex } from '../link-extraction.ts';
 import { extractFirstTwoSentences } from '../embedding-context.ts';
@@ -137,7 +137,7 @@ export async function buildLinkManifest(
     }
 
     const excluded = await excludedConversationSlugs(engine, candidates);
-    const top = candidates.filter(slug => !excluded.has(slug)).slice(0, MANIFEST_MAX_PAGES);
+    const top = candidates.filter(slug => !excluded.has(slug)).slice(0, MANIFEST_MAX_PAGES), patterns = await loadConversationExclusions(engine);
     if (top.length === 0) return { block: '', slugs: [] };
 
     // One-liners: deterministic first-two-sentences of the page body —
@@ -152,6 +152,7 @@ export async function buildLinkManifest(
       let oneLiner = '';
       try {
         const page = await engine.getPage(slug, opts.sourceId ? { sourceId: opts.sourceId } : undefined);
+        if (page && isExcludedPage(page, patterns)) continue; // it changed since it was picked
         if (page?.compiled_truth) {
           // The synthesis model is an UNTRUSTED reader (external API): apply
           // the exact strip the remote/subagent get_page path applies —

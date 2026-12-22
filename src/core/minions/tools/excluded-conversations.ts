@@ -12,9 +12,9 @@ import type { ToolDef } from '../types.ts';
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const MAX_SLUG_CHARS = 512;
 
-/** Every string that could be a slug, wherever the tool puts it. */
+/** Every string that could be a slug, wherever the tool puts it (a slug need not have a `/`). */
 function slugsIn(value: unknown, found = new Set<string>()): Set<string> {
-  if (typeof value === 'string') { if (value.length <= MAX_SLUG_CHARS && value.includes('/') && !/\s/.test(value)) found.add(value); }
+  if (typeof value === 'string') { if (value.length <= MAX_SLUG_CHARS && !value.includes('\n')) found.add(value); }
   else if (Array.isArray(value)) for (const item of value) slugsIn(item, found);
   else if (isRecord(value)) for (const [key, item] of Object.entries(value)) { slugsIn(key, found); slugsIn(item, found); }
   return found;

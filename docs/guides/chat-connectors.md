@@ -192,8 +192,9 @@ a page is judged and synthesized again only after its text changes.
 
 Synthesis (`gbrain dream`, `gbrain dream retriage`) and atom extraction
 (`extract_atoms`, by schedule, by hand, in a batch or on a retry) skip every
-transcript file and conversation page that has an excluded word in its text,
-file name, folder, slug or title. Synthesis also leaves such pages out of the
+conversation that has an excluded word in its text, file name, folder, slug or
+title. Conversations are transcript files, imported transcripts, and pages of
+the types `conversation`, `meeting`, `slack`, `email` and `imessage`. Synthesis also leaves such pages out of the
 links and passages it shows the model from the rest of the brain.
 `medical` and `therapy` are always excluded; your own list adds to them:
 
@@ -208,7 +209,13 @@ is not valid, these steps send nothing and say how to correct it. A change
 applies from the next model call on; synthesis work that was already queued is
 refused, and the next dream run queues what is still allowed.
 
-Notes are not conversations: a note that has an excluded word is still used.
+**This also costs you notes you may want.** A meeting with a medical company, or
+a newsletter with the word "medical" in it, gives no automatic atoms by default.
+The run's output and `gbrain doctor` (`extract_atoms_backlog`) show how many
+pages were left out, by type, with the command that turns a built-in word off.
+
+Notes are not conversations: a page of the type `note` that has an excluded
+word is still used.
 These steps do not use the list yet and can send conversation text:
 
 - facts, from saved sessions, compacted sessions and pages

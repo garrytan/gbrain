@@ -257,7 +257,8 @@ a new directory the synthesizer can write to.
 so re-running on the same content is a no-op. The built-in
 exclusions `medical` and `therapy` keep a transcript or imported conversation
 page out of synthesis and atom extraction before any LLM call, by its text or
-its name. Other steps (facts, takes, the Life Chronicle, concepts, patterns,
+its name. For atoms that includes meeting, Slack, email and iMessage pages, not
+notes; `gbrain doctor --only extract_atoms_backlog` counts them by type. Other steps (facts, takes, the Life Chronicle, concepts, patterns,
 embeddings) do not use this list yet.
 `dream.synthesize.exclude_patterns` adds your own (a JSON list); only
 `dream.synthesize.disabled_default_exclusions '["medical"]'` turns a built-in

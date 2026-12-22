@@ -16,7 +16,7 @@ export async function discoverSynthesisCandidates(engine: BrainEngine, opts: Syn
   const excludePatterns = await loadConversationExclusions(engine);
   let corpus: DiscoveredTranscript[] = [];
   if (inputFile) {
-    const transcript = readSingleTranscript(inputFile, { minChars, excludePatterns, bypassGuard: bypassDreamGuard, sinceMs });
+    const transcript = readSingleTranscript(inputFile, { minChars, excludePatterns, bypassGuard: bypassDreamGuard, sinceMs, folders: [corpusDir, meetingTranscriptsDir] });
     if (transcript) corpus.push(transcript);
   } else if (corpusDir) {
     corpus = discoverTranscripts({

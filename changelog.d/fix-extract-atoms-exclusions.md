@@ -8,6 +8,7 @@ important: security
 ### Fixed
 
 - `extract_atoms` now skips transcript files, meeting transcripts and imported conversation pages that match an exclusion. Before, it sent them to the configured model even when they contained `medical` or `therapy`, which are excluded by default. This covers the scheduled cycle, runs by hand, the atom drain, the batch route and an explicit retry. The exclusions are read again right before each call. (#13603)
+- **A meeting with a medical company no longer gives automatic atoms by default.** The exclusions cover every kind of conversation: transcript files, imported transcripts, and meeting, Slack, email and iMessage pages. Notes with the same words are still used. The run's output and `gbrain doctor` show how many pages were left out, by type, and the command that turns a built-in word off. (#13603)
 - An excluded word now also counts in a file name, a folder, a page's slug or its title, for synthesis and for atoms. (#13603)
 - Synthesis no longer shows the model excluded conversation pages from the rest of the brain, neither in the prompt nor through its read tools. Synthesis work that was queued before the exclusions changed is refused instead of sent. (#13603)
 - Your own `dream.synthesize.exclude_patterns` now adds to `medical` and `therapy`. Before, it replaced them, so `gbrain dream` could send conversations with those words. Existing lists get this without any action. To turn a built-in word off, name it in `dream.synthesize.disabled_default_exclusions`; anything else in that setting stops the step. (#13603)

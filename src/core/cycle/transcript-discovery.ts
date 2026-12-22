@@ -12,9 +12,10 @@
  */
 
 import { readFileSync, readdirSync, statSync } from 'node:fs';
-import { join, basename, dirname, relative, sep } from 'node:path';
+import { join, basename, dirname, relative, resolve, sep } from 'node:path';
 import { createHash } from 'node:crypto';
 import { parseDataFrontmatter } from '../data-frontmatter.ts';
+import { relativeEscapesRoot } from '../path-confine.ts';
 import { pruneDir } from '../sync.ts';
 import { utcDate } from './cycle-date.ts';
 import { realpathOrResolve, resolvedPrefixContained } from '../path-confine.ts';
@@ -207,7 +208,7 @@ interface CompiledExclude {
  * regex (e.g. `^therapy:`) which we honor verbatim. Heuristic: any input
  * that's purely alphanumeric+hyphen+underscore is treated as a bare word.
  */
-function compileLabeledExcludePatterns(patterns: string[] | undefined): CompiledExclude[] {
+export function compileLabeledExcludePatterns(patterns: string[] | undefined): CompiledExclude[] {
   if (!patterns || patterns.length === 0) return [];
   const out: CompiledExclude[] = [];
   for (const p of patterns) {
@@ -239,6 +240,8 @@ export function compileExcludePatterns(patterns: string[] | undefined): RegExp[]
  * any transcript content: the patterns exist precisely because the matching
  * files are sensitive.
  */
+const CHANGE_EXCLUSIONS = `dream.synthesize.exclude_patterns adds your own words, dream.synthesize.disabled_default_exclusions '["medical"]' turns a built-in one off`;
+
 class ExcludeTally {
   private excluded = 0;
   private readonly byLabel = new Map<string, number>();
@@ -252,8 +255,7 @@ class ExcludeTally {
     if (this.excluded === 0) return;
     const detail = [...this.byLabel.entries()].map(([label, n]) => `${label}: ${n}`).join(', ');
     process.stderr.write(
-      `[dream] excluded ${this.excluded} transcript(s) matching exclude_patterns (${detail}); ` +
-      `set dream.synthesize.exclude_patterns to change\n`,
+      `[dream] excluded ${this.excluded} transcript(s) matching exclude_patterns (${detail}); ${CHANGE_EXCLUSIONS}\n`,
     );
   }
 }
@@ -291,18 +293,25 @@ function latestInstant(value: unknown): number | null {
 }
 
 /**
- * What an exclusion is tested on: the text and each name the model sees with it
+ * What an exclusion is tested on, each by itself so that `^` and `$` mean its
+ * own start and end: the texts and each name the model sees with them
  * (a file's path in its folder, a page's slug and title). `_` joins words in a
  * name but not in a pattern's word boundary, so a name is tested both ways.
  */
-export function excludableTexts(text: string, names: Array<string | null | undefined>): string[] {
-  return [text, ...names.flatMap(name => (name ? [name, name.replace(/_/g, ' ')] : []))];
+function excludableTexts(texts: string[], names: Array<string | null | undefined>): string[] {
+  return [...texts, ...names.flatMap(name => (name ? [name, name.replace(/_/g, ' ')] : []))];
 }
 
-/** Labels of every compiled pattern that matches the text or a name (empty when none). */
-function matchingExcludeLabels(text: string, names: string[], patterns: CompiledExclude[]): string[] {
-  const texts = excludableTexts(text, names);
-  return patterns.filter(({ re }) => texts.some(t => re.test(t))).map(({ label }) => label);
+/** Labels of every compiled pattern that matches a text or a name (empty when none). */
+export function matchingExcludeLabels(texts: string[], names: Array<string | null | undefined>, patterns: CompiledExclude[]): string[] {
+  const tested = excludableTexts(texts, names);
+  return patterns.filter(({ re }) => tested.some(t => re.test(t))).map(({ label }) => label);
+}
+
+/** A file's names for the exclusions: its path in each given folder that holds it, or its file name when none does. */
+export function transcriptNames(filePath: string, folders: Array<string | null | undefined>): string[] {
+  const inside = folders.flatMap(dir => { const rel = dir ? relative(resolve(dir), resolve(filePath)) : ''; return rel && !relativeEscapesRoot(rel) ? [rel] : []; });
+  return inside.length > 0 ? inside : [basename(filePath)];
 }
 
 function listTextFiles(dir: string): string[] {
@@ -407,7 +416,7 @@ export function discoverTranscripts(opts: DiscoverOpts): DiscoveredTranscript[] 
         process.stderr.write(`[dream] skipped ${baseName}: dream_generated marker (self-consumption guard)\n`);
         continue;
       }
-      const excludeHits = matchingExcludeLabels(content, [relative(dir, filePath)], excludes);
+      const excludeHits = matchingExcludeLabels([content], [relative(dir, filePath)], excludes);
       if (excludeHits.length > 0) {
         tally.record(excludeHits);
         continue;
@@ -444,7 +453,7 @@ export function discoverTranscripts(opts: DiscoverOpts): DiscoveredTranscript[] 
  */
 export function readSingleTranscript(
   filePath: string,
-  opts: { minChars?: number; excludePatterns?: string[]; bypassGuard?: boolean; sinceMs?: number } = {},
+  opts: { minChars?: number; excludePatterns?: string[]; bypassGuard?: boolean; sinceMs?: number; folders?: Array<string | null | undefined> } = {},
 ): DiscoveredTranscript | null {
   const minChars = opts.minChars ?? 2000;
   const bypass = opts.bypassGuard === true;
@@ -463,7 +472,7 @@ export function readSingleTranscript(
     process.stderr.write(`[dream] readSingleTranscript skipped ${baseName}: dream_generated marker (self-consumption guard)\n`);
     return null;
   }
-  const excludeHits = matchingExcludeLabels(content, [basename(filePath)], excludes);
+  const excludeHits = matchingExcludeLabels([content], transcriptNames(filePath, opts.folders ?? []), excludes);
   if (excludeHits.length > 0) {
     const tally = new ExcludeTally();
     tally.record(excludeHits);
@@ -595,7 +604,7 @@ export async function discoverConversationPages(
       ORDER BY slug`,
     [opts.sourceId, minChars],
   );
-  const excludes = compileExcludePatterns(opts.excludePatterns);
+  const excludes = compileLabeledExcludePatterns(opts.excludePatterns);
   let excluded = 0;
   let guarded = 0;
   const out: DiscoveredTranscript[] = [];
@@ -610,8 +619,7 @@ export async function discoverConversationPages(
     if (fm.mode === 'lsd' || (fm.dream_generated === true && !opts.bypassGuard)) { guarded++; continue; }
     const imported = fm.transcript_import as { session_id?: unknown } | undefined;
     if (typeof imported?.session_id === 'string' && opts.selfCaptureSessionIds?.has(imported.session_id)) { guarded++; continue; }
-    const texts = excludableTexts(row.compiled_truth, [row.slug, row.title]);
-    if (excludes.some((re) => texts.some((t) => re.test(t)))) { excluded++; continue; }
+    if (matchingExcludeLabels([row.compiled_truth], [row.slug, row.title], excludes).length > 0) { excluded++; continue; }
     out.push({
       filePath: `${CONVERSATION_PAGE_URI_PREFIX}${opts.sourceId}/${row.slug}`,
       contentHash: hashContent(row.compiled_truth),
@@ -621,7 +629,7 @@ export async function discoverConversationPages(
     });
   }
   if (excluded > 0) {
-    process.stderr.write(`[dream] excluded ${excluded} conversation page(s) matching exclude_patterns; set dream.synthesize.exclude_patterns to change\n`);
+    process.stderr.write(`[dream] excluded ${excluded} conversation page(s) matching exclude_patterns; ${CHANGE_EXCLUSIONS}\n`);
   }
   if (guarded > 0) {
     process.stderr.write(`[dream] skipped ${guarded} conversation page(s): dream output or gbrain's own sessions (self-consumption guard)\n`);

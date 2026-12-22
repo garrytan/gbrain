@@ -363,8 +363,7 @@ export function makeSubagentHandler(deps: SubagentDeps) {
     if (!data.prompt || typeof data.prompt !== 'string') {
       throw new Error('subagent job data.prompt is required (string)');
     }
-    if (!submitted) await (await import('../../cycle/synthesize-source-routing.ts')).refuseChangedSessionSource(engine, data); // #7850
-    if (!submitted) await refuseExcludedSynthesis(engine, data);
+    if (!submitted) { await (await import('../../cycle/synthesize-source-routing.ts')).refuseChangedSessionSource(engine, data); await refuseExcludedSynthesis(engine, data); } // #7850, #13603
 
     // v0.38 (S1.5 + S1.7) — capability-based gate replaces the v0.31.12
     // Anthropic-only check. The handler now routes between two paths:
@@ -509,8 +508,7 @@ export function makeSubagentHandler(deps: SubagentDeps) {
       brainId: data.brain_id,
       allowedSlugPrefixes: data.allowed_slug_prefixes,
       // #1586: cycle-resolved source scope for tool-call OperationContexts.
-      sourceId: data.source_id, readBudgetBytes: data.read_budget_bytes, stageWrites: data.stage_writes === true && !submitted, // GBRA-60: trusted local jobs only
-      hideExcludedConversations: isSynthesisChild(data),
+      sourceId: data.source_id, readBudgetBytes: data.read_budget_bytes, hideExcludedConversations: isSynthesisChild(data), stageWrites: data.stage_writes === true && !submitted, // GBRA-60: trusted local jobs only
     });
     const selectedTools = selectAllowedTools(registry, data.allowed_tools);
     const guardTools = (tools: ToolDef[], deferEmbeds = false) => guardDelegatedTools(engine, config, submitted, ctx.id, tools, deps.toolRegistry !== undefined, deferEmbeds);

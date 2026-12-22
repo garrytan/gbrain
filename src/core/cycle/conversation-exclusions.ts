@@ -14,10 +14,13 @@
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { ALLOWED_TYPES, pageTypesForAllowed } from '../facts/conversation-types.ts';
 import { UnrecoverableError } from '../minions/errors.ts';
 import type { SubagentHandlerData } from '../minions/types.ts';
 import { opError } from '../ops/contract.ts';
-import { BARE_WORD_PATTERN, compileExcludePatterns, DEFAULT_EXCLUDE_PATTERNS, excludableTexts } from './transcript-discovery.ts';
+import { isSegmentedPage } from '../page-body/page-shape.ts';
+import type { Page } from '../types.ts';
+import { BARE_WORD_PATTERN, compileLabeledExcludePatterns, DEFAULT_EXCLUDE_PATTERNS, matchingExcludeLabels } from './transcript-discovery.ts';
 
 export const EXCLUDE_PATTERNS_KEY = 'dream.synthesize.exclude_patterns';
 export const DISABLED_DEFAULT_EXCLUSIONS_KEY = 'dream.synthesize.disabled_default_exclusions';
@@ -77,47 +80,76 @@ export async function requireSameExclusions(engine: Pick<BrainEngine, 'getConfig
   throw opError('config_error', 'The conversation exclusions changed during this run, so it stopped before sending anything more.', 'Run it again; it uses the exclusions as they are now.');
 }
 
-/** `names` are the labels the model sees next to the text: a file's path in its folder, a page's slug and title. */
-export function isExcludedConversation(text: string, patterns: string[], names: Array<string | null | undefined> = []): boolean {
-  const texts = excludableTexts(text, names);
-  return compileExcludePatterns(patterns).some(re => texts.some(t => re.test(t)));
+/** `texts` are tested one by one; `names` are the labels the model sees next to them: a file's path in its folder, a page's slug and title. */
+export function isExcludedConversation(texts: string[], patterns: string[], names: Array<string | null | undefined> = []): boolean {
+  return matchingExcludeLabels(texts, names, compileLabeledExcludePatterns(patterns)).length > 0;
+}
+
+/** The page types that hold what people said to each other, the ones conversation facts read. */
+const CONVERSATION_TYPES: readonly string[] = pageTypesForAllowed(ALLOWED_TYPES);
+/** Where the meeting-ingestion skill files a raw meeting transcript, as `type: source`. */
+const MEETING_TRANSCRIPT_PREFIX = 'sources/meetings/';
+
+/** Whether a page is a conversation: by its type, or as an imported or raw transcript of any type. A note never is, whatever words are in it. */
+export function isConversationPage(page: { slug: string; type?: string | null; frontmatter?: Record<string, unknown> | null }): boolean {
+  return CONVERSATION_TYPES.includes(page.type ?? '') || page.frontmatter?.transcript_import !== undefined || page.slug.startsWith(MEETING_TRANSCRIPT_PREFIX);
+}
+
+/** SQL twin of `isConversationPage` over `p`. */
+const CONVERSATION_PAGE_SQL = `(p.type IN (${CONVERSATION_TYPES.map(t => `'${t}'`).join(', ')}) OR p.frontmatter ? 'transcript_import' OR p.slug LIKE '${MEETING_TRANSCRIPT_PREFIX}%')`;
+
+type PageText = Pick<Page, 'slug' | 'type' | 'title' | 'compiled_truth' | 'timeline'> & { frontmatter?: Page['frontmatter'] | null; body_storage?: string };
+
+/** Whether an exclusion keeps this page out, by its body, timeline, slug or title. A conversation stored in segments has no text to test here, so it counts as excluded. */
+export function isExcludedPage(page: PageText, patterns: string[]): boolean {
+  if (!isConversationPage(page)) return false;
+  return isSegmentedPage(page) || isExcludedConversation([page.compiled_truth ?? '', page.timeline ?? ''], patterns, [page.slug, page.title]);
 }
 
 const BODY_BATCH = 100;
 const REMEMBERED_PAGES = 50_000;
-/** Page id + revision + patterns -> excluded, so a drain or the autopilot reads each waiting body once. */
-const remembered = new WeakMap<BrainEngine, Map<string, boolean>>();
+/** Page id + revision + patterns -> the patterns its text matches, or `unread`, so a drain or the autopilot reads each waiting body once. */
+const remembered = new WeakMap<BrainEngine, Map<string, string[] | 'unread'>>();
+
+/** A page an exclusion keeps out, and the patterns that match it (none when its text could not be read here). */
+export interface ExcludedPage { id: number; slug: string; type: string; words: string[] }
 
 /**
  * The conversation pages among `pages p WHERE <where>` that an exclusion keeps
  * out, by body, slug or title. Bodies are read in batches, and only those that
  * contain one of the words when every pattern is a plain word. A page whose
- * text cannot be read here (stored in segments) counts as excluded.
+ * text cannot be read here (stored in segments) counts as excluded. `kept`
+ * collects them over several calls.
  */
 export async function excludedConversationPages(engine: BrainEngine, where: string, params: unknown[],
-  patterns: string[], opts: { signal?: AbortSignal } = {}): Promise<Array<{ id: number; slug: string }>> {
+  patterns: string[], opts: { signal?: AbortSignal; kept?: Map<number, ExcludedPage> } = {}): Promise<ExcludedPage[]> {
   if (patterns.length === 0) return [];
-  const pages = await engine.executeRaw<{ id: number; slug: string; title: string | null; revision: string }>(
-    `SELECT p.id, p.slug, p.title, p.knowledge_revision::text AS revision FROM pages p WHERE ${where} AND p.type = 'conversation'`, params, opts);
+  const pages = await engine.executeRaw<{ id: number; slug: string; type: string; title: string | null; revision: string }>(
+    `SELECT p.id, p.slug, p.type, p.title, p.knowledge_revision::text AS revision FROM pages p WHERE ${where} AND ${CONVERSATION_PAGE_SQL}`, params, opts);
   let cache = remembered.get(engine);
   if (!cache || cache.size > REMEMBERED_PAGES) remembered.set(engine, cache = new Map());
   const rules = exclusionRulesId(patterns);
   const keyOf = (page: { id: number; revision: string }) => `${page.id}:${page.revision}:${rules}`;
   const unseen = pages.filter(page => !cache.has(keyOf(page)));
   const words = patterns.every(p => BARE_WORD_PATTERN.test(p)) ? patterns.map(p => `%${p.toLowerCase().replace(/_/g, '\\_')}%`) : null;
-  const excludes = compileExcludePatterns(patterns);
-  const body = `p.compiled_truth || E'\\n' || COALESCE(p.timeline, '')`;
+  const excludes = compileLabeledExcludePatterns(patterns);
+  const column = (name: string) => (words ? `CASE WHEN lower(p.compiled_truth || E'\\n' || COALESCE(p.timeline, '')) LIKE ANY($2::text[]) THEN ${name} END` : name);
   for (let start = 0; start < unseen.length; start += BODY_BATCH) {
     opts.signal?.throwIfAborted();
     const batch = unseen.slice(start, start + BODY_BATCH);
-    const bodies = await engine.executeRaw<{ id: number; revision: string; body: string | null; unread: boolean }>(
-      `SELECT p.id, p.knowledge_revision::text AS revision, ${words ? `CASE WHEN lower(${body}) LIKE ANY($2::text[]) THEN ${body} END` : body} AS body, p.compiled_truth IS NULL AS unread FROM pages p WHERE p.id = ANY($1::int[])`,
+    const bodies = await engine.executeRaw<{ id: number; revision: string; body: string | null; events: string | null; unread: boolean }>(
+      `SELECT p.id, p.knowledge_revision::text AS revision, ${column('p.compiled_truth')} AS body, ${column('p.timeline')} AS events, p.compiled_truth IS NULL AS unread FROM pages p WHERE p.id = ANY($1::int[])`,
       words ? [batch.map(page => page.id), words] : [batch.map(page => page.id)], opts);
-    for (const row of bodies) cache.set(keyOf(row), row.unread || excludes.some(re => re.test(row.body ?? '')));
+    for (const row of bodies) cache.set(keyOf(row), row.unread ? 'unread' : matchingExcludeLabels([row.body ?? '', row.events ?? ''], [], excludes));
   }
   // A page that changed between the two reads is not in the cache under what was asked: it counts as excluded until the next look.
-  return pages.filter(page => cache.get(keyOf(page)) !== false || isExcludedConversation('', patterns, [page.slug, page.title]))
-    .map(page => ({ id: Number(page.id), slug: page.slug }));
+  const excluded = pages.flatMap(page => {
+    const text = cache.get(keyOf(page)) ?? 'unread';
+    const words = [...new Set([...(text === 'unread' ? [] : text), ...matchingExcludeLabels([], [page.slug, page.title], excludes)])];
+    return text === 'unread' || words.length > 0 ? [{ id: Number(page.id), slug: page.slug, type: page.type, words }] : [];
+  });
+  for (const page of excluded) opts.kept?.set(page.id, page);
+  return excluded;
 }
 
 /** The excluded conversation pages among `slugs`, in any source, deleted ones included. */
@@ -135,16 +167,13 @@ export const isSynthesisChild = (data: Partial<SubagentHandlerData>): boolean =>
 /**
  * A synthesis child's check before any model call: its prompt was written when
  * it was queued, so it is refused when the exclusions changed since. A child
- * queued by an older build carries no rules: it is refused when its prompt
- * matches, or when it holds one part of a longer conversation, which cannot
- * show whether the rest matches. The next dream run queues the conversation
- * again if it is still allowed.
+ * queued by an older build carries no rules and its prompt can't show what the
+ * conversation was tested on, so it is refused too. The next dream run queues
+ * the conversation again if it is still allowed.
  */
 export async function refuseExcludedSynthesis(engine: BrainEngine, data: SubagentHandlerData): Promise<void> {
   if (!isSynthesisChild(data)) return;
-  const patterns = await loadConversationExclusions(engine);
-  if (data.exclusion_rules === undefined ? !/-c\d+$/.test(data.oneshot_slug_suffix ?? '') && !isExcludedConversation(data.prompt, patterns)
-    : data.exclusion_rules === exclusionRulesId(patterns)) return;
-  throw new UnrecoverableError('conversation_exclusions_changed: the conversation exclusions changed since this job was queued, so nothing was sent to a model or written. ' +
+  if (data.exclusion_rules === exclusionRulesId(await loadConversationExclusions(engine))) return;
+  throw new UnrecoverableError('conversation_exclusions_changed: the conversation exclusions changed since this job was queued, or an older gbrain queued it, so nothing was sent to a model or written. ' +
     'The next dream run queues the conversation again if it is still allowed.');
 }
