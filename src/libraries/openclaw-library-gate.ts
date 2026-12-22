@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { gbrainPath, loadConfig } from '../core/config.ts';
 import { getDirectPostgresEngine, isPostgres } from '../core/context/reflex.ts';
 import { hookResolveSocketForConfig, IPC_UNAVAILABLE, readIpcSecretForConfig, requestContextPack } from '../core/context/resolve-ipc.ts';
-import { readHostLibrarySlugs } from '../core/libraries/host-access.ts';
+import { readHostLibrarySlugsWithoutServe } from '../core/libraries/host-access.ts';
 import { isSummaryRole, librarySlugsInMessages, removeRevokedLibraryText, type ScrubMessage, writtenAt } from '../core/libraries/prompt-scrub.ts';
 
 const LOOKUP_TIMEOUT_MS = 600;
@@ -41,7 +41,8 @@ export async function readLibrarySlugsForHost(): Promise<ReadonlySet<string> | n
     }
     if (!isPostgres(cfg)) return null;
     const engine = await getDirectPostgresEngine(cfg);
-    return engine ? new Set(await readHostLibrarySlugs(engine, enforced)) : null;
+    const slugs = engine ? await readHostLibrarySlugsWithoutServe(engine, enforced) : null;
+    return slugs && new Set(slugs);
   };
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {

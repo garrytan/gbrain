@@ -82,8 +82,8 @@ for (const backend of testBackends()) {
         const database_path = join(home, 'db');
         mkdirSync(database_path, { recursive: true });
         writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path }));
-        await serve();
       }
+      await serve();
     }, 240_000);
 
     const serve = async (opts: { stdioMember?: string } = {}) => {
@@ -169,6 +169,37 @@ for (const backend of testBackends()) {
       expect(JSON.stringify(await assemble(sid, history))).toContain('hemp-tents');
     }, 60_000);
 
+    test('with no serve to say who the session belongs to, only Postgres without members or an enforced member is answered', async () => {
+      await attach('no-serve-private');
+      await attach('no-serve-granted', 'grant_only');
+      const read = async () => { const got = await readLibrarySlugsForHost(); return got && [...got].filter((s) => s.startsWith('no-serve-')); };
+      await closeServe();
+      try {
+        await engine.executeRaw('DELETE FROM access_members');
+        expect(await read()).toEqual(backend === 'postgres' ? ['no-serve-private'] : null);
+
+        await engine.executeRaw(`INSERT INTO access_members (id) VALUES ('reader-example'), ('config-owner') ON CONFLICT DO NOTHING`);
+        await engine.setConfig('access.owner_member', 'config-owner');
+        await engine.setConfig('mcp.stdio_member', 'config-owner');
+        await grantLibraryHost(engine, 'no-serve-granted', 'member:reader-example');
+        expect(await read()).toBeNull();
+        process.env.GBRAIN_ENFORCED_MEMBER = 'reader-example';
+        expect(await read()).toEqual(backend === 'postgres' ? ['no-serve-granted'] : null);
+        delete process.env.GBRAIN_ENFORCED_MEMBER;
+
+        await serve({ stdioMember: 'reader-example' });
+        const sid = nextSession();
+        const history = consulted('no-serve-private', 'felt');
+        expect(JSON.stringify(await assemble(sid, history))).not.toContain('felt-tents');
+        await closeServe();
+        expect(JSON.stringify(await assemble(sid, history))).not.toContain('felt-tents');
+      } finally {
+        delete process.env.GBRAIN_ENFORCED_MEMBER;
+        await closeServe();
+        await serve();
+      }
+    }, 60_000);
+
     test('the host answer matches what the library tools list for the same local caller', async () => {
       await attach('parity-private');
       await attach('parity-granted', 'grant_only');
@@ -228,7 +259,6 @@ for (const backend of testBackends()) {
       await engine.setConfig('access.restrictions_present', '1');
       await engine.setConfig('mcp.stdio_member', 'host-owner');
       const read = async () => [...(await readLibrarySlugsForHost())!].filter((s) => s.startsWith('for-'));
-      const hadServe = backend === 'pglite';
       try {
         expect(await read()).toEqual(['for-owner']);
         process.env.GBRAIN_ENFORCED_MEMBER = 'bob-example';
@@ -242,7 +272,7 @@ for (const backend of testBackends()) {
       } finally {
         delete process.env.GBRAIN_ENFORCED_MEMBER;
         await closeServe();
-        if (hadServe) await serve();
+        await serve();
       }
     }, 60_000);
   });

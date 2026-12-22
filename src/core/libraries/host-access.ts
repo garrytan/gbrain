@@ -59,3 +59,19 @@ export async function readHostLibrarySlugs(engine: AccessEngine, opts: {
   });
   return libraries.map((l) => l.library_slug);
 }
+
+/**
+ * The same answer when no serve is there to say which member the session belongs to (its --stdio-member
+ * is not stored anywhere). On a brain with members that makes it unknown: null, unless the caller names its member.
+ */
+export async function readHostLibrarySlugsWithoutServe(engine: AccessEngine, opts: { enforcedMember?: string } = {}): Promise<string[] | null> {
+  if (opts.enforcedMember === undefined) {
+    const members = await engine.executeRaw('SELECT 1 FROM access_members LIMIT 1').catch((e) => {
+      rethrowCapabilityRefusal(e);
+      if (isMissingSchemaObject(e, 'table', ['access_members'])) return [];
+      throw e;
+    });
+    if (members.length > 0) return null;
+  }
+  return readHostLibrarySlugs(engine, opts);
+}

@@ -113,8 +113,8 @@ error such as `library_range_not_supported`.
   libraries used in the conversation are still readable. For one that was revoked or disconnected it
   removes the excerpts, the replies written while it was readable plus the first one after, and compaction
   summaries. Your messages, other libraries and later replies stay, and granting access again brings the text back. If the check can't
-  be answered (for example no `gbrain serve` is running on a PGLite brain, or the brain is remote), the
-  library text is left out of that call. Conversations that never used a library are not checked.
+  be answered (the brain is remote, or no `gbrain serve` is running and the brain is on PGLite or has
+  members), the library text is left out of that call. Conversations that never used a library are not checked.
   Claude Code, Codex and other clients own their open chat window: gbrain can't remove text already in it.
 
 ## Writing Third-Party Adapters
