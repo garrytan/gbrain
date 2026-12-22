@@ -492,14 +492,18 @@ export function holdsSummarizedToolCalls(stored: string, text: string): boolean 
 
 /** The tool calls of a body, each by a hash of its exact text with the summaries inside it, and every summary in the body, calls included. */
 export interface ToolCalls {
-  calls: Map<string, { n: number; summary: string; inside: Map<string, number> }>;
+  calls: Map<string, { n: number; summary: string; inside: ReadonlyMap<string, number> }>;
   summaries: Map<string, number>;
 }
 
-/** #13054: the tool calls and summaries of a body of any size, read in `chunks`. One over `cap` characters is read in parts, cut at a blank line. */
-export async function readToolCalls(chunks: AsyncIterable<string>, cap: number): Promise<ToolCalls> {
+/** The most distinct calls and summaries of one body that are held to compare it. */
+export const MAX_COMPARED_CALLS = 200_000;
+const NO_SUMMARIES: ReadonlyMap<string, number> = new Map();
+
+/** #13054: the tool calls and summaries of a body of any size, read in `chunks`; null for one with a summary and more than `most` different calls or summaries. One over `cap` characters is read in parts, cut at a blank line. */
+export async function readToolCalls(chunks: AsyncIterable<string>, cap: number, most = MAX_COMPARED_CALLS): Promise<ToolCalls | null> {
   const found: ToolCalls = { calls: new Map(), summaries: new Map() };
-  const count = (text: string, into: Map<string, number>) => { for (const [summary] of text.matchAll(SUMMARY_RE)) into.set(summary, (into.get(summary) ?? 0) + 1); };
+  const count = (text: string, into: Map<string, number>) => { for (const [summary] of text.matchAll(SUMMARY_RE)) if (into.size <= most || into.has(summary)) into.set(summary, (into.get(summary) ?? 0) + 1); };
   const add = (text: string, edits: Edit[]) => {
     for (const { start, end, text: summary } of edits) {
       const call = text.slice(start, end).trimEnd();
@@ -508,7 +512,7 @@ export async function readToolCalls(chunks: AsyncIterable<string>, cap: number):
       if (seen) { seen.n++; continue; }
       const inside = new Map<string, number>();
       count(call, inside);
-      found.calls.set(key, { n: 1, summary, inside });
+      if (found.calls.size <= most) found.calls.set(key, { n: 1, summary, inside: inside.size ? inside : NO_SUMMARIES });
     }
   };
   const read = (part: string) => {
@@ -531,7 +535,7 @@ export async function readToolCalls(chunks: AsyncIterable<string>, cap: number):
     }
   }
   read(rest);
-  return found;
+  return found.summaries.size > 0 && Math.max(found.calls.size, found.summaries.size) > most ? null : found;
 }
 
 /**
@@ -549,11 +553,19 @@ export function summarizedToolCall(stored: ToolCalls, sent: ToolCalls): { tools:
     for (const [summary, inside] of call.inside) kept.set(summary, kept.get(summary)! - inside * n);
     return [call];
   });
-  const added = [...sent.summaries].filter(([summary, n]) => n > (kept.get(summary) ?? 0)).map(([summary]) => summary);
+  const added = new Set([...sent.summaries].filter(([summary, n]) => n > (kept.get(summary) ?? 0)).map(([summary]) => summary));
+  if (!added.size) return null;
+  const addedNames = new Set<string>();
+  let nameless = false;
+  for (const summary of added) {
+    const tools = names(summary);
+    nameless ||= !tools.length;
+    for (const name of tools) addedNames.add(name);
+  }
   for (const { summary, inside } of dropped) {
     const tools = names(summary);
     // A summary lists five tools at most.
-    if (added.some(a => !tools.length || !names(a).length || tools.length >= 5 || names(a).some(name => tools.includes(name)))) return { tools, insideCall: added.some(a => inside.has(a)) };
+    if (nameless || !tools.length || tools.length >= 5 || tools.some(name => addedNames.has(name))) return { tools, insideCall: [...inside.keys()].some(a => added.has(a)) };
   }
   return null;
 }
@@ -582,7 +594,8 @@ export async function holdsReadQuote(slug: string, chunks: AsyncIterable<string>
   const open: OpenQuote[] = [];
   let marked = false;
   const closes = (line: string, ended: boolean) => {
-    if (open.some(quote => closesQuote(quote, line))) return true;
+    const start = open.length ? fenceRun(line) : undefined;
+    if (open.some(quote => closesQuote(quote, line, start))) return true;
     const fence = marked && ended ? /^(`{3,})text\r?$/.exec(line)?.[1] : undefined;
     if (fence && open.length < MAX_OPEN_QUOTES) open.push({ fence, inner: null, first: true });
     marked = line.endsWith(marker) || line.endsWith(`${marker}\r`);
@@ -743,16 +756,20 @@ interface OpenQuote { fence: string; inner: { char: string; length: number } | n
 
 const BARE_FENCE_RE = /^(`{3,}|~{3,})[ \t]*\r?$/;
 
+/** The backtick or tilde run `line` starts with (`run`), when nothing but blanks follow it (`bare`), and whether it can open a code block. */
+function fenceRun(line: string): { run?: string; bare?: string; opens: boolean } {
+  const run = /^(`{3,}|~{3,})/.exec(line)?.[1];
+  return run ? { run, bare: BARE_FENCE_RE.exec(line)?.[1], opens: !(run[0] === '`' && line.slice(run.length).includes('`')) } : { opens: false };
+}
+
 /** Reads the next line of `quote`'s text: whether it closes the quote (closingLine has the rule). */
-function closesQuote(quote: OpenQuote, line: string): boolean {
+function closesQuote(quote: OpenQuote, line: string, { run, bare, opens } = fenceRun(line)): boolean {
   const { fence, inner, first } = quote;
-  const bare = BARE_FENCE_RE.exec(line)?.[1];
   const closes = bare === fence || line.startsWith(`${fence}${MARKER_START}`);
   if (!first && closes && (!inner || inner.char !== '`' || inner.length < fence.length)) return true;
   quote.first = false;
-  const run = /^(`{3,}|~{3,})/.exec(line)?.[1];
   if (inner) { if (bare && bare[0] === inner.char && bare.length >= inner.length) quote.inner = null; }
-  else if (run && !(run[0] === '`' && line.slice(run.length).includes('`'))) quote.inner = { char: run[0]!, length: run.length };
+  else if (run && opens) quote.inner = { char: run[0]!, length: run.length };
   return false;
 }
 

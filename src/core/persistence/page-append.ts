@@ -259,6 +259,7 @@ async function appendedText(engine: BrainEngine, row: WriteRequest, intent: Appe
     throw opError('body_staging_expired', 'The staged text of this append is gone or changed, so nothing was appended.',
       'Begin a new upload session and send the text again.', { detail: JSON.stringify({ staging_id: ref.staging_id }) });
   }
+  if (row.authority.remote) await (await import('./page-visibility.ts')).authorizePageVisibility(engine, row.authority, row.slug);
   const text = row.authority.remote ? await (await import('./page-mutations.ts')).unquotedPutContent(engine, row.source_id, row.slug, sent, 'commit_page_upload', true) : sent;
   assertAppendText(text);
   return text;

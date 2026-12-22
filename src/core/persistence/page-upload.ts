@@ -348,6 +348,7 @@ export async function prepareStagedUpload<T extends Publishable>(engine: BrainEn
     const sent = await stagedUploadText(engine, ref);
     if (sent === null) throw bodyStagingGoneError(row.slug, ref.staging_id, null);
     // #13054: put_page admission takes U+0000 and a read's quote fences off its content; an upload's text is first read here.
+    if (row.authority.remote) await (await import('./page-visibility.ts')).authorizePageVisibility(engine, row.authority, row.slug);
     const content = row.authority.remote ? await (await import('./page-mutations.ts')).unquotedPutContent(engine, row.source_id, row.slug, stripNul(sent), 'commit_page_upload') : sent;
     if (row.authority.remote && content.includes(', arguments omitted]')) {
       const snapshot = await engine.readPageSnapshot(row.slug, { sourceId: row.source_id });
