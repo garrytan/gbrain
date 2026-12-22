@@ -11,9 +11,7 @@ import {
   folderRestrictedSql,
   HONOR_ALIASES_KEY,
   originAllowedSql,
-  privacyAliasSql,
   privacyPartSql,
-  privateSnapshotFilterFragment,
   remoteReadFloorSql,
   REQUESTER_SCOPE_ENFORCE_KEY,
   SERVES_DERIVED_KEY,
@@ -59,8 +57,6 @@ interface GuardedLivePageRef {
   needs_readers_guard: boolean;
   page_readers: string[] | null;
   has_readable_by: boolean;
-  readable_by_json: unknown;
-  source_has_page_readers_col: boolean;
   needs_owner_only_source: boolean;
   needs_pinned_question: boolean;
   needs_privacy_guard: boolean;
@@ -168,13 +164,14 @@ function isReadPolicyConfigKey(key: string): boolean {
 }
 
 /**
- * Semantic DB-to-DB read-policy parity check (never reading `process.env`):
+ * Whole-brain DB-to-DB read-policy gate (never reading `process.env`):
  * - Fails closed if either `config` table is unreadable.
- * - Compares `servesPolicyFrom()` on current and post-`copyMigrationConfig` target (where
- *   0 migrated `access_members` makes `config_serves_refresh` rewrite `access.serves_derived`
- *   to `'one'`), allowing explicit `access.serves='several'` resume and sticky `access.serves_since`.
+ * - Fails closed if source or target is configured as multi-member (`servesPolicyFrom().several`),
+ *   since legacy `runMigrateEngine` does not migrate `access_members`, `access_group_members`,
+ *   `access_tokens`, or `access_rules`.
  * - Allows target `access.restrictions_present='1'` (tighter-only; stamped automatically when
- *   `copyMigrationPages` inserts `readable_by` pages).
+ *   `copyMigrationPages` inserts `readable_by` pages) and sticky non-several `serves_since` /
+ *   `serves_derived='one'` on reused `--force` targets.
  * - Rejects any other pre-existing target read-policy override that differs from source.
  */
 function hasTargetPolicyMismatch(
@@ -182,15 +179,9 @@ function hasTargetPolicyMismatch(
   targetCfg: { ok: boolean; map: Map<string, string> },
 ): boolean {
   if (!sourceCfg.ok || !targetCfg.ok) return true;
-  const sourceObj = Object.fromEntries(sourceCfg.map);
-  const targetObj = Object.fromEntries(targetCfg.map);
-  const sourceServes = servesPolicyFrom(sourceObj);
-  const targetNowServes = servesPolicyFrom(targetObj);
-  const targetAfterServes = servesPolicyFrom({ ...targetObj, ...sourceObj, [SERVES_DERIVED_KEY]: 'one' });
-  if (sourceServes.several && sourceServes.enforce) {
-    if (!targetAfterServes.several || !targetAfterServes.enforce) return true;
-    if (targetCfg.map.has(SERVES_KEY) && !targetNowServes.several) return true;
-  }
+  const sourceServes = servesPolicyFrom(Object.fromEntries(sourceCfg.map));
+  const targetNowServes = servesPolicyFrom(Object.fromEntries(targetCfg.map));
+  if (sourceServes.several || targetNowServes.several) return true;
   if (sourceServes.enforce && !targetNowServes.enforce) return true;
 
   let targetHasRemotePrivacyKey = false;
@@ -243,14 +234,6 @@ function withStrictAnonymousAccess<T>(schemaVer: number, honorAliases: boolean, 
   );
 }
 
-function renderSnapshotPrivacySql(honorAliases: boolean, alias: string, hasTypeCol: boolean): string {
-  if (hasTypeCol) {
-    return withoutCallerAccess(() => withCallerAccess({ honorAliases }, () => privateSnapshotFilterFragment(alias)));
-  }
-  const aliasPart = honorAliases ? ` AND NOT (${alias}.frontmatter->>'visibility' IS NULL AND ${privacyAliasSql(alias)})` : '';
-  return `(COALESCE(${alias}.frontmatter->>'visibility', 'world') <> 'private' AND NOT COALESCE(${alias}.frontmatter ? 'pinned_question', false)${aliasPart})`;
-}
-
 /**
  * Shared live-page filter for copyMigrationFiles and countMigrationFiles so
  * source and target counts stay aligned and ONLY attachments owned by confirmed
@@ -296,15 +279,24 @@ function buildLiveFilesClauses(
  * - `__guarded_live_by_id` / `__guarded_live_by_slug`: exact per-page surviving guards (`readable_by` / `page_readers`,
  *   `owner_only` source, `pinned_question`, `privacyPartSql`) that target MUST preserve on each matching live page.
  */
+function enabledAccessMembersExistsSql(accessMembersCols: readonly string[]): string {
+  if (accessMembersCols.length === 0) return 'FALSE';
+  const filter = accessMembersCols.includes('disabled_at') && accessMembersCols.includes('tombstoned_at')
+    ? 'am.disabled_at IS NULL AND am.tombstoned_at IS NULL'
+    : 'TRUE';
+  return `EXISTS (SELECT 1 FROM access_members am WHERE ${filter})`;
+}
+
 function buildSourceFilesQuery(opts: {
   cols: readonly string[];
   sourceCols: readonly string[];
   sourcePageCols: readonly string[];
+  sourceAccessMembersCols: readonly string[];
   sourceHasSources: boolean;
   sourceSchemaVer: number | undefined;
   sourceHonor: boolean;
 }): string {
-  const { cols, sourceCols, sourcePageCols, sourceHasSources, sourceSchemaVer, sourceHonor } = opts;
+  const { cols, sourceCols, sourcePageCols, sourceAccessMembersCols, sourceHasSources, sourceSchemaVer, sourceHonor } = opts;
   const selectCols = cols.map((c) => {
     if (c === 'metadata') return 'f."metadata"::text AS "metadata"';
     if (c === 'size_bytes') return 'f."size_bytes"::text AS "size_bytes"';
@@ -319,6 +311,7 @@ function buildSourceFilesQuery(opts: {
   const pageHasSourceId = sourcePageCols.includes('source_id');
   const pageHasDeletedAt = sourcePageCols.includes('deleted_at');
   const orderCol = cols.includes('id') ? 'f.id' : cols.includes('storage_path') ? 'f.storage_path' : `f.${cols[0]}`;
+  const sourceHasAccessMembersExpr = enabledAccessMembersExistsSql(sourceAccessMembersCols);
 
   if (sourcePageCols.length === 0 || !pageHasId) {
     const failClosedWithoutId = sourcePageCols.length > 0 && fileHasPageSlug ? '(f.page_slug IS NOT NULL)' : 'FALSE';
@@ -327,6 +320,7 @@ function buildSourceFilesQuery(opts: {
               NULL::text AS __page_slug,
               NULL::text AS __page_source_id,
               '[]'::json AS __slug_live_pages,
+              (${sourceHasAccessMembersExpr}) AS __source_has_access_members,
               ${failClosedWithoutId} AS __has_unmigrated_guard,
               NULL::json AS __guarded_live_by_id,
               '[]'::json AS __guarded_live_by_slug
@@ -344,85 +338,33 @@ function buildSourceFilesQuery(opts: {
     needsReaders: 'FALSE',
     pageReaders: 'NULL::text[]',
     hasReadableBy: 'FALSE',
-    readableByJson: 'NULL::jsonb',
     needsOwnerOnlySource: 'FALSE',
     needsPinned: 'FALSE',
     needsPrivacy: 'FALSE',
   };
 
-  if (sourceHasFullAccess) {
-    if (sourceSchemaVer !== undefined && sourceSchemaVer >= FULL_ACCESS_PREDICATE_MIN_SCHEMA) {
-      const worldReadableSql = withStrictAnonymousAccess(sourceSchemaVer, sourceHonor, () => remoteReadFloorSql('sp'));
-      const folderRestricted = withStrictAnonymousAccess(sourceSchemaVer, sourceHonor, () => folderRestrictedSql('sp'));
-      const originAllowed = withStrictAnonymousAccess(sourceSchemaVer, sourceHonor, () => originAllowedSql('sp'));
-      const ownerOnlyPage = ownerOnlyPageSql('sp', ownerOnlyForm(sourceSchemaVer));
-      const ownerOnlySrc = sourceHasSources ? ownerOnlySourceSql('sp.source_id') : 'FALSE';
-      const privacySql = withStrictAnonymousAccess(sourceSchemaVer, sourceHonor, () => privacyPartSql('sp'));
-      g.unmigrated = `CASE WHEN ${spDeletedExpr} THEN ((${worldReadableSql}) IS NOT TRUE)
-        ELSE (((${folderRestricted}) IS NOT FALSE) OR ((${originAllowed}) IS NOT TRUE)
-          OR (((${ownerOnlyPage}) IS NOT FALSE) AND NOT COALESCE(${ownerOnlySrc}, FALSE))) END`;
-      g.needsReaders = "COALESCE(sp.page_readers IS NOT NULL OR (sp.frontmatter ? 'readable_by'), FALSE)";
-      g.pageReaders = 'sp.page_readers';
-      g.hasReadableBy = "COALESCE(sp.frontmatter ? 'readable_by', FALSE)";
-      g.readableByJson = "sp.frontmatter->'readable_by'";
-      g.needsOwnerOnlySource = `COALESCE(${ownerOnlySrc}, FALSE)`;
-      g.needsPinned = "COALESCE(sp.frontmatter ? 'pinned_question', FALSE)";
-      g.needsPrivacy = `((${privacySql}) IS NOT TRUE)`;
-    }
-  } else if (
-    !sourcePageCols.includes('page_readers')
-    && !sourcePageCols.includes('folder_rule_ids')
-    && (sourceSchemaVer === undefined || sourceSchemaVer < 282)
-    && sourcePageCols.includes('frontmatter')
-  ) {
-    const hasTypeCol = sourcePageCols.includes('type');
-    const hasReadableBy = "COALESCE(sp.frontmatter ? 'readable_by', FALSE)";
-    const hasPinned = "COALESCE(sp.frontmatter ? 'pinned_question', FALSE)";
-    const ownerOnlySrc = sourceHasSources && pageHasSourceId ? `COALESCE(${ownerOnlySourceSql('sp.source_id')}, FALSE)` : 'FALSE';
-    const isLifeChronicle = hasTypeCol
-      ? "COALESCE(sp.type = 'event' AND sp.frontmatter->>'captured_via' LIKE 'life-chronicle:%', FALSE)"
-      : 'FALSE';
-    const hasDerived = `COALESCE((sp.frontmatter ? 'derived_from')${hasTypeCol
-      ? " OR sp.type IN ('atom', 'question') OR (sp.type = 'concept' AND sp.frontmatter->>'synthesized_by' IS NOT NULL) OR (sp.type = 'event' AND sp.frontmatter->>'captured_via' LIKE 'life-chronicle:%')"
-      : ''}, FALSE)`;
-    const sameSrc = (a: string) => (pageHasSourceId ? `${a}.source_id = sp.source_id AND ` : '');
-    const declaredPrivOrigin = (delCond: string) => (pageHasSlug
-      ? `(jsonb_typeof(sp.frontmatter->'derived_from') IN ('array', 'string') AND EXISTS (
-          SELECT 1 FROM pages do_p
-           WHERE ${sameSrc('do_p')}do_p.frontmatter->>'visibility' = 'private'${delCond}
-             AND do_p.slug = ANY(ARRAY(
-               SELECT regexp_replace(d.slug, '\\.md$', '') FROM jsonb_array_elements_text(
-                 CASE WHEN jsonb_typeof(sp.frontmatter->'derived_from') = 'array' THEN sp.frontmatter->'derived_from'
-                      ELSE jsonb_build_array(sp.frontmatter->'derived_from') END) AS d(slug)))))`
-      : "(sp.frontmatter ? 'derived_from')");
-    const atomPrivOrigin = (delCond: string) => (hasTypeCol && pageHasSlug
-      ? `(sp.type = 'atom' AND EXISTS (
-          SELECT 1 FROM pages ao_p
-           WHERE ${sameSrc('ao_p')}ao_p.frontmatter->>'visibility' = 'private'${delCond}
-             AND ao_p.slug = ANY(ARRAY[NULLIF(sp.frontmatter->>'source_slug', '')]
-               || CASE WHEN jsonb_typeof(sp.frontmatter->'source_slugs') = 'array'
-                       THEN ARRAY(SELECT jsonb_array_elements_text(sp.frontmatter->'source_slugs'))
-                       ELSE ARRAY[]::text[] END)))`
-      : 'FALSE');
-    const softDelPrivOrigin = pageHasDeletedAt
-      ? `(${declaredPrivOrigin(' AND do_p.deleted_at IS NOT NULL')} OR ${atomPrivOrigin(' AND ao_p.deleted_at IS NOT NULL')})`
-      : 'FALSE';
-    const livePrivOrigin = `(${declaredPrivOrigin(pageHasDeletedAt ? ' AND do_p.deleted_at IS NULL' : '')} OR ${atomPrivOrigin(pageHasDeletedAt ? ' AND ao_p.deleted_at IS NULL' : '')})`;
-    const snapshotHidden = `((${renderSnapshotPrivacySql(sourceHonor, 'sp', hasTypeCol)}) IS NOT TRUE)`;
-    g.unmigrated = `CASE WHEN ${spDeletedExpr} THEN (${hasReadableBy} OR ${hasPinned} OR ${ownerOnlySrc} OR ${hasDerived} OR ${snapshotHidden}) ELSE (${isLifeChronicle} OR ${softDelPrivOrigin}) END`;
-    g.needsReaders = hasReadableBy;
-    g.hasReadableBy = hasReadableBy;
-    g.readableByJson = "sp.frontmatter->'readable_by'";
-    g.needsOwnerOnlySource = ownerOnlySrc;
-    g.needsPinned = hasPinned;
-    g.needsPrivacy = `(${snapshotHidden} OR ${livePrivOrigin})`;
+  if (sourceHasFullAccess && sourceSchemaVer !== undefined && sourceSchemaVer >= FULL_ACCESS_PREDICATE_MIN_SCHEMA) {
+    const worldReadableSql = withStrictAnonymousAccess(sourceSchemaVer, sourceHonor, () => remoteReadFloorSql('sp'));
+    const folderRestricted = withStrictAnonymousAccess(sourceSchemaVer, sourceHonor, () => folderRestrictedSql('sp'));
+    const originAllowed = withStrictAnonymousAccess(sourceSchemaVer, sourceHonor, () => originAllowedSql('sp'));
+    const ownerOnlyPage = ownerOnlyPageSql('sp', ownerOnlyForm(sourceSchemaVer));
+    const ownerOnlySrc = sourceHasSources ? ownerOnlySourceSql('sp.source_id') : 'FALSE';
+    const privacySql = withStrictAnonymousAccess(sourceSchemaVer, sourceHonor, () => privacyPartSql('sp'));
+    g.unmigrated = `CASE WHEN ${spDeletedExpr} THEN ((${worldReadableSql}) IS NOT TRUE)
+      ELSE (((${folderRestricted}) IS NOT FALSE) OR ((${originAllowed}) IS NOT TRUE)
+        OR (((${ownerOnlyPage}) IS NOT FALSE) AND NOT COALESCE(${ownerOnlySrc}, FALSE))) END`;
+    g.needsReaders = "COALESCE(sp.page_readers IS NOT NULL OR (sp.frontmatter ? 'readable_by'), FALSE)";
+    g.pageReaders = 'sp.page_readers';
+    g.hasReadableBy = "COALESCE(sp.frontmatter ? 'readable_by', FALSE)";
+    g.needsOwnerOnlySource = `COALESCE(${ownerOnlySrc}, FALSE)`;
+    g.needsPinned = "COALESCE(sp.frontmatter ? 'pinned_question', FALSE)";
+    g.needsPrivacy = `((${privacySql}) IS NOT TRUE)`;
   }
 
   const guardObjSql = (alias: string) => `json_build_object(
     'source_id', ${alias}.sp_source_id, 'slug', ${alias}.slug,
     'needs_readers_guard', ${alias}.needs_readers_guard, 'page_readers', ${alias}.page_readers,
-    'has_readable_by', ${alias}.has_readable_by, 'readable_by_json', ${alias}.readable_by_json,
-    'source_has_page_readers_col', ${sourceHasFullAccess ? 'TRUE' : 'FALSE'},
+    'has_readable_by', ${alias}.has_readable_by,
     'needs_owner_only_source', ${alias}.needs_owner_only_source,
     'needs_pinned_question', ${alias}.needs_pinned_question,
     'needs_privacy_guard', ${alias}.needs_privacy_guard
@@ -498,7 +440,6 @@ function buildSourceFilesQuery(opts: {
              (${g.needsReaders}) AS needs_readers_guard,
              (${g.pageReaders}) AS page_readers,
              (${g.hasReadableBy}) AS has_readable_by,
-             (${g.readableByJson}) AS readable_by_json,
              (${g.needsOwnerOnlySource}) AS needs_owner_only_source,
              (${g.needsPinned}) AS needs_pinned_question,
              (${g.needsPrivacy}) AS needs_privacy_guard
@@ -524,6 +465,7 @@ function buildSourceFilesQuery(opts: {
            ${pageSlugExpr} AS __page_slug,
            ${pageSourceExpr} AS __page_source_id,
            ${slugLivePagesExpr} AS __slug_live_pages,
+           (${sourceHasAccessMembersExpr}) AS __source_has_access_members,
            (${hasUnmigratedExpr}) AS __has_unmigrated_guard,
            ${guardedByIdExpr} AS __guarded_live_by_id,
            ${guardedBySlugExpr} AS __guarded_live_by_slug
@@ -544,7 +486,6 @@ function buildSourceFilesQuery(opts: {
 function createTargetGuardVerifier(opts: {
   target: BrainEngine;
   targetPageCols: readonly string[];
-  sourceHasFullAccess: boolean;
   targetHasFullAccess: boolean;
   targetHasSources: boolean;
   targetSchemaVer: number | undefined;
@@ -552,14 +493,11 @@ function createTargetGuardVerifier(opts: {
   targetPolicyMismatch: boolean;
 }): (gp: GuardedLivePageRef, targetPageId: number | null, targetSlug: string | null) => Promise<boolean> {
   const {
-    target, targetPageCols, sourceHasFullAccess, targetHasFullAccess, targetHasSources,
+    target, targetPageCols, targetHasFullAccess, targetHasSources,
     targetSchemaVer, targetEffectiveHonor, targetPolicyMismatch,
   } = opts;
   const targetPrivacySql = targetHasFullAccess && targetSchemaVer !== undefined && targetSchemaVer >= FULL_ACCESS_PREDICATE_MIN_SCHEMA
     ? withStrictAnonymousAccess(targetSchemaVer, targetEffectiveHonor, () => privacyPartSql('tp'))
-    : null;
-  const targetSnapshotPrivacySql = targetPageCols.includes('frontmatter')
-    ? renderSnapshotPrivacySql(targetEffectiveHonor, 'tp', targetPageCols.includes('type'))
     : null;
   const targetHasSourceIdCol = targetPageCols.includes('source_id');
   const targetHasDeletedAtCol = targetPageCols.includes('deleted_at');
@@ -567,21 +505,14 @@ function createTargetGuardVerifier(opts: {
   const targetGuardCache = new Map<string, boolean>();
 
   return async (gp, targetPageId, targetSlug) => {
-    if (targetPageCols.length === 0 || !targetPageCols.includes('slug')) return false;
-    if (sourceHasFullAccess && !targetHasFullAccess) return false;
-    if (targetHasFullAccess && (targetSchemaVer === undefined || targetSchemaVer < FULL_ACCESS_PREDICATE_MIN_SCHEMA)) return false;
+    if (!targetHasFullAccess || targetPrivacySql == null || !targetPageCols.includes('slug')) return false;
     if (targetPolicyMismatch) return false;
     if (gp.needs_owner_only_source && (!targetHasSources || !targetHasSourceIdCol)) return false;
-    if (gp.needs_readers_guard && !targetPageCols.includes('frontmatter')) return false;
-    if (gp.needs_pinned_question && !targetPageCols.includes('frontmatter')) return false;
-    if (gp.needs_privacy_guard && !targetHasFullAccess && !targetSnapshotPrivacySql) return false;
 
     const pageReadersJson = gp.page_readers == null ? null : JSON.stringify(gp.page_readers);
-    const readableByJson = gp.readable_by_json === undefined ? null : JSON.stringify(gp.readable_by_json);
     const cacheKey = JSON.stringify([
       gp.source_id, gp.slug, gp.needs_readers_guard, pageReadersJson, gp.has_readable_by,
-      gp.source_has_page_readers_col, readableByJson, gp.needs_owner_only_source,
-      gp.needs_pinned_question, gp.needs_privacy_guard, targetPageId, targetSlug,
+      gp.needs_owner_only_source, gp.needs_pinned_question, gp.needs_privacy_guard, targetPageId, targetSlug,
     ]);
     const cached = targetGuardCache.get(cacheKey);
     if (cached !== undefined) return cached;
@@ -611,24 +542,17 @@ function createTargetGuardVerifier(opts: {
     conds.push(`(${reachParts.join(' OR ')})`);
 
     if (gp.needs_readers_guard) {
-      if (targetHasFullAccess && gp.source_has_page_readers_col) {
-        params.push(pageReadersJson);
-        const prIdx = params.length;
-        params.push(gp.has_readable_by);
-        const hrIdx = params.length;
-        conds.push(
-          `((($${prIdx}::text IS NULL AND tp.page_readers IS NULL) OR ($${prIdx}::text IS NOT NULL AND tp.page_readers IS NOT NULL AND tp.page_readers <@ ARRAY(SELECT jsonb_array_elements_text($${prIdx}::text::jsonb)) AND ARRAY(SELECT jsonb_array_elements_text($${prIdx}::text::jsonb)) <@ tp.page_readers)) AND COALESCE(tp.frontmatter ? 'readable_by', FALSE) = $${hrIdx}::boolean)`,
-        );
-      } else {
-        params.push(readableByJson);
-        const rbIdx = params.length;
-        const readersMatch = targetHasFullAccess ? ' AND tp.page_readers IS NOT DISTINCT FROM gbrain_access_readers(tp.frontmatter)' : '';
-        conds.push(`(COALESCE(tp.frontmatter ? 'readable_by', FALSE) = TRUE AND tp.frontmatter->'readable_by' IS NOT DISTINCT FROM $${rbIdx}::text::jsonb${readersMatch})`);
-      }
+      params.push(pageReadersJson);
+      const prIdx = params.length;
+      params.push(gp.has_readable_by);
+      const hrIdx = params.length;
+      conds.push(
+        `((($${prIdx}::text IS NULL AND tp.page_readers IS NULL) OR ($${prIdx}::text IS NOT NULL AND tp.page_readers IS NOT NULL AND tp.page_readers <@ ARRAY(SELECT jsonb_array_elements_text($${prIdx}::text::jsonb)) AND ARRAY(SELECT jsonb_array_elements_text($${prIdx}::text::jsonb)) <@ tp.page_readers)) AND COALESCE(tp.frontmatter ? 'readable_by', FALSE) = $${hrIdx}::boolean)`,
+      );
     }
     if (gp.needs_owner_only_source) conds.push(`COALESCE(${targetOwnerOnlySrcSql}, FALSE) = TRUE`);
     if (gp.needs_pinned_question) conds.push("COALESCE(tp.frontmatter ? 'pinned_question', FALSE) = TRUE");
-    if (gp.needs_privacy_guard) conds.push(`((${targetPrivacySql ?? targetSnapshotPrivacySql!}) IS FALSE)`);
+    if (gp.needs_privacy_guard) conds.push(`((${targetPrivacySql}) IS FALSE)`);
 
     const [row] = await target.executeRaw<{ ok: boolean }>(
       `SELECT EXISTS (SELECT 1 FROM pages tp WHERE ${conds.join(' AND ')}) AS ok`,
@@ -701,13 +625,18 @@ export async function copyMigrationFiles(
   onRow?: () => void,
 ): Promise<MigrateSimpleTableResult> {
   const result: MigrateSimpleTableResult = { copied: 0, failed: [], table_missing: false, skipped: 0 };
-  const [sourceCols, targetCols, sourcePageCols, targetPageCols, sourceSourcesCols, targetSourcesCols] = await Promise.all([
+  const [
+    sourceCols, targetCols, sourcePageCols, targetPageCols,
+    sourceSourcesCols, targetSourcesCols, sourceAccessMembersCols, targetAccessMembersCols,
+  ] = await Promise.all([
     tableColumns(source, 'files'),
     tableColumns(target, 'files'),
     tableColumns(source, 'pages'),
     tableColumns(target, 'pages'),
     tableColumns(source, 'sources'),
     tableColumns(target, 'sources'),
+    tableColumns(source, 'access_members'),
+    tableColumns(target, 'access_members'),
   ]);
   if (sourceCols.length === 0) {
     if (targetCols.length > 0) await deleteAllTargetFiles(target);
@@ -745,16 +674,25 @@ export async function copyMigrationFiles(
   // Wipe before inserting so retries and --force runs never accumulate stale rows.
   await deleteAllTargetFiles(target);
 
-  // Build (source_id, slug) -> target pages.id map for live target pages.
+  // Build (source_id, slug) -> target pages.id map for live target pages and probe stale target access_members in one query.
   const targetPageMap = new Map<string, number>();
   const canRemapPageId = cols.includes('page_id') && targetPageCols.includes('id') && targetPageCols.includes('slug');
+  const targetAccessMembersExpr = enabledAccessMembersExistsSql(targetAccessMembersCols);
+  let targetHasAccessMembers = targetAccessMembersCols.length > 0 && !(targetPageCols.includes('id') && targetPageCols.includes('slug'));
   if (targetPageCols.includes('id') && targetPageCols.includes('slug')) {
     const targetHasSourceId = targetPageCols.includes('source_id');
     const targetDeletedFilter = targetPageCols.includes('deleted_at') ? 'WHERE deleted_at IS NULL' : '';
-    const targetPages = await target.executeRaw<{ id: number; slug: string; source_id?: string }>(
-      `SELECT id, slug${targetHasSourceId ? ", COALESCE(source_id, 'default') AS source_id" : ''} FROM pages ${targetDeletedFilter}`,
+    const amSentinel = targetAccessMembersCols.length > 0
+      ? ` UNION ALL SELECT NULL::integer AS id, NULL::text AS slug, NULL::text AS source_id, (${targetAccessMembersExpr}) AS __has_am`
+      : '';
+    const targetPages = await target.executeRaw<{ id: number | null; slug: string | null; source_id?: string | null; __has_am?: boolean }>(
+      `SELECT id, slug, ${targetHasSourceId ? "COALESCE(source_id, 'default')" : "'default'::text"} AS source_id, FALSE AS __has_am FROM pages ${targetDeletedFilter}${amSentinel}`,
     );
     for (const p of targetPages) {
+      if (p.id == null || p.slug == null) {
+        if (p.__has_am === true) targetHasAccessMembers = true;
+        continue;
+      }
       targetPageMap.set(`${p.source_id ?? 'default'}\0${p.slug}`, Number(p.id));
     }
   }
@@ -763,6 +701,7 @@ export async function copyMigrationFiles(
     cols,
     sourceCols,
     sourcePageCols,
+    sourceAccessMembersCols,
     sourceHasSources,
     sourceSchemaVer,
     sourceHonor,
@@ -772,13 +711,18 @@ export async function copyMigrationFiles(
   const verifyTargetPageGuardParity = createTargetGuardVerifier({
     target,
     targetPageCols,
-    sourceHasFullAccess,
     targetHasFullAccess,
     targetHasSources,
     targetSchemaVer,
     targetEffectiveHonor,
     targetPolicyMismatch,
   });
+  const hasFullAccessSchemaFloor = sourceHasFullAccess
+    && sourceSchemaVer !== undefined
+    && sourceSchemaVer >= FULL_ACCESS_PREDICATE_MIN_SCHEMA
+    && targetHasFullAccess
+    && targetSchemaVer !== undefined
+    && targetSchemaVer >= FULL_ACCESS_PREDICATE_MIN_SCHEMA;
 
   const placeholders = cols.map((c, i) => {
     const idx = `$${i + 1}`;
@@ -836,21 +780,33 @@ export async function copyMigrationFiles(
     const targetPageId = canRemapPageId ? resolvedPageId : (row.page_id == null ? null : Number(row.page_id));
     const targetSlug = row.page_slug == null ? null : String(row.page_slug);
 
-    if (row.__has_unmigrated_guard === true) {
+    if (targetPolicyMismatch || row.__source_has_access_members === true || targetHasAccessMembers) {
       result.failed.push({
         id: String(row.id ?? row.storage_path ?? '?'),
         code: 'target_read_guard_missing',
-        reason: `attachment relies on an unmigrated or uncopied read guard on source${targetSlug ? ` (slug ${targetSlug})` : ''}; refusing to copy without its read guard`,
+        reason: (row.__source_has_access_members === true || targetHasAccessMembers)
+          ? 'source or target has enabled access_members rows that legacy migrate-engine does not migrate; refusing to copy file'
+          : `source multi-member policy or target read-policy config prevents safe file migration${targetSlug ? ` (slug ${targetSlug})` : ''}; refusing to copy file`,
       });
       onRow?.();
       continue;
     }
 
-    if (targetPolicyMismatch && (row.page_id != null || livePages.length > 0)) {
+    if (!hasFullAccessSchemaFloor && (row.page_id != null || row.page_slug != null || livePages.length > 0)) {
       result.failed.push({
         id: String(row.id ?? row.storage_path ?? '?'),
         code: 'target_read_guard_missing',
-        reason: `target config has pre-existing read-policy overrides differing from source${targetSlug ? ` (slug ${targetSlug})` : ''}; refusing to copy page-linked file`,
+        reason: `source or target pages schema is older than v${FULL_ACCESS_PREDICATE_MIN_SCHEMA} or unreadable${targetSlug ? ` (slug ${targetSlug})` : ''}; refusing to copy page-linked file without full access predicates`,
+      });
+      onRow?.();
+      continue;
+    }
+
+    if (row.__has_unmigrated_guard === true) {
+      result.failed.push({
+        id: String(row.id ?? row.storage_path ?? '?'),
+        code: 'target_read_guard_missing',
+        reason: `attachment relies on an unmigrated or uncopied read guard on source${targetSlug ? ` (slug ${targetSlug})` : ''}; refusing to copy without its read guard`,
       });
       onRow?.();
       continue;

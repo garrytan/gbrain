@@ -1007,11 +1007,9 @@ describe('copyMigrationFiles (#13091)', () => {
         getConfig: async (k: string) => (k === 'version' ? '281' : source.getConfig(k)),
       } as unknown as BrainEngine;
       const resPre283 = await copyMigrationFiles(pre281Source, target);
-      expect(resPre283.copied).toBe(1);
-      expect(resPre283.failed).toHaveLength(1);
-      expect(resPre283.failed[0]!.code).toBe('target_read_guard_missing');
-      const rowsPre283 = await target.executeRaw<{ storage_path: string }>('SELECT storage_path FROM files ORDER BY storage_path');
-      expect(rowsPre283.map((r) => r.storage_path)).toEqual(['notes/plain-priv/ok.pdf']);
+      expect(resPre283.copied).toBe(0);
+      expect(resPre283.failed).toHaveLength(2);
+      expect(resPre283.failed.every((f) => f.code === 'target_read_guard_missing')).toBe(true);
     } finally {
       await source.executeRaw('SET search_path TO public');
       await source.executeRaw('DROP SCHEMA IF EXISTS pre283_src CASCADE');
@@ -1316,18 +1314,9 @@ describe('copyMigrationFiles (#13091)', () => {
       } as unknown as BrainEngine;
 
       const res = await copyMigrationFiles(pre250Source, target);
-      expect(res.copied).toBe(5);
-      expect(res.failed).toHaveLength(1);
-      expect(res.failed[0]!.code).toBe('target_read_guard_missing');
-
-      const copiedPaths = (await target.executeRaw<{ storage_path: string }>('SELECT storage_path FROM files ORDER BY storage_path')).map((r) => r.storage_path);
-      expect(copiedPaths).toEqual([
-        'atoms/world-atom/atom.pdf',
-        'concepts/acme-example/concept.pdf',
-        'events/launch/event.pdf',
-        'notes/derived-live/dl.pdf',
-        'notes/rb-pre282/rb.pdf',
-      ]);
+      expect(res.copied).toBe(0);
+      expect(res.failed).toHaveLength(6);
+      expect(res.failed.every((f) => f.code === 'target_read_guard_missing')).toBe(true);
     } finally {
       await source.executeRaw('SET search_path TO public');
       await source.executeRaw('DROP SCHEMA IF EXISTS pre282_p7 CASCADE');
@@ -1353,18 +1342,29 @@ describe('copyMigrationFiles (#13091)', () => {
     expect(resDerivedOnly.failed).toHaveLength(1);
     expect(resDerivedOnly.failed[0]!.code).toBe('target_read_guard_missing');
 
-    // Case 2: source sets explicit access.serves='several' -> Attempt 1 copies, and Attempt 2 resumes cleanly even after target has trigger-rewritten serves_derived='one' + sticky serves_since
+    // Case 2: explicit access.serves='several' also refuses (whole-brain fail-closed because legacy migrate-engine does not migrate access_members)
     await source.setConfig('access.serves', 'several');
     const resExplicit1 = await copyMigrationFiles(source, target);
-    expect(resExplicit1.copied).toBe(1);
-    expect(resExplicit1.failed).toEqual([]);
+    expect(resExplicit1.copied).toBe(0);
+    expect(resExplicit1.failed).toHaveLength(1);
+    expect(resExplicit1.failed[0]!.code).toBe('target_read_guard_missing');
 
+    // Case 2b: clean single-user source refuses a reused target that still has stale enabled access_members or access.serves='several'
+    await source.executeRaw('DELETE FROM access_members');
+    await source.executeRaw("DELETE FROM config WHERE key IN ('access.serves', 'access.serves_derived', 'access.serves_since')");
+    await target.executeRaw(`INSERT INTO access_members (id, display_name) VALUES ('stale-member', 'Stale')`);
+    const resStaleTargetAm = await copyMigrationFiles(source, target);
+    expect(resStaleTargetAm.copied).toBe(0);
+    expect(resStaleTargetAm.failed).toHaveLength(1);
+    expect(resStaleTargetAm.failed[0]!.code).toBe('target_read_guard_missing');
+    await target.executeRaw('DELETE FROM access_members');
     await target.setConfig('access.serves', 'several');
     await target.setConfig('access.serves_derived', 'one');
     await target.setConfig('access.serves_since', '2026-12-21T00:00:00.000Z');
-    const resExplicit2 = await copyMigrationFiles(source, target);
-    expect(resExplicit2.copied).toBe(1);
-    expect(resExplicit2.failed).toEqual([]);
+    const resStaleTargetServes = await copyMigrationFiles(source, target);
+    expect(resStaleTargetServes.copied).toBe(0);
+    expect(resStaleTargetServes.failed).toHaveLength(1);
+    expect(resStaleTargetServes.failed[0]!.code).toBe('target_read_guard_missing');
 
     // Case 3: clean single-user source onto former multi-member target with sticky serves_since + serves_derived='one' + restrictions_present='1'
     await source.executeRaw('DELETE FROM access_members');
@@ -1384,5 +1384,103 @@ describe('copyMigrationFiles (#13091)', () => {
     expect(resCap.failed).toEqual([]);
     await source.executeRaw("DELETE FROM config WHERE key = 'search.remote_page_cap'");
     await target.executeRaw("DELETE FROM config WHERE key = 'search.remote_page_cap'");
+  }, 60_000);
+
+  test('p8/targeted#1 + p8/specialist-batched#1 + p8/red-team#1 + p8/red-team#2: whole-brain fail-closed gate refuses ALL files (including unsorted/dangling) when source has enabled access_members or serves.several (even without serves_since)', async () => {
+    await resetBrains();
+    await source.putPage('notes/company-plan', { type: 'note', title: 'Plan', compiled_truth: 'internal', frontmatter: { visibility: 'world' } });
+    const planPage = (await source.getPage('notes/company-plan'))!;
+    await target.putPage('notes/company-plan', { type: 'note', title: 'Plan', compiled_truth: 'internal', frontmatter: { visibility: 'world' } });
+    await source.executeRaw(
+      `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, size_bytes, content_hash, metadata)
+       VALUES ('default', NULL, NULL, 'payroll.pdf', 'unsorted/payroll.pdf', 10, 'sha256:p8u1', '{}'::jsonb),
+              ('default', 'notes/dangling', NULL, 'dangle.pdf', 'notes/dangling/dangle.pdf', 10, 'sha256:p8u2', '{}'::jsonb),
+              ('default', 'notes/company-plan', $1, 'roadmap.pdf', 'notes/company-plan/roadmap.pdf', 42, 'sha256:p8u3', '{}'::jsonb)`,
+      [planPage.id],
+    );
+
+    // Case 1 (p8/red-team#1): 1 enabled labelled_only=true member ('bot-guest') bound via mcp.stdio_member
+    await source.executeRaw(`INSERT INTO access_members (id, display_name, labelled_only) VALUES ('bot-guest', 'Guest Bot', true)`);
+    await source.setConfig('mcp.stdio_member', 'bot-guest');
+    const resLabelledMember = await copyMigrationFiles(source, target);
+    expect(resLabelledMember.copied).toBe(0);
+    expect(resLabelledMember.failed).toHaveLength(3);
+    expect(resLabelledMember.failed.every((f) => f.code === 'target_read_guard_missing')).toBe(true);
+
+    // Case 2 (p8/targeted#1 + p8/specialist-batched#1): 2 access_members (serves_derived='several', no explicit access.serves) refuses unsorted + dangling + bound files
+    await source.executeRaw("DELETE FROM config WHERE key = 'mcp.stdio_member'");
+    await source.executeRaw(`INSERT INTO access_members (id, display_name) VALUES ('bob-example', 'Bob')`);
+    const resDerivedUnsorted = await copyMigrationFiles(source, target);
+    expect(resDerivedUnsorted.copied).toBe(0);
+    expect(resDerivedUnsorted.failed).toHaveLength(3);
+    expect(resDerivedUnsorted.failed.every((f) => f.code === 'target_read_guard_missing')).toBe(true);
+
+    // Case 3 (p8/red-team#2): explicit access.serves='several' with NO access.serves_since row (and 0 access_members) refuses all files instead of letting target trigger mint a 14-day grace window
+    await source.executeRaw('DELETE FROM access_members');
+    await source.setConfig('access.serves', 'several');
+    await source.executeRaw("DELETE FROM config WHERE key = 'access.serves_since'");
+    const resNoSince = await copyMigrationFiles(source, target);
+    expect(resNoSince.copied).toBe(0);
+    expect(resNoSince.failed).toHaveLength(3);
+    expect(resNoSince.failed.every((f) => f.code === 'target_read_guard_missing')).toBe(true);
+
+    // Positive control: clean single-user source (0 enabled access_members, serves.several=false) copies all 3 files cleanly
+    await source.executeRaw("DELETE FROM config WHERE key IN ('access.serves', 'access.serves_derived', 'access.serves_since')");
+    const resClean = await copyMigrationFiles(source, target);
+    expect(resClean.copied).toBe(3);
+    expect(resClean.failed).toEqual([]);
+  }, 60_000);
+
+  test('p8/targeted#2 + p8/specialist-batched#2: pre-v285 pages schema (lacking page_readers/folder_rule_ids) fails closed on world synthesized concepts and renamed-origin atoms', async () => {
+    await resetBrains();
+    await source.executeRaw('CREATE SCHEMA IF NOT EXISTS pre282_p8');
+    try {
+      await source.executeRaw('SET search_path TO pre282_p8, public');
+      await source.executeRaw(`CREATE TABLE pre282_p8.pages (
+        id SERIAL PRIMARY KEY,
+        slug TEXT NOT NULL,
+        type TEXT NOT NULL DEFAULT 'note',
+        source_id TEXT NOT NULL DEFAULT 'default',
+        frontmatter JSONB NOT NULL DEFAULT '{}'::jsonb,
+        deleted_at TIMESTAMPTZ
+      )`);
+      await source.executeRaw(`CREATE TABLE pre282_p8.files (
+        id SERIAL PRIMARY KEY,
+        source_id TEXT NOT NULL DEFAULT 'default',
+        page_slug TEXT,
+        page_id INTEGER,
+        filename TEXT NOT NULL,
+        storage_path TEXT NOT NULL,
+        mime_type TEXT,
+        size_bytes BIGINT,
+        content_hash TEXT,
+        metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+        created_at TIMESTAMPTZ DEFAULT now()
+      )`);
+      await source.executeRaw(`CREATE TABLE pre282_p8.config (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
+      await source.executeRaw(`INSERT INTO pre282_p8.config (key, value) VALUES ('version', '250')`);
+      await source.executeRaw(`INSERT INTO pre282_p8.pages (id, slug, type, source_id, frontmatter, deleted_at) VALUES
+        (1, 'concepts/synth-world', 'concept', 'default', '{"visibility":"world","synthesized_by":"llm"}'::jsonb, NULL),
+        (2, 'atoms/renamed-world', 'atom', 'default', '{"visibility":"world","source_slug":"notes/old-slug"}'::jsonb, NULL)`);
+      await source.executeRaw(`INSERT INTO pre282_p8.files (source_id, page_slug, page_id, filename, storage_path, size_bytes, content_hash, metadata) VALUES
+        ('default', 'concepts/synth-world', 1, 'synth.pdf', 'concepts/synth-world/synth.pdf', 10, 'sha256:p8c1', '{}'::jsonb),
+        ('default', 'atoms/renamed-world', 2, 'atom.pdf', 'atoms/renamed-world/atom.pdf', 10, 'sha256:p8c2', '{}'::jsonb)`);
+
+      await target.putPage('concepts/synth-world', { type: 'concept', title: 'Synth', compiled_truth: 'ok', frontmatter: { visibility: 'world', synthesized_by: 'llm' } });
+      await target.putPage('atoms/renamed-world', { type: 'atom', title: 'Atom', compiled_truth: 'ok', frontmatter: { visibility: 'world', source_slug: 'notes/old-slug' } });
+
+      const pre250Source = {
+        executeRaw: source.executeRaw.bind(source),
+        getConfig: async (k: string) => (k === 'version' ? '250' : source.getConfig(k)),
+      } as unknown as BrainEngine;
+
+      const res = await copyMigrationFiles(pre250Source, target);
+      expect(res.copied).toBe(0);
+      expect(res.failed).toHaveLength(2);
+      expect(res.failed.every((f) => f.code === 'target_read_guard_missing')).toBe(true);
+    } finally {
+      await source.executeRaw('SET search_path TO public');
+      await source.executeRaw('DROP SCHEMA IF EXISTS pre282_p8 CASCADE');
+    }
   }, 60_000);
 });

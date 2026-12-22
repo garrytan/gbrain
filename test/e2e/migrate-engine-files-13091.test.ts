@@ -1222,75 +1222,127 @@ describePg('runMigrateEngine files table migration PGLite <-> Postgres 16 (#1309
     }
   }, 150_000);
 
-  test('p7 blockers on real Postgres 16 -> PGLite: allows trigger-stamped access.restrictions_present=1, enforces servesPolicyFrom across multi-member resume, ignores search.remote_page_cap/sticky serves_since, and copies pre-v282 concept/event pages', async () => {
+  test('p7/p8 policy & schema floor on real Postgres 16 -> PGLite: allows trigger-stamped access.restrictions_present=1 + sticky serves_since + search.remote_page_cap on v359 single-user brains, refuses multi-member/stale target access_members and pre-v285 pages', async () => {
     const pgP7 = await pgTemplate.clone();
     const tgt = new PGLiteEngine();
     await tgt.connect({});
     await tgt.initSchema();
     try {
       await pgP7.engine.putPage('notes/p7-doc', { type: 'note', title: 'Doc', compiled_truth: 'ok', frontmatter: {} });
+      await pgP7.engine.putPage('notes/p7-rb', { type: 'note', title: 'RB', compiled_truth: 'ok', frontmatter: { readable_by: ['alice-example'] } });
       const docPg = (await pgP7.engine.getPage('notes/p7-doc'))!;
+      const rbPg = (await pgP7.engine.getPage('notes/p7-rb'))!;
       await tgt.putPage('notes/p7-doc', { type: 'note', title: 'Doc', compiled_truth: 'ok', frontmatter: {} });
+      await tgt.putPage('notes/p7-rb', { type: 'note', title: 'RB', compiled_truth: 'ok', frontmatter: { readable_by: ['alice-example'] } });
       await pgP7.engine.executeRaw(
         `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, size_bytes, content_hash, metadata)
-         VALUES ('default', 'notes/p7-doc', $1, 'doc.pdf', 'notes/p7-doc/doc.pdf', 10, 'sha256:pg7a', '{}'::jsonb)`,
-        [docPg.id],
+         VALUES ('default', 'notes/p7-doc', $1, 'doc.pdf', 'notes/p7-doc/doc.pdf', 10, 'sha256:pg7a', '{}'::jsonb),
+                ('default', 'notes/p7-rb', $2, 'rb.pdf', 'notes/p7-rb/rb.pdf', 10, 'sha256:pg7r', '{}'::jsonb)`,
+        [docPg.id, rbPg.id],
       );
 
-      // Multi-member PG16 source (2 access_members -> serves_derived='several', no explicit access.serves) -> Attempt 1 must refuse
+      // Multi-member PG16 source (2 access_members -> serves_derived='several', or explicit access.serves='several') -> refuses all files
       await pgP7.engine.executeRaw(`INSERT INTO access_members (id, display_name) VALUES ('alice-example', 'Alice'), ('bob-example', 'Bob')`);
       expect(await pgP7.engine.getConfig('access.serves_derived')).toBe('several');
       const resNoExplicit = await copyMigrationFiles(pgP7.engine, tgt);
       expect(resNoExplicit.copied).toBe(0);
-      expect(resNoExplicit.failed).toHaveLength(1);
-      expect(resNoExplicit.failed[0]!.code).toBe('target_read_guard_missing');
+      expect(resNoExplicit.failed).toHaveLength(2);
+      expect(resNoExplicit.failed.every((f) => f.code === 'target_read_guard_missing')).toBe(true);
 
-      // Explicit access.serves='several' -> Attempt 1 succeeds, and Attempt 2 resumes after target config trigger stamps serves_derived='one' + serves_since
       await pgP7.engine.setConfig('access.serves', 'several');
-      const resExp1 = await copyMigrationFiles(pgP7.engine, tgt);
-      expect(resExp1.copied).toBe(1);
-      expect(resExp1.failed).toEqual([]);
-      await tgt.setConfig('access.serves', 'several');
+      const resExp = await copyMigrationFiles(pgP7.engine, tgt);
+      expect(resExp.copied).toBe(0);
+      expect(resExp.failed).toHaveLength(2);
+
+      // Clean single-user PG16 source -> succeeds onto target with trigger-stamped access.restrictions_present='1', sticky serves_since/serves_derived='one', and search.remote_page_cap='50'
+      await pgP7.engine.executeRaw('DELETE FROM access_members');
+      await pgP7.engine.executeRaw("DELETE FROM config WHERE key IN ('access.serves', 'access.serves_derived', 'access.serves_since')");
       await tgt.setConfig('access.serves_derived', 'one');
       await tgt.setConfig('access.serves_since', '2026-12-21T00:00:00.000Z');
-      await tgt.setConfig('access.restrictions_present', '1');
+      expect(await tgt.getConfig('access.restrictions_present')).toBe('1');
       await pgP7.engine.setConfig('search.remote_page_cap', '50');
       await tgt.setConfig('search.remote_page_cap', '50');
-      const resExp2 = await copyMigrationFiles(pgP7.engine, tgt);
-      expect(resExp2.copied).toBe(1);
-      expect(resExp2.failed).toEqual([]);
+      const resSingle = await copyMigrationFiles(pgP7.engine, tgt);
+      expect(resSingle.copied).toBe(2);
+      expect(resSingle.failed).toEqual([]);
 
-      // Pre-v282 PG16 schema: ordinary concept + event + readable_by copy onto v358 target with access.restrictions_present='1'
-      await pgP7.engine.executeRaw('DELETE FROM files');
-      await pgP7.engine.executeRaw('DELETE FROM access_members');
-      await pgP7.engine.executeRaw("DELETE FROM config WHERE key LIKE 'access.%' OR key = 'search.remote_page_cap'");
-      await tgt.executeRaw("DELETE FROM config WHERE key = 'access.serves' OR key = 'search.remote_page_cap'");
-      await pgP7.engine.putPage('concepts/pg7-acme', { type: 'concept', title: 'Acme', compiled_truth: 'ok', frontmatter: {} });
-      await pgP7.engine.putPage('events/pg7-launch', { type: 'event', title: 'Launch', compiled_truth: 'ok', frontmatter: {} });
-      await pgP7.engine.putPage('notes/pg7-rb', { type: 'note', title: 'RB', compiled_truth: 'ok', frontmatter: { readable_by: ['alice-example'] } });
+      // Stale enabled access_members on reused target -> refuses
+      await tgt.executeRaw(`INSERT INTO access_members (id, display_name) VALUES ('stale-member', 'Stale')`);
+      const resStaleTgt = await copyMigrationFiles(pgP7.engine, tgt);
+      expect(resStaleTgt.copied).toBe(0);
+      expect(resStaleTgt.failed).toHaveLength(2);
+      await tgt.executeRaw('DELETE FROM access_members');
+
+      // Pre-v285 PG16 schema -> refuses all page-linked files
       await pgP7.engine.executeRaw('ALTER TABLE pages DROP COLUMN folder_rule_ids CASCADE');
       await pgP7.engine.executeRaw('ALTER TABLE pages DROP COLUMN page_readers CASCADE');
       await pgP7.engine.executeRaw("UPDATE config SET value = '250' WHERE key = 'version'");
-      const cPg = (await pgP7.engine.executeRaw<{ id: number }>("SELECT id FROM pages WHERE slug = 'concepts/pg7-acme'"))[0]!;
-      const ePg = (await pgP7.engine.executeRaw<{ id: number }>("SELECT id FROM pages WHERE slug = 'events/pg7-launch'"))[0]!;
-      const rPg = (await pgP7.engine.executeRaw<{ id: number }>("SELECT id FROM pages WHERE slug = 'notes/pg7-rb'"))[0]!;
-      await pgP7.engine.executeRaw(
-        `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, size_bytes, content_hash, metadata)
-         VALUES ('default', 'concepts/pg7-acme', $1, 'c.pdf', 'concepts/pg7-acme/c.pdf', 10, 'sha256:pg7b', '{}'::jsonb),
-                ('default', 'events/pg7-launch', $2, 'e.pdf', 'events/pg7-launch/e.pdf', 10, 'sha256:pg7c', '{}'::jsonb),
-                ('default', 'notes/pg7-rb', $3, 'r.pdf', 'notes/pg7-rb/r.pdf', 10, 'sha256:pg7d', '{}'::jsonb)`,
-        [cPg.id, ePg.id, rPg.id],
-      );
-      await tgt.putPage('concepts/pg7-acme', { type: 'concept', title: 'Acme', compiled_truth: 'ok', frontmatter: {} });
-      await tgt.putPage('events/pg7-launch', { type: 'event', title: 'Launch', compiled_truth: 'ok', frontmatter: {} });
-      await tgt.putPage('notes/pg7-rb', { type: 'note', title: 'RB', compiled_truth: 'ok', frontmatter: { readable_by: ['alice-example'] } });
-
-      const resPre282 = await copyMigrationFiles(pgP7.engine, tgt);
-      expect(resPre282.copied).toBe(3);
-      expect(resPre282.failed).toEqual([]);
+      const resPre285 = await copyMigrationFiles(pgP7.engine, tgt);
+      expect(resPre285.copied).toBe(0);
+      expect(resPre285.failed).toHaveLength(2);
+      expect(resPre285.failed.every((f) => f.code === 'target_read_guard_missing')).toBe(true);
     } finally {
       await tgt.disconnect();
       await pgP7.close();
+    }
+  }, 150_000);
+
+  test('p8 consolidation on real Postgres 16 -> PGLite: whole-brain gate refuses all files (including unsorted) on enabled access_members or serves.several, and pre-v285 pages schema fails closed', async () => {
+    const pgP8 = await pgTemplate.clone();
+    const tgt = new PGLiteEngine();
+    await tgt.connect({});
+    await tgt.initSchema();
+    try {
+      await pgP8.engine.putPage('notes/p8-plan', { type: 'note', title: 'Plan', compiled_truth: 'internal', frontmatter: { visibility: 'world' } });
+      const planPg = (await pgP8.engine.getPage('notes/p8-plan'))!;
+      await tgt.putPage('notes/p8-plan', { type: 'note', title: 'Plan', compiled_truth: 'internal', frontmatter: { visibility: 'world' } });
+      await pgP8.engine.executeRaw(
+        `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, size_bytes, content_hash, metadata)
+         VALUES ('default', NULL, NULL, 'payroll.pdf', 'unsorted/payroll.pdf', 10, 'sha256:pg8a', '{}'::jsonb),
+                ('default', 'notes/p8-plan', $1, 'roadmap.pdf', 'notes/p8-plan/roadmap.pdf', 42, 'sha256:pg8b', '{}'::jsonb)`,
+        [planPg.id],
+      );
+
+      // 1 enabled labelled_only=true member -> refuses ALL files (including unsorted)
+      await pgP8.engine.executeRaw(`INSERT INTO access_members (id, display_name, labelled_only) VALUES ('bot-guest', 'Guest Bot', true)`);
+      await pgP8.engine.setConfig('mcp.stdio_member', 'bot-guest');
+      const resMember = await copyMigrationFiles(pgP8.engine, tgt);
+      expect(resMember.copied).toBe(0);
+      expect(resMember.failed).toHaveLength(2);
+      expect(resMember.failed.every((f) => f.code === 'target_read_guard_missing')).toBe(true);
+
+      // explicit access.serves='several' without access.serves_since -> refuses ALL files (including unsorted)
+      await pgP8.engine.executeRaw('DELETE FROM access_members');
+      await pgP8.engine.executeRaw("DELETE FROM config WHERE key = 'mcp.stdio_member'");
+      await pgP8.engine.setConfig('access.serves', 'several');
+      await pgP8.engine.executeRaw("DELETE FROM config WHERE key = 'access.serves_since'");
+      const resServes = await copyMigrationFiles(pgP8.engine, tgt);
+      expect(resServes.copied).toBe(0);
+      expect(resServes.failed).toHaveLength(2);
+      expect(resServes.failed.every((f) => f.code === 'target_read_guard_missing')).toBe(true);
+
+      // Clean single-user source -> copies cleanly even onto target with sticky access.restrictions_present='1', serves_since, serves_derived='one', and matching search.remote_page_cap='50'
+      await pgP8.engine.executeRaw("DELETE FROM config WHERE key LIKE 'access.%'");
+      await pgP8.engine.setConfig('search.remote_page_cap', '50');
+      await tgt.setConfig('search.remote_page_cap', '50');
+      await tgt.setConfig('access.restrictions_present', '1');
+      await tgt.setConfig('access.serves_derived', 'one');
+      await tgt.setConfig('access.serves_since', '2026-12-21T00:00:00.000Z');
+      const resClean = await copyMigrationFiles(pgP8.engine, tgt);
+      expect(resClean.copied).toBe(2);
+      expect(resClean.failed).toEqual([]);
+
+      // Pre-v285 PG16 source (dropped page_readers/folder_rule_ids, version=250) -> fails closed on page-linked files
+      await pgP8.engine.executeRaw('ALTER TABLE pages DROP COLUMN folder_rule_ids CASCADE');
+      await pgP8.engine.executeRaw('ALTER TABLE pages DROP COLUMN page_readers CASCADE');
+      await pgP8.engine.executeRaw("UPDATE config SET value = '250' WHERE key = 'version'");
+      const resPre285 = await copyMigrationFiles(pgP8.engine, tgt);
+      expect(resPre285.copied).toBe(1); // unsorted file still copies on clean single-user brain
+      expect(resPre285.failed).toHaveLength(1);
+      expect(resPre285.failed[0]!.code).toBe('target_read_guard_missing');
+    } finally {
+      await tgt.disconnect();
+      await pgP8.close();
     }
   }, 150_000);
 });
