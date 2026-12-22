@@ -463,6 +463,16 @@ export function hardenedStreamComplete(result: HardenedGitStreamResult): boolean
 
 const PATH_LIMITS = { timeoutMs: 10_000, maxBytes: 1024 * 1024 };
 
+/** Whether the index and HEAD hold the same entries under `pathspecs` (an unborn HEAD holds none), or null when Git cannot say. */
+export function indexMatchesHead(root: string, pathspecs: readonly string[]): boolean | null {
+  const staged = hardenedGitSync(root, ['diff-index', '--cached', '--quiet', 'HEAD', '--', ...pathspecs], PATH_LIMITS);
+  if (staged.ok) return true;
+  if (staged.reason === 'exit' && staged.status === 1) return false;
+  if (!unbornHead(root)) return null;
+  const indexed = hardenedGitSync(root, ['ls-files', '-z', '--', ...pathspecs], PATH_LIMITS);
+  return indexed.ok ? indexed.stdout.length === 0 : null;
+}
+
 /**
  * Whether `rel` (repository-relative, `/`-separated) differs from HEAD the
  * way `git status --porcelain -- <rel>` would report it, computed from

@@ -5,12 +5,12 @@
  * container's data). Either way Git must have nothing committed or staged inside, and no live page may come from it.
  * Every failed or doubtful check answers "may hold pages".
  */
-import { accessSync, constants, realpathSync, statSync } from 'node:fs';
+import { realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { UncheckablePath } from '../commands/sync/uncheckable.ts';
 import { serr } from './console-prefix.ts';
 import type { BrainEngine } from './engine.ts';
-import { hardenedGitSync, unbornHead } from './hardened-git.ts';
+import { hardenedGitSync, indexMatchesHead } from './hardened-git.ts';
 import { sourceGitScope } from './markdown.ts';
 import { relativeEscapesRoot } from './path-confine.ts';
 import { pathToSlug, sanitizePathForDisplay } from './sync.ts';
@@ -31,20 +31,9 @@ let volumeRootProbe = onVolumeRoot;
 /** Test seam: which directories count as the root of a mounted volume. Pass null to restore. */
 export function _setVolumeRootProbeForTests(probe: ((directory: string) => boolean) | null): void { volumeRootProbe = probe ?? onVolumeRoot; }
 
-function otherAccountsFolder(directory: string): boolean {
-  try {
-    if (process.getuid === undefined || statSync(directory).uid === process.getuid()) return false;
-    accessSync(directory, constants.X_OK);
-    return false;
-  } catch (error) { return isAccessRefusal((error as NodeJS.ErrnoException).code); }
-}
-let otherAccountsFolderProbe = otherAccountsFolder;
-/** Test seam: which directories belong to another account and cannot be entered. Pass null to restore. */
-export function _setOtherAccountsFolderProbeForTests(probe: ((directory: string) => boolean) | null): void { otherAccountsFolderProbe = probe ?? otherAccountsFolder; }
-
 const slashed = (path: string) => path.split(sep).join('/').replace(/\/+$/, '');
 
-function insideVolumeSystemFolder(root: string, relPath: string): boolean {
+export function insideVolumeSystemFolder(root: string, relPath: string): boolean {
   const names = relPath.split('/');
   // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- relPath was listed by the caller's own walk below root; the joined path is only stat'ed
   return names.some((name, i) => VOLUME_SYSTEM_FOLDERS.has(name.toLowerCase()) && volumeRootProbe(resolve(root, ...names.slice(0, i))));
@@ -54,22 +43,28 @@ function insideVolumeSystemFolder(root: string, relPath: string): boolean {
 function nothingCommitted(root: string, relPath: string): boolean {
   if (sourceGitScope(root) === null) return true;
   const spellings = [...new Set([relPath, relPath.normalize('NFC'), relPath.normalize('NFD')])];
-  const staged = hardenedGitSync(root, ['ls-files', '-z', '--', ...spellings.map(path => `:(icase,literal)${path}`)], GIT_LIMITS);
-  if (!staged.ok || staged.stdout.length > 0) return false;
-  const head = hardenedGitSync(root, ['ls-tree', '-r', '-z', 'HEAD', '--', ...spellings], GIT_LIMITS);
-  return head.ok ? head.stdout.length === 0 : unbornHead(root);
+  const pathspecs = spellings.map(path => `:(icase,literal)${path}`);
+  const staged = hardenedGitSync(root, ['ls-files', '-z', '--', ...pathspecs], GIT_LIMITS);
+  return staged.ok && staged.stdout.length === 0 && indexMatchesHead(root, pathspecs) === true;
+}
+
+/** Whether Git ignores `path`, or null when it cannot say. */
+function ignoredByGit(root: string, path: string): boolean | null {
+  const check = hardenedGitSync(root, ['check-ignore', '--', `./${path}`], GIT_LIMITS);
+  return check.ok ? true : check.reason === 'exit' && check.status === 1 ? false : null;
 }
 
 /**
  * Why the unreadable `relPath` (slash-separated, below `root`) holds no file gbrain would read as a page, or null when it
- * may. `includeGitignored` is a run that imports ignored files, which leaves only the volume folders. Says nothing about
+ * may. `includeGitignored` is a run that imports ignored files, which leaves only the volume folders; so does a source
+ * (`scope`, or `root` itself) that Git ignores, because import then walks all of it. Says nothing about
  * pages already imported from it: a caller with a database asks `entriesThatMayHoldPages`.
  */
-export function pagelessReason(root: string, relPath: string, opts: { includeGitignored?: boolean } = {}): PagelessReason | null {
+export function pagelessReason(root: string, relPath: string, opts: { includeGitignored?: boolean; scope?: string } = {}): PagelessReason | null {
   const path = slashed(relPath);
   if (!path || path === '.') return null;
   const reason = insideVolumeSystemFolder(root, path) ? 'volume system folder'
-    : !opts.includeGitignored && hardenedGitSync(root, ['check-ignore', '--', `./${path}`], GIT_LIMITS).ok ? 'ignored by Git' : null;
+    : !opts.includeGitignored && ignoredByGit(root, path) === true && ignoredByGit(root, opts.scope || '.') === false ? 'ignored by Git' : null;
   return reason && nothingCommitted(root, path) ? reason : null;
 }
 
@@ -88,17 +83,6 @@ export function skipUnreadablePageless(error: unknown, root: string, directory: 
   const reason = pagelessReason(root, path);
   if (reason) noticeSkippedFolders(new Map([[path, reason]]));
   return reason !== null;
-}
-
-/**
- * `skipUnreadablePageless` for the scan that looks for another brain's root below `root`. Git says nothing about those
- * records, so an ignored folder is skipped only when it belongs to another account and this one cannot enter it: no brain
- * of this account can have, or gain, a root in there while that holds.
- */
-export function skipUnreadableOwnershipFolder(error: unknown, root: string, directory: string): boolean {
-  if (directory === root || !isAccessRefusal((error as NodeJS.ErrnoException | null)?.code)) return false;
-  if (!insideVolumeSystemFolder(root, slashed(relative(root, directory))) && !otherAccountsFolderProbe(directory)) return false;
-  return skipUnreadablePageless(error, root, directory);
 }
 
 const folded = (path: string) => path.replace(/\\/g, '/').normalize('NFC').toLowerCase();

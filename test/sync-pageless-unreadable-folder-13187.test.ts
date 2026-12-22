@@ -1,6 +1,6 @@
 /**
  * #13187: a folder gbrain may not open and does not need (`lost+found` at the root of a volume, an ignored database
- * folder) must not stop sync, link extraction, `gbrain dream` or `gbrain sources add`. A folder that may hold a page
+ * folder) must not stop sync, link extraction or `gbrain dream`. A folder that may hold a page
  * still stops them (#12104, #12922): one that is not ignored, one with a committed or staged-for-removal file, and one
  * that live pages came from.
  *
@@ -18,7 +18,8 @@ import { performSync } from '../src/commands/sync.ts';
 import { runPhaseBacklinks } from '../src/core/cycle.ts';
 import { extractTakesFromFs } from '../src/core/cycle/extract-takes.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
-import { _setOtherAccountsFolderProbeForTests, _setVolumeRootProbeForTests, entriesThatMayHoldPages, pagelessReason } from '../src/core/pageless-folder.ts';
+import { _setVolumeRootProbeForTests, entriesThatMayHoldPages, pagelessReason } from '../src/core/pageless-folder.ts';
+import { discoverManagedSync } from '../src/core/persistence/sync-discovery.ts';
 import { assertNoPhysicalRootOverlap } from '../src/core/persistence/physical-root-record.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -48,7 +49,6 @@ for (const backend of testBackends()) {
     }, 180_000);
     afterEach(() => {
       _setVolumeRootProbeForTests(null);
-      _setOtherAccountsFolderProbeForTests(null);
       for (const path of locked.splice(0)) chmodSync(path, 0o755);
     });
     afterAll(async () => {
@@ -132,7 +132,19 @@ for (const backend of testBackends()) {
       expect((await b.sync({ workingTree: true })).outcome.slice(0, 2)).toEqual(['synced', null]);
     }, 120_000);
 
-    testChmod('extract, the dream backlinks and takes phases, and sources add go on beside both', async () => {
+    testChmod('the working-tree listing of a managed brain goes on beside both, and still refuses at a folder of its own', async () => {
+      const b = await brain('db-data/\n', { volume: true });
+      const [source] = await engine.executeRaw<Record<string, unknown>>('SELECT * FROM sources WHERE id = $1', [b.sourceId]);
+      const discover = () => discoverManagedSync(engine, { workingTree: true }, { binding: { owner_epoch: '1', topology_generation: '1' }, root: b.repo, gitRoot: b.repo,
+        sourceId: b.sourceId, source, incarnation: String(source!.incarnation) } as never);
+      b.lock('lost+found');
+      b.lock('db-data');
+      expect(await discover()).toBeDefined();
+      b.lock('meetings');
+      await expect(discover()).rejects.toThrow('1 path(s) could not be checked on disk');
+    }, 120_000);
+
+    testChmod('extract, the dream backlinks and takes phases, go on beside both', async () => {
       const b = await brain('db-data/\n', { volume: true });
       await b.sync();
       b.addBob();
@@ -144,8 +156,6 @@ for (const backend of testBackends()) {
       expect(await runPhaseBacklinks(b.repo, false, engine)).toMatchObject({ status: 'ok', details: { gaps: 1 } });
       expect(findBacklinkGaps(b.repo).map(gap => gap.targetPage)).toEqual(['people/alice-example.md']);
       await extractTakesFromFs(engine, { repoPath: b.repo, sourceId: b.sourceId } as never);
-      _setOtherAccountsFolderProbeForTests(dir => dir === join(b.repo, 'db-data'));
-      expect(() => assertNoPhysicalRootOverlap(b.repo)).not.toThrow();
     }, 120_000);
 
     /** The sync stops and the recorded commit stays at `anchor`. */
@@ -179,7 +189,7 @@ for (const backend of testBackends()) {
 
     for (const staged of [false, true]) {
       testChmod(`control: an ignored folder with a committed page still stops sync${staged ? ' once its removal is staged' : ''}`, async () => {
-        const b = await brain('meetings/\n', { volume: true });
+        const b = await brain('meetings/\nMEETINGS/\n', { volume: true });
         for (const folder of ['meetings', 'lost+found']) {
           mkdirSync(join(b.repo, folder));
           writeFileSync(join(b.repo, folder, 'kickoff-example.md'), page('Kickoff Example', 'A synthetic note.'));
@@ -189,7 +199,7 @@ for (const backend of testBackends()) {
         if (staged) git(b.repo, 'rm', '-rq', '--cached', 'meetings', 'lost+found');
         b.lock('meetings');
         b.lock('lost+found');
-        expect([pagelessReason(b.repo, 'meetings'), pagelessReason(b.repo, 'lost+found')]).toEqual([null, null]);
+        expect(['meetings', 'MEETINGS', 'lost+found'].map(folder => pagelessReason(b.repo, folder))).toEqual([null, null, null]);
         await expectStops(b, null);
         expect(() => findBacklinkGaps(b.repo)).toThrow('EACCES');
       }, 120_000);
@@ -236,10 +246,23 @@ for (const backend of testBackends()) {
       expect(await may('people')).toEqual([]);
     }, 120_000);
 
-    testChmod("control: sources add still refuses an ignored folder of this account, which could hold another brain's root", async () => {
-      const b = await brain('db-data/\n');
+    testChmod("sources add goes on beside lost+found, and names an ignored folder that could hold another brain's checkout", async () => {
+      const b = await brain('db-data/\n', { volume: true });
+      b.lock('lost+found');
+      expect(() => assertNoPhysicalRootOverlap(b.repo)).not.toThrow();
       b.lock('db-data');
-      expect(() => assertNoPhysicalRootOverlap(b.repo)).toThrow('EACCES');
+      expect(() => assertNoPhysicalRootOverlap(b.repo)).toThrow("This account cannot open db-data (EACCES), so gbrain cannot tell whether another brain's checkout is inside it.");
+    }, 120_000);
+
+    testChmod('control: a first sync of a source Git ignores stops at an unreadable folder of it', async () => {
+      const b = await brain('scratch/\n'), corpus = join(b.repo, 'scratch', 'corpus');
+      mkdirSync(corpus, { recursive: true });
+      writeFileSync(join(corpus, 'dana-example.md'), page('Dana Example', 'A synthetic note.'));
+      b.lock('scratch/corpus/notes');
+      await expectStops(b, null, { srcSubpath: 'scratch/corpus' });
+      expect(await engine.getPage('scratch/corpus/dana-example', { sourceId: b.sourceId })).not.toBeNull();
+      expect(pagelessReason(b.repo, 'scratch/corpus/notes')).toBe('ignored by Git');
+      expect(pagelessReason(b.repo, 'scratch/corpus/notes', { scope: 'scratch/corpus' })).toBeNull();
     }, 120_000);
 
     testChmod('control: a page saved into an ignored folder without a recorded file still stops sync', async () => {

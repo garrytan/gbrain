@@ -6,7 +6,8 @@ import { OperationError } from '../ops/contract.ts';
 import type { Action } from '../agent-output.ts';
 import { gitChildEnv } from '../git-env.ts';
 import { flushDirectory } from '../fs-durable.ts';
-import { skipUnreadableOwnershipFolder } from '../pageless-folder.ts';
+import { insideVolumeSystemFolder, isAccessRefusal, noticeSkippedFolders } from '../pageless-folder.ts';
+import { sanitizePathForDisplay } from '../sync.ts';
 import { digest, sha256 } from './digest.ts';
 import { canonicalFilesystemPath, relocateManagedRootRecords } from './root-registry.ts';
 import { OWNERSHIP_MARKER_GLOBS, PHYSICAL_ROOT_MARKER } from './root-metadata.ts';
@@ -183,7 +184,7 @@ export function reservePhysicalRootRecord(root: string, identity: Omit<PhysicalR
 /**
  * Every contender reserves before this scan, so racing ancestor/child claims cannot both succeed.
  * A subdirectory removed while the scan runs (git gc pruning loose objects) holds no reservation.
- * An unreadable one stops the scan unless it can hold no root of this account (`skipUnreadableOwnershipFolder`, #13187).
+ * An unreadable one stops the scan unless the system keeps it at the root of a volume (#13187); Git ignoring it does not rule out a root inside.
  */
 export function assertNoPhysicalRootOverlap(root: string): void {
   for (let parent = dirname(root); parent !== root; parent = dirname(parent)) {
@@ -195,8 +196,13 @@ export function assertNoPhysicalRootOverlap(root: string): void {
     let entries;
     try { entries = readdirSync(directory, { withFileTypes: true }); } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
-      if (directory !== root && (code === 'ENOENT' || code === 'ENOTDIR') || skipUnreadableOwnershipFolder(error, root, directory)) return;
-      throw error;
+      if (directory !== root && (code === 'ENOENT' || code === 'ENOTDIR')) return;
+      if (directory === root || !isAccessRefusal(code)) throw error;
+      const path = relative(root, directory).split(sep).join('/');
+      if (insideVolumeSystemFolder(root, path)) return noticeSkippedFolders(new Map([[path, 'volume system folder']]));
+      const refusal = physicalRootError(`This account cannot open ${sanitizePathForDisplay(path)} (${code}), so gbrain cannot tell whether another brain's checkout is inside it.`);
+      refusal.suggestion = 'Give this account read access to the folder, or move it out of the checkout, then run the command again.';
+      throw refusal;
     }
     for (const entry of entries) {
       if (entry.name.startsWith(RESERVATION_PREFIX) && entry.name.endsWith('.json') || directory !== root && entry.name === PHYSICAL_ROOT_MARKER) {
