@@ -1152,8 +1152,7 @@ export async function runPhaseBacklinks(brainDir: string, dryRun: boolean, engin
     const result = await runBacklinksCore({
       action: 'check',
       dir: brainDir,
-      dryRun,
-      engine,
+      dryRun, engine,
     });
     const gaps = result.gaps_found ?? 0;
     const added = result.fixed ?? 0;
