@@ -14,6 +14,7 @@ import { applyInference } from '../frontmatter-inference.ts';
 import { getCompanyBrainProfile } from '../company-brain/profile.ts';
 import { hasMalformedPathSegment, isCodeFilePath, slugifyCodePath, slugifyPath } from '../sync.ts';
 import { exportedCodePage } from '../exported-code-page.ts';
+import { admitExportedCodePage } from '../exported-code-admission.ts';
 import { OperationError, opError } from '../ops/contract.ts';
 import { contentRefusalError, importSizeLimit, screenImportContent, type ContentRefusal } from '../import-screen.ts';
 import { fenceWhere } from '../fence-repair/refusal.ts';
@@ -270,9 +271,12 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
   assertImportBaseSnapshot(row, p, snapshot);
   let prepared: (Omit<PreparedContentImport, 'parsedPage'> & { parsedPage?: PreparedContentImport['parsedPage'] }) | undefined;
   const prepare = async (value: NonNullable<typeof prepared>) => { prepared = value; return value.result; };
-  const exported = isCodeFilePath(p.sourcePath) ? null : exportedCodePage(content, p.sourcePath);
-  const code = exported !== null || isCodeFilePath(p.sourcePath);
   const image = isImageFilePath(p.sourcePath);
+  const admitted = image || isCodeFilePath(p.sourcePath) ? null : await admitExportedCodePage(engine, { content, sourcePath: p.sourcePath, sourceId: row.source_id,
+    writeGate: frontmatter => ownerGateInput(engine, row, frontmatter, p.sourcePath) });
+  if (admitted && !admitted.exported && admitted.refusal) throw managedImportRefusal(admitted.refusal, p.sourcePath);
+  const exported = admitted?.exported ?? null;
+  const code = exported !== null || isCodeFilePath(p.sourcePath);
   const dbOnly = !code && !image && isSourceDbOnlySlug(root, row.slug, 'not_db_only');
   const imageBytes = image ? Buffer.from(content, 'base64') : undefined;
   const externalOriginUri = realpathOrResolve(p.inputPath) !== realpathOrResolve(path)

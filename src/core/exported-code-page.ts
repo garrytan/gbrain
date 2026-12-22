@@ -10,12 +10,15 @@ import { EMPTY_TIMELINE_SENTINEL } from './streamed-timeline-sentinel.ts';
 import { detectCodeLanguage } from './chunkers/code.ts';
 import { noncanonicalPrivateHold } from './persistence/visibility-request.ts';
 import { noncanonicalReadersHold } from './persistence/readers-request.ts';
+import { contentHash } from './utils.ts';
 import type { ParsedPage } from './import-file.ts';
 
 export interface ExportedCodePage {
   /** The code path the page was synced from, as its frontmatter records it. */
   file: string;
   page: ParsedPage;
+  /** The content hashes a purge of this page may have recorded: stored as code, and stored as Markdown by an earlier import. */
+  purgeHashes: string[];
 }
 
 /** serializeMarkdown's frontmatter block and blank line: `type` is always its first key. */
@@ -41,10 +44,11 @@ export function exportedCodePage(content: string, sourcePath: string): ExportedC
   const code = exportedCode(text.slice(head.length));
   if (endsWithTimeline(code)) return null;
   const currentLanguage = detectCodeLanguage(file) || 'unknown';
-  return { file, page: {
-    type: 'code', title: `${file} (${currentLanguage})`, compiled_truth: code, timeline: '',
+  const page: ParsedPage = {
+    type: 'code', title: parsed.title, compiled_truth: code, timeline: '',
     frontmatter: { ...parsed.frontmatter, file, language: currentLanguage }, tags: [...new Set(['code', currentLanguage, ...parsed.tags])],
-  } };
+  };
+  return { file, page, purgeHashes: [...new Set([page, parseMarkdown(text, sourcePath)].map(contentHash))] };
 }
 
 /** The stored code in an exported body: without the newline serializeMarkdown ends every file with, and without its empty timeline sentinel. */
@@ -57,11 +61,13 @@ function exportedCode(body: string): string {
 
 /**
  * True when the body ends with a page timeline: a code page has none, so a page that gained one is stored as Markdown
- * and imports back as it was. Code that only mentions the separator (gbrain's own source does) is still code.
+ * and imports back as it was. The separator in valid code (gbrain's own source has it) sits inside an open string.
  */
 function endsWithTimeline(body: string): boolean {
   const at = body.lastIndexOf(TIMELINE_SEPARATOR);
   if (at < 0) return false;
+  const before = body.slice(0, at);
+  if (!['`', '"""', "'''"].some(quote => before.split(quote).length % 2 === 0)) return true;
   let bullets = 0;
   for (const line of body.slice(at + TIMELINE_SEPARATOR.length).split('\n')) {
     if (isBareTimelineHeading(line)) continue;

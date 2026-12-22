@@ -47,7 +47,7 @@ import { embedMultimodal, currentEmbeddingSignature } from './embedding.ts';
 import { embedBatchKeepingUsable, embedBatchWithBackoff } from './embed-retry.ts';
 import { isEmbeddingZeroNormError, type EmbeddingZeroNormError } from './ai/embedding-guard.ts';
 import { slugifyPath, slugifyCodePath, isCodeFilePath, hasMalformedPathSegment } from './sync.ts';
-import { exportedCodePage } from './exported-code-page.ts';
+import { admitExportedCodePage } from './exported-code-admission.ts';
 import { addCodeReferenceLinks } from './engine-sql/links.ts';
 import type { ChunkInput, Page, PageInput, PageType } from './types.ts';
 import { assertPageRevision, type PageSnapshot } from './page-state/types.ts';
@@ -1064,10 +1064,12 @@ export async function importFromFile(
   }
 
   // Route code files, and the code pages an export wrote as Markdown (#12572), through the code import path
-  const exported = isCodeFilePath(relativePath) ? null : exportedCodePage(content, relativePath);
-  if (exported || isCodeFilePath(relativePath)) {
-    return importCodeFile(engine, exported?.file ?? relativePath, exported?.page.compiled_truth ?? content, tagImportOriginUri({
-      noEmbed: opts.noEmbed, sourceId: opts.sourceId, history: opts.history, ...(exported ? { exported: { sourcePath: relativePath, page: exported.page } } : {}),
+  const admitted = isCodeFilePath(relativePath) ? null : await admitExportedCodePage(engine, { content, sourcePath: relativePath, sourceId: opts.sourceId ?? 'default',
+    writeGate: frontmatter => ownerSourceGateInput(engine, opts.sourceId ?? 'default', frontmatter) });
+  if (admitted && !admitted.exported && admitted.refusal) return { slug: slugifyPath(relativePath), status: 'error', chunks: 0, error: admitted.refusal.message, refusal: admitted.refusal, skip_reason: admitted.refusal.code };
+  if (!admitted || admitted.exported) {
+    return importCodeFile(engine, admitted?.exported.file ?? relativePath, admitted?.exported.page.compiled_truth ?? content, tagImportOriginUri({
+      noEmbed: opts.noEmbed, sourceId: opts.sourceId, history: opts.history, ...(admitted ? { exported: { sourcePath: relativePath, page: admitted.exported.page, writeGate: admitted.writeGate } } : {}),
     }, pathToFileURL(realpathOrResolve(filePath)).href));
   }
 
@@ -1227,7 +1229,7 @@ export async function importCodeFile(
   content: string,
   opts: { noEmbed?: boolean; force?: boolean; sourceId?: string; history?: import('./page-state/versions.ts').VersionHistory;
     prepare?: (prepared: import('./persistence/prepared-import.ts').PreparedContentImport) => Promise<ImportResult>;
-    /** #12572: the page as the Markdown file at `sourcePath` holds it (exported-code-page.ts); that file, not the code path, is the page's source. */ exported?: { sourcePath: string; page: ParsedPage } } = {},
+    /** #12572: the page as the Markdown file at `sourcePath` holds it (exported-code-page.ts); that file, not the code path, is the page's source. */ exported?: { sourcePath: string; page: ParsedPage; writeGate?: WriteGateInput } } = {},
 ): Promise<ImportResult> {
   if (needsEngineScope(engine)) return withEngineScope(engine, () => importCodeFile(engine, relativePath, content, opts));
   const originUri = getImportOriginUri(opts);
@@ -1249,16 +1251,15 @@ export async function importCodeFile(
     return { slug, status: 'skipped', chunks: 0, error: `Code file too large (${byteLength} bytes)`, refusal: { code: 'file_too_large', message: `Code file too large (${byteLength} bytes)` }, skip_reason: 'file_too_large' };
   }
 
-  // Vendor-neutral guardrail seam (observe-only, fail-open). Runs AFTER the
-  // code size guard, BEFORE hash compute, code-chunking, embedding, and DB
-  // write. Verdict ignored by design; no-op when no guardrail is registered.
+  // Vendor-neutral guardrail seam, as in importFromContent: observe-only, fail-open, verdict ignored by design.
+  const sourcePath = opts.exported?.sourcePath ?? relativePath;
   await runGuardrails({
     hook: 'file_storage.code',
     content,
     metadata: {
       slug,
       source_id: sourceId ?? 'default',
-      source_path: opts.exported?.sourcePath ?? relativePath,
+      source_path: sourcePath,
       source_kind: 'code',
       content_type: 'code',
       language: lang,
@@ -1276,10 +1277,10 @@ export async function importCodeFile(
 
   // Scoped to the exact (source_id, slug) row the writes below target, never the slug in ANY source.
   const existing = await engine.getPage(slug, { sourceId: sourceId ?? 'default', includeDeleted: true });
-  const parsedPage: ParsedPage = { type: 'code', title, compiled_truth: storageContent, timeline: '',
-    frontmatter: { ...existing?.frontmatter, language: lang, file: relativePath }, tags: ['code', lang], ...(opts.exported ? { frontmatter: opts.exported.page.frontmatter, tags: opts.exported.page.tags } : {}) };
-  // The hash covers the code only; an exported file also carries the page's frontmatter and tags.
-  const metadataCurrent = !opts.exported || !!existing && sameCanonicalImport({ page: existing, tags: await engine.getTags(slug, txOpts) } as PageSnapshot, parsedPage);
+  const parsedPage: ParsedPage = opts.exported ? { ...opts.exported.page, title: sanitizeText(opts.exported.page.title), compiled_truth: storageContent } : { type: 'code', title, compiled_truth: storageContent, timeline: '', frontmatter: { ...existing?.frontmatter, language: lang, file: relativePath }, tags: ['code', lang] };
+  // The hash covers the code only; an exported file also carries the page's title, frontmatter and tags.
+  const metadataCurrent = !opts.exported || !!existing && sameCanonicalImport({ page: { ...existing, frontmatter: suppliedTrustMarkerView(existing.frontmatter, parsedPage.frontmatter.trust_tier) },
+    tags: await engine.getTags(slug, txOpts) } as PageSnapshot, parsedPage);
   if (metadataCurrent && !opts.force && existing?.content_hash === hash && !existing.deleted_at && existing.text_projection_revision === existing.knowledge_revision) {
     // #5247: an unchanged code page chunked before the safe-chunk fence is
     // re-sealed projection-only, as markdown is.
@@ -1289,7 +1290,10 @@ export async function importCodeFile(
       return opts.prepare({ slug, parsedPage, observedRevision: existing.knowledge_revision ?? null, noop: true, result, validate: async () => {},
         apply: async tx => { if (reseal) await queuePageProjection(tx, sourceId ?? 'default', slug, 'safe_chunk_reseal'); } });
     }
-    await engine.transaction(tx => assertImportBase(tx, slug, sourceId ?? 'default', existing));
+    await engine.transaction(async tx => {
+      await assertImportBase(tx, slug, sourceId ?? 'default', existing);
+      await refreshSourcePath(tx, slug, sourceId, sourcePath, existing, null);
+    });
     const resealed = reseal ? await resealSafeChunks(engine, slug, sourceId ?? 'default') : null;
     return { slug, status: 'skipped', chunks: 0, ...(resealed ? { resealed } : {}) };
   }
@@ -1301,7 +1305,7 @@ export async function importCodeFile(
     const apply = (tx: BrainEngine) => installPageProjection(tx, snapshot, projection.chunks,
       { seal: true, preserveEmbeddings: true, code: projection.code });
     if (opts.prepare) return opts.prepare({ slug, parsedPage, observedRevision: snapshot.snapshot.revision, noop: false, result, validate: async () => {}, apply });
-    await engine.transaction(apply);
+    await engine.transaction(async tx => { await apply(tx); await refreshSourcePath(tx, slug, sourceId, sourcePath, existing, null); });
     return result;
   }
 
@@ -1367,18 +1371,15 @@ export async function importCodeFile(
     await tx.putPage(slug, {
       type: 'code' as string,
       page_kind: 'code',
-      title,
+      title: parsedPage.title,
       compiled_truth: storageContent,
       timeline: '',
       frontmatter: parsedPage.frontmatter,
       content_hash: hash,
-      // A code page MUST carry its path. The full-sync reconcile finds a
-      // deleted file's page by matching `source_path` against the git tree;
-      // with the column NULL the page is invisible to it and is served
-      // forever. Markdown pages already set it, which is why only the code
-      // walk grew ghosts. putPage keeps a stored path over NULL, which is how a metadata-only
-      // import of an exported page keeps the file its unchanged code came from.
-      source_path: opts.exported ? (existing?.content_hash === hash && existing.source_path ? null : opts.exported.sourcePath) : relativePath,
+      // A code page MUST carry its path: the full-sync reconcile finds a deleted file's page by matching
+      // `source_path` against the git tree, and with the column NULL the page is served forever.
+      // The file imported last owns the page, on a no-op too (refreshSourcePath).
+      source_path: sourcePath,
       ...(originUri && (!existing?.source_uri || existing.source_uri.startsWith('file:')) ? { source_uri: originUri } : {}),
       // `content` is authoritative source text (disk file, or the row's own
       // body via reindex-code): an emptied file is a deliberate clear.
@@ -1389,7 +1390,7 @@ export async function importCodeFile(
     await tx.deleteChunks(slug, txOpts);
     if (chunks.length > 0) {
       const embeddingColumn = await stampEmbeddingInputs(tx, chunks, new Set(needsEmbedIndexes),
-        { title, tier: 'none', corpusGeneration: null });
+        { title: parsedPage.title, tier: 'none', corpusGeneration: null });
       await tx.upsertChunks(slug, chunks, embeddingColumn ? { ...txOpts, embeddingColumn } : txOpts);
       // v0.41.31: stamp embedding provenance ONLY when every chunk was
       // freshly embedded with the current model this call (no reuse-by-hash
@@ -1417,7 +1418,7 @@ export async function importCodeFile(
     const result: ImportResult = { slug, status: 'imported', chunks: chunks.length };
     return opts.prepare({ slug, parsedPage, observedRevision: existing?.knowledge_revision ?? null, noop: false, result, validate: async () => {}, apply });
   }
-  await maintenanceTransaction(engine, apply);
+  await maintenanceTransaction(engine, apply, writeTrustOfGate(opts.exported?.writeGate));
 
   // v0.20.0 Cathedral II Layer 5 (A1): extracted call-site edges persist
   // in code_edges_symbol (unresolved — we don't attempt within-file target

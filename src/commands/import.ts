@@ -1414,7 +1414,7 @@ export function collectSyncableFiles(dir: string, opts: CollectOpts = {}): strin
   assertHostRemovableVolumeReadable(dir, { operation: 'import' });
   const strategy: SyncStrategy = opts.strategy ?? 'markdown';
   const multimodalOn = process.env.GBRAIN_EMBEDDING_MULTIMODAL === 'true';
-  const metafilePage = metafilePagePredicate(opts.metafilePages ?? DEFAULT_METAFILE_PAGES_MODE, opts.onUnreadable ? strictDiskMetafileHeads(dir, opts.onUnreadable) : diskMetafileHeads(dir));
+  const metafilePage = metafilePagePredicate(opts.metafilePages ?? DEFAULT_METAFILE_PAGES_MODE, opts.onUnreadable && strategy !== 'code' ? strictDiskMetafileHeads(dir, opts.onUnreadable) : diskMetafileHeads(dir));
 
   // v0.42.x (#1159 --respect-gitignore / #1483 .gbrainignore): when `dir` is a
   // git work tree, enumerate via `git ls-files` so the walk honors

@@ -12,18 +12,19 @@
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { importCodeFile } from '../src/core/import-file.ts';
-import { ImportAbortError, runImport } from '../src/commands/import.ts';
+import { collectSyncableFiles, ImportAbortError, runImport } from '../src/commands/import.ts';
 import { runExport } from '../src/commands/export.ts';
 import { performSync } from '../src/commands/sync.ts';
 import { findCodeDef } from '../src/commands/code-def.ts';
 import { runReindexCode } from '../src/commands/reindex-code.ts';
-import { serializeMarkdown } from '../src/core/markdown.ts';
+import { parseMarkdown, serializeMarkdown } from '../src/core/markdown.ts';
 import { screenSyncImport } from '../src/core/persistence/sync-prepare.ts';
 import { contentHash } from '../src/core/utils.ts';
 import { permsEnforced } from './helpers/fs-perms.ts';
@@ -142,7 +143,8 @@ for (const backend of testBackends()) {
       for (const engine of [source, target]) {
         await engine.executeRaw('DELETE FROM pages');
         await engine.executeRaw("DELETE FROM sources WHERE id <> 'default'");
-        await engine.executeRaw("DELETE FROM config WHERE key LIKE 'sync.%'");
+        await engine.executeRaw("DELETE FROM config WHERE key LIKE 'sync.%' OR key LIKE 'content_sanity.%'");
+        await engine.executeRaw('DELETE FROM page_purges');
       }
       err = [];
       out = [];
@@ -218,9 +220,25 @@ for (const backend of testBackends()) {
         await expect(importDir(dir)).rejects.toThrow('could not be read');
         expect(await slugs(target)).toEqual([]);
       }, 60_000);
+
+      permTest('a status file the folder lists but does not let the import look up is refused', async () => {
+        const dir = await exported();
+        writeFileSync(join(dir, '.gbrain-export-status'), 'GBRAIN EXPORT INCOMPLETE\n');
+        await withMode(dir, 0o444, async () => { await expect(importDir(dir)).rejects.toThrow('could not be read (EACCES)'); });
+        expect(await slugs(target)).toEqual([]);
+      }, 60_000);
     });
 
     describe('#12813 unreadable paths', () => {
+      permTest('a code-only walk does not fail on Markdown it would never import', async () => {
+        const dir = tempDir('code-only');
+        write(dir, 'src/index.md', note('Docs'));
+        write(dir, 'src/planner.py', PLANNER);
+        const unreadable: string[] = [];
+        const files = await withMode(join(dir, 'src/index.md'), 0o000, async () => collectSyncableFiles(dir, { strategy: 'code', onUnreadable: entry => unreadable.push(entry.path) }));
+        expect({ files, unreadable }).toEqual({ files: [join(dir, 'src/planner.py')], unreadable: [] });
+      });
+
       permTest('an unreadable folder or one that lists but cannot be searched is a failed path of the run', async () => {
         for (const [mode, path] of [[0o000, 'private'], [0o644, 'private/b.md']] as const) {
           await target.executeRaw('DELETE FROM pages');
@@ -398,6 +416,96 @@ for (const backend of testBackends()) {
         expect((await target.executeRaw<{ page_kind: string }>('SELECT DISTINCT page_kind FROM pages')).map(row => row.page_kind)).toEqual(['markdown']);
       }, 60_000);
 
+      test('keeps an edited page title, and a title edit alone is imported', async () => {
+        const dir = await exportedCode();
+        const path = join(dir, 'src-planner-py.md');
+        const retitle = (title: string) => writeFileSync(path, readFileSync(path, 'utf8').replace(/^title:.*$/m, `title: ${title}`));
+        retitle('Widget planner');
+        await importDir(dir);
+        expect(await target.getPage('src-planner-py')).toMatchObject({ title: 'Widget planner', compiled_truth: PLANNER });
+        retitle('Widget planner v2');
+        expect(await importDir(dir)).toMatchObject({ imported: 1, errors: 0 });
+        expect((await target.getPage('src-planner-py'))?.title).toBe('Widget planner v2');
+        expect(await importDir(dir)).toMatchObject({ imported: 0, errors: 0 });
+      }, 60_000);
+
+      test('a prose timeline on a code page is not folded into its code', async () => {
+        const dir = tempDir('prose-timeline');
+        write(dir, 'src-planner-py.md', serializeMarkdown({ file: 'src/planner.py', language: 'python' }, PLANNER.trimEnd(), 'The team shipped the planner on Friday.', { type: 'code', title: 'src/planner.py (python)', tags: [] }));
+        expect((await importDir(dir)).errors).toBe(0);
+        expect(await structure(target, 'src-planner-py')).toMatchObject({ page_kind: 'markdown', text: PLANNER.trimEnd(), timeline: 'The team shipped the planner on Friday.' });
+      }, 60_000);
+
+      test('a content gate still acts on an exported code page', async () => {
+        const dir = await exportedCode();
+        const path = join(dir, 'src-planner-py.md');
+        writeFileSync(path, readFileSync(path, 'utf8').replace('import math', '# Cloudflare Ray ID: 0000synthetic\nimport math'));
+        expect((await importDir(dir)).errors).toBe(0);
+        expect((await target.getPage('src-planner-py'))?.frontmatter).toHaveProperty('quarantine');
+        expect((await structure(target, 'src-planner-py')).chunks).toEqual([]);
+        await target.executeRaw('DELETE FROM pages');
+        await target.setConfig('content_sanity.junk_disposition', 'reject');
+        expect(await importDir(dir)).toMatchObject({ imported: CODE.length - 1, errors: 1 });
+        expect(await target.getPage('src-planner-py')).toBeNull();
+      }, 60_000);
+
+      test('a purged page stays purged, whether an earlier import stored it as Markdown or as code', async () => {
+        const dir = await exportedCode();
+        const content = readFileSync(join(dir, 'src-planner-py.md'), 'utf8');
+        const stored = (await source.readPageSnapshot('src-planner-py', { sourceId: 'default' }))!;
+        for (const hash of [contentHash(parseMarkdown(content, 'src-planner-py.md')), contentHash({ ...stored.page, tags: stored.tags })]) {
+          await target.executeRaw('DELETE FROM page_purges');
+          await target.executeRaw("INSERT INTO page_purges(source_id,content_hash,slug) VALUES ('default',$1,'src-planner-py')", [hash]);
+          await target.executeRaw('DELETE FROM pages');
+          expect(await importDir(dir)).toMatchObject({ failures: [{ path: 'src-planner-py.md' }] });
+          expect(await slugs(target)).toEqual(CODE.map(page => page.slug).filter(slug => slug !== 'src-planner-py').sort());
+        }
+      }, 60_000);
+
+      test('a commit behind the working tree cannot clear a newer private label', async () => {
+        const dir = await exportedCode();
+        const path = join(dir, 'src-planner-py.md');
+        const content = readFileSync(path, 'utf8');
+        const working = content.replace('type: code\n', 'type: code\nvisibility: private\n');
+        const sha = (text: string) => createHash('sha256').update(text).digest('hex');
+        writeFileSync(path, working);
+        await importDir(dir);
+        const snapshot = await target.readPageSnapshot('src-planner-py', { sourceId: 'default' });
+        expect(snapshot!.page).toMatchObject({ frontmatter: { visibility: 'private' } });
+        const input = { content, rawHash: sha(working), lineEndingOnly: false, slug: 'src-planner-py', sourcePath: 'src-planner-py.md', path: 'src-planner-py.md', root: dir, snapshot, base: snapshot, renamed: false };
+        expect(screenSyncImport(input)).toMatchObject({ screen: { status: 'published' }, newerWorkingTree: true });
+        const other = working.replace('radius ** 2', 'radius * radius');
+        writeFileSync(path, other);
+        expect(screenSyncImport({ ...input, rawHash: sha(other) })).toMatchObject({ screen: { status: 'importable' }, newerWorkingTree: true });
+      }, 60_000);
+
+      test('a full sync keeps a page whose code file and exported file replace each other', async () => {
+        const dir = tempDir('swap');
+        write(dir, 'src/planner.py', PLANNER);
+        write(dir, 'notes/seed.md', note('Seed'));
+        commitAll(dir);
+        await target.executeRaw("INSERT INTO sources(id,name,local_path,config) VALUES('swap','swap',$1,'{}')", [dir]);
+        const exported = readFileSync(join(await exportedCode(), 'src-planner-py.md'), 'utf8');
+        const swap = async (from: string, to: string, content: string) => {
+          git(dir, 'rm', '-q', from);
+          write(dir, to, content);
+          git(dir, 'add', '-A');
+          git(dir, 'commit', '-qm', `swap ${to}`);
+        };
+        const expectLive = async (path: string) => {
+          for (let pass = 0; pass < 2; pass++) {
+            await isolated(() => performSync(target, { sourceId: 'swap', repoPath: dir, strategy: 'auto', full: true, noEmbed: true, noPull: true }));
+            expect(await target.executeRaw("SELECT page_kind, source_path FROM pages WHERE source_id='swap' AND slug='src-planner-py' AND deleted_at IS NULL"))
+              .toEqual([{ page_kind: 'code', source_path: path }]);
+          }
+        };
+        await expectLive('src/planner.py');
+        await swap('src/planner.py', 'src-planner-py.md', exported);
+        await expectLive('src-planner-py.md');
+        await swap('src-planner-py.md', 'src/planner.py', PLANNER);
+        await expectLive('src/planner.py');
+      }, 60_000);
+
       test('a code page that gained a timeline keeps it, stored as Markdown as before', async () => {
         const page = CODE[0]!;
         await source.putPage(page.slug, { type: 'code', title: `${page.file} (python)`, compiled_truth: page.text.trimEnd(), timeline: '## Timeline\n\n- **2024-01-01** | Ops - shipped',
@@ -463,7 +571,7 @@ for (const backend of testBackends()) {
         const parsed = { type: 'code' as const, title: `${page.file} (python)`, compiled_truth: page.text, timeline: '', frontmatter: { file: page.file, language: 'python' }, tags: ['code', 'python'] };
         const content = serializeMarkdown(parsed.frontmatter, parsed.compiled_truth, '', parsed);
         const input = { content, rawHash: null, lineEndingOnly: false, slug: page.slug, sourcePath: `${page.slug}.md`, path: `${page.slug}.md`, root: '/nonexistent', snapshot: null, base: null, renamed: false };
-        expect(screenSyncImport(input).screen).toEqual({ status: 'importable', parsed: null });
+        expect(screenSyncImport(input).screen.status).toBe('importable');
         expect(screenSyncImport({ ...input, purgedPages: new Map([[contentHash(parsed), page.slug]]) }).screen).toMatchObject({ status: 'refused', refusal: { code: 'purged_content' } });
       });
 

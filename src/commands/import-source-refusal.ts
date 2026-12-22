@@ -4,7 +4,7 @@
  * `gbrain export`. runImport throws ImportAbortError with the returned reason; the CLI prints nothing more, so the
  * reason and next step print here.
  */
-import { lstatSync, readFileSync } from 'node:fs';
+import { lstatSync, readdirSync, readFileSync, type Stats } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
 import { currentCompanyBrainSync, getCompanyBrainProfile } from '../core/company-brain/profile.ts';
@@ -12,7 +12,7 @@ import { EXPORT_COMPLETE_STATUS, EXPORT_MARKER } from '../core/export-stage.ts';
 import { readGuestSource } from '../core/guests/sources.ts';
 import { OperationError, opError } from '../core/ops/contract.ts';
 import { assertNotOwnedRoot } from '../core/owned-folder/paths.ts';
-import { errnoCodeOf } from './sync/uncheckable.ts';
+import { errnoCodeOf, isConfirmedMissingError } from './sync/uncheckable.ts';
 
 /** The abort reason for a source this import may not write, after printing why; null when it may. */
 export async function importSourceRefusal(engine: BrainEngine, sourceId: string | undefined): Promise<string | null> {
@@ -44,17 +44,25 @@ export function ownedFolderImportRefusal(dir: string): OperationError | null {
  */
 export function incompleteExportRefusal(dir: string): OperationError | null {
   const marker = join(dir, EXPORT_MARKER);
-  let stat;
-  // An unsearchable directory fails here too; the import walk reports it as an unreadable path (#12813).
-  try { stat = lstatSync(marker); } catch { return null; }
+  let stat: Stats | undefined;
   let why = 'its status file has no final COMPLETE line';
+  try { stat = lstatSync(marker); } catch (e) {
+    if (isConfirmedMissingError(e) || !listsMarker(dir)) return null;
+    why = `its status file could not be read (${errnoCodeOf(e)})`;
+  }
   try {
-    if (stat.isFile() && readFileSync(marker, 'utf8').replaceAll('\r\n', '\n').trimEnd() === EXPORT_COMPLETE_STATUS) return null;
+    if (stat?.isFile() && readFileSync(marker, 'utf8').replaceAll('\r\n', '\n').trimEnd() === EXPORT_COMPLETE_STATUS) return null;
   } catch (e) { why = `its status file could not be read (${errnoCodeOf(e)})`; }
   const refusal = opError('invalid_params', `${dir} is an incomplete gbrain export: ${why}. It may hold only part of the snapshot, so nothing was imported.`,
     'Run gbrain export again into a fresh, empty directory and import that one. See docs/storage-tiering.md#safe-export.');
   console.error(`Error [${refusal.code}]: ${refusal.message}\nFix: ${refusal.suggestion}`);
   return refusal;
+}
+
+/** True unless the directory lists no status file; the import walk itself reports a directory that cannot be listed (#12813). */
+function listsMarker(dir: string): boolean {
+  // silent-read-ok: a directory that cannot be listed fails the import walk, which reports it
+  try { return readdirSync(dir).includes(EXPORT_MARKER); } catch { return false; }
 }
 
 /** GST-7048: refuses importing from a non-canonical duplicate-origin clone unless `--allow-noncanonical-root` is set. */
