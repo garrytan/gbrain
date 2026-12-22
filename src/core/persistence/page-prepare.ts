@@ -3,7 +3,6 @@ import { sizeStateField } from '../page-embedding-budget.ts';
 import { enterClaimStep, waitingOnWhile, type ClaimPhaseClock } from './claim-phase.ts';
 import { boundedReads } from './bounded-reads.ts';
 import { isQuarantined, quarantineOutcome } from '../quarantine.ts';
-import { isUtf8 } from 'node:buffer';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { isSyncMetafile, matchesAnyGlob } from '../sync.ts';
@@ -48,7 +47,7 @@ import { loadFenceChunkOverlay } from '../eligibility/fence-overlay.ts';
 import { absentCanonicalPath, findAbsentOverlongClaimants, findLiveFileClaimants, type FileClaimant, type FileClaimTarget } from './file-claims.ts';
 import { digest, sha256 } from './digest.ts';
 import { replaceableFile } from '../facts/file-body-guard.ts';
-import { fileNotUtf8Refusal, piecesAreUtf8 } from '../file-encoding.ts';
+import { bytesNotUtf8, fileNotUtf8Refusal } from '../file-encoding.ts';
 import { stripMirroredRows, type StrippedFenceRow } from '../facts/derived-page-purge.ts';
 import { releaseHiddenMoment } from '../facts/derivation-inputs.ts';
 import { tombstoneWindow } from './concept-rebuild.ts';
@@ -619,11 +618,8 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
     throw opError('source_changed', 'The canonical file was removed outside coordinated publication.',
       `Import the local deletion or recover the canonical file before editing this page. To narrow who reads it without restoring its file, add a page rule: gbrain access rule add --slug ${row.slug} --readers <member> --source ${row.source_id} (it previews; --yes applies).`, { detail: CANONICAL_FILE_MISSING });
   }
-  // #11623: the page holds a file that is not UTF-8 with U+FFFD for each byte it could not read, so the comparison below
-  // would match while only the file has the letters. A write that would change such a file is refused. The comparison of a
-  // page stored in segments decodes strictly, so there such a file never matches and is named below.
-  if (before && content !== null && (snapshot ? !bodyUnread(snapshot.page) : options.capture) && before.length <= PUSH_SCAN_MAX_FILE_BYTES
-    && !isUtf8(before instanceof FileBytes ? before.subarray() : before) && beforeHash() !== fileContentHash(content)) throw fileNotUtf8Refusal(row.slug, row.source_id);
+  // #11623: an inline page compares equal to a file that is not UTF-8 (file-encoding.ts), so a write that changes it is refused here.
+  if (before && content !== null && (snapshot ? !bodyUnread(snapshot.page) : options.capture) && before.length <= PUSH_SCAN_MAX_FILE_BYTES && bytesNotUtf8(before) && beforeHash() !== fileContentHash(content)) throw fileNotUtf8Refusal(row.slug, row.source_id);
   // A normal edit may replace only the bytes represented by its read snapshot.
   // Unknown local edits require explicit import/recovery, even for force writes.
   if (before && snapshot) {
@@ -646,7 +642,7 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
     if (landed) return { path, root, content, expectedBeforeHash: beforeHash() };
     const expectedHeadPin = matches && before ? await assertMatchedFileHeadFence(engine, { row, binding, root, path, snapshot, diskBytes: before instanceof Buffer && !bodyUnread(snapshot.page) ? before : null, clock: options.clock }) : undefined;
     if (!matches && !staleCache) {
-      if (content !== null && bodyUnread(snapshot.page) && !piecesAreUtf8(before.length, (start, end) => before.subarray(start, end))) throw fileNotUtf8Refusal(row.slug, row.source_id);
+      if (content !== null && bodyUnread(snapshot.page) && bytesNotUtf8(before)) throw fileNotUtf8Refusal(row.slug, row.source_id);
       const held = await heldFileRefusal(engine, row, root, path, 'drift', options.remote === true);
       if (held) {
         await observeShadowDriftReason(engine, { row, reason: 'sync_held' });

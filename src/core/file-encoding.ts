@@ -19,7 +19,7 @@ export function readUtf8File(path: string): string | null {
 const PIECE_BYTES = 1024 * 1024;
 
 /** Whether `length` bytes are UTF-8, read in pieces: a page stored in segments can have a file too large to hold at once. */
-export function piecesAreUtf8(length: number, read: (start: number, end: number) => Uint8Array): boolean {
+function piecesAreUtf8(length: number, read: (start: number, end: number) => Uint8Array): boolean {
   const decoder = new TextDecoder('utf-8', { fatal: true });
   try {
     for (let at = 0; at < length; at += PIECE_BYTES) decoder.decode(read(at, Math.min(at + PIECE_BYTES, length)), { stream: true });
@@ -29,6 +29,15 @@ export function piecesAreUtf8(length: number, read: (start: number, end: number)
     if (error instanceof TypeError) return false;
     throw error;
   }
+}
+
+/**
+ * Whether the bytes of a page's file are not UTF-8. The file of an inline page is compared as text, so such a file matches
+ * the page and is checked before that comparison; a page stored in segments compares strictly, so there the file never
+ * matches and this names the reason.
+ */
+export function bytesNotUtf8(bytes: { length: number; subarray(start: number, end: number): Uint8Array }): boolean {
+  return !piecesAreUtf8(bytes.length, (start, end) => bytes.subarray(start, end));
 }
 
 /** Whether a file is at `path` and its bytes are not UTF-8. */

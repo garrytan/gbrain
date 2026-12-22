@@ -433,6 +433,7 @@ src/core/fence-repair/repair-io.ts	spawn_import	1	W7: process-wide effects move 
 src/core/fence-repair/uncommitted.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/fence-repair/uncommitted.ts	spawn_import	1	W7: process-wide effects move to src/cli
 src/core/fence-scan.ts	process_env	1	W6: settings plane out of the core
+src/core/file-encoding.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/file-resolver.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/filing-audit.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/fix-routing.ts	module_collection	1	W6: per-engine state, or mark as a constant table

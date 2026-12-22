@@ -459,18 +459,14 @@ export async function writeFactsToFence(
       let body: string;
       const fromFile = existsSync(filePath);
       const stored = fromFile ? await readStoredBody(engine, target.sourceId, target.slug) : null;
-      const drift = (when: 'before' | 'during'): FenceWriteResult => {
-        const warning = fileDatabaseDriftToken(target.slug, target.sourceId, when);
+      const databaseOnly = (warning: string): FenceWriteResult => {
         console.warn(`[facts.fence] ${warning}`);
         return { inserted: 0, ids: [], legacyFallback: true, databaseOnlyReason: 'file_database_drift', warning, ...withdrawnSkipped };
       };
+      const drift = (when: 'before' | 'during') => databaseOnly(fileDatabaseDriftToken(target.slug, target.sourceId, when));
       if (fromFile) {
         const text = readUtf8File(filePath);
-        if (text === null) {
-          const warning = fileNotUtf8Token(target.slug, target.sourceId, 'the facts are recorded in the database only');
-          console.warn(`[facts.fence] ${warning}`);
-          return { inserted: 0, ids: [], legacyFallback: true, databaseOnlyReason: 'file_database_drift', warning, ...withdrawnSkipped };
-        }
+        if (text === null) return databaseOnly(fileNotUtf8Token(target.slug, target.sourceId, 'the facts are recorded in the database only'));
         body = text;
         const refusal = refuseUnparsedFence(body, target, filePath);
         if (refusal) return { inserted: 0, ids: [], fenceWriteFailed: true, fenceRefusal: refusal, ...withdrawnSkipped };

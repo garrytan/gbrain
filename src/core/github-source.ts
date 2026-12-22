@@ -956,8 +956,7 @@ async function materializePage(deps: GitHubSyncDeps, filePath: string, content: 
   const drift = () => new OperationError('file_database_drift',
     `${slug}: the checkout file has an edit not retained in the database, or changed during import. The file was not replaced. If the file is newer, run gbrain sync --source ${deps.sourceId}; if the database is newer, re-save its page with write-through on; if both changed, ask the user which version to keep before retrying.`,
     'Import the newer file with gbrain sync, or ask the user which version to keep; the item is held until then.');
-  if (!guard.ok && guard.reason === FILE_NOT_UTF8) throw connectorFileNotUtf8(slug, deps.sourceId);
-  if (!guard.ok) throw drift();
+  if (!guard.ok) throw guard.reason === FILE_NOT_UTF8 ? connectorFileNotUtf8(slug, deps.sourceId) : drift();
   const created = guard.expectedFileBytes === null;
   mkdirSync(dirname(filePath), { recursive: true });
   const tmpPath = `${filePath}.tmp`;
