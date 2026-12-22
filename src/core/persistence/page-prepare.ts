@@ -11,7 +11,7 @@ import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
 import type { Page, PageVersion } from '../types.ts';
 import { importFromContent, verifyPageReadable, type ParsedPage } from '../import-file.ts';
-import { classifyImportHold, comparableFrontmatter, frontmatterHoldMessageWithoutKeys, needsEmptyTimelineSentinel, parseMarkdown, resolveParsedSubtype, splitBody, serializePageToMarkdown, resolveSourceLocalFilePath, type ParsedMarkdown, type ParseOpts } from '../markdown.ts';
+import { classifyImportHold, comparableFrontmatter, frontmatterBodyOffset, frontmatterHoldMessageWithoutKeys, needsEmptyTimelineSentinel, parseMarkdown, resolveParsedSubtype, splitBody, serializePageToMarkdown, resolveSourceLocalFilePath, type ParsedMarkdown, type ParseOpts } from '../markdown.ts';
 import { alignWithStored } from './align-stored.ts';
 import { assertLargePageReplacement, emptyOverwriteRefusal } from './large-page-guard.ts';
 import { applyInference } from '../frontmatter-inference.ts';
@@ -80,13 +80,13 @@ import { loadImportSanityConfig } from '../import-screen.ts';
 import { DEFAULT_WRITE_GATE_CONFIG, writeGateApplies } from '../write-gate.ts';
 import { materializeTimeline, prepareCanonicalProjections, type TimelineRowsRemoved } from './canonical-projections.ts';
 import { assertTimelineNotOmitted, timelineWritePolicy } from './timeline-omission.ts';
-import { hiddenTextRule } from './protected-takes.ts';
+import { keepHiddenText } from './hidden-text.ts';
 import { assertPrivateRequestKept, privateRequestGuarded, readPrivateRequest } from './visibility-request.ts';
 import { assertReadersKeyCanonical } from './readers-request.ts';
 import { isAutoLinkEnabled } from '../link-extraction.ts';
 import { prepareAutomaticLinks } from './links-preparation.ts';
 import { loadActivePackForEngine } from '../schema-pack/engine-resolution.ts';
-import { preparePageAdvisories, prepareTimelineOrRemoteHint, privateRowsKeptAdvisory, remoteLinkHint, pageNoopAdvisories, timelineRowsRemovedAdvisory } from './page-advisories.ts';
+import { preparePageAdvisories, privateRowsKeptAdvisory, remoteLinkHint, pageNoopAdvisories, timelineRowsRemovedAdvisory } from './page-advisories.ts';
 import { assertKnowledgePublicationAllowed } from '../shared-skills/knowledge-guard.ts';
 import { colonSlugWindowsRefusal, isWindowsColonTarget, resolvePreparedFileTarget } from './native-file-target.ts';
 import { isSourceDbOnlySlug } from './source-storage.ts';
@@ -96,6 +96,7 @@ import { isMirrorOnlyPage, sourceMirrorReadOnly } from './mirror-read-only.ts';
 import { SOURCE_CONFIG_OBJECT_SQL } from '../source-config-sql.ts';
 import { readSlugRootMode } from '../sync-anchor.ts';
 import { applyPageEdits, applyPageSectionEdit, editDiff, parseEditTarget, prepareSegmentedEditMutation } from './page-edit.ts';
+import { assertToolCallsKept } from './read-quote-guard.ts';
 import { carryCoreMarking, prepareCoreGuard } from './core-guard.ts';
 import { assertRetirementStampUnchanged } from './derived-retirement-hold.ts';
 import { fenceWhere } from '../fence-repair/refusal.ts';
@@ -1228,8 +1229,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
   if (row.authority.remote && row.operation !== 'remember' && !row.operation.startsWith('takes_') && typeof content==='string') {
     const parsed=parseMarkdown(content,row.slug,{ activePack });
     assertRetirementStampUnchanged(row.slug, parsed.frontmatter, snapshot?.page.frontmatter);
-    const keep=await hiddenTextRule(engine,row,snapshot?.page,[snapshot?.page.compiled_truth??'',snapshot?.page.timeline??''],preparedIntent !== undefined);
-    const compiled_truth=keep(parsed.compiled_truth,snapshot?.page.compiled_truth??''), timeline=keep(parsed.timeline??'',snapshot?.page.timeline??'');
+    const { compiled_truth, timeline }=await keepHiddenText(engine,row,snapshot,parsed,preparedIntent !== undefined);
     if (compiled_truth!==parsed.compiled_truth || timeline!==(parsed.timeline??'')) content=serializePageToMarkdown({
       ...(snapshot?.page??{id:0,source_id:row.source_id,created_at:new Date(),updated_at:new Date()}),...parsed,compiled_truth,timeline},parsed.tags);
   }
@@ -1354,7 +1354,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
   enterClaimStep(clock, 'link_resolution', undefined, 'db');
   const [project, advisories, links, target, core] = await pipelined(together, [
     async () => projected ? prepareCanonicalProjections(engine,ready.parsedPage,row.slug,row.source_id,snapshot,writer,timelinePolicy) : undefined,
-    async () => noop || targetDeleted ? pageNoopAdvisories(row) : !ordinaryPage ? prepareTimelineOrRemoteHint(engine,row,ready.parsedPage,snapshot,ready.segmented!==undefined) : preparePageAdvisories(engine,row,ready.parsedPage,snapshot,ready.segmented!==undefined),
+    async () => noop || targetDeleted ? pageNoopAdvisories(row) : !ordinaryPage ? remoteLinkHint(row) : preparePageAdvisories(engine,row,ready.parsedPage,snapshot),
     async () => !skipsGuestNote('auto_links', guest.write) && !noop && !targetDeleted && autoLinkedPage && (row.authority.autoLinkTrusted ?? !row.authority.remote) && await isAutoLinkEnabled(engine)
       ? prepareAutomaticLinks(engine,row.slug,{...ready.parsedPage,source_kind:provenance?.source_kind ?? (keepsIngestColumns(row) && snapshot?.page.source_kind ? snapshot.page.source_kind : (typeof p.source_kind === 'string' ? p.source_kind : snapshot?.page.source_kind ?? null))},row.source_id,options.coordinated === true) : undefined,
     () => prepareFileTarget(engine, row, snapshot, targetDeleted ? null : rendered, undefined, { capture, allowMissing: options.allowMissingFile, activePack, remote: row.authority.remote, newPageIgnoredDatabaseOnly: true, clock, multiPageTargets: options.multiPageTargets, labelEdit: row.operation === 'submit_job' && p.kind === 'managed_maintenance_page' ? readLabelEdit(p.label_edit) : undefined }),
@@ -1473,9 +1473,12 @@ async function editLockedPage(engine: BrainEngine, row: WriteRequest, snapshot: 
   const omitRows = row.intent?.keep_hidden_rows !== true && await storedWriterReadsHeld(engine, row.authority) ? undefined
     : (await loadFenceChunkOverlay(engine, { sourceId: row.source_id, slug: row.slug, ...fenceBody(snapshot.page) }, { hideHeld: true }))?.held;
   const target = parseEditTarget(row.intent);
-  return target.kind === 'edits'
+  const edited = target.kind === 'edits'
     ? applyPageEdits(snapshot.page, snapshot.tags, remoteView, target.edits, target.within, omitRows)
     : applyPageSectionEdit(snapshot.page, snapshot.tags, remoteView, target.section, omitRows);
+  await assertToolCallsKept(engine, row, snapshot.page, 'edit_page', async function* () { yield edited.after.slice(frontmatterBodyOffset(edited.after)); },
+    async function* () { yield edited.before.slice(frontmatterBodyOffset(edited.before)); });
+  return edited;
 }
 
 /**

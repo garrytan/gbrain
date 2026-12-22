@@ -63,6 +63,7 @@ test/auth-create-member-scopes.test.ts
 test/backlinks-type-exists-gbra449.test.ts
 test/backstop-same-page-shadow-managed-6333.test.ts
 test/backup-restore-brain-id.test.ts
+test/backup-restore-source-settings.test.ts
 test/behavior-change-notice.test.ts
 test/belief-drift-derived-hidden.test.ts
 test/belief-ledger-append-owner.test.ts
@@ -141,11 +142,11 @@ test/delta-beliefs-link-context-2957.test.ts
 test/derived-facts-coverage-state.test.ts
 test/derived-facts-queue-loss.test.ts
 test/derived-facts-schema-foundation.test.ts
-test/derived-facts-slice-1c.test.ts
 test/derived-link-reconciliation.test.ts
 test/derived-origin-carry-managed.test.ts
 test/derived-origin-carry-private.test.ts
 test/derived-origin-recheck-plan.test.ts
+test/direct-database-url-mismatch.test.ts
 test/direct-pool-profile.test.ts
 test/doctor-access-pages-read-by-nobody.test.ts
 test/doctor-access-reach.test.ts
@@ -1086,6 +1087,7 @@ test/remember-segmented-entity-9213.test.ts
 test/remember-share-gst2243.test.ts
 test/remember-strict-held-gst2492.test.ts
 test/remote-bridge-errors.test.ts
+test/remote-round-trips-13054.test.ts
 test/remote-writeback-lossless-13053.test.ts
 test/remove-link-strict-optional-13044.test.ts
 test/rename-atom-lineage-7462.test.ts
@@ -1177,6 +1179,7 @@ test/shared-skills-import-closure.test.ts
 test/shared-skills-retention-capacity.test.ts
 test/shared-skills-source-opt-out.test.ts
 test/shared-skills-writer-boundary.test.ts
+test/slash-command-args-scrubber.test.ts
 test/slug-move-keeps-trust-9735.test.ts
 test/slug-spelling-index.test.ts
 test/source-lifecycle-dry-run-physical-root-6849.test.ts
@@ -1318,6 +1321,7 @@ test/unindexed-files-convergence-7149.test.ts
 test/unindexed-files.test.ts
 test/unsupported-write-previews.test.ts
 test/upgrade-foreign-oauth-table.test.ts
+test/upgrade-foreign-tasks-table.test.ts
 test/url-source-origin.test.ts
 test/utc-timezone-persistence-12465-11992.test.ts
 test/v273-validate-timeouts.test.ts

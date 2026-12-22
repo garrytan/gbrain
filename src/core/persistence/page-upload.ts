@@ -20,6 +20,7 @@
  */
 import { createHash } from 'node:crypto';
 import { stripNul } from '../batch-rows.ts';
+import { frontmatterBodyOffset } from '../markdown.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
@@ -348,6 +349,10 @@ export async function prepareStagedUpload<T extends Publishable>(engine: BrainEn
     if (sent === null) throw bodyStagingGoneError(row.slug, ref.staging_id, null);
     // #13054: put_page admission takes U+0000 and a read's quote fences off its content; an upload's text is first read here.
     const content = row.authority.remote ? await (await import('./page-mutations.ts')).unquotedPutContent(engine, row.source_id, row.slug, stripNul(sent), 'commit_page_upload') : sent;
+    if (row.authority.remote && content.includes(', arguments omitted]')) {
+      const snapshot = await engine.readPageSnapshot(row.slug, { sourceId: row.source_id });
+      await (await import('./read-quote-guard.ts')).assertToolCallsKept(engine, row, snapshot?.page, 'commit_page_upload', async function* () { yield content.slice(frontmatterBodyOffset(content)); });
+    }
     const { body_ref: _ref, ...rest } = row.intent as Record<string, unknown>;
     return prepare({ ...row, intent: { ...rest, content,
       ...(rest.kind === undefined && rest.timeline_section === undefined ? { timeline_section: timelineSectionOf(content, row.slug) } : {}) } });

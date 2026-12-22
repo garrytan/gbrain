@@ -26,9 +26,12 @@ import type { WriteTrust } from '../trust/tier.ts';
 import { sizeStateField } from '../page-embedding-budget.ts';
 import { coreMarking } from '../core-memory.ts';
 import { TAKES_FENCE_BEGIN } from '../takes-fence.ts';
-import { fenceTranscriptText, isQuotedPageType } from '../search/transcript-quote.ts';
-import { hidesText } from './protected-takes.ts';
-import { withoutReadQuotes } from './page-mutations.ts';
+import { stripNul } from '../batch-rows.ts';
+import { frontmatterBodyOffset } from '../markdown.ts';
+import { fenceTranscriptText, holdsReadQuote } from '../search/transcript-quote.ts';
+import { unquotedPutContent, withoutReadQuotes } from './page-mutations.ts';
+import { assertToolCallsKept, decoded } from './read-quote-guard.ts';
+import { assertNoHiddenText } from './hidden-text.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { inlineRegions } from '../page-body/tail-digest.ts';
 import { segmentedFactsFenceView } from '../page-body/segment-facts.ts';
@@ -47,27 +50,24 @@ import { assertPrivateRequestKept, privateRequestGuarded, readPrivateRequest } f
 import { assertReadersKeyCanonical } from './readers-request.ts';
 import { admitPolicyFrontmatter } from '../policy/admission.ts';
 import { admitRuleFrontmatter } from '../rules/admission.ts';
-import { defaultSourceMemberWriter, defaultSourceWriterFolderShared, defaultSourceWriterIsOwner, defaultSourceWriterReaders, ownerRewriteOf, remoteLabelsChecked, storedWriterReadsHeld } from './page-visibility.ts';
+import { authorizePageVisibility, defaultSourceMemberWriter, defaultSourceWriterFolderShared, defaultSourceWriterIsOwner, defaultSourceWriterReaders, ownerRewriteOf, remoteLabelsChecked, storedWriterReadsHeld } from './page-visibility.ts';
 
 const text = (value: unknown) => (typeof value === 'string' ? value : null);
 
 /**
  * put_page keeps, for a remote writer, the takes fence and the non-world facts rows remote reads hide
- * (preserveHiddenText, mergeHiddenFactRowsIntoBody) and refuses to drop timeline rows its content omits
+ * (preserveProtectedTakes, mergeHiddenFactRowsIntoBody) and refuses to drop timeline rows its content omits
  * (assertTimelineNotOmitted); all compare whole bodies. Streamed, this refuses instead: a remote replace over the
- * ceiling of a page holding a takes fence, text a quoted or unpaired marker hides (#13053), a repeated or malformed facts fence or one with a non-world row or a world
+ * ceiling of a page holding a takes fence, a repeated or malformed facts fence or one with a non-world row or a world
  * row held from the writer (GST-2891), or timeline rows (unless drop_timeline), is `upload_protected_content`. Bounded:
  * one probe of the live manifest and of timeline_entries, the facts fence alone (segmentedFactsFenceView reads only the
- * runs holding a fence marker), the runs with a facts region (hidesText) and one overlay read of their rows.
+ * runs holding a fence marker) and one overlay read of its rows.
  */
 async function assertNothingHiddenDropped(engine: BrainEngine, row: WriteRequest, snapshot: PageSnapshot, p: Record<string, unknown>): Promise<void> {
-  const [found] = await engine.executeRaw<{ has_takes: boolean; has_tail: boolean; has_timeline: boolean }>(`SELECT
+  const [found] = await engine.executeRaw<{ has_takes: boolean; has_timeline: boolean }>(`SELECT
       EXISTS (SELECT 1 FROM page_body_manifest m JOIN pages pg ON pg.id = m.page_id WHERE m.page_id = $1 AND m.staging_id IS NULL
         AND m.gen_from <= pg.body_generation AND (m.gen_to IS NULL OR m.gen_to > pg.body_generation)
         AND m.protected_regions @> '[{"kind":"takes"}]'::jsonb) AS has_takes,
-      EXISTS (SELECT 1 FROM page_body_manifest m JOIN pages pg ON pg.id = m.page_id WHERE m.page_id = $1 AND m.staging_id IS NULL
-        AND m.gen_from <= pg.body_generation AND (m.gen_to IS NULL OR m.gen_to > pg.body_generation)
-        AND m.protected_regions @> '[{"kind":"tail"}]'::jsonb) AS has_tail,
       EXISTS (SELECT 1 FROM timeline_entries WHERE page_id = $1) AS has_timeline`, [Number(snapshot.page.id)]);
   const segmented = isSegmentedPage(snapshot.page);
   const inline = segmented ? null : await inlineRegions(engine, Number(snapshot.page.id));
@@ -81,7 +81,7 @@ async function assertNothingHiddenDropped(engine: BrainEngine, row: WriteRequest
     repeated = Object.values(view.repeated).some(Boolean);
     fences = Object.values(view).filter((value): value is FactsFenceParseResult => typeof value === 'object' && value !== null && 'facts' in value);
   }
-  let hiddenFacts = repeated || await hidesText(engine, row, snapshot.page, inline && Object.values(inline), found!.has_tail) || fences.some(fence => fence.warnings.length > 0 || fence.facts.some(fact => fact.visibility !== 'world'));
+  let hiddenFacts = repeated || fences.some(fence => fence.warnings.length > 0 || fence.facts.some(fact => fact.visibility !== 'world'));
   // GST-2891: a world row whose stored fact is narrower is held from a writer that reads world facts only (heldRowSql);
   // put_page restores such a row (mergeHiddenFactRows), so here it refuses like any other hidden row.
   if (!hiddenFacts && !await storedWriterReadsHeld(engine, row.authority)) {
@@ -104,30 +104,33 @@ async function assertNothingHiddenDropped(engine: BrainEngine, row: WriteRequest
 }
 
 /**
- * #13054: put_page takes a read's quote fences off its content and refuses a tool-call summary in place of a stored
- * call. A streamed body is stored as sent, so one carrying a fence that names the page, or a summary for a page whose
- * calls reads summarize, is refused. `carry` holds the end of the parts before, so a cut never hides either.
+ * #13054: a smaller upload has a read's quote fences taken off (unquotedPutContent) and is refused when it puts a tool
+ * call's summary in place of the call. A streamed one is stored as sent, so it is refused for either. Whether a fence is
+ * the read's or the page's own is that function's answer, asked for the frontmatter (or a text that starts with the fence)
+ * and for the body apart, since a page can quote itself in one and not the other.
  */
-function readTextScan(slug: string, summarizes: boolean) {
-  const bytes = (text: string) => Buffer.from(text, 'utf8').toString('latin1');
-  const quote = bytes(fenceTranscriptText('', slug).split('\n', 1)[0]!);
-  const summary = bytes(', arguments omitted]');
-  let carry = '';
-  const refuse = (what: string, next: string) => opError('invalid_params', `commit_page_upload: this content has ${what}, so nothing was written.`,
-    `${next} An upload of at most ${PAGE_MAX_BYTES} bytes, put_page, edit_page and append_page accept text read from the page.`);
-  const quoted = () => refuse(`a quote fence that a read of ${slug} added; storing it would replace the page with a quoted copy of itself`, `Remove the "[quoted conversation excerpt from ${slug}; …]" lines and their code fences, then upload again.`);
-  return {
-    part(part: Uint8Array) {
-      const text = carry + Buffer.from(part).toString('latin1');
-      if (text.includes(quote)) throw quoted();
-      if (summarizes && text.includes(summary)) throw refuse(`tool calls that a read of ${slug} summarized; writing it would replace the stored calls with their summaries`, 'Change the page with edit_page.');
-      carry = text.slice(-Math.max(quote.length, summary.length));
-    },
-    /** YAML may fold or escape a quoted title, so the parsed frontmatter is checked too. */
-    head(text: string) {
-      if (withoutReadQuotes(slug, text) !== text) throw quoted();
-    },
+async function assertNoReadText(engine: BrainEngine, row: WriteRequest, snapshot: PageSnapshot | null, path: string, headText: string): Promise<void> {
+  const head = stripNul(headText);
+  const body = async function* () {
+    const file = await open(path);
+    try {
+      for await (const chunk of decoded(file.createReadStream({ start: Buffer.byteLength(headText.slice(0, frontmatterBodyOffset(headText))), highWaterMark: 1024 * 1024, autoClose: false }))) yield stripNul(chunk);
+    } finally { await file.close(); }
   };
+  // The head can end inside a line, which could then read as the end of a quote.
+  const lines = Buffer.byteLength(headText) < FRONTMATTER_HEAD_MAX_BYTES ? head : head.slice(0, head.lastIndexOf('\n') + 1);
+  const front = lines.slice(0, frontmatterBodyOffset(lines)) || lines;
+  const plain = withoutReadQuotes(row.slug, front);
+  const samples = [...(plain !== front ? [front] : []),
+    ...(await holdsReadQuote(row.slug, body()) ? [`${front === lines ? '' : plain}\n${fenceTranscriptText('', row.slug)}\n`] : [])];
+  for (const sample of samples) {
+    if (await unquotedPutContent(engine, row.source_id, row.slug, sample, 'commit_page_upload') !== sample) {
+      await authorizePageVisibility(engine, row.authority, row.slug);
+      throw opError('invalid_params', `commit_page_upload: this content has a quote fence that a read of ${row.slug} added; storing it would replace the page with a quoted copy of itself, so nothing was written.`,
+        `Remove the "[quoted conversation excerpt from ${row.slug}; …]" lines and their code fences, then upload again. An upload of at most ${PAGE_MAX_BYTES} bytes, put_page, edit_page and append_page take them off themselves.`);
+    }
+  }
+  await assertToolCallsKept(engine, row, snapshot?.page, 'commit_page_upload', body);
 }
 
 export async function prepareStreamedUpload(engine: BrainEngine, row: WriteRequest, ref: StagingBodyRef): Promise<PreparedMutation> {
@@ -142,6 +145,7 @@ export async function prepareStreamedUpload(engine: BrainEngine, row: WriteReque
   if ((snapshot?.page.id ?? null) !== row.page_id) throw pageIdentityError(!!snapshot, 'The accepted page was deleted or recreated.');
   const remote = row.authority.remote === true;
   if (remote && snapshot && !snapshot.page.deleted_at) await assertNothingHiddenDropped(engine, row, snapshot, p);
+  if (remote && snapshot) await assertNoHiddenText(engine, row, snapshot);
   const storedTier = remote && snapshot ? await storedPageTier(engine, row.source_id, row.slug) : null;
   const defaultSourceWriter = await defaultSourceMemberWriter(engine, row.authority);
   const defaultSourceOwner = await defaultSourceWriterIsOwner(engine, defaultSourceWriter) || await defaultSourceWriterFolderShared(engine, row.authority, row.source_id, row.slug, defaultSourceWriter);
@@ -156,7 +160,6 @@ export async function prepareStreamedUpload(engine: BrainEngine, row: WriteReque
     const spool = await open(path, 'wx', 0o600);
     const head: Buffer[] = [];
     let headBytes = 0;
-    const scan = remote ? readTextScan(row.slug, !!snapshot && !snapshot.page.deleted_at && isQuotedPageType(snapshot.page.type)) : null;
     try {
       for await (const part of stagedUploadParts(engine, ref)) {
         if (!part) throw bodyStagingGoneError(row.slug, ref.staging_id, null);
@@ -165,14 +168,13 @@ export async function prepareStreamedUpload(engine: BrainEngine, row: WriteReque
           head.push(keep);
           headBytes += keep.length;
         }
-        scan?.part(part);
         await spool.write(part);
       }
     } finally { await spool.close(); }
     headText = Buffer.concat(head).toString('utf8');
-    scan?.head(headText);
     const stat = await lstat(path);
     if (stat.size !== ref.bytes) throw bodyStagingGoneError(row.slug, ref.staging_id, null);
+    if (remote) await assertNoReadText(engine, row, snapshot, path, headText);
     stagedUploadWork.streamed++;
     result = await importStreamedMarkdownFile(engine, path, `${row.slug}.md`, { sourceId: row.source_id, noEmbed: true, inferFrontmatter: false,
       // GST-4037 D: a remote replace keeps the stored page's first-ingest record, as edit_page does (#10330). GST-4056: the

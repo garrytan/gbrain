@@ -1,0 +1,228 @@
+/**
+ * #13053: what a remote write of a whole page keeps of the text its writer's reads left out. Reads leave out rows of a
+ * facts example quoted in code, a facts table too large for one window, and everything after a marker with no partner;
+ * a caller who sends back what it read would delete them unseen. Access is checked before the stored text is compared.
+ *   1. A section that equals what one of the writer's reads shows is unchanged: the stored section is kept.
+ *   2. Otherwise only what a read can leave out is compared, and each such line has to be in the new page.
+ *   3. A live takes fence and the live facts rows are put back (preserveProtectedTakes, import-hidden-rows.ts); any other
+ *      missing line refuses the write. The refusal says what reads can leave out, never what this page holds.
+ * The brain owner's writes follow the same rule. edit_page never sends the text it leaves out, so for it the text also
+ * has to stay an example or stay live.
+ */
+import type { BrainEngine } from '../engine.ts';
+import { loadFenceChunkOverlay } from '../eligibility/fence-overlay.ts';
+import { sanitizeText } from '../batch-rows.ts';
+import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFenceFor } from '../facts-fence.ts';
+import { codeEndAt, protectedRegions, scanMarkdownCode } from '../fence-scan.ts';
+import { isSeparatorRow, parseRowCells } from '../fence-shared.ts';
+import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
+import { opError } from '../ops/contract.ts';
+import { isSegmentedPage } from '../page-body/page-shape.ts';
+import { bodyBlocks } from '../page-body/segment-blocks.ts';
+import { openSegmentedBody } from '../page-body/read-range.ts';
+import type { StoredRegion } from '../page-body/segmenter.ts';
+import type { PageSnapshot } from '../page-state/types.ts';
+import { projectPageText } from '../page-window/document.ts';
+import { markdownHead, segmentedMarkdownDocument, segmentedReadDocument } from '../page-window/segmented.ts';
+import { PROTECTED_PAIRS, sanitizeRemoteBody } from '../remote-body.ts';
+import type { Page } from '../types.ts';
+import { storedAuthorityView } from './large-page-guard.ts';
+import type { WriteRequest } from './model.ts';
+import { authorizePageVisibility } from './page-visibility.ts';
+import { preserveProtectedTakes } from './protected-takes.ts';
+
+type Sections = [truth: string, timeline: string];
+type WriterRow = Pick<WriteRequest, 'operation' | 'slug' | 'source_id' | 'authority' | 'intent'>;
+
+const MARKERS = new RegExp(PROTECTED_PAIRS.flatMap(pair => [pair.begin, pair.end]).join('|'), 'g');
+const WHOLE_PAGE_OPERATIONS = new Set(['put_page', 'capture', 'edit_page', 'revert_version']);
+const sectionsOf = (page: Pick<Page, 'compiled_truth' | 'timeline'>): Sections => [sanitizeText(page.compiled_truth ?? ''), sanitizeText(page.timeline ?? '')];
+
+/** A line as it is compared: a table row by its cells, any other line by its words. */
+function lineKey(line: string): string {
+  const cells = parseRowCells(line);
+  if (!cells) return line.trim().replace(/\s+/g, ' ');
+  while (cells.length > 1 && cells.at(-1) === '') cells.pop();
+  return cells.map(cell => (/^\d+(\.\d+)?$/.test(cell) ? String(Number(cell)) : cell.replace(/\s+/g, ' '))).join(' | ');
+}
+const keysOf = (text: string): string[] => text.split(/\r\n|\r|\n/).filter(line => /[^\s|:\-`~*_=#>]/.test(line)).map(lineKey);
+
+/** The lines of a facts region a read can leave out; a region that does not parse is left out whole. */
+function hiddenRows(region: string, omit: ReadonlySet<number>): string[] {
+  const { facts, warnings } = parseFactsFenceFor(region, { reader: true });
+  const inner = region.slice(FACTS_FENCE_BEGIN.length, -FACTS_FENCE_END.length);
+  if (warnings.length > 0) return keysOf(inner);
+  const hidden: string[] = [];
+  let number = -1;
+  let next = 0;
+  for (const line of inner.split('\n')) {
+    const cells = parseRowCells(line);
+    if (!cells) hidden.push(...keysOf(line));
+    else if (number === -1) number = Math.max(0, cells.indexOf('#'));
+    else if (!isSeparatorRow(cells)) {
+      const fact = facts[next++]!;
+      if (fact.visibility !== 'world' || fact.forgotten || omit.has(fact.rowNum) || !/^\d+$/.test(cells[number]!)) hidden.push(lineKey(line));
+    }
+  }
+  return hidden;
+}
+
+/** One stretch of text a read can leave out. `marks` says of each marker in it whether readers skip it as quoted (q) or read it (r). */
+interface HiddenPiece { lines: string[]; marks: string; tail: boolean }
+
+function hiddenPieces(body: string, omit: ReadonlySet<number>, split: boolean): HiddenPiece[] {
+  if (!body.includes('gbrain:')) return [];
+  const { regions, truncatedAt } = protectedRegions(body, PROTECTED_PAIRS);
+  const code = scanMarkdownCode(body);
+  const marks = (start: number, end: number) => Array.from(body.slice(start, end).matchAll(MARKERS), mark => (codeEndAt(code, start + mark.index) === -1 ? 'r' : 'q')).join('');
+  const pieces = regions.filter(region => region.pair === 0 && (split || !region.read)).map(({ start, end }) => {
+    const text = body.slice(start, end);
+    return { lines: split ? keysOf(text) : hiddenRows(text, omit), marks: marks(start, end), tail: false };
+  }).filter(piece => piece.lines.length > 0);
+  return truncatedAt === -1 ? pieces : [...pieces, { lines: keysOf(body.slice(truncatedAt)), marks: marks(truncatedAt, body.length), tail: true }];
+}
+
+const tally = (keys: Iterable<string>): Map<string, number> => {
+  const counts = new Map<string, number>();
+  for (const key of keys) counts.set(key, (counts.get(key) ?? 0) + 1);
+  return counts;
+};
+const linesOf = (pieces: HiddenPiece[]) => tally(pieces.flatMap(piece => piece.lines));
+/** How many of the lines counted in `lines` hold `key`; a tail starts inside a line, so its first key can be the end of one. */
+const holds = (lines: Map<string, number>, key: string, starts: ReadonlySet<string>): number => {
+  if (!starts.has(key)) return lines.get(key) ?? 0;
+  let n = 0;
+  for (const [line, count] of lines) if (line.endsWith(key)) n += count;
+  return n;
+};
+const tailStarts = (pieces: HiddenPiece[]) => new Set(pieces.filter(piece => piece.tail && piece.lines.length > 0).map(piece => piece.lines[0]!));
+
+/** Whether each line `before` left out is in the new page: left out there too, or as often on the page as it was. */
+function keepsLines(before: HiddenPiece[], after: HiddenPiece[], stored: () => Map<string, number>, sent: () => Map<string, number>): boolean {
+  const starts = tailStarts(before);
+  const kept = linesOf(after);
+  let counts: [Map<string, number>, Map<string, number>] | undefined;
+  for (const [key, n] of linesOf(before)) {
+    if ((kept.get(key) ?? 0) >= n) continue;
+    counts ??= [stored(), sent()];
+    if (holds(counts[1], key, starts) < holds(counts[0], key, starts)) return false;
+  }
+  return true;
+}
+
+/** Whether every piece is still there in order, still an example or still live. */
+function keepsPieces(before: HiddenPiece[], after: HiddenPiece[]): boolean {
+  const pieces = [...after];
+  return before.every(want => {
+    for (let have = pieces.shift(); have; have = pieces.shift()) {
+      if (have.tail === want.tail && have.marks.startsWith(want.marks) && want.lines.every((line, i) => have.lines[i] === line)
+        && (want.tail || have.lines.length === want.lines.length && have.marks === want.marks)) return true;
+    }
+    return false;
+  });
+}
+
+const takesQuoted = (body: string): boolean => protectedRegions(body, PROTECTED_PAIRS.slice(1)).regions[0]?.read === false;
+
+/** Whether a segment cut splits a facts table of the stored page: remote windows leave out every piece of it. */
+async function hasSplitFacts(engine: BrainEngine, page: Page): Promise<boolean> {
+  return isSegmentedPage(page) && (await engine.readManifest(Number(page.id))).some(entry => (entry.factsSlots as StoredRegion[]).some(slot => slot.open_start !== undefined));
+}
+
+/** Rows of the page's facts fence that a read by this writer leaves out for what the brain stores about them. */
+async function omittedRows(engine: BrainEngine, page: Page, stored: Sections, readsHeld: boolean): Promise<ReadonlySet<number>> {
+  return (await loadFenceChunkOverlay(engine, { sourceId: page.source_id, slug: page.slug, compiled_truth: stored[0], timeline: stored[1] }, { hideHeld: !readsHeld }))?.omit ?? new Set();
+}
+
+/** The whole page as each of this writer's reads shows it. */
+async function* readViews(engine: BrainEngine, row: WriterRow, { page, tags, revision, bodyGeneration }: PageSnapshot): AsyncIterable<string> {
+  const segmented = isSegmentedPage(page);
+  const { readsHeld, owner } = await storedAuthorityView(engine, row.authority, row.intent?.keep_hidden_rows === true, segmented);
+  if (segmented) {
+    const body = await openSegmentedBody(engine, { pageId: Number(page.id), pin: { revision, generation: bodyGeneration }, hideHeld: !readsHeld });
+    for (const document of [await segmentedMarkdownDocument(engine, body, markdownHead(page, tags), 'remote'), await segmentedReadDocument(engine, body)]) {
+      const parts: Buffer[] = [];
+      for await (const part of document.stream()) parts.push(part);
+      yield Buffer.concat(parts).toString('utf8');
+    }
+    return;
+  }
+  const fenceOverlay = await loadFenceChunkOverlay(engine, { sourceId: page.source_id, slug: page.slug, compiled_truth: page.compiled_truth, timeline: page.timeline }, { hideHeld: !readsHeld });
+  for (const view of owner ? [owner, undefined] : [undefined]) {
+    const shown = (text: string) => sanitizeRemoteBody(text, { includeWithdrawn: true, keepMaterializedMarkers: true, omitRows: fenceOverlay?.held, owner: view });
+    yield serializePageToMarkdown({ ...page, compiled_truth: shown(page.compiled_truth), timeline: shown(page.timeline ?? '') }, tags);
+  }
+  yield projectPageText({ compiled_truth: page.compiled_truth, timeline: page.timeline, fenceOverlay }, true).text;
+}
+
+/** Which of the `sent` sections a read of the page shows as they were sent. */
+async function readUnchanged(engine: BrainEngine, row: WriterRow, snapshot: PageSnapshot, sent: Sections): Promise<[boolean, boolean]> {
+  const same: [boolean, boolean] = [false, false];
+  for await (const view of readViews(engine, row, snapshot)) {
+    for (const [i, text] of sectionsOf(parseMarkdown(view, row.slug)).entries()) same[i] ||= text.trim() === sent[i]!.trim();
+    if (same.every(Boolean)) break;
+  }
+  return same;
+}
+
+function hiddenTextRefusal(slug: string, deleted: boolean) {
+  const can = 'Remote reads can leave out rows of a facts table that is quoted in code or too large for one read window, and everything after a facts or takes marker with no partner.';
+  if (deleted) {
+    return opError('invalid_params', `A deleted page named ${slug} can still be restored, and writing here would replace all of its text for good. ${can} Restore it with restore_page and then edit it, save under another name, or wait until the deleted page is purged (72 hours after the delete by default). If you cannot restore pages, ask the owner to do it.`,
+      'Restore the page with restore_page and edit it, or write to another slug.');
+  }
+  return opError('invalid_params', `This text replaces the whole of ${slug} and may not hold everything the page does, so nothing was written. ${can} Use edit_page to change the text you can read, or append_page to add text: both leave the rest of the page as it is.`,
+    'Use edit_page or append_page, or ask the user to replace the page locally on the brain host (gbrain put).');
+}
+
+/**
+ * The sections a remote write stores for the `sent` ones. Only the operations that store a page the caller sent compare
+ * it; every other write (or a `composed` one) builds the page from the stored text, so only its takes fence is checked.
+ */
+export async function keepHiddenText(engine: BrainEngine, row: WriterRow, snapshot: PageSnapshot | null, sent: { compiled_truth: string; timeline?: string | null }, composed: boolean): Promise<{ compiled_truth: string; timeline: string }> {
+  const texts = [sent.compiled_truth, sent.timeline ?? ''].map(text => (composed ? text : sanitizeText(text))) as Sections;
+  const before: Sections = [snapshot?.page.compiled_truth ?? '', snapshot?.page.timeline ?? ''];
+  const compared = !composed && !!snapshot && WHOLE_PAGE_OPERATIONS.has(row.operation) && before.some(text => text.includes('gbrain:') || text.includes('PRIVATE KEY-----'));
+  if (compared) await authorizePageVisibility(engine, row.authority, row.slug);
+  const deleted = snapshot?.page.deleted_at != null;
+  const unchanged = compared && !deleted && (row.operation === 'put_page' || row.operation === 'capture')
+    ? await readUnchanged(engine, row, snapshot!, texts) : [false, false];
+  const kept = texts.map((text, i) => (unchanged[i] ? before[i]! : preserveProtectedTakes(text, before[i]!))) as Sections;
+  const result = { compiled_truth: kept[0], timeline: kept[1] };
+  if (!compared || unchanged.every(Boolean)) return result;
+  const edits = row.operation === 'edit_page';
+  if (edits && kept.some((text, i) => takesQuoted(text) !== takesQuoted(before[i]!))) {
+    throw opError('permission_denied', 'This edit would turn a live takes fence into a code example, or an example into a live fence. Keep the code fences around it as they are, and change takes with takes_add, takes_update, takes_supersede or takes_resolve.',
+      'Keep the code fences around the takes fence as they are.');
+  }
+  const { readsHeld } = await storedAuthorityView(engine, row.authority, false, false);
+  const omit = await omittedRows(engine, snapshot!.page, before, readsHeld);
+  const split = !edits && await hasSplitFacts(engine, snapshot!.page);
+  const pieces = before.map(text => hiddenPieces(text, omit, split));
+  if (!pieces.some(section => section.length > 0)) return result;
+  const now = kept.map(text => hiddenPieces(text, omit, split));
+  const keeps = edits ? pieces.every((section, i) => keepsPieces(section, now[i]!))
+    : keepsLines(pieces.flat(), now.flat(), () => tally(before.flatMap(keysOf)), () => tally(kept.flatMap(keysOf)));
+  if (!keeps) throw hiddenTextRefusal(row.slug, deleted);
+  return result;
+}
+
+/**
+ * An upload over the single-string ceiling never stores a facts or takes marker, so it cannot hold what a marker made a
+ * read leave out: it is refused over a page with any such text. Of a segmented page only the runs with a facts table are read.
+ */
+export async function assertNoHiddenText(engine: BrainEngine, row: WriterRow, { page }: PageSnapshot): Promise<void> {
+  await authorizePageVisibility(engine, row.authority, row.slug);
+  const { readsHeld } = await storedAuthorityView(engine, row.authority, false, false);
+  const hides = async (text: string) => hiddenPieces(text, await omittedRows(engine, page, [text, ''], readsHeld), false).length > 0;
+  const refusal = () => hiddenTextRefusal(row.slug, page.deleted_at != null);
+  if (!isSegmentedPage(page)) {
+    if (await hides(page.compiled_truth) || await hides(page.timeline ?? '')) throw refusal();
+    return;
+  }
+  const manifest = await engine.readManifest(Number(page.id));
+  if (await hasSplitFacts(engine, page) || manifest.some(entry => (entry.protectedRegions as StoredRegion[]).some(region => region.kind === 'tail'))) throw refusal();
+  const facts = new Set(manifest.filter(entry => entry.factsSlots.length > 0).map(entry => entry.seq));
+  if (facts.size === 0) return;
+  for await (const block of bodyBlocks(engine, page, { want: run => run.seqs.some(seq => facts.has(seq)) })) if (block.region && await hides(block.text)) throw refusal();
+}

@@ -39,6 +39,7 @@
  * ops/get-page-projection.ts and get-page-body.ts) are fenced only, so the
  * text inside stays byte-exact.
  */
+import { createHash } from 'node:crypto';
 import { BUILTIN_PATTERNS } from '../conversation-parser/builtins.ts';
 import { ALLOWED_TYPE_ALIASES } from '../facts/conversation-types.ts';
 import { CONVERSATION_FACTS_SOURCE_PREFIX } from '../facts/audit-sources.ts';
@@ -452,6 +453,8 @@ function neutralizeWithMap(text: string, header: boolean, untrusted = false): { 
   return { text: out, map };
 }
 
+/** The longest quote fence line looked for across chunks (holdsReadQuote): a host's is one longer than the longest backtick run it quotes. */
+const MAX_FENCE_CHARS = 1024 * 1024;
 const SUMMARY_RE = /\[tool calls?(?:: [^\]\n]*)?, arguments omitted\]/g;
 
 /**
@@ -485,6 +488,118 @@ export function holdsSummarizedToolCalls(stored: string, text: string): boolean 
   const lostCall = [...page.calls].some(([summary, n]) => (written.calls.get(summary) ?? 0) < n);
   return [...written.literal.keys()].some(s => (written.calls.get(s) ?? 0) < (page.calls.get(s) ?? 0)
     || (!page.calls.has(s) && !page.literal.has(s) && (lostCall || /^\[tool calls?, /.test(s))));
+}
+
+/** The tool calls of a body, each by a hash of its exact text with the summaries inside it, and every summary in the body, calls included. */
+export interface ToolCalls {
+  calls: Map<string, { n: number; summary: string; inside: Map<string, number> }>;
+  summaries: Map<string, number>;
+}
+
+/** #13054: the tool calls and summaries of a body of any size, read in `chunks`. One over `cap` characters is read in parts, cut at a blank line. */
+export async function readToolCalls(chunks: AsyncIterable<string>, cap: number): Promise<ToolCalls> {
+  const found: ToolCalls = { calls: new Map(), summaries: new Map() };
+  const count = (text: string, into: Map<string, number>) => { for (const [summary] of text.matchAll(SUMMARY_RE)) into.set(summary, (into.get(summary) ?? 0) + 1); };
+  const add = (text: string, edits: Edit[]) => {
+    for (const { start, end, text: summary } of edits) {
+      const call = text.slice(start, end).trimEnd();
+      const key = createHash('sha256').update(call).digest('base64');
+      const seen = found.calls.get(key);
+      if (seen) { seen.n++; continue; }
+      const inside = new Map<string, number>();
+      count(call, inside);
+      found.calls.set(key, { n: 1, summary, inside });
+    }
+  };
+  const read = (part: string) => {
+    count(part, found.summaries);
+    for (const segment of part.split(OMISSION)) {
+      const xml = xmlEdits(segment);
+      add(segment, xml);
+      const rest = applyEdits(segment, xml.map(edit => ({ ...edit, text: ' ' })));
+      add(rest, jsonEdits(rest));
+    }
+  };
+  let rest = '';
+  for await (const chunk of chunks) {
+    rest += chunk;
+    while (rest.length > cap) {
+      const blank = rest.lastIndexOf('\n\n', cap);
+      const end = blank > 0 ? blank : cap;
+      read(rest.slice(0, end));
+      rest = rest.slice(end);
+    }
+  }
+  read(rest);
+  return found;
+}
+
+/**
+ * #13054: the first call that writing `sent` over `stored` would replace with a summary, or null. A write does that when
+ * a stored call is no longer there word for word and `sent` has a summary that can stand for it (it shares a tool name, or
+ * either names none, as a cut read leaves) more often than the stored page has it outside the calls the write drops.
+ * `insideCall`: that summary is part of the dropped call's own text.
+ */
+export function summarizedToolCall(stored: ToolCalls, sent: ToolCalls): { tools: string[]; insideCall: boolean } | null {
+  const names = (summary: string) => /^\[tool calls?: (.*), arguments omitted\]$/.exec(summary)?.[1]!.split(', ') ?? [];
+  const kept = new Map(stored.summaries);
+  const dropped = [...stored.calls].flatMap(([key, call]) => {
+    const n = call.n - (sent.calls.get(key)?.n ?? 0);
+    if (n <= 0) return [];
+    for (const [summary, inside] of call.inside) kept.set(summary, kept.get(summary)! - inside * n);
+    return [call];
+  });
+  const added = [...sent.summaries].filter(([summary, n]) => n > (kept.get(summary) ?? 0)).map(([summary]) => summary);
+  for (const { summary, inside } of dropped) {
+    const tools = names(summary);
+    // A summary lists five tools at most.
+    if (added.some(a => !tools.length || !names(a).length || tools.length >= 5 || names(a).some(name => tools.includes(name)))) return { tools, insideCall: added.some(a => inside.has(a)) };
+  }
+  return null;
+}
+
+/** #13054: whether a body, read in `chunks`, holds the header line a quote of `slug` starts with, fenced or not. */
+export async function holdsQuoteHeader(slug: string, chunks: AsyncIterable<string>): Promise<boolean> {
+  const marker = markerLine(slug);
+  let rest = '';
+  for await (const chunk of chunks) {
+    const text = rest + chunk;
+    for (let at = text.indexOf(marker); at >= 0; at = text.indexOf(marker, at + 1)) if (/^\r?\n/.test(text.slice(at + marker.length, at + marker.length + 2))) return true;
+    rest = text.slice(-marker.length - 1);
+  }
+  return rest.endsWith(marker);
+}
+
+/** How many quotes still open at once holdsReadQuote follows; unquoteTranscriptText gives up sooner. */
+const MAX_OPEN_QUOTES = 64;
+
+/**
+ * #13054: whether a body of any size, read in `chunks`, holds a quote fence naming `slug`: what unquoteTranscriptText
+ * removes after the start of a text. A marker line alone, or one whose fence never closes, is text.
+ */
+export async function holdsReadQuote(slug: string, chunks: AsyncIterable<string>): Promise<boolean> {
+  const marker = markerLine(slug);
+  const open: OpenQuote[] = [];
+  let marked = false;
+  const closes = (line: string, ended: boolean) => {
+    if (open.some(quote => closesQuote(quote, line))) return true;
+    const fence = marked && ended ? /^(`{3,})text\r?$/.exec(line)?.[1] : undefined;
+    if (fence && open.length < MAX_OPEN_QUOTES) open.push({ fence, inner: null, first: true });
+    marked = line.endsWith(marker) || line.endsWith(`${marker}\r`);
+    return false;
+  };
+  let rest = '';
+  for await (const chunk of chunks) {
+    const lines = (rest + chunk).split('\n');
+    rest = lines.pop()!;
+    if (lines.some(line => closes(line, true))) return true;
+    // Only a line's first and last characters say what it is, so a long one is not held whole.
+    if (rest.length > 2 * MAX_FENCE_CHARS) {
+      const tail = -marker.length - 1;
+      rest = rest.slice(0, MAX_FENCE_CHARS) + (/[^ \t]/.test(rest.slice(MAX_FENCE_CHARS, tail)) ? '.' : '') + rest.slice(tail);
+    }
+  }
+  return closes(rest, false);
 }
 
 /**
@@ -562,7 +677,7 @@ export async function quoteFacts<T extends { id: number; fact: string; source?: 
  * (put_page, whose content is a whole-markdown read an agent edited), a fence opening the text whose closing line the edit
  * replaced is removed too, so the page is not stored with its read's marker and its frontmatter inside the body.
  */
-const LEADING_OBSERVED_LINE_RE = /(?:^|\n)(\[observed [^\]\r\n]*\][^\r\n]*\r?\n)$/;
+const LEADING_OBSERVED_LINE_RE = /(?:^|\n)(\[observed (?:\d{4}-\d\d-\d\d|unknown)(?:; valid (?:\d{4}-\d\d-\d\d|unknown) to (?:\d{4}-\d\d-\d\d|unknown)(?:; told after \d{4}-\d\d-\d\d|; learn date unknown)?)?\]\r?\n)$/;
 
 export function unquoteTranscriptText(text: string, slug: string, unclosed = false): string {
   const marker = markerLine(slug);
@@ -623,6 +738,24 @@ function unquoteMarked(text: string, find: (from: number) => { i: number; length
   return out + text.slice(at);
 }
 
+/** A quote fence being read line by line: `inner` is the code block its own text has open, `first` until one line is read. */
+interface OpenQuote { fence: string; inner: { char: string; length: number } | null; first: boolean }
+
+const BARE_FENCE_RE = /^(`{3,}|~{3,})[ \t]*\r?$/;
+
+/** Reads the next line of `quote`'s text: whether it closes the quote (closingLine has the rule). */
+function closesQuote(quote: OpenQuote, line: string): boolean {
+  const { fence, inner, first } = quote;
+  const bare = BARE_FENCE_RE.exec(line)?.[1];
+  const closes = bare === fence || line.startsWith(`${fence}${MARKER_START}`);
+  if (!first && closes && (!inner || inner.char !== '`' || inner.length < fence.length)) return true;
+  quote.first = false;
+  const run = /^(`{3,}|~{3,})/.exec(line)?.[1];
+  if (inner) { if (bare && bare[0] === inner.char && bare.length >= inner.length) quote.inner = null; }
+  else if (run && !(run[0] === '`' && line.slice(run.length).includes('`'))) quote.inner = { char: run[0]!, length: run.length };
+  return false;
+}
+
 /**
  * #8384: where the quote fence opened at `start` closes: the first line that is exactly `fence` (trailing blanks allowed,
  * or the next quote's marker right after it, as concatenated windows join) outside a code block the text opens itself,
@@ -634,17 +767,12 @@ function unquoteMarked(text: string, find: (from: number) => { i: number; length
  * hostile content of many unclosed markers stays linear.
  */
 function closingLine(text: string, start: number, fence: string, work: { left: number }): { end: number; after: number } | null | 'spent' {
-  let inner: { char: string; length: number } | null = null;
+  const quote: OpenQuote = { fence, inner: null, first: true };
   for (let pos = start; pos <= text.length;) {
     const nl = text.indexOf('\n', pos);
     const line = text.slice(pos, nl < 0 ? text.length : nl);
     if ((work.left -= line.length + 1) < 0) return 'spent';
-    const bare = /^(`{3,}|~{3,})[ \t]*\r?$/.exec(line);
-    const closes = bare?.[1] === fence || line.startsWith(`${fence}${MARKER_START}`);
-    if (pos > start && closes && (!inner || inner.char !== '`' || inner.length < fence.length)) return { end: pos - 1, after: pos + (bare ? line.replace(/\r$/, '').length : fence.length) };
-    const run = /^(`{3,}|~{3,})/.exec(line)?.[1];
-    if (inner) { if (bare && bare[1][0] === inner.char && bare[1].length >= inner.length) inner = null; }
-    else if (run && !(run[0] === '`' && line.slice(run.length).includes('`'))) inner = { char: run[0], length: run.length };
+    if (closesQuote(quote, line)) return { end: pos - 1, after: pos + (BARE_FENCE_RE.test(line) ? line.replace(/\r$/, '').length : fence.length) };
     if (nl < 0) break;
     pos = nl + 1;
   }
