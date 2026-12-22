@@ -297,6 +297,18 @@ export function parseRelationalPlan(query: string, opts: { signatures?: ChainSig
   for (const r of rels) if (!tenseOf.has(r) && toks[r.from].lower === 'worked' && r.entry.rel === 'works_at') tenseOf.set(r, 'all');
   if (relCount > MAX_CHAIN_HOPS) return { kind: 'unsupported', reason: `more than ${MAX_CHAIN_HOPS} relations` };
 
+  // Suffix/position indexes keep type-noun classification linear even when the
+  // co-relation fold removed the verb that grammatically licenses the complement.
+  const activeVerbAfter = new Array<boolean>(toks.length).fill(false);
+  let seenActiveVerb = false;
+  for (let i = toks.length - 1; i >= 0; i--) {
+    activeVerbAfter[i] = seenActiveVerb;
+    if (activeVerbFroms.has(i)) seenActiveVerb = true;
+  }
+  const passiveAt = new Set(rels.filter(r => r.entry.form === 'passive').map(r => r.from));
+  const outAt = new Set(rels.filter(r => r.entry.form === 'out').map(r => r.from));
+  const TYPE_COMPLEMENT_WINDOW = 6;
+
   // Classify every non-relation token; leftovers form the anchor.
   let headType: string | null = null;
   let excludeAnchor = false;
@@ -328,20 +340,17 @@ export function parseRelationalPlan(query: string, opts: { signatures?: ChainSig
       const startsCandidateRun = i === 0 || used[i - 1] || WH.has(prev) || POLITE.has(prev) || DETERMINERS.has(prev)
         || HEAD_LEAD.has(prev) || OTHER_MARKERS.has(prev) || GENERIC_HEADS.has(prev) || AUX.has(prev) || RELATIVE.has(prev)
         || PREPS.has(prev) || TENSE[prev] !== undefined;
-      const followedByActiveRelation = rels.some(r => r.from > i && r.entry.form === 'verb')
-        || [...activeVerbFroms].some(from => from > i);
+      const followedByActiveRelation = activeVerbAfter[i] === true;
       let passiveStart = i + 1;
-      while (tenseTok.has(passiveStart)) passiveStart++;
-      while (passiveStart < toks.length && DETERMINERS.has(toks[passiveStart].lower)) passiveStart++;
-      const followedByTensedPassive = passiveStart > i + 1
-        && rels.some(r => r.from === passiveStart && r.entry.form === 'passive');
+      while (passiveStart <= i + TYPE_COMPLEMENT_WINDOW && tenseTok.has(passiveStart)) passiveStart++;
+      while (passiveStart <= i + TYPE_COMPLEMENT_WINDOW && passiveStart < toks.length && DETERMINERS.has(toks[passiveStart].lower)) passiveStart++;
+      const followedByTensedPassive = passiveStart > i + 1 && passiveStart <= i + TYPE_COMPLEMENT_WINDOW && passiveAt.has(passiveStart);
       let outStart = i + 1;
       if (PREPS.has(toks[outStart]?.lower ?? '')) {
         outStart++;
-        while (outStart < toks.length && DETERMINERS.has(toks[outStart].lower)) outStart++;
+        while (outStart <= i + TYPE_COMPLEMENT_WINDOW && outStart < toks.length && DETERMINERS.has(toks[outStart].lower)) outStart++;
       }
-      const followedByOutRelation = outStart > i + 1
-        && rels.some(r => r.from === outStart && r.entry.form === 'out');
+      const followedByOutRelation = outStart > i + 1 && outStart <= i + TYPE_COMPLEMENT_WINDOW && outAt.has(outStart);
       const zeroRelativeType = startsCandidateRun && followedByActiveRelation && toks[i].text === l;
       if (!leading && !followedByRelative && !followedByRelation && !followedByTensedPassive && !followedByOutRelation && !zeroRelativeType) {
         leftover.push(i);
