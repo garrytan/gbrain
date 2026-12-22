@@ -81,14 +81,14 @@ async function seedCluster(engine: BrainEngine, facts: string[], axis: number): 
   }
 }
 
-/** `engine` that runs `then` once, right after the first statement matching `sql`, inside or outside a transaction. */
-function afterStatement(engine: BrainEngine, sql: RegExp, then: () => Promise<void>): BrainEngine {
-  let done = false;
+/** `engine` that runs `then` right after each of the first `times` statements matching `sql`, inside or outside a transaction. */
+function afterStatement(engine: BrainEngine, sql: RegExp, then: () => Promise<void>, times = 1): BrainEngine {
+  let left = times;
   const wrap = (target: BrainEngine): BrainEngine => new Proxy(target, {
     get(inner, key) {
       if (key === 'executeRaw') return async (text: string, params?: unknown[]) => {
         const rows = await inner.executeRaw(text, params);
-        if (!done && sql.test(text)) { done = true; await then(); }
+        if (left > 0 && sql.test(text)) { left--; await then(); }
         return rows;
       };
       if (key === 'transaction') return (fn: (tx: BrainEngine) => Promise<unknown>) => inner.transaction(tx => fn(wrap(tx)));
@@ -307,6 +307,22 @@ for (const backend of testBackends()) {
         expect((await claims(brain)).slice(4)).toEqual([[5, EXTRACTED[0]], [6, EXTRACTED[1]]]);
       }), 180_000);
     }
+
+    test('takes extract --from-pages with write-through off skips a page whose numbers are taken on every try and goes on to the next page', () => promotedBrain(databaseUrl, async brain => {
+      await databaseOnly(brain);
+      const OTHER = 'concepts/bob-example';
+      const other = await brain.engine.putPage(OTHER, { type: 'concept', title: 'Bob Example', compiled_truth: 'Bob Example builds gadgets at Acme Example. '.repeat(8), timeline: '' }, { sourceId: 'default' });
+      await brain.engine.executeRaw("UPDATE pages SET updated_at = now() - interval '1 day' WHERE id = $1", [other.id]);
+      const engine = afterStatement(brain.engine, /FROM takes WHERE page_id=\$1$/, async () => {
+        await brain.engine.executeRaw(`INSERT INTO takes (page_id, row_num, claim, kind, holder)
+          SELECT $1, max(row_num) + 1, 'Stored meanwhile ' || (max(row_num) + 1), 'fact', 'self' FROM takes WHERE page_id = $1`, [brain.pageId]);
+      }, 3);
+      expect(await extractTakesFromPages(engine, { bootstrapEnabled: true, sourceIdFilter: 'default', maxPages: 2, includeCovered: true }))
+        .toMatchObject({ pages_scanned: 2, claims_extracted: 2, pages_skipped: 1, skipped: [{ slug: SLUG, reason: 'take_row_collision' }] });
+      await expectPromotedKept(brain);
+      expect(await claims(brain)).toEqual([...FENCED, [3, PROMOTED], ...[4, 5, 6].map(n => [n, `Stored meanwhile ${n}`])]);
+      expect(await claims({ ...brain, pageId: Number(other.id) })).toEqual([[1, EXTRACTED[0]], [2, EXTRACTED[1]]]);
+    }), 180_000);
 
     test('think --take also passes over a stored fact row numbered past every take', () => promotedBrain(databaseUrl, async brain => {
       await brain.engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, source_markdown_slug, row_num)
