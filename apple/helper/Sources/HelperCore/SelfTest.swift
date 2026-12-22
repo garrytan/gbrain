@@ -6,6 +6,8 @@ import ImageIO
 import UniformTypeIdentifiers
 
 public enum SelfTest {
+    static let line = "Self test line"
+
     static func picture(_ lines: [String], width: Int = 1200, height: Int = 900) -> CGImage? {
         guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                                       space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
@@ -31,10 +33,10 @@ public enum SelfTest {
     public static func run(executable: String) -> String? {
         var limits = ExtractLimits()
         limits.hardSeconds = 180
-        guard let image = picture(["Self test line"]), let data = encode([image], as: .png) else { return "self-test failed: no test picture" }
+        guard let image = picture([line]), let data = encode([image], as: .png) else { return "self-test failed: no test picture" }
         do {
             let result = try Extractor(executable: executable, limits: limits).extract(data, page: 1, maxPages: 1)
-            guard result.pages.first?.text == "Self test line" else { return "self-test failed: wrong text" }
+            guard result.pages.first?.text == line else { return "self-test failed: wrong text" }
             return confinement(executable: executable)
         } catch {
             return "self-test failed: \((error as? Problem)?.code ?? "error")"

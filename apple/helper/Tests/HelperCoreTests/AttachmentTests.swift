@@ -156,6 +156,14 @@ let group = "chat900001"
         #expect(answer.pages.first?["text_status"] as? String == "no_text")
     }
 
+    @Test func recognitionThatCannotRunIsNotReportedAsNoText() throws {
+        let blank = try #require(SelfTest.picture([]))
+        #expect(try Worker.recognize(blank).isEmpty)
+        #expect(throws: Worker.WorkerError.self) { try Worker.recognize(blank, works: { false }) }
+        #expect(try Worker.recognize(try #require(SelfTest.picture(["Gate B22"])), works: { false }) == "Gate B22")
+        #expect(Extractor.problem(.recognition, limits: ExtractLimits()).code == "attachment_extract_failed")
+    }
+
     @Test func longPDFsResumePageByPage() {
         let fixture = Fixture.withAttachments()
         let long = (1...12).map { "Typed line \($0) of the made-up itinerary" }

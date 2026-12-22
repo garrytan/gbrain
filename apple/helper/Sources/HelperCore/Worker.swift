@@ -212,7 +212,16 @@ public enum Worker {
         text.unicodeScalars.reduce(0) { $0 + (CharacterSet.whitespacesAndNewlines.contains($1) ? 0 : 1) }
     }
 
-    static func recognize(_ image: CGImage) throws -> String {
+    /// Vision reports no text, not an error, when it can't start its model. So an empty result counts only if this process can read a picture that has text.
+    static func recognize(_ image: CGImage, works: () -> Bool = { readsKnownText }) throws -> String {
+        let text = try recognizeAny(image)
+        guard visible(text) > 0 || works() else { throw WorkerError.failed(.recognition) }
+        return text
+    }
+
+    static let readsKnownText: Bool = SelfTest.picture([SelfTest.line]).flatMap { try? recognizeAny($0) } == SelfTest.line
+
+    static func recognizeAny(_ image: CGImage) throws -> String {
         guard image.height > tileHeight, image.height > image.width * 2 else { return try recognizeTile(image).map(\.text).joined(separator: "\n") }
         var lines: [(text: String, top: CGFloat)] = []
         var top = 0

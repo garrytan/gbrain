@@ -22,7 +22,7 @@ public struct ExtractedPage: Codable, Equatable {
 }
 
 enum ExtractFailure: String, Codable {
-    case unsupported, unreadable, passwordProtected, tooManyPixels, pageOutOfRange, sandbox
+    case unsupported, unreadable, passwordProtected, tooManyPixels, pageOutOfRange, sandbox, recognition
 }
 
 struct WorkerLine: Codable {
@@ -79,7 +79,7 @@ public final class Extractor {
         case .passwordProtected: return .attachmentPasswordProtected
         case .tooManyPixels: return .attachmentTooLarge("The image has more than \(limits.maxPixels / 1_000_000) million pixels.")
         case .pageOutOfRange: return .badParam("page is past the end of the attachment")
-        case .sandbox: return .attachmentExtractFailed
+        case .sandbox, .recognition: return .attachmentExtractFailed
         }
     }
 
