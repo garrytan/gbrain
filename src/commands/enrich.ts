@@ -33,6 +33,8 @@ import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../core/engine.ts';
 import type { EnrichCandidate, PageType } from '../core/types.ts';
 import { operations, OperationError } from '../core/operations.ts';
+import { abortedOnPurpose, beginPaidCall, endPaidCall, forgetUnansweredCalls, paidCallUnknown, readPaidCall, type PaidCallKey } from '../core/ai/paid-call.ts';
+import { isLostAnswer, throughConnectionLoss } from '../core/settled-transaction.ts';
 import { maintenancePreflight, publishMaintenancePage, type MaintenanceAuthority } from '../core/persistence/prepared-maintenance.ts';
 import { preserveCanonicalFences } from '../core/cycle/concept-publication.ts';
 import type { WriteReceipt } from '../core/persistence/types.ts';
@@ -156,6 +158,8 @@ export interface EnrichCoreOpts {
   dryRun?: boolean;
   /** Clear this source's resume checkpoint before processing. */
   force?: boolean;
+  /** With `force`: when the person asked for this run. A call made since then is the run's own and is never repeated. */
+  forcedAt?: Date;
   /** Test seam — inject synthesis so tests skip the real gateway. */
   synthesizeFn?: SynthesizeFn;
   /**
@@ -183,8 +187,12 @@ export interface EnrichResult {
   pages_skipped_disappeared: number;
   /** GST-3815: skipped because evidence stopped reading to every reader of the page during synthesis (retried next run). */
   pages_skipped_evidence_narrowed?: number;
+  /** Skipped because an earlier run asked the model about this exact page and its result is unknown (`--force` asks again). */
+  pages_skipped_outcome_unknown?: number;
   /** Synthesis or write errors (best-effort; pool continued). */
   pages_failed: number;
+  /** Of pages_failed: the model answered but the database stayed away, so whether the page was saved is unknown. */
+  pages_outcome_unknown?: number;
   /** Dry-run only: candidates that WOULD be enriched (passed grounding). */
   would_enrich?: number;
   /** Dry-run only: this run's candidate slugs, in rank order. */
@@ -440,6 +448,8 @@ interface EnrichOneCtx {
   config: ReturnType<typeof loadConfig>;
   /** Managed brains publish through the maintenance coordinator (#5280); null when unmanaged. */
   maintenance: MaintenanceAuthority | null;
+  /** With `force`: a call made before this moment may be asked again. */
+  askAgainBefore: Date | null;
 }
 
 async function enrichOne(ctx: EnrichOneCtx, candidate: EnrichCandidate): Promise<void> {
@@ -516,10 +526,28 @@ async function enrichOneLocked(ctx: EnrichOneCtx, candidate: EnrichCandidate): P
   // under --workers > 1; pin --workers 1 for a hard ceiling). A true in-flight
   // cancel would require a shared runSlidingPool API change (used by embed/eval).
   if (ctx.signal?.aborted) return;
-  const raw = await ctx.synthesizeFn({ system, user, model: ctx.model, abortSignal: ctx.signal });
-  if (ctx.signal?.aborted) return;
+  // One paid call per page content (ai/paid-call.ts): a call whose result never landed is not repeated on its own.
+  const paid: PaidCallKey = { phase: 'enrich', sourceId, pageId: Number(page.id), inputHash: String(page.content_hash ?? snapshot.revision) };
+  const earlier = await readPaidCall(engine, paid);
+  if (earlier.state === 'unanswered' && ctx.askAgainBefore && earlier.askedAt < ctx.askAgainBefore) {
+    await forgetUnansweredCalls(engine, 'enrich', sourceId, paid.pageId);
+  }
+  if (!(await beginPaidCall(engine, paid))) {
+    ctx.result.pages_skipped_outcome_unknown = (ctx.result.pages_skipped_outcome_unknown ?? 0) + 1;
+    return;
+  }
+  const giveUp = async () => { if (abortedOnPurpose(ctx.signal)) await endPaidCall(engine, paid); };
+  let raw: string;
+  try {
+    raw = await ctx.synthesizeFn({ system, user, model: ctx.model, abortSignal: ctx.signal });
+  } catch (error) {
+    await giveUp();
+    throw error;
+  }
+  if (ctx.signal?.aborted) return giveUp();
   const parsed = parseSynthesis(raw);
   if (parsed.skip || !parsed.body.trim()) {
+    await endPaidCall(engine, paid);
     ctx.result.pages_skipped_insufficient++;
     // #2085 split: an explicit SKIP is a grounding verdict; blank output (or a
     // body that strips to nothing) is a synthesis failure shape. parseSynthesis
@@ -544,11 +572,12 @@ async function enrichOneLocked(ctx: EnrichOneCtx, candidate: EnrichCandidate): P
   // the prompt restored from the raw stub and evidence (#7125).
   const body = restoreNeutralized(parsed.body, [stub, ...evidence.map(e => e.text)].join('\n')).text;
   const tags = snapshot.tags;
+  const enrichedAt = new Date().toISOString();
   const newFrontmatter: Record<string, unknown> = {
     ...page.frontmatter,
     // Provenance survives write-through (it only overrides ingested_via /
     // ingested_at / source_kind). enriched_at also drives the recency guard.
-    enriched_at: new Date().toISOString(),
+    enriched_at: enrichedAt,
     enriched_by: ENRICHED_BY,
   };
   // The model owns the prose only: the page's facts/takes fences are carried
@@ -563,14 +592,39 @@ async function enrichOneLocked(ctx: EnrichOneCtx, candidate: EnrichCandidate): P
   const still = await readableEvidence(engine, sourceId, slug, retrieved.pages, retrieved.factIds);
   if (retrieved.pages.some((s) => !still.pages.has(s)) || retrieved.factIds.some((id) => !still.facts.has(id))) {
     ctx.result.pages_skipped_evidence_narrowed = (ctx.result.pages_skipped_evidence_narrowed ?? 0) + 1;
+    await endPaidCall(engine, paid);
     return;
   }
-  if (ctx.signal?.aborted) return;
+  if (ctx.signal?.aborted) return giveUp();
 
+  // The answer is in memory only, so a dropped connection repeats this one save, after a look at whether it landed.
+  try {
+    await throughConnectionLoss(engine, async maybeSaved => {
+      if (maybeSaved && await savedByThisCall(engine, sourceId, slug, enrichedAt)) return;
+      await saveEnrichedPage(ctx, slug, content, snapshot.revision, requestId);
+    });
+  } catch (error) {
+    if (!isLostAnswer(error)) {
+      await endPaidCall(engine, paid);
+      throw error;
+    }
+    ctx.result.pages_outcome_unknown = (ctx.result.pages_outcome_unknown ?? 0) + 1;
+    throw paidCallUnknown(paid, slug);
+  }
+  await endPaidCall(engine, paid);
+  ctx.result.pages_enriched++;
+  ctx.done.add(completedKey(sourceId, slug));
+}
+
+async function savedByThisCall(engine: BrainEngine, sourceId: string, slug: string, enrichedAt: string): Promise<boolean> {
+  const stored = (await engine.readPageSnapshot(slug, { sourceId }))?.page.frontmatter?.enriched_at;
+  return stored != null && new Date(stored as string | Date).getTime() === new Date(enrichedAt).getTime();
+}
+
+async function saveEnrichedPage(ctx: EnrichOneCtx, slug: string, content: string, revision: string, requestId: string): Promise<void> {
+  const { engine, sourceId } = ctx;
   if (ctx.maintenance) {
-    await publishMaintenancePage(engine, ctx.maintenance, slug, content, { expectedRevision: snapshot.revision });
-    ctx.result.pages_enriched++;
-    ctx.done.add(completedKey(sourceId, slug));
+    await publishMaintenancePage(engine, ctx.maintenance, slug, content, { expectedRevision: revision });
     return;
   }
   const putPageOp = operations.find((o) => o.name === 'put_page');
@@ -587,10 +641,7 @@ async function enrichOneLocked(ctx: EnrichOneCtx, candidate: EnrichCandidate): P
     remote: false,
     sourceId,
   };
-  await putPageOp.handler(opCtx, { slug, content, expected_revision: snapshot.revision, request_id: requestId });
-
-  ctx.result.pages_enriched++;
-  ctx.done.add(completedKey(sourceId, slug));
+  await putPageOp.handler(opCtx, { slug, content, expected_revision: revision, request_id: requestId });
 }
 
 // ---------------------------------------------------------------------------
@@ -694,6 +745,7 @@ export async function runEnrichCore(
       signal,
       config,
       maintenance,
+      askAgainBefore: opts.force ? opts.forcedAt ?? new Date() : null,
     };
 
     let lastFlush = 0;
@@ -763,7 +815,7 @@ export async function runEnrichCore(
       // re-spends" contract only held mid-run. Enriched pages drop out of the
       // thin set anyway; SKIP keys decay via the cycle purge's 7-day TTL
       // (purgeStaleCheckpoints) and `--force` clears immediately.
-      await recordCompleted(engine, cpKey, [...done]);
+      await throughConnectionLoss(engine, () => recordCompleted(engine, cpKey, [...done]));
     }
   };
 
@@ -1043,6 +1095,8 @@ function addInto(agg: EnrichResult, r: EnrichResult): void {
   agg.pages_failed += r.pages_failed;
   agg.would_enrich = (agg.would_enrich ?? 0) + (r.would_enrich ?? 0);
   agg.pages_skipped_evidence_narrowed = (agg.pages_skipped_evidence_narrowed ?? 0) + (r.pages_skipped_evidence_narrowed ?? 0);
+  if (r.pages_skipped_outcome_unknown) agg.pages_skipped_outcome_unknown = (agg.pages_skipped_outcome_unknown ?? 0) + r.pages_skipped_outcome_unknown;
+  if (r.pages_outcome_unknown) agg.pages_outcome_unknown = (agg.pages_outcome_unknown ?? 0) + r.pages_outcome_unknown;
   if (r.budget_exhausted) agg.budget_exhausted = true;
   // #4032: no_pricing is the actionable reason — it wins over cost when
   // per-source runs disagree; otherwise first reason seen sticks.
@@ -1241,6 +1295,9 @@ export async function runEnrich(engine: BrainEngine, args: string[]): Promise<vo
       `${aggregate.pages_skipped_lock} lock-busy, ${aggregate.pages_skipped_evidence_narrowed ?? 0} evidence narrowed, ${aggregate.pages_failed} failed) ` +
       `across ${sourceIds.length} source(s). Spent ~$${totalSpent.toFixed(4)}.`,
     );
+    if (aggregate.pages_skipped_outcome_unknown) {
+      console.log(`  ${aggregate.pages_skipped_outcome_unknown} page(s) skipped: the model was asked about them before, but the result was lost with the connection, so asking again could pay twice. If the user agrees to pay again: gbrain enrich --thin --force`);
+    }
     if (anyBudgetExhausted) {
       console.log(
         budgetExhaustedMessage(aggregate.budget_exhausted_reason, aggregate.budget_exhausted_model, aggregate.budget_exhausted_pricing),

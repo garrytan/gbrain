@@ -30,6 +30,7 @@ import { opError } from '../ops/contract.ts';
 import { COVERAGE_KEY, factKey, pageKey, slugRef } from './keys.ts';
 import { appendBeliefEvents, type BeliefEventDraft } from './append.ts';
 import { appendDerivedHidden, bumpPurgeEpoch, derivedBeliefTargets, pageLifetimesOf, pagePurgeClaims, redactCarryingFields, redactPurgedKeys, registerLiveCarriers, registerVersionCarriers } from './purge.ts';
+import { discardAnswersOfClaim } from '../ai/batch/ledger.ts';
 import { bumpWithdrawalVersion } from '../context/withdrawal-version.ts';
 import { derivedRowsFrom, hideDerivedRows, type DerivationRef } from '../facts/derivation-inputs.ts';
 import { readDerivedPurgeClaims, readReferencedPageDerivationInputs, scrubDerivedPageFacts } from '../facts/derived-page-purge.ts';
@@ -554,6 +555,7 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
       }
       for (const claim of claims) {
         const versions = await redactPageVersions(tx, src, claim, pageIds);
+        if (run.present.has('model_batch_items')) await discardAnswersOfClaim(tx, src, claim, pageIds);
         for (const id of versions.segmentedPages) segmented.add(id);
         for (const pv of versions.prose) proseVersionIds.push(pv.version_id);
         replaced.push(...versions.replaced);

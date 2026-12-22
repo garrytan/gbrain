@@ -23,6 +23,7 @@ import type { BrainEngine } from '../engine.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
 import { loadPricingOverrides } from '../budget/budget-tracker.ts';
+import { forgetUnansweredCalls } from '../ai/paid-call.ts';
 import { usageCostUsd } from '../budget/reservation-cost.ts';
 import { noPricingFix, noPricingGuidance, noPricingMessage, noPricingSteps, pricingSetCommand } from '../budget/no-pricing.ts';
 import { opError } from '../ops/contract.ts';
@@ -159,6 +160,8 @@ export async function runChronicleBackfill(engine: BrainEngine, opts: ChronicleB
       if (!stamp && !dryRun && opts.yes) {
         await upsertChronicleRow(engine, { ...row, state: 'pending', reason: null, trigger: 'backfill', nextAttemptAt: null });
       }
+      // The user agreed to pay for this page, also when an earlier call about it has no known outcome.
+      if (!dryRun && opts.yes) await forgetUnansweredCalls(engine, 'chronicle', row.sourceId, row.pageId);
       result.queued++;
       worst += perPage ?? 0;
       const chars = Math.min((page.compiled_truth ?? '').length, 12_000) + JUDGE_OVERHEAD_CHARS;

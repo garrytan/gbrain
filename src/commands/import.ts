@@ -54,6 +54,7 @@ import { getEmbeddingModel } from '../core/ai/gateway.ts';
 import { managedRootMarkerFor } from '../core/persistence/root-registry.ts';
 import { readManagedModeTyped } from '../core/persistence/ownership.ts';
 import { requestSignal } from '../core/request-signal.ts';
+import { isLostAnswer, settledTransaction, throughConnectionLoss } from '../core/settled-transaction.ts';
 import { isEngineCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import { readPageBodyPolicy } from '../core/page-body/limits.ts';
 import { importSourceRefusal } from './import-source-refusal.ts';
@@ -275,6 +276,9 @@ async function reportFileResult(onFileResult: ImportFileResultCallback | undefin
     return undefined;
   }
 }
+
+/** How long one file waits for a dropped connection to come back. */
+const IMPORT_SETTLE_PAUSES_MS: readonly number[] = [100, 300, 900, 2000];
 
 export async function runImport(
   engine: BrainEngine,
@@ -698,6 +702,9 @@ export async function runImport(
   let recoveredFrontmatter = 0;
   const resealed = { pages: 0, pendingChunks: 0, pendingChars: 0 };
   const importedSlugs: string[] = [];
+  let unchangedPages = 0;
+  /** A database that stays away costs one file its pauses, not every file. */
+  let databaseAway = false;
   const errorCounts: Record<string, number> = {};
   const errorSamples: Record<string, string> = {};
   const failures: Array<{ path: string; error: string }> = []; // Bug 9
@@ -752,12 +759,21 @@ export async function runImport(
       // multimodal is enabled. The walker (collectMarkdownFiles) only picks
       // up images when GBRAIN_EMBEDDING_MULTIMODAL=true so this branch is
       // unreachable when the gate is off; defense-in-depth check anyway.
-      if (settled?.status === 'rejected') throw settled.reason;
-      const result = settled ? settled.value : company ? await importCompanyBrainFile(eng, filePath, sourceId!) : (await maybeImportConvertibleDocument(eng, filePath, importRelPath, { noEmbed, sourceId, ...(!singleFile ? { isDirectoryImport: true } : {}), ...(singleFile && explicitSlug ? { slug: explicitSlug } : {}) })) ?? (managedImport
+      const importOnce = async () => company ? await importCompanyBrainFile(eng, filePath, sourceId!) : (await maybeImportConvertibleDocument(eng, filePath, importRelPath, { noEmbed, sourceId, ...(!singleFile ? { isDirectoryImport: true } : {}), ...(singleFile && explicitSlug ? { slug: explicitSlug } : {}) })) ?? (managedImport
         ? await importManagedFile(eng, filePath, importRelPath, { noEmbed, sourceId, activePack: importActivePack, signal, slugRoot: opts.slugRoot, plainDirectorySync: opts.plainDirectorySync })
         : isImageFilePath(relativePath) && process.env.GBRAIN_EMBEDDING_MULTIMODAL === 'true'
         ? await importImageFile(eng, filePath, importRelPath, { noEmbed, sourceId })
         : await importFile(eng, filePath, importRelPath, { noEmbed, sourceId, activePack: importActivePack, bodyPolicy, firstCommitAt: firstCommits?.get(filePath), history: opts.history?.(filePath) }));
+      // A connection lost around the save says nothing about it: importing the file again reads the stored page first, so
+      // `unchanged` on that second look means the save landed.
+      const result = settled?.status === 'fulfilled' ? settled.value
+        : await throughConnectionLoss<ImportResult>(eng, async maybeSaved => {
+          if (!maybeSaved && settled) throw settled.reason;
+          const found = await importOnce();
+          return maybeSaved && found.status === 'skipped' && !found.skip_reason && (!found.error || found.error === 'unchanged') ? { ...found, status: 'imported' } : found;
+        }, databaseAway ? [] : IMPORT_SETTLE_PAUSES_MS)
+          .catch((error: unknown) => { databaseAway = isLostAnswer(error); throw error; });
+      databaseAway = false;
       // An import that landed while cancellation arrived is still complete.
       // Account for it before stopping, so resume never loses a successful path.
       noteTypeWarning((result as { type_warning?: Parameters<typeof noteTypeWarning>[0] }).type_warning); fenceTally.note(importRelPath, result);
@@ -800,6 +816,7 @@ export async function runImport(
         } else {
           // 'unchanged' or no-error skip: content_hash matched a prior
           // successful import, so this file IS done for checkpoint purposes.
+          unchangedPages++;
           completed.add(relativePath);
           succeededPaths.push(importRelPath); // #3839
         }
@@ -1032,13 +1049,13 @@ export async function runImport(
   // pre-fix this field always read 'default' regardless of where
   // resolveSourceWithTier actually routed the run).
   if (shouldLogIngest({ imported, errors, chunksCreated }, logNoop)) {
-    await engine.logIngest({
+    await settledTransaction(engine, tx => tx.logIngest({
       source_type: 'directory',
       source_ref: dir,
       source_id: sourceId ?? 'default',
       pages_updated: importedSlugs,
       summary: `Imported ${imported} pages, ${skipped} skipped, ${chunksCreated} chunks`,
-    });
+    }), { unknown: (_value, error) => error as Error });
   }
 
   throwIfInterrupted();
@@ -1193,7 +1210,7 @@ export async function runImport(
     }
   }
 
-  opts.onImportedSlugs?.(importedSlugs); const linksSummary = await extractImportLinks(engine, { sourceId: sourceId ?? 'default', managed: managedImport, importedSlugs, noExtract: opts.noExtract, company: Boolean(company), signal });
+  opts.onImportedSlugs?.(importedSlugs); const linksSummary = await extractImportLinks(engine, { sourceId: sourceId ?? 'default', managed: managedImport, importedSlugs, unchanged: unchangedPages > 0, noExtract: opts.noExtract, company: Boolean(company), signal });
   throwIfInterrupted();
   // Only a fully completed run removes resume state, including async metadata.
   if (errors === 0 && !company) clearCheckpoint(checkpointPath);

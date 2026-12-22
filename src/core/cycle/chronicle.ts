@@ -22,6 +22,7 @@
  * no_pricing guidance; a default cap on an unpriced model warns and runs.
  */
 import type { BrainEngine } from '../engine.ts';
+import { sweepPaidCalls } from '../ai/paid-call.ts';
 import { retiredPageSql } from '../entities/resolve.ts';
 import type { PhaseResult, PhaseStatus } from '../cycle.ts';
 import { getChatModel, isAvailable } from '../ai/gateway.ts';
@@ -155,6 +156,7 @@ export async function runPhaseChronicle(engine: BrainEngine, opts: ChroniclePhas
 
   if (!dryRun) {
     await pruneChronicleReservations(engine);
+    await sweepPaidCalls(engine);
     await failExhaustedCampaignRows(engine);
     await engine.executeRaw(
       `UPDATE chronicle_page_state c SET state='skipped', reason='superseded', next_attempt_at=NULL, updated_at=now()
