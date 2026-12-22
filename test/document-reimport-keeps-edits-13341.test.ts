@@ -85,7 +85,7 @@ for (const kind of testBackends()) {
       const { counts, said } = await importFolder(engine, dir);
       expect(counts).toEqual({ imported: 0, skipped: 1, errors: 1 });
       expect(said).toContain('the new version of the document was not imported');
-      expect(said).toContain('gbrain import <file> --slug <new slug>');
+      expect(said).toContain('gbrain import <file> --slug <new slug> --source default --no-embed');
       expect(said).toContain(`gbrain delete ${SLUG} --source-id default --expected-revision ${await revisionOf(engine)}`);
       expect(await pageOf(engine)).toEqual(before);
 

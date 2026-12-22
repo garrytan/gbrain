@@ -206,10 +206,11 @@ export async function admitConvertedDocumentFile(
     if (author !== DOCUMENT_IMPORT_AUTHOR) {
       if (existingOriginalSha !== serialized.originalSha256) {
         const deleteNote = `gbrain delete ${targetSlug} --source-id ${sid}${observedRevision ? ` --expected-revision ${observedRevision}` : ''}`;
+        const importBeside = `gbrain import <file> --slug <new slug> --source ${sid}${opts.noEmbed ? ' --no-embed' : ''}`;
         throw opError(
           'slug_conflict',
-          `The note "${targetSlug}" was edited after "${serialized.originalFilename}" was imported. The note was kept, and the new version of the document was not imported. To have both, run gbrain import <file> --slug <new slug>. To replace the note instead, copy what you need from it, run ${deleteNote} and import again.`,
-          `Ask the user whether to import the new version into a second note with gbrain import <file> --slug <new slug>, or to delete the edited note first with ${deleteNote}.`,
+          `The note "${targetSlug}" was edited after "${serialized.originalFilename}" was imported. The note was kept, and the new version of the document was not imported. To have both, run ${importBeside}. To replace the note instead, copy what you need from it, run ${deleteNote} and import again.`,
+          `Ask the user whether to import the new version into a second note with ${importBeside}, or to delete the edited note first with ${deleteNote}.`,
           { reason: 'note_edited' },
         );
       }
