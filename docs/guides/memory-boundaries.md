@@ -471,16 +471,27 @@ inline code or inside a fenced code block, and since 0.60.162.0 a marker
 written into a cell is encoded, never live, so documenting the marker no longer
 creates a phantom fence (#5395). The remote privacy boundary deliberately does
 not follow: `sanitizeRemoteBody` treats a begin marker, quoted or not, as the
-start of a protected region. A quoted facts example with both markers
-shows only its world-visible rows, and a quoted takes example is hidden; a begin marker with no end marker hides everything after it from remote
-readers. A remote write that sends a page's text and would drop hidden
-text (that tail, or a quoted facts example the read did not show whole) is refused with `invalid_params` (`upload_protected_content` over 24 MiB).
-Remote `append_page` keeps it, and `edit_page` with `edits` still changes the
-text above a quoted facts marker. Writes that send no page text (tags, links,
-timeline entries, facts, restore) keep it too. A soft-deleted page with hidden text
-refuses a new page under its name until it is restored or purged. Sync applies the file as its author left it. The boundary only ever changes toward hiding more; a
-remote reader that cannot see the tail of a page that quotes the marker is
-seeing that rule, not a bug. To publish such a page remotely, write the marker
+start of a protected region. A quoted facts example with both markers shows
+only its world-visible rows, a quoted takes example is hidden, and a begin
+marker with no end marker hides everything after it from remote readers.
+
+A remote write that sends a whole page (`put_page`, `put_pages`, `capture`,
+`commit_page_upload`, `revert_version`) does not delete that text unseen. Text
+that equals what one of the writer's reads shows changes nothing. Otherwise the
+new text has to hold each line a read can leave out: hidden rows of a quoted
+facts example, a facts table too large for one read window, and everything after
+a marker with no partner. If one is missing, the write is refused with
+`invalid_params`, in the same words whatever the page holds. A live takes fence
+and the hidden rows of a live facts fence are put back as before. The brain
+owner's own remote writes follow the same rule. `edit_page` changes the text a
+read shows and keeps the rest, `append_page` adds to the page, and writes that
+send no page text (tags, links, timeline entries, facts, restore) keep it all. A
+soft-deleted page with such text refuses a new page under its name until it is
+restored or purged. Sync applies the file as its author left it, so it can still
+drop text the file dropped.
+
+The boundary only ever changes toward hiding more; a remote reader that cannot
+see the tail of a page that quotes the marker is seeing that rule, not a bug. To publish such a page remotely, write the marker
 in a form the scanner does not match (split it, or describe it) or move the
 mention after the real fence. Pinned by `test/fence-marker-code-context.test.ts`
 ("remote privacy boundary" and "remote page replacement").
