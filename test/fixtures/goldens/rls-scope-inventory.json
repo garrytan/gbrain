@@ -682,7 +682,7 @@
           "tx"
         ],
         "flagOnScopes": [
-          "src-a"
+          "*"
         ]
       },
       "findOrphanPages#sourceIds+excludePrivate": {
@@ -695,7 +695,7 @@
           "tx"
         ],
         "flagOnScopes": [
-          "src-a,src-b"
+          "*"
         ]
       },
       "findPages#glob+types+sourceIds+remote": {

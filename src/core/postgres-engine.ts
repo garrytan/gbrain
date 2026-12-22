@@ -2421,7 +2421,7 @@ export class PostgresEngine implements BrainEngine {
     excludePrivate?: boolean;
     mode?: 'inbound' | 'islanded'; scopeInbound?: boolean;
   }): Promise<Array<{ slug: string; title: string; domain: string | null; type?: string | null; quarantined?: boolean; source_id?: string }>> {
-    return this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId, tx => linksImpl.findOrphanPages(scopedRead(this.engineSqlOn(tx)), opts));
+    return this.withScopedReadTransaction(opts?.scopeInbound ? opts.sourceIds : undefined, opts?.scopeInbound ? opts.sourceId : undefined, tx => linksImpl.findOrphanPages(scopedRead(this.engineSqlOn(tx)), opts));
   }
 
   // Tags

@@ -472,4 +472,51 @@ async function asRole<T>(engine: BrainEngine, fn: (tx: BrainEngine) => Promise<T
     expect(out.ont).toHaveLength(1);
     expect(out.ont[0]!.value).toContain('Founder src-a');
   });
+
+  test('findOrphanPages under RLS preserves cross-source reachability when !scopeInbound and isolates when scopeInbound=true', async () => {
+    const crossInId = await seedPage(engine, {
+      slug: 'notes/cross-inbound-rls',
+      title: 'Cross Inbound RLS',
+      type: 'note',
+      sourceId: 'src-a',
+    });
+    const crossOutId = await seedPage(engine, {
+      slug: 'notes/cross-outbound-rls',
+      title: 'Cross Outbound RLS',
+      type: 'note',
+      sourceId: 'src-a',
+    });
+    const [{ id: srcBBetaId }] = await engine.executeRaw<{ id: number }>(
+      `SELECT id FROM pages WHERE source_id = 'src-b' AND slug = 'companies/beta-rls'`,
+    );
+    await engine.executeRaw(
+      `INSERT INTO links (from_page_id, to_page_id, link_type, link_source)
+       VALUES ($1, $2, 'mentions', 'markdown'), ($3, $1, 'mentions', 'markdown')
+       ON CONFLICT DO NOTHING`,
+      [Number(srcBBetaId), crossInId, crossOutId],
+    );
+
+    try {
+      const localInbound = await asRole(engine, tx => tx.findOrphanPages({ sourceId: 'src-a', mode: 'inbound' }));
+      const localIslanded = await asRole(engine, tx => tx.findOrphanPages({ sourceId: 'src-a', mode: 'islanded' }));
+      const remoteInbound = await asRole(engine, tx => tx.findOrphanPages({ sourceId: 'src-a', mode: 'inbound', scopeInbound: true }));
+      const remoteIslanded = await asRole(engine, tx => tx.findOrphanPages({ sourceId: 'src-a', mode: 'islanded', scopeInbound: true }));
+
+      const slugsOf = (rows: Array<{ slug: string; source_id?: string }>) => rows.map(r => r.slug);
+      expect(localInbound.every(r => r.source_id === 'src-a')).toBe(true);
+      expect(slugsOf(localInbound)).toContain('notes/orphan-rls');
+      expect(slugsOf(localInbound)).not.toContain('notes/cross-inbound-rls');
+      expect(slugsOf(localIslanded)).toContain('notes/orphan-rls');
+      expect(slugsOf(localIslanded)).not.toContain('notes/cross-inbound-rls');
+      expect(slugsOf(localIslanded)).not.toContain('notes/cross-outbound-rls');
+
+      expect(remoteInbound.every(r => r.source_id === 'src-a')).toBe(true);
+      expect(slugsOf(remoteInbound)).toContain('notes/cross-inbound-rls');
+      expect(slugsOf(remoteIslanded)).toContain('notes/cross-inbound-rls');
+      expect(slugsOf(remoteIslanded)).toContain('notes/cross-outbound-rls');
+    } finally {
+      await engine.executeRaw(`DELETE FROM links WHERE from_page_id IN ($1, $2) OR to_page_id IN ($1, $2)`, [crossInId, crossOutId]);
+      await engine.executeRaw(`DELETE FROM pages WHERE id IN ($1, $2)`, [crossInId, crossOutId]);
+    }
+  });
 });
