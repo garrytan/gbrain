@@ -25,6 +25,7 @@ import { humanSize } from '../core/file-resolver.ts';
 import { createProgress } from '../core/progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../core/cli-options.ts';
 import { firstPositionalArg, hasExplicitDryRunOrPreviewFlag } from './dry-run-args.ts';
+import { cleanFiles, isRedirectBreadcrumb, isTheStoredFile, parseRecordedSha256, readRedirectPointer, validateRestoreStoragePath } from './files-redirect-pointers.ts';
 
 /** Size threshold: files >= 100 MB use TUS resumable upload */
 const SIZE_THRESHOLD = 100 * 1024 * 1024;
@@ -137,7 +138,12 @@ export async function runFiles(engine: BrainEngine, args: string[]) {
       await restoreFiles(args.slice(1));
       break;
     case 'clean':
-      await cleanFiles(args.slice(1));
+      await cleanFiles(args.slice(1), async () => {
+        const { loadConfig } = await import('../core/config.ts');
+        if (!loadConfig()?.storage) return null;
+        const { storage, storageConfig } = await requireStorageBackend('clean');
+        return { storage, backend: storageConfig.backend };
+      });
       break;
     case 'upload-raw':
       await uploadRaw(engine, args.slice(1));
@@ -892,12 +898,6 @@ async function verifyFiles(engine: BrainEngine) {
 // File Migration Commands (mirror → redirect → clean lifecycle)
 // ─────────────────────────────────────────────────────────────────
 
-const SHA256_HEX_RE = /^(?:sha256:)?([0-9a-f]{64})$/i;
-
-function isRedirectBreadcrumb(filePath: string): boolean {
-  return filePath.endsWith('.redirect.yaml') || filePath.endsWith('.redirect');
-}
-
 function toStorageRelPath(dir: string, filePath: string): string {
   const rel = relative(dir, filePath).split(sep).join('/');
   if (
@@ -911,20 +911,6 @@ function toStorageRelPath(dir: string, filePath: string): string {
     throw new Error(`Invalid relative storage path for ${filePath}`);
   }
   return rel;
-}
-
-function validateRestoreStoragePath(raw: string): string {
-  const trimmed = raw.trim();
-  if (
-    !trimmed
-    || trimmed.startsWith('/')
-    || trimmed.endsWith('/')
-    || /[\x00-\x1f\x7f\\]/.test(trimmed)
-    || trimmed.split('/').some(s => s === '' || s === '.' || s === '..')
-  ) {
-    throw new Error(`Blocked: invalid or unsafe storage_path "${raw}"`);
-  }
-  return trimmed;
 }
 
 function sanitizeMirrorPrefix(raw: string | undefined): string {
@@ -961,17 +947,6 @@ function computeMirrorPrefix(dir: string): string {
   const safeBase = rawBase || 'dir';
   const dirHash = createHash('sha256').update(canonicalDir).digest('hex').slice(0, 12);
   return `${safeBase}-${dirHash}/`;
-}
-
-function parseRecordedSha256(
-  raw: string | undefined,
-): { state: 'absent' } | { state: 'valid'; hex: string } | { state: 'invalid'; raw: string } {
-  if (raw === undefined || raw === null) return { state: 'absent' };
-  const trimmed = String(raw).trim();
-  if (!trimmed) return { state: 'absent' };
-  const match = SHA256_HEX_RE.exec(trimmed);
-  if (!match) return { state: 'invalid', raw: trimmed };
-  return { state: 'valid', hex: match[1]!.toLowerCase() };
 }
 
 async function mirrorFiles(args: string[]) {
@@ -1123,6 +1098,7 @@ async function redirectFiles(args: string[]) {
   let redirected = 0;
   let skippedMissing = 0;
   let skippedMismatch = 0;
+  let skippedOnlyCopy = 0;
   for (const filePath of files) {
     const relPath = toStorageRelPath(dir, filePath);
     const statBefore = lstatSync(filePath);
@@ -1159,6 +1135,18 @@ async function redirectFiles(args: string[]) {
       continue;
     }
 
+    if (await isTheStoredFile(storage, backend, resolvedStoragePath, filePath)) {
+      console.error(`  Skipping ${relPath}: your storage folder holds this same file, not a second copy, so removing it would lose it`);
+      skippedOnlyCopy++;
+      continue;
+    }
+    const pointerPath = filePath + '.redirect.yaml';
+    if (existsSync(pointerPath) && !readRedirectPointer(pointerPath)) {
+      console.error(`  Skipping ${relPath}: ${relPath}.redirect.yaml already exists and is not a gbrain pointer, so writing the pointer would overwrite it`);
+      skippedOnlyCopy++;
+      continue;
+    }
+
     if (dryRun) {
       console.log(`  Would redirect: ${relPath} -> ${resolvedStoragePath}`);
       redirected++;
@@ -1192,7 +1180,6 @@ async function redirectFiles(args: string[]) {
       }
     }
 
-    const pointerPath = filePath + '.redirect.yaml';
     assertManagedFilesystemWrite(pointerPath);
     assertManagedFilesystemWrite(filePath);
 
@@ -1217,7 +1204,7 @@ async function redirectFiles(args: string[]) {
   if (dryRun) {
     console.log(`\nDry run: ${redirected} files would be redirected.`);
   } else {
-    console.log(`Redirected ${redirected} files. Originals removed, breadcrumbs created.`);
+    console.log(`Redirected ${redirected} files.${redirected > 0 ? ' Originals removed, breadcrumbs created.' : ''}`);
   }
   if (skippedMismatch > 0) {
     console.error(`Skipped ${skippedMismatch} file(s) due to remote SHA-256 mismatch (local originals preserved).`);
@@ -1225,7 +1212,10 @@ async function redirectFiles(args: string[]) {
   if (skippedMissing > 0) {
     console.error(`Skipped ${skippedMissing} files (not found in remote storage — run 'gbrain files mirror' first).`);
   }
-  if (skippedMismatch > 0 || skippedMissing > 0) {
+  if (skippedOnlyCopy > 0) {
+    console.error(`Skipped ${skippedOnlyCopy} file(s) that this would have lost for good (nothing about them changed).`);
+  }
+  if (skippedMismatch > 0 || skippedMissing > 0 || skippedOnlyCopy > 0) {
     process.exit(1);
   }
   if (!dryRun) {
@@ -1347,52 +1337,6 @@ async function restoreFiles(args: string[]) {
   if (failed > 0) {
     process.exit(1);
   }
-}
-
-async function cleanFiles(args: string[]) {
-  const dryRun = hasExplicitDryRunOrPreviewFlag(args, '--dry-run');
-  const dir = firstPositionalArg(args, new Set(['--source']));
-  const confirmed = args.includes('--yes');
-  if (!dir || !existsSync(dir)) { console.error('Usage: gbrain files clean <dir> [--yes]'); process.exit(1); }
-
-  if (!dryRun && !confirmed) {
-    console.error('WARNING: This permanently removes redirect pointers.');
-    console.error('After this, files are only accessible from cloud storage.');
-    console.error('Git history still has the originals if you need them.');
-    console.error('Run with --yes to confirm.');
-    process.exit(1);
-  }
-
-  let cleaned = 0;
-  function findAndClean(d: string) {
-    for (const entry of readdirSync(d)) {
-      if (entry.startsWith('.')) continue;
-      const full = join(d, entry);
-      let stat;
-      try {
-        stat = lstatSync(full);
-      } catch {
-        continue; // Broken symlink or permission error
-      }
-      if (stat.isSymbolicLink()) continue;
-      if (stat.isDirectory()) findAndClean(full);
-      else if (entry.endsWith('.redirect.yaml') || entry.endsWith('.redirect')) {
-        if (!dryRun) {
-          assertManagedFilesystemWrite(full);
-          unlinkSync(full);
-        }
-        cleaned++;
-      }
-    }
-  }
-  findAndClean(dir);
-
-  if (dryRun) {
-    console.log(`Dry run: ${cleaned} redirect breadcrumb(s) would be cleaned in ${dir}. (no side effects)`);
-    return;
-  }
-
-  console.log(`Cleaned ${cleaned} redirect breadcrumbs. Cloud storage is now the only source.`);
 }
 
 async function filesStatus(args: string[]) {

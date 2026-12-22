@@ -381,7 +381,13 @@ for (const backend of ['pglite', 'postgres'] as const) {
         const pointer = join(assets, 'slide.png.redirect.yaml');
         const marker = join(mirror, '.supabase');
         writeFileSync(dotfile, 'default\n');
-        writeFileSync(pointer, 'target: demo/slide.png\n');
+        const home = join(workDir, 'home');
+        const store = join(workDir, 'store');
+        mkdirSync(join(home, '.gbrain'), { recursive: true });
+        mkdirSync(join(store, 'demo'), { recursive: true });
+        writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', storage: { backend: 'local', localPath: store } }));
+        writeFileSync(join(store, 'demo', 'slide.png'), 'synthetic-png-bytes');
+        writeFileSync(pointer, 'target: demo/slide.png\nstorage_path: demo/slide.png\n');
         writeFileSync(marker, 'bucket: synthetic\n');
 
         const prev = process.cwd();
@@ -398,7 +404,7 @@ for (const backend of ['pglite', 'postgres'] as const) {
           process.chdir(prev);
         }
 
-        const rClean = await captureCmd(() => runFiles(engine, ['clean', assets, '--yes']));
+        const rClean = await captureCmd(() => withEnv({ GBRAIN_HOME: home }, () => runFiles(engine, ['clean', assets, '--yes'])));
         expect(rClean.exit).toBeNull();
         expect(existsSync(pointer)).toBe(false);
 
