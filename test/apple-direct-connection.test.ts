@@ -3,12 +3,12 @@
  * never followed. Each test runs the real client against two local servers; every id, token and contact is made up.
  */
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { hostname, networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { appleContactsHelper } from '../src/core/apple/contacts-client.ts';
 import { CONTACTS_WRITE_ROUTE, sendContactsBatch } from '../src/core/apple/contacts-write-client.ts';
-import { directFetch } from '../src/core/apple/direct-fetch.ts';
+import { directFetch, HelperNotOursError } from '../src/core/apple/direct-fetch.ts';
 import { imessageHelper } from '../src/core/apple/helper-client.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -110,9 +110,30 @@ describe('on a Mac, a request to the Mac itself', () => {
     expect(seen).toHaveLength(0);
   });
 
+  test('is checked under every address and name of the Mac', async () => {
+    const own = Object.values(networkInterfaces()).flat().find(entry => entry && !entry.internal && entry.family === 'IPv4')?.address;
+    for (const host of ['0.0.0.0', '[::]', '[::1]', '[::ffff:127.0.0.1]', 'localhost.', 'LOCALHOST', '127.0.0.2', hostname(), ...(own ? [own] : [])]) {
+      await expect(directFetch(`http://${host}:${helper.port}/`, init, mac(''))).rejects.toBeInstanceOf(HelperNotOursError);
+    }
+    expect(seen).toHaveLength(0);
+  });
+
+  test('a caller that gives up isn\'t held by a stuck check', async () => {
+    const lsof = join(folder, 'stuck');
+    writeFileSync(lsof, '#!/bin/sh\ntrap "" TERM\nexec sleep 30\n', { mode: 0o755 });
+    const gone = new AbortController();
+    setTimeout(() => gone.abort(new Error('gave up')), 100);
+    const started = Date.now();
+    await expect(directFetch(`http://127.0.0.1:${helper.port}/`, { ...init, signal: gone.signal }, { platform: 'darwin', lsof })).rejects.toThrow('gave up');
+    expect(Date.now() - started).toBeLessThan(4_000);
+    expect(seen).toHaveLength(0);
+  });
+
   test('a helper on another Mac, and other systems, are not checked', async () => {
     answer = () => Response.json({ ok: true });
     expect((await directFetch(`http://127.0.0.1:${helper.port}/`, init, mac('', 'linux'))).status).toBe(200);
-    await expect(directFetch(`http://0.0.0.0:1/`, init, mac(''))).rejects.not.toThrow('current macOS user');
+    const gone = new AbortController();
+    setTimeout(() => gone.abort(new Error('gave up')), 50);
+    await expect(directFetch('http://192.0.2.1:1/', { ...init, signal: gone.signal }, mac(''))).rejects.not.toBeInstanceOf(HelperNotOursError);
   });
 });
