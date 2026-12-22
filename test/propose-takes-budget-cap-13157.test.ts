@@ -754,5 +754,58 @@ for (const { backend, databaseUrl } of arms) {
         expect(stub.totalUsd()).toBeLessThanOrEqual(0.65);
         expect(phase.details.budget_exhausted).toBe(true);
       }), 120_000);
+
+    test('refusal fallback reservation multiplies attempts for unpriced and pricing.overrides models (#13157)', () =>
+      withBrain(async (engine, home) => {
+        // Unpriced fallback model (uses Sonnet fallback rate $3/$15) with chat_fallback_on_refusal=true:
+        // two sent calls on a ~22KB page cost ~$0.14 actual, so under a $0.12 cap the pre-call
+        // reservation must account for both attempts and refuse before sending either call.
+        configureGateway({
+          chat_model: MODEL,
+          chat_fallback_chain: ['anthropic:claude-sonnet-4-5'],
+          chat_fallback_on_refusal: true,
+          env: { ANTHROPIC_API_KEY: 'sk-ant-test' },
+        });
+        const stub = attachMeteredStub((_slug, opts) =>
+          opts.model === MODEL
+            ? { text: '', stopReason: 'refusal', model: MODEL, inputTokens: 20_000, outputTokens: 2_000 }
+            : { text: '[]', model: 'anthropic:claude-sonnet-4-5', inputTokens: 20_000, outputTokens: 2_000 },
+        );
+        await engine.setConfig('cycle.propose_takes.budget_usd', '0.12');
+        await seedPage(engine, 'notes/unpriced-fb-tight', fillerText(18_000), 0);
+
+        const phase = await runProposeTakesDream(engine, home);
+        expect(stub.countFor()).toBe(0);
+        expect(stub.totalUsd()).toBeLessThanOrEqual(0.12);
+        expect(phase.details.budget_exhausted).toBe(true);
+      }), 120_000);
+
+    test('truncation retry with a fallback chain reserves conservative byte tokens when fallback tokenizes denser (#13157)', () =>
+      withBrain(async (engine, home) => {
+        // Primary reports 10,000 input tokens on a 35KB page (~$0.04 base cost) and truncates;
+        // fallback serves the retry and tokenizes at 1 token/byte (37,000 tokens -> ~$0.12 retry).
+        // Under a $0.14 cap, reserving retry at the primary's 10,000 tokens would admit it and
+        // push actual spend to ~$0.16 (> $0.14). Conservative retry sizing blocks it before calling.
+        configureGateway({
+          chat_model: MODEL,
+          chat_fallback_chain: ['anthropic:claude-sonnet-4-6'],
+          chat_fallback_on_refusal: false,
+          env: { ANTHROPIC_API_KEY: 'sk-ant-test' },
+        });
+        const stub = attachMeteredStub((_slug, opts) => {
+          const prompt = opts.messages.map((m) => String(m.content)).join('');
+          if ((opts.maxTokens ?? 2048) <= 2048) {
+            return { text: '[{"claim_text":"Acme', stopReason: 'length', model: MODEL, inputTokens: 10_000, outputTokens: 2048 };
+          }
+          return { text: '[]', model: 'anthropic:claude-sonnet-4-6', inputTokens: Buffer.byteLength(prompt, 'utf8'), outputTokens: 4096 };
+        });
+        await engine.setConfig('cycle.propose_takes.budget_usd', '0.14');
+        await seedPage(engine, 'notes/retry-denser-fb', fillerText(30_000), 0);
+
+        const phase = await runProposeTakesDream(engine, home);
+        expect(stub.countFor()).toBe(1); // base ran, over-cap retry refused before calling
+        expect(stub.totalUsd()).toBeLessThanOrEqual(0.14);
+        expect(phase.details.budget_exhausted).toBe(true);
+      }), 120_000);
   });
 }

@@ -620,8 +620,8 @@ function buildConservativeBudgetEstimate(args: {
   const attemptCount = onRefusal && chain.length > 0 ? chatFallbackAttempts(args.modelId, chain).length : 1;
   return {
     modelId: worstModel,
-    estimatedInputTokens: args.inputTokens,
-    maxOutputTokens: args.maxOutputTokens,
+    estimatedInputTokens: args.inputTokens * attemptCount,
+    maxOutputTokens: args.maxOutputTokens * attemptCount,
     ...(attemptCount > 1
       ? { perRequestEstimates: [{ estimatedInputTokens: args.inputTokens, maxOutputTokens: args.maxOutputTokens, calls: attemptCount }] }
       : {}),
@@ -682,7 +682,11 @@ function makePageBudgetHooks(args: {
       }
     },
     authorizeRetry: (retryMax, observedIn) => {
-      const inTok = observedIn !== undefined && observedIn > 0 ? observedIn : args.estimatedInputTokens;
+      let hasFallback = false;
+      try { hasFallback = getChatFallbackChain().length > 0; } catch { /* unconfigured */ }
+      const inTok = hasFallback
+        ? Math.max(args.estimatedInputTokens, observedIn ?? 0)
+        : (observedIn !== undefined && observedIn > 0 ? observedIn : args.estimatedInputTokens);
       const est = buildConservativeBudgetEstimate({
         modelId: args.modelId,
         inputTokens: inTok,
