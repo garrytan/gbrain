@@ -25,6 +25,7 @@
  * Apple contacts copy is not a person page); pages already in one identity group count as one person. A contact page another writer linked (a manual or dedupe link) is left as it is.
  */
 import { createHash } from 'node:crypto';
+import { edgeTrimSql } from '../edge-whitespace.ts';
 import type { BrainEngine } from '../engine.ts';
 import { exactIdentityStatement, type ExactIdentityRow } from '../engine-sql/exact-identity.ts';
 import { identityEmailKey } from '../ops/whois.ts';
@@ -250,7 +251,7 @@ export async function readIdentityReviews(engine: Pick<BrainEngine, 'executeRaw'
   return Array.isArray(value) ? value as IdentityReview[] : [];
 }
 
-const CONFIG_ON_PREDICATE = "NOT EXISTS (SELECT 1 FROM config WHERE key=$3::text AND COALESCE(lower(btrim(value, E' \t\r\n')), '') NOT IN ('on','true','1'))";
+const CONFIG_ON_PREDICATE = `NOT EXISTS (SELECT 1 FROM config WHERE key=$3::text AND COALESCE(lower(${edgeTrimSql('value')}), '') NOT IN ('on','true','1'))`;
 
 export async function writeIdentityReviews(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, reviews: IdentityReview[], onlyWhenConfigOn?: string): Promise<void> {
   if (!reviews.length) {

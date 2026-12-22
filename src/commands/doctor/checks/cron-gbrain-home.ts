@@ -8,10 +8,11 @@
  * each). A line or script counts as setting the home when it assigns GBRAIN_HOME (on the line, in the crontab's
  * environment lines, or anywhere in the script). Warns, never fails; the user edits the crontab.
  */
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import type { Check } from '../../doctor.ts';
+import { boundUnknownDetails } from '../bounded-unknown.ts';
 import { doctorVerify } from '../check-fix.ts';
 
 const SCRIPTS_MAX = 20;
@@ -24,10 +25,31 @@ export interface CronGbrainHomeFinding { where: string; command: string; reason:
 
 const expand = (path: string) => path.startsWith('~/') ? join(homedir(), path.slice(2)) : path;
 
+function isBinaryPrefix(file: string): boolean {
+  const fd = openSync(file, 'r');
+  try {
+    const buf = Buffer.alloc(512);
+    const n = readSync(fd, buf, 0, buf.length, 0);
+    if (n >= 4 && buf[0] === 0x7f && buf[1] === 0x45 && buf[2] === 0x4c && buf[3] === 0x46) return true;
+    if (n >= 4) {
+      const magic = buf.readUInt32BE(0);
+      if (magic === 0xfeedface || magic === 0xfeedfacf || magic === 0xcefaedfe || magic === 0xcffaedfe || magic === 0xcafebabe || magic === 0xbebafeca) return true;
+    }
+    for (let i = 0; i < n; i++) if (buf[i] === 0) return true;
+    return false;
+  } finally {
+    closeSync(fd);
+  }
+}
+
 function readScript(path: string): string | null {
   try {
     const file = expand(path);
-    if (!isAbsolute(file) || !existsSync(file) || !statSync(file).isFile() || statSync(file).size > SCRIPT_BYTES_MAX) return null;
+    if (!isAbsolute(file) || !existsSync(file)) return null;
+    const st = statSync(file);
+    if (!st.isFile()) return null;
+    if (isBinaryPrefix(file)) return '';
+    if (st.size > SCRIPT_BYTES_MAX) return null;
     return readFileSync(file, 'utf8');
   } catch { return null; }
 }
@@ -59,6 +81,12 @@ function classify(command: string, homeSet: boolean, customHome: boolean): CronG
 
 /** Pure: the findings for one crontab text. `customHome` is this process's GBRAIN_HOME when it is set. */
 export function cronGbrainHomeFindings(crontab: string, customHome: string | undefined, read: (path: string) => string | null = readScript): CronGbrainHomeFinding[] {
+  return scanCron(crontab, customHome, read).findings;
+}
+
+function scanCron(crontab: string, customHome: string | undefined, read: (path: string) => string | null) {
+  let skipped = 0;
+  const unreadPaths: string[] = [];
   const lines = crontab.split('\n');
   const cronHome = lines.some(line => /^\s*GBRAIN_HOME\s*=/.test(line));
   const findings: CronGbrainHomeFinding[] = [];
@@ -69,22 +97,29 @@ export function cronGbrainHomeFindings(crontab: string, customHome: string | und
     const reason = classify(command, cronHome, !!customHome);
     if (reason) findings.push({ where: `crontab line ${index + 1}`, command: command.slice(0, 200), reason });
     const script = scriptOf(command);
-    if (!script || cronHome || SETS_HOME.test(command) || scripts >= SCRIPTS_MAX) return;
+    if (!script || cronHome || SETS_HOME.test(command)) return;
+    if (scripts >= SCRIPTS_MAX) { skipped++; return; }
     scripts++;
     const text = read(script);
-    if (text === null || SETS_HOME.test(text)) return;
+    if (text === null) { unreadPaths.push(script); return; }
+    if (SETS_HOME.test(text)) return;
     text.split('\n').forEach((scriptLine, n) => {
       if (scriptLine.trim().startsWith('#')) return;
       const inner = classify(scriptLine, false, !!customHome);
       if (inner) findings.push({ where: `${script}:${n + 1} (run by crontab line ${index + 1})`, command: scriptLine.trim().slice(0, 200), reason: inner });
     });
   });
-  return findings;
+  return { findings, skipped, unread: unreadPaths.length, unreadPaths };
 }
 
 export function cronGbrainHomeCheck(crontab: string | null, customHome: string | undefined, read?: (path: string) => string | null): Check | null {
   if (crontab === null || !/gbrain|src\/cli\.ts/.test(crontab)) return null;
-  const findings = cronGbrainHomeFindings(crontab, customHome, read);
+  const { findings, skipped, unread, unreadPaths } = scanCron(crontab, customHome, read ?? readScript);
+  if (!findings.length && (skipped || unread)) {
+    return { name: 'cron_gbrain_home', status: 'warn',
+      message: `Cron script coverage is incomplete: ${skipped} skipped at the ${SCRIPTS_MAX}-script limit, ${unread} unreadable. Health is unknown.`,
+      details: { findings, skipped, unread, ...(unreadPaths.length ? { unread_scripts: unreadPaths.slice(0, 10) } : {}), ...boundUnknownDetails(skipped ? 'script_limit' : 'script_read') } };
+  }
   if (!findings.length) return { name: 'cron_gbrain_home', status: 'ok', message: 'No cron line or script it runs calls gbrain without its GBRAIN_HOME.', details: { findings } };
   const home = customHome ? `GBRAIN_HOME=${customHome}` : 'GBRAIN_HOME set to the home this brain uses';
   const listed = findings.slice(0, 5).map(f => `${f.where}: ${f.command}`).join(' | ');
