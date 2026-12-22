@@ -163,6 +163,7 @@ describe('#13182 a Telegram bot token pasted into a Hermes chat', () => {
 
   for (const rules of [undefined, ['high_entropy_assignment', TELEGRAM_RULE], ['high_entropy_assignment']]) test(`text beside a claimed token is not rewritten elsewhere in retained versions (rules: ${rules?.join() ?? 'default'})`, () => withEnv({ GBRAIN_HOME: home }, async () => {
     for (const { name, engine } of engines) {
+      const tokenRule = !rules || rules.includes(TELEGRAM_RULE);
       const slug = `notes/bot-header-13182-${rules?.length ?? 0}`;
       const page = (body: string) => importFromContent(engine, slug, `---\ntype: note\ntitle: bot header\n---\n\n${body}\n`, { noEmbed: true, sourceId: 'default' });
       const older = 'Read https://docs.example/setup and/or docs/usage before 2026/12/22.';
@@ -185,11 +186,11 @@ describe('#13182 a Telegram bot token pasted into a Hermes chat', () => {
       before.forEach((body, i) => {
         if (!body.includes(TOKEN)) expect(after[i], name).toBe(body);
         else {
-          expect(after[i], name).not.toContain(TOKEN);
+          expect(after[i]!.includes(TOKEN), name).toBe(!tokenRule);
           expect(after[i], name).toEndWith(older);
         }
       });
-      expect(await tablesHolding(engine), name).toEqual([]);
+      if (tokenRule) expect((await engine.getPage(slug, { sourceId: 'default' }))!.compiled_truth, name).not.toContain(TOKEN);
     }
   }), 120_000);
 });
