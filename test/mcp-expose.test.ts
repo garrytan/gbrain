@@ -1117,6 +1117,30 @@ describe('--status repair command', () => {
     expect(publishes(doc)).toEqual([]);
     expect(doc.message).toContain('says about --funnel does not match what is installed');
   });
+  test('a refused --no-tailscale re-run suggests only a command that keeps the published settings', async () => {
+    for (const [flags, suggested] of [
+      [[], ['gbrain mcp expose --yes']],
+      [['--surface', 'verbs', '--port', '4000', '--enable-dcr'], ['gbrain mcp expose --port 4000 --surface verbs --enable-dcr --yes']],
+      [['--funnel', '--surface', 'verbs'], []],
+    ]) {
+      for (const more of [[], ['--surface', 'full', '--enable-dcr']]) {
+        const f = fakeTailnet({ funnelCapable: true });
+        expect(await runMcpExpose([...flags, '--yes'], f.deps)).toBe(0);
+        f.stdout.length = 0;
+        expect(await runMcpExpose(['--no-tailscale', ...more, '--yes', '--json'], f.deps)).toBe(1);
+        const doc = jsonDoc(f);
+        expect(doc.reason).toBe('tailscale_receipt_present');
+        expect(doc.next_actions).toEqual(['gbrain mcp expose --remove --yes', ...suggested]);
+      }
+    }
+    const g = fakeTailnet();
+    expect(await runMcpExpose(['--surface', 'verbs', '--yes'], g.deps)).toBe(0);
+    const { surface: _dropped, ...older } = readExposeReceipt(receiptPath(g.serveDir))!;
+    writeExposeReceipt(receiptPath(g.serveDir), older as ExposeReceipt);
+    g.stdout.length = 0;
+    expect(await runMcpExpose(['--no-tailscale', '--yes', '--json'], g.deps)).toBe(1);
+    expect(jsonDoc(g).next_actions).toEqual(['gbrain mcp expose --remove --yes']);
+  });
   test('the human output prints the same command', async () => {
     const f = fakeTailnet();
     expect(await runMcpExpose(['--surface', 'verbs', '--yes'], f.deps)).toBe(0);

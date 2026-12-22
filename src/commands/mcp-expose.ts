@@ -685,7 +685,8 @@ async function runPublish(d: Resolved, s: Session, opts: ExposeOptions): Promise
     return s.finish('error', 1, { receipt: existing, reason: 'no_brain_config', message: 'No brain is configured on this host (gbrain init first), so a service would only crash-loop; pass --no-service to publish a server you run yourself.' });
   }
   if (tailscaleReceipt) {
-    s.nextActions.push('gbrain mcp expose --remove --yes', rerunCommand({ ...opts, noTailscale: false }));
+    const { command } = exposeRepair(tailscaleReceipt, { defaultPort: DEFAULT_EXPOSE_PORT, wrapperPath: wrapperPathFor(d.serveDir), liveFunnel: 'unknown' });
+    s.nextActions.push('gbrain mcp expose --remove --yes', ...(command ? [command] : []));
     return s.finish('error', 1, { receipt: existing, reason: 'tailscale_receipt_present', message: `This brain is already published on your tailnet at ${tailscaleReceipt.public_url}; run \`gbrain mcp expose --remove --yes\` first, or re-run without --no-tailscale.` });
   }
   // Probe the local port NOW so a foreign listener is refused before anything
