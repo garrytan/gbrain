@@ -355,8 +355,8 @@ export async function resolveAudienceIdentities(engine: AudienceEngine, caller: 
  */
 
 export async function remoteCallerAccess(engine: BrainEngine, auth: AuthInfo | undefined, privateSources: readonly string[] | undefined, transport?: string, audience?: readonly AudiencePrincipal[] | null, stdioMember?: string, readOnly = false, reportBinding = false): Promise<Partial<CallerAccess>> {
-  const stdio = !auth && transport === 'stdio' && !reportBinding ? { identity: await requireStdioMember(engine, stdioMember) ?? [] } : null;
-  const [relaxed, remotePolicy] = await Promise.all([remotePrivacyRelaxed(engine), requestRemotePolicy(engine)]);
+  const [stdio, relaxed, remotePolicy] = await Promise.all([!auth && transport === 'stdio' && !reportBinding ? requireStdioMember(engine, stdioMember).then(identity => ({ identity: identity ?? [] })) : null,
+    remotePrivacyRelaxed(engine), requestRemotePolicy(engine)]);
   const restricted = remotePolicy.restricted;
   if (audience?.length) return audienceCallerAccess(engine, auth, privateSources, transport, audience, await resolveAudienceIdentities(engine, { auth, transport }, audience), stdioMember, readOnly, relaxed, remotePolicy);
   const identity = restricted || remotePolicy.ownerMember ? stdio?.identity ?? await boundIdentity(engine, auth, transport, stdioMember) : [];
@@ -491,7 +491,7 @@ export async function credentialAccessView(engine: BrainEngine, auth: AuthInfo):
 
 /** The access view of a local stdio server: serve --stdio-member (`registered`) when it was started with one, else config mcp.stdio_member. */
 export async function stdioAccessView(engine: BrainEngine, registered?: string): Promise<CallerAccessView> {
-  const [configured, identity] = await Promise.all([stdioMemberId(engine), stdioMemberIdentity(engine, registered)]);
+  const [configured, identity] = await Promise.all([engine.getConfig(STDIO_MEMBER_KEY).then(value => value?.trim() || null, () => null), stdioMemberIdentity(engine, registered)]);
   if (registered !== undefined) {
     const ignored = configured && configured !== registered ? ` config mcp.stdio_member names "${configured}", which this server ignores: its own --stdio-member wins.` : '';
     if (identity.length) return accessView(identity, 'stdio_registration', null, ignored.trim() || undefined);

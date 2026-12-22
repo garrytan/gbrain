@@ -1100,7 +1100,7 @@ export async function dispatchToolCall(
     } catch (thrown) {
       if (stdioBindingUnread(thrown)) return errorResult(thrown, opts, { op: name });
       const e = identityLookupUnavailable(thrown) ?? thrown;
-      if (name === EPISODE_QUERY_OP_NAME && (!opts.allowedOps || opts.allowedOps.has(name)) && !(e instanceof OperationError && (e.code === 'requester_scope_required' || e.code === 'requester_scope_unknown'))) {
+      if (name === EPISODE_QUERY_OP_NAME && (!opts.allowedOps || opts.allowedOps.has(name)) && !(e instanceof OperationError && (e.code === 'requester_scope_required' || e.code === 'requester_scope_unknown' || e.code === 'access_member_disabled'))) {
         return errorResult(await episodeRefusal(engine, opts), opts, { op: name });
       }
       if (!(e instanceof OperationError) || !/^(on_behalf_of_|actor_|requester_scope_(required|unknown)$)/.test(String(e.code))) {

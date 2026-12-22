@@ -223,18 +223,21 @@ export async function authorizeWrite(engine: AuthorityEngine, a: WriteAuthority,
   }
   if (a.principal.kind === 'local_cli' || a.principal.kind === 'local_stdio') {
     // #5984: one local-writer read per transaction; a FOR SHARE read also answers a plain one.
-    const [row] = await localWriterRow(engine, a.principal.id, lock);
+    const writer = localWriterRow(engine, a.principal.id, lock);
     const lane = a.principal.kind === 'local_cli' ? 'cli' : 'stdio';
+    // GST-7150: a stdio server's write needs the member it names to be enabled when it is admitted and again when it is
+    // published (the locking checks), read alongside the writer row. A local agent job (restrictedNamespace, not
+    // delegated) is the owner's own run, never a stdio connection.
+    const member = lock && lane === 'stdio' && !(a.restrictedNamespace && !a.delegated)
+      ? transactionMemo(engine, `stdio-member:${a.stdioMember ?? ''}`, () => requireStdioMember(engine, a.stdioMember)) : null;
+    member?.catch(() => {});
+    const [row] = await writer;
     if (!row || row.revoked_at != null || row.lane !== lane || a.remote !== (lane === 'stdio')) deny('The local writer is revoked or its trust lane changed.');
     const g = row.grant_ceiling;
     assertSkillWriteScopes(g?.scopes ?? [], op, a.remote);
     if (!g || !strings(g.sourceIds) || !(g.sourceIds.includes('*') || g.sourceIds.includes(a.sourceId)) ||
       !hasScope(g.scopes, 'write') || !operationAllowed(g.operations, op) || !prefixAllowed(g.slugPrefixes, slug)) deny('The current local writer grant excludes this request.');
-    // GST-7150: a stdio server's write needs the member it names to be enabled now, at submission and at publication. A
-    // local agent job (restrictedNamespace, not delegated) is the owner's own run, never a stdio connection.
-    if (lane === 'stdio' && !(a.restrictedNamespace && !a.delegated)) {
-      await transactionMemo(engine, `stdio-member:${a.stdioMember ?? ''}`, () => requireStdioMember(engine, a.stdioMember));
-    }
+    await member;
     return;
   }
   deny('Application authority is unavailable through submitted write requests.');

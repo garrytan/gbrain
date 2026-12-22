@@ -280,7 +280,7 @@ export function servesPreflight(flags: ServesFlags, launcher: string, harness: s
     return historyRefusal(status, preview, flags, harness, roster, owner, previewError || undefined) ?? { roster, status, owner, ...(tie ? { tie } : {}) };
   }
   if (named && !status?.enabled_members.includes(named)) {
-    return opError('invalid_params', `--stdio-member ${named} is not an enabled member of this brain, so the ${harness} sessions would read as nobody; nothing was written.`,
+    return opError('invalid_params', `--stdio-member ${named} is not an enabled member of this brain, so every call from the ${harness} sessions would be refused; nothing was written.`,
       `Name one of: ${status?.enabled_members.join(', ') || '(none yet; label them with --serves several --members <ids>)'}.`,
       { fix: { argv: ['gbrain', 'access', 'serves', '--json'], consent: [], actor: 'agent', requires_exclusive: false, why: 'Read-only: lists the enabled members a --stdio-member may name.' } });
   }
@@ -321,7 +321,7 @@ export function bindStdio(harness: string, status: ServesStatus | null, entry: E
   if (m) {
     const action = m === entry.previous ? 'keep' as const : 'write' as const;
     const starts = action === 'keep' ? 'starts' : tense('now starts', 'start');
-    if (status && !status.enabled_members.includes(m)) return { member: null, action, detail: `this ${harness} entry ${starts} serve --stdio-member ${m}, and ${m} is not an enabled member of this brain, so its sessions read as nobody` };
+    if (status && !status.enabled_members.includes(m)) return { member: null, action, detail: `this ${harness} entry ${starts} serve --stdio-member ${m}, and ${m} is not an enabled member of this brain, so every call from its sessions is refused (access_member_disabled) until ${m} is enabled or the entry names another member` };
     return { member: m, action, detail: `this ${harness} entry ${starts} serve --stdio-member ${m}: only its sessions read as ${m}, including pages only ${m} may read; other harnesses on this host are unchanged` };
   }
   const removed = entry.previous ? `${tense('removed', 'remove')} --stdio-member ${entry.previous} from this ${harness} entry; ` : '';

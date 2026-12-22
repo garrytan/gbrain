@@ -60,6 +60,7 @@ for (const kind of testBackends()) {
       ['search', () => ({ query: 'harbor ledger', match: 'keyword' })],
       ['query', () => ({ query: 'harbor ledger' })],
       ['recall', () => ({ query: 'harbor ledger' })],
+      ['episode_query', () => ({ query: 'harbor' })],
       ['put_page', () => ({ slug: `notes/new-${randomUUID().slice(0, 8)}`, content: page('New') })],
       ['remember', () => ({ fact: 'The harbor ledger closes on Friday.', entity: 'people/bob-example', provenance: 'chat' })],
     ];
@@ -125,6 +126,7 @@ for (const kind of testBackends()) {
           for (const [value, reason] of [[GONE, 'removed'], ['ghost-example', 'missing'], ['Carol Example', 'malformed']] as const) {
             await engine.setConfig(STDIO_MEMBER_KEY, value);
             await refusedEverywhere({}, reason);
+            expect((await call('whoami', {})).json.access.note).toContain(`mcp.stdio_member names "${value}", which is not an enabled member`);
             expect((await call('get_page', { slug: OPEN })).json.message).toContain(`Config ${STDIO_MEMBER_KEY} ties this stdio server to member ${JSON.stringify(value)}`);
           }
           expect((await call('get_page', { slug: MINE, include_content: true }, { stdioMember: CAROL })).text).toContain(CANARY);
@@ -177,20 +179,20 @@ for (const kind of testBackends()) {
         const named = await stored({ stdioMember: CAROL });
         const unnamed = await stored({});
         const agentJob = await stored({ viaSubagent: true, subagentId: 7, allowedSlugPrefixes: ['notes/*'] } as Partial<OperationContext>);
-        for (const row of [named, unnamed, agentJob]) await authorizeStoredRequest(engine, row);
+        const publish = (row: Awaited<ReturnType<typeof stored>>) => engine.transaction(tx => authorizeStoredRequest(tx as never, row, true));
+        for (const row of [named, unnamed, agentJob]) await publish(row);
         await access(engine, 'member', 'disable', CAROL);
         try {
-          await expect(authorizeStoredRequest(engine, named)).rejects.toMatchObject({ code: 'access_member_disabled', reason: 'disabled' });
-          await engine.transaction(tx => expect(authorizeStoredRequest(tx as never, named, true)).rejects.toMatchObject({ code: 'access_member_disabled' }) as unknown as Promise<void>);
-          await authorizeStoredRequest(engine, unnamed);
+          await expect(publish(named)).rejects.toMatchObject({ code: 'access_member_disabled', reason: 'disabled' });
+          await publish(unnamed);
           await engine.setConfig(STDIO_MEMBER_KEY, CAROL);
-          await expect(authorizeStoredRequest(engine, unnamed)).rejects.toMatchObject({ code: 'access_member_disabled' });
-          await authorizeStoredRequest(engine, agentJob);
+          await expect(publish(unnamed)).rejects.toMatchObject({ code: 'access_member_disabled' });
+          await publish(agentJob);
         } finally {
           await engine.setConfig(STDIO_MEMBER_KEY, '');
           await access(engine, 'member', 'enable', CAROL);
         }
-        await authorizeStoredRequest(engine, named);
+        await publish(named);
       }, 60_000);
 
       test('a binding that cannot be read is never treated as unset', async () => {
