@@ -1,6 +1,6 @@
 /**
- * #13161: a conversation fact without a slot may end an older slot value only when it states a change of that same
- * attribute. An everyday sentence that merely shares its verb ("left Monday for Porto", "named Employee of the Year",
+ * #13161: a conversation fact without a slot can end an older slot value when it states a change of that same attribute.
+ * An everyday sentence that merely shares its verb ("left Monday for Porto", "named Employee of the Year",
  * "moved to Google Workspace") must leave the saved value in recall, the entity card and search's saved facts, because
  * no other fact says that value. The slot tagger is right to give such a sentence no slot, so it always reaches this rule.
  * PGLite (no git), and Postgres through test/e2e/facts-unslotted-transition-precision-13161-postgres.test.ts.
@@ -239,6 +239,41 @@ const CHANGES: Array<[Saved, string[]]> = [
     'Alice Example is now working at Globex.',
     'Alice Example switched jobs to Globex.',
     'Bob Example said Alice Example joined Globex.',
+    'Alice Example joined Globex a month ago as a software engineer.',
+    'Alice Example joined Globex a month ago as CTO.',
+    'Alice Example joined Globex on a full-time basis as CTO.',
+    'Alice Example now works at eBay as an engineer.',
+    'Alice Example joined Globex to serve as CEO.',
+    'Alice Example joined Globex to take over as CEO.',
+    'Alice Example now works for another company.',
+    'Alice Example joined Globex 2 months ago.',
+    'Alice Example joined Globex 2 years ago as VP.',
+    'Alice Example joined Globex a month ago.',
+    'Alice Example joined Globex a year ago as CTO.',
+    'Alice Example joined Globex 1 year ago.',
+    'Alice Example joined Globex six months ago.',
+    'Alice Example now works at Globex building AI tools.',
+    'Alice Example is now working at Stripe building payments infrastructure.',
+    'Alice Example started a new job with Globex building search.',
+    'Alice Example joined Johnson and Johnson.',
+    'Alice Example joined Bain and Company.',
+    'Alice Example joined Globex and the company went public.',
+    'Alice Example joined Globex while on leave.',
+    'Alice Example joined Globex to help scale the business.',
+    "Alice Example joined McDonald's Corp.",
+    "Alice Example joined Children's Hospital.",
+    "Alice Example joined Moody's Analytics.",
+    'Alice Example joined Globex and the team loves her.',
+    'Alice Example joined Globex and her role is CTO.',
+    'Alice Example joined Google Cloud.',
+    'Alice Example joined Netflix.',
+    'Alice Example joined Dropbox.',
+    'Alice Example joined Figma.',
+    'Confirmed that she joined Globex.',
+    'Alice Example told Bob and joined Globex.',
+    'Alice Example joined Globex to run an engineering team.',
+    'Alice Example joined Globex after a long interview process.',
+    'Alice Example now works at Weekend Health.',
   ]],
   [ROLE, [
     'Alice Example was promoted to CRO.',
@@ -258,6 +293,22 @@ const CHANGES: Array<[Saved, string[]]> = [
     'Alice Example now works as a part-time nurse.',
     'Alice Example now works as a part time nurse.',
     'Alice Example now works as a long-haul trucker.',
+    'Alice Example took on a new leadership role at Globex.',
+    'Alice Example was named Product Owner.',
+    'Alice Example took on a new role as a sales representative.',
+    'Alice Example took on a new role with Globex.',
+    'Alice Example was promoted to CTO at a trade association.',
+    'Alice Example stepped into a leadership role.',
+    'Alice Example stepped into a new leadership role.',
+    'Alice Example took on a management role.',
+    'Alice Example took on a new role in Engineering.',
+    'Alice Example stepped into a new role in engineering.',
+    'Alice Example stepped into a new role on the platform team.',
+    'HR confirmed that she was promoted to VP.',
+    'Alice Example was named CEO of a prize platform.',
+    'Alice Example became manager of the gym.',
+    'Alice Example now works as a band teacher.',
+    'Alice Example was promoted to CEO for the event division.',
   ]],
   [LIVES, [
     'Alice Example moved to Lisbon.',
@@ -285,6 +336,16 @@ const CHANGES: Array<[Saved, string[]]> = [
     'She sold the house and then moved to Lisbon.',
     'Alice Example sold the house and moved to Lisbon.',
     "Alice Example's school moved to London and Alice Example moved to Lisbon.",
+    'Alice Example moved to Lisbon for the long term.',
+    'Alice Example moved to Lisbon for personal reasons.',
+    'Alice Example moved to Lisbon for her career.',
+    'Alice Example moved to Austin for tax reasons.',
+    'Bob Example said that Alice Example said that she moved to Lisbon.',
+    'Remember that she moved to Lisbon.',
+    'Please note that she moved to Lisbon.',
+    'Before that she moved to Lisbon.',
+    'Alice Example moved to Lisbon as planned.',
+    "Alice Example moved to Lisbon for next week's start.",
   ]],
   [BASED, [
     'The team at Acme Example moved its headquarters to Lisbon.',
@@ -296,6 +357,10 @@ const CHANGES: Array<[Saved, string[]]> = [
     'Acme Example is now based in Lisbon.',
     'Acme Example is now headquartered in Lisbon.',
     "Acme Example's headquarters moved to Lisbon.",
+    "Acme Example's office moved to Lisbon.",
+    "Acme Example's main office moved to Lisbon.",
+    "Acme Example's offices moved to Lisbon.",
+    'The office moved to Lisbon.',
   ]],
   [PLAN, [
     'Acme Example downgraded to Pro.',
@@ -311,6 +376,19 @@ const CHANGES: Array<[Saved, string[]]> = [
     'Acme Example switched to a custom plan.',
     'The team at Acme Example upgraded to Pro.',
     "Acme Example's team switched to the Pro plan.",
+    'Acme Example downgraded to Pro to reduce costs.',
+    'Acme Example downgraded to Pro a month ago.',
+    'Acme Example upgraded to Pro a month ago.',
+    'Acme Example upgraded to Pro for SSO.',
+    'Acme Example upgraded to Pro for unlimited seats.',
+    'Acme Example downgraded to Basic to lower costs.',
+    'Acme Example switched to a new plan.',
+    'Acme Example upgraded to Business for our sales team.',
+    'Acme Example downgraded to Free to reduce costs.',
+    'Acme Example upgraded to Pro on Stripe.',
+    'Acme Example switched to a yearly plan.',
+    'Acme Example switched to the Teams plan.',
+    'Acme Example upgraded to Pro seats.',
   ]],
   [STATUS, [
     'Acme Example moved to Series B.',
@@ -318,12 +396,30 @@ const CHANGES: Array<[Saved, string[]]> = [
     'Acme Example moved to Beta in March.',
     'Acme Example transitioned to Paused status.',
     'Acme Example moved to paused, which surprised everyone.',
+    'Acme Example entered Series A financing.',
+    'Acme Example entered Series B financing.',
+    'Acme Example moved to Series B a month ago.',
+    'Acme Example entered Series B led by Sequoia.',
+    'Acme Example transitioned to GA for all customers.',
+    'Acme Example moved to Series B led by Sequoia.',
+    'Acme Example moved to GA for all customers.',
+    'Acme Example changed status to paused pending review.',
+    'Acme Example changed status to active for Q2.',
+    'Acme Example entered beta testing.',
+    'Acme Example moved to active use.',
   ]],
   [BOSS, [
     'Alice Example now reports to Carol Example.',
     'Alice Example now reports to the CFO.',
     'Her new manager is Carol Example.',
     'Alice Example said her new manager is Carol Example.',
+    "Alice Example's new manager is the head of engineering.",
+    'Alice Example now reports to her new boss Carol.',
+    'Alice Example now reports to her new boss, Carol Example.',
+    'Her new manager is the director of sales.',
+    'Her new manager is our VP of product.',
+    'Alice Example now reports to the board.',
+    'Alice Example now reports to someone new.',
   ]],
   [TEAM, [
     'Alice Example joined the Platform team.',
@@ -332,12 +428,26 @@ const CHANGES: Array<[Saved, string[]]> = [
     'Alice Example switched to the Platform team in March.',
     'Alice Example joined the Data Platform team as a lead.',
     'Alice Example transferred to the Security team at Acme Example.',
+    'Alice Example transferred to the Platform team in London.',
+    'Alice Example transferred to the Finance department in London.',
+    'Alice Example switched to the Platform team a week ago.',
+    'Alice Example moved to the Platform team in Berlin.',
+    'Alice Example moved to the Platform team reporting to Bob.',
+    'Alice Example transferred to the Engineering department at the New York office.',
+    'Alice Example joined the Platform team a month ago.',
+    'Alice Example was reassigned to the Security team in Berlin.',
+    'Alice Example transferred to the Core team reporting to Carol.',
+    'Alice Example joined the Platform team part-time.',
+    'Alice Example joined the Conference team.',
   ]],
   [VENDOR, [
     'Acme Example switched its main provider to Adyen.',
     'Acme Example now contracts with Adyen.',
     'Acme Example now uses Adyen as its main vendor.',
     'Acme Example moved its contract to Adyen.',
+    'Acme Example now uses Adyen as its new primary vendor.',
+    'Acme Example now uses Adyen instead of its previous vendor.',
+    'Acme Example moved its contracts to a new supplier.',
   ]],
   [CLOUD, ['Acme Example now uses AWS for cloud hosting.']],
   [LEAD, [
@@ -350,6 +460,71 @@ const CHANGES: Array<[Saved, string[]]> = [
     'Carol Example from Acme Example took over as operations lead.',
     'Carol Example at Acme Example now leads operations.',
     "Acme Example's VP took over as operations lead.",
+  ]],
+];
+
+/** Known limits: a real change in words that an unrelated sentence shares ("Acme moved to Rippling", "joined Carol in Lisbon"), so both facts stay. */
+const CHANGES_KEPT: Array<[Saved, string[]]> = [
+  [BASED, [
+    'Acme Example moved to Lisbon.',
+  ]],
+  [VENDOR, [
+    'Acme Example now uses Adyen.',
+  ]],
+  [WORKS, [
+    'Alice Example joined Globex in Berlin.',
+    'Alice Example joined Dr. Pepper.',
+    'Alice Example joined Monday.com.',
+    'Initech shut down, and she joined Globex.',
+  ]],
+  [LEAD, [
+    'Acme Example took over as project lead.',
+  ]],
+  [OPS_LEAD, [
+    'Acme Example announced Bob Example now leads operations.',
+  ]],
+];
+
+/** Known limits, the same before #13161: unrelated, but nothing on the exception lists says so, so the saved value ends. */
+const UNRELATED_ENDED: Array<[Saved, string[]]> = [
+  [WORKS, [
+    'Alice Example joined Carol at the airport.',
+    'Alice Example joined Carol for karaoke.',
+    'Alice Example joined Carol to talk pricing.',
+    'Alice Example joined Carol in the garden.',
+    'Alice Example joined Costco to save on groceries.',
+    'Alice Example joined Peloton.',
+    'Alice Example now works at a co-working space.',
+    'Alice Example now works for exposure.',
+    'Alice Example joined Carol with her kids.',
+    "Alice Example joined Carol's birthday.",
+    'Alice Example joined Carol on the train.',
+  ]],
+  [ROLE, [
+    'Alice Example was named Godmother to her niece.',
+    'Alice Example took on the role of peacemaker.',
+    'Alice Example now works as a team with Bob.',
+    'Alice Example was named Time 100 honoree.',
+    'Alice Example took on a role in the community garden.',
+    'Alice Example was named Volunteer Captain.',
+  ]],
+  [LIVES, [
+    'Alice Example moved to Todoist.',
+    "Alice Example moved to Carol's place for a bit.",
+    'Alice Example moved to Page Two.',
+    'Alice Example moved to Spanish lessons.',
+  ]],
+  [PLAN, [
+    'Acme Example switched to the summer plan for deliveries.',
+    'Acme Example switched to a remote-first plan.',
+    'Acme Example switched to a four-day plan.',
+  ]],
+  [STATUS, [
+    'Acme Example entered beta with its new app.',
+  ]],
+  [TEAM, [
+    'Alice Example joined the Platform team at the pub.',
+    'Alice Example joined the Platform team for karaoke.',
   ]],
 ];
 
@@ -367,10 +542,31 @@ describe('#13161 deriveSlotEnds: a later sentence without a slot', () => {
   for (const [saved, sentences] of CHANGES) for (const later of sentences) {
     test('that states the change ends ' + saved.dimension + ': ' + later, () => { expect(endOf(saved, later)).toBe('2026-03-10'); });
   }
+  for (const [saved, sentences] of CHANGES_KEPT) for (const later of sentences) {
+    test('known limit, keeps ' + saved.dimension + ' beside the change: ' + later, () => { expect(endOf(saved, later)).toBeUndefined(); });
+  }
+  for (const [saved, sentences] of UNRELATED_ENDED) for (const later of sentences) {
+    test('known limit, still ends ' + saved.dimension + ': ' + later, () => { expect(endOf(saved, later)).toBe('2026-03-10'); });
+  }
+
+  test('with a return to the same employer, a kept sentence leaves both facts to the next employer on record', () => {
+    const works = (id: number, on: string, page: string, value: string, fact: string) => ({
+      id, source_id: 'default', entity_slug: PERSON, dimension: 'employer', value, value_hash: valueHash(value), valid_from: on,
+      source_markdown_slug: 'conversations/' + page, fact, attributed_to: 'user', kind: 'fact',
+    });
+    const ends = (between: string) => [...deriveSlotEnds([
+      works(1, '2026-01-10', 'work', 'Acme Example', 'Alice Example works at Acme Example.'),
+      works(3, '2026-03-10', 'other', 'Acme Example', 'Alice Example rejoined Acme Example.'),
+      works(4, '2026-04-10', 'work', 'Initech', 'Alice Example works at Initech.'),
+    ], [{ id: 2, source_id: 'default', entity_slug: PERSON, valid_from: '2026-02-10', source_markdown_slug: 'conversations/trip', fact: between, attributed_to: 'user', kind: 'event' }])]
+      .map(([id, end]) => id + ' ' + end.toISOString().slice(0, 10));
+    expect(ends('Alice Example left Monday for Porto.')).toEqual(['1 2026-04-10', '3 2026-04-10']);
+    expect(ends('Alice Example joined Globex to take over as CEO.')).toEqual(['1 2026-02-10']);
+  });
 });
 
 /**
- * The new checks may only keep a value: they never end one that the rule before #13161 kept. A fixed generator builds
+ * No sentence ends a value on its own that the rule before #13161 kept. A fixed generator builds
  * GENERATED_CASES sentences, and ENDED_BEFORE lists the ones that rule ended (recorded from slots.ts at 84db8309).
  */
 const GENERATED_CASES = 3_000;
