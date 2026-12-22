@@ -39,6 +39,7 @@ import { listOrphanCandidates, listPendingMembers, planManagedGeneration, reques
 import { admitInPlaceGeneration } from './managed-retire.ts';
 import { SYNTHESIS_CLEANUP_RETIRED_BY } from './adapters/synthesis.ts';
 import { deleteOrphanedFenceHoldRow, listOrphanedFenceHoldRows, lockGenerationKey } from '../engine-sql/fence-holds.ts';
+import { deleteOrphanedOriginHoldRow, listHeldGenerationsForInspect, listOrphanedOriginHoldRows, ORPHANED_ORIGIN_KINDS, readHeldProposalsByIds, type HeldGenerationInspectRow } from '../engine-sql/generation-holds.ts';
 import { fenceSlugOf } from './fence.ts';
 import { applyFenceRestore, planFenceRestore } from './fence-restore.ts';
 import { activateGeneration, assertItemsLive, generationKeyLock, itemSetHash, lockGeneration, publishGeneration, readLiveGeneration, type LedgerItem } from './publish.ts';
@@ -57,10 +58,17 @@ export function generationsSelectionArgv(selection: GenerationsSelection): strin
 }
 
 /** The read-only preview a notice prints for a kind (and optionally one key): the restore window, or the held set. */
-export function generationsPreviewArgv(target: { kind: string; ownerKey?: string; sourceId?: string }, mode: GenerationMode = 'restore'): string[] {
-  const useHeld = mode === 'release-held' || (mode === 'cleanup' && Boolean(generationAdapter(target.kind)?.fence));
+/** Kinds whose page-origin holds can be cleaned up via `--mode cleanup --held` after the origin page is physically purged. */
+export const isOrphanedOriginCleanupKind = (kind: string): boolean => (ORPHANED_ORIGIN_KINDS as readonly string[]).includes(kind);
+
+export function generationsPreviewArgv(
+  target: { kind: string; ownerKey?: string; sourceId?: string },
+  mode: GenerationMode = 'restore',
+  opts?: { held?: boolean },
+): string[] {
+  const useHeld = mode === 'release-held' || (mode === 'cleanup' && (opts?.held === true || Boolean(generationAdapter(target.kind)?.fence)));
   return ['gbrain', 'repair', 'generations', '--kind', target.kind, '--mode', mode, ...(target.sourceId ? ['--source', target.sourceId] : []),
-    ...(target.ownerKey ? ['--key', target.ownerKey] : useHeld ? ['--held'] : ['--since', `${restoreDaysHint()}d`]), '--json'];
+    ...(target.ownerKey ? ['--key', target.ownerKey, ...(mode === 'cleanup' && opts?.held === true ? ['--held'] : [])] : useHeld ? ['--held'] : ['--since', `${restoreDaysHint()}d`]), '--json'];
 }
 
 const usage = (message: string, suggestion: string, selection: Partial<GenerationsSelection>) => opError('invalid_params', message, suggestion,
@@ -80,8 +88,9 @@ export function generationsSelectionRefusal(selection: Partial<GenerationsSelect
   if (!selection.run && !selection.since && !selection.key && selection.generation === undefined && !selection.held) {
     return usage('gbrain repair generations needs a selector: --run, --since, --key, --generation or --held.', `Bound the set, e.g. ${example(selection.mode === 'release-held' ? 'release-held' : 'restore')}.`, selection);
   }
-  const fenceCleanup = selection.mode === 'cleanup' && Boolean(generationAdapter(selection.kind)?.fence);
-  if (selection.held && selection.mode !== 'release-held' && !fenceCleanup) return usage('--held selects held results, which only --mode release-held (or --mode cleanup for fence kinds) uses.', `Run ${example('release-held')}.`, selection);
+  const adapter = generationAdapter(selection.kind)!;
+  const heldCleanup = selection.mode === 'cleanup' && (Boolean(adapter.fence) || isOrphanedOriginCleanupKind(adapter.kind));
+  if (selection.held && selection.mode !== 'release-held' && !heldCleanup) return usage('--held selects held results, which only --mode release-held (or --mode cleanup for fence and page-origin kinds) uses.', `Run ${example('release-held')}.`, selection);
   return null;
 }
 
@@ -95,8 +104,8 @@ interface ReleaseEntry {
 }
 interface CleanupEntry {
   mode: 'cleanup'; id: number; source_id: string; owner_key: string; slug: string; activation_id: string;
-  state: 'pending_overwrite' | 'retire_pending' | 'orphan_candidate' | 'unmatched_predecessor' | 'orphaned_fence_hold'; refused: string[];
-  /** unmatched_predecessor / orphaned_fence_hold: generation row id and preview-bound identity/hold metadata. */
+  state: 'pending_overwrite' | 'retire_pending' | 'orphan_candidate' | 'unmatched_predecessor' | 'orphaned_fence_hold' | 'orphaned_origin_hold'; refused: string[];
+  /** unmatched_predecessor / orphaned_fence_hold / orphaned_origin_hold: generation row id and preview-bound identity/hold metadata. */
   generation_id?: number; identity?: string; why?: string; missing?: { claims: number; quotes: number; citations: number } | null;
   hold_id?: string; reason?: HeldReason;
 }
@@ -170,6 +179,24 @@ async function unmatchedPredecessors(db: BrainEngine, adapter: GenerationAdapter
 async function selectEntries(db: BrainEngine, adapter: GenerationAdapter<unknown>, sources: string[], selection: GenerationsSelection, id?: number): Promise<Entry[]> {
   const params: unknown[] = [sources, adapter.kind];
   if (selection.mode === 'cleanup') {
+    if (selection.held && isOrphanedOriginCleanupKind(adapter.kind)) {
+      const orphanedOrigins = await listOrphanedOriginHoldRows(db.executeRaw.bind(db), sources, [adapter.kind], {
+        ownerKey: selection.key, runId: selection.run, since: selection.since, id: selection.generation,
+      });
+      return orphanedOrigins.map((row, index) => ({
+        mode: 'cleanup' as const,
+        id: index + 1,
+        source_id: row.source_id,
+        owner_key: row.owner_key,
+        slug: row.origin_slug,
+        activation_id: `hold:${row.hold_id}`,
+        state: 'orphaned_origin_hold' as const,
+        generation_id: row.id,
+        hold_id: row.hold_id,
+        reason: row.held_reason as HeldReason,
+        refused: [],
+      }));
+    }
     const since = selection.since ? Date.parse(selection.since) : null;
     const keyed = (row: { owner_key: string }) => !selection.key || row.owner_key === selection.key;
     const pending = (await listPendingMembers(db, sources, adapter.kind)).filter(keyed)
@@ -214,20 +241,28 @@ async function selectEntries(db: BrainEngine, adapter: GenerationAdapter<unknown
     }
     return entries;
   }
-  const where = id === undefined ? selectorSql(selection, params, 'g') : (params.push(id), ` AND g.id = $${params.length}`);
   const config = await readGenerationsConfig(db);
   const managed = await managedPersistenceEnabled(db);
-  const rows = await db.executeRaw<{ id: number; source_id: string; owner_key: string; held_reason: HeldReason; hold_id: string; input_pin: string | null;
-    attempts: number; proposal_bytes: number | null; items: number | null }>(
-    `SELECT g.id, g.source_id, g.owner_key, g.held_reason, g.hold_id, g.input_pin, g.attempts, g.proposal_bytes, jsonb_array_length(g.proposal) AS items
-       FROM derived_generations g WHERE g.source_id = ANY($1::text[]) AND g.kind = $2 AND g.state = 'held'${where} ORDER BY g.id`, params);
+  const filter = id === undefined
+    ? { runId: selection.run, since: selection.since, ownerKey: selection.key, id: selection.generation }
+    : { id };
+  const rows = await listHeldGenerationsForInspect(db.executeRaw.bind(db), sources, { kind: adapter.kind, filter });
+  const refusals = await evaluateHeldRefusals(db, rows, { managed, maxItems: config.maxItems });
   return rows.map(row => {
-    const refused = !RELEASABLE_HELD_REASONS.has(row.held_reason) ? [`${row.owner_key}: ${row.held_reason} is not releasable`]
-      : row.items === null ? [`${row.owner_key}: no retained proposal`]
-      : managed && !managedReleasable(adapter.kind, row.owner_key) ? [`${row.owner_key}: ${MANAGED_RELEASE_ATOM_ONLY}`]
-      : row.held_reason === 'oversize' && Number(row.items) > config.maxItems ? [`${row.owner_key}: oversize until generations.max_items is raised`] : [];
-    return { mode: 'release-held' as const, id: Number(row.id), source_id: row.source_id, owner_key: row.owner_key, reason: row.held_reason, hold_id: row.hold_id,
-      input_pin: row.input_pin, attempts: Number(row.attempts), proposal_bytes: row.proposal_bytes === null ? null : Number(row.proposal_bytes), items: Number(row.items ?? 0), refused };
+    const reason = refusals.get(row.id);
+    return {
+      mode: 'release-held' as const,
+      id: row.id,
+      source_id: row.source_id,
+      owner_key: row.owner_key,
+      reason: row.held_reason as HeldReason,
+      hold_id: row.hold_id,
+      input_pin: row.input_pin,
+      attempts: row.attempts,
+      proposal_bytes: row.proposal_bytes,
+      items: row.items ?? 0,
+      refused: reason ? [reason] : [],
+    };
   });
 }
 
@@ -235,6 +270,9 @@ function describeEntry(entry: Entry): string {
   const refused = entry.refused.length ? `; refused: ${entry.refused.join(', ')}` : '';
   if (entry.mode === 'cleanup' && entry.state === 'orphaned_fence_hold') {
     return `orphaned fence hold for purged page ${entry.slug} (generation ${entry.generation_id}, reason ${entry.reason ?? 'unknown'}, no page row and no active rows remain)`;
+  }
+  if (entry.mode === 'cleanup' && entry.state === 'orphaned_origin_hold') {
+    return `orphaned origin hold for purged page ${entry.slug} (generation ${entry.generation_id}, reason ${entry.reason ?? 'unknown'}, origin page no longer exists)`;
   }
   if (entry.mode === 'cleanup' && entry.state === 'unmatched_predecessor') {
     const missing = entry.missing ? `; holds alone ${entry.missing.claims} claim(s), ${entry.missing.quotes} quote(s), ${entry.missing.citations} citation(s)` : '';
@@ -282,7 +320,8 @@ export const generationsRepair: RepairHandler = {
         listing: entries.map(entry => ({ item: `${entry.source_id}:${entry.mode === 'cleanup' ? entry.slug : entry.owner_key}`,
           class: entry.mode === 'cleanup' ? entry.state : entry.refused.length ? 'refused' : entry.mode, detail: describeEntry(entry) })) };
     }
-    if (selection.mode === 'cleanup' && !adapter.publishesInPlace && !adapter.fence) {
+    const originHoldCleanup = selection.held === true && isOrphanedOriginCleanupKind(adapter.kind);
+    if (selection.mode === 'cleanup' && !adapter.publishesInPlace && !adapter.fence && !originHoldCleanup) {
       throw new OperationError('invalid_params', `gbrain repair generations --mode cleanup only lists pending members and orphan candidates for --kind ${selection.kind}; there is nothing to apply.`,
         `Pending members resume on the next extraction run of their source. An orphan candidate is never retired automatically: show the user ${command} and delete one only if they decide to.`,
         'docs/guides/repair.md#generations');
@@ -317,16 +356,49 @@ export const generationsRepair: RepairHandler = {
 async function applyEntry(ctx: OperationContext, adapter: GenerationAdapter<unknown>, approved: Entry, selection: GenerationsSelection): Promise<RepairItemOutcome> {
   const changed = (reason: string): RepairItemOutcome => ({ applied: false, outcome: 'changed_since_preview', reason });
   if (approved.mode === 'cleanup' && approved.state === 'orphaned_fence_hold') return dropOrphanedFenceHold(ctx.engine, adapter, approved);
+  if (approved.mode === 'cleanup' && approved.state === 'orphaned_origin_hold') return dropOrphanedOriginHold(ctx.engine, adapter, approved);
   if (approved.mode === 'cleanup' && approved.state === 'unmatched_predecessor') return retireUnmatched(ctx.engine, adapter, approved);
   if (approved.mode === 'cleanup') return { applied: false, outcome: 'listed', reason: `${approved.slug}: ${approved.state.replace('_', ' ')} entries are listed, never applied` };
   if (approved.refused.length) return { applied: false, outcome: 'refused', reason: approved.refused.join(', ') };
   const key = keyOf(adapter.kind, approved.source_id, approved.owner_key);
   if (approved.mode === 'release-held') {
-    const [row] = await ctx.engine.executeRaw<{ proposal: ProposedItem[] | null; hold_id: string }>(
-      `SELECT proposal, hold_id FROM derived_generations WHERE id=$1 AND state='held'`, [approved.id]);
+    const [row] = await ctx.engine.executeRaw<{ proposal: ProposedItem[] | null; hold_id: string; held_context: { partial?: boolean } | null }>(
+      `SELECT proposal, hold_id, held_context FROM derived_generations WHERE id=$1 AND state='held'`, [approved.id]);
     if (!row || row.hold_id !== approved.hold_id || !row.proposal) return changed('the held result changed or was released since the preview');
-    if (await managedPersistenceEnabled(ctx.engine)) return releaseManaged(ctx.engine, adapter, key, approved, row.proposal);
-    const outcome = await publishGeneration(ctx.engine, adapter, { key, items: row.proposal, runId: `release:${approved.hold_id}`, release: { holdId: approved.hold_id, reason: approved.reason } });
+    const partial = row.held_context?.partial === true;
+    const managed = await managedPersistenceEnabled(ctx.engine);
+    if (adapter.kind === 'chronicle_event') {
+      const { releaseChronicleHold } = await import('../chronicle/publish.ts');
+      return releaseChronicleHold(ctx.engine, {
+        sourceId: approved.source_id,
+        ownerKey: approved.owner_key,
+        holdId: approved.hold_id,
+        reason: approved.reason,
+        proposal: row.proposal,
+        managed,
+        inputPin: approved.input_pin,
+        partial,
+      });
+    }
+    if (managed) return releaseManaged(ctx.engine, adapter, key, approved, row.proposal, partial);
+    const [inspected] = await listHeldGenerationsForInspect(ctx.engine.executeRaw.bind(ctx.engine), [approved.source_id], { kind: adapter.kind, filter: { id: approved.id } });
+    if (!inspected || inspected.hold_id !== approved.hold_id) return changed('the held result changed or was released since the preview');
+    if (inspected.origin_slug !== null && inspected.origin_live !== true) return changed(`origin page ${inspected.origin_slug} is no longer live`);
+    let outcome: Awaited<ReturnType<typeof publishGeneration>>;
+    try {
+      outcome = await publishGeneration(ctx.engine, adapter, {
+        key,
+        items: row.proposal,
+        ...(partial ? { partial: true } : {}),
+        runId: `release:${approved.hold_id}`,
+        release: { holdId: approved.hold_id, reason: approved.reason },
+      });
+    } catch (error) {
+      if (error instanceof OperationError && error.code === 'generation_fenced') {
+        return changed(`${approved.owner_key}: ${error.message}`);
+      }
+      throw error;
+    }
     if (outcome.state === 'held') return { applied: false, outcome: 'refused', reason: `${approved.owner_key}: still held (${outcome.reason})` };
     return { applied: true, outcome: 'released', detail: { generation: outcome.generation, ...(outcome.state === 'published' ? { retired: outcome.retired.length } : {}) } };
   }
@@ -376,6 +448,29 @@ async function dropOrphanedFenceHold(engine: BrainEngine, adapter: GenerationAda
   });
   if (!dropped) {
     return { applied: false, outcome: 'changed_since_preview', reason: `${approved.slug}: the page, its active rows, or the held generation changed since the preview` };
+  }
+  return { applied: true, outcome: 'dropped', detail: { generation_id: approved.generation_id, hold_id: approved.hold_id, reason: approved.reason } };
+}
+
+/** #13086: drops one verified orphaned page-origin hold under its generation key lock; refuses if the origin page reappeared or the hold changed since preview. */
+async function dropOrphanedOriginHold(engine: BrainEngine, adapter: GenerationAdapter<unknown>, approved: CleanupEntry): Promise<RepairItemOutcome> {
+  const key = keyOf(adapter.kind, approved.source_id, approved.owner_key);
+  if (approved.generation_id === undefined || !approved.hold_id) {
+    return { applied: false, outcome: 'changed_since_preview', reason: `${approved.slug}: orphaned hold metadata missing from preview` };
+  }
+  const dropped = await engine.transaction(async tx => {
+    const raw = tx.executeRaw.bind(tx);
+    await lockGenerationKey(raw, generationKeyLock(key));
+    return deleteOrphanedOriginHoldRow(raw, {
+      id: approved.generation_id!,
+      sourceId: approved.source_id,
+      kind: adapter.kind,
+      ownerKey: approved.owner_key,
+      holdId: approved.hold_id!,
+    });
+  });
+  if (!dropped) {
+    return { applied: false, outcome: 'changed_since_preview', reason: `${approved.slug}: the origin page or held generation changed since the preview` };
   }
   return { applied: true, outcome: 'dropped', detail: { generation_id: approved.generation_id, hold_id: approved.hold_id, reason: approved.reason } };
 }
@@ -473,18 +568,72 @@ export async function prepareGenerationRestore(engine: BrainEngine, row: WriteRe
     apply: async tx => ({ restore: await restoreGeneration(tx, adapter, key, approved) }) };
 }
 
-/** #9842: the managed release rule, shared by the release-held preview and its apply so the preview never lists a key the apply refuses. */
-const MANAGED_RELEASE_ATOM_ONLY = 'a managed release publishes atom page keys only';
-const managedReleasable = (kind: string, ownerKey: string): boolean => kind === 'atom' && ownerKey.startsWith('source_slug:');
+/** #9842/#13086: the managed release rule, shared by doctor, release-held preview, and apply so they never disagree. */
+export const MANAGED_RELEASE_SUPPORTED_ONLY = 'a managed release publishes atom page keys and chronicle_event depth keys only';
+export const managedReleasable = (kind: string, ownerKey: string): boolean =>
+  (kind === 'atom' && ownerKey.startsWith('source_slug:') && ownerKey.length > 'source_slug:'.length)
+  || (kind === 'chronicle_event' && ownerKey.startsWith('depth:') && ownerKey.length > 'depth:'.length);
+
+/** Kinds whose adapters cannot publish from `derived_generations.proposal` without live producer context. */
+const NON_SELF_CONTAINED_RELEASE_KINDS = new Set<string>([
+  'fact_fence', 'take_fence', 'dream_summary', 'think_synthesis', 'drift_report', 'synthesis', 'consolidation',
+]);
+
+/** Synchronous release-held refusal check shared by doctor `generation_held` and `repair generations --mode release-held`. */
+export function syncReleaseHeldRefusal(
+  row: Pick<HeldGenerationInspectRow, 'kind' | 'owner_key' | 'held_reason' | 'items' | 'origin_slug' | 'origin_live'>,
+  opts: { managed: boolean; maxItems: number },
+): string | null {
+  const reason = row.held_reason as HeldReason;
+  if (!RELEASABLE_HELD_REASONS.has(reason)) return `${row.owner_key}: ${reason} is not releasable`;
+  if (row.items === null) return `${row.owner_key}: no retained proposal`;
+  if (opts.managed && !managedReleasable(row.kind, row.owner_key)) return `${row.owner_key}: ${MANAGED_RELEASE_SUPPORTED_ONLY}`;
+  if (!opts.managed && NON_SELF_CONTAINED_RELEASE_KINDS.has(row.kind)) return `${row.owner_key}: release-held is not supported for ${row.kind} holds without a fresh producer run`;
+  if (row.origin_slug === null && (row.owner_key === 'source_slug:' || row.owner_key === 'depth:' || row.owner_key.startsWith('page:'))) return `${row.owner_key}: malformed origin key`;
+  if (row.origin_slug !== null && row.origin_live !== true) return `${row.owner_key}: origin page ${row.origin_slug} is gone; the held result cannot publish`;
+  if (reason === 'oversize' && row.items > opts.maxItems) return `${row.owner_key}: oversize until generations.max_items is raised`;
+  return null;
+}
 
 /**
- * GBRA-161 PR 1b: a managed source publishes a released held result through its writer (generations/managed.ts): the
- * retained proposal is admitted as one activation batch against the origin's current input. Atom page keys only; a
- * transcript key's held result clears when its next extraction lands on a different result.
+ * Full release-held refusal evaluation (including chronicle_event revision-pin freshness and privacy non-widening)
+ * shared by doctor `generation_held` and `gbrain repair generations --mode release-held`.
  */
-async function releaseManaged(engine: BrainEngine, adapter: GenerationAdapter<unknown>, key: GenerationKey, approved: ReleaseEntry, proposal: ProposedItem[]): Promise<RepairItemOutcome> {
+export async function evaluateHeldRefusals(
+  db: BrainEngine,
+  rows: readonly HeldGenerationInspectRow[],
+  opts: { managed: boolean; maxItems: number },
+): Promise<Map<number, string | null>> {
+  const out = new Map<number, string | null>();
+  const chronicleRows: HeldGenerationInspectRow[] = [];
+  for (const row of rows) {
+    const syncRefusal = syncReleaseHeldRefusal(row, opts);
+    out.set(row.id, syncRefusal);
+    if (syncRefusal === null && row.kind === 'chronicle_event' && row.origin_slug) {
+      chronicleRows.push(row);
+    }
+  }
+  if (chronicleRows.length) {
+    const proposals = await readHeldProposalsByIds(db.executeRaw.bind(db), chronicleRows.map(r => r.id));
+    const { chronicleProposalPrivacyRefusal } = await import('../chronicle/publish.ts');
+    for (const row of chronicleRows) {
+      const proposal = proposals.get(row.id);
+      if (!proposal) { out.set(row.id, `${row.owner_key}: no retained proposal`); continue; }
+      const privacyRefusal = await chronicleProposalPrivacyRefusal(db, row.source_id, row.origin_slug!, proposal, row.input_pin);
+      if (privacyRefusal) out.set(row.id, `${row.owner_key}: ${privacyRefusal}`);
+    }
+  }
+  return out;
+}
+
+/**
+ * GBRA-161 PR 1b: a managed source publishes a released held atom result through its writer (generations/managed.ts): the
+ * retained proposal is admitted as one activation batch against the origin's current input. Chronicle holds use
+ * `releaseChronicleHold`; a transcript key's held result clears when its next extraction lands on a different result.
+ */
+async function releaseManaged(engine: BrainEngine, adapter: GenerationAdapter<unknown>, key: GenerationKey, approved: ReleaseEntry, proposal: ProposedItem[], partial = false): Promise<RepairItemOutcome> {
   const refused = (reason: string): RepairItemOutcome => ({ applied: false, outcome: 'refused', reason: `${approved.owner_key}: ${reason}` });
-  if (!managedReleasable(adapter.kind, key.ownerKey)) return refused(MANAGED_RELEASE_ATOM_ONLY);
+  if (!managedReleasable(adapter.kind, key.ownerKey)) return refused(MANAGED_RELEASE_SUPPORTED_ONLY);
   const atoms = await import('../persistence/atom-maintenance.ts');
   const session = await atoms.managedAtomSession(engine, key.sourceId);
   if (!session) return refused('the source is no longer managed; preview again');
@@ -493,8 +642,16 @@ async function releaseManaged(engine: BrainEngine, adapter: GenerationAdapter<un
   if (!page?.content_hash) return refused(`origin page ${slug} is gone; the held result cannot publish`);
   assertInlineBody(page, 'repair generations release-held');
   const origin = await atoms.readAtomOrigin(engine, session, { kind: 'page', slug, content: page.compiled_truth, contentHash: page.content_hash });
-  const outcome = await atoms.publishManagedAtomGeneration(engine, session, origin, proposal.map(item => ({ slug: item.key, content: item.content, links: [] })),
-    { key, content: page.compiled_truth, runId: `release:${approved.hold_id}`, release: { holdId: approved.hold_id, reason: approved.reason } });
+  let outcome: Awaited<ReturnType<typeof atoms.publishManagedAtomGeneration>>;
+  try {
+    outcome = await atoms.publishManagedAtomGeneration(engine, session, origin, proposal.map(item => ({ slug: item.key, content: item.content, links: [] })),
+      { key, content: page.compiled_truth, runId: `release:${approved.hold_id}`, release: { holdId: approved.hold_id, reason: approved.reason }, ...(partial ? { partial: true } : {}) });
+  } catch (error) {
+    if (error instanceof OperationError && error.code === 'generation_fenced') {
+      return { applied: false, outcome: 'changed_since_preview', reason: `${approved.owner_key}: ${error.message}` };
+    }
+    throw error;
+  }
   if (outcome.state === 'held') return refused(`still held (${outcome.reason})`);
   const failed = outcome.receipts.filter(receipt => receipt.state !== 'committed');
   if (failed.length) return refused(`${failed.length} request(s) of the release did not commit (${failed.map(receipt => receipt.request_id).join(', ')})`);
