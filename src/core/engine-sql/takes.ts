@@ -68,7 +68,7 @@ async function _addTakesBatchOnce(exec: SqlExecutor, rowsIn: TakeBatchInput[]): 
     // A rewritten claim drops what was derived from the old one: its embedding,
     // its grade_takes verdicts (#12739) and its resolution. The first statement
     // waits for a grade being saved on such a row, so the second one sees it.
-    // It locks the page before the take, as page edits and grades do.
+    // It locks pages before takes, in lockPageKeys order, as page edits and grades do.
     const { rows, weightClamped } = buildTakeRows(rowsIn);
     if (weightClamped > 0) {
       process.stderr.write(`[takes] TAKES_WEIGHT_CLAMPED: ${weightClamped} row(s) had weight outside [0,1]; clamped\n`);
@@ -76,7 +76,7 @@ async function _addTakesBatchOnce(exec: SqlExecutor, rowsIn: TakeBatchInput[]): 
     await executeRawJsonb(
       exec,
       `WITH v AS (SELECT * FROM jsonb_to_recordset(($1::jsonb)->'rows') AS r(page_id int, row_num int, claim text)),
-       p AS MATERIALIZED (SELECT id FROM pages WHERE id IN (SELECT page_id FROM v) ORDER BY id FOR KEY SHARE)
+       p AS MATERIALIZED (SELECT id FROM pages WHERE id IN (SELECT page_id FROM v) ORDER BY source_id COLLATE "C", slug COLLATE "C" FOR KEY SHARE)
        SELECT t.id FROM p JOIN takes t ON t.page_id = p.id JOIN v ON t.page_id = v.page_id AND t.row_num = v.row_num
        WHERE t.claim IS DISTINCT FROM v.claim ORDER BY t.id FOR UPDATE OF t`,
       [],

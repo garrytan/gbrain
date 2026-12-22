@@ -349,7 +349,11 @@ test('#12738: a managed grade is recorded as applied only after its page is writ
   const { runPhaseGradeTakes } = await import('../src/core/cycle/grade-takes.ts');
   const page = ['---', 'title: Applied', 'type: note', '---', 'Draft.', '', '<!--- gbrain:takes:begin -->', '| # | claim | kind | who | weight | since | source |',
     '|---|-------|------|-----|--------|-------|--------|', '| 1 | Cogs ship in Q3 | take | brain | 0.6 | 2025-01 | notes |', '<!--- gbrain:takes:end -->', ''].join('\n');
-  await managedFixture(async (engine, sourceId) => { await putPage(engine, sourceId, 'notes/applied', page); }, async (engine, sourceId) => {
+  await managedFixture(async (engine, sourceId) => {
+    await putPage(engine, sourceId, 'notes/applied', page);
+    // A row stored before managed persistence can hold the date with a space the fence reads without. That is not an edit during judging.
+    await engine.executeRaw(`UPDATE takes SET since_date = '2025-01 ' WHERE claim LIKE 'Cogs%'`);
+  }, async (engine, sourceId) => {
     const applied = async () => (await engine.executeRaw<{ applied: boolean }>(`SELECT g.applied FROM take_grade_cache g JOIN takes t ON t.id=g.take_id JOIN pages p ON p.id=t.page_id WHERE p.source_id=$1`, [sourceId])).map(r => r.applied);
     const judge = async ({ take }: { take: { claim: string } }) => take.claim.startsWith('Cogs')
       ? { verdict: 'correct' as const, confidence: 0.99, reasoning: 'shipped' } : { verdict: 'unresolvable' as const, confidence: 0.1, reasoning: 'n/a' };

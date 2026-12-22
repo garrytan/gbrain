@@ -124,26 +124,25 @@ export function parseLabelAnswer(text: string): { label: typeof PEOPLE_LABELS[nu
 
 /**
  * The unreadable answers bought so far for one source: one `<consent time>|<candidate>:<evidence hash>:<n>` key per
- * answer, in a checkpoint the 7-day purge keeps while the source exists. A key is dropped when the consent or the
- * candidate's evidence changed, not when a bounded listing leaves the candidate out. A failed read throws, so the
- * phase fails before it pays for a held candidate.
+ * answer, in a checkpoint the 7-day purge keeps while the source exists. A key is dropped when the consent changed,
+ * not when a bounded listing leaves the candidate or one of its notes out. A failed read throws, so the phase fails
+ * before it pays for a held candidate.
  */
 async function unreadableAnswers(engine: BrainEngine, sourceId: string, consent: PeopleLabelConsent) {
   const checkpoint = { op: 'people-labels-unreadable', fingerprint: sourceId };
-  const prefix = (c: PeopleCandidate) => `${consent.at}|${c.candidate_id}:`;
+  const prefix = (c: PeopleCandidate) => `${consent.at}|${c.candidate_id}:${c.evidence_hash}:`;
   let keys = (await loadOpCheckpoint(engine, checkpoint, { failClosed: true })).filter(k => k.startsWith(`${consent.at}|`));
-  const count = (c: PeopleCandidate) => keys.filter(k => k.startsWith(`${prefix(c)}${c.evidence_hash}:`)).length;
+  const count = (c: PeopleCandidate) => keys.filter(k => k.startsWith(prefix(c))).length;
   return {
     held: (c: PeopleCandidate) => count(c) >= UNREADABLE_LIMIT,
     /** Counts the answer before it is bought. Returns false when the count was not saved, so the run stops instead of paying for it. */
     reserve: (c: PeopleCandidate) => {
-      const next = `${prefix(c)}${c.evidence_hash}:${count(c) + 1}`;
-      keys = keys.filter(k => !k.startsWith(prefix(c)) || k.startsWith(`${prefix(c)}${c.evidence_hash}:`)).concat(next);
+      keys = keys.concat(`${prefix(c)}${count(c) + 1}`);
       return recordCompleted(engine, checkpoint, keys);
     },
     /** Takes the count back when no answer was bought or the answer was readable. Returns false when that was not saved, so the phase fails visibly. */
     release: (c: PeopleCandidate) => {
-      const last = `${prefix(c)}${c.evidence_hash}:${count(c)}`;
+      const last = `${prefix(c)}${count(c)}`;
       keys = keys.filter(k => k !== last);
       return recordCompleted(engine, checkpoint, keys);
     },

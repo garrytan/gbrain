@@ -119,6 +119,21 @@ for (const kind of testBackends()) {
       });
     }
 
+    test('a held candidate stays held when a new note is withdrawn before it is asked about again', async () => {
+      reply = { text: PROSE, stopReason: 'end' };
+      await cycles(3);
+      await addFact(9, 1);
+      const executeRawDirect = engine.executeRawDirect;
+      engine.executeRawDirect = (async (sql: string, params?: unknown[]) => {
+        const rows = await executeRawDirect.call(engine, sql, params);
+        if (sql.includes('INSERT INTO op_checkpoints')) await engine.executeRaw("UPDATE facts SET expired_at = now() WHERE fact = 'alice-example note 9'");
+        return rows;
+      }) as BrainEngine['executeRawDirect'];
+      try { expect((await cycles(1)).details).toMatchObject({ discarded: 1 }); } finally { engine.executeRawDirect = executeRawDirect; }
+      expect((await cycles(1)).details).toMatchObject({ held: 1, candidates: 0 });
+      expect(calls).toBe(3);
+    });
+
     test('a count that cannot be taken back fails the phase', async () => {
       reply = { text: PROSE, stopReason: 'end' };
       await engine.setConfig('cycle.synthesize_people.max_daily_cost_usd', '0');
