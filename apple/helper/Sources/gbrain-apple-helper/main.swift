@@ -73,6 +73,7 @@ func admin(_ fields: [String: String], timeout: TimeInterval = SendSetup.offWait
 }
 
 let programPath = Bundle.main.executablePath ?? CommandLine.arguments[0]
+let workerPath = Worker.program(of: programPath)
 
 struct DBState: Encodable {
     let db: String
@@ -143,8 +144,8 @@ case "attachments-setup":
     } catch {
         fail("\(error). Nothing was changed.", code: 1)
     }
-    print("Testing the attachment reader on a made-up picture. The first run can take a minute while macOS prepares its text model.")
-    if let problem = SelfTest.run(executable: programPath) { fail("\(problem). Attachment reading was not turned on.", code: 1) }
+    print("Testing the attachment reader on a made-up picture and a made-up PDF. The first run can take a minute while macOS prepares its text model.")
+    if let problem = SelfTest.run(executable: workerPath) { fail("\(problem). Attachment reading was not turned on.", code: 1) }
     var config = lockedConfig()
     do {
         try config.allowAttachments(token: tokenName)
@@ -164,7 +165,7 @@ case "check-worker-sandbox":
     exit(leaks.isEmpty ? 0 : 1)
 
 case "self-test":
-    let problem = SelfTest.run(executable: programPath)
+    let problem = SelfTest.run(executable: workerPath)
     print(problem ?? "self-test ok")
     exit(problem == nil ? 0 : 1)
 
@@ -392,7 +393,7 @@ case "serve":
     let sources: [SourceModule] = [IMessageSource(dbPath: config.dbPath), contacts]
     let writer = ContactsWriter(store: SystemContactsStore(), directory: (configPath as NSString).deletingLastPathComponent, policy: grants.contactsWrite)
     let loopback = RouterSettings(listener: .loopback, liveGrants: grants.current, liveEnabled: grants.enabledSources, sources: sources, version: version,
-                                  send: send, writer: writer, attachments: AttachmentReader(dbPath: config.dbPath, extractor: Extractor(executable: programPath)))
+                                  send: send, writer: writer, attachments: AttachmentReader(dbPath: config.dbPath, extractor: Extractor(executable: workerPath)))
     let server = Server(host: IPv4.parse("127.0.0.1")!, port: config.port, router: Router(settings: loopback))
     do {
         try server.start()

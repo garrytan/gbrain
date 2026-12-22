@@ -142,6 +142,9 @@ gbrain stats --json >"$work/stats.before" 2>/dev/null
 step "the update"
 bash "$repo/apple/helper/scripts/install.sh" >"$work/install.log" 2>&1 || { cat "$work/install.log"; die "installing this helper"; }
 [ "$(designated)" = "$identity" ] || die "the signing identity changed"
+worker="$app/Contents/Helpers/gbrain-attachment-reader"
+codesign -dv "$worker" 2>&1 | grep -q '^Identifier=io.gbrain.apple-helper.attachment-reader$' || die "the attachment reader has the app's identity"
+[ -z "$(codesign -d --entitlements - "$worker" 2>/dev/null)" ] || die "the attachment reader has entitlements"
 restart
 same() { threads | cmp - "$work/threads.before" && thread | cmp - "$work/thread.before" || die "reading messages changed $1"; echo "same messages: $1"; }
 same "after the update"

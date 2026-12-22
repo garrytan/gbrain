@@ -13,13 +13,28 @@ public enum SelfTest {
                                       space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
         context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
         context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        draw(lines, in: context, height: height)
+        return context.makeImage()
+    }
+
+    private static func draw(_ lines: [String], in context: CGContext, height: Int) {
         let font = CTFontCreateWithName("Helvetica" as CFString, 40, nil)
         let attributes: [NSAttributedString.Key: Any] = [NSAttributedString.Key(kCTFontAttributeName as String): font]
         for (index, line) in lines.enumerated() {
             context.textPosition = CGPoint(x: 60, y: CGFloat(height - (index + 1) * 80))
             CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(string: line, attributes: attributes)), context)
         }
-        return context.makeImage()
+    }
+
+    static func document(_ lines: [String]) -> Data? {
+        let data = NSMutableData()
+        var page = CGRect(x: 0, y: 0, width: 612, height: 792)
+        guard let consumer = CGDataConsumer(data: data), let context = CGContext(consumer: consumer, mediaBox: &page, nil) else { return nil }
+        context.beginPDFPage(nil)
+        draw(lines, in: context, height: 792)
+        context.endPDFPage()
+        context.closePDF()
+        return data as Data
     }
 
     static func encode(_ images: [CGImage], as type: UTType, properties: [CFString: Any] = [:]) -> Data? {
@@ -29,19 +44,22 @@ public enum SelfTest {
         return CGImageDestinationFinalize(destination) ? data as Data : nil
     }
 
-    /// Checks that the worker's sandbox holds, then reads a made-up picture through the worker. Nil when both pass.
+    /// Checks that the worker's sandbox holds, then reads a made-up picture and a made-up PDF through the worker. Nil when all pass.
     public static func run(executable: String) -> String? {
         if let failure = confinement(executable: executable) { return failure }
         var limits = ExtractLimits()
         limits.hardSeconds = 180
-        guard let image = picture([line]), let data = encode([image], as: .png) else { return "self-test failed: no test picture" }
-        do {
-            let result = try Extractor(executable: executable, limits: limits).extract(data, page: 1, maxPages: 1)
-            guard result.pages.first?.text == line else { return "self-test failed: wrong text" }
-            return nil
-        } catch {
-            return "self-test failed: \((error as? Problem)?.code ?? "error")"
+        let extractor = Extractor(executable: executable, limits: limits)
+        for (kind, data) in [("picture", picture([line]).flatMap { encode([$0], as: .png) }), ("PDF", document([line]))] {
+            guard let data else { return "self-test failed: no test \(kind)" }
+            do {
+                let result = try extractor.extract(data, page: 1, maxPages: 1)
+                guard result.pages.first?.text == line else { return "self-test failed: wrong text from the \(kind)" }
+            } catch {
+                return "self-test failed on the \(kind): \((error as? Problem)?.code ?? "error")"
+            }
         }
+        return nil
     }
 
     static func confinement(executable: String) -> String? {

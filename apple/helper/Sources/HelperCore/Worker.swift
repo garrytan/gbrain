@@ -25,6 +25,14 @@ public enum Worker {
     /// The worker's own home folder. The system keeps its compiled recognition model there between runs, and nothing but the worker uses the folder.
     static let home = String(cString: getpwuid(getuid()).pointee.pw_dir) + "/Library/Caches/io.gbrain.apple-helper.attachments"
 
+    /// The copy of this program the worker runs from. macOS takes a program in Contents/MacOS for the app itself, and PDFKit then registers it
+    /// as a running app, which the sandbox refuses and which ends the process. So the installed app keeps a copy in Contents/Helpers.
+    public static func program(of executable: String) -> String {
+        let folder = (executable as NSString).deletingLastPathComponent
+        guard folder.hasSuffix(".app/Contents/MacOS") else { return executable }
+        return (folder as NSString).deletingLastPathComponent + "/Helpers/gbrain-attachment-reader"
+    }
+
     /// A process for one of the worker's subcommands, with nothing of the caller's environment.
     static func process(executable: String, arguments: [String]) throws -> Process {
         try FileManager.default.createDirectory(atPath: home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])

@@ -286,6 +286,12 @@ let group = "chat900001"
         #expect(SelfTest.run(executable: workerPath) == nil)
     }
 
+    @Test func theInstalledAppReadsAttachmentsFromItsOwnCopyOfTheProgram() {
+        #expect(Worker.program(of: "/Users/someone/Applications/GBrain Helper.app/Contents/MacOS/gbrain-apple-helper")
+            == "/Users/someone/Applications/GBrain Helper.app/Contents/Helpers/gbrain-attachment-reader")
+        #expect(Worker.program(of: workerPath) == workerPath)
+    }
+
     @Test func workerSandboxAllowsOnlySystemFilesAndItsOwnFolder() {
         let profile = Worker.sandboxProfile(executable: "/Users/someone/bin/helper", home: "/Users/someone/Library/Caches/io.example.attachments")
         #expect(profile.contains("(deny file*)\n"))

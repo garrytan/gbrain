@@ -109,7 +109,7 @@ It is off until you turn it on at the Mac, for a token that already reads messag
 "$HOME/Applications/GBrain Helper.app/Contents/MacOS/gbrain-apple-helper" attachments-setup --token <name>
 ```
 
-`<name>` is the token's name in the helper's config, for example `gbrain`. The command first tests the reader on a made-up picture, which can take a minute the first time. It needs no new macOS permission: reading attachments uses the Full Disk Access that reading messages already needs.
+`<name>` is the token's name in the helper's config, for example `gbrain`. The command first tests the reader on a made-up picture and a made-up PDF, which can take a minute the first time. It needs no new macOS permission: reading attachments uses the Full Disk Access that reading messages already needs.
 
 Then, on the same Mac:
 
