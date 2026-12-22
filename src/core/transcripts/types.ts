@@ -191,6 +191,9 @@ export function setFilteredMessages(session: ParsedSession, messages: readonly T
   if (messages.length) (filtered ??= new WeakMap()).set(session, messages);
 }
 
+/** Whether the chat file dates its messages; Grok's has one time for the chat. */
+export const fileHasTimes = (session: ParsedSession) => (session.meta.raw as { timestamp_source?: unknown } | undefined)?.timestamp_source === undefined;
+
 /** Said when a log dropped turns and does not show whether the user did (`raw.unclear_removals`, Gemini CLI). */
 export const unclearRemovalsNote = (chats: number) =>
   `${chats} chat(s) dropped turns without showing whether you took them back; gbrain kept those turns`;

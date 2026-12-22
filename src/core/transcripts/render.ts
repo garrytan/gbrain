@@ -127,7 +127,12 @@ export interface RedactedSession {
   imperativeFlags?: readonly boolean[];
   /** Session-wide claimed secret echo dictionary from redactSession, reused for metadata redaction. */
   echoValues?: EchoDictionary;
+  /** Per message: where the secrets stood in its text (well-formed, `sanitizeForJsonb`). User patterns are not listed. */
+  spans?: ReadonlyArray<readonly RedactedSpan[]>;
 }
+
+/** Start, end and rule of one redacted secret. */
+export type RedactedSpan = [from: number, to: number, rule: string];
 
 export type ImportRedactionPattern = { regex: RegExp; source: string };
 
@@ -159,6 +164,26 @@ export function loadImportRedactionPatterns(userPatternsPath?: string): ImportRe
   return loadPatterns(userPatternsPath ?? defaultUserPatternsPath()).filter(
     (p) => !p.source.includes('(?:^|\\s)#'),
   );
+}
+
+/** Where `applyRedaction` put its marks: over each claimed span, and over the longest known value where one stands bare. */
+function redactedSpans(plan: RedactionPlan, out: string): RedactedSpan[] {
+  const spans: RedactedSpan[] = [];
+  if (out === plan.text) return spans;
+  const values = [...plan.echoValues].sort((a, b) => b[0].length - a[0].length);
+  let at = 0;
+  let from = 0;
+  for (const mark of out.matchAll(/<REDACTED:([A-Za-z0-9_.-]+)>/g)) {
+    at += mark.index - from;
+    from = mark.index;
+    if (plan.text.startsWith(mark[0], at)) continue;
+    const claim = plan.claimed.find(c => c.abs <= at && at < c.end && c.pattern === mark[1]);
+    const to = claim ? claim.end : at + (values.find(([value, rule]) => rule === mark[1] && plan.text.startsWith(value, at))?.[0].length ?? 0);
+    spans.push([at, to, mark[1]!]);
+    at = to;
+    from += mark[0].length;
+  }
+  return spans;
 }
 
 /**
@@ -221,9 +246,10 @@ export function redactSession(
     // rules (see doc comment above); the shared scanner keeps all off by default.
     planRedaction(sanitizeForJsonb(text), { ...TRANSCRIPT_LANE_SCAN_OPTS, leadingDangling, echoValues });
 
-  const apply = (p: RedactionPlan): string => {
+  const apply = (p: RedactionPlan, into?: RedactedSpan[][]): string => {
     redactionCount += p.redactions.length;
     let out = applyRedaction(p);
+    into?.push(redactedSpans(p, out));
     for (const { regex } of patterns) {
       out = out.replace(regex, () => {
         redactionCount++;
@@ -269,9 +295,10 @@ export function redactSession(
   }
 
   // Phase 2: apply with the complete dictionary.
+  const spans: RedactedSpan[][] = [];
   const messages = planned.map(({ m, text, speaker }) => ({
     ...m,
-    text: apply(text),
+    text: apply(text, spans),
     ...(speaker ? { speaker: apply(speaker) } : {}),
   }));
   const meta = { ...session.meta };
@@ -282,7 +309,7 @@ export function redactSession(
     meta.raw = raw;
   }
 
-  return { session: { meta, messages }, redactionCount, imperativesFlagged, imperativeFlags, ...(echoValues.size ? { echoValues } : {}) };
+  return { session: { meta, messages }, redactionCount, imperativesFlagged, imperativeFlags, spans, ...(echoValues.size ? { echoValues } : {}) };
 }
 
 // ── Rendering ────────────────────────────────────────────────────────────────

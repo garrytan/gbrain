@@ -22,8 +22,9 @@ import { isTerminalWriteState, type WriteRequestState } from '../persistence/typ
 import { archiveMessageId } from './archive-message-id.ts';
 import type { ArchiveLedgerEntry } from './archive.ts';
 import type { ParsedSession, TranscriptFormat, TranscriptMessage } from './types.ts';
-import { transcriptFullId, transcriptSlugId } from './types.ts';
+import { fileHasTimes, transcriptFullId, transcriptSlugId } from './types.ts';
 import { renderPartContent, renderSessionParts, type ImportRedactionPattern, type RedactedSession, type RenderedPart, type SpeakerOwnerStamp } from './render.ts';
+import type { KnownRedaction } from './known-secrets.ts';
 import { holdsContextMarks, keepSavedTurns, readSavedTurns, sameWords } from './saved-turns.ts';
 import { SPEAKER_OWNER_KEY } from '../identity/speaker-owner.ts';
 import { TRANSCRIPT_LANE_SCAN_OPTS, redactFindings, type EchoDictionary } from '../secret-scan.ts';
@@ -240,7 +241,7 @@ const ONLY_ON_PAGE = 'only-on-page';
  * (`ids`), the chat has them all, and the page knows nothing more (`reread` is false; a row from an older version does not say).
  */
 export async function keepSavedDay(engine: BrainEngine, before: ArchiveLedgerEntry | undefined, input: ArchiveDayInput, session: ParsedSession, own: string[],
-  redact: (session: ParsedSession) => RedactedSession): Promise<SavedDay> {
+  redact: (session: ParsedSession) => RedactedSession, secrets: Pick<KnownRedaction, 'older' | 'original'>): Promise<SavedDay> {
   const write: SavedDay = { before, input, ids: own, reread: holdsContextMarks(input.slice.messages), parts: before?.parts ?? 0, state: 'write' };
   if (!before) return write;
   const filtered = new Set(session.filteredMessageIds);
@@ -257,9 +258,14 @@ export async function keepSavedDay(engine: BrainEngine, before: ArchiveLedgerEnt
   const saved = before.slug ? await readSavedTurns(engine, before.source_id, before.slug, archiveDayId(input.harness, input.conversationKey, input.day, 1).slice(0, -1)) : null;
   if (!saved) return { ...write, before, state: lost && before.hash ? 'kept' : 'write' };
   // A file without message times (Grok) dates its last message by the chat's last activity, so that one was saved under the page's last time.
-  const ids = before.ids && new Set(before.ids);
-  const known = ids && ((m: TranscriptMessage) => ids.has(archiveMessageId(m)) || (saved.lastTime !== undefined && ids.has(archiveMessageId({ ...m, timestamp: saved.lastTime }))));
-  const merged = keepSavedTurns(saved, session, input.redacted, redact, input.slice.indexes, known);
+  // After a refused write the ledger can name messages that were never saved.
+  const ids = before.hash && before.ids ? new Set(before.ids) : undefined;
+  const lastTime = fileHasTimes(session) ? undefined : saved.lastTime;
+  const known = ids && ((message: TranscriptMessage) => {
+    const m = secrets.original(message);
+    return ids.has(archiveMessageId(m)) || (lastTime !== undefined && ids.has(archiveMessageId({ ...m, timestamp: lastTime })));
+  });
+  const merged = keepSavedTurns(saved, session, input.redacted, redact, { only: input.slice.indexes, known, older: secrets.older });
   const parts = Math.max(write.parts, saved.parts);
   if (!merged) return { ...write, before, parts };
   const { messages } = merged.redacted.session;
