@@ -128,9 +128,12 @@ function dryRunToken(command: string, args: readonly string[]): string | undefin
 
 const hasFlag = (args: readonly string[], flags: readonly string[]) => args.some(a => flags.includes(a.split('=')[0]!));
 
+/** `gbrain git` flags that take the next argument, as commands/git.ts parses them. */
+const GIT_VALUE_FLAGS: ReadonlySet<string> = new Set(['-m', '--message', '--path', '--repo', '--source', '--expect', '--resolve', '--base', '--branch', '--expect-remote', '--scan-timeout', '--from', '--to']);
+
 /** The command's leading words. `git` reads its subcommand after flags too (`git --path x commit-push`). */
 function leads(command: string, args: readonly string[], path: string): boolean {
-  if (command === 'git') return args.includes(path) && !args.some(a => ['guard', 'scan', 'redact-unpushed'].includes(a) && args.indexOf(a) < args.indexOf(path));
+  if (command === 'git') return args.find((a, i) => !a.startsWith('-') && !GIT_VALUE_FLAGS.has(args[i - 1] ?? '')) === path;
   return path.split(' ').every((word, i) => args[i] === word);
 }
 

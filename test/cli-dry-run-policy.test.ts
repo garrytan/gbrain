@@ -46,7 +46,7 @@ describe('the preview table', () => {
     'config unset together_api_key --dry-run', 'config set k v --dry-run', 'frontmatter install-hook --dry-run', 'db-repair --yes --dry-run', 'db-repair -y --dry-run',
     'autopilot --uninstall --dry-run', 'autopilot pause --dry-run', 'autopilot resume --dry-run', 'autopilot --dry-run', 'maintain --unschedule --dry-run',
     'maintain --purge --yes --expect H --dry-run', 'connectors auth chatgpt --dry-run', 'connectors logout chatgpt --dry-run', 'jobs supervisor --dry-run', 'jobs cancel 7 --dry-run',
-    'jobs work --dry-run', 'git guard --install --dry-run', 'git --path /tmp/x guard --dry-run', 'git redact-unpushed --apply --dry-run', 'skillpack pin x --dry-run',
+    'jobs work --dry-run', 'git guard --install --dry-run', 'git --path /tmp/x guard --dry-run', 'git --path commit-push guard --install --dry-run', 'git redact-unpushed --apply --dry-run', 'skillpack pin x --dry-run',
     'skillpack unpin x --dry-run', 'skillpack restore x --dry-run', 'skillpack registry x --dry-run', 'sources default notes --dry-run', 'sources rename a b --dry-run',
     'sources push notes --dry-run', 'sources rebind notes --dry-run', 'sources writer lock --dry-run', 'sources reconcile notes x --apply --dry-run', 'repos federate a --dry-run',
     'sync --skip-failed --dry-run', 'sync --break-lock --dry-run', 'sync trigger --dry-run', 'sync unblock --source a --apply --dry-run', 'transcripts recover --apply --dry-run',
@@ -63,7 +63,7 @@ describe('the preview table', () => {
   test.each([
     'auth rescope --client x --dry-run', 'auth local-writer register cli --dry-run', 'bootstrap harness --remove --dry-run', 'autopilot --install --dry-run', 'config set k v',
     'db-repair --dry-run', 'dream --dry-run', 'dream retriage --dry-run', 'embed notes/a --dry-run', 'embed --stale --dry-run', 'extract links --source db --dry-run',
-    'extract --stale --dry-run', 'doctor --fix --dry-run', 'doctor --remediate --dry-run', 'forget 42 --purge --dry-run', 'git commit-push --dry-run', 'git --path /tmp/x commit-push --dry-run',
+    'extract --stale --dry-run', 'doctor --fix --dry-run', 'doctor --remediate --dry-run', 'forget 42 --purge --dry-run', 'git commit-push --dry-run', 'git --path /tmp/x commit-push --dry-run', 'git --path scan commit-push --dry-run',
     'jobs prune --dry-run', 'jobs cancel --select stale --dry-run', 'maintain --dry-run', 'maintain --schedule --dry-run', 'mcp expose --dry-run', 'migrate --to postgres --dry-run',
     'pages purge-deleted --dry-run', 'repos purge x --dry-run', 'skillpack reference --all --dry-run', 'sources remove notes --dry-run', 'sources restore notes --dry-run',
     'sources writer activate --confirm-quiesced --dry-run', 'sources writer transfer prepare notes --dry-run', 'sync --source notes --dry-run', 'takes extract --from-pages --dry-run',
