@@ -174,9 +174,10 @@ const MARKDOWN_FILE = /^[^\s/]+\.mdx?$/i;
  * A reference as resolution reads it: trimmed, and a markdown file name with no whitespace
  * (`people/alice-example.md`, `alice-example.mdx`) names the page its file holds (#12452).
  * A file name without a folder names a live page with exactly that slug, or, for a name of two or more words, the one
- * under it in an entity directory; else the one entity page titled with the file name itself (`projects/claude-md`,
- * "CLAUDE.md"). Any other (`CLAUDE.md`, `README.md`) stays a file name, which only an alias matches: read as a name, it
- * would land on a person, company or project that shares the word (#13278) or whose own name ends in MD.
+ * under it in an entity directory (the same spelling first, then the one without accents); else the one entity page titled
+ * with the file name itself (`projects/claude-md`, "CLAUDE.md"). Any other (`CLAUDE.md`, `README.md`) stays a file name,
+ * which only an alias matches: read as a name, it would land on a person, company or project that shares the word (#13278)
+ * or whose own name ends in MD.
  */
 async function referenceText(engine: BrainEngine, source_id: string, raw: string, ctx: NormalizedResolveCtx): Promise<string> {
   const trimmed = raw.trim();
@@ -184,11 +185,13 @@ async function referenceText(engine: BrainEngine, source_id: string, raw: string
   const file = trimmed.replace(/^(?:\.?\/)+/, '');
   const base = file.replace(/\.mdx?$/i, '');
   if (base.includes('/')) return base;
-  const names = [...new Set([fallbackSlugify(base) ?? '', normalizeSlug(base)])].filter(name => name.includes('-'));
-  const own = [base, ...names.flatMap(name => NAME_KEY_PAGE_DIRS.map(dir => `${dir}/${name}`))];
-  const found = await selectLiveSlugs(engine, source_id, own, ctx);
-  if (found.length === 1) return found[0].slug;
-  if (found.length > 1) return slugify(base) === fallbackSlugify(base) ? base : file;
+  const spelled = normalizeSlug(base);
+  const inDirs = (name: string) => name.includes('-') ? NAME_KEY_PAGE_DIRS.map(dir => `${dir}/${name}`) : [];
+  for (const own of [[base, ...inDirs(spelled)], inDirs(fallbackSlugify(base) ?? '')]) {
+    const found = await selectLiveSlugs(engine, source_id, own, ctx);
+    if (found.length === 1) return found[0].slug;
+    if (found.length > 1) return slugify(base) === spelled ? base : file;
+  }
   const titled = (await selectLiveSlugs(engine, source_id, NAME_KEY_PAGE_DIRS.map(dir => `${dir}/${fallbackSlugify(file)}`), ctx))
     .filter(row => normalizeSlug(row.title) === normalizeSlug(file));
   return titled.length === 1 ? titled[0].slug : file;

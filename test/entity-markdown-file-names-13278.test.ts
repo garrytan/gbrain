@@ -191,6 +191,45 @@ for (const backend of testBackends()) describe(`an entity named by a markdown fi
     expect(await recall('Nadia MD')).toEqual(['Nadia MD opens at nine']);
   });
 
+  test('a file fact given as ./name never shows on the page of the person whose name ends in MD', async () => {
+    await page('people/rosa-example-md', 'Rosa Example, MD', 'person');
+    await savedFact('Rosa Example, MD teaches surgery', 'people/rosa-example-md');
+    for (const name of ['rosa-example.md', './rosa-example.md']) {
+      expect(await remember(`${name} is a first draft`, name)).toEqual({ refused: 'entity_no_page' });
+      expect(await keysOf(`${name} is a first draft`)).toEqual([]);
+    }
+    for (const remote of [false, true]) expect(await recall('people/rosa-example-md', remote)).toEqual(['Rosa Example, MD teaches surgery']);
+    expect(await remember('./budget-plan.md is due in May', './budget-plan.md')).toMatchObject({ entity_slug: 'budget-plan-md' });
+    expect(await remember('./alice-example.md was updated', './alice-example.md')).toMatchObject({ entity_slug: 'people/alice-example' });
+  });
+
+  test('of two pages that differ only by an accent, a file name means the one spelled the same', async () => {
+    await page('people/chloë-example', 'Chloë Example', 'person');
+    await page('people/chloe-example', 'Chloe Example', 'person');
+    for (const [name, slug, fact] of [['chloë-example.md', 'people/chloë-example', 'Signed the lease in Lyon'], ['./chloë-example.md', 'people/chloë-example', 'Plays the harp on Sundays'],
+      ['Chloë-Example.md', 'people/chloë-example', 'Moved the archive to Oslo'], ['chloe-example.md', 'people/chloe-example', 'Runs the bakery']] as const) {
+      expect(await resolveEntitySlug(engine, sourceId, name)).toBe(slug);
+      expect((await resolveEntitySlugWithSource(engine, sourceId, name))?.slug).toBe(slug);
+      expect((await resolveStrictEntityReference(engine, sourceId, name, { sameName: true, wholeWordBasename: true })).slug).toBe(slug);
+      expect(await remember(fact, name)).toMatchObject({ entity_slug: slug });
+      expect(await keysOf(fact)).toEqual([slug]);
+      expect(await recall(name)).toContain(fact);
+    }
+    expect(await recall('people/chloë-example')).toEqual(['Moved the archive to Oslo', 'Plays the harp on Sundays', 'Signed the lease in Lyon']);
+  });
+
+  test('a file name with an accent that two pages carry is not handed to a third', async () => {
+    await page('people/anaïs-example', 'Anaïs Example', 'person');
+    await page('projects/anaïs-example', 'Anaïs Example', 'project');
+    await page('people/anais-example', 'Anais Example', 'person');
+    for (const name of ['anaïs-example.md', './anaïs-example.md']) {
+      expect(await resolveEntitySlug(engine, sourceId, name)).not.toBe('people/anais-example');
+      expect((await resolveStrictEntityReference(engine, sourceId, name, { sameName: true, wholeWordBasename: true })).slug).toBeNull();
+      expect((await remember(`${name} was filed`, name)).entity_slug).not.toBe('people/anais-example');
+      expect(await recall('people/anais-example')).toEqual([]);
+    }
+  });
+
   test('a page about the file, titled with its name, is still found by the file name', async () => {
     await page('projects/style-md', 'STYLE.md', 'project');
     await page('concepts/field-notes-md', 'field-notes.md', 'concept');
