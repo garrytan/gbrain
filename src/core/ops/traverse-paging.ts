@@ -18,6 +18,7 @@ import {
   worldLinkContextsDetailed,
 } from '../eligibility/fence-overlay.ts';
 import { safeSplitIndex } from '../text-safe.ts';
+import { isEnforcedMemberContext } from './read-paging.ts';
 import { opError, type OperationContext } from './contract.ts';
 import { invalidParam } from './op-fix.ts';
 
@@ -179,7 +180,7 @@ export async function pageAndVerifyTraversePaths(
   const paths = sortGraphPathsDeterministically(rawPaths);
   const { listing, policy, depth, direction } = opts;
   const allowedSources = allowedSourcesOf(policy);
-  const enforceSizeCap = ctx.remote !== false && ctx.thinClient !== true && ctx.enforcedMember !== true;
+  const enforceSizeCap = ctx.remote !== false && ctx.thinClient !== true && !isEnforcedMemberContext(ctx);
   const maxRows = listing.limit ?? Number.POSITIVE_INFINITY;
 
   // Local CLI / thin client without size cap: apply explicit offset/limit and verify all selected rows.
@@ -287,7 +288,7 @@ export function capTraverseChainResult<T extends { answers: unknown[]; paths: un
   ctx: OperationContext,
   result: T,
 ): T {
-  if (ctx.remote === false || ctx.thinClient === true || ctx.enforcedMember === true) return result;
+  if (ctx.remote === false || ctx.thinClient === true || isEnforcedMemberContext(ctx)) return result;
   if (JSON.stringify(result).length + result.answers.length * ROOM_OVERHEAD_PER_ROW <= LINK_READ_REMOTE_MAX_CHARS) {
     return result;
   }

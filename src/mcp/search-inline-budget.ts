@@ -321,7 +321,7 @@ export interface ExcerptResult {
   remapSpan?: (start: number, end: number) => { start: number; end: number } | null;
 }
 
-const EXTERNAL_DATA_ENVELOPE_RE = /^((?:[^\n]+\n){0,2})(<external-data\b[^>]*>\n)([\s\S]*?)(\n<\/external-data>)$/i;
+const EXTERNAL_DATA_ENVELOPE_RE = /^((?:\[(?:fence|outside guest|guest|observed|quarantined)[^\n]{0,240}\]\n){0,2})(<external-data\b[^>]{1,240}>\n)([\s\S]*?)(\n<\/external-data>)$/i;
 const EXTERNAL_DATA_TAG_RE = /<\/?external-data\b/i;
 
 export interface UnwrappedProtectedText {
@@ -333,11 +333,17 @@ export interface UnwrappedProtectedText {
   fenceTicks?: number;
 }
 
+const CLOSING_FENCE_LINE_RE = /^ {0,3}(`{3,})[ \t]*\r?$/;
+
 function hasInternalClosingFence(body: string, closeFence: string): boolean {
   const ticks = closeFence.trim();
   if (!/^`{3,}$/.test(ticks)) return false;
-  const re = new RegExp(`(?:^|\n)${ticks}+[ \t]*(?:\n|$)`);
-  return re.test(body);
+  const minTicks = ticks.length;
+  for (const line of body.split('\n')) {
+    const m = CLOSING_FENCE_LINE_RE.exec(line);
+    if (m && m[1]!.length >= minTicks) return true;
+  }
+  return false;
 }
 
 /**
@@ -455,8 +461,11 @@ export function truncateUnwrappedText(
   if (full.length <= maxTotalChars) {
     return { text: full, keptLines: totalLines, totalLines, truncated: false, failClosed: false };
   }
-  const innerBudget = Math.max(120, maxTotalChars - open.length - close.length - suffix.length);
-  const redactionSafe = atomicRedactionSplit(body, innerBudget, { keepLeading: true });
+  const available = maxTotalChars - open.length - close.length - suffix.length;
+  if (available < 120) {
+    return { text: '', keptLines: 0, totalLines, truncated: false, failClosed: true };
+  }
+  const redactionSafe = atomicRedactionSplit(body, available, { keepLeading: true });
   const safe = safeSplitIndex(body, redactionSafe);
   const lastNl = body.lastIndexOf('\n', safe);
   const cut = lastNl > Math.floor(safe * 0.5) ? lastNl : safe;
@@ -517,7 +526,9 @@ export function extractQueryRelevantExcerpt(
   const { open, body: rest, close, hadEnvelope } = unwrapped;
   const bodyOffset = open.length;
   const wrapperLen = bodyOffset + close.length;
-  const innerBudget = Math.max(MIN_EXCERPT_CHARS, maxTotalChars - wrapperLen);
+  const available = maxTotalChars - wrapperLen;
+  if (available < MIN_EXCERPT_CHARS) return { text: '', compacted: true, failClosed: true };
+  const innerBudget = available;
   if (rest.length <= innerBudget) return { text, compacted: false };
 
   const terms = extractQueryTerms(query);
@@ -573,15 +584,7 @@ function compactSearchRow(row: SearchRowLike, query: string, maxChars: number): 
     ? lineMeta.blockLineStart
     : undefined;
 
-  // Title-only quoted rows (transcript-quote.ts:748) mark row.quoted='transcript' while leaving chunk_text unfenced.
-  const titleOnlyQuoted = Boolean(row.quoted)
-    && typeof row.title === 'string'
-    && splitTranscriptFence(row.title) !== null
-    && !row.chunk_text.startsWith('[quoted ')
-    && !row.chunk_text.startsWith('[fence ')
-    && !row.chunk_text.startsWith('[observed ')
-    && !row.chunk_text.startsWith('<external-data');
-  const res = extractQueryRelevantExcerpt(row.chunk_text, query, maxChars, Boolean(row.quoted) && !titleOnlyQuoted, verifiedBaseLine);
+  const res = extractQueryRelevantExcerpt(row.chunk_text, query, maxChars, Boolean(row.quoted), verifiedBaseLine);
   if (!res.compacted) return { row, changed: false };
 
   if (res.failClosed) {

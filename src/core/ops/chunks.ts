@@ -16,7 +16,7 @@ import { readPolicyOpts } from './context.ts';
 import { federatedSearchScope, parseSourceIdParam } from './context.ts';
 import { invalidParam } from './op-fix.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
-import { CHUNK_ROOM_OVERHEAD_CHARS, GET_CHUNKS_DEFAULT_LIMIT, GET_CHUNKS_REMOTE_MAX_CHARS, GET_CHUNKS_REMOTE_MAX_LIMIT, pagingLimit, reportChunkPage, trimChunksToCharBudget } from './read-paging.ts';
+import { CHUNK_ROOM_OVERHEAD_CHARS, GET_CHUNKS_DEFAULT_LIMIT, GET_CHUNKS_REMOTE_MAX_CHARS, GET_CHUNKS_REMOTE_MAX_LIMIT, isEnforcedMemberContext, pagingLimit, reportChunkPage, trimChunksToCharBudget } from './read-paging.ts';
 
 // --- Resolution & Chunks ---
 
@@ -89,7 +89,7 @@ const get_chunks: Operation = {
       return quotesStored(type, (c as { trust_tier?: unknown }).trust_tier, own) ? { ...c, chunk_text: quotePageText(c.chunk_text, p.slug as string, type, own), quoted: 'transcript' as const } : c;
     });
     let fitted: { chunks: typeof chunks; nextFromIndexOverride?: number } = { chunks };
-    if (ctx.remote !== false && !ctx.thinClient && !ctx.enforcedMember && chunks.length > 1 && JSON.stringify(chunks, null, 2).length + chunks.length * CHUNK_ROOM_OVERHEAD_CHARS > GET_CHUNKS_REMOTE_MAX_CHARS) {
+    if (ctx.remote !== false && !ctx.thinClient && !isEnforcedMemberContext(ctx) && chunks.length > 1 && JSON.stringify(chunks, null, 2).length + chunks.length * CHUNK_ROOM_OVERHEAD_CHARS > GET_CHUNKS_REMOTE_MAX_CHARS) {
       const refs = owners ? [...owners.values()] : await ctx.engine.listPageRefsByIds(page.chunks.map(c => c.page_id));
       const sourceIds = [...new Set(refs.map(r => r.source_id).filter((s): s is string => typeof s === 'string' && s.length > 0))];
       let segmented = false;

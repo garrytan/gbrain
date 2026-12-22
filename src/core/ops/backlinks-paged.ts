@@ -11,6 +11,7 @@
  */
 
 import { opError, type OperationContext } from './contract.ts';
+import { isEnforcedMemberContext } from './read-paging.ts';
 import { invalidParam } from './op-fix.ts';
 import type { Link, PageReadPolicy } from '../types.ts';
 import { canonicalTypeOf, loadSourcePack, typeAliasPairs } from '../mentions/policy.ts';
@@ -131,7 +132,7 @@ export async function readBacklinkPage(ctx: OperationContext, p: Record<string, 
     .includes(canonicalTypeOf(type, resolved.scope.pack));
   const pageStatus = !recordMetadata && await readRowPageStatus(ctx.engine);
   const page = { ...await readReferrerPage(ctx.engine, resolved.scope, { type, limit, cursor, recordMetadata, pageStatus }), coverage };
-  if (ctx.remote === false || ctx.thinClient === true || ctx.enforcedMember === true || page.rows.length <= 1) return page;
+  if (ctx.remote === false || ctx.thinClient === true || isEnforcedMemberContext(ctx) || page.rows.length <= 1) return page;
   if (JSON.stringify(page).length + page.rows.length * 80 <= LINK_READ_REMOTE_MAX_CHARS) return page;
   const kept: ReferenceRow[] = [];
   const shellLen = JSON.stringify({ ...page, rows: [] }).length + 96;

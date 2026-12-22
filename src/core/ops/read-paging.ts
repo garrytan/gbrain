@@ -24,6 +24,19 @@ import { invalidParam } from './op-fix.ts';
 export const GET_CHUNKS_DEFAULT_LIMIT = 50;
 export const GET_CHUNKS_REMOTE_MAX_LIMIT = 500;
 /** Multiline JSON char ceiling for remote get_chunks (leaves headroom under _meta["anthropic/maxResultSizeChars"] = 300,000). */
+const ENFORCED_MEMBER_CONTEXTS = new WeakSet<object>();
+
+/** Mark an OperationContext as local enforced-member CLI dispatch (exempts MCP size/listing caps without altering public OperationContext .d.ts or trust policy). */
+export function markEnforcedMemberContext<T extends object>(ctx: T): T {
+  ENFORCED_MEMBER_CONTEXTS.add(ctx);
+  return ctx;
+}
+
+/** True when ctx originated from local enforced-member CLI dispatch (GBRAIN_ENFORCED_MEMBER). */
+export function isEnforcedMemberContext(ctx: object): boolean {
+  return ENFORCED_MEMBER_CONTEXTS.has(ctx);
+}
+
 export const GET_CHUNKS_REMOTE_MAX_CHARS = 280_000;
 /** Per-row multiline room_access headroom reserved before markForRoom runs. */
 export const CHUNK_ROOM_OVERHEAD_CHARS = 96;
