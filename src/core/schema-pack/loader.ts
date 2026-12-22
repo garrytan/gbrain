@@ -12,8 +12,8 @@
 // deep, no anchors, no aliases, no tags. If users want broader YAML,
 // they ship JSON.
 //
-// Fail-loud: malformed YAML throws SchemaPackLoaderError with line/col
-// when available. Empty file → INVALID_SHAPE. Unknown extension → falls
+// Fail-loud: a line the parser cannot place throws SchemaPackLoaderError
+// with its number; a pack is never returned without the rest of its file. Empty file → INVALID_SHAPE. Unknown extension → falls
 // through to JSON.parse attempt.
 
 import { closeSync, fstatSync, openSync, readFileSync, readSync } from 'node:fs';
@@ -136,26 +136,36 @@ export function loadPackFromString(content: string, hint: string): SchemaPackMan
  *
  * Accepted syntax:
  *   - Top-level mapping (key: value pairs)
- *   - Nested mappings via indentation (2-space convention)
+ *   - Nested mappings via indentation
  *   - Sequences via "- item" lines (lists of scalars or maps)
  *   - Scalar values: strings (quoted or bare), integers, booleans, null
- *   - `#` comments to end-of-line (outside string values)
- *   - Block strings via `|` (literal) or `>` (folded) NOT supported in v1
+ *   - A bare string wrapped onto more-indented lines, joined by one space
+ *   - Block strings via `|` (literal) or `>` (folded)
+ *   - `#` comments, at the start of a line or after a blank
+ *   - One document, with or without its `---` / `...` markers
  *
  * Rejected by design: anchors (&), aliases (*), tags (!), flow style
- * ({...}, [...] except as JSON), block scalars (|, >), multi-document (---).
+ * ({...}, [...] except as JSON or a list of bare words), a second document.
  * Pack authors who need these features should ship JSON.
+ *
+ * The file is read whole or refused (#13510): a line that fits nothing above
+ * it, or a key given twice, throws with its line number. Every schema
+ * mutation writes back what this returns, so a value skipped here would be
+ * deleted from the author's file.
  *
  * This is intentionally narrow. The skill-pack and storage-config parsers
  * use similar hand-rolled patterns; this one is shape-customized for pack
  * manifests (4-level nest, sequences-of-maps for page_types/link_types).
  */
 export function parseYamlMini(content: string): unknown {
-  const lines = content.split(/\r?\n/);
+  const lines = content.replace(/^\uFEFF/, '').split(/\r?\n/);
   let i = 0;
 
+  const excerpt = (text: string): string => (text.length > 60 ? `${text.slice(0, 60)}…` : text);
+
   function stripComment(line: string): string {
-    // Strip comments outside quoted strings. Inside double quotes a
+    // Strip comments outside quoted strings; `#` opens one only at the start
+    // of the line or after a blank, so `C#` is content. Inside double quotes a
     // backslash escapes the next character (so `\"` and `\\` never toggle
     // the state, #6432); inside single quotes `''` toggles twice and lands
     // back inside, which is the YAML rule.
@@ -171,7 +181,7 @@ export function parseYamlMini(content: string): unknown {
       }
       if (c === "'" && !inDouble) inSingle = !inSingle;
       else if (c === '"' && !inSingle) inDouble = !inDouble;
-      else if (c === '#' && !inSingle && !inDouble) break;
+      else if (c === '#' && !inSingle && !inDouble && (j === 0 || /\s/.test(line[j - 1]!))) break;
       result += c;
     }
     return result;
@@ -192,7 +202,7 @@ export function parseYamlMini(content: string): unknown {
       if (typeof decoded === 'string') return decoded;
     } catch { /* fall through to the declared refusal */ }
     throw new Error(
-      `line ${i}: double-quoted scalar ${trimmed.length > 60 ? trimmed.slice(0, 60) + '…' : trimmed} is outside the supported escape subset (JSON escapes only: \\\\ \\" \\/ \\b \\f \\n \\r \\t \\uXXXX); use single quotes for literal text or ship JSON`,
+      `line ${i}: double-quoted scalar ${excerpt(trimmed)} is outside the supported escape subset (JSON escapes only: \\\\ \\" \\/ \\b \\f \\n \\r \\t \\uXXXX); use single quotes for literal text or ship JSON`,
     );
   }
 
@@ -209,7 +219,13 @@ export function parseYamlMini(content: string): unknown {
       if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
         const inner = trimmed.slice(1, -1).trim();
         if (inner === '') return [];
-        return inner.split(',').map(item => parseScalar(item.trim()));
+        return inner.split(',').map(part => {
+          const item = part.trim();
+          if (/^["']/.test(item) && (item.length < 2 || !item.endsWith(item[0]!))) {
+            throw new Error(`line ${i}: the list ${excerpt(trimmed)} has a comma inside a quoted item; put each item on its own \`- \` line`);
+          }
+          return parseScalar(item);
+        });
       }
     }
     // Quoted string
@@ -234,16 +250,51 @@ export function parseYamlMini(content: string): unknown {
     return stripComment(line).trim() === '';
   }
 
-  function parseBlock(baseIndent: number): unknown {
-    // Decide if this block is a sequence (starts with "- ") or a mapping.
+  function skipBlank(): void {
     while (i < lines.length && isBlank(lines[i])) i++;
+  }
+
+  /** The block under a key at `keyIndent`: a more-indented mapping, or a list, which may start in the key's own column. */
+  function parseBlock(keyIndent: number): unknown {
+    skipBlank();
     if (i >= lines.length) return null;
-    const firstNonBlank = stripComment(lines[i]);
-    const firstIndent = indentOf(firstNonBlank);
-    if (firstIndent < baseIndent) return null;
-    const firstStripped = firstNonBlank.slice(firstIndent);
-    if (firstStripped.startsWith('- ')) return parseSequence(baseIndent);
-    return parseMapping(baseIndent);
+    const line = stripComment(lines[i]);
+    const indent = indentOf(line);
+    if (line.startsWith('- ', indent)) return indent >= keyIndent ? parseSequence(keyIndent) : null;
+    return indent > keyIndent ? parseMapping(indent) : null;
+  }
+
+  /**
+   * A bare scalar may wrap: the more-indented lines below belong to it, joined by one space. A line that reads as a key
+   * or a list item is left in place, so a mis-indented one is refused instead of becoming text.
+   */
+  function foldPlain(first: string, parentIndent: number): string {
+    if (/^["'[{|>]/.test(first)) return first;
+    let text = first;
+    while (i < lines.length && !isBlank(lines[i])) {
+      const line = stripComment(lines[i]);
+      const more = line.trim();
+      if (indentOf(line) <= parentIndent || /^-(\s|$)/.test(more) || /:(\s|$)/.test(more)) break;
+      text += ` ${more}`;
+      i++;
+    }
+    return text;
+  }
+
+  /** Reads `key: value` at the current line, `text` being that line from the key on; false when it is not one. */
+  function readEntry(text: string, keyIndent: number, into: Record<string, unknown>): boolean {
+    const colonIdx = text.indexOf(':');
+    if (colonIdx < 0 || /^(\s|- )/.test(text)) return false;
+    const key = text.slice(0, colonIdx).trim();
+    const rest = text.slice(colonIdx + 1).trim();
+    i++;
+    if (Object.hasOwn(into, key)) {
+      throw new Error(`line ${i}: \`${excerpt(key)}\` is given twice; keep one, because only one of them can be read`);
+    }
+    if (rest === '') into[key] = parseBlock(keyIndent);
+    else if (/^[|>][-+]?$/.test(rest)) into[key] = parseBlockScalar(keyIndent, rest[0] === '>');
+    else into[key] = parseScalar(foldPlain(rest, keyIndent));
+    return true;
   }
 
   function parseBlockScalar(parentIndent: number, folded: boolean): string {
@@ -271,116 +322,59 @@ export function parseYamlMini(content: string): unknown {
 
   function parseSequence(baseIndent: number): unknown[] {
     const result: unknown[] = [];
-    while (i < lines.length) {
-      while (i < lines.length && isBlank(lines[i])) i++;
+    for (;;) {
+      skipBlank();
       if (i >= lines.length) break;
       const line = stripComment(lines[i]);
       const indent = indentOf(line);
-      if (indent < baseIndent) break;
-      const stripped = line.slice(indent);
-      if (!stripped.startsWith('- ')) break;
-      const after = stripped.slice(2);
-      i++;
-      // Inline scalar after "- "
-      if (!after.includes(':') || after.endsWith(':')) {
-        if (after.endsWith(':')) {
-          // "- key:" followed by nested mapping
-          const map: Record<string, unknown> = {};
-          map[after.slice(0, -1).trim()] = parseBlock(indent + 2);
-          // Continue parsing additional keys at the same indent
-          while (i < lines.length) {
-            while (i < lines.length && isBlank(lines[i])) i++;
-            if (i >= lines.length) break;
-            const next = stripComment(lines[i]);
-            const nextIndent = indentOf(next);
-            if (nextIndent !== indent + 2) break;
-            const nextStripped = next.slice(nextIndent);
-            const colonIdx = nextStripped.indexOf(':');
-            if (colonIdx < 0) break;
-            const key = nextStripped.slice(0, colonIdx).trim();
-            const rest = nextStripped.slice(colonIdx + 1).trim();
-            i++;
-            if (rest === '') {
-              map[key] = parseBlock(nextIndent + 2);
-            } else {
-              map[key] = parseScalar(rest);
-            }
-          }
-          result.push(map);
-        } else {
-          result.push(parseScalar(after));
-        }
-      } else {
-        // "- key: value" — start of an inline mapping entry
-        const colonIdx = after.indexOf(':');
-        const key = after.slice(0, colonIdx).trim();
-        const rest = after.slice(colonIdx + 1).trim();
-        const map: Record<string, unknown> = {};
-        if (rest === '') {
-          map[key] = parseBlock(indent + 2);
-        } else {
-          map[key] = parseScalar(rest);
-        }
-        // Continue siblings at indent+2
-        while (i < lines.length) {
-          while (i < lines.length && isBlank(lines[i])) i++;
-          if (i >= lines.length) break;
-          const next = stripComment(lines[i]);
-          const nextIndent = indentOf(next);
-          if (nextIndent !== indent + 2) break;
-          const nextStripped = next.slice(nextIndent);
-          if (nextStripped.startsWith('- ')) break;
-          const colonIdx2 = nextStripped.indexOf(':');
-          if (colonIdx2 < 0) break;
-          const key2 = nextStripped.slice(0, colonIdx2).trim();
-          const rest2 = nextStripped.slice(colonIdx2 + 1).trim();
-          i++;
-          if (rest2 === '') {
-            map[key2] = parseBlock(nextIndent + 2);
-          } else if (rest2 === '|' || rest2 === '|-' || rest2 === '|+') {
-            map[key2] = parseBlockScalar(nextIndent, false);
-          } else if (rest2 === '>' || rest2 === '>-' || rest2 === '>+') {
-            map[key2] = parseBlockScalar(nextIndent, true);
-          } else {
-            map[key2] = parseScalar(rest2);
-          }
-        }
-        result.push(map);
+      if (indent < baseIndent || !line.startsWith('- ', indent)) break;
+      const item = line.slice(indent + 2).trim();
+      if (!item.includes(':')) {
+        i++;
+        result.push(parseScalar(foldPlain(item, indent)));
+        continue;
       }
+      // "- key: value" opens a mapping; its other keys stand in the first key's column, or two past the dash.
+      const keyIndent = line.indexOf(item, indent + 1);
+      const map: Record<string, unknown> = {};
+      readEntry(item, keyIndent, map);
+      for (;;) {
+        skipBlank();
+        if (i >= lines.length) break;
+        const next = stripComment(lines[i]);
+        const nextIndent = indentOf(next);
+        if (nextIndent !== keyIndent && nextIndent !== indent + 2) break;
+        if (!readEntry(next.slice(nextIndent), nextIndent, map)) break;
+      }
+      result.push(map);
     }
     return result;
   }
 
   function parseMapping(baseIndent: number): Record<string, unknown> {
     const result: Record<string, unknown> = {};
-    while (i < lines.length) {
-      while (i < lines.length && isBlank(lines[i])) i++;
+    for (;;) {
+      skipBlank();
       if (i >= lines.length) break;
       const line = stripComment(lines[i]);
-      const indent = indentOf(line);
-      if (indent < baseIndent) break;
-      if (indent > baseIndent) {
-        // Shouldn't happen if outer loop set up correctly; treat as end.
-        break;
-      }
-      const stripped = line.slice(indent);
-      const colonIdx = stripped.indexOf(':');
-      if (colonIdx < 0) break;
-      const key = stripped.slice(0, colonIdx).trim();
-      const rest = stripped.slice(colonIdx + 1).trim();
-      i++;
-      if (rest === '') {
-        result[key] = parseBlock(indent + 2);
-      } else if (rest === '|' || rest === '|-' || rest === '|+') {
-        result[key] = parseBlockScalar(indent, false);
-      } else if (rest === '>' || rest === '>-' || rest === '>+') {
-        result[key] = parseBlockScalar(indent, true);
-      } else {
-        result[key] = parseScalar(rest);
-      }
+      if (indentOf(line) !== baseIndent || !readEntry(line.slice(baseIndent), baseIndent, result)) break;
     }
     return result;
   }
 
-  return parseBlock(0);
+  const isMarker = (marker: RegExp): boolean => i < lines.length && marker.test(stripComment(lines[i]).trimEnd());
+  skipBlank();
+  if (isMarker(/^---$/)) i++;
+  const parsed = parseBlock(-1);
+  skipBlank();
+  if (isMarker(/^(---|\.\.\.)$/)) {
+    i++;
+    skipBlank();
+  }
+  if (i < lines.length) {
+    throw new Error(
+      `line ${i + 1}: \`${excerpt(lines[i].trim())}\` does not fit what is above it, so the rest of the file cannot be read. Check its indentation; keep a quoted value or a [list] on one line, and put long text in a block (\`key: |\`)`,
+    );
+  }
+  return parsed;
 }

@@ -358,7 +358,21 @@ mappings; ship JSON for those). Quoted scalars decode their escapes:
   literal text.
 - A single-quoted scalar is literal text; `''` is one quote.
 - A `#` inside either kind of quote is content, and a backslash inside
-  double quotes never ends the string.
+  double quotes never ends the string. Outside quotes a `#` opens a comment
+  only at the start of a line or after a blank, so `C#` is content.
+- An unquoted value may wrap onto more-indented lines; they are joined with one
+  space. A quoted value and a `[list]` stay on one line; put longer text in a
+  block (`description: |`).
+
+A pack is read whole or refused. A line the parser cannot place, a key given
+twice, or a second document after `---` refuses with its line number, and no
+`gbrain schema` command writes the file. Before this check (#13510) the parser
+stopped at such a line: `gbrain schema validate` answered `valid manifest`, and
+the next mutation wrote the file back without everything below it. While a pack
+is refused, `gbrain sync` and `gbrain import` go on without it and give new pages
+a built-in type; `gbrain schema validate <name>` and `gbrain doctor --only
+schema_pack_active` name the line. Types an earlier release already deleted are
+not in the file any more: restore them from your own copy or version control.
 
 So a link-type regex written as `regex: \b(works? at)\b` (bare) or
 `regex: "\\b(works? at)\\b"` (double-quoted) loads as `\b(works? at)\b`,

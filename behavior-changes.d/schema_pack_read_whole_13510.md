@@ -1,0 +1,4 @@
+---
+kind: fix
+---
+A schema pack file is now read whole or refused with the line number. Before, gbrain stopped at a line it could not place, such as the second line of a wrapped description, loaded the pack without the types below it, called it valid, and the next gbrain schema mutation wrote the file back without them. Wrapped unquoted values and nested keys indented by more than two spaces now load, so types that were missing can appear. A pack that still has an unreadable line, or the same key twice, no longer loads: sync and import go on without it and give new pages a built-in type until the line is fixed. Run gbrain schema validate <pack> for each pack you wrote by hand and compare the page type count with the file. Types an earlier release already removed from a file are not restored; take them from your own copy or version control.
