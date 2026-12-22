@@ -34,7 +34,7 @@ import { isUtf8 } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
-import { FILE_NOT_UTF8, fileNotUtf8 } from '../file-encoding.ts';
+import { FILE_NOT_UTF8, fileNotUtf8, fileStillHolds } from '../file-encoding.ts';
 import type { BrainEngine } from '../engine.ts';
 import { execFileSync } from '../spawn.ts';
 import { gitChildEnv } from '../git-env.ts';
@@ -206,6 +206,7 @@ async function restoreFile(engine: BrainEngine, file: ClonedFile, runId: string)
   const hold = headHold(head!, file.slug)
     ?? (await importFromContent(engine, file.slug, head!, { sourceId: file.source_id, sourcePath: file.path, sourceRoot: file.root, noEmbed: true, holdNoncanonicalPrivate: true })).refusal;
   assertSourceFilesystemActive();
+  if (!fileStillHolds(abs, work)) return { applied: false, outcome: 'changed_since_preview', detail: { path: file.path } };
   atomicWriteFileSync(abs, head!);
   const detail = { path: file.path, slug: file.slug, backup, rows_moved: moved, rows_inserted: inserted };
   return hold ? { applied: true, outcome: 'held', reason: hold.code, detail: { ...detail, message: hold.message } } : { applied: true, outcome: 'restored', detail };

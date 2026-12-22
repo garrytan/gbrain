@@ -23,7 +23,7 @@ import { forgetFactInFence } from '../src/core/facts/forget.ts';
 import { writeTimelineEntryThrough } from '../src/core/timeline-write-through.ts';
 import { addTakeToPage } from '../src/core/takes-write.ts';
 import { applyProposalAction } from '../src/core/facts/proposal-supersede.ts';
-import { tryRedirectPhantom } from '../src/core/cycle/phantom-redirect.ts';
+import { runPhantomRedirectPass, tryRedirectPhantom } from '../src/core/cycle/phantom-redirect.ts';
 import { writeDerivedPageThrough, writeDreamPageFile } from '../src/core/cycle/derived-write-through.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -68,7 +68,7 @@ async function enableManaged(f: Pick<Fixture, 'id' | 'root' | 'engine'>) {
 /** A Git source holding `files`, synced; `managed` turns on the persistence coordinator for it first. */
 async function fixture(engine: BrainEngine, managed: boolean, files: Record<string, Buffer | string>): Promise<Fixture> {
   const id = `src-${randomUUID().slice(0, 12)}`, root = join(home, id);
-  mkdirSync(root); git(root, 'init', '-q');
+  mkdirSync(root); git(root, 'init', '-q'); git(root, 'config', 'user.name', 'Example'); git(root, 'config', 'user.email', 'example@example.invalid');
   const path = (slug: string) => join(root, `${slug}.md`);
   for (const [slug, content] of Object.entries(files)) { mkdirSync(dirname(path(slug)), { recursive: true }); writeFileSync(path(slug), content); }
   commit(root);
@@ -215,10 +215,7 @@ each('unmanaged: a withdrawal, an accepted proposal and a phantom merge leave a 
   expect(await applyProposalAction(engine, Number(proposal!.id), 'accept')).toMatchObject({ status: 'refused', reason: expect.stringContaining('file_not_utf8') });
   expect(f.bytes('accept').equals(accept.original)).toBe(true);
 
-  await writeFactsToFence(engine, target(f, 'donor'), [FACT('Alice runs the kitchen')]);
-  const donor = f.bytes('donor').toString('utf8'), body = `# alice\n\n${donor.slice(donor.indexOf('## Facts'))}`;
-  writeFileSync(f.path('alice'), body);
-  await engine.putPage('alice', { type: 'note', title: 'alice', compiled_truth: body.trim(), timeline: '', frontmatter: {} }, { sourceId: f.id });
+  await phantomStub(f, 'Alice runs the kitchen');
   const alice = f.bytes('people/alice-example');
   const merged = await tryRedirectPhantom(engine, (await engine.getPage('alice', { sourceId: f.id }))!, f.id, f.root, false);
   expect(merged).toMatchObject({ outcome: 'drift', held: expect.stringContaining('file_not_utf8') });
@@ -261,19 +258,67 @@ each('unmanaged: a fact superseded on a page whose file is not UTF-8 stays super
   expect(f.bytes('menu').equals(old.original)).toBe(true);
 });
 
-/** `engine`, running `save` once, at the first call `when` accepts: a transaction (`sql` undefined) or a query. */
-function savedDuring(engine: BrainEngine, when: (sql?: string) => boolean, save: () => void): BrainEngine {
+/** `engine`, running `save` once, at the first call `when` accepts: a query (its `sql`) or another method, in a transaction too. */
+function savedDuring(engine: BrainEngine, when: (sql: string | undefined, method: string) => boolean, save: () => void): BrainEngine {
   let saved = false;
-  const at = (sql?: string) => { if (!saved && when(sql)) { saved = true; save(); } };
-  return new Proxy(engine, { get(real, key) {
+  const watch = (target: BrainEngine): BrainEngine => new Proxy(target, { get(real, key) {
     const value = Reflect.get(real, key, real);
     if (typeof value !== 'function') return value;
     return (...args: unknown[]) => {
-      if (key === 'transaction') at(); else if (key === 'executeRaw') at(String(args[0]));
+      if (!saved && when(key === 'executeRaw' ? String(args[0]) : undefined, String(key))) { saved = true; save(); }
+      if (key === 'transaction') return value.call(real, (tx: BrainEngine) => (args[0] as (tx: BrainEngine) => unknown)(watch(tx)), ...args.slice(1));
       return value.apply(real, args);
     };
   } });
+  return watch(engine);
 }
+
+/** The bytes at `path` with the first U+FFFD saved as the Latin-1 letter it stands for: another file that reads as the same text. */
+function lateSave(path: string): Buffer {
+  const before = readFileSync(path), at = before.indexOf(Buffer.from('\uFFFD'));
+  const late = Buffer.concat([before.subarray(0, at), Buffer.from([0xe9]), before.subarray(at + 3)]);
+  expect(late.toString('utf8')).toBe(before.toString('utf8'));
+  return late;
+}
+
+/** A bare phantom page `alice` holding one fact, and its file, for a redirect to `people/alice-example`. */
+async function phantomStub(f: Fixture, claim: string): Promise<void> {
+  await writeFactsToFence(f.engine, target(f, 'donor'), [FACT(claim)]);
+  const donor = f.bytes('donor').toString('utf8'), body = `# alice\n\n${donor.slice(donor.indexOf('## Facts'))}`;
+  writeFileSync(f.path('alice'), body);
+  await f.engine.putPage('alice', { type: 'note', title: 'alice', compiled_truth: body.trim(), timeline: '', frontmatter: {} }, { sourceId: f.id });
+}
+
+each('managed: a phantom page whose file is not UTF-8 is not merged into another page or removed', async engine => {
+  const f = await fixture(engine, false, { 'people/alice-example': note('Alice Example'), donor: note('Donor') });
+  await phantomStub(f, 'Alice runs the caf\uFFFD');
+  const original = lateSave(f.path('alice')); writeFileSync(f.path('alice'), original); commit(f.root);
+  const canonical = f.bytes('people/alice-example');
+  await enableManaged(f);
+  const pass = await runPhantomRedirectPass(engine, f.root, f.id, false);
+  expect(pass).toMatchObject({ redirected: 0, skipped_drift: 1 });
+  expect(f.bytes('alice').equals(original)).toBe(true);
+  expect(f.bytes('people/alice-example').equals(canonical)).toBe(true);
+  expect(await engine.getPage('alice', { sourceId: f.id })).not.toBeNull();
+});
+
+each('unmanaged: a phantom merge keeps a stub or a target file saved while it runs', async engine => {
+  const f = await fixture(engine, false, { 'people/alice-example': note('Alice Example'), donor: note('Donor') });
+  await phantomStub(f, 'Alice runs the caf\uFFFD');
+  const stub = lateSave(f.path('alice'));
+  const removing = savedDuring(engine, (_sql, method) => method === 'softDeletePage', () => writeFileSync(f.path('alice'), stub));
+  await tryRedirectPhantom(removing, (await engine.getPage('alice', { sourceId: f.id }))!, f.id, f.root, false);
+  expect(f.bytes('alice').equals(stub)).toBe(true);
+
+  const g = await fixture(engine, false, { donor: note('Donor') });
+  await engine.putPage('people/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: PROSE, timeline: '', frontmatter: {} }, { sourceId: g.id });
+  await phantomStub(g, 'Alice runs the kitchen');
+  const created = cp1252(note('Alice Example', `${PROSE} Closed on Sunday.`));
+  const creating = savedDuring(engine, (_sql, method) => method === 'getTags', () => { mkdirSync(dirname(g.path('people/alice-example')), { recursive: true }); writeFileSync(g.path('people/alice-example'), created); });
+  const merged = await tryRedirectPhantom(creating, (await engine.getPage('alice', { sourceId: g.id }))!, g.id, g.root, false);
+  expect(merged).toMatchObject({ outcome: 'drift', held: expect.stringContaining('file_not_utf8') });
+  expect(g.bytes('people/alice-example').equals(created)).toBe(true);
+});
 
 each('unmanaged: a file saved in another encoding while a page, fact, take or withdrawal write runs keeps its bytes', async engine => {
   // The page holds U+FFFD, so the late save reads as the same text and only its bytes tell the two apart.
@@ -281,17 +326,15 @@ each('unmanaged: a file saved in another encoding while a page, fact, take or wi
   const f = await fixture(engine, false, { page: text, fact: text, take: text, forget: text });
   const forgotten = await writeFactsToFence(engine, target(f, 'forget'), [FACT('The menu changes on Monday')]);
   const kept: Record<string, boolean> = {};
-  const during = async (slug: string, when: (sql?: string) => boolean, write: (engine: BrainEngine) => Promise<unknown>) => {
-    const before = f.bytes(slug), at = before.indexOf(Buffer.from('\uFFFD'));
-    const late = Buffer.concat([before.subarray(0, at), Buffer.from([0xe9]), before.subarray(at + 3)]);
-    expect(late.toString('utf8')).toBe(before.toString('utf8'));
+  const during = async (slug: string, when: (sql: string | undefined, method: string) => boolean, write: (engine: BrainEngine) => Promise<unknown>) => {
+    const late = lateSave(f.path(slug));
     let saved = false;
     const result = await write(savedDuring(engine, when, () => { saved = true; writeFileSync(f.path(slug), late); })).catch(error => error);
     kept[slug] = saved && f.bytes(slug).equals(late);
     return result;
   };
-  const staged = (slug: string) => (sql?: string) => sql === undefined && readdirSync(f.root).some(name => name.startsWith(`${slug}.md.`));
-  const page = await during('page', sql => sql === undefined, late => writePageThrough(late, 'page', { sourceId: f.id }));
+  const staged = (slug: string) => (_sql: string | undefined, method: string) => method === 'transaction' && readdirSync(f.root).some(name => name.startsWith(`${slug}.md.`));
+  const page = await during('page', (_sql, method) => method === 'transaction', late => writePageThrough(late, 'page', { sourceId: f.id }));
   await during('fact', staged('fact'), late => writeFactsToFence(late, target(f, 'fact'), [FACT('The chef moved in March')]));
   const take = await during('take', sql => /FROM takes WHERE page_id/.test(sql ?? ''), late => addTakeToPage({ engine: late, slug: 'take', sourceId: f.id, brainDir: f.root },
     { claim: 'The menu is too long', kind: 'take', holder: 'world' }));
@@ -316,6 +359,36 @@ each('unmanaged: a connector that commits its pages refuses one whose file is no
     expect(f.bytes('plain').toString('utf8')).toContain('Rewritten.');
   }
 });
+
+each('unmanaged: a page saved while a connector writes the pages before it in one commit is kept, and the next run finishes', async engine => {
+  const f = await fixture(engine, false, { first: note('First'), second: note('Second') });
+  const run = async (late?: Buffer) => {
+    const batch = createStagedConnectorGitBatch();
+    const ctx: ConnectorPublishCtx = { engine, sourceId: f.id, managed: null, label: 'Example', tag: 'example', record: 'git', dir: f.root, stagedGit: batch,
+      summary: { added: 0, modified: 0, deleted: 0, chunksCreated: 0, embedded: 0, pagesAffected: [], factsRetired: 0 } };
+    for (const slug of ['first', 'second']) await publishConnectorPage(ctx, { relPath: `${slug}.md`, markdown: note('Upstream', 'Rewritten.'), commitMessage: 'update', privateMessage: 'remove', retireReason: 'changed upstream' });
+    if (late) {   // the flush reads the first page's text when it writes that page
+      const text = batch.writes[0]!.markdown;
+      Object.defineProperty(batch.writes[0]!, 'markdown', { get: () => { writeFileSync(f.path('second'), late); return text; } });
+    }
+    await flushStagedConnectorGit(ctx, 'example: update');
+  };
+  const committed = f.bytes('second'), late = cp1252(note('Second', `${PROSE} Closed on Sunday.`));
+  await expect(run(late)).rejects.toMatchObject({ code: 'revision_conflict' });
+  expect(f.bytes('second').equals(late)).toBe(true);
+  writeFileSync(f.path('second'), committed);
+  await run();
+  for (const slug of ['first', 'second']) expect(f.bytes(slug).toString('utf8')).toContain('Rewritten.');
+});
+
+test('gbrain lint --fix keeps a file saved after it read the file', async () => withEnv(env(), async () => {
+  const dir = join(home, 'saved-during-lint'); mkdirSync(dir);
+  const path = join(dir, 'fenced.md'), late = Buffer.from(note('Saved later'));
+  writeFileSync(path, `\`\`\`markdown\n${note('Menu')}\`\`\`\n`);
+  const lint = await runLintCore({ target: dir, fix: true, onPageScanned: () => writeFileSync(path, late) });
+  expect(readFileSync(path).equals(late)).toBe(true);
+  expect(lint).toMatchObject({ total_fixed: 0, pending_issues: [expect.objectContaining({ code: 'revision_conflict', file: 'fenced.md' })] });
+}), 60_000);
 
 test('a file over the read size is checked to its last byte, and a letter split between two reads is still UTF-8', async () => {
   const { fileNotUtf8 } = await import('../src/core/file-encoding.ts');

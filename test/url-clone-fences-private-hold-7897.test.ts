@@ -142,6 +142,21 @@ for (const { backend, databaseUrl } of arms) describe(`[${backend}] repair url-c
     });
   }, 180_000);
 
+  test('#11623: a file saved while its rows are kept is not replaced by HEAD', async () => {
+    await withClone(databaseUrl, 'tags: [example]\n', async c => {
+      const path = join(c.root, FILE), preview = await repair(c.engine, { apply: false });
+      const late = Buffer.concat([readFileSync(path), Buffer.from('Closed for the caf\u00e9 holiday.\n', 'latin1')]);
+      let saved = false;
+      const saving = new Proxy(c.engine, { get(real, key) {
+        const value = Reflect.get(real, key, real);
+        if (typeof value !== 'function') return value;
+        return (...args: unknown[]) => { if (key === 'transaction' && !saved) { saved = true; writeFileSync(path, late); } return value.apply(real, args); };
+      } });
+      const applied = await repair(saving, { apply: true, expect: preview.preview_hash });
+      expect({ saved, applied: applied.applied, kept: readFileSync(path).equals(late) }).toEqual({ saved: true, applied: 0, kept: true });
+    });
+  }, 180_000);
+
   // Value: protects=a held file is an apply item, not also a residual, and its preview says sync will not re-screen the restored file (no hold appears); fails_when=residuals count every non-fence_rows_only class, or the detail promises a sync hold; why_new=#7910; seam=none; no_claim=the apply (covered above)
   test('#7910: a held file is listed once, as an apply item and not a residual, and its preview says the restored file is not re-screened', async () => {
     await withClone(databaseUrl, 'Visibility: private\n', async c => {

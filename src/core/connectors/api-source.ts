@@ -586,16 +586,17 @@ export async function flushStagedConnectorGit(
       lockWaitMs: 30_000,
       beforeCommit: () => {
         // Every path is checked against its staged preimage before any file changes, so a conflict leaves the tree as it was.
-        for (const w of batch.writes) {
-          const liveSha = sha256FileIfExists(w.filePath);
-          if (liveSha !== w.expectedFileSha) {
+        // Each is checked again right before its own replacement: writing the files before it takes time an editor can save in.
+        const unchanged = (w: StagedConnectorWrite) => {
+          if (sha256FileIfExists(w.filePath) !== w.expectedFileSha) {
             throw new OperationError(
               'revision_conflict',
               `Working-tree file ${w.relPath} changed while the staged batch was running.`,
               `Commit or discard local changes to ${w.relPath} and re-run gbrain sync --source ${ctx.sourceId}.`,
             );
           }
-        }
+        };
+        batch.writes.forEach(unchanged);
         for (const r of removalsToApply.values()) {
           const liveSha = sha256FileIfExists(r.filePath);
           if (liveSha !== r.expectedFileSha) {
@@ -609,7 +610,7 @@ export async function flushStagedConnectorGit(
         for (const r of removalsToApply.values()) rmSync(r.filePath, { force: true });
         for (const w of batch.writes) {
           mkdirSync(join(w.filePath, '..'), { recursive: true, mode: 0o700 });
-          atomicWriteFileSync(w.filePath, w.markdown, { mode: 0o600 });
+          atomicWriteFileSync(w.filePath, w.markdown, { mode: 0o600, verify: () => unchanged(w) });
         }
       },
     });

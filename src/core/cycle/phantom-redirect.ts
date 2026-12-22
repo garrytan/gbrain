@@ -620,7 +620,7 @@ async function materializeCanonicalToDisk(
       '',
       { type: 'concept', title: titleFromSlug, tags: [] },
     );
-    fs.writeFileSync(canonicalPath, stubBody, 'utf-8');
+    createMissingFile(canonicalPath, stubBody);
     return;
   }
   const tags = await engine.getTags(canonicalSlug, { sourceId });
@@ -635,7 +635,13 @@ async function materializeCanonicalToDisk(
     },
   );
   fs.mkdirSync(path.dirname(canonicalPath), { recursive: true });
-  fs.writeFileSync(canonicalPath, body, 'utf-8');
+  createMissingFile(canonicalPath, body);
+}
+
+/** Creates a file that was missing when its text was rendered; one saved there since then is kept, and the merge compares it with the page. */
+function createMissingFile(filePath: string, text: string): void {
+  try { fs.writeFileSync(filePath, text, { encoding: 'utf-8', flag: 'wx' }); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
 }
 
 /** Frontmatter a bare phantom stub may carry; any other key is residue. */
@@ -698,14 +704,12 @@ function unlinkVerifiedClassicStubFile(args: {
   }
   if (!preUnlinkSafe) return phantomFileDriftToken(slug, sourceId, 'during');
 
-  let current: string | null = null;
   try {
-    current = fs.readFileSync(targetToUnlink, 'utf-8');
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    if (!fs.existsSync(targetToUnlink)) return undefined;
+    if (!fileStillHolds(targetToUnlink, expectedFileBytes)) return phantomFileDriftToken(slug, sourceId, 'during');
+  } catch {
     return phantomFileDriftToken(slug, sourceId, 'during');
   }
-  if (current !== expectedFileBytes) return phantomFileDriftToken(slug, sourceId, 'during');
 
   try {
     fs.unlinkSync(targetToUnlink);

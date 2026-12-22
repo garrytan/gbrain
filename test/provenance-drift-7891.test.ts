@@ -344,6 +344,33 @@ for (const kind of testBackends()) {
         expect(git(brainDir, 'rev-list', '--count', `${before.head}..HEAD`).trim()).toBe('2');
       }, 120_000);
 
+      test.skipIf(!repo)('#11623: putting the file back after a failed database commit keeps a file saved while the page was read', async () => {
+        const slug = 'inbox/saved-during-restore';
+        await seed(slug, STORED);
+        await rewrite(slug, {}, 'oauth_client');
+        durableGitRepo(brainDir, [`${slug}.md`]);
+        const before = fs.readFileSync(fileOf(slug), 'utf8'), late = Buffer.from(`${before}\nClosed for the caf\u00e9 holiday.\n`, 'latin1');
+        const dry = await run(false);
+        const outer = engine as BrainEngine & { transaction?: unknown; readPageSnapshot?: unknown };
+        const proto = Object.getPrototypeOf(outer) as BrainEngine;
+        let forced = false, saved = false;
+        outer.transaction = async function (this: BrainEngine, fn: (tx: BrainEngine) => Promise<unknown>, opts?: Parameters<BrainEngine['transaction']>[1]) {
+          if (this !== outer) return proto.transaction.call(this, fn, opts);
+          return proto.transaction.call(outer, async tx => {
+            const result = await fn(tx);
+            if (!forced && fs.readFileSync(fileOf(slug), 'utf8') !== before) { forced = true; throw new Error('forced database commit failure'); }
+            return result;
+          }, opts);
+        } as BrainEngine['transaction'];
+        outer.readPageSnapshot = async function (this: BrainEngine, ...args: Parameters<BrainEngine['readPageSnapshot']>) {
+          if (forced && !saved && args[0] === slug) { saved = true; fs.writeFileSync(fileOf(slug), late); }
+          return proto.readPageSnapshot.apply(this, args);
+        } as BrainEngine['readPageSnapshot'];
+        try { await run(true, { expect: dry.preview_hash }).catch(() => undefined); }
+        finally { delete (outer as { transaction?: unknown }).transaction; delete (outer as { readPageSnapshot?: unknown }).readPageSnapshot; }
+        expect({ forced, saved, kept: fs.readFileSync(fileOf(slug)).equals(late) }).toEqual({ forced: true, saved: true, kept: true });
+      }, 120_000);
+
       test.skipIf(!repo)('#7960: a database commit that landed but whose acknowledgment was lost keeps the repaired file and its commit', async () => {
         const slug = 'inbox/commit-ack-lost';
         const rel = `${slug}.md`;

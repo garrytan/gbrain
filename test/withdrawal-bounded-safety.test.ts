@@ -130,7 +130,8 @@ for (const backend of testBackends()) describe(`bounded withdrawal ${backend}`, 
     await rebuildPendingPageProjections(engine, 100);
     await drain(f.request.id);
     expect(readFileSync(path).equals(original)).toBe(true);
-    expect(await engine.executeRaw("SELECT state FROM persistence_effects WHERE request_id=$1::uuid AND kind='withdrawal-mirror'", [f.request.id])).not.toEqual([]);
+    const mirrors = await engine.executeRaw<{ data: { skipped?: unknown } }>("SELECT data FROM persistence_effects WHERE request_id=$1::uuid AND kind='withdrawal-mirror'", [f.request.id]);
+    expect(mirrors.map(m => m.data.skipped)).toEqual([[expect.objectContaining({ slug: 'affected', reason: 'file_database_drift' })]]);
   });
 
   test('discovery time exhaustion refuses before any withdrawal mutation', async () => {

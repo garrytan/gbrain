@@ -11,7 +11,7 @@
  */
 
 import { readFileSync, readdirSync, statSync, lstatSync, existsSync } from 'fs';
-import { readUtf8File } from '../core/file-encoding.ts';
+import { fileStillHolds, readUtf8File } from '../core/file-encoding.ts';
 import { join, relative, basename } from 'path';
 import { extractEntityRefs as canonicalExtractEntityRefs } from '../core/link-extraction.ts';
 import { createProgress, startHeartbeat } from '../core/progress.ts';
@@ -397,6 +397,7 @@ export async function fixBacklinkGaps(
             verify: (onDisk) => {
               const diskError = firstEditBlockingError(onDisk, targetPath);
               if (diskError) throw new Error(`on-disk validation failed (${diskError})`);
+              if (!fileStillHolds(targetPath, text)) throw new Error('file was saved while it was being fixed (run this again) — file left untouched');
             },
           });
         }

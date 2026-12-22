@@ -68,7 +68,7 @@ export interface LintIssue {
   message: string;
   fixable: boolean;
   /** The stable machine code: a repair that was not applied (`managed_write_pending` from a managed brain's coordinator, `fix_not_writable` when the file refused the write), or a listed file removed before lint read it (`file_removed_during_scan`), or a file that is not UTF-8 text, which lint never rewrites (`file_not_utf8`). */
-  code?: 'managed_write_pending' | 'fix_not_writable' | 'file_removed_during_scan' | 'file_not_utf8';
+  code?: 'managed_write_pending' | 'fix_not_writable' | 'file_removed_during_scan' | 'file_not_utf8' | 'revision_conflict';
   /** Why: the coordinator refusal's reason (`file_database_drift`, `held_file`, `canonical_file_missing`, ...), `revision_changed`, `not_indexed`, or the lowercased errno (`eacces`, `eperm`, `erofs`). */
   reason?: string;
   /** The next step, rendered for the CLI: the coordinator refusal's own fix, or the owner's permission fix. */
@@ -842,6 +842,12 @@ function notUtf8Issue(file: string): LintIssue {
     message: `fix not applied: ${file} is not UTF-8 text; the file was left unchanged. Save it as UTF-8, then lint again.`, docs: docsUrl(ERROR_CATALOGUE.file_not_utf8.docs) };
 }
 
+/** A file saved after lint read it: the fix was computed from the earlier text and would replace the save. */
+function changedDuringScanIssue(file: string): LintIssue {
+  return { file, line: 1, rule: 'file-changed-during-scan', fixable: false, code: 'revision_conflict', reason: 'revision_changed',
+    message: `fix not applied: ${file} was saved after lint read it; the file was left unchanged. Lint again.` };
+}
+
 function refusalReason(error: OperationError): string {
   if (error.code === 'revision_conflict') return 'revision_changed';
   if (heldFileDiagnostic(error.message)) return 'held_file';
@@ -1286,7 +1292,7 @@ export async function runLintCore(opts: LintOpts): Promise<LintResult> {
           }
         } else {
           assertSourceFilesystemActive();
-          const unwritable = writeLintFixOrRefusal(page, relPath, fixed);
+          const unwritable = readSourceFileSync(page).equals(Buffer.from(content)) ? writeLintFixOrRefusal(page, relPath, fixed) : changedDuringScanIssue(relPath);
           if (unwritable) {
             issues.push(unwritable);
             totalIssues++;
