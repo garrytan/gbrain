@@ -7,7 +7,7 @@
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { crontabIndicatesAutopilotInstall, unclearCronLinesNotice } from '../src/commands/autopilot/jobs.ts';
@@ -50,6 +50,18 @@ const UNCLEAR_LINES = [
   '*/5 * * * * GBRAIN_HOME=/srv/a gbrain autopilot --repo /data/brain',
   '*/5 * * * * flock -n /tmp/ap.lock gbrain autopilot --repo /data/brain',
   "*/5 * * * * bash -lc 'source ~/.env && gbrain autopilot --repo /data/brain'",
+  "0 4 * * * SCRIPT='/home/alice-example/.gbrain/autopilot-run.sh' /usr/local/bin/backup.sh",
+  '0 4 * * * BIN=/usr/bin/gbrain autopilot --repo /data/brain',
+  "0 4 * * * '/home/alice-example/.gbrain/autopilot-run.sh' --check",
+  '0 4 * * * "/home/alice-example/.gbrain/autopilot-run.sh"',
+  "@reboot '/usr/local/bin/gbrain' autopilot --repo /data/brain",
+  "@reboot '/usr/local/bin/gbrain' autopilot --brain work --repo /srv/work/notes",
+  '*/10 * * * * gbrain autopilot --status%nightly',
+  '*/10 * * * * gbrain autopilot --json --status%',
+  '0 1 * * * gbrain autopilot --pause%nightly',
+  '0 5 * * * gbrain autopilot --status=true',
+  '*/5 * * * * gbrain autopilot --repo',
+  '*/5 * * * * gbrain autopilot --repo /data/*',
   '*/5 * * * * [ -x "$HOME/.gbrain/autopilot-run.sh" ] && "$HOME/.gbrain/autopilot-run.sh"',
 ];
 
@@ -60,7 +72,7 @@ const DAEMON_LINES = [
   '*/5 * * * * gbrain autopilot --repo "/data/my brain" --interval 600 &>> /tmp/a.log',
   '*/5 * * * * gbrain autopilot --repo status',
   '*/5 * * * * gbrain autopilot start',
-  '*/5 * * * * gbrain autopilot --brain host --repo /data/brain --timeout 30s --quiet',
+  '*/5 * * * * /usr/local/bin/gbrain autopilot --no-worker --json',
   '@reboot /usr/local/bin/gbrain autopilot 2>/dev/null',
 ];
 
@@ -69,6 +81,16 @@ describe('which crontab lines run the autopilot daemon', () => {
   for (const line of USER_LINES) test(`user's own: ${line}`, () => expect(role(line)).toEqual({ install: false, pointedOut: false }));
   for (const line of UNCLEAR_LINES) test(`left to the user: ${line}`, () => expect(role(line)).toEqual({ install: false, pointedOut: true }));
   for (const line of DAEMON_LINES) test(`daemon: ${line}`, () => expect(role(line)).toEqual({ install: true, pointedOut: false }));
+
+  test('an environment line that moves the home leaves only the wrapper to gbrain', () => {
+    const wrapper = DAEMON_LINES[0]!;
+    for (const name of ['GBRAIN_HOME', 'HOME', '"GBRAIN_HOME"']) {
+      const table = `${name} = /srv/work\n*/5 * * * * gbrain autopilot --repo /srv/work/notes\n`;
+      expect(crontabIndicatesAutopilotInstall(table)).toBe(false);
+      expect(unclearCronLinesNotice(table)).toContain('line 2.');
+      expect(crontabIndicatesAutopilotInstall(table + wrapper)).toBe(true);
+    }
+  });
 
   test('the upgrade census reads the same modes', () => {
     expect(autopilotArgsRole(['--repo', '/data/brain', '--no-worker'])).toBe('daemon');
@@ -115,6 +137,7 @@ if [ "$1" = -l ]; then
   exec cat '${table}'
 fi
 [ -z "$CRONTAB_WRITE_FAILS" ] || { echo 'crontab: disk full' >&2; exit 1; }
+ls -l "$1" | cut -c1-10 > '${table}.mode'
 cat "$1" > '${table}'
 `, { mode: 0o755 });
     writeFileSync(join(bin, 'systemctl'), '#!/bin/sh\nexit 91\n', { mode: 0o755 });
@@ -141,11 +164,37 @@ cat "$1" > '${table}'
     expect(installed.stdout).toContain(pointedOut);
     expect(readFileSync(table, 'utf-8')).toBe(`${mine}*/5 * * * * '${home}/.gbrain/autopilot-run.sh' >> '${home}/.gbrain/autopilot.log' 2>&1\n`);
 
+    expect(readFileSync(`${table}.mode`, 'utf-8')).toBe('-rw-------\n');
+    const again = install();
+    expect(again.stdout).toContain('Crontab entry already exists');
+    expect(again.stdout).toContain(pointedOut);
+
     const uninstalled = run(['autopilot', '--uninstall']);
     expect(uninstalled.status).toBe(0);
     expect(uninstalled.stdout).toContain(pointedOut);
     expect(uninstalled.stdout + uninstalled.stderr).not.toContain('example-secret');
     expect(readFileSync(table, 'utf-8')).toBe(mine);
+  }, 240_000);
+
+  test('install and uninstall keep every other byte, and another brain\'s job', () => {
+    const mine = 'GBRAIN_HOME=/srv/work\n\n0 2 * * * /usr/local/bin/backup.sh  \r\n*/5 * * * * gbrain autopilot --repo /srv/work/notes\n\n\n';
+    writeFileSync(table, mine);
+    writeFileSync(join(root, 'elsewhere'), 'keep');
+    mkdirSync(join(home, '.gbrain'));
+    symlinkSync(join(root, 'elsewhere'), join(home, '.gbrain', 'crontab.tmp'));
+    expect(run(['init', '--pglite', '--no-embedding']).status).toBe(0);
+    expect(install().status).toBe(0);
+    expect(readFileSync(table, 'utf-8').startsWith(`${mine}*/5 * * * * '${home}/.gbrain/autopilot-run.sh' `)).toBe(true);
+    expect(run(['autopilot', '--uninstall']).status).toBe(0);
+    expect(readFileSync(table, 'utf-8')).toBe(mine);
+    expect(readFileSync(join(root, 'elsewhere'), 'utf-8')).toBe('keep');
+  }, 240_000);
+
+  test('a host without a crontab command can still uninstall', () => {
+    rmSync(join(root, 'bin', 'crontab'));
+    const uninstall = run(['autopilot', '--uninstall'], { PATH: join(root, 'bin') });
+    expect(uninstall.status).toBe(0);
+    expect(uninstall.stderr).not.toContain('crontab');
   }, 240_000);
 
   test('a crontab that cannot be read is not replaced', () => {

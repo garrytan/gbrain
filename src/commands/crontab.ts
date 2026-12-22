@@ -3,7 +3,7 @@
  * the whole table, so a failed read must never pass for an empty one: only a
  * `crontab -l` that says there is no crontab yet counts as empty.
  */
-import { mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { spawnSync } from '../core/spawn.ts';
 
@@ -40,8 +40,9 @@ export function readUserCrontab(): string {
 /** Replace this user's crontab with `table`, staged at `stagingPath`. Only for a table derived from `readUserCrontab`. */
 export function writeUserCrontab(table: string, stagingPath: string): void {
   mkdirSync(dirname(stagingPath), { recursive: true });
-  writeFileSync(stagingPath, table);
+  rmSync(stagingPath, { force: true });
   try {
+    writeFileSync(stagingPath, table, { mode: 0o600, flag: 'wx' });
     const r = runCrontab([stagingPath]);
     if (r.status !== 0) throw new Error(`crontab could not be written (${failure(r)})`);
   } finally {

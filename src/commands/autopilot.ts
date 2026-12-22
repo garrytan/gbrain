@@ -1286,13 +1286,16 @@ function installCrontab(wrapperPath: string, home: string, job: AutopilotJob) {
     // A line of this brain is stale when it predates the brain's marker (a
     // pre-#5195 shared line) or runs a wrapper that is not this brain's
     // current one (the brain moved): either is replaced, never duplicated.
-    const ownLines = existing.split('\n').filter(l => cronLineBelongsToBrain(l, job));
+    const ownLines = existing.split('\n').filter(l => cronLineBelongsToBrain(l, job, existing));
     const staleLines = ownLines.filter(l =>
       (job.cronMarker !== null && !l.includes(job.cronMarker)) || (scriptWrapperPath(l) !== null && scriptWrapperPath(l) !== wrapperPath));
     if (staleLines.length > 0) {
       existing = existing.split('\n').filter(l => !staleLines.includes(l)).join('\n');
       console.log(`Replacing ${staleLines.length} crontab line(s) that ran this brain from an older install with its current line.`);
-    } else if (ownLines.length > 0) {
+    }
+    const unclear = unclearCronLinesNotice(existing);
+    if (unclear) console.log(unclear);
+    if (staleLines.length === 0 && ownLines.length > 0) {
       console.log('Crontab entry already exists. Remove with: gbrain autopilot --uninstall');
       // The wrapper (and env template) were regenerated above, but cron
       // cannot reload a loop that is already running — it keeps its old
@@ -1304,11 +1307,9 @@ function installCrontab(wrapperPath: string, home: string, job: AutopilotJob) {
       return;
     }
     // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- homeDir is configDir() of the local operator's own brain
-    writeUserCrontab((existing.trim() ? existing.trimEnd() + '\n' : '') + cronLine + '\n', join(job.homeDir, 'crontab.tmp'));
+    writeUserCrontab(existing + (existing && !existing.endsWith('\n') ? '\n' : '') + cronLine + '\n', join(job.homeDir, 'crontab.tmp'));
     console.log('Installed crontab entry for gbrain autopilot (every 5 minutes)');
     console.log('  Uninstall: gbrain autopilot --uninstall');
-    const unclear = unclearCronLinesNotice(existing);
-    if (unclear) console.log(`  ${unclear}`);
   } catch (e: unknown) {
     console.error(`Failed to install crontab: ${e instanceof Error ? e.message : e}`);
     process.exit(1);
@@ -1416,8 +1417,9 @@ export function uninstallDaemon() {
   // Linux crontab (don't gate on platform — the user may have run `--install
   // --target linux-cron` on a different machine that now has the crontab).
   try {
-    const lines = readUserCrontab().split('\n');
-    const filtered = lines.filter(l => !cronLineBelongsToBrain(l, job));
+    const table = readUserCrontab();
+    const lines = table.split('\n');
+    const filtered = lines.filter(l => !cronLineBelongsToBrain(l, job, table));
     if (filtered.length !== lines.length) {
       try {
         writeUserCrontab(filtered.join('\n'), join(job.homeDir, 'crontab.tmp'));

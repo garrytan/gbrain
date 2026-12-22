@@ -9,7 +9,7 @@ import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'fs';
 import { basename, dirname, join, resolve as resolvePath } from 'path';
 import { execSync } from '../../core/spawn.ts';
 import { readUserCrontab } from '../crontab.ts';
-import { autopilotArgsRole } from '../../core/autopilot-args.ts';
+import { autopilotArgsRole, isPlainDaemonArgs } from '../../core/autopilot-args.ts';
 import {
   autopilotLaunchdLabel,
   autopilotWrapperOwner,
@@ -60,10 +60,11 @@ export function scriptWrapperPath(text: string): string | null {
  * #5195: does this crontab line belong to this brain's job? A marked line
  * (`# gbrain-autopilot:<suffix>`) belongs to the brain with that suffix. An
  * unmarked line predates per-brain names: it belongs to the brain whose
- * wrapper it names, and to the default brain when it names none.
+ * wrapper it names, and to the default brain when it names none and no
+ * environment line of its `table` picks another home.
  */
-export function cronLineBelongsToBrain(line: string, job: AutopilotJob): boolean {
-  if (!crontabIndicatesAutopilotInstall(line)) return false;
+export function cronLineBelongsToBrain(line: string, job: AutopilotJob, table = line): boolean {
+  if (autopilotCronLine(line, table) !== 'daemon') return false;
   const marker = /#\s*gbrain-autopilot:([A-Za-z0-9]+)\s*$/.exec(line);
   if (marker) return job.suffix !== null && marker[1] === job.suffix;
   const wrapper = scriptWrapperPath(line);
@@ -236,7 +237,7 @@ export function detectInstalledJob(job: AutopilotJob): { installed: InstalledJob
     try {
       const crontab = readUserCrontab();
       if (!crontabIndicatesAutopilotInstall(crontab)) return null;
-      const line = crontab.split('\n').find(l => cronLineBelongsToBrain(l, job));
+      const line = crontab.split('\n').find(l => cronLineBelongsToBrain(l, job, crontab));
       if (!line) return null;
       const legacy = job.cronMarker !== null && !line.includes(job.cronMarker);
       return { target: 'linux-cron', name: job.cronMarker ?? 'crontab entry', wrapperPath: scriptWrapperPath(line), legacy };
@@ -249,14 +250,14 @@ export function detectInstalledJob(job: AutopilotJob): { installed: InstalledJob
   return { installed: null, foreign };
 }
 
-const SHELL_WORD = /(?!#)(?:'[^']*'|"(?:[^"\\`$]|\\.)*"|\\.|[^\s'"\\;&|()<>`$])+/.source;
+const SHELL_WORD = /(?!#)(?:'[^']*'|"(?:[^"\\`$]|\\.)*"|\\.|[^\s'"\\;&|()<>`$*?[])+/.source;
 
-/** The words of the one plain command a crontab line runs, or null when it is anything more: a sequence, a pipe, a variable or a substitution. */
+/** The words of the one plain command a crontab line runs, or null when it is anything more: a sequence, a pipe, a variable, a glob or a substitution. */
 function plainCronCommand(line: string): string[] | null {
   const schedule = /^\s*(?:@\S+|(?:\S+\s+){4}\S+)\s+/.exec(line);
   if (!schedule) return null;
   const words: string[] = [];
-  const token = new RegExp(`(?:#.*|\\d*(?:&>>?|>&|>>?|<)\\s*${SHELL_WORD}|(${SHELL_WORD}))\\s*`, 'y');
+  const token = new RegExp(`(?:#.*|\\d?(?:&>>?|>&|>>?|<)\\s*${SHELL_WORD}|(${SHELL_WORD}))\\s*`, 'y');
   token.lastIndex = schedule[0].length;
   while (token.lastIndex < line.length) {
     const m = token.exec(line);
@@ -269,30 +270,36 @@ function plainCronCommand(line: string): string[] | null {
 /**
  * What a crontab line has to do with autopilot. `daemon`: its one plain
  * command is the generated wrapper (autopilot-run.sh) or, from older installs,
- * `gbrain autopilot` as the daemon. Only these are gbrain's to count as an
- * install, replace or delete. `unclear`: it names autopilot inside anything
- * else (a sequence, a launcher, `cp` of the wrapper), which may or may not
- * start it, so gbrain points it out and leaves it alone. Null: not a daemon
- * line, such as a health monitor or a `pause` and `resume` around a backup (#12798).
+ * `gbrain autopilot` with only the daemon's own arguments, in a table that
+ * does not move the brain's home. Only these are gbrain's to count as an
+ * install, replace or delete. `unclear`: it names autopilot in any other way
+ * (a sequence, a launcher, `cp` of the wrapper, another brain), so gbrain
+ * points it out and leaves it alone. Null: not a daemon line, such as a health
+ * monitor or a `pause` and `resume` around a backup (#12798).
  */
-function autopilotCronLine(line: string): 'daemon' | 'unclear' | null {
-  if (/^\s*(?:#|\w+\s*=)/.test(line)) return null;
+function autopilotCronLine(line: string, table: string): 'daemon' | 'unclear' | null {
+  if (/^\s*(?:#|["']?\w+["']?\s*=)/.test(line)) return null;
   const words = plainCronCommand(line);
   if (!/autopilot-run\.sh|gbrain\S*\s+autopilot/.test(words?.join(' ') ?? line)) return null;
-  const program = basename(words?.[0] ?? '');
-  if (program === 'autopilot-run.sh') return 'daemon';
-  if (program === 'gbrain' && words![1] === 'autopilot') return autopilotArgsRole(words!.slice(2)) === 'daemon' ? 'daemon' : null;
-  return 'unclear';
+  if (!words || /^\w+=/.test(words[0]!)) return 'unclear';
+  const program = basename(words[0]!);
+  if (program === 'autopilot-run.sh') return words.length === 1 && scriptWrapperPath(line) === words[0] ? 'daemon' : 'unclear';
+  if (program !== 'gbrain' || words[1] !== 'autopilot') return 'unclear';
+  const args = words.slice(2);
+  if (autopilotArgsRole(args) !== 'daemon') return null;
+  // An unescaped % ends a cron command, and an environment line can point the command at another brain.
+  const plain = line.includes('gbrain autopilot') && isPlainDaemonArgs(args) && !line.includes('%') && !/^\s*["']?(?:GBRAIN_)?HOME["']?\s*=/m.test(table);
+  return plain ? 'daemon' : 'unclear';
 }
 
 /** Does this crontab contain an autopilot INSTALL line, one gbrain wrote to run the daemon? Pure. */
 export function crontabIndicatesAutopilotInstall(crontab: string): boolean {
-  return crontab.split('\n').some(line => autopilotCronLine(line) === 'daemon');
+  return crontab.split('\n').some(line => autopilotCronLine(line, crontab) === 'daemon');
 }
 
 /** The lines gbrain leaves to the user, by number: their text can hold credentials. Null when there are none. */
 export function unclearCronLinesNotice(crontab: string): string | null {
-  const numbers = crontab.split('\n').flatMap((line, i) => autopilotCronLine(line) === 'unclear' ? [i + 1] : []);
+  const numbers = crontab.split('\n').flatMap((line, i) => autopilotCronLine(line, crontab) === 'unclear' ? [i + 1] : []);
   if (numbers.length === 0) return null;
   return `Your crontab also names autopilot on line ${numbers.join(', ')}. gbrain did not write that and left it alone. If it starts autopilot, remove it with \`crontab -e\`.`;
 }

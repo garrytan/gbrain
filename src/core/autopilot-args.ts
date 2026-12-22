@@ -40,3 +40,15 @@ export function autopilotArgsRole(args: string[]): 'daemon' | 'mode' | 'refused'
   }
   return role;
 }
+
+const DAEMON_SWITCHES = new Set(['start', '--json', '--no-worker', '--inline']);
+const DAEMON_VALUE_FLAGS = new Set(['--repo', '--interval']);
+
+/** Are these only the daemon's own arguments, spelled in full? Anything else may name another brain or not run at all. */
+export function isPlainDaemonArgs(args: string[]): boolean {
+  for (let i = 0; i < args.length; i++) {
+    if (DAEMON_SWITCHES.has(args[i]!)) continue;
+    if (!DAEMON_VALUE_FLAGS.has(args[i]!) || !/^[^-]/.test(args[++i] ?? '')) return false;
+  }
+  return true;
+}
