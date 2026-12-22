@@ -219,8 +219,6 @@ export interface MarkdownTree {
   files: Array<{ path: string; relPath: string; slug: string }>;
   slugToPath: Map<string, string>;
   preservedTargets?: Map<string, string>;
-  /** #13187: the walk went on without a folder it could not open, so a page missing from the tree may still have its file there. */
-  skippedFolders?: boolean;
 }
 
 /**
@@ -273,12 +271,6 @@ export interface PreservedLinkTargetsOpts {
   gitRoot?: string | null;
   /** Join root for DB `source_path` rows (defaults to `dir`; differs under `--source-root` scoped syncs). */
   rowRoot?: string;
-}
-
-/** Every live page of the source the walk did not find, whatever path it records: a link to one of them stays. */
-async function loadPagesMissingFromWalk(engine: Pick<BrainEngine, 'executeRaw'>, walkedSlugs: ReadonlySet<string>, sourceId: string): Promise<Map<string, string>> {
-  const rows = await engine.executeRaw<{ slug: string; type: string | null }>('SELECT slug, type FROM pages WHERE source_id = $1 AND deleted_at IS NULL', [sourceId]);
-  return new Map(rows.filter(row => !walkedSlugs.has(row.slug)).map(row => [row.slug, row.type?.trim() ?? '']));
 }
 
 /**
@@ -365,8 +357,7 @@ export async function withPreservedLinkTargets(
   opts: PreservedLinkTargetsOpts = {},
 ): Promise<MarkdownTree> {
   if (tree.preservedTargets !== undefined) return tree;
-  const walked = new Set(tree.slugToPath.keys());
-  const preservedTargets = tree.skippedFolders ? await loadPagesMissingFromWalk(engine, walked, opts.sourceId ?? DEFAULT_SOURCE_ID) : await loadPreservedLinkTargets(engine, dir, walked, opts);
+  const preservedTargets = await loadPreservedLinkTargets(engine, dir, new Set(tree.slugToPath.keys()), opts);
   return { ...tree, preservedTargets };
 }
 
@@ -389,7 +380,7 @@ export async function indexMarkdownTree(
   const unreadable: UncheckablePath[] = [];
   for (const _ of markdownWalk(dir, dir, emit, metafilePages, undefined, entry => unreadable.push(entry), filter)) await new Promise<void>(resolve => setImmediate(resolve));
   await refuseUnreadable(dir, unreadable, filter);
-  return unreadable.length > 0 ? { ...tree, skippedFolders: true } : tree;
+  return tree;
 }
 
 async function refuseUnreadable(dir: string, unreadable: UncheckablePath[], filter: MarkdownWalkFilter | undefined): Promise<void> {
@@ -421,7 +412,7 @@ export async function indexEngineMarkdownTree(
   const [metafilePages, filter] = await Promise.all([readMetafilePagesMode(engine),
     buildConfigMarkdownWalkFilter(engine, [], { engine, root: dir, sourceId: opts?.sourceId })]);
   const tree = await indexMarkdownTree(dir, metafilePages, filter);
-  if (opts?.includePreserved !== false && (opts?.sourceId !== undefined || tree.skippedFolders) && typeof engine.executeRaw === 'function') {
+  if (opts?.includePreserved !== false && opts?.sourceId !== undefined && typeof engine.executeRaw === 'function') {
     return withPreservedLinkTargets(engine as Pick<BrainEngine, 'executeRaw'>, dir, tree, opts);
   }
   return tree;
