@@ -37,20 +37,35 @@ export async function clearTieHeldGenerationRows(raw: EngineRawRead, sourceId: s
   await raw(CLEAR_TIES_SQL, [sourceId, kind, ownerPrefix]);
 }
 
-const ATOM_WRITE_ORIGIN_EVIDENCE_SQL = `SELECT p.slug FROM pages p
-  WHERE p.source_id = $1 AND p.type = 'atom' AND p.deleted_at IS NULL
+const ATOM_AUTO_RETIRE_BASE_WHERE = `p.source_id = $1 AND p.type = 'atom' AND p.deleted_at IS NULL
     AND p.body_storage = 'inline'
     AND p.slug = ANY($2::text[])
-    AND p.write_origin->>'channel' = 'derive:atoms'
     AND p.trust_tier NOT IN ('operator_curated', 'user_confirmed')
+    AND (p.write_origin IS NULL OR p.write_origin->>'channel' IN ('derive:atoms', 'trust_relower'))
     AND COALESCE(p.frontmatter->>'extracted_by', '') LIKE 'extract\\_atoms%'
     AND NULLIF(btrim(COALESCE(p.frontmatter->>'imported_from', '')), '') IS NULL
     AND NOT (p.frontmatter ? 'readable_by')
     AND NOT (p.frontmatter ? 'pinned_question')
     AND NOT EXISTS (SELECT 1 FROM facts f WHERE f.source_id = p.source_id AND f.source_markdown_slug = p.slug)
-    AND NOT EXISTS (SELECT 1 FROM takes t WHERE t.page_id = p.id)
+    AND NOT EXISTS (SELECT 1 FROM takes t WHERE t.page_id = p.id AND COALESCE(t.source, '') <> 'cli:takes-bootstrap-from-pages')
     AND NOT EXISTS (SELECT 1 FROM timeline_entries te WHERE te.page_id = p.id)
-    AND NOT EXISTS (SELECT 1 FROM tags tg WHERE tg.page_id = p.id AND tg.tag_source = 'added')`;
+    AND NOT EXISTS (SELECT 1 FROM tags tg WHERE tg.page_id = p.id)`;
+
+const ATOM_AUTO_RETIRE_ELIGIBLE_SQL = `SELECT p.slug FROM pages p WHERE ${ATOM_AUTO_RETIRE_BASE_WHERE}`;
+
+const ATOM_WRITE_ORIGIN_EVIDENCE_SQL = `SELECT p.slug FROM pages p
+  WHERE ${ATOM_AUTO_RETIRE_BASE_WHERE}
+    AND p.write_origin->>'channel' = 'derive:atoms'`;
+
+/**
+ * Live inline atom rows with `extract_atoms` provenance and no user/owner curation, tags, ACLs, pins, or
+ * non-bootstrap annotations. Applied across every automatic retirement and evidence route.
+ */
+export async function readAtomAutoRetireEligible(raw: EngineRawRead, sourceId: string, slugs: readonly string[]): Promise<Set<string>> {
+  if (!slugs.length) return new Set();
+  const rows = await raw<{ slug: string }>(ATOM_AUTO_RETIRE_ELIGIBLE_SQL, [sourceId, [...slugs]]);
+  return new Set(rows.map(row => row.slug));
+}
 
 /**
  * Unrecorded inline atom rows whose live revision was stamped directly by the `derive:atoms` trust trigger

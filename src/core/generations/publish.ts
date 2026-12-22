@@ -41,8 +41,8 @@ export interface PublishRequest<C = unknown> {
   context?: C;
   /** An operator release of this held row (repair generations --mode release-held). */
   release?: { holdId: string; reason: HeldReason };
-  /** A previewed operator retirement (`gbrain repair stale-atoms`): retire exactly these keys, stamped `retiredBy`; `items` is ignored. */
-  approved?: { retire: readonly string[]; retiredBy: DerivedRetiredBy; expect?: Readonly<Record<string, string>> };
+  /** A previewed operator or automatic withdrawal retirement: retire matched keys, stamped `retiredBy`; `items` is ignored. */
+  approved?: { retire: readonly string[]; retiredBy: DerivedRetiredBy; expect?: Readonly<Record<string, string>>; requireEvidence?: boolean };
   /** Unmanaged only: runs in the activation transaction after the retirements (stale-atoms invalidates the origin's completions there). */
   onRetired?: (tx: BrainEngine, retired: readonly string[]) => Promise<void>;
   /** Unmanaged only: extra item keys locked under lockGeneration before activation (e.g. carried chronicle events). */
@@ -58,8 +58,8 @@ export interface PublishRequest<C = unknown> {
 }
 
 export type PublishOutcome =
-  | { state: 'published'; generationId: number; generation: number; puts: string[]; kept: string[]; adopted: string[]; retired: string[]; protected: string[] }
-  | { state: 'unchanged'; generation: number | null; retired: string[]; protected: string[] }
+  | { state: 'published'; generationId: number; generation: number; puts: string[]; kept: string[]; adopted: string[]; retired: string[]; protected: string[]; mismatched?: string[] }
+  | { state: 'unchanged'; generation: number | null; retired: string[]; protected: string[]; mismatched?: string[] }
   | { state: 'held'; reason: HeldReason; holdId: string; context: Record<string, unknown> };
 
 /** Item-set hash of a result: what an identical replay and a held row bind. */
@@ -248,25 +248,37 @@ export async function planPublication<C>(db: BrainEngine, adapter: GenerationAda
     ? await adapter.prepareItems(db, key, request.items, request.context, { managed: opts.managed, liveLocator: live?.locator ?? null, liveItemKeys })
     : request.items;
   const rows = await adapter.readItems(db, key, itemKeys, request.context);
-  const unrecorded = [...rows.values()].filter(row => row.owned && row.live && !live?.items.has(row.key) && !proposedKeys.has(row.key));
-  const evidence = unrecorded.length ? await adapter.legacyEvidence(db, key, unrecorded) : new Set<string>();
+  const requireEvidence = request.approved?.requireEvidence === true;
+  const approvedLiveRows = requireEvidence
+    ? [...new Set(request.approved!.retire)].map(k => rows.get(k)).filter((row): row is ItemRow => Boolean(row?.live))
+    : [];
+  const autoRetireEligible = requireEvidence && adapter.autoRetireEligible && approvedLiveRows.length
+    ? await adapter.autoRetireEligible(db, key, approvedLiveRows)
+    : undefined;
+  const unrecorded = requireEvidence
+    ? approvedLiveRows.filter(row => row.owned && !live?.items.has(row.key))
+    : [...rows.values()].filter(row => row.owned && row.live && !live?.items.has(row.key) && !proposedKeys.has(row.key));
+  const evidence = unrecorded.length ? await adapter.legacyEvidence(db, key, unrecorded, requireEvidence ? { includeWriteOrigin: true } : undefined) : new Set<string>();
   const valve = await readValve(db, key, request.runId);
   const proven = request.proof?.kind === 'originIneligible' ? await adapter.proofHolds?.(db, key, request.proof) === true
     : request.proof ? proofHolds(request.proof, input, live?.inputPin) : false;
   const plan = planGeneration({ live, rows, proposal, input, config, modelProduced: adapter.modelProduced, inPlace: adapter.publishesInPlace, strictOrder: adapter.strictOrder, additive: request.partial === true,
-    proofHolds: proven, evidence, valve, release: request.release?.reason, approvedRetire: request.approved?.retire, approvedExpect: request.approved?.expect });
+    proofHolds: proven, evidence, valve, release: request.release?.reason, approvedRetire: request.approved?.retire, approvedExpect: request.approved?.expect,
+    approvedRequireEvidence: requireEvidence, autoRetireEligible });
   return { input, rows, plan, proposal };
 }
 
 /** The ledger rows of a publish plan; `pending` marks the items a managed member request still overwrites or retires. */
 export function ledgerItems(plan: Extract<Plan, { kind: 'publish' }>, rows: ReadonlyMap<string, ItemRow>, live: LiveGeneration | null,
-  pending: { overwrites?: ReadonlySet<string>; retires?: boolean } = {}): LedgerItem[] {
+  pending: { overwrites?: ReadonlySet<string>; retires?: boolean; preserveKeptIdentity?: boolean } = {}): LedgerItem[] {
   const preimage = (itemKey: string) => rows.get(itemKey)?.preimage();
   const rewritten = (itemKey: string) => pending.overwrites?.has(itemKey) === true;
   return [
     ...plan.puts.map(item => ({ key: item.key, identityHash: item.identityHash, action: 'published' as const,
       ...(rows.get(item.key)?.live ? { preimage: preimage(item.key) } : {}), ...(rewritten(item.key) ? { pending: true } : {}) })),
-    ...plan.kept.map(itemKey => ({ key: itemKey, identityHash: rows.get(itemKey)!.identityHash, action: 'kept' as const, ...(rewritten(itemKey) ? { pending: true } : {}) })),
+    ...plan.kept.map(itemKey => ({ key: itemKey,
+      identityHash: pending.preserveKeptIdentity && live?.items.has(itemKey) ? live.items.get(itemKey)! : rows.get(itemKey)!.identityHash,
+      action: 'kept' as const, ...(rewritten(itemKey) ? { pending: true } : {}) })),
     ...plan.adopted.map(itemKey => ({ key: itemKey, identityHash: rows.get(itemKey)!.identityHash, action: 'adopted' as const, ...(rewritten(itemKey) ? { pending: true } : {}) })),
     ...plan.carried.map(itemKey => ({ key: itemKey, identityHash: live!.items.get(itemKey)!, action: 'kept' as const })),
     ...plan.retires.map(itemKey => ({ key: itemKey, identityHash: rows.get(itemKey)!.identityHash, action: 'retired' as const, preimage: preimage(itemKey),
@@ -288,12 +300,15 @@ export async function publishGeneration<C>(engine: BrainEngine, adapter: Generat
   let activeSetHash = initialSetHash;
   let activeOpId = initialOpId;
   const itemKeys = [...new Set([...request.items.map(item => item.key), ...(request.approved?.retire ?? []), ...(request.lockExtraKeys ?? [])])];
+  const preRows = request.approved ? null : await adapter.readItems(engine, key, itemKeys, request.context);
+  const lockItemKeys = [...new Set([...itemKeys, ...(preRows ? [...preRows.values()].filter(row => row.live && row.owned).map(row => row.key) : [])])];
+  const lockedItemKeySet = new Set(lockItemKeys);
   const stopped = await exhaustedHold(engine, activeRequest, config, activeSetHash);
   if (stopped) return stopped;
   const rawItems = new Map(request.items.map(item => [item.key, item]));
   try {
     const outcome = await maintenanceTransaction(engine, async tx => {
-      await lockGeneration(tx, adapter as GenerationAdapter<unknown>, key, itemKeys);
+      await lockGeneration(tx, adapter as GenerationAdapter<unknown>, key, lockItemKeys);
       const replay = await readLiveReplay(tx, initialOpId);
       if (replay) return replay;
       if (request.release) {
@@ -346,8 +361,11 @@ export async function publishGeneration<C>(engine: BrainEngine, adapter: Generat
           }
         }
         await request.onActivated?.(tx, { state: 'unchanged', live, itemKeys: [...(live?.items.keys() ?? [])] });
-        return { state: 'unchanged', generation: live?.generation ?? null, retired: [], protected: plan.protectedKeys } satisfies PublishOutcome;
+        return { state: 'unchanged', generation: live?.generation ?? null, retired: [], protected: plan.protectedKeys,
+          ...(plan.mismatched?.length ? { mismatched: plan.mismatched } : {}) } satisfies PublishOutcome;
       }
+      const unlockedRetires = plan.retires.filter(itemKey => !lockedItemKeySet.has(itemKey));
+      if (unlockedRetires.length) throw liveConflict(key, unlockedRetires);
       if (plan.puts.length) await adapter.publishItems(tx, key, plan.puts, request.context, { liveLocator: live?.locator ?? null, liveItemKeys, rawItems, ...(request.release ? { releaseHeld: true } : {}) });
       await faultPoint('generation:published', { sourceId: key.sourceId, operation: key.kind });
       const current = [...plan.puts.map(item => [item.key, item.identityHash] as const), ...[...plan.kept, ...plan.adopted].map(itemKey => [itemKey, rows.get(itemKey)!.identityHash] as const)];
@@ -356,14 +374,15 @@ export async function publishGeneration<C>(engine: BrainEngine, adapter: Generat
       await adapter.retireItems(tx, key, plan.retires, request.approved?.retiredBy ?? adapter.retiredBy);
       if (plan.retires.length) await request.onRetired?.(tx, plan.retires);
       await faultPoint('generation:retired', { sourceId: key.sourceId, operation: key.kind });
-      const activatedItems = ledgerItems(plan, rows, live);
+      const activatedItems = ledgerItems(plan, rows, live, { preserveKeptIdentity: request.approved !== undefined });
       const activated = await activateGeneration(tx, key, live, { operationId: effectiveOpId, runId: request.runId, input, setHash: effectiveSetHash, locator: request.locator,
         completeness: { complete: !request.partial, proof: request.proof?.kind ?? null, released: request.release?.reason ?? null,
           ...(request.approved ? { approved: request.approved.retiredBy } : {}), ...request.note } }, activatedItems);
       await request.onActivated?.(tx, { state: 'published', live, itemKeys: activatedItems.filter(i => i.action !== 'retired').map(i => i.key) });
       if (plan.retires.length) await bumpValve(tx, key, request.runId, plan.retires.length);
       return { state: 'published', generationId: activated.id, generation: activated.generation, puts: plan.puts.map(item => item.key), kept: plan.kept,
-        adopted: plan.adopted, retired: plan.retires, protected: plan.protectedKeys } satisfies PublishOutcome;
+        adopted: plan.adopted, retired: plan.retires, protected: plan.protectedKeys,
+        ...(plan.mismatched?.length ? { mismatched: plan.mismatched } : {}) } satisfies PublishOutcome;
     }, request.trust);
     if (outcome.state === 'published') await faultPoint('generation:activated', { sourceId: key.sourceId, operation: key.kind });
     return outcome;
@@ -371,7 +390,7 @@ export async function publishGeneration<C>(engine: BrainEngine, adapter: Generat
     const mode = await managedPersistenceEnabled(engine).then(managed => managed ? 'managed' : 'unmanaged', () => 'unknown');
     logFailure(key, activeOpId, 'publish', mode, error);
     const code = failureCode(error);
-    if (code !== 'generation_fenced') {
+    if (code !== 'generation_fenced' && !(request.approved?.requireEvidence && code === 'generation_live_conflict')) {
       await recordAttempt(engine, key, config, activeRequest, activeSetHash, code)
         .catch(counted => logFailure(key, activeOpId, 'attempt count', mode, counted));
     }

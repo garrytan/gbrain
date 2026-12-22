@@ -37,16 +37,20 @@ export interface PlanInput {
   valve: { windowRetired: number; ownedTotal: number };
   /** The held reason an operator release overrides (`shrunk`, `valve`, `attempts_exhausted`). */
   release?: HeldReason;
-  /** An operator-approved retirement (a previewed repair): retire exactly these live owned keys, keep the rest; no floor or valve. */
+  /** An approved retirement (previewed repair or automatic withdrawal): retire matched live keys, keep the rest; no floor or valve. */
   approvedRetire?: readonly string[];
-  /** The identity each approved key had when the operator previewed it; a key edited since is not retired. */
+  /** The identity each approved key had when selected/previewed; a key edited since is not retired. */
   approvedExpect?: Readonly<Record<string, string>>;
+  /** Automatic non-operator retirement: require database-verified provenance and unedited live eligibility; skip segmented rows instead of holding siblings. */
+  approvedRequireEvidence?: boolean;
+  /** Keys currently free of user curation/edits for automatic retirement (recorded and unrecorded alike). */
+  autoRetireEligible?: ReadonlySet<string>;
 }
 
 export type Plan =
-  | { kind: 'publish'; puts: ProposedItem[]; kept: string[]; adopted: string[]; retires: string[]; carried: string[]; protectedKeys: string[] }
+  | { kind: 'publish'; puts: ProposedItem[]; kept: string[]; adopted: string[]; retires: string[]; carried: string[]; protectedKeys: string[]; mismatched?: string[] }
   | { kind: 'held'; reason: HeldReason; context: Record<string, unknown> }
-  | { kind: 'unchanged'; protectedKeys: string[] };
+  | { kind: 'unchanged'; protectedKeys: string[]; mismatched?: string[] };
 
 export function planGeneration(input: PlanInput): Plan {
   const { live, rows, proposal, config } = input;
@@ -92,15 +96,44 @@ export function planGeneration(input: PlanInput): Plan {
   return { kind: 'publish', puts, kept, adopted, retires, carried, protectedKeys };
 }
 
-/** A previewed operator retirement: the approved keys still live and owned retire, every other live item is kept. */
+/** A previewed operator or automatic withdrawal retirement: matched approved keys retire, every other live item is kept. */
 function planApprovedRetirement(input: PlanInput, approved: readonly string[], expect?: Readonly<Record<string, string>>): Plan {
-  const recorded = [...(input.live?.items.keys() ?? [])].filter(key => input.rows.get(key)?.live);
-  const retires = [...new Set(approved)].filter(key => { const row = input.rows.get(key);
-    return row?.live && (recorded.includes(key) || (row.owned && input.evidence.has(key))) && (!expect || expect[key] === row.identityHash); }).sort();
-  const protectedKeys = [...input.rows.values()].filter(row => row.owned && row.live && !recorded.includes(row.key) && !retires.includes(row.key)).map(row => row.key).sort();
-  if (retires.some(key => input.rows.get(key)?.segmented)) return { kind: 'held', reason: 'segmented_unsupported', context: { retires: retires.length } };
-  if (!retires.length) return { kind: 'unchanged', protectedKeys };
-  return { kind: 'publish', puts: [], kept: recorded.filter(key => !retires.includes(key)).sort(), adopted: [], retires, carried: [], protectedKeys };
+  const requireEvidence = input.approvedRequireEvidence === true;
+  const recordedMap = input.live?.items ?? new Map<string, string>();
+  const recorded = [...recordedMap.keys()].filter(key => input.rows.get(key)?.live);
+  const recordedSet = new Set(recorded);
+  const approvedUnique = [...new Set(approved)];
+  const mismatched = expect
+    ? approvedUnique.filter(key => {
+        const wanted = expect[key];
+        const row = input.rows.get(key);
+        return wanted !== undefined && Boolean(row?.live && row.identityHash !== wanted);
+      }).sort()
+    : [];
+  const matched = approvedUnique.filter(key => {
+    const row = input.rows.get(key);
+    if (!row?.live) return false;
+    if (expect && expect[key] !== row.identityHash) return false;
+    if (!requireEvidence) return recordedSet.has(key) || row.owned;
+    if (input.autoRetireEligible && !input.autoRetireEligible.has(key)) return false;
+    if (recordedSet.has(key)) return row.owned && recordedMap.get(key) === row.identityHash;
+    return row.owned && input.evidence.has(key);
+  }).sort();
+  const segmentedSkipped = requireEvidence ? matched.filter(key => input.rows.get(key)?.segmented) : [];
+  const retires = requireEvidence ? matched.filter(key => !input.rows.get(key)?.segmented) : matched;
+  const retireSet = new Set(retires);
+  const protectedSet = new Set<string>([
+    ...[...input.rows.values()].filter(row => row.owned && row.live && !recordedSet.has(row.key) && !retireSet.has(row.key)).map(row => row.key),
+    ...(requireEvidence ? approvedUnique.filter(key => {
+      const row = input.rows.get(key);
+      return Boolean(row?.live && !retireSet.has(key) && !mismatched.includes(key));
+    }) : []),
+    ...segmentedSkipped,
+  ]);
+  const protectedKeys = [...protectedSet].sort();
+  if (!requireEvidence && retires.some(key => input.rows.get(key)?.segmented)) return { kind: 'held', reason: 'segmented_unsupported', context: { retires: retires.length } };
+  if (!retires.length) return { kind: 'unchanged', protectedKeys, ...(mismatched.length ? { mismatched } : {}) };
+  return { kind: 'publish', puts: [], kept: recorded.filter(key => !retireSet.has(key)).sort(), adopted: [], retires, carried: [], protectedKeys, ...(mismatched.length ? { mismatched } : {}) };
 }
 
 function sameKeys(a: ReadonlySet<string>, b: ReadonlyMap<string, unknown>): boolean {

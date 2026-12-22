@@ -57,7 +57,9 @@ export interface GenerationAdapter<C = unknown> {
   /** Rows of the named keys (deleted rows included) and of every live row the key owns by its origin metadata. */
   readItems(engine: BrainEngine, key: GenerationKey, itemKeys: readonly string[], context?: C): Promise<Map<string, ItemRow>>;
   /** Of these unrecorded owned rows, the keys whose retained producer evidence shows them unedited at their identity. */
-  legacyEvidence(engine: BrainEngine, key: GenerationKey, rows: readonly ItemRow[]): Promise<Set<string>>;
+  legacyEvidence(engine: BrainEngine, key: GenerationKey, rows: readonly ItemRow[], opts?: { includeWriteOrigin?: boolean }): Promise<Set<string>>;
+  /** Live rows eligible for automatic (non-operator) retirement (free of owner curation, user edits, tags, pins, or ACLs). */
+  autoRetireEligible?(engine: BrainEngine, key: GenerationKey, rows: readonly ItemRow[]): Promise<Set<string>>;
   /** Optionally validates and preserves proposed items against stored rows before planning and hashing. */
   prepareItems?(db: BrainEngine, key: GenerationKey, items: readonly ProposedItem[], context?: C,
     opts?: { managed?: boolean; liveLocator?: string | null; liveItemKeys?: ReadonlySet<string>; releaseHeld?: boolean }): Promise<readonly ProposedItem[]>;

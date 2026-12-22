@@ -103,7 +103,7 @@ import type { BatchLaneDeps } from '../ai/batch/lane.ts';
 import { acceptedPendingReceipt } from '../persistence/accepted-pending.ts';
 import { AtomPageStateError, canonicalPageInputs, MAX_DETERMINISTIC_FAILURES, PAGE_ATOMS_CURRENT_EXCLUSION_SQL, readAtomPageIdentity, renamedPrivateReofferSql, reuseUnchangedAtoms, scanStillCurrentSql, currentPageInput, writeAtomPageState, type AtomPageInput } from './extract-atoms-page-state.ts';
 import { heldRowsForCaller } from '../eligibility/fence-overlay.ts';
-import { atomGenerationOrigin, atomInputPin, heldAtomInputExclusionSql, publishManagedAtomsWithRename, publishUnmanagedAtoms, resolveTranscriptAtomSlug, resolveTranscriptKeys, retireOnEmptyRescan, retireRenamedOriginAtoms, transcriptRoot } from './extract-atoms-generation.ts';
+import { atomGenerationOrigin, atomInputPin, checkHeldPageWithdrawals, heldAtomInputExclusionSql, publishManagedAtomsWithRename, publishUnmanagedAtoms, resolveTranscriptAtomSlug, resolveTranscriptKeys, retireOnEmptyRescan, retireRenamedOriginAtoms, retireWithdrawnQuoteAtoms, transcriptRoot } from './extract-atoms-generation.ts';
 import { currentHoldIds, heldForInput } from '../generations/publish.ts';
 import { ATOM_TYPES, ATOMS_RESPONSE_SCHEMA } from './extract-atoms-schema.ts';
 import { parseAtomsOutcome } from './extract-atoms-parse.ts';
@@ -1107,7 +1107,11 @@ export async function runPhaseExtractAtoms(
       if (resumed === 'done') { duplicatesSkipped++; await batchRun.lane?.settleOrigin(atomBatchOrigin(item)); continue; }
       if (resumed === 'held') { heldFailed++; continue; } // #6325: settled after repeated failures; doctor lists it
       // GBRA-161: a complete read whose result for this same input and policy is already held is not computed again.
-      if (!opts.dryRun && !truncated && await heldForInput(engine, atomGenerationOrigin(sourceId, item).key, origin ? atomOriginPin(origin) : atomInputPin(item))) { duplicatesSkipped++; continue; }
+      if (!opts.dryRun && !truncated && await heldForInput(engine, atomGenerationOrigin(sourceId, item).key, origin ? atomOriginPin(origin) : atomInputPin(item))) {
+        const heldAction = await checkHeldPageWithdrawals(engine, sourceId, item, promptContent, { runId, originLabel, omitRows, atomFiles, managed: managed && origin ? { session: managed, origin } : undefined });
+        if (heldAction === 'skip') { duplicatesSkipped++; continue; }
+        if (heldAction === 'defer') continue;
+      }
       const reused = !opts.dryRun && !origin && !atomFiles && item.kind === 'page' && !truncated && input.inputSha256
         ? await reuseUnchangedAtoms(engine, sourceId, item, input.inputSha256, { visibility, date: contentDate ? String(contentDate) : null, legacyInputSha256s: input.legacyInputSha256s }, opts.signal)
         : !opts.dryRun && managed && origin && item.kind === 'page' && await reuseManagedAtomCompletion(engine, managed, origin, item, promptContent, { visibility, date: contentDate ? String(contentDate) : null, legacyInputSha256s: input.legacyInputSha256s, omitRows }); // GST-4020 (#10435), GST-4135, #10886
@@ -1150,16 +1154,7 @@ export async function runPhaseExtractAtoms(
       }
       const atoms = parseOutcome.atoms;
       if (atoms.length === 0) {
-        // #2144: tombstone zero-yield pages so they stop being rediscovered.
-        // Idempotency is keyed on atom rows — a page that yields no atoms
-        // leaves no row, so pre-fix it re-entered the discovery window every
-        // run (wedging --drain with a false no_progress and re-spending
-        // nightly budget on the same pages). Stamp the content hash we
-        // scanned; discovery skips the page only while its content is
-        // unchanged (edits re-eligibilize, mirroring atom-row staleness).
-        // Only stamped after a SUCCESSFUL chat call — LLM failures take the
-        // catch path below and stay retryable, and malformed output is
-        // counted above (gbrain#4148), never stamped as success.
+        // #2144: tombstone zero-yield pages after a successful chat call (malformed/error stay retryable, #4148).
         //
         // v146: transcripts now stamp too, IMMEDIATELY, exactly as pages do —
         // a zero-yield is a settled answer about this content, not a failure,
@@ -1301,6 +1296,10 @@ export async function runPhaseExtractAtoms(
         // completed page with no edges forever. A failure here throws to the
         // item catch: the provisional hashes keep the item discoverable and
         // the deterministic slugs make the retry converge.
+        const withdrawnBeforePublish = item.kind === 'page' && !truncated ? await retireWithdrawnQuoteAtoms(engine, sourceId, item, promptContent,
+          { runId, originLabel, omitRows, excludeSlugs: new Set(importedSlugs), managed: managed && origin ? { session: managed, origin } : undefined }) : null;
+        if (withdrawnBeforePublish?.retired.length && !origin) await atomFiles?.write([], withdrawnBeforePublish.retired);
+        if (withdrawnBeforePublish?.deferred) continue;
         if (managed && origin) {
           for (const atom of managedAtoms) atom.links = provenanceLinks.filter(link => link.to_slug === atom.slug);
           throwIfAborted(opts.signal, 'extract_atoms');
@@ -1593,7 +1592,7 @@ async function resolvePageAtomSlug(
   if (!titles) {
     titles = new Map();
     const rows = await engine.executeRaw<{ slug: string; title: string }>(
-      `SELECT slug, title FROM pages WHERE type = 'atom' AND deleted_at IS NULL AND source_id = $1 AND frontmatter->>'source_slug' = $2 AND ${extractorOwnedAtomSql('pages')}`,
+      `SELECT slug, title FROM pages WHERE type = 'atom' AND deleted_at IS NULL AND source_id = $1 AND frontmatter->>'source_slug' = $2 AND ${extractorOwnedAtomSql('pages')} AND trust_tier NOT IN ('operator_curated', 'user_confirmed') AND (write_origin IS NULL OR write_origin->>'channel' IN ('derive:atoms', 'trust_relower'))`,
       [sourceId, sourcePageSlug]);
     for (const row of rows) titles.set(row.title.toLowerCase(), [...(titles.get(row.title.toLowerCase()) ?? []), row.slug]);
     pageAtomTitles.set(sourcePageSlug, titles);

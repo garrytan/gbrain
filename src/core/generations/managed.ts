@@ -59,6 +59,7 @@ export interface ActivationPlanIntent {
   proof: EmptySourceProof | null;
   retiredBy: DerivedRetiredBy;
   approved: boolean;
+  requireEvidence?: boolean;
   members: ActivationMember[];
   /** Items the generation keeps without a member (an approved retirement keeps the rest; a partial result carries them). */
   kept: string[];
@@ -84,8 +85,8 @@ export const memberRequestId = (activationId: string, slug: string, action: stri
 
 export type ManagedPlan =
   | { kind: 'held'; outcome: Extract<PublishOutcome, { state: 'held' }> }
-  | { kind: 'unchanged' }
-  | { kind: 'publish'; intent: ActivationPlanIntent; members: Array<ActivationMember & { item?: ProposedItem }> };
+  | { kind: 'unchanged'; protectedKeys: string[]; mismatched?: string[] }
+  | { kind: 'publish'; intent: ActivationPlanIntent; members: Array<ActivationMember & { item?: ProposedItem }>; protectedKeys: string[]; mismatched?: string[] };
 
 /**
  * Plans a managed publication without locks (the activation rechecks everything under them): a held result is recorded
@@ -112,7 +113,9 @@ export async function planManagedGeneration<C>(engine: BrainEngine, adapter: Gen
     const outcome = await engine.transaction(tx => recordHeld(tx, request.key, config, effectivePlanned as PublishRequest<unknown>, setHash, plan.reason, plan.context));
     return { kind: 'held', outcome: outcome as Extract<PublishOutcome, { state: 'held' }> };
   }
-  if (plan.kind === 'unchanged' && (!proposal.length || adapter.publishesInPlace)) return { kind: 'unchanged' };
+  if (plan.kind === 'unchanged' && (!proposal.length || adapter.publishesInPlace)) {
+    return { kind: 'unchanged', protectedKeys: plan.protectedKeys, ...(plan.mismatched?.length ? { mismatched: plan.mismatched } : {}) };
+  }
   const retires = plan.kind === 'publish' ? plan.retires : [];
   // A kind whose producer already wrote its items (publishesInPlace) keeps each one live at its identity without a member.
   const inPlace = adapter.publishesInPlace === true ? proposal.filter(item => { const row = rows.get(item.key); return row?.live && row.identityHash === item.identityHash; }) : [];
@@ -128,11 +131,13 @@ export async function planManagedGeneration<C>(engine: BrainEngine, adapter: Gen
   ];
   const operationId = publishOperationId(effectivePlanned as PublishRequest<unknown>, setHash);
   const kept = request.approved && plan.kind === 'publish' ? plan.kept : inPlace.map(item => item.key);
-  return { kind: 'publish', members, intent: { kind: GENERATION_ACTIVATE_INTENT, activationId: activationRequestId(operationId, opts.scope ?? null), key: request.key,
-    expectedGeneration: planned.expectedGeneration!, input: request.input ?? input, operationId, setHash, runId: request.runId ?? null, partial: request.partial === true,
-    proof: request.proof ?? null, retiredBy: request.approved?.retiredBy ?? opts.retiredBy ?? adapter.retiredBy, approved: request.approved !== undefined,
-    members: members.map(({ item: _item, ...member }) => member), kept, carried: plan.kind === 'publish' ? plan.carried : [],
-    context: request.context ?? null, locator: opts.locator ?? null, ...(request.release ? { releaseHoldId: request.release.holdId } : {}), ...(request.note || request.release ? { note: { ...request.note, ...(request.release ? { released: request.release.reason } : {}) } } : {}) } };
+  return { kind: 'publish', members, protectedKeys: plan.protectedKeys, ...(plan.mismatched?.length ? { mismatched: plan.mismatched } : {}),
+    intent: { kind: GENERATION_ACTIVATE_INTENT, activationId: activationRequestId(operationId, opts.scope ?? null), key: request.key,
+      expectedGeneration: planned.expectedGeneration!, input: request.input ?? input, operationId, setHash, runId: request.runId ?? null, partial: request.partial === true,
+      proof: request.proof ?? null, retiredBy: request.approved?.retiredBy ?? opts.retiredBy ?? adapter.retiredBy, approved: request.approved !== undefined,
+      ...(request.approved?.requireEvidence ? { requireEvidence: true } : {}),
+      members: members.map(({ item: _item, ...member }) => member), kept, carried: plan.kind === 'publish' ? plan.carried : [],
+      context: request.context ?? null, locator: opts.locator ?? null, ...(request.release ? { releaseHoldId: request.release.holdId } : {}), ...(request.note || request.release ? { note: { ...request.note, ...(request.release ? { released: request.release.reason } : {}) } } : {}) } };
 }
 
 /** Records an admitted activation and its members, in the admission transaction (before any member runs). */
@@ -186,6 +191,14 @@ export async function prepareGenerationActivation(engine: BrainEngine, row: Writ
         return !current?.live || current.identityHash !== (member.action === 'create' || (databaseOnly && member.action === 'overwrite') ? member.identity : member.before); })
         .map(member => member.slug);
       if (wrong.length) throw liveConflict(p.key, wrong);
+      if (p.requireEvidence && adapter.autoRetireEligible) {
+        const retireRows = p.members.filter(member => member.action === 'retire').map(member => rows.get(member.slug)!);
+        if (retireRows.length) {
+          const eligible = await adapter.autoRetireEligible(tx, p.key, retireRows);
+          const ineligible = retireRows.filter(row => !eligible.has(row.key)).map(row => row.key);
+          if (ineligible.length) throw liveConflict(p.key, ineligible);
+        }
+      }
       const items: LedgerItem[] = [
         ...p.members.map(member => { const current = rows.get(member.slug)!;
           const pending = databaseOnly ? {} : { pending: true };
@@ -194,7 +207,8 @@ export async function prepareGenerationActivation(engine: BrainEngine, row: Writ
           if (member.identity === member.before) return { key: member.slug, identityHash: member.identity, action: 'kept' as const, ...pending };
           const preimage = !databaseOnly ? current.preimage() : member.preimage ? { json: member.preimage, bytes: Buffer.byteLength(JSON.stringify(member.preimage)) } : undefined;
           return { key: member.slug, identityHash: member.identity, action: 'published' as const, ...(preimage ? { preimage } : {}), ...pending }; }),
-        ...p.kept.filter(slug => rows.get(slug)?.live).map(slug => ({ key: slug, identityHash: rows.get(slug)!.identityHash, action: 'kept' as const })),
+        ...p.kept.filter(slug => rows.get(slug)?.live).map(slug => ({ key: slug,
+          identityHash: p.approved && live?.items.has(slug) ? live.items.get(slug)! : rows.get(slug)!.identityHash, action: 'kept' as const })),
         ...p.carried.filter(slug => live?.items.has(slug)).map(slug => ({ key: slug, identityHash: live!.items.get(slug)!, action: 'kept' as const })),
       ];
       if (databaseOnly) await adapter.retireItems(tx, p.key, p.members.filter(member => member.action === 'retire').map(member => member.slug), p.retiredBy);

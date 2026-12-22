@@ -121,22 +121,56 @@ export async function publishManagedAtomsWithRename(engine: BrainEngine, sourceI
 export interface EmptyRescanRetirement {
   retired: string[];
   deferred: boolean;
+  protected: string[];
+}
+
+/** Checks whether a held item can skip or must first retire proven withdrawn-quote atoms (returns 'skip' | 'defer' | 'continue'). */
+export async function checkHeldPageWithdrawals(
+  engine: BrainEngine, sourceId: string, item: ExtractAtomsItem, promptContent: string,
+  opts: { runId: string; originLabel: string; omitRows?: ReadonlySet<number>; managed?: { session: ManagedAtomSession; origin: AtomOrigin }; atomFiles?: { write(written: string[], retired: string[]): Promise<void> } | null },
+): Promise<'skip' | 'defer' | 'continue'> {
+  if (item.kind !== 'page') return 'skip';
+  const res = await retireWithdrawnQuoteAtoms(engine, sourceId, item, promptContent, opts);
+  if (res.retired.length && !opts.managed) await opts.atomFiles?.write([], res.retired);
+  return res.deferred ? 'defer' : res.retired.length ? 'continue' : 'skip';
+}
+
+export async function retireWithdrawnQuoteAtoms(
+  engine: BrainEngine,
+  sourceId: string,
+  item: Extract<ExtractAtomsItem, { kind: 'page' }>,
+  promptContent: string,
+  opts: {
+    runId: string;
+    originLabel: string;
+    omitRows?: ReadonlySet<number>;
+    excludeSlugs?: ReadonlySet<string>;
+    managed?: { session: ManagedAtomSession; origin: AtomOrigin };
+  },
+): Promise<EmptyRescanRetirement> {
+  const quoted = (await withdrawnQuoteAtomCandidates(engine, sourceId, item, promptContent, opts.omitRows))
+    .filter(candidate => !opts.excludeSlugs?.has(candidate.slug));
+  const outcome = await retireApprovedAtomCandidates(engine, atomGenerationOrigin(sourceId, item).key, quoted,
+    { retiredBy: ATOM_RETIRED_BY_EXTRACT, runId: opts.runId, managed: opts.managed });
+  if (outcome.protected.length) {
+    console.error(`[extract_atoms] ${opts.originLabel}: kept ${outcome.protected.length} protected atom(s) referencing withdrawn text (${outcome.protected.join(', ')})`);
+  }
+  return outcome;
 }
 
 export async function retireOnEmptyRescan(engine: BrainEngine, sourceId: string, item: Extract<ExtractAtomsItem, { kind: 'page' }>, promptContent: string,
   visibility: string, opts: { runId: string; originLabel: string; signal?: AbortSignal; omitRows?: ReadonlySet<number>; managed?: { session: ManagedAtomSession; origin: AtomOrigin } }): Promise<EmptyRescanRetirement> {
   const retired = visibility === 'private' ? await retireRenamedOriginAtoms(engine, sourceId, item, opts) : [];
-  const quoted = await withdrawnQuoteAtomCandidates(engine, sourceId, item, promptContent, opts.omitRows);
-  const quotedOutcome = await retireApprovedAtomCandidates(engine, atomGenerationOrigin(sourceId, item).key, quoted,
-    { retiredBy: ATOM_RETIRED_BY_EXTRACT, runId: opts.runId, managed: opts.managed });
+  const quotedOutcome = await retireWithdrawnQuoteAtoms(engine, sourceId, item, promptContent, opts);
   retired.push(...quotedOutcome.retired);
-  return { retired, deferred: quotedOutcome.deferred };
+  return { retired, deferred: quotedOutcome.deferred, protected: quotedOutcome.protected };
 }
 
 /**
  * Retire pre-selected atom candidates bound to the `identityHash` captured at selection time (never re-read before
- * planning). Any live candidate whose identity changed before lock/admission is skipped and marked `deferred` so
- * the caller leaves the source page unsettled for the next run without deleting the edited atom.
+ * planning). Requires database-verified extractor provenance (`requireEvidence: true`) so hand-written, user-edited,
+ * or owner-curated atoms are kept; any live candidate whose identity changed before lock/admission is marked `deferred`
+ * from the lock-verified outcome so the caller leaves the source page unsettled for the next run.
  */
 export async function retireApprovedAtomCandidates(
   engine: BrainEngine,
@@ -149,45 +183,38 @@ export async function retireApprovedAtomCandidates(
     managed?: { session: ManagedAtomSession; origin: AtomOrigin; replacement?: { activationId?: string; generationKey?: GenerationKey; origin: AtomOrigin } };
   },
 ): Promise<EmptyRescanRetirement> {
-  if (!candidates.length) return { retired: [], deferred: false };
+  if (!candidates.length) return { retired: [], deferred: false, protected: [] };
   const slugs = candidates.map(candidate => candidate.slug);
+  const candidateSet = new Set(slugs);
   const expect = Object.fromEntries(candidates.map(candidate => [candidate.slug, candidate.identityHash]));
-  const approved = { retire: slugs, retiredBy: opts.retiredBy, expect };
-  let retired: string[];
-  let pending = false;
+  const approved = { retire: slugs, retiredBy: opts.retiredBy, expect, requireEvidence: true };
   try {
     if (opts.managed) {
       const outcome = await publishManagedAtomGeneration(engine, opts.managed.session, opts.managed.origin, [],
         { key, content: null, approved, runId: opts.runId, expectedGeneration: opts.expectedGeneration, replacement: opts.managed.replacement });
-      if (outcome.state === 'held') return { retired: [], deferred: true };
+      if (outcome.state === 'held') return { retired: [], deferred: true, protected: [] };
+      const mismatched = outcome.mismatched ?? [];
+      const protectedCandidates = (outcome.protected ?? []).filter(slug => candidateSet.has(slug));
       if (outcome.state === 'admitted') {
         const allCommitted = outcome.receipts.every(receipt => receipt.state === 'committed');
-        retired = allCommitted ? outcome.retired : [];
-        pending = !allCommitted;
-      } else {
-        retired = [];
+        return { retired: allCommitted ? outcome.retired : [], deferred: !allCommitted || mismatched.length > 0, protected: protectedCandidates };
       }
-    } else {
-      const outcome = await publishGeneration(engine, atomGenerationAdapter, { key, items: [], input: await readAtomInput(engine, key), approved,
-        runId: opts.runId, expectedGeneration: opts.expectedGeneration, context: { postCommit: [] } });
-      if (outcome.state === 'held') return { retired: [], deferred: true };
-      retired = outcome.state === 'published' ? outcome.retired : [];
+      return { retired: [], deferred: mismatched.length > 0, protected: protectedCandidates };
     }
+    const outcome = await publishGeneration(engine, atomGenerationAdapter, { key, items: [], input: await readAtomInput(engine, key), approved,
+      runId: opts.runId, expectedGeneration: opts.expectedGeneration, context: { postCommit: [] } });
+    if (outcome.state === 'held') return { retired: [], deferred: true, protected: [] };
+    const mismatched = outcome.mismatched ?? [];
+    const protectedCandidates = outcome.protected.filter(slug => candidateSet.has(slug));
+    const retired = outcome.state === 'published' ? outcome.retired : [];
+    return { retired, deferred: mismatched.length > 0, protected: protectedCandidates };
   } catch (err) {
-    if (err instanceof OperationError && (err.code === 'generation_live_conflict' || err.code === 'page_identity_changed' || err.code === 'revision_conflict')) {
-      return { retired: [], deferred: true };
+    if (err instanceof OperationError && (err.code === 'generation_live_conflict' || err.code === 'generation_fenced'
+      || err.code === 'page_identity_changed' || err.code === 'revision_conflict')) {
+      return { retired: [], deferred: true, protected: [] };
     }
     throw err;
   }
-  const retiredSet = new Set(retired);
-  const remaining = candidates.filter(candidate => !retiredSet.has(candidate.slug));
-  if (!remaining.length) return { retired, deferred: pending };
-  const afterRows = await atomGenerationAdapter.readItems(engine, key, remaining.map(candidate => candidate.slug));
-  const changed = remaining.some(candidate => {
-    const current = afterRows.get(candidate.slug);
-    return Boolean(current?.live && current.identityHash !== candidate.identityHash);
-  });
-  return { retired, deferred: pending || changed };
 }
 
 /**

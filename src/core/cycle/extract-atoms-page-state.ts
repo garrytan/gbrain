@@ -118,7 +118,7 @@ export async function reusableAtomScan(engine: SqlEngine, sourceId: string, item
        a.frontmatter->>'date' AS date, a.frontmatter->>'source_hash' AS source_hash,
        COALESCE(a.frontmatter->>'managed_extraction', '') = 'true' AS managed,
        EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id=$1 AND w.visibility='world' AND w.subject IN ('*', $2)
-         AND w.withdrawn_at > a.updated_at) AS predates_withdrawal
+         AND w.withdrawn_at > LEAST(a.created_at, a.updated_at)) AS predates_withdrawal
       FROM pages a
       WHERE a.source_id=$1 AND a.type='atom' AND a.deleted_at IS NULL
         AND (a.frontmatter->>'source_slug' = ANY(ARRAY[$2::text] || ARRAY(${renamedFromSql}))
@@ -270,9 +270,9 @@ export async function withdrawnQuoteAtoms(engine: SqlEngine, sourceId: string, i
             COALESCE((SELECT jsonb_agg(t.tag ORDER BY t.tag) FROM tags t WHERE t.page_id = a.id), '[]'::jsonb) AS tags,
             a.frontmatter->>'source_quote' AS quote,
             (floor(extract(epoch FROM COALESCE((SELECT max(st.updated_at) FROM extract_atoms_page_state st
-              WHERE st.source_incarnation=$3::uuid AND st.page_id=$4 AND st.tombstoned), a.updated_at)) * 1000000)::bigint)::text AS cutoff_us,
+              WHERE st.source_incarnation=$3::uuid AND st.page_id=$4 AND st.tombstoned), LEAST(a.created_at, a.updated_at))) * 1000000)::bigint)::text AS cutoff_us,
             COALESCE((SELECT max(st.updated_at) FROM extract_atoms_page_state st
-              WHERE st.source_incarnation=$3::uuid AND st.page_id=$4 AND st.tombstoned), a.updated_at)::text AS cutoff_at
+              WHERE st.source_incarnation=$3::uuid AND st.page_id=$4 AND st.tombstoned), LEAST(a.created_at, a.updated_at))::text AS cutoff_at
        FROM pages a
       WHERE a.source_id=$1 AND a.type='atom' AND a.deleted_at IS NULL AND a.frontmatter->>'source_slug'=$2
         ${managedClause}
@@ -282,7 +282,7 @@ export async function withdrawnQuoteAtoms(engine: SqlEngine, sourceId: string, i
             UNION ALL SELECT source_id, visibility, subject, purged_at AS at FROM fact_purges
           ) w WHERE w.source_id=$1 AND w.visibility='world' AND w.subject IN ('*', $2)
           AND w.at > COALESCE((SELECT max(st.updated_at) FROM extract_atoms_page_state st
-            WHERE st.source_incarnation=$3::uuid AND st.page_id=$4 AND st.tombstoned), a.updated_at))
+            WHERE st.source_incarnation=$3::uuid AND st.page_id=$4 AND st.tombstoned), LEAST(a.created_at, a.updated_at)))
       ORDER BY a.slug`,
     params);
   const missing = rows.filter(row => !promptContent.includes(row.quote));
@@ -402,7 +402,7 @@ export const PAGE_ATOMS_CURRENT_EXCLUSION_SQL = `AND (NOT EXISTS (
       AND done.page_id=p.id AND done.content_hash=p.content_hash AND done.tombstoned
   ) AND EXISTS (
     SELECT 1 FROM pages atom
-    JOIN fact_withdrawals w ON w.source_id=p.source_id AND w.visibility='world' AND w.subject IN ('*', p.slug) AND w.withdrawn_at > atom.updated_at
+    JOIN fact_withdrawals w ON w.source_id=p.source_id AND w.visibility='world' AND w.subject IN ('*', p.slug) AND w.withdrawn_at > LEAST(atom.created_at, atom.updated_at)
     WHERE atom.type = 'atom' AND atom.source_id = p.source_id
       AND atom.frontmatter->>'source_hash' = substring(p.content_hash from 1 for 16)
       AND COALESCE(atom.frontmatter->>'managed_extraction', '') <> 'true'

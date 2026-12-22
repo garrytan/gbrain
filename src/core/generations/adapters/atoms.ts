@@ -37,7 +37,7 @@ import { derivedGateInput } from '../../trust/derived-gate.ts';
 import { storedPageTier } from '../../trust/page-write.ts';
 import { deriveTrust, lowerDerivedPageIn } from '../../trust/taint.ts';
 import type { GenerationAdapter, GenerationKey, InputState, ProposedItem } from '../contract.ts';
-import { readAtomWriteOriginEvidence, readLiveGenerationRow } from '../../engine-sql/derived-generations.ts';
+import { readAtomAutoRetireEligible, readAtomWriteOriginEvidence, readLiveGenerationRow } from '../../engine-sql/derived-generations.ts';
 import { importPageItem, markdownItem, pageItemRow, pageVersionEvidence, preimageIdentity, preimageMarkdown, readPageRows } from './page.ts';
 
 export const ATOM_KIND = 'atom';
@@ -163,8 +163,8 @@ export const atomGenerationAdapter: GenerationAdapter<AtomGenerationContext> = {
   async readItems(engine, key, itemKeys, context) {
     const origin = originOf(key, context);
     const rows = await readPageRows(engine, key.sourceId,
-      `p.type='atom' AND (p.slug = ANY($2::text[]) OR (p.deleted_at IS NULL AND $3::text IS NOT NULL AND p.frontmatter->>'${origin.field}' = $3))`, [[...itemKeys], origin.value]);
-    return new Map(rows.map(row => [row.slug, pageItemRow(row, origin.value !== null && row.frontmatter?.[origin.field] === origin.value
+      `p.slug = ANY($2::text[]) OR (p.type='atom' AND p.deleted_at IS NULL AND $3::text IS NOT NULL AND p.frontmatter->>'${origin.field}' = $3)`, [[...itemKeys], origin.value]);
+    return new Map(rows.map(row => [row.slug, pageItemRow(row, row.type === 'atom' && origin.value !== null && row.frontmatter?.[origin.field] === origin.value
       && row.frontmatter?.imported_from == null)]));
   },
   async prepareItems(db, key, items, context, opts) {
@@ -192,10 +192,18 @@ export const atomGenerationAdapter: GenerationAdapter<AtomGenerationContext> = {
     }
     return changed ? out : items;
   },
-  async legacyEvidence(engine, key, rows) {
-    const versions = await pageVersionEvidence(engine, key.sourceId, rows, "v.frontmatter->>'extracted_by' LIKE 'extract\\_atoms%'");
-    const afterVersions = rows.filter(row => !versions.has(row.key));
+  async autoRetireEligible(engine, key, rows) {
+    return readAtomAutoRetireEligible(engine.executeRaw.bind(engine), key.sourceId, rows.map(row => row.key));
+  },
+  async legacyEvidence(engine, key, rows, opts) {
+    const cleanSlugs = await readAtomAutoRetireEligible(engine.executeRaw.bind(engine), key.sourceId, rows.map(row => row.key));
+    const cleanRows = rows.filter(row => cleanSlugs.has(row.key));
+    if (!cleanRows.length) return new Set();
+    const versionPredicate = "v.frontmatter->>'extracted_by' LIKE 'extract\\_atoms%' AND (v.write_origin->>'channel' = 'derive:atoms' OR (v.write_origin IS NULL AND NOT EXISTS (SELECT 1 FROM page_versions v2 WHERE v2.page_id = v.page_id AND v2.write_origin->>'channel' = 'derive:atoms')))";
+    const versions = await pageVersionEvidence(engine, key.sourceId, cleanRows, versionPredicate);
+    const afterVersions = cleanRows.filter(row => !versions.has(row.key));
     const receipts = await receiptEvidence(engine, key.sourceId, afterVersions);
+    if (!opts?.includeWriteOrigin) return new Set([...versions, ...receipts]);
     const afterReceipts = afterVersions.filter(row => !receipts.has(row.key));
     const origins = await readAtomWriteOriginEvidence(engine.executeRaw.bind(engine), key.sourceId, afterReceipts.map(row => row.key));
     return new Set([...versions, ...receipts, ...origins]);
@@ -286,18 +294,23 @@ async function receiptEvidence(engine: BrainEngine, sourceId: string, rows: read
   return new Set(receipts.filter(receipt => markdownItem(receipt.slug, receipt.content).identityHash === wanted.get(receipt.slug)).map(receipt => receipt.slug));
 }
 
-/** True when at least one candidate slug is a live recorded or provenance-verified atom of `key`. */
+/** True when at least one candidate slug is a live unedited recorded or provenance-verified inline atom of `key`. */
 export async function hasRetirableAtomCandidate(engine: BrainEngine, key: GenerationKey, slugs: readonly string[]): Promise<boolean> {
   if (!slugs.length) return false;
-  const [live, rows] = await Promise.all([
+  const [live, rows, eligible] = await Promise.all([
     readLiveGenerationRow(engine.executeRaw.bind(engine), key),
     atomGenerationAdapter.readItems(engine, key, slugs),
+    readAtomAutoRetireEligible(engine.executeRaw.bind(engine), key.sourceId, slugs),
   ]);
-  const recordedKeys = new Set(live?.items.map(item => item.item_key) ?? []);
-  if (slugs.some(slug => rows.get(slug)?.live && recordedKeys.has(slug))) return true;
-  const unrecorded = slugs.map(slug => rows.get(slug)).filter((row): row is NonNullable<typeof row> => Boolean(row?.live && row.owned && !recordedKeys.has(row.key)));
+  const recorded = new Map(live?.items.map(item => [item.item_key, item.identity_hash]) ?? []);
+  if (slugs.some(slug => {
+    const row = rows.get(slug);
+    return Boolean(row?.live && row.owned && !row.segmented && eligible.has(slug) && recorded.get(slug) === row.identityHash);
+  })) return true;
+  const unrecorded = slugs.map(slug => rows.get(slug)).filter((row): row is NonNullable<typeof row> =>
+    Boolean(row?.live && row.owned && !row.segmented && eligible.has(row.key) && !recorded.has(row.key)));
   if (!unrecorded.length) return false;
-  const evidence = await atomGenerationAdapter.legacyEvidence(engine, key, unrecorded);
+  const evidence = await atomGenerationAdapter.legacyEvidence(engine, key, unrecorded, { includeWriteOrigin: true });
   return unrecorded.some(row => evidence.has(row.key));
 }
 
