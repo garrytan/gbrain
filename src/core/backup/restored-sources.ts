@@ -162,7 +162,7 @@ async function assertAllRowsReadable(engine: BrainEngine): Promise<void> {
 export async function assertUntracedSupported(engine: BrainEngine): Promise<void> {
   if (engine.kind === 'rust') throw opError('invalid_params', '--include-untraced is not available on the Rust engine; nothing was changed.', 'Run gbrain sources repair-restored without --include-untraced.');
   await assertAllRowsReadable(engine);
-  if (!await hasMarks(engine)) throw opError('invalid_params', `--include-untraced needs database schema v${OWNER_ONLY_MARKS_SINCE} or later; nothing was changed.`, 'Run gbrain init --migrate-only on the machine that hosts this brain, then try again.');
+  if (!await hasMarks(engine)) throw opError('invalid_params', `--include-untraced needs database schema v${OWNER_ONLY_MARKS_SINCE} or later; nothing was changed.`, "Upgrade this brain's own database schema, then try again; check-restored names the next step.");
 }
 const hasMarks = async (engine: BrainEngine): Promise<boolean> => Number(await engine.getConfig('version')) >= OWNER_ONLY_MARKS_SINCE;
 

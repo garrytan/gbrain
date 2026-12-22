@@ -256,6 +256,8 @@ for (const kind of testBackends()) {
       await brain(kind, 'deleted-two-step');
       await withBrain(engine => engine.executeRaw(`DELETE FROM pages WHERE slug = 'notes/src-imessage'`));
       expect((await run('repair-restored', '--apply')).repaired).toHaveLength(4);
+      expect(await run('repair-restored', '--apply')).toMatchObject({ applied: true, repaired: [], notice: expect.stringContaining('checked independently') });
+      expect((await cli(home, ['sources', 'repair-restored', '--apply'])).out).not.toContain('Nothing needed a repair');
       expect(await run('check-restored')).toMatchObject({ needs_repair: false, untraced_rows: 1, notice: expect.stringContaining('checked independently'), next: ['gbrain', '--brain', 'host', 'sources', 'repair-restored', '--include-untraced'] });
       expect((await run('repair-restored', '--include-untraced')).next).toEqual(['gbrain', '--brain', 'host', 'sources', 'repair-restored', '--apply', '--include-untraced']);
       expect(await run('repair-restored', '--include-untraced', '--apply')).toMatchObject({ marked_rows: 1, repaired: [] });
@@ -365,8 +367,11 @@ for (const kind of testBackends()) {
       expect(await withPglite(host, digest)).toEqual(hostBefore);
       await withBrain(engine => engine.setConfig('version', '321'));
       const old = (await cli(host, ['--brain', 'team', 'sources', 'check-restored'])).out;
-      expect(old).toContain('on the machine that hosts this brain');
-      expect(old).not.toContain('gbrain init');
+      expect(old).toContain('Upgrade the schema of brain "team" from its own gbrain home, not from here');
+      const refused = (await cli(host, ['--brain', 'team', 'sources', 'repair-restored', '--include-untraced', '--apply', '--json'])).out;
+      expect(refused).toContain('needs database schema v322');
+      for (const text of [old, refused]) expect(text).not.toContain('gbrain init');
+      expect(await withPglite(host, digest)).toEqual(hostBefore);
     }, 240_000);
 
     test('a second restore of an affected brain still leads back to the first one\'s settings; a broken record is reported', async () => {
