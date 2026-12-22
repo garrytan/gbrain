@@ -106,7 +106,7 @@ export const HYGIENE_CHECK_NAMES: ReadonlySet<string> = new Set([
   'rust_engine_addon', 'safe_index_pending', 'salience_health', 'schema_columns', 'schema_function_bodies',
   'schema_pack_active', 'schema_pack_consistency', 'schema_pack_source_drift', 'scraper_junk_pages', 'search_mode',
   'segmented_storage', 'self_capture', 'self_upgrade_health', 'serve_build_drift',
-  'session_lane_budget', 'shared_skills_sources', 'skill_brain_first', 'skill_conformance', 'skill_currency',
+  'session_lane_budget', 'shadow_leftovers', 'shared_skills_sources', 'skill_brain_first', 'skill_conformance', 'skill_currency',
   'skill_follow_health', 'skill_health', 'skill_preconditions', 'skill_save_hooks', 'skill_resolver', 'skillpack_backups', 'skillpack_update_incomplete',
   'skills_manifest_integrity', 'slug_collisions', 'slug_fallback_audit', 'slug_path_mismatch', 'source_config_shape',
   'source_routing_health', 'stale_embedding_effects', 'stale_frontmatter_keys', 'stale_locks', 'stale_mentions',
