@@ -93,7 +93,7 @@ since the next reconcile would retire a restored row again.
 The dream consolidate phase records each cluster (`consolidation`, key `entity:<slug>:cluster:<ids>`,
 `adapters/fact-rows.ts`): a strict chain records each member's `valid_until`, `consolidated_at` and
 `consolidated_into` before it closes them (unmanaged and managed), a same-instant tie (#6023) is held `tie` with nothing
-written, and `--mode restore` reopens a chain, which the phase then leaves open.
+written, and `--mode restore` reopens a chain (on a managed brain in one coordinated request), which the phase then leaves open.
 
 Model-extracted facts publish through `publishExtractedFacts` (`adapters/extracted-facts.ts`, kind `extracted_facts`,
 key `page:<slug>:<writer>`), the path the conversation lane and the facts backstop move onto: a `whole_body` result
@@ -183,7 +183,7 @@ coordinated request with its own file. A publication is planned without locks an
 3. `overwrite` and `retire` members: the existing per-page managed put and delete requests (version first, stamp), each
    refusing unless its item is pending on the live generation its activation made, and clearing the mark on commit.
 
-A database-only kind (`databaseOnly`: chronicle events, which have no canonical file) writes its new and changed items
+A database-only kind (`databaseOnly`: chronicle events and consolidation chains, which have no canonical file) writes its new and changed items
 as their own requests before the activation, which it journals on the input page bound to its revision; the activation
 checks those members at the identity they now hold, records their before-states from the plan and retires the dropped
 items itself, so nothing is left pending. Its restore runs as one coordinated `managed_generation_restore` request.
@@ -217,7 +217,7 @@ managed atoms).
 publishes a held result once (a managed source releases both `atom` `source_slug:` and `chronicle_event` `depth:` keys), and `--mode cleanup` lists
 pending members and orphan candidates, read-only (for `synthesis` it also lists unmatched predecessors, which its
 `--apply` retires; see [Synthesis](#synthesis); with `--held` it previews and drops verified orphaned holds for physically purged pages across fence and page-origin kinds). A managed source restores retired atoms with `gbrain repair
-atoms-restore`; `--mode restore` refuses there for every kind but the fence kinds, whose restore is a guarded page write. Doctor reports `generation_retirements` (ok, with the restorable
+atoms-restore`; `--mode restore` refuses there for every kind but the fence kinds, whose restore is a guarded page write, and the database-only kinds. Doctor reports `generation_retirements` (ok, with the restorable
 count), `generation_held` (warn) and `generation_pending` (warn).
 
 ## Purge
@@ -264,7 +264,7 @@ A page purge nulls the purged item's preimages and every held proposal naming it
   result exactly at the floor publishes; this is the plan's "below it the result is held".
 - A managed activation's id includes the producer's run scope, because a connector run refused after an owner claimed the
   source must not collide with the owner's run of the same result.
-- Managed `--mode restore` is refused and `atoms-restore` stays the managed restore path, because a generation restore
+- Managed `--mode restore` of a page kind is refused and `atoms-restore` stays the managed restore path, because a generation restore
   writes pages in one transaction, which a managed source cannot do; a managed restore through member requests is left
   for a later PR.
 - Synthesis subject matching accepts the slug stem (hash suffix and date prefix removed) or the lowercased title tokens,

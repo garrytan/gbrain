@@ -15,11 +15,12 @@ import type { GenerationsSelection } from '../../src/core/generations/repair.ts'
 import { generationHeldCheck } from '../../src/commands/doctor/checks/generations.ts';
 import { resolveRepairScope, type RepairResult } from '../../src/core/repair/core.ts';
 import { repairRunner } from '../../src/core/repair/registry.ts';
+import { operationsByName } from '../../src/core/operations.ts';
 import { managedPersistenceEnabled } from '../../src/core/persistence/ownership.ts';
 import { _resetWriteThroughCacheForTest } from '../../src/core/write-through.ts';
 import { isolatedSharedSkillsEngine } from '../helpers/shared-skills-engine.ts';
 import { withEnv } from '../helpers/with-env.ts';
-import { pathologicalArms } from './harness.ts';
+import { managedBrain, pathologicalArms } from './harness.ts';
 
 const SLUG = 'companies/probe-example';
 const VECTOR = '[' + [1, ...Array(1535).fill(0)].join(',') + ']';
@@ -37,6 +38,14 @@ async function withBrain(databaseUrl: string | undefined, run: (engine: BrainEng
       } finally { await close(); }
     });
   } finally { rmSync(home, { recursive: true, force: true }); }
+}
+
+async function withManagedBrain(databaseUrl: string | undefined, run: (engine: BrainEngine) => Promise<void>): Promise<void> {
+  await managedBrain(async ({ engine, ctx }) => {
+    expect(await managedPersistenceEnabled(engine)).toBe(true);
+    await operationsByName.put_page.handler(ctx, { slug: SLUG, content: '---\ntype: company\ntitle: Probe Example\n---\n\nA company.' });
+    await run(engine);
+  }, { databaseUrl });
 }
 
 async function seed(engine: BrainEngine, fact: string, at: string, claim?: { metric: string; unit: string; period: string; value: number }): Promise<number> {
@@ -81,11 +90,16 @@ for (const { backend, databaseUrl } of pathologicalArms()) {
       });
     }, 120_000);
 
-    test('a strict chain records each member before-state and repair generations restore reopens it', async () => {
-      await withBrain(databaseUrl, async engine => {
+    // #13216: on a managed brain the preview listed the chain and the apply then refused it.
+    for (const [kind, brain] of [['an unmanaged', withBrain], ['a managed', withManagedBrain]] as const) test(`a strict chain records each member before-state and repair generations restore reopens it on ${kind} brain`, async () => {
+      await brain(databaseUrl, async engine => {
         await engine.setConfig('facts.dedup_veto', 'off'); // these claims differ in words, which by default keeps them apart (#13216)
         const claim = (where: string) => `Acme-example reports steady recurring revenue growth in its ${where}.`;
+        const managed = await managedPersistenceEnabled(engine);
+        // Only the raw fixture rows bypass the managed writer; the phase and the repair run on the brain as it was opened.
+        if (managed) await engine.executeRaw('UPDATE persistence_brain SET enabled = false WHERE singleton = 1');
         const ids = [await seed(engine, claim('board deck'), '2026-01-15T00:00:00Z'), await seed(engine, claim('investor letter'), '2026-04-12T00:00:00Z'), await seed(engine, claim('call notes'), '2026-07-08T00:00:00Z')];
+        if (managed) await engine.executeRaw('UPDATE persistence_brain SET enabled = true WHERE singleton = 1');
         const result = await runPhaseConsolidate(engine, {});
         expect(result.details.facts_consolidated).toBe(3);
         const closed = await facts(engine);

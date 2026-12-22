@@ -110,6 +110,7 @@ const memberIdentity = (row: { id: number; fact: string; valid_until: string | n
 
 /** The owner key of a consolidation cluster: its entity and sorted member ids. */
 export const consolidationOwnerKey = (entitySlug: string, ids: readonly number[]) => `entity:${entitySlug}:cluster:${[...ids].map(Number).sort((a, b) => a - b).join(',')}`;
+const clusterEntity = (ownerKey: string) => ownerKey.split(':cluster:')[0]!.replace(/^entity:/, '');
 const clusterIds = (ownerKey: string) => (ownerKey.split(':cluster:')[1] ?? '').split(',').filter(Boolean).map(Number);
 
 const memberKey = (id: number) => `fact:${Number(id)}`;
@@ -172,7 +173,9 @@ export const consolidationAdapter: GenerationAdapter<undefined> = {
   retiredBy: 'generation-restore',
   modelProduced: false,
   strictOrder: true,
-  lockKeys: () => [],
+  // Facts have no file of their own, so a managed brain restores the chain in one request on the entity's page.
+  databaseOnly: true,
+  lockKeys: key => [{ sourceId: key.sourceId, slug: clusterEntity(key.ownerKey) }],
   async readInput(engine, key) {
     const ids = clusterIds(key.ownerKey);
     const rows = await factPreimages(engine, key.sourceId, ids);
