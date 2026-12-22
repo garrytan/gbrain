@@ -290,4 +290,62 @@ import Testing
         #expect(stats.editedTextDiffers == 1)
         #expect(stats.retracted == 1)
     }
+
+    @Test func uniformDatesListAndReadTheSameWithoutScanningAChat() throws {
+        func build(uniform: Bool) -> Fixture {
+            let fixture = Fixture()
+            fixture.exec("CREATE INDEX fixture_join_date ON chat_message_join(chat_id, message_date, message_id)")
+            fixture.handle(1, "+15550100")
+            fixture.handle(2, "test@example.invalid")
+            fixture.chat(1, guid: "iMessage;-;+15550100", identifier: "+15550100", handles: [1])
+            fixture.chat(2, guid: "SMS;-;+15550100", identifier: "+15550100", service: "SMS", handles: [1])
+            fixture.chat(3, guid: "iMessage;-;test@example.invalid", identifier: "Test@example.invalid", handles: [2, 1])
+            fixture.chat(4, guid: "iMessage;-;empty", identifier: "empty", handles: [2])
+            fixture.message(1, chat: 1, text: "older", date: minutes(1), handle: 1)
+            fixture.message(2, chat: 2, text: "newest", date: minutes(10), handle: 1)
+            fixture.message(3, chat: 3, text: "middle", date: minutes(5), handle: 2)
+            fixture.message(4, chat: 1, text: "Loved", date: minutes(12), handle: 1, association: 2000)
+            fixture.exec("INSERT INTO chat_message_join (chat_id, message_id, message_date) VALUES (1, 2, \(minutes(10)))")
+            if !uniform {
+                fixture.chat(5, guid: "old", identifier: "old", handles: [])
+                fixture.message(5, chat: 5, text: "seconds", date: base / 1_000_000_000 - 600)
+            }
+            return fixture
+        }
+        let fast = build(uniform: true), slow = build(uniform: false)
+        let fastReader = try reader(fast), slowReader = try reader(slow)
+        try fastReader.healthCheck()
+        #expect(try fastReader.hasUniformJoinDates())
+        #expect(try !slowReader.hasUniformJoinDates())
+        let fastList = try fastReader.listThreads(limit: 10, includeLastMessage: true).data, slowList = try slowReader.listThreads(limit: 10, includeLastMessage: true).data
+        #expect(fastList.map(\.threadId) == ["+15550100", "Test@example.invalid"])
+        #expect(slowList.map(\.threadId) == ["+15550100", "Test@example.invalid", "old"])
+        for (one, other) in zip(fastList, slowList) {
+            #expect(one.lastMessage == other.lastMessage)
+            #expect(one.participants == other.participants)
+            #expect(one.chatRowids == other.chatRowids)
+            #expect(one.service == other.service)
+        }
+        #expect(fastList.first?.lastMessage?.text == "newest")
+        for (limit, reactions) in [(1, false), (2, false), (2, true), (10, true)] {
+            let one = try #require(try fastReader.getThread(.identifier("+15550100"), sinceRowid: nil, since: nil, limit: limit, includeReactions: reactions))
+            let other = try #require(try slowReader.getThread(.identifier("+15550100"), sinceRowid: nil, since: nil, limit: limit, includeReactions: reactions))
+            #expect(one.data.messages == other.data.messages)
+            #expect(one.meta.hasMore == other.meta.hasMore)
+        }
+        var plan: [String] = []
+        try fastReader.db.query("EXPLAIN QUERY PLAN " + fastReader.newestSQL(includeReactions: false), [.int(1), .int(1)]) { plan.append($0.text(3) ?? "") }
+        #expect(plan.contains { $0.contains("fixture_join_date") }, "\(plan)")
+        #expect(!plan.contains { $0.contains("TEMP B-TREE") }, "\(plan)")
+    }
+
+    @Test func timeCursorKeepsMessagesStoredInSeconds() throws {
+        let fixture = Fixture()
+        fixture.handle(1, "+15550100")
+        fixture.chat(1, guid: "iMessage;-;+15550100", identifier: "+15550100", handles: [1])
+        fixture.message(1, chat: 1, text: "seconds", date: base / 1_000_000_000, handle: 1)
+        fixture.exec("UPDATE chat_message_join SET message_date = \(base)")
+        let page = try #require(try reader(fixture).getThread(.identifier("+15550100"), sinceRowid: nil, since: AppleTime.parseISO("2025-12-31T23:59:59Z"), limit: 10, includeReactions: false))
+        #expect(page.data.messages.map(\.text) == ["seconds"])
+    }
 }

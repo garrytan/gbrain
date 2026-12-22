@@ -62,6 +62,15 @@ public struct SendSetting: Codable, Equatable {
     }
 }
 
+/// Which tokens may read attachments. A block of its own, so a helper from before it still accepts the config and ignores it.
+public struct AttachmentsSetting: Codable, Equatable {
+    public var tokens: [String]
+
+    public init(tokens: [String]) {
+        self.tokens = tokens
+    }
+}
+
 public struct Config: Codable, Equatable {
     public var port: Int
     public var tokens: [TokenEntry]
@@ -70,15 +79,17 @@ public struct Config: Codable, Equatable {
     public var listen: ListenSetting?
     public var send: SendSetting?
     public var contactsWrite: ContactsWriteSetting?
+    public var attachments: AttachmentsSetting?
 
     enum CodingKeys: String, CodingKey {
-        case port, tokens, sources, listen, send
+        case port, tokens, sources, listen, send, attachments
         case dbPath = "db_path"
         case contactsWrite = "contacts_write"
     }
 
     public init(port: Int, tokens: [TokenEntry] = [], sources: [String: SourceSetting] = [:], dbPath: String? = nil,
-                listen: ListenSetting? = nil, send: SendSetting? = nil, contactsWrite: ContactsWriteSetting? = nil) {
+                listen: ListenSetting? = nil, send: SendSetting? = nil, contactsWrite: ContactsWriteSetting? = nil,
+                attachments: AttachmentsSetting? = nil) {
         self.port = port
         self.tokens = tokens
         self.sources = sources
@@ -86,6 +97,20 @@ public struct Config: Codable, Equatable {
         self.listen = listen
         self.send = send
         self.contactsWrite = contactsWrite
+        self.attachments = attachments
+    }
+
+    public mutating func allowAttachments(token name: String) throws {
+        guard let entry = tokens.first(where: { $0.name == name }) else { throw ConfigError(description: "no token named \(name)") }
+        guard entry.scopes.contains(SourceCatalog.readScope("imessage")) else {
+            throw ConfigError(description: "token \(name) can't read messages, so it can't read attachments; it needs the \(SourceCatalog.readScope("imessage")) scope")
+        }
+        attachments = AttachmentsSetting(tokens: (attachments?.tokens ?? []).filter { $0 != name } + [name])
+    }
+
+    public mutating func stopAttachments(token name: String?) {
+        let left = name == nil ? [] : (attachments?.tokens ?? []).filter { $0 != name }
+        attachments = left.isEmpty ? nil : AttachmentsSetting(tokens: left)
     }
 
     public static func sendSwitchedOn(path: String) -> Bool {
@@ -121,7 +146,7 @@ public struct Config: Codable, Equatable {
             for scope in entry.scopes where !SourceCatalog.scopes.contains(scope) {
                 throw ConfigError(description: "token \(entry.name): unknown scope \(scope)")
             }
-            grants.append(TokenGrant(name: entry.name, verifier: verifier, scopes: Set(entry.scopes)))
+            grants.append(TokenGrant(name: entry.name, verifier: verifier, scopes: Set(entry.scopes + (attachments?.tokens.contains(entry.name) == true ? [AttachmentReader.scope] : []))))
         }
         for id in sources.keys where !SourceCatalog.ids.contains(id) {
             throw ConfigError(description: "unknown source \(id)")

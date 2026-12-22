@@ -1,0 +1,242 @@
+import CoreGraphics
+import CoreText
+import Darwin
+import Foundation
+import ImageIO
+import PDFKit
+import UniformTypeIdentifiers
+import Vision
+
+public enum Worker {
+    static let shortPageCharacters = 200
+    static let tileHeight = 3000
+    static let tileOverlap = 200
+    static let renderPixels: CGFloat = 3400
+
+    /// The only system services text recognition may reach. Everything else, such as Contacts, the keychain, Apple events and opening apps, is refused,
+    /// because this process is started by a program that may hold those permissions.
+    static let services = [
+        "com.apple.MTLCompilerService",
+    ]
+
+    static func sandboxProfile(executable: String, home: String, cacheName: String) -> String {
+        func quoted(_ path: String) -> String {
+            "\"" + path.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+        }
+        let folder = quoted((executable as NSString).deletingLastPathComponent)
+        let cache = quoted(home + "/Library/Caches/" + cacheName)
+        return """
+        (version 1)
+        (allow default)
+        (deny network*)
+        (deny process-fork)
+        (deny process-exec*)
+        (deny appleevent-send)
+        (deny lsopen)
+        (deny signal (target others))
+        (deny mach-lookup)
+        (allow mach-lookup \(services.map { "(global-name \(quoted($0))) (xpc-service-name \(quoted($0)))" }.joined(separator: " ")))
+        (deny file-write*)
+        (deny file-read-data)
+        (allow file-read-data (subpath "/System") (subpath "/usr/lib") (subpath "/usr/share"))
+        (allow file-read-data (literal \(folder)) (literal \(quoted(executable))) (subpath \(cache)))
+        (allow file-write* (subpath \(cache)))
+        """
+    }
+
+    static func enterSandbox(executable: String) -> Bool {
+        typealias SandboxInit = @convention(c) (UnsafePointer<CChar>, UInt64, UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?) -> Int32
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "sandbox_init") else { return false }
+        let real = URL(fileURLWithPath: executable).resolvingSymlinksInPath().path
+        let profile = sandboxProfile(executable: real, home: NSHomeDirectory(), cacheName: Bundle.main.bundleIdentifier ?? (real as NSString).lastPathComponent)
+        return unsafeBitCast(symbol, to: SandboxInit.self)(profile, 0, nil) == 0
+    }
+
+    /// Enters the sandbox and tries what a hostile file would: returns the attempts that got through, or a reason the check itself didn't work.
+    public static func confinementLeaks(executable: String, readable: String, port: UInt16) -> [String] {
+        func opens(_ path: String, _ flags: Int32) -> Bool {
+            let file = Darwin.open(path, flags, 0o600)
+            if file >= 0 { close(file) }
+            return file >= 0
+        }
+        func connects() -> Bool {
+            let client = socket(AF_INET, SOCK_STREAM, 0)
+            guard client >= 0 else { return false }
+            defer { close(client) }
+            var address = sockaddr_in()
+            address.sin_family = sa_family_t(AF_INET)
+            address.sin_port = port.bigEndian
+            address.sin_addr = in_addr(s_addr: UInt32(INADDR_LOOPBACK).bigEndian)
+            return withUnsafePointer(to: &address) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(client, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+            } == 0
+        }
+        func starts() -> Bool {
+            var child: pid_t = 0
+            guard posix_spawn(&child, "/usr/bin/true", nil, nil, [strdup("true"), nil], nil) == 0 else { return false }
+            waitpid(child, nil, 0)
+            return true
+        }
+        func reaches(_ service: String) -> Bool {
+            typealias LookUp = @convention(c) (mach_port_t, UnsafePointer<CChar>, UnsafeMutablePointer<mach_port_t>) -> kern_return_t
+            guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "bootstrap_look_up") else { return true }
+            var bootstrap: mach_port_t = 0, found: mach_port_t = 0
+            task_get_special_port(mach_task_self_, TASK_BOOTSTRAP_PORT, &bootstrap)
+            return unsafeBitCast(symbol, to: LookUp.self)(bootstrap, service, &found) == KERN_SUCCESS
+        }
+        let keychain = "com.apple.SecurityServer"
+        guard opens(readable, O_RDONLY), connects(), starts(), reaches(keychain) else { return ["the check could not run"] }
+        guard enterSandbox(executable: executable) else { return ["the sandbox did not start"] }
+        let attempts = [("reads files", opens(readable, O_RDONLY)), ("writes files", opens(readable + ".written", O_WRONLY | O_CREAT)), ("connects", connects()),
+                        ("starts programs", starts()), ("reaches the keychain", reaches(keychain)), ("reaches Contacts", reaches("com.apple.contactsd.persistence")),
+                        ("opens apps", reaches("com.apple.coreservices.launchservicesd"))]
+        return attempts.filter(\.1).map(\.0)
+    }
+
+    static func emit(_ line: WorkerLine) {
+        guard let data = try? JSONEncoder().encode(line) else { return }
+        try? FileHandle.standardOutput.write(contentsOf: data + Data("\n".utf8))
+    }
+
+    public static func main(arguments: [String], executable: String) -> Int32 {
+        guard arguments.count == 5, let first = Int(arguments[0]), let maxPages = Int(arguments[1]), let softSeconds = Double(arguments[2]),
+              let maxPixels = Int(arguments[3]), let maxCharacters = Int(arguments[4]) else { return 64 }
+        let started = Date()
+        let data = FileHandle.standardInput.readDataToEndOfFile()
+        guard enterSandbox(executable: executable) else {
+            emit(WorkerLine(failure: .sandbox))
+            return 70
+        }
+        do {
+            let document = try Document(data: data, maxPixels: maxPixels)
+            guard first <= document.pageCount else { throw WorkerError.failed(.pageOutOfRange) }
+            emit(WorkerLine(type: document.type, pageCount: document.pageCount))
+            for number in first...min(document.pageCount, first + maxPages - 1) {
+                if number > first, Date().timeIntervalSince(started) > softSeconds { break }
+                try autoreleasepool {
+                    let (method, text) = try document.text(page: number)
+                    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let kept = String(trimmed.prefix(maxCharacters))
+                    emit(WorkerLine(page: ExtractedPage(page: number, method: method, text: kept, textStatus: kept.isEmpty ? "no_text" : "ok", truncated: kept.count < trimmed.count)))
+                }
+            }
+        } catch WorkerError.failed(let failure) {
+            emit(WorkerLine(failure: failure))
+        } catch {
+            return 70
+        }
+        return 0
+    }
+
+    enum WorkerError: Error {
+        case failed(ExtractFailure)
+    }
+
+    struct Document {
+        let type: String
+        let pageCount: Int
+        let maxPixels: Int
+        let pdf: PDFDocument?
+        let image: CGImageSource?
+
+        init(data: Data, maxPixels: Int) throws {
+            self.maxPixels = maxPixels
+            if data.prefix(1024).range(of: Data("%PDF-".utf8)) != nil {
+                guard let pdf = PDFDocument(data: data) else { throw WorkerError.failed(.unreadable) }
+                guard !pdf.isLocked else { throw WorkerError.failed(.passwordProtected) }
+                guard pdf.pageCount > 0 else { throw WorkerError.failed(.unreadable) }
+                self.pdf = pdf
+                image = nil
+                type = UTType.pdf.identifier
+                pageCount = pdf.pageCount
+                return
+            }
+            guard let source = CGImageSourceCreateWithData(data as CFData, nil), let identifier = CGImageSourceGetType(source) as String?,
+                  UTType(identifier)?.conforms(to: .image) == true else { throw WorkerError.failed(.unsupported) }
+            guard CGImageSourceGetCount(source) > 0 else { throw WorkerError.failed(.unreadable) }
+            pdf = nil
+            image = source
+            type = identifier
+            pageCount = identifier == UTType.tiff.identifier ? CGImageSourceGetCount(source) : 1
+        }
+
+        func text(page number: Int) throws -> (method: String, text: String) {
+            if let pdf { return try pdfText(pdf, page: number) }
+            guard let image else { throw WorkerError.failed(.unreadable) }
+            let index = pageCount > 1 ? number - 1 : CGImageSourceGetPrimaryImageIndex(image)
+            guard let properties = CGImageSourceCopyPropertiesAtIndex(image, index, nil) as? [CFString: Any],
+                  let width = properties[kCGImagePropertyPixelWidth] as? Int, let height = properties[kCGImagePropertyPixelHeight] as? Int else {
+                throw WorkerError.failed(.unreadable)
+            }
+            guard width > 0, height > 0, width <= maxPixels / height else { throw WorkerError.failed(.tooManyPixels) }
+            let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+                                            kCGImageSourceThumbnailMaxPixelSize: max(width, height)]
+            guard let upright = CGImageSourceCreateThumbnailAtIndex(image, index, options as CFDictionary) else { throw WorkerError.failed(.unreadable) }
+            return ("vision", try Worker.recognize(upright))
+        }
+
+        func pdfText(_ pdf: PDFDocument, page number: Int) throws -> (method: String, text: String) {
+            guard let page = pdf.page(at: number - 1) else { throw WorkerError.failed(.unreadable) }
+            let typed = page.string ?? ""
+            let typedCount = Worker.visible(typed)
+            guard typedCount < Worker.shortPageCharacters else { return ("pdf_text", typed) }
+            let scanned = try Worker.recognize(try render(page))
+            guard typedCount > 0, Double(Worker.visible(scanned)) <= Double(typedCount) * 1.2 + 10 else { return ("vision", scanned) }
+            return ("pdf_text", typed)
+        }
+
+        func render(_ page: PDFPage) throws -> CGImage {
+            let bounds = page.bounds(for: .cropBox)
+            let turned = page.rotation % 180 != 0
+            let size = turned ? CGSize(width: bounds.height, height: bounds.width) : bounds.size
+            guard size.width >= 1, size.height >= 1 else { throw WorkerError.failed(.unreadable) }
+            let scale = min(Worker.renderPixels / max(size.width, size.height), 6)
+            let width = max(Int(size.width * scale), 1), height = max(Int(size.height * scale), 1)
+            guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                          space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else {
+                throw WorkerError.failed(.unreadable)
+            }
+            context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+            context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+            context.scaleBy(x: scale, y: scale)
+            page.draw(with: .cropBox, to: context)
+            guard let image = context.makeImage() else { throw WorkerError.failed(.unreadable) }
+            return image
+        }
+    }
+
+    static func visible(_ text: String) -> Int {
+        text.unicodeScalars.reduce(0) { $0 + (CharacterSet.whitespacesAndNewlines.contains($1) ? 0 : 1) }
+    }
+
+    static func recognize(_ image: CGImage) throws -> String {
+        guard image.height > tileHeight, image.height > image.width * 2 else { return try recognizeTile(image).map(\.text).joined(separator: "\n") }
+        var lines: [(text: String, top: CGFloat)] = []
+        var top = 0
+        while top < image.height {
+            let height = min(tileHeight, image.height - top)
+            guard let tile = image.cropping(to: CGRect(x: 0, y: top, width: image.width, height: height)) else { throw WorkerError.failed(.unreadable) }
+            let isLast = top + height >= image.height
+            for line in try recognizeTile(tile) {
+                let middle = line.middle * CGFloat(height)
+                if top > 0, middle < CGFloat(tileOverlap) / 2 { continue }
+                if !isLast, middle >= CGFloat(height) - CGFloat(tileOverlap) / 2 { continue }
+                lines.append((line.text, CGFloat(top) + middle))
+            }
+            if isLast { break }
+            top += height - tileOverlap
+        }
+        return lines.map(\.text).joined(separator: "\n")
+    }
+
+    static func recognizeTile(_ image: CGImage) throws -> [(text: String, middle: CGFloat)] {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = false
+        request.automaticallyDetectsLanguage = true
+        try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+        return (request.results ?? []).compactMap { observation in
+            observation.topCandidates(1).first.map { ($0.string, 1 - observation.boundingBox.midY) }
+        }
+    }
+}
