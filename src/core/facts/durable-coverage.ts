@@ -874,9 +874,9 @@ async function markedTextIsLive(
   return { same: hash === liveHash, liveHash };
 }
 
-/** An unmanaged brain has no write request to check, so the mark itself must cover the page. A row without one is no write's offer. */
+/** An unmanaged brain has no write request to check, so the mark itself must cover the page. A failed scan leaves a row without a mark; only a mark or an operator's retry leaves one pending. */
 async function aWriteOfferedLiveText(engine: BrainEngine, row: DueDerivedPageRow, snap: PageSnapshot): Promise<boolean> {
-  if (row.write_policy == null) return false;
+  if (row.write_policy == null) return row.outcome === 'pending';
   if (row.write_policy.pending_revision === row.knowledge_revision) return true;
   return (await markedTextIsLive(engine, row, snap)).same !== false;
 }
