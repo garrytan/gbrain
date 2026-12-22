@@ -236,10 +236,8 @@ export async function resizeTakesEmbedding(engine: BrainEngine, version: number)
   const lockTimeoutMs = resolveSchemaLockTimeoutMs();
   try {
     return await engine.transaction(async tx => {
-      if (engine.kind === 'postgres') {
-        await tx.executeRaw(`SET LOCAL statement_timeout = '${migrationStatementTimeoutMs()}'`);
-        await tx.executeRaw(`SET LOCAL lock_timeout = '${lockTimeoutMs}ms'`);
-      }
+      await tx.executeRaw(`SET LOCAL statement_timeout = '${migrationStatementTimeoutMs()}'`);
+      await tx.executeRaw(`SET LOCAL lock_timeout = '${lockTimeoutMs}ms'`);
       const [config] = await tx.executeRaw<{ value: string }>(`SELECT value FROM config WHERE key = 'embedding_dimensions'`);
       const configured = Number.parseInt(config?.value ?? '', 10);
       const dims = Number.isInteger(configured) && configured > 0 && configured <= 16000 ? configured : 1536;
@@ -269,7 +267,7 @@ export async function resizeTakesEmbedding(engine: BrainEngine, version: number)
       return dims;
     });
   } catch (error) {
-    if (engine.kind === 'postgres' && isLockTimeoutError(error)) {
+    if (isLockTimeoutError(error)) {
       throw schemaLockBlockedError({ step: `migration v${version} (takes.embedding resize)`, timeoutMs: lockTimeoutMs, sessions: null, sampledDuringWait: false });
     }
     throw error;
