@@ -21,7 +21,7 @@ import {
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
 
-import { enumerateScaffoldEntries, loadBundleManifest, loadSkillSources } from '../src/core/skillpack/bundle.ts';
+import { loadSkillSources } from '../src/core/skillpack/bundle.ts';
 import { runHarvest } from '../src/core/skillpack/harvest.ts';
 
 const created: string[] = [];
@@ -315,14 +315,34 @@ describe('runHarvest that cannot finish (#12694)', () => {
     expect(readFileSync(saved, 'utf-8')).toBe('saved by another writer\n');
   });
 
-  for (const [saved, listed] of [
-    ['skills/standup/SKILL.md', false],
-    ['src/blocked/standup.ts', false],
-    ['src/blocked/standup.ts', true],
-  ] as const) {
-    it(`a private ${saved} saved during the scan is kept and not handed out${listed ? ' by a listed skill without SKILL.md' : ''}`, () => {
-      const gbrain = gbrainTree(listed ? { ...listing('standup'), 'skills/standup/notes.md': 'notes\n' } : {});
-      const host = hostWithSource();
+  const standupMd = (...sources: string[]) => ({ 'skills/standup/SKILL.md': skillMd('standup', 'Generic.\n', sources) });
+  for (const [name, saved, existing, hostSources] of [
+    ['a new skill\'s SKILL.md', 'skills/standup/SKILL.md', {}, []],
+    ['a new skill\'s source', 'src/first.ts', {}, ['src/first.ts']],
+    [
+      'a source of a listed folder without SKILL.md',
+      'src/first.ts',
+      { ...listing('standup'), 'skills/standup/notes.md': 'notes\n' },
+      ['src/first.ts'],
+    ],
+    [
+      'a sibling SKILL.md that a listed folder starts declaring',
+      'skills/retro/SKILL.md',
+      { ...listing('standup'), 'skills/standup/notes.md': 'notes\n' },
+      ['skills/retro/SKILL.md'],
+    ],
+    [
+      'one of two sources a listed skill lacks',
+      'src/first.ts',
+      { ...listing('standup'), ...standupMd('src/first.ts', 'src/second.ts') },
+      ['src/first.ts', 'src/second.ts'],
+    ],
+  ] as Array<[string, string, Record<string, string>, string[]]>) {
+    it(`${name} saved during the scan is kept, and harvest adds nothing`, () => {
+      const gbrain = gbrainTree(existing);
+      const host = tree({ ...standupMd(...hostSources), ...Object.fromEntries(hostSources.map(s => [s, 'generic\n'])) });
+      const files = () => Object.fromEntries(Object.entries(snapshot(gbrain)).filter(([, content]) => content !== '<dir>'));
+      const before = files();
 
       expect(() =>
         harvest('standup', host, gbrain, {
@@ -334,10 +354,7 @@ describe('runHarvest that cannot finish (#12694)', () => {
           },
         }),
       ).toThrow(/saved while harvest ran/);
-
-      const handedOut = enumerateScaffoldEntries({ gbrainRoot: gbrain, manifest: loadBundleManifest(gbrain) });
-      expect(handedOut.map(e => e.relWorkspaceTarget)).toEqual(listed ? ['skills/standup/notes.md'] : []);
-      expect(snapshot(gbrain)[saved]).toBe(PRIVATE);
+      expect(files()).toEqual({ ...before, [saved]: PRIVATE });
     });
   }
 
@@ -346,8 +363,7 @@ describe('runHarvest that cannot finish (#12694)', () => {
     const gbrain = gbrainTree({ 'src/blocked/.keep': '' });
     const before = snapshot(gbrain);
     const host = hostWithSource();
-    writeFileSync(join(host, 'skills', 'standup', 'agenda.md'), 'Generic agenda.\n');
-    const copied = { 'skills': '<dir>', 'skills/standup': '<dir>', 'skills/standup/agenda.md': 'Generic agenda.\n' };
+    const copied = { 'skills': '<dir>', 'skills/standup': '<dir>', 'skills/standup/SKILL.md': readFileSync(join(host, 'skills/standup/SKILL.md'), 'utf-8') };
     chmodSync(join(gbrain, 'src', 'blocked'), 0o555);
     try {
       expect(() => harvest('standup', host, gbrain)).toThrow(/write failed/);
@@ -357,7 +373,7 @@ describe('runHarvest that cannot finish (#12694)', () => {
     expect(snapshot(gbrain)).toEqual({ ...before, ...copied });
 
     const retry = harvest('standup', host, gbrain, { overwriteLocal: true });
-    expect(retry.filesCopied).toEqual([join(gbrain, 'src', 'blocked', 'standup.ts'), join(gbrain, 'skills', 'standup', 'SKILL.md')]);
+    expect(retry.filesCopied).toEqual([join(gbrain, 'src', 'blocked', 'standup.ts')]);
     expect(retry.manifestUpdated).toBe(true);
   });
 

@@ -29,7 +29,7 @@
 import { assertLegacySkillFilesystemWrite } from './writer-guard.ts';
 import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { homedir, tmpdir } from 'os';
-import { basename, dirname, join, sep } from 'path';
+import { dirname, join, sep } from 'path';
 import { resolvedPrefixContained } from '../path-confine.ts';
 
 import { copyArtifacts, walkSourceDir } from './copy.ts';
@@ -145,7 +145,7 @@ export function runHarvest(opts: HarvestOptions): HarvestResult {
   const stage = mkdtempSync(join(tmpdir(), 'gbrain-harvest-'));
   const staged = new Map(items.map((item, i) => [item, `${stage}${sep}${i}`]));
   const toStage = (batch: typeof items) => batch.map(i => ({ source: i.source, target: staged.get(i)! }));
-  const filesCopied: string[] = [];
+  let filesCopied: string[];
   let manifestUpdated = false;
   try {
     // A dry run validates every source and copies nothing.
@@ -162,19 +162,11 @@ export function runHarvest(opts: HarvestOptions): HarvestResult {
       );
     }
 
-    // SKILL.md goes last: it is what makes scaffold hand out the sources it declares.
-    const isSkillMd = (i: { target: string }) => basename(i.target) === 'SKILL.md';
-    for (const batch of [missing.filter(i => !isSkillMd(i)), missing.filter(isSkillMd)]) {
-      const { files } = copyArtifacts(batch.map(i => ({ source: dryRun ? i.source : staged.get(i)!, target: i.target })), { dryRun });
-      const unscanned = files.find(f => f.outcome === 'skipped_existing');
-      if (unscanned) {
-        throw new HarvestError(
-          `${unscanned.target} was saved while harvest ran, so it was not scanned and the skill was not added. Rerun with --overwrite-local to scan it.`,
-          'slug_collision',
-        );
-      }
-      filesCopied.push(...files.map(f => f.target));
-    }
+    // Checked before the first write, and again before the skill is listed.
+    refuseUnscanned(missing.find(i => existsSync(i.target)));
+    const copied = copyArtifacts(missing.map(i => ({ source: dryRun ? i.source : staged.get(i)!, target: i.target })), { dryRun });
+    refuseUnscanned(copied.files.find(f => f.outcome === 'skipped_existing'));
+    filesCopied = copied.files.map(f => f.target);
 
     // Update openclaw.plugin.json — add slug to "skills" array if missing.
     if (!dryRun) manifestUpdated = addToBundleManifest(opts.gbrainRoot, opts.slug);
@@ -238,6 +230,15 @@ function refuseDanglingLink(target: string): void {
       throw new HarvestError(`${path} is a dangling link. Repair or remove it, then retry.`, 'symlink_rejected');
     }
   }
+}
+
+/** A file another writer saved after harvest looked is kept, but it was never scanned. */
+function refuseUnscanned(late: { target: string } | undefined): void {
+  if (!late) return;
+  throw new HarvestError(
+    `${late.target} was saved while harvest ran, so it was not scanned and the skill was not added. Rerun with --overwrite-local to scan it.`,
+    'slug_collision',
+  );
 }
 
 /**
