@@ -24,6 +24,7 @@ beforeAll(() => {
     'if [ "$1" = -l ]; then',
     '  [ -n "${CRON_OUT:-}" ] && echo "$CRON_OUT"',
     '  [ -n "${CRON_EXIT:-}" ] && { echo "$CRON_ERR" >&2; exit "$CRON_EXIT"; }',
+    '  [ -n "${CRON_HANG:-}" ] && { echo "no crontab for alice-example" >&2; trap "kill \\$!; exit 1" TERM; sleep 60 >/dev/null 2>&1 & wait; }',
     '  cat "' + table + '"; sleep "${CRON_SLEEP:-0}"; exit 0',
     'fi',
     'cat > "' + table + '"', '',
@@ -55,6 +56,14 @@ describe('#13202 gbrain sources harden and the crontab', () => {
       expect(result.detail).toContain('crontab was left unchanged');
     });
   }
+
+  test('writes nothing when crontab -l is stopped after 15 seconds, even if it printed "no crontab"', async () => {
+    writeFileSync(table, mine);
+    const result = await withEnv(env({ CRON_HANG: '1' }), async () => install());
+    expect(readFileSync(table, 'utf8')).toBe(mine);
+    expect(result.status).toBe('needs_attention');
+    expect(result.detail).toContain('crontab was left unchanged');
+  }, 60_000);
 
   for (const message of ['no crontab for alice-example', 'crontab: no crontab for alice-example', "crontab: can't open 'alice-example': No such file or directory"]) {
     test('installs its line for a user without a crontab: ' + message, async () => {
