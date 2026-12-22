@@ -132,18 +132,19 @@ for (const brain of BRAINS) describe(brain.file, () => {
   });
 });
 
-test('pages/ imports into a current brain', async () => {
-  const out = join(work, 'import-out');
-  recoverRustBrain(unpack(NATIVE, 'import'), out);
-  const engine = new PGLiteEngine(), root = join(out, 'pages', 'default');
-  await engine.connect({ engine: 'pglite' });
-  try {
-    await engine.initSchema();
+describe('pages/ in a current brain', () => {
+  let engine: PGLiteEngine;
+  beforeAll(async () => { engine = new PGLiteEngine(); await engine.connect({ engine: 'pglite' }); await engine.initSchema(); }, 60_000);
+  afterAll(() => engine.disconnect());
+
+  test('every page imports with its text, title, timeline and frontmatter', async () => {
+    const out = join(work, 'import-out'), root = join(out, 'pages', 'default');
+    recoverRustBrain(unpack(NATIVE, 'import'), out);
     for (const file of filesOf(root)) expect(await importFromFile(engine, join(root, file), file, { noEmbed: true })).toMatchObject({ status: 'imported' });
     const alice = await engine.getPage('people/alice-example', { sourceId: 'default' });
     expect({ title: alice!.title, compiled_truth: alice!.compiled_truth, timeline: alice!.timeline, role: alice!.frontmatter.role }).toEqual({ title: PAGES[0].title, compiled_truth: PAGES[0].compiled_truth, timeline: PAGES[0].timeline, role: 'engineer' });
     expect((await engine.getPage(SEGMENTED.slug, { sourceId: 'default' }))!.compiled_truth).toBe(SEGMENTED.truth.join('').trimEnd());
-  } finally { await engine.disconnect(); }
+  });
 });
 
 describe('what it cannot read', () => {
