@@ -15,7 +15,7 @@ import { isWriteTargetContained } from '../path-confine.ts';
 import { atomicWriteFileSync, mkdirPrivate } from '../atomic-write.ts';
 import { replaceableFile, type StoredBody } from '../facts/file-body-guard.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, replaceOrInsertFactsFence } from '../facts-fence.ts';
-import { carryStoredFences, hasFence } from '../connectors/fence-carry.ts';
+import { carryStoredFences, carryStoredTimeline, hasFence } from '../connectors/fence-carry.ts';
 import { carryPrivacyIntoMarkdown, carryTagsIntoMarkdown, readNonFrontmatterTags, readPrivacySourceForMove, retireMovedUnmanagedPage } from '../connectors/page-move.ts';
 import { assertInlineBody } from '../page-body/page-shape.ts';
 import { OperationError } from '../ops/contract.ts';
@@ -310,6 +310,7 @@ export async function importRendered(
   const fenceSource = existing ?? movedPage;
   if (fenceSource) assertInlineBody(fenceSource, 'Google connector materialization');
   markdown = await carryStoredFences(deps.sourceId, slug, relPath, fenceSource, markdown, 'Google connector fence carry');
+  markdown = await carryStoredTimeline(deps.engine, deps.sourceId, slug, relPath, fenceSource, markdown);
   if (movedPage) {
     const addedTags = await readNonFrontmatterTags(deps.engine, Number(movedPage.id));
     markdown = carryTagsIntoMarkdown(addedTags, markdown);

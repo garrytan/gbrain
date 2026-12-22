@@ -5,6 +5,8 @@ import { locateLinksFence, replaceOrInsertLinksFence } from '../links-fence.ts';
 import { conceptPreservationHold, preserveCanonicalFences } from '../cycle/concept-publication.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import { assertInlineBody } from '../page-body/page-shape.ts';
+import { bodyHasTimelineEntries, materializedHistoryRanges, materializeTimeline, type CanonicalBody, type TimelineWritePolicy } from '../persistence/canonical-projections.ts';
+import type { BrainEngine } from '../engine.ts';
 import { carryOwnerTranscriptFence, hasOwnerTranscriptFence } from '../published-works/transcript-fence.ts';
 import type { Page } from '../types.ts';
 
@@ -60,4 +62,30 @@ export async function carryStoredFences(sourceId: string, slug: string, relPath:
     out = carryOwnerTranscriptFence(existing, out, relPath);
   }
   return out;
+}
+
+/**
+ * #13087: how a moved page's timeline is written into its replacement. A render with no dated entries says nothing about
+ * the entries the old page held, so those are kept; one that renders its own owns them, as in a re-render in place.
+ */
+export function movedTimelinePolicy(render: CanonicalBody, slug: string): TimelineWritePolicy | undefined {
+  return bodyHasTimelineEntries(render, slug) ? undefined : { section: 'omitted', drop: false, preserveOmitted: true };
+}
+
+/**
+ * #13087: writes the stored timeline rows a moved page holds into the unmanaged re-render, as the managed connector does
+ * (connector-sync-move.ts). Without them the next extraction reads the moved page_versions, finds the entries missing from
+ * the text and retracts their rows. A page re-rendered in place keeps the entries an earlier move wrote back.
+ */
+export async function carryStoredTimeline(engine: BrainEngine, sourceId: string, slug: string, relPath: string, existing: Page | null, markdown: string): Promise<string> {
+  if (!existing) return markdown;
+  const moved = existing.slug !== slug;
+  if (!moved && !materializedHistoryRanges(`${existing.compiled_truth}\n${existing.timeline ?? ''}`).length) return markdown;
+  const prior = await engine.readPageSnapshot(existing.slug, { sourceId });
+  if (!prior) return markdown;
+  assertInlineBody(prior.page, 'connector timeline carry');
+  const parsed = parseMarkdown(markdown, relPath);
+  const { timeline, materialized } = await materializeTimeline(engine, parsed, slug, prior, 'preserving', moved ? movedTimelinePolicy(parsed, slug) : undefined);
+  if (!materialized) return markdown;
+  return serializePageToMarkdown({ ...existing, ...parsed, timeline, type: parsed.typeExplicit ? parsed.type : existing.type }, parsed.tags);
 }

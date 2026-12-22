@@ -167,6 +167,23 @@ export async function isRawOnlyFolderOrigin(engine: Exec, sourceId: string, slug
   return matching.length > 0 && matching.every(r => !coversDerived(r));
 }
 
+/**
+ * #13087: the readers of the applied rules that cover `fromSlug` but not `toSlug` (the intersection, since a caller must
+ * pass every rule), or null when the move leaves no rule behind. Refuses `access_policy_pending` while pending or invalid
+ * coverage hides `fromSlug`, and refuses when this role cannot read the rules: its readers are not known then.
+ */
+export async function readersLeftBehind(engine: Exec, sourceId: string, fromSlug: string, toSlug: string): Promise<string[] | null> {
+  await requireReadableAccessState(engine);
+  const [rules, pending] = await Promise.all([appliedRules(engine, sourceId), coverageRows(engine, sourceId)]);
+  if (pending.some(c => c.prefix === '' || ruleCovers(fromSlug, c.prefix))) {
+    throw opError('access_policy_pending', `${fromSlug} moved to ${toSlug} upstream, but the access rules over ${fromSlug} in ${sourceId} are still being applied or do not validate, so the page was not moved.`,
+      `Check gbrain access rule status --source ${sourceId}; the next sync moves the page once the rules are settled.`);
+  }
+  const left = rules.filter(r => ruleCovers(fromSlug, r.prefix) && !ruleCovers(toSlug, r.prefix));
+  if (!left.length) return null;
+  return left.slice(1).reduce((readers, r) => readers.filter(p => r.readable_by.includes(p)), left[0]!.readable_by);
+}
+
 async function installRulebook(tx: Exec, sourceId: string, target: readonly FolderRule[], revision: number, actor: string): Promise<boolean> {
   await requireReadableAccessState(tx);
   const current = await appliedRules(tx, sourceId);

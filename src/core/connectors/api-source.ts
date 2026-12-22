@@ -22,11 +22,13 @@ import { createHash } from 'node:crypto';
 import { join, relative } from 'node:path';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import type { BrainEngine } from '../engine.ts';
+import type { Page } from '../types.ts';
 import type { SyncOpts, SyncResult } from '../../commands/sync.ts';
 import { OperationError } from '../ops/contract.ts';
 import type { ManagedConnectorSync } from '../persistence/connector-sync.ts';
-import { carryStoredFences } from './fence-carry.ts';
-import { carryPrivacyIntoMarkdown, retireMovedUnmanagedPage } from './page-move.ts';
+import { carryStoredFences, carryStoredTimeline } from './fence-carry.ts';
+import { readersLeftBehind } from '../access/policy.ts';
+import { carryPrivacyIntoMarkdown, retireMovedUnmanagedPage, withReadersLeftBehind } from './page-move.ts';
 import { ConnectorAccessDeniedError, ConnectorAuthError, ConnectorRateLimitedError, ConnectorRunLimitError } from './client.ts';
 import { atomicWriteFileSync } from '../atomic-write.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
@@ -334,8 +336,14 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   let status: 'imported' | 'skipped';
   let created: boolean;
   const movedFrom = page.movedFrom && page.movedFrom !== slug ? page.movedFrom : undefined;
+  const carrySource = async (existing: Page | null): Promise<Page | null> => {
+    const moved = movedFrom ? await engine.getPage(movedFrom, { sourceId }) : null;
+    const source = existing ?? moved;
+    return source && moved ? withReadersLeftBehind(engine, sourceId, source, moved.slug, slug) : source;
+  };
   if (managed) {
     if (ctx.record === 'git' && !managed.bound) throw connectorBindingMissing(ctx.label, sourceId);
+    if (movedFrom) await readersLeftBehind(engine, sourceId, movedFrom, slug);
     const result = await managed.importMarkdown(relPath, markdown, { carryFrom: movedFrom });
     status = result.status; created = result.created;
     summary.chunksCreated += result.chunks;
@@ -344,9 +352,10 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
       return 'unchanged';
     }
     const existing = await engine.getPage(slug, { sourceId });
-    const carryPage = existing ?? (movedFrom ? await engine.getPage(movedFrom, { sourceId }) : null);
+    const carryPage = await carrySource(existing);
     if (carryPage) assertInlineBody(carryPage, `${ctx.tag} staged connector publish`);
     markdown = await carryStoredFences(sourceId, slug, relPath, carryPage, markdown, `${ctx.tag} connector fence carry`);
+    markdown = await carryStoredTimeline(engine, sourceId, slug, relPath, carryPage, markdown);
     const parsed = parseMarkdown(markdown, relPath);
     const folderRestr = await folderRestricted(engine, sourceId, slug);
     const hasPrivateFence = hasPrivateFactsRow(parsed.compiled_truth) || hasPrivateFactsRow(parsed.timeline)
@@ -442,9 +451,10 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
       return 'unchanged';
     }
     const existing = await engine.getPage(slug, { sourceId });
-    const carryPage = existing ?? (movedFrom ? await engine.getPage(movedFrom, { sourceId }) : null);
+    const carryPage = await carrySource(existing);
     markdown = carryPrivacyIntoMarkdown(carryPage, markdown);
     markdown = await carryStoredFences(sourceId, slug, relPath, carryPage, markdown, `${ctx.tag} connector fence carry`);
+    markdown = await carryStoredTimeline(engine, sourceId, slug, relPath, carryPage, markdown);
     if (markdown !== rawMarkdown && await intentCarriesPurgedContent(engine, { source_id: sourceId, slug, intent: { content: markdown } }, { facts: false, pages: true })) {
       return 'unchanged';
     }

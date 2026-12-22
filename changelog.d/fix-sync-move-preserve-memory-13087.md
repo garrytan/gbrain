@@ -5,4 +5,6 @@ important: data-loss
 
 ### Fixed
 - Calendar event reschedules and renames, Google Contacts and Apple Contacts renames, and Gmail thread subject changes now preserve brain-added `remember` facts (keeping their original trust tier, write origin, and `valid_from` date), manual tags and tag sources, timeline entries, `## Links` fences, dated link transitions and relationships, open loops, takes, rename aliases, and private visibility frontmatter across both unmanaged and managed brains (contributed by @DaCal90).
+- A page restricted only by an access rule keeps that rule's readers when a sync move takes it to a slug the rule does not cover, and the move waits while the rules over the old slug are pending or invalid.
+- Timeline entries saved in the page text are carried into the moved page, so a later extraction no longer retracts them.
 - Private pages stored without a git `source_path` under strict canonical-git mode are now located and carried across contact and calendar moves, while purge tombstones continue to block re-creation of purged content and true contact deletions still retire extracted facts.

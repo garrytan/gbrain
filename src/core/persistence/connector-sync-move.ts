@@ -23,8 +23,8 @@ import { FACTS_FENCE_BEGIN } from '../facts-fence.ts';
 import { TAKES_FENCE_BEGIN } from '../takes-fence.ts';
 import { intentCarriesPurgedContent } from './purged-intent.ts';
 import { carryOwnerTranscriptFence } from '../published-works/transcript-fence.ts';
-import { carryLinksFenceText } from '../connectors/fence-carry.ts';
-import { applyCarriedPrivacyFrontmatter, migrateMovedConnectorPage } from '../connectors/page-move.ts';
+import { carryLinksFenceText, movedTimelinePolicy } from '../connectors/fence-carry.ts';
+import { applyCarriedPrivacyFrontmatter, assertMoveKeepsReaders, migrateMovedConnectorPage, withReadersLeftBehind } from '../connectors/page-move.ts';
 
 /**
  * G6: on a strict (canonical: git) source a private page is a declared database-only class and is never committed
@@ -94,14 +94,14 @@ export async function prepareMovedConnectorContent(
       `The replacement render for ${row.slug} in ${row.source_id} matches a page purge tombstone, so nothing was written and the moved page stayed intact. To allow it back in, run gbrain pages unpurge ${row.slug} --source ${row.source_id}.`,
     );
   }
-  const carry = liveSnapshot ?? moved;
+  const carry = liveSnapshot ?? (moved && { ...moved, page: await withReadersLeftBehind(engine, row.source_id, moved.page, moved.page.slug, row.slug) });
   const parsed = parseMarkdown(rawContent, row.slug, { activePack });
   if (parsed.slug !== row.slug) {
     throw makeRefusal('invalid_params', 'The connector content changes its page identity.', row,
       `The provider content's frontmatter names a slug other than ${row.slug}.`);
   }
   // #5567: carry materialized and database-only timeline rows forward into the connector render.
-  const carried = await materializeTimeline(engine, parsed, row.slug, carry, 'preserving');
+  const carried = await materializeTimeline(engine, parsed, row.slug, carry, 'preserving', moved ? movedTimelinePolicy(parsed, row.slug) : undefined);
   const hasFence = (text: string | null | undefined) => [FACTS_FENCE_BEGIN, TAKES_FENCE_BEGIN].some(begin => (text ?? '').includes(begin));
   const storedFence = carry && !hasFence(parsed.compiled_truth) && (hasFence(carry.page.compiled_truth) || hasFence(carry.page.timeline));
   const hold = storedFence ? conceptPreservationHold(carry!.page) : null;
@@ -145,6 +145,7 @@ export async function applyMovedConnectorMigration(
   if (!moved) return;
   const targetPageId = installedPageId ?? (await tx.readPageSnapshot(slug, { sourceId }))?.page.id;
   if (targetPageId != null && Number(targetPageId) !== Number(moved.page.id)) {
+    await assertMoveKeepsReaders(tx, sourceId, moved.page.slug, slug);
     await migrateMovedConnectorPage(tx, sourceId, moved.page.slug, slug, {
       fromPageId: Number(moved.page.id),
       toPageId: Number(targetPageId),

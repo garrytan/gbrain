@@ -21,6 +21,9 @@ import { isPrivatePage, isPrivacyPrivatePage } from '../search/private-visibilit
 import { readLabelGuardTiers } from '../engine-sql/c1-privacy.ts';
 import { isTrustTier, maxTrust } from '../trust/tier.ts';
 import { withPrivateVisibility } from '../google/google-render.ts';
+import { readersLeftBehind } from '../access/policy.ts';
+import { NOBODY, normalizeReaders } from '../access/principals.ts';
+import { opError } from '../ops/contract.ts';
 
 export const CARRIED_PRIVACY_KEYS = [
   'readable_by',
@@ -96,6 +99,34 @@ export function carryPrivacyIntoMarkdown(source: PrivacyPageLike, markdown: stri
   return `---\n${existingBlock}\n${dumped}\n---${out.slice(match[0].length - match[2]!.length)}`;
 }
 
+/**
+ * Access rules cover slugs, so a move can leave them behind. Returns `page` with `readable_by` naming the readers those
+ * rules allowed (within any it already names; nobody when none are left), for the privacy carry to write onto `toSlug`.
+ */
+export async function withReadersLeftBehind<T extends { frontmatter?: unknown }>(
+  engine: Pick<BrainEngine, 'executeRaw'>,
+  sourceId: string,
+  page: T,
+  fromSlug: string,
+  toSlug: string,
+): Promise<T> {
+  const left = await readersLeftBehind(engine, sourceId, fromSlug, toSlug);
+  if (!left) return page;
+  const own = normalizeReaders(page.frontmatter);
+  const readers = own ? left.filter((p) => own.includes(p)) : left;
+  return { ...page, frontmatter: { ...(page.frontmatter ?? {}) as Record<string, unknown>, readable_by: readers.length ? readers : [NOBODY] } };
+}
+
+/** Refuses, inside the transaction that moves the memory, a replacement readable by anyone the rules over `fromSlug` keep out (a rule added after the render was labelled). */
+export async function assertMoveKeepsReaders(tx: Pick<BrainEngine, 'executeRaw' | 'getPage'>, sourceId: string, fromSlug: string, toSlug: string): Promise<void> {
+  const left = await readersLeftBehind(tx, sourceId, fromSlug, toSlug);
+  if (!left) return;
+  const readers = normalizeReaders((await tx.getPage(toSlug, { sourceId }))?.frontmatter);
+  if (readers?.every((p) => p === NOBODY || left.includes(p))) return;
+  throw opError('access_policy_pending', `An access rule over ${fromSlug} in ${sourceId} changed while the page was moving to ${toSlug}, so its memory was not moved.`,
+    `The next sync of ${sourceId} labels ${toSlug} with the rule's readers and finishes the move.`);
+}
+
 /** Carry brain-added tags into markdown frontmatter without rewriting the body text. */
 export function carryTagsIntoMarkdown(extraTags: readonly string[], markdown: string): string {
   if (extraTags.length === 0) return markdown;
@@ -162,7 +193,8 @@ export async function readNonFrontmatterTags(
 
 /**
  * Read privacy label rows for slug (and optionally movedFrom) in a single query.
- * Prefers the live page at slug; falls back to movedFrom when slug has no live row.
+ * Prefers the live page at slug; falls back to movedFrom when slug has no live row. While movedFrom is live, the
+ * readers its access rules allow and slug's do not are added (withReadersLeftBehind).
  */
 export async function readPrivacySourceForMove(
   engine: Pick<BrainEngine, 'executeRaw'>,
@@ -175,7 +207,9 @@ export async function readPrivacySourceForMove(
     'SELECT slug, type, frontmatter FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL',
     [sourceId, slugs],
   );
-  return rows.find((r) => r.slug === slug) ?? (movedFrom ? rows.find((r) => r.slug === movedFrom) : undefined) ?? null;
+  const moved = rows.find((r) => r.slug === movedFrom && r.slug !== slug);
+  const row = rows.find((r) => r.slug === slug) ?? moved ?? null;
+  return row && moved ? withReadersLeftBehind(engine, sourceId, row, moved.slug, slug) : row;
 }
 
 /**
@@ -390,6 +424,7 @@ export async function retireMovedUnmanagedPage(
     const fromRow = rows.find((r) => r.slug === fromSlug);
     const toRow = rows.find((r) => r.slug === toSlug);
     if (!fromRow || !toRow) return false;
+    await assertMoveKeepsReaders(tx, sourceId, fromSlug, toSlug);
     await migrateMovedConnectorPage(tx, sourceId, fromSlug, toSlug, {
       fromPageId: Number(fromRow.id),
       toPageId: Number(toRow.id),

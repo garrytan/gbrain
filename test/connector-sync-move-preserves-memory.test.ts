@@ -34,7 +34,8 @@ import { parseAppleContactsSourceConfig } from '../src/core/apple-contacts/sourc
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { ManagedConnectorSync } from '../src/core/persistence/connector-sync.ts';
 import { assertMovedSnapshotUnchanged } from '../src/core/persistence/connector-sync-move.ts';
-import { applyCarriedPrivacyFrontmatter, carryPrivacyIntoMarkdown, migrateMovedConnectorPage } from '../src/core/connectors/page-move.ts';
+import { applyCarriedPrivacyFrontmatter, carryPrivacyIntoMarkdown, migrateMovedConnectorPage, retireMovedUnmanagedPage } from '../src/core/connectors/page-move.ts';
+import { clearPolicyInvalid, markPolicyInvalid, proposeRevision } from '../src/core/access/policy.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { intentCarriesContent, intentCarriesPurgedContent } from '../src/core/persistence/purged-intent.ts';
 import { parseMarkdown } from '../src/core/markdown.ts';
@@ -489,9 +490,180 @@ function makeGmailFetch(state: { subject: string; sentAt: number; body: string }
   }, ACCOUNT);
 }
 
+/** Restricts one exact page to alice-example with an access rule only: nothing in the page's own frontmatter says so. */
+async function restrictByRule(engine: BrainEngine, sourceId: string, slug: string) {
+  const applied = await proposeRevision(engine, sourceId, [{ id: 'one-page', prefix: slug, readable_by: ['member:alice-example'] }], { origin: 'cli', store: 'database' });
+  expect(applied.state).toBe('applied');
+  const page = await engine.getPage(slug, { sourceId });
+  expect(page?.frontmatter?.readable_by).toBeUndefined();
+  expect(page?.frontmatter?.visibility).not.toBe('private');
+  expect((await callOp(engine, sourceId, 'get_page', { slug }, true)).isError).toBe(true);
+}
+
+/** The replacement keeps exactly the rule's readers, and neither its slug nor the old one reads to an unlisted remote caller. */
+async function assertRuleReadersKept(engine: BrainEngine, sourceId: string, fromSlug: string, toSlug: string, fact: string) {
+  const [row] = await engine.executeRaw<{ page_readers: string[] | null }>(
+    'SELECT page_readers FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL', [sourceId, toSlug]);
+  expect(row).toBeDefined();
+  for (const slug of [fromSlug, toSlug]) {
+    expect((await callOp(engine, sourceId, 'get_page', { slug }, true)).isError).toBe(true);
+  }
+  const recall = await callOp(engine, sourceId, 'recall', { entity: toSlug }, true);
+  expect(JSON.stringify(recall.body)).not.toContain(fact);
+  expect(row!.page_readers).toEqual(['member:alice-example']);
+}
+
 for (const backend of testBackends()) {
   describe(`[${backend}] #13087 unmanaged sync moves preserve brain-added memory and privacy`, () => {
     const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
+
+    test('a page restricted only by an access rule keeps its readers when a contact rename leaves the rule behind', async () =>
+      withUnmanagedBrain(databaseUrl, async (engine, root) => {
+        const sourceId = 'contacts-rule';
+        const dir = join(root, sourceId);
+        mkdirSync(dir, { recursive: true });
+        await engine.executeRaw('INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,$3::text::jsonb)',
+          [sourceId, dir, JSON.stringify(CONTACTS_CFG)]);
+        const cfg = parseGoogleSourceConfig(CONTACTS_CFG, dir);
+        const state = { name: 'Alice Example' };
+        const fetch = makeContactsFetch(state);
+        const sync = async () => expect((await runGoogleSync(engine, sourceId, cfg, { ...options, sourceId }, fetch)).failedFiles ?? 0).toBe(0);
+        await sync();
+        const mem = await attachBrainMemory(engine, sourceId, 'people/alice-example', false, 'gru', { addDatedLink: true });
+        await restrictByRule(engine, sourceId, 'people/alice-example');
+
+        state.name = 'Alice Example-Chen';
+        await sync();
+        await assertRuleReadersKept(engine, sourceId, 'people/alice-example', 'people/alice-example-chen', mem.localFact);
+        await assertMemoryPreserved(engine, sourceId, 'people/alice-example', 'people/alice-example-chen', mem, { expectDatedLink: true });
+
+        // A later re-render in place keeps the carried readers.
+        await sync();
+        await assertRuleReadersKept(engine, sourceId, 'people/alice-example', 'people/alice-example-chen', mem.localFact);
+      }), 180_000);
+
+    test('a rule that also covers the new slug adds no label, and a move waits while the rules over the old slug are unsettled', async () =>
+      withUnmanagedBrain(databaseUrl, async (engine, root) => {
+        const sourceId = 'contacts-pending';
+        const dir = join(root, sourceId);
+        mkdirSync(dir, { recursive: true });
+        await engine.executeRaw('INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,$3::text::jsonb)',
+          [sourceId, dir, JSON.stringify(CONTACTS_CFG)]);
+        const cfg = parseGoogleSourceConfig(CONTACTS_CFG, dir);
+        const state = { name: 'Alice Example' };
+        const fetch = makeContactsFetch(state);
+        const sync = () => runGoogleSync(engine, sourceId, cfg, { ...options, sourceId }, fetch);
+        await sync();
+        const mem = await attachBrainMemory(engine, sourceId, 'people/alice-example', false, 'gpu', {});
+        await proposeRevision(engine, sourceId, [{ id: 'people', prefix: 'people/', readable_by: ['member:alice-example'] }], { origin: 'cli', store: 'database' });
+
+        state.name = 'Alice Example-Chen';
+        await sync();
+        const moved = await engine.getPage('people/alice-example-chen', { sourceId });
+        expect(moved).not.toBeNull();
+        expect(moved!.frontmatter?.readable_by).toBeUndefined();
+        expect((await callOp(engine, sourceId, 'get_page', { slug: 'people/alice-example-chen' }, true)).isError).toBe(true);
+
+        // Invalid coverage: the readers of the old slug are unknown, so nothing moves and nothing is written at the new slug.
+        await markPolicyInvalid(engine, sourceId, ['people/alice-example-chen'], { problem: 'synthetic' });
+        state.name = 'Alice Example-Park';
+        await sync().catch(() => {});
+        expect(await engine.getPage('people/alice-example-park', { sourceId })).toBeNull();
+        expect(await engine.getPage('people/alice-example-chen', { sourceId })).not.toBeNull();
+
+        // Settled: the next sync finishes the move with every fact.
+        await clearPolicyInvalid(engine, sourceId);
+        await sync();
+        await assertMemoryPreserved(engine, sourceId, 'people/alice-example-chen', 'people/alice-example-park', mem, { checkAlias: false });
+
+        // A rule added after the replacement was rendered: the memory stays on the restricted page instead of following.
+        await engine.putPage('contacts/late-target', { type: 'person', title: 'Late Target', compiled_truth: '# Late Target', timeline: '', frontmatter: {} } as never, { sourceId } as never);
+        await expect(retireMovedUnmanagedPage(engine, sourceId, 'people/alice-example-park', 'contacts/late-target')).rejects.toMatchObject({ code: 'access_policy_pending' });
+        expect(await engine.executeRaw('SELECT 1 FROM facts WHERE source_id = $1 AND entity_slug = $2 AND fact = $3 AND expired_at IS NULL', [sourceId, 'people/alice-example-park', mem.localFact])).toHaveLength(1);
+      }), 180_000);
+
+    test('an apple contact restricted only by an access rule keeps its readers when a rename leaves the rule behind', async () =>
+      withUnmanagedBrain(databaseUrl, async (engine, root) => {
+        const stub = new ContactsStub().start();
+        try {
+          const tokenFile = join(root, 'ac-token.json');
+          writeFileSync(tokenFile, JSON.stringify({ accessToken: STUB_TOKEN }), { mode: 0o600 });
+          chmodSync(tokenFile, 0o600);
+          const sourceId = 'apple-rule';
+          const dir = join(root, sourceId);
+          mkdirSync(dir, { recursive: true });
+          const rawCfg = { kind: 'apple-contacts', ac_helper_host: '127.0.0.1', ac_helper_port: stub.port, ac_token_file: tokenFile };
+          await engine.executeRaw('INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,$3::text::jsonb)',
+            [sourceId, dir, JSON.stringify(rawCfg)]);
+          const cfg = parseAppleContactsSourceConfig(rawCfg);
+          const run = () => runAppleContactsSync(engine, sourceId, cfg, options as SyncOpts, { log() {} });
+          const person = (family: string): StubContact => ({
+            given_name: 'Dana', family_name: family, emails: [{ label: null, value: 'dana-example@example.invalid' }],
+          });
+          stub.upsert('ac1', person('Example'));
+          await run();
+          const slugA = (await liveSlugs(engine, sourceId)).find((s) => s.includes('dana'))!;
+          const mem = await attachBrainMemory(engine, sourceId, slugA, false, 'acr', { skipRemoteRemember: true });
+          // Drop the connector's own private label so the rule alone restricts the page.
+          await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter - 'visibility' WHERE source_id = $1 AND slug = $2`, [sourceId, slugA]);
+          await restrictByRule(engine, sourceId, slugA);
+
+          stub.upsert('ac1', person('Example-Park'));
+          await run();
+          const slugB = (await liveSlugs(engine, sourceId)).find((s) => s.includes('park'))!;
+          expect(slugB).toBeDefined();
+          await assertRuleReadersKept(engine, sourceId, slugA, slugB, mem.localFact);
+        } finally {
+          stub.stop();
+        }
+      }), 180_000);
+
+    test('timeline rows survive a contact rename and later re-render with extraction on, when an earlier version held them', async () =>
+      withUnmanagedBrain(databaseUrl, async (engine, root) => {
+        const sourceId = 'contacts-extract';
+        const dir = join(root, sourceId);
+        mkdirSync(dir, { recursive: true });
+        await engine.executeRaw('INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,$3::text::jsonb)',
+          [sourceId, dir, JSON.stringify(CONTACTS_CFG)]);
+        const cfg = parseGoogleSourceConfig(CONTACTS_CFG, dir);
+        const state = { name: 'Alice Example' };
+        const fetch = makeContactsFetch(state);
+        const sync = async () => expect((await runGoogleSync(engine, sourceId, cfg, { ...options, noExtract: false, sourceId }, fetch)).failedFiles ?? 0).toBe(0);
+        const rows = async (slug: string) => (await engine.executeRaw<{ summary: string }>(
+          'SELECT t.summary FROM timeline_entries t JOIN pages p ON p.id = t.page_id WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL ORDER BY t.date, t.summary',
+          [sourceId, slug])).map((r) => r.summary);
+        await sync();
+
+        const summary = 'gxu signed the renewal with the founder';
+        const imported = 'gxu first intro call';
+        const got = await callOp(engine, sourceId, 'get_page', { slug: 'people/alice-example', include_content: true }, false);
+        const put = await callOp(engine, sourceId, 'put_page', {
+          slug: 'people/alice-example',
+          content: `${String(got.body.content).trimEnd()}\n\n<!-- timeline -->\n\n- **2026-12-20** | notes/meeting-log — ${summary}\n- **2026-11-02** | notes/intro — ${imported}\n`,
+          ...(got.body.revision ? { expected_revision: got.body.revision } : {}),
+        }, false);
+        expect(put.isError).toBe(false);
+        await engine.createVersion('people/alice-example', { sourceId });
+        // One row at the page's own tier (as an import files it, so the reconcile may delete it) and one the operator holds.
+        await engine.executeRaw(`UPDATE timeline_entries SET trust_tier = 'external_untrusted' WHERE summary = $1`, [imported]);
+        const before = await rows('people/alice-example');
+        expect(before).toEqual([imported, summary]);
+        const forgetProposals = async () => (await engine.executeRaw(`SELECT id FROM trust_proposals WHERE source_id = $1 AND action = 'forget'`, [sourceId])).length;
+
+        state.name = 'Alice Example-Chen';
+        await sync();
+        expect(await engine.getPage('people/alice-example', { sourceId })).toBeNull();
+        expect(await rows('people/alice-example-chen')).toEqual(before);
+        expect(await forgetProposals()).toBe(0);
+        expect((await engine.getPage('people/alice-example-chen', { sourceId }))?.timeline).toContain(summary);
+
+        // The next provider edit re-renders the page in place and must keep the entry too.
+        state.name = 'Alice Example-chen';
+        await sync();
+        expect((await engine.getPage('people/alice-example-chen', { sourceId }))?.title).toBe('Alice Example-chen');
+        expect(await rows('people/alice-example-chen')).toEqual(before);
+        expect(await forgetProposals()).toBe(0);
+      }), 180_000);
 
     test('calendar rename + reschedule, follow-up in-place sync, and A -> B -> A round-trip', async () =>
       withUnmanagedBrain(databaseUrl, async (engine, root) => {
@@ -780,6 +952,68 @@ describe('#13087 managed sync moves preserve brain-added memory, trust tiers, an
         state.name = 'Alice Example';
         await sync();
         await assertMemoryPreserved(engine, f.id, 'people/alice-example-chen', 'people/alice-example', mem, { expectPrivate: true, expectDatedLink: true });
+      }
+    }), 180_000);
+
+  test('a page restricted only by an access rule keeps its readers when a contact rename leaves the rule behind on managed brain', async () =>
+    withEnv(fixture.env, async () => {
+      for (const engine of fixture.engines) {
+        const f = await fixture.source(engine, CONTACTS_CFG);
+        const cfg = parseGoogleSourceConfig(CONTACTS_CFG, f.dir);
+        const state = { name: 'Alice Example' };
+        const fetch = makeContactsFetch(state);
+        const sync = async () => {
+          await runGoogleSync(engine, f.id, cfg, options, fetch);
+          await settleConnectorWrites(engine, f.id).catch(() => {});
+          await disposePersistenceConsumer(engine);
+        };
+        await sync();
+        const mem = await attachBrainMemory(engine, f.id, 'people/alice-example', true, 'grm', { addDatedLink: true });
+        await restrictByRule(engine, f.id, 'people/alice-example');
+
+        state.name = 'Alice Example-Chen';
+        await sync();
+        await assertRuleReadersKept(engine, f.id, 'people/alice-example', 'people/alice-example-chen', mem.localFact);
+        await assertMemoryPreserved(engine, f.id, 'people/alice-example', 'people/alice-example-chen', mem, { expectDatedLink: true });
+      }
+    }), 180_000);
+
+  test('timeline entries written into the page body survive a contact rename on managed brain', async () =>
+    withEnv(fixture.env, async () => {
+      for (const engine of fixture.engines) {
+        const f = await fixture.source(engine, CONTACTS_CFG);
+        const cfg = parseGoogleSourceConfig(CONTACTS_CFG, f.dir);
+        const state = { name: 'Alice Example' };
+        const fetch = makeContactsFetch(state);
+        const settle = async () => {
+          await settleConnectorWrites(engine, f.id).catch(() => {});
+          await disposePersistenceConsumer(engine);
+        };
+        const rows = async (slug: string) => (await engine.executeRaw<{ summary: string }>(
+          'SELECT t.summary FROM timeline_entries t JOIN pages p ON p.id = t.page_id WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL ORDER BY t.date, t.summary',
+          [f.id, slug])).map((r) => r.summary);
+        await runGoogleSync(engine, f.id, cfg, options, fetch);
+        await settle();
+
+        const summary = 'gxm signed the renewal with the founder';
+        const got = await callOp(engine, f.id, 'get_page', { slug: 'people/alice-example', include_content: true }, false);
+        const put = await callOp(engine, f.id, 'put_page', {
+          slug: 'people/alice-example',
+          content: `${String(got.body.content).trimEnd()}\n\n<!-- timeline -->\n\n- **2026-12-20** | notes/meeting-log — ${summary}\n`,
+          expected_revision: got.body.revision,
+        }, false);
+        expect(put.isError).toBe(false);
+        await settle();
+        expect(await rows('people/alice-example')).toEqual([summary]);
+
+        for (const name of ['Alice Example-Chen', 'Alice Example-chen']) {
+          state.name = name;
+          await runGoogleSync(engine, f.id, cfg, options, fetch);
+          await settle();
+          expect(await engine.getPage('people/alice-example', { sourceId: f.id })).toBeNull();
+          expect((await engine.getPage('people/alice-example-chen', { sourceId: f.id }))?.title).toBe(name);
+          expect(await rows('people/alice-example-chen')).toEqual([summary]);
+        }
       }
     }), 180_000);
 
