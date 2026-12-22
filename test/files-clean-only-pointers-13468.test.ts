@@ -152,6 +152,18 @@ for (const [name, prepare, reason] of [
   });
 }
 
+test('clean does not create a storage folder that is missing', async () => {
+  useStorage(join(root, 'unplugged', 'store'));
+  const kept = put(join(dir, 'plan.txt.redirect.yaml'), pointer());
+  for (const [flag, code] of [['--dry-run', 0], ['--yes', 1]] as const) {
+    const { exit, out } = await files('clean', dir, flag);
+    expect(exit).toBe(code);
+    expect(out).toContain('its folder is missing');
+    expect(read(kept)).toBe(pointer());
+    expect(existsSync(join(root, 'unplugged'))).toBe(false);
+  }
+});
+
 test('clean still removes a pointer with every field and Windows line endings', async () => {
   put(join(dir, 'plan.txt.redirect.yaml'), pointer({ source_url: 'https://example.com/plan?v=2', type: 'transcript', size: '1610612736', size_human: '1.5 GB' }).replaceAll('\n', '\r\n'));
   put(join(dir, 'old.txt.redirect'), legacyPointer.replace('original_hash: ', 'original_hash: sha256:'));

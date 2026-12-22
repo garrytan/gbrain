@@ -64,7 +64,7 @@ export function readRedirectPointer(filePath: string): { content: string; fields
 export async function whyPointerStays(
   open: { storage: StorageBackend; storageConfig: StorageConfig } | null, filePath: string, fields: Record<string, string>,
 ): Promise<string | null> {
-  if (!open) return 'no storage is configured, so the stored file cannot be checked';
+  if (!open) return 'no storage is configured, or its folder is missing, so the stored file cannot be checked';
   const { storage, storageConfig: config } = open;
   try {
     const storagePath = validateRestoreStoragePath(fields.storage_path || fields.path!);

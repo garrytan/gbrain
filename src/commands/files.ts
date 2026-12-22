@@ -1378,7 +1378,10 @@ async function cleanFiles(args: string[]) {
   let cleaned = 0;
   let unchecked = 0;
   if (pointers.length > 0) {
-    const open = (await import('../core/config.ts')).loadConfig()?.storage ? await requireStorageBackend('clean') : null;
+    const config = (await import('../core/config.ts')).loadConfig()?.storage as StorageConfig | undefined;
+    // Opening a local storage folder creates it, and a missing one holds nothing to check against.
+    const canOpen = config && (config.backend !== 'local' || existsSync(config.localPath || '/tmp/gbrain-storage'));
+    const open = canOpen ? await requireStorageBackend('clean') : null;
     for (const { filePath, content, fields } of pointers) {
       const reason = await whyPointerStays(open, filePath, fields)
         ?? (readRedirectPointer(filePath)?.content === content ? null : 'it changed while its stored file was checked');
