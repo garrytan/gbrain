@@ -13,7 +13,6 @@ import { noncanonicalPrivateHold } from './persistence/visibility-request.ts';
 import { noncanonicalReadersHold } from './persistence/readers-request.ts';
 import { screenImportContent } from './import-screen.ts';
 import { isEngineCapabilityRefusal } from './engine-capability-refusal.ts';
-import { readPagePurgeTombstones } from './persistence/page-purge.ts';
 import type { BrainEngine } from './engine.ts';
 import type { ParsedPage } from './import-file.ts';
 
@@ -60,9 +59,10 @@ export function exportedCodePage(content: string, sourcePath: string): ExportedC
 export async function importedCodePage(engine: BrainEngine, sourceId: string, content: string, sourcePath: string): Promise<ExportedCodePage | null> {
   const exported = exportedCodePage(content, sourcePath);
   if (!exported) return null;
+  const { readPagePurgeTombstones } = await import('./persistence/page-purge.ts');
   try {
     const purgedPages = await readPagePurgeTombstones(engine, sourceId);
-    return screenImportContent({ content, path: sourcePath, purgedPages }).status === 'refused' ? null : exported;
+    return screenImportContent({ content, path: sourcePath, purgedPages, holdNoncanonicalPrivate: true }).status === 'refused' ? null : exported;
   } catch (error) {
     if (isEngineCapabilityRefusal(error)) return null;
     throw error;

@@ -477,7 +477,7 @@ async function prepareManagedSyncCode(engine: BrainEngine, row: WriteRequest, p:
   enterClaimStep(clock, 'code_import', undefined, 'db');
   const prepare = async (value: PreparedContentImport) => { prepared = value; return value.result; };
   const result = !p.codePage ? await importCodeFile(engine, p.sourcePath, p.content, { sourceId: row.source_id, noEmbed: true, history: ctx.history, prepare })
-    : await importFromContent(engine, row.slug, p.content, { sourceId: row.source_id, noEmbed: true, history: ctx.history, prepare, codePage: p.codePage, remote: row.authority.remote, preserveGateMarkers: true,
+    : await importFromContent(engine, row.slug, p.content, { sourceId: row.source_id, noEmbed: true, history: ctx.history, prepare, codePage: p.codePage, holdNoncanonicalPrivate: true, remote: row.authority.remote, preserveGateMarkers: true,
       householdOwner: await householdOwnerOf(engine, row.authority, [p.codePage.page.frontmatter, snapshot?.page.frontmatter]), writeGate: await ownerGateInput(engine, row, p.codePage.page.frontmatter, p.sourcePath),
       activePack: p.activePack, sourcePath: p.sourcePath, filename: basename(p.sourcePath).replace(/\.mdx?$/i, ''), allowEmptyOverwrite: true }).catch(error => {
       if (!(error instanceof ContentSanityBlockError)) throw error;

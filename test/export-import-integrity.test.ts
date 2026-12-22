@@ -120,13 +120,6 @@ for (const backend of testBackends()) {
     let out: string[];
     let spies: Array<{ mockRestore(): void }>;
 
-    const open = async (): Promise<{ engine: BrainEngine; close: () => Promise<void> }> => {
-      if (backend === 'postgres') return isolatedPersistencePostgres(process.env.DATABASE_URL!);
-      const engine = new PGLiteEngine();
-      await engine.connect({});
-      await engine.initSchema();
-      return { engine, close: () => engine.disconnect() };
-    };
     const isolated = <T>(body: () => Promise<T>) => withEnv({ GBRAIN_HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, body);
     const importDir = (dir: string, ...flags: string[]) => isolated(() => runImport(target, [dir, '--no-embed', ...flags]));
     const slugs = async (engine: BrainEngine) =>
@@ -134,6 +127,13 @@ for (const backend of testBackends()) {
     const jsonReport = () => JSON.parse(out.at(-1)!);
 
     beforeAll(async () => {
+      const open = async (): Promise<{ engine: BrainEngine; close: () => Promise<void> }> => {
+        if (backend === 'postgres') return isolatedPersistencePostgres(process.env.DATABASE_URL!);
+        const engine = new PGLiteEngine();
+        await engine.connect({});
+        await engine.initSchema();
+        return { engine, close: () => engine.disconnect() };
+      };
       ({ engine: source, close: closeSource } = await open());
       ({ engine: target, close: closeTarget } = await open());
     }, 120_000);
