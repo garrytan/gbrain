@@ -10428,7 +10428,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "mutating": false,
     "idempotent": true,
     "outputRedaction": "no_stored_text",
-    "description": "Return an engine-neutral revision delivery receipt (gbrain.revision_receipt.v1) with per-path applied evidence, deletion clearance proofs, and fail-closed verdict.",
+    "description": "Return an engine-neutral revision delivery receipt (gbrain.revision_receipt.v1) with per-path applied evidence, deletion clearance proofs, and fail-closed verdict. A path with status indexed proves only the text index; only embedding_complete with matched embed evidence proves embeddings.",
     "scope": "read",
     "area": "pages",
     "cliHints": {
