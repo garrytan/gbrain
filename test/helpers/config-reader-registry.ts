@@ -118,7 +118,6 @@ export const UNRESOLVED_CONFIG_READS: readonly UnresolvedConfigRead[] = [
   { file: 'src/core/policy/approvals.ts', expr: 'bindingKey(binding)', why: 'the one-time approval index key of a binding (policy.approval.by.<digest>, internal policy state under the policy.approval. prefix)' },
   { file: 'src/core/policy/approvals.ts', expr: 'index', why: 'pruneApprovalRecords walks the policy.approval.by.<digest> keys listConfigKeys returns (internal policy state)' },
   { file: 'src/core/ledger/store.ts', expr: 'key', why: 'pruneDispatchedIndex walks the ledger.dispatched.<hash> keys listConfigKeys returns (internal ledger state)' },
-  { file: 'src/core/backup/restored-sources.ts', expr: 'key', why: 'planRestoredSources walks the restore.<id>.detached_execution keys listConfigKeys returns (internal restore record, written by backup restore)' },
   { file: 'src/core/backup/rust-snapshot.ts', expr: 'quarantine.inventory_key', why: 'the restore.<id>.detached_execution record the Rust store just wrote for this restore (internal restore record)' },
   { file: 'src/core/ledger/store.ts', expr: 'dispatchedKey(replay)', why: 'the open-hold index key of a replayed settle (ledger.dispatched.<hash>, internal ledger state)' },
   { file: 'src/commands/autopilot/install-consent.ts', expr: 'k', why: P },

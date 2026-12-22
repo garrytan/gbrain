@@ -337,9 +337,7 @@ prior configuration is retained in the private `.gbrain/restore-detached.json`
 inventory and an inert database record. Google token commands, GitHub
 materializers, and remote clone settings cannot reactivate merely because
 someone runs `sync --source ... --repo ...`. A detached source keeps `owner_only`
-and an `extract_atoms` opt-out; earlier releases dropped both, so check a brain
-they restored with `gbrain sources check-restored`
-([restored source settings](repair.md#restored-source-settings)). Chat connector auto-sync is switched
+and an `extract_atoms` opt-out. Chat connector auto-sync is switched
 off, remote storage is detached, and an `autopilot-paused` marker holds the
 daemon until an operator explicitly resumes it. Keep that pause when using
 the recommended finite CLI commands and native harness routines.

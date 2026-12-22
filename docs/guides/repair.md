@@ -86,18 +86,6 @@ With `--json`, each finding is classified as `cleared`, `pending`, `consent_requ
 
 For version-specific symptom tables (v0.60.30.0 / v0.60.28.0 / v0.60.20.0), see [Upgrade symptom tables](../reference/repair-runbook.md#recover-after-an-upgrade-symptom-tables).
 
-## Restored source settings
-
-`gbrain backup restore` detaches a source whose connector or checkout lived on the old machine. Releases up to v0.60.881.0 also dropped that source's `owner_only` setting (an iMessage or Apple Contacts source included) and its `extract_atoms` opt-out. A restore no longer drops them; a brain restored earlier needs a check:
-
-```bash
-gbrain sources check-restored             # read-only: was this brain restored, which sources lost a setting, how many pages
-gbrain sources repair-restored            # preview
-gbrain sources repair-restored --apply    # put the settings back
-```
-
-Run both on the brain host, for PGLite and for a restored brain later moved to Postgres. When the check lists a source under `lost`, give nobody more access to the brain until its ownership and permissions have been checked independently. The repair sets only what is missing, reconnects nothing, and leaves alone a setting changed since the restore and a source that was removed or added again. Name source ids to repair only those. If the check counts derived rows whose input no longer exists, before or after the repair, `--include-untraced --apply` makes those rows owner-only too, across the whole brain, so it takes no source ids (not on the Rust engine, where the check counts no rows and keeps the warning). On Postgres, run both as the owner of the brain's tables; a role that row-level security hides rows from is refused.
-
 ## Refusals, setup notices, and runbook index
 
 Every refusal, setup notice, recorded-time code, and maintenance procedure below resolves here and links to its full entry in [Repair runbook](../reference/repair-runbook.md):

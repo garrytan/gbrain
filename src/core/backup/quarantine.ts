@@ -93,7 +93,7 @@ export async function quarantineRestoredExecution(tx: BrainEngine, options: {
     else await tx.executeRaw('UPDATE config SET value = $1 WHERE key = $2', [next, setting.key]);
     inventory.reconnect.push(`Database setting ${setting.key}: ${next === null ? 'detached' : paths.has(setting.key) ? 'rebased to restored managed files' : 'disabled'}; prior value retained in the private restore inventory.`);
   }
-  // settings_kept: this restore kept owner_only, so a row deleted since left its mark (restored-sources.ts reads it).
+  // settings_kept tells this restore from the earlier ones that dropped the settings of settingsKeptOnRestore.
   await tx.executeRaw('INSERT INTO config (key, value) VALUES ($1, $2)', [`restore.${options.restoreId}.detached_execution`, JSON.stringify({ ...inventory, settings_kept: true })]);
   return inventory;
 }

@@ -380,7 +380,7 @@ export async function restoreRustBackup(options: { archive: string; into: string
         if (!await store.brain.updateSourceConfig(id, kept)) throw new AgentInstallError('restore_verify_failed', `The restore could not keep the settings of source ${id}. Staging is preserved; no usable root was published.`);
         keptSettings = true;
       }
-      // As in quarantine.ts: this restore kept owner_only, so a row deleted later is not suspect.
+      // As in quarantine.ts: tells this restore from the earlier ones that dropped these settings.
       if (keptSettings) {
         const record = JSON.parse((await store.brain.getConfig(quarantine.inventory_key))!) as Record<string, unknown>;
         await store.brain.setConfig(quarantine.inventory_key, JSON.stringify({ ...record, settings_kept: true }));
