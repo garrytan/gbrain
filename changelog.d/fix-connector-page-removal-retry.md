@@ -13,4 +13,4 @@ Sync cannot find files that an earlier version already left behind. To look for 
 - `git grep -l -e "retired: the meeting was deleted upstream" -e "retired: the Slack day was deleted upstream"` lists pages whose facts table records a deleted meeting or Slack day. That includes other pages that held facts from it.
 - `git ls-files --deleted` lists files that are gone from the checkout and still in the latest commit, including files you deleted yourself and have not committed.
 
-As with any deletion, earlier commits still hold a removed file.
+Removing a file in a new commit does not remove it from Git history or from copies already pushed.
