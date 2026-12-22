@@ -15,6 +15,7 @@ import type { Action } from '../agent-output.ts';
 import { currentSubmissionAuthority } from '../minions/submission-authority.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import { fenceOperationError, scanCanonicalFences } from '../fence-repair/refusal.ts';
+import { fenceRewriteWarnings } from '../fence-shared.ts';
 import { fenceCellReadBackProblem, formatFenceDate, normalizeClaimWhitespace, parseFactsFence, parseFactsFenceFor, renderFactsTable, replaceOrInsertFactsFence, isHoldingSlug, UNATTRIBUTED_MEMORY_SLUG, type ParsedFact } from '../facts-fence.ts';
 import { heldRowsInVersions, prepareFenceRowRetirement } from '../facts/fence-fact-append.ts';
 import { noteBelief } from '../belief/ledger.ts';
@@ -374,6 +375,17 @@ export async function submitMaintenanceIntent(engine: BrainEngine, authority: Ma
 export async function submitDatabaseMaintenanceIntent(engine: BrainEngine, authority: MaintenanceAuthority, slug: string,
   intent: Record<string, unknown> & { kind: string; expected_revision: string | null }, requestId: string, signal?: AbortSignal): Promise<Record<string, unknown>> {
   return submitMaintenance(engine, authority, slug, intent, requestId, false, signal);
+}
+
+/** #13086: awaits an already-admitted maintenance request without re-submitting a mutated intent. */
+export async function awaitExistingMaintenanceRequest(
+  engine: BrainEngine,
+  authority: MaintenanceAuthority,
+  row: WriteRequest,
+  signal?: AbortSignal,
+): Promise<Record<string, unknown>> {
+  await authorizeStoredRequest(engine, row);
+  return awaitMaintenance(engine, authority, row, signal);
 }
 
 /** The dream provenance stamp of a maintenance output page's frontmatter (seat null drops a seat an earlier run stamped). */
@@ -927,7 +939,7 @@ async function prepareMaintenanceKind(engine: BrainEngine, row: WriteRequest, co
     if (!fenceCloses.size) return body;
     const fence = parseFactsFence(body);
     for (const [rowNum, { fact }] of fenceCloses) {
-      if (!fence.warnings.length && !fenceCellReadBackProblem(fence.facts.find(f => f.rowNum === rowNum), { fact: String(fact.value.fact), visibility: String(fact.value.visibility) })) continue;
+      if (!fenceRewriteWarnings(fence).length && !fenceCellReadBackProblem(fence.facts.find(f => f.rowNum === rowNum), { fact: String(fact.value.fact), visibility: String(fact.value.visibility) })) continue;
       throw opError('revision_conflict', 'A consolidated fact does not match its fence row.',
         `Fact ${fact.id} on ${row.slug} in ${row.source_id} does not read back from fence row ${rowNum}, so consolidation request ${row.request_id} could not close it in the page and wrote nothing. The next extract_facts run reconciles the fence, and the next consolidate run re-clusters the current facts.`,
         { fix: receiptFix(row) });

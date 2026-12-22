@@ -37,6 +37,7 @@ import { assertAmbientCaptureAdmissible, captureGateLaneForSource } from '../fac
 import { declareDerivation, type DerivationDeclaration } from '../trust/taint.ts';
 import type { TaintInput, WriteTrust } from '../trust/tier.ts';
 import { withSpeakerNote } from '../facts/speaker-context.ts';
+import { isSegmentedPage } from '../page-body/page-shape.ts';
 
 export interface ManagedFactsResult {
   inserted: number; duplicate: number; superseded: number; fact_ids: number[]; entity_slugs: string[]; write_requests: WriteReceipt[];
@@ -89,6 +90,7 @@ export type FrozenExtractedFact = Omit<NewFact, 'embedding' | 'valid_from' | 'va
 export interface ManagedFactIntent extends Record<string, unknown> {
   kind: 'managed_facts_entity' | 'managed_facts_complete';
   batchKey: string; inputDigest: string; origin: ManagedFactOrigin | null; originalRequestId: string | null;
+  segmentedWindowKey?: string;
   expected_revision?: string; facts?: FrozenExtractedFact[]; children?: string[];
   /** Direct single-fact writes keep writeSingleFact's supersession rule. */
   supersede?: true;
@@ -121,6 +123,7 @@ export interface ManagedFactsPart { index: number; of: number; deferred_facts: n
 export interface ManagedFactsSession {
   authority: WriteAuthority; binding: WorktreeBinding | null; config: GBrainConfig;
   batchKey: string; inputDigest: string; origin: ManagedFactOrigin | null; originalRequestId: string | null;
+  segmentedWindowKey?: string;
   completionRequestId: string;
   embedding?: FactEmbeddingSignature | null;
   /** #6048: the batch is keyed by its input alone and the caller asked to re-admit facts the canonical file check refused. */
@@ -300,7 +303,8 @@ export async function prepareManagedFactsSession(ctx: FactsBackstopCtx,
   if (input.pageSlug) {
     await authorizePageVisibility(engine, authority, input.pageSlug);
     const snapshot = await engine.readPageSnapshot(input.pageSlug, { sourceId: ctx.sourceId });
-    if (!snapshot || snapshot.sourceIncarnation !== source.incarnation || snapshot.page.compiled_truth !== input.turnText) {
+    const segmentedWindow = Boolean(snapshot && isSegmentedPage(snapshot.page) && ctx.segmentedWindowKey);
+    if (!snapshot || snapshot.sourceIncarnation !== source.incarnation || (!segmentedWindow && snapshot.page.compiled_truth !== input.turnText)) {
       throw opError('revision_conflict', 'The source page changed before fact extraction.',
         `Page ${input.pageSlug} in source ${ctx.sourceId} no longer holds the text being extracted, so nothing was extracted. Read the current page and extract from its current text.`,
         { fix: pageFix(ctx.sourceId, input.pageSlug) });
@@ -308,7 +312,29 @@ export async function prepareManagedFactsSession(ctx: FactsBackstopCtx,
     origin = { slug: input.pageSlug, pageId: snapshot.page.id, revision: snapshot.revision };
     if (ctx.persistenceRequestId) {
       const original = (await getWriteRequestById(engine, ctx.persistenceRequestId))!;
-      if (original.outcome?.revision !== snapshot.revision) throw opError('revision_conflict', 'The original page write has been superseded.',
+      let authorizedRevisionMatches = original.outcome?.revision === snapshot.revision;
+      if (!authorizedRevisionMatches) {
+        const { readDerivedCoverageRowSql } = await import('../engine-sql/derived-coverage.ts');
+        const { computeExtractableContentHash, computeFactsPolicyHash, isMissingDerivedCoverageSchemaError } = await import('../facts/durable-coverage.ts');
+        const cov = await readDerivedCoverageRowSql(engine, Number(snapshot.page.id), 'facts_backstop')
+          .catch(err => (isMissingDerivedCoverageSchemaError(err) ? null : Promise.reject(err)));
+        const wp = cov?.write_policy;
+        if (cov && cov.authority_request_id === ctx.persistenceRequestId && wp?.authority_revision === snapshot.revision) {
+          const livePolicyMatches = !cov.policy_hash || cov.policy_hash === computeFactsPolicyHash({
+            notabilityFilter: wp.notability_filter ?? ctx.notabilityFilter ?? 'all',
+            visibility: wp.visibility ?? ctx.visibility ?? 'private',
+            originKind: wp.origin_kind ?? ctx.source,
+            page: snapshot.page,
+          });
+          if (livePolicyMatches) {
+            authorizedRevisionMatches = isSegmentedPage(snapshot.page)
+              ? (wp.authority_body_generation != null && wp.authority_body_generation === snapshot.bodyGeneration)
+              : (wp.authority_extractable_hash != null
+                && wp.authority_extractable_hash === computeExtractableContentHash(snapshot.page.compiled_truth));
+          }
+        }
+      }
+      if (!authorizedRevisionMatches) throw opError('revision_conflict', 'The original page write has been superseded.',
         `A newer write replaced page ${input.pageSlug} in source ${ctx.sourceId} after request ${original.request_id} committed, so facts are not extracted from the superseded revision. Nothing needs resubmitting: the newer revision's write runs its own extraction.`,
         { fix: pageFix(ctx.sourceId, input.pageSlug) });
     }
@@ -338,16 +364,22 @@ export async function prepareManagedFactsSession(ctx: FactsBackstopCtx,
   if (!writeThrough) authority.databaseOnlyReason = 'disabled_by_config';
   else if (connectorDatabase) authority.databaseOnlyReason = 'connector_database';
   else if (!binding) authority.databaseOnlyReason = 'no_repo_configured';
-  const inputDigest = digest(ctx.requestIntent ?? { text: sha256(input.turnText), source: ctx.source, sessionId: ctx.sessionId, entityHints: ctx.entityHints ?? [],
+  const textHash = ctx.persistenceRequestId && input.pageSlug
+    ? (await import('../facts/durable-coverage.ts')).computeExtractableContentHash(input.turnText)
+    : sha256(input.turnText);
+  const inputDigest = digest(ctx.requestIntent ?? { text: textHash, source: ctx.source, sessionId: ctx.sessionId, entityHints: ctx.entityHints ?? [],
     visibility: ctx.visibility ?? null, validFrom: ctx.validFrom?.toISOString() ?? null, sourceSlug: ctx.sourceSlug ?? null,
     model: ctx.model ?? null, filter: ctx.notabilityFilter ?? 'all' });
-  const seed = ctx.persistenceRequestId ?? (ctx.requestId ? requireUuid(ctx.requestId) : inputDigest);
+  const seed = ctx.persistenceRequestId
+    ? (ctx.segmentedWindowKey ? `${ctx.persistenceRequestId}:window:${ctx.segmentedWindowKey}` : ctx.persistenceRequestId)
+    : (ctx.requestId ? requireUuid(ctx.requestId) : inputDigest);
   const batchKey = digest(['managed-facts-v1', authority.principal, source.incarnation, seed]);
   // With no caller config, admit under the config this process's consumer prepares with, so the embedding signature
   // checked at admission is the one checked at preparation (a keyless consumer never receives embedded facts).
   const config = ctx.operationContext?.config ?? ctx.config ?? persistenceConsumerConfig(engine) ?? { engine: engine.kind } as GBrainConfig;
   const session: ManagedFactsSession = { authority, binding: writeThrough ? binding : null, config,
     batchKey, inputDigest, origin, originalRequestId: ctx.persistenceRequestId ?? null,
+    ...(ctx.segmentedWindowKey ? { segmentedWindowKey: ctx.segmentedWindowKey } : {}),
     completionRequestId: ctx.requestId ? requireUuid(ctx.requestId) : managedFactRequestId(batchKey, '__managed_facts_complete__'),
     // #7439: a page-triggered job keeps its write's batch identity on retry, so its retained file refusal is
     // rechecked once the hold clears instead of replayed forever. #7402: a caller's explicit request_id keeps
@@ -646,19 +678,12 @@ function applyBatchToUnresolved(
   }
 }
 
-export async function inspectManagedFactsBatchRefusals(
+async function inspectManagedFactsBatchChain(
   engine: BrainEngine,
-  originalRequestId: string,
+  scope: FactsJournalScope,
+  original: WriteRequest,
+  rootBatchKey: string,
 ): Promise<{ resolved: boolean; destinations: ManagedFactsDestinationRefusal[] } | null> {
-  const original = await getWriteRequestById(engine, originalRequestId);
-  if (!original) return null;
-  const principal = original.authority?.principal ?? { kind: original.principal_kind, id: original.principal_id };
-  const scope: FactsJournalScope = {
-    sourceId: original.source_id,
-    sourceIncarnation: original.source_incarnation,
-    principal,
-  };
-  const rootBatchKey = digest(['managed-facts-v1', principal, original.source_incarnation, original.id]);
   const rootCompletionId = managedFactRequestId(rootBatchKey, '__managed_facts_complete__');
   const candidates: Array<{ label: BatchLabel; batchKey: string; completionRequestId: string }> = [
     { label: 'root', batchKey: rootBatchKey, completionRequestId: rootCompletionId },
@@ -727,6 +752,77 @@ export async function inspectManagedFactsBatchRefusals(
   }
   if (destinations.length === 0 && (hasUninspectableUncommitted || (!sawAnyEntity && rootCompletion.state !== 'committed'))) {
     return null;
+  }
+  return { resolved: destinations.length === 0, destinations };
+}
+
+export async function inspectManagedFactsBatchRefusals(
+  engine: BrainEngine,
+  originalRequestId: string,
+): Promise<{ resolved: boolean; destinations: ManagedFactsDestinationRefusal[] } | null> {
+  const original = await getWriteRequestById(engine, originalRequestId);
+  if (!original) return null;
+  const principal = original.authority?.principal ?? { kind: original.principal_kind, id: original.principal_id };
+  const scope: FactsJournalScope = {
+    sourceId: original.source_id,
+    sourceIncarnation: original.source_incarnation,
+    principal,
+  };
+  const rootBatchKey = digest(['managed-facts-v1', principal, original.source_incarnation, original.id]);
+  const single = await inspectManagedFactsBatchChain(engine, scope, original, rootBatchKey);
+  if (single) return single;
+
+  const windowCompletions = await queryFactsJournal(
+    engine,
+    scope,
+    `slug='__managed_facts_complete__' AND intent IS NOT NULL AND NOT compacted AND intent->>'originalRequestId'=$5 AND intent->>'segmentedWindowKey' IS NOT NULL ORDER BY sequence ASC`,
+    [original.id],
+  );
+  if (windowCompletions.length === 0) return null;
+
+  const windowRootKeys: string[] = [];
+  const knownKeys = new Set<string>();
+  const registerRootKey = (key: string) => {
+    if (knownKeys.has(key)) return;
+    windowRootKeys.push(key);
+    knownKeys.add(key);
+    for (const label of FOLLOW_UP_RETRY_LABELS) {
+      for (let retry = 1; retry <= MAX_FILE_REFUSAL_RETRIES; retry++) {
+        knownKeys.add(digest([key, label, retry]));
+      }
+    }
+  };
+  for (const row of windowCompletions) {
+    const intent = row.intent as ManagedFactIntent | null;
+    if (typeof intent?.segmentedWindowKey === 'string' && intent.segmentedWindowKey.length > 0) {
+      registerRootKey(digest(['managed-facts-v1', principal, original.source_incarnation, `${original.id}:window:${intent.segmentedWindowKey}`]));
+    }
+  }
+  if (windowRootKeys.length === 0) return null;
+
+  const byDestination = new Map<string, ManagedFactsDestinationRefusal>();
+  for (const windowKey of windowRootKeys) {
+    const chain = await inspectManagedFactsBatchChain(engine, scope, original, windowKey);
+    if (!chain) return null;
+    for (const dest of chain.destinations) {
+      byDestination.set(dest.target_slug, dest);
+    }
+  }
+  const destinations = [...byDestination.values()];
+  if (destinations.length === 0) {
+    const firstOrigin = (windowCompletions[0]!.intent as ManagedFactIntent | null)?.origin;
+    const originPageId = original.page_id ?? (typeof firstOrigin?.pageId === 'number' ? firstOrigin.pageId : null);
+    if (originPageId == null) return null;
+    const { isContentCoveredOutcome, probeDerivedCoverageSchemaSql, readDerivedCoverageRowSql } = await import('../engine-sql/derived-coverage.ts');
+    if (!(await probeDerivedCoverageSchemaSql(engine))) return null;
+    const cov = await readDerivedCoverageRowSql(engine, originPageId, 'facts_backstop');
+    if (!cov || !isContentCoveredOutcome(cov.outcome)) return null;
+    const originRev = firstOrigin?.revision ?? null;
+    const matchesWrite =
+      cov.authority_request_id === original.id
+      || (originRev !== null && cov.covered_revision === originRev)
+      || (originRev !== null && cov.write_policy?.authority_revision === originRev);
+    if (!matchesWrite) return null;
   }
   return { resolved: destinations.length === 0, destinations };
 }
@@ -1024,6 +1120,7 @@ async function admitManagedFactsBatch(engine: BrainEngine, session: ManagedFacts
     for (const input of [...inputs, { slug: '__managed_facts_complete__', pageId: null, intent: {
       kind: 'managed_facts_complete', batchKey: session.batchKey, inputDigest: session.inputDigest,
       origin: session.origin, originalRequestId: session.originalRequestId, children,
+      ...(session.segmentedWindowKey ? { segmentedWindowKey: session.segmentedWindowKey } : {}),
       ...(session.captureSource ? { capture_source: session.captureSource } : {}) } as ManagedFactIntent }]) {
       if (signal?.aborted) throw new DOMException('Fact extraction was aborted before admission.', 'AbortError');
       await authorizePageVisibility(tx, session.authority, input.slug);
