@@ -55,7 +55,7 @@ import { diskMetafileHeads, firstMetafileHead, gitMetafileHeads, listMetafileNam
 import type { SyncResult, SyncOpts } from '../sync.ts';
 import { syncCheckpointKeys, resolveSyncCheckpointEvery } from './checkpoint.ts';
 import { runConnectorSync } from './connector.ts';
-import { classicDbOnlyVerdict, filterPreflightDbOnlyDeletes, hasClassicDbOnlyConfig, type ClassicDbOnlyScope } from './db-only.ts';
+import { applyPreflightDbOnlyProtection, classicDbOnlyVerdict, hasClassicDbOnlyConfig, type ClassicDbOnlyScope } from './db-only.ts';
 import { performFullSync } from './full.ts';
 import { performChunkerUpgradeRechunk, type ChunkerUpgradeRechunkSummary } from './rechunk.ts';
 import { applyHoldsToManifest, holdUnreadableRenames, planHoldRescreen, redecideUnreadableRenames, wouldHoldFields, type LegacyHolds } from './holds.ts';
@@ -1258,6 +1258,7 @@ async function computeFilteredDelta(
   const syncImportRoot = sourceRootMode ? syncScopeRoot : gitContextRoot;
   /** Manifest path → the mode's canonical page path (slug/source_path base). */
   const modePath = (p: string): string => (sourceRootMode ? scopeRel(p) : p);
+  const renameOriginInScope = filtered.renamed.map(r => inScope(r.from));
   if (sourceRootMode) {
     filtered.added = filtered.added.map(scopeRel);
     filtered.modified = filtered.modified.map(scopeRel);
@@ -1268,14 +1269,12 @@ async function computeFilteredDelta(
   // #13034 (#7324/#8007 parity with managed sync): drop deletions whose page slug
   // sits under a declared storage.db_only folder (or fails closed on invalid
   // gbrain.yml) BEFORE the working-tree delete valve so kept paths never trip
-  // the cap or inflate dry-run/deleted counts.
+  // the cap or inflate dry-run/deleted counts, and decompose renames whose origin
+  // is protected so Git rename detection cannot move or soft-delete a db_only row.
   const dbOnlyScope: ClassicDbOnlyScope = { gitContextRoot, syncScopeRoot, slugRootMode };
-  let storageInvalidKeptCount = 0;
-  if (!company && filtered.deleted.length > 0) {
-    const keptDeletes = await filterPreflightDbOnlyDeletes(engine, filtered.deleted, opts.sourceId, dbOnlyScope);
-    filtered.deleted = keptDeletes.remaining;
-    storageInvalidKeptCount = keptDeletes.storageInvalidKept.length;
-  }
+  const storageInvalidKeptCount = !company
+    ? await applyPreflightDbOnlyProtection(engine, filtered, renameOriginInScope, opts.sourceId, dbOnlyScope)
+    : 0;
 
   // Working-tree mass-delete valve: merged working-tree deletes bypass the
   // full-reconcile valve (#2828), but the hazard is the same — a transient

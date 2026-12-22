@@ -46,6 +46,7 @@ import { runDeletesPhase } from '../src/commands/sync/deletes.ts';
 import { createSyncRun, type SyncPlan } from '../src/commands/sync/sync-run.ts';
 import { commitAndPush } from '../src/core/git/commit-push.ts';
 import { operationsByName } from '../src/core/operations.ts';
+import { readGitSourceHolds } from '../src/core/persistence/sync-holds.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { createProgress } from '../src/core/progress.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -851,6 +852,166 @@ for (const backend of testBackends()) {
       expect(partialRes.storage_invalid_kept).toBe(1);
       expect(await liveSlugs(engine, sourceId)).toContain('meetings/m1');
       expect(await liveSlugs(engine, sourceId)).toContain('people/alice-example');
+    }, 90_000);
+
+    test('full sync mass-delete brake excludes on-disk db_only rows from denominator and preserves 20-page floor', async () => {
+      // 1) Mixed on-disk + untracked db_only pages must NOT dilute the 50% ratio on ordinary pages.
+      const { sourceId, repo, home } = await makeClassicSource('full-brake-mixed');
+      writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+      for (let i = 1; i <= 24; i++) {
+        const id = String(i).padStart(2, '0');
+        writeMd(repo, `people/p${id}.md`, `Person ${id}`);
+      }
+      for (let i = 1; i <= 16; i++) {
+        const id = String(i).padStart(2, '0');
+        writeMd(repo, `meetings/m${id}.md`, `Meeting ${id}`);
+      }
+      commitAll(repo, 'seed 24 ordinary + 16 db_only');
+      await runClassicSync(home, { repoPath: repo, sourceId });
+      expect((await liveSlugs(engine, sourceId)).length).toBe(40);
+
+      // Remove 13/24 ordinary pages (>50% of eligible ordinary population) and untrack 8/16 db_only
+      // pages, leaving the other 8 db_only pages still tracked on disk.
+      for (let i = 1; i <= 13; i++) git(repo, 'rm', '-q', `people/p${String(i).padStart(2, '0')}.md`);
+      for (let i = 1; i <= 8; i++) git(repo, 'rm', '-q', '--cached', `meetings/m${String(i).padStart(2, '0')}.md`);
+      for (let i = 1; i <= 8; i++) unlinkSync(join(repo, `meetings/m${String(i).padStart(2, '0')}.md`));
+      commitAll(repo, 'remove 13 ordinary + 8 db_only');
+
+      const errChunks: string[] = [];
+      const errSpy = spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+        errChunks.push(args.map(String).join(' '));
+      });
+      let fullRes: Awaited<ReturnType<typeof performSync>>;
+      try {
+        fullRes = await withEnv({ GBRAIN_ALLOW_MASS_RECONCILE: undefined }, () =>
+          runClassicSync(home, { repoPath: repo, sourceId, full: true }),
+        );
+      } finally {
+        errSpy.mockRestore();
+      }
+      expect(fullRes.deleted).toBe(0);
+      expect(errChunks.join('')).toContain('refusing to reconcile-delete');
+      expect((await liveSlugs(engine, sourceId)).length).toBe(40);
+
+      // 2) Floor preservation: 12 db_only + 18 ordinary (30 total > 20 floor), all 30 files gone -> still trips.
+      const s2 = await makeClassicSource('full-brake-floor');
+      writeFileSync(join(s2.repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+      for (let i = 1; i <= 12; i++) writeMd(s2.repo, `meetings/m${String(i).padStart(2, '0')}.md`, `Meeting ${i}`);
+      for (let i = 1; i <= 18; i++) writeMd(s2.repo, `people/p${String(i).padStart(2, '0')}.md`, `Person ${i}`);
+      commitAll(s2.repo, 'seed 12 db_only + 18 ordinary');
+      await runClassicSync(s2.home, { repoPath: s2.repo, sourceId: s2.sourceId });
+      for (let i = 1; i <= 12; i++) git(s2.repo, 'rm', '-q', `meetings/m${String(i).padStart(2, '0')}.md`);
+      for (let i = 1; i <= 18; i++) git(s2.repo, 'rm', '-q', `people/p${String(i).padStart(2, '0')}.md`);
+      commitAll(s2.repo, 'wipe all 30 files');
+
+      const errChunks2: string[] = [];
+      const errSpy2 = spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+        errChunks2.push(args.map(String).join(' '));
+      });
+      let fullRes2: Awaited<ReturnType<typeof performSync>>;
+      try {
+        fullRes2 = await withEnv({ GBRAIN_ALLOW_MASS_RECONCILE: undefined }, () =>
+          runClassicSync(s2.home, { repoPath: s2.repo, sourceId: s2.sourceId, full: true }),
+        );
+      } finally {
+        errSpy2.mockRestore();
+      }
+      expect(fullRes2.deleted).toBe(0);
+      expect(errChunks2.join('')).toContain('refusing to reconcile-delete');
+      expect((await liveSlugs(engine, s2.sourceId)).length).toBe(30);
+    }, 120_000);
+
+    test('untracking a db_only file paired with an identical tracked addition never deletes or moves the db_only row', async () => {
+      const { sourceId, repo, home } = await makeClassicSource('rename-db-only');
+      writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+      const m1Body = 'Shared meeting transcript line A.\nShared meeting transcript line B.\nShared meeting transcript line C.';
+      const m2Body = 'Second meeting transcript line A.\nSecond meeting transcript line B.\nSecond meeting transcript line C.';
+      const m3Body = 'Third meeting transcript line A.\nThird meeting transcript line B.\nThird meeting transcript line C.';
+      writeMd(repo, 'meetings/m1.md', 'Meeting 1', '', m1Body);
+      writeMd(repo, 'meetings/m2.md', 'Meeting 2', '', m2Body);
+      writeMd(repo, 'meetings/m3.md', 'Meeting 3', '', m3Body);
+      commitAll(repo, 'seed meetings');
+      await runClassicSync(home, { repoPath: repo, sourceId });
+
+      // Advance canonical DB text on meetings/m1 and meetings/m2, and pre-create a live DB page at archive/m1
+      // so Git rename meetings/m1.md -> archive/m1.md collides with a live destination (the fallback-delete path).
+      await engine.executeRaw(`UPDATE pages SET compiled_truth = 'DB CANONICAL M1' WHERE source_id = $1 AND slug = 'meetings/m1'`, [sourceId]);
+      await engine.executeRaw(`UPDATE pages SET compiled_truth = 'DB CANONICAL M2' WHERE source_id = $1 AND slug = 'meetings/m2'`, [sourceId]);
+      await engine.putPage('archive/m1', {
+        type: 'note',
+        title: 'Existing Archive M1',
+        compiled_truth: 'EXISTING ARCHIVE',
+      }, { sourceId });
+
+      // Case 1 (live destination) + Case 2 (new destination): untrack meetings/m1.md and meetings/m2.md while
+      // adding byte-identical copies at archive/m1.md and archive/m2.md so git diff -M emits exact R100 renames.
+      manageGitignoreAtGitRoot(repo, engine.kind);
+      git(repo, 'rm', '-q', '--cached', 'meetings/m1.md', 'meetings/m2.md');
+      writeMd(repo, 'archive/m1.md', 'Meeting 1', '', m1Body);
+      writeMd(repo, 'archive/m2.md', 'Meeting 2', '', m2Body);
+      commitAll(repo, 'untrack meetings m1/m2 and add identical archive copies');
+
+      const res = await runClassicSync(home, { repoPath: repo, sourceId });
+      expect(res.status).toBe('synced');
+      expect(res.deleted).toBe(0);
+      const slugs = await liveSlugs(engine, sourceId);
+      expect(slugs).toContain('meetings/m1');
+      expect(slugs).toContain('meetings/m2');
+      expect(slugs).toContain('archive/m1');
+      expect(slugs).toContain('archive/m2');
+      const m1Row = await engine.getPage('meetings/m1', { sourceId });
+      const m2Row = await engine.getPage('meetings/m2', { sourceId });
+      expect(m1Row?.compiled_truth).toBe('DB CANONICAL M1');
+      expect(m2Row?.compiled_truth).toBe('DB CANONICAL M2');
+
+      // Case 3 (invalid gbrain.yml fail-closed on rename): untrack meetings/m3.md + add identical archive/m3.md.
+      writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_tracked: [meetings/]\n  db_only: [meetings/]\n');
+      git(repo, 'rm', '-q', '--cached', 'meetings/m3.md');
+      writeMd(repo, 'archive/m3.md', 'Meeting 3', '', m3Body);
+      commitAll(repo, 'invalid yml + untrack m3 paired with identical add');
+
+      const invRes = await runClassicSync(home, { repoPath: repo, sourceId });
+      expect(invRes.status).toBe('synced');
+      expect(invRes.deleted).toBe(0);
+      expect(invRes.storage_invalid_kept).toBe(1);
+      expect(await liveSlugs(engine, sourceId)).toContain('meetings/m3');
+      expect(await liveSlugs(engine, sourceId)).toContain('archive/m3');
+    }, 90_000);
+
+    test('full sync records skip_worktree hold before db_only filtering so widening sparse cone retries upstream edits', async () => {
+      const { sourceId, repo, home } = await makeClassicSource('full-sparse-db-only');
+      writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+      writeMd(repo, 'people/alice-example.md', 'Alice Example', '', 'Alice v1.');
+      writeMd(repo, 'meetings/sparse-note.md', 'Sparse Note', '', 'Sparse body v1.');
+      commitAll(repo, 'seed sparse + db_only');
+      await runClassicSync(home, { repoPath: repo, sourceId });
+
+      // Upstream edits the still-tracked file, then the local checkout sparses out meetings/ (skip-worktree).
+      writeMd(repo, 'meetings/sparse-note.md', 'Sparse Note', '', 'Sparse body v2 upstream.');
+      commitAll(repo, 'upstream edit while tracked');
+      git(repo, 'update-index', '--skip-worktree', 'meetings/sparse-note.md');
+      unlinkSync(join(repo, 'meetings/sparse-note.md'));
+
+      // First sync after the edit is --full with overlapping storage.db_only: must record a skip_worktree hold!
+      const fullRes = await runClassicSync(home, { repoPath: repo, sourceId, full: true });
+      expect(fullRes.status).toBe('first_sync');
+      expect(fullRes.deleted).toBe(0);
+      const holdsAfterFull = (await readGitSourceHolds(engine, { sourceIds: [sourceId] }))[0]?.holds ?? [];
+      const sparseHold = holdsAfterFull.find(h => h.path === 'meetings/sparse-note.md');
+      expect(sparseHold).toBeDefined();
+      expect(sparseHold?.code).toBe('absent_from_worktree');
+      expect(sparseHold?.meta.reason).toBe('skip_worktree');
+
+      // Widen the sparse cone with NO new Git commit: ordinary incremental sync must re-screen the held file
+      // and import the v2 upstream edit instead of staying stuck on up_to_date.
+      git(repo, 'update-index', '--no-skip-worktree', 'meetings/sparse-note.md');
+      git(repo, 'checkout', '--', 'meetings/sparse-note.md');
+      const retryRes = await runClassicSync(home, { repoPath: repo, sourceId });
+      expect(retryRes.status).toBe('synced');
+      const updated = await engine.getPage('meetings/sparse-note', { sourceId });
+      expect(updated?.compiled_truth).toContain('Sparse body v2 upstream.');
+      const holdsAfterRetry = (await readGitSourceHolds(engine, { sourceIds: [sourceId] }))[0]?.holds ?? [];
+      expect(holdsAfterRetry.some(h => h.path === 'meetings/sparse-note.md')).toBe(false);
     }, 90_000);
   });
 }

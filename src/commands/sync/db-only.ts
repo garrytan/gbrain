@@ -160,6 +160,27 @@ export function emitClassicDbOnlyNotices(dbOnlyKept: readonly string[], storageI
  * `resolveSlugForPath` when no stored row matches or lookup fails; `deletes.ts`
  * re-checks every resolved slug before `softDeleteSyncPages` as defense in depth).
  */
+async function resolveStoredSlugs(
+  engine: BrainEngine,
+  paths: readonly string[],
+  sourceId: string | undefined,
+): Promise<Map<string, string>> {
+  const storedSlugs = new Map<string, string>();
+  if (typeof engine.resolveSlugsByPaths !== 'function') return storedSlugs;
+  const sid = sourceId ?? DEFAULT_SOURCE_ID;
+  for (let i = 0; i < paths.length; i += DELETE_BATCH_SIZE) {
+    try {
+      const chunk = paths.slice(i, i + DELETE_BATCH_SIZE);
+      const resolved = await engine.resolveSlugsByPaths(chunk, { sourceId: sid });
+      for (const [p, slug] of resolved) storedSlugs.set(p, slug);
+    } catch (err) {
+      rethrowCapabilityRefusal(err);
+      serr(`[sync] db_only preflight slug lookup failed (${err instanceof Error ? err.message : String(err)}); falling back to path slugs for this batch.`);
+    }
+  }
+  return storedSlugs;
+}
+
 export async function filterPreflightDbOnlyDeletes(
   engine: BrainEngine,
   paths: readonly string[],
@@ -169,21 +190,58 @@ export async function filterPreflightDbOnlyDeletes(
   if (paths.length === 0 || !hasClassicDbOnlyConfig(scope)) {
     return { remaining: [...paths], dbOnlyKept: [], storageInvalidKept: [] };
   }
-  const storedSlugs = new Map<string, string>();
-  if (typeof engine.resolveSlugsByPaths === 'function') {
-    const sid = sourceId ?? DEFAULT_SOURCE_ID;
-    for (let i = 0; i < paths.length; i += DELETE_BATCH_SIZE) {
-      try {
-        const chunk = paths.slice(i, i + DELETE_BATCH_SIZE);
-        const resolved = await engine.resolveSlugsByPaths(chunk, { sourceId: sid });
-        for (const [p, slug] of resolved) storedSlugs.set(p, slug);
-      } catch (err) {
-        rethrowCapabilityRefusal(err);
-        serr(`[sync] db_only preflight slug lookup failed (${err instanceof Error ? err.message : String(err)}); falling back to path slugs for this batch.`);
-      }
-    }
-  }
+  const storedSlugs = await resolveStoredSlugs(engine, paths, sourceId);
   const result = partitionClassicDbOnlyItems(paths, scope, p => storedSlugs.get(p) ?? resolveSlugForPath(p));
   emitClassicDbOnlyNotices(result.dbOnlyKept, result.storageInvalidKept);
   return result;
+}
+
+export async function filterPreflightDbOnlyRenames<T extends { readonly from: string; readonly to: string }>(
+  engine: BrainEngine,
+  renames: readonly T[],
+  sourceId: string | undefined,
+  scope: ClassicDbOnlyScope,
+): Promise<ClassicDbOnlyPartition<T>> {
+  if (renames.length === 0 || !hasClassicDbOnlyConfig(scope)) {
+    return { remaining: [...renames], dbOnlyKept: [], storageInvalidKept: [] };
+  }
+  const storedSlugs = await resolveStoredSlugs(engine, renames.map(r => r.from), sourceId);
+  const result = partitionClassicDbOnlyItems(renames, scope, r => storedSlugs.get(r.from) ?? resolveSlugForPath(r.from));
+  emitClassicDbOnlyNotices(
+    result.dbOnlyKept.map(r => r.from),
+    result.storageInvalidKept.map(r => r.from),
+  );
+  return result;
+}
+
+export async function applyPreflightDbOnlyProtection<R extends { readonly from: string; readonly to: string }>(
+  engine: BrainEngine,
+  filtered: { added: string[]; deleted: string[]; renamed: R[] },
+  renameOriginInScope: readonly boolean[],
+  sourceId: string | undefined,
+  scope: ClassicDbOnlyScope,
+): Promise<number> {
+  let storageInvalidKeptCount = 0;
+  if (filtered.deleted.length > 0) {
+    const keptDeletes = await filterPreflightDbOnlyDeletes(engine, filtered.deleted, sourceId, scope);
+    filtered.deleted = keptDeletes.remaining;
+    storageInvalidKeptCount += keptDeletes.storageInvalidKept.length;
+  }
+  if (filtered.renamed.length > 0) {
+    const inScopeRenames = filtered.renamed.filter((_, i) => renameOriginInScope[i]);
+    const outOfScopeRenames = filtered.renamed.filter((_, i) => !renameOriginInScope[i]);
+    const keptRenames = await filterPreflightDbOnlyRenames(engine, inScopeRenames, sourceId, scope);
+    if (keptRenames.dbOnlyKept.length > 0 || keptRenames.storageInvalidKept.length > 0) {
+      filtered.renamed = [...keptRenames.remaining, ...outOfScopeRenames];
+      storageInvalidKeptCount += keptRenames.storageInvalidKept.length;
+      const addedSet = new Set(filtered.added);
+      for (const r of [...keptRenames.dbOnlyKept, ...keptRenames.storageInvalidKept]) {
+        if (!addedSet.has(r.to)) {
+          addedSet.add(r.to);
+          filtered.added.push(r.to);
+        }
+      }
+    }
+  }
+  return storageInvalidKeptCount;
 }

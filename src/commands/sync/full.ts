@@ -56,7 +56,7 @@ import {
 import { formatUncheckableWarning, isPrunedUnreadableDir, isSubtreeExcludedDir, matchUnreadableDir, probeUncheckablePath, type UncheckablePath } from './uncheckable.ts';
 import type { SyncOpts, SyncResult } from '../sync.ts';
 import { classifyPreservedSourcePath } from '../../core/classic-file-holds.ts';
-import { emitClassicDbOnlyNotices, partitionClassicDbOnlyItems } from './db-only.ts';
+import { classicDbOnlyVerdict, emitClassicDbOnlyNotices, hasClassicDbOnlyConfig, partitionClassicDbOnlyItems, type ClassicDbOnlyScope } from './db-only.ts';
 import { heldRenameOrigins, holdClassicFile, holdRefusedImport, moveHeldRenames, noteScreenedImport, settleFullSyncHolds, wouldHoldFields, type LegacyHolds } from './holds.ts';
 import { sweepOrphanedRenameSentinels } from './rename-reconcile.ts';
 import { classifyItemFailure } from '../../core/item-failure.ts';
@@ -613,11 +613,8 @@ async function reconcileFullSyncDeletes(
       // from pre-gate releases survive reconcile (their file still exists —
       // deleting the row would be silent data loss; cross-model finding).
       (unsyncableReason(p, reconcileSyncOpts) === 'malformed-path' && isPoisonedPath(p));
-    const rawPlan = planReconcileDeletes(
-      rows,
-      currentFiles,
-      p => (scopePrefix === '' || p.startsWith(scopePrefix)) && reconcileEligible(p),
-    );
+    const isReconcilePath = (p: string): boolean => (scopePrefix === '' || p.startsWith(scopePrefix)) && reconcileEligible(p);
+    const rawPlan = planReconcileDeletes(rows, currentFiles, isReconcilePath);
     const pathBySlugAll = new Map(rows.map(r => [r.slug, r.source_path]));
     let staleSlugs = rawPlan.staleSlugs;
     if (!company && staleSlugs.length > 0) {
@@ -638,28 +635,42 @@ async function reconcileFullSyncDeletes(
       if (uncheckable.length > 0) serr(formatUncheckableWarning(uncheckable, 'full sync', rowRoot));
       staleSlugs = confirmed;
     }
-    let dbOnlyExcludedCount = 0;
     if (!company && staleSlugs.length > 0) {
-      // #13034 (#7324/#8007 parity): keep declared storage.db_only slugs (and fail
-      // closed on invalid gbrain.yml) before sparse/symlink preservation, the
-      // mass-delete valve, write-through re-export, and #7130 caps.
-      const part = partitionClassicDbOnlyItems(staleSlugs, { gitContextRoot, syncScopeRoot, slugRootMode }, slug => slug);
-      emitClassicDbOnlyNotices(part.dbOnlyKept, part.storageInvalidKept);
-      staleSlugs = part.remaining;
-      storageInvalidKept = part.storageInvalidKept.length;
-      dbOnlyExcludedCount = part.dbOnlyKept.length + storageInvalidKept;
-    }
-    if (!company && staleSlugs.length > 0) {
+      // #13029: preserve still-tracked sparse-checkout / symlink pages and record
+      // their skip_worktree holds BEFORE db_only filtering so widening a sparse
+      // cone still retries tracked pages under an overlapping gbrain.yml.
       staleSlugs = await preserveNonDeletableStalePages(engine, {
         sid, rowRoot, gitContextRoot, staleSlugs, pathBySlug: pathBySlugAll, holds,
       });
     }
-    const reconcilableCount = Math.max(0, rawPlan.reconcilableCount - dbOnlyExcludedCount);
+    const dbOnlyScope: ClassicDbOnlyScope = { gitContextRoot, syncScopeRoot, slugRootMode };
+    let dbOnlyProtectedPopulation = 0;
+    if (!company && hasClassicDbOnlyConfig(dbOnlyScope)) {
+      if (staleSlugs.length > 0) {
+        // #13034 (#7324/#8007 parity): keep declared storage.db_only slugs (and fail
+        // closed on invalid gbrain.yml) before the mass-delete valve, write-through
+        // re-export, and #7130 caps.
+        const part = partitionClassicDbOnlyItems(staleSlugs, dbOnlyScope, slug => slug);
+        emitClassicDbOnlyNotices(part.dbOnlyKept, part.storageInvalidKept);
+        staleSlugs = part.remaining;
+        storageInvalidKept = part.storageInvalidKept.length;
+      }
+      for (const r of rows) {
+        if (r.source_path == null || !isReconcilePath(r.source_path.replace(/\\/g, '/'))) continue;
+        if (classicDbOnlyVerdict(dbOnlyScope, r.slug) !== false) dbOnlyProtectedPopulation++;
+      }
+    }
+    const reconcilableCount = Math.max(0, rawPlan.reconcilableCount - dbOnlyProtectedPopulation);
+    const massDeleteFloor = Math.ceil(MASS_RECONCILE_MIN_PAGES * MASS_RECONCILE_RATIO);
     const plan = {
       ...rawPlan,
       reconcilableCount,
       staleSlugs,
-      massDelete: reconcilableCount > MASS_RECONCILE_MIN_PAGES && staleSlugs.length > reconcilableCount * MASS_RECONCILE_RATIO,
+      massDelete:
+        rawPlan.reconcilableCount > MASS_RECONCILE_MIN_PAGES &&
+        reconcilableCount > 0 &&
+        staleSlugs.length >= massDeleteFloor &&
+        staleSlugs.length > reconcilableCount * MASS_RECONCILE_RATIO,
     };
     if (plan.staleSlugs.length > 0 && plan.massDelete && !massReconcileAllowed()) {
       // #2828 mass-delete safety valve: a reconcile that would sweep more than

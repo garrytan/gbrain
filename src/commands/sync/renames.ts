@@ -40,8 +40,9 @@ import type { SyncPlan, SyncRun, SyncProgress } from './sync-run.ts';
 import { noteCommittedProgress } from '../../core/forward-progress.ts';
 import { recordFallbackRename } from '../../core/belief/identity.ts';
 import { markBeliefCommits } from '../../core/belief/append.ts';
+import { classicDbOnlyVerdict, emitClassicDbOnlyNotices, hasClassicDbOnlyConfig } from './db-only.ts';
 
-type RenamePlan = Pick<SyncPlan, 'opts' | 'filtered' | 'manifest' | 'lastCommit' | 'pin' | 'gitContextRoot' | 'modePath' | 'syncImportRoot' | 'syncActivePack' | 'holds' | 'reasons'>;
+type RenamePlan = Pick<SyncPlan, 'opts' | 'company' | 'filtered' | 'manifest' | 'lastCommit' | 'pin' | 'gitContextRoot' | 'modePath' | 'syncImportRoot' | 'syncActivePack' | 'holds' | 'reasons' | 'dbOnlyScope'>;
 
 type RenameContext = {
   renameOpts: { sourceId: string } | undefined;
@@ -277,8 +278,17 @@ async function applyRename(
   // a removed file and deleted the LIVE renamed page). The scope is the one
   // updateSlug uses: no sourceId means the DEFAULT source, never every
   // source (gate 14).
+  let originProtected = false;
+  if (oldSlug !== undefined && !plan.company && hasClassicDbOnlyConfig(plan.dbOnlyScope)) {
+    const verdict = classicDbOnlyVerdict(plan.dbOnlyScope, oldSlug);
+    if (verdict !== false) {
+      originProtected = true;
+      emitClassicDbOnlyNotices(verdict === true ? [oldSlug] : [], verdict === 'unknown' ? [oldSlug] : []);
+      if (verdict === 'unknown') run.storageInvalidKeptPaths.add(from);
+    }
+  }
   let renameApplied = false;
-  if (oldSlug !== undefined) {
+  if (oldSlug !== undefined && !originProtected) {
     try {
       renameApplied = await renamePageOntoSlug(engine, { sourceId: renameOpts?.sourceId ?? DEFAULT_SOURCE_ID, oldSlug, newSlug, to }) === 'renamed';
     } catch (e: unknown) {
@@ -346,7 +356,7 @@ async function applyRename(
     }
     if (!importErrored && importResult) await clearLegacyHold(engine, holds, to);
   }
-  const reconcileFailed = await reconcileRenameFallback(run, plan, ctx, from, to, newSlug, renameApplied, importResult);
+  const reconcileFailed = await reconcileRenameFallback(run, plan, ctx, from, to, newSlug, renameApplied, importResult, originProtected ? oldSlug : undefined);
   // Converged (cheap rename, clean reconcile, or nothing to reconcile):
   // clear any `<rename:…>` sentinel a previous failing run recorded.
   // A run that spared an UNPROVABLE row reaches here too — that is the
@@ -422,13 +432,14 @@ async function holdUnexpectedReconcileFailure(engine: BrainEngine, holds: Legacy
  */
 async function reconcileRenameFallback(
   run: SyncRun,
-  plan: Pick<SyncPlan, 'opts' | 'holds'>,
+  plan: Pick<SyncPlan, 'opts' | 'company' | 'holds' | 'dbOnlyScope'>,
   ctx: Pick<RenameContext, 'slugLiveness' | 'renameOldSlugs' | 'renameSentinelAlreadyOpen'>,
   from: string,
   to: string,
   newSlug: string,
   renameApplied: boolean,
   importResult: Awaited<ReturnType<typeof importFile>> | undefined,
+  alreadyProtectedOriginSlug?: string,
 ): Promise<boolean> {
   const { engine, failedFiles, deletedSlugs } = run;
   const { opts } = plan;
@@ -508,6 +519,16 @@ async function reconcileRenameFallback(
               `this diff still carries it (source_path ${from} is stale bookkeeping).`,
             );
             continue;
+          }
+          if (!plan.company && hasClassicDbOnlyConfig(plan.dbOnlyScope)) {
+            const dbOnlyVerdict = classicDbOnlyVerdict(plan.dbOnlyScope, s);
+            if (dbOnlyVerdict !== false) {
+              if (s !== alreadyProtectedOriginSlug) {
+                emitClassicDbOnlyNotices(dbOnlyVerdict === true ? [s] : [], dbOnlyVerdict === 'unknown' ? [s] : []);
+              }
+              if (dbOnlyVerdict === 'unknown') run.storageInvalidKeptPaths.add(s);
+              continue;
+            }
           }
           const verdict = slugLiveness(s, from);
           if (verdict === 'live') {
