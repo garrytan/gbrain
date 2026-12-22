@@ -11,6 +11,7 @@ import {
   buildBoundedFts5Query,
   evaluateLibraryRelevance,
 } from '../core/libraries/coverage.ts';
+import type { LibraryCoverageDeclarations } from '../core/libraries/types.ts';
 
 interface SearchChildReq {
   snapshotDbPath: string;
@@ -54,8 +55,15 @@ export interface RawFtsHitRow {
 export interface SearchChildResult {
   hits: RawFtsHitRow[];
   inWindowIncompleteOcr: Array<{ doc_date: string | null; scan_ref: string | null; ocr_status: string }>;
+  unverifiedInScope?: { uncertain_items: number; undated_documents: number };
   declarationsJson: string | null;
 }
+
+/** Sorts after any time of day, so an `until` date includes timestamps on that day. */
+const endOfDay = (until: string): string => `${until.slice(0, 10)}~`;
+
+const UNDATED_SQL = `(doc_date IS NULL OR doc_date NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+  OR date(substr(doc_date, 1, 10)) IS NULL)`;
 
 export function executeSnapshotFtsQuerySync(req: SearchChildReq): SearchChildResult {
   const db = new Database(req.snapshotDbPath, { readonly: true });
@@ -71,7 +79,7 @@ export function executeSnapshotFtsQuerySync(req: SearchChildReq): SearchChildRes
     }
     if (req.until) {
       whereParts.push('d.doc_date <= ?');
-      params.push(req.until.slice(0, 10));
+      params.push(endOfDay(req.until));
     }
     if (req.publicationKey) {
       whereParts.push('d.publication_key = ?');
@@ -117,19 +125,42 @@ export function executeSnapshotFtsQuerySync(req: SearchChildReq): SearchChildRes
     }
 
     let inWindowIncompleteOcr: Array<{ doc_date: string | null; scan_ref: string | null; ocr_status: string }> = [];
-    if (req.since || req.until || req.explicitScope) {
-      const ocrWhere: string[] = ["ocr_status IN ('partial', 'missing_text_layer')"];
-      const ocrParams: string[] = [];
-      if (req.since) { ocrWhere.push('doc_date >= ?'); ocrParams.push(req.since.slice(0, 10)); }
-      if (req.until) { ocrWhere.push('doc_date <= ?'); ocrParams.push(req.until.slice(0, 10)); }
+    let unverifiedInScope: SearchChildResult['unverifiedInScope'];
+    const dated = Boolean(req.since || req.until);
+    const zeroMatch = req.explicitScope === true && !hits.some((h) => h.relevance?.passed !== false);
+    if (dated || zeroMatch) {
+      const windowSql = ['1 = 1'];
+      const scopeParams: string[] = [];
+      if (req.since) { windowSql.push('doc_date >= ?'); scopeParams.push(req.since.slice(0, 10)); }
+      if (req.until) { windowSql.push('doc_date <= ?'); scopeParams.push(endOfDay(req.until)); }
+      let scopeSql = `(${UNDATED_SQL} OR (${windowSql.join(' AND ')}))`;
+      if (req.publicationKey) { scopeSql += ' AND publication_key = ?'; scopeParams.push(req.publicationKey); }
       inWindowIncompleteOcr = db.query(
-        `SELECT doc_date, scan_ref, ocr_status FROM documents WHERE ${ocrWhere.join(' AND ')} LIMIT 20`,
-      ).all(...ocrParams) as typeof inWindowIncompleteOcr;
+        `SELECT doc_date, scan_ref, ocr_status FROM documents
+          WHERE ocr_status IN ('partial', 'missing_text_layer') AND ${scopeSql} LIMIT 20`,
+      ).all(...scopeParams) as typeof inWindowIncompleteOcr;
+
+      if (zeroMatch) {
+        const declared = covRow ? (JSON.parse(covRow.declarations_json) as LibraryCoverageDeclarations).uncertain_items ?? [] : [];
+        const keys = [...new Set(declared.map((u) => u.key))];
+        const placed = keys.length === 0 ? [] : db.query(
+          `SELECT object_key, MAX(CASE WHEN ${scopeSql} THEN 1 ELSE 0 END) AS in_scope
+             FROM documents WHERE object_key IN (SELECT value FROM json_each(?)) GROUP BY object_key`,
+        ).all(...scopeParams, JSON.stringify(keys)) as Array<{ object_key: string; in_scope: number }>;
+        const undated = !dated ? 0 : (db.query(
+          `SELECT COUNT(*) AS n FROM documents WHERE ${UNDATED_SQL}${req.publicationKey ? ' AND publication_key = ?' : ''}`,
+        ).get(...(req.publicationKey ? [req.publicationKey] : [])) as { n: number }).n;
+        unverifiedInScope = {
+          uncertain_items: keys.length - placed.filter((p) => !p.in_scope).length,
+          undated_documents: undated,
+        };
+      }
     }
 
     return {
       hits,
       inWindowIncompleteOcr,
+      ...(unverifiedInScope ? { unverifiedInScope } : {}),
       declarationsJson: covRow?.declarations_json ?? null,
     };
   } finally {

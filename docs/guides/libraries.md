@@ -75,7 +75,9 @@ state only alongside matching passages; name the library (`libraries`, `library_
 1. `missing_issue` — the search covers a declared `known_missing_issues` gap. With `since`/`until` that is
    a gap in the window; with no dates and no matches it is any gap in the library.
 2. `incomplete_ocr` — the search covers pages with `partial` or `missing_text_layer` OCR, on the same terms.
-3. `unknown_inventory` — the corpus has `inventory_complete: false` or lies outside declared bounds.
+3. `unknown_inventory` — the corpus has `inventory_complete: false`, the dates fall outside its declared
+   bounds, or nothing matched and the search covers items the archive lists as uncertain or pages with no
+   usable date.
 4. `searched_no_match` — inventory and OCR are verified complete for everything the search covered, with
    zero matching passages. It is the only state that supports "the archive has nothing on this".
 

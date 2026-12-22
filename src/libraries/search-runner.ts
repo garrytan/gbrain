@@ -442,6 +442,7 @@ export async function searchAuthorizedLibraries(input: SearchLibrariesInput): Pr
         until: input.until ?? null,
         matchedItems: libItems,
         inWindowIncompleteOcrDocs: childRes.inWindowIncompleteOcr,
+        ...(childRes.unverifiedInScope ? { unverifiedInScope: childRes.unverifiedInScope } : {}),
         explicitScope: input.explicitScope || libPins.length > 0,
       });
 

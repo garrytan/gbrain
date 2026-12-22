@@ -6,6 +6,7 @@
  */
 import type {
   LibraryCoverageDeclarations,
+  LibraryCoverageIssueGap,
   LibraryCoverageNotice,
   LibraryEvidenceItem,
 } from './types.ts';
@@ -157,8 +158,16 @@ function isoDatePrefix(raw: string | undefined | null): string | null {
   return m ? m[1]! : null;
 }
 
-function rangesOverlap(aStart: string, aEnd: string, bStart: string, bEnd: string): boolean {
-  return aStart <= bEnd && bStart <= aEnd;
+/** A gap's bounds. A bound that is absent or not a real calendar date is null, meaning unknown. */
+function gapBounds(gap: LibraryCoverageIssueGap): { start: string | null; end: string | null } {
+  const real = (raw: string | undefined): string | null => {
+    const d = isoDatePrefix(raw);
+    const ms = d ? Date.parse(`${d}T00:00:00Z`) : NaN;
+    return Number.isFinite(ms) && new Date(ms).toISOString().startsWith(d!) ? d : null;
+  };
+  const start = real(gap.date_from ?? gap.date);
+  const end = real(gap.date_to ?? gap.date);
+  return start && end && start > end ? { start: null, end: null } : { start, end };
 }
 
 /**
@@ -176,6 +185,8 @@ export function classifyLibraryCoverage(input: {
   until?: string | null;
   matchedItems: readonly LibraryEvidenceItem[];
   inWindowIncompleteOcrDocs?: ReadonlyArray<{ doc_date: string | null; scan_ref: string | null; ocr_status: string }>;
+  /** Items in scope the search could not vouch for; when absent, every declared uncertain item counts. */
+  unverifiedInScope?: { uncertain_items: number; undated_documents: number };
   explicitScope: boolean;
 }): LibraryCoverageNotice[] {
   const notices: LibraryCoverageNotice[] = [];
@@ -195,11 +206,12 @@ export function classifyLibraryCoverage(input: {
     ...(rawUntil ? { requested_until: rawUntil } : {}),
   };
   const decl = input.declarations;
-  // A zero-match search with no dates covers the whole library, so its gaps must be checked before
-  // completeness is claimed. A gap with no usable date cannot be ruled out of any window.
-  const checkGaps = hasDateWindow || input.matchedItems.length === 0;
-  const gapInScope = (start: string | null, end: string | null): boolean =>
-    !start || !end || rangesOverlap(effSince, effUntil, start, end);
+  // A zero-match search with no dates covers the whole library. Completeness may be claimed only when
+  // every declared gap is provably outside the search, so an unknown bound keeps a gap in scope.
+  const zeroMatch = input.matchedItems.length === 0;
+  const checkGaps = hasDateWindow || zeroMatch;
+  const gapInScope = ({ start, end }: { start: string | null; end: string | null }): boolean =>
+    !(start && effUntil < start) && !(end && effSince > end);
 
   // 1. Check declared known_missing_issues against requested window (honoring open-ended since/until)
   const MAX_MISSING_ISSUE_NOTICES = 8;
@@ -209,14 +221,13 @@ export function classifyLibraryCoverage(input: {
   let omittedMissingIssues = 0;
   if (checkGaps && decl.known_missing_issues && decl.known_missing_issues.length > 0) {
     for (const gap of decl.known_missing_issues) {
-      const gStart = isoDatePrefix(gap.date_from ?? gap.date);
-      const gEnd = isoDatePrefix(gap.date_to ?? gap.date) ?? gStart;
-      if (gapInScope(gStart, gEnd)) {
+      const bounds = gapBounds(gap);
+      if (gapInScope(bounds)) {
         hitMissingIssue = true;
         if (emittedMissingIssues < MAX_MISSING_ISSUE_NOTICES) {
           emittedMissingIssues++;
-          const gapLabel = gStart && gEnd
-            ? `${gStart}${gEnd !== gStart ? ` to ${gEnd}` : ''}`
+          const gapLabel = bounds.start && bounds.end
+            ? `${bounds.start}${bounds.end !== bounds.start ? ` to ${bounds.end}` : ''}`
             : (gap.date_from ?? gap.date ?? gap.issue_key ?? 'an unspecified date').slice(0, MAX_GAP_REASON_CHARS);
           const reason = gap.reason.length > MAX_GAP_REASON_CHARS ? `${gap.reason.slice(0, MAX_GAP_REASON_CHARS)}...` : gap.reason;
           notices.push({
@@ -283,6 +294,23 @@ export function classifyLibraryCoverage(input: {
     }
   }
 
+  const uncertainItems = input.unverifiedInScope?.uncertain_items ?? decl.uncertain_items?.length ?? 0;
+  const undatedDocs = input.unverifiedInScope?.undated_documents ?? 0;
+  if (zeroMatch && !hitUnknownInventory && (uncertainItems > 0 || undatedDocs > 0)) {
+    hitUnknownInventory = true;
+    const parts = [
+      ...(uncertainItems > 0 ? [`${uncertainItems} item(s) the archive lists as uncertain`] : []),
+      ...(undatedDocs > 0 ? [`${undatedDocs} passage(s) with no usable date that a dated search cannot place`] : []),
+    ];
+    notices.push({
+      library_slug: input.librarySlug,
+      state: 'unknown_inventory',
+      message: `This search cannot vouch for ${parts.join(' or ')} in "${input.librarySlug}". Do NOT infer silence.`,
+      do_not_infer_silence: true,
+      ...reqFields,
+    });
+  }
+
   // 3. Check incomplete_ocr on matched items, in-window docs, or declared incomplete_ocr_issues
   const scanRefs = new Set<string>();
   let hitIncompleteOcr = false;
@@ -298,12 +326,9 @@ export function classifyLibraryCoverage(input: {
       if (d.scan_ref) scanRefs.add(d.scan_ref);
     }
   }
-  if (!hasDateWindow && checkGaps && decl.uncertain_items && decl.uncertain_items.length > 0) hitIncompleteOcr = true;
   if (checkGaps && decl.incomplete_ocr_issues) {
     for (const gap of decl.incomplete_ocr_issues) {
-      const gStart = isoDatePrefix(gap.date_from ?? gap.date);
-      const gEnd = isoDatePrefix(gap.date_to ?? gap.date) ?? gStart;
-      if (gapInScope(gStart, gEnd)) {
+      if (gapInScope(gapBounds(gap))) {
         hitIncompleteOcr = true;
       }
     }
