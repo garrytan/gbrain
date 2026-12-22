@@ -303,17 +303,18 @@ each('unmanaged: a file saved in another encoding while a page, fact, take or wi
 });
 
 each('unmanaged: a connector that commits its pages refuses one whose file is not UTF-8', async engine => {
-  const original = cp1252(note('Menu'));
-  const f = await fixture(engine, false, { menu: original, plain: note('Plain') });
-  const ctx: ConnectorPublishCtx = { engine, sourceId: f.id, managed: null, label: 'Example', tag: 'example', record: 'git', dir: f.root, stagedGit: createStagedConnectorGitBatch(),
-    summary: { added: 0, modified: 0, deleted: 0, chunksCreated: 0, embedded: 0, pagesAffected: [], factsRetired: 0 } };
-  const publish = (slug: string) => publishConnectorPage(ctx, { relPath: `${slug}.md`, markdown: note('Upstream', 'Rewritten.'), commitMessage: 'update', privateMessage: 'remove', retireReason: 'changed upstream' });
-  const refused = await publish('menu').catch(error => error);
-  await publish('plain');
-  await flushStagedConnectorGit(ctx, 'example: update');
-  expect(f.bytes('menu').equals(original)).toBe(true);
-  expect(refused).toMatchObject({ code: 'file_not_utf8' });
-  expect(f.bytes('plain').toString('utf8')).toContain('Rewritten.');
+  for (const staged of [true, false]) {
+    const original = cp1252(note('Menu'));
+    const f = await fixture(engine, false, { menu: original, plain: note('Plain') });
+    const ctx: ConnectorPublishCtx = { engine, sourceId: f.id, managed: null, label: 'Example', tag: 'example', record: 'git', dir: f.root,
+      summary: { added: 0, modified: 0, deleted: 0, chunksCreated: 0, embedded: 0, pagesAffected: [], factsRetired: 0 }, ...(staged ? { stagedGit: createStagedConnectorGitBatch() } : {}) };
+    const publish = (slug: string) => publishConnectorPage(ctx, { relPath: `${slug}.md`, markdown: note('Upstream', 'Rewritten.'), commitMessage: 'update', privateMessage: 'remove', retireReason: 'changed upstream' });
+    const refused = await publish('menu').catch(error => error);
+    await publish('plain');
+    if (staged) await flushStagedConnectorGit(ctx, 'example: update');
+    expect({ staged, kept: f.bytes('menu').equals(original), code: refused?.code }).toEqual({ staged, kept: true, code: 'file_not_utf8' });
+    expect(f.bytes('plain').toString('utf8')).toContain('Rewritten.');
+  }
 });
 
 test('a file over the read size is checked to its last byte, and a letter split between two reads is still UTF-8', async () => {
