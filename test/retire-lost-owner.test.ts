@@ -6,7 +6,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { statSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { OperationContext } from '../src/core/ops/contract.ts';
@@ -136,6 +136,9 @@ describe('#12976 the work a lost owner left', () => {
       const kept = listed.listing!.find(entry => entry.item.includes(':half '))!.write as any;
       expect(kept.content.content).toBe(AFTER);
       expect(kept.files).toEqual([expect.objectContaining({ path: half.path, before_hash: expect.any(String), after_hash: expect.any(String) })]);
+      // The file on disk is cut off, so the version it was replacing is kept, readable by this user only.
+      expect(readFileSync(kept.files[0].before_copy, 'utf8')).toBe(PRIOR);
+      expect(statSync(kept.files[0].before_copy).mode & 0o777).toBe(0o600);
 
       const applied = await repair(source, listed);
       expect(applied.outcomes).toEqual({ replayed: 31 });
@@ -190,6 +193,31 @@ describe('#12976 the work a lost owner left', () => {
       await repair('default', listed);
       expect(await count("facts WHERE fact='Alice moved to Lisbon.'")).toBe(1);
       expect(await count("facts WHERE fact='Alice likes tea.' AND expired_at IS NULL")).toBe(1);
+    });
+  }, 120_000);
+
+  test('private text the old machine was still removing from its files holds the retirement up, by page', async () => {
+    const root = temp('removal');
+    await engine.executeRaw("UPDATE sources SET local_path=$1 WHERE id='default'", [root]);
+    await on(oldHome, async () => { await claimWorktree(engine, 'default', root); await write('default', 'put_page', { slug: 'notes/a', content: page('A', 'Kept.') }); await disposePersistenceConsumer(engine); });
+    await on(newHome, async () => {
+      await registerLocalWriter(engine, 'cli');
+      await engine.executeRaw(`INSERT INTO persistence_effects(request_id,kind,data,source_id,source_incarnation,worktree_id)
+        SELECT id,'withdrawal-mirror','{"version":2,"mode":"purge","targets":[{"slug":"notes/b"}]}',source_id,source_incarnation,worktree_id FROM persistence_requests WHERE slug='notes/a'`);
+      for (const state of ['queued', 'failed']) {
+        await engine.executeRaw("UPDATE persistence_effects SET state=$1 WHERE kind='withdrawal-mirror'", [state]);
+        const { blockers } = await retire({ dryRun: true });
+        expect(blockers.map(blocker => blocker.detail)).toEqual([expect.stringContaining('git effect queued'), expect.stringMatching(/withdrawal-mirror effect .*notes\/b/)]);
+        expect(blockers[1].exit).toContain('copy the brain again');
+        await expect(retire()).rejects.toMatchObject({ code: 'writer_not_quiesced' });
+        expect(await engine.executeRaw("SELECT state FROM persistence_effects WHERE kind='withdrawal-mirror'")).toEqual([{ state }]);
+        expect(await count("persistence_brain WHERE retired_hosts<>'{}'")).toBe(0);
+      }
+      // The files are clean now, but Git still has the text in its last commit.
+      await engine.executeRaw("UPDATE persistence_effects SET state='committed' WHERE kind='withdrawal-mirror'");
+      await expect(retire()).rejects.toMatchObject({ code: 'writer_not_quiesced' });
+      await engine.executeRaw("UPDATE persistence_effects SET state='committed' WHERE kind='git'");
+      expect((await retire()).mode).toBe('classic');
     });
   }, 120_000);
 
@@ -342,6 +370,14 @@ describe('#12976 the work a lost owner left', () => {
       expect((await retire({ dryRun: true })).blockers).toMatchObject([{ kind: 'connector_holds', exit: expect.stringContaining(dir) }]);
       await expect(retire()).rejects.toMatchObject({ code: 'writer_not_quiesced' });
       expect(existsSync(dir)).toBe(false);
+      // Another brain's folder at that path is left alone.
+      mkdirSync(dir);
+      const other = JSON.stringify({ cursor: 'another brain', item_holds: { 'their-item': {} } });
+      writeFileSync(join(dir, '.google-source.json'), other);
+      expect((await retire({ dryRun: true })).blockers).toMatchObject([{ kind: 'connector_holds', exit: expect.stringContaining(dir) }]);
+      await expect(retire()).rejects.toMatchObject({ code: 'writer_not_quiesced' });
+      expect(readFileSync(join(dir, '.google-source.json'), 'utf8')).toBe(other);
+      rmSync(dir, { recursive: true });
       renameSync(`${dir}-moved`, dir);
       expect((await retire()).carried_holds).toMatchObject([{ source_id: 'gmail-a', items: 1 }]);
       expect(JSON.parse(readFileSync(join(dir, '.google-source.json'), 'utf8')).item_holds).toBeDefined();

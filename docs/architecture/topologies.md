@@ -933,8 +933,11 @@ over."*
    writing. No flag, pipe or `--yes` confirms it: without a terminal nothing
    changes, the command exits 3 and prints what the owner has to run. An agent
    passes that command on and never answers for them.
-   A connector source with held items whose folder is not on this machine blocks,
-   and the blocker says where to put it, so no held item is dropped. A waiting
+   A connector source with held items blocks unless the copied checkout is at the
+   path it had, and the blocker says where to put it, so no held item is dropped
+   and no other brain's folder is touched. If the old machine was still removing
+   private text from its files, that blocks too and names the pages, because the
+   copied files may still hold the text. A waiting
    upload keeps its text; one over 24 MiB holds the takeover up, by name, until
    its author or you cancel it. A write that waits for the database only, such as
    a private fact, blocks too: save any page or fact on this machine, which also
@@ -944,7 +947,10 @@ over."*
 5. `gbrain repair failed-writes` previews the writes that ended;
    `--apply --expect <hash>` resubmits the safe ones under their original author.
    The rest are listed with their full content
-   ([classes](../reference/repair-runbook.md#failed-writes)).
+   ([classes](../reference/repair-runbook.md#failed-writes)). For a page file the
+   old machine was in the middle of replacing, `files[].before_copy` names a copy
+   of the version before that write, in this machine's `.gbrain/persistence/retired`.
+   Delete it once you have checked the page: `forget` and purges don't reach it.
 
 If the old machine had Git commits and pushes turned off for a source
 (`writer git-durability --disable`), they stay off when this one claims it. In a

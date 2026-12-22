@@ -5,6 +5,8 @@
  * its follow-up work ends settled. `gbrain repair failed-writes` lists those writes and resubmits the safe ones, never one
  * the old host had started publishing (`half_finished`). A shared Postgres brain is refused before anything is written.
  */
+import { mkdirSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { hasCapability } from '../engine-capabilities.ts';
 import { hasPendingMigrations } from '../migrate-pending.ts';
@@ -12,10 +14,11 @@ import { countOpenWrites, lockOpenWrites, readOpenEffects, readOwnedWorktrees, k
 import { opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { promptTypedConfirmation } from '../trust/confirm.ts';
-import { currentVerifiedLocalWriter, existingHostIdFor, replaceCopiedHostIdentity } from './identity.ts';
+import { currentVerifiedLocalWriter, existingHostIdFor, persistenceHome, replaceCopiedHostIdentity } from './identity.ts';
 import { completeWrite, lockCounters } from './journal.ts';
+import { atomicWriteFileSync } from '../atomic-write.ts';
 import { OWNER_RETIRED, ownerRetired } from './owner-retired-refusal.ts';
-import { recoveryFiles } from './model.ts';
+import { isTerminal, recoveryFiles, type FileRecoveryRecord } from './model.ts';
 import { ownerActivity } from './owner-activity.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { isStagingBodyRef, stagedUploadText } from './page-upload.ts';
@@ -133,6 +136,15 @@ export async function describeOwnerRetirement(engine: BrainEngine, plan: Retirem
     effects: effects.map(row => ({ ...row, count: Number(row.count), next: EFFECT_NEXT[row.kind] ?? 'read each page; its file may still show what the database withdrew' })), limit: COPY_LIMIT };
 }
 
+/** Keeps the file a half-made write was replacing: its record may hold the only good copy. A very large one is already a file beside the original. */
+function earlierFile(file: FileRecoveryRecord, name: string): { before_copy?: string } {
+  if (file.before === null) return file.staging?.before ? { before_copy: file.staging.before.path } : {};
+  const copy = join(persistenceHome(), 'retired', name);
+  mkdirSync(dirname(copy), { recursive: true, mode: 0o700 });
+  atomicWriteFileSync(copy, Buffer.from(file.before, 'base64'), { mode: 0o600, durable: true });
+  return { before_copy: copy };
+}
+
 /** Ends the lost owners' work and records them as retired, in the deactivation's transaction (worktrees and sources locked). */
 export async function retireLostOwners(tx: BrainEngine, plan: RetirementPlan, self: string | null): Promise<OwnerRetirement> {
   assertSingleOwner(tx);
@@ -143,13 +155,13 @@ export async function retireLostOwners(tx: BrainEngine, plan: RetirementPlan, se
   for (const row of await lockOpenWrites(tx, plan.worktrees)) {
     ended.push(row.id);
     // An upload's text waits outside the request, where it expires once the write has ended.
-    const upload = row.intent?.body_ref, text = isStagingBodyRef(upload) ? await stagedUploadText(tx, upload) : null;
+    const upload = row.intent?.body_ref, text = !isTerminal(row) && isStagingBodyRef(upload) ? await stagedUploadText(tx, upload) : null;
     if (text !== null) await keepUploadText(tx, row.id, row.operation === 'append_page' ? 'text' : 'content', text);
     await completeWrite(tx, row, 'failed', {}, { code: OWNER_RETIRED, detail: { origin: OWNER_RETIRED, half_finished: row.half },
       message: row.half ? 'The machine that owned this write stopped while writing it. Compare the page with the write before making it again.'
         : 'The machine that owned this write was retired before it ran.' });
     if (!row.recovery) continue;
-    await releaseRecovery(tx, row, recoveryFiles(row.recovery).map(file => ({ path: file.path, before_hash: file.beforeHash, after_hash: file.afterHash })));
+    await releaseRecovery(tx, row, recoveryFiles(row.recovery).map((file, i) => ({ path: file.path, before_hash: file.beforeHash, after_hash: file.afterHash, ...earlierFile(file, `${row.id}-${i}`) })));
   }
   ended.push(...await settleOpenEffects(tx, plan.worktrees, OWNER_RETIRED, self));
   await keepGitOff(tx, plan.worktrees);

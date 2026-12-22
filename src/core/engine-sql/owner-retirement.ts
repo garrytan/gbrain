@@ -41,12 +41,19 @@ export async function readOpenEffects(engine: RawSql, worktrees: string[]): Prom
     FROM persistence_effects e JOIN persistence_requests r ON r.id=e.request_id WHERE ${OPEN_EFFECTS} GROUP BY e.kind, r.source_id ORDER BY r.source_id, e.kind`, [worktrees]);
 }
 
+/** A lost owner's removals of private text that did not reach every file or its Git commit, and any other follow-up work stopped inside a file. */
+export async function readUnfinishedRemovals(engine: RawSql, worktrees: string[]): Promise<Array<{ id: string; kind: string; state: string; source_id: string; request_id: string; pages: string }>> {
+  return engine.executeRaw(`SELECT e.id::text AS id, e.kind, e.state, r.source_id, r.request_id::text AS request_id, COALESCE((SELECT string_agg(s#>>'{}',', ') FROM jsonb_path_query(e.data,'$.targets[*].slug') s),r.slug) AS pages
+    FROM persistence_effects e JOIN persistence_requests r ON r.id=e.request_id WHERE e.worktree_id=ANY($1::uuid[]) AND (e.recovery IS NOT NULL OR e.kind IN ('withdrawal-mirror','git')
+      AND e.state<>'committed' AND NOT e.data ? 'settled' AND EXISTS (SELECT 1 FROM persistence_effects m WHERE m.request_id=e.request_id AND m.kind='withdrawal-mirror')) ORDER BY e.id LIMIT 50`, [worktrees]);
+}
+
 export async function lockOpenWrites(tx: RawSql, worktrees: string[]): Promise<Array<WriteRequest & { half: boolean }>> {
   await tx.executeRaw("SELECT set_config('gbrain.retired_text','drop',true)"); // a write that carries purged text ends without it
   return tx.executeRaw(`SELECT *, ${HALF_FINISHED} AS half FROM persistence_requests WHERE ${OPEN_WRITES} ORDER BY sequence FOR UPDATE`, [worktrees]);
 }
 
-/** Drops a write's recovery record, keeping the path and hashes of each file it names, and gives its bytes back. */
+/** Drops a write's recovery record, keeping what `files` says of each file it names, and gives its bytes back. */
 export async function releaseRecovery(tx: RawSql, row: WriteRequest, files: unknown): Promise<void> {
   await tx.executeRaw(`WITH released AS (UPDATE persistence_counters SET recovery_bytes=recovery_bytes-$2 WHERE key=ANY($3::text[]))
     UPDATE persistence_requests SET recovery=NULL,recovery_bytes=0,blocked_reason=NULL,

@@ -21,6 +21,8 @@ import { atomicWriteFileSync } from '../atomic-write.ts';
 import { withFilesystemPublication } from '../persistence/filesystem-guard.ts';
 import type { BrainEngine } from '../engine.ts';
 import { digest } from '../persistence/digest.ts';
+import { readPhysicalRootStamp } from '../persistence/physical-root-record.ts';
+import { claimedWorktreeRoot } from '../persistence/topology-locks.ts';
 import { connectorDbCursorKey, readConnectorDbCursor, writeConnectorDbCursor } from './db-cursor.ts';
 import { CONNECTOR_KINDS_SQL, connectorCheckpointKey, connectorIdentity, isConnectorSourceKind, type ConnectorKind } from '../persistence/connector-identity.ts';
 import { connectorUsesDbCursor } from '../persistence/connector-kinds.ts';
@@ -97,7 +99,7 @@ export interface HoldCarry {
   unreadable?: string;
   /** The host that owns the source's worktree when it is not this host. */
   owner_host?: string;
-  /** The state folder of a retired owner's source, when it is not on this machine (#12976). */
+  /** The state folder of a retired owner's source, when the copied checkout is not there on this machine (#12976). */
   missing_folder?: string;
 }
 
@@ -129,7 +131,9 @@ async function evaluateHoldCarry(engine: Exec, source: ConnectorSourceRow, hostI
     JOIN persistence_worktrees w ON w.id=b.worktree_id WHERE b.source_id=$1 LIMIT 1`, [source.id]);
   const retiring = !!owner && lost.includes(owner.worktree);
   const foreign = owner?.owner && owner.owner !== hostId && !retiring ? owner.owner : undefined;
-  const missing = retiring && file && !existsSync(dirname(file)) ? dirname(file) : undefined;
+  // The old path may hold another brain's folder on this machine: only the copied checkout carries this worktree's stamp.
+  const copied = retiring && file && existsSync(dirname(file)) && readPhysicalRootStamp(claimedWorktreeRoot(dirname(file))!)?.worktreeId === owner!.worktree;
+  const missing = retiring && file && !copied ? dirname(file) : undefined;
   return { holds, carry: { source_id: source.id, items, state_file: file, ...(unreadable ? { unreadable } : {}), ...(foreign ? { owner_host: foreign } : {}), ...(missing ? { missing_folder: missing } : {}) } };
 }
 

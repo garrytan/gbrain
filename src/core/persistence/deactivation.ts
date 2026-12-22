@@ -50,7 +50,7 @@ import { PARK_AFTER_FAILURES } from './effect-model.ts';
 import { EMBEDDING_ZERO_NORM } from '../ai/embedding-guard.ts';
 import { lacksRawSql } from '../engine-capabilities.ts';
 import { faultPoint } from './fault-points.ts';
-import { readSourcePaths } from '../engine-sql/owner-retirement.ts';
+import { readSourcePaths, readUnfinishedRemovals } from '../engine-sql/owner-retirement.ts';
 export { confirmOwnerStopped, retirementRequest } from './owner-retirement.ts';
 import { assertHostNotRetired, describeOwnerRetirement, identityAfterRetirement, planOwnerRetirement, retireLostOwners, type OwnerRetirement, type RetirementRequest } from './owner-retirement.ts';
 
@@ -140,6 +140,9 @@ export async function deactivationBlockers(engine: BrainEngine, lost: string[] =
           ? `wait for the owner to drain it, then rerun deactivate; one still queued after an hour is re-queued by gbrain repair embedding-effects --source ${e.source_id}`
           : 'wait for the owner to drain it, then rerun deactivate' });
   }
+  for (const e of await readUnfinishedRemovals(engine, lost)) blockers.push({ kind: 'effect', id: e.id, source_id: e.source_id,
+    detail: `the old machine had not finished removing private text from its files (${e.kind} effect ${e.state}): ${e.pages}`,
+    exit: `start gbrain on the old machine so it finishes${e.state === 'failed' ? ` (gbrain sources writer retry-effects ${e.source_id} --request-id ${e.request_id})` : ''}, then copy the brain again; or, with a copy of its whole gbrain folder, run gbrain here once with GBRAIN_HOME set to the folder that holds that .gbrain and the checkout at its old path. Until then nothing is taken over, because these files may still hold the text` });
   // Managed connector holds live in the managed checkpoint, which classic mode does not read. Deactivation copies
   // them into each source's classic state file; only a source whose holds have nowhere to go blocks it.
   for (const carry of await planHoldCarry(engine, existingHostIdFor(engine), lost)) {
@@ -148,13 +151,13 @@ export async function deactivationBlockers(engine: BrainEngine, lost: string[] =
     blockers.push({ kind: 'connector_holds', id: carry.source_id, source_id: carry.source_id,
       detail: carry.owner_host
         ? `${carry.items} held item(s) on a worktree owned by host ${carry.owner_host}; deactivate cannot write that host's classic state`
-        : carry.missing_folder ? `${carry.items} held item(s), and the folder that records them, ${carry.missing_folder}, is not on this machine`
+        : carry.missing_folder ? `${carry.items} held item(s), and the folder that records them, ${carry.missing_folder}, is not on this machine or is not the copied checkout`
         : carry.state_file
           ? `${carry.items} held item(s); the classic state file ${carry.state_file} does not parse (${carry.unreadable})`
           : `${carry.items} held item(s) and no classic state directory to carry them into`,
       exit: carry.owner_host
         ? `run deactivate on host ${carry.owner_host}; or ${resolve}`
-        : carry.missing_folder ? `copy the folder to ${carry.missing_folder}, or make that path a link to where it is now, then rerun; gbrain sources set-path ${carry.source_id} <folder> afterwards records its new place`
+        : carry.missing_folder ? `copy the old checkout with its hidden files so that this folder is at ${carry.missing_folder}, or make that path a link to where it is now, then rerun; gbrain sources set-path ${carry.source_id} <folder> afterwards records its new place`
         : carry.state_file ? `move ${carry.state_file} aside, then rerun deactivate; or ${resolve}` : resolve });
   }
   const leases = await engine.executeRaw<{ id: string; holder_host: string; holder_pid: number }>(
