@@ -476,7 +476,7 @@ const recall: Operation = {
       // events occurred, not about when a batch extraction wrote the rows.
       const { resolveEntitySlug } = await import('../entities/resolve.ts');
       const resolvedLists = await Promise.all(factSources.map(async (src) => {
-        const entitySlug = entityParam ? ((await resolveEntitySlug(ctx.engine, src, entityParam)) ?? entityParam) : undefined;
+        const entitySlug = entityParam ? ((await resolveEntitySlug(ctx.engine, src, entityParam, { excludePrivate })) ?? entityParam) : undefined;
         const rows = await readEntityFacts(ctx, src, entitySlug, MAX_SEARCH_LIMIT,
           s => ctx.engine.listFactsSince(src, since, { ...listOpts, eventTime: true, includeUndated: p.include_undated === true, entitySlug: s, sessionId: sessionParam ?? undefined }));
         return { slug: entitySlug, rows };
@@ -486,7 +486,7 @@ const recall: Operation = {
     } else if (entityParam) {
       const { resolveEntitySlug } = await import('../entities/resolve.ts');
       const resolvedLists = await Promise.all(factSources.map(async (src) => {
-        const slug = (await resolveEntitySlug(ctx.engine, src, entityParam)) ?? entityParam;
+        const slug = (await resolveEntitySlug(ctx.engine, src, entityParam, { excludePrivate })) ?? entityParam;
         return { slug, rows: await readEntityFacts(ctx, src, slug, MAX_SEARCH_LIMIT, s => ctx.engine.listFactsByEntity(src, s!, { ...listOpts, sessionId: sessionParam ?? undefined })) };
       }));
       ({ ambiguousEntity, mergedSources } = await namesakesOrMerge(ctx, await unlinkedNamesakes(ctx.engine, resolvedLists.map(l => l.rows.map(r => ({ ...r, entity_slug: l.slug }))))));
