@@ -10,7 +10,8 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { BrainEngine, Take, TakeBatchInput } from '../src/core/engine.ts';
-import type { OperationContext } from '../src/core/operations.ts';
+import { operationsByName, type OperationContext } from '../src/core/operations.ts';
+import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../src/core/takes-fence.ts';
 import { runPhaseGradeTakes, type GradeTakesOpts, type JudgeFn, type JudgeVerdict } from '../src/core/cycle/grade-takes.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -102,6 +103,39 @@ for (const kind of testBackends()) {
       expect(await cached()).toEqual([{ verdict: 'correct', applied: false }]);
       expect((await grade()).judged).toEqual([]);
     });
+
+    test.if(kind === 'postgres').each([true, false])('#12738, #12739: a page edit published while the grade commits keeps neither its resolution nor its verdict (auto-resolve %p)', async autoResolve => {
+      const slug = `notes/judged-claim-race-${++n}`;
+      const ctx: OperationContext = { engine, config: { engine: kind } as never, logger: { info() {}, warn() {}, error() {} } as never, dryRun: false, remote: false, sourceId: 'default' };
+      const put = (claim: string, expected_revision?: unknown) => operationsByName.put_page!.handler(ctx, { slug, ...(expected_revision ? { expected_revision } : {}), content: `---\ntype: note\ntitle: Race\n---\n${TAKES_FENCE_BEGIN}\n`
+        + `| # | claim | kind | who | weight | since | source |\n|---|---|---|---|---|---|---|\n| 1 | ${claim} | bet | alice-example | 0.7 | 2020-01 | test |\n${TAKES_FENCE_END}\n` });
+      await put(CLAIM);
+      const { revision } = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+      const transaction = engine.transaction;
+      let edit: Promise<unknown> | undefined;
+      engine.transaction = (fn => transaction.call(engine, async (tx: BrainEngine) => {
+        const executeRaw = tx.executeRaw.bind(tx);
+        tx.executeRaw = (async (sql: string, params?: unknown[]) => {
+          const rows = await executeRaw(sql, params);
+          if (!edit && sql.includes('INSERT INTO take_grade_cache')) {
+            engine.transaction = transaction;
+            edit = put(EDITED, revision);
+            for (let i = 0; i < 200; i++) {
+              const [waiting] = await engine.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'");
+              if (waiting!.n) break;
+              await Bun.sleep(50);
+            }
+          }
+          return rows;
+        }) as BrainEngine['executeRaw'];
+        return fn(tx);
+      })) as BrainEngine['transaction'];
+      try { await grade(undefined, {}, { autoResolve }); } finally { engine.transaction = transaction; }
+      expect(edit).toBeDefined();
+      await edit;
+      expect(await takes()).toEqual([{ row_num: 1, claim: EDITED, active: true, q: null, by: null }]);
+      expect(await cached()).toEqual([]);
+    }, 60_000);
 
     test('#12739: a claim rewritten after it was graded is graded again and drops the old verdict', async () => {
       await engine.addTakesBatch([row()]);

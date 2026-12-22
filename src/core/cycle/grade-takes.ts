@@ -642,35 +642,40 @@ async function takeStillEligible(engine: BrainEngine, take: Take): Promise<boole
 
 class JudgedTakeChanged extends Error {}
 
+/** The page that holds the judged claim, by page identity: a rename during judging must not redirect the grade to another page. */
+async function judgedTakePage(engine: BrainEngine, take: Take): Promise<{ slug: string; source_id: string } | undefined> {
+  return (await engine.executeRaw<{ slug: string; source_id: string }>(
+    `SELECT p.slug, p.source_id FROM pages p JOIN takes t ON t.page_id=p.id
+      WHERE p.id=$1 AND p.deleted_at IS NULL AND t.row_num=$2 AND t.claim=$3`, [take.page_id, take.row_num, take.claim]))[0];
+}
+
 /**
  * Writes the verdict, and on an unmanaged brain the resolution, only while the take still holds the claim the judge
- * read (same id and claim, active, unresolved, page servable). The insert reads and locks that take row, so an edit
- * commits either before it, and nothing is written, or after the grade. Returns false when the take changed.
+ * read (same id and claim, active, unresolved, page servable). Page edits publish under the same page lock, so an edit
+ * commits either before it, and nothing is written, or after it, and clears what was written. The insert locks the take
+ * row against writers that take no page lock. Returns false when the take changed.
  */
 async function recordJudgedVerdict(engine: BrainEngine, take: Take, key: readonly [number, string, string, string],
   verdict: JudgeVerdict, applied: boolean, resolution: TakeResolution | null): Promise<boolean> {
-  // A conflict means another run stored this verdict first.
-  const insert = (tx: BrainEngine) => tx.executeRaw(
-    `INSERT INTO take_grade_cache
-       (take_id, prompt_version, judge_model_id, evidence_signature, verdict, confidence, applied)
-     SELECT t.id, $2::text, $3::text, $4::text, $5::text, $6::real, $7::boolean FROM takes t
-      WHERE t.id = $1 AND t.claim = $8 AND t.active AND t.resolved_at IS NULL FOR UPDATE
-     ON CONFLICT (take_id, prompt_version, judge_model_id, evidence_signature) DO NOTHING`,
-    [...key, verdict.verdict, verdict.confidence, applied, take.claim],
-  );
-  if (!resolution) {
-    if (!(await takeStillEligible(engine, take))) return false;
-    await insert(engine);
-    return true;
-  }
   try {
     await maintenanceTransaction(engine, async tx => {
-      await insert(tx);
+      const page = await judgedTakePage(tx, take);
+      if (page) await tx.lockPageKeys([{ sourceId: page.source_id, slug: page.slug }]);
+      // A conflict means another run stored this verdict first.
+      await tx.executeRaw(
+        `INSERT INTO take_grade_cache
+           (take_id, prompt_version, judge_model_id, evidence_signature, verdict, confidence, applied)
+         SELECT t.id, $2::text, $3::text, $4::text, $5::text, $6::real, $7::boolean FROM takes t
+          WHERE t.id = $1 AND t.claim = $8 AND t.active AND t.resolved_at IS NULL FOR UPDATE
+         ON CONFLICT (take_id, prompt_version, judge_model_id, evidence_signature) DO NOTHING`,
+        [...key, verdict.verdict, verdict.confidence, applied, take.claim],
+      );
       if (!(await takeStillEligible(tx, take))) throw new JudgedTakeChanged();
-      await tx.resolveTake(take.page_id, take.row_num, resolution);
+      if (resolution) await tx.resolveTake(take.page_id, take.row_num, resolution);
     });
     return true;
   } catch (err) {
+    rethrowCapabilityRefusal(err);
     if (err instanceof JudgedTakeChanged) return false;
     throw err;
   }
@@ -678,11 +683,7 @@ async function recordJudgedVerdict(engine: BrainEngine, take: Take, key: readonl
 
 /** Managed brains: publish the resolution through takes_resolve against the exact page revision whose fence holds the judged claim. */
 async function applyManagedVerdict(engine: BrainEngine, take: Take, resolution: TakeResolution, evidenceSig: string): Promise<void> {
-  // Resolve the judged take by page identity, not the cached slug: a
-  // rename during judging must not redirect the resolution to another page.
-  const [page] = await engine.executeRaw<{ slug: string; source_id: string }>(
-    `SELECT p.slug, p.source_id FROM pages p JOIN takes t ON t.page_id=p.id
-      WHERE p.id=$1 AND p.deleted_at IS NULL AND t.row_num=$2 AND t.claim=$3`, [take.page_id, take.row_num, take.claim]);
+  const page = await judgedTakePage(engine, take);
   if (!page) throw new Error('the judged take moved or changed during grading; it is graded again next run');
   const snapshot = await engine.readPageSnapshot(page.slug, { sourceId: page.source_id });
   // The resolution publishes against this exact revision, so the judged
