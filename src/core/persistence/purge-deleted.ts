@@ -5,6 +5,7 @@ import { assertPurgeAge } from '../engine-errors.ts';
 import { loadConfig } from '../config.ts';
 import { OperationError, type OperationContext } from '../ops/contract.ts';
 import { requireConsent, type ConsentRequest } from '../consent.ts';
+import { existingHostIdFor } from './identity.ts';
 import { getWorktreeBinding, managedPersistenceEnabled } from './ownership.ts';
 import { probeBytePathGone } from '../sync-byte-paths.ts';
 import { admitPageMutation, awaitPageMutation, requestPrincipalForContext, submitPageMutation, type AdmittedPageMutation, type PageMutationInput } from './page-mutations.ts';
@@ -82,7 +83,8 @@ export interface KeptPageFile { source_id: string; slug: string; path: string }
  * live page records as its own, so their text can be found after the run that named them.
  */
 export async function readKeptFiles(engine: BrainEngine): Promise<KeptPageFile[]> {
-  if (!await managedPersistenceEnabled(engine)) return [];
+  const hostId = await managedPersistenceEnabled(engine) ? (() => { try { return existingHostIdFor(engine); } catch { return null; } })() : null; // silent-read-ok: a host that never wrote here holds no checkout to list
+  if (!hostId) return [];
   const kept = new Map<string, KeptPageFile[]>();
   for (const row of await engine.executeRaw<KeptPageFile>(`SELECT DISTINCT ON (r.source_id, r.outcome->>'kept_file') r.source_id, r.slug, r.outcome->>'kept_file' AS path
     FROM persistence_requests r JOIN sources s ON s.id=r.source_id AND s.incarnation=r.source_incarnation
@@ -90,8 +92,8 @@ export async function readKeptFiles(engine: BrainEngine): Promise<KeptPageFile[]
     ORDER BY r.source_id, r.outcome->>'kept_file', r.sequence DESC`)) kept.set(row.source_id, [...kept.get(row.source_id) ?? [], row]);
   const left: KeptPageFile[] = [];
   for (const [sourceId, files] of kept) {
-    const binding = await getWorktreeBinding(engine, sourceId);
-    if (!binding?.local_path) continue;
+    const binding = await getWorktreeBinding(engine, sourceId, hostId);
+    if (!binding?.local_path || binding.owner_host_id !== hostId) continue;
     const root = join(binding.local_path, binding.relative_path), scope = binding.relative_path ? `${binding.relative_path}/` : '';
     const live = new Set((await engine.executeRaw<{ source_path: string }>('SELECT source_path FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND source_path=ANY($2::text[])',
       [sourceId, files.flatMap(f => [f.path, scope + f.path])])).map(page => page.source_path));

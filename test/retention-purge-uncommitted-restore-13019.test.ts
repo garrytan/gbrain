@@ -11,6 +11,7 @@ import { randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { WriteRequest } from '../src/core/persistence/model.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
@@ -667,7 +668,7 @@ for (const backend of testBackends()) {
     }, { databaseUrl, setup: repoSetup }), 240_000);
 
     test('sync-deleted tombstone keeps GST-2201 auto-restore despite legacy hold, and a written=false deleting revert_version leaves its file on disk', () => managedBrain(async ({ engine, ctx, root }) => {
-      // 1) Sync-deleted tombstone with a pre-existing tombstone_edited hold still sets keepOrigin=true (no marker).
+      // 1) Sync-deleted tombstone with a pre-existing tombstone_edited hold still writes no marker, and its hold goes with it.
       const relA = 'notes/sync-legacy-a.md';
       const relB = 'notes/sync-legacy-b.md';
       const slugA = 'notes/sync-legacy-a';
@@ -715,15 +716,60 @@ for (const backend of testBackends()) {
       await settleManagedGitEffects(engine);
       await engine.setConfig('sync.write_through', 'true');
       expect(existsSync(join(root, revRel))).toBe(true);
+      const reverts = await engine.executeRaw<{ deleted: string | null }>("SELECT outcome->>'deleted' AS deleted FROM persistence_requests WHERE slug=$1 AND operation='revert_version' AND state='committed'", [revSlug]);
+      expect(reverts).toEqual([{ deleted: 'true' }]);
 
       const cyclePurged = await purgeDeletedPagesForCycle(engine, 0);
       expect(cyclePurged.slugs.sort()).toEqual([revSlug, slugA].sort());
-      // Sync-deleted tombstone preserved GST-2201 keepOrigin=true (0 origin-deleted markers) and kept restored file:
+      // Sync-deleted tombstone wrote no deletion marker and kept the restored file:
       expect(existsSync(join(root, relA))).toBe(true);
       expect(await originDeletedMarkers(engine, relA)).toBe(0);
       expect(cyclePurged.kept_files?.map(f => f.path).sort()).toEqual([relA, revRel].sort());
       expect(existsSync(join(root, revRel))).toBe(true);
+      expect(await syncHolds(engine)).toEqual({});
+      // Once committed, the file sync itself had deleted comes back; sync asks about the one a person deleted.
+      await commitAll(root, 'commit the restored files');
+      await performManagedSync(engine, SYNC_OPTS);
+      expect(await syncHolds(engine)).toEqual({ [revRel]: ['file_drift', 'deleted', 'purged_differs', null] });
+      expect((await engine.readPageSnapshot(slugA, { sourceId: 'default' }))?.page.source_path).toBe(relA);
+      expect(await engine.readPageSnapshot(revSlug, { sourceId: 'default', includeDeleted: true })).toBeNull();
     }, { databaseUrl, setup: repoSetup }), 240_000);
+
+    for (const [what, file, nested, origin] of [
+      ['records no path', 'notes/legacy-page.md', false, () => ({ source_path: null, source_uri: null })],
+      ['was captured from a file', 'notes/Captured Page.md', false, (path: string) => ({ source_path: null, source_uri: pathToFileURL(path).href })],
+      ['records the older Git-root path', 'legacy-page.md', true, () => ({ source_path: 'content/legacy-page.md', source_uri: null })],
+    ] as const) test(`a deleted page that ${what}: its restored file stays, and sync asks before importing it`, () => managedBrain(async ({ engine, ctx, root }) => {
+      const gitRoot = nested ? dirname(root) : root, rel = nested ? `content/${file}` : file;
+      await performManagedSync(engine, SYNC_OPTS);
+      const [{ slug }] = await engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE source_id='default' AND source_path=$1", [file]) as [{ slug: string }];
+      const stored = origin(join(root, file));
+      await raw(engine, "UPDATE pages SET source_path=$2, source_uri=$3 WHERE source_id='default' AND slug=$1", [slug, stored.source_path, stored.source_uri]);
+      const live = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+      await submitPageMutation(ctx, { operation: 'delete_page', params: { slug, expected_revision: live.revision, request_id: randomUUID() } });
+      await settleManagedGitEffects(engine);
+      expect(existsSync(join(root, file))).toBe(false);
+      await commitAll(gitRoot, 'commit the deletion');
+      await performManagedSync(engine, SYNC_OPTS);
+
+      await restoreUncommittedFromHistory(gitRoot, rel);
+      const purged = await purgeDeletedPagesCoordinated(engine, 0);
+      expect(purged.kept_files).toEqual([{ source_id: 'default', slug, path: file }]);
+      await expectSyncAsks(engine, root, file, slug);
+    }, {
+      databaseUrl,
+      setup: async ({ engine, root }) => {
+        const gitRoot = nested ? dirname(root) : root;
+        mkdirSync(dirname(join(root, file)), { recursive: true });
+        writeFileSync(join(root, file), ROADMAP_NOTE);
+        if (!nested) return durableGitRepo(root, [file]);
+        await gitAsync(gitRoot, 'init', '-q');
+        await gitAsync(gitRoot, 'config', 'user.name', 'Example');
+        await gitAsync(gitRoot, 'config', 'user.email', 'example@example.invalid');
+        await commitAll(gitRoot, 'seed the nested source');
+        await engine.executeRaw(`UPDATE sources SET config=jsonb_set(config,'{slug_root_mode}','"source-root"') WHERE id='default'`);
+      },
+    }), 240_000);
 
     // A managed concept normally has no file; one can come from an import, an older brain or a person writing at its path.
     const comment = (file: string) => file.replace(/^---\n/, '---\n# A note only this file holds.\n');

@@ -108,7 +108,7 @@ import { readLabelEdit, spliceLabelLines, type LabelEdit } from './label-edit.ts
 import { protectedReconcileKey } from './reconcile-merge.ts';
 import { PROTECTED_FRONTMATTER_KEYS } from '../frontmatter-recovery.ts';
 import { deletePagePurgeHooks, preparePagePurge, purgePageInTransaction, type PreparedPagePurge } from './page-purge.ts';
-import { originCommitted } from './sync-markers.ts';
+import { originCommitted, scannedOrigin } from './sync-markers.ts';
 import { probeBytePathGone } from '../sync-byte-paths.ts';
 import { syncDeleteOrigin } from './sync-delete-tombstones.ts';
 import { withTrustKeep } from './context.ts';
@@ -853,9 +853,9 @@ async function prepareDeletePageMutation(engine: BrainEngine, row: WriteRequest,
   // from one put back since. A concept rebuild's purge is one too: its fresh page is written beside the file.
   // GST-2201: a tombstone sync made from the file's absence waits for the sync that restores it once the file is committed again.
   const retentionFile = purge && p.retention === true && snapshot.page.deleted_at != null && (!!file || !!verifyAbsentOverlong) && !shared && excludedPath === null;
-  const committedNow = (exec: BrainEngine) => originCommitted(exec, row.source_id, snapshot.page.source_path);
-  const committedFile = retentionFile && await committedNow(engine);
-  const target = retentionFile ? undefined : file;
+  const origin = await scannedOrigin(engine, row.source_id, retentionFile ? file : undefined, snapshot.page.source_path);
+  const committedNow = (exec: BrainEngine) => originCommitted(exec, row.source_id, origin);
+  const committedFile = retentionFile && await committedNow(engine), target = retentionFile ? undefined : file;
   const retentionPurge = purge && p.retention === true && snapshot.page.deleted_at != null && !shared;
   const syncMade = (retentionFile || retentionPurge) && (await engine.executeRaw<{ sync: boolean }>(`SELECT ${syncDeleteOrigin('p')} AS sync FROM pages p WHERE p.id=$1`, [snapshot.page.id]))[0]?.sync === true;
   // Only a file on disk can come back through sync: one off disk in working-tree mode is purged database-only instead.
@@ -866,7 +866,7 @@ async function prepareDeletePageMutation(engine: BrainEngine, row: WriteRequest,
   const askOnReturn = retentionPurge && !syncMade && deleted?.written !== 'true' && !(deleted?.written === 'false' && deleted.skipped !== null && deleted.skipped !== 'db_only')
     && !await sourceCanonicalGit(engine, row.source_id);
   // #6511: the purge's journal sweep runs here, under the preparation budget, never inside the 5 s publication transaction.
-  const preparedPurge: PreparedPagePurge | null = purge ? { ...await preparePagePurge(engine, row, snapshot, clock), ...(syncMade && retentionFile ? { keepOrigin: true } : {}), ...(askOnReturn ? { askOnReturn } : {}) } : null;
+  const preparedPurge: PreparedPagePurge | null = purge ? { ...await preparePagePurge(engine, row, snapshot, clock), origin: shared || (syncMade && retentionFile) ? null : origin, ...(askOnReturn ? { askOnReturn } : {}) } : null;
   // #6948: a page merged into its duplicate holds that page's body, so an owner purge would tombstone the survivor's content.
   if (preparedPurge && !preparedPurge.retention && await isOriginTwinPage(engine, row.source_id, row.slug)) {
     const error = pageRefusal('source_changed', 'The page was merged into a duplicate that holds the same content, so a purge (which tombstones its content source-wide) was refused and nothing was removed, tombstoned or redacted. '
@@ -879,7 +879,7 @@ async function prepareDeletePageMutation(engine: BrainEngine, row: WriteRequest,
   const rawHoldBinding = !shared && !committedFile && hostId ? await getWorktreeBinding(engine, row.source_id, hostId) : null;
   const verifiedBinding = rawHoldBinding && rawHoldBinding.local_path && rawHoldBinding.owner_host_id === hostId && rawHoldBinding.state === 'active'
     ? rawHoldBinding : null;
-  const fileRemoved = target !== undefined && !noop;
+  const fileRemoved = (target !== undefined && !noop) || (syncMade && retentionFile && !!file); // a sync-made tombstone's hold goes with it, so its kept file still comes back by itself
   const holdRoot = file?.root ?? (verifiedBinding ? join(verifiedBinding.local_path!, verifiedBinding.relative_path) : null);
   const holdGitRoot = verifiedBinding?.local_path ?? null;
   const removedPath = fileRemoved && file ? relative(file.root, file.path).split(sep).join('/') : null;
@@ -1444,7 +1444,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
     const sizeState = noop ? {} : await sizeStateField(tx, row.source_id, row.slug, ready.parsedPage);
     return { ...advisories, ...(autoLinks ? {auto_links:autoLinks} : {}), ...(coreUsage ? { core: coreUsage } : {}),
       ...(removedTimeline ? { timeline_rows_removed: timelineRowsRemovedAdvisory(row, removedTimeline) } : {}), ...(ownerRewrite && ready.result.privateRowsKept ? { private_rows_kept: privateRowsKeptAdvisory(row, ready.result.privateRowsKept) } : {}),
-      status: noop ? 'skipped' : row.operation === 'restore_page' ? 'restored' : row.operation === 'revert_version' ? 'reverted' : 'created_or_updated',
+      status: noop ? 'skipped' : row.operation === 'restore_page' ? 'restored' : row.operation === 'revert_version' ? 'reverted' : 'created_or_updated', ...(targetDeleted && !noop ? { deleted: true } : {}),
       slug: row.slug, source_id: row.source_id, chunks: ready.result.chunks, noop, ...(projectionPending ? { projection: 'pending' } : {}),
       // Wave B: whether search sees a segmented write at commit; a pending one is re-read whenever its receipt is served (searchable.ts).
       ...(segmentedWrite ? { searchable: isQuarantined(ready.parsedPage.frontmatter) ? false : projectionPending ? 'pending' : true } : projectionPending ? { searchable: 'pending' } : {}),
