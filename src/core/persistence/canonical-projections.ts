@@ -828,7 +828,9 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
       }
       // A body without a facts fence retires nothing by itself, but an automatic fact goes with the text it came from.
       if (prior && fenceReads.facts.state === 'absent') await step('fact_gone', async () => {
-        const gone = await goneAutomaticFacts(tx, { sourceId, slug, before: prior.page, after: page });
+        const lost = await goneAutomaticFacts(tx, { sourceId, slug, before: prior.page, after: page });
+        // #5575: a writer never expires a fact more trusted than itself.
+        const above = new Set(lost.length ? (await factsAboveWriter(tx, sourceId, slug)).map(row => row.id) : []), gone = lost.filter(row => !above.has(row.id));
         if (!gone.length) return;
         await tx.executeRaw('UPDATE facts SET expired_at=COALESCE(expired_at,now()),row_num=NULL WHERE source_id=$1 AND id=ANY($2::bigint[])', [sourceId, gone.map(row => row.id)]);
         if (!(await tx.executeRaw('SELECT 1 FROM facts WHERE source_id=$1 AND source_markdown_slug=$2 AND row_num IS NOT NULL AND expired_at IS NULL LIMIT 1', [sourceId, slug])).length) {

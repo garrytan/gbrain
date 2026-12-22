@@ -1279,10 +1279,11 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
   // The apply diet: the publisher's locked read of row.slug is the import base, and one read after the
   // last page write serves the read-back check, the seal, the core notice and the receipt (as sync does).
   const lean = options.coordinated === true && !targetDeleted && row.operation !== 'restore_page' && !versionTags;
-  let keptFacts: number[] = [];
+  const readsHeld = p.keep_hidden_rows !== true && await storedWriterReadsHeld(engine, row.authority);
+  let keptFacts: number[] | null = null;
   const settleFacts = projected && snapshot && !targetDeleted && !replacesTombstone && !p.kind && (row.operation === 'put_page' || row.operation === 'capture')
     ? (page: { compiled_truth: string; timeline: string }) => settlePageFacts(engine, { sourceId: row.source_id, slug: row.slug, page, prior: snapshot.page,
-      hidden: row.authority.remote || p.keep_hidden_rows === true, keep: ids => { keptFacts = ids; } }) : undefined;
+      hidden: row.authority.remote || p.keep_hidden_rows === true, forced: p.force === true, keep: facts => { if (facts.length) keptFacts = facts.filter(fact => readsHeld || fact.visibility === 'world').map(fact => fact.id); } }) : undefined;
   enterClaimStep(clock, 'import_content', undefined, 'db');
   const result = await importFromContent(engine, row.slug, content, {
     ...source, noEmbed: true, remote: row.authority.remote || p.keep_hidden_rows === true, restoreHeldRows: p.keep_hidden_rows === true || !await storedWriterReadsHeld(engine, row.authority), householdOwner: () => storedWriterReadsHeld(engine, row.authority), activePack, ...(settleFacts ? { settleFacts } : {}), fences: projected ? 'coordinated' : 'lenient', coordinated: lean, boundedChunkWrites: options.boundedChunkWrites,
@@ -1457,8 +1458,8 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
       ...(!noop && quarantineOutcome(ready.parsedPage.frontmatter) ? { quarantined: quarantineOutcome(ready.parsedPage.frontmatter) } : {}),
       ...(row.operation === 'capture' ? { channel: 'capture', content_hash: p.capture_hash } : {}),
       ...(edited ? editDiff(row.slug, edited.before, edited.after) : {}), ...fencesNormalized, ...fenceRepairOutcome,
-      // The ids stay in the journal; an enforced member's put runs as a local one, so it keeps none (persistence/kept-facts.ts).
-      ...(keptFacts.length ? { [KEPT_FACTS_FIELD]: p.keep_hidden_rows === true ? [] : keptFacts } : {}),
+      // Only ids the writer may see are stored: an older gbrain serves this field as it is (persistence/kept-facts.ts).
+      ...(keptFacts ? { [KEPT_FACTS_FIELD]: p.keep_hidden_rows === true ? [] : keptFacts } : {}),
       ...(lowered ? { trust_lowered: lowered } : {}), ...(lowered && heldLabels ? { privacy_labels_kept: { keys: heldLabels.keys, proposal_ref: lowered.proposal_ref } } : {}), ...(gate ? { gate } : {}),
       // DX-1: a guarded supersession reports contested (the first proposal; every one when the write contested several rows).
       ...(contested.length ? { contested: { proposal_ref: contested[0], ...(contested.length > 1 ? { proposal_refs: contested } : {}) } } : {}) };

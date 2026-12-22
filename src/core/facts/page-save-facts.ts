@@ -7,7 +7,8 @@
  * - A fact someone added (remembered, written into the file, corrected by hand) is retired only by a writer that had it
  *   in front of it (`settlePageFacts`). `expected_revision` does not prove that: a revision can be read without the
  *   body. A whole-page save counts as having seen the page's facts when its table is explicitly empty or still states a
- *   row the writer did not author; otherwise the fact goes back into the table and the reply says so (`withKeptFacts`, persistence/kept-facts.ts).
+ *   row the writer did not author. With `force` the writer says its read may be old, so only an empty table does.
+ *   Otherwise the fact goes back into the table and the reply says so (`withKeptFacts`, persistence/kept-facts.ts).
  */
 import type { BrainEngine } from '../engine.ts';
 import type { ParsedFact } from '../facts-fence.ts';
@@ -35,13 +36,13 @@ interface PageText { compiled_truth: string; timeline: string }
 export interface SettledPageFacts { gone: ReadonlySet<number>; restore(page: PageText): Promise<void> }
 
 /** The added facts `table` leaves out, and whether its writer had the page's facts in front of it (see the module comment). */
-function omittedAddedFacts(filed: readonly FiledFact[], table: readonly ParsedFact[], visible: (row: FiledFact) => boolean): { omitted: FiledFact[]; seen: boolean } {
+function omittedAddedFacts(filed: readonly FiledFact[], table: readonly ParsedFact[], visible: (row: FiledFact) => boolean): { omitted: FiledFact[]; stated: boolean } {
   const labels = new Set(table.map(label));
   const authored = (row: FiledFact) => !row.automatic && !row.added && labels.has(row.source);
   const authoredLabels = new Set(filed.filter(authored).map(row => row.source));
   const stated = (row: FiledFact) => table.some(mine => mine.claim === row.fact && label(mine) === row.source);
   return { omitted: filed.filter(row => !row.automatic && !authored(row) && !stated(row)),
-    seen: filed.some(row => visible(row) && !authored(row) && !authoredLabels.has(row.source) && stated(row)) };
+    stated: filed.some(row => visible(row) && !authored(row) && !authoredLabels.has(row.source) && stated(row)) };
 }
 
 /**
@@ -50,10 +51,10 @@ function omittedAddedFacts(filed: readonly FiledFact[], table: readonly ParsedFa
  * so their ids and history; a row of the save on one of those numbers moves to a fresh one. With `hidden` the writer's
  * reads leave private rows out, so a private fact is never one it saw, and the merge can give a save without a table one
  * (import-hidden-rows.ts). A table the facts cannot be written into is refused, never published without them.
- * `keep` receives the ids the reply reports.
+ * `keep` receives the facts the reply reports.
  */
-export async function settlePageFacts(engine: BrainEngine, input: { sourceId: string; slug: string; page: PageText; prior: Body; hidden: boolean;
-  keep(ids: number[]): void }): Promise<SettledPageFacts | null> {
+export async function settlePageFacts(engine: BrainEngine, input: { sourceId: string; slug: string; page: PageText; prior: Body; hidden: boolean; forced: boolean;
+  keep(facts: FiledFact[]): void }): Promise<SettledPageFacts | null> {
   const { sourceId, slug, page, prior, hidden } = input;
   const state = readFenceBlocks(page, 'facts').state;
   if (state === 'absent' && !hidden) return null;
@@ -62,10 +63,11 @@ export async function settlePageFacts(engine: BrainEngine, input: { sourceId: st
   const gone = new Set(hidden ? (await goneAutomaticFacts(engine, { sourceId, slug, before: prior, after: page })).map(row => row.row_num) : []);
   const sent = tables(page, slug), rows = sent.flatMap(part => part.parsed.facts);
   const claims = new Set(rows.map(row => row.claim));
-  const remembered = await rememberedIds(engine, sourceId, filed.filter(row => row.automatic && !gone.has(row.row_num) && !claims.has(row.fact)).map(row => row.id));
+  const remembered = await rememberedIds(engine, sourceId, filed.filter(row => (row.automatic || !row.added) && !gone.has(row.row_num) && !claims.has(row.fact)).map(row => row.id));
   const visible = (row: FiledFact) => !hidden || row.visibility === 'world';
-  const { omitted, seen } = omittedAddedFacts(filed.map(row => remembered.has(row.id) ? { ...row, automatic: false, added: true } : row), rows, visible);
-  const emptied = state === 'parsed' && !rows.length && !sent.some(part => part.parsed.warnings.length);
+  const { omitted, stated } = omittedAddedFacts(filed.map(row => remembered.has(row.id) ? { ...row, automatic: false, added: true } : row), rows, visible);
+  const seen = stated && !input.forced;
+  const emptied = state === 'parsed' && !rows.length && !sent.some(part => part.parsed.warnings.length || holdsOtherText(page[part.section]));
   const unseen = seen || emptied ? omitted.filter(row => !visible(row)) : omitted;
   return { gone, restore: async merged => {
     if (!unseen.length || readFenceBlocks(merged, 'facts').state === 'absent') return;
@@ -82,6 +84,6 @@ export async function settlePageFacts(engine: BrainEngine, input: { sourceId: st
         throw fenceOperationError({ fence: 'facts', section: target.section === 'timeline' ? 'timeline' : 'body', reason: 'unparseable', rows: [], columns: [], line: null }, slug, sourceId);
       }
     }
-    if (state !== 'absent') input.keep((seen || emptied ? missing : unseen).filter(holds).map(row => row.id));
+    if (state !== 'absent') input.keep((seen || emptied ? missing : unseen).filter(holds));
   } };
 }

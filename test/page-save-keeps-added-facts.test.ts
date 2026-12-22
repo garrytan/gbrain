@@ -28,7 +28,7 @@ const OWNER = 'The owner prefers the morning reading';
 
 type Reply = Record<string, any>;
 interface Brain { engine: BrainEngine; sourceId: string; file: string;
-  op(name: string, params: Record<string, unknown>, remote?: boolean): Promise<Reply>;
+  op(name: string, params: Record<string, unknown>, remote?: boolean, auth?: Record<string, unknown>): Promise<Reply>;
   save(content: string, remote?: boolean): Promise<Reply>;
   extract(facts: string[]): Promise<void>;
   active(): Promise<string[]>; onPage(): Promise<string>; }
@@ -45,9 +45,9 @@ async function brain(databaseUrl: string | undefined, run: (b: Brain) => Promise
     const clientId = `client-${sourceId}`;
     await engine.executeRaw(`INSERT INTO oauth_clients(client_id,client_secret_hash,client_name,scope,source_id) VALUES($1,'fixture-hash','example-client','read write',$2)`, [clientId, sourceId]);
     const base = { engine, config: { engine: engine.kind }, sourceId, dryRun: false, logger: { info() {}, warn() {}, error() {} } };
-    const ctx = (remote: boolean) => (remote ? { ...base, remote: true, transport: 'http', isCallable: () => true, auth: { token: 'fixture', clientId, principal: { kind: 'oauth_client', id: clientId }, scopes: ['read', 'write'], sourceId } }
+    const ctx = (remote: boolean, auth: Record<string, unknown>) => (remote ? { ...base, remote: true, transport: 'http', isCallable: () => true, auth: { token: 'fixture', clientId, principal: { kind: 'oauth_client', id: clientId }, scopes: ['read', 'write'], sourceId, ...auth } }
       : { ...base, remote: false }) as unknown as OperationContext;
-    const op: Brain['op'] = async (name, params, remote = false) => await operationsByName[name]!.handler(ctx(remote), params) as Reply;
+    const op: Brain['op'] = async (name, params, remote = false, auth = {}) => await operationsByName[name]!.handler(ctx(remote, auth), params) as Reply;
     await run({ engine, sourceId, file: join(root, `${SLUG}.md`), op,
       save: async (content, remote = false) => {
         const prior = await engine.readPageSnapshot(SLUG, { sourceId });
@@ -345,6 +345,80 @@ for (const { backend, databaseUrl } of pathologicalArms()) describe(`[${backend}
       await imported();
       await runExtractFacts(b.engine, { slugs: [slug], sourceId: b.sourceId });
       expect(await live(again)).toBe(true);
+    });
+  }, 300_000);
+
+  test('the reply names a kept fact only to a caller that may read it', async () => {
+    await brain(databaseUrl, async b => {
+      const token = `ghp_${'a1B2c3D4e5F6'.repeat(3)}`;
+      const add = (slug: string, fact: string, visibility = 'world') => b.op('remember', { fact, entity: slug, provenance: 'test', content_origin: 'user_said', visibility, request_id: randomUUID() });
+      const put = async (slug: string, n: number, auth?: Record<string, unknown>) => {
+        const prior = await b.engine.readPageSnapshot(slug, { sourceId: b.sourceId });
+        return b.op('put_page', { slug, content: PAGE('Text.', ROW(1, `Report row ${n}`)), request_id: randomUUID(), expected_revision: prior!.revision }, true, auth);
+      };
+      const page = (slug: string) => b.op('put_page', { slug, content: PAGE('Text.'), request_id: randomUUID() });
+      const general = (reply: Reply) => { expect(reply.facts_kept).toEqual({ message: expect.any(String) }); expect(JSON.stringify(reply)).not.toContain(OWNER); };
+      await page('notes/readable'); await add('notes/readable', OWNER);
+      expect((await put('notes/readable', 1)).facts_kept.facts[0].fact).toBe(OWNER);
+      // A credential that may not read pages; a policy that cannot be read; a connection bound to nobody on a brain that serves several people.
+      general(await put('notes/readable', 2, { allowedOperations: ['put_page'] }));
+      const getConfig = b.engine.getConfig.bind(b.engine);
+      const reply = await put('notes/readable', 3);
+      b.engine.getConfig = async key => { if (key === 'trust.read_policy') throw new Error('unreadable'); return getConfig(key); };
+      general(await b.op('get_write_request', { request_id: reply.request_id }, true));
+      b.engine.getConfig = getConfig;
+      await b.engine.setConfig('access.serves', 'several');
+      await b.engine.setConfig('access.serves_since', '2020-01-01T00:00:00Z');
+      await b.engine.setConfig('access.requester_scope_enforce', 'true');
+      general(await put('notes/readable', 4));
+      await b.engine.setConfig('access.serves', 'one');
+      // A stored secret is redacted as in every other read.
+      await page('notes/secret'); await add('notes/secret', `The example token is ${token}`);
+      const secret = await put('notes/secret', 1);
+      expect(secret.facts_kept.facts).toHaveLength(1);
+      expect(JSON.stringify(secret)).not.toContain(token);
+      // An older gbrain serves the stored outcome as it is, so it holds no id of a fact the writer may not see.
+      await page('notes/private'); await add('notes/private', OWNER, 'private');
+      const hidden = await put('notes/private', 1);
+      general(hidden);
+      expect(await b.engine.executeRaw(`SELECT outcome->'_facts_kept' AS ids FROM persistence_requests WHERE request_id=$1`, [hidden.request_id])).toEqual([{ ids: [] }]);
+    });
+  }, 300_000);
+
+  test('a confirmed or repeated program row, an old read and a less trusted writer', async () => {
+    await brain(databaseUrl, async b => {
+      const save = async (slug: string, body: string, extra: Record<string, unknown> = {}, remote = false) => {
+        const prior = await b.engine.readPageSnapshot(slug, { sourceId: b.sourceId });
+        return b.op('put_page', { slug, content: body, request_id: randomUUID(), ...(prior && !extra.force ? { expected_revision: prior.revision } : {}), ...extra }, remote);
+      };
+      const add = (slug: string, fact = OWNER) => b.op('remember', { fact, entity: slug, provenance: 'test', content_origin: 'user_said', visibility: 'world', request_id: randomUUID() });
+      const live = async (slug: string) => (await b.engine.executeRaw<{ fact: string }>('SELECT fact FROM facts WHERE source_markdown_slug=$1 AND expired_at IS NULL ORDER BY fact', [slug])).map(row => row.fact);
+      // The program wrote the row; then someone remembered the same words, or the owner confirmed it.
+      await save('notes/repeated', PAGE('Text.', ROW(1, OWNER)));
+      await add('notes/repeated');
+      await save('notes/repeated', PAGE('Text.', ROW(1, 'Report row')));
+      expect(await live('notes/repeated')).toEqual(['Report row', OWNER]);
+      await save('notes/confirmed', PAGE('Text.', ROW(1, OWNER)));
+      const [{ id }] = await b.engine.executeRaw<{ id: number }>("SELECT id FROM facts WHERE source_markdown_slug='notes/confirmed'") as [{ id: number }];
+      await b.engine.executeRaw(`UPDATE facts SET write_origin = COALESCE(write_origin,'{}'::jsonb) || '{"owner_decision":{"action":"confirm"}}'::jsonb WHERE id=$1`, [id]);
+      await save('notes/confirmed', PAGE('Text.', ROW(1, 'Report row')));
+      expect(await live('notes/confirmed')).toEqual(['Report row', OWNER]);
+      // A forced save says its read may be old: the fact added since stays although the save states an earlier one.
+      await save('notes/old-read', PAGE('Text.'));
+      await add('notes/old-read', 'Earlier fact');
+      await add('notes/old-read');
+      await save('notes/old-read', PAGE('Text.', ROW(1, 'Earlier fact').replace('report-example', 'test')), { force: true });
+      expect(await live('notes/old-read')).toEqual(['Earlier fact', OWNER]);
+      // A table with nothing but prose in it is not an empty table.
+      await save('notes/only-prose', PAGE('Text.'));
+      await add('notes/only-prose');
+      await expect(save('notes/only-prose', PAGE('Text.', 'A line of prose.'))).rejects.toThrow();
+      expect(await live('notes/only-prose')).toEqual([OWNER]);
+      // An untrusted writer replaces the text but does not expire the more trusted fact taken from it.
+      await b.save(PAGE('Steps today were 1000.'));
+      await b.extract(['Steps were 1000 today']);
+      await save(SLUG, PAGE('Steps today were 2000.'), { content_origin: 'tool_output' }, true);
+      expect(await b.active()).toEqual(['Steps were 1000 today']);
     });
   }, 300_000);
 
