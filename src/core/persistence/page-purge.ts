@@ -746,7 +746,7 @@ export async function finishPagePurge(ctx: Pick<OperationContext, 'engine' | 'co
   const remaining = [...new Set([...backendRemaining, ...repoBlobs])];
   const { verifyPagePurge } = await import('../facts/purge-verify.ts');
   const receipt = await verifyPagePurge(ctx.engine, { sourceId, slug, requestId: String(result.request_id), removed: purge.removed ?? {},
-    blobsTotal: backendBlobs.length + repoBlobs.length, blobsRemaining: remaining, context: purgeContext.get(key) ?? null });
+    blobsRemaining: remaining, context: purgeContext.get(key) ?? null });
   purgeContext.delete(key);
   // `residuals` stays the delete_page prose string; the store-by-store receipt (same shape as purge_fact's) rides as `receipt`.
   const extra = { receipt, purge: { ...purge, blobs_deleted: backendBlobs.length - backendRemaining.length, blobs_remaining: remaining } };
