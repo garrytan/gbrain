@@ -186,4 +186,15 @@ describe.skipIf(databaseUrl !== undefined)('unmanaged brain', () => {
     expect(events).toHaveLength(2);
     expect(events.find((e) => e.slug === legacy.slug)).toEqual(legacy);
   }, 120_000);
+
+  test('an event whose 120-character title cut ends on a space publishes with the rest of its generation', async () => {
+    const title = 'a'.repeat(119);
+    const long = call(MORNING.when, { what: `${title} and the rest of a summary longer than the title limit` });
+    await engine.putPage('meetings/long-summary', { type: 'meeting', title: 'Long summary', compiled_truth: BODY, frontmatter: { date: today } });
+    const run = await judged(engine, [long, AFTERNOON]);
+    expect(run.details).toMatchObject({ events_written: 2 });
+    const pages = await engine.executeRaw<{ title: string }>(
+      "SELECT title FROM pages WHERE type='event' AND deleted_at IS NULL AND frontmatter->'event'->>'depth'='meetings/long-summary'");
+    expect(pages.map((p) => p.title).sort()).toEqual([AFTERNOON.what, title]);
+  }, 120_000);
 });

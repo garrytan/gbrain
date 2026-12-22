@@ -82,7 +82,7 @@ export function buildChronicleEvent(ev: ChronicleEventProposal, ctx: {
   const event = { when, who, what: ev.what, where: ev.where ?? null, kind: ctx.normalizeKind(ev.kind), depth: ctx.depthSlug };
   return {
     slug: `life/events/${day}-${hash}`,
-    title: ev.what.slice(0, 120),
+    title: ev.what.slice(0, 120).trim(), // Trimmed like parseMarkdown trims it: the saved title must match the planned identity.
     compiledTruth: `${ev.what} — see [[${ctx.depthSlug}]].`,
     frontmatter: { event, event_date: when, captured_via: CHRONICLE_CAPTURED_VIA, visibility: ctx.visibility, chronicle_depth_hash: ctx.depthHash },
     when, day, summary: ev.what,
