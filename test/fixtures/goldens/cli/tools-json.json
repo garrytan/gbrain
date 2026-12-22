@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 367514,
-    "stdoutSha256": "0bd54af391ae08c26634c35d562264b47bcf36d2377357cfadf8f3abcb99c484",
+    "stdoutBytes": 367640,
+    "stdoutSha256": "d6bc66467fab74646037f7b737f96b7de4fb5a518b133fa7506292bc1b08c0e4",
     "toolNames": [
       "remember",
       "entity",
@@ -11347,7 +11347,7 @@
         "scope": "write"
       },
       {
-        "description": "Return an engine-neutral revision delivery receipt (gbrain.revision_receipt.v1) with per-path applied evidence, deletion clearance proofs, and fail-closed verdict.",
+        "description": "Return an engine-neutral revision delivery receipt (gbrain.revision_receipt.v1) with per-path applied evidence, deletion clearance proofs, and fail-closed verdict. A path with status indexed proves only the text index; only embedding_complete with matched embed evidence proves embeddings.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,
