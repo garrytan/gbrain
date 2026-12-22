@@ -13,7 +13,7 @@ import { applyInference } from '../../core/frontmatter-inference.ts';
 import { parseMarkdown } from '../../core/markdown.ts';
 import { createProgress } from '../../core/progress.ts';
 import { buildLosslessWorkingTreeManifest, computeLosslessSyncDelta, mergeSyncManifests } from '../../core/sync-delta.ts';
-import { confirmRenameIdentities, type ConfirmedManifest } from '../../core/sync-rename-identity.ts';
+import { confirmRenameIdentities, explicitIdVeto, frontmatterIdentity, type ConfirmedManifest } from '../../core/sync-rename-identity.ts';
 import { DEFAULT_SOURCE_ID, isMarkdownFilePath, resolveSlugForPath, sanitizePathForDisplay, type SyncManifest } from '../../core/sync.ts';
 import type { SyncOpts, SyncResult } from '../sync.ts';
 import { heldRenameOrigins, holdUnreadableRenames, type LegacyHolds } from './holds.ts';
@@ -44,7 +44,7 @@ export async function followRenames(engine: BrainEngine, input: FullSyncPaths & 
   const { opts, gitContextRoot, holds, previousCommit, headCommit, pagePath, selected, pageRoot } = input;
   const sourceId = opts.sourceId ?? DEFAULT_SOURCE_ID;
   const delta = previousCommit ? await computeLosslessSyncDelta(gitContextRoot, previousCommit, headCommit) : null;
-  if (!previousCommit || delta?.status !== 'ok') return { renamed: 0, failedFiles: [], ...await followUnchangedText(engine, sourceId, input) };
+  if (!previousCommit || delta?.status !== 'ok') return { failedFiles: [], ...await followUnchangedText(engine, sourceId, input) };
 
   const modePath = (path: string) => pagePath(path) ?? path;
   const confirm = (base: string, target: string | null, manifest: SyncManifest) => confirmRenameIdentities(engine, gitContextRoot, base, target, manifest,
@@ -85,7 +85,7 @@ async function followUnchangedText(engine: BrainEngine, sourceId: string, input:
   const owned = new Set(rows.map(row => row.source_path));
   const textKey = (page: { compiled_truth: string; timeline?: string | null }) => `${page.compiled_truth.trim()}\0${(page.timeline ?? '').trim()}`;
   const newFiles = new Map<string, Array<{ path: string; content: string }>>();
-  if (gone.length) for (const path of input.walked().filter(path => isMarkdownFilePath(path) && !owned.has(path))) {
+  if (gone.length) for (const path of input.walked().filter(path => isMarkdownFilePath(path) && selected(path) && !owned.has(path))) {
     if (classifyClassicFile(pageRoot, path, gitContextRoot)) continue;
     // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- path comes from the source's own walk and was just checked to be a regular file inside it
     const content = readFileSync(join(pageRoot, path), 'utf-8').replace(/^\uFEFF/, '');
@@ -99,7 +99,8 @@ async function followUnchangedText(engine: BrainEngine, sourceId: string, input:
     const page = await engine.getPage(row.slug, { sourceId });
     if (!page?.compiled_truth?.trim()) continue;
     // Read as if it were still at the page's old path, the file gives the page's title too.
-    const files = (newFiles.get(textKey(page)) ?? []).filter(({ content }) => parseMarkdown(applyInference(row.source_path, content).content, row.source_path).title === page.title);
+    const pageId = typeof page.frontmatter?.id === 'string' ? page.frontmatter.id : null;
+    const files = (newFiles.get(textKey(page)) ?? []).filter(({ content }) => !explicitIdVeto(frontmatterIdentity(content).id, pageId) && parseMarkdown(applyInference(row.source_path, content).content, row.source_path).title === page.title);
     if (files.length) matches.push({ slug: row.slug, path: row.source_path, files: files.map(file => file.path) });
   }
   const claims = new Map<string, number>();

@@ -21,7 +21,7 @@ import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const LONG = Array.from({ length: 40 }, (_, i) => `Line ${i} of a long synthetic observation.`).join('\n');
-const person = (title: string, body = LONG) => `---\ntype: person\ntitle: ${title}\n---\n\n${body}\n`;
+const person = (title: string, body = LONG, id?: string) => `---\ntype: person\ntitle: ${title}\n${id ? `id: ${id}\n` : ''}---\n\n${body}\n`;
 const ROWS = { raw: 1, identity: 1, grades: 1, tags: 1 };
 
 for (const kind of testBackends()) describe(`full sync follows renames (${kind})`, () => {
@@ -41,10 +41,10 @@ for (const kind of testBackends()) describe(`full sync follows renames (${kind})
       (SELECT count(*)::int FROM facts f WHERE f.source_id=p.source_id AND f.entity_slug=p.slug) AS facts FROM pages p WHERE id=$1`, [id]))[0];
   const live = async () => (await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL ORDER BY slug', [source])).map(row => row.slug);
   /** people/old, synced, with a graded take, raw data, a tag, an identity record and a fact. */
-  const arrange = async (subdir = '') => {
+  const arrange = async (subdir = '', noteId?: string) => {
     base = subdir;
     mkdirSync(file('people'), { recursive: true });
-    writeFileSync(file('people/old.md'), person('Alice Example'));
+    writeFileSync(file('people/old.md'), person('Alice Example', LONG, noteId));
     writeFileSync(file('people/peer.md'), person('Peer Example', 'Peer is someone else.'));
     commit();
     await engine.executeRaw("INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,'{}')", [source, join(root, base)]);
@@ -152,6 +152,22 @@ for (const kind of testBackends()) describe(`full sync follows renames (${kind})
     expect(await sync()).toMatchObject({ status: 'first_sync' });
     expect(await live()).toEqual(['people/new', 'people/old', 'people/peer']);
     await moved(id, 'people/old');
+  }, 180_000);
+
+  test('a rewritten history with a copy in an excluded folder: the page moves to the file sync reads', async () => {
+    const id = await arrange();
+    rewriteHistory(); mkdirSync(file('drafts')); copyFileSync(file('people/old.md'), file('drafts/copy.md')); mv('people/old.md', 'people/new.md'); commit();
+    await sync({ exclude: ['drafts/**'] });
+    expect(await page(id)).toMatchObject({ slug: 'people/new', live: true, ...ROWS, facts: 1 });
+    expect(await live()).toEqual(['people/new', 'people/peer']);
+  }, 180_000);
+
+  test('a rewritten history with a new file that has the text and another id: the page does not go to that file', async () => {
+    const id = await arrange('', 'alice-example');
+    rewriteHistory(); git('rm', '-q', 'people/old.md'); writeFileSync(file('people/other.md'), person('Alice Example', LONG, 'another-example')); commit();
+    await sync();
+    expect(await page(id)).toMatchObject({ slug: 'people/old', live: false });
+    expect(await live()).toEqual(['people/other', 'people/peer']);
   }, 180_000);
 
   test('a deleted file still deletes its page: --full, and after a history rewrite', async () => {
