@@ -47,6 +47,7 @@ import type { BrainEngine } from '../../engine.ts';
 import { withRequestSignal } from '../../request-signal.ts';
 import { markOwnerIpcSignal } from '../store-members/private-provenance.ts';
 import { withReadDeadline } from '../../read-deadline.ts';
+import { withReservedConfigWrite } from '../../config-snapshot.ts';
 import { withCallerAccess, withoutCallerAccess, type CallerAccess } from '../../search/private-visibility.ts';
 import { claimLocalIpcBinding, isWindowsIpcPipe } from '../../context/ipc-path.ts';
 import { peerCredSupport, peerUid, type PeerCredSupport } from '../../cli-socket/peer-cred.ts';
@@ -488,7 +489,9 @@ export async function serveOwnerEngine(
     const readDeadlineAt = typeof frame.read_deadline_at === 'number' ? frame.read_deadline_at : undefined;
     let access: CallerAccess | null;
     try { access = frame.access === undefined ? null : callerAccessOf(member, decodeValue(frame.access as Wire)); } catch (error) { refuse(error); return; }
-    const invoke = () => readDeadlineAt === undefined ? target(...args) : withReadDeadline(readDeadlineAt, () => target(...args));
+    const confirmed = frame.reserved === true && (member === 'setConfig' || member === 'unsetConfig') && typeof args[0] === 'string' ? args[0] : null;
+    const write = () => confirmed === null ? target(...args) : withReservedConfigWrite(() => target(...args), [confirmed]);
+    const invoke = () => readDeadlineAt === undefined ? write() : withReadDeadline(readDeadlineAt, write);
     // The call runs under the caller's access record, re-checked by withCallerAccess, or under none when it had none.
     // The dispatch's signal is marked owner-IPC: the seeded-copy gate treats any read under it as unstamped, so
     // a socket client never inherits the shadow child's comparison stamp.

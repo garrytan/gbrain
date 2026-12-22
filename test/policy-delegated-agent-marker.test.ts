@@ -19,7 +19,7 @@ import { acquireLock, releaseLock } from '../src/core/pglite-lock.ts';
 import { maybeDelegateLocalOperation } from '../src/core/persistence/local-client.ts';
 import { startPersistenceIpcServer, persistenceSocketPathForConfig, type PersistenceIpcRequest } from '../src/core/persistence/ipc.ts';
 import { ownerWriteAgentMarker } from '../src/core/interaction.ts';
-import { writeServedSnapshot } from '../src/core/policy/served.ts';
+import { SERVED_STALE_MS, servedPath, writeServedSnapshot } from '../src/core/policy/served.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const BRAIN = '10000000-0000-4000-8000-000000004183';
@@ -116,15 +116,18 @@ describe('an agent call delegated to a resident serve carries its agent marker (
   }, 60_000);
 
   test('forget and purge_fact need a serve with the saved_rules capability while enforcement is on', async () => {
-    for (const [olderServe, mode, runs] of [[true, 'enforced', false], [true, null, false], [true, 'advisory', true], [false, 'enforced', true], [false, null, true]] as const) {
+    for (const [olderServe, mode, runs, published] of [[true, 'enforced', false], [true, null, false], [true, 'advisory', true], [false, 'enforced', true], [false, null, true],
+      [true, 'advisory', false, 'old'], [true, 'advisory', false, 'unverified'], [true, 'advisory', false, 'unreadable'], [true, 'advisory', false, 'another brain']] as ReadonlyArray<[boolean, 'enforced' | 'advisory' | null, boolean, string?]>) {
       const fx = await servePolicyFixture(olderServe);
       try {
         await withEnv({ ...fx.base, CLAUDECODE: '1' }, async () => {
-          if (mode) writeServedSnapshot({ schema_version: 1, brain: null, generation: 'test', written_at: new Date().toISOString(), stale_after_ms: 3_600_000,
-            enforcement: { mode, unverified: false }, scopes: [], tool_map: [], tool_map_unverified: false });
+          if (mode) writeServedSnapshot({ schema_version: 1, brain: null, generation: 'test', written_at: new Date(Date.now() - (published === 'old' ? 2 * SERVED_STALE_MS : 0)).toISOString(), stale_after_ms: SERVED_STALE_MS,
+            enforcement: { mode, unverified: published === 'unverified' }, scopes: [], tool_map: [], tool_map_unverified: false });
+          if (published === 'unreadable') writeFileSync(servedPath(), '{');
+          if (published === 'another brain') writeFileSync(join(fx.dir, '.gbrain', 'mounts.json'), JSON.stringify({ version: 1, mounts: [{ id: 'work', path: fx.dir, engine: 'pglite', database_path: fx.config.database_path, enabled: true }] }));
           for (const [operation, params] of [['forget', { id: '7' }], ['purge_fact', { id: '7', confirm: 'abcdef12' }]] as const) {
             const before = fx.calls.length;
-            const call = maybeDelegateLocalOperation(operation, params, fx.config, { brain: 'host', cwd: fx.dir });
+            const call = maybeDelegateLocalOperation(operation, params, fx.config, { brain: published === 'another brain' ? 'work' : 'host', cwd: fx.dir });
             if (runs) expect((await call).handled).toBe(true);
             else await expect(call).rejects.toMatchObject({ code: 'owner_unavailable' });
             expect(fx.calls.length).toBe(runs ? before + 1 : before);

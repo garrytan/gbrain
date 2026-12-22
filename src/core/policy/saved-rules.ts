@@ -149,7 +149,7 @@ async function rulesReachedBy(engine: BrainEngine, factId: number): Promise<Save
     const copy = records.find(r => r.source_id === row.source_id && r.item.fact_id === Number(row.id));
     if (copy && !copy.unreadable) return copy.released ? [] : [copy];
     const rule = parseRuleContext(row.context);
-    return rule ? [{ source_id: row.source_id, valid_until: null, held_at: new Date().toISOString(), item: { fact_id: Number(row.id), claim: sanitizeRuleText(row.fact), disposition: rule.disposition } as ActiveScopedRuleItem }] : [];
+    return rule && HELD_DISPOSITIONS.has(rule.disposition) ? [{ source_id: row.source_id, valid_until: null, held_at: new Date().toISOString(), item: { fact_id: Number(row.id), claim: sanitizeRuleText(row.fact), disposition: rule.disposition } as ActiveScopedRuleItem }] : [];
   });
 }
 

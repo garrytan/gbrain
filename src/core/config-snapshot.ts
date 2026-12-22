@@ -296,8 +296,12 @@ export function withReservedConfigWrite<T>(fn: () => Promise<T>, only?: readonly
   return reservedWriteScope.run(only ?? true, fn);
 }
 
+export function isReservedConfigKey(key: string): boolean {
+  return RESERVED_CONFIG_PREFIXES.some(prefix => key.startsWith(prefix));
+}
+
 export function reservedConfigWriteRefused(key: string): boolean {
-  if (!RESERVED_CONFIG_PREFIXES.some(prefix => key.startsWith(prefix))) return false;
+  if (!isReservedConfigKey(key)) return false;
   const scope = reservedWriteScope.getStore();
   return scope !== true && !(Array.isArray(scope) && scope.some(prefix => key.startsWith(prefix)));
 }
