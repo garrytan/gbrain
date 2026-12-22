@@ -126,6 +126,19 @@ for (const backend of testBackends()) describe(`rules approve run again after a 
     expect(await live('Alice Example plays the cello.')).toEqual([otherId]);
   }), 60_000);
 
+  test('a proposal that gained a fact change after the first run has that change made, not skipped', () => inHome(async () => {
+    const p = await runCorrect(agent() as never, { rule: 'Rule: ask Alice Example about her season', provenance: 'correction' }) as { receipt_id: string; rule_id: string; revision: string };
+    const ref = `${p.rule_id}@${p.revision}`;
+    await stopped(ref, beforeActivation);
+    const wrongId = await remember('Alice Example likes winter.');
+    const key = `correct.receipt.${p.receipt_id}`;
+    const stored = JSON.parse((await engine.getConfig(key))!);
+    stored.fact = { action: 'replace', id: wrongId, text: 'Alice Example likes summer.', entity: 'people/alice-example', provenance: 'correction' };
+    await engine.setConfig(key, JSON.stringify(stored));
+    await finished({ ruleId: p.rule_id, receiptId: p.receipt_id, wrongId }, 'Alice Example likes summer.', await approve(ref));
+    expect(await live('Alice Example likes winter.')).toEqual([]);
+  }), 60_000);
+
   test('the replacement was itself replaced or withdrawn between the two runs: the rule is not made active', () => inHome(async () => {
     const replaced = await propose('Alice Example lives in Rome.', 'Alice Example lives in Milan.');
     const mine = (await stopped(replaced.ref, beforeActivation)).receipt!.effect!.new_fact_id!;

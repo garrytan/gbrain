@@ -182,6 +182,15 @@ for (const backend of testBackends()) describe(`an entity named by a markdown fi
     expect(await resolveEntitySlug(engine, sourceId, 'Dana Example, MD')).toBe('people/dana-example-md');
   });
 
+  test('a one-word file name is not the person whose page key is that word and md', async () => {
+    await page('people/nadia-md', 'Nadia MD', 'person');
+    await savedFact('Nadia MD opens at nine', 'people/nadia-md');
+    for (const remote of [false, true]) expect(await recall('NADIA.md', remote)).toEqual([]);
+    expect(await remember('NADIA.md is short', 'NADIA.md')).toEqual({ refused: 'entity_no_page' });
+    expect(await keysOf('NADIA.md is short')).toEqual([]);
+    expect(await recall('Nadia MD')).toEqual(['Nadia MD opens at nine']);
+  });
+
   test('a page about the file, titled with its name, is still found by the file name', async () => {
     await page('projects/style-md', 'STYLE.md', 'project');
     await page('concepts/field-notes-md', 'field-notes.md', 'concept');
