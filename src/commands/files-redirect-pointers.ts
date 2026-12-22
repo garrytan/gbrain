@@ -1,15 +1,11 @@
 /**
- * The pointers `gbrain files redirect` leaves behind, and `gbrain files clean`, which removes them.
- *
- * Both commands delete files for good. `redirect` removes a file only when storage holds a second copy, not that same
- * file under another name. `clean` removes a file only when it is a pointer gbrain wrote and its stored file can be read.
+ * What `gbrain files redirect` and `gbrain files clean` check before they delete a file for good: `redirect` that storage
+ * holds a second copy, not that same file under another name, and `clean` that the file is a pointer gbrain wrote and
+ * that its stored file can be read.
  */
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync, unlinkSync } from 'fs';
-import { join, relative } from 'path';
-import { assertManagedFilesystemWrite } from '../core/persistence/filesystem-guard.ts';
+import { readFileSync, realpathSync, statSync } from 'fs';
 import { hashStoredObject, type StorageBackend } from '../core/storage.ts';
 import { parse as parseYaml } from '../core/yaml-lite.ts';
-import { firstPositionalArg, hasExplicitDryRunOrPreviewFlag } from './dry-run-args.ts';
 
 const SHA256_HEX_RE = /^(?:sha256:)?([0-9a-f]{64})$/i;
 const POINTER_MAX_BYTES = 64 * 1024;
@@ -72,8 +68,8 @@ export async function isTheStoredFile(storage: StorageBackend, backend: string, 
 }
 
 /** Why a pointer has to stay, or null when its stored file is there and readable. */
-async function whyPointerStays(
-  open: { storage: StorageBackend; backend: string } | null, filePath: string, fields: Record<string, string>,
+export async function whyPointerStays(
+  open: { storage: StorageBackend; storageConfig: { backend: string } } | null, filePath: string, fields: Record<string, string>,
 ): Promise<string | null> {
   if (!open) return 'no storage is configured, so the stored file cannot be checked';
   try {
@@ -81,82 +77,11 @@ async function whyPointerStays(
     const recorded = parseRecordedSha256(fields.hash || fields.original_hash);
     if (recorded.state === 'invalid') return `its recorded hash "${recorded.raw}" is invalid`;
     if (!(await open.storage.exists(storagePath))) return `${storagePath} is not in storage`;
-    if (await isTheStoredFile(open.storage, open.backend, storagePath, filePath)) return 'storage holds this same file';
+    if (await isTheStoredFile(open.storage, open.storageConfig.backend, storagePath, filePath)) return 'storage holds this same file';
     const stored = await hashStoredObject(open.storage, storagePath);
     if (recorded.state === 'valid' && stored.sha256 !== recorded.hex) return `${storagePath} in storage is not the file it points to`;
     return null;
   } catch (error) {
     return `its stored file could not be read: ${error instanceof Error ? error.message : String(error)}`;
   }
-}
-
-export async function cleanFiles(
-  args: string[],
-  openStorage: () => Promise<{ storage: StorageBackend; backend: string } | null>,
-) {
-  const dryRun = hasExplicitDryRunOrPreviewFlag(args, '--dry-run');
-  const dir = firstPositionalArg(args, new Set(['--source']));
-  const confirmed = args.includes('--yes');
-  if (!dir || !existsSync(dir)) { console.error('Usage: gbrain files clean <dir> [--yes]'); process.exit(1); }
-
-  if (!dryRun && !confirmed) {
-    console.error('WARNING: This permanently removes redirect pointers.');
-    console.error('After this, files are only accessible from cloud storage.');
-    console.error('Git history still has the originals if you need them.');
-    console.error('Run with --yes to confirm.');
-    process.exit(1);
-  }
-
-  const candidates: string[] = [];
-  function findCandidates(d: string) {
-    for (const entry of readdirSync(d)) {
-      if (entry.startsWith('.')) continue;
-      const full = join(d, entry);
-      let stat;
-      try {
-        stat = lstatSync(full);
-      } catch {
-        continue; // Broken symlink or permission error
-      }
-      if (stat.isSymbolicLink()) continue;
-      if (stat.isDirectory()) findCandidates(full);
-      else if (stat.isFile() && isRedirectBreadcrumb(entry)) candidates.push(full);
-    }
-  }
-  findCandidates(dir);
-
-  let cleaned = 0;
-  let ordinary = 0;
-  let unchecked = 0;
-  let open: { storage: StorageBackend; backend: string } | null | undefined;
-  for (const filePath of candidates.sort()) {
-    const name = relative(dir, filePath);
-    const pointer = readRedirectPointer(filePath);
-    if (!pointer) {
-      console.error(`  Keeping ${name}: not a gbrain pointer`);
-      ordinary++;
-      continue;
-    }
-    if (open === undefined) open = await openStorage();
-    const reason = await whyPointerStays(open, filePath, pointer.fields)
-      ?? (readFileSync(filePath, 'utf-8') === pointer.content ? null : 'it changed while its stored file was checked');
-    if (reason) {
-      console.error(`  Keeping ${name}: ${reason}`);
-      unchecked++;
-      continue;
-    }
-    if (!dryRun) {
-      assertManagedFilesystemWrite(filePath);
-      unlinkSync(filePath);
-    }
-    cleaned++;
-  }
-
-  const kept = ordinary + unchecked > 0 ? ` ${ordinary + unchecked} other file(s) kept.` : '';
-  if (dryRun) {
-    console.log(`Dry run: ${cleaned} redirect breadcrumb(s) would be cleaned in ${dir}.${kept} (no side effects)`);
-    return;
-  }
-  console.log(`Cleaned ${cleaned} redirect breadcrumbs.${cleaned > 0 ? ' Cloud storage is now their only source.' : ''}${kept}`);
-  if (unchecked > 0) process.exit(1);
 }

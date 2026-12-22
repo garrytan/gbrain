@@ -25,7 +25,7 @@ import { humanSize } from '../core/file-resolver.ts';
 import { createProgress } from '../core/progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../core/cli-options.ts';
 import { firstPositionalArg, hasExplicitDryRunOrPreviewFlag } from './dry-run-args.ts';
-import { cleanFiles, isRedirectBreadcrumb, isTheStoredFile, parseRecordedSha256, readRedirectPointer, validateRestoreStoragePath } from './files-redirect-pointers.ts';
+import { isRedirectBreadcrumb, isTheStoredFile, parseRecordedSha256, readRedirectPointer, validateRestoreStoragePath, whyPointerStays } from './files-redirect-pointers.ts';
 
 /** Size threshold: files >= 100 MB use TUS resumable upload */
 const SIZE_THRESHOLD = 100 * 1024 * 1024;
@@ -138,12 +138,7 @@ export async function runFiles(engine: BrainEngine, args: string[]) {
       await restoreFiles(args.slice(1));
       break;
     case 'clean':
-      await cleanFiles(args.slice(1), async () => {
-        const { loadConfig } = await import('../core/config.ts');
-        if (!loadConfig()?.storage) return null;
-        const { storage, storageConfig } = await requireStorageBackend('clean');
-        return { storage, backend: storageConfig.backend };
-      });
+      await cleanFiles(args.slice(1));
       break;
     case 'upload-raw':
       await uploadRaw(engine, args.slice(1));
@@ -1337,6 +1332,74 @@ async function restoreFiles(args: string[]) {
   if (failed > 0) {
     process.exit(1);
   }
+}
+
+async function cleanFiles(args: string[]) {
+  const dryRun = hasExplicitDryRunOrPreviewFlag(args, '--dry-run');
+  const dir = firstPositionalArg(args, new Set(['--source']));
+  const confirmed = args.includes('--yes');
+  if (!dir || !existsSync(dir)) { console.error('Usage: gbrain files clean <dir> [--yes]'); process.exit(1); }
+
+  if (!dryRun && !confirmed) {
+    console.error('WARNING: This permanently removes redirect pointers.');
+    console.error('After this, files are only accessible from cloud storage.');
+    console.error('Git history still has the originals if you need them.');
+    console.error('Run with --yes to confirm.');
+    process.exit(1);
+  }
+
+  const candidates: string[] = [];
+  function findCandidates(d: string) {
+    for (const entry of readdirSync(d)) {
+      if (entry.startsWith('.')) continue;
+      const full = join(d, entry);
+      let stat;
+      try {
+        stat = lstatSync(full);
+      } catch {
+        continue; // Broken symlink or permission error
+      }
+      if (stat.isSymbolicLink()) continue;
+      if (stat.isDirectory()) findCandidates(full);
+      else if (stat.isFile() && isRedirectBreadcrumb(entry)) candidates.push(full);
+    }
+  }
+  findCandidates(dir);
+
+  let cleaned = 0;
+  let ordinary = 0;
+  let unchecked = 0;
+  let open: Awaited<ReturnType<typeof requireStorageBackend>> | null | undefined;
+  for (const filePath of candidates.sort()) {
+    const name = relative(dir, filePath);
+    const pointer = readRedirectPointer(filePath);
+    if (!pointer) {
+      console.error(`  Keeping ${name}: not a gbrain pointer`);
+      ordinary++;
+      continue;
+    }
+    if (open === undefined) open = (await import('../core/config.ts')).loadConfig()?.storage ? await requireStorageBackend('clean') : null;
+    const reason = await whyPointerStays(open, filePath, pointer.fields)
+      ?? (readFileSync(filePath, 'utf-8') === pointer.content ? null : 'it changed while its stored file was checked');
+    if (reason) {
+      console.error(`  Keeping ${name}: ${reason}`);
+      unchecked++;
+      continue;
+    }
+    if (!dryRun) {
+      assertManagedFilesystemWrite(filePath);
+      unlinkSync(filePath);
+    }
+    cleaned++;
+  }
+
+  const kept = ordinary + unchecked > 0 ? ` ${ordinary + unchecked} other file(s) kept.` : '';
+  if (dryRun) {
+    console.log(`Dry run: ${cleaned} redirect breadcrumb(s) would be cleaned in ${dir}.${kept} (no side effects)`);
+    return;
+  }
+  console.log(`Cleaned ${cleaned} redirect breadcrumbs.${cleaned > 0 ? ' Cloud storage is now their only source.' : ''}${kept}`);
+  if (unchecked > 0) process.exit(1);
 }
 
 async function filesStatus(args: string[]) {

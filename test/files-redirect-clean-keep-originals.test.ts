@@ -186,8 +186,14 @@ test('the installed command keeps both files on a real brain', () => {
   put(join(store, 'plan.txt'), PLAN);
   put(join(store, '.supabase'), 'prefix: .\nbucket: b\n');
   const note = put(join(root, 'notes', 'ideas.redirect'), 'ordinary text\n');
+  for (const [args, expected] of [
+    [['redirect', store], 'Dry run: 0 files would be redirected.'], [['clean', dirname(note), '--yes'], 'Dry run: 0 redirect breadcrumb(s)'],
+    [['mirror', dirname(note)], 'Dry run'], [['restore', dirname(note)], 'Dry run'], [['sync', dirname(note)], 'Dry run'],
+  ] as const) {
+    expect(cli('files', ...args, '--dry-run').stdout).toContain(expected);
+  }
   const redirect = cli('files', 'redirect', store);
   expect({ status: redirect.status, plan: existsSync(join(store, 'plan.txt')) }).toEqual({ status: 1, plan: true });
   const clean = cli('files', 'clean', dirname(note), '--yes');
   expect({ status: clean.status, note: existsSync(note) }).toEqual({ status: 0, note: true });
-}, 180_000);
+}, 300_000);
