@@ -40,10 +40,14 @@ export interface WriteAuthority {
   heldFor?: string;
   /**
    * GST-2091: the brain owner (`member:<id>`) whose own credential, with write scope and speaking for itself, made this
-   * page write (put_page, edit_page or append_page; put_pages and page uploads store those). Preparation and publication
+   * page write (put_page, capture, edit_page or append_page; put_pages and page uploads store those). Preparation and publication
    * lift the privacy part of the writer's read policy only while storedOwnerWrite still holds; member access always applies.
    */
   ownerWrite?: string;
+  /** GST-3058: true when the brain owner's direct non-stdio remote read widening (ownerWidened) was active at admission. */
+  ownerWidened?: boolean;
+  /** GST-3058: true when ownerWidened held and the caller had no takesHoldersAllowList restriction at admission. */
+  ownerTakesKept?: boolean;
   databaseOnlyReason?: 'subagent_sandbox' | 'disabled_by_config' | 'no_repo_configured' | 'relative_root' | 'connector_database' | 'unbound_source' | 'overwrite_restore' | 'detached' | 'private_derived' | 'entity_page_missing' | 'foreign_checkout';
   autoLinkTrusted?: boolean;
   restrictedNamespace?: boolean;
