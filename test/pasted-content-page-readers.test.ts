@@ -21,6 +21,7 @@ import { __testing as synthesizeTesting } from '../src/core/cycle/synthesize.ts'
 import { groundSource, verifyBody } from '../src/core/cycle/synthesize-verify.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { isSegmentedPage } from '../src/core/page-body/page-shape.ts';
+import { truthLead } from '../src/core/page-body/segment-blocks.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { pasteCarriedInto, readTypedPage, pastedSpans, pastedTextRule, typedLead, typedPageText } from '../src/core/transcripts/pasted-turns.ts';
 import { parseConversation } from '../src/core/conversation-parser/parse.ts';
@@ -203,6 +204,27 @@ for (const backend of testBackends()) describe(`[${backend}] a paste in a saved 
         for (const slug of page.slugs) await runExtractConversationFactsCore(engine, { sourceId: page.sourceId, slug, noEmbed: true, sleepMs: 0, extractor: async input => { given.push(input.turnText); return []; } });
         expect(given.filter(text => text.includes(OWN))).toHaveLength(2);
         expect(given.join('\n')).not.toContain('Harbor Street');
+      }
+    } finally {
+      await engine.setConfig('pages.segmented_storage', 'off');
+    }
+  }, 120_000);
+
+  test('a long message repeated at the top of a part stored in segments does not hide the paste that part goes on with', async () => {
+    await engine.setConfig('chronicle.activated_at', new Date().toISOString());
+    await engine.setConfig('pages.segmented_storage', 'on');
+    try {
+      for (const chars of [16_000, 150_000]) {
+        const page = await saved([{ role: 'user', text: `My short note. ${paste('x '.repeat(chars / 2))}`, sameMinute: true },
+          { role: 'user', text: `Mine. <pasted_content id="7">\n${`${PASTED}\n`.repeat(9_000)}${'L'.repeat(1_150_000 - chars)}\n${`${PASTED}\n`.repeat(20)}</pasted_content id="7">\n${OWN}` }, reply], { partBytes: 1_200_000 });
+        const last = (await engine.getPage(page.slugs.at(-1)!, { sourceId: page.sourceId }))!;
+        expect(isSegmentedPage(last)).toBe(true);
+        expect(await truthLead(engine, Number(last.id), 2_000)).toContain('My short note.');
+        const given: string[] = [];
+        await runPhaseChronicle(engine, { judge: async input => { if (page.slugs.includes(input.slug)) given.push(input.body); return { events: [] }; } });
+        for (const slug of page.slugs) await runExtractConversationFactsCore(engine, { sourceId: page.sourceId, slug, noEmbed: true, sleepMs: 0, extractor: async input => { given.push(input.turnText); return []; } });
+        expect(given.join('\n')).not.toContain('Harbor Street');
+        expect(given.filter(text => text.includes(OWN)).length).toBeGreaterThanOrEqual(2);
       }
     } finally {
       await engine.setConfig('pages.segmented_storage', 'off');

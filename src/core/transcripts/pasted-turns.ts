@@ -11,6 +11,7 @@
  * Dream synthesis keeps the paste as a source of ideas (#5812) and only needs to know where it is: `pastedSpans`.
  */
 import type { BrainEngine } from '../engine.ts';
+import type { Page } from '../types.ts';
 import { readSummaryBody } from '../conversation-parser/body.ts';
 import { MESSAGE_ANCHOR_RE } from '../outside-content.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
@@ -97,33 +98,41 @@ export function typedPageText(body: string, carry: PasteCarry | null = null): st
   return carry === null && !body.includes(OPEN) ? body : typedBlocks(body, typedTurnReader(carry));
 }
 
-interface Turn { key: string; text: string }
-interface LastTurn extends Turn { at: number; previous: Turn | null }
+type Turn = Pick<TurnBlock, 'key' | 'speaker' | 'text'>;
 
-/** A page's last message, how many messages come before it, and the one right before it; null for a missing page or one without messages. */
-async function lastTurn(engine: BrainEngine, slug: string, sourceId: string): Promise<LastTurn | null> {
-  const page = await engine.getPage(slug, { sourceId });
-  if (!page) return null;
-  if (!isSegmentedPage(page)) {
-    const { blocks } = turnBlocks(readSummaryBody(page));
-    const last = blocks.at(-1);
-    return last ? { key: last.key, text: last.text, at: blocks.length - 1, previous: blocks.at(-2) ?? null } : null;
-  }
-  let at = -1;
-  let previous: Turn | null = null;
-  let key = '';
-  let text: string[] = [];
+/** A stored page's messages, each complete: in segments, one message can run over many blocks. */
+async function* pageTurns(engine: BrainEngine, page: Page): AsyncGenerator<Turn> {
+  if (!isSegmentedPage(page)) return yield* turnBlocks(readSummaryBody(page)).blocks;
+  let open: { key: string; speaker: string; text: string[] } | null = null;
+  const closed = () => ({ key: open!.key, speaker: open!.speaker, text: open!.text.join('').trimEnd() });
   for await (const block of bodyBlocks(engine, page, { regions: ['truth'] })) {
     const { lead, blocks } = turnBlocks(block.text);
-    text.push(blocks.length ? lead : block.text);
+    open?.text.push(lead);
     for (const next of blocks) {
-      if (at >= 0) previous = { key, text: text.join('').trimEnd() };
-      at++;
-      key = next.key;
-      text = [next.text + next.trailing];
+      if (open) yield closed();
+      open = { key: next.key, speaker: next.speaker, text: [next.text + next.trailing] };
     }
   }
-  return at < 0 ? null : { key, text: text.join('').trimEnd(), at, previous };
+  if (open) yield closed();
+}
+
+/** A page's last message, how many messages come before it, and the one right before it; null for a missing page or one without messages. */
+async function lastTurn(engine: BrainEngine, slug: string, sourceId: string): Promise<Turn & { at: number; previous: Turn | null } | null> {
+  const page = await engine.getPage(slug, { sourceId });
+  if (!page) return null;
+  let at = -1;
+  let last: Turn | null = null;
+  let previous: Turn | null = null;
+  for await (const turn of pageTurns(engine, page)) { previous = last; last = turn; at++; }
+  return last && { key: last.key, speaker: last.speaker, text: last.text, at, previous };
+}
+
+/** A page's first messages. `body` may be only the start of a page in segments, so those are read from the page itself. */
+async function firstTurns(engine: BrainEngine, page: { slug: string } | Page, body: string): Promise<Turn[]> {
+  if (!('body_storage' in page) || !isSegmentedPage(page)) return turnBlocks(body).blocks.slice(0, CARRY_POSITIONS);
+  const turns: Turn[] = [];
+  for await (const turn of pageTurns(engine, page)) if (turns.push(turn) === CARRY_POSITIONS) break;
+  return turns;
 }
 
 /**
@@ -138,8 +147,8 @@ async function lastTurn(engine: BrainEngine, slug: string, sourceId: string): Pr
 export async function pasteCarriedInto(engine: BrainEngine, page: { slug: string; source_id?: string }, body: string): Promise<PasteCarry | null> {
   const slug = PART_SLUG_RE.exec(page.slug);
   if (!slug) return null;
-  const { blocks } = turnBlocks(body);
-  const pieces = blocks.slice(0, CARRY_POSITIONS).map((block, at) => ({ ...block, at })).filter(block => !isAssistant(block.speaker));
+  const blocks = await firstTurns(engine, page, body);
+  const pieces = blocks.map((block, at) => ({ ...block, at })).filter(block => !isAssistant(block.speaker));
   if (!pieces.length) return null;
   let piece: typeof pieces[number] | undefined;
   let before = '';
