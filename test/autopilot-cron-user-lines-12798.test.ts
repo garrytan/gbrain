@@ -37,6 +37,9 @@ const USER_LINES = [
   "0 7 * * * bash -n '/home/alice-example/.gbrain/autopilot-run.sh' || logger 'syntax error'",
   '0 7 * * * gbrain autopilot --repo --status',
   '0 7 * * * gbrain autopilot retry-global',
+  '*/10 * * * * gbrain autopilot --repo $(pwd) --status --json',
+  '*/10 * * * * gbrain autopilot --repo $(dirname $(pwd)) pause',
+  '*/10 * * * * gbrain autopilot --repo `pwd` pause',
 ];
 
 const DAEMON_LINES = [
@@ -57,6 +60,17 @@ const DAEMON_LINES = [
   "*/5 * * * * flock -n /tmp/ap.lock -c 'gbrain autopilot --repo /data/brain'",
   "*/5 * * * * flock -n /tmp/ap.lock --command 'gbrain autopilot --repo /data/brain'",
   '*/5 * * * * [ -x "$HOME/.gbrain/autopilot-run.sh" ] && "$HOME/.gbrain/autopilot-run.sh"',
+  '*/5 * * * * gbrain autopilot --repo $(cat /etc/brain-path) --quiet',
+  '*/5 * * * * /usr/local/bin/bun /opt/bin/gbrain autopilot --repo /data/brain',
+  '*/5 * * * * bun run /opt/bin/gbrain autopilot --repo /data/brain',
+  '*/5 * * * * sudo -iu alice-example gbrain autopilot --repo /data/brain',
+  '*/5 * * * * sudo -Hu alice-example gbrain autopilot --repo /data/brain',
+  '*/5 * * * * stdbuf -oL gbrain autopilot --repo /data/brain',
+  '*/5 * * * * runuser -u alice-example -- gbrain autopilot --repo /data/brain',
+  "*/5 * * * * runuser -l alice-example -c 'gbrain autopilot --repo /data/brain'",
+  '*/5 * * * * systemd-cat -t brain gbrain autopilot --repo /data/brain',
+  '*/5 * * * * op run -- gbrain autopilot --repo /data/brain',
+  "*/5 * * * * caffeinate -s '/home/alice-example/.gbrain/autopilot-run.sh'",
 ];
 
 describe('which crontab lines run the autopilot daemon', () => {
@@ -86,6 +100,7 @@ test('only a crontab -l that says there is none counts as an empty crontab', () 
     listing(1, 'crontab: no crontab for alice-example: Permission denied'), listing(1, 'no crontab for alice-example', '0 2 * * * backup\n'), listing(1, 'crontab: Permission denied'), listing(1, ''), listing(127, 'libselinux.so.1: No such file or directory'), listing(null, 'ETIMEDOUT')]) {
     expect(failed).toHaveProperty('error');
   }
+  expect(JSON.stringify(listing(1, '', '0 2 * * * TOKEN=example-secret backup\n'))).not.toContain('example-secret');
 });
 
 describe.skipIf(process.platform !== 'linux')('autopilot --install and --uninstall on a user\'s crontab', () => {
@@ -143,7 +158,11 @@ cat "$1" > '${table}'
     expect(failed.stderr).toContain('crontab was left unchanged');
     expect(readFileSync(table, 'utf-8')).toBe(`${BACKUP}\n`);
 
+    const kept = ['autopilot-run.sh', 'autopilot-paused', 'autopilot-disabled'].map(name => join(home, '.gbrain', name));
+    for (const path of kept) writeFileSync(path, '');
     const uninstall = run(['autopilot', '--uninstall'], { CRONTAB_READ_FAILS: '1' });
+    expect(uninstall.status).toBe(1);
+    expect(kept.filter(path => !existsSync(path))).toEqual([]);
     expect(uninstall.stdout).not.toContain('Nothing to uninstall');
     expect(uninstall.stderr).toContain('crontab was left unchanged');
     expect(readFileSync(table, 'utf-8')).toBe(`${BACKUP}\n`);

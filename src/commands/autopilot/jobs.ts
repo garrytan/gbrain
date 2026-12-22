@@ -249,7 +249,11 @@ export function detectInstalledJob(job: AutopilotJob): { installed: InstalledJob
   return { installed: null, foreign };
 }
 
-/** The simple commands of a shell line, as words: quotes and backslashes resolved, redirections and comments dropped. */
+/**
+ * The simple commands of a shell line, as words: quotes and backslashes
+ * resolved, redirections and comments dropped, a command substitution kept as
+ * text in the word it stands in.
+ */
 function shellCommands(text: string): string[][] {
   const commands: string[][] = [[]];
   let word: string | null = null;
@@ -269,6 +273,15 @@ function shellCommands(text: string): string[][] {
       }
     } else if (c === '\\' && i + 1 < text.length) {
       word = (word ?? '') + text[++i];
+    } else if (c === '`' || (c === '$' && text[i + 1] === '(')) {
+      const from = i;
+      let open = c === '`' ? 1 : 0;
+      do {
+        i++;
+        if (c === '`' ? text[i] === '`' : text[i] === ')') open -= 1;
+        else if (c === '$' && text[i] === '(') open += 1;
+      } while (open > 0 && i < text.length);
+      word = (word ?? '') + text.slice(from, i + 1);
     } else if (/\s/.test(c)) {
       endWord();
     } else if (c === '#' && word === null) {
@@ -290,27 +303,37 @@ function shellCommands(text: string): string[][] {
   return commands.filter(command => command.length > 0);
 }
 
-/**
- * Programs and shell words that run the command after their own options.
- * `values` matches the options that take the next word (without their dashes:
- * the flag registry would harvest those as gbrain's own flags), `operands`
- * counts the words before the command, `script` marks a `-c` whose value is
- * shell text, and `lookup` matches the options that only look the command up
- * or check its syntax.
- */
-const COMMAND_LAUNCHERS = new Map<string, { values?: RegExp; operands?: number; script?: boolean; lookup?: RegExp }>([
+interface CommandLauncher {
+  /** The short options, by letter, that take the next word. */
+  short?: string;
+  /** The long ones, without their dashes: the flag registry would harvest those as gbrain's own flags. */
+  long?: string[];
+  /** Words between the options and the command. */
+  operands?: number;
+  /** A `-c` option's value is shell text. */
+  script?: boolean;
+  /** Options that only look the command up or check its syntax. */
+  lookup?: RegExp;
+}
+
+/** Programs and shell words that run the command after their own options. */
+const COMMAND_LAUNCHERS = new Map<string, CommandLauncher>([
+  ...['nohup', 'setsid', 'chronic', 'cronic', 'bun', 'node', 'op', 'run', '.', 'source', '{', '!', 'if', 'then', 'else', 'elif', 'do', 'while', 'until'].map(name => [name, {}] as const),
+  ...['sh', 'bash', 'zsh', 'dash', 'ksh'].map(name => [name, { short: 'o', script: true, lookup: /^-[a-z]*n/ }] as const),
   ['command', { lookup: /^-p?[vV]/ }],
-  ...['nohup', 'setsid', 'chronic', 'cronic', '.', 'source', '{', '!', 'if', 'then', 'else', 'elif', 'do', 'while', 'until'].map(name => [name, {}] as const),
-  ...['sh', 'bash', 'zsh', 'dash', 'ksh'].map(name => [name, { values: /^[a-z]*o$/, script: true, lookup: /^-[a-z]*n/ }] as const),
-  ['env', { values: /^(?:u|unset|C|chdir)$/ }],
-  ['exec', { values: /^(?:a)$/ }],
-  ['nice', { values: /^(?:n|adjustment)$/ }],
-  ['ionice', { values: /^(?:c|class|n|classdata)$/ }],
-  ['time', { values: /^(?:f|format|o|output)$/ }],
-  ['timeout', { values: /^(?:k|kill-after|s|signal)$/, operands: 1 }],
-  ['flock', { values: /^(?:w|timeout|E|conflict-exit-code)$/, operands: 1, script: true }],
-  ['sudo', { values: /^(?:u|user|g|group|D|chdir)$/ }],
-  ['su', { values: /^(?:s|shell|g|group)$/, operands: Infinity, script: true }],
+  ['env', { short: 'uC', long: ['unset', 'chdir'] }],
+  ['exec', { short: 'a' }],
+  ['nice', { short: 'n', long: ['adjustment'] }],
+  ['ionice', { short: 'cn', long: ['class', 'classdata'] }],
+  ['time', { short: 'fo', long: ['format', 'output'] }],
+  ['timeout', { short: 'ks', long: ['kill-after', 'signal'], operands: 1 }],
+  ['flock', { short: 'wE', long: ['timeout', 'conflict-exit-code'], operands: 1, script: true }],
+  ['stdbuf', { short: 'ioe', long: ['input', 'output', 'error'] }],
+  ['systemd-cat', { short: 'tp', long: ['identifier', 'priority'] }],
+  ['caffeinate', { short: 'tw' }],
+  ['sudo', { short: 'ugD', long: ['user', 'group', 'chdir'] }],
+  ['runuser', { short: 'ugl', long: ['user', 'group', 'login'], script: true }],
+  ['su', { short: 'sg', long: ['shell', 'group'], operands: Infinity, script: true }],
 ]);
 
 function commandRunsDaemon(command: string[]): boolean {
@@ -327,8 +350,11 @@ function commandRunsDaemon(command: string[]): boolean {
     const word = words[i]!;
     if (launcher.lookup?.test(word)) return false;
     if (launcher.script && /^-(?:[a-z]*c[a-z]*|-command)$/.test(word)) return runsAutopilotDaemon(words[i + 1] ?? '');
-    if (word.startsWith('-') && launcher.values?.test(word.replace(/^--?/, ''))) i++;
-    else if (!word.startsWith('-') && operands-- <= 0) return commandRunsDaemon(words.slice(i));
+    if (!word.startsWith('-')) {
+      if (operands-- <= 0) return commandRunsDaemon(words.slice(i));
+    } else if (word.startsWith('--') ? launcher.long?.includes(word.slice(2)) : /^-./.test(word) && launcher.short?.includes(word.at(-1)!)) {
+      i++;
+    }
   }
   return false;
 }
@@ -349,6 +375,8 @@ function runsAutopilotDaemon(shellText: string): boolean {
 export function crontabIndicatesAutopilotInstall(crontab: string): boolean {
   return crontab.split('\n').some((line) => {
     if (/^\s*(?:#|\w+\s*=)/.test(line)) return false;
+    // Never claim a line that earlier versions, which matched on this text alone, left to the user.
+    if (!line.includes('autopilot-run.sh') && (!line.includes('gbrain autopilot') || line.includes('--status'))) return false;
     const command = /^\s*(?:@\S+|(?:\S+\s+){4}\S+)\s+(.*)$/.exec(line)?.[1];
     return command !== undefined && runsAutopilotDaemon(command);
   });

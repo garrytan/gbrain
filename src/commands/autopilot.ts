@@ -1412,7 +1412,6 @@ export function uninstallDaemon() {
 
   // Linux crontab (don't gate on platform — the user may have run `--install
   // --target linux-cron` on a different machine that now has the crontab).
-  let crontabUnread = false;
   try {
     const lines = readUserCrontab().split('\n');
     const filtered = lines.filter(l => !cronLineBelongsToBrain(l, job));
@@ -1428,8 +1427,12 @@ export function uninstallDaemon() {
       removed++;
     }
   } catch (e) {
-    crontabUnread = true;
     console.error(`  [warn] ${e instanceof Error ? e.message : e}. If it has a gbrain autopilot line, that line is still there: check with \`crontab -l\`.`);
+    if (removed === 0) {
+      console.error('Nothing was uninstalled. Run `gbrain autopilot --uninstall` again once `crontab -l` works.');
+      setCliExitVerdict(1);
+      return;
+    }
   }
 
   // Wrapper script — shared by all targets
@@ -1440,7 +1443,7 @@ export function uninstallDaemon() {
   }
 
   if (removed === 0) {
-    console.log(crontabUnread ? 'No autopilot install found for this brain outside the crontab, which could not be read.' : 'No autopilot install found for this brain. Nothing to uninstall.');
+    console.log('No autopilot install found for this brain. Nothing to uninstall.');
   }
 
   // A deliberate uninstall ends the disabled/paused story: without this, a

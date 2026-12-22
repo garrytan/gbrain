@@ -18,7 +18,8 @@ const NO_CRONTAB = /^(?:crontab: )?no crontab for [^\s:]+$|^crontab: can't open 
 export function crontabFromListing(r: CommandResult): { table: string } | { error: string } {
   if (r.status === 0) return { table: r.stdout };
   if (r.status === 1 && !r.stdout.trim() && NO_CRONTAB.test(r.stderr.trim())) return { table: '' };
-  return { error: `crontab -l failed (${failure(r)}), so the crontab was left unchanged` };
+  // Never quote stdout: it is the user's crontab, which can hold credentials.
+  return { error: `crontab -l failed (${failure({ ...r, stdout: '' })}), so the crontab was left unchanged` };
 }
 
 function runCrontab(args: string[]): CommandResult & { missing: boolean } {
