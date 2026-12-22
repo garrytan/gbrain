@@ -23,8 +23,6 @@ import { sha256 } from './digest.ts';
 import { faultPoint } from './fault-points.ts';
 import { getWorktreeBinding, managedPersistenceEnabled } from './ownership.ts';
 import { readSyncFile } from './sync-discovery.ts';
-import { probeBytePathGone } from '../sync-byte-paths.ts';
-import { storedBlob } from './pending-import.ts';
 import { readSyncImportProvenance } from './sync-holds.ts';
 import { syncOriginPath } from './sync-origin.ts';
 import type { SyncDeleteCaps, SyncDeleteTrip } from '../sync-reconcile.ts';
@@ -165,19 +163,6 @@ async function ownedRoot(engine: BrainEngine, sourceId: string): Promise<string 
   return binding?.local_path && binding.owner_host_id === hostId && binding.state === 'active' ? join(binding.local_path, binding.relative_path) : null;
 }
 
-/** Whether Git would store the file on disk at the origin as none of `oids`; one Git cannot read counts, an absent one does not. */
-async function diskUnrecorded(root: string | null, slugMode: string | null, sourcePath: string, oids: readonly string[]): Promise<boolean> {
-  const origin = originGitPaths(root, slugMode, sourcePath);
-  if (!origin) return true;
-  for (const gitPath of origin.candidates) {
-    const rel = origin.scope ? gitPath.slice(origin.scope.length + 1) : gitPath;
-    if (probeBytePathGone(root!, Buffer.from(rel)) === 'gone') continue;
-    const oid = await storedBlob(root!, join(root!, rel));
-    if (oid === null || !oids.includes(oid)) return true;
-  }
-  return false;
-}
-
 /**
  * Writes the deletion marker of `page`'s origin inside `tx`, the transaction that deletes the page row (call it before
  * the delete). Writes nothing on an unmanaged brain, for a page without an origin, while another live page records the
@@ -185,7 +170,7 @@ async function diskUnrecorded(root: string | null, slugMode: string | null, sour
  * source (its frozen manifest decides), or when the origin left both `last_commit` and the disk. Returns the marker
  * written, or null.
  */
-export async function writeOriginDeletedMarker(tx: BrainEngine, input: { sourceId: string; page: { id: number; slug: string; source_path?: string | null }; ask?: boolean | 'unrecorded' }):
+export async function writeOriginDeletedMarker(tx: BrainEngine, input: { sourceId: string; page: { id: number; slug: string; source_path?: string | null }; ask?: boolean }):
   Promise<OriginDeletedMarker | null> {
   const { sourceId, page } = input;
   if (!page.source_path) return null;
@@ -204,11 +189,10 @@ export async function writeOriginDeletedMarker(tx: BrainEngine, input: { sourceI
   const slugMode = typeof source.config?.slug_root_mode === 'string' ? source.config.slug_root_mode : null;
   if (!originStillBacked(root, source.last_commit, slugMode, page.source_path)) return null;
   // #13019: with no blob ids every level differs, so sync asks before it imports the file.
-  const record = input.ask === true ? null : await readSyncImportProvenance(tx, sourceId, source.incarnation, page.id);
-  const oids = [...new Set([record?.blob_oid, record?.disk_blob_oid].filter((oid): oid is string => typeof oid === 'string' && oid.length > 0))];
+  const record = input.ask ? null : await readSyncImportProvenance(tx, sourceId, source.incarnation, page.id);
   const marker: OriginDeletedMarker = {
     source_id: sourceId, incarnation: source.incarnation, kind: 'deleted',
-    blob_oids: input.ask === 'unrecorded' && await diskUnrecorded(root, slugMode, page.source_path, oids) ? [] : oids,
+    blob_oids: [...new Set([record?.blob_oid, record?.disk_blob_oid].filter((oid): oid is string => typeof oid === 'string' && oid.length > 0))],
     page_id: page.id, slug: page.slug, at: new Date().toISOString(),
   };
   await tx.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys,updated_at) VALUES($1,$2,jsonb_build_array($3::text::jsonb),now())

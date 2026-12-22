@@ -193,9 +193,9 @@ export interface PreparedPagePurge {
   retention: boolean;
   /** The path the deletion marker is written at; null writes none (GST-2201: the return of the file of a sync-made tombstone imports it). */
   origin?: string | null;
-  /** #13019: no receipt says whether the delete removed the page's file, so the deletion marker makes sync ask before a file at the path is imported.
-   * `unrecorded` (a strict source): it asks only when the file on disk is not the one the import record holds. */
-  askOnReturn?: boolean | 'unrecorded';
+  /** #13019: no receipt says whether the delete removed the page's file, or the source is strict (its sync imports any other bytes over a
+   * deletion), so the deletion marker names no bytes and sync asks before a file at the path is imported. */
+  askOnReturn?: boolean;
   /**
    * The belief streams locked with the page: those of the rows the derivation walk would hide (their `derived.hidden`
    * events append under their keys) and those of the links the delete cascades away (their `link.retracted`).
@@ -516,7 +516,7 @@ export async function sweepPurgedPage(tx: BrainEngine, input: PurgedPageSweep): 
  * for the slug, and its owed-purge record (GST-2766), in the purge's transaction, right after the origin's deletion marker (none
  * when `origin` is null: a purge that keeps its file).
  */
-export async function deletePurgedPage(tx: BrainEngine, input: { sourceId: string; slug: string; pageId: number; claims: readonly string[]; origin: { source_path?: string | null; ask?: boolean | 'unrecorded' } | null; present?: ReadonlySet<string> }):
+export async function deletePurgedPage(tx: BrainEngine, input: { sourceId: string; slug: string; pageId: number; claims: readonly string[]; origin: { source_path?: string | null; ask?: boolean } | null; present?: ReadonlySet<string> }):
   Promise<{ shas: string[]; removed: Record<string, number> }> {
   const { sourceId, slug, pageId } = input;
   const has = (store: SweptStore) => !input.present || input.present.has(store);

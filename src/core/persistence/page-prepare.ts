@@ -855,9 +855,9 @@ async function prepareDeletePageMutation(engine: BrainEngine, row: WriteRequest,
   if (await comesBack(engine)) throw pageRefusal('revision_conflict', 'The file of this sync-deleted page is committed again, so the retention purge left the page and the file alone; the next sync restores the page.', row,
     `Page ${row.slug}'s file is committed in source ${row.source_id}'s checkout.`, pageFix(row.source_id, row.slug));
   const deleted = retentionPurge && !syncMade ? (await (await import('./sync-pass.ts')).readPageDeletes(engine, row.source_id, [{ path: '', slug: row.slug, pageId: Number(snapshot.page.id) }])).get('') : undefined;
-  // A strict source's sync asks only about a marker that names no bytes, so there it asks when no import recorded the ones on disk.
-  const askOnReturn = !retentionPurge || syncMade ? false : await sourceCanonicalGit(engine, row.source_id) ? 'unrecorded' as const
-    : deleted?.written !== 'true' && !(deleted?.written === 'false' && deleted.skipped !== null && deleted.skipped !== 'db_only');
+  // A strict source's sync imports bytes its marker does not name, and no reading here says which ones a restore will commit, so there it always asks.
+  const askOnReturn = retentionPurge && !syncMade && (await sourceCanonicalGit(engine, row.source_id)
+    || (deleted?.written !== 'true' && !(deleted?.written === 'false' && deleted.skipped !== null && deleted.skipped !== 'db_only')));
   // #6511: the purge's journal sweep runs here, under the preparation budget, never inside the 5 s publication transaction.
   const preparedPurge: PreparedPagePurge | null = purge ? { ...await preparePagePurge(engine, row, snapshot, clock), origin: shared || syncMade ? null : origin, ...(askOnReturn ? { askOnReturn } : {}) } : null;
   // #6948: a page merged into its duplicate holds that page's body, so an owner purge would tombstone the survivor's content.

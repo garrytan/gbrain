@@ -98,16 +98,6 @@ async function expectSyncAsks(engine: BrainEngine, root: string, rel: string, sl
   expect(readFileSync(join(root, rel), 'utf8')).toBe(bytes);
 }
 
-/** The restored file is committed and synced on a strict source, whose sync never asks: the page stays deleted and the file stays. */
-async function expectStaysDeleted(engine: BrainEngine, root: string, rel: string, slug: string): Promise<void> {
-  const bytes = readFileSync(join(root, rel), 'utf8');
-  await commitAll(root, `commit restored ${slug}`);
-  await performManagedSync(engine, SYNC_OPTS);
-  expect(await syncHolds(engine)).toEqual({});
-  expect(await engine.readPageSnapshot(slug, { sourceId: 'default', includeDeleted: true })).toBeNull();
-  expect(readFileSync(join(root, rel), 'utf8')).toBe(bytes);
-}
-
 const repoSetup = ({ root }: { root: string }) => {
   writeFileSync(join(root, '.gitignore'), '\n');
   durableGitRepo(root, ['.gitignore']);
@@ -379,7 +369,7 @@ for (const backend of testBackends()) {
         expect((await gitAsync(root, 'rev-parse', 'HEAD')).trim()).toBe(headBefore);
         expect(existsSync(join(root, rel))).toBe(true);
         expect(await engine.executeRaw(`SELECT 1 FROM persistence_requests WHERE source_id = 'default' AND state = 'recovering'`)).toEqual([]);
-        if (!inGit) await (strict ? expectStaysDeleted : expectSyncAsks)(engine, root, rel, slug);
+        if (!inGit) await expectSyncAsks(engine, root, rel, slug, strict ? null : true);
 
         // Later writes on the worktree are not blocked.
         const followUp = await submitPageMutation(ctx, { operation: 'put_page', params: { slug: 'notes/unblocked-after-race', content: LEFTOVER_NOTE, request_id: randomUUID() } });
@@ -424,7 +414,7 @@ for (const backend of testBackends()) {
         expect(purged.kept_files).toEqual([{ source_id: 'default', slug, path: rel }]);
         expect(readFileSync(join(root, rel), 'utf8')).toBe(bytes);
         expect(await originDeletedMarkers(engine, rel)).toBe(1);
-        if (strictNoFile) await expectStaysDeleted(engine, root, rel, slug); else await expectSyncAsks(engine, root, rel, slug, null);
+        await expectSyncAsks(engine, root, rel, slug, null);
       }, { databaseUrl, setup: async ({ engine, root }) => {
         repoSetup({ root });
         if (how !== 'no receipt') return;
@@ -866,13 +856,15 @@ for (const backend of testBackends()) {
       expect(await syncHolds(engine)).toEqual({});
     }, { databaseUrl, setup: repoSetup }), 240_000);
 
-    test('strict canonical:git, a restored version that differs from the synced one only in line endings Git keeps: sync asks', () => managedBrain(async ({ engine, ctx, root }) => {
+    for (const [kept, attributes] of [['Git keeps', '*.md -text\n'], ['only the staged version has', '*.md text eol=crlf\n']] as const) test(`strict canonical:git, a restored version that differs from the synced one only in line endings ${kept}: sync asks`, () => managedBrain(async ({ engine, ctx, root }) => {
       await engine.executeRaw(`UPDATE sources SET config = config || '{"canonical":"git"}'::jsonb WHERE id='default'`);
-      const slug = 'notes/line-endings', rel = `${slug}.md`, lf = '---\ntitle: One Line\ntype: note\n---\nOne line about Acme Example.\n', crlf = lf.replaceAll('\n', '\r\n');
+      const slug = 'notes/line-endings', rel = `${slug}.md`, lf = '---\ntitle: One Line\ntype: note\n---\nOne line about Acme Example.\n';
       mkdirSync(join(root, 'notes'), { recursive: true });
       writeFileSync(join(root, '.gitattributes'), '*.md -text\n');
-      writeFileSync(join(root, rel), crlf);
+      writeFileSync(join(root, rel), lf.replaceAll('\n', '\r\n'));
       await commitAll(root, 'add the note with CRLF');
+      const first = (await gitAsync(root, 'rev-parse', 'HEAD')).trim();
+      writeFileSync(join(root, '.gitattributes'), attributes);
       writeFileSync(join(root, rel), lf);
       await commitAll(root, 'turn it into LF');
       await performManagedSync(engine, SYNC_OPTS);
@@ -881,9 +873,11 @@ for (const backend of testBackends()) {
       await settleManagedGitEffects(engine);
       await commitAll(root, 'commit the deletion');
       await performManagedSync(engine, SYNC_OPTS);
-      writeFileSync(join(root, rel), crlf);
+      await gitAsync(root, 'checkout', first, '--', rel);
       const purged = await purgeDeletedPagesCoordinated(engine, 0);
       expect(purged.kept_files).toEqual([{ source_id: 'default', slug, path: rel }]);
+      await gitAsync(root, 'commit', '-qm', 'commit the staged version');
+      expect((await gitAsync(root, 'show', `HEAD:${rel}`))).toContain('\r\n');
       await expectSyncAsks(engine, root, rel, slug, null);
     }, { databaseUrl, setup: repoSetup }), 240_000);
 

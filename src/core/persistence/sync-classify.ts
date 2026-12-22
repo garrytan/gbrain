@@ -299,7 +299,7 @@ function gitVerdict(state: SyncPathState): Matched {
     // G8a: a page no import record proves (legacy_unverified, typically the unknown side of a held drift) takes the commit too.
     // LC-1: a restored file of a deleted page keeps its deletion here, as before: the commit alone cannot tell a restore from
     // a removal the worktree has not committed yet.
-    // #13019: a purge's marker that names no bytes says nobody can tell the file from the deleted page's, so it is held for the user's yes.
+    // #13019: a retention purge's marker names no bytes here, so whatever is at the path of a page nobody can compare any more is held for the user's yes.
     case 'deleted_edited': return rest.restored ? { cls: 'deleted_same', settled: true, action: 'none' } : state.page === null && state.marker?.blobOids.length === 0 ? rest : wins({ cls: 'import', settled: false, action: 'import' });
     case 'drift': case 'keep_db': case 'legacy_unverified': return wins({ cls: 'import', settled: false, action: 'import' });
     // GST-2519: a page under a declared storage.db_only dir is canonical in the database, so a version the database moved to

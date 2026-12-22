@@ -165,12 +165,7 @@ export async function blobText(root: string, blob: string, signal?: AbortSignal)
 export async function committedBlob(root: string, path: string, signal?: AbortSignal): Promise<string | null> {
   const head = await headBlob(root, path, signal);
   if (!head) return null;
-  return await storedBlob(root, path, signal) === head ? head : null;
-}
-
-/** The blob id Git would store for the file at `path` now, through the path's attributes and filters; null when Git cannot say. */
-export async function storedBlob(root: string, path: string, signal?: AbortSignal): Promise<string | null> {
-  return quiet(gitRead(root, ['hash-object', '--', `./${relative(root, path).split(sep).join('/')}`], signal), signal);
+  return await quiet(gitRead(root, ['hash-object', '--', `./${relative(root, path).split(sep).join('/')}`], signal), signal) === head ? head : null;
 }
 
 /**
