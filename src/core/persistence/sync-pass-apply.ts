@@ -333,11 +333,16 @@ async function resolveTombstoneRenameTargets(
   const applyMatch = async (candidate: TombstoneCandidate, originPath?: string) => {
     const { entry, direct, tombstoneId } = candidate;
     if (originPath) claimedOrigins.add(originPath);
+    const originEntry = originPath ? leavingByPath.get(originPath) : undefined;
+    const originRenameOpen = originEntry?.pageId != null && level.openPageIds?.has(originEntry.pageId) === true;
+    const tombstoneOpen = tombstoneId != null && level.openPageIds?.has(tombstoneId) === true;
     const hasOpenWork = entry.result.inFlight || entry.state.openWork || (originPath != null && inFlightLeaving.has(originPath))
-      || (tombstoneId != null && level.openPageIds?.has(tombstoneId) === true);
+      || originRenameOpen || tombstoneOpen;
     if (hasOpenWork) {
-      if (!direct && tombstoneId != null) entry.inFlightPageId = tombstoneId;
+      if (tombstoneOpen && !direct && tombstoneId != null) entry.inFlightPageId = tombstoneId;
+      else if (originRenameOpen && originEntry?.pageId != null) entry.inFlightPageId = originEntry.pageId;
       settleAs(entry, { settled: false, action: 'none', inFlight: true, classAction: 'owner' });
+      if (originRenameOpen && originEntry && !originEntry.result.inFlight) settleAs(originEntry, { settled: false, action: 'none', inFlight: true, classAction: 'owner' });
       if (originPath) confirmedOrigins.add(originPath);
       return;
     }

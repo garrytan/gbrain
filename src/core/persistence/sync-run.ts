@@ -47,7 +47,7 @@ import { laneApplyMsPerMember, lanePolicy, openLanes } from './sync-lanes.ts';
 import { SYNC_READ_BOUND, type TreeBlob } from './sync-blobs.ts';
 import { readDryRunWriterState } from './sync-dry-run-writer.ts';
 import { fileMatchesSnapshot } from './page-prepare.ts';
-import { onlyDerivedKeysAdded, pageHoldsDriftBaseline, dryRunScreen, heldImageEntry, isSyncReadBound, loadSyncScreenRun, originConflictHold, oversizeHold, pinnedBlob, pinnedContent, pinnedFilterDriver, pinnedImageBytes, preparationStalledHold, prepareTimeFenceHold, screenFrozenImport, streamedRefusalHold, unreadableFileHold, type HeldEntry, type SyncScreenRun } from './sync-screen.ts';
+import { onlyDerivedKeysAdded, pageHoldsDriftBaseline, dryRunScreen, heldImageEntry, isSyncReadBound, loadSyncScreenRun, originConflictHold, oversizeHold, pinnedBlob, pinnedContent, pinnedFilterDriver, pinnedImageBytes, preparationStalledHold, prepareTimeFenceHold, renameHeldEntry, screenFrozenImport, streamedRefusalHold, unreadableFileHold, type HeldEntry, type SyncScreenRun } from './sync-screen.ts';
 import { frozenImageIntent, sameImageBytes } from './sync-image.ts';
 import { fenceReceiptLocation } from '../fence-repair/refusal.ts';
 import { managedSyncWriteDiagnostic, writeWaitOf } from './sync-write-diagnostic.ts';
@@ -361,7 +361,7 @@ async function freezeEntryOnce(engine: BrainEngine, cursor: Cursor, key: string,
     // are on; `sync.holds=fail` and company-brain cursors keep the refusals.
     const holdsOn = !!run.screen && !cursor.companyPlan;
     if (entry.legacySlugs?.length && !holdsOn) throw syncRunRefusal('page_identity_changed', 'Legacy pages sync cannot import into match the imported file.', retry, `${entry.path} imports as page ${entry.slug}, but pages ${entry.legacySlugs.join(', ')} of source ${cursor.sourceId}, imported from a file of that name, record no file (sync.holds=fail); keep the file's page, remove the others, then sync again.`);
-    if (entry.renameHeld && (!screening || image)) throw syncRunRefusal('revision_conflict', 'A renamed page changed after its rename hold was recorded.', retry, `${entry.path} is a rename of page ${entry.renameHeld.slug} in source ${cursor.sourceId}, which changed or was deleted after the rename hold was recorded${!holdsOn ? ' (sync.holds=fail)' : ''}; reconcile the page before retrying.`);
+    if (entry.renameHeld && !screening) throw syncRunRefusal('revision_conflict', 'A renamed page changed after its rename hold was recorded.', retry, `${entry.path} is a rename of page ${entry.renameHeld.slug} in source ${cursor.sourceId}, which changed or was deleted after the rename hold was recorded${!holdsOn ? ' (sync.holds=fail)' : ''}; reconcile the page before retrying.`);
     if (entry.originConflict) {
       if (!holdsOn) throw syncRunRefusal('page_identity_changed', 'Several pages claim the same imported origin.', retry, `Pages ${entry.originConflict.claimants.map(page => page.slug).join(', ')} of source ${cursor.sourceId} all record ${entry.path} as their origin (sync.holds=fail); ${sharedOriginExit(cursor.sourceId, entry.originConflict.claimants.map(page => page.slug))} Then sync again.`);
       return { hold: originConflictHold(entry) };
@@ -407,7 +407,7 @@ async function freezeEntryOnce(engine: BrainEngine, cursor: Cursor, key: string,
       await turn();
     }
     rawHash = bodyRef ? bodyRef.sha256 : bytes === null ? null : sha256(bytes);
-    if (image && oversize) return { hold: oversizeHold(entry, entry.slug!, entry.pageId ?? null, oversize.size, blob) };
+    if (image && (oversize || (entry.renameHeld && screening))) return { hold: oversize ? oversizeHold(entry, entry.slug!, entry.pageId ?? null, oversize.size, blob) : renameHeldEntry(entry, entry.slug!, entry.pageId ?? entry.renameHeld!.pageId, null, blob, rawHash) };
     if (image) { imageBytes = pinnedImageBytes(cursor, entry); await turn(); }
     if (entry.action === 'import' && cursor.companyPlan) {
       const company = currentCompanyBrainSync(cursor.sourceId);

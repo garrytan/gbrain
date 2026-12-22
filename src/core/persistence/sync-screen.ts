@@ -397,12 +397,16 @@ export async function unreadPageImportScreen(engine: BrainEngine, input: { sourc
  * `sync_parser_regression` (policy `stop`, opt-in) when gbrain would hold bytes
  * the page's provenance says a validating gbrain imported.
  */
+export function renameHeldEntry(entry: Pick<SyncEntry, 'path' | 'sourcePath' | 'working' | 'renameFrom' | 'renameHeld'>, slug: string, pageId: number | null,
+  content: string | null = null, blob: Pick<TreeBlob, 'oid'> | null | undefined = null, rawHash: string | null = null): HeldEntry {
+  const held = heldEntry(entry, slug, pageId, { code: 'rename_held', reason: 'rename_source_changed', message: `${entry.path} is a rename of page ${entry.renameHeld!.slug}, which changed after the rename was recorded, so the page was not moved.` }, content, blob);
+  return content === null && rawHash !== null ? { ...held, upstream_version: rawHash } : held;
+}
+
 export async function screenFrozenImport(engine: BrainEngine, input: FrozenImportScreen, run: SyncScreenRun): Promise<HeldEntry | null> {
   const { entry, slug, pageId, snapshot, content, blob } = input;
   if (input.oversize || (content === null && !input.streamed)) return oversizeHold(entry, slug, pageId, input.oversize?.size ?? blob?.size ?? null, blob);
-  if (entry.renameHeld) {
-    return heldEntry(entry, slug, pageId, { code: 'rename_held', reason: 'rename_source_changed', message: `${entry.path} is a rename of page ${entry.renameHeld.slug}, which changed after the rename was recorded, so the page was not moved.` }, content, blob);
-  }
+  if (entry.renameHeld) return renameHeldEntry(entry, slug, pageId, content, blob);
   if (entry.legacySlugs?.length && entry.legacyIdVeto) {
     const held = heldEntry(entry, slug, pageId, { code: 'legacy_slug_conflict', reason: 'explicit_id_conflict', message: `${entry.path} imports as page ${slug}, but page ${entry.legacySlugs[0]}, which an older gbrain imported from a file of that name `
       + `and records no file, has a frontmatter id that differs from the file's, so it is a different document and sync held the file instead of taking that page over.` }, content, blob);

@@ -620,7 +620,7 @@ async function deletedPage(engine: BrainEngine, sourceId: string, target: HeldTa
   const { hold, state } = target;
   if (mirror && prefer === 'database' && hold.meta.keep_deleted) return { skip: 'mirror_keep_deleted',
     detail: `the user already kept this deletion (${hold.meta.keep_deleted.decided_at}); the hold is carried (mirror_keep_deleted) until the upstream edits ${hold.path} again` };
-  const live = await readDeletedDriftTarget(engine, sourceId, { path: hold.path, sourcePath: hold.source_path, pageId: hold.page_id });
+  const live = await readDeletedDriftTarget(engine, sourceId, { path: hold.path, sourcePath: hold.source_path, pageId: hold.page_id, slug: hold.slug ?? resolveSlugForPath(hold.source_path) });
   if ('changed' in live) return { skip: `resolved_${live.changed}`, detail: DELETED_CHANGES[live.changed] };
   if (live.state !== state) return { skip: 'state_changed', detail: `it is ${live.state} now; preview it with ${shellQuote(heldDriftPreviewArgv(sourceId, 'deleted', live.state, prefer, hold.path))}` };
   const slug = live.tombstone?.slug ?? hold.slug ?? resolveSlugForPath(hold.source_path);
@@ -657,7 +657,7 @@ async function applyKeepDeleted(ctx: OperationContext, page: ApprovedPage, artif
       fix: repreviewFix(page, heldDriftPreviewArgv(page.source_id, 'deleted', pin.state, 'database', pin.path)) } });
   if (!await sourceMirrorReadOnly(ctx.engine, page.source_id)) return changed('the source is no longer a read-only mirror');
   await asLocalCli(ctx.engine, () => authorizeReconcileGrant(ctx.engine, page.source_id, page.slug));
-  try { await assertDeletedPin(ctx.engine, page.source_id, pin); } catch (error) {
+  try { await assertDeletedPin(ctx.engine, page.source_id, pin, page.slug); } catch (error) {
     if (error instanceof OperationError && error.code === 'changed_since_preview') return changed(error.message);
     throw error;
   }
@@ -669,8 +669,8 @@ async function applyKeepDeleted(ctx: OperationContext, page: ApprovedPage, artif
 }
 
 /** #6712 PR 4b: the deleted-side pin as the preview hash and the publication read it again. */
-async function assertDeletedPin(engine: BrainEngine, sourceId: string, pin: DeletedDriftPin): Promise<DeletedDriftTarget> {
-  const live = await readDeletedDriftTarget(engine, sourceId, { path: pin.path, sourcePath: pin.source_path, pageId: pin.page_id });
+async function assertDeletedPin(engine: BrainEngine, sourceId: string, pin: DeletedDriftPin, slug: string): Promise<DeletedDriftTarget> {
+  const live = await readDeletedDriftTarget(engine, sourceId, { path: pin.path, sourcePath: pin.source_path, pageId: pin.page_id, slug });
   const why = 'changed' in live ? DELETED_CHANGES[live.changed] : live.state !== pin.state ? `it is ${live.state} now`
     : live.raw_file_hash !== pin.raw_file_hash ? 'the file bytes changed'
     : (live.tombstone?.page_id ?? null) !== pin.page_id || (live.tombstone?.revision ?? null) !== pin.revision ? 'the deleted page changed'
@@ -694,9 +694,9 @@ export async function prepareDriftFileRemoval(engine: BrainEngine, row: WriteReq
     throw opError('invalid_params', 'The file-drift removal intent does not name its held file.',
       `Request ${row.request_id} in source ${row.source_id} does not name the held file it removes, so nothing changed. Preview the repair again with gbrain repair file-drift --source ${row.source_id} --held --side deleted.`);
   }
-  const live = await assertDeletedPin(engine, row.source_id, pin);
+  const live = await assertDeletedPin(engine, row.source_id, pin, row.slug);
   return { observedRevision: pin.revision, file: { root: live.root, path: live.path, content: null, expectedBeforeHash: pin.raw_file_hash },
-    validate: async tx => { await assertDeletedPin(tx, row.source_id, pin); },
+    validate: async tx => { await assertDeletedPin(tx, row.source_id, pin, row.slug); },
     apply: async tx => ({ status: 'file_removed', slug: row.slug, source_id: row.source_id, path: pin.path, state: pin.state,
       hold_cleared: await clearGitHold(tx, { sourceId: row.source_id, incarnation: row.source_incarnation, path: pin.path, observedAt: pin.observed_at }) }) };
 }
@@ -753,14 +753,14 @@ async function applyDeletedSide(ctx: OperationContext, page: ApprovedPage, artif
     }
     const pin = 'remove_file' in artifact ? artifact.remove_file : artifact.import_file;
     if ('remove_file' in artifact) {
-      await assertDeletedPin(ctx.engine, page.source_id, pin);
+      await assertDeletedPin(ctx.engine, page.source_id, pin, page.slug);
       const authority = await maintenancePreflight(ctx.engine, page.source_id);
       if (!authority) throw opError('owner_unavailable', 'Removing a held file needs the managed write path.',
         `Managed persistence is off for this brain, so ${pin.path} was not removed. Held file-drift pages exist only on managed sources; check the source with gbrain sources status ${page.source_id} --json.`);
       await submitMaintenanceIntent(ctx.engine, authority, artifact.slug, { kind: FILE_DRIFT_REMOVE_INTENT, expected_revision: pin.revision,
         ...(pin.page_id !== null ? { deleted_page: true } : {}), target: pin }, requestId);
     } else {
-      const live = await assertDeletedPin(ctx.engine, page.source_id, pin);
+      const live = await assertDeletedPin(ctx.engine, page.source_id, pin, page.slug);
       await asLocalCli(ctx.engine, () => submitManagedFileRepair(ctx, { sourceId: page.source_id, requestId, slug: artifact.slug, path: pin.path, sourcePath: pin.source_path,
         content: live.raw.toString('utf8'), beforeHash: pin.raw_file_hash, resultDigest: artifact.import_file.result_digest, ...(pin.revision ? { expected_revision: pin.revision } : {}),
         noEmbed: !embed, holdObservedAt: pin.observed_at }));

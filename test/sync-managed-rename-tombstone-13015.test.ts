@@ -46,12 +46,14 @@ import { installFaultHook } from '../src/core/persistence/fault-points.ts';
 import { prepareManagedSyncStreamed } from '../src/core/persistence/sync-streamed.ts';
 import { resolveRepairScope } from '../src/core/repair/core.ts';
 import { frontmatterRepair } from '../src/core/repair/frontmatter.ts';
+import { repairRunner } from '../src/core/repair/registry.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import type { WriteRequest } from '../src/core/persistence/model.ts';
 import { durableGitRepo, gitAsync } from './helpers/git-publication.ts';
 import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
 import { persistencePostgresTemplate } from './helpers/persistence-postgres.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 const SOURCE = 'default';
 const SYNC_OPTS = { sourceId: SOURCE, noPull: true, noEmbed: true, noExtract: true };
@@ -740,6 +742,7 @@ for (const backend of testBackends()) {
 
       // Sync must emit rename_held (NOT concurrent_write!), keeping notes/live alive until frontmatter repair runs.
       const heldSync = await performManagedSync(engine, SYNC_OPTS);
+      expect(heldSync).toMatchObject({ status: 'synced' });
       expect(heldSync.held?.[0]).toMatchObject({ path: 'notes/dest.md', code: 'rename_held', reason: 'rename_source_changed' });
       const renameHolds = (await readGitSourceHolds(engine, { sourceIds: [SOURCE] }))[0]?.holds ?? [];
       expect(renameHolds.map(h => [h.path, h.code, h.meta.reason])).toEqual([['notes/dest.md', 'rename_held', 'rename_source_changed']]);
@@ -756,7 +759,7 @@ for (const backend of testBackends()) {
       expect((await pageRow(engine, 'notes/live'))).toBeNull();
       expect((await pageRow(engine, `notes/dest~purged-${oldMdx.id}`))?.source_path).toBeNull();
       // Subsequent sync converges cleanly with zero holds once frontmatter repair applied.
-      expect(await performManagedSync(engine, SYNC_OPTS)).toMatchObject({ status: 'synced' });
+      expect(await performManagedSync(engine, SYNC_OPTS)).toMatchObject({ status: 'up_to_date' });
       expect((await readGitSourceHolds(engine, { sourceIds: [SOURCE] }))[0]?.holds ?? []).toEqual([]);
     }, { setup: setupRepo, ...open() }), 240_000);
 
@@ -1644,6 +1647,148 @@ for (const backend of testBackends()) {
       expect((await pageRow(engine, 'notes/m-sd-tomb'))?.id).toBe(sdSrc.id);
       expect((await pageRow(engine, 'notes/m-cl-tomb'))?.id).toBe(clSrc.id);
       expect((await readGitSourceHolds(engine, { sourceIds: [SOURCE] }))[0]?.holds ?? []).toHaveLength(0);
+    }, { setup: setupRepo, ...open() }), 240_000);
+
+    test('r5 Pass 1 regressions: non-rename file at claimless tombstone imports cleanly, claimless tombstone_edited resolves via --prefer file and --prefer database, and held image rename holds alone without blocking source sync', () => managedBrain(async ({ engine, ctx, root }) => {
+      mkdirSync(join(root, 'notes'), { recursive: true });
+      const quiet = { info() {}, warn() {}, error() {} };
+      const PNG_A = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aN9sAAAAASUVORK5CYII=', 'base64');
+      const PNG_B = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+
+      // Seed .mdx tombstones, promoted-rename sources, and an image for multimodal rename_held testing.
+      writeFileSync(join(root, 'notes/slot-mdx.mdx'), note('Slot MDX', 'Original mdx note before deletion.'));
+      writeFileSync(join(root, 'notes/cl-accept.mdx'), note('Claimless Accept', 'Deleted mdx tombstone for --prefer file.'));
+      writeFileSync(join(root, 'notes/cl-accept-src.md'), note('Accept Source', 'Source renamed onto cl-accept.'));
+      writeFileSync(join(root, 'notes/cl-drop-src.md'), note('Drop Source', 'Source renamed onto cl-drop.'));
+      writeFileSync(join(root, 'notes/moved.png'), PNG_A);
+      await commitAll(root, 'seed r5 pass 1 regression fixtures');
+
+      await withEnv({ GBRAIN_EMBEDDING_MULTIMODAL: 'true', GBRAIN_EMBEDDING_IMAGE_OCR: undefined }, async () => {
+        expect(await performManagedSync(engine, SYNC_OPTS)).toMatchObject({ status: 'first_sync', filesImported: 5 });
+
+        // 1. Non-rename new .md files at DB-only (NULL source_path) and .mdx user-deleted tombstones import cleanly (base parity).
+        await engine.setConfig('sync.write_through', 'false');
+        try {
+          await operationsByName.put_page!.handler(ctx, { slug: 'notes/slot-null', title: 'Slot Null', type: 'note', content: note('Slot Null', 'DB-only note.'), request_id: randomUUID() });
+          await operationsByName.put_page!.handler(ctx, { slug: 'notes/cl-drop', title: 'Claimless Drop', type: 'note', content: note('Claimless Drop', 'DB-only tombstone for --prefer database.'), request_id: randomUUID() });
+          for (const slug of ['notes/slot-null', 'notes/slot-mdx', 'notes/cl-accept', 'notes/cl-drop']) {
+            const snap = await engine.readPageSnapshot(slug, { sourceId: SOURCE, includeDeleted: true });
+            await operationsByName.delete_page!.handler(ctx, { slug, expected_revision: snap!.revision, request_id: randomUUID() });
+          }
+        } finally {
+          await engine.unsetConfig('sync.write_through');
+        }
+        await gitAsync(root, 'rm', '-q', 'notes/slot-mdx.mdx', 'notes/cl-accept.mdx');
+        writeFileSync(join(root, 'notes/slot-null.md'), note('Slot Null Reborn', 'Brand new non-rename file at NULL-origin tombstone slug.'));
+        writeFileSync(join(root, 'notes/slot-mdx.md'), note('Slot MDX Reborn', 'Brand new non-rename file at .mdx tombstone slug.'));
+        await commitAll(root, 'commit non-rename files at claimless user-deleted tombstones');
+
+        const nonRenameSync = await performManagedSync(engine, SYNC_OPTS);
+        expect(nonRenameSync).toMatchObject({ status: 'synced' });
+        expect((await pageRow(engine, 'notes/slot-null'))?.deleted_at).toBeNull();
+        expect((await pageRow(engine, 'notes/slot-mdx'))?.deleted_at).toBeNull();
+        expect((await readGitSourceHolds(engine, { sourceIds: [SOURCE] }))[0]?.holds ?? []).toHaveLength(0);
+
+        // 2. Promoted claimless tombstone_edited holds (both .mdx and NULL-origin) resolve cleanly via BOTH --prefer file AND --prefer database!
+        const clAcceptTomb = (await pageRow(engine, 'notes/cl-accept'))!;
+        const clDropTomb = (await pageRow(engine, 'notes/cl-drop'))!;
+        await gitAsync(root, 'rm', '-q', 'notes/cl-accept-src.md', 'notes/cl-drop-src.md');
+        writeFileSync(join(root, 'notes/cl-accept.md'), note('Accept Source', 'Source renamed onto cl-accept.\nEdited move.'));
+        writeFileSync(join(root, 'notes/cl-drop.md'), note('Drop Source', 'Source renamed onto cl-drop.\nEdited move.'));
+        await commitAll(root, 'rename sources onto claimless user-deleted tombstones');
+        writeFileSync(join(root, 'notes/cl-accept.md'), note('Accept Source', 'Dirty pause.'));
+        writeFileSync(join(root, 'notes/cl-drop.md'), note('Drop Source', 'Dirty pause.'));
+        await performManagedSync(engine, SYNC_OPTS);
+        writeFileSync(join(root, 'notes/cl-accept.md'), note('Accept Source', 'Source renamed onto cl-accept.\nClean commit.'));
+        writeFileSync(join(root, 'notes/cl-drop.md'), note('Drop Source', 'Source renamed onto cl-drop.\nClean commit.'));
+        await commitAll(root, 'commit clean claimless tombstone renames');
+
+        let injected = false;
+        installFaultHook(async point => {
+          if (point !== 'sync:batch_entries' || injected) return;
+          injected = true;
+          await engine.setConfig('sync.write_through', 'false');
+          try {
+            for (const srcSlug of ['notes/cl-accept-src', 'notes/cl-drop-src']) {
+              const snap = await engine.readPageSnapshot(srcSlug, { sourceId: SOURCE, includeDeleted: true });
+              if (snap && snap.page.deleted_at == null) {
+                await operationsByName.delete_page!.handler(ctx, { slug: srcSlug, expected_revision: snap.revision, request_id: randomUUID() });
+              }
+            }
+          } finally {
+            await engine.unsetConfig('sync.write_through');
+          }
+        });
+        try {
+          await performManagedSync(engine, SYNC_OPTS);
+        } finally {
+          installFaultHook(undefined);
+        }
+        const clHolds = (await readGitSourceHolds(engine, { sourceIds: [SOURCE] }))[0]?.holds ?? [];
+        expect(clHolds.find(h => h.path === 'notes/cl-accept.md')).toMatchObject({ code: 'file_drift', page_id: clAcceptTomb.id, meta: { state: 'tombstone_edited' } });
+        expect(clHolds.find(h => h.path === 'notes/cl-drop.md')).toMatchObject({ code: 'file_drift', page_id: clDropTomb.id, meta: { state: 'tombstone_edited' } });
+
+        // 2a. accept (--prefer file) on .mdx claimless tombstone_edited hold -> file imported live, hold cleared!
+        const scope = await resolveRepairScope(engine, SOURCE);
+        const acceptOpts = { explicit: true, sourceFlag: SOURCE, held: true, side: 'deleted' as const, state: 'tombstone_edited' as const, prefer: 'file' as const, only: ['notes/cl-accept.md'] };
+        const acceptPreview = await (await repairRunner(engine, { apply: false, noEmbed: true, logger: quiet })).run('file-drift', scope, acceptOpts);
+        expect(acceptPreview.affected).toBe(1);
+        const acceptApplied = await (await repairRunner(engine, { apply: true, noEmbed: true, logger: quiet })).run('file-drift', scope, { ...acceptOpts, expect: acceptPreview.preview_hash });
+        expect(acceptApplied.outcomes).toEqual({ repaired: 1 });
+        await settleManagedGitEffects(engine);
+        expect((await pageRow(engine, 'notes/cl-accept'))?.deleted_at).toBeNull();
+        expect(((await readGitSourceHolds(engine, { sourceIds: [SOURCE] }))[0]?.holds ?? []).some(h => h.path === 'notes/cl-accept.md')).toBe(false);
+
+        // 2b. drop (--prefer database) on NULL-origin claimless tombstone_edited hold -> file removed, tombstone stays deleted, hold cleared!
+        const dropOpts = { explicit: true, sourceFlag: SOURCE, held: true, side: 'deleted' as const, state: 'tombstone_edited' as const, prefer: 'database' as const, only: ['notes/cl-drop.md'] };
+        const dropPreview = await (await repairRunner(engine, { apply: false, noEmbed: true, logger: quiet })).run('file-drift', scope, dropOpts);
+        expect(dropPreview.affected).toBe(1);
+        const dropApplied = await (await repairRunner(engine, { apply: true, noEmbed: true, logger: quiet })).run('file-drift', scope, { ...dropOpts, expect: dropPreview.preview_hash });
+        expect(dropApplied.outcomes).toEqual({ repaired: 1 });
+        await settleManagedGitEffects(engine);
+        expect(existsSync(join(root, 'notes/cl-drop.md'))).toBe(false);
+        expect((await pageRow(engine, 'notes/cl-drop'))?.deleted_at).not.toBeNull();
+        expect(((await readGitSourceHolds(engine, { sourceIds: [SOURCE] }))[0]?.holds ?? []).some(h => h.path === 'notes/cl-drop.md')).toBe(false);
+
+        // 3. Held image rename whose origin page changed holds ONLY the image and lets other Markdown files sync cleanly (no throw).
+        await gitAsync(root, 'mv', 'notes/moved.png', 'notes/archived.png');
+        await commitAll(root, 'git mv image');
+        let mutatedImage = false;
+        installFaultHook(async point => {
+          if (point !== 'sync:batch_entries' || mutatedImage) return;
+          mutatedImage = true;
+          const imgSnap = await engine.readPageSnapshot('notes/moved.png', { sourceId: SOURCE, includeDeleted: true });
+          if (imgSnap) {
+            await engine.setConfig('sync.write_through', 'false');
+            try {
+              await operationsByName.put_page!.handler(ctx, { slug: 'notes/moved.png', title: 'Moved Image Edited', type: 'note', content: note('Moved Image Edited', 'Edited concurrently in DB.'), expected_revision: imgSnap.revision, request_id: randomUUID() });
+            } finally {
+              await engine.unsetConfig('sync.write_through');
+            }
+          }
+        });
+        try {
+          await performManagedSync(engine, SYNC_OPTS);
+        } finally {
+          installFaultHook(undefined);
+        }
+        const preImgHold = ((await readGitSourceHolds(engine, { sourceIds: [SOURCE] }))[0]?.holds ?? []).find(h => h.path === 'notes/archived.png');
+        expect(preImgHold?.meta.rename_from).toBeDefined();
+
+        writeFileSync(join(root, 'notes/archived.png'), PNG_B);
+        writeFileSync(join(root, 'notes/after-image-hold.md'), note('After Image Hold', 'Must still import when an image rename is held.'));
+        await commitAll(root, 'update held image bytes and add unrelated markdown note');
+
+        const imgRes1 = await performManagedSync(engine, SYNC_OPTS);
+        expect(imgRes1).toMatchObject({ status: 'synced' });
+        expect((await pageRow(engine, 'notes/after-image-hold'))?.deleted_at).toBeNull();
+        const postImgHold = ((await readGitSourceHolds(engine, { sourceIds: [SOURCE] }))[0]?.holds ?? []).find(h => h.path === 'notes/archived.png');
+        expect(postImgHold).toMatchObject({ code: 'rename_held', meta: { reason: 'rename_source_changed' } });
+        expect(postImgHold?.meta.blob_oid).toBeTruthy();
+
+        const imgRes2 = await performManagedSync(engine, SYNC_OPTS);
+        expect(imgRes2).toMatchObject({ status: 'synced' });
+      });
     }, { setup: setupRepo, ...open() }), 240_000);
 
     test('controls: ordinary tombstone revival without rename and live-to-live slug collision stay unchanged', () => managedBrain(async ({ engine, root }) => {

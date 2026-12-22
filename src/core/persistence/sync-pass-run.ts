@@ -357,10 +357,6 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
       else unmatchedPromoted.push(winner);
       continue;
     }
-    if (holder?.deleted && !holder.sync_deleted && !level.strict) {
-      identity.push({ entry: winner, origin: null, slug, reason: 'tombstone_edited', pageId: Number(holder.id), revision: holder.revision });
-      continue;
-    }
     if (holder) {
       // #6729: a file whose frontmatter id differs from the page's is another document; it inherits nothing. GBRA-130 B-4: it is
       // held alone and the page keeps its slug (its origin's deletion waits with it); discovery still refuses the source.
@@ -679,8 +675,10 @@ async function triageRound(engine: BrainEngine, level: ShadowLevel, input: { S: 
       if (readmitted.has(again)) { mismatch.push(entry); continue; }
       readmitted.add(again);
     }
+    if ((r.action === 'delete' || r.cls === 'delete_drift') && heldRenameOrigins.has(syncOriginPath(entryPaths(level, entry.path).sourcePath))) {
+      S.set(settledKey(entry.path, entry.state.level), 'rename_held'); continue;
+    }
     if (r.action === 'delete') {
-      if (heldRenameOrigins.has(syncOriginPath(entryPaths(level, entry.path).sourcePath))) { S.set(settledKey(entry.path, entry.state.level), 'rename_held'); continue; }
       if (admission !== 'normal') { S.set(settledKey(entry.path, entry.state.level), 'paused_deletes'); counts.pausedDeletes++; continue; }
       deletes.push(entry);
     } else if (r.action === 'import' || r.action === 'reparse' || (!remote && (r.cls === 'drift' || r.cls === 'dirty'))) imports.push(entry);

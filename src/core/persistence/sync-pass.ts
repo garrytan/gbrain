@@ -543,23 +543,23 @@ export async function readRevisionAttestations(exec: Exec, sourceId: string, inc
 }
 
 /** `U_db`: open requests of the worktree (the `persistence_requests_pending` index) and pending Git effects of the source. */
-export async function readOpenWork(exec: Exec, sourceId: string, incarnation: string, worktreeId: string): Promise<{ pageIds: Set<number>; origins: Set<string>; writes: number; statements: number }> {
+export async function readOpenWork(exec: Exec, sourceId: string, incarnation: string, worktreeId: string): Promise<{ pageIds: Set<number>; renamePageIds: Set<number>; origins: Set<string>; writes: number; statements: number }> {
   // A write admitted with sync.write_through=false carries no worktree (page-mutations.ts), so the incarnation's
   // worktree-less requests are open work too.
-  const [requests, effects] = await Promise.all([exec.executeRaw<{ page_id: number | null; rename_page_id: number | null; source_path: string | null; path: string | null; rename_source_path: string | null }>(`SELECT page_id, (intent->'renameFrom'->>'pageId')::int AS rename_page_id, intent->>'sourcePath' AS source_path, intent->>'path' AS path, intent->'renameFrom'->>'sourcePath' AS rename_source_path
+  const [requests, effects] = await Promise.all([exec.executeRaw<{ page_id: number | null; rename_page_id: number | null; source_path: string | null; path: string | null }>(`SELECT page_id, (intent->'renameFrom'->>'pageId')::int AS rename_page_id, intent->>'sourcePath' AS source_path, intent->>'path' AS path
     FROM persistence_requests WHERE state IN ('queued','running','recovering') AND source_id=$2 AND (worktree_id=$1 OR worktree_id IS NULL AND source_incarnation=$3::uuid)`,
     [worktreeId, sourceId, incarnation]),
   exec.executeRaw<{ page_id: number | null; rename_page_id: number | null; path: string | null }>(`SELECT r.page_id, (r.intent->'renameFrom'->>'pageId')::int AS rename_page_id, e.data->>'relative_path' AS path
     FROM persistence_requests r JOIN persistence_effects e ON e.request_id=r.id
     WHERE r.worktree_id=$1 AND r.source_id=$2 AND e.kind='git' AND e.state IN ('queued','running')`, [worktreeId, sourceId])]);
-  const pageIds = new Set<number>(), origins = new Set<string>();
+  const pageIds = new Set<number>(), renamePageIds = new Set<number>(), origins = new Set<string>();
   for (const row of [...requests, ...effects]) {
     if (row.page_id != null) pageIds.add(Number(row.page_id));
-    if (row.rename_page_id != null) pageIds.add(Number(row.rename_page_id));
+    if (row.rename_page_id != null) renamePageIds.add(Number(row.rename_page_id));
   }
-  for (const row of requests) for (const origin of [row.source_path, row.path, row.rename_source_path]) if (origin && !isWindowsColonTarget(origin)) origins.add(syncOriginPath(origin));
+  for (const row of requests) for (const origin of [row.source_path, row.path]) if (origin && !isWindowsColonTarget(origin)) origins.add(syncOriginPath(origin));
   for (const row of effects) if (row.path && !isWindowsColonTarget(row.path)) origins.add(syncOriginPath(row.path));
-  return { pageIds, origins, writes: requests.length + effects.length, statements: 2 };
+  return { pageIds, renamePageIds, origins, writes: requests.length + effects.length, statements: 2 };
 }
 
 /** Deletion markers of the incarnation (a primary-key range read); none exist before PR 4b. */
@@ -1015,7 +1015,7 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
     releasableHolds: holds.filter(hold => releasableHold(hold, domain.has(toGit(hold.path)), dbOnlyUnknown, storage)).map(hold => hold.path),
     deletionCandidates: deletionCandidates(holds, path => domain.has(path) && !tree.has(path)
       && !(mode === 'working' && (untracked.has(path) || index.has(path))) && !readPresent(root, path, scope), toGit),
-    paths, reconcilable, openWrites: open.writes, openPageIds: open.pageIds, ...removalPendingField(mode, paths as Iterable<ShadowPath>, path => workingFileStat(gitRoot, path), observed), ...(colon.refusals.size ? { fileRefusals: [...colon.refusals.values()] } : {}), timings_ms: timings, statements: statements + attestationStatements + 3,
+    paths, reconcilable, openWrites: open.writes, openPageIds: open.renamePageIds.size ? new Set([...open.pageIds, ...open.renamePageIds]) : open.pageIds, ...removalPendingField(mode, paths as Iterable<ShadowPath>, path => workingFileStat(gitRoot, path), observed), ...(colon.refusals.size ? { fileRefusals: [...colon.refusals.values()] } : {}), timings_ms: timings, statements: statements + attestationStatements + 3,
     ...(confirm ? { confirm: narrow ? { ...confirm, narrow: narrow === 'taken' && !reuse ? 'classified' : narrow } : confirm } : {}), ...(reuse ? { reused } : {}), ...(treeReuse ? { treeReuse } : {}), pack: pack?.identity ?? null,
     selection: { exclude: [...exclude].sort(), includeHidden: [...includeHidden].sort(), strategy, srcSubpath: scope || null, mode },
     rescreenDue: holds.filter(hold => holdRescreenDue(hold, retry.has(hold.path))).map(hold => toGit(hold.path)), workingCache: hashed?.cache ?? null };
