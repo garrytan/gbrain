@@ -260,6 +260,7 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
   // GST-2843 / GST-2869: why the pass re-checks a held path, stamped on the hold it writes (passBanked reads it).
   const recheckOf = (entry: ShadowPath) => ({ ...(entry.state.hold?.moved ? { basisMoved: true as const } : {}), ...(entry.state.hold?.retryOnly ? { retryOnly: true as const } : {}) });
   const entries: PassEntry[] = [], collisions: SyncSlugCollision[] = [], skipped: ShadowPath[] = [], identity: Array<{ entry: ShadowPath; origin: ShadowPath | null; slug: string; ids: { page: string; file: string } }> = [];
+  const heldAt = new Map(level.heldRenames.map(row => [row.path, row.rename]));
   const claims = new Map<string, ShadowPath[]>(), revived: Array<[PassEntry, ShadowPath]> = [];
   for (const entry of imports) {
     if (step.due()) await step.pause();
@@ -268,7 +269,7 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
     if (entry.state.page) {
       const built: PassEntry = { ...base, slug: entry.slug!, pageId: entry.pageId, revision: entry.revision };
       if (entry.result.cls === 'drift' && entry.result.side === 'unknown' && entry.pageId !== null) historyOwed.set(built, entry);
-      if (!entry.state.page.live) revived.push([built, entry]);
+      if (!entry.state.page.live || (heldAt.get(entry.path)?.pageId ?? entry.pageId) !== entry.pageId) revived.push([built, entry]);
       entries.push(built); continue;
     }
     const slug = slugOf.get(entry.path);
@@ -299,8 +300,9 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
   // A held destination renamed again (a Git rename of the held path) carries the held identity on.
   const matchHeldRename = async (entry: ShadowPath): Promise<{ renameFrom?: SyncRename; renameHeld?: SyncRename } | null> => {
     if (!level.heldRenames.length) return null;
-    const heldAt = (path: string | undefined) => path === undefined ? undefined : level.heldRenames.find(row => row.path === path)?.rename;
-    const held = heldAt(entry.path) ?? heldAt((await gitRenames())?.get(entry.path)?.from);
+    const held = heldAt.get(entry.path) ?? heldAt.get((await gitRenames())?.get(entry.path)?.from ?? '');
+    // The page's own file is back: whatever is at the held path now is another file, and owes the page nothing.
+    if (held && level.paths.some(path => path.path === gitPathOfOrigin(held.sourcePath) && path.state.level !== null)) return null;
     const origin = held ? (await engine.executeRaw<{ source_path: string | null; revision: string; deleted: boolean; fm_id: string | null }>(
       "SELECT source_path, knowledge_revision::text AS revision, deleted_at IS NOT NULL AS deleted, frontmatter->>'id' AS fm_id FROM pages WHERE source_id=$1 AND id=$2", [level.sourceId, held.pageId]))[0] : undefined;
     if (!held || !origin || origin.deleted || origin.source_path === null || syncOriginPath(origin.source_path) !== syncOriginPath(held.sourcePath)

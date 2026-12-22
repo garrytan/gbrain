@@ -757,7 +757,7 @@ export async function discoverManagedSync(engine: BrainEngine, opts: SyncOpts, c
   const collisions: SyncSlugCollision[] = [];
   const gitPath = (entry: SyncEntry) => relative(nativeGitRoot, join(nativeRoot, entry.path)).split(sep).join('/');
   const moveOf = (entry: SyncEntry) => pageMovedBy(entry, { discovered, identities, deleted, deletions, renamedFrom, holdByPath, scope: originScope, gitPath });
-  if (!company && (renamedFrom.size || holdByPath.size)) holdRenamesOntoDeletedPages(selected, deleted, moveOf, retired);
+  if (!company && (renamedFrom.size || holdByPath.size)) holdRenamesOntoOwnPath(selected, entry => deleted.has(entry.pageId!) || (holdByPath.get(entry.path)?.meta.rename_from?.pageId ?? entry.pageId) !== entry.pageId, moveOf, retired);
   for (const [slug, candidates] of claims) {
     const holder = bySlug.get(slug);
     // A legacy Git-root spelling of a source-root origin (#5610) is matched against this sync's deletions by its source-relative form.
@@ -831,11 +831,11 @@ function pageMovedBy(entry: SyncEntry, at: { discovered: SyncDiscovery; identiti
     owes: origin && sameSyncOrigin(origin.source_path!, held!.sourcePath, at.scope, origin.slug) && !explicitIdVeto(incomingId(at.discovered, entry), origin.fm_id) ? origin : undefined };
 }
 /**
- * #13388: a deleted page of the file's own path has the name a note was renamed to. The file is held and the note's own page
- * stays, as at a stored page without a file or a deleted page of another file (discoverManagedSync's claims, batchEntries).
+ * #13388: a deleted page of the file's own path (or one restored while the file was held) has the name a note was renamed to.
+ * The file is held and the note's own page stays, as at a stored page without a file or a deleted page of another file (discoverManagedSync's claims, batchEntries).
  */
-function holdRenamesOntoDeletedPages(selected: SyncEntry[], deleted: ReadonlySet<number>, moveOf: (entry: SyncEntry) => ReturnType<typeof pageMovedBy>, retired: Set<SyncEntry>): void {
-  for (const entry of selected) if (entry.action === 'import' && entry.pageId != null && deleted.has(entry.pageId)) {
+function holdRenamesOntoOwnPath(selected: SyncEntry[], taken: (entry: SyncEntry) => boolean, moveOf: (entry: SyncEntry) => ReturnType<typeof pageMovedBy>, retired: Set<SyncEntry>): void {
+  for (const entry of selected) if (entry.action === 'import' && entry.pageId != null && taken(entry)) {
     const { deletion, held, rename, owes } = moveOf(entry);
     if (!owes && !rename) continue;
     entry.renameHeld = owes ? held! : rename;
