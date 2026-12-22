@@ -33,20 +33,21 @@ export function captionTurns(raw: string): SpeakerTurn[] {
   const lines = raw.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').split('\n');
   const turns: SpeakerTurn[] = [];
   let speaker: string | null = null;
-  // Automatic captions roll: a cue shows the previous line again above the new one, whose words are timed. A line without
-  // word times counts as rolling only beside a repeated line or the blank (not empty) line such files hold a place with.
-  const automatic = raw.search(WORD_TIME_RE) !== -1;
-  let rolling = new Set<string>(), before = new Set<string>(), rolls = false;
+  // Automatic captions roll: a cue shows the previous cue's last line again above the new one. Such a file times words and
+  // opens a cue with a blank (not empty) line; only a cue's first line, with another below it, is then a line shown again.
+  const text = lines.join('\n');
+  const rolls = text.search(WORD_TIME_RE) !== -1 && /-->.*\n[ \t]+\n/.test(text);
+  let shown = '', last = '', first = false;
   let skipping = /^WEBVTT\b/i.test(lines[0] ?? ''), afterBlank = true;
   for (const [i, rawLine] of lines.entries()) {
     const line = rawLine.trim();
     if (TIMING_RE.test(line)) {
-      [speaker, before, rolling, rolls, skipping, afterBlank] = [null, rolling, new Set(), false, false, false];
+      [speaker, shown, last, first, skipping, afterBlank] = [null, last, '', true, false, false];
       continue;
     }
     if (!line) {
+      first = false;
       if (!rawLine) [skipping, afterBlank] = [false, true];
-      else rolls = true;
       continue;
     }
     if (afterBlank && /^(?:NOTE|STYLE|REGION)(?:\s|$)/.test(line)) skipping = true;
@@ -54,10 +55,9 @@ export function captionTurns(raw: string): SpeakerTurn[] {
     afterBlank = false;
     if (skipping || isCueId) continue;
     const words = (s: string) => s.replace(WORD_TIME_RE, '').replace(CUE_STYLE_TAG_RE, '').trim();
-    if (automatic && !speaker && line.search(VOICE_RE) === -1) {
-      const whole = words(line), timed = line.search(WORD_TIME_RE) !== -1, again = !timed && before.has(whole);
-      rolls ||= again;
-      if (timed || rolls) rolling.add(whole);
+    if (rolls) {
+      const again = first && !!lines[i + 1] && line === shown;
+      [last, first] = [speaker || line.search(VOICE_RE) !== -1 ? '' : words(line), false];
       if (again) continue;
     }
     let from = 0;

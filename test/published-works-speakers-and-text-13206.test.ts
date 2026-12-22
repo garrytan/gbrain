@@ -66,6 +66,16 @@ describe('#13206: transcripts keep who is speaking', () => {
     expect(parseCaptionsToText('WEBVTT\n\n' + music, 'text/vtt')).toBe('[Music] hello there');
   });
 
+  test('a word said again after a timed one stays, in a file that rolls and in one that does not', () => {
+    const apart = '00:00:00.000 --> 00:00:01.000\nNo<00:00:00.500>.\n\n00:00:02.000 --> 00:00:03.000\nNo.\n\n';
+    for (const read of [(s: string) => parseCaptionsToText(s, 'text/vtt'), (s: string) => normalizeOwnerTranscriptText(s).replace(/\s+/g, ' ')]) {
+      expect(read('WEBVTT\n\n' + apart)).toBe('No. No.');
+      expect(read('WEBVTT\n\n' + cue(0, 'No<00:00:00.500>.') + cue(1, 'No.\nI mean it.'))).toBe('No. No. I mean it.');
+      expect(read('WEBVTT\n\n' + apart + cue(4, ' \nI<00:00:04.500> left.') + cue(5, 'I left.\n '))).toBe('No. No. I left.');
+      expect(read('WEBVTT\n\n' + cue(0, ' \nno') + cue(1, 'no\n ') + cue(2, 'no\nno') + cue(3, 'no\n ') + cue(4, 'no\nI<00:00:04.500> left'))).toBe('no no I left');
+    }
+  });
+
   test('cue numbers, identifiers, notes and styles are dropped, spoken numbers and words are not', () => {
     const srt = '1\n00:00:00,000 --> 00:00:01,000\nHow many?\n\n2\n00:00:01,000 --> 00:00:02,000\n42\n\n3\n00:00:02,000 --> 00:00:03,000\nNOTE that down.\n';
     expect(parseCaptionsToText(srt, 'application/x-subrip')).toBe('How many? 42 NOTE that down.');

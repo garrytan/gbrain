@@ -343,7 +343,7 @@ export function parseCaptionsToText(raw: string, contentType = ''): string {
   }
   const turns: SpeakerTurn[] = contentType.includes('json') || trimmed.startsWith('{')
     ? jsonTranscriptTurns(trimmed) ?? (contentType.includes('json') ? [] : [{ speaker: null, lines: [trimmed] }])
-    : isCaptionFile(trimmed) ? captionTurns(trimmed) : [{ speaker: null, lines: [trimmed] }];
+    : isCaptionFile(trimmed) ? captionTurns(raw.trimStart()) : [{ speaker: null, lines: [trimmed] }];
   return turns.map(({ speaker, lines }) => {
     const text = sanitizeExternalText(lines.join(' ')).replace(/\s+/g, ' ').trim();
     return speaker && text ? `${sanitizeInlineTitle(speaker)}: ${text}` : text;
