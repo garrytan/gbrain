@@ -35,7 +35,7 @@ import { normalizeAliasList } from '../core/search/alias-normalize.ts';
 import { normalizeSlug, withStoredSlug } from '../core/utils.ts';
 import { withReservedConfigWrite } from '../core/config-snapshot.ts';
 import { copyMigrationEventTimeline, copyMigrationNeedsRederive } from './migrate-needs-rederive.ts';
-import { assertCopyUnchanged, assertOnlyCopies, assertTakesCanMove, changedSinceCopied, clearCopyRun, clearForcedTarget, COPY_RUN_KEY, copyTakesAndReport, markCopyRun, occupiedTargetTable, pageDigest, purgeCount, resumeConflict, takesSummary, type MigrateTakesResult } from './migrate-takes.ts';
+import { assertCopyUnchanged, assertTakesCanMove, changedSinceCopied, clearCopyRun, clearForcedTarget, COPY_RUN_KEY, copyTakesAndReport, emptyRefilledTables, markCopyRun, occupiedTargetTable, pageDigest, purgeCount, resumeConflict, switchUnlessPurged, takesSummary, type MigrateTakesResult } from './migrate-takes.ts';
 import {
   copyMigrationFiles,
   countMigrationFiles,
@@ -256,6 +256,7 @@ export async function copyMigrationSimpleTable(
   target: BrainEngine,
   table: 'open_loops' | 'loop_suppressions',
   onRow?: () => void,
+  emptied = false,
 ): Promise<MigrateSimpleTableResult> {
   const sourceCols = await tableColumns(source, table);
   if (sourceCols.length === 0) return { copied: 0, failed: [], table_missing: true };
@@ -266,7 +267,7 @@ export async function copyMigrationSimpleTable(
   const rows = await source.executeRaw<Record<string, unknown>>(
     `SELECT ${cols.map((c) => (c === 'evidence' ? 'evidence::text AS evidence' : `"${c}"`)).join(', ')} FROM ${table} ORDER BY id`,
   );
-  await target.executeRaw(`DELETE FROM ${table}`);
+  if (!emptied) await target.executeRaw(`DELETE FROM ${table}`);
   const insertSql = `INSERT INTO ${table} (${cols.map((c) => `"${c}"`).join(', ')})
     VALUES (${cols.map((c, i) => (c === 'evidence' ? `$${i + 1}::text::jsonb` : `$${i + 1}`)).join(', ')})`;
   const result: MigrateSimpleTableResult = { copied: 0, failed: [], table_missing: false };
@@ -301,6 +302,7 @@ export async function copyMigrationFacts(
   source: BrainEngine,
   target: BrainEngine,
   onRow?: () => void,
+  emptied = false,
 ): Promise<MigrateFactsResult> {
   const sourceCols = await tableColumns(source, 'facts');
   if (sourceCols.length === 0) {
@@ -322,7 +324,7 @@ export async function copyMigrationFacts(
      WHERE table_schema = current_schema() AND table_name = 'facts' AND column_name = 'embedding'`);
   const embType = udt[0]?.udt_name === 'halfvec' ? 'halfvec' : 'vector';
 
-  await target.executeRaw('DELETE FROM facts');
+  if (!emptied) await target.executeRaw('DELETE FROM facts');
 
   const embIdx = cols.indexOf('embedding');
   const insertSql = `INSERT INTO facts (${cols.map(c => `"${c}"`).join(', ')})
@@ -1224,18 +1226,18 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
 
     // Copy facts (#4350): hot memory has no markdown mirror for
     // conversation facts, so skipping this table loses them permanently.
-    await assertOnlyCopies(sourceEngine, targetEngine);
+    await emptyRefilledTables(sourceEngine, targetEngine);
     console.log('Copying facts...');
     progress.start('migrate.copy_facts');
-    factsResult = await copyMigrationFacts(sourceEngine, targetEngine, () => progress.tick(1));
-    openLoopsResult = await copyMigrationSimpleTable(sourceEngine, targetEngine, 'open_loops', () => progress.tick(1));
-    loopSuppressionsResult = await copyMigrationSimpleTable(sourceEngine, targetEngine, 'loop_suppressions', () => progress.tick(1));
+    factsResult = await copyMigrationFacts(sourceEngine, targetEngine, () => progress.tick(1), true);
+    openLoopsResult = await copyMigrationSimpleTable(sourceEngine, targetEngine, 'open_loops', () => progress.tick(1), true);
+    loopSuppressionsResult = await copyMigrationSimpleTable(sourceEngine, targetEngine, 'loop_suppressions', () => progress.tick(1), true);
     await copyMigrationNeedsRederive(sourceEngine, targetEngine, 'others');
     progress.finish();
     loopRowsFailed = reportLoopRowFailures({ open_loops: openLoopsResult, loop_suppressions: loopSuppressionsResult }, opts);
     console.log('Copying files...');
     progress.start('migrate.copy_files');
-    filesResult = await copyMigrationFiles(sourceEngine, targetEngine, () => progress.tick(1));
+    filesResult = await copyMigrationFiles(sourceEngine, targetEngine, () => progress.tick(1), true);
     progress.finish();
     filesRowsFailed = reportFileRowFailures(filesResult, opts);
     if (factsResult.failed.length > 0) {
@@ -1292,7 +1294,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
       }
     }
     // #13003: takes go last, so a run that fails anywhere before leaves none on the target for the next one to replace.
-    if (restLanded && projectionsFailed === 0) takesResult = await copyTakesAndReport(sourceEngine, targetEngine, { run, purge_count: manifest.purge_count }, progress);
+    if (restLanded && projectionsFailed === 0) takesResult = await copyTakesAndReport(sourceEngine, targetEngine, run, progress);
     if (takesResult?.failed.length === 0) {
       const existingFile = (await import('../core/config.ts')).loadConfigFileOnly() ?? ({} as GBrainConfig);
       const newConfig: GBrainConfig = {
@@ -1302,7 +1304,9 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
           ? { database_url: targetConfig.database_url, database_path: undefined }
           : { database_path: targetConfig.database_path, database_url: undefined }),
       };
-      saveConfig(newConfig);
+      configSwitched = await switchUnlessPurged(sourceEngine, manifest.purge_count, () => saveConfig(newConfig));
+    }
+    if (configSwitched) {
       // An exported connection-string env var overrides the file config for
       // every gbrain process (including the relaunched daemon), which would
       // silently keep the whole brain on the OLD engine after this flip.
@@ -1311,7 +1315,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
         console.warn('WARNING: a DATABASE_URL-style env var is exported and does not match the migration target.');
         console.warn('It overrides config.json for every gbrain process — unset it (shell profile, launchd plist, systemd unit) or the brain stays on the old engine.');
       }
-      clearManifest(); configSwitched = true;
+      clearManifest();
       await clearCopyRun(targetEngine).catch(() => undefined);
     }
     copyFinished = true;
@@ -1360,7 +1364,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     const parts = [
       failures.length > 0 ? `${migrated} of ${pagesToMigrate.length} pages copied, ${failures.length} failed (${completedSet.size} already done from a prior run)` : '',
       factsResult.failed.length > 0 ? `${factsResult.failed.length} fact row(s) failed` : '',
-      takesResult?.failed.length ? 'no takes copied' : '',
+      takesResult?.failed.length ? 'no takes copied' : takesResult ? 'something was purged meanwhile' : '',
       loopRowsFailed > 0 ? `${loopRowsFailed} open-loop row(s) failed` : '',
       filesRowsFailed > 0 ? `${filesRowsFailed} file row(s) failed` : '',
     ].filter(Boolean).join('; ');

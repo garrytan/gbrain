@@ -110,6 +110,7 @@ describe('gbrain migrate keeps takes (#13003)', () => {
     const restore = failTargetStatement(sql => sql.includes('INSERT INTO needs_rederive'), new Error('Connection terminated unexpectedly'));
     try { await expect(migrate()).rejects.toThrow('Connection terminated'); } finally { restore(); }
     expect(activeEngine()).toBe('postgres');
+    expect(await takeRows(source)).toEqual(before);
     await onTarget(async target => {
       expect(await target.executeRaw(`SELECT id FROM takes`)).toEqual([]);
     });
@@ -500,7 +501,7 @@ describe('gbrain migrate keeps takes (#13003)', () => {
       await onTarget(target => target.executeRaw("DELETE FROM config WHERE key LIKE 'migrate.cop%'"));
     }
 
-    /** Stops a run while it copies attachments, before the takes. */
+    /** Stops a run while it empties the tables it fills again, long before the takes. */
     async function failBeforeTakes() {
       const restore = failTargetStatement(sql => /DELETE FROM "?files"?/.test(sql), new Error('Connection terminated unexpectedly'));
       try { await expect(migrate()).rejects.toThrow('Connection terminated'); } finally { restore(); }

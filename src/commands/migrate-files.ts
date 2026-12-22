@@ -643,7 +643,7 @@ export async function countMigrationFiles(engine: BrainEngine): Promise<number> 
 /**
  * Copy the `files` table from source to target (#13091):
  * - Wipes target `files` before copying (idempotent across `--force` and retries),
- *   even when the source schema predates the `files` table.
+ *   even when the source schema predates the `files` table. With `emptied`, the caller did that and it deletes nothing.
  * - Remaps `page_id` via the source page's `(source_id, slug)` -> target `pages.id`
  *   lookup (fail-closed: an orphaned `page_id` or missing target page records a
  *   `missing_target_page` row failure and blocks the config flip).
@@ -660,6 +660,7 @@ export async function copyMigrationFiles(
   source: BrainEngine,
   target: BrainEngine,
   onRow?: () => void,
+  emptied = false,
 ): Promise<MigrateSimpleTableResult> {
   const result: MigrateSimpleTableResult = { copied: 0, failed: [], table_missing: false, skipped: 0 };
   const [
@@ -676,7 +677,7 @@ export async function copyMigrationFiles(
     tableColumns(target, 'access_members'),
   ]);
   if (sourceCols.length === 0) {
-    if (targetCols.length > 0) await deleteAllTargetFiles(target);
+    if (targetCols.length > 0 && !emptied) await deleteAllTargetFiles(target);
     return { copied: 0, failed: [], table_missing: true };
   }
   if (targetCols.length === 0) {
@@ -709,7 +710,7 @@ export async function copyMigrationFiles(
   const targetHasSources = targetSourcesCols.length > 0;
 
   // Wipe before inserting so retries and --force runs never accumulate stale rows.
-  await deleteAllTargetFiles(target);
+  if (!emptied) await deleteAllTargetFiles(target);
 
   // Build (source_id, slug) -> target pages.id map for live target pages and probe stale target access_members in one query.
   const targetPageMap = new Map<string, number>();

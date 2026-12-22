@@ -181,6 +181,80 @@ const ENV = ['GBRAIN_HOME', 'DATABASE_URL', 'GBRAIN_DATABASE_URL'] as const;
     }
   }, 150_000);
 
+  test('a purge cannot finish on the old brain between the last check and the switch', async () => {
+    process.env.GBRAIN_HOME = join(base, 'purge-at-switch');
+    const source = await isolatedPersistencePostgres(DB_URL);
+    const original = PostgresEngine.prototype.executeRaw;
+    let checks = 0;
+    let purge: Promise<string | undefined> | undefined;
+    const spy = spyOn(PostgresEngine.prototype, 'executeRaw').mockImplementation(async function (this: PostgresEngine, ...args: Parameters<typeof original>) {
+      const rows = await original.apply(this, args);
+      if (args[0].includes('FROM sources ORDER BY id FOR SHARE') && ++checks === 2) {
+        purge = source.engine.transaction(tx => bumpPurgeEpoch(tx, 'default')).then(() => loadConfigFileOnly()?.engine);
+        await Promise.race([purge, new Promise(resolve => setTimeout(resolve, 1000))]);
+      }
+      return rows;
+    } as typeof original);
+    try {
+      saveConfig({ engine: 'postgres', database_url: source.databaseUrl, ...LEGACY_EMBEDDING_CONFIG });
+      await seedTakes(source.engine);
+      await runMigrateEngine(source.engine, ['--to', 'pglite', '--path', join(base, 'purge-at-switch.pglite')]);
+      expect(loadConfigFileOnly()?.engine).toBe('pglite');
+      // The purge finished only once the old brain was no longer the one in use.
+      expect(await purge).toBe('pglite');
+    } finally {
+      spy.mockRestore();
+      _resetCliExitVerdictForTests();
+      await source.close();
+    }
+  }, 150_000);
+
+  test('a retry never deletes a row someone adds to the target while its tables are compared', async () => {
+    process.env.GBRAIN_HOME = join(base, 'refill-race');
+    saveConfig({ engine: 'pglite', database_path: join(base, 'unused.pglite'), ...LEGACY_EMBEDDING_CONFIG });
+    const source = new PGLiteEngine();
+    await source.connect({});
+    const target = await isolatedPersistencePostgres(DB_URL);
+    const original = PostgresEngine.prototype.executeRaw;
+    const added: Promise<unknown>[] = [];
+    let failing = true;
+    const spy = spyOn(PostgresEngine.prototype, 'executeRaw').mockImplementation(async function (this: PostgresEngine, ...args: Parameters<typeof original>) {
+      if (failing && args[0].includes('INSERT INTO takes')) throw Object.assign(new Error('refused'), { code: '23514' });
+      const rows = await original.apply(this, args);
+      // The retry has just looked at the last of the four tables; every one of them gets a new row before it goes on.
+      if (!failing && added.length === 0 && args[0] === 'SELECT 1 AS one FROM files LIMIT 1') {
+        for (const insert of [
+          "INSERT INTO facts (source_id, fact, source) VALUES ('default', 'only copy of this fact', 'cli:remember')",
+          "INSERT INTO open_loops (source_id, dedup_key, loop_type, summary, detector) VALUES ('default', 'k', 'decision_pending', 'only copy of this loop', 'manual')",
+          "INSERT INTO loop_suppressions (source_id, kind, value) VALUES ('default', 'sender', 'noreply@example.com')",
+          "INSERT INTO files (source_id, filename, storage_path, content_hash) VALUES ('default', 'a.txt', 'only/a.txt', 'h')",
+        ]) added.push(target.engine.executeRaw(insert));
+        await Promise.race([Promise.all(added), new Promise(resolve => setTimeout(resolve, 1000))]);
+      }
+      return rows;
+    } as typeof original);
+    const migrate = () => runMigrateEngine(source, ['--to', 'postgres', '--url', target.databaseUrl]);
+    try {
+      await source.initSchema();
+      await seedTakes(source);
+      await migrate();
+      expect(currentExitCode()).toBe(1);
+      _resetCliExitVerdictForTests();
+      failing = false;
+      await migrate();
+      await Promise.all(added);
+      expect(added.length).toBe(4);
+      expect(loadConfigFileOnly()?.engine).toBe('postgres');
+      expect((await target.engine.executeRaw<{ fact: string }>('SELECT fact FROM facts ORDER BY id')).map(r => r.fact)).toEqual(['acme-example shipped in May', 'only copy of this fact']);
+      expect(await target.engine.executeRaw('SELECT summary, value, storage_path FROM open_loops, loop_suppressions, files')).toEqual([{ summary: 'only copy of this loop', value: 'noreply@example.com', storage_path: 'only/a.txt' }]);
+    } finally {
+      spy.mockRestore();
+      _resetCliExitVerdictForTests();
+      await source.disconnect();
+      await target.close();
+    }
+  }, 150_000);
+
   test('takes in a schema that is not first on the search path are copied, not skipped', async () => {
     process.env.GBRAIN_HOME = join(base, 'search-path');
     const source = await isolatedPersistencePostgres(DB_URL);
