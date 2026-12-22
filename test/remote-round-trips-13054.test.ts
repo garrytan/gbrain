@@ -16,6 +16,7 @@ import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../src/core/facts-fence.ts';
 import { withTrustPromotion } from '../src/core/persistence/context.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { prepareAppendMutation } from '../src/core/persistence/page-append.ts';
+import { preparePageMutation } from '../src/core/persistence/page-prepare.ts';
 import { assertToolCallsKept } from '../src/core/persistence/read-quote-guard.ts';
 import { prepareStreamedUpload } from '../src/core/persistence/upload-streamed.ts';
 import { registerLocalWriter, withVerifiedLocalRegistration, type LocalRegistration } from '../src/core/persistence/identity.ts';
@@ -98,6 +99,12 @@ describe('a body of any size, read in chunks', () => {
       expect(await holdsReadQuote(slug, chunks(quoted.replaceAll('\n', '\r\n'), size))).toBe(true);
       expect(await holdsReadQuote('notes/other', chunks(quoted, size))).toBe(false);
       expect(await holdsReadQuote(slug, chunks(`${marker} ${marker}\n\n\`\`\`text\nx\n\`\`\`\n${marker}\n\`\`\`js\nx\n\`\`\``, size))).toBe(false);
+    }
+    const unclosed = (line: string) => `${marker}\n${/^`+/.exec(fenceTranscriptText('Body with ``````` ticks.', slug).split('\n')[1]!)![0]}text\nNo end.\n${line}\nMore.`;
+    const fence = '`'.repeat(8);
+    for (const size of [1 << 16, 1 << 20, 1 << 23]) {
+      expect(await holdsReadQuote(slug, chunks(unclosed(`${fence}${' '.repeat(3 << 20)}`), size))).toBe(true);
+      expect(await holdsReadQuote(slug, chunks(unclosed(`${fence}${' '.repeat(3 << 19)}x${' '.repeat(3 << 19)}`), size))).toBe(false);
     }
   });
 
@@ -521,6 +528,10 @@ for (const backend of testBackends()) {
           'an unclosed quote where the head ends in a code block': `${marker}\n\`\`\`text\nNo end.\n${'x'.repeat(Math.max(0, 256 * 1024 - Buffer.byteLength(doc(`${marker}\n\`\`\`text\nNo end.\n\n\`\`\``)) + 1))}\n\`\`\`js\nx\n`,
           'its marker line in prose': `Reads add ${marker} above the text.\n\n${marker}\n\n\`\`\`js\nexample();\n\`\`\``,
         })) expect({ name, ...await streamed(slug, [doc(body)]) }).toMatchObject({ name, ok: true });
+        const bare = `Notes on quotes.\n\n${marker}\n\`\`\`text\nNo end.\n`;
+        const cutLine = `${bare}${'x'.repeat(256 * 1024 - Buffer.byteLength(bare) - 4)}\n\`\`\`js\nx\n`;
+        expect(cutLine.slice(0, 256 * 1024)).toEndWith('\n```');
+        expect({ slug, ...await streamed(slug, [cutLine]) }).toMatchObject({ slug, ok: true });
       }
     }, 180_000);
 
@@ -655,13 +666,15 @@ for (const backend of testBackends()) {
           await seed(slug, doc(i ? 'Body.' : `Body.\n\n${fenceTranscriptText('Body.', slug)}`).replace('---\n', '---\nvisibility: private\n'));
           await promote(slug);
           const { id, ref } = await stage(slug, [fenceTranscriptText('', slug)], 'append', false);
-          await engine.executeRaw(`UPDATE page_body_stagings SET state = 'sealed' WHERE id = $1::uuid`, [id]);
+          await engine.executeRaw(`UPDATE page_body_stagings SET state = 'sealed', principal_kind = 'oauth_client', principal_id = 'agent-example' WHERE id = $1::uuid`, [id]);
           const { page } = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
           const write = { id: randomUUID(), operation: 'append_page', source_id: 'default', slug, page_id: page.id, principal_kind: 'oauth_client', principal_id: 'agent-example',
             authority: { ...auth, remote: true }, intent: { slug, region: 'truth', separator: 'auto', body_ref: ref } };
-          queued.push(await prepareAppendMutation(engine, write as never, { engine: backend } as never).then(() => 'stored', (error: { code?: string; message: string }) => `${error.code} ${error.message}`));
+          for (const prepare of [() => prepareAppendMutation(engine, write as never, { engine: backend } as never), () => preparePageMutation(engine, { ...write, operation: 'put_page', intent: { slug, body_ref: ref } } as never, { engine: backend } as never)]) {
+            queued.push(await prepare().then(() => 'stored', (error: { code?: string; message: string }) => `${error.code} ${error.message}`));
+          }
         }
-        expect(queued).toEqual(['page_not_found Page not found.', 'page_not_found Page not found.']);
+        expect(queued).toEqual(Array(4).fill('page_not_found Page not found.'));
       } finally { rmSync(join(home, '.gbrain', 'config.json'), { force: true }); }
     }, 90_000);
 
