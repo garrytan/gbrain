@@ -54,13 +54,38 @@ Two halves of one loop:
    new session; sessions it split into parts before keep their parts; the
    manual path converts one page per conversation, then
    `gbrain import`/`gbrain sync`) → parser validation →
-   fact extraction → gap check.
+   fact extraction (only if the user opts in) → gap check.
 2. **RETRIEVE** — search the archive, pull threads, build timelines, and
    answer "when did I first discuss X".
 
 Years of AI-assistant history is one of the largest personal corpora most
 users own. This skill makes it first-class brain content instead of a JSON
 blob in a downloads folder.
+
+## Before a bulk import: show the plan and wait
+
+This covers bulk imports you run, such as chat history files. The automatic
+archive (`gbrain transcripts archive`, on by default on a personal brain)
+needs no question.
+
+1. **Preview, writing nothing.** Native: `gbrain transcripts ingest <file>
+   --dry-run` (add `--json` for the slugs). Manual: convert into a private
+   local folder and count there; `gbrain import` has no dry run.
+2. **Show one plan:** who can read the target brain (`gbrain whoami`), input,
+   destination, native or manual, counts, redactions, and paid background
+   work: event and atom extraction (`gbrain doctor --only
+   auto_chronicle,extract_atoms_backlog --json`), plus embeddings if a key is
+   set. Event extraction is on by default.
+3. **Wait for a yes.** It covers the whole plan; ask again only if the plan
+   changes. If the user declines a paid step, turn it off (`gbrain config set
+   auto_chronicle false` stops event extraction for the whole brain) and
+   confirm it with the same check. If you can't confirm it, don't import.
+4. **Import one thread first** (native: `--limit 1`), then rerun that check: a
+   native import's receipt doesn't list queued paid work. Stop if anything the
+   user didn't approve is pending. Then import only what they approved.
+
+Fact extraction (`--facts`, `gbrain extract-conversation-facts`) and
+engineering episodes need a separate yes.
 
 **A native importer now exists: `gbrain transcripts ingest`.** It parses
 agent session logs (Claude Code, Codex, OpenClaw, Hermes, Grok Build) AND
@@ -71,7 +96,7 @@ over the manual procedure whenever the source is one of those seven
 formats:
 
 ```
-gbrain transcripts ingest ~/Downloads/conversations.json   # unzip first
+gbrain transcripts ingest ~/Downloads/conversations.json --dry-run   # unzip first; after the yes, drop --dry-run
 gbrain transcripts ingest                                  # discover harness logs
 gbrain transcripts ingest --max-bytes 4gb <store>          # oversized store (omit = per-format caps)
 gbrain transcripts ingest converted.json --format claude-export --provider muse-example

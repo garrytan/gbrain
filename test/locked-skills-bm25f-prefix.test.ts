@@ -6,6 +6,11 @@
  * bytes of its trimmed Markdown body (boundBody). Rewriting that prefix shifts
  * corpus avgdl/IDF and regresses calibrated routing gates.
  *
+ * voice-note-ingest, conversation-archive and webhook-transforms carry newer
+ * body pins: their consent rule moved into the prefix on purpose
+ * (test/skills-ask-first.test.ts), after the routing-eval intents of every
+ * skill ranked no worse than before.
+ *
  * Pins:
  * 1. All 20 locked GBrain-origin skills touched by #11257 keep their exact
  *    v0.60.781.0 BM25F frontmatter fields and first-4 KB boundBody prefix
@@ -95,7 +100,7 @@ const LOCKED_20_V060781: Record<string, PinnedBm25Prefix> = {
   },
   'conversation-archive': {
     bm25FmSha256: '34bd4c978a03f0c7993e92e0766b29096fdc5d437e0489ac535c3d029137a273',
-    boundBodySha256: 'fc964324796535a41162df7900f35abff1918c0548f7e60eb401a78458736b48',
+    boundBodySha256: 'c8806c4d909384a1dec32adfa24ae73fe47b194e23ff9517f81e3cfe0198d382',
   },
   'daily-task-manager': {
     bm25FmSha256: '673230f31a57525e21702d70c90bbb12df9e2a059511572d39bdc6fff72b95a0',
@@ -127,11 +132,11 @@ const LOCKED_20_V060781: Record<string, PinnedBm25Prefix> = {
   },
   'voice-note-ingest': {
     bm25FmSha256: '564914a083097437b596bbca5fdbb3688bc57b3c57b5ac7715ef06dc3eecbe95',
-    boundBodySha256: '0ed3ab8756de0b2caac412a96642a35894e483c3bce0156ab106800cd71d1737',
+    boundBodySha256: 'a88e2192a57fbe12a740a1a954f5a74e4209a93632dba3040e54082f3daf0c67',
   },
   'webhook-transforms': {
     bm25FmSha256: '22146cb25d2e1f8103496b899e062b6678bef955f79e59b7d0edcfadfcab7938',
-    boundBodySha256: 'fab48bd50bc14d66739e740efa4e7553128e4508ce66c5963df0f039c664648d',
+    boundBodySha256: '315149950b853acdde1d1bec6924422cccdd3ea7acadc3b300e280db85845d91',
   },
 };
 

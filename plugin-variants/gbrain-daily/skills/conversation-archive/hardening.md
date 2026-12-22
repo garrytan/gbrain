@@ -121,8 +121,10 @@ Present one concise consent preview before writing:
 
 Wait for explicit approval, then run **one canary write** (or native dry-run)
 and inspect `facts_backstop` and `chronicle_backstop` in the write receipt
-before releasing any bulk wave. If the receipt shows an unapproved paid flow
-queued, stop immediately.
+before releasing any bulk wave. `gbrain transcripts ingest` doesn't print
+those fields: after a native `--limit 1` canary, read the pending count from
+`gbrain doctor --only auto_chronicle,extract_atoms_backlog --json` instead. If
+either shows an unapproved paid flow queued, stop immediately.
 
 ## Step 3A: Native Lane (Local CLI)
 

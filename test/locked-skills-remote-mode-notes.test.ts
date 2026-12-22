@@ -35,8 +35,8 @@ function bodyAfterFrontmatter(text: string): string {
 
 const PINNED_RAW_4096: Record<string, { len: number; sha256: string }> = {
   'skills/webhook-transforms/SKILL.md': {
-    len: 3197,
-    sha256: '41dd76d245a4fde09eec06beac52cc49f588564cd35445c2679e774a4b620393',
+    len: 3819,
+    sha256: '3473eb16a9d70a803ac0cacccd6109010c7d41e1e8b93d7e755a21b587ed0556',
   },
   'skills/daily-task-prep/SKILL.md': {
     len: 2384,
@@ -60,7 +60,7 @@ const PINNED_RAW_4096: Record<string, { len: number; sha256: string }> = {
   },
   'skills/conversation-archive/SKILL.md': {
     len: 4096,
-    sha256: '8a3347f006b38c3a94a8a45fafc067d1769b55e136c6f0ae33b60f5a6a23df0f',
+    sha256: '04b32d9898a528b6ee558ace1ebe38c198b7338951f9cfa7ce99d8cfbb248e61',
   },
   'skills/research-compendium/SKILL.md': {
     len: 4096,
@@ -72,7 +72,7 @@ const PINNED_RAW_4096: Record<string, { len: number; sha256: string }> = {
   },
   'skills/voice-note-ingest/SKILL.md': {
     len: 4096,
-    sha256: '25a9de03a1af8bd9460575b26c7b709b209e33792d456ab2dfb53d9cb33a583b',
+    sha256: 'd64777d2ce694c9a427c3973f79af275e119228137598c764b2b273ddb817364',
   },
   'skills/perplexity-research/SKILL.md': {
     len: 4096,

@@ -43,27 +43,41 @@ The Analysis section can interpret; the transcript section is sacred.
 
 The user sends an audio or voice message via any channel (a chat app, a
 voice memo upload, an agent host's audio attachment). The host agent typically provides
-the transcript text. If not, transcribe it with your host's transcription
-tool (Groq Whisper is fast and cheap; OpenAI Whisper works too — segment
-audio > 25MB via ffmpeg first).
+the transcript text. If not, transcribe it on this machine first, as below.
+
+## Ask before uploading or filing
+
+- **Transcribe locally by default,** for example with a local `whisper`
+  (gbrain has no transcribe command). Only if that isn't possible, tell the
+  user the provider, the likely cost and how long it keeps the audio, and get
+  a yes before any raw audio leaves the machine. On a no, work from text they
+  supply.
+- **Before filing, show one preview and wait for a yes:** target brain and who
+  can read it, slugs, changes, redactions, and whether facts will be extracted
+  (a paid step; `facts_backstop: false` in the page's frontmatter turns it
+  off). That yes covers the whole preview; ask again only if it changes.
+- **Keep text only by default.** Keeping the audio is its own question in that
+  preview, naming the file and the storage backend, and works only in the
+  local CLI. If you found sensitive spans, don't keep the audio unless the user
+  cleared each one.
 
 ## The pipeline
 
 ```
-1. STORE       → Upload original audio to gbrain storage backend
-                 (S3 / Supabase Storage / local — pluggable per
-                 src/core/storage.ts).
-2. TRANSCRIBE  → Use the agent-provided transcript verbatim, OR
-                 transcribe the audio yourself (see "When to invoke")
-                 if no transcript was supplied.
-3. ROUTE       → Apply the decision tree (below) to find the right
+1. TRANSCRIBE  → Use the agent-provided transcript verbatim, OR
+                 transcribe the audio locally if none was supplied.
+2. ROUTE       → Apply the decision tree (below) to find the right
                  destination directory.
+3. ASK         → Show the preview above and wait for a yes.
 4. WRITE       → Create / update the destination brain page; preserve the
                  verbatim transcript in a block-quoted "User's Words"
                  section.
 5. CROSS-LINK  → For every entity mentioned (person, company), add a
                  timeline back-link from THEIR brain page to THIS one
                  (Iron Law per conventions/quality.md).
+6. STORE       → Only if the user said yes to keeping the audio: upload it
+                 with `gbrain files upload-raw <audio> --page <slug>`
+                 (S3 / Supabase Storage / local).
 ```
 
 ## Decision tree (where the content goes)
@@ -104,7 +118,8 @@ originals/ page AND update the person's timeline.
 Keep the voice-note metadata in this skeleton for every route. The shown type
 and subtype are for `originals/` on `gbrain-base-v2`; for `ideas/` on v2,
 keep `type: concept` and use `subtype: idea`. For other routes or packs, use
-the active source's declared type and the applicable subtype.
+the active source's declared type and the applicable subtype. Leave out
+`storage_path` and the audio link when the audio wasn't kept.
 
 ```markdown
 ---
