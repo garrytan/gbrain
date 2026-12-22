@@ -28,7 +28,7 @@ import { renderSessionParts } from '../src/core/transcripts/render.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
 
-type Turn = { role: 'user' | 'assistant'; text: string };
+type Turn = { role: 'user' | 'assistant'; text: string; /** The next turn carries this one's minute. */ sameMinute?: boolean };
 const TODAY = new Date().toISOString().slice(0, 10);
 const PASTED = `On ${TODAY} I signed the lease for the Harbor Street office. I predict rents fall by half next year.`;
 const OWN = `On ${TODAY} I moved the weekly sync to Tuesdays. I predict the beta ships in March.`;
@@ -63,7 +63,7 @@ for (const backend of testBackends()) describe(`[${backend}] a paste in a saved 
     const { parts } = renderSessionParts({
       session: {
         meta: { harness: 'claude-code', sessionId: `session-${n}`, ownerBasis: 'session_user' },
-        messages: turns.map((turn, i) => ({ ...turn, timestamp: new Date(Date.parse(`${TODAY}T00:00:00.000Z`) + i * 60_000).toISOString() })),
+        messages: turns.map((turn, i) => ({ ...turn, timestamp: new Date(Date.parse(`${TODAY}T00:00:00.000Z`) + (turns[i - 1]?.sameMinute ? i - 1 : i) * 60_000).toISOString() })),
       },
       redactionCount: 0, imperativesFlagged: 0,
     }, { sourcePath: '', partTargetBytes: opts.partBytes ?? 20_000_000, layout: opts.partBytes ? 'split' : 'single', owner: { member: null } });
@@ -132,7 +132,7 @@ for (const backend of testBackends()) describe(`[${backend}] a paste in a saved 
     });
 
     test(`${name}: an unclosed paste ends with its message`, async () => {
-      const given = await read(await saved([{ role: 'user', text: `Keep this: <pasted_content id="5">\n${`${PASTED}\n`.repeat(6)}` }, reply, { role: 'user', text: OWN }]));
+      const given = await read(await saved([{ role: 'user', text: `Keep this: <pasted_content id="5">\n${`${PASTED}\n`.repeat(6)}`, sameMinute: true }, { role: 'user', text: OWN }, reply]));
       expect(given).toContain('Keep this:');
       expect(given).toContain(OWN);
       expect(given).toContain(reply.text);
@@ -161,6 +161,17 @@ for (const backend of testBackends()) describe(`[${backend}] a paste in a saved 
     expect(events.map(row => row.what)).toEqual([`On ${TODAY} I moved the weekly sync to Tuesdays`]);
     expect((await engine.executeRaw<{ c: string }>('SELECT claim_text AS c FROM take_proposals WHERE source_id=$1 AND claim_text LIKE $2', [sourceId, 'I predict%'])).map(row => row.c)).toEqual(['I predict the beta ships in March']);
     expect((await engine.executeRaw<{ f: string }>("SELECT fact AS f FROM facts WHERE source_id=$1 AND fact NOT LIKE 'EXTRACTION%'", [sourceId])).map(row => row.f)).toEqual(['I moved the weekly sync to Tuesdays']);
+  });
+
+  test('--force withdraws the facts an earlier release recorded from a paste and keeps what the user typed', async () => {
+    const { sourceId, slugs } = await saved([{ role: 'user', text: `${longPaste(600)}\n${OWN}` }, reply]);
+    const run = (force: boolean, facts: (text: string) => string[]) => runExtractConversationFactsCore(engine, { sourceId, slug: slugs[0]!, force, noEmbed: true, sleepMs: 0,
+      extractor: async input => facts(input.turnText).map(fact => ({ fact, kind: 'event', entity_slug: null, confidence: 1, notability: 'high', source: 'x', attributed_to: 'user' }) as never) });
+    const active = async () => (await engine.executeRaw<{ f: string }>("SELECT fact AS f FROM facts WHERE source_id=$1 AND expired_at IS NULL AND fact NOT LIKE 'EXTRACTION%' ORDER BY fact", [sourceId])).map(row => row.f);
+    await run(false, () => ['I moved the weekly sync to Tuesdays', 'I signed the lease for the Harbor Street office']);
+    expect(await active()).toHaveLength(2);
+    await run(true, text => text.match(/I (?:signed|moved) [^.]+/g) ?? []);
+    expect(await active()).toEqual(['I moved the weekly sync to Tuesdays']);
   });
 
   test('a page stored in segments: the chronicle and conversation facts read past a paste of many segments', async () => {
@@ -214,10 +225,12 @@ describe('typedPageText', () => {
     expect(typed).not.toMatch(/\bz\b|pasted_content/);
   });
 
-  test('an unclosed paste does not swallow the user\'s next message after a reply in the same minute', () => {
-    const body = page(`**User** ${at(1)}: <pasted_content id="1">\ncut off`, `**Assistant** ${at(1)}: ok`, `**User** ${at(1)}: my own words`);
-    expect(typedPageText(body)).toContain('my own words');
-    expect(typedPageText(body)).not.toContain('cut off');
+  test('an unclosed paste does not swallow the user\'s next message in the same minute, with or without a reply between', () => {
+    for (const between of [[`**Assistant** ${at(1)}: ok`], []]) {
+      const body = page(`**User** ${at(1)}: <pasted_content id="1">\ncut off`, ...between, `**User** ${at(1)}: my own words`);
+      expect(typedPageText(body)).toContain('my own words');
+      expect(typedPageText(body)).not.toContain('cut off');
+    }
   });
 
   test('the typed lead of a body read in blocks equals the start of the whole typed text, wherever the blocks are cut', () => {
@@ -252,6 +265,7 @@ describe('pasteCarriedInto', () => {
     expect(await into([`**User** ${at(1)}: ${paste('x')} typed`, middle])).toBeNull();
     expect(await into([middle, middle])).toBeNull();
     expect(await into([open, `**User** ${at(2)}: a new message`])).toBeNull();
+    expect(await into([open, page(open, `**User** ${at(1)}: a new message in the same minute`)])).toBeNull();
   });
   test('without the part before it, a closing tag alone still marks a piece', async () => {
     expect(await pasteCarriedInto(parts([]), { slug: 's-p2' }, `**User** ${at(1)}: y </pasted_content id="1"> mine`)).toBe(0);

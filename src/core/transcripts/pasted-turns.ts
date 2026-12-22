@@ -26,26 +26,22 @@ const isAssistant = (speaker: string) => speaker.trim().toLowerCase() === 'assis
 
 /**
  * Reads one page's messages in order and returns what each speaker typed: the message text itself when it holds no
- * paste. `key` names a message (speaker and time), so a message rendered as several blocks is read as one.
+ * paste. An unclosed paste ends with its message, because render.ts never puts two pieces of one message on a page.
  * `carriedAt` is the position of the message that starts inside a paste an earlier part opened.
  */
-export function typedTurnReader(carriedAt: number | null = null): (speaker: string, key: string, text: string) => string {
+export function typedTurnReader(carriedAt: number | null = null): (speaker: string, text: string) => string {
   let position = 0;
-  let open: string | null = null;
-  return (speaker, key, text) => {
-    const continues = position === carriedAt || open === key;
-    position++;
-    open = null;
+  return (speaker, text) => {
+    const continues = position++ === carriedAt;
     if (isAssistant(speaker)) return text;
     let rest = text;
     if (continues) {
       const end = pasteContinuationEnd(text);
-      if (end < 0) { open = key; return ''; }
+      if (end < 0) return '';
       rest = text.slice(end);
     }
-    const split = splitPastedContent(rest);
-    if (split.tail !== null) open = key;
-    return split.text === text ? text : split.text.trim();
+    const typed = splitPastedContent(rest).text;
+    return typed === text ? text : typed.trim();
   };
 }
 
@@ -74,7 +70,7 @@ export function typedPageText(body: string, carriedAt: number | null = null): st
   const { lead, blocks } = turnBlocks(body);
   const read = typedTurnReader(carriedAt);
   return lead + blocks.map(block => {
-    const typed = read(block.speaker, block.anchor, block.text);
+    const typed = read(block.speaker, block.text);
     return typed === '' && block.text !== '' ? '' : block.anchor + typed + block.trailing;
   }).join('');
 }
@@ -98,6 +94,7 @@ export async function pasteCarriedInto(engine: Pick<BrainEngine, 'getPage'>, pag
     const piece = pieces.find(p => p.anchor === last.anchor);
     if (!piece) return null;
     if (!last.text.includes(OPEN) && !last.text.includes(CLOSE)) continue;
+    if (piece.text === last.text) return null; // a whole message repeated as overlap, not the next piece of one
     const end = pasteContinuationEnd(last.text);
     return splitPastedContent(end < 0 ? last.text : last.text.slice(end)).tail === null ? null : piece.i;
   }

@@ -5,4 +5,4 @@
 - What you typed after a long paste is now read. Before, the paste could fill the whole reading window.
 - Dream `synthesize` still takes ideas from pasted text, but its prompt now says someone else wrote it, and a pasted quote presented as yours is removed from the idea page.
 - Saved session pages keep the pasted text, and search still finds it.
-- Facts, events, takes and atoms recorded from pasted text before this release are not removed. A page is read the new way only when it changes, or for facts when you run `gbrain extract-conversation-facts --slug <page> --force`.
+- Upgrading does not remove what was recorded from pasted text before. When a saved session page changes, gbrain reads it the new way and withdraws the facts, atoms and events it had recorded from that page before. To do that for one page's facts now, run `gbrain extract-conversation-facts --slug <page> --force`. Proposed takes stay until you reject them. Facts and events also stay when the page has nothing left to learn from without the paste. The guide shows how to list all of these ([Pasted content](docs/guides/ambient-writeback.md#pasted-content)).

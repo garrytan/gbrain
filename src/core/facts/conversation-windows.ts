@@ -305,7 +305,7 @@ export function createWindowStream<Tag>(opts: SplitSegmentsOpts = {}) {
   };
   return {
     push(stored: ConversationMessage, tag: Tag): WindowPush<Tag> {
-      const m = typedTurn(stored, typed(stored.speaker, `${stored.speaker}\0${stored.timestamp}`, stored.text));
+      const m = typedTurn(stored, typed(stored.speaker, stored.text));
       const ts = Date.parse(m.timestamp);
       if (!Number.isFinite(ts) || (Number.isFinite(sinceMs) && ts <= sinceMs)) return { accepted: false, windows: [] };
       const windows: TaggedWindow<Tag>[] = [];

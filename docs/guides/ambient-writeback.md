@@ -279,9 +279,22 @@ captured as a fact about you.
   it too. `synthesize` may take ideas from pasted text, but it is told that
   someone else wrote it, and a pasted quote presented as yours is removed from
   the idea page.
-- **Earlier releases.** Events, takes, facts and atoms already recorded from a
-  paste on a saved session page stay until that page changes and is read
-  again, or until you remove them.
+- **Earlier releases.** Upgrading does not remove what was already recorded
+  from a paste on a saved session page. When that page changes, it is read the
+  new way, and the facts, atoms and events recorded from it before are
+  withdrawn. `gbrain extract-conversation-facts --slug <page> --force` does the
+  same for one page's facts now, with a model call: every earlier fact from
+  the page is withdrawn, and the ones you typed are recorded again. Proposed
+  takes stay until you reject them. Facts and events also stay when the page
+  has nothing left to learn from without the paste.
+- **Listing them.** No command picks out paste-derived records, but each one
+  names its page. For a page whose text holds `<pasted_content id=`:
+  `gbrain recall --session "cli:extract-conversation-facts:<page>"` lists its
+  facts, `gbrain list --type atom --where source_slug=<page>` its atoms, and
+  `gbrain takes propose` the waiting takes with their pages. An event
+  (`gbrain list --type event`) names its page in `event.depth`. Remove a wrong
+  one with `gbrain forget <fact-id>`, `gbrain takes propose --reject <id>` or
+  `gbrain delete <slug>`.
 - **Repair.** Facts extracted from pastes by releases before v0.60.30.0 stay
   active until removed. `gbrain repair captured-facts --include-ambiguous`
   lists likely paste-derived facts (a word-overlap heuristic against the
