@@ -740,7 +740,6 @@ export async function narrowStagedPrivateFacts(
   if (narrowed.length) await tx.narrowConversationExpiredCopies(sourceId, slug, narrowed);
 }
 
-/** The page a run was reading is no longer there. */
 export class ConversationPageGoneError extends Error {}
 
 /** Hold a page for the rest of the transaction and confirm it is still the one the run read (#11579). */

@@ -484,6 +484,7 @@ export async function processSegmentedConversationPage(run: SegmentedConversatio
       await holdConversationPage(db, sourceId, page);
       let unchanged = true;
       if (final) {
+        await db.lockPageById(page.id);
         const now = await db.getPage(page.slug, { sourceId });
         unchanged = !!now && now.id === page.id && regularPageVersionToken(now) === versionToken;
       }
