@@ -15,9 +15,9 @@ export function flushContentHash(page: PageInput): string | null {
 /**
  * Refuses a write of a page whose `flush` hash (`flushContentHash`) was purged, as the database trigger refuses its
  * `hash` (purge-schema.ts `gbrain_refuse_purged_page`), which is all the trigger sees. As there, a write that leaves the
- * page's content as it is passes.
+ * page's content as it is passes, unless `slug` is null.
  */
-export async function refusePurgedFlush(read: (sql: string, params: unknown[]) => Promise<unknown[]>, page: { sourceId: string; slug: string; hash: string; flush: string | null | undefined }): Promise<void> {
+export async function refusePurgedFlush(read: (sql: string, params: unknown[]) => Promise<unknown[]>, page: { sourceId: string; slug: string | null; hash: string; flush: string | null | undefined }): Promise<void> {
   if (!page.flush) return;
   const purged = await read(`SELECT 1 FROM page_purges WHERE source_id=$1 AND content_hash=$4
     AND NOT EXISTS (SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND content_hash=$3) LIMIT 1`, [page.sourceId, page.slug, page.hash, page.flush]);

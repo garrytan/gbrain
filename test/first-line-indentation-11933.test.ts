@@ -165,6 +165,17 @@ for (const backend of testBackends()) {
   }, { databaseUrl, setup: setupWith({ 'notes/indented': doc(CODE.trim(), '', 'indented'), 'notes/committed': doc(CODE.trim(), '', 'committed'),
     'notes/timeline': doc('Text.', TIMELINE.trimStart(), 'timeline') }) }), 180_000);
 
+  test(`[${backend}] a clean filter that hides the indentation from Git does not make a write replace the edit`, () => managedBrain(async ({ engine, root, ctx }) => {
+    expect((await performManagedSync(engine, OPTS)).status).toBe('first_sync');
+    writeFileSync(join(root, '.git/info/attributes'), '*.md filter=flush\n');
+    git(root, 'config', 'filter.flush.clean', "sed 's/^ *npm install/npm install/'");
+    const edited = doc(CODE, '', 'filtered');
+    write(root, 'notes/filtered', edited);
+    expect(git(root, 'diff', '--stat')).toBe('');
+    await expect(put(ctx, 'notes/filtered', doc(`${CODE.trim()}\n\nFrom another writer.`, '', 'filtered'))).rejects.toThrow();
+    expect(parseMarkdown(file(root, 'notes/filtered')).compiled_truth).toBe(CODE);
+  }, { databaseUrl, setup: setupWith({ 'notes/filtered': doc(CODE.trim(), '', 'filtered') }) }), 180_000);
+
   test(`[${backend}] a write leaves an edited database-only cache file whose indentation changed`, () => managedBrain(async ({ engine, root, ctx }) => {
     const slug = 'conversations/example', edited = doc(CODE.replace('    npm install', '  npm install'), '', 'Cache');
     write(root, slug, edited);

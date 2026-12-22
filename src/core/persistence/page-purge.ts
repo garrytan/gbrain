@@ -322,6 +322,9 @@ async function tombstonePage(tx: BrainEngine, sourceId: string, slug: string, pa
   const meta = (v: Record<string, unknown>) => ({ title: String(v.title ?? ''), type: v.type as never, frontmatter: (v.frontmatter ?? {}) as Record<string, unknown>,
     tags: Array.isArray(v.tags) ? v.tags.map(String) : [] });
   if (stored.hash) hashes.add(stored.hash);
+  // #11933: the hashes an older gbrain on this brain computes for the page. One that another page's purge holds stays that
+  // page's, so clearing this purge never clears the other.
+  const older = new Set<string>();
   // Wave B (spec 5, 11): a segmented body is never held whole: its stored hash (and a version's) is the import hash, and
   // the purge-overlaid hash is streamed from its segments.
   const overlaid = (fence: string) => dropPurgedFenceRows(tx, sourceId, fence, slug);
@@ -336,14 +339,18 @@ async function tombstonePage(tx: BrainEngine, sourceId: string, slug: string, pa
     for (const text of [body, { ...body, compiled_truth: await overlaid(body.compiled_truth), timeline: await overlaid(body.timeline ?? '') }]) {
       hashes.add(contentHash(text));
       const flush = flushContentHash(text);
-      if (flush) hashes.add(flush);
+      if (flush) older.add(flush);
     }
   }
   for (const body of segmented) {
-    for (const hash of await rewrittenContentHashes(tx, pageId, sourceId, body.generation, overlaid, body.meta)) hashes.add(hash);
+    const { hash, flush } = await rewrittenContentHashes(tx, pageId, sourceId, body.generation, overlaid, body.meta);
+    if (hash) hashes.add(hash);
+    for (const known of flush) older.add(known);
   }
-  await tx.executeRaw(`INSERT INTO page_purges(source_id,content_hash,slug,request_id) SELECT $1,h,$3,$4::uuid FROM unnest($2::text[]) AS h
-    ON CONFLICT (source_id,content_hash) DO UPDATE SET slug=EXCLUDED.slug,request_id=EXCLUDED.request_id,purged_at=now()`, [sourceId, [...hashes], slug, requestId]);
+  for (const [found, conflict] of [[hashes, 'DO UPDATE SET slug=EXCLUDED.slug,request_id=EXCLUDED.request_id,purged_at=now()'], [older, 'DO NOTHING']] as const) {
+    await tx.executeRaw(`INSERT INTO page_purges(source_id,content_hash,slug,request_id) SELECT $1,h,$3,$4::uuid FROM unnest($2::text[]) AS h
+      ON CONFLICT (source_id,content_hash) ${conflict}`, [sourceId, [...found], slug, requestId]);
+  }
 }
 
 /** Inside the coordinated delete transaction, before the page row is deleted. */

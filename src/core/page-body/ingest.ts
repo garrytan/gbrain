@@ -96,7 +96,7 @@ export interface PreparedSegmentedBody {
    */
   priorStale: boolean;
   body: SegmentedBodyColumns;
-  /** The body's `flushContentHash` (facts/purged-flush.ts), null when neither region starts indented. */
+  /** The body's `flushContentHash` (facts/purged-flush.ts), null when neither region starts indented; absent when the write changes part of a stored body. */
   flushHash?: string | null;
   /** No manifest row changed: the write changes metadata only. */
   bodyUnchanged: boolean;
@@ -471,6 +471,17 @@ export async function stageOccurrenceChunks(engine: BrainEngine, input: { pageId
     if (engine.kind === 'pglite') await new Promise(resolve => setImmediate(resolve));
   }
   return { rows, occurrences: done, indexes };
+}
+
+/** The `flushContentHash` (facts/purged-flush.ts) of a stored segmented body, read one segment at a time. */
+export async function segmentedFlushHash(engine: BrainEngine, pageId: number, sourceId: string, meta: { title: string; type: string; frontmatter: JsonObject; tags: string[] }): Promise<string> {
+  const flush = ContentHashStream.begin(meta), leading = { truth: true, timeline: true };
+  for await (const { region, bytes } of readSegmentedBody(engine, pageId, sourceId)) {
+    const text = utf8.decode(bytes), kept = leading[region] ? text.trimStart() : text;
+    if (kept) leading[region] = false;
+    if (region === 'truth') flush.pushTruth(kept); else flush.pushTimeline(kept);
+  }
+  return flush.finish(meta);
 }
 
 /** The stored body of `pageId` at `generation` (default live), region by region, one segment at a time. */

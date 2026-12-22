@@ -250,19 +250,19 @@ export async function rewriteSegmentedGeneration(tx: BrainEngine, pageId: number
 /**
  * `content_hash` of a segmented page's body at `generation` with its fences
  * rewritten (as an import through the purge overlay would hash it), streamed,
- * when a fence changes; and, for a body whose text or timeline starts indented,
+ * null when no fence changes, so the stored hash stands; and, for a body whose text or timeline starts indented,
  * its `flushContentHash` (facts/purged-flush.ts) before and after the rewrite.
- * Empty when neither holds, so the stored hash stands.
  */
 export async function rewrittenContentHashes(engine: BrainEngine, pageId: number, sourceId: string, generation: number, transform: FenceTransform,
-  meta: { title: unknown; type: unknown; frontmatter: Record<string, unknown>; tags: string[] }): Promise<string[]> {
+  meta: { title: unknown; type: unknown; frontmatter: Record<string, unknown>; tags: string[] }): Promise<{ hash: string | null; flush: string[] }> {
   const rows = await engine.readManifest(pageId, { generation });
   await assertGenerationTiles(engine, pageId, generation, rows);
   const units = await changedUnits(engine, sourceId, rows, transform);
   const firsts = REGIONS.flatMap(region => rows.find(row => row.region === region) ?? []);
   const leads = await engine.readSegmentTexts(sourceId, firsts.map(row => row.sha256));
   const indented = [...leads.values()].some(bytes => bytes[0] === 0x20 || bytes[0] === 0x09);
-  const hashes: string[] = [];
+  let rewrittenHash: string | null = null;
+  const flushed: string[] = [];
   for (const rewritten of [false, true]) {
     if (rewritten ? !units.length : !indented) continue;
     const hash = ContentHashStream.begin(meta), flush = ContentHashStream.begin(meta);
@@ -276,10 +276,10 @@ export async function rewrittenContentHashes(engine: BrainEngine, pageId: number
         flush[push](kept);
       }
     }
-    if (rewritten) hashes.push(hash.finish(meta));
-    if (indented) hashes.push(flush.finish(meta));
+    if (rewritten) rewrittenHash = hash.finish(meta);
+    if (indented) flushed.push(flush.finish(meta));
   }
-  return hashes;
+  return { hash: rewrittenHash, flush: flushed };
 }
 
 /**

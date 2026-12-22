@@ -18,7 +18,7 @@ import { parseMarkdown, parseMarkdownHead } from '../markdown.ts';
 import { contentHash, contentHashFrontmatterAndTags } from '../utils.ts';
 import { stableJson } from '../persistence/digest.ts';
 import { classifyItemFailure } from '../item-failure.ts';
-import { committedBlob } from '../persistence/pending-import.ts';
+import { headHoldsBytes } from '../persistence/pending-import.ts';
 import { trimBody } from '../trim-body.ts';
 
 export interface StoredBody {
@@ -161,5 +161,5 @@ export async function replaceableFile(engine: BrainEngine, sourceId: string, slu
   });
   // #11933: a page stored before the fix lost its first line's indentation. A file that differs by that alone may also be
   // an edit, so it is replaced only when Git holds it.
-  return held(true) || held(false) && await committedBlob(dirname(filePath), filePath) !== null ? { ok: true, expectedFileBytes: bytes } : { ok: false };
+  return held(true) || held(false) && await headHoldsBytes(dirname(filePath), filePath) ? { ok: true, expectedFileBytes: bytes } : { ok: false };
 }

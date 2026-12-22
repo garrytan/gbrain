@@ -168,6 +168,12 @@ export async function committedBlob(root: string, path: string, signal?: AbortSi
   return await quiet(gitRead(root, ['hash-object', '--', `./${relative(root, path).split(sep).join('/')}`], signal), signal) === head ? head : null;
 }
 
+/** Whether HEAD holds exactly the bytes at `path`: `committedBlob` compares them after the checkout's clean filters, which can drop what only the file has. */
+export async function headHoldsBytes(root: string, path: string, signal?: AbortSignal): Promise<boolean> {
+  const head = await headBlob(root, path, signal);
+  return !!head && await quiet(gitRead(root, ['hash-object', '--no-filters', '--', `./${relative(root, path).split(sep).join('/')}`], signal), signal) === head;
+}
+
 /**
  * The newest commit after `from` (to HEAD) that touched `path`: the door commit of a strict publication that landed
  * before its row; null when no commit in that range touched it, or when Git cannot read it.

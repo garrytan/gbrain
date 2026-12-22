@@ -17,6 +17,7 @@ import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { contentHash } from '../src/core/utils.ts';
+import { openAppendBrain, type AppendBrain } from './helpers/append-brain.ts';
 import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
@@ -93,6 +94,35 @@ for (const backend of testBackends()) {
       await importFromContent(engine, 'notes/kept', content, { noEmbed: true });
       await engine.executeRaw("INSERT INTO page_purges(source_id,content_hash,slug) VALUES ('default',$1,'notes/other')", [flushHash(content)]);
       expect((await importFromContent(engine, 'notes/kept', content, { noEmbed: true, forceRechunk: true })).status).toBe('imported');
+    }, 60_000);
+  });
+
+  describe(`[${backend}] a stored page and its purge`, () => {
+    let brain: AppendBrain;
+    beforeAll(async () => { brain = await openAppendBrain(backend); }, 120_000);
+    afterAll(() => brain.close(), 60_000);
+    const revision = async (slug: string) => (await brain.engine.readPageSnapshot(slug, { sourceId: 'default' }))!.revision;
+    const long = Array.from({ length: 30_000 }, (_, i) => `Line ${i} of a long page about widgets.`).join('\n\n');
+
+    test.each([['text', `${BODIES.text}\n\n${long}`], ['timeline', `${long}\n\n${BODIES.timeline}`]])('an edit of a large page that starts its %s indented cannot rebuild a purged page', async (name, body) => {
+      const slug = `notes/edited-${name}`, content = doc(body).replace('type: note', 'type: note\ntrust_tier: agent_written');
+      await brain.engine.executeRaw("INSERT INTO page_purges(source_id,content_hash,slug) VALUES ('default',$1,'notes/purged')", [flushHash(content)]);
+      await brain.seed(slug, content.replace('Line 700 of', 'PLACEHOLDER of'));
+      const edit = async (new_text: string) => brain.call('edit_page', { slug, expected_revision: await revision(slug), edits: [{ old_text: 'PLACEHOLDER of', new_text }], request_id: randomUUID() });
+      const before = await brain.body(slug);
+      expect(before.storage).toBe('segmented');
+      const refused = await edit('Line 700 of');
+      expect([refused.isError, JSON.stringify(refused.body)]).toEqual([true, expect.stringContaining('purged')]);
+      expect(await brain.body(slug)).toEqual(before);
+      expect((await edit('Another line of')).isError).toBe(false);
+    }, 120_000);
+
+    test('clearing the purge of one page leaves the purge of another that differs by the indentation only', async () => {
+      const pages = { 'notes/flush': doc(BODIES.text.trim()), 'notes/indented': doc(BODIES.text) };
+      for (const [slug, content] of Object.entries(pages)) await brain.seed(slug, content);
+      for (const slug of Object.keys(pages)) expect((await brain.call('delete_page', { slug, purge: true, expected_revision: await revision(slug), request_id: randomUUID() })).isError).toBe(false);
+      expect((await brain.call('unpurge_page', { slug: 'notes/indented' })).isError).toBe(false);
+      await expect(brain.seed('notes/flush', pages['notes/flush'])).rejects.toThrow('purged_content');
     }, 60_000);
   });
 }
