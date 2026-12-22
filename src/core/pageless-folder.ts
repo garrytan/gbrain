@@ -3,10 +3,11 @@
  * deleted or unlinked (#12104, #12922). Two kinds can be shown to hold no page, and are skipped with a notice instead:
  * one the system keeps at the root of a volume (ext4's `lost+found` belongs to root), and one Git ignores (a database
  * container's data). Either way Git must have nothing committed or staged inside, and no live page may come from it.
- * Every failed or doubtful check answers "may hold pages".
+ * Every failed or doubtful check answers "may hold pages". Where a page's file lies is inferred, so a link pass that
+ * skipped a folder also keeps every link to a live page it did not find (`skippedFolders`, extract-tree.ts).
  */
 import { realpathSync, statSync } from 'node:fs';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import type { UncheckablePath } from '../commands/sync/uncheckable.ts';
 import { serr } from './console-prefix.ts';
 import type { BrainEngine } from './engine.ts';
@@ -142,13 +143,15 @@ function belowScope(folder: string, scope: string): string | null {
 
 /**
  * Whether some file below `folder` could have `slug`: `pathToSlug` drops a name it cannot spell, so `data/📌.md` is
- * `data`, and `📌/topic.md` is `topic`, which leaves any slug possible below `📌/`.
+ * `data`, and `📌/topic.md` is `topic`, which leaves any slug possible below `📌/`. An image, or a page that names its
+ * own slug, keeps spaces and accents, so the slug is respelled first.
  */
 export function slugMayComeFrom(folder: string, slug: string, code = false): boolean {
   const between = code ? '-' : '/', marker = code ? '-x-ts' : '/x';
   const inside = `${between}${pathToSlug(code ? `${folder}/x.ts` : `${folder}/x.md`, undefined, { pageKind: code ? 'code' : 'markdown' })}`;
   const prefix = inside.slice(1, -marker.length);
-  return prefix === '' || slug === prefix || slug.startsWith(`${prefix}${between}`);
+  const spelled = pathToSlug(slug);
+  return prefix === '' || spelled === prefix || spelled.startsWith(`${prefix}${between}`);
 }
 
 /**
@@ -181,8 +184,8 @@ async function foldersWithPages(engine: Pick<BrainEngine, 'executeRaw'>, root: s
   const below = (value: string, parents: string[]) => parents.some(parent => value.startsWith(`${parent}/`));
   for (const row of rows) {
     if (!names.has(row.source_id)) names.set(row.source_id, elsewhere(row) ? [] : namesFor(row.local_path));
-    const stored = row.source_path ? [row.source_path, row.source_path.trim()] : [], recorded = stored.map(folded), code = row.page_kind === 'code';
-    const explained = stored.some(path => pathToSlug(path, undefined, { pageKind: code ? 'code' : 'markdown' }) === row.slug);
+    const stored = row.source_path ? [row.source_path, row.source_path.trim()].map(path => normalize(path)) : [], recorded = stored.map(folded), code = row.page_kind === 'code';
+    const explained = stored.some(path => !isAbsolute(path) && pathToSlug(path, undefined, { pageKind: code ? 'code' : 'markdown' }) === pathToSlug(row.slug));
     for (const { folder, wholeSource, paths, bases } of names.get(row.source_id)!) {
       if (wholeSource || recorded.some(path => paths.includes(path) || below(path, paths))
         || !explained && bases.some(base => slugMayComeFrom(base, row.slug, code))) found.add(folder);

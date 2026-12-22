@@ -41,6 +41,8 @@ test('#13187 every slug a file can get inside a folder may come from that folder
   const folders = names.flatMap(name => [name, ...names.map(inner => `${name}/${inner}`)]);
   const files = folders.flatMap(folder => names.flatMap(name => [`${name}`, `${name}/note`]).flatMap(name => kinds.map(([pageKind, ending]) => ({ folder, pageKind, path: `${folder}/${name}${ending}` }))));
   expect(files.filter(({ folder, pageKind, path }) => !slugMayComeFrom(folder, pathToSlug(path, undefined, { pageKind }), pageKind === 'code')).map(file => file.path)).toEqual([]);
+  // An image, and a page that names its own slug, keep the spaces and accents of the path.
+  expect([slugMayComeFrom('Data Dump', 'data dump/photo.png'), slugMayComeFrom('Équipe', 'équipe/note'), slugMayComeFrom('📌/data', '📌/data/note')]).toEqual([true, true, true]);
   expect([slugMayComeFrom('data', 'database'), slugMayComeFrom('data', 'people/data'), slugMayComeFrom('db-data', 'db-notes-ts', true)]).toEqual([false, false, false]);
 });
 
@@ -427,6 +429,28 @@ for (const backend of testBackends()) {
       b.lock('📌');
       await expect(extract()).rejects.toThrow('Cannot read');
       expect(await b.links('people/alice-example')).toEqual(['topic-example']);
+    }, 120_000);
+
+    for (const [name, ignored, stored] of [
+      ['imported as a single file, which records only its name', '📌', { slug: 'topic-example', path: 'topic-example.md' }],
+      ['whose folder was renamed since', 'data-dump', { slug: 'data-dump/topic-example', path: 'Data Dump/topic-example.md' }],
+    ] as const) testChmod(`a link stays to a page ${name}, though its folder is skipped`, async () => {
+      const b = await brain(`${ignored}/\n`);
+      mkdirSync(join(b.repo, ignored));
+      writeFileSync(join(b.repo, ignored, 'topic-example.md'), page('Topic Example', 'A synthetic note.'));
+      appendFileSync(b.alice, `Met [[${stored.slug}]].\n`);
+      b.commit('people');
+      await b.sync({ includeGitignored: true });
+      expect((await engine.executeRaw('UPDATE pages SET source_path = $2 WHERE source_id = $1 AND slug = $3 RETURNING 1', [b.sourceId, stored.path, stored.slug])).length).toBe(1);
+      const links = async () => { await runExtractCore(engine, { dir: b.repo, mode: 'links', sourceId: b.sourceId, quiet: true } as never); return b.links('people/alice-example'); };
+      expect(await links()).toEqual([stored.slug]);
+      b.lock(ignored);
+      expect(await links()).toEqual([stored.slug]);
+      b.addBob();
+      appendFileSync(b.alice, 'Another line.\n');
+      b.commit('people');
+      expect((await b.sync({ noExtract: false })).outcome[0]).not.toBe('partial');
+      expect(await b.links('people/alice-example')).toEqual([stored.slug]);
     }, 120_000);
 
     testChmod('control: a run that names no source counts the pages of default, wherever its own folder lies', async () => {
