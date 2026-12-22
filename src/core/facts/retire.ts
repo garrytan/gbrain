@@ -18,26 +18,39 @@
 import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
+import type { FactKind, FactNotability, FactVisibility } from '../facts-fence.ts';
 
 export interface RetireFactsResult { retired: number; pages: string[]; failed: number }
 
 /** The backstop session id a connector page's facts are extracted under. */
 export const connectorFactsSession = (sourceId: string, slug: string) => `connector:${sourceId}:${slug}`;
 
-interface FactRow { id: number; row_num: number | null; source_markdown_slug: string | null; entity_slug: string | null; fact: string }
+/** Why gbrain retires a page's facts when its meeting or Slack day changes: what a retired row's context names. */
+export const ITEM_RETIRE_REASONS = ['the meeting changed upstream', 'the meeting was deleted upstream', 'the Slack day changed upstream',
+  'the Slack day was deleted upstream', 'the Slack channel became private'] as const;
+
+/** A stored fact with the cells its fence row shows. */
+export interface ExtractedFactRow {
+  id: number; row_num: number | null; source_markdown_slug: string | null; entity_slug: string | null; source_session: string | null;
+  fact: string; kind: FactKind; visibility: FactVisibility; notability: FactNotability; confidence: number | string;
+  source: string | null; context: string | null; valid_from: Date | string | null; valid_until: Date | string | null;
+  claim_metric: string | null; claim_value: number | string | null; claim_unit: string | null; claim_period: string | null;
+}
 
 /** The facts extracted from a page: its unexpired ones, or every one, expired included. */
-function factsExtractedFromPage(engine: BrainEngine, sourceId: string, slug: string, which: 'active' | 'all'): Promise<FactRow[]> {
+function factsExtractedFromPage(engine: BrainEngine, sourceId: string, slug: string, which: 'active' | 'all'): Promise<ExtractedFactRow[]> {
   const pattern = `${slug.replace(/[\\%_]/g, m => `\\${m}`)} %`;
-  return engine.executeRaw<FactRow>(`SELECT id,row_num,source_markdown_slug,entity_slug,fact FROM facts
+  return engine.executeRaw<ExtractedFactRow>(`SELECT id,row_num,source_markdown_slug,entity_slug,source_session,fact,kind,visibility,notability,confidence,
+      source,context,valid_from,valid_until,claim_metric,claim_value,claim_unit,claim_period FROM facts
     WHERE source_id=$1 AND (expired_at IS NULL OR $5) AND (source_session=$2 OR context=$3 OR context LIKE $4)
     ORDER BY id`, [sourceId, connectorFactsSession(sourceId, slug), slug, pattern, which === 'all']);
 }
 
-/** The fence rows on the page itself that hold facts extracted from it, active or expired. */
-export async function factRowsExtractedFromPage(engine: BrainEngine, sourceId: string, slug: string): Promise<Map<number, string>> {
+/** The facts gbrain extracted from a page onto the page itself, by fence row. One re-read from an edited fence row has no session and is left out. */
+export async function factRowsExtractedFromPage(engine: BrainEngine, sourceId: string, slug: string): Promise<Map<number, ExtractedFactRow>> {
+  const session = connectorFactsSession(sourceId, slug);
   const rows = await factsExtractedFromPage(engine, sourceId, slug, 'all');
-  return new Map(rows.flatMap(row => row.source_markdown_slug === slug && row.row_num !== null ? [[Number(row.row_num), row.fact] as const] : []));
+  return new Map(rows.flatMap(row => row.source_session === session && row.source_markdown_slug === slug && row.row_num !== null ? [[Number(row.row_num), row] as const] : []));
 }
 
 export async function retireFactsFromPage(engine: BrainEngine, input: { sourceId: string; slug: string; reason: string; managed: boolean; ctx?: OperationContext }): Promise<RetireFactsResult> {

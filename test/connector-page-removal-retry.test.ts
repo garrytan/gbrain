@@ -9,11 +9,14 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
+import { runImport } from '../src/commands/import.ts';
 import { createStagedConnectorGitBatch, flushStagedConnectorGit, publishConnectorPage, type ConnectorPublishCtx } from '../src/core/connectors/api-source.ts';
 import { connectorDbCursorKey, readConnectorDbCursor, writeConnectorDbCursor } from '../src/core/connectors/db-cursor.ts';
 import { requestHoldRetry } from '../src/core/connectors/item-holds-store.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
 import { writeFactsToFence } from '../src/core/facts/fence-write.ts';
+import { forgetFactInFence } from '../src/core/facts/forget.ts';
 import { connectorFactsSession } from '../src/core/facts/retire.ts';
 import { runMeetingsSync } from '../src/core/meetings/meetings-source.ts';
 import { firefliesProvider } from '../src/core/meetings/providers/fireflies.ts';
@@ -121,6 +124,9 @@ function registerSuite(backend: TestBackend) {
       if (commit) git('commit', '-q', '-m', 'notes: facts', '--', file);
     }
 
+    const importDir = (f: { id: string; dir: string }) =>
+      withEnv({ GBRAIN_HOME: home }, () => runImport(engine, [f.dir, '--source', f.id, '--no-embed']));
+
     async function cursorKey(sourceId: string) {
       const [source] = await engine.executeRaw<{ incarnation: string; local_path: string; config: Record<string, unknown> }>('SELECT incarnation::text AS incarnation, local_path, config FROM sources WHERE id=$1', [sourceId]);
       return connectorDbCursorKey(sourceId, source!.incarnation, connectorIdentity(source!.config.kind as 'meetings' | 'slack', source!.config, source!.local_path));
@@ -177,7 +183,7 @@ function registerSuite(backend: TestBackend) {
       for (const hours of [1, 2, 3, 24, 24 * 5, 24 * 20, 24 * 40]) {
         const run = await f.sync(NOW + hours * HOUR);
         expect(run.failedFiles).toBe(1);
-        expect((await state(f.id)).seen['m-many-a']).toMatchObject({ path: f.page.source_path, deleting: true });
+        expect((await state(f.id)).seen['m-many-a']).toMatchObject({ path: f.page.source_path, deleting: expect.any(String) });
         expect(existsSync(f.file)).toBe(true);
       }
       allowCommits();
@@ -190,7 +196,7 @@ function registerSuite(backend: TestBackend) {
       f.meetings.shift();
       failCommits();
       for (const hours of [1, 2, 3]) await f.sync(NOW + hours * HOUR);
-const { ['m-held-a']: _forgotten, ...seen } = (await state(f.id)).seen;
+      const { ['m-held-a']: _forgotten, ...seen } = (await state(f.id)).seen;
       await writeConnectorDbCursor(engine, await cursorKey(f.id), { ...await state(f.id), seen });
       allowCommits();
       const [source] = await engine.executeRaw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources WHERE id=$1', [f.id]);
@@ -236,15 +242,16 @@ const { ['m-held-a']: _forgotten, ...seen } = (await state(f.id)).seen;
       await f.expectGone();
     });
 
-    test('a deletion Git cannot answer for is not forgotten', async () => {
-      const f = await fenced('m-broken');
-      rmSync(f.file);
+    test.each([['missing from', 'm-broken'], ['still in', 'm-broken-disk']])('a deletion Git cannot answer for is not forgotten, the file %s the checkout', async (where, id) => {
+      const f = await fenced(id);
+      if (where === 'missing from') rmSync(f.file);
       f.meetings.shift();
       const head = join(repo, '.git', 'HEAD');
       const ref = readFileSync(head, 'utf8');
       writeFileSync(head, `${'0'.repeat(39)}1\n`);
       try {
         expect((await f.sync(NOW + HOUR)).failedFiles).toBe(1);
+        expect((await livePages(f.id)).length).toBe(2);
       } finally {
         writeFileSync(head, ref);
       }
@@ -282,7 +289,7 @@ const { ['m-held-a']: _forgotten, ...seen } = (await state(f.id)).seen;
         expect(again.result.status).toBe('up_to_date');
         expect(again.stderr).not.toContain('was removed upstream');
         expect(readFileSync(f.file, 'utf8')).toContain(NOTE);
-        expect((await state(f.id)).seen['m-note-a'].deleting).toBe(true);
+        expect((await state(f.id)).seen['m-note-a'].deleting).toEqual(expect.any(String));
       }
       git('checkout', '--', f.file);
       await f.sync(NOW + 31 * DAY);
@@ -318,6 +325,101 @@ const { ['m-held-a']: _forgotten, ...seen } = (await state(f.id)).seen;
       for (const hours of [2, 3]) await f.sync(NOW + hours * HOUR);
       expect(readFileSync(f.file, 'utf8')).toContain(NOTE);
       expect(inHead(f.file)).toBe(true);
+      expect((await state(f.id)).seen[`${f.id}-a`]).toBeUndefined();
+    });
+
+    test('a kept file the operator commits and then moves is not removed from the latest commit', async () => {
+      const f = await fenced('m-moved');
+      f.meetings.shift();
+      appendFileSync(f.file, NOTE);
+      await f.sync(NOW + HOUR);
+      git('commit', '-q', '-m', 'notes: keep mine', '--', f.file);
+      rmSync(f.file);
+      for (const hours of [2, 3]) await f.sync(NOW + hours * HOUR);
+      expect(inHead(f.file)).toBe(true);
+    });
+
+    test('a version the operator commits between a failed removal and its retry stays', async () => {
+      const f = await fenced('m-rewrite');
+      f.meetings.shift();
+      failCommits();
+      await f.sync(NOW + HOUR);
+      allowCommits();
+      writeFileSync(f.file, '# My own page\n');
+      git('commit', '-q', '-m', 'notes: my own page', '--', f.file);
+      for (const hours of [2, 3]) await f.sync(NOW + hours * HOUR);
+      expect(readFileSync(f.file, 'utf8')).toBe('# My own page\n');
+      expect(inHead(f.file)).toBe(true);
+      expect((await livePages(f.id)).length).toBe(1);
+      expect((await state(f.id)).seen[`${f.id}-a`]).toBeUndefined();
+    });
+
+    test('gbrain facts rows another writer commits after a failed removal do not keep the file', async () => {
+      const f = await fenced('m-swept');
+      f.meetings.shift();
+      failCommits();
+      await f.sync(NOW + HOUR);
+      allowCommits();
+      expect(git('diff', '--', f.file)).toContain('retired: the meeting was deleted upstream');
+      git('commit', '-q', '-m', 'brain: nightly', '--', f.file);
+      expect((await f.sync(NOW + 2 * HOUR)).deleted).toBe(1);
+      await f.expectGone();
+    });
+
+    test('a page the operator puts at a kept path, commits and imports is not the deleted item', async () => {
+      const f = await fenced('m-replaced');
+      f.meetings.shift();
+      appendFileSync(f.file, NOTE);
+      await f.sync(NOW + HOUR);
+      writeFileSync(f.file, '---\ntype: note\ntitle: Mine\n---\n\nAlice Example owns this.\n');
+      git('commit', '-q', '-m', 'notes: mine', '--', f.file);
+      await importDir(f);
+      expect((await livePages(f.id)).length).toBe(2);
+      for (const hours of [2, 3]) await f.sync(NOW + hours * HOUR);
+      expect(readFileSync(f.file, 'utf8')).toContain('Alice Example owns this.');
+      expect(inHead(f.file)).toBe(true);
+      expect((await livePages(f.id)).length).toBe(2);
+    });
+
+    test.each([['restored', false], ['missing', true]])('an edit that is only staged stays, the working file %s', async (_name, missing) => {
+      const f = await fenced(`m-staged-${missing}`);
+      const committed = readFileSync(f.file, 'utf8');
+      appendFileSync(f.file, NOTE);
+      git('add', '--', f.file);
+      if (missing) rmSync(f.file); else writeFileSync(f.file, committed);
+      f.meetings.shift();
+      for (const hours of [1, 2]) await f.sync(NOW + hours * HOUR);
+      expect(git('show', `:${relative(repo, f.file)}`)).toContain(NOTE);
+      expect(inHead(f.file)).toBe(true);
+      git('restore', '--staged', '--worktree', '--', f.file);
+      await f.sync(NOW + 3 * HOUR);
+      await f.expectGone();
+    });
+
+    test('a run interrupted after it kept a file does not take a later commit for the page', async () => {
+      const f = await fenced('m-interrupted', false);
+      git('commit', '-q', '-m', 'meetings(m-interrupted): alpha', '--', f.file);
+      f.meetings.shift();
+      appendFileSync(f.file, NOTE);
+      const remove = engine.deletePages.bind(engine);
+      engine.deletePages = async (...args) => { await remove(...args); throw Object.assign(new Error('interrupted'), { name: 'AbortError' }); };
+      try { await f.sync(NOW + HOUR).catch(() => undefined); } finally { engine.deletePages = remove; }
+      expect((await livePages(f.id)).length).toBe(1);
+      git('commit', '-q', '--amend', '--no-edit', '--', f.file);
+      for (const hours of [2, 3]) await f.sync(NOW + hours * HOUR);
+      expect(readFileSync(f.file, 'utf8')).toContain(NOTE);
+      expect(inHead(f.file)).toBe(true);
+    });
+
+    test('a committed file whose page the operator deleted from the brain stays when they committed it last', async () => {
+      const f = await fenced('m-unpaged');
+      appendFileSync(f.file, NOTE);
+      git('commit', '-q', '-m', 'notes: keep mine', '--', f.file);
+      await engine.deletePages([f.page.slug], { sourceId: f.id });
+      f.meetings.shift();
+      for (const hours of [1, 2]) await f.sync(NOW + hours * HOUR);
+      expect(inHead(f.file)).toBe(true);
+      expect(readFileSync(f.file, 'utf8')).toContain(NOTE);
     });
 
     test('an operator who folds the kept edit into the connector commit keeps it', async () => {
@@ -330,6 +432,74 @@ const { ['m-held-a']: _forgotten, ...seen } = (await state(f.id)).seen;
       for (const days of [1, 30]) await f.sync(NOW + days * DAY);
       expect(readFileSync(f.file, 'utf8')).toContain(NOTE);
       expect(inHead(f.file)).toBe(true);
+    });
+
+    const importedEdits: Array<[string, boolean, (text: string) => string]> = [
+      ['a row struck with a reason of their own', true, (text) => text.replace('| Alpha launch is in May |', '| ~~Alpha launch is in May~~ |').replace('| sync:import |  |', '| sync:import | retired: moved, ask the team |')],
+      ['a dated row struck with a reason of their own', true, (text) => text.replace('| Alpha launch is in May |', '| ~~Alpha launch is in May~~ |').replace('|  | sync:import |  |', '| 2026-06-15 | sync:import | retired: the meeting changed upstream, ask the team |')],
+      ['a reworded extracted row', false, (text) => text.replace('Alpha launch is in May', 'Alpha launch is in July')],
+      ['a private mark on an extracted row', false, (text) => text.replace('| world | high |', '| private | high |')],
+      ['a note on an extracted row', false, (text) => text.replace('| sync:import |  |', '| sync:import | per Alice |')],
+    ];
+    for (const [index, [name, committed, edit]] of importedEdits.entries()) {
+      // A mark in another cell than the claim or the context is stored as gbrain's own row once a cycle reconciled it.
+      test.each([['imported', false], ...(name.includes('private mark') ? [] : [['imported and reconciled', true]])] as Array<[string, boolean]>)(`${name} is an operator edit even once %s`, async (_name, reconcile) => {
+        const f = await fenced(`m-imp${index}-${reconcile}`, committed);
+        const edited = edit(readFileSync(f.file, 'utf8'));
+        expect(edited).not.toBe(readFileSync(f.file, 'utf8'));
+        writeFileSync(f.file, edited);
+        await importDir(f);
+        if (reconcile) await runExtractFacts(engine, { sourceId: f.id, slugs: [f.page.slug] });
+        f.meetings.shift();
+        for (const hours of [1, 2]) await f.sync(NOW + hours * HOUR);
+        const kept = readFileSync(f.file, 'utf8');
+        for (const cell of ['ask the team', 'in July', '| private |', 'per Alice']) if (edited.includes(cell)) expect(kept).toContain(cell);
+      });
+    }
+
+    test('facts gbrain extracted, reconciled and retired for a correction do not keep the file', async () => {
+      const f = await fenced('m-reconciled', false);
+      await runExtractFacts(engine, { sourceId: f.id, slugs: [f.page.slug] });
+      f.meetings[0]!.overview = 'Alpha v2.';
+      expect((await f.sync(NOW + HOUR)).modified).toBe(1);
+      await runExtractFacts(engine, { sourceId: f.id, slugs: [f.page.slug] });
+      f.meetings.shift();
+      expect((await f.sync(NOW + 2 * HOUR)).deleted).toBe(1);
+      await f.expectGone();
+    });
+
+    test('a forgotten row whose reason the operator gave stays with the file', async () => {
+      const f = await fenced('m-forgot');
+      const [fact] = await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE source_id=$1', [f.id]);
+      await withEnv({ GBRAIN_HOME: home }, () => forgetFactInFence(engine, Number(fact!.id), { sourceId: f.id, reason: 'Alice moved the launch' }));
+      expect(readFileSync(f.file, 'utf8')).toContain('Alice moved the launch');
+      f.meetings.shift();
+      await f.sync(NOW + HOUR);
+      expect(readFileSync(f.file, 'utf8')).toContain('Alice moved the launch');
+    });
+
+    test('a changed meeting back upstream long after a failed removal gets its missing file and new text', async () => {
+      const f = await fenced('m-late');
+      const [alpha] = f.meetings.splice(0, 1);
+      rmSync(f.file);
+      failCommits();
+      await f.sync(NOW + HOUR);
+      allowCommits();
+      f.meetings.push({ ...alpha!, overview: 'Alpha v2.' });
+      for (const days of [40, 41]) await f.sync(NOW + days * DAY);
+      expect(readFileSync(f.file, 'utf8')).toContain('Alpha v2.');
+      expect((await state(f.id)).seen[`${f.id}-a`]?.deleting).toBeUndefined();
+    });
+
+    test('a returned meeting blocked by an operator edit stays reported after it leaves the lookback', async () => {
+      const f = await fenced('m-blocked');
+      const [alpha] = f.meetings.splice(0, 1);
+      appendFileSync(f.file, NOTE);
+      await f.sync(NOW + HOUR);
+      f.meetings.push(alpha!);
+      for (const hours of [2, 3, 4]) expect((await f.sync(NOW + hours * HOUR)).failedFiles).toBe(1);
+      for (const days of [30, 31]) expect((await f.sync(NOW + days * DAY)).connectorHolds?.held).toBe(1);
+      expect(readFileSync(f.file, 'utf8')).toContain(NOTE);
     });
 
     const handEdits: Array<[string, (text: string) => string]> = [
@@ -353,7 +523,7 @@ const { ['m-held-a']: _forgotten, ...seen } = (await state(f.id)).seen;
         const kept = await stderrOf(() => f.sync(NOW + 2 * HOUR));
         expect(kept.stderr).toContain('uncommitted local edits');
         expect(readFileSync(f.file, 'utf8')).toBe(edited);
-        expect((await state(f.id)).seen[`${f.id}-a`].deleting).toBe(true);
+        expect((await state(f.id)).seen[`${f.id}-a`].deleting).toEqual(expect.any(String));
       });
     }
 
@@ -391,7 +561,7 @@ const { ['m-held-a']: _forgotten, ...seen } = (await state(f.id)).seen;
       failCommits();
       for (const hours of [1, 2, 3, 24 * 5, 24 * 40]) {
         expect((await s.sync(NOW + hours * HOUR)).failedFiles).toBe(1);
-        expect(Object.values((await state(s.id)).channels.CGENERAL01.days)).toEqual([expect.objectContaining({ path: s.page.source_path, deleting: true })]);
+        expect(Object.values((await state(s.id)).channels.CGENERAL01.days)).toEqual([expect.objectContaining({ path: s.page.source_path, deleting: expect.any(String) })]);
       }
       allowCommits();
       expect((await s.sync(NOW + 41 * DAY)).deleted).toBe(1);
@@ -443,9 +613,42 @@ const { ['m-held-a']: _forgotten, ...seen } = (await state(f.id)).seen;
         expect((await livePages(s.id)).map((p) => p.source_path)).toEqual([s.page.source_path]);
         expect(readFileSync(s.file, 'utf8')).toContain('Launch notes.');
         expect(inHead(s.file)).toBe(true);
-        for (const day of Object.values((await state(s.id)).channels.CGENERAL01.days) as Array<{ deleting?: true }>) expect(day.deleting).toBeUndefined();
+        for (const day of Object.values((await state(s.id)).channels.CGENERAL01.days) as Array<{ deleting?: string }>) expect(day.deleting).toBeUndefined();
       });
     }
+
+    test('a private Slack day that returns leaves a file that is not its page', async () => {
+      const s = await slackSource('s-private-other');
+      const messages = s.channel.messages;
+      appendFileSync(s.file, NOTE);
+      s.channel.messages = [];
+      await s.sync(NOW + HOUR);
+      writeFileSync(s.file, '# Local only\n\nAlice Example wrote this.\n');
+      s.channel.messages = messages;
+      s.channel.isPrivate = true;
+      await s.sync(NOW + 40 * DAY);
+      expect(readFileSync(s.file, 'utf8')).toContain('Alice Example wrote this.');
+      expect((await livePages(s.id)).length).toBe(1);
+    });
+
+    test('a window that ends inside a day does not remove a day with later messages', async () => {
+      const s = await slackSource('s-partial');
+      const today = [{ ts: slackTs(NOW + HOUR / 2, 9), user: 'UALICE0001', text: 'Morning.' }];
+      s.channel.messages.push(...today as never[]);
+      await s.sync(NOW + HOUR);
+      const file = join(s.dir, (await livePages(s.id)).find((p) => p.source_path.includes('2026-06-15'))!.source_path);
+      s.channel.messages = s.channel.messages.filter((m) => !today.includes(m as never));
+      failCommits();
+      await s.sync(NOW + 2 * HOUR);
+      allowCommits();
+      const key = await cursorKey(s.id);
+      const saved = await state(s.id);
+      saved.channels.CGENERAL01.window = { from: new Date(NOW - 7 * DAY).toISOString(), to: new Date(NOW + 2 * HOUR).toISOString(), done: [] };
+      await writeConnectorDbCursor(engine, key, saved);
+      s.channel.messages.push({ ts: slackTs(NOW + 3 * HOUR, 10), user: 'UALICE0001', text: 'Afternoon.' } as never);
+      expect((await s.sync(NOW + 4 * HOUR)).deleted).toBe(0);
+      expect(readFileSync(file, 'utf8')).toContain('Afternoon.');
+    });
 
     test('a page that became private leaves the latest commit after a failed commit', async () => {
       const s = await slackSource('s-private');

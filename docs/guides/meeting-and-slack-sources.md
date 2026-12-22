@@ -103,18 +103,20 @@ edits, then run `gbrain sync --source <id>` (or `gbrain sources retry-held
 allow later upstream updates to replace the working-tree file. When an item is
 deleted upstream while its file has uncommitted local edits, the page and its
 facts are removed from the brain while the file stays on disk with a warning
-naming the kept path. Discard the edits and the next sync removes the file;
-commit them and the file stays.
+naming the kept path. Discard the edits and the next sync removes the file.
+Commit them and the file is yours: later syncs leave it alone.
 
-The facts rows gbrain itself strikes or extracts on a page are not local edits:
-they never block an update or a deletion. A facts row you change by hand is.
+The facts rows gbrain itself extracts from the page, or retires because the
+item changed, are not local edits: they never block an update or a deletion. A
+facts row you add, reword or strike by hand is, and so is a `gbrain forget`
+that has not been committed. When gbrain cannot tell, it keeps the file.
 
 A deletion that Git refuses (a failing hook, a lock, a rebase in progress) is
 retried on every sync, however old the item is by then, until the file has left
-the checkout and the latest commit. An item that is back upstream before then is
-imported again and its file is not removed; a file kept for your edits is
-replaced only after you discard them. As with any deletion, earlier commits
-still hold a removed file.
+the checkout and the latest commit. The retry removes only the version that was
+committed when the deletion was found, and it asks the provider again first: an
+item that is back upstream is imported again and its file is not removed.
+Removing a file in a new commit does not remove it from Git history.
 
 ## What is imported
 
