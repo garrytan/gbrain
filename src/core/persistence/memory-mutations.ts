@@ -517,10 +517,11 @@ function withRememberTarget<T>(row: WriteRequest, reply: () => T): T {
  * not written yet); a folder-less one must resolve to exactly one readable
  * entity page by identity evidence, else the call is refused with the pages
  * it could mean instead of keying the fact under a bare slug no page carries.
- * A name no page resembles keeps its slugified key, as a fact about an entity
- * with no page yet always has.
+ * `./notes.md` has no folder either. A name no page resembles keeps its
+ * slugified key, as a fact about an entity with no page yet always has.
  */
-async function resolveRememberEntity(ctx: OperationContext, sourceId: string, entity: string): Promise<{ slug: string }> {
+async function resolveRememberEntity(ctx: OperationContext, sourceId: string, given: string): Promise<{ slug: string }> {
+  const entity = given.trim().replace(/^(?:\.?\/)+(?=[^\s/]+\.mdx?$)/i, '');
   const { entityReferenceCandidates, resolveEntitySlugWithSource, resolveStrictEntityReference } = await import('../entities/resolve.ts');
   if (entity.includes('/')) return (await resolveEntitySlugWithSource(ctx.engine, sourceId, entity))!;
   const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
