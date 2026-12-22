@@ -69,7 +69,7 @@ export const HYGIENE_CHECK_NAMES: ReadonlySet<string> = new Set([
   'compiled_context_withdrawal_hygiene', 'coordination_lock_location', 'core_memory', 'credential_projection_pending', 'cron_gbrain_home',
   'cross_modal_modality_backfill', 'cycle_freshness', 'cycle_phase_scope', 'dangling_aliases', 'database_encoding',
   'db_only_collector_collision', 'db_repair_recurrence', 'decide_health', 'dedupe_auto_links',
-  'default_source_local_path', 'derivation_unpriced_model', 'derived_origin_parked', 'dirty_age',
+  'default_source_local_path', 'derivation_unpriced_model', 'derived_origin_parked', 'derived_pages_owner_only', 'dirty_age',
   'doctor_last_known', 'edge_validity', 'effective_date_health', 'embed_staleness', 'embedding_column_registry',
   'embedding_env_override', 'embedding_identity_unqualified', 'embedding_key_source', 'embedding_migration_state',
   'embedding_plane_disagreement', 'embedding_provider', 'embedding_query_prefix', 'embedding_state',
