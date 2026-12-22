@@ -28,6 +28,7 @@ import type { BrainEngine, FactRow } from '../../engine.ts';
 import type { PhaseResult } from '../../cycle.ts';
 import { cosineSimilarity } from '../../facts/classify.ts';
 import { claimsDiverge, EXPLICIT_DUPLICATE_THRESHOLD } from '../../facts/capture-dedup.ts';
+import { sameWording } from '../../facts/same-wording.ts';
 import {
   emptyDedupVetoReasonCounts, evaluateDedupVeto, readDedupVetoMode,
   type CorpusDfLookup, type DedupVetoMode, type DedupVetoResult,
@@ -638,7 +639,8 @@ export function untypedClusterThreshold(threshold: number): number {
  * #6023: an untyped pair additionally needs cosine ≥ the explicit-duplicate
  * bar (`untypedClusterThreshold`) and must not diverge in a negation, number,
  * date or amount token (`claimsDiverge`): "Invoice A due Monday" and
- * "Invoice B due Tuesday" stay two facts. Typed facts keep the configured
+ * "Invoice B due Tuesday" stay two facts. #13216, #13167: it must also have
+ * the same wording, in every language: closing a fact needs more than closeness. Typed facts keep the configured
  * threshold and no token guard, because a metric series is expected to
  * differ in its values (that is the trajectory the writeback records).
  *
@@ -678,7 +680,8 @@ export function clusterFacts(
       if (untyped && claimsDiverge(f.fact, head.fact)) continue;
       if (cosineSimilarity(f.embedding, head.embedding) >= (untyped ? untypedClusterThreshold(threshold) : threshold)) {
         if (untyped && vetoMode !== 'off') {
-          const veto = evaluateDedupVeto(f.fact, head.fact, { dfLookup: opts.dfLookup });
+          let veto = evaluateDedupVeto(f.fact, head.fact, { dfLookup: opts.dfLookup });
+          if (!veto.vetoed && !sameWording(f.fact, head.fact)) veto = { vetoed: true, reason: 'wording', tokens: [] };
           if (veto.vetoed) {
             opts.onVeto?.(veto);
             if (vetoMode === 'on') continue;

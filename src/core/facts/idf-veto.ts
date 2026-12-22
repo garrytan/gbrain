@@ -14,7 +14,7 @@ export const DEDUP_VETO_KEY = 'facts.dedup_veto';
 
 export type DedupVetoMode = 'on' | 'shadow' | 'off';
 
-export type DedupVetoReason = 'symbol' | 'structural' | 'proper_noun' | 'rare_word';
+export type DedupVetoReason = 'symbol' | 'structural' | 'proper_noun' | 'rare_word' | 'wording';
 
 export interface DedupVetoResult {
   vetoed: boolean;
@@ -27,10 +27,12 @@ export interface DedupVetoReasonCounts {
   structural: number;
   proper_noun: number;
   rare_word: number;
+  /** #13216: close in embedding space and nothing else wrong, but not the same words (same-wording.ts). */
+  wording: number;
 }
 
 export function emptyDedupVetoReasonCounts(): DedupVetoReasonCounts {
-  return { symbol: 0, structural: 0, proper_noun: 0, rare_word: 0 };
+  return { symbol: 0, structural: 0, proper_noun: 0, rare_word: 0, wording: 0 };
 }
 
 export interface CorpusDfLookup {

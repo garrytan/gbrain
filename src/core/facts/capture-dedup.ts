@@ -45,6 +45,7 @@ import {
   evaluateDedupVeto, readDedupVetoMode,
   type DedupVetoContext, type DedupVetoMode, type DedupVetoResult,
 } from './idf-veto.ts';
+import { sameWording } from './same-wording.ts';
 
 export const CAPTURE_LANES = ['hook:writeback', 'sweep:corpus', 'hook:compact'] as const;
 export const CAPTURE_DEDUP_WINDOW_MS = 15 * 60 * 1000;
@@ -152,7 +153,8 @@ export type CosineVerdict = 'duplicate' | 'near_duplicate' | 'distinct';
 export interface CosineVerdictOptions {
   /**
    * 'default': preserves existing explicit-lane behavior (remember same-kind supersession under B1).
-   * 'drop_only': applies the divergence + discriminator veto on explicit lanes that would silently drop.
+   * 'drop_only': an explicit lane that would silently drop the claim. Beyond the threshold it needs the divergence +
+   * discriminator veto to pass and the same wording (#13216, #13167).
    */
   mode?: 'default' | 'drop_only';
   veto?: DedupVetoContext;
@@ -185,6 +187,9 @@ export function cosineVerdict(
           if (vetoMode === 'on') return 'distinct';
         } else if (claimsDiverge(claim, existing)) {
           opts.veto?.onVeto?.({ vetoed: true, reason: 'symbol', tokens: [] });
+          if (vetoMode === 'on') return 'distinct';
+        } else if (!sameWording(claim, existing)) {
+          opts.veto?.onVeto?.({ vetoed: true, reason: 'wording', tokens: [] });
           if (vetoMode === 'on') return 'distinct';
         }
       }
