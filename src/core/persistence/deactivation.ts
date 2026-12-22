@@ -145,11 +145,13 @@ export async function deactivationBlockers(engine: BrainEngine, lost: string[] =
     blockers.push({ kind: 'connector_holds', id: carry.source_id, source_id: carry.source_id,
       detail: carry.owner_host
         ? `${carry.items} held item(s) on a worktree owned by host ${carry.owner_host}; deactivate cannot write that host's classic state`
+        : carry.missing_folder ? `${carry.items} held item(s), and the folder that records them, ${carry.missing_folder}, is not on this machine`
         : carry.state_file
           ? `${carry.items} held item(s); the classic state file ${carry.state_file} does not parse (${carry.unreadable})`
           : `${carry.items} held item(s) and no classic state directory to carry them into`,
       exit: carry.owner_host
         ? `run deactivate on host ${carry.owner_host}; or ${resolve}`
+        : carry.missing_folder ? `copy the folder to ${carry.missing_folder}, or make that path a link to where it is now, then rerun; gbrain sources set-path ${carry.source_id} <folder> afterwards records its new place`
         : carry.state_file ? `move ${carry.state_file} aside, then rerun deactivate; or ${resolve}` : resolve });
   }
   const leases = await engine.executeRaw<{ id: string; holder_host: string; holder_pid: number }>(

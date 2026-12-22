@@ -736,6 +736,7 @@
       "gbrain_guard_inserted_facts()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=e0797ab75c98670aed0e9cd09e74615a687b5936856a01250d5e4cab426e5eb1",
       "gbrain_guard_protocol_activation()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=bb477ec66ecac06e6edba773a94a2834ef4286a0b9e5cfa8b9b8646e003b0b9e",
       "gbrain_guard_request_protocol()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=2709686143e064b577e2b3c8e3e2b1009d52a836a2bc709f5f003a251eb004d2",
+      "gbrain_guard_retired_owner()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=9db14e5bbc6eeed60a20c5d5c9d9ddde6bbbadb7ea6f9ada2a6beb2a9bae21c1",
       "gbrain_guard_skill_publication()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=e854c0d058e75a65c3a90127c5c417380975100e83fc34288f6085e786df10a9",
       "gbrain_lease_shared_skill_delivery()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=5e493c1ac8dce8cb025a736629e563437c4b214744137c302c532c20bf7e7acf",
       "gbrain_mark_derivation_scope_entry()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=592e9e3bcab2cf339197544185dc0ae3664698acecaf77cc6a1588c4134d7a93",
@@ -4383,7 +4384,8 @@
           "5 writer_protocol_floor integer/int4 NOT NULL DEFAULT 1",
           "6 skill_bundles_enabled boolean/bool NOT NULL DEFAULT false",
           "7 writer_version_cutoff timestamp with time zone/timestamptz NULL",
-          "8 mode_epoch bigint/int8 NOT NULL DEFAULT 1"
+          "8 mode_epoch bigint/int8 NOT NULL DEFAULT 1",
+          "9 retired_hosts ARRAY/_uuid NOT NULL DEFAULT '{}'::uuid[]"
         ],
         "flags": "relkind=r rls=true force_rls=false"
       },
@@ -5590,7 +5592,9 @@
       "persistence_effects.gbrain_effect_protocol": "CREATE TRIGGER gbrain_effect_protocol BEFORE INSERT OR DELETE OR UPDATE ON public.persistence_effects FOR EACH ROW EXECUTE FUNCTION gbrain_guard_effect_protocol()",
       "persistence_requests.gbrain_request_deferred": "CREATE TRIGGER gbrain_request_deferred BEFORE UPDATE OF state ON public.persistence_requests FOR EACH ROW WHEN (((old.state = 'deferred'::text) OR (new.state = 'deferred'::text))) EXECUTE FUNCTION gbrain_guard_deferred_request()",
       "persistence_requests.gbrain_request_protocol": "CREATE TRIGGER gbrain_request_protocol BEFORE INSERT OR DELETE OR UPDATE ON public.persistence_requests FOR EACH ROW EXECUTE FUNCTION gbrain_guard_request_protocol()",
+      "persistence_requests.gbrain_request_retired_owner": "CREATE TRIGGER gbrain_request_retired_owner BEFORE UPDATE OF state ON public.persistence_requests FOR EACH ROW WHEN (((new.state = 'committed'::text) AND (old.state <> 'committed'::text) AND (new.consumer_host_id IS NOT NULL))) EXECUTE FUNCTION gbrain_guard_retired_owner()",
       "persistence_worktree_refreshes.gbrain_refresh_release": "CREATE TRIGGER gbrain_refresh_release BEFORE UPDATE OF state ON public.persistence_worktree_refreshes FOR EACH ROW WHEN (((new.state = ANY (ARRAY['completed'::text, 'aborted'::text])) AND (old.state <> ALL (ARRAY['completed'::text, 'aborted'::text])))) EXECUTE FUNCTION gbrain_release_refresh_barrier()",
+      "persistence_worktrees.gbrain_worktree_retired_owner": "CREATE TRIGGER gbrain_worktree_retired_owner BEFORE INSERT OR UPDATE OF owner_host_id ON public.persistence_worktrees FOR EACH ROW WHEN ((new.owner_host_id IS NOT NULL)) EXECUTE FUNCTION gbrain_guard_retired_owner()",
       "shared_skill_delivery_batches.shared_skill_delivery_lease": "CREATE TRIGGER shared_skill_delivery_lease AFTER INSERT OR UPDATE OF revisions ON public.shared_skill_delivery_batches FOR EACH ROW EXECUTE FUNCTION gbrain_lease_shared_skill_delivery()",
       "shared_skill_heads.gbrain_skill_publication": "CREATE TRIGGER gbrain_skill_publication BEFORE INSERT OR DELETE OR UPDATE ON public.shared_skill_heads FOR EACH ROW EXECUTE FUNCTION gbrain_guard_skill_publication()",
       "shared_skill_packs.gbrain_skill_publication": "CREATE TRIGGER gbrain_skill_publication BEFORE INSERT OR DELETE OR UPDATE ON public.shared_skill_packs FOR EACH ROW EXECUTE FUNCTION gbrain_guard_skill_publication()",

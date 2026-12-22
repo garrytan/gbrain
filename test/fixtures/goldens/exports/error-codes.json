@@ -524,6 +524,7 @@
     "owner_ipc_peer_refused",
     "owner_ipc_protocol",
     "owner_marker_missing",
+    "owner_retired",
     "owner_unavailable",
     "page_body_rows_unreadable",
     "page_body_segmented",

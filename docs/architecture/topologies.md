@@ -898,6 +898,54 @@ runbook above.
    `unbound_source`, and the write path is the file, a commit and
    `gbrain sync` ([unbound sources](../guides/write-refusals.md#unbound-sources-on-postgres)).
 
+<a id="retire-lost-owner"></a>
+#### A PGLite brain moved to another machine
+
+A brain copied to a new machine still names the old one as its owner, so writes
+on the new machine wait for a host that never returns, and a plain deactivation
+is blocked by them. `--retire-lost-owner` ends that ownership. It works on
+PGLite only; on Postgres, where the owner may still be running against the same
+database, use writer transfer.
+
+**Say to your agent:** *"This brain moved here from my old computer, which no
+longer runs gbrain. Show me what is still waiting for it, then take the brain
+over."*
+
+1. Stop gbrain on the old machine and `gbrain serve` on this one, and copy the
+   database directory as a backup.
+2. Preview: `gbrain sources writer deactivate --retire-lost-owner --dry-run`.
+   It changes nothing and names the old owner, when it was last active, how many
+   writes wait (`writes.waiting`), how many it had started writing
+   (`writes.half_finished`), and unfinished follow-up work (`effects`, each with
+   its next command).
+3. Apply: run the printed `apply_command`. It carries `--confirm-owner-stopped`,
+   which is the user's statement that the old machine is stopped.
+   A connector source with held items whose folder is not on this machine blocks,
+   and the blocker says where to put it, so no held item is dropped.
+4. If the folder moved: `gbrain sources set-path <source> <folder>`.
+5. `gbrain repair failed-writes` previews the writes that ended;
+   `--apply --expect <hash>` resubmits the safe ones under their original author.
+   The rest are listed with their full content
+   ([classes](../reference/repair-runbook.md#failed-writes)).
+
+After step 3 the brain is classic, and the next write claims it for this
+machine. In this database the old machine's id is refused with
+[`owner_retired`](../guides/troubleshooting.md#owner-retired): it cannot open the
+brain, own a worktree or commit a write, whatever gbrain version it runs for the
+last two. Writer transfer from the current owner is the way back; or, if the
+brain is copied back, the same command run there.
+
+**What this cannot do.** The old machine still holds its own separate copy of the
+database, and nothing written here can reach that copy. If gbrain runs there
+again it changes that copy, and if both machines push to one Git remote it can
+push first. That is why the command asks for confirmation; remove the old copy.
+
+**Copied machine identity.** If the whole gbrain folder or a virtual machine was
+cloned, both machines have the same id and the command refuses, because retiring
+it would lock out this machine too. Add `--copied-identity`: this machine gets a
+new id (the old file is kept as `host.json.copied-<uuid>`) and the shared id is
+retired.
+
 `min_writer_version` is not implemented: while the brain is managed, the database
 writer guard is the enforcement, and after deactivation that guard is inert.
 

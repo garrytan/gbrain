@@ -5,7 +5,7 @@
  */
 import { afterAll, afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { OperationContext } from '../src/core/ops/contract.ts';
@@ -17,6 +17,7 @@ import { compactWriteReceipts } from '../src/core/persistence/journal.ts';
 import { submitForgetMutation, submitRememberMutation } from '../src/core/persistence/memory-mutations.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
+import { activateSharedSkillPersistence } from '../src/core/persistence/skill-activation.ts';
 import { declarePersistenceProtocol } from '../src/core/persistence/protocol.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { carryLegacyFailCounts } from '../src/core/connectors/item-holds.ts';
@@ -149,6 +150,44 @@ describe('#12976 the work a lost owner left', () => {
     });
   }, 120_000);
 
+  test('two waiting saves of one page never overwrite each other silently', async () => {
+    const root = temp('twice');
+    await engine.executeRaw("UPDATE sources SET local_path=$1 WHERE id='default'", [root]);
+    await on(oldHome, () => claimWorktree(engine, 'default', root));
+    await on(newHome, async () => {
+      await registerLocalWriter(engine, 'cli');
+      await queue('default', 'put_page', { slug: 'notes/twice', content: page('Twice', 'First.') });
+      await queue('default', 'put_page', { slug: 'notes/twice', content: page('Twice', 'Second.') });
+      await retire();
+      const listed = await repair('default');
+      await repair('default', listed);
+      const body = (await engine.getPage('notes/twice', { sourceId: 'default' }))!.compiled_truth;
+      const rest = (await repair('default')).listing!.filter(entry => entry.class !== 'already_written');
+      const kept = JSON.stringify(rest.map(entry => entry.write));
+      for (const text of ['First.', 'Second.']) expect(body.includes(text) || kept.includes(text)).toBe(true);
+    });
+  }, 120_000);
+
+  test('an archived source and shared-skill settings do not hold up a retirement', async () => {
+    const root = temp('skills'), archived = temp('archived');
+    await engine.executeRaw("UPDATE sources SET local_path=$1 WHERE id='default'", [root]);
+    await engine.executeRaw("INSERT INTO sources(id,name,local_path) VALUES('old-notes','old-notes',$1)", [archived]);
+    await on(oldHome, async () => {
+      await claimWorktree(engine, 'default', root);
+      await claimWorktree(engine, 'old-notes', archived);
+      await activateSharedSkillPersistence(engine, { confirmQuiesced: true });
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=false');
+      await engine.executeRaw("UPDATE sources SET archived=true WHERE id='old-notes'");
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=true');
+    });
+    await on(newHome, async () => {
+      await registerLocalWriter(engine, 'cli');
+      expect((await retire()).retirement!.owners[0].source_ids).toEqual(expect.arrayContaining(['default', 'old-notes']));
+      await write('default', 'put_page', { slug: 'notes/after', content: page('After', 'After.') });
+      expect(readFileSync(join(root, 'notes', 'after.md'), 'utf8')).toContain('After.');
+    });
+  }, 120_000);
+
   test('held connector items of a lost owner are carried to this machine', async () => {
     const dir = temp('holds');
     const config = { kind: 'google', g_account: 'reader@example.com', g_services: 'gmail', g_access: 'env', g_token_env: 'CONNECTOR_TEST_TOKEN' };
@@ -161,6 +200,11 @@ describe('#12976 the work a lost owner left', () => {
     await on(newHome, async () => {
       await registerLocalWriter(engine, 'cli');
       expect((await deactivatePersistence(engine, { dryRun: true })).blockers.map(blocker => blocker.kind)).toEqual(['connector_holds']);
+      renameSync(dir, `${dir}-moved`);
+      expect((await retire({ dryRun: true })).blockers).toMatchObject([{ kind: 'connector_holds', exit: expect.stringContaining(dir) }]);
+      await expect(retire()).rejects.toMatchObject({ code: 'writer_not_quiesced' });
+      expect(existsSync(dir)).toBe(false);
+      renameSync(`${dir}-moved`, dir);
       expect((await retire()).carried_holds).toMatchObject([{ source_id: 'gmail-a', items: 1 }]);
       expect(JSON.parse(readFileSync(join(dir, '.google-source.json'), 'utf8')).item_holds).toBeDefined();
     });

@@ -131,6 +131,20 @@ describe('#12976 --retire-lost-owner', () => {
     expect(files(join(b, 'brain'))['.gbrain-owner.json']).toBeDefined();
   }, 120_000);
 
+  test('a brain older than the fence is previewed as it is, and the state it printed still applies', async () => {
+    const b = moveTo(await machineA());
+    const column = "SELECT 1 FROM information_schema.columns WHERE table_name='persistence_brain' AND column_name='retired_hosts'";
+    await db(b, async engine => {
+      await engine.executeRaw('DROP FUNCTION gbrain_guard_retired_owner() CASCADE');
+      await engine.executeRaw('ALTER TABLE persistence_brain DROP COLUMN retired_hosts');
+      await engine.setConfig('version', '359');
+    });
+    const preview = await ok(b, [...RETIRE, '--dry-run', '--json']);
+    expect(await db(b, async engine => [await engine.executeRaw(column), await engine.getConfig('version')])).toEqual([[], '359']);
+    await ok(b, applyArgs(preview.apply_command));
+    expect(await db(b, engine => engine.executeRaw('SELECT cardinality(retired_hosts)::int AS n FROM persistence_brain'))).toEqual([{ n: 1 }]);
+  }, 180_000);
+
   test('a copied machine id is refused by name, and --copied-identity gives this machine its own', async () => {
     const a = await machineA();
     const b = moveTo(a, true);
