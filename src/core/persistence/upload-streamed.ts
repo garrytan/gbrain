@@ -60,7 +60,7 @@ const text = (value: unknown) => (typeof value === 'string' ? value : null);
  * one probe of the live manifest and of timeline_entries, the facts fence alone (segmentedFactsFenceView reads only the
  * runs holding a fence marker) and one overlay read of its rows.
  */
-export async function assertNothingHiddenDropped(engine: BrainEngine, row: WriteRequest, snapshot: PageSnapshot, p: Record<string, unknown>): Promise<void> {
+async function assertNothingHiddenDropped(engine: BrainEngine, row: WriteRequest, snapshot: PageSnapshot, p: Record<string, unknown>): Promise<void> {
   const [found] = await engine.executeRaw<{ has_takes: boolean; has_tail: boolean; facts_blocks: number; has_timeline: boolean }>(`SELECT
       EXISTS (SELECT 1 FROM page_body_manifest m JOIN pages pg ON pg.id = m.page_id WHERE m.page_id = $1 AND m.staging_id IS NULL
         AND m.gen_from <= pg.body_generation AND (m.gen_to IS NULL OR m.gen_to > pg.body_generation)

@@ -272,7 +272,7 @@ for (const backend of testBackends()) {
         await seedSegmented(cut, paragraphs('Intro.', facts(factRow(1, 'Unread claim').replace('| note |  |', `| note | ${'context words '.repeat(78_500)} |`))), false);
         const windows = (await readWindows(cut, 'markdown')).content;
         expect(windows).not.toContain('Unread claim');
-        await refused(cut, () => upload(cut, windows.replace('Intro.', 'Changed.')), 'invalid_params');
+        for (const text of ['Changed.', facts(factRow(1, 'New row'))]) await refused(cut, () => upload(cut, windows.replace('Intro.', text)), 'invalid_params');
         await refused(cut, () => streamed(cut, [doc('Replacement.')]), 'upload_protected_content');
 
         const control = 'notes/streamed-segmented-world-facts-example';
@@ -386,7 +386,7 @@ for (const backend of testBackends()) {
         expect(await put(paragraphs('One edited.', example, 'New example.', code(facts(factRow(1, 'New row'))), 'Two.', example))).toMatchObject({ ok: true });
       }, 60_000);
 
-      test('a remote sync refuses the loss; a local reconcile may drop the mention and keeps the take', async () => {
+      test('a remote sync still applies the file as its author left it; a local reconcile keeps the take', async () => {
         const repo = join(root, 'sync-repo');
         mkdirSync(join(repo, 'notes'), { recursive: true });
         const slug = 'notes/sync-quoted-example';
@@ -406,12 +406,9 @@ for (const backend of testBackends()) {
             const snapshot = (await engine.readPageSnapshot(slug, { sourceId }))!;
             const content = doc('Intro.\n\nFacts open with `');
             writeFileSync(join(repo, `${slug}.md`), content);
-            const prepare = (intent: Record<string, unknown>) => prepareManagedSyncMutation(engine, { ...request, request_id: randomUUID(), page_id: snapshot.page.id, authority: { ...parsed(request!.authority), remote: true },
-              intent: { ...parsed(request!.intent), content, rawHash: sha(content), expected_revision: snapshot.revision, ...intent } } as never, { engine: backend }, undefined, { unsaved: true });
-            await expect(prepare({})).rejects.toThrow(/quotes a facts fence marker/);
-            await engine.setConfig('pages.segmented_storage', 'true');
-            const body_ref = { kind: 'input_file', sha256: sha(content), bytes: Buffer.byteLength(content), blob_oid: 'a'.repeat(40) };
-            await expect(prepare({ content: undefined, body_ref })).rejects.toMatchObject({ code: 'upload_protected_content' });
+            const applied = await prepareManagedSyncMutation(engine, { ...request, request_id: randomUUID(), page_id: snapshot.page.id, authority: { ...parsed(request!.authority), remote: true },
+              intent: { ...parsed(request!.intent), content, rawHash: sha(content), expected_revision: snapshot.revision } } as never, { engine: backend }, undefined, { unsaved: true });
+            expect({ from: snapshot.revision, noop: applied.noop ?? false }).toEqual({ from: applied.observedRevision!, noop: false });
           });
         } finally { await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1'); }
 

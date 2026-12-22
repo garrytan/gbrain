@@ -472,8 +472,8 @@ written into a cell is encoded, never live, so documenting the marker no longer
 creates a phantom fence (#5395). The remote privacy boundary deliberately does
 not follow: `sanitizeRemoteBody` still treats the first begin marker it sees,
 quoted or not, as the start of a protected region and hides everything after
-it from remote readers. A remote write that would drop hidden text (that tail,
-or a facts example quoted in code) is refused with `invalid_params` (`upload_protected_content` over 24 MiB);
+it from remote readers. A remote write that replaces a page and would drop hidden
+text (that tail, or a facts example quoted in code) is refused with `invalid_params` (`upload_protected_content` over 24 MiB);
 remote `append_page` keeps it, and `edit_page` with `edits` still changes the
 text above a quoted facts marker (not on a page stored in segments). The boundary only ever changes toward hiding more; a
 remote reader that cannot see the tail of a page that quotes the marker is

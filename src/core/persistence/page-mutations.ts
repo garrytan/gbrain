@@ -490,8 +490,8 @@ export async function unquotedPutContent(engine: BrainEngine, sourceId: string, 
   // An owner-tier page (or verified operator-authored meeting note) keeps a fence naming it only when its stored body already holds one:
   // a fence read while the page sat below the owner's tier (or from a pre-upgrade quoted read) is a read's, not the page's.
   // Its title and frontmatter are judged the same way, by the stored title and frontmatter.
-  // A segmented body reads NULL inline columns, so it is read back; one over PAGE_MAX_BYTES refuses.
-  const whole = body?.compiled_truth == null && stored.body_storage === 'segmented'
+  // A segmented body reads NULL inline columns, so a whole-page write reads it back, as its preparation does; a fragment is spliced as sent.
+  const whole = !fragment && body?.compiled_truth == null && stored.body_storage === 'segmented'
     ? (await (await import('./segmented-apply.ts')).wholeBodySnapshot(engine, await engine.readPageSnapshot(slug, { sourceId }), operation))?.page : body;
   const storedText = `${whole?.compiled_truth ?? ''}\n${whole?.timeline ?? ''}`;
   const kept = whole?.compiled_truth != null && unquoteTranscriptText(storedText, slug) === storedText ? withoutReadQuotes(slug, content, true) : content;

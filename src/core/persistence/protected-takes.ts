@@ -1,5 +1,4 @@
 import type { BrainEngine } from '../engine.ts';
-import { FACTS_FENCE_BEGIN } from '../facts-fence.ts';
 import type { StoredRegion } from '../page-body/segmenter.ts';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../takes-fence.ts';
 import { opError } from '../ops/contract.ts';
@@ -87,9 +86,9 @@ export async function hasSplitFactsFence(engine: Pick<BrainEngine, 'readManifest
   return (await engine.readManifest(id)).some(row => (row.factsSlots as StoredRegion[]).some(slot => slot.open_start !== undefined));
 }
 
-/** #13053: a remote replacement of a segmented page without the facts fence its windows left out. */
-export async function assertSplitFactsKept(engine: BrainEngine, page: { id: number; slug: string; body_storage?: string | null } | null | undefined, incoming: string): Promise<void> {
-  if (page?.body_storage !== 'segmented' || incoming.includes(FACTS_FENCE_BEGIN) || !await hasSplitFactsFence(engine, Number(page.id))) return;
-  throw opError('invalid_params', `The facts table of ${page.slug} is too large for one read window, so remote reads left it out and this write would delete it.`,
+/** #13053: no remote read holds the whole of such a page, so no remote replacement of it can keep that fence. */
+export async function assertNoSplitFacts(engine: BrainEngine, page: { id: number; slug: string; body_storage?: string | null } | null | undefined): Promise<void> {
+  if (page?.body_storage !== 'segmented' || !await hasSplitFactsFence(engine, Number(page.id))) return;
+  throw opError('invalid_params', `The facts table of ${page.slug} is too large for one read window, so remote reads leave it out and a remote write cannot replace the page.`,
     'Use edit_page to change the text around it, or ask the user to replace the page locally on the brain host (gbrain put).');
 }
