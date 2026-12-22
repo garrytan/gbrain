@@ -119,6 +119,7 @@ export function readConfiguredBrains(): void {
     let lockDir: string;
     try { lockDir = pgliteLockDirFor(found.brain_path); } catch { return; } // silent-read-ok: a path that cannot be resolved (no permission, a dead network drive) fails the same way in acquireLock when it is the one opened, and must not stop a command on another brain
     if (!configuredBrains.has(lockDir)) configuredBrains.set(lockDir, found);
+    if (!connectWouldCreate(dirname(lockDir))) seenDatastores.add(dirname(lockDir));
   };
   const host = loadConfigFileOnly();
   if (host && !isThinClient(host)) add({ config_path: configPath(), brain_path: localFolder(configuredEngine(host), host.database_path, gbrainPath('brain.pglite')) });
@@ -155,7 +156,7 @@ function recordOpened(dir: string): boolean {
   }
 }
 
-/** Datastores this process saw in place. The files that say so can all go with the home itself while a command waits for the lock. */
+/** Datastores this process saw in place, when it read the config or opened them. The files that say so can all go with the brain or the home itself while a command waits for the lock or at a prompt. */
 const seenDatastores = new Set<string>();
 
 /** Whether this process or this home knows a datastore was at `dir`: one was opened there, or registered as a managed brain's. */

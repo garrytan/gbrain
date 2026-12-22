@@ -346,9 +346,10 @@ describe('#12353 the first run after an upgrade, when this home has no record of
     expect(readdirSync(mountPoint)).toEqual([]);
   });
 
-  (ptySupported() || process.env.CI ? test : testRaw.skip)('a brain moved while plain init waits at the provider prompt is not rebuilt, and the corrected config is kept', async () => {
+  // The default brain keeps no home record; moved with its owner marker, only this process knows it was there.
+  for (const where of ['external', 'default']) (ptySupported() || process.env.CI ? test : testRaw.skip)(`the ${where} brain moved while plain init waits at the provider prompt is not rebuilt, and the corrected config is kept`, async () => {
     const h = newRoot();
-    const path = join(h, 'brain.pglite'), moved = join(h, 'moved.pglite'), config = join(h, '.gbrain', 'config.json');
+    const path = where === 'default' ? join(h, '.gbrain', 'brain.pglite') : join(h, 'brain.pglite'), moved = join(h, 'moved.pglite'), config = join(h, '.gbrain', 'config.json');
     const init = await runCli(['init', '--pglite', '--no-embedding', '--db-only', '--path', path], { home: h, cwd: h, timeoutMs: 120_000 });
     expect(init.exitCode, init.stderr).toBe(0);
     const { embedding_disabled: _, ...saved } = JSON.parse(readFileSync(config, 'utf8'));
@@ -359,6 +360,7 @@ describe('#12353 the first run after an upgrade, when this home has no record of
     try {
       await session.waitFor('0) none', { timeoutMs: 60_000 });
       renameSync(path, moved);
+      if (where === 'default') renameSync(`${path}.gbrain-owner.json`, `${moved}.gbrain-owner.json`);
       const corrected = JSON.stringify({ ...saved, database_path: moved });
       writeFileSync(config, corrected);
       session.send('0\r');
