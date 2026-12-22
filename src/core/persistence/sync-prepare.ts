@@ -36,7 +36,7 @@ import { sliceMemo } from './slice-memo.ts';
 import { foreignCheckout } from './git-durability-policy.ts';
 import { withoutSafetyAssessments } from './reconcile-safety.ts';
 import { digest, sha256 } from './digest.ts';
-import { preserveHiddenText } from './protected-takes.ts';
+import { assertSplitFactsKept, preserveHiddenText } from './protected-takes.ts';
 import { getWorktreeBinding } from './ownership.ts';
 import { storedWriterReadsHeld } from './page-visibility.ts';
 import { sourceMirrorReadOnly } from './mirror-read-only.ts';
@@ -918,6 +918,8 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
       throw syncPublicationRefusal('revision_conflict', 'The renamed page changed after sync admission.', row, p,
         `Page ${renamed.slug}, which this file was renamed from, changed or was deleted after the sync was admitted.`);
     }
+    // The streamed import never compares bodies, so a remote sync may not replace text its caller could not read (#13053); a file's timeline is its own.
+    if (row.authority.remote && base && !base.page.deleted_at) await (await import('./upload-streamed.ts')).assertNothingHiddenDropped(engine, row, base, { drop_timeline: true });
     return prepareManagedSyncStreamed(engine, row, { ...p, body_ref: p.body_ref, sourcePath: p.sourcePath, path: p.path }, { root, snapshot, base, ...(renamed ? { renamed } : {}), history,
       ...(pack?.manifest ? { activePack: pack.manifest } : {}), validate, releaseHold, clock, screening: !!screening,
       importProvenance: { source_id: row.source_id, incarnation: row.source_incarnation, origin: p.sourcePath, raw_sha256: p.body_ref.sha256,
@@ -966,6 +968,7 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
   const dbOnly = isSourceDbOnlySlug(root, row.slug, 'not_db_only');
   let importContent = keepDbOnlyLabels(root, row.slug, base, p.content, parsedInput.frontmatter);
   if (row.authority.remote) {
+    await assertSplitFactsKept(engine, base?.page, p.content);
     const stored = base ? fenceBody(base.page) : null;
     const compiled_truth = preserveHiddenText(parsedInput.compiled_truth, stored?.compiled_truth ?? '', row);
     const timeline = preserveHiddenText(parsedInput.timeline ?? '', stored?.timeline ?? '', row);

@@ -16,6 +16,7 @@ import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../src/core/facts-fence.ts';
 import { parseTakesFence, TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../src/core/takes-fence.ts';
 import { importFromContent } from '../src/core/import-file.ts';
+import { withTrustPromotion } from '../src/core/persistence/context.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { prepareStreamedUpload } from '../src/core/persistence/upload-streamed.ts';
 import { prepareManagedSyncMutation } from '../src/core/persistence/sync-prepare.ts';
@@ -173,6 +174,8 @@ for (const backend of testBackends()) {
         await engine.executeRaw(`UPDATE page_body_stagings SET state = 'aborted' WHERE id = $1::uuid`, [id]);
       }
     };
+    const promote = async (slug: string) => engine.transaction(tx => withTrustPromotion(tx, 'operator_curated', () =>
+      tx.executeRaw(`UPDATE pages SET trust_tier = 'operator_curated' WHERE source_id = 'default' AND slug = $1`, [slug])));
     const filler = Array.from({ length: 300 }, (_, i) => `Paragraph ${i}: planning notes for Acme Example, milestone ${i}. `.repeat(64)).join('\n\n');
     const seedSegmented = async (slug: string, body: string, remote: boolean) => {
       await engine.setConfig('pages.segmented_storage', 'true');
@@ -265,6 +268,13 @@ for (const backend of testBackends()) {
           await seedSegmented(segmented, tail, false);
           await refused(segmented, () => streamed(segmented, [doc('Replacement.')]), 'upload_protected_content');
         }
+        const cut = 'notes/facts-over-one-window-example';
+        await seedSegmented(cut, paragraphs('Intro.', facts(factRow(1, 'Unread claim').replace('| note |  |', `| note | ${'context words '.repeat(78_500)} |`))), false);
+        const windows = (await readWindows(cut, 'markdown')).content;
+        expect(windows).not.toContain('Unread claim');
+        await refused(cut, () => upload(cut, windows.replace('Intro.', 'Changed.')), 'invalid_params');
+        await refused(cut, () => streamed(cut, [doc('Replacement.')]), 'upload_protected_content');
+
         const control = 'notes/streamed-segmented-world-facts-example';
         await seedSegmented(control, facts(factRow(1, 'Public row')), false);
         expect(await streamed(control, [doc('Replacement.')])).toMatchObject({ ok: true });
@@ -273,7 +283,7 @@ for (const backend of testBackends()) {
       test('edit_page changes text above the quoted marker and nothing below it', async () => {
         const slug = 'people/edit-above-example';
         const tail = paragraphs(`Facts open with ${BEGIN}.`, 'Hidden terms.', takes('Acme Example launches in May'), '## Facts',
-          facts(factRow(1, 'HQ is in Austin'), factRow(2, 'Hidden funding note', 'private')));
+          facts(factRow(1, 'HQ is in Austin'), factRow(2, 'Hidden funding note', 'private')), '## Hidden Deal', 'Hidden close date.');
         await seed(slug, `---\ntitle: Edit Above\ntype: person\naliases:\n  - Old Alias\ncompany: Acme Example\n---\n\n${paragraphs('## Overview', 'Leads the beta launch.', '## Syntax', tail)}\n`);
         const before = await stored(slug);
         let word = 'beta';
@@ -283,14 +293,12 @@ for (const backend of testBackends()) {
           word = next;
           expect(await stored(slug)).toEqual({ ...before, truth: before.truth.replace('beta', next) });
         }
-        await succeed('edit_page', { slug, expected_revision: await revision(slug), section: { heading: 'Overview', mode: 'append', content: 'Appended line.' } });
-        const after = await stored(slug);
-        expect(after).toMatchObject({ facts: before.facts, takes: before.takes });
-        expect(after.truth).toContain('Appended line.');
-        expect(after.truth).toEndWith(tail);
         const edit = async (change: Record<string, unknown>, remote = true) => call('edit_page', { slug, expected_revision: await revision(slug), ...change }, remote);
         await refused(slug, () => edit({ edits: [{ old_text: 'Hidden terms.', new_text: 'Tampered' }] }), 'edit_no_match');
-        await refused(slug, () => edit({ section: { heading: 'Syntax', mode: 'replace', content: 'Replaced.' } }), 'protected_fence_in_section');
+        for (const [heading, create_if_missing] of [['Overview', false], ['Syntax', false], ['Hidden Deal', false], ['Missing', false], ['Missing', true]] as const) {
+          const out = await refused(slug, () => edit({ section: { heading, mode: 'append', content: 'Added.', ...(create_if_missing ? { create_if_missing } : {}) } }), 'edit_invalid');
+          expect(out.text).not.toContain('Hidden Deal');
+        }
       }, 90_000);
 
       test('a local edit_page never reaches a live fence past a quoted marker', async () => {
@@ -356,6 +364,14 @@ for (const backend of testBackends()) {
         await succeed('append_page', { slug: shared, text: 'Appended.', wait_ms: 25_000 });
         expect((await stored(shared)).takes).toEqual([]);
 
+        const below = 'notes/example-below-mention-example';
+        const hidden = paragraphs(`Facts open with ${BEGIN}.`, code(facts(factRow(1, 'Example only'))));
+        await seed(below, doc(paragraphs('Intro.', hidden)));
+        const change = async (op: string, params: Record<string, unknown>) => call(op, { slug: below, expected_revision: await revision(below), wait_ms: 25_000, ...params });
+        await refused(below, () => change('edit_page', { wait_ms: undefined, edits: [{ old_text: 'Intro.', new_text: 'Intro.\n\n```md' }] }), 'invalid_params');
+        await refused(below, () => change('put_page', { content: doc(paragraphs('Intro.', hidden, '```md')) }), 'invalid_params');
+        expect((await stored(below)).facts).toEqual([]);
+
         const unquoted = 'notes/unquoted-facts-example';
         await seed(unquoted, doc(paragraphs('Doc.', code(facts(factRow(1, 'Example row'))))));
         await refused(unquoted, async () => call('put_page', { slug: unquoted, expected_revision: await revision(unquoted), content: doc(paragraphs('Doc.', facts(factRow(1, 'Example row')))), wait_ms: 25_000 }), 'invalid_params');
@@ -390,9 +406,12 @@ for (const backend of testBackends()) {
             const snapshot = (await engine.readPageSnapshot(slug, { sourceId }))!;
             const content = doc('Intro.\n\nFacts open with `');
             writeFileSync(join(repo, `${slug}.md`), content);
-            await expect(prepareManagedSyncMutation(engine, { ...request, request_id: randomUUID(), page_id: snapshot.page.id, authority: { ...parsed(request!.authority), remote: true },
-              intent: { ...parsed(request!.intent), content, rawHash: sha(content), expected_revision: snapshot.revision } } as never, { engine: backend }, undefined, { unsaved: true }))
-              .rejects.toThrow(/quotes a facts fence marker/);
+            const prepare = (intent: Record<string, unknown>) => prepareManagedSyncMutation(engine, { ...request, request_id: randomUUID(), page_id: snapshot.page.id, authority: { ...parsed(request!.authority), remote: true },
+              intent: { ...parsed(request!.intent), content, rawHash: sha(content), expected_revision: snapshot.revision, ...intent } } as never, { engine: backend }, undefined, { unsaved: true });
+            await expect(prepare({})).rejects.toThrow(/quotes a facts fence marker/);
+            await engine.setConfig('pages.segmented_storage', 'true');
+            const body_ref = { kind: 'input_file', sha256: sha(content), bytes: Buffer.byteLength(content), blob_oid: 'a'.repeat(40) };
+            await expect(prepare({ content: undefined, body_ref })).rejects.toMatchObject({ code: 'upload_protected_content' });
           });
         } finally { await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1'); }
 
@@ -470,6 +489,11 @@ for (const backend of testBackends()) {
         expect(after).toMatchObject({ title: segmented.title, facts: segmented.facts, takes: segmented.takes });
         expect(after.truth).toContain('Edited line.');
         expect(after.truth).not.toContain(QUOTE_MARKER);
+
+        const promoted = (await readWindows(big, 'markdown')).content;
+        await promote(big);
+        expect((await upload(big, promoted)).ok).toBe(true);
+        expect((await stored(big)).truth).toBe(after.truth);
       }, 180_000);
 
       test('edit_page and append_page drop only fences naming the page, inline and segmented', async () => {
@@ -491,6 +515,8 @@ for (const backend of testBackends()) {
           expect(after).toMatchObject({ title, frontmatter });
           for (const text of ['Prepended sentence.', 'Edited sentence.', 'Appended directly.', 'Appended by upload.']) expect(after.truth).toContain(text);
           expect(after.truth).not.toContain(QUOTE_MARKER);
+          await succeed('append_page', { slug, text: `\n\n${quoted('Spaced.')}`, separator: 'none', wait_ms: 25_000 });
+          expect((await stored(slug)).truth).toContain('Appended by upload.\n\nSpaced.');
           await edit({ section: { heading: 'Details', mode: 'append', content: other } });
           await succeed('append_page', { slug, text: `Again:\n${other}`, wait_ms: 25_000 });
           expect((await stored(slug)).truth.split(other)).toHaveLength(3);
@@ -508,6 +534,7 @@ for (const backend of testBackends()) {
         const cut = bare.indexOf('arguments') + 4;
         for (const [tool, write] of [
           ['commit_page_upload', () => upload(slug, summarized)],
+          ['commit_page_upload', () => upload(slug, bare.replace('arguments', 'argu\0ments'))],
           ['commit_page_upload', () => upload(slug, quoted, 'append')],
           ['commit_page_upload', () => streamed(slug, [bare.slice(0, cut), bare.slice(cut)])],
           ['edit_page', () => edit({ section: { heading: 'Turn 1', mode: 'replace', content: quoted } })],
@@ -538,6 +565,7 @@ for (const backend of testBackends()) {
         const slugs = { inline: 'conversations/streamed-quote-example', owner: 'notes/streamed-owner-example' };
         await seed(slugs.inline, doc('Body.', 'conversation'), true);
         await seedSegmented(slugs.owner, 'Owner body.', false);
+        await promote(slugs.owner);
         for (const slug of Object.values(slugs)) {
           const quoted = fenceTranscriptText('Quoted.', slug);
           const long = quoted.replaceAll('```', '`'.repeat(300));

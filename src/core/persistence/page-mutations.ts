@@ -455,7 +455,8 @@ function unquotedFrontmatter(sent: string, content: string, slug: string): strin
 
 /** `content` without any quote fence naming `slug`; a `fragment` (edit_page and append_page text) has no frontmatter of its own. */
 export function withoutReadQuotes(slug: string, content: string, fragment = false): string {
-  const body = unquoteTranscriptText(content, slug, true);
+  const lead = fragment ? content.length - content.trimStart().length : 0;
+  const body = content.slice(0, lead) + unquoteTranscriptText(content.slice(lead), slug, true);
   return fragment ? body : unquotedFrontmatter(content, body, slug);
 }
 
@@ -489,8 +490,11 @@ export async function unquotedPutContent(engine: BrainEngine, sourceId: string, 
   // An owner-tier page (or verified operator-authored meeting note) keeps a fence naming it only when its stored body already holds one:
   // a fence read while the page sat below the owner's tier (or from a pre-upgrade quoted read) is a read's, not the page's.
   // Its title and frontmatter are judged the same way, by the stored title and frontmatter.
-  const storedText = `${body?.compiled_truth ?? ''}\n${body?.timeline ?? ''}`;
-  const kept = body?.compiled_truth != null && unquoteTranscriptText(storedText, slug) === storedText ? withoutReadQuotes(slug, content, true) : content;
+  // A segmented body reads NULL inline columns, so it is read back; one over PAGE_MAX_BYTES refuses.
+  const whole = body?.compiled_truth == null && stored.body_storage === 'segmented'
+    ? (await (await import('./segmented-apply.ts')).wholeBodySnapshot(engine, await engine.readPageSnapshot(slug, { sourceId }), operation))?.page : body;
+  const storedText = `${whole?.compiled_truth ?? ''}\n${whole?.timeline ?? ''}`;
+  const kept = whole?.compiled_truth != null && unquoteTranscriptText(storedText, slug) === storedText ? withoutReadQuotes(slug, content, true) : content;
   if (fragment) return kept;
   const storedMeta = [stored.title, typeof stored.frontmatter === 'string' ? JSON.parse(stored.frontmatter) : stored.frontmatter];
   return JSON.stringify(unquotedStrings(storedMeta, slug)) === JSON.stringify(storedMeta) ? unquotedFrontmatter(content, kept, slug) : kept;

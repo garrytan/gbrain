@@ -27,7 +27,7 @@ import { sizeStateField } from '../page-embedding-budget.ts';
 import { coreMarking } from '../core-memory.ts';
 import { TAKES_FENCE_BEGIN } from '../takes-fence.ts';
 import { fenceTranscriptText, isQuotedPageType } from '../search/transcript-quote.ts';
-import { hidesText } from './protected-takes.ts';
+import { hasSplitFactsFence, hidesText } from './protected-takes.ts';
 import { withoutReadQuotes } from './page-mutations.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { inlineRegions } from '../page-body/tail-digest.ts';
@@ -60,7 +60,7 @@ const text = (value: unknown) => (typeof value === 'string' ? value : null);
  * one probe of the live manifest and of timeline_entries, the facts fence alone (segmentedFactsFenceView reads only the
  * runs holding a fence marker) and one overlay read of its rows.
  */
-async function assertNothingHiddenDropped(engine: BrainEngine, row: WriteRequest, snapshot: PageSnapshot, p: Record<string, unknown>): Promise<void> {
+export async function assertNothingHiddenDropped(engine: BrainEngine, row: WriteRequest, snapshot: PageSnapshot, p: Record<string, unknown>): Promise<void> {
   const [found] = await engine.executeRaw<{ has_takes: boolean; has_tail: boolean; facts_blocks: number; has_timeline: boolean }>(`SELECT
       EXISTS (SELECT 1 FROM page_body_manifest m JOIN pages pg ON pg.id = m.page_id WHERE m.page_id = $1 AND m.staging_id IS NULL
         AND m.gen_from <= pg.body_generation AND (m.gen_to IS NULL OR m.gen_to > pg.body_generation)
@@ -84,8 +84,8 @@ async function assertNothingHiddenDropped(engine: BrainEngine, row: WriteRequest
   } else {
     const view = await segmentedFactsFenceView(engine, { id: Number(snapshot.page.id), slug: row.slug, source_id: row.source_id });
     repeated = Object.values(view.repeated).some(Boolean);
-    // More facts blocks than live fences: the rest are quoted in code.
-    hidesQuoted = found!.has_tail || Number(found!.facts_blocks) > Object.values(view.sections).filter(Boolean).length;
+    // More facts blocks than live fences: the rest are quoted in code. A fence a segment cut splits is in no read window.
+    hidesQuoted = found!.has_tail || await hasSplitFactsFence(engine, Number(snapshot.page.id)) || Number(found!.facts_blocks) > Object.values(view.sections).filter(Boolean).length;
     fences = Object.values(view).filter((value): value is FactsFenceParseResult => typeof value === 'object' && value !== null && 'facts' in value);
   }
   let hiddenFacts = repeated || hidesQuoted || fences.some(fence => fence.warnings.length > 0 || fence.facts.some(fact => fact.visibility !== 'world'));

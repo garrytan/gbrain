@@ -13,6 +13,7 @@
  */
 import { normalizeSlug } from '../utils.ts';
 import { randomUUID } from 'node:crypto';
+import { stripNul } from '../batch-rows.ts';
 import type { Operation, OperationContext } from './contract.ts';
 import { OperationError, opError } from './contract.ts';
 import { enforceClientSlugFence, enforceSubagentSlugFence, sourceScopeOpts, validatePageSlug } from './context.ts';
@@ -377,7 +378,7 @@ const commit_page_upload: Operation = {
     if (!submitted) {
       let secret = await screenUploadedSecrets(ctx, () => stagedUploadParts(ctx.engine, bodyRef));
       // #13054: preparation takes a read's quote fences off, so the text without them is screened too.
-      const sent = !secret && ctx.remote !== false && onWriteMode() !== 'off' && bodyRef.bytes <= PAGE_MAX_BYTES ? await stagedUploadText(ctx.engine, bodyRef) : null;
+      const sent = !secret && ctx.remote !== false && onWriteMode() !== 'off' && bodyRef.bytes <= PAGE_MAX_BYTES ? stripNul(await stagedUploadText(ctx.engine, bodyRef) ?? '') : null;
       const unquoted = sent === null ? null : withoutReadQuotes(row.slug, sent, row.mode === 'append');
       if (unquoted !== sent) secret = await screenUploadedSecrets(ctx, async function* () { yield Buffer.from(unquoted!, 'utf8'); });
       if (secret) {

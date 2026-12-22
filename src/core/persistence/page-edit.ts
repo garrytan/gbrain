@@ -658,7 +658,7 @@ export function applyPageSectionEdit(
   });
 
   // Compute canonical protected byte ranges inside compiled_truth (takes/facts fences).
-  const truthSegs = bodySegments(truth, remote, false);
+  const truthSegs = bodySegments(truth, false, false);
   const protectedRanges: Array<{ start: number; end: number }> = [];
   let bytePos = 0;
   for (const seg of truthSegs) {

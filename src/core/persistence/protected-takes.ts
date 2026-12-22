@@ -1,3 +1,6 @@
+import type { BrainEngine } from '../engine.ts';
+import { FACTS_FENCE_BEGIN } from '../facts-fence.ts';
+import type { StoredRegion } from '../page-body/segmenter.ts';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../takes-fence.ts';
 import { opError } from '../ops/contract.ts';
 import { sanitizeText } from '../batch-rows.ts';
@@ -32,13 +35,21 @@ export function preserveProtectedTakes(incoming:string,stored:string):string {
   return `${incoming.trimEnd()}\n\n${before.text}`;
 }
 
-/** The text remote reads hide that no fence merge restores: facts examples quoted in code, and the tail an unpaired marker hides. */
-function hiddenText(body: string): Array<{ text: string; quoted: boolean; tail: boolean }> {
+const MARKERS = new RegExp(PROTECTED_PAIRS.flatMap(pair => [pair.begin, pair.end]).join('|'), 'g');
+
+/**
+ * The text remote reads hide that no fence merge restores: facts examples quoted in code, and the tail an unpaired
+ * marker hides. `marks` says of every marker in it, in order, whether readers skip it as quoted (q) or read it (r).
+ */
+function hiddenText(body: string): Array<{ text: string; marks: string; tail: boolean }> {
   const { regions, truncatedAt } = protectedRegions(body, PROTECTED_PAIRS);
-  const hidden = regions.filter(region => region.pair === 0 && !region.read)
-    .map(region => ({ text: body.slice(region.start, region.end), quoted: true, tail: false }));
-  return truncatedAt === -1 ? hidden
-    : [...hidden, { text: body.slice(truncatedAt), quoted: codeEndAt(scanMarkdownCode(body), truncatedAt) !== -1, tail: true }];
+  const code = scanMarkdownCode(body);
+  const piece = (start: number, end: number, tail: boolean) => {
+    const text = body.slice(start, end);
+    return { text, marks: Array.from(text.matchAll(MARKERS), mark => (codeEndAt(code, start + mark.index) === -1 ? 'r' : 'q')).join(''), tail };
+  };
+  const hidden = regions.filter(region => region.pair === 0 && !region.read).map(region => piece(region.start, region.end, false));
+  return truncatedAt === -1 ? hidden : [...hidden, piece(truncatedAt, body.length, true)];
 }
 
 /** Whether a remote read of `body` hides text a replacement could not know it drops. */
@@ -61,12 +72,24 @@ export function preserveHiddenText(incoming: string, stored: string, page: { slu
   const pieces = hiddenText(kept);
   for (const want of hiddenText(stored)) {
     let have = pieces.shift();
-    while (have && !(have.quoted === want.quoted && (want.tail ? have.tail && have.text.startsWith(want.text) : have.text === want.text))) have = pieces.shift();
+    while (have && !(want.tail ? have.tail && have.text.startsWith(want.text) && have.marks.startsWith(want.marks) : have.text === want.text && have.marks === want.marks)) have = pieces.shift();
     if (have) continue;
-    if (!want.quoted) throw unparsedFenceRefusal({ compiled_truth: stored }, 'facts', page.slug, page.source_id);
+    if (want.marks.startsWith('r')) throw unparsedFenceRefusal({ compiled_truth: stored }, 'facts', page.slug, page.source_id);
     throw opError('invalid_params', 'This page quotes a facts fence marker inside markdown code, and this write would drop text that remote reads hide.',
       'Use edit_page to change the text above the quoted marker, or ask the user to replace the page locally on the brain host (gbrain put).',
       { why: 'Remote reads hide a facts example quoted in code and everything after an unpaired marker, so the content you read was not the whole page.' });
   }
   return kept === sent ? incoming : kept;
+}
+
+/** Whether page `id` has a facts fence that a forced segment cut splits: remote windows leave out every piece of it. */
+export async function hasSplitFactsFence(engine: Pick<BrainEngine, 'readManifest'>, id: number): Promise<boolean> {
+  return (await engine.readManifest(id)).some(row => (row.factsSlots as StoredRegion[]).some(slot => slot.open_start !== undefined));
+}
+
+/** #13053: a remote replacement of a segmented page without the facts fence its windows left out. */
+export async function assertSplitFactsKept(engine: BrainEngine, page: { id: number; slug: string; body_storage?: string | null } | null | undefined, incoming: string): Promise<void> {
+  if (page?.body_storage !== 'segmented' || incoming.includes(FACTS_FENCE_BEGIN) || !await hasSplitFactsFence(engine, Number(page.id))) return;
+  throw opError('invalid_params', `The facts table of ${page.slug} is too large for one read window, so remote reads left it out and this write would delete it.`,
+    'Use edit_page to change the text around it, or ask the user to replace the page locally on the brain host (gbrain put).');
 }
