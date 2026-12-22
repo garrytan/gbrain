@@ -800,7 +800,8 @@ async function applyNoFactsWorker(check: Check, engine: ReturnType<typeof connec
   check.message = `${check.message} ${untaken.waiting} facts-absorb job(s) have waited up to ${Math.floor(untaken.oldest_age_seconds / 3600)} h on queue '${untaken.queue}' and no job worker ` +
     `has run a job there in ${untaken.threshold_hours} h, so their facts are not being extracted. Start one: \`${fix.argv!.join(' ')}\`.`;
   check.details = { ...(check.details ?? {}), facts_no_worker };
-  check.fix ??= { ...fix, verify: doctorVerify('facts_extraction_health') };
+  // Without a worker nothing else helps: a job that deferred on a refresh stays put after the refresh ends.
+  check.fix = { ...fix, verify: doctorVerify('facts_extraction_health') };
 }
 
 /**

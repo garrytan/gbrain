@@ -82,11 +82,10 @@ export function isPreExtractionWriterBusy(err: unknown): err is OperationError {
     && (err as unknown as Record<symbol, unknown>)[PRE_EXTRACTION_WRITER_BUSY] === true;
 }
 /**
- * GST-6991: the refusal a facts write to this source would get now because a refresh holds its checkout, or null. Asked
+ * GST-6991: the refusal a managed facts write to this source would get now because a refresh holds its checkout, or null. Asked
  * before the model call: admission refuses only afterwards, when the answer is already paid for and nothing keeps it.
  */
 export async function factsWriteRefreshRefusal(engine: BrainEngine, sourceId: string): Promise<OperationError | null> {
-  if (!await managedPersistenceEnabled(engine)) return null;
   if (/^(false|0|off|no)$/i.test(await engine.getConfig('sync.write_through') ?? 'true')) return null;
   const refresh = await readRefreshHoldingSource(engine, sourceId);
   return refresh && opError('worktree_refreshing', `Refresh ${refresh.id} holds source ${sourceId}'s checkout (${refresh.state}); extraction has not started.`,

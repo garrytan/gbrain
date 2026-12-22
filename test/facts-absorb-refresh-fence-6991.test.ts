@@ -24,6 +24,7 @@ import { claimPersistenceEffect } from '../src/core/persistence/effect-journal.t
 import { dispatchFactsBackstopEffect } from '../src/core/persistence/effect-facts.ts';
 import { installFaultHook } from '../src/core/persistence/fault-points.ts';
 import { serializePageToMarkdown } from '../src/core/markdown.ts';
+import { MinionQueue } from '../src/core/minions/queue.ts';
 import { MinionWorker } from '../src/core/minions/worker.ts';
 import { JobDeferredError } from '../src/core/minions/errors.ts';
 import type { MinionJobContext } from '../src/core/minions/types.ts';
@@ -134,7 +135,7 @@ for (const backend of testBackends()) {
             logger: { info() {}, warn() {}, error() {} },
           } as unknown as OperationContext;
           const content = ['---', 'type: meeting', 'title: Quarterly review', '---', '', body].join('\n');
-          await operationsByName.put_page.handler(ctx, { slug: 'meetings/quarterly', content, request_id: randomUUID() });
+          await operationsByName.put_page.handler(ctx, { slug: 'meetings/quarterly', content, request_id: randomUUID(), wait_ms: 30_000 });
           await disposePersistenceConsumer(engine);
           await engine.executeRaw("UPDATE persistence_effects SET next_attempt_at=now()+interval '1 hour' WHERE kind<>'facts-backstop'");
           const effect = (await claimPersistenceEffect(engine, localHostId()))!;
@@ -276,6 +277,25 @@ for (const backend of testBackends()) {
         await refreshEnds(refresh);
         const done = await drive(job.id, ended);
         expect([done.status, done.attempts_made, chatCalls, await factCount(sourceId)]).toEqual(['completed', 1, 2, 1]);
+      });
+    }, 60_000);
+
+    for (const state of ['syncing', 'recovery_required']) test(`a retry that only re-admits facts already paid for waits for a refresh in ${state} too`, async () => {
+      await withManagedFactsJob(`readmit-${state.replace('_', '-')}`, async ({ root, sourceId, job }) => {
+        const file = join(root, 'people/alice-example.md');
+        writeFileSync(file, '# Uncoordinated local edit\n');
+        expect((await drive(job.id, ended)).status).toBe('dead');
+        expect(chatCalls).toBe(1);
+        writeFileSync(file, serializePageToMarkdown((await engine.getPage('people/alice-example', { sourceId }))!, []));
+        expect(await new MinionQueue(engine).retryJob(job.id)).not.toBeNull();
+        const before = await readJob(job.id);
+        const refresh = await refreshStarts(sourceId, state);
+        const held = await drive(job.id, heldFor(before.attempts_started + 7));
+        expect([held.status, held.attempts_made, chatCalls]).toEqual(['delayed', before.attempts_made, 1]);
+        expect(held.error_text).toStartWith('deferred (worktree_refreshing):');
+        await refreshEnds(refresh);
+        const done = await drive(job.id, ended);
+        expect([done.status, chatCalls, await factCount(sourceId)]).toEqual(['completed', 1, 1]);
       });
     }, 60_000);
 

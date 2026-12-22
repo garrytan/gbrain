@@ -76,6 +76,24 @@ for (const backend of testBackends()) {
       expect((await doctor()).status).toBe('ok');
     });
 
+    const defer = (id: number, hoursAgo: number) => engine.executeRaw(
+      `UPDATE minion_jobs SET status = 'delayed', attempts_started = 1, started_at = NULL, error_text = 'deferred (worktree_refreshing): example',
+         updated_at = now() - ($2::int * interval '1 hour'), delay_until = now() - ($2::int * interval '1 hour') + interval '1 minute' WHERE id = $1`, [id, hoursAgo]);
+
+    test('a job left delayed when the only worker stopped names the missing worker, not the refresh it once waited for', async () => {
+      await defer(await waiting('notes/a', 3), 2);
+      const check = await doctor();
+      expect(check.status).toBe('warn');
+      expect(check.details).toMatchObject({ facts_no_worker: { queue: 'default', waiting: 1 } });
+      expect(check.fix).toMatchObject({ argv: ['gbrain', 'jobs', 'supervisor', 'start'] });
+    });
+
+    test('a worker that only deferred jobs within the hour still counts as running', async () => {
+      await waiting('notes/a', 3);
+      await defer(await waiting('notes/b', 3), 0);
+      expect((await doctor()).details ?? {}).not.toHaveProperty('facts_no_worker');
+    });
+
     test('a caller limited to some sources is not shown the whole queue', async () => {
       await waiting('notes/a', 3);
       expect((await doctor({ remote: true, sourceIds: ['default'] })).details).not.toHaveProperty('facts_no_worker');
