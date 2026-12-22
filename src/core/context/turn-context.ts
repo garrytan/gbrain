@@ -222,8 +222,6 @@ export interface TurnContextResult {
   degradedReason?: string;
   /** pack mode — the line in `text` naming what was not read and the calls that get it (`packGapLine`). */
   gapLine?: string;
-  /** pack mode — the parts `gapLine` names, for a caller that drops more to fit its own budget. */
-  gaps?: PackGaps;
   /** pack mode — entity cards assembled for the standing entities. */
   cards?: EntityCard[];
   /** pack/delta mode — open-thread events (post-`since` in delta mode). */
@@ -863,7 +861,7 @@ async function assemblePack(
   let factsRead = 'pending' as 'pending' | 'ok' | 'incomplete';
   let mentionsDone = false;
   const unreadCards = new Set(requested);
-  const partialCards: string[] = [];
+  let partialCards = 0;
   const readFacts = async () => {
     const hot = await fetchHotFacts(engine, opts, remote, policy.floor, isStrictPushPack, packSuppressRuleMeta);
     acc.facts = hot.facts;
@@ -1042,7 +1040,7 @@ async function assemblePack(
             if (res.degraded?.length) packDegradedStages.push(...res.degraded);
             if (await admitCard(res)) {
               added++;
-              if (res.incomplete) partialCards.push(res.card!.entity.slug);
+              if (res.incomplete) partialCards++;
             }
           } catch (err) { // silent-read-ok: best-effort context_pack fallback skips one unreadable candidate card
             rethrowCapabilityRefusal(err);
@@ -1083,7 +1081,7 @@ async function assemblePack(
   const mentions = new Map(acc.mentions);
   const cards = acc.cards.map((c) => (mentions.has(keyOf(c)) ? copyRecordVisibility(c, { ...c, newer_mentions: mentions.get(keyOf(c)) }) : c));
   const facts = [...acc.facts];
-  const unread: PackGaps = { facts: factsRead !== 'ok', cards: [...[...unreadCards].map((e) => e.name), ...partialCards], mentions: cards.length > 0 && !mentionsDone, ...(opts.entitiesUnread ? { someEntities: true } : {}) };
+  const unread: PackGaps = { facts: factsRead !== 'ok', cards: new Set([...unreadCards].map((e) => e.name.trim().toLowerCase())).size + partialCards, mentions: cards.length > 0 && !mentionsDone, ...(opts.entitiesUnread ? { someEntities: true } : {}) };
   // GST-687: an entity fact reaches an untrusted reader as hot memory does (quoteFacts); a failed lookup withholds them,
   // counted in `suppressed` as recall counts its own (#8377).
   let unquotable = 0;
@@ -1100,8 +1098,7 @@ async function assemblePack(
       })
     : [...acc.entityFacts];
   const withheld = acc.withheld + unquotable;
-  const gaps: PackGaps = { ...unread, facts: unread.facts || unquotable > 0 };
-  const gapLine = packGapLine(gaps);
+  const gapLine = packGapLine({ ...unread, facts: unread.facts || unquotable > 0 });
   // `since` filter (adversarial review: was documented but dead) — open-thread
   // events are cut to those after the cursor, matching the verb contract.
   const since = typeof opts.since === 'string' && opts.since.trim() ? opts.since : undefined;
@@ -1121,7 +1118,7 @@ async function assemblePack(
     ...(opts.checkpointLinks?.length ? { checkpointLinks: opts.checkpointLinks } : {}),
     ...(degradedReason ? { degradedReason } : {}),
     ...(withheld ? { suppressed: suppressionSummary(withheld) } : {}),
-    ...(gapLine ? { gapLine, gaps } : {}),
+    ...(gapLine ? { gapLine } : {}),
     ...(packArmFailures.length ? { armFailures: [...packArmFailures] } : {}),
     ...(packDegradedStages.length ? { degradedStages: [...packDegradedStages] } : {}),
   };
@@ -1507,21 +1504,19 @@ export function renderPack(
   return lines.join('\n');
 }
 
-const GAP_NAMES_MAX = 8;
-const GAP_NAME_CHARS = 60;
+/** What a pack left out: saved facts, this many entity cards, newer mentions, and entities the session holds that could not be read. */
+export interface PackGaps { facts: boolean; cards: number; mentions: boolean; someEntities?: true }
 
-/** What a pack left out: saved facts, the cards of these names, newer mentions, and entities the session holds that could not be read. */
-export interface PackGaps { facts: boolean; cards: readonly string[]; mentions: boolean; someEntities?: true }
-
-/** One line naming what a pack left out and the call that gets each part; '' when nothing was. */
+/**
+ * One line naming what a pack left out and the call that gets each part; '' when nothing was. Cards are counted, never
+ * named: a name can be a page this reader may not see, and the pack never looked at it.
+ */
 export function packGapLine(unread: PackGaps): string {
-  const names = [...new Set(unread.cards.map((n) => neutralizeForPrompt(n.replace(/["`]/g, '').replace(/[\s\u0085]+/g, ' ').trim()).text.slice(0, GAP_NAME_CHARS).toWellFormed()).filter(Boolean))];
-  const more = names.length - GAP_NAMES_MAX;
   const parts = [
     ...(unread.facts ? ['saved facts (call `recall`)'] : []),
-    ...(names.length ? [`complete cards for ${names.slice(0, GAP_NAMES_MAX).map((n) => `"${n}"`).join(', ')}${more > 0 ? ` and ${more} more` : ''} (call \`entity\` with the name)`] : []),
+    ...(unread.cards ? [`${unread.cards} entity card${unread.cards === 1 ? '' : 's'} (call \`entity\` with a name)`] : []),
     ...(unread.someEntities ? ['cards of the people and companies in this session (call `entity` with a name)'] : []),
-    ...(unread.mentions ? ['newer mentions of the entities below (call `entity` with the name)'] : []),
+    ...(unread.mentions ? ['newer mentions (call `entity` with a name)'] : []),
   ];
   return parts.length ? `${PACK_GAPS_PREFIX}${parts.join('; ')}. GBrain may still hold them.` : '';
 }

@@ -764,7 +764,7 @@ const context_pack: Operation = {
   cliHints: { name: 'context-pack' },
   annotations: { title: 'context_pack (boundary bundle)', readOnlyHint: true },
   handler: async (ctx, p) => {
-    const { assembleContextPack, renderPack, isAfter, PACK_DEFAULT_MAX_ENTITIES, renderCardLine, renderThreadLine, renderFactLine, packGapLine, packHeaderCost,
+    const { assembleContextPack, renderPack, isAfter, PACK_DEFAULT_MAX_ENTITIES, renderCardLine, renderThreadLine, renderFactLine, packHeaderCost,
       renderNewerMentionLines, ENTITY_FACTS_HEADER } = await import('../context/turn-context.ts');
     const { NEWER_MENTIONS_HEADER } = await import('../mentions/newer-mentions.ts');
     const rawSince = typeof p.since === 'string' && p.since.trim() ? p.since : undefined;
@@ -877,61 +877,44 @@ const context_pack: Operation = {
     const profilePack = p.profile === true ? await (await import('../profile/read.ts')).contextPackProfile(ctx, walk.sources, budgetTokens === null ? null : budgetTokens - packHeaderCost() - coreTokens - (pullBrief?.text ? estimateTokens(pullBrief.text) : 0), eligibility) : null;
     let gapLine = res.gapLine;
     if (budgetTokens !== null) {
-      const cardKey = (c: { entity: { source_id?: string; slug: string } }) => `${c.entity.source_id}:${c.entity.slug}`;
-      const cardCost = (c: (typeof cards)[number]) =>
-        lineCost(renderCardLine(c, walk.home, appliesRemoteReadPolicy(ctx.remote))) + threadsOf(c).reduce((n, t) => n + lineCost(renderThreadLine(t)), 0);
-      const lineReserve = (line: string | undefined) => (line ? lineCost('') + lineCost(line) : 0);
       // #4761: reserve the envelope + headers, then price each card as its
       // rendered line plus its rendered (since-filtered) thread lines.
       const room = budgetTokens - packHeaderCost() - coreTokens - (pullBrief?.text ? estimateTokens(pullBrief.text) : 0) - (profilePack?.used ?? 0);
-      const fit = (itemBudget: number) => {
-        const cardPack = itemBudget > 0 ? packToBudget(view.cards, cardCost, itemBudget) : dropAll(view.cards);
-        // #6724: a dropped card's facts go with it; entity facts pack before hot memory, and a fact in both is priced once.
-        const packed = new Set(cardPack.items.map(cardKey));
-        const ofPacked = view.entity_facts.filter((e) => packed.has(`${e.source_id}:${e.slug}`));
-        const entityBudget = itemBudget - cardPack.meta.used - (ofPacked.length ? lineCost('') + lineCost(ENTITY_FACTS_HEADER) : 0);
-        const entityPack = entityBudget > 0 ? packToBudget(ofPacked, (e) => lineCost(renderFactLine(e)), entityBudget) : dropAll(ofPacked);
-        const shown = new Set(entityPack.items.map((e) => e.id));
-        const remaining = entityBudget - entityPack.meta.used;
-        const factPack = remaining > 0 ? packToBudget(view.facts, (f) => (shown.has(f.id) ? 0 : lineCost(renderFactLine(f))), remaining) : dropAll(view.facts);
-        // Newer mentions pack last, into what cards and facts left; a card whose block does not fit keeps its card line.
-        const mentionBudget = remaining - factPack.meta.used - lineCost('') - lineCost(NEWER_MENTIONS_HEADER);
-        const withMentions = cardPack.items.filter((c) => c.newer_mentions);
-        const mentionPack = mentionBudget > 0
-          ? packToBudget(withMentions, (c) => renderNewerMentionLines(c, walk.home, appliesRemoteReadPolicy(ctx.remote)).reduce((n, l) => n + lineCost(l), 0), mentionBudget)
-          : dropAll(withMentions);
-        const keptMentions = new Set(mentionPack.items);
-        const fitted = cardPack.items.map((c) => (c.newer_mentions && !keptMentions.has(c) ? { ...c, newer_mentions: undefined } : c));
-        // Records pack last, into what everything else left; a card whose records do not fit keeps its count.
-        const recordBudget = mentionBudget - mentionPack.meta.used - lineCost('') - lineCost(RECORDS_HEADER);
-        const withRecords = fitted.filter((c) => renderRecordLines(c).length);
-        const recordPack = recordBudget > 0
-          ? packToBudget(withRecords, (c) => renderRecordLines(c).reduce((n, l) => n + lineCost(l), 0), recordBudget)
-          : dropAll(withRecords);
-        const keptRecords = new Set(recordPack.items);
-        const factsDropped = (view.entity_facts.length - entityPack.items.length) + factPack.meta.dropped;
-        const line = packGapLine({
-          ...res.gaps,
-          facts: res.gaps?.facts === true || factsDropped > 0,
-          cards: [...(res.gaps?.cards ?? []), ...view.cards.filter((c) => !packed.has(cardKey(c))).map((c) => c.entity.slug)],
-          mentions: res.gaps?.mentions === true || mentionPack.meta.dropped > 0,
-        });
-        return {
-          line, facts: factPack.items, entityFacts: entityPack.items, dropped: cardPack.meta.dropped + factsDropped,
-          cards: fitted.map((c) => (renderRecordLines(c).length && !keptRecords.has(c) ? { ...c, records: undefined, sibling_records: undefined } : c)),
-        };
-      };
-      // #13257: the line naming what did not fit is paid for from the same budget, so what fits is packed again once it is
-      // longer than what was set aside. A budget too small for the line itself gets none; dropped_count still counts.
-      let reserve = lineReserve(res.gapLine);
-      let fitted = fit(room - reserve);
-      while (room > reserve && lineReserve(fitted.line) > reserve) {
-        reserve = lineReserve(fitted.line);
-        fitted = fit(room - reserve);
-      }
-      ({ cards, facts, entityFacts } = fitted);
-      droppedCount = fitted.dropped;
-      gapLine = room >= lineReserve(fitted.line) ? fitted.line : undefined;
+      // #13257: what was not read is said inside the budget too. What only did not fit is counted in dropped_count.
+      const gapCost = gapLine ? lineCost('') + lineCost(gapLine) : 0;
+      if (gapCost > room) gapLine = undefined;
+      const itemBudget = gapLine ? room - gapCost : room;
+      const cardCost = (c: (typeof cards)[number]) =>
+        lineCost(renderCardLine(c, walk.home, appliesRemoteReadPolicy(ctx.remote))) + threadsOf(c).reduce((n, t) => n + lineCost(renderThreadLine(t)), 0);
+      const cardPack = itemBudget > 0 ? packToBudget(cards, cardCost, itemBudget) : dropAll(cards);
+      cards = cardPack.items;
+      // #6724: a dropped card's facts go with it; entity facts pack before hot memory, and a fact in both is priced once.
+      const packed = new Set(cards.map((c) => `${c.entity.source_id}:${c.entity.slug}`));
+      const ofPacked = entityFacts.filter((e) => packed.has(`${e.source_id}:${e.slug}`));
+      const entityBudget = itemBudget - cardPack.meta.used - (ofPacked.length ? lineCost('') + lineCost(ENTITY_FACTS_HEADER) : 0);
+      const entityPack = entityBudget > 0 ? packToBudget(ofPacked, (e) => lineCost(renderFactLine(e)), entityBudget) : dropAll(ofPacked);
+      entityFacts = entityPack.items;
+      const shown = new Set(entityFacts.map((e) => e.id));
+      const remaining = entityBudget - entityPack.meta.used;
+      const factPack = remaining > 0 ? packToBudget(facts, (f) => (shown.has(f.id) ? 0 : lineCost(renderFactLine(f))), remaining) : dropAll(facts);
+      facts = factPack.items;
+      // Newer mentions pack last, into what cards and facts left; a card whose block does not fit keeps its card line.
+      const mentionBudget = remaining - factPack.meta.used - lineCost('') - lineCost(NEWER_MENTIONS_HEADER);
+      const withMentions = cards.filter((c) => c.newer_mentions);
+      const mentionPack = mentionBudget > 0
+        ? packToBudget(withMentions, (c) => renderNewerMentionLines(c, walk.home, appliesRemoteReadPolicy(ctx.remote)).reduce((n, l) => n + lineCost(l), 0), mentionBudget)
+        : dropAll(withMentions);
+      const keptMentions = new Set(mentionPack.items);
+      cards = cards.map((c) => (c.newer_mentions && !keptMentions.has(c) ? { ...c, newer_mentions: undefined } : c));
+      // Records pack last, into what everything else left; a card whose records do not fit keeps its count.
+      const recordBudget = mentionBudget - mentionPack.meta.used - lineCost('') - lineCost(RECORDS_HEADER);
+      const withRecords = cards.filter((c) => renderRecordLines(c).length);
+      const recordPack = recordBudget > 0
+        ? packToBudget(withRecords, (c) => renderRecordLines(c).reduce((n, l) => n + lineCost(l), 0), recordBudget)
+        : dropAll(withRecords);
+      const keptRecords = new Set(recordPack.items);
+      cards = cards.map((c) => (renderRecordLines(c).length && !keptRecords.has(c) ? { ...c, records: undefined, sibling_records: undefined } : c));
+      droppedCount = cardPack.meta.dropped + (view.entity_facts.length - entityFacts.length) + factPack.meta.dropped;
     }
     const open_threads = cards.flatMap(threadsOf);
     // Re-render the injectable block from the FINAL sets (adversarial review):
