@@ -221,16 +221,18 @@ for (const backend of testBackends()) {
       blocks: [], stopReason: 'end', usage, model: 'anthropic:claude-sonnet-4-6', providerId: 'anthropic',
     });
 
-    /** Runs the real worker with every retry wait cut short; `whenDelayed` runs before each retry becomes due. */
+    /** Runs the real worker with every retry wait cut short; `whenDelayed` runs once before each retry becomes due. */
     async function drive(jobId: number, until: (r: Awaited<ReturnType<typeof readJob>>) => boolean, whenDelayed: () => Promise<unknown> = async () => {}) {
       const worker = new MinionWorker(engine, { queue: 'default', pollInterval: 25, stalledInterval: 5_000 });
       worker.register('facts-absorb', makeFactsAbsorbHandler(engine));
       const running = worker.start();
+      let madeDue = -1;
       try {
         await waitUntil(async () => {
           const r = await readJob(jobId);
           if (until(r)) return true;
-          if (r.status === 'delayed') {
+          if (r.status === 'delayed' && r.attempts_started !== madeDue) {
+            madeDue = r.attempts_started;
             await whenDelayed();
             await engine.executeRaw("UPDATE minion_jobs SET delay_until=now()-interval '1 second' WHERE id=$1 AND status='delayed'", [jobId]);
           }
