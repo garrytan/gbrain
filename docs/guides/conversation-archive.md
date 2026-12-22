@@ -320,8 +320,8 @@ day that holds only the opening of a long message, and `archive_messages_unread`
 reach. An OpenClaw that refuses to list its archived sessions gets a note in `run`, and `archive_messages_unread` in
 `backfill`.
 
-**After an upgrade from a release that cut these.** The maintenance pass reads OpenClaw's older days once more by itself,
-newest first within the usual limits, and writes the missing text into their pages, each message once. New text waits for
+**After an upgrade from a release that cut these.** The maintenance pass reads OpenClaw's older days once more by itself, on
+each computer that archives into the brain, newest first within the usual limits, and writes the missing text into their pages, each message once. New text waits for
 the same approval as any backfill before it is embedded (`gbrain embed --held`), so nothing is paid for on its own. To do
 it now, run `gbrain transcripts archive backfill --from <day>`. If OpenClaw could not answer in full, the pass asks again
 once a day, and after a week once a week. What OpenClaw no longer has can't come back.

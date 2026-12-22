@@ -173,7 +173,7 @@ export async function readEarlierStretches(opts: {
   heard(view);
   /** The different messages listed with one role and time: a reset can stand between two of them. Two long ones can share their preview. */
   const listedAt = new Map<string, Set<string>>();
-  listed.forEach((e, i) => listedAt.set(at(e), (listedAt.get(at(e)) ?? new Set()).add(e.text.length < SHORT_PREVIEW ? e.text : String(i))));
+  listed.forEach((e, i) => listedAt.set(at(e), (listedAt.get(at(e)) ?? new Set()).add(e.text.length < SHORT_PREVIEW ? 'text ' + e.text : 'entry ' + i)));
   const spans = view.length ? [view] : [];
   const stretches: GatewayRow[][] = [];
   const hidden = new Set<LogEntry>();

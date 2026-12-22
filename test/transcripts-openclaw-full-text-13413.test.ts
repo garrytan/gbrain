@@ -6,7 +6,7 @@
  * The Gateway is test/helpers/openclaw-gateway-sim.ts. Each case runs on PGLite and, with DATABASE_URL, on Postgres,
  * writing to the database directly and through the write coordinator. Every value is synthetic.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -20,6 +20,7 @@ import { disposePersistenceConsumer, startPersistenceConsumer } from '../src/cor
 import { ARCHIVE_BACKFILL_CAP_KEY, ARCHIVE_TIMEZONE_KEY, readArchiveLedger, runTranscriptArchive, setArchiveEnabled, type ArchiveReader, type ArchiveRunOpts } from '../src/core/transcripts/archive.ts';
 import { ARCHIVE_BACKFILL_STATE_KEY, ARCHIVE_MAINTENANCE_FLOOR_KEY, runArchiveMaintenance } from '../src/core/transcripts/archive-maintenance.ts';
 import { openclawGatewayReader } from '../src/core/transcripts/openclaw-gateway.ts';
+import { thisMachine } from '../src/core/transcripts/archive-day-pages.ts';
 import { readEarlierStretches } from '../src/core/transcripts/openclaw-full-text.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { OpenClawSim, type SimSession } from './helpers/openclaw-gateway-sim.ts';
@@ -71,10 +72,10 @@ for (const backend of testBackends()) for (const mode of ['database', 'coordinat
       await engine.executeRaw('UPDATE persistence_brain SET enabled = true WHERE singleton = 1');
       await withEnv({ GBRAIN_HOME: dir }, () => registerLocalWriter(engine, 'cli'));
     }
-    return async () => {
-      if (template) { await disposePersistenceConsumer(engine); await close(); }
-      rmSync(dir, { recursive: true, force: true });
-    };
+  });
+  afterEach(async () => {
+    if (template) { await disposePersistenceConsumer(engine); await close(); }
+    rmSync(dir, { recursive: true, force: true });
   });
 
   const env = <T>(fn: () => Promise<T>) => withEnv({ GBRAIN_HOME: dir, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, GBRAIN_WRITE_WAIT_MS: '30000' }, fn);
@@ -621,7 +622,7 @@ for (const backend of testBackends()) for (const mode of ['database', 'coordinat
       expect(await text('2026-10-01') + second).not.toMatch(/truncated|omitted/);
       const held = await engine.executeRaw<{ reason: string }>("SELECT b.reason FROM page_embedding_budget b JOIN pages p ON p.id = b.page_id WHERE p.slug LIKE 'conversations/openclaw/2026-10-%' AND b.state = 'held'");
       expect(held.map(h => h.reason)).toEqual(['archive_backfill', 'archive_backfill']);
-      expect(JSON.parse((await engine.getConfig(ARCHIVE_BACKFILL_STATE_KEY))!)).toMatchObject({ done: true, openclaw_text: 1 });
+      expect(JSON.parse((await engine.getConfig(ARCHIVE_BACKFILL_STATE_KEY))!)).toMatchObject({ done: true, openclaw_text: { [thisMachine()]: 1 } });
       sim.calls = [];
       expect((await upkeep()).backfill).toBeUndefined();
       expect(sim.calls.filter(([m]) => m === 'sessions.list').length).toBe(2);
@@ -811,6 +812,13 @@ describe('the reader against other Gateways', () => {
       expect(texts).toEqual([...(lost ? [] : [opening + 'plan the garden']), opening + 'book the train']);
       expect(gaps.length > 0).toBe(lost);
     }
+    const mixed = new OpenClawSim();
+    const both = mixed.session();
+    const long = 'shared opening '.repeat(150);
+    mixed.say(both, '2026-11-10T08:00:00Z', 'user', '1');
+    mixed.say(both, '2026-11-10T08:00:00Z', 'reset');
+    mixed.say(both, '2026-11-10T08:00:00Z', 'user', long + 'after');
+    expect(await read(mixed)).toEqual({ gaps: [], texts: ['1', long + 'after'] });
   });
 
   test('a search names no secret, and windows that go in a circle end', async () => {
