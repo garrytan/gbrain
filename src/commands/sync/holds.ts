@@ -24,7 +24,6 @@ import { classifyImportHold, parseMarkdown, sourceGitScope } from '../../core/ma
 import { noncanonicalPrivateHold } from '../../core/persistence/visibility-request.ts';
 import { noncanonicalReadersHold } from '../../core/persistence/readers-request.ts';
 import { readSourceFileSync } from '../../core/minions/source-filesystem.ts';
-import { maintenanceBeliefTransaction } from '../../core/belief/writers.ts';
 import type { SyncRename } from '../../core/persistence/sync-discovery.ts';
 import {
   addRecovered, buildHoldReport, clearGitHold, clearGitHoldRetryPaths, gitHoldItem, holdRescreenDue, readGitHoldRetryPaths, readGitSourceHolds,
@@ -34,9 +33,10 @@ import { DEFAULT_SOURCE_ID, hasMalformedPathSegment, isCodeFilePath, resolveSlug
 import type { SyncActivePack } from './sync-run.ts';
 import { isPathContained } from '../../core/path-confine.ts';
 import { bytePathHoldGone } from '../../core/sync-byte-paths.ts';
-import { bindOrigin } from '../../core/persistence/origin-guard.ts';
-import { CLASSIC_FILE_HOLD_CODES, classifyClassicFile, classifyPreservedSourcePath, type ClassicFileHold } from '../../core/classic-file-holds.ts';
+import { CLASSIC_FILE_HOLD_CODES, classifyClassicFile, classifyPreservedSourcePath, committedAt, isUnchangedSinceHead, type ClassicFileHold } from '../../core/classic-file-holds.ts';
+import { isSameFile } from '../../core/import-identity.ts';
 import { listSkipWorktreePaths } from '../../core/sync-reconcile.ts';
+import { renamePageOntoSlug } from './rename-collision.ts';
 import { probeUncheckablePath, type UncheckablePath } from './uncheckable.ts';
 
 /** The file at a repo-relative path from git or a hold row, or null when it is missing or resolves outside the source root. */
@@ -57,6 +57,10 @@ export interface LegacyHolds {
   readonly active: boolean;
   /** Holds outstanding when the run started, by path. */
   readonly existing: ReadonlyMap<string, GitHoldRecord>;
+  /** Of those, the ones whose recorded rename is undone in this run's tree: it does not apply this run, and stays recorded. */
+  readonly undone: Set<string>;
+  /** The source's files by page path, once the run knows its folder and filters. */
+  pageFiles?: () => string[];
   readonly retryPaths: ReadonlySet<string>;
   /** Held paths this run re-screens though Git did not touch them. */
   readonly rescreen: string[];
@@ -85,7 +89,7 @@ export async function openLegacyHolds(engine: BrainEngine, sourceId: string | un
   const retry = await readGitHoldRetryPaths(engine, id, row.incarnation);
   return {
     sourceId: id, incarnation: row.incarnation, runId: `legacy-${randomUUID()}`, observedAt: new Date().toISOString(), policy,
-    active: policy.mode === 'hold', existing: new Map((listed[0]?.holds ?? []).map(record => [record.path, record])), retryPaths: new Set(retry),
+    active: policy.mode === 'hold', existing: new Map((listed[0]?.holds ?? []).map(record => [record.path, record])), retryPaths: new Set(retry), undone: new Set(),
     rescreen: [], gone: [], retryTaken: [], heldPaths: [], recoveredPaths: [], counts: { screened: 0, commentValues: 0 }, fences: importFenceTally(id),
   };
 }
@@ -125,6 +129,9 @@ function makeSkipWorktreeLookup(root: string): () => { inGit: boolean; skipWorkt
     return cached;
   };
 }
+
+/** #12522: the hold of a file renamed onto a page name another file has. It is not a content refusal, so `sync.holds=fail` writes and replays it too. */
+const nameTaken = (record: GitHoldRecord): boolean => record.meta.reason === 'page_name_taken';
 
 export function planHoldRescreen(holds: LegacyHolds, input: { root: string; gitRoot?: string; touched: ReadonlySet<string>; selected: (path: string) => boolean | null; unreadableDirs?: ReadonlyArray<UncheckablePath> }): void {
   const getGit = makeSkipWorktreeLookup(input.root);
@@ -179,7 +186,7 @@ export function planHoldRescreen(holds: LegacyHolds, input: { root: string; gitR
       if (holds.retryPaths.has(path)) holds.retryTaken.push(path);
       continue;
     }
-    if (!holds.active) continue;
+    if (!holds.active && !nameTaken(record)) continue;
     const due = holdRescreenDue(record, holds.retryPaths.has(path)) || currentVersion(filePath) !== record.upstream_version;
     if (!due) continue;
     holds.rescreen.push(path);
@@ -312,22 +319,31 @@ export async function legacyHoldFields(engine: BrainEngine, holds: LegacyHolds |
 }
 
 /** Dry run: the files this run would hold, read-only (no hold row is written or changed). */
-export async function wouldHoldFields(engine: BrainEngine, holds: LegacyHolds | null, root: string, paths: string[], activePack?: SyncActivePack): Promise<Partial<SyncResult>> {
-  if (!holds?.active) return { dry_run: true };
+export async function wouldHoldFields(engine: BrainEngine, holds: LegacyHolds | null, root: string, paths: string[], activePack?: SyncActivePack,
+  renames: Array<{ from: string; to: string }> = []): Promise<Partial<SyncResult>> {
+  if (!holds) return { dry_run: true };
   const now = new Date().toISOString();
-  const refused: Array<{ path: string; screen: HoldScreen & { refusal: ContentRefusal } }> = [];
-  for (const path of new Set(paths)) {
+  type HeldRefusal = Omit<ContentRefusal, 'code' | 'reason'> & { code: GitHoldCode; reason?: GitHoldReason };
+  const refused: Array<{ path: string; screen: { upstreamVersion: string | null; refusal: HeldRefusal }; page?: SyncRename }> = [];
+  for (const path of holds.active ? new Set(paths) : []) {
     const filePath = fileUnderRoot(root, path);
     if (!filePath) continue;
     const screen = screenLegacyFile(filePath, path, activePack);
-    if (screen.refusal) refused.push({ path, screen: screen as HoldScreen & { refusal: ContentRefusal } });
+    if (screen.refusal) refused.push({ path, screen: { ...screen, refusal: screen.refusal } });
+  }
+  for (const { from, to } of renames) {
+    const [row] = refused.some(entry => entry.path === to) ? [] : await engine.executeRaw<{ id: number | string; slug: string; revision: string }>(
+      'SELECT id, slug, knowledge_revision::text AS revision FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND source_path=$2', [holds.sourceId, from]);
+    const origin = row && { sourcePath: from, slug: row.slug, pageId: Number(row.id), revision: row.revision };
+    const taken = origin && await nameTakenBy(engine, holds.sourceId, root, to, origin.pageId);
+    if (taken && existsSync(join(root, taken.file))) refused.push({ path: to, page: origin, screen: { upstreamVersion: currentVersion(join(root, to)) ?? null, refusal: takenNameRefusal(to, origin, taken) } });
   }
   const pages = refused.length ? await engine.executeRaw<{ id: number | string; slug: string; source_path: string }>(
     'SELECT id, slug, source_path FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND source_path = ANY($2::text[])',
     [holds.sourceId, refused.map(entry => entry.path)]) : [];
   const pageByPath = new Map(pages.map(page => [page.source_path, page]));
-  const items: GitHoldItem[] = refused.map(({ path, screen }) => {
-    const page = pageByPath.get(path);
+  const items: GitHoldItem[] = refused.map(({ path, screen, page: origin }) => {
+    const page = origin ? { id: origin.pageId, slug: origin.slug } : pageByPath.get(path);
     const { refusal } = screen;
     return gitHoldItem({ version: 1, source_id: holds.sourceId, incarnation: holds.incarnation, path, source_path: path,
       slug: page?.slug ?? (resolveSlugForPath(path) || null), page_id: page ? Number(page.id) : null, code: refusal.code, message: refusal.message,
@@ -339,14 +355,55 @@ export async function wouldHoldFields(engine: BrainEngine, holds: LegacyHolds | 
 }
 
 /**
+ * #12406: a held rename is undone while its from-path is committed again with the page's own id, title and text, and the
+ * file committed at its to-path shares none of them. This run then does not move the page onto that unrelated file. The hold
+ * keeps the rename if the file is held again, so a later run decides anew. Short of this proof (either file missing or edited
+ * since HEAD, a new file at the from-path, a page too large to compare) the rename applies as before.
+ */
+export async function markUndoneRenames(engine: BrainEngine, holds: LegacyHolds, root: string): Promise<void> {
+  for (const [path, record] of holds.existing) {
+    const origin = record.meta.rename_from;
+    // #12522: a page belongs to the file it records while that file exists, unless the notes' ids say it moved.
+    if (origin && nameTaken(record)) {
+      if (!existsSync(join(root, origin.sourcePath)) || !committedAt(root, origin.sourcePath)) continue;
+      const own = (await engine.getPage(origin.slug, { sourceId: holds.sourceId }))?.frontmatter?.id ?? null;
+      const [before, now] = isCodeFilePath(path) ? [] : [origin.sourcePath, path].map(at => pageFacts(root, at)?.id ?? null);
+      if (own === null || now !== own || before === own) holds.undone.add(path);
+      continue;
+    }
+    if (!origin || isCodeFilePath(path) || ![origin.sourcePath, path].every(at => isUnchangedSinceHead(root, at))) continue;
+    const page = await engine.getPage(origin.slug, { sourceId: holds.sourceId });
+    if (page?.id !== origin.pageId || page.body_storage === 'segmented') continue;
+    const [before, now] = [origin.sourcePath, path].map(at => pageFacts(root, at));
+    const own = { id: page.frontmatter?.id ?? null, title: page.title, text: `${page.compiled_truth}\n${page.timeline ?? ''}` };
+    if (before && now && before.id === own.id && before.title === own.title && before.text === own.text
+      && (now.id === null || now.id !== own.id) && now.title !== own.title && now.text !== own.text) holds.undone.add(path);
+  }
+}
+
+/** The rename the hold on `path` still owes its page, unless it is undone. */
+function owedRename(holds: LegacyHolds, path: string): SyncRename | undefined {
+  const record = holds.existing.get(path);
+  return record && !holds.undone.has(path) && (holds.active || nameTaken(record)) ? record.meta.rename_from : undefined;
+}
+
+/** The id, title and text sync would import from the file at `path`; null when it is missing, too large or unreadable. */
+function pageFacts(root: string, path: string): { id: unknown; title: string; text: string } | null {
+  const filePath = fileUnderRoot(root, path);
+  if (!filePath || typeof currentVersion(filePath) !== 'string') return null;
+  const file = parseMarkdown(readImportContent(filePath)!.content, path);
+  return { id: file.frontmatter.id ?? null, title: file.title, text: `${file.compiled_truth}\n${file.timeline}` };
+}
+
+/**
  * Folds the holds into the run's manifest: a held rename destination that is
  * re-screened (or touched by Git) becomes a rename from its recorded origin,
  * so the page moves with its id once the file imports; a rename away from a
  * held destination (`a -> b (held) -> c`) carries the original origin forward.
  */
 export function applyHoldsToManifest(holds: LegacyHolds | null, filtered: { added: string[]; modified: string[]; renamed: Array<{ from: string; to: string }> }): void {
-  if (!holds?.active) return;
-  const pending = (path: string) => holds.existing.get(path)?.meta.rename_from;
+  if (!holds) return;
+  const pending = (path: string) => owedRename(holds, path);
   for (const rename of filtered.renamed) {
     const origin = pending(rename.from);
     if (!origin) continue;
@@ -397,7 +454,7 @@ export async function redecideUnreadableRenames(engine: BrainEngine, holds: Lega
   if (!holds.active) return;
   const existing = holds.existing as Map<string, GitHoldRecord>;
   for (const [path, record] of existing) {
-    const origin = record.meta.rename_from;
+    const origin = owedRename(holds, path);
     const lists = [filtered.added, filtered.modified, holds.rescreen];
     if (record.code !== UNREADABLE_RENAME || !origin || !lists.some(list => list.includes(path))) continue;
     const verdict = await decide({ from: origin.sourcePath, to: path, pageId: origin.pageId });
@@ -417,8 +474,7 @@ export async function redecideUnreadableRenames(engine: BrainEngine, holds: Lega
 
 /** The rename a hold on `to` (or on an earlier destination of the same origin) still owes. */
 function pendingRename(holds: LegacyHolds, from: string, to: string): SyncRename | undefined {
-  return holds.existing.get(to)?.meta.rename_from
-    ?? [...holds.existing.values()].find(record => record.meta.rename_from?.sourcePath === from)?.meta.rename_from;
+  return [to, ...holds.existing.keys()].map(path => owedRename(holds, path)).find((owed, i) => owed && (i === 0 || owed.sourcePath === from));
 }
 
 async function currentPage(engine: BrainEngine, sourceId: string, where: { id: number } | { slug: string }): Promise<{ id: number; slug: string; revision: string } | undefined> {
@@ -436,27 +492,53 @@ async function currentPage(engine: BrainEngine, sourceId: string, where: { id: n
  * as `rename_held` instead of overwriting those changes.
  */
 export async function holdRenameDestination(engine: BrainEngine, holds: LegacyHolds | null,
-  input: { from: string; to: string; filePath: string; oldSlug: string | undefined; activePack?: SyncActivePack; classicDest?: ClassicFileHold | null; isPathSafe?: boolean }): Promise<boolean> {
-  if (!holds?.active) return false;
+  input: { from: string; to: string; root: string; filePath: string; oldSlug: string | undefined; activePack?: SyncActivePack; classicDest?: ClassicFileHold | null; isPathSafe?: boolean }): Promise<boolean> {
+  if (!holds) return false;
   const pending = pendingRename(holds, input.from, input.to);
-  if (input.classicDest) {
+  const owed = async (): Promise<SyncRename | undefined> => {
     const page = pending || input.oldSlug === undefined ? undefined : await currentPage(engine, holds.sourceId, { slug: input.oldSlug });
-    const renameFrom = pending ?? (page ? { sourcePath: input.from, slug: page.slug, pageId: page.id, revision: page.revision } : undefined);
+    return pending ?? (page ? { sourcePath: input.from, slug: page.slug, pageId: page.id, revision: page.revision } : undefined);
+  };
+  if (holds.active && input.classicDest) {
+    const renameFrom = await owed();
     await recordLegacyHold(engine, holds, { path: input.to, refusal: input.classicDest, upstreamVersion: null, renameFrom });
     return true;
   }
   if (input.isPathSafe === false || !existsSync(input.filePath)) return false;
   const screen = screenLegacyFile(input.filePath, input.to, input.activePack);
-  if (screen.refusal) {
-    const page = pending || input.oldSlug === undefined ? undefined : await currentPage(engine, holds.sourceId, { slug: input.oldSlug });
-    const renameFrom = pending ?? (page ? { sourcePath: input.from, slug: page.slug, pageId: page.id, revision: page.revision } : undefined);
+  if (holds.active && screen.refusal) {
+    const renameFrom = await owed();
     await recordLegacyHold(engine, holds, { path: input.to, refusal: screen.refusal, upstreamVersion: screen.upstreamVersion, renameFrom });
     return true;
   }
-  if (!pending) return false;
+  if (await holdTakenName(engine, holds, input.root, input.to, await owed(), screen.upstreamVersion)) return true;
+  if (!holds.active || !pending) return false;
   const current = await currentPage(engine, holds.sourceId, { id: pending.pageId });
   if (!current || (current.slug === pending.slug && current.revision === pending.revision)) return false;
   await holdChangedRename(engine, holds, input.to, pending, screen.upstreamVersion);
+  return true;
+}
+
+/** What the user reads when a file was renamed onto a page name another file has. */
+const takenNameRefusal = (to: string, from: SyncRename, taken: { slug: string; file: string }) => ({ code: 'rename_held' as const, reason: 'page_name_taken' as const,
+  message: `${to} was renamed from ${from.sourcePath}, but page ${taken.slug} belongs to ${taken.file}, which gives the same page name. Sync did not import ${to} and kept page ${from.slug} with everything saved on it. `
+    + 'The page moves at the first sync after the name is free: rename one of the two files and commit.' });
+
+/**
+ * The other file whose live page has the page name of `to`; null when the name is free, or its page records no file. A holder
+ * whose file is gone counts too: its page leaves in its own step of this run, and the renamed page takes the name next time.
+ */
+async function nameTakenBy(engine: BrainEngine, sourceId: string, root: string, to: string, pageId: number): Promise<{ slug: string; file: string } | null> {
+  const slug = resolveSlugForPath(to);
+  const [page] = slug ? await engine.executeRaw<{ id: number | string; source_path: string | null }>('SELECT id, source_path FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [sourceId, slug]) : [];
+  return page?.source_path && Number(page.id) !== pageId && !isSameFile(root, page.source_path, to) ? { slug, file: page.source_path } : null;
+}
+
+/** #12522: holds a file renamed onto a page name another file has: nothing is written over that page, and the renamed page stays whole. */
+async function holdTakenName(engine: BrainEngine, holds: LegacyHolds, root: string, to: string, renameFrom: SyncRename | undefined, upstreamVersion: string | null): Promise<boolean> {
+  const taken = renameFrom && await nameTakenBy(engine, holds.sourceId, root, to, renameFrom.pageId);
+  if (!taken) return false;
+  await recordLegacyHold(engine, holds, { path: to, upstreamVersion, renameFrom, refusal: takenNameRefusal(to, renameFrom, taken) });
   return true;
 }
 
@@ -472,14 +554,16 @@ async function holdChangedRename(engine: BrainEngine, holds: LegacyHolds, to: st
  * held as `rename_held` (the walk skips it), never imported as a second page.
  */
 export async function moveHeldRenames(engine: BrainEngine, holds: LegacyHolds | null, root: string, gitRoot: string = root): Promise<void> {
-  if (!holds?.active) return;
+  if (!holds) return;
+  await markUndoneRenames(engine, holds, root);
   for (const record of holds.existing.values()) {
-    const origin = record.meta.rename_from;
+    const origin = owedRename(holds, record.path);
     const filePath = fileUnderRoot(root, record.path);
     if (!origin || !filePath) continue;
     if (classifyClassicFile(root, record.path, gitRoot)) continue;
     const screen = screenLegacyFile(filePath, record.path);
     if (screen.refusal) continue;
+    if (await holdTakenName(engine, holds, root, record.path, origin, screen.upstreamVersion)) continue;
     const current = await currentPage(engine, holds.sourceId, { id: origin.pageId });
     if (!current) continue;
     if (current.slug !== origin.slug || current.revision !== origin.revision) {
@@ -487,11 +571,7 @@ export async function moveHeldRenames(engine: BrainEngine, holds: LegacyHolds | 
       continue;
     }
     try {
-      const slug = resolveSlugForPath(record.path);
-      await maintenanceBeliefTransaction(engine, { sourceId: holds.sourceId, slugs: [origin.slug, slug], op: 'sync_rename' }, async tx => {
-        if (await tx.updateSlug(origin.slug, slug, { sourceId: holds.sourceId }) === 0) return;
-        await bindOrigin(tx, { sourceId: holds.sourceId, pageId: origin.pageId, sourcePath: record.path });
-      });
+      await renamePageOntoSlug(engine, { sourceId: holds.sourceId, oldSlug: origin.slug, newSlug: resolveSlugForPath(record.path), to: record.path });
     } catch { /* the walk imports the file as an ordinary add; the old page stays until a full walk proves it gone */ }
   }
 }

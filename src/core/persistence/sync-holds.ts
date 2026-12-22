@@ -122,7 +122,7 @@ export interface PreparationStallMeta {
   /** The `gbrain sync` arguments that resume the cursor with its stored options (after `sources retry-held`). */
   sync_argv: string[];
 }
-export type GitHoldReason = InvalidFrontmatterReason | 'rename_source_changed' | 'explicit_id_conflict' | FenceReason | OriginConflictReason | PageIdentityHoldReason
+export type GitHoldReason = InvalidFrontmatterReason | 'rename_source_changed' | 'page_name_taken' | 'explicit_id_conflict' | FenceReason | OriginConflictReason | PageIdentityHoldReason
   | 'symlink_in_repo' | 'symlink_outside_root' | 'symlink_dangling' | 'symlink_loop' | 'permission_denied' | 'not_regular_file' | 'skip_worktree' | 'deleted_locally'
   | 'not_utf8' | 'control_character' | 'never_committed' | 'ignored' | 'origin_unknown' | 'storage_invalid';
 /** GBRA-130: why a `page_identity_changed` hold's path has no page sync may write (A-17, B-3, B-4). */
@@ -1105,6 +1105,7 @@ export function gitHoldFix(record: Pick<GitHoldRecord, 'source_id' | 'path' | 'c
     case 'rename_identity_unreadable': case 'rename_reconcile_failed':
       return classicRenameHoldFix(record);
     case 'rename_held':
+      if (record.meta.reason === 'page_name_taken') return classicRenameHoldFix(record);
       return repair(true, `The page that ${record.path} renames changed after the rename was recorded, so it was not moved; the preview proposes re-binding the rename to the current page for approval.`);
     case 'frontmatter_slug_conflict':
       return contentHoldFix(record);

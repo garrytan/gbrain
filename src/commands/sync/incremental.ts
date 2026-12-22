@@ -16,6 +16,7 @@ import { legacyHoldFields, openLegacyHolds, type LegacyHolds } from './holds.ts'
 import { runImportsPhase } from './imports.ts';
 import { preflightIncrementalSync } from './preflight.ts';
 import { runRenamesPhase } from './renames.ts';
+import { skippedForSlug } from './slug-collisions.ts';
 import { readUpstreamDivergence, type UpstreamResultField } from '../../core/sync-upstream-rewrite.ts';
 import { createSyncRun, abortUnpersistedPin, registerCheckpointCleanup, type SyncPlan } from './sync-run.ts';
 import { scanClassicReasons, withReasonNotices } from './reasons.ts';
@@ -25,7 +26,9 @@ export async function performSyncInner(engine: BrainEngine, opts: SyncOpts): Pro
   const holds = await openLegacyHolds(engine, opts.sourceId);
   const result = await runSyncPhases(engine, opts, holds);
   const upstream = opts.sourceId ? await readUpstreamDivergence(engine, opts.sourceId) : null;
-  return { ...result, ...(holds ? await legacyHoldFields(engine, holds) : {}), ...(upstream ? { upstream } : {}) };
+  // #12522: a skipped file is named by every sync until it is imported, also when Git has nothing new.
+  const slugCollisions = holds?.pageFiles && result.status !== 'partial' ? await skippedForSlug(engine, holds.sourceId, holds.pageFiles()) : [];
+  return { ...result, ...(holds ? await legacyHoldFields(engine, holds) : {}), ...(slugCollisions.length ? { slugCollisions } : {}), ...(upstream ? { upstream } : {}) };
 }
 
 async function runSyncPhases(engine: BrainEngine, opts: SyncOpts, holds: LegacyHolds | null): Promise<SyncResult> {

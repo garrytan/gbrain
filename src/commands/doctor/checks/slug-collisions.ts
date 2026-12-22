@@ -14,8 +14,8 @@ import { relative } from 'path';
 import type { BrainEngine } from '../../../core/engine.ts';
 import type { Check } from '../../doctor.ts';
 import { collectSyncableFiles } from '../../import.ts';
-import { readMetafilePagesMode, resolveSlugForPath, type SyncStrategy } from '../../../core/sync.ts';
-import { isImageFilePath } from '../../../core/import-file.ts';
+import { readMetafilePagesMode, type SyncStrategy } from '../../../core/sync.ts';
+import { pathsBySlug } from '../../sync/slug-collisions.ts';
 
 export async function slugCollisionsCheck(engine: BrainEngine): Promise<Check> {
   try {
@@ -27,13 +27,9 @@ export async function slugCollisionsCheck(engine: BrainEngine): Promise<Check> {
     for (const source of sources) {
       if (!source.local_path || !existsSync(source.local_path)) continue;
       walked++;
-      const bySlug = new Map<string, string[]>();
-      for (const file of collectSyncableFiles(source.local_path, { strategy: source.config?.strategy ?? 'markdown', metafilePages })) {
-        const rel = relative(source.local_path, file).replace(/\\/g, '/');
-        const slug = isImageFilePath(rel) ? rel.toLowerCase() : resolveSlugForPath(rel);
-        bySlug.set(slug, [...(bySlug.get(slug) ?? []), rel]);
-      }
-      for (const [slug, paths] of bySlug) {
+      const root = source.local_path;
+      const files = collectSyncableFiles(root, { strategy: source.config?.strategy ?? 'markdown', metafilePages }).map(file => relative(root, file).replace(/\\/g, '/'));
+      for (const [slug, paths] of pathsBySlug(files)) {
         if (paths.length < 2) continue;
         const [owner] = await engine.executeRaw<{ source_path: string }>(
           'SELECT source_path FROM pages WHERE source_id = $1 AND source_path = ANY($2::text[]) AND deleted_at IS NULL LIMIT 1', [source.id, paths]);

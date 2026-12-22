@@ -1,0 +1,282 @@
+/**
+ * #12522: two files of one source whose paths give the same page name (`src/jobs-watch.ts` and `src/jobs/watch.ts`). The page
+ * stays with the file it records while that file exists. A second file is skipped and named by every sync and by
+ * `gbrain doctor` until it is imported. A file renamed onto the name is held: its page keeps its records under the old name,
+ * also through `--full` and a purge, and moves once the name is free.
+ *
+ * Classic sources, code and notes, on PGLite, and on Postgres too when DATABASE_URL is set. No embeddings.
+ */
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
+import type { SyncOpts } from '../src/commands/sync.ts';
+import { slugCollisionsCheck } from '../src/commands/doctor/checks/slug-collisions.ts';
+import { printManagedSyncNotes } from '../src/commands/sync-diagnostics.ts';
+import { performSync } from '../src/commands/sync/perform.ts';
+import { maintenanceTransaction } from '../src/core/persistence/attribution.ts';
+import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { readGitSourceHolds } from '../src/core/persistence/sync-holds.ts';
+import { resolveRepairScope } from '../src/core/repair/core.ts';
+import type { FrontmatterPreviewDetails } from '../src/core/repair/frontmatter.ts';
+import { repairRunner } from '../src/core/repair/registry.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+type Kind = 'code' | 'notes';
+const FILES = {
+  code: { holder: 'src/jobs-watch.ts', dest: 'src/jobs/watch.ts', old: 'src/old.ts', free: 'src/poll.ts', strategy: 'code' },
+  notes: { holder: 'notes/Project-Plan.md', dest: 'notes/Project Plan.md', old: 'notes/old.md', free: 'notes/roadmap.md', strategy: 'markdown' },
+} as const;
+const TABLES = { takes: 'page_id', tags: 'page_id', raw_data: 'page_id', timeline_entries: 'page_id', links: 'from_page_id' } as const;
+const ALL = Object.keys(TABLES) as Array<keyof typeof TABLES>;
+const home = mkdtempSync(join(tmpdir(), 'gbrain-name-taken-'));
+
+for (const kind of ['pglite', ...(process.env.DATABASE_URL ? ['postgres'] : [])]) {
+  describe(`${kind}: a page name that another file has`, () => {
+    let engine: BrainEngine, close: () => Promise<void>;
+
+    beforeAll(async () => {
+      if (kind === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
+      else {
+        const lite = new PGLiteEngine();
+        await lite.connect({});
+        await lite.initSchema();
+        engine = lite;
+        close = () => lite.disconnect();
+      }
+    }, 120_000);
+
+    afterAll(async () => {
+      await withEnv({ GBRAIN_HOME: home }, () => disposePersistenceConsumer(engine));
+      await close();
+    }, 60_000);
+
+    interface Repo {
+      id: string; root: string;
+      git: (...args: string[]) => string;
+      write: (path: string, text: string) => void;
+      move: (from: string, to: string) => void;
+      commit: (message: string) => void;
+      sync: (extra?: Partial<SyncOpts>) => ReturnType<typeof performSync>;
+      pages: () => Promise<Array<{ id: number; slug: string; source_path: string }>>;
+      pageOf: (path: string) => Promise<{ id: number; slug: string; source_path: string } | undefined>;
+      body: (pageId: number) => Promise<string>;
+      seed: (pageId: number, otherId: number) => Promise<void>;
+      records: (pageId: number) => Promise<Record<string, number>>;
+      holds: () => Promise<Array<[string, string, string | undefined]>>;
+      purge: () => Promise<void>;
+    }
+
+    const withRepo = (what: Kind, body: (repo: Repo) => Promise<void>) => withEnv({ GBRAIN_HOME: home }, async () => {
+      const id = `owner-${randomUUID().slice(0, 8)}`, root = join(home, id);
+      mkdirSync(root, { recursive: true });
+      execFileSync('git', ['-C', root, 'init', '-q']);
+      await engine.executeRaw(`INSERT INTO sources (id, name, local_path, config) VALUES ($1, $1, $2, '{"federated": false}')`, [id, root]);
+      const git = (...args: string[]) => execFileSync('git', ['-C', root, '-c', 'user.name=Example', '-c', 'user.email=writer@example.invalid', ...args], { stdio: 'pipe' }).toString();
+      const pages = () => engine.executeRaw<{ id: number; slug: string; source_path: string }>(
+        'SELECT id::int AS id, slug, source_path FROM pages WHERE source_id = $1 AND deleted_at IS NULL ORDER BY slug', [id]);
+      await body({
+        id, root, git, pages,
+        write: (path, text) => { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), text); },
+        move: (from, to) => { mkdirSync(dirname(join(root, to)), { recursive: true }); git('mv', from, to); },
+        commit: message => { git('add', '-A'); git('commit', '-qm', message); },
+        sync: (extra = {}) => performSync(engine, { repoPath: root, sourceId: id, noPull: true, noEmbed: true, noExtract: true, strategy: FILES[what].strategy, concurrency: 1, ...extra }),
+        pageOf: async path => (await pages()).find(page => page.source_path === path),
+        body: async pageId => (await engine.executeRaw<{ body: string }>('SELECT compiled_truth AS body FROM pages WHERE id = $1', [pageId]))[0]!.body,
+        seed: (pageId, otherId) => maintenanceTransaction(engine, async tx => {
+          await tx.executeRaw("INSERT INTO timeline_entries (page_id, date, summary) VALUES ($1, '2026-01-02', 'example entry')", [pageId]);
+          await tx.executeRaw("INSERT INTO tags (page_id, tag, tag_source) VALUES ($1, 'example-tag', 'added')", [pageId]);
+          await tx.executeRaw("INSERT INTO raw_data (page_id, source, data) VALUES ($1, 'example', '{\"a\":1}')", [pageId]);
+          await tx.executeRaw("INSERT INTO links (from_page_id, to_page_id, link_type, link_source) VALUES ($1, $2, 'related', 'manual')", [pageId, otherId]);
+          await tx.addTakesBatch([{ page_id: pageId, row_num: 1, claim: 'Example claim', kind: 'take', holder: 'self', weight: 0.5, source: 'notes' }]);
+        }),
+        records: async pageId => {
+          const out: Record<string, number> = {};
+          for (const table of ALL) {
+            const only = table === 'tags' ? " AND tag = 'example-tag'" : '';
+            out[table] = (await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM ${table} WHERE ${TABLES[table]} = $1${only}`, [pageId]))[0]!.n;
+          }
+          return out;
+        },
+        holds: async () => ((await readGitSourceHolds(engine, { sourceIds: [id] }))[0]?.holds ?? []).map(hold => [hold.path, hold.code, hold.meta.reason]),
+        purge: () => maintenanceTransaction(engine, async tx => { await tx.purgeDeletedPages(0); }),
+      });
+      // The next test's doctor check walks every source that has a checkout.
+      await engine.executeRaw('UPDATE sources SET local_path = NULL WHERE id = $1', [id]);
+      await engine.setConfig('sync.holds', 'hold');
+    });
+
+    const text = (what: Kind, name: string, extra = '') => what === 'code'
+      ? `export const ${name} = 1;\nexport function ${name}Run() {\n  return ${name} + 1;\n}\n${extra}` : `# ${name}\n\nText about ${name}.\n\nA second paragraph about ${name}.\n${extra}`;
+
+    const EVERY = { takes: 1, tags: 1, raw_data: 1, timeline_entries: 1, links: 1 };
+    const NONE = { takes: 0, tags: 0, raw_data: 0, timeline_entries: 0, links: 0 };
+
+    /** Two pages with different names, and records on the old one. */
+    const twoPages = async (repo: Repo, what: Kind) => {
+      const files = FILES[what];
+      repo.write(files.holder, text(what, 'holder'));
+      repo.write(files.old, text(what, 'old'));
+      repo.commit('two pages');
+      await repo.sync();
+      const old = (await repo.pageOf(files.old))!, holder = (await repo.pageOf(files.holder))!;
+      await repo.seed(old.id, holder.id);
+      expect(await repo.records(old.id)).toEqual(EVERY);
+      return { files, old, holder };
+    };
+
+    const held = (path: string) => [[path, 'rename_held', 'page_name_taken']];
+
+    for (const what of ['code', 'notes'] as const) {
+      test(`${what}: a skipped file is named by every sync and by doctor until it is imported`, () => withRepo(what, async repo => {
+        const { holder, dest, free, strategy } = FILES[what];
+        await engine.executeRaw("UPDATE sources SET config = config || jsonb_build_object('strategy', $2::text) WHERE id = $1", [repo.id, strategy]);
+        const doctor = async () => (await slugCollisionsCheck(engine)).message;
+        repo.write(holder, text(what, 'first'));
+        repo.commit('the first file');
+        await repo.sync();
+        const [page] = await repo.pages();
+        repo.write(dest, text(what, 'second'));
+        repo.commit('a second file with the same page name');
+
+        for (const extra of [{}, {}, { full: true }, {}] as const) {
+          const result = await repo.sync(extra);
+          expect(result.slugCollisions).toEqual([{ slug: page!.slug, kept: holder, skipped: [dest] }]);
+          const lines: string[] = [];
+          printManagedSyncNotes(result, line => lines.push(line));
+          expect(lines.join('\n')).toContain(`Slug collision: ${dest} and ${holder} map to ${page!.slug}; kept ${holder}.`);
+          expect(await repo.pages()).toEqual([page!]);
+          expect(await repo.body(page!.id)).toContain('first');
+          expect(await doctor()).toContain(`${repo.id}:${page!.slug} <- `);
+        }
+
+        repo.move(holder, free);
+        repo.commit('free the page name');
+        expect((await repo.sync()).slugCollisions).toBeUndefined();
+        expect((await repo.pageOf(free))!.id).toBe(page!.id);
+        expect(await repo.body((await repo.pageOf(dest))!.id)).toContain('second');
+        expect(await doctor()).not.toContain(repo.id);
+        expect((await repo.sync()).slugCollisions).toBeUndefined();
+      }), 180_000);
+
+      for (const mode of ['hold', 'fail'] as const) {
+        /** A renamed file waits for a taken name: both pages as they were, through every kind of sync and a purge. */
+        const waiting = async (repo: Repo) => {
+          await engine.setConfig('sync.holds', mode);
+          const two = await twoPages(repo, what);
+          repo.move(two.files.old, two.files.dest);
+          repo.commit('rename onto a page name another file has');
+          const before = await repo.pages();
+          expect((await repo.sync({ dryRun: true })).would_hold?.map(item => [item.path, item.code, item.reason])).toEqual(held(two.files.dest) as never);
+          for (const extra of [{}, {}, { full: true }, {}] as const) {
+            await repo.sync(extra);
+            await repo.purge();
+            expect(await repo.pages()).toEqual(before);
+            expect(await repo.records(two.old.id)).toEqual(EVERY);
+            expect(await repo.records(two.holder.id)).toEqual(NONE);
+            expect(await repo.body(two.holder.id)).toContain('holder');
+            expect(await repo.body(two.old.id)).toContain('old');
+            expect(await repo.holds()).toEqual(held(two.files.dest) as never);
+          }
+          if (what === 'notes') {
+            const quiet = { info() {}, warn() {}, error() {} };
+            const preview = await (await repairRunner(engine, { apply: false, noEmbed: true, logger: quiet })).run('frontmatter', await resolveRepairScope(engine, repo.id), { explicit: true, sourceFlag: repo.id, includeAmbiguous: true });
+            const details = preview.details as unknown as FrontmatterPreviewDetails;
+            expect(details.counts).toMatchObject({ safe: 0, interpretive: 0, interpretive_pending: 0 });
+            expect(details.needs_review.map(entry => [entry.path, entry.code, entry.reason])).toEqual(held(two.files.dest) as never);
+          }
+          return two;
+        };
+
+        test(`${what}, sync.holds=${mode}: a file renamed onto a taken name waits with its page, which moves once the name is free`, () => withRepo(what, async repo => {
+          const { files, old, holder } = await waiting(repo);
+          repo.move(files.holder, files.free);
+          repo.commit('free the page name');
+          await repo.sync();
+          expect(await repo.pageOf(files.dest)).toEqual({ id: old.id, slug: holder.slug, source_path: files.dest });
+          expect((await repo.pageOf(files.free))!.id).toBe(holder.id);
+          expect(await repo.records(old.id)).toEqual(EVERY);
+          expect(await repo.holds()).toEqual([]);
+          await repo.sync({ full: true });
+          await repo.purge();
+          expect((await repo.pages()).map(page => page.id).sort()).toEqual([old.id, holder.id].sort());
+          expect(await repo.records(old.id)).toEqual(EVERY);
+        }), 240_000);
+
+        test(`${what}, sync.holds=${mode}: the name is freed by deleting the other file, and the next sync is --full`, () => withRepo(what, async repo => {
+          const { files, old, holder } = await waiting(repo);
+          repo.git('rm', '-q', files.holder);
+          repo.commit('delete the other file');
+          await repo.sync({ full: true });
+          await repo.sync();
+          expect(await repo.pages()).toEqual([{ id: old.id, slug: holder.slug, source_path: files.dest }]);
+          expect(await repo.records(old.id)).toEqual(EVERY);
+          expect(await repo.holds()).toEqual([]);
+        }), 240_000);
+
+        test(`${what}, sync.holds=${mode}: a holder deleted on disk only, then renamed away in the commit that moves the file onto its name`, () => withRepo(what, async repo => {
+          await engine.setConfig('sync.holds', mode);
+          const { files, old, holder } = await twoPages(repo, what);
+          repo.move(files.old, files.dest);
+          repo.commit('rename onto a page name another file has');
+          rmSync(join(repo.root, files.holder));
+          await repo.sync();
+          expect((await repo.pageOf(files.old))!.id).toBe(old.id);
+          expect(await repo.body(holder.id)).toContain('holder');
+          expect(await repo.records(holder.id)).toEqual(NONE);
+          repo.git('checkout', '-q', '--', files.holder);
+
+          repo.move(files.dest, files.old);
+          repo.commit('take the rename back');
+          await repo.sync();
+          repo.move(files.holder, files.free);
+          repo.move(files.old, files.dest);
+          repo.commit('both renames in one commit');
+          await repo.sync();
+          await repo.sync();
+          await repo.purge();
+          expect((await repo.pageOf(files.dest))!.id).toBe(old.id);
+          expect((await repo.pageOf(files.free))!.id).toBe(holder.id);
+          expect(await repo.records(old.id)).toEqual(EVERY);
+          expect(await repo.records(holder.id)).toEqual(NONE);
+          expect(await repo.holds()).toEqual([]);
+        }), 240_000);
+
+        test(`${what}, sync.holds=${mode}: the waiting file renamed again takes its page along`, () => withRepo(what, async repo => {
+          const { files, old, holder } = await waiting(repo);
+          repo.move(files.dest, files.free);
+          repo.commit('rename the waiting file');
+          await repo.sync();
+          expect((await repo.pageOf(files.free))!.id).toBe(old.id);
+          expect(await repo.pageOf(files.holder)).toEqual(holder);
+          expect(await repo.records(old.id)).toEqual(EVERY);
+          expect(await repo.holds()).toEqual([]);
+        }), 240_000);
+
+        test(`${what}, sync.holds=${mode}: a rename taken back leaves the page with its file`, () => withRepo(what, async repo => {
+          const { files, old, holder } = await waiting(repo);
+          repo.write(files.old, text(what, 'old'));
+          repo.commit('the old file is back, beside the renamed one');
+          const both = await repo.sync();
+          expect(both.slugCollisions).toEqual([{ slug: holder.slug, kept: files.holder, skipped: [files.dest] }]);
+          expect(await repo.pages()).toEqual([holder, old].sort((a, b) => a.slug < b.slug ? -1 : 1));
+          repo.git('rm', '-q', files.dest);
+          repo.commit('and the renamed one is gone');
+          await repo.sync();
+          await repo.sync({ full: true });
+          await repo.purge();
+          expect(await repo.pages()).toEqual([holder, old].sort((a, b) => a.slug < b.slug ? -1 : 1));
+          expect(await repo.records(old.id)).toEqual(EVERY);
+          expect(await repo.holds()).toEqual([]);
+        }), 240_000);
+      }
+    }
+  });
+}
+
+afterAll(() => rmSync(home, { recursive: true, force: true }));

@@ -5,7 +5,8 @@
  *   rename_identity_unreadable (S-51)  the database refused to compare a renamed file's title or id, so the pair
  *                                      waits and the old page stays whole;
  *   rename_reconcile_failed (S-67)     a rename fell back to an add and removing the old page threw unexpectedly,
- *                                      so the old page was kept and may be a duplicate.
+ *                                      so the old page was kept and may be a duplicate;
+ *   rename_held (page_name_taken)      #12522: another file has the page name of the renamed file.
  */
 import type { Action } from './agent-output.ts';
 
@@ -17,6 +18,13 @@ export function classicRenameHoldFix(record: { source_id: string; path: string; 
   const verify = { argv: ['gbrain', 'sources', 'status', source, '--json'] };
   const sync: Action = { argv: ['gbrain', 'sync', '--source', source, '--no-pull'], consent: [], actor: 'agent', requires_exclusive: false, verify,
     why: `Re-screens ${record.path} after the file is fixed; the rest of the source keeps syncing either way.` };
+  if (record.code === 'rename_held') {
+    return { argv: verify.argv, consent: [], actor: 'user', requires_exclusive: false, docs: 'docs/guides/write-refusals.md#rename_held-page_name_taken',
+      user_message: `${record.path} was renamed, but its new name gives the page name of another file in source ${source}, so sync did not import it and kept its old page, with everything saved on it, under the old name. `
+        + `Rename one of the two files and commit, then run gbrain sync --source ${source} --no-pull: that sync moves the page. The hold message names both files.`,
+      why: 'Two files cannot share one page, and which one gets another name is the user\'s call. Every sync checks the hold again.',
+      then: sync, verify };
+  }
   if (record.code === 'rename_reconcile_failed') {
     return { argv: ['gbrain', 'sync', '--source', source, '--full', '--no-pull'], consent: [], actor: 'user', requires_exclusive: false,
       docs: 'docs/guides/write-refusals.md#rename_reconcile_failed',

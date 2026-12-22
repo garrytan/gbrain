@@ -8,7 +8,7 @@ import { basename, resolve, sep } from 'path';
 import type { BrainEngine } from './engine.ts';
 import type { Page } from './types.ts';
 import { resolveSlugForPath } from './sync.ts';
-import { sourceFileRemains } from './classic-file-holds.ts';
+import { classifyPreservedSourcePath, sourceFileRemains } from './classic-file-holds.ts';
 
 export interface ImportIdentityInput {
   sourceId: string;
@@ -82,7 +82,8 @@ export async function decideImportIdentity(engine: BrainEngine, input: ImportIde
  *     through another relative path (overlapping import roots converge).
  *   - Its origin is gone: this file must live under that same root. Differing
  *     content also needs continuity (the same file name or the same title), so
- *     a new note that reuses a deleted note's template id stays its own page.
+ *     a new note that reuses a deleted note's template id stays its own page,
+ *     and an origin that is gone, not hidden by a sparse checkout or a symlink (#12406).
  */
 async function hasMoveEvidence(engine: BrainEngine, sourceId: string, dup: Page, dupSourcePath: string,
   sourceRoot: string, sourcePath: string, sameContent: boolean, title: string): Promise<boolean> {
@@ -91,7 +92,8 @@ async function hasMoveEvidence(engine: BrainEngine, sourceId: string, dup: Page,
   if (!origin || !incoming) return false;
   if (existsSync(origin.file)) return canonicalPath(origin.file) === canonicalPath(incoming);
   if (canonicalPath(origin.root) !== canonicalPath(sourceRoot)) return false;
-  return sameContent || basename(dupSourcePath) === basename(sourcePath) || dup.title === title;
+  if (sameContent) return true;
+  return (basename(dupSourcePath) === basename(sourcePath) || dup.title === title) && !classifyPreservedSourcePath(origin.root, dupSourcePath);
 }
 
 /**
@@ -154,11 +156,16 @@ export function collidingSlugOwner(existing: Pick<Page, 'source_path' | 'deleted
   if (!owner || existing?.deleted_at || sourceRoot === undefined || sourcePath === undefined) return null;
   if (owner === sourcePath || sourcePath === `${slug}.md` || resolveSlugForPath(owner) !== slug) return null;
   const ownerFile = pathUnderRoot(sourceRoot, owner);
-  const candidateFile = pathUnderRoot(sourceRoot, sourcePath);
-  if (ownerFile === null || candidateFile === null) return null;
-  const ownerReal = realpathOrNull(ownerFile);
-  if (ownerReal === null && !sourceFileRemains(sourceRoot, owner)) return null;
-  return ownerReal !== null && ownerReal === realpathOrNull(candidateFile) ? null : owner;
+  if (ownerFile === null || pathUnderRoot(sourceRoot, sourcePath) === null) return null;
+  if (realpathOrNull(ownerFile) === null && !sourceFileRemains(sourceRoot, owner)) return null;
+  return isSameFile(sourceRoot, owner, sourcePath) ? null : owner;
+}
+
+/** True when two source paths are one path, or reach one file on disk (a case-only rename on a case-insensitive filesystem). */
+export function isSameFile(sourceRoot: string, a: string, b: string): boolean {
+  if (a === b) return true;
+  const [first, second] = [a, b].map(path => pathUnderRoot(sourceRoot, path)).map(file => file === null ? null : realpathOrNull(file));
+  return first !== null && first === second;
 }
 
 /** Null when the path is gone, and for an existing name with a literal backslash, which Bun's realpath reports as ENOENT. */
