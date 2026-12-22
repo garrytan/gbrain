@@ -116,7 +116,8 @@ restart() {
 threads() { curl -sS -m 20 -H "Authorization: Bearer $reader" "http://127.0.0.1:$port/v1/imessage/threads"; }
 thread() { curl -sS -m 20 -H "Authorization: Bearer $reader" "http://127.0.0.1:$port/v1/imessage/thread?thread_id=%2B15550100"; }
 restart
-threads | grep -q '"code":"no_access"' || die "macOS let the helper read the Messages folder before Full Disk Access was granted, so this run can't check the permission"
+threads >"$work/threads.denied"
+grep -q '"code":"no_access"' "$work/threads.denied" || { cat "$work/threads.denied"; die "macOS let the helper read the Messages folder before Full Disk Access was granted, so this run can't check the permission"; }
 
 step "Full Disk Access, granted once to the signed identity"
 codesign -d -r- "$app" 2>/dev/null | sed -n 's/^designated => //p' >"$work/requirement.txt"
