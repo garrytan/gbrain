@@ -123,6 +123,8 @@ pub struct FactRecord {
     pub entity_slug: Option<String>,
     pub source_markdown_slug: Option<String>,
     pub origin_dense_slot: Option<u32>,
+    #[serde(default)]
+    pub origin_page_id: Option<u64>,
     pub claim_text: String,
     pub fingerprint_v2: [u8; 32],
     pub fingerprint_v1: [u8; 32],
@@ -206,6 +208,7 @@ impl FactStore {
             entity_slug,
             source_markdown_slug,
             origin_dense_slot,
+            origin_page_id: None,
             claim_text: claim_text.to_string(),
             fingerprint_v2: fact_fingerprint_v2(claim_text),
             fingerprint_v1: fact_fingerprint_v1(claim_text),
@@ -231,6 +234,7 @@ impl FactStore {
                     entity_slug: record.entity_slug.clone(),
                     source_markdown_slug: record.source_markdown_slug.clone(),
                     origin_dense_slot: record.origin_dense_slot,
+                    origin_page_id: None,
                     claim_text: record.claim_text.clone(),
                     fingerprint_v2: record.fingerprint_v2,
                     fingerprint_v1: record.fingerprint_v1,
@@ -303,8 +307,33 @@ impl FactStore {
                     !(matches_v2 || matches_v1 || matches_legacy)
                 });
             }
-            WalOp::PutPage { dense_slot, .. } => {
-                mutated = st.deleted_slots.remove(dense_slot);
+            WalOp::PutPage {
+                page_id,
+                dense_slot,
+                source_id,
+                slug,
+                ..
+            } => {
+                let was_deleted = st.deleted_slots.remove(dense_slot);
+                let before = st.facts.len();
+                st.facts.retain(|f| {
+                    if f.origin_dense_slot != Some(*dense_slot) {
+                        return true;
+                    }
+                    if let Some(pid) = f.origin_page_id
+                        && pid != *page_id
+                    {
+                        return false;
+                    }
+                    if f.source_id != *source_id {
+                        return false;
+                    }
+                    match f.source_markdown_slug.as_deref() {
+                        Some(existing_slug) => existing_slug == slug.as_str(),
+                        None => !was_deleted && f.origin_page_id == Some(*page_id),
+                    }
+                });
+                mutated = was_deleted || st.facts.len() != before;
             }
             WalOp::DeletePage { dense_slot, .. } => {
                 mutated = st.deleted_slots.insert(*dense_slot);
@@ -522,6 +551,7 @@ impl FactStore {
             entity_slug: subject.map(|s| s.to_string()),
             source_markdown_slug: subject.map(|s| s.to_string()),
             origin_dense_slot,
+            origin_page_id: None,
             claim_text: claim_text.to_string(),
             fingerprint_v2: fact_fingerprint_v2(claim_text),
             fingerprint_v1: fact_fingerprint_v1(claim_text),

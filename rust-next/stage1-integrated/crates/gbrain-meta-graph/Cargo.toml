@@ -13,6 +13,7 @@ gbrain-contract = { workspace = true }
 gbrain-wal = { workspace = true }
 lz4_flex = { workspace = true }
 roaring = { workspace = true }
+rustix = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

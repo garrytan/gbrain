@@ -1,8 +1,9 @@
 #![forbid(unsafe_code)]
 
 use crate::meta::{
-    open_regular_optional_file, path_exists_no_symlink, read_regular_optional_file,
-    remove_file_if_exists, sync_dir_path, write_atomic_file, write_atomic_file_synced,
+    ensure_dir_0700, open_regular_optional_file, open_regular_required_file,
+    path_exists_no_symlink, read_regular_optional_file, remove_file_if_exists, sync_dir_path,
+    write_atomic_file_synced,
 };
 use gbrain_contract::{ConsistentSnapshot, WalOp};
 use roaring::RoaringBitmap;
@@ -103,10 +104,72 @@ struct LiveDeltaBitmaps {
     page_chunks_overlay: HashMap<u32, PageChunkRange>,
 }
 
+static NEXT_ROARING_INSTANCE_ID: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct RoaringGenPointer {
+    generation: u64,
+    roaring_idx: String,
+    page_chunks: String,
+    #[serde(default)]
+    tags_auth: Option<String>,
+    roaring_deltas: String,
+}
+
+fn validate_roaring_gen_filename(name: &str) -> io::Result<()> {
+    let mut comps = Path::new(name).components();
+    let single_normal = matches!(
+        (comps.next(), comps.next()),
+        (Some(std::path::Component::Normal(_)), None)
+    );
+    if !single_normal
+        || name.is_empty()
+        || name.contains('\0')
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains("..")
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("invalid filename in roaring_gen.json: {name}"),
+        ));
+    }
+    Ok(())
+}
+
+fn load_roaring_gen_pointer(root: &Path) -> io::Result<Option<RoaringGenPointer>> {
+    let ptr_path = root.join("roaring_gen.json");
+    let Some(raw) = read_regular_optional_file(&ptr_path)? else {
+        return Ok(None);
+    };
+    let ptr: RoaringGenPointer = serde_json::from_slice(&raw).map_err(|e| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("corrupt roaring_gen.json: {e}"),
+        )
+    })?;
+    for name in [&ptr.roaring_idx, &ptr.page_chunks, &ptr.roaring_deltas] {
+        validate_roaring_gen_filename(name)?;
+    }
+    if let Some(ref tags) = ptr.tags_auth {
+        validate_roaring_gen_filename(tags)?;
+    }
+    Ok(Some(ptr))
+}
+
+fn active_roaring_tags_filename(root: &Path) -> io::Result<Option<String>> {
+    if let Some(ptr) = load_roaring_gen_pointer(root)? {
+        return Ok(ptr.tags_auth);
+    }
+    Ok(Some("page_tags_auth.json".to_string()))
+}
+
 /// Demand-paged Roaring bitmap index: `open()` reads ONLY the compact TOC (~8-16 KiB -> <2 ms),
 /// loading compressed Roaring bitmaps lazily via `FileExt::read_at`.
 pub struct DemandRoaringIndex {
+    instance_id: u64,
     root: PathBuf,
+    deltas_filename: String,
     file: RwLock<Option<Arc<File>>>,
     page_chunks_file: RwLock<Option<Arc<File>>>,
     toc: RwLock<HashMap<(u8, u32), TocEntry>>,
@@ -120,11 +183,41 @@ pub struct DemandRoaringIndex {
 }
 
 impl DemandRoaringIndex {
+    #[inline]
+    pub(crate) fn instance_id(&self) -> u64 {
+        self.instance_id
+    }
+
+    #[inline]
+    pub(crate) fn current_dirty_gen(&self) -> u64 {
+        self.dirty_gen.load(Ordering::Acquire)
+    }
+
     pub fn open_or_empty(root: impl AsRef<Path>) -> io::Result<Self> {
         let root = root.as_ref().to_path_buf();
-        let path = root.join("roaring_idx.bin");
+        let gen_ptr = load_roaring_gen_pointer(&root)?;
+        let (path, pc_path, deltas_filename, require_gen_files) = if let Some(ptr) = gen_ptr {
+            (
+                root.join(ptr.roaring_idx),
+                root.join(ptr.page_chunks),
+                ptr.roaring_deltas,
+                true,
+            )
+        } else {
+            (
+                root.join("roaring_idx.bin"),
+                root.join("page_chunks.bin"),
+                "roaring_deltas.bin".to_string(),
+                false,
+            )
+        };
         let mut toc = HashMap::new();
-        let file = if let Some(f) = open_regular_optional_file(&path)? {
+        let opened_idx = if require_gen_files {
+            Some(open_regular_required_file(&path)?)
+        } else {
+            open_regular_optional_file(&path)?
+        };
+        let file = if let Some(f) = opened_idx {
             let flen = f.metadata()?.len();
             let mut hdr = [0_u8; 12];
             f.read_exact_at(&mut hdr, 0).map_err(|_| {
@@ -167,17 +260,22 @@ impl DemandRoaringIndex {
             None
         };
 
-        let pc_path = root.join("page_chunks.bin");
-        let page_chunks_file = open_regular_optional_file(&pc_path)?.map(Arc::new);
+        let page_chunks_file = if require_gen_files {
+            Some(Arc::new(open_regular_required_file(&pc_path)?))
+        } else {
+            open_regular_optional_file(&pc_path)?.map(Arc::new)
+        };
 
-        let mut deltas = Self::load_deltas_file(&root.join("roaring_deltas.bin"))?;
+        let mut deltas = Self::load_deltas_file(&root.join(&deltas_filename))?;
         if path_exists_no_symlink(&root.join("acl_state.bin"))? {
             for (acl_ref, is_pub) in Policy5AclCache::load_policy_public_map(&root)? {
                 deltas.acl_policy_public.entry(acl_ref).or_insert(is_pub);
             }
         }
         Ok(Self {
+            instance_id: NEXT_ROARING_INSTANCE_ID.fetch_add(1, Ordering::Relaxed),
             root,
+            deltas_filename,
             file: RwLock::new(file),
             page_chunks_file: RwLock::new(page_chunks_file),
             toc: RwLock::new(toc),
@@ -193,7 +291,9 @@ impl DemandRoaringIndex {
 
     pub fn build(root: impl AsRef<Path>, input: &RoaringBuildInput) -> io::Result<Self> {
         let root = root.as_ref();
-        std::fs::create_dir_all(root)?;
+        ensure_dir_0700(root)?;
+        let prev_ptr = load_roaring_gen_pointer(root)?;
+        let next_gen = prev_ptr.as_ref().map(|p| p.generation + 1).unwrap_or(1);
 
         let mut items: Vec<(u8, u32, Vec<u8>)> = Vec::new();
         let mut push_bm = |kind: u8, key: u32, bm: &RoaringBitmap| -> io::Result<()> {
@@ -243,27 +343,70 @@ impl DemandRoaringIndex {
             out.extend_from_slice(blob);
         }
 
-        write_atomic_file(root, "roaring_idx.bin", &out)?;
+        let next_idx_name = format!("roaring_idx_g{next_gen}.bin");
+        let next_pc_name = format!("page_chunks_g{next_gen}.bin");
+        let next_deltas_name = format!("roaring_deltas_g{next_gen}.bin");
+        let next_tags_name = if !input.by_tag.is_empty() {
+            Some(format!("page_tags_auth_g{next_gen}.json"))
+        } else {
+            None
+        };
 
-        let mut pc_buf = Vec::with_capacity(input.page_chunk_ranges.len() * PageChunkRange::ENCODED_BYTES);
+        write_atomic_file_synced(root, &next_idx_name, &out)?;
+
+        let mut pc_buf =
+            Vec::with_capacity(input.page_chunk_ranges.len() * PageChunkRange::ENCODED_BYTES);
         for r in &input.page_chunk_ranges {
             pc_buf.extend_from_slice(&r.encode());
         }
-        write_atomic_file(root, "page_chunks.bin", &pc_buf)?;
-        if !input.by_tag.is_empty() {
+        write_atomic_file_synced(root, &next_pc_name, &pc_buf)?;
+        if let Some(ref tags_name) = next_tags_name {
             let mut tag_map: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
             for (&tag_id, bm) in &input.by_tag {
                 tag_map.insert(tag_id, bm.iter().collect());
             }
             let tag_json = serde_json::to_vec(&tag_map)
                 .map_err(|e| io::Error::other(e.to_string()))?;
-            write_atomic_file(root, "page_tags_auth.json", &tag_json)?;
-        } else {
-            let tags_path = root.join("page_tags_auth.json");
-            remove_file_if_exists(&tags_path)?;
+            write_atomic_file_synced(root, tags_name, &tag_json)?;
         }
-        let deltas_path = root.join("roaring_deltas.bin");
-        remove_file_if_exists(&deltas_path)?;
+        if remove_file_if_exists(&root.join(&next_deltas_name))? {
+            sync_dir_path(root)?;
+        }
+
+        let next_ptr = RoaringGenPointer {
+            generation: next_gen,
+            roaring_idx: next_idx_name.clone(),
+            page_chunks: next_pc_name.clone(),
+            tags_auth: next_tags_name.clone(),
+            roaring_deltas: next_deltas_name.clone(),
+        };
+        let ptr_json =
+            serde_json::to_vec(&next_ptr).map_err(|e| io::Error::other(e.to_string()))?;
+        write_atomic_file_synced(root, "roaring_gen.json", &ptr_json)?;
+
+        // Unlink legacy and superseded generation files ONLY after roaring_gen.json is durable.
+        for legacy in [
+            "roaring_idx.bin",
+            "page_chunks.bin",
+            "roaring_deltas.bin",
+            "page_tags_auth.json",
+        ] {
+            let _ = remove_file_if_exists(&root.join(legacy));
+        }
+        if let Some(prev) = prev_ptr {
+            for old_name in [prev.roaring_idx, prev.page_chunks, prev.roaring_deltas]
+                .into_iter()
+                .chain(prev.tags_auth)
+            {
+                if old_name != next_idx_name
+                    && old_name != next_pc_name
+                    && old_name != next_deltas_name
+                    && next_tags_name.as_deref() != Some(old_name.as_str())
+                {
+                    let _ = remove_file_if_exists(&root.join(old_name));
+                }
+            }
+        }
         sync_dir_path(root)?;
 
         Self::open_or_empty(root)
@@ -271,14 +414,17 @@ impl DemandRoaringIndex {
 
     /// Loads persisted authoritative `by_tag` mappings for derived index rebuilds.
     pub fn load_authoritative_tags(root: &Path) -> io::Result<HashMap<u32, RoaringBitmap>> {
-        let p = root.join("page_tags_auth.json");
+        let Some(tags_name) = active_roaring_tags_filename(root)? else {
+            return Ok(HashMap::new());
+        };
+        let p = root.join(&tags_name);
         let Some(raw) = read_regular_optional_file(&p)? else {
             return Ok(HashMap::new());
         };
         let map: BTreeMap<u32, Vec<u32>> = serde_json::from_slice(&raw).map_err(|e| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("corrupt page_tags_auth.json: {e}"),
+                format!("corrupt {tags_name}: {e}"),
             )
         })?;
         let mut out = HashMap::with_capacity(map.len());
@@ -292,16 +438,19 @@ impl DemandRoaringIndex {
         Ok(out)
     }
 
-    /// Removes a physically purged slot from `page_tags_auth.json` if present.
+    /// Removes a physically purged slot from the active authoritative tags file if present.
     pub fn purge_slot_from_authoritative_tags(root: &Path, dense_slot: u32) -> io::Result<()> {
-        let p = root.join("page_tags_auth.json");
+        let Some(tags_name) = active_roaring_tags_filename(root)? else {
+            return Ok(());
+        };
+        let p = root.join(&tags_name);
         let Some(raw) = read_regular_optional_file(&p)? else {
             return Ok(());
         };
         let mut map: BTreeMap<u32, Vec<u32>> = serde_json::from_slice(&raw).map_err(|e| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("corrupt page_tags_auth.json: {e}"),
+                format!("corrupt {tags_name}: {e}"),
             )
         })?;
         let mut changed = false;
@@ -316,7 +465,7 @@ impl DemandRoaringIndex {
         if changed {
             let tag_json = serde_json::to_vec(&map)
                 .map_err(|e| io::Error::other(e.to_string()))?;
-            write_atomic_file_synced(root, "page_tags_auth.json", &tag_json)?;
+            write_atomic_file_synced(root, &tags_name, &tag_json)?;
         }
         Ok(())
     }
@@ -929,7 +1078,7 @@ impl DemandRoaringIndex {
         d.by_source_add = Self::read_bm_map(&raw, &mut pos)?;
         d.by_acl_add = Self::read_bm_map(&raw, &mut pos)?;
         d.by_acl_rem = Self::read_bm_map(&raw, &mut pos)?;
-        if pos < raw.len() {
+        if version >= 2 || pos < raw.len() {
             if pos + 4 > raw.len() {
                 return Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
@@ -954,7 +1103,7 @@ impl DemandRoaringIndex {
                 d.slot_acl_override.insert(slot, acl_ref);
             }
         }
-        if pos < raw.len() {
+        if version >= 2 || pos < raw.len() {
             if pos + 4 > raw.len() {
                 return Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
@@ -979,7 +1128,7 @@ impl DemandRoaringIndex {
                 d.page_chunks_overlay.insert(slot, range);
             }
         }
-        if version >= 2 && pos < raw.len() {
+        if version >= 2 {
             d.by_type_rem = Self::read_bm_map(&raw, &mut pos)?;
             d.by_source_rem = Self::read_bm_map(&raw, &mut pos)?;
             for target in [&mut d.slot_type_override, &mut d.slot_source_override] {
@@ -1008,7 +1157,7 @@ impl DemandRoaringIndex {
                 }
             }
         }
-        if version >= 3 && pos < raw.len() {
+        if version >= 3 {
             if pos + 4 > raw.len() {
                 return Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
@@ -1112,7 +1261,7 @@ impl DemandRoaringIndex {
             }
             (cur_gen, out)
         };
-        write_atomic_file_synced(&self.root, "roaring_deltas.bin", &buf)?;
+        write_atomic_file_synced(&self.root, &self.deltas_filename, &buf)?;
         self.persisted_gen.fetch_max(snap_gen, Ordering::AcqRel);
         {
             let _d = self.deltas.read().unwrap();
@@ -1145,16 +1294,19 @@ struct AclStateDisk {
     revoked_policy_denials: BTreeSet<(String, u32)>,
 }
 
+type AclCacheKey = (String, u64, u64, u64, u64, u64);
+
 #[derive(Debug, Default)]
 struct AclState {
     policies: BTreeMap<u32, AclPolicyRule>,
     caller_grants: BTreeMap<String, BTreeSet<u32>>,
     revoked_principals: BTreeSet<String>,
     revoked_policy_denials: BTreeSet<(String, u32)>,
-    cache: HashMap<(String, u64, u64, u64), Arc<RoaringBitmap>>,
+    cache: HashMap<AclCacheKey, Arc<RoaringBitmap>>,
 }
 
-/// Policy-5 ACL cache strictly keyed by `(caller_id, policy_epoch, caller_grant_epoch, slot_epoch)`
+/// Policy-5 ACL cache strictly keyed by
+/// `(caller_id, policy_epoch, caller_grant_epoch, slot_epoch, roaring_instance_id, roaring_dirty_gen)`
 /// with atomic on-disk persistence (`acl_state.bin`) and `ConsistentSnapshot.wal_tail_mask`
 /// enforcement BEFORE scoring/ranking.
 pub struct Policy5AclCache {
@@ -1162,6 +1314,8 @@ pub struct Policy5AclCache {
     state: RwLock<AclState>,
     policy_epoch: AtomicU64,
     caller_grant_epoch: AtomicU64,
+    persisted_policy_epoch: AtomicU64,
+    persisted_caller_grant_epoch: AtomicU64,
     slot_epoch: AtomicU64,
     dirty: AtomicBool,
     dirty_gen: AtomicU64,
@@ -1200,6 +1354,8 @@ impl Policy5AclCache {
             }),
             policy_epoch: AtomicU64::new(0),
             caller_grant_epoch: AtomicU64::new(0),
+            persisted_policy_epoch: AtomicU64::new(0),
+            persisted_caller_grant_epoch: AtomicU64::new(0),
             slot_epoch: AtomicU64::new(0),
             dirty: AtomicBool::new(false),
             dirty_gen: AtomicU64::new(0),
@@ -1275,6 +1431,8 @@ impl Policy5AclCache {
             }),
             policy_epoch: AtomicU64::new(policy_epoch),
             caller_grant_epoch: AtomicU64::new(caller_grant_epoch),
+            persisted_policy_epoch: AtomicU64::new(policy_epoch),
+            persisted_caller_grant_epoch: AtomicU64::new(caller_grant_epoch),
             slot_epoch: AtomicU64::new(0),
             dirty: AtomicBool::new(false),
             dirty_gen: AtomicU64::new(0),
@@ -1307,8 +1465,11 @@ impl Policy5AclCache {
         let (snap_gen, payload) = {
             let st = self.state.read().unwrap();
             let cur_gen = self.dirty_gen.load(Ordering::Acquire);
+            let epochs_advanced = pe > self.persisted_policy_epoch.load(Ordering::Acquire)
+                || ge > self.persisted_caller_grant_epoch.load(Ordering::Acquire);
             let is_dirty = self.dirty.load(Ordering::Acquire)
-                || cur_gen != self.persisted_gen.load(Ordering::Acquire);
+                || cur_gen != self.persisted_gen.load(Ordering::Acquire)
+                || epochs_advanced;
             let has_non_default = st.policies.len() > 1
                 || !st.caller_grants.is_empty()
                 || !st.revoked_principals.is_empty()
@@ -1332,6 +1493,8 @@ impl Policy5AclCache {
         };
         write_atomic_file_synced(root, "acl_state.bin", &payload)?;
         self.persisted_gen.fetch_max(snap_gen, Ordering::AcqRel);
+        self.persisted_policy_epoch.fetch_max(pe, Ordering::AcqRel);
+        self.persisted_caller_grant_epoch.fetch_max(ge, Ordering::AcqRel);
         {
             let _st = self.state.read().unwrap();
             if self.dirty_gen.load(Ordering::Acquire) == snap_gen {
@@ -1507,7 +1670,7 @@ impl Policy5AclCache {
             }
         }
         if !self.bug_ignore_caller_grant_epoch.load(Ordering::SeqCst) {
-            st.cache.retain(|(p, _, _, _), _| {
+            st.cache.retain(|(p, _, _, _, _, _), _| {
                 p != principal_id && p != bare && p != &with_prefix
             });
             self.slot_epoch.fetch_add(1, Ordering::AcqRel);
@@ -1531,7 +1694,7 @@ impl Policy5AclCache {
                 // never overrides a blanket acl_ref=0 demotion (only affected_slots=[] does).
                 let is_policy_level =
                     *acl_ref != 0 || !*is_public_world || affected_slots.is_empty();
-                if is_policy_level || self.policy_is_public(0) != Some(false) {
+                if is_policy_level {
                     let allowed_principals = serde_json::from_str::<AclPolicyRule>(policy_json)
                         .map(|r| r.allowed_principals)
                         .unwrap_or_default();
@@ -1795,14 +1958,25 @@ impl Policy5AclCache {
         let ignore_grant = self.bug_ignore_caller_grant_epoch.load(Ordering::SeqCst);
         let globally_revoked = !ignore_grant && self.is_principal_revoked(principal, snap);
         let slot_ep = self.slot_epoch.load(Ordering::Acquire);
+        let roaring_id = roaring.instance_id();
+        let roaring_gen = roaring.current_dirty_gen();
         let cache_key = if ignore_grant {
-            (bare.to_string(), snap.policy_epoch, 0_u64, slot_ep)
+            (
+                bare.to_string(),
+                snap.policy_epoch,
+                0_u64,
+                slot_ep,
+                roaring_id,
+                roaring_gen,
+            )
         } else {
             (
                 bare.to_string(),
                 snap.policy_epoch,
                 snap.caller_grant_epoch,
                 slot_ep,
+                roaring_id,
+                roaring_gen,
             )
         };
 
@@ -1884,7 +2058,9 @@ impl Policy5AclCache {
             && epochs_caught_up
         {
             let mut st = self.state.write().unwrap();
-            if self.slot_epoch.load(Ordering::Acquire) == slot_ep {
+            if self.slot_epoch.load(Ordering::Acquire) == slot_ep
+                && roaring.current_dirty_gen() == roaring_gen
+            {
                 if st.cache.len() > 4096 {
                     st.cache.clear();
                 }

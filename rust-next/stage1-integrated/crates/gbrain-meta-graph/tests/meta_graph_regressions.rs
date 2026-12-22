@@ -1426,8 +1426,14 @@ fn fact_store_tracks_soft_delete_and_member_isolation_keys_on_source_slug() {
     let reopened = FactStore::open_or_empty(&dir).unwrap();
     // Even after checkpoint clears wal_tail_mask, unscoped lexical_search(..., None) suppresses slot 5.
     assert!(reopened.lexical_search("launched", &empty_snap(), None).is_empty());
-    // Re-putting slot 5 lifts the soft-delete suppression.
-    reopened.apply_wal_op(&sample_put_op(5, 0, true));
+    // Re-putting the same page on slot 5 lifts the soft-delete suppression.
+    reopened.apply_wal_op(&custom_put_op(
+        5,
+        5,
+        "companies/acme-example",
+        "restored body",
+        2,
+    ));
     assert_eq!(reopened.lexical_search("launched", &empty_snap(), None).len(), 1);
 
     // Member isolation keys strictly on source_markdown_slug starting with "memory/members/".
@@ -1437,6 +1443,7 @@ fn fact_store_tracks_soft_delete_and_member_isolation_keys_on_source_slug() {
         entity_slug: Some("memory/members/alice-example".into()),
         source_markdown_slug: Some("notes/public-meeting".into()),
         origin_dense_slot: Some(6),
+        origin_page_id: None,
         claim_text: "mention".into(),
         fingerprint_v2: [0; 32],
         fingerprint_v1: [0; 32],
@@ -2351,6 +2358,450 @@ fn meta_concurrent_put_page_never_feeds_overlay_offsets_into_disk_decoder() {
         h.join().unwrap();
     }
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn acl_cache_binds_roaring_instance_and_dirty_gen_across_demotion() {
+    let dir = unique_tmp_dir("acl-cache-roaring-gen");
+    let roaring = DemandRoaringIndex::open_or_empty(&dir).unwrap();
+    let acl = Policy5AclCache::open_or_empty(&dir).unwrap();
+    acl.upsert_policy(AclPolicyRule {
+        acl_ref: 9,
+        is_public_world: false,
+        allowed_principals: BTreeSet::from(["alice".to_string()]),
+    });
+
+    // Seed public slot 5 in both stores.
+    let seed_put = sample_put_op(5, 0, true);
+    roaring.apply_wal_op(&seed_put, Some(0), Some(0)).unwrap();
+    acl.apply_wal_op(&seed_put);
+    let snap = empty_snap();
+    assert!(acl.allowed_pages(Some("bob"), &roaring, &snap).unwrap().contains(5));
+
+    // Apply privatizing PutPage(slot=5, acl_ref=9, is_public_world=false) to ACL FIRST,
+    // read while roaring is still pre-update (simulating concurrent lock ordering window),
+    // then apply the same PutPage to roaring.
+    let demote_put = sample_put_op(5, 9, false);
+    acl.apply_wal_op(&demote_put);
+    let _stale_window_read = acl.allowed_pages(Some("bob"), &roaring, &snap).unwrap();
+    roaring.apply_wal_op(&demote_put, Some(0), Some(0)).unwrap();
+
+    // Subsequent allowed_pages MUST NOT reuse the stale cached bitmap from before roaring updated!
+    assert!(
+        !acl.allowed_pages(Some("bob"), &roaring, &snap).unwrap().contains(5),
+        "acl cache must invalidate on roaring dirty_gen change so privatized slot never leaks"
+    );
+    assert!(acl.allowed_pages(Some("alice"), &roaring, &snap).unwrap().contains(5));
+
+    // Also verify a distinct rebuilt DemandRoaringIndex instance never reuses a prior instance's cache.
+    let dir2 = unique_tmp_dir("acl-cache-roaring-instance-2");
+    let mut input = RoaringBuildInput::default();
+    input.live_pages.insert(9);
+    input.public_pages.insert(9);
+    input.by_acl.entry(0).or_default().insert(9);
+    let roaring2 = DemandRoaringIndex::build(&dir2, &input).unwrap();
+    let bm2 = acl.allowed_pages(Some("bob"), &roaring2, &snap).unwrap();
+    assert!(bm2.contains(9));
+    assert!(!bm2.contains(5));
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&dir2);
+}
+
+#[test]
+fn meta_rebuild_and_compaction_fail_closed_on_corrupt_companions_and_oversized_body_len() {
+    // A. Truncated slug_pool causes rebuild_slug_hash_and_scan_authoritative to fail closed and keep slug_deltas.bin.
+    let dir_a = unique_tmp_dir("meta-rebuild-fail-closed-slug");
+    let sim = gbrain_wal::fs::SimDiskFs::new();
+    let store_a = DemandMetaStore::open_or_empty(&dir_a).unwrap();
+    store_a.apply_wal_op(&custom_put_op(1, 0, "notes/live-page", "real body", 1));
+    store_a.checkpoint_flush(&sim).unwrap();
+    assert!(dir_a.join("slug_deltas.bin").exists());
+    let (_mp, sp, _bp) = gbrain_meta_graph::meta::active_meta_paths(&dir_a).unwrap();
+    std::fs::write(&sp, b"").unwrap();
+    let err = DemandMetaStore::rebuild_slug_hash_and_scan_authoritative(&dir_a, |_, _, _, _, _| {})
+        .expect_err("truncated slug_pool must fail closed on rebuild");
+    assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof);
+    assert!(
+        dir_a.join("slug_deltas.bin").exists(),
+        "failed rebuild must not delete slug_deltas.bin"
+    );
+    let _ = std::fs::remove_dir_all(&dir_a);
+
+    // B. Missing bodies file for a live slot with body_len > 0 fails closed on rebuild.
+    let dir_b = unique_tmp_dir("meta-rebuild-fail-closed-bodies");
+    let store_b = DemandMetaStore::open_or_empty(&dir_b).unwrap();
+    store_b.apply_wal_op(&custom_put_op(1, 0, "notes/live-body", "body payload", 1));
+    store_b.checkpoint_flush(&sim).unwrap();
+    let (_mp_b, _sp_b, bp_b) = gbrain_meta_graph::meta::active_meta_paths(&dir_b).unwrap();
+    std::fs::remove_file(&bp_b).unwrap();
+    let err_b =
+        DemandMetaStore::rebuild_slug_hash_and_scan_authoritative(&dir_b, |_, _, _, _, _| {})
+            .expect_err("missing bodies file must fail closed on rebuild");
+    assert_eq!(err_b.kind(), std::io::ErrorKind::InvalidData);
+    let _ = std::fs::remove_dir_all(&dir_b);
+
+    // C. Corrupt 2 GiB body_len in meta_fixed fails closed with InvalidData in physical_purge_slot without OOM.
+    let dir_c = unique_tmp_dir("meta-purge-oversized-body-len");
+    let store_c = DemandMetaStore::open_or_empty(&dir_c).unwrap();
+    store_c.apply_wal_op(&custom_put_op(1, 0, "notes/slot-zero", "zero body", 1));
+    store_c.apply_wal_op(&custom_put_op(2, 1, "notes/slot-one", "one body", 1));
+    store_c.checkpoint_flush(&sim).unwrap();
+    drop(store_c);
+    let (mp_c, _sp_c, bp_c) = gbrain_meta_graph::meta::active_meta_paths(&dir_c).unwrap();
+    let before_bodies_len = std::fs::metadata(&bp_c).unwrap().len();
+    let mut raw_meta = std::fs::read(&mp_c).unwrap();
+    // body_len sits at byte offset 40..44 within each 64-byte FixedPageMeta record.
+    raw_meta[40..44].copy_from_slice(&(0x8000_0000_u32).to_le_bytes());
+    std::fs::write(&mp_c, &raw_meta).unwrap();
+    let reopened_c = DemandMetaStore::open_or_empty(&dir_c).unwrap();
+    let err_c = reopened_c
+        .physical_purge_slot(0)
+        .expect_err("corrupt 2 GiB body_len must return InvalidData instead of OOM");
+    assert_eq!(err_c.kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!(
+        std::fs::metadata(&bp_c).unwrap().len(),
+        before_bodies_len,
+        "failed purge must not extend bodies file past EOF"
+    );
+    let _ = std::fs::remove_dir_all(&dir_c);
+}
+
+#[test]
+fn roaring_load_deltas_rejects_gbrdel03_section_boundary_truncation() {
+    let dir = unique_tmp_dir("roaring-gbrdel03-trunc");
+    let idx = DemandRoaringIndex::open_or_empty(&dir).unwrap();
+    idx.apply_wal_op(
+        &WalOp::UpdatePolicy {
+            acl_ref: 42,
+            policy_json: "{}".into(),
+            is_public_world: false,
+            affected_slots: vec![],
+            new_policy_epoch: 1,
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    idx.persist_acl_and_live_updates().unwrap();
+    drop(idx);
+
+    let deltas_path = dir.join("roaring_deltas.bin");
+    let full = std::fs::read(&deltas_path).unwrap();
+    assert_eq!(&full[0..8], b"GBRDEL03");
+    // Exact trailing v3 section for 1 acl_policy_public entry is 4 (count) + 5 (u32 + u8) = 9 bytes.
+    assert!(full.len() > 9);
+    std::fs::write(&deltas_path, &full[..full.len() - 9]).unwrap();
+    let err = DemandRoaringIndex::open_or_empty(&dir)
+        .err()
+        .expect("GBRDEL03 truncated right before acl_policy_public must fail closed");
+    assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn meta_gap_slot_delete_and_policy_update_never_leak_or_destroy_slot_zero_slug() {
+    let dir = unique_tmp_dir("meta-gap-slot-isolation");
+    let sim = gbrain_wal::fs::SimDiskFs::new();
+    let store = DemandMetaStore::open_or_empty(&dir).unwrap();
+
+    // Seed private slot 0 and public slot 2 so slot 1 is an all-zero unallocated gap.
+    store.apply_wal_op(&WalOp::PutPage {
+        page_id: 1,
+        dense_slot: 0,
+        source_id: "default".into(),
+        slug: "memory/members/alice-example".into(),
+        title: "Alice".into(),
+        page_type: "member".into(),
+        body: "private member notes".into(),
+        acl_ref: 7,
+        is_public_world: false,
+        member_owner_id: Some("alice-example".into()),
+        effective_date_us: 1,
+        revision: 1,
+        chunks: vec![],
+        edge_deltas: vec![],
+        request_id: None,
+        payload_sha256: None,
+    });
+    store.apply_wal_op(&custom_put_op(3, 2, "notes/public-two", "slot two", 1));
+    store.checkpoint_flush(&sim).unwrap();
+
+    // UpdatePolicy targeting unallocated gap slot 1 must NEVER materialize a live phantom page.
+    store.apply_wal_op(&WalOp::UpdatePolicy {
+        acl_ref: 0,
+        policy_json: "{}".into(),
+        is_public_world: true,
+        affected_slots: vec![1],
+        new_policy_epoch: 1,
+    });
+    assert!(
+        store.get_page_by_slot(1, &empty_snap()).unwrap().is_none(),
+        "gap slot 1 must remain None after UpdatePolicy"
+    );
+    store.checkpoint_flush(&sim).unwrap();
+    assert!(
+        store.get_page_by_slot(1, &empty_snap()).unwrap().is_none(),
+        "gap slot 1 must remain None after checkpoint_flush"
+    );
+
+    // DeletePage + checkpoint_flush + physical_purge_slot on gap slot 1 must NEVER touch slot 0's slug.
+    store.apply_wal_op(&WalOp::DeletePage {
+        page_id: 99,
+        dense_slot: 1,
+        deleted_at_us: 50,
+        request_id: None,
+    });
+    store.checkpoint_flush(&sim).unwrap();
+    store.physical_purge_slot(1).unwrap();
+
+    let s0 = store
+        .get_page_by_slot(0, &empty_snap())
+        .unwrap()
+        .expect("slot 0 must survive gap purge");
+    assert_eq!(s0.slug, "memory/members/alice-example");
+    assert_eq!(
+        store
+            .lookup_slug_in_source("default", "memory/members/alice-example")
+            .unwrap(),
+        Some(0)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn acl_per_slot_acl0_update_policy_preserves_policy0_denials_and_persists_epoch() {
+    let dir = unique_tmp_dir("acl-per-slot-acl0-policy");
+    let roaring = DemandRoaringIndex::open_or_empty(&dir).unwrap();
+    let acl = Policy5AclCache::open_or_empty(&dir).unwrap();
+
+    // Seed private slot 10 under acl_ref=0 and grant alice, plus grant+revoke bob on acl_ref=0.
+    roaring
+        .apply_wal_op(&sample_put_op(10, 0, false), Some(0), Some(0))
+        .unwrap();
+    acl.grant_principal("alice", 0);
+    acl.grant_principal("bob", 0);
+    acl.revoke_principal("bob", None);
+    acl.persist(1, 1).unwrap();
+
+    // Apply a per-slot acl_ref=0 UpdatePolicy with empty policy_json and non-empty affected_slots.
+    acl.apply_wal_op(&WalOp::UpdatePolicy {
+        acl_ref: 0,
+        policy_json: "{}".into(),
+        is_public_world: true,
+        affected_slots: vec![11],
+        new_policy_epoch: 5,
+    });
+
+    let snap = ConsistentSnapshot {
+        checkpoint_lsn: Lsn::ZERO,
+        durable_lsn: Lsn(5),
+        policy_epoch: 5,
+        caller_grant_epoch: 1,
+        wal_tail_mask: WalTailMask::default(),
+    };
+    assert!(
+        acl.allowed_pages(Some("alice"), &roaring, &snap)
+            .unwrap()
+            .contains(10),
+        "alice's policy-0 grant must not be wiped by a per-slot acl_ref=0 UpdatePolicy"
+    );
+    assert!(
+        !acl.allowed_pages(Some("bob"), &roaring, &snap)
+            .unwrap()
+            .contains(10),
+        "bob must remain denied after a per-slot acl_ref=0 UpdatePolicy"
+    );
+
+    // Persisting after epoch advance must update acl_state.bin even when policy map did not change.
+    acl.persist(5, 1).unwrap();
+    drop(acl);
+    let reopened = Policy5AclCache::open_or_empty(&dir).unwrap();
+    assert_eq!(reopened.epochs(), (5, 1));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[cfg(unix)]
+fn meta_write_paths_refuse_symlinks_and_enforce_0600_0700_modes() {
+    use std::os::unix::fs::PermissionsExt;
+
+    // A. Symlink planted at meta_fixed.bin before checkpoint_flush fails closed without touching target.
+    let dir_sym = unique_tmp_dir("meta-rw-symlink-refuse");
+    let outside_dir = unique_tmp_dir("meta-rw-symlink-outside");
+    let outside_file = outside_dir.join("target.bin");
+    std::fs::write(&outside_file, b"untouched-sentinel").unwrap();
+    let sim = gbrain_wal::fs::SimDiskFs::new();
+    let store = DemandMetaStore::open_or_empty(&dir_sym).unwrap();
+    store.apply_wal_op(&custom_put_op(1, 0, "notes/one", "body", 1));
+    std::os::unix::fs::symlink(&outside_file, dir_sym.join("meta_fixed.bin")).unwrap();
+    let err = store
+        .checkpoint_flush(&sim)
+        .expect_err("checkpoint_flush must refuse symlinked meta_fixed.bin");
+    assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+    assert_eq!(std::fs::read(&outside_file).unwrap(), b"untouched-sentinel");
+    let _ = std::fs::remove_dir_all(&dir_sym);
+    let _ = std::fs::remove_dir_all(&outside_dir);
+
+    // B. Store root enforces 0o700 and persisted data files enforce 0o600 on Unix.
+    let parent = unique_tmp_dir("meta-perm-parent");
+    let store_dir = parent.join("fresh-store");
+    let meta = DemandMetaStore::open_or_empty(&store_dir).unwrap();
+    meta.apply_wal_op(&custom_put_op(1, 0, "notes/private", "body", 1));
+    meta.checkpoint_flush(&sim).unwrap();
+
+    let facts = FactStore::open_or_empty(&store_dir).unwrap();
+    facts.insert_fact(
+        1,
+        "default",
+        Some("alice".into()),
+        Some("notes/private".into()),
+        Some(0),
+        "private fact",
+        1024,
+        1,
+    );
+    facts.persist().unwrap();
+
+    let acl = Policy5AclCache::open_or_empty(&store_dir).unwrap();
+    acl.grant_principal("alice", 1);
+    acl.persist(1, 1).unwrap();
+
+    let root_mode = std::fs::metadata(&store_dir).unwrap().permissions().mode() & 0o777;
+    assert_eq!(root_mode, 0o700, "store root must have mode 0o700");
+    let (mp, sp, bp) = gbrain_meta_graph::meta::active_meta_paths(&store_dir).unwrap();
+    for fpath in [
+        mp,
+        sp,
+        bp,
+        store_dir.join("facts_store.json"),
+        store_dir.join("acl_state.bin"),
+    ] {
+        let mode = std::fs::metadata(&fpath).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode,
+            0o600,
+            "data file {} must have mode 0o600, got {:o}",
+            fpath.display(),
+            mode
+        );
+    }
+    let _ = std::fs::remove_dir_all(&parent);
+}
+
+#[test]
+fn fact_store_reused_soft_deleted_slot_evicts_prior_private_page_facts() {
+    let dir = unique_tmp_dir("facts-reused-slot-evict");
+    let roaring = DemandRoaringIndex::open_or_empty(&dir).unwrap();
+    let acl = Policy5AclCache::open_or_empty(&dir).unwrap();
+    let facts = FactStore::open_or_empty(&dir).unwrap();
+
+    // 1. Seed private member page on slot 5 with a confidential fact.
+    let priv_put = WalOp::PutPage {
+        page_id: 1,
+        dense_slot: 5,
+        source_id: "default".into(),
+        slug: "memory/members/alice-example".into(),
+        title: "Alice Private".into(),
+        page_type: "member".into(),
+        body: "private body".into(),
+        acl_ref: 9,
+        is_public_world: false,
+        member_owner_id: Some("alice-example".into()),
+        effective_date_us: 1,
+        revision: 1,
+        chunks: vec![],
+        edge_deltas: vec![],
+        request_id: None,
+        payload_sha256: None,
+    };
+    roaring.apply_wal_op(&priv_put, Some(0), Some(0)).unwrap();
+    acl.apply_wal_op(&priv_put);
+    facts.insert_fact(
+        1,
+        "default",
+        Some("alice-example".into()),
+        Some("memory/members/alice-example".into()),
+        Some(5),
+        "Alice confidential salary note",
+        1024,
+        1,
+    );
+
+    // 2. Soft-delete slot 5, then reuse slot 5 with a DIFFERENT public page.
+    let del = WalOp::DeletePage {
+        page_id: 1,
+        dense_slot: 5,
+        deleted_at_us: 10,
+        request_id: None,
+    };
+    roaring.apply_wal_op(&del, None, None).unwrap();
+    acl.apply_wal_op(&del);
+    facts.apply_wal_op(&del);
+
+    let pub_reuse = custom_put_op(2, 5, "docs/public-guide", "public content", 2);
+    roaring.apply_wal_op(&pub_reuse, Some(0), Some(0)).unwrap();
+    acl.apply_wal_op(&pub_reuse);
+    facts.apply_wal_op(&pub_reuse);
+
+    let snap = empty_snap();
+    let allowed = acl.allowed_pages(Some("ungranted"), &roaring, &snap).unwrap();
+    assert!(allowed.contains(5), "ungranted caller can see new public slot 5");
+    assert!(
+        facts
+            .lexical_search("confidential", &snap, Some(&allowed))
+            .is_empty(),
+        "prior private page facts must be evicted when slot 5 is reused by a different page"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn roaring_generation_rebuild_ignores_stale_legacy_deltas_after_pointer_swap() {
+    let dir = unique_tmp_dir("roaring-gen-rebuild-crash-safe");
+    let acl = Policy5AclCache::open_or_empty(&dir).unwrap();
+    acl.upsert_policy(AclPolicyRule {
+        acl_ref: 9,
+        is_public_world: false,
+        allowed_principals: BTreeSet::from(["alice".to_string()]),
+    });
+
+    // 1. Seed gen 1 with slot 7 public and persist deltas.
+    let idx1 = DemandRoaringIndex::open_or_empty(&dir).unwrap();
+    idx1.apply_wal_op(&sample_put_op(7, 0, true), Some(0), Some(0))
+        .unwrap();
+    idx1.persist_acl_and_live_updates().unwrap();
+    let legacy_deltas_bytes = std::fs::read(dir.join("roaring_deltas.bin")).unwrap();
+    drop(idx1);
+
+    // 2. Rebuild generation with slot 7 now private (acl_ref=9, NOT in public_pages).
+    let mut input = RoaringBuildInput::default();
+    input.live_pages.insert(7);
+    input.by_acl.entry(9).or_default().insert(7);
+    let _idx2 = DemandRoaringIndex::build(&dir, &input).unwrap();
+    assert!(dir.join("roaring_gen.json").exists());
+
+    // 3. Simulate a crash right after roaring_gen.json swap before old roaring_deltas.bin was unlinked.
+    std::fs::write(dir.join("roaring_deltas.bin"), &legacy_deltas_bytes).unwrap();
+
+    let reopened = DemandRoaringIndex::open_or_empty(&dir).unwrap();
+    let snap = empty_snap();
+    assert!(
+        !reopened.public_pages_arc().unwrap().contains(7),
+        "generation-bound roaring_gen.json must ignore stale legacy roaring_deltas.bin"
+    );
+    assert!(
+        !acl.allowed_pages(Some("ungranted"), &reopened, &snap)
+            .unwrap()
+            .contains(7),
+        "ungranted caller must not see newly privatized slot 7 from stale legacy deltas"
+    );
+    assert!(
+        acl.allowed_pages(Some("alice"), &reopened, &snap)
+            .unwrap()
+            .contains(7)
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

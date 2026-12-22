@@ -3,9 +3,10 @@
 use gbrain_contract::{ConsistentSnapshot, DurableFs, WalOp};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fs::{File, OpenOptions};
+use rustix::fs::{Mode, OFlags};
+use std::fs::{DirBuilder, File};
 use std::io::{self, Write};
-use std::os::unix::fs::FileExt;
+use std::os::unix::fs::{DirBuilderExt, FileExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -76,8 +77,13 @@ impl FixedPageMeta {
     }
 
     #[inline]
+    pub fn is_unallocated_gap(&self) -> bool {
+        self.page_id == 0 && self.body_len == 0 && self.flags == 0
+    }
+
+    #[inline]
     pub fn is_live(&self) -> bool {
-        (self.page_id != 0 || self.body_len != 0 || self.flags != 0)
+        !self.is_unallocated_gap()
             && (self.flags & (FLAG_DELETED | FLAG_PURGED)) == 0
             && self.deleted_at_us == 0
     }
@@ -342,7 +348,7 @@ impl DemandMetaStore {
 
     pub fn open_or_empty(root: impl AsRef<Path>) -> io::Result<Self> {
         let root = root.as_ref().to_path_buf();
-        std::fs::create_dir_all(&root)?;
+        ensure_dir_0700(&root)?;
         let meta_gen_ptr = load_meta_gen_pointer(&root)?;
         let has_meta_gen = meta_gen_ptr.is_some();
         let slug_hash_required = meta_gen_ptr
@@ -523,17 +529,29 @@ impl DemandMetaStore {
         I: IntoIterator<Item = MetaBuildEntry>,
     {
         let root = root.as_ref();
-        std::fs::create_dir_all(root)?;
+        ensure_dir_0700(root)?;
         let cap = ((max_slot as u64).max(16) * 2).next_power_of_two();
 
         let prev_gen_ptr = load_meta_gen_pointer(root)?;
+        let next_gen = prev_gen_ptr.as_ref().map(|p| p.generation + 1).unwrap_or(0);
+        let next_meta_name = format!("meta_fixed.gen{next_gen}.bin");
+        let next_slug_name = format!("slug_pool.gen{next_gen}.bin");
+        let next_bodies_name = format!("bodies.gen{next_gen}.bin");
+        let next_slug_hash_name = format!("slug_hash.gen{next_gen}.bin");
+
         let mut fixed_buf = vec![0_u8; (max_slot as usize) * FixedPageMeta::ENCODED_BYTES];
         let mut hash_buf = vec![0_u8; (cap as usize) * 16];
         let tmp_seq = ATOMIC_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let slug_tmp_path = root.join(format!("slug_pool.bin.tmp.{}.{tmp_seq}", std::process::id()));
-        let bodies_tmp_path = root.join(format!("bodies.bin.tmp.{}.{tmp_seq}", std::process::id()));
-        let mut slug_pool = io::BufWriter::new(File::create(&slug_tmp_path)?);
-        let mut bodies_out = io::BufWriter::new(File::create(&bodies_tmp_path)?);
+        let slug_tmp_path = root.join(format!(
+            "{next_slug_name}.tmp.{}.{tmp_seq}",
+            std::process::id()
+        ));
+        let bodies_tmp_path = root.join(format!(
+            "{next_bodies_name}.tmp.{}.{tmp_seq}",
+            std::process::id()
+        ));
+        let mut slug_pool = io::BufWriter::new(create_new_0600_nofollow(&slug_tmp_path)?);
+        let mut bodies_out = io::BufWriter::new(create_new_0600_nofollow(&bodies_tmp_path)?);
 
         let mut slug_pos: u32 = 0;
         let mut body_pos: u64 = 0;
@@ -601,34 +619,51 @@ impl DemandMetaStore {
         gbrain_wal::fs::sync_file_strict(bodies_out.get_ref())?;
         drop(bodies_out);
 
-        write_atomic_file(root, "meta_fixed.bin", &fixed_buf)?;
-        write_atomic_file(root, "slug_hash.bin", &hash_buf)?;
-        std::fs::rename(&slug_tmp_path, root.join("slug_pool.bin"))?;
-        std::fs::rename(&bodies_tmp_path, root.join("bodies.bin"))?;
+        write_atomic_file_synced(root, &next_meta_name, &fixed_buf)?;
+        write_atomic_file_synced(root, &next_slug_hash_name, &hash_buf)?;
+        std::fs::rename(&slug_tmp_path, root.join(&next_slug_name))?;
+        std::fs::rename(&bodies_tmp_path, root.join(&next_bodies_name))?;
+        sync_dir_path(root)?;
+        let dict_json = serde_json::to_vec(&(type_names, source_names))
+            .map_err(|e| io::Error::other(e.to_string()))?;
+        write_atomic_file_synced(root, "meta_dicts.json", &dict_json)?;
+
+        let next_ptr = MetaGenPointer {
+            generation: next_gen,
+            meta_fixed: next_meta_name.clone(),
+            slug_pool: next_slug_name.clone(),
+            bodies: next_bodies_name.clone(),
+            slug_hash: Some(next_slug_hash_name.clone()),
+        };
+        let ptr_json =
+            serde_json::to_vec(&next_ptr).map_err(|e| io::Error::other(e.to_string()))?;
+        write_atomic_file_synced(root, "meta_gen.json", &ptr_json)?;
+
         for stale in [
             "slug_deltas.bin",
             "chunks_auth.json",
             "meta_acl_policies.json",
-            "meta_gen.json",
+            "meta_fixed.bin",
+            "slug_pool.bin",
+            "bodies.bin",
+            "slug_hash.bin",
         ] {
-            remove_file_if_exists(&root.join(stale))?;
+            let _ = remove_file_if_exists(&root.join(stale));
         }
         if let Some(prev) = prev_gen_ptr {
             for old_name in [prev.meta_fixed, prev.slug_pool, prev.bodies]
                 .into_iter()
                 .chain(prev.slug_hash)
             {
-                if !matches!(
-                    old_name.as_str(),
-                    "meta_fixed.bin" | "slug_pool.bin" | "bodies.bin" | "slug_hash.bin"
-                ) {
+                if old_name != next_meta_name
+                    && old_name != next_slug_name
+                    && old_name != next_bodies_name
+                    && old_name != next_slug_hash_name
+                {
                     let _ = remove_file_if_exists(&root.join(old_name));
                 }
             }
         }
-        let dict_json = serde_json::to_vec(&(type_names, source_names))
-            .map_err(|e| io::Error::other(e.to_string()))?;
-        write_atomic_file(root, "meta_dicts.json", &dict_json)?;
         sync_dir_path(root)?;
 
         Self::open_or_empty(root)
@@ -992,6 +1027,13 @@ impl DemandMetaStore {
             fm.body_offset = 0;
             fm.body_len = 0;
             fm.slug_offset = 0;
+            return Ok(Some(SlotRecord::Disk {
+                handles,
+                meta: fm,
+                acl_policy_public: None,
+            }));
+        }
+        if fm.is_unallocated_gap() || (fm.flags & FLAG_PURGED) != 0 {
             return Ok(Some(SlotRecord::Disk {
                 handles,
                 meta: fm,
@@ -1459,9 +1501,28 @@ impl DemandMetaStore {
         let Some(meta_raw) = read_regular_optional_file(&meta_path)? else {
             return Ok(false);
         };
+        if !meta_raw.len().is_multiple_of(FixedPageMeta::ENCODED_BYTES) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "corrupt meta_fixed file {}: length {} not aligned to {} bytes",
+                    meta_path.display(),
+                    meta_raw.len(),
+                    FixedPageMeta::ENCODED_BYTES
+                ),
+            ));
+        }
         let n_slots = meta_raw.len() / FixedPageMeta::ENCODED_BYTES;
         let old_slug_f = open_regular_optional_file(&slug_pool_path)?;
         let old_body_f = open_regular_optional_file(&bodies_path)?;
+        let old_slug_len = match old_slug_f.as_ref() {
+            Some(sf) => sf.metadata()?.len(),
+            None => 0,
+        };
+        let old_body_len_file = match old_body_f.as_ref() {
+            Some(bf) => bf.metadata()?.len(),
+            None => 0,
+        };
 
         let mut new_meta = vec![0_u8; n_slots * FixedPageMeta::ENCODED_BYTES];
         let mut new_slugs: Vec<u8> = Vec::new();
@@ -1475,9 +1536,8 @@ impl DemandMetaStore {
                     .try_into()
                     .unwrap(),
             );
-            let is_empty_gap = fm.page_id == 0 && fm.body_len == 0 && fm.flags == 0;
             let is_purged_target = purge_slot == Some(slot as u32);
-            if is_purged_target || (fm.flags & FLAG_PURGED) != 0 || is_empty_gap {
+            if is_purged_target || (fm.flags & FLAG_PURGED) != 0 || fm.is_unallocated_gap() {
                 if is_purged_target {
                     fm.page_id = fm.page_id.max(u64::from(slot as u32) + 1);
                     fm.flags = FLAG_PURGED | FLAG_DELETED;
@@ -1489,19 +1549,37 @@ impl DemandMetaStore {
                 continue;
             }
 
-            if let Some(ref sf) = old_slug_f {
-                let mut len_b = [0_u8; 2];
-                sf.read_exact_at(&mut len_b, u64::from(fm.slug_offset))?;
-                let slen = u16::from_le_bytes(len_b) as usize;
-                let mut sbuf = vec![0_u8; 2 + slen];
-                sf.read_exact_at(&mut sbuf, u64::from(fm.slug_offset))?;
-                let new_slug_off = new_slugs.len() as u32;
-                fm.slug_offset = new_slug_off;
-                if fm.is_live() && slen > 0 {
-                    hash_entries.push((fnv1a_64(&sbuf[2..]), slot as u32, new_slug_off));
-                }
-                new_slugs.extend_from_slice(&sbuf);
+            let sf = old_slug_f.as_ref().ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("missing slug_pool file for surviving slot {slot}"),
+                )
+            })?;
+            let mut len_b = [0_u8; 2];
+            sf.read_exact_at(&mut len_b, u64::from(fm.slug_offset))?;
+            let slen = u16::from_le_bytes(len_b) as usize;
+            let slug_end = u64::from(fm.slug_offset)
+                .checked_add(2 + slen as u64)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "slug_offset overflow"))?;
+            if slug_end > old_slug_len {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    format!(
+                        "corrupt slug span ({}+{}) exceeds slug_pool len {old_slug_len} for slot {slot}",
+                        fm.slug_offset,
+                        2 + slen
+                    ),
+                ));
             }
+            let mut sbuf = vec![0_u8; 2 + slen];
+            sf.read_exact_at(&mut sbuf, u64::from(fm.slug_offset))?;
+            let new_slug_off = new_slugs.len() as u32;
+            fm.slug_offset = new_slug_off;
+            if fm.is_live() && slen > 0 {
+                hash_entries.push((fnv1a_64(&sbuf[2..]), slot as u32, new_slug_off));
+            }
+            new_slugs.extend_from_slice(&sbuf);
+
             if fm.body_len > 0 {
                 let bf = old_body_f.as_ref().ok_or_else(|| {
                     io::Error::new(
@@ -1512,6 +1590,19 @@ impl DemandMetaStore {
                         ),
                     )
                 })?;
+                let bend = fm
+                    .body_offset
+                    .checked_add(u64::from(fm.body_len))
+                    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "body_offset overflow"))?;
+                if bend > old_body_len_file || fm.body_len as usize > MAX_DECOMPRESSED_BODY_BYTES {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!(
+                            "corrupt body span ({}+{}) exceeds bodies_file len {old_body_len_file} for slot {slot}",
+                            fm.body_offset, fm.body_len
+                        ),
+                    ));
+                }
                 let mut bbuf = vec![0_u8; fm.body_len as usize];
                 bf.read_exact_at(&mut bbuf, fm.body_offset)?;
                 fm.body_offset = new_bodies.len() as u64;
@@ -1561,17 +1652,17 @@ impl DemandMetaStore {
         let (new_slug_hash_file, new_hash_cap, new_slug_hash_path_opt) =
             if let Some(ref sh_name) = next_slug_hash_name {
                 let p = self.root.join(sh_name);
-                let hf = File::open(&p)?;
+                let hf = open_regular_required_file(&p)?;
                 let cap = hf.metadata()?.len() / 16;
                 (Some(Arc::new(hf)), cap, Some(p))
             } else {
                 (None, 0, None)
             };
         let next_handles = Arc::new(MetaGenerationHandles {
-            meta_file: Some(Arc::new(File::open(&new_meta_path)?)),
+            meta_file: Some(Arc::new(open_regular_required_file(&new_meta_path)?)),
             slug_hash_file: new_slug_hash_file,
-            slug_pool_file: Some(Arc::new(File::open(&new_slug_path)?)),
-            bodies_file: Some(Arc::new(File::open(&new_bodies_path)?)),
+            slug_pool_file: Some(Arc::new(open_regular_required_file(&new_slug_path)?)),
+            bodies_file: Some(Arc::new(open_regular_required_file(&new_bodies_path)?)),
             disk_slot_count: n_slots as u32,
             hash_table_cap: new_hash_cap,
         });
@@ -1687,46 +1778,31 @@ impl DemandMetaStore {
                 flags: FLAG_PURGED | FLAG_DELETED,
                 ..Default::default()
             };
-            let mf = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(&meta_path)?;
+            let mf = open_regular_rw_nofollow(&meta_path, true)?;
             mf.write_all_at(
                 &tombstone.encode(),
                 u64::from(dense_slot) * FixedPageMeta::ENCODED_BYTES as u64,
             )?;
             gbrain_wal::fs::sync_file_strict(&mf)?;
             if !path_exists_no_symlink(&slug_pool_path)? {
-                let sf = OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .create(true)
-                    .truncate(false)
-                    .open(&slug_pool_path)?;
+                let sf = open_regular_rw_nofollow(&slug_pool_path, true)?;
                 gbrain_wal::fs::sync_file_strict(&sf)?;
             }
             if !path_exists_no_symlink(&bodies_path)? {
-                let bf = OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .create(true)
-                    .truncate(false)
-                    .open(&bodies_path)?;
+                let bf = open_regular_rw_nofollow(&bodies_path, true)?;
                 gbrain_wal::fs::sync_file_strict(&bf)?;
             }
             sync_dir_path(&self.root)?;
             let slug_pool_file = match cur_handles.slug_pool_file.clone() {
                 Some(f) => Some(f),
-                None => Some(Arc::new(File::open(&slug_pool_path)?)),
+                None => Some(Arc::new(open_regular_required_file(&slug_pool_path)?)),
             };
             let bodies_file = match cur_handles.bodies_file.clone() {
                 Some(f) => Some(f),
-                None => Some(Arc::new(File::open(&bodies_path)?)),
+                None => Some(Arc::new(open_regular_required_file(&bodies_path)?)),
             };
             let next_handles = Arc::new(MetaGenerationHandles {
-                meta_file: Some(Arc::new(File::open(&meta_path)?)),
+                meta_file: Some(Arc::new(open_regular_required_file(&meta_path)?)),
                 slug_hash_file: cur_handles.slug_hash_file.clone(),
                 slug_pool_file,
                 bodies_file,
@@ -1769,11 +1845,28 @@ impl DemandMetaStore {
             // Only scrub on-disk body/slug bytes when this slot actually owned a live/deleted disk record.
             // An uncheckpointed slot gap (all-zero FixedPageMeta) or an already-purged tombstone has
             // slug_offset == 0, which points to slot 0's slug — scrubbing it would corrupt slot 0!
-            let slot_has_disk_payload = (fm.flags & FLAG_PURGED) == 0
-                && (fm.page_id != 0 || fm.body_len != 0 || fm.flags != 0);
+            let slot_has_disk_payload =
+                (fm.flags & FLAG_PURGED) == 0 && (fm.page_id != 0 || fm.body_len != 0);
             let old_body_offset = fm.body_offset;
             let old_body_len = fm.body_len;
             let old_slug_offset = fm.slug_offset;
+            // Validate body span BEFORE mutating meta_fixed.bin or allocating zero buffers so
+            // corrupt on-disk body_len values fail closed without OOM or past-EOF writes.
+            if slot_has_disk_payload && old_body_len > 0 && path_exists_no_symlink(&bodies_path)? {
+                let bf_check = open_regular_required_file(&bodies_path)?;
+                let blen = bf_check.metadata()?.len();
+                let bend = old_body_offset
+                    .checked_add(u64::from(old_body_len))
+                    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "purge body_offset overflow"))?;
+                if bend > blen || old_body_len as usize > MAX_DECOMPRESSED_BODY_BYTES {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!(
+                            "corrupt purge body span ({old_body_offset}+{old_body_len}) exceeds bodies_file len {blen}"
+                        ),
+                    ));
+                }
+            }
             // 1. Persist and fsync the zero-offset purge tombstone in meta_fixed.bin FIRST so
             //    a crash or concurrent --readonly reader NEVER observes a live FixedPageMeta
             //    pointing at zeroed LZ4 body bytes or zeroed slug bytes.
@@ -1782,7 +1875,7 @@ impl DemandMetaStore {
             fm.body_offset = 0;
             fm.body_len = 0;
             fm.slug_offset = 0;
-            let mf = OpenOptions::new().read(true).write(true).open(&meta_path)?;
+            let mf = open_regular_rw_nofollow(&meta_path, false)?;
             mf.write_all_at(
                 &fm.encode(),
                 u64::from(dense_slot) * FixedPageMeta::ENCODED_BYTES as u64,
@@ -1790,23 +1883,36 @@ impl DemandMetaStore {
             gbrain_wal::fs::sync_file_strict(&mf)?;
             // 2. Overwrite body bytes with zeros on disk
             if slot_has_disk_payload && old_body_len > 0 && path_exists_no_symlink(&bodies_path)? {
-                let bf = OpenOptions::new().read(true).write(true).open(&bodies_path)?;
+                let bf = open_regular_rw_nofollow(&bodies_path, false)?;
+                let blen = bf.metadata()?.len();
+                let bend = old_body_offset
+                    .checked_add(u64::from(old_body_len))
+                    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "purge body_offset overflow"))?;
+                if bend > blen || old_body_len as usize > MAX_DECOMPRESSED_BODY_BYTES {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!(
+                            "corrupt purge body span ({old_body_offset}+{old_body_len}) exceeds bodies_file len {blen}"
+                        ),
+                    ));
+                }
                 let zeros = vec![0_u8; old_body_len as usize];
                 bf.write_all_at(&zeros, old_body_offset)?;
                 gbrain_wal::fs::sync_file_strict(&bf)?;
             }
             // 3. Overwrite slug bytes with zeros on disk
             if slot_has_disk_payload && path_exists_no_symlink(&slug_pool_path)? {
-                let sf = OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .open(&slug_pool_path)?;
+                let sf = open_regular_rw_nofollow(&slug_pool_path, false)?;
+                let slen_file = sf.metadata()?.len();
                 let mut len_b = [0_u8; 2];
                 if sf.read_exact_at(&mut len_b, u64::from(old_slug_offset)).is_ok() {
                     let slen = u16::from_le_bytes(len_b) as usize;
-                    let zeros = vec![0_u8; 2 + slen];
-                    sf.write_all_at(&zeros, u64::from(old_slug_offset))?;
-                    gbrain_wal::fs::sync_file_strict(&sf)?;
+                    let send = u64::from(old_slug_offset).saturating_add(2 + slen as u64);
+                    if send <= slen_file {
+                        let zeros = vec![0_u8; 2 + slen];
+                        sf.write_all_at(&zeros, u64::from(old_slug_offset))?;
+                        gbrain_wal::fs::sync_file_strict(&sf)?;
+                    }
                 }
             }
         }
@@ -1926,25 +2032,11 @@ impl DemandMetaStore {
         };
 
         // Append newly updated bodies & slugs and patch fixed_meta in-place (zero full-corpus rewrite!)
+        ensure_dir_0700(&self.root)?;
         let (meta_path, slug_pool_path, bodies_path) = active_meta_paths(&self.root)?;
-        let mf = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&meta_path)?;
-        let sp = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&slug_pool_path)?;
-        let bf = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&bodies_path)?;
+        let mf = open_regular_rw_nofollow(&meta_path, true)?;
+        let sp = open_regular_rw_nofollow(&slug_pool_path, true)?;
+        let bf = open_regular_rw_nofollow(&bodies_path, true)?;
 
         let mut slug_end = sp.metadata()?.len() as u32;
         let mut body_end = bf.metadata()?.len();
@@ -1996,6 +2088,9 @@ impl DemandMetaStore {
                 if off + FixedPageMeta::ENCODED_BYTES as u64 <= mf_len {
                     mf.read_exact_at(&mut raw_fm, off)?;
                     let mut fm = FixedPageMeta::decode(&raw_fm);
+                    if fm.is_unallocated_gap() || (fm.flags & FLAG_PURGED) != 0 {
+                        continue;
+                    }
                     fm.deleted_at_us = del_ts;
                     fm.flags |= FLAG_DELETED;
                     mf.write_all_at(&fm.encode(), off)?;
@@ -2008,6 +2103,9 @@ impl DemandMetaStore {
                 if off + FixedPageMeta::ENCODED_BYTES as u64 <= mf_len {
                     mf.read_exact_at(&mut raw_fm, off)?;
                     let mut fm = FixedPageMeta::decode(&raw_fm);
+                    if fm.is_unallocated_gap() || (fm.flags & FLAG_PURGED) != 0 {
+                        continue;
+                    }
                     fm.acl_ref = acl_ref;
                     let eff_pub = is_pub && acl_policies_full.get(&acl_ref).copied().unwrap_or(true);
                     if eff_pub {
@@ -2057,9 +2155,9 @@ impl DemandMetaStore {
             self.persist_acl_policies(acl_map)?;
         }
 
-        let new_mf = Arc::new(File::open(&meta_path)?);
-        let new_sp = Arc::new(File::open(&slug_pool_path)?);
-        let new_bf = Arc::new(File::open(&bodies_path)?);
+        let new_mf = Arc::new(open_regular_required_file(&meta_path)?);
+        let new_sp = Arc::new(open_regular_required_file(&slug_pool_path)?);
+        let new_bf = Arc::new(open_regular_required_file(&bodies_path)?);
         let next_handles = Arc::new(MetaGenerationHandles {
             meta_file: Some(new_mf),
             slug_hash_file: cur_handles.slug_hash_file.clone(),
@@ -2175,9 +2273,28 @@ impl DemandMetaStore {
         let Some(meta_raw) = read_regular_optional_file(&meta_path)? else {
             return Ok((0, HashSet::new()));
         };
+        if !meta_raw.len().is_multiple_of(FixedPageMeta::ENCODED_BYTES) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "corrupt meta_fixed file {}: length {} not aligned to {} bytes",
+                    meta_path.display(),
+                    meta_raw.len(),
+                    FixedPageMeta::ENCODED_BYTES
+                ),
+            ));
+        }
         let num_slots = (meta_raw.len() / FixedPageMeta::ENCODED_BYTES) as u32;
         let slug_file = open_regular_optional_file(&slug_pool_path)?;
         let bodies_file = open_regular_optional_file(&bodies_path)?;
+        let slug_file_len = match slug_file.as_ref() {
+            Some(sf) => sf.metadata()?.len(),
+            None => 0,
+        };
+        let bodies_file_len = match bodies_file.as_ref() {
+            Some(bf) => bf.metadata()?.len(),
+            None => 0,
+        };
 
         let cap = ((num_slots as u64).max(16) * 2).next_power_of_two();
         let mut hash_buf = vec![0_u8; (cap as usize) * 16];
@@ -2189,29 +2306,34 @@ impl DemandMetaStore {
             let fm = FixedPageMeta::decode(
                 meta_raw[off..off + FixedPageMeta::ENCODED_BYTES].try_into().unwrap(),
             );
-            if fm.page_id == 0 && fm.body_len == 0 && fm.flags == 0 {
+            if fm.is_unallocated_gap() {
                 continue;
             }
             if (fm.flags & FLAG_PURGED) != 0 {
                 purged_slots.insert(slot);
                 continue;
             }
-            let slug = if let Some(ref sf) = slug_file {
-                let mut lb = [0_u8; 2];
-                if sf.read_exact_at(&mut lb, u64::from(fm.slug_offset)).is_ok() {
-                    let slen = u16::from_le_bytes(lb) as usize;
-                    let mut sb = vec![0_u8; slen];
-                    if sf.read_exact_at(&mut sb, u64::from(fm.slug_offset) + 2).is_ok() {
-                        String::from_utf8_lossy(&sb).into_owned()
-                    } else {
-                        String::new()
-                    }
-                } else {
-                    String::new()
-                }
-            } else {
-                String::new()
-            };
+            let sf = slug_file.as_ref().ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("missing slug_pool file during rebuild for slot {slot}"),
+                )
+            })?;
+            let mut lb = [0_u8; 2];
+            sf.read_exact_at(&mut lb, u64::from(fm.slug_offset))?;
+            let slen = u16::from_le_bytes(lb) as usize;
+            let slug_end = u64::from(fm.slug_offset)
+                .checked_add(2 + slen as u64)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "rebuild slug_offset overflow"))?;
+            if slug_end > slug_file_len {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    format!("corrupt slug span during rebuild for slot {slot}"),
+                ));
+            }
+            let mut sb = vec![0_u8; slen];
+            sf.read_exact_at(&mut sb, u64::from(fm.slug_offset) + 2)?;
+            let slug = String::from_utf8_lossy(&sb).into_owned();
 
             if !slug.is_empty() && fm.is_live() {
                 let h = fnv1a_64(slug.as_bytes());
@@ -2229,36 +2351,41 @@ impl DemandMetaStore {
                 }
             }
 
-            let (title, body) = if fm.body_len > 0 && let Some(ref bf) = bodies_file {
-                let blen = bf.metadata()?.len();
+            let (title, body) = if fm.body_len > 0 {
+                let bf = bodies_file.as_ref().ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!(
+                            "missing bodies file during rebuild for slot {slot} with body_len {}",
+                            fm.body_len
+                        ),
+                    )
+                })?;
                 let bend = fm
                     .body_offset
                     .checked_add(u64::from(fm.body_len))
                     .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "rebuild body_offset overflow"))?;
-                if bend > blen || fm.body_len as usize > 128 * 1024 * 1024 {
+                if bend > bodies_file_len || fm.body_len as usize > MAX_DECOMPRESSED_BODY_BYTES {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
                         format!("corrupt body span during rebuild for slot {slot}"),
                     ));
                 }
                 let mut raw = vec![0_u8; fm.body_len as usize];
-                if bf.read_exact_at(&mut raw, fm.body_offset).is_ok() {
-                    let decomp = if (fm.flags & FLAG_COMPRESSED) != 0 {
-                        decompress_body_bounded(&raw, slot)?
+                bf.read_exact_at(&mut raw, fm.body_offset)?;
+                let decomp = if (fm.flags & FLAG_COMPRESSED) != 0 {
+                    decompress_body_bounded(&raw, slot)?
+                } else {
+                    raw
+                };
+                if decomp.len() >= 2 {
+                    let tlen = u16::from_le_bytes([decomp[0], decomp[1]]) as usize;
+                    if 2 + tlen <= decomp.len() {
+                        let t = String::from_utf8_lossy(&decomp[2..2 + tlen]).into_owned();
+                        let b = String::from_utf8_lossy(&decomp[2 + tlen..]).into_owned();
+                        (t, b)
                     } else {
-                        raw
-                    };
-                    if decomp.len() >= 2 {
-                        let tlen = u16::from_le_bytes([decomp[0], decomp[1]]) as usize;
-                        if 2 + tlen <= decomp.len() {
-                            let t = String::from_utf8_lossy(&decomp[2..2 + tlen]).into_owned();
-                            let b = String::from_utf8_lossy(&decomp[2 + tlen..]).into_owned();
-                            (t, b)
-                        } else {
-                            (String::new(), String::from_utf8_lossy(&decomp).into_owned())
-                        }
-                    } else {
-                        (String::new(), String::new())
+                        (String::new(), String::from_utf8_lossy(&decomp).into_owned())
                     }
                 } else {
                     (String::new(), String::new())
@@ -2311,20 +2438,109 @@ fn decompress_body_bounded(raw: &[u8], slot: u32) -> io::Result<Vec<u8>> {
 
 static ATOMIC_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
+pub(crate) fn ensure_dir_0700(root: &Path) -> io::Result<()> {
+    match std::fs::symlink_metadata(root) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("refusing symlink or non-directory store root: {}", root.display()),
+                ));
+            }
+            std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700))?;
+            Ok(())
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            DirBuilder::new().recursive(true).mode(0o700).create(root)?;
+            std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700))?;
+            Ok(())
+        }
+        Err(e) => Err(e),
+    }
+}
+
+fn map_open_errno(path: &Path, err: rustix::io::Errno) -> io::Error {
+    if err == rustix::io::Errno::LOOP || err == rustix::io::Errno::ISDIR {
+        return io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("refusing symlink or non-regular file: {}", path.display()),
+        );
+    }
+    io::Error::from(err)
+}
+
+pub(crate) fn create_new_0600_nofollow(path: &Path) -> io::Result<File> {
+    let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let fd = rustix::fs::open(path, flags, Mode::RUSR | Mode::WUSR)
+        .map_err(|e| map_open_errno(path, e))?;
+    let f = File::from(fd);
+    if !f.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("refusing non-regular file: {}", path.display()),
+        ));
+    }
+    f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    Ok(f)
+}
+
+pub(crate) fn open_regular_rw_nofollow(path: &Path, create: bool) -> io::Result<File> {
+    let mut flags = OFlags::RDWR | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    if create {
+        flags |= OFlags::CREATE;
+    }
+    let fd = rustix::fs::open(path, flags, Mode::RUSR | Mode::WUSR)
+        .map_err(|e| map_open_errno(path, e))?;
+    let f = File::from(fd);
+    if !f.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("refusing non-regular file: {}", path.display()),
+        ));
+    }
+    f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    Ok(f)
+}
+
+pub(crate) fn open_regular_optional_file(path: &Path) -> io::Result<Option<File>> {
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let fd = match rustix::fs::open(path, flags, Mode::empty()) {
+        Ok(fd) => fd,
+        Err(rustix::io::Errno::NOENT) => return Ok(None),
+        Err(e) => return Err(map_open_errno(path, e)),
+    };
+    let f = File::from(fd);
+    if !f.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("refusing symlink or non-regular file: {}", path.display()),
+        ));
+    }
+    Ok(Some(f))
+}
+
+pub(crate) fn open_regular_required_file(path: &Path) -> io::Result<File> {
+    open_regular_optional_file(path)?.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("missing required regular file: {}", path.display()),
+        )
+    })
+}
+
 pub(crate) fn write_atomic_file(root: &Path, name: &str, data: &[u8]) -> io::Result<()> {
+    ensure_dir_0700(root)?;
     let seq = ATOMIC_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = root.join(format!("{name}.tmp.{}.{seq}", std::process::id()));
     let dst = root.join(name);
     let write_res: io::Result<()> = (|| {
-        let mut f = File::create(&tmp)?;
+        let mut f = create_new_0600_nofollow(&tmp)?;
         f.write_all(data)?;
         gbrain_wal::fs::sync_file_strict(&f)?;
         Ok(())
     })();
     if let Err(e) = write_res {
-        if tmp.is_file() {
-            let _ = std::fs::remove_file(&tmp);
-        }
+        let _ = remove_file_if_exists(&tmp);
         return Err(e);
     }
     std::fs::rename(&tmp, &dst)?;
@@ -2339,22 +2555,6 @@ pub(crate) fn write_atomic_file_synced(root: &Path, name: &str, data: &[u8]) -> 
 
 pub(crate) fn sync_dir_path(root: &Path) -> io::Result<()> {
     gbrain_wal::fs::sync_dir_strict(root)
-}
-
-pub(crate) fn open_regular_optional_file(path: &Path) -> io::Result<Option<File>> {
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    format!("refusing symlink or non-regular file: {}", path.display()),
-                ));
-            }
-            Ok(Some(File::open(path)?))
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
-    }
 }
 
 pub(crate) fn read_regular_optional_file(path: &Path) -> io::Result<Option<Vec<u8>>> {

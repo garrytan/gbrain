@@ -1,8 +1,8 @@
 #![forbid(unsafe_code)]
 
 use crate::meta::{
-    path_exists_no_symlink, read_regular_optional_file, remove_file_if_exists, sync_dir_path,
-    write_atomic_file_synced,
+    ensure_dir_0700, open_regular_required_file, path_exists_no_symlink,
+    read_regular_optional_file, remove_file_if_exists, sync_dir_path, write_atomic_file_synced,
 };
 use gbrain_contract::{
     ConsistentSnapshot, ContractError, EdgeDeltaOp, LinkDeleteSelector, LinkIdentity, LinkKind,
@@ -266,16 +266,7 @@ impl PackedCsrGraph {
         let (ptr_opt, meta_path, fwd_off_p, fwd_edges_p, rev_off_p, rev_edges_p) =
             active_csr_paths(&root)?;
         let disk = if ptr_opt.is_some() || path_exists_no_symlink(&meta_path)? {
-            let open_reg = |p: &Path| -> io::Result<File> {
-                let sym = std::fs::symlink_metadata(p)?;
-                if sym.file_type().is_symlink() || !sym.file_type().is_file() {
-                    return Err(io::Error::new(
-                        io::ErrorKind::PermissionDenied,
-                        format!("refusing symlink or non-regular CSR file: {}", p.display()),
-                    ));
-                }
-                File::open(p)
-            };
+            let open_reg = |p: &Path| -> io::Result<File> { open_regular_required_file(p) };
             let mut mf = open_reg(&meta_path)?;
             let mut hdr = Vec::new();
             io::Read::read_to_end(&mut mf, &mut hdr)?;
@@ -348,7 +339,7 @@ impl PackedCsrGraph {
         num_nodes: u32,
         edges: &[(u32, u32, LinkKind)],
     ) -> io::Result<(Option<CsrGenPointer>, CsrGenPointer, CsrDisk)> {
-        std::fs::create_dir_all(root)?;
+        ensure_dir_0700(root)?;
         let n = num_nodes as usize;
 
         let mut fwd_deg = vec![0_u32; n];
@@ -422,10 +413,10 @@ impl PackedCsrGraph {
             num_nodes,
             num_fwd_edges: total_fwd as u64,
             _num_rev_edges: total_rev as u64,
-            fwd_off: Arc::new(File::open(root.join(&new_ptr.fwd_off))?),
-            fwd_edges: Arc::new(File::open(root.join(&new_ptr.fwd_edges))?),
-            rev_off: Arc::new(File::open(root.join(&new_ptr.rev_off))?),
-            rev_edges: Arc::new(File::open(root.join(&new_ptr.rev_edges))?),
+            fwd_off: Arc::new(open_regular_required_file(&root.join(&new_ptr.fwd_off))?),
+            fwd_edges: Arc::new(open_regular_required_file(&root.join(&new_ptr.fwd_edges))?),
+            rev_off: Arc::new(open_regular_required_file(&root.join(&new_ptr.rev_off))?),
+            rev_edges: Arc::new(open_regular_required_file(&root.join(&new_ptr.rev_edges))?),
         };
         Ok((prev_ptr, new_ptr, new_disk))
     }

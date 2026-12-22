@@ -89,6 +89,7 @@ dependencies = [
  "gbrain-wal",
  "lz4_flex",
  "roaring",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",
