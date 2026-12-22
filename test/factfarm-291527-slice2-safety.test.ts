@@ -49,6 +49,11 @@ import { readLearned } from '../src/core/learning/read.ts';
 import { undoItems } from '../src/core/learning/decide.ts';
 import { valueHash } from '../src/core/chronicle/ontology.ts';
 import { sourceWindowKey, type SourceWindow } from '../src/core/page-body/derivations.ts';
+import { __setChatTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
+import { readDerivedCoverageRowSql } from '../src/core/engine-sql/derived-coverage.ts';
+import { markFactsPending, reconcileDueFactsPages } from '../src/core/facts/durable-coverage.ts';
+import { makeFactsAbsorbHandler } from '../src/core/minions/handlers/facts-absorb.ts';
+import type { MinionJobContext } from '../src/core/minions/types.ts';
 import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
 import { sqlQueryForEngine } from '../src/core/sql-query.ts';
 import { mintLegacyToken } from '../src/core/token-mint.ts';
@@ -1774,6 +1779,63 @@ for (const backend of testBackends()) {
       expect(await p7State()).toEqual({ anchors: [a], support: [], recalled: 0, purged: false });
       await pageOp('restore_page', a);
       expect(await p7State()).toEqual({ anchors: [a], support: [], recalled: 1, purged: false });
+    });
+
+    test('RECON-1 (automatic facts reconcile of a note restating a supported claim adds no copy, keeps its support, and is not re-queued when support moves)', async () => {
+      const [a, b] = await seedP7('recon1', ['a', 'b']) as [string, string];
+      const note = 'notes/recon1-alice-example';
+      const added = 'Alice Example teaches a weekend soldering class.';
+      await importFromContent(engine, note, `---\ntype: note\ntitle: Alice notes\n---\n\n${P7_CLAIM} ${added} Notes kept for the workshop newsletter.\n`, { noEmbed: true, sourceId: SRC });
+      await engine.setConfig('facts.extraction_enabled', 'true');
+      configureGateway({ chat_model: 'openai:gpt-4o-mini', env: { OPENAI_API_KEY: 'test-key-synthetic' } });
+      let calls = 0;
+      __setChatTransportForTests(async () => {
+        calls++;
+        return {
+          text: JSON.stringify({ facts: [P7_CLAIM, added].map(fact => ({ entity: ALICE, fact, kind: 'fact', confidence: 0.95, notability: 'high' })) }),
+          model: 'gpt-4o-mini', stopReason: 'end', blocks: [], providerId: 'test',
+          usage: { input_tokens: 40, output_tokens: 20, cache_read_tokens: 0, cache_creation_tokens: 0 },
+        };
+      });
+      const addedCopies = async () => (await activeFactsFor(ALICE)).filter(f => f.fact === added).length;
+      const loseQueueAndReconcile = async () => {
+        await engine.executeRaw(`DELETE FROM minion_jobs WHERE name = 'facts-absorb'`);
+        const snap = (await engine.readPageSnapshot(note, { sourceId: SRC }))!;
+        await markFactsPending(engine, {
+          pageId: Number(snap.page.id), revision: snap.revision, compiledTruth: snap.page.compiled_truth, policyHash: null,
+          writePolicy: { origin_kind: 'mcp:put_page', notability_filter: 'all', visibility: 'world', remote_write: false },
+        });
+        await reconcileDueFactsPages(engine, { includeRevisionDrift: true });
+        const jobs = await engine.executeRaw<{ id: number; data: Record<string, unknown> }>(`SELECT id, data FROM minion_jobs WHERE name = 'facts-absorb' ORDER BY id`);
+        expect(jobs.map(j => j.data.slug)).toEqual([note]);
+        await makeFactsAbsorbHandler(engine)({
+          id: Number(jobs[0]!.id), name: 'facts-absorb', queue: 'default', data: jobs[0]!.data, attempts_made: 0, max_attempts: 5,
+          signal: new AbortController().signal, log: () => {}, progress: async () => {}, updateTokens: async () => {}, heartbeat: async () => {}, spawn: async () => 0,
+        } as unknown as MinionJobContext);
+        expect((await readDerivedCoverageRowSql(engine, Number(snap.page.id)))!.outcome).toBe('covered_populated');
+        await engine.executeRaw(`DELETE FROM minion_jobs WHERE name = 'facts-absorb'`);
+      };
+      try {
+        await loseQueueAndReconcile();
+        expect(calls).toBe(1);
+        expect(await p7State()).toEqual({ anchors: [a], support: [b], recalled: 1, purged: false });
+        expect(await addedCopies()).toBe(1);
+
+        await pageOp('delete_page', a, { purge: true });
+        expect(await p7State()).toEqual({ anchors: [b], support: [], recalled: 1, purged: false });
+        expect((await reconcileDueFactsPages(engine, { includeRevisionDrift: true })).enqueued).toBe(0);
+        expect(calls).toBe(1);
+
+        await importFromContent(engine, note, `---\ntype: note\ntitle: Alice notes\n---\n\n${P7_CLAIM} ${added} Notes revised for the workshop newsletter.\n`, { noEmbed: true, sourceId: SRC });
+        await loseQueueAndReconcile();
+        expect(calls).toBe(2);
+        expect(await p7State()).toEqual({ anchors: [b], support: [], recalled: 1, purged: false });
+        expect(await addedCopies()).toBe(1);
+      } finally {
+        __setChatTransportForTests(null);
+        resetGateway();
+        await engine.executeRaw(`DELETE FROM config WHERE key = 'facts.extraction_enabled'`);
+      }
     });
 
     test('P7-OV-5c (a third page soft-deleted while the claim moves still counts once restored)', async () => {
