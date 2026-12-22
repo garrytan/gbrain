@@ -30,7 +30,7 @@ export function savedKeySnapshot(env: Record<string, string | undefined> | undef
 export function syncSavedProviderKeys<S extends SyncedGateway>(state: S): S {
   if (!state.config || !state.savedKeys || state.savedKeys.revision === savedKeysRevision()) return state;
   let cfg: GBrainConfig | null = null;
-  try { cfg = loadConfig(); } catch { cfg = null; }
+  try { cfg = loadConfig(); } catch { /* silent-read-ok: an unreadable config supplies no key, and a key the gateway already took from it stays */ }
   const next = mergedProviderEnv(cfg, process.env);
   const env = { ...state.config.env };
   let changed = false;

@@ -54,7 +54,7 @@ GBrain calls OpenAI, Anthropic, Gemini and Voyage with the `default` key saved f
 
 - **An environment variable or `config.json` wins.** The save says so, for example `Saved, but OPENAI_API_KEY is in use.`
 - **Changes apply at once.** A running server or worker uses a saved, replaced, switched-off or removed key from its next call, with no restart.
-- **To stop the spending and keep the key,** run `gbrain creds use openai off`. To switch it on again, run `gbrain creds use openai on`; it asks first, or takes `--yes`.
+- **To stop the spending and keep the key,** run `gbrain creds use openai off`. To switch it on again, run `gbrain creds use openai on`; it asks first, or takes `--yes`. A key you replace on the Connections page while it is off stays off.
 - **A stopped key stops its provider.** After you remove a key or switch it off, calls to that provider fail with the reason. GBrain doesn't move the work to another key or provider. To change provider, choose another model.
 - **Keys saved before this feature stay off,** and so do imported ones, until you run `gbrain creds use <provider> on` or save the key again. `gbrain doctor --only embedding_key_source` lists each saved key and whether it is on.
 - **Saved keys belong to this computer's main brain.** With `--brain`, `GBRAIN_BRAIN_ID` or a `.gbrain-mount` file they aren't used, and the error says so. Set the environment variable there instead.

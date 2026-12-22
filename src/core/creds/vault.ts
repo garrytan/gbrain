@@ -77,6 +77,8 @@ export interface CredentialMetaFields {
   connected_at: string;
   /** When this key's owner allowed GBrain to call the provider with it; a provider key without this is used by nothing (ai/saved-provider-keys.ts). */
   use_allowed_at?: string;
+  /** When the owner last said no to that. It stays through a replacement or an import until they say yes. */
+  use_declined_at?: string;
   last_refresh_ok_at?: string;
   /** Gmail send-as aliases — the "my addresses" identity set. */
   sendas_aliases?: string[];
@@ -632,10 +634,11 @@ async function acquireRefreshLease(vaultPath: string, id: string, generation: nu
   }
 }
 
-/** Writes `entry` (or, null, removes `id`). One GBrain was allowed to call its provider with and no longer is leaves a mark. */
+/** Writes `entry` (or, null, removes `id`). One GBrain was allowed to call its provider with and no longer is leaves a mark, and the owner's no carries over to the next key. */
 function setEntry(shape: VaultFileShape, id: string, entry: CredentialEntry | null): void {
-  if (shape.credentials[id]?.meta.use_allowed_at && !entry?.meta.use_allowed_at) shape.stopped_provider_keys = { ...(shape.stopped_provider_keys ?? {}), [id]: new Date().toISOString() };
-  if (entry) shape.credentials[id] = entry;
+  const before = shape.credentials[id]?.meta;
+  if (before?.use_allowed_at && !entry?.meta.use_allowed_at) shape.stopped_provider_keys = { ...(shape.stopped_provider_keys ?? {}), [id]: new Date().toISOString() };
+  if (entry) shape.credentials[id] = before?.use_declined_at && !entry.meta.use_allowed_at ? { ...entry, meta: { use_declined_at: before.use_declined_at, ...entry.meta } } : entry;
   else delete shape.credentials[id];
 }
 
@@ -923,10 +926,11 @@ export class FileVaultBackend implements GrantVault {
     return (await this.deleteCasWithEntry(id, expectedGeneration)).deleted;
   }
 
-  /** True when the owner had a provider key in use and switched it off (a key that was never allowed is false). */
+  /** True when the owner switched a provider key off or said no to its use (one they never decided about is false). */
   async isProviderKeySwitchedOff(id: string): Promise<boolean> {
     const shape = this.read();
-    return !!shape.credentials[id] && !!shape.stopped_provider_keys?.[id];
+    const entry = shape.credentials[id];
+    return !!entry && !!(entry.meta.use_declined_at || shape.stopped_provider_keys?.[id]);
   }
 
   /** Lets GBrain call the provider with a saved key, or stops it and keeps the key. Returns null when there is no such entry. */
@@ -935,8 +939,8 @@ export class FileVaultBackend implements GrantVault {
       const shape = this.read();
       const current = shape.credentials[id];
       if (!current) return null;
-      const { use_allowed_at: _was, ...meta } = current.meta;
-      const entry: CredentialEntry = { ...current, meta: allowed ? { ...meta, use_allowed_at: new Date().toISOString() } : meta };
+      const { use_allowed_at: _allowed, use_declined_at: _declined, ...meta } = current.meta;
+      const entry: CredentialEntry = { ...current, meta: { ...meta, [allowed ? 'use_allowed_at' : 'use_declined_at']: new Date().toISOString() } };
       setEntry(shape, id, entry);
       this.write(shape);
       return entry;

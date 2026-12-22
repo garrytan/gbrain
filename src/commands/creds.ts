@@ -708,7 +708,7 @@ async function runUse(args: string[], rt: ResolvedCredsRuntime): Promise<number>
       }, { json, env: { preapprovals: {} } });
       if (!consent) return 3;
     }
-    if ((mode === 'on') !== !!entry.meta.use_allowed_at) await rt.vault.setProviderKeyUse(id, mode === 'on');
+    if (mode === 'off' || !entry.meta.use_allowed_at) await rt.vault.setProviderKeyUse(id, mode === 'on');
     const notice = otherKeyInUseNotice(provider.provider, rt.env);
     if (json) rt.stdout(JSON.stringify({ ok: true, credential_id: id, use: mode, notice }, null, 2) + '\n');
     else rt.stdout(mode === 'on'

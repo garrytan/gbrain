@@ -12,9 +12,11 @@ import { join } from 'node:path';
 import { createRequireAdmin } from '../src/commands/serve-http-admin-api.ts';
 import { createAdminLimiters } from '../src/commands/serve-http-admin-limits.ts';
 import { mountAdminConnections } from '../src/commands/serve-http-connections.ts';
+import { executeCreds } from '../src/commands/creds.ts';
 import type { ProviderRow } from '../src/commands/serve-http-connections-model.ts';
 import { buildGatewayConfig } from '../src/core/ai/build-gateway-config.ts';
 import { configureGateway, getChatModel, isAvailable, reconfigureGatewayWithEngine, resetGateway } from '../src/core/ai/gateway.ts';
+import { FileVaultBackend, type CredentialEntry } from '../src/core/creds/vault.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -118,6 +120,17 @@ describe('GET /admin/api/v1/connections providers', () => {
     });
   });
 
+  test('says it could not check the sources instead of naming none', async () => {
+    await withEnv(clean(), async () => {
+      const original = engine.executeRaw;
+      engine.executeRaw = (async (sql: string, ...rest: unknown[]) => {
+        if (/FROM sources/i.test(sql)) throw new Error('database is away');
+        return (original as (...args: unknown[]) => unknown).call(engine, sql, ...rest);
+      }) as typeof engine.executeRaw;
+      try { expect((await list()).rows.slack!.sources_using_other_keys).toBeNull(); } finally { engine.executeRaw = original; }
+    });
+  });
+
   test('needs the owner session', async () => {
     expect((await fetch(`${base}/admin/api/v1/connections`)).status).toBe(401);
     expect((await fetch(`${base}/admin/api/v1/connections/openai:default/use`, { method: 'POST', body: '{"enabled":true}' })).status).toBe(401);
@@ -154,6 +167,31 @@ describe('saving, switching and removing on the page', () => {
       expect(removed.body).toMatchObject({ outcome: 'revoked', notice: null, provider_row: { key_in_use: 'none', saved_key: 'removed' } });
       expect([isAvailable('embedding'), getChatModel().split(':')[0]]).toEqual([false, 'openai']);
       for (const text of [saved.text, off.text, replaced.text, removed.text, (await list()).text, ...logs]) for (const key of [KEY_A, KEY_B, KEY_A.slice(-4), KEY_B.slice(-4)]) expect(text).not.toContain(key);
+    });
+  });
+
+  test('a key its owner said no to before it was ever used stays off when it is replaced', async () => {
+    await withEnv(clean(), async () => {
+      start();
+      await reconfigureGatewayWithEngine(engine);
+      const replace = (provider: string, extra: Record<string, unknown> = {}) => post(`${provider}:default/secret`, { secret: KEY_B, save_mode: 'save_unverified', ...extra });
+
+      const first = await post('openai:default/secret', { secret: KEY_A, save_mode: 'save_unverified', enabled: false });
+      expect(first.body.provider_row).toMatchObject({ key_in_use: 'none', saved_key: 'off' });
+      expect(getChatModel()).toStartWith('anthropic:');
+      expect((await replace('openai')).body.provider_row).toMatchObject({ key_in_use: 'none', saved_key: 'off' });
+      expect(first.body.notice).toContain('is switched off');
+      expect(isAvailable('embedding')).toBe(false);
+      expect((await replace('openai', { enabled: true })).body.provider_row).toMatchObject({ key_in_use: 'saved', saved_key: 'on' });
+
+      const vault = new FileVaultBackend(join(home, '.gbrain', 'credentials.json'));
+      const old: CredentialEntry = { id: 'voyage:default', provider: 'voyage', kind: 'api_key', client_ref: 'byo', secret: { token: KEY_A }, meta: { account: 'default', connected_at: '2026-01-01T00:00:00.000Z' } };
+      await vault.put(old);
+      expect(await executeCreds(['use', 'voyage', 'off'], { stdout: () => {}, stderr: () => {} })).toBe(0);
+      await vault.put(old);
+      expect((await replace('voyage')).body.provider_row).toMatchObject({ key_in_use: 'none', saved_key: 'off' });
+      expect((await post('voyage:default/use', { enabled: true })).body.provider_row).toMatchObject({ key_in_use: 'saved', saved_key: 'on' });
+      expect((await replace('voyage')).body.provider_row).toMatchObject({ key_in_use: 'saved', saved_key: 'on' });
     });
   });
 

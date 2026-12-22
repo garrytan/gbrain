@@ -76,7 +76,7 @@ export interface ProviderRow extends Omit<ProviderKeyReport, 'sources'> {
   /** 'all': any source may cause a call with this key. null: not an AI provider key. */
   sources: 'all' | null;
   /** Sources that name their own environment variable, so they ignore the key shown here. */
-  sources_using_other_keys: Array<{ source_id: string; env_var_name: string }>;
+  sources_using_other_keys: Array<{ source_id: string; env_var_name: string }> | null;
 }
 
 export interface ParsedConnectionId {

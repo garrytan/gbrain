@@ -8,7 +8,7 @@
  *     folder's own brain;
  *   - it waits: it was saved by a release that never used saved keys (or came in through `gbrain creds import`), and its
  *     owner has not said since that GBrain may spend with it (`gbrain creds use <provider> on`, or saving it again);
- *   - its owner switched it off;
+ *   - its owner switched it off, or said no before it was ever used;
  *   - its recorded expiry has passed.
  *
  * Reads are one stat until the file changes. Nothing here returns or prints a key except `savedProviderKeys`.
@@ -29,7 +29,7 @@ export const SAVED_KEY_PROVIDERS: readonly SavedKeyProvider[] = [
   { provider: 'voyage', name: 'Voyage', env: 'VOYAGE_API_KEY' },
 ];
 
-export type SavedKeyState = 'none' | 'usable' | 'waiting' | 'off' | 'removed' | 'expired' | 'other_brain' | 'brain_unclear' | 'unreadable';
+export type SavedKeyState = 'none' | 'usable' | 'waiting' | 'declined' | 'off' | 'removed' | 'expired' | 'other_brain' | 'brain_unclear' | 'unreadable';
 export interface SavedKeyStatus extends SavedKeyProvider { id: string; state: SavedKeyState }
 
 export const savedKeyId = (provider: string): string => `${provider}:default`;
@@ -86,7 +86,7 @@ function stateOf(entry: CredentialEntry | undefined, stopped: boolean, brain: ()
   const where = brain();
   if (where !== 'home') return where;
   if (entry.secret.expiry && Date.parse(entry.secret.expiry) <= Date.now()) return 'expired';
-  return entry.meta?.use_allowed_at ? 'usable' : stopped ? 'off' : 'waiting';
+  return entry.meta?.use_allowed_at ? 'usable' : stopped ? 'off' : entry.meta?.use_declined_at ? 'declined' : 'waiting';
 }
 
 /** True when a saved key GBrain used for `envName` was removed or switched off: its provider then refuses instead of handing its work to another one. */
@@ -120,6 +120,7 @@ export function savedKeyReason(status: SavedKeyStatus): string | null {
     case 'none': case 'usable': return null;
     case 'waiting':
       return `A saved ${status.name} key (${status.id}) is off: it was saved before GBrain used saved keys. ${switchOn(status)}`;
+    case 'declined': return `The saved ${status.name} key (${status.id}) is switched off. ${switchOn(status)}`;
     case 'off': return `The saved ${status.name} key (${status.id}) is switched off, ${STAYS(status.name)} ${switchOn(status)}`;
     case 'removed': return `The saved ${status.name} key was removed, ${STAYS(status.name)} Save a new key, set ${status.env}, or choose another model.`;
     case 'expired': return `The saved ${status.name} key (${status.id}) is past the expiry date saved with it. Save a new one.`;

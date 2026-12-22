@@ -56,7 +56,7 @@ src/core/ai/legacy-model-pin.ts	module_collection	1	W3: per-engine gateway state
 src/core/ai/openai-latest.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/ai/openai-latest.ts	process_env	2	W3: AI settings arrive on the engine
 src/core/ai/probes.ts	process_env	3	W3: AI settings arrive on the engine
-src/core/ai/provider-env.ts	process_env	2	W3: AI settings arrive on the engine
+src/core/ai/provider-env.ts	process_env	3	W3: AI settings arrive on the engine; #13461: +1 keeps the vault out of an injected env
 src/core/ai/providers/claude-cli-continuation.ts	module_collection	1	W3: per-engine gateway state
 src/core/ai/providers/claude-cli-language-model.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/ai/providers/claude-cli-language-model.ts	module_collection	1	W3: per-engine gateway state (the per-binary claude --version probe cache, #8350; it caches a property of the installed binary, not of a brain, so it carries no brain's state into another)
@@ -69,6 +69,11 @@ src/core/ai/recipes/llama-server.ts	process_env	1	W3: AI settings arrive on the 
 src/core/ai/recipes/lmstudio.ts	process_env	1	W3: AI settings arrive on the engine
 src/core/ai/reranker-readiness-engine.ts	load_config	1	W3: AI settings arrive on the engine
 src/core/ai/reranker-readiness-engine.ts	process_env	1	W3: AI settings arrive on the engine
+src/core/ai/saved-key-report.ts	load_config	1	W3: AI settings arrive on the engine (#13461 saved keys of the local app; an embedded engine never reads them)
+src/core/ai/saved-key-report.ts	process_env	4	W3: AI settings arrive on the engine (#13461 saved keys of the local app; an embedded engine never reads them)
+src/core/ai/saved-key-sync.ts	load_config	1	W3: AI settings arrive on the engine (#13461 saved keys of the local app; an embedded engine never reads them)
+src/core/ai/saved-key-sync.ts	process_env	1	W3: AI settings arrive on the engine (#13461 saved keys of the local app; an embedded engine never reads them)
+src/core/ai/saved-provider-keys.ts	fs_import	1	W7: filesystem boundary moves to the local app (#13461)
 src/core/apple-contacts/apple-contacts-source.ts	fs_import	1	W7: filesystem boundary moves to the local app (GST-3256: a Git-recorded source checks its checkout for a hand-authored page, as people-calendar-sweep.ts does)
 src/core/apple/contacts-client.ts	fs_import	1	W7: filesystem boundary moves to the local app (GST-3256: lstat and read of the 0600 token file the source names)
 src/core/apple/contacts-write-client.ts	fs_import	1	W7: filesystem boundary moves to the local app (GST-3278: lstat and read of the 0600 owner key and write token files, the same check as contacts-client.ts)
@@ -303,6 +308,8 @@ src/core/conversation-parser/body.ts	fs_import	1	W7: filesystem boundary moves t
 src/core/conversation-parser/llm-base.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/conversation-parser/nightly-probe.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/conversation-parser/parse.ts	module_collection	1	W6: per-engine state, or mark as a constant table
+src/core/creds/git-guard.ts	fs_import	1	W7: filesystem boundary moves to the local app (#13461)
+src/core/creds/git-guard.ts	spawn_import	1	W7: process-wide effects move to src/cli (#13461 asks Git whether it would commit the key file)
 src/core/creds/redirect.ts	process_env	1	W6: settings plane out of the core
 src/core/creds/redirect.ts	spawn_import	1	W7: process-wide effects move to src/cli
 src/core/creds/relay-client.ts	process_env	1	W6: settings plane out of the core
@@ -1245,7 +1252,8 @@ src/core/think/persist-take.ts	fs_import	1	W7: filesystem boundary moves to the 
 src/core/timeline-write-through.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/trajectory.ts	process_env	1	W6: settings plane out of the core
 src/core/transcription.ts	fs_import	2	W7: filesystem boundary moves to the local app
-src/core/transcription.ts	process_env	5	W6: settings plane out of the core
+src/core/transcription.ts	load_config	1	W6: settings plane out of the core (#13461 reads the same OpenAI key as every other call)
+src/core/transcription.ts	process_env	4	W6: settings plane out of the core
 src/core/transcription.ts	spawn_import	2	W7: process-wide effects move to src/cli
 src/core/transcripts.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/transcripts/archive-readers.ts	fs_import	1	W7: filesystem boundary moves to the local app

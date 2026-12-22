@@ -70,7 +70,7 @@ function sourceOf(p: SavedKeyProvider, env: Env, cfg: GBrainConfig | null): Prov
 
 const IN_USE: Record<ProviderKeySource['kind'], KeyInUse> = { env: 'environment', config: 'config_file', saved: 'saved', missing: 'none' };
 const SWITCH: Record<SavedKeyState, SavedKeySwitch> = {
-  none: 'none', usable: 'on', waiting: 'off', off: 'off', removed: 'removed', expired: 'expired',
+  none: 'none', usable: 'on', waiting: 'off', declined: 'off', off: 'off', removed: 'removed', expired: 'expired',
   other_brain: 'unavailable', brain_unclear: 'unavailable', unreadable: 'unavailable',
 };
 
@@ -176,7 +176,7 @@ async function limitsOf(uses: KeyUse[], engine: BrainEngine | undefined): Promis
 function noteFor(status: SavedKeyStatus, source: ProviderKeySource): string | null {
   const other = winner(source);
   if (other && status.state === 'usable') return `Saved, but ${other} is in use.`;
-  if (other && (status.state === 'removed' || status.state === 'off')) return `The saved key is ${status.state === 'off' ? 'switched off' : 'removed'}. GBrain still calls ${status.name} with ${other}.`;
+  if (other && (status.state === 'removed' || status.state === 'off' || status.state === 'declined')) return `The saved key is ${status.state === 'removed' ? 'removed' : 'switched off'}. GBrain still calls ${status.name} with ${other}.`;
   return savedKeyReason(status);
 }
 

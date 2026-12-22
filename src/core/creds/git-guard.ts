@@ -6,11 +6,11 @@
  * the file is already tracked, or when the owner's own `.gitignore` leaves it out, so Git is asked, and the save refuses.
  * Token refreshes and deletes are not checked: refusing those would break a working connection and protect nothing new.
  */
-import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, realpathSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { ensureGitignore } from '../config.ts';
 import { GIT_READ_ENV, gitChildEnv } from '../git-env.ts';
+import { spawnSync } from '../spawn.ts';
 import { CredentialError } from './errors.ts';
 
 function insideCheckout(dir: string): boolean {

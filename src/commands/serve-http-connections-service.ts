@@ -368,9 +368,9 @@ export class ConnectionsService {
         const name = cfg[field.key];
         return !s.archived && typeof name === 'string' && name.trim() && (!field.provider || (cfg.m_provider ?? provider) === provider) ? [{ source_id: s.id, env_var_name: name.trim() }] : [];
       });
-    } catch (err) {
+    } catch (err) { // silent-read-ok: null is the answer for "could not check", never an empty list
       rethrowCapabilityRefusal(err);
-      return [];
+      return null;
     }
   }
 
@@ -632,6 +632,7 @@ export class ConnectionsService {
         account: parsed.account,
         connected_at: nowIso,
         ...(isProviderKeyId(parsed.credentialId) && (body.enabled ?? !switchedOff) ? { use_allowed_at: nowIso } : {}),
+        ...(isProviderKeyId(parsed.credentialId) && body.enabled === false ? { use_declined_at: nowIso } : {}),
         ...(scopes ? { scopes } : {}),
         ...(label ? { label } : {}),
         ...(typeof body.mutating === 'boolean' ? { mutating: body.mutating } : {}),
