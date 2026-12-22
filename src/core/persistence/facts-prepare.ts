@@ -7,7 +7,7 @@ import type { Action } from '../agent-output.ts';
 import type { RegistryCode } from '../error-registry.ts';
 import { clearFenceHold, FACT_FENCE_KIND, fenceOwnerKey, readFenceBlocks } from '../generations/fence.ts';
 import { withHeldFactsFence } from '../facts/unfenced-facts.ts';
-import { factsFenceSection, parseFactsFenceFor, formatFenceDate, isHoldingSlug } from '../facts-fence.ts';
+import { factsFenceSection, parseFactsFenceFor, formatFenceDate, isHoldingSlug, normalizeClaimWhitespace } from '../facts-fence.ts';
 import { factRowEditor } from '../facts/fence-in-place.ts';
 import { getWorktreeBinding } from './ownership.ts';
 import { holdingHome, refuseUnheldFact } from '../facts/held-fact-move.ts';
@@ -303,7 +303,8 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
   // #6898 follow-up: the fence is parsed once and rendered once for the whole group, not once per fact.
   const fence = factRowEditor({ ...fenced, slug: row.slug }, section);
   const maximum = await engine.maxFenceRowNum(row.source_id, row.slug);
-  let nextRow = Math.max(maximum, ...[fenced.compiled_truth, fenced.timeline].flatMap(text => parseFactsFenceFor(text, { slug: row.slug }).facts.map(fact => fact.rowNum))) + 1;
+  const rows = [fenced.compiled_truth, fenced.timeline].flatMap(text => parseFactsFenceFor(text, { slug: row.slug }).facts);
+  let nextRow = Math.max(maximum, ...rows.map(fact => fact.rowNum)) + 1;
   const entries: Array<typeof facts[number] & { duplicateId: number | null; originalDuplicate?: true; rowNum?: number; duplicateOf?: number; supersedes?: FactCandidate; gate?: GatedRowDecision }> = [];
   const seen = new Map<string, number[]>();
   // #5575 B3: a new row passes the write gate at the extraction's declared tier (ENG-18) before it reaches the fence;
@@ -355,10 +356,13 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
       ...(fact.attributed_to ? { attributedTo: fact.attributed_to } : {}),
       ...(fact.entity_slug && fact.entity_slug !== row.slug ? { entity: fact.entity_slug } : {}) }));
     // Strike the superseded row in this page's fence, as the remember mutation does (#6686: in the section that holds it).
-    if (supersedes && rowNum !== undefined && supersedes.source_markdown_slug === row.slug && supersedes.row_num != null) {
-      const until = supersededValidUntil(supersedes, filed.valid_from ?? null);
+    // #13266: a row that says something else took the number since the fact was indexed, and is left alone.
+    const struck = supersedes && rowNum !== undefined && supersedes.source_markdown_slug === row.slug && supersedes.row_num != null
+      ? rows.find(held => held.rowNum === Number(supersedes.row_num)) : undefined;
+    if (struck && normalizeClaimWhitespace(struck.claim) === normalizeClaimWhitespace(supersedes!.fact)) {
+      const until = supersededValidUntil(supersedes!, filed.valid_from ?? null);
       refuseUnparsedRewrite(fenced, row.slug, row.source_id, () =>
-        fence.strike(Number(supersedes.row_num), rowNum, until ? formatFenceDate(until) : undefined));
+        fence.strike(struck.rowNum, rowNum!, until ? formatFenceDate(until) : undefined));
     }
     entries.push({ fact: filed, originalSubject, duplicateId: null, rowNum, supersedes, gate });
   }

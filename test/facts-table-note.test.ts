@@ -19,14 +19,16 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { buildMemoryWritebackCheck } from '../src/commands/doctor/checks/memory-writeback.ts';
 import { runSweep } from '../src/commands/sweep.ts';
 import { performSync } from '../src/commands/sync.ts';
-import { __setChatTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
+import { __setChatTransportForTests, __setEmbedTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFence } from '../src/core/facts-fence.ts';
 import { forgetFactInFence } from '../src/core/facts/forget.ts';
 import { retireFactsFromPage } from '../src/core/facts/retire.ts';
+import { writeSingleFact } from '../src/core/facts/write-single.ts';
 import { corpusFileStat, runCorpusWindows } from '../src/core/context/corpus-windows.ts';
 import { corpusRefusedPages, readCorpusFailure } from '../src/core/context/corpus-segments.ts';
 import { retireConnectorFacts } from '../src/core/persistence/connector-fact-retirement.ts';
+import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { runLoopsExtract } from '../src/core/google/loops-extract.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { upsertOpenLoop } from '../src/core/loops/loops-store.ts';
@@ -427,6 +429,31 @@ for (const backend of testBackends()) {
         await runExtractFacts(engine, { sourceId: 'default' });
         expect(await engine.executeRaw("SELECT fact FROM facts WHERE row_num=2 AND expired_at IS NULL")).toEqual([{ fact: 'Alice adopted a cat' }]);
       } finally { await close(); }
+    }, 180_000);
+  }
+
+  for (const [table, lines] of [['that holds a note', [TICKET, '', NOTE]], ['of rows only', [TICKET]]] as const) {
+    test(`managed brain (${backend}): a row that took the number of a replaced fact is left alone, in a table ${table}`, async () => {
+      const model = 'openai:text-embedding-3-large';
+      configureGateway({ embedding_model: model, embedding_dimensions: 1536, env: { OPENAI_API_KEY: 'test-key' } });
+      __setEmbedTransportForTests((async ({ values }: { values: string[] }) => ({ embeddings: values.map(() => Array(1536).fill(0.01)) })) as never);
+      const { engine, close } = await isolatedSharedSkillsEngine(databaseUrl);
+      try {
+        _resetWriteThroughCacheForTest();
+        await engine.setConfig('embedding_model', model);
+        await engine.setConfig('embedding_dimensions', '1536');
+        await engine.setConfig('facts.supersession_thresholds', JSON.stringify({ [`${model}@1536`]: 0.95 }));
+        const text = page('Alice', ...lines);
+        await importFromContent(engine, ALICE, text, { noEmbed: true, sourceId: 'default' });
+        await runExtractFacts(engine, { sourceId: 'default' });
+        await importFromContent(engine, ALICE, text.replace(TICKET, CAT), { noEmbed: true, sourceId: 'default' });
+        await disposePersistenceConsumer(engine);
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        const written = await writeSingleFact(engine, 'default', { fact: "Alice's ticket is waiting on finance", provenance: 'example', entity: ALICE, visibility: 'world' });
+        expect(written.status).toBe('superseded');
+        const { facts } = parseFactsFence(await stored({ engine } as Brain));
+        expect(facts.map(f => [f.rowNum, f.claim, f.active])).toEqual([[2, 'Alice adopted a cat', true], [3, "Alice's ticket is waiting on finance", true]]);
+      } finally { await disposePersistenceConsumer(engine); __setEmbedTransportForTests(null); await close(); }
     }, 180_000);
   }
 
