@@ -756,7 +756,7 @@ export class PostgresEngine implements BrainEngine {
     });
   }
   // Lifecycle
-  async connect(config: EngineConfig & { poolSize?: number; parentConnectionManager?: ConnectionManager }): Promise<void> {
+  async connect(config: EngineConfig & { poolSize?: number; parentConnectionManager?: ConnectionManager; workerOf?: BrainEngine }): Promise<void> {
     this.vectorIterativeScan = undefined;
     this.keywordStatementTimeout = undefined;
     invalidateVectorBoundedFallback(this);
@@ -800,7 +800,7 @@ export class PostgresEngine implements BrainEngine {
       }
       const instanceOpts = embedded ? { ...opts, ...settingsConnectionOptions(url) } : opts;
       const connectEpoch = disconnectEpochOf(this); const pool = postgres(url, traceSqlOptions(withPgTls(url, instanceOpts), 'instance')); this._sql = pool;
-      try { await db.checkPoolAndLoadSharedTypes(pool, url, { persisted: !embedded }); adoptChunkFtsPoolSeed(this, pool); await db.setSessionDefaults(pool); }
+      try { await db.checkPoolAndLoadSharedTypes(pool, url, { persisted: !embedded }); adoptChunkFtsPoolSeed(this, pool); await db.setSessionDefaults(pool); if (config.workerOf) await (await import('./postgres-engine/worker-database.ts')).assertWorkerReachesDatabaseOf(config.workerOf, pool); }
       catch (e: unknown) { if (this._sql === pool) { this._sql = null; await db.endFailedPool(pool); } throw (await postgresSecurityConnectError(url, e, instanceOpts)) ?? e; }
       if (this._sql !== pool || disconnectEpochOf(this) !== connectEpoch) { if (this._sql === pool) { this._sql = null; await db.endFailedPool(pool); } throw Object.assign(new Error('Database engine disconnected during connect'), { code: 'CONNECTION_ENDED' }); } this._connectionStyle = 'instance';
       // v0.30.1: instance-owned ConnectionManager wraps the read pool we just

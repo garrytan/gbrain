@@ -1,0 +1,33 @@
+import type postgres from '#postgres';
+import type { BrainEngine } from '../engine.ts';
+import type { connectWithRetry } from '../db.ts';
+import { GBrainError } from '../types.ts';
+import { verifyPoolsReachSameDatabase } from './direct-route-crosscheck.ts';
+
+type Sql = ReturnType<typeof postgres>;
+
+/**
+ * Refuse a parallel worker's pool that reached another database than `engine` (#13418). The same address can lead
+ * elsewhere later: the driver fills the parts a URL leaves out from PGHOST, PGPORT and PGDATABASE on every connect.
+ */
+export async function assertWorkerReachesDatabaseOf(engine: BrainEngine, pool: Sql): Promise<void> {
+  const parent = ((query: TemplateStringsArray, ...values: unknown[]) =>
+    engine.executeRaw(query.reduce((sql, part, i) => `${sql}$${i}${part}`), values)) as unknown as Sql;
+  try {
+    await verifyPoolsReachSameDatabase(parent, pool, { mainTarget: 'brain', directTarget: 'worker' });
+  } catch (err) {
+    if ((err as { code?: unknown } | null)?.code !== 'direct_database_mismatch') throw err;
+    throw new GBrainError(
+      'An import worker reached a different database than its brain',
+      'this usually means the address of the brain leaves out its host, port or database and a PGHOST, PGPORT or PGDATABASE variable changed while gbrain was running',
+      "Name the host, port and database in the brain's address, then run the command again. Nothing was written to the other database",
+      undefined,
+      'database_url_mismatch',
+    );
+  }
+}
+
+/** `connectWithRetry` for the workers of a parallel import into `engine`: each one proves it reached `engine`'s database before it is used. */
+export function connectWorkersOf(engine: BrainEngine, connect: typeof connectWithRetry): typeof connectWithRetry {
+  return (worker, config, opts) => connect(worker, { ...config, workerOf: engine } as Parameters<typeof connectWithRetry>[1], opts);
+}

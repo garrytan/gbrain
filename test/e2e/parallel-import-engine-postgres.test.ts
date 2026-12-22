@@ -169,6 +169,35 @@ describeDb('parallel import and sync beside another PostgreSQL brain', () => {
     }
   }), 120_000);
 
+  test('a brain whose address names no database never gets workers on the one PGDATABASE names later', () => asOwnComputer(async () => {
+    const address = new URL(teamUrl);
+    const teamName = address.pathname.slice(1);
+    address.pathname = '/';
+    const team = new PostgresEngine();
+    await withEnv({ PGDATABASE: teamName }, () => team.connect({ database_url: address.toString(), poolSize: 2 }));
+    try {
+      for (const engine of [own, team]) await engine.executeRaw('DELETE FROM pages');
+      await team.executeRaw("DELETE FROM config WHERE key LIKE 'sync.%'");
+      const imported = notes(join(root, 'notes'), 'imported', 4);
+      const repo = join(root, 'repo');
+      notes(repo, 'synced', 4);
+      git(repo, 'init', '-q');
+      commit(repo);
+      const importNotes = () => runImport(team, [join(root, 'notes'), '--no-embed', '--workers', '2']);
+      await withEnv({ PGDATABASE: new URL(ownUrl).pathname.slice(1) }, async () => {
+        await expect(importNotes()).rejects.toThrow('reached a different database');
+        await expect(performSync(team, { repoPath: repo, noPull: true, noEmbed: true, concurrency: 2 })).rejects.toThrow('reached a different database');
+      });
+      expect(await slugs(own)).toEqual([]);
+      expect(await slugs(team)).toEqual([]);
+      await withEnv({ PGDATABASE: teamName }, importNotes);
+      expect(await slugs(own)).toEqual([]);
+      expect(await slugs(team)).toEqual(imported);
+    } finally {
+      await team.disconnect();
+    }
+  }), 180_000);
+
   test('gbrain import and gbrain sync with --brain, a folder pin and GBRAIN_BRAIN_ID', async () => {
     const team = await open(teamUrl);
     try {

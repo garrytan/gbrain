@@ -883,7 +883,8 @@ export async function runImport(
         for (let i = 0, batch: string[]; i < files.length && !signal?.aborted; i += batch.length) await processBatch(engine, batch = nextImportBatch(files, i, managedImport && !company));
       } else {
         const { PostgresEngine } = await import('../core/postgres-engine.ts');
-        const { connectWithRetry, resolvePoolSize } = await import('../core/db.ts');
+        const { connectWithRetry: connect, resolvePoolSize } = await import('../core/db.ts');
+        const connectWithRetry = (await import('../core/postgres-engine/worker-database.ts')).connectWorkersOf(engine, connect);
         // Each child keeps the established two-connection pool. GBRAIN_POOL_SIZE
         // controls the parent pool; GBRAIN_MAX_CONNECTIONS clamps the child
         // count above so the combined footprint stays within the operator's cap.

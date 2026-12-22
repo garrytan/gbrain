@@ -22,10 +22,16 @@ export function assertSafeE2eDatabaseUrl(
   env: Record<string, string | undefined> = process.env,
 ): void {
   let dbName: string;
+  let overridden: boolean;
   try {
-    dbName = decodeURIComponent(new URL(url).pathname.replace(/^\//, ''));
+    const parsed = new URL(url);
+    dbName = decodeURIComponent(parsed.pathname.replace(/^\//, ''));
+    overridden = parsed.searchParams.has('database');
   } catch {
     throw new Error(`E2E guard: DATABASE_URL is not a parseable URL; refusing to run destructive setup.`);
+  }
+  if (overridden) {
+    throw new Error(`E2E guard: DATABASE_URL has a "database" parameter, which replaces the database in its path; refusing to run destructive setup.`);
   }
   if (!dbName) {
     throw new Error(`E2E guard: DATABASE_URL has no database name; refusing to run destructive setup.`);

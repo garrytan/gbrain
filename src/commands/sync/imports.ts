@@ -460,7 +460,8 @@ async function drainImports(
         }
       } else {
         const { PostgresEngine } = await import('../../core/postgres-engine.ts');
-        const { connectWithRetry, resolvePoolSize } = await import('../../core/db.ts');
+        const { connectWithRetry: connect, resolvePoolSize } = await import('../../core/db.ts');
+        const connectWithRetry = (await import('../../core/postgres-engine/worker-database.ts')).connectWorkersOf(engine, connect);
         const workerPoolSize = Math.min(2, resolvePoolSize(2));
         const workerCount = Math.min(effectiveConcurrency, importsToDo.length);
 
