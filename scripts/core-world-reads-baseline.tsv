@@ -1347,4 +1347,5 @@ src/core/onboard/week1-snapshot.ts	fs_import	1	WEEK1-282641 engine-free leaf wri
 src/core/onboard/week1-discovery.ts	load_config	1	WEEK1-282641 engine-free CLI startup check uses env-merged loadConfig() to isolate brainKey across GBRAIN_DATABASE_URL / config.json brains
 src/core/gbrain-home-guard.ts	fs_import	1	W7: local GBRAIN_HOME/config.json split-brain and fail-closed guard runs before any engine exists; stays
 src/core/gbrain-home-guard.ts	process_env	1	W6: default env parameter for diagnoseInvalidGbrainHome() (callers and tests pass their own); runs before any engine exists; stays
+src/core/pg-import/import-bundle.ts	fs_import	1	Postgres import bundle: creates the file and its directory for the owner only and refuses a path that is not a regular file; filesystem boundary moves to the local app (W7)
 src/core/pglite-path-guard.ts	fs_import	1	W7: local PGLite database_path directory safety guard runs before PGLiteEngine opens; stays

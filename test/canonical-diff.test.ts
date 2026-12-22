@@ -1,0 +1,98 @@
+/**
+ * Canonical diff (src/core/pg-import/canonical-diff.ts), change-stream decoding (pgoutput.ts) and WAL positions, on
+ * in-memory data. test/pg17-source-reader.serial.test.ts runs the same comparison on a real PostgreSQL 17 import.
+ */
+import { describe, expect, test } from 'bun:test';
+import { canonicalDiff, type DiffSide } from '../src/core/pg-import/canonical-diff.ts';
+import { encodeKey, formatLsn, parseLsn, type ImportRelation } from '../src/core/pg-import/import-destination.ts';
+import { decodeTransactions, visibleIn } from '../src/core/pg-import/pgoutput.ts';
+
+type Row = (string | null)[];
+const relation = (name: string, columns: Record<string, string>): ImportRelation => ({
+  relation: name, key: ['id'], columns: Object.entries(columns).map(([column, type]) => ({ name: column, type, typeOid: 0, typmod: 0 })),
+});
+const PAGES = relation('pages', { deleted_at: 'timestamptz', frontmatter: 'jsonb', id: 'integer', page_readers: 'text[]' });
+const CHUNKS = relation('content_chunks', { embedding: 'vector(4)', id: 'integer' });
+const GROUPS = relation('access_groups', { id: 'text', name: 'text' });
+const base = (): Record<string, Row[]> => ({
+  pages: [[null, '{"readable_by": ["a"]}', '1', '{a}'], ['2026-01-01', '{}', '10', null], [null, '{}', '2', null]],
+  content_chunks: [['[1,2,3,4]', '1']],
+  access_groups: [['g1', 'Group']],
+});
+function side(rows: Record<string, Row[]>, extra: Partial<DiffSide> = {}, relations = [GROUPS, CHUNKS, PAGES]): DiffSide {
+  return { engine: 'memory', relations, rows: name => {
+    const r = relations.find(x => x.relation === name)!;
+    const at = r.columns.findIndex(c => c.name === 'id');
+    return (rows[name] ?? []).map(values => ({ key: [values[at]!], values }));
+  }, ...extra };
+}
+const change = (edit: (rows: Record<string, Row[]>) => void) => { const rows = base(); edit(rows); return side(rows); };
+
+describe('canonical diff', () => {
+  test('equal content passes, with every row counted', async () => {
+    const report = await canonicalDiff(side(base()), side(base()));
+    expect({ verdict: report.verdict, rows: report.rows, first: report.first }).toEqual({ verdict: 'same', rows: 5, first: undefined });
+    expect(report.relations.map(r => [r.relation, r.rows])).toEqual([['access_groups', 1], ['content_chunks', 1], ['pages', 3]]);
+  });
+
+  test('two empty sides prove nothing', async () => {
+    expect((await canonicalDiff(side({}), side({}))).verdict).toBe('nothing_compared');
+  });
+
+  test('names the first difference of each kind', async () => {
+    const first = async (actual: DiffSide, expected = side(base())) => {
+      const { verdict, first: d } = await canonicalDiff(expected, actual);
+      expect(verdict).toBe('different');
+      return { relation: d!.relation, kind: d!.kind, key: d!.key, column: d!.column, access: d!.access };
+    };
+    expect(await first(change(r => { r.pages!.splice(1, 1); }))).toEqual({ relation: 'pages', kind: 'missing_row', key: ['10'], column: undefined, access: false });
+    expect(await first(change(r => { r.pages!.push([null, '{}', '3', null]); }))).toEqual({ relation: 'pages', kind: 'extra_row', key: ['3'], column: undefined, access: false });
+    expect(await first(change(r => { r.pages!.push([null, '{}', '3', null]); }), side(base(), { wasDeleted: (_, key) => key[0] === '3' })))
+      .toEqual({ relation: 'pages', kind: 'resurrected_row', key: ['3'], column: undefined, access: false });
+    expect(await first(change(r => { r.pages![1]![0] = null; }))).toEqual({ relation: 'pages', kind: 'resurrected_row', key: ['10'], column: 'deleted_at', access: false });
+    expect(await first(change(r => { r.pages![2]![1] = '{"x": 1}'; }))).toEqual({ relation: 'pages', kind: 'changed_field', key: ['2'], column: 'frontmatter', access: false });
+    expect(await first(change(r => { r.pages![0]![1] = '{}'; }))).toEqual({ relation: 'pages', kind: 'changed_field', key: ['1'], column: 'frontmatter', access: true });
+    expect(await first(change(r => { r.pages![0]![3] = null; }))).toEqual({ relation: 'pages', kind: 'changed_field', key: ['1'], column: 'page_readers', access: true });
+    expect(await first(change(r => { r.access_groups = []; }))).toEqual({ relation: 'access_groups', kind: 'missing_row', key: ['g1'], column: undefined, access: true });
+    expect(await first(change(r => { r.content_chunks![0]![0] = '[1,2,3]'; }))).toEqual({ relation: 'content_chunks', kind: 'dimension_mismatch', key: ['1'], column: 'embedding', access: false });
+    expect(await first(side(base(), {}, [GROUPS, relation('content_chunks', { embedding: 'vector(8)', id: 'integer' }), PAGES])))
+      .toEqual({ relation: 'content_chunks', kind: 'dimension_mismatch', key: undefined, column: 'embedding', access: false });
+    expect(await first(side(base(), {}, [GROUPS, PAGES]))).toEqual({ relation: 'content_chunks', kind: 'missing_relation', key: undefined, column: undefined, access: false });
+    expect(await first(side(base(), {}, [GROUPS, relation('content_chunks', { id: 'integer' }), PAGES])))
+      .toEqual({ relation: 'content_chunks', kind: 'column_mismatch', key: undefined, column: 'embedding', access: false });
+  });
+
+  test('a report holds no row text, and rows out of key order are refused', async () => {
+    const report = await canonicalDiff(side(base()), change(r => { r.pages![2]![1] = '{"secret": "text"}'; }));
+    expect(JSON.stringify(report)).not.toContain('secret');
+    const reversed = () => change(r => { r.pages!.reverse(); });
+    await expect(canonicalDiff(reversed(), reversed())).rejects.toThrow('not in key order');
+  });
+});
+
+describe('change stream', () => {
+  test('a snapshot sees what committed before it, also across the 32-bit transaction id wraparound', () => {
+    expect([9, 10, 11, 12, 13].map(xid => visibleIn('10:13:10,12', xid))).toEqual([true, false, true, false, false]);
+    const wrap = 1n << 32n;
+    const snapshot = `${wrap + 2n}:${wrap + 5n}:${wrap + 2n}`;
+    expect([4294967295, 1, 2, 3, 5, 100].map(xid => visibleIn(snapshot, xid))).toEqual([true, true, false, true, false, false]);
+    expect(visibleIn(`${wrap - 3n}:${wrap - 1n}:`, 4)).toBe(false);
+  });
+
+  test('refuses a stream that is cut short or uses a table it never described', async () => {
+    const collect = async (messages: Buffer[]) => { for await (const _ of decodeTransactions(messages)); };
+    const begin = Buffer.concat([Buffer.from('B'), Buffer.alloc(20)]);
+    await expect(collect([begin])).rejects.toMatchObject({ code: 'unsupported_message' });
+    await expect(collect([begin, Buffer.from([0x49, 0, 0, 0, 9, 0x4e, 0, 0])])).rejects.toMatchObject({ code: 'unsupported_message' });
+    await expect(collect([begin.subarray(0, 9)])).rejects.toMatchObject({ code: 'unsupported_message' });
+    await expect(collect([begin, Buffer.from('?')])).rejects.toMatchObject({ code: 'unsupported_message' });
+  });
+
+  test('WAL positions compare as numbers and keys in code-point order', () => {
+    expect(parseLsn('A/0') > parseLsn('9/FFFFFFFF')).toBe(true);
+    expect(formatLsn(parseLsn('16/B374D848'))).toBe('16/B374D848');
+    expect(() => parseLsn('nonsense')).toThrow();
+    const keys = [['a', 'b'], ['a'], ['a-b'], ['é'], ['Z'], ['a', '']];
+    expect(keys.sort((a, b) => Buffer.compare(encodeKey(a), encodeKey(b)))).toEqual([['Z'], ['a'], ['a', ''], ['a', 'b'], ['a-b'], ['é']]);
+  });
+});
