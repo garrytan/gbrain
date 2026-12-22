@@ -32,6 +32,7 @@ import { logPhantomEvent } from '../facts/phantom-audit.ts';
 import { MOVE_WITHDRAWAL_SUBJECT_SQL } from '../facts/withdrawal-schema.ts';
 import { withHeldFactsFence } from '../facts/unfenced-facts.ts';
 import { recordRenameAlias } from '../page-state/rename-alias.ts';
+import { retireStaleSlugAlias } from '../engine-sql/links-fence-targets.ts';
 import { noteBelief } from '../belief/ledger.ts';
 import { hashFile } from '../persistence/large-file.ts';
 import { prepareFileTarget, preparePageMutation } from '../persistence/page-prepare.ts';
@@ -325,6 +326,7 @@ export async function preparePhantomMerge(engine: BrainEngine, row: WriteRequest
       const moved = await movePhantomFacts(tx, row.source_id, phantomSlug, row.slug, rowMap);
       const outcome = await page.apply(tx);
       await mergePhantomLinks(tx, phantomId, Number(row.page_id));
+      await retireStaleSlugAlias(tx, row.source_id, phantomSlug); // an older redirect stays disabled by the newer phantom (twin-merge.ts)
       await recordRenameAlias(tx, row.source_id, phantomSlug, row.slug);
       // W1 #6783 §3: a merge is not a rename; each assertion that moved to the canonical page is one *.transferred from the phantom's lifetime.
       const movedFacts = await tx.executeRaw<{ id: number }>('SELECT id FROM facts WHERE id = ANY($1::bigint[]) AND source_markdown_slug = $2 AND expired_at IS NULL',

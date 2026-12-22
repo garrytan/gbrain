@@ -457,14 +457,15 @@ export async function publicationPostimage(tx: BrainEngine, row: WriteRequest, p
 }
 
 /**
- * Runs after every publication's apply. When it created or revived the page at `slug` (`prior` is the locked snapshot from
- * before), the redirect an earlier rename or merge left under the slug is retired, so deleting this page later cannot send
- * a link written to it to another page; a revived page's relationships, hidden while it was deleted, are derived again.
+ * Runs after every publication's apply. When it brought back the deleted page at `slug` (`prior` is the locked snapshot
+ * from before), the redirect a rename or merge left under the slug is retired, so deleting the page again cannot send a
+ * link written to it to another page, and its relationships, hidden while it was deleted, are derived again. A new page
+ * needs neither: its row is newer than the redirect, which already disables it (links-fence-targets.ts).
  */
 export async function settlePublishedSlug(tx: BrainEngine, sourceId: string, slug: string, prior: PageSnapshot | null): Promise<void> {
-  if (prior && prior.page.deleted_at == null) return;
+  if (prior?.page.deleted_at == null) return;
   const live = await retireAliasUnderLivePage(tx, sourceId, slug);
-  if (prior && live !== null) await refreshRelationshipsForPages(tx, [live]);
+  if (live !== null) await refreshRelationshipsForPages(tx, [live]);
 }
 
 /** The receipt fields every committed publication carries: revision, persistence mode and write-through. */

@@ -20,6 +20,7 @@ import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { mergeTwinInto } from '../src/core/persistence/twin-merge.ts';
 import { importManagedFile, importManagedFiles } from '../src/core/persistence/import-mutations.ts';
 import { extractManagedStaleLinks } from '../src/core/persistence/links-maintenance.ts';
 import { prepareAutomaticLinks } from '../src/core/persistence/links-preparation.ts';
@@ -1165,6 +1166,23 @@ for (const backend of testBackends()) {
           `${BATCHED} start 2021-03-04`, `${IMPORTED} start 2021-03-04`, `${SYNCED} start 2021-03-04`]);
       });
     }, 120_000);
+
+    test('merging a page that reused an old name sends its links to the page it was merged into, not to the first page of that name', async () => {
+      const { engine, close } = await isolatedSharedSkillsEngine(backend === 'postgres' ? requirePostgresTestDatabase() : undefined);
+      try {
+        const REUSED = 'companies/reused-twin-example', FIRST_PAGE = 'companies/first-page-example', SURVIVOR = 'companies/survivor-example';
+        const put = (slug: string) => engine.putPage(slug, { type: 'company', title: slug, compiled_truth: 'Text.', frontmatter: {} }, { sourceId: 'default' });
+        await put(REUSED);
+        expect(await engine.updateSlug(REUSED, FIRST_PAGE, { sourceId: 'default' })).toBe(1);
+        const twin = await put(REUSED), survivor = await put(SURVIVOR);
+        const [source] = await engine.executeRaw<{ incarnation: string }>("SELECT incarnation::text AS incarnation FROM sources WHERE id='default'");
+        await engine.transaction(tx => mergeTwinInto(tx, { sourceId: 'default', incarnation: source!.incarnation,
+          survivor: { page_id: Number(survivor.id), slug: SURVIVOR }, twin: { page_id: Number(twin.id), slug: REUSED } }));
+        expect((await resolveLinksFenceTargets(engine, 'default', [REUSED])).get(REUSED)).toMatchObject({ slug: SURVIVOR, rank: 1 });
+      } finally {
+        await close();
+      }
+    }, 60_000);
 
     test('a row naming a page that was merged into this one makes no link from the page to itself', async () => {
       await withManagedGitBrain(backend, async ({ engine, git, sync }) => {
