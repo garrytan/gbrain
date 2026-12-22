@@ -287,6 +287,20 @@ describe('the library prompt gate', () => {
     expect(out[0]!.slice(0, 2)).toEqual(BEFORE);
   });
 
+  test('a slower overlapping call never undoes the earlier start another call recorded', async () => {
+    let release!: () => void;
+    const stalled = new Promise<void>((resolve) => { release = resolve; });
+    const slow = createLibraryPromptGate({ readSlugs: async () => { await stalled; return new Set(); }, dir: () => dir });
+    const quick = createLibraryPromptGate({ readSlugs: async () => new Set(), dir: () => dir });
+    const early = consulted('camp-news', 'canvas', 10);
+    const late = consulted('camp-news', 'canvas', 90);
+    const first = slow('s', [late]);
+    await quick('s', [[...early, FOLLOW_UP, ...late]]);
+    release();
+    await first;
+    expect(JSON.stringify(await quick('s', [[early[3]!, FOLLOW_UP]]))).not.toContain('canvas-tents');
+  });
+
   test('an unusable gbrain home never blocks a conversation', async () => {
     const gate = createLibraryPromptGate({ readSlugs: async () => new Set(['camp-news']), dir: () => { throw new Error('bad home'); } });
     expect(await gate('s', [BEFORE])).toEqual([BEFORE]);
@@ -298,7 +312,6 @@ describe('the library prompt gate', () => {
     await gate('session/../with odd id', [consulted('camp-news', 'canvas')]);
     const [folder, ...others] = readdirSync(dir);
     expect(others).toEqual([]);
-    expect(readdirSync(join(dir, folder!))).toEqual(['camp-news.json']);
-    expect(JSON.parse(await Bun.file(join(dir, folder!, 'camp-news.json')).text())).toEqual({ firstAt: T0 + 2 });
+    expect(readdirSync(join(dir, folder!))).toEqual([`camp-news.first.${T0 + 2}`]);
   });
 });

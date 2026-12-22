@@ -190,7 +190,8 @@ describe.each(LANES)('%s', (_name, read) => {
     const viaCli = (await read(session('Bash', { command: 'gbrain query "camps" --json' }, EXCERPT))).join('\n');
     expect(viaCli).not.toContain(PARAPHRASE);
     for (const command of ['gbrain --brain host query camps', 'cd /tmp && /usr/local/bin/gbrain --timeout 5s --json search camps', 'bun src/cli.ts query camps', '"gbrain" query camps',
-      'set -e\ngbrain --brain host query camps', 'gbrain\tquery camps', 'gbrain \\\n  --json \\\n  query camps', 'echo "$(gbrain recall camps)"']) {
+      'set -e\ngbrain --brain host query camps', 'gbrain\tquery camps', 'gbrain \\\n  --json \\\n  query camps', 'echo "$(gbrain recall camps)"',
+      'gbrain "--brain" host query camps', 'gbrain "--brain=host" query camps', "gbrain --brain 'my host' --json query camps", 'bash -lc "gbrain \\"--brain\\" \\"my host\\" query camps"', 'gbrain --brain my\\ host "query" camps']) {
       expect((await read(session('Bash', { command }, EXCERPT))).join('\n')).not.toContain(PARAPHRASE);
     }
     expect((await read(session('exec', { command: ['gbrain', 'query', 'camps'] }, EXCERPT))).join('\n')).not.toContain(PARAPHRASE);

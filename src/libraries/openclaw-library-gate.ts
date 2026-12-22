@@ -5,7 +5,7 @@
  * never blocked. Node-loadable (no bun:* imports): it ships in the OpenClaw plugin.
  */
 import { createHash } from 'node:crypto';
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gbrainPath, loadConfig } from '../core/config.ts';
 import { getDirectPostgresEngine, isPostgres } from '../core/context/reflex.ts';
@@ -14,6 +14,8 @@ import { readHostLibrarySlugs } from '../core/libraries/host-access.ts';
 import { isSummaryRole, librarySlugsInMessages, removeRevokedLibraryText, type ScrubMessage, writtenAt } from '../core/libraries/prompt-scrub.ts';
 
 const LOOKUP_TIMEOUT_MS = 600;
+/** Sorts before every real time: an excerpt that carried no time could be anywhere. */
+const UNKNOWN_START = -1;
 const RECORD_TTL_MS = 90 * 24 * 60 * 60 * 1000;
 
 /**
@@ -59,16 +61,25 @@ export function createLibraryPromptGate(deps: { readSlugs?: ReadLibrarySlugs; di
   const now = deps.now ?? Date.now;
   const sessionDir = (sessionId: string) => join(dir(), createHash('sha256').update(sessionId).digest('hex').slice(0, 32));
 
-  /** One file per library, so two processes on one session never overwrite each other's libraries. */
-  const save = (sessionId: string, slug: string, used: UsedLibrary): void => {
+  /**
+   * One empty file per fact, named `<slug>.<first|lost>.<time>`, and the earliest time wins:
+   * overlapping calls and processes on one session can add facts but never undo each other's.
+   */
+  const save = (sessionId: string, slug: string, fact: 'first' | 'lost', at: number | null): void => {
     try {
       const folder = sessionDir(sessionId);
       mkdirSync(folder, { recursive: true, mode: 0o700 });
-      const file = join(folder, `${slug}.json`);
-      const tmp = `${file}.tmp-${process.pid}`;
-      writeFileSync(tmp, JSON.stringify(used), { mode: 0o600 });
-      renameSync(tmp, file);
+      writeFileSync(join(folder, `${slug}.${fact}.${at === null ? 'unknown' : Math.max(0, Math.floor(at))}`), '', { mode: 0o600 });
       pruneRecords(dir(), now() - RECORD_TTL_MS);
+    } catch (err) {
+      console.warn(`[gbrain-context] could not save which reference libraries this session used: ${(err as Error).message}`);
+    }
+  };
+  /** Access came back. Racing with a new loss only makes the next call record that loss later, which removes more. */
+  const clearLoss = (sessionId: string, slug: string): void => {
+    try {
+      const folder = sessionDir(sessionId);
+      for (const name of readdirSync(folder)) if (name.startsWith(`${slug}.lost.`)) rmSync(join(folder, name), { force: true });
     } catch (err) {
       console.warn(`[gbrain-context] could not save which reference libraries this session used: ${(err as Error).message}`);
     }
@@ -95,19 +106,19 @@ export function createLibraryPromptGate(deps: { readSlugs?: ReadLibrarySlugs; di
       if (before && (before.firstAt === null || (at !== null && at >= before.firstAt))) continue;
       const first: UsedLibrary = { ...before, firstAt: at };
       used.set(slug, first);
-      if (sessionId) save(sessionId, slug, first);
+      if (sessionId) save(sessionId, slug, 'first', at);
     }
     if (used.size === 0) return lists;
     const readable = await readSlugs();
     const cuts: Array<{ slug: string; from: number; lostAt: number }> = [];
     for (const [slug, { firstAt, lostAt }] of used) {
       if (readable?.has(slug)) {
-        if (sessionId && lostAt !== undefined) save(sessionId, slug, { firstAt });
+        if (sessionId && lostAt !== undefined) clearLoss(sessionId, slug);
         continue;
       }
       const since = lostAt ?? now();
       // An unknown answer removes the text for this call only; the next answer decides what is recorded.
-      if (sessionId && readable && lostAt === undefined) save(sessionId, slug, { firstAt, lostAt: since });
+      if (sessionId && readable && lostAt === undefined) save(sessionId, slug, 'lost', since);
       const from = Math.min(seen.get(slug) ?? Number.POSITIVE_INFINITY, recorded.has(slug) ? firstPossibleReply(messages, firstAt) : Number.POSITIVE_INFINITY);
       cuts.push({ slug, from, lostAt: since });
     }
@@ -136,21 +147,19 @@ function readRecords(folder: string): Map<string, UsedLibrary> {
     if ((err as { code?: string } | null)?.code === 'ENOENT') return new Map();
     throw err;
   }
-  const out = new Map<string, UsedLibrary>();
-  for (const name of names.sort()) {
-    if (name.endsWith('.json')) out.set(name.slice(0, -'.json'.length), readRecord(join(folder, name)));
+  const firsts = new Map<string, number>();
+  const losses = new Map<string, number>();
+  for (const name of names) {
+    const [, slug, fact, time] = /^(.+)\.(first|lost)\.(\d+|unknown)$/.exec(name) ?? [];
+    if (!slug) continue;
+    const times = fact === 'first' ? firsts : losses;
+    times.set(slug, Math.min(time === 'unknown' ? UNKNOWN_START : Number(time), times.get(slug) ?? Number.POSITIVE_INFINITY));
   }
-  return out;
-}
-
-/** An unreadable record still names its library: treat its text as possibly anywhere. */
-function readRecord(file: string): UsedLibrary {
-  try {
-    const parsed = JSON.parse(readFileSync(file, 'utf8')) as Partial<UsedLibrary>;
-    return { firstAt: parsed.firstAt ?? null, ...(typeof parsed.lostAt === 'number' ? { lostAt: parsed.lostAt } : {}) };
-  } catch { // silent-read-ok: firstAt null is the typed "unknown start", which removes more text, never less
-    return { firstAt: null };
-  }
+  return new Map([...new Set([...firsts.keys(), ...losses.keys()])].sort().map((slug) => {
+    const first = firsts.get(slug) ?? UNKNOWN_START;
+    const lostAt = losses.get(slug);
+    return [slug, { firstAt: first === UNKNOWN_START ? null : first, ...(lostAt === undefined ? {} : { lostAt }) }];
+  }));
 }
 
 function pruneRecords(dir: string, olderThan: number): void {

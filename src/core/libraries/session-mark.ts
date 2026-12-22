@@ -19,9 +19,12 @@ export const LIBRARY_REPLY_WITHHELD = '[reply omitted: it followed text from a c
 const LIBRARY_SERVING_TOOL_RE = /(?:^|[_.:/-])(?:query|search|recall|library_cite)$/;
 const SHELL_TOOL_RE = /^(?:bash|shell|exec|exec_command|local_shell|run_shell_command|run_terminal_cmd|terminal|execute)$/i;
 const GAP = String.raw`(?:[ \t]|\\\r?\n)+`;
+/** One shell word, quoted or not. Each alternative starts differently, so matching never backtracks far. */
+const WORD = String.raw`(?:\\?"[^"]*"|\\?'[^']*'|\\(?!["'])[^\r\n]|[^\s;|&"'\\])+`;
+const DASH = String.raw`\\?["']?-`;
 /** gbrain, or its source entry point, then a reading verb; only global flags and their values can come between. */
 const GBRAIN_COMMAND_RE = new RegExp(
-  String.raw`(?:^|[^\w.-])(?:gbrain|cli\.ts)["']?(?:${GAP}-[^\s;|&]*(?:${GAP}[^-\s;|&][^\s;|&]*)?){0,16}?${GAP}["']?(?:query|search|recall|ask|library|call|tools)(?=$|[\s"';|&)])`,
+  String.raw`(?:^|[^\w.-])(?:gbrain|cli\.ts)\\?["']?(?:${GAP}(?=${DASH})${WORD}(?:${GAP}(?!${DASH})${WORD})?){0,16}?${GAP}\\?["']?(?:query|search|recall|ask|library|call|tools)(?=$|[\s"';|&)\\])`,
 );
 const CALL_TYPE_RE = /(?:^|_)(?:tool_?use|tool_?call|function_?call)$/i;
 const RESULT_TYPE_RE = /(?:tool_?result|function_call_output|custom_tool_call_output|mcp_tool_call_end)$/i;
