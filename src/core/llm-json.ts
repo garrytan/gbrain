@@ -210,8 +210,29 @@ function isJsonFenceBody(f: ParsedFence): boolean {
   return false;
 }
 
-const EMPTY_ANSWER_WRAPPER_RE = /^\{\s*"(?:atoms|events|items|messages|results|takes)"\s*:\s*\[\s*\]\s*\}$/;
-const LEADING_EMPTY_ANSWER_RE = /^\s*(?:\[\s*\]|\{\s*"(?:atoms|events|items|messages|results|takes)"\s*:\s*\[\s*\]\s*\})/;
+const ANSWER_WRAPPER_KEYS = new Set(['atoms', 'events', 'items', 'messages', 'results', 'takes']);
+
+function isEmptyAnswerWrapper(text: string): boolean {
+  if (!text.startsWith('{')) return false;
+  try {
+    const val: unknown = JSON.parse(text);
+    if (!val || typeof val !== 'object' || Array.isArray(val)) return false;
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      if (ANSWER_WRAPPER_KEYS.has(k) && Array.isArray(v) && v.length === 0) return true;
+    }
+  } catch {
+    // Not a complete JSON object.
+  }
+  return false;
+}
+
+function hasLeadingEmptyAnswer(prefix: string): boolean {
+  const trimmed = prefix.trimStart();
+  if (/^\[\s*\]/.test(trimmed)) return true;
+  if (!trimmed.startsWith('{')) return false;
+  const end = matchingCloseBracket(trimmed, 0);
+  return end !== -1 && isEmptyAnswerWrapper(trimmed.slice(0, end + 1));
+}
 
 function isEmptyJsonValue(trimmed: string): boolean {
   return trimmed === '[]' || trimmed === '{}';
@@ -255,7 +276,7 @@ export function jsonReplyText(raw: string, depth = 0): string {
   if (spannedLeading !== null) return spannedLeading;
   const openLeading = unclosedJsonBefore(text, first.fenceStart);
   if (openLeading !== -1) return text.slice(openLeading);
-  if (LEADING_EMPTY_ANSWER_RE.test(text.slice(0, first.fenceStart)) && hasNonEmptyStructuredJson(text.slice(first.fenceStart), true)) {
+  if (hasLeadingEmptyAnswer(text.slice(0, first.fenceStart)) && hasNonEmptyStructuredJson(text.slice(first.fenceStart), true)) {
     return '';
   }
 
@@ -272,7 +293,7 @@ export function jsonReplyText(raw: string, depth = 0): string {
     return rest ? jsonReplyText(rest, depth + 1) : '';
   }
 
-  if (trimmed === '[]' || EMPTY_ANSWER_WRAPPER_RE.test(trimmed)) {
+  if (trimmed === '[]' || isEmptyAnswerWrapper(trimmed)) {
     const rest = text.slice(first.fenceEnd).trim();
     if (rest && hasNonEmptyStructuredJson(rest, true)) return '';
     return trimmed;
@@ -463,7 +484,7 @@ function parseLlmJsonInner<T>(raw: string, opts: { array?: boolean } = {}, depth
       }
     }
     if (unclosedJsonBefore(raw, first.fenceStart) !== -1) return null;
-    if (opts.array && LEADING_EMPTY_ANSWER_RE.test(raw.slice(0, first.fenceStart)) && hasNonEmptyStructuredJson(raw.slice(first.fenceStart), true)) {
+    if (opts.array && hasLeadingEmptyAnswer(raw.slice(0, first.fenceStart)) && hasNonEmptyStructuredJson(raw.slice(first.fenceStart), true)) {
       return null;
     }
 
@@ -482,7 +503,7 @@ function parseLlmJsonInner<T>(raw: string, opts: { array?: boolean } = {}, depth
       return rest ? parseLlmJsonInner<T>(rest, opts, depth + 1) : null;
     }
 
-    if (isEmptyJsonValue(bodyTrim) || (opts.array && EMPTY_ANSWER_WRAPPER_RE.test(bodyTrim))) {
+    if (isEmptyJsonValue(bodyTrim) || (opts.array && isEmptyAnswerWrapper(bodyTrim))) {
       const rest = raw.slice(first.fenceEnd).trim();
       if (rest && hasNonEmptyStructuredJson(rest, Boolean(opts.array))) return null;
     } else if (opts.array && bodyTrim.startsWith('{')) {

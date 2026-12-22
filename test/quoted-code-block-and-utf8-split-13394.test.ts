@@ -334,8 +334,15 @@ describe('quoted code blocks in JSON replies (#13394)', () => {
     const bareEmptyThenExcludedMsg = `[]\nThe following example was excluded:\n${fence(JSON.stringify(hypotheticalMsg))}`;
     expect(parseLlmJson<unknown[]>(bareEmptyThenExcludedMsg, { array: true })).toBeNull();
 
-    // Red Team 2b: fenced or bare empty answer wrapper ({"items":[]}, {"atoms":[]}, {"events":[]}) + excluded example is rejected
-    for (const wrapper of ['{"items":[]}', '{"atoms":[]}', '{"events":[]}']) {
+    // Red Team 2b: fenced or bare empty answer wrapper (with or without sibling keys in any order) + excluded example is rejected
+    for (const wrapper of [
+      '{"items":[]}',
+      '{"atoms":[]}',
+      '{"events":[]}',
+      '{"events":[],"reason":"nothing dated"}',
+      '{"reason":"nothing dated","atoms":[]}',
+      '{"meta":{"checked":true},"items":[]}',
+    ]) {
       expect(parseJudgeJson(`${fence(wrapper)}\nExcluded as hypothetical:\n${fence(JSON.stringify(hypotheticalEvent))}`)).toBeNull();
       expect(parseAtomsOutcome(`${fence(wrapper)}\nExcluded as hypothetical:\n${fence(JSON.stringify(hypotheticalAtom))}`).ok).toBe(false);
       expect(parseLlmJson<unknown[]>(`${fence(wrapper)}\nExcluded as hypothetical:\n${fence(JSON.stringify(hypotheticalMsg))}`, { array: true })).toBeNull();
