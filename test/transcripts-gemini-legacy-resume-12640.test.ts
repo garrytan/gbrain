@@ -83,6 +83,7 @@ for (const backend of testBackends()) describe(`[${backend}] a Gemini CLI sessio
   }, 120_000);
 
   test('a list that completes a message recorded empty before gives its text', async () => {
+    rmSync(json);
     writeFileSync(jsonl, line(header) + line(before[0]) + line({ ...before[1], content: [] }) + line({ $set: { messages: before } }));
     await ingest([jsonl]);
     expect((await bodies()).join('\n')).toContain('Milestone 1 ships next week.');
