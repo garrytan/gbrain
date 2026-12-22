@@ -8,7 +8,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
-import { readLiveMember, type MemberBindingVia } from '../engine-sql/access-control.ts';
+import { readAccessMembers, readLiveMember, type MemberBindingVia } from '../engine-sql/access-control.ts';
 import { readRemotePolicyNow } from '../search/private-visibility.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 import { resolveAuthorizedLibraries } from './grants.ts';
@@ -66,9 +66,9 @@ export async function readHostLibrarySlugs(engine: AccessEngine, opts: {
  */
 export async function readHostLibrarySlugsWithoutServe(engine: AccessEngine, opts: { enforcedMember?: string } = {}): Promise<string[] | null> {
   if (opts.enforcedMember === undefined) {
-    const members = await engine.executeRaw('SELECT 1 FROM access_members LIMIT 1').catch((e) => {
+    const members = await readAccessMembers(engine, { includeRemoved: true }).catch((e) => {
       rethrowCapabilityRefusal(e);
-      if (isMissingSchemaObject(e, 'table', ['access_members'])) return [];
+      if (isMissingSchemaObject(e, 'table', ['access_members', 'access_group_members'])) return [];
       throw e;
     });
     if (members.length > 0) return null;
