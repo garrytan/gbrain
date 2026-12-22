@@ -216,7 +216,7 @@ for (const kind of testBackends()) {
 
     check('#12181: a brain whose earlier sweep finished is swept once more for the receipts it skipped', async engine => {
       const ids = await legacyCompacted(engine, 6);
-      await engine.setConfig('persistence.true_up.compacted_through', 'done');
+      await engine.setConfig('persistence.true_up.compacted_through', 'done'); // pregate-literal: COMPACTED_SWEEP_KEY=persistence.true_up.compacted_through the earlier sweep's key is this test's input
       await sweepAll(engine);
       await expectAllTruedUp(engine, ids);
       expect(await sweepCompactedReservations(engine, 5)).toEqual({ freed_bytes: 0, done: true });

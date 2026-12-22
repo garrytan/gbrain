@@ -866,10 +866,17 @@ export async function assertEmbeddingEffectEnabled(engine: BrainEngine, config: 
 }
 
 function embeddingStorageFailure(error: unknown): unknown {
-  return transientDatabaseFailure(error)
-    ? opError('embedding_storage_unavailable', 'Embedding policy or claim storage is temporarily unavailable.',
-      'The database did not answer an embedding policy or claim read; no vectors were installed and the effect worker tries again with backoff. If it persists, check database health.',
-      { fix: readFix('Checks the brain database connection and schema health, read-only.', { argv: ['gbrain', 'doctor', '--json'] }) }) : error;
+  if (!transientDatabaseFailure(error)) return error;
+  const unavailable = opError('embedding_storage_unavailable', 'Embedding policy or claim storage is temporarily unavailable.',
+    'The database did not answer an embedding policy or claim read; no vectors were installed and the effect worker tries again with backoff. If it persists, check database health.',
+    { fix: readFix('Checks the brain database connection and schema health, read-only.', { argv: ['gbrain', 'doctor', '--json'] }) });
+  return Object.defineProperty(unavailable, 'cause', { value: error });
+}
+
+/** #12167: the database went away, as opposed to a statement timeout (57014): a page whose own read always times out must still end. */
+function databaseWentAway(error: unknown): boolean {
+  const source = error instanceof OperationError && error.code === 'embedding_storage_unavailable' ? error.cause : error;
+  return transientDatabaseFailure(source) && (source as { code?: unknown }).code !== '57014';
 }
 
 async function recordFailure(engine: BrainEngine, effect: PersistenceEffect, error: unknown, signal?: AbortSignal, target?: string, derived?: DerivedFailures, deletedTarget?: boolean, provider?: EffectAttempt['provider']): Promise<void> {
@@ -889,8 +896,7 @@ async function recordFailure(engine: BrainEngine, effect: PersistenceEffect, err
       await failEffect(engine, effect, 'embedding_configuration'); return;
     }
     // #12167: the attempts bound provider calls. A database that went away before one was made spends none: the base moves with the claim.
-    // A statement timeout (57014) stays charged, since a page whose own read always times out must still end.
-    if ((provider === undefined || provider === 'checking') && !signal?.aborted && (code === 'embedding_storage_unavailable' || (transientDatabaseFailure(error) && (error as { code?: unknown }).code !== '57014'))) {
+    if ((provider === undefined || provider === 'checking') && !signal?.aborted && databaseWentAway(error)) {
       const base = effect.data.embedding_retry_base === undefined ? 'embedding_attempt_base' : 'embedding_retry_base';
       await whenDatabaseAnswers(() => requeueEffect(engine, effect, { ...effect.data, [base]: (effect.data[base] ?? 0) + 1 }, code, UNPAID_RETRY_MS), signal);
       return;

@@ -77,11 +77,12 @@ for (const kind of testBackends()) describe(`a lost database connection [${kind}
       [{ chunk_index: 0, chunk_source: 'compiled_truth', chunk_text: 'page' }], { seal: true });
     const read = async () => (await engine.executeRaw<{ state: string; error_code: string | null }>(
       "SELECT state,error_code FROM persistence_effects WHERE request_id=$1::uuid AND kind='embedding'", [row.id]))[0]!;
-    const pass = async (opts: { drop?: () => Error; dropChecks?: () => Error; provider?: () => void } = {}) => {
+    const pass = async (opts: { drop?: () => Error; dropChecks?: () => Error; dropPolicy?: () => Error; provider?: () => void } = {}) => {
       await engine.executeRaw("UPDATE persistence_effects SET next_attempt_at=CASE WHEN kind='embedding' THEN now() ELSE now()+interval '1 hour' END WHERE request_id=$1::uuid", [row.id]);
       let embedding = false;
       const flaky = new Proxy(engine, { get(target, prop) {
         if (prop === 'readPageSnapshot' && opts.drop) return async () => { throw opts.drop!(); };
+        if (prop === 'getConfig' && opts.dropPolicy) return async (key: string) => { if (key === 'embedding_disabled') throw opts.dropPolicy!(); return target.getConfig(key); };
         // The claim renewal the invocation guard runs right before the request is sent.
         if (prop === 'renewEffectClaim' && opts.dropChecks && embedding) return async () => { throw opts.dropChecks!(); };
         const value = Reflect.get(target, prop, target);
@@ -110,6 +111,19 @@ for (const kind of testBackends()) describe(`a lost database connection [${kind}
     const { pass } = await embeddingEffect(engine, segmented);
     for (let i = 0; i < MAX_RATE_LIMIT_RETRIES + 2; i++) expect(await pass({ dropChecks: dropped })).toMatchObject({ calls: 0, state: 'queued' });
     expect(await pass()).toEqual({ calls: 1, state: 'committed', error_code: null });
+  });
+
+  check('drops in the policy read are not charged either', async engine => {
+    const { pass } = await embeddingEffect(engine);
+    for (let i = 0; i < MAX_RATE_LIMIT_RETRIES + 2; i++) expect(await pass({ dropPolicy: dropped })).toMatchObject({ calls: 0, state: 'queued', error_code: 'embedding_storage_unavailable' });
+    expect(await pass()).toEqual({ calls: 1, state: 'committed', error_code: null });
+  });
+
+  for (const at of ['drop', 'dropPolicy', 'dropChecks'] as const) check(`a statement timeout before the provider call stays charged, so it cannot retry forever (${at})`, async engine => {
+    const { pass } = await embeddingEffect(engine);
+    const timedOut = () => Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+    for (let i = 1; i <= MAX_RATE_LIMIT_RETRIES; i++) expect(await pass({ [at]: timedOut })).toMatchObject(
+      i < MAX_RATE_LIMIT_RETRIES ? { calls: 0, state: 'queued' } : { calls: 0, state: 'failed', error_code: 'embedding_attempts_exhausted' });
   });
 
   check('drops in between do not lift the bound on a provider that keeps failing', async engine => {

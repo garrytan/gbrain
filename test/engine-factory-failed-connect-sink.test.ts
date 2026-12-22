@@ -8,7 +8,7 @@ import { __chatUsageSinkCountForTests } from '../src/core/ai/chat-usage.ts';
 import { createEngine } from '../src/core/engine-factory.ts';
 import type { EngineConfig } from '../src/core/types.ts';
 
-const unreachable: EngineConfig = { engine: 'postgres', database_url: 'postgres://nobody:nothing@127.0.0.1:1/gbrain_test_unreachable' };
+const unreachable: EngineConfig = { engine: 'postgres', database_url: 'postgres://nobody@127.0.0.1:1/gbrain_test_unreachable' };
 
 test('engines whose connect failed leave the chat-usage sink stack', async () => {
   const before = __chatUsageSinkCountForTests();
