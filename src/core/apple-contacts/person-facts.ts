@@ -71,12 +71,15 @@ export interface PersonFactsRule {
   keep: (fact: string) => boolean;
 }
 
+/** The page gets exactly the claims, no more and no less. */
+const CLAIMS_ONLY: PersonFactsRule = { mayAdd: () => true, addUntraced: () => false, keep: () => false };
+
 /**
  * Bring this source's rows on one person page to claims (empty retires them all). A missing page writes nothing
  * ('skipped'); a claim the owner withdrew is left withdrawn.
  */
 export async function syncPersonFacts(engine: BrainEngine, contactsSourceId: string, person: { source_id: string; slug: string }, claims: string[],
-  log: (line: string) => void, rule: PersonFactsRule): Promise<PersonFactsWrite> {
+  log: (line: string) => void, rule: PersonFactsRule = CLAIMS_ONLY): Promise<PersonFactsWrite> {
   const tag = personFactSource(contactsSourceId);
   const claimFps = claims.length ? await engine.executeRaw<{ fp: string }>(
     'SELECT gbrain_fact_fingerprint(c) AS fp FROM unnest($1::text[]) WITH ORDINALITY AS t(c, n) ORDER BY n', [claims]) : [];
