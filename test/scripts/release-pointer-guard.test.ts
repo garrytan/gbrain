@@ -59,9 +59,6 @@ const VER_D = '0.60.903.0';
 const EXPECTED_ASSETS = [
   'gbrain-darwin-arm64',
   'gbrain-darwin-arm64.tar.xz',
-  'gbrain-engine-rust-darwin-arm64.node',
-  'gbrain-engine-rust-linux-x64-glibc.node',
-  'gbrain-engine-rust.sha256.json',
   'gbrain-linux-x64',
   'gbrain-linux-x64.tar.xz',
   'gbrain-skill-resolver.mjs',
@@ -1610,7 +1607,7 @@ describe('scripts/release-pointer-guard.ts unit & contract tests (GST-6566)', ()
     expect(codexPush.run).not.toContain('push --force ');
 
     // soak job gating remains untouched (stable-channel soak policy unchanged)
-    expect(WF.jobs.soak!.if).toBe("needs.version.outputs.exists == 'false' && needs.ci-gate.outputs.publish == 'true' && !inputs.addon_dry_run");
+    expect(WF.jobs.soak!.if).toBe("needs.version.outputs.exists == 'false' && needs.ci-gate.outputs.publish == 'true' && !inputs.dry_run");
 
     // Every docs/*.md#anchor cited by scripts/release-pointer-guard.ts resolves
     const guardSrc = readFileSync(join(ROOT, 'scripts/release-pointer-guard.ts'), 'utf8');

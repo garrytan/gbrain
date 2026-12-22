@@ -1200,13 +1200,11 @@ addon, and refusing a missing or mismatched one, belong to the loader (below), n
   rust:build`; it skips only the release checksum pin) first, then an addon cached at
   `<gbrain home>/engines/rust/<engine_build>/<target>-<sha256>.node` whose SHA-256 equals the cached manifest of this gbrain
   version. It never reaches the network and writes nothing: with no cached addon it refuses with reason
-  `not_installed`, and a cached file that fails a check stays as it was. `engine install rust` fills it
-  (below). Only the Rust engine's open path may import the loader, lazily, so a PGLite or
+  `not_installed`, and a cached file that fails a check stays as it was. Only the Rust engine's open path may import the loader, lazily, so a PGLite or
   Postgres brain never loads the addon or creates `<gbrain home>/engines/`.
-- **Installing the addon.** Releases ship it for linux-x64-glibc (glibc 2.35+) and darwin-arm64 with an attested
-  SHA-256 manifest. `gbrain engine install rust` installs it after checking both; upgrades run it for a
-  Rust or shadow brain ([refusals](../guides/troubleshooting.md#rust-addon-install)).
-  **Say to your agent:** *"Install the Rust engine addon."*
+- **No addon in releases.** The first Rust engine is retired: releases after the one `LAST_RUST_ENGINE_RELEASE`
+  (`src/core/retired-rust-engine.ts`) names ship no addon, and `gbrain engine install rust` refuses with
+  `rust_engine_retired` ([what to do](../guides/troubleshooting.md#rust-addon-install)).
 - **Shared memory.** The addon refuses a typed array whose buffer the runtime (`napi_is_arraybuffer`) does not call a
   plain `ArrayBuffer`, so a `SharedArrayBuffer` view is refused with `InvalidArg` however JavaScript globals or
   prototypes have been changed (`rust/README.md`).
@@ -1458,7 +1456,7 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   its page and link writes are sampled for write comparisons (each worker has its own sampler, which finishes its
   read-backs before the worker disconnects), followed into the Rust store, and noted as this process's writes for swap
   eligibility. A worker on another database URL is left unwrapped.
-- **No network in the background.** Only `gbrain engine install rust`, `gbrain post-upgrade` and autopilot's automatic upgrade download the addon. `start --yes`, the child
+- **No network.** Nothing downloads the addon. `start --yes`, the child
   and `gbrain doctor` only use an addon that is already installed; without one, `start --yes` refuses and stays off, `gbrain doctor` fails
   the `rust_engine_addon` check, and the child records `addon_unavailable` (`rust_engine_addon_missing`, reason `not_installed`).
 - **Doctor.** `rust_engine_addon` checks the installed addon when shadow mode is on and is not applicable otherwise.

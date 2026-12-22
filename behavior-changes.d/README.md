@@ -33,7 +33,10 @@ line and nobody picks a version before the release.
    needs `exception: security` or `exception: data-loss` for a fix that
    cannot wait, `exception: revert` for a revert of something that never
    reached stable (the notice text names the reverted pull request,
-   `#<number>`), or `deprecation: <id>` naming the
+   `#<number>`), `exception: owner-approved` for the one row the repository
+   owner approved without notice (`OWNER_APPROVED_ROWS` in
+   `scripts/build-behavior-changes.ts`; any other id is refused), or
+   `deprecation: <id>` naming the
    [deprecations.d](../deprecations.d/) record whose `remove_after` date has
    passed. The front matter is not part of the notice text. The kind also
    decides where the row shows in the short summary `gbrain post-upgrade`

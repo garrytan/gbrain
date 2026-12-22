@@ -7,8 +7,8 @@
  *   1. GBRAIN_RUST_ENGINE_ADDON (an absolute path to a build you made with `bun run rust:build`) is the development
  *      override. It skips only the release checksum pin; engine_abi and target are still checked.
  *   2. An addon at `<home>/engines/rust/<engine_build>/<target>-<sha256>.node` whose SHA-256 equals the cached manifest of this
- *      gbrain version (`<home>/engines/rust/manifest-<version>.json`) loads. `gbrain engine install rust`
- *      (addon-install.ts) writes both, after it checks them against the release's checksums and build attestations.
+ *      gbrain version (`<home>/engines/rust/manifest-<version>.json`) loads. Releases up to
+ *      LAST_RUST_ENGINE_RELEASE (retired-rust-engine.ts) installed both; later releases publish no addon.
  *   3. Otherwise it refuses with rust_engine_addon_missing (not_installed). It never reaches the network.
  *
  * Every failure is `rust_engine_addon_missing` or `rust_engine_addon_mismatch`, raised before the brain is touched.
@@ -21,6 +21,7 @@ import { gbrainPath } from '../config.ts';
 import { VERSION } from '../../version.ts';
 import { defaultComputeDigest } from '../binary-self-update.ts';
 import { OperationError } from '../ops/contract.ts';
+import { RETIRED_RUST_ENGINE_MESSAGE } from '../retired-rust-engine.ts';
 import { addonMismatch, addonMissing } from './addon-errors.ts';
 import { parseRustAddonManifest, RELEASE_ADDON_TARGETS, RUST_ABORTED_TRANSACTION_REVISION, RUST_ENGINE_ABI, type RustAddonManifest } from './addon-manifest.ts';
 import { detectAddonTarget } from './addon-target.ts';
@@ -204,7 +205,7 @@ function loadAddonAndFile(overrides: Partial<RustAddonLoaderDeps>): { addon: Rus
   const entry = cached?.targets[target];
   const path = cached && entry ? addonPath(deps.rustDir, cached.engine_build, target, entry.sha256) : null;
   if (!cached || !entry || !path || !existsSync(path)) {
-    throw addonMissing('not_installed', `No Rust engine addon for gbrain v${deps.version} on ${target} is installed in ${deps.rustDir}. Run gbrain engine install rust to download and check it, or set GBRAIN_RUST_ENGINE_ADDON to a build from bun run rust:build.`);
+    throw addonMissing('not_installed', `No Rust engine addon for gbrain v${deps.version} on ${target} is installed in ${deps.rustDir}. ${RETIRED_RUST_ENGINE_MESSAGE} Contributors can set GBRAIN_RUST_ENGINE_ADDON to a build from bun run rust:build.`);
   }
   const checked = addonFileIdentity(path); // before the digest: a file replaced between the check and the load is not the file checked
   let digest: string;

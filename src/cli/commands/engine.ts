@@ -15,7 +15,7 @@ export async function run(args: string[]): Promise<void> {
     return;
   }
   if (args[0] === 'install') {
-    // Downloads and checks the Rust engine addon this release names; opens no brain (addon-install.ts).
+    // Refuses: the first Rust engine is retired (retired-rust-engine.ts). Opens no brain.
     const { runEngineInstall } = await import('../../commands/engine-install.ts');
     setCliExitVerdict(await runEngineInstall(args.slice(1)));
     return;

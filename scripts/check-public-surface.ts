@@ -17,7 +17,9 @@
  *   2. a deprecations.d record added here whose remove_after is less than 14 days away, a record whose remove_after
  *      moved earlier or whose surface or name changed, or any record with a bad field;
  *   3. a behavior-changes.d fragment added here with no `kind:`, or with `kind: breaking` and neither
- *      `exception: security|data-loss` nor `deprecation: <id>` naming a record whose remove_after has passed;
+ *      `exception: security|data-loss` nor `deprecation: <id>` naming a record whose remove_after has passed.
+ *      `exception: owner-approved` is refused on every id but those of OWNER_APPROVED_ROWS (build-behavior-changes.ts),
+ *      and it lets no removal of a manifest entry through;
  *   4. a change to the CLI or agent-contract goldens with no new behavior-changes.d fragment and no changelog.d line
  *      `<!-- public-surface: no-behavior-change: <reason> -->`.
  * The manifest's freshness is regen:all's (scripts/build-public-surface.ts --check). Dates are UTC days;
@@ -161,7 +163,7 @@ export function main(opts: { cwd?: string; env?: Record<string, string | undefin
   const matured = (r: Deprecation | undefined) => !!r && DATE.test(r.remove_after) && r.remove_after <= today;
 
   const newNotices = listDir(FRAGMENT_DIR).filter(f => !onBase(`${FRAGMENT_DIR}/${f}`))
-    .map(f => ({ path: `${FRAGMENT_DIR}/${f}`, ...parseNoticeFragment(readFileSync(join(root, FRAGMENT_DIR, f), 'utf8')) }));
+    .map(f => ({ path: `${FRAGMENT_DIR}/${f}`, ...parseNoticeFragment(readFileSync(join(root, FRAGMENT_DIR, f), 'utf8'), f.replace(/\.md$/, '')) }));
   const exceptions = new Set(newNotices.filter(n => n.front.kind === 'breaking' && n.front.exception).map(n => n.front.exception));
 
   const unreadableBase = (): number | null => {
