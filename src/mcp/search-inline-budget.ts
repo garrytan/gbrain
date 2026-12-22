@@ -9,6 +9,7 @@
  */
 
 import type { Notice } from '../core/agent-output.ts';
+import { chunkFenceMarker } from '../core/eligibility/fence-overlay.ts';
 import { countLfInString, getDeliveredLineMeta, MAX_LINE_ANCHOR_SPAN } from '../core/line-anchors.ts';
 import { readRetrievalRowMatchSpans } from '../core/search/lean-rows.ts';
 import { atomicRedactionSplit } from '../core/search/output-redaction.ts';
@@ -26,6 +27,7 @@ export const MCP_SEARCH_INLINE_BODY_CHARS = 42_000;
 
 const MIN_EXCERPT_CHARS = 280;
 const MIN_INNER_EXCERPT_CHARS = 64;
+const MAX_WRAPPER_FLOOR_CHARS = 600;
 const SINGLE_HIT_MAX_EXCERPT_CHARS = 18_000;
 const MULTI_HIT_TOP_MAX_EXCERPT_CHARS = 7_500;
 const WINDOW_STRIDE_CHARS = 180;
@@ -416,6 +418,7 @@ export interface ExcerptResult {
   text: string;
   compacted: boolean;
   failClosed?: boolean;
+  failClosedReason?: 'protection_wrapper_unrecognized' | 'excerpt_budget_exceeded';
   /** Verified 1-based line range when a verified baseLineStart was supplied. */
   lineStart?: number;
   lineEnd?: number;
@@ -427,9 +430,27 @@ export interface ExcerptResult {
   remapSpan?: (start: number, end: number) => { start: number; end: number } | null;
 }
 
-const EXTERNAL_DATA_ENVELOPE_RE = /^((?:\[(?:fence|outside guest|guest|observed|quarantined)[^\n]{0,240}\]\n){0,2})(<external-data\b[^>]{1,240}>\n)([\s\S]*?)(\n<\/external-data>)$/i;
-const EXTERNAL_DATA_OPEN_START_RE = /^(?:\[(?:fence|outside guest|guest|observed|quarantined)[^\n]{0,240}\]\n){0,2}<external-data\b[^>]{1,240}>\n/i;
+const LEGACY_ENVELOPE_PREFIX_LINE_RE = /^\[(?:fence|outside guest|guest|observed|quarantined)[^\n]{0,240}\]$/i;
+const EXTERNAL_DATA_BODY_RE = /^(<external-data\b[^>]{1,240}>\n)([\s\S]*?)(\n<\/external-data>)$/i;
+const EXTERNAL_DATA_OPEN_LINE_RE = /^<external-data\b[^>]{1,240}>\n/i;
 const EXTERNAL_DATA_TAG_RE = /<\/?external-data\b/i;
+
+function splitEnvelopePrefixLines(text: string): { prefixLines: string; rest: string } {
+  let prefixLines = '';
+  let rest = text;
+  for (let i = 0; i < 2; i++) {
+    const nl = rest.indexOf('\n');
+    if (nl <= 0 || nl > 242) break;
+    const line = rest.slice(0, nl);
+    if (chunkFenceMarker(line) !== null || LEGACY_ENVELOPE_PREFIX_LINE_RE.test(line)) {
+      prefixLines += rest.slice(0, nl + 1);
+      rest = rest.slice(nl + 1);
+    } else {
+      break;
+    }
+  }
+  return { prefixLines, rest };
+}
 
 export interface UnwrappedProtectedText {
   open: string;
@@ -499,13 +520,14 @@ export function unwrapProtectedText(
   let fenceTicks: number | undefined;
 
   const tryEnvelope = (): 'matched' | 'corrupt' | 'none' => {
-    const envMatch = EXTERNAL_DATA_ENVELOPE_RE.exec(body);
+    const { prefixLines, rest: afterPrefix } = splitEnvelopePrefixLines(body);
+    const envMatch = EXTERNAL_DATA_BODY_RE.exec(afterPrefix);
     if (!envMatch) {
-      return EXTERNAL_DATA_OPEN_START_RE.test(body) ? 'corrupt' : 'none';
+      return EXTERNAL_DATA_OPEN_LINE_RE.test(afterPrefix) ? 'corrupt' : 'none';
     }
-    const [, prefixLines, envOpen, inner, envClose] = envMatch;
+    const [, envOpen, inner, envClose] = envMatch;
     if (EXTERNAL_DATA_TAG_RE.test(inner!)) return 'corrupt';
-    open += (prefixLines ?? '') + envOpen!;
+    open += prefixLines + envOpen!;
     close = envClose! + close;
     body = inner!;
     hadEnvelope = true;
@@ -640,13 +662,13 @@ export function extractQueryRelevantExcerpt(
 ): ExcerptResult {
   if (text.length <= maxTotalChars) return { text, compacted: false };
   const unwrapped = unwrapProtectedText(text, { isQuoted });
-  if (!unwrapped) return { text: '', compacted: true, failClosed: true };
+  if (!unwrapped) return { text: '', compacted: true, failClosed: true, failClosedReason: 'protection_wrapper_unrecognized' };
 
   const { open, body: rest, close, hadEnvelope } = unwrapped;
   const bodyOffset = open.length;
   const wrapperLen = bodyOffset + close.length;
   const available = maxTotalChars - wrapperLen;
-  if (available < MIN_INNER_EXCERPT_CHARS) return { text: '', compacted: true, failClosed: true };
+  if (available < MIN_INNER_EXCERPT_CHARS) return { text: '', compacted: true, failClosed: true, failClosedReason: 'excerpt_budget_exceeded' };
   const innerBudget = available;
   if (rest.length <= innerBudget) return { text, compacted: false };
 
@@ -698,6 +720,7 @@ function compactSearchRow(
   query: string,
   maxChars: number,
   sidebandSpans?: ReadonlyArray<MatchSpanLike>,
+  allowWrapperFloor = true,
 ): { row: SearchRowLike; changed: boolean } {
   if (typeof row.chunk_text !== 'string' || row.chunk_text.length <= maxChars) {
     return { row, changed: false };
@@ -720,7 +743,23 @@ function compactSearchRow(
   const orderedSpans = rawSpansCandidate
     ? [...rawSpansCandidate].sort((a, b) => (a.chunk_id === primaryChunkId ? -1 : b.chunk_id === primaryChunkId ? 1 : 0))
     : undefined;
-  const res = extractQueryRelevantExcerpt(row.chunk_text, query, maxChars, Boolean(row.quoted), verifiedBaseLine, orderedSpans);
+  let res = extractQueryRelevantExcerpt(row.chunk_text, query, maxChars, Boolean(row.quoted), verifiedBaseLine, orderedSpans);
+  if (res.failClosed && res.failClosedReason === 'excerpt_budget_exceeded' && allowWrapperFloor) {
+    const unwrapped = unwrapProtectedText(row.chunk_text, { isQuoted: Boolean(row.quoted) });
+    if (unwrapped) {
+      const wrapperLen = unwrapped.open.length + unwrapped.close.length;
+      if (wrapperLen <= MAX_WRAPPER_FLOOR_CHARS) {
+        res = extractQueryRelevantExcerpt(
+          row.chunk_text,
+          query,
+          wrapperLen + MIN_INNER_EXCERPT_CHARS,
+          Boolean(row.quoted),
+          verifiedBaseLine,
+          orderedSpans,
+        );
+      }
+    }
+  }
   if (!res.compacted) return { row, changed: false };
 
   if (res.failClosed) {
@@ -736,7 +775,7 @@ function compactSearchRow(
           ...restDelivered,
           truncated: true,
           excerpt_omitted: true,
-          excerpt_omitted_reason: 'protection_wrapper_unrecognized',
+          excerpt_omitted_reason: res.failClosedReason ?? 'protection_wrapper_unrecognized',
         },
       },
     };
@@ -896,7 +935,7 @@ export function budgetMcpSearchResult(
   // Final guard on single remaining hit if still over budget.
   if (working.length === 1 && bodyCharsWithReserve(working, roomReserve) > maxBody) {
     const tightCap = Math.max(MIN_EXCERPT_CHARS, maxBody - 1_200);
-    working = [compactSearchRow(working[0]!, query, tightCap, rowMatchSpans?.[0]).row];
+    working = [compactSearchRow(working[0]!, query, tightCap, rowMatchSpans?.[0], false).row];
   }
 
   if (working.length < origCount) {

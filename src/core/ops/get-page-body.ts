@@ -804,14 +804,18 @@ export async function readPartialBody(ctx: OperationContext, input: PartialReadI
     const limit = Math.min(MAX_OUTLINE_LIMIT, DEFAULT_OUTLINE_LIMIT);
     out.outline = await doc.outline(req.outlineFrom, limit);
     if (req.mode === 'auto') {
+      const baseCursorMax = req.maxBytes ?? DEFAULT_WINDOW_BYTES;
       let autoMaxBytes = await windowBudget(ctx, req.maxBytes, AUTO_WINDOW_BYTES);
+      let shrunkAuto = false;
+      let lastAutoByteEnd = 0;
       out.truncated = true;
       out.auto_reason = 'over_inline_bytes';
       for (let attempt = 0; ; attempt++) {
         const first = await doc.from(0, autoMaxBytes);
         out.window = { ...first, text: wrap(first.text) };
+        lastAutoByteEnd = first.byte_end;
         if (first.byte_end < doc.total) {
-          setNext(out, page, encodeCursor({ page_id: page.id, revision, view: 'read', offset: first.byte_end, max_bytes: Math.min(req.maxBytes ?? DEFAULT_WINDOW_BYTES, autoMaxBytes) }), false);
+          setNext(out, page, encodeCursor({ page_id: page.id, revision, view: 'read', offset: first.byte_end, max_bytes: shrunkAuto ? Math.min(baseCursorMax, autoMaxBytes) : baseCursorMax }), false);
         } else {
           delete out.next_cursor;
           delete out.next;
@@ -819,9 +823,26 @@ export async function readPartialBody(ctx: OperationContext, input: PartialReadI
         if (!Number.isFinite(remoteMultilineCap) || attempt >= 6) break;
         const multilineLen = JSON.stringify(out, null, 2).length;
         if (multilineLen <= remoteMultilineCap || first.byte_end - first.byte_start <= 1) break;
-        autoMaxBytes = Math.max(1, Math.floor((first.byte_end - first.byte_start) * (remoteMultilineCap / multilineLen) * 0.9));
+        const shellChars = JSON.stringify({ ...out, window: { ...first, text: '' } }, null, 2).length;
+        const targetTextChars = remoteMultilineCap - shellChars;
+        if (targetTextChars <= 0) {
+          if (first.byte_end < doc.total) {
+            setNext(out, page, encodeCursor({ page_id: page.id, revision, view: 'read', offset: first.byte_end, max_bytes: baseCursorMax }), false);
+          }
+          break;
+        }
+        shrunkAuto = true;
+        autoMaxBytes = Math.max(1, Math.floor((first.byte_end - first.byte_start) * (targetTextChars / Math.max(1, multilineLen - shellChars)) * 0.9));
       }
-      return confirmed(out);
+      const res = await confirmed(out);
+      if (shrunkAuto && typeof res.next_cursor === 'string') {
+        ctx.emitNotice?.({
+          code: 'listing_truncated',
+          kind: 'info',
+          why: `get_page reduced the window to stay within the 300,000-char whole-read limit; continue from byte ${lastAutoByteEnd} with next_cursor.`,
+        });
+      }
+      return res;
     }
     return confirmed({ ...out, truncated: true });
   }
@@ -943,7 +964,23 @@ export async function readPartialBody(ctx: OperationContext, input: PartialReadI
       : 0;
     const multilineLen = Number.isFinite(remoteMultilineCap) ? JSON.stringify(out, null, 2).length : 0;
     const frameRatio = Number.isFinite(cap) && frame > cap ? cap / frame : 1;
-    const multilineRatio = Number.isFinite(remoteMultilineCap) && multilineLen > remoteMultilineCap ? remoteMultilineCap / multilineLen : 1;
+    let multilineRatio = 1;
+    let metadataDominates = false;
+    if (Number.isFinite(remoteMultilineCap) && multilineLen > remoteMultilineCap) {
+      const shellChars = JSON.stringify({ ...out, window: { ...win, text: '' } }, null, 2).length;
+      const targetTextChars = remoteMultilineCap - shellChars;
+      if (targetTextChars <= 0) {
+        metadataDominates = true;
+      } else {
+        multilineRatio = Math.min(1, targetTextChars / Math.max(1, multilineLen - shellChars));
+      }
+    }
+    if (metadataDominates && frameRatio >= 1) {
+      if (win.byte_end < doc.total) {
+        setNext(out, page, encodeCursor({ page_id: page.id, revision, view: req.view, offset: win.byte_end, max_bytes: cursorMax }), markdown);
+      }
+      return finishWindow();
+    }
     if ((frameRatio >= 1 && multilineRatio >= 1) || win.byte_end - win.byte_start <= 1) return finishWindow();
     if (multilineRatio < 1) shrunkForWholeReadCap = true;
     maxBytes = Math.max(1, Math.floor((win.byte_end - win.byte_start) * Math.min(frameRatio, multilineRatio) * 0.9));

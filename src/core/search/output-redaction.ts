@@ -177,7 +177,7 @@ export function redactQueryForDiagnostics(query: string): string {
 }
 
 const LOWERCASED_ALIAS_SECRET_PATTERNS: ReadonlyArray<{ name: string; re: RegExp }> = [
-  { name: 'aws_access_key', re: /(^|[^A-Za-z0-9_])((?:AKIA|ASIA)[0-9A-Z]{16})(?![0-9A-Za-z])/gi },
+  { name: 'aws_access_key', re: /(^|[^A-Za-z0-9_])((?:AKIA[0-9A-Z]{16}|ASIA(?=[0-9A-Z]*[0-9])[0-9A-Z]{16}))(?![0-9A-Za-z])/gi },
   { name: 'google_api_key', re: /(^|[^A-Za-z0-9_])(AIza[0-9A-Za-z_-]{35})(?![0-9A-Za-z_-])/gi },
   { name: 'sendgrid', re: /(^|[^A-Za-z0-9_])(SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,})/gi },
   { name: 'twilio', re: /(^|[^A-Za-z0-9_])((?:AC|SK)[0-9a-f]{32})(?![0-9A-Za-z])/gi },

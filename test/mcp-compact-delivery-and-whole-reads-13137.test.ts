@@ -22,6 +22,7 @@ import { formatGetPage } from '../src/cli/page-render.ts';
 import { __resetProcessNoticeLedgerForTests } from '../src/core/notice-ledger.ts';
 import { bodyPageSlot, keepRoomBody } from '../src/core/access/page-items.ts';
 import { fenceTranscriptText } from '../src/core/search/transcript-quote.ts';
+import { fenceTrustMarker } from '../src/core/eligibility/fence-overlay.ts';
 import { renderTrustedText } from '../src/core/eligibility/labels.ts';
 import type { Notice } from '../src/core/agent-output.ts';
 import { dispatchToolCall, type ToolResult } from '../src/mcp/dispatch.ts';
@@ -1481,6 +1482,50 @@ for (const kind of testBackends()) {
       expect(heldRow!.evidence_omitted).toBe(true);
       expect(heldRow!.delivered?.excerpt_omitted).toBe(true);
       expect(heldRow!.delivered?.excerpt_omitted_reason).toBe('protection_wrapper_unrecognized');
+
+      // Real facts-fence envelopes produced by fenceTrustMarker + renderTrustedText + fenceTranscriptText preserve markers and tags under limit=50.
+      for (const unconfirmed of [false, true]) {
+        const marker = fenceTrustMarker('external_untrusted', unconfirmed);
+        const rows50 = Array.from({ length: 50 }, (_, i) => {
+          const innerBody = `${'baseline fact note '.repeat(60)}\nzephyrext-${i} late external untrusted evidence line`;
+          const wrapped = fenceTranscriptText(
+            `${marker}\n${renderTrustedText(innerBody, { trust_tier: 'external_untrusted', origin: 'facts-fence' })}`,
+            `notes/ext-facts-${i}`,
+            true,
+          );
+          return { slug: `notes/ext-facts-${i}`, title: `External Facts ${i}`, chunk_text: wrapped, score: 1 - i * 0.001, quoted: true };
+        });
+        const res50 = budgetMcpSearchResult('search', rows50, { query: 'zephyrext', limit: 50 }, { remote: true });
+        expect(res50.compacted).toBe(true);
+        const kept = res50.result as Array<{ chunk_text: string; evidence_omitted?: boolean }>;
+        expect(kept.length).toBeGreaterThan(0);
+        for (const r of kept) {
+          expect(r.evidence_omitted).not.toBe(true);
+          expect(r.chunk_text).toContain(marker);
+          expect(r.chunk_text).toContain('<external-data');
+          expect(r.chunk_text).toContain('</external-data>');
+          expect(r.chunk_text).toContain('zephyrext');
+        }
+      }
+
+      // Long-slug limit=100 quoted rows keep non-empty wrapped excerpts instead of blanking all kept rows.
+      const longPrefix = 'chat/' + 'x'.repeat(150) + '-';
+      const longSlugRows = Array.from({ length: 100 }, (_, i) => {
+        const slug = `${longPrefix}${String(i).padStart(3, '0')}`;
+        const wrapped = fenceTranscriptText(`${'history line '.repeat(80)}\nlongslugtoken-${i} target match`, slug, true);
+        return { slug, title: `Long Slug ${i}`, chunk_text: wrapped, score: 1 - i * 0.001, quoted: true };
+      });
+      const resLong = budgetMcpSearchResult('search', longSlugRows, { query: 'longslugtoken', limit: 100 }, { remote: true });
+      expect(resLong.compacted).toBe(true);
+      expect(JSON.stringify(resLong.result).length).toBeLessThan(MCP_COMPACT_CUTOFF_CHARS);
+      const keptLong = resLong.result as Array<{ chunk_text: string; evidence_omitted?: boolean }>;
+      expect(keptLong.length).toBeGreaterThan(0);
+      for (const r of keptLong) {
+        expect(r.evidence_omitted).not.toBe(true);
+        expect(r.chunk_text.length).toBeGreaterThan(0);
+        expect(r.chunk_text).toContain('longslugtoken');
+        expect(r.chunk_text).toContain('[quoted conversation excerpt from ');
+      }
     });
 
     test('p5:adversarial-native#2: oversized explicit get_page body: "window" shrinks under 300k multiline ceiling with exact-cut cursor continuation', async () => {
@@ -1546,6 +1591,31 @@ for (const kind of testBackends()) {
       expect(joined).toContain('Line 0001: Explicit window payload verification content with deterministic marker W-1.');
       expect(joined).toContain('Line 4200: Explicit window payload verification content with deterministic marker W-4200.');
       expect(Buffer.byteLength(joined, 'utf8')).toBe(firstBody.size!.total_bytes);
+
+      // Large frontmatter description + oversized body stays <= 300k multiline ceiling for both window and auto and emits listing_truncated.
+      const bigMetaSlug = `notes/big-meta-window-${randomUUID().slice(0, 8)}`;
+      const bigDescription = 'D'.repeat(255_000);
+      await asOwner(engine, async tx => {
+        await importFromContent(tx, bigMetaSlug, serializeMarkdown({ description: bigDescription }, fullBody, '', { type: 'note', title: 'Big Meta Window Page', tags: [] }), { noEmbed: true, forceRechunk: true });
+      });
+      for (const bodyMode of ['window', 'auto'] as const) {
+        __resetProcessNoticeLedgerForTests();
+        const resMeta = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+          dispatchToolCall(engine, 'get_page', {
+            slug: bigMetaSlug,
+            body: bodyMode,
+            max_bytes: 450_000,
+          }, FULL_REMOTE as never),
+        );
+        expect(resMeta.isError).not.toBe(true);
+        expect(totalVisibleChars(resMeta)).toBeLessThanOrEqual(WHOLE_READ_EXPECTED_CEILING);
+        const parsedMeta = JSON.parse(resMeta.content[0]!.text) as { truncated?: boolean; next_cursor?: string; window?: { byte_end: number } };
+        expect(parsedMeta.truncated).toBe(true);
+        expect(typeof parsedMeta.next_cursor).toBe('string');
+        expect(parsedMeta.window!.byte_end).toBeGreaterThan(0);
+        const notices = (resMeta._meta as { gbrain_notices?: Array<{ code?: string }> } | undefined)?.gbrain_notices ?? [];
+        expect(notices.some(n => n.code === 'listing_truncated')).toBe(true);
+      }
     });
 
     test('lowercased uppercase-pattern alias secret never leaks in content, match_names, or decoded cursor while ordinary names stay intact', async () => {
@@ -1567,11 +1637,11 @@ for (const kind of testBackends()) {
           const body = `${filler}\n\nEntry 25: Reviewed by Carol Aws Example record ${i}.\nEntry 26: End.`;
           await importFromContent(tx, slug, serializeMarkdown({}, body, '', { type: 'note', title: `Carol Aws Note ${i}`, tags: [] }), { noEmbed: true, forceRechunk: true });
         }
-        // Control entity with ordinary names/aliases that start with similar letters ("Asia Pacific", "Account Manager")
+        // Control entity with ordinary names/aliases that start with similar letters ("Asia Pacific", "Account Manager", "asiapacificresources")
         await importFromContent(
           tx,
           'people/dana-asia-example',
-          serializeMarkdown({ aliases: ['Asia Pacific', 'Account Manager'] }, '# Dana Asia Example\n\nProfile for Dana Asia Example.', '', { type: 'person', title: 'Dana Asia Example', tags: [] }),
+          serializeMarkdown({ aliases: ['Asia Pacific', 'Account Manager', 'asiapacificresources'] }, '# Dana Asia Example\n\nProfile for Dana Asia Example.', '', { type: 'person', title: 'Dana Asia Example', tags: [] }),
           { noEmbed: true, forceRechunk: true },
         );
         for (let i = 0; i < 6; i++) {
@@ -1598,6 +1668,35 @@ for (const kind of testBackends()) {
         dispatchToolCall(engine, 'search', { query: 'Carol Aws Example', match: 'keyword', limit: 15, include_meta: true }, stdioOpts as never),
       );
       checkClean(resStdio, 'stdio aws alias');
+
+      // Hybrid/default search & query fanout metadata (_meta.retrieval.fanout.aliases_searched[].alias + aliases_skipped[]) must also redact lowercased alias secrets.
+      for (const opName of ['search', 'query'] as const) {
+        const hybridRes = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+          dispatchToolCall(engine, opName, { query: 'Carol Aws Example', limit: 10, include_meta: true }, stdioOpts as never),
+        );
+        expect(hybridRes.isError).not.toBe(true);
+        expect(JSON.stringify(hybridRes).toLowerCase(), `${opName} hybrid fanout`).not.toContain(awsLower);
+      }
+      const fanoutUnit = prepareRedactedEgress(
+        [{ slug: 'notes/f', title: 'F', chunk_text: 'ok', matched_alias: awsLower }],
+        [],
+        [],
+        {
+          retrieval: {
+            fanout: {
+              resolved_entity: 'people/carol-aws-example',
+              aliases_searched: [{ alias: awsLower, page: 'people/carol-aws-example', hits: 1, truncated: false }],
+              aliases_skipped: [awsLower, 'asiapacificresources'],
+              truncated: true,
+            },
+          },
+        },
+        undefined,
+      );
+      const fanoutMeta = (fanoutUnit.meta.retrieval as { fanout: { aliases_searched: Array<{ alias: string }>; aliases_skipped: string[] } }).fanout;
+      expect(fanoutMeta.aliases_searched[0]!.alias).toBe('<REDACTED:aws_access_key>');
+      expect(fanoutMeta.aliases_skipped[0]).toBe('<REDACTED:aws_access_key>');
+      expect(fanoutMeta.aliases_skipped[1]).toBe('asiapacificresources');
 
       // Real HTTP remote caller
       const minted = await mintLegacyToken(engine, { name: 'aws-alias-http-example', scopes: ['read'], takesHolders: ['world'], sourceGrant: ['default'] });

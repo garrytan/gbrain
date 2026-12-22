@@ -77,6 +77,37 @@ function sanitizeRetrievalAliasesAndNext(
       nextRetrieval = { ...nextRetrieval, match_names: cleanedNames };
     }
   }
+  if (r.fanout && typeof r.fanout === 'object' && !Array.isArray(r.fanout)) {
+    const fanoutObj = r.fanout as Record<string, unknown>;
+    let nextFanout: Record<string, unknown> = fanoutObj;
+    if (Array.isArray(fanoutObj.aliases_searched)) {
+      let searchedChanged = false;
+      const nextSearched = fanoutObj.aliases_searched.map(entry => {
+        if (!entry || typeof entry !== 'object') return entry;
+        const e = entry as Record<string, unknown>;
+        if (typeof e.alias !== 'string') return entry;
+        const cleaned = redactLowercasedAliasText(e.alias);
+        if (cleaned === e.alias) return entry;
+        searchedChanged = true;
+        return { ...e, alias: cleaned };
+      });
+      if (searchedChanged) nextFanout = { ...nextFanout, aliases_searched: nextSearched };
+    }
+    if (Array.isArray(fanoutObj.aliases_skipped)) {
+      let skippedChanged = false;
+      const nextSkipped = fanoutObj.aliases_skipped.map(item => {
+        if (typeof item !== 'string') return item;
+        const cleaned = redactLowercasedAliasText(item);
+        if (cleaned === item) return item;
+        skippedChanged = true;
+        return cleaned;
+      });
+      if (skippedChanged) nextFanout = { ...nextFanout, aliases_skipped: nextSkipped };
+    }
+    if (nextFanout !== fanoutObj) {
+      nextRetrieval = { ...nextRetrieval, fanout: nextFanout };
+    }
+  }
   if (Array.isArray(r.alias_fanout)) {
     const cleanedFanout = redactLowercasedAliasValue(r.alias_fanout);
     if (JSON.stringify(cleanedFanout) !== JSON.stringify(r.alias_fanout)) {
