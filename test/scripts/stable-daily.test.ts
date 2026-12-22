@@ -474,7 +474,7 @@ describe('daily: weekly floor', () => {
   });
 
   test('a soaked release stable.json lists as not_promotable is skipped on the important path: nothing is promoted and the fix release is soaked', async () => {
-    const published = JSON.stringify({ schema: 1, version: '1.0.1', commit: sha(1), promoted_at: '2026-11-01T05:17:00Z', known_bad: [], not_promotable: [{ version: '1.0.3', reason: 'preview exceeds its statement bound', fixed_in: '1.0.4' }] });
+    const published = JSON.stringify({ schema: 1, version: '1.0.1', commit: sha(1), promoted_at: '2026-11-08T05:17:00Z', known_bad: [], not_promotable: [{ version: '1.0.3', reason: 'preview exceeds its statement bound', fixed_in: '1.0.4' }] });
     const w = world(base({ published, importantPrs: [{ number: 20, merge: 2 }], runs: [soak(9, 3)] }));
     const r = await daily(w.deps);
     expect(r).toMatchObject({ action: 'soak_dispatched', version: '1.0.4' });
@@ -484,7 +484,7 @@ describe('daily: weekly floor', () => {
   });
 
   test('the weekly walk skips a not_promotable release too, and is never soaked', async () => {
-    const published = JSON.stringify({ schema: 1, version: '1.0.1', commit: sha(1), promoted_at: '2026-11-01T05:17:00Z', known_bad: [], not_promotable: [{ version: '1.0.4', reason: 'regression', fixed_in: '1.0.5' }] });
+    const published = JSON.stringify({ schema: 1, version: '1.0.1', commit: sha(1), promoted_at: '2026-11-02T05:17:00Z', known_bad: [], not_promotable: [{ version: '1.0.4', reason: 'regression', fixed_in: '1.0.5' }] });
     const w = world(base({ stable: old, published, runs: [soak(9, 3)] }));
     const r = await daily(w.deps);
     expect(r.action === 'promoted' && r.promotion.version).toBe('1.0.3');
@@ -493,7 +493,7 @@ describe('daily: weekly floor', () => {
   });
 
   test('a release stable.json lists as known_bad is never a candidate; an older qualifying release still promotes (#8792)', async () => {
-    const published = JSON.stringify({ schema: 1, version: '1.0.1', commit: sha(1), promoted_at: '2026-11-01T05:17:00Z', known_bad: ['1.0.3'] });
+    const published = JSON.stringify({ schema: 1, version: '1.0.1', commit: sha(1), promoted_at: '2026-11-02T05:17:00Z', known_bad: ['1.0.3'] });
     const w = world(base({ stable: old, published, runs: [soak(8, 2), soak(9, 3)] }));
     const r = await daily(w.deps);
     expect(r.action === 'promoted' && r.promotion.version).toBe('1.0.2');
@@ -552,6 +552,59 @@ describe('daily: the upgrade matrix gates stable (stability plan 3a)', () => {
     const dry = world(base({ stable: old, runs: [soak(9, 4)], matrix: [], dryRun: true }));
     expect(await daily(dry.deps)).toMatchObject({ action: 'dry_run', would: 'dispatch the upgrade matrix on v1.0.4' });
     expect(dry.posts).toEqual([]);
+  });
+
+  test('a red or unfinished matrix on the newest release falls back to the newest older release that passes every rule', async () => {
+    const red4 = redFrom(704, 4, [OLD_UPDATER]);
+    const active4 = { ...matrixRun(800, 4, RELEASES), status: 'in_progress', conclusion: null, receipt: null };
+    const green = (c: number) => matrixRun(MATRIX_ID + c, c, RELEASES);
+    const soaks = [soak(9, 4), soak(8, 3), soak(7, 2)];
+    for (const newest of [red4, active4]) {
+      const w = world(base({ stable: old, runs: soaks, matrix: [newest, green(3), green(2)] }));
+      expect(await daily(w.deps)).toMatchObject({ action: 'promoted', promotion: { version: '1.0.3', previous: '1.0.1' } });
+      expect(w.posts).toEqual([]);
+      const dry = world(base({ stable: old, runs: soaks, matrix: [newest, green(3), green(2)], dryRun: true }));
+      expect(await daily(dry.deps)).toMatchObject({ action: 'dry_run', would: expect.stringContaining('promote v1.0.3') });
+      expect([...dry.pushes, ...dry.posts]).toEqual([]);
+    }
+    const missing = world(base({ stable: old, runs: soaks, matrix: [green(3)] }));
+    expect(await daily(missing.deps)).toMatchObject({ action: 'promoted', promotion: { version: '1.0.3' } });
+    expect(missing.posts).toEqual([{ path: `repos/${REPO}/actions/workflows/upgrade-matrix.yml/dispatches`, body: { ref: 'master', inputs: { candidate: 'v1.0.4' } } }]);
+    const redToo = world(base({ stable: old, runs: soaks, matrix: [red4, redFrom(703, 3, [OLD_UPDATER]), green(2)] }));
+    expect(await daily(redToo.deps)).toMatchObject({ action: 'promoted', promotion: { version: '1.0.2' } });
+    expect(redToo.logs.filter(l => l.startsWith('::warning::')).join('\n')).toMatch(/v1\.0\.4|704/);
+  });
+
+  test('the fallback keeps every rule: soak, canary, not_promotable, the important fix, the daily limit, the off switch and never backwards', async () => {
+    const red4 = redFrom(704, 4, [OLD_UPDATER]);
+    const green = (c: number) => matrixRun(MATRIX_ID + c, c, RELEASES);
+    const both = [soak(9, 4), soak(8, 3)];
+    const matrix = [red4, green(3), green(2), green(1)];
+    const bads = JSON.stringify({ schema: 1, version: '1.0.1', commit: sha(1), promoted_at: old.message.match(/promoted_at: (.+)/)![1], known_bad: [], not_promotable: [{ version: '1.0.3', reason: 'regression', fixed_in: '1.0.4' }] });
+    const held: Array<Partial<World>> = [
+      { runs: [soak(9, 4)] },
+      { runs: [soak(9, 4), soak(8, 3, { conclusion: 'failure' })] },
+      { runs: both, canary: { '1.0.3': [canaryStatus('1.0.3', 'failure')] } },
+      { runs: both, canary: { '1.0.3': [] } },
+      { runs: both, published: bads },
+      { runs: both, matrix: [red4, redFrom(703, 3, [OLD_UPDATER])] },
+      { runs: both, matrix: [red4] },
+      { runs: both, stable: { version: '1.0.1', commit: 1, message: stableMessage('1.0.1', '2026-11-08T05:17:00Z') }, importantPrs: [{ number: 40, merge: 4 }] },
+      { runs: [...both, soak(7, 1)], stable: { version: '1.0.3', commit: 3, message: stableMessage('1.0.3', '2026-11-01T05:17:00Z') } },
+    ];
+    for (const over of held) {
+      const w = world(base({ stable: old, matrix, ...over }));
+      const r = await daily(w.deps);
+      expect(r).toMatchObject({ action: 'held' });
+      expect(r.why).toContain('failing from v0.60.241.0');
+      expect([...w.pushes, ...w.posts]).toEqual([]);
+    }
+    const limited = world(base({ stable: { version: '1.0.1', commit: 1, message: stableMessage('1.0.1', '2026-11-10T05:17:00Z') }, importantPrs: [{ number: 30, merge: 3 }], runs: both, matrix }));
+    expect(await daily(limited.deps)).toMatchObject({ action: 'waiting', version: '1.0.3' });
+    expect([...limited.pushes, ...limited.posts]).toEqual([]);
+    const off = world(base({ stable: old, runs: both, matrix, autoPromote: 'off' }));
+    expect(await daily(off.deps)).toMatchObject({ action: 'off' });
+    expect([...off.pushes, ...off.posts]).toEqual([]);
   });
 
   test('the soak dispatch on the newest release also dispatches the matrix on it when it has no run', async () => {
@@ -664,10 +717,16 @@ describe('daily: stable.json backfill (GBRA-346)', () => {
     expect(w.tags.stable!.message).toBe(tagged('1.0.1', 1));
     expect(w.api.some(a => a.startsWith('search/issues'))).toBe(false);
 
-    const stale = world(unrecorded({ published: JSON.stringify({ schema: 1, version: '1.0.0', commit: sha(0), known_bad: ['0.9.0'] }) }));
-    expect((await daily(stale.deps)).why).toBe('stable.json names v1.0.0, not stable v1.0.1');
-    expect(JSON.parse(stale.record()!)).toMatchObject({ version: '1.0.1', commit: sha(1), known_bad: ['0.9.0'] });
-    expect(stale.pushes[0]).toContain('--force-with-lease=refs/heads/stable-record:rec-published');
+  });
+
+  test('a record that disagrees with the stable tag stops the check, which writes, promotes and dispatches nothing', async () => {
+    for (const [version, commit, promoted_at] of [['1.0.0', 0, '2026-11-01T05:17:00Z'], ['1.0.1', 1, '2026-11-01T05:17:00Z']] as const) {
+      for (const dryRun of [false, true]) {
+        const w = world(unrecorded({ dryRun, published: JSON.stringify({ schema: 1, version, commit: sha(commit), promoted_at, known_bad: ['0.9.0'] }), importantPrs: [{ number: 30, merge: 3 }], runs: [soak(7, 1), soak(9, 3)] }));
+        await expect(daily(w.deps)).rejects.toThrow(new RegExp(`newest record on stable-record is v${version.replaceAll('.', '\\.')} at ${promoted_at}, but the stable tag is v1\\.0\\.1 at 2026-11-08T05:17:00Z`));
+        expect([...w.pushes, ...w.posts]).toEqual([]);
+      }
+    }
   });
 
   test('a dry run reports the backfill and writes nothing', async () => {

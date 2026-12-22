@@ -1088,8 +1088,11 @@ and keeps stable between one day and one week behind what matters:
   (`upgrade-matrix.yml` on master, `candidate=v<version>`), unless a matrix run
   is active, and a later run promotes; when it dispatches a soak on the
   newest release it dispatches the matrix on that release too. A red or
-  foreign run holds stable with a warning and is never re-dispatched by the
-  schedule: a maintainer fixes the break or promotes by hand.
+  foreign run raises a warning and is never re-dispatched by the
+  schedule: a maintainer fixes the break or promotes by hand. While the newest
+  soaked release has a red, foreign, missing or unfinished run, the check promotes the
+  newest older release that passes every rule on this page instead, including the
+  important fix it must contain. When none does, stable holds or waits as before.
 - **Install canary last.** The candidate also needs the install canary's pass
   on its release commit, checked as under "Install canary" above and again by
   `promote()`, and recorded as `install_canary`. A release the canary failed is
@@ -1130,17 +1133,24 @@ and keeps stable between one day and one week behind what matters:
 - **Missing record branch.** While `stable` exists but `stable-record` is missing or
   cannot be fetched, every forward move is refused, `rollback=true` on a newer release
   included; a rollback to an older release still works. If the branch was deleted, push
-  its last commit back with `git push origin <commit>:refs/heads/stable-record`. The
-  repository's Activity page and any clone's `origin/stable-record` still name that
-  commit. Do it before the next daily check, which otherwise starts a new record from
+  its last commit back with `git push origin <commit>:refs/heads/stable-record`. Take the
+  commit from the repository's Activity page: `origin/stable-record` in a clone may be out
+  of date. Do it before the next daily check, which otherwise starts a new record from
   the stable tag without the withdrawn releases.
+- **Outdated record.** Each promotion writes the stable tag and `stable.json` together, so
+  the newest record names the same version and `promoted_at` as the tag's message. When they
+  differ, the daily check stops with an error and writes nothing, and every forward move is
+  refused; a rollback to an older release still works. The usual cause is a `stable-record`
+  restored from an outdated copy: push its last commit as above. If that commit is lost and
+  the two name different versions, promote the current stable again with the soak run its tag
+  names, and pass any lost `withdraw` and `not_promotable` entries, because that writes a new
+  record on top of the outdated one.
 - **Who.** A schedule event runs only the workflow file as merged on the
   default branch, so a scheduled run promotes by rule without a maintainer. A
   manual dispatch defaults to `dry_run` (report only); `dry_run=false` needs an
   admin or maintainer before it dispatches a soak or promotes. It shares the `promote-stable` concurrency group, so it
   never races a manual promotion.
-- **Record first.** Before the reason check, when `stable.json` is missing or
-  names another commit than `stable`, it writes the record for the current
+- **Record first.** Before the reason check, when `stable.json` is missing, it writes the record for the current
   stable from the stable tag's message through the same re-promotion path as
   the manual backfill (no tag moves; release, exact tree, soak run and leases
   checked; `known_bad` carried forward) and stops; a dry run reports

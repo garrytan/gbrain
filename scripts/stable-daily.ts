@@ -10,11 +10,12 @@
  *    while the current stable record says `rollback: true` (a maintainer
  *    promotes by hand to resume).
  * 1b. When the published evidence record (stable.json on stable-record) is
- *    missing or names another commit than stable, it writes the record for
- *    the current stable first, from the stable tag's message, through
- *    promote()'s re-promotion path (no tag moves; the release, exact tree,
- *    soak run and leases are checked as for any promotion), and stops there
- *    (GBRA-346: stable was promoted before the record existed).
+ *    missing, it writes the record for the current stable first, from the
+ *    stable tag's message, through promote()'s re-promotion path (no tag
+ *    moves; the release, exact tree, soak run and leases are checked as for
+ *    any promotion), and stops there (GBRA-346: stable was promoted before
+ *    the record existed). When the record names another promotion than the
+ *    stable tag, the run is refused (promote-stable.ts checkRecordIsCurrent).
  * 2. A reason must exist: a merged PR labelled `stable:important` (set by the
  *    merge lane; the classes are in docs/RELEASING.md) that is in a published
  *    release but not in stable, or stable older than 7 days with a newer
@@ -37,8 +38,10 @@
  * 3b. The candidate also needs an upgrade matrix run on its exact tag and tree
  *    (stable-matrix.ts judgeMatrixRun): green, or past an open break as in 2b. No
  *    run yet: one matrix dispatch on the candidate tag, unless a matrix run is
- *    active. A red or foreign run holds stable (a maintainer decides) and is never
- *    re-dispatched by the schedule. promote() checks the run again.
+ *    active. A red or foreign run is never re-dispatched by the schedule (a
+ *    maintainer decides). While the newest soaked release has no green run, an older
+ *    release that passes every check here is promoted instead; when none does, the
+ *    run answers for the newest. promote() checks the run again.
  * 3c. The candidate also needs the install canary's pass: a trusted gbrain/install-canary commit status on its
  *    release commit (scripts/stable-canary.ts judgeCanary), read right after the soak so a release the canary
  *    failed is skipped for an older one before its matrix is dispatched or judged; one it has not tested yet (no
@@ -60,7 +63,7 @@ import { appendFileSync, mkdtempSync, readdirSync, readFileSync, rmSync } from '
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  authorize, compareVersions, currentStable, DOCS, MIN_HOURS_BETWEEN_PROMOTIONS, onReleaseBranch, processDeps, promote, promotionLimit, readPriorRecord, refExists, Refusal, requireSoakWorkflow, scheduleAuthorized, STABLE_REF,
+  authorize, checkRecordIsCurrent, compareVersions, currentStable, DOCS, MIN_HOURS_BETWEEN_PROMOTIONS, onReleaseBranch, processDeps, promote, promotionLimit, readPriorRecord, refExists, Refusal, requireSoakWorkflow, scheduleAuthorized, STABLE_REF,
   type PromoteDeps, type Promotion,
 } from './promote-stable.ts';
 import { judgeCanary, parseCanaryPosters, readCanaryStatuses } from './stable-canary.ts';
@@ -188,6 +191,7 @@ export async function daily(deps: DailyDeps): Promise<DailyResult> {
   const stableCommit = await ok(deps, ['rev-parse', `${STABLE_REF}^{commit}`]);
 
   const published = await readPriorRecord(deps);
+  if (published) await checkRecordIsCurrent(deps, published, current.version);
   if (published?.releaseCommit !== stableCommit) {
     const why = `stable.json ${published ? `names ${published.version ? `v${published.version}` : 'another release'}` : 'is not published'}, not stable v${current.version}`;
     if (deps.dryRun) return { action: 'dry_run', why, would: `backfill the record for v${current.version}` };
@@ -278,6 +282,8 @@ export async function daily(deps: DailyDeps): Promise<DailyResult> {
   let newestSoaked = false;
   const limit = await promotionLimit(deps, published, current.version, deps.now());
   let held = null as { version: string; why: string } | null;
+  /** The run's answer for the newest soaked release without a green matrix, given when no older release qualifies. */
+  let matrixBlock = null as DailyResult | null;
   for (const rel of releases) {
     if (!weekly && oldestImportant && compareVersions(rel.version, oldestImportant) < 0) break;
     const tree = await treeOf(deps, rel.commit);
@@ -306,16 +312,21 @@ export async function daily(deps: DailyDeps): Promise<DailyResult> {
     if (canary.state === 'failure') { skipCanary(); continue; }
     const matrix = await matrixRunFor(rel.version);
     if (!matrix) {
-      if (activeMatrix) return { action: 'waiting', why: `${reason}; v${rel.version} passed its soak and upgrade matrix run ${activeMatrix.html_url} is still running.`, version: rel.version };
-      if (deps.dryRun) return { action: 'dry_run', why: reason, would: `dispatch the upgrade matrix on v${rel.version}` };
-      await dispatchMatrix(rel.version);
-      return { action: 'matrix_dispatched', why: `${reason}; v${rel.version} passed its soak and has no upgrade matrix run yet.`, version: rel.version };
+      if (matrixBlock) continue;
+      if (activeMatrix) matrixBlock = { action: 'waiting', why: `${reason}; v${rel.version} passed its soak and upgrade matrix run ${activeMatrix.html_url} is still running.`, version: rel.version };
+      else if (deps.dryRun) matrixBlock = { action: 'dry_run', why: reason, would: `dispatch the upgrade matrix on v${rel.version}` };
+      else {
+        await dispatchMatrix(rel.version);
+        matrixBlock = { action: 'matrix_dispatched', why: `${reason}; v${rel.version} passed its soak and has no upgrade matrix run yet.`, version: rel.version };
+      }
+      deps.log(`[stable-daily] v${rel.version} has no finished upgrade matrix run, so an older release that qualifies goes first.`);
+      continue;
     }
     const judged = judgeMatrixRun(matrix.run, matrix.receipt, { version: rel.version, commit: rel.commit, tree: tree! }, breakIssue);
     if (!judged.ok) {
-      const why = `${reason}; ${judged.why}, so stable holds and a maintainer decides.`;
-      deps.log(`::warning::Daily stable check: ${why} Docs: docs/RELEASING.md#daily-stable-check`);
-      return { action: 'held', why };
+      deps.log(`::warning::Daily stable check: v${rel.version} is skipped: ${judged.why}; a maintainer decides on it. Docs: docs/RELEASING.md#daily-stable-check`);
+      matrixBlock ??= { action: 'held', why: `${reason}; ${judged.why}, and no older release qualifies, so stable holds and a maintainer decides.` };
+      continue;
     }
     if (canary.state === 'untested') { skipCanary(); continue; }
     deps.log(`[stable-daily] ${canary.why}.`);
@@ -333,6 +344,7 @@ export async function daily(deps: DailyDeps): Promise<DailyResult> {
   }
 
   if (held && newestSoaked) return { action: 'waiting', why: `${held.why}.`, version: held.version };
+  if (!held && matrixBlock) return matrixBlock;
   if (canaryBlock && newestSoaked) {
     if (canaryBlock.state === 'untested') {
       const why = `${reason}; ${canaryBlock.why}, and no older release qualifies, so stable waits for the install canary`;

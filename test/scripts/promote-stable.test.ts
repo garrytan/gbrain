@@ -488,7 +488,7 @@ describe('promote', () => {
       h.deps.git = async (args, input) => (args[0] === 'rev-list' ? { code: 128, stdout: '', stderr: 'fatal: bad object' } : git(args, input));
     };
     const cases: Array<[(h: ReturnType<typeof harness>) => void, RegExp]> = [
-      [h => { delete h.repo.recordBranch; }, /stable-record branch could not be fetched although stable is v0\.60\.360\.0.*git push origin <commit>:refs\/heads\/stable-record/],
+      [h => { delete h.repo.recordBranch; }, /stable-record branch could not be fetched although stable is v0\.60\.360\.0.*a clone may be out of date.*git push origin <commit>:refs\/heads\/stable-record/],
       [h => { h.repo.failFetch = true; }, /stable-record branch could not be fetched.*If GitHub did not answer, re-run/],
       [unlistable, /Could not list the stable record history/],
       [h => { movedTo(h, '0.60.360.0', 48, { promoted_at: 'yesterday' }); }, /has no readable version and promoted_at/],
@@ -506,6 +506,50 @@ describe('promote', () => {
       back.deps.ghApi = (api => async path => (path.includes('/actions/runs/') ? { status: 'completed', conclusion: 'success', path: SOAK, head_sha: sha('c') } : api(path)))(back.deps.ghApi);
       expect(await promote(back.deps, inputs({ version: '0.60.359.0', rollback: true, reason: 'sync regression' }))).toMatchObject({ version: '0.60.359.0', previous: '0.60.360.0' });
     }
+  });
+
+  test('a record that disagrees with the stable tag refuses every forward move and names both; a rollback still works', async () => {
+    const stableTag = (h: ReturnType<typeof harness>, promoted_at: string) => { h.repo.tags.stable!.message = `gbrain stable channel: v0.60.360.0\n\nversion: 0.60.360.0\npromoted_at: ${promoted_at}\n`; };
+    const outdated: Array<[(h: ReturnType<typeof harness>) => void, RegExp]> = [
+      [h => { movedTo(h, '0.60.359.0', 48); }, /newest record on stable-record is v0\.60\.359\.0 at .*, but the stable tag is v0\.60\.360\.0.*promote v0\.60\.360\.0 again/],
+      [h => { movedTo(h, '0.60.360.0', 0, { promoted_at: '2026-10-19T17:00:00Z' }); stableTag(h, '2026-10-21T16:00:00Z'); }, /v0\.60\.360\.0 at 2026-10-19T17:00:00Z, but the stable tag is v0\.60\.360\.0 at 2026-10-21T16:00:00Z.*Activity page/],
+    ];
+    for (const [damage, refusal] of outdated) {
+      for (const over of [{}, { rollback: true, reason: 'labelled a rollback' }]) {
+        const h = harness();
+        damage(h);
+        await refusedAsync(promote(h.deps, inputs(over)), refusal);
+        expect(h.calls.filter(c => c.startsWith('push') || c.startsWith('tag -a'))).toEqual([]);
+      }
+      const back = harness();
+      damage(back);
+      back.repo.tags['v0.60.359.0'] = { commit: sha('c') };
+      back.deps.ghApi = (api => async path => (path.includes('/actions/runs/') ? { status: 'completed', conclusion: 'success', path: SOAK, head_sha: sha('c') } : api(path)))(back.deps.ghApi);
+      expect(await promote(back.deps, inputs({ version: '0.60.359.0', rollback: true, reason: 'sync regression' }))).toMatchObject({ version: '0.60.359.0' });
+    }
+    const agrees = harness();
+    movedTo(agrees, '0.60.360.0', 0, { promoted_at: '2026-10-19T17:00:00Z' });
+    stableTag(agrees, '2026-10-19T17:00:00Z');
+    expect(await promote(agrees.deps, inputs())).toMatchObject({ version: '0.60.361.0' });
+  });
+
+  test('a rollback whose record sits on an outdated copy counts from its own time, because the move it undid is missing', async () => {
+    const at = (hours: number) => new Date(NOW.getTime() - hours * 3_600_000).toISOString();
+    const limit = async (records: object[], hours: number) => {
+      const ids = records.map((_, i) => `r${i}`);
+      const git: PromoteDeps['git'] = async args => {
+        if (args[0] === 'rev-list') return ok(ids.join('\n'));
+        if (args[0] === 'show') return ok(JSON.stringify(records[ids.indexOf(args[1]!.split(':')[0]!)]));
+        return ok();
+      };
+      const head = records[0] as { version: string; promoted_at: string };
+      return promotionLimit({ ...harness().deps, git }, { commit: 'r0', fetched: true, version: head.version, promotedAt: head.promoted_at }, head.version, new Date(NOW.getTime() - hours * 3_600_000));
+    };
+    const back = { version: '1.0.0', previous: '1.0.1', rollback: true, promoted_at: at(24) };
+    const forward = (version: string, previous: string, hours: number) => ({ version, previous, rollback: false, promoted_at: at(hours) });
+    expect(await limit([back, forward('1.0.0', '0.9.0', 72)], 20)).toMatchObject({ version: '1.0.0' });
+    expect(await limit([back, forward('1.0.1', '1.0.0', 72)], 20)).toBeNull();
+    expect(await limit([back, back, forward('1.0.1', '1.0.0', 72)], 20)).toBeNull();
   });
 
   test('rollback=true on a newer release that was never stable is a forward move, so it waits; restoring one that was stable before does not', async () => {
@@ -798,8 +842,8 @@ describe('promote against real git', () => {
       const later = (hours: number) => () => new Date(NOW.getTime() + hours * 3_600_000);
       await promote({ ...deps('1.0.0'), now: later(24) }, inputs({ version: '1.0.0', rollback: true, reason: 'regression', withdraw: ['1.0.1'] }));
       const recordHead = git(dir, '--git-dir', origin, 'rev-parse', 'refs/heads/stable-record');
-      expect(await promotionLimit(deps('1.0.0'), { commit: recordHead, fetched: true }, '1.0.0', later(46 - 1 / 3600)())).toMatchObject({ version: '1.0.1' });
-      expect(await promotionLimit(deps('1.0.0'), { commit: recordHead, fetched: true }, '1.0.0', later(47)())).toBeNull();
+      expect(await promotionLimit(deps('1.0.0'), { commit: recordHead, fetched: true, version: '1.0.0', promotedAt: null }, '1.0.0', later(46 - 1 / 3600)())).toMatchObject({ version: '1.0.1' });
+      expect(await promotionLimit(deps('1.0.0'), { commit: recordHead, fetched: true, version: '1.0.0', promotedAt: null }, '1.0.0', later(47)())).toBeNull();
       expect(git(work, 'ls-remote', origin, 'refs/tags/stable^{}').split('\t')[0]).toBe(git(work, 'rev-parse', 'v1.0.0^{commit}'));
       expect(git(work, 'ls-remote', origin, 'refs/tags/stable-v1.0.0').split('\t')[0]).toBe(record);
       // The evidence record moved with the tag, in the same push, and carries the withdrawal; its history is the audit log.
