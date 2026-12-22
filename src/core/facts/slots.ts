@@ -258,9 +258,10 @@ const PREMISES_RE = /(?:^|\s)(?:hq|headquarters|office|campus|branch|site|buildi
 const PERSONAL_TITLE_RE = /^(?:dr|mr|mrs|ms|mx|prof|professor|sir|aunt|uncle)\b/iu;
 const ORG_LIKE_SLUG_RE = /^(?:compan(?:y|ies)|orgs?|organi[sz]ations?|projects?|products?|funds?|startups?|clients?|customers?|vendors?)\//;
 const JOB_TITLE_RE = /\b(?:chief|c[a-z]{1,2}o|[esa]?vp|president|director|head|manager|lead|leader|principal|partner|(?:co-?)?founder|chair(?:man|woman|person)?|engineer|architect|analyst|designer|officer|counsel|scientist|researcher|developer|editor|producer|professor|dean|secretary|treasurer|coordinator|specialist|consultant|associate|administrator|supervisor|controller|advis[eo]r|strategist|recruiter|executive|fellow|captain|commissioner|minister|ambassador|judge|trustee|coach|curator|nurse|teacher|attorney|accountant|superintendent|programmer|writer|technician|planner|operator|surgeon|physician)\b/iu;
-const NON_JOB_ROLE_RE = /\b(?:of\s+the\s+(?:year|month|week|quarter|season|decade|day)|under\s+\d+|for\s+the\s+(?:evening|night|day|weekend|event|meeting|show)|awards?|prize|medal|club|gym|choir|band|league|society|committee|association|pta|hoa|play|musical|crime)\b|\b(?:best|top|most)\s/iu;
-/** "at nine", "for 10 hours", "at 5pm", but not a company such as 3M. */
-const CLOCK_OR_COUNT_RE = /^\d[\d:.,]*(?:am|pm|h|hrs?|k|st|nd|rd|th)?(?![\p{L}\p{N}])/iu;
+const NON_JOB_ROLE_RE = /\b(?:of\s+the\s+(?:year|month|week|quarter|season|decade|day)|under\s+\d+|for\s+the\s+(?:evening|night|day|weekend|event|meeting|show)|awards?|prize|medal|club|gym|choir|band|league|society|committee|association|pta|hoa|play|musical|crime)\b/iu;
+const SUPERLATIVE_HONOR_RE = /\b(?:best|top|most)\s/iu;
+/** A company such as 3M or 1Password, not "5pm", "2x speed" or "10 hours". */
+const DIGIT_LED_ORG_RE = /^(?!\d[\d:.,]*(?:[AP]M|[HKX])\b)\d+[\p{L}\p{N}&-]*\p{Lu}/u;
 const NON_JOB_ADVERBIAL_RE = /^(?:(?:a|an|the)\s+)?(?:expected|intended|designed|planned|advertised|usual|normal|before|well|if|though|part(?=\s+of\b)|one(?=\s+of\b|\s*$)|(?:long|much|hard|fast)(?=\s+as\b|\s*$))(?![\p{L}\p{N}-])/iu;
 const TIME_TAIL_RE = new RegExp(
   String.raw`^[\s,]*(?:(?:in|on|since|from|by|around|until|as\s+of|starting|effective|early|late|earlier|mid|back|the|at\s+the\s+(?:start|end|beginning)\s+of)[\s-]+){0,3}(?:(?:\d{1,2}\s+)?${TIME_WORD_PAT}(?:\s+\d{1,2}(?:st|nd|rd|th)?)?(?:,?\s+\d{4})?|\d{4}(?:-\d{2}(?:-\d{2})?)?|q[1-4]|spring|summer|fall|autumn|winter|(?:last|this|next|\d+|a\s+few|two|three|several)\s+(?:day|week|month|year|quarter|spring|summer|fall|autumn|winter|${TIME_WORD_PAT})s?(?:\s+ago)?|yesterday|today|recently|again|now|already|officially|permanently|earlier)(?![\p{L}\p{N}-])`,
@@ -333,7 +334,7 @@ function employerCueStatesChange(clause: string, following: string, stint: reado
   if (!works) return !/^(?:left|joined)\b/iu.test(clause);
   const name = leadingName(works[1]!);
   if (!name) return EMPLOYER_KIND_RE.test(works[1]!);
-  return !CALENDAR_NAME_RE.test(name) && !CLOCK_OR_COUNT_RE.test(name) && !PREMISES_RE.test(/^\S*\s*[\p{L}]*/u.exec(works[1]!.slice(name.length))![0].trim());
+  return !CALENDAR_NAME_RE.test(name) && (!/^\d/.test(name) || DIGIT_LED_ORG_RE.test(name)) && !PREMISES_RE.test(/^\S*\s*[\p{L}]*/u.exec(works[1]!.slice(name.length))![0].trim());
 }
 
 function locationCueStatesChange(subject: string, clause: string, stint: readonly SlotRow[]): boolean {
@@ -351,7 +352,7 @@ function locationCueStatesChange(subject: string, clause: string, stint: readonl
 }
 
 function roleCueStatesChange(clause: string): boolean {
-  if (NON_JOB_ROLE_RE.test(clause.replace(/\s(?:at|with)\s+(?-i:\p{Lu}).*$/iu, ''))) return false;
+  if (NON_JOB_ROLE_RE.test(clause) || SUPERLATIVE_HONOR_RE.test(clause.replace(/\s(?:at|with)\s+(?-i:\p{Lu}).*$/iu, ''))) return false;
   const title = (text: string) => JOB_TITLE_RE.test(text.split(/\s(?:of|at|in|on|for|to|with|by|after|from|during)\s|,/iu)[0]!) || /^(?:an?\s+)?member\s+of\s+(?:the\s+)?technical\s+staff\b/iu.test(text);
   const named = /^(?:(?:was|were|been)\s+(?:named|appointed)\s+(?:as\s+)?|became\s+)(.+)$/iu.exec(clause);
   if (named) return title(named[1]!);
@@ -508,10 +509,10 @@ const OWN_ATTRIBUTE_RE: Readonly<Record<string, RegExp>> = {
   location: /^(?:(?:new|main|global|corporate|company|registered)\s+)?(?:headquarters|hq|head\s+office|office|home|family|base|residence)$/iu,
   plan: /^(?:(?:current|own|company|annual|monthly)\s+)?(?:plan|subscription|tier|account|package)$/iu,
   status: /^(?:(?:current|project|funding)\s+)?(?:status|stage|phase)$/iu,
-  lead: /^$/,
 };
-const REPORTED_PRONOUN_RE = /^(?:he|she|they|it|his|her|their|its)\b/iu;
-const REPORTING_VERB_RE = /\s(?:said|says|told|mentioned|announced|reported|heard|shared|confirmed|wrote|posted|saying|stating|reporting|noting|mentioning|confirming)\b/iu;
+const GENERIC_ENTITY_START_RE = /^(?:he|she|they|it|i|we|(?:the\s+)?(?:user|company|org|organi[sz]ation|team|project|office|hq|headquarters))\b/iu;
+const PRONOUN_START_RE = /^(?:he|she|they|it|his|her|their|its)\b/iu;
+const REPORTING_VERB_RE = /^.*(?=\s(?:said|says|told|mentioned|announced|reported|heard|shared|confirmed|wrote|posted|noted|stated|explained|replied|added|clarified|saying|stating|reporting|noting|mentioning|confirming)\b)/iu;
 /** "the server", "her flight": a thing named without the entity, unless it is the entity's own attribute or a plain word for the entity. */
 const UNNAMED_THING_RE = /^(?:the|an?|this|that|my|our|his|her|their|its)\s+([\p{L}\p{N}\s-]+)$/iu;
 const ENTITY_NOUN_RE = /\b(?:user|company|startup|firm|business|org|organi[sz]ation|agency|studio|fund|group|nonprofit|team|project|product|client|customer|founder|ceo|couple)$/iu;
@@ -573,22 +574,37 @@ function withoutTrailingAuxiliaries(text: string): string {
 const MAX_CUES_READ = 16;
 const MAX_SENTENCE_CHARS = 1000;
 
-/** The first cue in the fact whose own clause states a change of the stint's attribute for its entity; a cue that does not is passed over, not final. */
-function findUnslottedCueMatch(fact: string, stint: readonly SlotRow[], isAboutEntity: (cue: RegExpExecArray) => boolean): RegExpExecArray | null {
+/**
+ * Whether some cue in the fact states a change of the stint's attribute for its entity. A cue that does not is passed
+ * over, not final; once one is about somebody else, a later pronoun may mean them, so only the entity's name counts.
+ */
+function someCueEndsStint(fact: string, u: UnslottedTransitionRow, stint: readonly SlotRow[]): boolean {
   const dim = stint[0]!.dimension;
   const base = slotBaseDimension(dim);
   const cue = UNSLOTTED_TRANSITION_CUES[base];
-  if (!cue) return null;
+  if (!cue) return false;
+  const cues: RegExpExecArray[] = [];
   for (const each of base === 'employer' ? [cue, UNSLOTTED_EMPLOYER_JOINED_RE] : [cue]) {
     each.lastIndex = 0;
     for (let m = each.exec(fact), read = 0; m && read < MAX_CUES_READ; m = each.exec(fact), read++) {
       each.lastIndex = m.index + 1;
-      if (sentenceAround(fact, m.index).text.length > MAX_SENTENCE_CHARS) continue;
-      if (each === UNSLOTTED_EMPLOYER_JOINED_RE && UNSLOTTED_EMPLOYER_NON_ORG_JOIN_RE.test(extractClauseParts(fact, m.index).afterClause)) continue;
-      if (cueStatesChange(fact, m, dim, stint) && isAboutEntity(m)) return m;
+      if (sentenceAround(fact, m.index).text.length <= MAX_SENTENCE_CHARS) cues.push(m);
     }
   }
-  return null;
+  let nameRequired = false;
+  for (const m of cues.sort((a, b) => a.index - b.index)) {
+    if (!cueIsAboutEntity(fact, m, u, stint, nameRequired)) { nameRequired ||= base !== 'lead'; continue; }
+    if (base === 'employer' && /^joined/iu.test(m[0]) && UNSLOTTED_EMPLOYER_NON_ORG_JOIN_RE.test(extractClauseParts(fact, m.index).afterClause)) continue;
+    if (cueStatesChange(fact, m, dim, stint) && cueIsInScope(fact, m, dim)) return true;
+  }
+  return false;
+}
+
+function cueIsInScope(fact: string, cue: RegExpExecArray, dim: string): boolean {
+  const base = slotBaseDimension(dim);
+  if (!SCOPED_SLOT_BASES.has(base)) return true;
+  const { subjectPart, afterClause } = extractClauseParts(fact, cue.index, cue.index + cue[0].length);
+  return unslottedMatchesScope(`${subjectPart} ${afterClause}`, base, dim === base ? '' : dim.slice(base.length + 1));
 }
 
 function sentenceAround(fact: string, at: number): { start: number; text: string } {
@@ -600,28 +616,33 @@ function sentenceAround(fact: string, at: number): { start: number; text: string
   return { start, text: fact.slice(start, end) };
 }
 
-/** The words before and after a cue in its clause. `reporter` is who said it ("Bob said" in "Bob said he joined Globex"), when someone did. */
-function extractClauseParts(fact: string, matchStart: number, cueEnd = matchStart): { subjectPart: string; afterClause: string; reporter: string | null } {
+/**
+ * The words before and after a cue in its clause. `antecedent` is whom a pronoun subject refers to: the nearest speaker
+ * ("Bob" in "Bob said he joined Globex") or else the clause before ("Bob quit" in "Bob quit and he joined Globex"). In "Bob quit and joined Globex" that clause is the subject.
+ */
+function extractClauseParts(fact: string, matchStart: number, cueEnd = matchStart): { subjectPart: string; afterClause: string; antecedent: string | null } {
   const { start, text } = sentenceAround(fact, matchStart);
   const sentLeft = text.slice(0, matchStart - start);
   let beforeRaw = sentLeft;
+  let clauseBefore: string | null = null;
   COORD_CONJ_RE.lastIndex = 0;
   let lastCoord: { start: number; end: number } | null = null;
   let cm: RegExpExecArray | null;
   while ((cm = COORD_CONJ_RE.exec(sentLeft)) !== null) lastCoord = { start: cm.index, end: cm.index + cm[0].length };
   if (lastCoord) {
-    const afterCoord = sentLeft.slice(lastCoord.end).replace(LEADING_ADVERBIAL_RE, '').trim();
+    const afterCoord = withoutTrailingAuxiliaries(sentLeft.slice(lastCoord.end).trimStart().replace(LEADING_ADVERBIAL_RE, ''));
     beforeRaw = afterCoord ? sentLeft.slice(lastCoord.end) : sentLeft.slice(0, lastCoord.start);
+    clauseBefore = sentLeft.slice(0, lastCoord.start);
   }
   const intro = REPORTING_INTRO_RE.exec(beforeRaw)?.[0];
   const subjectPart = beforeRaw.slice(intro?.length ?? 0).replace(LEADING_ADVERBIAL_RE, '').trim();
-  const reporter = intro === undefined ? null
-    : withoutTrailingAuxiliaries(` ${intro}`.split(REPORTING_VERB_RE)[0]!.trim().replace(LEADING_ADVERBIAL_RE, ''));
+  const speaker = intro && REPORTING_VERB_RE.exec(` ${intro}`)?.[0].replace(REPORTING_INTRO_RE, '');
+  const antecedent = (speaker ?? clauseBefore)?.trim().replace(LEADING_ADVERBIAL_RE, '') || null;
   const afterSent = text.slice(matchStart - start);
   COORD_CONJ_RE.lastIndex = Math.max(0, cueEnd - matchStart);
   const nextCoord = COORD_CONJ_RE.exec(afterSent);
   const afterClause = nextCoord ? afterSent.slice(0, nextCoord.index) : afterSent;
-  return { subjectPart, afterClause, reporter };
+  return { subjectPart, afterClause, antecedent };
 }
 
 function subjectMatchesEntity(subjectPart: string, phrases: readonly string[], requireExplicitMatch: boolean, exactOrgStems: readonly string[] = []): boolean {
@@ -663,34 +684,36 @@ function unslottedTransitionMatchesSlot(u: UnslottedTransitionRow, stint: readon
   if (SPECULATIVE_OR_NEGATED_TRANSITION_RE.test(fact)) return false;
   const base = slotBaseDimension(stint[0]!.dimension);
   if (u.allowed_dimensions && !u.allowed_dimensions.includes(base)) return false;
-  return findUnslottedCueMatch(fact, stint, cue => cueIsAboutEntity(fact, cue, u, stint)) !== null && !restatesStintValue(fact, stint);
+  return someCueEndsStint(fact, u, stint) && !restatesStintValue(fact, stint);
 }
 
-function cueIsAboutEntity(fact: string, cue: RegExpExecArray, u: UnslottedTransitionRow, stint: readonly SlotRow[]): boolean {
-  const dim = stint[0]!.dimension;
-  const base = slotBaseDimension(dim);
+function cueIsAboutEntity(fact: string, cue: RegExpExecArray, u: UnslottedTransitionRow, stint: readonly SlotRow[], nameRequired: boolean): boolean {
+  const base = slotBaseDimension(stint[0]!.dimension);
   const { phrases, exactOrgStems } = deriveEntitySurfacePhrases(stint[0]!.entity_slug, u.entity_phrases, base);
-  const { subjectPart, afterClause, reporter } = extractClauseParts(fact, cue.index, cue.index + cue[0].length);
-  // "Bob said he joined Globex": the pronoun is whoever spoke, so the speaker must be the entity.
-  if (reporter && base !== 'lead' && REPORTED_PRONOUN_RE.test(subjectPart)
-    && !(subjectMatchesEntity(reporter, phrases, false, exactOrgStems) && subjectIsEntityItself(reporter, phrases, 'employer'))) return false;
+  const { subjectPart, afterClause, antecedent } = extractClauseParts(fact, cue.index, cue.index + cue[0].length);
+  if (base !== 'lead') {
+    if (nameRequired && !subjectMatchesEntity(subjectPart, phrases, true, exactOrgStems)) return false;
+    if (antecedent && PRONOUN_START_RE.test(subjectPart) && !GENERIC_ENTITY_START_RE.test(antecedent)
+      && !(subjectMatchesEntity(antecedent, phrases, false, exactOrgStems) && subjectIsEntityItself(antecedent, phrases, 'employer'))) return false;
+  }
   if (base === 'lead') {
     const targetInAfter = textHasAnyEntityPhrase(afterClause, phrases);
     const targetAsSubject = LEAD_PASSIVE_OR_ORG_SUBJECT_RE.test(afterClause) && subjectMatchesEntity(subjectPart, phrases, true, exactOrgStems);
     if (u.cross_entity && !targetInAfter && !targetAsSubject) return false;
     if (!u.cross_entity && !targetInAfter && !targetAsSubject && LEAD_EXPLICIT_OBJECT_RE.test(afterClause)) return false;
     // "Acme now leads the market": the entity leads something else, nobody new leads the entity.
-    if (!targetInAfter && !targetAsSubject && subjectMatchesEntity(subjectPart, phrases, true, exactOrgStems) && subjectIsEntityItself(subjectPart, phrases, base)) return false;
+    if (!targetInAfter && !targetAsSubject && subjectMatchesEntity(subjectPart, phrases, true, exactOrgStems) && !JOB_TITLE_RE.test(subjectPart)
+      && (subjectIsEntityItself(subjectPart, phrases, base) || !/^(?!the\b)(?-i:\p{Lu})/iu.test(subjectPart))) return false;
   } else if (base === 'vendor') {
     if (!subjectMatchesEntity(subjectPart, phrases, Boolean(u.cross_entity), exactOrgStems)) return false;
   } else {
     if (u.cross_entity) return false;
+    // "She sold the house and moved to Lisbon": the clause before is the subject, and it starts with the entity's pronoun.
+    if (antecedent && subjectPart === antecedent && GENERIC_ENTITY_START_RE.test(antecedent)) return true;
     if (!subjectMatchesEntity(subjectPart, phrases, false, exactOrgStems)) return false;
     if (!subjectIsEntityItself(subjectPart, phrases, base)) return false;
   }
-  if (!SCOPED_SLOT_BASES.has(base)) return true;
-  const colon = dim.indexOf(':');
-  return unslottedMatchesScope(`${subjectPart} ${afterClause}`, base, colon >= 0 ? dim.slice(colon + 1) : '');
+  return true;
 }
 
 /**
