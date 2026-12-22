@@ -206,6 +206,39 @@ for (const kind of testBackends()) describe(`#13113 synopsis spend pressure (${k
     await engine.executeRaw(`DELETE FROM pages WHERE slug = 'notes/tango-example'`);
   }, 60_000);
 
+  // Runs `before` ahead of the first statement that contains `text`, then restores the engine.
+  const beforeQuery = async <T>(text: string, before: () => Promise<unknown>, run: () => Promise<T>): Promise<T> => {
+    const { executeRaw } = engine;
+    let done = false;
+    engine.executeRaw = (async function (this: BrainEngine, ...args: Parameters<typeof executeRaw>) {
+      if (!done && args[0].includes(text)) { done = true; await before(); }
+      return executeRaw.apply(this, args);
+    }) as typeof executeRaw;
+    try { return await run(); } finally { engine.executeRaw = executeRaw; expect(done).toBe(true); }
+  };
+
+  test('a waiting call is not sent while the chunk that settled the page still releases its lease', async () => {
+    await seed('notes/uniform-example');
+    const { attempt, drop } = await claimed('notes/uniform-example', 0.3);
+    stopReason = 'refusal';
+    expect(await beforeQuery('DELETE FROM subagent_rate_leases WHERE id', () => new Promise(resolve => setTimeout(resolve, 1000)), () => attempt(20_000)))
+      .toMatchObject({ ok: true, mode_applied: 'title' });
+    expect(calls).toBe(1);
+    await drop();
+    await engine.executeRaw(`DELETE FROM pages WHERE slug = 'notes/uniform-example'`);
+  }, 60_000);
+
+  test('once one chunk gives up on another job\'s holds, the page\'s other calls are not sent when those holds settle', async () => {
+    await seed('notes/victor-example');
+    const { spend, attempt, drop } = await claimed('notes/victor-example', 0.5);
+    const hold = await reserveGroup(engine, { budgetKey: `group:${spend.group_id}`, capCents: 50, estimatedCents: 49, model: MODEL, provider: 'anthropic' });
+    expect(await beforeQuery('FROM minion_lease_pressure_log WHERE job_id', () => settle(engine, hold.reservationId, 0), () => attempt(50).catch(error => error)))
+      .toBeInstanceOf(SpendGroupPressureError);
+    expect(calls).toBe(0);
+    await drop();
+    await engine.executeRaw(`DELETE FROM pages WHERE slug = 'notes/victor-example'`);
+  }, 60_000);
+
   test('a page never gives up on its own calls, even when one takes longer than the wait', async () => {
     await seed('notes/iota-example');
     const total = await chunkCount('notes/iota-example');

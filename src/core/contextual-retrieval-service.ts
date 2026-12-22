@@ -832,9 +832,14 @@ async function synopsisWrappedTexts(opts: {
   const wrappedTexts: string[] = new Array(chunks.length);
   // A failed call keeps its spend hold, which can refuse the calls beside it: the chunk's failure decides the page then.
   let failed: ChunkSynopsisPhase1Error | null = null;
-  // That failure settles the whole page, so a call the spend guard held back meanwhile is not sent when it lets go.
-  const unlessFailed = <T>(run: () => Promise<T>) => !hasAIInvocationGuard() ? run() : withAIInvocationGuard(async () => {
-    if (failed) throw failed;
+  // Any failure decides the whole page, so a call the spend guard held back meanwhile is not sent when it lets go.
+  let stopped: { error: unknown } | null = null;
+  const onFailure = (error: unknown) => {
+    stopped ??= { error };
+    if (error instanceof ChunkSynopsisPhase1Error) failed ??= error;
+  };
+  const unlessStopped = <T>(run: () => Promise<T>) => !hasAIInvocationGuard() ? run() : withAIInvocationGuard(async () => {
+    if (stopped) throw stopped.error;
     return { settle: async () => {} };
   }, run, { inherit: true });
   const poolResult = await runSlidingPool({
@@ -844,12 +849,7 @@ async function synopsisWrappedTexts(opts: {
     onError: 'abort',
     failureLabel: (c) => String(c.chunk_index),
     onItem: async (c, i) => {
-      try {
-        wrappedTexts[i] = await unlessFailed(() => buildWrappedChunkText({ ...opts, chunk: c }));
-      } catch (err) {
-        if (err instanceof ChunkSynopsisPhase1Error) failed ??= err;
-        throw err;
-      }
+      wrappedTexts[i] = await unlessStopped(() => buildWrappedChunkText({ ...opts, chunk: c, onFailure }));
     },
   }).catch(err => { if (failed && isAIInvocationPolicyError(err)) return failed.result; throw err; });
   if ('kind' in poolResult) return poolResult;
@@ -882,6 +882,8 @@ async function buildWrappedChunkText(opts: {
   synopsisModel: string;
   /** #3883: resolved output-token cap (undefined → page-summary default). */
   synopsisMaxTokens?: number;
+  /** Called with the error this throws, before the lease is released. */
+  onFailure: (error: unknown) => void;
 }): Promise<string> {
   const { chunk: c, sourceText, title, args, synopsisModel, synopsisMaxTokens } = opts;
 
@@ -923,6 +925,10 @@ async function buildWrappedChunkText(opts: {
       abortSignal: args.abortSignal,
       maxTokens: synopsisMaxTokens,
     });
+    if (synopsisResult.kind !== 'success') throw synopsisFailure(synopsisResult);
+  } catch (err) {
+    opts.onFailure(err);
+    throw err;
   } finally {
     if (leaseAcquired && args.releaseSynopsisLease) {
       try {
@@ -934,39 +940,26 @@ async function buildWrappedChunkText(opts: {
     }
   }
 
-  if (synopsisResult.kind === 'success') {
-    const prefix = buildContextualPrefix(title, synopsisResult.synopsis);
-    return wrapChunkForEmbedding(c.chunk_text, prefix, c.chunk_source);
-  }
+  const prefix = buildContextualPrefix(title, synopsisResult.synopsis);
+  return wrapChunkForEmbedding(c.chunk_text, prefix, c.chunk_source);
+}
 
-  // Failure classification per D27 P1-2:
-  //   refusal | empty | malformed → page-level fall-back to title-only
-  //   auth_failure → permanent (won't fix with retry)
-  //   rate_limit | timeout | network | provider_5xx → transient
-  //   source_missing → walked into fallback already; would be 'malformed'
-  //     from generatePerChunkSynopsis if we ever propagated it here
-  if (
-    synopsisResult.kind === 'refusal' ||
-    synopsisResult.kind === 'empty' ||
-    synopsisResult.kind === 'malformed'
-  ) {
-    throw new ChunkSynopsisPhase1Error({
-      kind: 'page_level_fallback_requested',
-      cause: synopsisResult.kind,
-    });
+/**
+ * Failure classification per D27 P1-2:
+ *   refusal | empty | malformed → page-level fall-back to title-only
+ *   auth_failure → permanent (won't fix with retry)
+ *   rate_limit | timeout | network | provider_5xx → transient
+ *   source_missing → walked into fallback already; would be 'malformed'
+ *     from generatePerChunkSynopsis if we ever propagated it here
+ */
+function synopsisFailure(result: Exclude<GeneratePerChunkSynopsisResult, { kind: 'success' }>): ChunkSynopsisPhase1Error {
+  if (result.kind === 'refusal' || result.kind === 'empty' || result.kind === 'malformed') {
+    return new ChunkSynopsisPhase1Error({ kind: 'page_level_fallback_requested', cause: result.kind });
   }
-  if (synopsisResult.kind === 'auth_failure') {
-    throw new ChunkSynopsisPhase1Error({
-      kind: 'permanent',
-      cause: synopsisResult.kind,
-      detail: synopsisResult.detail ?? 'auth failure',
-    });
+  if (result.kind === 'auth_failure') {
+    return new ChunkSynopsisPhase1Error({ kind: 'permanent', cause: result.kind, detail: result.detail ?? 'auth failure' });
   }
-  throw new ChunkSynopsisPhase1Error({
-    kind: 'transient',
-    cause: synopsisResult.kind,
-    detail: synopsisResult.detail ?? 'transient',
-  });
+  return new ChunkSynopsisPhase1Error({ kind: 'transient', cause: result.kind, detail: result.detail ?? 'transient' });
 }
 
 function isAbortError(err: unknown): boolean {
