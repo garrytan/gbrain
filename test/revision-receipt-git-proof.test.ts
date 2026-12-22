@@ -693,7 +693,7 @@ for (const backend of testBackends()) {
             buildReceiptWithPages(engine, { source_id: 'default', paths: [path], embedding_enabled: false, caller: { principals: ['owner:local'], role: 'owner', remote } });
           const local = await ask('notes/kept.md', false);
           expect([local.receipt.verdict, local.receipt.paths.map((p) => [p.page_id, p.status, p.reason_code])]).toEqual(['fail_closed', [[null, 'unknown', 'path_ambiguous_use_slug']]]);
-          expect(local.notes).toEqual(['2 pages are recorded for notes/kept.md: notes/kept, notes/plan. Name the one you mean by its slug.']);
+          expect(local.notes).toEqual([COMPARED, '2 pages are recorded for notes/kept.md: notes/kept, notes/plan. Name the one you mean by its slug.']);
           expect((await summary(engine, ['notes/kept'])).paths).toEqual([['notes/kept', 'embedding_pending', true, 'index_pending']]);
           const remote = await Promise.all(['notes/kept.md', 'notes/none.md'].map((path) => ask(path, true)));
           const said = remote.map(({ receipt: r, notes }, i) => JSON.stringify([r, notes]).replaceAll(['notes/kept.md', 'notes/none.md'][i]!, 'path').replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, 'time'));
