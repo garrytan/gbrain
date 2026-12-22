@@ -98,7 +98,7 @@ export function isConversationPage(page: { slug: string; type?: string | null; f
 /** SQL twin of `isConversationPage` over `p`. */
 const CONVERSATION_PAGE_SQL = `(p.type IN (${CONVERSATION_TYPES.map(t => `'${t}'`).join(', ')}) OR p.frontmatter ? 'transcript_import' OR p.slug LIKE '${MEETING_TRANSCRIPT_PREFIX}%')`;
 
-type PageText = Pick<Page, 'slug' | 'type' | 'title' | 'compiled_truth' | 'timeline'> & { frontmatter?: Page['frontmatter'] | null; body_storage?: string };
+type PageText = Pick<Page, 'slug' | 'type' | 'title' | 'compiled_truth' | 'timeline' | 'frontmatter' | 'body_storage'>;
 
 /** Whether an exclusion keeps this page out, by its body, timeline, slug or title. A conversation stored in segments has no text to test here, so it counts as excluded. */
 export function isExcludedPage(page: PageText, patterns: string[]): boolean {
