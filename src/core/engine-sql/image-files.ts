@@ -77,26 +77,56 @@ export function isRepoOnlyFileMetadata(metadata: unknown): boolean {
   return record.storage == null && record.storage_origin === IMAGE_IMPORT_STORAGE_ORIGIN;
 }
 
+export interface LegacyImageSourceFileContext {
+  isImagePage: boolean;
+  pageSlug?: string | null;
+  pageSourcePath?: string | null;
+  historicalSourcePaths?: readonly string[];
+  pageContentHash?: string | null;
+  fileContentHash?: string | null;
+  fileSourceId?: string | null;
+  pageSourceId?: string | null;
+}
+
 /**
- * True when a purged image page's `files` row has no explicit backend storage
- * lane (e.g. a pre-upgrade `{}` image row or one clobbered to `{}` by an older
- * importer) and its `storage_path` matches the image page's own `source_path`.
- * Routing those legacy rows to `repoBlobs` prevents `finishPagePurge` from
- * calling `storage.delete` on an unrelated uploaded object at that key while
- * keeping backend deletion intact for explicit `metadata.storage` attachments.
+ * True when a purged page's `files` row is an unmarked legacy image-source row
+ * (or belongs to a different source after a pre-upgrade cross-source collision)
+ * whose storage key must not be sent to `storage.delete`:
+ *   - Any row whose `source_id` belongs to a different source than the purged page.
+ *   - Any row on an image page (`page_kind = 'image'` or `type = 'image'`) with
+ *     no explicit backend `metadata.storage` lane whose normalized `storage_path`
+ *     matches the page's current `source_path`, its `slug` (pre-0.60.182 NULL
+ *     `source_path` image pages), any historical `source_path` in `page_versions`
+ *     (renamed image pages), or whose `content_hash` matches the image page's
+ *     `content_hash` (classic renames without version history).
+ * Explicit backend attachments (`metadata.storage` set) on the page's own source
+ * continue to return false so backend deletion remains intact.
  */
 export function isLegacyUnmarkedImageSourceFile(
   metadata: unknown,
   storagePath: string,
-  pageType: string | null | undefined,
-  pageSourcePath: string | null | undefined,
+  ctx: LegacyImageSourceFileContext,
 ): boolean {
-  if (pageType !== 'image' || !pageSourcePath) return false;
+  if (ctx.fileSourceId && ctx.pageSourceId && ctx.fileSourceId !== ctx.pageSourceId) {
+    return true;
+  }
+  if (!ctx.isImagePage) return false;
   if (metadata && typeof metadata === 'object' && !Array.isArray(metadata)) {
     const record = metadata as Record<string, unknown>;
     if (typeof record.storage === 'string' && record.storage.length > 0) return false;
   }
-  return normalizeImageStoragePath(storagePath).toLowerCase() === normalizeImageStoragePath(pageSourcePath).toLowerCase();
+  const normStorage = normalizeImageStoragePath(storagePath).toLowerCase();
+  const candidates = [
+    ctx.pageSourcePath,
+    ctx.pageSlug,
+    ...(ctx.historicalSourcePaths ?? []),
+  ];
+  for (const candidate of candidates) {
+    if (candidate && normalizeImageStoragePath(candidate).toLowerCase() === normStorage) {
+      return true;
+    }
+  }
+  return !!(ctx.fileContentHash && ctx.pageContentHash && ctx.fileContentHash === ctx.pageContentHash);
 }
 
 const UPSERT_IMAGE_ASSET_FILE_SQL = `

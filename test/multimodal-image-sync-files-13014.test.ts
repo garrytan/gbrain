@@ -1787,6 +1787,10 @@ for (const backend of testBackends()) {
           await tx.executeRaw("SELECT set_config('gbrain.topology_change', 'on', true)");
           await tx.executeRaw('UPDATE sources SET local_path = $2 WHERE id = $1', [dupSrcB, join(home, `stale-dupb-${tag}`)]);
         });
+        // Retyping a synced image (e.g. schema unification: type='photo', page_kind='image') must keep the missing-file-row residual fallback intact.
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        await engine.executeRaw("UPDATE pages SET type = 'photo' WHERE source_id = $1 AND slug = $2", [dupSrcB, dupRel]);
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
         const dupSnapB = await engine.readPageSnapshot(dupRel, { sourceId: dupSrcB, includeDeleted: true });
         const dupPurgedB = await purgeNoStorage(dupSrcB, dupRel, dupSnapB!.revision);
         expect(dupPurgedB.status).toBe('purged');
@@ -1799,6 +1803,82 @@ for (const backend of testBackends()) {
         });
         expect(dupPurgedB.receipt?.completion).toBe('incomplete');
         expect(dupPurgedB.receipt?.exit_code).toBe(75);
+
+        // 4. Pre-upgrade NULL source_path image page with unmarked {} row: unrelated backend object survives and receipt reports slug remaining.
+        const nullSpRel = `brain/photos/null-sp-${tag}.png`;
+        const { sourceId: nullSpSrc } = await setupGitRootSubdirSource('brain', {
+          [nullSpRel]: pngWithTag(`null-sp-${tag}`),
+        });
+        expect((await performManagedSync(engine, { sourceId: nullSpSrc, noPull: true })).status).toBe('first_sync');
+        const unrelatedNullSpBytes = Buffer.from(`unrelated-null-sp-object-${tag}`);
+        mkdirSync(join(storageDir, nullSpRel, '..'), { recursive: true });
+        writeFileSync(join(storageDir, nullSpRel), unrelatedNullSpBytes);
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        await engine.executeRaw('UPDATE pages SET source_path = NULL WHERE source_id = $1 AND slug = $2', [nullSpSrc, nullSpRel]);
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        await executeRawJsonb(engine, 'UPDATE files SET metadata = $2::jsonb WHERE storage_path = $1', [nullSpRel], [{}]);
+        const nullSpSnap = await engine.readPageSnapshot(nullSpRel, { sourceId: nullSpSrc, includeDeleted: true });
+        const nullSpPurged = await callOp('delete_page', nullSpSrc, {
+          slug: nullSpRel,
+          purge: true,
+          request_id: randomUUID(),
+          expected_revision: nullSpSnap!.revision,
+        });
+        expect(nullSpPurged.status).toBe('purged');
+        expect(existsSync(join(storageDir, nullSpRel))).toBe(true);
+        expect(readFileSync(join(storageDir, nullSpRel))).toEqual(unrelatedNullSpBytes);
+        expect(nullSpPurged.purge.blobs_deleted).toBe(0);
+        expect(nullSpPurged.purge.blobs_remaining).toEqual([nullSpRel]);
+        const nullSpStores = (nullSpPurged.receipt?.stores ?? []) as Array<{ store: string; status: string; items?: string[] }>;
+        expect(nullSpStores.find(s => s.store === 'file_blobs')).toMatchObject({
+          store: 'file_blobs',
+          status: 'incomplete',
+          items: [nullSpRel],
+        });
+        expect(nullSpPurged.receipt?.completion).toBe('incomplete');
+        expect(nullSpPurged.receipt?.exit_code).toBe(75);
+
+        // 5. Pre-upgrade cross-source collision followed by rename in source B and purge of B must not delete source A's uploaded object or row.
+        const crossOldRel = `notes/cross-old-${tag}.png`;
+        const crossNewRel = `notes/cross-new-${tag}.png`;
+        const { sourceId: crossSrcA } = await setupManagedSource({
+          'notes/a-doc.md': '---\ntype: note\ntitle: Source A Doc\n---\n# Source A Doc\n',
+        });
+        expect((await performManagedSync(engine, { sourceId: crossSrcA, noPull: true })).status).toBe('first_sync');
+        const { sourceId: crossSrcB, root: crossRootB } = await setupManagedSource({
+          [crossOldRel]: pngWithTag(`cross-b-${tag}`),
+        });
+        expect((await performManagedSync(engine, { sourceId: crossSrcB, noPull: true })).status).toBe('first_sync');
+        const crossPageB = (await engine.getPage(crossOldRel, { sourceId: crossSrcB }))!;
+        const crossBytesA = Buffer.from(`source-a-uploaded-bytes-${tag}`);
+        mkdirSync(join(storageDir, crossOldRel, '..'), { recursive: true });
+        writeFileSync(join(storageDir, crossOldRel), crossBytesA);
+        // Simulate pre-upgrade cross-source hijack: row carries source_id = crossSrcA, metadata = {}, page_id = crossPageB.id.
+        await executeRawJsonb(
+          engine,
+          'UPDATE files SET source_id = $2, page_id = $3, metadata = $4::jsonb WHERE storage_path = $1',
+          [crossOldRel, crossSrcA, crossPageB.id],
+          [{}],
+        );
+        // Rename B's image in git and sync (keeping crossPageB.id, leaving crossSrcA's row untouched).
+        git(crossRootB, 'mv', crossOldRel, crossNewRel);
+        commit(crossRootB, 'rename cross image');
+        expect((await performManagedSync(engine, { sourceId: crossSrcB, noPull: true })).status).toBe('synced');
+        const crossSnapB = await engine.readPageSnapshot(crossNewRel, { sourceId: crossSrcB, includeDeleted: true });
+        const crossPurgedB = await callOp('delete_page', crossSrcB, {
+          slug: crossNewRel,
+          purge: true,
+          request_id: randomUUID(),
+          expected_revision: crossSnapB!.revision,
+        });
+        expect(crossPurgedB.status).toBe('purged');
+        expect(existsSync(join(storageDir, crossOldRel))).toBe(true);
+        expect(readFileSync(join(storageDir, crossOldRel))).toEqual(crossBytesA);
+        expect(await engine.getFile(crossSrcA, crossOldRel)).not.toBeNull();
+        expect(crossPurgedB.purge.blobs_deleted).toBe(0);
+        expect(crossPurgedB.purge.blobs_remaining).toEqual([crossNewRel]);
+        expect(crossPurgedB.receipt?.completion).toBe('incomplete');
+        expect(crossPurgedB.receipt?.exit_code).toBe(75);
       }), 240_000);
   });
 }

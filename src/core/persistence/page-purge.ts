@@ -414,8 +414,10 @@ export interface PurgedPageSweep {
   derivedTombstonedClaims?: string[];
   derivedTombstonedHashes?: string[];
   derivedNeedlesTruncated?: boolean;
-  pageType?: string | null;
+  isImagePage?: boolean;
   pageSourcePath?: string | null;
+  historicalSourcePaths?: readonly string[];
+  pageContentHash?: string | null;
 }
 
 /** The stores the shared sweep touches that an older restored archive may not have yet. */
@@ -499,8 +501,8 @@ export async function sweepPurgedPage(tx: BrainEngine, input: PurgedPageSweep): 
     complete = complete && census.complete && timelineRows.length <= timelineCap;
     if (has('persistence_effects')) removed.persistence_effects = await stripPageGitNotes(tx, sourceId, slug);
   }
-  const files = has('files') ? await tx.executeRaw<{ storage_path: string; metadata: unknown }>(`DELETE FROM files WHERE (page_id=$1 OR (page_id IS NULL AND page_slug=$2 AND (source_id=$3 OR source_id IS NULL)))
-    RETURNING storage_path, metadata`, [pageId, slug, sourceId]) : [];
+  const files = has('files') ? await tx.executeRaw<{ source_id: string | null; storage_path: string; metadata: unknown; content_hash: string | null }>(`DELETE FROM files WHERE (source_id=$3 OR source_id IS NULL) AND (page_id=$1 OR (page_id IS NULL AND page_slug=$2))
+    RETURNING source_id, storage_path, metadata, content_hash`, [pageId, slug, sourceId]) : [];
   if (has('files')) removed.files = files.length;
   if (has('derived_generations') && has('derived_generation_items')) {
     const gen = await (await import('../generations/ledger-scrub.ts')).scrubGenerationLedger(tx, sourceId, { slug });
@@ -513,7 +515,16 @@ export async function sweepPurgedPage(tx: BrainEngine, input: PurgedPageSweep): 
     if (!f.storage_path) continue;
     if (
       isRepoOnlyFileMetadata(f.metadata)
-      || isLegacyUnmarkedImageSourceFile(f.metadata, f.storage_path, input.pageType, input.pageSourcePath)
+      || isLegacyUnmarkedImageSourceFile(f.metadata, f.storage_path, {
+        isImagePage: input.isImagePage === true,
+        pageSlug: slug,
+        pageSourcePath: input.pageSourcePath,
+        historicalSourcePaths: input.historicalSourcePaths,
+        pageContentHash: input.pageContentHash,
+        fileContentHash: f.content_hash,
+        fileSourceId: f.source_id,
+        pageSourceId: sourceId,
+      })
     ) {
       repoBlobs.push(f.storage_path);
     } else {
@@ -552,8 +563,9 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
     return { status: 'soft_deleted', slug, source_id: sourceId, noop: !!page.deleted_at, ...(prepared.retention ? { retention: true } : {}), purge_held: midPurgeHold(owner) };
   }
   const actor = `${row.principal_kind}:${row.principal_id}`;
-  const [stored] = await tx.executeRaw<{ content_hash: string | null; body_generation: number | string }>('SELECT content_hash,body_generation FROM pages WHERE id=$1', [page.id]);
+  const [stored] = await tx.executeRaw<{ content_hash: string | null; body_generation: number | string; page_kind: string | null }>('SELECT content_hash,body_generation,page_kind FROM pages WHERE id=$1', [page.id]);
   const storedHash = stored?.content_hash ?? null;
+  const isImagePage = stored?.page_kind === 'image' || page.type === 'image';
   const lookup = <T>(point: PurgeLookupPoint, fn: () => Promise<T>) => journalLookup(row, point, prepared.slugIndex, fn);
   const retention = prepared.retention;
   const ledgerPresent = !retention && await sourceHasBeliefEvents(tx, sourceId);
@@ -635,12 +647,16 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
       }
     }
   }
+  const versions = await tx.executeRaw<{ source_path: string | null }>('SELECT DISTINCT source_path FROM page_versions WHERE page_id=$1 AND source_path IS NOT NULL LIMIT 64', [page.id]);
+  const historicalSourcePaths = versions.map(v => v.source_path).filter((p): p is string => !!p);
   const sweptSet = new Set(prepared.needles);
   const lateNeedles = needles.filter(n => !sweptSet.has(n));
   let recheck: JournalRecheck = { targets: [], tail: 0, pendingRechecked: 0, complete: true };
   const { removed, blobs, repoBlobs, missingCaches, complete } = await sweepPurgedPage(tx, { sourceId, slug, pageId: page.id, requestId: row.id, factIds, takeIds, needles, reasons, lookup,
-    pageType: page.type,
+    isImagePage,
     pageSourcePath: page.source_path,
+    historicalSourcePaths,
+    pageContentHash: storedHash,
     derivedFactIds: derivedScrub.tombstonedFactIds,
     derivedTombstonedClaims: derivedScrub.tombstonedClaims,
     derivedTombstonedHashes: derivedScrub.tombstonedHashes,
@@ -666,8 +682,7 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
     (SELECT count(*)::int FROM content_chunks WHERE page_id=$1) AS chunks, (SELECT count(*)::int FROM page_versions WHERE page_id=$1) AS versions,
     (SELECT count(*)::int FROM takes WHERE page_id=$1) AS takes, (SELECT count(*)::int FROM timeline_entries WHERE page_id=$1) AS timeline`, [page.id]);
   Object.assign(removed, { content_chunks: cascade?.chunks ?? 0, page_versions: cascade?.versions ?? 0, takes: cascade?.takes ?? 0, timeline_entries: cascade?.timeline ?? 0, pages: 1 });
-  const versions = await tx.executeRaw<{ source_path: string | null }>('SELECT DISTINCT source_path FROM page_versions WHERE page_id=$1 AND source_path IS NOT NULL LIMIT 64', [page.id]);
-  const paths = [...new Set([page.source_path, ...versions.map(v => v.source_path)].filter((p): p is string => !!p))].slice(0, 64);
+  const paths = [...new Set([page.source_path, ...historicalSourcePaths].filter((p): p is string => !!p))].slice(0, 64);
   const { shas, removed: deleted } = await deletePurgedPage(tx, { sourceId, slug, pageId: page.id, claims: segmentClaims, origin: prepared.keepOrigin ? null : { source_path: page.source_path } });
   Object.assign(removed, deleted);
   const ledger: LedgerPurgeReport | null = ledgerPresent ? await lookup('ledger_redaction', async () => ({
@@ -690,8 +705,9 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
       blobs,
       ...(() => {
         const allRepoBlobs = [...repoBlobs];
-        if (page.type === 'image' && page.source_path) {
-          const normalized = normalizeImageStoragePath(page.source_path);
+        const imageRepoPath = page.source_path ?? slug;
+        if (isImagePage && imageRepoPath) {
+          const normalized = normalizeImageStoragePath(imageRepoPath);
           if (normalized && !allRepoBlobs.some(p => normalizeImageStoragePath(p).toLowerCase() === normalized.toLowerCase())) {
             allRepoBlobs.push(normalized);
           }
