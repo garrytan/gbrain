@@ -584,8 +584,8 @@ describe.if(Boolean(process.env.DATABASE_URL))('official @modelcontextprotocol/s
         ...Object.fromEntries(Object.entries(process.env).filter((kv): kv is [string, string] => typeof kv[1] === 'string')),
         GBWORK_PG_DSN: pgDsn,
         GBWORK_PRINCIPAL_TOKEN: principalToken,
+        GBWORK_ENABLE_SHADOW_TOOLS: '1',
       };
-      if (includeShadow) env.GBWORK_ENABLE_SHADOW_TOOLS = '1';
       const transport = new StdioClientTransport({
         command: 'bun',
         args: ['run', includeShadow ? 'test/fixtures/work-server-scenario-clock.ts' : 'src/mcp/work-server.ts'],
