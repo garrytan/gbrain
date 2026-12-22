@@ -4,10 +4,11 @@
  * cannot be read or understood stops the run: `budget_usd 0` is an off
  * switch, so a failed read must not turn into the default budget.
  */
+import { basename, relative } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { PhaseResult } from '../cycle.ts';
 import { opError, OperationError } from '../ops/contract.ts';
-import { basename, relative } from 'node:path';
+import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { isExcludedConversation, loadConversationExclusions, readSendSetting } from './conversation-exclusions.ts';
 
 export const EXTRACT_ATOMS_BUDGET_KEY = 'cycle.extract_atoms.budget_usd';
@@ -41,10 +42,11 @@ export type AtomSendItem = { kind: 'transcript'; filePath: string; content: stri
 /**
  * Whether an item may still be sent, read right before its model call and
  * again when it joins a batch: a run can take hours, and the exclusions, a
- * page's title or its type can change meanwhile. `stop` means they could not
- * be read, so nothing more is sent.
+ * page's text, title or type can change meanwhile. `stop` means they could not
+ * be read, so nothing more is sent. A conversation page whose text is not on
+ * the row (stored in segments) counts as excluded.
  */
-export async function atomSendDecision(engine: Pick<BrainEngine, 'getConfig'>, item: AtomSendItem, page?: { type?: string; title?: string | null; compiled_truth?: string } | null): Promise<'send' | 'excluded' | 'stop'> {
+export async function atomSendDecision(engine: Pick<BrainEngine, 'getConfig'>, item: AtomSendItem, page?: { type?: string; title?: string | null; compiled_truth?: string; timeline?: string | null; body_storage?: string } | null): Promise<'send' | 'excluded' | 'stop'> {
   let patterns: string[];
   try {
     patterns = await loadConversationExclusions(engine);
@@ -55,5 +57,6 @@ export async function atomSendDecision(engine: Pick<BrainEngine, 'getConfig'>, i
   }
   if (item.kind === 'transcript') return isExcludedConversation(item.content, patterns, [item.root ? relative(item.root.path, item.filePath) : basename(item.filePath)]) ? 'excluded' : 'send';
   if (page?.type !== 'conversation') return 'send';
-  return isExcludedConversation(`${item.content}\n${page.compiled_truth ?? ''}`, patterns, [item.slug, page.title]) ? 'excluded' : 'send';
+  if (isSegmentedPage(page)) return 'excluded';
+  return isExcludedConversation(`${item.content}\n${page.compiled_truth ?? ''}\n${page.timeline ?? ''}`, patterns, [item.slug, page.title]) ? 'excluded' : 'send';
 }

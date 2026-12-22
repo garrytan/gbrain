@@ -192,7 +192,9 @@ a page is judged and synthesized again only after its text changes.
 
 Synthesis (`gbrain dream`, `gbrain dream retriage`) and atom extraction
 (`extract_atoms`, by schedule, by hand, in a batch or on a retry) skip every
-transcript file and conversation page that contains an excluded word.
+transcript file and conversation page that has an excluded word in its text,
+file name, folder, slug or title. Synthesis also leaves such pages out of the
+links and passages it shows the model from the rest of the brain.
 `medical` and `therapy` are always excluded; your own list adds to them:
 
 ```bash
@@ -201,9 +203,25 @@ gbrain config set dream.synthesize.disabled_default_exclusions '["medical"]'    
 ```
 
 A plain word matches whole words in any case; anything else is a regular
-expression. If the list, or `cycle.extract_atoms.budget_usd`, cannot be read or
-is not valid, these steps send nothing and say how to correct it. Other steps
-that read pages, such as facts and takes, do not use this list.
+expression. If a list, or `cycle.extract_atoms.budget_usd`, cannot be read or
+is not valid, these steps send nothing and say how to correct it. A change
+applies from the next model call on; synthesis work that was already queued is
+refused, and the next dream run queues what is still allowed.
+
+Notes are not conversations: a note that has an excluded word is still used.
+These steps do not use the list yet and can send conversation text:
+
+- facts, from saved sessions, compacted sessions and pages
+- `propose_takes`, `grade_takes` and `calibration_profile`
+- the Life Chronicle, `synthesize_concepts`, `patterns` and `edge_contradictions`
+- email open loops, standing questions, and the repair of fences and page content
+- embeddings, search reranking and TypeSafe checks
+- steps that are off by default: `conversation_facts_backfill`, `enrich_thin`,
+  `synthesize_people`, `drift`, the parser fallback, the takes bootstrap,
+  `GBRAIN_F6` and chunk summaries in `tokenmax` search mode
+- commands and tools you run yourself, such as `gbrain think`
+
+An agent that opens a conversation through GBrain passes it to its own model.
 
 With neither a corpus dir nor `conversation_pages` set, synthesis is not
 configured; when the source holds conversation pages the phase warns

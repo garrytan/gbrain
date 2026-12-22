@@ -256,7 +256,9 @@ a new directory the synthesizer can write to.
 **Idempotency + privacy:** transcripts are keyed by `(file_path, content_hash)`,
 so re-running on the same content is a no-op. The built-in
 exclusions `medical` and `therapy` keep a transcript or imported conversation
-page out of synthesis and atom extraction before any LLM call.
+page out of synthesis and atom extraction before any LLM call, by its text or
+its name. Other steps (facts, takes, the Life Chronicle, concepts, patterns,
+embeddings) do not use this list yet.
 `dream.synthesize.exclude_patterns` adds your own (a JSON list); only
 `dream.synthesize.disabled_default_exclusions '["medical"]'` turns a built-in
 one off. If a list cannot be read, nothing is sent and the phase says so.

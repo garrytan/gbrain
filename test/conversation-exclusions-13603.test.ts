@@ -33,6 +33,8 @@ import { retryManagedAtomBatch } from '../src/core/persistence/atom-retry.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { sha256 } from '../src/core/persistence/digest.ts';
 import { ensureCorpusSpoolDir, sessionCorpusFileName } from '../src/core/context/corpus-segments.ts';
+import { BatchLane } from '../src/core/ai/batch/lane.ts';
+import { setSourceGrant, sourceIncarnation } from '../src/core/ai/batch/ledger.ts';
 import { FakeBatches } from './helpers/fake-anthropic-batches.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
@@ -57,7 +59,8 @@ const plainPage = async (w: World, slug: string, title = 'A talk', type = 'conve
   return (await w.engine.getPage(slug, { sourceId: 'default' }))!;
 };
 const page = async (w: World, word: string, type = 'conversation', slug = `${type}s/${word}`) => {
-  await operationsByName.put_page!.handler(w.ctx, { slug, content: `---\ntype: ${type}\ntitle: ${slug}\ndate: 2026-12-01\n---\n${text(word)}\n${slug}\n` });
+  const old = await w.engine.getPage(slug, { sourceId: 'default' });
+  await operationsByName.put_page!.handler(w.ctx, { slug, ...(old ? { expected_revision: old.knowledge_revision } : {}), content: `---\ntype: ${type}\ntitle: ${slug}\ndate: 2026-12-01\n---\n${text(word)}\n${slug}\n` });
   return (await w.engine.getPage(slug, { sourceId: 'default' }))!;
 };
 const atoms = (w: World, extra: Record<string, unknown> = {}) => runPhaseExtractAtoms(w.engine, { sourceId: 'default', brainDir: w.root, ...extra });
@@ -130,7 +133,9 @@ for (const backend of testBackends()) {
     test('an explicit retry refuses an excluded transcript and an excluded conversation page', async () => {
       await world(async w => {
         const failed = async (items: Record<string, unknown>) => {
+          await w.engine.setConfig(DISABLED_DEFAULT_EXCLUSIONS_KEY, '["medical","therapy"]');
           await runPhaseExtractAtoms(w.engine, { sourceId: 'default', _pages: [], _transcripts: [], ...items, _chat: async () => reply('not valid output') });
+          await w.engine.unsetConfig(DISABLED_DEFAULT_EXCLUSIONS_KEY);
           await disposePersistenceConsumer(w.engine);
           const [row] = await w.engine.executeRaw<{ id: string }>(
             "SELECT completed_keys->0->>'requestId' AS id FROM op_checkpoints WHERE op='managed-atoms' AND completed_keys->0->>'failure' IS NOT NULL ORDER BY updated_at DESC LIMIT 1");
@@ -243,7 +248,8 @@ for (const backend of testBackends()) {
 
     test('extract_atoms reads the exclusions again before each call: one added, unreadable, or a page that became a conversation', async () => {
       await world(async w => {
-        const texts = ['first', 'acmeword'].map(word => ({ filePath: join(w.corpus, `${word}.txt`), content: text(word), contentHash: sha256(text(word)) }));
+        const texts = ['first', 'acmeword'].map(word => ({ filePath: join(w.meetings, `2026-12-01-${word}.txt`), content: text(word), contentHash: sha256(text(word)) }));
+        for (const word of ['first', 'acmeword']) file(w, word, w.meetings);
         const during = async (change: () => Promise<unknown>, items: Record<string, unknown>) => {
           w.sent.length = 0;
           await atoms(w, { _pages: [], _transcripts: texts, dryRun: true, ...items, _chat: async (o: ChatOpts) => { w.sent.push(wordIn(o)); await change(); return reply('{"atoms":[]}'); } });
@@ -281,14 +287,16 @@ for (const backend of testBackends()) {
       ]) await world(async w => {
         await w.engine.setConfig(EXTRACT_ATOMS_ROUTE_KEY, 'batch');
         await w.engine.setConfig('models.dream.extract_atoms', MODEL);
-        file(w, 'acmeword');
+        file(w, 'acmeword', w.meetings);
         await page(w, 'acmeword');
+        await setSourceGrant(w.engine, 'default', (await sourceIncarnation(w.engine, 'default'))!, 1);
         class Late extends FakeBatches { counted: unknown[] = []; override async countTokens(...args: unknown[]): Promise<number> { this.counted.push(args); return 50; } }
         const fake = new Late();
-        const { submitAtomBatch } = await import('../src/core/cycle/extract-atoms-batch-route.ts');
-        const route = await import('../src/core/cycle/extract-atoms-batch-route.ts');
-        const spy = spyOn(route, 'submitAtomBatch').mockImplementation(async (...args) => { spy.mockRestore(); await change(w); await submitAtomBatch(...args); });
+        const real = BatchLane.prototype.submit;
+        let captured = 0;
+        const spy = spyOn(BatchLane.prototype, 'submit').mockImplementation(async function (this: BatchLane, ...args) { await change(w); const report = await real.apply(this, args); captured = report.captured; return report; });
         try { await atoms(w, { _batchDeps: { transport: () => fake } }); } finally { spy.mockRestore(); }
+        expect(captured).toBe(2);
         expect(fake.created).toEqual([]);
         expect(fake.counted).toEqual([]);
         expect(w.sent).toEqual([]);
@@ -299,14 +307,17 @@ for (const backend of testBackends()) {
       await world(async w => {
         const before = await page(w, 'medical');
         const real = w.engine.executeRaw.bind(w.engine);
-        const swap = (body: string) => real('UPDATE pages SET compiled_truth=$2, knowledge_revision=gen_random_uuid() WHERE id=$1', [before.id, body]);
+        const swap = (body: string, revision: string) => w.engine.transaction(async tx => {
+          await tx.executeRaw(`SELECT set_config('gbrain.write_sources','["default"]',true)`);
+          await tx.executeRaw('UPDATE pages SET compiled_truth=$2, knowledge_revision=$3::uuid WHERE id=$1', [before.id, body, revision]);
+        });
         const [{ revision }] = await real<{ revision: string }>('SELECT knowledge_revision::text AS revision FROM pages WHERE id=$1', [before.id]) as [{ revision: string }];
         const spy = spyOn(w.engine, 'executeRaw').mockImplementation((async (sql: string, ...rest: unknown[]) => {
-          if (/AS unread/.test(sql)) { spy.mockRestore(); await swap(text('clean')); }
+          if (/AS unread/.test(sql)) { spy.mockRestore(); await swap(text('clean'), crypto.randomUUID()); }
           return (real as (...a: unknown[]) => Promise<unknown>)(sql, ...rest);
         }) as never);
         try { expect(await countExtractAtomsBacklog(w.engine, 'default')).toBe(0); } finally { spy.mockRestore(); }
-        await real('UPDATE pages SET compiled_truth=$2, knowledge_revision=$3::uuid WHERE id=$1', [before.id, before.compiled_truth, revision]);
+        await swap(before.compiled_truth, revision);
         expect(await countExtractAtomsBacklog(w.engine, 'default')).toBe(0);
       });
     }, 180_000);
@@ -350,7 +361,8 @@ for (const backend of testBackends()) {
           }
           return out;
         };
-        const leaks = (list: string[]) => list.filter(o => /Made-up medical|medical visit|visit-a|therapy-visit/.test(o)).length;
+        const NOTE = calls.findIndex(([, input]) => input.slug === 'notes/visit' && input.include_content); // its own text may name the page; a note isn't a conversation
+        const leaks = (list: string[]) => list.filter((o, i) => (i === NOTE ? /Made-up medical/ : /Made-up medical|medical visit|visit-a|therapy-visit/).test(o)).length;
         expect(leaks(await outputs(false))).toBeGreaterThan(5);
         const hidden = await outputs(true);
         expect(leaks(hidden)).toBe(0);
