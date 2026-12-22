@@ -379,7 +379,7 @@ function ownLinesBelowHeader(tail: string[], repliedAbove: boolean): string[] {
   if (!repliedAbove || own.length === 0) return own;
   const first = tail.findIndex((l) => isQuoted(l) && l !== QUOTED);
   const direct = tail.slice(0, Math.max(0, first)).filter((l) => l.trim() !== '' && l !== QUOTED);
-  const olderHeader = (line: string | undefined): boolean => { const l = withoutQuoteMarks(line ?? '').trim(); return l.endsWith(':') && namesSender(l); };
+  const olderHeader = (line: string | undefined): boolean => { const l = withoutQuoteMarks(line ?? '').trim(); return namesSender(l) && (REPLY_HEADER.test(l) || /\S@\S.*:$/.test(l)); };
   if (SIGNATURE_LINE.test(own[0]!) || direct.some(olderHeader) || (direct.length > 0 && olderHeader(tail[first]))) return [];
   return own;
 }
