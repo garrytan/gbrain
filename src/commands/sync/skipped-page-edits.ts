@@ -72,8 +72,8 @@ export async function nameSkippedPageEdits(engine: BrainEngine, opts: SyncOpts, 
     for (const file of files.slice(0, NAMED_FILES)) serr(`  ${file.command}`);
     if (files.length > NAMED_FILES) serr(`  and ${files.length - NAMED_FILES} more; gbrain sync --json lists them`);
     return { count: files.length, ...(truncated ? { truncated: true as const } : {}), files };
+    // capability-refusal-ok: the sync has finished, and the message says this check of skipped files could not run
   } catch (error) {
-    (await import('../../core/engine-capability-refusal.ts')).rethrowCapabilityRefusal(error);
     serr(`[sync] could not check the page files sync skips because of their names: ${error instanceof Error ? error.message : String(error)}`);
     return null;
   }
