@@ -404,7 +404,7 @@ export async function runPersistenceAdministration(engine: BrainEngine, operatio
     if (params.source_id !== undefined) throw invalid('Deactivate is brain-wide: it converts every source of this brain back to classic mode. Omit the <source> argument.',
       'Run gbrain sources writer deactivate with no source; --dry-run first lists every source it converts and each blocker.',
       readFix('Previews the brain-wide deactivation and its blockers; changes nothing.', { argv: ['gbrain', 'sources', 'writer', 'deactivate', '--dry-run', '--json'] }));
-    keys(params, ['dry_run', 'admin_intent', 'expected_state', 'request_id', 'retire_lost_owner', 'owner_host', 'copied_identity']);
+    keys(params, ['dry_run', 'admin_intent', 'expected_state', 'request_id', 'retire_lost_owner', 'copied_identity']);
     const { confirmOwnerStopped, deactivatePersistence, retirementRequest } = await import('./deactivation.ts'), { retireLostOwner, flags } = retirementRequest(params);
     if (params.dry_run === true) {
       // DX-O13: a clean preview prints the state-bound command that applies exactly what it reviewed, so the

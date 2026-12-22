@@ -4494,7 +4494,7 @@ More: [docs/guides/write-refusals.md#owner_marker_missing](../../docs/guides/wri
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| The machine this write or command ran on, or waited for, no longer owns the brain: gbrain sources writer deactivate --retire-lost-owner ended its ownership. | One machine owns a checkout at a time. When a brain is moved, or an owner of a shared brain is lost, retiring it makes the database refuse that machine's writes, and ends the writes that waited for it with their content kept. | On the machine that owns the brain now, gbrain repair failed-writes lists the writes that ended and resubmits the safe ones. The retired machine writes again only after the current owner transfers a source to it with gbrain sources writer transfer prepare. Run: gbrain repair failed-writes --json | host_admin | `gbrain doctor --json` | 1 | no |
+| The machine this write or command ran on, or waited for, no longer owns the brain: gbrain sources writer deactivate --retire-lost-owner ended its ownership after the brain moved. | One machine owns a checkout at a time. When a PGLite brain is moved, retiring the old machine makes the database refuse it, and ends the writes that waited for it with their content kept. | On the machine that owns the brain now, gbrain repair failed-writes lists the writes that ended and resubmits the safe ones. A brain moved back to the retired machine is taken back there with the same command, gbrain sources writer deactivate --retire-lost-owner. Run: gbrain repair failed-writes --json | host_admin | `gbrain doctor --json` | 1 | no |
 
 More: [docs/guides/troubleshooting.md#owner-retired](../../docs/guides/troubleshooting.md#owner-retired)
 

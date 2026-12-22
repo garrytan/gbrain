@@ -1,9 +1,10 @@
 import type { Migration } from './types.ts';
 
-// #12976: persistence_brain.retired_hosts lists the machines `sources writer deactivate --retire-lost-owner` retired, and
-// gbrain_guard_retired_owner refuses what such a host needs to write: owning a worktree, and submitting or committing a
-// journaled write (a database-only one included). The one way back in is a transfer the current owner prepared (the worktree
-// is draining); the host then owns a live worktree again. The triggers hold for older builds too, which know no such list.
+// #12976: persistence_brain.retired_hosts lists the machines `sources writer deactivate --retire-lost-owner` retired on a
+// PGLite brain, and gbrain_guard_retired_owner refuses what such a machine needs to write: owning a worktree, submitting a
+// journaled write, and ending one (a database-only write another machine queued included). It also keeps the text of the
+// writes the retirement ended (`owner_retired`): dropping it needs `gbrain.retired_text`, which this release sets where its
+// retention rules or a purge allow it. An older build knows neither the list nor the rule; it reads 55P03 as a busy receipt.
 // Fresh installs get the column, function and triggers from this migration (as v294), so column ordinals match.
 export const v360: Migration = {
   version: 360,
@@ -15,14 +16,16 @@ export const v360: Migration = {
     DECLARE
       host uuid;
     BEGIN
-      IF TG_TABLE_NAME='persistence_requests' THEN
-        IF TG_OP='INSERT' THEN host := NEW.admitter_host_id; ELSE host := NEW.consumer_host_id; END IF;
-      ELSE
-        host := NEW.owner_host_id;
-        IF TG_OP='UPDATE' AND OLD.state='draining' THEN RETURN NEW; END IF;
+      IF TG_TABLE_NAME='persistence_worktrees' THEN host := NEW.owner_host_id;
+      ELSIF TG_OP='INSERT' THEN host := NEW.admitter_host_id;
+      ELSIF NEW.compacted THEN
+        IF current_setting('gbrain.retired_text',true) IS DISTINCT FROM 'drop' THEN
+          RAISE EXCEPTION 'owner_retired: the text of this write is kept for gbrain repair failed-writes' USING ERRCODE='55P03';
+        END IF;
+        RETURN NEW;
+      ELSE host := COALESCE(NEW.consumer_host_id,(NEW.error_detail->'attempt'->>'consumer_host_id')::uuid);
       END IF;
-      IF EXISTS (SELECT 1 FROM persistence_brain b WHERE host=ANY(b.retired_hosts))
-        AND NOT EXISTS (SELECT 1 FROM persistence_worktrees w WHERE w.owner_host_id=host AND w.state<>'retired') THEN
+      IF EXISTS (SELECT 1 FROM persistence_brain b WHERE host=ANY(b.retired_hosts)) THEN
         RAISE EXCEPTION 'owner_retired: this host no longer owns this brain' USING ERRCODE='42501';
       END IF;
       RETURN NEW;
@@ -33,7 +36,11 @@ export const v360: Migration = {
       EXECUTE FUNCTION gbrain_guard_retired_owner();
     DROP TRIGGER IF EXISTS gbrain_request_retired_owner ON persistence_requests;
     CREATE TRIGGER gbrain_request_retired_owner BEFORE UPDATE OF state ON persistence_requests FOR EACH ROW
-      WHEN (NEW.state='committed' AND OLD.state<>'committed' AND NEW.consumer_host_id IS NOT NULL)
+      WHEN (NEW.state<>OLD.state AND NEW.state IN ('committed','conflict','failed','cancelled'))
+      EXECUTE FUNCTION gbrain_guard_retired_owner();
+    DROP TRIGGER IF EXISTS gbrain_request_retired_text ON persistence_requests;
+    CREATE TRIGGER gbrain_request_retired_text BEFORE UPDATE OF compacted ON persistence_requests FOR EACH ROW
+      WHEN (NEW.compacted AND NOT OLD.compacted AND OLD.error_code='owner_retired')
       EXECUTE FUNCTION gbrain_guard_retired_owner();
     DROP TRIGGER IF EXISTS gbrain_request_retired_admitter ON persistence_requests;
     CREATE TRIGGER gbrain_request_retired_admitter BEFORE INSERT ON persistence_requests FOR EACH ROW

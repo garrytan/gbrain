@@ -35,7 +35,7 @@ export const PERSISTENCE_UPKEEP_SQL = {
     AND COALESCE(intent->>'kind','') LIKE 'managed_sync_%' ORDER BY completed_at DESC, sequence DESC LIMIT 1`,
   effectBytes: `SELECT COALESCE(SUM(octet_length(data::text)+octet_length(kind)+1024),0)::text AS bytes
       FROM persistence_effects WHERE request_id=$1::uuid`,
-  markCompacted: `UPDATE persistence_requests SET intent=NULL,compacted=true,error_message=NULL,terminal_reservation=$2 WHERE id=$1::uuid`,
+  markCompacted: `UPDATE persistence_requests SET intent=NULL,compacted=true,error_message=NULL,terminal_reservation=$2 WHERE id=$1::uuid AND set_config('gbrain.retired_text','drop',true)='drop'`,
   releaseTerminalBytes: `UPDATE persistence_counters SET terminal_bytes=terminal_bytes-LEAST($2::bigint,terminal_bytes) WHERE key=ANY($1::text[])`,
   lockRearmable: `SELECT e.* FROM persistence_effects e WHERE e.request_id=ANY($1::uuid[])
     AND e.kind IN ('git','embedding') AND e.state IN ('queued','failed') AND e.execution_token IS NULL AND e.recovery IS NULL AND NOT (e.data ? 'settled')

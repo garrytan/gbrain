@@ -12,8 +12,7 @@ import { EXPIRED_ARCHIVE_SQL, removedSourceScrubCtes } from '../source-delete.ts
 import { parseSourceConfig } from '../sources-load.ts';
 import { defaultCloneDir, isInsideManagedClonesDir } from '../url-clone.ts';
 import { redactSourceConfig } from '../source-config-redact.ts';
-import { canonicalizePathWithAncestors } from '../path-confine.ts';
-import { gitSettingAfterRetirement, sourceReleasedByRetirement } from '../engine-sql/owner-retirement.ts';
+import { carryGitOff } from '../engine-sql/owner-retirement.ts';
 import { discoverGitRoot } from '../sync-git.ts';
 import { inGitCheckout, hasTrackedContent } from '../git-remote.ts';
 import { containsPath, getWorktreeBinding, humanManifestProgress, type WorktreeBinding, type WorktreeManifest, worktreeManifest } from './ownership.ts';
@@ -113,8 +112,9 @@ export async function installTopologyBinding(tx:BrainEngine,sourceId:string,inca
   const id=physical.worktreeId;
   const [existing]=await tx.executeRaw('SELECT id FROM persistence_worktrees WHERE id=$1::uuid',[id]);
   if(!existing)await tx.executeRaw('INSERT INTO persistence_worktrees(id,owner_host_id,owner_epoch) VALUES($1::uuid,$2::uuid,1)',[id,hostIdFor(tx)]);
-  await tx.executeRaw(`INSERT INTO persistence_host_bindings(worktree_id,host_id,local_path,coordination_path,git_durability) VALUES($1::uuid,$2::uuid,$3,$4,$5)
-    ON CONFLICT(worktree_id,host_id) DO NOTHING`,[id,hostIdFor(tx),worktree,physical.coordinationPath,await gitSettingAfterRetirement(tx,sourceId,incarnation)]);
+  await tx.executeRaw(`INSERT INTO persistence_host_bindings(worktree_id,host_id,local_path,coordination_path) VALUES($1::uuid,$2::uuid,$3,$4)
+    ON CONFLICT(worktree_id,host_id) DO NOTHING`,[id,hostIdFor(tx),worktree,physical.coordinationPath]);
+  await carryGitOff(tx,id,sourceId,incarnation);
   const rel=relative(nativeFilesystemPath(worktree),nativeFilesystemPath(root.source)).split(sep).join('/');
   await tx.executeRaw(`INSERT INTO persistence_source_bindings(source_id,source_incarnation,worktree_id,relative_path,topology_generation)
     SELECT $1,$2::uuid,$3::uuid,$4,topology_generation FROM persistence_worktrees WHERE id=$3::uuid
@@ -406,10 +406,9 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
       throw opError('writer_transfer_required','The source already has a different canonical binding. Use rebind or verified ownership transfer.',
         `Source '${input.sourceId}' is already bound to another directory or host; nothing was claimed. Inspect the binding with the command in fix. Moving it (gbrain sources set-path on this host, or a writer transfer between hosts) is a topology change for the user to decide.`,
         {fix:ownerStatusFix(input.sourceId)});
-    if(input.operation==='claim'&&!currentBinding&&source?.local_path&&canonicalizePathWithAncestors(source.local_path)!==root!.source&&!await sourceReleasedByRetirement(tx,input.sourceId))
+    if(input.operation==='claim'&&!currentBinding&&source?.local_path&&realpathSync(source.local_path)!==root!.source)
       throw opError('source_changed','The requested claim path differs from the configured source root.',
         `Claim '${input.sourceId}' at the local_path the command in fix reports, or move it to the new directory with gbrain sources set-path ${input.sourceId}; nothing was claimed.`,{fix:sourcesListFix()});
-    if(input.operation==='claim'&&!currentBinding&&source?.local_path&&await sourceReleasedByRetirement(tx,input.sourceId)) await (await import('../sources-ops.ts')).assertNoOverlappingPath(tx,input.sourceId,root!.source);
     const expired=input.expiredOnly?await tx.executeRaw(`SELECT id FROM sources WHERE id=$1 AND ${EXPIRED_ARCHIVE_SQL}`,[input.sourceId]):null;
     const noop=expired?.length===0 || input.operation==='archive'&&source?.archived || input.operation==='restore'&&!source?.archived
       || ['claim','rebind'].includes(input.operation)&&sameBinding&&!!source?.local_path&&nativeFilesystemPath(source.local_path)===nativeFilesystemPath(root!.source)

@@ -17,11 +17,6 @@ export async function readRetiredHosts(engine: RawSql): Promise<string[]> {
   return row?.hosts ?? [];
 }
 
-/** True once `host` owns a live worktree again. `connecting` also counts any prepared transfer, since accepting one needs an open brain; nothing else may. */
-export async function retiredHostReadmitted(engine: RawSql, host: string, connecting = false): Promise<boolean> {
-  return (await engine.executeRaw("SELECT 1 FROM persistence_worktrees WHERE $2::boolean AND state='draining' OR owner_host_id=$1::uuid AND state<>'retired' LIMIT 1", [host, connecting])).length > 0;
-}
-
 export async function readOwnedWorktrees(engine: RawSql): Promise<Array<{ id: string; owner: string; sources: string[] | null }>> {
   return engine.executeRaw(`SELECT w.id::text AS id, w.owner_host_id::text AS owner,
       (SELECT array_agg(b.source_id ORDER BY b.source_id) FROM persistence_source_bindings b WHERE b.worktree_id=w.id) AS sources
@@ -47,6 +42,7 @@ export async function readOpenEffects(engine: RawSql, worktrees: string[]): Prom
 }
 
 export async function lockOpenWrites(tx: RawSql, worktrees: string[]): Promise<Array<WriteRequest & { half: boolean }>> {
+  await tx.executeRaw("SELECT set_config('gbrain.retired_text','drop',true)"); // a write that carries purged text ends without it
   return tx.executeRaw(`SELECT *, ${HALF_FINISHED} AS half FROM persistence_requests WHERE ${OPEN_WRITES} ORDER BY sequence FOR UPDATE`, [worktrees]);
 }
 
@@ -79,9 +75,10 @@ export async function keepGitOff(tx: RawSql, worktrees: string[]): Promise<void>
         WHERE w.id=ANY($1::uuid[]) AND h.git_durability='disabled') kept ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value`, [worktrees, GIT_OFF_KEY]);
 }
 
-/** The Git setting a new claim of the source starts with: off when a lost owner had it off, else not recorded. */
-export async function gitSettingAfterRetirement(tx: RawSql, sourceId: string, incarnation: string): Promise<'disabled' | null> {
-  return (await tx.executeRaw('SELECT 1 FROM config WHERE key=$1 AND value::jsonb ? $2', [GIT_OFF_KEY, `${sourceId} ${incarnation}`])).length ? 'disabled' : null;
+/** Turns Git commits and pushes off for the checkout a source is claimed into when a lost owner had them off, also when this machine already owned that checkout. The claim then holds the setting, so a later --enable stays. */
+export async function carryGitOff(tx: RawSql, worktree: string, sourceId: string, incarnation: string): Promise<void> {
+  await tx.executeRaw(`WITH kept AS (UPDATE config SET value=(value::jsonb-$3::text)::text WHERE key=$2 AND value::jsonb ? $3::text RETURNING 1)
+    UPDATE persistence_host_bindings SET git_durability='disabled' WHERE worktree_id=$1::uuid AND EXISTS (SELECT 1 FROM kept)`, [worktree, GIT_OFF_KEY, `${sourceId} ${incarnation}`]);
 }
 
 /** Retires the worktrees, with any checkout refresh the old machine left running, and lists their owners as retired; `self` never stays on the list. The states are ACTIVE_REFRESH_STATES_SQL (worktree-refresh-schema.ts) written out. */
@@ -93,34 +90,8 @@ export async function retireOwners(tx: RawSql, worktrees: string[], owners: stri
     [owners, self]);
 }
 
-/**
- * Unbinds the sources and checkouts of retired `worktrees`, on a shared brain whose other worktrees stay. A source keeps
- * a path, so a write to it is refused (`unbound_source`) until a machine claims it, instead of landing in the database only.
- */
-export async function releaseBindings(tx: RawSql, worktrees: string[]): Promise<{ sources: string[]; roots: Array<{ id: string; root: string }> }> {
-  const sources = await tx.executeRaw<{ source_id: string; path: string | null }>(`DELETE FROM persistence_source_bindings b WHERE worktree_id=ANY($1::uuid[]) RETURNING source_id,
-    (SELECT h.local_path||CASE WHEN b.relative_path IN ('','.') THEN '' ELSE '/'||b.relative_path END FROM persistence_worktrees w JOIN persistence_host_bindings h
-      ON h.worktree_id=w.id AND h.host_id=w.owner_host_id WHERE w.id=b.worktree_id) AS path`, [worktrees]);
-  await tx.executeRaw("SELECT set_config('gbrain.topology_change','on',true)");
-  for (const row of sources) await tx.executeRaw('UPDATE sources SET local_path=$2 WHERE id=$1 AND local_path IS NULL', [row.source_id, row.path]);
-  const roots = await tx.executeRaw<{ id: string; root: string }>('DELETE FROM persistence_host_bindings WHERE worktree_id=ANY($1::uuid[]) RETURNING worktree_id::text AS id, local_path AS root', [worktrees]);
-  return { sources: sources.map(row => row.source_id).sort(), roots };
-}
-
-/** Takes every worktree and source row, in the order admission does. */
-export async function lockTopologyRows(tx: RawSql): Promise<void> {
-  await tx.executeRaw("SELECT set_config('lock_timeout','5000ms',true),set_config('synchronous_commit','on',true)");
-  await tx.executeRaw('SELECT id FROM persistence_worktrees ORDER BY id FOR UPDATE');
-  await tx.executeRaw('SELECT id FROM sources ORDER BY id FOR UPDATE');
-}
-
 export async function readSourcePaths(engine: RawSql): Promise<string[]> {
   return (await engine.executeRaw<{ local_path: string }>('SELECT local_path FROM sources WHERE local_path IS NOT NULL')).map(row => row.local_path);
-}
-
-/** True for an unbound source whose owner a retirement released: the machine that claims it brings its own folder. */
-export async function sourceReleasedByRetirement(tx: RawSql, sourceId: string): Promise<boolean> {
-  return (await tx.executeRaw("SELECT 1 FROM persistence_topology_changes WHERE operation='writer_deactivate' AND outcome->'retire_lost_owner'='true'::jsonb AND outcome->'sources' ? $1 LIMIT 1", [sourceId])).length > 0;
 }
 
 /** True when a token or client is bound to a disabled, removed or missing member: every live call it makes is refused (access/members.ts). */

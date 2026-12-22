@@ -28,7 +28,7 @@ export const WRITER_HELP = `Usage:
   gbrain sources writer claim <source> --path <directory> [administration options] [--dry-run] [--json]
   gbrain sources writer activate --confirm-quiesced [--cleanup-dead-local-locks] [--shared-skills] [administration options] [--dry-run] [--json]
   gbrain sources writer deactivate [--admin-intent writer_deactivate --expected-state <admin_state>] [--dry-run] [--json]
-  gbrain sources writer deactivate --retire-lost-owner [--copied-identity] [--owner-host <id>] [administration options] [--dry-run] [--json]
+  gbrain sources writer deactivate --retire-lost-owner [--copied-identity] [administration options] [--dry-run] [--json]
   gbrain sources writer transfer prepare <source> [--self-transfer [--confirm-relocated-root]] [administration options] [--dry-run] [--json]
   gbrain sources writer transfer accept <source> --path <worktree-root> --expected-epoch <n> --manifest <sha256> [--self-transfer [--confirm-relocated-root]] [administration options] [--dry-run] [--json]
   gbrain sources writer transfer cancel <source> --expected-epoch <n> [administration options] [--dry-run] [--json]
@@ -86,22 +86,19 @@ mode (classic) separately from this host's local_markers (cleared, or pending
 with each path). Older binaries honor local markers: run a command from this
 release (for example gbrain sources writer status) once on every other host
 before an older binary writes there. Runbook: docs/architecture/topologies.md.
-deactivate --retire-lost-owner is for a brain whose owner is another machine that will not come back: a PGLite
-brain moved to this machine, or a shared Postgres brain whose owner died. --dry-run shows the old owner, when it
-was last active and what waits for it. Applying asks the brain's owner to type the old machine's id at a
-terminal, to confirm that it has stopped writing (an agent that controls a real terminal could type it, and
-GBrain cannot tell). No flag, pipe or --yes confirms it: without a terminal nothing changes, the command exits 3
-and prints what the owner has to run. It ends the waiting writes with their content kept and makes this database
-refuse the old machine, even if it only slept, until the current owner of a source transfers one to it.
-PGLite: stop the resident server here first. The brain is classic afterwards; then gbrain sources set-path
-<source> <folder> if the folder moved. GBrain cannot stop a computer it cannot reach: if the old one runs gbrain
-again it writes to its own separate copy, those changes never reach this brain, and if both push to one Git
-remote it can push first.
-Postgres: the brain stays managed, and other machines keep their checkouts; then gbrain sources writer claim
-<source> --path <folder> here. An owner that is still running is refused (use transfer), and with several other
-owners --owner-host <id> names the lost one.
-Then gbrain repair failed-writes resubmits the safe writes and lists the rest. --copied-identity: this machine
-was cloned with the old machine's id (host.json); it gets a new id first, so only the old one is retired.
+deactivate --retire-lost-owner is for a PGLite brain moved to this machine from one that will not come back.
+--dry-run shows the old owner, when it was last active and what waits for it. Applying asks the brain's owner to
+type the old machine's id at a terminal, to confirm that it has stopped writing (an agent that controls a real
+terminal could type it, and GBrain cannot tell). No flag, pipe or --yes confirms it: without a terminal nothing
+changes, the command exits 3 and prints what the owner has to run. It ends the waiting writes with their content
+kept and makes this database refuse the old machine. Stop the resident server here first. The brain is classic
+afterwards; then gbrain sources set-path <source> <folder> if the folder moved, and gbrain repair failed-writes
+resubmits the safe writes and lists the rest. GBrain cannot stop a computer it cannot reach: if the old one runs
+gbrain again it writes to its own separate copy, those changes never reach this brain, and if both push to one
+Git remote it can push first. Update gbrain on the old computer, or shut that computer down, before you move the
+brain: an older gbrain that can still open this brain's database folder can archive its sources.
+--copied-identity: this machine was cloned with the old machine's id (host.json); it gets a new id first, so only
+the old one is retired. On a shared Postgres brain the command refuses and changes nothing.
 retry-effects handles parked Git/withdrawal effects and failed embedding effects.
 A Git or withdrawal target parks after five consecutive failures; the command
 previews parked targets with --dry-run and otherwise authorizes one more attempt
@@ -191,7 +188,7 @@ export function parsePersistenceAdminArgs(group: Group, args: string[]): {
     '--source-ids': 'source_ids', '--scopes': 'scopes', '--allowed-operations': 'allowed_operations',
     '--slug-prefixes': 'slug_prefixes', '--limit': 'limit', '--before': 'before',
     '--admin-intent': 'admin_intent', '--expected-state': 'expected_state', '--request-id': 'request_id', '--pat-file': 'pat_file', '--parked-code': 'parked_code',
-    '--state': 'state', '--group-by': 'group_by', '--since': 'since', '--code': 'code', '--origin': 'origin', '--category': 'category', '--expect': 'expect', '--operation': 'operation', '--owner-host': 'owner_host',
+    '--state': 'state', '--group-by': 'group_by', '--since': 'since', '--code': 'code', '--origin': 'origin', '--category': 'category', '--expect': 'expect', '--operation': 'operation',
   };
   const arrays = new Set(['source_ids', 'scopes', 'allowed_operations', 'slug_prefixes']);
   const seen = new Set<string>();

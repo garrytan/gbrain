@@ -6,12 +6,12 @@
 import { afterAll, afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { OperationContext } from '../src/core/ops/contract.ts';
+import { operationsByName } from '../src/core/operations.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
-import { writerAdminState } from '../src/core/persistence/admin-intent.ts';
 import { runPersistenceAdministration } from '../src/core/persistence/administration.ts';
 import { deactivatePersistence } from '../src/core/persistence/deactivation.ts';
 import { graduationBlockers } from '../src/core/persistence/graduation-drain.ts';
@@ -24,30 +24,27 @@ import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { activeWorktreeRefreshes } from '../src/core/persistence/worktree-refresh.ts';
 import { activateSharedSkillPersistence } from '../src/core/persistence/skill-activation.ts';
 import { declarePersistenceProtocol } from '../src/core/persistence/protocol.ts';
-import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { disposePersistenceConsumer, startPersistenceConsumer } from '../src/core/persistence/service.ts';
 import { carryLegacyFailCounts } from '../src/core/connectors/item-holds.ts';
 import { connectorCheckpointKey, connectorIdentity } from '../src/core/persistence/connector-identity.ts';
 import { submitSharedSkillMutation } from '../src/core/shared-skills/publication.ts';
 import { resolveRepairScope, type RepairResult } from '../src/core/repair/core.ts';
 import { repairRunner } from '../src/core/repair/registry.ts';
 import { movedBrainEngine } from './helpers/moved-brain.ts';
-import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { AFTER, PRIOR, stuckRecoveryFixture } from './helpers/stuck-recovery-fixture.ts';
-import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const logger = { info() {}, warn() {}, error() {} };
 const page = (title: string, body: string) => `---\ntitle: ${title}\ntype: note\n---\n\n${body}\n`;
 const temporary: string[] = [];
 const temp = (name: string) => { const dir = mkdtempSync(join(tmpdir(), `gb-retire-${name}-`)); temporary.push(dir); return dir; };
-let engine: BrainEngine, close: () => Promise<void>;
+let engine: BrainEngine;
 let oldHome: string, newHome: string;
 beforeEach(async () => {
   engine = await movedBrainEngine();
-  close = () => engine.disconnect();
   oldHome = temp('old'); newHome = temp('new');
 }, 120_000);
-afterEach(async () => { await disposePersistenceConsumer(engine); await close(); });
+afterEach(async () => { await disposePersistenceConsumer(engine); await engine.disconnect(); });
 afterAll(() => { for (const dir of temporary) rmSync(dir, { recursive: true, force: true }); });
 
 const on = <T>(home: string, fn: () => Promise<T>) => withEnv({ GBRAIN_HOME: home, GBRAIN_ACCEPT_PENDING: undefined }, fn);
@@ -69,8 +66,7 @@ async function repair(sourceId: string, apply?: RepairResult): Promise<RepairRes
 const classes = (result: RepairResult) => Object.fromEntries((result.listing ?? []).map(entry => [entry.item.split(' ').slice(0, 2).join(' ').split(':').slice(1).join(':'), entry.class]));
 
 describe('#12976 the work a lost owner left', () => {
-  for (const backend of testBackends()) test(`every waiting write of every caller is ended once, resubmitted as its author or listed with its content (${backend})`, async () => {
-    if (backend === 'postgres') { await close(); ({ engine, close } = await isolatedPersistencePostgres(requirePostgresTestDatabase())); }
+  test('every waiting write of every caller is ended once, resubmitted as its author or listed with its content', async () => {
     const fixture = stuckRecoveryFixture(engine, temporary);
     const half = await on(oldHome, async () => {
       const at = await fixture.source();
@@ -131,8 +127,6 @@ describe('#12976 the work a lost owner left', () => {
       const [totals] = await engine.executeRaw<{ outstanding: string; recovery: string; intent: string }>('SELECT max(outstanding_count)::text AS outstanding, max(recovery_bytes)::text AS recovery, max(intent_bytes)::text AS intent FROM persistence_counters');
       expect(totals).toEqual({ outstanding: '0', recovery: '0', intent: '0' });
 
-      if (backend === 'postgres') await runPersistenceAdministration(engine, 'writer_claim' as never,
-        { source_id: source, path: half.root, admin_intent: 'writer_claim', expected_state: await writerAdminState(engine) });
       await compactWriteReceipts(engine, 0);
       const listed = await repair(source);
       const seen = classes(listed);
@@ -364,7 +358,7 @@ describe('#12976 the fence', () => {
     return { root, old: await on(oldHome, async () => localHostId()) };
   }
 
-  test('the old id cannot claim, save to a source without a folder, or write after the new claim; a transfer readmits it', async () => {
+  test('the old id cannot claim, save to a source without a folder, end the new owner\'s waiting fact, or write after the new claim', async () => {
     const { root, old } = await movedAway();
     await on(oldHome, async () => {
       await expect(claimWorktree(engine, 'default', root)).rejects.toMatchObject({ code: 'owner_retired' });
@@ -378,21 +372,89 @@ describe('#12976 the fence', () => {
     await on(newHome, async () => {
       await claimWorktree(engine, 'default', root);
       await write('default', 'put_page', { slug: 'notes/new-owner', content: page('New', 'New.') });
+      let release = () => {};
+      installFaultHook(point => point === 'consumer:claiming' ? new Promise<void>((_, reject) => { release = () => reject(new Error('stopped')); }) : undefined);
+      await queue('default', 'remember', { fact: 'Example waits here', entity: 'people/example', provenance: 'test', visibility: 'private' });
+      release(); await disposePersistenceConsumer(engine).finally(() => installFaultHook(undefined));
+      expect(await count("persistence_requests WHERE operation='remember' AND state='queued' AND worktree_id IS NULL")).toBe(1);
+    });
+    // As an older gbrain on the old machine, which opens the database without asking whether it was retired.
+    await on(oldHome, async () => {
+      startPersistenceConsumer(engine, ctxFor('default').config);
+      for (let i = 0; i < 100 && !await count("persistence_requests WHERE operation='remember' AND state<>'queued'"); i++) await Bun.sleep(50);
+      await Bun.sleep(500); await disposePersistenceConsumer(engine);
+      expect(await count("persistence_requests WHERE operation='remember' AND state IN ('committed','conflict','failed','cancelled')")).toBe(0);
+      expect(await count("facts WHERE fact='Example waits here'")).toBe(0);
+    });
+    await on(newHome, async () => {
+      await engine.executeRaw("UPDATE persistence_requests SET claim_expires_at=now()-interval '1 minute' WHERE operation='remember' AND state='running' AND set_config('gbrain.persistence_protocol','2',true)='2'");
+      await write('default', 'put_page', { slug: 'notes/next', content: page('Next', 'Next.') });
+      for (let i = 0; i < 200 && !await count("persistence_requests WHERE operation='remember' AND state='committed'"); i++) await Bun.sleep(50);
+      expect(await count("facts WHERE fact='Example waits here'")).toBe(1);
       await disposePersistenceConsumer(engine);
     });
     await expect(engine.executeRaw("UPDATE persistence_worktrees SET owner_host_id=$1::uuid WHERE state='active'", [old])).rejects.toThrow('owner_retired');
-    await on(oldHome, async () => { await expect(claimWorktree(engine, 'default', root)).rejects.toMatchObject({ code: 'owner_retired' }); });
+  }, 120_000);
+
+  test('a transfer prepared for the old id does not open the brain to it; the retirement run there takes the brain back', async () => {
+    const { root, old } = await movedAway();
+    await on(newHome, () => claimWorktree(engine, 'default', root));
     await engine.executeRaw("UPDATE persistence_worktrees SET state='draining' WHERE state='active'");
-    // While a transfer waits to be accepted, the old id still ends nobody's ownership.
     await on(oldHome, async () => {
       await expect(deactivatePersistence(engine)).rejects.toMatchObject({ code: 'owner_retired' });
       await expect(claimWorktree(engine, 'default', root)).rejects.toMatchObject({ code: 'owner_retired' });
-      await expect(retire({ dryRun: true, retireLostOwner: { copiedIdentity: false, ownerHost: randomUUID() } })).rejects.toMatchObject({ code: 'invalid_params' });
+      await expect(engine.executeRaw("UPDATE persistence_worktrees SET owner_host_id=$1::uuid,state='active' WHERE state='draining'", [old])).rejects.toThrow('owner_retired');
+      await registerLocalWriter(engine, 'cli');
+      await retire();
+      await write('default', 'put_page', { slug: 'notes/back', content: page('Back', 'Back.') });
     });
-    await engine.executeRaw("UPDATE persistence_worktrees SET owner_host_id=$1::uuid,state='active' WHERE state='draining'", [old]);
+    expect(readFileSync(join(root, 'notes', 'back.md'), 'utf8')).toContain('Back.');
+    await on(newHome, async () => { await expect(claimWorktree(engine, 'default', root)).rejects.toMatchObject({ code: 'owner_retired' }); });
+  }, 120_000);
+
+  for (const managed of [false, true]) test(`Git commits the lost owner had turned off stay off when the source joins a checkout this machine already owns (${managed ? 'activated' : 'not activated'})`, async () => {
+    const [apart, checkout] = [temp('apart'), temp('checkout')];
+    for (const dir of [apart, checkout]) execFileSync('git', ['-C', dir, 'init', '-q', '-b', 'main']);
+    for (const id of ['notes', 'work']) mkdirSync(join(checkout, id));
+    await engine.executeRaw("INSERT INTO sources(id,name,local_path) VALUES('notes','notes',$1),('work','work',$2)", [join(checkout, 'notes'), apart]);
     await on(oldHome, async () => {
-      await write('no-folder', 'put_page', { slug: 'notes/readmitted', content: page('Back', 'Back.') });
-      expect(await count("pages WHERE source_id='no-folder' AND slug='notes/readmitted'")).toBe(1);
+      await claimWorktree(engine, 'notes', join(checkout, 'notes')); await claimWorktree(engine, 'work', apart);
+      await engine.executeRaw("UPDATE persistence_host_bindings SET git_durability='disabled' WHERE local_path=$1", [realpathSync(apart)]);
+    });
+    const setting = () => engine.executeRaw('SELECT git_durability AS git FROM persistence_host_bindings');
+    await on(newHome, async () => {
+      await registerLocalWriter(engine, 'cli');
+      await retire();
+      await engine.executeRaw("UPDATE sources SET local_path=$1 WHERE id='work'", [join(checkout, 'work')]);
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=$1', [managed]);
+      await claimWorktree(engine, 'notes', join(checkout, 'notes'));
+      expect(await setting()).toEqual([{ git: null }]);
+      await claimWorktree(engine, 'work', join(checkout, 'work'));
+      expect(await setting()).toEqual([{ git: 'disabled' }]);
+      // Turned on again by the person, it stays on.
+      await engine.executeRaw("UPDATE persistence_host_bindings SET git_durability='enabled'");
+      await claimWorktree(engine, 'work', join(checkout, 'work'));
+      expect(await setting()).toEqual([{ git: 'enabled' }]);
+    });
+  }, 120_000);
+
+  test('text the owner purged is not kept by a retirement, and a later purge still removes kept text', async () => {
+    const root = temp('purged');
+    await engine.executeRaw("UPDATE sources SET local_path=$1 WHERE id='default'", [root]);
+    await on(oldHome, async () => { await claimWorktree(engine, 'default', root); await write('default', 'put_page', { slug: 'notes/secret', content: page('Secret', 'First.') }); await disposePersistenceConsumer(engine); });
+    await on(newHome, async () => {
+      await registerLocalWriter(engine, 'cli');
+      await queue('default', 'put_page', { slug: 'notes/purged', content: page('Purged', `Text.\n\n## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | Purged example fact | fact | 1.0 | world | medium | 2026-01-01 |  | chat |  |\n<!--- gbrain:facts:end -->`) });
+      await queue('default', 'put_page', { slug: 'notes/secret', content: page('Secret', 'Kept secret.') });
+      const [{ hash }] = await engine.executeRaw<{ hash: string }>("SELECT gbrain_fact_fingerprint('Purged example fact') AS hash");
+      await engine.insertFactPurge({ sourceId: 'default', visibility: 'world', subject: '*', factHash: hash, requestId: randomUUID(), actor: 'test', reason: 'test' });
+      await retire();
+      const kept = () => engine.executeRaw("SELECT slug, intent IS NOT NULL AS kept FROM persistence_requests WHERE error_code='owner_retired' ORDER BY sequence");
+      expect(await kept()).toEqual([{ slug: 'notes/purged', kept: false }, { slug: 'notes/secret', kept: true }]);
+      const { revision } = (await engine.readPageSnapshot('notes/secret', { sourceId: 'default' }))!;
+      await operationsByName.delete_page!.handler({ ...ctxFor('default'), writeWaitMs: 8000 } as OperationContext, { slug: 'notes/secret', purge: true, request_id: randomUUID(), expected_revision: revision });
+      expect(await kept()).toEqual([{ slug: 'notes/purged', kept: false }, { slug: 'notes/secret', kept: false }]);
+      expect(await count("persistence_requests r WHERE r::text LIKE '%Kept secret.%'")).toBe(0);
     });
   }, 120_000);
 
@@ -404,12 +466,8 @@ describe('#12976 the fence', () => {
       await expect(admin({ retire_lost_owner: true, dry_run: true })).rejects.toThrow('nothing to retire');
       await claimWorktree(engine, 'default', root);
       await expect(admin({ retire_lost_owner: true, dry_run: true })).rejects.toThrow('same gbrain id');
-      await expect(admin({ owner_host: randomUUID() })).rejects.toThrow('only with --retire-lost-owner');
+      await expect(admin({ copied_identity: true })).rejects.toThrow('only with --retire-lost-owner');
     });
-    // A brain that came back has no other owner to compare an id with; text that is no id never reaches a printed command.
-    await engine.executeRaw('UPDATE persistence_brain SET retired_hosts=ARRAY[$1::uuid]', [await on(newHome, async () => localHostId())]);
-    await engine.executeRaw("UPDATE persistence_worktrees SET state='retired'");
-    await on(newHome, async () => { await expect(admin({ retire_lost_owner: true, owner_host: 'x; rm -rf y', dry_run: true })).rejects.toMatchObject({ code: 'invalid_params', message: expect.stringContaining('full id') }); });
   });
 
   test('an installation whose CLI writer is limited cannot retire an owner or read other callers\' kept content', async () => {

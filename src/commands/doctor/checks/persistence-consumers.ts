@@ -26,6 +26,7 @@
 import { homedir } from 'node:os';
 import type { Check } from '../../doctor.ts';
 import type { BrainEngine } from '../../../core/engine.ts';
+import { hasCapability } from '../../../core/engine-capabilities.ts';
 import { listHostConsumers, RESIDENT_CONSUMER_KINDS, type ListedConsumer } from '../../../core/persistence/consumer-heartbeat.ts';
 import { compareWriterVersions } from '../../../core/persistence/writer-versions.ts';
 import { serveServiceRestartArgv } from '../../../core/serve-service.ts';
@@ -98,8 +99,7 @@ export async function hostIdentityMismatchCheck(engine: BrainEngine): Promise<Ch
           + `${m.reason === 'same_machine_id' ? ', minted on this same machine' : ', and this process\'s identity was minted after that binding under a different home'}.`).join(' ')
         + `${mismatches.length > 3 ? ` (first 3 of ${mismatches.length} shown.)` : ''} `
         + 'Every write from this process on those sources reports owner_unavailable (host_mismatch) and their maintenance never runs. '
-        + `Fix on the supervisor of this process: ${fix ?? 'set GBRAIN_HOME to the owner\'s home (the parent of its .gbrain directory)'}, then restart it; never delete or regenerate either host.json. `
-        + 'If that home is gone because the brain moved here from another machine, gbrain sources writer deactivate --retire-lost-owner --dry-run previews taking it over.',
+        + `Fix on the supervisor of this process: ${fix ?? 'set GBRAIN_HOME to the owner\'s home (the parent of its .gbrain directory)'}, then restart it; never delete or regenerate either host.json.${hasCapability(engine, 'single_owner') ? ' If that home is gone because the brain moved here from another machine, gbrain sources writer deactivate --retire-lost-owner --dry-run previews taking it over.' : ''}`,
       fix: agentFix(STATUS_ARGV, 'Read-only: shows local_host_id, each binding\'s owner_host_id and host.consumers with the owner\'s identity file path.', 'host_identity_mismatch', { docs: IDENTITY_DOCS }) };
   } catch (error) {
     return checkError('host_identity_mismatch', 'compare the host identity with the binding owners', error, { details: { count: 'unknown', health: 'unknown', docs: IDENTITY_DOCS } });

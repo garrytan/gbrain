@@ -900,14 +900,16 @@ AS \$function\$
     DECLARE
       host uuid;
     BEGIN
-      IF TG_TABLE_NAME='persistence_requests' THEN
-        IF TG_OP='INSERT' THEN host := NEW.admitter_host_id; ELSE host := NEW.consumer_host_id; END IF;
-      ELSE
-        host := NEW.owner_host_id;
-        IF TG_OP='UPDATE' AND OLD.state='draining' THEN RETURN NEW; END IF;
+      IF TG_TABLE_NAME='persistence_worktrees' THEN host := NEW.owner_host_id;
+      ELSIF TG_OP='INSERT' THEN host := NEW.admitter_host_id;
+      ELSIF NEW.compacted THEN
+        IF current_setting('gbrain.retired_text',true) IS DISTINCT FROM 'drop' THEN
+          RAISE EXCEPTION 'owner_retired: the text of this write is kept for gbrain repair failed-writes' USING ERRCODE='55P03';
+        END IF;
+        RETURN NEW;
+      ELSE host := COALESCE(NEW.consumer_host_id,(NEW.error_detail->'attempt'->>'consumer_host_id')::uuid);
       END IF;
-      IF EXISTS (SELECT 1 FROM persistence_brain b WHERE host=ANY(b.retired_hosts))
-        AND NOT EXISTS (SELECT 1 FROM persistence_worktrees w WHERE w.owner_host_id=host AND w.state<>'retired') THEN
+      IF EXISTS (SELECT 1 FROM persistence_brain b WHERE host=ANY(b.retired_hosts)) THEN
         RAISE EXCEPTION 'owner_retired: this host no longer owns this brain' USING ERRCODE='42501';
       END IF;
       RETURN NEW;
@@ -7754,7 +7756,9 @@ CREATE TRIGGER gbrain_request_protocol BEFORE INSERT OR DELETE OR UPDATE ON publ
 
 CREATE TRIGGER gbrain_request_retired_admitter BEFORE INSERT ON public.persistence_requests FOR EACH ROW WHEN ((new.admitter_host_id IS NOT NULL)) EXECUTE FUNCTION gbrain_guard_retired_owner();
 
-CREATE TRIGGER gbrain_request_retired_owner BEFORE UPDATE OF state ON public.persistence_requests FOR EACH ROW WHEN (((new.state = 'committed'::text) AND (old.state <> 'committed'::text) AND (new.consumer_host_id IS NOT NULL))) EXECUTE FUNCTION gbrain_guard_retired_owner();
+CREATE TRIGGER gbrain_request_retired_owner BEFORE UPDATE OF state ON public.persistence_requests FOR EACH ROW WHEN (((new.state <> old.state) AND (new.state = ANY (ARRAY['committed'::text, 'conflict'::text, 'failed'::text, 'cancelled'::text])))) EXECUTE FUNCTION gbrain_guard_retired_owner();
+
+CREATE TRIGGER gbrain_request_retired_text BEFORE UPDATE OF compacted ON public.persistence_requests FOR EACH ROW WHEN ((new.compacted AND (NOT old.compacted) AND (old.error_code = 'owner_retired'::text))) EXECUTE FUNCTION gbrain_guard_retired_owner();
 
 CREATE TRIGGER gbrain_refresh_release BEFORE UPDATE OF state ON public.persistence_worktree_refreshes FOR EACH ROW WHEN (((new.state = ANY (ARRAY['completed'::text, 'aborted'::text])) AND (old.state <> ALL (ARRAY['completed'::text, 'aborted'::text])))) EXECUTE FUNCTION gbrain_release_refresh_barrier();
 

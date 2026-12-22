@@ -14,10 +14,10 @@ import type { BrainEngine } from '../../src/core/engine.ts';
 import { bindCredential, disableMember } from '../../src/core/access/members.ts';
 import { GBrainOAuthProvider } from '../../src/core/oauth-provider.ts';
 import type { AuthInfo } from '../../src/core/ops/contract.ts';
-import { runPersistenceAdministration } from '../../src/core/persistence/administration.ts';
-import { writerAdminState } from '../../src/core/persistence/admin-intent.ts';
 import { deactivatePersistence } from '../../src/core/persistence/deactivation.ts';
-import { registerLocalWriter } from '../../src/core/persistence/identity.ts';
+import { localHostId, registerLocalWriter } from '../../src/core/persistence/identity.ts';
+import { completeWrite } from '../../src/core/persistence/journal.ts';
+import type { WriteRequest } from '../../src/core/persistence/model.ts';
 import { claimWorktree } from '../../src/core/persistence/ownership.ts';
 import { declarePersistenceProtocol } from '../../src/core/persistence/protocol.ts';
 import { disposePersistenceConsumer } from '../../src/core/persistence/service.ts';
@@ -72,12 +72,16 @@ for (const backend of testBackends()) describe(`#12976 other people's waiting wr
   }
   const byWrite = (result: RepairResult) => Object.fromEntries((result.listing ?? []).map(entry => [entry.item.split(' ').slice(0, 2).join(' ').split(':').slice(1).join(':'), entry.class]));
 
-  /** Retires the old machine from the new one, which then owns the checkout. */
+  /** Retires the old machine from the new one. Postgres refuses that, so there its writes end as on a retired PGLite brain that later graduated. */
   async function takeOver() {
-    await engine.executeRaw("UPDATE persistence_consumers SET renewed_at=now()-interval '1 day'");
-    await deactivatePersistence(engine, { retireLostOwner: { copiedIdentity: false } });
-    if (backend === 'postgres') await runPersistenceAdministration(engine, 'writer_claim' as never,
-      { source_id: 'default', path: root, admin_intent: 'writer_claim', expected_state: await writerAdminState(engine) });
+    if (backend === 'pglite') { await deactivatePersistence(engine, { retireLostOwner: { copiedIdentity: false } }); return; }
+    await engine.transaction(async tx => {
+      await declarePersistenceProtocol(tx);
+      for (const row of await tx.executeRaw<WriteRequest>("SELECT * FROM persistence_requests WHERE state='queued' ORDER BY sequence FOR UPDATE"))
+        await completeWrite(tx, row, 'failed', {}, { code: 'owner_retired', message: 'Retired.', detail: { origin: 'owner_retired', half_finished: false } });
+      await tx.executeRaw('UPDATE persistence_worktrees SET owner_host_id=$1::uuid', [localHostId()]);
+      await tx.executeRaw('UPDATE persistence_host_bindings SET host_id=$1::uuid', [localHostId()]);
+    });
   }
 
   beforeEach(async () => {
@@ -167,7 +171,7 @@ for (const backend of testBackends()) describe(`#12976 other people's waiting wr
     return upload_id;
   }
 
-  test('a waiting upload keeps its text through the retirement, after its parts are gone', () => on(newHome, async () => {
+  if (backend === 'pglite') test('a waiting upload keeps its text through the retirement, after its parts are gone', () => on(newHome, async () => {
     await registerLocalWriter(engine, 'cli');
     const uploaded = page('Upload', `canaryupload ${'word '.repeat(4000)}end.`);
     const created = await queueUpload('alice', 'notes/upload', 'create', uploaded);
@@ -207,7 +211,7 @@ for (const backend of testBackends()) describe(`#12976 other people's waiting wr
     for (const text of ['canaryappended', 'canarytake', 'canarycapture']) expect(JSON.stringify(listed.listing)).toContain(text);
   }), 240_000);
 
-  test('Git commits the lost owner had turned off stay off in a copied checkout, and a save it had already committed is not made again', () => on(newHome, async () => {
+  if (backend === 'pglite') test('Git commits the lost owner had turned off stay off in a copied checkout, and a save it had already committed is not made again', () => on(newHome, async () => {
     await registerLocalWriter(engine, 'cli');
     const git = (...args: string[]) => execFileSync('git', ['-C', root, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
     git('init', '-q');

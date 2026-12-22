@@ -31,7 +31,7 @@ import type { RawSqlEngine } from './model.ts';
 import { readWedgedPhysicalRootReservation } from './physical-root-record.ts';
 import { getWorktreeBindingRaw, type GitDurabilitySetting, type WorktreeBinding } from '../engine-sql/write-misc.ts';
 import { claimWorktreeBinding } from '../engine-sql/worktree-claim.ts';
-import { gitSettingAfterRetirement } from '../engine-sql/owner-retirement.ts';
+import { carryGitOff } from '../engine-sql/owner-retirement.ts';
 import { writerAdminTransaction } from '../engine-sql/writer-admin.ts';
 
 const writerStatusFix = (sourceId: string): Action => readFix(
@@ -162,8 +162,9 @@ export async function claimWorktree(engine: BrainEngine, sourceId: string, path:
       const physical = await claimPhysicalRoot(tx as unknown as SqlEngine, root, { hostId, worktreeId: candidateId, coordinationPath: lockPath }, store);
       id = physical.worktreeId;
       await store.insertWorktree({ id, ownerHostId: hostId, ownerEpoch: 1 });
-      await store.insertHostBinding({ worktreeId: id, hostId, localPath: root, coordinationPath: physical.coordinationPath, gitDurability: await gitSettingAfterRetirement(tx, sourceId, source.incarnation) });
+      await store.insertHostBinding({ worktreeId: id, hostId, localPath: root, coordinationPath: physical.coordinationPath });
     }
+    await carryGitOff(tx, id, sourceId, source.incarnation);
     await store.insertSourceBinding({ sourceId, incarnation: source.incarnation, worktreeId: id,
       relativePath: relative(nativeFilesystemPath(root), nativeFilesystemPath(sourceRoot)).split(sep).join('/') });
     await refreshManagedFilesystemRoots(tx, managedFilesystemDatastorePath(engine));

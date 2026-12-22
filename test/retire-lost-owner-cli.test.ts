@@ -70,6 +70,7 @@ describe('#12976 --retire-lost-owner', () => {
     expect(preview).toMatchObject({ dry_run: true, blockers: [], retirement: { owners: [{ host_id: hostId(a), source_ids: ['default'] }], writes: { waiting: 3, half_finished: 0 } } });
     expect(preview.retirement.owners[0].last_active).toBeTruthy();
     expect(preview.retirement.limit).toContain('cannot stop a computer it cannot reach');
+    expect(preview.retirement.limit).toContain('Update gbrain on the old computer, or shut that computer down, before you move the brain');
 
     // Only a person at a terminal confirms: no terminal, a pipe that types the id, --yes, an agent's terminal and a wrong id all change nothing.
     const token = hostId(a).slice(0, 8);
@@ -95,6 +96,13 @@ describe('#12976 --retire-lost-owner', () => {
       expect(existsSync(join(b, 'brain', `${slug}.md`)) || existsSync(join(a, 'brain', `${slug}.md`))).toBe(false);
     };
     await refused('notes/stale-gap');
+    // Nor any command that changes the brain without a save: a source it archives or removes, or a fact it withdraws.
+    await db(b, engine => engine.executeRaw("INSERT INTO sources(id,name) VALUES('extra','extra')"));
+    for (const args of [['sources', 'archive', 'extra'], ['sources', 'remove', 'extra', '--confirm-destructive'], ['sources', 'purge', 'extra', '--confirm-destructive'], ['forget', '1'], ['delete', 'notes/seed', '--purge'], ['sync', '--no-pull'], ['sources', 'writer', 'transfer', 'cancel', 'default', '--expected-epoch', '1']]) {
+      const run = await cli(old, [...args, '--json']);
+      expect({ args, refused: run.code !== 0 && (run.stdout + run.stderr).includes('owner_retired') }).toEqual({ args, refused: true });
+    }
+    expect(await db(b, engine => engine.executeRaw("DELETE FROM sources WHERE id='extra' RETURNING archived"))).toEqual([{ archived: false }]);
 
     await ok(b, ['sources', 'set-path', 'default', join(b, 'brain')]);
     expect(await db(b, engine => engine.getConfig('sync.repo_path'))).toBe(join(b, 'brain'));

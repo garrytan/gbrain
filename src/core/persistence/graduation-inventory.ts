@@ -257,7 +257,8 @@ export const GRADUATION_INVENTORY: Inventory = {
     carry('write_gate_receipts', 'user_data', 'Write-gate verdicts (flag/quarantine) per persisted row (#5575); dropping them would forget which agent-written instructions are unconfirmed.'),
 
     entry('persistence_brain', 'rebind', 'user_data', 'Brain identity and flags carry (brain_id keeps every identity file valid); enabled is set on the target only at cutover.', {
-      transforms: [{ column: 'enabled', rule: 'false until cutover', expression: 'false' }],
+      transforms: [{ column: 'enabled', rule: 'false until cutover', expression: 'false' },
+        { column: 'retired_hosts', rule: 'cleared: a retired machine (#12976) holds an old PGLite copy, not this database', expression: "'{}'::uuid[]" }],
     }),
     entry('persistence_host_bindings', 'rebind', 'user_data', 'Host bindings carry only when host_id is this host and local_path passes the physical-root check.'),
 

@@ -145,7 +145,6 @@ export async function decideUnboundWrite(engine: BrainEngine,
   if (isConnectorSourceKind(input.sourceKind)) return { kind: 'database_only', reason: 'connector_database' };
   if (engine.kind === 'pglite' && !(await readDatabaseOnlyActivatedSources(engine)).includes(input.sourceId)) return { kind: 'claim' };
   if (input.fileBacked || await readUnboundWritePolicy(engine) !== 'database_only') {
-    await (await import('./owner-retirement.ts')).assertHostNotRetired(engine);
     throw unboundSourceError(input.sourceId, input.path, input.fileBacked ? 'file_backed' : 'database_only_eligible', !await managedPersistenceEnabled(engine));
   }
   return { kind: 'database_only', reason: 'unbound_source' };
