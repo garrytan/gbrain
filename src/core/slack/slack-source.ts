@@ -284,7 +284,8 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
       const day = slackDayKey(Number(m.ts) * 1000, cfg.timezone);
       byDay.set(day, [...byDay.get(day) ?? [], m]);
     }
-    const retryDays = new Set<string>((ch.retry_days ?? []).filter(day => /^\d{4}-\d{2}-\d{2}$/.test(day) && holds.shouldAttempt(`${channelId}/${day}`)));
+    const retriesFailedDays = !!managed || cfg.record !== 'git';
+    const retryDays = new Set<string>((retriesFailedDays ? ch.retry_days ?? [] : []).filter(day => /^\d{4}-\d{2}-\d{2}$/.test(day) && holds.shouldAttempt(`${channelId}/${day}`)));
     const dueHeld = new Set<string>();
     for (const key of holds.dueHeldKeys()) {
       const day = key.startsWith(`${channelId}/`) ? key.slice(channelId.length + 1) : null;
@@ -296,6 +297,7 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
     };
     syncRetryDays();
     const track = (day: string, ok: boolean) => {
+      if (!retriesFailedDays) return;
       if (ok || holds.isHeld(`${channelId}/${day}`)) retryDays.delete(day);
       else retryDays.add(day);
       syncRetryDays();
@@ -306,7 +308,7 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
       if (!holds.shouldAttempt(key) || slackDayStartMs(day, cfg.timezone) < from) continue;
       attemptedDays.add(day);
       const fp = slackDayFingerprint({ channel: info, messages, privateOnly: cfg.privateOnly });
-      if (!opts.full && ch.days[day]?.fp === fp && !retryDays.has(day) && !dueHeld.has(day)) continue;
+      if (!opts.full && ch.days[day]?.fp === fp && !(retriesFailedDays && (retryDays.has(day) || dueHeld.has(day)))) continue;
       track(day, await handle(key, () => publishDay(info, day, messages, fp), slugifyPath(slackPagePath(channelId, day))));
     }
     for (const day of Object.keys(ch.days)) {
