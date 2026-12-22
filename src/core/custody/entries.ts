@@ -9,13 +9,14 @@ import { checkDestination, resolveReal, type DestinationRules } from './destinat
 import { DocumentError, finishDocument, isSafeFilename, newDocumentText, readDocument, type CredentialDocument } from './document.ts';
 import { EnvelopeError, authKeyOf, newId, openEnvelope, recoveryCheck, sealEnvelope, sealRaw, sealedDigest } from './envelope.ts';
 import { custodyError, invalid, isCustodyError } from './errors.ts';
+import { requireOwnerOnly } from './owner-only.ts';
 import { filesHolding, openMachineKey, newMachineKey, newRecoveryKey, writeKeyFile, type OpenKey } from './keys.ts';
 import { withNewKey } from './output.ts';
 import { newMatchKey, neverReadable, openMatchKeys, sealMatchKeys, turnMatchKeys, type MatchKey } from './recognition.ts';
 import { shellPath } from './shown.ts';
 import {
   currentPath, finishInterrupted, keyFilesPresent, nearlyFull, openStore, publishNewStore, readSealed, readState, recordedDigest, requireRoom, storedFiles, storeStatus,
-  versionPath, whyUnprotected, withStore, withStoreLock, type Session, type UnprotectedReason,
+  versionPath, whyUnprotected, withStore, withStoreLock, type Session, type UnprotectedReason, keptOut,
 } from './state.ts';
 import type { CustodyDirs } from './change.ts';
 import { CREDENTIAL_ID, type CredentialType, type CustodyState, type IndexEntry, type Origin, type SourceStat, type VersionRecord } from './types.ts';
@@ -142,6 +143,7 @@ export async function prepareStore(input: { recovery: OpenKey; machineKeyPath: s
   const machine = await newMachineKey();
   const keyPath = checkDestination(input.machineKeyPath ?? machine.defaultPath, 'machine_key', input.rules);
   if (keyPath.existing) throw custodyError('custody_destination_exists', 'A file already exists where the machine key would go.');
+  requireOwnerOnly(keyPath.path, 'machine-key');
   const authKey = authKeyOf(input.recovery.identity);
   const matchKey = newMatchKey();
   const at = now();
@@ -177,6 +179,7 @@ export async function initStore(dirs: CustodyDirs, input: { recoveryOut: string;
     requireNewHome(dirs);
     const out = checkDestination(input.recoveryOut, 'key', input.rules);
     if (out.existing) throw custodyError('custody_destination_exists', 'A file already exists where the recovery key would go.');
+    requireOwnerOnly(out.path, 'recovery-out');
     const recovery = await newRecoveryKey();
     const made = await prepareStore({ recovery, machineKeyPath: input.machineKeyPath, rules: { ...input.rules, keyFiles: [...input.rules.keyFiles, out.path] } });
     await withNewKey(dirs, { recovery_key: { id: recovery.id, path: out.path } }, async () => {
@@ -264,7 +267,7 @@ export async function putCredential(dirs: CustodyDirs, input: PutInput): Promise
       id: input.id, version_id: document.meta!.version_id, type: input.type, size: input.bytes.length, created_at: document.meta!.created_at, updated_at: at,
       public_fingerprint: facts?.fingerprint ?? null, ssh_passphrase_protected: facts ? facts.passphrase : null, sealed_sha256: sealed.digest,
       source_stat: input.file ? sourceStat(input.file.stat) : null, source_path: input.file?.path ?? null, described_path: document.descriptor.path,
-      role: 'current', contested: false, excluded: !document.descriptor.backup, origin: localOrigin(at),
+      role: 'current', contested: false, excluded: !document.descriptor.backup || keptOut(state, input.id, document.descriptor.path), origin: localOrigin(at),
     };
     const lost = existing ? [existing.current, ...existing.previous].filter(old => whyUnprotected(state, old, input.storage) !== null) : [];
     if (lost.length > 0 && !input.acceptLoss) {
@@ -405,6 +408,7 @@ export async function replaceMachineKey(dirs: CustodyDirs, input: { given: Given
     const machine = await newMachineKey();
     const out = checkDestination(input.machineKeyPath ?? machine.defaultPath, 'machine_key', input.rules);
     if (out.existing) throw custodyError('custody_destination_exists', 'A file already exists where the machine key would go.');
+    requireOwnerOnly(out.path, 'machine-key');
     const recipients: [string, string] = [machine.recipient, state.recovery.recipient];
     const resealed = await resealAll({ dirs, state, authKey }, input.given.key.identity, { authKey, recipients, prove: machine.identity });
     const list = await turnMatchKeys(state, input.given.key.identity, recipients, resealed.values);
@@ -432,6 +436,7 @@ export async function rotateRecoveryKey(dirs: CustodyDirs, input: { given: Given
     if (input.given) requireRecoveryKey(state, input.given.key);
     const out = checkDestination(input.recoveryOut, 'key', input.rules);
     if (out.existing) throw custodyError('custody_destination_exists', 'A file already exists where the recovery key would go.');
+    requireOwnerOnly(out.path, 'recovery-out');
     const recovery = await newRecoveryKey();
     const authKey = authKeyOf(recovery.identity);
     const recipients: [string, string] = [session.machine.recipient, recovery.recipient];

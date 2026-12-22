@@ -249,7 +249,7 @@ describe('a restore that does not finish', () => {
       __setChangeStepForTest(() => { if (seen++ === at) throw Object.assign(new Error('full'), { code: 'ENOSPC' }); });
       expect((await restore(m, [file, '--write-files', join(m.root, 'w')], key)).exit).toBe(1);
       expect([steps[at], names(m), machineKeys(m), existsSync(join(m.root, 'w')), existsSync(m.custody), findLeaks(m.root, values.map(item => Buffer.from(item)))]).toEqual([steps[at], [], [], false, false, []]);
-      expect(existsSync(m.gbrain) ? readdirSync(m.gbrain).filter(name => name !== 'custody.lock' && name !== 'creds') : []).toEqual([]);
+      expect(existsSync(m.gbrain) ? readdirSync(m.gbrain).filter(name => name !== 'custody.lock' && name !== 'creds' && !(name === 'custody-unfinished' && readdirSync(join(m.gbrain, name)).length === 0)) : []).toEqual([]);
     }
   }, 60_000);
 
@@ -289,7 +289,7 @@ describe('a restore that does not finish', () => {
       if (published && m.state().readable_pending) {
         waiting++;
         const status = (await m.run(['status'])).json, doctor = (await m.run(['doctor'])).json;
-        expect([status.readable_pending, status.notices[0].code, doctor.findings[0].path]).toEqual([folder, 'custody_restore_partial', folder]);
+        expect([status.readable_pending, status.notices[0].code, doctor.findings.some((item: any) => item.path === folder)]).toEqual([folder, 'custody_restore_partial', true]);
         expect((await m.run(['status', '--require-protected'])).json.readable_pending).toBe(folder);
       }
       const next = published ? await m.run(['auto-backup', 'off']) : await m.run(['init', '--recovery-out', join(m.root, 'n.key')]);

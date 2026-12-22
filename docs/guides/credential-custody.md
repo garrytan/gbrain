@@ -40,8 +40,8 @@ log or on the screen.
    Where that folder doesn't exist, such as on macOS or in a container, name a file that your machine backup doesn't
    copy, for example `/tmp/gbrain-recovery.key`, and remove it as soon as you've saved the key.
 
-2. **Save the line in that file in two places away from this machine:** a printed page, a USB drive, another computer or
-   a password manager. Write the recovery id (`rk_…`) next to it. Save a copy of [the script that opens a backup without
+2. **Save the line in that file in two places away from this machine:** a printed page, a password manager, another computer
+   or [a USB drive](#a-copy-on-a-usb-drive). Write the recovery id (`rk_…`) next to it. Save a copy of [the script that opens a backup without
    gbrain](open-custody-backup.py) there too. Never save it inside a backup that also holds
    `.gbrain`, and never on a machine that keeps your backup files.
 
@@ -55,6 +55,28 @@ log or on the screen.
 
 4. **Delete the first file, then check one saved copy once more.** gbrain says the key is confirmed only when no copy of it
    that gbrain knows about is still on this machine.
+
+### A copy on a USB drive
+
+**gbrain writes a key only where a file can really be kept to your account.** Most USB drives can't do that: every user of a
+computer can read what is on them. So `--recovery-out` refuses such a drive before it writes anything. The same holds for
+Windows folders, many network folders, a folder that a host shares into a container, and any disk on which a Mac ignores
+who owns the files. gbrain trusts the disk that the system itself runs from. On a network folder that it accepts, the
+administrators of that server can still read what you put there.
+
+Write the key to this computer's own disk first, as above. Then use one of these for the drive:
+
+- **An encrypted file, on any drive.** [age](https://github.com/FiloSottile/age/releases) asks for a passphrase, or makes one:
+
+  ```bash
+  age -p -o /path/to/usb/gbrain-recovery.key.age /tmp/gbrain-recovery.key
+  ```
+
+  Check it from the drive: `age -d /path/to/usb/gbrain-recovery.key.age | gbrain custody recovery confirm --recovery-key-stdin`.
+  **This copy opens only with that passphrase.** Keep the passphrase somewhere else, and make your second copy one that
+  doesn't need it.
+- **An encrypted drive that keeps permissions:** LUKS with ext4 on Linux. On a Mac, an encrypted APFS drive, after
+  `sudo diskutil enableOwnership /Volumes/<name>`. `--recovery-out` can write there directly.
 
 ## Store a credential
 
@@ -154,10 +176,23 @@ brain is needed.
   under Linux before 6.10. A killed process could leave a hidden part of a secret there. So `--write-files` and `get --out`
   refuse such a disk before they write anything. Choose a folder on the computer's own disk, or under `/dev/shm/` on Linux.
   **Inside a container,** use a mounted volume. `/dev/shm/` works too, but often holds only 64 MB there, so restore in parts
-  with `--only` when that isn't enough. A restore without `--write-files` works on every disk.
-  You can still save a new recovery key on a USB drive.
+  with `--only` when that isn't enough. A restore without `--write-files` doesn't need this, and an encrypted backup can go
+  to any disk, a USB drive too.
+- **Some disks can't keep a file to your account,** whatever its permissions say. No key and no readable secret is written
+  there. See [a copy on a USB drive](#a-copy-on-a-usb-drive).
+- **A few disks don't record when a folder was made,** such as some network disks and some that were formatted long ago.
+  gbrain then can't tell your gbrain folder from a copy of it. After a kill it names each file and prints the command that
+  deletes it, but deletes nothing itself. The trial restore of `gbrain custody recovery confirm` refuses to start there.
+  Move your gbrain folder to another disk. The usual disks of Linux and macOS are fine, and so are containers on them.
 - **Very many credentials at once:** when the system doesn't let gbrain have that many files open, it refuses before it
   writes anything and says how many are allowed. Restore them in parts with `--only`, each part into its own new folder.
+
+**A restore that was killed shows as unfinished** in `gbrain custody status` and `doctor`, and `status --require-protected`
+exits 1. Run the same restore again: it adds only what is missing, and then the notice is gone. With `--write-files`, name
+another new folder. `gbrain custody remove --readable-files` ends the notice without that.
+
+**When gbrain can't delete a readable file of an earlier restore,** because it was changed or the old key is gone, it names the
+file and refuses another `--write-files` until you have moved or deleted it yourself.
 
 **`gbrain custody status` names everything that a killed command left, and changes nothing.** That covers a finished hidden
 copy, `.gbrain-custody-….tmp`, of `get --out --replace`, the folder of a trial restore, and a new key that nothing uses yet.
@@ -165,8 +200,8 @@ The command above deletes it. So does any other `gbrain custody` command, except
 `backup --list` and previews. Only your own account can read any of these files. Two kinds of key file always stay:
 
 - **A new recovery key.** gbrain tells you where it is, and you delete it yourself when it says that nothing needs it.
-- **A key that gbrain can't be sure about,** because the record of a store can't be read, or because the key file isn't
-  whole. It says which. **Keep the file when it says so.**
+- **A key that gbrain can't be sure about,** because the record of a store can't be read, because the key file isn't whole, or
+  because this `.gbrain` is a copy and the first one may use that key. It says which. **Keep the file when it says so.**
 
 ### Put restored credentials to use
 
@@ -182,8 +217,12 @@ This shows what gbrain knows about it. Run it again in a terminal with `--apply 
 you're about to put to use, and you type yes. No key, hash or option replaces that yes, so an agent that runs commands without
 a terminal can't give it.
 
-**This isn't protection against a program that runs as you.** Such a program can open a terminal of its own and type yes there.
-gbrain can't tell it from you.
+**That yes is an authorization by the local operating-system user, and nothing more.** It doesn't show that a human was there. A
+program that runs as you can open a terminal of its own and type yes, and gbrain can't tell. On a machine where agents run
+under your own account, leave restored credentials inactive until that work is really kept apart from your account.
+
+**Three things are decided separately:** that a backup is really yours, that its notes become your memory, and that its
+credentials are put to use. None of them follows from another.
 
 Someone who copied your machine's record and key could have made a false backup. So say how you checked it: with the saved
 hash, with `--fingerprint` and an SSH key's fingerprint from the server that uses it, or with `--owner-checked` when you

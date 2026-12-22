@@ -4,8 +4,8 @@
  * Reading needs no lock and never repairs anything. Writing takes the lock, finishes what an earlier crash left, and only
  * then runs, so a command always starts from a whole set.
  */
-import { randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, type BigIntStats } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { gbrainPath } from '../config.ts';
 import { mkdirPrivate } from '../atomic-write.ts';
@@ -112,7 +112,42 @@ export const stagedFoldersIn = (dirs: CustodyDirs): string[] => listFolder(dirs.
 export const sealedFilesIn = (dirs: CustodyDirs): string[] => listFolder(dirs.creds).filter(name => name.endsWith('.yaml.age'));
 
 export const switchPath = (dirs: CustodyDirs): string => join(dirs.home, 'custody-switch.json');
-export interface SwitchRecord { version: 1; building: string; previous: string; credentials: string[]; credentials_to: string }
+export interface SwitchRecord { version: 1; building: string; previous: string; credentials: string[] }
+/** Where the credential files of the old set go. Always worked out here: a copied home must not use the paths of the one it came from. */
+export function movedCredentials(dirs: CustodyDirs, previous: string): string {
+  const sameDisk = !existsSync(dirs.creds) || statSync(dirs.creds).dev === statSync(dirs.home).dev;
+  return sameDisk ? join(dirs.home, previous, 'creds') : join(dirs.creds, `.old-${previous.slice('custody.old-'.length)}`);
+}
+let statOf = (path: string): BigIntStats => statSync(path, { bigint: true });
+/** Test hook: what the disk says about a folder. */
+export const __setStatForTest = (next: typeof statOf | null): void => { statOf = next ?? (path => statSync(path, { bigint: true })); };
+/**
+ * Which folder this is: its number on the disk and when it was made. A copy has other values, and a restart changes neither.
+ * The number of the disk itself is left out, because a restart can change it.
+ */
+export const folderStamp = (path: string): string => { const { ino, birthtimeNs } = statOf(path); return createHash('sha256').update(`${ino}:${birthtimeNs}`).digest('hex').slice(0, 16); };
+/** Which home made something. What a copied home holds never lets it delete a key or a file that the first home may use by now. */
+export const homeStamp = (dirs: Pick<CustodyDirs, 'home'>): string => folderStamp(dirs.home);
+export const stampedName = (dirs: Pick<CustodyDirs, 'home'>): string => `${randomBytes(8).toString('hex')}${homeStamp(dirs)}`;
+/** False when the key is on another disk than this home. Then a cloned disk, which has the same number, can share that key with this home. */
+export const keyWithHome = (dirs: Pick<CustodyDirs, 'home'>, path: string): boolean => { const stat = lstatSync(path, { throwIfNoEntry: false }); return !stat || stat.dev === statSync(dirs.home).dev; };
+/**
+ * Whether the disk of a folder really keeps creation times. A runtime can also repeat the last change instead, and a new folder
+ * can honestly have equal times. So one folder from here up to the top of the same disk has to show a difference.
+ */
+export function hasBirth(path: string): boolean {
+  const first = statOf(path);
+  for (let at = path, stat = first; stat.dev === first.dev && stat.birthtimeNs > 0n; at = dirname(at), stat = statOf(at)) {
+    if (stat.birthtimeNs !== stat.ctimeNs && stat.birthtimeNs !== stat.mtimeNs) return true;
+    if (dirname(at) === at) break;
+  }
+  return false;
+}
+/** Null when this home made it. Otherwise why nothing of it may be deleted here. */
+export type Away = 'other_home' | 'unknown_home' | null;
+export const awayFrom = (dirs: Pick<CustodyDirs, 'home'>, stamp: string): Away => !hasBirth(dirs.home) ? 'unknown_home' : stamp === homeStamp(dirs) ? null : 'other_home';
+/** The same for a name that ends in the stamp. */
+export const nameAway = (dirs: Pick<CustodyDirs, 'home'>, name: string): Away => awayFrom(dirs, name.slice(-16));
 
 /** Finishes the folder moves of `init --start-over`. Each is skipped when it was already made. Call only under the lock. */
 export function finishSwitch(dirs: CustodyDirs): void {
@@ -125,9 +160,10 @@ export function finishSwitch(dirs: CustodyDirs): void {
   if (existsSync(building)) {
     reachedStep('switch_recorded');
     if (!existsSync(previous)) { if (existsSync(dirs.custody)) renameSync(dirs.custody, previous); else mkdirSync(previous, { mode: 0o700 }); }
-    mkdirSync(record.credentials_to, { recursive: true, mode: 0o700 });
-    for (const name of record.credentials) if (existsSync(join(dirs.creds, name))) { renameSync(join(dirs.creds, name), join(record.credentials_to, name)); reachedStep('switch_credential'); }
-    flushDirectory(record.credentials_to); flushDirectory(dirname(record.credentials_to));
+    const to = movedCredentials(dirs, record.previous);
+    mkdirSync(to, { recursive: true, mode: 0o700 });
+    for (const name of record.credentials) if (existsSync(join(dirs.creds, name))) { renameSync(join(dirs.creds, name), join(to, name)); reachedStep('switch_credential'); }
+    flushDirectory(to); flushDirectory(dirname(to));
     if (existsSync(dirs.creds)) flushDirectory(dirs.creds);
     flushDirectory(dirs.home);
     reachedStep('switch_moved');
@@ -240,20 +276,20 @@ export function keysInUse(dirs: CustodyDirs): { ids: ReadonlySet<string>; known:
   const records = paths.map(recordAt);
   return { ids: new Set(records.flatMap(state => state ? [state.machine_key.id, state.recovery.recovery_id] : [])), known: !records.includes(null) };
 }
-/** The machine keys of stores that a killed command never put in place. Call only under the lock. */
-export function unpublishedKeys(dirs: CustodyDirs): Array<{ id: string; path: string }> {
+/** The machine keys of stores that a killed command never put in place. In a copied home they are `away`: the first home may have put that store in place since. Call only under the lock. */
+export function unpublishedKeys(dirs: CustodyDirs): Array<{ id: string; path: string; store: string; away: Away; /** On the same disk as this home. */ beside: boolean }> {
   const { ids } = keysInUse(dirs);
-  return unpublishedStores(dirs).flatMap(name => { const key = recordAt(join(dirs.home, name, 'state.json'))?.machine_key; return key && !ids.has(key.id) ? [key] : []; });
+  return unpublishedStores(dirs).flatMap(store => { const key = recordAt(join(dirs.home, store, 'state.json'))?.machine_key; return key && !ids.has(key.id) ? [{ id: key.id, path: key.path, store, away: nameAway(dirs, store), beside: keyWithHome(dirs, key.path) }] : []; });
 }
 
 export const unfinishedFolder = (dirs: Pick<CustodyDirs, 'home'>): string => join(dirs.home, 'custody-unfinished');
-/** Deletes a store that was being made when its command died, with the machine key it had made. That key opens nothing else. */
+/** Deletes a store that was being made when its command died, with the machine key it had made. In the home that made it, that key opens nothing else. */
 export async function sweepUnpublished(dirs: CustodyDirs): Promise<void> {
-  for (const { id, path } of unpublishedKeys(dirs)) {
+  for (const { id, path, store, away, beside } of unpublishedKeys(dirs)) {
     const left = await keyLeftAt({ id, path });
-    if (left === 'whole' || left === 'empty') rmSync(path, { force: true });
-    // Not whole, so nothing shows whose it is. It gets a record of its own, so every command keeps naming it.
-    if (left === 'cut_off') { mkdirPrivate(unfinishedFolder(dirs)); writeNewPrivateFile(join(unfinishedFolder(dirs), `${randomBytes(8).toString('hex')}.json`), Buffer.from(JSON.stringify({ machine_key: { id, path } }), 'utf8')); }
+    if (!away && beside && (left === 'whole' || left === 'empty')) rmSync(path, { force: true });
+    // Not whole, not made here or not on this disk, so another home may need it. It gets a record of its own, so every command keeps naming it.
+    else if (left) { mkdirPrivate(unfinishedFolder(dirs)); writeNewPrivateFile(join(unfinishedFolder(dirs), `${away ? `${randomBytes(8).toString('hex')}${store.slice(-16)}` : stampedName(dirs)}.json`), Buffer.from(JSON.stringify({ machine_key: { id, path } }), 'utf8')); }
   }
   for (const name of unpublishedStores(dirs)) rmSync(join(dirs.home, name), { recursive: true, force: true });
   if (storeStatus(dirs) === 'absent') for (const name of stagedFoldersIn(dirs)) rmSync(join(dirs.creds, name), { recursive: true, force: true });
@@ -294,7 +330,7 @@ export async function withStore<T>(dirs: CustodyDirs, work: (session: Session) =
  * the machine key it names, so that key can always be found again and deleted if this store is never published.
  */
 export function publishNewStore(dirs: CustodyDirs, state: CustodyState, machineIdentity: string, files: { versions: ReadonlyArray<{ versionId: string; bytes: Buffer }>; current: ReadonlyArray<{ id: string; bytes: Buffer; digest: string }> }): CustodyState {
-  const building = join(dirs.home, `custody.new-${randomBytes(8).toString('hex')}`);
+  const building = join(dirs.home, `custody.new-${stampedName(dirs)}`);
   const op = randomBytes(8).toString('hex');
   const staging = join(dirs.creds, `.staged-${op}`);
   let keyMade = false;
@@ -384,6 +420,8 @@ export function nearlyFull(state: CustodyState): { limit: string; percent: numbe
 
 /** `backup: false` holds for a file and for a name, so putting such a copy to use also stops the backup of what shares either. */
 export const shares = (record: VersionRecord, id: string, path: string | null): boolean => record.id === id || path !== null && record.described_path === path;
+/** Whether something in use here already keeps this name or this file out of backups. */
+export const keptOut = (state: CustodyState, id: string, path: string | null): boolean => state.credentials.some(({ current }) => current.excluded && shares(current, id, path));
 export const stopsBackup = (state: CustodyState, id: string, path: string | null): string[] =>
   state.credentials.filter(({ current }) => !current.excluded && shares(current, id, path)).map(entry => entry.id);
 

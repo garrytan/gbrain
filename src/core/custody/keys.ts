@@ -9,6 +9,7 @@ import { flushDirectory } from '../fs-durable.ts';
 import { reachedStep } from './change.ts';
 import { isIdentity, machineKeyIdOf, newIdentity, recipientOf, recoveryIdOf } from './envelope.ts';
 import { custodyError, invalid } from './errors.ts';
+import { assertOwnerOnly } from './owner-only.ts';
 import { writeUnnamed } from './unnamed.ts';
 
 export interface OpenKey { identity: string; recipient: string; id: string }
@@ -121,6 +122,7 @@ export function writeKeyFile(path: string, identity: string): void {
     throw error;
   } finally { ready?.close(); }
   if (fd !== null) try {
+    assertOwnerOnly(fd, folder);
     reachedStep(`write ${path}`);
     writeSync(fd, line);
     reachedStep(`sync ${path}`);

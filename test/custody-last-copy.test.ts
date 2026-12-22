@@ -4,6 +4,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { __setChangeStepForTest, applyChange } from '../src/core/custody/change.ts';
+import { describeStorage } from '../src/core/custody/bundle.ts';
 import { discard, isCovered, ownerAcceptsLoss, type Cover } from '../src/core/custody/cover.ts';
 import { renderValue } from '../src/core/custody/document.ts';
 import { newIdentity, sealedDigest } from '../src/core/custody/envelope.ts';
@@ -67,7 +68,8 @@ describe('the gate in front of every deletion', () => {
       'core/custody/cover.ts': 2, // `discard`, behind the gate
       'core/custody/entries.ts': 1, // a new machine key that nothing uses, when its change failed
       'core/custody/keys.ts': 1, // a key file that this command made and could not finish
-      'core/custody/output.ts': 7, // gbrain's own temporary files and their records, and an output that this run made
+      'core/custody/output.ts': 8, // gbrain's own temporary files and their records, and an output that this run made
+      'core/custody/owner-only.ts': 1, // the empty file that shows whether a disk keeps files to their owner
       'core/custody/readable.ts': 2, // readable copies that equal a stored version, and their empty folders
       'core/custody/state.ts': 10, // a store that was never published, folder moves of `--start-over`, and its record
       'core/custody/unnamed.ts': 3, // an empty file that tries out whether this disk can give a name later
@@ -75,6 +77,7 @@ describe('the gate in front of every deletion', () => {
     };
     const found: Record<string, number> = {};
     for (const file of [...readdirSync(join(SRC, 'core', 'custody')).map(name => `core/custody/${name}`), 'commands/custody.ts', 'cli/commands/custody.ts']) {
+      // test-reads-source-ok[structural]: no run can show that no other place deletes; a new one has to be listed here with its reason.
       const count = readFileSync(join(SRC, file), 'utf8').split('\n').filter(line => !/^import |^\s*(?:\*|\/\/|\/\*\*)/.test(line)).join('\n').match(/\b(?:rmSync|unlinkSync|rmdirSync|renameSync|truncateSync|ftruncateSync|cpSync|copyFileSync|writeFileSync|rm|unlink)\(/g)?.length ?? 0;
       if (count > 0) found[file] = count;
     }
@@ -82,6 +85,7 @@ describe('the gate in front of every deletion', () => {
   });
 
   test('no custody code ever deletes from storage', () => {
+    // test-reads-source-ok[structural]: deleting from storage must stay absent, and no run can show that.
     for (const name of readdirSync(join(SRC, 'core', 'custody'))) expect([name, /storage\.delete/.test(readFileSync(join(SRC, 'core', 'custody', name), 'utf8'))]).toEqual([name, false]);
   });
 });
@@ -194,6 +198,41 @@ describe('what counts as protected', () => {
     expect((await m.run(['remove', 'demo', '--apply', '--expect', hash], on)).json.code).toBe('custody_unprotected_loss');
     await confirm(m, key, on);
     expect((await strict(m, on)).exit).toBe(0);
+  });
+
+  test('a version that was accepted later and is in no backup keeps every summary from saying that all is protected', async () => {
+    const { m, key, on } = await proven(), file = join(m.root, 'both.age'), older = (await m.run(['status', 'demo'], on)).json.versions[1].version_id;
+    await m.run(['backup', '--out', file]); await m.run(['auto-backup', 'off']);
+    const drop = ['remove', 'demo', '--version', older]; expect((await m.run([...drop, '--apply', '--expect', (await m.run(drop, on)).json.hash], on)).exit).toBe(0);
+    await m.run(['backup', '--to-storage'], on); await confirm(m, key, on);
+    expect((await restore(m, [file], key)).exit).toBe(0);
+    const yes = ['accept', 'demo', '--version', older, '--owner-checked']; expect((await m.run([...yes, '--apply', '--expect', (await m.run(yes)).json.hash], owner)).exit).toBe(0);
+    // Its first upload is still on the record, so take that away: this version was never uploaded.
+    const state = m.state(); writeFileSync(join(m.custody, 'state.json'), JSON.stringify({ ...state, receipts: state.receipts.filter((item: any) => !(older in item.versions) || item.state !== 'uploaded') }));
+    const backup = await m.run(['backup', '--out', join(m.root, 'again.age')], on);
+    expect([backup.json.all_protected, backup.json.not_protected.map((item: any) => item.id), (await m.run(['status'], on)).json.unprotected, (await strict(m, on)).exit]).toEqual([false, ['demo'], 1, 1]);
+  });
+
+  test('an address of this machine is never away from it, however it is written', () => {
+    const remote = (endpoint: string) => describeStorage({ backend: 's3', bucket: 'b', endpoint }).remote;
+    for (const host of ['localhost', 'localhost.', '127.0.0.1', '127.9.9.9', '[::1]', '[::ffff:127.0.0.1]', '[::FFFF:7f00:1]', '[::127.0.0.1]', '0.0.0.0', '[::]', '[::ffff:0.0.0.0]', 'x.localhost']) expect([host, remote(`http://${host}:9000`), remote(`http://${host}`)]).toEqual([host, false, false]);
+    for (const host of ['s3.example', '192.0.2.7', '[2001:db8::1]', '[::ffff:192.0.2.7]']) expect([host, remote(`https://${host}`)]).toEqual([host, true]);
+  });
+
+  test('a copy that must stay out of backups keeps its name and its file out, in whatever order they are accepted', async () => {
+    const key = await newIdentity(), shared = '~/shared-token';
+    for (const order of [['no', 'yes'], ['yes', 'no'], ['no yes'], ['yes no']]) {
+      const m = machine(), file = join(m.root, 'made.age'); await m.init();
+      writeFileSync(file, (await bundleOf(key, [{ id: 'no', value: 'kept at home', version: 'cu_0000000000000001', path: shared, backup: false }, { id: 'yes', value: 'kept at home', version: 'cu_0000000000000002', path: shared }])).bytes);
+      expect((await restore(m, [file], key)).exit).toBe(0);
+      for (const names of order) {
+        const yes = ['accept', ...names.split(' '), '--owner-checked'], plan = await m.run(yes);
+        if (names !== 'yes') expect(plan.json.credentials.map((item: any) => item.backup)).toEqual(names.split(' ').map(() => false));
+        expect((await m.run([...yes, '--apply', '--expect', plan.json.hash], owner)).exit).toBe(0);
+      }
+      const done = await m.run(['backup', '--out', join(m.root, 'out', 'b.age')]);
+      expect([order, done.json.entries, done.json.excluded.map((item: any) => item.id).sort()]).toEqual([order, 0, ['no', 'yes']]);
+    }
   });
 
   test('confirming never falls back to an older backup when the newest one is gone', async () => {

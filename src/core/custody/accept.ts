@@ -13,7 +13,7 @@ import { nativePath } from './destination.ts';
 import type { CredentialDocument } from './document.ts';
 import { openVersion, previewHash, recordKeyFile, requireId, requireRecoveryKey, type GivenKey } from './entries.ts';
 import { custodyError, invalid } from './errors.ts';
-import { currentPath, openStore, shares, stopsBackup, versionPath, withStore, type Session } from './state.ts';
+import { currentPath, keptOut, openStore, shares, stopsBackup, versionPath, withStore, type Session } from './state.ts';
 import type { CustodyState, Origin, SourceStat, VersionRecord } from './types.ts';
 
 export type Proof = { kind: 'bundle_hash'; sha256: string } | { kind: 'fingerprint'; fingerprint: string } | { kind: 'owner_checked' } | null;
@@ -39,7 +39,7 @@ const statOf = (path: string | null): SourceStat | null => {
 };
 const sameStat = (a: SourceStat | null, b: SourceStat | null): boolean => JSON.stringify(a) === JSON.stringify(b);
 
-interface Chosen { shown: VersionRecord; document: CredentialDocument; proof: Origin['status']; becomes: Place; newer: string | null; stops: string[]; conflict: string | null }
+interface Chosen { shown: VersionRecord; document: CredentialDocument; proof: Origin['status']; becomes: Place; newer: string | null; stops: string[]; conflict: string | null; /** Another name or copy keeps it out of backups. */ barred: boolean }
 
 /** Restored versions can only wait beside an accepted one of the same credential. A different kind under that name is something else. */
 function idConflict(state: CustodyState, record: VersionRecord): string | null {
@@ -94,12 +94,12 @@ async function choose(session: Session, input: AcceptInput, id: string, applying
     if (!input.given) throw custodyError('custody_recovery_key_required', 'A file is already at the path that this credential describes, and comparing them needs the recovery key.', { detail: { id, described_path: document.descriptor.path } });
     if (!document.value || !holdsExactly(nativePath(document.descriptor.path!), document.value)) conflict = 'described_path_in_use';
   }
-  return { shown, document, proof, becomes, newer, stops: shown.excluded ? stopsBackup(state, id, shown.described_path) : [], conflict };
+  return { shown, document, proof, becomes, newer, stops: shown.excluded ? stopsBackup(state, id, shown.described_path) : [], conflict, barred: false };
 }
 
-const rowOf = ({ shown, document: { descriptor }, becomes, newer, stops, conflict }: Chosen): AcceptRow => ({
+const rowOf = ({ shown, document: { descriptor }, becomes, newer, stops, conflict, barred }: Chosen): AcceptRow => ({
   id: shown.id, version_id: shown.version_id, type: shown.type, size: shown.size, described_path: descriptor.path, remote: descriptor.remote,
-  target: descriptor.vault ?? (descriptor.harness ? `${descriptor.harness}:${descriptor.grant}` : null), backup: !shown.excluded, description: descriptor.description,
+  target: descriptor.vault ?? (descriptor.harness ? `${descriptor.harness}:${descriptor.grant}` : null), backup: !shown.excluded && !barred, description: descriptor.description,
   created_at: shown.created_at, origin_id: shown.origin.source_origin_id, bundle_id: shown.origin.bundle_id, becomes, newer_waiting: newer, stops_backup: stops, conflict, existing_grant: null,
 });
 
@@ -108,6 +108,7 @@ async function plan(session: Session, input: AcceptInput, applying: boolean): Pr
   if (input.given) requireRecoveryKey(session.state, input.given.key);
   const chosen: Chosen[] = [];
   for (const id of input.ids) chosen.push(await choose(session, input, id, applying));
+  for (const item of chosen) item.barred = keptOut(session.state, item.shown.id, item.shown.described_path) || chosen.some(({ shown }) => shown.excluded && shares(shown, item.shown.id, item.shown.described_path));
   const taken = new Set(chosen.map(item => item.shown.version_id));
   const left = session.state.unverified.filter(record => input.ids.includes(record.id) && !taken.has(record.version_id)).map(record => ({ id: record.id, version_id: record.version_id }));
   return {
@@ -172,7 +173,7 @@ async function publishAccepted(session: Session): Promise<{ published: VersionRe
     const entry = state.credentials.find(item => item.id === id) ?? null;
     const { document, sealed } = await openVersion(session, session.machine.identity, record, versionPath(dirs, record.version_id));
     const facts = record.type === 'ssh_private_key' && document.value ? inspectSshKey(document.value) : null;
-    const made: VersionRecord = { ...record, origin: row.origin, role: entry ? 'previous' : 'current', public_fingerprint: facts?.fingerprint ?? null };
+    const made: VersionRecord = { ...record, excluded: record.excluded || keptOut(state, id, record.described_path), origin: row.origin, role: entry ? 'previous' : 'current', public_fingerprint: facts?.fingerprint ?? null };
     const files: PlannedFile[] = entry ? [] : [{ target: currentPath(dirs, id), bytes: sealed, old: null }, { target: versionPath(dirs, record.version_id), bytes: null, old: record.sealed_sha256 }];
     const mark = (item: VersionRecord): VersionRecord => made.excluded && shares(item, id, made.described_path) ? { ...item, excluded: true } : item;
     session.state = applyChange(dirs, 'accept', {

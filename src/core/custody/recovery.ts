@@ -5,14 +5,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { writeState, type CustodyDirs } from './change.ts';
 import { listStoredBundles, proveRestore, readStoredBundle, notProtected, keptBundles, type StoreTarget } from './bundle.ts';
-import type { DestinationRules } from './destination.ts';
+import { resolveReal, type DestinationRules } from './destination.ts';
 import { heldInStorage } from './cover.ts';
 import { confirmation, keyFileNotices, openAllWithRecoveryKey, recordKeyFile, requireRecoveryKey, type GivenKey, type Notice } from './entries.ts';
 import { sealedDigest } from './envelope.ts';
 import { custodyError } from './errors.ts';
 import { filesHolding } from './keys.ts';
 import { leftovers, withTemporary, type Leftover } from './output.ts';
-import { damagedVersions, keyFilesPresent, oldStores, readState, whyUnprotected, withStore, type OldStore } from './state.ts';
+import { requireOwnerOnly } from './owner-only.ts';
+import { damagedVersions, hasBirth, keyFilesPresent, oldStores, readState, whyUnprotected, withStore, type OldStore } from './state.ts';
+import { shellPath } from './shown.ts';
 import type { CustodyState } from './types.ts';
 
 export interface ConfirmResult {
@@ -23,6 +25,10 @@ export interface ConfirmResult {
 export async function confirmRecovery(dirs: CustodyDirs, given: GivenKey, target: StoreTarget | null, rules: DestinationRules): Promise<ConfirmResult> {
   const before = readState(dirs);
   requireRecoveryKey(before, given.key);
+  if (target) {
+    if (!hasBirth(dirs.home)) throw custodyError('custody_destination_unsafe', 'The disk of this gbrain folder keeps no creation times. After a kill, gbrain could not tell whether the folder of a trial restore is its own, so it makes none. Nothing was written.', { reason: 'no_creation_time', next: `Move ${shellPath(dirs.home)} to another disk of this computer, and run this again. The usual disks of Linux and macOS keep creation times, and so does a Docker volume on them. Network disks and disks that were made long ago often do not.` });
+    requireOwnerOnly(join(tmpdir(), 'proof'), 'temporary');
+  }
   const { opened, damaged } = await openAllWithRecoveryKey(dirs, before, given.key);
   let object: string | null = null, bundleId: string | null = null, proven = false, failed = false;
   if (target) {
@@ -37,7 +43,7 @@ export async function confirmRecovery(dirs: CustodyDirs, given: GivenKey, target
       try {
         const { bytes } = await readStoredBundle(target, newest.object);
         bundleId = /cb_[0-9a-f]{16}/.exec(newest.object)![0];
-        const temporary = join(tmpdir(), `gbrain-custody-proof-${randomBytes(8).toString('hex')}`);
+        const temporary = join(resolveReal(tmpdir()), `gbrain-custody-proof-${randomBytes(8).toString('hex')}`);
         const done = await withTemporary(dirs, temporary, async () => { mkdirSync(temporary, { mode: 0o700 }); return proveRestore(bytes, given, temporary, rules); });
         if (done.complete && done.entries === 0) object = null;
         else proven = done.complete && (!latest || sealedDigest(bytes) === latest.bundle_sha256);

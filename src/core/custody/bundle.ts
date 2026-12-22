@@ -22,13 +22,14 @@ import {
 import { authKeyOf, EnvelopeError, MAX_BUNDLE_BYTES, newId, openEnvelope, sealEnvelope, sealedDigest } from './envelope.ts';
 import { custodyError, invalid, isCustodyError } from './errors.ts';
 import type { Missing, Unreadable } from './folder.ts';
-import type { OpenKey } from './keys.ts';
-import { writeOutput, writeOutputs } from './output.ts';
-import { dropReadable } from './readable.ts';
+import { machineKeyFolder, type OpenKey } from './keys.ts';
+import { withRestoreRecord, writeOutputs, writeSealed } from './output.ts';
+import { requireOwnerOnly } from './owner-only.ts';
+import { dropReadable, requireNoReadable } from './readable.ts';
 import { holdStops } from './stop.ts';
 import { neverReadable, openMatchKeys } from './recognition.ts';
 import {
-  currentPath, damagedVersions, openStore, publishNewStore, readState, requireRoom, storeStatus, storedFiles, versionPath, whyUnprotected,
+  currentPath, damagedVersions, folderStamp, homeStamp, openStore, publishNewStore, readState, requireRoom, storeStatus, storedFiles, versionPath, whyUnprotected,
   oldStores, withStore, withStoreLock, type OldStore, type Session, type UnprotectedReason,
 } from './state.ts';
 import { BUNDLE_ID, CREDENTIAL_ID, FILE_TYPES, isText, VERSION_ID, type CredentialType, type CustodyState, type Origin, type Receipt, type VersionRecord } from './types.ts';
@@ -97,6 +98,15 @@ export function keptBundles(dirs: CustodyDirs): Array<{ bundle_id: string; path:
 
 export interface StoreTarget { storage: StorageBackend; destination: string; remote: boolean }
 
+/** Lower case, and an IPv4 address written inside an IPv6 one as plain IPv4. */
+function plainAddress(address: string): string {
+  const name = address.toLowerCase(), mapped = /^::(?:ffff:)?(?:([0-9a-f]{1,4}):([0-9a-f]{1,4})|(\d+\.\d+\.\d+\.\d+))$/.exec(name);
+  if (!mapped) return name;
+  if (mapped[3]) return mapped[3];
+  const [high, low] = [parseInt(mapped[1]!, 16), parseInt(mapped[2]!, 16)];
+  return [high >> 8, high & 255, low >> 8, low & 255].join('.');
+}
+
 /** A name for a storage place that survives a changed login but not a changed bucket, folder or address. Holds no secret. */
 export function describeStorage(config: { backend: string; bucket?: string; endpoint?: string; projectUrl?: string; localPath?: string; region?: string }): { destination: string; remote: boolean } {
   if (config.backend === 'local') {
@@ -106,8 +116,8 @@ export function describeStorage(config: { backend: string; bucket?: string; endp
   const address = config.projectUrl ?? config.endpoint ?? `s3.${config.region ?? 'default'}.amazonaws.com`;
   let host = address;
   try { host = new URL(address.includes('://') ? address : `https://${address}`).host; } catch { /* kept as written */ }
-  const name = host.replace(/:\d+$/, '').replace(/^\[|\]$/g, '').toLowerCase();
-  const own = new Set(['localhost', hostname().toLowerCase(), ...Object.values(networkInterfaces()).flatMap(list => list ?? []).map(item => item.address.toLowerCase())]);
+  const name = plainAddress(host.replace(/:\d+$/, '').replace(/^\[|\]$/g, '').replace(/\.$/, ''));
+  const own = new Set(['localhost', hostname().toLowerCase(), ...Object.values(networkInterfaces()).flatMap(list => list ?? []).map(item => plainAddress(item.address))]);
   const here = own.has(name) || name.endsWith('.localhost') || /^127\./.test(name) || ['::1', '0.0.0.0', '::'].includes(name);
   return { destination: `${config.backend}:${host}/${config.bucket ?? ''}`, remote: !here };
 }
@@ -155,7 +165,7 @@ const inventory = (state: CustodyState): string => JSON.stringify([state.recover
 /** Only backups in `storage` count. Every summary and the strict check use this one list. */
 export const notProtected = (dirs: CustodyDirs, state: CustodyState, storage: string | null): Array<{ id: string; reason: UnprotectedReason }> => {
   const damaged = damagedVersions(dirs, state);
-  const rows = [...state.credentials.flatMap(entry => [entry.current, ...entry.previous.filter(record => damaged.has(record.version_id))]), ...state.unverified].flatMap(record => {
+  const rows = [...state.credentials.flatMap(entry => [entry.current, ...entry.previous.filter(record => !entry.current.excluded || damaged.has(record.version_id))]), ...state.unverified].flatMap(record => {
     const reason = whyUnprotected(state, record, storage, damaged);
     return reason && reason !== 'excluded' ? [{ id: record.id, reason }] : [];
   });
@@ -180,7 +190,7 @@ export async function backupStore(dirs: CustodyDirs, to: { out: string; rules: D
     if ('out' in to) {
       const { path } = checkDestination(to.out, 'backup', { ...to.rules, keyFiles: readState(dirs).recovery.known_key_files.map(file => file.path) });
       destination = `file:${path}`;
-      await writeOutput(dirs, path, built.bytes);
+      await writeSealed(dirs, path, built.bytes);
     } else {
       ({ destination } = to.target);
       object = objectName(built.body);
@@ -439,16 +449,22 @@ export async function previewRestore(dirs: CustodyDirs, input: RestoreInput): Pr
   const session = requireRestorableHome(dirs) === 'fresh' ? null : await openStore(dirs);
   if (session?.state.recovery.recovery_id === input.given.key.id) requireRecoveryKey(session.state, input.given.key);
   const { groups, proof } = await planGroups(input, session);
-  requireRoomToWrite(input, groups);
+  requireRoomToWrite(dirs, input, groups);
+  if (session && input.writeFiles !== null) await requireNoReadable(session);
   return planOf(input, groups, proof, session?.state ?? null);
 }
 /** Refused in the preview already, and again before anything is written. */
-const requireRoomToWrite = (input: RestoreInput, groups: Group[]): void => { const folder = exportFolder(input); if (folder) requireUnnamed(folder.path, readableOf(groups).length); };
-function exportFolder(input: RestoreInput): ReturnType<typeof checkDestination> | null {
+const requireRoomToWrite = (dirs: CustodyDirs, input: RestoreInput, groups: Group[]): void => { const folder = exportFolder(dirs, input); if (folder) { requireUnnamed(folder.path, readableOf(groups).length); requireOwnerOnly(folder.path, 'out'); } };
+function exportFolder(dirs: CustodyDirs, input: RestoreInput): ReturnType<typeof checkDestination> | null {
   const folder = input.writeFiles === null ? null : checkDestination(input.writeFiles, 'folder', input.rules);
   if (folder?.existing) throw custodyError('custody_destination_exists', 'The folder for --write-files already exists.');
-  if (folder && input.machineKeyPath !== null && isInside(resolveReal(input.machineKeyPath), folder.path)) throw invalid('The machine key cannot go into the folder for --write-files. That folder is for readable copies that you delete.', { detail: { field: 'machine-key' } });
+  if (folder) requireOnlyReadable(folder.path, input.machineKeyPath ?? machineKeyFolder(), dirs);
   return folder;
+}
+/** The owner is told to delete that folder, so nothing else may be in it. */
+function requireOnlyReadable(folder: string, machineKey: string, dirs: CustodyDirs): void {
+  if (isInside(resolveReal(machineKey), folder)) throw invalid('The machine key cannot go into the folder for --write-files. That folder is for readable copies that you delete.', { next: 'Name another new folder.', detail: { field: 'machine-key' } });
+  if ([dirs.home, dirs.creds].some(path => isInside(resolveReal(path), folder))) throw invalid('The folder of gbrain cannot be in the folder for --write-files. That folder is for readable copies that you delete.', { next: 'Name another new folder.', detail: { field: 'write-files' } });
 }
 const readableOf = (groups: Group[]) => groups.flatMap(group => { const item = group.verdict === 'conflict' ? undefined : group.items[0]; return item?.document.value ? [{ id: group.id, version_id: item.entry.version_id, document: item.document, value: item.document.value }] : []; });
 
@@ -467,11 +483,13 @@ export interface RestoreResult {
  * stays inactive, whatever proves the bundle, and nothing that is stored here is replaced or deleted.
  */
 export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expect: string): Promise<RestoreResult> {
-  const folder = exportFolder(input);
+  const folder = exportFolder(dirs, input);
   const kind = requireRestorableHome(dirs);
   // A refusal must not leave a new gbrain folder behind, so a new home is checked before its lock is made.
-  if (kind === 'fresh') requireRoomToWrite(input, (await planGroups(input, null)).groups);
+  if (kind === 'fresh') requireRoomToWrite(dirs, input, (await planGroups(input, null)).groups);
+  const source = input.bundle.body.bundle_id ?? `folder-${input.bundle.sha256.slice(0, 16)}`;
   const work = async (session: Session | null): Promise<RestoreResult> => {
+    if (session && folder) await requireNoReadable(session);
     if (session?.state.recovery.recovery_id === input.given.key.id) requireRecoveryKey(session.state, input.given.key);
     const { groups, proof } = await planGroups(input, session);
     const plan = planOf(input, groups, proof, session?.state ?? null);
@@ -480,7 +498,7 @@ export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expec
     if (damaged.length > 0) throw custodyError('custody_restore_conflict', 'Some encrypted files here are damaged, so nothing was restored.', { reason: 'damaged_here', next: wayBack(damaged), detail: { conflicts: plan.conflicts } });
     const other = plan.conflicts.filter(item => item.reason === 'name_in_use').map(item => item.id);
     if (plan.conflicts.length > 0) throw custodyError('custody_restore_conflict', 'A name or version in this backup is already used here with different content.', { ...(other.length > 0 ? { next: wayPast(other) } : {}), detail: { conflicts: plan.conflicts } });
-    if (session) requireRoomToWrite(input, groups);
+    if (session) requireRoomToWrite(dirs, input, groups);
     const fresh = session ? null : await prepareStore({ recovery: input.given.key, machineKeyPath: input.machineKeyPath, rules: input.rules, autoBackup: false });
     const base = session?.state ?? fresh!.state;
     const machine = session?.machine ?? fresh!.machine;
@@ -519,33 +537,37 @@ export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expec
       next = { ...next, managed_inventory: input.bundle.folder ? 'unknown' : next.managed_inventory, recovery: { ...next.recovery, confirmed_at: confirmed ? at : null } };
     }
     requireRoom(next);
-    const readable = folder ? readableOf(groups) : [];
-    if (folder) {
-      reachedStep(`folder ${folder.path}`);
-      mkdirPrivate(join(folder.path, 'files'), folder.path);
-      const stat = lstatSync(folder.path, { bigint: true });
-      next = { ...next, readable_pending: { folder: folder.path, dev: String(stat.dev), ino: String(stat.ino), files: readable.map(item => ({ id: item.id, version_id: item.version_id })), changed: false } };
-    }
-    if (session) next = applyChange(dirs, 'restore', next, files);
-    else {
-      next = publishNewStore(dirs, next, machine.identity, {
-        versions: files.map(file => ({ versionId: basename(file.target, '.age'), bytes: file.bytes! })), current: [],
-      });
-    }
-    const written: RestoreResult['written'] = [];
-    if (folder) await holdStops('files', async () => {
-      try {
-        const path = (id: string): string => join(folder.path, 'files', id);
-        await writeOutputs(dirs, readable.map(item => ({ path: path(item.id), bytes: item.value })));
-        for (const { id, document } of readable) written.push({ id, path: path(id), described_path: document.descriptor.path, mode: `0${(document.descriptor.mode ?? 0o600).toString(8)}` });
-        reachedStep('exported');
-        writeState(dirs, { ...next, readable_pending: null });
-      } catch {
-        written.length = 0;
-        const values = new Map(readable.map(item => [item.version_id, item.value]));
-        try { await dropReadable(dirs, next, async id => values.get(id) ?? null); } catch { /* silent-read-ok: what is left stays on the record, and every command names it */ }
+    // Everything was checked. From here on something is written.
+    const readable = folder ? readableOf(groups) : [], written: RestoreResult['written'] = [];
+    const drop = async (): Promise<void> => {
+      written.length = 0;
+      const values = new Map(readable.map(item => [item.version_id, item.value]));
+      try { await dropReadable(dirs, next, async id => values.get(id) ?? null, true); } catch { /* silent-read-ok: what is left stays on the record, and every command names it */ }
+    };
+    await withRestoreRecord(dirs, source, async () => {
+      if (folder) {
+        reachedStep(`folder ${folder.path}`);
+        mkdirPrivate(join(folder.path, 'files'), folder.path);
+        // Again, now that the folder is there: on a disk that ignores case its name alone can hide it.
+        requireOnlyReadable(folder.path, base.machine_key.path, dirs);
+        next = { ...next, readable_pending: { home: homeStamp(dirs), folder: folder.path, made: folderStamp(folder.path), files: readable.map(item => ({ id: item.id, version_id: item.version_id })), changed: false } };
       }
+      if (session) next = applyChange(dirs, 'restore', next, files);
+      else {
+        next = publishNewStore(dirs, next, machine.identity, {
+          versions: files.map(file => ({ versionId: basename(file.target, '.age'), bytes: file.bytes! })), current: [],
+        });
+      }
+      if (folder) await holdStops('files', async () => {
+        const path = (id: string): string => join(folder.path, 'files', id);
+        try {
+          await writeOutputs(dirs, readable.map(item => ({ path: path(item.id), bytes: item.value })));
+          for (const { id, document } of readable) written.push({ id, path: path(id), described_path: document.descriptor.path, mode: `0${(document.descriptor.mode ?? 0o600).toString(8)}` });
+        } catch { await drop(); }
+      });
     });
+    // Last of all, so a kill at any moment before this leaves the files on the record.
+    if (written.length > 0) { reachedStep('exported'); try { writeState(dirs, { ...next, readable_pending: null }); } catch { await drop(); } }
     return {
       source: plan.source, unreadable: plan.unreadable, unreadable_total: plan.unreadable_total, missing: plan.missing, record_read: plan.record_read, omitted: plan.omitted, excluded: plan.excluded,
       origin_proof: plan.origin_proof, older: plan.older, machine_key: { id: base.machine_key.id, path: base.machine_key.path }, restored: plan.new, existing: plan.existing,

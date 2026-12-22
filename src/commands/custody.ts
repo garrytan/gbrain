@@ -4,7 +4,7 @@
  * No secret or key is ever accepted as an argument or printed, and no refusal repeats what was typed: an argument in the
  * wrong place may be the secret itself. Options are parsed here, before any shared flag checker could print one.
  */
-import { closeSync, constants, fstatSync, openSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { applyAccept, previewAccept, type AcceptInput, type AcceptRow, type Proof } from '../core/custody/accept.ts';
@@ -28,12 +28,13 @@ import { parseRecoveryKey, readRecoveryKeyFile } from '../core/custody/keys.ts';
 import { openFolder } from '../core/custody/folder.ts';
 import { recordUse } from '../core/custody/log.ts';
 import { leftovers, sweepOutputs, writeOutput, type Leftover } from '../core/custody/output.ts';
-import { leftoverNotice, readableLeft, readableNotice, sweptNotice } from '../core/custody/readable.ts';
+import { requireOwnerOnly } from '../core/custody/owner-only.ts';
+import { forgetElsewhere, leftoverNotice, readableLeft, readableNotice, sweptNotice } from '../core/custody/readable.ts';
 import { stopAsked, StoppedError, watchStops } from '../core/custody/stop.ts';
 import { configuredDestination, configuredTarget, destinationRules, inSourceFolder, refuseKeyInGbrain, storageConfigured, type OpenEngine } from '../core/custody/places.ts';
 import { checkProtected, confirmRecovery } from '../core/custody/recovery.ts';
 import { startOver } from '../core/custody/start-over.ts';
-import { allOldStores, custodyDirs, isFolder, readState, storeStatus, withStore, withStoreLock } from '../core/custody/state.ts';
+import { allOldStores, custodyDirs, isFolder, readState, storeStatus, switchPath, withStore, withStoreLock } from '../core/custody/state.ts';
 import { shellPath, visible } from '../core/custody/shown.ts';
 import { refuseTypedKeys } from '../core/custody/typed-key.ts';
 import { CREDENTIAL_TYPES, type CredentialType } from '../core/custody/types.ts';
@@ -88,7 +89,8 @@ Back up and restore
 <KEY> is --recovery-key-file <file> or --recovery-key-stdin. At a terminal, leave it out to be asked for it.
 --bundle-sha256 proves something only when you saved that hash when the backup was made, away from the backup.
 Restored credentials stay inactive until you run accept --apply at a terminal and type yes, for each version. No key or hash
-replaces that. gbrain can't tell you from a program that runs as you and opens a terminal of its own.
+replaces that. The yes is an authorization by the local operating-system user. It doesn't show that a human was there: a
+program that runs as you can open a terminal and do the same.
 Every command takes --json. Secrets and keys are never accepted as arguments and never printed.
 Guide: docs/guides/credential-custody.md`;
 
@@ -242,6 +244,8 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
     const scope = { scope: 'credentials_only', memory: 'not_checked' } as const;
     if (run.parsed.has('require-protected')) {
       if (id !== undefined) throw invalid('--require-protected checks every credential, so it takes no name.', { detail: { field: 'require-protected' } });
+      const left = storeStatus(dirs) === 'absent' ? await leftovers(dirs) : [];
+      if (left.length > 0) throw custodyError('custody_not_protected', 'A command was stopped before this gbrain home had an encrypted credential store, so nothing is protected.', { detail: { ...scope, ok: false, leftovers: left } });
       const check = await checkProtected(dirs, await run.target().catch(() => null));
       if (!check.ok) throw custodyError('custody_not_protected', 'At least one credential is not protected. This checks credentials only, and not memory.', { detail: { ...scope, ...check, ok: false } });
       return { result: { ...scope, ...check, ok: true }, text: ['Every credential is protected.', 'This checked credentials only. It did not check memory, and it does not say that this machine is safe to retire.'] };
@@ -357,12 +361,13 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
     const target = checkDestination(resolve(out), 'secret', await rulesFor(run));
     if (target.existing && !parsed.has('replace')) throw custodyError('custody_destination_exists', 'A file already exists at the output path.');
     requireUnnamed(dirname(target.path), 1);
+    requireOwnerOnly(target.path, 'out');
     const read = await readCredential(dirs, id, { version: parsed.value('version'), previous: parsed.has('previous') }, given?.key ?? null);
     if (read.unverified && parsed.has('replace')) throw custodyError('custody_restore_conflict', 'This copy was restored and is not accepted yet, so it can never replace a file.', { next: `Write it to a new path to check it, then run gbrain custody accept ${id}.` });
     const mode = parsed.has('exact-mode') ? read.mode : read.mode & 0o700;
     recordUse('get', [id]);
     await writeOutput(dirs, target.path, read.value, { replace: parsed.has('replace'), mode });
-    const notices: Notice[] = read.unverified ? [{ code: 'custody_unverified', message: 'This copy was restored and its origin is not proved. Check it before you use it.', ids: [id] }] : [];
+    const notices: Notice[] = read.unverified ? [{ code: 'custody_unverified', message: 'This copy was restored and is not accepted yet. Check it before you use it.', ids: [id] }] : [];
     return { result: { ok: true, id, version_id: read.record.version_id, out: target.path, bytes: read.value.length, mode: modeText(mode), ...(read.unverified ? { origin: 'unverified' } : {}), notices }, text: [`Wrote ${read.value.length} bytes to ${target.path} (mode ${modeText(mode)}).`, ...say(notices)] };
   },
 
@@ -545,16 +550,22 @@ function backupReply(done: BackupResult): Reply {
 async function removeReadable({ parsed }: Run): Promise<Reply> {
   if (parsed.positionals.length > 0 || ['version', 'pending', 'old-set', 'accept-loss', 'apply', 'expect'].some(name => parsed.has(name))) throw invalid('--readable-files goes alone.', { detail: { field: 'readable-files' } });
   const dirs = custodyDirs(), fresh = storeStatus(dirs) === 'absent', others = await leftovers(dirs);
+  // What needs no key and no record of the store goes first, so a damaged store never keeps a readable file.
+  await sweepOutputs(dirs, true);
+  if (others.length > 0 || existsSync(switchPath(dirs))) await withStoreLock(dirs, async () => {});
+  await sweepOutputs(dirs, true);
   const before = fresh ? null : readState(dirs).readable_pending ? readableLeft(dirs) : null;
-  await sweepOutputs(dirs);
-  if (!fresh) await withStore(dirs, async () => {}); else if (others.length > 0) await withStoreLock(dirs, async () => {});
+  const elsewhere = before?.away ? await withStoreLock(dirs, async () => forgetElsewhere(dirs, readState(dirs))) : [];
+  if (before && !before.away) await withStore(dirs, async () => {});
   const kept = readableLeft(dirs)?.files ?? [], still = new Set((await leftovers(dirs)).map(item => item.path));
-  const gone = others.filter(item => !still.has(item.path)).map(item => item.path);
-  const removed = [...(before?.files ?? []).filter(path => !kept.includes(path)), ...gone];
+  const [gone, forgotten] = [false, true].map(there => others.filter(item => item.kind !== 'restore' && !still.has(item.path) && existsSync(item.path) === there).map(item => item.path)) as [string[], string[]];
+  forgotten.push(...elsewhere);
+  const ended = others.some(item => item.kind === 'restore');
+  const removed = [...(before?.files ?? []).filter(path => !kept.includes(path) && !elsewhere.includes(path)), ...gone];
   return {
     result: { ok: true, removed, kept, folder: before?.folder ?? null },
-    text: gone.length > 0 ? [`Deleted ${removed.map(shellPath).join(' ')}. The encrypted copies stay.`] : before ? [removed.length ? `Deleted ${removed.length} readable file${removed.length === 1 ? '' : 's'} in ${shellPath(before.folder)}: ${removed.map(path => shellPath(basename(path))).join(', ')}. The encrypted copies stay.` : 'There was no readable file to delete.']
-      : ['This store has no record of readable files that a stopped restore left, so nothing was deleted. If you know of a folder with some, look at it and delete it yourself.'],
+    text: [...(gone.length > 0 ? [`Deleted ${removed.map(shellPath).join(' ')}. The encrypted copies stay.`] : before ? [removed.length ? `Deleted ${removed.length} readable file${removed.length === 1 ? '' : 's'} in ${shellPath(before.folder)}: ${removed.map(path => shellPath(basename(path))).join(', ')}. The encrypted copies stay.` : 'There was no readable file to delete.']
+      : forgotten.length > 0 || ended ? [] : ['This store has no record of readable files that a stopped restore left, so nothing was deleted. If you know of a folder with some, look at it and delete it yourself.']), ...(ended ? ['gbrain no longer names the restore that was stopped. What it had restored stays.'] : []), ...(forgotten.length > 0 ? [`gbrain no longer names this, and did not delete it: ${forgotten.map(shellPath).join(' ')}.`] : [])],
   };
 }
 
@@ -597,7 +608,7 @@ async function withKeyWhenNeeded<T>(run: Run, input: AcceptInput, work: () => Pr
 const onlyLooks = ({ command, has }: Parsed): boolean => ['list', 'status', 'doctor'].includes(command) || command === 'backup' && has('list') || ['restore', 'accept', 'remove'].includes(command) && !has('apply');
 /** Every command names what stopped commands left, unless its own answer already does. */
 async function leftNotices(before: Leftover[], said: readonly Notice[] = []): Promise<Notice[]> {
-  const dirs = custodyDirs(), left = readableLeft(dirs), others = await leftovers(dirs), gone = before.filter(item => !others.some(other => other.path === item.path));
+  const dirs = custodyDirs(), left = readableLeft(dirs), others = await leftovers(dirs), gone = before.filter(item => !others.some(other => other.path === item.path) && !existsSync(item.path));
   return [
     ...(gone.length > 0 ? [sweptNotice(gone)] : []), ...others.map(leftoverNotice),
     ...(left && left.files.length > 0 && !said.some(notice => (notice.detail as { folder?: unknown } | undefined)?.folder === left.folder) ? [readableNotice(left)] : []),

@@ -382,6 +382,9 @@ export async function readStdinBounded(opts: StdinReadOptions = {}): Promise<Std
   });
 }
 
+/** Undoes readHidden's change to the terminal, for a process that is about to end in the middle of it. */
+export function showTyping(): void { if (process.stdin.isTTY) process.stdin.setRawMode?.(false); }
+
 /** Reads one line without echo. The terminal is restored however the read ends. */
 export async function readHidden(prompt: string): Promise<Buffer | null> {
   const input = process.stdin;

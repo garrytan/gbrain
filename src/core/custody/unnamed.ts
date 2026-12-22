@@ -10,6 +10,7 @@ import { closeSync, constants, existsSync, fchmodSync, fsyncSync, openSync, read
 import { dirname, join } from 'node:path';
 import { reachedStep, WRITE_BYTES } from './change.ts';
 import { custodyError, invalid } from './errors.ts';
+import { assertOwnerOnly } from './owner-only.ts';
 
 const LINUX_TMPFILE = 0o20000000;
 const HERE = { linux: -100, darwin: -2 };
@@ -66,7 +67,7 @@ function openEmpty(folder: string, name: Name): number | null {
 
 const available = (): boolean => !off && (process.platform === 'linux' || process.platform === 'darwin');
 /** Files that the rest of a command may open while the readable ones are open. */
-const SPARE = 24;
+const SPARE = 32;
 
 export const noUnnamedFiles = (): Error => custodyError('custody_destination_unsafe', 'The disk of that folder cannot hold a file without a name while it is written. A command that is stopped there could leave a hidden part of a secret, so nothing was written.', {
   reason: 'no_unnamed_files', next: 'Choose a folder on another disk of this computer. Its own disk usually works. Network folders, most USB drives and the own disk of a container often do not. Inside a container, use a mounted volume. On Linux, a new folder in /dev/shm works too, and is gone after a restart.', detail: { field: 'out' },
@@ -100,6 +101,7 @@ export function writeUnnamed(target: string, bytes: Uint8Array, mode: number): U
   if (fd === null) return null;
   const open = fd;
   try {
+    assertOwnerOnly(open, folder);
     for (let offset = 0; offset < bytes.length;) { reachedStep(`write ${target} unnamed`); offset += writeSync(open, bytes, offset, Math.min(WRITE_BYTES, bytes.length - offset)); }
     reachedStep(`sync ${target} unnamed`);
     fchmodSync(open, mode);

@@ -1,12 +1,21 @@
 /** A command that is stopped or killed, or whose disk fails, while a readable file is half written leaves nothing readable. What a kill can leave at any other moment is named by the next command. */
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { cleanMachines, findLeaks, folderStorage, machine, memoryStorage, owner, piped, tree, type Answer, type Machine } from './helpers/custody-home.ts';
+import { machineKeyIdOf, newIdentity, recipientOf } from '../src/core/custody/envelope.ts';
+import { __setOwnerOnlyForTest, decidedElsewhere, listSharesRead, mountOf } from '../src/core/custody/owner-only.ts';
+import { __setStatForTest, folderStamp, stampedName } from '../src/core/custody/state.ts';
+import { __setChangeStepForTest } from '../src/core/custody/change.ts';
 import { __setUnnamedForTest } from '../src/core/custody/unnamed.ts';
 
+// A restart can give a disk another number. So for every command here except the ones that are stopped or killed, each disk has another number than it had for them.
+const afterRestart = (path: string) => { const stat = statSync(path, { bigint: true }); stat.dev += 1n; return stat; };
+beforeEach(() => __setStatForTest(afterRestart));
+afterEach(() => __setStatForTest(null));
 afterEach(cleanMachines);
 const CHILD = join(import.meta.dir, 'helpers', 'custody-stop-child.ts'), CLI = join(import.meta.dir, '..', 'src', 'cli.ts');
 const CODES = { SIGINT: 130, SIGTERM: 143, SIGHUP: 129 } as const;
@@ -32,8 +41,25 @@ async function ready(): Promise<{ m: Machine; key: string; folder: string; args:
   return { m, key, folder, args, apply: async () => [...args, '--apply', '--expect', (await m.run(args, piped(key))).json.hash] };
 }
 const readable = (m: Machine): string[] => findLeaks(m.root, [Buffer.from('a synthetic secret line, number one'), Buffer.from('a synthetic secret line, number two')]);
-const unfinished = (m: Machine): string[] => existsSync(join(m.gbrain, 'custody-unfinished')) ? readdirSync(join(m.gbrain, 'custody-unfinished')) : [];
+/** The record of a restore that was cut short stays, so it has tests of its own. */
+const unfinished = (m: Machine): string[] => existsSync(join(m.gbrain, 'custody-unfinished')) ? readdirSync(join(m.gbrain, 'custody-unfinished')).filter(name => { const record = join(m.gbrain, 'custody-unfinished', name.replace(/lock$/, 'json')); return !existsSync(record) || !readFileSync(record, 'utf8').includes('"restore"'); }) : [];
+const cutShort = async (m: Machine): Promise<any[]> => (await m.run(['status'])).json.leftovers.filter((item: any) => item.kind === 'restore');
 const get = (m: Machine, id: string, key: string, out: string): Promise<Answer> => m.run(['get', id, '--recovery-key-stdin', '--out', out], piped(key));
+
+/** Every file with readable text. Whatever the step, each is the owner's alone from the moment it has a name. */
+const found = (m: Machine): string[] => {
+  const files = findLeaks(m.root, [Buffer.from('readable text of')]).sort();
+  expect(files.map(path => (statSync(path).mode & 0o777).toString(8))).toEqual(files.map(() => '600'));
+  return files;
+};
+
+/** `status`, `doctor` and `list` name each thing that is left, and change nothing at all. */
+const named = async (m: Machine, left: Array<{ kind: string; path: string; keep?: string }>): Promise<void> => {
+  const before = tree(m.root), all = (await m.run(['status'])).json;
+  expect(all.leftovers.filter((item: any) => item.kind !== 'restore').toSorted((a: any, b: any) => a.path < b.path ? -1 : 1)).toEqual(left.map(item => ({ keep: null, ...item })).toSorted((a, b) => a.path < b.path ? -1 : 1));
+  for (const command of ['status', 'list', 'doctor']) { const said = await m.text([command]); for (const { path } of left) expect([command, (said.out + said.err).includes(path)]).toEqual([command, true]); }
+  expect(tree(m.root)).toBe(before);
+};
 
 describe('an ordinary stop while a readable file is half written', () => {
   for (const how of ['SIGINT', 'SIGTERM', 'SIGHUP', 'EIO', 'ENOSPC']) {
@@ -169,21 +195,6 @@ describe('a forced kill at every step', () => {
     const bytes = readFileSync(file); cleanMachines();
     return { key, bytes };
   };
-  /** Every file with readable text. Whatever the step, each is the owner's alone from the moment it has a name. */
-  const found = (m: Machine): string[] => {
-    const files = findLeaks(m.root, [Buffer.from('readable text of')]).sort();
-    expect(files.map(path => (statSync(path).mode & 0o777).toString(8))).toEqual(files.map(() => '600'));
-    return files;
-  };
-
-  /** `status`, `doctor` and `list` name each thing that is left, and change nothing at all. */
-  const named = async (m: Machine, left: Array<{ kind: string; path: string; keep?: string }>): Promise<void> => {
-    const before = tree(m.root), all = (await m.run(['status'])).json;
-    expect(all.leftovers.toSorted((a: any, b: any) => a.path < b.path ? -1 : 1)).toEqual(left.map(item => ({ keep: null, ...item })).toSorted((a, b) => a.path < b.path ? -1 : 1));
-    for (const command of ['status', 'list', 'doctor']) { const said = await m.text([command]); for (const { path } of left) expect([command, (said.out + said.err).includes(path)]).toEqual([command, true]); }
-    expect(tree(m.root)).toBe(before);
-  };
-
   test('restore --write-files leaves readable text only between the first name and the end, and one line deletes it', async () => {
     const { key, bytes } = await twoSmall();
     const prepare = async () => {
@@ -305,10 +316,10 @@ describe('a forced kill at every step', () => {
         if (!fresh) await m.run(['put', 'one', '--type', 'secret_file', '--stdin'], piped('readable text of one'));
         const { signal } = kill(m, String(at), [...change, ...(change.at(-1) === '--recovery-out' ? [next] : [])], key);
         // What the next writing command really uses decides, and not what gbrain says about it.
-        const copy = join(m.root, 'copy'); cpSync(m.gbrain, copy, { recursive: true }); const keysCopy = join(m.root, 'keys-copy'); if (existsSync(m.keys)) cpSync(m.keys, keysCopy, { recursive: true });
+        const first = join(m.root, 'first-home'); renameSync(m.gbrain, first); cpSync(first, m.gbrain, { recursive: true }); const keysCopy = join(m.root, 'keys-copy'); if (existsSync(m.keys)) cpSync(m.keys, keysCopy, { recursive: true });
         await m.run(['auto-backup', 'off']);
         const used = existsSync(join(m.custody, 'state.json')) ? m.state() : null;
-        rmSync(m.gbrain, { recursive: true }); cpSync(copy, m.gbrain, { recursive: true }); rmSync(copy, { recursive: true });
+        rmSync(m.gbrain, { recursive: true }); renameSync(first, m.gbrain);
         if (existsSync(keysCopy)) { rmSync(m.keys, { recursive: true, force: true }); cpSync(keysCopy, m.keys, { recursive: true }); rmSync(keysCopy, { recursive: true }); }
         const live = [...(used ? [used.machine_key.path] : []), ...(used?.recovery.written_to === next ? [next] : [])];
         if (live.includes(next) || live.some(path => !old.some(name => path.endsWith(name)))) committed++;
@@ -322,7 +333,7 @@ describe('a forced kill at every step', () => {
         if (used && signal && records.length > 0 && live.length > 0) {
           const lines = JSON.stringify(change[0] === 'machine-key' ? { machine_key: { id: used.machine_key.id, path: used.machine_key.path } } : { recovery_key: { id: used.recovery.recovery_id, path: next } }), path = change[0] === 'machine-key' ? used.machine_key.path : next;
           if (existsSync(path) && existsSync(join(m.custody, 'state.json')) && (change[0] === 'machine-key' || used.recovery.written_to === next)) {
-            writeFileSync(join(m.gbrain, 'custody-unfinished', '0123456789abcdef.json'), lines, { mode: 0o600 }); writeFileSync(join(m.custody, 'state.json'), '{', { mode: 0o600 });
+            writeFileSync(join(m.gbrain, 'custody-unfinished', `${stampedName({ home: m.gbrain })}.json`), lines, { mode: 0o600 }); writeFileSync(join(m.custody, 'state.json'), '{', { mode: 0o600 });
             for (const command of [['doctor'], ['auto-backup', 'off'], ['remove', '--readable-files'], ['doctor']]) {
               const said = await m.text(command), all = said.out + said.err;
               expect([change, at, command, existsSync(path), all.includes(path), all.includes('cannot tell whether a store here uses it'), all.includes('Keep that file.')]).toEqual([change, at, command, true, true, true, true]);
@@ -338,7 +349,7 @@ describe('a forced kill at every step', () => {
   test('a key that a store moved aside may need is kept, also when the record of that store cannot be read', async () => {
     const m = machine(), { key } = await m.init(), old = m.state().machine_key;
     expect((await m.run(['init', '--start-over', '--use-existing', '--recovery-key-stdin'], piped(key))).exit).toBe(0);
-    const aside = join(m.gbrain, readdirSync(m.gbrain).find(name => name.startsWith('custody.old-'))!), record = join(m.gbrain, 'custody-unfinished', '0123456789abcdef.json');
+    const aside = join(m.gbrain, readdirSync(m.gbrain).find(name => name.startsWith('custody.old-'))!), record = join(m.gbrain, 'custody-unfinished', `${stampedName({ home: m.gbrain })}.json`);
     const stale = () => { mkdirSync(join(m.gbrain, 'custody-unfinished'), { mode: 0o700, recursive: true }); writeFileSync(record, JSON.stringify({ machine_key: { id: old.id, path: old.path } }), { mode: 0o600 }); };
     stale(); await named(m, []);
     await m.run(['auto-backup', 'off']); expect([existsSync(old.path), existsSync(record)]).toEqual([true, false]);
@@ -347,9 +358,18 @@ describe('a forced kill at every step', () => {
     await named(m, [{ kind: 'machine_key', path: old.path, keep: 'unknown_use' }]);
   });
 
+  test.skipIf(!existsSync('/dev/shm'))('an unused key on another disk than the home is named and never deleted', async () => {
+    const m = machine(); await m.init(); const other = mkdtempSync('/dev/shm/custody-key-'), path = join(other, 'mk.key'), line = `${await newIdentity()}\n`, id = machineKeyIdOf(await recipientOf(line.trim()));
+    try {
+      mkdirSync(join(m.gbrain, 'custody-unfinished'), { mode: 0o700, recursive: true }); writeFileSync(path, line, { mode: 0o600 }); writeFileSync(join(m.gbrain, 'custody-unfinished', `${stampedName({ home: m.gbrain })}.json`), JSON.stringify({ machine_key: { id, path } }), { mode: 0o600 });
+      await m.run(['auto-backup', 'off']); await named(m, [{ kind: 'machine_key', path, keep: 'other_disk' }]);
+      await m.run(['remove', '--readable-files']); await named(m, []); expect(readFileSync(path, 'utf8')).toBe(line);
+    } finally { rmSync(other, { recursive: true }); }
+  });
+
   test('a key file that is not whole is named until the owner deletes it, and its record stays', async () => {
     const m = machine(); await m.init();
-    const cut = join(m.keys, 'mk_0123456789abcdef.key'), record = join(m.gbrain, 'custody-unfinished', '0123456789abcdef.json');
+    const cut = join(m.keys, 'mk_0123456789abcdef.key'), record = join(m.gbrain, 'custody-unfinished', `${stampedName({ home: m.gbrain })}.json`);
     mkdirSync(join(m.gbrain, 'custody-unfinished'), { mode: 0o700, recursive: true });
     writeFileSync(cut, 'AGE-SECRET-KEY-PQ-1QQ', { mode: 0o600 }); writeFileSync(record, JSON.stringify({ machine_key: { id: 'mk_0123456789abcdef', path: cut } }), { mode: 0o600 });
     for (const command of [['auto-backup', 'off'], ['remove', '--readable-files'], ['auto-backup', 'off']]) {
@@ -403,6 +423,280 @@ describe('a forced kill at every step', () => {
     }
     expect(seen).toBeGreaterThan(3);
   }, 180_000);
+});
+
+describe('a home that was copied while a command was changing it', () => {
+  const COMMANDS = [['init', '--recovery-out'], ['init', '--start-over', '--recovery-out'], ['recovery', 'rotate', '--recovery-key-stdin', '--recovery-out'], ['machine-key', 'new', '--recovery-key-stdin']];
+  for (const change of COMMANDS) test(`${change.slice(0, 2).join(' ')}: the copy never deletes a key or moves a file of the first home, and says whose key it is`, async () => {
+    let named = 0;
+    for (let at = 1; ; at++) {
+      const a = machine(), b = machine(), fresh = change.length === 2, { key } = fresh ? { key: '' } : await a.init(), next = join(a.root, 'next.key');
+      if (!fresh) await a.run(['put', 'one', '--type', 'secret_file', '--stdin'], piped('readable text of one'));
+      const words = [...change, ...(change.at(-1) === '--recovery-out' ? [next] : [])], { signal } = kill(a, String(at), words, key);
+      if (existsSync(a.gbrain)) cpSync(a.gbrain, b.gbrain, { recursive: true });
+      named += ((await b.run(['status'])).json.leftovers ?? []).filter((item: any) => item.keep === 'other_home').length;
+      await a.run(['auto-backup', 'off']);
+      const first = tree(a.root), keys = [...(existsSync(a.keys) ? readdirSync(a.keys).map(name => join(a.keys, name)) : []), ...(existsSync(next) ? [next] : [])];
+      for (const command of [['auto-backup', 'off'], ['init', '--recovery-out', join(b.root, 'b.key')], ['init', '--start-over', '--recovery-out', join(b.root, 'c.key')], ['remove', '--readable-files'], ['doctor']]) {
+        const said = await b.text(command);
+        expect([at, command, tree(a.root)]).toEqual([at, command, first]);
+        for (const path of keys) expect(said.out + said.err).not.toMatch(new RegExp(`(?:Deleted|deleted now|Delete|To delete it)[^\\n]*${path}|No credential or backup needs that key[^\\n]*${path}`));
+      }
+      // The owner can end the notice, and the key stays.
+      expect((await b.run(['status'])).json.leftovers.filter((item: any) => item.keep === 'other_home')).toEqual([]);
+      if (!signal) break;
+      cleanMachines();
+    }
+    expect(named).toBeGreaterThan(1);
+  }, 240_000);
+
+  test('a home is known by its number and creation time: the disk may get another number, a copy never counts as the same, and a disk without creation times still works', () => {
+    const m = machine(); mkdirSync(m.gbrain, { recursive: true }); const copy = join(m.root, 'copy'); cpSync(m.gbrain, copy, { recursive: true });
+    for (const born of [true, false]) {
+      __setStatForTest(path => { const stat = statSync(path, { bigint: true }); if (!born) stat.birthtimeNs = 0n; return stat; }); const before = folderStamp(m.gbrain);
+      writeFileSync(join(m.gbrain, `later-${born}`), ''); __setStatForTest(path => { const stat = afterRestart(path); if (!born) stat.birthtimeNs = 0n; return stat; });
+      expect([folderStamp(m.gbrain) === before, folderStamp(copy) === before]).toEqual([true, false]);
+    }
+  });
+
+  test('on a disk without creation times every command names what a kill left and how to delete it, deletes nothing, and makes no trial restore', async () => {
+    const born = (which: (path: string) => boolean, repeats = false) => __setStatForTest(path => { const stat = afterRestart(path); if (which(path) || repeats) stat.birthtimeNs = repeats ? stat.ctimeNs : 0n; return stat; });
+    // First the disk of the home, then only the disk that the readable files are on. A disk without creation times says 0, or the runtime repeats the last change.
+    for (const home of [true, false]) for (const repeats of [false, true]) {
+      const { m, key, folder, args, apply } = await ready(); born(path => home ? path === m.gbrain : path === folder, repeats);
+      expect(kill(m, 'exported', await apply(), key).signal).toBe('SIGKILL');
+      const files = [0, 1].map(at => join(folder, 'files', `file-${at}`)), before = tree(folder);
+      for (const command of [['status'], ['doctor'], ['auto-backup', 'off']]) { const said = await m.text(command); expect([command, said.out.includes(`rm -- ${files.join(' ')}`), said.out.includes('is a copy')]).toEqual([command, true, false]); }
+      expect([(await m.run([...args.slice(0, -1), join(m.root, 'second')], piped(key))).json.reason, tree(folder)]).toEqual(['readable_files_left', before]);
+      const said = (await m.text(['remove', '--readable-files'])).out; expect([said.includes('did not delete it: '), tree(folder), (await m.run(['status'])).json.readable_pending]).toEqual([true, before, null]);
+    }
+    // The command that fails by itself knows what it wrote.
+    const failing = await ready(); born(path => path === failing.m.gbrain || path === failing.folder);
+    __setChangeStepForTest(name => { if (/^write .*file-1.* unnamed$/.test(name)) throw Object.assign(new Error('full'), { code: 'ENOSPC' }); });
+    const failed = await failing.m.run(await failing.apply(), piped(failing.key)); __setChangeStepForTest(null);
+    expect([failed.json.readable_export, existsSync(failing.folder), failing.m.state().readable_pending]).toEqual(['failed', false, null]);
+
+    const m = machine(), { key } = await m.init(), out = join(m.root, 'out'), temporary = join(m.root, 'temporary'), storage = join(m.root, 'storage'); mkdirSync(temporary); born(path => path === m.gbrain);
+    await m.run(['put', 'one', '--type', 'secret_file', '--stdin'], piped('readable text of one')); writeFileSync(out, 'what was there'); await m.run(['backup', '--to-storage'], { target: folderStorage(storage) });
+    expect(kill(m, `place ${out}`, ['get', 'one', '--recovery-key-stdin', '--out', out, '--replace'], key).signal).toBe('SIGKILL');
+    const [left] = (await m.run(['status'])).json.leftovers; expect(left).toMatchObject({ kind: 'temporary_file', keep: 'unknown_home' });
+    expect([(await m.text(['auto-backup', 'off'])).out.includes(`rm -- ${left.path}`), existsSync(left.path)]).toEqual([true, true]);
+    await m.run(['remove', '--readable-files']); expect([existsSync(left.path), (await m.run(['status'])).json.leftovers]).toEqual([true, []]); rmSync(left.path);
+    const before = tree(m.root), refused = await m.run(['recovery', 'confirm', '--recovery-key-stdin'], { ...piped(key), target: folderStorage(storage) });
+    expect([refused.exit, refused.json.code, refused.json.reason, refused.json.changed, tree(m.root)]).toEqual([2, 'custody_destination_unsafe', 'no_creation_time', 'nothing', before]);
+  }, 60_000);
+
+  test('a copy of a home that made its first store and then finished it leaves the first home\'s credentials readable', async () => {
+    const a = machine(), b = machine(), out = join(a.root, 'read');
+    expect(kill(a, 'new_ready', ['init', '--recovery-out', join(a.root, 'r.key')], '').signal).toBe('SIGKILL');
+    cpSync(a.gbrain, b.gbrain, { recursive: true });
+    const building = readdirSync(a.gbrain).find(name => name.startsWith('custody.new-'))!; renameSync(join(a.gbrain, building), a.custody);
+    await a.run(['put', 'one', '--type', 'secret_file', '--stdin'], piped('readable text of one'));
+    const path = a.state().machine_key.path;
+    expect((await b.run(['status'])).json.leftovers).toContainEqual({ kind: 'machine_key', path, keep: 'other_home' });
+    expect((await b.run(['init', '--recovery-out', join(b.root, 'b.key')])).exit).toBe(0);
+    expect((await a.run(['get', 'one', '--out', out], owner)).exit).toBe(0);
+    const said = (await b.text(['remove', '--readable-files'])).out; expect([said.includes('did not delete it: '), said.includes(path)]).toEqual([true, true]);
+    expect([existsSync(path), (await b.run(['status'])).json.leftovers]).toEqual([true, []]);
+  });
+
+  test('the copy never deletes a readable file, a temporary file or a trial restore of the first home', async () => {
+    const a = machine(), { key } = await a.init(), out = join(a.root, 'out'), temporary = join(a.root, 'temporary'), storage = join(a.root, 'storage'); mkdirSync(temporary);
+    await a.run(['put', 'one', '--type', 'secret_file', '--stdin'], piped('readable text of one')); writeFileSync(out, 'what was there');
+    await a.run(['backup', '--to-storage'], { target: folderStorage(storage) });
+    const cases: Array<[string, string[], string, Record<string, string>]> = [['temporary_file', ['get', 'one', '--recovery-key-stdin', '--out', out, '--replace'], `place ${out}`, {}], ['trial_restore', ['recovery', 'confirm', '--recovery-key-stdin'], 'new_published', { CUSTODY_TEST_STORAGE: storage, TMPDIR: temporary }]];
+    for (const [kind, command, step, more] of cases) {
+      const b = machine();
+      expect(kill(a, step, command, key, PLAIN, more).signal).toBe('SIGKILL'); cpSync(a.gbrain, b.gbrain, { recursive: true });
+      const before = tree(a.root), left = (await b.run(['status'])).json.leftovers.filter((item: any) => item.kind === kind); expect(left).toMatchObject([{ kind, keep: 'other_home' }]);
+      for (const each of [['auto-backup', 'off'], ['remove', '--readable-files']]) { await b.run(each); expect([kind, each, tree(a.root)]).toEqual([kind, each, before]); }
+      expect((await b.run(['status'])).json.leftovers.filter((item: any) => item.kind === kind)).toEqual([]);
+      await a.run(['auto-backup', 'off']);
+    }
+  }, 60_000);
+
+  test('the copy names readable files of the first home, never deletes them, and refuses to forget them', async () => {
+    const { m: a, key, folder, args, apply } = await ready(), b = machine();
+    expect(kill(a, 'exported', await apply(), key).signal).toBe('SIGKILL');
+    cpSync(a.home, b.home, { recursive: true }); const before = tree(folder), again = [...args.slice(0, -1), join(b.root, 'second')];
+    const said = await b.text(['auto-backup', 'off']); expect([said.out.includes('is a copy'), said.out.includes(join(folder, 'files', 'file-0'))]).toEqual([true, true]);
+    expect((await b.run(again, piped(key))).json.reason).toBe('readable_files_left');
+    expect((await b.text(['remove', '--readable-files'])).out).toContain('did not delete it: ');
+    expect([tree(folder), (await b.run(['status'])).json.readable_pending, (await b.run(again, piped(key))).exit]).toEqual([before, null, 0]);
+  });
+
+  test('an unfinished start-over that was copied moves the copy\'s credentials inside the copy', async () => {
+    const a = machine(), b = machine(), { key } = await a.init();
+    await a.run(['put', 'one', '--type', 'secret_file', '--stdin'], piped('readable text of one'));
+    const again = ['init', '--start-over', '--use-existing', '--recovery-key-stdin'];
+    expect(kill(a, 'switch_recorded', again, key).signal).toBe('SIGKILL');
+    cpSync(a.gbrain, b.gbrain, { recursive: true }); const first = tree(a.root);
+    expect((await b.run(again, piped(key))).exit).toBe(0);
+    expect(tree(a.root)).toBe(first);
+    expect(readdirSync(b.gbrain).filter(name => name.startsWith('custody.old-') && existsSync(join(b.gbrain, name, 'creds', 'one.yaml.age'))).length).toBe(1);
+  });
+});
+
+describe('a restore that was cut short', () => {
+  test('status, doctor and the strict check call it unfinished from the first write on, until the same restore is done or the owner ends the notice', async () => {
+    const a = machine(); const { key } = await a.init(); for (const id of ['one', 'two']) await a.run(['put', id, '--type', 'secret_file', '--stdin'], piped(`readable text of ${id}`));
+    const kept = mkdtempSync(join(tmpdir(), 'custody-kept-')), file = join(kept, 'b.age'), other = join(kept, 'c.age'), source = (await a.run(['backup', '--out', file])).json.bundle_id; await a.run(['backup', '--out', other]);
+    let exported = 0;
+    for (const existing of [false, true]) for (const write of [false, true]) for (let at = 1; ; at++) {
+      const m = machine(); if (existing) await m.init();
+      const args = (from: string, folder: string) => ['restore', from, '--recovery-key-stdin', ...(write ? ['--write-files', join(m.root, folder)] : [])];
+      const apply = async (from: string, folder: string) => [...args(from, folder), '--apply', '--expect', (await m.run(args(from, folder), piped(key))).json.hash];
+      const { signal } = kill(m, String(at), await apply(file, 'opened'), key);
+      const row = { kind: 'restore', path: m.gbrain, keep: 'unfinished', source };
+      if (!signal) { expect([at > 8, await cutShort(m)]).toEqual([true, []]); break; }
+      // The first two steps write and sync the record itself, before anything else of the restore is there.
+      if (at <= 2) { expect([at, readdirSync(m.gbrain).filter(name => name.startsWith('custody.new-')), existsSync(join(m.root, 'opened'))]).toEqual([at, [], false]); cleanMachines(); continue; }
+      const left = await m.run(['status']);
+      if (write && left.json.readable_pending && left.json.leftovers.length === 0) {
+        // The restore is over and only the last write is missing, so its complete files are still named and then deleted.
+        exported++; expect([left.json.readable_pending, (await m.run(['status', '--require-protected'], { target: memoryStorage().target })).exit]).toEqual([join(m.root, 'opened'), 1]);
+        await m.run(['auto-backup', 'off']); expect([existsSync(join(m.root, 'opened')), await cutShort(m)]).toEqual([false, []]); cleanMachines(); continue;
+      }
+      expect([existing, write, at, await cutShort(m), (await m.text(['doctor'])).out.includes(source)]).toEqual([existing, write, at, [row], true]);
+      const strict = await m.run(['status', '--require-protected'], { target: memoryStorage().target }); expect([at, strict.exit, strict.json.code, strict.json.leftovers.some((item: any) => item.kind === 'restore')]).toEqual([at, 1, 'custody_not_protected', true]);
+      await m.run(['auto-backup', 'off']);
+      if (at % 3 === 0) { await m.run(['remove', '--readable-files']); expect(await cutShort(m)).toEqual([]); }
+      else {
+        // Another backup proves nothing about this one.
+        expect([at, (await m.run(await apply(other, 'other'), piped(key))).exit, await cutShort(m)]).toEqual([at, 0, [row]]);
+        expect([(await m.run(await apply(file, 'again'), piped(key))).exit, await cutShort(m)]).toEqual([0, []]);
+      }
+      cleanMachines();
+    }
+    expect([exported > 0, exported < 12]).toEqual([true, true]);
+    rmSync(kept, { recursive: true });
+  }, 600_000);
+
+  test('a restore that fails and says so leaves no such notice', async () => {
+    const { m, key, folder, args, apply } = await ready();
+    expect(run(m, 'ENOSPC', 1, await apply(), key).status).toBe(1);
+    expect([existsSync(folder), await cutShort(m), args.length]).toEqual([false, [], 5]);
+  });
+});
+
+describe('a disk that does not keep a file to its owner', () => {
+  afterEach(() => __setOwnerOnlyForTest(null));
+  test('no key and no readable secret is written there, whatever the reason, and an encrypted backup is', async () => {
+    const m = machine(), { key } = await m.init(); await m.run(['put', 'one', '--type', 'secret_file', '--stdin'], piped('readable text of one'));
+    const file = join(m.root, 'o', 'b.age'); await m.run(['backup', '--out', file]);
+    const other = machine(), at = (name: string) => join(m.root, name), there = (name: string) => join(other.root, name), restore = ['restore', file, '--recovery-key-stdin'], { hash } = (await other.run(restore, piped(key))).json;
+    for (const problem of ['other_owner', 'modes_ignored', 'owners_ignored', 'shared_by_list', 'decided_elsewhere', 'unknown'] as const) {
+      __setOwnerOnlyForTest(problem);
+      const before = [tree(m.root), tree(other.root)];
+      const cases: Array<[Machine, string[], string]> = [
+        [other, ['init', '--recovery-out', there('r.key')], 'recovery-out'], [m, ['init', '--start-over', '--recovery-out', at('s.key')], 'recovery-out'], [m, ['init', '--start-over', '--use-existing', '--recovery-key-stdin'], 'machine-key'],
+        [m, ['recovery', 'rotate', '--recovery-key-stdin', '--recovery-out', at('n.key')], 'recovery-out'], [m, ['machine-key', 'new', '--recovery-key-stdin'], 'machine-key'], [m, ['recovery', 'confirm', '--recovery-key-stdin'], 'temporary'],
+        [m, ['get', 'one', '--recovery-key-stdin', '--out', at('one')], 'out'], [other, [...restore, '--write-files', there('opened')], 'out'], [other, [...restore, '--apply', '--expect', hash], 'machine-key'],
+      ];
+      for (const [who, words, field] of cases) {
+        const { exit, json } = await who.run(words, { ...piped(key), target: memoryStorage().target });
+        expect([problem, words.slice(0, 2), exit, json.code, json.reason, json.changed, json.detail?.field ?? json.field]).toEqual([problem, words.slice(0, 2), 2, 'custody_destination_unsafe', 'not_owner_only', 'nothing', field]);
+      }
+      expect([tree(m.root), tree(other.root)].map(text => text.split('\n').filter(row => !/custody-unfinished|\.gbrain$/.test(row)))).toEqual(before.map(text => text.split('\n').filter(row => !/custody-unfinished|\.gbrain$/.test(row))));
+      const said = await other.text(['init', '--recovery-out', there('r.key')]);
+      for (const way of ['password manager', 'encrypted disk that keeps permissions', 'USB drive']) expect(said.err).toContain(way);
+      expect((await m.run(['backup', '--out', at(`o/${problem}.age`)])).exit).toBe(0);
+    }
+  }, 60_000);
+
+  test('a disk of Windows or of another computer is known by its mount, the innermost one', () => {
+    const table = ['/dev/sda / ext4 rw 0 0', 'C:\\134 /mnt/c 9p rw,aname=drvfs;path=C:\\;uid=1000;metadata 0 0', '//server/x /mnt/my\\040share cifs rw,vers=3.1.1 0 0', 'tmpfs /mnt/c/memory tmpfs rw 0 0', 'none /gofer 9p rw,trans=fd 0 0', 'server:/x /nfs nfs4 rw 0 0', 'share /shared virtiofs rw 0 0', 'a /f1 fuse.x rw,user_id=0,allow_other 0 0', 'b /f2 fuseblk rw,default_permissions,allow_other 0 0', 'c /f3 fuse.x rw,user_id=1000 0 0'].join('\n');
+    const says = (path: string) => { const mount = mountOf(path, table)!; return [mount.kind, decidedElsewhere(mount)]; };
+    expect([['/home/a'], ['/mnt/c/Users/a'], ['/mnt/c/memory/a'], ['/mnt/my share/a'], ['/mnt/cc'], ['/gofer/a'], ['/nfs/a'], ['/shared/a'], ['/f1/a'], ['/f2/a'], ['/f3/a']].map(([path]) => says(path!))).toEqual([['ext4', false], ['9p', true], ['tmpfs', false], ['cifs', true], ['ext4', false], ['9p', true], ['nfs4', false], ['virtiofs', true], ['fuse.x', true], ['fuseblk', false], ['fuse.x', false]]);
+    expect(decidedElsewhere(mountOf('/home/a', 'root / virtiofs rw 0 0')!)).toBe(false);
+  });
+
+  test('a version 4 list of a network disk counts when it lets someone else read', () => {
+    const list = (...rows: Array<[number, number, string]>) => Buffer.concat([rows.length, ...rows.flatMap(([kind, mask, who]) => [kind, 0, mask, who.length, Buffer.from(who.padEnd(Math.ceil(who.length / 4) * 4, '\0'))])].map(item => { if (typeof item !== 'number') return item; const word = Buffer.alloc(4); word.writeUInt32BE(item); return word; }));
+    expect([list([0, 0x1601bf, 'OWNER@'], [0, 0x120088, 'GROUP@'], [0, 0x120088, 'EVERYONE@']), list([0, 0x1601bf, 'OWNER@'], [0, 0x1200a9, 'bob@example']), list([1, 0x1, 'bob@example'], [0, 0x3, 'OWNER@']), list([0, 1, 'EVERYONE@']), list()].map(listSharesRead)).toEqual([false, true, false, true, false]);
+  });
+
+  test('an encrypted backup also goes to a disk that has no unnamed files, whole or not at all', async () => {
+    const m = machine(); await m.init(); await m.run(['put', 'one', '--type', 'secret_file', '--stdin'], piped('readable text of one'));
+    mkdirSync(join(m.root, 'usb'));
+    for (let at = 1; ; at++) {
+      const out = join(m.root, 'usb', `${at}.age`), { signal, exit } = kill(m, String(at), ['backup', '--out', out], '', NAMED);
+      if (existsSync(out)) expect(readFileSync(out).length).toBeGreaterThan(1000);
+      if (!signal) { expect([exit, at > 5, existsSync(out)]).toEqual([0, true, true]); break; }
+      await m.run(['auto-backup', 'off']);
+      expect([at, readdirSync(join(m.root, 'usb')).filter(name => name.startsWith('.'))]).toEqual([at, []]);
+    }
+    const last = join(m.root, 'usb', 'last.age'); expect([(await m.run(['backup', '--out', last])).exit, (await m.run(['backup', '--out', last])).json.code]).toEqual([0, 'custody_destination_exists']);
+  }, 60_000);
+});
+
+describe('cleaning up when the store itself is in trouble', () => {
+  test('the hidden readable file of a killed swap goes with a damaged record, a missing machine key or an unfinished start-over', async () => {
+    for (const how of ['damaged', 'no key', 'switch']) {
+      const m = machine(), { key } = await m.init(), out = join(m.root, 'out'); writeFileSync(out, 'what was there');
+      await m.run(['put', 'one', '--type', 'secret_file', '--stdin'], piped('readable text of one'));
+      expect(kill(m, `place ${out}`, ['get', 'one', '--recovery-key-stdin', '--out', out, '--replace'], key).signal).toBe('SIGKILL');
+      const records = join(m.gbrain, 'custody-unfinished'), aside = join(m.root, 'aside'); expect(found(m).length).toBe(1);
+      if (how === 'damaged') writeFileSync(join(m.custody, 'state.json'), '{');
+      if (how === 'no key') rmSync(m.keys, { recursive: true });
+      if (how === 'switch') { renameSync(records, aside); expect(kill(m, 'switch_recorded', ['init', '--start-over', '--use-existing', '--recovery-key-stdin'], key).signal).toBe('SIGKILL'); rmSync(records, { recursive: true, force: true }); renameSync(aside, records); }
+      const done = await m.run(['remove', '--readable-files']);
+      expect([how, done.exit, found(m), unfinished(m)]).toEqual([how, how === 'damaged' ? 1 : 0, [], []]);
+      cleanMachines();
+    }
+  });
+
+  test('the trial restore is found again when the temporary folder is reached through a link', async () => {
+    const m = machine(), { key } = await m.init(), storage = join(m.root, 'storage'), real = join(m.root, 'real'), link = join(m.root, 'link'); mkdirSync(real); symlinkSync(real, link);
+    await m.run(['put', 'one', '--type', 'secret_file', '--stdin'], piped('readable text of one')); await m.run(['backup', '--to-storage'], { target: folderStorage(storage) });
+    expect(kill(m, 'new_published', ['recovery', 'confirm', '--recovery-key-stdin'], key, PLAIN, { CUSTODY_TEST_STORAGE: storage, TMPDIR: link }).signal).toBe('SIGKILL');
+    const [left] = readdirSync(real); expect(left).toMatch(/^gbrain-custody-proof-/);
+    await named(m, [{ kind: 'trial_restore', path: join(real, left!) }]);
+    await m.run(['remove', '--readable-files']);
+    expect([readdirSync(real), unfinished(m)]).toEqual([[], []]);
+  });
+});
+
+describe('the folder of --write-files', () => {
+  test('a second one is refused while files of the first are left that gbrain cannot delete', async () => {
+    for (const how of ['changed', 'no key']) {
+      const { m, key, folder, args, apply } = await ready(), again = [...args.slice(0, -1), join(m.root, 'second')], file = join(folder, 'files', 'file-0');
+      expect(kill(m, 'name '.concat(join(folder, 'files', 'file-1')), await apply(), key).signal).toBe('SIGKILL');
+      if (how === 'changed') writeFileSync(file, `${readFileSync(file, 'utf8')}\n`);
+      else { rmSync(m.keys, { recursive: true }); expect((await m.run(['init', '--start-over', '--use-existing', '--recovery-key-stdin'], piped(key))).exit).toBe(0); }
+      const before = readFileSync(file);
+      const preview = await m.run(again, piped(key));
+      expect([preview.exit, preview.json.code, preview.json.reason, preview.out.includes(file)]).toEqual([2, 'custody_destination_exists', 'readable_files_left', true]);
+      const { hash } = (await m.run(args.slice(0, -2), piped(key))).json;
+      expect((await m.run([...again, '--apply', '--expect', hash], piped(key))).json.code).toBe('custody_destination_exists');
+      expect([existsSync(join(m.root, 'second')), readFileSync(file).equals(before), (await m.run(['status'])).json.readable_pending]).toEqual([false, true, folder]);
+      rmSync(file);
+      expect((await m.run([...again, '--apply', '--expect', (await m.run(again, piped(key))).json.hash], piped(key))).exit).toBe(0);
+      cleanMachines();
+    }
+  }, 60_000);
+
+  test('it can never hold the machine key or the gbrain folder, also not at their usual places', async () => {
+    const { key, args } = await ready(), m = machine();
+    for (const folder of [join(m.home, '.config'), join(m.home, '.config', 'gbrain-machine-key'), join(m.home, '.gbrain')]) {
+      const words = [...args.slice(0, -1), folder], before = tree(m.root);
+      for (const all of [words, [...words, '--apply', '--expect', '0'.repeat(32)]]) expect([folder, (await m.run(all, piped(key))).exit, tree(m.root)]).toEqual([folder, 2, before]);
+    }
+    const inside = machine(), outer = join(inside.root, 'new'); inside.env.GBRAIN_HOME = outer;
+    expect([(await inside.run([...args.slice(0, -1), outer], piped(key))).json.field, existsSync(outer)]).toEqual(['write-files', false]);
+  });
+
+  test('a file that replaces another is private under its temporary name, and gets a wider mode only in its place', async () => {
+    const m = machine(), { key } = await m.init(), from = join(m.root, 'wide'), out = join(m.root, 'out');
+    writeFileSync(from, 'readable text of one', { mode: 0o644 }); await m.run(['put', 'one', '--type', 'secret_file', '--from-file', from]);
+    const words = ['get', 'one', '--recovery-key-stdin', '--out', out, '--replace', '--exact-mode'];
+    writeFileSync(out, 'what was there');
+    expect(kill(m, `place ${out}`, words, key).signal).toBe('SIGKILL');
+    const temporary = readdirSync(m.root).filter(name => name.startsWith('.gbrain-custody-')).map(name => join(m.root, name));
+    expect([temporary.map(path => statSync(path).mode & 0o777), readFileSync(out, 'utf8')]).toEqual([[0o600], 'what was there']);
+    expect((await m.run(words, piped(key))).exit).toBe(0);
+    expect([statSync(out).mode & 0o777, readFileSync(out, 'utf8')]).toEqual([0o644, 'readable text of one']);
+  });
 });
 
 describe('many credentials', () => {

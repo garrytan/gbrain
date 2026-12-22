@@ -5,7 +5,7 @@
  * later locked command finishes the moves before it does anything else.
  */
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { atomicWriteFileSync } from '../atomic-write.ts';
 import { writeState, type CustodyDirs } from './change.ts';
@@ -14,9 +14,10 @@ import { confirmation, prepareStore, recordKeyFile, type GivenKey } from './entr
 import { custodyError, isCustodyError } from './errors.ts';
 import { newRecoveryKey, openMachineKey, writeKeyFile } from './keys.ts';
 import { withNewKey } from './output.ts';
+import { requireOwnerOnly } from './owner-only.ts';
 import { clearReadable } from './readable.ts';
 import { turnMatchKeys, type MatchList } from './recognition.ts';
-import { finishOrExplain, finishSwitch, openStore, readState, sealedFilesIn, stagedFoldersIn, storeStatus, sweepUnpublished, switchPath, withStoreLock, type SwitchRecord } from './state.ts';
+import { finishOrExplain, finishSwitch, movedCredentials, openStore, readState, sealedFilesIn, stagedFoldersIn, stampedName, storeStatus, sweepUnpublished, switchPath, withStoreLock, type SwitchRecord } from './state.ts';
 import type { CustodyState } from './types.ts';
 
 /** A copied folder can lack a file that its unfinished change had staged. Then the change stays as it is and moves aside with the rest. */
@@ -36,6 +37,7 @@ export async function startOver(dirs: CustodyDirs, input: { recoveryOut: string;
     if (old?.readable_pending) try { old = await clearReadable(await openStore(dirs)); } catch { /* silent-read-ok: without the old key nothing can be compared, so the new record names what is left */ }
     const out = input.given ? null : checkDestination(input.recoveryOut, 'key', input.rules);
     if (out?.existing) throw custodyError('custody_destination_exists', 'A file already exists where the recovery key would go.');
+    if (out) requireOwnerOnly(out.path, 'recovery-out');
     const recovery = input.given ? input.given.key : await newRecoveryKey();
     const made = await prepareStore({ recovery, machineKeyPath: input.machineKeyPath, rules: { ...input.rules, keyFiles: [...input.rules.keyFiles, ...(out ? [out.path] : [])] }, autoBackup: old ? old.auto_backup : false });
     // Without its key the old list can't be used, so every managed file stays out of readable backups until the owner looks.
@@ -47,12 +49,12 @@ export async function startOver(dirs: CustodyDirs, input: { recoveryOut: string;
     };
     const confirmed = input.given !== undefined && confirmation(state = recordKeyFile(state, input.given), input.given).confirmed;
     if (confirmed) state = { ...state, recovery: { ...state.recovery, confirmed_at: new Date().toISOString() } };
-    const building = `custody.new-${randomBytes(8).toString('hex')}`;
+    const building = `custody.new-${stampedName(dirs)}`;
     const stamp = `${new Date().toISOString().replace(/[:.]/g, '-')}-${randomBytes(2).toString('hex')}`;
     mkdirSync(join(dirs.home, building, 'versions'), { recursive: true, mode: 0o700 });
     writeState({ ...dirs, custody: join(dirs.home, building) }, state);
-    const sameDisk = !existsSync(dirs.creds) || statSync(dirs.creds).dev === statSync(dirs.home).dev;
-    const record: SwitchRecord = { version: 1, building, previous: `custody.old-${stamp}`, credentials: [...sealedFilesIn(dirs), ...stagedFoldersIn(dirs)], credentials_to: sameDisk ? join(dirs.home, `custody.old-${stamp}`, 'creds') : join(dirs.creds, `.old-${stamp}`) };
+    const record: SwitchRecord = { version: 1, building, previous: `custody.old-${stamp}`, credentials: [...sealedFilesIn(dirs), ...stagedFoldersIn(dirs)] };
+    const folder = join(dirs.home, record.previous), beside = movedCredentials(dirs, record.previous);
     const commit = async (): Promise<void> => {
       if (out) writeKeyFile(out.path, recovery.identity);
       writeKeyFile(made.keyPath, made.machine.identity);
@@ -61,6 +63,6 @@ export async function startOver(dirs: CustodyDirs, input: { recoveryOut: string;
     try { await (out ? withNewKey(dirs, { recovery_key: { id: recovery.id, path: out.path } }, commit) : commit()); }
     catch (error) { if (!existsSync(switchPath(dirs))) await sweepUnpublished(dirs); throw error; }
     finishSwitch(dirs);
-    return { recovery_id: recovery.id, recovery_out: out?.path ?? null, machine_key: { id: made.machine.id, path: made.keyPath }, confirmed, previous_folder: join(dirs.home, record.previous), previous_folders: [join(dirs.home, record.previous), ...(sameDisk ? [] : [record.credentials_to])], auto_backup: state.auto_backup, managed_inventory: state.managed_inventory };
+    return { recovery_id: recovery.id, recovery_out: out?.path ?? null, machine_key: { id: made.machine.id, path: made.keyPath }, confirmed, previous_folder: folder, previous_folders: [folder, ...(beside.startsWith(folder) ? [] : [beside])], auto_backup: state.auto_backup, managed_inventory: state.managed_inventory };
   });
 }

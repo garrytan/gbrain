@@ -73,13 +73,13 @@ export interface SeenFile { id: string; path: string | null; stat: BigIntStats |
 /** Adds one row per version seen. Rows are never dropped. A version with no file on this machine is kept by its content alone. */
 export function neverReadable(state: Pick<CustodyState, 'never_readable'>, key: MatchKey, seen: readonly SeenFile[]): NeverReadable[] {
   const rows = [...state.never_readable];
-  const keyOf = (row: NeverReadable) => JSON.stringify([row.id, row.path, row.dev, row.ino, row.birthtime_ns, row.size, row.match]);
+  const keyOf = (row: NeverReadable) => JSON.stringify([row.id, row.path, row.ino, row.birthtime_ns, row.size, row.match]);
   const known = new Set(rows.map(keyOf));
   for (const file of seen) {
     const content = matchOf(key, file.bytes);
     if (!content) continue;
     const row: NeverReadable = {
-      id: file.id, path: file.path, dev: file.stat ? String(file.stat.dev) : null, ino: file.stat ? String(file.stat.ino) : null,
+      id: file.id, path: file.path, ino: file.stat ? String(file.stat.ino) : null,
       birthtime_ns: file.stat && file.path ? creationTime(file.path, file.stat) : null, ...content,
     };
     if (!known.has(keyOf(row))) { known.add(keyOf(row)); rows.push(row); }

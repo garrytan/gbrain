@@ -3,6 +3,7 @@
  * always did. In a held part it goes on until that part is complete or undone, so nothing is left half done. A second
  * stop ends it at once too, except while readable files are being written: those are always deleted first.
  */
+import { showTyping } from '../interaction.ts';
 import { registerSignalOwner } from '../process-cleanup.ts';
 
 const CODES = { SIGINT: 130, SIGTERM: 143, SIGHUP: 129 } as const;
@@ -18,7 +19,7 @@ export function watchStops(): () => number | null {
   const onStop = (signal: NodeJS.Signals): void => {
     if (!(signal in CODES)) return;
     if (held.files > 0 || held.change > 0 && !asked) { asked ??= signal as Stop; return; }
-    if (process.stdin.isTTY) process.stdin.setRawMode?.(false);
+    showTyping();
     release();
     process.kill(process.pid, signal);
   };
