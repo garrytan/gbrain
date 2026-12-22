@@ -8,6 +8,8 @@
 - Made teardown fail with a retryable error when Git cannot update its config, instead of reporting the credential removed while it stayed wired.
 - Made teardown keep its ownership record and report an error when a hook, credential or cron read fails, instead of reporting success and forgetting who owned the wiring.
 - Recorded the owning source before hardening turns on a hook, credential or scheduled pull, so an interrupted harden can always be undone.
-- Stopped the scheduled pull on workspaces set up by older `gbrain bootstrap` versions when their source is removed, including after `gbrain bootstrap verify` changed the source id, and stopped `gbrain bootstrap repo` from adding a whole-repository entry that no source owned.
+- Cleared the push hook, credential and scheduled pull when a workspace source is removed after `gbrain bootstrap verify` changed its id.
+- Kept `sources remove` stopping the scheduled pull on workspaces set up by older `gbrain bootstrap` versions, which have no ownership record.
+- Stopped `gbrain bootstrap repo` from adding a whole-repository entry that no source owned.
 - Removed the auto-push hook from every linked worktree when the repository uses a relative `core.hooksPath`.
 - Left the user's crontab unchanged when `crontab -l` fails, and otherwise changed only gbrain's own line.
