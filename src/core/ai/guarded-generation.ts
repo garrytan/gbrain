@@ -141,10 +141,15 @@ export function createGuardedGeneration(defaultMaxOutputTokens: () => number, op
     }
     const maxOutputTokens = opts.maxOutputTokens ?? defaultMaxOutputTokens();
     if (opts.providerOptions !== undefined) opts = { ...opts, providerOptions: atStandardRate(opts.providerOptions) };
+    let sent = false;
     const request = Object.keys(opts).every(key => opts[key] === undefined || KNOWN_REQUEST_KEYS.has(key)) ? opts as ChatRequest : undefined;
     return invokeAI({ ...chatInvocation(operation, model, maxOutputTokens, request, env()),
       cacheWriteTtl: ttl ?? opts.providerOptions?.anthropic?.cacheControl?.ttl ?? '5m',
       ...(opts.providerOptions?.anthropic?.inferenceGeo === 'us' ? { rateMultiplier: ANTHROPIC_US_ONLY_MULT } : {}) },
-      () => transport({ ...opts, maxOutputTokens, maxRetries: 0 }), sdkInvocationUsage);
+      () => {
+        opts.abortSignal?.throwIfAborted();
+        sent = true;
+        return transport({ ...opts, maxOutputTokens, maxRetries: 0 });
+      }, sdkInvocationUsage, () => sent ? null : { inputTokens: 0, outputTokens: 0 });
   };
 }

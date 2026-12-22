@@ -128,6 +128,8 @@ function withDefaultTimeout(caller: AbortSignal | undefined, timeoutMs: number):
   const timeout = AbortSignal.timeout(timeoutMs);
   return caller ? AbortSignal.any([caller, timeout]) : timeout;
 }
+/** `send` with its timeout started when it is called: a guarded call may first wait for room under its cap (#13113). */
+const timed = (send: (args: any) => Promise<any>, timeoutMs: number) => (args: any) => send({ ...args, abortSignal: withDefaultTimeout(args.abortSignal, timeoutMs) });
 
 export { DEFAULT_EMBEDDING_MODEL, DEFAULT_EMBEDDING_DIMENSIONS } from './defaults.ts';
 import {
@@ -2720,11 +2722,9 @@ export async function generateOcrText(imageBytes: Buffer, mime: string): Promise
     recordOnTracker(tracker, { modelId: ocrModelId, requestedModelId: ocrModel, label, reservation, ...usage });
   let result: Awaited<ReturnType<GenerateTextFn>>;
   try {
-    result = await guardedGeneration(ocrModelId, _generateTextTransport, {
+    result = await guardedGeneration(ocrModelId, timed(_generateTextTransport, AI_CHAT_TIMEOUT_MS), {
       model,
       maxOutputTokens: OCR_MAX_OUTPUT_TOKENS,
-      // v0.42.20.0 (codex) — OCR is a 5th unbounded generateText entry point.
-      abortSignal: withDefaultTimeout(undefined, AI_CHAT_TIMEOUT_MS),
       messages: [
         {
           role: 'system',
@@ -3706,9 +3706,10 @@ async function chatAdmitted(opts: ChatOpts, admitted: {
     : undefined;
 
   const effectiveMaxRetries = hasAIInvocationGuard() || tracker?.cap !== undefined ? 0 : opts.maxRetries ?? tracker?.providerRetries;
+  const chatTimeoutMs = opts.timeoutMs ?? AI_CHAT_TIMEOUT_MS;
   const generate = (out: typeof output) => (lane
-    ? (args: any) => _generateTextTransport({ ...args, maxRetries: 0 })
-    : (args: any) => guardedGeneration(modelStr, _generateTextTransport, args, cacheWriteTtl))({
+    ? (args: any) => timed(_generateTextTransport, chatTimeoutMs)({ ...args, maxRetries: 0 })
+    : (args: any) => guardedGeneration(modelStr, timed(_generateTextTransport, chatTimeoutMs), args, cacheWriteTtl))({
     model,
     system: systemParam,
     messages: toModelMessages(repairToolPairing(opts.messages), cacheControlValue) as any,
@@ -3720,7 +3721,7 @@ async function chatAdmitted(opts: ChatOpts, admitted: {
     // v0.42.20.0 — default a chat timeout (composes with the caller's signal,
     // shorter wins). Covers native-anthropic (the default provider + facts Haiku).
     // Fresh signal per attempt so the schemaless retry gets its own timeout.
-    abortSignal: withDefaultTimeout(opts.abortSignal, opts.timeoutMs ?? AI_CHAT_TIMEOUT_MS),
+    abortSignal: opts.abortSignal,
     providerOptions: Object.keys(providerOptions).length > 0 ? providerOptions : undefined,
     ...(requestHeaders ? { headers: requestHeaders } : {}),
     ...(effectiveMaxRetries !== undefined ? { maxRetries: effectiveMaxRetries } : {}),

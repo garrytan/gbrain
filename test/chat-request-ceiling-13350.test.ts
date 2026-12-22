@@ -7,9 +7,9 @@
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import { jsonSchema } from 'ai';
-import { withAIInvocationGuard, type AIInvocation } from '../src/core/ai/invocation-guard.ts';
+import { withAIInvocationGuard, type AIInvocation, type AIInvocationUsage } from '../src/core/ai/invocation-guard.ts';
 import { chatInvocation, createGuardedGeneration, type ChatRequest } from '../src/core/ai/guarded-generation.ts';
-import { __setChatTransportForTests, chat, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
+import { __setChatTransportForTests, __setGenerateTextTransportForTests, chat, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { maximumInvocationCents, actualCents } from '../src/core/minions/delegated-spend.ts';
 
 const MODEL = 'anthropic:claude-opus-5-5';
@@ -161,5 +161,40 @@ describe('what a call is charged', () => {
     expect(actualCents(global, { inputTokens: 100_000, outputTokens: 10_000 })).toBeCloseTo(60, 6);
     expect(actualCents(us, { inputTokens: 100_000, outputTokens: 10_000 })).toBeCloseTo(66, 6);
     expect(maximumInvocationCents(us)! / maximumInvocationCents(global)!).toBeCloseTo(1.1, 2);
+  });
+});
+
+describe('a chat call that waits for room under a cap', () => {
+  const answer = { text: 'ok', content: [{ type: 'text', text: 'ok' }], finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1 } };
+  const ask = async (waitMs: number, abort?: AbortController) => {
+    const settled: Array<AIInvocationUsage | null> = [];
+    let sent = 0;
+    configureGateway({ chat_model: MODEL, env: { ANTHROPIC_API_KEY: 'test-key' } } as never);
+    __setGenerateTextTransportForTests((async ({ abortSignal }: { abortSignal: AbortSignal }) => {
+      abortSignal.throwIfAborted();
+      sent++;
+      return answer;
+    }) as never);
+    try {
+      const result = await withAIInvocationGuard(async () => {
+        await new Promise(resolve => setTimeout(resolve, waitMs));
+        return { settle: async usage => { settled.push(usage); } };
+      }, () => chat({ model: MODEL, messages: [{ role: 'user', content: 'Hello.' }], maxTokens: 10, timeoutMs: 100, abortSignal: abort?.signal })).catch(e => e as Error);
+      return { result, settled, sent };
+    } finally { __setGenerateTextTransportForTests(null); }
+  };
+
+  test('starts its own timeout when it is sent, not while it waits', async () => {
+    const { result, sent } = await ask(250);
+    expect(result).toMatchObject({ text: 'ok' });
+    expect(sent).toBe(1);
+  });
+
+  test('is charged nothing when its job is cancelled before it is sent', async () => {
+    const abort = new AbortController();
+    setTimeout(() => abort.abort(new Error('job cancelled')), 20);
+    const { settled, sent } = await ask(60, abort);
+    expect(sent).toBe(0);
+    expect(settled).toEqual([{ inputTokens: 0, outputTokens: 0 }]);
   });
 });
