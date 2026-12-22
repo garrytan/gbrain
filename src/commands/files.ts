@@ -25,7 +25,7 @@ import { humanSize } from '../core/file-resolver.ts';
 import { createProgress } from '../core/progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../core/cli-options.ts';
 import { firstPositionalArg, hasExplicitDryRunOrPreviewFlag } from './dry-run-args.ts';
-import { existingPointer, isRedirectBreadcrumb, isTheStoredFile, parseRecordedSha256, readRedirectPointer, validateRestoreStoragePath, whyPointerStays } from './files-redirect-checks.ts';
+import { existingPointer, isRedirectBreadcrumb, isTheStoredFile, parseRecordedSha256, pointerCheck, readRedirectPointer, removeCheckedPointer, validateRestoreStoragePath } from './files-redirect-checks.ts';
 
 /** Size threshold: files >= 100 MB use TUS resumable upload */
 const SIZE_THRESHOLD = 100 * 1024 * 1024;
@@ -97,6 +97,7 @@ export function noStorageBackendMessage(op: string): string {
  */
 async function requireStorageBackend(
   op: string,
+  opts?: { readOnly?: boolean },
 ): Promise<{ storage: StorageBackend; storageConfig: StorageConfig }> {
   const { loadConfig } = await import('../core/config.ts');
   const config = loadConfig();
@@ -106,7 +107,7 @@ async function requireStorageBackend(
   }
   const { createStorage } = await import('../core/storage.ts');
   const storageConfig = config.storage as StorageConfig;
-  return { storage: await createStorage(storageConfig), storageConfig };
+  return { storage: await createStorage(storageConfig, opts), storageConfig };
 }
 
 export async function runFiles(engine: BrainEngine, args: string[]) {
@@ -1379,20 +1380,15 @@ async function cleanFiles(args: string[]) {
   let unchecked = 0;
   if (pointers.length > 0) {
     const config = (await import('../core/config.ts')).loadConfig()?.storage as StorageConfig | undefined;
-    // Opening a local storage folder creates it, and a missing one holds nothing to check against.
     const canOpen = config && (config.backend !== 'local' || existsSync(config.localPath || '/tmp/gbrain-storage'));
-    const open = canOpen ? await requireStorageBackend('clean') : null;
+    const whyStays = pointerCheck(canOpen ? await requireStorageBackend('clean', { readOnly: true }) : null);
     for (const { filePath, content, fields } of pointers) {
-      const reason = await whyPointerStays(open, filePath, fields)
-        ?? (readRedirectPointer(filePath)?.content === content ? null : 'it changed while its stored file was checked');
+      const reason = await whyStays(filePath, fields)
+        ?? (dryRun ? null : removeCheckedPointer(filePath, content));
       if (reason) {
         console.error(`  Keeping ${relative(dir, filePath)}: ${reason}`);
         unchecked++;
         continue;
-      }
-      if (!dryRun) {
-        assertManagedFilesystemWrite(filePath);
-        unlinkSync(filePath);
       }
       cleaned++;
     }

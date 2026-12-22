@@ -1,9 +1,11 @@
 /** What `gbrain files redirect` and `gbrain files clean` check before they delete a file: that nothing without another copy gets lost. */
-import { lstatSync, readFileSync, realpathSync, statSync } from 'fs';
-import { dirname } from 'path';
+import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'fs';
+import { dirname, join } from 'path';
 import type { StorageBackend, StorageConfig } from '../core/storage.ts';
 import { hashStoredObject } from '../core/storage.ts';
 import { isPathContained } from '../core/path-confine.ts';
+import { assertManagedFilesystemWrite } from '../core/persistence/filesystem-guard.ts';
+import { removeCheckedFile } from '../core/remove-checked-file.ts';
 import { parse as parseYaml } from '../core/yaml-lite.ts';
 
 const SHA256_HEX_RE = /^(?:sha256:)?([0-9a-f]{64})$/i;
@@ -60,29 +62,67 @@ export function readRedirectPointer(filePath: string): { content: string; fields
   return (fields.storage_path && fields.target) || (fields.path && fields.moved_to) ? { content, fields } : null;
 }
 
-/** Why `clean` has to keep a pointer, or null when this storage holds exactly the file it points to. */
-export async function whyPointerStays(
-  open: { storage: StorageBackend; storageConfig: StorageConfig } | null, filePath: string, fields: Record<string, string>,
-): Promise<string | null> {
-  if (!open) return 'no storage is configured, or its folder is missing, so the stored file cannot be checked';
-  const { storage, storageConfig: config } = open;
-  try {
-    const storagePath = validateRestoreStoragePath(fields.storage_path || fields.path!);
-    const recorded = parseRecordedSha256(fields.hash || fields.original_hash);
-    if (recorded.state !== 'valid') return 'it has no valid hash, so the stored file cannot be checked';
-    const bucket = config.bucket || 'brain-files';
-    const pointsHere = fields.bucket === bucket
-      && (fields.target ? fields.target === `${config.backend}://${bucket}/${storagePath}` : fields.moved_to === config.backend);
-    if (!pointsHere) return `it points to other storage than ${config.backend}://${bucket}`;
-    if (config.backend === 'local' && isPathContained(filePath, dirname((await storage.getUrl('pointer')).slice('file://'.length)))) {
-      return 'it lies in your storage folder, so it is a stored file itself';
+const placeOf = (path: string): string => { const { dev, ino } = statSync(path, { bigint: true }); return `${dev}:${ino}`; };
+
+/** Every folder that belongs to a storage folder, and every file that a link in it leads to. Links to folders count as part of it. */
+function storedPlaces(storageFolder: string): Set<string> {
+  const places = new Set<string>();
+  const folders = [storageFolder];
+  for (let folder = folders.pop(); folder !== undefined; folder = folders.pop()) {
+    const place = placeOf(folder);
+    if (places.has(place)) continue;
+    places.add(place);
+    for (const entry of readdirSync(folder, { withFileTypes: true })) {
+      if (entry.isFile()) continue;
+      const path = join(folder, entry.name);
+      const stat = statSync(path, { throwIfNoEntry: false });
+      if (stat?.isDirectory()) folders.push(path);
+      else if (stat) places.add(placeOf(path));
     }
-    if (!(await storage.exists(storagePath))) return `${storagePath} is not in storage`;
-    const stored = await hashStoredObject(storage, storagePath);
-    return stored.sha256 === recorded.hex ? null : `${storagePath} in storage is not the file it points to`;
-  } catch (error) {
-    return `its stored file could not be read: ${error instanceof Error ? error.message : String(error)}`;
   }
+  return places;
+}
+
+/** Deletes a pointer that still has the text that was checked, and gives null. Any other file stays, and the reason says where. */
+export function removeCheckedPointer(filePath: string, content: string): string | null {
+  assertManagedFilesystemWrite(filePath);
+  try {
+    const keptAt = removeCheckedFile(filePath, movedTo => lstatSync(movedTo).isFile() && readRedirectPointer(movedTo)?.content === content);
+    if (keptAt === null) return null;
+    return `another program changed it while its stored file was checked${keptAt === filePath ? '' : `. That file is now ${keptAt}`}`;
+  } catch (error) {
+    return `it could not be deleted: ${error instanceof Error ? error.message : String(error)}`;
+  }
+}
+
+/** A check for one run of `clean`: why a pointer has to stay, or null when this storage holds exactly the file it points to. */
+export function pointerCheck(open: { storage: StorageBackend; storageConfig: StorageConfig } | null) {
+  let places: Set<string> | null = null;
+  return async (filePath: string, fields: Record<string, string>): Promise<string | null> => {
+    if (!open) return 'no storage is configured, or its folder is missing, so the stored file cannot be checked';
+    const { storage, storageConfig: config } = open;
+    try {
+      const storagePath = validateRestoreStoragePath(fields.storage_path || fields.path!);
+      const recorded = parseRecordedSha256(fields.hash || fields.original_hash);
+      if (recorded.state !== 'valid') return 'it has no valid hash, so the stored file cannot be checked';
+      const bucket = config.bucket || 'brain-files';
+      const pointsHere = fields.bucket === bucket
+        && (fields.target ? fields.target === `${config.backend}://${bucket}/${storagePath}` : fields.moved_to === config.backend);
+      if (!pointsHere) return `it points to other storage than ${config.backend}://${bucket}`;
+      if (config.backend === 'local') {
+        const storageFolder = dirname((await storage.getUrl('pointer')).slice('file://'.length));
+        places ??= storedPlaces(storageFolder);
+        if (isPathContained(filePath, storageFolder) || places.has(placeOf(dirname(filePath))) || places.has(placeOf(filePath))) {
+          return 'it lies in your storage folder, or a link in there leads to it, so it is a stored file itself';
+        }
+      }
+      if (!(await storage.exists(storagePath))) return `${storagePath} is not in storage`;
+      const stored = await hashStoredObject(storage, storagePath);
+      return stored.sha256 === recorded.hex ? null : `${storagePath} in storage is not the file it points to`;
+    } catch (error) {
+      return `its stored file could not be read: ${error instanceof Error ? error.message : String(error)}`;
+    }
+  };
 }
 
 /** True when a local storage folder holds this very file under `storagePath`, so there is no second copy. */

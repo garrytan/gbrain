@@ -8,7 +8,7 @@
 import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { runFiles } from '../src/commands/files.ts';
@@ -31,8 +31,8 @@ const pointer = (over: Record<string, string | null> = {}) => Object.entries({
 }).filter(([, value]) => value !== null).map(([key, value]) => `${key}: ${value}\n`).join('');
 const legacyPointer = `moved_to: local\nbucket: brain-files\npath: plan.txt\nmoved_at: 2026-04-01\noriginal_hash: ${PLAN_HASH}\n`;
 
-function useStorage(localPath: string | null) {
-  put(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', ...(localPath ? { storage: { backend: 'local', bucket: 'brain-files', localPath } } : {}) }));
+function useStorage(localPath: string | null, privateMode = false) {
+  put(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', ...(localPath ? { storage: { backend: 'local', bucket: 'brain-files', localPath, privateMode } } : {}) }));
 }
 
 async function files(...args: string[]): Promise<{ exit: number; out: string }> {
@@ -188,6 +188,46 @@ for (const [name, dirOf] of [
     expect(existsSync(outer)).toBe(name !== 'the folder contains the storage folder');
   });
 }
+
+for (const [name, link] of [
+  ['the notes folder itself', () => symlinkSync(dir, join(store, 'notes'), 'dir')],
+  ['the folder it is in', () => symlinkSync(join(dir, 'sub'), join(store, 'sub'), 'dir')],
+  ['the folder it is in, through a second link', () => { mkdirSync(join(root, 'more')); symlinkSync(join(root, 'more'), join(store, 'more'), 'dir'); symlinkSync(join(dir, 'sub'), join(root, 'more', 'sub'), 'dir'); }],
+  ['the pointer', () => symlinkSync(join(dir, 'sub', 'inner.redirect.yaml'), join(store, 'inner'))],
+] as const) {
+  test(`clean keeps a pointer when a link in the storage folder leads to ${name}`, async () => {
+    const stored = put(join(dir, 'sub', 'inner.redirect.yaml'), pointer());
+    link();
+    const { exit, out } = await files('clean', dir, '--yes');
+    expect({ exit, stored: existsSync(stored) && read(stored) }).toEqual({ exit: 1, stored: pointer() });
+    expect(out).toContain('inner.redirect.yaml: it lies in your storage folder, or a link in there leads to it');
+  });
+}
+
+test('clean keeps every pointer when a link in the storage folder cannot be followed', async () => {
+  const kept = put(join(dir, 'plan.txt.redirect.yaml'), pointer());
+  symlinkSync('round', join(store, 'round'));
+  const { exit, out } = await files('clean', dir, '--yes');
+  expect({ exit, kept: existsSync(kept) }).toEqual({ exit: 1, kept: true });
+  expect(out).toContain('could not be read');
+});
+
+test('a dangling link in the storage folder does not stop clean', async () => {
+  put(join(dir, 'plan.txt.redirect.yaml'), pointer());
+  symlinkSync(join(root, 'gone'), join(store, 'dangling'));
+  expect({ ...(await files('clean', dir, '--yes')), out: '', left: readdirSync(dir) }).toEqual({ exit: 0, out: '', left: [] });
+});
+
+test.skipIf(process.platform === 'win32')('clean leaves the permissions of a private storage folder alone', async () => {
+  useStorage(store, true);
+  put(join(dir, 'plan.txt.redirect.yaml'), pointer());
+  chmodSync(store, 0o750);
+  for (const flag of ['--dry-run', '--yes']) {
+    expect((await files('clean', dir, flag)).exit).toBe(0);
+    expect(statSync(store).mode & 0o777).toBe(0o750);
+  }
+  expect(readdirSync(dir)).toEqual([]);
+});
 
 test('clean removes what mirror and redirect just wrote', async () => {
   put(join(dir, 'photo.txt'), 'photo');
