@@ -40,6 +40,10 @@ const linesOf = (out: string, type: string): string[] => existsSync(join(out, 'r
 const recordsOf = (out: string, type: string): Line[] => linesOf(out, type).map(line => JSON.parse(line));
 const filesOf = (dir: string): string[] => (readdirSync(dir, { recursive: true }) as string[]).map(f => f.split('\\').join('/')).filter(f => statSync(join(dir, f)).isFile()).sort();
 const NATIVE = BRAINS.find(b => b.kind === 'brain' && b.FORMAT?.format_version === 25)!;
+const memoryTable = (rows: Array<[string | Buffer, string | Buffer]>): RedbTable => {
+  const pairs = rows.map(([k, v]) => [Buffer.from(k), Buffer.from(v)] as [Buffer, Buffer]).sort(([a], [b]) => Buffer.compare(a, b));
+  return { length: pairs.length, entries: function* (prefix) { for (const pair of pairs) if (!prefix || pair[0].subarray(0, prefix.length).equals(prefix)) yield pair; }, close: () => {} };
+};
 
 test('the fixtures cover every store format a release wrote', () => {
   expect([...new Set(BRAINS.flatMap(b => b.FORMAT?.format_version ?? []))].sort((a, b) => a - b)).toEqual([7, 19, 20, 25, 26, 28]);
@@ -128,7 +132,7 @@ for (const brain of BRAINS) describe(brain.file, () => {
     expect(one('open_loops', l => l.record.status === 'done').record).toMatchObject({ summary: 'Closed loop', closed_by: 'owner note here' });
     expect(one('loop_suppressions', () => true).key_parts).toEqual(['default', 'sender', 'muted@example.com']);
     expect(one('minion_jobs', () => true).record).toMatchObject({ name: JOB.name, queue: JOB.queue, data: JOB.data });
-    expect(recordsOf(out, 'sources').map(l => [l.record.id, l.record.name, l.owner_only ?? false])).toEqual(expect.arrayContaining([['second', 'Second', false], ['secretbox', 'Box', true]]));
+    expect(recordsOf(out, 'sources').map(l => [l.record.id, l.record.name, l.owner_only ?? false])).toEqual(expect.arrayContaining([['second', 'Second', marksUnknown], ['secretbox', 'Box', true]]));
   });
 });
 
@@ -149,6 +153,11 @@ describe('pages/ in a current brain', () => {
     for (const file of filesOf(root)) expect(await importFromFile(engine, join(root, file), file, { noEmbed: true })).toMatchObject({ status: 'imported' });
     const alice = await engine.getPage('people/alice-example', { sourceId: 'default' });
     expect({ title: alice!.title, compiled_truth: alice!.compiled_truth, timeline: alice!.timeline, role: alice!.frontmatter.role }).toEqual({ title: PAGES[0].title, compiled_truth: PAGES[0].compiled_truth, timeline: PAGES[0].timeline, role: 'engineer' });
+    const hyphens = join(work, 'hyphens');
+    mkdirSync(hyphens);
+    exportRecords(memoryTable([['Pdefault\0notes/x--y', '{"id":1,"source_id":"default","slug":"notes/x--y","type":"note","title":"X","frontmatter":{},"compiled_truth":"x","timeline":""}']]), hyphens, newSummary(NATIVE.FORMAT as never));
+    await importFromFile(engine, join(hyphens, 'pages', 'default', 'notes', 'x--y.md'), 'notes/x--y.md', { noEmbed: true });
+    expect((await engine.getPage('notes/x--y', { sourceId: 'default' }))!.compiled_truth).toBe('x');
     expect((await engine.getPage(SEGMENTED.slug, { sourceId: 'default' }))!.compiled_truth).toBe(SEGMENTED.truth.join('').trimEnd());
   });
 
@@ -164,10 +173,6 @@ describe('pages/ in a current brain', () => {
 describe('what it cannot read', () => {
   const failure = async (run: () => Promise<unknown>): Promise<string | undefined> => { try { await run(); return undefined; } catch (e) { return (e as { code?: string }).code; } };
   const nothingLeft = (out: string): void => { expect(existsSync(out)).toBe(false); expect(existsSync(`${out}.partial`)).toBe(false); };
-  const memoryTable = (rows: Array<[string | Buffer, string | Buffer]>): RedbTable => {
-    const pairs = rows.map(([k, v]) => [Buffer.from(k), Buffer.from(v)] as [Buffer, Buffer]).sort(([a], [b]) => Buffer.compare(a, b));
-    return { length: pairs.length, entries: function* (prefix) { for (const pair of pairs) if (!prefix || pair[0].subarray(0, prefix.length).equals(prefix)) yield pair; }, close: () => {} };
-  };
 
   test('an unknown record type, or a known one in an unknown form, is kept as bytes and the export is not complete', () => {
     const root = join(work, 'unknown'), summary = newSummary(NATIVE.FORMAT as never);
@@ -186,12 +191,12 @@ describe('what it cannot read', () => {
   });
 
   test('a page whose slug is no safe or free file name is kept by its id, inside the export', () => {
-    const root = join(work, 'names'), summary = newSummary(NATIVE.FORMAT as never), slugs = ['a', 'a.md/b', '../../escaped', 'c:d', 'build/notes'];
+    const root = join(work, 'names'), summary = newSummary(NATIVE.FORMAT as never), slugs = ['a', 'a.md/b', '../../escaped', 'c:d', 'build/notes', 'notes/x--y'];
     mkdirSync(root);
     exportRecords(memoryTable(slugs.map((slug, i) => [`Pdefault\0${slug}`, JSON.stringify({ id: i + 1, source_id: 'default', slug, type: 'note', title: slug, frontmatter: {}, compiled_truth: `body ${i}`, timeline: '' })])), root, summary);
-    expect([summary.complete, summary.pages.live]).toEqual([true, 5]);
+    expect([summary.complete, summary.pages.live]).toEqual([true, 6]);
     const files = filesOf(join(root, 'pages')), byId = files.filter(f => f.startsWith('_by-id/'));
-    expect([files.length, byId.length]).toEqual([5, 4]);
+    expect([files.length, byId.length]).toEqual([6, 4]);
     expect(summary.pages_by_id.map(p => p.file).sort()).toEqual(byId.map(f => `pages/${f}`).sort());
     expect(byId.map(f => parseMarkdown(readFileSync(join(root, 'pages', f), 'utf8'), f).slug).sort()).toEqual(slugs.filter(s => files.includes(`default/${s}.md`) === false).sort());
     expect(existsSync(join(work, 'escaped.md'))).toBe(false);
@@ -225,9 +230,12 @@ describe('what it cannot read', () => {
       fact(8, 'gone page', { source_markdown_slug: 'notes/gone' }), fact(9, 'derived from gone', { source_markdown_slug: null }), ['h\x0Afacts\x009\0pages\0default:notes/gone', '{}'], fact(10, 'aside', { source_markdown_slug: 'notes/aside' }),
       fact(11, 'queued'), ['h\x0Cfacts\x0011', '{}'], fact(12, '\u24B6 circled'), fact(13, 'no page', { entity_slug: 'bob' }), withdrawal('no page', 'people/b'),
       fact(14, 'read from a', { source_session: 'sync:notes/a.md' }), fact(15, 'read from a page since renamed', { source_session: 'sync:notes/old.md' }),
+      fact(16, 'context names a deleted page', { source: 'sync:import', context: ' notes/gone.md extra' }), fact(17, 'context of a person', { source: 'user', context: 'notes/gone' }),
+      fact(18, 'renamed, then deleted', { source_session: 'sync:notes/first.md' }), ['k\x06default\0notes/first\0notes/gone', ''], fact(19, 'renamed', { source_session: 'put_page:notes/second' }), ['k\x01default\0notes/second', '{"canonical_slug":"notes/a"}'],
+      fact(20, 'renamed to a page that is gone', { source_session: 'sync:notes/a' , source_markdown_slug: 'people/a', source_id: 'other', entity_slug: null }), ...pageRows(5, 'other', 'notes/a'), ['k\x06other\0notes/a\0notes/missing', ''],
     ]).lines('facts').map(l => [l.record.id, l.status]));
     const gone = 'withdrawn_or_expired';
-    expect(status).toEqual({ 1: 'active', 2: gone, 3: gone, 4: 'active', 5: gone, 6: gone, 7: 'active', 8: gone, 9: gone, 10: 'unconfirmed', 11: 'unconfirmed', 12: 'unconfirmed', 13: gone, 14: 'active', 15: 'unconfirmed' });
+    expect(status).toEqual({ 1: 'active', 2: gone, 3: gone, 4: 'active', 5: gone, 6: gone, 7: 'active', 8: gone, 9: gone, 10: 'unconfirmed', 11: 'unconfirmed', 12: 'unconfirmed', 13: gone, 14: 'active', 15: 'unconfirmed', 16: gone, 17: 'active', 18: gone, 19: 'active', 20: 'unconfirmed' });
   });
 
   test('every record of something owner-only says so, and one that cannot be tied to anything says unknown', () => {
@@ -238,19 +246,22 @@ describe('what it cannot read', () => {
       [key([0x41, 0x01], u64be(1)), '{"id":1,"page_id":3,"active":true}'], [key([0x41, 0x01], u64be(2)), '{"id":2,"page_id":1,"active":true}'],
       [key([0x6B, 0x04], u64be(3)), '{"mode":"x"}'], [key([0x6B, 0x04], u64be(1)), '{"mode":"y"}'],
       [key([0x6B, 0x02], 'default\0nick\0marked\0frontmatter'), ''], [key([0x6B, 0x02], 'default\0other\0open\0frontmatter'), ''],
+      fact(1, 'by session', { entity_slug: null, source_markdown_slug: 'open', source_session: 'put_page:marked' }), fact(2, 'by context', { entity_slug: null, source_markdown_slug: 'open', source: 'mcp:put_page', context: 'marked' }),
+      fact(3, 'open', { entity_slug: null, source_markdown_slug: 'open' }), fact(4, 'page gone', { entity_slug: null, source_markdown_slug: 'open', source_session: 'sync:nowhere' }),
       [key([0x62, 0x01], 'box\0', Buffer.alloc(32, 7)), '{"body":""}'], [key([0x62, 0x01], 'default\0', Buffer.alloc(32, 8)), '{"body":""}'],
     ]);
     expect(filesOf(join(root, 'pages'))).toEqual(['default/open.md']);
     expect(filesOf(join(root, 'owner-only-pages'))).toEqual(['box/boxed.md', 'chats/chat.md', 'default/derived.md', 'default/marked.md']);
     expect(lines('takes').map(l => l.owner_only)).toEqual([true, undefined]);
+    expect(lines('facts').map(l => l.owner_only)).toEqual([true, true, undefined, 'unknown']);
     expect(lines('contextual_retrieval_state').map(l => [l.page_slug, l.owner_only])).toEqual([['open', undefined], ['marked', true]]);
     expect(lines('page_aliases').map(l => [l.key_parts![1], l.owner_only])).toEqual([['nick', true], ['other', undefined]]);
     expect(lines('page_body_segment_texts').map(l => l.owner_only)).toEqual([true, 'unknown']);
   });
 
   test('a brain with a global mark is exported as owner-only throughout', () => {
-    const { root, summary, lines } = exported('global-mark', [['Mowner_only_mark/global/x', '1'], ...pageRows(1, 'default', 'open'), fact(1, 'a fact')]);
-    expect([summary.owner_only_unknown, summary.pages.owner_only, filesOf(join(root, 'owner-only-pages')), lines('facts')[0]!.owner_only]).toEqual([true, 1, ['default/open.md'], true]);
+    const { root, summary, lines } = exported('global-mark', [['Mowner_only_mark/global/x', '1'], ['Sdefault', '{"id":"default","config":{}}'], ['Csearch.mode', 'x'], ...pageRows(1, 'default', 'open'), fact(1, 'a fact')]);
+    expect([summary.owner_only_unknown, summary.pages.owner_only, filesOf(join(root, 'owner-only-pages')), ['facts', 'sources', 'config'].map(type => lines(type)[0]!.owner_only)]).toEqual([true, 1, ['default/open.md'], [true, true, true]]);
   });
 
   test('stored segments that were changed, or do not add up, are not exported as a page', () => {
@@ -302,6 +313,8 @@ describe('what it cannot read', () => {
     const newest = read(() => {}), torn = (data: Buffer): void => { data[64 + 128 * (1 - (data[9]! & 1)) + 105]! ^= 0xFF; };
     expect(read(data => { notClosed(data); flip(data); })).toEqual(newest);
     expect(read(data => { notClosed(data); torn(data); })).toEqual(newest);
+    const misnumbered = (data: Buffer): void => { const slot = 64 + 128 * (data[9]! & 1); data.fill(0, slot + 104, slot + 112); };
+    expect(read(data => { notClosed(data); misnumbered(data); })[1]).toContain('checksum');
     const damaged = (data: Buffer): void => { data[64 + 128 * (data[9]! & 1) + 8]! ^= 1; };
     expect(() => read(data => { data[9]! |= 4; damaged(data); })).toThrow('checksum');
   });

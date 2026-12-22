@@ -54,15 +54,24 @@ gbrain init --pglite
 gbrain import ~/old-brain-export/pages/default
 ```
 
+If `pages/` holds more than one folder, each is a source. Register it before you import it, and name it. Without `--source`
+everything goes into one source, where pages with the same name replace each other:
+
+```bash
+gbrain sources add work --path ~/old-brain-export/pages/work --force
+gbrain import ~/old-brain-export/pages/work --source work
+```
+
 `_by-id/` holds a page whose name is not a path `gbrain import` accepts: it has a colon, for example, is in a folder named
 `build`, or differs from another page only in upper and lower case. `manifest.json` lists each one under `pages_by_id`, with
 its file and its name, the slug. Save them one at a time:
 
 ```bash
-gbrain put 'work:notes/plan' < ~/old-brain-export/pages/_by-id/default/12.md
+gbrain put 'notes/q3:plan' --source work < ~/old-brain-export/pages/_by-id/work/12.md
 ```
 
-A slug with a space or a question mark is no longer allowed. Pick a new one, and change the `slug:` line in the file to match.
+A slug with a space, a question mark or a capital letter is no longer allowed. Pick a new one, and change the `slug:` line in the
+file to match. If `gbrain put` says the page already exists, pick another name too. Do not force the write: it would replace that page.
 
 An import carries over a page's text, title, type, tags, timeline and frontmatter. These come out only as JSON, because
 gbrain has no import for them: facts, takes, link context, open loops and the reasons they were closed, raw data, the
@@ -72,13 +81,17 @@ again what still matters.
 Before you do, look at two labels on each line:
 
 - `status` on a fact. Save it again as current only when this says `active`. `withdrawn_or_expired` means it was withdrawn,
-  replaced, past its end date or from a deleted page. `unconfirmed` means the script could not tell; check it yourself.
+  replaced, past its end date or from a deleted page. `unconfirmed` means the script could not tell, for example because the
+  page it was read from is gone; check it yourself.
   `status_reason` says why.
 - `"owner_only": true` means people you share the brain with could not see it. `"owner_only": "unknown"` means the record
-  names no page, fact or take, so the script could not tell. Treat it as owner-only until you have read it. The same goes for
+  names no page, fact or take that is still there, so the script could not tell. Treat it as owner-only until you have read it. The same goes for
   a fact whose `visibility` is `private`.
 
 The label comes from the marks and source settings saved in the brain, including source settings a restore kept aside.
+
+If you had limited folders or pages to some members, those rules come out only as JSON (`access_folder_rules.jsonl` and the files beside
+it). Set them again before anyone else can read the new brain. Pages under `memory/members/` belong to one member each.
 
 A shadow copy does not say reliably which pages were owner-only. For one, the manifest says `"owner_only_unknown": true`, every
 record is labelled owner-only and every live page is in `owner-only-pages/`. Your Postgres or PGLite brain has the right marks.

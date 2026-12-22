@@ -170,8 +170,9 @@ export function openRedbTable(path: string, name: string): RedbTable {
       const primary = flags & PRIMARY_IS_SLOT_1, slotAt = (index: number): Buffer => header.subarray(64 + 128 * index, 192 + 128 * index);
       const intact = (slot: Buffer): boolean => xxh3(slot.subarray(0, 112)) === u128(slot, 112);
       // As redb's repair: in a file that was not closed, a whole slot with a higher transaction number is the newer save,
-      // even when a stop left the header pointing at the older one.
-      const other = slotAt(1 - primary), otherIsNewer = (flags & NOT_CLOSED) !== 0 && intact(other) && u64(other, 104) > u64(slotAt(primary), 104);
+      // even when a stop left the header pointing at the older one. A damaged slot has no number to trust, so the primary is
+      // then tried first and its damage reported.
+      const other = slotAt(1 - primary), otherIsNewer = (flags & NOT_CLOSED) !== 0 && intact(slotAt(primary)) && intact(other) && u64(other, 104) > u64(slotAt(primary), 104);
       const order = otherIsNewer ? [1 - primary, primary] : [primary, 1 - primary];
       let failure: unknown;
       for (const slotIndex of flags & TWO_PHASE_COMMIT ? [primary] : order) {
