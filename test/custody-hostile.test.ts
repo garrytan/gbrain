@@ -300,7 +300,7 @@ describe('a restore that does not finish', () => {
 
   test('after a real kill at any step, the next command names what was left and the same restore can be done again', async () => {
     const child = join(import.meta.dir, 'helpers', 'custody-kill-child.ts');
-    let killedWhileWriting = 0, waiting = 0;
+    let killedWhileWriting = 0, waiting = 0; const settledAt: number[] = [];
     for (let step = 1; ; step++) {
       const m = machine(); const { key, file } = await saved(m, items);
       const folder = join(m.root, 'w');
@@ -308,7 +308,7 @@ describe('a restore that does not finish', () => {
       const { hash } = (await m.run(args, piped(key))).json;
       const env = Object.fromEntries(Object.entries({ ...process.env, ...m.env }).filter((item): item is [string, string] => item[1] !== undefined));
       const done = spawnSync(process.execPath, [child, String(step), ...args, '--apply', '--expect', hash], { env, input: key });
-      if (done.signal !== 'SIGKILL') { expect(JSON.parse(done.stdout.toString()).exit).toBe(0); break; }
+      if (done.signal !== 'SIGKILL') { expect([JSON.parse(done.stdout.toString()).exit, settledAt]).toEqual([0, [step - 1]]); break; }
       const published = existsSync(m.custody);
       if (published && existsSync(join(folder, 'files'))) { killedWhileWriting++; writeFileSync(join(folder, 'files', 'mine'), 'not from gbrain'); }
       if (published && m.state().readable_pending) {
@@ -319,6 +319,7 @@ describe('a restore that does not finish', () => {
       }
       // Saved as done: then these are the owner's files, and nothing names them any more.
       const settled = published && m.state().readable_pending === null && existsSync(folder);
+      if (settled) settledAt.push(step);
       const next = published ? await m.run(['auto-backup', 'off']) : await m.run(['init', '--recovery-out', join(m.root, 'n.key')]);
       expect([step, next.exit]).toEqual([step, 0]);
       // The store that was not put in place stays, and its key with it, when it holds copies that are not stored here.

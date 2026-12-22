@@ -98,13 +98,13 @@ export async function checkProtected(dirs: CustodyDirs, target: StoreTarget | nu
       if (why || !await heldInStorage(target, state, [record], checked)) { unprotected.push({ id: entry.id, reason: why ?? 'stored_backup_missing_or_changed' }); break; }
     }
   }
+  const left = await leftovers(dirs, true), readable = readableLeft(dirs)?.folder ?? null;
   const after = readState(dirs);
-  // A download takes time: a change, damage or a key file that came meanwhile counts too.
+  // A download takes time, and so does waiting for another command: a change, damage or a key file that came meanwhile counts too.
   if (essentials(dirs, after) !== before) throw custodyError('custody_not_protected', 'The store or a recovery key file changed during the check, so nothing is known about it.', { next: 'Run the check again when no other custody command is running.', reason: 'changed_during_check' });
   const old = oldStores(dirs);
   const pending = keptBundles(dirs).map(item => item.bundle_id);
   const drafts = state.drafts.map(draft => draft.draft_id);
-  const left = await leftovers(dirs, true), readable = readableLeft(dirs)?.folder ?? null;
   return { ok: after.applying === null && readable === null && left.length === 0 && old.length === 0 && unprotected.length === 0 && pending.length === 0 && drafts.length === 0 && state.live_pending.length === 0, unprotected, pending_bundles: pending, drafts, unfinished_change: after.applying !== null, readable_pending: readable, leftovers: left, old_stores: old, excluded: state.credentials.filter(entry => entry.current.excluded).map(entry => ({ id: entry.id, reason: 'backup_false' })) };
 }
 const essentials = (dirs: CustodyDirs, state: CustodyState): string => JSON.stringify([state.recovery.recovery_id, state.recovery.confirmed_at, keyFilesPresent(state), [...damagedVersions(dirs, state)], strayFiles(dirs, state), state.credentials, state.unverified, state.drafts, state.live_pending]);

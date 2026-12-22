@@ -1,6 +1,6 @@
 /** Ways in which a command that looks successful could lose a key, upload what must stay here, or call a backup complete that is not. */
 import { afterEach, describe, expect, test } from 'bun:test';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -243,6 +243,19 @@ describe('encrypted files that a stopped command had not put in place', () => {
     const held = acquireNativeLockSync(join(empty.gbrain, 'custody.lock'), { timeoutMs: 0 });
     try { expect((await strict(empty)).json).toMatchObject({ code: 'custody_not_protected', reason: 'changed_during_check' }); } finally { held!.release(); }
   }, 30_000);
+
+  test('fail the strict check also when the command that it waited for saves something meanwhile', async () => {
+    const m = machine(); await m.init(); await m.run(['auto-backup', 'off']); expect((await strict(m)).exit).toBe(0);
+    const env = { ...process.env, ...m.env } as Record<string, string>, state = (): string => String(spawnSync('ps', ['-o', 'state=', '-p', String(put.pid)]).stdout).trim();
+    const put = spawn(process.execPath, [join(import.meta.dir, 'helpers', 'custody-stop-child.ts'), 'SIGSTOP', 'commit$', 'put', 'one', '--type', 'secret_file', '--stdin'], { env, stdio: ['pipe', 'ignore', 'ignore'] });
+    const ended = new Promise<number | null>(resolve => put.on('exit', resolve)); put.stdin.end('the only copy');
+    for (const until = Date.now() + 20_000; !state().startsWith('T') && Date.now() < until;) await Bun.sleep(20);
+    expect([state()[0], m.state().credentials.length]).toEqual(['T', 0]);
+    spawn('sh', ['-c', `sleep 1; kill -CONT ${put.pid}`], { stdio: 'ignore' });
+    const { exit, json } = await strict(m);
+    expect([exit, json.reason, await ended, m.state().credentials.length]).toEqual([1, 'changed_during_check', 0, 1]);
+    expect((await strict(m)).exit).toBe(1);
+  }, 60_000);
 
   test('go when the store has the same version undamaged, and never take a file of someone else with them', async () => {
     const m = machine(); await m.init(); await put(m, 'one', 'one');

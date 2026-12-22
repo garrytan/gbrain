@@ -8,6 +8,7 @@ import { runCustody, type CustodyDeps } from '../../src/commands/custody.ts';
 import { aroundValue, finishDocument, newDocumentText } from '../../src/core/custody/document.ts';
 import { authKeyOf, newIdentity, recipientOf, recoveryIdOf, sealEnvelope } from '../../src/core/custody/envelope.ts';
 import type { StoreTarget } from '../../src/core/custody/bundle.ts';
+import { _resetCliExitVerdictForTests } from '../../src/core/cli-force-exit.ts';
 import type { StorageBackend } from '../../src/core/storage.ts';
 import { withEnv } from './with-env.ts';
 
@@ -43,6 +44,8 @@ export function machine(): Machine {
   const call = async (args: string[], deps: CustodyDeps = {}): Promise<Answer> => {
     let out = '', err = '';
     const exit = await withEnv(env, () => runCustody(args, { person: false, target: null, openEngine: null, ...deps, stdout: text => { out += text; }, stderr: text => { err += text; } }));
+    // The command's own exit code would otherwise become the one of the test run.
+    _resetCliExitVerdictForTests(); process.exitCode = 0;
     printed.push(out, err);
     const all = Buffer.from(out + err).toString('latin1');
     for (const shapes of secrets.values()) if (shapes.some(shape => all.includes(shape))) throw new Error(`gbrain custody ${args[0]} printed a value or a key`);
