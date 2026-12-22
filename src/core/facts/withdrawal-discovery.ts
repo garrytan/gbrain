@@ -188,13 +188,14 @@ export async function discoverWithdrawalTargets(engine: BrainEngine, sourceId: s
     }
     return rows;
   }));
-  const chunkSql = (range: string) => `SELECT c.id,c.page_id,p.slug,c.chunk_text FROM content_chunks c JOIN pages p ON p.id=c.page_id
-      WHERE p.source_id=$1 AND ${range} AND ($4::text[] IS NULL OR p.slug=ANY($4::text[]))
-        AND EXISTS (SELECT 1 FROM jsonb_to_recordset($2::text::jsonb) k(subject text,patterns text[])
-          WHERE (k.subject='*' OR k.subject=p.slug) AND ${shortlist('c.chunk_text')})`;
+  const chunkSql = (which: string) => `SELECT c.id,c.page_id,p.slug,c.chunk_text FROM content_chunks c JOIN pages p ON p.id=c.page_id
+      WHERE p.source_id=$1 AND ${which}`;
   if (subjects !== null || keyed.some(k => k.norm === null)) for (let after = 0; ;) {
     if (performance.now() > deadline) refuseTimeLimit();
-    const chunks = await engine.executeRaw<ChunkRow>(`${chunkSql('c.id>$3')} ORDER BY c.id LIMIT $5`, [sourceId, keys, after, subjects, WITHDRAWAL_LIMITS.batch]);
+    const chunks = await engine.executeRaw<ChunkRow>(`${chunkSql('c.id>$3')} AND ($4::text[] IS NULL OR p.slug=ANY($4::text[]))
+        AND EXISTS (SELECT 1 FROM jsonb_to_recordset($2::text::jsonb) k(subject text,patterns text[])
+          WHERE (k.subject='*' OR k.subject=p.slug) AND ${shortlist('c.chunk_text')})
+      ORDER BY c.id LIMIT $5`, [sourceId, keys, after, subjects, WITHDRAWAL_LIMITS.batch]);
     await matchChunks(chunks);
     if (chunks.length < WITHDRAWAL_LIMITS.batch) break;
     after = chunks[chunks.length - 1].id;
@@ -214,7 +215,7 @@ export async function discoverWithdrawalTargets(engine: BrainEngine, sourceId: s
     const sorted = ids.map(row => row.id).sort((a, b) => a - b);
     for (let i = 0; i < sorted.length; i += WITHDRAWAL_LIMITS.batch) {
       if (performance.now() > deadline) refuseTimeLimit();
-      await matchChunks(await engine.executeRaw<ChunkRow>(chunkSql('c.id=ANY($3::int[])'), [sourceId, keys, sorted.slice(i, i + WITHDRAWAL_LIMITS.batch), subjects]));
+      await matchChunks(await engine.executeRaw<ChunkRow>(chunkSql('c.id=ANY($2::int[])'), [sourceId, sorted.slice(i, i + WITHDRAWAL_LIMITS.batch)]));
     }
   }
   const targets: WithdrawalTarget[] = await engine.readWithdrawalDiscovery({ kind: 'target_pages', sourceId, ids: [...affected] });
