@@ -501,28 +501,36 @@ calendar pages."*
   threads are skipped without creating pages.
 - **When a saved page goes away.** A thread can stop getting a page: you
   removed its star, or its only message was trashed. Gmail sync then hides the
-  page and never erases it at once. A hidden page is out of search, `gbrain
+  page or, when nothing is left to keep, removes it. A hidden page is out of search, `gbrain
   recall` and every paid step, and only you can read it: `include_deleted`
   shows it to no one else.
   - While mail of the thread is still in Gmail, the page and what you added to
     it (facts, tags, dated entries, takes, links) are kept until the thread
     gets a page again, and then come back at the same address.
-  - When the whole thread left Gmail, or a message you removed was on a page
-    with nothing added to it, the page is purged after 72 hours
-    (`purge.retention_hours`), unless the mail comes back first.
+  - When the whole thread left Gmail and you had added something to the page, it
+    stays hidden and stored, the text of the email included, until you erase it:
+    `gbrain delete <slug> --source-id <id> --purge`. The sync result names it
+    (`kept_for_additions`).
+  - When the whole thread left Gmail, or a message you removed was on the page,
+    and you had added nothing to it, the page goes away: at once without the
+    managed writer, and with it after 72 hours (`purge.retention_hours`), unless
+    the mail comes back first.
   - With `--access gbrainio`, sync sees a star only on the messages of the
     period it reads, so a new message can hide a thread whose star is on an
     older one. Star the newest message to get the page back.
   - When a thread has several saved pages, hidden ones included, new mail is
     only readable by people who may read all of them. To open such a thread,
     change the limits on the hidden page too, or purge it.
-  - Contacts and calendar pages are hidden the same way when the contact or
-    event goes away, and purged after 72 hours.
+  - The page of a cancelled event follows the same rules. A removed contact's
+    page is purged after 72 hours also when you added something to it, so restore
+    it before that.
+  - The page of an event that moves to another day, or of a contact that is
+    renamed, keeps its address when you added something to it.
   - `gbrain restore <slug> --source-id <id>` brings a hidden page back
     earlier. Without the managed writer add `--detach`: the page then lives in
     the database only.
   - An older gbrain on the same database leaves a hidden page alone while its
-    mail is in Gmail. It still deletes pages itself, and shows a
+    mail is in Gmail or it is kept for what you added. It still deletes pages itself, and shows a
     hidden page with `include_deleted` to people who could read it before, so
     upgrade every machine.
 - **Text you write into a Google page is kept.** When a sync writes the page of

@@ -4,14 +4,15 @@ important: data-loss
 **Gmail sync now hides a saved email page instead of deleting it, brings it back with what you added when its thread gets a page again, and keeps text you wrote into it when new mail arrives.**
 
 ### Fixed
-- Gmail sync soft-deletes every page it takes away, also on a brain without the managed writer. While mail of the thread is still in Gmail, the automatic purge leaves the hidden page alone.
+- A page whose mail is still in Gmail is hidden when its thread stops getting a page, also on a brain without the managed writer, and the automatic purge leaves it alone.
 - A thread whose first message was removed keeps its page, at the same address, when something was added to it. It used to get a new page without the additions. A very large page now takes such changes too.
-- A page whose mail left Gmail is purged after the retention window as before. It can be restored until then, together with what was added to it, and it is kept when the mail comes back in time.
+- When the mail of a thread left Gmail, or an event was cancelled, its page is hidden and stays stored if you had added something to it, the text of the email included, until you erase it with `gbrain delete <slug> --source-id <id> --purge`. The sync result names it (`kept_for_additions`), and `gbrain restore` brings it back with your additions. With nothing added it goes away as before, at once on a brain without the managed writer and after the retention window with it.
 - Text you wrote into the page of an email, a calendar event or a contact stays when a sync writes the page again. It moves below the mail, under "Notes added to this page", together with a title or field you changed. Sync used to replace it.
 - A page's list of readers (`readable_by`) stays on it when new mail arrives. Sync used to replace it with `visibility: private`. When a thread has several saved pages, hidden ones included, new mail gets the limits of all of them.
 - Only the owner can read a page that a Google sync hid. `include_deleted` shows it to nobody else, a list does not name it, a write to it by someone else is refused, and a restore gives the readers back.
 - Facts and takes saved on an email page are no longer sent to the model that looks for open loops.
-- Google Calendar and Contacts pages that a sync takes away are hidden in the same way and purged after the retention window. What you added to a removed contact does not go to the next contact of the same name.
+- The page of a calendar event that moves to another day, or of a contact that is renamed, keeps its address when you added something to it. It used to get a new page without the additions.
+- A removed contact's page is hidden and purged after the retention window, with or without additions. Without the managed writer, one with nothing added is erased at once, as before. What you added to a removed contact does not go to the next contact of the same name.
 - Dated entries added to a Google page stay in the page's text on a brain without the managed writer, and a tagged page there keeps taking new replies.
 - The sync result says "deleted for good" for the connectors that erase a page at once on a brain without the managed writer (GitHub, Slack, iMessage, meetings), instead of "recoverable 72h".
 
@@ -23,11 +24,11 @@ important: data-loss
 
 ### Not covered yet
 - The date of a removed first message stays in the address of a page that is kept, and so does its subject.
-- When a calendar event moves to another day or a contact is renamed, its page still gets a new address without what you added. The old page is hidden and can be restored for 72 hours.
+- The page of a removed contact is purged after 72 hours also when you added something to it. Restore it before that.
 - With `--access gbrainio`, a starred thread can still disappear when a new message arrives, because sync sees a star only on messages of the period it reads. The page is kept. Star the newest message and it comes back on the next sync, or run `gbrain restore <slug> --source-id <id>` (add `--detach` without the managed writer).
 
 ### If an older version uses the same brain
-- An older gbrain on another machine with the same database, or one you go back to, leaves hidden pages alone while their mail is in Gmail (checked from v0.60.857.0 on; an earlier one may delete them). It doesn't bring them back, so restore the ones you need first.
+- An older gbrain on another machine with the same database, or one you go back to, leaves a hidden page alone while its mail is in Gmail or it is kept for what you added (checked from v0.60.857.0 on; an earlier one may delete them). It doesn't bring them back, so restore the ones you need first.
 - It doesn't show a removed message from an earlier version of a page that is kept. It can still show a hidden page, with `include_deleted`, to people who could read that page before. Upgrade every machine.
 - It still deletes email pages itself when a thread stops getting one, as before this fix.
 
