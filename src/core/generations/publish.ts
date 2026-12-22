@@ -42,7 +42,7 @@ export interface PublishRequest<C = unknown> {
   /** An operator release of this held row (repair generations --mode release-held). */
   release?: { holdId: string; reason: HeldReason };
   /** A previewed operator retirement (`gbrain repair stale-atoms`): retire exactly these keys, stamped `retiredBy`; `items` is ignored. */
-  approved?: { retire: readonly string[]; retiredBy: DerivedRetiredBy; expect?: Readonly<Record<string, string>>; allowProtected?: boolean };
+  approved?: { retire: readonly string[]; retiredBy: DerivedRetiredBy; expect?: Readonly<Record<string, string>> };
   /** Unmanaged only: runs in the activation transaction after the retirements (stale-atoms invalidates the origin's completions there). */
   onRetired?: (tx: BrainEngine, retired: readonly string[]) => Promise<void>;
   /** Unmanaged only: extra item keys locked under lockGeneration before activation (e.g. carried chronicle events). */
@@ -254,7 +254,7 @@ export async function planPublication<C>(db: BrainEngine, adapter: GenerationAda
   const proven = request.proof?.kind === 'originIneligible' ? await adapter.proofHolds?.(db, key, request.proof) === true
     : request.proof ? proofHolds(request.proof, input, live?.inputPin) : false;
   const plan = planGeneration({ live, rows, proposal, input, config, modelProduced: adapter.modelProduced, inPlace: adapter.publishesInPlace, strictOrder: adapter.strictOrder, additive: request.partial === true,
-    proofHolds: proven, evidence, valve, release: request.release?.reason, approvedRetire: request.approved?.retire, approvedExpect: request.approved?.expect, approvedAllowProtected: request.approved?.allowProtected });
+    proofHolds: proven, evidence, valve, release: request.release?.reason, approvedRetire: request.approved?.retire, approvedExpect: request.approved?.expect });
   return { input, rows, plan, proposal };
 }
 

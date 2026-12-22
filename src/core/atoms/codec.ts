@@ -255,10 +255,20 @@ export function parseAtomFrontmatter(raw: Record<string, unknown>): AtomV2Docume
 
   let atom_owner: AtomOwner | undefined;
   if (raw.atom_owner !== undefined && raw.atom_owner !== null) {
-    if (typeof raw.atom_owner !== 'string' || !ATOM_OWNER_SET.has(raw.atom_owner.trim().toLowerCase())) {
-      invalidAtomFrontmatter('invalid_schema', `Invalid atom_owner "${String(raw.atom_owner)}"; expected "extractor" or "curated".`);
+    if (typeof raw.atom_owner !== 'string') {
+      invalidAtomFrontmatter('invalid_schema', `Invalid atom_owner "${String(raw.atom_owner)}"; expected "extractor".`);
     }
-    atom_owner = raw.atom_owner.trim().toLowerCase() as AtomOwner;
+    const normalizedOwner = raw.atom_owner.trim().toLowerCase();
+    if (normalizedOwner === 'curated') {
+      invalidAtomFrontmatter(
+        'invalid_schema',
+        'atom_owner "curated" is not yet supported on writes because curated-atom extraction protection ships in a later release; omit atom_owner or use "extractor".',
+      );
+    }
+    if (!ATOM_OWNER_SET.has(normalizedOwner)) {
+      invalidAtomFrontmatter('invalid_schema', `Invalid atom_owner "${String(raw.atom_owner)}"; expected "extractor".`);
+    }
+    atom_owner = normalizedOwner as AtomOwner;
   }
 
   const atom_type = typeof raw.atom_type === 'string' && raw.atom_type.trim() !== '' ? raw.atom_type : undefined;
@@ -689,5 +699,4 @@ export function refuseBatchAtomIdConflicts(
     }
   }
 }
-
 

@@ -1005,7 +1005,8 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
     parsed.compiled_truth = carried.body; parsed.timeline = carried.tail;
   }
   keepStoredStamps(parsed, base?.page);
-  if (parsed.type === 'atom' || parsed.frontmatter.schema === 'atom/v2') (await import('../atoms/codec.ts')).admitAtomFrontmatter(parsed);
+  const admitType = !renamed && parsedInput.typeExplicit !== true ? ready.parsedPage.type : parsed.type;
+  if (admitType === 'atom' || parsed.frontmatter.schema === 'atom/v2') (await import('../atoms/codec.ts')).admitAtomFrontmatter({ type: admitType, frontmatter: parsed.frontmatter });
   const tags = [...new Set([...(base?.tags ?? []), ...ready.parsedPage.tags])].sort();
   const renderedPage = { ...(base ? withoutBody(base.page) : { id: 0, source_id: row.source_id, created_at: new Date(), updated_at: new Date() }), ...ready.parsedPage } as Page;
   if (renamed && parsedInput.typeExplicit !== true) renderedPage.type = parsedInput.type;

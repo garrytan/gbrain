@@ -21,7 +21,6 @@ import {
   extractMarkdownVisibility,
   extractorOwnedAtomSql,
   heldAtomPrivacyLabels,
-  isCuratedAtomOwner,
   isExtractorOwnedAtom,
   isPreservableExistingAtom,
   isUserDeletedTombstone,
@@ -164,12 +163,8 @@ export const atomGenerationAdapter: GenerationAdapter<AtomGenerationContext> = {
     const origin = originOf(key, context);
     const rows = await readPageRows(engine, key.sourceId,
       `p.type='atom' AND (p.slug = ANY($2::text[]) OR (p.deleted_at IS NULL AND $3::text IS NOT NULL AND p.frontmatter->>'${origin.field}' = $3))`, [[...itemKeys], origin.value]);
-    return new Map(rows.map(row => {
-      const curated = isCuratedAtomOwner(row.frontmatter);
-      const owned = origin.value !== null && row.frontmatter?.[origin.field] === origin.value
-        && row.frontmatter?.imported_from == null && !curated;
-      return [row.slug, pageItemRow(row, owned, curated)];
-    }));
+    return new Map(rows.map(row => [row.slug, pageItemRow(row, origin.value !== null && row.frontmatter?.[origin.field] === origin.value
+      && row.frontmatter?.imported_from == null)]));
   },
   async prepareItems(db, key, items, context, opts) {
     const origin = originOf(key, context);

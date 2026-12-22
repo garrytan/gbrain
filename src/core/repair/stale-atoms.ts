@@ -43,7 +43,6 @@ import { preparePageMutation } from '../persistence/page-prepare.ts';
 import { gucMilliseconds, resolveSessionTimeouts } from '../db.ts';
 import { bumpAtomGeneration, managedAtomCompletedSql, managedAtomSession, publishManagedAtomGeneration, type AtomOrigin } from '../persistence/atom-maintenance.ts';
 import { atomGenerationAdapter, atomOwnerKey, readAtomInput } from '../generations/adapters/atoms.ts';
-import { asciiLowerSql, edgeTrimSql } from '../edge-whitespace.ts';
 import { stampDerivedRetirement } from '../persistence/derived-retirement-hold.ts';
 import { publishGeneration } from '../generations/publish.ts';
 import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, saveApprovedSet } from '../persistence/preview-approval.ts';
@@ -111,7 +110,6 @@ export async function staleAtoms(db: BrainEngine, sourceIds: string[], atomId?: 
              a.frontmatter->>'source_hash' AS raw_hash,
              regexp_replace(COALESCE(a.frontmatter->>'source_hash', ''), '^pending:', '') AS atom_hash,
              NULLIF(a.frontmatter->>'imported_from', '') IS NOT NULL AS imported,
-             ${asciiLowerSql(edgeTrimSql("COALESCE(a.frontmatter->>'atom_owner', '')"))} = 'curated' AS curated,
              length(COALESCE(a.compiled_truth, '')) AS chars
         FROM pages a
        WHERE a.source_id = ANY($1::text[]) AND a.type = 'atom' AND a.deleted_at IS NULL
@@ -130,7 +128,7 @@ export async function staleAtoms(db: BrainEngine, sourceIds: string[], atomId?: 
              MIN(atom_hash) FILTER (WHERE managed) AS min_managed_hash,
              MAX(atom_hash) FILTER (WHERE managed) AS max_managed_hash
         FROM live_atoms
-       WHERE NOT imported AND NOT curated
+       WHERE NOT imported
        GROUP BY source_id, origin_slug
     ),
     origin_pages AS MATERIALIZED (
@@ -192,7 +190,7 @@ export async function staleAtoms(db: BrainEngine, sourceIds: string[], atomId?: 
            a.chars
       FROM live_atoms a
       JOIN resolved_origins o ON o.source_id = a.source_id AND o.origin_slug = a.origin_slug
-     WHERE NOT a.imported AND NOT a.curated
+     WHERE NOT a.imported
        AND (
          o.origin_page_id IS NULL OR o.origin_deleted
          OR (
@@ -229,7 +227,6 @@ export async function staleAtoms(db: BrainEngine, sourceIds: string[], atomId?: 
        WHERE a.id = $2::int AND a.source_id = ANY($1::text[]) AND a.type = 'atom' AND a.deleted_at IS NULL
          AND NULLIF(a.frontmatter->>'source_slug', '') IS NOT NULL
          AND NULLIF(a.frontmatter->>'imported_from', '') IS NULL
-         AND ${asciiLowerSql(edgeTrimSql("COALESCE(a.frontmatter->>'atom_owner', '')"))} <> 'curated'
     ),
     classified AS MATERIALIZED (
       SELECT atom.*,
@@ -238,7 +235,7 @@ export async function staleAtoms(db: BrainEngine, sourceIds: string[], atomId?: 
                WHEN origin_hash IS NOT NULL AND atom_hash <> substring(origin_hash from 1 for 16) THEN 'origin_changed'
              END AS class,
              CASE
-               WHEN origin_page_id IS NULL OR origin_deleted OR origin_hash IS NULL OR atom_hash = substring(atom.origin_hash from 1 for 16) THEN NULL
+               WHEN origin_page_id IS NULL OR origin_deleted OR origin_hash IS NULL OR atom_hash = substring(origin_hash from 1 for 16) THEN NULL
                WHEN managed THEN (
                  SELECT ac.fingerprint FROM op_checkpoints ac
                   WHERE ${managedAtomCompletedSql({ sourceId: 'atom.origin_source_id', pageId: 'atom.origin_page_id', contentHash: 'atom.origin_hash' })}

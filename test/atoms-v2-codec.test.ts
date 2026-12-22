@@ -32,31 +32,20 @@ import {
   type SourceLocatorV2,
 } from '../src/core/atoms/index.ts';
 import { OperationError } from '../src/core/ops/contract.ts';
-import {
-  extractorOwnedAtomSql,
-  isExtractorOwnedAtom,
-  preserveAtomFrontmatter,
-  preserveAtomMarkdownMetadata,
-} from '../src/core/persistence/atom-preservation.ts';
 import { citationValidator } from '../src/core/output/validators/citation.ts';
 import { importFromContent } from '../src/core/import-file.ts';
-import { publishGeneration } from '../src/core/generations/publish.ts';
-import { planManagedGeneration } from '../src/core/generations/managed.ts';
-import { atomGenerationAdapter, atomOwnerKey } from '../src/core/generations/adapters/atoms.ts';
-import { retireApprovedAtoms, retireOnEmptyRescan } from '../src/core/cycle/extract-atoms-generation.ts';
 import { screenImportContent } from '../src/core/import-screen.ts';
 import { intentCarriesPurgedContent } from '../src/core/persistence/purged-intent.ts';
 import { parseMarkdown } from '../src/core/markdown.ts';
 import { contentHash } from '../src/core/utils.ts';
 import { assertStoredAtomRestorable } from '../src/core/atoms/codec.ts';
 import { atomsRestoreRepair } from '../src/core/repair/atoms-restore.ts';
-import { markdownItem } from '../src/core/generations/adapters/page.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { classifySyncFault } from '../src/core/persistence/sync-fault-class.ts';
-import { staleAtoms } from '../src/core/repair/stale-atoms.ts';
-import { PAGE_MAX_BYTES } from '../src/core/page-size-policy.ts';
+import { segmentedFileMatches } from '../src/core/persistence/page-prepare.ts';
+import { PAGE_INLINE_MAX_BYTES, PAGE_MAX_BYTES } from '../src/core/page-size-policy.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends, type TestBackend } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -128,7 +117,7 @@ describe('atom/v2 additive codec, 3-axis validation, and fail-closed ACL rules',
 type: atom
 schema: atom/v2
 atom_id: atom:fixture-01
-atom_owner: curated
+atom_owner: extractor
 atom_type: insight
 kind: observation
 medium: video_shot
@@ -214,7 +203,7 @@ Original markdown body stays intact.
     const parsed = parseAtomMarkdown(md);
     expect(parsed.atom.schema).toBe(ATOM_SCHEMA_V2);
     expect(parsed.atom.atom_id).toBe('atom:fixture-01');
-    expect(parsed.atom.atom_owner).toBe('curated');
+    expect(parsed.atom.atom_owner).toBe('extractor');
     expect(parsed.atom.atom_type).toBe('insight');
     expect(parsed.atom.kind).toBe('observation');
     expect(parsed.atom.medium).toBe('video_shot');
@@ -429,80 +418,25 @@ describe('citationValidator cit:v1: support', () => {
   });
 });
 
-describe('atom-preservation v2 protection & live atom_id_conflict (Postgres + PGLite)', () => {
-  test('preserveAtomFrontmatter preserves atom/v2 keys, x_* extensions, and monotonic rights.publication', () => {
-    const incoming: Record<string, unknown> = {
-      visibility: 'world',
-      atom_type: 'insight',
-      rights: { publication: 'publishable' },
-    };
-    const existing: Record<string, unknown> = {
-      visibility: 'private',
-      schema: 'atom/v2',
-      atom_id: 'atom:fixture-02',
-      atom_owner: 'curated',
-      kind: 'observation',
-      medium: 'video_shot',
-      uses: ['teaching', 'video-essay'],
-      observation: 'Pointer moves cleanly.',
-      sources: [{ medium: 'video_shot', range_ms: [1000, 3000], edition_id: 'cut-a' }],
-      interpretations: [{ text: 'First read', status: 'reviewed' }],
-      rights: { publication: 'internal-only' },
-      proposed_links: [{ predicate: 'analogous_to', target: 'atoms/other', status: 'proposed' }],
-      x_custom_owner_note: 'keep-me',
-    };
-
-    expect(preserveAtomFrontmatter(incoming, existing)).toBe(true);
-    expect(incoming.schema).toBe('atom/v2');
-    expect(incoming.atom_id).toBe('atom:fixture-02');
-    expect(incoming.atom_owner).toBe('curated');
-    expect(incoming.kind).toBe('observation');
-    expect(incoming.medium).toBe('video_shot');
-    expect(incoming.uses).toEqual(['teaching', 'video-essay']);
-    expect(incoming.observation).toBe('Pointer moves cleanly.');
-    expect(incoming.sources).toEqual(existing.sources);
-    expect(incoming.interpretations).toEqual(existing.interpretations);
-    expect(incoming.proposed_links).toEqual(existing.proposed_links);
-    expect(incoming.rights).toEqual({ publication: 'internal-only' });
-    expect(incoming.x_custom_owner_note).toBe('keep-me');
-
-    const mdIn = '---\ntype: atom\nvisibility: world\n---\nBody text.\n';
-    const mdOut = preserveAtomMarkdownMetadata(mdIn, existing);
-    expect(mdOut).toContain('atom_owner: curated');
-    expect(mdOut).toContain('x_custom_owner_note: keep-me');
+describe('atom/v2 write admission & live atom_id_conflict (Postgres + PGLite)', () => {
+  test('refuses atom_owner: curated fail-closed until curated extraction protection ships in a later release', () => {
+    for (const rawOwner of ['curated', '  CURATED  ', 'Curated']) {
+      let caught: unknown;
+      try {
+        parseAtomFrontmatter({ schema: 'atom/v2', atom_owner: rawOwner });
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(OperationError);
+      expect((caught as OperationError).code).toBe('invalid_atom_frontmatter');
+      expect((caught as OperationError).message).toContain('curated');
+    }
+    expect(parseAtomFrontmatter({ schema: 'atom/v2', atom_owner: 'extractor' }).atom_owner).toBe('extractor');
+    expect(parseAtomFrontmatter({ schema: 'atom/v2' }).atom_owner).toBeUndefined();
   });
 
   for (const backend of testBackends()) {
     describe(`backend=${backend}`, () => {
-      test('isExtractorOwnedAtom and extractorOwnedAtomSql protect atom_owner: curated even with managed_extraction/extracted_by/dream_generated', () => withBrain(backend, async (engine) => {
-        const cases: Array<{ slug: string; fm: Record<string, unknown>; expected: boolean }> = [
-          { slug: 'atoms/2026-06-21/curated-managed-a1b2c3d4', fm: { source_slug: 'notes/s', managed_extraction: true, atom_owner: 'curated' }, expected: false },
-          { slug: 'atoms/2026-06-21/curated-extracted-a1b2c3d4', fm: { source_slug: 'notes/s', extracted_by: 'extract_atoms-v1', atom_owner: ' \tCURATED\u00a0 ' }, expected: false },
-          { slug: 'atoms/2026-06-21/curated-dream-a1b2c3d4', fm: { source_slug: 'notes/s', dream_generated: true, atom_owner: 'curated' }, expected: false },
-          { slug: 'atoms/2026-06-21/v2-unmarked-a1b2c3d4', fm: { source_slug: 'notes/s', schema: 'atom/v2', uses: ['teaching'] }, expected: false },
-          { slug: 'atoms/2026-06-21/extractor-still-owned-a1b2c3d4', fm: { source_slug: 'notes/s', managed_extraction: true, atom_owner: 'extractor' }, expected: true },
-        ];
-
-        for (const c of cases) {
-          expect(isExtractorOwnedAtom(c.slug, c.fm)).toBe(c.expected);
-          await engine.putPage(c.slug, {
-            type: 'atom',
-            title: c.slug,
-            compiled_truth: 'Curated protection check.',
-            timeline: '',
-            frontmatter: c.fm,
-          }, { sourceId: SRC });
-        }
-
-        const sqlRows = await engine.executeRaw<{ slug: string; owned: boolean }>(
-          `SELECT slug, ${extractorOwnedAtomSql('pages')} AS owned FROM pages WHERE source_id = $1 AND type = 'atom' AND slug = ANY($2::text[])`,
-          [SRC, cases.map(c => c.slug)],
-        );
-        const bySlug = new Map(sqlRows.map(r => [r.slug, Boolean(r.owned)]));
-        for (const c of cases) {
-          expect(bySlug.get(c.slug)).toBe(c.expected);
-        }
-      }), 60_000);
 
       test('assertNoLiveAtomIdConflict rejects live duplicates in same source while allowing same-slug updates and tombstones', () => withBrain(backend, async (engine) => {
         await engine.putPage('atoms/2026-06-21/live-atom-a1b2c3d4', {
@@ -510,7 +444,7 @@ describe('atom-preservation v2 protection & live atom_id_conflict (Postgres + PG
           title: 'Live Atom',
           compiled_truth: 'Body',
           timeline: '',
-          frontmatter: { schema: 'atom/v2', atom_id: 'atom:dup-check-1', atom_owner: 'curated' },
+          frontmatter: { schema: 'atom/v2', atom_id: 'atom:dup-check-1', atom_owner: 'extractor' },
         }, { sourceId: SRC });
 
         // Same slug update is allowed
@@ -566,7 +500,7 @@ describe('atom-preservation v2 protection & live atom_id_conflict (Postgres + PG
           slug: slug1,
           source_id: SRC,
           request_id: randomUUID(),
-          content: `---\ntype: atom\nschema: atom/v2\natom_id: atom:put-live-1\natom_owner: curated\nkind: observation\nuses: [teaching]\nvisibility: private\nsources:\n  - medium: video_shot\n    asset_page_slug: media/demo-talk-cut-a\n    edition_id: cut-a\n    fingerprint: ${FP64_A}\n    range_ms: [1000, 4500]\nrights:\n  publication: internal-only\n---\nObserved demonstration.\n`,
+          content: `---\ntype: atom\nschema: atom/v2\natom_id: atom:put-live-1\natom_owner: extractor\nkind: observation\nuses: [teaching]\nvisibility: private\nsources:\n  - medium: video_shot\n    asset_page_slug: media/demo-talk-cut-a\n    edition_id: cut-a\n    fingerprint: ${FP64_A}\n    range_ms: [1000, 4500]\nrights:\n  publication: internal-only\n---\nObserved demonstration.\n`,
         });
 
         const stored = await engine.getPage(slug1, { sourceId: SRC });
@@ -605,84 +539,6 @@ describe('atom-preservation v2 protection & live atom_id_conflict (Postgres + PG
         expect(localDupErr).toBeInstanceOf(OperationError);
         expect((localDupErr as OperationError).code).toBe('atom_id_conflict');
         expect((localDupErr as OperationError).message).toContain(slug1);
-      }), 60_000);
-
-      test('re-extraction never retires an atom promoted to atom_owner: curated (unmanaged publishGeneration + managed planManagedGeneration)', () => withBrain(backend, async (engine) => {
-        const originSlug = 'notes/founder-interview';
-        await engine.putPage(originSlug, {
-          type: 'note',
-          title: 'Founder Interview',
-          compiled_truth: 'Original source text for extraction generation 1.',
-          timeline: '',
-          frontmatter: { visibility: 'world' },
-        }, { sourceId: SRC });
-
-        const key = { kind: 'atom', sourceId: SRC, ownerKey: atomOwnerKey({ kind: 'page', slug: originSlug }) };
-        const slugCurated = 'atoms/2026-06-21/alpha-111111';
-        const slugRetired = 'atoms/2026-06-21/beta-222222';
-        const slugNext = 'atoms/2026-06-21/gamma-333333';
-
-        const gen1 = await publishGeneration(engine, atomGenerationAdapter, {
-          key,
-          items: [
-            markdownItem(slugCurated, `---\ntype: atom\natom_type: insight\nsource_slug: ${originSlug}\nextracted_by: extract_atoms_v1\nvisibility: world\n---\n# Alpha\n\nFirst extracted insight.\n`),
-            markdownItem(slugRetired, `---\ntype: atom\natom_type: insight\nsource_slug: ${originSlug}\nextracted_by: extract_atoms_v1\nvisibility: world\n---\n# Beta\n\nSecond extracted insight.\n`),
-          ],
-          runId: 'run-extract-1',
-        });
-        expect(gen1.state).toBe('published');
-
-        // User curates alpha-111111 into a durable atom/v2 curated record
-        await engine.putPage(slugCurated, {
-          type: 'atom',
-          title: 'Alpha Curated',
-          compiled_truth: 'User-curated durable insight.',
-          timeline: '',
-          frontmatter: {
-            schema: 'atom/v2',
-            atom_id: 'atom:curated-survives-reextract',
-            atom_owner: 'curated',
-            kind: 'observation',
-            source_slug: originSlug,
-            extracted_by: 'extract_atoms_v1',
-            visibility: 'world',
-          },
-        }, { sourceId: SRC });
-
-        // Managed plan preview MUST NOT schedule slugCurated for retirement
-        const managedPlan = await planManagedGeneration(engine, atomGenerationAdapter, {
-          key,
-          items: [
-            markdownItem(slugNext, `---\ntype: atom\natom_type: insight\nsource_slug: ${originSlug}\nextracted_by: extract_atoms_v1\nvisibility: world\n---\n# Gamma\n\nFresh extracted insight.\n`),
-          ],
-          runId: 'run-managed-2',
-        });
-        expect(managedPlan.kind).toBe('publish');
-        if (managedPlan.kind === 'publish') {
-          const retiredSlugs = managedPlan.members.filter(m => m.action === 'retire').map(m => m.slug);
-          expect(retiredSlugs).toContain(slugRetired);
-          expect(retiredSlugs).not.toContain(slugCurated);
-        }
-
-        // Unmanaged re-extraction MUST keep slugCurated live and retire only slugRetired
-        const gen2 = await publishGeneration(engine, atomGenerationAdapter, {
-          key,
-          items: [
-            markdownItem(slugNext, `---\ntype: atom\natom_type: insight\nsource_slug: ${originSlug}\nextracted_by: extract_atoms_v1\nvisibility: world\n---\n# Gamma\n\nFresh extracted insight.\n`),
-          ],
-          runId: 'run-extract-2',
-        });
-        expect(gen2.state).toBe('published');
-        if (gen2.state === 'published') {
-          expect(gen2.retired).toContain(slugRetired);
-          expect(gen2.retired).not.toContain(slugCurated);
-          expect(gen2.protected).toContain(slugCurated);
-        }
-        const curatedAfter = await engine.getPage(slugCurated, { sourceId: SRC });
-        expect(curatedAfter).not.toBeNull();
-        expect(curatedAfter!.deleted_at).toBeNull();
-        const retiredAfter = await engine.getPage(slugRetired, { sourceId: SRC });
-        expect(retiredAfter).toBeNull();
       }), 60_000);
 
       test('malformed YAML (ambiguous_protected_key & MISSING_CLOSE) is never erased by atom lineage mirroring', () => withBrain(backend, async (engine) => {
@@ -989,7 +845,7 @@ describe('atom-preservation v2 protection & live atom_id_conflict (Postgres + PG
   }
 });
 
-describe('Pass 1 regression coverage: locator safety, legacy v1 + YAML Date, citation parsing/validator, preserveAtomFrontmatter', () => {
+describe('Pass 1 regression coverage: locator safety, legacy v1 + YAML Date, citation parsing/validator', () => {
   test('rejects whitespace-padded paths, URL userinfo, Windows forward/UNC paths, file:/, sftp/scp, extra signed params, and unsafe relations[].evidence_locator', () => {
     const bads = [
       ' /etc/passwd',
@@ -1111,27 +967,6 @@ Body.
     expect(malformedRes).toHaveLength(1);
   });
 
-  test('preserveAtomFrontmatter preserves curated arrays against incoming empty [] and clamps omitted prev.rights.publication to internal-only', () => {
-    const incoming: Record<string, unknown> = {
-      uses: [],
-      sources: [],
-      interpretations: [],
-      rights: { publication: 'publishable' },
-    };
-    const existing: Record<string, unknown> = {
-      schema: 'atom/v2',
-      uses: ['teaching'],
-      sources: [{ medium: 'text_passage', asset_page_slug: 'notes/a' }],
-      interpretations: [{ text: 'Saved read.', status: 'reviewed' }],
-      rights: {},
-    };
-    expect(preserveAtomFrontmatter(incoming, existing)).toBe(true);
-    expect(incoming.uses).toEqual(['teaching']);
-    expect(incoming.sources).toEqual(existing.sources);
-    expect(incoming.interpretations).toEqual(existing.interpretations);
-    expect(incoming.rights).toEqual({ publication: 'internal-only' });
-  });
-
   test('locatorToCitationId covers raw_bytes, line_range, char_range, region, and missing fingerprint/docKey errors; negative codec validation paths', () => {
     expect(locatorToCitationId({ medium: 'text_passage', source_id: 'doc/a', fingerprint: FP64_A, byte_range: [10, 20], slice_sha256_16: FP16_A }, { scopeSlug: 'default' }))
       .toBe(`cit:v1:default:${FP16_A}:text-v1:doc/a#raw_bytes=10-20;slice=${FP16_A}`);
@@ -1236,7 +1071,7 @@ Body.
 
 for (const backend of testBackends()) {
   describe(`atom/v2 Pass 2 runtime regressions (${backend})`, () => {
-    test('schema: atom/v2 rejects non-atom effective type; hand-written and curated atoms are never stale; legacy v1 shapes stay writable and syncable', () => withBrain(backend, async (engine) => {
+    test('schema: atom/v2 rejects non-atom effective type; hand-written v2 and legacy v1 shapes stay writable and syncable', () => withBrain(backend, async (engine) => {
       const ctx = { engine, remote: false, config: {} } as never;
       // 1. schema: atom/v2 on non-atom path without type: atom must be refused fail-closed
       let nonAtomErr: unknown;
@@ -1259,7 +1094,7 @@ Should fail because effective type is concept.
       expect(nonAtomErr).toBeInstanceOf(OperationError);
       expect((nonAtomErr as OperationError).code).toBe('invalid_atom_frontmatter');
 
-      // 2. Hand-written v2 atom citing missing asset AND curated atom with prior source_slug are never listed by staleAtoms
+      // 2. Hand-written v2 atom citing an asset that does not exist yet writes cleanly
       await operationsByName.put_page!.handler(ctx, {
         slug: 'atoms/2026-06-21/hand-v2-missing-asset',
         source_id: SRC,
@@ -1277,24 +1112,6 @@ sources:
 Hand-written v2 atom.
 `,
       });
-      const curatedStalePage = await engine.putPage('atoms/2026-06-21/curated-with-source-slug', {
-        type: 'atom',
-        title: 'Curated With Source Slug',
-        compiled_truth: 'Curated body.',
-        frontmatter: { type: 'atom', atom_owner: 'curated', source_slug: 'notes/gone-origin', source_hash: 'aaaaaaaaaaaaaaaa' },
-      }, { sourceId: SRC });
-      expect(await staleAtoms(engine, [SRC])).toEqual([]);
-      expect(await staleAtoms(engine, [SRC], curatedStalePage.id)).toEqual([]);
-
-      // 2b. retireApprovedAtoms never retires or reports a protected curated atom
-      const retiredCurated = await retireApprovedAtoms(
-        engine,
-        { kind: 'atoms', sourceId: SRC, ownerKey: atomOwnerKey({ kind: 'page', slug: 'notes/gone-origin' }) },
-        ['atoms/2026-06-21/curated-with-source-slug'],
-        { retiredBy: 'extract-atoms', runId: 'run-curated-check' },
-      );
-      expect(retiredCurated).toEqual([]);
-      expect((await engine.getPage('atoms/2026-06-21/curated-with-source-slug', { sourceId: SRC }))?.deleted_at ?? null).toBeNull();
 
       // 3. Legacy schema-less v1 atoms with string rights, non-v2 object sources, and shared generic id can be written & edited
       for (const [slug, body] of [
@@ -1557,7 +1374,7 @@ ${pad}
       expect(findings.length).toBeGreaterThan(0);
     });
 
-    test('Pass 3 runtime regressions: numeric derived_from privacy, synced atom edit/delete/purge, purge tombstone, curated withdrawal cleanup, implicit type update, deleted-version revert, unmanaged atoms-restore', () => withBrain(backend, async (engine) => {
+    test('Pass 3/4 runtime regressions: numeric derived_from privacy, synced atom edit/delete/purge, purge tombstone, curated owner refusal, implicit-type managed sync, segmentedFileMatches, deleted-version revert, unmanaged atoms-restore', () => withBrain(backend, async (engine) => {
       const logger = { info() {}, warn() {}, error() {} };
       const localCtx = { engine, config: { engine: engine.kind } as never, remote: false, dryRun: false, sourceId: SRC, logger };
       const remoteCtx = { engine, config: { engine: engine.kind } as never, remote: true, dryRun: false, sourceId: SRC, logger };
@@ -1703,6 +1520,21 @@ ${pad}
       const afterRevA = await engine.getPage('atoms/2026-06-21/rev-tomb-a', { sourceId: SRC, includeDeleted: true });
       expect(afterRevA?.deleted_at).not.toBeNull();
 
+      // F. atom_owner: curated is refused fail-closed across managed put_page until PR 3 ships curated protection
+      let curatedWriteErr: unknown;
+      try {
+        await operationsByName.put_page!.handler(localCtx, {
+          slug: 'atoms/2026-06-21/curated-refused',
+          source_id: SRC,
+          content: ['---', 'type: atom', 'schema: atom/v2', 'atom_owner: curated', 'kind: claim', '---', 'Should refuse.', ''].join('\n'),
+          request_id: randomUUID(),
+        });
+      } catch (err) {
+        curatedWriteErr = err;
+      }
+      expect(curatedWriteErr).toBeInstanceOf(OperationError);
+      expect((curatedWriteErr as OperationError).code).toBe('invalid_atom_frontmatter');
+
       // E. Unmanaged repair atoms-restore refuses reviving a retired atom whose atom_id is now owned by another live atom
       await disposePersistenceConsumer(engine);
       await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
@@ -1738,51 +1570,6 @@ ${pad}
       }
       expect(restoreDupErr).toBeInstanceOf(OperationError);
       expect((restoreDupErr as OperationError).code).toBe('atom_id_conflict');
-
-      // F. retireOnEmptyRescan retires a curated atom whose verified source_quote was explicitly withdrawn
-      await engine.putPage('notes/withdraw-src', {
-        type: 'note',
-        title: 'Withdraw Source',
-        compiled_truth: 'Remaining text only.',
-        frontmatter: { type: 'note' },
-      }, { sourceId: SRC });
-      const wSrc = await engine.getPage('notes/withdraw-src', { sourceId: SRC });
-      const wSrcInc = (await engine.executeRaw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources WHERE id=$1', [SRC]))[0]!.incarnation;
-      await engine.putPage('atoms/2026-06-21/curated-withdrawn', {
-        type: 'atom',
-        title: 'Curated Withdrawn',
-        compiled_truth: 'Withdrawn claim.',
-        frontmatter: {
-          type: 'atom',
-          schema: 'atom/v2',
-          atom_owner: 'curated',
-          source_slug: 'notes/withdraw-src',
-          source_quote: 'Withdrawn exact quote.',
-          source_quote_verified: 'true',
-          source_hash: wSrc!.content_hash!.slice(0, 16),
-        },
-      }, { sourceId: SRC });
-      await engine.executeRaw(
-        "INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash, withdrawn_at) VALUES ($1, 'world', $2, gbrain_fact_fingerprint($3), now() + interval '5 seconds')",
-        [SRC, 'notes/withdraw-src', 'Withdrawn exact quote.'],
-      );
-      const retiredWithdrawn = await retireOnEmptyRescan(
-        engine,
-        SRC,
-        {
-          kind: 'page',
-          slug: 'notes/withdraw-src',
-          content: 'Withdrawn exact quote.\n\nRemaining text only.',
-          contentHash: wSrc!.content_hash!,
-          identity: { pageId: Number(wSrc!.id), revision: String(wSrc!.knowledge_revision), sourceIncarnation: wSrcInc },
-        },
-        'Remaining text only.',
-        'world',
-        { runId: 'run-withdraw-curated', originLabel: 'notes/withdraw-src' },
-      );
-      expect(retiredWithdrawn).toEqual(['atoms/2026-06-21/curated-withdrawn']);
-      const afterWithdrawn = await engine.getPage('atoms/2026-06-21/curated-withdrawn', { sourceId: SRC, includeDeleted: true });
-      expect(afterWithdrawn?.deleted_at).not.toBeNull();
 
       // G. Managed sync of atom with sources[].asset_page_slug and no derived_from stays editable, puttable, and deletable/purgeable
       const home = mkdtempSync(join(tmpdir(), 'gbrain-atom-sync-edit-'));
@@ -1834,6 +1621,51 @@ ${pad}
         }));
         const afterDelete = await engine.getPage('atoms/synced-editable', { sourceId: SRC, includeDeleted: true });
         expect(afterDelete?.deleted_at).not.toBeNull();
+
+        // G2. Managed sync of an existing atom outside atoms/ updated with schema: atom/v2 and omitted type succeeds cleanly (sync-prepare.ts:1008)
+        mkdirSync(join(root, 'notes'), { recursive: true });
+        writeFileSync(join(root, 'notes', 'outside-synced-atom.md'), ['---', 'type: atom', 'title: Outside Synced Atom', '---', 'Initial outside body.', ''].join('\n'));
+        git('add', 'notes/outside-synced-atom.md');
+        git('-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '-qm', 'add outside atom');
+        await withEnv(env, () => performManagedSync(engine, { sourceId: SRC, noPull: true, noEmbed: true, noExtract: true }));
+        writeFileSync(join(root, 'notes', 'outside-synced-atom.md'), ['---', 'schema: atom/v2', 'atom_id: atom:outside-synced-1', 'kind: claim', 'title: Outside Synced Atom', '---', 'Updated outside body without explicit type.', ''].join('\n'));
+        git('add', 'notes/outside-synced-atom.md');
+        git('-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '-qm', 'update outside atom without explicit type');
+        await withEnv(env, () => performManagedSync(engine, { sourceId: SRC, noPull: true, noEmbed: true, noExtract: true }));
+        const outsideAfterSync = await engine.getPage('notes/outside-synced-atom', { sourceId: SRC });
+        expect(outsideAfterSync?.type).toBe('atom');
+        expect(outsideAfterSync?.compiled_truth).toContain('Updated outside body without explicit type.');
+
+        // G3. segmentedFileMatches normalizes mirrored atom derived_from on large streamed synced atoms (page-prepare.ts:451)
+        const bigDiskMd = [
+          '---',
+          'type: atom',
+          'schema: atom/v2',
+          'atom_id: atom:big-seg-sync-1',
+          'kind: observation',
+          'sources:',
+          '  - medium: video_shot',
+          '    asset_page_slug: media/demo-clip',
+          '    range_ms: [1000, 2000]',
+          '---',
+          'S'.repeat(PAGE_INLINE_MAX_BYTES + 2048),
+          '',
+        ].join('\n');
+        writeFileSync(join(root, 'atoms', 'big-seg-synced.md'), bigDiskMd);
+        git('add', 'atoms/big-seg-synced.md');
+        git('-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '-qm', 'add large segmented atom');
+        await withEnv(env, () => performManagedSync(engine, { sourceId: SRC, noPull: true, noEmbed: true, noExtract: true }));
+        const segSnap = await engine.readPageSnapshot('atoms/big-seg-synced', { sourceId: SRC });
+        expect(segSnap).not.toBeNull();
+        expect(segSnap!.page.frontmatter?.derived_from).toEqual(['media/demo-clip']);
+        const segMatch = await segmentedFileMatches(
+          engine,
+          'atoms/big-seg-synced',
+          Buffer.from(bigDiskMd, 'utf8'),
+          segSnap!,
+          async () => 'atoms/big-seg-synced.md',
+        );
+        expect(segMatch).toBe(true);
       } finally {
         await disposePersistenceConsumer(engine);
         rmSync(home, { recursive: true, force: true });

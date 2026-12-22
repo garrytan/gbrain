@@ -448,7 +448,7 @@ export async function segmentedFileMatches(engine: BrainEngine, slug: string, by
     const same = (fileDigests: RegionDigests, storedDigests: RegionDigests) => {
       const parsed = { ...file.parsed, compiled_truth: fileDigests.truth, timeline: fileDigests.timeline };
       const type = importedFileType(parsed, snapshot.page, inferred);
-      return digest(canonical({ ...parsed, frontmatter: withoutSafetyAssessments(parsed.frontmatter), type }, parsed.tags))
+      return digest(canonical({ ...parsed, frontmatter: withoutSafetyAssessments(normalizeAtomFrontmatterForComparison(parsed, type)), type }, parsed.tags))
         === digest(canonical({ ...withoutBody(snapshot.page), frontmatter: withoutSafetyAssessments(snapshot.page.frontmatter ?? {}), compiled_truth: storedDigests.truth, timeline: storedDigests.timeline }, snapshot.tags));
     };
     if (!file.factsFence || !needsOverlay) {

@@ -2,8 +2,7 @@ import { dataFrontmatter } from '../data-frontmatter.ts';
 import type { BrainEngine } from '../engine.ts';
 import { opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
-import { asciiLower, asciiLowerSql, edgeTrimSql } from '../edge-whitespace.ts';
-import { isAtomExtensionKey, PUBLICATION_RIGHTS_SET, stricterPublicationRights, type PublicationRights } from '../atoms/schema.ts';
+import { asciiLower, edgeTrimSql } from '../edge-whitespace.ts';
 import { frontmatterBodyOffset, parseMarkdownHead } from '../markdown.ts';
 import { hasReaders, NOBODY, normalizeReaders } from '../access/principals.ts';
 import { PRIVACY_ALIASES, privacyAliasSql, type Visibility } from '../search/private-visibility.ts';
@@ -23,34 +22,6 @@ export const GENERATED_ATOM_SLUG_RE = /^atoms\/(?:\d{4}-\d{2}-\d{2}|undated)\/[^
 
 /** Editorial and source-locator metadata that automated re-extraction must never strip from an existing atom. */
 export const ATOM_EDITORIAL_KEYS = ['speaker', 'source_anchor', 'source_sha256'] as const;
-
-/** Structured atom/v2 keys that automated re-extraction must preserve verbatim if already curated. */
-export const ATOM_V2_PRESERVED_KEYS = [
-  'schema',
-  'id',
-  'atom_id',
-  'atom_owner',
-  'kind',
-  'medium',
-  'uses',
-  'observation',
-  'sources',
-  'interpretations',
-  'relations',
-  'proposed_links',
-  'verification',
-  'corrections',
-  'superseded_by',
-] as const;
-
-const ATOM_V2_CURATED_MARKER_KEYS = [
-  'atom_id',
-  'uses',
-  'interpretations',
-  'sources',
-  'proposed_links',
-  'relations',
-] as const;
 
 const DERIVED_RETIRED_BY_SET: ReadonlySet<string> = new Set(DERIVED_RETIRED_BY);
 
@@ -76,7 +47,6 @@ function hasOwn(fm: Record<string, unknown>, key: string): boolean {
 
 function hasNonEmptyValue(value: unknown): boolean {
   if (value === undefined || value === null) return false;
-  if (Array.isArray(value)) return value.length > 0;
   return typeof value !== 'string' || value.trim() !== '';
 }
 
@@ -165,50 +135,35 @@ export function hasExtractorAtomMarker(frontmatter: unknown): boolean {
     || fm.dream_generated === 'true';
 }
 
-/** True when an atom explicitly declares curated ownership (`atom_owner: curated`), overriding extractor markers. */
-export function isCuratedAtomOwner(frontmatter: unknown): boolean {
-  const fm = asRecord(frontmatter);
-  return typeof fm.atom_owner === 'string' && asciiLower(fm.atom_owner.trim()) === 'curated';
-}
-
-function hasAtomV2CuratedMarkers(fm: Record<string, unknown>): boolean {
-  return (typeof fm.schema === 'string' && asciiLower(fm.schema.trim()) === 'atom/v2')
-    || ATOM_V2_CURATED_MARKER_KEYS.some(key => hasNonEmptyValue(fm[key]));
-}
-
-/** True when an atom carries restricted ACL, declared lineage, atom/v2 curation fields, or editorial/locator metadata typical of owner-curated atoms. */
+/** True when an atom carries restricted ACL, declared lineage, or editorial/locator metadata typical of owner-curated atoms. */
 function hasCuratedAtomMarkers(frontmatter: unknown): boolean {
   const fm = asRecord(frontmatter);
   return hasReaders(fm)
     || hasPinnedQuestion(fm)
     || hasDerivedFrom(fm)
     || hasPrivateAliasValue(fm)
-    || ATOM_EDITORIAL_KEYS.some(key => hasNonEmptyValue(fm[key]))
-    || hasAtomV2CuratedMarkers(fm);
+    || ATOM_EDITORIAL_KEYS.some(key => hasNonEmptyValue(fm[key]));
 }
 
 /**
  * True when an existing atom page belongs to extract_atoms and may be adopted or updated by it.
- * Greenfield-imported atoms, explicitly curated atoms (`atom_owner: curated`), and non-extractor
- * owner-curated atoms (any atom without extractor provenance outside the deterministic slug shape,
- * or carrying restricted ACL / lineage / atom/v2 / editorial-locator metadata) return false.
+ * Greenfield-imported atoms and non-extractor owner-curated atoms (any atom without extractor provenance outside
+ * the deterministic slug shape, or carrying restricted ACL / lineage / editorial-locator metadata) return false.
  */
 export function isExtractorOwnedAtom(slug: string, frontmatter: unknown): boolean {
   const fm = asRecord(frontmatter);
   if (hasNonEmptyValue(fm.imported_from)) return false;
-  if (isCuratedAtomOwner(fm)) return false;
   if (hasExtractorAtomMarker(fm)) return true;
   return GENERATED_ATOM_SLUG_RE.test(slug) && !hasCuratedAtomMarkers(fm);
 }
 
 function curatedMarkersAbsentSql(alias: string): string {
-  const editorialAbsent = [...ATOM_EDITORIAL_KEYS, ...ATOM_V2_CURATED_MARKER_KEYS]
-    .map(key => `(CASE WHEN jsonb_typeof(${alias}.frontmatter->'${key}') = 'array' THEN jsonb_array_length(${alias}.frontmatter->'${key}') = 0 ELSE NULLIF(${edgeTrimSql(`COALESCE(${alias}.frontmatter->>'${key}', '')`)}, '') IS NULL END)`)
+  const editorialAbsent = ATOM_EDITORIAL_KEYS
+    .map(key => `NULLIF(${edgeTrimSql(`COALESCE(${alias}.frontmatter->>'${key}', '')`)}, '') IS NULL`)
     .join(' AND ');
   return `NOT (${alias}.frontmatter ? 'readable_by')
     AND NOT (${alias}.frontmatter ? 'pinned_question')
     AND NOT (${alias}.frontmatter ? 'derived_from')
-    AND ${asciiLowerSql(edgeTrimSql(`COALESCE(${alias}.frontmatter->>'schema', '')`))} <> 'atom/v2'
     AND ${editorialAbsent}
     AND NOT ${privacyAliasSql(alias)}`;
 }
@@ -216,7 +171,6 @@ function curatedMarkersAbsentSql(alias: string): string {
 /** SQL twin of isExtractorOwnedAtom for PostgreSQL and PGLite (table alias must be a code-provided literal). */
 export function extractorOwnedAtomSql(alias = 'pages'): string {
   return `(NULLIF(${edgeTrimSql(`COALESCE(${alias}.frontmatter->>'imported_from', '')`)}, '') IS NULL
-    AND ${asciiLowerSql(edgeTrimSql(`COALESCE(${alias}.frontmatter->>'atom_owner', '')`))} <> 'curated'
     AND (
       COALESCE(${alias}.frontmatter->>'managed_extraction', '') = 'true'
       OR COALESCE(${alias}.frontmatter->>'extracted_by', '') LIKE 'extract\\_atoms%'
@@ -495,46 +449,6 @@ export function preserveAtomFrontmatter(
   for (const key of ATOM_EDITORIAL_KEYS) {
     if (hasNonEmptyValue(prev[key]) && !hasNonEmptyValue(incoming[key])) {
       incoming[key] = structuredClone(prev[key]);
-      changed = true;
-    }
-  }
-
-  for (const key of ATOM_V2_PRESERVED_KEYS) {
-    if (key === 'atom_owner' && isCuratedAtomOwner(prev) && !isCuratedAtomOwner(incoming)) {
-      incoming.atom_owner = 'curated';
-      changed = true;
-      continue;
-    }
-    if (hasNonEmptyValue(prev[key]) && !hasNonEmptyValue(incoming[key])) {
-      incoming[key] = structuredClone(prev[key]);
-      changed = true;
-    }
-  }
-
-  const prevHasRights = typeof prev.rights === 'object' && prev.rights !== null && !Array.isArray(prev.rights);
-  const incomingHasRights = typeof incoming.rights === 'object' && incoming.rights !== null && !Array.isArray(incoming.rights);
-  if (prevHasRights || incomingHasRights) {
-    const rawPrevPub = prevHasRights ? (prev.rights as Record<string, unknown>).publication : undefined;
-    // Omitted publication on an existing atom fails closed to 'internal-only' so re-extraction can never widen it.
-    const prevPub: PublicationRights = typeof rawPrevPub === 'string' && PUBLICATION_RIGHTS_SET.has(rawPrevPub)
-      ? rawPrevPub as PublicationRights
-      : 'internal-only';
-    const nextRights = incomingHasRights ? { ...(incoming.rights as Record<string, unknown>) } : {};
-    const rawNextPub = nextRights.publication;
-    const nextPub: PublicationRights = typeof rawNextPub === 'string' && PUBLICATION_RIGHTS_SET.has(rawNextPub)
-      ? rawNextPub as PublicationRights
-      : prevPub;
-    const targetPub: PublicationRights = stricterPublicationRights(prevPub, nextPub);
-    if (nextRights.publication !== targetPub || !incomingHasRights) {
-      nextRights.publication = targetPub;
-      incoming.rights = nextRights;
-      changed = true;
-    }
-  }
-
-  for (const [key, val] of Object.entries(prev)) {
-    if (isAtomExtensionKey(key) && (!hasOwn(incoming, key) || incoming[key] === undefined)) {
-      incoming[key] = structuredClone(val);
       changed = true;
     }
   }

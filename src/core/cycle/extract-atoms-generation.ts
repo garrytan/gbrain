@@ -123,7 +123,7 @@ export async function retireOnEmptyRescan(engine: BrainEngine, sourceId: string,
   const retired = visibility === 'private' ? await retireRenamedOriginAtoms(engine, sourceId, item, opts) : [];
   const quoted = await withdrawnQuoteAtoms(engine, sourceId, item, promptContent, opts.managed !== undefined, opts.omitRows);
   retired.push(...await retireApprovedAtoms(engine, atomGenerationOrigin(sourceId, item).key, quoted,
-    { retiredBy: ATOM_RETIRED_BY_EXTRACT, runId: opts.runId, managed: opts.managed, allowProtected: true }));
+    { retiredBy: ATOM_RETIRED_BY_EXTRACT, runId: opts.runId, managed: opts.managed }));
   return retired;
 }
 
@@ -134,12 +134,12 @@ export async function retireOnEmptyRescan(engine: BrainEngine, sourceId: string,
  * (generation_fenced). Returns the retired slugs.
  */
 export async function retireApprovedAtoms(engine: BrainEngine, key: GenerationKey, slugs: readonly string[],
-  opts: { retiredBy: DerivedRetiredBy; runId: string; expectedGeneration?: number; allowProtected?: boolean; managed?: { session: ManagedAtomSession; origin: AtomOrigin; replacement?: { activationId?: string; generationKey?: GenerationKey; origin: AtomOrigin } } }): Promise<string[]> {
+  opts: { retiredBy: DerivedRetiredBy; runId: string; expectedGeneration?: number; managed?: { session: ManagedAtomSession; origin: AtomOrigin; replacement?: { activationId?: string; generationKey?: GenerationKey; origin: AtomOrigin } } }): Promise<string[]> {
   if (!slugs.length) return [];
   const rows = await atomGenerationAdapter.readItems(engine, key, slugs);
-  const live = slugs.filter(slug => rows.get(slug)?.live && (opts.allowProtected || !rows.get(slug)?.protected));
+  const live = slugs.filter(slug => rows.get(slug)?.live);
   if (!live.length) return [];
-  const approved = { retire: live, retiredBy: opts.retiredBy, expect: Object.fromEntries(live.map(slug => [slug, rows.get(slug)!.identityHash])), ...(opts.allowProtected ? { allowProtected: true } : {}) };
+  const approved = { retire: live, retiredBy: opts.retiredBy, expect: Object.fromEntries(live.map(slug => [slug, rows.get(slug)!.identityHash])) };
   if (opts.managed) {
     const outcome = await publishManagedAtomGeneration(engine, opts.managed.session, opts.managed.origin, [],
       { key, content: null, approved, runId: opts.runId, expectedGeneration: opts.expectedGeneration, replacement: opts.managed.replacement });
