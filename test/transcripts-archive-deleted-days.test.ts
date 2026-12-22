@@ -179,7 +179,7 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     await engine.setConfig('brain.audience', 'personal');
     await engine.executeRaw('INSERT INTO sources (id, name, local_path) VALUES ($1, $1, $2)', ['conversations', home]);
     const slug = await save();
-    await remove(slug, false);
+    await engine.softDeletePage(slug, { sourceId: 'conversations' }); // A classic Postgres brain deletes a checkout's page by syncing its file away.
     await engine.setConfig('brain.audience', 'shared');
     for (const id of ['alice-example', 'bob-example']) await addMember(engine, id);
     await setOwner(engine, 'alice-example');

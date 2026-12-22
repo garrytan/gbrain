@@ -133,9 +133,9 @@ gbrain transcripts archive allow <slug>                           # let the arch
 ```
 
 `run` reports such a day with the status `deleted`. A restored page goes on growing. gbrain remembers only which chat
-and day it was, never what the page said. Facts taken from the page go
-with it. The chat's own file and a session you imported with `gbrain transcripts ingest` stay. A chat that its own tool shortened, a page you moved, and a part
-gbrain itself no longer needs do not count as deleted.
+and day it was, never what the page said. Facts taken from the page go with it. The chat's own file and a session you
+imported with `gbrain transcripts ingest` stay. A chat that its own tool shortened, a page you moved, and a part gbrain
+itself no longer needs do not count as deleted.
 
 ## Days and timezone
 
