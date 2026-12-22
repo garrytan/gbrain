@@ -52,10 +52,12 @@ export function planGeneration(input: PlanInput): Plan {
   const { live, rows, proposal, config } = input;
   if (input.approvedRetire) return planApprovedRetirement(input, input.approvedRetire, input.approvedExpect);
   const proposed = new Map(proposal.map(item => [item.key, item]));
-  const recorded = new Set([...(live?.items.keys() ?? [])].filter(key => rows.get(key)?.live));
+  const liveRecorded = new Set([...(live?.items.keys() ?? [])].filter(key => rows.get(key)?.live));
+  const recorded = new Set([...liveRecorded].filter(key => !rows.get(key)?.protected));
   const unrecorded = [...rows.values()].filter(row => row.owned && row.live && !recorded.has(row.key));
   const adoptable = new Set(unrecorded.filter(row => proposed.has(row.key) || input.evidence.has(row.key)).map(row => row.key));
-  const protectedKeys = unrecorded.filter(row => !adoptable.has(row.key)).map(row => row.key).sort();
+  const protectedRows = [...rows.values()].filter(row => row.live && row.protected).map(row => row.key);
+  const protectedKeys = [...new Set([...unrecorded.filter(row => !adoptable.has(row.key)).map(row => row.key), ...protectedRows])].sort();
   const ownedBefore = new Set([...recorded, ...adoptable]);
   const retires = input.additive ? [] : [...ownedBefore].filter(key => !proposed.has(key)).sort();
   const puts = proposal.filter(item => { const row = rows.get(item.key); return !row || !row.live || row.identityHash !== item.identityHash; });
@@ -88,16 +90,16 @@ export function planGeneration(input: PlanInput): Plan {
       return held('valve', { window_retired: input.valve.windowRetired, max_per_run: config.valveMaxPerRun, max_ratio: config.valveMaxRatio, owned_total: input.valve.ownedTotal });
     }
   }
-  if (live && !puts.length && !retires.length && !adopted.length && !carried.length && sameKeys(recorded, proposed)) return { kind: 'unchanged', protectedKeys };
+  if (live && !puts.length && !retires.length && !adopted.length && !carried.length && sameKeys(liveRecorded, proposed)) return { kind: 'unchanged', protectedKeys };
   return { kind: 'publish', puts, kept, adopted, retires, carried, protectedKeys };
 }
 
 /** A previewed operator retirement: the approved keys still live and owned retire, every other live item is kept. */
 function planApprovedRetirement(input: PlanInput, approved: readonly string[], expect?: Readonly<Record<string, string>>): Plan {
-  const recorded = [...(input.live?.items.keys() ?? [])].filter(key => input.rows.get(key)?.live);
+  const recorded = [...(input.live?.items.keys() ?? [])].filter(key => { const row = input.rows.get(key); return row?.live && !row.protected; });
   const retires = [...new Set(approved)].filter(key => { const row = input.rows.get(key);
-    return row?.live && (row.owned || recorded.includes(key)) && (!expect || expect[key] === row.identityHash); }).sort();
-  const protectedKeys = [...input.rows.values()].filter(row => row.owned && row.live && !recorded.includes(row.key) && !retires.includes(row.key)).map(row => row.key).sort();
+    return row?.live && !row.protected && (row.owned || recorded.includes(key)) && (!expect || expect[key] === row.identityHash); }).sort();
+  const protectedKeys = [...new Set([...input.rows.values()].filter(row => row.live && ((row.owned && !recorded.includes(row.key) && !retires.includes(row.key)) || row.protected)).map(row => row.key))].sort();
   if (retires.some(key => input.rows.get(key)?.segmented)) return { kind: 'held', reason: 'segmented_unsupported', context: { retires: retires.length } };
   if (!retires.length) return { kind: 'unchanged', protectedKeys };
   return { kind: 'publish', puts: [], kept: recorded.filter(key => !retires.includes(key)).sort(), adopted: [], retires, carried: [], protectedKeys };

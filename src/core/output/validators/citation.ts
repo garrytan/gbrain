@@ -23,18 +23,19 @@
  * pages" as the downstream invariant.
  */
 
-import { CIT_V1_INLINE_RE, isValidCitationId } from '../../atoms/locators.ts';
+import { CIT_V1_CANDIDATE_RE, isValidCitationId } from '../../atoms/locators.ts';
 import type { PageValidator, PageValidationContext, ValidationFinding } from '../writer.ts';
 
 // `[Source: ...]` must carry non-whitespace content — a bare `[Source:]`
 // or `[Source:   ]` is decorative and does not satisfy the citation check.
 // The URL form `](https://...)` already requires a non-empty scheme+host.
 const CITATION_RE = /\[Source:\s*\S[^\]]*\]|\]\(\s*https?:\/\/[^)]+\)/i;
-const CIT_V1_GLOBAL_RE = new RegExp(CIT_V1_INLINE_RE.source, 'g');
+const CIT_V1_SCAN_RE = new RegExp(CIT_V1_CANDIDATE_RE.source, 'g');
 
 function hasValidCitV1Marker(text: string): boolean {
-  for (const m of text.matchAll(CIT_V1_GLOBAL_RE)) {
-    if (isValidCitationId(m[0])) return true;
+  for (const m of text.matchAll(CIT_V1_SCAN_RE)) {
+    const token = (m[1] ?? '').replace(/[.,;:!?]+$/, '');
+    if (token && isValidCitationId(token)) return true;
   }
   return false;
 }

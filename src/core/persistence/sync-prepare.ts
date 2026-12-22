@@ -1031,7 +1031,7 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
     contentUnchanged: ready.noop && !moved && !writeback,
     pageUnchanged: ready.noop && !moved,
     ...(renamed ? { additionalPageKeys: [{ sourceId: row.source_id, slug: renamed.slug }] } : {}),
-    validate: async tx => { await validate(tx); await ready.validate(tx); },
+    validate: async tx => { await validate(tx); await ready.validate(tx); await (await import('../atoms/index.ts')).assertAtomFrontmatterIdAvailable(tx, row.source_id, renamed?.slug ?? row.slug, ready.parsedPage.type, ready.parsedPage.frontmatter, { remote: false }); },
     deferEmbedding: p.processingOptions?.noEmbed || p.embedDeferred === true, ...(!(p.processingOptions?.noEmbed || p.embedDeferred === true) && ready.noop && !moved && snapshot && await chunksEmbeddedAsIs(engine, snapshot.page.id) ? { embeddingCurrent: true } : {}),
     ...(ready.afterCommit || renamed ? { afterCommit: async (target: BrainEngine) => { await published.afterCommit?.(target); } } : {}),
     ...(writeback ? { file: { root, path: join(root, p.path), content: canonicalFile, expectedBeforeHash: p.rawHash } } : {}),
@@ -1051,6 +1051,7 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
           `Page ${renamed.slug} could not be prepared at ${row.slug}.`);
         if (movedImport.segmented?.prepared !== ready.segmented?.prepared) await abortSegmentedStaging(tx, ready.segmented?.prepared);
         await movedImport.validate(tx);
+        await (await import('../atoms/index.ts')).assertAtomFrontmatterIdAvailable(tx, row.source_id, row.slug, movedImport.parsedPage.type, movedImport.parsedPage.frontmatter, { remote: false });
         applied = movedImport;
       }
       published = applied;

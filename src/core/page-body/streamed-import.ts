@@ -409,6 +409,7 @@ async function importScanned(engine: BrainEngine, input: { file: FileHandle; bom
     return hold(slug, size, 'household write admission reads the stored page and the whole incoming one');
   }
   if (parsed.type === 'rule' || (existing && !existing.deleted_at && existing.type === 'rule')) return hold(slug, size, 'standing rule admission reads the stored page and the whole incoming one');
+  const atomDoc = (parsed.type === 'atom' || parsed.frontmatter.schema === 'atom/v2') ? (await import('../atoms/codec.ts')).admitAtomFrontmatter(parsed) : null;
   const typeClass = parsed.typeExplicit === true && opts.activePack ? classifyStoredType(parsed.type, opts.activePack) : null;
   const typeWarning = typeClass?.kind === 'alias_of' ? { kind: 'alias_of' as const, type: parsed.type, canonical: typeClass.canonical, directory: typeClass.directory }
     : typeClass?.kind === 'undeclared' ? { kind: 'undeclared' as const, type: parsed.type } : undefined;
@@ -512,6 +513,7 @@ async function importScanned(engine: BrainEngine, input: { file: FileHandle; bom
   }
   const applied = await maintenanceTransaction(engine, async tx => {
     await assertImportBase(tx, slug, sourceId, existing);
+    if (atomDoc?.atom_id) await (await import('../atoms/codec.ts')).assertNoLiveAtomIdConflict(tx, sourceId, atomDoc.atom_id, slug, { lockInTx: true, remote: false });
     return apply(tx);
   }, writeTrustOfGate(writeGate)).catch(async error => { await abort(); throw error; });
   await afterCommit(engine, applied);

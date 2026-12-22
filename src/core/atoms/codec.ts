@@ -1,9 +1,10 @@
 import { dataFrontmatter } from '../data-frontmatter.ts';
 import type { RawQuery } from '../engine-sql/executor.ts';
-import { findLiveAtomIdConflict } from '../engine-sql/atoms-v2.ts';
+import { findLiveAtomIdConflict, lockAtomIdInTx } from '../engine-sql/atoms-v2.ts';
 import { frontmatterBodyOffset, parseMarkdownHead } from '../markdown.ts';
-import { opError } from '../ops/contract.ts';
-import { validateSourceLocator } from './locators.ts';
+import { opError, type OperationError } from '../ops/contract.ts';
+import { normalizeSlug } from '../utils.ts';
+import { assertSafeLocatorString, asTimestampString, isValidCitationId, validateSourceLocator } from './locators.ts';
 import {
   ATOM_KIND_SET,
   ATOM_MEDIUM_SET,
@@ -59,6 +60,14 @@ function parseInterpretations(raw: unknown): AtomInterpretation[] | undefined {
     for (const key of ['id', 'author', 'created_at', 'supersedes', 'correction_note'] as const) {
       const v = item[key];
       if (v === undefined || v === null) continue;
+      if (key === 'created_at') {
+        const ts = asTimestampString(v);
+        if (ts === null) {
+          invalidAtomFrontmatter('invalid_interpretation', `interpretations[${idx}].created_at must be a string or valid YAML timestamp.`);
+        }
+        out.created_at = ts;
+        continue;
+      }
       if (typeof v !== 'string') {
         invalidAtomFrontmatter('invalid_interpretation', `interpretations[${idx}].${key} must be a string.`);
       }
@@ -77,7 +86,8 @@ function parseCorrections(raw: unknown): AtomCorrection[] | undefined {
     if (!isPlainObject(item)) {
       invalidAtomFrontmatter('invalid_interpretation', `corrections[${idx}] must be an object.`);
     }
-    if (typeof item.at !== 'string' || item.at.trim() === '') {
+    const at = asTimestampString(item.at);
+    if (at === null || at.trim() === '') {
       invalidAtomFrontmatter('invalid_interpretation', `corrections[${idx}].at must be a non-empty timestamp string.`);
     }
     if (typeof item.field !== 'string' || item.field.trim() === '') {
@@ -86,13 +96,17 @@ function parseCorrections(raw: unknown): AtomCorrection[] | undefined {
     if (typeof item.reason !== 'string' || item.reason.trim() === '') {
       invalidAtomFrontmatter('invalid_interpretation', `corrections[${idx}].reason must be a non-empty string.`);
     }
-    const out: AtomCorrection = { at: item.at, field: item.field, reason: item.reason };
+    const out: AtomCorrection = { at, field: item.field, reason: item.reason };
     if (item.author !== undefined && item.author !== null) {
-      if (typeof item.author !== 'string') invalidAtomFrontmatter('invalid_interpretation', `corrections[${idx}].author must be a string.`);
+      if (typeof item.author !== 'string') {
+        invalidAtomFrontmatter('invalid_interpretation', `corrections[${idx}].author must be a string.`);
+      }
       out.author = item.author;
     }
     if (item.supersedes !== undefined && item.supersedes !== null) {
-      if (typeof item.supersedes !== 'string') invalidAtomFrontmatter('invalid_interpretation', `corrections[${idx}].supersedes must be a string.`);
+      if (typeof item.supersedes !== 'string') {
+        invalidAtomFrontmatter('invalid_interpretation', `corrections[${idx}].supersedes must be a string.`);
+      }
       out.supersedes = item.supersedes;
     }
     if (Object.prototype.hasOwnProperty.call(item, 'previous')) {
@@ -129,8 +143,23 @@ function parseRelations(field: 'relations' | 'proposed_links', raw: unknown): At
     for (const key of ['evidence_locator', 'reviewed_by', 'reviewed_at', 'note', 'extractor', 'proposed_at'] as const) {
       const v = item[key];
       if (v === undefined || v === null) continue;
+      if (key === 'reviewed_at' || key === 'proposed_at') {
+        const ts = asTimestampString(v);
+        if (ts === null) {
+          invalidAtomFrontmatter('invalid_relation', `${field}[${idx}].${key} must be a string or valid YAML timestamp.`);
+        }
+        out[key] = ts;
+        continue;
+      }
       if (typeof v !== 'string') {
         invalidAtomFrontmatter('invalid_relation', `${field}[${idx}].${key} must be a string.`);
+      }
+      if (key === 'evidence_locator') {
+        assertSafeLocatorString(`${field}[${idx}].evidence_locator`, v);
+        const trimmed = v.trim();
+        if (trimmed.startsWith('cit:v1:') && !isValidCitationId(trimmed)) {
+          invalidAtomFrontmatter('invalid_locator', `${field}[${idx}].evidence_locator is not a valid cit:v1: URI.`);
+        }
       }
       out[key] = v;
     }
@@ -167,13 +196,28 @@ function parseUses(raw: unknown): string[] | undefined {
   return out;
 }
 
+function tryLegacyV1<T>(strict: boolean, fn: () => T): T | undefined {
+  if (strict) return fn();
+  try {
+    return fn();
+  } catch {
+    return undefined;
+  }
+}
+
+function isStructuredSourcesArray(raw: unknown): raw is Record<string, unknown>[] {
+  return Array.isArray(raw) && raw.length > 0 && raw.every(item => isPlainObject(item));
+}
+
 /**
  * Parses and validates atom frontmatter additively.
  *
+ * - Nested `rights.visibility` / `rights.readable_by` are ALWAYS rejected fail-closed (`invalid_atom_frontmatter`, exit 2).
+ * - Records declaring `schema: atom/v2` validate every v2 field strictly.
  * - Legacy `atom/v1` records default `schema` to `"atom/v1"`, preserve `atom_type` without
- *   inferring an evidentiary `kind`, and report `locator_status: "unlocated"` when no `sources` exist.
- * - Any `atom/v2` fields present are validated strictly; nested `rights.visibility` /
- *   `rights.readable_by` are always rejected fail-closed (`invalid_atom_frontmatter`, exit 2).
+ *   inferring an evidentiary `kind`, tolerate legacy overlapping field types (numeric `id`,
+ *   string `sources`, custom `kind`/`verification`), and still validate structured `SourceLocatorV2[]`
+ *   arrays, `atom_id`, `atom_owner`, and `rights`.
  * - Unknown `x_*` extension namespace keys are collected and round-tripped verbatim.
  */
 export function parseAtomFrontmatter(raw: Record<string, unknown>): AtomV2Document {
@@ -189,14 +233,20 @@ export function parseAtomFrontmatter(raw: Record<string, unknown>): AtomV2Docume
     }
     schema = rawSchema;
   }
+  const strict = schema === ATOM_SCHEMA_V2;
 
   let atom_id: string | undefined;
-  const rawId = raw.atom_id ?? raw.id;
-  if (rawId !== undefined && rawId !== null) {
-    if (typeof rawId !== 'string' || rawId.trim() === '') {
+  if (raw.atom_id !== undefined && raw.atom_id !== null) {
+    if (typeof raw.atom_id !== 'string' || raw.atom_id.trim() === '') {
+      invalidAtomFrontmatter('invalid_schema', 'Atom "atom_id" must be a non-empty string.');
+    }
+    atom_id = raw.atom_id.trim();
+  } else if (raw.id !== undefined && raw.id !== null) {
+    if (typeof raw.id === 'string' && raw.id.trim() !== '') {
+      atom_id = raw.id.trim();
+    } else if (strict) {
       invalidAtomFrontmatter('invalid_schema', 'Atom "atom_id" / "id" must be a non-empty string.');
     }
-    atom_id = rawId.trim();
   }
 
   let atom_owner: AtomOwner | undefined;
@@ -211,58 +261,69 @@ export function parseAtomFrontmatter(raw: Record<string, unknown>): AtomV2Docume
 
   let kind: AtomKind | undefined;
   if (raw.kind !== undefined && raw.kind !== null) {
-    if (typeof raw.kind !== 'string' || !ATOM_KIND_SET.has(raw.kind)) {
+    if (typeof raw.kind === 'string' && ATOM_KIND_SET.has(raw.kind)) {
+      kind = raw.kind as AtomKind;
+    } else if (strict) {
       invalidAtomFrontmatter('invalid_kind', `Invalid atom kind "${String(raw.kind)}".`);
     }
-    kind = raw.kind as AtomKind;
   }
 
   let medium: AtomMedium | undefined;
   if (raw.medium !== undefined && raw.medium !== null) {
-    if (typeof raw.medium !== 'string' || !ATOM_MEDIUM_SET.has(raw.medium)) {
+    if (typeof raw.medium === 'string' && ATOM_MEDIUM_SET.has(raw.medium)) {
+      medium = raw.medium as AtomMedium;
+    } else if (strict) {
       invalidAtomFrontmatter('invalid_medium', `Invalid atom medium "${String(raw.medium)}".`);
     }
-    medium = raw.medium as AtomMedium;
   }
 
-  const uses = parseUses(raw.uses);
+  const uses = tryLegacyV1(strict, () => parseUses(raw.uses));
 
   let observation: string | undefined;
   if (raw.observation !== undefined && raw.observation !== null) {
-    if (typeof raw.observation !== 'string') {
+    if (typeof raw.observation === 'string') {
+      observation = raw.observation;
+    } else if (strict) {
       invalidAtomFrontmatter('invalid_schema', 'Atom "observation" must be a string.');
     }
-    observation = raw.observation;
   }
 
   let sources: SourceLocatorV2[] | undefined;
   if (raw.sources !== undefined && raw.sources !== null) {
-    if (!Array.isArray(raw.sources)) {
-      invalidAtomFrontmatter('invalid_locator', 'Atom "sources" must be an array of SourceLocatorV2 objects.');
+    if (strict) {
+      if (!Array.isArray(raw.sources)) {
+        invalidAtomFrontmatter('invalid_locator', 'Atom "sources" must be an array of SourceLocatorV2 objects.');
+      }
+      sources = raw.sources.map(validateSourceLocator);
+    } else if (isStructuredSourcesArray(raw.sources)) {
+      sources = raw.sources.map(validateSourceLocator);
+    } else if (Array.isArray(raw.sources) && raw.sources.length === 0) {
+      sources = [];
     }
-    sources = raw.sources.map(validateSourceLocator);
   }
 
-  const interpretations = parseInterpretations(raw.interpretations);
-  const corrections = parseCorrections(raw.corrections);
+  const interpretations = tryLegacyV1(strict, () => parseInterpretations(raw.interpretations));
+  const corrections = tryLegacyV1(strict, () => parseCorrections(raw.corrections));
   const rights = validateAtomRights(raw.rights);
-  const relations = parseRelations('relations', raw.relations);
-  const proposed_links = parseRelations('proposed_links', raw.proposed_links);
+  const relations = tryLegacyV1(strict, () => parseRelations('relations', raw.relations));
+  const proposed_links = tryLegacyV1(strict, () => parseRelations('proposed_links', raw.proposed_links));
 
   let verification: VerificationState | undefined;
   if (raw.verification !== undefined && raw.verification !== null) {
-    if (typeof raw.verification !== 'string' || !VERIFICATION_STATE_SET.has(raw.verification)) {
+    if (typeof raw.verification === 'string' && VERIFICATION_STATE_SET.has(raw.verification)) {
+      verification = raw.verification as VerificationState;
+    } else if (strict) {
       invalidAtomFrontmatter('invalid_schema', `Invalid atom verification "${String(raw.verification)}".`);
     }
-    verification = raw.verification as VerificationState;
   }
 
   let superseded_by: string | undefined;
   if (raw.superseded_by !== undefined && raw.superseded_by !== null) {
-    if (typeof raw.superseded_by !== 'string' || raw.superseded_by.trim() === '') {
+    if (typeof raw.superseded_by === 'string' && raw.superseded_by.trim() !== '') {
+      superseded_by = raw.superseded_by;
+    } else if (strict) {
       invalidAtomFrontmatter('invalid_schema', 'Atom "superseded_by" must be a non-empty string.');
     }
-    superseded_by = raw.superseded_by;
   }
 
   const extensions: Record<string, unknown> = {};
@@ -296,34 +357,41 @@ export function parseAtomFrontmatter(raw: Record<string, unknown>): AtomV2Docume
 }
 
 /**
- * Mirrors `sources[].asset_page_slug` into `frontmatter.derived_from` (union, deduplicated)
- * and sets `frontmatter.source_slug` when unset, so existing GBrain origin-lineage ACL checks
- * hide atoms automatically whenever any backing source asset is revoked or narrowed.
+ * Mirrors canonicalized `sources[].asset_page_slug` (`normalizeSlug(s.trim())`) into
+ * `frontmatter.derived_from` (union, deduplicated) and sets `frontmatter.source_slug` when unset,
+ * so GBrain origin-lineage ACL checks hide atoms automatically whenever any backing source asset
+ * is private, revoked, or narrowed.
  */
 export function syncAtomOriginLineage(
   frontmatter: Record<string, unknown>,
   atom: Pick<AtomV2Document, 'sources'>,
 ): boolean {
-  const assetSlugs = (atom.sources ?? [])
-    .map(s => s.asset_page_slug)
-    .filter((s): s is string => typeof s === 'string' && s.trim() !== '');
+  const assetSlugs = [...new Set(
+    (atom.sources ?? [])
+      .map(s => (typeof s.asset_page_slug === 'string' ? normalizeSlug(s.asset_page_slug.trim()) : ''))
+      .filter(s => s !== ''),
+  )];
   if (assetSlugs.length === 0) return false;
 
   let changed = false;
   const existingDerived = frontmatter.derived_from;
-  const list: string[] = typeof existingDerived === 'string'
-    ? [existingDerived]
+  const rawList: string[] = typeof existingDerived === 'string'
+    ? (existingDerived.trim() !== '' ? [existingDerived.trim()] : [])
     : Array.isArray(existingDerived)
-      ? existingDerived.filter((item): item is string => typeof item === 'string')
+      ? existingDerived.filter((item): item is string => typeof item === 'string' && item.trim() !== '').map(item => item.trim())
       : [];
-  const merged = [...list];
+  const seenNormalized = new Set(rawList.map(item => normalizeSlug(item)));
+  const merged = [...rawList];
   for (const slug of assetSlugs) {
-    if (!merged.includes(slug)) {
+    if (!seenNormalized.has(slug)) {
+      seenNormalized.add(slug);
       merged.push(slug);
       changed = true;
     }
   }
-  if (changed || !Object.prototype.hasOwnProperty.call(frontmatter, 'derived_from')) {
+  const droppedEmpty = (typeof existingDerived === 'string' && existingDerived.trim() === '')
+    || (Array.isArray(existingDerived) && existingDerived.length !== rawList.length);
+  if (changed || droppedEmpty || !Object.prototype.hasOwnProperty.call(frontmatter, 'derived_from')) {
     frontmatter.derived_from = merged;
     changed = true;
   }
@@ -387,10 +455,13 @@ export interface ParsedAtomMarkdown {
 }
 
 export function parseAtomMarkdown(content: string): ParsedAtomMarkdown {
+  const offset = frontmatterBodyOffset(content);
+  if (offset === 0 && /^---\r?(?:\n|$)/.test(content)) {
+    invalidAtomFrontmatter('invalid_schema', 'Unclosed YAML frontmatter block in atom markdown.');
+  }
   const head = parseMarkdownHead(content);
   const rawFrontmatter = isPlainObject(head.frontmatter) ? head.frontmatter : {};
   const atom = parseAtomFrontmatter(rawFrontmatter);
-  const offset = frontmatterBodyOffset(content);
   const body = offset > 0 ? content.slice(offset) : content;
   return { atom, rawFrontmatter, body };
 }
@@ -400,33 +471,147 @@ export function serializeAtomMarkdown(parsed: ParsedAtomMarkdown): string {
   return dataFrontmatter.stringify(parsed.body, merged);
 }
 
+export interface AtomIdConflictOptions {
+  /** Acquire a transaction-scoped advisory lock on (sourceId, atomId) before checking. */
+  lockInTx?: boolean;
+  /** Whether the caller is an untrusted remote caller (defaults to false when disclosable is absent). */
+  remote?: boolean;
+  /** Authoritative slug-disclosure predicate (e.g. `slugDisclosable(tx, authority, conflictSlug)`). */
+  disclosable?: (conflictSlug: string) => Promise<boolean>;
+}
+
+
+
 /**
- * Guards against assigning a `atom_id` already held by another live atom page in the same source.
+ * Guards against assigning an `atom_id` already held by another live atom page in the same source.
  * Soft-deleted tombstones and updates to `currentSlug` itself are allowed.
+ * Never discloses private, restricted, or out-of-fence slugs to callers that cannot read them.
  */
 export async function assertNoLiveAtomIdConflict(
   exec: RawQuery,
   sourceId: string,
   atomId: string,
   currentSlug: string,
+  opts: AtomIdConflictOptions = {},
 ): Promise<void> {
-  const conflictSlug = await findLiveAtomIdConflict(exec, sourceId, atomId, currentSlug);
-  if (conflictSlug) {
+  const canonicalId = atomId.trim();
+  if (!canonicalId) return;
+  if (opts.lockInTx) {
+    await lockAtomIdInTx(exec, sourceId, canonicalId);
+  }
+  const conflictSlug = await findLiveAtomIdConflict(exec, sourceId, canonicalId, currentSlug);
+  if (!conflictSlug) return;
+  const canDisclose = opts.disclosable
+    ? await opts.disclosable(conflictSlug)
+    : opts.remote !== true;
+  if (canDisclose) {
     throw opError(
       'atom_id_conflict',
-      `atom_id "${atomId}" is already owned by live atom page "${conflictSlug}" in source "${sourceId}".`,
+      `atom_id "${canonicalId}" is already owned by live atom page "${conflictSlug}" in source "${sourceId}".`,
       'Update the existing atom page that owns that atom_id instead, or choose a distinct atom_id for a new atom.',
     );
+  }
+  throw opError(
+    'atom_id_conflict',
+    `atom_id "${canonicalId}" is already in use by another live atom in source "${sourceId}".`,
+    'Choose a distinct atom_id for this atom, or ask the brain owner to reconcile the existing atom.',
+  );
+}
+
+/**
+ * Synchronous parsed-frontmatter admission called AFTER structural YAML validation (`classifyImportHold`)
+ * and stored-type alignment (`alignWithStored`), BEFORE `contentHash` and markdown/DB serialization.
+ * Validates `atom/v2` fields, rejects nested ACLs fail-closed, trims `atom_id` in place, and mirrors
+ * canonicalized `sources[].asset_page_slug` into `derived_from` / `source_slug`.
+ */
+export function admitAtomFrontmatter(
+  parsed: { type?: unknown; frontmatter: Record<string, unknown> },
+): AtomV2Document | null {
+  const isAtom = parsed.type === 'atom' || parsed.frontmatter.schema === ATOM_SCHEMA_V2;
+  if (!isAtom) return null;
+  const atom = parseAtomFrontmatter(parsed.frontmatter);
+  if (atom.atom_id && typeof parsed.frontmatter.atom_id === 'string' && parsed.frontmatter.atom_id !== atom.atom_id) {
+    parsed.frontmatter.atom_id = atom.atom_id;
+  }
+  if (atom.sources && atom.sources.length > 0) {
+    syncAtomOriginLineage(parsed.frontmatter, atom);
+  }
+  return atom;
+}
+
+/** Extracts canonical `atom_id` from an atom page's frontmatter (for restore/streamed validation). */
+export function extractAtomIdFromFrontmatter(frontmatter: unknown): string | null {
+  if (!isPlainObject(frontmatter)) return null;
+  if (typeof frontmatter.atom_id === 'string' && frontmatter.atom_id.trim() !== '') {
+    return frontmatter.atom_id.trim();
+  }
+  if (typeof frontmatter.id === 'string' && frontmatter.id.trim() !== '') {
+    return frontmatter.id.trim();
+  }
+  return null;
+}
+
+/** Transactional conflict check for restore/streamed paths given already-parsed atom frontmatter. */
+export async function assertAtomFrontmatterIdAvailable(
+  tx: RawQuery,
+  sourceId: string,
+  slug: string,
+  type: unknown,
+  frontmatter: unknown,
+  opts: AtomIdConflictOptions = {},
+): Promise<void> {
+  const fm = isPlainObject(frontmatter) ? frontmatter : null;
+  if (type !== 'atom' && fm?.schema !== ATOM_SCHEMA_V2) return;
+  const atomId = extractAtomIdFromFrontmatter(fm);
+  if (!atomId) return;
+  await assertNoLiveAtomIdConflict(tx, sourceId, atomId, slug, { lockInTx: true, ...opts });
+}
+
+function extractDeclaredBatchAtomId(slug: string, content: string): string | null {
+  if (frontmatterBodyOffset(content) === 0) return null;
+  const head = parseMarkdownHead(content);
+  const raw = isPlainObject(head.frontmatter) ? head.frontmatter : null;
+  if (!raw) return null;
+  const declaredType = typeof raw.type === 'string' ? raw.type.trim() : undefined;
+  const normSlug = normalizeSlug(slug);
+  const isAtom = declaredType === 'atom'
+    || raw.schema === ATOM_SCHEMA_V2
+    || (declaredType === undefined && normSlug.startsWith('atoms/'));
+  if (!isAtom) return null;
+  return extractAtomIdFromFrontmatter(raw);
+}
+
+/**
+ * Refuses distinct pages in the same `put_pages` batch that declare the same `atom_id`,
+ * preventing intra-batch duplicate live `atom_id` admissions before `admitBatch`.
+ */
+export function refuseBatchAtomIdConflicts(
+  pages: ReadonlyArray<{ slug: string; content: string }>,
+  repeats: { repeatOf: ReadonlyArray<number | undefined>; refusals: Map<number, OperationError> },
+): void {
+  const byAtomId = new Map<string, number[]>();
+  for (let i = 0; i < pages.length; i++) {
+    if (repeats.repeatOf[i] !== undefined || repeats.refusals.has(i)) continue;
+    const atomId = extractDeclaredBatchAtomId(pages[i]!.slug, pages[i]!.content);
+    if (!atomId) continue;
+    byAtomId.set(atomId, [...(byAtomId.get(atomId) ?? []), i]);
+  }
+  for (const [atomId, indexes] of byAtomId.entries()) {
+    if (indexes.length < 2) continue;
+    for (const index of indexes) {
+      const others = indexes.filter(other => other !== index).map(other => `pages[${other}]`).join(', ');
+      repeats.refusals.set(index, opError(
+        'atom_id_conflict',
+        `atom_id "${atomId}" is declared by both pages[${index}] and ${others} in this batch; none of them was written.`,
+        'Assign a distinct atom_id to each distinct atom page, then resubmit only the refused pages with a new request_id.',
+      ));
+    }
   }
 }
 
 /**
- * Validates an incoming page write at admission time when it declares `type: atom` or `schema: atom/v2`.
- *
- * - Rejects nested `rights.visibility` / `rights.readable_by` and invalid `atom/v2` fields fail-closed.
- * - Rejects live duplicate `atom_id` values within `sourceId` (`atom_id_conflict`).
- * - When `mirrorLineage` is true and `sources[].asset_page_slug` introduces missing `derived_from` or
- *   `source_slug` entries, returns updated markdown with origin lineage mirrored; otherwise returns `null`.
+ * Direct standalone helper for validating an incoming markdown write when it declares `type: atom`
+ * or `schema: atom/v2`. Never rewrites markdown whose YAML frontmatter is unclosed or structurally invalid.
  */
 export async function validateAtomWriteAdmission(
   exec: RawQuery,
@@ -436,25 +621,33 @@ export async function validateAtomWriteAdmission(
     content: string;
     priorType?: string | null;
     mirrorLineage?: boolean;
+    remote?: boolean;
+    disclosable?: (conflictSlug: string) => Promise<boolean>;
   },
 ): Promise<string | null> {
-  const head = parseMarkdownHead(opts.content);
+  const offset = frontmatterBodyOffset(opts.content);
+  const head = parseMarkdownHead(opts.content, { validate: true });
+  if (offset === 0 && /^---\r?(?:\n|$)/.test(opts.content)) return null;
+  if (head.errors && head.errors.length > 0) return null;
   const raw = isPlainObject(head.frontmatter) ? head.frontmatter : {};
   const declaredType = typeof raw.type === 'string' ? raw.type.trim() : undefined;
+  const normSlug = normalizeSlug(opts.slug);
   const isAtom = declaredType === 'atom'
-    || (declaredType === undefined && opts.priorType === 'atom')
+    || (declaredType === undefined && (opts.priorType === 'atom' || normSlug.startsWith('atoms/')))
     || raw.schema === ATOM_SCHEMA_V2;
   if (!isAtom) return null;
 
   const atom = parseAtomFrontmatter(raw);
   if (atom.atom_id) {
-    await assertNoLiveAtomIdConflict(exec, opts.sourceId, atom.atom_id, opts.slug);
+    await assertNoLiveAtomIdConflict(exec, opts.sourceId, atom.atom_id, opts.slug, {
+      remote: opts.remote,
+      disclosable: opts.disclosable,
+    });
   }
   if (!opts.mirrorLineage || !atom.sources || atom.sources.length === 0) return null;
 
   const updatedRaw = structuredClone(raw);
   if (!syncAtomOriginLineage(updatedRaw, atom)) return null;
-  const offset = frontmatterBodyOffset(opts.content);
   const body = offset > 0 ? opts.content.slice(offset) : opts.content;
   return dataFrontmatter.stringify(body, updatedRaw);
 }

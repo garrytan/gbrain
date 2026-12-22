@@ -13,36 +13,48 @@ import {
   type VerificationState,
 } from './schema.ts';
 
-/** Patterns forbidden in durable locators: OS absolute paths, SSH/file URIs, and signed/credential query params. */
+/** Patterns forbidden in durable locators: OS absolute/UNC paths, file/SSH/SFTP/SCP URIs, URL userinfo, and signed/credential params. */
 const UNSAFE_LOCATOR_PATTERNS: ReadonlyArray<RegExp> = [
   /^\//,
-  /^[A-Za-z]:\\/,
-  /^file:\/\//i,
-  /^ssh:\/\//i,
-  /[?&](?:X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|Signature|AWSAccessKeyId|api_key|X-Emby-Token|playback_token|token)=/i,
+  /^[A-Za-z]:[\\/]/,
+  /^\\\\/,
+  /^(?:file|ssh|sftp|scp):/i,
+  /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*@/i,
+  /[?&#](?:X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|X-Goog-Signature|X-Goog-Credential|Signature|AWSAccessKeyId|GoogleAccessId|sig|se|sp|sv|st|sr|api[_-]?key|access[_-]?token|auth[_-]?token|X-Emby-Token|playback_token|token)=/i,
 ];
 
 const SCOPE_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,127}$/;
 const ADAPTER_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const HEX16_RE = /^[0-9a-f]{16}$/;
 const HEX_FULL_OR_16_RE = /^[0-9a-f]{16,128}$/i;
+const DECIMAL_INT_RE = /^-?\d+$/;
+const DECIMAL_NONNEG_NUM_RE = /^\d+(?:\.\d+)?$/;
+const EXTRA_KEY_RE = /^[a-z0-9_]+$/;
 
 /**
- * Matches a well-formed inline `cit:v1:` URI:
- * `cit:v1:<scope_slug>:<fp16>:<adapter_id>:<pct_doc_key>#<fragment>`
- * Used by citation validation to accept canonical citations while rejecting broken `cit:v1:` strings.
+ * Matches a well-formed inline `cit:v1:` URI bounded by token delimiters (allowing trailing sentence punctuation).
  */
-export const CIT_V1_INLINE_RE = /\bcit:v1:[a-z0-9][a-z0-9_-]{0,127}:[0-9a-f]{16}:[a-z0-9][a-z0-9-]{0,63}:[^\s#\]\)>]+#(?:t=\d+-\d+|raw_bytes=\d+-\d+;slice=[0-9a-f]{16}|rev=[^\s;\]\)>]+(?:;(?:lines=\d+-\d+|chars=\d+-\d+|region=[^\s;\]\)>]+))?)(?:;[a-z0-9_]+=[^\s;\]\)>]+)*/;
+export const CIT_V1_INLINE_RE = /\bcit:v1:[a-z0-9][a-z0-9_-]{0,127}:[0-9a-f]{16}:[a-z0-9][a-z0-9-]{0,63}:[^\s#\]\)>"']+#(?:t=\d+-\d+|raw_bytes=\d+-\d+;slice=[0-9a-f]{16}|rev=[^\s;\]\)>"']+(?:;(?:lines=\d+-\d+|chars=\d+-\d+|region=[^\s;\]\)>"']+))?)(?:;[a-z0-9_]+=[^\s;\]\)>"']+)*(?=$|[\s\]\)>"']|[.,;:!?](?=$|[\s\]\)>"']))/;
 
-function assertSafeLocatorString(field: string, value: string): void {
-  if (value.trim() === '') {
+/** Extracts candidate `cit:v1:` tokens in prose for whole-token strict `parseCitationId` validation. */
+export const CIT_V1_CANDIDATE_RE = /(?:^|[\s([<"'])(cit:v1:[^\s\]\)>"']+)/g;
+
+export function asTimestampString(value: unknown): string | null {
+  if (typeof value === 'string') return value;
+  if (value instanceof Date && !Number.isNaN(value.getTime())) return value.toISOString();
+  return null;
+}
+
+export function assertSafeLocatorString(field: string, value: string): void {
+  const trimmed = value.trim();
+  if (trimmed === '') {
     invalidAtomFrontmatter('invalid_locator', 'Locator field "' + field + '" must not be empty.');
   }
   for (const pattern of UNSAFE_LOCATOR_PATTERNS) {
-    if (pattern.test(value)) {
+    if (pattern.test(trimmed)) {
       invalidAtomFrontmatter(
         'unsafe_locator_uri',
-        'Locator field "' + field + '" must be a durable reference, not an OS path, SSH URI, or signed/credentialed URL.',
+        'Locator field "' + field + '" must be a durable reference, not an OS path, SSH/file URI, userinfo URL, or signed/credentialed URL.',
       );
     }
   }
@@ -211,6 +223,14 @@ export function validateSourceLocator(raw: unknown): SourceLocatorV2 {
   for (const key of ['archival_origin', 'speaker', 'verbatim_quote', 'machine_description', 'extractor_name', 'extractor_version', 'language', 'reviewer', 'reviewed_at'] as const) {
     const val = raw[key];
     if (val === undefined || val === null) continue;
+    if (key === 'reviewed_at') {
+      const ts = asTimestampString(val);
+      if (ts === null) {
+        invalidAtomFrontmatter('invalid_locator', 'Locator field "reviewed_at" must be a string or valid YAML timestamp.');
+      }
+      out.reviewed_at = ts;
+      continue;
+    }
     if (typeof val !== 'string') {
       invalidAtomFrontmatter('invalid_locator', 'Locator field "' + key + '" must be a string.');
     }
@@ -267,9 +287,9 @@ export interface CitationIdParts {
   fragment: CitationFragment;
 }
 
-/** Escapes citation delimiter characters (%, :, #, ;, =, whitespace) while keeping / readable. */
+/** Percent-encodes citation delimiters (%, :, #, ;, =, brackets, and any Unicode whitespace) as valid UTF-8 while keeping / readable. */
 export function encodeCitationToken(raw: string): string {
-  return raw.replace(/[%:#;=\s]/g, ch => '%' + ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0'));
+  return raw.replace(/[%:#;=\s()[\]<>]/g, ch => (ch === '(' ? '%28' : ch === ')' ? '%29' : encodeURIComponent(ch)));
 }
 
 export function decodeCitationToken(encoded: string): string {
@@ -307,14 +327,20 @@ export function formatCitationId(parts: CitationIdParts): string {
   if (f.kind === 'time') {
     validateIntTuple('range_ms', [f.startMs, f.endMs], { minStart: 0 });
     const segs = ['t=' + f.startMs + '-' + f.endMs];
-    if (f.editionId !== undefined) segs.push('ed=' + encodeCitationToken(f.editionId));
+    if (f.editionId !== undefined) {
+      if (f.editionId.trim() === '') invalidAtomFrontmatter('invalid_locator', 'cit:v1 editionId must be non-empty.');
+      segs.push('ed=' + encodeCitationToken(f.editionId));
+    }
     if (f.channel !== undefined) {
       if (!EVIDENCE_CHANNEL_SET.has(f.channel)) invalidAtomFrontmatter('invalid_locator', 'Invalid channel "' + f.channel + '".');
       segs.push('ch=' + f.channel);
     }
-    if (f.timebase !== undefined) segs.push('tb=' + encodeCitationToken(f.timebase));
+    if (f.timebase !== undefined) {
+      if (f.timebase.trim() === '') invalidAtomFrontmatter('invalid_locator', 'cit:v1 timebase must be non-empty.');
+      segs.push('tb=' + encodeCitationToken(f.timebase));
+    }
     if (f.reelOffsetMs !== undefined) {
-      if (!Number.isInteger(f.reelOffsetMs)) invalidAtomFrontmatter('invalid_range', 'reelOffsetMs must be an integer.');
+      if (!Number.isSafeInteger(f.reelOffsetMs)) invalidAtomFrontmatter('invalid_range', 'reelOffsetMs must be a safe integer.');
       segs.push('ro=' + f.reelOffsetMs);
     }
     frag = segs.join(';');
@@ -325,16 +351,25 @@ export function formatCitationId(parts: CitationIdParts): string {
     }
     const segs = ['raw_bytes=' + f.startByte + '-' + f.endByte, 'slice=' + f.sliceSha256_16];
     if (f.extras) {
-      for (const [k, v] of Object.entries(f.extras)) segs.push(k + '=' + encodeCitationToken(v));
+      for (const [k, v] of Object.entries(f.extras)) {
+        if (!EXTRA_KEY_RE.test(k) || k === 'raw_bytes' || k === 'slice') {
+          invalidAtomFrontmatter('invalid_locator', 'Invalid raw_bytes extra key "' + k + '".');
+        }
+        if (v.trim() === '') invalidAtomFrontmatter('invalid_locator', 'raw_bytes extra "' + k + '" must be non-empty.');
+        segs.push(k + '=' + encodeCitationToken(v));
+      }
     }
     frag = segs.join(';');
   } else if (f.kind === 'lines') {
+    if (f.rev.trim() === '') invalidAtomFrontmatter('invalid_locator', 'cit:v1 rev must be non-empty.');
     validateIntTuple('line_range', [f.startLine, f.endLine], { minStart: 1, allowEqual: true });
     frag = 'rev=' + encodeCitationToken(f.rev) + ';lines=' + f.startLine + '-' + f.endLine;
   } else if (f.kind === 'chars') {
+    if (f.rev.trim() === '') invalidAtomFrontmatter('invalid_locator', 'cit:v1 rev must be non-empty.');
     validateIntTuple('char_range', [f.startChar, f.endChar], { minStart: 0 });
     frag = 'rev=' + encodeCitationToken(f.rev) + ';chars=' + f.startChar + '-' + f.endChar;
   } else if (f.kind === 'region') {
+    if (f.rev.trim() === '') invalidAtomFrontmatter('invalid_locator', 'cit:v1 rev must be non-empty.');
     const segs = ['rev=' + encodeCitationToken(f.rev)];
     if (f.region) {
       validateImageRegion(f.region);
@@ -364,6 +399,7 @@ export function parseCitationId(uri: string): CitationIdParts | null {
 
   const head = uri.slice(0, hashIdx);
   const fragStr = uri.slice(hashIdx + 1);
+  if (/[#\s]/.test(fragStr)) return null;
 
   const parts: string[] = [];
   let start = 0;
@@ -401,6 +437,8 @@ export function parseCitationId(uri: string): CitationIdParts | null {
   }
 
   if (kv.has('t')) {
+    const allowedTime = new Set(['t', 'ed', 'ch', 'tb', 'ro']);
+    for (const k of kv.keys()) if (!allowedTime.has(k)) return null;
     const pair = parseIntPair(kv.get('t')!);
     if (!pair || pair[1] <= pair[0]) return null;
     const frag: Extract<CitationFragment, { kind: 'time' }> = {
@@ -409,16 +447,26 @@ export function parseCitationId(uri: string): CitationIdParts | null {
       endMs: pair[1],
     };
     try {
-      if (kv.has('ed')) frag.editionId = decodeCitationToken(kv.get('ed')!);
+      if (kv.has('ed')) {
+        const ed = decodeCitationToken(kv.get('ed')!);
+        if (ed.trim() === '') return null;
+        frag.editionId = ed;
+      }
       if (kv.has('ch')) {
         const ch = kv.get('ch')!;
         if (!EVIDENCE_CHANNEL_SET.has(ch)) return null;
         frag.channel = ch as EvidenceChannel;
       }
-      if (kv.has('tb')) frag.timebase = decodeCitationToken(kv.get('tb')!);
+      if (kv.has('tb')) {
+        const tb = decodeCitationToken(kv.get('tb')!);
+        if (tb.trim() === '') return null;
+        frag.timebase = tb;
+      }
       if (kv.has('ro')) {
-        const ro = Number(kv.get('ro')!);
-        if (!Number.isInteger(ro)) return null;
+        const rawRo = kv.get('ro')!;
+        if (!DECIMAL_INT_RE.test(rawRo)) return null;
+        const ro = Number(rawRo);
+        if (!Number.isSafeInteger(ro)) return null;
         frag.reelOffsetMs = ro;
       }
     } catch {
@@ -434,8 +482,11 @@ export function parseCitationId(uri: string): CitationIdParts | null {
     const extras: Record<string, string> = {};
     for (const [k, v] of kv.entries()) {
       if (k === 'raw_bytes' || k === 'slice') continue;
+      if (!EXTRA_KEY_RE.test(k)) return null;
       try {
-        extras[k] = decodeCitationToken(v);
+        const decoded = decodeCitationToken(v);
+        if (decoded.trim() === '') return null;
+        extras[k] = decoded;
       } catch {
         return null;
       }
@@ -457,20 +508,26 @@ export function parseCitationId(uri: string): CitationIdParts | null {
     } catch {
       return null;
     }
+    if (rev.trim() === '') return null;
     if (kv.has('lines')) {
+      if (kv.size !== 2) return null;
       const pair = parseIntPair(kv.get('lines')!);
       if (!pair || pair[0] < 1 || pair[1] < pair[0]) return null;
       return { scopeSlug, fp16, adapterId, docKey, fragment: { kind: 'lines', rev, startLine: pair[0], endLine: pair[1] } };
     }
     if (kv.has('chars')) {
+      if (kv.size !== 2) return null;
       const pair = parseIntPair(kv.get('chars')!);
       if (!pair || pair[1] <= pair[0]) return null;
       return { scopeSlug, fp16, adapterId, docKey, fragment: { kind: 'chars', rev, startChar: pair[0], endChar: pair[1] } };
     }
     if (kv.has('region')) {
+      if (kv.size !== 2) return null;
       const partsR = kv.get('region')!.split(',');
       if (partsR.length !== 4 && partsR.length !== 5) return null;
-      const [x, y, w, h] = partsR.slice(0, 4).map(Number);
+      const coordStrings = partsR.slice(0, 4);
+      if (coordStrings.some(s => !DECIMAL_NONNEG_NUM_RE.test(s))) return null;
+      const [x, y, w, h] = coordStrings.map(Number);
       const unit = partsR[4];
       if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(w) || !Number.isFinite(h)) return null;
       if (x! < 0 || y! < 0 || w! <= 0 || h! <= 0) return null;
@@ -479,6 +536,7 @@ export function parseCitationId(uri: string): CitationIdParts | null {
       const region: ImageRegionV2 = unit ? { x: x!, y: y!, w: w!, h: h!, unit } : { x: x!, y: y!, w: w!, h: h! };
       return { scopeSlug, fp16, adapterId, docKey, fragment: { kind: 'region', rev, region } };
     }
+    if (kv.size !== 1) return null;
     return { scopeSlug, fp16, adapterId, docKey, fragment: { kind: 'region', rev } };
   }
 

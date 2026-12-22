@@ -65,8 +65,8 @@ export function pagePreimage(row: PageRowData): Preimage {
   return row.segmented || row.compiled_truth === null || bytes > PREIMAGE_MAX_BYTES ? { json: null, bytes } : { json, bytes };
 }
 
-export function pageItemRow(row: PageRowData, owned: boolean): ItemRow {
-  return { key: row.slug, identityHash: pageIdentityHash(row), live: !row.deleted, owned, segmented: row.segmented, preimage: () => pagePreimage(row) };
+export function pageItemRow(row: PageRowData, owned: boolean, isProtected = false): ItemRow {
+  return { key: row.slug, identityHash: pageIdentityHash(row), live: !row.deleted, owned, segmented: row.segmented, ...(isProtected ? { protected: true } : {}), preimage: () => pagePreimage(row) };
 }
 
 export function preimageIdentity(preimage: Record<string, unknown>): string {

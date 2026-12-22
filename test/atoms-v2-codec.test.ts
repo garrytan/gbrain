@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { operationsByName } from '../src/core/operations.ts';
 import { ATOM_TYPES } from '../src/core/cycle/extract-atoms-schema.ts';
 import {
@@ -11,6 +11,8 @@ import {
   ATOM_SCHEMA_V2,
   assertNoLiveAtomIdConflict,
   effectivePublicationRights,
+  encodeCitationToken,
+  decodeCitationToken,
   formatCitationId,
   formatTimecodeMs,
   isValidCitationId,
@@ -33,6 +35,11 @@ import {
   preserveAtomMarkdownMetadata,
 } from '../src/core/persistence/atom-preservation.ts';
 import { citationValidator } from '../src/core/output/validators/citation.ts';
+import { importFromContent } from '../src/core/import-file.ts';
+import { publishGeneration } from '../src/core/generations/publish.ts';
+import { planManagedGeneration } from '../src/core/generations/managed.ts';
+import { atomGenerationAdapter, atomOwnerKey } from '../src/core/generations/adapters/atoms.ts';
+import { markdownItem } from '../src/core/generations/adapters/page.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends, type TestBackend } from './helpers/test-backends.ts';
@@ -534,7 +541,7 @@ describe('atom-preservation v2 protection & live atom_id_conflict (Postgres + PG
           }
           expect(badErr).toBeInstanceOf(OperationError);
           expect((badErr as OperationError).code).toBe('invalid_atom_frontmatter');
-          expect((badErr as OperationError).reason).toBe('nested_acl_forbidden');
+          expect((badErr as OperationError).message).toContain('rights.visibility');
         }
 
         const slug1 = 'atoms/2026-06-21/put-live-v2-a1b2c3d4';
@@ -563,7 +570,566 @@ describe('atom-preservation v2 protection & live atom_id_conflict (Postgres + PG
         }
         expect(dupErr).toBeInstanceOf(OperationError);
         expect((dupErr as OperationError).code).toBe('atom_id_conflict');
+        // Remote caller must never learn the slug of a private/restricted atom page via atom_id_conflict
+        expect((dupErr as OperationError).message).not.toContain(slug1);
+
+        // Trusted local caller DOES receive the conflicting slug
+        let localDupErr: unknown;
+        try {
+          await operationsByName.put_page!.handler(makeCtx(false), {
+            slug: 'atoms/2026-06-21/put-live-v2-dup-local-b1b2c3d4',
+            source_id: SRC,
+            request_id: randomUUID(),
+            content: `---\ntype: atom\nschema: atom/v2\natom_id: atom:put-live-1\nkind: claim\n---\nDuplicate local.\n`,
+          });
+        } catch (err) {
+          localDupErr = err;
+        }
+        expect(localDupErr).toBeInstanceOf(OperationError);
+        expect((localDupErr as OperationError).code).toBe('atom_id_conflict');
+        expect((localDupErr as OperationError).message).toContain(slug1);
+      }), 60_000);
+
+      test('re-extraction never retires an atom promoted to atom_owner: curated (unmanaged publishGeneration + managed planManagedGeneration)', () => withBrain(backend, async (engine) => {
+        const originSlug = 'notes/founder-interview';
+        await engine.putPage(originSlug, {
+          type: 'note',
+          title: 'Founder Interview',
+          compiled_truth: 'Original source text for extraction generation 1.',
+          timeline: '',
+          frontmatter: { visibility: 'world' },
+        }, { sourceId: SRC });
+
+        const key = { kind: 'atom', sourceId: SRC, ownerKey: atomOwnerKey({ kind: 'page', slug: originSlug }) };
+        const slugCurated = 'atoms/2026-06-21/alpha-111111';
+        const slugRetired = 'atoms/2026-06-21/beta-222222';
+        const slugNext = 'atoms/2026-06-21/gamma-333333';
+
+        const gen1 = await publishGeneration(engine, atomGenerationAdapter, {
+          key,
+          items: [
+            markdownItem(slugCurated, `---\ntype: atom\natom_type: insight\nsource_slug: ${originSlug}\nextracted_by: extract_atoms_v1\nvisibility: world\n---\n# Alpha\n\nFirst extracted insight.\n`),
+            markdownItem(slugRetired, `---\ntype: atom\natom_type: insight\nsource_slug: ${originSlug}\nextracted_by: extract_atoms_v1\nvisibility: world\n---\n# Beta\n\nSecond extracted insight.\n`),
+          ],
+          runId: 'run-extract-1',
+        });
+        expect(gen1.state).toBe('published');
+
+        // User curates alpha-111111 into a durable atom/v2 curated record
+        await engine.putPage(slugCurated, {
+          type: 'atom',
+          title: 'Alpha Curated',
+          compiled_truth: 'User-curated durable insight.',
+          timeline: '',
+          frontmatter: {
+            schema: 'atom/v2',
+            atom_id: 'atom:curated-survives-reextract',
+            atom_owner: 'curated',
+            kind: 'observation',
+            source_slug: originSlug,
+            extracted_by: 'extract_atoms_v1',
+            visibility: 'world',
+          },
+        }, { sourceId: SRC });
+
+        // Managed plan preview MUST NOT schedule slugCurated for retirement
+        const managedPlan = await planManagedGeneration(engine, atomGenerationAdapter, {
+          key,
+          items: [
+            markdownItem(slugNext, `---\ntype: atom\natom_type: insight\nsource_slug: ${originSlug}\nextracted_by: extract_atoms_v1\nvisibility: world\n---\n# Gamma\n\nFresh extracted insight.\n`),
+          ],
+          runId: 'run-managed-2',
+        });
+        expect(managedPlan.kind).toBe('publish');
+        if (managedPlan.kind === 'publish') {
+          const retiredSlugs = managedPlan.members.filter(m => m.action === 'retire').map(m => m.slug);
+          expect(retiredSlugs).toContain(slugRetired);
+          expect(retiredSlugs).not.toContain(slugCurated);
+        }
+
+        // Unmanaged re-extraction MUST keep slugCurated live and retire only slugRetired
+        const gen2 = await publishGeneration(engine, atomGenerationAdapter, {
+          key,
+          items: [
+            markdownItem(slugNext, `---\ntype: atom\natom_type: insight\nsource_slug: ${originSlug}\nextracted_by: extract_atoms_v1\nvisibility: world\n---\n# Gamma\n\nFresh extracted insight.\n`),
+          ],
+          runId: 'run-extract-2',
+        });
+        expect(gen2.state).toBe('published');
+        if (gen2.state === 'published') {
+          expect(gen2.retired).toContain(slugRetired);
+          expect(gen2.retired).not.toContain(slugCurated);
+          expect(gen2.protected).toContain(slugCurated);
+        }
+        const curatedAfter = await engine.getPage(slugCurated, { sourceId: SRC });
+        expect(curatedAfter).not.toBeNull();
+        expect(curatedAfter!.deleted_at).toBeNull();
+        const retiredAfter = await engine.getPage(slugRetired, { sourceId: SRC });
+        expect(retiredAfter).toBeNull();
+      }), 60_000);
+
+      test('malformed YAML (ambiguous_protected_key & MISSING_CLOSE) is never erased by atom lineage mirroring', () => withBrain(backend, async (engine) => {
+        const ctx = {
+          engine,
+          remote: false,
+          dryRun: false,
+          sourceId: SRC,
+          config: { engine: engine.kind } as never,
+          logger: { info() {}, warn() {}, error() {} },
+        };
+
+        // ambiguous_protected_key
+        let ambigErr: unknown;
+        try {
+          await operationsByName.put_page!.handler(ctx, {
+            slug: 'atoms/2026-06-21/ambig-vis-a1b2c3d4',
+            source_id: SRC,
+            request_id: randomUUID(),
+            content: `---\ntype: atom\nvisibility: private: secret\nsources:\n  - medium: video_shot\n    asset_page_slug: media/demo-cut-a\n---\nBody.\n`,
+          });
+        } catch (err) {
+          ambigErr = err;
+        }
+        expect(ambigErr).toBeInstanceOf(OperationError);
+        expect((ambigErr as OperationError).canonicalCode).toBe('invalid_frontmatter');
+        expect((ambigErr as OperationError).message).toContain('ambiguous protected key');
+
+        // MISSING_CLOSE unclosed frontmatter fence
+        let unclosedErr: unknown;
+        try {
+          await operationsByName.put_page!.handler(ctx, {
+            slug: 'atoms/2026-06-21/unclosed-a1b2c3d4',
+            source_id: SRC,
+            request_id: randomUUID(),
+            content: `---\ntype: atom\nvisibility: private\nsources:\n  - medium: text_passage\n    asset_page_slug: notes/a\nBody without closing fence.\n`,
+          });
+        } catch (err) {
+          unclosedErr = err;
+        }
+        expect(unclosedErr).toBeInstanceOf(OperationError);
+        expect((unclosedErr as OperationError).canonicalCode).toBe('invalid_frontmatter');
+      }), 60_000);
+
+      test('edit_page, restore_page, revert_version, commit_page_upload, path-inferred atoms/*, and importFromContent enforce atom/v2 admission', () => withBrain(backend, async (engine) => {
+        const ctx = {
+          engine,
+          remote: false,
+          dryRun: false,
+          sourceId: SRC,
+          config: { engine: engine.kind } as never,
+          logger: { info() {}, warn() {}, error() {} },
+        };
+
+        // 1. Path-inferred atoms/* without explicit type: atom still mirrors normalized lineage and rejects nested ACL
+        let inferredBad: unknown;
+        try {
+          await operationsByName.put_page!.handler(ctx, {
+            slug: 'atoms/2026-06-21/inferred-bad',
+            source_id: SRC,
+            request_id: randomUUID(),
+            content: `---\nrights:\n  visibility: private\n---\nBody.\n`,
+          });
+        } catch (err) {
+          inferredBad = err;
+        }
+        expect(inferredBad).toBeInstanceOf(OperationError);
+        expect((inferredBad as OperationError).code).toBe('invalid_atom_frontmatter');
+
+        await operationsByName.put_page!.handler(ctx, {
+          slug: 'atoms/2026-06-21/inferred-good',
+          source_id: SRC,
+          request_id: randomUUID(),
+          content: `---\nsources:\n  - medium: text_passage\n    asset_page_slug: '  Media/Private_Clip '\n---\nBody.\n`,
+        });
+        const inferredStored = await engine.getPage('atoms/2026-06-21/inferred-good', { sourceId: SRC });
+        expect(inferredStored!.type).toBe('atom');
+        expect(inferredStored!.frontmatter.derived_from).toEqual(['media/private_clip']);
+        expect(inferredStored!.frontmatter.source_slug).toBe('media/private_clip');
+
+        // 2. edit_page enforces nested-ACL refusal, lineage mirroring, and atom_id_conflict
+        const editSlug = 'atoms/2026-06-21/edit-target';
+        await operationsByName.put_page!.handler(ctx, {
+          slug: editSlug,
+          source_id: SRC,
+          request_id: randomUUID(),
+          content: `---\ntype: atom\nschema: atom/v2\natom_id: atom:edit-1\nkind: claim\n---\nInitial body.\n`,
+        });
+
+        const editSnap = await engine.readPageSnapshot(editSlug, { sourceId: SRC });
+        let editBad: unknown;
+        try {
+          await operationsByName.edit_page!.handler(ctx, {
+            slug: editSlug,
+            source_id: SRC,
+            expected_revision: editSnap!.revision,
+            request_id: randomUUID(),
+            edits: [{ old_text: 'kind: claim', new_text: 'kind: claim\nrights:\n  visibility: private' }],
+          });
+        } catch (err) {
+          editBad = err;
+        }
+        expect(editBad).toBeInstanceOf(OperationError);
+        expect((editBad as OperationError).code).toBe('invalid_atom_frontmatter');
+
+        await operationsByName.edit_page!.handler(ctx, {
+          slug: editSlug,
+          source_id: SRC,
+          expected_revision: editSnap!.revision,
+          request_id: randomUUID(),
+          edits: [{ old_text: 'kind: claim', new_text: 'kind: claim\nsources:\n  - medium: video_shot\n    asset_page_slug: Media/Clip-Edited\n    range_ms: [1000, 2000]' }],
+        });
+        const edited = await engine.getPage(editSlug, { sourceId: SRC });
+        expect(edited!.frontmatter.derived_from).toEqual(['media/clip-edited']);
+        expect(edited!.frontmatter.source_slug).toBe('media/clip-edited');
+
+        // 3. restore_page refuses resurrecting a tombstoned atom_id already claimed by another live atom
+        const restoreSlugA = 'atoms/2026-06-21/restore-a';
+        const restoreSlugB = 'atoms/2026-06-21/restore-b';
+        await operationsByName.put_page!.handler(ctx, {
+          slug: restoreSlugA,
+          source_id: SRC,
+          request_id: randomUUID(),
+          content: `---\ntype: atom\nschema: atom/v2\natom_id: atom:restore-dup\nkind: observation\n---\nA.\n`,
+        });
+        const snapRestoreA = await engine.readPageSnapshot(restoreSlugA, { sourceId: SRC });
+        await operationsByName.delete_page!.handler(ctx, {
+          slug: restoreSlugA,
+          source_id: SRC,
+          expected_revision: snapRestoreA!.revision,
+          request_id: randomUUID(),
+        });
+        const snapDeletedA = await engine.readPageSnapshot(restoreSlugA, { sourceId: SRC, includeDeleted: true });
+        await operationsByName.put_page!.handler(ctx, {
+          slug: restoreSlugB,
+          source_id: SRC,
+          request_id: randomUUID(),
+          content: `---\ntype: atom\nschema: atom/v2\natom_id: atom:restore-dup\nkind: observation\n---\nB.\n`,
+        });
+        let restoreErr: unknown;
+        try {
+          await operationsByName.restore_page!.handler(ctx, {
+            slug: restoreSlugA,
+            source_id: SRC,
+            expected_revision: snapDeletedA!.revision,
+            request_id: randomUUID(),
+          });
+        } catch (err) {
+          restoreErr = err;
+        }
+        expect(restoreErr).toBeInstanceOf(OperationError);
+        expect((restoreErr as OperationError).code).toBe('atom_id_conflict');
+
+        // 4. revert_version refuses reverting back to an atom_id now owned by another live atom
+        const revSlugA = 'atoms/2026-06-21/rev-a';
+        const revSlugB = 'atoms/2026-06-21/rev-b';
+        await operationsByName.put_page!.handler(ctx, {
+          slug: revSlugA,
+          source_id: SRC,
+          request_id: randomUUID(),
+          content: `---\ntype: atom\nschema: atom/v2\natom_id: atom:rev-v1\nkind: observation\n---\nRev 1.\n`,
+        });
+        const revSnapV1 = await engine.readPageSnapshot(revSlugA, { sourceId: SRC });
+        await operationsByName.put_page!.handler(ctx, {
+          slug: revSlugA,
+          source_id: SRC,
+          expected_revision: revSnapV1!.revision,
+          request_id: randomUUID(),
+          content: `---\ntype: atom\nschema: atom/v2\natom_id: atom:rev-v2\nkind: observation\n---\nRev 2.\n`,
+        });
+        const versions = await engine.executeRaw<{ id: number }>(
+          `SELECT v.id FROM page_versions v JOIN pages p ON p.id = v.page_id WHERE p.source_id = $1 AND p.slug = $2 ORDER BY v.id ASC`,
+          [SRC, revSlugA],
+        );
+        expect(versions.length).toBeGreaterThanOrEqual(1);
+        await operationsByName.put_page!.handler(ctx, {
+          slug: revSlugB,
+          source_id: SRC,
+          request_id: randomUUID(),
+          content: `---\ntype: atom\nschema: atom/v2\natom_id: atom:rev-v1\nkind: observation\n---\nNow B owns rev-v1.\n`,
+        });
+        const revSnapA = await engine.readPageSnapshot(revSlugA, { sourceId: SRC });
+        let revertErr: unknown;
+        try {
+          await operationsByName.revert_version!.handler(ctx, {
+            slug: revSlugA,
+            source_id: SRC,
+            expected_revision: revSnapA!.revision,
+            version_id: Number(versions[0]!.id),
+            request_id: randomUUID(),
+          });
+        } catch (err) {
+          revertErr = err;
+        }
+        expect(revertErr).toBeInstanceOf(OperationError);
+        expect((revertErr as OperationError).code).toBe('atom_id_conflict');
+
+        // 5. commit_page_upload (staged upload) enforces nested-ACL refusal and mirrors lineage
+        const stagedContent = `---\ntype: atom\nschema: atom/v2\natom_id: atom:staged-ok\nkind: observation\nsources:\n  - medium: video_shot\n    asset_page_slug: media/staged-src\n    range_ms: [0, 1000]\n---\nStaged atom.\n`;
+        const stagedBytes = Buffer.from(stagedContent, 'utf8');
+        const stagedSha = createHash('sha256').update(stagedBytes).digest('hex');
+        const beginRes = await operationsByName.begin_page_upload!.handler(ctx, {
+          slug: 'atoms/2026-06-21/staged-ok',
+          source_id: SRC,
+          mode: 'create',
+          total_bytes: stagedBytes.length,
+          sha256: stagedSha,
+          request_id: randomUUID(),
+        }) as { upload_id: string };
+        await operationsByName.upload_page_part!.handler(ctx, {
+          upload_id: beginRes.upload_id,
+          part: 0,
+          text: stagedContent,
+          part_sha256: stagedSha,
+        });
+        await operationsByName.commit_page_upload!.handler(ctx, { upload_id: beginRes.upload_id });
+        const stagedPage = await engine.getPage('atoms/2026-06-21/staged-ok', { sourceId: SRC });
+        expect(stagedPage!.frontmatter.derived_from).toEqual(['media/staged-src']);
+        expect(stagedPage!.frontmatter.source_slug).toBe('media/staged-src');
+
+        // 6. Direct importFromContent (sync path) mirrors normalized lineage and rejects live atom_id conflict
+        await importFromContent(engine, 'atoms/2026-06-21/synced-atom', `---\ntype: atom\nschema: atom/v2\natom_id: atom:synced-1\nkind: observation\nsources:\n  - medium: text_passage\n    asset_page_slug: 'Notes/Private_Doc'\n---\nSynced.\n`, { sourceId: SRC, noEmbed: true, remote: false });
+        const synced = await engine.getPage('atoms/2026-06-21/synced-atom', { sourceId: SRC });
+        expect(synced!.frontmatter.derived_from).toEqual(['notes/private_doc']);
+        let syncDupErr: unknown;
+        try {
+          await importFromContent(engine, 'atoms/2026-06-21/synced-atom-dup', `---\ntype: atom\nschema: atom/v2\natom_id: atom:synced-1\nkind: observation\n---\nDup synced.\n`, { sourceId: SRC, noEmbed: true, remote: false });
+        } catch (err) {
+          syncDupErr = err;
+        }
+        expect(syncDupErr).toBeInstanceOf(OperationError);
+        expect((syncDupErr as OperationError).code).toBe('atom_id_conflict');
+      }), 60_000);
+
+      test('put_pages refuses intra-batch duplicate atom_ids and untrimmed DB atom_ids still trigger atom_id_conflict', () => withBrain(backend, async (engine) => {
+        const ctx = {
+          engine,
+          remote: false,
+          dryRun: false,
+          sourceId: SRC,
+          config: { engine: engine.kind } as never,
+          logger: { info() {}, warn() {}, error() {} },
+        };
+
+        // Untrimmed DB atom_id matches trimmed incoming atom_id
+        await engine.putPage('atoms/2026-06-21/padded-db', {
+          type: 'atom',
+          title: 'Padded',
+          compiled_truth: 'Body.',
+          timeline: '',
+          frontmatter: { schema: 'atom/v2', atom_id: '  atom:padded-1  ' },
+        }, { sourceId: SRC });
+        let paddedErr: unknown;
+        try {
+          await assertNoLiveAtomIdConflict(engine, SRC, 'atom:padded-1', 'atoms/2026-06-21/other-padded');
+        } catch (err) {
+          paddedErr = err;
+        }
+        expect(paddedErr).toBeInstanceOf(OperationError);
+        expect((paddedErr as OperationError).code).toBe('atom_id_conflict');
+
+        // Intra-batch put_pages duplicate atom_id
+        const batchRes = await operationsByName.put_pages!.handler(ctx, {
+          source_id: SRC,
+          request_id: randomUUID(),
+          pages: [
+            {
+              slug: 'atoms/2026-06-21/batch-dup-a',
+              content: `---\ntype: atom\nschema: atom/v2\natom_id: atom:batch-same\nkind: observation\n---\nFirst.\n`,
+            },
+            {
+              slug: 'atoms/2026-06-21/batch-dup-b',
+              content: `---\ntype: atom\nschema: atom/v2\natom_id: atom:batch-same\nkind: claim\n---\nSecond.\n`,
+            },
+          ],
+        }) as { pages: Array<{ state: string; error?: { code?: string } }> };
+        expect(batchRes.pages.every(p => p.state === 'refused' && p.error?.code === 'atom_id_conflict')).toBe(true);
+        expect(await engine.getPage('atoms/2026-06-21/batch-dup-a', { sourceId: SRC })).toBeNull();
+        expect(await engine.getPage('atoms/2026-06-21/batch-dup-b', { sourceId: SRC })).toBeNull();
+
+        // Concurrent put_page race for the same atom_id commits at most one
+        const [r1, r2] = await Promise.allSettled([
+          operationsByName.put_page!.handler(ctx, {
+            slug: 'atoms/2026-06-21/race-a',
+            source_id: SRC,
+            request_id: randomUUID(),
+            content: `---\ntype: atom\nschema: atom/v2\natom_id: atom:race-shared\nkind: observation\n---\nRace A.\n`,
+          }),
+          operationsByName.put_page!.handler(ctx, {
+            slug: 'atoms/2026-06-21/race-b',
+            source_id: SRC,
+            request_id: randomUUID(),
+            content: `---\ntype: atom\nschema: atom/v2\natom_id: atom:race-shared\nkind: claim\n---\nRace B.\n`,
+          }),
+        ]);
+        const okCount = [r1, r2].filter(r => r.status === 'fulfilled').length;
+        const rejected = [r1, r2].filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+        expect(okCount).toBe(1);
+        expect(rejected).toHaveLength(1);
+        expect(rejected[0]!.reason).toBeInstanceOf(OperationError);
+        expect((rejected[0]!.reason as OperationError).code).toBe('atom_id_conflict');
       }), 60_000);
     });
   }
+});
+
+describe('Pass 1 regression coverage: locator safety, legacy v1 + YAML Date, citation parsing/validator, preserveAtomFrontmatter', () => {
+  test('rejects whitespace-padded paths, URL userinfo, Windows forward/UNC paths, file:/, sftp/scp, extra signed params, and unsafe relations[].evidence_locator', () => {
+    const bads = [
+      ' /etc/passwd',
+      ' file:///tmp/a.mp4',
+      ' ssh://host/clip.mp4',
+      'file:/etc/passwd',
+      'C:/Users/alice/clip.mp4',
+      '\\\\server\\share\\clip.mp4',
+      'sftp://host/archive/clip.mp4',
+      'scp://host/archive/clip.mp4',
+      'https://user:secret@host/clip.mp4',
+      'https://storage.example/clip.mp4?GoogleAccessId=svc&sig=abc',
+      'https://storage.example/clip.mp4?access_token=tok123',
+    ];
+    for (const bad of bads) {
+      let caught: unknown;
+      try {
+        validateSourceLocator({ medium: 'video_shot', source_id: bad });
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(OperationError);
+      expect((caught as OperationError).reason).toBe('unsafe_locator_uri');
+
+      let relErr: unknown;
+      try {
+        parseAtomFrontmatter({
+          schema: 'atom/v2',
+          relations: [{ predicate: 'supports', target: 'atoms/x', status: 'reviewed', evidence_locator: bad }],
+        });
+      } catch (err) {
+        relErr = err;
+      }
+      expect(relErr).toBeInstanceOf(OperationError);
+      expect((relErr as OperationError).reason).toBe('unsafe_locator_uri');
+    }
+  });
+
+  test('tolerates legacy atom/v1 shapes (numeric id, string sources, custom kind/verification) and coerces unquoted YAML Date timestamps', () => {
+    const legacy = parseAtomFrontmatter({
+      type: 'atom',
+      id: 42,
+      sources: 'Book chapter 3',
+      kind: 'anecdote',
+      verification: 'checked',
+      atom_type: 'story',
+    });
+    expect(legacy.schema).toBe('atom/v1');
+    expect(legacy.atom_type).toBe('story');
+
+    const withDatesMd = `---
+type: atom
+schema: atom/v2
+atom_id: atom:yaml-date-test
+kind: observation
+sources:
+  - medium: video_shot
+    asset_page_slug: media/demo
+    range_ms: [0, 5000]
+    reviewed_at: 2026-12-20
+interpretations:
+  - text: Interpreted observation.
+    status: reviewed
+    created_at: 2026-12-20T12:00:00Z
+corrections:
+  - at: 2026-12-20T13:00:00Z
+    field: interpretations
+    reason: Tightened wording.
+relations:
+  - predicate: supports
+    target: atoms/other
+    status: reviewed
+    reviewed_at: 2026-12-20
+    proposed_at: 2026-12-19T08:00:00Z
+---
+Body.
+`;
+    const parsed = parseAtomMarkdown(withDatesMd);
+    expect(parsed.atom.sources?.[0]?.reviewed_at).toMatch(/^2026-12-20/);
+    expect(parsed.atom.interpretations?.[0]?.created_at).toMatch(/^2026-12-20T12:00:00/);
+    expect(parsed.atom.corrections?.[0]?.at).toMatch(/^2026-12-20T13:00:00/);
+    expect(parsed.atom.relations?.[0]?.reviewed_at).toMatch(/^2026-12-20/);
+    expect(parsed.atom.relations?.[0]?.proposed_at).toMatch(/^2026-12-19T08:00:00/);
+  });
+
+  test('encodeCitationToken handles non-ASCII whitespace and bracket delimiters; parseCitationId rejects unknown keys/empty coords/non-decimal ro; citationValidator handles trailing punctuation and rejects malformed suffixes', async () => {
+    for (const raw of ['a\u00a0b', 'a\u3000b', 'clip(1)[2]<3>']) {
+      const enc = encodeCitationToken(raw);
+      expect(decodeCitationToken(enc)).toBe(raw);
+      expect(enc).not.toMatch(/[()\[\]<>\s]/);
+    }
+
+    expect(parseCitationId(`cit:v1:default:${FP16_A}:media-v1:clip#t=1000-2000;bogus=1`)).toBeNull();
+    expect(parseCitationId(`cit:v1:default:${FP16_A}:text-v1:doc#rev=v1;lines_typo=1-2`)).toBeNull();
+    expect(parseCitationId(`cit:v1:default:${FP16_A}:image-v1:img#rev=v1;region=,,10,10`)).toBeNull();
+    expect(parseCitationId(`cit:v1:default:${FP16_A}:media-v1:clip#t=1000-2000;ro=0x10`)).toBeNull();
+    expect(parseCitationId(`cit:v1:default:${FP16_A}:media-v1:clip#t=1000-2000;ro=1e2`)).toBeNull();
+
+    expect(() => formatCitationId({
+      scopeSlug: 'default',
+      fp16: FP16_A,
+      adapterId: 'text-v1',
+      docKey: 'doc',
+      fragment: { kind: 'lines', rev: '   ', startLine: 1, endLine: 2 },
+    })).toThrow(OperationError);
+
+    const dummyCtx = (compiledTruth: string) => ({
+      slug: 'compositions/test',
+      type: 'composition',
+      compiledTruth,
+      timeline: '',
+      frontmatter: {},
+      engine: {} as never,
+    });
+    // Trailing period at end of sentence MUST be accepted
+    expect(await citationValidator.validate(dummyCtx(`Claim supported by cit:v1:default:${FP16_A}:media-v1:ep1#t=1000-5000;ch=audio.`))).toEqual([]);
+    // Malformed trailing suffix MUST NOT pass on its valid prefix
+    const malformedRes = await citationValidator.validate(dummyCtx(`Claim supported by cit:v1:default:${FP16_A}:media-v1:ep1#t=1000-5000oops.`));
+    expect(malformedRes).toHaveLength(1);
+  });
+
+  test('preserveAtomFrontmatter preserves curated arrays against incoming empty [] and clamps omitted prev.rights.publication to internal-only', () => {
+    const incoming: Record<string, unknown> = {
+      uses: [],
+      sources: [],
+      interpretations: [],
+      rights: { publication: 'publishable' },
+    };
+    const existing: Record<string, unknown> = {
+      schema: 'atom/v2',
+      uses: ['teaching'],
+      sources: [{ medium: 'text_passage', asset_page_slug: 'notes/a' }],
+      interpretations: [{ text: 'Saved read.', status: 'reviewed' }],
+      rights: {},
+    };
+    expect(preserveAtomFrontmatter(incoming, existing)).toBe(true);
+    expect(incoming.uses).toEqual(['teaching']);
+    expect(incoming.sources).toEqual(existing.sources);
+    expect(incoming.interpretations).toEqual(existing.interpretations);
+    expect(incoming.rights).toEqual({ publication: 'internal-only' });
+  });
+
+  test('locatorToCitationId covers raw_bytes, line_range, char_range, region, and missing fingerprint/docKey errors; negative codec validation paths', () => {
+    expect(locatorToCitationId({ medium: 'text_passage', source_id: 'doc/a', fingerprint: FP64_A, byte_range: [10, 20], slice_sha256_16: FP16_A }, { scopeSlug: 'default' }))
+      .toBe(`cit:v1:default:${FP16_A}:text-v1:doc/a#raw_bytes=10-20;slice=${FP16_A}`);
+    expect(locatorToCitationId({ medium: 'text_passage', asset_page_slug: 'notes/a', fingerprint: FP64_A, document_revision: 'r1', line_range: [2, 8] }, { scopeSlug: 'default' }))
+      .toBe(`cit:v1:default:${FP16_A}:text-v1:notes/a#rev=r1;lines=2-8`);
+    expect(locatorToCitationId({ medium: 'text_passage', asset_page_slug: 'notes/a', fingerprint: FP64_A, document_revision: 'r1', char_range: [0, 40] }, { scopeSlug: 'default' }))
+      .toBe(`cit:v1:default:${FP16_A}:text-v1:notes/a#rev=r1;chars=0-40`);
+    expect(locatorToCitationId({ medium: 'photograph', asset_page_slug: 'img/a', fingerprint: FP64_A, document_revision: 'r1', region: { x: 1, y: 2, w: 3, h: 4, unit: 'px' } }, { scopeSlug: 'default' }))
+      .toBe(`cit:v1:default:${FP16_A}:image-v1:img/a#rev=r1;region=1,2,3,4,px`);
+    expect(() => locatorToCitationId({ medium: 'text_passage', fingerprint: FP64_A }, { scopeSlug: 'default' })).toThrow(OperationError);
+    expect(() => locatorToCitationId({ medium: 'text_passage', source_id: 'doc/a' }, { scopeSlug: 'default' })).toThrow(OperationError);
+
+    expect(() => parseAtomFrontmatter({ schema: 'atom/v2', interpretations: [{ text: '', status: 'reviewed' }] })).toThrow(OperationError);
+    expect(() => parseAtomFrontmatter({ schema: 'atom/v2', corrections: [{ at: '', field: 'x', reason: 'y' }] })).toThrow(OperationError);
+    expect(() => parseAtomFrontmatter({ schema: 'atom/v2', relations: [{ predicate: 'bogus', target: 'a', status: 'proposed' }] })).toThrow(OperationError);
+    expect(() => parseAtomFrontmatter({ schema: 'atom/v2', relations: [{ predicate: 'supports', target: 'a', status: 'proposed', confidence: 2 }] })).toThrow(OperationError);
+  });
 });

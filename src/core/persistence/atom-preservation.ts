@@ -76,6 +76,7 @@ function hasOwn(fm: Record<string, unknown>, key: string): boolean {
 
 function hasNonEmptyValue(value: unknown): boolean {
   if (value === undefined || value === null) return false;
+  if (Array.isArray(value)) return value.length > 0;
   return typeof value !== 'string' || value.trim() !== '';
 }
 
@@ -165,7 +166,8 @@ export function hasExtractorAtomMarker(frontmatter: unknown): boolean {
 }
 
 /** True when an atom explicitly declares curated ownership (`atom_owner: curated`), overriding extractor markers. */
-function isCuratedAtomOwner(fm: Record<string, unknown>): boolean {
+export function isCuratedAtomOwner(frontmatter: unknown): boolean {
+  const fm = asRecord(frontmatter);
   return typeof fm.atom_owner === 'string' && asciiLower(fm.atom_owner.trim()) === 'curated';
 }
 
@@ -201,7 +203,7 @@ export function isExtractorOwnedAtom(slug: string, frontmatter: unknown): boolea
 
 function curatedMarkersAbsentSql(alias: string): string {
   const editorialAbsent = [...ATOM_EDITORIAL_KEYS, ...ATOM_V2_CURATED_MARKER_KEYS]
-    .map(key => `NULLIF(${edgeTrimSql(`COALESCE(${alias}.frontmatter->>'${key}', '')`)}, '') IS NULL`)
+    .map(key => `(CASE WHEN jsonb_typeof(${alias}.frontmatter->'${key}') = 'array' THEN jsonb_array_length(${alias}.frontmatter->'${key}') = 0 ELSE NULLIF(${edgeTrimSql(`COALESCE(${alias}.frontmatter->>'${key}', '')`)}, '') IS NULL END)`)
     .join(' AND ');
   return `NOT (${alias}.frontmatter ? 'readable_by')
     AND NOT (${alias}.frontmatter ? 'pinned_question')
@@ -509,21 +511,24 @@ export function preserveAtomFrontmatter(
     }
   }
 
-  if (typeof prev.rights === 'object' && prev.rights !== null && !Array.isArray(prev.rights)) {
-    const prevPub = (prev.rights as Record<string, unknown>).publication;
-    if (typeof prevPub === 'string' && PUBLICATION_RIGHTS_SET.has(prevPub)) {
-      const nextRights = typeof incoming.rights === 'object' && incoming.rights !== null && !Array.isArray(incoming.rights)
-        ? { ...(incoming.rights as Record<string, unknown>) }
-        : {};
-      const nextPub = nextRights.publication;
-      const targetPub: PublicationRights = typeof nextPub === 'string' && PUBLICATION_RIGHTS_SET.has(nextPub)
-        ? stricterPublicationRights(prevPub as PublicationRights, nextPub as PublicationRights)
-        : prevPub as PublicationRights;
-      if (nextRights.publication !== targetPub || !hasOwn(incoming, 'rights')) {
-        nextRights.publication = targetPub;
-        incoming.rights = nextRights;
-        changed = true;
-      }
+  const prevHasRights = typeof prev.rights === 'object' && prev.rights !== null && !Array.isArray(prev.rights);
+  const incomingHasRights = typeof incoming.rights === 'object' && incoming.rights !== null && !Array.isArray(incoming.rights);
+  if (prevHasRights || incomingHasRights) {
+    const rawPrevPub = prevHasRights ? (prev.rights as Record<string, unknown>).publication : undefined;
+    // Omitted publication on an existing atom fails closed to 'internal-only' so re-extraction can never widen it.
+    const prevPub: PublicationRights = typeof rawPrevPub === 'string' && PUBLICATION_RIGHTS_SET.has(rawPrevPub)
+      ? rawPrevPub as PublicationRights
+      : 'internal-only';
+    const nextRights = incomingHasRights ? { ...(incoming.rights as Record<string, unknown>) } : {};
+    const rawNextPub = nextRights.publication;
+    const nextPub: PublicationRights = typeof rawNextPub === 'string' && PUBLICATION_RIGHTS_SET.has(rawNextPub)
+      ? rawNextPub as PublicationRights
+      : prevPub;
+    const targetPub: PublicationRights = stricterPublicationRights(prevPub, nextPub);
+    if (nextRights.publication !== targetPub || !incomingHasRights) {
+      nextRights.publication = targetPub;
+      incoming.rights = nextRights;
+      changed = true;
     }
   }
 
