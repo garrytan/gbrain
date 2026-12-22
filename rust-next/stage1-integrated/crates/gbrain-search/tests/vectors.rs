@@ -347,7 +347,7 @@ fn a_search_never_mixes_two_versions_of_a_page() {
 }
 
 /// New vectors for the same text come with the same `text_lsn`. An item takes the slot that another item of its page had, also after a purge
-/// and with a hidden page in between. A search never finds an item twice, nor one of its earlier vectors beside the new one.
+/// and with a hidden page in between. A search never finds an item twice, nor one of its earlier vectors beside the new one, nor only a part of the page.
 #[test]
 fn a_search_never_finds_an_item_twice_when_only_vectors_change() {
     for purge in [false, true] {
@@ -368,6 +368,7 @@ fn a_search_never_finds_an_item_twice_when_only_vectors_change() {
                         items.sort_unstable();
                         items.dedup();
                         assert_eq!(items.len(), hits.len(), "{hits:?}");
+                        assert!(items.len() == 3 || purge && items == [(2, 0)], "{hits:?}");
                     }
                 });
             }

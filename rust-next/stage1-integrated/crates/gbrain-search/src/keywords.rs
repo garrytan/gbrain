@@ -9,7 +9,8 @@
 use crate::files::{Dir, seal, u32_at, u64_at, unreadable, unseal};
 use crate::segment::{self, BLOCK, Buffer, Counted, Input, Postings, Segment, Table};
 use crate::{Hit, Pages, best_first, check_put, words};
-use std::collections::{HashMap, HashSet};
+use std::cmp::Ordering;
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::io;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
@@ -571,8 +572,7 @@ impl Keywords {
             weights.push(f64::from(*times) * ((total.max(holding) - holding + 0.5) / (holding + 0.5) + 1.0).ln());
         }
 
-        let count = count.min(current.chunks as usize);
-        let mut best = Best { hits: Vec::with_capacity(count * 2), count, least: f64::MIN };
+        let mut best = Best { hits: BinaryHeap::new(), count, least: f64::MIN };
         let few = within.filter(|w| w.len() * FEW < parts.segments.iter().map(|s| s.pages.len()).sum::<u64>());
         for (i, (table, lists)) in tables.iter().zip(&lists).enumerate() {
             let mut cursors: Vec<Cursor> = lists.iter().enumerate().filter(|(_, l)| l.count > 0).map(|(word, l)| Cursor::new(l, word, weights[word], average)).collect();
@@ -713,8 +713,32 @@ impl<'a> Cursor<'a> {
     }
 }
 
+/// A hit that is less than another if it comes before it.
+struct Ranked(Hit);
+
+impl Ord for Ranked {
+    fn cmp(&self, other: &Self) -> Ordering {
+        best_first(&self.0, &other.0)
+    }
+}
+
+impl PartialOrd for Ranked {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Ranked {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for Ranked {}
+
+/// The best `count` hits so far, the last of them on top.
 struct Best {
-    hits: Vec<Hit>,
+    hits: BinaryHeap<Ranked>,
     count: usize,
     least: f64,
 }
@@ -722,16 +746,17 @@ struct Best {
 impl Best {
     fn add(&mut self, hit: Hit) {
         if hit.score >= self.least {
-            let at = self.hits.partition_point(|h| best_first(h, &hit).is_lt());
-            self.hits.insert(at, hit);
-            self.hits.truncate(self.count);
+            self.hits.push(Ranked(hit));
+            if self.hits.len() > self.count {
+                self.hits.pop();
+            }
             if self.hits.len() == self.count {
-                self.least = self.hits[self.count - 1].score;
+                self.least = self.hits.peek().unwrap().0.score;
             }
         }
     }
 
     fn done(self) -> Vec<Hit> {
-        self.hits
+        self.hits.into_sorted_vec().into_iter().map(|r| r.0).collect()
     }
 }

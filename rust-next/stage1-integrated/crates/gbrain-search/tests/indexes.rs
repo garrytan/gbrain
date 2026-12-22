@@ -166,6 +166,9 @@ fn only_one_can_have_the_indexes_open() {
         assert_eq!(Indexes::open(&temp.0, brain, &[]).err().unwrap().kind(), ErrorKind::ResourceBusy);
     }
     assert!(temp.0.join("vectors-chunks").exists());
+    // There is no file to delete that would let a second one in.
+    let files = std::fs::read_dir(&temp.0).unwrap().filter(|e| e.as_ref().unwrap().path().is_file()).count();
+    assert_eq!(files, 0);
     index.purge(&[2]).unwrap();
     drop(index);
     let index = Indexes::open(&temp.0, 1, &columns).unwrap();
@@ -180,7 +183,14 @@ fn open_removes_nothing_but_its_own() {
     let elsewhere = Temp::new();
     std::fs::write(elsewhere.0.join("vectors"), "the only copy").unwrap();
     type Make<'a> = &'a dyn Fn(&std::path::Path);
-    let foreign: [(&str, Make); 4] = [
+    let copy = |p: &std::path::Path| {
+        std::fs::create_dir(p).unwrap();
+        for n in ["head", "slots", "vectors"] {
+            std::fs::copy(p.with_file_name("vectors-facts").join(n), p.join(n)).unwrap();
+        }
+    };
+    let foreign: [(&str, Make); 5] = [
+        ("vectors-facts.bak", &copy),
         ("vectors-notes", &|p| std::fs::write(p, "mine").unwrap()),
         ("vectors-link", &|p| std::os::unix::fs::symlink(&elsewhere.0, p).unwrap()),
         ("vectors-mine", &|p| (std::fs::create_dir(p).unwrap(), std::fs::write(p.join("notes.txt"), "mine").unwrap()).1),

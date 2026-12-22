@@ -378,7 +378,7 @@ impl Vectors {
 
     fn sure(&self) -> io::Result<()> {
         if self.unsure.load(SeqCst) {
-            return Err(io::Error::other("a disk sync failed earlier; open the index again"));
+            return Err(io::Error::other("a disk sync failed earlier; close the index, then open it again"));
         }
         Ok(())
     }
@@ -475,52 +475,47 @@ impl Vectors {
             return Ok(Vec::new());
         }
         let mut look = self.promising(&query, within, KEEP.max(count * 64).min(slots), COMPARE.max(count * 10).min(slots));
-        {
+        look.sort_unstable();
+
+        let (mut bytes, mut v) = (vec![0; self.vector_bytes()], vec![0.0; self.rotation.width]);
+        let mut compare = |page: u32, held: &Held, item: &Item| match self.read_vector(item.slot, &mut bytes, &mut v) {
+            Ok(()) if crc32c(&bytes) == item.sum => Ok(Some(Hit { page, text_lsn: held.text_lsn, number: item.number, score: f64::from(dot(&query, &v)) })),
+            Err(e) if !unreadable(&e) => Err(e),
+            _ => {
+                self.damage.store(true, SeqCst);
+                Ok(None)
+            }
+        };
+        let mut hits: Vec<Hit> = Vec::with_capacity(look.len());
+        for (slot, page) in look {
+            // Nothing can take a page's slot while `known` is held, so the vector read is that page's own.
             let known = self.known.read().unwrap();
-            let since = (known.puts - before) as usize;
-            let mut again = |page: &u32, held: &Held| {
-                if held.put > before && within.is_none_or(|w| w.contains(*page)) {
-                    look.extend(held.items.iter().map(|i| (i.slot, *page)));
-                }
-            };
-            if since <= known.recent.len() {
-                known.recent.iter().rev().take(since).filter_map(|p| known.pages.get_key_value(p)).for_each(|(p, h)| again(p, h));
-            } else {
-                known.pages.iter().for_each(|(p, h)| again(p, h));
+            let held = known.pages.get(&page).filter(|h| h.put <= before);
+            if let Some((held, item)) = held.and_then(|h| Some((h, h.items.iter().find(|i| i.slot == slot)?))) {
+                hits.extend(compare(page, held, item)?);
             }
         }
 
-        let (mut bytes, mut v) = (vec![0; self.vector_bytes()], vec![0.0; self.rotation.width]);
-        let mut hits: Vec<Hit> = Vec::new();
-        // The put that each page's hits are from. The page's `text_lsn` stays the same when only its vectors change.
-        let mut versions: HashMap<u32, u64> = HashMap::new();
-        while !look.is_empty() {
-            look.sort_unstable();
-            look.dedup();
-            for (slot, page) in std::mem::take(&mut look) {
-                // Nothing can take a page's slot while `known` is held, so the vector read is that page's own.
-                let known = self.known.read().unwrap();
-                let held = known.pages.get(&page);
-                let Some((held, item)) = held.and_then(|h| Some((h, h.items.iter().find(|i| i.slot == slot)?))) else {
-                    // The page was put again or purged while this search ran. Look at what it has now.
-                    hits.retain(|h| h.page != page);
-                    versions.remove(&page);
-                    look.extend(held.iter().flat_map(|h| &h.items).map(|i| (i.slot, page)));
-                    continue;
-                };
-                if versions.insert(page, held.put).is_some_and(|before| before != held.put) {
-                    hits.retain(|h| h.page != page);
-                    look.extend(held.items.iter().map(|i| (i.slot, page)));
-                }
-                match self.read_vector(slot, &mut bytes, &mut v) {
-                    Ok(()) if crc32c(&bytes) == item.sum => hits.push(Hit { page, text_lsn: held.text_lsn, number: item.number, score: f64::from(dot(&query, &v)) }),
-                    Err(e) if !unreadable(&e) => return Err(e),
-                    _ => self.damage.store(true, SeqCst),
-                }
+        // Pages purged or put again since the search began count as they are now. `known` stays held, so every hit is from what its page has at
+        // this one moment.
+        let known = self.known.read().unwrap();
+        hits.retain(|h| known.pages.get(&h.page).is_some_and(|held| held.put <= before));
+        let since = (known.puts - before) as usize;
+        let mut again: Vec<u32> = if since <= known.recent.len() {
+            known.recent.iter().rev().take(since).copied().collect()
+        } else {
+            known.pages.iter().filter(|(_, held)| held.put > before).map(|(page, _)| *page).collect()
+        };
+        again.sort_unstable();
+        again.dedup();
+        for page in again.into_iter().filter(|p| within.is_none_or(|w| w.contains(*p))) {
+            let Some(held) = known.pages.get(&page) else { continue };
+            for item in &held.items {
+                hits.extend(compare(page, held, item)?);
             }
         }
+        drop(known);
         hits.sort_unstable_by(best_first);
-        hits.dedup_by_key(|h| (h.page, h.number));
         hits.truncate(count);
         Ok(hits)
     }

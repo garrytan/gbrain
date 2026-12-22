@@ -21,10 +21,11 @@ mod segment;
 pub mod vectors;
 pub mod words;
 
-use files::{Dir, Handle, Watch};
+use files::{Dir, Watch};
 use keywords::Keywords;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashSet};
+use std::fs::File;
 use std::io::{self, ErrorKind};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
@@ -61,8 +62,8 @@ pub struct Indexes {
     text: Keywords,
     columns: BTreeMap<String, Vectors>,
     checked: AtomicBool,
-    /// Locked for as long as the indexes are open.
-    _lock: Handle,
+    /// The directory, locked for as long as the indexes are open.
+    _lock: File,
 }
 
 impl Indexes {
@@ -76,16 +77,15 @@ impl Indexes {
     pub fn open_watched(dir: &Path, brain: u128, columns: &[(&str, usize)], watch: Option<Watch>) -> io::Result<Self> {
         let mut named = HashSet::new();
         for (column, _) in columns {
-            if column.is_empty() || !column.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') || !named.insert(format!("vectors-{column}")) {
+            if !is_column(column) || !named.insert(format!("vectors-{column}")) {
                 return Err(io::Error::new(ErrorKind::InvalidInput, format!("bad column name {column:?}, or named twice")));
             }
         }
         let dir = Dir::open(dir, watch)?;
-        let lock = dir.file("lock")?;
-        lock.lock()?;
+        let lock = dir.lock()?;
         let dropped: Vec<String> = dir.names()?.into_iter().filter(|n| n.starts_with("vectors-") && !named.contains(n)).collect();
         for name in &dropped {
-            if !vectors::is_index(&dir, name)? {
+            if !is_column(&name["vectors-".len()..]) || !vectors::is_index(&dir, name)? {
                 return Err(io::Error::new(ErrorKind::InvalidInput, format!("{name} isn't part of these indexes; move it elsewhere")));
             }
         }
@@ -154,6 +154,11 @@ impl Indexes {
     pub fn written(&self) -> u64 {
         self.dir.written()
     }
+}
+
+/// Whether an embedding column can have this name. `open` takes nothing else for one of its own.
+fn is_column(name: &str) -> bool {
+    !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
 /// Refuses a put that would leave something no purge can find: one without a version, or with two items under one number.

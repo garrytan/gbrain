@@ -41,6 +41,17 @@ impl Dir {
         Ok(Self { path: path.to_path_buf(), watch, written: Arc::default() })
     }
 
+    /// Takes the directory until the file returned is dropped. Fails at once if it's taken. The lock is on the directory itself, so nobody can
+    /// delete a file to get around it.
+    pub fn lock(&self) -> io::Result<File> {
+        let dir = File::open(&self.path)?;
+        match dir.try_lock() {
+            Err(TryLockError::WouldBlock) => Err(io::Error::new(ErrorKind::ResourceBusy, format!("{} is already open, here or in another process", self.path.display()))),
+            Err(TryLockError::Error(e)) => Err(e),
+            Ok(()) => Ok(dir),
+        }
+    }
+
     /// A directory inside this one, counted together with it.
     pub fn inside(&self, name: &str) -> io::Result<Self> {
         let mut dir = Self::open(&self.path.join(name), self.watch.clone())?;
@@ -143,15 +154,6 @@ impl Handle {
                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
                 Err(e) => return Err(e),
             }
-        }
-    }
-
-    /// Takes the file for this process until the handle is dropped. Fails at once if another has it.
-    pub fn lock(&self) -> io::Result<()> {
-        match self.file.try_lock() {
-            Err(TryLockError::WouldBlock) => Err(io::Error::new(ErrorKind::ResourceBusy, format!("{} is in use by another process", self.dir.path.display()))),
-            Err(TryLockError::Error(e)) => Err(e),
-            Ok(()) => Ok(()),
         }
     }
 
