@@ -39,19 +39,42 @@ for (const kind of testBackends()) {
       return url.toString();
     };
 
+    beforeAll(async () => {
+      let engine: BrainEngine;
+      if (kind === 'pglite') {
+        template = join(work, 'template.pglite');
+        const pglite = new PGLiteEngine();
+        await pglite.connect({ database_path: template });
+        engine = pglite;
+      } else {
+        assertSafeE2eDatabaseUrl(process.env.DATABASE_URL!);
+        admin = postgres(process.env.DATABASE_URL!, { max: 1, prepare: false });
+        template = `gbrain_test_foreign_libraries_tpl_${randomUUID().replace(/-/g, '')}`;
+        await admin.unsafe(`CREATE DATABASE ${template}`);
+        databases.push(template);
+        const pg = new PostgresEngine();
+        await pg.connect({ database_url: databaseUrl(template), poolSize: 4 });
+        engine = pg;
+      }
+      await engine.initSchema();
+      await engine.disconnect();
+    }, 300_000);
+
     const open = async (from: 'head' | 'empty'): Promise<BrainEngine> => {
       let engine: BrainEngine;
       if (kind === 'pglite') {
         const database_path = join(work, randomUUID());
         if (from === 'head') cpSync(template, database_path, { recursive: true });
-        engine = new PGLiteEngine();
-        await engine.connect({ database_path });
+        const pglite = new PGLiteEngine();
+        await pglite.connect({ database_path });
+        engine = pglite;
       } else {
         const name = `gbrain_test_foreign_libraries_${randomUUID().replace(/-/g, '')}`;
         await admin!.unsafe(from === 'head' ? `CREATE DATABASE ${name} TEMPLATE ${template}` : `CREATE DATABASE ${name}`);
         databases.push(name);
-        engine = new PostgresEngine();
-        await engine.connect({ database_url: databaseUrl(name), poolSize: 4 });
+        const pg = new PostgresEngine();
+        await pg.connect({ database_url: databaseUrl(name), poolSize: 4 });
+        engine = pg;
       }
       engines.push(engine);
       return engine;
@@ -74,25 +97,6 @@ for (const kind of testBackends()) {
       expect((err as OperationError).message).toContain(`ALTER TABLE public.${table} SET SCHEMA`);
     };
 
-    beforeAll(async () => {
-      let engine: BrainEngine;
-      if (kind === 'pglite') {
-        template = join(work, 'template.pglite');
-        engine = new PGLiteEngine();
-        await engine.connect({ database_path: template });
-      } else {
-        assertSafeE2eDatabaseUrl(process.env.DATABASE_URL!);
-        admin = postgres(process.env.DATABASE_URL!, { max: 1, prepare: false });
-        template = `gbrain_test_foreign_libraries_tpl_${randomUUID().replace(/-/g, '')}`;
-        await admin.unsafe(`CREATE DATABASE ${template}`);
-        databases.push(template);
-        engine = new PostgresEngine();
-        await engine.connect({ database_url: databaseUrl(template), poolSize: 4 });
-      }
-      await engine.initSchema();
-      await engine.disconnect();
-    }, 300_000);
-
     afterAll(async () => {
       for (const engine of engines) await engine.disconnect().catch(() => {});
       for (const name of databases.reverse()) await admin?.unsafe(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`).catch(() => {});
@@ -100,7 +104,7 @@ for (const kind of testBackends()) {
       rmSync(work, { recursive: true, force: true });
     });
 
-    test.each(FOREIGN)('an upgrade stops at a foreign $table and leaves everything as it was', async ({ table, ddl, found }) => {
+    for (const { table, ddl, found } of FOREIGN) test(`an upgrade stops at a foreign ${table} and leaves everything as it was`, async () => {
       const engine = await atV359();
       await engine.executeRaw(ddl);
       refusal(await runMigrations(engine).then(() => null, (e: unknown) => e), table, found);
@@ -108,7 +112,7 @@ for (const kind of testBackends()) {
       for (const other of FOREIGN) expect(await exists(engine, other.table)).toBe(other.table === table);
     }, 300_000);
 
-    test.each(FOREIGN)('a fresh install stops at a foreign $table before it creates a table', async ({ table, ddl, found }) => {
+    for (const { table, ddl, found } of FOREIGN) test(`a fresh install stops at a foreign ${table} before it creates a table`, async () => {
       const engine = await open('empty');
       await engine.executeRaw(ddl);
       refusal(await engine.initSchema().then(() => null, (e: unknown) => e), table, found);
