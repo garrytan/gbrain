@@ -16,6 +16,7 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { disposePersistenceConsumer, stopPersistenceConsumer } from '../src/core/persistence/service.ts';
 import { ARCHIVE_TIMEZONE_KEY, runTranscriptArchive, setArchiveEnabled, type ArchiveReader } from '../src/core/transcripts/archive.ts';
+import { archiveMessageId } from '../src/core/transcripts/archive-message-id.ts';
 import { fileArchiveReaders } from '../src/core/transcripts/archive-readers.ts';
 import { geminiCliAdapter } from '../src/core/transcripts/gemini-cli.ts';
 import { runTranscriptsIngest } from '../src/core/transcripts/ingest.ts';
@@ -103,12 +104,32 @@ describe('a Gemini CLI chat that compressed itself', () => {
     const kept = [...early, say('m7', 7, 'user', 'Who owns it?'), say('m8', 8, 'gemini', 'Alice owns it.')];
     const partial = [...live(kept), summary('s1', 20), { $patch: { removeIds: ['m1', 'm2', 'm3', 'm4'], orderIds: ['s1', 'm5', 'm6', 'm7', 'm8'] } }];
     expect(await turns(partial)).toEqual(said(kept));
+    // The same when each message of the new history is recorded like a turn, with and without copies in it.
+    const gone = { $patch: { removeIds: ['m1', 'm2', 'm3', 'm4'] } };
+    expect(await turns([...live(kept), ...live([summary('s1', 20)]), gone, tick(20)])).toEqual(said(kept));
+    const copies = [summary('s1', 20), ack('a1', 20), say('c3', 20, 'user', 'Who owns it?'), say('c4', 20, 'gemini', 'Alice owns it.')];
+    const log = [...live(kept), ...live(copies), gone, tick(20), ...live(next)];
+    expect(await turns(log)).toEqual(said([...kept, ...next]));
+    const lost = (await parse(log)).filteredMessageIds ?? [];
+    expect((await parse(live(kept))).messages.map(archiveMessageId).filter(id => lost.includes(id))).toEqual([]);
   });
 
   test('a history sync never blanks or shortens what a turn says', async () => {
     const log = [...live(early), { $patch: { updates: [{ id: 'm4', content: [{ functionCall: { name: 'read_file' } }] }] } }];
     expect(await turns(log)).toEqual(said(early));
     expect(await turns([...log, { $patch: { updates: [{ id: 'm2', content: [{ text: 'Milestone 1 …' }] }] } }])).toEqual(said(early));
+    const shorter = early.map(m => (m.id === 'm2' ? say('m2', 2, 'gemini', 'Milestone 1 …') : m));
+    expect(await turns([...live(early), { $set: { messages: shorter } }])).toEqual(said(early));
+  });
+
+  test('a list that holds the rest of a message completes it', async () => {
+    const calls = { ...early[3]!, content: '', toolCalls: [{ id: 't1', name: 'read_file', status: 'success' }] };
+    const cut = say('m6', 6, 'gemini', 'Moved');
+    const log = [...live([...early.slice(0, 3), calls, early[4]!, cut]), { $set: { messages: early, lastUpdated: at(7) } }];
+    expect(await turns([...log, ...live(next)])).toEqual(said([...early, ...next]));
+    // What is archived of a cut-off answer may be replaced by the whole one.
+    const partial = (await parse(live([cut]))).messages.map(archiveMessageId);
+    expect((await parse(log)).filteredMessageIds).toEqual(expect.arrayContaining(partial));
   });
 
   test('with the turns before it gone from the file, the summary is kept as written by the assistant', async () => {
