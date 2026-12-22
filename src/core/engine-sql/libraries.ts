@@ -111,12 +111,22 @@ export async function selectAllLibraries(
   )) as unknown as RawLibraryRow[];
 }
 
+/**
+ * Set by the statement that attaches a library and never cleared. A search reads it with the config
+ * rows it already loads, so a brain that never attached a library runs no statement on `libraries`.
+ */
+export const LIBRARIES_ATTACHED_KEY = 'libraries.attached';
+
 export async function insertLibraryRow(
   exec: LibrarySqlExec,
   p: UpsertLibraryParams,
 ): Promise<RawLibraryRow> {
   const rows = await exec.executeRaw(
-    `INSERT INTO libraries (
+    `WITH marker AS (
+      INSERT INTO config (key, value) VALUES ('libraries.attached', 'true')
+      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+    )
+    INSERT INTO libraries (
       library_id, library_slug, title, backend, endpoint, region, bucket, prefix,
       local_path, credential_ref, adapter_id, manifest_path, status, access_epoch,
       disconnect_epoch, metadata_json
@@ -183,6 +193,10 @@ export async function reconnectLibraryRow(
               revoked_by = COALESCE(revoked_by, 'reconnect')
         WHERE library_id IN (SELECT library_id FROM l) AND revoked_at IS NULL
         RETURNING library_id
+     ),
+     marker AS (
+       INSERT INTO config (key, value) SELECT 'libraries.attached', 'true' FROM l
+       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
      )
      SELECT * FROM l`,
     [

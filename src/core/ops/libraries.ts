@@ -11,7 +11,7 @@ import type { Operation, OperationContext } from './contract.ts';
 import { OperationError, opError } from './contract.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { lacksRawSql } from '../engine-capabilities.ts';
-import { readLibraryCredentialLive, readWholeBrainSourceIds, recordLibrarySessionTaintSafe } from '../engine-sql/libraries.ts';
+import { LIBRARIES_ATTACHED_KEY, readLibraryCredentialLive, readWholeBrainSourceIds, recordLibrarySessionTaintSafe } from '../engine-sql/libraries.ts';
 import { hashToken, isMissingSchemaObject } from '../utils.ts';
 import { storedActorIdentity } from '../access/actor.ts';
 import type { AudiencePrincipal } from '../access/audience.ts';
@@ -291,6 +291,7 @@ export async function maybeSearchAttachedLibraries(
   if (!explicitScope && (lacksRawSql(ctx.engine) || ctx.engine.kind === 'rust')) {
     return null;
   }
+  if (!explicitScope && !(await ctx.engine.getConfig(LIBRARIES_ATTACHED_KEY))) return null;
   const caller = await resolveCallerForOp(ctx);
 
   // Fast check: if caller has zero authorized attached libraries, return null immediately

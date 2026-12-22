@@ -198,6 +198,11 @@ export function normalizeLibraryStorageError(
   return opError('library_storage_unreachable', `Storage read failed (host=${safeHost} bucket=${safeBucket}${reqId}): ${safeMsg}`, 'Verify endpoint reachability and retry.');
 }
 
+/** Library manifests record modification times in whole milliseconds; a local file reports fractions. */
+function wholeMs<T extends { lastModifiedMs?: number | null }>(object: T): T {
+  return typeof object.lastModifiedMs === 'number' ? { ...object, lastModifiedMs: Math.trunc(object.lastModifiedMs) } : object;
+}
+
 /**
  * Strictly read-only wrapper around a StorageBackend.
  * Physically exposes ONLY read primitives + egress counters (zero write/delete/getUrl).
@@ -252,7 +257,7 @@ export class ReadOnlyLibraryStorage {
           },
         });
         if (!sawPage) this.requests++;
-        return res;
+        return res.map(wholeMs);
       }
       this.requests++;
       const keys = await this.backend.list(prefix);
@@ -266,7 +271,8 @@ export class ReadOnlyLibraryStorage {
     this.requests++;
     try {
       if (this.backend.headMeta) {
-        return await this.backend.headMeta(path, opts);
+        const head = await this.backend.headMeta(path, opts);
+        return head && wholeMs(head);
       }
       const exists = await this.backend.exists(path);
       if (!exists) return null;

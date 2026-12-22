@@ -8,6 +8,7 @@
  * - `gbrain works` manages published works catalogs.
  */
 import type { BrainEngine } from '../core/engine.ts';
+import { ROUTERS, subcommandHelpRequested } from '../cli/subcommands.ts';
 import { opError } from '../core/ops/contract.ts';
 import { resolveReadEligibility } from '../core/eligibility/policy.ts';
 import { admitsTrust, trustLabel } from '../core/trust/tier.ts';
@@ -61,6 +62,10 @@ DISAMBIGUATION
   gbrain storage   Shelf cards for archived files (storage-find / storage-register).
   gbrain works     Published works catalog.
 `;
+
+export { LIBRARY_SUBCOMMANDS as SUBCOMMANDS } from '../cli/subcommands.ts';
+
+export function printUsage(): void { console.log(LIBRARY_HELP); }
 
 const VALID_VISIBILITIES = new Set<LibraryVisibilityScope>(['private', 'shared', 'grant_only']);
 const VALID_PRINCIPAL_RE = /^(?:member|group|client):[^\s]+$/;
@@ -122,10 +127,7 @@ function inferBackend(uri: string): 's3' | 'b2' | 'local' {
 
 export async function runLibrary(engine: BrainEngine | null, args: string[]): Promise<void> {
   const sub = args.find((a) => !a.startsWith('-'));
-  if (!sub || sub === 'help' || args.includes('--help') || args.includes('-h')) {
-    console.log(LIBRARY_HELP);
-    return;
-  }
+  if (!sub || subcommandHelpRequested(args, ROUTERS.library)) { printUsage(); return; }
 
   const json = args.includes('--json');
   const rest = args.slice(args.indexOf(sub) + 1);
