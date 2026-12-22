@@ -47,6 +47,7 @@ import { decideTakeWrite, recordFlaggedRow, recordWriteGateHold, type GatedRowDe
 import type { TaintInput, WriteTrust } from '../../trust/tier.ts';
 import { factOriginAllowedOnTargetSql, readersSourcedFactSql } from '../../access/member-facts.ts';
 import { rethrowCapabilityRefusal } from '../../engine-capability-refusal.ts';
+import { nextFreeRowNum } from '../../fence-repair/normalize.ts';
 import { lockTakeNumbers } from '../../takes-write.ts';
 import { projectionEligibleSql } from '../../eligibility/sql.ts';
 import { ownerOnlyPageSql, ownerOnlySourceSql } from '../../access/owner-only.ts';
@@ -328,8 +329,7 @@ export async function runPhaseConsolidate(
       if (pageRows.length === 0) continue;
       const pageId = pageRows[0].id;
 
-      // Existing row_num max for this page → start appending after it.
-      let nextRowNum = await nextStoredTakeRow(engine, pageId);
+      let nextRowNum = await nextUnusedTakeRow(engine, pageId, b.entity_slug, b.source_id);
       const recordsTies = !dryRun && !maintenance;
       if (recordsTies) await clearConsolidationTies(engine, b.source_id, b.entity_slug);
 
@@ -425,12 +425,12 @@ export async function runPhaseConsolidate(
         const written = await derivedMaintenanceTransaction<{ created: boolean; takeId: number | null } | null>(engine, derivation, async tx => {
           let takeId: number;
           let created = false;
+          // #12365: another writer may have stored a take since the lookup, a second consolidate this same claim, or deleted
+          // the page: all are read again under the lock every numbering writer holds.
+          if (!await lockTakeNumbers(tx, { id: pageId, source_id: b.source_id, slug: b.entity_slug })) return { result: null, rows: [] };
           if (existing.length === 0) {
-            // #12365: another writer may have stored a take since the lookup, a second consolidate this same claim: both
-            // are read again under the lock every numbering writer holds.
-            if (!await lockTakeNumbers(tx, { id: pageId, source_id: b.source_id, slug: b.entity_slug })) return { result: null, rows: [] };
             existing = await promoted(tx);
-            takeRow.row_num = await nextStoredTakeRow(tx, pageId);
+            takeRow.row_num = await nextUnusedTakeRow(tx, pageId, b.entity_slug, b.source_id);
           }
           if (existing.length > 0) {
             // Re-promotion of a cluster we already wrote a take for. Refresh
@@ -512,10 +512,14 @@ export async function runPhaseConsolidate(
   };
 }
 
-/** The number after the page's highest stored take. */
-async function nextStoredTakeRow(db: BrainEngine, pageId: number): Promise<number> {
+/**
+ * The number after the page's highest stored take and the highest row of its fences: an imported fence can be stored
+ * before its rows are, and the next projection of a row replaces the take that has its number (#12365).
+ */
+async function nextUnusedTakeRow(db: BrainEngine, pageId: number, slug: string, sourceId: string): Promise<number> {
   const [row] = await db.executeRaw<{ max: number }>('SELECT COALESCE(MAX(row_num), 0)::int AS max FROM takes WHERE page_id = $1', [pageId]);
-  return (row?.max ?? 0) + 1;
+  const page = await db.getPage(slug, { sourceId });
+  return Math.max((row?.max ?? 0) + 1, nextFreeRowNum({ compiled_truth: page?.compiled_truth ?? '', timeline: page?.timeline ?? '' }));
 }
 
 /**

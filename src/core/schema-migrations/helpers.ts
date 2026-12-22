@@ -250,11 +250,11 @@ export async function resizeTakesEmbedding(engine: BrainEngine, version: number)
        JOIN pg_namespace n ON n.oid = c.relnamespace
       WHERE n.nspname = 'public' AND c.relname = 'takes' AND a.attname = 'embedding' AND NOT a.attisdropped`,
   );
-  if (Number(column?.formatted?.match(/^vector\((\d+)\)$/i)?.[1]) === dims) {
+  if (Number(column?.formatted?.match(/(?:^|\.)vector\((\d+)\)$/i)?.[1]) === dims) {
     if (indexed) await buildIndexesOnlineOrStop(engine, version, [TAKES_EMBEDDING_INDEX]);
     return null;
   }
-  const lockTimeoutMs = resolveSchemaLockTimeoutMs();
+  const lockTimeoutMs = Math.max(1, Math.round(resolveSchemaLockTimeoutMs()));
   try {
     await engine.transaction(async tx => {
       await tx.executeRaw(`SET LOCAL statement_timeout = '${migrationStatementTimeoutMs()}'`);
