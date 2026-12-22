@@ -913,7 +913,7 @@ export async function reconcileDueFactsPages(
   const managed = await readManagedMode(engine);
   const { MinionQueue } = await import('../minions/queue.ts');
   const { resolveDefaultVisibility } = await import('./visibility.ts');
-  const { markTextStillOffered } = await import('./offered-text.ts');
+  const { markStillOffered } = await import('./offered-text.ts');
   const queue = new MinionQueue(engine);
   const defaultVisibility = await resolveDefaultVisibility(engine);
 
@@ -937,7 +937,7 @@ export async function reconcileDueFactsPages(
       if (!snap || snap.page.deleted_at || Number(snap.page.id) !== row.page_id || snap.revision !== row.knowledge_revision) {
         continue;
       }
-      if (!managed && !opts.includeRevisionDrift && !markTextStillOffered(snap, row)) {
+      if (!managed && !opts.includeRevisionDrift && !markStillOffered(snap, row)) {
         await handleTerminalSkipInReconcile(engine, row, 'superseded');
         res.skippedPolicy++;
         continue;

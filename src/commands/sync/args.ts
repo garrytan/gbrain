@@ -107,9 +107,8 @@ Classic brains / advanced (classic sync, processing opt-outs, one-off repair):
   --no-embed           Skip the embed step. Use this when the embed
                        provider is misconfigured or you want to defer
                        embedding (run 'gbrain embed --stale' later).
-  --no-extract         Skip link, timeline and fact extraction, and end
-                       any fact extraction still waiting for these pages.
-                       Pages will show as stale in 'gbrain doctor'; run
+  --no-extract         Skip link, timeline and fact extraction. Pages will
+                       show as stale in 'gbrain doctor'; run
                        'gbrain extract --stale' later for links and timeline.
   --workers N          Run the import phase with N parallel workers
                        (alias: --concurrency). Default: 4 when the

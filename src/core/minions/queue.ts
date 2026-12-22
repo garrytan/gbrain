@@ -44,6 +44,7 @@ export {
 import { isProtectedJobName, LEASE_BEACON_QUEUE } from './protected-names.ts';
 import { jsonbSafeJson } from '../text-safe.ts';
 import { assertEmbedBackfillQueueAdmission } from './embed-backfill-admission.ts';
+import { revisionOfferedNow } from '../facts/offered-text.ts';
 import { lockDelegatedSubmission, checkDelegatedCapacity, prepareDelegatedReplay, admitDelegatedRetry } from './delegated-admission.ts';
 import {
   computeParamHash,
@@ -224,6 +225,7 @@ export class MinionQueue {
       throw new Error('Job name cannot be empty');
     }
     assertEmbedBackfillQueueAdmission(this.engine, jobName, data, trusted);
+    if (jobName === 'facts-absorb' && data?.revision === undefined && data?.persistence_request_id === undefined) data = { ...data, revision: await revisionOfferedNow(this.engine, data) };
     if (isProtectedJobName(jobName) && !trusted?.allowProtectedSubmit) {
       throw new Error(
         `protected job name '${jobName}' requires CLI or operation-local submitter ` +

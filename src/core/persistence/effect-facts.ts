@@ -3,7 +3,7 @@ import type { ParsedPage } from '../import-file.ts';
 import { factsAbsorbWriteKey } from '../facts/dead-absorb-retry.ts';
 import { isFactsBackstopEligible } from '../facts/eligibility.ts';
 import { isFactsExtractionEnabled } from '../facts/extract.ts';
-import { jobTextStillOffered } from '../facts/offered-text.ts';
+import { jobStillOffered } from '../facts/offered-text.ts';
 import { resolvePageWriteNotabilityFilter } from '../facts/notability-filter.ts';
 import { MinionQueue } from '../minions/queue.ts';
 import type { MinionJobStatus } from '../minions/types.ts';
@@ -145,8 +145,8 @@ export async function prepareFactsBackstop(engine: BrainEngine, row: WriteReques
   return { queued: true };
 }
 
-/** A managed job is bound to its write request; any other job to the text it was submitted for (#13452). */
-export async function readFactsBackstopJobPage(engine: BrainEngine, data: Record<string, unknown>, idempotencyKey: string | null = null) {
+/** A managed job is bound to its write request; any other job to the page revision it was submitted for (#13452). */
+export async function readFactsBackstopJobPage(engine: BrainEngine, data: Record<string, unknown>, queuedAt?: Date | null) {
   const slug = typeof data.slug === 'string' ? data.slug : '';
   const sourceId = typeof data.sourceId === 'string' ? data.sourceId : 'default';
   if (await readManagedMode(engine) && data.persistence_request_id === undefined) return { skipped: 'missing_write_authority' } as const;
@@ -163,7 +163,7 @@ export async function readFactsBackstopJobPage(engine: BrainEngine, data: Record
       if (error instanceof OperationError && ['permission_denied', 'source_changed', 'page_not_found'].includes(error.code)) return { skipped: error.code } as const;
       throw error;
     }
-  } else if (!jobTextStillOffered(snapshot, sourceId, data, idempotencyKey)) return { skipped: 'superseded' } as const;
+  } else if (!jobStillOffered(snapshot, { data, created_at: queuedAt })) return { skipped: 'superseded' } as const;
   return { page: snapshot.page, bodyGeneration: snapshot.bodyGeneration ?? null };
 }
 

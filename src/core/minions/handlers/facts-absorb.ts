@@ -213,7 +213,7 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
     if (!slug) throw new Error('facts-absorb job requires data.slug');
     const sourceId = typeof job.data.sourceId === 'string' ? job.data.sourceId : 'default';
     const { readFactsBackstopJobPage } = await import('../../persistence/effect-facts.ts');
-    const input = await readFactsBackstopJobPage(engine, job.data, job.idempotency_key);
+    const input = await readFactsBackstopJobPage(engine, job.data, job.created_at);
     if ('skipped' in input) return { skipped: input.skipped, slug, sourceId };
     const page = input.page;
     const refuse = (err: unknown): Promise<never> => handleFactsAbsorbRefusal(engine, job, slug, sourceId, err);

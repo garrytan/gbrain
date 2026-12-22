@@ -367,7 +367,6 @@ function classicSyncOpts(options: DelegatedSyncOptions, sourceId: string | undef
     full: options.full,
     noPull: options.noPull,
     noExtract: options.noExtract,
-    factsDeclined: options.noExtract,
     noSchemaPack: options.noSchemaPack,
     skipFailed: options.skipFailed,
     retryFailed: options.retryFailed,

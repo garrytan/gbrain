@@ -47,25 +47,14 @@ async function performSyncWithRecursionFlag(engine: BrainEngine, opts: SyncOpts,
   const trackF6 = !fromLockRecursion && !opts.dryRun && isF6IncrementalEnabled();
   let result: SyncResult;
   let f6Committed: Map<string, ExpectedPageRevision> | undefined;
-  const sourceId = opts.sourceId ?? 'default';
-  const endDeclinedFacts = async (slugs: readonly string[]): Promise<void> => {
-    if (!opts.factsDeclined || opts.dryRun) return;
-    const { withdrawFactsOffers } = await import('../../core/facts/offered-text.ts');
-    await withdrawFactsOffers(engine, sourceId, { since, slugs });
-  };
-  try {
-    if (trackF6) {
-      const tracked = await withF6SyncCommittedTracker(() => routeSync(engine, opts));
-      result = tracked.value;
-      f6Committed = tracked.committed;
-    } else {
-      result = await routeSync(engine, opts);
-    }
-  } catch (err) {
-    await endDeclinedFacts([]).catch(() => undefined);
-    throw err;
+  if (trackF6) {
+    const tracked = await withF6SyncCommittedTracker(() => routeSync(engine, opts));
+    result = tracked.value;
+    f6Committed = tracked.committed;
+  } else {
+    result = await routeSync(engine, opts);
   }
-  await endDeclinedFacts(result.pagesAffected ?? []);
+  const sourceId = opts.sourceId ?? 'default';
   if (
     isPreBookmarkPartialStop(result)
     || baseSignal?.aborted

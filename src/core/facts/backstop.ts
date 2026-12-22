@@ -473,7 +473,7 @@ export async function runFactsBackstop(
     if (isShortLivedCliProcess()) {
       try {
         const { MinionQueue } = await import('../minions/queue.ts');
-        const { factsOfferKey } = await import('./offered-text.ts');
+        const { createHash } = await import('node:crypto');
         const minions = new MinionQueue(ctx.engine);
         // [ENG-8] Caller-unset visibility resolves the brain default HERE
         // (not in the long-lived worker) so the durable payload carries the
@@ -511,6 +511,10 @@ export async function runFactsBackstop(
             return { mode: 'queue', enqueued: false, queueDepth: 0, skipped: marked.noopAdvanced ? 'body_unchanged' : 'held' };
           }
         }
+        const contentHash = createHash('sha256')
+          .update(liveBodyForHash)
+          .digest('hex')
+          .slice(0, 16);
         await minions.add(
           'facts-absorb',
           {
@@ -525,9 +529,10 @@ export async function runFactsBackstop(
           },
           {
             queue: 'default',
-            // Content-hash key: re-submits after edits, dedups rapid
-            // identical writes (idempotent ON CONFLICT returns existing row).
-            idempotency_key: factsOfferKey(ctx.sourceId, parsedPage.slug, liveBodyForHash),
+            // Content-hash and revision key: re-submits after edits (a job counts
+            // for one revision, offered-text.ts), dedups rapid identical writes
+            // (idempotent ON CONFLICT returns existing row).
+            idempotency_key: `facts-absorb:${ctx.sourceId}:${parsedPage.slug}:${contentHash}${pageRow ? `:${pageRow.revision}` : ''}`,
             // 5 attempts at a 60s exponential base (not the 3×1s default):
             // execution-time chat_unavailable is config drift the operator
             // fixes on a human timescale — 3 attempts in ~seconds would

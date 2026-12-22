@@ -1,10 +1,10 @@
 /**
  * A queued fact extraction only sends the text it was offered (#13452).
  *
- * Protects: on a brain without managed persistence, text saved with `gbrain sync --no-extract` (or by `gbrain import`)
- * never reaches the paid model through an earlier offer for the same page, whether that offer's job still waits, was
- * lost or died, until a later save offers the page again. Text that was offered and did not change is still extracted.
- * Fails when: the job or the reconciler reads the page as it is now without comparing it to what was offered.
+ * Protects: on a brain without managed persistence, a page saved with `gbrain sync --no-extract` (or by `gbrain import`)
+ * never reaches the paid model through an earlier offer for that page, whether the offer's job still waits, was lost,
+ * died or failed halfway, until a later save offers the page again. An offered page nobody saved since is still extracted.
+ * Fails when: the job or the reconciler takes the page as it is now without comparing its revision with the offered one.
  * Seams: the chat transport is a stand-in that keeps every request.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
@@ -16,12 +16,9 @@ import { runImport } from '../src/commands/import.ts';
 import { performSync, runSync } from '../src/commands/sync.ts';
 import { __setChatTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { runPhaseFactsDrain } from '../src/core/cycle/facts-drain.ts';
-import { claimDerivedCoverageLeaseSql } from '../src/core/engine-sql/derived-coverage.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { __resetShortLivedCliForTests, markShortLivedCliProcess } from '../src/core/facts/cli-process-mode.ts';
 import { __resetFactsDrainNoticesForTests } from '../src/core/facts/drain.ts';
-import { markFactsDispatched } from '../src/core/facts/durable-coverage.ts';
-import { withdrawFactsOffers } from '../src/core/facts/offered-text.ts';
 import { makeFactsAbsorbHandler } from '../src/core/minions/handlers/facts-absorb.ts';
 import { MinionQueue } from '../src/core/minions/queue.ts';
 import { MinionWorker } from '../src/core/minions/worker.ts';
@@ -98,7 +95,7 @@ for (const backend of testBackends()) {
       writeFileSync(join(dir, 'notes', 'plan.md'), `---\ntype: note\ntitle: plan\ntags: [${tag}]\n---\n\n${body}\n`);
     }
     const sync = (opts: { noExtract?: boolean; full?: boolean } = {}) => withEnv({ GBRAIN_HOME: home }, () =>
-      performSync(engine, { repoPath: repo, sourceId: 'default', noPull: true, noEmbed: true, concurrency: 1, ...opts, factsDeclined: opts.noExtract }));
+      performSync(engine, { repoPath: repo, sourceId: 'default', noPull: true, noEmbed: true, concurrency: 1, ...opts }));
     async function save(body: string, opts: { noExtract?: boolean; full?: boolean; tag?: string } = {}): Promise<void> {
       const { tag = 'draft', ...syncOpts } = opts;
       writePlan(repo, body, tag);
@@ -173,11 +170,6 @@ for (const backend of testBackends()) {
     test('the ended job says why', async () => {
       await offer();
       await save(`${OFFERED} ${NOT_OFFERED}`, { noExtract: true });
-      expect(await jobs()).toEqual([{ status: 'cancelled', error_text: 'no_extract: the page was saved again with --no-extract', skipped: null }]);
-
-      await engine.executeRaw('DELETE FROM minion_jobs');
-      await save(OFFERED);
-      await importPlan(`${OFFERED} ${NOT_OFFERED}`, 'draft');
       await drain();
       expect(await jobs()).toEqual([{ status: 'completed', error_text: null, skipped: 'superseded' }]);
       expect(sent).toEqual([]);
@@ -198,91 +190,108 @@ for (const backend of testBackends()) {
       git('add', '-A');
       git('commit', '-qm', 'tag');
       await withEnv({ GBRAIN_HOME: home }, () => runSync(engine, ['--source', 'default', '--no-pull', '--no-embed', '--no-extract']));
-      expect((await jobs()).map(job => job.status)).toEqual(['cancelled']);
       await drainTwice();
       expect(sent).toEqual([]);
     }, 60_000);
 
-    test('a sync that leaves extraction to another phase keeps the offer', async () => {
+    test('a date changed by gbrain import is not sent with the unchanged text', async () => {
       await offer();
-      writePlan(repo, OFFERED, 'final');
-      git('add', '-A');
-      git('commit', '-qm', 'tag');
-      await withEnv({ GBRAIN_HOME: home }, () =>
-        performSync(engine, { repoPath: repo, sourceId: 'default', noPull: true, noEmbed: true, noExtract: true, concurrency: 1 }));
+      await importPlan(OFFERED, "draft]\ndate: '2026-03-02'\naliases: [plan-b");
       await drainTwice();
-      expect(sent).toHaveLength(1);
-      expect(sent[0]).toContain(OFFERED);
+      expect(sent).toEqual([]);
     }, 60_000);
 
-    test('--no-extract also ends a job submitted by hand without a source', async () => {
+    test('a job submitted by hand counts for the page as it was then', async () => {
       await save(OFFERED, { noExtract: true });
       await new MinionQueue(engine).add('facts-absorb', { slug: 'notes/plan' }, { queue: 'default' });
       await save(`${OFFERED} ${NOT_OFFERED}`, { noExtract: true });
       await drainTwice();
       expect(sent).toEqual([]);
-    }, 60_000);
 
-    test('--no-extract also ends an attempt that was interrupted while it checked what the last one sent', async () => {
-      await offer();
-      await engine.executeRaw('DELETE FROM minion_jobs');
-      await engine.executeRaw(`UPDATE page_extraction_state SET outcome = 'uncertain_reconciling', dispatched_at = now() - interval '1 hour',
-        last_attempted_revision = (SELECT knowledge_revision FROM pages WHERE id = page_id), last_attempted_at = now() - interval '1 hour',
-        in_flight_owner = 'gone', in_flight_attempt_id = gen_random_uuid(), in_flight_lease_expires_at = now() - interval '1 minute'`);
-      await save(OFFERED, { noExtract: true, tag: 'final' });
-      await drainTwice();
-      expect(sent).toEqual([]);
-    }, 60_000);
-
-    test('--no-extract stops a worker that has the page but has not called the model yet', async () => {
-      await offer();
-      const page = (await engine.executeRaw<{ id: number; revision: string }>("SELECT id, knowledge_revision::text AS revision FROM pages WHERE slug = 'notes/plan'"))[0]!;
-      expect((await new MinionQueue(engine).claim('worker', 60_000, 'default', ['facts-absorb']))!.name).toBe('facts-absorb');
-      const claim = await claimDerivedCoverageLeaseSql(engine, { pageId: Number(page.id), readRevision: page.revision, owner: 'worker' });
-      expect(claim.claimed).toBe(true);
-      await withdrawFactsOffers(engine, 'default', { since: null, slugs: ['notes/plan'] });
-      expect(await markFactsDispatched(engine, Number(page.id), claim.claimed ? claim.attemptId : '')).toBe(false);
-      expect((await jobs()).map(job => job.status)).toEqual(['cancelled']);
-      expect((await claimDerivedCoverageLeaseSql(engine, { pageId: Number(page.id), readRevision: page.revision, owner: 'worker' })).claimed).toBe(false);
-    }, 60_000);
-
-    test('--no-extract also ends the offer when the run does not list the pages it saved', async () => {
-      await offer();
-      const since = (await engine.executeRaw<{ at: string }>('SELECT clock_timestamp()::text AS at'))[0]!.at;
-      await importPlan(OFFERED, 'final');
-      await withdrawFactsOffers(engine, 'default', { since, slugs: [] });
-      await drainTwice();
-      expect(sent).toEqual([]);
-    }, 60_000);
-
-    test('an offer made while the --no-extract run was going stays', async () => {
-      const since = (await engine.executeRaw<{ at: string }>('SELECT clock_timestamp()::text AS at'))[0]!.at;
-      await offer();
-      await withdrawFactsOffers(engine, 'default', { since, slugs: [] });
+      await new MinionQueue(engine).add('facts-absorb', { slug: 'notes/plan' }, { queue: 'default' });
       await drainTwice();
       expect(sent).toHaveLength(1);
+      expect(sent[0]).toContain(NOT_OFFERED);
     }, 60_000);
 
-    test('a job queued by an older version, without a page id, revision or waiting mark, does not send changed text', async () => {
-      await offer();
-      await engine.executeRaw("UPDATE minion_jobs SET data = data - 'page_id' - 'revision'");
-      await engine.executeRaw('DELETE FROM page_extraction_state');
-      await importPlan(`${OFFERED} ${NOT_OFFERED}`, 'draft');
+    test('a job submitted by hand before the page exists sends nothing', async () => {
+      await new MinionQueue(engine).add('facts-absorb', { slug: 'notes/plan' }, { queue: 'default' });
+      await save(OFFERED, { noExtract: true });
       await drainTwice();
       expect(sent).toEqual([]);
     }, 60_000);
 
-    test('a tag change that says nothing about extraction keeps the offer', async () => {
+    for (const outcome of ['deferred', 'failed', 'uncertain_reconciling']) {
+      test(`an attempt recorded as ${outcome} after the save began does not come back for the saved page`, async () => {
+        await offer();
+        await engine.executeRaw("UPDATE minion_jobs SET status = 'cancelled', finished_at = now()");
+        await engine.executeRaw(`UPDATE page_extraction_state SET outcome = $1::text, updated_at = now() + interval '1 minute',
+          last_attempted_revision = (SELECT knowledge_revision FROM pages WHERE id = page_id), last_attempted_at = now(),
+          dispatched_at = CASE WHEN $1::text = 'uncertain_reconciling' THEN now() - interval '1 hour' END`, [outcome]);
+        await save(OFFERED, { noExtract: true, tag: 'final' });
+        await drainTwice();
+        expect(sent).toEqual([]);
+      }, 60_000);
+    }
+
+    test('a call that fails while the page is saved with --no-extract is not repeated with the saved page', async () => {
       await offer();
-      await importPlan(OFFERED, 'final');
+      let calls = 0;
+      __setChatTransportForTests(async (request) => {
+        calls++;
+        sent.push(JSON.stringify(request));
+        if (calls === 1) await save(OFFERED, { noExtract: true, tag: 'final' });
+        throw new Error('connection reset');
+      });
+      await drain();
+      await engine.executeRaw("UPDATE minion_jobs SET status = 'waiting', delay_until = NULL WHERE status IN ('delayed', 'dead', 'failed')");
+      await engine.executeRaw('UPDATE page_extraction_state SET next_retry_at = NULL');
       await drainTwice();
       expect(sent).toHaveLength(1);
       expect(sent[0]).toContain(OFFERED);
     }, 60_000);
 
+    describe('a job queued by an older version, without a page id, revision or waiting mark', () => {
+      async function olderOffer(): Promise<void> {
+        await offer();
+        await engine.executeRaw("UPDATE minion_jobs SET data = data - 'page_id' - 'revision'");
+        await engine.executeRaw('DELETE FROM page_extraction_state');
+      }
+      test('is extracted when the page was not saved since', async () => {
+        await olderOffer();
+        await drainTwice();
+        expect(sent).toHaveLength(1);
+        expect(sent[0]).toContain(OFFERED);
+      }, 60_000);
+      for (const [name, body, tag] of [['text', `${OFFERED} ${NOT_OFFERED}`, 'draft'], ['tag', OFFERED, 'final']] as const) {
+        test(`does not send a page saved since with another ${name}`, async () => {
+          await olderOffer();
+          await save(body, { noExtract: true, tag });
+          await drainTwice();
+          expect(sent).toEqual([]);
+        }, 60_000);
+      }
+    });
+
     test('the lost job of an unchanged page is still recovered', async () => {
       await offer();
       await engine.executeRaw(loseJob['was lost']);
+      await drainTwice();
+      expect(sent).toHaveLength(1);
+    }, 60_000);
+
+    test('a tag changed by an ordinary sync while the offer waits is extracted once', async () => {
+      await offer();
+      await save(OFFERED, { tag: 'final' });
+      await drainTwice();
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toContain(OFFERED);
+    }, 60_000);
+
+    test('a tag changed by an ordinary sync after the extraction costs nothing', async () => {
+      await offer();
+      await drainTwice();
+      await save(OFFERED, { tag: 'final' });
       await drainTwice();
       expect(sent).toHaveLength(1);
     }, 60_000);

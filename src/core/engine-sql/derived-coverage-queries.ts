@@ -679,55 +679,6 @@ export async function hasLiveFactsWorkForRevisionSql(
   return Boolean(row?.live);
 }
 
-/** The live pages of a source that changed since a point in time, plus the named ones. */
-export async function listSavedPagesSql(
-  engine: BrainEngine,
-  sourceId: string,
-  since: string | null,
-  slugs: readonly string[],
-): Promise<Array<{ id: number; slug: string; revision: string | null }>> {
-  const rows = await engine.executeRaw<{ id: number; slug: string; revision: string | null }>(
-    `SELECT id, slug, knowledge_revision::text AS revision FROM pages
-      WHERE source_id = $1::text AND deleted_at IS NULL AND (updated_at >= $2::timestamptz OR slug = ANY($3::text[]))`,
-    [sourceId, since, slugs],
-  );
-  return rows.map(row => ({ ...row, id: Number(row.id) }));
-}
-
-/** Facts marks that still lead to an extraction, made before `before` or held by an attempt; `sent` once that attempt called the model. */
-export async function listOpenFactsMarksSql(
-  engine: BrainEngine,
-  pageIds: readonly number[],
-  before: string | null,
-): Promise<Array<{ page_id: number; sent: boolean }>> {
-  const rows = await engine.executeRaw<{ page_id: number; sent: boolean }>(
-    `SELECT page_id, in_flight_attempt_id IS NOT NULL AND dispatched_at IS NOT NULL AS sent
-       FROM page_extraction_state
-      WHERE pipeline = 'facts_backstop' AND page_id = ANY($1::int[])
-        AND outcome IN ('pending', 'deferred', 'failed', 'uncertain_reconciling')
-        AND ($2::timestamptz IS NULL OR updated_at < $2::timestamptz OR in_flight_attempt_id IS NOT NULL)`,
-    [pageIds, before],
-  );
-  return rows.map(row => ({ page_id: Number(row.page_id), sent: row.sent }));
-}
-
-/** Facts jobs queued before `before` that wait for one of `slugs`, or run for one of `unsentSlugs`. */
-export async function listOpenFactsJobsSql(
-  engine: BrainEngine,
-  sourceId: string,
-  opts: { slugs: readonly string[]; unsentSlugs: readonly string[]; before: string | null },
-): Promise<Array<{ id: number; slug: string }>> {
-  const rows = await engine.executeRaw<{ id: number; slug: string }>(
-    `SELECT id, data->>'slug' AS slug FROM minion_jobs
-      WHERE name = 'facts-absorb' AND COALESCE(data->>'sourceId', 'default') = $1::text
-        AND ((status IN ('waiting', 'delayed', 'paused') AND data->>'slug' = ANY($2::text[]))
-          OR (status = 'active' AND data->>'slug' = ANY($3::text[])))
-        AND ($4::timestamptz IS NULL OR created_at < $4::timestamptz)`,
-    [sourceId, opts.slugs, opts.unsentSlugs, opts.before],
-  );
-  return rows.map(row => ({ ...row, id: Number(row.id) }));
-}
-
 export async function readPersistenceRequestByIdSql<T>(
   engine: BrainEngine,
   requestId: string,

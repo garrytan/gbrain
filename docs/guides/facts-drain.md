@@ -36,12 +36,12 @@ That key is the brain-wide facts-extraction switch, so it also stops the
 write-time extraction that queues the jobs.
 
 To keep the pages of one sync out of extraction, save them with
-`gbrain sync --no-extract`. A queued job only sends the text it was queued
-for: if the page changed since, in any way that did not offer it again, the
-job ends as `superseded` without a model call. `--no-extract` also ends a job
-for a page it saves, unless that job has already called the model
-(`no_extract` in `gbrain jobs get <id>`). The page is offered again the next
-time a write or a sync without the flag changes it.
+`gbrain sync --no-extract`. A queued job only counts for the version of the
+page it was queued for. If the page is saved again before the job runs, with
+other text, tags, title or date, the job ends as `superseded` without a model
+call. The page is offered again the next time a write or a sync without the
+flag changes it. A sync that finds nothing to change in a page leaves its job
+waiting, because that version was offered.
 
 ## When it runs
 

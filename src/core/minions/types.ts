@@ -289,6 +289,8 @@ export interface MinionJobContext {
   attempts_made: number;
   /** The job row's idempotency key (null when it was queued without one); ingest_capture records an applied capture under it (GST-1856). */
   idempotency_key: string | null;
+  /** When the job was queued; absent in a context built without a job row. */
+  created_at?: Date;
   /** AbortSignal for cooperative cancellation (fires on timeout, cancel, pause, or lock loss). */
   signal: AbortSignal;
   /** Absolute wall-clock deadline (epoch ms) from the claim-time `timeout_at` stamp,
