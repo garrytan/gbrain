@@ -602,7 +602,7 @@ export const geminiCliAdapter: TranscriptAdapter = {
         id = `__msg_${nth}_${key}`;
       }
       const earlier = messagesMap.get(id);
-      if (earlier && (listed || (extractMessageText(earlier) && !extractMessageText(msg)))) return;
+      if (earlier && extractMessageText(earlier) && (listed || !extractMessageText(msg))) return;
       if (earlier) takenOut.push(earlier);
       messagesMap.set(id, earlier && !utcTimestamp(msg.timestamp) ? { ...msg, timestamp: earlier.timestamp } : msg);
     };

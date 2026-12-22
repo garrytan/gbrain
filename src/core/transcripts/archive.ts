@@ -1274,6 +1274,7 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
   };
   if (writeMode === 'repo') {
     if (recheck) await recheck();
+    for (const w of writes) if (w.hold === 'backfill') await applyHold(w);
     const root = target.root!;
     const paths: string[] = [];
     for (const w of writes) {
@@ -1316,8 +1317,8 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
       if (recheck) await recheck();
       if (w.harness !== 'index') submitted++;
       try {
-        // The coordinator embeds a page as it publishes it, which can be after this run: hold the page's new text first.
-        if (writeMode === 'coordinator' && w.hold === 'backfill') await applyHold(w);
+        // A page can be embedded as soon as it is published, and this run can stop before it holds it: hold its new text first.
+        if (w.hold === 'backfill') await applyHold(w);
         const accepted: string[] = [];
         for (const part of w.parts) {
           if (writeMode === 'coordinator') {

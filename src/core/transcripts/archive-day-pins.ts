@@ -54,7 +54,7 @@ export function daysMissingTurns(entry: ArchiveScanEntry, from: string, archived
   if (entry.harness !== 'grok') return [];
   return entry.days.filter(day => {
     const [row, ids] = [archived(day), entry.dayIds?.[day] ?? []];
-    return day < from && (!row?.hash || (!!row.ids && ids.length > row.ids.length && row.ids.every(id => ids.includes(id))));
+    return day < from && (!row?.hash || (!!row.ids && (ids.length > row.ids.length || row.hash === 'unknown') && row.ids.every(id => ids.includes(id))));
   });
 }
 

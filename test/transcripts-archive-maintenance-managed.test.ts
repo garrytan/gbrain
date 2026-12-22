@@ -250,6 +250,9 @@ describe('accepted writes on a writer-claimed brain (review fixes)', () => {
       expect(await grokPage(day)).toBe(page);
       expect((await maintainGrok('2026-11-09T19:00:00Z')).record?.backfill).toBeUndefined();
       expect(await grokPage(day)).toBe(page);
+      writeGrok(six, day, '2026-11-09T20:00:00Z');
+      await maintainGrok('2026-11-09T21:00:00Z');
+      expect(await grokPage(day)).toContain('third answer');
     }, 240_000);
 
   for (const day of ['2026-11-09', '2026-10-01']) test(`a Grok day of ${day} published in part is completed by the next pass`, async () => {

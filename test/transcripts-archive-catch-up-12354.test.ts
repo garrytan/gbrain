@@ -5,7 +5,7 @@
  * far complete passes reached and the next pass catches up from there; a brain with the earlier state catches up once
  * from the day its backfill finished. PGLite, and Postgres with DATABASE_URL; synthetic sessions only.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { checkTranscriptArchiveFreshness } from '../src/commands/doctor/checks/transcript-archive.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { ARCHIVE_TIMEZONE_KEY, ARCHIVE_BACKFILL_CAP_KEY, readArchiveLedger, setArchiveEnabled, type ArchiveReader } from '../src/core/transcripts/archive.ts';
@@ -46,6 +46,18 @@ for (const backend of testBackends()) describe(`[${backend}] archive maintenance
     expect(await fridayPage()).toContain('friday evening answer');
     expect((await readArchiveLedger(engine, 'conversations'))[0]).toMatchObject({ day: '2026-11-13', complete: true, messages: 4 });
     expect((await checkTranscriptArchiveFreshness(engine, { readers: friday([...MORNING, ...EVENING]), nowMs: MONDAY.getTime() })).status).toBe('ok');
+  }, 120_000);
+
+  test('late turns wait for the embedding approval even when the run stops right after it publishes them', async () => {
+    await pass(FRIDAY, friday(MORNING));
+    const [page] = await engine.executeRaw<{ id: number }>("SELECT id FROM pages WHERE slug LIKE 'conversations/codex/2026-11-13/%'");
+    const budget = async () => (await engine.executeRaw<{ state: string; reason: string | null }>('SELECT state, reason FROM page_embedding_budget WHERE page_id = $1', [page!.id]))[0];
+    await engine.executeRaw("UPDATE page_embedding_budget SET state = 'open', reason = NULL WHERE page_id = $1", [page!.id]);
+    const late = conversation('codex', 'codex-friday', [...MORNING, ...EVENING], undefined, { cwd: '/w' });
+    const failing = spyOn(engine, 'putRawData').mockRejectedValueOnce(new Error('connection lost'));
+    try { await pass(MONDAY, [staticReader('codex', [late])]); } finally { failing.mockRestore(); }
+    expect(await fridayPage()).toContain('friday evening answer');
+    expect(await budget()).toEqual({ state: 'held', reason: 'archive_backfill' });
   }, 120_000);
 
   test('a day no pass ran on is archived by the first pass after the gap', async () => {

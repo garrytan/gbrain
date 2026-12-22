@@ -82,6 +82,12 @@ for (const backend of testBackends()) describe(`[${backend}] a Gemini CLI sessio
     expect((await bodies()).join('\n')).toContain('Milestone 1 ships next week.');
   }, 120_000);
 
+  test('a list that completes a message recorded empty before gives its text', async () => {
+    writeFileSync(jsonl, line(header) + line(before[0]) + line({ ...before[1], content: [] }) + line({ $set: { messages: before } }));
+    await ingest([jsonl]);
+    expect((await bodies()).join('\n')).toContain('Milestone 1 ships next week.');
+  }, 120_000);
+
   test('messages without an id are kept each, and copied once', async () => {
     const bare = [...before, ...after, { ...before[0], content: [{ text: 'yes' }] }, { ...before[0], content: [{ text: 'yes' }] }].map(({ type, content }) => ({ type, content }));
     writeFileSync(json, JSON.stringify({ ...header, messages: bare }));
