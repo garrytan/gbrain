@@ -20,6 +20,8 @@
  * a local DB.
  */
 import { loadConfig, toEngineConfig } from '../core/config.ts';
+import { brainFlagText, selectedBrainId } from '../core/brain-resolver.ts';
+import { HOST_BRAIN_ID, loadRegistry } from '../core/brain-registry.ts';
 import { createEngine } from '../core/engine-factory.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { assertAllowedScopes } from '../core/scope.ts';
@@ -48,15 +50,24 @@ import { exitCliError } from '../cli/cli-error.ts';
 export { listClientRows, renderPrivateFacts };
 import { OperationError } from '../core/ops/contract.ts';
 
+/** ` --brain <id>` for the follow-up commands printed below, when more than one brain exists. */
+const named = () => brainFlagText(selectedBrainId());
+
 /**
- * Acquire an engine from the active config, run `fn` with a SqlQuery, and
+ * Acquire an engine on the brain the command names (--brain, GBRAIN_BRAIN_ID, the session's directory, else host), say
+ * which on stderr, run `fn` with a SqlQuery, and
  * disconnect afterward. Loud-fails when no config is present (matches the
  * prior behavior of getDatabaseUrl(requireDb=true) — auth commands need a
- * brain to write to).
+ * brain to write to), and on an unknown or disabled mount; a named brain never falls back to host.
  */
 async function withConfiguredSql<T>(
   fn: (sql: SqlQuery, engine: BrainEngine) => Promise<T>,
 ): Promise<T> {
+  const brainId = selectedBrainId();
+  if (brainId !== HOST_BRAIN_ID) {
+    const { engine } = await loadRegistry().getBrain(brainId);
+    return runOnBrain(brainId, engine, fn);
+  }
   const config = loadConfig();
   if (!config) {
     console.error('No GBrain config found. Run `gbrain init` first, or set DATABASE_URL / GBRAIN_DATABASE_URL.');
@@ -73,9 +84,13 @@ async function withConfiguredSql<T>(
   // (create/list/revoke/register-client/revoke-client) crashes with the
   // misleading "No database connection" error.
   await engine.connect(engineConfig);
-  const sql = sqlQueryForEngine(engine);
+  return runOnBrain(brainId, engine, fn);
+}
+
+async function runOnBrain<T>(brainId: string, engine: BrainEngine, fn: (sql: SqlQuery, engine: BrainEngine) => Promise<T>): Promise<T> {
+  console.error(`Brain: ${brainId}`);
   try {
-    return await fn(sql, engine);
+    return await fn(sqlQueryForEngine(engine), engine);
   } finally {
     await engine.disconnect();
   }
@@ -116,8 +131,8 @@ async function create(name: string, opts: { takesHolders?: string[]; scopes?: st
       if (bound) console.log(`${bindingLine(bound)}\n`);
       console.log(`  ${token}\n`);
       console.log('Save this token — it will not be shown again.');
-      console.log(`Revoke with: gbrain auth revoke "${name}" (or gbrain auth revoke --id <id> from auth list)`);
-      console.log(`Change its grants: gbrain auth rescope --token "${name}" --takes-holders world,garry (or --sources, --operations)`);
+      console.log(`Revoke with: gbrain auth revoke "${name}"${named()} (or gbrain auth revoke --id <id>${named()} from auth list)`);
+      console.log(`Change its grants: gbrain auth rescope --token "${name}" --takes-holders world,garry${named()} (or --sources, --operations)`);
       const grant = { principal: { kind: 'legacy_token' as const, id }, scopes: opts.scopes ?? ['read', 'write', 'admin'], sources: sources ?? { kind: 'default' as const }, readShared: opts.readShared === true };
       if (sources) for (const line of await readSetLines(engine, grant, bound?.member ?? opts.binding?.member ?? null)) console.log(line);
       if (!opts.binding?.mayActFor?.length) writeExposureNotice(sharedTokenNotice({ kind: 'legacy_token', name }, { census: await credentialCensus(engine, grant), serves: await exposureServes(engine) }));
@@ -190,7 +205,7 @@ async function list(json: boolean) {
       return;
     }
     if (rows.length === 0) {
-      console.log('No tokens found. Create one: gbrain auth create "my-client"');
+      console.log(`No tokens found. Create one: gbrain auth create "my-client"${named()}`);
       return;
     }
     console.log('ID                                    Name                  Scopes                 Created              Last Used            Status   Private facts    Private pages');
@@ -213,6 +228,12 @@ async function list(json: boolean) {
   });
 }
 
+/** A revoke reports success only after the brain it named reads back without the credential. */
+function refuseStillActive(what: string, ids: string[]): never {
+  console.error(`${what} is still active on brain ${selectedBrainId()} (${ids.join(', ')}). It was not fully revoked; run the command again.`);
+  process.exit(1);
+}
+
 async function revoke(name: string) {
   if (!name) { console.error('Usage: auth revoke <name> | auth revoke --id <uuid>'); process.exit(1); }
   await withConfiguredSql(async (sql) => {
@@ -226,6 +247,8 @@ async function revoke(name: string) {
       console.error(`No active token found with name "${name}".`);
       process.exit(1);
     }
+    const left = await sql`SELECT id FROM access_tokens WHERE name = ${name} AND revoked_at IS NULL`;
+    if (left.length > 0) refuseStillActive(`Token "${name}"`, left.map(row => String(row.id)));
     if (rows.length > 1) {
       console.log(`Note: ${rows.length} active tokens carried the name "${name}" — all revoked. Use revoke --id for precision.`);
     }
@@ -253,6 +276,8 @@ async function revokeById(id: string) {
       process.exit(1);
     }
     await (await import('../core/wakeshift/forget.ts')).forgetWakePrincipal(sql, { kind: 'legacy_token', id });
+    const left = await sql`SELECT id FROM access_tokens WHERE id = ${id}::uuid AND revoked_at IS NULL`;
+    if (left.length > 0) refuseStillActive(`Token "${rows[0].name}"`, [id]);
     console.log(`Token "${rows[0].name}" (${id}) revoked.`);
   });
 }
@@ -396,6 +421,8 @@ async function revokeClient(clientId: string) {
         process.exit(1);
       }
       await (await import('../core/wakeshift/forget.ts')).forgetWakePrincipal(sql, { kind: 'oauth_client', id: clientId });
+      const left = await sql`SELECT client_id FROM oauth_clients WHERE client_id = ${clientId}`;
+      if (left.length > 0) refuseStillActive(`OAuth client "${rows[0].client_name}"`, [clientId]);
       console.log(`OAuth client revoked: "${rows[0].client_name}" (${clientId})`);
       console.log('Tokens and authorization codes purged via cascade.');
     });
@@ -782,7 +809,7 @@ export function formatRegisterClientOutput(name: string, r: RegisteredClient, pa
   } else {
     lines.push('Public client (PKCE-only) — no secret needed.');
   }
-  lines.push(`Revoke with: gbrain auth revoke-client "${r.clientId}"`);
+  lines.push(`Revoke with: gbrain auth revoke-client "${r.clientId}"${named()}`);
   return lines;
 }
 
@@ -912,7 +939,7 @@ async function runRescope(rawArgs: string[], clientParser?: (args: string[]) => 
     if (json) console.log(JSON.stringify({ error: { code: grantError?.code ?? 'rescope_failed', reasons: grantError?.reasons ?? [], message, inactive_sources: grantError?.inactiveSources, ...(fix ? { fix, docs: 'docs/guides/error-codes.md#client_not_found' } : {}) } }, null, 2));
     console.error('Error:', message);
     if (grantError?.inactiveSources) console.error(formatInactiveGrantSources(grantError.inactiveSources));
-    if (fix) console.error('Fix: Run gbrain auth clients --json on this brain, then retry with an existing client id. No grants or tokens changed.');
+    if (fix) console.error(`Fix: Run gbrain auth clients --json${named()} on this brain, then retry with an existing client id. No grants or tokens changed.`);
     process.exit(1);
   }
 }
@@ -942,7 +969,7 @@ async function rescopeClientWith(engine: BrainEngine, clientId: string, parsed: 
     printClientGrantAxes(existing);
     if (inactive) console.log(`  ${formatInactiveGrantSources(inactive)}`);
     if (bound) { console.log(bindingLine(bound, parsed.dryRun)); return; }
-    console.log(`No change made. To change a grant, pass a grant flag, for example: gbrain auth rescope --client ${clientId} --sources default --dry-run`);
+    console.log(`No change made. To change a grant, pass a grant flag, for example: gbrain auth rescope --client ${clientId} --sources default --dry-run${named()}`);
     return;
   }
   const profile = parsed.profile ? resolveGrantProfile({
@@ -963,7 +990,7 @@ async function rescopeClientWith(engine: BrainEngine, clientId: string, parsed: 
   console.log(`OAuth client ${parsed.dryRun ? 'grant preview' : 'rescoped'}: ${result.after.clientName} (${clientId})`);
   console.log(`  Revision: ${result.before.revision} -> ${result.after.revision}`);
   printClientGrantAxes(result.after, parsed.dryRun ? result.before : undefined);
-  for (const line of readsChangeLines(reads, result.before.readShared === true, result.after.readShared === true, `--client ${clientId}`)) console.log(line);
+  for (const line of readsChangeLines(reads, result.before.readShared === true, result.after.readShared === true, `--client ${clientId}${named()}`)) console.log(line);
   if (bound) console.log(bindingLine(bound, parsed.dryRun));
   console.log('Restrictions apply on the next request. Added scopes require a new access token; the client secret is unchanged.');
 }
@@ -994,14 +1021,14 @@ function printTokenRescope(result: RescopeTokenResult, json: boolean, bound?: Bi
   }
   for (const line of privateFactsRescopeLines(result.before.privateFacts, result.after.privateFacts)) console.log(line);
   console.log(`  Grant revision: ${result.revision.before === result.revision.after ? result.revision.after : `${result.revision.before} -> ${result.revision.after}`}`);
-  for (const line of readsChangeLines(result.reads, !!result.before.readShared, !!result.after.readShared, `--token ${result.name}`)) console.log(line);
+  for (const line of readsChangeLines(result.reads, !!result.before.readShared, !!result.after.readShared, `--token ${result.name}${named()}`)) console.log(line);
   if (bound) console.log(bindingLine(bound, result.dryRun));
   if (result.drift.length && !result.written) {
     console.log(`  Drift: ${result.drift.join(', ')} deny every request (the permissions JSON disagrees with the grant columns). `
-      + `Ask the user which grant is intended, then run gbrain auth rescope --token ${result.name} --adopt-permissions or --adopt-columns.`);
+      + `Ask the user which grant is intended, then run gbrain auth rescope --token ${result.name} --adopt-permissions${named()} or --adopt-columns${named()}.`);
   }
   if (result.shape === 'legacy_permissions' && !result.written) {
-    console.log(`  Shape: legacy permissions JSON (still enforced). The next grant edit migrates it, or run gbrain auth rescope --migrate-legacy.`);
+    console.log(`  Shape: legacy permissions JSON (still enforced). The next grant edit migrates it, or run gbrain auth rescope --migrate-legacy${named()}.`);
   }
   if (result.migrated) console.log('  Migrated to the unified grant columns; the permissions JSON is kept as a mirror for older gbrain binaries.');
   if (result.refresh) {
@@ -1015,7 +1042,7 @@ function printTokenRescope(result: RescopeTokenResult, json: boolean, bound?: Bi
     if (added.length) console.log(`  Added: ${added.join(', ')}`);
     else if (available.length) {
       const add = available.length <= 8 ? `--add ${available.join(',')}` : '--add <op,...>';
-      console.log(`  Nothing widened. Grant them with: gbrain auth rescope --token ${result.name} --refresh-operations ${add}${materialized ? '' : ' (or --all-new)'}`);
+      console.log(`  Nothing widened. Grant them with: gbrain auth rescope --token ${result.name} --refresh-operations ${add}${named()}${materialized ? '' : ' (or --all-new)'}`);
     }
   }
   if (result.changed && !result.dryRun) console.log('Grants apply on the next request; the token secret is unchanged.');
@@ -1029,7 +1056,7 @@ function printMigrateLegacy(result: MigrateLegacyResult, json: boolean) {
     console.log(`  ${t.name} (${t.id}): sources ${renderLegacyGrantAxis(t.grant.sources)}; takes holders ${renderLegacyGrantAxis(t.grant.takesHolders)}; operations ${renderLegacyGrantAxis(t.grant.operations)}`);
   }
   for (const t of result.skipped) console.log(`  Skipped ${t.name} (${t.id}): ${t.reason}. Fix: ${t.fix}`);
-  if (result.dryRun && result.migrated.length) console.log('Apply with: gbrain auth rescope --migrate-legacy');
+  if (result.dryRun && result.migrated.length) console.log(`Apply with: gbrain auth rescope --migrate-legacy${named()}`);
 }
 
 /**
@@ -1111,7 +1138,7 @@ export function clientOperationsView(row: ClientRow): ClientOperationsView {
     if (revoked) return view;
     view.fix = renderAction({
       argv: ['gbrain', 'auth', 'rescope', '--client', row.client_id, '--operations', '<OPERATIONS>'],
-      inputs: [{ name: 'OPERATIONS', how: `Ask the user which operations this client should keep (comma-separated, e.g. search,get_page,remember), or pin a profile instead: gbrain auth rescope --client ${row.client_id} --profile <profile> (${GRANT_PROFILES.join(', ')}).` }],
+      inputs: [{ name: 'OPERATIONS', how: `Ask the user which operations this client should keep (comma-separated, e.g. search,get_page,remember), or pin a profile instead: gbrain auth rescope --client ${row.client_id} --profile <profile>${named()} (${GRANT_PROFILES.join(', ')}).` }],
       consent: [], actor: 'agent', requires_exclusive: false,
       why: 'This client has no operation snapshot, so it reaches every operation its scopes and surface allow, including operations later upgrades add. A pinned list or profile keeps new operations from arriving without a regrant.',
       verify: { argv: ['gbrain', 'auth', 'clients', '--json'] },
@@ -1133,7 +1160,7 @@ export function clientOperationsLines(row: ClientRow): string[] {
     lines.push(`  operations: ${ops.length} pinned (${ops.slice(0, 8).join(', ')}${ops.length > 8 ? ', ...' : ''})`);
   } else {
     lines.push('  operations: all (no snapshot; includes operations later upgrades add; scopes, surface and source limits still apply)');
-    if (view.fix) lines.push(`    re-pin: gbrain auth rescope --client ${row.client_id} --operations <op,...>  (or --profile <profile>)`);
+    if (view.fix) lines.push(`    re-pin: gbrain auth rescope --client ${row.client_id} --operations <op,...>${named()}  (or --profile <profile>)`);
   }
   return lines;
 }
@@ -1202,7 +1229,7 @@ async function clientsCmd(args: string[]) {
       }
 
       if (clients.length === 0 && legacyUsage.length === 0) {
-        console.log('No OAuth clients registered. Register one: gbrain auth register-client "my-client"');
+        console.log(`No OAuth clients registered. Register one: gbrain auth register-client "my-client"${named()}`);
         return;
       }
       if (windowNote) console.log(`${windowNote}\n`);
@@ -1298,6 +1325,9 @@ export function parseAuthCreateArgs(rest: string[]): { name: string; takesHolder
 }
 
 const AUTH_USAGE = `GBrain Token Management
+
+Every command acts on the brain you name with --brain <id> (else GBRAIN_BRAIN_ID, the brain this folder is set to,
+or this computer's own brain, called host) and prints that brain's name on stderr.
 
 Admin dashboard login (running HTTP server):
   For "Give me the GBrain admin login link", use POST /admin/api/issue-magic-link

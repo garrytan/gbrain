@@ -33,6 +33,7 @@ import { dirname, join, resolve } from 'node:path';
 
 import { VERSION } from '../version.ts';
 import { configPath, loadConfig, loadConfigFileOnly, saveConfig, toEngineConfig, type GBrainConfig } from '../core/config.ts';
+import { hostOnlyRefusal } from '../core/brain-resolver.ts';
 import { createEngine } from '../core/engine-factory.ts';
 import { resolveGbrainHome } from '../core/gbrain-home.ts';
 import { resolveGbrainBin } from '../core/gbrain-bin.ts';
@@ -1762,6 +1763,12 @@ async function runHarness(rest: string[], home: string, runner: ExecRunner, dete
   const flags = parseHarnessArgs(rest);
   if (flags.error) {
     console.error(flags.error);
+    return 2;
+  }
+  // The harness connects to this computer's own server, whose keys live in the host brain; --refresh-skills touches no key.
+  const refusal = flags.refreshSkills ? null : hostOnlyRefusal('gbrain bootstrap harness');
+  if (refusal) {
+    console.error(`${refusal} To use the host brain, run it again with --brain host.`);
     return 2;
   }
   const deps: HarnessDeps = {

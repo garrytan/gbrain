@@ -141,7 +141,29 @@ export function resolveBrainId(
   return HOST_BRAIN_ID;
 }
 
-/** Exposed for tests. */
+/** The brain this command acts on: --brain, then GBRAIN_BRAIN_ID, then the session's directory, then host. */
+export function selectedBrainId(): string {
+  return resolveBrainId(getCliOptions().brain);
+}
+
+/** The refusal for a command that works only on host when another brain is selected; null when host is. */
+export function hostOnlyRefusal(command: string): string | null {
+  const brainId = selectedBrainId();
+  return brainId === HOST_BRAIN_ID ? null
+    : `${command} works only on this computer's own brain (host), and this command selects brain ${brainId}. Nothing was changed.`;
+}
+
+/**
+ * ` --brain <id>` for a hand-written command line, so it acts on this brain from any directory. Empty on an install
+ * with one brain, where there is nothing to choose; an unreadable mounts file counts as more than one.
+ */
+export function brainFlagText(brainId: string): string {
+  if (brainId === HOST_BRAIN_ID) {
+    try { if (loadMounts().length === 0) return ''; } catch { /* unreadable: name the brain */ }
+  }
+  return ` --brain ${brainId}`;
+}
+
 /**
  * A1 explicit routing for a recovery command: `--brain <id>` naming the brain
  * this process resolved, so the fix acts on that brain when it is run later
@@ -150,12 +172,13 @@ export function resolveBrainId(
  */
 export function brainRoutingArgs(): string[] {
   try {
-    return ['--brain', resolveBrainId(getCliOptions().brain)];
+    return ['--brain', selectedBrainId()];
   } catch {
     return [];
   }
 }
 
+/** Exposed for tests. */
 export const __testing = {
   readDotfileWalk,
   longestPathPrefixMount,

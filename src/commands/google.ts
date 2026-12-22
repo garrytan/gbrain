@@ -62,8 +62,10 @@ import {
 } from '../core/creds/redirect.ts';
 import { createSession, pollClaim, relayUrl } from '../core/creds/relay-client.ts';
 import { gbrainPath, isThinClient, loadConfig } from '../core/config.ts';
-import { exitCliError } from '../cli/cli-error.ts';
+import { exitCliError, usageError } from '../cli/cli-error.ts';
 import { opError } from '../core/ops/contract.ts';
+import { brainFlagText, hostOnlyRefusal, selectedBrainId } from '../core/brain-resolver.ts';
+import { HOST_BRAIN_ID } from '../core/brain-registry.ts';
 import { deriveSourceId } from '../core/google/types.ts';
 import { readLineSafe } from './init.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
@@ -836,7 +838,7 @@ export async function runGoogleConnectImport(raw: string, args: string[]): Promi
 function printConnected(json: boolean, entry: CredentialEntry): void {
   const email = entry.meta.account ?? entry.id;
   const suggestedId = deriveSourceId(email);
-  const nextCmd = `gbrain sources add ${suggestedId} --kind google --account ${email}`;
+  const nextCmd = `gbrain sources add ${suggestedId} --kind google --account ${email}${brainFlagText(HOST_BRAIN_ID)}`;
   emit(
     json,
     {
@@ -856,7 +858,7 @@ function printConnected(json: boolean, entry: CredentialEntry): void {
       '',
       `Next: register it as a source and sync:`,
       `  ${nextCmd}`,
-      `  gbrain sync --source ${suggestedId}`,
+      `  gbrain sync --source ${suggestedId}${brainFlagText(HOST_BRAIN_ID)}`,
     ],
   );
 }
@@ -1036,7 +1038,7 @@ export async function runGoogleStatus(args: string[]): Promise<void> {
         + `    List readable calendars: ${cal.fix!.list_command}\n    Change the source's calendar: ${cal.fix!.set_command}\n`);
     }
   } else {
-    process.stdout.write('Linked sources: none yet — `gbrain sources add <id> --kind google --account <email>`\n');
+    process.stdout.write(`Linked sources: none yet — \`gbrain sources add <id> --kind google --account <email>${brainFlagText(HOST_BRAIN_ID)}\`\n`);
   }
 }
 
@@ -1187,7 +1189,7 @@ export async function runGoogleCalendars(args: string[]): Promise<void> {
   const { CalendarClient } = await import('../core/google/google-clients.ts');
   const client = new CalendarClient(tokens, fetch, () => {}, entry.meta.client_id);
   const cals = await client.listCalendars();
-  const addCommand = `gbrain sources add <id> --kind google --account ${account} --services calendar --calendar-id "<id>"`;
+  const addCommand = `gbrain sources add <id> --kind google --account ${account} --services calendar --calendar-id "<id>"${brainFlagText(selectedBrainId())}`;
   emit(
     json,
     { ok: true, status: 'ok', account, calendars: cals, next_action: { command: addCommand } },
@@ -1221,6 +1223,11 @@ export async function runGoogle(args: string[]): Promise<void> {
       json: args.includes('--json'),
       legacy: { ok: false, status: 'error', reason: 'thin_client', message: msg },
     });
+  }
+  // connect's next steps, setup and status all use the host brain. attachments picks its own brain; the rest open none.
+  if (sub === 'connect' || sub === 'setup' || sub === 'status') {
+    const refusal = hostOnlyRefusal(`gbrain google ${sub}`);
+    if (refusal) exitCliError(usageError(refusal, 'Run it again with --brain host to use the host brain.'), 'google', { json: args.includes('--json') });
   }
   if (sub === 'connect') return runGoogleConnect(rest);
   if (sub === 'status') return runGoogleStatus(rest);

@@ -157,6 +157,7 @@ as-is; you mount the team brain alongside it.
 
 `gbrain query "X"` (no flags) → runs against host (your personal brain).
 `gbrain query "X" --brain media-team` → runs against the team's DB.
+`gbrain auth list --brain media-team` → lists the team brain's keys.
 Inside `~/team-brains/media/` a `.gbrain-mount` dotfile pins brain to
 `media-team` automatically.
 

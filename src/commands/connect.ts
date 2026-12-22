@@ -47,6 +47,7 @@ import { acquireBootstrapLock } from '../core/bootstrap/lock.ts';
 import { brainFirstTarget, describeBrainFirstOutcome, installerBrainFirst, isBrainFirstHarness, priorBrainFirst } from '../core/setup/brain-first.ts';
 import { describeTurnHookOutcome } from '../core/setup/turn-hook.ts';
 import { installerTurnHook, TURN_HOOK_NATIVE_INSPECT, turnHookFix } from '../core/setup/turn-hook-check.ts';
+import { selectedBrainId } from '../core/brain-resolver.ts';
 import { resolveGbrainBin } from '../core/gbrain-bin.ts';
 import { describeSkillsBlockOutcome, indexLauncher, installerSkillsBlock, isSkillLoading, skillsOutcomeFailed, skillsOutcomeShown, type SkillLoading } from '../core/setup/skills-block.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
@@ -481,13 +482,15 @@ function defaultRunBinary(binary: string, argv: string[]): { code: number; stdou
   }
 }
 
-/** Mint an OAuth client by shelling to the host's `gbrain auth register-client`. */
+/** Mint an OAuth client by shelling to the host's `gbrain auth register-client`, on the brain this command names. */
 function defaultRegisterOAuthClient(name: string, scopes: string): RegisterResult {
+  const brain = selectedBrainId();
   const r = defaultRunBinary('gbrain', [
     'auth', 'register-client', name,
     '--grant-types', 'client_credentials',
     '--scopes', scopes,
     '--token-endpoint-auth-method', 'client_secret_post',
+    '--brain', brain,
   ]);
   if (r.code !== 0) {
     return { ok: false, message: r.stderr || r.stdout || 'gbrain auth register-client failed' };
@@ -497,6 +500,7 @@ function defaultRegisterOAuthClient(name: string, scopes: string): RegisterResul
   if (!clientId || !clientSecret) {
     return { ok: false, message: 'could not parse client_id/client_secret from register-client output' };
   }
+  console.error(`Brain: ${brain}`);
   return { ok: true, clientId, clientSecret };
 }
 
