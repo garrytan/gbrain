@@ -138,7 +138,7 @@ for (const kind of backends) describe(`repo-less brain (record: database, ${kind
     fake.calls.length = 0;
     const first = await run(id, cfg, fake, { now: NOW + 60_000 });
     expect([first.added, first.modified, first.deleted]).toEqual([0, 1, 0]);
-    expect(await body()).toContain(`**Dora Example** (${dayOf(4)} 9:00 AM): ↪ (forwarded by Bob Example) Contract signed by Acme Example.`);
+    expect(await body()).toContain(`**Dora Example** (${dayOf(1)} 12:00 PM): ↪ (forwarded by Bob Example, written ${dayOf(4)} 9:00 AM) Contract signed by Acme Example.`);
     expect(fake.calls.filter(c => c.startsWith('conversations.replies'))).toEqual([]);
     const again = await run(id, cfg, fake, { now: NOW + 120_000 });
     expect(again.added + again.modified + again.deleted).toBe(0);

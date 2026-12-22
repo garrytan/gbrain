@@ -211,8 +211,8 @@ Each message is a line `**Name** (YYYY-MM-DD H:MM AM): text` with its own UTC
 date and time, the layout the conversation parser reads. Thread replies follow
 their parent, marked `↳`, even when they were posted on a later day; a reply
 also sent to the channel is marked as such. A forwarded message follows the
-message that forwarded it, marked `↪ (forwarded by <name>)`, under its original
-author's name and time; link previews and app cards are not read. Mentions, channel links and links
+message that forwarded it, under its original author's name, marked
+`↪ (forwarded by <name>, written <date and time>)`; link previews and app cards are not read. Mentions, channel links and links
 become plain text; edited messages are marked `(edited)`, deactivated users
 `(deactivated)`, bots `(bot)`, and a deleted message that still has replies
 shows as `(message deleted)`. Message text is made inert like meeting
