@@ -1,5 +1,5 @@
 /**
- * Work graph rules, black-box over real MCP server processes and real PostgreSQL (GBWORK_PG_DSN required).
+ * Work graph rules, black-box over real MCP server processes and real PostgreSQL (DATABASE_URL required).
  *
  *   - unmeasured telemetry stays null, never 0/false
  *   - a healthy live claim cannot be taken over (server clock, role-gated supersession)
@@ -15,12 +15,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { PostgresEngine } from '../src/core/postgres-engine.ts';
+import type { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { LATEST_SCHEMA_VERSION } from '../src/core/schema-migrations/latest.generated.ts';
 import { seedWorkPrincipals } from '../src/core/work-graph/index.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 
 const REPO = join(import.meta.dir, '..');
-const PG_DSN = process.env.GBWORK_PG_DSN ?? '';
 const RUN = randomUUID().slice(0, 8);
 const SHA_A = 'a'.repeat(64);
 const SHA_B = 'b'.repeat(64);
@@ -34,6 +34,8 @@ interface Session {
 }
 
 let pg: PostgresEngine;
+let PG_DSN = '';
+let closePg = async () => {};
 const tokens: Record<string, string> = {};
 const sessions: Session[] = [];
 const children: ChildProcess[] = [];
@@ -167,11 +169,9 @@ async function until<T>(label: string, probe: () => Promise<T | null | undefined
 
 const CLAIMANT = ['work_read', 'work_claim', 'work_report'];
 
-describe.if(Boolean(PG_DSN))('work graph rules (Postgres, black-box MCP)', () => {
+describe.if(Boolean(process.env.DATABASE_URL))('work graph rules (Postgres, black-box MCP)', () => {
   beforeAll(async () => {
-    pg = new PostgresEngine();
-    await pg.connect({ engine: 'postgres', database_url: PG_DSN, poolSize: 2 });
-    await pg.initSchema();
+    ({ engine: pg, databaseUrl: PG_DSN, close: closePg } = await isolatedPersistencePostgres(process.env.DATABASE_URL!, 'instance', 2));
     const spec: Array<[string, string, string, string[], string?]> = [
       ['worker_a', 'engineer', PROJ, CLAIMANT],
       ['worker_b', 'engineer', PROJ, CLAIMANT],
@@ -196,7 +196,7 @@ describe.if(Boolean(PG_DSN))('work graph rules (Postgres, black-box MCP)', () =>
     await Promise.all(sessions.map((s) => s.close().catch(() => {})));
     const pages = await sql<{ cnt: number }>('SELECT COUNT(*)::int AS cnt FROM pages');
     expect(Number(pages[0]!.cnt)).toBe(0);
-    await pg.disconnect();
+    await closePg();
   }, TIMEOUT);
 
   describe('unmeasured stays unknown', () => {

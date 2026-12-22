@@ -94,6 +94,11 @@ export async function authenticateWorkPrincipal(
   return principal;
 }
 
+/** An empty list means the login is not limited to any domain. */
+export function canUseDomain(principal: WorkPrincipal, domain: string): boolean {
+  return principal.isolation_domains.length === 0 || principal.isolation_domains.includes(domain);
+}
+
 export function assertPrincipalCanAccessObjective(
   principal: WorkPrincipal,
   requestedProjectId: string,
@@ -114,6 +119,9 @@ export function assertPrincipalCanAccessObjective(
   if (principal.objective_id !== null && principal.objective_id !== objective.objective_id) {
     throw zeroDisclosureError();
   }
+  if (!canUseDomain(principal, objective.isolation_domain)) {
+    throw zeroDisclosureError();
+  }
   return objective;
 }
 
@@ -129,7 +137,7 @@ export function assertPrincipalProjectForClaim(
   if (principal.thread_id !== null && principal.thread_id !== requestedThreadId) {
     throw zeroDisclosureError();
   }
-  if (principal.isolation_domains.length > 0 && !principal.isolation_domains.includes(requestedDomain)) {
+  if (!canUseDomain(principal, requestedDomain)) {
     throw zeroDisclosureError();
   }
 }

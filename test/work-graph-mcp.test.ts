@@ -18,7 +18,7 @@ import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { PostgresEngine } from '../src/core/postgres-engine.ts';
+import type { PostgresEngine } from '../src/core/postgres-engine.ts';
 import {
   invokeWorkGraphTool,
   revokeWorkPrincipalToken,
@@ -32,6 +32,7 @@ import { workScopeRefusal } from '../src/core/ops/op-fix.ts';
 import { operations } from '../src/core/operations.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { TEST_PROJECT, testPrincipalSeeds } from './fixtures/work-graph-principals.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 
 const DEADLINE = new Date(Date.now() + 86_400_000).toISOString();
 const VALID_SHA = 'd'.repeat(64);
@@ -515,17 +516,18 @@ describe('work graph core rules and hard denials (PGLite)', () => {
   });
 });
 
-describe.if(Boolean(process.env.GBWORK_PG_DSN))('official @modelcontextprotocol/sdk Client interop (Postgres)', () => {
+describe.if(Boolean(process.env.DATABASE_URL))('official @modelcontextprotocol/sdk Client interop (Postgres)', () => {
   const tokens: Record<string, string> = {};
   const tok = (key: string) => (tokens[key] ??= `tok_${randomBytes(18).toString('hex')}`);
+  let pg: PostgresEngine;
+  let pgDsn = '';
+  let closePg = async () => {};
 
   beforeAll(async () => {
-    const pg = new PostgresEngine();
-    await pg.connect({ engine: 'postgres', database_url: process.env.GBWORK_PG_DSN!, poolSize: 1 });
-    await pg.initSchema();
+    ({ engine: pg, databaseUrl: pgDsn, close: closePg } = await isolatedPersistencePostgres(process.env.DATABASE_URL!, 'instance', 1));
     await seedWorkPrincipals(pg, testPrincipalSeeds(tok));
-    await pg.disconnect();
   }, 120_000);
+  afterAll(() => closePg());
 
   test('official SDK Client + StdioClientTransport completes handshake & calls with zero invalid_union errors', async () => {
     const transport = new StdioClientTransport({
@@ -533,7 +535,7 @@ describe.if(Boolean(process.env.GBWORK_PG_DSN))('official @modelcontextprotocol/
       args: ['run', 'src/mcp/work-server.ts'],
       env: {
         ...process.env,
-        GBWORK_PG_DSN: process.env.GBWORK_PG_DSN!,
+        GBWORK_PG_DSN: pgDsn,
         GBWORK_PRINCIPAL_TOKEN: tok('tok_worker_a'),
       } as Record<string, string>,
     });
@@ -570,7 +572,6 @@ describe.if(Boolean(process.env.GBWORK_PG_DSN))('official @modelcontextprotocol/
   });
 
   test('an ignored assignment is recovered, finished, and verified from Postgres alone after its owner is killed', async () => {
-    const pgDsn = process.env.GBWORK_PG_DSN!;
     const objMiss = `OBJ-RECOVERY-MISS-${Date.now()}`;
     const objNeg = `OBJ-RECOVERY-NEG-${Date.now()}`;
     const domain = 'domain:recovery';
@@ -842,13 +843,7 @@ describe.if(Boolean(process.env.GBWORK_PG_DSN))('official @modelcontextprotocol/
     }
 
     // No page was written, read directly from Postgres
-    const pg = new PostgresEngine();
-    await pg.connect({ engine: 'postgres', database_url: pgDsn, poolSize: 1 });
-    try {
-      const cnt = await pg.executeRaw<{ cnt: string | number }>('SELECT COUNT(*)::int AS cnt FROM pages');
-      expect(Number(cnt[0]?.cnt ?? 0)).toBe(0);
-    } finally {
-      await pg.disconnect();
-    }
+    const cnt = await pg.executeRaw<{ cnt: string | number }>('SELECT COUNT(*)::int AS cnt FROM pages');
+    expect(Number(cnt[0]?.cnt ?? 0)).toBe(0);
   });
 });

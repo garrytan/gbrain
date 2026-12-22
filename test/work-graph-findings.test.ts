@@ -1,6 +1,6 @@
 /**
  * Finding, evidence and inbox rules that a black-box suite can't easily reach. Runs on PGLite, and on PostgreSQL too when
- * GBWORK_PG_DSN is set.
+ * DATABASE_URL is set.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
@@ -9,11 +9,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { invokeWorkGraphTool, seedWorkPrincipals, sweepWorkGraph, toWorkErrorEnvelope } from '../src/core/work-graph/index.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { testBackends } from './helpers/test-backends.ts';
 
 type Body = Record<string, any>;
-const PG_DSN = process.env.GBWORK_PG_DSN ?? '';
 const TIMEOUT = 120_000;
 const HOUR = 3_600_000;
 const iso = (offsetMs = 0) => new Date(Date.now() + offsetMs).toISOString();
@@ -21,8 +21,8 @@ const sha = () => (randomUUID() + randomUUID()).replaceAll('-', '');
 const newId = () => `obj-${randomUUID()}`;
 const ENGINEER = ['work_read', 'work_claim', 'work_report'];
 
-for (const kind of ['pglite', 'postgres'] as const) {
-  describe.skipIf(kind === 'postgres' && !PG_DSN)(`work graph findings and inbox (${kind})`, () => {
+for (const kind of testBackends()) {
+  describe(`work graph findings and inbox (${kind})`, () => {
     const run = randomUUID().slice(0, 8);
     const [HOME, OTHER] = [`proj-home-${run}`, `proj-other-${run}`];
     let engine: BrainEngine;
@@ -35,14 +35,9 @@ for (const kind of ['pglite', 'postgres'] as const) {
         const dir = mkdtempSync(join(tmpdir(), 'work-graph-'));
         engine = new PGLiteEngine();
         await engine.connect({ engine: 'pglite', database_path: join(dir, 'db') });
+        await engine.initSchema();
         cleanup = async () => { await engine.disconnect(); rmSync(dir, { recursive: true, force: true }); };
-      } else {
-        const pg = new PostgresEngine();
-        await pg.connect({ engine: 'postgres', database_url: PG_DSN, poolSize: 4 });
-        engine = pg;
-        cleanup = () => pg.disconnect();
-      }
-      await engine.initSchema();
+      } else ({ engine, close: cleanup } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
       const seed = (id: string, role: string, project_id: string, scopes = ENGINEER) => ({ raw_token: token(id), principal_id: id, role, project_id, scopes });
       await seedWorkPrincipals(engine, [
         seed('captain', 'captain', HOME), seed('worker', 'engineer', HOME), seed('peer', 'engineer', HOME),
@@ -293,6 +288,83 @@ for (const kind of ['pglite', 'postgres'] as const) {
       expect((await call('peer', 'work_claim', { ...again, claim_mode: 'recover_unbound_pickup' })).code).toBe('ERR_UNBOUND_PICKUP_DENIED');
       const taken = await ok('peer', 'work_claim', { ...again, claim_mode: 'recover_stalled_progress' });
       expect([taken.recovered_stalled_progress, taken.effect_count, taken.revision]).toEqual([true, 1, rev + 2]);
+    }, TIMEOUT);
+
+    test('a login limited to one isolation domain cannot read, claim or change work in another', async () => {
+      const [mine, theirs] = [newId(), newId()];
+      const DOMAINS = { isolation_domain: `domain:${HOME}` };
+      await seedWorkPrincipals(engine, (['captain', 'engineer', 'verifier'] as const).map((role) => ({
+        raw_token: token(`domain-${role}`), principal_id: `domain-${role}`, role, project_id: HOME, isolation_domains: [DOMAINS.isolation_domain],
+        scopes: role === 'verifier' ? ['work_read', 'work_verify'] : ENGINEER,
+      })));
+      expect((await create(mine)).ok).toBe(true);
+      expect((await create(theirs, { isolation_domain: 'domain:elsewhere', decision_context: { note: 'lighthouse' } })).ok).toBe(true);
+      const claim = (objective: string, isolation_domain: string) => call('domain-engineer', 'work_claim', {
+        ...base(objective), expected_revision: 1, isolation_domain, thread_id: 't', worker_operation_id: `op-${objective}`, next_action_owner: 'domain-engineer', next_deadline_utc: iso(HOUR),
+      });
+      const missing = await call('domain-engineer', 'work_get_status', base(newId()));
+      for (const tool of ['work_get_status', 'work_get_decision_context']) {
+        expect(await call('domain-engineer', tool, base(theirs))).toEqual(missing);
+        expect((await call('domain-engineer', tool, base(mine))).ok).toBe(true);
+      }
+      for (const domain of [DOMAINS.isolation_domain, 'domain:elsewhere']) expect((await claim(theirs, domain)).code).toBe('ERR_NOT_FOUND_OR_DENIED');
+      expect((await wake('domain-captain', theirs, 1, 'message_delivered')).code).toBe('ERR_NOT_FOUND_OR_DENIED');
+      const { revision, digest } = await (async () => {
+        const [rev, d] = [await take(theirs, { isolation_domain: 'domain:elsewhere' }), sha()];
+        await attach(theirs, rev, d);
+        await report(theirs, rev, { report_kind: 'verification_ready' });
+        return { revision: rev, digest: d };
+      })();
+      const closing = { ...base(theirs), revision, verified_evidence_sha256: digest, verification_summary: 'checked' };
+      expect((await call('domain-verifier', 'work_verify_close', closing)).code).toBe('ERR_NOT_FOUND_OR_DENIED');
+      expect((await stored(theirs)).state).toBe('verification_pending');
+      expect((await claim(mine, DOMAINS.isolation_domain)).ok).toBe(true);
+    }, TIMEOUT);
+
+    test('a claim names the domain the work is stored in', async () => {
+      const obj = newId();
+      expect((await create(obj)).ok).toBe(true);
+      const wrong = await call('worker', 'work_claim', {
+        ...base(obj), expected_revision: 1, isolation_domain: 'domain:elsewhere', thread_id: 't', worker_operation_id: `op-${obj}`, next_action_owner: 'worker', next_deadline_utc: iso(HOUR),
+      });
+      expect(wrong.code).toBe('ERR_NOT_FOUND_OR_DENIED');
+      expect(await take(obj)).toBe(2);
+    }, TIMEOUT);
+
+    test('a coordinator login pinned to one task or objective creates nothing outside it', async () => {
+      const only = newId();
+      const pinned = (id: string, pins: Body) => ({ raw_token: token(id), principal_id: id, role: 'captain', project_id: HOME, scopes: ENGINEER, ...pins });
+      await seedWorkPrincipals(engine, [pinned('task-captain', { task_id: 'task-a' }), pinned('objective-captain', { objective_id: only })]);
+      const [other, inherited] = [newId(), newId()];
+      expect((await create(other, { task_id: 'task-b' }, 'task-captain')).code).toBe('ERR_NOT_FOUND_OR_DENIED');
+      expect((await create(other, {}, 'objective-captain')).code).toBe('ERR_NOT_FOUND_OR_DENIED');
+      expect(await sql('SELECT 1 FROM work_objectives WHERE objective_id = $1', [other])).toHaveLength(0);
+      expect(await sql('SELECT 1 FROM work_outbox WHERE objective_id = $1', [other])).toHaveLength(0);
+      expect((await create(inherited, {}, 'task-captain')).ok).toBe(true);
+      expect((await stored(inherited)).task_id).toBe('task-a');
+      expect((await create(newId(), { task_id: 'task-a' }, 'task-captain')).ok).toBe(true);
+      expect((await create(only, {}, 'objective-captain')).ok).toBe(true);
+    }, TIMEOUT);
+
+    test('evidence that lands between the overdue scan and its row lock keeps the work with its worker', async () => {
+      const obj = newId();
+      const rev = await take(obj, { state_update: 'acked' });
+      expect((await attach(obj, rev, sha())).ok).toBe(true);
+      await sql(`UPDATE work_objectives SET dispatched_at = now() - interval '1 hour' WHERE objective_id = $1`, [obj]);
+      const stale = new Proxy(engine, {
+        get: (target, key) => key !== 'transaction' ? Reflect.get(target, key) : (fn: (tx: BrainEngine) => Promise<unknown>) => target.transaction((tx) => fn(new Proxy(tx, {
+          get: (inner, k) => {
+            const value = Reflect.get(inner, k);
+            if (k !== 'executeRaw') return typeof value === 'function' ? value.bind(inner) : value;
+            return (q: string, p: unknown[]) => q.includes('o.pickup_grace_seconds) <= $1')
+              ? inner.executeRaw('SELECT * FROM work_objectives WHERE objective_id = $1 FOR NO KEY UPDATE', [obj]) : inner.executeRaw(q, p);
+          },
+        }) as BrainEngine)),
+      }) as BrainEngine;
+      const swept = await sweepWorkGraph(stale);
+      expect(swept.recovered).toEqual([]);
+      expect(Number((await stored(obj)).revision)).toBe(rev);
+      expect((await report(obj, rev)).ok).toBe(true);
     }, TIMEOUT);
 
     // PGLite runs one transaction at a time, so nothing can hold a lock beside it.

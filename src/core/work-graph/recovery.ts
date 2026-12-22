@@ -46,6 +46,7 @@ import {
   validatePinnedSkillRefs,
   WORK_STATE_RANK,
   WorkGraphError,
+  zeroDisclosureError,
   type PinnedSkillRef,
   type WorkPrincipal,
 } from './types.ts';
@@ -98,6 +99,7 @@ export async function handleRecoverUnclaimed(
   assertPrincipalProjectForClaim(principal, projectId, threadId, isolationDomain);
   const locked = (await selectWorkObjectiveForUpdate(tx, objectiveId))[0];
   const obj = assertPrincipalCanAccessObjective(principal, projectId, locked);
+  if (obj.isolation_domain !== isolationDomain) throw zeroDisclosureError();
 
   const activeHolds = await countActiveWorkHolds(tx, objectiveId);
   if (activeHolds > 0) {
@@ -332,6 +334,8 @@ export async function sweepWorkGraph(
     const recovered: ReleasedWork[] = [];
     const stalled: ReleasedWork[] = [];
     for (const obj of await lockOverdueWorkPickups(tx, [nowIso, limit])) {
+      // The lock query read evidence from its own snapshot; some may have landed before the row lock was granted.
+      if (await hasGenuineTaskPickup(tx, obj)) continue;
       const dispatchedAt = toIsoString(obj.dispatched_at);
       const key = buildRecoveryKey(obj.objective_id, Number(obj.revision));
       const released = await releaseMissedWork(tx, obj, {

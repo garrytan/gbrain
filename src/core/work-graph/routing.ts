@@ -16,7 +16,7 @@ import {
   selectWorkRoute,
   type WorkGraphSqlExec,
 } from '../engine-sql/work-graph.ts';
-import { assertPrincipalCanAccessObjective } from './auth.ts';
+import { assertPrincipalCanAccessObjective, canUseDomain } from './auth.ts';
 import {
   buildIdempotencyKey,
   parseJsonObject,
@@ -53,10 +53,7 @@ async function resolvePrerequisites(
   }
   const ids = [...new Set((raw as string[]).map((id) => id.trim()))];
   if (ids.length > 0 && principal.project_id !== projectId) throw zeroDisclosureError();
-  for (const id of ids) {
-    const found = assertPrincipalCanAccessObjective(principal, projectId, (await selectWorkObjective(tx, id))[0]);
-    if (principal.isolation_domains.length > 0 && !principal.isolation_domains.includes(found.isolation_domain)) throw zeroDisclosureError();
-  }
+  for (const id of ids) assertPrincipalCanAccessObjective(principal, projectId, (await selectWorkObjective(tx, id))[0]);
   return ids;
 }
 
@@ -136,12 +133,14 @@ export async function handleCreateObjective(
   const progressGrace = args.progress_grace_seconds === undefined ? null : parseGraceSeconds(args, 'progress_grace_seconds');
   const pinnedRefs = validatePinnedSkillRefs(args.pinned_skill_refs);
   const target = await resolveTarget(tx, principal, args);
-  if (principal.isolation_domains.length > 0 && !principal.isolation_domains.includes(target.domain)) throw zeroDisclosureError();
+  if (!canUseDomain(principal, target.domain)) throw zeroDisclosureError();
+  const taskId = typeof args.task_id === 'string' && args.task_id.trim() ? args.task_id.trim() : principal.task_id;
+  if (principal.task_id !== null && taskId !== principal.task_id) throw zeroDisclosureError();
+  if (principal.objective_id !== null && objectiveId !== principal.objective_id) throw zeroDisclosureError();
   const dependsOn = await resolvePrerequisites(tx, principal, target.projectId, args.depends_on);
 
   const inserted = (await insertRoutedWorkObjective(tx, [
-    objectiveId, target.domain, target.projectId,
-    typeof args.task_id === 'string' && args.task_id.trim() ? args.task_id.trim() : null,
+    objectiveId, target.domain, target.projectId, taskId,
     JSON.stringify(pinnedRefs), JSON.stringify({ ...parseJsonObject(args.decision_context), ...(title === null ? {} : { title }) }),
     target.owner, graceSeconds, progressGrace, dependsOn,
   ]))[0];

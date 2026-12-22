@@ -74,6 +74,7 @@ import {
   validatePinnedSkillRefs,
   WORK_STATE_RANK,
   WorkGraphError,
+  zeroDisclosureError,
   type PinnedSkillRef,
   type WorkObjectiveState,
   type WorkPrincipal,
@@ -535,6 +536,7 @@ async function handleClaim(
   }
   const locked = (await selectWorkObjectiveForUpdate(tx, objectiveId))[0];
   const obj = assertPrincipalCanAccessObjective(principal, projectId, locked);
+  if (obj.isolation_domain !== isolationDomain) throw zeroDisclosureError();
 
   const existingAfterLock = (await selectWorkEventByIdempotencyKey(tx, idemKey))[0];
   const replayAfterLock = cachedResultIfMatching(existingAfterLock, principal, projectId, objectiveId);
