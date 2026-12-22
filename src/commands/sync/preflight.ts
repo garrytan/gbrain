@@ -7,7 +7,7 @@
  * phases drain.
  */
 import { existsSync, realpathSync } from 'fs';
-import { dirname, resolve as pathResolve, join } from 'path';
+import { dirname, resolve as pathResolve, join, posix } from 'path';
 import { chunkerStamp } from '../../core/chunkers/code.ts';
 import { currentCompanyBrainSync } from '../../core/company-brain/profile.ts';
 import { serr, slog } from '../../core/console-prefix.ts';
@@ -57,7 +57,7 @@ import { syncCheckpointKeys, resolveSyncCheckpointEvery } from './checkpoint.ts'
 import { runConnectorSync } from './connector.ts';
 import { performFullSync } from './full.ts';
 import { performChunkerUpgradeRechunk, type ChunkerUpgradeRechunkSummary } from './rechunk.ts';
-import { applyHoldsToManifest, holdUnreadableRenames, planHoldRescreen, redecideUnreadableRenames, wouldHoldFields, type LegacyHolds } from './holds.ts';
+import { applyHoldsToManifest, markUndoneRenames, holdUnreadableRenames, planHoldRescreen, redecideUnreadableRenames, wouldHoldFields, type LegacyHolds } from './holds.ts';
 import { sweepOrphanedRenameSentinels } from './rename-reconcile.ts';
 import { lazyUppercaseHolds } from '../../core/uppercase-markdown.ts';
 import type { SyncPlan, SyncActivePack } from './sync-run.ts';
@@ -316,6 +316,7 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
   if (holds) {
     const touched = new Set([...filtered.added, ...filtered.modified, ...filtered.deleted, ...filtered.renamed.flatMap(r => [r.from, r.to])]);
     for (let i = holds.rescreen.length - 1; i >= 0; i--) if (touched.has(holds.rescreen[i]!)) holds.rescreen.splice(i, 1);
+    await markUndoneRenames(engine, holds, syncImportRoot);
     // GBRA-133 S-51: a pair whose identity the database refused waits as a hold; one held earlier is decided again
     // once its file changes or a retry asks for it, before the hold replay turns it into a rename.
     if (!opts.dryRun) {
@@ -1218,13 +1219,20 @@ async function computeFilteredDelta(
       // destinations (`](`/control chars) still sweep.
       !(unsyncableReason(r.to, syncOpts) === 'malformed-path' && !isPoisonedPath(r.to)))
     .map(r => r.from);
-  // #13036: a note renamed to `.MD` is skipped from then on, not gone: its page stays.
+  const sourceRootMode = scoped && slugRootMode === 'source-root';
+  // #12406: a rename whose from-path lies outside the source's folder carries no page of this source, so its destination is
+  // imported as a new page. A pair whose identity could not be read needs no hold then either.
+  const enters = (pair: { from: string }) => sourceRootMode && !inScope(pair.from);
+  // #13036: a note renamed to `.MD` is skipped from then on, not gone: its page stays. Git can pair the old name with
+  // another new file, a copy; that file then gets its own page.
   const uppercaseHolds = lazyUppercaseHolds(gitContextRoot), renamedToUppercase = (p: string) => !company && uppercaseHolds(p);
-  // Git can pair the old name with another new file, a copy; that file then gets its own page.
-  const renames = manifest.renamed.filter(r => inScope(r.to) && !excluded(r.to) && isSelectedForRun(r.to, syncOpts));
+  const copies = (pair: { from: string }) => !enters(pair) && renamedToUppercase(pair.from);
+  const heldPairs = [...(confirmed.heldRenames ?? []), ...(importWorkingTree ? workingTreeManifest.heldRenames ?? [] : [])];
+  const renames = [...manifest.renamed, ...heldPairs.filter(pair => enters(pair) || copies(pair))]
+    .filter(r => inScope(r.to) && !excluded(r.to) && isSelectedForRun(r.to, syncOpts));
   const filtered: SyncManifest = {
     added: unique([...manifest.added.filter(p => inScope(p) && !excluded(p) && isSelectedForRun(p, syncOpts)),
-      ...renames.filter(r => renamedToUppercase(r.from)).map(r => r.to)]),
+      ...renames.filter(copies).map(r => r.to)]),
     modified: manifest.modified.filter(p => inScope(p) && !excluded(p) && isSelectedForRun(p, syncOpts)),
     deleted: unique([
       // 'malformed-path' deletions MUST still process: the classifier makes
@@ -1236,7 +1244,7 @@ async function computeFilteredDelta(
         (isSelectedForRun(p, syncOpts) || kept(p) || unsyncableReason(p, syncOpts) === 'malformed-path')),
       ...renamedToUnsyncable,
     ]),
-    renamed: renames.filter(r => !renamedToUppercase(r.from)),
+    renamed: renames.filter(r => !copies(r)),
   };
   const missing = filtered.deleted.length;
   filtered.deleted = filtered.deleted.filter(p => !renamedToUppercase(p));
@@ -1262,7 +1270,6 @@ async function computeFilteredDelta(
   // no-op and the pre-#4342 behavior is byte-for-byte. The file-join base
   // below (`syncImportRoot`) moves with it so `join(base, path)` still lands
   // on the same file.
-  const sourceRootMode = scoped && slugRootMode === 'source-root';
   const syncImportRoot = sourceRootMode ? syncScopeRoot : gitContextRoot;
   /** Manifest path → the mode's canonical page path (slug/source_path base). */
   const modePath = (p: string): string => (sourceRootMode ? scopeRel(p) : p);
@@ -1270,7 +1277,9 @@ async function computeFilteredDelta(
     filtered.added = filtered.added.map(scopeRel);
     filtered.modified = filtered.modified.map(scopeRel);
     filtered.deleted = filtered.deleted.map(scopeRel);
-    filtered.renamed = filtered.renamed.map(r => ({ ...r, from: scopeRel(r.from), to: scopeRel(r.to) }));
+    // An outside from-path is spelled `../…`: its Git-root text can be another file's source path.
+    filtered.renamed = filtered.renamed.map(r => enters(r) ? { from: posix.relative(syncScopeRelPath, r.from), to: scopeRel(r.to) }
+      : { ...r, from: scopeRel(r.from), to: scopeRel(r.to) });
   }
 
   // Working-tree mass-delete valve: merged working-tree deletes bypass the
@@ -1327,8 +1336,8 @@ async function computeFilteredDelta(
   const totalChanges = filtered.added.length + filtered.modified.length +
     filtered.deleted.length + filtered.renamed.length;
   // GBRA-133 S-51: pairs the identity confirmation could not read, in this run's scope, by the mode's page paths.
-  const heldRenames = [...(confirmed.heldRenames ?? []), ...(importWorkingTree ? workingTreeManifest.heldRenames ?? [] : [])]
-    .filter(pair => inScope(pair.to) && !excluded(pair.to) && isSelectedForRun(pair.to, syncOpts))
+  const heldRenames = heldPairs
+    .filter(pair => !enters(pair) && !copies(pair) && inScope(pair.to) && !excluded(pair.to) && isSelectedForRun(pair.to, syncOpts))
     .map(pair => ({ from: modePath(pair.from), to: modePath(pair.to), gitTo: pair.to, cause: pair.cause }));
   const bytePaths = company ? NO_BYTE_PATHS : selectBytePaths({
     unsupported: [...delta.unsupported, ...(importWorkingTree ? workingTreeBytes.unsupported : [])],

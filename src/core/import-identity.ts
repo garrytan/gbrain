@@ -7,6 +7,7 @@ import { existsSync, realpathSync } from 'fs';
 import { basename, resolve, sep } from 'path';
 import type { BrainEngine } from './engine.ts';
 import type { Page } from './types.ts';
+import { classifyPreservedSourcePath } from './classic-file-holds.ts';
 import { slugifyPath } from './sync.ts';
 import { stillThereUppercase } from './uppercase-markdown.ts';
 
@@ -82,7 +83,8 @@ export async function decideImportIdentity(engine: BrainEngine, input: ImportIde
  *     through another relative path (overlapping import roots converge).
  *   - Its origin is gone: this file must live under that same root. Differing
  *     content also needs continuity (the same file name or the same title), so
- *     a new note that reuses a deleted note's template id stays its own page.
+ *     a new note that reuses a deleted note's template id stays its own page,
+ *     and an origin that is gone, not hidden by a sparse checkout or a symlink (#12406).
  *     An origin renamed to `.MD` is skipped, not gone (#13036).
  */
 async function hasMoveEvidence(engine: BrainEngine, sourceId: string, dup: Page, dupSourcePath: string,
@@ -92,7 +94,8 @@ async function hasMoveEvidence(engine: BrainEngine, sourceId: string, dup: Page,
   if (!origin || !incoming) return false;
   if (existsSync(origin.file)) return canonicalPath(origin.file) === canonicalPath(incoming);
   if (canonicalPath(origin.root) !== canonicalPath(sourceRoot) || stillThereUppercase(origin.root, dupSourcePath)) return false;
-  return sameContent || basename(dupSourcePath) === basename(sourcePath) || dup.title === title;
+  if (sameContent) return true;
+  return (basename(dupSourcePath) === basename(sourcePath) || dup.title === title) && !classifyPreservedSourcePath(origin.root, dupSourcePath);
 }
 
 /**
