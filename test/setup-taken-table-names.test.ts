@@ -1,0 +1,226 @@
+/**
+ * #13352: a first `gbrain init` in a database another application already uses must stop, before it reads or changes
+ * anything, when that application has a table under one of gbrain's names. It used to overwrite `version` in a foreign
+ * `config` and add its own settings there, add columns to foreign `pages`, `sources` and `facts`, or stop on a raw SQL
+ * error. The names are read here from a freshly built schema, so a table a later migration adds is covered.
+ * A schema with any sign of a brain (at head, damaged, or left by an interrupted setup) is never refused.
+ * Both engines: PGLite always, Postgres with DATABASE_URL (test/postgres-unit-arms.txt).
+ */
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import postgres from '#postgres';
+import { cpSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { getPostgresSchema, PostgresEngine } from '../src/core/postgres-engine.ts';
+import { getPGLiteSchema } from '../src/core/pglite-schema.generated.ts';
+import { LATEST_VERSION } from '../src/core/migrate.ts';
+import { OperationError } from '../src/core/ops/contract.ts';
+import { listRelations } from '../src/core/persistence/graduation-inventory.ts';
+import { assertTableNamesFree } from '../src/core/taken-table-names.ts';
+import { assertSafeE2eDatabaseUrl } from './helpers/db-guard.ts';
+import { testBackends } from './helpers/test-backends.ts';
+
+const CLI = join(import.meta.dir, '..', 'src', 'cli.ts');
+
+/** The cases the report measured, and the statement that shows each table's rows. */
+const REPORTED: ReadonlyArray<readonly [name: string, ...ddl: string[]]> = [
+  ['config', 'CREATE TABLE config (key text PRIMARY KEY, value text)', "INSERT INTO config VALUES ('theme', 'dark'), ('version', '7')"],
+  ['config', 'CREATE TABLE config (key text PRIMARY KEY, value text)', "INSERT INTO config VALUES ('version', '2024')"],
+  ['config', 'CREATE TABLE config (id int PRIMARY KEY, data jsonb)', "INSERT INTO config VALUES (1, '{}')"],
+  ['pages', 'CREATE TABLE pages (id serial PRIMARY KEY, slug text, title text, body text)', "INSERT INTO pages (slug) VALUES ('about')"],
+  ['sources', 'CREATE TABLE sources (id serial PRIMARY KEY, name text)', "INSERT INTO sources (name) VALUES ('newsletter')"],
+  ['facts', 'CREATE TABLE facts (id serial PRIMARY KEY, body text)', "INSERT INTO facts (body) VALUES ('example')"],
+  ['takes', 'CREATE TABLE takes (id int)', 'INSERT INTO takes VALUES (1)'],
+  ['page_links', 'CREATE TABLE page_links (id int)', 'INSERT INTO page_links VALUES (1)'],
+  ['tags', 'CREATE TABLE tags (id int, name text)', "INSERT INTO tags VALUES (1, 'red')"],
+  ['files', 'CREATE TABLE files (id int, path text)', "INSERT INTO files VALUES (1, 'a.txt')"],
+  ['access_tokens', 'CREATE TABLE access_tokens (id int, token text)', "INSERT INTO access_tokens VALUES (1, 'example')"],
+];
+
+const COLUMNS_SQL = `SELECT c.relname AS t, a.attname AS c, format_type(a.atttypid, a.atttypmod) AS type
+  FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+  WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'v') ORDER BY 1, 2`;
+
+for (const kind of testBackends()) {
+  describe(`first setup beside another application's tables (${kind})`, () => {
+    const work = mkdtempSync(join(tmpdir(), 'gbrain-taken-names-'));
+    const engines: BrainEngine[] = [];
+    const databases: string[] = [];
+    let admin: ReturnType<typeof postgres> | undefined;
+    let template = '';
+    let names: string[] = [];
+
+    beforeAll(async () => {
+      if (kind === 'postgres') {
+        assertSafeE2eDatabaseUrl(process.env.DATABASE_URL!);
+        admin = postgres(process.env.DATABASE_URL!, { max: 1, prepare: false });
+      }
+      template = await create();
+      const engine = await connect(template);
+      await engine.initSchema();
+      names = (await listRelations(engine)).map(r => r.relation);
+      await close(engine);
+    }, 300_000);
+
+    afterAll(async () => {
+      for (const engine of [...engines]) await engine.disconnect().catch(() => {});
+      for (const name of databases.reverse()) await admin?.unsafe(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`).catch(() => {});
+      await admin?.end();
+      rmSync(work, { recursive: true, force: true });
+    });
+
+    const databaseUrl = (name: string) => { const url = new URL(process.env.DATABASE_URL!); url.pathname = `/${name}`; return url.toString(); };
+    const create = async (from?: string): Promise<string> => {
+      if (kind === 'pglite') {
+        const path = join(work, randomUUID());
+        if (from) cpSync(from, path, { recursive: true });
+        return path;
+      }
+      const name = `gbrain_test_taken_names_${randomUUID().replace(/-/g, '')}`;
+      await admin!.unsafe(`CREATE DATABASE ${name}${from ? ` TEMPLATE ${from}` : ''}`);
+      databases.push(name);
+      return name;
+    };
+    const connect = async (where: string): Promise<BrainEngine> => {
+      const engine = kind === 'pglite' ? new PGLiteEngine() : new PostgresEngine();
+      await engine.connect(kind === 'pglite' ? { database_path: where } : { database_url: databaseUrl(where), poolSize: 4 } as never);
+      engines.push(engine);
+      return engine;
+    };
+    const close = async (engine: BrainEngine) => { engines.splice(engines.indexOf(engine), 1); await engine.disconnect(); };
+    const refusal = async (work: Promise<unknown>): Promise<OperationError> => {
+      const error = await work.then(() => null, (e: unknown) => e);
+      expect(error).toBeInstanceOf(OperationError);
+      expect((error as OperationError).code).toBe('foreign_table');
+      return error as OperationError;
+    };
+    const check = (engine: BrainEngine) => assertTableNamesFree(q => engine.executeRaw(q));
+    const contents = async (engine: BrainEngine, table: string) => ({
+      columns: await engine.executeRaw(COLUMNS_SQL), rows: await engine.executeRaw(`SELECT * FROM public.${table}`),
+    });
+    /** `gbrain init` against `where` as its own process, with an empty home. */
+    const init = async (where: string) => {
+      const home = mkdtempSync(join(work, 'home-'));
+      const env: Record<string, string | undefined> = { ...process.env, HOME: home, GBRAIN_HOME: home, NO_COLOR: '1' };
+      delete env.DATABASE_URL;
+      delete env.GBRAIN_DATABASE_URL;
+      const target = kind === 'pglite' ? ['--pglite', '--path', where] : ['--url', databaseUrl(where)];
+      const proc = Bun.spawn(['bun', CLI, 'init', ...target, '--no-embedding', '--non-interactive', '--json'], { env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+      const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+      return { code, stdout, stderr, savedConfig: existsSync(join(home, '.gbrain', 'config.json')) };
+    };
+
+    test('every table and view a fresh brain has is refused when another application already has it', async () => {
+      const engine = await connect(await create());
+      expect(names.length).toBeGreaterThan(200);
+      const missed: string[] = [];
+      for (const name of names) {
+        await engine.executeRaw(`CREATE TABLE ${name} (other_app_column int)`);
+        const error = await check(engine).then(() => null, (e: unknown) => e as OperationError);
+        if (error?.code !== 'foreign_table' || !error.message.includes(`public.${name}`)) missed.push(name);
+        await engine.executeRaw(`DROP TABLE ${name}`);
+      }
+      expect(missed).toEqual([]);
+      await check(engine);
+    }, 300_000);
+
+    test('initSchema refuses each reported table and leaves the database as it was', async () => {
+      for (const [table, ...ddl] of REPORTED) {
+        const engine = await connect(await create());
+        for (const sql of ddl) await engine.executeRaw(sql);
+        const before = await contents(engine, table);
+        const error = await refusal(engine.initSchema());
+        expect(error.message).toContain(`public.${table} already exists`);
+        expect(error.message).toContain(`ALTER TABLE public.${table} SET SCHEMA`);
+        expect(error.message).toContain('run the same gbrain command again');
+        expect(await contents(engine, table)).toEqual(before);
+        await close(engine);
+      }
+    }, 300_000);
+
+    test('a view or several tables under gbrain names are all named', async () => {
+      const engine = await connect(await create());
+      await engine.executeRaw('CREATE TABLE tasks (id int)');
+      await engine.executeRaw('CREATE VIEW tags AS SELECT 1 AS id');
+      const error = await refusal(engine.initSchema());
+      expect(error.message).toContain('public.tags, public.tasks already exist ');
+      expect(error.detail).toBe('public.tags, public.tasks');
+    }, 300_000);
+
+    test('gbrain init stops with the message, saves no config, and works once the table has moved', async () => {
+      const where = await create();
+      let engine = await connect(where);
+      await engine.executeRaw('CREATE TABLE config (key text PRIMARY KEY, value text)');
+      await engine.executeRaw("INSERT INTO config VALUES ('theme', 'dark'), ('version', '2024')");
+      await engine.executeRaw('CREATE TABLE projects (id int)');
+      const before = await contents(engine, 'config');
+      const extensions = await engine.executeRaw('SELECT extname FROM pg_extension ORDER BY 1');
+      await close(engine);
+
+      const refused = await init(where);
+      expect(refused.code, refused.stderr).toBe(1);
+      expect(JSON.parse(refused.stdout)).toMatchObject({ code: 'foreign_table', detail: 'public.config', fix: { next: 'ask_user' } });
+      expect(refused.savedConfig).toBe(false);
+      engine = await connect(where);
+      expect(await contents(engine, 'config')).toEqual(before);
+      expect(await engine.executeRaw('SELECT extname FROM pg_extension ORDER BY 1')).toEqual(extensions);
+
+      await engine.executeRaw('CREATE SCHEMA other_app_example');
+      await engine.executeRaw('ALTER TABLE public.config SET SCHEMA other_app_example');
+      await close(engine);
+      const done = await init(where);
+      expect(done.code, done.stderr + done.stdout).toBe(0);
+      engine = await connect(where);
+      expect(await engine.getConfig('version')).toBe(String(LATEST_VERSION));
+      expect(await engine.executeRaw('SELECT key, value FROM other_app_example.config ORDER BY key')).toEqual(before.rows);
+      expect(await engine.executeRaw(`SELECT attname FROM pg_attribute WHERE attrelid = 'projects'::regclass AND attnum > 0`)).toEqual([{ attname: 'id' }]);
+      await close(engine);
+      const again = await init(where);
+      expect(again.code, again.stderr + again.stdout).toBe(0);
+    }, 300_000);
+
+    test('a brain missing any of its tables is not refused', async () => {
+      const engine = await connect(await create(template));
+      await engine.executeRaw('ALTER TABLE tags RENAME TO tags_moved');
+      await engine.executeRaw('CREATE TABLE tags (other_app_column int)');
+      await check(engine);
+      await engine.executeRaw('DROP TABLE tags');
+      await engine.executeRaw('ALTER TABLE tags_moved RENAME TO tags');
+      for (const gone of ['config', 'pages', 'content_chunks', 'sources', 'links', 'page_versions']) {
+        await engine.executeRaw(`DROP TABLE ${gone} CASCADE`);
+        await check(engine);
+      }
+    }, 300_000);
+
+    test('a brain that lost a table still sets up, and gets it back', async () => {
+      const engine = await connect(await create(template));
+      await engine.executeRaw('DROP TABLE page_versions CASCADE');
+      await engine.initSchema();
+      expect(await engine.executeRaw('SELECT count(*)::int AS n FROM page_versions')).toEqual([{ n: 0 }]);
+    }, 300_000);
+
+    test('one core gbrain table on its own is enough to show a brain', async () => {
+      const engine = await connect(await create(template));
+      for (const table of ['pages', 'content_chunks', 'page_versions', 'sources', 'links', 'timeline_entries', 'raw_data',
+        'ingest_log', 'files', 'minion_jobs', 'gbrain_cycle_locks', 'persistence_brain']) {
+        await engine.executeRaw(`CREATE SCHEMA only_${table}`);
+        await engine.executeRaw(`CREATE TABLE only_${table}.${table} (LIKE public.${table})`);
+        await engine.transaction(async tx => {
+          await tx.executeRaw(`SET LOCAL search_path TO only_${table}, public`);
+          await check(tx);
+        });
+      }
+    }, 300_000);
+
+    test('a setup that stopped after the schema replay and before its migrations continues', async () => {
+      const engine = await connect(await create());
+      if (kind === 'pglite') await (engine as PGLiteEngine).db.exec(getPGLiteSchema(1024, 'voyage:voyage-4'));
+      else await (engine as PostgresEngine).sql.unsafe(getPostgresSchema(1024, 'voyage:voyage-4'));
+      await engine.initSchema();
+      expect(await engine.getConfig('version')).toBe(String(LATEST_VERSION));
+    }, 300_000);
+  });
+}

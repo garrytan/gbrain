@@ -907,6 +907,8 @@ export class PostgresEngine implements BrainEngine {
     const pool = this.connectionManager
       ? await this.connectionManager.ddl()
       : this.sql;
+    const { assertTableNamesFree } = await import('./taken-table-names.ts'); // engine-dynamic-import-ok: initSchema only, loads the graduation inventory and migrate.ts
+    await assertTableNamesFree(q => pool.unsafe(q)); // #13352: before any read of `config`, which may be another application's
 
     let dims: number = DEFAULT_EMBEDDING_DIMENSIONS;
     let model: string = DEFAULT_EMBEDDING_MODEL;

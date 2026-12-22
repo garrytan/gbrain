@@ -75,14 +75,14 @@ function foreignTableError(m: ShapeMismatch): OperationError {
     `Schema setup stopped before changing anything: ${qualified}.${m.column_name} is ${m.found_type ?? 'missing'}, but gbrain's ${m.table_name} needs ${m.expected_type}. ` +
     `A table named ${m.table_name} that gbrain did not create (probably another application sharing this database) is in the way. ` +
     `Give gbrain its own database, or move that table to a schema of its own with ALTER TABLE ${qualified} SET SCHEMA <other_schema> ` +
-    `(its indexes and constraints move with it) and point that application there; then run ${command}.`,
+    `(its indexes and constraints move with it) and point that application there; then run ${command} (if gbrain init is what stopped, run the same gbrain init again instead).`,
     'Ask the user before changing that table: it holds another application\'s data, and moving it affects that application.',
     { detail: qualified, fix: {
       ask_user: true, argv: ['gbrain', 'apply-migrations', '--force-schema', '--yes'], consent: [], actor: 'user', requires_exclusive: false,
       why: `Once ${qualified} has moved, this creates gbrain's own ${m.table_name} and applies the pending migrations.`,
       user_message: `Your database already has a table named ${qualified} that gbrain did not create; it is probably another application's. ` +
         `gbrain stopped before changing anything. Either give gbrain its own database, or move that table with ALTER TABLE ${qualified} SET SCHEMA <other_schema> ` +
-        `and point its application at the new schema. Then run ${command}.`,
+        `and point its application at the new schema. Then run ${command} (if gbrain init is what stopped, run the same gbrain init again instead).`,
       verify: { argv: ['gbrain', 'doctor', '--only', 'schema_version', '--json'] },
     } });
 }
