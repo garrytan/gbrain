@@ -423,6 +423,7 @@ for (const backend of testBackends()) {
     test('a source with no pages never passes, whether it never had any or lost them all', async () => {
       await brain({}, async ({ engine }) => {
         for (const paths of [undefined, []]) expect(await summary(engine, paths)).toEqual({ verdict: 'incomplete', git: [expect.any(String), 'no_pages_to_check'], paths: [] });
+        expect((await receipt(engine)).effects.index.state).toBe('pending');
       });
       await brain({ 'notes/plan.md': PLAIN['notes/plan.md'] }, async (b) => {
         await removeAndCommit(b, 'notes/plan.md');
@@ -761,14 +762,24 @@ export function example(): number { return 1; }
         await storeVectors(engine, model, dims);
         const ask = async (paths?: string[]) => {
           const r = await receipt(engine, paths, { embedding_enabled: true, embedding_signature: `${model}:${dims}` });
-          const { worktree, index, embed } = r.effects;
-          return [r.verdict, r.checkpoint_coverage.complete, r.holds_and_skips.map((h) => [h.path, h.reason_code]), worktree.state, worktree.error_code, index.state, embed.state];
+          const { git: published, worktree, index, embed } = r.effects;
+          return [r.verdict, r.checkpoint_coverage.complete, r.holds_and_skips.map((h) => [h.path, h.reason_code]), published.state, worktree.state, worktree.error_code, index.state, embed.state];
         };
-        const held = ['incomplete', false, [['notes/held.md', 'frontmatter_slug_conflict']], 'pending', 'frontmatter_slug_conflict', 'pending', 'pending'];
+        const pending = ['pending', 'pending', 'frontmatter_slug_conflict', 'pending', 'pending'];
+        const held = ['incomplete', false, [['notes/held.md', 'frontmatter_slug_conflict']], ...pending];
         expect(await ask()).toEqual(held);
-        expect(await ask(['notes/plan.md'])).toEqual(['pass', true, [], 'complete', null, 'complete', 'complete']);
+        expect(await ask(['notes/plan.md'])).toEqual(['pass', true, [], 'complete', 'complete', null, 'complete', 'complete']);
         rmSync(join(root, 'notes/held.md'));
         expect(await ask()).toEqual(held);
+
+        // A held rename that was undone keeps the page it came from, so the hold matches that page too.
+        await engine.executeRaw(`UPDATE op_checkpoints SET completed_keys = jsonb_set(completed_keys, '{0,meta,rename_from}', (SELECT jsonb_build_object('slug', slug, 'pageId', id, 'revision', knowledge_revision::text, 'sourcePath', source_path) FROM pages WHERE slug = 'notes/plan')) WHERE op = 'sync-hold'`);
+        const both = ['incomplete', false, [['notes/plan.md', 'frontmatter_slug_conflict'], ['notes/held.md', 'frontmatter_slug_conflict']], ...pending];
+        expect(await ask()).toEqual(both);
+        expect(await ask(['notes/plan.md'])).toEqual(['incomplete', false, [['notes/plan.md', 'frontmatter_slug_conflict']], ...pending]);
+        git(root, 'checkout', '-q', '--', 'notes/held.md');
+        appendFileSync(join(root, 'notes/held.md'), 'Only here.\n');
+        expect(await ask()).toEqual(both);
       }), 120_000);
 
     test('a page that a purge of a shared fact also changed waits for its file, and stays unproven when gbrain leaves that file alone', async () => {

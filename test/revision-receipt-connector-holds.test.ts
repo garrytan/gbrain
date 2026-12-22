@@ -15,8 +15,10 @@ beforeAll(setup, 180_000);
 afterAll(teardown);
 
 const issue = (n: number) => `gh/acme-example/app/${n}`;
+const build = (engine: BrainEngine, source_id: string, paths?: string[]) =>
+  buildRevisionReceipt(engine, { source_id, paths, embedding_enabled: false, caller: { principals: ['owner:local'], role: 'owner', remote: false } });
 const receipt = async (engine: BrainEngine, source_id: string, paths?: string[]) => {
-  const r = await buildRevisionReceipt(engine, { source_id, paths, embedding_enabled: false, caller: { principals: ['owner:local'], role: 'owner', remote: false } });
+  const r = await build(engine, source_id, paths);
   return { verdict: r.verdict, paths: r.paths.map((p) => [p.path, p.status, p.reason_code]), holds: r.holds_and_skips.map((h) => [h.path, h.reason_code]) };
 };
 
@@ -91,5 +93,9 @@ for (const backend of testBackends()) for (const bound of [false, true]) {
       await engine.executeRaw(`UPDATE sources SET config = config || '{"gh_repos":"acme-example/app,acme-example/other"}'::jsonb WHERE id = $1`, [f.id]);
       const lost = await receipt(engine, f.id, [path]);
       expect([lost.verdict, lost.holds.map(([, reason]) => reason)]).toEqual(['incomplete', ['connector_state_not_found']]);
+      for (const paths of [[path], undefined]) {
+        const { git, worktree, index } = (await build(engine, f.id, paths)).effects;
+        expect([git.state, worktree.state, index.state]).not.toContain('complete');
+      }
     }), 180_000);
 }

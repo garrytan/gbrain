@@ -1126,19 +1126,19 @@ async function buildReceiptInSnapshot(
   }
 
   const listedPaths = new Set(holdsAndSkips.map((h) => h.path));
-  let unlistedHold: string | null = null;
   for (const { hold, entry } of holdIndex.entries) {
     if (!sourceWide && !hold.unidentified) continue;
-    if (matchedHolds.has(entry) || listedPaths.has(entry.path)) continue;
+    // A hold can match a page elsewhere, as after a rename that was undone, while its own file is still held.
+    if (listedPaths.has(entry.path) || (matchedHolds.has(entry) && !readable?.has(entry.path))) continue;
     listedPaths.add(entry.path);
     holdsAndSkips.push(entry);
-    if (sourceWide) unlistedHold ??= entry.reason_code;
   }
+  const held = holdsAndSkips[0]?.reason_code ?? null;
 
   const noPage = pathEntries.filter((entry, i) => described[i]!.row === undefined && entry.status !== 'deleted');
   const truncated = invalidCursor || (sourceWide && targets.length < totalTargets);
   const omitted = truncated ? 'receipt_truncated' : null;
-  countUnprovenEntries(counters, pathEntries, truncated || holdsAndSkips.length > 0, embedEnabled);
+  countUnprovenEntries(counters, pathEntries, truncated || held !== null || totalTargets === 0, embedEnabled);
   const outsideRevision = readable ? noPage.find((entry) => !readable.has(entry.path)) : undefined;
 
   const reqRow = wreqLookup.request;
@@ -1164,11 +1164,11 @@ async function buildReceiptInSnapshot(
     wreqRequest: reqRow,
     wreqEffects: wreqLookup.effects,
     sourcePendingEffects,
-    mismatch: unreadable ?? (files instanceof PlainFolder ? null : ([...uncommitted.values()][0] ?? outsideRevision?.reason_code ?? omitted)),
+    mismatch: unreadable ?? (files instanceof PlainFolder ? null : ([...uncommitted.values()][0] ?? outsideRevision?.reason_code ?? (readable ? held : null) ?? omitted)),
     disk: unreadable
       ? { mismatch: unreadable }
-      : omitted || unlistedHold || noPage.length > 0 || (livePages.length > 0 && (compared || unplaced.length > 0))
-        ? { mismatch: [...(compared?.disk ?? mismatches).values()][0] ?? noPage[0]?.reason_code ?? unlistedHold ?? omitted }
+      : omitted || held || noPage.length > 0 || (livePages.length > 0 && (compared || unplaced.length > 0))
+        ? { mismatch: [...(compared?.disk ?? mismatches).values()][0] ?? noPage[0]?.reason_code ?? held ?? omitted }
         : null,
     coverageGap,
     skippedCommit,
