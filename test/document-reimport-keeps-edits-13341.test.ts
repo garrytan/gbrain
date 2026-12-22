@@ -86,6 +86,8 @@ for (const kind of testBackends()) {
       const { counts, said } = await importFolder(engine, dir);
       expect(counts).toEqual({ imported: 0, skipped: 1, errors: 1 });
       expect(said).toContain(`The note "${SLUG}" in source "default" was edited after "prices.csv" was imported. The note was kept, and the document was not imported.`);
+      // A command in this message would leave out the brain the person selected.
+      expect(said).not.toMatch(/gbrain (import|delete|get)/);
       expect(await pageOf(engine)).toEqual(before);
 
       await engine.softDeletePage(SLUG, { sourceId: 'default' });
