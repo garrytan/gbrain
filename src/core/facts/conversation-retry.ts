@@ -10,7 +10,7 @@ import { readExtractionReceiptsChecked, setExtractionReceiptChecked, type InputT
 import { AGENT_NOISE_SCRUBBER_RULES_VERSION, type AgentNoiseScrubberMode } from '../transcripts/agent-noise-scrubber.ts';
 import { CONVERSATION_EXTRACTOR_VERSION } from './audit-sources.ts';
 import { conversationOwner, ownerOf, sourceIdentity } from './conversation-owner-guard.ts';
-import { resolveDefaultVisibility } from './visibility.ts';
+import { resolveDefaultVisibility, tightenToStoredPage } from './visibility.ts';
 import { renderSegmentForExtraction } from './conversation-windows.ts';
 import type { ConversationSegment } from './conversation-types.ts';
 import { buildExtractorSystem, getExtractorVariant, getFactsExtractionMaxTokens, getFactsExtractionModel,
@@ -74,11 +74,11 @@ export async function retrySettings(engine: BrainEngine, sourceId: string, mode:
     prompt_template_sha: hash(`${buildExtractorSystem(true, variant)}\n${buildExtractorSystem(false, variant)}`).slice(0, 16),
     prompt_appendix_sha: appendix ? hash(appendix).slice(0, 16) : null,
     date_grounding: !!variant.dateGrounding, attribution: !!variant.attribution,
-    junk_filter_enabled: junkFilter, missing_confidence: missingConfidence, default_visibility: visibility,
+    junk_filter_enabled: junkFilter, missing_confidence: missingConfidence,
     scrubber_mode: mode, scrubber_version: mode === 'on' ? AGENT_NOISE_SCRUBBER_RULES_VERSION : null,
     source_owner_sha: digest(ownerOf(identity, sourceId)), llm_fallback_model: fallback,
   };
-  return makeContext(summary);
+  return { ...makeContext(summary), visibility };
 }
 
 export interface RetryRun {
@@ -150,7 +150,8 @@ export async function retryGate(run: RetryRun, page: Page, version: string, obse
   const corrupt = observed !== null && (isRetry(observed) ? !valid(observed)
     : !['head', 'tail_window', 'skipped_too_large', 'no_messages', 'detection_ambiguous', 'grammar_chosen'].includes(observed.kind));
   const [context, owner] = await Promise.all([run.settings(), conversationOwner(run.engine, run.sourceId, page)]);
-  const pageHash = digest({ input_kind: sidecar ? 'sidecar' : 'page', owner });
+  const visibility = await tightenToStoredPage(run.engine, run.sourceId, context.visibility, page);
+  const pageHash = digest({ input_kind: sidecar ? 'sidecar' : 'page', owner, visibility });
   const prior = !corrupt && isRetry(observed) && observed.version_token === version && observed.context_hash === context.hash
     && observed.page_context_hash === pageHash ? observed : null;
   return { page, version, pageHash, context, observed, prior, corrupt };

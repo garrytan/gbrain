@@ -758,9 +758,9 @@ export async function computeConversationFactsBacklogCheck(
             );
             for (const page of verifyInProcess) {
               const outcome = outcomes.get(page.slug);
-              if (outcome === 'complete') completed++;
+              if (pauses.has(page.id)) paused++;
+              else if (outcome === 'complete') completed++;
               else if (outcome === 'non_extractable') nonExtractable++;
-              else if (pauses.has(page.id)) paused++;
               else backlog++;
             }
           }

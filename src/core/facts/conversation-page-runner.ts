@@ -280,8 +280,6 @@ export async function runWholePageSegmentLoop(opts: {
   checkCurrent: (db: BrainEngine) => Promise<boolean>;
   /** Told which segment (1-based) failed before its error is thrown. */
   onSegmentFailure?: (seg: ConversationSegment, ordinal: number) => void;
-  /** False leaves the saved progress of another run of this page untouched. */
-  savePartial?: boolean;
 }): Promise<WholePageLoopOutcome> {
   const { state, snapshot, segments, progressCtx, prior, managedStart, relinkCarryAll, hadPriorFacts, entityHints, checkCurrent } = opts;
   const { page } = snapshot;
@@ -318,7 +316,7 @@ export async function runWholePageSegmentLoop(opts: {
   const pendingStagedSegments: StagedSegmentEntry[] = [];
   const pageResolution = emptySaveTimeResolutionCounts();
   const declinedThisRun: DeclinedWindow[] = [];
-  let periodicFlushDisabled = opts.savePartial === false;
+  let periodicFlushDisabled = false;
 
   const flushPartialUnmanaged = async (): Promise<{ saved: boolean; changed: boolean; stagedWiped?: boolean }> => {
     const flushedCount = pendingSegmentsCount;
@@ -489,7 +487,7 @@ export async function runWholePageSegmentLoop(opts: {
       // Register BEFORE enqueueManagedPage so an immediate batchCaps flush inside enqueueEntry -> bookPage flips progress_saved=true.
       if (isBudget || segmentsThisRun > 0) recordBudgetCutPage(state.result, managedCutEntry);
     }
-    if (pendingSegmentsCount > 0 && opts.savePartial !== false) {
+    if (pendingSegmentsCount > 0) {
       if (managedStart) {
         try {
           await enqueueManagedPartialOnCut({

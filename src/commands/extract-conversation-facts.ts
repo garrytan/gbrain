@@ -796,7 +796,7 @@ async function processLockedPage(state: ExtractCoreState, opts: ExtractConversat
     const stale = gate.observed;
     if (state.full && stale && !gate.prior && (gate.corrupt || isRetry(stale))) {
       const changed = !gate.corrupt && isRetry(stale) ? Object.keys(gate.context.summary).filter(k => stale.context_summary[k] !== gate.context.summary[k]) : ['receipt'];
-      process.stderr.write(`[extract-conversation-facts] reopened ${sourceId}:${page.slug}: ${changed.join(', ') || 'page input or speaker'} changed\n`);
+      process.stderr.write(`[extract-conversation-facts] reopened ${sourceId}:${page.slug}: ${changed.join(', ') || 'page input, speaker or visibility'} changed\n`);
       if (!await setExtractionReceiptChecked(engine, currentPage.id, 'conversation_facts', null, stale)) throw new Error('Extraction receipt changed');
       gate.observed = null;
     }
@@ -959,6 +959,13 @@ async function processPage(
     pattern: parseResult.matched_pattern_id ?? parseResult.phase, fallbackDate,
   });
 
+  // A --since run can't finish a page with failed runs behind it, and saving its own progress would discard the sections already paid for.
+  if (narrowed && !state.force && !await readWholePageProgress(state.engine, progressCtx) && await hasWholePageProgress(state.engine, progressCtx)) {
+    state.result.pages_skipped_since++;
+    process.stderr.write(`[extract-conversation-facts] SKIP ${page.slug}: earlier runs saved sections of this unfinished page, which a --since run would discard; no model call ran. Continue it without --since: gbrain extract-conversation-facts --source-id ${state.sourceId} --slug ${page.slug}${state.retryPaused ? ' --retry-paused' : ''}\n`);
+    return { newEndIso: null };
+  }
+
   if (state.dryRun) {
     const remaining = await filterDryRunRemainingSegments(state.engine, progressCtx, segments, state.force);
     await countDryRunWholePageWindows(state.engine, state.sourceId, page, remaining, state.segmentLimit, state.scrubberMode ?? 'on', state.result);
@@ -984,11 +991,9 @@ async function processPage(
   // A forced rerun of a page that is already complete is never retried automatically, so its failures don't count toward a pause.
   const countsTowardPause = async () => await snapshotIsCurrent(state.engine, state.sourceId, snapshot, { allowSidecar: !state.disableSidecarRead })
     && !(state.force && (await findFreshExtractionOutcomes(state.engine, state.sourceId, [page], { allowSidecar: !state.disableSidecarRead, scrubberMode: state.scrubberMode })).has(page.slug));
-  // A --since run cannot finish a page with failed runs behind it, so the sections a full run already saved must survive it.
-  const keepSavedProgress = narrowed && !prior && await hasWholePageProgress(state.engine, progressCtx);
   let failure: { seg: (typeof segments)[number]; ordinal: number } | null = null;
   const loop = await runWholePageSegmentLoop({
-    onSegmentFailure: (seg, ordinal) => { failure = { seg, ordinal }; }, savePartial: !keepSavedProgress,
+    onSegmentFailure: (seg, ordinal) => { failure = { seg, ordinal }; },
     state, snapshot, segments, progressCtx, prior, managedStart: managed?.start ?? null, relinkCarryAll, hadPriorFacts, entityHints,
     checkCurrent: (db) => snapshotIsCurrent(db, state.sourceId, snapshot, { allowSidecar: !state.disableSidecarRead }),
   }).catch(async (error: unknown) => {
@@ -1047,7 +1052,7 @@ async function processPage(
   const assembled = await assembleWholePagePublication({ engine: state.engine, sourceId: state.sourceId, slug: page.slug, factVisibility, segmentsLen: segments.length, loop, progressCtx, scope, relinkCarryAll, fullyProcessed });
   if (assembled.stagedPurged) notePurgedSkips(state.result, page.slug, assembled.stagedPurged);
   if (managed) {
-    if (loop.newestEnd !== null) await enqueueManagedPage(state, snapshot, managed.start, assembled.rows, assembled.partialProgressOut || keepSavedProgress ? null : loop.newestEnd, scope, { segments: assembled.segments, progress: assembled.managedProgress });
+    if (loop.newestEnd !== null) await enqueueManagedPage(state, snapshot, managed.start, assembled.rows, assembled.partialProgressOut ? null : loop.newestEnd, scope, { segments: assembled.segments, progress: assembled.managedProgress });
     return { newEndIso: null };
   }
   if (assembled.partialProgressOut && loop.staging) {
@@ -1056,7 +1061,7 @@ async function processPage(
   }
 
   const published = await publishPageFacts(state, page.slug, assembled.rows, scope, {
-    segments: assembled.segments, priorGateBlocked: assembled.priorGateBlocked, clearProgressPageId: fullyProcessed && !keepSavedProgress ? page.id : undefined,
+    segments: assembled.segments, priorGateBlocked: assembled.priorGateBlocked, clearProgressPageId: fullyProcessed ? page.id : undefined,
     ...(assembled.partialProgressOut ? { upsertProgress: { pageId: page.id, segmentSha256: progressCtx.segmentSha256, contextHash: progressCtx.contextHash, output: assembled.partialProgressOut, clearExistingStaged: assembled.clearExistingStaged } } : {}),
   });
   state.result.facts_inserted += published.facts_inserted;
