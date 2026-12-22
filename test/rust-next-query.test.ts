@@ -19,12 +19,14 @@ const row = { citation: { source: 's', slug: 'notes/kettle', revision: 'r1', con
 
 let requests: any[] = [];
 let engine: object | undefined = ENGINE;
+/** What the stand-in adds to its next answers. */
+let more: object = {};
 let listener: { stop(force?: boolean): void };
 
 function answer(request: any): object {
   requests.push(request);
   const degraded = request.ask.vector_missing ? [{ stage: 'embed_unavailable', reason: request.ask.vector_missing }] : [];
-  return { ...(engine ? { engine } : {}), caller_known: request.caller.member !== 'unknown', took_us: { vector: 0, keyword: 1000, total: 2000 }, answer: { mode: 'keyword', asked: request.ask.mode, complete: degraded.length === 0, degraded, results: request.caller.member === 'unknown' ? [] : [row] } };
+  return { ...(engine ? { engine } : {}), caller_known: request.caller.member !== 'unknown', took_us: { vector: 0, keyword: 1000, total: 2000 }, answer: { mode: 'keyword', asked: request.ask.mode, finished: degraded.length === 0, degraded, results: request.caller.member === 'unknown' ? [] : [row], ...more } };
 }
 
 beforeAll(() => {
@@ -39,7 +41,7 @@ beforeAll(() => {
   } });
 });
 afterAll(() => { listener.stop(true); rmSync(root, { recursive: true, force: true }); });
-beforeEach(() => { requests = []; engine = ENGINE; config(); });
+beforeEach(() => { requests = []; engine = ENGINE; more = {}; config(); });
 
 function config(more: object = {}) {
   writeFileSync(join(root, '.gbrain', 'config.json'), JSON.stringify({ engine: 'rust-next', database_path: brain, rust_next_bin: '/nonexistent/gbrain-engine', ...more }));
@@ -64,8 +66,8 @@ describe('gbrain query', () => {
     expect(got.results).toHaveLength(1);
     expect(got.results[0]).toMatchObject({ slug: 'notes/kettle', chunk_text: 'It whistles', source_id: 's', citation: { revision: 'r1', part: 'truth', bytes: [0, 10] }, votes: row.votes });
     expect(got.timings_ms.stages).toMatchObject({ lexical: 1, response: 1 });
-    expect(got._meta.retrieval).toMatchObject({ engine: ENGINE, asked: 'hybrid', mode: 'keyword', complete: false, vector_enabled: false, degraded: [{ stage: 'embed_unavailable', reason: 'no_provider' }], arm_statuses: { vector: 'failed', keyword: 'ok' } });
-    expect(err).toContain('[gbrain degraded: embed_unavailable (no_provider)]');
+    expect(got._meta.retrieval).toMatchObject({ engine: ENGINE, asked: 'hybrid', mode: 'keyword', finished: false, vector_enabled: false, degraded: [{ stage: 'embed_unavailable', reason: 'no_provider' }], arm_statuses: { vector: 'failed', keyword: 'ok' } });
+    expect(err).toContain('[gbrain degraded: embed_unavailable]');
     expect(requests).toHaveLength(1);
     expect(requests[0]).toMatchObject({ op: 'query', caller: { local: true }, ask: { text: 'kettle', limit: 3, mode: 'hybrid' } });
     expect(JSON.parse((await gbrain(['query', 'kettle', '--json'])).out)).toHaveLength(1);
@@ -81,9 +83,32 @@ describe('gbrain query', () => {
 
   test('one search alone is what was asked for, not a failure', async () => {
     const { out } = await gbrain(['query', 'kettle', '--json', '--timings'], { GBRAIN_SEARCH_ARMS: 'keyword' });
-    expect(JSON.parse(out)._meta.retrieval).toMatchObject({ asked: 'keyword', mode: 'keyword', complete: true, degraded: [], arm_statuses: { vector: 'off', keyword: 'ok' } });
+    expect(JSON.parse(out)._meta.retrieval).toMatchObject({ asked: 'keyword', mode: 'keyword', finished: true, degraded: [], arm_statuses: { vector: 'off', keyword: 'ok' } });
     expect((await gbrain(['query', 'kettle'], { GBRAIN_SEARCH_ARMS: 'words' })).err).toContain('config_error');
   }, 30_000);
+
+  test('a list is whole only if a checked set is all there after every cut', async () => {
+    const item = (n: number, listed = true) => ({ ...row, citation: { ...row.citation, slug: `meetings/${n}`, revision: `r${n}` }, text: `Meeting ${n} `.repeat(20), ...(listed ? { listed } : {}) });
+    const ask = async (...args: string[]) => {
+      const { out, err } = await gbrain(['query', 'list every meeting', '--json', '--timings', ...args], { GBRAIN_SEARCH_ARMS: 'keyword' });
+      const { complete, list, finished } = JSON.parse(out)._meta.retrieval;
+      expect(out).not.toContain('listed');
+      return { complete, list, finished, notice: /\[gbrain notice list_coverage kind=info\]\nwhy: (.*)/.exec(err)?.[1] };
+    };
+    const set = { set: 'readable pages of type meeting', total: 2, shown: 2 };
+    expect(await ask()).toEqual({ finished: true });
+
+    more = { complete: true, list: set, results: [item(1), item(2), item(3, false)] };
+    expect(await ask()).toEqual({ complete: true, list: set, finished: true, notice: 'This is the whole list: all 2 of the readable pages of type meeting.' });
+    expect(await ask('--token-budget', '130')).toMatchObject({ complete: true, list: set });
+    expect(await ask('--token-budget', '80')).toMatchObject({ complete: false, list: { ...set, shown: 1, why: ['token_budget'] }, notice: expect.stringContaining('token budget') });
+    expect(await ask('--token-budget', '20')).toMatchObject({ complete: false, list: { ...set, shown: 1, why: ['token_budget'] } });
+    expect(await ask('--snippet-chars', '30')).toMatchObject({ complete: false, list: { ...set, why: ['snippet_chars'] } });
+
+    more = { complete: false, list: { why: ['limit', 'no_checked_set'] }, results: [item(1, false), item(2, false)] };
+    expect(await ask('--limit', '2')).toMatchObject({ complete: false, list: { why: ['limit', 'no_checked_set'] }, finished: true, notice: expect.stringContaining('the limit of 2 left out pages that fit') });
+    expect((await ask('--token-budget', '80')).list).toEqual({ why: ['limit', 'no_checked_set', 'token_budget'] });
+  }, 60_000);
 
   test('an option it doesn\'t have is refused by name', async () => {
     const { err, code } = await gbrain(['query', 'kettle', '--expand', '--since', '7d']);
@@ -127,6 +152,7 @@ describe('gbrain serve', () => {
     const got = await run(['--surface', 'full', '--advertise', 'full', '--access', 'read-only', '--stdio-member', 'alice']);
     expect(requests.map(r => r.caller)).toEqual([{ member: 'alice' }]);
     expect(got.get(2)._meta.retrieval.engine).toEqual(ENGINE);
+    expect(got.get(2).content.slice(1)).toEqual([{ type: 'text', text: expect.stringMatching(/^\[gbrain degraded: embed_unavailable\]/) }]);
     expect(got.get(3).isError).toBe(true);
     expect(got.get(3).content[0].text).toContain('member');
     expect(got.get(4).tools.map((t: { name: string }) => t.name)).toEqual(['query']);

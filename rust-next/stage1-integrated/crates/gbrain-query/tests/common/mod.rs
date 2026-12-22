@@ -26,6 +26,7 @@ impl Drop for Brain {
 
 pub struct New<'a> {
     pub slug: &'a str,
+    pub kind: &'a str,
     pub title: &'a str,
     pub chunks: &'a [&'a str],
     /// One for each chunk, or none.
@@ -37,6 +38,7 @@ impl<'a> New<'a> {
     pub fn page(slug: &'a str, title: &'a str, chunks: &'a [&'a str]) -> Self {
         Self {
             slug,
+            kind: "note",
             title,
             chunks,
             vectors: Vec::new(),
@@ -103,7 +105,7 @@ impl Brain {
             page: Page {
                 source: "s".into(),
                 slug: new.slug.into(),
-                kind: "note".into(),
+                kind: new.kind.into(),
                 title: new.title.into(),
                 content_hash: format!("hash of {text}"),
                 revision: format!("revision of {text}"),

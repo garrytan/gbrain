@@ -2134,7 +2134,15 @@ other command refuses a `rust-next` brain with `engine_capability_missing`.
   of each token with its `member`. A request can't name its caller. A server that was given no member reads only what no rule or label restricts, and an
   unknown or disabled member reads nothing.
 - **What comes back.** Each result has a `citation`: source, slug, revision, chunk, and the bytes of the passage in the page's text. `_meta.retrieval` says
-  which searches ran (`mode`, `arm_statuses`), whether results may be missing (`complete`, `degraded`) and which engine and commit answered.
+  which searches ran (`mode`, `arm_statuses`), whether they ran to their end (`finished`, `degraded`) and which engine and commit answered.
+- **Lists.** Only a question that asks for a list ("List every …", "Which companies …") gets `complete`. It is true only if a set that was checked to
+  its end is all in the reply, and `list` then names the set and its size. Otherwise `list.why` says what is in the way: `limit`, `offset`,
+  `token_budget`, `snippet_chars`, `other_passages`, `undated_pages`, `not_finished`, or `no_checked_set`, because a ranked search can't show that there is nothing else. The
+  `list_coverage` notice says the same in words, as a text block over MCP and on stderr in the command line. Paging with `offset` reaches every
+  match, up to 1,100.
+- **Links, names and dates.** After the search, the engine takes a question apart, follows links between notes and shows the notes behind the answer
+  first; `_meta.retrieval.steps` has the evidence. `GBRAIN_SEARCH_STAGES` or `search_stages` lists the stages that may run (`links`, `names`,
+  `time`, `beliefs`, or `none`).
 - **Switching a search off.** `GBRAIN_SEARCH_ARMS` or `search_arms` in the config: `hybrid`, `keyword` or `vector`.
 
 What it does differently from the PostgreSQL engine today:
@@ -2145,7 +2153,7 @@ What it does differently from the PostgreSQL engine today:
 | Titles are searched on their own, as a list beside keywords and vectors | A title is one more entry in the keyword list, and a result says when it matched |
 | Combined ranks are mixed with the cosine (0.7 and 0.3) | Ranks alone |
 | Title, backlink, salience, recency and intent boosts | None yet |
-| At most 60% of the results from one page type | No such limit |
+| At most 60% of the results from one page type | No such limit, for lists or anything else |
 | Rows carry `page_id` and `chunk_id` | They don't: gaps in the numbers would tell a caller about pages it can't see |
 
 ## Adding a new engine

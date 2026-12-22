@@ -3,7 +3,7 @@ import type { GBrainConfig } from '../core/config.ts';
 import { configureGateway } from '../core/ai/gateway.ts';
 import { buildGatewayConfig } from '../core/ai/build-gateway-config.ts';
 import { rustNextRefusal } from '../core/rust-next/refusal.ts';
-import { runRustNextQuery, type QueryRow } from '../core/rust-next/query.ts';
+import { noticesOf, runRustNextQuery, type QueryRow } from '../core/rust-next/query.ts';
 import { opError } from '../core/ops/contract.ts';
 import { searchCostSnapshot, withSearchCost } from '../core/search/search-cost.ts';
 import { searchTimingsDocument, searchTimingsLine } from './search-timings.ts';
@@ -21,18 +21,18 @@ export async function runRustNextCliQuery(config: GBrainConfig, params: Record<s
   if (o.room) throw rustNextRefusal('--room');
   const { json, ...asked } = params;
   configureGateway(buildGatewayConfig(config));
-  const { rows, meta, callerKnown, timings, cost } = await withSearchCost(async () => {
-    const answer = await runRustNextQuery(config, o.as === undefined ? { local: true } : { member: o.as }, { ...asked, ...(o.explain ? { explain: true } : {}) });
-    return { ...answer, cost: searchCostSnapshot() };
+  const answer = await withSearchCost(async () => {
+    const got = await runRustNextQuery(config, o.as === undefined ? { local: true } : { member: o.as }, { ...asked, ...(o.explain ? { explain: true } : {}) });
+    return { ...got, cost: searchCostSnapshot() };
   });
+  const { rows, meta, callerKnown, timings, cost } = answer;
   if (o.as !== undefined && !callerKnown) throw opError('invalid_params', `There is no enabled member "${o.as}" in this brain.`, 'Name an enabled member. Only one can be previewed.');
-  const degraded = meta.degraded as Array<{ stage: string; reason: string }>;
-  for (const d of degraded) process.stderr.write(`[gbrain degraded: ${d.stage} (${d.reason})] results may be missing\n`);
+  for (const notice of noticesOf(answer)) process.stderr.write(`${notice}\n`);
   if (json === true) {
     // As on the other engines: the bare rows, or with --timings a document that has room for the rest.
     const document = searchTimingsDocument(rows, { timings, cost });
     return writeStdoutFinal(`${JSON.stringify(Array.isArray(document) ? document : { ...(document as object), _meta: { retrieval: meta } }, null, 2)}\n`);
   }
   process.stderr.write(searchTimingsLine({ timings, cost }));
-  await writeStdoutFinal(rows.length > 0 ? `${rows.map(line).join('\n')}\n` : `No results.${meta.complete ? '' : ' The search was not complete.'}\n`);
+  await writeStdoutFinal(rows.length > 0 ? `${rows.map(line).join('\n')}\n` : `No results.${meta.finished ? '' : ' The search did not finish.'}\n`);
 }

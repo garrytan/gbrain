@@ -15,9 +15,9 @@ import { exitAfterStdoutDrains, installStdioShutdownTriggers, mcpStdioTransport,
 import { VERSION } from '../../version.ts';
 import { hold, rustNextConfig } from './client.ts';
 import { rustNextRefusal } from './refusal.ts';
-import { armsOf, runRustNextQuery, type Caller } from './query.ts';
+import { armsOf, noticesOf, runRustNextQuery, type Caller } from './query.ts';
 
-const INSTRUCTIONS = 'Ask `query` before answering from memory. Every result cites its page and revision. When _meta.retrieval.complete is false, results may be missing: say so instead of saying there is nothing.';
+const INSTRUCTIONS = 'Ask `query` before answering from memory. Every result cites its page and revision. A block that starts with [gbrain degraded: means that results may be missing: say so instead of saying there is nothing. After a question for a list, the list_coverage notice says whether this is all of it.';
 const TOOL = {
   name: 'query', description: 'Search the brain for a question or topic. Returns passages with their citations, best first.', annotations: { readOnlyHint: true },
   inputSchema: { type: 'object' as const, additionalProperties: false, required: ['query'], properties: {
@@ -43,8 +43,8 @@ function server(config: GBrainConfig, caller: Caller): Server {
     running++;
     try {
       if (params.name !== TOOL.name) throw rustNextRefusal(`the tool ${params.name}`);
-      const { rows, meta } = await runRustNextQuery(config, caller, params.arguments ?? {});
-      return { content: [{ type: 'text' as const, text: JSON.stringify(rows) }], _meta: { retrieval: meta } };
+      const answer = await runRustNextQuery(config, caller, params.arguments ?? {});
+      return { content: [JSON.stringify(answer.rows), ...noticesOf(answer)].map(text => ({ type: 'text' as const, text })), _meta: { retrieval: answer.meta } };
     } catch (e) {
       if (!(e instanceof OperationError)) process.stderr.write(`[gbrain serve] query failed: ${(e as Error).message}\n`);
       const error = e instanceof OperationError ? e : opError('internal_error', 'The query failed.', 'Try again. The server log says why it failed.');
