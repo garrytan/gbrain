@@ -264,19 +264,22 @@ const SUPERLATIVE_HONOR_RE = /\b(?:best|top|most)\s/iu;
 const DIGIT_LED_ORG_RE = /^(?!\d[\d:.,]*(?:[AP]M|[HKX])\b)\d+[\p{L}\p{N}&-]*\p{Lu}/u;
 const NON_JOB_ADVERBIAL_RE = /^(?:(?:a|an|the)\s+)?(?:expected|intended|designed|planned|advertised|usual|normal|before|well|if|though|part(?=\s+of\b)|one(?=\s+of\b|\s*$)|(?:long|much|hard|fast)(?=\s+as\b|\s*$))(?![\p{L}\p{N}-])/iu;
 const TIME_TAIL_RE = new RegExp(
-  String.raw`^[\s,]*(?:(?:in|on|since|from|by|around|until|as\s+of|starting|effective|early|late|earlier|mid|back|the|at\s+the\s+(?:start|end|beginning)\s+of)[\s-]+){0,3}(?:(?:\d{1,2}\s+)?${TIME_WORD_PAT}(?:\s+\d{1,2}(?:st|nd|rd|th)?)?(?:,?\s+\d{4})?|\d{4}(?:-\d{2}(?:-\d{2})?)?|q[1-4]|spring|summer|fall|autumn|winter|(?:last|this|next|\d+|a\s+few|two|three|several)\s+(?:day|week|month|year|quarter|spring|summer|fall|autumn|winter|${TIME_WORD_PAT})s?(?:\s+ago)?|yesterday|today|recently|again|now|already|officially|permanently|earlier)(?![\p{L}\p{N}-])`,
+  String.raw`^[\s,]*(?:(?:in|on|since|from|by|around|until|as\s+of|starting|effective|early|late|earlier|mid|back|the|at\s+the\s+(?:start|end|beginning)\s+of)[\s-]+){0,3}(?:(?:\d{1,2}\s+)?${TIME_WORD_PAT}(?:\s+\d{1,2}(?:st|nd|rd|th)?)?(?:,?\s+\d{4})?|\d{4}(?:-\d{2}(?:-\d{2})?)?|q[1-4]|spring|summer|fall|autumn|winter|(?:last|this|next|\d+|a\s+few|two|three|several)\s+(?:day|week|month|year|quarter|spring|summer|fall|autumn|winter|${TIME_WORD_PAT})s?(?:\s+ago)?|at\s+the\s+(?:start|end|beginning)\s+of\s+(?:the|this|last|next)\s+(?:year|month|quarter|week|summer)|yesterday|today|recently|again|now|already|officially|permanently|earlier)(?![\p{L}\p{N}-])`,
   'iu',
 );
-const EMPLOYMENT_TAIL_RE = /^(?:$|[—–(]|(?:full|part)[- ]time\b|remotely\b|to\s+(?:lead|head|manage|oversee|become|build)\b|from\s+(?-i:\p{Lu})|after\s+(?:leaving|quitting|graduat|\p{L}+\s+years)|leaving\b|where\b|because\s+of\s+(?:the|its|their|better|higher)\s+(?:pay|salary|offer|benefits|mission|culture|equity)\b|with\s+an?\s+(?:new|better|bigger|higher)\s+(?:title|role|salary|job)\b|for\s+(?:an?|the|his|her|their)\s+(?:[\p{L}\p{N}-]+\s+){0,3}(?:stint|term|contract|role|position|job|internship|fellowship)(?=\s*(?:$|[,(]|(?:at|in|on|with|as|to)\b))|(?:in\s+(?-i:\p{Lu})[\p{L}'’-]*(?:\s+(?-i:\p{Lu})[\p{L}'’-]*){0,3}\s+)?as\s+(?!(?:(?:an?|the|one\s+of)\s+)?(?:[\p{L}-]+\s+){0,3}(?:guest|(?:co-?)?host|speaker|panell?ist|moderator|volunteer|advis[eo]r|investor|mentor|judge|observer|customer|client|witness|sponsor|chair|member(?!\s+of\s+(?:the\s+)?(?:technical\s+)?staff))(?=\s*(?:$|[,(]|(?:at|in|on|for|of|to|with)\b)))|an?\s+(?:[\p{L}\p{N}-]+\s+){0,4}(?:company|startup|firm|agency|bank|nonprofit)(?=\s*(?:$|[,(]|(?:in|based|that|which)\b)))/iu;
-const EMPLOYER_KIND_RE = /^(?:an?|the|his|her|their|our)\s+(?:[\p{L}\p{N}-]+\s+){0,4}(?:company|startup|firm|agency|bank|hospital|clinic|school|university|college|nonprofit|charity|studio|lab|restaurant|store|shop|manufacturer|consultancy|contractor|vendor|competitor|publisher|newspaper)\b/iu;
+/** What may follow a finished change: a reason, a sequence or a manner, unless it is only an occasion ("joined Globex after lunch"). */
+const AFTERWORD_PAT = String.raw`(?:(?:right|just|shortly|soon|straight|directly|immediately)\s+)?(?:after|before|when|once|following|because|since|due\s+to|despite|although|though|even\s+though|thanks\s+to|instead|via|through|out\s+of|under|alongside|so|having|until|which|who|where)(?![\p{L}\p{N}-])(?!\s+(?:(?:a|an|the|his|her|their|our)\s+)?(?:[\p{L}-]+\s+)?(?:lunch|dinner|breakfast|brunch|drinks|coffee|work|class|hours|practice|meeting|call|show|game|match|talk|conference|event|keynote|webinar)\b)`;
+const AFTERWORD_RE = new RegExp(`^(?:$|[—–(]|-\\s|${AFTERWORD_PAT})`, 'iu');
+const EMPLOYMENT_TAIL_RE = /^(?:(?:full|part)[- ]time\b|remotely\b|to\s+(?:lead|head|run(?!\s+an?\b)|manage|oversee|become|build|start|launch|grow|scale|expand|design|develop|direct|drive|own|work(?=\s+(?:on|with|in|under|as)\b)|sell|teach|create)\b|from\s+(?-i:\p{Lu})|leaving\b|with\s+(?:[\p{L}\p{N}-]+\s+){0,3}(?:title|role|salary|job|bonus|raise|mandate|colleagues|coworkers|teammates)\b|for\s+(?:the\s+|its\s+|their\s+)?(?:(?:more|better|higher)\s+)?(?:money|pay|salary|mission|culture|equity|benefits)\b|(?:for|in)\s+(?:an?|the|his|her|their)\s+(?:[\p{L}\p{N}-]+\s+){0,3}(?:stint|term|contract|role|position|job|internship|fellowship)(?=\s*(?:$|[,(—–-]|(?:at|in|on|with|as|to|after|before|when|because|since|despite|following|instead|so|thanks|right|straight)\b))|(?:in\s+(?-i:\p{Lu})[\p{L}'’-]*(?:\s+(?-i:\p{Lu})[\p{L}'’-]*){0,3}\s+)?as\s+(?!(?:(?:an?|the|one\s+of)\s+)?(?:[\p{L}-]+\s+){0,3}(?:guest|(?:co-?)?host|speaker|panell?ist|moderator|volunteer|advis[eo]r|investor|mentor|judge|observer|customer|client|witness|sponsor|chair|member(?!\s+of\s+(?:the\s+)?(?:technical\s+)?staff))(?=\s*(?:$|[,(]|(?:at|in|on|for|of|to|with)\b)))|an?\s+(?:[\p{L}\p{N}-]+\s+){0,4}(?:company|startup|firm|agency|bank|nonprofit)(?=\s*(?:$|[,(]|(?:in|based|that|which)\b)))/iu;
+const EMPLOYER_KIND_RE = /^(?:an?|the|his|her|their|our)\s+(?:[\p{L}\p{N}-]+\s+){0,4}(?:company|startup|firm|agency|bank|hospital|clinic|school|university|college|nonprofit|charity|studio|lab|restaurant|store|shop|manufacturer|consultancy|contractor|vendor|competitor|publisher|newspaper|magazine|fund|city|state|county|government|ministry|embassy|ngo|museum|gallery|library|theat(?:er|re)|organi[sz]ation|business|foundation|institute|practice|hotel|airline|factory|farm|brewery|bakery|caf[eé]|retailer|brand|church|think\s+tank|network|chain|giant|rival)\b|^(?:him|her|them)sel(?:f|ves)\b/iu;
 const COMPANIONS_RE = /^\s*(?:while\s+(?!(?:living|working|studying|staying|keeping|remaining|finishing|based|still|also)\b)|and\s+(?:(?-i:\p{Lu})[\p{L}'’-]*(?:\s+(?-i:\p{Lu})[\p{L}'’-]*){0,3}(?![\p{L}'’-]|\s+(?-i:\p{Lu})|\s+(?:\p{Ll}+ed|left|took|became|began|went|got|is|was|has|works|lives|leads|runs|stayed)\b)|(?:an?|the|his|her|their|our|my|some|two|three|several|friends|others|family)\b))/iu;
 const TEMPORARY_STAY_RE = /\bfor\s+(?:(?:the|an?|his|her|their|one|two|\d+)\s+)?(?:[\p{L}-]+\s+)?(?:weekend|weeks?|days?|nights?|month|summer|winter|spring|fall|season|holidays?|vacation|trip|visit|conference|event|meeting|review|retreat|offsite|wedding|christmas|thanksgiving|easter)\b/iu;
 const LASTING_MOVE_REASON_RE = /^for\s+(?:good|(?:[\p{L}\p{N}'’-]+\s+){0,4}(?:job|work|role|position|school|college|university|degree|phd|mba|studies|residency|fellowship|postdoc|internship|family|love|marriage|partner|husband|wife|kids|children|health|treatment|startup|company|retirement|years?))\b/iu;
-const PLAN_TIER_RE = /\b(?:free|starter|basic|standard|essentials?|plus|pro|professional|premium|advanced|team|business|enterprise|growth|scale|ultimate|unlimited|max|individual|personal|family|hobby|developer|silver|gold|platinum|paid|cheaper|cheapest|higher|highest|lower|lowest|bigger|smaller|larger)\b/iu;
-const OTHER_PLAN_KIND_RE = /\b(?:meal|diet|workout|training|exercise|payment|floor|backup|lesson|travel|phone|health|dental|insurance|retirement|pension|contingency|project|care|treatment|release|rollout|migration)$/iu;
-const PLAN_NOUN_TAIL_RE = /^(?:$|[—–(]|(?:after|because|since|due|with|without|at|for|to|from|on|in|instead|which|when|while|until|before|as)\b)/iu;
-const PLAN_TIER_TAIL_RE = /^(?:$|[—–(]|(?:plan|tier|package|subscription|after|because|since|due|from|instead)\b|to\s+(?:save|get|unlock|cut|add)\b|for\s+(?:more|better|its|their|\$|\d)|at\s+\$)/iu;
-const STATUS_TAIL_RE = /^(?:$|[—–(]|(?:status|stage|phase|round|funding|after|because|since|following|with)\b)/iu;
+const PLAN_TIER_RE = /\b(?:free|starter|basic|standard|essentials?|plus|pro|professional|premium|advanced|team|business|enterprise|growth|scale|ultimate|unlimited|max|individual|personal|family|hobby|developer|silver|gold|platinum|paid|custom|annual|monthly|legacy|lite|core|solo|ultra|startup|student|cheaper|cheapest|higher|highest|lower|lowest|bigger|smaller|larger)\b/iu;
+const OTHER_PLAN_KIND_RE = /\b(?:meal|diet|workout|training|exercise|payment|floor|backup|lesson|travel|phone|health|dental|insurance|retirement|pension|contingency|project|care|treatment|release|rollout|migration|accelerator|meeting|marketing|marathon)$/iu;
+const PLAN_NOUN_TAIL_RE = /^(?:at|for|to|from|on|in|with|without|while|as)\b/iu;
+const PLAN_TIER_TAIL_RE = /^(?:(?:plan|tier|package|subscription|from|with)\b|to\s+(?:save|get|unlock|cut|add|support)\b|for\s+(?:more|better|its|their|the|all|every|everyone|\$|\d)|at\s+\$)/iu;
+const STATUS_TAIL_RE = /^(?:status|stage|phase|round|funding|with|at|from)\b/iu;
 const HOBBY_TEAM_RE = /\b(?:debate|soccer|football|basketball|softball|baseball|volleyball|hockey|rugby|cricket|tennis|swim|swimming|track|rowing|running|relay|ski|trivia|quiz|bowling|chess|esports|cheer)\s+(?:team|squad)$/iu;
 const PAPERWORK_STORE_RE = /^(?:google\s+(?:drive|docs)|docusign|dropbox|notion|sharepoint|confluence|pdf)\b/iu;
 
@@ -288,7 +291,14 @@ function leadingName(text: string): string {
 function withoutTime(tail: string): string {
   let rest = tail;
   for (let m = TIME_TAIL_RE.exec(rest); m; m = TIME_TAIL_RE.exec(rest)) rest = rest.slice(m[0].length);
+  // ", which was a surprise" adds nothing; ", as a volunteer" does.
+  if (/^\s*,(?!\s*(?:as|at|by|for|on|to|with)\b)/iu.test(rest)) return '';
   return rest.replace(/^[\s,]+/, '').trim();
+}
+
+/** The rest of the sentence either only adds to the finished change or reads as `also` allows. */
+function tailFits(rest: string, also: RegExp): boolean {
+  return AFTERWORD_RE.test(rest) || also.test(rest);
 }
 
 /** A capitalized name that is a date, a tool, a stage, a department or a room rather than somewhere to live or be based. */
@@ -314,7 +324,7 @@ function employerCueStatesChange(clause: string, following: string, stint: reado
     if (CALENDAR_NAME_RE.test(leadingName(to))) return false;
     if (namesRecordedValue(leadingName(from), stint)) return !PREMISES_RE.test(from);
     const role = withoutTime(to.slice(leadingName(to).length));
-    return /join/i.test(how) && /^as\b/i.test(role) && EMPLOYMENT_TAIL_RE.test(role);
+    return /join/i.test(how) && /^as\b/i.test(role) && tailFits(role, EMPLOYMENT_TAIL_RE);
   }
   const joined = /^joined\s+(.+)$/iu.exec(clause);
   if (joined) {
@@ -323,8 +333,8 @@ function employerCueStatesChange(clause: string, following: string, stint: reado
     if (!name || CALENDAR_NAME_RE.test(name) || PERSONAL_TITLE_RE.test(name) || /['’]s?\s/u.test(name)) return false;
     if (!tail.trim() && COMPANIONS_RE.test(following)) return false;
     const rest = withoutTime(tail);
-    if (ORG_SUFFIX_RE.test(name.split(/\s/).at(-1)!)) return !/^as\b/i.test(rest) || EMPLOYMENT_TAIL_RE.test(rest);
-    if (!EMPLOYMENT_TAIL_RE.test(rest)) return false;
+    if (ORG_SUFFIX_RE.test(name.split(/\s/).at(-1)!)) return !/^as\b/i.test(rest) || tailFits(rest, EMPLOYMENT_TAIL_RE);
+    if (!tailFits(rest, EMPLOYMENT_TAIL_RE)) return false;
     if (!SOFTWARE_NAME_RE.test(name) || SOFTWARE_EMPLOYER_RE.test(name)) return true;
     const hired = HIRED_TAIL_RE.exec(rest);
     return Boolean(hired) && (hired![1] === undefined || BUSINESS_FUNCTION_RE.test(hired![1].replace(/\s(?:team|department|org|organization)$/iu, '')));
@@ -366,10 +376,10 @@ function roleCueStatesChange(clause: string): boolean {
 
 function planCueStatesChange(cue: string, tail: string): boolean {
   const named = /\bto\s+(?:the\s+)?(.+?)\s+(?:plan|tier|package|subscription)$/iu.exec(cue);
-  if (!named) return !tail.startsWith('-') && PLAN_TIER_TAIL_RE.test(withoutTime(tail));
+  if (!named) return !tail.startsWith('-') && tailFits(withoutTime(tail), PLAN_TIER_TAIL_RE);
   const kind = named[1]!;
   return (PLAN_TIER_RE.test(kind) || /(?:^|\s)\p{Lu}/u.test(kind)) && !OTHER_PLAN_KIND_RE.test(kind) && !SOFTWARE_NAME_RE.test(kind)
-    && PLAN_NOUN_TAIL_RE.test(withoutTime(tail));
+    && tailFits(withoutTime(tail), PLAN_NOUN_TAIL_RE);
 }
 
 function cueStatesChange(fact: string, cue: RegExpExecArray, dim: string, stint: readonly SlotRow[]): boolean {
@@ -381,11 +391,11 @@ function cueStatesChange(fact: string, cue: RegExpExecArray, dim: string, stint:
     case 'location': return locationCueStatesChange(subjectPart, clause.trim(), stint);
     case 'role': return roleCueStatesChange(clause.trim());
     case 'plan': return planCueStatesChange(cue[0], tail);
-    case 'status': return !tail.startsWith('-') && STATUS_TAIL_RE.test(withoutTime(tail));
+    case 'status': return !tail.startsWith('-') && tailFits(withoutTime(tail), STATUS_TAIL_RE);
     case 'team': {
       const rest = withoutTime(tail);
       return !HOBBY_TEAM_RE.test(cue[0]) && !/\band\s+(?:the|his|her|their)\s/iu.test(cue[0]) && !/^[-'’]/u.test(tail)
-        && (EMPLOYMENT_TAIL_RE.test(rest) || /^at\s+(?-i:\p{Lu})/iu.test(rest));
+        && (tailFits(rest, EMPLOYMENT_TAIL_RE) || /^at\s+(?-i:\p{Lu})/iu.test(rest));
     }
     case 'manager': {
       const object = /^(?:now\s+reports?\s+to|new\s+manager\s+is)\s+(.+)$/iu.exec(clause.trim())?.[1];
@@ -507,10 +517,12 @@ const OWN_ATTRIBUTE_RE: Readonly<Record<string, RegExp>> = {
   role: /^$/,
   team: /^$/,
   manager: /^$/,
-  location: /^(?:(?:new|main|global|corporate|company|registered)\s+)?(?:headquarters|hq|head\s+office|office|home|family|base|residence)$/iu,
-  plan: /^(?:(?:current|own|company|annual|monthly)\s+)?(?:plan|subscription|tier|account|package)$/iu,
-  status: /^(?:(?:current|project|funding)\s+)?(?:status|stage|phase)$/iu,
+  location: /^(?:(?:new|main|global|corporate|company|registered)\s+)?(?:headquarters|hq|head\s+office|office|home|family|base|residence|team)$/iu,
+  plan: /^(?:(?:current|own|company|annual|monthly)\s+)?(?:plan|subscription|tier|account|package|team)$/iu,
+  status: /^(?:(?:current|project|funding)\s+)?(?:status|stage|phase|team)$/iu,
 };
+/** "The team at Acme" speaks for Acme; "the VP at Acme" does not. */
+const OWN_STAFF_RE = /^(?:the\s+)?(?:(?:whole|entire)\s+)?(?:team|folks|people|everyone)\s+(?:at|from)\s/iu;
 const GENERIC_ENTITY_START_RE = /^(?:he|she|they|it|i|we|(?:the\s+)?(?:user|company|org|organi[sz]ation|team|project|office|hq|headquarters))\b/iu;
 const PRONOUN_START_RE = /^(?:he|she|they|it|his|her|their|its)\b/iu;
 const REPORTING_VERB_RE = /\s(?:said|says|told|mentioned|announced|reported|heard|shared|confirmed|wrote|posted|noted|stated|explained|replied|added|clarified)\b/iu;
@@ -667,7 +679,7 @@ function isAboutSomethingElse(fact: string, cue: RegExpExecArray, base: string, 
   if (base === 'employer' && /^joined/iu.test(cue[0]) && UNSLOTTED_EMPLOYER_NON_ORG_JOIN_RE.test(extractClauseParts(fact, cue.index).afterClause)) return true;
   const named = (text: string) => subjectMatchesEntity(text, phrases, true, exactOrgStems);
   const mentions = phrases.flatMap(p => findPhraseMatches(subjectPart, p.split(/[\s_-]+/).filter(Boolean)));
-  const onlyBeside = mentions.length > 0 && mentions.every(m => OBJECT_OF_PREPOSITION_RE.test(subjectPart.slice(0, m.start)));
+  const onlyBeside = mentions.length > 0 && !OWN_STAFF_RE.test(subjectPart) && mentions.every(m => OBJECT_OF_PREPOSITION_RE.test(subjectPart.slice(0, m.start)));
   if (base === 'lead') {
     // "Acme now leads the market": the entity, or a thing of its, leads something else; nobody new leads the entity.
     return !textHasAnyEntityPhrase(afterClause, phrases) && !LEAD_PASSIVE_OR_ORG_SUBJECT_RE.test(afterClause) && named(subjectPart) && !onlyBeside && !JOB_TITLE_RE.test(subjectPart);
