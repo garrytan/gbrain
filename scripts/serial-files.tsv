@@ -221,6 +221,7 @@ test/friction-diff.serial.test.ts	R1	R1: mutates process.env (GBRAIN_HOME, GBRAI
 test/fts-language-cache-isolation.serial.test.ts	R2	R2: mock.module(../src/core/embedding.ts) replaces modules for every file in the process
 test/fts-language-migration.serial.test.ts	R1	R1: mutates process.env (bracket or computed key)
 test/fts-language-schema-replay.serial.test.ts	R1	R1: mutates process.env (GBRAIN_PGLITE_SNAPSHOT)
+test/fts-language-stamp.serial.test.ts	global-state	global-state: the search language is process-wide state (resetFtsLanguageCache); a real gbrain CLI child opens one on-disk PGLite brain in a temp GBRAIN_HOME
 test/fts-language.serial.test.ts	R1	R1: mutates process.env (bracket or computed key)
 test/gateway-reconfigure-clobber.serial.test.ts	R1	R1: mutates process.env (GBRAIN_HOME)
 test/git-commit-push-6530.serial.test.ts	R1	R1: mutates process.env (GBRAIN_GIT_ALLOW_FILE_TRANSPORT, BRAIN_COMMIT_LOCK_HELD, GBRAIN_GIT_NO_MERGE_TREE, PATH for a racing git shim)
@@ -518,3 +519,4 @@ test/mount-init-safety-wave-part3.serial.test.ts	global-state	mutates CLI option
 test/integration/multi-harness/continuity-sigkill-recovery.serial.test.ts	global-state	spawns a setsid child process opening an on-disk PGLite continuity ledger and terminates it with SIGKILL to prove Cut C crash recovery
 test/notifier-fair-slice-and-stall-status.serial.test.ts	global-state	global-state: process-wide delegated sync singleton (__resetDelegatedSyncForTests), residentNotifier singleton, and live dual-engine PGLite + Postgres tests
 test/whoknows-abstention.serial.test.ts	global-state	global-state: mutates module-level AI gateway via resetGateway and sets OPENAI_BASE_URL/OPENAI_API_KEY via withEnv while pointing embeddings at a local loopback stub server
+test/query-expansion-deadline.serial.test.ts	global-state	global-state: configureGateway/resetGateway and the generateObject/generateText transport overrides are process-wide

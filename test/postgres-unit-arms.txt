@@ -530,6 +530,7 @@ test/foreign-database-refusal-12629.test.ts
 test/forget-door-landed-gst2517.test.ts
 test/forget-one-id-9738.test.ts
 test/frontmatter-reserved-keys-6454.test.ts
+test/fts-language-stamp.serial.test.ts
 test/function-search-path-upgrade-parity.test.ts
 test/g4-forget-fence-edit.test.ts
 test/gated-hold-strict-page-gst2535.test.ts
@@ -742,6 +743,7 @@ test/learning-ledger.test.ts
 test/ledger-minutes-readback.test.ts
 test/legacy-page-view-digest.test.ts
 test/legacy-part5-refusal-secrets.test.ts
+test/limited-read-tie-order.test.ts
 test/link-context-world-rows-2957.test.ts
 test/link-cross-source.test.ts
 test/link-dates-per-row-gst2228.test.ts
@@ -857,6 +859,7 @@ test/page-purge-journal-timeout-6511.test.ts
 test/page-purge-text-sweep-parity.test.ts
 test/page-spend-reservation.test.ts
 test/page-state-engine.test.ts
+test/paged-read-tie-order.test.ts
 test/pages-prune-history-9737.test.ts
 test/pages-source-created-idx-7379.test.ts
 test/pages-status-7179.test.ts

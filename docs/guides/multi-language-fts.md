@@ -2,7 +2,8 @@
 
 GBrain's keyword search arm uses Postgres full-text search (tsvector/tsquery).
 The tokenizer language is configurable via the `GBRAIN_FTS_LANGUAGE`
-environment variable. Default: `english`.
+environment variable. Default: the language the brain's index was built in,
+or `english` for a new brain.
 
 ## How it works
 
@@ -18,7 +19,13 @@ both sides of the search:
 
 The value is validated against `/^[a-z][a-z0-9_]*$/` before it is ever
 interpolated into SQL (tsvector functions don't accept parameterized config
-names). Invalid values fall back to `english` with a warning.
+names). Invalid values fall back to the default with a warning.
+
+A process that does not set the variable reads the language from the brain
+when it connects, so an MCP server, the autopilot daemon, a cron job or a new
+terminal searches and writes in the brain's own language. A variable that is
+set always wins. A process reads the language once, so restart a running
+`gbrain serve` or autopilot after you change it.
 
 ## Built-in languages
 
@@ -103,9 +110,12 @@ command runs, or Postgres will reject the trigger recreation with
 - One language per brain: the setting is global to the database, not
   per-source. Mixed-language brains should pick the dominant language (the
   vector-search arm is language-agnostic and covers the rest).
-- Keep `GBRAIN_FTS_LANGUAGE` set consistently in every environment that
-  writes to the brain (CLI shells, MCP server, cron jobs) — a writer without
-  the env var tokenizes new rows in `english` until the next reindex.
+- `GBRAIN_FTS_LANGUAGE` is needed to create a brain in another language and to
+  change it. Elsewhere, leave it unset or set it to the brain's language: a
+  different value searches the index with the wrong tokenizer.
+- To go back to English, set the variable:
+  `GBRAIN_FTS_LANGUAGE=english gbrain reindex-search-vector --yes`. Without it,
+  the command rebuilds the index in the brain's current language.
 - Remote title matching (MCP and other safe-chunks callers) reads the title
   lexemes stored in `pages.search_vector`, so it follows the language those
   vectors were built with. After a language change, run

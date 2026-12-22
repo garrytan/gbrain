@@ -188,7 +188,7 @@
     "params": {}
   },
   "list_pages": {
-    "description": "List pages with optional filters. For 'what's recent / what did I touch this week' questions, use list_pages with sort=updated_desc instead of semantic search. Default 50 rows; remote callers are capped at 100 (local CLI callers' explicit limits are honored). A result with exactly `limit` rows may be truncated. For exhaustive listing, page with `updated_after=<last row's updated_at_iso>` + `updated_after_slug=<last row's slug>` until a page returns fewer rows than the limit (the keyset forces sort=updated_asc; a bare updated_after cursor skips rows sharing the cursor timestamp).",
+    "description": "List pages with optional filters. For 'what's recent / what did I touch this week' questions, use list_pages with sort=updated_desc instead of semantic search. Default 50 rows; remote callers are capped at 100 (local CLI callers' explicit limits are honored). A result with exactly `limit` rows may be truncated. For exhaustive listing, page with `updated_after=<last row's updated_at_iso>` + `updated_after_slug=<last row's slug>` (+ `updated_after_source_id=<last row's source_id>` across several sources) until a page returns fewer rows than the limit (the keyset forces sort=updated_asc; a bare updated_after cursor skips rows sharing the cursor timestamp).",
     "params": {
       "type": "Filter by page type",
       "tag": "Filter by tag",
@@ -196,6 +196,7 @@
       "offset": "Skip first N rows (pagination).",
       "updated_after": "ISO date (YYYY-MM-DD) or full timestamp. Returns pages with updated_at > value. Bare (without updated_after_slug) this is LOSSY across rows sharing one timestamp — a bulk sync stamps one now() across a transaction; pair with updated_after_slug to page exactly.",
       "updated_after_slug": "Keyset cursor slug: pass the last row's slug together with updated_after set to that row's updated_at_iso (column precision — a millisecond-rounded value re-selects same-millisecond rows). Resumes strictly after (updated_at, slug) and forces sort=updated_asc.",
+      "updated_after_source_id": "Keyset cursor source: pass the last row's source_id together with updated_after_slug when the listing covers several sources, so two sources' pages with the same slug and updated_at are both returned. Without it the second one is skipped.",
       "sort": "Sort order. Default updated_desc. Options: updated_desc, updated_asc, created_desc, slug.",
       "include_deleted": "Include soft-deleted pages (default: false). Used by restore workflows and operator diagnostics. Full surface only: a starter caller that passes it is refused (`param_not_on_surface`).",
       "source_id": "Scope listing to a single source. Defaults to OperationContext.sourceId / federated scope. Pass '__all__' to span every source for trusted local callers; for remote callers '__all__' spans only your granted sources."
