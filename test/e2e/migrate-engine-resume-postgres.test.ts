@@ -2,7 +2,7 @@
  * A resumed `gbrain migrate` on real Postgres, in both directions (#13314,
  * #13345): the target is gone, or source pages changed since the interruption.
  */
-import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -27,18 +27,21 @@ const originals = { pglite: PGLiteEngine.prototype.getRawData, postgres: Postgre
   beforeAll(async () => {
     assertSafeE2eDatabaseUrl(DB_URL);
     brain = await isolatedPersistencePostgres(DB_URL);
+  }, 180_000);
+  beforeEach(async () => {
     local = new PGLiteEngine();
     await local.connect({});
     await local.initSchema();
-  }, 180_000);
-  afterEach(() => {
+  }, 60_000);
+  afterEach(async () => {
+    await local.disconnect();
     PGLiteEngine.prototype.getRawData = originals.pglite;
     PostgresEngine.prototype.getRawData = originals.postgres;
     _resetCliExitVerdictForTests();
     process.exitCode = 0;
     rmSync(root, { recursive: true, force: true });
   });
-  afterAll(async () => { await local?.disconnect(); await brain?.close(); });
+  afterAll(async () => { await brain?.close(); });
 
   const newHome = () => { root = mkdtempSync(join(tmpdir(), 'gbrain-migrate-resume-pg-')); home = join(root, 'home'); };
   const run = (source: BrainEngine, from: Parameters<typeof saveConfig>[0], args: string[]) => withEnv({ GBRAIN_HOME: home, HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
@@ -79,7 +82,21 @@ const originals = { pglite: PGLiteEngine.prototype.getRawData, postgres: Postgre
     await brain.engine.executeRaw('DELETE FROM pages');
   }, 240_000);
 
-  test('PGLite to Postgres: pages changed since, and a note written into the target is refused, not removed', async () => {
+  test('PGLite to Postgres: nothing changed, so the retry copies only the page that failed', async () => {
+    newHome();
+    const args = ['--to', 'postgres', '--url', brain.databaseUrl], from = { engine: 'pglite' as const, database_path: join(root, 'unused') };
+    await seed(local);
+    PGLiteEngine.prototype.getRawData = async function (this: PGLiteEngine, ...call) { failOnce(call[0]); return originals.pglite.apply(this, call); };
+    expect(await run(local, from, args)).toEqual({ exit: 1, engine: 'pglite' });
+    PGLiteEngine.prototype.getRawData = originals.pglite;
+    const [kept] = await brain.engine.executeRaw<{ id: number }>("SELECT id FROM pages WHERE slug = 'notes/kept'");
+    expect(await run(local, from, args)).toEqual({ exit: 0, engine: 'postgres' });
+    expect((await brain.engine.listAllPageRefs()).length).toBe(4);
+    expect(await brain.engine.executeRaw<{ id: number }>("SELECT id FROM pages WHERE slug = 'notes/kept'")).toEqual([kept]);
+    await brain.engine.executeRaw('DELETE FROM pages');
+  }, 240_000);
+
+  test('PGLite to Postgres: a note written into the target and pages changed since are refused, and --force copies the source as it is now', async () => {
     newHome();
     const args = ['--to', 'postgres', '--url', brain.databaseUrl], from = { engine: 'pglite' as const, database_path: join(root, 'unused') };
     await seed(local);
@@ -91,7 +108,9 @@ const originals = { pglite: PGLiteEngine.prototype.getRawData, postgres: Postgre
     expect(await run(local, from, args)).toEqual({ exit: 1, engine: 'pglite' });
     expect((await brain.engine.getPage('notes/written-there'))?.compiled_truth).toBe('only here');
     await brain.engine.executeRaw("DELETE FROM pages WHERE slug = 'notes/written-there'");
-    expect(await run(local, from, args)).toEqual({ exit: 0, engine: 'postgres' });
+    expect(await run(local, from, args)).toEqual({ exit: 1, engine: 'pglite' });
+    expect((await brain.engine.getPage('notes/edited'))?.compiled_truth).toBe('first notes/edited');
+    expect(await run(local, from, [...args, '--force'])).toEqual({ exit: 0, engine: 'postgres' });
     await expectCurrent(brain.engine);
   }, 240_000);
 });

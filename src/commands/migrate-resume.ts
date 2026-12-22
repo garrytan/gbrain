@@ -1,154 +1,95 @@
 /**
- * What an interrupted `gbrain migrate` may skip when it runs again (#13314,
- * #13345). The manifest says which pages the earlier run copied. That is only
- * true for the target if the page is still there, and only current if the
- * source page has not changed since.
+ * When an interrupted `gbrain migrate` may continue, and when a finished copy
+ * may become the active brain (#13314, #13345). The manifest says which pages
+ * an earlier run copied. That is only true for the target if it still holds
+ * them, and only current if the source page has not changed since. Anything
+ * else is refused; nothing here changes either brain.
  */
 import type { BrainEngine } from '../core/engine.ts';
-import { withReservedConfigWrite } from '../core/config-snapshot.ts';
-import { normalizeSlug } from '../core/utils.ts';
-import { readMigrationConfigRows } from './migrate-files.ts';
-import type { MigrateManifest, MigratePageRef } from './migrate-engine.ts';
+import type { MigrateManifest } from './migrate-engine.ts';
 
-export function manifestKey(page: MigratePageRef): string {
-  return page.source_id === 'default' ? page.slug : `${page.source_id}::${page.slug}`;
+/** One string per page: a source id never contains `::`, so a default-source slug that does carries its source id too. */
+export function makeManifestKey(sourceId: string, slug: string): string {
+  return sourceId === 'default' && !slug.includes('::') ? slug : `${sourceId}::${slug}`;
 }
 
-/**
- * A version of each live source page and the rows copied with it. A source
- * whose schema cannot answer yields no versions, so every page is copied.
- */
-export async function readPageVersions(source: BrainEngine): Promise<Map<string, string>> {
-  const rows = await source.executeRaw<{ source_id: string; slug: string; version: string }>(
-    `SELECT p.source_id, p.slug, left(md5(concat_ws('|', md5(p::text),
-            (SELECT string_agg(t.tag, ',' ORDER BY t.tag) FROM tags t WHERE t.page_id = p.id),
-            (SELECT string_agg(md5(te::text), ',' ORDER BY te.id) FROM timeline_entries te WHERE te.page_id = p.id),
-            (SELECT string_agg(md5(rd::text), ',' ORDER BY rd.id) FROM raw_data rd WHERE rd.page_id = p.id),
-            (SELECT string_agg(md5(concat_ws(',', c.id, c.chunk_index, md5(c.chunk_text), c.model, c.embedded_at)), ',' ORDER BY c.id)
-               FROM content_chunks c WHERE c.page_id = p.id))), 16) AS version
-       FROM pages p WHERE p.deleted_at IS NULL`).catch(() => []);
-  return new Map(rows.map((row) => [manifestKey(row), row.version]));
+interface HeldPage { content_hash: string | null; version: string }
+
+/** Everything `copyPageToTarget` copies for a page, as one digest per live page. */
+export async function readPageVersions(engine: BrainEngine): Promise<Map<string, HeldPage>> {
+  const rows = await engine.executeRaw<HeldPage & { source_id: string; slug: string }>(
+    `-- chunk-visibility-ok: digest for change detection, no text leaves the database
+     SELECT p.source_id, p.slug, p.content_hash, md5(concat_ws('|', p.id, p.knowledge_revision, p.content_hash, p.updated_at, p.created_at, p.ingested_at,
+            md5(ROW(p.type, p.title, p.page_kind, p.source_path, p.effective_date, p.effective_date_source, p.import_filename, p.source_kind, p.source_uri, p.ingested_via, p.content_author)::text),
+            md5(p.frontmatter::text),
+            (SELECT md5(string_agg(t.tag, ',' ORDER BY t.tag)) FROM tags t WHERE t.page_id = p.id),
+            (SELECT md5(string_agg(md5(te::text), ',' ORDER BY te.id)) FROM timeline_entries te WHERE te.page_id = p.id),
+            (SELECT md5(string_agg(md5(rd::text), ',' ORDER BY rd.id)) FROM raw_data rd WHERE rd.page_id = p.id),
+            (SELECT md5(string_agg(md5(ROW(c.id, c.chunk_index, c.chunk_text, c.chunk_source, c.model, c.token_count, c.embedded_at, c.embedding IS NULL, c.embedding_image IS NULL,
+                      c.modality, c.language, c.symbol_name, c.symbol_type, c.start_line, c.end_line, c.parent_symbol_path, c.doc_comment, c.symbol_name_qualified)::text), ',' ORDER BY c.id))
+               FROM content_chunks c WHERE c.page_id = p.id))) AS version
+       FROM pages p WHERE p.deleted_at IS NULL`);
+  return new Map(rows.map((row) => [makeManifestKey(row.source_id, row.slug), { content_hash: row.content_hash, version: row.version }]));
 }
 
+async function readTargetPages(target: BrainEngine): Promise<Map<string, string | null>> {
+  const rows = await target.executeRaw<{ source_id: string; slug: string; content_hash: string | null }>(
+    'SELECT source_id, slug, content_hash FROM pages WHERE deleted_at IS NULL');
+  return new Map(rows.map((row) => [makeManifestKey(row.source_id, row.slug), row.content_hash]));
+}
+
+function differences(source: ReadonlyMap<string, HeldPage>, target: ReadonlyMap<string, string | null>, manifest: MigrateManifest) {
+  const versions = manifest.page_versions ?? {};
+  const body = (key: string) => source.get(key)?.content_hash;
+  const otherBody = (key: string, hash: string | null) => hash !== null && body(key) != null && hash !== body(key);
+  return {
+    /** Copied by an earlier run, and edited or deleted on the source since. */
+    changed: manifest.completed_slugs.filter((key) => source.get(key)?.version !== versions[key]),
+    /** Copied by an earlier run, and no longer on the target. */
+    gone: manifest.completed_slugs.filter((key) => !target.has(key)),
+    /** On the target, but not written there by this migration: another page, or another body. */
+    foreign: [...target].filter(([key, hash]) => !(key in versions)
+      && (!source.has(key) || otherBody(key, hash))).map(([key]) => key),
+    /** Copied, and given another body on the target since. */
+    edited: [...target].filter(([key, hash]) => key in versions && source.get(key)?.version === versions[key] && otherBody(key, hash)).map(([key]) => key),
+    missing: [...source.keys()].filter((key) => !target.has(key) || !(key in versions)),
+  };
+}
+
+const examples = (keys: readonly string[]) => `${keys.slice(0, 3).map((key) => `"${key}"`).join(', ')}${keys.length > 3 ? ', ...' : ''}`;
+
 /**
- * Whether the target is still the one the manifest describes. A target that
- * holds none of the copied pages is a new one: the run starts fresh, and the
- * ordinary non-empty guard applies. A page this migration cannot have written
- * (not on the source, not in the manifest) exists nowhere else, so refuse.
+ * Whether a run may continue on this target. A target that holds none of the
+ * copied pages is a new one: the run starts fresh, and the ordinary non-empty
+ * check applies. A refusal leaves both brains as they are; `--force` or an
+ * empty target starts the copy over.
  */
-export async function checkResumeTarget(source: BrainEngine, target: BrainEngine, manifest: MigrateManifest): Promise<{ manifest: MigrateManifest | null; refusal: string | null }> {
-  const onTarget = (await target.listAllPageRefs()).map(manifestKey);
-  const ours = new Set(manifest.completed_slugs);
-  if (ours.size > 0 && !onTarget.some((key) => ours.has(key))) {
+export async function checkResume(source: BrainEngine, target: BrainEngine, manifest: MigrateManifest): Promise<{ manifest: MigrateManifest | null; refusal: string | null }> {
+  const held = await readTargetPages(target), completed = manifest.completed_slugs;
+  if (completed.length > 0 && !completed.some((key) => held.has(key))) {
     console.log('The target no longer holds any page the previous run copied. Starting fresh.');
     return { manifest: null, refusal: null };
   }
-  for (const page of await source.listAllPageRefs()) {
-    ours.add(manifestKey(page));
-    // An older copier stored a normalized spelling; filterRemainingMigrationPages explains that case itself.
-    ours.add(manifestKey({ ...page, slug: normalizeSlug(page.slug) }));
-  }
-  const foreign = onTarget.filter((key) => !ours.has(key));
-  return { manifest, refusal: foreign.length === 0 ? null : `Target brain has ${foreign.length} page(s) this migration did not copy, for example "${foreign[0]}".` };
+  const refuse = (refusal: string) => ({ manifest, refusal: `Cannot continue the interrupted migration: ${refusal}` });
+  if (completed.length > 0 && !manifest.page_versions) return refuse('an older gbrain version started it and did not record which version of each page it copied.');
+  const pages = await readPageVersions(source), { edited, gone, ...rest } = differences(pages, held, manifest);
+  // A page that failed halfway still holds the body this migration wrote; the source may have been corrected since.
+  const failed = rest.foreign.filter((key) => manifest.failed_pages?.[key] && held.get(key) === manifest.failed_pages[key]);
+  const foreign = rest.foreign.filter((key) => !failed.includes(key)), changed = [...rest.changed, ...failed.filter((key) => !pages.has(key))];
+  if (foreign.length > 0) return refuse(`the target has ${foreign.length} page(s) it did not copy: ${examples(foreign)}. Save them first if you need them.`);
+  if (edited.length > 0) return refuse(`${edited.length} page(s) were edited on the target: ${examples(edited)}. Save them first if you need them.`);
+  if (gone.length > 0) return refuse(`${gone.length} copied page(s) are no longer on the target: ${examples(gone)}.`);
+  if (changed.length > 0) return refuse(`${changed.length} copied page(s) were edited or deleted on the source since: ${examples(changed)}.`);
+  return { manifest, refusal: null };
 }
 
-/**
- * Filter `allPages` down to pages still needing copy on resume.
- * For any v3 manifest entry whose slug differs from `normalizeSlug(slug)`
- * (legacy uppercase or non-NFC spelling), verify the exact stored spelling
- * exists on `targetEngine` before skipping: an older copier normalized the
- * target row while recording the source spelling in `completed_slugs`.
- */
-export async function filterRemainingMigrationPages(
-  targetEngine: BrainEngine,
-  allPages: readonly MigratePageRef[],
-  completedSet: ReadonlySet<string>,
-): Promise<MigratePageRef[]> {
-  const remaining: MigratePageRef[] = [];
-  const legacyCompleted: MigratePageRef[] = [];
-  for (const p of allPages) {
-    if (!completedSet.has(manifestKey(p))) remaining.push(p);
-    else if (p.slug !== normalizeSlug(p.slug)) legacyCompleted.push(p);
-  }
-  if (legacyCompleted.length > 0 && typeof targetEngine.listAllPageRefs === 'function') {
-    const sourceKeys = new Set(allPages.map(p => manifestKey(p)));
-    const existing = new Set(
-      (await targetEngine.listAllPageRefs()).map(r => manifestKey(r)),
-    );
-    for (const p of legacyCompleted) {
-      if (existing.has(manifestKey(p))) continue;
-      const normKey = manifestKey({ ...p, slug: normalizeSlug(p.slug) });
-      if (existing.has(normKey) && !sourceKeys.has(normKey)) {
-        throw new Error(
-          `Incompatible migration resume: target already holds normalized slug "${normalizeSlug(p.slug)}" for source page "${p.slug}" (source "${p.source_id}") from an older copier. Re-run with --force to rebuild a clean target.`,
-        );
-      }
-      remaining.push(p);
-    }
-  }
-  return remaining;
-}
-
-/**
- * The pages this run copies: all but those the target still holds in the
- * version the source has now. Target copies that are out of date go first,
- * with their tags, chunks, timeline and raw data, so a new copy starts clean.
- * Only then does the manifest forget them: a run stopped in between still
- * knows they are its own. The caller saves the manifest.
- */
-export async function planResume(target: BrainEngine, manifest: MigrateManifest, allPages: readonly MigratePageRef[], versions: ReadonlyMap<string, string>): Promise<{ pages: MigratePageRef[]; unchanged: Set<string> }> {
-  const completed = new Set(manifest.completed_slugs);
-  const remaining = new Set(await filterRemainingMigrationPages(target, allPages, completed));
-  const targetPages = await target.listAllPageRefs();
-  const onTarget = new Set(targetPages.map(manifestKey));
-  const unchanged = new Set<string>();
-  const pages = allPages.filter((page) => {
-    const key = manifestKey(page), version = versions.get(key);
-    if (remaining.has(page) || version === undefined || manifest.page_versions?.[key] !== version || !onTarget.has(key)) return true;
-    unchanged.add(key);
-    return false;
-  });
-  const outdated = new Set([...completed, ...pages.map(manifestKey)].filter((key) => !unchanged.has(key)));
-  const drop = targetPages.filter((page) => outdated.has(manifestKey(page)));
-  for (let i = 0; i < drop.length; i += 500) {
-    await target.executeRaw(
-      `DELETE FROM pages p USING jsonb_to_recordset($1::text::jsonb) AS r(source_id text, slug text)
-        WHERE p.source_id = r.source_id AND p.slug = r.slug`,
-      [JSON.stringify(drop.slice(i, i + 500).map(({ source_id, slug }) => ({ source_id, slug })))]);
-  }
-  manifest.completed_slugs = [...unchanged];
-  manifest.page_versions = Object.fromEntries([...unchanged].map((key) => [key, versions.get(key)!]));
-  return { pages, unchanged };
-}
-
-/**
- * Settings an earlier run copied take the value the source has now, or go if
- * the source no longer has them. Left as they were, they look like settings
- * of the target's own that differ from the source, and block the attachments.
- */
-export async function refreshCopiedConfig(source: BrainEngine, target: BrainEngine, manifest: MigrateManifest): Promise<void> {
-  if (!manifest.config_keys?.length) return;
-  const current = new Map((await readMigrationConfigRows(source)).map((row) => [row.key, row.value]));
-  await withReservedConfigWrite(async () => {
-    for (const key of manifest.config_keys!) {
-      const value = current.get(key);
-      if (value === undefined) await target.unsetConfig(key);
-      else await target.setConfig(key, value);
-    }
-  });
-}
-
-/** Prints how the two brains' page lists differ, and returns whether they are the same. */
-export async function holdSamePages(source: BrainEngine, target: BrainEngine): Promise<boolean> {
-  const onSource = new Set((await source.listAllPageRefs()).map(manifestKey));
-  const onTarget = new Set((await target.listAllPageRefs()).map(manifestKey));
-  const missing = [...onSource].filter((key) => !onTarget.has(key));
-  const extra = [...onTarget].filter((key) => !onSource.has(key));
-  if (missing.length === 0 && extra.length === 0) return true;
-  console.error('\nThe active engine was NOT switched: the source changed during the copy, so the two brains hold different pages.');
-  for (const [label, keys] of [['only on the source', missing], ['only on the target', extra]] as const) {
-    if (keys.length > 0) console.error(`  ${keys.length} ${label}: ${keys.slice(0, 5).join(', ')}${keys.length > 5 ? ', ...' : ''}`);
-  }
-  console.error('Run the same command again. It copies only what changed.');
+/** Whether the target holds every source page as it is now, and nothing else. Prints what differs. */
+export async function targetIsCurrent(source: BrainEngine, target: BrainEngine, manifest: MigrateManifest): Promise<boolean> {
+  const { foreign, edited, missing, changed } = differences(await readPageVersions(source), await readTargetPages(target), manifest);
+  const parts = [[missing, 'not on the target'], [changed, 'edited or deleted on the source during the copy'], [[...foreign, ...edited], 'different on the target']] as const;
+  if (parts.every(([keys]) => keys.length === 0)) return true;
+  console.error('\nThe active engine was NOT switched: the target does not match the source.');
+  for (const [keys, label] of parts) if (keys.length > 0) console.error(`  ${keys.length} page(s) ${label}: ${examples(keys)}`);
+  console.error('Stop other programs that write to this brain, then run the migration again.');
   return false;
 }

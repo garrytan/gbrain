@@ -1,6 +1,7 @@
 import type { BrainEngine, TakeBatchInput } from '../core/engine.ts';
 import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import { rederiveOwnerSql, rederiveRowIdSql } from '../core/facts/purge-schema.ts';
+import { makeManifestKey } from './migrate-resume.ts';
 
 /**
  * Copies the `needs_rederive` marks to the target after every page, timeline row and fact has landed, so a row a purge
@@ -134,10 +135,6 @@ export async function copyMigrationNeedsRederive(source: BrainEngine, target: Br
     return inserted.length;
   };
   return typeof target.transaction === 'function' ? target.transaction(writeTarget) : writeTarget(target);
-}
-
-function makeManifestKey(sourceId: string, slug: string): string {
-  return sourceId === 'default' ? slug : `${sourceId}::${slug}`;
 }
 
 /**

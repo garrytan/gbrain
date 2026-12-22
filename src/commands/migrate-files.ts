@@ -190,7 +190,7 @@ function targetPolicyMismatchReason(
     if (key === HONOR_ALIASES_KEY || SERVES_POLICY_KEYS.has(key) || !isReadPolicyConfigKey(key)) continue;
     if (key === ACCESS_RESTRICTIONS_KEY && targetVal === '1') continue;
     if (REMOTE_PRIVACY_EXACT_KEYS.includes(key)) targetHasRemotePrivacyKey = true;
-    if (sourceCfg.map.get(key) !== targetVal) return `the target's setting ${key} differs from the source`;
+    if (sourceCfg.map.get(key) !== targetVal) return `the target's setting ${key} differs from the source (an earlier run may have copied it); give it the source's value there, or migrate to an empty brain`;
   }
   if (
     targetHasRemotePrivacyKey
