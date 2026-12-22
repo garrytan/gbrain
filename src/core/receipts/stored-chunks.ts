@@ -13,7 +13,7 @@ import { healOversizedChunks } from '../embed-oversize-heal.ts';
 import { resolveMaxChunkTokens } from '../embedding-input-limit.ts';
 import { acceptedEmbeddingInputHashes, isContextualMode, synopsisBodyHash, type EmbeddingInputContext } from '../embedding-input-hash.ts';
 import { readStoredChunksSql, type StoredPageChunks } from '../engine-sql/revision-receipt.ts';
-import { isSegmentedPage } from '../page-body/page-shape.ts';
+import { isSegmentedPage, pageBodyBytes } from '../page-body/page-shape.ts';
 import { pageSnapshotKey } from '../page-snapshot-batch.ts';
 import { preparePageProjection } from '../page-state/projections.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
@@ -23,7 +23,7 @@ import { normalizeEngineColumn } from '../search/embedding-column.ts';
 const PAGE_BATCH = 100;
 
 export interface StoredChunksCheck {
-  /** `unchecked`: gbrain has no way here to build the page's chunks again, as for a page stored in segments. */
+  /** `unchecked`: gbrain has no way here to build the page's chunks again, as for a page stored in segments or words read from a picture. */
   text: 'current' | 'stale' | 'unchecked';
   /** Every chunk records an embedding input the page would produce now for the built-in column. Only ever true for current text. */
   vectorsProven: boolean;
@@ -37,12 +37,14 @@ const sameText = (stored: readonly ChunkText[], built: readonly ChunkText[]): bo
 async function checkText(engine: BrainEngine, { page }: PageSnapshot, stored: StoredPageChunks): Promise<StoredChunksCheck['text']> {
   if (isSegmentedPage(page)) return 'unchecked';
   if (stored.page_kind === 'image') {
-    const text = sanitizeRemoteBody(page.compiled_truth || basename(page.source_path ?? page.title));
+    // An image is found by its file name, unless words were read from the picture.
+    if (pageBodyBytes(page) > 0) return 'unchecked';
+    const text = sanitizeRemoteBody(basename(page.source_path ?? page.title));
     return sameText(stored.chunks, [{ chunk_text: text, chunk_source: 'image_asset' }]) ? 'current' : 'stale';
   }
   if (stored.page_kind === 'code' && typeof page.frontmatter.file !== 'string' && !page.source_path) return 'unchecked';
   const maxChunkTokens = resolveMaxChunkTokens();
-  const fenceOverlay = stored.page_kind === 'markdown' ? await loadFenceChunkOverlay(engine, { sourceId: page.source_id, slug: page.slug, compiled_truth: page.compiled_truth, timeline: page.timeline }) : undefined;
+  const fenceOverlay = stored.page_kind === 'markdown' ? await loadFenceChunkOverlay(engine, { ...page, sourceId: page.source_id }) : undefined;
   const { chunks } = await preparePageProjection({ snapshot: { page }, pageKind: stored.page_kind, maxChunkTokens, fenceOverlay });
   // Embedding splits a chunk that is still too long for the model.
   return sameText(stored.chunks, chunks) || sameText(stored.chunks, healOversizedChunks(chunks as Parameters<typeof healOversizedChunks>[0], maxChunkTokens).chunks) ? 'current' : 'stale';

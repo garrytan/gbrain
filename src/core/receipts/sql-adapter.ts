@@ -359,8 +359,8 @@ function evaluateLivePathEntry(args: {
 }
 
 /** An index or embedding effect reads complete for a revision only when it holds for everything asked for, as that revision has it. */
-function countUnprovenEntries(counters: LiveEvalCounters, entries: RevisionReceiptPathEntry[], anyHold: boolean, embedEnabled: boolean): void {
-  const unproven = anyHold || entries.some((entry) => !entry.revision_matched);
+function countUnprovenEntries(counters: LiveEvalCounters, entries: RevisionReceiptPathEntry[], notAllListed: boolean, embedEnabled: boolean): void {
+  const unproven = notAllListed || entries.some((entry) => !entry.revision_matched);
   const left = entries.flatMap(({ deletion_proof }) => (deletion_proof ? [deletion_proof.derived_views_cleared] : []));
   counters.anyIndexPending ||= unproven || left.some((views) => !views.chunks);
   if (embedEnabled && (unproven || left.some((views) => !views.vectors))) {
@@ -1126,15 +1126,19 @@ async function buildReceiptInSnapshot(
   }
 
   const listedPaths = new Set(holdsAndSkips.map((h) => h.path));
+  let unlistedHold: string | null = null;
   for (const { hold, entry } of holdIndex.entries) {
     if (!sourceWide && !hold.unidentified) continue;
     if (matchedHolds.has(entry) || listedPaths.has(entry.path)) continue;
     listedPaths.add(entry.path);
     holdsAndSkips.push(entry);
+    if (sourceWide) unlistedHold ??= entry.reason_code;
   }
 
   const noPage = pathEntries.filter((entry, i) => described[i]!.row === undefined && entry.status !== 'deleted');
-  countUnprovenEntries(counters, pathEntries, holdsAndSkips.length > 0, embedEnabled);
+  const truncated = invalidCursor || (sourceWide && targets.length < totalTargets);
+  const omitted = truncated ? 'receipt_truncated' : null;
+  countUnprovenEntries(counters, pathEntries, truncated || holdsAndSkips.length > 0, embedEnabled);
   const outsideRevision = readable ? noPage.find((entry) => !readable.has(entry.path)) : undefined;
 
   const reqRow = wreqLookup.request;
@@ -1160,17 +1164,16 @@ async function buildReceiptInSnapshot(
     wreqRequest: reqRow,
     wreqEffects: wreqLookup.effects,
     sourcePendingEffects,
-    mismatch: unreadable ?? (files instanceof PlainFolder ? null : ([...uncommitted.values()][0] ?? outsideRevision?.reason_code ?? null)),
+    mismatch: unreadable ?? (files instanceof PlainFolder ? null : ([...uncommitted.values()][0] ?? outsideRevision?.reason_code ?? omitted)),
     disk: unreadable
       ? { mismatch: unreadable }
-      : noPage.length > 0 || (livePages.length > 0 && (compared || unplaced.length > 0))
-        ? { mismatch: [...(compared?.disk ?? mismatches).values()][0] ?? noPage[0]?.reason_code ?? null }
+      : omitted || unlistedHold || noPage.length > 0 || (livePages.length > 0 && (compared || unplaced.length > 0))
+        ? { mismatch: [...(compared?.disk ?? mismatches).values()][0] ?? noPage[0]?.reason_code ?? unlistedHold ?? omitted }
         : null,
     coverageGap,
     skippedCommit,
   });
 
-  const truncated = invalidCursor || (sourceWide && targets.length < totalTargets);
   const nextOffset = offset + targets.length;
   const activatedAtUtc =
     genClock.activated_at_utc ??

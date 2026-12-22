@@ -622,6 +622,8 @@ for (const backend of testBackends()) {
 
     test('a page whose chunks are queued to be rebuilt is not proven until they are', () =>
       brain(PLAIN, async ({ engine }) => {
+        // This brain's background writer would rebuild the queued page before the receipt reads it.
+        await disposePersistenceConsumer(engine);
         const [page] = await engine.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE slug = 'notes/plan'`);
         const proven = [['notes/plan.md', 'indexed', true, null]];
         expect(await summary(engine, ['notes/plan.md'])).toMatchObject({ verdict: 'pass', paths: proven });
@@ -652,6 +654,8 @@ export function example(): number { return 1; }
 
 - 2026-01-02: The plan was written.`);
       return brain({ ...PLAIN, 'notes/plan.md': plan }, async ({ engine }) => {
+        // This brain's background writer would rebuild the queued page before the receipt reads it.
+        await disposePersistenceConsumer(engine);
         const [{ dims }] = (await engine.executeRaw<{ dims: number }>(`SELECT atttypmod AS dims FROM pg_attribute WHERE attrelid = 'content_chunks'::regclass AND attname = 'embedding'`)) as [{ dims: number }];
         const model = 'provider-a:model-a';
         const chunks = () => engine.executeRaw<{ id: number; source: string }>(`SELECT cc.id, cc.chunk_source AS source FROM content_chunks cc JOIN pages p ON p.id = cc.page_id WHERE p.slug = 'notes/plan' ORDER BY cc.chunk_index`);
@@ -738,10 +742,33 @@ export function example(): number { return 1; }
         expect(await ask(['notes/plan.md', 'notes/nowhere.md'])).toEqual(['incomplete', 'path_not_found', false, 'pending', 'pending', 'path_not_found', 'pending', 'pending']);
         expect(await replayed(['notes/nowhere.md'])).toEqual([]);
 
+        for (const cursor of [undefined, 'offset:1']) {
+          const slice = await receipt(engine, undefined, { limit: 1, cursor, embedding_enabled: true, embedding_signature: `${model}:${dims}` });
+          const { git: published, worktree, index, embed } = slice.effects;
+          expect([slice.verdict, slice.path_set.returned_count, slice.checkpoint_coverage.complete, published.state, worktree.state, index.state, embed.state]).toEqual(['fail_closed', 1, false, 'pending', 'pending', 'pending', 'pending']);
+        }
+
         write(root, 'notes/plan.md', note('Plan', 'The next plan.'));
         expect(await ask(['notes/plan.md'])).toEqual(['incomplete', 'text_not_in_file', false, 'complete', 'pending', 'text_not_in_file', 'complete', 'complete']);
         commit(root);
         expect(await ask(['notes/plan.md'], git(root, 'rev-parse', 'HEAD'))).toEqual(['incomplete', 'revision_not_head', false, 'pending', 'pending', 'revision_not_head', 'pending', 'pending']);
+      }), 120_000);
+
+    test('a whole source with a held file shows its files, index and embeddings as pending, whether or not the held file is still on disk', () =>
+      brain({ ...PLAIN, 'notes/held.md': '---\ntitle: Held\nslug: notes/someone-else\n---\n\nClaims another page.\n' }, async ({ engine, root }) => {
+        const [{ dims }] = (await engine.executeRaw<{ dims: number }>(`SELECT atttypmod AS dims FROM pg_attribute WHERE attrelid = 'content_chunks'::regclass AND attname = 'embedding'`)) as [{ dims: number }];
+        const model = 'provider-a:model-a';
+        await storeVectors(engine, model, dims);
+        const ask = async (paths?: string[]) => {
+          const r = await receipt(engine, paths, { embedding_enabled: true, embedding_signature: `${model}:${dims}` });
+          const { worktree, index, embed } = r.effects;
+          return [r.verdict, r.checkpoint_coverage.complete, r.holds_and_skips.map((h) => [h.path, h.reason_code]), worktree.state, worktree.error_code, index.state, embed.state];
+        };
+        const held = ['incomplete', false, [['notes/held.md', 'frontmatter_slug_conflict']], 'pending', 'frontmatter_slug_conflict', 'pending', 'pending'];
+        expect(await ask()).toEqual(held);
+        expect(await ask(['notes/plan.md'])).toEqual(['pass', true, [], 'complete', null, 'complete', 'complete']);
+        rmSync(join(root, 'notes/held.md'));
+        expect(await ask()).toEqual(held);
       }), 120_000);
 
     test('a page that a purge of a shared fact also changed waits for its file, and stays unproven when gbrain leaves that file alone', async () => {
