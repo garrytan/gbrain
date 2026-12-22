@@ -401,10 +401,14 @@ function saidBy(msg: GeminiMessage | undefined): string {
 const saysMore = (msg: GeminiMessage, than: GeminiMessage | undefined) => saidBy(msg).length > saidBy(than).length;
 
 const isSummaryAck = (msg: GeminiMessage | undefined) => msg?.type === 'gemini' && extractMessageText(msg) === SUMMARY_ACK;
-const holdsSnapshot = (msg: GeminiMessage | undefined) => msg?.type === 'user' && /<state_snapshot>[^]*<\/state_snapshot>/.test(extractMessageText(msg));
+function holdsSnapshot(msg: GeminiMessage | undefined): boolean {
+  const text = msg?.type === 'user' ? extractMessageText(msg) : '';
+  const open = text.indexOf('<state_snapshot>');
+  return open >= 0 && text.includes('</state_snapshot>', open);
+}
 /** Gemini CLI gives a history it writes anew one time, to the millisecond or two; an answer is not that quick. */
 const sameWrite = (a: GeminiMessage | undefined, b: GeminiMessage | undefined) => Math.abs(Date.parse(String(a?.timestamp)) - Date.parse(String(b?.timestamp))) <= 50;
-const isSummary = (msg: GeminiMessage | undefined, after: GeminiMessage | undefined) => holdsSnapshot(msg) && isSummaryAck(after) && sameWrite(msg, after);
+const isSummary = (msg: GeminiMessage | undefined, after: GeminiMessage | undefined) => sameWrite(msg, after) && isSummaryAck(after) && holdsSnapshot(msg);
 
 /**
  * The messages of one Gemini CLI log, in the order they were said (#13408). The log records two things alike: what was
@@ -440,6 +444,7 @@ class GeminiLog {
       this.withoutId.set(key, nth + 1);
       id = `__msg_${nth}_${key}`;
     }
+    const known = this.last.has(id);
     this.last.set(id, msg);
     this.recorded.push(msg);
     const original = this.standIns.get(id);
@@ -461,7 +466,7 @@ class GeminiLog {
       return id;
     }
     this.shortened.delete(id);
-    if (from === 'turn' && !this.sent.includes(id)) this.sent.push(id);
+    if (from === 'turn' && !(known && this.sent.includes(id))) this.sent.push(id);
     this.keep(id, earlier && !utcTimestamp(msg.timestamp) ? { ...msg, timestamp: earlier.timestamp } : msg);
     return id;
   }
@@ -490,7 +495,7 @@ class GeminiLog {
     const applyOne = (p: Record<string, unknown>) => {
       if (typeof p.id !== 'string') return;
       const copied = this.standIns.get(p.id);
-      const existing = this.messages.has(copied ?? p.id) ? this.last.get(p.id) : undefined;
+      const existing = copied === null || this.messages.has(copied ?? p.id) ? this.last.get(p.id) : undefined;
       if (!existing) return;
       const next: GeminiMessage = { ...existing };
       if (p.content !== undefined) next.content = p.content;
@@ -506,11 +511,13 @@ class GeminiLog {
     }
     const ids = (list: unknown) => (Array.isArray(list) ? list.filter((id): id is string => typeof id === 'string') : []);
     const gone = new Set(ids(patchObj.removeIds));
-    const order = ids(patchObj.orderIds).filter((id) => this.sent.includes(id));
+    const order = new Set(ids(patchObj.orderIds));
+    if (!gone.size && !order.size) return;
     const removed = new Set([...this.sent.filter((id) => gone.has(id)), ...gone].map((id) => this.standIns.get(id) ?? id));
     const left = this.sent.filter((id) => !gone.has(id));
-    const added = this.addedInPlaceOf(removed, left);
-    this.sent = [...left.filter((id) => !order.includes(id)), ...order.filter((id) => !gone.has(id))];
+    const added = gone.size ? this.addedInPlaceOf(removed, left) : [];
+    const stays = new Set(left);
+    this.sent = [...left.filter((id) => !order.has(id)), ...[...order].filter((id) => stays.has(id))];
     this.replaceSent(removed, added);
   }
 
@@ -577,11 +584,15 @@ class GeminiLog {
 
   private applyRewind(rewindId: string, byUser: boolean): void {
     const at = this.sent.indexOf(rewindId);
-    // A rewind to a copy takes back the turn it copies, and with it everything said after that turn.
-    const named = new Set(at < 0 ? [] : this.sent.splice(at).map((id) => this.standIns.get(id) ?? id));
+    const turnOf = (id: string) => (this.standIns.has(id) ? this.standIns.get(id)! : id);
+    // A rewind to a copy takes back the turn it copies, one to a summary the first turn sent after it, and with it what
+    // was said later. A turn the model is still sent was not taken back, nor what was said before that.
+    const first = (at < 0 ? [] : this.sent.splice(at)).map(turnOf).find((id) => id !== null);
     const ids = [...this.messages.keys()];
-    const from = ids.findIndex((id) => named.has(id));
-    const back = from < 0 ? [] : ids.slice(from);
+    const still = new Set(this.sent.map(turnOf));
+    const named = first === undefined ? -1 : ids.indexOf(first!);
+    const from = Math.max(named, ids.findLastIndex((id) => still.has(id)) + 1);
+    const back = named < 0 ? [] : ids.slice(from);
     if (!byUser || at < 0) {
       if (at < 0 || back.some((id) => saidBy(this.messages.get(id)))) this.unclearRemovals++;
       return;

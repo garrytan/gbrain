@@ -168,6 +168,9 @@ describe('a Gemini CLI chat that compressed itself', () => {
     const copies = [summary('s1', 20), ack('a1', 20), say('c3', 20, 'user', 'Who owns it?'), say('c4', 20, 'gemini', 'Alice owns it.')];
     const log = [...live(kept), ...live(copies), gone, tick(20), ...live(next)];
     expect(await turns(log)).toEqual(said([...kept, ...next]));
+    // A rewind to a turn takes back what was said from it on, not the older turns whose copies the log wrote after it.
+    for (const [to, left] of [['m7', early], ['c3', kept], ['s1', kept]] as const)
+      expect(await turns([...log.slice(0, -4), { $rewindTo: to }, ...live(next)])).toEqual(said([...left, ...next]));
     const lost = (await parse(log)).filteredMessageIds ?? [];
     expect((await parse(live(kept))).messages.map(archiveMessageId).filter(id => lost.includes(id))).toEqual([]);
   });
@@ -194,6 +197,23 @@ describe('a Gemini CLI chat that compressed itself', () => {
     const partial = (await parse(live([cut]))).messages.map(archiveMessageId);
     expect((await parse(log)).filteredMessageIds).toEqual(expect.arrayContaining(partial));
   });
+
+  test('a summary the log changes later is still no turn, and what an earlier release archived of it may go', async () => {
+    const changed = await parse([...live(early), ...compression, ...['s1', 'a1'].map(id => ({ $patch: { id, timestamp: at(21) } })), ...live(next)]);
+    expect(changed.messages.map(m => [m.timestamp, m.role, m.text])).toEqual(said([...early, ...next]));
+    const archived = said([summary('s1', 21), ack('a1', 21)]).map(([timestamp, role, text]) => archiveMessageId({ role: role as 'user' | 'assistant', timestamp, text }));
+    expect(changed.filteredMessageIds).toEqual(expect.arrayContaining(archived));
+  });
+
+  test('a pasted text full of open snapshot tags, or a long chat with many patches, is read in seconds', async () => {
+    const pasted = say('m7', 7, 'user', '<state_snapshot>'.repeat(15_000));
+    const long = Array.from({ length: 1_000 }, (_, i) => say(`l${i}`, 8, i % 2 ? 'gemini' : 'user', `${i} ${'word '.repeat(150)}`));
+    const patches = long.flatMap(m => Array.from({ length: 5 }, () => ({ $patch: { updates: [{ id: m.id, content: m.content }] } })));
+    const started = performance.now();
+    expect((await turns([...live([...early, pasted]), ...patches.slice(0, 5), { $patch: { removeIds: ['m1'] } }, tick(8)])).length).toBe(7);
+    expect((await turns([...long, ...patches])).length).toBe(1_000);
+    expect(performance.now() - started).toBeLessThan(6_000);
+  }, 120_000);
 
   test('with the turns before it gone from the file, the summary is kept as written by the assistant', async () => {
     expect(await turns([...compressed, tick(20), ...live(next)])).toEqual([[at(20), 'assistant', expect.stringContaining('The roadmap was discussed.')], ...said([...compressed.slice(1), ...next])]);
