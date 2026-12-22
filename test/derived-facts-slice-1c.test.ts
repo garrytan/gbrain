@@ -269,6 +269,8 @@ function makeFakeJob(id: number, data: Record<string, unknown>, abort?: AbortCon
 for (const backend of testBackends()) {
   describe(`derived-facts Slice 1c (${backend})`, () => {
     let engine: BrainEngine;
+    let legacyPglite1: PGLiteEngine | null = null;
+    let legacyPglite2: PGLiteEngine | null = null;
     let cleanupPg: (() => Promise<void>) | null = null;
     let adminDatabaseUrl: string | null = null;
     beforeAll(async () => {
@@ -282,6 +284,14 @@ for (const backend of testBackends()) {
         await pg.connect({});
         await pg.initSchema();
         engine = pg;
+        const legacy1 = new PGLiteEngine();
+        await legacy1.connect({});
+        await legacy1.initSchema();
+        legacyPglite1 = legacy1;
+        const legacy2 = new PGLiteEngine();
+        await legacy2.connect({});
+        await legacy2.initSchema();
+        legacyPglite2 = legacy2;
       }
     }, 120_000);
 
@@ -305,6 +315,8 @@ for (const backend of testBackends()) {
 
     afterAll(async () => {
       await stopPersistenceConsumer(engine).catch(() => undefined);
+      if (legacyPglite1) await legacyPglite1.disconnect().catch(() => undefined);
+      if (legacyPglite2) await legacyPglite2.disconnect().catch(() => undefined);
       if (cleanupPg) await cleanupPg();
       else await engine.disconnect();
     });
@@ -983,26 +995,20 @@ for (const backend of testBackends()) {
 
       // Pre-v358 rolling-upgrade compaction guard works with 0 42703 / 25P02 errors on missing v358 columns.
       if (backend === 'pglite') {
-        const legacyPg = new PGLiteEngine();
-        await legacyPg.connect({});
-        await legacyPg.initSchema();
-        try {
-          const p = await insertInlinePage(legacyPg, { slug: 'legacy-compact-page' });
-          const req = await seedCommittedRequest(legacyPg, { slug: p.slug, pageId: p.id, revision: p.revision });
-          await legacyPg.executeRaw(
-            `UPDATE persistence_requests SET completed_at = now() - interval '60 days' WHERE id = $1::uuid`,
-            [req.id],
-          );
-          await legacyPg.executeRaw(`ALTER TABLE page_extraction_state DROP COLUMN authority_request_id, DROP COLUMN outcome`);
-          const compacted = await compactWriteReceiptsDetailed(legacyPg, 1);
-          expect(compacted.compacted).toBeGreaterThanOrEqual(1);
-          const hk = await housekeepReceipts(legacyPg);
-          expect(hk.skipped_by_reason.housekeeping_error ?? 0).toBe(0);
-          const single = await compactReceipt(legacyPg, { id: req.id, principal_kind: 'local_cli', principal_id: req.principalId });
-          expect('skipped' in single).toBe(true);
-        } finally {
-          await legacyPg.disconnect().catch(() => undefined);
-        }
+        const legacyPg = legacyPglite1!;
+        const p = await insertInlinePage(legacyPg, { slug: 'legacy-compact-page' });
+        const req = await seedCommittedRequest(legacyPg, { slug: p.slug, pageId: p.id, revision: p.revision });
+        await legacyPg.executeRaw(
+          `UPDATE persistence_requests SET completed_at = now() - interval '60 days' WHERE id = $1::uuid`,
+          [req.id],
+        );
+        await legacyPg.executeRaw(`ALTER TABLE page_extraction_state DROP COLUMN authority_request_id, DROP COLUMN outcome`);
+        const compacted = await compactWriteReceiptsDetailed(legacyPg, 1);
+        expect(compacted.compacted).toBeGreaterThanOrEqual(1);
+        const hk = await housekeepReceipts(legacyPg);
+        expect(hk.skipped_by_reason.housekeeping_error ?? 0).toBe(0);
+        const single = await compactReceipt(legacyPg, { id: req.id, principal_kind: 'local_cli', principal_id: req.principalId });
+        expect('skipped' in single).toBe(true);
       } else {
         // Real PostgreSQL 16 rolling-upgrade compaction test + real PostgreSQL RLS test
         const isoLegacy = await isolatedPersistencePostgres(adminDatabaseUrl!);
@@ -1604,11 +1610,8 @@ for (const backend of testBackends()) {
       let legacyEngine: BrainEngine;
       let closeLegacy: () => Promise<void>;
       if (backend === 'pglite') {
-        const freshLegacy = new PGLiteEngine();
-        await freshLegacy.connect({});
-        await freshLegacy.initSchema();
-        legacyEngine = freshLegacy;
-        closeLegacy = () => freshLegacy.disconnect().catch(() => undefined);
+        legacyEngine = legacyPglite2!;
+        closeLegacy = async () => {};
       } else {
         const iso = await isolatedPersistencePostgres(adminDatabaseUrl!);
         legacyEngine = iso.engine;
