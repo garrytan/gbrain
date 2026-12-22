@@ -18,7 +18,7 @@ import { ensureOwnerOnlyMarkTriggersAtRun, OWNER_ONLY_MARKS_SINCE } from '../acc
 import { extractAtomsOffConfig } from '../cycle/source-atom-policy.ts';
 import { countUntracedDerivedRows, derivedFromRestoredSources, lockRestoredSource, markUntracedDerivedRows, restoredSourceRows, rowSecurityLimitedTables } from '../engine-sql/restored-sources.ts';
 import { opError } from '../ops/contract.ts';
-import { parseSourceConfig } from '../sources-load.ts';
+import { coerceSourceConfigObject } from '../sources-load.ts';
 
 type SourceConfig = Record<string, unknown>;
 
@@ -46,7 +46,7 @@ export interface RestoredSourceFinding {
 }
 export interface RestoredSourcesPlan {
   restores: number;
-  /** Restore records that could not be read; the sources they cover are not in `sources`. */
+  /** Restore records that could not be read in full; a source whose entry is unreadable is not in `sources`. */
   unreadable_records: string[];
   /** Detached sources whose restore record is gone, so their earlier settings are unknown. */
   no_record: string[];
@@ -67,10 +67,13 @@ export async function planRestoredSources(engine: Pick<BrainEngine, 'listConfigK
     const id = RECORD_KEY.exec(key)?.[1];
     if (!id) continue;
     restores++;
+    const raw = await engine.getConfig(key);
     try {
-      const { sources, settings_kept: kept } = JSON.parse((await engine.getConfig(key))!) as { sources: Array<{ id: string; config: unknown }>; settings_kept?: boolean };
-      records.set(id, new Map(sources.map(s => [s.id, parseSourceConfig(s.config)])));
+      const { sources, settings_kept: kept } = JSON.parse(raw!) as { sources: Array<{ id: string; config: unknown }>; settings_kept?: boolean };
+      const configs = sources.map(s => [s.id, coerceSourceConfigObject(s.config).value] as const);
+      records.set(id, new Map(configs.flatMap(([source, config]) => config ? [[source, config] as const] : [])));
       if (kept !== true) dropping.add(id);
+      if (configs.some(([, config]) => !config)) unreadable.push(key);
     } catch { unreadable.push(key); }
   }
   const current = new Map((await engine.listAllSources({ includeArchived: true })).map(s => [s.id, s.config as SourceConfig]));
@@ -125,7 +128,7 @@ export async function planRestoredSources(engine: Pick<BrainEngine, 'listConfigK
     if (own && notInForce.every(key => key in own.had)) continue;
     sources.push({ source_id: id, status: 'replaced', had, missing: {}, not_in_force: notInForce });
   }
-  sources.sort((a, b) => a.source_id < b.source_id ? -1 : 1);
+  sources.sort((a, b) => a.source_id < b.source_id ? -1 : a.source_id > b.source_id ? 1 : 0);
   return { restores, unreadable_records: unreadable.sort(), no_record: noRecord.sort(), sources, origin_may_be_gone: originMayBeGone || noRecord.length > 0 };
 }
 
@@ -159,7 +162,7 @@ async function assertAllRowsReadable(engine: BrainEngine): Promise<void> {
 export async function assertUntracedSupported(engine: BrainEngine): Promise<void> {
   if (engine.kind === 'rust') throw opError('invalid_params', '--include-untraced is not available on the Rust engine; nothing was changed.', 'Run gbrain sources repair-restored without --include-untraced.');
   await assertAllRowsReadable(engine);
-  if (!await hasMarks(engine)) throw opError('invalid_params', `--include-untraced needs database schema v${OWNER_ONLY_MARKS_SINCE} or later; nothing was changed.`, 'Run gbrain init --migrate-only, then try again.');
+  if (!await hasMarks(engine)) throw opError('invalid_params', `--include-untraced needs database schema v${OWNER_ONLY_MARKS_SINCE} or later; nothing was changed.`, 'Run gbrain init --migrate-only on the machine that hosts this brain, then try again.');
 }
 const hasMarks = async (engine: BrainEngine): Promise<boolean> => Number(await engine.getConfig('version')) >= OWNER_ONLY_MARKS_SINCE;
 
@@ -179,7 +182,7 @@ export async function checkRestoredSources(engine: BrainEngine): Promise<Restore
     pages_affected: derived && lost.reduce((n, id) => n + Number(rows.get(id)?.pages ?? 0), derived.pages),
     derived_pages: derived && derived.pages,
     derived_facts: derived && derived.facts,
-    untraced_rows: !counts ? null : !originMayBeGone ? 0 : await hasMarks(engine) ? await countUntracedDerivedRows(engine) : null,
+    untraced_rows: !originMayBeGone ? 0 : counts && await hasMarks(engine) ? await countUntracedDerivedRows(engine) : null,
   };
 }
 

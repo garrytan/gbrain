@@ -373,10 +373,17 @@ export async function restoreRustBackup(options: { archive: string; into: string
       });
       quarantine = await store.restoreQuarantine(buildQuarantinePlan({ restoreId, census, sources, originalRoot: metadata.original_root, root, managedPaths: metadata.managed_paths }));
       // The store's quarantine keeps display settings only; these go back in before the brain is published.
+      let keptSettings = false;
       for (const { id, config } of archived) {
         const kept = settingsKeptOnRestore(parseSourceConfig(config));
         if (!quarantine.detached_sources.includes(id) || !Object.keys(kept).length) continue;
         if (!await store.brain.updateSourceConfig(id, kept)) throw new AgentInstallError('restore_verify_failed', `The restore could not keep the settings of source ${id}. Staging is preserved; no usable root was published.`);
+        keptSettings = true;
+      }
+      // As in quarantine.ts: this restore kept owner_only, so a row deleted later is not suspect.
+      if (keptSettings) {
+        const record = JSON.parse((await store.brain.getConfig(quarantine.inventory_key))!) as Record<string, unknown>;
+        await store.brain.setConfig(quarantine.inventory_key, JSON.stringify({ ...record, settings_kept: true }));
       }
     } finally { await store.close(); }
     // A read-only look at the closed store: it refuses a file that was not closed cleanly.

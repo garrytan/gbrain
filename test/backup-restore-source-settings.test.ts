@@ -195,7 +195,7 @@ for (const kind of testBackends()) {
         return digest(engine);
       });
       const report = await run('check-restored');
-      expect(report).toMatchObject({ restored: true, needs_repair: true, pages_affected: 5, derived_pages: 1, untraced_rows: 0, next: ['gbrain', 'sources', 'repair-restored'] });
+      expect(report).toMatchObject({ restored: true, needs_repair: true, pages_affected: 5, derived_pages: 1, untraced_rows: 0, next: ['gbrain', '--brain', 'host', 'sources', 'repair-restored'] });
       expect(report.notice).toContain('checked independently');
       expect(report.sources.map((s: Record<string, unknown>) => [s.source_id, s.status, s.missing, s.pages])).toEqual([
         ['src-checkout', 'needs_repair', { owner_only: true, extract_atoms: false }, 1], ['src-contacts', 'needs_repair', { owner_only: true }, 1],
@@ -232,6 +232,8 @@ for (const kind of testBackends()) {
       expect((await cli(home, ['sources', 'check-restored'])).out).toContain('src-contacts: had owner_only: true; added again since the restore without owner_only, left alone');
       expect((await cli(home, ['sources', 'repair-restored', 'open-src', '--apply', '--json'])).code).toBe(2);
       expect((await run('repair-restored', 'src-imessage', '--apply')).repaired).toEqual([{ source_id: 'src-imessage', set: { owner_only: true } }]);
+      expect(await run('repair-restored', 'src-imessage')).toMatchObject({ applied: false, needs_repair: true, next: ['gbrain', '--brain', 'host', 'sources', 'repair-restored'] });
+      expect((await run('repair-restored', 'src-checkout')).next).toEqual(['gbrain', '--brain', 'host', 'sources', 'repair-restored', 'src-checkout', '--apply']);
       expect((await run('repair-restored', '--apply')).repaired).toEqual([{ source_id: 'src-checkout', set: { owner_only: true } }]);
       const after = await withBrain(sourceState);
       for (const id of ['src-url', 'src-contacts', OPEN]) expect(after[id]).toEqual(before[id]!);
@@ -254,8 +256,8 @@ for (const kind of testBackends()) {
       await brain(kind, 'deleted-two-step');
       await withBrain(engine => engine.executeRaw(`DELETE FROM pages WHERE slug = 'notes/src-imessage'`));
       expect((await run('repair-restored', '--apply')).repaired).toHaveLength(4);
-      expect(await run('check-restored')).toMatchObject({ needs_repair: false, untraced_rows: 1, notice: expect.stringContaining('checked independently'), next: ['gbrain', 'sources', 'repair-restored', '--include-untraced'] });
-      expect((await run('repair-restored', '--include-untraced')).next).toEqual(['gbrain', 'sources', 'repair-restored', '--apply', '--include-untraced']);
+      expect(await run('check-restored')).toMatchObject({ needs_repair: false, untraced_rows: 1, notice: expect.stringContaining('checked independently'), next: ['gbrain', '--brain', 'host', 'sources', 'repair-restored', '--include-untraced'] });
+      expect((await run('repair-restored', '--include-untraced')).next).toEqual(['gbrain', '--brain', 'host', 'sources', 'repair-restored', '--apply', '--include-untraced']);
       expect(await run('repair-restored', '--include-untraced', '--apply')).toMatchObject({ marked_rows: 1, repaired: [] });
       expect((await withBrain(readers))[MEMBER]).toEqual([OPEN]);
       const settled = await run('check-restored');
@@ -333,6 +335,40 @@ for (const kind of testBackends()) {
       });
     }, 240_000);
 
+    test('a restore record that holds no settings for a source: the source and the record are reported, with the warning', async () => {
+      await brain(kind, 'damaged');
+      await withBrain(async engine => {
+        await engine.executeRaw(`UPDATE config SET value = jsonb_set(value::jsonb, '{sources}', (SELECT jsonb_agg(CASE WHEN s->>'id' = 'src-url' THEN jsonb_set(s, '{config}', 'null') ELSE s END) FROM jsonb_array_elements(value::jsonb->'sources') s))::text WHERE key = 'restore.restore-1.detached_execution'`);
+      });
+      const report = await run('check-restored');
+      expect(report).toMatchObject({ no_record: ['src-url'], unreadable_records: ['restore.restore-1.detached_execution'], notice: expect.stringContaining('checked independently') });
+      expect(report.sources.map((s: { source_id: string }) => s.source_id)).toEqual(['src-checkout', 'src-contacts', 'src-imessage']);
+    }, 240_000);
+
+    test('a mounted brain: every printed command names it, and following them repairs it and leaves the host brain alone', async () => {
+      await brain(kind, 'mounted');
+      const team = home, host = join(temporary, `${kind}-mount-host`);
+      mkdirSync(host);
+      await cli(host, ['init', '--pglite', '--no-embedding']);
+      await withPglite(host, async engine => { await seed(engine); await restoreAs(engine, 'restore-1'); await dropSettings(engine); });
+      const hostBefore = await withPglite(host, digest);
+      writeFileSync(join(host, '.gbrain', 'mounts.json'), JSON.stringify({ version: 1, mounts: [{ id: 'team', path: team, enabled: true,
+        ...(kind === 'pglite' ? { engine: 'pglite', database_path: join(team, '.gbrain', 'brain.pglite') } : { engine: 'postgres', database_url: url }) }] }), { mode: 0o600 });
+      const follow = async (argv: string[]) => JSON.parse((await cli(host, [...argv.slice(1), '--json'])).out);
+      let step = await follow(['gbrain', '--brain', 'team', 'sources', 'check-restored']);
+      const printed: string[][] = [];
+      while (step.next && printed.length < 5) { printed.push(step.next); step = await follow(step.next); }
+      expect(printed.map(argv => argv.slice(1, 3))).toEqual(printed.map(() => ['--brain', 'team']));
+      expect(printed.map(argv => argv.slice(4))).toEqual([['repair-restored'], ['repair-restored', '--apply'], ['check-restored']]);
+      expect(step).toMatchObject({ needs_repair: false });
+      expect((await withBrain(readers))[MEMBER]).toEqual([OPEN]);
+      expect(await withPglite(host, digest)).toEqual(hostBefore);
+      await withBrain(engine => engine.setConfig('version', '321'));
+      const old = (await cli(host, ['--brain', 'team', 'sources', 'check-restored'])).out;
+      expect(old).toContain('on the machine that hosts this brain');
+      expect(old).not.toContain('gbrain init');
+    }, 240_000);
+
     test('a second restore of an affected brain still leads back to the first one\'s settings; a broken record is reported', async () => {
       await brain(kind, 'twice');
       await withBrain(async engine => {
@@ -371,6 +407,9 @@ test.skipIf(!HAVE_ADDON)('a Rust brain: the restore keeps the same settings on a
     expect(settingsKeptOnRestore(state.ext!.config)).toEqual({});
   } finally { await store.close(); }
   expect(JSON.parse(readFileSync(join(into, 'restore-receipt.json'), 'utf8')).state).toBe('ready');
+  const check = JSON.parse((await cli(into, ['sources', 'check-restored', '--json'], { GBRAIN_RUST_ENGINE_ADDON: BUILT })).out);
+  expect(check).toMatchObject({ restores: 1, needs_repair: false, untraced_rows: 0, no_record: [], unreadable_records: [], next: null });
+  expect(check.notice).toBeUndefined();
 }, 120_000);
 
 test.skipIf(!HAVE_ADDON)('a Rust brain restored without the settings: the check finds it through the CLI, the repair puts them back, --include-untraced is refused', async () => {
@@ -382,8 +421,9 @@ test.skipIf(!HAVE_ADDON)('a Rust brain restored without the settings: the check 
     for (const id of Object.keys(GUARDED)) await b.upsertSource({ id, name: id, local_path: null, config: { federated: true, syncEnabled: false, restore_detached: 'restore-1' } });
   });
   const run = async (...args: string[]) => JSON.parse((await cli(root, ['sources', ...args, '--json'], { GBRAIN_RUST_ENGINE_ADDON: BUILT })).out);
-  expect(await run('check-restored')).toMatchObject({ restored: true, needs_repair: true, pages_affected: null, untraced_rows: null, next: ['gbrain', 'sources', 'repair-restored'] });
+  expect(await run('check-restored')).toMatchObject({ restored: true, needs_repair: true, pages_affected: null, untraced_rows: null, next: ['gbrain', '--brain', 'host', 'sources', 'repair-restored'] });
   expect(JSON.stringify(await run('repair-restored', '--include-untraced', '--apply'))).toContain('not available on the Rust engine');
   expect((await run('repair-restored', '--apply')).repaired).toHaveLength(4);
-  expect(await run('check-restored')).toMatchObject({ needs_repair: false, next: null });
+  // Rows whose owner-only input was deleted are not counted here, so the warning stays.
+  expect(await run('check-restored')).toMatchObject({ needs_repair: false, untraced_rows: null, next: null, notice: expect.stringContaining('checked independently') });
 }, 120_000);

@@ -84,7 +84,7 @@ function unwrapConfigLayers(config: unknown): { value: unknown; layers: number }
  * fragments, so merge recoverable object fragments left-to-right. This keeps
  * the latest patch authoritative while preserving keys from older fragments.
  */
-function coerceSourceConfigObject(config: unknown): {
+export function coerceSourceConfigObject(config: unknown): {
   value: Record<string, unknown> | null;
   layers: number;
   recoveredArray: boolean;
