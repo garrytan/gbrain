@@ -16,7 +16,7 @@ import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { probeDerivedCoverageSchemaSql, readDerivedCoverageRowSql } from '../engine-sql/derived-coverage.ts';
 import { computeExtractableContentHash, computeFactsPolicyHash } from '../facts/durable-coverage.ts';
 import { assertFactNotWithdrawn, decideSingleFact, factWithdrawnRefusal, type FactCandidate, type SingleFactIntent } from '../facts/single-prepare.ts';
-import { utcCalendarDay } from '../facts/exact-dedup-guard.ts';
+import { areDistinctDatedEvents } from '../facts/exact-dedup-guard.ts';
 import { supersededValidUntil } from '../facts/supersede-interval.ts';
 import { assertFactNotPurged, isFactWithdrawn } from '../facts/withdrawal.ts';
 import { samePageRewording, warnSamePageShadow } from '../facts/same-page-shadow.ts';
@@ -304,7 +304,8 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
   const fence = factsFenceEditor({ ...fenced, slug: row.slug }, section);
   const maximum = await engine.maxFenceRowNum(row.source_id, row.slug);
   let nextRow = Math.max(maximum, ...[fenced.compiled_truth, fenced.timeline].flatMap(text => parseFactsFenceFor(text, { slug: row.slug }).facts.map(fact => fact.rowNum))) + 1;
-  const entries: Array<typeof facts[number] & { duplicateId: number | null; originalDuplicate?: true; rowNum?: number; duplicateOf?: number; supersedes?: FactCandidate; gate?: GatedRowDecision }> = [];
+  // `stated` keeps the claim as extracted: dedup compares its own date, never the page date it is filed under.
+  const entries: Array<typeof facts[number] & { stated: typeof facts[number]['fact']; duplicateId: number | null; originalDuplicate?: true; rowNum?: number; duplicateOf?: number; supersedes?: FactCandidate; gate?: GatedRowDecision }> = [];
   const seen = new Map<string, number[]>();
   // #5575 B3: a new row passes the write gate at the extraction's declared tier (ENG-18) before it reaches the fence;
   // held rows are recorded at publication, rejected rows are counted and skipped.
@@ -327,26 +328,25 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
   const pageDate = pageFactDate({ slug: row.slug, frontmatter: page0?.frontmatter, timeZone: await engine.getConfig('brain.timezone') });
   for (const { fact, originalSubject } of facts) {
     if (await managedWithdrawal(engine, row.source_id, fact, originalSubject, p.withdrawn)) { withdrawnSkipped++; continue; }
-    const willFile = fact.entity_slug !== null && !fallback(fact) || await holdable(fact);
-    const effectiveFact = willFile && fact.valid_from == null && pageDate ? { ...fact, valid_from: pageDate } : fact;
-    const key = JSON.stringify([effectiveFact.fact, effectiveFact.kind ?? null, effectiveFact.kind === 'event' ? utcCalendarDay(effectiveFact.valid_from ?? null) : null, effectiveFact.visibility, effectiveFact.entity_slug]);
-    const earlier = (seen.get(key) ?? []).find(i => attributionCompatible(entries[i].fact.attributed_to, effectiveFact.attributed_to)
-      && (!entries[i].originalDuplicate || entries[i].originalSubject === originalSubject));
-    if (earlier !== undefined) { entries.push({ fact: effectiveFact, originalSubject, duplicateId: null, duplicateOf: earlier }); continue; }
+    const key = JSON.stringify([fact.fact, fact.visibility, fact.entity_slug]);
+    const earlier = (seen.get(key) ?? []).find(i => attributionCompatible(entries[i].fact.attributed_to, fact.attributed_to)
+      && (!entries[i].originalDuplicate || entries[i].originalSubject === originalSubject)
+      && !entries.some((entry, j) => (j === i || entry.duplicateOf === i) && areDistinctDatedEvents(entry.stated, fact)));
+    if (earlier !== undefined) { entries.push({ fact, stated: fact, originalSubject, duplicateId: null, duplicateOf: earlier }); continue; }
     seen.set(key, [...(seen.get(key) ?? []), entries.length]);
-    const decision = await decideSingleFact(engine, row.source_id, effectiveFact, dedupEmbedding(effectiveFact), effectiveFact.embedding_model, effectiveFact.source, { dropOnly, dedupVetoMode, onVeto: () => { dedupVetoed++; } });
+    const decision = await decideSingleFact(engine, row.source_id, fact, dedupEmbedding(fact), fact.embedding_model, fact.source, { dropOnly, dedupVetoMode, onVeto: () => { dedupVetoed++; } });
     const originalDuplicateId = decision.candidate ? null
-      : await checkManagedOriginalDuplicate(engine, row, effectiveFact, originalSubject, { canReadPrivate: canReadPrivatePrepare, dedupVetoMode, onVeto: () => { dedupVetoed++; }, restrictedCache, lockKeys });
-    const shadow = decision.candidate || originalDuplicateId !== null ? null : await samePageRewording(engine, row.source_id, effectiveFact, dedupEmbedding(effectiveFact), { vetoMode: dedupVetoMode });
-    if (shadow) { wouldDedupSamePage++; warnSamePageShadow(effectiveFact.source_session ?? null, shadow.id, shadow.score); }
+      : await checkManagedOriginalDuplicate(engine, row, fact, originalSubject, { canReadPrivate: canReadPrivatePrepare, dedupVetoMode, onVeto: () => { dedupVetoed++; }, restrictedCache, lockKeys });
+    const shadow = decision.candidate || originalDuplicateId !== null ? null : await samePageRewording(engine, row.source_id, fact, dedupEmbedding(fact), { vetoMode: dedupVetoMode });
+    if (shadow) { wouldDedupSamePage++; warnSamePageShadow(fact.source_session ?? null, shadow.id, shadow.score); }
     const supersedes = p.supersede === true && decision.status === 'superseded' ? decision.candidate! : undefined;
-    if (decision.candidate && !supersedes) { entries.push({ fact: effectiveFact, originalSubject, duplicateId: decision.candidate.id }); continue; }
-    if (originalDuplicateId !== null) { entries.push({ fact: effectiveFact, originalSubject, duplicateId: originalDuplicateId, originalDuplicate: true }); continue; }
-    const gate = taint ? decideFactWrite(effectiveFact, { sourceId: row.source_id, slug: row.slug, pageId: row.page_id, payload: { ...effectiveFact, embedding: null },
+    if (decision.candidate && !supersedes) { entries.push({ fact, stated: fact, originalSubject, duplicateId: decision.candidate.id }); continue; }
+    if (originalDuplicateId !== null) { entries.push({ fact, stated: fact, originalSubject, duplicateId: originalDuplicateId, originalDuplicate: true }); continue; }
+    const gate = taint ? decideFactWrite(fact, { sourceId: row.source_id, slug: row.slug, pageId: row.page_id, payload: { ...fact, embedding: null },
       input: derivedGateInput(taint.trust, row.id), cfg: gateCfg! }) : undefined;
     if (gate && gate.action !== 'insert') { blocked.push(gate); continue; }
-    const rowNum = willFile ? nextRow++ : undefined;
-    const filed = effectiveFact;
+    const rowNum = fact.entity_slug !== null && !fallback(fact) || await holdable(fact) ? nextRow++ : undefined;
+    const filed = rowNum !== undefined && fact.valid_from == null && pageDate ? { ...fact, valid_from: pageDate } : fact;
     // #6385 R12: an entity fence that does not parse cleanly refuses typed instead of losing the rows it skipped.
     if (rowNum !== undefined) refuseUnparsedRewrite(fenced, row.slug, row.source_id, () => fence.append({
       rowNum, claim: fact.fact, kind: fact.kind, visibility: fact.visibility,
@@ -362,7 +362,7 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
       refuseUnparsedRewrite(fenced, row.slug, row.source_id, () =>
         fence.strike(Number(supersedes.row_num), rowNum, until ? formatFenceDate(until) : undefined));
     }
-    entries.push({ fact: filed, originalSubject, duplicateId: null, rowNum, supersedes, gate });
+    entries.push({ fact: filed, stated: fact, originalSubject, duplicateId: null, rowNum, supersedes, gate });
   }
   const next = fence.page();
   const clearHold = snapshot !== null && readFenceBlocks(next, 'facts').state === 'parsed';
@@ -409,9 +409,10 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
           throw refusal;
         }
         if (entry.duplicateOf !== undefined) continue;
-        const current = await decideSingleFact(tx, row.source_id, entry.fact, dedupEmbedding(entry.fact), entry.fact.embedding_model, entry.fact.source, { dropOnly, dedupVetoMode: validateVetoMode });
+        const asStated = { ...entry.fact, valid_from: entry.stated.valid_from ?? null };
+        const current = await decideSingleFact(tx, row.source_id, asStated, dedupEmbedding(entry.fact), entry.fact.embedding_model, entry.fact.source, { dropOnly, dedupVetoMode: validateVetoMode });
         const currentMatchId = current.candidate?.id
-          ?? await checkManagedOriginalDuplicate(tx, row, entry.fact, entry.originalSubject, { canReadPrivate: canReadPrivateValidate, dedupVetoMode: validateVetoMode });
+          ?? await checkManagedOriginalDuplicate(tx, row, asStated, entry.originalSubject, { canReadPrivate: canReadPrivateValidate, dedupVetoMode: validateVetoMode });
         if (currentMatchId !== (entry.duplicateId ?? entry.supersedes?.id ?? null)) throw factsRefusal('revision_conflict', FACTS_DEDUP_CHANGED_MESSAGE, row,
           `A matching fact in source ${row.source_id} was added or retired before publication, so the deduplication decision for ${row.slug} is stale and none of these facts were published.`);
       }

@@ -26,6 +26,7 @@ export type FactCandidate = FactRow & { source_markdown_slug: string | null; row
 export interface FactDecision { status: 'inserted' | 'duplicate' | 'superseded'; candidate: FactCandidate | null; }
 export interface SingleFactIntent {
   fact: string; kind: FactRow['kind']; visibility: FactRow['visibility']; entity_slug: string | null;
+  /** The date the claim itself states; a page date it is only filed under belongs in `slot`, never here. */
   valid_from?: Date | string | null;
   /** Speaker of the new claim; a fact another known speaker asserted is never its duplicate. */
   attributed_to?: FactAttribution | null;
@@ -166,7 +167,7 @@ export function factDedupProvenanceSql(alias: string, pageSlug: string | undefin
 export async function decideSingleFact(engine: BrainEngine, sourceId: string, input: SingleFactIntent, embedding: Float32Array | null, embeddingModel?: string | null, lane?: string | null, opts: { excludePrivate?: boolean; dropOnly?: boolean; dedupVetoMode?: DedupVetoMode; onVeto?: (result: DedupVetoResult) => void } = {}): Promise<FactDecision> {
   if (opts.excludePrivate && schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
   const runScoped = <T>(fn: () => Promise<T>) => (opts.excludePrivate ? withEngineScope(engine, fn) : fn());
-  const candLike = { fact: input.fact, kind: input.kind, valid_from: input.valid_from ?? input.slot?.valid_from ?? null };
+  const candLike = { fact: input.fact, kind: input.kind, valid_from: input.valid_from ?? null };
   const inputDay = input.kind === 'event' ? utcCalendarDay(candLike.valid_from) : null;
   const exactRows = await runScoped(() => engine.executeRaw<FactCandidate>(`WITH cand AS MATERIALIZED (
     SELECT * FROM facts WHERE source_id=$1

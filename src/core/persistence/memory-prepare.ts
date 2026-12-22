@@ -67,7 +67,7 @@ function outcome(id: number, status: 'inserted' | 'duplicate' | 'superseded', en
 export async function activeUnlinkedCopy(engine: BrainEngine, sourceId: string, input: SingleFactIntent, excludePrivate: boolean): Promise<number | null> {
   // GST-359 C2: a member's fact links only its own page's unlinked copy; no other write links one on a member page.
   if (excludePrivate && schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
-  const candLike = { fact: input.fact, kind: input.kind, valid_from: input.valid_from ?? input.slot?.valid_from ?? null };
+  const candLike = { fact: input.fact, kind: input.kind, valid_from: input.valid_from ?? null };
   const inputDay = input.kind === 'event' ? utcCalendarDay(candLike.valid_from) : null;
   const run = () => engine.executeRaw<{ id: number | string; fact: string; kind: string | null; valid_from: Date | string | null }>(`SELECT id, fact, kind, valid_from FROM facts
     WHERE source_id=$1 AND visibility=$2 AND entity_slug IS NULL AND expired_at IS NULL
@@ -103,13 +103,13 @@ export async function prepareMemoryMutation(engine: BrainEngine, row: WriteReque
   const claim = storedClaim(p);
   const input: SingleFactIntent = { fact: String(p.fact).trim(), kind: (p.kind ?? 'fact') as SingleFactIntent['kind'],
     visibility: (p.visibility ?? 'world') as SingleFactIntent['visibility'], entity_slug: p.entity_slug as string | null,
+    valid_from: p.valid_from == null ? null : String(p.valid_from),
     ...(p.member_page === true || p.scope_page === true ? { page_slug: row.slug } : {}),
     ...(claim ? { slot: { ...claim, valid_from: p.valid_from == null ? null : String(p.valid_from) } } : {}) };
   const snapshot = await engine.readPageSnapshot(row.slug, { sourceId: row.source_id, includeDeleted: true });
   // #10288: a fact with no event date takes the page's fact date, as the projection of its empty fence cell does.
   const pageDate = p.valid_from == null && snapshot ? pageFactDate({ slug: row.slug, frontmatter: snapshot.page.frontmatter, timeZone: await engine.getConfig('brain.timezone') }) : null;
   const statedFrom = p.valid_from == null ? pageDate?.toISOString() ?? null : String(p.valid_from);
-  input.valid_from = statedFrom;
   if (input.slot) input.slot = { ...input.slot, valid_from: statedFrom };
   if ((snapshot?.page.id ?? null) !== row.page_id && !rememberAcceptsPageCreatedSince(row, snapshot)) throw pageIdentityError(snapshot != null || row.page_id === null, 'The accepted entity was deleted or recreated.');
   if (p.member_page === true && snapshot && !memberPageIsOwn(row.slug, snapshot.page.frontmatter)) throw memberPageNotOwned(row.slug);

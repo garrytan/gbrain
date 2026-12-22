@@ -12,7 +12,7 @@
  * - FF-6 (P1): #11165 7/7 negative controls across exact-fingerprint write paths (findCaptureDuplicate,
  *   decideSingleFact, publishConversationFacts) AND read paths (collapseFactReads / recall).
  * - FF-7 (P1): dated kind='event' identity preserved across distinct UTC calendar dates (2025 vs 2026)
- *   on write AND read, while same-day repeats still deduplicate.
+ *   on write AND read, while same-day and undated repeats still deduplicate.
  * - FF-3 (P0): multi-page support for one fact is not covered here; it ships in its own PR.
  * - False-merge boundaries: distinct people, speakers, visibilities, and sources preserved.
  * - Matrix dispositions for FF-1/FF-2 (GBRA-1940 Slice 1) and FF-4/FF-5 (PR 2, zero blanket cosine drop).
@@ -37,6 +37,8 @@ import { decideSingleFact } from '../src/core/facts/single-prepare.ts';
 import { checkFactAgainstSaved } from '../src/core/facts/backstop.ts';
 import { retireDuplicateFact } from '../src/core/facts/duplicate-retire.ts';
 import { duplicateFactsRepair, findDuplicateFacts } from '../src/core/repair/duplicate-facts.ts';
+import { prepareManagedFactsMutation } from '../src/core/persistence/facts-prepare.ts';
+import type { WriteRequest } from '../src/core/persistence/model.ts';
 import { runPhaseLearningDerive } from '../src/core/learning/derive.ts';
 import { readLearned } from '../src/core/learning/read.ts';
 import { undoItems } from '../src/core/learning/decide.ts';
@@ -706,6 +708,78 @@ for (const backend of testBackends()) {
         [ev26Id],
       );
       expect(ev26StillActive[0]?.expired_at).toBeNull();
+    });
+
+    // DATE-1..3: an event stated without a date is stored at its page's date; that date must not make it a different event.
+    const DATED_EVENT = 'Bob Example presented at the design summit.';
+
+    async function datedBob() {
+      await importFromContent(engine, BOB, '---\ntype: person\ntitle: Bob Example\ndate: 2024-06-01\n---\n\nBob Example works on design.\n', { noEmbed: true, sourceId: SRC });
+    }
+
+    async function rememberEvent(extra: Record<string, unknown> = {}) {
+      const res = await dispatchToolCall(engine, 'remember', {
+        fact: DATED_EVENT, kind: 'event', entity: BOB, visibility: 'world', provenance: 'user-manual', content_origin: 'user_said', ...extra,
+      }, { remote: false, sourceId: SRC });
+      expect(res.isError ? res.content[0]!.text : null).toBeNull();
+      return JSON.parse(res.content[0]!.text) as { id: string; status: string };
+    }
+
+    const datedEventRows = async () => (await activeFactsFor(BOB)).filter(f => f.fact === DATED_EVENT);
+
+    test('DATE-1 (remember): repeating a dated event without its date on a dated entity page is a duplicate, and a different stated date is not', async () => {
+      await datedBob();
+      const first = await rememberEvent({ valid_from: '2025-01-10' });
+      const repeat = await rememberEvent();
+      expect({ status: repeat.status, id: repeat.id, rows: (await datedEventRows()).length }).toEqual({ status: 'duplicate', id: first.id, rows: 1 });
+      expect((await rememberEvent({ valid_from: '2026-01-10' })).status).toBe('inserted');
+      expect(await datedEventRows()).toHaveLength(2);
+    });
+
+    test('DATE-2 (remember with a typed claim): the undated repeat of a dated typed event keeps one active row', async () => {
+      await datedBob();
+      const claim = { claim_metric: 'attendees', claim_value: 40, claim_unit: 'people' };
+      const first = await rememberEvent({ ...claim, valid_from: '2025-01-10' });
+      const repeat = await rememberEvent(claim);
+      expect({ status: repeat.status, id: repeat.id, rows: (await datedEventRows()).length }).toEqual({ status: 'duplicate', id: first.id, rows: 1 });
+    });
+
+    async function extractManaged(facts: Array<{ kind: string; valid_from: string | null }>) {
+      const page = (await engine.readPageSnapshot(BOB, { sourceId: SRC }))!;
+      const [source] = await engine.executeRaw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources WHERE id = $1', [SRC]);
+      const principal = { kind: 'local_cli' as const, id: randomUUID() };
+      const row = {
+        id: randomUUID(), request_id: randomUUID(), sequence: '1', principal_kind: principal.kind, principal_id: principal.id, operation: 'extract_facts',
+        source_id: SRC, source_incarnation: source!.incarnation, slug: BOB, page_id: page.page.id, state: 'queued',
+        intent: {
+          kind: 'managed_facts_entity', batchKey: randomUUID(), inputDigest: randomUUID(), expected_revision: page.revision,
+          facts: facts.map(f => ({ fact: DATED_EVENT, visibility: 'world', entity_slug: BOB, source: 'mcp:extract_facts', embedding: null, valid_until: null, ...f })),
+        },
+        authority: { version: 1, sourceId: SRC, sourceIncarnation: source!.incarnation, principal, remote: false, scopes: ['write'], operations: null, slugPrefixes: null },
+      } as unknown as WriteRequest;
+      const prepared = await prepareManagedFactsMutation(engine, row, { engine: engine.kind });
+      return maintenanceTransaction(engine, async tx => {
+        await prepared.validate?.(tx);
+        return await prepared.apply(tx) as { inserted: number; duplicate: number; fact_ids: number[] };
+      });
+    }
+
+    test('DATE-3 (managed extract_facts): an undated copy of a dated event is a duplicate of the stored row and of an earlier copy in the same batch', async () => {
+      await datedBob();
+      const stored = await extractManaged([{ kind: 'event', valid_from: '2025-01-10T00:00:00.000Z' }]);
+      expect(stored).toMatchObject({ inserted: 1, duplicate: 0 });
+      expect(await extractManaged([{ kind: 'event', valid_from: null }])).toMatchObject({ inserted: 0, duplicate: 1, fact_ids: stored.fact_ids });
+      expect(await datedEventRows()).toHaveLength(1);
+
+      await engine.executeRaw('DELETE FROM facts');
+      await datedBob();
+      const batch = await extractManaged([
+        { kind: 'event', valid_from: '2025-01-10T00:00:00.000Z' }, { kind: 'event', valid_from: null }, { kind: 'fact', valid_from: null },
+        { kind: 'event', valid_from: '2026-01-10T00:00:00.000Z' },
+      ]);
+      expect(batch).toMatchObject({ inserted: 2, duplicate: 2 });
+      expect(batch.fact_ids[1]).toBe(batch.fact_ids[0]!);
+      expect((await datedEventRows()).map(r => r.valid_from!.slice(0, 10))).toEqual(['2025-01-10', '2026-01-10']);
     });
 
     test('P4-RT-3 (findDuplicateFacts transitive clustering preserves distinct dated kind=event rows when an older undated/fact copy shares the fingerprint)', async () => {
