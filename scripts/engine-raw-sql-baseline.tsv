@@ -382,6 +382,7 @@ src/core/connectors/api-source.ts	execute_raw	1
 src/core/connectors/connector-hold-session.ts	execute_raw	1
 src/core/connectors/db-cursor.ts	execute_raw	2
 src/core/connectors/item-holds-store.ts	execute_raw	12
+src/core/connectors/own-text.ts	execute_raw	3	reads, writes and clears one op_checkpoints row per connector page (hashes of the text gbrain left uncommitted in its file), the same statements db-cursor.ts runs; converts with the connector cursors
 src/core/content-drift-sweep.ts	execute_raw	2
 src/core/context/compile-view.ts	execute_raw	1
 src/core/context/compiled-withdrawal-digest.ts	execute_raw	9	GST-5458 sb2-01 pure-TS compiled summary withdrawal/purge digest, doctor Stage-1/2 scoped confirmation, and empty-manifest restored-file fallback (zero disk text sent to DB; zero Rust/engine edits)
