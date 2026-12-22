@@ -1433,11 +1433,9 @@ export function uninstallDaemon() {
     if (unclear) console.log(unclear);
   } catch (e) {
     console.error(`  [warn] ${e instanceof Error ? e.message : e}. If it has a gbrain autopilot line, that line is still there: check with \`crontab -l\`.`);
-    if (removed === 0) {
-      console.error('Nothing was uninstalled. Run `gbrain autopilot --uninstall` again once `crontab -l` works.');
-      setCliExitVerdict(1);
-      return;
-    }
+    console.error('The uninstall is not finished. Run `gbrain autopilot --uninstall` again once `crontab -l` works.');
+    setCliExitVerdict(1);
+    return;
   }
 
   // Wrapper script — shared by all targets
