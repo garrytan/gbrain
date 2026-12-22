@@ -104,6 +104,9 @@ import { acceptedPendingReceipt } from '../persistence/accepted-pending.ts';
 import { AtomPageStateError, canonicalPageInputs, MAX_DETERMINISTIC_FAILURES, PAGE_ATOMS_CURRENT_EXCLUSION_SQL, readAtomPageIdentity, renamedPrivateReofferSql, reuseUnchangedAtoms, scanStillCurrentSql, currentPageInput, writeAtomPageState, type AtomPageInput } from './extract-atoms-page-state.ts';
 import { heldRowsForCaller } from '../eligibility/fence-overlay.ts';
 import { atomGenerationOrigin, atomInputPin, heldAtomInputExclusionSql, publishManagedAtomsWithRename, publishUnmanagedAtoms, resolveTranscriptAtomSlug, resolveTranscriptKeys, retireOnEmptyRescan, retireRenamedOriginAtoms, transcriptRoot } from './extract-atoms-generation.ts';
+import { excludedConversationPageIds, isExcludedConversation, loadConversationExclusions } from './conversation-exclusions.ts';
+import { readAtomSendLimits } from './extract-atoms-limits.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { currentHoldIds, heldForInput } from '../generations/publish.ts';
 import { ATOM_TYPES, ATOMS_RESPONSE_SCHEMA } from './extract-atoms-schema.ts';
 import { parseAtomsOutcome } from './extract-atoms-parse.ts';
@@ -425,27 +428,33 @@ export async function discoverExtractablePages(
 ): Promise<AtomPageInput[]> {
   const hasFilter = Array.isArray(affectedSlugs) && affectedSlugs.length > 0;
   const connectorExclusion = await connectorAtomExclusionSql(engine);
-  const cols = `p.id, p.knowledge_revision, (SELECT s.incarnation FROM sources s WHERE s.id=p.source_id) AS source_incarnation, p.slug, p.content_hash, EXTRACT(EPOCH FROM p.updated_at)::double precision AS updated_ms`;
+  const cols = `p.id, p.knowledge_revision, (SELECT s.incarnation FROM sources s WHERE s.id=p.source_id) AS source_incarnation, p.slug, p.content_hash, EXTRACT(EPOCH FROM p.updated_at)::double precision AS updated_ms, p.type`;
   const where = `p.source_id = $1 AND p.type = ANY($2::text[]) AND p.deleted_at IS NULL AND p.content_hash IS NOT NULL
       AND COALESCE(p.frontmatter->>'imported_from', '') <> 'markdown-greenfield' AND COALESCE(p.frontmatter->>'dream_generated', '') <> 'true'
       ${RAW_SOURCE_HOLDER_EXCLUSION_SQL} AND ${minCompiledTruthChars('$3')}
       AND ((TRUE ${MANAGED_ATOM_DISCOVERY_SQL} ${PAGE_SCAN_STATE_EXCLUSION_SQL} ${PAGE_ATOMS_CURRENT_EXCLUSION_SQL}) OR ${renamedPrivateReofferSql()})
-      ${connectorExclusion} ${SOURCE_ATOM_OPT_OUT_SQL} ${heldAtomInputExclusionSql('$5')} ${hasFilter ? 'AND p.slug = ANY($6::text[])' : ''}`;
+      ${connectorExclusion} ${SOURCE_ATOM_OPT_OUT_SQL} ${heldAtomInputExclusionSql('$4')} ${hasFilter ? 'AND p.slug = ANY($5::text[])' : ''}`;
   // #10486: two bounded LIMIT subqueries interleave newest and oldest pages without starving older backlog or scanning with ROW_NUMBER().
-  const sql = `SELECT * FROM ((SELECT ${cols}, 0 AS side FROM pages p WHERE ${where} ORDER BY p.updated_at DESC, p.id DESC LIMIT (($4::int + 1) / 2))
+  const sql = (where: string, limitParam: string) => `SELECT * FROM ((SELECT ${cols}, 0 AS side FROM pages p WHERE ${where} ORDER BY p.updated_at DESC, p.id DESC LIMIT ((${limitParam}::int + 1) / 2))
     UNION ALL
-    (SELECT ${cols}, 1 AS side FROM pages p WHERE ${where} ORDER BY p.updated_at ASC, p.id ASC LIMIT ($4::int / 2))) u LIMIT $4`;
+    (SELECT ${cols}, 1 AS side FROM pages p WHERE ${where} ORDER BY p.updated_at ASC, p.id ASC LIMIT (${limitParam}::int / 2))) u LIMIT ${limitParam}`;
   try {
-    const params: unknown[] = [sourceId, await resolveExtractableTypes(), MIN_PAGE_CHARS_FOR_EXTRACTION, limit, await currentHoldIds(engine, 'atom')];
+    const params: unknown[] = [sourceId, await resolveExtractableTypes(), MIN_PAGE_CHARS_FOR_EXTRACTION, await currentHoldIds(engine, 'atom')];
     if (hasFilter) params.push(affectedSlugs);
-    const raw = await engine.executeRaw<{ id: number; knowledge_revision: string; source_incarnation: string; slug: string; content_hash: string; updated_ms: number; side: number }>(sql, params);
+    const excludePatterns = await loadConversationExclusions(engine);
+    const excludedIds = await excludedConversationPageIds(engine, where, params, excludePatterns, { signal: opts.signal });
+    if (excludedIds.length) process.stderr.write(`[extract_atoms] kept ${excludedIds.length} conversation page(s) matching an exclusion away from the model\n`);
+    params.push(excludedIds, limit);
+    const raw = await engine.executeRaw<{ id: number; knowledge_revision: string; source_incarnation: string; slug: string; content_hash: string; updated_ms: number; side: number; type: string }>(sql(`${where} AND p.id <> ALL($${params.length - 1}::int[])`, `$${params.length}`), params);
     const newest = raw.filter(r => Number(r.side) === 0).sort((a, b) => Number(b.updated_ms) - Number(a.updated_ms) || Number(b.id) - Number(a.id));
     const oldest = raw.filter(r => Number(r.side) === 1).sort((a, b) => Number(a.updated_ms) - Number(b.updated_ms) || Number(a.id) - Number(b.id));
     const seen = new Set<number>(), rows: typeof raw = [];
     for (let i = 0; i < Math.max(newest.length, oldest.length) && rows.length < limit; i++) {
       for (const r of [newest[i], oldest[i]]) if (r && !seen.has(Number(r.id)) && rows.length < limit) { seen.add(Number(r.id)); rows.push(r); }
     }
-    return await canonicalPageInputs(engine, sourceId, rows, opts);
+    const conversations = new Set(rows.filter(r => r.type === 'conversation').map(r => Number(r.id)));
+    return (await canonicalPageInputs(engine, sourceId, rows, opts))
+      .filter(page => !(page.identity && conversations.has(Number(page.identity.pageId)) && isExcludedConversation(page.content, excludePatterns)));
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error(`[extract_atoms] page-discovery query failed: ${msg}`);
@@ -491,9 +500,8 @@ export async function countExtractAtomsBacklog(
     const holdIds = await currentHoldIds(engine, 'atom');
     const sourcePolicy = opts.sourcePolicy === 'excluded' ? SOURCE_ATOM_OPTED_OUT_SQL : SOURCE_ATOM_OPT_OUT_SQL;
     const renamed = renamedPrivateReofferSql();
-    const sql = scoped
-      ? `SELECT COUNT(*) AS cnt FROM pages p
-         WHERE p.source_id = $1
+    const where = scoped
+      ? `p.source_id = $1
            AND p.type = ANY($2::text[])
            AND p.deleted_at IS NULL
            AND p.content_hash IS NOT NULL
@@ -507,8 +515,7 @@ export async function countExtractAtomsBacklog(
            ${connectorExclusion}
            ${sourcePolicy}
            ${heldAtomInputExclusionSql('$5')}`
-      : `SELECT COUNT(*) AS cnt FROM pages p
-         WHERE p.type = ANY($1::text[])
+      : `p.type = ANY($1::text[])
            AND p.deleted_at IS NULL
            AND p.content_hash IS NOT NULL
            AND COALESCE(p.frontmatter->>'imported_from',   '') <> 'markdown-greenfield'
@@ -526,7 +533,11 @@ export async function countExtractAtomsBacklog(
     const params = scoped
       ? [sourceId, extractableTypes, MIN_PAGE_CHARS_FOR_EXTRACTION, maxInputChars, holdIds]
       : [extractableTypes, MIN_PAGE_CHARS_FOR_EXTRACTION, maxInputChars, holdIds];
-    const rows = await engine.executeRaw<{ cnt: string | number }>(sql, params, { signal: opts.signal });
+    // An excluded conversation is never extracted, so it is not backlog. Exclusions that cannot be read leave every page waiting.
+    const excludePatterns = await loadConversationExclusions(engine).catch(err => { rethrowCapabilityRefusal(err); return []; });
+    const excludedIds = await excludedConversationPageIds(engine, where, params, excludePatterns, { signal: opts.signal });
+    const rows = await engine.executeRaw<{ cnt: string | number }>(`SELECT COUNT(*) AS cnt FROM pages p WHERE ${where} AND p.id <> ALL($${params.length + 1}::int[])`,
+      [...params, excludedIds], { signal: opts.signal });
     return Number(rows[0]?.cnt ?? 0);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -689,6 +700,8 @@ export async function runPhaseExtractAtoms(
   if (guestSkip) return { phase: 'extract_atoms', status: 'skipped', duration_ms: 0, summary: `extract_atoms: ${guestSkip.summary}`, details: guestSkip.details };
   const policySkip = await sourceAtomPolicySkip(engine, sourceId);
   if (policySkip) return { phase: 'extract_atoms', status: 'skipped', duration_ms: 0, summary: `extract_atoms: ${policySkip.summary}`, details: policySkip.details };
+  const limits = await readAtomSendLimits(engine, sourceId); // gbrain#13603: exclusions or a budget that cannot be read send nothing
+  if ('refused' in limits) return limits.refused;
   if (await (await import('../storage-manifest/door.ts')).isStorageManifestSource(engine, sourceId)) return { phase: 'extract_atoms', status: 'skipped', duration_ms: 0, summary: `extract_atoms: source ${sourceId} is the storage shelf, which holds archive records, not pages to extract atoms from`, details: { reason: 'storage_manifest_source' } };
   const chat = opts._chat ?? gatewayChat;
   const batchRun = await startAtomBatchRun(engine, sourceId, { dryRun: opts.dryRun || opts._managedRetry !== undefined, replayOnly: opts.batchReplayOnly, deps: opts._batchDeps, signal: opts.signal }); // #9820: an explicit retry reruns the model now
@@ -729,7 +742,7 @@ export async function runPhaseExtractAtoms(
       if (corpusDir !== undefined) {
         const discovered = await keepSessionSourceTranscripts(engine, discoverTranscripts({
           corpusDir,
-          meetingTranscriptsDir: sourceId === 'default' ? meetingDir : undefined, selfCaptureSessionIds: claudeCliSelfSessionIds(), // #5820, as synthesize
+          excludePatterns: limits.excludePatterns, meetingTranscriptsDir: sourceId === 'default' ? meetingDir : undefined, selfCaptureSessionIds: claudeCliSelfSessionIds(), // #5820, as synthesize
         }), { corpusDir, sourceId, readOnly: opts.dryRun }, sourceRouting);
         transcripts = discovered.map((d) => ({
           filePath: d.filePath,
@@ -900,8 +913,8 @@ export async function runPhaseExtractAtoms(
   // matching the pre-refactor fail-soft behavior exactly.
   let extractModel = resolveTierDefault('utility');
   const dateGrounding = await isConsumerDateGroundingOn(engine, 'atoms');
-  let budgetCap = DEFAULT_BUDGET_USD;
-  let explicitBudget = false; // operator SET cycle.extract_atoms.budget_usd
+  const budgetCap = limits.budgetUsd ?? DEFAULT_BUDGET_USD;
+  const explicitBudget = limits.budgetUsd !== null; // operator SET cycle.extract_atoms.budget_usd
   // #4529/#4540: the per-item output cap was hardcoded (maxTokens: 4096).
   // Operators on small-context or thinking models need to shrink/grow it
   // without a code change; the default is unchanged. The input cap was read
@@ -910,11 +923,6 @@ export async function runPhaseExtractAtoms(
   let pacingMs = 0;
   try {
     extractModel = await resolveExtractAtomsModel(engine);
-    const configuredBudget = await engine.getConfig('cycle.extract_atoms.budget_usd');
-    if (configuredBudget?.trim()) {
-      const n = Number(configuredBudget);
-      if (Number.isFinite(n) && n >= 0) { budgetCap = n; explicitBudget = true; }
-    }
     const configuredMaxOutput = await engine.getConfig('cycle.extract_atoms.max_output_tokens');
     if (configuredMaxOutput) {
       const n = Number(configuredMaxOutput);
@@ -931,7 +939,7 @@ export async function runPhaseExtractAtoms(
     }
   } catch {
     // Keep safe defaults on any config-read failure: key-aware utility-tier
-    // model, $0.30 cap, default output cap.
+    // model, default output cap.
   }
   // A cap is enforceable only when the tracker can price every call under it:
   // the extraction chat model AND the embed route importFromContent calls.

@@ -2,6 +2,7 @@ import { join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { PhaseResult } from '../cycle.ts';
 import { claudeCliSelfSessionIds } from '../ai/providers/claude-cli-scratch.ts';
+import { loadConversationExclusions } from './conversation-exclusions.ts';
 import { loadPatternsOutputSlugPrefix } from './patterns.ts';
 import { noCandidates, partitionCompletedSynthesis } from './synthesize-completion.ts';
 import { keepSessionSourceTranscripts, type SessionSourceRouting } from './synthesize-source-routing.ts';
@@ -11,7 +12,8 @@ import { discoverTranscripts, readSingleTranscript, withConversationPages, type 
 export async function discoverSynthesisCandidates(engine: BrainEngine, opts: SynthesizePhaseOpts, config: SynthConfig,
   routing: SessionSourceRouting, summaryDir: string, sinceMs?: number) {
   const { brainDir, inputFile, date, from, to, sourceId, bypassDreamGuard, dryRun, sessionsOnly } = opts;
-  const { corpusDir, meetingTranscriptsDir, minChars, excludePatterns } = config;
+  const { corpusDir, meetingTranscriptsDir, minChars } = config;
+  const excludePatterns = await loadConversationExclusions(engine);
   let corpus: DiscoveredTranscript[] = [];
   if (inputFile) {
     const transcript = readSingleTranscript(inputFile, { minChars, excludePatterns, bypassGuard: bypassDreamGuard, sinceMs });
@@ -26,7 +28,7 @@ export async function discoverSynthesisCandidates(engine: BrainEngine, opts: Syn
       selfCaptureSessionIds: claudeCliSelfSessionIds(),
     });
   }
-  return keepSessionSourceTranscripts(engine, await withConversationPages(engine, { ...opts, sinceMs }, config, corpus),
+  return keepSessionSourceTranscripts(engine, await withConversationPages(engine, { ...opts, sinceMs }, { ...config, excludePatterns }, corpus),
     { corpusDir, sourceId: sourceId ?? 'default', readOnly: dryRun, sessionsOnly }, routing);
 }
 

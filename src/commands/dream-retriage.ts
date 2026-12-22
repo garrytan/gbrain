@@ -51,12 +51,13 @@ import {
   CHARS_PER_TOKEN,
   type TriageFileReport,
 } from '../core/cycle/synthesize.ts';
+import { loadConversationExclusions } from '../core/cycle/conversation-exclusions.ts';
 import { discoverTranscripts, conversationPagesOptedIn, withConversationPages } from '../core/cycle/transcript-discovery.ts';
 import { passesTriageGate, rescueConfigOf } from '../core/cycle/triage-rescue.ts';
 import { estimateTriageDecideUsd, resolveTriageDecide } from '../core/cycle/triage-decide.ts';
 import { jsonRequested, setCliExitVerdict, writeJsonDocument } from '../core/cli-force-exit.ts';
 import { printHelpText } from '../cli/help/render.ts';
-import { opError, type OperationError } from '../core/ops/contract.ts';
+import { opError, OperationError } from '../core/ops/contract.ts';
 import { usageError, writeCliRefusal } from '../cli/cli-error.ts';
 import { MinionQueue } from '../core/minions/queue.ts';
 import { canonicalLookup } from '../core/model-pricing.ts';
@@ -328,11 +329,19 @@ export async function runDreamRetriage(engine: BrainEngine | null, args: string[
 
   // #7307: the same list synthesize triages, the corpus walk plus the source's
   // conversation pages (the maintenance lane's synthesize reads 'default').
-  let transcripts = await withConversationPages(engine, { sourceId: parsed.source ?? 'default' }, config, !config.corpusDir ? [] : discoverTranscripts({
+  let excludePatterns: string[];
+  try {
+    excludePatterns = await loadConversationExclusions(engine);
+  } catch (e) {
+    if (!(e instanceof OperationError)) throw e;
+    refuse(args, e);
+    return;
+  }
+  let transcripts = await withConversationPages(engine, { sourceId: parsed.source ?? 'default' }, { ...config, excludePatterns }, !config.corpusDir ? [] : discoverTranscripts({
     corpusDir: config.corpusDir,
     meetingTranscriptsDir: config.meetingTranscriptsDir ?? undefined,
     minChars: config.minChars,
-    excludePatterns: config.excludePatterns,
+    excludePatterns,
   }));
   if (parsed.limit !== null) transcripts = transcripts.slice(0, parsed.limit);
 

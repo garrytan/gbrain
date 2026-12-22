@@ -76,8 +76,9 @@ export async function retryManagedAtomBatch(engine: BrainEngine, sourceId: strin
               : `Transcript ${origin.locator} is a captured session with no known source (${hold.reason}), so its atoms are not retried into ${sourceId}. Ask the user which source the session belongs to; gbrain sweep --assign-corpus <source> maps it, then a run for that source extracts it.`,
           { reason: hold.reason, fix: hold.owner ? drainFix(hold.owner) : hold.reason === 'transcript_outside_corpus' ? receiptFix(requestId) : assignFix(sourceId) });
       }
+      const page = origin.kind === 'page' ? (await engine.readPageSnapshot(origin.locator, { sourceId }))?.page : undefined;
       const item = origin.kind === 'page'
-        ? { kind: 'page' as const, slug: origin.locator, content: (await engine.readPageSnapshot(origin.locator, { sourceId }))?.page.compiled_truth ?? '', contentHash: origin.contentHash }
+        ? { kind: 'page' as const, slug: origin.locator, content: page?.compiled_truth ?? '', contentHash: origin.contentHash }
         : { kind: 'transcript' as const, filePath: origin.locator, content: readFileSync(origin.locator, 'utf8'), contentHash: origin.contentHash };
       check();
       const current = await readAtomOrigin(engine, session, item);
@@ -143,6 +144,12 @@ export async function retryManagedAtomBatch(engine: BrainEngine, sourceId: strin
       if (!retry.rows.some(row => row.outcome?.failure)) throw opError('invalid_params', 'This failed batch has no malformed extraction to retry.',
         `Atom batch ${requestId} in source ${sourceId} did not fail on malformed model output, so a model rerun cannot fix it; nothing was started. Read its receipt for the recorded error and fix that cause instead.`,
         { fix: receiptFix(requestId) });
+      if (item.kind === 'transcript' || page?.type === 'conversation') {
+        const { isExcludedConversation, loadConversationExclusions } = await import('../cycle/conversation-exclusions.ts');
+        if (isExcludedConversation(item.content, await loadConversationExclusions(engine))) throw opError('invalid_params', `The conversation of atom batch ${requestId} matches an exclusion, so it was not sent to a model.`,
+          `A built-in exclusion or one in dream.synthesize.exclude_patterns keeps this conversation of source ${sourceId} away from every model; nothing was started. Leave it unless the user wants this conversation extracted.`,
+          { fix: receiptFix(requestId) });
+      }
       const { runPhaseExtractAtoms } = await import('../cycle/extract-atoms.ts');
       check();
       const result = await runPhaseExtractAtoms(engine, { sourceId, _managedRetry: { requestId, retryId },

@@ -87,7 +87,7 @@ export interface DiscoverOpts extends TranscriptDateFilter {
 
 const DATE_RE = /^(\d{4}-\d{2}-\d{2})/;
 const ISO_DATE_OR_TIME_RE = /^(\d{4}-\d{2}-\d{2})(?:(T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)(Z|[+-]\d{2}:?\d{2})?)?$/i;
-const WORD_BOUNDARY_HEURISTIC = /^[a-zA-Z][a-zA-Z0-9_-]*$/;
+export const BARE_WORD_PATTERN = /^[a-zA-Z][a-zA-Z0-9_-]*$/;
 
 /** A transcript's frontmatter; none, or unreadable, is `{}` (a plain-text header is not an error). */
 export function transcriptFrontmatter(content: string): Record<string, unknown> {
@@ -188,7 +188,7 @@ export function isDreamOutput(content: string, bypass = false): boolean {
 /**
  * Sensitivity categories dream excludes from transcript ingestion by default.
  * The single source for this vocabulary: `dream.synthesize.exclude_patterns`
- * overrides it at runtime, and test/frontmatter-inference.test.ts asserts no
+ * adds to it at runtime (conversation-exclusions.ts), and test/frontmatter-inference.test.ts asserts no
  * shipped DIRECTORY_RULE binds a path to one of these.
  */
 export const DEFAULT_EXCLUDE_PATTERNS: readonly string[] = ['medical', 'therapy'];
@@ -211,7 +211,7 @@ function compileLabeledExcludePatterns(patterns: string[] | undefined): Compiled
   for (const p of patterns) {
     if (!p) continue;
     try {
-      const src = WORD_BOUNDARY_HEURISTIC.test(p) ? `\\b${p}\\b` : p;
+      const src = BARE_WORD_PATTERN.test(p) ? `\\b${p}\\b` : p;
       // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- patterns come from the operator's own local config (dream.synthesize.exclude_patterns), never from remote or page content; a malformed pattern is caught below and skipped
       out.push({ re: new RegExp(src, 'i'), label: p });
     } catch (e) {

@@ -89,7 +89,7 @@ import { findSynthV2Completion, loadCompletedSynthChildren, noCandidates, noNewT
 export { runSubagentsInline, runDrainRenewalTick };
 import { loadAllowedSlugPrefixes } from './filing-rules.ts';
 export { loadAllowedSlugPrefixes };
-import { DEFAULT_EXCLUDE_PATTERNS, type DiscoveredTranscript, conversationPagesOptedIn, conversationPagesNotConsumed, parseTranscriptDate, withTranscriptSeats } from './transcript-discovery.ts';
+import { type DiscoveredTranscript, conversationPagesOptedIn, conversationPagesNotConsumed, parseTranscriptDate, withTranscriptSeats } from './transcript-discovery.ts';
 import { discoverSynthesisCandidates, previewSynthesisCandidates } from './synthesize-discovery.ts';
 import { loadStorageConfig, isDbOnly } from '../storage-config.ts';
 import { serializeMarkdown, serializePageToMarkdown } from '../markdown.ts';
@@ -1488,7 +1488,6 @@ export interface SynthConfig {
   corpusDir: string | null;
   meetingTranscriptsDir: string | null;
   minChars: number;
-  excludePatterns: string[];
   model: string;
   triage: SynthTriageConfig;
   /** dream.synthesize.max_turns, default 16 (see DEFAULT_MAX_TURNS rationale), floor 1. */
@@ -1632,7 +1631,6 @@ export async function loadSynthConfig(engine: BrainEngine): Promise<SynthConfig>
   // Explicit enabled=false still wins for pausing synthesis without removing corpus config.
   const enabled = enabledRaw === 'false' ? false : (enabledRaw === 'true' || !!corpusDir || await conversationPagesOptedIn(engine));
   const meetingTranscriptsDir = await engine.getConfig('dream.synthesize.meeting_transcripts_dir');
-  const excludeStr = await engine.getConfig('dream.synthesize.exclude_patterns');
   // v0.28: resolveModel() unifies CLI flag > new key > deprecated key > models.default > env > fallback
   const { resolveModel, resolveAlias } = await import('../model-config.ts');
   const model = await resolveModel(engine, {
@@ -1717,14 +1715,6 @@ export async function loadSynthConfig(engine: BrainEngine): Promise<SynthConfig>
     process.stderr.write(`[dream] dream.synthesize.mode "${modeRaw}" is not 'oneshot' | 'agentic'; using 'oneshot'.\n`);
   }
 
-  let excludePatterns: string[] = [...DEFAULT_EXCLUDE_PATTERNS];
-  if (excludeStr) {
-    try {
-      const parsed = JSON.parse(excludeStr);
-      if (Array.isArray(parsed)) excludePatterns = parsed.filter(p => typeof p === 'string');
-    } catch { /* keep default */ }
-  }
-
   // D1: max_prompt_tokens floored at MIN_PROMPT_TOKENS; null → use model lookup.
   let maxPromptTokens: number | null = null;
   if (maxPromptTokensStr) {
@@ -1751,7 +1741,6 @@ export async function loadSynthConfig(engine: BrainEngine): Promise<SynthConfig>
     corpusDir: corpusDir ?? null,
     meetingTranscriptsDir: meetingTranscriptsDir ?? null,
     minChars,
-    excludePatterns,
     model,
     triage: {
       model: verdictModel,

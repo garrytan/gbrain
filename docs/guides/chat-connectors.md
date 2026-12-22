@@ -178,7 +178,7 @@ Every imported session (connectors, `gbrain transcripts ingest` of a Hermes
 synthesize phase reads those pages from the database, in the cycle's source
 (`gbrain dream --source <id>`), beside any `dream.synthesize.session_corpus_dir`
 files. `--date` / `--from` / `--to` filter on the page's `date` frontmatter;
-`dream.synthesize.min_chars` and `exclude_patterns` apply as for corpus files;
+`dream.synthesize.min_chars` and the exclusions apply as for corpus files;
 a page is judged and synthesized again only after its text changes.
 
 | Setting | Effect |
@@ -187,6 +187,23 @@ a page is judged and synthesized again only after its text changes.
 | `gbrain config set dream.synthesize.conversation_pages true` | conversation pages, with or without a corpus dir |
 | `gbrain config set dream.synthesize.conversation_pages false` | corpus files only |
 | `dream.synthesize.since` | if set, discover only pages whose frontmatter date meets the [synthesis cutoff](cron-schedule.md#resume-synthesis-without-processing-the-backlog) |
+
+### Keep conversations away from the model
+
+Synthesis (`gbrain dream`, `gbrain dream retriage`) and atom extraction
+(`extract_atoms`, by schedule, by hand, in a batch or on a retry) skip every
+transcript file and conversation page that contains an excluded word.
+`medical` and `therapy` are always excluded; your own list adds to them:
+
+```bash
+gbrain config set dream.synthesize.exclude_patterns '["project-x","^private:"]'      # adds to the built-in words
+gbrain config set dream.synthesize.disabled_default_exclusions '["medical"]'         # turns one built-in word off
+```
+
+A plain word matches whole words in any case; anything else is a regular
+expression. If the list, or `cycle.extract_atoms.budget_usd`, cannot be read or
+is not valid, these steps send nothing and say how to correct it. Other steps
+that read pages, such as facts and takes, do not use this list.
 
 With neither a corpus dir nor `conversation_pages` set, synthesis is not
 configured; when the source holds conversation pages the phase warns
