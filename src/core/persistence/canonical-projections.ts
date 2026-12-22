@@ -120,6 +120,8 @@ export interface TimelineWritePolicy { section: 'present' | 'emptied' | 'omitted
 
 export function timelineRowAction(writer: ProjectionWriter, state: TimelineRowState, policy?: TimelineWritePolicy): TimelineRowAction {
   const action = TIMELINE_DECISIONS[writer][state];
+  // `drop_timeline` on a body with no Timeline section also deletes a row no prior body carried (`database_only`), not only rows it saw.
+  if (policy?.section === 'omitted' && policy.drop && state === 'database_only' && action === 'materialize') return 'delete';
   if (!policy || (state !== 'removed' && state !== 'removed_marked')) return action;
   if (policy.section === 'emptied' || (policy.section === 'omitted' && policy.drop)) return 'delete';
   return policy.section === 'omitted' && policy.preserveOmitted ? 'materialize' : action;
@@ -510,7 +512,7 @@ export async function timelineRowsToRemove(engine: BrainEngine, body: CanonicalB
   writer: ProjectionWriter, policy?: TimelineWritePolicy): Promise<TimelineRowsRemoved | null> {
   const rows = await storedTimeline(engine, prior.page.id);
   const { pinned } = classifyTimeline(rows, body, (await priorView(engine, prior.page, slug, rows)).rows, slug, writer, policy);
-  return removedSummary(pinned.filter(row => row.action === 'delete' && (row.state === 'removed' || row.state === 'removed_marked')).map(row => row.date));
+  return removedSummary(pinned.filter(row => row.action === 'delete' && (row.state === 'removed' || row.state === 'removed_marked' || row.state === 'database_only')).map(row => row.date));
 }
 
 const collapse = (text: string) => sanitizeForJsonb(text).replace(/\s+/g, ' ').trim();
@@ -688,7 +690,7 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
       ? await pageFenceRowKeys(engine, prior.page, slug, sourceId) : null;
   const { timeline, exactIncoming, pinned } = classifyTimeline(storedRows, page, prior_?.rows ?? null, slug, writer, policy);
   const deletionRows = pinned.filter(row => row.action === 'delete')
-    .map(({ id, date, source, summary, detail, state }) => ({ id, date, source, summary, detail, removed: state === 'removed' || state === 'removed_marked' }));
+    .map(({ id, date, source, summary, detail, state }) => ({ id, date, source, summary, detail, removed: state === 'removed' || state === 'removed_marked' || state === 'database_only' }));
   const refreshRows = pinned.filter(row => row.action === 'refresh_detail')
     .map(row => ({ id: row.id, detail: row.detail, next: exactIncoming.get(exactTimelineKey(row)) }))
     .filter(row => row.next !== row.detail);
