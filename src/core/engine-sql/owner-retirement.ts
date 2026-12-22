@@ -58,8 +58,8 @@ export async function settleOpenEffects(tx: RawSql, worktrees: string[], code: s
   await tx.executeRaw(`WITH held AS (SELECT worktree_id, sum(recovery_bytes) AS bytes FROM persistence_effects e WHERE ${OPEN_EFFECTS} GROUP BY worktree_id)
     UPDATE persistence_counters c SET recovery_bytes=c.recovery_bytes-h.bytes FROM (SELECT 'worktree:'||worktree_id AS key, bytes FROM held
       UNION ALL SELECT 'brain', sum(bytes) FROM held HAVING count(*)>0) h WHERE c.key=h.key`, [worktrees]);
-  const rows = await tx.executeRaw<{ request_id: string }>(`UPDATE persistence_effects e SET state=CASE WHEN state='committed' THEN state ELSE 'failed' END, error_code=$2,
-      execution_token=NULL,claim_expires_at=NULL,claim_owner=NULL,recovery=NULL,recovery_bytes=0,updated_at=now(),
+  const rows = await tx.executeRaw<{ request_id: string }>(`UPDATE persistence_effects e SET state=CASE WHEN state='committed' THEN state ELSE 'failed' END, error_code=$2,execution_token=NULL,
+      claim_expires_at=NULL,claim_owner=NULL,recovery=NULL,recovery_bytes=0,updated_at=now(),
       data=data||jsonb_build_object('settled',jsonb_build_object('reason',$2::text,'at',now(),'host_id',$3::text)) WHERE e.worktree_id=ANY($1::uuid[]) AND (e.state IN ('queued','running') OR e.recovery IS NOT NULL) RETURNING request_id::text`, [worktrees, code, host]);
   return rows.map(row => row.request_id);
 }
