@@ -194,9 +194,21 @@ const add_link: Operation = {
   cliHints: { name: 'link', aliases: ['link-add'], positional: ['from', 'to'] },
 };
 
-function requireNonemptySelector(ctx: OperationContext, op: string, param: string, value: unknown): void {
-  if (typeof value === 'string' && value.trim() === '') {
-    throw invalidParam(ctx, op, param, `${op}: omit ${param} for unrestricted selection or pass a non-empty value.`, {
+function requireNonemptySelector(
+  ctx: OperationContext,
+  op: string,
+  param: string,
+  value: unknown,
+  opts?: { strict?: boolean; allowEmpty?: boolean },
+): void {
+  const invalid = opts?.strict
+    ? value !== undefined && (typeof value !== 'string' || (opts.allowEmpty ? value.length > 0 && value.trim() === '' : value.trim() === ''))
+    : typeof value === 'string' && value.trim() === '';
+  if (invalid) {
+    const msg = opts?.allowEmpty
+      ? `${op}: omit ${param} for all types, pass "" for untyped edges only, or pass a non-empty link type.`
+      : `${op}: omit ${param} for unrestricted selection or pass a non-empty value.`;
+    throw invalidParam(ctx, op, param, msg, {
       example: param === 'link_source' ? 'manual' : 'mentions',
     });
   }
@@ -211,14 +223,16 @@ const remove_link: Operation = {
     request_id: WRITE_REQUEST_PARAM,
     from: { type: 'string', required: true, description: 'Slug of the page the link originates from (same endpoint order as add_link).' },
     to: { type: 'string', required: true, description: 'Slug of the page the link points to.' },
-    link_type: { type: 'string', description: 'Only remove edges of this link type (omit = all types)' },
-    link_source: { type: 'string', description: 'Only remove edges of this provenance (e.g. citation-graph); omit = any provenance' },
+    link_type: { type: 'string', strictOptional: true, description: 'Only remove edges of this link type ("" = untyped only; omit = all types)' },
+    link_source: { type: 'string', strictOptional: true, description: 'Only remove edges of this provenance (e.g. citation-graph); omit = any provenance' },
   },
   mutating: true,
   scope: 'write',
   handler: async (ctx, p) => {
-    requireNonemptySelector(ctx, 'remove_link', 'link_type', p.link_type);
-    requireNonemptySelector(ctx, 'remove_link', 'link_source', p.link_source);
+    requireNonemptySelector(ctx, 'remove_link', 'link_type', p.link_type, { strict: true, allowEmpty: true });
+    requireNonemptySelector(ctx, 'remove_link', 'link_source', p.link_source, { strict: true });
+    const linkType = p.link_type as string | undefined;
+    const linkSource = p.link_source as string | undefined;
     enforceClientSlugFence(ctx, p.from as string, 'remove_link');
     if (ctx.dryRun) return { dry_run: true, action: 'remove_link', from: p.from, to: p.to };
     const writeSource = ctx.sourceId || 'default';
@@ -232,13 +246,13 @@ const remove_link: Operation = {
     const remove = async (engine: typeof ctx.engine, opts: typeof linkOpts) => {
       const removed = await engine.removeLink(
         p.from as string, p.to as string,
-        (p.link_type as string) || undefined,
-        (p.link_source as string) || undefined,
+        linkType,
+        linkSource,
         opts,
       );
       // Manual dated statements belong to manual edges; drop them with the edge.
-      if (removed > 0 && (!p.link_source || p.link_source === 'manual')) {
-        await removeManualTransitions(engine, { from: p.from as string, to: p.to as string, linkType: (p.link_type as string) || undefined, sourceId: opts?.fromSourceId ?? 'default' });
+      if (removed > 0 && (linkSource === undefined || linkSource === 'manual')) {
+        await removeManualTransitions(engine, { from: p.from as string, to: p.to as string, linkType, sourceId: opts?.fromSourceId ?? 'default' });
       }
       return removed;
     };
@@ -250,7 +264,7 @@ const remove_link: Operation = {
     if (await managedPersistenceEnabled(ctx.engine)) {
       if (!await ctx.engine.getPage(p.from as string, { sourceId: ctx.sourceId || 'default' })) return { status: 'ok', removed: 0 };
       const result = await submitPageMutation(ctx, { operation: 'remove_link', params: { ...(p.request_id !== undefined ? { request_id: p.request_id } : {}),
-        slug: p.from, to: p.to, ...(p.link_type ? { link_type: p.link_type } : {}), ...(p.link_source ? { link_source: p.link_source } : {}) } });
+        slug: p.from, to: p.to, ...(linkType !== undefined ? { link_type: linkType } : {}), ...(linkSource !== undefined ? { link_source: linkSource } : {}) } });
       return { status: 'ok', removed: Number(result.removed ?? 0),
         ...(Array.isArray(result.derived_from_text) ? { derived_from_text: result.derived_from_text, message: result.derived_message } : {}) };
     }

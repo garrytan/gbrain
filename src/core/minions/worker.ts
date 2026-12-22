@@ -206,6 +206,8 @@ export class MinionWorker extends EventEmitter {
   private pausedByMarkerAnnounced = false;
   /** The idle poll wait a sync-queue wake ends early (minions/idle-wait.ts). */
   readonly idleWaiter = new IdleWaiter();
+  /** A slot release wakes only the current capacity wait. */
+  private readonly slotWaiter = new IdleWaiter();
   private wakeDrain: { stop(): void } | null = null;
   private inFlight = new Map<number, InFlightJob>();
   private executions = new Map<string, OwnedExecution>();
@@ -925,8 +927,7 @@ export class MinionWorker extends EventEmitter {
             await new Promise(resolve => setTimeout(resolve, 100));
           }
         } else {
-          // At concurrency limit, wait briefly before re-checking for free slots
-          await new Promise(resolve => setTimeout(resolve, 100));
+          await this.slotWaiter.wait(100);
         }
       }
     };
@@ -1055,14 +1056,14 @@ export class MinionWorker extends EventEmitter {
   requestShutdown(): void {
     if (this.running) console.log('Minion worker shutting down...');
     this.running = false;
-    this.idleWaiter.wake('stop');
+    this.idleWaiter.wake('stop'); this.slotWaiter.wake('stop');
     if (!this.shutdownAbort.signal.aborted) this.shutdownAbort.abort(new Error('shutdown'));
   }
 
   /** Stop the worker gracefully. */
   stop(): void {
     this.running = false;
-    this.idleWaiter.wake('stop');
+    this.idleWaiter.wake('stop'); this.slotWaiter.wake('stop');
     this.wakeDrain?.stop(); this.wakeDrain = null;
     try { this.eldHistogram?.disable(); } catch { /* fail-open */ }
   }
@@ -1395,6 +1396,7 @@ export class MinionWorker extends EventEmitter {
           // The lockToken is minted per claim, so it is the generation.
           if (this.inFlight.get(job.id)?.lockToken === lockToken) {
             this.inFlight.delete(job.id);
+            if (this.slotWaiter.idle) this.slotWaiter.wake();
           }
           // D8a: don't failJob if the abort was infrastructure. The stall
           // detector will reclaim the row cleanly: a lock-renewal abort
@@ -1456,6 +1458,7 @@ export class MinionWorker extends EventEmitter {
         // Only delete the entry if it is still OURS (token = generation).
         if (this.inFlight.get(job.id)?.lockToken === lockToken) {
           this.inFlight.delete(job.id);
+          if (this.slotWaiter.idle) this.slotWaiter.wake();
         }
         if (!this.configurationError || this.configurationDrainFinished) this.executions.delete(lockToken);
         this.jobsCompleted += 1;

@@ -921,7 +921,7 @@ async function scanDanglingLinksForCommittedWrite(
 ): Promise<DanglingScanResult> {
   if (row.state !== 'committed') return { status: 'skipped' };
   if (!isDanglingLinksOperation(row.operation)) return { status: 'skipped' };
-  const intentKind = typeof (row.intent as { kind?: unknown } | null)?.kind === 'string'
+  const intentKind = row.operation !== 'capture' && typeof (row.intent as { kind?: unknown } | null)?.kind === 'string'
     ? (row.intent as { kind: string }).kind
     : undefined;
   if (intentKind && INTERNAL_MANAGED_INTENT_KINDS.has(intentKind)) return { status: 'skipped' };

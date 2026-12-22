@@ -106,9 +106,9 @@ function parseAboutSubjects(
   ctx: OperationContext,
   tool: 'household_replace' | 'household_add',
   raw: unknown,
-  opts: { allowEmptyArray: boolean },
+  opts: { allowEmptyArray: boolean; rejectNull?: boolean },
 ): string[] | undefined {
-  if (raw === undefined || raw === null) return undefined;
+  if (raw === undefined || (raw === null && opts.rejectNull !== true)) return undefined;
   const items = typeof raw === 'string' ? raw.split(',') : Array.isArray(raw) ? raw : null;
   if (!items) {
     throw invalidParam(ctx, tool, 'about', `${tool}: about must be a list of subject page slugs.`, { example: ['people/alice-example'] });
@@ -657,9 +657,9 @@ const household_replace: Operation = {
   outputRedaction: 'no_stored_text',
   description: "Recompute every household record's audience and readers from the placement table (when the brain starts serving several people). With about: narrow the records about those subjects to adults, set their household_role when role is given, then re-place them. Trusted local CLI only.",
   params: {
-    source_id: { type: 'string', description: 'Source (default: the current one).' },
-    about: { type: 'array', items: { type: 'string' }, description: 'Subject page slugs to reclassify; only the records about them are re-placed.' },
-    role: { type: 'string', enum: ROLE_ENUM, description: 'The household_role to give each about subject (needs about).' },
+    source_id: { type: 'string', strictOptional: true, description: 'Source (default: the current one).' },
+    about: { type: 'array', items: { type: 'string' }, strictOptional: true, description: 'Subject page slugs to reclassify; only the records about them are re-placed.' },
+    role: { type: 'string', enum: ROLE_ENUM, strictOptional: true, description: 'The household_role to give each about subject (needs about).' },
   },
   scope: 'write',
   localOnly: true,
@@ -667,8 +667,8 @@ const household_replace: Operation = {
   handler: async (ctx, p) => {
     if (ctx.remote !== false) throw opError('permission_denied', 'household_replace runs only on the brain host.', 'Ask the brain\'s owner to run gbrain household replace.');
     rejectDryRun(ctx, p, 'household_replace', 'Run gbrain household list to inspect the current records.');
-    const sourceId = pageMutationSource(ctx, p, 'household_replace');
-    const about = parseAboutSubjects(ctx, 'household_replace', p.about, { allowEmptyArray: false });
+    const sourceId = pageMutationSource(ctx, p, 'household_replace', { rejectNull: true });
+    const about = parseAboutSubjects(ctx, 'household_replace', p.about, { allowEmptyArray: false, rejectNull: true });
     const role = p.role as string | undefined;
     if (role !== undefined && !(HOUSEHOLD_ROLES as readonly string[]).includes(role)) throw invalidParam(ctx, 'household_replace', 'role', 'household_replace: unknown role.', { choices: ROLE_ENUM });
     if (role !== undefined && !about) throw invalidParam(ctx, 'household_replace', 'about', 'household_replace: role needs about to name the subject page.', { example: ['people/alice-example'] });
