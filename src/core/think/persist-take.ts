@@ -162,6 +162,7 @@ export async function persistTakeFromSynthesis(
         brainDir,
         sourceId: opts.sourceId,
         trust: derivation.trust,
+        requireFile: true,
         ...(opts.lockTimeoutMs !== undefined ? { lockTimeoutMs: opts.lockTimeoutMs } : {}),
       },
       { claim, kind: 'take', holder, source: 'think' },

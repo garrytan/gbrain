@@ -9,5 +9,6 @@ important: data-loss
 - An edit saved to the page's file while a take is being added is kept.
 - `gbrain think --take` without a source writes only to a page in the `default` source. Before, when the page existed only in another source, it could copy that page's takes into a new file in `default`; now it writes nothing and reports `page_not_found`.
 - Restoring a page's takes section no longer deletes a take `consolidate` stored after the section was dropped.
-- With write-through off, `gbrain takes extract --from-pages` skips a page whose take numbers changed while it ran and continues, instead of stopping with `take_row_collision`.
+- With write-through off, `gbrain takes extract --from-pages` numbers its takes again when `consolidate` took one of the numbers meanwhile, instead of stopping with `take_row_collision`.
+- `consolidate` leaves facts unconsolidated when their page was deleted while it ran, instead of attaching them to a take on the deleted page.
 - Schema migrations 142 and 144 resize `takes.embedding` in one transaction, so an upgrade stopped partway keeps the old column, index and vectors. A brain whose upgrade stopped there on an earlier release, without the column or without its index, completes on the next `gbrain apply-migrations --yes` with every take kept, and `gbrain takes embed` computes the missing vectors again. Brains that already recorded migration 144 are not touched (#12857).

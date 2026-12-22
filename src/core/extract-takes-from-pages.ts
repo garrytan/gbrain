@@ -479,7 +479,6 @@ export async function extractTakesFromPages(
           stoppedMidPage = true;
           break;
         }
-        const composed = appendTakesToPageBody(body, rows, await nextTakeRow(engine, page, body));
         const { operations } = await import('./operations.ts');
         const putPage = operations.filter(operation => !operation.localOnly).find(operation => operation.name === 'put_page');
         if (!putPage) throw new Error('put_page operation missing (gbrain build issue)');
@@ -488,12 +487,22 @@ export async function extractTakesFromPages(
           engine, config, logger: { info: () => {}, warn: () => {}, error: () => {} },
           dryRun: false, remote: false, sourceId: page.source_id,
         };
-        await putPage.handler(ctx, {
-          slug: page.slug,
-          content: composed.body,
-          expected_revision: managedSnapshot!.revision,
-        });
-        claimsExtracted += composed.rowNums.length;
+        // put_page refuses a number a `consolidate` run took since it was read, with nothing written: number again.
+        for (let attempt = 1; ; attempt++) {
+          const composed = appendTakesToPageBody(body, rows, await nextTakeRow(engine, page, body));
+          try {
+            await putPage.handler(ctx, {
+              slug: page.slug,
+              content: composed.body,
+              expected_revision: managedSnapshot!.revision,
+            });
+          } catch (err) {
+            if (attempt < 3 && (err as { code?: string })?.code === 'take_row_collision') continue;
+            throw err;
+          }
+          claimsExtracted += composed.rowNums.length;
+          break;
+        }
       } else {
         const { rowNums, mirror } = await appendTakesToPageMdFirst(
           { engine, slug: page.slug, brainDir: repoDir, sourceId: page.source_id }, rows,
@@ -503,8 +512,7 @@ export async function extractTakesFromPages(
       }
     } catch (err) {
       const code = (err as { code?: string; writeError?: string })?.code ?? (err as { writeError?: string })?.writeError;
-      // take_row_collision: a `consolidate` that ran since the numbers were read stored its take under one of them; the next run numbers past it.
-      if (fromDatabase && (code === 'revision_conflict' || code === 'page_identity_changed' || code === 'source_changed' || code === 'take_row_collision'
+      if (fromDatabase && (code === 'revision_conflict' || code === 'page_identity_changed' || code === 'source_changed'
         || (!managedJournalWrites && code === 'owner_unavailable'))) {
         skipPage(page.slug, code);
         continue;

@@ -428,7 +428,7 @@ export async function runPhaseConsolidate(
           if (existing.length === 0) {
             // #12365: another writer may have stored a take since the lookup, a second consolidate this same claim: both
             // are read again under the lock every numbering writer holds.
-            await lockTakeNumbers(tx, pageId);
+            if (!await lockTakeNumbers(tx, { id: pageId, source_id: b.source_id, slug: b.entity_slug })) return { result: null, rows: [] };
             existing = await promoted(tx);
             takeRow.row_num = await nextStoredTakeRow(tx, pageId);
           }
@@ -448,8 +448,10 @@ export async function runPhaseConsolidate(
           } else {
             const inserted = await tx.addTakesBatch([takeRow]);
             if (inserted < 1) return { result: null, rows: [] };
+            // Stamped with the time under the lock: `now()` is when this transaction began, which can be before a fence
+            // that never held this take was dropped (prepareCanonicalProjections compares the two).
             const idRows = await tx.executeRaw<{ id: number }>(
-              `SELECT id FROM takes WHERE page_id = $1 AND row_num = $2`,
+              `UPDATE takes SET created_at = clock_timestamp() WHERE page_id = $1 AND row_num = $2 RETURNING id`,
               [pageId, takeRow.row_num],
             );
             if (idRows.length === 0) return { result: { created: true, takeId: null }, rows: [] };

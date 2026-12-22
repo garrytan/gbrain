@@ -237,6 +237,22 @@ for (const backend of testBackends()) {
       await expectPromotedKept(brain);
     }), 180_000);
 
+    test('think --take refuses when the file is deleted while it is numbering', () => promotedBrain(databaseUrl, async brain => {
+      const engine = afterStatement(brain.engine, /FROM takes WHERE page_id=\$1$/, async () => { rmSync(brain.path); });
+      const result = await think(engine);
+      expect({ row: result.take_row, refused: result.warnings.some(w => w.includes('mirror_unavailable')) }).toEqual({ row: null, refused: true });
+      expect(existsSync(brain.path)).toBe(false);
+      expect(await claims(brain)).toEqual([...FENCED, [3, PROMOTED]]);
+    }), 180_000);
+
+    test('consolidate leaves the facts of a page deleted while it runs unconsolidated', () => promotedBrain(databaseUrl, async brain => {
+      await seedSecond(brain.engine);
+      const engine = afterStatement(brain.engine, /FROM takes\s+WHERE page_id = \$1 AND claim = \$2/, async () => { await brain.engine.softDeletePage(SLUG, { sourceId: 'default' }); });
+      expect((await runPhaseConsolidate(engine, {})).details).toMatchObject({ facts_consolidated: 0, takes_written: 0 });
+      expect(await claims(brain)).toEqual([...FENCED, [3, PROMOTED]]);
+      expect(await brain.engine.executeRaw('SELECT count(*)::int AS n FROM facts WHERE consolidated_at IS NULL AND consolidated_into IS NULL')).toEqual([{ n: 3 }]);
+    }), 180_000);
+
     test('two overlapping consolidate runs promote one cluster once', () => promotedBrain(databaseUrl, async brain => {
       await seedSecond(brain.engine);
       const engine = afterStatement(brain.engine, /FROM takes\s+WHERE page_id = \$1 AND claim = \$2/, async () => { await runPhaseConsolidate(brain.engine, {}); });
@@ -245,27 +261,49 @@ for (const backend of testBackends()) {
       expect(await brain.engine.executeRaw(`SELECT count(*)::int AS n FROM facts f JOIN takes t ON t.id = f.consolidated_into WHERE t.claim = $1`, [SECOND])).toEqual([{ n: 3 }]);
     }), 180_000);
 
+    const databaseOnly = async (brain: Brain) => {
+      await brain.engine.setConfig('sync.write_through', 'false');
+      _resetWriteThroughCacheForTest();
+      await claimWorktree(brain.engine, 'default', brain.root);
+    };
+    const put = async (engine: BrainEngine, content: string) => {
+      const { revision } = (await engine.readPageSnapshot(SLUG, { sourceId: 'default' }))!;
+      await operationsByName.put_page!.handler({ engine, config: { engine: engine.kind }, logger: { info() {}, warn() {}, error() {} }, dryRun: false, remote: false, sourceId: 'default' } as never,
+        { slug: SLUG, content, expected_revision: revision });
+    };
+    const dropTakes = async (engine: BrainEngine) => {
+      await put(engine, PAGE.slice(0, PAGE.indexOf('## Takes')));
+      expect(await engine.executeRaw("SELECT held_reason FROM derived_generations WHERE state = 'held'")).toEqual([{ held_reason: 'fence_absent' }]);
+    };
+
+    // One PGLite connection cannot hold two transactions open.
+    if (backend === 'postgres') test('restoring a dropped takes section keeps a take whose consolidate transaction began before the drop', () => promotedBrain(databaseUrl, async brain => {
+      await databaseOnly(brain);
+      await seedSecond(brain.engine);
+      const { engine } = brain;
+      const consolidating = new Proxy(engine, {
+        get(inner, key) {
+          if (key === 'transaction') return (fn: (tx: BrainEngine) => Promise<unknown>) => inner.transaction(async tx => { await tx.executeRaw('SELECT now()'); await dropTakes(engine); return fn(tx); });
+          const value = Reflect.get(inner, key, inner);
+          return typeof value === 'function' ? value.bind(inner) : value;
+        },
+      });
+      expect((await runPhaseConsolidate(consolidating, {})).details).toMatchObject({ facts_consolidated: 3, takes_written: 1 });
+      await put(engine, PAGE);
+      expect((await claims(brain)).filter(([row]) => row !== 3)).toEqual([...FENCED, [4, SECOND]]);
+      expect(await engine.executeRaw(`SELECT count(*)::int AS n FROM facts f JOIN takes t ON t.id = f.consolidated_into WHERE t.claim = $1`, [SECOND])).toEqual([{ n: 3 }]);
+    }), 180_000);
+
     for (const dropped of [false, true]) {
       test(`takes extract --from-pages with write-through off keeps a take consolidate stores while it is ${dropped ? 'rebuilding a dropped takes section' : 'numbering'}`, () => promotedBrain(databaseUrl, async brain => {
-        await brain.engine.setConfig('sync.write_through', 'false');
-        _resetWriteThroughCacheForTest();
-        await claimWorktree(brain.engine, 'default', brain.root);
-        if (dropped) {
-          const { revision } = (await brain.engine.readPageSnapshot(SLUG, { sourceId: 'default' }))!;
-          await operationsByName.put_page!.handler({ engine: brain.engine, config: { engine: brain.engine.kind }, logger: { info() {}, warn() {}, error() {} }, dryRun: false, remote: false, sourceId: 'default' } as never,
-            { slug: SLUG, content: PAGE.slice(0, PAGE.indexOf('## Takes')), expected_revision: revision });
-          expect(await brain.engine.executeRaw("SELECT held_reason FROM derived_generations WHERE state = 'held'")).toEqual([{ held_reason: 'fence_absent' }]);
-        }
+        await databaseOnly(brain);
+        if (dropped) await dropTakes(brain.engine);
         await seedSecond(brain.engine);
         const engine = afterStatement(brain.engine, dropped ? /resolved_by FROM takes WHERE page_id=\$1 ORDER BY row_num$/ : /FROM takes WHERE page_id=\$1$/,
           async () => { expect((await runPhaseConsolidate(brain.engine, {})).details).toMatchObject({ takes_written: 1 }); });
-        const first = await bootstrap(engine);
+        expect(await bootstrap(engine)).toMatchObject({ claims_extracted: 2, pages_skipped: 0 });
         await expectPromotedKept(brain);
         expect((await claims(brain)).slice(0, 4)).toEqual([...FENCED, [3, PROMOTED], [4, SECOND]]);
-        if (!dropped) {
-          expect(first).toMatchObject({ claims_extracted: 0, pages_skipped: 1 });
-          expect(await bootstrap(brain.engine)).toMatchObject({ claims_extracted: 2, pages_skipped: 0 });
-        }
         expect((await claims(brain)).slice(4)).toEqual([[5, EXTRACTED[0]], [6, EXTRACTED[1]]]);
       }), 180_000);
     }

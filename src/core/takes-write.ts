@@ -101,6 +101,8 @@ export interface TakesWriteTarget {
   lockTimeoutMs?: number;
   /** #5575 I2: a deriver's tier for the added row (`think --take`); absent, the row is undeclared. */
   trust?: WriteTrust;
+  /** `add` refuses (`mirror_unavailable`) a page whose file is missing instead of creating it. */
+  requireFile?: boolean;
 }
 
 /**
@@ -229,7 +231,7 @@ export async function resolveTakesWritePath(
 /** The page of `slug` in `sourceId`; an unnamed source is 'default', whose file `resolveTakesFilePath` reads. */
 async function getPageId(engine: BrainEngine, slug: string, sourceId = 'default'): Promise<number> {
   const rows = await engine.executeRaw<{ id: number }>(
-    `SELECT id FROM pages WHERE slug = $1 AND source_id = $2 LIMIT 1`,
+    `SELECT id FROM pages WHERE slug = $1 AND source_id = $2 AND deleted_at IS NULL LIMIT 1`,
     [slug, sourceId],
   );
   if (!rows[0]) {
@@ -580,11 +582,13 @@ export async function nextTakeRow(engine: BrainEngine, page: { id: number; sourc
   return nextFreeRowNum({ compiled_truth: body, timeline: '' }, await storedFenceRows(engine, page.source_id, page.slug, page.id));
 }
 
-/** Holds the page's row until the transaction ends: a writer that numbers and stores a new take of the page takes it before it reads the used numbers. */
-export async function lockTakeNumbers(tx: BrainEngine, pageId: number): Promise<{ id: number; source_id: string; slug: string }> {
-  const [page] = await tx.executeRaw<{ source_id: string; slug: string }>('SELECT source_id, slug FROM pages WHERE id = $1 FOR NO KEY UPDATE', [pageId]);
-  if (!page) throw new TakesWriteError('page_not_found', `Page ${pageId} was deleted before its take was written.`, 'Run a brain sync first, or check the slug/source.');
-  return { id: pageId, ...page };
+/**
+ * Holds the page's row until the transaction ends: a writer that numbers and stores a new take of the page takes it
+ * before it reads the used numbers. Returns false when the page was deleted or renamed since the caller looked it up.
+ */
+export async function lockTakeNumbers(tx: BrainEngine, page: { id: number; source_id: string; slug: string }): Promise<boolean> {
+  return (await tx.executeRaw('SELECT 1 FROM pages WHERE id = $1 AND source_id = $2 AND slug = $3 AND deleted_at IS NULL FOR NO KEY UPDATE',
+    [page.id, page.source_id, page.slug])).length > 0;
 }
 
 /**
@@ -595,23 +599,24 @@ export async function lockTakeNumbers(tx: BrainEngine, pageId: number): Promise<
  * P1-4/F4: once the file is written it is canonical, so a failed database step is a warning the next reconcile heals (a
  * throw would make the caller retry and duplicate the durable row); before that it throws with nothing written.
  */
-async function publishNewTakes(engine: BrainEngine, pageId: number, read: () => string, compose: (body: string, firstRow: number) => { body: string; mirror: TakeBatchInput[] },
-  write: (body: string) => void, opts: { trust?: WriteTrust; carryStored?: boolean } = {}): Promise<string | undefined> {
+async function publishNewTakes(target: Pick<TakesWriteTarget, 'engine' | 'slug' | 'sourceId' | 'trust'>, pageId: number, read: () => string, compose: (body: string, firstRow: number) => { body: string; mirror: TakeBatchInput[] },
+  write: (body: string) => void, carryStored: boolean): Promise<string | undefined> {
+  const page = { id: pageId, source_id: target.sourceId ?? 'default', slug: target.slug };
   let written = false;
   try {
-    await maintenanceTransaction(engine, async tx => {
-      const page = await lockTakeNumbers(tx, pageId);
+    await maintenanceTransaction(target.engine, async tx => {
+      if (!await lockTakeNumbers(tx, page)) throw new TakesWriteError('page_not_found', `Page ${page.slug} (source=${page.source_id}) was deleted or renamed before its take was written.`, 'Look the page up again.');
       let file: string, body: string, firstRow: number;
       do {
         file = read();
-        body = opts.carryStored ? await withStoredTakesFence(tx, pageId, file) : file;
+        body = carryStored ? await withStoredTakesFence(tx, pageId, file) : file;
         firstRow = await nextTakeRow(tx, page, body);
       } while (read() !== file);
       const next = compose(body, firstRow);
       write(next.body);
       written = true;
       await tx.addTakesBatch(next.mirror);
-    }, opts.trust);
+    }, target.trust);
   } catch (err) {
     if (!written) throw err;
     return mirrorErrorMessage(err);
@@ -675,7 +680,10 @@ export async function addTakeToPage(
       target.engine, target.brainDir, target.slug, target.sourceId,
     );
     let rowNum = 0;
-    const mirrorWarning = await publishNewTakes(target.engine, pageId, () => (existsSync(path) ? readFileSync(path, 'utf-8') : ''), (body, firstRow) => {
+    // A file this write has seen stays required: one deleted meanwhile would come back holding the takes only.
+    let present = target.requireFile === true;
+    const read = () => ((present ||= existsSync(path)) ? readPageBody(path) : '');
+    const mirrorWarning = await publishNewTakes(target, pageId, read, (body, firstRow) => {
       // F1: guard only fires when a fence ALREADY exists (an empty/fence-less body
       // parses to zero warnings) — a whole-fence re-render must not delete rows
       // this version couldn't parse.
@@ -697,7 +705,7 @@ export async function addTakeToPage(
         since_date: input.sinceDate, source: input.source,
         active: true, superseded_by: null,
       }] };
-    }, next => writePageBody(path, next, writeRoot, target.slug), { trust: target.trust, carryStored: true });
+    }, next => writePageBody(path, next, writeRoot, target.slug), true);
     return { rowNum, mirror: { written: true, path, ...(mirrorWarning ? { mirror_warning: mirrorWarning } : {}) } };
   });
 }
@@ -744,12 +752,12 @@ export async function appendTakesToPageMdFirst(
     // Mirror md→DB with the reconcile primitive, exactly as the fence now
     // states the appended rows. Unlike addTakeToPage, a missing file REFUSES
     // (readPageBody's mirror_unavailable) — see the contract note above.
-    const mirrorWarning = await publishNewTakes(target.engine, pageId, () => readPageBody(path), (body, firstRow) => {
+    const mirrorWarning = await publishNewTakes(target, pageId, () => readPageBody(path), (body, firstRow) => {
       const next = appendTakesToPageBody(body, rows, firstRow);
       rowNums = next.rowNums;
       const appended = new Set(rowNums);
       return { body: next.body, mirror: parseTakesFence(next.body).takes.filter(t => appended.has(t.rowNum)).map(t => toBatchInput(pageId, t)) };
-    }, next => writePageBody(path, next, writeRoot, target.slug), { carryStored: true });
+    }, next => writePageBody(path, next, writeRoot, target.slug), true);
     return { rowNums, mirror: { written: true, path, ...(mirrorWarning ? { mirror_warning: mirrorWarning } : {}) } };
   });
 }
@@ -836,7 +844,7 @@ export async function supersedeTakeOnPage(
     let newRowNum = 0;
     // Mirror BOTH affected rows exactly as the fence now states them:
     // old → inactive + superseded_by pointer, new → active append.
-    const mirrorWarning = await publishNewTakes(target.engine, pageId, () => readPageBody(path), (body, firstRow) => {
+    const mirrorWarning = await publishNewTakes(target, pageId, () => readPageBody(path), (body, firstRow) => {
       const parsed = parseTakesFence(body);
       assertFenceRoundTrips(parsed); // F1: refuse a whole-fence re-render that would drop skipped rows.
       const targetRow = findFenceRow(parsed.takes, rowNum, target.allowList, target.slug);
@@ -863,7 +871,7 @@ export async function supersedeTakeOnPage(
       newRowNum = superseded.newRowNum;
       return { body: superseded.body, mirror: parseTakesFence(superseded.body).takes.flatMap(t =>
         t.rowNum === rowNum ? [toBatchInput(pageId, t, newRowNum)] : t.rowNum === newRowNum ? [toBatchInput(pageId, t, null)] : []) };
-    }, next => writePageBody(path, next, writeRoot, target.slug));
+    }, next => writePageBody(path, next, writeRoot, target.slug), false);
     return { oldRow: rowNum, newRow: newRowNum, mirror: { written: true, path, ...(mirrorWarning ? { mirror_warning: mirrorWarning } : {}) } };
   });
 }
