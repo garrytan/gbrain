@@ -1707,8 +1707,12 @@ function keepReplacedText(file: string, next: string): void {
     throw e;
   }
   if (next.startsWith(current)) return;
-  try { copyFileSync(file, `${file}.replaced-${segmentHash(current).slice(0, 12)}`, constants.COPYFILE_EXCL); } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+  for (let n = 1; ; n++) {
+    const copy = `${file}.replaced-${segmentHash(current).slice(0, 12)}${n > 1 ? `-${n}` : ''}`;
+    try { copyFileSync(file, copy, constants.COPYFILE_EXCL); return; } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+    }
+    if (readFileSync(copy, 'utf8') === current) return; // that copy may have been edited since
   }
 }
 

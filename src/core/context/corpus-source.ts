@@ -40,6 +40,9 @@ import { join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { pruneDir } from '../sync.ts';
 import {
+  CORPUS_FAILURE_SUFFIX,
+  CORPUS_PROGRESS_LOCK_SUFFIX,
+  CORPUS_PROGRESS_SUFFIX,
   CORPUS_UNRESOLVED_STAMP,
   SESSION_SOURCE_LOCK_SUFFIX,
   SESSION_SOURCE_SUFFIX,
@@ -119,13 +122,12 @@ function updateSessionSource(
   let locked = false;
   for (let i = 0; i < LOCK_ATTEMPTS && !locked; i++) {
     try {
-      writeFileSync(lock, `${process.pid}\n`, { flag: 'wx', mode: 0o600 });
+      writeFileSync(lock, corpusLockText(), { flag: 'wx', mode: 0o600 });
       locked = true;
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'EEXIST') return readSessionSource(spoolDir, sessionId);
       try {
-        if (Date.now() - statSync(lock).mtimeMs > LOCK_STALE_MS && isOwnMark(lock)) rmSync(lock, { force: true });
-        else sleepSync(LOCK_RETRY_MS);
+        if (Date.now() - statSync(lock).mtimeMs <= LOCK_STALE_MS || !breakStaleLock(lock)) sleepSync(LOCK_RETRY_MS);
       } catch { /* lock vanished: retry */ }
     }
   }
@@ -328,17 +330,37 @@ export function isOwnFolder(dir: string, gbrainHome: string, path: string): bool
   try { return realpathSync(dir) === join(realpathSync(gbrainHome), path); } catch { return false; }
 }
 
-/** Whether nothing or only a mark gbrain writes (one JSON object, a lock's process id, or an empty file) is at `path`. */
+/** Whether nothing is at `path`, or only an empty file, `{}` or a mark with the fields gbrain writes (#13401). */
 export function isOwnMark(path: string): boolean {
   try {
     if (!lstatSync(path).isFile()) return false;
     const text = readFileSync(path, 'utf8').trim();
-    if (/^\d*$/.test(text)) return true;
-    const value: unknown = JSON.parse(text);
-    return typeof value === 'object' && value !== null && !Array.isArray(value);
+    if (!text || LOCK_TEXT.test(text)) return true;
+    if (text === '{}') return true;
+    const mark = JSON.parse(text) as Record<string, unknown> | null;
+    // `.ingested`, `.in-progress`, `.progress`, `.failures.json` and `.source.json`
+    return typeof mark?.ingested_at === 'string' || typeof mark?.claimed_at === 'string'
+      || (mark?.version === 1 && (Array.isArray(mark.turns) || typeof mark.last_code === 'string' || typeof mark.session_id === 'string'));
   } catch (e) {
     return (e as NodeJS.ErrnoException).code === 'ENOENT';
   }
+}
+
+/** Whether every mark a sweep would replace beside the corpus file `full` is gbrain's own. */
+export function corpusMarksAreOwn(full: string): boolean {
+  return ['.ingested', '.in-progress', CORPUS_PROGRESS_SUFFIX, CORPUS_PROGRESS_LOCK_SUFFIX, CORPUS_FAILURE_SUFFIX].every(suffix => isOwnMark(full + suffix));
+}
+
+/** What a lock holds; older versions wrote only the process id. */
+export const corpusLockText = () => `gbrain ${process.pid}\n`;
+const LOCK_TEXT = /^(?:gbrain )?\d+$/;
+
+/** Clears the stale lock at `path`; false when it isn't gbrain's. A bare number may be the user's own text, so that file is set aside. */
+export function breakStaleLock(path: string): boolean {
+  if (!isOwnMark(path)) return false;
+  if (/^\d/.test(readFileSync(path, 'utf8').trim())) renameSync(path, `${path}.stale-${Date.now()}`);
+  else rmSync(path, { force: true });
+  return true;
 }
 
 export interface CorpusSourceHolds {

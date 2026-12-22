@@ -41,12 +41,11 @@ import {
   CORPUS_DETERMINISTIC_FAILURE_CODES, CORPUS_FAILURE_SUFFIX, corpusFailureHeld, CORPUS_NON_TERMINAL_SKIPS, CORPUS_PROGRESS_LOCK_SUFFIX, CORPUS_PROGRESS_SUFFIX, CORPUS_WINDOW_FAILURE_CAP,
   corpusFileCompletion, corpusFileFinished, parseCorpusProgress, parseWbFileName, readCorpusFailure, type CorpusFailureRecord,
 } from './corpus-segments.ts';
-import { isOwnMark } from './corpus-source.ts';
+import { breakStaleLock, corpusLockText, corpusMarksAreOwn } from './corpus-source.ts';
 
 export { parseCorpusTurns, type CorpusTurn };
 
 /** Every mark a sweep writes, replaces or removes beside a corpus file. */
-const CORPUS_MARK_SUFFIXES = ['.ingested', '.in-progress', CORPUS_PROGRESS_SUFFIX, CORPUS_PROGRESS_LOCK_SUFFIX, CORPUS_FAILURE_SUFFIX] as const;
 
 /** Per-file window cap per sweep; longer files converge over later sweeps. */
 export const CORPUS_WINDOWS_PER_SWEEP = 8;
@@ -324,14 +323,14 @@ export function sameCorpusFileStat(a: CorpusFileStat | null, b: CorpusFileStat):
 async function acquireLock(lockPath: string): Promise<boolean> {
   for (let attempt = 0; attempt < LOCK_ATTEMPTS; attempt++) {
     try {
-      await writeFile(lockPath, `${process.pid}\n`, { flag: 'wx', mode: 0o600 });
+      await writeFile(lockPath, corpusLockText(), { flag: 'wx', mode: 0o600 });
       return true;
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'EEXIST') return false;
     }
     const age = await stat(lockPath).then((s) => Date.now() - s.mtimeMs, () => 0);
-    if (age > LOCK_STALE_MS) await rm(lockPath, { force: true }).catch(() => {});
-    else await new Promise((r) => setTimeout(r, LOCK_RETRY_MS));
+    try { if (age > LOCK_STALE_MS && breakStaleLock(lockPath)) continue; } catch { /* another sweep cleared it first */ }
+    await new Promise((r) => setTimeout(r, LOCK_RETRY_MS));
   }
   return false;
 }
@@ -855,16 +854,15 @@ export async function selectCorpusCandidates(
   let alreadyIngested = 0;
   let foreignMarks = 0;
   // #13401: a name of the user's own may read as a mark; its file is left alone rather than its mark replaced.
-  const marksAreOwn = (name: string) => CORPUS_MARK_SUFFIXES.every(suffix => !entrySet.has(name + suffix) || isOwnMark(join(dir, name + suffix)));
   for (const name of txtFiles) {
     const full = join(dir, name);
     let state: ReturnType<typeof corpusFileCompletion> = 'pending';
     if (entrySet.has(name + '.ingested')) {
       try { state = corpusFileCompletion(full, name); } catch { state = 'changed'; }
-      if (state === 'legacy' && !overBudget() && marksAreOwn(name)) await adoptFinishedCorpusFile(full).catch(() => false);
+      if (state === 'legacy' && !overBudget() && corpusMarksAreOwn(full)) await adoptFinishedCorpusFile(full).catch(() => false);
     }
     if (corpusFileFinished(state)) alreadyIngested++;
-    else if (!marksAreOwn(name)) foreignMarks++;
+    else if (!corpusMarksAreOwn(full)) foreignMarks++;
     else if (entrySet.has(name + CORPUS_FAILURE_SUFFIX) && parked(full)) {
       if (deferred.length < batchLimit) deferred.push(name);
     } else if (candidates.length < batchLimit) candidates.push(name);
