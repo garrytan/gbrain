@@ -88,6 +88,7 @@ describe('the preview table', () => {
       expect(refused(line)?.suggestion).toBe('Move --dry-run before the --.');
     }
     expect(refused('files clean notes --dry-run -- x')).toBeNull();
+    expect(refused('files clean notes --yes -- --dry-run=sk-example-secret')?.message).toContain('may not read a --dry-run=… after --');
   });
 
   test('--dry-run never becomes the value of the flag before it', () => {
@@ -276,6 +277,11 @@ describe('the reported commands change nothing', () => {
     const r = await cli('git', 'commit-push', '--path', repo, '-m', '--dry-run', '--', 'example.redirect');
     expect({ exit: r.exitCode, preview: /dry.run/i.test(r.stdout + r.stderr) }).toEqual({ exit: 0, preview: true });
     expect(spawnSync('git', ['-C', repo, 'rev-parse', '--verify', 'HEAD'], { encoding: 'utf8' }).status).not.toBe(0);
+    for (const tail of [['-m', '--help'], ['#', '-m', '--help']]) { // --help is a commit message here, so help prints nothing and git runs
+      const helped = await cli('git', 'commit-push', '--path', repo, 'example.redirect', '-m', '--dry-run', ...tail);
+      expect({ tail, exit: helped.exitCode, preview: /dry.run/i.test(helped.stdout + helped.stderr) }).toEqual({ tail, exit: 0, preview: true });
+      expect(spawnSync('git', ['-C', repo, 'rev-parse', '--verify', 'HEAD'], { encoding: 'utf8' }).status).not.toBe(0);
+    }
     const guard = await cli('git', '-m', '--dry-run', '--path', 'guard', 'commit-push', '--install');
     expect({ exit: guard.exitCode, said: guard.stderr.includes('belong to gbrain git guard') }).toEqual({ exit: 1, said: true });
     const takes = await cli('takes', 'extract', '--from-pages', '--dry-run');

@@ -142,8 +142,8 @@ function dryRunToken(command: string, args: readonly string[]): { token: string;
   const typed = (tokens: readonly string[]) => tokens.filter(a => DRY_RUN.test(a)).map(a => a.split('=')[0]!);
   const read = typed(end < 0 ? args : args.slice(0, end));
   if (read.length) return { token: read.includes('--dry-run') ? '--dry-run' : read[0]!, late: false };
-  const late = end < 0 || PASSES_ON_AFTER_DASHES[command] !== undefined && PASSES_ON_AFTER_DASHES[command] === args[0] ? [] : typed(args.slice(end + 1));
-  return late.length ? { token: late[0]!, late: true } : undefined;
+  const late = end < 0 || PASSES_ON_AFTER_DASHES[command] !== undefined && PASSES_ON_AFTER_DASHES[command] === args[0] ? [] : args.slice(end + 1).filter(a => DRY_RUN.test(a));
+  return late.length ? { token: late[0]!.replace(/=[\s\S]*/, '=…'), late: true } : undefined;
 }
 
 const hasFlag = (args: readonly string[], flags: readonly string[]) => args.some(a => flags.includes(a.split('=')[0]!));
@@ -256,11 +256,16 @@ export function previewArgs(command: string, args: readonly string[]): string[] 
   return dryRunToken(command, line) ? repeatDryRun(command, line) : [...args];
 }
 
-/** main()'s call, with the whole argv after the global flags: exits 2 on a refusal, else leaves `argv` with a `--dry-run` no other flag or comment can take away. */
-export function refuseIgnoredDryRun(argv: string[]): void {
+/**
+ * main()'s call, with the whole argv after the global flags: exits 2 on a
+ * refusal, else leaves `argv` with a `--dry-run` no other flag or comment can
+ * take away. A line that asks for help is not refused, but it is rewritten too:
+ * git takes the `--help` of `-m --dry-run -m --help` as a message and commits.
+ */
+export function refuseIgnoredDryRun(argv: string[], helpRequested = false): void {
   const [command, ...args] = argv as [string, ...string[]];
   const asked = routeCommand(command === 'ask' ? 'query' : command, args);
   const refusal = dryRunRefusal(asked.command, asked.subArgs);
-  if (refusal) exitCliError(refusal, asked.command);
+  if (refusal && !helpRequested) exitCliError(refusal, asked.command);
   if (previewsDryRun(asked.command, asked.subArgs)) argv.splice(1, args.length, ...previewArgs(command, args));
 }
