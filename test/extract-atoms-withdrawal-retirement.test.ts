@@ -84,7 +84,7 @@ function stubModel(mode: 'full' | 'empty', tokens: readonly string[] = [WITHDRAW
       providerId: 'anthropic',
     };
   };
-  return { prompts, chat: chat as never };
+  return { prompts, chat };
 }
 
 type EngineKind = 'pglite' | 'postgres';
@@ -182,10 +182,14 @@ async function remoteReadsToken(engine: BrainEngine, sourceId: string, slug: str
   return text.includes(token);
 }
 
-function runExtract(engine: BrainEngine, sourceId: string, model: ReturnType<typeof stubModel>) {
+function runExtract(
+  engine: BrainEngine,
+  sourceId: string,
+  model: { chat: (opts: { messages: Array<{ content: unknown }> }) => Promise<ChatResult> },
+) {
   return withEnv({ GBRAIN_HOME: scratch }, () => runPhaseExtractAtoms(engine, {
     sourceId,
-    _chat: model.chat,
+    _chat: model.chat as never,
     _transcripts: [],
   }));
 }
