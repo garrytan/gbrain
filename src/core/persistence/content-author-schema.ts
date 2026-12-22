@@ -42,6 +42,16 @@ export function dropDocumentImportClaim(intent: Record<string, unknown>): void {
   for (const key of ['ingested_via', 'content_author']) if (intent[key] === DOCUMENT_IMPORT_AUTHOR) delete intent[key];
 }
 /**
+ * The author a journaled write declares for its text: its own channel for a remote caller, else the channel it names. An
+ * import is always a `put_page`, so no other operation can name the importer (#13341), also when its request was queued
+ * by an older version or did not pass page admission.
+ */
+export function writeContentAuthor(row: { operation: string; authority: { remote: boolean }; intent: Record<string, unknown> | null }): string | null {
+  if (row.authority.remote) return `mcp:${row.operation}`;
+  const named = [row.intent?.content_author, row.intent?.ingested_via].find((value) => typeof value === 'string') as string | undefined;
+  return named === undefined || (named === DOCUMENT_IMPORT_AUTHOR && row.operation !== 'put_page') ? null : named;
+}
+/**
  * The backfill's author for a page the rule before GST-4056 trusted only through its first-ingest stamp (the live
  * revision carries no importer request): speaker markers honor it as before, fence acceptance does not.
  */

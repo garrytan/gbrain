@@ -129,6 +129,26 @@ for (const kind of testBackends()) {
     });
   });
 
+  describe(`a fact remembered on a document's note (${kind})`, () => {
+    test('stays in the note, also when the caller passes back where the note came from', () =>
+      managedBrain(async ({ engine, ctx, root }) => {
+        const slug = 'projects/prices-csv';
+        const dir = path.join(process.env.GBRAIN_HOME!, 'documents');
+        fs.mkdirSync(path.join(dir, 'projects'), { recursive: true });
+        fs.writeFileSync(path.join(dir, 'projects', 'prices.csv'), csv(12));
+        expect((await importFolder(engine, dir)).counts).toEqual({ imported: 1, skipped: 0, errors: 0 });
+        for (const [key, fact] of [['ingested_via', 'The supplier confirmed a discount.'], ['content_author', 'The supplier moved to Lyon.']] as const) {
+          await operationsByName.remember!.handler(ctx, { fact, entity: slug, provenance: 'call', request_id: randomUUID(), [key]: 'import-document' });
+          expect((await importFolder(engine, dir)).counts).toEqual({ imported: 0, skipped: 1, errors: 0 });
+          expect((await engine.getPage(slug, { sourceId: 'default' }))!.compiled_truth).toContain(fact);
+          expect(fs.readFileSync(path.join(root, `${slug}.md`), 'utf8')).toContain(fact);
+        }
+      }, {
+        databaseUrl: kind === 'postgres' ? process.env.DATABASE_URL : undefined,
+        setup: ({ root }) => { fs.writeFileSync(path.join(root, '.gitignore'), '\n'); durableGitRepo(root, ['.gitignore']); },
+      }), 120_000);
+  });
+
   describe(`a document imported again into a managed brain (${kind})`, () => {
     test('what was written in the note stays in the page and in its file; an untouched, queued or deleted note follows the document', () =>
       managedBrain(async ({ engine, ctx, root }) => {
@@ -184,6 +204,13 @@ for (const kind of testBackends()) {
           expect((await importFolder(engine, dir)).counts).toEqual({ imported: 0, skipped: 1, errors: 0 });
           expect(await inBoth(remark)).toEqual([true, true]);
         }
+
+        await submitPageMutation(ctx, { operation: 'put_page', documentImport: true, params: await put(markdown) });
+        // `documentImport` leaves the name in the request, as admission did before this rule.
+        await submitPageMutation(ctx, { operation: 'edit_page', documentImport: true, params: { slug: SLUG, request_id: randomUUID(),
+          ingested_via: 'import-document', expected_revision: await revisionOf(engine), edits: [{ old_text: 'Widget', new_text: 'Widget (queued before the upgrade)' }] } });
+        expect((await importFolder(engine, dir)).counts).toEqual({ imported: 0, skipped: 1, errors: 0 });
+        expect(await inBoth('queued before the upgrade')).toEqual([true, true]);
       }, {
         databaseUrl: kind === 'postgres' ? process.env.DATABASE_URL : undefined,
         setup: ({ root }) => { fs.writeFileSync(path.join(root, '.gitignore'), '\n'); durableGitRepo(root, ['.gitignore']); },

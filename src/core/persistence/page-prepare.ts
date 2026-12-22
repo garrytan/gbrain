@@ -1,6 +1,7 @@
 import { isEmbedSkipped } from '../embed-skip.ts';
 import { sizeStateField } from '../page-embedding-budget.ts';
 import { enterClaimStep, waitingOnWhile, type ClaimPhaseClock } from './claim-phase.ts';
+import { writeContentAuthor } from './content-author-schema.ts';
 import { boundedReads } from './bounded-reads.ts';
 import { isQuarantined, quarantineOutcome } from '../quarantine.ts';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
@@ -1290,7 +1291,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
     source_uri: typeof p.source_uri === 'string' ? p.source_uri : null,
     ingested_via: typeof p.ingested_via === 'string' ? p.ingested_via : null,
     keepIngestColumns: keepsIngestColumns(row),
-    content_author: row.authority.remote ? `mcp:${row.operation}` : typeof p.content_author === 'string' ? p.content_author : typeof p.ingested_via === 'string' ? p.ingested_via : null,
+    content_author: writeContentAuthor(row),
     ...(gateTrust ? { writeGate: { ...gateInput(gateTrust, row.id), ...(versionTags ? { replaceTags: versionTags } : snapshot?.tags?.length ? { existingTags: snapshot.tags } : {}) } } : {}),
     // Provenance compares the caller's page with the stored one, so it runs before the server's trust marker is stamped.
     prepareFrontmatter: page => {
