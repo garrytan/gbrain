@@ -130,7 +130,6 @@ export async function performFullSync(
   const reasons = await scanClassicReasons(engine, { sourceId: opts.sourceId, company, anchorPath, gitRoot: gitContextRoot, from: null, to: headCommit,
     imports: known?.any === true ? 1 : 0 });
   const importUnreadable: UncheckablePath[] = [];
-  const importedSlugs: string[] = [];
   let result: import('../import.ts').RunImportResult;
   try {
     result = await runImport(engine, importArgs, {
@@ -156,7 +155,6 @@ export async function performFullSync(
       // shared gate below; don't let runImport double-record or write its own.
       managedBookmark: true,
       noExtract: true,
-      ...(opts.noExtract ? { onImportedSlugs: (slugs: string[]) => { importedSlugs.push(...slugs); } } : {}),
       noticeRun: 'sync',
       // #5988: a held rename destination whose old page changed is held, never imported as a new page.
       heldPaths: new Set(holds?.heldPaths),
@@ -169,10 +167,6 @@ export async function performFullSync(
         return undefined;
       },
     });
-    if (importedSlugs.length > 0) {
-      const { withdrawFactsOffers } = await import('../../core/facts/offered-text.ts');
-      await withdrawFactsOffers(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, importedSlugs);
-    }
     if (opts.signal?.aborted) throw new ImportAbortError('interrupted', 1, result);
   } catch (error) {
     assertSourceFilesystemActive(true);

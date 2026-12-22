@@ -8,12 +8,12 @@
  */
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
-import { clearStaleFactsAuthorityOnSkipSql } from '../engine-sql/derived-coverage.ts';
-import type { DueDerivedPageRow } from '../engine-sql/derived-coverage-queries.ts';
+import { clearStaleFactsAuthorityOnSkipSql, probeDerivedCoverageSchemaSql } from '../engine-sql/derived-coverage.ts';
+import { listOpenFactsJobsSql, listOpenFactsMarksSql, listSavedPagesSql, type DueDerivedPageRow } from '../engine-sql/derived-coverage-queries.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { readManagedMode } from '../persistence/managed-mode.ts';
-import { computeExtractableContentHash, isMissingDerivedCoverageSchemaError } from './durable-coverage.ts';
+import { computeExtractableContentHash } from './durable-coverage.ts';
 
 const WITHDRAW_BATCH = 500;
 
@@ -24,53 +24,58 @@ export function factsOfferKey(sourceId: string, slug: string, text: string): str
   return `${offerKeyPrefix(sourceId, slug)}${createHash('sha256').update(text).digest('hex').slice(0, 16)}`;
 }
 
+/** The body a job or mark is compared with; null for a segmented page, which is compared by revision or body generation. */
+const inlineText = ({ page }: PageSnapshot): string | null => isSegmentedPage(page) ? null : page.compiled_truth;
+
 /** Whether the page still holds the text this job was submitted for. A job submitted by hand names no version and reads the page as it is. */
 export function jobTextStillOffered(snapshot: PageSnapshot, sourceId: string, data: Record<string, unknown>, key: string | null): boolean {
-  const { page, revision } = snapshot;
-  const namesText = key !== null && key.startsWith(offerKeyPrefix(sourceId, page.slug));
-  if (namesText && !isSegmentedPage(page)) return key === factsOfferKey(sourceId, page.slug, page.compiled_truth);
-  if (typeof data.revision === 'string') return data.revision === revision;
+  const { slug } = snapshot.page;
+  const text = inlineText(snapshot);
+  const namesText = key !== null && key.startsWith(offerKeyPrefix(sourceId, slug));
+  if (namesText && text !== null) return key === factsOfferKey(sourceId, slug, text);
+  if (typeof data.revision === 'string') return data.revision === snapshot.revision;
   return !namesText;
 }
 
 /** Whether the page still holds the text its waiting mark was made for. */
 export function markTextStillOffered(snapshot: PageSnapshot, row: Pick<DueDerivedPageRow, 'write_policy'>): boolean {
   const offer = row.write_policy;
-  if (isSegmentedPage(snapshot.page)) {
+  const text = inlineText(snapshot);
+  if (text === null) {
     if (offer?.authority_body_generation != null) return offer.authority_body_generation === snapshot.bodyGeneration;
   } else if (offer?.authority_extractable_hash != null) {
-    return offer.authority_extractable_hash === computeExtractableContentHash(snapshot.page.compiled_truth);
+    return offer.authority_extractable_hash === computeExtractableContentHash(text);
   }
   return (offer?.authority_revision ?? offer?.pending_revision) === snapshot.revision;
 }
 
-/** Ends every waiting offer for pages a run just saved with `--no-extract`. A managed job already ends when its page's revision changes. */
-export async function withdrawFactsOffers(engine: BrainEngine, sourceId: string, slugs: readonly string[]): Promise<void> {
-  if (slugs.length === 0 || await readManagedMode(engine)) return;
+/**
+ * Ends the offers a run found for the pages it just saved with `--no-extract`: waiting jobs, jobs that have not called
+ * the model yet, and waiting marks. An offer another command made while the run was going stays. A managed job already
+ * ends when its page's revision changes.
+ */
+export async function withdrawFactsOffers(engine: BrainEngine, sourceId: string, saved: { since: string | null; slugs: readonly string[] }): Promise<void> {
+  if ((saved.since === null && saved.slugs.length === 0) || await readManagedMode(engine)) return;
+  const pages = await listSavedPagesSql(engine, sourceId, saved.since, saved.slugs);
+  const hasMarks = await probeDerivedCoverageSchemaSql(engine);
   const { MinionQueue } = await import('../minions/queue.ts');
   const queue = new MinionQueue(engine);
-  for (let i = 0; i < slugs.length; i += WITHDRAW_BATCH) {
-    const batch = slugs.slice(i, i + WITHDRAW_BATCH);
-    const jobs = await engine.executeRaw<{ id: number }>(
-      `SELECT id FROM minion_jobs
-        WHERE name = 'facts-absorb' AND status IN ('waiting', 'delayed', 'paused')
-          AND data->>'sourceId' = $1 AND data->>'slug' = ANY($2::text[])`,
-      [sourceId, batch]);
-    await queue.cancelJobs(jobs.map(job => Number(job.id)), {
-      reason: 'no_extract: the page was saved again with --no-extract', rootStatuses: ['waiting', 'delayed', 'paused'],
+  for (let i = 0; i < pages.length; i += WITHDRAW_BATCH) {
+    const batch = pages.slice(i, i + WITHDRAW_BATCH);
+    const marks = hasMarks ? await listOpenFactsMarksSql(engine, batch.map(page => page.id), saved.since) : [];
+    const sent = new Set(marks.filter(mark => mark.sent).map(mark => mark.page_id));
+    const jobs = await listOpenFactsJobsSql(engine, sourceId, {
+      slugs: batch.map(page => page.slug), unsentSlugs: batch.filter(page => !sent.has(page.id)).map(page => page.slug), before: saved.since,
     });
-    try {
-      const marked = await engine.executeRaw<{ page_id: number; revision: string }>(
-        `SELECT p.id AS page_id, p.knowledge_revision::text AS revision
-           FROM page_extraction_state s JOIN pages p ON p.id = s.page_id
-          WHERE s.pipeline = 'facts_backstop' AND s.outcome IN ('pending', 'deferred', 'failed')
-            AND p.source_id = $1 AND p.slug = ANY($2::text[]) AND p.deleted_at IS NULL AND p.knowledge_revision IS NOT NULL`,
-        [sourceId, batch]);
-      for (const row of marked) {
-        await clearStaleFactsAuthorityOnSkipSql(engine, { pageId: Number(row.page_id), revision: row.revision, reason: 'no_extract' });
-      }
-    } catch (err) {
-      if (!isMissingDerivedCoverageSchemaError(err)) throw err;
+    await queue.cancelJobs(jobs.map(job => job.id), {
+      reason: 'no_extract: the page was saved again with --no-extract', rootStatuses: ['waiting', 'delayed', 'paused', 'active'],
+    });
+    if (!hasMarks) continue;
+    const marked = new Set(marks.map(mark => mark.page_id));
+    const queued = new Set(jobs.map(job => job.slug));
+    for (const page of batch) {
+      if (page.revision === null || !(marked.has(page.id) || queued.has(page.slug))) continue;
+      await clearStaleFactsAuthorityOnSkipSql(engine, { pageId: page.id, revision: page.revision, reason: 'no_extract', endUndispatchedLease: true });
     }
   }
 }

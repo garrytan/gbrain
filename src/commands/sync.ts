@@ -185,6 +185,8 @@ export interface SyncOpts {
   noPull?: boolean;
   noEmbed?: boolean;
   noExtract?: boolean;
+  /** The person ran `--no-extract`, so fact extraction still waiting for the saved pages ends too (#13452). `noExtract` alone can also mean that another phase extracts. */
+  factsDeclined?: boolean;
   /**
    * #3969: opt back into per-poll ingest_log rows. By default a sync that
    * landed nothing (no pages written, no chunks, no failures acknowledged)
@@ -544,7 +546,7 @@ export async function syncOneSource(
     full: shared.full,
     noPull: shared.noPull,
     noEmbed: shared.noEmbed,
-    noExtract: shared.noExtract,
+    noExtract: shared.noExtract, factsDeclined: shared.noExtract,
     skipFailed: shared.skipFailed,
     retryFailed: shared.retryFailed,
     noSchemaPack: shared.noSchemaPack,

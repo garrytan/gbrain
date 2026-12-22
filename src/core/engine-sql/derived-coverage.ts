@@ -373,6 +373,7 @@ export async function clearStaleFactsAuthorityOnSkipSql(
     reason: string;
     preserveCovered?: boolean;
     extractableHash?: string | null;
+    endUndispatchedLease?: boolean;
     inTransaction?: boolean;
     lockedPage?: LockedPageSnapshot;
   },

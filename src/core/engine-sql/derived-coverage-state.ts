@@ -181,7 +181,7 @@ export function enrichWritePolicy(
 ): DerivedCoverageWritePolicy | null {
   if (!writePolicy && !pendingRevision) return null;
   return {
-    ...writePolicy,
+    ...(writePolicy ?? { origin_kind: 'mcp:put_page' }),
     ...(pendingRevision ? { pending_revision: pendingRevision } : {}),
     ...(extractableHash ? { authority_extractable_hash: extractableHash } : {}),
     ...(bodyGeneration != null ? { authority_body_generation: bodyGeneration } : {}),
@@ -530,6 +530,8 @@ export interface ClearAuthorityOnSkipInput {
   reason: string;
   preserveCovered?: boolean;
   extractableHash?: string | null;
+  /** Also end a running attempt that has not called the model yet; its next check before the call then fails. */
+  endUndispatchedLease?: boolean;
 }
 
 export function transitionClearAuthorityOnSkip(
@@ -596,7 +598,7 @@ export function transitionClearAuthorityOnSkip(
     || existing.write_policy?.authority_revision === input.revision
     || existing.write_policy?.pending_revision === input.revision
   );
-  if (sameRevisionScope && (liveLease || hasCutC || held)) {
+  if (sameRevisionScope && ((liveLease && !input.endUndispatchedLease) || hasCutC || held)) {
     return { write: null, result: false };
   }
   if (existing !== null && isContentCoveredOutcome(existing.outcome) && existing.covered_revision === input.revision) {
