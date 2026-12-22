@@ -113,11 +113,11 @@ describe('#13202 gbrain sources harden and the crontab', () => {
     } finally { database.stop(true); }
   }, 60_000);
 
-  test('two repositories hardened at the same moment both keep their line', async () => {
+  for (const [name, homes] of Object.entries({ 'two repositories': [root, root], 'two brains of one user': [root, join(root, 'second-brain')] })) test(name + ' hardened at the same moment both keep their line', async () => {
     writeFileSync(table, mine);
     const mod = join(import.meta.dir, '..', 'src', 'core', 'brain-repo-durability.ts');
-    const installIn = (id: string) => Bun.spawn([process.execPath, '-e', 'const m = await import(' + JSON.stringify(mod) + '); console.log(m.installDurabilityCron(' + JSON.stringify(id) + ', ' + JSON.stringify(repo) + ", 'main', 1800, false, 'linux').status)"],
-      { env: { ...process.env, CRON_SLEEP: '2' }, stdout: 'pipe', stderr: 'inherit' });
+    const installIn = (id: string, n: number) => Bun.spawn([process.execPath, '-e', 'const m = await import(' + JSON.stringify(mod) + '); console.log(m.installDurabilityCron(' + JSON.stringify(id) + ', ' + JSON.stringify(repo) + ", 'main', 1800, false, 'linux').status)"],
+      { env: { ...process.env, CRON_SLEEP: '2', GBRAIN_HOME: homes[n] }, stdout: 'pipe', stderr: 'inherit' });
     await withEnv(env(), async () => {
       const both = ['notes', 'blog'].map(installIn);
       for (const p of both) expect((await new Response(p.stdout).text()).trim()).toBe('fixed');

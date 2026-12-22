@@ -873,7 +873,8 @@ its own line. It changes nothing in the crontab, says why, and exits non-zero
 when `crontab -l` fails, when you edited that line, or when it belongs to another
 brain that has a source with the same id. It recognizes a line by GBrain's
 comment or by the full path of the pull script; a line without either, such as
-one that uses `$HOME` and has no comment, gets a second schedule beside it.
+one that uses `$HOME` and has no comment, gets a second schedule beside it. If you
+changed only the interval, for example `*/30` to `*/10`, hardening sets it back.
 
 After upgrading GBrain, run `gbrain sources harden <source-id>` on each machine
 with an already-hardened source to refresh its local hook and

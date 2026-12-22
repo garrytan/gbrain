@@ -1044,13 +1044,13 @@ function readCrontab(env: NodeJS.ProcessEnv): string {
   throw new Error(`crontab -l failed (${why}), so the crontab was left unchanged`);
 }
 
-/**
- * Replace this user's crontab with `change(table)`. Writing replaces the whole table, so nothing is written unless it was
- * just read (#13202), and one lock keeps two gbrain processes from dropping each other's line. The environment is passed
- * explicitly: Bun otherwise finds `crontab` on the PATH the process started with.
- */
+/** Replace this user's crontab with `change(table)`. Writing replaces the whole table, so nothing is written unless it was
+ * just read (#13202), and one lock per user, whatever the brain, keeps two gbrain processes from dropping each other's line.
+ * The environment is passed explicitly: Bun otherwise finds `crontab` on the PATH the process started with. */
 export function updateCrontab(env: NodeJS.ProcessEnv, change: (table: string) => string): void {
-  const lock = acquireNativeLockSync(join(ensureGbrainHome(), 'crontab.lock'), { timeoutMs: 30_000 });
+  const userHome = env.HOME ? join(env.HOME, '.gbrain') : ensureGbrainHome();
+  mkdirSync(userHome, { recursive: true, mode: 0o700 });
+  const lock = acquireNativeLockSync(join(userHome, 'crontab.lock'), { timeoutMs: 30_000 });
   if (!lock) throw new Error('another gbrain process is still changing the crontab, so it was left unchanged; retry once it finishes');
   try {
     const table = readCrontab(env);
