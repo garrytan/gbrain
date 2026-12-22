@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 362647,
-    "stdoutSha256": "fd71d8053aa844cdda41affee4ca27dc8124176431386bc8f70a935e96044d6f",
+    "stdoutBytes": 362745,
+    "stdoutSha256": "a18a0a4532e65c131182149b1badc64e6c72d04af596660a9b8087dd31fcb279",
     "toolNames": [
       "remember",
       "entity",
@@ -8986,7 +8986,7 @@
               "type": "number"
             },
             "match": {
-              "description": "List candidate fact ids whose text contains this; never purges.",
+              "description": "List candidate fact ids whose text contains this; never purges. With status: the purged fact's whole text, to search every place for it again (it is not stored).",
               "type": "string"
             },
             "reason": {

@@ -19,7 +19,7 @@ import { readSegmentedBody } from '../page-body/ingest.ts';
 import { faultPoint } from '../persistence/fault-points.ts';
 import { PURGED_FACT_IDS_KEY } from '../engine-sql/timeline.ts';
 import { mirroredFactTimelineDetails } from '../engine-sql/facts-purge.ts';
-import { linkedEntryPatterns, listPurgePlaceBodies, listPurgePlaceTables, listPurgePlaceVersionBodies, readSeparateFacts, searchPurgePlaceTable, type PlaceBody, type PlaceNeedles, type PlaceTable } from '../engine-sql/purge-places.ts';
+import { linkedEntryPatterns, listPurgePlaceBodies, listPurgePlaceTables, listPurgePlaceVersionBodies, readOneSnapshot, readSeparateFacts, searchPurgePlaceTable, type PlaceBody, type PlaceNeedles, type PlaceTable } from '../engine-sql/purge-places.ts';
 
 /** A place that holds the words (`found`) or was not read to its end (`unchecked`, with the `reason`). */
 export interface PurgePlace {
@@ -218,7 +218,7 @@ export async function searchPurgePlaces(engine: BrainEngine, input: PlaceSearchI
   if (input.restore) await database(engine);
   else {
     await engine.transaction(async tx => {
-      await tx.executeRaw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+      await readOneSnapshot(tx.executeRaw.bind(tx));
       await database(tx);
     }, { readOnly: true }).catch((error: unknown) => {
       const reason = stopped(error);

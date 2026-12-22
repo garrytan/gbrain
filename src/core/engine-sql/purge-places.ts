@@ -5,7 +5,9 @@
  */
 import { DELETION_INVENTORY } from '../deletion-inventory.ts';
 import { outcomeMarkerSql } from '../facts/audit-sources.ts';
+import { quoteIdentifier } from '../search/embedding-column.ts';
 import type { EngineRawRead } from './cli-reads-ops.ts';
+import { joinFragments, renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 
 /** One inventory table as this database has it: the columns to search and how a row is tied to the source and named. */
 export interface PlaceTable { table: string; columns: Array<{ name: string; bytes: boolean }>; has: ReadonlySet<string> }
@@ -48,34 +50,31 @@ export function linkedEntryPatterns(markers: readonly string[]): string[] {
 
 /** The rows of one table that hold a needle, grouped by the page they belong to: the first 20 groups, `total` counting all of them. The claim's words on one of `separatePages` are that page's own fact (`readSeparateFacts`). */
 export async function searchPurgePlaceTable(raw: EngineRawRead, place: PlaceTable, sourceId: string, needles: PlaceNeedles, separatePages: readonly string[] = []): Promise<PlaceRow[]> {
-  if (!place.columns.length) return [];
-  const params: unknown[] = [sourceId];
-  const param = (value: unknown) => `$${params.push(value)}::text[]`;
-  const text = place.columns.some(c => !c.bytes), bytes = place.columns.some(c => c.bytes);
-  const linkedAt = needles.linked.length ? param(needles.linked) : null;
-  const loweredAt = needles.lowered.length && text ? param(needles.lowered) : null;
-  const claimsAt = needles.claims.length && bytes ? param(needles.claims) : null;
-  const linked = linkedAt ? place.columns.map(c => { const v = c.bytes ? `encode(t.${c.name},'escape')` : `t.${c.name}::text`; return `(strpos(${v},'fact_id=')>0 AND ${v} ~ ANY(${linkedAt}))`; }) : [];
-  const quoted = place.columns.flatMap(c => c.bytes ? (claimsAt ? [`EXISTS (SELECT 1 FROM unnest(${claimsAt}) n WHERE strpos(lower(encode(t.${c.name},'escape')),lower(encode(convert_to(n,'UTF8'),'escape')))>0)`] : [])
-    : loweredAt ? [`EXISTS (SELECT 1 FROM unnest(${loweredAt}) n WHERE strpos(lower(t.${c.name}::text),n)>0)`] : []);
+  const read = (c: PlaceTable['columns'][number]) => c.bytes ? sqlFragment`encode(t.${trustedSql(quoteIdentifier(c.name))},'escape')` : sqlFragment`t.${trustedSql(quoteIdentifier(c.name))}::text`;
+  const linked = needles.linked.length ? place.columns.map(c => sqlFragment`COALESCE(strpos(${read(c)},'fact_id=')>0 AND ${read(c)} ~ ANY(${needles.linked}::text[]),false)`) : [];
+  const quoted = needles.claims.length ? place.columns.map(c => c.bytes
+    ? sqlFragment`EXISTS (SELECT 1 FROM unnest(${needles.claims}::text[]) n WHERE strpos(lower(${read(c)}),lower(encode(convert_to(n,'UTF8'),'escape')))>0)`
+    : sqlFragment`EXISTS (SELECT 1 FROM unnest(${needles.lowered}::text[]) n WHERE strpos(lower(${read(c)}),n)>0)`) : [];
   if (!linked.length && !quoted.length) return [];
-  const any = (parts: string[]) => parts.length ? `COALESCE(${parts.map(p => `COALESCE(${p},false)`).join(' OR ')},false)` : 'false';
-  const own = place.has.has('source_id'), page = place.table === 'links' ? 'from_page_id' : 'page_id';
-  const joined = !own && place.has.has(page);
-  const slug = place.table === 'facts' ? 'COALESCE(t.entity_slug, t.source_markdown_slug)' : place.table === 'pages' || own && place.has.has('slug') ? 't.slug' : own && place.has.has('page_slug') ? 't.page_slug' : joined ? 'p.slug' : 'NULL';
-  const state = place.table === 'pages' ? "CASE WHEN t.deleted_at IS NULL THEN 'live' ELSE 'trashed' END"
-    : place.table === 'persistence_requests' ? "CASE WHEN t.state IN ('committed','conflict','failed','cancelled') THEN 'receipt' ELSE 'queued' END" : 'NULL';
-  // A segment text a stored body still uses is reported with that body.
-  const unused = place.table === 'page_segment_texts' && place.has.has('sha256')
-    ? ' AND NOT EXISTS (SELECT 1 FROM page_body_manifest m WHERE m.source_id=t.source_id AND m.sha256=t.sha256)' : '';
-  // An extraction outcome row is bookkeeping with a fixed text, never a copy of a user's claim (#7778).
-  const outcome = place.table === 'facts' ? ` AND NOT ${outcomeMarkerSql('t')}` : '';
-  const others = separatePages.length ? ` WHERE q.linked OR q.slug IS NULL OR q.slug <> ALL(${param(separatePages)})` : '';
-  return raw<PlaceRow>(`SELECT q.source, q.slug, q.state, bool_or(q.linked) AS linked, bool_or(q.quoted) AS quoted, count(*)::int AS rows, (count(*) OVER ())::int AS total FROM (
-      SELECT ${own ? 't.source_id' : joined ? 'p.source_id' : 'NULL'}::text AS source, ${slug}::text AS slug, ${state}::text AS state, ${any(linked)} AS linked, ${any(quoted)} AS quoted
-      FROM ${place.table} t${joined ? ` JOIN pages p ON p.id=t.${page}` : ''}
-      WHERE ${own ? 't.source_id=$1' : joined ? 'p.source_id=$1' : '$1::text IS NOT NULL'}${unused}${outcome} AND (${any([...linked, ...quoted])})) q${others}
-    GROUP BY 1, 2, 3 ORDER BY q.slug COLLATE "C" NULLS LAST, 3 LIMIT 20`, params);
+  const any = (parts: SqlFragment[]) => parts.length ? sqlFragment`(${joinFragments(parts, ' OR ')})` : sqlFragment`false`;
+  const own = place.has.has('source_id'), page = place.table === 'links' ? 'from_page_id' : 'page_id', joined = !own && place.has.has(page);
+  const slug = place.table === 'facts' ? sqlFragment`COALESCE(t.entity_slug, t.source_markdown_slug)` : place.table === 'pages' || own && place.has.has('slug') ? sqlFragment`t.slug`
+    : own && place.has.has('page_slug') ? sqlFragment`t.page_slug` : joined ? sqlFragment`p.slug` : sqlFragment`NULL`;
+  const state = place.table === 'pages' ? sqlFragment`CASE WHEN t.deleted_at IS NULL THEN 'live' ELSE 'trashed' END`
+    : place.table === 'persistence_requests' ? sqlFragment`CASE WHEN t.state IN ('committed','conflict','failed','cancelled') THEN 'receipt' ELSE 'queued' END` : sqlFragment`NULL`;
+  const scope = own ? sqlFragment`t.source_id=${sourceId}` : joined ? sqlFragment`p.source_id=${sourceId}` : sqlFragment`true`;
+  // A segment text a stored body still uses is reported with that body. An extraction outcome row is bookkeeping with a
+  // fixed text, never a copy of a user's claim (#7778).
+  const skip = place.table === 'page_segment_texts' && place.has.has('sha256')
+    ? sqlFragment` AND NOT EXISTS (SELECT 1 FROM page_body_manifest m WHERE m.source_id=t.source_id AND m.sha256=t.sha256)`
+    : place.table === 'facts' ? sqlFragment` AND NOT ${trustedSql(outcomeMarkerSql('t'))}` : sqlFragment``;
+  const { text, params } = renderFragment(sqlFragment`SELECT q.source, q.slug, q.state, bool_or(q.linked) AS linked, bool_or(q.quoted) AS quoted, count(*)::int AS rows, (count(*) OVER ())::int AS total FROM (
+      SELECT ${own ? sqlFragment`t.source_id` : joined ? sqlFragment`p.source_id` : sqlFragment`NULL`}::text AS source, ${slug}::text AS slug, ${state}::text AS state, ${any(linked)} AS linked, ${any(quoted)} AS quoted
+      FROM ${trustedSql(quoteIdentifier(place.table))} t${joined ? sqlFragment` JOIN pages p ON p.id=t.${trustedSql(quoteIdentifier(page))}` : sqlFragment``}
+      WHERE ${scope}${skip} AND ${any([...linked, ...quoted])}) q
+    WHERE q.linked OR q.slug IS NULL OR q.slug <> ALL(${[...separatePages]}::text[])
+    GROUP BY 1, 2, 3 ORDER BY q.slug COLLATE "C" NULLS LAST, 3 LIMIT 20`);
+  return raw<PlaceRow>(text, params);
 }
 
 /** A segmented body to read whole: a page's live one (`generation` null; `trashed` when the page is soft-deleted) or a generation its saved versions use. */
@@ -108,6 +107,9 @@ export async function readSeparateFacts(raw: EngineRawRead, sourceId: string, re
       WHERE n.slug IS NOT NULL AND NOT EXISTS (SELECT 1 FROM purged WHERE subject=n.slug) ORDER BY 1, 2`, [sourceId, request, claims]);
   return { about: [...new Set(rows.map(r => r.about))], pages: [...new Set(rows.map(r => r.slug))], files: [...new Set(rows.flatMap(r => [`${r.slug}.md`, ...(r.path ? [r.path] : [])]))] };
 }
+
+/** Reads that follow in this transaction see one snapshot. Must be its first statement. */
+export const readOneSnapshot = (raw: EngineRawRead) => raw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
 
 /** gbrain_fact_fingerprint of a claim, to check that text a user types is the purged one. */
 export async function readClaimFingerprint(raw: EngineRawRead, claim: string): Promise<string | null> {

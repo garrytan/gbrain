@@ -4,8 +4,7 @@
  * text (SQL-text golden `sql-text/timeline.json`); PGLite runs the same
  * statements (docs/designs/refactor-wave-1/w1-inventory.md, "timeline").
  *
- * The JSONB batch insert keeps master's executeRaw path (executeRawJsonb over
- * the executor); the engine re-resolves the executor on each batchRetry
+ * The engine re-resolves the batch insert's executor on each batchRetry
  * attempt. All five timeline reads take `ScopedRead` so Postgres binds
  * `app.scopes` under GBRAIN_RLS_SCOPE_BINDING=1.
  */
@@ -15,7 +14,6 @@ import type {
   TimelineEntry, TimelineInput, TimelineOpts,
   ChronicleTimelineRow, ChronicleTimelineOpts, LastSeenResult,
 } from '../types.ts';
-import { executeRawJsonb } from '../sql-query.ts';
 import { sanitizeForJsonb, buildTimelineRows } from '../batch-rows.ts';
 import { finalizeLastSeen } from '../chronicle/last-seen.ts';
 import { privatePagesFilterForCaller, privateTimelineEventFilterForCaller } from '../search/private-visibility.ts';
@@ -84,20 +82,16 @@ export async function addTimelineEntriesBatch(exec: SqlExecutor, entries: Timeli
     // `date` stays text in the recordset and is cast v.date::date in the SELECT,
     // exactly as the old unnest shape did.
     const rows = buildTimelineRows(entries);
-    const result = await executeRawJsonb(
-      exec,
-      `INSERT INTO timeline_entries (page_id, date, source, summary, detail)
+    const { rows: filed } = await exec.run(sqlFragment`
+       INSERT INTO timeline_entries (page_id, date, source, summary, detail)
        SELECT p.id, v.date::date, v.source, v.summary, v.detail
-       FROM jsonb_to_recordset(($1::jsonb)->'rows')
+       FROM jsonb_to_recordset(${JSON.stringify(rows)}::text::jsonb)
          AS v(slug text, date text, source text, summary text, detail text, source_id text)
        JOIN pages p ON p.slug = v.slug AND p.source_id = v.source_id AND p.deleted_at IS NULL
-       WHERE ${notPurgedMirrorSql('v.detail', 'p.source_id')}
+       WHERE ${trustedSql(notPurgedMirrorSql('v.detail', 'p.source_id'))}
        ON CONFLICT (page_id, date, md5(summary), source) DO NOTHING
-       RETURNING 1`,
-      [],
-      [{ rows }],
-    );
-    return result.length;
+       RETURNING 1`);
+    return filed.length;
   }
 
 
@@ -325,12 +319,12 @@ export async function updateTimelineDetails(exec: SqlExecutor, pageId: number, r
 
 export interface CanonicalTimelineRow { date: string; source: string; summary: string; detail: string }
 
-const INSERT_CANONICAL_TIMELINE_SQL = `INSERT INTO timeline_entries (page_id,date,source,summary,detail)
-    SELECT $1,r.date::date,r.source,r.summary,r.detail FROM jsonb_to_recordset($2::text::jsonb) AS r(ord integer,date text,source text,summary text,detail text)
-    WHERE ${notPurgedMirrorSql('r.detail', '(SELECT source_id FROM pages WHERE id=$1)')}
-    ORDER BY r.ord
-    ON CONFLICT (page_id,date,md5(summary),source) DO NOTHING`;
-
 export async function insertCanonicalTimelineRows(exec: SqlExecutor, pageId: number, rows: readonly CanonicalTimelineRow[]): Promise<void> {
-  await exec.executeRaw(INSERT_CANONICAL_TIMELINE_SQL, [pageId, JSON.stringify(rows.map((row, ord) => ({ ord, ...row })))]);
+  await exec.run(sqlFragment`INSERT INTO timeline_entries (page_id,date,source,summary,detail)
+    SELECT p.id,r.date::date,r.source,r.summary,r.detail
+      FROM jsonb_to_recordset(${JSON.stringify(rows.map((row, ord) => ({ ord, ...row })))}::text::jsonb) AS r(ord integer,date text,source text,summary text,detail text)
+      JOIN pages p ON p.id=${pageId}
+    WHERE ${trustedSql(notPurgedMirrorSql('r.detail', 'p.source_id'))}
+    ORDER BY r.ord
+    ON CONFLICT (page_id,date,md5(summary),source) DO NOTHING`);
 }

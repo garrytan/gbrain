@@ -7,10 +7,10 @@
           {
             "lane": "pool",
             "params": [
-              "object"
+              "string"
             ],
-            "sql": "INSERT INTO timeline_entries (page_id, date, source, summary, detail) SELECT p.id, v.date::date, v.source, v.summary, v.detail FROM jsonb_to_recordset(($1::jsonb)->'rows') AS v(slug text, date text, source text, summary text, detail text, source_id text) JOIN pages p ON p.slug = v.slug AND p.source_id = v.source_id AND p.deleted_at IS NULL ON CONFLICT (page_id, date, md5(summary), source) DO NOTHING RETURNING 1",
-            "textSha256": "92426c186138e36392752cd6048f9f7aabce12980de33ed4ec77c6f10c38a259"
+            "sql": "INSERT INTO timeline_entries (page_id, date, source, summary, detail) SELECT p.id, v.date::date, v.source, v.summary, v.detail FROM jsonb_to_recordset($1::text::jsonb) AS v(slug text, date text, source text, summary text, detail text, source_id text) JOIN pages p ON p.slug = v.slug AND p.source_id = v.source_id AND p.deleted_at IS NULL WHERE (btrim(COALESCE(v.detail,'')) !~ '^fact_id=[0-9]+$' OR NOT EXISTS ( SELECT 1 FROM config pf WHERE pf.key='purge_fact.ids.'||p.source_id AND strpos(pf.value,','||substr(btrim(v.detail),9)||',')>0)) ON CONFLICT (page_id, date, md5(summary), source) DO NOTHING RETURNING 1",
+            "textSha256": "cc1c1031c60461438357aabae3043a7eab64c0d79aad9fec34c9ae85332bbaea"
           }
         ]
       },
@@ -24,10 +24,12 @@
               "string",
               "string",
               "string",
+              "string",
+              "string",
               "string"
             ],
-            "sql": "WITH page_state AS ( SELECT id FROM pages WHERE slug = $1 AND source_id = $2 FOR KEY SHARE ), inserted AS ( INSERT INTO timeline_entries (page_id, date, source, summary, detail) SELECT id, $3::date, $4, $5, $6 FROM page_state ON CONFLICT (page_id, date, md5(summary), source) DO NOTHING RETURNING 1 ) SELECT EXISTS(SELECT 1 FROM page_state) AS page_exists, EXISTS(SELECT 1 FROM inserted) AS inserted",
-            "textSha256": "a98b104c08f207cb480189e9ff85daec3e2363e4e4295637333ba0ac02b94e4f"
+            "sql": "WITH page_state AS ( SELECT id FROM pages WHERE slug = $1 AND source_id = $2 FOR KEY SHARE ), inserted AS ( INSERT INTO timeline_entries (page_id, date, source, summary, detail) SELECT id, $3::date, $4, $5, $6 FROM page_state, (SELECT $7::text AS detail, $8::text AS source) d WHERE (btrim(COALESCE(d.detail,'')) !~ '^fact_id=[0-9]+$' OR NOT EXISTS ( SELECT 1 FROM config pf WHERE pf.key='purge_fact.ids.'||d.source AND strpos(pf.value,','||substr(btrim(d.detail),9)||',')>0)) ON CONFLICT (page_id, date, md5(summary), source) DO NOTHING RETURNING 1 ) SELECT EXISTS(SELECT 1 FROM page_state) AS page_exists, EXISTS(SELECT 1 FROM inserted) AS inserted",
+            "textSha256": "dedeabd19ff3f41bce0340ab08107d1b85964a75a51d574dbf72538364b2ebf1"
           }
         ]
       },

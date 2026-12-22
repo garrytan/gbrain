@@ -203,7 +203,7 @@ for (const kind of testBackends()) {
     }), 120_000);
 
     test('the same statement saved about someone else stays and is named; the purged entity\'s own copies keep the purge incomplete', () => withEnv(env, async () => {
-      const fact = 'Acme Example repainted the lobby.', { engine } = brain;
+      const fact = 'Acme Example repaved the yard.', { engine } = brain;
       const save = (entity: string) => call(engine, 'remember', { entity, fact, provenance: 'test', visibility: 'world', request_id: randomUUID() });
       for (let n = 10; n < 35; n++) await inline(engine, `notes/a-shared-${n}`, fact);
       for (let n = 10; n < 35; n++) await save(`notes/a-shared-${n}`);

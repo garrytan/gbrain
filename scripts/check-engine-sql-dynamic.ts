@@ -100,6 +100,7 @@ const VETTED_BUILDERS: Record<string, string> = {
   privateLinkOriginFilterFragment: 'src/core/search/private-visibility.ts: constant link-origin visibility predicate over a caller alias',
   privateTimelineEventFilterFragment: 'src/core/search/private-visibility.ts: constant timeline-event visibility predicate over a caller alias',
   privateSnapshotFilterFragment: 'src/core/search/private-visibility.ts: constant snapshot visibility predicate over a caller alias',
+  notPurgedMirrorSql: 'src/core/engine-sql/timeline.ts: constant NOT EXISTS predicate over config, on caller column expressions of the inserted timeline row; no values',
   rederiveHiddenSql: 'src/core/eligibility/sql.ts: constant needs_rederive NOT EXISTS predicate over a literal table name and caller alias; no values',
   derivedHiddenCutoffSql: 'src/core/belief/history.ts: constant historical cutoff predicate over a caller alias and boolean options; no values',
   pageHasMarkedTakeSql: 'src/core/eligibility/sql.ts: constant takes/needs_rederive EXISTS predicate over a caller page alias; no values',
