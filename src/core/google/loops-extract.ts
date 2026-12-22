@@ -385,8 +385,8 @@ function resolveLoopDedupKey(
 const GMAIL_TRUNCATION_MARKER_RE = /(?:^|\n)\[truncated\](?:\n|$)/;
 const GMAIL_OMITTED_MARKER = '_message omitted by gbrain.io (conversation cut to fit)_';
 
-/** The heading `renderThreadPage` gives each message; it escapes a line of the same shape in what a sender wrote. */
-const MESSAGE_HEADING = /^(?=## .*· \d{4}-\d{2}-\d{2} \d{2}:\d{2}$)/m;
+/** The heading `renderThreadPage` gives each message. It must match no line that `renderThreadPage` leaves unescaped in what a sender wrote. */
+const MESSAGE_HEADING = /(?<![^\n])(?=## (?:→ )?\S.* · \d{4}-\d{2}-\d{2} \d{2}:\d{2}(?:\n|$))/;
 const MESSAGE_FRAME = /^## .*\n\n(?:(?:\[Source: |Gmail message link unavailable).*\n\n)?(?:To: .*\n\n)?/;
 
 /**

@@ -75,8 +75,11 @@ describe('trimQuotedReply keeps the sender\'s words around a quote (#13075)', ()
     expect(trimQuotedReply(`>50% of revenue.\n\n${HEADER}\n>What share?`)).toBe('>50% of revenue.');
     expect(trimQuotedReply(`${HEADER}\n>50% of revenue.\n\n> What share?`)).toBe('>50% of revenue.');
     expect(trimQuotedReply(`${HEADER}\n> What share?\n>50% of revenue.`)).toBe('>50% of revenue.');
-    expect(trimQuotedReply(`${HEADER}\n>1. What share?\n\n>50% of revenue.\n\n> 2. By when?\nMonday.`)).toMatch(/>50% of revenue\.\n\nMonday\.$/);
+    expect(trimQuotedReply(`${HEADER}\n>1. What share?\n\n>50% of revenue.\n\n> 2. By when?\nMonday.`)).toBe('>50% of revenue.\n\nMonday.');
+    expect(trimQuotedReply(`${HEADER}\n>1. What share?\n>50% of revenue.`)).toBe('>50% of revenue.');
     expect(trimQuotedReply(`>Can you make it?\nYes, see below.\n\n${HEADER}\n>1. Is it signed?\nYes, signed.`)).toBe('>Can you make it?\nYes, see below.\n\nYes, signed.');
+    expect(trimQuotedReply(`Thanks.\n\n${HEADER}\n>10:00 on Monday?\n>Let me know by\n>2026-12-22 please.`)).toBe('Thanks.');
+    expect(trimQuotedReply(`${HEADER}\n>What share?\n\n>50% of revenue.\n>By when?\nMonday.`)).toBe('>50% of revenue.\nMonday.');
     const report = 'On page 3 the auditor wrote:\n>50% of revenue is at risk.';
     expect(trimQuotedReply(report)).toBe(report);
   });
@@ -95,6 +98,19 @@ describe('trimQuotedReply keeps the sender\'s words around a quote (#13075)', ()
   test('a real reply header after such a sentence still cuts its quote', () => {
     const own = 'On page 3 the auditor wrote:\n"Accounts are fine."\n\nI disagree.';
     expect(trimQuotedReply(`${own}\n\n${HEADER}\n> Any comments?`)).toBe(own);
+  });
+
+  test('an unmarked quote that holds an older reply is left out, however that reply starts', () => {
+    const quote = `Sounds good, thanks!\n\n${HEADER}\nCan you send the numbers?\n\n`;
+    expect(trimQuotedReply(`${quote}>\n> ${HEADER}\n> First draft.`)).toBe('Sounds good, thanks!');
+    expect(trimQuotedReply(`${quote}> On Mon, Dec 21, 2026 at 9:00 AM Bob Example wrote:\n> First draft.`)).toBe('Sounds good, thanks!');
+  });
+
+  test('an attachment between the header and the quote', () => {
+    const read = (isHtml: boolean, ...texts: string[]) => messageBody(texts.map((text) => ({ text, isHtml })));
+    expect(read(false, HEADER, '>1. Is it signed?\nYes, signed today.')).toBe('Yes, signed today.');
+    expect(read(false, HEADER, '>50% at risk?\nNo, less.')).toBe('No, less.');
+    expect(read(true, `<div>${HTML_HEADER}</div>`, '<blockquote style="border-left:1px solid #ccc">Can you send the deck?</blockquote><div>Yes, sending today.</div>')).toBe('Yes, sending today.');
   });
 
   test('comments inside an Outlook Original Message block are still cut (known limit)', () => {
@@ -134,6 +150,15 @@ describe('HTML-only replies (#13075)', () => {
     expect(read(`<blockquote type="cite"><div>${HTML_HEADER}</div><br><div><img src="cid:1"></div></blockquote><div>Approved.</div>`)).toBe('Approved.');
     expect(read(`<div>${HTML_HEADER}</div><blockquote type="cite">Share?</blockquote><div>&gt;50%.</div><blockquote type="cite">When?</blockquote><div>Monday.</div>`)).toBe('>50%.\nMonday.');
     expect(read(`<div>${HTML_HEADER}</div><blockquote class="gmail_quote"><div>Q1?</div><blockquote class="gmail_quote"><div>Old</div></blockquote><div>YES.</div>`)).toContain('YES.');
+  });
+
+  test('a quote block that opens on a line with text', () => {
+    expect(read(`<div>${HTML_HEADER}<blockquote type="cite"><div>Can you send the deck?</div></blockquote></div><div>Yes, sending today.</div>`)).toBe('Yes, sending today.');
+    expect(read(`<div>${HTML_HEADER}</div><blockquote class="gmail_quote"><div>1. Budget?</div></blockquote><div>$50k.<blockquote class="gmail_quote"><div>2. Launch date?</div></blockquote>Friday.</div>`)).toBe('$50k.\n\nFriday.');
+  });
+
+  test('CRLF line ends', () => {
+    expect(read(`<div>Sounds good, thanks!</div>\r\n<div>${HTML_HEADER}</div>\r\n<div>\r\n<div>Can you send the numbers?</div>\r\n<blockquote class="gmail_quote">\r\n<div>${HTML_HEADER}</div>\r\n<div>First draft.</div>\r\n</blockquote>\r\n</div>`)).toBe('Sounds good, thanks!');
   });
 
   test('a sender cannot write the quote marks', () => {
