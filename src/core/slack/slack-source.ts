@@ -184,7 +184,6 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
       if (runScoped(error)) throw error;
       summary.failedFiles++;
       await holds.fail(key, error, { slug });
-      process.stderr.write(`[slack] ${sourceId}: item ${key} failed: ${error instanceof Error ? error.message : String(error)}\n`);
       return false;
     }
   };
@@ -258,11 +257,11 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
   };
 
   /** One day read again on its own (a held day, or a day of a channel that became private). */
-  const rebuildDay = async (info: SlackChannelInfo, day: string, allowDelete = true) => {
+  const rebuildDay = async (info: SlackChannelInfo, day: string) => {
     const messages = (await api!.history(info.id, slackDayStartMs(day, cfg.timezone) / 1000, slackDayStartMs(nextSlackDay(day), cfg.timezone) / 1000, signal))
       .filter(m => !skippedMessage(m, cfg.skip));
     if (messages.length) await publishDay(info, day, messages, slackDayFingerprint({ channel: info, messages, privateOnly: cfg.privateOnly }));
-    else if (allowDelete && (state.channels[info.id]!.days[day] || await pageExists(slugifyPath(slackPagePath(info.id, day))))) await deleteDay(info.id, day);
+    else if (state.channels[info.id]!.days[day] || await pageExists(slugifyPath(slackPagePath(info.id, day)))) await deleteDay(info.id, day);
   };
 
   const pageExists = async (slug: string) =>
@@ -290,22 +289,16 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
       if (!opts.full && ch.days[day]?.fp === fp) continue;
       await handle(key, () => publishDay(info, day, messages, fp), slugifyPath(slackPagePath(channelId, day)));
     }
-    const deleteFloor = Math.max(from, slackAlignToDay(runStart - cfg.lookbackDays * 86_400_000, cfg.timezone));
-    const oldestDay = [...byDay.keys()].sort()[0];
     for (const day of Object.keys(ch.days)) {
       const start = slackDayStartMs(day, cfg.timezone);
       if (byDay.has(day) || start < from || start >= to) continue;
-      if (start < deleteFloor && !(oldestDay && oldestDay < day)) continue;
-      const key = `${channelId}/${day}`;
-      if (!holds.shouldAttempt(key)) continue;
-      await handle(key, () => deleteDay(channelId, day), slugifyPath(ch.days[day]!.path));
+      await handle(`${channelId}/${day}`, () => deleteDay(channelId, day), slugifyPath(ch.days[day]!.path));
     }
-    // Days held by an earlier run and now outside the window are read again on their own without deleting aged-out days.
+    // Days held by an earlier run and now outside the window are read again on their own.
     for (const key of holds.dueHeldKeys()) {
       const day = key.startsWith(`${channelId}/`) ? key.slice(channelId.length + 1) : null;
       if (!day || !/^\d{4}-\d{2}-\d{2}$/.test(day) || byDay.has(day)) continue;
-      const allowDelete = slackDayStartMs(day, cfg.timezone) >= deleteFloor || (oldestDay !== undefined && oldestDay < day);
-      await handle(key, () => rebuildDay(info, day, allowDelete), slugifyPath(slackPagePath(channelId, day)));
+      await handle(key, () => rebuildDay(info, day), slugifyPath(slackPagePath(channelId, day)));
     }
     const horizon = closeCoverageWindow(ch, cfg.lookbackDays);
     for (const day of Object.keys(ch.days)) if (slackDayStartMs(nextSlackDay(day), cfg.timezone) <= horizon) delete ch.days[day];
