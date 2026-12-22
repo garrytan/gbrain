@@ -27,7 +27,7 @@ import { claudeCodeAdapter } from '../src/core/transcripts/claude-code.ts';
 import { parseClaudeSessionFile, parseTranscript } from '../src/core/transcripts/claude-code-jsonl.ts';
 import { codexAdapter } from '../src/core/transcripts/codex.ts';
 import { runTranscriptsIngest } from '../src/core/transcripts/ingest.ts';
-import { redactSession, renderSessionParts } from '../src/core/transcripts/render.ts';
+import { PAGE_CEILING_FILL, redactSession, renderSessionParts } from '../src/core/transcripts/render.ts';
 import type { ParsedSession, TranscriptAdapter } from '../src/core/transcripts/types.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -319,6 +319,33 @@ for (const backend of testBackends()) describe(`[${backend}] pages (repo-less)`,
       expect(first.map(p => p.marked)).toEqual([false, true, true, true]);
       expect((await ingest([path])).pages.imported).toBe(0);
       expect(await parts()).toEqual(first);
+      await engine.executeRaw("INSERT INTO page_purges(source_id, content_hash, slug) SELECT source_id, content_hash, slug FROM pages WHERE slug = $1 AND source_id = 'default'", [first[2]!.slug]);
+      await engine.deletePage(first[2]!.slug, { sourceId: 'default' });
+      await ingest([path]);
+      expect(await parts()).toEqual(first.filter((_, i) => i !== 2));
+    } finally {
+      await engine.executeRaw('DELETE FROM page_purges');
+      await engine.unsetConfig('pages.max_bytes');
+    }
+  });
+
+  test('the first part keeps the later ones labelled when the longer label moved a teammate\'s message out of it', async () => {
+    await engine.setConfig('pages.max_bytes', '50000');
+    try {
+      const path = jsonl('boundary.jsonl', [claudeLine('assistant', at(0), ' sample'.repeat(6407)), claudeLine('user', at(1), '<teammate-message teammate_id="bot">Build report checked</teammate-message>'),
+        ...[2, 3, 4].map(i => claudeLine('user', at(i), `My request ${i} ` + ' sample'.repeat(4500)))]);
+      const parts = () => engine.executeRaw<{ slug: string; marked: boolean; hash: string }>(
+        "SELECT slug, (frontmatter->'speaker_owner') IS NOT NULL AS marked, content_hash AS hash FROM pages WHERE source_id = 'default' AND deleted_at IS NULL ORDER BY (frontmatter->'transcript_import'->>'part')::int");
+      const meta = { harness: 'claude-code' as const, sessionId: 'team-lead', cwd: '/tmp/example', startedAt: at(0), ownerBasis: 'session_user' as const };
+      const saved = (await parsed(claudeCodeAdapter, path))!.messages.map(({ role, timestamp, text }) => ({ role, timestamp, text }));
+      for (const part of renderSessionParts(redactSession({ meta, messages: saved }), { sourcePath: '', owner: { member: 'alice-example' }, partTargetBytes: Math.floor(50_000 * PAGE_CEILING_FILL) }).parts) {
+        await importFromContent(engine, part.slug, part.content, { noEmbed: true, sourceId: 'default', ingested_via: 'cli:transcripts-ingest', source_kind: 'transcript:claude-code' });
+      }
+      expect((await parts()).map(p => p.marked)).toEqual([true, true, true, true]);
+      await ingest([path]);
+      const first = await parts();
+      expect(first.map(p => p.marked)).toEqual([false, true, true, true]);
+      expect((await ingest([path])).pages.imported).toBe(0);
       await engine.executeRaw("INSERT INTO page_purges(source_id, content_hash, slug) SELECT source_id, content_hash, slug FROM pages WHERE slug = $1 AND source_id = 'default'", [first[2]!.slug]);
       await engine.deletePage(first[2]!.slug, { sourceId: 'default' });
       await ingest([path]);

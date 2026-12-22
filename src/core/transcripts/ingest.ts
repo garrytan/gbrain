@@ -743,8 +743,8 @@ export async function transcriptPageCeiling(engine: BrainEngine): Promise<number
  * trusted, a part 2 at part 1's slug plus `-p2` counts whoever wrote it. A `part_bytes` is accepted only between PART_TARGET_BYTES
  * (or the ceiling, when that is lower) and the current ceiling.
  *
- * `unmarked` is a session saved before `speaker_owner` existed, which stays without it. A first part with only another
- * agent's words has no marker either; its `owner_turns: 0` tells the two apart, so the later parts keep theirs (#12768).
+ * `unmarked` is a session saved before `speaker_owner` existed, which stays without it. In a session with another agent's
+ * messages the first part may hold no owner turn; its `owner_turns: 0` tells the two apart, so the later parts keep theirs (#12768).
  */
 async function storedTranscriptLayout(engine: BrainEngine, sourceId: string, meta: ParsedSession['meta'], pageCeiling: number, provider?: string):
   Promise<{ layout: TranscriptLayout; partTargetBytes: number; existingSlug: string | null; titleOverCap: boolean; unmarked: boolean }> {

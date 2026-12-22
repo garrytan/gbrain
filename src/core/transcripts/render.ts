@@ -500,7 +500,7 @@ export function renderSessionParts(
         part,
         ...(single ? { of: 1 } : { part_bytes: partTargetBytes }),
         ...(imperatives > 0 ? { imperatives_flagged: imperatives } : {}),
-        ...(opts.owner && (meta.ownerBasis ?? meta.savedOwnerBasis) && !owner && spoken.some((m) => m.fromAgent) ? { owner_turns: 0 } : {}),
+        ...(opts.owner && (meta.ownerBasis ?? meta.savedOwnerBasis) && !owner && messages.some((m) => m.fromAgent) ? { owner_turns: 0 } : {}),
       },
     };
     if (opts.provider !== undefined) fm.trust_tier = 'external_untrusted';
