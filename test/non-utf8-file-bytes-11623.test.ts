@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { performSync } from '../src/commands/sync.ts';
+import { performSync, printSyncResult } from '../src/commands/sync.ts';
 import { runImport } from '../src/commands/import.ts';
 import { runLintCore } from '../src/commands/lint.ts';
 import { fixBacklinkGaps } from '../src/commands/backlinks.ts';
@@ -170,6 +170,44 @@ each('managed: import refuses the file that is not UTF-8 and imports its sibling
   expect(readFileSync(join(f.root, 'hours.ts')).equals(code)).toBe(true);
   expect(await engine.getPage('menu', { sourceId: f.id })).toBeNull();
   expect((await engine.getPage('fresh', { sourceId: f.id }))!.compiled_truth).toBe(PROSE);
+});
+
+each('managed: sync of a folder without Git names the file that is not UTF-8, syncs the others and finishes', async engine => {
+  const id = `src-${randomUUID().slice(0, 12)}`, root = join(home, id), original = cp1252(note('Menu')), at = (slug: string) => join(root, `${slug}.md`);
+  mkdirSync(root); writeFileSync(at('menu'), original); writeFileSync(at('fresh'), note('Fresh'));
+  await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+  await engine.executeRaw("INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,'{}')", [id, root]);
+  await enableManaged({ id, root, engine });
+  const sync = () => performSync(engine, { repoPath: root, sourceId: id, noPull: true, noEmbed: true, noExtract: true, concurrency: 1 } as Parameters<typeof performSync>[1]);
+  const syncedAt = async () => (await engine.getSource(id))!.last_sync_at;
+  const page = async (slug: string) => (await engine.getPage(slug, { sourceId: id }))?.compiled_truth ?? null;
+  const kept = (result: Awaited<ReturnType<typeof sync>>) => {
+    expect(result.status).toBe('synced');
+    expect(result.failedFiles ?? 0).toBe(0);
+    expect(result.fileRefusals).toMatchObject([{ path: 'menu.md', code: 'file_not_utf8', docs: 'docs/guides/write-refusals.md#file_not_utf8' }]);
+    let printed = ''; printSyncResult(result, { write: (text: string) => { printed += text; return true; } } as unknown as NodeJS.WriteStream);
+    expect(printed).toContain('Refused file_not_utf8: menu.md');
+    expect(readFileSync(at('menu')).equals(original)).toBe(true);
+  };
+  kept(await sync());
+  const first = await syncedAt();
+  expect(first).not.toBeNull();
+  expect(await page('fresh')).toBe(PROSE);
+  expect(await page('menu')).toBeNull();
+  writeFileSync(at('fresh'), note('Fresh', 'Changed.'));
+  kept(await sync());
+  expect(new Date((await syncedAt())!).getTime()).toBeGreaterThan(new Date(first!).getTime());
+  expect(await page('fresh')).toBe('Changed.');
+  writeFileSync(at('menu'), note('Menu'));
+  const saved = await sync();
+  expect(saved.status).toBe('synced');
+  expect(saved.fileRefusals).toBeUndefined();
+  expect(await page('menu')).toBe(PROSE);
+  const imported = await (async () => { writeFileSync(at('menu'), original); return runImport(engine, [root, '--no-embed'], { sourceId: id } as Parameters<typeof runImport>[2]); })();
+  expect(imported.failures.map(f => f.path)).toEqual(['menu.md']);
+  expect(readFileSync(at('menu')).equals(original)).toBe(true);
+  kept(await sync());
+  expect(await page('menu')).toBe(PROSE);
 });
 
 const FACT = (text: string) => ({ fact: text, kind: 'fact' as const, notability: 'medium' as const, source: 'synthetic test', visibility: 'world' as const, embedding: null, sessionId: null });

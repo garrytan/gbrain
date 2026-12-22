@@ -15,7 +15,9 @@ import { isReservedSkillBundlePath } from '../../core/skill-reserved-paths.ts';
 import { syncExcludePatterns } from '../../core/persistence/sync-discovery.ts';
 import { maintenanceAttribution } from '../../core/persistence/attribution.ts';
 import { withCoordinatedWrite } from '../../core/persistence/context.ts';
-import { opError } from '../../core/ops/contract.ts';
+import { OperationError, opError } from '../../core/ops/contract.ts';
+import { ERROR_CATALOGUE } from '../../core/error-catalogue.ts';
+import { FILE_NOT_UTF8 } from '../../core/file-encoding.ts';
 import { assertSourceFilesystemActive } from '../../core/minions/source-filesystem.ts';
 import { currentJobSignal } from '../../core/minions/submission-authority.ts';
 import { buildPartialResult } from '../../core/sync-lock.ts';
@@ -69,7 +71,8 @@ export async function plainDirectorySyncRoot(engine: BrainEngine, opts: SyncOpts
 /**
  * Sync a plain-directory source by importing its files; a dry run counts them and writes nothing. #8620: on a managed
  * brain, reserved skill-bundle paths (the pack the 0.53.0 export installs) stay with the shared skill publisher, as in
- * managed Git sync discovery, so the importer never refuses them and blocks the source.
+ * managed Git sync discovery, so the importer never refuses them and blocks the source. #11623: a managed import rewrites
+ * the file it reads, so a file that is not UTF-8 is left out and named in `fileRefusals`, and the source still finishes.
  */
 export async function performPlainDirectorySync(engine: BrainEngine, opts: SyncOpts, root: string, managed: boolean, deferredSlugs?: string[]): Promise<SyncResult> {
   const sourceId = opts.sourceId ?? 'default';
@@ -85,25 +88,31 @@ export async function performPlainDirectorySync(engine: BrainEngine, opts: SyncO
   }
   const firstSync = (await engine.getSource(sourceId))?.last_sync_at == null;
   const keyless = tryLoadConfig()?.embedding_disabled === true || (await engine.getConfig('embedding_disabled')) === 'true';
+  const fileRefusals: NonNullable<SyncResult['fileRefusals']> = [];
+  const onFileResult: NonNullable<NonNullable<Parameters<typeof runImport>[2]>['onFileResult']> = async (path, _filePath, { thrown }) => {
+    if (!(thrown instanceof OperationError) || thrown.reason !== FILE_NOT_UTF8) return undefined;
+    fileRefusals.push({ path, code: FILE_NOT_UTF8, message: `${path}: ${thrown.message}`, suggestion: `Save the file as UTF-8, then run gbrain sync --source ${sourceId}.`, docs: ERROR_CATALOGUE.file_not_utf8.docs });
+    return 'held';
+  };
   let result: Awaited<ReturnType<typeof runImport>>;
   try {
     result = await runImport(engine, [root, ...(opts.noEmbed || keyless ? ['--no-embed'] : [])],
-      { signal: opts.signal, sourceId, strategy: opts.strategy, exclude, includeHidden: opts.includeHidden, noExtract: opts.noExtract || Boolean(deferredSlugs), ...(deferredSlugs ? { onImportedSlugs: slugs => { for (const s of slugs) deferredSlugs.push(s); } } : {}), noticeRun: 'sync', ...(managed ? { plainDirectorySync: true, heldPaths: { has: isReservedSkillBundlePath } } : {}) });
+      { signal: opts.signal, sourceId, strategy: opts.strategy, exclude, includeHidden: opts.includeHidden, noExtract: opts.noExtract || Boolean(deferredSlugs), ...(deferredSlugs ? { onImportedSlugs: slugs => { for (const s of slugs) deferredSlugs.push(s); } } : {}), noticeRun: 'sync', ...(managed ? { plainDirectorySync: true, onFileResult, heldPaths: { has: isReservedSkillBundlePath } } : {}) });
     if (opts.signal?.aborted) throw new ImportAbortError('interrupted', 1, result);
   } catch (error) {
     // #7819: a --timeout stop is a resumable partial, as in the full Git import (sync/full.ts).
     assertSourceFilesystemActive(true);
     if (!(error instanceof ImportAbortError) || !error.partialResult || !opts.signal?.aborted || currentJobSignal()?.aborted) throw error;
     const partial = error.partialResult;
-    return buildPartialResult({ fromCommit: null, toCommit: '', filesImported: partial.imported, pagesAffected: [], chunksCreated: partial.chunksCreated,
-      added: partial.total ?? partial.imported, modified: 0, deleted: 0, renamed: 0, reason: 'timeout' });
+    return { ...buildPartialResult({ fromCommit: null, toCommit: '', filesImported: partial.imported, pagesAffected: [], chunksCreated: partial.chunksCreated,
+      added: partial.total ?? partial.imported, modified: 0, deleted: 0, renamed: 0, reason: 'timeout' }), ...(fileRefusals.length ? { fileRefusals } : {}) };
   }
-  if (result.errors > 0) return { ...empty, status: 'blocked_by_failures', added: result.imported, chunksCreated: result.chunksCreated, failedFiles: result.errors };
+  if (result.errors > 0) return { ...empty, status: 'blocked_by_failures', added: result.imported, chunksCreated: result.chunksCreated, failedFiles: result.errors, ...(fileRefusals.length ? { fileRefusals } : {}) };
   // A managed brain fences source checkpoints to coordinated writers; the classic import stamps last_sync_at itself.
   if (managed) {
     const attribution = await maintenanceAttribution(engine);
     await engine.transaction(tx => withCoordinatedWrite(tx, [sourceId], () => tx.executeRaw('UPDATE sources SET last_sync_at=now() WHERE id=$1', [sourceId]), attribution));
   }
-  return { ...empty, status: 'synced', ...(firstSync ? { firstSync: true } : {}), added: result.imported, chunksCreated: result.chunksCreated, ...(result.malformedSkipped ? { malformedSkipped: result.malformedSkipped } : {}),
+  return { ...empty, status: 'synced', ...(firstSync ? { firstSync: true } : {}), added: result.imported, chunksCreated: result.chunksCreated, ...(result.malformedSkipped ? { malformedSkipped: result.malformedSkipped } : {}), ...(fileRefusals.length ? { fileRefusals } : {}),
     ...(result.privacy_label_notice ? { privacy_label_notice: result.privacy_label_notice } : {}) };
 }
