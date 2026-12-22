@@ -28,7 +28,8 @@ import { syncOriginPath } from './sync-origin.ts';
 import type { SyncDeleteCaps, SyncDeleteTrip } from '../sync-reconcile.ts';
 import { SYNC_DELETES_WITHHELD_OP, SYNC_ORIGIN_DELETED_OP, passFingerprint } from './sync-pass-row.ts';
 import { relativeEscapesRoot } from '../path-confine.ts';
-import { scannerSlugRootMode, scannerSourcePath } from '../write-through.ts';
+import { scannerSlugRootMode } from '../write-through.ts';
+import { sourceGitScope } from '../markdown.ts';
 
 type Exec = Pick<BrainEngine, 'executeRaw'>;
 
@@ -105,13 +106,13 @@ export async function originCommitted(engine: BrainEngine, sourceId: string, sou
 }
 
 /**
- * The path sync knows a page's file by. A page can record none (its slug or its captured URI names the file), or the older
- * Git-root spelling in a source-root source; the marker of either has to be at the path the next sync scans.
+ * The path sync scans `file` at, which is where its deletion marker has to be. The path the page records can differ: none (its
+ * slug or captured URI names the file), a bare file name, or a path from the other of the source's and the repository's root.
  */
 export async function scannedOrigin(engine: BrainEngine, sourceId: string, file: { root: string; path: string } | undefined, recorded: string | null | undefined): Promise<string | null> {
   if (!file) return recorded ?? null;
-  const mode = await scannerSlugRootMode(engine, sourceId, file.root), scanned = scannerSourcePath(file.root, file.path, mode);
-  return !recorded || (mode === 'source-root' && recorded.endsWith(`/${scanned}`)) ? scanned : recorded;
+  const scope = await scannerSlugRootMode(engine, sourceId, file.root) === 'source-root' ? null : sourceGitScope(file.root);
+  return [...scope ?? [], relative(file.root, file.path).split(sep).join('/')].join('/');
 }
 
 /**

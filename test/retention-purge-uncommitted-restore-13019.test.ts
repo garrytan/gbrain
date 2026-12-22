@@ -736,13 +736,15 @@ for (const backend of testBackends()) {
     }, { databaseUrl, setup: repoSetup }), 240_000);
 
     for (const [what, file, nested, origin] of [
-      ['records no path', 'notes/legacy-page.md', false, () => ({ source_path: null, source_uri: null })],
-      ['was captured from a file', 'notes/Captured Page.md', false, (path: string) => ({ source_path: null, source_uri: pathToFileURL(path).href })],
-      ['records the older Git-root path', 'legacy-page.md', true, () => ({ source_path: 'content/legacy-page.md', source_uri: null })],
+      ['records no path', 'notes/legacy-page.md', null, () => ({ source_path: null, source_uri: null })],
+      ['was captured from a file', 'notes/Captured Page.md', null, (path: string) => ({ source_path: null, source_uri: pathToFileURL(path).href })],
+      ['records only its file name', 'notes/example.md', null, () => ({ source_path: 'example.md', source_uri: null })],
+      ['records the path from the repository root in a source-root source', 'legacy-page.md', 'source-root', () => ({ source_path: 'content/legacy-page.md', source_uri: null })],
+      ['records the path from the source root in a git-root source', 'legacy-page.md', 'git-root', () => ({ source_path: 'legacy-page.md', source_uri: null })],
     ] as const) test(`a deleted page that ${what}: its restored file stays, and sync asks before importing it`, () => managedBrain(async ({ engine, ctx, root }) => {
       const gitRoot = nested ? dirname(root) : root, rel = nested ? `content/${file}` : file;
       await performManagedSync(engine, SYNC_OPTS);
-      const [{ slug }] = await engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE source_id='default' AND source_path=$1", [file]) as [{ slug: string }];
+      const [{ slug }] = await engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE source_id='default' AND source_path IN ($1, $2)", [file, rel]) as [{ slug: string }];
       const stored = origin(join(root, file));
       await raw(engine, "UPDATE pages SET source_path=$2, source_uri=$3 WHERE source_id='default' AND slug=$1", [slug, stored.source_path, stored.source_uri]);
       const live = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
@@ -755,7 +757,12 @@ for (const backend of testBackends()) {
       await restoreUncommittedFromHistory(gitRoot, rel);
       const purged = await purgeDeletedPagesCoordinated(engine, 0);
       expect(purged.kept_files).toEqual([{ source_id: 'default', slug, path: file }]);
-      await expectSyncAsks(engine, root, file, slug);
+      const bytes = readFileSync(join(root, file), 'utf8');
+      await commitAll(gitRoot, 'commit the restored file');
+      await performManagedSync(engine, SYNC_OPTS);
+      expect(await syncHolds(engine)).toEqual({ [file]: ['file_drift', 'deleted', 'purged_differs', true] });
+      expect(await engine.readPageSnapshot(slug, { sourceId: 'default', includeDeleted: true })).toBeNull();
+      expect(readFileSync(join(root, file), 'utf8')).toBe(bytes);
     }, {
       databaseUrl,
       setup: async ({ engine, root }) => {
@@ -767,7 +774,7 @@ for (const backend of testBackends()) {
         await gitAsync(gitRoot, 'config', 'user.name', 'Example');
         await gitAsync(gitRoot, 'config', 'user.email', 'example@example.invalid');
         await commitAll(gitRoot, 'seed the nested source');
-        await engine.executeRaw(`UPDATE sources SET config=jsonb_set(config,'{slug_root_mode}','"source-root"') WHERE id='default'`);
+        await engine.executeRaw(`UPDATE sources SET config=jsonb_set(config,'{slug_root_mode}','"${nested}"') WHERE id='default'`);
       },
     }), 240_000);
 
