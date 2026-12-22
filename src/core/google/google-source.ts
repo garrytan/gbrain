@@ -73,7 +73,7 @@ import {
 } from './types.ts';
 import { LOOPS_EXTRACT_WINDOW_DAYS, loopExtractionEligibility } from './loops-extract.ts';
 import { dropExcludedThreadLoops, repointThreadLoopPageSlugs, settleMuteRecheck } from '../loops/loops-store.ts';
-import { hasVisibleMessage, pagesWithAdditions, querySourceEmailPages, savedMessageSections, savedPagesRewriteTier, withStoredAdditions, type SourceEmailPage } from './gmail-saved-pages.ts';
+import { hasVisibleMessage, pagesWithAdditions, querySourceEmailPages, savedMessageSections, savedPagesOutdated, savedPagesRewriteTier, withStoredAdditions, type SourceEmailPage } from './gmail-saved-pages.ts';
 import { slugifyPath } from '../sync.ts';
 import { clearMuteRecheckCacheEntry, dropRemovedMessageLoops, hasMuteRecheckThread, markExcludedLlmCacheEntry } from './loop-detect.ts';
 import { recordGraceVerdict, recordWithheldVerdict, runLoopsCatchup, seedGraceBackfill, seedLoopRechecks, settleDueGraceHolds, type LoopsEnqueueReport } from './loop-catchup.ts';
@@ -300,7 +300,7 @@ async function processThread(
   // Pure noise and tier none write no new page and skip detection: nothing opens and nothing closes. A saved page is
   // written again only when it must change (`savedPagesRewriteTier`).
   if (!rendered || tier === 'none') {
-    const rewriteTier = savedPagesRewriteTier(priorPages, thread, deps.privateSenders ?? null);
+    const rewriteTier = savedPagesRewriteTier(priorPages, thread, deps.privateSenders ?? null, await savedPagesOutdated(deps, priorPages, thread));
     rendered = rewriteTier ? renderThreadPage(thread, ownerStamp ?? undefined, { keepNoise: true, savedSections }) : null;
     if (!rendered || !rewriteTier) {
       await settleUnrendered(priorPages);
@@ -312,7 +312,7 @@ async function processThread(
   if (priorPages.some((p) => isPrivatePage(p))) markdown = withPrivateVisibility(markdown);
   markdown = withStoredReaders(markdown, priorPages);
   const renderedSlug = slugifyPath(rendered.relPath);
-  const withAdditions = priorPages.some((p) => p.slug !== renderedSlug) ? await pagesWithAdditions(deps, priorPages) : new Set<string>();
+  const withAdditions = priorPages.some((p) => p.slug !== renderedSlug) ? await pagesWithAdditions(deps, priorPages, renderedSlug) : new Set<string>();
   // A page that carries more than the render keeps its slug, so what was added to it stays with it.
   const target = withAdditions.has(renderedSlug) ? undefined : priorPages.find((p) => withAdditions.has(p.slug));
   const writePage = async (relPath: string, out: { pendingWriteId?: string }) => importRendered(deps, relPath, await withStoredAdditions(deps, relPath, markdown), activePack, summary, countedSlugs,

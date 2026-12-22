@@ -274,6 +274,13 @@ function threadSender(m: GmailMessageMeta): string {
   return m.labelIds.includes('SENT') ? from : from.replace(/^[\s→]+/u, '');
 }
 
+/** A message id Gmail can link to; another id renders `GMAIL_NO_LINK_LINE` in place of the citation. */
+export const LINKABLE_MESSAGE_ID = /^[A-Za-z0-9]{10,60}$/;
+
+export function messageHeading(m: GmailMessageMeta): string {
+  return neutralizeOutsideText(`## ${m.labelIds.includes('SENT') ? '→ ' : ''}${threadSender(m)} · ${m.dateIso.slice(0, 16).replace('T', ' ')}`);
+}
+
 /**
  * Render one Gmail thread as a page. Returns null for pure noise (every
  * message from a noise sender) — those threads never materialize.
@@ -346,15 +353,14 @@ export function renderThreadPage(thread: GmailThreadData, owner?: SpeakerOwnerSt
   for (const m of visible) {
     const saved = m.omitted ? opts.savedSections?.get(m.id) : undefined;
     if (saved) { body.push(saved, ''); continue; }
-    const cite = /^[A-Za-z0-9]{10,60}$/.test(m.id) ? emailCitation({
+    const cite = LINKABLE_MESSAGE_ID.test(m.id) ? emailCitation({
       account: visibleThread.account,
       messageId: m.id,
       subject: m.subject || subject,
       dateISO: m.dateIso.slice(0, 10),
     }) : GMAIL_NO_LINK_LINE;
-    const sent = m.labelIds.includes('SENT');
     body.push(
-      neutralizeOutsideText(`## ${sent ? '→ ' : ''}${threadSender(m)} · ${m.dateIso.slice(0, 16).replace('T', ' ')}`),
+      messageHeading(m),
       '',
       cite,
       '',

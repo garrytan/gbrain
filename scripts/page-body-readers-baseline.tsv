@@ -395,7 +395,7 @@ src/core/generations/fence.ts	readFenceBlocks	field	INLINE	a segmented page read
 src/core/generations/fence.ts	storedBlocks	field	NONE	reads the fence block strings of a FenceRead (already parsed), never a stored page body
 src/core/generations/repair.ts	releaseManaged	field	INLINE	assertInlineBody refuses a segmented origin page before the managed release reads its body to bind the origin
 src/core/google/gmail-saved-pages.ts	pagesWithAdditions	sql	INLINE	looks for a facts or takes fence in inline bodies; a segmented page answers from body_flags.has_protected and timeline_lead
-src/core/google/gmail-saved-pages.ts	savedMessageSections	field	SEGW	reads a segmented page back as strings through wholeBodySnapshot, which refuses one over the ceiling, as connector-sync.ts does for the same write
+src/core/google/gmail-saved-pages.ts	readSavedSections	field	SEGW	reads a segmented page back as strings through wholeBodySnapshot, which refuses one over the ceiling, as connector-sync.ts does for the same write
 src/core/google/gmail-saved-pages.ts	withStoredAdditions	call:serializePageToMarkdown	INLINE	unmanaged pages only; refuses a segmented page with assertInlineBody, as importRendered does
 src/core/google/gmail-saved-pages.ts	withStoredAdditions	field	INLINE	unmanaged pages only; refuses a segmented page with assertInlineBody, as importRendered does
 src/core/google/loop-detect.ts	dropRemovedMessageLoops	sql	INLINE	stops before closing any loop by its quote when a kept page has no inline body
