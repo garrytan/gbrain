@@ -201,6 +201,7 @@ dependencies = [
  "gbrain-wal",
  "roaring",
  "rustix",
+ "unicode-normalization",
 ]
 
 [[package]]

@@ -114,6 +114,22 @@ fn the_first_25_change_places_and_nothing_else_does() {
 }
 
 #[test]
+fn paging_shows_every_page_once() {
+    let t = brain("paging", false);
+    let (model, _) = server(backwards);
+    let mut found = Vec::new();
+    for offset in [0, 10, 20, 30] {
+        let ask = Ask { text: "kettle".into(), mode: gbrain_query::Mode::Keyword, limit: 10, offset, rerank: Some(model.clone()), ..Ask::default() };
+        found.extend(slugs(&t.0.search().query(&Caller::member("alice"), &ask).unwrap()).into_iter().map(String::from));
+    }
+    let all = ask(&t, Some(model), 40);
+    assert_eq!(found, slugs(&all));
+    found.sort_unstable();
+    found.dedup();
+    assert_eq!(found.len(), 30);
+}
+
+#[test]
 fn a_reranker_never_sees_or_shows_what_the_caller_cannot_read() {
     let (alone, among) = (brain("alone", false), brain("among", true));
     let (model, seen) = server(backwards);
