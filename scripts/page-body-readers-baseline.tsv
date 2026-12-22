@@ -654,7 +654,6 @@ src/core/questions/freshness.ts	evaluateAnswer	sql	INLINE	GST-4444: cited bodies
 src/core/questions/pages.ts	readQuestionPage	field	INLINE	see sql row
 src/core/questions/pages.ts	readQuestionPage	sql	INLINE	question pages are inline by construction; assertInlineBody refuses a segmented one
 src/core/questions/pages.ts	renderPage	call:serializePageToMarkdown	INLINE	
-src/core/questions/pages.ts	syncQuestionPage	field	INLINE	
 src/core/questions/refresh.ts	refreshPin	field	INLINE	owner claims of the question page (readQuestionPage asserts inline)
 src/core/questions/refresh.ts	retrieveEvidence	field	LEAD	inline candidates only
 src/core/questions/refresh.ts	retrieveEvidence	sql	LEAD	segmented candidate pages excluded in SQL (skip): their excerpt and laundering check need the body

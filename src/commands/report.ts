@@ -35,7 +35,7 @@ export async function runReport(args: string[]) {
     console.error('    echo "report body" | gbrain report --type meeting-sync --title "Daily Sync"');
     console.error('');
     console.error('  Common types: enrichment-sweep, meeting-sync, maintenance, backlink-check, lint');
-    console.error('  Creates: brain/reports/{type}/{YYYY-MM-DD-HHMM}.md');
+    console.error('  Creates: brain/reports/{type}/{YYYY-MM-DD-HHMM}.md (a second one in the same minute ends in -2)');
     process.exit(1);
   }
 
@@ -66,7 +66,6 @@ export async function runReport(args: string[]) {
     ? args[titleIdx + 1]
     : reportType.replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
 
-  const filename = `${dateStr}-${timeStr}.md`;
   const reportDir = join(brainDir, 'reports', reportType);
   mkdirSync(reportDir, { recursive: true });
 
@@ -83,7 +82,16 @@ time: "${timePretty}"
 ${content.trim()}
 `;
 
-  const filepath = join(reportDir, filename);
-  writeFileSync(filepath, page);
-  console.log(filepath);
+  // Two reports of one type can share a minute: the later one takes the next free name, never the earlier one's (#13378).
+  for (let n = 1; ; n++) {
+    const filepath = join(reportDir, `${dateStr}-${timeStr}${n === 1 ? '' : `-${n}`}.md`);
+    try {
+      writeFileSync(filepath, page, { flag: 'wx' });
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'EEXIST') continue;
+      throw e;
+    }
+    console.log(filepath);
+    return;
+  }
 }

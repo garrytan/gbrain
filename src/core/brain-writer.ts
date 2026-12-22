@@ -32,6 +32,7 @@ import {
   type ParseValidationCode,
   type ParseValidationError,
   type ParseWarningCode,
+  validatorFrontmatterFence,
   yamlAliasesWithinLimit,
   yamlBlockError,
 } from './markdown.ts';
@@ -391,19 +392,22 @@ export function autoFixFrontmatter(
   //    gbrain derives slug from path; the field shouldn't be in frontmatter.
   if (opts?.filePath) {
     const expectedSlug = slugifyPath(opts.filePath);
-    // Use the (possibly partially-fixed) working content to detect whether
-    // the slug field is present and mismatched.
-    const re = /^slug:\s*(.+?)\s*$/m;
-    const m = working.match(re);
+    // Only the (possibly partially-fixed) frontmatter block is read: a `slug:` line in the body is page text (#13380).
+    // A `slug:` with no value on its own line, or one that runs on to the next, is not one line this fix may remove.
+    const lines = working.split('\n');
+    const { firstNonEmpty, closeLine } = validatorFrontmatterFence(lines);
+    const at = lines.findIndex((line, i) => i > firstNonEmpty && i < closeLine && /^slug:[ \t]*[^\s#>|]/.test(line) && !/^[ \t]+\S/.test(lines[i + 1]!));
+    const declared = at === -1 ? '' : lines[at]!.slice('slug:'.length).trim();
     // #3772: keep a normalization-equivalent slug (its slugified spelling IS
     // the path-derived slug) — export stamps these to preserve legacy page
     // identities, and stripping it here would re-key the page on next import.
-    const declaredSlug = m ? m[1].replace(/^["']|["']$/g, '') : '';
-    if (m && declaredSlug !== expectedSlug && slugifyPath(declaredSlug) !== expectedSlug) {
-      working = working.replace(re, '').replace(/\n{3,}/g, '\n\n');
+    const declaredSlug = declared.replace(/^["']|["']$/g, '');
+    if (at !== -1 && declaredSlug !== expectedSlug && slugifyPath(declaredSlug) !== expectedSlug) {
+      lines.splice(at, 1);
+      working = lines.join('\n');
       fixes.push({
         code: 'SLUG_MISMATCH',
-        description: `Removed mismatched slug field (was "${m[1]}", expected "${expectedSlug}")`,
+        description: `Removed mismatched slug field (was "${declared}", expected "${expectedSlug}")`,
       });
     }
   }
