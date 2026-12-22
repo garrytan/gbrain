@@ -122,14 +122,14 @@ const READS_EACH_FLAG_ONCE: Readonly<Record<string, readonly PreviewForm[]>> = {
   extract: [{ needs: ['--repair-attendance'] }],
   mcp: ANY,
   migrate: paths('embeddings'),
-  repos: paths('add', 'remove', 'archive', 'restore', 'purge', 'set-path', 'reclone', 'writer'),
+  repos: paths('writer'),
   'retrieval-upgrade': ANY,
-  sources: paths('add', 'remove', 'archive', 'restore', 'purge', 'set-path', 'reclone', 'writer'),
+  sources: paths('writer'),
 };
 
-const DRY_RUN = /^--dry[-_]?run(?:=[\s\S]*)?$/i;
+const DRY_RUN = /^[-\u2013\u2014]{1,2}dry[-_]?run(?:=[\s\S]*)?$/i;
 
-/** The dry-run flag as typed: `--dry-run`, or a misspelling every handler would drop (`--dry_run`, `--dryrun`, `--DRY-RUN`). `late`: it stands only after a bare `--`, where some handlers read it and others do not. */
+/** The dry-run flag as typed: `--dry-run`, or a misspelling every handler would drop (`--dry_run`, `--dryrun`, `--DRY-RUN`, `-dry-run`, or the long dash a document pastes). `late`: it stands only after a bare `--`, where some handlers read it and others do not. */
 function dryRunToken(command: string, args: readonly string[]): { token: string; late: boolean } | undefined {
   const end = args.indexOf('--');
   const typed = (tokens: readonly string[]) => tokens.filter(a => DRY_RUN.test(a)).map(a => a.split('=')[0]!);
@@ -153,7 +153,8 @@ function asDispatched(command: string, args: readonly string[]): readonly string
   if (!valued) return args;
   const words: string[] = [];
   const out: string[] = [];
-  for (let i = 0; i < args.length && args[i] !== '--'; i++) {
+  for (let i = 0; i < args.length; i++) {
+    if (command === 'git' && args[i] === '--') break; // paths follow; autopilot reads its modes there too
     const word = !args[i]!.startsWith('-');
     if (word) words.push(args[i]!);
     out.push(word && command === 'autopilot' ? `--${args[i]}` : args[i]!);
@@ -210,7 +211,10 @@ export function dryRunRefusal(command: string, args: readonly string[]): Operati
       `The flag is spelled --dry-run. Use that spelling where the command has a preview: gbrain ${command} --help.`);
   }
   if (!dashboard && !legal!.includes('--dry-run')) return null;
-  if (previewsDryRun(command, args)) return null;
+  if (previewsDryRun(command, args)) {
+    if (!args.some(a => a !== '--dry-run' && a.split('=')[0] === '--dry-run')) return null;
+    return opError('invalid_params', `${asked} reads --dry-run as a switch, which takes no value, so nothing was run or changed.`, 'Write --dry-run on its own.');
+  }
   if (previewsDryRun(command, args.filter(a => a !== '--dry-run'))) {
     return opError('invalid_params', `gbrain ${command} reads its subcommand first, so nothing was run or changed.`, 'Move --dry-run after the subcommand.');
   }
