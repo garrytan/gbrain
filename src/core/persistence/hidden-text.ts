@@ -30,7 +30,7 @@ import { PROTECTED_PAIRS, sanitizeRemoteBody } from '../remote-body.ts';
 import type { Page } from '../types.ts';
 import { storedAuthorityView } from './large-page-guard.ts';
 import type { WriteRequest } from './model.ts';
-import { authorizePageVisibility, remoteFactsPreservationOptions } from './page-visibility.ts';
+import { authorizePageVisibility, storedWriterReadsHeld } from './page-visibility.ts';
 import { preserveProtectedTakes } from './protected-takes.ts';
 import { storedBodyChunks } from './read-quote-guard.ts';
 
@@ -72,7 +72,7 @@ function hiddenRows(region: string, omit: ReadonlySet<number>): string[] {
 }
 
 /** One stretch of text a read can leave out. `marks` says of each marker in it whether readers skip it as quoted (q) or read it (r). */
-interface HiddenPiece { lines: string[]; marks: string; tail: boolean; split: boolean }
+interface HiddenPiece { start: number; lines: string[]; marks: string; tail: boolean; split: boolean }
 
 const factsRegions = (body: string) => protectedRegions(body, PROTECTED_PAIRS).regions.filter(region => region.pair === 0);
 
@@ -85,9 +85,9 @@ function hiddenPieces(body: string, omit: ReadonlySet<number>, edits: boolean, s
   const pieces = regions.filter(region => region.pair === 0).flatMap(({ start, end, read }, nth) => {
     if (read && !split(nth)) return [];
     const text = body.slice(start, end);
-    return { lines: split(nth) ? keysOf(text) : hiddenRows(text, omit), marks: marks(start, end), tail: false, split: split(nth) };
+    return { start, lines: split(nth) ? keysOf(text) : hiddenRows(text, omit), marks: marks(start, end), tail: false, split: split(nth) };
   }).filter(piece => piece.lines.length > 0);
-  return truncatedAt === -1 ? pieces : [...pieces, { lines: keysOf(body.slice(truncatedAt)), marks: marks(truncatedAt, body.length), tail: true, split: false }];
+  return truncatedAt === -1 ? pieces : [...pieces, { start: truncatedAt, lines: keysOf(body.slice(truncatedAt)), marks: marks(truncatedAt, body.length), tail: true, split: false }];
 }
 
 const tally = (keys: Iterable<string>): Map<string, number> => {
@@ -95,27 +95,53 @@ const tally = (keys: Iterable<string>): Map<string, number> => {
   for (const key of keys) counts.set(key, (counts.get(key) ?? 0) + 1);
   return counts;
 };
-const linesOf = (pieces: HiddenPiece[]) => tally(pieces.flatMap(piece => piece.lines));
-/** The pieces without the split tables that are whole in one of the `sent` sections, each found in a table of its own. */
-function withoutKeptTables(pieces: HiddenPiece[], sent: Sections): HiddenPiece[] {
-  if (!pieces.some(piece => piece.split)) return pieces;
-  const tables = sent.flatMap(text => factsRegions(text).map(({ start, end }) => tally(keysOf(text.slice(start, end)))));
-  return pieces.filter(piece => {
-    if (!piece.split) return true;
-    const lines = [...tally(piece.lines)];
-    const found = tables.findIndex(table => lines.every(([key, n]) => (table.get(key) ?? 0) >= n));
-    if (found >= 0) tables.splice(found, 1);
-    return found < 0;
+const take = (from: Map<string, number>, lines: Map<string, number>) => { for (const [key, n] of lines) from.set(key, Math.max(0, (from.get(key) ?? 0) - n)); };
+
+/**
+ * The split tables of the stored page that are whole in the new one: per piece the table of the new text that holds all
+ * its lines, each table for one piece only. A piece gives up its table when it can take another (augmenting paths).
+ */
+function keptTables(pieces: HiddenPiece[], sent: Sections): Map<HiddenPiece, string> {
+  const split = pieces.filter(piece => piece.split).map(piece => ({ piece, lines: [...tally(piece.lines)] }));
+  if (split.length === 0) return new Map();
+  const tables = sent.flatMap((text, i) => factsRegions(text).map(({ start, end }) => ({ at: `${i}:${start}`, lines: tally(keysOf(text.slice(start, end))) })));
+  const fits = split.map(({ lines }) => tables.flatMap((table, t) => (lines.every(([key, n]) => (table.lines.get(key) ?? 0) >= n) ? [t] : [])));
+  const holder = new Map<number, number>();
+  const place = (p: number, tried: Set<number>): boolean => fits[p]!.some(t => {
+    if (tried.has(t)) return false;
+    tried.add(t);
+    if (holder.has(t) && !place(holder.get(t)!, tried)) return false;
+    holder.set(t, p);
+    return true;
   });
+  split.forEach((_, p) => place(p, new Set()));
+  return new Map([...holder].map(([t, p]) => [split[p]!.piece, tables[t]!.at]));
 }
 
-/** Whether each line `before` left out is in the new page: left out there too, or as often on the page as it was. */
-function keepsLines(before: HiddenPiece[], after: HiddenPiece[], stored: () => Map<string, number>, sent: () => Map<string, number>): boolean {
-  const kept = linesOf(after);
+/**
+ * Whether each line `before` left out is in the new page: left out there too, or as often on the page as it was. A split
+ * table that is whole in the new page counts on neither side.
+ */
+function keepsLines(before: HiddenPiece[], after: HiddenPiece[][], stored: Sections, sent: Sections): boolean {
+  const tables = keptTables(before, sent);
+  const whole = [...tables.keys()].map(piece => tally(piece.lines));
+  const pieceAt = new Map([...tables].map(([piece, at]) => [at, piece]));
+  const kept = new Map<string, number>();
+  for (const [i, pieces] of after.entries()) for (const piece of pieces) {
+    const lines = tally(piece.lines);
+    const same = pieceAt.get(`${i}:${piece.start}`);
+    if (same) take(lines, tally(same.lines));
+    for (const [key, n] of lines) kept.set(key, (kept.get(key) ?? 0) + n);
+  }
+  const rest = (sections: Sections) => {
+    const counts = tally(sections.flatMap(keysOf));
+    for (const lines of whole) take(counts, lines);
+    return counts;
+  };
   let counts: [Map<string, number>, Map<string, number>] | undefined;
-  for (const [key, n] of linesOf(before)) {
+  for (const [key, n] of tally(before.filter(piece => !tables.has(piece)).flatMap(piece => piece.lines))) {
     if ((kept.get(key) ?? 0) >= n) continue;
-    counts ??= [stored(), sent()];
+    counts ??= [rest(stored), rest(sent)];
     if ((counts[1].get(key) ?? 0) < (counts[0].get(key) ?? 0)) return false;
   }
   return true;
@@ -256,7 +282,7 @@ export async function keepHiddenText(engine: BrainEngine, row: WriterRow, snapsh
   const keeps = (after: Sections) => {
     const now = after.map(text => hiddenPieces(text, omit, edits));
     return edits ? pieces.every((section, i) => keepsPieces(section, now[i]!))
-      : keepsLines(withoutKeptTables(pieces.flat(), after), now.flat(), () => tally(before.flatMap(keysOf)), () => tally(after.flatMap(keysOf)));
+      : keepsLines(pieces.flat(), now, before, after);
   };
   if (keeps(kept)) return result;
   // Below a marker with no partner a live facts table is left out whole, and the import puts its hidden rows back.
@@ -267,9 +293,8 @@ export async function keepHiddenText(engine: BrainEngine, row: WriterRow, snapsh
 
 /** The sections as the import stores them with the hidden rows of the live facts tables put back; null when it cannot. */
 async function withLiveRows(engine: BrainEngine, row: WriterRow, page: Page, sent: { compiled_truth: string; timeline: string }): Promise<Sections | null> {
-  const { restoreHeldRows, ownerRemoteWriter } = await remoteFactsPreservationOptions(engine, row, isSegmentedPage(page), false);
   const merged = { ...sent };
-  try { await mergeHiddenFactRows(engine, row.slug, merged, page, restoreHeldRows, ownerRemoteWriter); }
+  try { await mergeHiddenFactRows(engine, row.slug, merged, page, !await storedWriterReadsHeld(engine, row.authority)); }
   catch (error) { if (error instanceof OperationError) return null; throw error; }
   return sectionsOf(merged);
 }

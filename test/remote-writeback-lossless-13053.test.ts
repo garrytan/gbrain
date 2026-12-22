@@ -83,7 +83,7 @@ const QUOTING_PAGES: Record<string, { body: string; replace: string; change: str
   'two quoted facts examples with world rows': { replace: 'stores', change: 'stores', body: paragraphs('First beta note.', EXAMPLE, 'Between.', EXAMPLE, 'End.') },
   'quoted facts examples the read lays out anew': { replace: 'stores', change: 'stores', body: paragraphs('First beta note.', code(facts(factRow(1, 'Example row').replace('1.0', '1'), STRUCK)), 'Between.', code(facts()), 'End.') },
   'a quoted facts example with a line that is not a row': { replace: 'invalid_params', change: 'stores', body: paragraphs('First beta note.', code(facts(factRow(1, 'Example row'), 'Hidden line.')), 'End.') },
-  'a quoted facts example with a held row': { held: true, replace: 'invalid_params', change: 'stores', body: paragraphs('First beta note.', facts(factRow(1, 'Hidden held row')), code(facts(factRow(1, 'Hidden example row'))), 'End.') },
+  'a quoted facts example with a held row': { held: true, replace: 'invalid_params', change: 'stores', body: paragraphs('First beta note.', facts(factRow(1, 'Hidden held row')).replace('\n|', '\n\n|'), code(facts(factRow(1, 'Hidden example row'))), 'End.') },
   'two quoted takes examples': { replace: 'invalid_params', change: 'invalid_params', body: paragraphs('First beta note.', code(takes('Hidden take')), 'Between.', code(takes('Hidden take')), 'End.') },
   'two quoted facts examples with world rows, stored in segments': { segmented: true, replace: 'stores', change: 'stores', edit: 'invalid_fence', body: paragraphs('First beta note.', EXAMPLE, 'Between.', EXAMPLE) },
   'a quoted facts example with a struck-out row, stored in segments': { segmented: true, replace: 'invalid_params', change: 'stores', body: paragraphs('First beta note.', code(facts(factRow(1, 'Example row'), STRUCK.replace('Struck', 'Hidden')))) },
@@ -425,6 +425,31 @@ for (const backend of testBackends()) {
         }
         await refused(slug, async () => upload(slug, doc((await stored(slug)).truth.replace(row, ''))), 'invalid_params');
       }, 120_000);
+
+      test('tables too large for one window that share rows can change places, and each keeps its own copy', async () => {
+        const words = (claim: string) => factRow(9, claim).replace('| note |  |', `| note | ${'context words '.repeat(78_500)} |`);
+        const small = facts(factRow(1, 'Shared row'), words('Large claim'));
+        const large = facts(factRow(1, 'Shared row'), words('Large claim'), factRow(3, 'Extra row'));
+        const example = code(facts(factRow(3, 'Extra row')));
+        for (const [name, last] of [['drop-example', 'No example.'], ['change-example', example.replace('Extra', 'Changed')]] as const) {
+          const slug = `notes/large-tables-${name}-example`;
+          await seedSegmented(slug, paragraphs('Intro.', code(small), 'Between.', code(large), example), false);
+          const sent = paragraphs('Intro.', code(large), 'Between.', code(small), last);
+          expect((await upload(slug, doc(sent))).text).toContain('created_or_updated');
+          expect((await stored(slug)).truth).toBe(sent);
+        }
+
+        const hidden = factRow(1, 'Hidden shared row', 'private');
+        const [first, second] = ['First large claim', 'Second large claim'].map(claim => code(facts(hidden, words(claim)))) as [string, string];
+        const one = code(facts(hidden));
+        for (const [name, tables, to] of [['two-large', [first, second], [first, second.replace(`${hidden}\n`, '')]], ['large-and-small', [first, one], [first, 'No example.']]] as const) {
+          const slug = `notes/large-tables-${name}-example`;
+          await seedSegmented(slug, paragraphs('Intro.', ...tables), false);
+          await refused(slug, () => upload(slug, doc(paragraphs('Intro.', ...to))), 'invalid_params');
+          expect((await upload(slug, doc(paragraphs('Edited.', ...tables)))).text).toContain('created_or_updated');
+          expect((await stored(slug)).truth).toBe(paragraphs('Edited.', ...tables));
+        }
+      }, 180_000);
 
       test('a table too large for one window is still found below a withdrawn fact', async () => {
         const large = facts(factRow(1, 'Large claim').replace('| note |  |', `| note | ${'context words '.repeat(78_500)} |`));
