@@ -1176,7 +1176,7 @@ export function transitionGrantShutdownRetry(
     outcome: 'pending',
     dispatched_at: null,
     last_error_code: SHUTDOWN_RETRY,
-    write_policy: { ...(existing.write_policy ?? {}), shutdown_retry_used: true },
+    write_policy: { ...(existing.write_policy ?? { origin_kind: 'unknown' }), shutdown_retry_used: true },
     updated_at: clock.nowIso,
   };
   return { write: next, result: next };
