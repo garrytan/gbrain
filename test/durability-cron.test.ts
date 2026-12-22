@@ -7,6 +7,7 @@ import { describe, test, expect } from 'bun:test';
 import { mkdtempSync, mkdirSync, writeFileSync, utimesSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { fakeAccountHome } from './helpers/fake-account.ts';
 import { withEnv } from './helpers/with-env.ts';
 import {
   renderCronWrapper,
@@ -71,6 +72,7 @@ describe('installDurabilityCron — crontab probe [B2/D-cloud]', () => {
     const shim = mkdtempSync(join(tmpdir(), 'shim-cron-'));
     // -l lists empty; writing the new tab (crontab -) fails.
     writeFileSync(join(shim, 'crontab'), '#!/bin/sh\ncase "$1" in -l) exit 0;; esac\nexit 1\n', { mode: 0o755 });
+    fakeAccountHome(shim, shim);
     const home = mkdtempSync(join(tmpdir(), 'gb-cron2-'));
     await withEnv({ PATH: `${shim}:${process.env.PATH ?? ''}`, GBRAIN_HOME: home }, async () => {
       const r = installDurabilityCron('wiki', '/data/clones/wiki', 'main', 1800, false, 'linux');

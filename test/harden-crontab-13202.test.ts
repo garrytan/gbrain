@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { installDurabilityCron, removeDurabilityCron } from '../src/core/brain-repo-durability.ts';
+import { fakeAccountHome } from './helpers/fake-account.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const root = mkdtempSync(join(tmpdir(), 'gbrain-crontab-13202-'));
@@ -29,7 +30,7 @@ beforeAll(() => {
     'fi',
     'cat > "' + table + '"', '',
   ].join('\n'), { mode: 0o755 });
-  writeFileSync(join(root, 'bin', 'getent'), '#!/bin/sh\necho "alice-example:x:$2:$2::' + root + ':/bin/sh"\n', { mode: 0o755 });
+  fakeAccountHome(join(root, 'bin'), root);
 });
 beforeEach(() => rmSync(join(root, '.gbrain'), { recursive: true, force: true }));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -140,13 +141,13 @@ describe('#13202 gbrain sources harden and the crontab', () => {
   }
 
   for (const [name, account, why] of [
-    ['cannot be written', readOnly, "its lock file can't be opened, " + join(readOnly, '.gbrain', 'crontab.lock')],
+    ['cannot be written', repo + '/a-file', "its lock file can't be opened, " + join(repo, 'a-file', '.gbrain', 'crontab.lock')],
     ['is unknown', '', 'names no home folder to lock it in'],
   ] as const) {
     test('writes nothing when the home folder in the account record ' + name, async () => {
-      mkdirSync(readOnly, { recursive: true, mode: 0o500 });
+      writeFileSync(join(repo, 'a-file'), '');
       mkdirSync(join(root, 'other-account'), { recursive: true });
-      writeFileSync(join(root, 'other-account', 'getent'), '#!/bin/sh\necho "alice-example:x:$2:$2::' + account + ':/bin/sh"\n', { mode: 0o755 });
+      fakeAccountHome(join(root, 'other-account'), account);
       writeFileSync(table, mine);
       const result = await withEnv(env({ PATH: join(root, 'other-account') + ':' + join(root, 'bin') + ':' + process.env.PATH }), async () => install());
       expect(result.status).toBe('needs_attention');
@@ -189,6 +190,7 @@ describe('#13202 gbrain sources harden and the crontab', () => {
         expect(result.detail).toContain('nothing was scheduled');
         expect(result.detail).toContain("line 2 of it already names this source's pull");
         expect(result.detail).toContain('crontab -e');
+        expect(result.detail).toContain('The pull script ' + wrapper + ' now pulls ' + repo);
         expect(result.detail).not.toContain('backup.sh');
         expect(readFileSync(table, 'utf8')).toBe(before);
       }

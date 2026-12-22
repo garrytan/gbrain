@@ -870,8 +870,10 @@ remote (same-account only).
 
 Hardening writes your crontab only after reading all of it, and replaces only
 its own line. It changes nothing in the crontab, says why, and exits non-zero
-when `crontab -l` fails, when you edited that line, or when it belongs to another
-brain that has a source with the same id. It recognizes a line by GBrain's
+when `crontab -l` fails, when you edited that line, or when it belongs to a brain
+with another `GBRAIN_HOME` that has a source with the same id. Two brains under one
+`GBRAIN_HOME` share the pull script of a source id, so give their sources different
+ids. It recognizes a line by GBrain's
 comment or by the full path of the pull script; a line without either, such as
 one that uses `$HOME` and has no comment, gets a second schedule beside it. If you
 changed only the interval, for example `*/30` to `*/10`, hardening sets it back.

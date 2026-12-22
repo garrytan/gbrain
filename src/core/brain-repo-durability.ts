@@ -1048,7 +1048,7 @@ function readCrontab(env: NodeJS.ProcessEnv): string {
  * just read (#13202), and one lock per OS user, whatever HOME and the brain, keeps two gbrain processes from dropping each
  * other's line. `env` is passed on explicitly: Bun otherwise finds `crontab` on the PATH the process started with. */
 export function updateCrontab(env: NodeJS.ProcessEnv, change: (table: string) => string): void {
-  const path = join(accountHome(env), '.gbrain', 'crontab.lock');
+  const path = `${accountHome(env)}/.gbrain/crontab.lock`;
   let lock: ReturnType<typeof acquireNativeLockSync>;
   try { lock = acquireNativeLockSync(path, { timeoutMs: 30_000 }); } catch { throw new Error(`the crontab was left unchanged: its lock file can't be opened, ${path}`); }
   if (!lock) throw new Error('another gbrain process is still changing the crontab, so it was left unchanged; retry once it finishes');
@@ -1107,7 +1107,7 @@ export function installDurabilityCron(
       edited = claimed.edited;
       return edited.length > 0 ? table : [...claimed.kept, `${line} ${marker}`, ''].join('\n');
     });
-    return edited.length > 0 ? { status: 'needs_attention', detail: editedCronNote(edited, sourceId) } : { status: 'fixed', detail: `crontab every ${minutes}m` };
+    return edited.length > 0 ? { status: 'needs_attention', detail: editedCronNote(edited, sourceId, wrapper, repoPath) } : { status: 'fixed', detail: `crontab every ${minutes}m` };
   } catch (e) {
     return { status: 'needs_attention', detail: `crontab install failed: ${(e as Error).message.slice(0, 160)}` };
   }

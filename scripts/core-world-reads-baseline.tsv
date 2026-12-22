@@ -393,6 +393,7 @@ src/core/eval/drift-watch.ts	fs_import	1	W7: filesystem boundary moves to the lo
 src/core/eval/drift-watch.ts	spawn_import	1	W7: process-wide effects move to src/cli
 src/core/execution-env.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/execution-env.ts	process_env	3	W6: settings plane out of the core
+src/core/execution-env.ts	spawn_import	1	W7: process-wide effects move to src/cli (#13202: the crontab lock is in the home folder of the OS account record, which only getent and id -P print)
 src/core/export-publish.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/export-stage.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/extract-frontmatter.ts	load_config	1	W6: settings plane out of the core

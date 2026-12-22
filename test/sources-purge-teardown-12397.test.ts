@@ -28,6 +28,7 @@ import { operations } from '../src/core/operations.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { durabilityJobStatus, hardenBrainRepo, installDurabilityCron, isDurabilityHardened, plistMatchesWrapper, removeDurabilityCron, teardownDeletedSourceDurability } from '../src/core/brain-repo-durability.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { fakeAccountHome } from './helpers/fake-account.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const tmpRoot = mkdtempSync(join(tmpdir(), 'gbrain-purge-teardown-12397-'));
@@ -125,6 +126,7 @@ beforeAll(async () => {
     'utf8',
   );
   chmodSync(fakeCrontab, 0o755);
+  fakeAccountHome(binDir, tmpRoot);
   const fakeLaunchctl = join(binDir, 'launchctl');
   writeFileSync(fakeLaunchctl, '#!/usr/bin/env bash\nexit 0\n', 'utf8');
   chmodSync(fakeLaunchctl, 0o755);

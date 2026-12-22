@@ -48,7 +48,8 @@ export function claimCronLines(table: string, commands: string[], marker: string
 }
 
 /** Why `sources harden` schedules nothing beside such lines, and what the user can do. */
-export const editedCronNote = (edited: number[], sourceId: string): string =>
+export const editedCronNote = (edited: number[], sourceId: string, wrapper: string, repoPath: string): string =>
   `nothing was scheduled and your crontab was not changed, because line ${edited.join(' and line ')} of it already names this source's pull, but not the way gbrain writes it here. ` +
+  `The pull script ${wrapper} now pulls ${repoPath}, also when such a line runs it. ` +
   'If it is your own schedule, keep it. If it belongs to another brain that has a source with the same id, keep it, and add this source under another id if you want both pulled. ' +
   `If you no longer need it, delete it with crontab -e and run gbrain sources harden ${sourceId} again`;
