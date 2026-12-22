@@ -918,6 +918,15 @@ export function deletePagePurgeHooks(engine: BrainEngine, row: WriteRequest, pre
                     recordedUri: post.page.source_uri ?? null,
                   });
                   if (claimants.length) continue;
+                  const { relative: relPath, sep: pathSep } = await import('node:path');
+                  const { verifyDerivedHeadPinForRemoval } = await import('./derived-page-purge-companions.ts');
+                  const relToRoot = relPath(claimRoot, hidden.writeTarget.filePath).split(pathSep).join('/');
+                  const headCheck = await verifyDerivedHeadPinForRemoval(
+                    engine, post,
+                    { root: claimRoot, path: hidden.writeTarget.filePath, expectedBeforeHash: 'disk-present', content: null },
+                    relToRoot, mode,
+                  );
+                  if (!headCheck.allow) continue;
                   await deletePageThrough(engine, hidden.slug, { sourceId: row.source_id, target: hidden.writeTarget, expectedFileBytes: file.expectedFileBytes });
                 } catch (err) { // silent-read-ok: post-commit best-effort unmanaged disk mirror leaves the committed DB purge intact
                   rethrowCapabilityRefusal(err);

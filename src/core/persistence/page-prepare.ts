@@ -855,13 +855,10 @@ async function prepareDeletePageMutation(engine: BrainEngine, row: WriteRequest,
   // A person's delete that made this tombstone and never removed its file (`write_through.written: false`: another live page
   // shared it, the source was unbound, ...) still has the purge finish that removal. Publication re-checks, so a commit made after preparation is kept too.
   const retentionFile = purge && p.retention === true && snapshot.page.deleted_at != null && (!!file || !!verifyAbsentOverlong) && !shared && excludedPath === null;
-  const cascadeRetentionAllowed = retentionFile && await checkCascadeRetentionHeadPin(engine, row, snapshot, file, options.activePack);
-  const committedNow = async (exec: BrainEngine) => await originCommitted(exec, row.source_id, snapshot.page.source_path)
-    && (await exec.executeRaw(`SELECT 1 FROM persistence_requests r JOIN pages p ON p.id=$3 WHERE r.source_id=$1 AND r.slug=$2 AND (r.page_id IS NULL OR r.page_id=$3)
-      AND r.operation='delete_page' AND r.state='committed' AND r.outcome->'write_through'->>'written'='false' AND NOT ${syncDeleteOrigin('p')}
-      AND NOT EXISTS (SELECT 1 FROM persistence_requests l WHERE l.source_id=r.source_id AND l.slug=r.slug AND l.state='committed' AND l.sequence > r.sequence
-        AND l.operation IN ('restore_page', 'delete_page')) LIMIT 1`, [row.source_id, row.slug, snapshot.page.id])).length === 0
-    && !(cascadeRetentionAllowed && await isCascadeHiddenUnremovedPage(exec, row.source_id, row.slug, Number(snapshot.page.id)));
+  const cascadeRetention = retentionFile ? await checkCascadeRetentionHeadPin(engine, row, snapshot, file, options.activePack) : { isCascade: false, allowRemoval: false };
+  const committedNow = async (exec: BrainEngine) => cascadeRetention.isCascade
+    ? !(cascadeRetention.allowRemoval && await isCascadeHiddenUnremovedPage(exec, row.source_id, row.slug, Number(snapshot.page.id)))
+    : await originCommitted(exec, row.source_id, snapshot.page.source_path) && (await exec.executeRaw(`SELECT 1 FROM persistence_requests r JOIN pages p ON p.id=$3 WHERE r.source_id=$1 AND r.slug=$2 AND (r.page_id IS NULL OR r.page_id=$3) AND r.operation='delete_page' AND r.state='committed' AND r.outcome->'write_through'->>'written'='false' AND NOT ${syncDeleteOrigin('p')} AND NOT EXISTS (SELECT 1 FROM persistence_requests l WHERE l.source_id=r.source_id AND l.slug=r.slug AND l.state='committed' AND l.sequence > r.sequence AND l.operation IN ('restore_page', 'delete_page')) LIMIT 1`, [row.source_id, row.slug, snapshot.page.id])).length === 0;
   const committedFile = retentionFile && await committedNow(engine);
   let keepOrigin = false;
   if (committedFile) {

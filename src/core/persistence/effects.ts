@@ -1074,8 +1074,10 @@ const DEPENDENCY_CODES = ['publish_secret_rebuild_unbounded', 'recovery_required
  */
 async function parkEffectTarget(engine: BrainEngine, effect: PersistenceEffect, code: string, target: string | undefined, rule?: string, deletedTarget?: boolean): Promise<void> {
   const { target_failures: _failures, failing_target: _target, retry_slugs: retrying = [], ...data } = effect.data;
-  const scanning = target !== undefined && (targetedWithdrawalEffect(effect) || effect.data.source_scan === true);
-  const parked = [...(effect.data.parked ?? []), { ...(target ?? effect.data.slug ? { slug: target ?? effect.data.slug } : {}), error_code: code, ...(rule ? { rule } : {}) }];
+  const multiOrScan = targetedWithdrawalEffect(effect) || effect.data.source_scan === true;
+  const scanning = target !== undefined && multiOrScan;
+  const parkSlug = target !== undefined ? target : (multiOrScan ? undefined : effect.data.slug);
+  const parked = [...(effect.data.parked ?? []), { ...(parkSlug ? { slug: parkSlug } : {}), error_code: code, ...(rule ? { rule } : {}) }];
   if (!scanning) { await parkEffect(engine, effect, { ...data, ...(retrying.length ? { retry_slugs: retrying } : {}), parked }); return; }
   if (deletedTarget) {
     // Park a failing deleted target and mark it done so remaining deleted_targets and any v2 target-page walk

@@ -62,10 +62,15 @@ export async function verifyDerivedHeadPinForRemoval(
   if (idxEntries.length !== 1 || idxEntries[0]!.stage !== '0' || idxEntries[0]!.oid !== headEntry.oid || idxEntries[0]!.mode !== headEntry.mode) {
     return { allow: false };
   }
-  if (bodyUnread(dSnap.page)) {
-    if (absentOnDisk) return { allow: false };
-    const streamed = await streamRegularFileDigests(dFile.root, dFile.path);
+  let streamed: Awaited<ReturnType<typeof streamRegularFileDigests>> | null = null;
+  if (!absentOnDisk) {
+    streamed = await streamRegularFileDigests(dFile.root, dFile.path);
     if (!streamed.ok) return { allow: false };
+    const diskMode = streamed.localExec ? '100755' : '100644';
+    if (diskMode !== headEntry.mode) return { allow: false };
+  }
+  if (bodyUnread(dSnap.page)) {
+    if (absentOnDisk || !streamed?.ok) return { allow: false };
     const diskOid = headEntry.oid.length === 64 ? streamed.gitSha256 : streamed.gitSha1;
     if (diskOid !== headEntry.oid) return { allow: false };
   } else {
@@ -79,8 +84,8 @@ export async function verifyDerivedHeadPinForRemoval(
   return { allow: true, headPin: { mode: headEntry.mode, head_blob_before: headEntry.oid } };
 }
 
-function estimateDeletedTargetBytes(file: PageMutationFile, slug: string): number {
-  const rel = relative(file.root, file.path).split(sep).join('/');
+function estimateDeletedTargetBytes(ownerPath: string | null, file: PageMutationFile, slug: string): number {
+  const rel = relative(ownerPath ?? file.root, file.path).split(sep).join('/');
   return Buffer.byteLength(JSON.stringify({
     relative_path: rel,
     slug,
@@ -89,20 +94,49 @@ function estimateDeletedTargetBytes(file: PageMutationFile, slug: string): numbe
   }), 'utf8') + 16;
 }
 
+async function readCascadeHiddenState(
+  exec: BrainEngine,
+  sourceId: string,
+  slug: string,
+  pageId: number,
+): Promise<{ isCascade: boolean; unremoved: boolean }> {
+  const rows = await exec.executeRaw<{ unremoved: boolean }>(
+    `SELECT (
+        n.reason LIKE 'page purge%'
+        AND n.reason NOT LIKE '%:file_removed%'
+        AND NOT EXISTS (SELECT 1 FROM persistence_requests l WHERE l.source_id=$1 AND l.slug=$2 AND l.state='committed'
+          AND l.operation IN ('restore_page', 'delete_page') AND l.completed_at > p.deleted_at)
+        AND NOT EXISTS (SELECT 1 FROM persistence_effects e JOIN persistence_requests r ON r.id=e.request_id
+          WHERE r.source_id=$1 AND e.kind='git' AND r.state='committed' AND r.completed_at >= p.deleted_at
+          AND e.data ? 'deleted_targets'
+          AND EXISTS (SELECT 1 FROM jsonb_array_elements(e.data->'deleted_targets') dt WHERE dt->>'slug' = $2))
+      ) AS unremoved
+      FROM pages p
+      JOIN needs_rederive n ON n.derived_table='pages' AND n.derived_id=p.id::text AND n.marked_at=p.deleted_at
+      WHERE p.id=$3 AND p.deleted_at IS NOT NULL AND NOT ${syncDeleteOrigin('p')}
+      LIMIT 1`,
+    [sourceId, slug, pageId],
+  );
+  if (!rows.length) return { isCascade: false, unremoved: false };
+  return { isCascade: true, unremoved: rows[0]!.unremoved === true };
+}
+
 export async function checkCascadeRetentionHeadPin(
   engine: BrainEngine,
   row: WriteRequest,
   snapshot: PageSnapshot,
   file: PageMutationFile | undefined,
   activePack?: ParseOpts['activePack'],
-): Promise<boolean> {
-  if (!file || !(await isCascadeHiddenUnremovedPage(engine, row.source_id, row.slug, Number(snapshot.page.id)))) return false;
+): Promise<{ isCascade: boolean; allowRemoval: boolean }> {
+  const state = await readCascadeHiddenState(engine, row.source_id, row.slug, Number(snapshot.page.id));
+  if (!state.isCascade) return { isCascade: false, allowRemoval: false };
+  if (!file || !state.unremoved) return { isCascade: true, allowRemoval: false };
   const relToRoot = relative(file.root, file.path).split(sep).join('/');
   const rootMode = await scannerSlugRootMode(engine, row.source_id, file.root);
   const headCheck = await verifyDerivedHeadPinForRemoval(engine, snapshot, file, relToRoot, rootMode, activePack);
-  if (!headCheck.allow) return false;
+  if (!headCheck.allow) return { isCascade: true, allowRemoval: false };
   if (headCheck.headPin) file.expectedHeadPin = headCheck.headPin;
-  return true;
+  return { isCascade: true, allowRemoval: true };
 }
 
 export async function isCascadeHiddenUnremovedPage(
@@ -111,17 +145,7 @@ export async function isCascadeHiddenUnremovedPage(
   slug: string,
   pageId: number,
 ): Promise<boolean> {
-  const rows = await exec.executeRaw(
-    `SELECT 1 FROM pages p
-      JOIN needs_rederive n ON n.derived_table='pages' AND n.derived_id=p.id::text AND n.marked_at=p.deleted_at
-      WHERE p.id=$3 AND p.deleted_at IS NOT NULL AND NOT ${syncDeleteOrigin('p')}
-        AND n.reason NOT LIKE '%:file_removed%'
-        AND NOT EXISTS (SELECT 1 FROM persistence_requests l WHERE l.source_id=$1 AND l.slug=$2 AND l.state='committed'
-          AND l.operation IN ('restore_page', 'delete_page') AND l.completed_at > p.deleted_at)
-      LIMIT 1`,
-    [sourceId, slug, pageId],
-  );
-  return rows.length > 0;
+  return (await readCascadeHiddenState(exec, sourceId, slug, pageId)).unremoved;
 }
 
 export async function buildDeleteHoldCleanup(
@@ -182,7 +206,8 @@ export async function prepareDerivedPurgeCompanions(
   const deletedTargetsBudget = Number.isFinite(reservation) && reservation > 0
     ? Math.min(DERIVED_DELETED_TARGETS_MAX_BYTES, Math.floor(reservation * 0.25))
     : DERIVED_DELETED_TARGETS_MAX_BYTES;
-  let accumulatedBytes = primaryFile ? estimateDeletedTargetBytes(primaryFile, row.slug) : 0;
+  const ownerPath = await (await engine.publicationJournalStore()).ownerPath(row.worktree_id);
+  let accumulatedBytes = primaryFile ? estimateDeletedTargetBytes(ownerPath, primaryFile, row.slug) : 0;
   let expectedRoot = primaryFile?.root;
   const seenPaths = new Set<string>(primaryFile ? [canonicalTargetPath(primaryFile.path)] : []);
   const rootModes = new Map<string, Awaited<ReturnType<typeof scannerSlugRootMode>>>();
@@ -227,7 +252,7 @@ export async function prepareDerivedPurgeCompanions(
       });
       if (absentClaimants.length) continue;
     }
-    const entryBytes = estimateDeletedTargetBytes(dFile, dSnap.page.slug);
+    const entryBytes = estimateDeletedTargetBytes(ownerPath, dFile, dSnap.page.slug);
     if (accumulatedBytes + entryBytes > deletedTargetsBudget) break;
     accumulatedBytes += entryBytes;
     seenPaths.add(canonPath);

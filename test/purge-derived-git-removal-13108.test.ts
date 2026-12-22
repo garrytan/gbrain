@@ -1214,5 +1214,222 @@ for (const backend of testBackends()) {
         rmSync(root, { recursive: true, force: true });
       }
     }, 120_000);
+
+    test('Pass 2 retention keeps unimported HEAD v2 when source_path is NULL (URI-only) and never re-deletes after second-writer reason overwrite or missing last_commit', () =>
+      managedBrain(async ({ engine, root, ctx }) => {
+        // Case A: URI-only derived page (source_path=NULL, file:// source_uri) with unimported HEAD v2 -> Pass 2 keeps v2!
+        const srcA = 'notes/uri-src-a-13108';
+        const derD = 'wiki/reflections/uri-der-d-13108';
+        await putManaged(ctx, srcA, md('URI Src A', 'note', 'Secret A.'));
+        await putManaged(ctx, derD, md('URI Der D', 'reflection', 'Derived v1.'));
+        await drainEffects(engine);
+        const aId = await pageIdOf(engine, srcA);
+        const dId = await pageIdOf(engine, derD);
+        await recordDerivationInputs(engine, { table: 'pages', id: dId, sourceId: 'default' }, [{ table: 'pages', id: aId }]);
+        const dUri = `file://${join(root, `${derD}.md`)}`;
+        await engine.transaction(async tx => {
+          await tx.executeRaw(`SELECT set_config('gbrain.write_sources', '["default"]', true)`);
+          await tx.executeRaw('UPDATE pages SET source_path = NULL, source_uri = $1 WHERE id = $2', [dUri, dId]);
+        });
+        const v1Bytes = readFileSync(join(root, `${derD}.md`), 'utf8');
+        writeFileSync(join(root, `${derD}.md`), md('URI Der D', 'reflection', 'Unimported v2 content!'));
+        await gitAsync(root, 'add', `${derD}.md`);
+        await gitAsync(root, 'commit', '-m', 'unimported v2 on URI-only derived page');
+        writeFileSync(join(root, `${derD}.md`), v1Bytes);
+        const snapA = await engine.readPageSnapshot(srcA, { sourceId: 'default' });
+        await submitPageMutation(ctx, { operation: 'delete_page', params: { slug: srcA, source_id: 'default', purge: true, request_id: randomUUID(), expected_revision: snapA!.revision } });
+        await drainEffects(engine);
+        expect(await gitTracked(root, `${derD}.md`)).toBe(true);
+        await ageTombstone(engine, derD, 100);
+        await purgeDeletedPagesCoordinated(engine, 72, { automatic: true });
+        await drainEffects(engine);
+        expect(await gitTracked(root, `${derD}.md`)).toBe(true);
+        expect(await gitAsync(root, 'show', `HEAD:${derD}.md`)).toContain('Unimported v2 content!');
+
+        // Case B: After Pass 1 removed D2, clear last_commit AND overwrite needs_rederive.reason (simulating older worker removing :file_removed),
+        // recommit D2's exact original bytes, and run 72h retention purge -> recreated D2 MUST survive!
+        const srcB = 'notes/overwrite-src-b-13108';
+        const derD2 = 'wiki/reflections/overwrite-der-d2-13108';
+        const d2Body = md('Overwrite Der D2', 'reflection', 'Original D2 bytes.');
+        await putManaged(ctx, srcB, md('Overwrite Src B', 'note', 'Secret B.'));
+        await putManaged(ctx, derD2, d2Body);
+        await drainEffects(engine);
+        const bId = await pageIdOf(engine, srcB);
+        const d2Id = await pageIdOf(engine, derD2);
+        await recordDerivationInputs(engine, { table: 'pages', id: d2Id, sourceId: 'default' }, [{ table: 'pages', id: bId }]);
+        const snapB = await engine.readPageSnapshot(srcB, { sourceId: 'default' });
+        await submitPageMutation(ctx, { operation: 'delete_page', params: { slug: srcB, source_id: 'default', purge: true, request_id: randomUUID(), expected_revision: snapB!.revision } });
+        await drainEffects(engine);
+        expect(await gitTracked(root, `${derD2}.md`)).toBe(false);
+        writeFileSync(join(root, `${derD2}.md`), d2Body);
+        await gitAsync(root, 'add', `${derD2}.md`);
+        await gitAsync(root, 'commit', '-m', 'recreate D2 with same bytes');
+        await engine.transaction(async tx => {
+          await tx.executeRaw(`SELECT set_config('gbrain.write_sources', '["default"]', true)`);
+          await tx.executeRaw(`UPDATE sources SET last_commit = NULL WHERE id = 'default'`);
+          await tx.executeRaw(`UPDATE needs_rederive SET reason = 'page purge' WHERE derived_table = 'pages' AND derived_id = $1`, [String(d2Id)]);
+        });
+        await ageTombstone(engine, derD2, 100);
+        await purgeDeletedPagesCoordinated(engine, 72, { automatic: true });
+        await drainEffects(engine);
+        expect(await gitTracked(root, `${derD2}.md`)).toBe(true);
+      }, { setup: setupDurableGit, databaseUrl }), 300_000);
+
+    test('parked root push failure on deleted_targets retries push only without re-deleting externally recommitted source page A', () =>
+      managedBrain(async ({ engine, root, ctx }) => {
+        const srcA = 'notes/park-push-src-a-13108';
+        const derD = 'wiki/reflections/park-push-der-d-13108';
+        await putManaged(ctx, srcA, md('Park Push A', 'note', 'Secret A.'));
+        await putManaged(ctx, derD, md('Park Push D', 'reflection', 'Derived D.'));
+        await drainEffects(engine);
+        const aId = await pageIdOf(engine, srcA);
+        const dId = await pageIdOf(engine, derD);
+        await recordDerivationInputs(engine, { table: 'pages', id: dId, sourceId: 'default' }, [{ table: 'pages', id: aId }]);
+        const { mkdtempSync: mkdtemp } = await import('node:fs');
+        const { tmpdir: osTmp } = await import('node:os');
+        const origRemote = mkdtemp(join(osTmp(), 'gbrain-bare-park-13108-'));
+        await gitAsync(origRemote, 'init', '--bare');
+        const branch = (await gitAsync(root, 'rev-parse', '--abbrev-ref', 'HEAD')).trim();
+        await gitAsync(root, 'remote', 'add', 'origin', origRemote);
+        await gitAsync(root, 'push', '-u', 'origin', branch);
+        await disposePersistenceConsumer(engine);
+        await gitAsync(root, 'remote', 'set-url', 'origin', `${origRemote}.broken`);
+        const snapA = await engine.readPageSnapshot(srcA, { sourceId: 'default' });
+        const res = await submitPageMutation(ctx, { operation: 'delete_page', params: { slug: srcA, source_id: 'default', purge: true, request_id: randomUUID(), expected_revision: snapA!.revision } }) as { request_id: string };
+        for (let i = 0; i < 6; i++) {
+          await engine.transaction(async tx => {
+            await declarePersistenceProtocol(tx);
+            await tx.executeRaw(`UPDATE persistence_effects SET next_attempt_at = now() - interval '1 minute' WHERE state = 'queued'`);
+          });
+          await runPersistenceEffects(engine, { engine: engine.kind, embedding_disabled: true }, { hostId: localHostId(), limit: 10 });
+        }
+        const [parkedEff] = await engine.executeRaw<{ state: string; data: { parked?: Array<{ slug?: string; error_code: string }>; deleted_targets_done?: string[] } }>(
+          `SELECT state, data FROM persistence_effects WHERE kind = 'git' ORDER BY id DESC LIMIT 1`,
+        );
+        expect(parkedEff?.state).toBe('failed');
+        expect(parkedEff?.data.deleted_targets_done).toContain(srcA);
+        expect(parkedEff?.data.deleted_targets_done).toContain(derD);
+        expect((parkedEff?.data.parked ?? []).every(p => p.slug === undefined)).toBe(true);
+
+        await gitAsync(root, 'remote', 'set-url', 'origin', origRemote);
+        writeFileSync(join(root, `${srcA}.md`), md('Park Push A', 'note', 'Externally recommitted A v2!'));
+        await gitAsync(root, 'add', `${srcA}.md`);
+        await gitAsync(root, 'commit', '-m', 'external recommit A v2');
+        rmSync(join(root, `${srcA}.md`));
+        await retryParkedEffects(engine, 'default', String(res.request_id), false);
+        await drainEffects(engine);
+        expect(await gitTracked(root, `${srcA}.md`)).toBe(true);
+        expect(await gitAsync(root, 'show', `HEAD:${srcA}.md`)).toContain('Externally recommitted A v2!');
+        rmSync(origRemote, { recursive: true, force: true });
+      }, { setup: setupDurableGit, databaseUrl }), 300_000);
+
+    test('mode mismatch (chmod +x) on derived file skips companion cleanly without blocking purge of A, and nested worktree preflight counts checkout-relative paths', () =>
+      managedBrain(async ({ engine, root, ctx }) => {
+        const { chmodSync } = await import('node:fs');
+        const srcA = 'notes/chmod-src-a-13108';
+        const derD = 'wiki/reflections/chmod-der-d-13108';
+        await putManaged(ctx, srcA, md('Chmod A', 'note', 'Secret A.'));
+        await putManaged(ctx, derD, md('Chmod D', 'reflection', 'Derived D.'));
+        await drainEffects(engine);
+        const aId = await pageIdOf(engine, srcA);
+        const dId = await pageIdOf(engine, derD);
+        await recordDerivationInputs(engine, { table: 'pages', id: dId, sourceId: 'default' }, [{ table: 'pages', id: aId }]);
+        chmodSync(join(root, `${derD}.md`), 0o755);
+        const snapA = await engine.readPageSnapshot(srcA, { sourceId: 'default' });
+        const res = await submitPageMutation(ctx, { operation: 'delete_page', params: { slug: srcA, source_id: 'default', purge: true, request_id: randomUUID(), expected_revision: snapA!.revision } }) as { status: string };
+        expect(res.status).toBe('purged');
+        await drainEffects(engine);
+        expect(await gitTracked(root, `${srcA}.md`)).toBe(false);
+        expect(await gitTracked(root, `${derD}.md`)).toBe(true);
+
+        const { prepareDerivedPurgeCompanions } = await import('../src/core/persistence/derived-page-purge-companions.ts');
+        const [wt] = await engine.executeRaw<{ id: string }>(`SELECT id FROM persistence_worktrees LIMIT 1`);
+        const deepPrefix = 'a'.repeat(180) + '/' + 'b'.repeat(180) + '/' + 'c'.repeat(180);
+        const deepRoot = join(root, deepPrefix);
+        mkdirSync(join(deepRoot, 'wiki/reflections'), { recursive: true });
+        const deepSlugs: Array<{ id: number; slug: string }> = [];
+        for (let i = 0; i < 12; i++) {
+          const sl = `wiki/reflections/deep-${i}`;
+          const body = md(`Deep ${i}`, 'reflection', `Body ${i}.`);
+          await putManaged(ctx, sl, body);
+          writeFileSync(join(deepRoot, `${sl}.md`), readFileSync(join(root, `${sl}.md`), 'utf8'));
+          deepSlugs.push({ id: await pageIdOf(engine, sl), slug: sl });
+        }
+        await gitAsync(root, 'add', '.');
+        await gitAsync(root, 'commit', '-m', 'add nested deep derived files');
+        let budgeted = 0;
+        const comps = await prepareDerivedPurgeCompanions(
+          engine,
+          { id: randomUUID(), source_id: 'default', slug: 'notes/deep-origin', worktree_id: wt!.id, source_incarnation: randomUUID(), terminal_reservation: 16 * 1024 } as never,
+          999999,
+          deepSlugs,
+          undefined,
+          localHostId(),
+          {
+            onBudgetBytes: b => { budgeted = b; },
+            prepareTarget: async (_dRow, dSnap) => ({
+              file: { root: deepRoot, path: join(deepRoot, `${dSnap.page.slug}.md`), expectedBeforeHash: 'h', content: null },
+              excludedPath: null, shared: null, verifyAbsentOverlong: null,
+            }),
+          },
+        );
+        expect(comps.length).toBeGreaterThan(0);
+        expect(comps.length).toBeLessThan(10);
+        expect(budgeted).toBeLessThanOrEqual(4096);
+      }, { setup: setupDurableGit, databaseUrl }), 300_000);
+
+    test('unmanaged afterCommit hook preserves unimported Git HEAD v2 and staged-only v2 when checkout is a Git repo', async () => {
+      const { mkdtempSync } = await import('node:fs');
+      const { tmpdir } = await import('node:os');
+      const { isolatedSharedSkillsEngine } = await import('./helpers/shared-skills-engine.ts');
+      const { deletePagePurgeHooks } = await import('../src/core/persistence/page-purge.ts');
+      const { importFromContent } = await import('../src/core/import-file.ts');
+      const root = mkdtempSync(join(tmpdir(), 'gbrain-unm-git-13108-'));
+      const { engine, close: cleanup } = await isolatedSharedSkillsEngine(databaseUrl);
+      try {
+        const subDir = join(root, 'notes-sub');
+        mkdirSync(join(subDir, 'wiki/reflections'), { recursive: true });
+        await engine.executeRaw(`UPDATE sources SET local_path = $1 WHERE id = 'default'`, [subDir]);
+        const v1 = md('Unm Git', 'reflection', 'Version 1.');
+        const v2 = md('Unm Git', 'reflection', 'Unimported Version 2.');
+        const slHead = 'wiki/reflections/unm-git-head';
+        const slStaged = 'wiki/reflections/unm-git-staged';
+        writeFileSync(join(subDir, `${slHead}.md`), v1);
+        writeFileSync(join(subDir, `${slStaged}.md`), v1);
+        durableGitRepo(root, ['.']);
+        await importFromContent(engine, slHead, v1, { noEmbed: true, sourceId: 'default', sourcePath: `${slHead}.md` });
+        await importFromContent(engine, slStaged, v1, { noEmbed: true, sourceId: 'default', sourcePath: `${slStaged}.md` });
+        const hId = await pageIdOf(engine, slHead);
+        const sId = await pageIdOf(engine, slStaged);
+        writeFileSync(join(subDir, `${slHead}.md`), v2);
+        await gitAsync(root, 'add', `notes-sub/${slHead}.md`);
+        await gitAsync(root, 'commit', '-m', 'unimported head v2');
+        writeFileSync(join(subDir, `${slHead}.md`), v1);
+        writeFileSync(join(subDir, `${slStaged}.md`), v2);
+        await gitAsync(root, 'add', `notes-sub/${slStaged}.md`);
+        writeFileSync(join(subDir, `${slStaged}.md`), v1);
+        await engine.softDeletePage(slHead, { sourceId: 'default' });
+        await engine.softDeletePage(slStaged, { sourceId: 'default' });
+        const hooks = deletePagePurgeHooks(engine, {
+          id: randomUUID(), source_id: 'default', slug: 'notes/unm-git-src', worktree_id: null,
+          authority: { version: 1, remote: false, principal: { kind: 'local_cli', id: 'local' }, sourceId: 'default', sourceIncarnation: randomUUID() },
+        } as never, {
+          retention: false,
+          derivedSlugs: [slHead, slStaged],
+          hiddenDerivedPages: [
+            { id: hId, slug: slHead, writeTarget: { ok: true as const, scanRoot: subDir, writeRoot: root, filePath: join(subDir, `${slHead}.md`) } },
+            { id: sId, slug: slStaged, writeTarget: { ok: true as const, scanRoot: subDir, writeRoot: root, filePath: join(subDir, `${slStaged}.md`) } },
+          ],
+          committedHiddenDerivedIds: new Set([hId, sId]),
+        } as never);
+        await hooks.afterCommit!();
+        expect(existsSync(join(subDir, `${slHead}.md`))).toBe(true);
+        expect(existsSync(join(subDir, `${slStaged}.md`))).toBe(true);
+        expect(await gitAsync(root, 'show', `HEAD:notes-sub/${slHead}.md`)).toContain('Unimported Version 2.');
+      } finally {
+        await cleanup();
+        rmSync(root, { recursive: true, force: true });
+      }
+    }, 120_000);
   });
 }
