@@ -33,12 +33,13 @@ const ORDINARY = words('pending waiting awaiting awaited needed required request
   + 'june july august september october november december monday tuesday wednesday thursday friday saturday sunday alphanumeric '
   + 'passenger passengers traveler travelers traveller travellers guest guests seat seats gate gates terminal departure departures arrival arrivals checkin checkout total price class '
   + 'economy business first duration baggage operated itinerary '
+  + 'this that they them then than will have been were what need also just some very come came gone says said told take took make made give gave find know like look want work well over into more most much many must next last long each both when does goes lets with your hers him her who why how can may not but all any few too yet now see got get has had did let ask via per its '
   + 'conf confirmation soon maybe okay good great fine sure yeah nope nice wait late lost safe call text chat verbal todo fyi asap warning paid open held full hold void unpaid room rooms with from only please name names date dates time times notes note address city');
 
 const DESIGNATOR = /[\s_-]*(?:numbers?|nos?|nr|num|codes?|ids?|refs?|references?)(?![A-Za-z0-9])\.?/iy;
-const LABEL = /(?<![A-Za-z0-9])(?:re|e|booking|reservation|flight|hotel)?confirmation(?:s?(?![A-Za-z0-9])|(?=(?:number|code|no|id|ref)\b))|(?<![A-Za-z0-9./])conf(?![A-Za-z0-9])\.?/gi;
+const LABEL = /(?<![A-Za-z0-9])(?:re|e|booking|reservation|flight|hotel)?confirmation(?:s?(?![A-Za-z0-9])|(?=(?:number|code|no|id|ref)s?(?![A-Za-z0-9])))|(?<![A-Za-z0-9./])conf(?:(?![A-Za-z0-9])\.?|(?=(?:number|code|no|id|ref)s?(?![A-Za-z0-9])))/gi;
 /** "conf/nginx.conf" and "conf.py" are files. "Conf.123456" and "Conf/QXKRTN" are not. */
-const FILE_PATH = /^[./]*(?=[./])[./](?!(?=[A-Za-z-]*\d|[A-Z-]+(?![A-Za-z0-9]))[A-Za-z0-9-]{4,}(?![./\w]))[A-Za-z0-9]/;
+const FILE_PATH = /^[./]*(?=[./])[./](?!(?=[A-Za-z-]*\d|[A-Z-]+(?![A-Za-z0-9]))[A-Za-z0-9_-]{4,}(?!\.[A-Za-z]|\/[a-z]|[\w-]))[A-Za-z0-9]/;
 /** "conf123456", "ConfirmationQX7RT2": the code runs on from the label. */
 const ATTACHED = /(?<![A-Za-z0-9./#-])(conf(?:irmation(?:number|code|no|id|ref)?)?)([A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)/gi;
 /** How "conference2027", "config12345" and "CONFLICT" go on: a word, not a code. */
@@ -112,21 +113,26 @@ const isOrdinary = (token: string) => ORDINARY.has(token.toLowerCase()) || FILLE
 const isCapitals = (token: string) => /^[A-Z]+(?:\\?[-–_.][A-Z]+)*$/.test(token) && !isOrdinary(token);
 const isYear = (token: string) => /^(?:19|20)\d{2}$/.test(token);
 const mixesDigits = (part: string) => /\d/.test(part) && /[A-Za-z]/.test(part);
+const FILE_ENDING = /\.(?:html?|pdf|php|aspx?|jsp|jpe?g|png|gif|webp|pkpass|ics|txt|docx?|eml)$/i;
 /** The parts of a link or tag, each read whole: "?id=QX7-RT2", "/manage/qx7_rt2.pdf", but not "/top-10-hotels". Its host is no code. */
-const holdsCode = (link: string) => LINK_PARAMETER.test(link) || link.replace(/(?:https?:)?\/\/[^/?#\s"'>)]*/i, '/').split(/[/?#&;="'<>()[\]]+/).some(part => {
-  const written = part.replace(/[.,;:!\s]+$/, '').replace(/\.[a-z]{2,6}$/i, '');
+const holdsCode = (link: string) => LINK_PARAMETER.test(link) || [...link.replace(/(?:https?:)?\/\/[^/?#\s"'>)]*/i, '/').matchAll(/([/?#&;="'<>()[\]]?)([^/?#&;="'<>()[\]]+)/g)].some(([, before, part]) => {
+  const trimmed = part!.replace(/[.,;:!\s]+$/, '');
+  const written = before === '=' ? trimmed : trimmed.replace(FILE_ENDING, '');
   const code = alnum(written);
   if (isYear(code) || code.length < 4) return false;
-  return /\d/.test(code) ? code === written || written.split(/[^A-Za-z0-9]+/).every(group => group.length <= 4) || /\d{6}|(?<![A-Za-z0-9])(?=[A-Za-z]*\d)(?=\d*[A-Za-z])[A-Za-z0-9]{5,}/.test(written) : /^[A-Z]{4,}$/.test(code);
+  if (/^[A-Z]{4,}$/.test(code)) return true;
+  const groups = written.split(/[^A-Za-z0-9]+/);
+  return (/\d/.test(code) && (before === '=' || groups.length === 1 || groups.every(group => group.length <= 4))) || groups.some(group => /^(?:\d{5,}|[A-Z]{4,})$/.test(group) || (group.length >= 5 && mixesDigits(group)));
 });
 /** `text` with every match replaced by line breaks, so offsets stay true. */
 const blank = (text: string, patterns: RegExp[]) => patterns.reduce((out, pattern) => out.replace(pattern, match => '\n'.repeat(match.length)), text);
 /** The character an entity such as "&#81;" or "&amp;" stands for. */
 const readEntity = (entity: string) => {
   const digits = /^&#(x?)([0-9a-f]+);$/i.exec(entity);
-  if (/^&(?:#124|#x0*7c|verbar|vert);$/i.test(entity)) return '¦';
+  if (/^&(?:verbar|vert);$/i.test(entity)) return '¦';
   if (!digits) return NAMED_ENTITY[entity.slice(1, -1).toLowerCase()] ?? ' ';
   const code = parseInt(digits[2]!, digits[1] ? 16 : 10);
+  if (code === 124) return '¦'; // no pipe of the table
   return code > 31 && code < 0x10ffff && !(code >= 0xd800 && code < 0xe000) ? String.fromCodePoint(code) : ' ';
 };
 /** A link or tag with its entities and escapes read and without what only styles it. */
@@ -276,7 +282,7 @@ class Line {
       return;
     }
     const alone = !/[A-Za-z0-9]/.test(this.open.slice(at + token.length, to));
-    if ((alnum(token).length >= 5 || (alnum(token).length === 4 && (alone || !/[aeiouy]/i.test(token)))) && /^[A-Za-z]+$/.test(token) && !NAME.test(token) && !isOrdinary(token) && (state.below ? alone : state.explicit)) this.unsure(at);
+    if (token.length >= 4 && /^[A-Za-z]+$/.test(token) && !NAME.test(token) && !isOrdinary(token) && (state.below ? alone : state.explicit)) this.unsure(at);
     if (ORDINARY.has(token.toLowerCase()) && /^\s*:/.test(this.text.slice(at + token.length))) return;
     state.mode = 'far';
   }
@@ -301,9 +307,11 @@ class Line {
     /** Only words such as "number" and "on file" stand before part `n`. */
     const introduces = (n: number) => parts.slice(0, n).every(part => FILLERS.has(part.word.toLowerCase()) || /^(?:on|file)$/i.test(part.word));
     const beside = (i: number, n: number) => {
-      if (i < n || parts[i]!.word.length > 4 || isOrdinary(parts[i]!.word) || NAME.test(parts[i]!.word)) return false;
+      const { word } = parts[i]!;
+      if (i < n || word.length > 4 || NAME.test(word)) return false;
       const start = parts[i - n]!.start;
       if (parts[i - n + 1] && !/\s/.test(visible.slice(parts[i - n]!.end, parts[i - n + 1]!.start))) return true;
+      if (isOrdinary(word) && !/^[A-Z]+$/.test(word)) return false;
       return (place === 'near' ? i === n && (explicit || parts.length === 2) : introduces(i - n)) || VALUE_GAP.test(this.text.slice(from, start)) || (n === 0 && /^\W*(?:is|was)\b|^\s*[-–—]/.test(visible.slice(parts[i + 1]?.end ?? to)));
     };
     const codeLike = (i: number) => /\d/.test(parts[i]!.word) || isCapitals(parts[i]!.word)
@@ -332,7 +340,7 @@ class Line {
         || parts.slice(first, i).some((part, n) => /[:#=]\s/.test(visible.slice(part.end, parts[first + n + 1]!.start)));
       const expected = place === 'cell' || value || ((alone || (place === 'after' ? explicit || this.edits.length > 0 : (explicit || coded) && listed)) && parts[first]!.word.includes('_')) || ((explicit || place !== 'near') && (alone || (leads && !this.edits.length && !parts.slice(0, first).some(part => /^(?:of|for)$/i.test(part.word)))));
       if (plain(parts[first]!) && !expected) continue;
-      const flight = /^[A-Z]{2}\d{1,4}$/.test(run) && /^\s+(?:[A-Z]{3}\b(?!\s*$)|from\b|to\b|departs?\b|leaves\b|arrives?\b|lands\b|at\b|on\b)/.test(follows);
+      const flight = /^[A-Z]{2}\d{1,4}$/.test(run) && /^\s+[A-Za-z].*?(?:(?<!\d)\d{1,2}[:.]\d{2}(?!\d)|\b[A-Z]{3} ?(?:[-–→/>]|to) ?[A-Z]{3}\b|\b(?:from|to) [A-Z]{3}\b)/.test(this.text.slice(parts[i]!.end, to));
       const named = /^[*_"')\]]*\s+(?:is|was)\b/.test(follows) || (!this.edits.some(edit => edit.start >= to) && /^[^A-Za-z0-9]*[-–—:,(=|/→][^A-Za-z0-9]*$/.test(follows));
       const stands = value || leads;
       let could: boolean;
@@ -443,7 +451,8 @@ export function maskBookingCodes(text: string): MaskedBookingCodes {
     if (marks && (!fenced || (marks.startsWith(fenced) && !fence![3]!.trim()))) {
       fenced = fenced ? '' : marks;
       if (near) near.waiting = near.blank = false;
-      continue;
+      // Behind the marks stands only the name of a language. Anything else may be text a reader sees.
+      if (/^\s*[a-z+#-]*\s*$/.test(fence![3]!)) continue;
     }
     const level = fenced ? 0 : headingLevel(line.raw, lines[i + 1]?.raw);
     if (near && !labels.length && line.empty) near.blank = !near.waiting && !fenced;
