@@ -13,6 +13,7 @@ import { dirname, join } from 'node:path';
 import type { SyncOpts } from '../src/commands/sync.ts';
 import { performSync } from '../src/commands/sync/perform.ts';
 import { operationsByName } from '../src/core/operations.ts';
+import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
 import { purgeDeletedPagesForCycle } from '../src/core/persistence/purge-deleted.ts';
 import { readGitSourceHolds } from '../src/core/persistence/sync-holds.ts';
 import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
