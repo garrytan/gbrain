@@ -1,6 +1,6 @@
 {
   "golden": {
-    "count": 354,
+    "count": 355,
     "gaps": [
       17,
       18,
@@ -129,7 +129,7 @@
       "widenIdentityIndex": "86a6176bd7637d964dbc1d3cd3b1bdfa3ca0161e1ee248c37d7380a1471282e6",
       "withSchemaLockTimeout": "95605bd3004955e11e936c7a4aa6889319b401098abf9db18ef3e48da2c3fc59"
     },
-    "latest": 359,
+    "latest": 360,
     "records": [
       {
         "handler": {
@@ -5971,6 +5971,19 @@
         "transaction": false,
         "verify": "absent",
         "version": 359
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "retired_owner_fence",
+        "sql": {
+          "length": 1509,
+          "sha256": "121a7104879a929afcb28e142d2dadff8d096bbbed00d0ce8aa0c9d19aac19d5"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 360
       }
     ],
     "versions": [
@@ -6327,7 +6340,8 @@
       356,
       357,
       358,
-      359
+      359,
+      360
     ]
   },
   "normalizer": "migrations-record-v1"

@@ -88,7 +88,7 @@ release (for example gbrain sources writer status) once on every other host
 before an older binary writes there. Runbook: docs/architecture/topologies.md.
 deactivate --retire-lost-owner is for a PGLite brain that moved to this machine and still names the old
 machine as its owner. --dry-run shows the old owner, when it was last active and what waits for it. Applying
-needs no running gbrain serve here, and --confirm-owner-stopped: the brain's owner says the old computer has
+needs no resident server here, and --confirm-owner-stopped: the brain's owner says the old computer has
 stopped writing. Without it the command changes nothing and exits 3; --yes does not replace it, and an agent
 asks the owner instead of answering for them. It ends the waiting writes with their content kept, makes this database refuse the old
 machine, and leaves the brain in classic mode. Then: gbrain sources set-path <source> <folder> if the folder

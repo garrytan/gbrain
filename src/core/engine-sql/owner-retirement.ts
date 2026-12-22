@@ -1,0 +1,78 @@
+/**
+ * The statements behind `gbrain sources writer deactivate --retire-lost-owner` (#12976, persistence/owner-retirement.ts,
+ * which holds the rules and texts). PGLite only: the command refuses every other engine before it reads. The writes run in
+ * the deactivation's transaction, with the counter rows already locked.
+ */
+import type { BrainEngine } from '../engine.ts';
+import type { WriteRequest } from '../persistence/model.ts';
+
+type RawSql = Pick<BrainEngine, 'executeRaw'>;
+
+const OPEN_WRITES = "worktree_id=ANY($1::uuid[]) AND (state IN ('queued','deferred','running','recovering') OR recovery IS NOT NULL)";
+const TERMINAL = "state IN ('committed','conflict','failed','cancelled')";
+const HALF_FINISHED = "(recovery IS NOT NULL OR publication_started OR state='recovering')";
+const OPEN_EFFECTS = "e.worktree_id=ANY($1::uuid[]) AND (e.state IN ('queued','running') OR e.recovery IS NOT NULL)";
+const LISTED_PAGES = 50;
+
+/** Read through the row's json: a preview of a brain older than v360 has no such column and lists nobody. */
+export async function readRetiredHosts(engine: RawSql): Promise<string[]> {
+  const [row] = await engine.executeRaw<{ hosts: string[] | null }>("SELECT to_jsonb(b)->'retired_hosts' AS hosts FROM persistence_brain b WHERE singleton=1");
+  return row?.hosts ?? [];
+}
+
+/** True while a transfer is prepared, or once `host` owns a live worktree again. */
+export async function retiredHostReadmitted(engine: RawSql, host: string): Promise<boolean> {
+  return (await engine.executeRaw("SELECT 1 FROM persistence_worktrees WHERE state='draining' OR owner_host_id=$1::uuid AND state<>'retired' LIMIT 1", [host])).length > 0;
+}
+
+export async function readOwnedWorktrees(engine: RawSql): Promise<Array<{ id: string; owner: string; sources: string[] | null }>> {
+  return engine.executeRaw(`SELECT w.id::text AS id, w.owner_host_id::text AS owner,
+      (SELECT array_agg(b.source_id ORDER BY b.source_id) FROM persistence_source_bindings b WHERE b.worktree_id=w.id) AS sources
+    FROM persistence_worktrees w WHERE w.state<>'retired' AND w.owner_host_id IS NOT NULL ORDER BY w.id`);
+}
+
+export async function countOpenWrites(engine: RawSql, worktrees: string[]): Promise<{ waiting: number; half_finished: number; check_files: string[] }> {
+  const [row] = await engine.executeRaw<{ waiting: number; half: number; files: string[] | null }>(`SELECT (count(*) FILTER (WHERE NOT ${TERMINAL}))::int AS waiting,
+      (count(*) FILTER (WHERE NOT ${TERMINAL} AND ${HALF_FINISHED}))::int AS half, array_agg(DISTINCT source_id||':'||slug) FILTER (WHERE ${TERMINAL}) AS files
+    FROM persistence_requests WHERE ${OPEN_WRITES}`, [worktrees]);
+  return { waiting: Number(row.waiting), half_finished: Number(row.half), check_files: row.files ?? [] };
+}
+
+export async function readOpenEffects(engine: RawSql, worktrees: string[]): Promise<Array<{ kind: string; source_id: string; count: number; pages: string[] }>> {
+  return engine.executeRaw(`SELECT e.kind, r.source_id, count(*)::int AS count, (array_agg(DISTINCT r.slug))[1:${LISTED_PAGES}] AS pages
+    FROM persistence_effects e JOIN persistence_requests r ON r.id=e.request_id WHERE ${OPEN_EFFECTS} GROUP BY e.kind, r.source_id ORDER BY r.source_id, e.kind`, [worktrees]);
+}
+
+export async function lockOpenWrites(tx: RawSql, worktrees: string[]): Promise<WriteRequest[]> {
+  return tx.executeRaw<WriteRequest>(`SELECT * FROM persistence_requests WHERE ${OPEN_WRITES} ORDER BY sequence FOR UPDATE`, [worktrees]);
+}
+
+/** Drops a write's recovery record, keeping the path and hashes of each file it names, and gives its bytes back. */
+export async function releaseRecovery(tx: RawSql, row: WriteRequest, files: unknown): Promise<void> {
+  await tx.executeRaw(`WITH released AS (UPDATE persistence_counters SET recovery_bytes=recovery_bytes-$2 WHERE key=ANY($3::text[]))
+    UPDATE persistence_requests SET recovery=NULL,recovery_bytes=0,blocked_reason=NULL,
+      error_detail=COALESCE(error_detail,'{}'::jsonb)||jsonb_build_object('files',$4::text::jsonb) WHERE id=$1::uuid`,
+  [row.id, Number(row.recovery_bytes), ['brain', `worktree:${row.worktree_id}`], JSON.stringify(files)]);
+}
+
+/** Settles the unfinished follow-up work of `worktrees`; returns the requests it belonged to. */
+export async function settleOpenEffects(tx: RawSql, worktrees: string[], code: string, host: string | null): Promise<string[]> {
+  await tx.executeRaw(`WITH held AS (SELECT worktree_id, sum(recovery_bytes) AS bytes FROM persistence_effects e WHERE ${OPEN_EFFECTS} GROUP BY worktree_id)
+    UPDATE persistence_counters c SET recovery_bytes=c.recovery_bytes-h.bytes FROM (SELECT 'worktree:'||worktree_id AS key, bytes FROM held
+      UNION ALL SELECT 'brain', sum(bytes) FROM held HAVING count(*)>0) h WHERE c.key=h.key`, [worktrees]);
+  const rows = await tx.executeRaw<{ request_id: string }>(`UPDATE persistence_effects e SET state=CASE WHEN state='committed' THEN state ELSE 'failed' END, error_code=$2,
+      execution_token=NULL,claim_expires_at=NULL,claim_owner=NULL,recovery=NULL,recovery_bytes=0,updated_at=now(),
+      data=data||jsonb_build_object('settled',jsonb_build_object('reason',$2::text,'at',now(),'host_id',$3::text)) WHERE ${OPEN_EFFECTS} RETURNING request_id::text`, [worktrees, code, host]);
+  return rows.map(row => row.request_id);
+}
+
+/** Retires the worktrees and lists their owners as retired; `self` never stays on the list. */
+export async function retireOwners(tx: RawSql, worktrees: string[], owners: string[], self: string | null): Promise<void> {
+  await tx.executeRaw("UPDATE persistence_worktrees SET state='retired' WHERE id=ANY($1::uuid[])", [worktrees]);
+  await tx.executeRaw('UPDATE persistence_brain SET retired_hosts=ARRAY(SELECT DISTINCT h FROM unnest(retired_hosts||$1::uuid[]) h WHERE h IS DISTINCT FROM $2::uuid) WHERE singleton=1',
+    [owners, self]);
+}
+
+export async function readSourcePaths(engine: RawSql): Promise<string[]> {
+  return (await engine.executeRaw<{ local_path: string }>('SELECT local_path FROM sources WHERE local_path IS NOT NULL')).map(row => row.local_path);
+}

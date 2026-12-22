@@ -49,6 +49,7 @@ import { preActivationClaims, releasePreActivationClaims, type PreActivationClai
 import { PARK_AFTER_FAILURES } from './effect-model.ts';
 import { EMBEDDING_ZERO_NORM } from '../ai/embedding-guard.ts';
 import { lacksRawSql } from '../engine-capabilities.ts';
+import { readSourcePaths } from '../engine-sql/owner-retirement.ts';
 import { OWNER_STOPPED_CONFIRMATION, describeOwnerRetirement, identityAfterRetirement, planOwnerRetirement, retireLostOwners, type OwnerRetirement } from './owner-retirement.ts';
 
 export const DEACTIVATE_DOCS = 'docs/architecture/topologies.md#deactivate-runbook';
@@ -562,8 +563,7 @@ export async function cleanupRetiredManagedMarkers(engine: BrainEngine): Promise
   const roots = new Set(retired.roots);
   // #12976: a checkout copied to a path no deactivation recorded still carries the retired owner's markers.
   const repoPath = await engine.getConfig('sync.repo_path');
-  const sourcePaths = (await engine.executeRaw<{ local_path: string }>('SELECT local_path FROM sources WHERE local_path IS NOT NULL')).map(row => row.local_path);
-  for (const path of [...sourcePaths, ...repoPath ? [repoPath] : []]) if (isAbsolute(path)) roots.add(canonical(path));
+  for (const path of [...await readSourcePaths(engine), ...repoPath ? [repoPath] : []]) if (isAbsolute(path)) roots.add(canonical(path));
   for (const file of files) {
     const path = join(registry, file);
     try {

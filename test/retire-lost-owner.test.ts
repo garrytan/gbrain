@@ -9,7 +9,7 @@ import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { OperationContext } from '../src/core/ops/contract.ts';
-import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import type { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { runPersistenceAdministration } from '../src/core/persistence/administration.ts';
 import { deactivatePersistence } from '../src/core/persistence/deactivation.ts';
 import { localHostId, registerLocalWriter } from '../src/core/persistence/identity.ts';
@@ -24,6 +24,7 @@ import { carryLegacyFailCounts } from '../src/core/connectors/item-holds.ts';
 import { connectorCheckpointKey, connectorIdentity } from '../src/core/persistence/connector-identity.ts';
 import { resolveRepairScope, type RepairResult } from '../src/core/repair/core.ts';
 import { repairRunner } from '../src/core/repair/registry.ts';
+import { movedBrainEngine } from './helpers/moved-brain.ts';
 import { AFTER, PRIOR, stuckRecoveryFixture } from './helpers/stuck-recovery-fixture.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -34,7 +35,7 @@ const temp = (name: string) => { const dir = mkdtempSync(join(tmpdir(), `gb-reti
 let engine: PGLiteEngine;
 let oldHome: string, newHome: string;
 beforeEach(async () => {
-  engine = new PGLiteEngine(); await engine.connect({}); await engine.initSchema();
+  engine = await movedBrainEngine();
   oldHome = temp('old'); newHome = temp('new');
 }, 120_000);
 afterEach(async () => { await disposePersistenceConsumer(engine); await engine.disconnect(); });
@@ -119,12 +120,27 @@ describe('#12976 the work a lost owner left', () => {
         WHERE source_id=$1 AND state='committed' AND slug LIKE 'notes/w%' GROUP BY 1 ORDER BY 1`, [source]);
       expect(authors.map(row => row.n)).toEqual([15, 15]);
 
-      const again = await repair(source);
-      expect(again.items ?? again.affected).toEqual(again.items ? [] : 0);
+      expect((await repair(source)).affected).toBe(0);
       expect(await engine.getTimeline('people/bob-example', { sourceId: source })).toHaveLength(1);
       expect(await count("persistence_requests WHERE state='committed' AND slug='notes/w0'")).toBe(1);
     });
   }, 180_000);
+
+  test('a write that had committed while its file was still being checked stays committed and names its page', async () => {
+    const fixture = stuckRecoveryFixture(engine, temporary);
+    const done = await on(oldHome, async () => { await registerLocalWriter(engine, 'cli'); return fixture.stuck({ prior: PRIOR, after: AFTER, disk: PRIOR, slug: 'committed' }); });
+    await engine.transaction(async tx => {
+      await declarePersistenceProtocol(tx);
+      await tx.executeRaw("UPDATE persistence_requests SET state='committed',completed_at=now() WHERE slug='committed' AND recovery IS NOT NULL");
+    });
+    await on(newHome, async () => {
+      await registerLocalWriter(engine, 'cli');
+      expect((await retire()).retirement).toMatchObject({ writes: { waiting: 0 }, check_files: [`${done.sourceId}:committed`] });
+      expect(await count("persistence_requests WHERE slug='committed' AND state='committed' AND recovery IS NULL")).toBe(1);
+      expect(await count('persistence_counters WHERE recovery_bytes<>0')).toBe(0);
+      expect(readFileSync(done.path, 'utf8')).toBe(PRIOR);
+    });
+  }, 120_000);
 
   test('a fact and a forget: the fact is saved once, the forget is only listed', async () => {
     const root = temp('facts');

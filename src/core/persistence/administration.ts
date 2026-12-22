@@ -405,21 +405,16 @@ export async function runPersistenceAdministration(engine: BrainEngine, operatio
       readFix('Previews the brain-wide deactivation and its blockers; changes nothing.', { argv: ['gbrain', 'sources', 'writer', 'deactivate', '--dry-run', '--json'] }));
     keys(params, ['dry_run', 'admin_intent', 'expected_state', 'request_id', 'retire_lost_owner', 'confirm_owner_stopped', 'copied_identity']);
     const { deactivatePersistence } = await import('./deactivation.ts');
-    const retire = params.retire_lost_owner === true;
-    const retireLostOwner = retire ? { copiedIdentity: params.copied_identity === true } : undefined;
-    const retireFlags = retire ? ` --retire-lost-owner${params.copied_identity === true ? ' --copied-identity' : ''}` : '';
-    if (!retire && (params.confirm_owner_stopped === true || params.copied_identity === true)) throw invalid('--confirm-owner-stopped and --copied-identity apply only with --retire-lost-owner.',
-      'Add --retire-lost-owner to retire the machine a moved brain left behind, or drop the flag for an ordinary deactivation.');
+    const { retireLostOwner, flags } = (await import('./owner-retirement.ts')).retirementRequest(params);
     if (params.dry_run === true) {
       // DX-O13: a clean preview prints the state-bound command that applies exactly what it reviewed, so the
       // state is read before the preview and the command is printed only when nothing moved while it ran.
       const state = await writerAdminState(engine);
       const report = await deactivatePersistence(engine, { dryRun: true, retireLostOwner });
       const unchanged = state === await writerAdminState(engine);
-      return { ...report, action: operation, ...((report.mode === 'managed' || report.pre_activation_claims?.length || retire) && report.blockers.length === 0 && unchanged
-        ? { apply_command: `gbrain sources writer deactivate${retireFlags} --admin-intent writer_deactivate --expected-state ${state}` } : {}) };
+      return { ...report, action: operation, ...((report.mode === 'managed' || report.pre_activation_claims?.length || retireLostOwner) && report.blockers.length === 0 && unchanged
+        ? { apply_command: `gbrain sources writer deactivate${flags} --admin-intent writer_deactivate --expected-state ${state}` } : {}) };
     }
-    if (retire && params.confirm_owner_stopped !== true) throw (await import('./owner-retirement.ts')).ownerStoppedUnconfirmed(retireFlags.trim().split(' '), params);
     let expectedState: string | undefined;
     try { expectedState = await requireWriterAdminIntent(engine, operation, params); }
     catch (error) {

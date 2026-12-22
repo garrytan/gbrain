@@ -8,8 +8,8 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
-import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { suppressConnectRootRefresh } from '../src/core/persistence/filesystem-guard.ts';
+import type { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { movedBrainEngine } from './helpers/moved-brain.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const CLI = join(import.meta.dir, '../src/cli.ts');
@@ -36,9 +36,7 @@ async function ok(home: string, args: string[], stdin?: string): Promise<any> {
 const database = (home: string) => join(home, 'db');
 async function db<T>(home: string, use: (engine: PGLiteEngine) => Promise<T>): Promise<T> {
   return withEnv({ GBRAIN_HOME: home, GBRAIN_BRAIN_ID: 'host' }, async () => {
-    const engine = new PGLiteEngine();
-    suppressConnectRootRefresh(engine);
-    await engine.connect({ engine: 'pglite', database_path: database(home) });
+    const engine = await movedBrainEngine(database(home));
     try { return await use(engine); } finally { await engine.disconnect(); }
   });
 }
