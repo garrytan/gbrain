@@ -38,10 +38,8 @@
  * 3b. The candidate also needs an upgrade matrix run on its exact tag and tree
  *    (stable-matrix.ts judgeMatrixRun): green, or past an open break as in 2b. No
  *    run yet: one matrix dispatch on the candidate tag, unless a matrix run is
- *    active. A release with a red or foreign run is skipped for an older one that
- *    passes every check here, and is never re-dispatched by the schedule; when no
- *    older one does, stable holds (a maintainer decides). promote() checks the run
- *    again.
+ *    active. A red or foreign run holds stable (a maintainer decides) and is never
+ *    re-dispatched by the schedule. promote() checks the run again.
  * 3c. The candidate also needs the install canary's pass: a trusted gbrain/install-canary commit status on its
  *    release commit (scripts/stable-canary.ts judgeCanary), read right after the soak so a release the canary
  *    failed is skipped for an older one before its matrix is dispatched or judged; one it has not tested yet (no
@@ -282,8 +280,6 @@ export async function daily(deps: DailyDeps): Promise<DailyResult> {
   let newestSoaked = false;
   const limit = await promotionLimit(deps, published, current.version, deps.now());
   let held = null as { version: string; why: string } | null;
-  /** Why the newest release with a red or foreign matrix run holds stable, given when no older release qualifies. */
-  let redMatrix: string | null = null;
   for (const rel of releases) {
     if (!weekly && oldestImportant && compareVersions(rel.version, oldestImportant) < 0) break;
     const tree = await treeOf(deps, rel.commit);
@@ -311,19 +307,17 @@ export async function daily(deps: DailyDeps): Promise<DailyResult> {
     };
     if (canary.state === 'failure') { skipCanary(); continue; }
     const matrix = await matrixRunFor(rel.version);
-    const judged = matrix && judgeMatrixRun(matrix.run, matrix.receipt, { version: rel.version, commit: rel.commit, tree: tree! }, breakIssue);
-    if (!judged?.ok && activeMatrix) {
-      return { action: 'waiting', why: `${reason}; v${rel.version} passed its soak and upgrade matrix run ${activeMatrix.html_url} is still running.`, version: rel.version };
-    }
-    if (!judged) {
+    if (!matrix) {
+      if (activeMatrix) return { action: 'waiting', why: `${reason}; v${rel.version} passed its soak and upgrade matrix run ${activeMatrix.html_url} is still running.`, version: rel.version };
       if (deps.dryRun) return { action: 'dry_run', why: reason, would: `dispatch the upgrade matrix on v${rel.version}` };
       await dispatchMatrix(rel.version);
       return { action: 'matrix_dispatched', why: `${reason}; v${rel.version} passed its soak and has no upgrade matrix run yet.`, version: rel.version };
     }
+    const judged = judgeMatrixRun(matrix.run, matrix.receipt, { version: rel.version, commit: rel.commit, tree: tree! }, breakIssue);
     if (!judged.ok) {
-      deps.log(`::warning::Daily stable check: v${rel.version} is skipped: ${judged.why}; a maintainer decides on it. Docs: docs/RELEASING.md#daily-stable-check`);
-      redMatrix ??= `${reason}; ${judged.why}, and no older release qualifies, so stable holds and a maintainer decides.`;
-      continue;
+      const why = `${reason}; ${judged.why}, so stable holds and a maintainer decides.`;
+      deps.log(`::warning::Daily stable check: ${why} Docs: docs/RELEASING.md#daily-stable-check`);
+      return { action: 'held', why };
     }
     if (canary.state === 'untested') { skipCanary(); continue; }
     deps.log(`[stable-daily] ${canary.why}.`);
@@ -341,7 +335,6 @@ export async function daily(deps: DailyDeps): Promise<DailyResult> {
   }
 
   if (held && newestSoaked) return { action: 'waiting', why: `${held.why}.`, version: held.version };
-  if (!held && redMatrix) return { action: 'held', why: redMatrix };
   if (canaryBlock && newestSoaked) {
     if (canaryBlock.state === 'untested') {
       const why = `${reason}; ${canaryBlock.why}, and no older release qualifies, so stable waits for the install canary`;

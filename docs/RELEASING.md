@@ -1088,11 +1088,8 @@ and keeps stable between one day and one week behind what matters:
   (`upgrade-matrix.yml` on master, `candidate=v<version>`), unless a matrix run
   is active, and a later run promotes; when it dispatches a soak on the
   newest release it dispatches the matrix on that release too. A red or
-  foreign run raises a warning and is never re-dispatched by the
-  schedule: a maintainer fixes the break or promotes by hand. The check then moves on
-  to the next older release, which must pass every rule on this page, including the
-  important fix it must contain, and holds stable when none does. A missing or unfinished
-  run is waited for, because promoting an older release first would use up the day's move.
+  foreign run holds stable with a warning and is never re-dispatched by the
+  schedule: a maintainer fixes the break or promotes by hand.
 - **Install canary last.** The candidate also needs the install canary's pass
   on its release commit, checked as under "Install canary" above and again by
   `promote()`, and recorded as `install_canary`. A release the canary failed is
@@ -1132,23 +1129,32 @@ and keeps stable between one day and one week behind what matters:
   readable `version` and `promoted_at` refuses the promotion.
 - **Missing record branch.** While `stable` exists but `stable-record` is missing or
   cannot be fetched, every forward move is refused, `rollback=true` on a newer release
-  included; a rollback to an older release still works. If the branch was deleted, push
-  its last commit back with `git push origin <commit>:refs/heads/stable-record`. Take the
-  commit from the repository's Activity page: `origin/stable-record` in a clone may be out
-  of date. Do it before the next daily check, which otherwise starts a new record from
-  the stable tag without the withdrawn releases.
+  included; a rollback to an older release still works. If the branch was deleted, restore
+  it before the next daily check, which otherwise starts a new record from the stable tag
+  without the withdrawn releases:
+  1. Open the repository's Activity page, filter it on `stable-record` and copy the last
+     commit the branch had before it was deleted. `origin/stable-record` in a clone may be
+     out of date, so do not take the commit from there.
+  2. Run `git fetch origin <commit>`, then `git push origin <commit>:refs/heads/stable-record`.
+  3. Run `git show <commit>:stable.json` and `git fetch origin stable-record && git show
+     FETCH_HEAD:stable.json`. `known_bad` and `not_promotable` must be the same in both. Check
+     them against the inputs of the newest `promote-stable.yml` runs too.
+  4. Put a missing entry back by promoting the current stable again with the soak run its tag
+     names and the missing `withdraw` or `not_promotable` inputs.
+
+  The daily check cannot notice a lost `not_promotable` or `withdraw` edit. Those edits move
+  no tag, so a restored copy that lacks only the latest one still matches the stable tag, and
+  the check could promote a release a maintainer had barred. Only step 3 finds it.
 - **Outdated record.** Each promotion writes the stable tag and `stable.json` together, so
   the newest record names the same version and `promoted_at` as the tag's message. When they
   differ, the daily check stops with an error and writes nothing, and every forward move is
   refused; a rollback to an older release still works. The usual cause is a `stable-record`
-  restored from an outdated copy: push its last commit as above. If that commit is lost,
-  promote the current stable again with the soak run its tag names. That, like a rollback, writes a new record on top of the outdated one with
-  `history_gap: true`, and the run warns: pass any `withdraw` and `not_promotable` entries the
-  outdated copy lacks. A rollback written that way starts the once-a-day limit from its own
-  time, because the promotion before it is unknown. The check cannot see a copy that lacks only
-  a later `withdraw` or `not_promotable` edit, because those edits move no tag. After any
-  restore, compare both lists in `stable.json` with the workflow's past dispatches before the
-  next check.
+  restored from an outdated copy: restore its last commit with the steps above. If that commit
+  is lost, promote the current stable again with the soak run its tag names. That, like a
+  rollback, writes a new record on top of the outdated one with `history_gap: true`, and the
+  run warns: pass any `withdraw` and `not_promotable` entries the outdated copy lacks. A
+  rollback written that way starts the once-a-day limit from its own time, because the
+  promotion before it is unknown.
 - **Who.** A schedule event runs only the workflow file as merged on the
   default branch, so a scheduled run promotes by rule without a maintainer. A
   manual dispatch defaults to `dry_run` (report only); `dry_run=false` needs an
