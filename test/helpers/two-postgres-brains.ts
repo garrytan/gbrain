@@ -4,6 +4,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import postgres from '#postgres';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { runCli } from './cli-spawn.ts';
@@ -78,9 +80,9 @@ export class TwoPostgresBrains {
 
   removeHome(): void { rmSync(this.root, { recursive: true, force: true }); }
 
-  mount(enabled: boolean): void {
+  mount(enabled: boolean, url = this.teamUrl): void {
     writeFileSync(join(this.root, '.gbrain', 'mounts.json'), JSON.stringify({ version: 1, mounts: [
-      { id: TEAM, path: this.folder('team-clone'), engine: 'postgres', database_url: this.teamUrl, enabled },
+      { id: TEAM, path: this.folder('team-clone'), engine: 'postgres', database_url: url, enabled },
     ] }), { mode: 0o600 });
   }
 
@@ -119,6 +121,14 @@ export class TwoPostgresBrains {
       hashes[name] = row!.hash;
     }
     return hashes;
+  }
+
+  /** A real stdio server and a client connected to it. */
+  async serve(cwd: string): Promise<Client> {
+    const env = Object.fromEntries(Object.entries({ ...process.env, ...this.environment() }).filter((entry): entry is [string, string] => entry[1] !== undefined));
+    const client = new Client({ name: 'two-brains', version: '1' }, { capabilities: {} });
+    await client.connect(new StdioClientTransport({ command: process.execPath, args: ['--no-env-file', CLI, 'serve'], env, cwd, stderr: 'ignore' }));
+    return client;
   }
 
   private environment(extra: Env = {}): Env {

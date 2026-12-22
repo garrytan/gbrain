@@ -2532,6 +2532,8 @@ async function connectCliOnlyEngine(command: string, args: string[]): Promise<Br
   // Engine graduation (§6.4): a serve (re)launched while a run owns the host brain exits 75 with graduation_in_progress.
   const serveStatus = command === 'serve' ? await import('../commands/serve-status.ts') : null;
   const serveIsHost = serveStatus ? await serveStatus.resolveServeStartupBrain(args, resolveBrainIdForDbMarker, getCliOptions().brain ?? null) : false;
+  // A server stays on the brain it started for: a retry, its sockets and its children must not read the folder again.
+  if (serveStatus) process.env.GBRAIN_BRAIN_ID = serveIsHost ? 'host' : resolveBrainIdForDbMarker(getCliOptions().brain ?? null);
   if (serveIsHost) (await import('../core/persistence/graduation-serve-guard.ts')).exitIfGraduationRunning(); const serveStatusEligible = !!serveStatus?.statusModeEligible(args, serveIsHost);
   const preConnectReason = serveStatusEligible ? serveStatus!.preConnectStatusReason() : null;
   if (preConnectReason) {

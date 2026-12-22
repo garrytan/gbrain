@@ -1,6 +1,6 @@
 /** File storage belongs to the main brain: a command for another brain never uploads to it, reads from it, deletes from it, or removes a local original. */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileHashes, TEAM, TwoPostgresBrains } from '../helpers/two-postgres-brains.ts';
 
@@ -67,5 +67,31 @@ describeDb('file storage when a named brain is chosen', () => {
     expect(fileHashes(storage)).toEqual(before);
     expect(await brains.slugs(brains.team), run.stderr).toEqual([]);
     expect(run.stdout).toContain('people/example/floor-plan.txt');
+  }, 180_000);
+
+  test('a server whose named brain was unreachable at first reconnects to that brain, not to the one its folder names later', async () => {
+    const person = (title: string) => ({ type: 'person' as const, title, compiled_truth: `${title} person.`, timeline: '' });
+    await brains.own.putPage('people/example', person('Main'));
+    await brains.team.putPage('people/example', person('Team'));
+    const before = fileHashes(storage);
+    const served = brains.folder('served', TEAM);
+    writeFileSync(join(served, 'new-plan.txt'), 'another example plan\n');
+    brains.mount(true, 'postgresql://postgres:fake@127.0.0.1:1/none');
+    const client = await brains.serve(served);
+    try {
+      rmSync(join(served, '.gbrain-mount'));
+      brains.mount(true);
+      let page = '';
+      for (let i = 0; i < 40 && !page.includes(' person.'); i++) {
+        page = JSON.stringify((await client.callTool({ name: 'get_page', arguments: { slug: 'people/example' } })).content);
+        if (!page.includes(' person.')) await Bun.sleep(500);
+      }
+      expect(page).toContain('Team person.');
+      const upload = await client.callTool({ name: 'file_upload', arguments: { path: join(served, 'new-plan.txt') } });
+      expect(JSON.stringify(upload.content)).toContain('has no file storage');
+      expect(fileHashes(storage)).toEqual(before);
+    } finally {
+      await client.close();
+    }
   }, 180_000);
 });

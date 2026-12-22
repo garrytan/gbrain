@@ -1,11 +1,12 @@
 /** File storage follows the brain that was named, on PGLite and through the shared file tools. The PostgreSQL pair is test/e2e/named-brain-file-storage-postgres.test.ts. */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { persistenceSocketPathForConfig } from '../src/core/persistence/ipc.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { runCli } from './helpers/cli-spawn.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -19,6 +20,14 @@ describe('two PGLite brains', () => {
   let dir: string;
   const teamPath = () => join(root, 'team.pglite');
   const gbrain = (...args: string[]) => runCli(args, { home: root, cwd: root, timeoutMs: 120_000, env: { GBRAIN_BRAIN_ID: undefined, GBRAIN_MOUNTS_PATH: undefined } });
+
+  const serve = async (cwd: string) => {
+    const env = Object.fromEntries(Object.entries({ ...process.env, HOME: root, GBRAIN_HOME: root, GBRAIN_BRAIN_ID: undefined, GBRAIN_MOUNTS_PATH: undefined, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined })
+      .filter((entry): entry is [string, string] => entry[1] !== undefined));
+    const client = new Client({ name: 'named-storage', version: '1' }, { capabilities: {} });
+    await client.connect(new StdioClientTransport({ command: process.execPath, args: ['--no-env-file', join(import.meta.dir, '..', 'src', 'cli.ts'), 'serve'], env, cwd, stderr: 'ignore' }));
+    return client;
+  };
 
   beforeAll(async () => {
     root = mkdtempSync(join(tmpdir(), 'named-storage-'));
@@ -91,10 +100,7 @@ describe('two PGLite brains', () => {
       mkdirSync(served, { recursive: true });
       writeFileSync(join(served, '.gbrain-mount'), TEAM);
       writeFileSync(join(served, 'new-plan.txt'), 'another example plan\n');
-      const env = Object.fromEntries(Object.entries({ ...process.env, HOME: root, GBRAIN_HOME: root, GBRAIN_BRAIN_ID: undefined, GBRAIN_MOUNTS_PATH: undefined, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined })
-        .filter((entry): entry is [string, string] => entry[1] !== undefined));
-      const client = new Client({ name: 'named-storage', version: '1' }, { capabilities: {} });
-      await client.connect(new StdioClientTransport({ command: process.execPath, args: ['--no-env-file', join(import.meta.dir, '..', 'src', 'cli.ts'), 'serve'], env, cwd: served, stderr: 'ignore' }));
+      const client = await serve(served);
       try {
         const page = await client.callTool({ name: 'get_page', arguments: { slug: 'people/example' } });
         expect(JSON.stringify(page.content)).toContain('Example person.');
@@ -108,6 +114,31 @@ describe('two PGLite brains', () => {
       }
     }, 120_000);
   }
+
+  test('a main-brain server that waited for its database never answers on the named brain\'s socket', async () => {
+    const served = join(root, 'served-main');
+    mkdirSync(served);
+    const holder = new PGLiteEngine();
+    await holder.connect({ engine: 'pglite', database_path: join(root, 'main.pglite') });
+    let held = true;
+    const client = await serve(served);
+    try {
+      expect((await client.listTools()).tools.map(tool => tool.name)).toEqual(['gbrain_status']);
+      writeFileSync(join(served, '.gbrain-mount'), TEAM);
+      await holder.disconnect();
+      held = false;
+      const mainSocket = persistenceSocketPathForConfig({ engine: 'pglite', database_path: join(root, 'main.pglite') })!;
+      const teamSocket = persistenceSocketPathForConfig({ engine: 'pglite', database_path: teamPath() })!;
+      for (let i = 0; i < 60 && !existsSync(mainSocket) && !existsSync(teamSocket); i++) {
+        await client.callTool({ name: 'gbrain_status', arguments: {} });
+        await Bun.sleep(500);
+      }
+      expect({ main: existsSync(mainSocket), team: existsSync(teamSocket) }).toEqual({ main: true, team: false });
+    } finally {
+      if (held) await holder.disconnect();
+      await client.close();
+    }
+  }, 120_000);
 
   test('a purge reports the attachment it could not delete and leaves the main brain\'s file alone', async () => {
     const before = fileHashes(storage);
