@@ -54,6 +54,60 @@ const ENV = ['GBRAIN_HOME', 'DATABASE_URL', 'GBRAIN_DATABASE_URL'] as const;
     }
   }, 150_000);
 
+  test('a date stays the same day on a new Postgres set to a time zone west of UTC', async () => {
+    process.env.GBRAIN_HOME = join(base, 'west-of-utc');
+    saveConfig({ engine: 'pglite', database_path: join(base, 'unused.pglite'), ...LEGACY_EMBEDDING_CONFIG });
+    const source = new PGLiteEngine();
+    await source.connect({});
+    const target = await isolatedPersistencePostgres(DB_URL);
+    try {
+      await target.engine.executeRaw(`ALTER DATABASE ${new URL(target.databaseUrl).pathname.slice(1)} SET timezone = 'America/Los_Angeles'`);
+      await source.initSchema();
+      await seedTakes(source);
+      const before = await takeRows(source);
+      await runMigrateEngine(source, ['--to', 'postgres', '--url', target.databaseUrl]);
+      expect(loadConfigFileOnly()?.engine).toBe('postgres');
+      expect(await target.engine.executeRaw('SELECT horizon_date::text AS day FROM take_horizons')).toEqual([{ day: '2026-06-30' }]);
+      expect(await takeRows(target.engine)).toEqual(before);
+    } finally {
+      await source.disconnect();
+      await target.close();
+    }
+  }, 150_000);
+
+  test('a take the new Postgres refuses is named, and nothing about takes stays there', async () => {
+    process.env.GBRAIN_HOME = join(base, 'refused');
+    saveConfig({ engine: 'pglite', database_path: join(base, 'unused.pglite'), ...LEGACY_EMBEDDING_CONFIG });
+    const source = new PGLiteEngine();
+    await source.connect({});
+    const target = await isolatedPersistencePostgres(DB_URL);
+    const errors: string[] = [];
+    const spy = spyOn(console, 'error').mockImplementation((...args: unknown[]) => { errors.push(args.join(' ')); });
+    try {
+      await source.initSchema();
+      const { held } = await seedTakes(source);
+      const before = await takeRows(source);
+      await target.engine.executeRaw("ALTER TABLE takes ADD CONSTRAINT takes_example_check CHECK (claim <> 'widget-co raises a round')");
+      await runMigrateEngine(source, ['--to', 'postgres', '--url', target.databaseUrl]);
+      expect(errors.join('\n')).toContain(`the target refused takes id ${held} (`);
+      expect(errors.join('\n')).toContain('takes_example_check');
+      expect(loadConfigFileOnly()?.engine).toBe('pglite');
+      expect(await target.engine.executeRaw('SELECT id FROM takes')).toEqual([]);
+      expect(await target.engine.executeRaw('SELECT claim_hash FROM take_purges')).toEqual([]);
+
+      await target.engine.executeRaw('ALTER TABLE takes DROP CONSTRAINT takes_example_check');
+      _resetCliExitVerdictForTests();
+      await runMigrateEngine(source, ['--to', 'postgres', '--url', target.databaseUrl]);
+      expect(loadConfigFileOnly()?.engine).toBe('postgres');
+      expect(await takeRows(target.engine)).toEqual(before);
+    } finally {
+      spy.mockRestore();
+      _resetCliExitVerdictForTests();
+      await source.disconnect();
+      await target.close();
+    }
+  }, 150_000);
+
   test('nobody can add a member to the target while its takes land', async () => {
     process.env.GBRAIN_HOME = join(base, 'member-race');
     saveConfig({ engine: 'pglite', database_path: join(base, 'unused.pglite'), ...LEGACY_EMBEDDING_CONFIG });
