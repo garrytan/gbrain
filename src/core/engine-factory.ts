@@ -26,32 +26,29 @@ export async function createEngine(config: EngineConfig): Promise<BrainEngine> {
   const usageSink = makeEngineChatUsageSink(engine);
   let deregisterUsageSink: (() => void) | undefined = registerChatUsageSink(usageSink, engine);
   let connected = false;
-  let closes = 0;
+  const leaveStack = () => {
+    deregisterUsageSink?.();
+    deregisterUsageSink = undefined;
+    connected = false;
+  };
   const origConnect = engine.connect.bind(engine);
   engine.connect = async (...args: Parameters<BrainEngine['connect']>): Promise<void> => {
-    const opened = closes;
     try {
       await origConnect(...args);
     } catch (error) {
-      if (!connected) {
-        deregisterUsageSink?.();
-        deregisterUsageSink = undefined;
-      }
+      if (!connected) leaveStack();
       throw error;
     }
-    // A disconnect that ran meanwhile closed the engine this connect opened.
-    if (closes !== opened) return;
     connected = true;
     deregisterUsageSink ??= registerChatUsageSink(usageSink, engine);
   };
   const origDisconnect = engine.disconnect.bind(engine);
   engine.disconnect = async (): Promise<void> => {
-    deregisterUsageSink?.();
-    deregisterUsageSink = undefined;
-    connected = false;
-    closes++;
+    leaveStack();
     await usageSink.drain();
     await origDisconnect();
+    // A connect that overlapped this close registered the engine it closed.
+    leaveStack();
   };
 
   // Rust engine shadow mode (docs/ENGINES.md "Rust engine shadow mode"): off unless `gbrain engine shadow start`
