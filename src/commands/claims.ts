@@ -68,6 +68,10 @@ export async function runClaims(engine: BrainEngine, args: string[]): Promise<vo
     else if (c.status === 'conflicts') {
       console.log(`conflicts  "${c.claim}"`);
       for (const l of c.conflicting ?? []) console.log(`           ${where(l)}: ${l.text}`);
+    } else if (c.unclear) {
+      const { number, readings: [first, second], line } = c.unclear;
+      console.log(`not found  "${c.claim}"  (${number} can be ${first} or ${second}; write it without the separator and check again)`);
+      console.log(`           ${where(line)}: ${line.text}`);
     } else console.log(`not found  "${c.claim}"  (no allowed claim covers this; not proof it is false)`);
   }
   if (result.skipped?.length) console.log(`Skipped ${result.skipped.map(s => `${s.slug} (${SKIP_REASONS[s.reason]})`).join(', ')}.`);

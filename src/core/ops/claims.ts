@@ -30,7 +30,8 @@ const check_claims: Operation = {
   idempotent: true,
   outputRedaction: 'retrieval',
   description: 'Check the numbers in a draft against allowed-claims pages (type: facts, claims: allowed) before stating them. '
-    + 'Per claim: supported (with the cited dated line), conflicts (lines that say another number) or not_found, which means no allowed claim covers it, not that it is false.',
+    + 'Per claim: supported (with the cited dated line), conflicts (lines that say another number) or not_found, which means no allowed claim covers it, not that it is false. '
+    + 'A number that can be read two ways (1.250) is not_found with both readings under unclear.',
   params: {
     text: { type: 'string', required: true, description: `The draft to check (max ${CHECK_CLAIMS_MAX_CHARS} characters).` },
     source_id: { type: 'string', description: "One source, or '__all__'." },

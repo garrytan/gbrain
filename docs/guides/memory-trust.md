@@ -252,7 +252,10 @@ Before an agent states a number, `gbrain claims check "<draft>"` (MCP tool
 (`2026-03-01: ARR is $2.1M`) on your allowed-claims facts pages. Each claim
 comes back `supported` with the line it matched, `conflicts` when a line says
 another number, or `not_found`. A sentence with several numbers is supported
-only when every number is. A page that cannot count (quarantined, from an
+only when every number is. Numbers are read the way the text writes them, so
+`8,5 %` in a German line is 8.5% and `2,5 Millionen` is 2.5 million. A number
+that can be read two ways, such as `1.250` in a Spanish sentence, is `not_found`
+with both readings: write it as `1250` or `1.25` and check again. A page that cannot count (quarantined, from an
 outside source, or written by an agent over MCP) is listed under `skipped`
 with the reason. New brains mark `me/facts` and
 `company/facts` as allowed-claims pages; on an older brain, add
