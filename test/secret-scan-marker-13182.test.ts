@@ -121,11 +121,32 @@ describe('#13182 text beside a claimed credential', () => {
 
   test('the word a label names after a token or marker is claimed only there, however it is spaced or quoted', () => {
     const words = [['Release', '2027'], ['May', '4']].map((parts) => parts.join(''));
-    for (const [, opts] of OPTION_SETS.slice(1)) for (const user of [FAKE_TELEGRAM_TOKEN, stored('jwt')]) for (const word of words) for (const between of [' / ', ':"', ' / "', ': ']) {
-      const { claimed, echoValues } = planRedaction(`login: ${user}${between}${word}\nReference ${word} end.`, opts);
+    for (const [, opts] of OPTION_SETS.slice(1)) for (const user of [FAKE_TELEGRAM_TOKEN, stored('jwt')]) for (const word of words) for (const [between, end] of [[' / ', ''], [':"', '"'], [' / "', '"'], [':', '']] as const) {
+      const text = `login: ${user}${between}${word}${end}\nReference ${word} end.`;
+      const { claimed, echoValues } = planRedaction(text, opts);
+      // A spaced or quoted word after a bot token is not read as its password, on master either.
+      const kept = user === FAKE_TELEGRAM_TOKEN && between !== ':';
+      expect(redactFindings(text, opts).text).toBe(`login: ${user.startsWith('<') ? user : '<REDACTED:telegram_bot_token>'}${between}${kept ? word : '<REDACTED:labeled_credential>'}${end}\nReference ${word} end.`);
       expect(claimed.filter((claim) => claim.pattern === 'labeled_credential' && !claim.hereOnly)).toEqual([]);
       expect(echoValues.has(word)).toBe(false);
     }
+  });
+
+  test('the secret of an unquoted or Bearer id and secret pair is claimed when the id is a key or a marker', () => {
+    const ids = [['AKIA', 'Q7RZ00X3M9P2K4W8'].join(''), ['AC', '0123456789abcdef'.repeat(2)].join(''), GITHUB, stored('twilio')];
+    for (const [lane, opts] of OPTION_SETS) for (const id of ids) for (const head of ['Authorization: Bearer ', ...(opts.highEntropy ? ['API_KEY='] : [])]) {
+      const plan = redactFindings(`${head}${id}:${RANDOM}\nCopy ${RANDOM}\nThen ${id}:8443/health`, opts);
+      expect({ lane, head, leaked: JSON.stringify(plan).includes(RANDOM) }).toEqual({ lane, head, leaked: false });
+      expect(plan.text).toEndWith(':8443/health');
+      if (id.startsWith('<')) expect(plan.text).toStartWith(`${head}${id}:<REDACTED:`);
+    }
+    const slashes = ['wJalrXUtn', 'FEMI/K7MDENG/bPxRfiCYq8zT4kLm2'].join('');
+    for (const secret of [RANDOM, slashes]) for (const between of ['/', ':', '|', ';', ',', '~', '']) {
+      const marker = stored('aws_access_key'), { text } = redactFindings(`API_KEY="${marker}${between}${secret}"\nexport A_SECRET=${marker}${/[;|,]/.test(between) ? '/' : between}${secret}`, BROAD);
+      expect(text).not.toContain(secret.slice(-10));
+      expect(text.split(marker)).toHaveLength(3);
+    }
+    for (const rest of [':error_invalid_token_401', '/archive:v2/list', ':8443/health', ':2026-01-03T10:11:12Z']) expect(redactFindings(`Bearer ${FAKE_TELEGRAM_TOKEN}${rest}`).text).toBe(`Bearer <REDACTED:telegram_bot_token>${rest}`);
   });
 
   test('a header with a bot token of any id length, spacing or path keeps its path', () => {

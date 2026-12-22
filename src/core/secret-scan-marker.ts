@@ -36,9 +36,9 @@ export function markerBitmap(line: string, all: boolean): Uint8Array | null {
   return map;
 }
 
-/** `line` with every marker `markerBitmap(line, all)` covers replaced by filler of the same length. */
-export const maskMarkers = (line: string, all: boolean): string =>
-  line.replace(MARKER_RE, (marker) => all || marker.includes(':ss_') ? FILLER.repeat(marker.length) : marker);
+/** `line` with every marker `markerBitmap(line, all)` covers replaced by `filler` of the same length. */
+export const maskMarkers = (line: string, all: boolean, filler = FILLER): string =>
+  line.replace(MARKER_RE, (marker) => all || marker.includes(':ss_') ? filler.repeat(marker.length) : marker);
 
 const AFTER_MARKER_RE = /^(?!%[0-9A-Fa-f]{2})[^\s"'`/?#&@.,;:=()[\]{}<>|\\]{12,512}(?![=:])/;
 
@@ -84,6 +84,15 @@ export function* freeRanges(taken: Uint8Array | null, markers: Uint8Array | null
     if (a < k) yield [a, k];
     a = k + 1;
   }
+}
+
+/** Part of an unquoted value too, and of no label: `KEY=<marker>/<secret>` and `Bearer <marker>:<secret>` match whole. */
+export const VALUE_FILLER = '-';
+
+/** Where the secret of an `<id>:<secret>` value in [start, end) starts when only its id is claimed or a marker, or -1. */
+export function secretAfterClaimedId(line: string, taken: Uint8Array | null, markers: Uint8Array | null, start: number, end: number, isSecret: (value: string) => boolean): number {
+  for (const [a, b] of freeRanges(taken, markers, start, end)) if (a > start && b === end && line[a] === ':' && isSecret(`id000${line.slice(a, b)}`)) return a + 1;
+  return -1;
 }
 
 export interface LeftoverRule {

@@ -117,7 +117,7 @@ export { createScanWork, type ScanWork } from './secret-scan-work.ts';
 import { COOKIE_PRECHECK_RE, ECHO_MAX_UNIQUE_COOKIE, cookieHeaderValues, curlContinues } from './secret-scan-cookie.ts';
 import { compileTranscriptPatterns } from './secret-scan-transcript.ts';
 import { previewLineSpans, shareLinkPatterns, shareLinkValueForms } from './secret-scan-share-links.ts';
-import { edgeWithin, endsWithBotMarker, freeRanges, indexOutsideMarkers, leftoverClaim, markerBitmap, maskMarkers, readsUserinfo, textAfterMarkers, type Neighbour } from './secret-scan-marker.ts';
+import { edgeWithin, endsWithBotMarker, freeRanges, indexOutsideMarkers, leftoverClaim, markerBitmap, maskMarkers, readsUserinfo, secretAfterClaimedId, textAfterMarkers, VALUE_FILLER, type Neighbour } from './secret-scan-marker.ts';
 import { ASSIGNMENT_COLON_GATES, assignmentColonSource, colonCredentialPatterns, isWords } from './secret-scan-colon.ts';
 export { TRANSCRIPT_LANE_SCAN_OPTS, trailingDanglingLabel } from './secret-scan-labeled.ts';
 
@@ -146,7 +146,7 @@ interface CompiledPattern {
   re: RegExp; // 'g' or 'gi'; group 1 = boundary/anchor, group 2 = the secret value
   /** When true, a match must also pass the Shannon-entropy gate. */
   entropyGated?: boolean;
-  /** The value is one credential: a match that overlaps an earlier claim or a marker adds nothing. */
+  /** The value is one `<id>:<secret>`: a match that overlaps an earlier claim or a marker adds only the secret of a claimed id. */
   single?: boolean;
   /** See CorePattern.precheck. */
   precheck?: (line: string) => boolean;
@@ -177,8 +177,7 @@ interface CorePattern {
   escaped?: string;
   /** RegExp flags. Default `'g'`; a case-insensitive shape uses `'gi'`. */
   flags?: string;
-  /** See `CompiledPattern.single`. */
-  single?: boolean;
+  single?: boolean; // see CompiledPattern.single
   /**
    * Cheap substring gate run BEFORE the regex on every line: when it returns
    * false the line cannot contain a match and the regex is skipped. Used by
@@ -896,8 +895,7 @@ function scanInternal(text: string, opts: ScanOpts): RawHit[] {
     const dangling = (i === leadingLine ? (opts.leadingDangling ?? null) : i > 0 ? danglingFor(lines[i - 1] ?? '', opts) : null) ?? (netrc ? 'netrc' : null);
     const cells = table ? tableCredentialCells(line, lines[i + 1], table) : [];
     if (line.length < 8 && !dangling && cells.length === 0) continue;
-    // ENG-12: a line wholly inside a private-key claim is already redacted by
-    // it; hits on it would only double-report (one key, one finding).
+    // ENG-12: a line wholly inside a private-key claim is already redacted by it; hits on it would only double-report.
     if (pem.length > 0 && insideClaim(pem, lineStart, lineStart + line.length)) continue;
     if (work) { work.linesScanned++; work.lineChars += line.length; }
     const spans: LineSpans = { all: [] };
@@ -936,7 +934,7 @@ function scanInternal(text: string, opts: ScanOpts): RawHit[] {
       if (p.afterEscape && !(escaped ??= ESCAPE_IN_LINE_RE.test(line))) continue;
       if (p.precheck && !p.precheck(line)) continue;
       p.re.lastIndex = 0;
-      const subject = p.subject ? p.subject(masked) : readsUserinfo(p.name) ? userinfoLine : masked;
+      const subject = p.subject ? p.subject(masked) : readsUserinfo(p.name) ? userinfoLine : stored && (p.single || p.entropyGated) ? maskMarkers(line, false, VALUE_FILLER) : masked;
       let m: RegExpExecArray | null;
       for (;;) {
         if (work) work.regexExecs++;
@@ -949,9 +947,13 @@ function scanInternal(text: string, opts: ScanOpts): RawHit[] {
         // Zero-width safety: never loop forever on a pathological pattern.
         if (m[0].length === 0) p.re.lastIndex++;
         const markers = readsUserinfo(p.name) ? anyMarker : stored;
+        if (p.single && ((markers && anyTaken(markers, start, end)) || (taken && anyTaken(taken, start, end)))) {
+          const at = secretAfterClaimedId(line, taken, markers, start, end, (text) => p.validate!(text, ''));
+          if (at > 0) claim(p.name, line.slice(at, end), at, m.index); else if (p.entropyGated) p.re.lastIndex = start;
+          continue;
+        }
         if (markers && anyTaken(markers, start, end)) {
-          // A reference (a URL) is no value, with or without a marker in it.
-          const reference = p.single || (p.entropyGated && p.validate?.(m[2], m[1]) === false);
+          const reference = p.entropyGated && p.validate?.(m[2], m[1]) === false; // a URL, with or without a marker in it
           if ((reference || !claimLeftovers(p, start, end, m.index, markers)) && p.entropyGated) p.re.lastIndex = start;
           continue;
         }
@@ -971,9 +973,8 @@ function scanInternal(text: string, opts: ScanOpts): RawHit[] {
         }
         if (taken && anyTaken(taken, start, end)) {
           if (work) work.unionSplits++;
-          // UNION COVERAGE. An earlier claim keeps its attribution and a credential in the rest of this span is claimed too
-          // (the PASSWORD of a database URL whose username is a vendor-shaped id); ordinary text in the rest stays.
-          if (!p.single) claimLeftovers(p, start, end, m.index, null);
+          // UNION COVERAGE: an earlier claim keeps its attribution; a credential in the rest (a database URL's PASSWORD) is claimed too.
+          claimLeftovers(p, start, end, m.index, null);
           continue;
         }
         // The password of a pair whose user is a marker or a bot token may be a word, so it is claimed only here.

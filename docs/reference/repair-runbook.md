@@ -1528,8 +1528,9 @@ take rows, the context of its outgoing links and every string value of its raw
 data. A value found by a rule in one place is also replaced where it appears
 bare elsewhere on the same page (an echo). Only the
 credential itself is replaced: a path or host after a bot token stays, and text
-in the same labeled value as a credential is replaced only where it stands, never
-in the page's older versions. An existing marker is never changed, so repairing a
+in the same labeled value as a credential is replaced only where it stands. An
+older version changes only where it holds one of the credentials itself or the
+same labeled value. An existing marker is never changed, so repairing a
 page twice keeps every value restorable with `gbrain secrets restore`; a key
 glued to a marker is replaced on its own. A second preview of an applied page
 with the same rules is empty. Beside a marker or a bot token, a credential run

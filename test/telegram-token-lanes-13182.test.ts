@@ -219,10 +219,11 @@ describe('#13182 a Telegram bot token pasted into a Hermes chat', () => {
         `${API}bot${b}/getFile?file_id=BQACAgIAAxkBAAIBZ2a3b4c5`,
         'Nothing else changes: /api/v1/users/profile, db1.example.com/prod2 and 2026-01-03T10:11:12Z.',
       ].join('\n\n');
-      await importFromContent(engine, slug, `---\ntype: conversation\ntitle: round trip\n---\n\n${body}\n`, { noEmbed: true, sourceId: 'default' });
+      await importFromContent(engine, slug, `---\ntype: conversation\ntitle: round trip\ntranscript_import: true\n---\n\n${body}\n`, { noEmbed: true, sourceId: 'default' });
       await engine.createVersion(slug, { sourceId: 'default' });
       const read = async () => (await engine.getPage(slug, { sourceId: 'default' }))!.compiled_truth;
       const original = await read();
+      expect((await auditTranscriptSecrets(engine)).pages.map((page) => page.slug), name).toContain(slug);
       await repair(engine, slug);
       const once = await read();
       for (const secret of [a, b, c, github, pass]) expect(once.includes(secret), name).toBe(false);
