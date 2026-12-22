@@ -196,18 +196,19 @@ brain is needed.
 
 **A restore that was killed shows as unfinished** in `gbrain custody status` and `doctor`, and `status --require-protected`
 exits 1. Run the same restore again: it adds only what is missing, and then the notice is gone. With `--write-files`, first
-delete the readable files of the earlier one, and name another new folder.
+delete the readable files of the earlier one, and name another new folder. **After a killed `restore --write-files`, always look
+into the folder that you named.** When the kill came at the very end, the restore is complete, and nothing lists the files there.
 
 **`gbrain custody status` names everything that a killed command left, and changes nothing.** Only your own account can read
 any of it. It can be the new folder of `--write-files`, the folder of a trial restore, a private folder `.gbrain-custody-…`
 beside the output of `get --out --replace` or `backup --out`, or a new key file. **No later command deletes any of these.**
 For each, `status` gives the exact line that does. Look at it, make sure that no gbrain command is running, and run that line.
 
-**Encrypted files of a stopped command** can stay in `.gbrain` too, when gbrain can't find the same version in the store. In a
+**Encrypted files of a stopped command** can stay in `.gbrain` too, when gbrain can't open the same version in the store. In a
 folder that was copied while a command ran, one of them can be the only copy. Backups and `status --require-protected` exit 1
 until they are gone. If you still have what that command was storing, run it again, check with `gbrain custody get` that it is
-stored, and delete the old files with the line that `status` gives. If you don't, copy the whole `.gbrain` folder to another private folder, and
-[restore from that copy](#from-a-copy-of-the-gbrain-folder). gbrain then deletes them itself.
+stored, and delete the old files with the line that `status` gives. If you don't, copy the whole `.gbrain` folder to another
+private folder, and [restore from that copy](#from-a-copy-of-the-gbrain-folder). gbrain then deletes them itself.
 
 **The folder of a trial restore can be opened by whoever has all of it:** it holds encrypted copies and the key that was made
 for them. `gbrain custody recovery confirm` deletes it at the end. After a kill it stays until you delete it. The next trial
