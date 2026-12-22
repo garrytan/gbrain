@@ -22,7 +22,7 @@ import { currentCallerAccess, withCallerAccess } from '../core/search/private-vi
 import { appliedAccessSummary, boundIdentity, identityLookupUnavailable, remoteCallerAccess } from '../core/access/caller.ts';
 import { credentialScopeFor, requesterScopeGate, requesterScopeRefuses, requiresRequesterScope, withServesReread, type RequesterScopeNotice } from '../core/access/requester-scope.ts';
 import type { GuestChannels } from '../core/guests/admission.ts';
-import { assessRoom, readRoomDeclaration, roomResponseCapNotice, type RoomChannels, type RoomDeclaration } from '../core/access/room.ts';
+import { assessRoom, readRoomDeclaration, roomResponseCapNotice, withUnjudgedLibraries, type RoomChannels, type RoomDeclaration } from '../core/access/room.ts';
 import { audienceInArguments, audienceInArgumentsError, logAudienceAssertion, parseAudience, type AudienceAuditEvent, type AudienceChannels, type AudiencePrincipal } from '../core/access/audience.ts';
 import { ACTOR_ARGUMENT, actorNotAttested, EXTERNAL_ID_RE, resolveAttestedActor, type ActorChannels } from '../core/access/actor.ts';
 import { attestedReadMode, scopeReadAccess, scopeReadLabelledOnlyRefused, withReadMode, type ReadMode } from '../core/access/scope-read.ts';
@@ -1199,7 +1199,8 @@ async function markForRoom(engine: BrainEngine, opts: DispatchOpts, name: string
  * GBRA-498: room marks never cost a read. Over the cap, the unmarked answer goes out with the room_hints_unavailable
  * notice (reason response_cap) and a one-key _meta.room note, then with the notice alone, then bare.
  */
-async function roomCapFallback(build: (meta: Record<string, unknown>, extra: Notice[]) => ToolResult, cap: (built: ToolResult) => Promise<unknown>, responseMeta: Record<string, unknown>): Promise<ToolResult | null> {
+async function roomCapFallback(build: (meta: Record<string, unknown>, extra: Notice[]) => ToolResult, cap: (built: ToolResult) => Promise<unknown>, unmarked: Record<string, unknown>): Promise<ToolResult | null> {
+  const responseMeta = 'retrieval' in unmarked ? { ...unmarked, retrieval: withUnjudgedLibraries(unmarked.retrieval, 'response_cap') } : unmarked;
   const note = [roomResponseCapNotice()];
   const tries: Array<[Record<string, unknown>, Notice[]]> = [[{ ...responseMeta, room: { complete: false, unavailable: 'response_cap' } }, note], [responseMeta, note], [responseMeta, []]];
   for (const [meta, extra] of tries) {

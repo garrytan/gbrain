@@ -813,6 +813,8 @@ export async function searchLibrariesHost(
   input: {
     query: string;
     caller: LibraryCallerDescriptor;
+    /** Works the caller out again for the check before delivery; null when the request no longer stands. Without it only grants and libraries are re-read. */
+    callerNow?: () => Promise<LibraryCallerDescriptor | null>;
     gbrainHome?: string;
     requestedSlugs?: readonly string[];
     since?: string | null;
@@ -853,7 +855,8 @@ export async function searchLibrariesHost(
     isolateSubprocess: input.isolateSubprocess,
     recheckAuthorizedSlugs: async () => {
       if (input.onBeforeDeliveryCheck) await input.onBeforeDeliveryCheck();
-      const fresh = await resolveAuthorizedLibraries(engine, input.caller, {
+      const caller = input.callerNow ? await input.callerNow() : input.caller;
+      const fresh = !caller ? [] : await resolveAuthorizedLibraries(engine, caller, {
         requestedSlugs: input.requestedSlugs,
       });
       const expectedBySlug = new Map(authorized.map((l) => [l.library_slug, { libraryId: l.library_id, disconnectEpoch: l.disconnect_epoch }]));
@@ -889,6 +892,8 @@ export async function reopenCitationHost(
   input: {
     citationId: string;
     caller: LibraryCallerDescriptor;
+    /** Works the caller out again for the check before delivery; null when the request no longer stands. Without it only grants and libraries are re-read. */
+    callerNow?: () => Promise<LibraryCallerDescriptor | null>;
     gbrainHome?: string;
     sessionId?: string | null;
     storageOverride?: StorageBackend;
@@ -913,49 +918,59 @@ export async function reopenCitationHost(
     throw opError('library_citation_not_found', 'No authorized reference library citation matched that ID.', 'Run library_list or repeat your search.');
   }
 
-  const gbrainHome = getGbrainLibrariesHome(input.gbrainHome);
-  const adapter = resolveAdapterById(lib.adapter_id, gbrainHome, input.extraAdapters);
-  const ro = openReadOnlyLibraryStorage({
-    backend: lib.backend,
-    bucket: lib.bucket,
-    localPath: lib.local_path,
-    prefix: lib.prefix,
-    endpoint: lib.endpoint,
-    region: lib.region,
-    credentialRef: lib.credential_ref,
-    gbrainHome,
-    storageOverride: input.storageOverride,
-  });
+  const assertStillAuthorized = async (): Promise<void> => {
+    if (input.onBeforeDeliveryCheck) await input.onBeforeDeliveryCheck();
+    const caller = input.callerNow ? await input.callerNow() : input.caller;
+    const fresh = !caller ? [] : await resolveAuthorizedLibraries(engine, caller, {
+      requestedSlugs: [lib.library_slug],
+    });
+    if (
+      fresh.length === 0
+      || fresh[0]!.library_id !== lib.library_id
+      || !fresh[0]!.active_snapshot_id
+      || fresh[0]!.disconnect_epoch !== lib.disconnect_epoch
+    ) {
+      throw opError('library_citation_not_found', 'No authorized reference library citation matched that ID.', 'Run library_list or repeat your search.');
+    }
+  };
 
-  const knobs = await readLibraryRuntimeKnobs(
-    engine as Pick<BrainEngine, 'executeRaw'> & { getConfig?: (k: string) => Promise<string | null> },
-    { parseAllowedPrefixes: false },
-  );
-  const reopened = await reopenLibraryCitation({
-    gbrainHome,
-    libraryId: lib.library_id,
-    citationId: input.citationId,
-    storage: ro,
-    adapter,
-    expectedDisconnectEpoch: lib.disconnect_epoch,
-    maxRangeBytes: knobs.reopenMaxBytes,
-    maxStreamBytes: knobs.reopenStreamMaxBytes,
-    cacheMaxBytes: knobs.cacheMaxBytes,
-    assertStillAuthorized: async () => {
-      if (input.onBeforeDeliveryCheck) await input.onBeforeDeliveryCheck();
-      const fresh = await resolveAuthorizedLibraries(engine, input.caller, {
-        requestedSlugs: [lib.library_slug],
-      });
-      if (
-        fresh.length === 0
-        || fresh[0]!.library_id !== lib.library_id
-        || !fresh[0]!.active_snapshot_id
-        || fresh[0]!.disconnect_epoch !== lib.disconnect_epoch
-      ) {
-        throw opError('library_citation_not_found', 'No authorized reference library citation matched that ID.', 'Run library_list or repeat your search.');
-      }
-    },
-  });
+  let reopened: ReopenCitationResult;
+  try {
+    const gbrainHome = getGbrainLibrariesHome(input.gbrainHome);
+    const adapter = resolveAdapterById(lib.adapter_id, gbrainHome, input.extraAdapters);
+    const ro = openReadOnlyLibraryStorage({
+      backend: lib.backend,
+      bucket: lib.bucket,
+      localPath: lib.local_path,
+      prefix: lib.prefix,
+      endpoint: lib.endpoint,
+      region: lib.region,
+      credentialRef: lib.credential_ref,
+      gbrainHome,
+      storageOverride: input.storageOverride,
+    });
+
+    const knobs = await readLibraryRuntimeKnobs(
+      engine as Pick<BrainEngine, 'executeRaw'> & { getConfig?: (k: string) => Promise<string | null> },
+      { parseAllowedPrefixes: false },
+    );
+    reopened = await reopenLibraryCitation({
+      gbrainHome,
+      libraryId: lib.library_id,
+      citationId: input.citationId,
+      storage: ro,
+      adapter,
+      expectedDisconnectEpoch: lib.disconnect_epoch,
+      maxRangeBytes: knobs.reopenMaxBytes,
+      maxStreamBytes: knobs.reopenStreamMaxBytes,
+      cacheMaxBytes: knobs.cacheMaxBytes,
+      assertStillAuthorized,
+    });
+  } catch (err) {
+    // An error can name the archive's files and their sizes, so it goes out only to a caller who still has access.
+    if ((err as { code?: string })?.code !== 'library_citation_not_found') await assertStillAuthorized();
+    throw err;
+  }
 
   if (input.sessionId) {
     await recordLibrarySessionTaintSafe(engine, input.sessionId, lib.library_slug);

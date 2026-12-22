@@ -101,6 +101,15 @@ error such as `library_range_not_supported`.
   are excluded from personal `eval_candidates` capture, and `remember` refuses fenced or cited
   library excerpts before unquoting unless the caller explicitly passes `promote_from_library: true`
   with `provenance`.
+- **Granting a token or an OAuth client:** `client:<id>` takes the id `gbrain auth list` shows for a
+  bearer token, not its name (two tokens can share a name), and the client id for an OAuth client.
+- **An owner's connection that sees only part of the brain** (some sources, some slugs or some tools)
+  opens only the libraries granted to it. Grant `member:<owner>` for every such connection, or
+  `client:<id>` for one. An owner's connection to the whole brain needs no grant for `private` and
+  `shared` libraries.
+- **Access lost while a request runs:** just before archive text or a storage error goes out, the
+  credential, the member and its groups, the people it speaks for, the owner setting and the access
+  rules are read again. If the caller no longer has access, nothing from the library is returned.
 - **Session taint ledger:** local host `library_list`/`library_cite`/search flows record session
   watermarks in `library_session_taint` (cross-surface session scrubbing across OpenClaw
   ContextEngine, hooks, Memorable, dream synthesis, and conversation archiving ships in the

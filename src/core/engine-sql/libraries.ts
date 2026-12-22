@@ -484,3 +484,24 @@ export async function recordLibrarySessionTaintSafe(
     throw e;
   });
 }
+
+/** Whether the credential a request came in on still works: its bearer token is not revoked, or its OAuth token and client both still exist. */
+export async function readLibraryCredentialLive(
+  exec: Pick<BrainEngine, 'executeRaw'>,
+  credential: { kind: 'legacy_token' | 'oauth_client'; id: string; tokenHash: string },
+): Promise<boolean> {
+  const rows = credential.kind === 'legacy_token'
+    ? await exec.executeRaw('SELECT 1 FROM access_tokens WHERE id::text = $1 AND revoked_at IS NULL', [credential.id])
+    : await exec.executeRaw(`SELECT 1 FROM oauth_tokens t JOIN oauth_clients c ON c.client_id = t.client_id
+        WHERE t.token_hash = $1 AND t.client_id = $2 AND t.token_type = 'access' AND (to_jsonb(c)->>'deleted_at') IS NULL`, [credential.tokenHash, credential.id]);
+  return rows.length > 0;
+}
+
+/** The sources a connection of `member` would have to read to see the whole brain: every live source except other members' personal ones. */
+export async function readWholeBrainSourceIds(exec: Pick<BrainEngine, 'executeRaw'>, member: string): Promise<string[]> {
+  const rows = await exec.executeRaw<{ id: string }>(
+    `SELECT s.id FROM sources s WHERE NOT COALESCE((to_jsonb(s)->>'archived')::boolean, false)
+       AND (NOT EXISTS (SELECT 1 FROM access_member_sources m WHERE m.source_id = s.id)
+         OR EXISTS (SELECT 1 FROM access_member_sources m WHERE m.source_id = s.id AND m.member_id = $1))`, [member]);
+  return rows.map((r) => r.id);
+}
