@@ -13,9 +13,10 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DRY_RUN_PREVIEWS, SCANNED_VALUE_FLAGS, dryRunRefusal, hoistDryRun, previewsDryRun } from '../src/cli/dry-run-policy.ts';
+import { DRY_RUN_PREVIEWS, SCANNED_VALUE_FLAGS, dryRunRefusal, previewsDryRun, repeatDryRun } from '../src/cli/dry-run-policy.ts';
 import { routeCommand } from '../src/cli/command-route.ts';
 import { validateCommandFlags } from '../src/cli/flag-validation.ts';
+import { resolveAutopilotPositionals } from '../src/commands/autopilot.ts';
 import { runSources } from '../src/commands/sources.ts';
 import { CLI_FLAG_REGISTRY } from '../src/core/cli-flag-registry.generated.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -44,7 +45,7 @@ describe('the preview table', () => {
     'bootstrap attach --dry-run', 'bootstrap harness --dry-run', 'auth revoke ci-example --dry-run', 'auth create ci-example --dry-run', 'auth revoke-client x --dry-run',
     'auth set-min-trust x own --dry-run', 'auth permissions x set-takes-holders world --dry-run', 'auth register-client x --dry-run', 'auth local-writer list --dry-run',
     'config unset together_api_key --dry-run', 'config set k v --dry-run', 'frontmatter install-hook --dry-run', 'db-repair --yes --dry-run', 'db-repair -y --dry-run',
-    'autopilot --uninstall --dry-run', 'autopilot uninstall --install --dry-run', 'autopilot resume --install --dry-run', 'autopilot --repo install --dry-run', 'calibration --undo-wave --dry-run --regenerate', 'autopilot pause --dry-run', 'reindex --synopsis --yes --dry-run', 'reindex --segmented --apply --dry-run', 'autopilot resume --dry-run', 'autopilot --dry-run', 'maintain --unschedule --dry-run',
+    'autopilot --uninstall --dry-run', 'autopilot uninstall --install --dry-run', 'autopilot resume --install --dry-run', 'autopilot --repo install --dry-run', 'autopilot --repo --reason resume --install --dry-run', 'git -m --path guard commit-push --dry-run', 'calibration --undo-wave --dry-run --regenerate', 'autopilot pause --dry-run', 'reindex --synopsis --yes --dry-run', 'reindex --segmented --apply --dry-run', 'autopilot resume --dry-run', 'autopilot --dry-run', 'maintain --unschedule --dry-run',
     'maintain --purge --yes --expect H --dry-run', 'connectors auth chatgpt --dry-run', 'connectors logout chatgpt --dry-run', 'jobs supervisor --dry-run', 'jobs cancel 7 --dry-run',
     'jobs work --dry-run', 'git guard --install --dry-run', 'git --path /tmp/x guard --dry-run', 'git --path commit-push guard --install --dry-run', 'git redact-unpushed --apply --dry-run', 'skillpack pin x --dry-run',
     'skillpack unpin x --dry-run', 'skillpack restore x --dry-run', 'skillpack registry x --dry-run', 'sources default notes --dry-run', 'sources rename a b --dry-run',
@@ -81,26 +82,49 @@ describe('the preview table', () => {
   });
 
   test('a flag that stands only after -- refuses, because handlers disagree on whether they read it there', () => {
-    for (const line of ['files clean notes --yes -- --dry-run', 'bootstrap uninstall --delete-brain --yes -- --dry_run', 'post-upgrade -- --dry-run', 'git commit-push -m x -- notes.md --dry-run']) {
+    for (const line of ['files clean notes --yes -- --dry-run', 'bootstrap uninstall --delete-brain --yes -- --dry_run', 'post-upgrade -- --dry-run', 'creds remove example -- --dry-run', 'google disconnect a@example.com -- --dry-run',
+      'relay token revoke example -- --dry-run', 'agent register x -- --dry-run', 'git commit-push -m x -- notes.md --dry-run']) {
       expect(refused(line)?.suggestion).toBe('Move --dry-run before the --.');
     }
     expect(refused('files clean notes --dry-run -- x')).toBeNull();
   });
 
   test('--dry-run never becomes the value of the flag before it', () => {
-    const hoisted = (line: string) => hoistDryRun(line.split(' ')).join(' ');
-    expect(hoisted('commit-push -m --dry-run -- notes.md')).toBe('commit-push --dry-run -m -- notes.md');
-    expect(hoisted('my-skill --held-out --dry-run --bootstrap-from-skill')).toBe('my-skill --dry-run --held-out --bootstrap-from-skill');
-    expect(hoisted('-m --dry-run commit-push')).toBe('--dry-run -m commit-push');
-    for (const line of ['commit-push -m x --dry-run -- a.md', '--dry-run --stale', 'run -- x --dry-run', 'people/alice-example --dry-run', '--source=a --dry-run']) expect(hoisted(line)).toBe(line);
+    const written = (line: string) => { const { command, args } = words(line); return repeatDryRun(command, args).join(' '); };
+    expect(written('git commit-push -m --dry-run -- notes.md')).toBe('commit-push -m --dry-run --dry-run -- notes.md');
+    expect(written('skillopt my-skill --held-out --dry-run --bootstrap-from-skill')).toBe('my-skill --held-out --dry-run --dry-run --bootstrap-from-skill');
+    expect(written('git -m --dry-run --path guard commit-push --install')).toBe('-m --dry-run --dry-run --path guard commit-push --install');
+    expect(written('takes extract --from-pages --dry-run')).toBe('extract --from-pages --dry-run --dry-run');
+    for (const line of ['git commit-push -m x --dry-run -- a.md', 'embed --dry-run --stale', 'agent run -- --x --dry-run', 'embed people/alice-example --dry-run', 'embed --source=a --dry-run',
+      // Their parsers refuse a repeated flag, and a flag where a value belongs.
+      'sources remove notes --yes --dry-run', 'repos archive notes --json --dry-run', 'sources writer claim --json --dry-run', 'auth local-writer register cli --json --dry-run',
+      'mcp grant --json --dry-run', 'retrieval-upgrade --yes --dry-run', 'migrate embeddings --yes --dry-run', 'extract links --repair-attendance --dry-run']) {
+      expect(written(line)).toBe(line.slice(line.indexOf(' ') + 1));
+    }
+  });
+
+  test('an autopilot line the table lets through is an install preview once its own parser has read it', () => {
+    const vocabulary = ['--repo', '--reason', '--dry-run', '--install', 'install', 'resume', 'uninstall'];
+    const other = ['--uninstall', '--resume', '--pause', '--status', '--retry-global'];
+    const lines = (n: number): string[][] => n === 0 ? [[]] : lines(n - 1).flatMap(line => [line, ...vocabulary.filter(w => !line.includes(w)).map(w => [...line, w])]);
+    let approved = 0;
+    for (const args of lines(5)) {
+      if (!args.includes('--dry-run') || dryRunRefusal('autopilot', args)) continue;
+      approved++;
+      const read = resolveAutopilotPositionals(repeatDryRun('autopilot', args));
+      expect({ args, install: read.includes('--install'), other: read.some(f => other.includes(f)) }).toEqual({ args, install: true, other: false });
+      expect(read.some((f, i) => f === '--dry-run' && !['--repo', '--reason'].includes(read[i - 1]!) || f === '--dry-run' && read[i - 1] === '--dry-run')).toBe(true);
+    }
+    expect(approved).toBeGreaterThan(100);
   });
 
   test('the value flags of git and autopilot are the ones their parsers take', () => {
+    // test-reads-source-ok[structural]: git.ts exports no parser, and a value flag missing from the list would let a dry run through.
     const git = readFileSync(join(import.meta.dir, '../src/commands/git.ts'), 'utf8');
     const taken = [...git.matchAll(/^    else if \((.*)\) .*take\(/gm)].flatMap(m => [...m[1]!.matchAll(/a === '([^']+)'/g)].map(f => f[1]!));
     expect([...SCANNED_VALUE_FLAGS.git!].sort()).toEqual(taken.sort());
-    const autopilot = readFileSync(join(import.meta.dir, '../src/commands/autopilot.ts'), 'utf8');
-    expect(autopilot).toContain(`const AUTOPILOT_VALUE_FLAGS = new Set([${SCANNED_VALUE_FLAGS.autopilot!.map(f => `'${f}'`).join(', ')}]);`);
+    const autopilot = CLI_FLAG_REGISTRY.autopilot!.filter(f => resolveAutopilotPositionals([f, 'install'])[1] === 'install');
+    expect([...SCANNED_VALUE_FLAGS.autopilot!].sort()).toEqual(autopilot.sort());
   });
 
   test('--dry-run before the subcommand refuses and says where it goes', () => {
@@ -130,7 +154,7 @@ describe('the preview table', () => {
       if (!/^[a-z][a-z-]*$/.test(tokens[0] ?? '') || tokens.slice(0, 3).some(t => /[$,:.]|^input/.test(t)) || planned.some(p => text.startsWith(p))) continue;
       const routed = routeCommand(tokens[0]!, tokens.slice(1));
       checked++;
-      if (dryRunRefusal(routed.command, routed.subArgs) || dryRunRefusal(routed.command, hoistDryRun(routed.subArgs))) wrong.push(text);
+      if (dryRunRefusal(routed.command, routed.subArgs) || dryRunRefusal(routed.command, repeatDryRun(routed.command, routed.subArgs))) wrong.push(text);
     }
     expect(wrong).toEqual(['doctor --dry-run']); // docs/contracts/public-surface.json lists flags, not commands
     expect(checked).toBeGreaterThan(300);
@@ -211,6 +235,10 @@ describe('the reported commands change nothing', () => {
     const r = await cli('git', 'commit-push', '--path', repo, '-m', '--dry-run', '--', 'example.redirect');
     expect({ exit: r.exitCode, preview: /dry.run/i.test(r.stdout + r.stderr) }).toEqual({ exit: 0, preview: true });
     expect(spawnSync('git', ['-C', repo, 'rev-parse', '--verify', 'HEAD'], { encoding: 'utf8' }).status).not.toBe(0);
+    const guard = await cli('git', '-m', '--dry-run', '--path', 'guard', 'commit-push', '--install');
+    expect({ exit: guard.exitCode, said: guard.stderr.includes('belong to gbrain git guard') }).toEqual({ exit: 1, said: true });
+    const takes = await cli('takes', 'extract', '--from-pages', '--dry-run');
+    expect(takes.stderr).toContain('takes-bootstrap is opt-in'); // past the usage check, which reads the second word by position
     rmSync(pointer);
   }, 180_000);
 

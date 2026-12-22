@@ -113,8 +113,19 @@ export const DRY_RUN_PREVIEWS: Readonly<Record<string, readonly PreviewForm[]>> 
 /** `gbrain search modes|stats|tune|diagnose` run a CLI handler, not the search operation, and none of them previews under `--dry-run`. */
 const SEARCH_DASHBOARDS: ReadonlySet<string> = new Set(['modes', 'stats', 'tune', 'diagnose']);
 
-/** Commands that hand what follows a bare `--` to another program or a prompt, so a `--dry-run` there is not theirs. */
-const PASSES_ON_AFTER_DASHES: ReadonlySet<string> = new Set(['agent', 'creds', 'google', 'relay']);
+/** The two forms that hand what follows a bare `--` to a prompt or another program, so a `--dry-run` there is not gbrain's. */
+const PASSES_ON_AFTER_DASHES: Readonly<Record<string, string>> = { agent: 'run', google: 'exec' };
+
+/** Forms whose parser refuses a repeated flag, and refuses a flag where a value belongs, so nothing there can take `--dry-run` as a value. */
+const READS_EACH_FLAG_ONCE: Readonly<Record<string, readonly PreviewForm[]>> = {
+  auth: paths('local-writer'),
+  extract: [{ needs: ['--repair-attendance'] }],
+  mcp: ANY,
+  migrate: paths('embeddings'),
+  repos: paths('add', 'remove', 'archive', 'restore', 'purge', 'set-path', 'reclone', 'writer'),
+  'retrieval-upgrade': ANY,
+  sources: paths('add', 'remove', 'archive', 'restore', 'purge', 'set-path', 'reclone', 'writer'),
+};
 
 const DRY_RUN = /^--dry[-_]?run(?:=[\s\S]*)?$/i;
 
@@ -124,7 +135,7 @@ function dryRunToken(command: string, args: readonly string[]): { token: string;
   const typed = (tokens: readonly string[]) => tokens.filter(a => DRY_RUN.test(a)).map(a => a.split('=')[0]!);
   const read = typed(end < 0 ? args : args.slice(0, end));
   if (read.length) return { token: read.includes('--dry-run') ? '--dry-run' : read[0]!, late: false };
-  const late = end < 0 || PASSES_ON_AFTER_DASHES.has(command) ? [] : typed(args.slice(end + 1));
+  const late = end < 0 || PASSES_ON_AFTER_DASHES[command] !== undefined && PASSES_ON_AFTER_DASHES[command] === args[0] ? [] : typed(args.slice(end + 1));
   return late.length ? { token: late[0]!, late: true } : undefined;
 }
 
@@ -136,12 +147,19 @@ export const SCANNED_VALUE_FLAGS: Readonly<Record<string, readonly string[]>> = 
   autopilot: ['--repo', '--interval', '--target', '--reason', '--phase'],
 };
 
-/** The arguments with the subcommand where the form table looks for it: `git --path x commit-push` leads with `commit-push`, `autopilot install` reads as `--install`. */
+/** The arguments with the subcommand where the form table looks for it, read in order as those parsers do: `git --path x commit-push` leads with `commit-push`, `autopilot install` reads as `--install`. */
 function asDispatched(command: string, args: readonly string[]): readonly string[] {
   const valued = SCANNED_VALUE_FLAGS[command];
   if (!valued) return args;
-  const isWord = (a: string, i: number) => !a.startsWith('-') && !valued.includes(args[i - 1] ?? '');
-  return command === 'git' ? [...args.filter(isWord).slice(0, 1), ...args] : args.map((a, i) => isWord(a, i) ? `--${a}` : a);
+  const words: string[] = [];
+  const out: string[] = [];
+  for (let i = 0; i < args.length && args[i] !== '--'; i++) {
+    const word = !args[i]!.startsWith('-');
+    if (word) words.push(args[i]!);
+    out.push(word && command === 'autopilot' ? `--${args[i]}` : args[i]!);
+    if (valued.includes(args[i]!) && i + 1 < args.length) out.push(args[++i]!);
+  }
+  return command === 'git' ? [...words.slice(0, 1), ...out] : out;
 }
 
 function leads(args: readonly string[], path: string): boolean {
@@ -203,16 +221,17 @@ export function dryRunRefusal(command: string, args: readonly string[]): Operati
 }
 
 /**
- * Move a `--dry-run` that follows another flag to the front of the flags. A
- * parser that takes the next argument as that flag's value would read
- * `git commit-push -m --dry-run -- a.md` as the message and commit.
+ * Write a `--dry-run` that follows another flag twice, in place. A parser that
+ * takes the next argument as that flag's value would read
+ * `git commit-push -m --dry-run -- a.md` as the message and commit; it now
+ * takes the first copy and reads the second. Nothing else moves, so every other
+ * argument keeps the meaning the form table judged.
  */
-export function hoistDryRun(args: readonly string[]): string[] {
+export function repeatDryRun(command: string, args: readonly string[]): string[] {
+  if ((READS_EACH_FLAG_ONCE[command] ?? []).some(form => covers(form, args))) return [...args];
   const end = args.indexOf('--');
-  const at = args.findIndex((a, i) => i > 0 && (end < 0 || i < end) && a.split('=')[0] === '--dry-run' && args[i - 1]!.startsWith('-') && !args[i - 1]!.includes('='));
-  if (at < 0) return [...args];
-  const first = args.findIndex(a => a.startsWith('-'));
-  return [...args.slice(0, first), args[at]!, ...args.slice(first, at), ...args.slice(at + 1)];
+  const takable = (i: number) => i > 0 && (end < 0 || i < end) && args[i] === '--dry-run' && args[i - 1]!.startsWith('-') && !args[i - 1]!.includes('=');
+  return args.flatMap((a, i) => takable(i) ? [a, a] : [a]);
 }
 
 /** main()'s call, with the whole argv after the global flags: exits 2 on a refusal, else leaves `argv` with a `--dry-run` no other flag can take as its value. */
@@ -221,5 +240,5 @@ export function refuseIgnoredDryRun(argv: string[]): void {
   const asked = routeCommand(command === 'ask' ? 'query' : command, args);
   const refusal = dryRunRefusal(asked.command, asked.subArgs);
   if (refusal) exitCliError(refusal, asked.command);
-  if (previewsDryRun(asked.command, asked.subArgs)) argv.splice(1, args.length, ...hoistDryRun(args));
+  if (previewsDryRun(asked.command, asked.subArgs)) argv.splice(1, args.length, ...repeatDryRun(command, args));
 }

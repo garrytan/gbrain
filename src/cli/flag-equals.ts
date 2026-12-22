@@ -58,7 +58,7 @@
 import type { OperationError } from '../core/ops/contract.ts';
 import { CLI_FLAG_REGISTRY } from '../core/cli-flag-registry.generated.ts';
 import { unknownFlagError, usageError } from './cli-error.ts';
-import { dryRunRefusal, hoistDryRun } from './dry-run-policy.ts';
+import { dryRunRefusal, repeatDryRun } from './dry-run-policy.ts';
 import { loadCuratedHelp } from './help/render.ts';
 import { OPERATION_MANIFEST } from '../core/operation-manifest.generated.ts';
 import { SYNC_FLAGS } from '../core/sync-flags.ts';
@@ -247,7 +247,7 @@ export function findUnknownFlag(args: string[], legal: ReadonlySet<string>): str
 export async function directEntryArgs(command: string, raw: string[]): Promise<{ args: string[] } | { refusal: OperationError; legacy?: Record<string, string> }> {
   const { cliOpts, rest: typed } = parseGlobalFlags(raw);
   setCliOptions(cliOpts);
-  const rest = hoistDryRun(typed);
+  const rest = repeatDryRun(command, typed);
   const ignoredDryRun = rest.some(a => a === '--help' || a === '-h') ? null : dryRunRefusal(command, rest);
   if (ignoredDryRun) return { refusal: ignoredDryRun };
   const split = OWN_EQUALS_PARSERS.has(`${command} ${rest[0]}`) ? { args: rest } : await splitFlagEquals(command, rest);
