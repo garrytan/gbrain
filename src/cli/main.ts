@@ -23,7 +23,7 @@ import {
   justUpgradedPath,
 } from '../core/self-upgrade.ts';
 import { maybeEmitChannelNotice } from '../core/release-channel-notice.ts';
-import { loadConfig, loadConfigFileOnly, loadConfigWithEngine, isThinClient, getDbUrlSource, envShadowDetected, MERGED_CONFIG_BY_ENGINE } from '../core/config.ts'; import { overlayMountConfig, tryLoadConfig } from './safe-config.ts'; import { diagnoseInvalidGbrainHome } from '../core/gbrain-home-guard.ts';
+import { loadConfig, loadConfigFileOnly, loadConfigWithEngine, isThinClient, getDbUrlSource, envShadowDetected, MERGED_CONFIG_BY_ENGINE } from '../core/config.ts'; import { FILE_CONFIG_BY_ENGINE } from '../core/published-config.ts'; import { overlayMountConfig, tryLoadConfig } from './safe-config.ts'; import { diagnoseInvalidGbrainHome } from '../core/gbrain-home-guard.ts';
 import {
   classifyPgAccessError as classifyDbAccessError,
   diagnoseDbConfig as diagnoseDbConfigForMarker,
@@ -1272,7 +1272,7 @@ export async function readStdinBounded(): Promise<string | null> {
 // source_id flips the lookup from host catalog to brain-resident-pack
 // (getResidentSkillDetail). Ambient env/dotfile scope must never leak into
 // these; an explicit --source-id still passes through untouched above.
-const NON_SCOPE_SOURCE_ID_OPS = new Set(['get_skill']);
+const NON_SCOPE_SOURCE_ID_OPS = new Set(['get_skill', 'list_skills']);
 
 /**
  * Returns the ambient binding (GBRAIN_SOURCE / .gbrain-source) mapped onto `source_id`
@@ -1330,7 +1330,7 @@ export { findUnknownFlag, buildCliAliases, cliAliases, findUnknownOpFlag, valida
 setSkillSurfaceProvider(cliSurface);
 
 
-const SELECTED_CONFIG_BY_ENGINE = new WeakMap<BrainEngine, GBrainConfig>();
+const SELECTED_CONFIG_BY_ENGINE = FILE_CONFIG_BY_ENGINE as WeakMap<BrainEngine, GBrainConfig>;
 
 /**
  * Adversarial-review fixup (PR #4186): which BrainEngine instances came from

@@ -27,7 +27,7 @@ export function shouldNudgeAfterSync(status: SyncResult['status']): boolean {
  */
 export function isFailedPartial(result: Pick<SyncResult, 'status' | 'reason'>): boolean {
   return result.status === 'partial'
-    && (result.reason === 'pull_failed' || result.reason === 'unreadable_paths' || result.reason === 'connector_item_failures' || result.reason === 'connector_partial');
+    && (result.reason === 'pull_failed' || result.reason === 'behind_other_host' || result.reason === 'unreadable_paths' || result.reason === 'connector_item_failures' || result.reason === 'connector_partial');
 }
 
 /**
@@ -168,6 +168,14 @@ export function printSyncResult(result: SyncResult, sink: NodeJS.WriteStream = p
           `git pull failed — the local checkout may be behind its remote.`,
         );
         write(`  Fix the pull (see the warning above), then re-run 'gbrain sync' (last_commit unchanged; safe to retry).`);
+        break;
+      }
+      if (result.reason === 'behind_other_host') {
+        write(
+          `Sync INCOMPLETE at ${result.fromCommit?.slice(0, 8) ?? '<initial>'}: ` +
+          `another host synced this source ahead of this checkout — refusing to overwrite its commits.`,
+        );
+        write(`  Pull that host's commits, then re-run 'gbrain sync' (or run 'gbrain sync --full' to make this checkout win; last_commit unchanged).`);
         break;
       }
       if (result.reason === 'unreadable_paths') {

@@ -38,6 +38,7 @@ import { TIMELINE_SEPARATOR } from '../page-window/document.ts';
 import { HEADING, HEADING_MAX_CHARS, clip } from '../page-window/window.ts';
 import {
   SectionScanner,
+  normalizeParsedSectionHeading,
   normalizeSectionHeading,
   scanMarkdownSectionsSync,
   stripLeadingHeadingHashes,
@@ -521,6 +522,10 @@ function resolveSectionReplacement(
         'Pass section.heading as one of the listed headings (case-insensitive), or set create_if_missing: true to append a new section.',
         JSON.stringify({ headings: safeHeadings, total_headings: totalHeadings }));
     }
+    if (scan.truthEndsInCodeFence) {
+      throw editError('edit_invalid', 'Cannot append a section inside an unclosed code block.',
+        'Close the Markdown code fence before creating a section.');
+    }
     const explicitHash = /^\s*(#{1,6})[ \t]+(.+)$/.exec(section.heading.trim());
     const headingLine = explicitHash ? `${explicitHash[1]} ${explicitHash[2]!.trim()}` : `## ${stripLeadingHeadingHashes(section.heading)}`;
     if (scan.truthEndsWithDash && isTimelineHeadingAfterDash(headingLine)) {
@@ -569,7 +574,7 @@ function resolveSectionReplacement(
     const nlIdx = effectiveBody.indexOf('\n');
     const firstLine = (nlIdx === -1 ? effectiveBody : effectiveBody.slice(0, nlIdx)).replace(/\r$/, '');
     const leadingHeading = HEADING.exec(firstLine);
-    if (leadingHeading && normalizeSectionHeading(leadingHeading[2]!) === normalizeSectionHeading(span.heading)) {
+    if (leadingHeading && normalizeParsedSectionHeading(leadingHeading[2]!) === normalizeParsedSectionHeading(span.heading)) {
       effectiveBody = nlIdx === -1 ? '' : effectiveBody.slice(nlIdx + 1).replace(/^(?:\r?\n)+/, '');
     }
   }
