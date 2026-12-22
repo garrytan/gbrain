@@ -1217,9 +1217,15 @@ async function computeFilteredDelta(
       // destinations (`](`/control chars) still sweep.
       !(unsyncableReason(r.to, syncOpts) === 'malformed-path' && !isPoisonedPath(r.to)))
     .map(r => r.from);
+  // #12406: under 'source-root' a path outside the source's folder names no page of this source, though its Git-root text
+  // can spell another file's source path. A rename (or a held pair) from there is an add of its destination.
+  const sourceRootMode = scoped && slugRootMode === 'source-root';
+  const enters = (pair: { from: string }) => sourceRootMode && !inScope(pair.from);
+  const heldPairs = [...(confirmed.heldRenames ?? []), ...(importWorkingTree ? workingTreeManifest.heldRenames ?? [] : [])];
+  const imported = (p: string) => inScope(p) && !excluded(p) && isSelectedForRun(p, syncOpts);
   const filtered: SyncManifest = {
-    added: manifest.added.filter(p => inScope(p) && !excluded(p) && isSelectedForRun(p, syncOpts)),
-    modified: manifest.modified.filter(p => inScope(p) && !excluded(p) && isSelectedForRun(p, syncOpts)),
+    added: unique([...manifest.added, ...[...manifest.renamed, ...heldPairs].filter(enters).map(pair => pair.to)].filter(imported)),
+    modified: manifest.modified.filter(imported),
     deleted: unique([
       // 'malformed-path' deletions MUST still process: the classifier makes
       // junk filenames unsyncable, but their previously-ingested DB rows are
@@ -1230,7 +1236,7 @@ async function computeFilteredDelta(
         (isSelectedForRun(p, syncOpts) || kept(p) || unsyncableReason(p, syncOpts) === 'malformed-path')),
       ...renamedToUnsyncable,
     ]),
-    renamed: manifest.renamed.filter(r => inScope(r.to) && !excluded(r.to) && isSelectedForRun(r.to, syncOpts)),
+    renamed: manifest.renamed.filter(r => !enters(r) && imported(r.to)),
   };
 
   // Surface malformed-filename skips: they were silently dropped from the
@@ -1252,7 +1258,6 @@ async function computeFilteredDelta(
   // no-op and the pre-#4342 behavior is byte-for-byte. The file-join base
   // below (`syncImportRoot`) moves with it so `join(base, path)` still lands
   // on the same file.
-  const sourceRootMode = scoped && slugRootMode === 'source-root';
   const syncImportRoot = sourceRootMode ? syncScopeRoot : gitContextRoot;
   /** Manifest path → the mode's canonical page path (slug/source_path base). */
   const modePath = (p: string): string => (sourceRootMode ? scopeRel(p) : p);
@@ -1317,8 +1322,8 @@ async function computeFilteredDelta(
   const totalChanges = filtered.added.length + filtered.modified.length +
     filtered.deleted.length + filtered.renamed.length;
   // GBRA-133 S-51: pairs the identity confirmation could not read, in this run's scope, by the mode's page paths.
-  const heldRenames = [...(confirmed.heldRenames ?? []), ...(importWorkingTree ? workingTreeManifest.heldRenames ?? [] : [])]
-    .filter(pair => inScope(pair.to) && !excluded(pair.to) && isSelectedForRun(pair.to, syncOpts))
+  const heldRenames = heldPairs
+    .filter(pair => !enters(pair) && imported(pair.to))
     .map(pair => ({ from: modePath(pair.from), to: modePath(pair.to), gitTo: pair.to, cause: pair.cause }));
   const bytePaths = company ? NO_BYTE_PATHS : selectBytePaths({
     unsupported: [...delta.unsupported, ...(importWorkingTree ? workingTreeBytes.unsupported : [])],
