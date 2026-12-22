@@ -32,7 +32,7 @@ import { parseSendGuardFlags, validateSendGuardAllow } from '../core/setup/openc
 import { runOpenclawSendGuardStatus } from './setup-openclaw-status.ts';
 import { describePiSkill, readPiSkillState, removePiSkillExtension, syncPiSkillExtension } from '../core/setup/pi-skill-extension.ts';
 import { hasTurnRuleHook, isTurnRuleHarness, removeTurnRuleHook, syncTurnRuleHook, type TurnHookOutcome, type TurnRuleHarness } from '../core/setup/turn-hook.ts';
-import { inspectTurnHook, TURN_HOOK_NATIVE_INSPECT, turnHookFix, verifyTurnHook, type TurnHookVerdict } from '../core/setup/turn-hook-check.ts';
+import { inspectTurnHook, runAsHermesService, TURN_HOOK_NATIVE_INSPECT, turnHookFix, verifyTurnHook, type TurnHookVerdict } from '../core/setup/turn-hook-check.ts';
 import { opError, OperationError } from '../core/ops/contract.ts';
 import { cliRenderContext, docsUrl, renderCliError, renderNotice, shellQuote as shellQuoteArgv, type Action, type Notice } from '../core/agent-output.ts';
 import { writeCliNotices } from '../core/interop-notices.ts';
@@ -1302,7 +1302,7 @@ async function runInstructionsOnly(flags: SetupFlags, out: Out): Promise<number>
   // The hook carries the block's rule, so it follows the block: none while no block could be placed (Hermes without a SOUL.md).
   const placed = instructions?.action === 'write' || instructions?.action === 'keep';
   const turnHook = preservedRemove || (!off && !placed) ? null : harness === 'hermes'
-    ? (off ? removeHermesTurnHook({ hermesHome: dirname(target.path), dryRun: flags.dryRun }) : syncHermesTurnHook({ hermesHome: dirname(target.path), access, dryRun: flags.dryRun, gbrainHome: configDir() }))
+    ? (off ? removeHermesTurnHook({ hermesHome: dirname(target.path), dryRun: flags.dryRun }) : syncHermesTurnHook({ hermesHome: dirname(target.path), access, dryRun: flags.dryRun, task: { gbrainHome: configDir(), searchPath: process.env.PATH ?? '', force: process.env.GBRAIN_CONTINUITY_HERMES_HOOK === '1', start: runAsHermesService } }))
     : harness === 'openclaw'
       ? (off ? removeOpenclawTurnPlugin({ dryRun: flags.dryRun, workspace: flags.remove ? undefined : flags.workspace }) : syncOpenclawTurnPlugin({ access, dryRun: flags.dryRun, workspace: flags.workspace }))
       : isTurnRuleHarness(harness) ? turnRuleHookFor(harness, off, flags, projectDir, rerun.join(' ')) : null;

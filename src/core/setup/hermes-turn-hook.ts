@@ -11,7 +11,7 @@
  * `hermes gateway install` writes has no ~/.bun/bin on it (#13160). So the
  * command that also carries the active task names a Bun by absolute path that
  * setup has seen start under that PATH, and prints the rule alone when no Bun
- * starts; `runHermesTurnHook` runs a hook the same way for setup and doctor.
+ * starts; `runHermesTurnHook` tries a hook the same way for setup and doctor.
  *
  * Ownership is by YAML comment markers; text outside them is never touched.
  * gbrain appends its block only when config.yaml has no top-level `hooks:`
@@ -29,7 +29,6 @@
  * and the reverse; the block goes when its last entry does.
  */
 import { existsSync, readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { basename, isAbsolute, join } from 'node:path';
 import { atomicWriteTextFile } from '../bootstrap/atomic-write.ts';
 import { acquireNativeLockSync } from '../persistence/native-lock.ts';
@@ -39,7 +38,6 @@ import { renderBrainFirstTurnRule, writeUnlessChanged, type BrainFirstAccess } f
 import { isSkillResolverCommand } from './skill-resolver-lane.ts';
 import { launcherRuntimeDir, shellWords } from './hook-launcher.ts';
 import { shellQuote } from '../shell-quote.ts';
-import { bunSpawnSync } from '../spawn.ts';
 
 const MARKERS: BlockMarkers = { begin: '# gbrain:turn-rule:begin', end: '# gbrain:turn-rule:end', label: 'turn-rule', rerun: 'gbrain setup hermes --instructions-only' };
 const EVENT = 'pre_llm_call';
@@ -129,27 +127,20 @@ function isTurnRuleEcho(command: string): boolean {
     && command === `/bin/echo '${JSON.stringify({ context }).replace(/'/g, '\\u0027')}'`;
 }
 
-/** The PATH of the systemd unit `hermes gateway install` writes: Hermes's own user directories, then the system ones; never ~/.bun/bin. */
-function hermesServicePath(): string {
-  const home = process.env.HOME || homedir();
-  return [...['.local/bin', '.cargo/bin', 'go/bin', '.npm-global/bin'].map((d) => join(home, d)), '/usr/local/sbin', '/usr/local/bin', '/usr/sbin', '/usr/bin', '/sbin', '/bin'].join(':');
-}
-
 /** full: the rule, and the active task when there is one; rule_only: no Bun starts, so the active task never does; failed: the turn gets nothing. */
 export type HermesTurnHookRun = { delivers: 'full' | 'rule_only' } | { delivers: 'failed'; why: string };
+/** Starts an argv as Hermes's gateway service does (runAsHermesService, turn-hook-check.ts); throws when it cannot start. */
+export type HermesServiceRun = (argv: string[], timeoutMs: number) => { exit: number | string; stdout: string; stderr: string };
 
-/**
- * Run a turn-rule command once as Hermes's gateway service does: no shell, that service's PATH. Only a command gbrain
- * wrote, byte for byte, is run; null for any other (edited in place, say).
- */
-export function runHermesTurnHook(command: string): HermesTurnHookRun | null {
+/** Run a turn-rule command once. Only a command gbrain wrote, byte for byte, is run; null for any other (edited in place, say). */
+export function runHermesTurnHook(command: string, start: HermesServiceRun): HermesTurnHookRun | null {
   if (!isTurnRuleEcho(command)) return null;
   const argv = shellWords(command)!;
   const run = (args: string[]): HermesTurnHookRun => {
     try {
-      const r = bunSpawnSync(args, { cwd: '/', env: { HOME: process.env.HOME || homedir(), PATH: hermesServicePath() }, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', timeout: LANES['turn-rule'].timeout * 1000 });
-      if (r.exitCode !== 0) return { delivers: 'failed', why: `exit ${r.exitCode ?? r.signalCode}${r.stderr.length ? `, ${r.stderr.toString().trim().split('\n').at(-1)}` : ''}` };
-      const context = (JSON.parse(r.stdout.toString()) as { context?: unknown }).context;
+      const r = start(args, LANES['turn-rule'].timeout * 1000);
+      if (r.exit !== 0) return { delivers: 'failed', why: ['exit ' + r.exit, r.stderr.trim().split('\n').at(-1)].filter(Boolean).join(', ') };
+      const context = (JSON.parse(r.stdout) as { context?: unknown }).context;
       return typeof context === 'string' && context.includes(TURN_RULE_LEAD) ? { delivers: 'full' } : { delivers: 'failed', why: 'its output does not hold the rule' };
     } catch (e) { return { delivers: 'failed', why: (e as Error).message }; }
   };
@@ -262,27 +253,29 @@ function revoke(hermesHome: string, command: string): void {
   });
 }
 
+/** What the active-task form needs: the gbrain home that keeps the task, setup's own PATH, and how to try a command. `force`: look for a Bun even when none is on that PATH. */
+export interface HermesTaskHook { gbrainHome: string; searchPath: string; force?: boolean; start: HermesServiceRun }
+
 /**
  * The command for this install: the one that carries the active task, naming the first Bun that starts under Hermes's
  * service PATH, else the plain echo of the rule. The Bun on setup's PATH comes first (as launcherRuntimeDir reads it), then
  * the one the approved hook already names, so a re-run from a shell without bun keeps a hook that works.
  */
-function turnRuleCommand(opts: { hermesHome: string; access: BrainFirstAccess; gbrainHome: string }): string {
-  const onPath = Bun.which('bun', { PATH: process.env.PATH ?? '' });
-  const dir = onPath || process.env.GBRAIN_CONTINUITY_HERMES_HOOK === '1' ? launcherRuntimeDir(process.env.PATH ?? '') : null;
-  const installed = inspectHermesTurnHook(opts.hermesHome);
+function turnRuleCommand(hermesHome: string, access: BrainFirstAccess, task: HermesTaskHook): string {
+  const onPath = Bun.which('bun', { PATH: task.searchPath });
+  const dir = onPath || task.force ? launcherRuntimeDir(task.searchPath) : null;
+  const installed = inspectHermesTurnHook(hermesHome);
   for (const bun of [dir ? join(dir, 'bun') : onPath, installed.state === 'approved' ? parseContinuityHook(installed.command!)?.bun : null]) {
     if (!bun || !isAbsolute(bun)) continue;
-    const command = hermesContinuityHookCommand(opts.access, opts.gbrainHome, { bun });
-    if (runHermesTurnHook(command)?.delivers === 'full') return command;
+    const command = hermesContinuityHookCommand(access, task.gbrainHome, { bun });
+    if (runHermesTurnHook(command, task.start)?.delivers === 'full') return command;
   }
-  return hermesTurnHookCommand(opts.access);
+  return hermesTurnHookCommand(access);
 }
 
-/** Write or update the hook (accepted decision). `gbrainHome`: also carry the active task kept there, when a Bun can read it. Never throws: anything gbrain cannot edit safely is printed to add by hand. */
-export function syncHermesTurnHook(opts: { hermesHome: string; access: BrainFirstAccess; dryRun: boolean; gbrainHome?: string | null }): HermesTurnHookOutcome {
-  const { gbrainHome } = opts;
-  const command = gbrainHome ? turnRuleCommand({ ...opts, gbrainHome }) : hermesTurnHookCommand(opts.access);
+/** Write or update the hook (accepted decision). `task`: also carry the active task, when a Bun can read it. Never throws: anything gbrain cannot edit safely is printed to add by hand. */
+export function syncHermesTurnHook(opts: { hermesHome: string; access: BrainFirstAccess; dryRun: boolean; task?: HermesTaskHook }): HermesTurnHookOutcome {
+  const command = opts.task ? turnRuleCommand(opts.hermesHome, opts.access, opts.task) : hermesTurnHookCommand(opts.access);
   return syncHermesHook({ hermesHome: opts.hermesHome, lane: 'turn-rule', command, dryRun: opts.dryRun });
 }
 

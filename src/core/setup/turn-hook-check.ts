@@ -13,6 +13,7 @@
  *   Hermes       hermes hooks doctor
  */
 import { existsSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import type { Action } from '../agent-output.ts';
 import { bunSpawnSync } from '../spawn.ts';
@@ -25,7 +26,7 @@ import { gitBashPath, hookLauncherInCommand, hookLauncherState, type HookLaunche
 import type { LauncherLane } from './launcher-lanes.ts';
 import { enabledPluginLanes } from '../bootstrap/plugin-lanes.ts';
 import { brainFirstTarget, openclawConfigPath, parseJson5ish, readBrainFirstLedger } from './brain-first.ts';
-import { inspectHermesTurnHook, runHermesTurnHook } from './hermes-turn-hook.ts';
+import { inspectHermesTurnHook, runHermesTurnHook, type HermesServiceRun } from './hermes-turn-hook.ts';
 import { OPENCLAW_TURN_PLUGIN_ID, openclawTurnPluginDir } from './openclaw-turn-plugin.ts';
 import { isSkillResolverEntry } from './skill-resolver-lane.ts';
 import { isOtherGbrainEntry, isTurnRuleEntry, isTurnRuleHarness, removeTurnRuleHook, syncTurnRuleHook, type TurnHookOutcome, type TurnHookPaths } from './turn-hook.ts';
@@ -116,7 +117,7 @@ export function inspectTurnHook(harness: string, opts: { projectDir?: string; ma
     const h = inspectHermesTurnHook(soul ? dirname(soul) : '', recorded?.access);
     if (h.state === 'absent') return { harness, state: 'missing', detail: `no gbrain pre_llm_call hook in ${h.path}`, native_inspect };
     if (h.state === 'unapproved') return { harness, state: 'untrusted', via: 'native', detail: `the gbrain pre_llm_call hook in ${h.path} is not in Hermes's shell-hooks-allowlist.json, so Hermes does not run it`, native_inspect };
-    const ran = runHermesTurnHook(h.command!);
+    const ran = runHermesTurnHook(h.command!, runAsHermesService);
     if (ran?.delivers === 'failed') return { harness, state: 'hook_failed', via: 'native', detail: `the gbrain pre_llm_call hook in ${h.path} is approved but fails with the PATH Hermes's Linux gateway service has (${ran.why})`, native_inspect };
     if (ran?.delivers === 'rule_only') return { harness, state: 'rule_only', via: 'native', detail: `the gbrain pre_llm_call hook in ${h.path} names a bun that no longer starts`, native_inspect };
     return { harness, state: 'wired', via: 'native', detail: `pre_llm_call hook in ${h.path}, approved${ran ? '' : '; not run here, because it is not a command this gbrain writes'}`, native_inspect };
@@ -236,6 +237,16 @@ const defaultRun: Run = (argv, stdin) => {
     const r = bunSpawnSync(argv, { stdin: stdin === undefined ? 'ignore' : Buffer.from(stdin), stdout: 'pipe', stderr: 'pipe', env, cwd, timeout: 60_000 });
     return { ok: r.exitCode === 0, output: `${r.stdout.toString()}${r.stderr.toString()}` };
   } catch (e) { return { ok: false, output: (e as Error).message }; }
+};
+/**
+ * No shell, and the PATH of the systemd unit `hermes gateway install` writes: Hermes's own user directories, then the
+ * system ones; never ~/.bun/bin (#13160).
+ */
+export const runAsHermesService: HermesServiceRun = (argv, timeout) => {
+  const HOME = hookEnv().HOME || homedir();
+  const PATH = [...['.local/bin', '.cargo/bin', 'go/bin', '.npm-global/bin'].map((d) => join(HOME, d)), '/usr/local/sbin', '/usr/local/bin', '/usr/sbin', '/usr/bin', '/sbin', '/bin'].join(':');
+  const r = bunSpawnSync(argv, { cwd: '/', env: { HOME, PATH }, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', timeout });
+  return { exit: r.exitCode ?? r.signalCode ?? 'unknown', stdout: r.stdout.toString(), stderr: r.stderr.toString() };
 };
 const which = (bin: string): string | null => { try { return Bun.which(bin, { PATH: process.env.PATH ?? '' }); } catch { return null; } };
 
