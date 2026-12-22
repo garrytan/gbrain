@@ -680,7 +680,10 @@ function scoreValue(score: LineScore, entry: PatternEntry): number {
     entry.multi_line &&
     entry.quick_reject &&
     score.candidates > 0 &&
-    (score.anchored >= 2 || score.firstLineAnchored) &&
+    (score.anchored >= 2 ||
+      score.firstLineAnchored ||
+      (entry.score_continuations_max_preamble_lines !== undefined &&
+        score.anchored === 1)) &&
     distinctSpeakersOk &&
     preambleOk
   ) {

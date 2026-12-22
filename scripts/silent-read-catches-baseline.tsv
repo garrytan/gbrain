@@ -168,7 +168,6 @@ src/commands/doctor/checks/foreign-writers.ts#reflogs>walk	catch_empty	1
 src/commands/doctor/checks/foreign-writers.ts#repositories	capability_refusal_swallowed	1
 src/commands/doctor/checks/foreign-writers.ts#repositories	catch_empty	2
 src/commands/doctor/checks/frontmatter-keys.ts#staleFrontmatterKeysCheck	capability_refusal_swallowed	1
-src/commands/doctor/checks/generations.ts#generationHeldCheck	capability_refusal_swallowed	1
 src/commands/doctor/checks/generations.ts#generationRetirementsCheck	capability_refusal_swallowed	1
 src/commands/doctor/checks/git-convergence.ts#markReadOnlyMirrors	capability_refusal_swallowed	1
 src/commands/doctor/checks/git-convergence.ts#markReadOnlyMirrors	promise_catch_empty	1
@@ -922,7 +921,6 @@ src/core/cycle/pattern-grounding.ts#readItems	catch_empty	1
 src/core/cycle/patterns-plan.ts#readPatternsLastRun	catch_empty	1
 src/core/cycle/patterns.ts#runPhasePatterns	capability_refusal_swallowed	1
 src/core/cycle/phantom-redirect.ts#fenceDbDrift	catch_empty	1
-src/core/cycle/phantom-redirect.ts#tryRedirectPhantom	catch_empty	1
 src/core/cycle/phase-config-values.ts#readPhaseConfigNumber	catch_empty	1
 src/core/cycle/phases/consolidate.ts#disabledSkip	promise_catch_empty	1
 src/core/cycle/phases/consolidate.ts#runPhaseConsolidate	capability_refusal_swallowed	1
@@ -1020,7 +1018,6 @@ src/core/extract-takes-from-pages.ts#resolveBudgetUsd	promise_catch_empty	1
 src/core/extract/rollup-writer.ts#readRecordedHaltReasons7d	capability_refusal_swallowed	1
 src/core/extract/rollup-writer.ts#upsertExtractRollup	capability_refusal_swallowed	2
 src/core/extract/rollup-writer.ts#upsertExtractRollup	catch_empty	1
-src/core/extraction-watermark.ts#commitExtractionPlan	capability_refusal_swallowed	1
 src/core/extraction-watermark.ts#readExtractionReceipt	capability_refusal_swallowed	1
 src/core/extraction-watermark.ts#readPageWatermark	capability_refusal_swallowed	1
 src/core/extraction-watermark.ts#setExtractionReceipt	capability_refusal_swallowed	1
@@ -1948,7 +1945,6 @@ src/core/trust/backfill.ts#runTrustBackfill	promise_catch_empty	1
 src/core/trust/marker-repair.ts#fixedReleaseRun	catch_empty	1
 src/core/trust/privacy-hold-reply.ts#hiddenHoldRefs	capability_refusal_swallowed	1
 src/core/url-source-origin.ts#recordSourceOrigin	capability_refusal_swallowed	1
-src/core/vector-index.ts#checkActiveBuild	capability_refusal_swallowed	1
 src/core/vector-index.ts#dropZombieIndexes	capability_refusal_swallowed	2
 src/core/vector-index.ts#monitorBuild	capability_refusal_swallowed	1
 src/core/vector-index.ts#monitorBuild	catch_empty	1
