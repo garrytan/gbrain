@@ -598,6 +598,24 @@ export function listExtractionInputReceipts(raw: EngineRawRead): Promise<Extract
   return raw<ExtractionReceiptRow>(EXTRACTION_RECEIPTS_SQL, [null]);
 }
 
+export interface UnfinishedSectionsRow { source_id: string; slug: string; saved: number; total: number; pages: number; remaining: number }
+
+// A raw_transcript or unhashed page cannot have its version recomputed here, so its last saved count is shown.
+const UNFINISHED_SECTIONS_SQL = `SELECT source_id, slug, saved, total, count(*) OVER ()::int AS pages, sum(total - saved) OVER ()::int AS remaining
+         FROM (SELECT p.source_id, p.slug, d.updated_at, d.page_id, jsonb_array_length(d.output->'completed') AS saved, (d.output->>'segment_count')::int AS total
+                 FROM page_segment_derivations d JOIN pages p ON p.id = d.page_id AND p.deleted_at IS NULL
+                WHERE d.pipeline = 'conversation_facts' AND d.state = 'partial' AND d.occurrence_id = 0 AND d.output->>'segment_count' IS NOT NULL
+                  AND ($1::text[] IS NULL OR p.source_id || ':' || p.slug = ANY($1::text[]))
+                  AND (p.content_hash IS NULL OR COALESCE(BTRIM(p.frontmatter->>'raw_transcript'), '') <> ''
+                    OR d.segment_sha256 = sha256(convert_to('page-' || p.content_hash || '-' ||
+                      COALESCE(TO_CHAR(p.effective_date AT TIME ZONE 'UTC', 'YYYY-MM-DD'), 'none'), 'UTF8')))) u
+        ORDER BY updated_at DESC, page_id LIMIT $2`;
+
+/** Conversation pages with some sections saved and some left, newest first, with the totals over all of them; `pages` limits it to `source:slug` names. */
+export function listUnfinishedSections(raw: EngineRawRead, limit: number, pages: string[] | null = null): Promise<UnfinishedSectionsRow[]> {
+  return raw<UnfinishedSectionsRow>(UNFINISHED_SECTIONS_SQL, [pages, limit]);
+}
+
 export interface UnpricedModelRow { model: string; pipelines: string[]; pages: number; samples: string[] }
 
 const UNPRICED_MODELS_SQL = `SELECT d.receipt->>'model' AS model, array_agg(DISTINCT d.pipeline COLLATE "C" ORDER BY d.pipeline COLLATE "C") AS pipelines, count(DISTINCT d.page_id)::int AS pages,

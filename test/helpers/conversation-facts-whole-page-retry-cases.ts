@@ -36,6 +36,7 @@ import { resolveActiveEmbeddingColumnFromEngine } from '../../src/core/search/em
 import {
   NON_EXTRACTABLE_AUDIT_SOURCE,
   PER_SEGMENT_SOURCE_PREFIX,
+  findFreshExtractionOutcomes,
   TERMINAL_AUDIT_SOURCE,
   parseConversationMessages,
   parseArgs,
@@ -71,6 +72,9 @@ import { runPhaseConversationFactsBackfill } from '../../src/core/cycle/conversa
 const TEST_MODEL = 'anthropic:claude-haiku-4-5-20251001';
 const TEST_SLUG_PREFIX = 'conversations/whole-page-retry-';
 const MARKER_RE = /\[([^\]#]+)#W(\d+)\]/;
+
+/** Runs inside a stubbed model call, before it answers, so a test can change the page mid-run. */
+let duringModelCall: ((windowNum: number) => Promise<void>) | null = null;
 
 interface RecordedCall {
   slug: string;
@@ -202,7 +206,7 @@ async function readConversationReceipt(engine: BrainEngine, slug: string): Promi
  * inline JSON retry).
  */
 function installFakeExtractorTransport(
-  decide: (slug: string, windowNum: number, isInlineRetry: boolean) => 'ok' | 'empty' | 'malformed',
+  decide: (slug: string, windowNum: number, isInlineRetry: boolean) => 'ok' | 'empty' | 'malformed' | 'rate_limited',
 ): { calls: RecordedCall[]; reset: () => void; countFor: (slug: string) => number } {
   const calls: RecordedCall[] = [];
   __setChatTransportForTests(async (opts: ChatOpts): Promise<ChatResult> => {
@@ -217,7 +221,9 @@ function installFakeExtractorTransport(
     const isInlineRetry = sys.includes('The previous attempt returned invalid JSON');
     calls.push({ slug, windowNum, isInlineRetry });
 
+    await duringModelCall?.(windowNum);
     const mode = decide(slug, windowNum, isInlineRetry);
+    if (mode === 'rate_limited') throw Object.assign(new Error('rate limited'), { statusCode: 429 });
     if (mode === 'malformed') return makeChatResult('not valid json {{{');
     if (mode === 'empty') return makeChatResult(JSON.stringify({ facts: [] }));
     return makeChatResult(
@@ -471,11 +477,11 @@ export function defineWholePageRetryBoundCases(opts: { getEngine: () => BrainEng
     spy.reset();
     await run(5);
     await run(5);
-    expect(spy.calls.map(c => c.windowNum)).toEqual([1, 2, 3]);
+    expect(spy.calls.map(c => c.windowNum)).toEqual([2, 3]);
     expect(await auditCounts(engine, slug)).toEqual({ terminal: 1, nonExtractable: 0 });
     expect(await readConversationReceipt(engine, slug)).toBeNull();
     expect((await run()).pages_skipped_completed).toBe(1);
-    expect(spy.calls).toHaveLength(3);
+    expect(spy.calls).toHaveLength(2);
   });
 
   test('clearing a pause keeps the coverage columns that share its row', async () => {
@@ -512,7 +518,7 @@ export function defineWholePageRetryBoundCases(opts: { getEngine: () => BrainEng
         await runExtractConversationFacts(engine, argv).catch(e => { if (!String(e).includes('exit:')) throw e; });
         const text = log.mock.calls.map(c => String(c[0])).join('\n');
         expect(text).toContain(counts);
-        expect(text).toContain(`section 2 failed 3 times (malformed_output). Try again (may cost money): gbrain extract-conversation-facts --source-id default --slug ${slug} --retry-paused`);
+        expect(text).toContain(`section 2 failed 3 times (malformed_output); 1 of 2 sections saved, 1 left. Try again (may cost money): gbrain extract-conversation-facts --source-id default --slug ${slug} --retry-paused`);
       }
     } finally { exit.mockRestore(); error.mockRestore(); log.mockRestore(); }
   });
@@ -649,7 +655,7 @@ export function defineWholePageRetryBoundCases(opts: { getEngine: () => BrainEng
     bad = null;
     spy.reset();
     const preview = await run({ retryPaused: true, dryRun: true });
-    expect(preview).toMatchObject({ segments_processed: 2, retry_paused_pages: [{ action: 'would_bypass_retry_pause' }] });
+    expect(preview).toMatchObject({ segments_processed: 1, retry_paused_pages: [{ action: 'would_bypass_retry_pause' }] });
     expect(preview.pages_skipped_retry_paused ?? 0).toBe(0);
     expect(await run({ dryRun: true })).toMatchObject({ segments_processed: 0, pages_skipped_retry_paused: 1 });
     expect(spy.calls).toHaveLength(0);
@@ -659,7 +665,7 @@ export function defineWholePageRetryBoundCases(opts: { getEngine: () => BrainEng
     expect(spy.calls).toHaveLength(0);
     expect(await readConversationReceipt(engine, slug)).toEqual(paused);
     expect((await run({ retryPaused: true })).pages_processed).toBe(1);
-    expect(spy.calls.map(c => c.windowNum)).toEqual([9, 10]);
+    expect(spy.calls.map(c => c.windowNum)).toEqual([10]);
     expect((await activeExtractorFacts(engine, slug)).map(f => f.fact).sort()).toEqual(
       Array.from({ length: 10 }, (_, i) => `Alice Example prefers schedule option ${i + 1} for ${slug}`).sort());
     expect(await auditCounts(engine, slug)).toEqual({ terminal: 1, nonExtractable: 0 });
@@ -883,6 +889,7 @@ export function defineWholePageRetryBoundCases(opts: { getEngine: () => BrainEng
       const sample = `default:${slug} malformed_output 3/3 window 2`;
       expect((await doctor())).toMatchObject({ status: 'warn', details: { groups: [
         { kind: 'extraction_retry_paused', samples: [sample], fix: { consent: [] } },
+        { kind: 'unfinished_sections', sections_left: 2 },
       ] } });
       expect(await listExtractionInputReceipts(engine.executeRaw.bind(engine))).toMatchObject([{ samples: [sample] }]);
       expect((await computeConversationFactsBacklogCheck(engine)).details).toMatchObject({ backlog: 0, retry_paused: 1, completed: 0 });
@@ -919,7 +926,7 @@ export function defineWholePageRetryBoundCases(opts: { getEngine: () => BrainEng
       expect(await readConversationReceipt(engine, slug)).toEqual(held);
       await engine.setConfig('facts.extraction_max_tokens', '8000');
       await run({ slug: undefined, slugs: [slug] });
-      expect(spy.calls).toHaveLength(3);
+      expect(spy.calls).toHaveLength(2);
       expect(await readConversationReceipt(engine, slug)).toMatchObject({ kind: 'extraction_retry_pending', attempts: 1 });
     } finally {
       await engine.setConfig('facts.extraction_max_tokens', '4000');
@@ -961,7 +968,7 @@ export function defineWholePageRetryBoundCases(opts: { getEngine: () => BrainEng
     expect(await readConversationReceipt(engine, slug)).toEqual(paused);
   });
 
-  test('3w/W2 malformed bounds calls to [3,3,3,0,0], preserves prior facts with 0 terminal/partial rows, then retryPaused recovers without rebilling healthy siblings', async () => {
+  test('3w/W2 malformed bounds calls to [3,2,2,0,0], preserves prior facts with 0 terminal/partial rows, then retryPaused recovers without rebilling healthy siblings', async () => {
     const engine = opts.getEngine();
     const poisoned = `${TEST_SLUG_PREFIX}3w-w2`;
     const healthyDone = `${TEST_SLUG_PREFIX}3w-healthy-done`;
@@ -1001,7 +1008,7 @@ export function defineWholePageRetryBoundCases(opts: { getEngine: () => BrainEng
       runResults.push(res);
     }
 
-    expect(poisonedCallsPerRun).toEqual([3, 3, 3, 0, 0]);
+    expect(poisonedCallsPerRun).toEqual([3, 2, 2, 0, 0]);
     expect(doneSiblingCallsPerRun).toEqual([0, 0, 0, 0, 0]);
     expect(runResults.map(r => r.pages_failed)).toEqual([1, 1, 1, 0, 0]);
     expect(runResults.map(r => r.pages_processed)).toEqual([0, 0, 0, 0, 0]);
@@ -1048,7 +1055,7 @@ export function defineWholePageRetryBoundCases(opts: { getEngine: () => BrainEng
       processed: recovered.pages_processed,
       failed: recovered.pages_failed,
     }).toEqual({
-      poisonedCalls: 3,
+      poisonedCalls: 2,
       completedSiblingCalls: 0,
       unpausedSiblingCalls: 0,
       processed: 1,
@@ -1064,7 +1071,7 @@ export function defineWholePageRetryBoundCases(opts: { getEngine: () => BrainEng
     expect(await auditCounts(engine, healthyUnpaused)).toEqual({ terminal: 0, nonExtractable: 0 });
   });
 
-  test('10w/W10 malformed bounds calls to [11,3,3,0,0] because a page saves every eight windows, preserves prior facts with 0 terminal/partial rows, then retryPaused recovers without rebilling healthy siblings', async () => {
+  test('10w/W10 malformed bounds calls to [11,2,2,0,0], preserves prior facts with 0 terminal/partial rows, then retryPaused recovers without rebilling healthy siblings', async () => {
     const engine = opts.getEngine();
     const poisoned = `${TEST_SLUG_PREFIX}10w-w10`;
     const healthyDone = `${TEST_SLUG_PREFIX}10w-healthy-done`;
@@ -1103,7 +1110,7 @@ export function defineWholePageRetryBoundCases(opts: { getEngine: () => BrainEng
       runResults.push(res);
     }
 
-    expect(poisonedCallsPerRun).toEqual([11, 3, 3, 0, 0]);
+    expect(poisonedCallsPerRun).toEqual([11, 2, 2, 0, 0]);
     expect(doneSiblingCallsPerRun).toEqual([0, 0, 0, 0, 0]);
     expect(runResults.map(r => r.pages_failed)).toEqual([1, 1, 1, 0, 0]);
     expect(runResults.map(r => r.pages_processed)).toEqual([0, 0, 0, 0, 0]);
@@ -1142,7 +1149,7 @@ export function defineWholePageRetryBoundCases(opts: { getEngine: () => BrainEng
       processed: recovered.pages_processed,
       failed: recovered.pages_failed,
     }).toEqual({
-      poisonedCalls: 2,
+      poisonedCalls: 1,
       completedSiblingCalls: 0,
       unpausedSiblingCalls: 0,
       processed: 1,
@@ -1183,7 +1190,7 @@ export function defineWholePageRetryBoundCases(opts: { getEngine: () => BrainEng
       results.push(res);
     }
 
-    expect(callsPerRun).toEqual([3, 3, 3, 0]);
+    expect(callsPerRun).toEqual([3, 2, 2, 0]);
     expect(results.map(r => r.pages_failed)).toEqual([1, 1, 0, 0]);
     expect(results.map(r => r.pages_processed)).toEqual([0, 0, 1, 0]);
     expect(results[1]?.pages_retry_paused ?? 0).toBe(0);
@@ -1266,7 +1273,7 @@ export function defineWholePageRetryBoundCases(opts: { getEngine: () => BrainEng
       results.push(res);
     }
 
-    expect(callsPerRun).toEqual([2, 3, 4, 3]);
+    expect(callsPerRun).toEqual([2, 3, 3, 1]);
     expect(results.map(r => r.pages_failed)).toEqual([1, 1, 1, 0]);
     expect(results.map(r => r.pages_processed)).toEqual([0, 0, 0, 1]);
     expect(results[2]?.pages_retry_paused ?? 0).toBe(0);
@@ -1274,5 +1281,187 @@ export function defineWholePageRetryBoundCases(opts: { getEngine: () => BrainEng
     expect(await auditCounts(engine, slug)).toEqual({ terminal: 1, nonExtractable: 0 });
     expect(await activeExtractorFacts(engine, slug)).toHaveLength(3);
     expect(await readConversationReceipt(engine, slug)).toBeNull();
+  });
+
+  // gbrain#11579, second half: the sections finished before a failed model call are kept.
+  const doctorGroups = async (engine: BrainEngine) => {
+    const checks = await extractionInputTruncatedEntry.run({ engine } as DoctorContext);
+    const check = (Array.isArray(checks) ? checks : []).find(c => c.name === 'extraction_input_truncated')!;
+    return { check, groups: (check.details as { groups: Array<Record<string, unknown>> }).groups };
+  };
+  const option = (slug: string, n: number) => `Alice Example prefers schedule option ${n} for ${slug}`;
+  const factsOf = async (engine: BrainEngine, slug: string) => (await activeExtractorFacts(engine, slug)).map(f => f.fact);
+  const onBrain = async (managed: boolean, slug: string, windows: number, run: (engine: BrainEngine, put: (windows: number, frontmatter?: string) => Promise<void>) => Promise<void>) => {
+    if (!managed) {
+      const engine = opts.getEngine();
+      const put = (n: number) => seedConversationPage(engine, slug, 'Example', n);
+      await put(windows);
+      return run(engine, put);
+    }
+    await managedBrain(async ({ engine, ctx }) => {
+      await engine.setConfig('facts.extraction_enabled', 'true');
+      await engine.setConfig('facts.extraction_model', TEST_MODEL);
+      await engine.setConfig('facts.agent_noise_scrubber', 'off');
+      const put = async (n: number, frontmatter = '') => {
+        const current = await engine.readPageSnapshot(slug, { sourceId: 'default' });
+        await submitPageMutation(ctx, { operation: 'put_page', params: { slug, request_id: crypto.randomUUID(),
+          content: `---\ntitle: Example\ntype: conversation\n${frontmatter}---\n\n${buildWindowedTranscript(slug, n)}\n`, ...(current ? { expected_revision: current.revision } : {}) } });
+        await disposePersistenceConsumer(engine);
+      };
+      await put(windows);
+      await run(engine, put);
+    }, { databaseUrl: opts.databaseUrl?.() });
+  };
+
+  for (const managed of [false, true]) for (const how of ['rate_limited', 'malformed'] as const) for (const withPrior of [false, true]) {
+    test(`finished sections survive a ${how} call (managed: ${managed}, prior facts: ${withPrior})`, async () => {
+      const slug = `${TEST_SLUG_PREFIX}keep`;
+      await onBrain(managed, slug, withPrior ? 1 : 4, async (engine, put) => {
+        let failing = true;
+        const spy = installFakeExtractorTransport((_, n) => n === 3 && failing ? how : 'ok');
+        const run = (extra: Partial<ExtractConversationFactsCoreOpts> = {}) => runCore(engine, { sourceId: 'default', slugs: [slug], sleepMs: 0, noEmbed: true, overrideDisabled: true, ...extra });
+        if (withPrior) {
+          await run({ extractor: async () => [{ fact: 'An earlier fact', kind: 'fact', confidence: 0.9, entity_slug: null, source: 'test', notability: 'high' }] });
+          await put(4);
+        }
+        const prior = withPrior ? await activeExtractorFacts(engine, slug) : null;
+        if (prior) expect(prior.map(f => f.fact)).toEqual(['An earlier fact']);
+        const audits = await auditCounts(engine, slug);
+        const windows: number[][] = [];
+        for (let i = 0; i < 5; i++) {
+          spy.reset();
+          const result = await run();
+          windows.push(spy.calls.map(c => c.windowNum));
+          if (i < 3) expect(result).toMatchObject({ pages_failed: 1, pages_processed: 0, budget_cut_pages: [{ slug, failed_section: 3, segments_completed: 2, segments_total: 4 }] });
+          expect(await auditCounts(engine, slug)).toEqual(audits);
+          expect((await findFreshExtractionOutcomes(engine, 'default', [(await engine.getPage(slug, { sourceId: 'default' }))!])).size).toBe(0);
+          if (prior) expect(await activeExtractorFacts(engine, slug)).toEqual(prior);
+          else expect(await factsOf(engine, slug)).toEqual([option(slug, 1), option(slug, 2)]);
+        }
+        expect(windows).toEqual(how === 'rate_limited' ? [[1, 2, 3], [3], [3], [3], [3]] : [[1, 2, 3, 3], [3, 3], [3, 3], [], []]);
+        const { groups } = await doctorGroups(engine);
+        expect(groups.find(g => g.kind === 'unfinished_sections')).toMatchObject({ pages: 1, sections_left: 2, samples: [`default:${slug} (2 of 4 sections saved, 2 left)`] });
+        failing = false;
+        spy.reset();
+        expect(await run({ retryPaused: how === 'malformed' })).toMatchObject({ pages_processed: 1, pages_failed: 0 });
+        expect(spy.calls.map(c => c.windowNum)).toEqual([3, 4]);
+        expect((await factsOf(engine, slug)).sort()).toEqual([1, 2, 3, 4].map(n => option(slug, n)));
+        expect(await auditCounts(engine, slug)).toEqual({ terminal: 1, nonExtractable: 0 });
+        expect(await readConversationReceipt(engine, slug)).toBeNull();
+        expect((await doctorGroups(engine)).groups).toEqual([]);
+      });
+    }, 120_000);
+  }
+
+  for (const managed of [false, true]) test(`each later failure keeps the sections finished since the last one (managed: ${managed})`, async () => {
+    const slug = `${TEST_SLUG_PREFIX}advance`;
+    await onBrain(managed, slug, 4, async engine => {
+      let bad: number | null = null;
+      const spy = installFakeExtractorTransport((_, n) => n === bad ? 'malformed' : 'ok');
+      const windows: number[][] = [];
+      for (const next of [2, 3, 4, null]) {
+        bad = next;
+        spy.reset();
+        await runCore(engine, { sourceId: 'default', slugs: [slug], sleepMs: 0, noEmbed: true, overrideDisabled: true });
+        windows.push(spy.calls.map(c => c.windowNum));
+      }
+      expect(windows).toEqual([[1, 2, 2], [2, 3, 3], [3, 4, 4], [4]]);
+      expect((await factsOf(engine, slug)).sort()).toEqual([1, 2, 3, 4].map(n => option(slug, n)));
+      expect(await auditCounts(engine, slug)).toEqual({ terminal: 1, nonExtractable: 0 });
+    });
+  }, 120_000);
+
+  for (const managed of [false, true]) test(`an edited page ignores the saved sections and keeps its visible facts until it is done (managed: ${managed})`, async () => {
+    const slug = `${TEST_SLUG_PREFIX}edited`;
+    await onBrain(managed, slug, 3, async (engine, put) => {
+      let bad: number | null = 3;
+      const spy = installFakeExtractorTransport((_, n) => n === bad ? 'malformed' : 'ok');
+      const run = () => runCore(engine, { sourceId: 'default', slugs: [slug], sleepMs: 0, noEmbed: true, overrideDisabled: true });
+      await run();
+      const visible = await activeExtractorFacts(engine, slug);
+      expect(visible).toHaveLength(2);
+      await put(4);
+      expect((await doctorGroups(engine)).groups).toEqual([]);
+      spy.reset();
+      await run();
+      expect(spy.calls.map(c => c.windowNum)).toEqual([1, 2, 3, 3]);
+      expect(await activeExtractorFacts(engine, slug)).toEqual(visible);
+      bad = null;
+      spy.reset();
+      expect((await run()).pages_processed).toBe(1);
+      expect(spy.calls.map(c => c.windowNum)).toEqual([3, 4]);
+      expect((await factsOf(engine, slug)).sort()).toEqual([1, 2, 3, 4].map(n => option(slug, n)));
+    });
+  }, 120_000);
+
+  for (const outcome of ['fails', 'completes'] as const) for (const mid of ['edit', 'folder rule'] as const) test(`no section is published wider than a page that turned private during a run that ${outcome} (${mid})`, async () => {
+    const engine = opts.getEngine();
+    const root = mkdtempSync(join(tmpdir(), 'retry-private-'));
+    const slug = `${TEST_SLUG_PREFIX}turned-private`;
+    const put = (frontmatter: Record<string, unknown>) => engine.putPage(slug, { type: 'conversation', title: 'Example', compiled_truth: 'Summary', timeline: '', frontmatter: { raw_transcript: 'transcript.txt', ...frontmatter } });
+    writeFileSync(join(root, 'transcript.txt'), buildWindowedTranscript(slug, 3));
+    try {
+      await engine.setConfig('sync.repo_path', root);
+      await engine.setConfig('facts.default_visibility', 'world');
+      await put({});
+      installFakeExtractorTransport((_, n) => n === 3 && outcome === 'fails' ? 'malformed' : 'ok');
+      duringModelCall = async n => {
+        if (n !== 2) return;
+        if (mid === 'edit') await put({ visibility: 'private' });
+        else engine.isFolderRestricted = async () => true;
+      };
+      await runCore(engine, { sourceId: 'default', slugs: [slug], sleepMs: 0, noEmbed: true });
+      const stored = await engine.executeRaw<{ visibility: string }>(`SELECT visibility FROM facts WHERE source_markdown_slug = $1 AND source = $2 AND expired_at IS NULL`, [slug, PER_SEGMENT_SOURCE_PREFIX]);
+      expect(stored.filter(f => f.visibility !== 'private')).toEqual([]);
+      if (mid === 'folder rule') expect(stored).toHaveLength(outcome === 'fails' ? 2 : 3);
+    } finally {
+      duringModelCall = null;
+      Reflect.deleteProperty(engine, 'isFolderRestricted');
+      await engine.executeRaw("DELETE FROM config WHERE key IN ('sync.repo_path', 'facts.default_visibility')");
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('a managed page that turned private during the run publishes nothing from before the change', async () => {
+    const slug = `${TEST_SLUG_PREFIX}managed-private`;
+    await onBrain(true, slug, 3, async (engine, put) => {
+      await engine.setConfig('facts.default_visibility', 'world');
+      let bad: number | null = 3;
+      installFakeExtractorTransport((_, n) => n === bad ? 'malformed' : 'ok');
+      const run = () => runCore(engine, { sourceId: 'default', slugs: [slug], sleepMs: 0, noEmbed: true, overrideDisabled: true });
+      duringModelCall = async n => { if (n === 2) { duringModelCall = null; await put(3, 'visibility: private\n'); } };
+      try { await run(); } finally { duringModelCall = null; }
+      expect(await activeExtractorFacts(engine, slug)).toEqual([]);
+      bad = null;
+      expect((await run()).pages_processed).toBe(1);
+      const stored = await engine.executeRaw<{ visibility: string }>(`SELECT visibility FROM facts WHERE source_markdown_slug = $1 AND source = $2 AND expired_at IS NULL`, [slug, PER_SEGMENT_SOURCE_PREFIX]);
+      expect(stored.map(f => f.visibility)).toEqual(['private', 'private', 'private']);
+    });
+  }, 120_000);
+
+  test('the command and doctor say how many sections are left, and the pause keeps the saved ones', async () => {
+    const engine = opts.getEngine();
+    const slug = `${TEST_SLUG_PREFIX}left`;
+    await seedConversationPage(engine, slug, 'Left', 3);
+    installFakeExtractorTransport((_, n) => n === 2 ? 'malformed' : 'ok');
+    const log = spyOn(console, 'log').mockImplementation(() => {});
+    const error = spyOn(console, 'error').mockImplementation(() => {});
+    const exit = spyOn(process, 'exit').mockImplementation(((code: number) => { throw new Error(`exit:${code}`); }) as never);
+    const printed = async () => {
+      log.mockClear();
+      await runExtractConversationFacts(engine, ['--source-id', 'default', '--types', 'conversation', '--sleep', '0']).catch(e => { if (!String(e).includes('exit:')) throw e; });
+      return log.mock.calls.map(c => String(c[0])).join('\n');
+    };
+    try {
+      expect(await printed()).toContain(`Unfinished: ${slug}: section 2 failed; 1 of 3 section(s) saved, 2 left`);
+      const { check } = await doctorGroups(engine);
+      expect(check.status).toBe('ok');
+      expect(check.message).toContain(`${slug} (1 of 3 sections saved, 2 left)`);
+      await printed();
+      for (let i = 0; i < 2; i++) expect(await printed()).toContain(`section 2 failed 3 times (malformed_output); 1 of 3 sections saved, 2 left. Try again`);
+      const paused = await doctorGroups(engine);
+      expect(paused.check.status).toBe('warn');
+      expect(paused.groups.map(g => g.kind)).toEqual(['extraction_retry_paused', 'unfinished_sections']);
+    } finally { exit.mockRestore(); error.mockRestore(); log.mockRestore(); }
   });
 }

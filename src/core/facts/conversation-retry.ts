@@ -9,6 +9,7 @@ import { providerItemRefusal } from '../ai/errors.ts';
 import { readExtractionReceiptsChecked, setExtractionReceiptChecked, type InputTruncated } from '../extraction-watermark.ts';
 import { AGENT_NOISE_SCRUBBER_RULES_VERSION, type AgentNoiseScrubberMode } from '../transcripts/agent-noise-scrubber.ts';
 import { CONVERSATION_EXTRACTOR_VERSION } from './audit-sources.ts';
+import { listUnfinishedSections } from '../engine-sql/doctor-derived.ts';
 import { conversationOwner, ownerOf, sourceIdentity } from './conversation-owner-guard.ts';
 import { resolveDefaultVisibility, tightenToStoredPage } from './visibility.ts';
 import { renderSegmentForExtraction } from './conversation-windows.ts';
@@ -47,7 +48,7 @@ export interface RetryReceipt extends InputTruncated {
 }
 
 export type RetryPage = Pick<RetryReceipt, 'attempts' | 'limit' | 'last_error_code' | 'last_window' | 'first_failed_at' | 'last_failed_at' | 'context_summary'> &
-  { source_id: string; slug: string; action: 'paused' | 'would_skip_retry_paused' | 'would_bypass_retry_pause' };
+  { source_id: string; slug: string; sections_saved?: number; sections_total?: number; action: 'paused' | 'would_skip_retry_paused' | 'would_bypass_retry_pause' };
 export interface RetryCounts {
   pages_skipped_retry_paused?: number;
   pages_retry_paused?: number;
@@ -181,6 +182,18 @@ export function notePaused(run: RetryRun, slug: string, receipt: RetryReceipt, s
   if (!skipped) return;
   r.pages_skipped_retry_paused = (r.pages_skipped_retry_paused ?? 0) + 1;
   if (r.pages_skipped_retry_paused <= 20) process.stderr.write(`[extract-conversation-facts] SKIP ${run.sourceId}:${slug}: extraction_retry_paused (attempts=${attempts}/${limit}, last_error=${last_error_code}, window=${last_window?.ordinal ?? 'all'}); prior facts kept, 0 model calls. Auto-reopens when page/sidecar or extractor settings change. Try again (may cost money; add --dry-run to preview): gbrain extract-conversation-facts --source-id ${run.sourceId} --slug ${slug} --retry-paused${run.includeCron ? ' --include-cron' : ''} (docs/operations/conversation-backfill-outcomes.md#retry-paused-pages)\n`);
+}
+
+/** Adds how many sections are already saved to the run's paused pages, once its last batch published. */
+export async function noteSavedSections(engine: BrainEngine, result: RetryCounts) {
+  const pages = result.retry_paused_pages;
+  if (!pages?.length) return;
+  try {
+    const rows = await listUnfinishedSections((sql, params) => engine.executeRaw(sql, params), pages.length, pages.map(p => `${p.source_id}:${p.slug}`));
+    for (const row of rows) Object.assign(pages.find(p => p.source_id === row.source_id && p.slug === row.slug)!, { sections_saved: row.saved, sections_total: row.total });
+  } catch (error) {
+    process.stderr.write(`[extract-conversation-facts] could not read the saved sections of paused pages (${classifyPgAccessError(error).reason})\n`);
+  }
 }
 
 export async function recordWindowFailure(run: RetryRun, gate: RetryGate, stillCurrent: () => Promise<boolean>,

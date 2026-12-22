@@ -746,6 +746,11 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
   // scoped strictly to rows being retired so an append never copies an active relink from another window and the
   // exact entity resolved here is what gets inserted (no second contradictory pass inside insertConversationFacts).
   const segments = opts.segments;
+  // #11579: sections are extracted long before they are published, so the page's privacy is read again here, under its lock.
+  const current = await tx.getPage(slug, { sourceId });
+  if (current && await tightenToStoredPage(tx, sourceId, 'world', current) === 'private') {
+    rows = rows.map(r => (OUTCOME_SOURCES.has(r.source) ? r : { ...r, visibility: 'private' as const }));
+  }
   const activeScope: RelinkCarryActiveScope = segments
     ? segments.relink_carry_all
       ? { kind: 'all' }

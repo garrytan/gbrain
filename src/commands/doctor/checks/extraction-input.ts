@@ -36,10 +36,10 @@ import { connectedEngine, type DoctorContext, type DoctorEntry } from '../contex
 import { agentFix, checkError } from '../check-fix.ts';
 import { EXTRACT_MAX_INPUT_CHARS_KEY } from '../../../core/cycle/extract-atoms-input.ts';
 import { PAGE_DERIVATION_CAP_KEY } from '../../../core/page-spend.ts';
-import { EXTRACTION_RECEIPTS_SQL, type ExtractionReceiptRow } from '../../../core/engine-sql/doctor-derived.ts';
+import { EXTRACTION_RECEIPTS_SQL, listUnfinishedSections, type ExtractionReceiptRow } from '../../../core/engine-sql/doctor-derived.ts';
 import { activeConversationPauses, pauseFix } from '../../conversation-facts-pauses.ts';
 
-interface ReceiptGroup { pipeline: string; kind: string; pages: number; samples: string[] }
+interface ReceiptGroup { pipeline: string; kind: string; pages: number; samples: string[]; sections_left?: number }
 
 const REMEDY: Record<string, string> = {
   facts_backstop: 'later appends are extracted from the appended text; for a conversation page, gbrain extract-conversation-facts --slug <slug> reads every window of the body',
@@ -57,10 +57,12 @@ const NO_MESSAGES = 'no_messages';
 const NO_MESSAGES_REMEDY = 'the page reads as a transcript format over its whole text, yet no message parsed under that format (a conversation parser fault), so the last run changed nothing and kept its facts; rerunning repeats this, so report it with gbrain doctor --json and the page\'s format (a page that is not a transcript settles as non-extractable instead)';
 const AMBIGUOUS = 'detection_ambiguous';
 const PAUSED = 'extraction_retry_paused';
+const UNFINISHED = 'unfinished_sections';
 const remedy = (g: ReceiptGroup): string | null => g.kind === PURGE_SWEEP ? PURGE_SWEEP_REMEDY : g.kind === UNREAD_WINDOWS ? UNREAD_REMEDY : g.kind === FAILED_WINDOWS ? FAILED_REMEDY
   : g.kind === PAUSED ? 'the same section failed three times; prior facts were kept and retries are paused. Check the input and extraction settings'
     + (g.samples.some(s => s.includes(' truncated_output ')) ? ' (including facts.extraction_max_tokens)' : '')
     + '; try again with gbrain extract-conversation-facts --source-id <source> --slug <slug> --retry-paused (may cost money; add --dry-run to preview)'
+  : g.kind === UNFINISHED ? 'the finished sections are saved and are not paid for again; the next run continues at the first unfinished section (a paused page continues with --retry-paused)'
   : g.kind === NO_MESSAGES ? NO_MESSAGES_REMEDY : REMEDY[g.pipeline] ?? null;
 
 const describe = (g: ReceiptGroup): string =>
@@ -98,13 +100,16 @@ async function runExtractionInputTruncatedCheck(ctx: DoctorContext): Promise<Che
     const engine = connectedEngine(ctx);
     const rows = await engine.executeRaw<ExtractionReceiptRow>(EXTRACTION_RECEIPTS_SQL, [await activeConversationPauses(engine)]);
     const groups: ReceiptGroup[] = rows.map(r => ({ pipeline: r.pipeline, kind: r.kind, pages: Number(r.pages), samples: r.samples ?? [] }));
+    const unfinished = await listUnfinishedSections((sql, params) => engine.executeRaw(sql, params), 3);
+    if (unfinished.length) groups.push({ pipeline: 'conversation_facts', kind: UNFINISHED, pages: unfinished[0]!.pages, sections_left: unfinished[0]!.remaining,
+      samples: unfinished.map(r => `${r.source_id}:${r.slug} (${r.saved} of ${r.total} sections saved, ${r.total - r.saved} left)`) });
     const details = { groups: groups.map(g => ({ ...g, remedy: remedy(g), ...(g.kind === PAUSED ? { fix: pauseFix() } : {}) })) };
     if (!groups.length) {
       checks.push({ name: 'extraction_input_truncated', status: 'ok', message: 'Every page extraction read all of its input (no head-only, tail-window or size-skip receipts).', details });
       return checks;
     }
     const summary = `Page extractions that read only part of their input: ${groups.map(describe).join('. ')}.`;
-    const actionable = groups.filter(g => g.pipeline !== 'facts_backstop' || g.kind === UNREAD_WINDOWS || g.kind === PURGE_SWEEP);
+    const actionable = groups.filter(g => g.kind !== UNFINISHED && (g.pipeline !== 'facts_backstop' || g.kind === UNREAD_WINDOWS || g.kind === PURGE_SWEEP));
     if (!actionable.length) {
       checks.push({ name: 'extraction_input_truncated', status: 'ok', severity: 'info', readiness_state: 'degraded', message: summary, details });
       return checks;

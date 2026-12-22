@@ -102,7 +102,7 @@ export function sha256Hex(text: string): string {
   return bytesToHex(sha256Bytes(text));
 }
 
-/** One page whose extraction stopped mid-page due to a budget or abort cap (#12034). */
+/** One page whose extraction stopped mid-page: a budget or abort cap (#12034), or a failed section (#11579). */
 export interface BudgetCutPage {
   source_id?: string;
   slug: string;
@@ -110,6 +110,8 @@ export interface BudgetCutPage {
   segments_total: number;
   segments_this_run: number;
   progress_saved: boolean;
+  /** The section (1-based) whose model call failed; absent on a budget or abort cut. */
+  failed_section?: number;
 }
 
 /** One completed whole-page segment recorded in `page_segment_derivations.output`. Strictly text-free. */
@@ -715,7 +717,7 @@ export function mergeBudgetCutResultCounts(
   }
 }
 
-/** Format human-readable CLI summary lines for pages cut mid-page by a budget cap. */
+/** Format human-readable CLI summary lines for pages that stopped mid-page. */
 export function formatBudgetCutSummaryLines(
   aggregate: { pages_partial?: number; budget_cut_pages?: BudgetCutPage[] },
 ): string[] {
@@ -729,6 +731,13 @@ export function formatBudgetCutSummaryLines(
   const multiSource = new Set(cuts.map((c) => c.source_id).filter(Boolean)).size > 1;
   for (const cut of cuts) {
     const label = multiSource && cut.source_id ? `${cut.source_id}:${cut.slug}` : cut.slug;
+    if (cut.failed_section !== undefined) {
+      const lost = !cut.progress_saved && cut.segments_this_run > 0;
+      lines.push(`  Unfinished: ${label}: section ${cut.failed_section} failed; ` + (lost
+        ? `the ${cut.segments_this_run} section(s) finished in this run were not saved`
+        : `${cut.segments_completed} of ${cut.segments_total} section(s) saved, ${cut.segments_total - cut.segments_completed} left`));
+      continue;
+    }
     const status = cut.progress_saved
       ? `+${cut.segments_this_run} saved; re-run to resume`
       : cut.segments_this_run === 0

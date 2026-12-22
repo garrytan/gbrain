@@ -163,7 +163,7 @@ export interface ExtractConversationFactsResult extends RetryCounts {
   pages_blocked?: number;
   /** Pages with durable mid-page segment progress saved (#12034). */
   pages_partial?: number;
-  /** Pages cut mid-page by a budget or abort cap (first 50; #12034). */
+  /** Pages stopped mid-page by a budget or abort cap (#12034) or a failed section (`failed_section`, #11579); first 50. */
   budget_cut_pages?: BudgetCutPage[];
   /** Pages the run listed more than once and extracted once (#6500). */
   pages_skipped_duplicate_listing?: number;

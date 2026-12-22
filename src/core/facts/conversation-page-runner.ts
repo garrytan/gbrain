@@ -1,6 +1,6 @@
 /**
  * Whole-page segment extraction loop with incremental per-segment checkpointing
- * and mid-page budget/abort flush (#12034).
+ * and mid-page flush on a budget cap or abort (#12034) or a failed model call (#11579).
  *
  * Kept separate from `conversation-page-progress.ts` (leaf types/validators) so
  * the module graph remains strictly acyclic:
@@ -67,6 +67,8 @@ export interface WholePageRunState extends ConversationWindowRun {
   force: boolean;
   sleepMs: number;
   segmentLimit: number;
+  /** Aborts when the page lock is lost: another run may hold the page, so nothing more is saved. */
+  lease?: AbortSignal;
   disableSidecarRead?: boolean;
   cpMap: Map<string, string>;
   result: ManagedRunCounters & {
@@ -317,6 +319,7 @@ export async function runWholePageSegmentLoop(opts: {
   const pageResolution = emptySaveTimeResolutionCounts();
   const declinedThisRun: DeclinedWindow[] = [];
   let periodicFlushDisabled = false;
+  let failedSection: number | null = null;
 
   const flushPartialUnmanaged = async (): Promise<{ saved: boolean; changed: boolean; stagedWiped?: boolean }> => {
     const flushedCount = pendingSegmentsCount;
@@ -397,7 +400,8 @@ export async function runWholePageSegmentLoop(opts: {
 
       const seg = segments[ordinal]!;
       const window = await extractConversationWindowOrHalves(state, page, seg, rowNum, entityHints).catch((error: unknown) => {
-        opts.onSegmentFailure?.(seg, ordinal + 1);
+        failedSection = ordinal + 1;
+        opts.onSegmentFailure?.(seg, failedSection);
         throw error;
       });
       const win = progressCtx.windows[ordinal]!;
@@ -472,7 +476,8 @@ export async function runWholePageSegmentLoop(opts: {
   } catch (err) {
     const isBudget = err instanceof BudgetExhausted;
     const isCallerAbort = state.signal?.aborted === true;
-    if (!isBudget && !isCallerAbort) throw err;
+    const failed = !isBudget && !isCallerAbort && failedSection !== null ? { failed_section: failedSection } : null;
+    if (!isBudget && !isCallerAbort && (!failed || state.lease?.aborted)) throw err;
 
     let enqueuedManaged = false;
     let managedCutEntry: BudgetCutPage | null = null;
@@ -483,9 +488,10 @@ export async function runWholePageSegmentLoop(opts: {
         segments_total: segments.length,
         segments_this_run: segmentsThisRun,
         progress_saved: false,
+        ...failed,
       };
       // Register BEFORE enqueueManagedPage so an immediate batchCaps flush inside enqueueEntry -> bookPage flips progress_saved=true.
-      if (isBudget || segmentsThisRun > 0) recordBudgetCutPage(state.result, managedCutEntry);
+      if (isBudget || failed || segmentsThisRun > 0) recordBudgetCutPage(state.result, managedCutEntry);
     }
     if (pendingSegmentsCount > 0) {
       if (managedStart) {
@@ -525,12 +531,13 @@ export async function runWholePageSegmentLoop(opts: {
       segments_total: segments.length,
       segments_this_run: savedUnmanaged ? persistedSegmentsThisRun : segmentsThisRun,
       progress_saved: savedUnmanaged,
+      ...failed,
     };
-    if (!managedCutEntry && (isBudget || segmentsThisRun > 0)) {
+    if (!managedCutEntry && (isBudget || failed || segmentsThisRun > 0)) {
       recordBudgetCutPage(state.result, cutEntry);
     }
 
-    const reasonLabel = isBudget ? 'budget cap reached' : 'aborted';
+    const reasonLabel = isBudget ? 'budget cap reached' : failed ? `section ${failed.failed_section} failed` : 'aborted';
     const progressLabel = cutEntry.progress_saved
       ? 'partial progress saved for resume'
       : enqueuedManaged

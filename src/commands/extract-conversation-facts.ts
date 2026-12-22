@@ -246,7 +246,7 @@ import {
 import { ConversationBodyTooLargeError, CONVERSATION_BODY_MAX_BYTES, readConversationInput } from '../core/conversation-parser/body.ts';
 import { CONVERSATION_WINDOW_BYTES, type ConversationWindow } from '../core/page-body/segment-conversation.ts';
 import { setExtractionReceiptChecked, type InputTruncated } from '../core/extraction-watermark.ts';
-import { clearCompletedRetry, conversationFallbackModel, isRetry, notePaused, recordWindowFailure, refuseCorruptReceipt, retryGate, retryReceipts, retrySettings, type RetryGate, type RetryRun } from '../core/facts/conversation-retry.ts';
+import { clearCompletedRetry, conversationFallbackModel, isRetry, notePaused, noteSavedSections, recordWindowFailure, refuseCorruptReceipt, retryGate, retryReceipts, retrySettings, type RetryGate, type RetryRun } from '../core/facts/conversation-retry.ts';
 import { conversationSkip } from '../core/facts/conversation-skip.ts';
 import { runLlmFallback } from '../core/conversation-parser/llm-fallback.ts';
 import { FAILED_EXIT_CODE } from '../core/exit-codes.ts';
@@ -1375,6 +1375,7 @@ export async function runExtractConversationFactsCore(
  * halt is recorded as a halt_delta=1 in the rollup table).
  */
 async function writeRunReceiptAndRollup(engine: BrainEngine, sourceId: string, result: ExtractConversationFactsResult, halted: boolean, skipReceiptPage = false): Promise<void> {
+  await noteSavedSections(engine, result);
   const now = new Date().toISOString();
   // run_id: stable-ish identifier for this run. Includes day so multiple
   // runs of the same source on different days don't collide on the
@@ -1836,7 +1837,7 @@ export async function runExtractConversationFacts(
     if (paused?.length) {
       console.log(`  ${aggregate.pages_retry_paused ?? 0} page(s) newly paused, ${aggregate.pages_skipped_retry_paused ?? 0} paused page(s) skipped. They are unfinished and are not retried automatically:`);
       for (const page of paused.slice(0, 10)) {
-        console.log(`    ${page.source_id}:${page.slug}: section ${page.last_window?.ordinal ?? 'all'} failed ${page.attempts} times (${page.last_error_code}). Try again (may cost money): gbrain extract-conversation-facts --source-id ${page.source_id} --slug ${page.slug} --retry-paused${parsed.includeCron ? ' --include-cron' : ''}`);
+        console.log(`    ${page.source_id}:${page.slug}: section ${page.last_window?.ordinal ?? 'all'} failed ${page.attempts} times (${page.last_error_code})${page.sections_total ? `; ${page.sections_saved} of ${page.sections_total} sections saved, ${page.sections_total - page.sections_saved!} left` : ''}. Try again (may cost money): gbrain extract-conversation-facts --source-id ${page.source_id} --slug ${page.slug} --retry-paused${parsed.includeCron ? ' --include-cron' : ''}`);
       }
       if (paused.length > 10) console.log(`    and ${paused.length - 10} more: gbrain doctor --only extraction_input_truncated`);
       console.log('    Add --dry-run to preview a retry without model calls.');
