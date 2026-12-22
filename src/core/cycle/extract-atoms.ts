@@ -107,6 +107,7 @@ import { atomGenerationOrigin, atomInputPin, heldAtomInputExclusionSql, publishM
 import { currentHoldIds, heldForInput } from '../generations/publish.ts';
 import { ATOM_TYPES, ATOMS_RESPONSE_SCHEMA } from './extract-atoms-schema.ts';
 import { parseAtomsOutcome } from './extract-atoms-parse.ts';
+import { readTypedPage } from '../transcripts/pasted-turns.ts';
 export { parseAtomsOutcome, parseAtomsResponse, type AtomsParseOutcome } from './extract-atoms-parse.ts';
 
 const DEFAULT_BUDGET_USD = 0.3;
@@ -1093,7 +1094,7 @@ export async function runPhaseExtractAtoms(
     try {
       const omitRows = item.kind === 'page' ? await heldRowsForCaller(engine, true, { sourceId, slug: item.slug, compiled_truth: item.content }) : undefined;
       const input = item.kind === 'page'
-        ? extractAtomsInput(item, maxInputChars, (await readPageWatermark(engine, sourceId, item.slug, 'extract_atoms')).stored, omitRows)
+        ? extractAtomsInput({ ...item, content: await readTypedPage(engine, { slug: item.slug, source_id: sourceId, compiled_truth: item.content }) }, maxInputChars, (await readPageWatermark(engine, sourceId, item.slug, 'extract_atoms')).stored, omitRows)
         : extractAtomsInput(item, maxInputChars);
       const { promptContent, truncated } = input;
       origin = managed ? { ...await readAtomOrigin(engine, managed, item), ...(truncated ? { partialInputChars: maxInputChars } : {}),

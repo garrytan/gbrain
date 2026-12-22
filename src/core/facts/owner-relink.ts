@@ -26,6 +26,7 @@ import { derivedConversationRow } from './conversation-relink.ts';
 import { inferConversationSubject } from './conversation-subject-infer.ts';
 import { outcomeSession, regularPageVersionToken } from './conversation-window-extract.ts';
 import { MAX_PAGE_SEGMENT_GAP_MINUTES, ownerHasSurvivingTextInSegment, splitIntoSegments } from './conversation-windows.ts';
+import { pasteCarriedInto } from '../transcripts/pasted-turns.ts';
 import { resolveNoiseScrubberConfig } from './noise-scrubber-config.ts';
 import { dropRekeyDuplicates } from './ontology-rekey.ts';
 import { appendContextNote, CONTEXT_NOTE_SEPARATOR } from './subject-infer.ts';
@@ -102,7 +103,7 @@ async function pageProof(db: BrainEngine, sourceId: string, page: Page) {
     !(await findFreshExtractionOutcomes(db, sourceId, [page], { allowSidecar: false })).has(page.slug)) return { skip: 'stale_outcome' } as const;
   const parsed = parseConversation(readSummaryBody(page), { page });
   if (parsed.phase !== 'regex_match' || parsed.unrecognized_headings?.length || parsed.date_fallback_count) return { skip: 'window_unprovable' } as const;
-  const segments = splitIntoSegments(parsed.messages, { pageTitle: page.title || page.slug, gapMinutes: pageSegmentGapMinutes(page) ??
+  const segments = splitIntoSegments(parsed.messages, { pageTitle: page.title || page.slug, pasteCarriedAt: await pasteCarriedInto(db, page), gapMinutes: pageSegmentGapMinutes(page) ??
     (parsed.matched_pattern_id === 'email-thread-heading' ? MAX_PAGE_SEGMENT_GAP_MINUTES : undefined) });
   const scrubber = await resolveNoiseScrubberConfig(db);
   if (scrubber.modeReadError) return { skip: 'window_unprovable' } as const;

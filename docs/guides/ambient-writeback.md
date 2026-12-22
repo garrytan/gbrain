@@ -268,10 +268,20 @@ captured as a fact about you.
   the dream `extract_atoms` phase) removes pastes from each of your turns
   before the extractor sees the text. An assistant reply that restates a
   pasted claim is still ordinary assistant text and can still be extracted.
-- **Retention.** Nothing is deleted. Transcripts, the session corpus files,
-  `gbrain transcripts ingest`, ambient recall and the dream `synthesize`
-  phase (which writes idea pages, not facts about you) still see the pasted
-  text with its tags.
+- **Saved session pages.** The steps that learn from a saved session page
+  (chronicle events, `propose_takes`, conversation facts and `extract_atoms`)
+  read it without the pastes too, so pasted text becomes no event, take, fact
+  or atom, about you or anyone else. What you typed after a long paste is read.
+- **Retention.** Nothing is deleted. The saved session page keeps the paste
+  with its tags and search still finds it. Transcripts, the session corpus
+  files, `gbrain transcripts ingest`, ambient recall and the dream
+  `synthesize` phase (which writes idea pages, not facts about you) still see
+  it too. `synthesize` may take ideas from pasted text, but it is told that
+  someone else wrote it, and a pasted quote presented as yours is removed from
+  the idea page.
+- **Earlier releases.** Events, takes, facts and atoms already recorded from a
+  paste on a saved session page stay until that page changes and is read
+  again, or until you remove them.
 - **Repair.** Facts extracted from pastes by releases before v0.60.30.0 stay
   active until removed. `gbrain repair captured-facts --include-ambiguous`
   lists likely paste-derived facts (a word-overlap heuristic against the

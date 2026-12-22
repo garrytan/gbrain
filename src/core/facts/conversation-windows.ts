@@ -31,6 +31,7 @@ import type { SpeakerOwnerBasis } from '../identity/speaker-owner.ts';
 import { classifyNoiseTurn, projectSpansOntoSlice, type AgentNoiseScrubberMode, type ExclusionSpan } from '../transcripts/agent-noise-scrubber.ts';
 import { isAssistantSpeakerLabel } from './conversation-owner-guard.ts';
 import { keepQuietClaims } from './keep-quiet.ts';
+import { typedTurnReader } from '../transcripts/pasted-turns.ts';
 
 /** Maximum gap between adjacent messages before we cut a new segment. */
 export const DEFAULT_SEGMENT_GAP_MINUTES = 30;
@@ -225,6 +226,18 @@ export function getTurnOriginMeta(m: ConversationMessage, opts?: { preserveGroup
   return { ...computeBaseTurnMeta(m.text, preserve), pieceStart: 0 };
 }
 
+/** A turn without its pastes. A keep-quiet cue inside a paste still narrows what the assistant restates from it, so the cue's claims stay attached. */
+function typedTurn(m: ConversationMessage, text: string): ConversationMessage {
+  if (text === m.text) return m;
+  const turn: ConversationMessage = { ...m, text };
+  const quietClaims = keepQuietClaims([m]);
+  if (quietClaims.length) {
+    const meta: TurnOriginMeta = { ...computeBaseTurnMeta(text), pieceStart: 0, quietClaims, quietSha: digestQuietClaims(quietClaims) };
+    Object.defineProperty(turn, TURN_ORIGIN_SYMBOL, { value: meta, enumerable: false });
+  }
+  return turn;
+}
+
 function splitOversizedTurn(m: ConversationMessage, pageTitle: string, maxChars: number): ConversationMessage[] {
   const fixed = renderedLength(pageTitle, [{ ...m, text: '' }]);
   const budget = maxChars - fixed;
@@ -235,7 +248,7 @@ function splitOversizedTurn(m: ConversationMessage, pageTitle: string, maxChars:
     );
   }
   const baseMeta = computeBaseTurnMeta(m.text);
-  const quietClaims = keepQuietClaims([{ speaker: m.speaker, text: m.text }]);
+  const quietClaims = keepQuietClaimsForMessages([m]);
   const quietSha = digestQuietClaims(quietClaims);
   const sharedGroupBox: { groupMeta?: TurnOriginMeta['groupMeta'] } = {};
   let offset = 0;
@@ -264,6 +277,9 @@ export type WindowPush<Tag> = { accepted: false; windows: [] } | { accepted: tru
  * Holds only the open window (and, while its gap group has a single original message, that message's split pieces), so
  * a caller can window a conversation of any length one segment at a time. The windows equal splitIntoSegments' over the
  * same messages.
+ *
+ * #13335: a turn is windowed as its speaker typed it (pasted-turns.ts). A turn that was only a paste keeps its place
+ * and time in the group with no text, so it counts toward the group's minimum but is never the speaker's words.
  */
 export function createWindowStream<Tag>(opts: SplitSegmentsOpts = {}) {
   const gapMs = (opts.gapMinutes ?? DEFAULT_SEGMENT_GAP_MINUTES) * 60_000;
@@ -271,6 +287,7 @@ export function createWindowStream<Tag>(opts: SplitSegmentsOpts = {}) {
   const maxChars = opts.maxChars ?? SEGMENT_TEXT_CHAR_LIMIT;
   const pageTitle = opts.pageTitle ?? '';
   const sinceMs = opts.sinceIso ? Date.parse(opts.sinceIso) : NaN;
+  const typed = typedTurnReader(opts.pasteCarriedAt ?? null);
   let lastTs: number | null = null;
   let groupMessages = 0;
   let cur: ConversationMessage[] = [];
@@ -287,7 +304,8 @@ export function createWindowStream<Tag>(opts: SplitSegmentsOpts = {}) {
     groupMessages = 0;
   };
   return {
-    push(m: ConversationMessage, tag: Tag): WindowPush<Tag> {
+    push(stored: ConversationMessage, tag: Tag): WindowPush<Tag> {
+      const m = typedTurn(stored, typed(stored.speaker, `${stored.speaker}\0${stored.timestamp}`, stored.text));
       const ts = Date.parse(m.timestamp);
       if (!Number.isFinite(ts) || (Number.isFinite(sinceMs) && ts <= sinceMs)) return { accepted: false, windows: [] };
       const windows: TaggedWindow<Tag>[] = [];
@@ -377,7 +395,7 @@ export function ownerHasSurvivingTextInSegment(
   opts?: { preserveGroupSender?: boolean },
 ): boolean {
   if (owner.label === null) return false;
-  if (mode !== 'on') return seg.messages.some((m) => m.speaker === owner.label);
+  if (mode !== 'on') return seg.messages.some((m) => m.speaker === owner.label && m.text.trim().length > 0);
   return seg.messages.some((m) => {
     if (m.speaker !== owner.label) return false;
     const meta = getTurnOriginMeta(m, opts);

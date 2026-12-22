@@ -140,4 +140,6 @@ export interface SplitSegmentsOpts {
   maxChars?: number;
   /** Page title rendered into every window header; counted against `maxChars`. */
   pageTitle?: string;
+  /** Position of the message that starts inside a paste an earlier part page opened (pasted-turns.ts `pasteCarriedInto`). */
+  pasteCarriedAt?: number | null;
 }
