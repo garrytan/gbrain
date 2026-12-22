@@ -1,14 +1,13 @@
 /** The script that the guide publishes for an owner without gbrain has to answer exactly as gbrain does. */
 import { afterEach, describe, expect, test } from 'bun:test';
-import { spawnSync } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
-import { writeBackupArchive } from '../src/core/backup/archive.ts';
 import { openBundle } from '../src/core/custody/bundle.ts';
-import { authKeyOf, newIdentity, openEnvelope, recipientOf, sealEnvelope } from '../src/core/custody/envelope.ts';
+import { authKeyOf, newIdentity, openEnvelope, openRaw, recipientOf, sealEnvelope, sealRaw } from '../src/core/custody/envelope.ts';
 import { parseRecoveryKey } from '../src/core/custody/keys.ts';
-import { cleanMachines, findLeaks, hasSshKeygen, machine, piped, sshKey, tree, type Machine } from './helpers/custody-home.ts';
+import { bundleOf, cleanMachines, findLeaks, hasSshKeygen, machine, piped, sshKey, tree, type Machine } from './helpers/custody-home.ts';
 
 afterEach(cleanMachines);
 const SCRIPT = join(import.meta.dir, '..', 'docs', 'guides', 'open-custody-backup.py');
@@ -17,23 +16,25 @@ const REQUIRED = process.env.GBRAIN_TEST_AGE_REQUIRE === '1';
 const sha = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex');
 
 interface Ran { ok: boolean; out: string; files: Record<string, Buffer>; made: boolean }
-function script(m: Machine, backup: string, key: string, options: { sha?: string; folder?: string; path?: string } = {}): Ran {
+function script(m: Machine, backup: string, key: string, options: { sha?: string; folder?: string; path?: string; lang?: string } = {}): Ran {
   const keyFile = join(m.root, `saved-${randomBytes(4).toString('hex')}.key`);
   writeFileSync(keyFile, key, { mode: 0o600 });
   const folder = options.folder ?? join(m.root, `opened-${randomBytes(4).toString('hex')}`);
-  const done = spawnSync('python3', ['-I', SCRIPT, backup, keyFile, folder, ...(options.sha === undefined ? [] : [options.sha])], { encoding: 'utf8', env: { PATH: options.path ?? `${dirname(AGE!)}${delimiter}${process.env.PATH}`, HOME: m.home } });
+  const done = spawnSync('python3', ['-I', SCRIPT, backup, keyFile, folder, ...(options.sha === undefined ? [] : [options.sha])], { encoding: 'utf8', env: { PATH: options.path ?? `${dirname(AGE!)}${delimiter}${process.env.PATH}`, HOME: m.home, ...(options.lang ? { LC_ALL: options.lang, PYTHONUTF8: '0', PYTHONCOERCECLOCALE: '0' } : {}) } });
   const made = options.folder === undefined && existsSync(folder);
   return { ok: done.status === 0, out: `${done.stdout}${done.stderr}`, made, files: made ? Object.fromEntries(readdirSync(folder).map(name => [name, readFileSync(join(folder, name))])) : {} };
 }
-/** What gbrain itself reads from the same bytes, under the names that the script gives. */
+/** What gbrain itself reads from the same bytes, under the names that the script gives. A reference has no file. */
 async function gbrain(bytes: Buffer, key: string): Promise<Record<string, string> | null> {
   try {
     const { entries } = await openBundle(bytes, await parseRecoveryKey(Buffer.from(key)));
-    const named = new Set<string>();
-    return Object.fromEntries(entries.map(({ entry, document }) => {
-      const plain = (entry.role === 'current' || entry.role === 'live') && !named.has(entry.id); named.add(entry.id);
-      return [plain ? entry.id : `${entry.id}.${entry.role}.${entry.version_id}`, sha(document.value ?? Buffer.from(document.text))];
-    }));
+    const files: Record<string, string> = {};
+    for (const { entry, document } of entries) {
+      if (!document.value) continue;
+      const label = entry.from.status === 'unverified' ? 'unverified' : entry.role;
+      files[(label === 'live' || label === 'current') && !(entry.id in files) ? entry.id : `${entry.id}.${label}.${entry.version_id}`] = sha(document.value);
+    }
+    return files;
   } catch { return null; }
 }
 const digests = (ran: Ran): Record<string, string> => Object.fromEntries(Object.entries(ran.files).map(([name, bytes]) => [name, sha(bytes)]));
@@ -58,13 +59,18 @@ async function filled(): Promise<{ m: Machine; key: string; bundle: string; hash
   expect(done.exit).toBe(0);
   return { m, key, bundle, hash: done.json.bundle_sha256, values };
 }
-async function archive(m: Machine, files: Record<string, Uint8Array>): Promise<string> {
-  const folder = join(m.root, `parts-${randomBytes(4).toString('hex')}`); mkdirSync(folder, { recursive: true });
-  const inputs = Object.entries(files).map(([path, bytes], index) => { const file = join(folder, String(index)); writeFileSync(file, bytes); return { path, file }; });
-  const output = join(m.root, `archive-${randomBytes(4).toString('hex')}`);
-  await writeBackupArchive(output, { kind: 'synthetic' }, inputs);
-  return output;
+interface Part { path: string; bytes: Uint8Array; size?: unknown; sha256?: string }
+const NO_MARK = '0'.repeat(64);
+/** An archive in the format of `gbrain backup create`, marked with the auth key. Each part can lie about itself. */
+function packed(parts: Part[], auth: Buffer | null, change: { after?: Uint8Array; json?: (text: string) => string } = {}): Buffer {
+  const listed = { kind: 'gbrain-pglite', ...(auth ? { credentials: { mark: NO_MARK } } : {}), format_version: 1, entries: parts.map(part => ({ path: part.path, size: part.size ?? part.bytes.length, sha256: part.sha256 ?? sha(part.bytes) })) };
+  let text = (change.json ?? (same => same))(JSON.stringify(listed));
+  if (auth) text = text.replace(NO_MARK, createHmac('sha256', auth).update('gbrain-archive/1\n').update(text).digest('hex'));
+  const size = Buffer.alloc(4); size.writeUInt32BE(Buffer.byteLength(text));
+  return Buffer.concat([Buffer.from('GBRAIN-BACKUP-1\n'), size, Buffer.from(text), ...parts.map(part => part.bytes), change.after ?? Buffer.alloc(0)]);
 }
+const saveAs = (m: Machine, bytes: Uint8Array): string => { const file = join(m.root, `made-${randomBytes(4).toString('hex')}`); writeFileSync(file, bytes); return file; };
+const MAIN = 'credentials/bundle.age', KEPT = 'credentials/pending/cb_0123456789abcdef.age';
 
 describe.skipIf(!AGE && !REQUIRED)('the script in the guide and gbrain give the same answer', () => {
   test('for every way that gbrain writes a value, in a bundle, a single file and an ordinary archive', async () => {
@@ -81,29 +87,55 @@ describe.skipIf(!AGE && !REQUIRED)('the script in the guide and gbrain give the 
     for (const value of Object.values(values).filter(item => item.length > 24)) expect(ran.out).not.toContain(value.toString('latin1').trim().slice(0, 24));
 
     const styles = new Set<string>();
-    for (const [id, value] of Object.entries(values)) {
-      const sealed = readFileSync(join(m.creds, `${id}.yaml.age`));
-      styles.add(/^value[^\n]*?:(?: \|\d?[-+]?)?/m.exec((await openEnvelope('credential', sealed, authKeyOf(key), key)).toString('utf8'))![0]);
-      const one = script(m, join(m.creds, `${id}.yaml.age`), key);
-      expect([id, digests(one)]).toEqual([id, { [id]: sha(value) }]);
-    }
+    for (const id of Object.keys(values)) styles.add(/^value[^\n]*?:(?: \|\d?[-+]?)?/m.exec((await openEnvelope('credential', readFileSync(join(m.creds, `${id}.yaml.age`)), authKeyOf(key), key)).toString('utf8'))![0]);
     expect([...styles].sort()).toEqual(['value: |', 'value: |+', 'value: |-', 'value: |2', 'value: |2+', 'value: |2-', 'value_base64:']);
 
     const other = machine(); const theirs = await other.init();
     await other.run(['put', 'theirs', '--type', 'secret_file', '--stdin'], piped('synthetic of another machine'));
-    await other.run(['backup', '--out', join(other.root, 'o', 'b.age')]);
-    const whole = await archive(m, { 'database.tar': randomBytes(3_000_000), 'credentials/bundle.age': bytes, 'credentials/pending/cb_0123456789abcdef.age': readFileSync(join(other.root, 'o', 'b.age')), 'config.json': Buffer.from('{}') });
-    for (const saved of [hash, sha(readFileSync(whole))]) {
-      const read = script(m, whole, key, { sha: saved });
-      expect(digests(read)).toEqual(expected);
-      expect(read.out).toContain('Not opened: the kept backup cb_0123456789abcdef');
+    const kept = readFileSync((await other.run(['backup', '--out', join(other.root, 'o', 'b.age')]), join(other.root, 'o', 'b.age')));
+    const plain = packed([{ path: 'database.tar', bytes: randomBytes(3_000_000) }, { path: MAIN, bytes }, { path: 'config.json', bytes: Buffer.from('{}') }], authKeyOf(key));
+    for (const saved of [hash, sha(plain)]) {
+      const read = script(m, saveAs(m, plain), key, { sha: saved });
+      expect([read.ok, digests(read)]).toEqual([true, expected]);
       expect(read.out).toContain('not the memory');
       expect(read.out).not.toContain('No saved SHA-256');
     }
-    const kept = script(m, await archive(m, { 'credentials/pending/cb_0123456789abcdef.age': readFileSync(join(other.root, 'o', 'b.age')) }), theirs.key);
-    expect(Object.keys(kept.files)).toEqual([expect.stringMatching(/^theirs\.kept\.cu_[0-9a-f]{16}$/)]);
-    expect(Object.values(kept.files)[0]!.toString()).toBe('synthetic of another machine');
+    // A kept backup is only copied out, still encrypted, and then opens by itself. A damaged one never stops the others.
+    const both = packed([{ path: MAIN, bytes }, { path: KEPT, bytes: kept }], authKeyOf(key));
+    const read = script(m, saveAs(m, both), key, { sha: hash });
+    expect([read.ok, digests(read)]).toEqual([false, { ...expected, 'cb_0123456789abcdef.age': sha(kept) }]);
+    expect(read.out).toContain('still encrypted');
+    const alone = script(m, saveAs(m, packed([{ path: KEPT, bytes: kept }], null)), key);
+    expect([alone.ok, digests(alone)]).toEqual([false, { 'cb_0123456789abcdef.age': sha(kept) }]);
+    expect(script(m, saveAs(m, alone.files['cb_0123456789abcdef.age']!), theirs.key).files.theirs?.toString()).toBe('synthetic of another machine');
+    const broken = script(m, saveAs(m, packed([{ path: MAIN, bytes }, { path: KEPT, bytes: kept, sha256: sha(bytes) }, { path: 'database.tar', bytes: Buffer.from('x'), sha256: sha(bytes) }], authKeyOf(key))), key);
+    expect([broken.ok, digests(broken)]).toEqual([false, expected]);
+    expect(broken.out).toContain(`Damaged, and not opened: ${KEPT}.\nDamaged, and not opened: database.tar.`);
   }, 120_000);
+
+  test('says which copies nobody approved and which are older, and never shows a value', async () => {
+    const m = machine(); const { key } = await m.init();
+    const at = '2026-12-01T00:00:00.000Z', from = { status: 'local', bundle_id: null, bundle_sha256: null, source_origin_id: null, bundle_created_at: null, at };
+    const secret = 'path: /secret-value-line-one\n  path: /secret-value-line-two\nid: secret-value-line-three\ngbrain: secret-value-line-four\n';
+    const { bytes } = await bundleOf(key, [
+      { id: 'copied', value: secret, version: 'cu_0000000000000001' }, { id: 'mixed', value: 'accepted', version: 'cu_0000000000000002', path: '~/k\u00e9y/x' }, { id: 'mixed', value: 'older', version: 'cu_0000000000000003', role: 'previous' },
+      { id: 'mixed', value: 'doubtful', version: 'cu_0000000000000004', role: 'previous' }, { id: 'points', value: '', version: 'cu_0000000000000005', type: 'vault_ref' },
+    ], {}, entries => entries.map(entry => ['cu_0000000000000001', 'cu_0000000000000004'].includes(entry.version_id) ? { ...entry, from: { ...from, status: 'unverified' } } : entry));
+    const expected = await gbrain(bytes, key);
+    expect(Object.keys(expected!).sort()).toEqual(['copied.unverified.cu_0000000000000001', 'mixed', 'mixed.previous.cu_0000000000000003', 'mixed.unverified.cu_0000000000000004']);
+    for (const options of [{}, { sha: sha(bytes) }, { lang: 'C' }]) {
+      const ran = script(m, saveAs(m, bytes), key, options);
+      expect([ran.ok, digests(ran)]).toEqual([true, expected!]);
+      expect(ran.out).not.toMatch(/secret-value|doubtful|accepted/);
+      expect(ran.out.split('\n').filter(line => line.includes('NOT APPROVED')).map(line => line.split(':')[0])).toEqual(['copied.unverified.cu_0000000000000001', 'mixed.unverified.cu_0000000000000004']);
+      expect(ran.out).toContain('points: nothing to write');
+      expect(ran.out).toMatch(/Its program reads ~\/k(é|\\xe9)y\/x/);
+    }
+  }, 60_000);
+
+  test('is the script whose checksum the guide gives', () => {
+    expect(readFileSync(join(dirname(SCRIPT), 'credential-custody.md'), 'utf8')).toContain(`\`${sha(readFileSync(SCRIPT))}\``);
+  });
 
   test('names what a backup was made without', async () => {
     const { m, key } = await filled();
@@ -111,8 +143,9 @@ describe.skipIf(!AGE && !REQUIRED)('the script in the guide and gbrain give the 
     const partial = join(m.root, 'out', 'partial.age');
     expect((await m.run(['backup', '--out', partial])).exit).toBe(1);
     const ran = script(m, partial, key);
-    expect(ran.ok).toBe(true);
+    expect(ran.ok).toBe(false);
     expect(ran.out).toContain('Missing from this backup: crlf (damaged)');
+    expect(ran.out).toContain('Look for the rest in another backup');
     expect(digests(ran)).toEqual((await gbrain(readFileSync(partial), key))!);
   }, 60_000);
 
@@ -124,18 +157,17 @@ describe.skipIf(!AGE && !REQUIRED)('the script in the guide and gbrain give the 
     const flip = (at: number): Buffer => { const copy = Buffer.from(good); copy[at]! ^= 1; return copy; };
     const pack = (value: unknown, auth = mine): Promise<Buffer> => sealEnvelope('bundle', Buffer.from(typeof value === 'string' ? value : JSON.stringify(value)), auth, [recipient]);
     const first = body.entries[0];
-    const renamed = (id: string) => ({ ...body, entries: [{ ...first, id }] });
-    const inner = (await openEnvelope('credential', Buffer.from(first.sealed_b64, 'base64'), mine, key)).toString('utf8');
-    const machineKey = JSON.parse(readFileSync(join(m.custody, 'state.json'), 'utf8')).machine_key.recipient;
-    const credential = async (text: string, auth = mine) => pack({ ...body, entries: [{ ...first, sealed_b64: (await sealEnvelope('credential', Buffer.from(text), auth, [machineKey, recipient])).toString('base64') }] });
+    const entry = (change: object) => pack({ ...body, entries: [{ ...first, ...change }] });
     const forger = authKeyOf(await newIdentity());
     const bad: Record<string, Buffer> = {
       'first byte': flip(0), header: flip(60), middle: flip(good.length >> 1), 'last byte': flip(good.length - 1), 'cut in the middle': good.subarray(0, good.length >> 1), 'cut by one': good.subarray(0, -1), 'one more byte': Buffer.concat([good, Buffer.from('x')]), empty: Buffer.alloc(0),
-      'not encrypted': Buffer.from(JSON.stringify(body)), 'made with the public key only': await pack(body, forger), 'one credential made with the public key only': await credential(inner, forger),
-      'broken JSON': await pack('{"version":1,'), 'not an object': await pack('[]'), 'no entries list': await pack({ ...body, entries: null }), 'broken base64': await pack({ ...body, entries: [{ ...first, sealed_b64: `!${first.sealed_b64}` }] }), 'cut credential': await pack({ ...body, entries: [{ ...first, sealed_b64: first.sealed_b64.slice(0, 400) }] }),
+      'not encrypted': Buffer.from(JSON.stringify(body)), 'made with the public key only': await pack(body, forger), 'ASCII armour': Buffer.from(`-----BEGIN AGE ENCRYPTED FILE-----\n${good.toString('base64')}\n-----END AGE ENCRYPTED FILE-----\n`),
+      'a second recipient': await sealRaw(await openRaw(good, key, 1), [recipient, await recipientOf(await newIdentity())]), 'a credential file': readFileSync(join(m.creds, 'crlf.yaml.age')), 'another kind': await sealEnvelope('draft', Buffer.from(JSON.stringify(body)), mine, [recipient]),
+      'broken JSON': await pack('{"version":1,'), 'not an object': await pack('[]'), 'no entries list': await pack({ ...body, entries: null }), 'another version': await pack({ ...body, version: 2 }), 'no id of its own': await pack({ ...body, bundle_id: null }), 'hides what is missing': await pack({ ...body, omitted: [{ id: 'x', version_id: null, reason: 'damaged' }] }),
+      'broken base64': await entry({ value_b64: `!${first.value_b64}` }), 'loose base64': await entry({ value_b64: `${first.value_b64}\n` }), 'no value': await entry({ value_b64: null }), 'empty value': await entry({ value_b64: '' }), 'a reference with a value': await entry({ type: 'vault_ref' }),
+      'no name': await entry({ id: null }), 'no version': await entry({ version_id: null }), 'unknown role': await entry({ role: 'newest' }), 'unknown type': await entry({ type: 'file' }), 'unknown origin': await entry({ from: { status: 'trusted' } }), 'path is not text': await entry({ path: ['/x'] }),
       'the same credential twice': await pack({ ...body, entries: [first, first] }),
-      'path in a name': await pack(renamed('../../x')), 'absolute path': await pack(renamed('/tmp/x')), 'option as a name': await pack(renamed('-o')), 'line break in a name': await pack(renamed('a\nb')), 'shell characters in a name': await pack(renamed('$(touch x);`id`')), 'another name inside': await pack(renamed('other')),
-      'path in both names': await credential(inner.replace(/^id: .*$/m, 'id: ../../x')), 'no value': await credential(inner.replace(/^value_base64: .*\n/m, '')), 'broken value': await credential(inner.replace(/^value_base64: /m, 'value_base64: !')), 'wrong size': await credential(inner.replace(/^ {2}size: \d+$/m, '  size: 4')), 'no section of its own': await credential(inner.replace(/^gbrain:\n[^]*$/m, '')),
+      'path in a name': await entry({ id: '../../x' }), 'absolute path': await entry({ id: '/tmp/x' }), 'option as a name': await entry({ id: '-o' }), 'line break in a name': await entry({ id: 'a\nb' }), 'shell characters in a name': await entry({ id: '$(touch x);`id`' }), 'capitals in a name': await entry({ id: 'A' }),
     };
     for (const [what, bytes] of Object.entries(bad)) {
       const file = join(m.root, 'bad.age'); writeFileSync(file, bytes);
@@ -144,26 +176,72 @@ describe.skipIf(!AGE && !REQUIRED)('the script in the guide and gbrain give the 
       expect([what, ran.ok, ran.made, await gbrain(bytes, key)]).toEqual([what, false, false, null]);
       expect([what, ran.out]).toEqual([what, expect.stringMatching(/^Stopped: .* Nothing was written\.\n$/)]);
       expect([what, tree(m.root).split('\n').length]).toEqual([what, before + 1]);
-      if (what !== 'empty' && what !== 'first byte') {
-        const whole = await archive(m, { 'credentials/bundle.age': bytes, database: Buffer.from('x') });
-        expect([what, 'in an archive', script(m, whole, key).ok]).toEqual([what, 'in an archive', false]);
-      }
+      const whole = script(m, saveAs(m, packed([{ path: MAIN, bytes }, { path: 'database.tar', bytes: Buffer.from('x') }], mine)), key);
+      expect([what, 'in an archive', whole.ok, whole.made]).toEqual([what, 'in an archive', false, false]);
     }
-    const allowed = readdirSync(join(m.root, 'k')).map(name => join(m.root, 'k', name));
+    const allowed = [...readdirSync(join(m.root, 'k')).map(name => join(m.root, 'k', name)), ...readdirSync(m.root).filter(name => name.startsWith('made-')).map(name => join(m.root, name))];
     expect(findLeaks(m.root, Object.values(values).filter(item => item.length > 24), allowed)).toEqual([]);
 
-    const whole = readFileSync(await archive(m, { database: randomBytes(100), 'credentials/bundle.age': good }));
-    for (const [what, bytes] of Object.entries({ 'cut archive': whole.subarray(0, -1), 'changed archive': Buffer.concat([whole.subarray(0, -1), Buffer.from([whole.at(-1)! ^ 1])]), 'cut list': whole.subarray(0, 60), 'no credentials': readFileSync(await archive(m, { database: Buffer.from('x') })) })) {
-      const file = join(m.root, 'bad-archive'); writeFileSync(file, bytes);
-      expect([what, script(m, file, key)]).toEqual([what, expect.objectContaining({ ok: false, made: false })]);
-    }
+    // The script reads no YAML. Text that only the owner's own key could have sealed can be broken: gbrain refuses, and the script still gives the exact value.
+    const text = await entry({ before: `${first.before}broken: [unclosed\n` });
+    const opened = script(m, saveAs(m, text), key);
+    expect([await gbrain(text, key), opened.ok, digests(opened)]).toEqual([null, true, { [first.id]: sha(Buffer.from(first.value_b64, 'base64')) }]);
   }, 180_000);
+
+  test('refuses an archive that was changed, whatever hash is given, and writes nothing', async () => {
+    const { m, key, bundle, hash } = await filled();
+    const good = readFileSync(bundle), mine = authKeyOf(key);
+    const forged = (await bundleOf(key, [{ id: 'crlf', value: 'a value from someone else', version: 'cu_0000000000000001' }])).bytes;
+    const main: Part = { path: MAIN, bytes: good }, database: Part = { path: 'database.tar', bytes: randomBytes(100) };
+    const whole = packed([database, main], mine);
+    const huge = Buffer.from(whole); huge.writeUInt32BE(0xffffffff, 16);
+    const bad: Record<string, Buffer> = {
+      'two bundles, forged first': packed([{ path: MAIN, bytes: forged }, main], mine), 'two bundles, forged last': packed([main, { path: MAIN, bytes: forged }], mine), 'the same kept backup twice': packed([main, { path: KEPT, bytes: good }, { path: KEPT, bytes: good }], mine),
+      'bundle replaced': packed([database, { path: MAIN, bytes: forged }], authKeyOf(await newIdentity())), 'no mark': packed([database, main], null), 'mark of another key': packed([database, main], authKeyOf(await newIdentity())),
+      'two marks': packed([database, main], mine, { json: text => text.replace('"kind"', `"mark":"${NO_MARK}","kind"`) }), 'list changed after the mark': Buffer.from(whole.toString('latin1').replace('gbrain-pglite', 'gbrain-pglitf'), 'latin1'),
+      'one more byte': packed([database, main], mine, { after: Buffer.from('x') }), 'cut by one': whole.subarray(0, -1), 'cut in the list': whole.subarray(0, 60), 'cut before the list': whole.subarray(0, 18), 'a list of 4 GB': huge,
+      'negative size': packed([{ ...database, size: -100 }, main], mine), 'size as text': packed([{ ...database, size: '100' }, main], mine), 'size as true': packed([{ path: 'x', bytes: Buffer.from('x'), size: true }, main], mine), 'sizes that hide each other': packed([{ ...database, size: 200 }, { ...main, size: good.length - 100 }], mine),
+      'damaged bundle': packed([database, { ...main, sha256: sha(forged) }], mine), 'no credentials': packed([database], null), 'a credential where the bundle belongs': packed([{ path: MAIN, bytes: readFileSync(join(m.creds, 'crlf.yaml.age')) }], mine),
+    };
+    for (const [what, bytes] of Object.entries(bad)) for (const saved of [undefined, hash, sha(bytes)]) {
+      const ran = script(m, saveAs(m, bytes), key, saved === undefined ? {} : { sha: saved });
+      expect([what, ran.ok, ran.made, ran.out.split('\n').length]).toEqual([what, false, false, 2]);
+      expect([what, ran.out]).toEqual([what, expect.stringMatching(/^Stopped: .* Nothing was written\.\n$/)]);
+    }
+  }, 120_000);
+
+  test('leaves no readable file when it is stopped while it writes, and nothing that looks complete after a kill', async () => {
+    const m = machine(); const { key } = await m.init();
+    const values = Array.from({ length: 60 }, (_, index) => ({ id: `file-${index}`, value: randomBytes(400_000), version: `cu_${String(index).padStart(16, '0')}` }));
+    const file = saveAs(m, (await bundleOf(key, values)).bytes), saved = saveAs(m, Buffer.from(key));
+    const env = { PATH: `${dirname(AGE!)}${delimiter}${process.env.PATH}`, HOME: m.home };
+    for (const name of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGKILL'] as const) {
+      const folder = join(m.root, `out-${name}`), work = `${folder}.unfinished`;
+      const child = spawn('python3', ['-I', SCRIPT, file, saved, folder], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+      const ended = new Promise<string>(done => { let out = ''; child.stderr.on('data', part => { out += part; }); child.on('close', () => done(out)); });
+      while (child.exitCode === null && !(existsSync(work) && readdirSync(work).length > 3)) await Bun.sleep(1);
+      child.kill(name);
+      const said = await ended;
+      expect([name, existsSync(folder)]).toEqual([name, false]);
+      if (name !== 'SIGKILL') { expect([name, existsSync(work), said]).toEqual([name, false, 'Stopped: it was interrupted. Nothing was written.\n']); continue; }
+      expect(existsSync(work)).toBe(true);
+      const again = script(m, file, key, { folder });
+      expect([again.ok, existsSync(folder), again.out]).toEqual([false, false, expect.stringContaining(`${work} can hold readable secrets. Delete it`)]);
+      rmSync(work, { recursive: true });
+      expect(script(m, file, key, { folder }).ok).toBe(true);
+    }
+    const small = join(m.root, 'limited');
+    const full = spawnSync('bash', ['-c', `ulimit -f 200; trap '' XFSZ; exec python3 -I "$@"`, 'x', SCRIPT, file, saved, small], { env, encoding: 'utf8' });
+    expect([full.stderr, existsSync(small), existsSync(`${small}.unfinished`)]).toEqual([expect.stringContaining('could not be filled'), false, false]);
+  }, 120_000);
+
 
   test('stops before it writes when the key, the hash, the folder or a program is not right', async () => {
     const { m, key, bundle, hash } = await filled();
     const refused = (ran: Ran, text: string): void => { expect(ran.out).toContain(text); expect([ran.ok, ran.made]).toEqual([false, false]); };
     refused(script(m, bundle, await newIdentity()), 'age could not open it');
     refused(script(m, bundle, key.slice(0, -1)), 'Stopped:');
+    const taken_key = script(m, bundle, key); expect(taken_key.out).not.toContain('Other accounts');
     refused(script(m, bundle, 'AGE-SECRET-KEY-1SYNTHETIC'), 'does not hold one recovery key');
     refused(script(m, bundle, ''), 'does not hold one recovery key');
     refused(script(m, bundle, key, { sha: `${hash.slice(0, -1)}${hash.endsWith('0') ? '1' : '0'}` }), 'does not have the SHA-256 that you saved');

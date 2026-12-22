@@ -45,10 +45,9 @@ describe.skipIf(!AGE && !REQUIRED)('the reference age program, with no gbrain', 
     expect(plain.subarray(0, 24).toString()).toBe('gbrain-custody/2 bundle ');
     const body = JSON.parse(plain.subarray(plain.indexOf(0x0a) + 1).toString('utf8'));
     expect(body.entries.length).toBe(Object.keys(values).length + 1);
-    for (const entry of body.entries.filter((item: { role: string }) => item.role === 'current')) {
-      const file = join(m.root, 'one.age'); writeFileSync(file, Buffer.from(entry.sealed_b64, 'base64'));
-      expect([entry.id, createHash('sha256').update(valueIn(open(m, saved, file).bytes)).digest('hex')]).toEqual([entry.id, createHash('sha256').update(values[entry.id]!).digest('hex')]);
-    }
+    const current = body.entries.filter((item: { role: string }) => item.role === 'current');
+    expect(Object.fromEntries(current.map((entry: { id: string; value_b64: string }) => [entry.id, createHash('sha256').update(Buffer.from(entry.value_b64, 'base64')).digest('hex')])))
+      .toEqual(Object.fromEntries(Object.entries(values).map(([id, value]) => [id, createHash('sha256').update(value).digest('hex')])));
   });
 
   test('opens nothing with the machine key alone in a backup, or with another recovery key', async () => {

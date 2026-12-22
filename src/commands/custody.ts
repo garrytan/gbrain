@@ -24,13 +24,13 @@ import { custodyError, invalid, isCustodyError } from '../core/custody/errors.ts
 import { custodyFailure } from '../core/custody/failure.ts';
 import { examineStore, listCredentials, statusOf, storeSummary } from '../core/custody/inspect.ts';
 import { parseRecoveryKey, readRecoveryKeyFile } from '../core/custody/keys.ts';
-import { isFolder, openFolder } from '../core/custody/folder.ts';
+import { openFolder } from '../core/custody/folder.ts';
 import { recordUse } from '../core/custody/log.ts';
 import { sweepOutputs, writeOutput } from '../core/custody/output.ts';
 import { configuredTarget, destinationRules, inSourceFolder, storageConfigured, type OpenEngine } from '../core/custody/places.ts';
 import { checkProtected, confirmRecovery } from '../core/custody/recovery.ts';
 import { startOver } from '../core/custody/start-over.ts';
-import { allOldStores, custodyDirs, readState, withStore, withStoreLock } from '../core/custody/state.ts';
+import { allOldStores, custodyDirs, isFolder, readState, withStore, withStoreLock } from '../core/custody/state.ts';
 import { shellPath, visible } from '../core/custody/shown.ts';
 import { refuseTypedKeys } from '../core/custody/typed-key.ts';
 import { CREDENTIAL_TYPES, type CredentialType } from '../core/custody/types.ts';
@@ -237,7 +237,7 @@ const KEEP_KEY = 'Save the recovery key in two places away from this machine, an
 const notFound = (from: { unreadable: Array<{ file: string; reason: string }>; unreadable_total: number; missing: Array<{ kind: string; id: string; version_id: string | null }> }): string[] => [
   ...from.unreadable.map(item => `  did not open: ${visible(item.file)} (${item.reason})`), ...(from.unreadable_total > from.unreadable.length ? [`  and ${from.unreadable_total - from.unreadable.length} more that did not open`] : []), ...from.missing.map(item => `  missing: ${item.id}${item.version_id ? ` ${item.version_id}` : ''} (${item.kind.replace('_', ' ')})`),
 ];
-const movedTo = (done: object): string[] => 'previous_folder' in done ? [`The old store was moved, unchanged, to ${shellPath(String(done.previous_folder))}. Automatic backup is ${(done as { auto_backup?: boolean }).auto_backup ? 'on' : 'off'}.`] : [];
+const movedTo = (done: object): string[] => 'previous_folders' in done ? [`The old store was moved, unchanged, to ${(done.previous_folders as string[]).map(shellPath).join(' and ')}. Automatic backup is ${(done as { auto_backup?: boolean }).auto_backup ? 'on' : 'off'}.`] : [];
 const HOME_COPY = 'A copy of .gbrain alone opens nothing. A copy of your whole home folder also holds the machine key, so it can open the credentials.';
 
 const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
@@ -479,7 +479,7 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
       ...(done.unverified.length ? [{ code: 'custody_unverified', message: 'These credentials are restored but inactive. A person has to put each one to use: preview gbrain custody accept, and apply it at a terminal or with the recovery key. An agent cannot do that alone.', ids: done.unverified }] : []),
       ...(done.bundle_recovery_id !== done.recovery_id ? [{ code: 'custody_other_recovery_key', message: `This machine kept its own recovery key ${done.recovery_id}. The backup used ${done.bundle_recovery_id}.` }] : []),
     ];
-    if (done.outstanding.length > 0) throw custodyError('custody_restore_partial', 'The credentials are restored, but the readable files could not all be written, so none was kept.', { changed: 'partial', next: done.outstanding.map(id => `Run gbrain custody get ${id} --out <new-file>.`).join(' '), detail: { ...shown, notices } });
+    if (done.outstanding.length > 0) throw custodyError('custody_restore_partial', `Encrypted recovery: ${done.encrypted_recovery}. The encrypted copies are in ${shellPath(dirs.home)}, in folders that only you can open. The names of the encrypted files show the names of the credentials.\nReadable files: failed. The ones that this command had written were deleted.${done.encrypted_recovery === 'partial' ? `\nNot in this ${done.source}:\n${[...notFound(done), ...done.omitted.map(item => `  missing: ${item.id} (${item.reason})`)].join('\n')}` : ''}`, { changed: 'partial', reason: 'readable_files', next: done.outstanding.map(id => `Run gbrain custody get ${id} --out <new-file>.`).join(' '), detail: { ...shown, notices } });
     if (done.unreadable.length + done.missing.length > 0) {
       throw custodyError('custody_restore_partial', `What opens is restored${done.existing.length ? ' or was already here' : ''}. The rest of that folder is missing or did not open:\n${notFound(done).join('\n')}`, { changed: 'partial', reason: 'folder_incomplete', next: 'Keep that folder and every backup. Look for the missing ones in another backup, or run this again with an older recovery key if one of the files needs it. Then preview gbrain custody accept for each restored name.', detail: { ...shown, notices } });
     }

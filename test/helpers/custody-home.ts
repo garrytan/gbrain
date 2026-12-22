@@ -5,7 +5,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runCustody, type CustodyDeps } from '../../src/commands/custody.ts';
-import { finishDocument, newDocumentText } from '../../src/core/custody/document.ts';
+import { aroundValue, finishDocument, newDocumentText } from '../../src/core/custody/document.ts';
 import { authKeyOf, newIdentity, recipientOf, recoveryIdOf, sealEnvelope } from '../../src/core/custody/envelope.ts';
 import type { StoreTarget } from '../../src/core/custody/bundle.ts';
 import type { StorageBackend } from '../../src/core/storage.ts';
@@ -114,19 +114,21 @@ export function findLeaks(root: string, values: Uint8Array[], allowed: string[] 
 }
 
 /** A genuine bundle with chosen contents, made with the keys that a machine would use. */
-export async function bundleOf(key: string, items: Array<{ id: string; value: string | Uint8Array; version: string; role?: string; type?: string; path?: string; backup?: false; text?: string }>, more: Record<string, unknown> = {}): Promise<{ bytes: Buffer; sealed: Buffer[] }> {
+export async function bundleOf(key: string, items: Array<{ id: string; value: string | Uint8Array; version: string; role?: string; type?: string; path?: string; backup?: false; text?: string }>, more: Record<string, unknown> = {}, change: (entries: any[]) => any[] = same => same): Promise<{ bytes: Buffer; sealed: Buffer[] }> {
   const authKey = authKeyOf(key), recipient = await recipientOf(key), second = await recipientOf(await newIdentity());
   const at = '2026-12-01T00:00:00.000Z';
-  const sealed: Buffer[] = [];
-  for (const item of items) {
-    const value = Buffer.from(item.value as Uint8Array);
-    const document = finishDocument(`${newDocumentText({ id: item.id, type: (item.type ?? 'secret_file') as 'secret_file', remote: null, path: item.path ?? null })}${item.backup === false ? 'backup: false\n' : ''}`, { value }, { version_id: item.version, filename: null, size: value.length, created_at: at, updated_at: at });
-    sealed.push(await sealEnvelope('credential', Buffer.from(item.text ? document.text.replace(/^type: /m, `${item.text}\ntype: `) : document.text), authKey, [second, recipient]));
-  }
+  const sealed: Buffer[] = [], entries: any[] = [];
   const origin = { status: 'local', bundle_id: null, bundle_sha256: null, source_origin_id: null, bundle_created_at: null, at };
+  for (const item of items) {
+    const value = Buffer.from(item.value as Uint8Array), reference = item.type === 'vault_ref';
+    const document = finishDocument(`${newDocumentText({ id: item.id, type: (item.type ?? 'secret_file') as 'secret_file', remote: null, path: item.path ?? null })}${reference ? 'source:\n  vault: synthetic\n' : ''}${item.backup === false ? 'backup: false\n' : ''}`, reference ? {} : { value }, { version_id: item.version, filename: null, size: value.length, created_at: at, updated_at: at });
+    const text = item.text ? document.text.replace(/^type: /m, `${item.text}\ntype: `) : document.text;
+    sealed.push(await sealEnvelope('credential', Buffer.from(text), authKey, [second, recipient]));
+    entries.push({ id: item.id, version_id: item.version, role: item.role ?? 'current', from: origin, type: document.descriptor.type, path: document.descriptor.path, value_b64: reference ? null : value.toString('base64'), ...aroundValue(text) });
+  }
   const body = {
     version: 1, bundle_id: 'cb_00000000000000bb', recovery_id: recoveryIdOf(recipient), created_at: at, origin_id: 'om_00000000000000cc', partial: false, omitted: [], excluded: [], reconnect: { creds_sign_ins: 0 },
-    entries: items.map((item, index) => ({ id: item.id, version_id: item.version, role: item.role ?? 'current', from: origin, sealed_b64: sealed[index]!.toString('base64') })), ...more,
+    entries: change(entries), ...more,
   };
   return { bytes: await sealEnvelope('bundle', Buffer.from(JSON.stringify(body)), authKey, [recipient]), sealed };
 }

@@ -3,39 +3,22 @@
  * from one moment and the encrypted files from another. Each file proves itself with the recovery key, but nothing proves
  * whose set it is, so everything found here is unverified. The record only tells what should have been here.
  */
-import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import type { OpenedBundle, OpenedEntry } from './bundle.ts';
 import { DocumentError, readDocument } from './document.ts';
 import { authKeyOf, EnvelopeError, openEnvelope, sealedDigest } from './envelope.ts';
 import { invalid } from './errors.ts';
 import type { OpenKey } from './keys.ts';
-import { isState } from './state.ts';
-import type { CustodyState } from './types.ts';
+import { custodyIn, filesIn, namesIn, recordAt } from './state.ts';
 
 /** Well above the largest credential file gbrain writes, so nothing unrelated is read into memory. */
 const MAX_FILE_BYTES = 4 * 1024 * 1024;
 const MAX_NAMED = 100;
-export const isFolder = (path: string): boolean => lstatSync(path, { throwIfNoEntry: false })?.isDirectory() ?? false;
-const names = (folder: string): string[] => isFolder(folder) ? readdirSync(folder).sort() : [];
 
 export interface Unreadable { file: string; reason: 'wrong_key' | 'damaged' | 'not_a_regular_file' | 'too_large' | 'two_contents' }
 /** Something that the folder's own record names and that was not found, or that a restore cannot bring along. */
 export interface Missing { kind: 'version' | 'draft' | 'kept_backup'; id: string; version_id: string | null }
-
-const custodyIn = (folder: string): string => isFolder(join(folder, 'versions')) ? folder : join(folder, 'custody');
-
-/** Every encrypted file, with the id or version that its own name promises. The ones in use come first. */
-function filesIn(folder: string): Array<{ path: string; id: string | null; version: string | null }> {
-  const custody = custodyIn(folder);
-  const inUse = [folder, join(folder, 'creds')];
-  const staging = [...inUse.flatMap(at => names(at).filter(name => name.startsWith('.staged-')).map(name => join(at, name))), ...names(join(custody, 'staged')).map(name => join(custody, 'staged', name))];
-  return [
-    ...inUse.flatMap(at => names(at).filter(name => name.endsWith('.yaml.age')).map(name => ({ path: join(at, name), id: name.slice(0, -'.yaml.age'.length), version: null }))),
-    ...staging.flatMap(at => names(at).map(name => ({ path: join(at, name), id: null, version: null }))),
-    ...names(join(custody, 'versions')).map(name => ({ path: join(custody, 'versions', name), id: null, version: name.replace(/\.age$/, '') })),
-  ];
-}
 
 /** Reads through one descriptor, so a link put in its place meanwhile is never followed. */
 function readRegular(path: string): Buffer | 'not_a_regular_file' | 'too_large' {
@@ -44,15 +27,6 @@ function readRegular(path: string): Buffer | 'not_a_regular_file' | 'too_large' 
   catch (error) { if (['ELOOP', 'ENOENT', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '')) return 'not_a_regular_file'; throw error; }
   try { const stat = fstatSync(fd); return !stat.isFile() ? 'not_a_regular_file' : stat.size > MAX_FILE_BYTES ? 'too_large' : readFileSync(fd); }
   finally { closeSync(fd); }
-}
-
-function recordIn(folder: string): CustodyState | null {
-  const path = join(custodyIn(folder), 'state.json');
-  try {
-    if (!lstatSync(path).isFile()) return null;
-    const state: unknown = JSON.parse(readFileSync(path, 'utf8'));
-    return isState(state) ? state : null;
-  } catch { return null; }
 }
 
 export async function openFolder(folder: string, key: OpenKey): Promise<OpenedBundle> {
@@ -71,7 +45,7 @@ export async function openFolder(folder: string, key: OpenKey): Promise<OpenedBu
       const same = found.get(meta.version_id);
       if (same) { if (same.document.text !== document.text) return 'two_contents'; same.digests.push(sealedDigest(sealed)); return null; }
       const from = { status: 'unverified' as const, bundle_id: null, bundle_sha256: null, source_origin_id: null, bundle_created_at: null, at: meta.updated_at };
-      found.set(meta.version_id, { entry: { id: document.descriptor.id, version_id: meta.version_id, role: 'previous', from, sealed_b64: '' }, document, digests: [sealedDigest(sealed)], inUse: id !== null });
+      found.set(meta.version_id, { entry: { id: document.descriptor.id, version_id: meta.version_id, role: 'previous', from, type: document.descriptor.type, path: document.descriptor.path, value_b64: null, before: '', after: '' }, document, digests: [sealedDigest(sealed)], inUse: id !== null });
       return null;
     };
     const reason = await read().catch((error: unknown) => {
@@ -84,12 +58,12 @@ export async function openFolder(folder: string, key: OpenKey): Promise<OpenedBu
   if (found.size === 0 && unreadable.some(item => item.reason === 'wrong_key')) {
     throw invalid(`The key ${key.id} opens none of the files in that folder.`, { reason: 'wrong_key', next: 'Try another saved recovery key. A folder copied while the key was being changed can need the older one.', detail: { field: 'recovery_key' } });
   }
-  const record = recordIn(folder);
+  const record = recordAt(join(custodyIn(folder), 'state.json'));
   const missing: Missing[] = record ? [
     ...[...record.credentials.flatMap(entry => [entry.current, ...entry.previous]), ...record.unverified].filter(item => !found.has(item.version_id)).map(item => ({ kind: 'version' as const, id: item.id, version_id: item.version_id })),
     ...record.drafts.map(draft => ({ kind: 'draft' as const, id: draft.id, version_id: null })),
   ] : [];
-  for (const name of names(join(folder, 'custody-pending'))) missing.push({ kind: 'kept_backup', id: name.replace(/\.age$/, ''), version_id: null });
+  for (const name of namesIn(join(folder, 'custody-pending'))) missing.push({ kind: 'kept_backup', id: name.replace(/\.age$/, ''), version_id: null });
   // The one in use is only known when the record and the files agree about it. Otherwise the owner chooses.
   const current = new Set(record?.credentials.map(entry => entry.current.version_id));
   for (const item of found.values()) if (item.inUse && current.has(item.entry.version_id)) item.entry.role = 'current';

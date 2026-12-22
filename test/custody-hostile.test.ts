@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { __setChangeStepForTest } from '../src/core/custody/change.ts';
 import { newIdentity } from '../src/core/custody/envelope.ts';
@@ -161,6 +161,13 @@ describe('what a backup lacks', () => {
   });
 });
 
+test('only the owner can list the folder whose file names are the credentials\' names', async () => {
+  const m = machine(); await m.init();
+  mkdirSync(join(m.creds, 'logs'), { recursive: true }); chmodSync(m.creds, 0o755);
+  await put(m, 'one', 'one');
+  expect(lstatSync(m.creds).mode & 0o777).toBe(0o700);
+});
+
 describe('a store that was moved aside', () => {
   const again = (m: Machine, key: string): Promise<Answer> => m.run(['init', '--start-over', '--use-existing', '--recovery-key-stdin'], piped(key));
   test('is named everywhere and fails both checks until all of it is stored here again', async () => {
@@ -180,10 +187,29 @@ describe('a store that was moved aside', () => {
     expect(await seen()).toEqual(named);
     await restore(m, [folder, '--only', 'two'], key);
     expect(await seen()).toEqual([[], [], false, 0]);
+    expect((await m.run(['list'])).json.credentials.map((row: any) => row.state)).toEqual(['unverified', 'unverified']);
+    const gone = await m.run(['remove', 'two', '--accept-loss']);
+    expect((await m.run(['remove', 'two', '--accept-loss', '--apply', '--expect', gone.json.hash])).exit).toBe(0);
+    expect(await seen()).toEqual([[], [], false, 0]);
     writeFileSync(join(folder, 'creds', 'three.yaml.age'), 'unknown');
     expect(await seen()).toEqual(named);
     writeFileSync(join(folder, 'state.json'), 'junk');
     expect((await m.run(['status'])).json.old_stores).toEqual([{ name, folders: [folder], credentials: null, not_here: null }]);
+  });
+
+  test('still counts when a file in it is newer than its record, although every recorded version is stored here again', async () => {
+    const m = machine(); const { key } = await m.init();
+    await put(m, 'one', 'older');
+    const older = readFileSync(join(m.custody, 'state.json')), backup = join(m.root, 'o', 'older.age');
+    await m.run(['backup', '--out', backup]);
+    await m.run(['put', 'one', '--type', 'secret_file', '--stdin', '--replace', '--accept-loss'], piped('newest, and nowhere else'));
+    rmSync(join(m.custody, 'versions'), { recursive: true }); mkdirSync(join(m.custody, 'versions'), { mode: 0o700 });
+    writeFileSync(join(m.custody, 'state.json'), older);
+    const { previous_folder: folder } = (await again(m, key)).json;
+    expect((await restore(m, [backup], key)).json.restored).toEqual(['one']);
+    const [old] = (await m.run(['status'])).json.old_stores;
+    expect([old.folders, old.not_here]).toEqual([[folder], []]);
+    expect((await m.run(['status', '--require-protected'])).json.old_stores.length).toBe(1);
   });
 
   test('is deleted only by name, after a preview and with the loss accepted', async () => {
@@ -234,18 +260,22 @@ describe('a restore that does not finish', () => {
       __setChangeStepForTest(name => { if (name === 'readable' && ++seen === fail) throw Object.assign(new Error('full'), { code: 'ENOSPC' }); });
       const done = await restore(m, [file, '--write-files', join(m.root, 'w')], key);
       __setChangeStepForTest(null);
-      expect([done.exit, done.json.code, done.json.outstanding, done.json.written]).toEqual([1, 'custody_restore_partial', items.map(item => item.id), []]);
+      expect([done.exit, done.json.code, done.json.reason, done.json.outstanding, done.json.written]).toEqual([1, 'custody_restore_partial', 'readable_files', items.map(item => item.id), []]);
+      expect([done.json.encrypted_recovery, done.json.readable_export, done.json.restored]).toEqual(['complete', 'failed', items.map(item => item.id)]);
+      expect(done.json.message).toMatch(/Encrypted recovery: complete\.[^]*names of the encrypted files show the names of the credentials[^]*Readable files: failed\./);
       expect([existsSync(join(m.root, 'w')), findLeaks(m.root, values.map(item => Buffer.from(item)))]).toEqual([false, []]);
       expect(m.state().readable_pending).toBeNull();
       const out = join(m.root, 'got');
       expect((await m.run(['get', 'known-name-1', '--recovery-key-stdin', '--out', out], piped(key))).exit).toBe(0);
       expect(readFileSync(out, 'utf8')).toBe(values[1]!);
+      const again = await restore(m, [file, '--write-files', join(m.root, 'w')], key);
+      expect([again.exit, again.json.readable_export, readdirSync(join(m.root, 'w', 'files'))]).toEqual([0, 'complete', items.map(item => item.id)]);
     }
   });
 
   test('after a real kill at any step, the next command removes what was left', async () => {
     const child = join(import.meta.dir, 'helpers', 'custody-kill-child.ts');
-    let killedWhileWriting = 0;
+    let killedWhileWriting = 0, waiting = 0;
     for (let step = 1; ; step++) {
       const m = machine(); const { key, file } = await saved(m, items);
       const folder = join(m.root, 'w');
@@ -256,6 +286,12 @@ describe('a restore that does not finish', () => {
       if (done.signal !== 'SIGKILL') { expect(JSON.parse(done.stdout.toString()).exit).toBe(0); break; }
       const published = existsSync(m.custody);
       if (published && existsSync(join(folder, 'files'))) { killedWhileWriting++; writeFileSync(join(folder, 'files', 'mine'), 'not from gbrain'); }
+      if (published && m.state().readable_pending) {
+        waiting++;
+        const status = (await m.run(['status'])).json, doctor = (await m.run(['doctor'])).json;
+        expect([status.readable_pending, status.notices[0].code, doctor.findings[0].path]).toEqual([folder, 'custody_restore_partial', folder]);
+        expect((await m.run(['status', '--require-protected'])).json.readable_pending).toBe(folder);
+      }
       const next = published ? await m.run(['auto-backup', 'off']) : await m.run(['init', '--recovery-out', join(m.root, 'n.key')]);
       expect([step, next.exit]).toEqual([step, 0]);
       expect([step, findLeaks(m.root, values.map(item => Buffer.from(item))), machineKeys(m).length]).toEqual([step, [], 1]);
@@ -263,8 +299,13 @@ describe('a restore that does not finish', () => {
       else expect([step, names(m)]).toEqual([step, []]);
       expect(readdirSync(m.gbrain).filter(name => name.startsWith('custody.new-'))).toEqual([]);
       expect(join(m.keys, machineKeys(m)[0]!)).toBe(m.state().machine_key.path);
+      if (published) {
+        rmSync(folder, { recursive: true, force: true });
+        const again = await restore(m, [file, '--write-files', folder], key);
+        expect([step, again.exit, again.json.readable_export, readdirSync(join(folder, 'files')).map(name => readFileSync(join(folder, 'files', name), 'utf8'))]).toEqual([step, 0, 'complete', values]);
+      }
       cleanMachines();
     }
-    expect(killedWhileWriting).toBeGreaterThan(2);
+    expect([killedWhileWriting > 2, waiting > 2]).toEqual([true, true]);
   }, 120_000);
 });

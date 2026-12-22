@@ -8,6 +8,8 @@ export const FILE_TYPES: ReadonlySet<CredentialType> = new Set(['ssh_private_key
 export const CREDENTIAL_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 export const VERSION_ID = /^cu_[0-9a-f]{16}$/;
 export const BUNDLE_ID = /^cb_[0-9a-f]{16}$/;
+/** For values read from a file: `test` alone would turn a missing value into the text `null`. */
+export const isText = (pattern: RegExp, value: unknown): value is string => typeof value === 'string' && pattern.test(value);
 
 export interface Origin {
   status: 'local' | 'unverified' | 'own_receipt' | 'bundle_hash' | 'fingerprint' | 'owner_checked';
@@ -80,6 +82,8 @@ export interface CustodyState {
   creds_dir: string | null;
   /** The folder of `--write-files` while it is being filled. What a crash leaves in it is deleted by the next command. */
   readable_pending: { folder: string; dev: string; ino: string; files: string[] } | null;
+  /** Stores moved aside whose whole content was stored here again. They never count as waiting again, whatever is dropped later. */
+  settled_sets: string[];
   managed_inventory: 'known' | 'unknown';
   never_readable: NeverReadable[];
   /** Ordinary files whose exact bytes equal a tiny credential, freed one at a time by a person. */

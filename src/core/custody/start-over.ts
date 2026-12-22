@@ -17,7 +17,7 @@ import { turnMatchKeys, type MatchList } from './recognition.ts';
 import { finishOrExplain, finishSwitch, readState, sealedFilesIn, stagedFoldersIn, storeStatus, sweepUnpublished, switchPath, withStoreLock, type SwitchRecord } from './state.ts';
 import type { CustodyState } from './types.ts';
 
-export interface StartOverResult { recovery_id: string; recovery_out: string | null; machine_key: { id: string; path: string }; confirmed: boolean; previous_folder: string; auto_backup: boolean; managed_inventory: 'known' | 'unknown' }
+export interface StartOverResult { recovery_id: string; recovery_out: string | null; machine_key: { id: string; path: string }; confirmed: boolean; previous_folder: string; previous_folders: string[]; auto_backup: boolean; managed_inventory: 'known' | 'unknown' }
 
 export async function startOver(dirs: CustodyDirs, input: { recoveryOut: string; given?: undefined; machineKeyPath: string | null; rules: DestinationRules } | { recoveryOut?: undefined; given: GivenKey; machineKeyPath: string | null; rules: DestinationRules }): Promise<StartOverResult> {
   return withStoreLock(dirs, async () => {
@@ -50,6 +50,6 @@ export async function startOver(dirs: CustodyDirs, input: { recoveryOut: string;
       atomicWriteFileSync(switchPath(dirs), `${JSON.stringify(record)}\n`, { mode: 0o600, durable: true });
     } catch (error) { if (!existsSync(switchPath(dirs))) await sweepUnpublished(dirs); throw error; }
     finishSwitch(dirs);
-    return { recovery_id: recovery.id, recovery_out: out?.path ?? null, machine_key: { id: made.machine.id, path: made.keyPath }, confirmed, previous_folder: join(dirs.home, record.previous), auto_backup: state.auto_backup, managed_inventory: state.managed_inventory };
+    return { recovery_id: recovery.id, recovery_out: out?.path ?? null, machine_key: { id: made.machine.id, path: made.keyPath }, confirmed, previous_folder: join(dirs.home, record.previous), previous_folders: [join(dirs.home, record.previous), ...(sameDisk ? [] : [record.credentials_to])], auto_backup: state.auto_backup, managed_inventory: state.managed_inventory };
   });
 }

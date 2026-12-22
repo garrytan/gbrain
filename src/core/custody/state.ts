@@ -5,7 +5,7 @@
  * then runs, so a command always starts from a whole set.
  */
 import { randomBytes } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, unlinkSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, unlinkSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { gbrainPath } from '../config.ts';
 import { flushDirectory } from '../fs-durable.ts';
@@ -15,7 +15,7 @@ import { EnvelopeError, isRecipient, machineKeyIdOf, openRaw, recoveryCheck, rec
 import { custodyError } from './errors.ts';
 import { openMachineKey, writeKeyFile, type OpenKey } from './keys.ts';
 import { shellPath } from './shown.ts';
-import { BUNDLE_ID, CREDENTIAL_ID, CREDENTIAL_TYPES, VERSION_ID, type CustodyState, type VersionRecord } from './types.ts';
+import { BUNDLE_ID, CREDENTIAL_ID, CREDENTIAL_TYPES, isText, VERSION_ID, type CustodyState, type VersionRecord } from './types.ts';
 
 export const MAX_STORED_BYTES = 64 * 1024 * 1024;
 export const MAX_STORED_VERSIONS = 1000;
@@ -43,10 +43,28 @@ export function* storedFiles(dirs: CustodyDirs, state: CustodyState): Generator<
 const listFolder = (path: string): string[] => {
   try { return readdirSync(path); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error; }
 };
-const recordAt = (path: string): CustodyState | null => {
-  try { const value: unknown = JSON.parse(readFileSync(path, 'utf8')); return isState(value) ? value : null; } catch { return null; }
+export const recordAt = (path: string): CustodyState | null => {
+  try { if (!lstatSync(path).isFile()) return null; const value: unknown = JSON.parse(readFileSync(path, 'utf8')); return isState(value) ? value : null; } catch { return null; }
 };
-export const versionIdsOf = (state: CustodyState): string[] => [...state.credentials.flatMap(entry => [entry.current, ...entry.previous]), ...state.unverified].map(record => record.version_id);
+const recordsOf = (state: CustodyState): VersionRecord[] => [...state.credentials.flatMap(entry => [entry.current, ...entry.previous]), ...state.unverified];
+export const versionIdsOf = (state: CustodyState): string[] => recordsOf(state).map(record => record.version_id);
+
+export const isFolder = (path: string): boolean => lstatSync(path, { throwIfNoEntry: false })?.isDirectory() ?? false;
+export const namesIn = (folder: string): string[] => isFolder(folder) ? readdirSync(folder).sort() : [];
+/** Where the versions and the record are in a copied gbrain folder, or in a store that was moved aside. */
+export const custodyIn = (folder: string): string => isFolder(join(folder, 'versions')) ? folder : join(folder, 'custody');
+
+/** Every encrypted file under a folder, with the id or version that its own name promises. The ones in use come first. */
+export function filesIn(folder: string): Array<{ path: string; id: string | null; version: string | null }> {
+  const custody = custodyIn(folder);
+  const inUse = [folder, join(folder, 'creds')];
+  const staging = [...inUse.flatMap(at => namesIn(at).filter(name => name.startsWith('.staged-')).map(name => join(at, name))), ...namesIn(join(custody, 'staged')).map(name => join(custody, 'staged', name))];
+  return [
+    ...inUse.flatMap(at => namesIn(at).filter(name => name.endsWith('.yaml.age')).map(name => ({ path: join(at, name), id: name.slice(0, -'.yaml.age'.length), version: null }))),
+    ...staging.flatMap(at => namesIn(at).map(name => ({ path: join(at, name), id: null, version: null }))),
+    ...namesIn(join(custody, 'versions')).map(name => ({ path: join(custody, 'versions', name), id: null, version: name.replace(/\.age$/, '') })),
+  ];
+}
 
 /** `not_here` lists versions that are not stored in this store; null when the old record can't be read. */
 export interface OldStore { name: string; folders: string[]; credentials: string[] | null; not_here: string[] | null }
@@ -63,15 +81,30 @@ export function allOldStores(dirs: CustodyDirs): OldStore[] {
     };
   });
 }
-/** The ones that may still hold the only copy of something. A set counts as restored when all it holds is stored here too. */
-export const oldStores = (dirs: CustodyDirs): OldStore[] => allOldStores(dirs).filter(({ name, folders, not_here }) => {
-  const record = recordAt(join(dirs.home, name, 'state.json'));
-  if (!record || not_here!.length > 0 || record.drafts.length > 0) return true;
-  const versions = new Set(versionIdsOf(record));
-  const ids = new Set(record.credentials.map(entry => entry.id));
-  return folders.some(folder => [folder, join(folder, 'creds')].some(at => listFolder(at).some(file => file.endsWith('.yaml.age') && !ids.has(file.slice(0, -'.yaml.age'.length)))))
-    || listFolder(join(dirs.home, name, 'versions')).some(file => !versions.has(file.replace(/\.age$/, '')));
-});
+/**
+ * The ones that may still hold the only copy of something. A set is dealt with when every version in its record is stored
+ * here again and every encrypted file in it is one that its record knows, byte for byte.
+ */
+export function oldStores(dirs: CustodyDirs): OldStore[] {
+  const settled = readState(dirs).settled_sets;
+  return allOldStores(dirs).filter(({ name, folders, not_here }) => {
+    const record = recordAt(join(dirs.home, name, 'state.json'));
+    if (!record || record.drafts.length > 0 || not_here!.length > 0 && !settled.includes(name)) return true;
+    const known = new Set(recordsOf(record).map(item => item.sealed_sha256));
+    return folders.flatMap(filesIn).some(({ path }) => { try { return !known.has(digestAt(path)!); } catch { return true; } });
+  });
+}
+/** Remembers the sets that were stored here again, so a version dropped later never brings one back. Call only under the lock. */
+function noteSettled(dirs: CustodyDirs, state: CustodyState): CustodyState {
+  const all = allOldStores(dirs).map(item => item.name);
+  if (all.length === 0) return state;
+  const open = new Set(oldStores(dirs).map(item => item.name));
+  const settled_sets = all.filter(name => !open.has(name));
+  if (settled_sets.join() === state.settled_sets.join()) return state;
+  const next = { ...state, settled_sets };
+  writeState(dirs, next);
+  return next;
+}
 /** Folders of a change that has not finished. They belong to the store that made them. */
 export const stagedFoldersIn = (dirs: CustodyDirs): string[] => listFolder(dirs.creds).filter(name => /^\.staged-[0-9a-f]{16}$/.test(name));
 export const sealedFilesIn = (dirs: CustodyDirs): string[] => listFolder(dirs.creds).filter(name => name.endsWith('.yaml.age'));
@@ -127,8 +160,8 @@ function requirePrivate(path: string, wanted: 0o600 | 0o700): void {
 const HEX64 = /^[0-9a-f]{64}$/;
 function isVersionRecord(value: unknown): value is VersionRecord {
   const record = value as VersionRecord;
-  return typeof record === 'object' && record !== null && CREDENTIAL_ID.test(record.id) && VERSION_ID.test(record.version_id)
-    && CREDENTIAL_TYPES.includes(record.type) && Number.isSafeInteger(record.size) && HEX64.test(record.sealed_sha256)
+  return typeof record === 'object' && record !== null && isText(CREDENTIAL_ID, record.id) && isText(VERSION_ID, record.version_id)
+    && CREDENTIAL_TYPES.includes(record.type) && Number.isSafeInteger(record.size) && isText(HEX64, record.sealed_sha256)
     && typeof record.origin?.status === 'string' && typeof record.excluded === 'boolean' && typeof record.contested === 'boolean';
 }
 
@@ -136,11 +169,11 @@ function isVersionRecord(value: unknown): value is VersionRecord {
 export function isState(value: unknown): value is CustodyState {
   const state = value as CustodyState;
   if (typeof state !== 'object' || state === null || state.version !== 1) return false;
-  const lists = [state.credentials, state.unverified, state.drafts, state.accepting, state.pending_bundles, state.live_pending, state.keys_still_needed, state.receipts, state.never_readable, state.managed_ok, state.match_keys, state.recovery?.restore_proofs, state.recovery?.known_key_files];
+  const lists = [state.credentials, state.unverified, state.drafts, state.accepting, state.pending_bundles, state.live_pending, state.keys_still_needed, state.receipts, state.never_readable, state.managed_ok, state.match_keys, state.settled_sets, state.recovery?.restore_proofs, state.recovery?.known_key_files];
   if (state.creds_dir !== null && typeof state.creds_dir !== 'string' || typeof state.readable_pending !== 'object') return false;
   if (!lists.every(Array.isArray) || typeof state.machine_key?.path !== 'string' || typeof state.auto_backup !== 'boolean') return false;
-  if (!state.credentials.every(entry => CREDENTIAL_ID.test(entry.id) && entry.current?.id === entry.id && Array.isArray(entry.previous) && [entry.current, ...entry.previous].every(isVersionRecord))) return false;
-  if (!state.unverified.every(isVersionRecord) || !state.pending_bundles.every(bundle => BUNDLE_ID.test(bundle.bundle_id))) return false;
+  if (!state.credentials.every(entry => isText(CREDENTIAL_ID, entry.id) && entry.current?.id === entry.id && Array.isArray(entry.previous) && [entry.current, ...entry.previous].every(isVersionRecord))) return false;
+  if (!state.unverified.every(isVersionRecord) || !state.pending_bundles.every(bundle => isText(BUNDLE_ID, bundle.bundle_id))) return false;
   const ids = state.credentials.map(entry => entry.id);
   const versions = [...state.credentials.flatMap(entry => [entry.current, ...entry.previous]), ...state.unverified].map(record => record.version_id);
   return new Set(ids).size === ids.length && new Set(versions).size === versions.length;
@@ -175,11 +208,17 @@ export async function openStore(dirs: CustodyDirs): Promise<Session> {
   return { dirs, state, machine, authKey };
 }
 
+/** The names of the encrypted files are the credentials' names, so only the owner may list the folder. */
+function keepPrivate(folder: string): void {
+  const stat = lstatSync(folder, { throwIfNoEntry: false });
+  if (process.platform !== 'win32' && stat?.isDirectory() && (stat.mode & 0o077) !== 0 && stat.uid === process.getuid?.()) chmodSync(folder, 0o700);
+}
+
 export async function withStoreLock<T>(dirs: CustodyDirs, work: () => Promise<T>): Promise<T> {
   mkdirSync(dirs.home, { recursive: true, mode: 0o700 });
   const lock = await acquireNativeLock(join(dirs.home, 'custody.lock'), { timeoutMs: LOCK_WAIT_MS });
   if (!lock) throw custodyError('custody_lock_busy', 'Another custody command is still running after 10 seconds.');
-  try { finishSwitch(dirs); await sweepUnpublished(dirs); return await work(); } finally { await lock.release(); }
+  try { finishSwitch(dirs); await sweepUnpublished(dirs); keepPrivate(dirs.creds); return await work(); } finally { await lock.release(); }
 }
 
 /** Deletes a store that was being made when its command died, with the machine key it had made. That key opens nothing else. */
@@ -218,7 +257,7 @@ export function finishOrExplain(dirs: CustodyDirs, state: CustodyState): Custody
 
 /** Finishes file moves that a crash interrupted. Needs no key. Call only under the lock. */
 export function finishInterrupted(dirs: CustodyDirs): CustodyState {
-  const state = dropReadable(dirs, finishOrExplain(dirs, readState(dirs)));
+  const state = noteSettled(dirs, dropReadable(dirs, finishOrExplain(dirs, readState(dirs))));
   sweepStaging(dirs, state);
   return state;
 }

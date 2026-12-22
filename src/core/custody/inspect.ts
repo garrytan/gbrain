@@ -60,13 +60,13 @@ export async function statusOf(dirs: CustodyDirs, id: string): Promise<ListRow &
 export interface StoreSummary {
   initialized: boolean; recovery_id: string | null; confirmed: boolean; recovery_key_on_machine: boolean; credentials: number; invalid: number; unprotected: number; unverified: number; blocked: string[];
   last_backup: { at: string; destination: string; state: string } | null; auto_backup: boolean | null; storage_configured: boolean; store_usage: StoreUsage | null; known_key_files: string[];
-  machine_key: { id: string; path: string; state: string } | null; drafts: string[]; pending_bundles: string[]; old_stores: OldStore[]; live_pending: unknown[]; keys_still_needed: unknown[]; managed_inventory: string | null; notices: Notice[];
+  machine_key: { id: string; path: string; state: string } | null; drafts: string[]; pending_bundles: string[]; old_stores: OldStore[]; live_pending: unknown[]; keys_still_needed: unknown[]; managed_inventory: string | null; readable_pending: string | null; notices: Notice[];
 }
 
 export async function storeSummary(dirs: CustodyDirs, storageConfigured: boolean): Promise<StoreSummary> {
   const pending = keptBundles(dirs).map(item => item.bundle_id);
   if (storeStatus(dirs) === 'absent') {
-    return { initialized: false, recovery_id: null, confirmed: false, recovery_key_on_machine: false, credentials: 0, invalid: 0, unprotected: 0, unverified: 0, blocked: [], last_backup: null, auto_backup: null, storage_configured: storageConfigured, store_usage: null, known_key_files: [], machine_key: null, drafts: [], pending_bundles: pending, old_stores: [], live_pending: [], keys_still_needed: [], managed_inventory: null, notices: [] };
+    return { initialized: false, recovery_id: null, confirmed: false, recovery_key_on_machine: false, credentials: 0, invalid: 0, unprotected: 0, unverified: 0, blocked: [], last_backup: null, auto_backup: null, storage_configured: storageConfigured, store_usage: null, known_key_files: [], machine_key: null, drafts: [], pending_bundles: pending, old_stores: [], live_pending: [], keys_still_needed: [], managed_inventory: null, readable_pending: null, notices: [] };
   }
   const state = readState(dirs);
   const rows = await listCredentials(dirs);
@@ -78,8 +78,9 @@ export async function storeSummary(dirs: CustodyDirs, storageConfigured: boolean
     credentials: state.credentials.length, invalid: rows.filter(row => row.state === 'invalid').length, unprotected: notProtected(state).length, unverified: new Set(state.unverified.map(record => record.id)).size, blocked: [],
     last_backup: last ? { at: last.at, destination: last.destination, state: last.state } : null, auto_backup: state.auto_backup, storage_configured: storageConfigured, store_usage: usageOf(state), known_key_files: files,
     machine_key: { id: state.machine_key.id, path: state.machine_key.path, state: await keyFileStatus(state) }, drafts: state.drafts.map(draft => draft.draft_id), pending_bundles: pending, old_stores: oldStores(dirs),
-    live_pending: state.live_pending.map(item => ({ id: item.id, version_id: item.version_id, native_file: null, peer_paths: item.peer_paths })), keys_still_needed: state.keys_still_needed, managed_inventory: state.managed_inventory,
+    live_pending: state.live_pending.map(item => ({ id: item.id, version_id: item.version_id, native_file: null, peer_paths: item.peer_paths })), keys_still_needed: state.keys_still_needed, managed_inventory: state.managed_inventory, readable_pending: state.readable_pending?.folder ?? null,
     notices: [
+      ...(state.readable_pending ? [{ code: 'custody_restore_partial', message: `A restore with --write-files stopped before it finished. ${shellPath(state.readable_pending.folder)} can hold readable secrets. The next command that writes, such as gbrain custody backup, deletes the files it had written there.`, detail: { folder: state.readable_pending.folder } }] : []),
       ...(files.length ? [{ code: 'custody_key_on_machine', message: 'A recovery key file is still on this machine. Save the key in two other places first, then delete only that file.', detail: { files } }] : []),
       ...(full ? [{ code: 'custody_store_nearly_full', message: `The store has used ${full.percent}% of its ${full.limit} limit. Preview gbrain custody remove for a credential the owner no longer needs.`, detail: full }] : []),
       ...(fileInTheWay(state) ? [{ code: 'custody_entry_damaged', message: 'A file that this store did not write is in the way of an unfinished change, so nothing can be stored or backed up. Run gbrain custody doctor.', detail: { path: fileInTheWay(state) } }] : []),
@@ -104,6 +105,7 @@ export async function examineStore(dirs: CustodyDirs): Promise<Finding[]> {
     if (!isCustodyError(error, 'custody_machine_key_missing')) return found;
     state = readState(dirs);
   }
+  if (state.readable_pending) found.push(finding('custody_restore_partial', `A restore with --write-files stopped before it finished, and ${shellPath(state.readable_pending.folder)} can hold readable secrets. Run gbrain custody backup or any other command that writes: it deletes the files that the restore had written there.`, { path: state.readable_pending.folder }));
   const blocked = fileInTheWay(state);
   if (blocked) found.push(finding('custody_entry_damaged', `A file that this store did not write is in the way of an unfinished change. Move ${shellPath(blocked)} to another private folder, and keep it until you know what it is. Then run gbrain custody backup or any other command that writes.`, { path: blocked }));
   for (const row of await listCredentials(dirs)) {

@@ -189,15 +189,26 @@ function replaceSections(text: string, changes: SectionChange): string {
 const metaSection = (meta: CredentialMeta): string =>
   `gbrain:\n  version_id: ${meta.version_id}\n  filename: ${meta.filename === null ? 'null' : JSON.stringify(meta.filename)}\n  size: ${meta.size}\n  created_at: "${meta.created_at}"\n  updated_at: "${meta.updated_at}"\n`;
 
-/** The document as it will be stored, with its own section written fresh. Throws unless it reads back exactly. */
+/** The text before and after the value, which gbrain always writes itself, so the three parts give back the exact text. */
+export function aroundValue(text: string): { before: string; after: string } {
+  let before = '';
+  const sections = sectionsOf(text);
+  for (const [index, section] of sections.entries()) {
+    if (section.key === 'value' || section.key === 'value_base64') return { before: before + section.text.slice(0, section.text.search(/^[A-Za-z_]/m)), after: sections.slice(index + 1).map(item => item.text).join('') };
+    before += section.text;
+  }
+  return { before, after: '' };
+}
+
+/** The document as it will be stored, with its value and its own section written fresh. Throws unless it reads back exactly. */
 export function finishDocument(text: string, change: { value?: Buffer; mode?: number | null }, meta: CredentialMeta): CredentialDocument {
   const before = readDocument(text, null);
+  const value = change.value ?? before.value;
   const next = readDocument(replaceSections(text, {
-    ...(change.value ? { value: renderValue(change.value) } : {}),
+    ...(value ? { value: renderValue(value) } : {}),
     ...(change.mode !== undefined && change.mode !== null ? { mode: `mode: "${modeText(change.mode)}"\n` } : {}),
     gbrain: metaSection(meta),
   }), before.descriptor.id);
-  const value = change.value ?? before.value;
   const mode = change.mode ?? before.descriptor.mode;
   if (!isDeepStrictEqual(next.descriptor, { ...before.descriptor, mode }) || !isDeepStrictEqual(next.meta, meta)
     || (value === null ? next.value !== null : !next.value?.equals(value)) || meta.size !== (value?.length ?? 0)) {

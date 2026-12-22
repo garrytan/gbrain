@@ -84,8 +84,9 @@ It asks you at the terminal first, or takes the recovery key.
 gbrain custody backup --out ~/gbrain-credentials.age
 ```
 
-Save the SHA-256 that it prints next to your recovery key. It proves later that a backup is the one you made. gbrain
-can't see where you put the file, so it never counts it as protection.
+**Save the SHA-256 that it prints next to your recovery key, away from this machine.** It is the only proof that a backup is
+yours if someone took this machine's key and files, because they can make one that passes every other check. A SHA-256
+worked out later from the backup file itself proves nothing. gbrain can't see where you put the file, so it never counts it as protection.
 
 **To storage that gbrain is set up to use:** when `storage` is configured in `~/.gbrain/config.json`, every change
 uploads a new encrypted backup by itself. `gbrain custody auto-backup off` stops that, and
@@ -124,7 +125,8 @@ brain is needed.
 
    The file is private (0600), and an existing file is never replaced unless you add `--replace`.
    `restore --write-files <new folder>` writes them all into one new folder instead. On Linux, a folder under `/dev/shm/`
-   is in memory only. If one file can't be written, gbrain removes all of them and keeps the encrypted copies.
+   is in memory only. If one file can't be written, gbrain says so apart from the restore itself. It deletes the readable
+   files that it had written, and keeps the encrypted copies. After a crash, the next command that writes deletes them.
 
 4. **Remove the recovery key file from this machine**, and check a saved copy as in the set-up steps.
 
@@ -182,7 +184,8 @@ backup.
 ## Open a backup without gbrain
 
 You need the backup, the recovery key and [one short script](open-custody-backup.py). gbrain doesn't have to be
-installed.
+installed. The script opens a backup, not a single file from `.gbrain/creds/`. For a copied `.gbrain` folder, use gbrain as
+above.
 
 **1. Get the two programs that it uses.**
 
@@ -211,25 +214,34 @@ installed.
 
 ```bash
 curl -fLO https://raw.githubusercontent.com/garrytan/gbrain/master/docs/guides/open-custody-backup.py
+shasum -a 256 open-custody-backup.py
 ```
+
+The script that belongs to this guide has the SHA-256
+`644a2898040f1a0e87b3ad61a4e08e239d80a3bff76e30d8b67bbd41261702d1`. **Save the script and this page with
+your recovery key,** so you never depend on a download.
 
 **3. Run it.** Name the backup, a file with the recovery key, a folder that doesn't exist yet, and the SHA-256 that you saved
 when you made the backup:
 
 ```bash
-python3 open-custody-backup.py gbrain-credentials.age gbrain-recovery.key opened <the saved SHA-256>
+python3 -I open-custody-backup.py gbrain-credentials.age gbrain-recovery.key opened <the saved SHA-256>
 ```
 
 **The files in the new folder are your secrets, readable.** On Linux, name a folder under `/dev/shm/` to keep them in memory
-only. The script lists every credential with the place where its program looks for it. An older version has its version id
-in the file name. Copy what you need, then delete the folder, and the key file if it isn't one of your saved copies.
+only. The script lists every credential with the file that its program reads. An older version has its version id in the
+file name. **A copy that nobody approved has `unverified` in its name:** don't use it before you know where it came from.
+Copy what you need, then delete the folder, and the key file if it isn't one of your saved copies.
 
-**The script checks that the backup was made with your recovery key,** as gbrain does, and refuses any that was damaged,
-cut short or made by someone else. It opens everything in memory first. If anything is wrong, it writes nothing and says why.
-It never replaces an existing file.
+**The script checks that the backup was made with your recovery key,** as gbrain does, and refuses one that was damaged,
+cut short or made by someone else. It opens everything in memory first. If anything is wrong, it writes nothing and says
+why. It never replaces an existing file. If the backup was made without something, the script names it and exits 1.
 
-Without the SHA-256 it still works, but it can't tell your backup from one made by someone who took your machine's key and
-record.
+**While it writes, the folder is called `opened.unfinished`.** It gets its real name when every file is complete. If the
+computer stops before that, delete `opened.unfinished` yourself: it can hold readable secrets.
+
+Without the SHA-256 the script still works, but it can't tell your backup from one made by someone who took your machine's
+key and record.
 
 Don't run `age` on a backup by itself. It doesn't check who made the file, and it can leave part of a damaged one on your disk.
 

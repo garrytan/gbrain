@@ -140,7 +140,7 @@ export async function prepareStore(input: { recovery: OpenKey; machineKeyPath: s
       check: recoveryCheck(authKey, input.recovery.recipient), confirmed_at: null, written_to: null, restore_proofs: [], known_key_files: [],
     },
     machine_key: { id: machine.id, recipient: machine.recipient, path: keyPath.path },
-    origin_id: newId('om'), creds_dir: null, readable_pending: null, managed_inventory: 'known', never_readable: [], managed_ok: [],
+    origin_id: newId('om'), creds_dir: null, readable_pending: null, settled_sets: [], managed_inventory: 'known', never_readable: [], managed_ok: [],
     match_keys: await sealMatchKeys([matchKey], [machine.recipient, input.recovery.recipient]),
     auto_backup: input.autoBackup ?? true, credentials: [], unverified: [], drafts: [], accepting: [], pending_bundles: [], applying: null, live_pending: [], keys_still_needed: [], receipts: [],
   };

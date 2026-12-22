@@ -1,7 +1,8 @@
 /**
  * Backups of the store, and bringing them back.
  *
- * A bundle holds complete credential files, each still encrypted, inside its own encryption to the recovery key. Restored
+ * A bundle holds every credential's exact bytes and the text around them, as JSON under one seal to the recovery key, so
+ * a short script can read it without gbrain and without YAML. Restored
  * credentials stay apart and inactive until their origin is proved: anyone who copied a machine's record and key could
  * have forged the bundle around them.
  */
@@ -13,7 +14,7 @@ import { mkdirPrivate } from '../atomic-write.ts';
 import { applyChange, digestAt, reachedStep, writeState, type CustodyDirs, type PlannedFile } from './change.ts';
 import { checkContent } from './content.ts';
 import { checkDestination, nativePath, resolveReal, type DestinationRules } from './destination.ts';
-import { DocumentError, readDocument, type CredentialDocument } from './document.ts';
+import { aroundValue, DocumentError, readDocument, renderValue, type CredentialDocument } from './document.ts';
 import {
   confirmation, openVersion, prepareStore, previewHash, recordKeyFile, requireRecoveryKey, sealDocument, type GivenKey, type Notice,
 } from './entries.ts';
@@ -27,10 +28,11 @@ import {
   currentPath, openStore, publishNewStore, readState, requireRoom, storeStatus, storedFiles, versionPath, whyUnprotected,
   dropReadable, oldStores, withStore, withStoreLock, type OldStore, type Session, type UnprotectedReason,
 } from './state.ts';
-import { BUNDLE_ID, CREDENTIAL_ID, VERSION_ID, type CustodyState, type IndexEntry, type Origin, type Receipt, type VersionRecord } from './types.ts';
+import { BUNDLE_ID, CREDENTIAL_ID, FILE_TYPES, isText, VERSION_ID, type CredentialType, type CustodyState, type IndexEntry, type Origin, type Receipt, type VersionRecord } from './types.ts';
 
 export type EntryRole = 'live' | 'current' | 'previous' | 'contested';
-export interface BundleEntry { id: string; version_id: string; role: EntryRole; from: Origin; sealed_b64: string }
+/** `before` + the value as gbrain writes it + `after` is the credential file's exact text. A reference has no value. */
+export interface BundleEntry { id: string; version_id: string; role: EntryRole; from: Origin; type: CredentialType; path: string | null; value_b64: string | null; before: string; after: string }
 export interface BundleBody {
   version: 1; bundle_id: string; recovery_id: string; created_at: string; origin_id: string; partial: boolean;
   /** What this backup does not hold, and why: by a fault, and on purpose. */
@@ -61,9 +63,9 @@ export async function buildBundle(session: Session, signIns: number): Promise<Bu
   for (const { record, path, place } of storedFiles(dirs, state)) {
     if (record.excluded) { if (place !== 'previous') excluded.push({ id: record.id, version_id: record.version_id, reason: 'backup_false' }); continue; }
     try {
-      const { sealed } = await openVersion(session, session.machine.identity, record, path);
+      const { document } = await openVersion(session, session.machine.identity, record, path);
       if (record.type === 'vault_ref' || record.type === 'harness_grant') excluded.push({ id: record.id, version_id: record.version_id, reason: record.type });
-      entries.push({ id: record.id, version_id: record.version_id, role: record.contested && record.role === 'previous' ? 'contested' : record.role, from: record.origin, sealed_b64: sealed.toString('base64') });
+      entries.push({ id: record.id, version_id: record.version_id, role: record.contested && record.role === 'previous' ? 'contested' : record.role, from: record.origin, type: record.type, path: document.descriptor.path, value_b64: document.value?.toString('base64') ?? null, ...aroundValue(document.text) });
       versions[record.version_id] = record.sealed_sha256;
     } catch (error) {
       if (!isCustodyError(error, 'custody_entry_damaged')) throw error;
@@ -234,7 +236,7 @@ function changedIds(before: string, after: string): string[] {
 /** Keeps every receipt that some stored version still relies on, and the newest twenty besides. */
 const pruneReceipts = (receipts: Receipt[]): Receipt[] => receipts.slice(-200);
 
-/** `digests` are of every encrypted file these bytes were found in. */
+/** `digests` are of every encrypted file in a folder that held this version. */
 export interface OpenedEntry { entry: BundleEntry; document: CredentialDocument; digests: string[] }
 /** What is being restored. A folder has no id, date or origin of its own, and no hash that could prove it. */
 export interface OpenedBundle {
@@ -250,13 +252,13 @@ const isOrigin = (value: unknown): value is Origin => {
 function parseBody(text: string): BundleBody | null {
   let body: BundleBody;
   try { body = JSON.parse(text) as BundleBody; } catch { return null; }
-  if (typeof body !== 'object' || body === null || body.version !== 1 || !BUNDLE_ID.test(body.bundle_id) || !/^rk_[0-9a-f]{16}$/.test(body.recovery_id) || !/^om_[0-9a-f]{16}$/.test(body.origin_id)) return null;
-  if (typeof body.partial !== 'boolean' || typeof body.created_at !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(body.created_at) || !Array.isArray(body.entries) || !Number.isSafeInteger(body.reconnect?.creds_sign_ins)) return null;
+  if (typeof body !== 'object' || body === null || body.version !== 1 || !isText(BUNDLE_ID, body.bundle_id) || !isText(/^rk_[0-9a-f]{16}$/, body.recovery_id) || !isText(/^om_[0-9a-f]{16}$/, body.origin_id)) return null;
+  if (typeof body.partial !== 'boolean' || !isText(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/, body.created_at) || !Array.isArray(body.entries) || !Number.isSafeInteger(body.reconnect?.creds_sign_ins)) return null;
   const versions = new Set<string>();
-  const isReason = (value: unknown): boolean => { const row = value as BundleBody['omitted'][number]; return typeof row === 'object' && row !== null && CREDENTIAL_ID.test(row.id) && (row.version_id === null || VERSION_ID.test(row.version_id)) && /^[a-z_]{1,40}$/.test(row.reason); };
+  const isReason = (value: unknown): boolean => { const row = value as BundleBody['omitted'][number]; return typeof row === 'object' && row !== null && isText(CREDENTIAL_ID, row.id) && (row.version_id === null || isText(VERSION_ID, row.version_id)) && isText(/^[a-z_]{1,40}$/, row.reason); };
   if (![body.omitted, body.excluded].every(list => Array.isArray(list) && list.every(isReason)) || body.partial !== body.omitted.length > 0) return null;
   for (const entry of body.entries) {
-    if (typeof entry !== 'object' || entry === null || !CREDENTIAL_ID.test(entry.id) || !VERSION_ID.test(entry.version_id) || versions.has(entry.version_id) || !(entry.role in ROLE_ORDER) || !isOrigin(entry.from) || typeof entry.sealed_b64 !== 'string') return null;
+    if (typeof entry !== 'object' || entry === null || !isText(CREDENTIAL_ID, entry.id) || !isText(VERSION_ID, entry.version_id) || versions.has(entry.version_id) || typeof entry.role !== 'string' || !Object.hasOwn(ROLE_ORDER, entry.role) || !isOrigin(entry.from) || ![entry.before, entry.after].every(text => typeof text === 'string') || ![entry.path, entry.value_b64].every(text => text === null || typeof text === 'string')) return null;
     versions.add(entry.version_id);
   }
   return body;
@@ -278,12 +280,12 @@ export async function openBundle(bytes: Buffer, key: OpenKey, expectedRecoveryId
   const entries: OpenedEntry[] = [];
   for (const entry of body.entries) {
     try {
-      const sealed = Buffer.from(entry.sealed_b64, 'base64');
-      if (sealed.toString('base64') !== entry.sealed_b64) return broken();
-      const document = readDocument((await openEnvelope('credential', sealed, authKey, key.identity)).toString('utf8'), entry.id);
+      const value = entry.value_b64 === null ? null : Buffer.from(entry.value_b64, 'base64');
+      const document = readDocument(`${entry.before}${value ? renderValue(value) : ''}${entry.after}`, entry.id);
+      if ((document.value?.toString('base64') ?? null) !== entry.value_b64 || document.descriptor.path !== entry.path || document.descriptor.type !== entry.type || FILE_TYPES.has(entry.type) !== (value !== null)) return broken();
       if (document.meta?.version_id !== entry.version_id || document.meta.size !== (document.value?.length ?? 0)) return broken();
-      entries.push({ entry, document, digests: [sealedDigest(sealed)] });
-    } catch (error) { if (error instanceof EnvelopeError || error instanceof DocumentError) return broken(); throw error; }
+      entries.push({ entry, document, digests: [] });
+    } catch (error) { if (error instanceof DocumentError) return broken(); throw error; }
   }
   return { body, sha256: sealedDigest(bytes), entries };
 }
@@ -441,6 +443,8 @@ export async function previewRestore(dirs: CustodyDirs, input: RestoreInput): Pr
 export interface RestoreResult {
   source: 'bundle' | 'folder'; unreadable: Unreadable[]; unreadable_total: number; missing: Missing[]; record_read: boolean | null; omitted: BundleBody['omitted']; excluded: BundleBody['excluded'];
   active: string[]; machine_key: { id: string; path: string }; restored: string[]; existing: string[]; replaced: string[];
+  /** Two separate outcomes: the encrypted copies, and the readable files of `--write-files`. */
+  encrypted_recovery: 'complete' | 'partial'; readable_export: 'not_requested' | 'complete' | 'failed';
   written: Array<{ id: string; path: string; described_path: string | null; mode: string }>; outstanding: string[]; unverified: string[]; recovery_id: string; bundle_recovery_id: string; confirmed: boolean; own: boolean;
 }
 
@@ -550,6 +554,7 @@ export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expec
     return {
       source: plan.source, unreadable: plan.unreadable, unreadable_total: plan.unreadable_total, missing: plan.missing, record_read: plan.record_read, omitted: plan.omitted, excluded: plan.excluded,
       active: plan.active, machine_key: { id: base.machine_key.id, path: base.machine_key.path }, restored: [...plan.new, ...plan.replaced], existing: plan.existing, replaced: plan.replaced,
+      encrypted_recovery: plan.partial ? 'partial' : 'complete', readable_export: !folder ? 'not_requested' : written.length === readable.length ? 'complete' : 'failed',
       written, outstanding: written.length ? [] : readable.map(item => item.id), unverified: plan.unverified, recovery_id: base.recovery.recovery_id, bundle_recovery_id: input.bundle.body.recovery_id, confirmed, own: proof === 'own_receipt',
     };
   };
