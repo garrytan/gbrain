@@ -47,6 +47,7 @@ import type { ConversationSegment } from './conversation-types.ts';
 import { renderSegmentForExtraction } from './conversation-windows.ts';
 import { listRunPage } from './conversation-run-status.ts';
 import type { DeclinedWindow } from './conversation-window-extract.ts';
+import { UNFINISHED_SECTIONS_SQL, type UnfinishedSectionsRow } from '../engine-sql/doctor-derived.ts';
 import { resolveFactsExtractionModel } from './extract.ts';
 import type { FactVisibility } from './visibility.ts';
 
@@ -746,6 +747,11 @@ export function formatBudgetCutSummaryLines(
     lines.push(`  Budget cut: ${label} (${cut.segments_completed}/${cut.segments_total} segments completed; ${status})`);
   }
   return lines;
+}
+
+/** Unfinished pages with saved sections, newest first, with totals over all of them; `pages` limits it to `source:slug` names. */
+export function unfinishedSections(engine: Pick<BrainEngine, 'executeRaw'>, limit: number, pages: string[] | null = null) {
+  return engine.executeRaw<UnfinishedSectionsRow>(UNFINISHED_SECTIONS_SQL, [pages, limit]);
 }
 
 /** True when any run saved progress for this version of the page, whatever its settings or --since. */

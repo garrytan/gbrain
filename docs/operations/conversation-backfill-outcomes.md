@@ -216,8 +216,13 @@ unmanaged brains alike. The declined spans are listed in `declined_windows`
 (page, start, end, reason; first 50) and counted in `windows_declined`, and
 the page is not counted in `pages_failed`. Re-run the page with `--force` to
 try a declined window again. A page where every window and half declined
-stays unfinished (`failed_pages`). Other window failures still fail the
-whole page. Repeated failures can pause that page as described below.
+stays unfinished (`failed_pages`). Any other window failure, a rate limit
+included, fails the page but keeps the windows finished before it: the page
+stays unfinished, and the next run starts at the window that failed. On a page
+with no facts yet, the finished windows' facts are visible at once, never wider
+than the page itself; on a page that has facts, the old ones stay until the
+whole page is done and are then replaced together. Repeated failures can pause
+that page as described below, and a paused page keeps its finished windows.
 
 The result also exposes separate durable-outcome, partial-progress, and failure
 counters:
@@ -226,13 +231,15 @@ counters:
 - `pages_skipped_non_extractable`
 - `pages_marked_non_extractable`
 - `pages_partial` — pages that saved resumable per-segment progress in
-  `page_segment_derivations` after stopping mid-page on an early stop, an abort
-  signal, or `--segment-limit` (anchoring new-page facts to
+  `page_segment_derivations` after stopping mid-page on an early stop, a failed
+  model call, an abort signal, or `--segment-limit` (anchoring new-page facts to
   `facts.source_window` and staging re-extraction rows off-table until full
   completion so prior facts stay intact; stale progress invalidates
   automatically when the page body, sidecar, visibility, or extraction context
   changes)
 - `pages_failed`
+- `budget_cut_pages` — pages stopped mid-page, with sections done and total;
+  `failed_section` is set when a failed model call stopped the page
 - `pages_retry_paused` (new pauses)
 - `pages_skipped_retry_paused` (already paused)
 - `retry_paused_pages` (first 50, with the latest failure and window)
@@ -255,7 +262,8 @@ count. A valid empty answer still succeeds. A `--since` run skips an unfinished
 page whose earlier runs saved sections: it could not finish the page and would
 discard them. It extracts nothing and prints the command that continues.
 The doctor check `extraction_input_truncated` lists paused pages separately
-from the actionable `conversation_facts_backlog`.
+from the actionable `conversation_facts_backlog`, and lists every unfinished
+page with how many of its sections are saved and how many are left.
 To inspect a pause without paying for extraction:
 
 ```sh

@@ -9,7 +9,7 @@ import { providerItemRefusal } from '../ai/errors.ts';
 import { readExtractionReceiptsChecked, setExtractionReceiptChecked, type InputTruncated } from '../extraction-watermark.ts';
 import { AGENT_NOISE_SCRUBBER_RULES_VERSION, type AgentNoiseScrubberMode } from '../transcripts/agent-noise-scrubber.ts';
 import { CONVERSATION_EXTRACTOR_VERSION } from './audit-sources.ts';
-import { listUnfinishedSections } from '../engine-sql/doctor-derived.ts';
+import { unfinishedSections } from './conversation-page-progress.ts';
 import { conversationOwner, ownerOf, sourceIdentity } from './conversation-owner-guard.ts';
 import { resolveDefaultVisibility, tightenToStoredPage } from './visibility.ts';
 import { renderSegmentForExtraction } from './conversation-windows.ts';
@@ -196,7 +196,7 @@ export async function noteSavedSections(engine: BrainEngine, result: RetryCounts
   const pages = result.retry_paused_pages;
   if (!pages?.length) return;
   try {
-    const rows = await listUnfinishedSections((sql, params) => engine.executeRaw(sql, params), pages.length, pages.map(p => `${p.source_id}:${p.slug}`));
+    const rows = await unfinishedSections(engine, pages.length, pages.map(p => `${p.source_id}:${p.slug}`));
     for (const row of rows) Object.assign(pages.find(p => p.source_id === row.source_id && p.slug === row.slug)!, { sections_saved: row.saved, sections_total: row.total });
   } catch (error) {
     process.stderr.write(`[extract-conversation-facts] could not read the saved sections of paused pages (${classifyPgAccessError(error).reason})\n`);

@@ -36,7 +36,8 @@ import { connectedEngine, type DoctorContext, type DoctorEntry } from '../contex
 import { agentFix, checkError } from '../check-fix.ts';
 import { EXTRACT_MAX_INPUT_CHARS_KEY } from '../../../core/cycle/extract-atoms-input.ts';
 import { PAGE_DERIVATION_CAP_KEY } from '../../../core/page-spend.ts';
-import { EXTRACTION_RECEIPTS_SQL, listUnfinishedSections, type ExtractionReceiptRow } from '../../../core/engine-sql/doctor-derived.ts';
+import { EXTRACTION_RECEIPTS_SQL, type ExtractionReceiptRow } from '../../../core/engine-sql/doctor-derived.ts';
+import { unfinishedSections } from '../../../core/facts/conversation-page-progress.ts';
 import { activeConversationPauses, pauseFix } from '../../conversation-facts-pauses.ts';
 
 interface ReceiptGroup { pipeline: string; kind: string; pages: number; samples: string[]; sections_left?: number }
@@ -100,7 +101,7 @@ async function runExtractionInputTruncatedCheck(ctx: DoctorContext): Promise<Che
     const engine = connectedEngine(ctx);
     const rows = await engine.executeRaw<ExtractionReceiptRow>(EXTRACTION_RECEIPTS_SQL, [await activeConversationPauses(engine)]);
     const groups: ReceiptGroup[] = rows.map(r => ({ pipeline: r.pipeline, kind: r.kind, pages: Number(r.pages), samples: r.samples ?? [] }));
-    const unfinished = await listUnfinishedSections((sql, params) => engine.executeRaw(sql, params), 3);
+    const unfinished = await unfinishedSections(engine, 3);
     if (unfinished.length) groups.push({ pipeline: 'conversation_facts', kind: UNFINISHED, pages: unfinished[0]!.pages, sections_left: unfinished[0]!.remaining,
       samples: unfinished.map(r => `${r.source_id}:${r.slug} (${r.saved} of ${r.total} sections saved, ${r.total - r.saved} left)`) });
     const details = { groups: groups.map(g => ({ ...g, remedy: remedy(g), ...(g.kind === PAUSED ? { fix: pauseFix() } : {}) })) };
