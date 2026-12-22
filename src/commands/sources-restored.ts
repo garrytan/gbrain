@@ -1,0 +1,86 @@
+/**
+ * `gbrain sources check-restored` and `gbrain sources repair-restored` (backup/restored-sources.ts): find, then put back,
+ * the source settings a backup restore made by an earlier release dropped.
+ *
+ * The check opens the brain read-only and prints source ids, settings and counts, never page content. The repair prints
+ * the same findings and changes nothing without `--apply`; it reconnects nothing.
+ */
+import type { BrainEngine } from '../core/engine.ts';
+import { setCliExitVerdict } from '../core/cli-force-exit.ts';
+import { OperationError, opError } from '../core/ops/contract.ts';
+import { cliRenderContext, toAgentError } from '../core/agent-output.ts';
+import { checkRestoredSources, repairRestoredSources, type RestoredSourcesRepair, type RestoredSourcesReport } from '../core/backup/restored-sources.ts';
+
+const USAGE = {
+  'check-restored': 'gbrain sources check-restored [--json]',
+  'repair-restored': 'gbrain sources repair-restored [<id>...] [--apply] [--include-untraced] [--json]',
+} as const;
+type Sub = keyof typeof USAGE;
+
+interface Args { ids: string[]; apply: boolean; includeUntraced: boolean }
+
+function parseArgs(sub: Sub, args: string[]): Args {
+  const flags = sub === 'repair-restored' ? ['--json', '--apply', '--include-untraced'] : ['--json'];
+  const unknown = args.find(arg => arg.startsWith('-') && !flags.includes(arg));
+  if (unknown) throw opError('invalid_params', `Unknown flag ${unknown}.`, `Usage: ${USAGE[sub]}`);
+  const ids = args.filter(arg => !arg.startsWith('-'));
+  if (sub === 'check-restored' && ids.length) throw opError('invalid_params', 'check-restored takes no source id; it reports every restored source.', `Usage: ${USAGE[sub]}`);
+  return { ids, apply: args.includes('--apply'), includeUntraced: args.includes('--include-untraced') };
+}
+
+/** Printed with every finding: a restored brain's grants were not re-checked by the restore. */
+const ACCESS_HOLD = 'Give nobody more access to this brain until its ownership and permissions have been checked independently.';
+
+const settings = (config: Record<string, unknown>): string => Object.entries(config).map(([key, value]) => `${key}: ${value}`).join(', ');
+
+/** The check could not read what some detached source had before the restore, or one was added again without it. */
+const unsettled = (report: RestoredSourcesReport): boolean => report.no_record.length > 0 || report.unreadable_records.length > 0 || report.sources.some(addedAgainWithout);
+const addedAgainWithout = (s: { status: string; not_in_force: string[] }): boolean => s.status === 'replaced' && s.not_in_force.length > 0;
+
+function describe(report: RestoredSourcesReport): string[] {
+  if (!report.restored) return ['This brain was never restored from a gbrain backup.'];
+  const lines = [`This brain was restored from a gbrain backup ${report.restores} time${report.restores === 1 ? '' : 's'}.`];
+  for (const s of report.sources) {
+    const rows = s.pages === null ? '' : ` (${s.pages} pages, ${s.facts} facts)`;
+    if (s.status === 'needs_repair') lines.push(`  ${s.source_id}: lost ${settings(s.missing)}${rows}`);
+    else if (s.status === 'changed_since') lines.push(`  ${s.source_id}: had ${settings(s.had)}; set differently since the restore, left alone${rows}`);
+    else if (addedAgainWithout(s)) lines.push(`  ${s.source_id}: had ${settings(s.had)}; added again since the restore without ${s.not_in_force.join(', ')}, left alone${rows}`);
+    else if (s.status === 'replaced') lines.push(`  ${s.source_id}: had ${settings(s.had)}; removed or added again since the restore, left alone`);
+    else lines.push(`  ${s.source_id}: ok, ${settings(s.had)} is in force${rows}`);
+  }
+  if (report.pages_affected === null) lines.push('Pages are not counted on this engine.');
+  else if (report.pages_affected || report.derived_facts) lines.push(`Pages affected: ${report.pages_affected}, of which ${report.derived_pages} are in other sources and were derived from these. Derived facts: ${report.derived_facts}.`);
+  if (report.untraced_rows) lines.push(`${report.untraced_rows} derived row(s) name an input that no longer exists. If it was deleted after the restore, gbrain cannot tell whether it was owner-only; repair-restored --include-untraced --apply makes these rows owner-only too.`);
+  if (report.no_record.length) lines.push(`Restore record missing, earlier settings unknown: ${report.no_record.join(', ')}.`);
+  if (report.unreadable_records.length) lines.push(`Restore record unreadable: ${report.unreadable_records.join(', ')}.`);
+  if (!report.needs_repair) lines.push(unsettled(report) ? 'Nothing for the repair to do, but review the sources above by hand.' : 'No source needs a repair.');
+  if (report.needs_repair || unsettled(report)) lines.push(ACCESS_HOLD);
+  return lines;
+}
+
+const applyArgv = (args: Args): string[] => ['gbrain', 'sources', 'repair-restored', ...args.ids, '--apply', ...(args.includeUntraced ? ['--include-untraced'] : [])];
+
+export async function runRestoredSources(engine: BrainEngine, sub: Sub, rest: string[]): Promise<void> {
+  const json = rest.includes('--json');
+  try {
+    const args = parseArgs(sub, rest);
+    const report = await checkRestoredSources(engine);
+    const unknown = args.ids.find(id => !report.sources.some(s => s.source_id === id));
+    if (unknown) throw opError('invalid_params', `Source ${unknown} is not one a restore detached with settings to keep; nothing changed.`, `Name a source that ${USAGE['check-restored']} lists.`);
+    if (args.apply) {
+      const result: RestoredSourcesRepair = await repairRestoredSources(engine, { only: args.ids, includeUntraced: args.includeUntraced });
+      if (json) console.log(JSON.stringify({ applied: true, ...result, ...(result.repaired.length ? { notice: ACCESS_HOLD } : {}) }));
+      else console.log([...result.repaired.map(r => `Source "${r.source_id}": set ${settings(r.set)}. Its connector stays off.`), ...(result.repaired.length ? [ACCESS_HOLD] : []), ...(result.marked_rows ? [`${result.marked_rows} derived row(s) marked owner-only.`] : []),
+        ...(result.repaired.length || result.marked_rows ? [] : ['Nothing needed a repair; nothing changed.'])].join('\n'));
+      return;
+    }
+    const next = report.needs_repair || (args.includeUntraced && report.untraced_rows) ? (sub === 'check-restored' ? ['gbrain', 'sources', 'repair-restored'] : applyArgv(args)) : null;
+    if (json) console.log(JSON.stringify({ applied: false, ...report, ...(report.needs_repair || unsettled(report) ? { notice: ACCESS_HOLD } : {}), next }));
+    else console.log([...describe(report), ...(next ? [`${sub === 'check-restored' ? 'Preview the repair' : 'Nothing was changed. Apply'}: ${next.join(' ')}`] : [])].join('\n'));
+  } catch (error) {
+    if (!(error instanceof OperationError)) throw error;
+    const env = toAgentError(error, { transport: 'cli', command: `sources ${sub}`, render: cliRenderContext() });
+    console.log(json ? JSON.stringify(env) : `Refused (${error.code}): ${error.message}\nFix: ${error.suggestion ?? USAGE[sub]}`);
+    setCliExitVerdict(error.code === 'invalid_params' ? 2 : 1);
+  }
+}

@@ -1,0 +1,286 @@
+/**
+ * The settings a source keeps through `gbrain backup create` and `gbrain backup restore`, and `gbrain sources
+ * check-restored` / `repair-restored` for a brain an earlier release restored without them (backup/restored-sources.ts).
+ *
+ * 1. Protects: after a restore each owner-only source, however it became one, still answers page_not_found to another
+ *    member and its page to the owner, its extract_atoms opt-out holds, and its connector stays off. On a brain restored
+ *    without the settings the check names the sources and counts the rows, prints no page content and changes no row; the
+ *    repair previews, puts the settings back, reconnects nothing, and leaves a setting or a source changed since alone.
+ * 2. Fails when: another member reads a page of such a source, or one derived from it, after a restore or a repair.
+ * 3. Real seams: the CLI in child processes, a real archive, tokens verified by the serve --http verifier and dispatched
+ *    with remote: true. The Postgres arm holds the restored state a migrated brain carries. The Rust arm needs the addon.
+ */
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import type { BrainEngine } from '../src/core/engine.ts';
+import type { AuthInfo } from '../src/core/ops/contract.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { PostgresEngine } from '../src/core/postgres-engine.ts';
+import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
+import { sqlQueryForEngine } from '../src/core/sql-query.ts';
+import { mintLegacyToken } from '../src/core/token-mint.ts';
+import { dispatchToolCall } from '../src/mcp/dispatch.ts';
+import { setOwner } from '../src/core/access/owner.ts';
+import { bindCredential } from '../src/core/access/members.ts';
+import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
+import { quarantineRestoredExecution } from '../src/core/backup/quarantine.ts';
+import { planRestoredSources, settingsKeptOnRestore } from '../src/core/backup/restored-sources.ts';
+import { createBackup, restoreBackup } from '../src/core/backup/rust-snapshot.ts';
+import { loadRustAddon } from '../src/core/rust-engine/addon-loader.ts';
+import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
+import { openRustStore } from '../src/core/rust-engine/store.ts';
+import { testBackends, type TestBackend } from './helpers/test-backends.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { brainDir, makeHome, seedBrain } from './helpers/rust-backup-fixture.ts';
+
+const REPO = resolve(import.meta.dir, '..');
+const OWNER = 'owner-example', MEMBER = 'bob-example';
+const OPEN = 'open-src';
+/** Every way a source is owner-only, by the config it is added with; `path` is a checkout outside the backup. */
+const GUARDED: Record<string, { config: Record<string, unknown>; path?: string }> = {
+  'src-imessage': { config: { kind: 'imessage', federated: true } },
+  'src-contacts': { config: { kind: 'apple-contacts', owner_only: true, federated: true, ac_token_file: '/srv/example/token.json' } },
+  'src-checkout': { config: { owner_only: true, federated: true, extract_atoms: false }, path: '/srv/example-outside' },
+  'src-url': { config: { owner_only: true, federated: true, remote_url: 'https://example.invalid/r.git' } },
+};
+const SOURCES = [OPEN, ...Object.keys(GUARDED)];
+const canary = (id: string) => `canary${id.replace(/-/g, '')}`;
+const DERIVED = 'derived-note';
+
+let temporary: string;
+beforeAll(() => { temporary = mkdtempSync(join(tmpdir(), 'gbrain-restored-sources-')); });
+afterAll(() => { rmSync(temporary, { recursive: true, force: true }); });
+
+async function cli(home: string, args: string[]): Promise<{ code: number; out: string }> {
+  const { DATABASE_URL: _d, GBRAIN_DATABASE_URL: _g, ...env } = process.env;
+  const child = Bun.spawn([process.execPath, '--no-env-file', join(REPO, 'src', 'cli.ts'), ...args], { cwd: home, env: { ...env, GBRAIN_HOME: home }, stdout: 'pipe', stderr: 'pipe' });
+  const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+  if (code !== 0 && !out) throw new Error(`gbrain ${args.join(' ')} exited ${code}: ${err}`);
+  return { code, out };
+}
+
+async function withPglite<T>(home: string, fn: (engine: BrainEngine) => Promise<T>): Promise<T> {
+  const engine = new PGLiteEngine();
+  await engine.connect({ engine: 'pglite', database_path: join(home, '.gbrain', 'brain.pglite') });
+  __resetPrivateVisibilityCacheForTests();
+  try { return await fn(engine); } finally { await engine.disconnect(); }
+}
+
+/** One page per source, and one open page derived from the imessage page. */
+async function seed(engine: BrainEngine): Promise<void> {
+  await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+  await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ($1, $1, '{"federated":true}'::jsonb)`, [OPEN]);
+  for (const [id, { config, path }] of Object.entries(GUARDED)) {
+    await engine.executeRaw('INSERT INTO sources (id, name, local_path, config) VALUES ($1, $1, $2, $3::text::jsonb)', [id, path ?? null, JSON.stringify(config)]);
+  }
+  for (const id of SOURCES) await engine.putPage(`notes/${id}`, { type: 'note', title: id, compiled_truth: `Planning notes ${canary(id)}.`, timeline: '' }, { sourceId: id });
+  await engine.putPage(`notes/${DERIVED}`, { type: 'note', title: DERIVED, compiled_truth: `Planning notes ${canary(DERIVED)}.`, timeline: '' }, { sourceId: OPEN });
+  await engine.executeRaw(`INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id)
+    SELECT 'pages', d.id::text, 'pages', i.id::text, d.source_id FROM pages d, pages i WHERE d.slug = $1 AND i.slug = 'notes/src-imessage'`, [`notes/${DERIVED}`]);
+}
+
+/** The sources whose page each caller reads over MCP, plus the derived page. */
+async function readers(engine: BrainEngine): Promise<Record<string, string[]>> {
+  const provider = new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))) });
+  for (const id of [OWNER, MEMBER]) await engine.executeRaw('INSERT INTO access_members (id) VALUES ($1) ON CONFLICT DO NOTHING', [id]);
+  await setOwner(engine, OWNER);
+  const out: Record<string, string[]> = {};
+  for (const member of [OWNER, MEMBER]) {
+    const minted = await mintLegacyToken(engine, { name: `${member}-${crypto.randomUUID()}`, scopes: ['read'], takesHolders: ['world'], sourceGrant: SOURCES });
+    await bindCredential(engine, { kind: 'token', id: minted.id }, { member });
+    const auth = await provider.verifyAccessToken(minted.token) as unknown as AuthInfo;
+    const reads = async (slug: string, sourceId: string) => (await dispatchToolCall(engine, 'get_page', { slug: `notes/${slug}`, source_id: sourceId },
+      { remote: true, transport: 'http', auth, sourceId, takesHoldersAllowList: ['world'] })).content.map(c => c.text).join('');
+    out[member] = [];
+    for (const [slug, sourceId] of [...SOURCES.map(id => [id, id]), [DERIVED, OPEN]] as Array<[string, string]>) {
+      const text = await reads(slug, sourceId);
+      if (text.includes(canary(slug))) out[member].push(slug); else expect(text).toContain('page_not_found');
+    }
+  }
+  return out;
+}
+const PRIVATE_TO_OWNER = { [OWNER]: [...SOURCES, DERIVED], [MEMBER]: [OPEN] };
+
+type SourceState = Record<string, { local_path: string | null; config: Record<string, unknown> }>;
+const sourceState = async (engine: BrainEngine): Promise<SourceState> => Object.fromEntries((await engine.listAllSources({ includeArchived: true })).map(s => [s.id, { local_path: s.local_path, config: s.config }]));
+function expectDetached(state: SourceState): void {
+  for (const id of Object.keys(GUARDED)) {
+    expect(state[id]!.local_path).toBeNull();
+    expect(Object.keys(state[id]!.config).filter(k => !['federated', 'owner_only', 'extract_atoms', 'syncEnabled', 'restore_detached'].includes(k))).toEqual([]);
+    expect(state[id]!.config.syncEnabled).toBe(false);
+  }
+}
+
+/** Every row of every table the commands could touch, as one digest. */
+const digest = async (engine: BrainEngine): Promise<unknown> => engine.executeRaw(`SELECT
+  (SELECT md5(string_agg(s::text, '|' ORDER BY s.id)) FROM sources s) AS sources, (SELECT md5(string_agg(c::text, '|' ORDER BY c.key)) FROM config c) AS config,
+  (SELECT md5(string_agg(p::text, '|' ORDER BY p.id)) FROM pages p) AS pages, (SELECT count(*)::int FROM owner_only_marks) AS marks,
+  (SELECT md5(string_agg(d::text, '|' ORDER BY d.derived_table, d.derived_id, d.input_id)) FROM derivation_inputs d) AS derivations`);
+
+/** What v0.60.738.0 to v0.60.881.0 left behind: the detached config without the two settings. */
+const dropSettings = (engine: BrainEngine) => engine.executeRaw(`UPDATE sources SET config = config - 'owner_only' - 'extract_atoms' WHERE config ? 'restore_detached'`);
+
+describe('a restore through the CLI keeps the settings of a detached source', () => {
+  test('another member still reads none of the owner-only pages, the owner reads all, and every connector stays off', async () => {
+    const home = join(temporary, 'original'), into = join(temporary, 'restored'), archive = join(temporary, 'brain.gbrain-backup');
+    mkdirSync(home);
+    await cli(home, ['init', '--pglite', '--no-embedding']);
+    await withPglite(home, async engine => { await seed(engine); });
+    expect((await cli(home, ['backup', 'create', '--output', archive, '--json'])).code).toBe(0);
+    expect(await withPglite(home, readers)).toEqual(PRIVATE_TO_OWNER);
+    expect((await cli(home, ['backup', 'restore', archive, '--into', into, '--json'])).code).toBe(0);
+
+    await withPglite(into, async engine => {
+      expect(await readers(engine)).toEqual(PRIVATE_TO_OWNER);
+      const state = await sourceState(engine);
+      expectDetached(state);
+      for (const [id, { config }] of Object.entries(GUARDED)) expect({ id, ...settingsKeptOnRestore(state[id]!.config) }).toEqual({ id, ...settingsKeptOnRestore(config) });
+      expect(state[OPEN]!.config).toEqual({ federated: true });
+    });
+    const check = JSON.parse((await cli(into, ['sources', 'check-restored', '--json'])).out);
+    expect(check).toMatchObject({ restored: true, restores: 1, needs_repair: false, pages_affected: 0, untraced_rows: 0, next: null });
+    expect(check.sources.map((s: { status: string }) => s.status)).toEqual(['ok', 'ok', 'ok', 'ok']);
+    expect(JSON.parse((await cli(home, ['sources', 'check-restored', '--json'])).out)).toMatchObject({ restored: false, needs_repair: false, sources: [] });
+  }, 180_000);
+});
+
+for (const kind of testBackends()) {
+  describe(`a brain restored without the settings (${kind})`, () => {
+    let home: string;
+    let url = '';
+    let close: () => Promise<void> = async () => {};
+
+    async function withBrain<T>(fn: (engine: BrainEngine) => Promise<T>): Promise<T> {
+      if (kind === 'pglite') return withPglite(home, fn);
+      const engine = new PostgresEngine();
+      await engine.connect({ database_url: url, poolSize: 4 });
+      __resetPrivateVisibilityCacheForTests();
+      try { return await fn(engine); } finally { await engine.disconnect(); }
+    }
+    async function brain(backend: TestBackend, name: string): Promise<void> {
+      await close();
+      close = async () => {};
+      home = join(temporary, `${backend}-${name}`);
+      mkdirSync(join(home, '.gbrain'), { recursive: true });
+      if (backend === 'postgres') {
+        const made = await isolatedPersistencePostgres(process.env.DATABASE_URL!);
+        ({ close } = made); url = made.databaseUrl;
+        writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'postgres', database_url: url, embedding_disabled: true }), { mode: 0o600 });
+      } else await cli(home, ['init', '--pglite', '--no-embedding']);
+      await withBrain(async engine => {
+        await seed(engine);
+        await restoreAs(engine, 'restore-1');
+        await dropSettings(engine);
+      });
+    }
+    async function restoreAs(engine: BrainEngine, restoreId: string): Promise<void> {
+      const rows = await engine.executeRaw<{ id: string; local_path: string | null }>('SELECT id, local_path FROM sources ORDER BY id');
+      await engine.transaction(async tx => {
+        await tx.executeRaw("SELECT set_config('gbrain.topology_change','on',true)");
+        await quarantineRestoredExecution(tx, { sources: rows.map(r => ({ ...r, managed_relative_path: null })), originalRoot: '/old', root: '/new', managedPaths: [], restoreId });
+      });
+    }
+    const run = async (...args: string[]) => JSON.parse((await cli(home, ['sources', ...args, '--json'])).out);
+    afterAll(async () => { await close(); });
+
+    test('the check names each source and counts its rows, prints no content and changes nothing; the repair previews, then closes every page', async () => {
+      await brain(kind, 'affected');
+      const before = await withBrain(async engine => {
+        expect((await readers(engine))[MEMBER]).toEqual([...SOURCES, DERIVED]);
+        return digest(engine);
+      });
+      const report = await run('check-restored');
+      expect(report).toMatchObject({ restored: true, needs_repair: true, pages_affected: 5, derived_pages: 1, untraced_rows: 0, next: ['gbrain', 'sources', 'repair-restored'] });
+      expect(report.notice).toContain('checked independently');
+      expect(report.sources.map((s: Record<string, unknown>) => [s.source_id, s.status, s.missing, s.pages])).toEqual([
+        ['src-checkout', 'needs_repair', { owner_only: true, extract_atoms: false }, 1], ['src-contacts', 'needs_repair', { owner_only: true }, 1],
+        ['src-imessage', 'needs_repair', { owner_only: true }, 1], ['src-url', 'needs_repair', { owner_only: true }, 1]]);
+      const text = (await cli(home, ['sources', 'check-restored'])).out;
+      expect(text).toContain('src-imessage: lost owner_only: true (1 pages, 0 facts)');
+      expect(text).toContain('Give nobody more access to this brain');
+      for (const word of ['canary', 'Planning', 'notes/', 'token.json', 'example.invalid']) expect(text + JSON.stringify(report)).not.toContain(word);
+      expect((await run('repair-restored')).applied).toBe(false);
+      expect(await withBrain(digest)).toEqual(before);
+
+      const applied = await run('repair-restored', '--apply');
+      expect(applied.repaired.map((r: { source_id: string }) => r.source_id)).toEqual(Object.keys(GUARDED).sort());
+      await withBrain(async engine => {
+        expect(await readers(engine)).toEqual(PRIVATE_TO_OWNER);
+        expectDetached(await sourceState(engine));
+      });
+      expect(await run('repair-restored', '--apply')).toMatchObject({ applied: true, repaired: [], marked_rows: 0 });
+      expect(await run('check-restored')).toMatchObject({ needs_repair: false, pages_affected: 0, next: null });
+    }, 240_000);
+
+    test('a setting or a source changed since the restore is left alone, and named ids limit the repair', async () => {
+      await brain(kind, 'changed');
+      await withBrain(async engine => {
+        await engine.updateSourceConfig('src-url', { owner_only: false });
+        await engine.updateSourceConfig('src-checkout', { extract_atoms: true });
+        await engine.executeRaw(`UPDATE sources SET config = '{"federated":true}'::jsonb WHERE id = 'src-contacts'`);
+      });
+      const before = await withBrain(sourceState);
+      expect(Object.fromEntries((await run('check-restored')).sources.map((s: { source_id: string; status: string }) => [s.source_id, s.status]))).toEqual({
+        'src-checkout': 'needs_repair', 'src-contacts': 'replaced', 'src-imessage': 'needs_repair', 'src-url': 'changed_since' });
+      expect((await cli(home, ['sources', 'check-restored'])).out).toContain('src-contacts: had owner_only: true; added again since the restore without owner_only, left alone');
+      expect((await cli(home, ['sources', 'repair-restored', 'open-src', '--apply', '--json'])).code).toBe(2);
+      expect((await run('repair-restored', 'src-imessage', '--apply')).repaired).toEqual([{ source_id: 'src-imessage', set: { owner_only: true } }]);
+      expect((await run('repair-restored', '--apply')).repaired).toEqual([{ source_id: 'src-checkout', set: { owner_only: true } }]);
+      const after = await withBrain(sourceState);
+      for (const id of ['src-url', 'src-contacts', OPEN]) expect(after[id]).toEqual(before[id]!);
+      expect(after['src-checkout']!.config).toMatchObject({ owner_only: true, extract_atoms: true });
+      expect(await run('check-restored')).toMatchObject({ needs_repair: false, notice: expect.stringContaining('checked independently') });
+    }, 240_000);
+
+    test('a page deleted after the restore: the check counts the rows derived from it and --include-untraced closes them', async () => {
+      await brain(kind, 'deleted');
+      await withBrain(engine => engine.executeRaw(`DELETE FROM pages WHERE slug = 'notes/src-imessage'`));
+      expect(await run('check-restored')).toMatchObject({ derived_pages: 0, untraced_rows: 1 });
+      expect(await run('repair-restored', '--include-untraced', '--apply')).toMatchObject({ marked_rows: 1 });
+      const seen = await withBrain(readers);
+      expect(seen[MEMBER]).toEqual([OPEN]);
+      expect(seen[OWNER]).toContain(DERIVED);
+      expect((await run('check-restored')).untraced_rows).toBe(0);
+    }, 240_000);
+
+    test('a second restore of an affected brain still leads back to the first one\'s settings; a broken record is reported', async () => {
+      await brain(kind, 'twice');
+      await withBrain(async engine => {
+        await engine.executeRaw(`UPDATE sources SET local_path = '/srv/example-again' WHERE id = 'src-imessage'`);
+        await restoreAs(engine, 'restore-2');
+        const plan = await planRestoredSources(engine);
+        expect(plan.restores).toBe(2);
+        expect(plan.sources.find(s => s.source_id === 'src-imessage')).toMatchObject({ status: 'needs_repair', missing: { owner_only: true } });
+        await engine.executeRaw(`UPDATE config SET value = 'not json' WHERE key = 'restore.restore-1.detached_execution'`);
+      });
+      const report = await run('check-restored');
+      expect(report).toMatchObject({ needs_repair: false, unreadable_records: ['restore.restore-1.detached_execution'] });
+      expect(report.no_record).toEqual(expect.arrayContaining(Object.keys(GUARDED)));
+      expect(report.notice).toContain('checked independently');
+    }, 240_000);
+  });
+}
+
+const TARGET = detectAddonTarget();
+const BUILT = join(REPO, 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
+const HAVE_ADDON = TARGET !== null && existsSync(BUILT);
+if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${BUILT} does not exist; run bun run rust:build`);
+
+test.skipIf(!HAVE_ADDON)('a Rust brain: the restore keeps the same settings on a detached source, connector off', async () => {
+  const addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
+  const root = join(temporary, 'rust-home'), into = join(temporary, 'rust-restored');
+  makeHome(root);
+  await seedBrain(addon, root, async b => { for (const [id, { config, path }] of Object.entries(GUARDED)) await b.upsertSource({ id, name: id, local_path: path ?? null, config }); });
+  await createBackup({ output: `${root}.gbrain-backup`, root, addon });
+  await restoreBackup({ archive: `${root}.gbrain-backup`, into, addon });
+  const store = await openRustStore(addon, brainDir(into));
+  try {
+    const state = await sourceState(store.brain as unknown as BrainEngine);
+    expectDetached(state);
+    for (const [id, { config }] of Object.entries(GUARDED)) expect({ id, ...settingsKeptOnRestore(state[id]!.config) }).toEqual({ id, ...settingsKeptOnRestore(config) });
+    expect(settingsKeptOnRestore(state.ext!.config)).toEqual({});
+  } finally { await store.close(); }
+  expect(JSON.parse(readFileSync(join(into, 'restore-receipt.json'), 'utf8')).state).toBe('ready');
+}, 120_000);

@@ -104,6 +104,10 @@ export function isCliReadOnlyConnect(
     return true;
   }
 
+  if ((command === 'sources' || command === 'repos') && (scoped[0] === 'check-restored' || (scoped[0] === 'repair-restored' && !scoped.includes('--apply')))) {
+    return true;
+  }
+
   if (command === 'serve' && isReadOnlyServeArgs(args) && serveSupportsReadOnlyConnect(opts?.engineKind)) {
     return true;
   }

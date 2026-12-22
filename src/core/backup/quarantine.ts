@@ -2,6 +2,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { BULK_CONFIG_EXCLUDED_WHERE } from '../config-snapshot.ts';
 import { parseSourceConfig } from '../sources-load.ts';
+import { settingsKeptOnRestore } from './restored-sources.ts';
 import { AgentInstallError, checkedRelativePath, confinedPath } from '../agent-install/state.ts';
 import { posix, win32 } from 'node:path';
 
@@ -57,6 +58,7 @@ export async function quarantineRestoredExecution(tx: BrainEngine, options: {
         ...(typeof config.federated === 'boolean' ? { federated: config.federated } : {}),
         ...(typeof config.strategy === 'string' ? { strategy: config.strategy } : {}),
         ...(config.qm_scope === true ? { qm_scope: true } : {}),
+        ...settingsKeptOnRestore(config),
         syncEnabled: false, restore_detached: options.restoreId,
       };
       await tx.executeRaw('UPDATE sources SET local_path = NULL, config = $1::text::jsonb WHERE id = $2', [JSON.stringify(detached), row.id]);
