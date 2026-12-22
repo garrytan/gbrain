@@ -156,7 +156,15 @@ describe.skipIf(!AGE && !REQUIRED)('the script in the guide and gbrain give the 
   });
 
   test('is the script whose checksum the guide gives', () => {
-    expect(readFileSync(join(dirname(SCRIPT), 'credential-custody.md'), 'utf8')).toContain(`\`${sha(readFileSync(SCRIPT))}\``);
+    const guide = readFileSync(join(dirname(SCRIPT), 'credential-custody.md'), 'utf8'), after = guide.slice(guide.indexOf('shasum -a 256 open-custody-backup.py'));
+    expect(/`([0-9a-f]{64})`/.exec(after)?.[1]).toBe(sha(readFileSync(SCRIPT)));
+  });
+
+  test('the guide gives each age download the checksum that CI pins for it', () => {
+    const guide = readFileSync(join(dirname(SCRIPT), 'credential-custody.md'), 'utf8'), pinned = readFileSync(join(import.meta.dir, '../scripts/ci-install-age.sh'), 'utf8');
+    const version = /^version=(\S+)$/m.exec(pinned)![1], pins = [...pinned.matchAll(/arch=(\w+); sha256=([0-9a-f]{64})/g)], rows = new Map([...guide.matchAll(/`(age-v[^`]+\.tar\.gz)` \| `([0-9a-f]{64})`/g)].map(row => [row[1], row[2]]));
+    expect([pins.length, pins.map(([, arch]) => rows.get(`age-${version}-linux-${arch}.tar.gz`))]).toEqual([2, pins.map(pin => pin[2])]);
+    expect([rows.size, new Set([...rows.values(), sha(readFileSync(SCRIPT))]).size]).toEqual([4, 5]);
   });
 
   test('names what a backup was made without', async () => {
@@ -288,6 +296,11 @@ describe.skipIf(!AGE && !REQUIRED)('the script in the guide and gbrain give the 
     const seen = join(m.root, 'seen'), watched = `import os,runpy,signal,sys\nout=open(${JSON.stringify(seen)},'w')\nmade=[0]\ndef hook(event,args):\n  if event in ('os.remove','os.rmdir'): out.write(f'{event} {args[1]}\\n'); out.flush()\n  if event=='open' and 'file-' in str(args[0]):\n    made[0]+=1\n    if made[0]==9: os.kill(os.getpid(),signal.SIGINT)\nsys.addaudithook(hook)\nsys.argv=sys.argv[1:]\nrunpy.run_path(sys.argv[0],run_name='__main__')`;
     const audited = spawnSync('python3', ['-I', '-c', watched, SCRIPT, file, saved, join(m.root, 'watched')], { env, encoding: 'utf8' }), deletes = readFileSync(seen, 'utf8').trim().split('\n').filter(row => row.length > 0);
     expect([audited.stderr, deletes.length > 5, deletes.filter(row => / (?:-1|None)$/.test(row))]).toEqual(['Stopped: it was interrupted. Nothing was written.\n', true, []]);
+    // The look at the name comes last. A file that takes the name while the bytes are read for the last time stays.
+    const late = join(m.root, 'late.unfinished'), swapped = `import os,runpy,signal,sys\nread=os.pread\nmade=[0]\nreads=[0]\ndef hook(event,args):\n  if event=='open' and 'file-' in str(args[0]):\n    made[0]+=1\n    if made[0]==9: os.kill(os.getpid(),signal.SIGINT)\ndef pread(fd,size,at):\n  data=read(fd,size,at)\n  reads[0]+=1\n  if reads[0]==10:\n    new=os.open(${JSON.stringify(join(m.root, 'theirs'))},os.O_WRONLY|os.O_CREAT,0o600)\n    os.write(new,data)\n    os.replace(${JSON.stringify(join(m.root, 'theirs'))},os.readlink(f'/proc/self/fd/{fd}'))\n  return data\nos.pread=pread\nsys.addaudithook(hook)\nsys.argv=sys.argv[1:]\nrunpy.run_path(sys.argv[0],run_name='__main__')`;
+    const beaten = spawnSync('python3', ['-I', '-c', swapped, SCRIPT, file, saved, join(m.root, 'late')], { env, encoding: 'utf8' });
+    expect([beaten.status, beaten.stderr, existsSync(late) ? readdirSync(late).length : 0]).toEqual([1, expect.stringContaining(`${late} is still there and can hold readable secrets`), 9]);
+    rmSync(late, { recursive: true });
     const open = spawnSync('bash', ['-c', `umask 0177; exec python3 -I "$@"`, 'x', SCRIPT, file, saved, join(m.root, 'not-private')], { env, encoding: 'utf8' });
     expect([open.status, open.stderr, existsSync(join(m.root, 'not-private.unfinished'))]).toEqual([1, expect.stringContaining('doesn\'t keep a folder to your account'), false]);
     const small = join(m.root, 'limited');

@@ -198,8 +198,8 @@ def private(place):
 
 def is_mine(name, place, made, files):
     """Whether the file at a name is the one that is open here, with nothing else in it. While it is open, no other file can have its number."""
-    mine, there = os.fstat(made[name]), os.stat(name, dir_fd=place, follow_symlinks=False)
     now = os.pread(made[name], len(files[name]) + 1, 0)
+    mine, there = os.fstat(made[name]), os.stat(name, dir_fd=place, follow_symlinks=False)
     return stat.S_ISREG(there.st_mode) and there.st_nlink == 1 and os.path.samestat(mine, there) and files[name].startswith(now)
 
 

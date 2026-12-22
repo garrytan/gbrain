@@ -66,7 +66,7 @@ describe('the gate in front of every deletion', () => {
     const allowed: Record<string, number> = {
       'core/custody/change.ts': 6, // staging of a change that is over, and the moves of one that passed the gate
       'core/custody/cover.ts': 2, // `discard`, behind the gate
-      'core/custody/made.ts': 4, // the one system call that deletes what the running command made and still holds open, and its two uses
+      'core/custody/made.ts': 1, // the one system call that deletes what the running command made and still holds open
       'core/custody/output.ts': 5, // records of finished commands, and a finished output that gets its name
       'core/custody/state.ts': 8, // a store that was never published, folder moves of `--start-over`, and its record
       'core/custody/unnamed.ts': 1, // an encrypted backup that gets its name, never over a file

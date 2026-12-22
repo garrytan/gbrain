@@ -918,9 +918,9 @@ describe('cleaning up never deletes a file that another program put there', () =
       const loose = join(m.root, `loose-${turn}`); writeFileSync(loose, bytes); const first = inoOf(loose); rmSync(loose); writeFileSync(loose, bytes); if (inoOf(loose) === first) reused++; rmSync(loose);
       const made = new Made(join(m.root, `f-${turn}`)), path = join(made.path, 'file');
       await holding(made, async () => { writeNewPrivateFile(path, bytes); });
-      expect([turn, made.isHeld(path)]).toEqual([turn, true]);
+      expect([turn, made.whenHeld(path, '', () => {})]).toEqual([turn, true]);
       const { atimeMs, mtimeMs } = statSync(path); rmSync(path); writeFileSync(path, bytes, { mode: 0o600 }); utimesSync(path, atimeMs / 1000, mtimeMs / 1000);
-      expect([turn, made.isHeld(path), made.drop(), readFileSync(path).equals(bytes)]).toEqual([turn, false, false, true]);
+      expect([turn, made.whenHeld(path, '', () => {}), made.drop(), readFileSync(path).equals(bytes)]).toEqual([turn, false, false, true]);
       made.close();
     }
     // Shows that this disk gives a number again at once when nobody holds the file. Without that this test would prove little.

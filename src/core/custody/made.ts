@@ -3,7 +3,8 @@
  * the same command made, that belongs to this user and that lets nobody else in. While a file is held open the disk can't
  * give its number to another one, so a file that something else put at its name always shows, also one with the same bytes.
  * Everything is looked at once before the first delete, and each thing again right before its own, through the handle of the
- * folder it is in. The first difference or doubt ends the cleaning, and what is left stays and is named.
+ * folder it is in: its bytes first and what stands at its name last, with nothing in between that and the delete. The first
+ * difference or doubt ends the cleaning, and what is left stays and is named.
  *
  * After a kill nothing is held any more, so no later command deletes any of it. It is private to its owner, and is named.
  *
@@ -27,23 +28,30 @@ function openIn(folder: number, name: string): number | null {
   const done = systemCall('openat', ['i32', 'ptr', 'i32'])?.(folder, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
   return done && done.result >= 0 ? done.result : null;
 }
-function deleteIn(folder: number, name: string, isFolder: boolean): void {
-  const done = systemCall('unlinkat', ['i32', 'ptr', 'i32'])?.(folder, name, isFolder ? REMOVE_FOLDER : 0);
-  if (done?.result !== 0) throw new Error('It could not be deleted.');
+type Remove = (folder: number, name: string, isFolder: boolean) => boolean;
+/** Loaded before the last look, because loading it opens files. */
+function remover(): Remove {
+  const call = systemCall('unlinkat', ['i32', 'ptr', 'i32']);
+  return (folder, name, isFolder) => call?.(folder, name, isFolder ? REMOVE_FOLDER : 0).result === 0;
 }
-/** Whether the thing at a name in an open folder is the one that is open as `held`. */
-function isAt(folder: number, name: string, held: number): boolean {
+/**
+ * Runs `then` when the thing at a name in an open folder is the one that is open as `held` and has not changed since `before`.
+ * Nothing else happens between that look and `then`.
+ */
+function whenStill(folder: number, name: string, before: BigIntStats, then: () => boolean): boolean {
   const fd = openIn(folder, name);
   if (fd === null) return false;
-  try { return keyOf(statOf(fd)) === keyOf(statOf(held)); } finally { closeSync(fd); }
+  try {
+    const now = statOf(fd);
+    return keyOf(now) === keyOf(before) && now.ctimeNs === before.ctimeNs && (now.isDirectory() || now.isFile() && now.nlink === 1n) && then();
+  } finally { closeSync(fd); }
 }
 /** Deletes an empty file that is open as `held`. False when it stays, because it isn't that one or isn't empty. */
 export function dropEmpty(path: string, held: number): boolean {
-  const folder = openFolder(dirname(path));
+  const folder = openFolder(dirname(path)), remove = remover();
   try {
-    if (statOf(held).size !== 0n || !isAt(folder, basename(path), held)) return false;
-    deleteIn(folder, basename(path), false);
-    return true;
+    const before = statOf(held);
+    return before.size === 0n && whenStill(folder, basename(path), before, () => remove(folder, basename(path), false));
   } catch { return false; } finally { closeSync(folder); } // silent-read-ok: the caller names it
 }
 
@@ -68,10 +76,14 @@ export class Made {
   holdFolder(path: string): void { this.#add({ fd: openFolder(path), bytes: null, length: 0 }); }
   /** Takes over the handle of a file that has the first `length` of these bytes. */
   addFile(fd: number, bytes: Uint8Array, length = bytes.length): Held { return this.#add({ fd, bytes, length }); }
-  /** Whether the file at this path is one that is held here, unchanged. */
-  isHeld(path: string): boolean {
-    const folder = openFolder(dirname(path));
-    try { this.#look({ folder, name: basename(path), path }); return true; } catch { return false; } finally { closeSync(folder); } // silent-read-ok: a doubt counts as no
+  /** Runs `then` when the file at this path is one that is held here, unchanged. */
+  whenHeld(path: string, step: string, then: () => void): boolean {
+    const folder = openFolder(dirname(path)), name = basename(path);
+    try {
+      let item: Item;
+      try { item = this.#look({ folder, name, path }); } catch { return false; } // silent-read-ok: a doubt counts as no
+      return this.#again(item, step, () => { then(); return true; });
+    } finally { closeSync(folder); }
   }
 
   #look({ folder, name, path }: Omit<Item, 'held'>): Item {
@@ -82,6 +94,13 @@ export class Made {
     const held = this.#all.get(keyOf(stat));
     if (!held || (held.bytes === null ? !stat.isDirectory() : !stat.isFile() || stat.nlink !== 1n || !hasBytes(held))) throw new Error('This command did not make it like that.');
     return { folder, name, path, held };
+  }
+  /** The last look at something, and what is done with it right after. */
+  #again({ folder, name, held }: Item, step: string, then: () => boolean): boolean {
+    const before = statOf(held.fd);
+    if (held.bytes !== null && !hasBytes(held)) return false;
+    reachedStep(step);
+    return whenStill(folder, name, before, then);
   }
   /** Everything in an open folder, each thing before the folder that holds it. */
   #inside(path: string, folder: number): Item[] {
@@ -94,12 +113,11 @@ export class Made {
   drop(): boolean {
     try {
       const root = this.#look({ folder: this.#parent, name: basename(this.path), path: this.path });
+      const remove = remover();
       for (const item of [...this.#inside(this.path, root.held.fd), root]) {
-        reachedStep(`delete ${item.path}`);
         // An empty folder goes from any disk. It holds nothing.
         if (item !== root && !isPrivateFolder(this.path, root.held.fd)) return false;
-        this.#look(item);
-        deleteIn(item.folder, item.name, item.held.bytes === null);
+        if (!this.#again(item, `delete ${item.path}`, () => remove(item.folder, item.name, item.held.bytes === null))) return false;
       }
       return true;
     } catch { return false; } // silent-read-ok: what stays is named by its record

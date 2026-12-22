@@ -305,7 +305,7 @@ above.
 
   | Computer | File | SHA-256 that `shasum` has to print |
   |---|---|---|
-  | Linux, Intel or AMD | `age-v1.4.0-linux-amd64.tar.gz` | `bc1f4c277540435bd78b7f4d0b04d7cbc030520ec4ee121ab3f43a9f41407cc2` |
+  | Linux, Intel or AMD | `age-v1.4.0-linux-amd64.tar.gz` | `63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd` |
   | Linux, ARM | `age-v1.4.0-linux-arm64.tar.gz` | `2d6f8a8c3eb30f365103993601a71fce71e57eeccf6a4c43c42192f899eab436` |
   | Mac, Apple silicon | `age-v1.4.0-darwin-arm64.tar.gz` | `4df1e454ac5385da12332df159e74c1c834cd59aac80dc084d0dcac3a9ce4876` |
   | Mac, Intel | `age-v1.4.0-darwin-amd64.tar.gz` | `1e85787809b37cd1917f67029f47f47ee9c9940545beb1f60e08ee5feac3fade` |
@@ -320,7 +320,7 @@ shasum -a 256 open-custody-backup.py
 ```
 
 The script that belongs to this guide has the SHA-256
-`20e0f1e5661e44f3696457419f8a8202f6e107d8344cf7c3866cb675a38f37fe`. **Save the script and this page with
+`3f88a5e97a6120a1bda324d09fe9518c36f7e785c8f39cc087af4f5462ec91aa`. **Save the script and this page with
 your recovery key,** so you never depend on a download.
 
 **3. Run it.** Name the backup, a file with the recovery key, a folder that doesn't exist yet, and the SHA-256 that you saved

@@ -150,9 +150,7 @@ async function swap(dirs: CustodyDirs, path: string, bytes: Uint8Array, file: Un
     nameNew(file, temporary);
     const fd = file.take();
     if (fd !== null) made.addFile(fd, bytes);
-    reachedStep(`place ${path}`);
-    if (!made.isHeld(temporary)) throw custodyError('custody_storage_error', 'Another program changed the temporary file, so nothing was replaced.');
-    renameSync(temporary, path);
+    if (!made.whenHeld(temporary, `place ${path}`, () => renameSync(temporary, path))) throw custodyError('custody_storage_error', 'Another program changed the temporary file, so nothing was replaced.');
     named.add(path);
   }, folderLeft(folder));
   if (mode !== 0o600) setMode(path, mode);

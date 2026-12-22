@@ -466,7 +466,7 @@ function exportFolder(dirs: CustodyDirs, input: RestoreInput): ReturnType<typeof
 /** The owner is told to delete that folder, so nothing else may be in it. */
 function requireOnlyReadable(folder: string, machineKey: string, dirs: CustodyDirs): void {
   if (isInside(resolveReal(machineKey), folder)) throw invalid('The machine key cannot go into the folder for --write-files. That folder is for readable copies that you delete.', { next: 'Name another new folder.', detail: { field: 'machine-key' } });
-  if ([dirs.home, dirs.creds].some(path => isInside(resolveReal(path), folder))) throw invalid('The folder of gbrain cannot be in the folder for --write-files. That folder is for readable copies that you delete.', { next: 'Name another new folder.', detail: { field: 'write-files' } });
+  if ([dirs.home, dirs.creds].some(path => isInside(resolveReal(path), folder))) throw invalid('The folder for --write-files is around the gbrain folder. It is for readable copies that you delete, so it has to be another one.', { next: 'Name another new folder.', detail: { field: 'write-files' } });
 }
 const readableOf = (groups: Group[]) => groups.flatMap(group => { const item = group.verdict === 'conflict' ? undefined : group.items[0]; return item?.document.value ? [{ id: group.id, version_id: item.entry.version_id, document: item.document, value: item.document.value }] : []; });
 
