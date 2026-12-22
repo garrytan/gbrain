@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
-use crate::meta::{read_regular_optional_file, write_atomic_file_synced};
+use crate::generation::FACTS;
+use crate::meta::read_regular_optional_file;
 use gbrain_contract::{ConsistentSnapshot, WalOp};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -141,6 +142,14 @@ pub struct WithdrawalKey {
     pub fingerprint: [u8; 32],
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+struct PageOrigin {
+    id: u64,
+    revision: u64,
+    source: String,
+    slug: String,
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct FactStoreDisk {
     facts: Vec<FactRecord>,
@@ -151,7 +160,51 @@ struct FactStoreDisk {
     #[serde(default)]
     deleted_slots: HashSet<u32>,
     #[serde(default)]
-    active_page_by_slot: HashMap<u32, u64>,
+    active_page_by_slot: HashMap<u32, PageOrigin>,
+}
+
+impl FactStoreDisk {
+    fn change_subject(&mut self, source: &str, old: &str, new: Option<&str>) {
+        if old.is_empty() || old == "*" || new == Some(old) {
+            return;
+        }
+        for keys in [&mut self.withdrawals_v2, &mut self.withdrawals_v1, &mut self.purges] {
+            *keys = keys.drain().filter_map(|mut key| {
+                if key.source_id == source && key.subject == old {
+                    key.subject = new?.to_owned();
+                }
+                Some(key)
+            }).collect();
+        }
+        self.legacy_prefixes = self.legacy_prefixes.drain().filter_map(|(src, mut subject, prefix)| {
+            if src == source && subject == old {
+                subject = new?.to_owned();
+            }
+            Some((src, subject, prefix))
+        }).collect();
+        self.facts.retain_mut(|fact| {
+            if fact.source_id == source {
+                for slug in [&mut fact.source_markdown_slug, &mut fact.entity_slug] {
+                    if slug.as_deref() == Some(old) {
+                        let Some(next) = new else {return false;};
+                        *slug = Some(next.to_owned());
+                    }
+                }
+            }
+            true
+        });
+    }
+
+    fn purge_page(&mut self, slot: u32, subject: Option<(&str, &str)>) {
+        if let Some(page) = self.active_page_by_slot.remove(&slot) {
+            self.change_subject(&page.source, &page.slug, None);
+        }
+        if let Some((source, slug)) = subject {
+            self.change_subject(source, slug, None);
+        }
+        self.facts.retain(|f| f.origin_dense_slot != Some(slot));
+        self.deleted_slots.remove(&slot);
+    }
 }
 
 pub struct FactStore {
@@ -166,6 +219,7 @@ pub struct FactStore {
 impl FactStore {
     pub fn open_or_empty(root: impl AsRef<Path>) -> io::Result<Self> {
         let root = root.as_ref().to_path_buf();
+        let _files = FACTS.open(&root)?;
         let path = root.join("facts_store.json");
         let inner = if let Some(raw) = read_regular_optional_file(&path)? {
             serde_json::from_slice(&raw).map_err(|e| {
@@ -205,7 +259,7 @@ impl FactStore {
             d => FactVectorState::MismatchedModel { dim: d },
         };
         let mut st = self.inner.write().unwrap();
-        let origin_page_id = origin_dense_slot.and_then(|s| st.active_page_by_slot.get(&s).copied());
+        let origin_page_id = origin_dense_slot.and_then(|s| st.active_page_by_slot.get(&s).map(|p| p.id));
         let rec = FactRecord {
             fact_id,
             source_id: source_id.to_string(),
@@ -234,7 +288,7 @@ impl FactStore {
                 if !st.facts.iter().any(|f| f.fact_id == record.assertion_id) {
                     let origin_page_id = record
                         .origin_dense_slot
-                        .and_then(|s| st.active_page_by_slot.get(&s).copied());
+                        .and_then(|s| st.active_page_by_slot.get(&s).map(|p| p.id));
                     st.facts.push(FactRecord {
                     fact_id: record.assertion_id,
                     source_id: record.source_id.clone(),
@@ -319,33 +373,33 @@ impl FactStore {
                 dense_slot,
                 source_id,
                 slug,
+                revision,
                 ..
             } => {
                 let was_deleted = st.deleted_slots.remove(dense_slot);
-                let prev_page_id = st.active_page_by_slot.insert(*dense_slot, *page_id);
-                let page_changed = prev_page_id.is_some_and(|prev| prev != *page_id);
-                let before = st.facts.len();
-                st.facts.retain(|f| {
+                let prev = st.active_page_by_slot.insert(*dense_slot, PageOrigin {
+                    id: *page_id, revision: *revision, source: source_id.clone(), slug: slug.clone(),
+                });
+                if let Some(old) = &prev
+                    && old.id == *page_id && old.source == *source_id
+                {
+                    st.change_subject(source_id, &old.slug, Some(slug));
+                }
+                st.facts.retain_mut(|f| {
                     if f.origin_dense_slot != Some(*dense_slot) {
                         return true;
                     }
-                    if let Some(pid) = f.origin_page_id
-                        && pid != *page_id
-                    {
+                    if f.source_id != *source_id || f.origin_page_id.is_some_and(|id| id != *page_id)
+                        || (f.origin_page_id.is_none() && (was_deleted || prev.is_some() ||
+                            f.source_markdown_slug.as_ref().is_some_and(|s| s != slug))) {
                         return false;
                     }
-                    if f.source_id != *source_id {
-                        return false;
+                    f.origin_page_id = Some(*page_id);
+                    if f.source_markdown_slug.is_some() {
+                        f.source_markdown_slug = Some(slug.clone());
                     }
-                    if (was_deleted || page_changed) && f.origin_page_id != Some(*page_id) {
-                        return false;
-                    }
-                    match f.source_markdown_slug.as_deref() {
-                        Some(existing_slug) => existing_slug == slug.as_str(),
-                        None => true,
-                    }
+                    true
                 });
-                mutated = was_deleted || prev_page_id != Some(*page_id) || st.facts.len() != before;
             }
             WalOp::DeletePage {
                 page_id,
@@ -353,7 +407,6 @@ impl FactStore {
                 ..
             } => {
                 let ins_del = st.deleted_slots.insert(*dense_slot);
-                let prev_page = st.active_page_by_slot.insert(*dense_slot, *page_id);
                 let mut bound_any = false;
                 for f in &mut st.facts {
                     if f.origin_dense_slot == Some(*dense_slot) && f.origin_page_id.is_none() {
@@ -361,14 +414,12 @@ impl FactStore {
                         bound_any = true;
                     }
                 }
-                mutated = ins_del || prev_page != Some(*page_id) || bound_any;
+                mutated = ins_del || bound_any;
             }
-            WalOp::PurgePage { dense_slot, .. } => {
-                let before = st.facts.len();
-                st.facts.retain(|f| f.origin_dense_slot != Some(*dense_slot));
-                let rem_del = st.deleted_slots.remove(dense_slot);
-                let rem_active = st.active_page_by_slot.remove(dense_slot).is_some();
-                mutated = st.facts.len() != before || rem_del || rem_active;
+            WalOp::PurgePage { dense_slot, page_id, .. } => {
+                if st.active_page_by_slot.get(dense_slot).is_none_or(|p| p.id == *page_id) {
+                    st.purge_page(*dense_slot, None);
+                }
             }
             _ => {
                 mutated = false;
@@ -388,26 +439,9 @@ impl FactStore {
         slug: Option<&str>,
     ) {
         let mut st = self.inner.write().unwrap();
-        let before = st.facts.len();
-        st.facts.retain(|f| {
-            if f.origin_dense_slot == Some(dense_slot) {
-                return false;
-            }
-            if let (Some(src), Some(sl)) = (source_id, slug)
-                && f.source_id == src
-                && (f.source_markdown_slug.as_deref() == Some(sl)
-                    || f.entity_slug.as_deref() == Some(sl))
-            {
-                return false;
-            }
-            true
-        });
-        let rem_del = st.deleted_slots.remove(&dense_slot);
-        let rem_active = st.active_page_by_slot.remove(&dense_slot).is_some();
-        if st.facts.len() != before || rem_del || rem_active {
-            self.dirty_gen.fetch_add(1, Ordering::AcqRel);
-            self.dirty.store(true, Ordering::Release);
-        }
+        st.purge_page(dense_slot, source_id.zip(slug));
+        self.dirty_gen.fetch_add(1, Ordering::AcqRel);
+        self.dirty.store(true, Ordering::Release);
     }
 
     pub fn subject_covers_fact(w_subject: &str, f: &FactRecord) -> bool {
@@ -435,7 +469,10 @@ impl FactStore {
         allowed_slots: Option<&roaring::RoaringBitmap>,
     ) -> bool {
         if let Some(slot) = f.origin_dense_slot {
-            if st.deleted_slots.contains(&slot) || snap.wal_tail_mask.is_deleted_or_purged(slot) {
+            let page = st.active_page_by_slot.get(&slot);
+            if st.deleted_slots.contains(&slot)
+                || !snap.wal_tail_mask.matches_page(slot, page.map(|p| (p.id, p.revision)))
+                || page.is_some_and(|p| Some(p.id) != f.origin_page_id || p.source != f.source_id) {
                 return true;
             }
             if let Some(allow) = allowed_slots
@@ -614,6 +651,7 @@ impl FactStore {
 
     pub fn persist(&self) -> io::Result<()> {
         let _pl = self.persist_lock.lock().unwrap();
+        let mut files = FACTS.open(&self.root)?;
         let is_dirty = self.dirty.load(Ordering::Acquire)
             || self.dirty_gen.load(Ordering::Acquire) != self.persisted_gen.load(Ordering::Acquire);
         if !is_dirty {
@@ -625,7 +663,8 @@ impl FactStore {
             let bytes = serde_json::to_vec(&*st).map_err(|e| io::Error::other(e.to_string()))?;
             (cur_gen, bytes)
         };
-        write_atomic_file_synced(&self.root, "facts_store.json", &raw)?;
+        files.put("facts_store.json", &raw)?;
+        files.commit()?;
         self.persisted_gen.fetch_max(snap_gen, Ordering::AcqRel);
         {
             let _st = self.inner.read().unwrap();

@@ -723,12 +723,19 @@ fn apply_op_to_tail_mask(
     match op {
         WalOp::PutPage {
             dense_slot,
+            page_id,
+            revision,
             acl_ref,
             is_public_world,
             edge_deltas,
             ..
         } => {
             mask.deleted_or_purged_slots.remove(dense_slot);
+            mask.page_versions.insert(*dense_slot, gbrain_contract::WalPageVersion {
+                page_id: *page_id,
+                revision: *revision,
+                public: *is_public_world,
+            });
             mask.shadowed_slots.insert(*dense_slot, lsn);
             let clamped_by_tail = mask
                 .acl_policy_overrides
@@ -750,6 +757,7 @@ fn apply_op_to_tail_mask(
         }
         WalOp::DeletePage { dense_slot, .. } | WalOp::PurgePage { dense_slot, .. } => {
             mask.deleted_or_purged_slots.insert(*dense_slot);
+            mask.page_versions.remove(dense_slot);
             mask.shadowed_slots.insert(*dense_slot, lsn);
             mask.policy_overrides.remove(dense_slot);
             mask.edge_deltas.retain(|ed| {
@@ -774,14 +782,16 @@ fn apply_op_to_tail_mask(
                         lsn,
                     },
                 );
-            }
-            if *acl_ref != 0 || !*is_public_world {
-                for ov in mask.policy_overrides.values_mut() {
+                for (slot, ov) in &mut mask.policy_overrides {
                     if ov.acl_ref == *acl_ref {
-                        ov.is_public_world = *is_public_world;
+                        ov.is_public_world = *is_public_world
+                            && mask.page_versions.get(slot).is_some_and(|v| v.public);
                         ov.lsn = lsn;
                     }
                 }
+            }
+            if *acl_ref != 0 {
+                return;
             }
             let clamped_by_tail = mask
                 .acl_policy_overrides
@@ -792,6 +802,9 @@ fn apply_op_to_tail_mask(
                 .is_none_or(|a| a.is_public_world);
             let effective_public = *is_public_world && clamped_by_tail && clamped_by_known;
             for &slot in affected_slots {
+                if let Some(version) = mask.page_versions.get_mut(&slot) {
+                    version.public = *is_public_world;
+                }
                 mask.policy_overrides.insert(
                     slot,
                     WalPolicyOverride {

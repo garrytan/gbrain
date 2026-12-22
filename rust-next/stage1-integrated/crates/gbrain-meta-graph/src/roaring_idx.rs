@@ -1,9 +1,9 @@
 #![forbid(unsafe_code)]
 
+use crate::generation::{ACL, INDEX, Generation};
 use crate::meta::{
     ensure_dir_0700, open_regular_optional_file, open_regular_required_file,
-    path_exists_no_symlink, read_regular_optional_file, remove_file_if_exists, sync_dir_path,
-    write_atomic_file_synced,
+    path_exists_no_symlink, read_regular_optional_file,
 };
 use gbrain_contract::{ConsistentSnapshot, WalOp};
 use roaring::RoaringBitmap;
@@ -22,6 +22,7 @@ pub const EMB_NULL: u8 = 2;
 pub const EMB_QUARANTINED: u8 = 3;
 pub const EMB_PENDING: u8 = 4;
 
+const VERSIONS: &str = "roaring_versions.json";
 const ROARING_MAGIC: &[u8; 8] = b"GBROAR01";
 const ROARING_DELTAS_MAGIC_V1: &[u8; 8] = b"GBRDEL01";
 const ROARING_DELTAS_MAGIC_V2: &[u8; 8] = b"GBRDEL02";
@@ -67,8 +68,11 @@ impl PageChunkRange {
 
 #[derive(Debug, Default)]
 pub struct RoaringBuildInput {
+    /// Slot to (page id, revision); a tail override cannot match an omitted binding.
+    pub page_versions: BTreeMap<u32, (u64, u64)>,
     pub live_pages: RoaringBitmap,
     pub deleted_pages: RoaringBitmap,
+    /// Page-local visibility, before applying the current rule.
     pub public_pages: RoaringBitmap,
     pub quarantined_pages: RoaringBitmap,
     pub by_type: BTreeMap<u32, RoaringBitmap>,
@@ -87,6 +91,10 @@ struct TocEntry {
 
 #[derive(Debug, Default)]
 struct LiveDeltaBitmaps {
+    page_versions: BTreeMap<u32, (u64, u64)>,
+    retired: RoaringBitmap,
+    retired_chunks: RoaringBitmap,
+    retirement_dirty: bool,
     added_live: RoaringBitmap,
     removed_live: RoaringBitmap,
     added_public: RoaringBitmap,
@@ -164,7 +172,7 @@ fn active_roaring_tags_filename(root: &Path) -> io::Result<Option<(String, bool)
     Ok(Some(("page_tags_auth.json".to_string(), false)))
 }
 
-/// Demand-paged Roaring bitmap index: `open()` reads ONLY the compact TOC (~8-16 KiB -> <2 ms),
+/// Demand-paged Roaring bitmap index: opening reads the TOC, page versions and deltas,
 /// loading compressed Roaring bitmaps lazily via `FileExt::read_at`.
 pub struct DemandRoaringIndex {
     instance_id: u64,
@@ -195,6 +203,13 @@ impl DemandRoaringIndex {
 
     pub fn open_or_empty(root: impl AsRef<Path>) -> io::Result<Self> {
         let root = root.as_ref().to_path_buf();
+        let acl_map = Policy5AclCache::load_policy_public_map(&root)?;
+        let _files = INDEX.open(&root).or_else(|error| {
+            if error.kind() == io::ErrorKind::NotFound {
+                load_roaring_gen_pointer(&root)?;
+            }
+            Err(error)
+        })?;
         let gen_ptr = load_roaring_gen_pointer(&root)?;
         let (path, pc_path, deltas_filename, required_tags_path, require_gen_files) =
             if let Some(ptr) = gen_ptr {
@@ -273,10 +288,11 @@ impl DemandRoaringIndex {
         }
 
         let mut deltas = Self::load_deltas_file(&root.join(&deltas_filename))?;
-        if path_exists_no_symlink(&root.join("acl_state.bin"))? {
-            for (acl_ref, is_pub) in Policy5AclCache::load_policy_public_map(&root)? {
-                deltas.acl_policy_public.entry(acl_ref).or_insert(is_pub);
-            }
+        if let Some(raw) = read_regular_optional_file(&root.join(VERSIONS))? {
+            deltas.page_versions = serde_json::from_slice(&raw)?;
+        }
+        for (acl_ref, is_pub) in acl_map {
+            deltas.acl_policy_public.entry(acl_ref).or_insert(is_pub);
         }
         Ok(Self {
             instance_id: NEXT_ROARING_INSTANCE_ID.fetch_add(1, Ordering::Relaxed),
@@ -295,9 +311,32 @@ impl DemandRoaringIndex {
         })
     }
 
+    fn encode_index(items: &[(u8, u32, Vec<u8>)]) -> Vec<u8> {
+        let header_and_toc = 12 + items.len() * 17;
+        let mut out = Vec::with_capacity(header_and_toc + 65536);
+        out.extend_from_slice(ROARING_MAGIC);
+        out.extend_from_slice(&(items.len() as u32).to_le_bytes());
+
+        let mut cur_off = header_and_toc as u64;
+        for (kind, key, blob) in items {
+            out.push(*kind);
+            out.extend_from_slice(&key.to_le_bytes());
+            out.extend_from_slice(&cur_off.to_le_bytes());
+            out.extend_from_slice(&(blob.len() as u32).to_le_bytes());
+            cur_off += blob.len() as u64;
+        }
+        for (_, _, blob) in items {
+            out.extend_from_slice(blob);
+        }
+
+        out
+    }
+
     pub fn build(root: impl AsRef<Path>, input: &RoaringBuildInput) -> io::Result<Self> {
         let root = root.as_ref();
         ensure_dir_0700(root)?;
+        let mut files = INDEX.open(root)?;
+        files.clear();
         let prev_ptr = load_roaring_gen_pointer(root)?;
         let next_gen = prev_ptr.as_ref().map(|p| p.generation + 1).unwrap_or(1);
 
@@ -332,23 +371,7 @@ impl DemandRoaringIndex {
             push_bm(KIND_EMB_STATE, st as u32, bm)?;
         }
 
-        let header_and_toc = 12 + items.len() * 17;
-        let mut out = Vec::with_capacity(header_and_toc + 65536);
-        out.extend_from_slice(ROARING_MAGIC);
-        out.extend_from_slice(&(items.len() as u32).to_le_bytes());
-
-        let mut cur_off = header_and_toc as u64;
-        for (kind, key, blob) in &items {
-            out.push(*kind);
-            out.extend_from_slice(&key.to_le_bytes());
-            out.extend_from_slice(&cur_off.to_le_bytes());
-            out.extend_from_slice(&(blob.len() as u32).to_le_bytes());
-            cur_off += blob.len() as u64;
-        }
-        for (_, _, blob) in &items {
-            out.extend_from_slice(blob);
-        }
-
+        let out = Self::encode_index(&items);
         let next_idx_name = format!("roaring_idx_g{next_gen}.bin");
         let next_pc_name = format!("page_chunks_g{next_gen}.bin");
         let next_deltas_name = format!("roaring_deltas_g{next_gen}.bin");
@@ -358,14 +381,15 @@ impl DemandRoaringIndex {
             None
         };
 
-        write_atomic_file_synced(root, &next_idx_name, &out)?;
+        files.put(&next_idx_name, &out)?;
+        files.put(VERSIONS, &serde_json::to_vec(&input.page_versions)?)?;
 
         let mut pc_buf =
             Vec::with_capacity(input.page_chunk_ranges.len() * PageChunkRange::ENCODED_BYTES);
         for r in &input.page_chunk_ranges {
             pc_buf.extend_from_slice(&r.encode());
         }
-        write_atomic_file_synced(root, &next_pc_name, &pc_buf)?;
+        files.put(&next_pc_name, &pc_buf)?;
         if let Some(ref tags_name) = next_tags_name {
             let mut tag_map: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
             for (&tag_id, bm) in &input.by_tag {
@@ -373,12 +397,8 @@ impl DemandRoaringIndex {
             }
             let tag_json = serde_json::to_vec(&tag_map)
                 .map_err(|e| io::Error::other(e.to_string()))?;
-            write_atomic_file_synced(root, tags_name, &tag_json)?;
+            files.put(tags_name, &tag_json)?;
         }
-        if remove_file_if_exists(&root.join(&next_deltas_name))? {
-            sync_dir_path(root)?;
-        }
-
         let next_ptr = RoaringGenPointer {
             generation: next_gen,
             roaring_idx: next_idx_name.clone(),
@@ -388,38 +408,14 @@ impl DemandRoaringIndex {
         };
         let ptr_json =
             serde_json::to_vec(&next_ptr).map_err(|e| io::Error::other(e.to_string()))?;
-        write_atomic_file_synced(root, "roaring_gen.json", &ptr_json)?;
-
-        // Unlink legacy and superseded generation files ONLY after roaring_gen.json is durable.
-        for legacy in [
-            "roaring_idx.bin",
-            "page_chunks.bin",
-            "roaring_deltas.bin",
-            "page_tags_auth.json",
-        ] {
-            remove_file_if_exists(&root.join(legacy))?;
-        }
-        if let Some(prev) = prev_ptr {
-            for old_name in [prev.roaring_idx, prev.page_chunks, prev.roaring_deltas]
-                .into_iter()
-                .chain(prev.tags_auth)
-            {
-                if old_name != next_idx_name
-                    && old_name != next_pc_name
-                    && old_name != next_deltas_name
-                    && next_tags_name.as_deref() != Some(old_name.as_str())
-                {
-                    remove_file_if_exists(&root.join(old_name))?;
-                }
-            }
-        }
-        sync_dir_path(root)?;
-
+        files.put("roaring_gen.json", &ptr_json)?;
+        files.commit()?;
         Self::open_or_empty(root)
     }
 
     /// Loads persisted authoritative `by_tag` mappings for derived index rebuilds.
     pub fn load_authoritative_tags(root: &Path) -> io::Result<HashMap<u32, RoaringBitmap>> {
+        let _files = INDEX.open(root)?;
         let Some((tags_name, required)) = active_roaring_tags_filename(root)? else {
             return Ok(HashMap::new());
         };
@@ -454,42 +450,32 @@ impl DemandRoaringIndex {
 
     /// Removes a physically purged slot from the active authoritative tags file if present.
     pub fn purge_slot_from_authoritative_tags(root: &Path, dense_slot: u32) -> io::Result<()> {
-        let Some((tags_name, required)) = active_roaring_tags_filename(root)? else {
-            return Ok(());
-        };
-        let p = root.join(&tags_name);
-        let raw = if required {
-            let mut f = open_regular_required_file(&p)?;
-            let mut buf = Vec::new();
-            io::Read::read_to_end(&mut f, &mut buf)?;
-            buf
-        } else {
-            match read_regular_optional_file(&p)? {
-                Some(raw) => raw,
-                None => return Ok(()),
-            }
-        };
-        let mut map: BTreeMap<u32, Vec<u32>> = serde_json::from_slice(&raw).map_err(|e| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("corrupt {tags_name}: {e}"),
-            )
-        })?;
-        let mut changed = false;
-        for slots in map.values_mut() {
-            let before = slots.len();
-            slots.retain(|&s| s != dense_slot);
-            if slots.len() != before {
-                changed = true;
-            }
-        }
-        map.retain(|_, slots| !slots.is_empty());
-        if changed {
-            let tag_json = serde_json::to_vec(&map)
-                .map_err(|e| io::Error::other(e.to_string()))?;
-            write_atomic_file_synced(root, &tags_name, &tag_json)?;
+        Self::purge_tags(root, &RoaringBitmap::from_iter([dense_slot]))
+    }
+
+    pub(crate) fn purge_tags(root: &Path, retired: &RoaringBitmap) -> io::Result<()> {
+        let mut files = INDEX.open(root)?;
+        let Some((name, _)) = active_roaring_tags_filename(root)? else { return Ok(()); };
+        if Self::stage_tags(root, &mut files, &name, retired)? {
+            files.commit()?;
         }
         Ok(())
+    }
+
+    fn stage_tags(root: &Path, files: &mut Generation, name: &str, retired: &RoaringBitmap) -> io::Result<bool> {
+        let Some(raw) = read_regular_optional_file(&root.join(name))? else { return Ok(false); };
+        let mut tags: BTreeMap<u32, Vec<u32>> = serde_json::from_slice(&raw)?;
+        let mut changed = false;
+        for slots in tags.values_mut() {
+            let before = slots.len();
+            slots.retain(|&s| !retired.contains(s));
+            changed |= before != slots.len();
+        }
+        if changed {
+            tags.retain(|_, slots| !slots.is_empty());
+            files.put(name, &serde_json::to_vec(&tags)?)?;
+        }
+        Ok(changed)
     }
 
     pub fn disk_bytes(&self) -> u64 {
@@ -529,32 +515,50 @@ impl DemandRoaringIndex {
         Ok(arc)
     }
 
+    fn retire_slot(&self, d: &mut LiveDeltaBitmaps, slot: u32) -> io::Result<()> {
+        if let Some(range) = self.disk_chunk_range(slot)? {
+            d.retired_chunks.insert_range(range.first_chunk_id..range.first_chunk_id.saturating_add(u32::from(range.chunk_count)));
+        }
+        d.retirement_dirty |= d.retired.insert(slot);
+        d.page_versions.remove(&slot);
+        d.page_chunks_overlay.remove(&slot);
+        d.slot_type_override.remove(&slot);
+        d.slot_source_override.remove(&slot);
+        d.slot_acl_override.remove(&slot);
+        for map in [
+            &mut d.by_type_add, &mut d.by_type_rem, &mut d.by_source_add,
+            &mut d.by_source_rem, &mut d.by_acl_add, &mut d.by_acl_rem,
+        ] {
+            map.retain(|_, bm| {
+                bm.remove(slot);
+                !bm.is_empty()
+            });
+        }
+        Ok(())
+    }
+
     pub fn apply_wal_op(
         &self,
         op: &WalOp,
         type_id: Option<u16>,
         source_id: Option<u16>,
     ) -> io::Result<()> {
-        let (disk_acl_bm, disk_live_bm, disk_quar_bm) =
-            if let WalOp::UpdatePolicy { acl_ref, .. } = op {
-                (
-                    Some(self.load_disk_bitmap(KIND_BY_ACL, *acl_ref)?),
-                    Some(self.load_disk_bitmap(KIND_LIVE_PAGES, 0)?),
-                    Some(self.load_disk_bitmap(KIND_QUARANTINED_PAGES, 0)?),
-                )
-            } else {
-                (None, None, None)
-            };
         let mut d = self.deltas.write().unwrap();
         let mut mutated = true;
         match op {
             WalOp::PutPage {
                 dense_slot,
+                page_id,
+                revision,
                 acl_ref,
                 is_public_world,
                 chunks,
                 ..
             } => {
+                if d.page_versions.get(dense_slot).is_some_and(|(id, _)| id != page_id) {
+                    self.retire_slot(&mut d, *dense_slot)?;
+                }
+                d.page_versions.insert(*dense_slot, (*page_id, *revision));
                 let all_quarantined = !chunks.is_empty()
                     && chunks
                         .iter()
@@ -567,9 +571,7 @@ impl DemandRoaringIndex {
                 } else {
                     d.removed_live.remove(*dense_slot);
                     d.added_live.insert(*dense_slot);
-                    let effective_public = *is_public_world
-                        && d.acl_policy_public.get(acl_ref).copied().unwrap_or(true);
-                    if effective_public {
+                    if *is_public_world {
                         d.removed_public.remove(*dense_slot);
                         d.added_public.insert(*dense_slot);
                     } else {
@@ -644,7 +646,14 @@ impl DemandRoaringIndex {
                     );
                 }
             }
-            WalOp::DeletePage { dense_slot, .. } | WalOp::PurgePage { dense_slot, .. } => {
+            WalOp::PurgePage { dense_slot, .. } => {
+                self.retire_slot(&mut d, *dense_slot)?;
+                d.added_live.remove(*dense_slot);
+                d.removed_live.insert(*dense_slot);
+                d.added_public.remove(*dense_slot);
+                d.removed_public.insert(*dense_slot);
+            }
+            WalOp::DeletePage { dense_slot, .. } => {
                 d.added_live.remove(*dense_slot);
                 d.removed_live.insert(*dense_slot);
                 d.added_public.remove(*dense_slot);
@@ -678,78 +687,25 @@ impl DemandRoaringIndex {
                 affected_slots,
                 ..
             } => {
-                // Keep policy-level visibility aligned with WAL and Policy5AclCache:
-                // per-slot UpdatePolicy(acl_ref=0, is_public_world=true, affected_slots=[..])
-                // never lifts a blanket acl_ref=0 demotion.
-                let is_policy_level =
-                    *acl_ref != 0 || !*is_public_world || affected_slots.is_empty();
-                let mut policy_state_mutated = false;
-                if is_policy_level {
+                if *acl_ref != 0 || !*is_public_world || affected_slots.is_empty() {
                     d.acl_policy_public.insert(*acl_ref, *is_public_world);
-                    policy_state_mutated = true;
                 }
-                let effective_public = *is_public_world
-                    && d.acl_policy_public.get(acl_ref).copied().unwrap_or(true);
-                // For acl_ref==0 with is_public_world==true, NEVER sweep all existing by_acl(0) slots
-                // because private acl_ref==0 pages (is_public_world==false) share acl_ref==0!
-                // Only target explicitly named affected_slots.
-                let mut target_slots = if *acl_ref == 0 && *is_public_world {
-                    RoaringBitmap::new()
-                } else {
-                    let mut bm = disk_acl_bm
-                        .as_ref()
-                        .map(|a| (**a).clone())
-                        .unwrap_or_default();
-                    if let Some(add) = d.by_acl_add.get(acl_ref) {
-                        bm |= add;
-                    }
-                    if let Some(rem) = d.by_acl_rem.get(acl_ref) {
-                        bm -= rem;
-                    }
-                    for (&slot, &cur_acl) in &d.slot_acl_override {
-                        if cur_acl != *acl_ref {
+                if *acl_ref == 0 {
+                    for &slot in affected_slots {
+                        if let Some(old) = d.slot_acl_override.insert(slot, 0)
+                            && let Some(bm) = d.by_acl_add.get_mut(&old) {
                             bm.remove(slot);
                         }
-                    }
-                    bm
-                };
-                let mut acl_override_mutated = false;
-                for &slot in affected_slots {
-                    acl_override_mutated = true;
-                    if let Some(old_acl) = d.slot_acl_override.insert(slot, *acl_ref)
-                        && old_acl != *acl_ref
-                    {
-                        if let Some(a) = d.by_acl_add.get_mut(&old_acl) {
-                            a.remove(slot);
+                        d.by_acl_add.entry(0).or_default().insert(slot);
+                        if let Some(bm) = d.by_acl_rem.get_mut(&0) { bm.remove(slot); }
+                        if *is_public_world {
+                            d.removed_public.remove(slot);
+                            d.added_public.insert(slot);
+                        } else {
+                            d.added_public.remove(slot);
+                            d.removed_public.insert(slot);
                         }
-                        d.by_acl_rem.entry(old_acl).or_default().insert(slot);
                     }
-                    if let Some(r) = d.by_acl_rem.get_mut(acl_ref) {
-                        r.remove(slot);
-                    }
-                    d.by_acl_add.entry(*acl_ref).or_default().insert(slot);
-                    target_slots.insert(slot);
-                }
-                if effective_public && !target_slots.is_empty() {
-                    let mut live_now = disk_live_bm
-                        .as_ref()
-                        .map(|a| (**a).clone())
-                        .unwrap_or_default();
-                    if let Some(q) = disk_quar_bm.as_ref() {
-                        live_now -= q.as_ref();
-                    }
-                    live_now |= &d.added_live;
-                    live_now -= &d.removed_live;
-                    target_slots &= &live_now;
-                }
-                if target_slots.is_empty() {
-                    mutated = acl_override_mutated || policy_state_mutated;
-                } else if effective_public {
-                    d.removed_public -= &target_slots;
-                    d.added_public |= &target_slots;
-                } else {
-                    d.added_public -= &target_slots;
-                    d.removed_public |= &target_slots;
                 }
             }
             _ => {
@@ -790,35 +746,19 @@ impl DemandRoaringIndex {
                 .iter()
                 .filter_map(|(&acl_ref, &is_pub)| (!is_pub).then_some(acl_ref))
                 .collect();
-            let mut demoted_disk_bms: Vec<(u32, Arc<RoaringBitmap>)> =
-                Vec::with_capacity(demoted_acls.len());
-            for acl_ref in demoted_acls {
-                demoted_disk_bms.push((acl_ref, self.load_disk_bitmap(KIND_BY_ACL, acl_ref)?));
+            let mut bm = (*disk).clone();
+            {
+                let d = self.deltas.read().unwrap();
+                bm -= &d.retired;
+                bm |= &d.added_public;
+                bm -= &d.removed_public;
             }
-            let d = self.deltas.read().unwrap();
+            for acl_ref in demoted_acls {
+                bm -= self.by_acl(acl_ref)?;
+            }
             let g = self.dirty_gen.load(Ordering::Acquire);
             if g != pre_gen {
                 continue;
-            }
-            let mut bm = (*disk).clone();
-            bm |= &d.added_public;
-            bm -= &d.removed_public;
-            for (acl_ref, disk_acl) in &demoted_disk_bms {
-                if d.acl_policy_public.get(acl_ref) == Some(&false) {
-                    let mut acl_slots = (**disk_acl).clone();
-                    if let Some(add) = d.by_acl_add.get(acl_ref) {
-                        acl_slots |= add;
-                    }
-                    if let Some(rem) = d.by_acl_rem.get(acl_ref) {
-                        acl_slots -= rem;
-                    }
-                    for (&slot, &cur_acl) in &d.slot_acl_override {
-                        if cur_acl != *acl_ref {
-                            acl_slots.remove(slot);
-                        }
-                    }
-                    bm -= &acl_slots;
-                }
             }
             break (g, Arc::new(bm));
         };
@@ -836,28 +776,13 @@ impl DemandRoaringIndex {
     pub fn public_pages_for_snapshot(&self, snap: &ConsistentSnapshot) -> io::Result<RoaringBitmap> {
         let live = self.live_pages(snap)?;
         let mut bm = (*self.public_pages_arc()?).clone();
-        let persisted_acl_public = self.deltas.read().unwrap().acl_policy_public.clone();
         for (&acl_ref, ov) in &snap.wal_tail_mask.acl_policy_overrides {
             if !ov.is_public_world {
                 bm -= self.by_acl(acl_ref)?;
-            } else if acl_ref != 0 {
-                bm |= self.by_acl(acl_ref)? & &live;
             }
         }
         for (&slot, ov) in &snap.wal_tail_mask.policy_overrides {
-            let (eff_acl, tail_pub) = snap
-                .wal_tail_mask
-                .resolve_policy_override(slot, ov.acl_ref)
-                .map(|(a, p, _)| (a, p))
-                .unwrap_or((ov.acl_ref, ov.is_public_world));
-            let persisted_pub = if snap.wal_tail_mask.acl_policy_overrides.contains_key(&eff_acl) {
-                true
-            } else {
-                persisted_acl_public.get(&eff_acl).copied().unwrap_or(true)
-            };
-            if tail_pub && persisted_pub && live.contains(slot) {
-                bm.insert(slot);
-            } else {
+            if !ov.is_public_world {
                 bm.remove(slot);
             }
         }
@@ -872,8 +797,14 @@ impl DemandRoaringIndex {
         let d = self.deltas.read().unwrap();
         bm |= &d.added_live;
         bm -= &d.removed_live;
-        for &slot in &snap.wal_tail_mask.deleted_or_purged_slots {
+        let mask = &snap.wal_tail_mask;
+        for &slot in &mask.deleted_or_purged_slots {
             bm.remove(slot);
+        }
+        for &slot in mask.shadowed_slots.keys().chain(mask.policy_overrides.keys()).chain(mask.page_versions.keys()) {
+            if !mask.matches_page(slot, d.page_versions.get(&slot).copied()) {
+                bm.remove(slot);
+            }
         }
         Ok(bm)
     }
@@ -881,6 +812,7 @@ impl DemandRoaringIndex {
     pub fn by_type(&self, type_id: u32) -> io::Result<RoaringBitmap> {
         let mut bm = (*self.load_disk_bitmap(KIND_BY_TYPE, type_id)?).clone();
         let d = self.deltas.read().unwrap();
+        bm -= &d.retired;
         if let Some(add) = d.by_type_add.get(&type_id) {
             bm |= add;
         }
@@ -899,6 +831,7 @@ impl DemandRoaringIndex {
     pub fn by_source(&self, source_id: u32) -> io::Result<RoaringBitmap> {
         let mut bm = (*self.load_disk_bitmap(KIND_BY_SOURCE, source_id)?).clone();
         let d = self.deltas.read().unwrap();
+        bm -= &d.retired;
         if let Some(add) = d.by_source_add.get(&source_id) {
             bm |= add;
         }
@@ -915,12 +848,13 @@ impl DemandRoaringIndex {
     }
 
     pub fn by_tag(&self, tag_id: u32) -> io::Result<RoaringBitmap> {
-        Ok((*self.load_disk_bitmap(KIND_BY_TAG, tag_id)?).clone())
+        Ok(self.load_disk_bitmap(KIND_BY_TAG, tag_id)?.as_ref() - &self.deltas.read().unwrap().retired)
     }
 
     pub fn by_acl(&self, acl_ref: u32) -> io::Result<RoaringBitmap> {
         let mut bm = (*self.load_disk_bitmap(KIND_BY_ACL, acl_ref)?).clone();
         let d = self.deltas.read().unwrap();
+        bm -= &d.retired;
         if let Some(add) = d.by_acl_add.get(&acl_ref) {
             bm |= add;
         }
@@ -936,13 +870,22 @@ impl DemandRoaringIndex {
     }
 
     pub fn emb_state_chunks(&self, state: u8) -> io::Result<Arc<RoaringBitmap>> {
-        self.load_disk_bitmap(KIND_EMB_STATE, u32::from(state))
+        let disk = self.load_disk_bitmap(KIND_EMB_STATE, u32::from(state))?;
+        let d = self.deltas.read().unwrap();
+        if d.retired_chunks.is_empty() { return Ok(disk); }
+        Ok(Arc::new(disk.as_ref() - &d.retired_chunks))
     }
 
     pub fn page_chunk_range(&self, dense_slot: u32) -> io::Result<Option<PageChunkRange>> {
-        if let Some(&r) = self.deltas.read().unwrap().page_chunks_overlay.get(&dense_slot) {
+        let d = self.deltas.read().unwrap();
+        if let Some(&r) = d.page_chunks_overlay.get(&dense_slot) {
             return Ok(Some(r));
         }
+        if d.retired.contains(dense_slot) { return Ok(None); }
+        self.disk_chunk_range(dense_slot)
+    }
+
+    fn disk_chunk_range(&self, dense_slot: u32) -> io::Result<Option<PageChunkRange>> {
         let fguard = self.page_chunks_file.read().unwrap();
         let Some(f) = fguard.as_ref() else {
             return Ok(None);
@@ -977,7 +920,7 @@ impl DemandRoaringIndex {
             for slot in pages.iter() {
                 let r = if let Some(&ov) = deltas.page_chunks_overlay.get(&slot) {
                     ov
-                } else if slot < max_slots {
+                } else if slot < max_slots && !deltas.retired.contains(slot) {
                     f.read_exact_at(&mut buf, u64::from(slot) * 8)?;
                     PageChunkRange::decode(&buf)
                 } else {
@@ -1232,6 +1175,32 @@ impl DemandRoaringIndex {
         Ok(d)
     }
 
+    fn stage_retired(&self, files: &mut Generation, ptr: &RoaringGenPointer, retired: &RoaringBitmap, chunks: &RoaringBitmap) -> io::Result<()> {
+        let mut ranges = read_regular_optional_file(&self.root.join(&ptr.page_chunks))?.ok_or_else(|| io::Error::other("missing page ranges"))?;
+        for slot in retired {
+            let offset = slot as usize * PageChunkRange::ENCODED_BYTES;
+            if let Some(bytes) = ranges.get_mut(offset..offset + PageChunkRange::ENCODED_BYTES) {
+                bytes.fill(0);
+            }
+        }
+        let keys: BTreeSet<_> = self.toc.read().unwrap().keys().copied().collect();
+        let mut items = Vec::new();
+        for (kind, key) in keys {
+            let masked = if kind == KIND_EMB_STATE { chunks } else { retired };
+            let bm = self.load_disk_bitmap(kind, key)?.as_ref() - masked;
+            if bm.is_empty() && kind >= KIND_BY_TYPE {continue;}
+            let mut buf = Vec::new();
+            bm.serialize_into(&mut buf)?;
+            items.push((kind, key, buf));
+        }
+        files.put(&ptr.roaring_idx, &Self::encode_index(&items))?;
+        files.put(&ptr.page_chunks, &ranges)?;
+        if let Some(name) = &ptr.tags_auth {
+            Self::stage_tags(&self.root, files, name, retired)?;
+        }
+        Ok(())
+    }
+
     pub fn is_deltas_dirty(&self) -> bool {
         self.deltas_dirty.load(Ordering::Acquire)
             || self.dirty_gen.load(Ordering::Acquire) != self.persisted_gen.load(Ordering::Acquire)
@@ -1239,10 +1208,11 @@ impl DemandRoaringIndex {
 
     pub fn persist_acl_and_live_updates(&self) -> io::Result<()> {
         let _pl = self.persist_lock.lock().unwrap();
+        let mut files = INDEX.open(&self.root)?;
         if !self.is_deltas_dirty() {
             return Ok(());
         }
-        let (snap_gen, buf) = {
+        let (snap_gen, buf, versions, retired) = {
             let d = self.deltas.read().unwrap();
             let cur_gen = self.dirty_gen.load(Ordering::Acquire);
             let mut out = Vec::with_capacity(512);
@@ -1291,13 +1261,24 @@ impl DemandRoaringIndex {
                 out.extend_from_slice(&acl_ref.to_le_bytes());
                 out.push(u8::from(is_pub));
             }
-            (cur_gen, out)
+            let retired = d.retirement_dirty.then(|| (d.retired.clone(), d.retired_chunks.clone()));
+            (cur_gen, out, serde_json::to_vec(&d.page_versions)?, retired)
         };
-        write_atomic_file_synced(&self.root, &self.deltas_filename, &buf)?;
+        let ptr = load_roaring_gen_pointer(&self.root)?;
+        if ptr.as_ref().map_or("roaring_deltas.bin", |p| &p.roaring_deltas) != self.deltas_filename {
+            return Err(io::Error::other("index generation changed; reopen before writing"));
+        }
+        if let (Some(ptr), Some((slots, chunks))) = (ptr, retired) {
+            self.stage_retired(&mut files, &ptr, &slots, &chunks)?;
+        }
+        files.put(VERSIONS, &versions)?;
+        files.put(&self.deltas_filename, &buf)?;
+        files.commit()?;
         self.persisted_gen.fetch_max(snap_gen, Ordering::AcqRel);
         {
-            let _d = self.deltas.read().unwrap();
+            let mut d = self.deltas.write().unwrap();
             if self.dirty_gen.load(Ordering::Acquire) == snap_gen {
+                d.retirement_dirty = false;
                 self.deltas_dirty.store(false, Ordering::Release);
             }
         }
@@ -1401,6 +1382,7 @@ impl Policy5AclCache {
 
     pub fn open_or_empty(root: impl AsRef<Path>) -> io::Result<Self> {
         let root = root.as_ref().to_path_buf();
+        let _files = ACL.open(&root)?;
         let path = root.join("acl_state.bin");
         let (
             mut policies,
@@ -1494,6 +1476,7 @@ impl Policy5AclCache {
             return Ok(());
         };
         let _pl = self.persist_lock.lock().unwrap();
+        let mut files = ACL.open(root)?;
         let pe = self.policy_epoch.fetch_max(policy_epoch, Ordering::AcqRel).max(policy_epoch);
         let ge = self
             .caller_grant_epoch
@@ -1529,7 +1512,8 @@ impl Policy5AclCache {
             let bytes = serde_json::to_vec(&disk).map_err(|e| io::Error::other(e.to_string()))?;
             (cur_gen, bytes)
         };
-        write_atomic_file_synced(root, "acl_state.bin", &payload)?;
+        files.put("acl_state.bin", &payload)?;
+        files.commit()?;
         self.persisted_gen.fetch_max(snap_gen, Ordering::AcqRel);
         self.persisted_policy_epoch.fetch_max(pe, Ordering::AcqRel);
         self.persisted_caller_grant_epoch.fetch_max(ge, Ordering::AcqRel);
@@ -1832,7 +1816,7 @@ impl Policy5AclCache {
         with_prefix: &str,
         snap: &ConsistentSnapshot,
         ignore_grant: bool,
-    ) -> (BTreeSet<u32>, BTreeSet<u32>, BTreeSet<u32>, HashMap<u32, bool>) {
+    ) -> (BTreeSet<u32>, BTreeSet<u32>, BTreeSet<u32>) {
         let persisted_globally_revoked = st.revoked_principals.contains(principal)
             || st.revoked_principals.contains(bare)
             || st.revoked_principals.contains(with_prefix);
@@ -1862,7 +1846,6 @@ impl Policy5AclCache {
         let mut pub_refs = BTreeSet::new();
         let mut non_pub_refs = BTreeSet::new();
         let mut granted_pub_refs = BTreeSet::new();
-        let mut pub_map = HashMap::with_capacity(all_refs.len());
 
         for acl_ref in all_refs {
             let effective_rule: Option<AclPolicyRule> = if !ignore_grant
@@ -1889,9 +1872,6 @@ impl Policy5AclCache {
             };
 
             let effective_public = effective_rule.as_ref().is_some_and(|r| r.is_public_world);
-            if effective_rule.is_some() {
-                pub_map.insert(acl_ref, effective_public);
-            }
             if effective_public {
                 pub_refs.insert(acl_ref);
             }
@@ -1942,7 +1922,7 @@ impl Policy5AclCache {
             }
         }
 
-        (pub_refs, non_pub_refs, granted_pub_refs, pub_map)
+        (pub_refs, non_pub_refs, granted_pub_refs)
     }
 
     /// Returns only live pages explicitly granted to principal via a NON-public ACL rule
@@ -1955,7 +1935,7 @@ impl Policy5AclCache {
     ) -> io::Result<RoaringBitmap> {
         let (bare, with_prefix) = Self::principal_aliases(principal);
         let ignore_grant = self.bug_ignore_caller_grant_epoch.load(Ordering::SeqCst);
-        let (_, allowed_refs, _, effective_public_map) = {
+        let (_, allowed_refs, _) = {
             let st = self.state.read().unwrap();
             Self::effective_acl_sets(&st, principal, bare, &with_prefix, snap, ignore_grant)
         };
@@ -1963,20 +1943,6 @@ impl Policy5AclCache {
         let mut allowed = RoaringBitmap::new();
         for &r in &allowed_refs {
             allowed |= roaring.by_acl(r)?;
-        }
-        for (&slot, ov) in &snap.wal_tail_mask.policy_overrides {
-            let effective_public = effective_public_map
-                .get(&ov.acl_ref)
-                .copied()
-                .unwrap_or(ov.is_public_world);
-            let can_write = !effective_public
-                && !ov.is_public_world
-                && allowed_refs.contains(&ov.acl_ref);
-            if can_write {
-                allowed.insert(slot);
-            } else {
-                allowed.remove(slot);
-            }
         }
         allowed &= &live;
         Ok(allowed)
@@ -2021,6 +1987,8 @@ impl Policy5AclCache {
         let has_tail_acl_effects = !ignore_grant
             && (globally_revoked
                 || !snap.wal_tail_mask.policy_overrides.is_empty()
+                || !snap.wal_tail_mask.shadowed_slots.is_empty()
+                || !snap.wal_tail_mask.page_versions.is_empty()
                 || !snap.wal_tail_mask.acl_policy_overrides.is_empty()
                 || snap.wal_tail_mask.is_principal_revoked_since(principal, 0)
                 || snap
@@ -2041,49 +2009,22 @@ impl Policy5AclCache {
         }
 
         self.cache_misses.fetch_add(1, Ordering::Relaxed);
-        let (public_refs, non_public_refs, granted_pub_refs, effective_public_map) = {
+        let (public_refs, non_public_refs, granted_pub_refs) = {
             let st = self.state.read().unwrap();
             Self::effective_acl_sets(&st, principal, bare, &with_prefix, snap, ignore_grant)
         };
 
         let live = roaring.live_pages(snap)?;
-        let pub_pages = roaring.public_pages_arc()?;
+        let pub_pages = roaring.public_pages_for_snapshot(snap)?;
         let mut allowed = RoaringBitmap::new();
         for &r in &public_refs {
-            let promoted_in_tail = !ignore_grant
-                && r != 0
-                && snap
-                    .wal_tail_mask
-                    .acl_policy_overrides
-                    .get(&r)
-                    .is_some_and(|ov| ov.is_public_world);
-            if promoted_in_tail {
-                allowed |= roaring.by_acl(r)?;
-            } else {
-                allowed |= roaring.by_acl(r)? & pub_pages.as_ref();
-            }
+            allowed |= roaring.by_acl(r)? & &pub_pages;
         }
         for &r in &granted_pub_refs {
             allowed |= roaring.by_acl(r)?;
         }
         for &r in &non_public_refs {
             allowed |= roaring.by_acl(r)?;
-        }
-        for (&slot, ov) in &snap.wal_tail_mask.policy_overrides {
-            let effective_acl_public = effective_public_map
-                .get(&ov.acl_ref)
-                .copied()
-                .unwrap_or(ov.is_public_world);
-            let can_see = if !ov.is_public_world || !effective_acl_public {
-                non_public_refs.contains(&ov.acl_ref) || granted_pub_refs.contains(&ov.acl_ref)
-            } else {
-                true
-            };
-            if can_see {
-                allowed.insert(slot);
-            } else {
-                allowed.remove(slot);
-            }
         }
         allowed &= &live;
 
@@ -2115,6 +2056,7 @@ impl Policy5AclCache {
     }
 
     pub fn load_policy_public_map(root: &Path) -> io::Result<HashMap<u32, bool>> {
+        let _files = ACL.open(root)?;
         let path = root.join("acl_state.bin");
         let mut out = HashMap::new();
         out.insert(0, true);

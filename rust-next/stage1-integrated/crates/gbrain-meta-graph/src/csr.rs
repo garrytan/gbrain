@@ -1,9 +1,7 @@
 #![forbid(unsafe_code)]
 
-use crate::meta::{
-    ensure_dir_0700, open_regular_required_file, path_exists_no_symlink,
-    read_regular_optional_file, remove_file_if_exists, sync_dir_path, write_atomic_file_synced,
-};
+use crate::generation::{Generation, GRAPH};
+use crate::meta::{open_regular_required_file, path_exists_no_symlink, read_regular_optional_file};
 use gbrain_contract::{
     ConsistentSnapshot, ContractError, EdgeDeltaOp, LinkDeleteSelector, LinkIdentity, LinkKind,
     PackedEdgeDelta, link_kind_for_type,
@@ -263,6 +261,7 @@ pub struct PackedCsrGraph {
 impl PackedCsrGraph {
     pub fn open_or_empty(root: impl AsRef<Path>) -> io::Result<Self> {
         let root = root.as_ref().to_path_buf();
+        let _files = GRAPH.open(root.as_path())?;
         let (ptr_opt, meta_path, fwd_off_p, fwd_edges_p, rev_off_p, rev_edges_p) =
             active_csr_paths(&root)?;
         let disk = if ptr_opt.is_some() || path_exists_no_symlink(&meta_path)? {
@@ -320,6 +319,7 @@ impl PackedCsrGraph {
         let deltas_path = root.join(active_deltas_filename(cur_gen));
         let (deltas, link_store) =
             Self::load_deltas_and_links_file(&deltas_path, &root.join(CSR_LINKS_FILE))?;
+        drop(_files);
         Ok(Self {
             root,
             disk_gen: AtomicU64::new(cur_gen),
@@ -336,10 +336,11 @@ impl PackedCsrGraph {
 
     fn write_generation_data_files(
         root: &Path,
+        files: &mut Generation,
         num_nodes: u32,
         edges: &[(u32, u32, LinkKind)],
-    ) -> io::Result<(Option<CsrGenPointer>, CsrGenPointer, CsrDisk)> {
-        ensure_dir_0700(root)?;
+    ) -> io::Result<(CsrGenPointer, CsrDisk)> {
+        files.clear();
         let n = num_nodes as usize;
 
         let mut fwd_deg = vec![0_u32; n];
@@ -403,50 +404,37 @@ impl PackedCsrGraph {
             rev_edges: format!("csr_rev_edges_g{next_gen}.bin"),
         };
 
-        write_atomic_file_synced(root, &new_ptr.fwd_off, &fwd_off_bytes)?;
-        write_atomic_file_synced(root, &new_ptr.fwd_edges, &fwd_edges)?;
-        write_atomic_file_synced(root, &new_ptr.rev_off, &rev_off_bytes)?;
-        write_atomic_file_synced(root, &new_ptr.rev_edges, &rev_edges)?;
-        write_atomic_file_synced(root, &new_ptr.csr_meta, &meta)?;
-
+        files.put(&new_ptr.csr_meta, &meta)?;
         let new_disk = CsrDisk {
             num_nodes,
             num_fwd_edges: total_fwd as u64,
             _num_rev_edges: total_rev as u64,
-            fwd_off: Arc::new(open_regular_required_file(&root.join(&new_ptr.fwd_off))?),
-            fwd_edges: Arc::new(open_regular_required_file(&root.join(&new_ptr.fwd_edges))?),
-            rev_off: Arc::new(open_regular_required_file(&root.join(&new_ptr.rev_off))?),
-            rev_edges: Arc::new(open_regular_required_file(&root.join(&new_ptr.rev_edges))?),
+            fwd_off: Arc::new(files.put(&new_ptr.fwd_off, &fwd_off_bytes)?),
+            fwd_edges: Arc::new(files.put(&new_ptr.fwd_edges, &fwd_edges)?),
+            rev_off: Arc::new(files.put(&new_ptr.rev_off, &rev_off_bytes)?),
+            rev_edges: Arc::new(files.put(&new_ptr.rev_edges, &rev_edges)?),
         };
-        Ok((prev_ptr, new_ptr, new_disk))
+        Ok((new_ptr, new_disk))
     }
 
-    fn unlink_superseded_generation(root: &Path, prev_ptr: Option<CsrGenPointer>) -> io::Result<()> {
-        if let Some(old) = prev_ptr {
-            for f in [
-                old.csr_meta,
-                old.fwd_off,
-                old.fwd_edges,
-                old.rev_off,
-                old.rev_edges,
-                active_deltas_filename(old.generation),
-            ] {
-                let _ = std::fs::remove_file(root.join(f));
-            }
+    fn stage_deltas(files: &mut Generation, generation: u64, data: Option<Vec<u8>>) -> io::Result<()> {
+        let name = active_deltas_filename(generation);
+        if let Some(data) = data {
+            files.put(&name, &data)?;
+        } else {
+            files.retire(&name);
         }
-        for legacy in [
-            "csr_meta.bin",
-            "csr_fwd_off.bin",
-            "csr_fwd_edges.bin",
-            "csr_rev_off.bin",
-            "csr_rev_edges.bin",
-            "csr_deltas.bin",
-            CSR_LINKS_FILE,
-        ] {
-            let p = root.join(legacy);
-            let _ = remove_file_if_exists(&p);
+        files.retire(CSR_LINKS_FILE);
+        Ok(())
+    }
+
+    fn checked_files(&self) -> io::Result<Generation<'_>> {
+        let files = GRAPH.open(&self.root)?;
+        let generation = load_csr_gen_pointer(&self.root)?.map_or(0, |p| p.generation);
+        if generation != self.disk_gen.load(Ordering::Acquire) {
+            return Err(io::Error::other("graph generation changed; reopen before writing"));
         }
-        sync_dir_path(root)
+        Ok(files)
     }
 
     fn build_with_state(
@@ -457,26 +445,15 @@ impl PackedCsrGraph {
         initial_links: Option<&LinkProvenanceState>,
     ) -> io::Result<Self> {
         let root = root.as_ref();
-        let (prev_ptr, new_ptr, _disk) = Self::write_generation_data_files(root, num_nodes, edges)?;
+        let mut files = GRAPH.open(root)?;
+        let (new_ptr, _disk) = Self::write_generation_data_files(root, &mut files, num_nodes, edges)?;
         let empty_deltas = CsrDeltaState::default();
         let empty_links = LinkProvenanceState::default();
         let deltas_ref = initial_deltas.unwrap_or(&empty_deltas);
         let links_ref = initial_links.unwrap_or(&empty_links);
-        let deltas_name = active_deltas_filename(new_ptr.generation);
-        match Self::encode_deltas_and_links_v2(deltas_ref, links_ref)? {
-            Some(buf) => {
-                write_atomic_file_synced(root, &deltas_name, &buf)?;
-            }
-            None => {
-                if remove_file_if_exists(&root.join(&deltas_name))? {
-                    sync_dir_path(root)?;
-                }
-            }
-        }
-        let ptr_bytes = serde_json::to_vec(&new_ptr)
-            .map_err(|e| io::Error::other(e.to_string()))?;
-        write_atomic_file_synced(root, CSR_GEN_FILE, &ptr_bytes)?;
-        Self::unlink_superseded_generation(root, prev_ptr)?;
+        Self::stage_deltas(&mut files, new_ptr.generation, Self::encode_deltas_and_links_v2(deltas_ref, links_ref)?)?;
+        files.put(CSR_GEN_FILE, &serde_json::to_vec(&new_ptr)?)?;
+        files.commit()?;
         Self::open_or_empty(root)
     }
 
@@ -575,6 +552,7 @@ impl PackedCsrGraph {
     /// and clears `deltas_dirty` ONLY AFTER write + fsync + atomic rename + parent dir fsync succeed!
     pub fn persist_deltas(&self) -> io::Result<()> {
         let _pl = self.persist_lock.lock().unwrap();
+        let mut files = self.checked_files()?;
         if !self.is_deltas_dirty() {
             return Ok(());
         }
@@ -586,22 +564,8 @@ impl PackedCsrGraph {
             let buf = Self::encode_deltas_and_links_v2(&st, &ls)?;
             (cur_disk_gen, cur_gen, buf)
         };
-        let deltas_name = active_deltas_filename(cur_disk_gen);
-        let dst = self.root.join(&deltas_name);
-        match buf_opt {
-            None => {
-                if remove_file_if_exists(&dst)? {
-                    sync_dir_path(&self.root)?;
-                }
-            }
-            Some(buf) => {
-                write_atomic_file_synced(&self.root, &deltas_name, &buf)?;
-            }
-        }
-        let legacy_links_dst = self.root.join(CSR_LINKS_FILE);
-        if remove_file_if_exists(&legacy_links_dst)? {
-            sync_dir_path(&self.root)?;
-        }
+        Self::stage_deltas(&mut files, cur_disk_gen, buf_opt)?;
+        files.commit()?;
         self.persisted_gen.fetch_max(snap_gen, Ordering::AcqRel);
         {
             let _st = self.deltas.read().unwrap();
@@ -861,6 +825,8 @@ impl PackedCsrGraph {
         self.deltas_dirty.store(true, Ordering::Release);
     }
 
+    /// Removes edges from traversal immediately. Call `compact_contraction` to finish the
+    /// physical purge before acknowledging it; `persist_deltas` records only the mask.
     pub fn mark_slot_purged(&self, slot: u32) {
         let mut ls = self.link_store.write().unwrap();
         ls.entries
@@ -919,6 +885,8 @@ impl PackedCsrGraph {
         Ok(out)
     }
 
+    /// Intersect results with the snapshot's live, allowed pages. Soft deletes are not
+    /// graph mutations and their WAL mask is retired at checkpoint.
     pub fn backlinks(
         &self,
         dst_slot: u32,
@@ -1000,6 +968,8 @@ impl PackedCsrGraph {
         Ok(out)
     }
 
+    /// Intersect results with the snapshot's live, allowed pages. Soft deletes are not
+    /// graph mutations and their WAL mask is retired at checkpoint.
     pub fn outlinks(
         &self,
         src_slot: u32,
@@ -1273,16 +1243,11 @@ impl PackedCsrGraph {
         let live_count = all_edges.len() as u64;
         // Write the new generation's immutable CSR files out-of-lock, WITHOUT yet committing
         // csr_gen.json or unlinking the previous generation's files.
-        let (prev_ptr, new_ptr, new_disk) =
-            Self::write_generation_data_files(&self.root, max_node, &all_edges)?;
+        let _pl = self.persist_lock.lock().unwrap();
+        let mut files = self.checked_files()?;
+        let (new_ptr, new_disk) = Self::write_generation_data_files(&self.root, &mut files, max_node, &all_edges)?;
         let new_disk_gen = new_ptr.generation;
         {
-            // Strict lock hierarchy: compact_lock -> persist_lock -> disk -> link_store -> deltas.
-            // Serializes with persist_deltas() so no concurrent call can recreate an orphaned
-            // csr_deltas_g{old}.bin after unlink, and commits next-gen deltas+links BEFORE
-            // atomically swapping csr_gen.json.
-            let _pl = self.persist_lock.lock().unwrap();
-            {
                 let mut disk_w = self.disk.write().unwrap();
                 let ls = self.link_store.read().unwrap();
                 let mut d = self.deltas.write().unwrap();
@@ -1299,30 +1264,17 @@ impl PackedCsrGraph {
                         }
                     }
                 }
-                let next_deltas_name = active_deltas_filename(new_disk_gen);
-                match Self::encode_deltas_and_links_v2(&next_deltas, &ls)? {
-                    Some(buf) => {
-                        write_atomic_file_synced(&self.root, &next_deltas_name, &buf)?;
-                    }
-                    None => {
-                        if remove_file_if_exists(&self.root.join(&next_deltas_name))? {
-                            sync_dir_path(&self.root)?;
-                        }
-                    }
-                }
-                let ptr_bytes = serde_json::to_vec(&new_ptr)
-                    .map_err(|e| io::Error::other(e.to_string()))?;
-                write_atomic_file_synced(&self.root, CSR_GEN_FILE, &ptr_bytes)?;
-
-                self.disk_gen.store(new_disk_gen, Ordering::Release);
-                *disk_w = Some(new_disk);
-                *d = next_deltas;
-                journal_guard.armed = false;
-                let snap_gen = self.dirty_gen.fetch_add(1, Ordering::AcqRel) + 1;
-                self.persisted_gen.fetch_max(snap_gen, Ordering::AcqRel);
-                self.deltas_dirty.store(false, Ordering::Release);
-            }
-            Self::unlink_superseded_generation(&self.root, prev_ptr)?;
+                Self::stage_deltas(&mut files, new_disk_gen, Self::encode_deltas_and_links_v2(&next_deltas, &ls)?)?;
+                files.put(CSR_GEN_FILE, &serde_json::to_vec(&new_ptr)?)?;
+                files.commit_with(|| {
+                    self.disk_gen.store(new_disk_gen, Ordering::Release);
+                    *disk_w = Some(new_disk);
+                    *d = next_deltas;
+                    journal_guard.armed = false;
+                    let snap_gen = self.dirty_gen.fetch_add(1, Ordering::AcqRel) + 1;
+                    self.persisted_gen.fetch_max(snap_gen, Ordering::AcqRel);
+                    self.deltas_dirty.store(false, Ordering::Release);
+                })?;
         }
         Ok(live_count)
     }
@@ -1337,6 +1289,11 @@ impl PackedCsrGraph {
     ) -> io::Result<u64> {
         let mut all_edges: Vec<(u32, u32, LinkKind)> = Vec::new();
         let mut seen_edges: HashSet<(u32, u32, u8)> = HashSet::new();
+        let mut files = GRAPH.open(root).map_err(|error| {
+            if error.kind() == io::ErrorKind::UnexpectedEof {
+                io::Error::new(io::ErrorKind::InvalidData, error)
+            } else { error }
+        })?;
         let (ptr_opt, meta_path, fwd_off_path, fwd_edges_path, _, _) = active_csr_paths(root)?;
         let cur_gen = ptr_opt.as_ref().map(|p| p.generation).unwrap_or(0);
         let deltas_path = root.join(active_deltas_filename(cur_gen));
@@ -1447,24 +1404,12 @@ impl PackedCsrGraph {
         let pruned_links = LinkProvenanceState::from_entries(link_store.entries);
         let count = all_edges.len() as u64;
         if count > 0 || any_csr_present {
+            drop(files);
             let _rebuilt = Self::build_with_state(root, max_node, &all_edges, None, Some(&pruned_links))?;
         } else {
             let empty_deltas = CsrDeltaState::default();
-            match Self::encode_deltas_and_links_v2(&empty_deltas, &pruned_links)? {
-                Some(buf) => {
-                    write_atomic_file_synced(root, &active_deltas_filename(cur_gen), &buf)?;
-                }
-                None => {
-                    remove_file_if_exists(&deltas_path)?;
-                }
-            }
-            let legacy_dp = root.join("csr_deltas.bin");
-            if legacy_dp != deltas_path {
-                remove_file_if_exists(&legacy_dp)?;
-            }
-            let lp = root.join(CSR_LINKS_FILE);
-            remove_file_if_exists(&lp)?;
-            sync_dir_path(root)?;
+            Self::stage_deltas(&mut files, cur_gen, Self::encode_deltas_and_links_v2(&empty_deltas, &pruned_links)?)?;
+            files.commit()?;
         }
         Ok(count)
     }

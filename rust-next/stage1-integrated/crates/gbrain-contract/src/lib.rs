@@ -1068,6 +1068,18 @@ pub struct WalWithdrawalEntry {
     pub lsn: Lsn,
 }
 
+/// Identity and local visibility of the latest page in a tail slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct WalPageVersion {
+    /// Stable page identity, independent of its dense slot.
+    pub page_id: u64,
+    /// Revision named by the latest PutPage.
+    pub revision: u64,
+    /// Page-local public bit before the rule's visibility clamp.
+    pub public: bool,
+}
+
 /// Pre-ranking mask computed strictly over committed WAL frames in `(checkpoint_lsn, durable_lsn]`.
 ///
 /// INVARIANT: Every reader MUST apply `WalTailMask` BEFORE BM25/vector scoring, IDF subtraction,
@@ -1080,6 +1092,9 @@ pub struct WalTailMask {
     pub deleted_or_purged_slots: BTreeSet<u32>,
     /// Slots upserted/edited in `wal_tail` mapped to their latest WAL LSN (shadows older tiers).
     pub shadowed_slots: BTreeMap<u32, Lsn>,
+    /// Latest PutPage identity, revision and page-local visibility, before any rule clamp.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub page_versions: BTreeMap<u32, WalPageVersion>,
     /// Slots whose ACL policy changed in `wal_tail`.
     pub policy_overrides: BTreeMap<u32, WalPolicyOverride>,
     /// ACL-ref-level policy updates in `wal_tail` (masks already-checkpointed pages bound to `acl_ref`).
@@ -1100,6 +1115,19 @@ pub struct WalTailMask {
 }
 
 impl WalTailMask {
+    /// A slot override cannot authorize another revision, or a page with no matching PutPage.
+    pub fn matches_page(&self, slot: u32, version: Option<(u64, u64)>) -> bool {
+        if self.is_deleted_or_purged(slot) {
+            return false;
+        }
+        match self.page_versions.get(&slot) {
+            Some(page) => version == Some((page.page_id, page.revision)),
+            None => {
+                !self.shadowed_slots.contains_key(&slot) && !self.policy_overrides.contains_key(&slot)
+            }
+        }
+    }
+
     fn principal_alias(principal_id: &str) -> String {
         if let Some(bare) = principal_id.strip_prefix("member:") {
             bare.to_string()
@@ -1181,7 +1209,8 @@ impl WalTailMask {
     }
 
     /// Resolves the effective `(acl_ref, is_public_world, optional_policy_json)` override for a
-    /// page slot whose checkpointed ACL ref is `checkpoint_acl_ref`.
+    /// page slot whose checkpointed ACL ref is `checkpoint_acl_ref`. This describes
+    /// policy intent, not authorization: readers must check `matches_page` first.
     pub fn resolve_policy_override(
         &self,
         dense_slot: u32,
@@ -1195,20 +1224,16 @@ impl WalTailMask {
             .filter(|a| effective_acl_ref != 0 || !a.is_public_world);
         match (slot_ov, acl_ov) {
             (Some(s), Some(a)) => {
-                let effective_public = if a.lsn >= s.lsn {
-                    a.is_public_world
-                } else {
-                    s.is_public_world && a.is_public_world
-                };
+                let effective_public = s.is_public_world && a.is_public_world;
                 Some((effective_acl_ref, effective_public, Some(a.policy_json.as_str())))
             }
             (Some(s), None) => Some((s.acl_ref, s.is_public_world, None)),
-            (None, Some(a)) => Some((
+            (None, Some(a)) if !a.is_public_world => Some((
                 effective_acl_ref,
                 a.is_public_world,
                 Some(a.policy_json.as_str()),
             )),
-            (None, None) => None,
+            (None, _) => None,
         }
     }
 }

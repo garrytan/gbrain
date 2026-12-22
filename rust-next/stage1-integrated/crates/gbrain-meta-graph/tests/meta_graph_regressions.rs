@@ -1318,7 +1318,7 @@ fn roaring_build_clears_stale_deltas_acl_non_zero_public_isolation_and_caller_gr
         "persisted caller_grants without an explicit AclPolicyRule must survive checkpoint"
     );
 
-    // UpdatePolicy on a non-live affected_slot must still mark roaring deltas dirty so slot_acl_override persists.
+    // A rule refresh is persistent, but cannot assign an unallocated slot to that rule.
     roaring
         .apply_wal_op(
             &WalOp::UpdatePolicy {
@@ -1335,7 +1335,22 @@ fn roaring_build_clears_stale_deltas_acl_non_zero_public_isolation_and_caller_gr
     assert!(roaring.is_deltas_dirty());
     roaring.persist_acl_and_live_updates().unwrap();
     let roaring_reopened = DemandRoaringIndex::open_or_empty(&dir).unwrap();
-    assert!(roaring_reopened.by_acl(55).unwrap().contains(99));
+    assert!(!roaring_reopened.by_acl(55).unwrap().contains(99));
+    acl.grant_principal("reader-example", 55);
+    let check = |index: &DemandRoaringIndex| {
+        assert!(!index.by_acl(55).unwrap().contains(99));
+        assert!(index.by_acl(42).unwrap().contains(99));
+        for (principal, expected) in [("alice-example", true), ("reader-example", false), ("bob-example", false)] {
+            assert_eq!(acl.allowed_pages(Some(principal), index, &snap).unwrap().contains(99), expected);
+        }
+    };
+    roaring_reopened.apply_wal_op(&sample_put_op(99, 42, false), Some(1), Some(1)).unwrap();
+    check(&roaring_reopened);
+    roaring_reopened.persist_acl_and_live_updates().unwrap();
+    check(&DemandRoaringIndex::open_or_empty(&dir).unwrap());
+    input.live_pages.insert(99);
+    input.by_acl.entry(42).or_default().insert(99);
+    check(&DemandRoaringIndex::build(&dir, &input).unwrap());
 
     // Symlinked acl_state.bin must fail closed in both open_or_empty and load_policy_public_map.
     let sym_dir = unique_tmp_dir("acl-symlink-fail-closed");
@@ -2637,6 +2652,12 @@ fn acl_per_slot_acl0_update_policy_preserves_policy0_denials_and_persists_epoch(
     acl.grant_principal("alice", 0);
     acl.grant_principal("bob", 0);
     acl.revoke_principal("bob", None);
+    acl.upsert_policy(AclPolicyRule {
+        acl_ref: 0,
+        is_public_world: true,
+        allowed_principals: BTreeSet::from(["reader-example".into()]),
+    });
+    assert!(acl.allowed_pages(Some("reader-example"), &roaring, &empty_snap()).unwrap().contains(10));
     acl.persist(1, 1).unwrap();
 
     // Apply a per-slot acl_ref=0 UpdatePolicy with empty policy_json and non-empty affected_slots.
@@ -2661,6 +2682,7 @@ fn acl_per_slot_acl0_update_policy_preserves_policy0_denials_and_persists_epoch(
             .contains(10),
         "alice's policy-0 grant must not be wiped by a per-slot acl_ref=0 UpdatePolicy"
     );
+    assert!(acl.allowed_pages(Some("reader-example"), &roaring, &snap).unwrap().contains(10));
     assert!(
         !acl.allowed_pages(Some("bob"), &roaring, &snap)
             .unwrap()
@@ -3225,6 +3247,11 @@ fn write_atomic_and_build_survive_preexisting_tmp_files_without_deleting_unowned
     // Simulate orphaned PID-1 temp files from a prior crash (both legacy sequential and arbitrary).
     let orphan_meta = dir.join(format!("meta_gen.json.tmp.{pid}.1"));
     let orphan_slug = dir.join(format!("slug_pool.gen0.bin.tmp.{pid}.1"));
+    for seq in 0..400 {
+        for name in ["slug_pool.gen0.bin", "meta_gen.json", "bodies.gen0.bin"] {
+            std::fs::write(dir.join(format!("{name}.tmp.{pid}.{seq}")), b"unowned").unwrap();
+        }
+    }
     std::fs::write(&orphan_meta, b"preexisting-orphan-meta").unwrap();
     std::fs::write(&orphan_slug, b"preexisting-orphan-slug").unwrap();
 
@@ -3387,4 +3414,3 @@ fn csr_read_disk_range_rejects_inverted_offsets() {
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
     let _ = std::fs::remove_dir_all(&dir);
 }
-

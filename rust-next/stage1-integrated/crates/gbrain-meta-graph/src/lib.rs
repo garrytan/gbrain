@@ -2,6 +2,7 @@
 
 pub mod csr;
 pub mod facts;
+mod generation;
 pub mod meta;
 pub mod roaring_idx;
 pub mod schema_registry;
