@@ -134,7 +134,8 @@ export async function replayRevisionEffects(
   const dryRun = req.dry_run !== false;
   const receipt = await buildRevisionReceipt(engine, req);
 
-  if (receipt.verdict === 'fail_closed') {
+  const notHead = !dryRun && receipt.resolved_revision !== receipt.checkpoint_coverage.head_revision;
+  if (receipt.verdict === 'fail_closed' || notHead) {
     return {
       schema_version: REVISION_RECEIPT_SCHEMA_VERSION,
       contract_revision: REVISION_RECEIPT_CONTRACT_REVISION,
@@ -144,7 +145,7 @@ export async function replayRevisionEffects(
       resolved_revision: receipt.resolved_revision,
       dry_run: dryRun,
       refused: true,
-      refusal_reason: 'receipt_fail_closed',
+      refusal_reason: receipt.verdict === 'fail_closed' ? 'receipt_fail_closed' : 'revision_not_head',
       receipt_verdict: receipt.verdict,
       planned_actions: [],
       executed_count: 0,

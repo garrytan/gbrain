@@ -26,7 +26,7 @@ import {
 import { buildRevisionReceipt } from '../src/core/receipts/sql-adapter.ts';
 import { planReplayActions, replayRevisionEffects } from '../src/core/receipts/replay-plan.ts';
 import { canonicalPageId, readSourceHoldsSql } from '../src/core/engine-sql/revision-receipt.ts';
-import { proveExactReceiptBinding } from './helpers/revision-receipt-exact-binding.ts';
+import { proveExactReceiptBinding, proveReceiptEvidenceIdentity } from './helpers/revision-receipt-exact-binding.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { enforceReadTrustFloor, OP_READ_TRUST } from '../src/core/eligibility/registry.ts';
@@ -201,6 +201,12 @@ describe('T-RC-1: v1.2 canonical receipt verdict and structural invariants', () 
     const base = basePassReceipt();
     const ev = evaluateRevisionReceipt(basePassReceipt({ generation: { ...base.generation, generation_seq: 2 ** 53 } }));
     expect(ev.verdict).toBe('fail_closed');
+  });
+
+  test('NEG-7b: evidence for other content or another revision contradicts the path entry and fails closed', () => {
+    const [first, second] = basePassReceipt().paths;
+    expect(evaluateRevisionReceipt(basePassReceipt({ paths: [{ ...first!, content_sha256: HASH_9 }, second!] })).verdict).toBe('fail_closed');
+    expect(evaluateRevisionReceipt(basePassReceipt({ paths: [{ ...first!, bound_revision: 'rev-other' }, second!] })).verdict).toBe('fail_closed');
   });
 
   test('NEG-2: unknown effect or path state forces fail_closed', () => {
@@ -1318,6 +1324,10 @@ describe('T-RC-2..5: live PGLite SQL adapter, deletion proof, unauthorized zero-
       expect(canonicalPageId(bad)).toBeNull();
     }
     await proveExactReceiptBinding(engine, 'exact-binding-lite');
+  });
+
+  test('T-RC-11: evidence is bound to the page, revision and lifetime the receipt names', async () => {
+    await proveReceiptEvidenceIdentity(engine, 'evidence-identity-lite');
   });
 
   test('T-RC-10: hold ids delivered as JS bigint keep neighbours above 2^53 distinct', async () => {

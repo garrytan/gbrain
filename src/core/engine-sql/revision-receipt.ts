@@ -6,9 +6,11 @@
  * derived_generations, needs_rederive, and open_loops tables.
  */
 import type { BrainEngine } from '../engine.ts';
+import { extractedFromPageSql } from '../facts/gone-page-facts.ts';
 import type { DerivedViewsCleared } from '../receipts/types.ts';
 import { chunkGenerationFilter } from '../search/safe-chunks.ts';
 import { normalizeSlug } from '../utils.ts';
+import { holdReachCte } from '../write-gate-binding.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
 import type { WorkLeaseSqlExec } from './work-lease.ts';
 
@@ -77,7 +79,10 @@ export interface PersistenceEffectRow {
 export interface SyncHoldRecordRow {
   path: string;
   slug?: string | null;
+  /** Every page the hold is held for: its bound page, or for an unbound hold its candidates and the pages its slug leads to. */
   page_ids: string[];
+  /** When the hold may also match a path by name: always, only when no page row exists there, or never. */
+  match_name: 'always' | 'missing_page' | 'never';
   /** The hold names a page id that cannot be read exactly, so no path can be ruled out. */
   unidentified: boolean;
   reason_code: string;
@@ -218,8 +223,8 @@ export async function readChunkEvidenceByPageIdsSql(
             count(*) FILTER (WHERE cc.embedding IS NOT NULL OR cc.embedding_image IS NOT NULL OR cc.embedding_multimodal IS NOT NULL)::text AS embedded_chunks,
             count(*) FILTER (
               WHERE (cc.embedding IS NOT NULL OR cc.embedding_image IS NOT NULL OR cc.embedding_multimodal IS NOT NULL)
-                AND cc.embedded_text_hash IS NOT NULL
-                AND cc.embedded_text_hash <> md5(cc.chunk_text)
+                AND (cc.embedded_text_hash <> md5(cc.chunk_text)
+                  OR (cc.embedded_text_hash IS NULL AND cc.modality <> 'image'))
             )::text AS stale_embedded_chunks,
             max(cc.model) AS latest_model,
             max(cc.embedded_at)::text AS latest_embedded_at,
@@ -293,6 +298,36 @@ export async function readPagePurgesBySlugsSql(
   return out;
 }
 
+/** SQL true for an active fact about, filed on, or extracted from the page at `slug`. */
+function survivingFactSql(alias: string, slug: string): string {
+  return `(${alias}.expired_at IS NULL AND (${alias}.entity_slug = ${slug} OR ${alias}.source_markdown_slug = ${slug} OR ${extractedFromPageSql(alias, slug)}))`;
+}
+
+/** Purged slugs with no page row left whose facts survived the purge: residue no page entry would report. */
+export async function readPurgedSlugsWithResidueSql(engine: BrainEngine, sourceId: string): Promise<string[]> {
+  const q = renderFragment(sqlFragment`SELECT DISTINCT pp.slug
+     FROM page_purges pp
+     WHERE pp.source_id = ${sourceId}
+       AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id = pp.source_id AND p.slug = pp.slug)
+       AND EXISTS (SELECT 1 FROM facts f WHERE f.source_id = pp.source_id AND ${trustedSql(survivingFactSql('f', 'pp.slug'))})
+     ORDER BY pp.slug`);
+  return (await engine.executeRaw<{ slug: string }>(q.text, q.params)).map((row) => row.slug);
+}
+
+/**
+ * Version token for a source with no commit: changes whenever a page is added, edited, deleted or purged, so a token
+ * issued for one set of contents never matches another. Page generations count per page and cannot serve as one.
+ */
+export async function readSourceContentVersionSql(engine: BrainEngine, sourceId: string): Promise<string> {
+  const [row] = await engine.executeRaw<{ version: string }>(
+    `SELECT md5(count(*)::text || ':' ||
+              COALESCE(sum(hashtextextended(id::text || ':' || knowledge_revision::text || ':' || (deleted_at IS NOT NULL)::text, 0)), 0)::text) AS version
+     FROM pages WHERE source_id = $1`,
+    [sourceId],
+  );
+  return row!.version;
+}
+
 /**
  * Probe ALL SIX derived view tables for a deleted/purged page so deletion_proof
  * carries positive clearance evidence (chunks, timeline_entries, links_csr,
@@ -345,8 +380,8 @@ export async function probeDeletedDerivedViewsSql(
   }
 
   const [factRow] = await engine.executeRaw<{ cnt: string }>(
-    `SELECT count(*)::text AS cnt FROM facts
-     WHERE source_id = $1 AND (entity_slug = $2 OR source_markdown_slug = $2) AND expired_at IS NULL`,
+    renderFragment(sqlFragment`SELECT count(*)::text AS cnt FROM facts
+     WHERE source_id = ${trustedSql('$1')} AND ${trustedSql(survivingFactSql('facts', '$2'))}`).text,
     [args.sourceId, args.slug],
   );
   factsClear = Number(factRow?.cnt ?? 0) === 0;
@@ -369,7 +404,14 @@ export async function readSourceHoldsSql(
   sourceIncarnation: string,
 ): Promise<SyncHoldRecordRow[]> {
   const out: SyncHoldRecordRow[] = [];
-  const [syncHolds, gateHolds] = await Promise.all([
+  const gateHolds = renderFragment(sqlFragment`SELECT h.slug, h.reason_families, h.page_id::text AS page_id, h.page_candidates::text[] AS page_candidates,
+            CASE WHEN h.page_id IS NULL THEN ARRAY(
+              SELECT p.id::text FROM (${trustedSql(holdReachCte('h'))} SELECT s FROM reach) r
+              JOIN pages p ON p.source_id = h.source_id AND p.slug = r.s
+            ) END AS reached_ids
+     FROM write_gate_holds h
+     WHERE h.source_id = ${sourceId} AND h.status = 'held'`);
+  const [syncHolds, gateHoldRows] = await Promise.all([
     engine.executeRaw<{ record: Record<string, unknown>; page_id: string | null }>(
       `SELECT completed_keys->0 AS record,
               COALESCE(completed_keys->0->>'page_id', completed_keys->0->'meta'->>'page_id') AS page_id
@@ -384,11 +426,8 @@ export async function readSourceHoldsSql(
       reason_families: string[] | null;
       page_id: string | null;
       page_candidates: string[] | null;
-    }>(
-      `SELECT slug, reason_families, page_id::text AS page_id, page_candidates::text[] AS page_candidates FROM write_gate_holds
-       WHERE source_id = $1 AND status = 'held'`,
-      [sourceId],
-    ),
+      reached_ids: string[] | null;
+    }>(gateHolds.text, gateHolds.params),
   ]);
 
   for (const row of syncHolds) {
@@ -427,6 +466,7 @@ export async function readSourceHoldsSql(
       path,
       slug: rawSlug,
       page_ids: recPageId !== null ? [recPageId] : [],
+      match_name: 'always',
       unidentified: row.page_id !== null && recPageId === null,
       kind: isSkip ? 'skipped' : 'held',
       reason_code: reason,
@@ -434,14 +474,15 @@ export async function readSourceHoldsSql(
     });
   }
 
-  for (const g of gateHolds) {
+  for (const g of gateHoldRows) {
     const rawIds = [g.page_id, ...(g.page_candidates ?? [])].filter((id) => id !== null && id !== undefined);
-    const pageIds = [...new Set(rawIds.map(canonicalPageId).filter((id): id is string => id !== null))];
+    const pageIds = [...new Set([...rawIds, ...(g.reached_ids ?? [])].map(canonicalPageId).filter((id): id is string => id !== null))];
     const normSlug = g.slug && g.slug.trim().length > 0 ? normalizeSlug(g.slug) : null;
     out.push({
       path: normSlug ? (normSlug.endsWith('.md') ? normSlug : `${normSlug}.md`) : pageIds[0] ? `pg-${pageIds[0]}` : UNBOUND_HOLD_PATH,
       slug: normSlug,
       page_ids: pageIds,
+      match_name: g.page_id !== null ? 'never' : 'missing_page',
       unidentified: rawIds.some((id) => canonicalPageId(id) === null),
       kind: 'held',
       reason_code: g.reason_families?.[0] ? `write_gate_${g.reason_families[0]}` : 'write_gate_hold',

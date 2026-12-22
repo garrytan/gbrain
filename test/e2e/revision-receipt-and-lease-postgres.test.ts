@@ -17,7 +17,7 @@ import { JobEffectCheckpoint } from '../../src/core/work-lease/effect-checkpoint
 import { createFaultHarness } from '../../src/core/work-lease/fault-harness.ts';
 import { InjectedWorkFaultError, LeaseFencedError } from '../../src/core/work-lease/types.ts';
 import { MinionQueue } from '../../src/core/minions/queue.ts';
-import { proveExactReceiptBinding } from '../helpers/revision-receipt-exact-binding.ts';
+import { proveExactReceiptBinding, proveReceiptEvidenceIdentity } from '../helpers/revision-receipt-exact-binding.ts';
 
 describe.skipIf(!hasDatabase)('T-PG-1: live Postgres revision receipts and monotonic work leases', () => {
   let engine: BrainEngine;
@@ -266,6 +266,57 @@ describe.skipIf(!hasDatabase)('T-PG-1: live Postgres revision receipts and monot
 
   test('live Postgres page ids and generation clocks above 2^53 stay exact, and no page or hold drops out of a receipt', async () => {
     await proveExactReceiptBinding(engine, 'exact-binding-pg');
+  });
+
+  test('live Postgres evidence is bound to the page, revision and lifetime the receipt names', async () => {
+    await proveReceiptEvidenceIdentity(engine, 'evidence-identity-pg');
+  });
+
+  test('live Postgres receipt reads one snapshot: a write that lands mid-read never mixes old identity with new evidence', async () => {
+    const body = 'Snapshot body before.';
+    const [page] = await engine.executeRaw<{ id: number }>(
+      `INSERT INTO pages (source_id, slug, source_path, type, title, compiled_truth, content_hash, links_extracted_at)
+       VALUES ('default', 'notes/pg-snapshot', 'notes/pg-snapshot.md', 'note', 'Snapshot', $1, $2, now()) RETURNING id`,
+      [body, createHash('sha256').update(body).digest('hex')],
+    );
+    await engine.executeRaw(`UPDATE pages SET text_projection_revision = knowledge_revision WHERE id = $1`, [page!.id]);
+    await engine.executeRaw(`INSERT INTO content_chunks (page_id, chunk_index, chunk_text, model, search_vector) VALUES ($1, 0, $2, 'model-a', to_tsvector('english', $2))`, [page!.id, body]);
+    const vec = '[' + Array.from({ length: 1536 }, (_, i) => (i === 0 ? '1' : '0')).join(',') + ']';
+    let interleaved = 0;
+    const interleaving = (target: BrainEngine): BrainEngine =>
+      new Proxy(target, {
+        get(t, key) {
+          if (key === 'transaction') {
+            return (fn: (tx: BrainEngine) => Promise<unknown>, opts?: { readOnly?: boolean }) => t.transaction((tx) => fn(interleaving(tx)), opts);
+          }
+          if (key === 'executeRaw') {
+            return async (sql: string, params?: unknown[]) => {
+              const rows = await t.executeRaw(sql, params);
+              if (interleaved === 0 && sql.includes('p.knowledge_revision::text')) {
+                interleaved += 1;
+                await engine.executeRaw(`UPDATE pages SET compiled_truth = 'after', content_hash = $1 WHERE id = $2`, [createHash('sha256').update('after').digest('hex'), page!.id]);
+                await engine.executeRaw(
+                  `UPDATE content_chunks SET chunk_text = 'after', embedding = $2::vector, embedded_text_hash = md5('after'), embedded_at = now() WHERE page_id = $1`,
+                  [page!.id, vec],
+                );
+              }
+              return rows;
+            };
+          }
+          const value = Reflect.get(t, key, t) as unknown;
+          return typeof value === 'function' ? value.bind(t) : value;
+        },
+      });
+    const during = await buildRevisionReceipt(interleaving(engine), {
+      source_id: 'default',
+      revision: 'rev-pg-500',
+      paths: ['notes/pg-snapshot.md'],
+      embedding_enabled: true,
+      caller: { principals: ['owner:pg-test'], role: 'owner', remote: false },
+    });
+    expect(interleaved).toBe(1);
+    expect(during.verdict).toBe('incomplete');
+    expect(during.paths[0]!.reason_code).toBe('embed_pending');
   });
 
   test('live Postgres concurrent MonotonicLease race, fenced crash recovery, and MinionQueue generation fencing', async () => {

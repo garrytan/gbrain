@@ -286,6 +286,15 @@ export function evaluateRevisionReceipt(
       continue;
     }
 
+    if (entry.revision_matched && entry.bound_revision !== receipt.resolved_revision) {
+      failClosedReasons.push(`path_bound_revision_contradicts_receipt:${entry.path}`);
+      continue;
+    }
+    if (entry.applied_evidence && entry.applied_evidence.expected_content_sha256 !== entry.content_sha256) {
+      failClosedReasons.push(`path_evidence_for_other_content:${entry.path}`);
+      continue;
+    }
+
     if (!entry.revision_matched) {
       incompleteReasons.push(`path_revision_unmatched:${entry.path}`);
       continue;
