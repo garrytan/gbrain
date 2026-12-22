@@ -14,6 +14,7 @@ import { readManagedMode } from '../../persistence/managed-mode.ts';
 import { withRemoteCaller } from '../../remote-caller.ts';
 import { rethrowCapabilityRefusal } from '../../engine-capability-refusal.ts';
 import type { MinionJobContext } from '../types.ts';
+import type { OperationError } from '../../ops/contract.ts';
 import type { recordFactsCoverageOutcome } from '../../facts/durable-coverage.ts';
 
 /** Shared predicate: an inline result reporting execution-time unavailability. */
