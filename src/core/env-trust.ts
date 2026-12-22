@@ -176,6 +176,7 @@ export const CWD_DOTENV_PROTECTED_KEYS: readonly string[] = [
   'GBRAIN_CLAUDE_CLI_USER_SETTINGS', // #8342: =1 lets the user's ~/.claude CLAUDE.md and settings.json back into that binary's calls
   'GBRAIN_JOB_CHILD_CLI',            // CLI the job-isolation worker spawns per job
   'GBRAIN_BIN_OVERRIDE',             // gbrain binary used by claw-test
+  'GBRAIN_RUST_NEXT_BIN',            // gbrain-engine program that a rust-next brain starts (cli/rust-next/client.ts)
   // --- root / registry redirect ------------------------------------------
   'GBRAIN_HOME',                     // relocates ~/.gbrain (config, .env, keys, registry)
   'GBRAIN_COORDINATION_HOME',        // #6765: where a checkout's writer coordination lock goes when GBRAIN_HOME is inside it; a planted value moves the lock two writers must share

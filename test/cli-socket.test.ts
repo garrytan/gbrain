@@ -114,6 +114,8 @@ const NOT_READ_BEHAVIOR = new Set([
   // Rust engine addon path: only the addon loader reads it, and no read path calls the loader yet.
   // Move it to READ_BEHAVIOR_ENV when a brain can be served by the Rust engine.
   'GBRAIN_RUST_ENGINE_ADDON',
+  // Only the opt-in rust-next engine reads these, and the socket answers for PostgreSQL brains alone (cli-socket-client.ts).
+  'GBRAIN_RUST_NEXT_BIN', 'GBRAIN_SEARCH_ARMS', 'GBRAIN_SEARCH_NOW', 'GBRAIN_SEARCH_RERANK', 'GBRAIN_SEARCH_STAGES',
   // Set by the shadow supervisor for its own child process so the child never shadows (and, as the session nonce, binds the child's asks to it); no caller exports either and no read reads them.
   'GBRAIN_SHADOW_CHILD', 'GBRAIN_SHADOW_SESSION',
   // Shadow capture's kill switch only stops recording; an answer never changes.
