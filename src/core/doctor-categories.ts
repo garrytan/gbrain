@@ -608,6 +608,8 @@ export const META_CHECK_NAMES: ReadonlySet<string> = new Set([
   'slug_fallback_audit',
   // #6712 PR 2: retired sync.* keys stored on the brain and no longer applied.
   'sync_config_keys',
+  // #13511: spending caps saved as text their reader does not apply (doctor/checks/spend-caps.ts).
+  'spend_caps',
   'timeline_dedup_index',
   'type_proliferation',
   'upgrade_errors',

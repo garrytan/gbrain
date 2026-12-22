@@ -1306,6 +1306,10 @@
         "name": "sync_config_keys"
       },
       {
+        "category": "meta",
+        "name": "spend_caps"
+      },
+      {
         "category": "ops",
         "name": "managed_sync_convergence"
       },

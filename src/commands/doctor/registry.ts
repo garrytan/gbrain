@@ -178,6 +178,7 @@ import { strictFactsOutsideGitEntry } from './checks/strict-facts-outside-git.ts
 import { localEditAdoptionsEntry } from './checks/local-edit-adoptions.ts';
 import { sessionLaneBudgetEntry } from './checks/session-lane.ts';
 import { syncConfigKeysEntry } from './checks/sync-config-keys.ts';
+import { spendCapsEntry } from './checks/spend-caps.ts';
 import { ghostPagesEntry } from './checks/ghost-pages.ts';
 import { memberAccessEntry } from './checks/member-access.ts';
 import { folderAccessEntry } from './checks/folder-access.ts';
@@ -421,6 +422,8 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   overwrittenEditsEntry,
   rowsBehindEntry,
   syncConfigKeysEntry,
+  // #13511: spending caps saved as text their reader does not apply.
+  spendCapsEntry,
   // #6712 PR 4a: the read-only convergence shadow (deep tier: a full level read per source).
   managedSyncConvergenceEntry,
   // #7160: title-prefixed person pages next to the unprefixed page (read-only, preview-first).
