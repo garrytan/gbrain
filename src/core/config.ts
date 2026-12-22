@@ -8,6 +8,7 @@ import { loadGbrainEnvFile } from './gbrain-env-file.ts';
 import { assertValidGbrainHomeForWrite, readConfigFileStrict } from './gbrain-home-guard.ts';
 import { assertValidPgliteDatabasePathForConfig } from './pglite-path-inspect.ts';
 import { dotenvValuesForKey } from './env-trust.ts';
+import { isRustNext } from './rust-next/kind.ts';
 import { REMOTE_PRIVATE_PAGES_KEY } from './search/private-visibility.ts';
 import { RUNTIME_READER_CONFIG_KEYS } from './config-runtime-keys.ts';
 import { mergeServeCliSocket, mergeServeVectorPrewarm } from './published-config.ts';
@@ -742,7 +743,8 @@ export function loadConfig(): GBrainConfig | null {
   const fileConfig = parsed ? (migrateLegacyEmbeddingConfig(parsed) as unknown as GBrainConfig) : null;
 
   // Try env vars (cwd-.env-origin DATABASE_URL excluded — see #427 guard above)
-  const dbUrl = effectiveEnvDatabaseUrl();
+  // A rust-next brain is a folder. A database URL in the environment is another brain's, and must not answer in its place.
+  const dbUrl = isRustNext(fileConfig) ? undefined : effectiveEnvDatabaseUrl();
 
   if (!fileConfig && !dbUrl) return null;
   // GBRA-377: a file holding only skills.resolver settings (or GST-2988's secrets.on_push) is no brain; every other file keeps its file-plane reads.

@@ -1,0 +1,126 @@
+/** The `query` operation on the opt-in Rust engine: the question's embedding goes in, permitted results with citations come out. */
+import { createHash } from 'node:crypto';
+import type { GBrainConfig } from '../config.ts';
+import { opError } from '../ops/contract.ts';
+import type { SearchResult } from '../types.ts';
+import { ask, rustNextConfig } from './client.ts';
+
+/** Who asks, as the host has verified it: the command line on the brain's own machine, a member, or nobody. Never from a request's text. */
+export type Caller = { local: true } | { member?: string };
+export type Arms = 'hybrid' | 'keyword' | 'vector';
+
+const DEFAULT_LIMIT = 10;
+const LIMIT_MOST = 100;
+const EMBED_MS = 8_000;
+const PARAMS = ['query', 'limit', 'offset', 'types', 'fields', 'explain', 'include_meta', 'token_budget', 'snippet_chars', 'expand'];
+
+interface Vote { arm: 'vector' | 'keyword'; [k: string]: unknown }
+interface Row {
+  citation: { source: string; slug: string; revision: string; content_hash: string; chunk: number; part: string | null; bytes: { start: number; end: number } | null };
+  title: string; type: string; text: string; score: number; votes: Vote[]; title_matched: boolean;
+}
+interface Answer { mode: Arms | 'none'; asked: Arms; complete: boolean; degraded: Array<{ stage: string; reason: string }>; results: Row[] }
+
+const invalid = (message: string, suggestion: string) => opError('invalid_params', message, suggestion);
+
+/** The column of a model's embeddings. Another model, or another width, is another column. */
+export function columnOf(model: string, dimensions: number): string {
+  return `${model}_${dimensions}`.toLowerCase().replace(/[^a-z0-9]+/g, '_');
+}
+
+/** `search_arms` in config.json or GBRAIN_SEARCH_ARMS turns one kind of search off, for comparisons. The answer says what ran. */
+export function armsOf(config: GBrainConfig): Arms {
+  const arms = process.env.GBRAIN_SEARCH_ARMS || (config as { search_arms?: string }).search_arms || 'hybrid';
+  if (arms !== 'hybrid' && arms !== 'keyword' && arms !== 'vector') throw opError('config_error', 'search_arms must be hybrid, keyword or vector.', 'Correct search_arms in config.json, or GBRAIN_SEARCH_ARMS.');
+  return arms;
+}
+
+function checked(params: Record<string, unknown>) {
+  const given = Object.keys(params).filter(k => params[k] !== undefined && params[k] !== null);
+  const unknown = given.filter(k => !PARAMS.includes(k));
+  if (params.expand === true) unknown.push('expand: true');
+  if (unknown.length > 0) throw invalid(`The rust-next engine doesn't support ${unknown.join(', ')} yet.`, `Leave it out. Supported: ${PARAMS.join(', ')}.`);
+  const text = params.query;
+  if (typeof text !== 'string' || !text.trim()) throw invalid('query must be a question or some words.', 'Pass the question in query.');
+  const whole = (name: string, most: number, otherwise: number) => {
+    const v = params[name] ?? otherwise;
+    if (typeof v !== 'number' || !Number.isInteger(v) || v < 0 || v > most) throw invalid(`${name} must be a whole number from 0 to ${most}.`, `Correct ${name}.`);
+    return v;
+  };
+  const flag = (name: string) => {
+    const v = params[name] ?? false;
+    if (typeof v !== 'boolean') throw invalid(`${name} must be true or false.`, `Correct ${name}.`);
+    return v;
+  };
+  const types = params.types ?? [];
+  if (!Array.isArray(types) || types.some(t => typeof t !== 'string')) throw invalid('types must be a list of page types.', 'Pass types as ["note"].');
+  const fields = params.fields ?? 'lean';
+  if (fields !== 'lean' && fields !== 'full') throw invalid('fields must be lean or full.', 'Correct fields.');
+  return {
+    text, types: types as string[], full: fields === 'full', explain: flag('explain'), meta: params.include_meta === undefined || flag('include_meta'),
+    limit: whole('limit', LIMIT_MOST, DEFAULT_LIMIT) || DEFAULT_LIMIT, offset: whole('offset', 10 * LIMIT_MOST, 0),
+    budget: whole('token_budget', 1_000_000, 0), snippet: whole('snippet_chars', 1_000_000, 0),
+  };
+}
+
+interface Embedded { vector?: number[]; column: string; missing?: 'no_provider' | 'embedding_disabled' | 'provider_error' | 'timeout'; receipt?: object }
+
+/** The question goes to the embedding model as it is, with no instruction before it. */
+async function embedded(config: GBrainConfig, text: string): Promise<Embedded> {
+  if (config.embedding_disabled) return { column: '', missing: 'embedding_disabled' };
+  const { embedding_model: model, embedding_dimensions: dimensions } = config;
+  if (!model || !dimensions) return { column: '', missing: 'no_provider' };
+  const column = columnOf(model, dimensions);
+  try {
+    const { embedQuery } = await import('../embedding.ts');
+    const vector = await embedQuery(text, { embeddingModel: model, dimensions, abortSignal: AbortSignal.timeout(EMBED_MS) });
+    const sha256 = (data: string | Uint8Array) => createHash('sha256').update(data).digest('hex');
+    return { vector: [...vector], column, receipt: { model, dimensions: vector.length, input_sha256: sha256(text), f32_sha256: sha256(new Uint8Array(vector.buffer, vector.byteOffset, vector.byteLength)) } };
+  } catch (e) {
+    const name = (e as { name?: string } | null)?.name;
+    return { column, missing: name === 'TimeoutError' || name === 'AbortError' ? 'timeout' : 'provider_error' };
+  }
+}
+
+export type QueryRow = Pick<SearchResult, 'slug' | 'title' | 'chunk_text' | 'score'> & Record<string, unknown>;
+export interface QueryAnswer { rows: QueryRow[]; meta: Record<string, unknown> }
+
+export async function runRustNextQuery(config: GBrainConfig, caller: Caller, params: Record<string, unknown>, o: { timings?: boolean } = {}): Promise<QueryAnswer> {
+  const started = performance.now();
+  const engine = rustNextConfig(config);
+  const p = checked(params);
+  const arms = armsOf(config);
+  const question: Embedded = arms === 'keyword' ? { column: '' } : await embedded(config, p.text);
+  const embeddedAt = performance.now();
+  const reply = await ask(engine, { op: 'query', caller, ask: {
+    text: p.text, mode: arms, limit: p.limit, offset: p.offset, kinds: p.types, column: question.column,
+    ...(question.vector ? { vector: question.vector } : {}), ...(question.missing ? { vector_missing: question.missing } : {}),
+  } });
+  const answeredAt = performance.now();
+  const answer = reply.answer as Answer;
+  const degraded = answer.degraded.map(d => (d.stage === 'embed_unavailable' && d.reason === 'timeout' ? { ...d, stage: 'embed_timeout' } : d));
+  let rows: QueryRow[] = answer.results.map(r => ({
+    slug: r.citation.slug, title: r.title, type: r.type, chunk_text: r.text, score: r.score, source_id: r.citation.source,
+    citation: { source: r.citation.source, slug: r.citation.slug, revision: r.citation.revision, chunk: r.citation.chunk, part: r.citation.part, bytes: r.citation.bytes ? [r.citation.bytes.start, r.citation.bytes.end] : null },
+    ...(p.full ? { chunk_index: r.citation.chunk, content_hash: r.citation.content_hash, title_matched: r.title_matched } : {}),
+    votes: r.votes,
+  }));
+  let budget: object | undefined;
+  if (p.budget > 0) {
+    const { enforceTokenBudget } = await import('../search/token-budget.ts');
+    const packed = enforceTokenBudget(rows as unknown as SearchResult[], p.budget);
+    budget = packed.meta;
+    rows = packed.results as unknown as QueryRow[];
+  }
+  if (p.snippet > 0) rows = (await import('../search/snippet-cap.ts')).applySnippetCap(rows, p.snippet);
+  const status = (arm: 'vector' | 'keyword') => (answer.asked !== 'hybrid' && answer.asked !== arm ? 'off' : answer.mode === 'hybrid' || answer.mode === arm ? 'ok' : 'failed');
+  const gave = (arm: Vote['arm']) => rows.filter(r => (r.votes as Vote[]).some(v => v.arm === arm)).length;
+  const counts = { vector: gave('vector'), keyword: gave('keyword') };
+  if (!p.full && !p.explain) for (const r of rows) delete r.votes;
+  return { rows, meta: {
+    engine: 'rust-next', asked: answer.asked, mode: answer.mode, complete: answer.complete, degraded, vector_enabled: status('vector') === 'ok',
+    ...(o.timings ? { timings_ms: { embed: Math.round(embeddedAt - started), engine: Math.round(answeredAt - embeddedAt), total: Math.round(performance.now() - started) } } : {}),
+    ...(p.meta ? { arm_statuses: { vector: status('vector'), keyword: status('keyword') }, rrf: { arms: counts }, returned_count: rows.length,
+      ...(question.receipt ? { query_vector: question.receipt } : {}), ...(budget ? { token_budget: budget } : {}) } : {}),
+  } };
+}
