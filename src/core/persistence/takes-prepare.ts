@@ -74,11 +74,14 @@ function validHolder(raw: string, row: WriteRequest): string {
 /**
  * #12355: a grade can be stored only in the database (unmanaged grade_takes writes it that way), so the page's takes
  * section says nothing about it. The stored row decides whether a take can still change; `lock` holds it until the write commits.
+ * A remote caller hears only that the take can't be changed: whether it may read the stored take, or its grade, isn't known here.
  */
 async function refuseStoredGrade(db: BrainEngine, row: WriteRequest, pageId: number, target: ParsedTake, lock = false): Promise<void> {
   const [stored] = await db.executeRaw<{ claim: string; graded: boolean }>(`SELECT claim, (resolved_at IS NOT NULL OR resolved_quality IS NOT NULL) AS graded
     FROM takes WHERE page_id=$1 AND row_num=$2${lock ? ' FOR UPDATE' : ''}`, [pageId, target.rowNum]);
   if (!stored?.graded) return;
+  if (row.authority.remote) throw takesRefusal('invalid_params', `Take #${target.rowNum} on ${row.slug} can't be changed or removed from here. Nothing was written.`, row,
+    'To record a new view, add it as its own take with takes_add. For anything else, ask the owner to check the takes on this page on the brain host.');
   const change = stored.claim === target.claim ? 'Add a new view as its own take with takes_add.'
     : `The page's row #${target.rowNum} no longer says what was graded: add the new claim as its own take with takes_add, and put the graded text back in that row.`;
   throw takesRefusal('invalid_params', `Resolved takes are immutable. Take #${target.rowNum} on ${row.slug} has a grade stored in the database that the page does not show. ${change}`, row, change);
@@ -88,6 +91,7 @@ async function refuseStoredGrade(db: BrainEngine, row: WriteRequest, pageId: num
  * Of the other rows on a page whose takes section this write tidies, those with a stored grade, locked until it commits:
  * they keep what is stored. One that states another claim or probability stops the write, also when the tidying didn't
  * touch it: a section no parser accepts can't be edited, and once it is tidy the next edit of the page drops the grade.
+ * A remote caller hears nothing about the take, which it may not be allowed to read.
  */
 async function keepGradedRows(tx: BrainEngine, row: WriteRequest, pageId: number, others: readonly ParsedTake[]): Promise<Set<number>> {
   if (!others.length) return new Set();
@@ -96,8 +100,9 @@ async function keepGradedRows(tx: BrainEngine, row: WriteRequest, pageId: number
   for (const graded of stored) {
     const shown = others.find(t => t.rowNum === Number(graded.row_num))!;
     if (shown.claim === graded.claim && Math.abs(normalizeWeightForStorage(shown.weight).weight - Number(graded.weight)) < 1e-4) continue;
-    const which = row.authority.remote ? 'A graded take' : `Take #${shown.rowNum}`;
-    throw takesRefusal('invalid_params', `${which} on ${row.slug} has a grade stored in the database, and its row on the page no longer says what was graded. Nothing was written. `
+    if (row.authority.remote) throw takesRefusal('invalid_params', `The takes section of ${row.slug} needs a repair on the brain host before this change. Nothing was written.`, row,
+      'Do not retry. Ask the owner to check the takes on this page.');
+    throw takesRefusal('invalid_params', `Take #${shown.rowNum} on ${row.slug} has a grade stored in the database, and its row on the page no longer says what was graded. Nothing was written. `
       + `Put the graded text and weight back in that row (gbrain takes ${row.slug} lists them) and add the new claim as its own take, then try again.`, row, 'This write also tidies the takes section, and the next edit of the page would then drop that grade.');
   }
   return new Set(stored.map(t => Number(t.row_num)));

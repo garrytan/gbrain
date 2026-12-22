@@ -62,13 +62,22 @@ for (const backend of testBackends()) describe(`a take graded only in the databa
     rmSync(repo, { recursive: true, force: true });
   });
 
+  /** A write that takes over 5 s on a busy machine answers `write_pending`; asking again with the same request ID gives its result. */
   async function call(operation: string, params: Record<string, unknown>, remote = false) {
+    const request = { request_id: randomUUID(), ...params };
+    for (;;) {
+      const answer = await callOnce(operation, request, remote);
+      if (answer.body.error !== 'write_pending') return answer;
+      await Bun.sleep(100);
+    }
+  }
+  async function callOnce(operation: string, params: Record<string, unknown>, remote: boolean) {
     if (operation === 'takes_remove' && !remote) return withVerifiedLocalRegistration(engine, writers.cli, () => operationsByName[operation]!.handler({ engine,
       config: { engine: backend, embedding_disabled: true } as never, remote: false, sourceId: 'default', dryRun: false, logger: { info() {}, warn() {}, error() {} } },
-    { request_id: randomUUID(), ...params })).then(body => ({ isError: false, body: body as Record<string, unknown> }),
+    params)).then(body => ({ isError: false, body: body as Record<string, unknown> }),
       (error: OperationError) => ({ isError: true, body: { error: error.code, message: error.message, suggestion: error.suggestion } as Record<string, unknown> }));
     const result = await withVerifiedLocalRegistration(engine, remote ? writers.stdio : writers.cli, () => dispatchToolCall(engine, operation,
-      { request_id: randomUUID(), ...params }, { config: { engine: backend, embedding_disabled: true } as never, sourceId: 'default',
+      params, { config: { engine: backend, embedding_disabled: true } as never, sourceId: 'default',
         ...(remote ? { remote: true, transport: 'stdio' as const, takesHoldersAllowList: ['world'] } : { remote: false as const }) }));
     return { isError: result.isError ?? false, body: JSON.parse(result.content[0]!.text) as Record<string, unknown> };
   }
@@ -84,6 +93,9 @@ for (const backend of testBackends()) describe(`a take graded only in the databa
     await engine.addTakesBatch([{ page_id: page.id, row_num: 1, claim: CLAIM, kind: 'bet', holder: 'world', weight: 0.8, since_date: '2026-01', source: 'meeting' }]);
     return { slug, pageId: page.id };
   }
+  // What a remote caller hears: nothing about a grade, because it may not be allowed to read the stored take.
+  const notFromHere = (slug: string) => `Take #1 on ${slug} can't be changed or removed from here. Nothing was written.`;
+  const needsRepair = (slug: string) => `The takes section of ${slug} needs a repair on the brain host before this change. Nothing was written.`;
   const grade = (pageId: number) => engine.resolveTake(pageId, 1, { quality: 'correct', resolvedBy: 'gbrain:grade_takes' });
   async function untilLockWait(failure: string) {
     const deadline = Date.now() + 20_000;
@@ -105,8 +117,9 @@ for (const backend of testBackends()) describe(`a take graded only in the databa
       const { isError, body } = await call(operation, { slug, row_num: 1, ...params }, remote);
       expect(isError).toBe(true);
       expect(body.error).toBe('invalid_params');
-      expect(body.message).toContain('Resolved takes are immutable');
-      expect(body.message).toContain('the page does not show. Add a new view as its own take with takes_add.');
+      if (remote) expect(body.message).toBe(notFromHere(slug));
+      else expect(body.message).toContain('Resolved takes are immutable. Take #1');
+      if (!remote) expect(body.message).toContain('the page does not show. Add a new view as its own take with takes_add.');
       expect(await state(slug, pageId)).toEqual(before);
     }, 60_000);
   }
@@ -202,10 +215,26 @@ for (const backend of testBackends()) describe(`a take graded only in the databa
       const before = await state(slug, pageId);
       const { isError, body } = await call(operation, { slug, ...params }, remote);
       expect([isError, body.error]).toEqual([true, 'invalid_params']);
-      expect(body.message).toContain(`${remote ? 'A graded take' : 'Take #1'} on ${slug} has a grade stored in the database, and its row on the page no longer says what was graded.`);
+      if (remote) expect(body.message).toBe(needsRepair(slug));
+      else expect(body.message).toContain(`Take #1 on ${slug} has a grade stored in the database, and its row on the page no longer says what was graded.`);
       expect(await state(slug, pageId)).toEqual(before);
     }, 60_000);
   }
+
+  for (const hiddenBy of ['its holder', 'what it was made from']) for (const [what, [operation, params], pageHolder, message] of [
+    ['adding a take next to it', ['takes_add', { claim: 'acme-example hires a CFO', kind: 'bet', holder: 'world' }], hiddenBy === 'its holder' ? 'brain' : 'world', needsRepair],
+    ['updating the row whose number it has', ['takes_update', { row_num: 1, weight: 0.3 }], 'world', notFromHere],
+  ] as const) test(`a remote caller who may not read a graded take because of ${hiddenBy} doesn't learn about it by ${what}`, async () => {
+    const { slug, pageId } = await pageWithTake(`| 1 | a private bet, reworded | prediction | ${pageHolder} | 0.8 | 2026-01 | edited |`);
+    await engine.executeRaw("UPDATE takes SET claim = 'a private bet', holder = $2 WHERE page_id = $1", [pageId, hiddenBy === 'its holder' ? 'brain' : 'world']);
+    if (hiddenBy === 'what it was made from') await engine.executeRaw("INSERT INTO owner_only_marks (row_table, row_id) SELECT 'takes', id::text FROM takes WHERE page_id = $1", [pageId]);
+    await grade(pageId);
+    const before = await state(slug, pageId);
+    const { isError, body } = await call(operation, { slug, ...params }, true);
+    expect([isError, body.error, body.message]).toEqual([true, 'invalid_params', message(slug)]);
+    expect(JSON.stringify(body)).not.toMatch(/grade|private bet/i);
+    expect(await state(slug, pageId)).toEqual(before);
+  }, 60_000);
 
   test('a take the page shows as graded without a date is refused too', async () => {
     const { slug, pageId } = await pageWithTake();
