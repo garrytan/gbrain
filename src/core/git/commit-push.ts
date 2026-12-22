@@ -685,9 +685,11 @@ export function previewUntrack(root: string, rel: string[], opts: { allowOutside
 function untrackPaths(root: string, rel: string[], message: string, scope: CommitScope, before: string[], flagged: string[]): string {
   const removed = scope.untrack === 'any' || !scope.untrack ? untrackTargets(root, rel) : untrackAdmitted(root, rel, scope.untrack.dbOnly, scope.untrack.pages);
   const parent = gitOk(root, ['rev-parse', 'HEAD'], 'rev-parse HEAD');
+  // Only the state `git rm --cached` left is rolled back: an entry there now was staged by someone else meanwhile (#13265).
+  const putBack = () => { try { if (!indexEntries(root, rel).length) restoreIndex(root, rel, before, flagged); } catch { /* the index lock outlasted the retries; the error thrown still stands */ } };
   const rm = withIndexRetry(root, ['rm', '--cached', '-r', '-q', '--ignore-unmatch', '--', ...literalPathspecs(rel)], 'git rm --cached');
   if (rm.code !== 0) {
-    try { restoreIndex(root, rel, before, flagged); } catch { /* the refusal below still stands */ }
+    putBack();
     throw opError('commit_paths_invalid', 'git rm --cached refused the given paths.', rm.stderr.trim().slice(0, 300) || 'Check the paths exist or are tracked.');
   }
   const dir = mkdtempSync(join(tmpdir(), 'gbrain-untrack-'));
@@ -715,7 +717,7 @@ function untrackPaths(root: string, rel: string[], message: string, scope: Commi
     throw opError('git_unavailable', `The untrack commit ${first !== parent ? 'was built on a HEAD that moved' : `changed ${[...extra, ...missing].slice(0, 10).join(', ')} beyond deleting the named paths`}, so ${undo.code === 0 ? 'it was taken back and nothing is committed' : `commit ${head.slice(0, 12)} is left unpublished`}.`,
       'A pre-commit hook or another process changed the commit. Rerun the same gbrain git commit-push --untrack command once it is done.');
   } catch (e) {
-    try { restoreIndex(root, rel, before, flagged); } catch { /* the index lock outlasted the retries; the error below still stands */ }
+    putBack();
     throw e;
   } finally {
     rmSync(dir, { recursive: true, force: true });

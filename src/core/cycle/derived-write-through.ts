@@ -26,8 +26,7 @@
  * the page is reported in the hook's `held` list (`file_database_drift`).
  */
 import { execFileSync } from '../spawn.ts';
-import { randomUUID } from 'node:crypto';
-import { constants, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { PhaseResult } from '../cycle.ts';
@@ -538,8 +537,12 @@ export async function removeReleasedPageFile(engine: BrainEngine, slug: string, 
     const released = gitText(writeRoot, ['rev-parse', '--git-path', RELEASED_FILES_DIR]);
     if (!released) return kept('Git did not say where its directory is');
     const movedTo = isAbsolute(released) ? released : join(writeRoot, released);
-    const moved = join(movedTo, `${randomUUID().slice(0, 8)}-${basename(filePath)}`);
-    try { mkdirSync(movedTo, { recursive: true }); renameSync(filePath, moved); } catch (error) {
+    let moved: string;
+    try {
+      mkdirSync(movedTo, { recursive: true });
+      moved = join(mkdtempSync(join(movedTo, 'file-')), basename(filePath));
+      renameSync(filePath, moved);
+    } catch (error) {
       return existsSync(filePath) ? kept(`it could not be moved (${error instanceof Error ? error.message : String(error)})`) : {};
     }
     if (readFileSync(moved, 'utf-8') === bytes) return { movedTo };

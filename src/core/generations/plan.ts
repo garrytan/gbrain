@@ -103,7 +103,7 @@ export function planGeneration(input: PlanInput): Plan {
  */
 function isEdited(input: PlanInput, row: ItemRow, proposed: ProposedItem | undefined): boolean {
   const recorded = input.live?.items.get(row.key);
-  if (!row.live || (!proposed && (input.additive || (recorded === undefined && !row.owned)))) return false;
+  if (!row.live || (!proposed && recorded === undefined && !row.owned)) return false;
   if (proposed && input.inPlace && (recorded === undefined || proposed.identityHash !== row.identityHash)) return false;
   return recorded !== row.identityHash;
 }

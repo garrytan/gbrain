@@ -174,6 +174,9 @@ const atomsAfter = (live: Record<string, string>) => ({ ...Object.fromEntries(AT
 const changedSince = (reason: string) => [expect.objectContaining({ outcome: 'changed_since_preview', reason: expect.stringContaining(reason) })];
 const isHeld = async (engine: BrainEngine) => (await engine.executeRaw("SELECT 1 FROM derived_generations WHERE state='held'")).length === 1;
 
+/** The files a release moved: each in a folder of its own, so no two can meet. */
+const movedFiles = (folder: string) => readdirSync(folder).flatMap(name => readdirSync(join(folder, name)).map(file => join(folder, name, file)));
+
 afterEach(() => { installFaultHook(undefined); derivedWriteSeams.beforeRelease = undefined; });
 
 for (const backend of testBackends()) {
@@ -250,7 +253,7 @@ for (const backend of testBackends()) {
       expect(applied.outcome_items).toEqual(released({ retired: 4, files_moved_to: [folder] }));
       expect(applied.outcome_items![0]!.detail).not.toHaveProperty('file_holds');
       expect([NEW, ...OLD].map(slug => existsSync(join(root, `${slug}.md`)))).toEqual([true, false, false, false, false]);
-      expect(readdirSync(folder)).toHaveLength(4);
+      expect(movedFiles(folder)).toHaveLength(4);
       expect(execFileSync('git', ['-C', root, 'status', '--porcelain'], { encoding: 'utf8' })).toBe('');
       await sync();
       expect(await pageState(engine, FOLDER)).toEqual(synthesisAfter('retired'));
@@ -302,7 +305,7 @@ for (const backend of testBackends()) {
         expect((await release(engine, 'synthesis', (await release(engine, 'synthesis')).preview_hash!)).outcome_items).toEqual(released({ retired: 4, files_moved_to: [folder] }));
         writeSync(open, NOTE);
       } finally { closeSync(open); }
-      expect(readdirSync(folder).filter(name => readFileSync(join(folder, name), 'utf8').includes(NOTE))).toHaveLength(1);
+      expect(movedFiles(folder).filter(file => readFileSync(file, 'utf8').includes(NOTE))).toHaveLength(1);
     }), 180_000);
 
     test('a file with an edit that is only staged stays, and so does the staged edit', () => unmanaged(databaseUrl, async (engine, home) => {
@@ -316,6 +319,26 @@ for (const backend of testBackends()) {
       expect(applied.outcome_items).toEqual(released({ retired: 4, file_holds: [expect.stringContaining(OLD[0]!)] }));
       expect(readFileSync(file, 'utf8')).toBe(before);
       expect(execFileSync('git', ['-C', root, 'show', `:${OLD[0]}.md`], { encoding: 'utf8' })).toContain(NOTE);
+    }), 180_000);
+
+    test('an edit staged while Git refuses to commit the removal stays staged', () => unmanaged(databaseUrl, async (engine, home) => {
+      const root = join(home, 'brain');
+      await heldSynthesis(engine, { root });
+      const file = join(root, `${OLD[0]}.md`), before = readFileSync(file, 'utf8');
+      writeFileSync(join(root, '.git/hooks/pre-commit'), `#!/bin/sh\nunset GIT_INDEX_FILE\ncd '${root}'\ncp '${file}' .git/keep\nprintf '%s\\n' '${NOTE}' >> '${file}'\ngit add '${file}'\ncp .git/keep '${file}'\nexit 1\n`, { mode: 0o755 });
+      const applied = await release(engine, 'synthesis', (await release(engine, 'synthesis')).preview_hash!);
+      expect(applied.outcome_items).toEqual(released({ retired: 4, file_holds: OLD.map(slug => expect.stringContaining(slug)) }));
+      expect(readFileSync(file, 'utf8')).toBe(before);
+      expect(execFileSync('git', ['-C', root, 'show', `:${OLD[0]}.md`], { encoding: 'utf8' })).toContain(NOTE);
+    }), 180_000);
+
+    test('a partial release names the edited atoms too', () => atomBrain(false, databaseUrl, async brain => {
+      await heldAtoms(brain);
+      await brain.engine.executeRaw(`UPDATE derived_generations SET held_context = held_context || '{"partial": true}'::jsonb WHERE state='held'`);
+      await noteOn(brain, ATOMS[0]!);
+      await brain.put('atoms/mine', atomItem('atoms/mine', NOTE).content);
+      expect((await release(brain.engine, 'atom', (await release(brain.engine, 'atom')).preview_hash!)).outcome_items)
+        .toEqual(released({ retired: 0, kept_edited: [ATOMS[0], 'atoms/mine'] }));
     }), 180_000);
 
     test('an approval of a release is not found under the name an older gbrain reads', () => unmanaged(databaseUrl, async engine => {
