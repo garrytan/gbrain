@@ -79,7 +79,7 @@ import { runGuardrails, hasGuardrails, type GuardrailHook } from '../guardrails.
 import { loadConfig } from '../config.ts';
 import type { GBrainConfig } from '../config.ts';
 import { mergedProviderEnv } from './provider-env.ts';
-import { savedKeySnapshot, syncSavedProviderKeys, withoutRedirectedKeys } from './saved-key-sync.ts';
+import { savedKeySnapshot, syncSavedProviderKeys, withAllowedSavedKeys } from './saved-key-sync.ts';
 import { savedKeyNote, savedKeyStopped, seenSavedKeys, setRedirectedKeys } from './saved-provider-keys.ts';
 import { redactProviderKeys } from './key-redact.ts';
 import { applyVoyageOutputDimension, embeddingDimMismatchError } from './voyage-gateway.ts';
@@ -481,7 +481,7 @@ export function recipeSupportsStructuredOutputs(recipe: Recipe): boolean {
 
 /** Configure the gateway. Called by cli.ts#connectEngine. Clears cached models. */
 export function configureGateway(config: AIGatewayConfig): void {
-  processState.config = withoutRedirectedKeys(gatewayConfigOf(config));
+  processState.config = withAllowedSavedKeys(gatewayConfigOf(config));
   processState.savedKeys = savedKeySnapshot(processState.config.env);
   _discoveryEngine = null;
   _discovery = null;
@@ -1073,7 +1073,7 @@ export function diagnoseEmbedding(modelOverride?: string): EmbeddingDiagnosis {
   // keyless local OpenAI-compatible server, so the override satisfies the
   // key requirement — mirrors instantiateEmbedding's placeholder path.
   const keylessBaseUrl =
-    recipe.implementation === 'native-openai' && !!resolveNativeBaseUrl('openai', config);
+    recipe.implementation === 'native-openai' && !!resolveNativeBaseUrl('openai', config) && !savedKeyStopped('OPENAI_API_KEY');
   const missing = required.filter(
     k => !config!.env[k] && !(keylessBaseUrl && k === 'OPENAI_API_KEY'),
   );
@@ -4426,7 +4426,7 @@ export async function rerank(input: RerankInput): Promise<RerankResult[]> {
       let msg = `rerank HTTP ${resp.status}`;
       try {
         const txt = await resp.text();
-        if (txt) msg = `${msg}: ${txt.slice(0, 500)}`;
+        if (txt) msg = `${msg}: ${redactKeys(txt).slice(0, 500)}`;
       } catch {
         // Body read failed — preserve status-only message.
       }
@@ -4468,7 +4468,7 @@ export async function rerank(input: RerankInput): Promise<RerankResult[]> {
     if (err && typeof err === 'object' && (err as any).name === 'AbortError') throw new RerankError((err as Error).message || 'rerank aborted', 'unknown');
     // No HTTP response at all (connection refused, DNS, reset) is `unreachable`; a provider 5xx is `network`.
     const msg = err instanceof Error ? err.message : String(err);
-    throw new RerankError(`rerank: ${msg}`, 'unreachable');
+    throw new RerankError(`rerank: ${redactKeys(msg)}`, 'unreachable');
   } finally {
     clearTimeout(t);
     tracker?.release(reservation);

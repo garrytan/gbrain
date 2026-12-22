@@ -25,7 +25,7 @@
 
 import { createHash, randomBytes } from 'node:crypto';
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, promises as fsPromises, readFileSync, rmSync, statSync, writeSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import { atomicWriteFileSync } from '../atomic-write.ts';
 import { gbrainPath } from '../config.ts';
@@ -266,8 +266,6 @@ export interface VaultFileShape {
   credentials: Record<string, CredentialEntry>;
   /** Last generation per credential id, kept past a disconnect so a reconnect never reuses a number. */
   grant_generations?: Record<string, number>;
-  /** When a provider key GBrain was allowed to call with was removed or switched off, by id; cleared when it is allowed again. Keeps default models from moving to another provider (ai/saved-provider-keys.ts). */
-  stopped_provider_keys?: Record<string, string>;
 }
 
 export function credentialsPath(): string {
@@ -303,7 +301,6 @@ export function parseVaultFile(raw: string): VaultFileShape {
         ? (parsed.credentials as Record<string, CredentialEntry>)
         : {},
     ...(generations ? { grant_generations: generations } : {}),
-    ...(parsed.stopped_provider_keys && typeof parsed.stopped_provider_keys === 'object' ? { stopped_provider_keys: parsed.stopped_provider_keys } : {}),
   };
 }
 
@@ -634,10 +631,35 @@ async function acquireRefreshLease(vaultPath: string, id: string, generation: nu
   }
 }
 
-/** Writes `entry` (or, null, removes `id`). One GBrain was allowed to call its provider with and no longer is leaves a mark, and the owner's no carries over to the next key. */
+/** The ids of the provider keys GBrain was ever allowed to call with, and since when; no secrets. */
+export const usedKeysPath = (vaultPath: string): string => join(dirname(vaultPath), 'used-provider-keys.json');
+
+/**
+ * A key in this record that is no longer allowed was stopped by its owner, so its provider refuses instead of handing
+ * its work to another one (ai/saved-provider-keys.ts). It is a file of its own because an older gbrain rewrites
+ * credentials.json without the fields it doesn't know.
+ */
+export function readUsedKeys(vaultPath: string): Record<string, string> {
+  const path = usedKeysPath(vaultPath);
+  let raw: string;
+  try { raw = readFileSync(path, 'utf-8'); } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return {};
+    throw new Error(`${path} can't be read. Fix its permissions, then retry.`);
+  }
+  let parsed: unknown = null;
+  try { parsed = JSON.parse(raw); } catch { /* silent-read-ok: refused by name just below */ }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error(`${path} is damaged. Move it aside, then retry.`);
+  return parsed as Record<string, string>;
+}
+
+/** The record, or null when it can't be read: every provider then counts as used, and other writes to the vault go on. */
+function usedKeysOrNull(vaultPath: string): Record<string, string> | null {
+  try { return readUsedKeys(vaultPath); } catch { return null; } // silent-read-ok: savedKeyStatuses reports it as 'unreadable'
+}
+
+/** Writes `entry` (or, null, removes `id`). The owner's no carries over to the next key. */
 function setEntry(shape: VaultFileShape, id: string, entry: CredentialEntry | null): void {
   const before = shape.credentials[id]?.meta;
-  if (before?.use_allowed_at && !entry?.meta.use_allowed_at) shape.stopped_provider_keys = { ...(shape.stopped_provider_keys ?? {}), [id]: new Date().toISOString() };
   if (entry) shape.credentials[id] = before?.use_declined_at && !entry.meta.use_allowed_at ? { ...entry, meta: { use_declined_at: before.use_declined_at, ...entry.meta } } : entry;
   else delete shape.credentials[id];
 }
@@ -679,8 +701,12 @@ export class FileVaultBackend implements GrantVault {
    */
   private write(shape: VaultFileShape): void {
     mkdirSync(dirname(this.path), { recursive: true });
-    const stopped = Object.fromEntries(Object.entries(shape.stopped_provider_keys ?? {}).filter(([id]) => !shape.credentials[id]?.meta.use_allowed_at));
-    const out: VaultFileShape = { ...shape, version: vaultVersionFor(shape), stopped_provider_keys: Object.keys(stopped).length > 0 ? stopped : undefined };
+    const allowed = Object.values(shape.credentials).flatMap(e => e.meta.use_allowed_at ? [[e.id, e.meta.use_allowed_at]] : []);
+    if (allowed.length > 0) {
+      const used = usedKeysOrNull(this.path);
+      if (used && allowed.some(([id]) => !used[id!])) atomicWriteFileSync(usedKeysPath(this.path), JSON.stringify({ ...Object.fromEntries(allowed), ...used }, null, 2) + '\n', { mode: 0o600 });
+    }
+    const out: VaultFileShape = { ...shape, version: vaultVersionFor(shape) };
     atomicWriteFileSync(this.path, JSON.stringify(out, null, 2) + '\n', { mode: 0o600 });
   }
 
@@ -890,7 +916,8 @@ export class FileVaultBackend implements GrantVault {
       }
       const next = Math.max(currentGen ?? 0, shape.grant_generations?.[input.entry.id] ?? 0) + 1;
       const { use_allowed_at, ...meta } = input.entry.meta;
-      const off = input.keepSwitchedOff && current && (current.meta.use_declined_at || shape.stopped_provider_keys?.[input.entry.id]);
+      const used = usedKeysOrNull(this.path);
+      const off = input.keepSwitchedOff && current && !current.meta.use_allowed_at && (current.meta.use_declined_at || !used || used[input.entry.id]);
       const entry: CredentialEntry = { ...input.entry, meta: { ...meta, ...(use_allowed_at && !off ? { use_allowed_at } : {}), grant_generation: next } };
       setEntry(shape, entry.id, entry);
       shape.grant_generations = { ...(shape.grant_generations ?? {}), [entry.id]: next };
@@ -929,15 +956,25 @@ export class FileVaultBackend implements GrantVault {
     return (await this.deleteCasWithEntry(id, expectedGeneration)).deleted;
   }
 
-  /** Lets GBrain call the provider with a saved key, or stops it and keeps the key. Returns null when there is no such entry. */
-  async setProviderKeyUse(id: string, allowed: boolean): Promise<CredentialEntry | null> {
+  /**
+   * Lets GBrain call the provider with a saved key, or stops it and keeps the key. Returns null when there is no such
+   * entry. Counts as a new generation, so a save prepared before the switch is refused; `expectedGeneration` refuses a
+   * yes that was given for a key replaced since.
+   */
+  async setProviderKeyUse(id: string, allowed: boolean, expectedGeneration?: number | null): Promise<CredentialEntry | null> {
     return withVaultLockAsync(this.path, () => {
       const shape = this.read();
       const current = shape.credentials[id];
       if (!current) return null;
+      const currentGen = grantGeneration(current);
+      if (expectedGeneration !== undefined && currentGen !== expectedGeneration) {
+        throw new CredentialError('vault_generation_changed', ` for ${id} (read ${String(expectedGeneration)}, now ${String(currentGen)})`);
+      }
+      const next = Math.max(currentGen ?? 0, shape.grant_generations?.[id] ?? 0) + 1;
       const { use_allowed_at: _allowed, use_declined_at: _declined, ...meta } = current.meta;
-      const entry: CredentialEntry = { ...current, meta: { ...meta, [allowed ? 'use_allowed_at' : 'use_declined_at']: new Date().toISOString() } };
+      const entry: CredentialEntry = { ...current, meta: { ...meta, [allowed ? 'use_allowed_at' : 'use_declined_at']: new Date().toISOString(), grant_generation: next } };
       setEntry(shape, id, entry);
+      shape.grant_generations = { ...(shape.grant_generations ?? {}), [id]: next };
       this.write(shape);
       return entry;
     });

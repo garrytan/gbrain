@@ -468,7 +468,9 @@ async function runSet(args: string[], rt: ResolvedCredsRuntime): Promise<number>
       },
     };
 
-    const saved = await rt.vault.commitGrant({ entry: draft, expectedGeneration });
+    const saved = rt.vault instanceof FileVaultBackend
+      ? await rt.vault.upsertGrant({ entry: draft, expectedGeneration, keepSwitchedOff: true })
+      : await rt.vault.commitGrant({ entry: draft, expectedGeneration });
 
     const meta = redactEntry(saved);
     const use = isProviderKeyId(id) ? savedKeySavedNotice(parsed.provider, rt.env) : null;
@@ -708,7 +710,7 @@ async function runUse(args: string[], rt: ResolvedCredsRuntime): Promise<number>
       }, { json, env: { preapprovals: {} } });
       if (!consent) return 3;
     }
-    if (mode === 'off' || !entry.meta.use_allowed_at) await rt.vault.setProviderKeyUse(id, mode === 'on');
+    if (mode === 'off' || !entry.meta.use_allowed_at) await rt.vault.setProviderKeyUse(id, mode === 'on', mode === 'on' ? grantGeneration(entry) : undefined);
     const notice = otherKeyInUseNotice(provider.provider, rt.env);
     if (json) rt.stdout(JSON.stringify({ ok: true, credential_id: id, use: mode, notice }, null, 2) + '\n');
     else rt.stdout(mode === 'on'

@@ -383,6 +383,7 @@ export class ConnectionsService {
   async setKeyUse(rawId: string, body: Record<string, unknown>, correlationId: string): Promise<{
     api_version: typeof CONNECTIONS_API_VERSION;
     credential_id: string;
+    grant_generation: number;
     provider_row: ProviderRow | null;
     notice: string | null;
   }> {
@@ -394,13 +395,15 @@ export class ConnectionsService {
         correlationId,
       }));
     }
-    if (!(await this.vault.setProviderKeyUse(parsed.credentialId, body.enabled))) {
+    const entry = await this.vault.setProviderKeyUse(parsed.credentialId, body.enabled, body.enabled ? parseExpectedGeneration(body, correlationId) : undefined);
+    if (!entry) {
       throw new ConnectionProblemError(buildProblemDetails({ code: 'CONNECTION_NOT_FOUND', detail: `No saved key for ${parsed.credentialId}.`, upstream: parsed.provider, correlationId }));
     }
     await this.settleModels();
     return {
       api_version: CONNECTIONS_API_VERSION,
       credential_id: parsed.credentialId,
+      grant_generation: entry.meta.grant_generation ?? 0,
       provider_row: await this.providerRow(parsed.provider),
       notice: otherKeyInUseNotice(parsed.provider, this.env),
     };
@@ -469,9 +472,12 @@ export class ConnectionsService {
     const scopes = Array.isArray(body.scopes) && body.scopes.every((s) => typeof s === 'string')
       ? body.scopes.map((s) => s.trim()).filter(Boolean)
       : undefined;
-    const expiresAt = typeof body.expires_at === 'string' && Number.isFinite(Date.parse(body.expires_at))
-      ? body.expires_at
-      : undefined;
+    if (body.expires_at !== undefined && body.expires_at !== null && !(typeof body.expires_at === 'string' && Number.isFinite(Date.parse(body.expires_at)))) {
+      throw new ConnectionProblemError(
+        buildProblemDetails({ code: 'INVALID_REQUEST', detail: 'expires_at must be an ISO 8601 date.', correlationId, secrets: secretsOut }),
+      );
+    }
+    const expiresAt = typeof body.expires_at === 'string' ? body.expires_at : undefined;
 
     const shadow = detectEnvShadow(parsed.provider, this.env);
     if (shadow.secretValue) secretsOut.push(shadow.secretValue);

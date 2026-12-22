@@ -228,6 +228,27 @@ describe('saving, switching and removing on the page', () => {
     });
   });
 
+  test('a page opened before a switch cannot undo it, and gets the new generation from the switch', async () => {
+    await withEnv(clean(), async () => {
+      start();
+      const before = (await post('openai:default/secret', { secret: KEY_A, save_mode: 'save_unverified' })).body.connection.grant_generation;
+      const off = await post('openai:default/use', { enabled: false });
+      const stale = await post('openai:default/secret', { secret: KEY_B, save_mode: 'save_unverified', enabled: true, expected_generation: before });
+      expect([stale.status, stale.body.code]).toEqual([409, 'GENERATION_CONFLICT']);
+      expect((await post('openai:default/use', { enabled: true, expected_generation: before })).status).toBe(409);
+      expect((await list()).rows.openai).toMatchObject({ saved_key: 'off' });
+      expect((await post('openai:default/use', { enabled: true, expected_generation: off.body.grant_generation })).body.provider_row).toMatchObject({ saved_key: 'on' });
+    });
+  });
+
+  test('an expiry date that makes no sense refuses the save instead of being ignored', async () => {
+    await withEnv(clean(), async () => {
+      const saved = await post('openai:default/secret', { secret: KEY_A, save_mode: 'save_unverified', expires_at: 'next summer' });
+      expect([saved.status, saved.body.detail]).toEqual([400, 'expires_at must be an ISO 8601 date.']);
+      expect((await list()).rows.openai).toMatchObject({ saved_key: 'none' });
+    });
+  });
+
   test('the switch refuses other providers and a missing key', async () => {
     await withEnv(clean(), async () => {
       expect((await post('exa:default/use', { enabled: true })).status).toBe(400);

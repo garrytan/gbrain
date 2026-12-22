@@ -27,7 +27,7 @@
 import { loadConfig } from '../config.ts';
 import { embeddedSettingsRecord } from '../embedded-engine.ts';
 import { embeddedEngineInScope, unscopedInEmbeddedProcess } from '../engine-scope.ts';
-import { savedProviderKeys } from './saved-provider-keys.ts';
+import { savedProviderKeys, seenSavedKeys } from './saved-provider-keys.ts';
 import { engineScopeMissing, engineScopeRequired } from './engine-gateway.ts';
 
 /** In an embedded engine's scope (engine-scope.ts): its own `settings.ai` Anthropic key, or null. Undefined outside one. */
@@ -58,8 +58,8 @@ export function stashGatewayAnthropicKeyFromEnv(
   env: Record<string, string | undefined> | undefined,
 ): void {
   const key = env?.ANTHROPIC_API_KEY;
-  // A saved key is read from the vault at each call instead, so removing it takes effect at once.
-  _gatewayEnvKeySnapshot = key !== process.env.ANTHROPIC_API_KEY && key !== savedProviderKeys().ANTHROPIC_API_KEY ? key : undefined;
+  // A saved key, also one stopped since `env` was built, is read from the vault at each call instead, so removing it takes effect at once.
+  _gatewayEnvKeySnapshot = key !== process.env.ANTHROPIC_API_KEY && !Object.values(seenSavedKeys()).includes(key ?? '') ? key : undefined;
 }
 
 /**
