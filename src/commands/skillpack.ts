@@ -1331,7 +1331,7 @@ async function cmdHarvest(args: string[]): Promise<void> {
         console.log(`  paired sources: ${result.pairedSources.join(', ')}`);
       if (result.manifestUpdated) console.log('  openclaw.plugin.json updated');
       if (result.lintHits.length) {
-        console.log('  privacy-lint hits (harvest rolled back):');
+        console.log('  privacy-lint hits (nothing copied):');
         for (const h of result.lintHits) console.log(`    ${h}`);
       }
     }

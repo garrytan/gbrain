@@ -15,7 +15,7 @@
  * gets a chance to copy, or nothing does.
  */
 import { assertLegacySkillFilesystemWrite } from './writer-guard.ts';
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'fs';
 import { createHash } from 'crypto';
 import { dirname, join, relative, sep } from 'path';
 
@@ -45,10 +45,6 @@ export interface CopyArtifactsOpts {
    *  the write used closes the copy-then-rehash TOCTOU and the second
    *  source read). */
   computeSha256?: boolean;
-  /** Create each target exclusively and remove it again if its write fails, so
-   *  every `wrote_new` file is this call's own and a failed one leaves nothing.
-   *  A dangling link at the target is refused, not written through. */
-  exclusive?: boolean;
   /** Dry-run: validate + report; no writes. */
   dryRun?: boolean;
 }
@@ -129,18 +125,6 @@ function walk(rootSrc: string, curSrc: string, rootDst: string, out: CopyItem[])
   }
 }
 
-function writeExclusive(target: string, content: string | Buffer): void {
-  const fd = openSync(target, 'wx');
-  let written = false;
-  try {
-    writeFileSync(fd, content);
-    written = true;
-  } finally {
-    closeSync(fd);
-    if (!written) rmSync(target, { force: true });
-  }
-}
-
 /**
  * Copy files according to `items`. Existing targets are always skipped
  * (the new scaffold model: user owns the file once it lands). Optional
@@ -218,8 +202,7 @@ export function copyArtifacts(items: CopyItem[], opts: CopyArtifactsOpts = {}): 
         const content = item.content != null ? item.content : readFileSync(item.source);
         assertLegacySkillFilesystemWrite(item.target);
         mkdirSync(dirname(item.target), { recursive: true });
-        if (opts.exclusive) writeExclusive(item.target, content);
-        else writeFileSync(item.target, content);
+        writeFileSync(item.target, content);
         if (opts.computeSha256) {
           sha256 = createHash('sha256').update(content).digest('hex');
         }

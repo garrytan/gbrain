@@ -1,11 +1,12 @@
 /**
- * #12694: `runHarvest` reports and rolls back only what the run wrote.
- * `copyArtifacts` skips every existing target, so a file gbrain already had is
- * never the harvest's to delete, whichever way the run fails.
+ * #12694: `runHarvest` checks the host files in a private temp folder before it
+ * writes to gbrain, and never deletes anything there, whichever way it fails.
  */
 
 import { afterEach, describe, expect, it } from 'bun:test';
 import {
+  chmodSync,
+  cpSync,
   existsSync,
   linkSync,
   lstatSync,
@@ -20,6 +21,7 @@ import {
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
 
+import { loadSkillSources } from '../src/core/skillpack/bundle.ts';
 import { runHarvest } from '../src/core/skillpack/harvest.ts';
 
 const created: string[] = [];
@@ -78,7 +80,7 @@ describe('runHarvest over files gbrain already has (#12694)', () => {
     expect(result.filesCopied).toEqual([]);
   });
 
-  it('--overwrite-local with a private added file removes only that file', () => {
+  it('--overwrite-local with a private added file is refused and changes nothing', () => {
     const sources = ['src/commands/standup.ts'];
     const existing = {
       'skills/standup/SKILL.md': skillMd('standup', 'Generic.\n', sources),
@@ -98,8 +100,23 @@ describe('runHarvest over files gbrain already has (#12694)', () => {
     expect(snapshot(gbrain)).toEqual(before);
     expect(result.status).toBe('lint_failed');
     expect(result.lintHits).toHaveLength(1);
-    expect(result.lintHits[0]).toContain(join('refs', 'agenda.md'));
+    expect(result.lintHits[0]).toContain(join(host, 'skills', 'standup', 'refs', 'agenda.md'));
   });
+
+  for (const slug of ['google-loops', 'context-audit', 'resolve-before-asking', 'skillpack-harvest', 'two-tier-extraction']) {
+    it(`the bundled skill ${slug} survives a harvest from an identical host`, () => {
+      const repo = join(import.meta.dir, '..');
+      const paths = [`skills/${slug}`, ...loadSkillSources(repo, `skills/${slug}`).sources];
+      const [host, gbrain] = [tree({}), gbrainTree(listing(slug))];
+      for (const root of [host, gbrain]) for (const p of paths) cpSync(join(repo, p), join(root, p), { recursive: true });
+      const before = snapshot(gbrain);
+
+      const result = harvest(slug, host, gbrain, { overwriteLocal: true });
+
+      expect(snapshot(gbrain)).toEqual(before);
+      expect(result.status).toBe('harvested');
+    });
+  }
 
   it('a new skill with a private SKILL.md keeps the paired source gbrain already had', () => {
     const gbrain = gbrainTree({ 'src/commands/meeting-prep.ts': 'export const existing = true;\n' });
@@ -149,6 +166,56 @@ describe('runHarvest over files gbrain already has (#12694)', () => {
     });
   }
 
+  it('is refused when a sibling skill it completes would start handing out a private source', () => {
+    const gbrain = gbrainTree({
+      ...listing('standup', 'retro'),
+      'skills/standup/SKILL.md': skillMd('standup', 'Generic.\n'),
+      'skills/retro/notes.md': 'notes\n',
+      'src/own.ts': `// ${PRIVATE}`,
+    });
+    const before = snapshot(gbrain);
+    const host = tree({
+      'skills/standup/SKILL.md': skillMd('standup', 'Generic.\n', ['skills/retro/SKILL.md', 'src/own.ts']),
+      'skills/retro/SKILL.md': skillMd('retro', 'Generic.\n', ['src/own.ts']),
+      'src/own.ts': 'export const host = 1;\n',
+    });
+
+    const result = harvest('standup', host, gbrain, { overwriteLocal: true });
+
+    expect(snapshot(gbrain)).toEqual(before);
+    expect(result.status).toBe('lint_failed');
+    expect(result.lintHits[0]).toContain(join(gbrain, 'src', 'own.ts'));
+  });
+
+  it('is refused when the private SKILL.md sits in a folder that cannot be listed', () => {
+    const gbrain = gbrainTree({ 'skills/standup/SKILL.md': skillMd('standup', PRIVATE) });
+    const before = snapshot(gbrain);
+    const skillDir = join(gbrain, 'skills', 'standup');
+    chmodSync(skillDir, 0o311);
+    try {
+      const result = harvest('standup', tree({ 'skills/standup/SKILL.md': skillMd('standup', 'Generic.\n') }), gbrain, {
+        overwriteLocal: true,
+      });
+      expect(result.status).toBe('lint_failed');
+      expect(result.manifestUpdated).toBe(false);
+    } finally {
+      chmodSync(skillDir, 0o755);
+    }
+    expect(snapshot(gbrain)).toEqual(before);
+  });
+
+  it('supplies a source gbrain\'s own SKILL.md declares but lacks, and refuses when one is still missing', () => {
+    const existing = { 'skills/standup/SKILL.md': skillMd('standup', 'Generic.\n', ['src/own.ts']) };
+    const gbrain = gbrainTree(existing);
+    const before = snapshot(gbrain);
+    const without = tree({ 'skills/standup/SKILL.md': skillMd('standup', 'Generic.\n'), 'skills/standup/new.md': 'new\n' });
+    const supplying = tree({ ...existing, 'src/own.ts': 'export const own = 1;\n' });
+
+    expect(() => harvest('standup', without, gbrain, { overwriteLocal: true })).toThrow(/declares "src\/own.ts" but the file is missing/);
+    expect(snapshot(gbrain)).toEqual(before);
+    expect(harvest('standup', supplying, gbrain, { overwriteLocal: true }).filesCopied).toEqual([join(gbrain, 'src', 'own.ts')]);
+  });
+
   it('filesCopied lists only written files, and the dry run previews the same list', () => {
     const existing = { 'skills/standup/SKILL.md': skillMd('standup', 'Generic.\n') };
     const gbrain = gbrainTree(existing);
@@ -166,50 +233,52 @@ describe('gbrain skillpack harvest over an identical skill (#12694)', () => {
   it('says nothing was copied and exits 0 with the skill intact', () => {
     const skill = { 'skills/standup/SKILL.md': skillMd('standup', PRIVATE) };
     const gbrain = gbrainTree({ ...skill, ...listing('standup') });
-    const home = tree({});
+    const home = tree({ 'tmp/.keep': '' });
     const run = Bun.spawnSync(
       [
         process.execPath,
         join(import.meta.dir, '..', 'src', 'cli.ts'),
         'skillpack', 'harvest', 'standup', '--from', tree(skill), '--overwrite-local',
       ],
-      { cwd: gbrain, env: { ...process.env, HOME: home, GBRAIN_HOME: home } },
+      { cwd: gbrain, env: { ...process.env, HOME: home, GBRAIN_HOME: home, TMPDIR: join(home, 'tmp') } },
     );
 
     expect(run.stdout.toString()).toContain('files: 0 copied');
     expect(run.exitCode).toBe(0);
     expect(readFileSync(join(gbrain, 'skills', 'standup', 'SKILL.md'), 'utf-8')).toContain('alice@example.com');
+    expect(readdirSync(join(home, 'tmp')).filter(name => name.startsWith('gbrain-harvest-'))).toEqual([]);
   }, 30_000);
 });
 
-describe('runHarvest that throws after writing (#12694)', () => {
+describe('runHarvest that cannot finish (#12694)', () => {
   const hostWithSource = (body = 'Generic.\n') =>
     tree({
       'skills/standup/SKILL.md': skillMd('standup', body, ['src/blocked/standup.ts']),
       'src/blocked/standup.ts': 'export const v = 1;\n',
     });
 
-  it('a write that fails part-way through the paired sources rolls back every file written before it', () => {
-    const gbrain = gbrainTree();
-    symlinkSync(join(gbrain, 'no-such-dir'), join(gbrain, 'src', 'blocked'));
-    const before = snapshot(gbrain);
-    const host = tree({
-      'skills/standup/SKILL.md': skillMd('standup', 'Generic.\n', ['src/first/ok.ts', 'src/blocked/standup.ts']),
-      'src/first/ok.ts': 'export const ok = 1;\n',
-      'src/blocked/standup.ts': 'export const v = 1;\n',
+  for (const [name, link] of [
+    ['target', ['src', 'blocked', 'standup.ts']],
+    ['target folder', ['src', 'blocked']],
+  ] as const) {
+    it(`a paired ${name} that is a dangling link is refused before anything is written`, () => {
+      const gbrain = gbrainTree(name === 'target' ? { 'src/blocked/.keep': '' } : {});
+      symlinkSync(join(gbrain, 'no-such-target'), join(gbrain, ...link));
+      const before = snapshot(gbrain);
+
+      expect(() => harvest('standup', hostWithSource(), gbrain)).toThrow(/is a dangling link/);
+      expect(snapshot(gbrain)).toEqual(before);
     });
+  }
 
-    expect(() => harvest('standup', host, gbrain)).toThrow(/write failed/);
-    expect(snapshot(gbrain)).toEqual(before);
-  });
-
-  it('a refused paired target rolls the new skill folder back', () => {
+  it('an existing hard-linked paired target is skipped like any other existing file', () => {
     const gbrain = gbrainTree({ 'src/blocked/standup.ts': 'existing\n' });
     linkSync(join(gbrain, 'src', 'blocked', 'standup.ts'), join(gbrain, 'src', 'other-name.ts'));
-    const before = snapshot(gbrain);
 
-    expect(() => harvest('standup', hostWithSource(), gbrain)).toThrow(/multiply linked/);
-    expect(snapshot(gbrain)).toEqual(before);
+    const result = harvest('standup', hostWithSource(), gbrain);
+
+    expect(result.filesCopied).toEqual([join(gbrain, 'skills', 'standup', 'SKILL.md')]);
+    expect(readFileSync(join(gbrain, 'src', 'other-name.ts'), 'utf-8')).toBe('existing\n');
   });
 
   it('a malformed private-patterns file leaves no unscanned files behind', () => {
@@ -223,49 +292,60 @@ describe('runHarvest that throws after writing (#12694)', () => {
     expect(snapshot(gbrain)).toEqual(before);
   });
 
-  it('a paired target that is a dangling link is refused: the link stays and nothing is written through it', () => {
-    const gbrain = gbrainTree({ 'src/blocked/.keep': '' });
-    symlinkSync(join(gbrain, 'src', 'link-target.ts'), join(gbrain, 'src', 'blocked', 'standup.ts'));
+  it('the scan runs before any write, so a file saved meanwhile is kept', () => {
+    const gbrain = gbrainTree();
+    const saved = join(gbrain, 'skills', 'standup', 'SKILL.md');
+    const host = tree({ 'skills/standup/SKILL.md': skillMd('standup', PRIVATE) });
+    let atScan: Record<string, string> | undefined;
     const before = snapshot(gbrain);
 
-    expect(() => harvest('standup', hostWithSource(), gbrain)).toThrow(/write failed/);
-    expect(snapshot(gbrain)).toEqual(before);
-  });
-
-  it('a manifest that cannot be written rolls the copied skill back', () => {
-    const gbrain = gbrainTree();
-    linkSync(join(gbrain, 'openclaw.plugin.json'), join(gbrain, 'manifest-other-name.json'));
-    const before = snapshot(gbrain);
-
-    expect(() => harvest('standup', tree({ 'skills/standup/SKILL.md': skillMd('standup', 'Generic.\n') }), gbrain)).toThrow(
-      /multiply linked/,
-    );
-    expect(snapshot(gbrain)).toEqual(before);
-  });
-
-  it('rollback keeps a file another writer changed, and still removes a copy whose host file changed', () => {
-    const gbrain = gbrainTree();
-    const skillDir = join(gbrain, 'skills', 'standup');
-    const host = tree({
-      'skills/standup/SKILL.md': skillMd('standup', 'First paragraph.\n\nSecond paragraph.\n'),
-      'skills/standup/agenda.md': 'Generic agenda.\n',
-      'patterns.txt': '([unclosed\n',
+    const result = harvest('standup', host, gbrain, {
+      // Read when the scan starts, which is when the other writer saves.
+      get privatePatternsPath() {
+        atScan = snapshot(gbrain);
+        mkdirSync(dirname(saved), { recursive: true });
+        writeFileSync(saved, 'saved by another writer\n');
+        return join(host, 'no-such-patterns.txt');
+      },
     });
-    const shortened = skillMd('standup', 'First paragraph.\n');
 
-    expect(() =>
-      harvest('standup', host, gbrain, {
-        // Read between the copy and the lint, which is when the other writers save.
-        get privatePatternsPath() {
-          if (existsSync(skillDir)) {
-            writeFileSync(join(skillDir, 'SKILL.md'), shortened);
-            writeFileSync(join(host, 'skills', 'standup', 'agenda.md'), 'Edited on the host.\n');
-          }
-          return join(host, 'patterns.txt');
-        },
-      }),
-    ).toThrow(/Malformed regex/);
-    expect(readFileSync(join(skillDir, 'SKILL.md'), 'utf-8')).toBe(shortened);
-    expect(existsSync(join(skillDir, 'agenda.md'))).toBe(false);
+    expect(atScan).toEqual(before);
+    expect(result.status).toBe('lint_failed');
+    expect(readFileSync(saved, 'utf-8')).toBe('saved by another writer\n');
+  });
+
+  // Root writes through a read-only folder, so the failure cannot be staged there.
+  it.skipIf(process.getuid?.() === 0)('a write that fails part-way leaves only checked files, and a retry completes it', () => {
+    const gbrain = gbrainTree({ 'src/blocked/.keep': '' });
+    const before = snapshot(gbrain);
+    const host = hostWithSource();
+    const copied = { 'skills': '<dir>', 'skills/standup': '<dir>', 'skills/standup/SKILL.md': readFileSync(join(host, 'skills/standup/SKILL.md'), 'utf-8') };
+    chmodSync(join(gbrain, 'src', 'blocked'), 0o555);
+    try {
+      expect(() => harvest('standup', host, gbrain)).toThrow(/write failed/);
+    } finally {
+      chmodSync(join(gbrain, 'src', 'blocked'), 0o755);
+    }
+    expect(snapshot(gbrain)).toEqual({ ...before, ...copied });
+
+    const retry = harvest('standup', host, gbrain, { overwriteLocal: true });
+    expect(retry.filesCopied).toEqual([join(gbrain, 'src', 'blocked', 'standup.ts')]);
+    expect(retry.manifestUpdated).toBe(true);
+  });
+
+  it('a manifest that cannot be written leaves the checked skill unlisted, and a retry lists it', () => {
+    const gbrain = gbrainTree();
+    const otherName = join(gbrain, 'manifest-other-name.json');
+    linkSync(join(gbrain, 'openclaw.plugin.json'), otherName);
+    const before = snapshot(gbrain);
+    const host = tree({ 'skills/standup/SKILL.md': skillMd('standup', 'Generic.\n') });
+
+    expect(() => harvest('standup', host, gbrain)).toThrow(/multiply linked/);
+    expect(snapshot(gbrain)).toMatchObject(before);
+
+    rmSync(otherName);
+    const retry = harvest('standup', host, gbrain, { overwriteLocal: true });
+    expect(retry.filesCopied).toEqual([]);
+    expect(retry.manifestUpdated).toBe(true);
   });
 });

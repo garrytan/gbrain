@@ -209,13 +209,15 @@ into gbrain so other clients can scaffold it. Default behavior:
 
 - Symlinks in the host skill dir are rejected (canonical-path
   confinement).
-- Privacy linter scans the harvested files against
+- Privacy linter scans the host files in a private temp folder, before
+  anything is written to gbrain, against
   `~/.gbrain/harvest-private-patterns.txt` plus built-in defaults
   (canonical private fork name, common email regex, Slack channel pattern). Any
-  match → rollback and exit non-zero.
-- Existing files are never replaced, `--overwrite-local` included. Rollback
-  deletes only the files that run wrote and the folders it created, and a run
-  that stops part-way rolls back too.
+  match → nothing is copied and it exits non-zero.
+- Files gbrain already has are never replaced or deleted, `--overwrite-local`
+  included. They are scanned too when `scaffold` does not hand them out yet.
+- A write that fails part-way (a full disk) leaves the files copied so far, all
+  of them scanned. Rerun with `--overwrite-local` to copy the rest.
 - `openclaw.plugin.json` updated with the new slug, sorted. Harvest must preserve
   the top-level OpenClaw-native plugin fields (`id`, `configSchema`, `contracts`)
   because OpenClaw validates those before it can install the package.
