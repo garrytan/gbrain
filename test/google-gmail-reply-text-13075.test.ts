@@ -106,6 +106,12 @@ describe('trimQuotedReply keeps the sender\'s words around a quote (#13075)', ()
     expect(trimQuotedReply(`${quote}> On Mon, Dec 21, 2026 at 9:00 AM Bob Example wrote:\n> First draft.`)).toBe('Sounds good, thanks!');
   });
 
+  test('a blank quoted line hides neither an answer below the quote nor an older header in an unmarked one', () => {
+    const older = 'On Sun, Dec 20, 2026 at 10:00 AM Bob Example <bob@example.invalid> wrote:';
+    expect(trimQuotedReply(`Answers below.\n\n${HEADER}\n>\n> ${older}\n>> Can you sign?\nYes, I signed today.`)).toBe('Answers below.\n\nYes, I signed today.');
+    expect(trimQuotedReply(`Sounds good!\n\n${HEADER}\nCan you send the contract?\n\n${older}\n>`)).toBe('Sounds good!');
+  });
+
   test('an attachment between the header and the quote', () => {
     const read = (isHtml: boolean, ...texts: string[]) => messageBody(texts.map((text) => ({ text, isHtml })));
     expect(read(false, HEADER, '>1. Is it signed?\nYes, signed today.')).toBe('Yes, signed today.');
@@ -155,6 +161,13 @@ describe('HTML-only replies (#13075)', () => {
   test('a quote block that opens on a line with text', () => {
     expect(read(`<div>${HTML_HEADER}<blockquote type="cite"><div>Can you send the deck?</div></blockquote></div><div>Yes, sending today.</div>`)).toBe('Yes, sending today.');
     expect(read(`<div>${HTML_HEADER}</div><blockquote class="gmail_quote"><div>1. Budget?</div></blockquote><div>$50k.<blockquote class="gmail_quote"><div>2. Launch date?</div></blockquote>Friday.</div>`)).toBe('$50k.\n\nFriday.');
+  });
+
+  test('later quotes in the style of the first one, and lines that start with a greater-than sign', () => {
+    const bar = '<blockquote style="border-left:1px solid #ccc">';
+    expect(read(`<div>${HTML_HEADER}</div>${bar}1. Can you sign?</blockquote><div>Yes.</div>${bar}2. Can you pay?</blockquote><div>Thursday.</div>`)).toBe('Yes.\nThursday.');
+    expect(read(`<div>${HTML_HEADER}</div>${bar}Can you sign?</blockquote><div>Clause 4 says:</div><blockquote style="border-left:3px solid red">Either party may sign.</blockquote>`)).toBe('Clause 4 says:\nEither party may sign.');
+    expect(read(`<div>${HTML_HEADER}</div><blockquote type="cite">1. Signed?</blockquote><div>Yes.</div><div>&gt; 2. Price?</div><div>USD 120.</div>`)).toBe('Yes.\nUSD 120.');
   });
 
   test('CRLF line ends', () => {
