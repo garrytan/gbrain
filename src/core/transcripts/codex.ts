@@ -352,6 +352,7 @@ export const codexAdapter: TranscriptAdapter = {
     let subagent = false;
     let guardianReview = false;
     let interactive = false;
+    let otherClient = false;
     const messages: TranscriptMessage[] = [];
     let rawMeta: Record<string, unknown> | undefined;
 
@@ -387,6 +388,7 @@ export const codexAdapter: TranscriptAdapter = {
           };
         }
         interactive = !subagent && !guardianReview && isPersonTyped(mapped.source, mapped.originator);
+        otherClient = mapped.originator !== undefined && !CODEX_INTERACTIVE_ORIGINATORS.includes(mapped.originator);
         rawMeta = {
           session_id: sessionId,
           cwd: cwd ?? null,
@@ -419,6 +421,7 @@ export const codexAdapter: TranscriptAdapter = {
           startedAt: startedAt || messages[0].timestamp || undefined,
           raw: rawMeta ?? { session_id: sid, source_path: path },
           ...(interactive ? { ownerBasis: 'session_user' as const } : {}),
+          ...(otherClient ? { drivenByAgent: true as const } : {}),
         },
         messages,
       };

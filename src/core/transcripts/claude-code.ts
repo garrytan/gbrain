@@ -221,6 +221,7 @@ export const claudeCodeAdapter: TranscriptAdapter = {
           startedAt: utcTimestamp(r.startedAt) || undefined,
           raw: { sessionId, cwd: r.cwd ?? null, source_path: path },
           ...(r.interactive ? { ownerBasis: 'session_user' as const } : {}),
+          ...(r.drivenByAgent ? { drivenByAgent: true as const } : {}),
         },
         messages,
         ...(relayed.length ? { filteredMessageIds: relayed.map(archiveMessageId) } : {}),

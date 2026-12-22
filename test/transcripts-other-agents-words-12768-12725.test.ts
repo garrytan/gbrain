@@ -395,6 +395,37 @@ for (const backend of testBackends()) describe(`[${backend}] pages (repo-less)`,
       expect(await recheckDone()).toBe(true);
     });
 
+    test('a day is not corrected once one of its parts was deleted', async () => {
+      await engine.setConfig('pages.max_bytes', '100000');
+      try {
+        const turns: Turn[] = Array.from({ length: 8 }, (_, i) => [i % 2 ? 'assistant' : 'user', at(i + 1, OLD), `${i % 2 ? 'Answer' : 'Request'} ${i}.` + ' word'.repeat(4_000)]);
+        await backfill([owned('codex', 'parts', turns)]);
+        await finishedFirstBackfill();
+        const slugs = async () => (await archivedPages(engine)).map(p => p.slug).filter(s => s.startsWith('conversations/codex/')).sort();
+        const parts = await slugs();
+        expect(parts.length).toBeGreaterThan(1);
+        await engine.deletePage(parts.at(-1)!, { sourceId: await archiveSource() });
+        jsonl('parts/rollout-parts.jsonl', [codexLines('parts', { source: 'vscode', originator: 'Claude Code' }, OLD)[0], ...turns.map(([role, timestamp, text]) => (role === 'assistant'
+          ? { type: 'response_item', timestamp, payload: { type: 'message', role, content: [{ type: 'output_text', text }] } }
+          : { type: 'event_msg', timestamp, payload: { type: 'user_message', message: text } }))]);
+        const pass = await runArchiveMaintenance(engine, { runner: 'test', now: NOW, readers: [root('parts', 'codex')] });
+        expect(pass.record).toMatchObject({ status: 'ok', written: 0, errors: [] });
+        expect(await slugs()).toEqual(parts.slice(0, -1));
+      } finally { await engine.executeRaw("DELETE FROM config WHERE key = 'pages.max_bytes'"); }
+    });
+
+    test('a day the owner typed keeps its owner when a program resumed the session on a later day', async () => {
+      const typed = [claudeLine('user', at(0, OLD), PROMPT), claudeLine('assistant', at(1, OLD), 'Both finished.')];
+      jsonl('resumed/-tmp-example/team-lead.jsonl', typed);
+      const readers = [root('resumed', 'claude-code')];
+      expect((await backfill(readers)).written).toBe(1);
+      expect((await day('claude-code'))!.frontmatter.speaker_owner).toMatchObject({ turns: 1 });
+      await finishedFirstBackfill();
+      jsonl('resumed/-tmp-example/team-lead.jsonl', [...typed, claudeLine('user', at(0, '2026-03-10'), 'Summarize the run.', { entrypoint: 'sdk-cli' })]);
+      expect((await runArchiveMaintenance(engine, { runner: 'test', now: NOW, readers })).record).toMatchObject({ status: 'ok', written: 0 });
+      expect((await day('claude-code'))!.frontmatter.speaker_owner).toMatchObject({ turns: 1 });
+    });
+
     test('the recheck leaves a day with the right speaker as it was, whatever redaction rules it was saved under', async () => {
       expect((await backfill([owned('codex', 'right', codexTurns)])).written).toBe(1);
       await finishedFirstBackfill();

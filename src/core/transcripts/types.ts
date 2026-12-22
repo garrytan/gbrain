@@ -108,6 +108,8 @@ export interface TranscriptSessionMeta {
    * top-level session, the owner's own account export), with the signal it rests on. Unset means speaker-unknown.
    */
   ownerBasis?: SpeakerOwnerBasis;
+  /** The file shows another agent or program wrote every user turn (#12768, #12725), so a page saved from it with an owner is wrong. */
+  drivenByAgent?: true;
 }
 
 export interface ParsedSession {

@@ -902,6 +902,8 @@ export interface ParsedClaudeSession {
    * agents sent it messages and no person typed one (#12768).
    */
   interactive: boolean;
+  /** A teammate's own session: other agents sent it messages and no person typed one. */
+  drivenByAgent: boolean;
 }
 
 /**
@@ -960,6 +962,7 @@ export function parseClaudeSessionFile(
     const timestamp = typeof e.timestamp === 'string' ? e.timestamp : '';
     turns.push({ role: turn.turn.role, text: turn.turn.text, timestamp });
   }
+  const drivenByAgent = typedTurns === 0 && relayedTurns.length > 0;
   return {
     sessionId,
     cwd,
@@ -970,7 +973,8 @@ export function parseClaudeSessionFile(
     turnShapedLines,
     excludedUserLines,
     relayedTurns,
-    interactive: userEntrypoints.size === 1 && userEntrypoints.has('cli') && (typedTurns > 0 || relayedTurns.length === 0),
+    interactive: userEntrypoints.size === 1 && userEntrypoints.has('cli') && !drivenByAgent,
+    drivenByAgent,
   };
 }
 

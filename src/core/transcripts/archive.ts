@@ -128,8 +128,8 @@ export interface ArchiveScanEntry {
   days: string[];
   /** Per day, the identities (archiveMessageId) of its messages, so backfill can tell a finished day from a changed one. */
   dayIds?: Record<string, string[]>;
-  /** False when the scan read the session and nothing shows its user turns are the owner's; absent when the reader cannot tell. */
-  ownerSpoke?: boolean;
+  /** The session file shows another agent or program wrote its user turns, so a saved day that names an owner is wrong. */
+  drivenByAgent?: boolean;
   /** Identities of messages the reader sets aside (another agent's, a harness's); a saved day that holds one is wrong. */
   setAsideIds?: string[];
   newest?: string;

@@ -111,6 +111,39 @@ describe('the maintenance pass on a writer-claimed brain', () => {
     expect(await engine.getConfig(ARCHIVE_SPEAKER_RULES_KEY)).toBe('1');
   }, 120_000);
 
+  test('a correction the coordinator accepted and then cancelled is made by the next pass (#12725)', async () => {
+    await addMember(engine, 'alice-example', { email: 'alice@example.com' });
+    await setOwner(engine, 'alice-example');
+    await engine.setConfig('brain.audience', 'personal');
+    const run = (readers: ReturnType<typeof sessions>, extra: { budgetMs?: number } = {}) => withEnv({ GBRAIN_HOME: dir, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, GBRAIN_WRITE_WAIT_MS: undefined },
+      () => runArchiveMaintenance(engine, { runner: 'test', now: NOW, readers, ...extra }));
+    const owner = async () => (await archivedPages(engine)).find(p => p.slug.startsWith('conversations/codex/2026-10-01/'))!.frontmatter.speaker_owner;
+    const c = conversation('codex', 'plugin', [['user', '2026-10-01T08:01:00.000Z', 'List the risks.'], ['assistant', '2026-10-01T08:02:00.000Z', 'Two risks.']]);
+    await run([staticReader('codex', [{ ...c, session: { ...c.session, meta: { ...c.session.meta, ownerBasis: 'session_user' } } }])]);
+    expect(await owner()).toMatchObject({ turns: 1 });
+    mkdirSync(join(dir, 'codex'));
+    writeFileSync(join(dir, 'codex', 'rollout-plugin.jsonl'), [
+      { type: 'session_meta', timestamp: '2026-10-01T08:00:00.000Z', payload: { id: 'plugin', cwd: '/tmp/example', timestamp: '2026-10-01T08:00:00.000Z', source: 'vscode', originator: 'Claude Code' } },
+      { type: 'event_msg', timestamp: '2026-10-01T08:01:00.000Z', payload: { type: 'user_message', message: 'List the risks.' } },
+      { type: 'response_item', timestamp: '2026-10-01T08:02:00.000Z', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Two risks.' }] } },
+    ].map(l => JSON.stringify(l)).join('\n') + '\n');
+    const readers = [fileReader({ root: join(dir, 'codex'), format: 'codex', extension: '.jsonl' })];
+    const restore = stallCoordinator();
+    try {
+      expect((await run(readers, { budgetMs: 1_500 })).record?.accepted).toBeGreaterThanOrEqual(1);
+      expect(await engine.getConfig(ARCHIVE_SPEAKER_RULES_KEY)).toBeNull();
+      const cli = await withEnv({ GBRAIN_HOME: dir }, () => readLocalWriter(engine, 'cli'));
+      for (const q of await engine.executeRaw<{ request_id: string }>("SELECT request_id FROM persistence_requests WHERE state NOT IN ('committed','failed','cancelled')")) {
+        await cancelWriteRequest(engine, { kind: 'local_cli', id: cli.id }, q.request_id);
+      }
+    } finally { restore(); }
+    expect(await owner()).toMatchObject({ turns: 1 });
+    expect((await run(readers)).record).toMatchObject({ status: 'ok', errors: [] });
+    expect(await owner()).toBeUndefined();
+    await run(readers);
+    expect(await engine.getConfig(ARCHIVE_SPEAKER_RULES_KEY)).toBe('1');
+  }, 240_000);
+
   test('facts on a corrected day long enough to be stored in segments leave the owner (#12725)', async () => {
     await addMember(engine, 'alice-example', { email: 'alice@example.com' });
     await setOwner(engine, 'alice-example');

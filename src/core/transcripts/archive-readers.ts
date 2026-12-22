@@ -30,7 +30,7 @@ export function fileReader(root: HarnessRoot): ArchiveReader {
     async *scan({ sinceMs, minMtimeMs, dayOf, maxBytes, snapshotPool, includeGuardian }) {
       const floor = minMtimeMs ?? sinceMs;
       const found = new Map<string, { harness: TranscriptFormat; sessionId: string; dayIds: Map<string, Set<string>>; newest?: string; paths: string[] }>();
-      const ownerUnproven = new Set<string>();
+      const drivenByAgent = new Set<string>();
       const setAside = new Map<string, string[]>();
       let readerErr: unknown;
       for (const file of discoverTranscriptFiles([root], { includeArchived: true, ...(includeGuardian ? { includeGuardian: true } : {}) })) {
@@ -48,7 +48,7 @@ export function fileReader(root: HarnessRoot): ArchiveReader {
             const seen = found.get(key) ?? { harness: session.meta.harness, sessionId: session.meta.sessionId, dayIds: new Map<string, Set<string>>(), paths: [] };
             found.set(key, seen);
             if (!seen.paths.includes(file.path)) seen.paths.push(file.path);
-            if (!session.meta.ownerBasis) ownerUnproven.add(key);
+            if (session.meta.drivenByAgent) drivenByAgent.add(key);
             if (session.filteredMessageIds?.length) setAside.set(key, [...(setAside.get(key) ?? []), ...session.filteredMessageIds]);
             for (const m of session.messages) {
               if (!m.timestamp) continue;
@@ -67,7 +67,7 @@ export function fileReader(root: HarnessRoot): ArchiveReader {
         yield {
           harness: s.harness, conversationKey: s.sessionId, sessionId: s.sessionId, via: 'file' as const,
           days: [...s.dayIds.keys()], dayIds: Object.fromEntries([...s.dayIds].map(([d, ids]) => [d, [...ids]])), ...(s.newest ? { newest: s.newest } : {}),
-          ...(ownerUnproven.has(key) ? { ownerSpoke: false } : {}), ...(setAside.has(key) ? { setAsideIds: setAside.get(key)! } : {}),
+          ...(drivenByAgent.has(key) ? { drivenByAgent: true } : {}), ...(setAside.has(key) ? { setAsideIds: setAside.get(key)! } : {}),
           load: () => loadSession(s.harness, s.sessionId, s.paths, {
             ...(maxBytes !== undefined ? { maxBytes } : {}),
             ...(snapshotPool ? { snapshotPool } : {}),

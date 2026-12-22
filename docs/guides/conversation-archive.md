@@ -165,7 +165,7 @@ were wrong. `gbrain transcripts archive backfill --from <date>` does the same at
 so run that command on any other machine that archives into the same brain. A day whose session file is gone, or on
 which only teammates wrote, stays as it was saved, and a page you deleted is not brought back.
 
-A corrected day whose embedding was held stays held. One that was already in semantic search is embedded again by
+A corrected day with any part still held for approval stays held. One that was already in semantic search is embedded again by
 the next embed run, like any page whose text changed, which your embedding provider may charge for. Facts already
 extracted from a corrected page leave the owner the next time facts are extracted from it.
 

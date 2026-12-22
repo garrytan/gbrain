@@ -43,10 +43,11 @@ export interface SavedDayRules {
 
 /**
  * How a backfill treats the days it has already written, now that a session is read under today's speaker rules
- * (#12768, #12725). A saved day is wrong when it holds a message the reader sets aside, or its page names an owner the
- * session no longer shows; the second has unchanged messages, so only the page tells. A wrong day is written again while
- * its page is live, and never when the page was deleted: a correction does not bring back what a person removed. Under
- * `correctionsOnly` every other day is skipped.
+ * (#12768, #12725). A saved day is wrong when it holds a message the reader sets aside, or its page names an owner and the
+ * session was another agent's; the second has unchanged messages, so only the page tells. A wrong day is written again
+ * while all its parts are live, and never when one was deleted: a correction does not bring back what a person removed.
+ * A live day whose last write the coordinator had not published is taken up again, so a correction it then dropped is
+ * retried. Under `correctionsOnly` every other day is skipped.
  */
 export async function savedDayRules(engine: BrainEngine, sourceId: string, opts: Pick<ArchiveRunOpts, 'mode' | 'correctionsOnly'>): Promise<SavedDayRules> {
   if (opts.mode !== 'backfill') return { rule: () => undefined, corrects: () => false };
@@ -60,12 +61,15 @@ export async function savedDayRules(engine: BrainEngine, sourceId: string, opts:
   return {
     rule(entry, saved) {
       const other = opts.correctionsOnly ? 'skip' as const : undefined;
-      if (!saved?.hash) return other;
+      if (!saved?.hash && !saved?.pending) return other;
+      const slugs = partSlugs(saved);
+      const live = slugs.flatMap(slug => pages.get(slug) ?? []);
+      const whole = live.length > 0 && live.length === slugs.length;
+      if (!saved.hash && !whole) return other;
       const setAside = entry.setAsideIds && new Set(entry.setAsideIds);
-      const live = partSlugs(saved).flatMap(slug => pages.get(slug) ?? []);
       const holdsOthers = !!setAside && (saved.ids ?? []).some(id => setAside.has(id));
-      if (!holdsOthers && !(entry.ownerSpoke === false && live.some(p => p.names_owner))) return other;
-      if (!live.length) return 'skip';
+      if (saved.hash && !holdsOthers && !(entry.drivenByAgent && live.some(p => p.names_owner))) return other;
+      if (!whole) return 'skip';
       if (!live.some(p => p.held)) correcting.add(saved);
       return 'rewrite';
     },
