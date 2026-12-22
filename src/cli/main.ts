@@ -521,6 +521,12 @@ async function main() {
     await runPull(null, subArgs.slice(1));
     return;
   }
+  // The same for the workspace push the hooks start: it needs no brain, and a new cloud session has none (#13412).
+  if (command === 'sources' && subArgs[0] === 'push' && subArgs.includes('--path') && !enforcedClass && !helpRequested) {
+    const { runPush } = await import('../commands/sources.ts');
+    await runPush(null, subArgs.slice(1));
+    return;
+  }
 
   if (cliOpts.as === undefined && cliOpts.room === undefined && !enforcedClass && (['search', 'query', 'get', 'recall'].includes(command) || (command === 'episodes' && subArgs[0] === 'query' && !helpRequested)) && await (await import('./cli-socket-client.ts')).maybeServeFromCliSocket(command, subArgs)) return; // warm serve socket (opt-in)
   // CLI-only commands

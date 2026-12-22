@@ -67,13 +67,23 @@ credential-injecting egress proxy. `gbrain bootstrap status --json` reports
   snapshotted at session start — so hooks written mid-session go live on the
   NEXT session. Commit and push the file.
 - **The per-turn push runs every turn** (debounce 0) — a reclaimed VM's tail
-  loss is permanent, so each turn banks to the private repo.
+  loss is permanent, so each turn banks to the private repo. It needs the
+  install receipt, which is gone in every new session. Add the line that
+  `gbrain bootstrap attach` prints (`gbrain bootstrap cloud-allow-push <repo>
+  --user <login>`) once to the setup script of your own cloud environment, and
+  new sessions push again by themselves. It covers that one repository, and only
+  sessions that GitHub says are yours, so it gives nobody else permission in a
+  shared environment. Nothing committed to the repository can grant it.
+- **A session that does not push says so**, at session start and with the next
+  prompt, with the command to run. If GitHub does not say whose session it is,
+  run `gbrain bootstrap attach` in each new session.
 - **Repo-privacy verification falls back to pure git protocol** when the proxy
   blocks the GitHub API (GraphQL is always pinned there; REST reaches only
   session-attached repos). Confirmed-public origins still always refuse.
 - **Repo creation is refused in cloud** with the flow that works: create the
   private repo from a normal machine or github.com, open the cloud session ON
-  that repo, run `gbrain bootstrap attach`.
+  that repo, run `gbrain bootstrap attach`, and add the line it prints to the
+  environment's setup script.
 - **The gbrain binary installs via the environment setup script** — print it
   with `gbrain bootstrap cloud-setup-script` and paste it into the environment
   config (npm-based; bun's package fetching is proxy-incompatible there).
