@@ -1322,6 +1322,8 @@ export interface SearchOpts extends PageReadPolicy {
   vectorLegacyGuard?: boolean;
   /** #6132: pgvector `hnsw.iterative_scan` mode (default relaxed_order), latched by the caller (search/hnsw-iterative-scan.ts). */
   hnswIterativeScan?: import('./search/hnsw-iterative-scan.ts').HnswIterativeScanMode;
+  /** HALFVEC-289839 / AUTOPLAN-290144: resource-gated default-on Postgres halfvec expression HNSW search (false opts out to canonical fp32; search/vector-halfvec-index.ts). */
+  vectorHalfvecIndex?: boolean;
   /** #5989: bounded CJK keyword arm (deadline + meta sink); set by hybrid only (engine-sql/cjk-search.ts). */
   cjkKeyword?: import('./engine-sql/cjk-search.ts').CjkKeywordRun;
   /** GBRA-156: the Postgres keyword arm ranked a bounded sample of its matches, or its OR retry dropped common terms (search/keyword-chunk-match.ts, search/keyword-or-narrow.ts). */
