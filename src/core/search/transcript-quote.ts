@@ -492,7 +492,7 @@ export function holdsSummarizedToolCalls(stored: string, text: string): boolean 
 
 /** The tool calls of a body, each by a hash of its exact text with the summaries inside it, and every summary in the body, calls included. */
 export interface ToolCalls {
-  calls: Map<string, { n: number; summary: string; inside: ReadonlyMap<string, number> }>;
+  calls: Map<string, { n: number; summary: string; inside: ReadonlyMap<string, number> | null }>;
   summaries: Map<string, number>;
   /** The body has more of them than are held, so it cannot be compared. */
   over: boolean;
@@ -500,7 +500,6 @@ export interface ToolCalls {
 
 /** How much of one body's different calls and summaries is held to compare it: each counts its summaries' characters and 100 more. */
 const MAX_HELD_CHARS = 24_000_000;
-const NO_SUMMARIES: ReadonlyMap<string, number> = new Map();
 
 /** #13054: the tool calls and summaries of a body of any size, read in `chunks`, at most `most` of them held. One over `cap` characters is read in parts, cut at a blank line. */
 export async function readToolCalls(chunks: AsyncIterable<string>, cap: number, most = MAX_HELD_CHARS): Promise<ToolCalls> {
@@ -516,7 +515,7 @@ export async function readToolCalls(chunks: AsyncIterable<string>, cap: number, 
       if (seen) { seen.n++; continue; }
       const inside = new Map<string, number>();
       count(call, inside);
-      if (holds(summary.length)) found.calls.set(key, { n: 1, summary, inside: inside.size ? inside : NO_SUMMARIES });
+      if (holds(summary.length)) found.calls.set(key, { n: 1, summary, inside: inside.size ? inside : null });
     }
   };
   const read = (part: string) => {
@@ -554,7 +553,7 @@ export function summarizedToolCall(stored: ToolCalls, sent: ToolCalls): { tools:
   const dropped = [...stored.calls].flatMap(([key, call]) => {
     const n = call.n - (sent.calls.get(key)?.n ?? 0);
     if (n <= 0) return [];
-    for (const [summary, inside] of call.inside) kept.set(summary, kept.get(summary)! - inside * n);
+    for (const [summary, inside] of call.inside ?? []) kept.set(summary, kept.get(summary)! - inside * n);
     return [call];
   });
   const added = new Set([...sent.summaries].filter(([summary, n]) => n > (kept.get(summary) ?? 0)).map(([summary]) => summary));
@@ -569,7 +568,7 @@ export function summarizedToolCall(stored: ToolCalls, sent: ToolCalls): { tools:
   for (const { summary, inside } of dropped) {
     const tools = names(summary);
     // A summary lists five tools at most.
-    if (nameless || !tools.length || tools.length >= 5 || tools.some(name => addedNames.has(name))) return { tools, insideCall: [...inside.keys()].some(a => added.has(a)) };
+    if (nameless || !tools.length || tools.length >= 5 || tools.some(name => addedNames.has(name))) return { tools, insideCall: [...(inside?.keys() ?? [])].some(a => added.has(a)) };
   }
   return null;
 }
