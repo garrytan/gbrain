@@ -185,7 +185,7 @@ async function remoteReadsToken(engine: BrainEngine, sourceId: string, slug: str
 function runExtract(
   engine: BrainEngine,
   sourceId: string,
-  model: { chat: (opts: { messages: Array<{ content: unknown }> }) => Promise<ChatResult> },
+  model: { chat: (opts: { messages: Array<{ content: unknown }> }) => Promise<ChatResult>; prompts?: string[] },
 ) {
   return withEnv({ GBRAIN_HOME: scratch }, () => runPhaseExtractAtoms(engine, {
     sourceId,
