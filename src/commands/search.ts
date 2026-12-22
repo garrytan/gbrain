@@ -37,8 +37,8 @@ import type { BrainEngine } from '../core/engine.ts';
 import {
   SEARCH_MODES,
   isSearchMode,
-  searchModeOverrides,
 } from '../core/search/mode.ts';
+import { searchModeOverrides } from '../core/search/mode-overrides.ts';
 import {
   readSearchStats,
   readGraphSignalsStats,

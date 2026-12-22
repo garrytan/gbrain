@@ -25,7 +25,8 @@ import { PASS_FLOOR_THRESHOLD, PASS_MEAN_THRESHOLD } from '../../../core/cross-m
 export async function checkSearchMode(engine: BrainEngine): Promise<Check> {
   try {
     const mode = await engine.getConfig('search.mode');
-    const { loadSearchModeConfig, resolveSearchMode, searchModeOverrides } = await import('../../../core/search/mode.ts');
+    const { loadSearchModeConfig, resolveSearchMode } = await import('../../../core/search/mode.ts');
+    const { searchModeOverrides } = await import('../../../core/search/mode-overrides.ts');
     const overrideKeys = searchModeOverrides(await engine.listConfigKeys('search.'));
     const loaded = await loadSearchModeConfig(engine);
     const resetReranker = resolveSearchMode({ mode: loaded.mode }).reranker_model;
