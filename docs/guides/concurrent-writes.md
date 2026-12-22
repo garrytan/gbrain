@@ -508,9 +508,10 @@ punctuation and whitespace into token boundaries. The database shortlists
 candidate pages and chunks that contain every token, and discovery streams the
 shortlist in batches of 128 and verifies each row exactly. A subject-scoped withdrawal reads
 only that entity's page plus the provenance of that entity's matching facts;
-a subjectless (`*`) withdrawal shortlists across the source, reading through
-`idx_content_chunks_claim_key` only the chunks that hold a table row or open like
-the claim, and through `idx_pages_facts_fence` only pages with a facts fence. Recorded
+a subjectless (`*`) withdrawal shortlists across the source. It reads only the
+pages that hold a facts fence (`idx_pages_facts_fence`) and, in a source of more
+than 20,000 chunks, only the chunks that hold a table row or open like the claim
+(`idx_content_chunks_claim_key`). Recorded
 provenance uses the fact fingerprint index.
 
 The limits are 256 affected pages in a target manifest no larger than 1 MiB, a
@@ -539,8 +540,12 @@ matched count and up to 20 matched pages. Reduce the matched set, then retry:
 forget the entity-scoped copies of the fact first (each withdrawal changes only
 its own entity's pages), or edit the claim out of pages that should not carry
 it. A refusal that names a time limit leaves the fact active: retry when the
-database is less busy, or save the same text with `--entity <an existing page>`,
-which replaces the old fact, and forget the new one. Never delete the source or
+database is less busy. If it keeps failing and the fact has no entity, replace it
+with the same text on a page (`gbrain remember "<the same text>" --entity <an
+existing page> --replaces <the fact's id> --visibility <its visibility>
+--provenance "<where it came from>"`). If that answers `status: superseded`, the
+old fact has ended, and forgetting the new one removes the text from that page
+alone; any other answer leaves the old fact active. Never delete the source or
 force a cursor reset. There is no
 override that trades away complete discovery.
 

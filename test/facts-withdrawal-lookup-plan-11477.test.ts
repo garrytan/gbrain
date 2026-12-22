@@ -217,7 +217,8 @@ for (const backend of testBackends()) describe(`withdrawal lookup plan #11477 ($
         expect(scan!['Index Cond']).toContain('source_id');
         expect(scan!['Index Cond']).toContain('visibility');
         expect(scan!['Index Cond']).toContain('fact_hash');
-        expect(scan!['Index Name'] === 'fact_withdrawals_pkey' ? scan!['Index Cond'] : `${scan!['Index Cond']} ${scan!['Filter']}`).toContain('subject');
+        // One indexable condition on the subject, wherever the planner checks it; an OR over it would match no index.
+        expect(scan!['Index Name'] === 'fact_withdrawals_pkey' ? scan!['Index Cond'] : `${scan!['Index Cond']} ${scan!['Filter']}`).toContain('(subject = ANY (');
       }
 
       if (backend === 'postgres') {

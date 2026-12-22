@@ -6738,8 +6738,8 @@ CREATE INDEX idx_code_edges_symbol_to ON public.code_edges_symbol USING btree (t
 CREATE INDEX idx_content_chunks_claim_key ON public.content_chunks USING btree ((
 CASE
     WHEN ((strpos(chunk_text, '|'::text) > 0) AND (chunk_text ~ '\\|[^\\n]*\\|'::text)) THEN ''::text
-    ELSE "left"(regexp_replace(lower("left"(chunk_text, 150)), '[^[:alnum:]]+|·'::text, ''::text, 'g'::text), 32)
-END), id);
+    ELSE "left"(regexp_replace("left"(lower(chunk_text), 150), '[^[:alnum:]]+|·'::text, ''::text, 'g'::text), 32)
+END) COLLATE "C", id);
 
 CREATE INDEX idx_content_chunks_edges_backfill ON public.content_chunks USING btree (edges_backfilled_at) WHERE (edges_backfilled_at IS NULL);
 

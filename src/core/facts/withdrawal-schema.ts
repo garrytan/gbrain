@@ -176,12 +176,15 @@ export const FACT_WITHDRAWALS_HASH_INDEX = {
 /**
  * #13271: where a claim can sit in a chunk, as withdrawal discovery matches it. A chunk with two pipes on one line may hold
  * a table row, so every such chunk is a candidate (key ''). Any other chunk carries a claim only when its whole text is the
- * claim, up to case, punctuation, spacing and dots, so both start with the same letters and digits. The key is the first 32
- * of those in the chunk's first 150 characters; a chunk that opens with fewer has a prefix of the claim's key. Reading
- * those keys finds every chunk the fingerprint would, and the key is about 50 times cheaper to compute on a write.
+ * claim, up to case, punctuation, spacing and dots, so both hold the same letters and digits in the same order. The key is
+ * the first 32 of those in the chunk's first 150 characters, and is always a prefix of the claim's (claimKeySql). The whole
+ * chunk is lowercased before the cut, as the fingerprint does it: lowercasing can depend on what follows (a final Greek
+ * sigma) and can change the length (a dotted capital I), so cutting first gave keys that no claim has.
  */
 export const claimChunkKeySql = (text: string): string =>
-  `CASE WHEN strpos(${text},'|')>0 AND ${text} ~ '\\|[^\\n]*\\|' THEN '' ELSE left(regexp_replace(pg_catalog.lower(left(${text},150)),'[^[:alnum:]]+|·','','g'),32) END`;
+  `(CASE WHEN strpos(${text},'|')>0 AND ${text} ~ '\\|[^\\n]*\\|' THEN '' ELSE ${claimKeySql(`left(pg_catalog.lower(${text}),150)`)} END COLLATE "C")`;
+/** The key of a claim from its normalized text (gbrain_fact_normalize), which is already lowercased. */
+export const claimKeySql = (norm: string): string => `left(regexp_replace(${norm},'[^[:alnum:]]+|·','','g'),32)`;
 /** Whether a page body holds a facts fence. */
 export const holdsFactsFenceSql = (page: string): string => `(strpos(${page}compiled_truth,'gbrain:facts:')>0 OR strpos(${page}timeline,'gbrain:facts:')>0)`;
 export const WITHDRAWAL_DISCOVERY_INDEXES = [

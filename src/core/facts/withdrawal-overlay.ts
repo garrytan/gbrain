@@ -6,7 +6,7 @@ import { OperationError } from '../ops/contract.ts';
 import { normalizeLoweredClaim } from './withdrawal-schema.ts';
 
 export const WITHDRAWAL_MARKER_LIMIT = 16_384;
-export const WITHDRAWAL_LIMITS = { targets: 256, targetBytes: 1024 * 1024, scanMs: 10_000, batch: 128, matchRows: 16_384, matchBytes: 8 * 1024 * 1024 } as const;
+export const WITHDRAWAL_LIMITS = { targets: 256, targetBytes: 1024 * 1024, scanMs: 10_000, batch: 128, smallSourceChunks: 20_000, matchRows: 16_384, matchBytes: 8 * 1024 * 1024 } as const;
 
 const RECOVERY = 'See docs/guides/concurrent-writes.md#withdrawal-recovery.';
 

@@ -6,7 +6,7 @@ import { WITHDRAWAL_LIMITS, ambiguousWithdrawalFenceSegments, chunkJsonRows, wit
 import { fenceTooLargeError, readStoredFence } from '../page-body/read-range.ts';
 import { FENCE_MAX_BYTES } from '../page-body/limits.ts';
 import type { BodyRegion } from '../page-body/types.ts';
-import { claimChunkKeySql, holdsFactsFenceSql } from './withdrawal-schema.ts';
+import { claimChunkKeySql, claimKeySql, holdsFactsFenceSql } from './withdrawal-schema.ts';
 import { onOwnedMemoryPageSql } from '../access/member-facts.ts';
 import type { WithdrawalDiscoveryCandidate, WithdrawalDiscoveryKey } from '../engine-sql/withdrawal-discovery.ts';
 
@@ -25,10 +25,16 @@ function refuse(code = 'withdrawal_capacity'): never {
 }
 
 /** #13271: the search for the claim ran out of time, which says nothing about the pages or their fences. */
-export const WITHDRAWAL_TIME_LIMIT_MESSAGE = 'Looking for this claim across the source hit a time limit, so nothing was changed. A fact you were forgetting is still active.';
-export const WITHDRAWAL_TIME_LIMIT_SUGGESTION = `Retry when the database is less busy. If it fails again and the fact has no entity, save the same text again with \`gbrain remember "<the same text>" --entity <an existing page>\`, which replaces the old fact, then forget the new one: only that page is searched. ${RECOVERY}`;
-function refuseTimeLimit(): never {
-  throw new OperationError('withdrawal_capacity', WITHDRAWAL_TIME_LIMIT_MESSAGE, WITHDRAWAL_TIME_LIMIT_SUGGESTION);
+export const WITHDRAWAL_TIME_LIMIT = { message: 'Looking for this claim across the source hit a time limit, so this attempt changed nothing.',
+  suggestion: `Retry when the database is less busy. ${RECOVERY}` } as const;
+/** The same for a forget, where the caller can link the fact to one page first: a claim with an entity is looked up on that page alone. */
+export const FORGET_TIME_LIMIT = { message: 'Looking for this claim across the source hit a time limit, so nothing was changed and the fact is still active.',
+  suggestion: 'Retry when the database is less busy. If it fails again and the fact has no entity, replace it with the same text on a page: '
+    + '`gbrain remember "<the same text>" --entity <an existing page> --replaces <the fact\'s id> --visibility <its visibility> --provenance "<where it came from>"`. '
+    + 'If that answers `status: superseded`, the old fact has ended: forget the new one, which removes the text from that page alone. '
+    + `Any other answer leaves the old fact active. ${RECOVERY}` } as const;
+function refuseTimeLimit(limit: { message: string; suggestion: string } = WITHDRAWAL_TIME_LIMIT): never {
+  throw new OperationError('withdrawal_capacity', limit.message, limit.suggestion);
 }
 
 async function refuseAffected(engine: BrainEngine, sourceId: string, affected: Set<number>): Promise<never> {
@@ -182,25 +188,34 @@ export async function discoverWithdrawalTargets(engine: BrainEngine, sourceId: s
     }
     return rows;
   }));
-  // A source-wide claim reads only the chunks that can carry it (claimChunkKeySql). One whose text is unknown has no key,
-  // and an entity's own pages are few, so both read every chunk they cover.
-  const chunkReads: Array<string[] | null> = subjects !== null || keyed.some(k => k.norm === null) ? [null]
-    : [[''], (await engine.executeRaw<{ key: string }>(`SELECT DISTINCT left(h.key,n) AS key FROM jsonb_to_recordset($1::text::jsonb) k(norm text)
-        CROSS JOIN LATERAL (SELECT ${claimChunkKeySql('k.norm')} AS key) h CROSS JOIN LATERAL generate_series(1,length(h.key)) n`, [keys])).map(row => row.key)];
-  for (const chunkKeys of chunkReads) for (let after = 0; ;) {
-    if (performance.now() > deadline) refuseTimeLimit();
-    // Table rows come in id order from the index; the few chunks that open like the claim are found first (OFFSET 0), then ordered.
-    const from = chunkKeys === null || chunkKeys[0] === '' ? 'content_chunks'
-      : `(SELECT id,page_id,chunk_text FROM content_chunks WHERE (${claimChunkKeySql('chunk_text')})=ANY($6::text[]) OFFSET 0)`;
-    const chunks = await engine.executeRaw<ChunkRow>(`SELECT c.id,c.page_id,p.slug,c.chunk_text
-      FROM ${from} c JOIN pages p ON p.id=c.page_id
-      WHERE p.source_id=$1 AND c.id>$3 AND ($5::text[] IS NULL OR p.slug=ANY($5::text[]))${chunkKeys?.[0] === '' ? ` AND (${claimChunkKeySql('c.chunk_text')})=''` : ''}
+  const chunkSql = (range: string) => `SELECT c.id,c.page_id,p.slug,c.chunk_text FROM content_chunks c JOIN pages p ON p.id=c.page_id
+      WHERE p.source_id=$1 AND ${range} AND ($4::text[] IS NULL OR p.slug=ANY($4::text[]))
         AND EXISTS (SELECT 1 FROM jsonb_to_recordset($2::text::jsonb) k(subject text,patterns text[])
-          WHERE (k.subject='*' OR k.subject=p.slug) AND ${shortlist('c.chunk_text')})
-      ORDER BY c.id LIMIT $4`, [sourceId, keys, after, WITHDRAWAL_LIMITS.batch, subjects, ...(from === 'content_chunks' ? [] : [chunkKeys])]);
+          WHERE (k.subject='*' OR k.subject=p.slug) AND ${shortlist('c.chunk_text')})`;
+  if (subjects !== null || keyed.some(k => k.norm === null)) for (let after = 0; ;) {
+    if (performance.now() > deadline) refuseTimeLimit();
+    const chunks = await engine.executeRaw<ChunkRow>(`${chunkSql('c.id>$3')} ORDER BY c.id LIMIT $5`, [sourceId, keys, after, subjects, WITHDRAWAL_LIMITS.batch]);
     await matchChunks(chunks);
     if (chunks.length < WITHDRAWAL_LIMITS.batch) break;
     after = chunks[chunks.length - 1].id;
+  } else {
+    // One pass names the chunks that hold every token of a claim, then each is read and matched once. It covers all of a
+    // small source's chunks, and only those a claim can sit in (claimChunkKeySql) on a large one. OFFSET 0 keeps each
+    // lookup on its index, whatever the planner knows about the keys.
+    const large = (await engine.executeRaw(`SELECT 1 FROM pages p CROSS JOIN LATERAL (SELECT 1 FROM content_chunks WHERE page_id=p.id OFFSET 0) c
+      WHERE p.source_id=$1 OFFSET $2 LIMIT 1`, [sourceId, WITHDRAWAL_LIMITS.smallSourceChunks])).length > 0;
+    const covered = large ? `(SELECT '' AS key UNION SELECT left(h.key,n)
+        FROM jsonb_to_recordset($2::text::jsonb) k(norm text) CROSS JOIN LATERAL (SELECT ${claimKeySql('k.norm')} AS key) h CROSS JOIN LATERAL generate_series(1,length(h.key)) n) r
+      CROSS JOIN LATERAL (SELECT id,page_id,chunk_text FROM content_chunks WHERE ${claimChunkKeySql('chunk_text')}=r.key OFFSET 0) c`
+      : '(SELECT id FROM pages WHERE source_id=$1) p CROSS JOIN LATERAL (SELECT id,page_id,chunk_text FROM content_chunks WHERE page_id=p.id OFFSET 0) c';
+    const ids = await engine.executeRaw<{ id: number }>(`SELECT c.id FROM ${covered}
+      WHERE EXISTS (SELECT 1 FROM jsonb_to_recordset($2::text::jsonb) k(patterns text[]) WHERE ${shortlist('c.chunk_text')})
+        AND EXISTS (SELECT 1 FROM pages o WHERE o.id=c.page_id AND o.source_id=$1)`, [sourceId, keys]);
+    const sorted = ids.map(row => row.id).sort((a, b) => a - b);
+    for (let i = 0; i < sorted.length; i += WITHDRAWAL_LIMITS.batch) {
+      if (performance.now() > deadline) refuseTimeLimit();
+      await matchChunks(await engine.executeRaw<ChunkRow>(chunkSql('c.id=ANY($3::int[])'), [sourceId, keys, sorted.slice(i, i + WITHDRAWAL_LIMITS.batch), subjects]));
+    }
   }
   const targets: WithdrawalTarget[] = await engine.readWithdrawalDiscovery({ kind: 'target_pages', sourceId, ids: [...affected] });
   if (performance.now() > deadline) refuseTimeLimit();
@@ -210,5 +225,10 @@ export async function discoverWithdrawalTargets(engine: BrainEngine, sourceId: s
 
 export function withdrawalDiscoveryFailure(error: unknown): never {
   if (getCode(error) === '57014') refuseTimeLimit();
+  throw error;
+}
+
+export function forgetDiscoveryFailure(error: unknown): never {
+  if (getCode(error) === '57014' || (error instanceof OperationError && error.message === WITHDRAWAL_TIME_LIMIT.message)) refuseTimeLimit(FORGET_TIME_LIMIT);
   throw error;
 }
