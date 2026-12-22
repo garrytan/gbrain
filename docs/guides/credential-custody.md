@@ -150,14 +150,23 @@ brain is needed.
   ```
 
   It never deletes a file that was changed since, and names it instead. You can also delete the whole new folder yourself.
-- **Some disks can't hold a file without a name,** such as many network folders and USB sticks. A killed process can then also
-  leave a hidden half-written file, `.gbrain-custody-….tmp`. So write readable files to the computer's own disk or to
-  `/dev/shm/`.
+- **Some disks can't hold a file without a name:** many network folders, most USB drives, and the own disk of a container
+  under Linux before 6.10. A killed process could leave a hidden part of a secret there. So `--write-files` and `get --out`
+  refuse such a disk before they write anything. Choose a folder on the computer's own disk, or under `/dev/shm/` on Linux.
+  **Inside a container,** use a mounted volume. `/dev/shm/` works too, but often holds only 64 MB there, so restore in parts
+  with `--only` when that isn't enough. A restore without `--write-files` works on every disk.
+  You can still save a new recovery key on a USB drive.
+- **Very many credentials at once:** when the system doesn't let gbrain have that many files open, it refuses before it
+  writes anything and says how many are allowed. Restore them in parts with `--only`, each part into its own new folder.
 
-**`gbrain custody status` names everything that a killed command left, and changes nothing.** That covers a hidden file of
-`get --out`, the folder of a trial restore, and a new key that nothing uses yet. The command above deletes it, and so does any
-other `gbrain custody` command except `list`, `status` and `doctor`. A new recovery key is the one thing that gbrain never
-deletes: it tells you where it is, and you delete it yourself. Only your own account can read any of these files.
+**`gbrain custody status` names everything that a killed command left, and changes nothing.** That covers a finished hidden
+copy, `.gbrain-custody-….tmp`, of `get --out --replace`, the folder of a trial restore, and a new key that nothing uses yet.
+The command above deletes it. So does any other `gbrain custody` command, except `list`, `status`, `doctor`,
+`backup --list` and previews. Only your own account can read any of these files. Two kinds of key file always stay:
+
+- **A new recovery key.** gbrain tells you where it is, and you delete it yourself when it says that nothing needs it.
+- **A key that gbrain can't be sure about,** because the record of a store can't be read, or because the key file isn't
+  whole. It says which. **Keep the file when it says so.**
 
 ### Put restored credentials to use
 

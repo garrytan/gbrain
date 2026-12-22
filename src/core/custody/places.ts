@@ -77,14 +77,21 @@ export async function destinationRules(dirs: CustodyDirs, open: OpenEngine | nul
   };
 }
 
+const configuredStorage = (config: GBrainConfig | null) => config?.storage as (StorageConfig & { prefix?: string }) | undefined;
+const placeOf = ({ prefix, ...rest }: StorageConfig & { prefix?: string }): { destination: string; remote: boolean } => { const { destination, remote } = describeStorage(rest); return { destination: prefix ? `${destination}/${prefix}` : destination, remote }; };
+/** Its name only, for a command that just looks. Null without storage, and when the settings can't be read: then no backup counts. */
+export function configuredDestination(): string | null {
+  const config = configuredStorage(settings().config);
+  try { return config ? placeOf(config).destination : null; } catch { return null; } // silent-read-ok: storage without a place holds no backup
+}
+
 /** The storage the owner configured, or null. A local folder or an address on this machine never counts as off the machine. */
 export async function configuredTarget(): Promise<StoreTarget | null> {
   const { config: all, known } = settings();
   if (!known) throw custodyError('custody_storage_error', 'The settings in config.json cannot be read, so gbrain does not know which storage to use.', { reason: 'settings_unreadable', next: 'Run gbrain doctor to see what is wrong with that file.', detail: { step: 'settings' } });
-  const config = all?.storage as (StorageConfig & { prefix?: string }) | undefined;
+  const config = configuredStorage(all);
   if (!config) return null;
-  const { prefix, ...rest } = config;
-  const place = describeStorage(rest);
-  return { storage: prefixedStorage(await createStorage({ ...rest, privateMode: true }), prefix), destination: prefix ? `${place.destination}/${prefix}` : place.destination, remote: place.remote };
+  const { prefix, ...rest } = config, place = placeOf(config);
+  return { storage: prefixedStorage(await createStorage({ ...rest, privateMode: true }), prefix), ...place };
 }
 export const storageConfigured = (): boolean => Boolean(settings().config?.storage);

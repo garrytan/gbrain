@@ -312,6 +312,8 @@ src/core/cross-modal-eval/receipt-write.ts	fs_import	1	W7: filesystem boundary m
 src/core/custody/accept.ts	fs_import	1	W7: filesystem boundary moves to the local app (the encrypted credentials and their keys are files on this machine)
 src/core/custody/bundle.ts	fs_import	1	W7: filesystem boundary moves to the local app (the encrypted credentials and their keys are files on this machine)
 src/core/custody/change.ts	fs_import	1	W7: filesystem boundary moves to the local app (the encrypted credentials and their keys are files on this machine)
+src/core/custody/cover.ts	fs_import	1	W7: filesystem boundary moves to the local app (the encrypted credentials and their keys are files on this machine)
+src/core/custody/cover.ts	module_collection	1	constant role (the proofs that this module made itself; nothing else can make one, so a forged proof deletes nothing)
 src/core/custody/destination.ts	fs_import	1	W7: filesystem boundary moves to the local app (the encrypted credentials and their keys are files on this machine)
 src/core/custody/destination.ts	process_env	1	W6: settings plane out of the core (the machine key folder and the home folder come from the environment)
 src/core/custody/entries.ts	fs_import	1	W7: filesystem boundary moves to the local app (the encrypted credentials and their keys are files on this machine)
@@ -321,11 +323,14 @@ src/core/custody/keys.ts	fs_import	1	W7: filesystem boundary moves to the local 
 src/core/custody/keys.ts	process_env	1	W6: settings plane out of the core (the machine key folder and the home folder come from the environment)
 src/core/custody/output.ts	fs_import	1	W7: filesystem boundary moves to the local app (the encrypted credentials and their keys are files on this machine)
 src/core/custody/places.ts	fs_import	1	W7: filesystem boundary moves to the local app (the encrypted credentials and their keys are files on this machine)
-src/core/custody/places.ts	load_config	4	W6: settings plane out of the core (reads the configured storage and brain location to know where a secret may not go)
+src/core/custody/places.ts	load_config	1	W6: settings plane out of the core (reads the configured storage and brain location to know where a secret may not go)
+src/core/custody/readable.ts	fs_import	1	W7: filesystem boundary moves to the local app (the encrypted credentials and their keys are files on this machine)
 src/core/custody/recognition.ts	fs_import	1	W7: filesystem boundary moves to the local app (the encrypted credentials and their keys are files on this machine)
 src/core/custody/recovery.ts	fs_import	1	W7: filesystem boundary moves to the local app (the encrypted credentials and their keys are files on this machine)
 src/core/custody/start-over.ts	fs_import	1	W7: filesystem boundary moves to the local app (the encrypted credentials and their keys are files on this machine)
 src/core/custody/state.ts	fs_import	1	W7: filesystem boundary moves to the local app (the encrypted credentials and their keys are files on this machine)
+src/core/custody/stop.ts	process_global	1	W7: process-wide effects move to src/cli (a stop signal waits until a readable file or a change is finished or undone)
+src/core/custody/unnamed.ts	fs_import	1	W7: filesystem boundary moves to the local app (the encrypted credentials and their keys are files on this machine)
 src/core/cycle.ts	fs_import	2	W7: filesystem boundary moves to the local app
 src/core/cycle.ts	load_config	2	W6: settings plane out of the core
 src/core/cycle.ts	process_env	1	W6: settings plane out of the core

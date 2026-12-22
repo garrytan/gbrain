@@ -32,6 +32,7 @@ import {
   oldStores, withStore, withStoreLock, type OldStore, type Session, type UnprotectedReason,
 } from './state.ts';
 import { BUNDLE_ID, CREDENTIAL_ID, FILE_TYPES, isText, VERSION_ID, type CredentialType, type CustodyState, type Origin, type Receipt, type VersionRecord } from './types.ts';
+import { requireUnnamed } from './unnamed.ts';
 
 export type EntryRole = 'live' | 'current' | 'previous' | 'contested';
 /** `before` + the value as gbrain writes it + `after` is the credential file's exact text. A reference has no value. */
@@ -151,11 +152,11 @@ export interface BackupResult {
 /** What a snapshot covers: compared again after the transfer, so nothing added meanwhile is missed. */
 const inventory = (state: CustodyState): string => JSON.stringify([state.recovery.recovery_id, ...[...state.credentials.flatMap(entry => [entry.current, ...entry.previous]), ...state.unverified].map(record => [record.id, record.version_id, record.sealed_sha256, record.excluded]).sort()]);
 
-/** `destination` counts only backups in that storage. Every summary and the strict check use this one list. */
-export const notProtected = (dirs: CustodyDirs, state: CustodyState, destination?: string): Array<{ id: string; reason: UnprotectedReason }> => {
+/** Only backups in `storage` count. Every summary and the strict check use this one list. */
+export const notProtected = (dirs: CustodyDirs, state: CustodyState, storage: string | null): Array<{ id: string; reason: UnprotectedReason }> => {
   const damaged = damagedVersions(dirs, state);
   const rows = [...state.credentials.flatMap(entry => [entry.current, ...entry.previous.filter(record => damaged.has(record.version_id))]), ...state.unverified].flatMap(record => {
-    const reason = whyUnprotected(state, record, { damaged, destination });
+    const reason = whyUnprotected(state, record, storage, damaged);
     return reason && reason !== 'excluded' ? [{ id: record.id, reason }] : [];
   });
   return rows.filter((row, index) => rows.findIndex(other => other.id === row.id) === index);
@@ -165,7 +166,7 @@ export const notProtected = (dirs: CustodyDirs, state: CustodyState, destination
  * One complete backup. The lock is held for the snapshot and for the record, never during a transfer. When something was
  * added or changed meanwhile it starts again, up to three times, and then says what is not covered.
  */
-export async function backupStore(dirs: CustodyDirs, to: { out: string; rules: DestinationRules } | { target: StoreTarget }, signIns: number): Promise<BackupResult> {
+export async function backupStore(dirs: CustodyDirs, to: { out: string; rules: DestinationRules; /** The storage that the settings name now. */ storage: string | null } | { target: StoreTarget }, signIns: number): Promise<BackupResult> {
   for (let attempt = 1; ; attempt++) {
     const { built, snapshot } = await withStore(dirs, async session => {
       const bundle = await buildBundle(session, signIns);
@@ -208,7 +209,7 @@ export async function backupStore(dirs: CustodyDirs, to: { out: string; rules: D
     }
     if (!recorded.complete && attempt < 3 && !('out' in to)) continue;
     const omitted = [...built.omitted, ...(recorded.complete ? [] : changedIds(snapshot, inventory(recorded.state)).map(id => ({ id, version_id: null, reason: 'changed_during_backup' })))];
-    const open = notProtected(dirs, recorded.state, 'target' in to && to.target.remote && discoverable ? to.target.destination : undefined);
+    const open = notProtected(dirs, recorded.state, 'target' in to ? to.target.destination : to.storage);
     return {
       bundle_id: built.body.bundle_id, bundle_sha256: built.sha256, recovery_id: built.body.recovery_id, entries: built.body.entries.length, destination, state, object,
       verified: true, partial: built.body.partial || !recorded.complete, omitted, excluded: built.excluded, blocked: [], pending_bundles: keptBundles(dirs).map(item => item.bundle_id), old_stores: oldStores(dirs),
@@ -438,8 +439,18 @@ export async function previewRestore(dirs: CustodyDirs, input: RestoreInput): Pr
   const session = requireRestorableHome(dirs) === 'fresh' ? null : await openStore(dirs);
   if (session?.state.recovery.recovery_id === input.given.key.id) requireRecoveryKey(session.state, input.given.key);
   const { groups, proof } = await planGroups(input, session);
+  requireRoomToWrite(input, groups);
   return planOf(input, groups, proof, session?.state ?? null);
 }
+/** Refused in the preview already, and again before anything is written. */
+const requireRoomToWrite = (input: RestoreInput, groups: Group[]): void => { const folder = exportFolder(input); if (folder) requireUnnamed(folder.path, readableOf(groups).length); };
+function exportFolder(input: RestoreInput): ReturnType<typeof checkDestination> | null {
+  const folder = input.writeFiles === null ? null : checkDestination(input.writeFiles, 'folder', input.rules);
+  if (folder?.existing) throw custodyError('custody_destination_exists', 'The folder for --write-files already exists.');
+  if (folder && input.machineKeyPath !== null && isInside(resolveReal(input.machineKeyPath), folder.path)) throw invalid('The machine key cannot go into the folder for --write-files. That folder is for readable copies that you delete.', { detail: { field: 'machine-key' } });
+  return folder;
+}
+const readableOf = (groups: Group[]) => groups.flatMap(group => { const item = group.verdict === 'conflict' ? undefined : group.items[0]; return item?.document.value ? [{ id: group.id, version_id: item.entry.version_id, document: item.document, value: item.document.value }] : []; });
 
 const notAsPreviewed = (): Error => custodyError('custody_preview_changed', 'The backup or this store is not what the preview showed.');
 
@@ -456,10 +467,10 @@ export interface RestoreResult {
  * stays inactive, whatever proves the bundle, and nothing that is stored here is replaced or deleted.
  */
 export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expect: string): Promise<RestoreResult> {
-  const folder = input.writeFiles === null ? null : checkDestination(input.writeFiles, 'folder', input.rules);
-  if (folder?.existing) throw custodyError('custody_destination_exists', 'The folder for --write-files already exists.');
-  if (folder && input.machineKeyPath !== null && isInside(resolveReal(input.machineKeyPath), folder.path)) throw invalid('The machine key cannot go into the folder for --write-files. That folder is for readable copies that you delete.', { detail: { field: 'machine-key' } });
+  const folder = exportFolder(input);
   const kind = requireRestorableHome(dirs);
+  // A refusal must not leave a new gbrain folder behind, so a new home is checked before its lock is made.
+  if (kind === 'fresh') requireRoomToWrite(input, (await planGroups(input, null)).groups);
   const work = async (session: Session | null): Promise<RestoreResult> => {
     if (session?.state.recovery.recovery_id === input.given.key.id) requireRecoveryKey(session.state, input.given.key);
     const { groups, proof } = await planGroups(input, session);
@@ -469,6 +480,7 @@ export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expec
     if (damaged.length > 0) throw custodyError('custody_restore_conflict', 'Some encrypted files here are damaged, so nothing was restored.', { reason: 'damaged_here', next: wayBack(damaged), detail: { conflicts: plan.conflicts } });
     const other = plan.conflicts.filter(item => item.reason === 'name_in_use').map(item => item.id);
     if (plan.conflicts.length > 0) throw custodyError('custody_restore_conflict', 'A name or version in this backup is already used here with different content.', { ...(other.length > 0 ? { next: wayPast(other) } : {}), detail: { conflicts: plan.conflicts } });
+    if (session) requireRoomToWrite(input, groups);
     const fresh = session ? null : await prepareStore({ recovery: input.given.key, machineKeyPath: input.machineKeyPath, rules: input.rules, autoBackup: false });
     const base = session?.state ?? fresh!.state;
     const machine = session?.machine ?? fresh!.machine;
@@ -507,7 +519,7 @@ export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expec
       next = { ...next, managed_inventory: input.bundle.folder ? 'unknown' : next.managed_inventory, recovery: { ...next.recovery, confirmed_at: confirmed ? at : null } };
     }
     requireRoom(next);
-    const readable = folder ? groups.flatMap(group => { const item = group.verdict === 'conflict' ? undefined : group.items[0]; return item?.document.value ? [{ id: group.id, version_id: item.entry.version_id, document: item.document, value: item.document.value }] : []; }) : [];
+    const readable = folder ? readableOf(groups) : [];
     if (folder) {
       reachedStep(`folder ${folder.path}`);
       mkdirPrivate(join(folder.path, 'files'), folder.path);

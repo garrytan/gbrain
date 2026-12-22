@@ -52,16 +52,16 @@ export async function keyFileNotices(state: CustodyState): Promise<Notice[]> {
   ];
 }
 
-export function summaryOf(state: CustodyState, record: VersionRecord): EntrySummary {
+export function summaryOf(state: CustodyState, record: VersionRecord, storage: string | null): EntrySummary {
   const { sealed_sha256: digest, source_stat: _stat, role: _role, origin: { bundle_sha256: _hash, ...origin }, ...rest } = record;
   const holding = state.receipts.filter(receipt => receipt.recovery_id === state.recovery.recovery_id && receipt.versions[record.version_id] === digest);
   const backup = record.excluded || holding.length === 0 ? 'none' : holding.some(receipt => receipt.state === 'uploaded') ? 'uploaded' : 'exported';
-  return { ...rest, origin, backup, protected: whyUnprotected(state, record) === null };
+  return { ...rest, origin, backup, protected: whyUnprotected(state, record, storage) === null };
 }
 
 /** Said after every command that stores something, until the version is protected. */
-export async function safetyNotices(state: CustodyState, record: VersionRecord): Promise<Notice[]> {
-  const why = whyUnprotected(state, record);
+export async function safetyNotices(state: CustodyState, record: VersionRecord, storage: string | null): Promise<Notice[]> {
+  const why = whyUnprotected(state, record, storage);
   const full = nearlyFull(state);
   return [
     ...(why && why !== 'excluded' ? [{ code: why, message: `Not backed up: ${EXPLAIN_UNPROTECTED[why]}.`, ids: [record.id] }] : []),
@@ -224,6 +224,8 @@ export function requireRecoveryKey(state: CustodyState, key: OpenKey): void {
 export interface PutInput {
   id: string; type: CredentialType; bytes: Buffer; filename: string | null; mode: number | null; remote: string | null;
   file: InputFile | null; replace: boolean; acceptLoss: boolean;
+  /** The storage that the settings name now. */
+  storage: string | null;
   /** Reads a backup of these versions back, because their files are about to go. */
   heldElsewhere: HeldElsewhere;
 }
@@ -264,9 +266,9 @@ export async function putCredential(dirs: CustodyDirs, input: PutInput): Promise
       source_stat: input.file ? sourceStat(input.file.stat) : null, source_path: input.file?.path ?? null, described_path: document.descriptor.path,
       role: 'current', contested: false, excluded: !document.descriptor.backup, origin: localOrigin(at),
     };
-    const lost = existing ? [existing.current, ...existing.previous].filter(old => whyUnprotected(state, old) !== null) : [];
+    const lost = existing ? [existing.current, ...existing.previous].filter(old => whyUnprotected(state, old, input.storage) !== null) : [];
     if (lost.length > 0 && !input.acceptLoss) {
-      throw custodyError('custody_unprotected_loss', 'The stored version has no proven backup, and a later replacement would delete it.', { detail: { id: input.id, versions: lost.map(old => ({ version_id: old.version_id, reason: whyUnprotected(state, old) })) } });
+      throw custodyError('custody_unprotected_loss', 'The stored version has no proven backup, and a later replacement would delete it.', { detail: { id: input.id, versions: lost.map(old => ({ version_id: old.version_id, reason: whyUnprotected(state, old, input.storage) })) } });
     }
     const unread = (existing?.previous ?? []).filter(old => !isCovered(cover, old.sealed_sha256));
     if (unread.length > 0) throw custodyError('custody_unprotected_loss', 'This would delete an older version, and no backup of it could be read back just now.', { reason: 'stored_backup_missing_or_changed', next: 'Run gbrain custody backup, then try again. Ask the owner before accepting a loss.', detail: { id: input.id, versions: unread.map(old => ({ version_id: old.version_id, reason: 'stored_backup_missing_or_changed' })) } });
@@ -282,7 +284,7 @@ export async function putCredential(dirs: CustodyDirs, input: PutInput): Promise
       ...(existing?.previous ?? []).map(old => ({ target: versionPath(dirs, old.version_id), bytes: null, old: recordedDigest(old, versionPath(dirs, old.version_id)) })).filter(file => file.old !== null),
     ];
     const done = applyChange(dirs, existing ? 'replace' : 'put', next, files, cover);
-    return { entry: summaryOf(done, record), replaced: existing !== null, notices: await safetyNotices(done, record), recovery_id: state.recovery.recovery_id };
+    return { entry: summaryOf(done, record, input.storage), replaced: existing !== null, notices: await safetyNotices(done, record, input.storage), recovery_id: state.recovery.recovery_id };
   });
 }
 
@@ -329,7 +331,7 @@ export const previewHash = (value: unknown): string => createHash('sha256').upda
 
 export interface RemovePlan { hash: string; versions: Array<{ version_id: string; role: string; protected: boolean; reason: UnprotectedReason | null }>; protected: boolean }
 
-function planRemove(state: CustodyState, id: string, version: string | null, acceptLoss: boolean): { plan: RemovePlan; records: VersionRecord[]; all: boolean } {
+function planRemove(state: CustodyState, id: string, version: string | null, acceptLoss: boolean, storage: string | null): { plan: RemovePlan; records: VersionRecord[]; all: boolean } {
   const entry = state.credentials.find(item => item.id === id) ?? null;
   const waiting = state.unverified.filter(record => record.id === id);
   if (!entry && waiting.length === 0) return entryOf(state, id) as never;
@@ -338,22 +340,22 @@ function planRemove(state: CustodyState, id: string, version: string | null, acc
   if (version !== null && covered[0] === entry?.current && entry.previous.length > 0) {
     throw invalid('That is the version in use. Remove the whole credential, or name an older version.', { detail: { field: 'version' } });
   }
-  const versions = covered.map(record => ({ version_id: record.version_id, role: waiting.includes(record) ? 'unverified' : record.role, reason: whyUnprotected(state, record), protected: whyUnprotected(state, record) === null }));
+  const versions = covered.map(record => ({ version_id: record.version_id, role: waiting.includes(record) ? 'unverified' : record.role, reason: whyUnprotected(state, record, storage), protected: whyUnprotected(state, record, storage) === null }));
   const hash = previewHash({ remove: id, version, acceptLoss, versions, digests: covered.map(record => record.sealed_sha256) });
   return { plan: { hash, versions, protected: versions.every(item => item.protected) }, records: covered, all: version === null };
 }
 
-export const previewRemove = (dirs: CustodyDirs, id: string, version: string | null, acceptLoss: boolean): RemovePlan => planRemove(readState(dirs), requireId(id), version, acceptLoss).plan;
+export const previewRemove = (dirs: CustodyDirs, id: string, version: string | null, acceptLoss: boolean, storage: string | null): RemovePlan => planRemove(readState(dirs), requireId(id), version, acceptLoss, storage).plan;
 
-export async function removeCredential(dirs: CustodyDirs, id: string, version: string | null, options: { acceptLoss: boolean; expect: string; heldElsewhere: HeldElsewhere }): Promise<string[]> {
+export async function removeCredential(dirs: CustodyDirs, id: string, version: string | null, options: { acceptLoss: boolean; expect: string; storage: string | null; heldElsewhere: HeldElsewhere }): Promise<string[]> {
   requireId(id);
   const before = readState(dirs);
-  const first = planRemove(before, id, version, options.acceptLoss);
+  const first = planRemove(before, id, version, options.acceptLoss, options.storage);
   if (first.plan.hash !== options.expect) throw custodyError('custody_preview_changed', 'The credential is not what the preview showed.');
   const cover = options.acceptLoss ? ownerAcceptsLoss() : first.plan.protected ? await options.heldElsewhere(before, first.records) : null;
   if (!cover) throw custodyError('custody_unprotected_loss', 'At least one of these versions has no proven backup.', { detail: { id, versions: first.plan.versions } });
   return withStore(dirs, async session => {
-    const { plan, records } = planRemove(session.state, id, version, options.acceptLoss);
+    const { plan, records } = planRemove(session.state, id, version, options.acceptLoss, options.storage);
     if (plan.hash !== options.expect) throw custodyError('custody_preview_changed', 'The credential changed since the preview.');
     const gone = new Set(records.map(record => record.version_id));
     const planned = [...storedFiles(dirs, session.state)].filter(file => gone.has(file.record.version_id))

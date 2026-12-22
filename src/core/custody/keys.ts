@@ -94,12 +94,18 @@ export async function openMachineKey(expected: { id: string; path: string }): Pr
   return { ...parsed, id: expected.id };
 }
 
-/** Whether a private file of this user holds this very key, or no byte at all. Such a file, left by a killed command, can go. Never follows a link. */
-export async function isKeyOrEmpty(key: { id: string; path: string }): Promise<boolean> {
+/**
+ * What a killed command left where its new key goes: this very key, an empty file, or one that starts like a key and is not
+ * whole. Null for anything else, which gbrain did not write. Never follows a link.
+ */
+export async function keyLeftAt(key: { id: string; path: string }): Promise<'whole' | 'empty' | 'cut_off' | null> {
   const read = readPrivateKeyFile(key.path);
-  if (!Buffer.isBuffer(read)) return false;
+  if (!Buffer.isBuffer(read)) return null;
+  if (read.length === 0) return 'empty';
   const parsed = await parseKey(read);
-  return read.length === 0 || parsed !== null && [machineKeyIdOf(parsed.recipient), recoveryIdOf(parsed.recipient)].includes(key.id);
+  if (parsed) return [machineKeyIdOf(parsed.recipient), recoveryIdOf(parsed.recipient)].includes(key.id) ? 'whole' : null;
+  const text = read.toString('latin1'), start = 'AGE-SECRET-KEY-';
+  return text.startsWith(start) || start.startsWith(text) ? 'cut_off' : null;
 }
 
 /** Creates `path` 0600, never over an existing file, and syncs it and its folder. It gets its name when it is complete, where the disk allows that. */

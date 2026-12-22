@@ -218,7 +218,7 @@ describe('custody restore', () => {
     const { key, bundle } = await source({ one: 'one', two: 'two' });
     const b = machine();
     mkdirSync(join(b.root, 'repo', '.git'), { recursive: true });
-    for (const folder of [b.root, join(b.root, 'repo', 'x'), join(b.gbrain, 'x')]) expect((await restored(b, bundle, key, ['--write-files', folder])).exit).toBe(2);
+    for (const folder of [b.root, join(b.root, 'repo', 'x'), join(b.gbrain, 'x')]) for (const more of [[], ['--apply', '--expect', '0'.repeat(32)]]) expect((await restore(b, bundle, key, ['--write-files', folder, ...more])).exit).toBe(2);
     expect(existsSync(b.custody)).toBe(false);
     const folder = join(b.root, 'files-here');
     __setChangeStepForTest(() => { throw new Error('killed'); });

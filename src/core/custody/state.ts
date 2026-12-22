@@ -8,12 +8,13 @@ import { randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { gbrainPath } from '../config.ts';
+import { mkdirPrivate } from '../atomic-write.ts';
 import { flushDirectory } from '../fs-durable.ts';
 import { acquireNativeLock } from '../persistence/native-lock.ts';
 import { ChangeConflictError, digestAt, finishChange, fromRecord, locateSealed, STORED_PATH, reachedStep, statePath, sweepStaging, writeNewPrivateFile, writeState, type CustodyDirs } from './change.ts';
 import { EnvelopeError, isRecipient, machineKeyIdOf, openRaw, recoveryCheck, recoveryIdOf, sameHex } from './envelope.ts';
 import { custodyError } from './errors.ts';
-import { isKeyOrEmpty, openMachineKey, writeKeyFile, type OpenKey } from './keys.ts';
+import { keyLeftAt, openMachineKey, writeKeyFile, type OpenKey } from './keys.ts';
 import { shellPath } from './shown.ts';
 import { holdStops } from './stop.ts';
 import { BUNDLE_ID, CREDENTIAL_ID, CREDENTIAL_TYPES, isText, VERSION_ID, type CustodyState, type Receipt, type VersionRecord } from './types.ts';
@@ -69,11 +70,11 @@ export function filesIn(folder: string): Array<{ path: string; id: string | null
 
 /** `not_here` lists versions that are not stored in this store; null when the old record can't be read. */
 export interface OldStore { name: string; folders: string[]; credentials: string[] | null; not_here: string[] | null }
+const oldStamps = (dirs: CustodyDirs): string[] => [...new Set([...listFolder(dirs.home).filter(name => /^custody\.old-[\w-]+$/.test(name)).map(name => name.slice(12)), ...listFolder(dirs.creds).filter(name => /^\.old-[\w-]+$/.test(name)).map(name => name.slice(5))])].sort();
 /** Every set that `init --start-over` moved aside. */
 export function allOldStores(dirs: CustodyDirs): OldStore[] {
-  const stamps = [...listFolder(dirs.home).filter(name => /^custody\.old-[\w-]+$/.test(name)).map(name => name.slice(12)), ...listFolder(dirs.creds).filter(name => /^\.old-[\w-]+$/.test(name)).map(name => name.slice(5))];
   const here = new Set(versionIdsOf(readState(dirs)));
-  return [...new Set(stamps)].sort().map(stamp => {
+  return oldStamps(dirs).map(stamp => {
     const name = `custody.old-${stamp}`;
     const record = recordAt(join(dirs.home, name, 'state.json'));
     return {
@@ -226,18 +227,34 @@ export async function withStoreLock<T>(dirs: CustodyDirs, work: () => Promise<T>
 }
 
 const unpublishedStores = (dirs: CustodyDirs): string[] => existsSync(dirs.home) ? listFolder(dirs.home).filter(item => /^custody\.new-[0-9a-f]+$/.test(item)) : [];
-/** The records that a committed change made count: the store in use, and the new one while `--start-over` still moves folders. */
-export const committedRecords = (dirs: CustodyDirs): CustodyState[] =>
-  [recordAt(statePath(dirs)), ...(existsSync(switchPath(dirs)) ? unpublishedStores(dirs).map(name => recordAt(join(dirs.home, name, 'state.json'))) : [])].filter(state => state !== null);
+/**
+ * The ids of every key that a store here uses: the store in use, the new one while `--start-over` still moves folders, and
+ * those moved aside. `known` is false when one of them has no record that can be read, so an id that is missing proves nothing.
+ */
+export function keysInUse(dirs: CustodyDirs): { ids: ReadonlySet<string>; known: boolean } {
+  let paths: string[];
+  try { paths = [
+    ...(existsSync(dirs.custody) || sealedFilesIn(dirs).length > 0 ? [statePath(dirs)] : []),
+    ...[...(existsSync(switchPath(dirs)) ? unpublishedStores(dirs) : []), ...oldStamps(dirs).map(stamp => `custody.old-${stamp}`)].map(name => join(dirs.home, name, 'state.json')),
+  ]; } catch { return { ids: new Set(), known: false }; } // silent-read-ok: the answer says that it isn't known
+  const records = paths.map(recordAt);
+  return { ids: new Set(records.flatMap(state => state ? [state.machine_key.id, state.recovery.recovery_id] : [])), known: !records.includes(null) };
+}
 /** The machine keys of stores that a killed command never put in place. Call only under the lock. */
 export function unpublishedKeys(dirs: CustodyDirs): Array<{ id: string; path: string }> {
-  const inUse = new Set(committedRecords(dirs).map(state => state.machine_key.id));
-  return unpublishedStores(dirs).flatMap(name => { const key = recordAt(join(dirs.home, name, 'state.json'))?.machine_key; return key && !inUse.has(key.id) ? [key] : []; });
+  const { ids } = keysInUse(dirs);
+  return unpublishedStores(dirs).flatMap(name => { const key = recordAt(join(dirs.home, name, 'state.json'))?.machine_key; return key && !ids.has(key.id) ? [key] : []; });
 }
 
+export const unfinishedFolder = (dirs: Pick<CustodyDirs, 'home'>): string => join(dirs.home, 'custody-unfinished');
 /** Deletes a store that was being made when its command died, with the machine key it had made. That key opens nothing else. */
 export async function sweepUnpublished(dirs: CustodyDirs): Promise<void> {
-  for (const key of unpublishedKeys(dirs)) if (await isKeyOrEmpty(key)) rmSync(key.path, { force: true });
+  for (const { id, path } of unpublishedKeys(dirs)) {
+    const left = await keyLeftAt({ id, path });
+    if (left === 'whole' || left === 'empty') rmSync(path, { force: true });
+    // Not whole, so nothing shows whose it is. It gets a record of its own, so every command keeps naming it.
+    if (left === 'cut_off') { mkdirPrivate(unfinishedFolder(dirs)); writeNewPrivateFile(join(unfinishedFolder(dirs), `${randomBytes(8).toString('hex')}.json`), Buffer.from(JSON.stringify({ machine_key: { id, path } }), 'utf8')); }
+  }
   for (const name of unpublishedStores(dirs)) rmSync(join(dirs.home, name), { recursive: true, force: true });
   if (storeStatus(dirs) === 'absent') for (const name of stagedFoldersIn(dirs)) rmSync(join(dirs.creds, name), { recursive: true, force: true });
 }
@@ -384,21 +401,20 @@ export const damagedVersions = (dirs: CustodyDirs, state: CustodyState): Set<str
 
 /**
  * Why this exact version is not protected yet, or null when it is. Uses local records only, and never a clock. Whoever is
- * about to delete something asks `cover.ts` instead. Only one storage counts: `destination`, or else the one that the
- * newest upload went to.
+ * about to delete something asks `cover.ts` instead. Only one storage counts: the one that the settings name now. Null is
+ * none, or settings that can't be read.
  */
-export function whyUnprotected(state: CustodyState, record: VersionRecord, more: { damaged?: ReadonlySet<string>; destination?: string } = {}): UnprotectedReason | null {
-  if (more.damaged?.has(record.version_id)) return 'custody_entry_damaged';
+export function whyUnprotected(state: CustodyState, record: VersionRecord, storage: string | null, damaged?: ReadonlySet<string>): UnprotectedReason | null {
+  if (damaged?.has(record.version_id)) return 'custody_entry_damaged';
   if (state.unverified.includes(record) || record.origin.status === 'unverified') return 'custody_unverified';
   if (record.excluded) return 'excluded';
-  const holding = state.receipts.filter(receipt => receipt.recovery_id === state.recovery.recovery_id && receipt.versions[record.version_id] === record.sealed_sha256 && (more.destination === undefined || receipt.destination === more.destination));
+  const holding = state.receipts.filter(receipt => receipt.recovery_id === state.recovery.recovery_id && receipt.versions[record.version_id] === record.sealed_sha256);
   if (holding.length === 0) return 'custody_not_backed_up';
   const uploaded = holding.filter(receipt => receipt.state === 'uploaded');
   if (uploaded.length === 0) return 'custody_backup_location_unknown';
-  const inUse = more.destination ?? state.receipts.findLast(receipt => receipt.state === 'uploaded')!.destination;
-  if (!uploaded.some(receipt => receipt.destination === inUse)) return 'custody_not_backed_up';
+  if (!uploaded.some(receipt => receipt.destination === storage)) return 'custody_not_backed_up';
   if (!state.recovery.confirmed_at || keyFilesPresent(state).length > 0) return 'custody_recovery_unconfirmed';
-  return uploaded.some(receipt => receipt.destination === inUse && provenAt(state, receipt)) ? null : 'custody_restore_unproven';
+  return uploaded.some(receipt => receipt.destination === storage && provenAt(state, receipt)) ? null : 'custody_restore_unproven';
 }
 
 /** The digest of a recorded file that is about to go, or null when it is not there. Other bytes at its path are never deleted. */

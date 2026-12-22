@@ -12,15 +12,15 @@ const forOwner = (ctx: DoctorContext): boolean => !ctx.remote && process.env.GBR
 async function runCustodyCheck(ctx: DoctorContext): Promise<Check[]> {
   const checks: Check[] = [];
   if (!forOwner(ctx)) return checks;
-  const [{ custodyDirs, storeStatus }, { keptBundles }, { examineStore }, { isCustodyError }] = await Promise.all([
-    import('../../../core/custody/state.ts'), import('../../../core/custody/bundle.ts'), import('../../../core/custody/inspect.ts'), import('../../../core/custody/errors.ts')]);
+  const [{ custodyDirs, storeStatus }, { keptBundles }, { examineStore }, { isCustodyError }, { configuredDestination }] = await Promise.all([
+    import('../../../core/custody/state.ts'), import('../../../core/custody/bundle.ts'), import('../../../core/custody/inspect.ts'), import('../../../core/custody/errors.ts'), import('../../../core/custody/places.ts')]);
   const dirs = custodyDirs();
   if (storeStatus(dirs) === 'absent' && keptBundles(dirs).length === 0) return checks;
   const docs = 'docs/guides/credential-custody.md';
   const fix = agentFix(['gbrain', 'custody', 'doctor', '--json'], 'Names each problem and one safe next step; it changes nothing.', 'custody', { docs });
   try {
     const counts: Record<string, number> = {};
-    for (const { code } of await examineStore(dirs)) counts[code] = (counts[code] ?? 0) + 1;
+    for (const { code } of await examineStore(dirs, configuredDestination())) counts[code] = (counts[code] ?? 0) + 1;
     const found = Object.entries(counts);
     if (found.length === 0) checks.push({ name: 'custody', status: 'ok', message: 'Every encrypted credential opens here and is in a verified backup that the saved recovery key opens.', details: { docs } });
     else checks.push({ name: 'custody', status: 'warn', message: `Encrypted credentials need attention: ${found.map(([code, count]) => `${count} ${code}`).join(', ')}. Run gbrain custody doctor on this machine for the names and fixes.`, details: { counts, docs }, fix });

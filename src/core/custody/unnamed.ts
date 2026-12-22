@@ -3,12 +3,13 @@
  * system frees such a file by itself. It gets its name in one step, whole, and never over an existing file.
  *
  * Linux: O_TMPFILE, then linkat. macOS: the name is removed while the file is still empty, then fclonefileat (APFS).
- * Null where the disk or the system can do neither.
+ * Where the disk or the system can do neither, a new key is written under its own name, and a readable secret is refused.
  */
 import { randomBytes } from 'node:crypto';
 import { closeSync, constants, existsSync, fchmodSync, fsyncSync, openSync, readSync, rmSync, unlinkSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { reachedStep, WRITE_BYTES } from './change.ts';
+import { custodyError, invalid } from './errors.ts';
 
 const LINUX_TMPFILE = 0o20000000;
 const HERE = { linux: -100, darwin: -2 };
@@ -63,15 +64,39 @@ function openEmpty(folder: string, name: Name): number | null {
   return null;
 }
 
+const available = (): boolean => !off && (process.platform === 'linux' || process.platform === 'darwin');
+/** Files that the rest of a command may open while the readable ones are open. */
+const SPARE = 24;
+
+export const noUnnamedFiles = (): Error => custodyError('custody_destination_unsafe', 'The disk of that folder cannot hold a file without a name while it is written. A command that is stopped there could leave a hidden part of a secret, so nothing was written.', {
+  reason: 'no_unnamed_files', next: 'Choose a folder on another disk of this computer. Its own disk usually works. Network folders, most USB drives and the own disk of a container often do not. Inside a container, use a mounted volume. On Linux, a new folder in /dev/shm works too, and is gone after a restart.', detail: { field: 'out' },
+});
+/** Refuses before anything is written when `count` readable files can't all be complete before the first one gets a name. */
+export function requireUnnamed(folder: string, count: number): void {
+  let at = folder;
+  while (!existsSync(at) && dirname(at) !== at) at = dirname(at);
+  let fd: number | null = null;
+  try {
+    if (naming === undefined && available()) naming = loadNaming();
+    fd = available() && naming ? openEmpty(at, naming) : null;
+  } catch { /* silent-read-ok: the refusal below says it */ }
+  if (fd === null) throw noUnnamedFiles();
+  const open = [fd];
+  try { while (open.length < count + SPARE) open.push(openSync('/dev/null', 'r')); } catch { /* silent-read-ok: the count below is the answer */ }
+  for (const each of open) closeSync(each);
+  const most = Math.max(0, open.length - SPARE);
+  if (most < count) throw invalid(`This would write ${count} readable files, and the system lets this command have at most ${most} open at once. Nothing was written.`, { reason: 'too_many_files', next: `Restore them in parts: name at most ${most} of them with --only, and give each part a new folder.`, detail: { field: 'write-files', count, most } });
+}
+
 /** Writes and checks the bytes that will be at `target`. Throws when the disk is full or fails, and then nothing is left. */
 export function writeUnnamed(target: string, bytes: Uint8Array, mode: number): UnnamedFile | null {
-  if (off || process.platform !== 'linux' && process.platform !== 'darwin') return null;
+  if (!available()) return null;
   let fd: number | null;
   const folder = dirname(target);
   try {
     if (naming === undefined) naming = loadNaming();
     fd = naming && openEmpty(folder, naming);
-  } catch { return null; } // silent-read-ok: this disk or system can't, so the caller uses a named temporary file
+  } catch { return null; } // silent-read-ok: this disk or system can't, and the caller deals with null
   if (fd === null) return null;
   const open = fd;
   try {

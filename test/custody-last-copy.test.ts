@@ -66,7 +66,8 @@ describe('the gate in front of every deletion', () => {
       'core/custody/change.ts': 5, // staging of a change that is over, and the moves of one that passed the gate
       'core/custody/cover.ts': 2, // `discard`, behind the gate
       'core/custody/entries.ts': 1, // a new machine key that nothing uses, when its change failed
-      'core/custody/output.ts': 9, // gbrain's own temporary files and their records, and an output that this run made
+      'core/custody/keys.ts': 1, // a key file that this command made and could not finish
+      'core/custody/output.ts': 7, // gbrain's own temporary files and their records, and an output that this run made
       'core/custody/readable.ts': 2, // readable copies that equal a stored version, and their empty folders
       'core/custody/state.ts': 10, // a store that was never published, folder moves of `--start-over`, and its record
       'core/custody/unnamed.ts': 3, // an empty file that tries out whether this disk can give a name later
@@ -170,13 +171,15 @@ describe('a kept backup', () => {
 });
 
 describe('what counts as protected', () => {
-  test('status counts the storage that the newest upload went to, and no other', async () => {
+  test('every command counts the storage that the settings name now, and no other', async () => {
     const { m, on } = await proven(), elsewhere = memoryStorage();
     elsewhere.target.destination = 's3:stub.example/another';
-    const said = async (deps: CustodyDeps = {}) => { const { credentials } = (await m.run(['status'], deps)).json; return credentials[0].versions?.[0]?.protected ?? credentials[0].protected; };
-    expect(await said()).toBe(true);
-    await m.run(['backup', '--to-storage'], { target: elsewhere.target });
-    expect([await said(), await said({ target: elsewhere.target }), await said(on)]).toEqual([false, false, true]);
+    const id = (await m.run(['list'], on)).json.credentials[0].id;
+    const said = async (deps: CustodyDeps) => { const answers = [(await m.run(['list'], deps)).json.credentials[0].protected, (await m.run(['status', id], deps)).json.versions[0].protected, (await m.run(['status'], deps)).json.unprotected === 0, (await m.run(['remove', id], deps)).json.versions[0].protected]; expect(new Set(answers).size).toBe(1); return answers[0]; };
+    for (const uploaded of [false, true]) {
+      expect([await said(on), await said({ target: elsewhere.target }), await said({ target: null })]).toEqual([true, false, false]);
+      if (!uploaded) await m.run(['backup', '--to-storage'], { target: elsewhere.target });
+    }
   });
 
   test('a proof for one storage says nothing about another', async () => {

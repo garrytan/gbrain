@@ -61,13 +61,17 @@ export function readableLeft(dirs: CustodyDirs): { folder: string; files: string
 
 const CLEAR = 'gbrain custody remove --readable-files';
 const WHAT: Record<Leftover['kind'], string> = {
-  temporary_file: 'A command was stopped while it wrote a file. What it had written can be read by any program that runs as you',
+  temporary_file: 'A command was stopped before it put a file in place. This copy can be read by any program that runs as you',
   trial_restore: 'A trial restore was stopped. Its folder holds encrypted copies and the key that opens them',
   machine_key: 'A command was stopped before it used the new machine key that it had made. Nothing here needs that key',
-  recovery_key: 'A command was stopped before it used the new recovery key that it had written. No credential or backup needs that key',
+  recovery_key: 'A command was stopped before it used the new recovery key that it was writing. No credential or backup needs that key, and the file may not be whole',
 };
-export const leftoverFix = ({ kind, path }: Leftover): string => kind === 'recovery_key' ? `gbrain never deletes a recovery key. Delete ${shellPath(path)} yourself, then run that command again.` : `To delete it, run ${CLEAR}.`;
-export const leftoverNotice = (left: Leftover): Notice => ({ code: 'custody_leftover', message: `${WHAT[left.kind]}: ${shellPath(left.path)}. ${leftoverFix(left)}`, detail: { ...left, fix: left.kind === 'recovery_key' ? null : CLEAR } });
+const KEPT = {
+  unknown_use: ['A command that made this new key was stopped, and gbrain cannot tell whether a store here uses it, because the record of a store cannot be read', 'Keep that file. Run gbrain custody doctor to see which record it is.'],
+  cut_off: ['A command was stopped while it wrote this new key. The file is not whole, so it opens nothing, and gbrain cannot tell whose it is', 'gbrain never deletes it. Look at it, and delete it yourself.'],
+} as const;
+export const leftoverFix = ({ kind, path, keep }: Leftover): string => keep ? KEPT[keep][1] : kind === 'recovery_key' ? `gbrain never deletes a recovery key. Delete ${shellPath(path)} yourself, then run that command again.` : `To delete it, run ${CLEAR}.`;
+export const leftoverNotice = (left: Leftover): Notice => ({ code: 'custody_leftover', message: `${left.keep ? KEPT[left.keep][0] : WHAT[left.kind]}: ${shellPath(left.path)}. ${leftoverFix(left)}`, detail: { ...left, fix: left.kind === 'recovery_key' || left.keep ? null : CLEAR } });
 export const sweptNotice = (gone: Leftover[]): Notice => ({ code: 'custody_leftover_deleted', message: `A stopped command had left this, and it is deleted now: ${gone.map(item => shellPath(item.path)).join(' ')}.`, detail: { files: gone } });
 
 export function readableNotice(left: { folder: string; files: string[]; changed: boolean }): Notice {
