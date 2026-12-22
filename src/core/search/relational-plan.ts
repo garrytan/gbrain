@@ -316,8 +316,9 @@ export function parseRelationalPlan(query: string, opts: { signatures?: ChainSig
       // Type words inside a candidate name ("Widget Project Example", or
       // lowercase "alex partner example") are evidence for the name unless
       // they occupy a grammatical type position: the question head, before a
-      // relative pronoun or passive relation, or the first lowercase token of
-      // a zero-relative candidate run that is followed by an active relation
+      // relative pronoun, passive relation, validated tense-marked passive, or
+      // prepositional outgoing relation, or the first lowercase token of a
+      // zero-relative candidate run that is followed by an active relation
       // ("the projects Acme built"). The last form is inherently ambiguous
       // with an entity whose name starts with a lowercase type word; the parser
       // prefers the documented chain grammar only when that later verb exists.
@@ -329,8 +330,20 @@ export function parseRelationalPlan(query: string, opts: { signatures?: ChainSig
         || PREPS.has(prev) || TENSE[prev] !== undefined;
       const followedByActiveRelation = rels.some(r => r.from > i && r.entry.form === 'verb')
         || [...activeVerbFroms].some(from => from > i);
+      let passiveStart = i + 1;
+      while (tenseTok.has(passiveStart)) passiveStart++;
+      while (passiveStart < toks.length && DETERMINERS.has(toks[passiveStart].lower)) passiveStart++;
+      const followedByTensedPassive = passiveStart > i + 1
+        && rels.some(r => r.from === passiveStart && r.entry.form === 'passive');
+      let outStart = i + 1;
+      if (PREPS.has(toks[outStart]?.lower ?? '')) {
+        outStart++;
+        while (outStart < toks.length && DETERMINERS.has(toks[outStart].lower)) outStart++;
+      }
+      const followedByOutRelation = outStart > i + 1
+        && rels.some(r => r.from === outStart && r.entry.form === 'out');
       const zeroRelativeType = startsCandidateRun && followedByActiveRelation && toks[i].text === l;
-      if (!leading && !followedByRelative && !followedByRelation && !zeroRelativeType) {
+      if (!leading && !followedByRelative && !followedByRelation && !followedByTensedPassive && !followedByOutRelation && !zeroRelativeType) {
         leftover.push(i);
         continue;
       }
