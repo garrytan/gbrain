@@ -24,10 +24,13 @@ import type { BrainEngine } from '../core/engine.ts';
 import { withRequestConfigSnapshot } from '../core/config-snapshot.ts';
 import { withEngineScope } from '../core/engine-scope.ts';
 import { tryLoadConfig } from '../cli/safe-config.ts';
+import { withoutEventLoopTurns } from '../core/pglite-event-loop.ts';
 import {
+  CONTEXT_PACK_CLIENT_TIMEOUT_MS,
   CONTEXT_PACK_SERVER_BUDGET_MS,
   REMOTE_CONTEXT_PACK_SERVER_BUDGET_MS,
   REMOTE_TURN_CONTEXT_SERVER_BUDGET_MS,
+  TURN_CONTEXT_CLIENT_TIMEOUT_MS,
   TURN_CONTEXT_SERVER_BUDGET_MS,
   isRemotePostgresConfig,
   isRemotePostgresUrl,
@@ -146,6 +149,9 @@ import { persistenceSocketPathForConfig, startPersistenceIpcServer, type Persist
 import { residentPersistenceConfig } from '../core/persistence/local-client.ts';
 import { findIpcPathTooLong, ipcPathTooLongMessage } from '../core/context/ipc-path-too-long.ts';
 import { rustOwnerServesPersistence } from '../core/rust-engine/owner-ipc/client.ts';
+
+/** The resolve hook's client timeout (resolve-ipc.ts CLIENT_TIMEOUT_MS). */
+const RESOLVE_CLIENT_TIMEOUT_MS = 250;
 
 export interface ResolveIpcBinding {
   /** The bound listener for this serve's own resolve socket, or null while it is not bound (best-effort). */
@@ -452,7 +458,7 @@ export async function bindResolveIpcForServe(
       // reaches this handler is the bound one or absent — and the handler
       // resolves against the server's OWN registered source regardless.
       resolve: (req) =>
-        withRequestConfigSnapshot(engine, () =>
+        withoutEventLoopTurns(engine, RESOLVE_CLIENT_TIMEOUT_MS, () => withRequestConfigSnapshot(engine, () =>
           withEngineScope(engine, () =>
             resolveEntitiesToPointers(
               engine,
@@ -474,14 +480,14 @@ export async function bindResolveIpcForServe(
               },
             ),
           ),
-        ),
+        )),
       // IPC v2 [ENG-3]: per-turn context assembly for the hook command.
       // [CX2-10] Always assembles against the server's OWN registered
       // source — cross-source requests are rejected in the IPC layer via
       // boundSourceId below, and the handler never honors a caller source.
       turn_context: (req) => {
         const reqStartedAt = Date.now();
-        return withRequestConfigSnapshot(engine, async () => {
+        return withoutEventLoopTurns(engine, TURN_CONTEXT_CLIENT_TIMEOUT_MS, () => withRequestConfigSnapshot(engine, async () => {
           const rememberCallable = typeof opts.rememberCallable === 'function' ? opts.rememberCallable() : opts.rememberCallable ?? true;
           const pressurePromise = readPressureGate(engine, rememberCallable);
           const context = await turnContextWithBrief(engine, defaultSource, req, turnBriefClock(), turnContextBudgetMs, reqStartedAt);
@@ -492,7 +498,7 @@ export async function bindResolveIpcForServe(
           }
           const pressure = await pressurePromise;
           return { ...context, pressure };
-        });
+        }));
       },
       // v0.45.7 ambient recall: boundary context pack. Extracted to
       // context-pack-handler.ts (directly testable against a real engine);
@@ -503,7 +509,7 @@ export async function bindResolveIpcForServe(
           ...(opts.firstSessionLane ? { firstSessionLane: opts.firstSessionLane } : {}),
           deadlineMs: contextPackBudgetMs,
         });
-        return (req, progress) => withRequestConfigSnapshot(engine, () => inner(req, progress));
+        return (req, progress) => withoutEventLoopTurns(engine, CONTEXT_PACK_CLIENT_TIMEOUT_MS, () => withRequestConfigSnapshot(engine, () => inner(req, progress)));
       })(),
       ...syncHandlers,
       ...sweepHandlers,
