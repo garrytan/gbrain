@@ -243,9 +243,16 @@ export function stripTrailingBlankLines(text: string, eol?: string): string {
   return trimmed + (eol ?? (text.includes('\r\n') ? '\r\n' : '\n'));
 }
 
+/** Mirrors `scanDataFrontmatter` (`src/core/data-frontmatter.ts`) so BOM, leading blank lines, and tagged selectors (`---yaml`, `--- yml`, `---json`) are preserved. */
+function startsWithFrontmatterOpener(content: string): boolean {
+  const lifted = content.replace(/^\uFEFF/, '').replace(/^(?:[\t ]*\r?\n)+(?=---)/, '');
+  const opening = /^---([^\r\n]*)(?:\r?\n|$)/.exec(lifted);
+  return Boolean(opening && !opening[1]!.startsWith('-') && !opening[1]!.trimEnd().endsWith('---'));
+}
+
 export function collapseBlankLinesOutsideFences(content: string): { text: string; endsInFence: boolean } {
   const fm = matchLeadingFrontmatter(content);
-  if (fm === null && /^---[ \t]*\r?\n/.test(content)) {
+  if (fm === null && startsWithFrontmatterOpener(content)) {
     return { text: content, endsInFence: true };
   }
   const prefix = fm ?? '';

@@ -422,6 +422,19 @@ describe('PR 1 p3 follow-ups: gitIgnoresDir, list/blockquote fences, parseSource
 
     const wrappedFmUnclosedScalarFence = '````markdown\n---\ntitle: Fences\nexample: |\n  ```python\n---\n\n# Page\n\n```\nx\n\n\n\ny\n```\n````\n';
     expect(fixContent(wrappedFmUnclosedScalarFence)).toBe('---\ntitle: Fences\nexample: |\n  ```python\n---\n\n# Page\n\n```\nx\n\n\n\ny\n```\n');
+
+    // p8 red-team regressions: BOM-prefixed, leading-blank, and tagged (---yaml / --- yml / ---json)
+    // frontmatter openers recognized by scanDataFrontmatter must preserve literal-scalar blank lines
+    for (const opener of ['---yaml', '--- yml', '---YAML', '---json', '\uFEFF---', '\uFEFF\n---', '\uFEFF\n---yaml']) {
+      const inner = opener + '\ntitle: Prompt\ntype: note\nprompt: |\n - ```python\n   print(1)\n   ```\n first\n\n\n\n second\n---\n\n# Body\n';
+      expect(fixContent('````markdown\n' + inner + '````\n')).toBe(inner);
+      const afterPreamble = fixContent('Sure! Here is a draft.\n\n' + inner);
+      if (opener.startsWith('\uFEFF')) {
+        expect(afterPreamble).toContain(' first\n\n\n\n second');
+      } else {
+        expect(afterPreamble).toBe(inner);
+      }
+    }
   });
 
   test('double-encoded JSON string source config still enforces strategy=code via shared parseSourceConfig', async () => {
