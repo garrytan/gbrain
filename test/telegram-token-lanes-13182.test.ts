@@ -238,6 +238,7 @@ describe('#13182 a Telegram bot token pasted into a Hermes chat', () => {
       expect((await auditTranscriptSecrets(engine)).pages.filter((page) => page.slug === slug), name).toEqual([]);
       for (const id of new Set(twice.match(/ss_[0-9a-f]{12}/g)!)) await applyRestore(engine, id, (await previewRestore(engine, id)).hash, 'test');
       expect(await read(), name).toBe(original);
+      await engine.deletePage(slug, { sourceId: 'default' });
     }
   }), 120_000);
 });

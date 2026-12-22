@@ -14,12 +14,13 @@ import { describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { NAMED_SECRET_RULES, TRANSCRIPT_LANE_SCAN_OPTS, redactFindings, scanText, type ScanOpts } from '../src/core/secret-scan.ts';
 import { resolveSecretRules } from '../src/core/secret-spans.ts';
-import { alnum } from './helpers/provider-keys.ts';
-import { FAKE_TELEGRAM_TOKEN, TELEGRAM_RULE, base64url, telegramBody, telegramToken } from './helpers/telegram-tokens.ts';
+import { FAKE_TELEGRAM_TOKEN, TELEGRAM_RULE, telegramBody, telegramToken } from './helpers/telegram-tokens.ts';
 import { cpuMs } from './helpers/cpu-time.ts';
 
 /** `n` fixed hex digits, always with letters and digits. */
 const hex = (n: number) => createHash('sha256').update(`acme-example-${n}`).digest('hex').slice(0, n);
+/** `n` fixed letters and digits in both cases: a random draw now and then reads as words, which the scanner leaves alone. */
+const opaque = (n: number) => createHash('sha512').update(`acme-example-${n}`).digest('base64').replace(/[^A-Za-z0-9]/g, '').slice(0, n);
 const BROAD: ScanOpts = { highEntropy: true, labeledCredentials: true };
 const OPTION_SETS: Array<[string, ScanOpts]> = [['default', {}], ['broad', BROAD], ['transcript lane', TRANSCRIPT_LANE_SCAN_OPTS]];
 const API = ['https:', '', 'api.telegram.org', ''].join('/');
@@ -120,8 +121,8 @@ describe('#13182 a credential value that carries a colon', () => {
   const uuid = () => [hex(8), hex(4), hex(4), hex(4), hex(12)].join('-');
 
   test('Bearer <id>:<secret> is claimed whole, whatever the length of the id', () => {
-    for (const id of ['alice-example', 'key12', alnum(24), uuid()]) {
-      const value = [id, alnum(32)].join(':');
+    for (const id of ['alice-example', 'key12', opaque(24), uuid()]) {
+      const value = [id, opaque(32)].join(':');
       for (const [lane, opts] of OPTION_SETS) {
         const line = `curl -H "Authorization: Bearer ${value}" -X POST`;
         expect({ lane, id, found: patterns(line, opts) }).toEqual({ lane, id, found: ['bearer'] });
@@ -144,7 +145,7 @@ describe('#13182 a credential value that carries a colon', () => {
   });
 
   test('an unquoted KEY=<id>:<secret> is claimed whole, not only up to the colon', () => {
-    for (const value of [[uuid(), hex(32)].join(':'), [alnum(6), alnum(22)].join('.') + ':' + alnum(43), ['key12', base64url(31) + '7'].join(':')]) {
+    for (const value of [[uuid(), hex(32)].join(':'), [opaque(6), opaque(22)].join('.') + ':' + opaque(43), ['key12', opaque(32)].join(':')]) {
       for (const [before, after] of [['FAL_KEY=', ''], ['api_key: ', ''], ['export ABLY_API_KEY=', ' && run'], ['?api_key=', '&x=1'], ['TOKEN=', '. Then retry']] as const) {
         const line = `${before}${value}${after}`;
         expect({ line, found: patterns(line, BROAD) }).toEqual({ line, found: ['high_entropy_assignment'] });
@@ -154,7 +155,7 @@ describe('#13182 a credential value that carries a colon', () => {
   });
 
   test('quoted, labeled and next-line values with a colon were and stay claimed', () => {
-    const value = [alnum(20), alnum(32)].join(':');
+    const value = [opaque(20), opaque(32)].join(':');
     expect(redactFindings(`{"api_key":"${value}"}`, BROAD).text).toBe(`{"api_key":"${M('high_entropy_assignment')}"}`);
     expect(redactFindings(`password: ${value}`, { labeledCredentials: true }).text).toBe(`password: ${M('labeled_credential')}`);
     expect(redactFindings(`here is my API key:\n${value}`, TRANSCRIPT_LANE_SCAN_OPTS).text).toBe(`here is my API key:\n${M('labeled_credential')}`);
