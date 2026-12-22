@@ -686,6 +686,11 @@ can't be written without rewriting or losing other text, the file stays as it is
 and the import prints `was left as it is`. A remark you wrote between the rows of
 such a table is one example.
 
+If such a file still holds a facts or takes row you withdrew or purged, the page
+drops the row and the file keeps it. gbrain doesn't commit that file for you.
+Remove the row, or commit the file yourself. A git-canonical source refuses the
+import with `git_home_required` until you do.
+
 In a Git checkout, an edit that changes only a comment or the layout leaves the
 page as it was, so the import doesn't commit it. Commit such an edit yourself.
 

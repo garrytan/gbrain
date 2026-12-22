@@ -464,11 +464,11 @@ export async function importFromContent(
       ? preserveDbOnlyBodyFences({ body: parsed.compiled_truth, tail: parsed.timeline }, { body: existing.compiled_truth, tail: existing.timeline ?? '' }) : null;
     if (carried?.unbalancedKinds.length) return unbalancedStoredFenceRefusal(slug, carried.unbalancedKinds);
     if (carried) { parsed.compiled_truth = carried.body; parsed.timeline = carried.tail; }
+    const beforeOverlay = { compiled_truth: parsed.compiled_truth, timeline: parsed.timeline };
     const kept = opts.remote === true && existing && !(carried?.preservedKinds.includes('facts') && !carried.unbalancedKinds.includes('facts'))
       ? await mergeHiddenFactRows(engine, slug, parsed, existing, opts.restoreHeldRows) : null;
     const fenceFields = { ...fences.fields, ...(kept?.count ? { privateRowsKept: kept } : {}) };
     const { assertPreparedFactWithdrawals, preserveWithdrawnFenceRows } = await import('./facts/withdrawal.ts');
-    const beforeOverlay = { compiled_truth: parsed.compiled_truth, timeline: parsed.timeline };
     for (const part of ['compiled_truth', 'timeline'] as const) parsed[part] = (await preserveWithdrawnFenceRows(engine, sourceId ?? 'default', parsed[part], slug)).trim();
 
     // #1035: absence of an explicit frontmatter `type:` on an EXISTING page

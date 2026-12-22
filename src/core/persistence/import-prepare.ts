@@ -44,7 +44,7 @@ import { isQuarantined } from '../quarantine.ts';
 import { assertPlainDirectoryFileInStep, recordPlainDirectoryAgreement } from './plain-directory-drift.ts';
 import { isSourceDbOnlySlug } from './source-storage.ts';
 import { READERS_FIX_EFFECT } from './readers-request.ts';
-import { keptImportFile, secretOnlyInRawText } from './kept-import-file.ts';
+import { keptImportFile, missesOverlay, secretOnlyInRawText } from './kept-import-file.ts';
 import { committedBlob } from './pending-import.ts';
 import { belongsToGitCheckout } from './root-registry.ts';
 
@@ -309,11 +309,14 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
   const kept = !onDisk || code || image || dbOnly ? onDisk
     : keptImportFile(onDisk, { sourcePath: p.sourcePath, slug: row.slug, page: ready.parsedPage!, beforeOverlay: ready.beforeOverlay, tags, snapshot, activePack: p.activePack, infers: true });
   const published = kept ?? (dbOnly ? content : rendered);
-  const ownerCommits = kept !== null && !image && belongsToGitCheckout(root) && secretOnlyInRawText(kept.toString(), String(dbOnly ? content : rendered))
+  // A withdrawn or purged row the file could not be freed of is, like a secret only its raw text shows, the owner's to commit.
+  const forgotten = !dbOnly && !code && !image && missesOverlay(kept, { page: ready.parsedPage!, beforeOverlay: ready.beforeOverlay });
+  const ownerCommits = kept !== null && !image && belongsToGitCheckout(root) && (forgotten || secretOnlyInRawText(kept.toString(), String(dbOnly ? content : rendered)))
     && !await committedBlob(root, path);
-  if (ownerCommits && binding.canonical_git) throw opError('git_home_required', `${p.sourcePath} was not imported: its text holds what looks like a secret, so gbrain does not commit the file for you.`,
-    `Source ${row.source_id} is git-canonical, so a page needs its file in Git first. Remove the secret from ${p.sourcePath}, or commit the file yourself if it is not a secret, then import it again.`,
-    { fix: { ...reimportFix(p.inputPath, row.source_id), ask_user: true, actor: 'user', user_message: `${p.sourcePath} holds what looks like a secret and is not committed yet. Can you remove it, or commit the file yourself if it is not a secret? Then the import can run again.` } });
+  const holds = forgotten ? 'a facts or takes row that was withdrawn or purged' : 'what looks like a secret', harmless = forgotten ? 'if it may stay' : 'if it is not a secret';
+  if (ownerCommits && binding.canonical_git) throw opError('git_home_required', `${p.sourcePath} was not imported: its text holds ${holds}, so gbrain does not commit the file for you.`,
+    `Source ${row.source_id} is git-canonical, so a page needs its file in Git first. Remove it from ${p.sourcePath}, or commit the file yourself ${harmless}, then import it again.`,
+    { fix: { ...reimportFix(p.inputPath, row.source_id), ask_user: true, actor: 'user', user_message: `${p.sourcePath} holds ${holds} and is not committed yet. Can you remove it, or commit the file yourself ${harmless}? Then the import can run again.` } });
   const project = code || image ? undefined : await prepareCanonicalProjections(engine, ready.parsedPage!, row.slug, row.source_id, snapshot, 'file');
   const dbOnlyNoop = dbOnly && ready.noop;
   const mutation: PreparedMutation = { observedRevision: ready.observedRevision, noop: dbOnlyNoop || (ready.noop && p.targetHash === sha256(published)),

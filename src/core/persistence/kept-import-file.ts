@@ -37,9 +37,8 @@ export function keptImportFile(bytes: Buffer, input: KeptImport): Buffer | strin
   const wanted = digest(fields({ ...page, tags }));
   if (digest(fields(file)) === wanted) return bytes;
   let edited: string | null = text;
-  for (const part of ['compiled_truth', 'timeline'] as const) {
-    const before = input.beforeOverlay?.[part]?.trim();
-    if (before !== undefined && before !== page[part] && !rendersWhole(before)) edited = null;
+  for (const part of PARTS) {
+    if (overlaid(input, part) && !rendersWhole(input.beforeOverlay![part])) edited = null;
     edited = edited && replaceBody(edited, file[part] ?? '', page[part] ?? '');
   }
   const missing = tags.filter(tag => !file.tags.includes(tag));
@@ -48,6 +47,13 @@ export function keptImportFile(bytes: Buffer, input: KeptImport): Buffer | strin
   warnLeftAsItIs(input);
   return bytes;
 }
+const PARTS = ['compiled_truth', 'timeline'] as const;
+type Overlaid = Pick<KeptImport, 'page' | 'beforeOverlay'>;
+const overlaid = ({ page, beforeOverlay }: Overlaid, part: typeof PARTS[number]): boolean => beforeOverlay !== undefined && beforeOverlay[part].trim() !== page[part].trim();
+
+/** Whether `kept` still holds a withdrawn or purged row, or lacks a private one, because it could not be updated. gbrain does not commit such a file. */
+export const missesOverlay = (kept: Buffer | string | null, input: Overlaid): boolean => typeof kept !== 'string' && kept !== null && PARTS.some(part => overlaid(input, part));
+
 const warnLeftAsItIs = ({ sourcePath, slug }: Pick<KeptImport, 'sourcePath' | 'slug'>) =>
   console.warn(`[import] ${sourcePath} was left as it is: page ${slug} differs from it, and the file could not be brought up to date without rewriting or losing other text in it. gbrain get ${slug} shows the page.`);
 
@@ -94,8 +100,8 @@ function replaceBody(text: string, from: string, to: string): string | null {
 }
 
 /**
- * Whether rendering the facts and takes tables of `text` again gives every line and cell back. Striking a withdrawn fact and
- * leaving out a purged row do that, and drop what the parser does not read: a remark between the rows, a column the owner
+ * Whether rendering the facts and takes tables of `text` again gives every line and cell back. Restoring a hidden row, striking
+ * a withdrawn fact and leaving out a purged row do that, and drop what the parser does not read: a remark between the rows, a column the owner
  * added, a note after a number (#13031).
  */
 function rendersWhole(text: string): boolean {

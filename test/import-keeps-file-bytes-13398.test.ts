@@ -17,6 +17,7 @@ import { performSync } from '../src/commands/sync.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { parseGoogleSourceConfig, runGoogleSync } from '../src/core/google/google-source.ts';
 import { makeImportHandler } from '../src/core/minions/handlers/import.ts';
+import { prepareRemoteJob, withSubmissionAuthority } from '../src/core/minions/submission-authority.ts';
 import { operations } from '../src/core/operations.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { submissionAuthority } from '../src/core/persistence/authority.ts';
@@ -172,6 +173,26 @@ describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))(
     expect(Object.keys({ ...kept, ...updated }).map(v.read)).toEqual(before);
   }), 180_000);
 
+  test('a sync an admin starts over MCP keeps a remark in a facts table that lacks a private row', () => {
+    const row = (n: number, claim: string, visibility: string) => `| ${n} | ${claim} | preference | 1.0 | ${visibility} | medium | 2026-01-01 |  | chat |  |\n`;
+    const facts = (rows: string) => `Intro.\n\n${FACTS.replace('<!--- gbrain:facts:end -->', `${rows}<!--- gbrain:facts:end -->`)}\n\nAfter.\n`;
+    const full = facts(row(2, 'Likes jam', 'private') + row(3, 'Likes toast', 'world'));
+    const remark = facts(`My own remark.\n${row(3, 'Likes toast', 'world')}`), clean = facts(row(3, 'Likes toast', 'world'));
+    return vault(url, { 'remark.md': full, 'clean.md': full }, async v => {
+      await v.engine.executeRaw("UPDATE persistence_host_bindings SET git_durability='enabled'");
+      await v.sync();
+      v.write('remark.md', remark); v.write('clean.md', clean);
+      inGit(v.dir, 'commit', '-qam', 'edited');
+      await v.engine.executeRaw(`INSERT INTO oauth_clients(client_id,client_name,client_secret_hash,scope,source_id,allowed_operations) VALUES('sync-client','example-client','test-only','admin',$1,ARRAY['submit_job'])`, [S]);
+      const auth = { clientId: 'sync-client', principal: { kind: 'oauth_client', id: 'sync-client' }, scopes: ['admin'], sourceId: S, allowedOperations: ['submit_job'] };
+      const accepted = await prepareRemoteJob({ engine: v.engine, remote: true, sourceId: S, auth } as unknown as OperationContext, 'sync', { noPull: true });
+      await withSubmissionAuthority(accepted.authority, () => performSync(v.engine, { ...accepted.data, noEmbed: true, noExtract: true }));
+      expect(v.read('remark.md')).toBe(remark);
+      for (const slug of ['remark', 'clean']) expect((await page(v.engine, slug))!.compiled_truth).toContain('Likes jam');
+      expect(v.read('clean.md')).toContain('Likes jam');
+    }, true);
+  }, 180_000);
+
   test('an agent can still write to a page whose file was kept', () => vault(url, { 'notes/plain.md': NOTES['notes/plain.md']!, 'notes/windows.md': NOTES['notes/windows.md']!, 'people/alice-example.md': ALICE }, async v => {
     await v.sync();
     for (const slug of ['notes/plain', 'notes/windows', 'people/alice-example']) {
@@ -272,6 +293,25 @@ describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))(
     await importFile(v.engine, file);
     expect(await page(v.engine, 'b')).toBeTruthy();
     expect([v.read('b.md'), inGit(v.dir, 'status', '--porcelain', '-uall')]).toEqual([secret, '']);
+  }, true), 180_000);
+
+  test('a file that still holds a purged row beside a remark is not committed by gbrain', () => vault(url, { 'seed.md': 'Seed.\n' }, async v => {
+    await v.engine.executeRaw("UPDATE persistence_host_bindings SET git_durability='enabled'");
+    await v.engine.executeRaw(`INSERT INTO fact_purges(source_id,visibility,subject,fact_hash,actor,reason) VALUES($1,'world','*',gbrain_fact_fingerprint('Likes tea'),'test','test')`, [S]);
+    const other = '| 2 | Likes jam | preference | 1.0 | world | medium | 2026-01-01 |  | chat |  |\n<!--- gbrain:facts:end -->';
+    const clean = `${FACTS.replace('<!--- gbrain:facts:end -->', other)}\n`, remark = clean.replace('| 2 |', 'My own remark.\n| 2 |');
+    await importFile(v.engine, v.write('clean.md', clean));
+    await importFile(v.engine, v.write('remark.md', remark));
+    await settleManagedGitEffects(v.engine, S);
+    expect(v.read('remark.md')).toBe(remark);
+    expect((await page(v.engine, 'remark'))!.compiled_truth).not.toContain('Likes tea');
+    expect(inGit(v.dir, 'status', '--porcelain', '-uall').trim()).toBe('?? remark.md');
+    expect(inGit(v.dir, 'log', '-p', '--all')).not.toContain('Likes tea');
+    await v.engine.executeRaw(`UPDATE sources SET config = config || '{"canonical":"git"}'::jsonb WHERE id=$1`, [S]);
+    const refused = await runImport(v.engine, [v.write('second.md', remark), '--no-embed'], { sourceId: S });
+    expect(refused).toMatchObject({ imported: 0, errors: 1 });
+    expect(JSON.stringify(refused.failures)).toContain('withdrawn or purged');
+    expect(await page(v.engine, 'second')).toBeNull();
   }, true), 180_000);
 
   test('a version saved and undone while the import is prepared is not published', () => vault(url, { 'notes/plain.md': '# Garden plan\n\nPlant the beans in May.\n' }, async v => {
