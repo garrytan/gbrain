@@ -33,15 +33,23 @@ const ORDINARY = words('pending waiting awaiting awaited needed required request
   + 'june july august september october november december monday tuesday wednesday thursday friday saturday sunday alphanumeric '
   + 'passenger passengers traveler travelers traveller travellers guest guests seat seats gate gates terminal departure departures arrival arrivals checkin checkout total price class '
   + 'economy business first duration baggage operated itinerary '
-  + 'this that they them then than will have been were what need also just some very come came gone says said told take took make made give gave find know like look want work well over into more most much many must next last long each both when does goes lets with your hers him her who why how can may not but all any few too yet now see got get has had did let ask via per its '
   + 'conf confirmation soon maybe okay good great fine sure yeah nope nice wait late lost safe call text chat verbal todo fyi asap warning paid open held full hold void unpaid room rooms with from only please name names date dates time times notes note address city');
 
-const DESIGNATOR = /[\s_-]*(?:numbers?|nos?|nr|num|codes?|ids?|refs?|references?)(?![A-Za-z0-9])\.?/iy;
-const LABEL = /(?<![A-Za-z0-9])(?:re|e|booking|reservation|flight|hotel)?confirmation(?:s?(?![A-Za-z0-9])|(?=(?:number|code|no|id|ref)s?(?![A-Za-z0-9])))|(?<![A-Za-z0-9./])conf(?:(?![A-Za-z0-9])\.?|(?=(?:number|code|no|id|ref)s?(?![A-Za-z0-9])))/gi;
-/** "conf/nginx.conf" and "conf.py" are files. "Conf.123456" and "Conf/QXKRTN" are not. */
-const FILE_PATH = /^[./]*(?=[./])[./](?!(?=[A-Za-z-]*\d|[A-Z-]+(?![A-Za-z0-9]))[A-Za-z0-9_-]{4,}(?!\.[A-Za-z]|\/[a-z]|[\w-]))[A-Za-z0-9]/;
+/** Everyday small words. In capitals they may be half of a code: "QXK CAN". */
+const EVERYDAY = words('this that they them then than will have been were what need also just some very come came gone says said told take took make made give gave find know like look want work well over into more most much many must next last long each both when does goes lets with your hers him her who why how can may not but all any few too yet now see got get has had did let ask via per its');
+
+const DESIGNATOR = /(?:[\s_-]*|[./])(?:numbers?|nos?|nr|num|codes?|ids?|refs?|references?)(?![A-Za-z0-9])\.?/iy;
+const LABEL = /(?<![A-Za-z0-9])(?:re|e|booking|reservation|flight|hotel)?confirmation(?:s?(?![A-Za-z0-9])|(?=(?:(?:number|code|no|id|ref|reference)s?|nr|num)(?![A-Za-z0-9])))|(?<![A-Za-z0-9./])conf(?:(?![A-Za-z0-9])\.?|(?=(?:(?:number|code|no|id|ref|reference)s?|nr|num)(?![A-Za-z0-9])))/gi;
+/** "conf/nginx.conf" and "conf.py" are files. "Conf.123456", "Conf/QXKRTN", "Conf.QX7 RT2" and "Conf/ID" are not. */
+const FILE_PATH = /^[./]*(?=[./])[./](?!(?=[A-Za-z-]*\d|[A-Z-]+(?![A-Za-z0-9]))[A-Za-z0-9_-]{4,}(?!\.[A-Za-z]|\/[a-z]|[\w-])|[A-Z0-9]{2,4}[ .–-][A-Z0-9]{2,4}(?![A-Za-z0-9])|\d{1,3}(?:,\d{3})+(?!\d)|(?:[Nn](?:os?|r|um)|NO|N[Rr]|[Nn]umbers?|[Cc]odes?|I[Dd]s?|ids?|[Rr]ef(?:erence)?s?|REF|CODE)(?![A-Za-z0-9/_-]|\.[A-Za-z]))[A-Za-z0-9]/;
+/** "Conf", "Conf.No", "Confirmation", but not "config" or "conference". */
+const SPOKEN = /(?<![A-Za-z])conf(?:irmation|(?![a-z]))/i;
+/** "QX7RT2": six capitals and digits. "UA1234" is as likely a flight and "SHA256" a word, so those need a label nearby. */
+const RECORD_LOCATOR = /(?<![A-Za-z0-9][-–_.\/]?)(?=[A-Z]*\d)(?=\d*[A-Z])(?![A-Z]{2}\d{4}|SHA\d|CRC\d)[A-Z0-9]{6}(?![A-Za-z0-9]|[-–_.\/][A-Za-z0-9])/g;
+/** "Confirmation bias", "confirmation prompts": nothing was booked. */
+const NOT_BOOKED = /^[ -](?:bias|dialog(?:ue)?s?|prompts?|buttons?)\b/i;
 /** "conf123456", "ConfirmationQX7RT2": the code runs on from the label. */
-const ATTACHED = /(?<![A-Za-z0-9./#-])(conf(?:irmation(?:number|code|no|id|ref)?)?)([A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)/gi;
+const ATTACHED = /(?<![A-Za-z0-9./#-])(conf(?:irmation(?:number|code|nr|num|no|id|reference|ref)?)?)([A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)/gi;
 /** How "conference2027", "config12345" and "CONFLICT" go on: a word, not a code. */
 /** The same in capitals: "CONFIG12345", but not "CONFUSA123". */
 const WORD_ENDING_CAPITALS = /^(?:ERENCES?|IGS?|IRM(?:S|ED|ING|ATION)?|LICTS?|USED?|ESS|INED?|IDENTIAL)(?![A-Z])/;
@@ -109,7 +117,7 @@ const FENCE = /^[\s>]*(?:[-*+]\s+|\d+[.)]\s+)?(?:(`{3,})(?!.*`)|(~{3,}))(.*)$/;
 const NAME = /^(?:[A-Z][a-z]{2,})+$/;
 
 const alnum = (token: string) => token.replace(/[^A-Za-z0-9]/g, '');
-const isOrdinary = (token: string) => ORDINARY.has(token.toLowerCase()) || FILLERS.has(token.toLowerCase());
+const isOrdinary = (token: string) => ORDINARY.has(token.toLowerCase()) || FILLERS.has(token.toLowerCase()) || EVERYDAY.has(token);
 const isCapitals = (token: string) => /^[A-Z]+(?:\\?[-–_.][A-Z]+)*$/.test(token) && !isOrdinary(token);
 const isYear = (token: string) => /^(?:19|20)\d{2}$/.test(token);
 const mixesDigits = (part: string) => /\d/.test(part) && /[A-Za-z]/.test(part);
@@ -314,7 +322,9 @@ class Line {
       if (isOrdinary(word) && !/^[A-Z]+$/.test(word)) return false;
       return (place === 'near' ? i === n && (explicit || parts.length === 2) : introduces(i - n)) || VALUE_GAP.test(this.text.slice(from, start)) || (n === 0 && /^\W*(?:is|was)\b|^\s*[-–—]/.test(visible.slice(parts[i + 1]?.end ?? to)));
     };
-    const codeLike = (i: number) => /\d/.test(parts[i]!.word) || isCapitals(parts[i]!.word)
+    /** "QXK" in "QXK NEW": two short groups in capitals, one of them no word. */
+    const paired = (i: number, n: number) => [i, n].every(part => /^[A-Z]{2,4}$/.test(parts[part]?.word ?? '')) && joined(Math.min(i, n)) && !(isOrdinary(parts[i]!.word) && isOrdinary(parts[n]!.word));
+    const codeLike = (i: number) => paired(i, i + 1) || paired(i, i - 1) || /\d/.test(parts[i]!.word) || isCapitals(parts[i]!.word)
       || (beside(i, 0) && joined(i) && /\d/.test(parts[i + 1]!.word)) || (beside(i, 1) && joined(i - 1) && /\d/.test(parts[i - 1]!.word));
     for (let i = 0; i < parts.length; i++) {
       if (!codeLike(i)) continue;
@@ -324,7 +334,7 @@ class Line {
       const { start } = parts[first]!;
       if (run.length < 4 || isYear(run) || !near(start)) {
         // "482913 77": what is left of a code that was masked in part.
-        if (place === 'after' && /\d/.test(run) && this.edits.some(edit => edit.end < start && /^ +$/.test(this.text.slice(edit.end, start)))) this.unsure(start);
+        if (/\d/.test(run) && this.edits.some(edit => edit.end < start && /^ +$/.test(this.text.slice(edit.end, start)))) this.unsure(start);
         continue;
       }
       const masked = this.edits.filter(edit => edit.end <= start && edit.end >= from);
@@ -340,7 +350,7 @@ class Line {
         || parts.slice(first, i).some((part, n) => /[:#=]\s/.test(visible.slice(part.end, parts[first + n + 1]!.start)));
       const expected = place === 'cell' || value || ((alone || (place === 'after' ? explicit || this.edits.length > 0 : (explicit || coded) && listed)) && parts[first]!.word.includes('_')) || ((explicit || place !== 'near') && (alone || (leads && !this.edits.length && !parts.slice(0, first).some(part => /^(?:of|for)$/i.test(part.word)))));
       if (plain(parts[first]!) && !expected) continue;
-      const flight = /^[A-Z]{2}\d{1,4}$/.test(run) && /^\s+[A-Za-z].*?(?:(?<!\d)\d{1,2}[:.]\d{2}(?!\d)|\b[A-Z]{3} ?(?:[-–→/>]|to) ?[A-Z]{3}\b|\b(?:from|to) [A-Z]{3}\b)/.test(this.text.slice(parts[i]!.end, to));
+      const flight = /^[A-Z]{2}\d{1,4}$/.test(run) && /^\s+(?:(?:from |to )?[A-Z]{3} ?(?:[-–→/>]|to) ?[A-Z]{3}\b|(?:from|to) [A-Z]{3}\b|(?:departs|departing|leaves|leaving|arrives|arriving|lands|landing)\b)/.test(this.text.slice(parts[i]!.end, to));
       const named = /^[*_"')\]]*\s+(?:is|was)\b/.test(follows) || (!this.edits.some(edit => edit.start >= to) && /^[^A-Za-z0-9]*[-–—:,(=|/→][^A-Za-z0-9]*$/.test(follows));
       const stands = value || leads;
       let could: boolean;
@@ -490,9 +500,11 @@ export function maskBookingCodes(text: string): MaskedBookingCodes {
       if (row || n < labels.length - 1) return;
       const bare = ![...(line.open.slice(0, labels[0]!.start) + ' ' + line.open.slice(label.end)).matchAll(/[A-Za-z0-9]+/g)].some(([word]) => !FILLERS.has(word.toLowerCase()));
       const separator = /[:#=–—-][^A-Za-z0-9]*$/.test(line.text);
-      if (state.mode === 'direct' || (separator && !state.masked)) carried = { state: { ...state, mode: 'direct', below: true, explicit: state.explicit || separator || bare }, skipBlank: bare || separator };
-      const missing = !state.masked && (separator || bare);
-      near = { level: bare ? level : 0, missing, coded: state.masked, waiting: missing, blank: false, list: LIST_ITEM.test(line.raw) };
+      /** "## Delta Confirmation", but not "## Confirmation bias". */
+      const titled = level > 0 && !NOT_BOOKED.test(line.open.slice(label.end));
+      if (state.mode === 'direct' || (separator && !state.masked)) carried = { state: { ...state, mode: 'direct', below: true, explicit: state.explicit || separator || bare }, skipBlank: bare || separator || titled };
+      const missing = !state.masked && (separator || bare || titled);
+      near = { level: bare || missing ? level : 0, missing, coded: state.masked, waiting: missing, blank: false, list: LIST_ITEM.test(line.raw) };
       if (bare && !state.masked && i > 0) lines[i - 1]!.reaches.push({ from: 0, to: lines[i - 1]!.text.length, place: 'near', whole: true });
     });
 
@@ -520,7 +532,12 @@ export function maskBookingCodes(text: string): MaskedBookingCodes {
     const below = line.links.length || /\S/.test(line.text.slice(note[0].length)) ? null : lines[i + 1];
     (below ?? line).reaches.push({ from: below ? 0 : note[0].length, to: (below ?? line).text.length, place: 'near', explicit: true });
   });
-  for (const line of lines) line.check();
+  // The usual shape of an airline's code, anywhere on a page that speaks of a confirmation, however far from the label.
+  const spoken = lines.some(line => SPOKEN.test(line.text));
+  for (const line of lines) {
+    line.check();
+    if (spoken) for (const code of line.unmasked(line.open).matchAll(RECORD_LOCATOR)) line.unsure(code.index);
+  }
   checkRepeats(lines);
   return { text: lines.map(line => line.shown()).join('\n'), uncertain: lines.filter(line => line.doubt !== null).map(line => ({ line: line.raw, before: line.shown(line.doubt!) })) };
 }

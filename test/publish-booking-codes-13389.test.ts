@@ -22,6 +22,11 @@ describe('a labelled booking code is masked and its label stays', () => {
   for (const [text, shared] of [
     ['Confirmation number: QX7RT2', 'Confirmation number: on file'],
     ['Confirmation code: QXKRTM', 'Confirmation code: on file'],
+    ['## Delta Confirmation\n\nQX7RT2', '## Delta Confirmation\n\non file'],
+    ['Delta Confirmation\n------------------\n\nQX7RT2', 'Delta Confirmation\n------------------\n\non file'],
+    ...['Conf.No.', 'Conf.No', 'Conf.ID', 'Conf.Ref', 'Conf.Code', 'Conf/ID', 'Conf/No', 'ConfNum', 'ConfNr', 'ConfirmationReference', 'CONF.NUMBER'].map(label => [`${label}: QX7RT2`, `${label}: on file`]),
+    ...['Conf/ID', 'Conf.No', 'ConfNum'].map(label => [`| Hotel | ${label} |\n|---|---|\n| Alpha | QX7RT2 |`, `| Hotel | ${label} |\n|---|---|\n| Alpha | on file |`]),
+    ['Conf.QX7.RT2', 'Conf.on file'],
     ['Confirmation code XKQPLM, seat 12A', 'Confirmation code on file, seat 12A'],
     ['Confirmation no. 4412998', 'Confirmation no. on file'],
     ['Confirmation number is QX7RT2', 'Confirmation number is on file'],
@@ -125,6 +130,8 @@ describe('a labelled booking code is masked and its label stays', () => {
 
 describe('ordinary words are not codes', () => {
   for (const text of [
+    'Needs confirmation.\n\n## Notes\n\nUA1234 lands at 10:30, the file has a SHA256 sum, see ISSUE-12AB34 and lib/AB12CD.',
+    'The conference moved.\n\nBadge QX7RT2 opens the door.',
     'We met Alice Example at the conference in Lisbon.',
     'The configuration lives in nginx.conf before the first start.',
     'Confidence: high. Keep the draft confidential.',
@@ -262,6 +269,9 @@ describe('a line whose code is not certain stops the command', () => {
     'Confirmation: AB12CD\n- hotel_1234',
     'Confirmation: AB12CD\n- CD1234 at Hertz',
     'Confirmation: AB12CD\n- CD1234 on Monday',
+    'Confirmation: AB12CD\n- Rental car: CD1234 Hertz 14:00',
+    'Confirmation: AB12CD\n- CD1234 rental car at 10:30',
+    ...['QXK CAN', 'CAN RTM', 'QXK NEW', 'NEW RTM'].flatMap(code => [`Confirmation number: ${code}`, `Confirmation number: ${code} and Bob QX7RT2`]),
     ...['manage?id=AB-12345', 'manage?id=QX7.RTM', 'receipts/receipt-QXKRTN.pdf'].map(path => `Confirmation: https://air.example/${path}`),
     'Confirmation: NICE 123',
     'Confirmation: SAFE 7R2',
@@ -295,6 +305,19 @@ describe('a line whose code is not certain stops the command', () => {
     '| Confirmation | Notes |\n|---|---|\n| pending | https://air.example/confirmation/QX7RT2 |',
     'Confirmation for Alice Example QX7RT2',
     'CONFIRMATION XKQPLM',
+    '## Confirmation (Delta)\n\nQXKRTN',
+    '## Delta Confirmation\n\n- Outbound: QX7RT2\n- Manage: [Portal](https://delta.example/manage/QX7RT2)',
+    '## Delta Confirmation\n\n| Leg | Code |\n|---|---|\n| SFO-JFK | QX7RT2 |',
+    '## Delta Confirmation\n\nUse QXKRTN at the desk.',
+    '## Delta Confirmation\n\n### Outbound\n\nQX7RT2',
+    ...['482913 77', 'QX7RT2 77'].flatMap(code => [`| Hotel | Confirmation |\n|---|---|\n| Alpha | ${code} |`, `Confirmation:\n${code}`, `Confirmation:\n\n${code}`]),
+    'Confirmation: AB99CD\n\n## Packing\n\nWarm socks.\n\n## Return\n\nTell the desk QX7RT2 at noon.',
+    'The Conf team booked it.\n\n## Return\n\nTell the desk QX7RT2 at noon.',
+    'Conf.QX7 RT2',
+    'Conf.123 456',
+    'Conf/QX7 RT2',
+    'Conf.QXK RTM',
+    'Conf.7,482,113',
     'QX7RT2 is my confirmation number',
     'Confirmation: QX7RT2 for Alice, XK12PL for Bob',
     'Confirmation: https://air.example/manage?pnr=QX7RT2',
@@ -305,7 +328,7 @@ describe('a line whose code is not certain stops the command', () => {
       const error = refusal(text);
       expect(error.code).toBe('confirmation_required');
       expect(error.message).toMatch(/line \d+/);
-      expect(error.message).not.toMatch(/QX7RT2|XK12PL|XKQPLM|qxkrtm|QXKRTN|QXK|QX7|CD34|SECRET9|123|7,482|7234567890|AB12|AB99CD|1288|15MAY|12-24|12\.345|CD1234|AB1234|12345|12MAR|GPT|QXKR|RT2|RTM|QX7RT2|482913/i);
+      expect(error.message).not.toMatch(/QX7RT2|XK12PL|XKQPLM|qxkrtm|QXKRTN|QXK|QX7|CD34|SECRET9|123|7,482|7234567890|AB12|AB99CD|1288|15MAY|12-24|12\.345|CD1234|AB1234|12345|12MAR|GPT|QXKR|RT2|RTM|QX7RT2|482913|77/i);
     });
   }
 
@@ -316,7 +339,7 @@ describe('a line whose code is not certain stops the command', () => {
     const links = urls.flatMap(url => [`<${url}>`, `[Manage](${url})`, `[Manage](<${url}>)`, `[Manage](${url} "My trip")`, `<a href='${url}'>Manage</a>`, `<a class=b href=${url}>Manage</a>`,
       `![pass](${url})`, `[![pass](a.png)](${url})`, `[Manage][1]\n\n# Other\n\n[1]: ${url}`, `[Manage]\n\n# Other\n\n[manage]: <${url}> "My trip"`]);
     const places = ['Confirmation: X', 'Confirmation number X', 'Conf X', 'Confirmation:\nX', 'Confirmation:\n\nX', 'Confirmation:\n\n- Delta: X', '- Confirmation:\n  - X', '## Confirmation\n\nDelta: X',
-      'Confirmation\n---\n\nX', '## Confirmation numbers\n\n- Delta X', '| Hotel | Confirmation |\n|---|---|\n| Alpha | X |', '| Hotel | Confirmation |\n|---|---|\n| Alpha | AB99CD / X |',
+      'Confirmation\n---\n\nX', '## Delta Confirmation\n\nX', '## Confirmation (Delta)\n\n- Outbound: X', 'Conf.No: X', 'Conf/ID X', '## Confirmation numbers\n\n- Delta X', '| Hotel | Confirmation |\n|---|---|\n| Alpha | X |', '| Hotel | Confirmation |\n|---|---|\n| Alpha | AB99CD / X |',
       '| Confirmation | X |\n|---|---|', '| Trip | Details |\n|---|---|\n| Confirmation | X |', 'Confirmation: on file, X', 'Confirmation: on file (X)', 'Confirmation: AB99CD, X', 'Confirmation: AB99CD and X',
       'Confirmation: AB99CD\nX', 'Confirmation: AB99CD\n- X', 'Confirmation: AB99CD\n- Return: X', 'Confirmation: AB99CD\n- X (car)', 'Confirmation (Delta): X', 'Confirmation for Delta is X', 'X is the confirmation number',
       'X \u2014 confirmation', '> **Confirmation**\n> X', '<td>Confirmation</td>\n<td>X</td>', 'Confirmation:<br>X', '```\nConfirmation: X\n```', '{"confirmation": "X"}', 'confirmation_code: X', 'Confirmation (1 of 2): X',
@@ -325,6 +348,10 @@ describe('a line whose code is not certain stops the command', () => {
       try { return makeShareable(place.replace('X', () => value)).includes(value); } catch (error) { if ((error as OperationError).code !== 'confirmation_required') throw error; return false; }
     }).map(value => place.replace('X', () => value)));
     expect(readable).toEqual([]);
+  });
+
+  test('the refusal never prints a code before the one it stops at', () => {
+    for (const code of ['QXK CAN', 'NEW RTM', 'NICE 123', 'qxar', 'QXK_RTM', '123 abc', 'QXKR']) expect(refusal(`Confirmation number: ${code} and Bob QX7RT2`).message).toContain('line 1 ("Confirmation number: …")');
   });
 
   test('names every such line by its number in the page file', () => {
