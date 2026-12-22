@@ -71,6 +71,7 @@ describe('PR 1 p3-ro verified blockers (trust floor, indexer breakers, recall bu
         librarySlug: slug,
         gbrainHome: home,
       });
+      await sharedEngine.executeRaw("INSERT INTO access_members (id) VALUES ('alice-example') ON CONFLICT DO NOTHING");
       await grantLibraryHost(sharedEngine, slug, 'member:alice-example');
 
       const authTag = 'alice-example-auth';
