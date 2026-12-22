@@ -414,6 +414,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
       sourcePath: relPath,
       preserveGateMarkers: true,
       holdNoncanonicalPrivate: true,
+      ...(slackDay ? { beforeCommit: slackDay.record } : {}),
       content_author: `${CONNECTOR_AUTHOR_PREFIX}${ctx.tag}`,
       ...(ctx.gated ? { writeGate: { tier: 'external_untrusted' as const, origin: { channel: `connector:${ctx.tag}`, connector: ctx.tag, source_uri: relPath }, requestId: null } } : {}),
     };
@@ -526,6 +527,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
     const { importFromContent } = await import('../import-file.ts');
     const result = await importFromContent(engine, slug, markdown, { noEmbed: true, sourceId, sourcePath: relPath, preserveGateMarkers: true, holdNoncanonicalPrivate: true,
       content_author: `${CONNECTOR_AUTHOR_PREFIX}${ctx.tag}`,
+      ...(slackDay ? { beforeCommit: slackDay.record } : {}),
       ...(ctx.gated ? { writeGate: { tier: 'external_untrusted' as const, origin: { channel: `connector:${ctx.tag}`, connector: ctx.tag, source_uri: relPath }, requestId: null } } : {}) });
     if (result.status === 'error' || result.error) throw new Error(result.error ?? `Import failed for ${relPath}`);
     status = result.status === 'imported' ? 'imported' : 'skipped';
@@ -544,12 +546,11 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
 
 /** What an update means for the page's facts: they are retired, but a Slack day that only gained messages keeps them. */
 async function settleUpdatedFacts(ctx: ConnectorPublishCtx, slug: string, reason: string, slackDay: SlackDayFacts | null): Promise<void> {
-  // A managed publication recorded where the next read starts (connector-sync.ts).
-  if (slackDay?.stay) return ctx.managed ? undefined : slackDay.record(ctx.engine);
+  if (slackDay?.stay && await slackDay.stillStay()) return;
   const retired = await retireFactsFromPage(ctx.engine, { sourceId: ctx.sourceId, slug, reason, managed: !!ctx.managed });
   ctx.summary.factsRetired += retired.retired;
   // A worker that read the new text meanwhile may have dropped a fact as a copy of one retired here: the day's next update reads it whole.
-  if (!ctx.managed || retired.retired) await slackDay?.record(ctx.engine);
+  if (retired.retired) await slackDay?.readWhole(ctx.engine);
 }
 
 /**
@@ -637,6 +638,7 @@ export async function flushStagedConnectorGit(
       preserveGateMarkers: true,
       holdNoncanonicalPrivate: true,
       content_author: `${CONNECTOR_AUTHOR_PREFIX}${ctx.tag}`,
+      ...(slackDay ? { beforeCommit: slackDay.record } : {}),
       ...(ctx.gated ? { writeGate: { tier: 'external_untrusted' as const, origin: { channel: `connector:${ctx.tag}`, connector: ctx.tag, source_uri: w.relPath }, requestId: null } } : {}),
     });
     if (result.status === 'error' || result.error) throw new Error(result.error ?? `Import failed for ${w.relPath}`);

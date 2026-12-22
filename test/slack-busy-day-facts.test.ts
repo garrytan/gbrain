@@ -150,11 +150,11 @@ for (const kind of testBackends()) describe(`a busy Slack day (${kind})`, () => 
     const context = { engine, config: { engine: engine.kind }, remote: false, dryRun: false, sourceId: id, logger: { info() {}, warn() {}, error() {} } } as never;
     const recall = async () => JSON.stringify(await operationsByName.recall!.handler(context, { limit: 50 }));
     /** Runs `act` when the engine is asked a statement `match` accepts, `times` times at most; returns the way back. */
-    const intercept = (match: (sql: string) => boolean, act: () => Promise<void> | void, times: number, when: 'before' | 'after' = 'before') => {
+    const intercept = (match: (sql: string) => boolean, act: () => Promise<void> | void, times: number, when: 'before' | 'after' = 'before', where: 'engine' | 'transaction' = 'engine') => {
       const run = engine.executeRaw;
       let left = times;
       engine.executeRaw = (async function (this: BrainEngine, ...args: Parameters<BrainEngine['executeRaw']>) {
-        const hit = this === engine && left > 0 && match(args[0].trim());
+        const hit = (this === engine) === (where === 'engine') && left > 0 && match(args[0].trim());
         if (hit) left--;
         if (hit && when === 'before') await act();
         const rows = await run.apply(this, args);
@@ -500,15 +500,51 @@ for (const kind of testBackends()) describe(`a busy Slack day (${kind})`, () => 
     }
   });
 
-  scenario('unmanaged: when the start of the next read cannot be stored, the old facts are still retired', async () => {
-    const { channel, sync, active, intercept } = await slackBrain(false);
-    channel.messages.push(say(0, EARLY), ...talk(1, 41));
-    await sync();
-    channel.messages[0] = { ...say(0, CORRECTED), edited: { ts: slackTs(NOW) } };
-    intercept(sql => sql.startsWith('INSERT INTO page_extraction_state') && sql.includes('clock_timestamp()'), () => { throw new Error('synthetic storage failure'); }, 1);
-    await sync().catch(() => {});
-    await sync();
-    expect(await active()).not.toContain(EARLY);
+  for (const change of ['the first message is edited', 'the last message is extended', 'new facts become private by default'] as const) scenario(`unmanaged: when the start of the next read cannot be stored once and ${change}, no old fact stays and none is lost`, async () => {
+    const { id, channel, sync, active, intercept } = await slackBrain(false);
+    await engine.setConfig('facts.default_visibility', 'world');
+    try {
+      channel.messages.push(say(0, EARLY), ...talk(1, 41));
+      await sync();
+      if (change === 'the first message is edited') channel.messages[0] = { ...say(0, CORRECTED), edited: { ts: slackTs(NOW) } };
+      else if (change === 'the last message is extended') channel.messages[40] = { ...say(40, `${note(40)} The rest follows.`), edited: { ts: slackTs(NOW) } };
+      else await engine.setConfig('facts.default_visibility', 'private');
+      channel.messages.push(say(41, LATE));
+      let failed = 0;
+      const stop = intercept(sql => sql.startsWith('INSERT INTO page_extraction_state') && sql.includes('clock_timestamp()'), () => { failed++; throw new Error('synthetic storage failure'); }, 1, 'before', 'transaction');
+      await sync().catch(() => {});
+      stop();
+      expect(failed).toBe(1);
+      await sync();
+      expect(await active()).toEqual([change === 'the first message is edited' ? CORRECTED : EARLY, LATE].sort());
+      if (change === 'new facts become private by default') expect(await engine.executeRaw(`SELECT fact FROM facts WHERE source_id=$1 AND expired_at IS NULL AND visibility='world'`, [id])).toEqual([]);
+    } finally {
+      await engine.setConfig('facts.default_visibility', 'private');
+    }
+  });
+
+  for (const managed of [true, false]) scenario(`${managed ? 'managed' : 'unmanaged'}: public facts of a long day do not outlive a change of the default to private made while the day is stored`, async () => {
+    const { id, channel, sync, active } = await slackBrain(managed, { entityPage: true });
+    await engine.setConfig('facts.default_visibility', 'world');
+    try {
+      channel.messages.push(say(0, EARLY), ...talk(1, 41));
+      await sync();
+      channel.messages.push(say(41, LATE));
+      // The owner changes the default right after the sync first asked for it.
+      const { getConfig } = engine;
+      let asked = 0;
+      engine.getConfig = (async function (this: BrainEngine, key: string) {
+        const value = await getConfig.call(this, key);
+        if (key === 'facts.default_visibility' && !asked++) await engine.setConfig(key, 'private');
+        return value;
+      }) as BrainEngine['getConfig'];
+      try { await sync(); } finally { engine.getConfig = getConfig; }
+      expect(asked).toBeGreaterThan(1);
+      expect(await active()).toEqual([EARLY, LATE]);
+      expect(await engine.executeRaw(`SELECT DISTINCT visibility FROM facts WHERE source_id=$1 AND expired_at IS NULL`, [id])).toEqual([{ visibility: 'private' }]);
+    } finally {
+      await engine.setConfig('facts.default_visibility', 'private');
+    }
   });
 
   scenario('managed: a read that starts while the old facts are being retired stores what it finds', async () => {
@@ -759,6 +795,32 @@ for (const kind of testBackends()) describe(`a busy Slack day (${kind})`, () => 
     await sync();
     if (read) expect(at).toEqual(['Acme Example joked about a renewal.']);
     expect(await active()).toEqual(['Acme Example joked about a renewal.']);
+  });
+
+  scenario('managed: a day over 1 MiB still takes new and edited messages, and is read whole once it is short again', async () => {
+    const { id, channel, sync, active, model, runJobs } = await slackBrain(true, { entityPage: true });
+    const long = 'The usual weekly numbers were read out. '.repeat(500);
+    const stored = async () => (await engine.executeRaw<{ storage: string; body_bytes: string | null }>(`SELECT body_storage AS storage,body_bytes FROM pages WHERE source_id=$1 AND type='slack'`, [id]))[0]!;
+    channel.messages.push(say(0, EARLY), ...talk(1, 41));
+    await sync();
+    // The day crosses 1 MiB while it is read.
+    channel.messages.push(say(41, LAST));
+    model.during = async () => { channel.messages.push(...Array.from({ length: 54 }, (_, i) => say(i + 42, `${i}: ${long}`)), say(96, LATE)); await sync({ hold: true }); };
+    await sync();
+    await runJobs();
+    const before = await stored();
+    expect(before.storage).toBe('segmented');
+    expect(await active()).toEqual([EARLY, LATE, LAST].sort());
+    channel.messages.push(say(97, HIRED));
+    channel.messages[0] = { ...say(0, CORRECTED), edited: { ts: slackTs(NOW) } };
+    await sync();
+    expect(Number((await stored()).body_bytes)).toBeGreaterThan(Number(before.body_bytes));
+    expect(await active()).toEqual(expect.arrayContaining([CORRECTED, HIRED]));
+    expect(await active()).not.toContain(EARLY);
+    channel.messages.splice(42, 54);
+    await sync();
+    expect((await stored()).storage).toBe('inline');
+    expect(await active()).toEqual(expect.arrayContaining([CORRECTED, LATE, LAST, HIRED]));
   });
 
   scenario('managed: a deleted day that comes back unchanged gets its facts back', async () => {

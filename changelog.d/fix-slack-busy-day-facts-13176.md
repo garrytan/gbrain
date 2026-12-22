@@ -2,7 +2,7 @@
 
 ### Fixed
 - Slack day pages longer than 8,000 characters now have their new messages read by fact extraction. The page printed its message count near the top, so each new message looked like a rewritten page and the extractor read the same first 8,000 characters again, a paid call that found nothing new. The count is now in the page's frontmatter only (#13176).
-- On a day longer than 8,000 characters, new messages and replies no longer retire the facts already found (#13176).
+- On a day longer than 8,000 characters, new messages and replies no longer retire the facts already found (#13176). The exception is a day with public facts that a new read would store as private: those are retired as before, and the day is read again whole.
 
 ### Changed
 - When a message is edited or deleted on a day longer than 8,000 characters, the whole day is read again, not only its first 8,000 characters. That is one model call for each part of up to 8,000 characters, and at most 16 per edited day. Which old facts are retired has not changed.

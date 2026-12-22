@@ -774,8 +774,9 @@ async function runPipeline(
       observationDate: resolveObservationDate({ slug: parsedPage.slug, frontmatter: parsedPage.frontmatter }),
     },
     { ...ctx, ...(slackDay ? { stillSaid: async () => {
+      const { isSegmentedPage } = await import('../page-body/page-shape.ts');
       const now = await ctx.engine.getPage(parsedPage.slug, { sourceId: ctx.sourceId });
-      return now !== null && stripProtectedFencesForLlmExtraction(now.compiled_truth) === extractableBody && (now.frontmatter.visibility !== 'private' || parsedPage.frontmatter?.visibility === 'private');
+      return now !== null && !isSegmentedPage(now) && stripProtectedFencesForLlmExtraction(now.compiled_truth) === extractableBody && (now.frontmatter.visibility !== 'private' || parsedPage.frontmatter?.visibility === 'private');
     } } : {}), ...(windowKey ? { segmentedWindowKey: windowKey } : {}) },
     abortSignal,
   );
