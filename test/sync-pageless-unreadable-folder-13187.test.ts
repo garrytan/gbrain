@@ -19,7 +19,7 @@ import { runCycle, runPhaseBacklinks } from '../src/core/cycle.ts';
 import { extractTakesFromFs } from '../src/core/cycle/extract-takes.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { makeBacklinksHandler } from '../src/core/minions/handlers/backlinks.ts';
-import { _setVolumeRootProbeForTests, entriesThatMayHoldPages, isVolumeSystemFolder, pagelessReason } from '../src/core/pageless-folder.ts';
+import { _setVolumeRootProbeForTests, entriesThatMayHoldPages, isVolumeSystemFolder, pagelessReason, slugMayComeFrom } from '../src/core/pageless-folder.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { discoverManagedSync } from '../src/core/persistence/sync-discovery.ts';
@@ -34,6 +34,15 @@ const testChmod = process.platform !== 'win32' && (process.getuid?.() ?? 1) !== 
 const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', ...args],
   { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const page = (title: string, body: string) => `---\ntitle: ${title}\ntype: person\n---\n\n${body}\n`;
+
+test('#13187 every slug a file can get inside a folder may come from that folder', () => {
+  const names = ['data', 'Data Dump', ' data', 'data-', '-', '📌', '🗂️ entities', 'équipe', '数据库', 'v1.0', '.cache', '_raw', 'x', 'x-ts', "it's", '...'];
+  const kinds = [['markdown', '.md'], ['markdown', '.mdx'], ['code', '.ts'], ['code', '.d.ts']] as const;
+  const folders = names.flatMap(name => [name, ...names.map(inner => `${name}/${inner}`)]);
+  const files = folders.flatMap(folder => names.flatMap(name => [`${name}`, `${name}/note`]).flatMap(name => kinds.map(([pageKind, ending]) => ({ folder, pageKind, path: `${folder}/${name}${ending}` }))));
+  expect(files.filter(({ folder, pageKind, path }) => !slugMayComeFrom(folder, pathToSlug(path, undefined, { pageKind }), pageKind === 'code')).map(file => file.path)).toEqual([]);
+  expect([slugMayComeFrom('data', 'database'), slugMayComeFrom('data', 'people/data'), slugMayComeFrom('db-data', 'db-notes-ts', true)]).toEqual([false, false, false]);
+});
 
 for (const backend of testBackends()) {
   describe(`#13187 unreadable folders that hold no pages (${backend})`, () => {
@@ -400,6 +409,24 @@ for (const backend of testBackends()) {
       await record('data.md');
       expect(await may(refused('data'))).toEqual([]);
       expect(await may(refused('secret.md', false))).toEqual([refused('secret.md', false)]);
+      await record('/another/machine/data/📌.md');
+      expect(await may(refused('data'))).toEqual([refused('data')]);
+    }, 120_000);
+
+    testChmod('control: a page with no recorded path stops extraction at an ignored folder whose name leaves no trace in a slug, and its link stays', async () => {
+      const b = await brain('📌/\n');
+      mkdirSync(join(b.repo, '📌'));
+      writeFileSync(join(b.repo, '📌', 'topic-example.md'), page('Topic Example', 'A synthetic note.'));
+      appendFileSync(b.alice, 'Met [[topic-example]].\n');
+      b.commit('people');
+      await b.sync({ includeGitignored: true });
+      await engine.executeRaw("UPDATE pages SET source_path = NULL WHERE source_id = $1 AND slug = 'topic-example'", [b.sourceId]);
+      const extract = () => runExtractCore(engine, { dir: b.repo, mode: 'links', sourceId: b.sourceId, quiet: true } as never);
+      await extract();
+      expect(await b.links('people/alice-example')).toEqual(['topic-example']);
+      b.lock('📌');
+      await expect(extract()).rejects.toThrow('Cannot read');
+      expect(await b.links('people/alice-example')).toEqual(['topic-example']);
     }, 120_000);
 
     testChmod('control: a run that names no source counts the pages of default, wherever its own folder lies', async () => {

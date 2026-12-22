@@ -141,13 +141,24 @@ function belowScope(folder: string, scope: string): string | null {
 }
 
 /**
- * Which of `folders` (relative to `root`) a live page came from, by its recorded path or its slug. A page with the
- * folder's own slug counts too (`data/📌.md` is `data`), unless its recorded path shows it beside the folder, as
- * `postgres.md` lies beside `postgres/`.
+ * Whether some file below `folder` could have `slug`: `pathToSlug` drops a name it cannot spell, so `data/📌.md` is
+ * `data`, and `📌/topic.md` is `topic`, which leaves any slug possible below `📌/`.
+ */
+export function slugMayComeFrom(folder: string, slug: string, code = false): boolean {
+  const between = code ? '-' : '/', marker = code ? '-x-ts' : '/x';
+  const inside = `${between}${pathToSlug(code ? `${folder}/x.ts` : `${folder}/x.md`, undefined, { pageKind: code ? 'code' : 'markdown' })}`;
+  const prefix = inside.slice(1, -marker.length);
+  return prefix === '' || slug === prefix || slug.startsWith(`${prefix}${between}`);
+}
+
+/**
+ * Which of `folders` (relative to `root`) a live page came from. A recorded path that gives the page its slug decides:
+ * `postgres.md` lies beside `postgres/`. Without one, or with one written from another root, any slug a file in the
+ * folder could have counts.
  */
 async function foldersWithPages(engine: Pick<BrainEngine, 'executeRaw'>, root: string, folders: string[], opts: { sourceId?: string; scope?: string }): Promise<Set<string>> {
-  const rows = await engine.executeRaw<{ slug: string; source_id: string; source_path: string | null; local_path: string | null }>(
-    `SELECT p.slug, p.source_id, p.source_path, s.local_path FROM pages p LEFT JOIN sources s ON s.id = p.source_id
+  const rows = await engine.executeRaw<{ slug: string; page_kind: string | null; source_id: string; source_path: string | null; local_path: string | null }>(
+    `SELECT p.slug, p.page_kind, p.source_id, p.source_path, s.local_path FROM pages p LEFT JOIN sources s ON s.id = p.source_id
      WHERE p.deleted_at IS NULL AND ($1::text IS NULL OR p.source_id = $1)`, [opts.sourceId ?? null]);
   const gitScope = sourceGitScope(root) ?? [];
   // A page records its path, and takes its slug, from the source root, or from the Git root when the source is a folder of the repository.
@@ -159,7 +170,7 @@ async function foldersWithPages(engine: Pick<BrainEngine, 'executeRaw'>, root: s
       return {
         folder, wholeSource: fromSource.includes(''),
         paths: [...gitScope.map((_, i) => [...gitScope.slice(i), folder].join('/')), ...bases, join(root, folder)].map(folded),
-        slugs: bases.filter(Boolean).map(path => pathToSlug(`${path}/x.md`).replace(/\/x$/, '')),
+        bases: bases.filter(Boolean),
       };
     });
   };
@@ -170,11 +181,11 @@ async function foldersWithPages(engine: Pick<BrainEngine, 'executeRaw'>, root: s
   const below = (value: string, parents: string[]) => parents.some(parent => value.startsWith(`${parent}/`));
   for (const row of rows) {
     if (!names.has(row.source_id)) names.set(row.source_id, elsewhere(row) ? [] : namesFor(row.local_path));
-    const recorded = row.source_path ? [row.source_path, row.source_path.trim()].map(folded) : [];
-    for (const { folder, wholeSource, paths, slugs } of names.get(row.source_id)!) {
-      const inFolder = recorded.some(path => paths.includes(path) || below(path, paths)) || below(row.slug, slugs);
-      const beside = recorded.some(path => paths.includes(path.replace(/\.[^./]+$/, '')));
-      if (wholeSource || inFolder || slugs.includes(row.slug) && !beside) found.add(folder);
+    const stored = row.source_path ? [row.source_path, row.source_path.trim()] : [], recorded = stored.map(folded), code = row.page_kind === 'code';
+    const explained = stored.some(path => pathToSlug(path, undefined, { pageKind: code ? 'code' : 'markdown' }) === row.slug);
+    for (const { folder, wholeSource, paths, bases } of names.get(row.source_id)!) {
+      if (wholeSource || recorded.some(path => paths.includes(path) || below(path, paths))
+        || !explained && bases.some(base => slugMayComeFrom(base, row.slug, code))) found.add(folder);
     }
   }
   return found;
