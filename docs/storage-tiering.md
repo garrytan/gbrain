@@ -384,6 +384,17 @@ notes and only a restore into it stopped, delete `.gbrain-export-status`. Interr
 incomplete marker; retry never deletes these or tries to guess ownership. Only a
 completed run prints `Exported N pages` (or `Restored N pages`).
 
+Some page names are ones import skips in any other folder: `log`, `index` and
+`schema`, and pages under `vendor`, `node_modules`, `dist`, `build` or `venv`. An
+export that holds such pages lists their files in
+`.gbrain/export-skipped-names.json`, and `gbrain import` of the complete export
+brings them in. A listed file that is missing, or a list that is damaged, is a
+failed path of the import. In a folder that isn't a gbrain export, and in an
+export made before this list existed, these files stay out. The import names
+them with the command that saves each one as a page, and `--json` lists them in
+`skipped_names`. Sync never reads them; when one is edited, it names the page
+and the command that takes the edit (`skipped_page_edits` in `--json`).
+
 Enumeration uses 256-key batches, not OFFSET or a total-page cap. Private on-disk
 SQLite staging is bounded to 8 GiB, individual payloads/withdrawal ledgers to 32 MiB,
 and snapshot collection to ten minutes with a 60-second statement timeout. A page

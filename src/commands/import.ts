@@ -57,7 +57,7 @@ import { requestSignal } from '../core/request-signal.ts';
 import { isEngineCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import { readPageBodyPolicy } from '../core/page-body/limits.ts';
 import { duplicateOriginImportRefusal, importSourceRefusal, incompleteExportRefusal, ownedFolderImportRefusal } from './import-source-refusal.ts';
-import { collectUnreadablePaths } from './import-unreadable.ts';
+import { collectUnreadablePaths } from './import-unreadable.ts'; import { collectSkippedNames } from './import-skipped-names.ts';
 import { extractImportLinks, importLinksJsonFields, importLinksResultFields, importLinksSummaryLines } from './import-links.ts';
 import { wrapShadowSibling } from '../shadow/state.ts';
 import { errnoCodeOf, errorMessageOf, isConfirmedMissingError, parseGitUnreadableDirs, type UncheckablePath } from './sync/uncheckable.ts';
@@ -595,13 +595,13 @@ export async function runImport(
   const _walkT0 = Date.now();
   console.error(`[gbrain phase] import.collect_files start dir=${dir} strategy=${strategy}`);
   const malformedExcluded: string[] = [];
-  const company = currentCompanyBrainSync(sourceId), unreadable = collectUnreadablePaths({ root: dir, onUnreadable: opts.onUnreadable, exclude: opts.exclude, includeHidden: opts.includeHidden, heldPaths: opts.heldPaths, managed: managedImport, syncedBefore: opts.syncedBefore });
+  const company = currentCompanyBrainSync(sourceId), unreadable = collectUnreadablePaths({ root: dir, onUnreadable: opts.onUnreadable, exclude: opts.exclude, includeHidden: opts.includeHidden, heldPaths: opts.heldPaths, managed: managedImport, syncedBefore: opts.syncedBefore }), skippedNames = collectSkippedNames({ dir, strategy, sync: Boolean(opts.managedBookmark) || opts.noticeRun === 'sync', failures: unreadable.failures });
   let allFiles = company ? company.plan.manifest.filter(entry => entry.disposition === 'included').map(entry => join(dir, entry.path))
-    : singleFile ? [dir] : mergeConvertibleDocuments(collectSyncableFiles(dir, {
+    : singleFile ? [dir] : mergeConvertibleDocuments(skippedNames.withExported(collectSyncableFiles(dir, {
     strategy, includeGitignored,
     includeHidden: opts.includeHidden, metafilePages: await readMetafilePagesMode(engine),
-    onExcluded: (rel) => { malformedExcluded.push(rel); }, onUnreadable: unreadable.onUnreadable,
-  }), dir, singleFile, convertDocuments, opts.includeHidden, includeGitignored, unreadable.onUnreadable);
+    onExcluded: (rel) => { malformedExcluded.push(rel); }, onUnreadable: unreadable.onUnreadable, onSkipped: skippedNames.onSkipped,
+  })), dir, singleFile, convertDocuments, opts.includeHidden, includeGitignored, unreadable.onUnreadable);
   console.error(
     `[gbrain phase] import.collect_files done ${Date.now() - _walkT0}ms files=${allFiles.length}`,
   );
@@ -1223,7 +1223,7 @@ export async function runImport(
       unchanged: skipped - failures.length - malformedFileSkips,
       malformed_skipped: malformedFileSkips,
       ...(reservedSkillExcluded.length > 0 ? { reserved_skill_skipped: reservedSkillExcluded.length } : {}),
-      failures,
+      failures, ...skippedNames.report(sourceId, boundRoot),
       // Effective destination — same expression as the import-file write (import-file.ts) and the ingest_log row below.
       source_id: sourceId ?? 'default', ...importLinksJsonFields(linksSummary),
       ...(privacyLabelNotice ? { notices: [renderNotice(privacyLabelNotice, cliRenderContext())] } : {}),
@@ -1232,7 +1232,7 @@ export async function runImport(
     slog(`\nImport complete (${totalTime}s):`);
     slog(`  ${imported} pages imported`);
     slog(`  ${skipped} pages skipped (${skipped - failures.length - malformedFileSkips} unchanged, ${errors} errors, ${malformedFileSkips} malformed filenames)`);
-    slog(`  ${chunksCreated} chunks created`); for (const line of fenceTally.lines()) slog(line); for (const line of importLinksSummaryLines(linksSummary, sourceId)) slog(line);
+    slog(`  ${chunksCreated} chunks created`); for (const line of fenceTally.lines()) slog(line); for (const line of importLinksSummaryLines(linksSummary, sourceId)) slog(line); skippedNames.report(sourceId, boundRoot);
     if (resealSummary) {
       slog(`  ${resealSummary.pages} unchanged page(s) re-sealed for remote search; ${resealSummary.pending_chunks} chunk(s) need embedding`
         + `${resealSummary.embedding_usd === null ? '' : ` (~$${resealSummary.embedding_usd.toFixed(4)})`}${noEmbed ? ' — run gbrain embed --stale' : ''}`);
@@ -1282,7 +1282,7 @@ interface CollectOpts {
   /** See `RunImportOpts.includeHidden` — same repeatable-glob semantics. */
   includeHidden?: string[];
   metafilePages?: MetafilePagesMode; // GBRA-150: `sync.metafile_pages`, whether a typed nested metafile under `dir` is collected
-  onUnreadable?: (entry: UncheckablePath) => void;
+  onUnreadable?: (entry: UncheckablePath) => void; onSkipped?: (relPath: string, isDir: boolean) => void; // #11919: an entry left out by its name
 }
 
 /**
@@ -1367,7 +1367,7 @@ function isCollectibleForWalker(
 function gitListSyncableFiles(
   dir: string, strategy: SyncStrategy, multimodalOn: boolean,
   onExcluded?: (relPath: string) => void, includeHidden?: string[],
-  metafilePage?: (relPath: string) => boolean, onUnreadable?: (entry: UncheckablePath) => void,
+  metafilePage?: (relPath: string) => boolean, onUnreadable?: (entry: UncheckablePath) => void, onSkipped?: CollectOpts['onSkipped'],
 ): string[] | null {
   const listing = gitLsFilesWithStderr(dir, ['--cached', '--others', '--exclude-standard', '-z']);
   if (listing === null) return null; // not a git work tree, or git not on PATH → FS-walk fallback
@@ -1379,7 +1379,7 @@ function gitListSyncableFiles(
   for (const rel of stdout.split('\0')) {
     if (!rel) continue;
     if (hasMalformedPathSegment(rel)) { onExcluded?.(rel); continue; }
-    if (!isCollectibleForWalker(rel, strategy, multimodalOn, includeHidden, metafilePage && (path => !throughSymlink(dirname(path)) && metafilePage(path)))) continue;
+    if (!isCollectibleForWalker(rel, strategy, multimodalOn, includeHidden, metafilePage && (path => !throughSymlink(dirname(path)) && metafilePage(path)))) { onSkipped?.(rel, false); continue; }
     if (throughSymlink(dirname(rel))) continue;
     const full = join(dir, rel);
     let st;
@@ -1426,7 +1426,7 @@ export function collectSyncableFiles(dir: string, opts: CollectOpts = {}): strin
   // PLUS untracked-not-ignored, so uncommitted source is still indexed. Non-git
   // dirs (or git unavailable) fall through to the FS walk below.
   if (!opts.includeGitignored) {
-    const gitFiles = gitListSyncableFiles(dir, strategy, multimodalOn, opts.onExcluded, opts.includeHidden, metafilePage, opts.onUnreadable);
+    const gitFiles = gitListSyncableFiles(dir, strategy, multimodalOn, opts.onExcluded, opts.includeHidden, metafilePage, opts.onUnreadable, opts.onSkipped);
     if (gitFiles) return gitFiles;
   }
 
@@ -1454,7 +1454,7 @@ export function collectSyncableFiles(dir: string, opts: CollectOpts = {}): strin
       // in core/sync.ts) instead of a hand-maintained inline list that drifted
       // from it. Skips hidden dirs (`.git`, `.raw`, etc.), `node_modules`,
       // `vendor`, `dist`, `build`, `venv` (#2020), `ops`, and git submodules.
-      if (!pruneDir(entry, d)) continue;
+      if (!pruneDir(entry, d)) { opts.onSkipped?.(relative(dir, join(d, entry)).split(sep).join('/'), true); continue; }
       // Control-char SEGMENT check at descent time (never legitimate). The
       // bracket check moved to the per-file RELATIVE-path test below: a
       // bracket-named DIRECTORY must still be descended for code strategies
@@ -1493,7 +1493,7 @@ export function collectSyncableFiles(dir: string, opts: CollectOpts = {}): strin
         // bracket directory segment above a clean-named markdown file).
         const rel = relative(dir, full);
         if (hasMalformedPathSegment(rel)) { opts.onExcluded?.(rel); continue; }
-        if (!isCollectibleForWalker(entry, strategy, multimodalOn, opts.includeHidden, metafilePage, rel.split(sep).join('/'))) continue;
+        if (!isCollectibleForWalker(entry, strategy, multimodalOn, opts.includeHidden, metafilePage, rel.split(sep).join('/'))) { opts.onSkipped?.(rel.split(sep).join('/'), false); continue; }
         files.push(full);
       }
     }

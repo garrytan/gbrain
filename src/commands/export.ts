@@ -9,6 +9,7 @@ import { ALL_SOURCES, assertValidSourceId } from '../core/source-id.ts';
 import { resolveRestoreTarget, restoreFilePath } from '../core/restore-target.ts';
 import { ExportPathCollision, ExportStage, EXPORT_PAYLOAD_LIMIT, EXPORT_SNAPSHOT_MS, EXPORT_STREAM_BYTES_PER_MS, exportPagePath, exportPayloadLimit } from '../core/export-stage.ts';
 import { slugPortabilityProblem } from '../core/portable-slug.ts';
+import { EXPORT_SKIPPED_NAMES_FILE, isSkippedPageName, serializeSkippedNames } from '../core/export-skipped-names.ts';
 import { publishExport } from '../core/export-publish.ts';
 import { nativeFileTarget } from '../core/persistence/native-file-target.ts';
 import { exportBodyLedger, inlineExportMarkdown, readExportPage, readExportWithdrawals, segmentedExportHead, segmentedExportMarkdown } from '../core/export-snapshot.ts';
@@ -106,6 +107,7 @@ a fresh directory. See docs/storage-tiering.md#safe-export.`);
     stage = new ExportStage();
     const staged = stage;
     const escaped: EscapedExportPage[] = [];
+    const skippedNames: string[] = [];
     const signedLinks: StableRefCount = { replaced: 0 };
     const collisions: ExportCollision[] = [];
     const owners = new Map<string, { source_id: string; label: string }>();
@@ -200,6 +202,7 @@ a fresh directory. See docs/storage-tiering.md#safe-export.`);
               escaped.push({ source_id: page.source_id, slug: page.slug, path: target.path, reason: target.restorable ? 'unportable_slug' : 'segment_too_long',
                 restorable: target.restorable, fix: suggestion ? { argv: ['gbrain', 'put', suggestion] } : null });
             }
+            if (isSkippedPageName(target.path)) skippedNames.push(target.path);
             staged.pages++;
           }
         }
@@ -208,6 +211,7 @@ a fresh directory. See docs/storage-tiering.md#safe-export.`);
       checkDeadline();
       if (collisions.length) throw collisionRefusal(collisions, owners, outDir);
       if (!restoreOnly) for (const file of await exportPolicyFiles(tx, source && source !== ALL_SOURCES ? source : null)) staged.add(file.path, 'file', file.content);
+      if (!restoreOnly && skippedNames.length) staged.add(EXPORT_SKIPPED_NAMES_FILE, 'file', serializeSkippedNames(skippedNames));
     });
     console.log(`${restoreOnly ? 'Restoring' : 'Exporting'} ${stage.pages}${restoreOnly ? ' db_only' : ''} pages to ${outDir}/`);
     const progress = createProgress(cliOptsToProgressOptions(getCliOptions()));

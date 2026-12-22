@@ -76,6 +76,11 @@ async function performSyncWithRecursionFlag(engine: BrainEngine, opts: SyncOpts,
     return tailSignal ? withRequestSignal(tailSignal, wrapped) : wrapped();
   };
   try {
+    if (!fromLockRecursion && !opts.dryRun && result.status !== 'dry_run' && !currentCompanyBrainSync(sourceId)) {
+      const edits = await runTail(async () => (await import('./skipped-page-edits.ts')).nameSkippedPageEdits(engine, opts, result));
+      if (edits) result = { ...result, skipped_page_edits: edits };
+      if (stopped()) return result;
+    }
     if (!opts.dryRun && result.status !== 'dry_run') {
       const slugs = result.status === 'first_sync' ? 'all' : await runTail(() => changedSlugs(engine, sourceId, result, since, tailSignal));
       if (stopped()) return result;
