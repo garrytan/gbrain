@@ -252,6 +252,9 @@ export function jsonReplyText(raw: string, depth = 0): string {
   if (spannedLeading !== null) return spannedLeading;
   const openLeading = unclosedJsonBefore(text, first.fenceStart);
   if (openLeading !== -1) return text.slice(openLeading);
+  if (/^\[\s*\]/.test(text.slice(0, first.fenceStart)) && hasNonEmptyStructuredJson(text.slice(first.fenceStart), true)) {
+    return '';
+  }
 
   const trimmed = first.body.trim();
   if (/^[[{]/.test(trimmed) || (first.lang.toLowerCase() === 'json' && nextJsonOpener(trimmed, 0) !== -1)) {
@@ -283,10 +286,85 @@ export function jsonReplyText(raw: string, depth = 0): string {
   return trimmed;
 }
 
-const LEADING_REASONING_RE = /^[^[{`]*<(?:think|thinking)>/i;
+const LEADING_CLOSED_THINK_RE = /^<(think|thinking)>[\s\S]*?<\/\1>\s*/i;
+const LEADING_UNCLOSED_THINK_RE = /^<(think|thinking)>[\s\S]*$/i;
 
-export function hasLeadingReasoningBlock(raw: string): boolean {
-  return LEADING_REASONING_RE.test(raw);
+function hasValidJsonValueBefore(text: string, limit: number): boolean {
+  let pos = 0;
+  while (pos < limit) {
+    const start = nextJsonOpener(text, pos);
+    if (start === -1 || start >= limit) return false;
+    const end = matchingCloseBracket(text, start);
+    if (end !== -1) {
+      try {
+        JSON.parse(text.slice(start, end + 1));
+        return true;
+      } catch {
+        // Prose brackets like [Source: notes/example] are not JSON; keep scanning.
+      }
+    }
+    pos = start + 1;
+  }
+  return false;
+}
+
+function hasJsonValueSpanning(text: string, from: number, target: number): boolean {
+  let pos = from;
+  while (pos < target) {
+    const start = nextJsonOpener(text, pos);
+    if (start === -1 || start >= target) return false;
+    const end = matchingCloseBracket(text, start);
+    if (end > target) {
+      try {
+        JSON.parse(text.slice(start, end + 1));
+        return true;
+      } catch {
+        // Not a valid JSON value spanning target.
+      }
+    }
+    pos = start + 1;
+  }
+  return false;
+}
+
+/**
+ * Strip ONLY leading reasoning blocks before the first JSON value or code fence
+ * without altering any literal `<think>` / `</think>` tags inside the answer.
+ */
+export function stripLeadingReasoning(raw: string): { text: string; matched: boolean } {
+  let cur = raw.trimStart();
+  let matched = false;
+  while (true) {
+    const m = cur.match(LEADING_CLOSED_THINK_RE);
+    if (!m) break;
+    cur = cur.slice(m[0].length);
+    matched = true;
+  }
+  if (!matched) {
+    const open = cur.match(/<(think|thinking)>/i);
+    if (open && open.index !== undefined) {
+      const tagStart = open.index;
+      const firstF = firstFence(cur);
+      const fenceBefore = firstF !== null && firstF.fenceStart < tagStart;
+      if (!fenceBefore && !hasValidJsonValueBefore(cur, tagStart)) {
+        const afterOpenStart = tagStart + open[0].length;
+        const closeMatch = cur.slice(afterOpenStart).match(new RegExp(`</${open[1]}>`, 'i'));
+        if (closeMatch && closeMatch.index !== undefined) {
+          const closeAbs = afterOpenStart + closeMatch.index;
+          const inner = cur.slice(afterOpenStart, closeAbs);
+          if (!/<(?:think|thinking)>/i.test(inner) && !hasJsonValueSpanning(cur, afterOpenStart, closeAbs)) {
+            const afterClose = cur.slice(closeAbs + closeMatch[0].length).trimStart();
+            const rest = stripLeadingReasoning(afterClose);
+            return { text: rest.text, matched: true };
+          }
+        }
+      }
+    }
+    if (LEADING_UNCLOSED_THINK_RE.test(cur)) {
+      return { text: '', matched: true };
+    }
+  }
+  return { text: cur, matched };
 }
 
 function isEmptyParsedShape(value: unknown, opts: { array?: boolean }): boolean {
@@ -296,9 +374,18 @@ function isEmptyParsedShape(value: unknown, opts: { array?: boolean }): boolean 
 
 export function parseLlmJson<T>(raw: string, opts: { array?: boolean } = {}): T | null {
   if (typeof raw !== 'string' || !raw.trim()) return null;
-  if (hasLeadingReasoningBlock(raw)) {
-    const stripped = stripReasoningBlocks(raw);
-    return stripped ? parseLlmJsonInner<T>(stripped, opts) : null;
+  const lead = stripLeadingReasoning(raw);
+  if (lead.matched) {
+    if (!lead.text) return null;
+    const afterLead = parseLlmJsonInner<T>(lead.text, opts);
+    if (afterLead !== null && !isEmptyParsedShape(afterLead, opts)) return afterLead;
+    const strippedTail = stripReasoningBlocks(lead.text);
+    if (strippedTail && strippedTail !== lead.text.trim()) {
+      const retry = parseLlmJsonInner<T>(strippedTail, opts);
+      if (afterLead !== null) return retry;
+      if (retry !== null) return retry;
+    }
+    return afterLead;
   }
   const direct = parseLlmJsonInner<T>(raw, opts);
   if (direct !== null && !isEmptyParsedShape(direct, opts)) return direct;
@@ -336,6 +423,9 @@ function parseLlmJsonInner<T>(raw: string, opts: { array?: boolean } = {}, depth
       }
     }
     if (unclosedJsonBefore(raw, first.fenceStart) !== -1) return null;
+    if (opts.array && /^\s*\[\s*\]/.test(raw.slice(0, first.fenceStart)) && hasNonEmptyStructuredJson(raw.slice(first.fenceStart), true)) {
+      return null;
+    }
 
     const bodyTrim = first.body.trim();
     if (/^[[{]/.test(bodyTrim) || (first.lang.toLowerCase() === 'json' && nextJsonOpener(bodyTrim, 0) !== -1)) {
