@@ -196,7 +196,7 @@ Deliver the chat delta first. Save to GBrain only if the user asks:
    `content_origin: "tool_output"` — plain CLI stdin without it defaults to
    `agent_written`):
    ```bash
-   cat <<'MD' | gbrain put research/<slug> --content-origin tool_output
+   PAGE=$(mktemp) && cat > "$PAGE" <<'MD'
    ---
    title: "Research delta: <Topic> (<YYYY-MM-DD>)"
    type: analysis
@@ -206,6 +206,7 @@ Deliver the chat delta first. Save to GBrain only if the user asks:
    ---
    <delta markdown>
    MD
+   gbrain put research/<slug> --file "$PAGE" --content-origin tool_output
    ```
    (Via MCP: on the `full` surface, pass `put_page({ slug: "research/<slug>", content, content_origin: "tool_output" })`. On narrow `starter`/`core` MCP surfaces where `put_page.content_origin` is `fullSurfaceOnly` (`param_not_on_surface`), widen to `full` via `request_tools` when permitted before saving; if widening is not permitted, save via CLI `--content-origin tool_output` or stop and report the save as blocked — never omit `content_origin: "tool_output"`, which would store untrusted output as `agent_written`. If `write_pending` is returned, poll `get_write_request` or CLI `gbrain write-request -- <request_id>` before reporting saved, and verify the page's trust tier is `external_untrusted`.)
 

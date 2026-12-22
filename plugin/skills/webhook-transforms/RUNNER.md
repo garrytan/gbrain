@@ -110,6 +110,18 @@ function runGbrain(args, { env, timeout }) {
   });
 }
 
+// Saves a page only if gbrain read exactly this markdown. A gbrain older than --expect-sha256 refuses the flag before
+// it reads the page, so the same put is sent without it.
+async function runGbrainPut(args, markdown, opts) {
+  const sha256 = crypto.createHash("sha256").update(markdown, "utf8").digest("hex");
+  try {
+    return await runGbrain([...args, "--expect-sha256", sha256], opts);
+  } catch (err) {
+    if (err.status !== 2 || !`${err.stdout}${err.stderr}`.includes("unknown flag --expect-sha256")) throw err;
+    return runGbrain(args, opts);
+  }
+}
+
 // Bounded concurrency limiter shared by HTTP ingest and background reconciliation.
 let activeWorkers = 0;
 const waitQueue = [];
@@ -526,7 +538,7 @@ async function ingestVerified(doc) {
       const putArgs = ["put", doc.slug, "--file", stageMd, "--content-origin", "tool_output", "--request-id", putReqId, "--json", ...(syncSource ? ["--source-id", syncSource] : [])];
       let pendingPutReqId = null;
       try {
-        const putOut = await runGbrain(putArgs, { env, timeout: GBRAIN_TIMEOUT_MS });
+        const putOut = await runGbrainPut(putArgs, doc.markdown, { env, timeout: GBRAIN_TIMEOUT_MS });
         pendingPutReqId = parsePendingReceipt(putOut);
       } catch (err) {
         if (err.status === 10) {
@@ -918,7 +930,7 @@ export async function reconcilePending() {
             const putReqId = putRequestId(meta.source, meta.eventId, meta.slug, putAttempt);
             const putArgs = ["put", meta.slug, "--file", stageMd, "--content-origin", "tool_output", "--request-id", putReqId, "--json", ...(syncSource ? ["--source-id", syncSource] : [])];
             try {
-              const putOut = await runGbrain(putArgs, { env, timeout: GBRAIN_TIMEOUT_MS });
+              const putOut = await runGbrainPut(putArgs, meta.markdown, { env, timeout: GBRAIN_TIMEOUT_MS });
               pendingPutReqId = parsePendingReceipt(putOut);
             } catch (err) {
               if (err.status === 10) {

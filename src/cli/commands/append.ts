@@ -40,6 +40,7 @@ import { detectBinaryNullByte, detectBinarySignature } from '../../core/capture-
 import { readStdinPayload } from '../../core/stdin-read.ts';
 import { finishCliTeardown, jsonRequested, setCliExitVerdict, writeStdoutFinal } from '../../core/cli-force-exit.ts';
 import { usageError, writeCliError } from '../cli-error.ts';
+import { assertExpectedInput, fileDigest, takeInputExpectation, type InputExpectation } from '../input-check.ts';
 import { callRemoteTool, stringUploadBody, toolCallFrameBytes, unpackToolResult, uploadPageBody, type UploadBody, type UploadToolCall } from '../../core/mcp-client.ts';
 
 /** The smallest inbound cap any transport has (legacy HTTP, 1 MiB) less the 4 KiB envelope reserve: a request this size reaches every brain. */
@@ -146,12 +147,8 @@ export async function fileUploadBody(path: string): Promise<UploadBody> {
     const { bytesRead } = await handle.read(head, 0, head.length, 0);
     assertTextHead(head.subarray(0, bytesRead), path);
   } finally { await handle.close(); }
-  const hash = createHash('sha256');
-  let bytes = 0;
-  for await (const chunk of createReadStream(path)) { hash.update(chunk as Buffer); bytes += (chunk as Buffer).length; }
   return {
-    bytes,
-    sha256: hash.digest('hex'),
+    ...await fileDigest(path),
     async *text(fromByte: number) {
       const decoder = utf8();
       try {
@@ -186,6 +183,8 @@ large page to add a message rewrites the whole page.
 Options:
   --file PATH            Read the text from a file (default: stdin)
   --request-id UUID      Replay an earlier append (retries never double-append)
+  --expect-bytes N       Append only if the text read is exactly N bytes
+  --expect-sha256 HEX    Append only if the text read has this SHA-256
   --expected-revision R  Append only to this revision of the page
   --expect-tail SHA256   Append only if the region still ends with this tail
                          (get_page body:'none' returns tail_sha256)
@@ -201,6 +200,11 @@ on a remote brain the cap it reports) goes through an upload session (begin,
 parts, commit), which appends at the end of the page with region and
 separator auto; --expect-tail, --region and --separator are refused there.
 
+A sender that dies partway closes the pipe like one that finished. Without
+--expect-bytes or --expect-sha256, append cannot tell and saves the part it
+got, which then has to be removed by hand. With either, it saves nothing and
+the same --request-id works for the retry.
+
 Examples:
   echo "- 14:02 the next message" | gbrain append conversations/sessions/2026-10-19-standup
   gbrain append notes/running-log --file ./today.md --request-id 5f0c…
@@ -208,7 +212,7 @@ Examples:
 
 interface AppendArgs {
   slug?: string; file?: string; request_id?: string; expected_revision?: string; expected_tail_sha256?: string;
-  region?: string; separator?: string; source?: string; refuse_lowering?: boolean; json: boolean; help: boolean;
+  region?: string; separator?: string; source?: string; refuse_lowering?: boolean; expect?: InputExpectation; json: boolean; help: boolean;
 }
 
 const APPEND_FLAGS: Record<string, keyof AppendArgs> = {
@@ -217,8 +221,9 @@ const APPEND_FLAGS: Record<string, keyof AppendArgs> = {
 };
 const CHOICES: Partial<Record<keyof AppendArgs, readonly string[]>> = { region: ['auto', 'truth', 'timeline'], separator: ['auto', 'none'] };
 
-export function parseAppendArgs(args: string[]): AppendArgs {
-  const out: AppendArgs = { json: false, help: false };
+export function parseAppendArgs(argv: string[]): AppendArgs {
+  const { expect, rest: args } = takeInputExpectation(argv);
+  const out: AppendArgs = { json: false, help: false, ...(expect ? { expect } : {}) };
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
     if (arg === '--') { if (args[i + 1] !== undefined && out.slug === undefined) out.slug = args[++i]; continue; }
@@ -278,13 +283,18 @@ async function readAppendInput(parsed: AppendArgs, cap: number): Promise<{ text:
     }
     if (size > LOCAL_FRAME_MAX_BYTES) {
       refuseUploadFlags(parsed, cap, `at least ${size} bytes`);
-      return { body: await fileUploadBody(filePath) };
+      const body = await fileUploadBody(filePath);
+      assertExpectedInput(parsed.expect, body, parsed.file, parsed.request_id);
+      return { body };
     }
-    return { text: decodeTextInput(appendFileIo.readFileSync(filePath), parsed.file) };
+    const raw = appendFileIo.readFileSync(filePath);
+    assertExpectedInput(parsed.expect, raw, parsed.file, parsed.request_id);
+    return { text: decodeTextInput(raw, parsed.file) };
   }
   if (process.stdin.isTTY) throw usageError('gbrain append needs text: pass --file PATH or pipe it on stdin.', 'Run gbrain append --help for examples.');
   const read = await readStdinPayload('echo "the next message" | gbrain append <slug>');
   if (!read.ok) throw usageError(read.message, 'Pipe the text on stdin, or pass --file PATH.');
+  assertExpectedInput(parsed.expect, read.raw, 'stdin', parsed.request_id);
   return { text: decodeTextInput(read.raw, 'stdin') };
 }
 
@@ -389,6 +399,7 @@ export async function runPutFile(op: { name: string; cliHints?: { stdin?: string
   parse: (op: never, args: string[]) => Record<string, unknown>;
   connect: () => Promise<BrainEngine>;
   format: (op: string, result: unknown, params: Record<string, unknown>) => string;
+  expect?: InputExpectation | null;
 }): Promise<boolean> {
   const { path, rest } = takeFileArg(args);
   let params: Record<string, unknown> = {};
@@ -405,7 +416,9 @@ export async function runPutFile(op: { name: string; cliHints?: { stdin?: string
     }
     const thin = isThinClient(tryLoadConfig());
     if (size <= PAGE_MAX_BYTES) {
-      const content = decodeTextInput(readFileSync(resolvedPath), path);
+      const raw = readFileSync(resolvedPath);
+      assertExpectedInput(opts.expect, raw, path, params.request_id);
+      const content = decodeTextInput(raw, path);
       if (!thin || toolCallFrameBytes('put_page', { ...params, content }) <= DIRECT_FRAME_MAX_BYTES) {
         args.splice(0, args.length, `--${op.cliHints?.stdin ?? 'content'}=${content}`, ...rest);
         return false;
@@ -427,6 +440,7 @@ export async function runPutFile(op: { name: string; cliHints?: { stdin?: string
     }
     const source = typeof params.source === 'string' ? params.source : typeof params.source_id === 'string' ? params.source_id : null;
     if (!thin) {
+      if (opts.expect) assertExpectedInput(opts.expect, await fileDigest(resolvedPath), path, params.request_id);
       const streamed = await streamLocalPage(connect, resolvedPath, String(params.slug), source, params);
       if (streamed) {
         const output = opts.format('put_page', streamed, params);
@@ -437,12 +451,14 @@ export async function runPutFile(op: { name: string; cliHints?: { stdin?: string
     if (params.force === true && typeof params.expected_revision !== 'string') {
       throw usageError('--force applies only to a page that fits one put_page request or streams locally.', `${path} goes through an upload session, which replaces a page only with --expected-revision. Pass the page's revision (gbrain get --json).`);
     }
+    const body = await fileUploadBody(resolvedPath);
+    assertExpectedInput(opts.expect, body, path, params.request_id);
     caller = pageWriteCaller(connect, source, { teardown: false });
     const result = await uploadPageBody(caller.call, {
       slug: params.slug, mode: typeof params.expected_revision === 'string' ? 'replace' : 'create',
       request_id: typeof params.request_id === 'string' ? params.request_id : (params.request_id = randomUUID()),
       ...(typeof params.expected_revision === 'string' ? { expected_revision: params.expected_revision } : {}),
-    }, await fileUploadBody(resolvedPath), {
+    }, body, {
       transient: caller.transient,
       wait_ms: typeof params.wait_ms === 'number' ? params.wait_ms : Math.min(currentCliWriteWait().waitMs, 30_000),
       ...(typeof params.content_origin === 'string' ? { content_origin: params.content_origin } : {}),

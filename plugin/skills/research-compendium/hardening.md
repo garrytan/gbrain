@@ -116,7 +116,7 @@ pasted paper or meeting note.
    `--content-origin tool_output`, recording `retention_tier` (`full-mirror` or
    `citation-only`), `source_url`, `retrieved_date`, and license/attribution:
    ```bash
-   cat <<'MD' | gbrain put research/<topic-slug>/sources/<src-slug> --content-origin tool_output
+   PAGE=$(mktemp) && cat > "$PAGE" <<'MD'
    ---
    title: "<Source Title>"
    type: source
@@ -126,6 +126,7 @@ pasted paper or meeting note.
    ---
    <summary + bounded attributed verbatim excerpts>
    MD
+   gbrain put research/<topic-slug>/sources/<src-slug> --file "$PAGE" --content-origin tool_output
    ```
 4. Read back each archived source's `revision` and `content_hash` using
    `gbrain get research/<topic-slug>/sources/<src-slug> --body full --json`

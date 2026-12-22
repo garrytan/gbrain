@@ -673,6 +673,7 @@ export const CODES = {
   idempotency_conflict: { class: 'caller', summary: "The request_id already belongs to a different accepted operation." },
   independent_principal_required: { class: 'consent', summary: "This local CLI principal already owns another source/destination for this harness." },
   insufficient_scope: { class: 'host_only', summary: "The connection lacks the OAuth scope the operation requires.", legacy_error: 'permission_denied' },
+  input_mismatch: { class: 'caller', summary: "The text read from stdin or a file is not the text the caller named with --expect-bytes or --expect-sha256, or it stops in the middle of a character; nothing was saved.", why: "A sender that dies partway closes a pipe the same way as one that finished, so gbrain compares what it read with the size or hash the caller gave before it sends anything. The request_id is still unused.", docs: 'docs/guides/concurrent-writes.md#text-cut-short', suggestion: 'Send the whole text again. The same request_id works.', exit: 2 },
   integrate_conflict: { class: 'consent', summary: "Local and remote commits changed the same file; nothing was merged and the checkout is unchanged.", docs: 'docs/guides/shared-checkout-git.md#conflicts', actor: 'user' },
   internal: { class: 'server', summary: "A memory verb failed on the server; this is not a caller mistake." },
   internal_error: { class: 'server', summary: "The server failed while running the operation; this is not a caller mistake." },

@@ -54,6 +54,7 @@ gbrain capture "the thought I want to remember"
 gbrain capture --file ./notes/today.md
 gbrain capture --file ./docs/report.docx # auto-converts .docx/.xlsx/.pptx/.csv/.tsv/.svg offline
 echo "from a pipe" | gbrain capture --stdin
+produce-page | gbrain capture --stdin --expect-bytes <N>   # or --expect-sha256 <HEX>: save nothing unless the whole text arrived
 gbrain capture "..." --slug daily/2026-05-21
 gbrain capture "..." --type idea --source voice-whisper
 gbrain capture "..." --quiet          # script-friendly: prints just the slug
@@ -88,6 +89,7 @@ captured:
 
 Follow the [agent operator protocol](../conventions/agent-operator-protocol.md) for any gbrain error `code`, exit code, `[AGENT]` block or notice block. Specific to this skill:
 
+- `input_mismatch`: the text was cut short and nothing was saved. Send the whole text again with the same `--request-id`. A pipe whose sender dies partway is only caught when the command names the size or hash; without one, the part that arrived is saved as if complete.
 - Exit 10 (`write_pending`): the thought was accepted and may still commit. Tell the user it is saved and pending, and poll `gbrain write-request <request_id>`; never capture it a second time.
 - A secret-scan or slug-fence refusal: nothing was saved. Tell the user what was refused; do not edit the content to sneak past the scanner.
 - `source_binding_required` or `insufficient_scope` over MCP: this connection cannot write the target source; tell the user which source needs a grant from the brain host's operator.

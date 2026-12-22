@@ -64,6 +64,44 @@ Changing the operation or arguments with the same UUID produces
 Relative times, generated capture slugs, and trusted owner/resolver defaults
 are frozen at admission so retries cannot drift.
 
+## Text cut short
+
+A program that pipes a page into gbrain can be killed partway. The pipe then
+closes exactly as it does after a complete page, so gbrain cannot tell the two
+apart by itself. **A command that passes neither flag below is not protected:**
+it saves the part that arrived and reports success.
+
+A sender that knows what it is sending can say so. `put`, `capture`, `append`
+and `report` take either flag, for text on stdin; the first three take them for
+`--file` too:
+
+```bash
+produce-page | gbrain put notes/example --request-id "$ID" --expect-bytes 13284
+produce-page | gbrain put notes/example --request-id "$ID" --expect-sha256 <64-hex-digest>
+```
+
+Take the number or the hash from the text you hold, not from what went through
+the pipe. gbrain compares it with the raw bytes it read before it sends
+anything. On a difference it refuses with `input_mismatch` (exit 2), saves
+nothing, and leaves the request ID unused, so the same command with the whole
+text succeeds. The flags are not stored with the write: adding or dropping them
+on a retry does not make it a different write.
+
+`put` and `capture` also refuse text that stops in the middle of a UTF-8
+character. That catches a cut only when it lands inside a character and an
+earlier multi-byte character shows the text is UTF-8, so it does not replace
+the flags.
+
+**If a cut page was already saved,** repeating the request ID with the whole
+text is a different write and stays refused with `idempotency_conflict`. When
+the page is still what that first write saved, the refusal names its revision
+(`detail: first_write_revision=<revision>`), and on the brain host it prints the
+`put` or `capture` command that replaces it. Send the whole text to that
+command. It uses a new request ID and stops with `revision_conflict` if anyone
+has changed the page since. Only the caller who made the first write, and who
+may read the page, is told the revision. After a cut `append`, remove the extra
+text with `gbrain edit`, then append the whole text with a new request ID.
+
 ## Repair a file/database disagreement
 
 **Say to your agent:** *"Preview the disagreement between this page's file and
