@@ -420,10 +420,8 @@ class GeminiLog {
   unclearRemovals = 0;
   /** A copy's id with the id of the turn it copies; a summary's or its acknowledgement's with null. */
   private standIns = new Map<string, string | null>();
-  /** Every id in the order the log first gave it, stand-ins included. */
-  private order: string[] = [];
-  /** Ids new in the messages since the last record that is not a message: a history sync writes its messages in one run. */
-  private run: string[] = [];
+  /** The ids the model is sent, in that order, stand-ins included: what a removal or a rewind refers to. */
+  private sent: string[] = [];
   private withoutId = new Map<string, number>();
   private pendingRewind: string | null = null;
 
@@ -446,10 +444,7 @@ class GeminiLog {
     const earlier = this.messages.get(id);
     if (earlier && (listed ? !saysMore(msg, earlier) : extractMessageText(earlier) && !extractMessageText(msg))) return id;
     if (earlier) this.takenOut.push(earlier);
-    else {
-      this.order.push(id);
-      this.run.push(id);
-    }
+    if (!listed && !this.sent.includes(id)) this.sent.push(id);
     this.messages.set(id, earlier && !utcTimestamp(msg.timestamp) ? { ...msg, timestamp: earlier.timestamp } : msg);
     return id;
   }
@@ -457,10 +452,10 @@ class GeminiLog {
   /** A list is what the model is sent from here on: it adds the messages, or the rest of a message, that are new in it. */
   putList(list: unknown[]): void {
     this.withoutId.clear();
-    this.run = [];
-    const before = [...this.messages.keys()];
-    const listed = new Set(list.flatMap((item) => (isGeminiMessageRecord(item) ? [this.put(item, true)] : [])));
-    this.stopSending(before.filter((id) => !listed.has(id)), this.run);
+    const [known, before] = [new Set(this.messages.keys()), this.sent];
+    this.sent = [...new Set(list.flatMap((item) => (isGeminiMessageRecord(item) ? [this.put(item, true)] : [])))];
+    const now = new Set(this.sent);
+    this.replaceSent(before.filter((id) => !now.has(id)).map((id) => this.standIns.get(id) ?? id), this.sent.filter((id) => !known.has(id) && this.messages.has(id)));
   }
 
   patch(patchObj: Record<string, unknown>): void {
@@ -482,30 +477,42 @@ class GeminiLog {
         if (u && typeof u === 'object') applyOne(u as Record<string, unknown>);
       }
     }
-    if (!Array.isArray(patchObj.removeIds)) return;
-    const removed = patchObj.removeIds.flatMap((id) => (typeof id === 'string' ? this.standIns.get(id) ?? id : []));
-    this.stopSending(removed, this.run.length ? this.run : this.copiesAfter(removed));
+    const ids = (list: unknown) => (Array.isArray(list) ? list.filter((id): id is string => typeof id === 'string') : []);
+    const gone = new Set(ids(patchObj.removeIds));
+    const order = ids(patchObj.orderIds).filter((id) => this.sent.includes(id));
+    const removed = new Set([...gone].map((id) => this.standIns.get(id) ?? id));
+    const left = this.sent.filter((id) => !gone.has(id));
+    const added = this.addedInPlaceOf(removed, left);
+    this.sent = [...left.filter((id) => !order.includes(id)), ...order.filter((id) => !gone.has(id))];
+    this.replaceSent(removed, added);
   }
 
   /**
-   * Some versions record each message of a rewritten history the way they record a turn. The summary comes first, so only
-   * what follows it can be a copy; a turn the model is still sent under its own id is older than the summary.
+   * The messages a history sync wrote before it removed `removed`: the summary and all after it, or, when nothing older
+   * is sent any more, the whole history once more. Anything else may be a turn, which can repeat an earlier one.
    */
-  private copiesAfter(removed: string[]): string[] {
+  private addedInPlaceOf(removed: Set<string>, left: string[]): string[] {
     const ids = [...this.messages.keys()];
-    const later = ids.slice(ids.findLastIndex((id) => removed.includes(id)) + 1);
-    const start = later.findIndex((id, i) => isSummary(this.messages.get(id), this.messages.get(later[i + 1] ?? '')));
-    return start < 0 ? [] : later.slice(start);
+    const end = ids.findLastIndex((id) => removed.has(id)) + 1;
+    const sent = new Set(left);
+    const later = ids.slice(end).filter((id) => sent.has(id));
+    const summary = later.findLastIndex((id, i) => isSummary(this.messages.get(id), this.messages.get(later[i + 1] ?? '')));
+    if (summary >= 0) return later.slice(summary);
+    const said = (list: string[]) => list.map((id) => saidBy(this.messages.get(id))).filter(Boolean);
+    const before = said(ids.filter((id) => removed.has(id)));
+    return before.length > 1 && !ids.slice(0, end).some((id) => sent.has(id)) && said(later).join('\n') === before.join('\n') ? later : [];
   }
 
   /** The model is no longer sent `ids`; of the messages `added` in their place, those that stand in for them go. */
-  private stopSending(ids: string[], added: string[]): void {
+  private replaceSent(ids: Iterable<string>, added: string[]): void {
     const said = new Map<string, string[]>();
+    let replaced = false;
     for (const id of ids) {
       const what = saidBy(this.messages.get(id));
       if (what) said.set(what, [...(said.get(what) ?? []), id]);
+      replaced ||= !!what || this.standIns.has(id);
     }
-    if (!said.size) return;
+    if (!replaced) return;
     const news = added.map((id) => this.messages.get(id));
     const found = new Map<string, string | null>();
     // Latest first: the copies are of the latest turns, and an answer given twice is copied from its last place.
@@ -539,17 +546,13 @@ class GeminiLog {
     if (rewind !== null) this.applyRewind(rewind, record !== null && !isTimeOnlySet(record));
   }
 
-  /** After a record that is not a message: the messages that follow are a new run. */
-  endRun(): void {
-    this.run = [];
-  }
-
   private applyRewind(rewindId: string, byUser: boolean): void {
-    const at = this.order.indexOf(rewindId);
-    // A rewind to a copy takes back the turn it copies and everything after it.
-    const from = at < 0 ? undefined : this.order.slice(at).map((id) => this.standIns.get(id) ?? id).find((id) => this.messages.has(id));
+    const at = this.sent.indexOf(rewindId);
+    // A rewind to a copy takes back the turn it copies, and with it everything said after that turn.
+    const named = new Set(at < 0 ? [] : this.sent.splice(at).map((id) => this.standIns.get(id) ?? id));
     const ids = [...this.messages.keys()];
-    const back = from === undefined ? [] : ids.slice(ids.indexOf(from));
+    const from = ids.findIndex((id) => named.has(id));
+    const back = from < 0 ? [] : ids.slice(from);
     if (!byUser || at < 0) {
       if (at < 0 || back.some((id) => saidBy(this.messages.get(id)))) this.unclearRemovals++;
       return;
@@ -558,7 +561,6 @@ class GeminiLog {
       this.takenOut.push(this.messages.get(id)!);
       this.messages.delete(id);
     }
-    for (const id of this.order.splice(at)) this.standIns.delete(id);
   }
 
   /** With the turns it replaced no longer in the log, a summary is all that is left of them: kept, but not as the user's words. */
@@ -725,7 +727,6 @@ export const geminiCliAdapter: TranscriptAdapter = {
           recognized = true;
           mergeMetadata(meta, rec);
           if (Array.isArray(rec.messages)) log.putList(rec.messages);
-          log.endRun();
           continue;
         }
         const obj = rec as Record<string, unknown>;
@@ -734,19 +735,16 @@ export const geminiCliAdapter: TranscriptAdapter = {
           const setObj = obj.$set as Record<string, unknown>;
           mergeMetadata(meta, setObj);
           if (Array.isArray(setObj.messages)) log.putList(setObj.messages);
-          log.endRun();
           continue;
         }
         if (typeof obj.$rewindTo === 'string') {
           recognized = true;
           log.rewindTo(obj.$rewindTo);
-          log.endRun();
           continue;
         }
         if (obj.$patch && typeof obj.$patch === 'object' && !Array.isArray(obj.$patch)) {
           recognized = true;
           log.patch(obj.$patch as Record<string, unknown>);
-          log.endRun();
           continue;
         }
         if (isGeminiMessageRecord(obj)) {
@@ -783,7 +781,9 @@ export const geminiCliAdapter: TranscriptAdapter = {
     // An archived day may lose only what the log took out, and only when every line of it was read.
     const kept = new Set(turns.map(archiveMessageId));
     const removed = skippedLines || malformedTurns ? [] : [...log.takenOut, ...summaries]
-      .flatMap((msg) => toTurn(msg) ?? []).map(archiveMessageId).filter((id) => !kept.has(id));
+      .flatMap((msg) => toTurn(msg) ?? [])
+      // A summary read before the log said what it replaces was kept as the assistant's.
+      .flatMap((turn) => (turn.text.includes('<state_snapshot>') ? [turn, { ...turn, role: 'assistant' as const }] : [turn])).map(archiveMessageId).filter((id) => !kept.has(id));
 
     const ancestry = resolveChatAncestry(path);
     const isSubagent = meta.kind === 'subagent' || ancestry?.isSubagentPath === true;

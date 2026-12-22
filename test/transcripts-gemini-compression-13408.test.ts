@@ -82,6 +82,24 @@ describe('a Gemini CLI chat that compressed itself', () => {
     expect(await turns(log)).toEqual(said([...early, ...next]));
   });
 
+  test('when the log holds no time after each message, or the summary stands before turns the model is still sent', async () => {
+    expect(await turns([...early, ...compression, ...next])).toEqual(said([...early, ...next]));
+    const again = [say('m7', 7, 'user', 'Who owns it?'), say('m8', 8, 'gemini', 'Alice owns it.')];
+    const partial = [...early, ...again, summary('s1', 20), ack('a1', 20), { $patch: { removeIds: ['m1', 'm2', 'm3', 'm4'], orderIds: ['s1', 'a1', 'm5', 'm6', 'm7', 'm8'] } }, tick(20)];
+    expect(await turns([...partial, ...live(next)])).toEqual(said([...early, ...again, ...next]));
+    // The user goes back to the summary: the turns after it in the model's history go, those it replaced stay.
+    expect(await turns([...partial, { $rewindTo: 's1' }, ...live(next)])).toEqual(said([...early.slice(0, 4), ...next]));
+    expect(await turns([...partial, { $rewindTo: 'm7' }, ...live(next)])).toEqual(said([...early, ...next]));
+  });
+
+  test('when the whole history is written again with no summary; a message sent again after a cancelled one is a turn', async () => {
+    const copies = early.map((m, i) => ({ ...m, id: `c${i}`, timestamp: at(20) }));
+    expect(await turns([...live(early), ...copies, { $patch: { removeIds: early.map(m => m.id) } }, tick(20), ...live(next)])).toEqual(said([...early, ...next]));
+    const twice = [say('m7', 7, 'user', 'Tell Bob.'), say('m8', 8, 'user', 'Tell Bob.')];
+    expect(await turns([...live([...early, ...twice]), { $patch: { removeIds: ['m7'] } }, tick(8)])).toEqual(said([...early, ...twice]));
+    expect(await turns([...live(twice), { $patch: { removeIds: ['m7'] } }, tick(8)])).toEqual(said(twice));
+  });
+
   test('a second compression, and a rewind to a turn that by then is a copy of a copy', async () => {
     const second = swap(['s1', 'a1', 'c5', 'c6', 'n1', 'n2'], [summary('s2', 40), ack('a2', 40), say('d1', 40, 'user', 'Tell Bob.'), say('d2', 40, 'gemini', 'Bob knows.')], 40);
     const log = [...live(early), ...compression, ...live(next), ...second];
@@ -135,6 +153,25 @@ describe('a Gemini CLI chat that compressed itself', () => {
   test('with the turns before it gone from the file, the summary is kept as written by the assistant', async () => {
     expect(await turns([...compressed, tick(20), ...live(next)])).toEqual([[at(20), 'assistant', expect.stringContaining('The roadmap was discussed.')], ...said([...compressed.slice(1), ...next])]);
   });
+});
+
+test('whenever the log is read while it grows, a later read has or names every turn the earlier one had', async () => {
+  const second = swap(['s1', 'a1', 'c5', 'c6', 'n1', 'n2'], [summary('s2', 40), ack('a2', 40), say('d1', 40, 'user', 'Tell Bob.')], 40);
+  const logs = [
+    [...live(early), ...compression, ...live(next), ...second, { $rewindTo: 'd1' }, ...live([say('n3', 41, 'user', 'Tell Carol.')])],
+    [...early, summary('s1', 20), ack('a1', 20), { $patch: { removeIds: ['m1', 'm2'], orderIds: ['s1', 'a1', 'm3', 'm4', 'm5', 'm6'] } }, tick(20), ...live(next), { $rewindTo: 's1' }, next[0]],
+    [...live(early), { $set: { messages: compressed } }, ...live(next), { $set: { messages: [...compressed, ...next] } }],
+    [...live(early), ...early.map((m, i) => ({ ...m, id: `c${i}`, timestamp: at(20) })), { $patch: { removeIds: early.map(m => m.id) } }, ...live(next)],
+  ];
+  for (const log of logs) {
+    let had: string[] = [];
+    for (let n = 1; n <= log.length; n++) {
+      const read = await parse(log.slice(0, n));
+      const has = read.messages.map(archiveMessageId);
+      expect(had.filter(id => !has.includes(id) && !read.filteredMessageIds?.includes(id))).toEqual([]);
+      had = [...new Set([...had, ...has])];
+    }
+  }
 });
 
 describe('a turn that leaves the log', () => {
@@ -216,6 +253,14 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     expect((await ingest()).pages.imported).toBe(1);
     for (const page of [await archived(), await imported()]) expectTurns(page, [...early, ...next]);
     expect((await archive(15)).unchanged).toBe(1);
+  }, 120_000);
+
+  test('a run while Gemini CLI writes the compression does not stop the day from growing', async () => {
+    write([...live(early), ...compressed]);
+    await archive(13);
+    write([...live(early), ...compression, ...live(next)]);
+    expect(await archive(14)).toMatchObject({ written: 1, errors: [] });
+    expectTurns(await archived(), [...early, ...next]);
   }, 120_000);
 
   test('a day that already lost turns to a compression gets them back on the next run', async () => {
