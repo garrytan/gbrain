@@ -137,11 +137,12 @@ for (const backend of testBackends()) {
         expect(await summary(engine, ['notes/plan.md'], { revision: old })).toEqual({ verdict: 'incomplete', git: ['pending', 'revision_not_head'], paths: [['notes/plan.md', 'indexed', false, 'revision_not_head']] });
       }), 120_000);
 
-    test('only the commit counts: not the file on disk, and not a page whose body matches but whose stored details do not', () =>
+    test('only the commit answers for the revision: not the file on disk, which must match too, and not a page whose body matches but whose stored details do not', () =>
       brain(PLAIN, async (b) => {
         write(b.root, 'notes/plan.md', note('Plan', 'Edited on disk only.'));
-        expect((await summary(b.engine)).verdict).toBe('pass');
+        expect(await summary(b.engine)).toEqual({ verdict: 'incomplete', git: ['complete', null], paths: [['notes/kept.md', 'indexed', true, null], ['notes/plan.md', 'indexed', true, 'text_not_in_file']] });
         write(b.root, 'notes/plan.md', PLAIN['notes/plan.md']);
+        expect((await summary(b.engine)).verdict).toBe('pass');
         await mutate(b, 'notes/plan', { content: note('Plan', 'The second plan.') });
         await mutate(b, 'notes/plan', { content: PLAIN['notes/plan.md'] });
         const [page] = await b.engine.executeRaw<{ compiled_truth: string }>(`SELECT compiled_truth FROM pages WHERE slug = 'notes/plan'`);
