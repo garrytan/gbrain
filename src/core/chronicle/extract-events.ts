@@ -434,7 +434,7 @@ function parseJudgeJsonInner(text: string): ChronicleEventProposal[] | null {
   }
 }
 
-const CHRONICLE_ANSWER_KEY_RE = /"(?:when|what)"\s*:/;
+const CHRONICLE_ANSWER_KEY_RE = /"(?:when|what|who)"\s*:/;
 
 function guardEmptyEvents(text: string, result: ChronicleEventProposal[] | null): ChronicleEventProposal[] | null {
   if (result !== null && result.length === 0 && CHRONICLE_ANSWER_KEY_RE.test(text)) {

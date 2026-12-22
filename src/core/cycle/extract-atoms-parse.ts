@@ -60,7 +60,7 @@ export function parseAtomsOutcome(raw: string, stopReason?: string): AtomsParseO
   return outcome;
 }
 
-const ATOM_ANSWER_KEY_RE = /"(?:title|atom_type|body)"\s*:/;
+const ATOM_ANSWER_KEY_RE = /"(?:title|atom_type|body|concepts)"\s*:/;
 
 function guardEmptyAtoms(raw: string, outcome: AtomsParseOutcome): AtomsParseOutcome {
   if (outcome.ok && outcome.atoms.length === 0 && ATOM_ANSWER_KEY_RE.test(raw)) {

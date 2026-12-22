@@ -345,6 +345,7 @@ export function stripLeadingReasoning(raw: string): { text: string; matched: boo
   while (true) {
     const m = cur.match(LEADING_CLOSED_THINK_RE);
     if (m) {
+      if (hasJsonValueSpanning(cur, 0, m[0].trimEnd().length - 1)) break;
       cur = cur.slice(m[0].length);
       matched = true;
       continue;

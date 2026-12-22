@@ -449,6 +449,37 @@ describe('quoted code blocks in JSON replies (#13394)', () => {
     expect(parseJudgeJson(proseThenMalformedEvent)).toBeNull();
   });
 
+  test('Outside Voice T3: start-of-reply unclosed or mismatched <think> never pairs with </think> inside answer', () => {
+    const t3Atom = {
+      ...ATOM_ORDINARY_CODE,
+      title: 'T3 item',
+      source_quote: 'ends with </think> tag',
+      concepts: [],
+    };
+    const t3Event = {
+      when: '2026-12-10',
+      what: 'ends with </think> tag',
+      who: [],
+      kind: 'decision' as const,
+    };
+    const t3Msg = [{ speaker: 'Alice Example', timestamp: '2026-12-10T00:00:00Z', text: 'ends with </think> tag' }];
+
+    for (const leadIn of ['<think> tags are the topic.\n', '<think>plan</thinking>\n']) {
+      const aOut = parseAtomsOutcome(`${leadIn}${JSON.stringify([t3Atom])}`);
+      expect(aOut.ok).toBe(true);
+      if (aOut.ok) expect(aOut.atoms[0]!.source_quote).toBe('ends with </think> tag');
+
+      expect(parseJudgeJson(`${leadIn}${JSON.stringify([t3Event])}`)).toEqual([t3Event]);
+      expect(parseLlmJson<unknown[]>(`${leadIn}${JSON.stringify(t3Msg)}`, { array: true })).toEqual(t3Msg);
+    }
+
+    // Malformed L1 (raw newline inside quote) must be refused, never silently empty
+    const malformedL1Atom = '<think> tags are the topic.\n[{"title":"T","atom_type":"insight","body":"B","source_quote":"ends with </think>\ntag","concepts":[]}]';
+    expect(parseAtomsOutcome(malformedL1Atom).ok).toBe(false);
+    const malformedL1Event = '<think> tags are the topic.\n[{"when":"2026-12-10","what":"ends with </think>\ntag","who":[],"kind":"decision"}]';
+    expect(parseJudgeJson(malformedL1Event)).toBeNull();
+  });
+
   test('D3: parseLlmJson handles citation preamble, malformed trailing comma, and prose code before answer', () => {
     const msgs = [{ speaker: 'Alice Example', timestamp: '2024-03-15T18:37:00Z', text: `${TICKS}ts\nconst seen = [];\n${TICKS}` }];
     const withCitation = `Parsed [Source: chat]:\n${JSON.stringify(msgs)}`;
