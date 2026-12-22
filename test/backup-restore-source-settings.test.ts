@@ -263,7 +263,7 @@ for (const kind of testBackends()) {
       await withBrain(engine => engine.executeRaw(`DELETE FROM pages WHERE slug = 'notes/src-imessage'`));
       expect((await run('repair-restored', '--apply')).repaired).toHaveLength(4);
       expect(await run('repair-restored', '--apply')).toMatchObject({ applied: true, repaired: [], notice: expect.stringContaining('checked independently') });
-      expect((await cli(home, ['sources', 'repair-restored', '--apply'])).out).not.toContain('Nothing needed a repair');
+      expect((await cli(home, ['sources', 'repair-restored', '--apply'])).out).toContain('No source or row was changed; the check lists what is still open.');
       expect(await run('check-restored')).toMatchObject({ needs_repair: false, untraced_rows: 1, notice: expect.stringContaining('checked independently'), next: ['gbrain', '--brain', 'host', 'sources', 'repair-restored', '--include-untraced'] });
       expect((await run('repair-restored', '--include-untraced')).next).toEqual(['gbrain', '--brain', 'host', 'sources', 'repair-restored', '--apply', '--include-untraced']);
       expect(await run('repair-restored', '--include-untraced', '--apply')).toMatchObject({ marked_rows: 1, repaired: [] });
@@ -374,6 +374,8 @@ for (const kind of testBackends()) {
       await withBrain(engine => engine.setConfig('version', '321'));
       const old = (await cli(host, ['--brain', 'team', 'sources', 'check-restored'])).out;
       expect(old).toContain('Upgrade the schema of brain "team" from its own gbrain home, not from here');
+      expect(JSON.parse((await cli(host, ['--brain', 'team', 'sources', 'check-restored', '--json'])).out)).toMatchObject({ next: null, upgrade: expect.stringContaining('its own gbrain home') });
+      expect((await cli(host, ['--brain', 'team', 'sources', 'repair-restored', '--dry-run'])).out).toContain('gbrain --brain team sources repair-restored [');
       const refused = (await cli(host, ['--brain', 'team', 'sources', 'repair-restored', '--include-untraced', '--apply', '--json'])).out;
       expect(refused).toContain('needs database schema v322');
       for (const text of [old, refused]) expect(text).not.toContain('gbrain init');

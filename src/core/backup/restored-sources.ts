@@ -152,7 +152,7 @@ async function assertAllRowsReadable(engine: BrainEngine): Promise<void> {
   const tables = await rowSecurityLimitedTables(engine);
   if (!tables.length) return;
   const run = `Run it as the owner of ${tables.join(', ')} (with FORCE ROW LEVEL SECURITY off).`;
-  throw opError('writer_coordinator_required', `Restored sources were not checked: row-level security applies to ${tables.join(', ')} for this database role, so rows may be hidden from it; nothing was written.`, run, {
+  throw opError('writer_coordinator_required', `Restored sources were not checked: row-level security applies to ${tables.join(', ')} for this database role, so rows may be hidden from it; no source or row was changed.`, run, {
     docs: 'docs/guides/repair.md#restored-source-settings',
     fix: { consent: [], actor: 'user', why: 'Row-level security can hide rows from the running role, so the result could wrongly say that nothing needs a repair.', user_message: run, requires_exclusive: false },
   });
@@ -160,9 +160,9 @@ async function assertAllRowsReadable(engine: BrainEngine): Promise<void> {
 
 /** Marks need the owner_only_marks table and SQL: refused by name, before anything is changed. */
 export async function assertUntracedSupported(engine: BrainEngine): Promise<void> {
-  if (engine.kind === 'rust') throw opError('invalid_params', '--include-untraced is not available on the Rust engine; nothing was changed.', 'Leave out --include-untraced.');
+  if (engine.kind === 'rust') throw opError('invalid_params', '--include-untraced is not available on the Rust engine; no source or row was changed.', 'Leave out --include-untraced.');
   await assertAllRowsReadable(engine);
-  if (!await hasMarks(engine)) throw opError('invalid_params', `--include-untraced needs database schema v${OWNER_ONLY_MARKS_SINCE} or later; nothing was changed.`, "Upgrade this brain's own database schema, then try again; check-restored names the next step.");
+  if (!await hasMarks(engine)) throw opError('invalid_params', `--include-untraced needs database schema v${OWNER_ONLY_MARKS_SINCE} or later; no source or row was changed.`, "Upgrade this brain's database schema from its own gbrain home, then try again.");
 }
 const hasMarks = async (engine: BrainEngine): Promise<boolean> => Number(await engine.getConfig('version')) >= OWNER_ONLY_MARKS_SINCE;
 
