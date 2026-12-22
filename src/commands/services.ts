@@ -15,7 +15,7 @@ import { FileVaultBackend } from '../core/creds/vault.ts';
 import { promptLineStderr, promptYesNo } from '../core/interaction.ts';
 import { opError } from '../core/ops/contract.ts';
 import { readStdinPayload } from '../core/stdin-read.ts';
-import { assertAccount, editRules, InputError, readRules, slotOf, type Principal, type ServiceRules } from '../service-connect/grants.ts';
+import { assertAccount, checkChange, editRules, InputError, readRules, slotOf, type Principal, type ServiceRules } from '../service-connect/grants.ts';
 import { assertSwitchedOn, login, logout, saveKey, type LoginOptions } from '../service-connect/login.ts';
 import { serveServices } from '../service-connect/main.ts';
 import { ownerRefusal } from '../service-connect/refusal.ts';
@@ -123,6 +123,9 @@ async function signIn(url: URL, answer: Parameters<LoginOptions['signIn']>[1], p
   return answer.pasted(pasted ?? '');
 }
 
+/** Text from a service, without characters that hide or reorder what the owner reads. */
+const visible = (text: string) => text.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, '\ufffd');
+
 async function listing() {
   const rules = readRules();
   const saved = await new FileVaultBackend().list();
@@ -144,12 +147,15 @@ async function run(sub: string, name: string, v: Values): Promise<{ doc: object;
       const before = readRules().services.find(s => s.name === name);
       if (before && before.url !== v.url) throw usageError(`${name} already has the address ${before.url}.`, `Remove it first with gbrain services remove ${name}, or use another name.`);
       if (!before) {
+        const add = (r: ServiceRules) => { r.services.push({ name, url: v.url! }); };
+        checkChange(add);
         await confirmed(`Approve ${v.url} as the address of ${name}?`, v);
-        await editRules(r => { r.services.push({ name, url: v.url! }); });
+        await editRules(add);
       }
       return { doc: { service: { name, url: v.url } }, lines: [`${name} is approved at ${v.url}.`, `Next: gbrain services login ${name} --account <name>`] };
     }
     case 'login': {
+      assertAccount(v.account!);
       const url = urlOf(readRules(), name);
       assertSwitchedOn({ name, url, account: v.account! });
       if (v['key-stdin']) {
@@ -162,14 +168,14 @@ async function run(sub: string, name: string, v: Values): Promise<{ doc: object;
       const scopes = entry.meta.scopes ?? [];
       return {
         doc: { credential: entry.id, scopes, renews: entry.secret.refresh_token !== undefined },
-        lines: [`Logged in to ${name} as ${v.account}.`, `Permissions the service gave: ${scopes.join(', ') || 'it did not say'}.`,
+        lines: [`Logged in to ${name} as ${v.account}.`, `Permissions the service gave: ${visible(scopes.join(', ')) || 'it did not say'}.`,
           ...(entry.secret.refresh_token ? [] : ['The service gave no way to renew this login, so you will have to log in again when it runs out.'])],
       };
     }
     case 'tools': {
       assertAccount(v.account!);
       const tools = await withService(vault, { name, url: urlOf(readRules(), name), account: v.account! }, async (_client, found, secret) => withoutSecret(found.map(t => ({ name: t.name, read_only: t.annotations?.readOnlyHint === true })), secret));
-      return { doc: { tools }, lines: tools.map(t => `${t.read_only ? 'reads  ' : 'refused'}  ${t.name}`) };
+      return { doc: { tools }, lines: tools.map(t => `${t.read_only ? 'reads  ' : 'refused'}  ${visible(t.name)}`) };
     }
     case 'allow': {
       assertAccount(v.account!);
@@ -177,8 +183,10 @@ async function run(sub: string, name: string, v: Values): Promise<{ doc: object;
       if (tools.length === 0) throw usageError('--tools names no tool.', `See the tools with gbrain services tools ${name} --account ${v.account}.`);
       urlOf(readRules(), name);
       const grant = { ...principal(v), service: name, account: v.account!, tools };
+      const allow = (r: ServiceRules) => { r.grants = [...r.grants.filter(g => slotOf(g) !== slotOf(grant)), grant]; };
+      checkChange(allow);
       await confirmed(`Let ${grant.client} read ${tools.join(', ')} from ${name}, account ${grant.account}, for ${grant.user} on brain ${grant.brain}?`, v);
-      await editRules(r => { r.grants = [...r.grants.filter(g => slotOf(g) !== slotOf(grant)), grant]; });
+      await editRules(allow);
       return { doc: { grant }, lines: [`${grant.client} may use exactly these tools of ${name}: ${tools.join(', ')}.`] };
     }
     case 'deny': {

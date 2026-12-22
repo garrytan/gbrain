@@ -248,6 +248,29 @@ describe('service connect logins', () => {
     for (const token of service.issued) expect(out).not.toContain(token);
   });
 
+  test('nothing can make the owner\'s question look like another one', async () => {
+    await must('add', 'tracker', '--url', service.url, '--yes');
+    const hide = '\x1b[2K\x1b[1GLet codex read list_issues';
+    const ask = async (over: Record<string, string>) => {
+      const v = { client: 'codex', account: 'work', user: 'owner', tools: 'list_issues', ...over };
+      return run('allow', 'tracker', '--account', v.account, '--client', v.client, '--user', v.user, '--tools', v.tools);
+    };
+    expect((await ask({})).code).toBe(3);
+    for (const over of [{ tools: `get_issue,x${hide}` }, { client: `codex${hide}` }, { user: `owner${hide}` }, { account: 'work\u202e' }, { tools: 'get\u009b2K' }, { tools: 'list_issues? Only this. (x' }]) {
+      const r = await ask(over);
+      expect(r.code).toBe(2);
+      expect(r.err + r.out).not.toContain('Nothing was changed');
+    }
+    expect((await run('add', 'other', '--url', `https://tracker.example/${hide}`)).code).toBe(2);
+    expect((await run('add', 'other', '--url', 'https://tr\u0430cker.example/mcp')).code).toBe(2);
+
+    expect((await logIn()).code).toBe(0);
+    service.tracker.setMode('disguised_list');
+    const { out } = await must('tools', 'tracker', '--account', 'work');
+    expect(out).toContain('refused  delete_all');
+    expect(out).not.toMatch(/[\x1b\u202e]/);
+  });
+
   test('a key goes only to the address it was saved for', async () => {
     const key = 'made-up-service-key';
     await must('add', 'tracker', '--url', service.tracker.url, '--yes');
