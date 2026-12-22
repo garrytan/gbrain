@@ -32,7 +32,7 @@ export async function listPendingPeoplePromotions(raw: EngineRawRead, sourceIds?
   try {
     return await raw<PeoplePromotionReceipt>(`SELECT id, source_id, candidate_id, digest, mode, target_slug, state, step, plan,
   page_request_id, move_request_id, page_revision, outcome, invalidated_reason, created_at::text, updated_at::text FROM people_promotion_receipts
-    WHERE state = 'pending' AND ($1::text[] IS NULL OR source_id = ANY($1::text[])) ORDER BY updated_at LIMIT 50`, [sourceIds ?? null]);
+    WHERE state = 'pending' AND ($1::text[] IS NULL OR source_id = ANY($1::text[])) ORDER BY updated_at, id COLLATE "C" LIMIT 50`, [sourceIds ?? null]);
   } catch (error) {
     if (isMissingSchemaObject(error, 'table', 'people_promotion_receipts')) return null;
     throw error;

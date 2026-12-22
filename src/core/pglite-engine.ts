@@ -192,7 +192,7 @@ import { assertSafePgliteDir, assertValidPgliteDatabasePath, resolveLockedPglite
 // Engine-live path (#3596): static import, never a lazy `import()` in the
 // connect() catch. No cycle: pglite-repair.ts imports nothing from this file.
 import { attemptWalRepairAndRetry, closeRepairEpisodeIfOpen, readRepairFailedMarker, recordFailedAutoRepair, type WalRepairReceipt } from './pglite-repair.ts';
-import { getFtsLanguage } from './fts-language.ts';
+import { getFtsLanguage } from './fts-language.ts'; import { adoptBrainFtsLanguage } from './fts-language-stamp.ts';
 import { splitEmbeddingSignature, currentSpaceChunkPredicate, lockEmbeddingSources } from './embedding-invalidation.ts';
 import type {
   Page, PageInput, PageFilters, PageType,
@@ -1309,7 +1309,7 @@ export class PGLiteEngine implements BrainEngine {
       dims = gw.getEmbeddingDimensions();
       model = gw.getEmbeddingModel();
     } catch { /* gateway not configured — use defaults */ } if (opts.embedding) ({ dimensions: dims, model } = opts.embedding); // a caller's explicit identity (shadow replay copies) wins
-    const storedIdentity = await readStoredEmbeddingIdentity(this);
+    const [storedIdentity] = await Promise.all([readStoredEmbeddingIdentity(this), adoptBrainFtsLanguage(this)]);
     if (storedIdentity) {
       if (!storedIdentity.model) throw new Error('Stored embedding model is unknown. Run gbrain migrate embeddings --status and explicitly migrate before schema initialization.');
       if (embedded) assertEmbeddedEmbedding(embedded, storedIdentity);

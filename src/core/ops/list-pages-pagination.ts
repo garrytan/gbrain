@@ -11,7 +11,7 @@
  *   `truncated`, the effective `limit`, `clamped_from` when a remote caller's
  *   limit was capped, and `next` — the params that fetch the following page,
  *   every other param unchanged. Under sort=updated_asc `next` is the
- *   lossless (updated_at, slug) keyset; any other sort continues by offset.
+ *   lossless (updated_at, slug, source_id) keyset; any other sort continues by offset.
  * - the model-visible `listing_truncated` notice (kind info, never deduped):
  *   `_meta` is not a channel the model sees, so a full page would otherwise
  *   read as a complete listing.
@@ -26,7 +26,7 @@ export interface ListPagesPagination {
   truncated: boolean;
   limit: number;
   clamped_from?: number;
-  next?: { sort: 'updated_asc'; updated_after: string; updated_after_slug: string } | { offset: number };
+  next?: { sort: 'updated_asc'; updated_after: string; updated_after_slug: string; updated_after_source_id?: string } | { offset: number };
 }
 
 export function listPagesPagination(opts: {
@@ -35,14 +35,14 @@ export function listPagesPagination(opts: {
   requestedLimit: number | undefined;
   offset: number | undefined;
   sort: string | undefined;
-  last: { slug: string; updated_at_iso?: string } | undefined;
+  last: { slug: string; source_id?: string; updated_at_iso?: string } | undefined;
 }): ListPagesPagination {
   const { truncated, limit, requestedLimit, last } = opts;
   const clamped = requestedLimit !== undefined && Number.isFinite(requestedLimit) && requestedLimit > limit;
   let next: ListPagesPagination['next'];
   if (truncated && last) {
     next = opts.sort === 'updated_asc' && last.updated_at_iso
-      ? { sort: 'updated_asc', updated_after: last.updated_at_iso, updated_after_slug: last.slug }
+      ? { sort: 'updated_asc', updated_after: last.updated_at_iso, updated_after_slug: last.slug, ...(last.source_id ? { updated_after_source_id: last.source_id } : {}) }
       : { offset: (opts.offset ?? 0) + limit };
   }
   return {

@@ -410,6 +410,7 @@ export const STARTER_CALLABLE_PARAMS: Readonly<Record<string, Readonly<Record<st
   list_pages: {
     source_ids: NARROW, slug_prefix: LIST_FILTER, where: LIST_FILTER,
     offset: 'The server\'s own default-sort continuation (pagination.next) and the listing_truncated fix name it; it only skips rows the caller can already list.',
+    updated_after_source_id: 'The updated_asc continuation (pagination.next) and the listing_truncated fix name it; it only positions the cursor among rows the caller can already list.',
   },
   search: {
     fields: FULL_ROWS,

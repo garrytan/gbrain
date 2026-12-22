@@ -39,34 +39,40 @@ export const FTS_REINDEX_MARKER_KEY = 'fts.reindex_in_progress';
 
 let cachedLanguage: string | null = null;
 
+/** The configuration the process's brain is stamped with (fts-language-stamp.ts), or null when none was read. */
+let brainLanguage: string | null = null;
+
 /**
  * Returns the configured Postgres text search configuration name.
  *
  * Resolution order:
  *   1. process.env.GBRAIN_FTS_LANGUAGE (if set and valid)
- *   2. 'english' (default — preserves existing behavior)
+ *   2. the configuration the connected brain's keyword index was built with
+ *      (`adoptBrainFtsLanguage`, fts-language-stamp.ts)
+ *   3. 'english' (a new brain, or no brain read yet)
  *
  * The return value is safe to interpolate directly into SQL because it
  * passes the VALID_CONFIG_NAME guard. If validation fails, falls back to
- * the default and emits a one-time warning.
+ * the brain's language, then the default, and emits a one-time warning.
  *
- * Cached on first call; reset with `resetFtsLanguageCache()` (test only).
+ * Cached until a brain's language is adopted; reset with `resetFtsLanguageCache()` (test only).
  */
 export function getFtsLanguage(): string {
   if (cachedLanguage !== null) return cachedLanguage;
 
   const raw = process.env.GBRAIN_FTS_LANGUAGE?.trim();
+  const fallback = brainLanguage ?? DEFAULT_LANGUAGE;
   if (!raw) {
-    cachedLanguage = DEFAULT_LANGUAGE;
+    cachedLanguage = fallback;
     return cachedLanguage;
   }
 
   if (!VALID_CONFIG_NAME.test(raw)) {
     console.warn(
       `[gbrain] Invalid GBRAIN_FTS_LANGUAGE='${raw}' — must match /^[a-z][a-z0-9_]*$/. ` +
-      `Falling back to '${DEFAULT_LANGUAGE}'.`
+      `Falling back to '${fallback}'.`
     );
-    cachedLanguage = DEFAULT_LANGUAGE;
+    cachedLanguage = fallback;
     return cachedLanguage;
   }
 
@@ -78,6 +84,14 @@ export function getFtsLanguage(): string {
  * Resets the cached language. Tests only — don't use in production code.
  */
 export function resetFtsLanguageCache(): void {
+  cachedLanguage = null;
+  brainLanguage = null;
+}
+
+/** Makes `lang` the language of a process that sets no valid GBRAIN_FTS_LANGUAGE; an invalid name is ignored. */
+export function setBrainFtsLanguage(lang: string): void {
+  if (!VALID_CONFIG_NAME.test(lang) || lang === brainLanguage) return;
+  brainLanguage = lang;
   cachedLanguage = null;
 }
 

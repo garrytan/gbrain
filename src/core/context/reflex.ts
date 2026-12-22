@@ -412,6 +412,8 @@ async function getPostgresEngine(cfg: GBrainConfig | null): Promise<BrainEngine 
       };
       const engine = await createEngine(engineConfig);
       await engine.connect(engineConfig);
+      const { adoptBrainFtsLanguage } = await loadContextModule('src/core/fts-language-stamp.ts', () => import('../fts-language-stamp.ts'));
+      await adoptBrainFtsLanguage(engine);
       _pgEngine = engine;
       return engine;
     } catch {

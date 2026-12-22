@@ -185,7 +185,7 @@ import {
   COLUMN_NAME_REGEX,
   EmbeddingColumnNotRegisteredError,
 } from './search/embedding-column.ts';
-import { getFtsLanguage, applyFtsLanguagePolicy } from './fts-language.ts';
+import { getFtsLanguage, applyFtsLanguagePolicy } from './fts-language.ts'; import { adoptBrainFtsLanguage } from './fts-language-stamp.ts';
 import { splitEmbeddingSignature, currentSpaceChunkPredicate, lockEmbeddingSources } from './embedding-invalidation.ts';
 import { SAFE_FENCE_CHUNKER_VERSION, bodyWriteChunkVersion, chunkManifestReads, currentTextProjectionFilter, requiresSafeChunks, safeChunksFilter } from './search/safe-chunks.ts';
 import type {
@@ -923,7 +923,7 @@ export class PostgresEngine implements BrainEngine {
     } catch { /* gateway not yet configured — use defaults */ }
     if (opts.embedding) ({ dimensions: dims, model } = opts.embedding);
 
-    const storedIdentity = await readStoredEmbeddingIdentity(this);
+    const [storedIdentity] = await Promise.all([readStoredEmbeddingIdentity(this), adoptBrainFtsLanguage(this)]);
     if (storedIdentity) {
       if (!storedIdentity.model) throw new Error('Stored embedding model is unknown. Run gbrain migrate embeddings --status and explicitly migrate before schema initialization.');
       if (embedded) assertEmbeddedEmbedding(embedded, storedIdentity);

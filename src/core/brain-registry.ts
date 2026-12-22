@@ -27,6 +27,7 @@ import { join, resolve } from 'path';
 import type { BrainEngine } from './engine.ts';
 import type { EngineConfig } from './types.ts';
 import { GBrainError } from './types.ts';
+import { adoptBrainFtsLanguage } from './fts-language-stamp.ts';
 import { recordSchemaVersionIfKnown } from './migrate-pending.ts';
 import { assertValidPgliteDatabasePath } from './pglite-path-guard.ts';
 import type { EngineKind } from './sql-engine-kind.ts';
@@ -568,7 +569,7 @@ export class BrainRegistry {
     if (opts?.closingWaitCapMs !== undefined) withPgliteClosingWaitCap(engine, opts.closingWaitCapMs);
     try { await engine.connect(engineConfig); }
     finally { if (opts?.closingWaitCapMs !== undefined) withPgliteClosingWaitCap(engine, undefined); }
-    await recordSchemaVersionIfKnown(engine);
+    await Promise.all([recordSchemaVersionIfKnown(engine), adoptBrainFtsLanguage(engine)]);
     return { id: HOST_BRAIN_ID, engine, config, path: null };
   }
 
@@ -587,7 +588,7 @@ export class BrainRegistry {
     if (opts?.closingWaitCapMs !== undefined) withPgliteClosingWaitCap(engine, opts.closingWaitCapMs);
     try { await engine.connect({ ...engineConfig, poolSize: 5 } as EngineConfig & { poolSize: number }); }
     finally { if (opts?.closingWaitCapMs !== undefined) withPgliteClosingWaitCap(engine, undefined); }
-    await recordSchemaVersionIfKnown(engine);
+    await Promise.all([recordSchemaVersionIfKnown(engine), adoptBrainFtsLanguage(engine)]);
     return {
       id: mount.id,
       engine,

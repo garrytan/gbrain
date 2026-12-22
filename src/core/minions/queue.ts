@@ -454,7 +454,7 @@ export class MinionQueue {
     const offset = opts?.offset ?? 0;
 
     const rows = await this.engine.executeRaw<Record<string, unknown>>(
-      `SELECT * FROM minion_jobs ${where} ORDER BY created_at DESC LIMIT $${idx++} OFFSET $${idx}`,
+      `SELECT * FROM minion_jobs ${where} ORDER BY created_at DESC, id DESC LIMIT $${idx++} OFFSET $${idx}`,
       [...params, limit, offset]
     );
     return rows.map(rowToMinionJob);

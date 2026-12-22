@@ -104,7 +104,7 @@ async function suggestCandidates(engine: BrainEngine, sourceId: string, room: nu
             (SELECT count(*)::int FROM links l WHERE l.to_page_id = p.id) AS inbound
        FROM pages p
       WHERE p.source_id = $1 AND p.deleted_at IS NULL AND length(coalesce(p.compiled_truth, '')) BETWEEN 40 AND 1500
-      ORDER BY inbound DESC, p.updated_at DESC LIMIT 400`, [sourceId]);
+      ORDER BY inbound DESC, p.updated_at DESC, p.slug COLLATE "C" LIMIT 400`, [sourceId]);
   const named = /(about[-_ ]?me|profile|preference|working[-_ ]?style|conventions?|how[-_ ]?i[-_ ]?work|user[-_ ]?context|standing[-_ ]?instructions)/i;
   const out: Array<{ slug: string; title: string; chars: number; why: string }> = [];
   for (const r of rows) {
