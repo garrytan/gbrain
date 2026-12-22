@@ -278,6 +278,42 @@ describe('#12353 the first run after an upgrade, when this home has no record of
     expect(r.stdout + r.stderr).toContain('did not open it');
   });
 
+  test('the default brain is not rebuilt when the whole gbrain home goes during the wait for its lock', async () => {
+    const h = newRoot();
+    const dir = join(h, '.gbrain'), path = join(dir, 'brain.pglite');
+    const init = await runCli(['init', '--pglite', '--no-embedding', '--db-only'], { home: h, cwd: h, timeoutMs: 120_000 });
+    expect(init.exitCode, init.stderr).toBe(0);
+    await withEnv({ HOME: h, GBRAIN_HOME: h }, async () => {
+      const holder = await acquireLock(path);
+      setProcessPgliteCreateGuard(async (d, locked) => guardDatastoreOpen(d, 'put', locked));
+      try {
+        const waiter = acquireLock(path, { timeoutMs: 20_000 });
+        renameSync(dir, join(h, 'unmounted'));
+        await releaseLock(holder);
+        const refusal = await waiter.then(async (lock) => { await releaseLock(lock); return null; }, (e: unknown) => e);
+        expect(refusal).toMatchObject({ code: 'brain_missing' });
+        expect(existsSync(path)).toBe(false);
+      } finally { setProcessPgliteCreateGuard(null); }
+    });
+  });
+
+  test('when this home cannot keep its record, opening says so and an empty mount point is refused, not taken for a first use', async () => {
+    const h = newRoot();
+    const mountPoint = join(h, 'drive'), path = join(mountPoint, 'brain.pglite');
+    const run = (args: string[]) => runCli(args, { home: h, cwd: h, timeoutMs: 120_000 });
+    mkdirSync(join(h, '.gbrain'));
+    writeFileSync(join(h, '.gbrain', 'opened-datastores'), 'not a folder');
+    const init = await run(['init', '--pglite', '--no-embedding', '--db-only', '--path', path]);
+    expect(init.exitCode, init.stderr).toBe(0);
+    expect(init.stderr).toContain('Could not record');
+    expect((await run(['stats'])).exitCode).toBe(0);
+    renameSync(mountPoint, join(h, 'unmounted'));
+    mkdirSync(mountPoint);
+    const r = await run(['stats']);
+    expect(r.stdout + r.stderr).toContain('brain_missing');
+    expect(readdirSync(mountPoint)).toEqual([]);
+  });
+
   test('init --prefer-postgres falling back to PGLite leaves the same record as init --pglite', async () => {
     const h = newRoot();
     const mountPoint = join(h, 'drive'), path = join(mountPoint, 'brain.pglite');

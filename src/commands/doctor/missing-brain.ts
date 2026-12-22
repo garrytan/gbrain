@@ -132,6 +132,9 @@ function openedRecord(dir: string): string {
   return gbrainPath('opened-datastores', createHash('sha256').update(dir).digest('hex').slice(0, 32));
 }
 
+/** Datastores whose record could not be written, so a process says it once. */
+const unrecorded = new Set<string>();
+
 function recordOpened(dir: string): void {
   const record = openedRecord(dir);
   if (existsSync(record)) return;
@@ -142,12 +145,21 @@ function recordOpened(dir: string): void {
     if (dirname(dir) === realpathSync(home)) return;
     mkdirSync(dirname(record), { recursive: true, mode: 0o700 });
     writeFileSync(record, `${dir}\n`, { mode: 0o600 });
-  } catch { /* silent-read-ok: a home that cannot be written still has the marker beside the datastore to go by */ }
+  } catch (error) {
+    if (unrecorded.has(dir)) return;
+    unrecorded.add(dir);
+    console.error(`[gbrain] Could not record that the brain at ${dir} was opened (${error instanceof Error ? error.message : String(error)}). If its drive is unmounted and leaves an empty folder, gbrain may not notice. Make ${dirname(record)} a writable folder.`);
+  }
 }
 
-/** Whether this home knows a datastore was at `dir`: it opened one there, or registered it as a managed brain's. */
+/** Datastores this process saw in place. The files that say so can all go with the home itself while a command waits for the lock. */
+const seenDatastores = new Set<string>();
+
+/** Whether this process or this home knows a datastore was at `dir`: one was opened there, or registered as a managed brain's. */
 function knownDatastore(dir: string): boolean {
-  if (existsSync(openedRecord(dir))) return true;
+  if (seenDatastores.has(dir)) return true;
+  // Only an absent record can mean a first use; one that cannot be looked up is not evidence that nothing was there.
+  try { lstatSync(openedRecord(dir)); return true; } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return true; }
   try { return registeredManagedRoots().includes(dir); } catch { return true; } // silent-read-ok: an unreadable registry cannot show this is a first use, so nothing is created
 }
 
@@ -188,8 +200,9 @@ export function refuseRecreatingBrain(dir: string, command: string, locked: bool
 export function guardDatastoreOpen(dir: string, command: string, locked: boolean): void {
   refuseRecreatingBrain(dir, command, locked);
   const lockDir = join(dir, '.gbrain-lock');
-  const opening = !connectWouldCreate(dir) || (locked && !existsSync(lockDir));
-  if (opening && (isConfiguredBrain(dir) || consentedCreates.has(lockDir))) recordOpened(dir);
+  const present = !connectWouldCreate(dir);
+  if (present) seenDatastores.add(dir);
+  if ((present || (locked && !existsSync(lockDir))) && (isConfiguredBrain(dir) || consentedCreates.has(lockDir))) recordOpened(dir);
 }
 
 function refusalFor(found: MissingState, command = 'doctor'): OperationError {

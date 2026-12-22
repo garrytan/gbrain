@@ -4,10 +4,11 @@
  * (tests, embedders) stay in memory.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadConfig, toEngineConfig } from '../src/core/config.ts';
+import { getPgliteMigrationLockPath } from '../src/core/pglite-lock.ts';
 import { runCli } from './helpers/cli-spawn.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -45,6 +46,27 @@ describe('#12401 a PGLite config without a database_path', () => {
     const embeddings = await cli(['embeddings', 'enable', '--embedding-model', 'openai:text-embedding-3-large', '--json']);
     expect(embeddings.stdout + embeddings.stderr).not.toContain('No PGLite brain exists');
   }, 300_000);
+
+  test('with a Postgres URL in the environment, backup and embeddings do not act on the local default brain', async () => {
+    const home = homeWith({ engine: 'pglite', embedding_disabled: true });
+    const configFile = join(home, '.gbrain', 'config.json'), archive = join(home, 'backup.tar');
+    const put = await runCli(['put', 'people/alice-example', '--content-origin', 'user_said'], { home, cwd: home, timeoutMs: 120_000, stdin: PAGE });
+    expect(put.exitCode, put.stderr).toBe(0);
+    const before = readFileSync(configFile, 'utf8');
+    const env = { GBRAIN_DATABASE_URL: 'postgresql://postgres:postgres@127.0.0.1:9/synthetic' };
+    const backup = await runCli(['backup', 'create', '--output', archive], { home, cwd: home, timeoutMs: 120_000, env });
+    expect(backup.exitCode).not.toBe(0);
+    expect(backup.stdout + backup.stderr).toContain('pg_dump');
+    expect(existsSync(archive)).toBe(false);
+    const enable = await runCli(['embeddings', 'enable', '--embedding-model', 'openai:text-embedding-3-large', '--json'], { home, cwd: home, timeoutMs: 120_000, env });
+    expect(enable.exitCode).not.toBe(0);
+    expect(enable.stdout + enable.stderr).toContain('No PGLite brain exists');
+    expect(readFileSync(configFile, 'utf8')).toBe(before);
+  }, 300_000);
+
+  test('a path of only spaces never names the folder above the working directory', () => {
+    expect(getPgliteMigrationLockPath('   ')).toBe(`${join(realpathSync(process.cwd()), '   ')}.gbrain-migrations.lock`);
+  });
 
   test('loadConfig names the default path for the engine open', async () => {
     const home = homeWith({ engine: 'pglite' });
