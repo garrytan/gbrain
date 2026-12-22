@@ -12,7 +12,7 @@ import { load } from 'js-yaml';
 import { withEnv } from '../helpers/with-env.ts';
 import {
   HELPER_FAN_IN_LIMIT, SPECIAL_FILES, allTestFiles, changedFiles, defaultSeed, directImporters, expandHelper, iterationEstimateMs,
-  loadWeights, stressNeedsAddon, mineStressIterations, notStressedReason, parseFileList, planShards, profileFor, redact, reproduceLine, seededSample, validRef,
+  loadWeights, mineStressIterations, notStressedReason, parseFileList, planShards, profileFor, redact, reproduceLine, seededSample, validRef,
 } from '../../scripts/stress/plan.ts';
 
 const REPO = join(import.meta.dir, '..', '..');
@@ -269,29 +269,6 @@ describe('shards', () => {
     }
   });
 
-  test('mixed addon and non-addon slow files preserve addon isolation and forward chunk-splitting options', () => {
-    const shards = planShards(
-      [
-        { file: 'test/addon-slow.test.ts', perIterationMs: 60_000, addon: true },
-        { file: 'test/regular-slow.test.ts', perIterationMs: 60_000, addon: false },
-      ],
-      10,
-      12 * 60_000,
-      1,
-      { maxIterationsPerChunk: 3, minSplitFileMs: 3 * 60_000 },
-    );
-    expect(shards).toHaveLength(8);
-    for (const shard of shards) {
-      const filesOnShard = new Set(shard.items.map(i => i.file));
-      expect(filesOnShard.size).toBe(1);
-      expect(shard.items.every(i => i.count <= 3)).toBe(true);
-    }
-    for (const file of ['test/addon-slow.test.ts', 'test/regular-slow.test.ts']) {
-      const its = shards.flatMap(s => s.items).filter(i => i.file === file).flatMap(i => Array.from({ length: i.count }, (_, k) => i.first + k)).sort((a, b) => a - b);
-      expect(its).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
-    }
-  });
-
   test('PlanShardsOptions sanitizes invalid/fractional caps and respects exact minSplitFileMs boundary including setupMs', () => {
     for (const invalidCap of [0, -2, Number.NaN, Number.POSITIVE_INFINITY, 0.5]) {
       const shards = planShards([{ file: 'test/slow.test.ts', perIterationMs: 50_000 }], 10, 12 * 60_000, 1, {
@@ -339,25 +316,3 @@ describe('shards', () => {
   });
 });
 
-
-test('addon stress work uses enabled costs, stays separate and caps seed-piece chunks at five', () => {
-  const empty = { unit: new Map(), serialSeconds: new Map(), e2e: new Map(), arms: new Map(), stress: new Map([['test/shadow-seed-pieces.test.ts', 731]]) };
-  const file = 'test/shadow-seed-pieces.test.ts';
-  expect(stressNeedsAddon(file)).toBe(true);
-  expect(stressNeedsAddon('test/e2e/shadow-write-compare-stdio.test.ts')).toBe(true);
-  expect(stressNeedsAddon('test/e2e/shadow-write-compare.test.ts')).toBe(true);
-  expect(iterationEstimateMs('test/e2e/shadow-write-compare.test.ts', 'e2e', empty)).toBe(180_000);
-  expect(stressNeedsAddon('test/scripts/nightly-e2e.test.ts')).toBe(false);
-  const perIterationMs = iterationEstimateMs(file, 'unit', empty);
-  expect(perIterationMs).toBe(111_000);
-  expect(iterationEstimateMs('test/shadow-write-compare.test.ts', 'unit', empty)).toBe(96_000);
-  const shards = planShards([
-    { file, perIterationMs, addon: true, setupMs: 180_000, maxIterations: 5 },
-    { file: 'test/a.test.ts', perIterationMs: 1_000, addon: false },
-  ], 10, 12 * 60_000);
-  const pieces = shards.flatMap(s => s.items).filter(i => i.file === file);
-  expect(pieces.map(i => i.count)).toEqual([4, 4, 2]);
-  expect(pieces.reduce((n, i) => n + i.count, 0)).toBe(10);
-  expect(shards.every(s => s.items.every(i => i.file === file) || s.items.every(i => i.file !== file))).toBe(true);
-  expect(shards.every(s => s.estimateMs <= 12 * 60_000)).toBe(true);
-});

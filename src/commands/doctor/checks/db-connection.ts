@@ -437,7 +437,6 @@ async function checkDirectRouteForDoctor(
 ): Promise<Check | null> {
   switch (engine.kind) {
     case 'pglite':
-    case 'rust':
       return null;
     case 'postgres':
       break;

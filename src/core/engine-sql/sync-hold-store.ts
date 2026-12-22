@@ -1,11 +1,10 @@
 /**
  * The git sync hold store and the managed sync pass row reads: the statements persistence/sync-holds.ts,
- * persistence/sync-pass-row.ts ran through `executeRaw` (Rust engine lane 9, step 2b).
+ * persistence/sync-pass-row.ts ran through `executeRaw`.
  * The statement text is the caller's, byte for byte, so PGLite and Postgres answer exactly as before; each engine
  * runs them through its own `executeRaw`, so a statement fault a test injects on the engine reaches them and a
  * transaction-bound engine runs them in its transaction. The hold semantics (what a write keeps, the escalation
- * stamps, which run wins) stay with the callers; these are the row reads and writes they compose. A Rust brain keeps
- * the same rows in its op checkpoint store (src/core/rust-engine/store-members/sync-hold-store.ts).
+ * stamps, which run wins) stay with the callers; these are the row reads and writes they compose.
  */
 import { GIT_HOLD_OP, GIT_HOLD_SUMMARY_OP } from './persistence-journal.ts';
 import { MANAGED_SYNC_PASS_OP } from './sync-hold-op.ts';

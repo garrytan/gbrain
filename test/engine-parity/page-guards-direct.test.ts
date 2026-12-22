@@ -57,15 +57,4 @@ parityTest('the world read judges the live pending prefix, not a caller record',
   expect(under).toBe(false);
   return { direct, under };
 });
-import { rustArmTally } from './harness.ts';
-import { rustArmRequested } from './rust-arm.ts';
-import { test } from 'bun:test';
 
-// The page guards must compare on the Rust arm: withCallerAccess({restricted:true,...}) plus the store's own native
-// flag (the guard passes it), every guard read serves. A refusal here is the regression (the guard forgot the flag).
-test('the Rust arm compares every page-guard case, refusing none', () => {
-  if (!rustArmRequested()) return;
-  const tally = rustArmTally('test/engine-parity/page-guards-direct.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged })
-    .toEqual({ compared: 4, refused: 0, diverged: 0 });
-});

@@ -1,13 +1,11 @@
 /** Contract: unbound token names are distinct, byte-ordered and exclude revoked or member-bound rows. */
 import {expect} from 'bun:test';
 import type {BrainEngine} from '../../src/core/engine.ts';
-import type {RustEngine} from '../../src/core/rust-engine.ts';
 import {parityArms} from './harness.ts';
 import {testBackends} from '../helpers/test-backends.ts';
 const {parityTest}=parityArms(testBackends());
 async function seed(engine:BrainEngine,backend:string,name:string,hash:string,revoked:string|null=null,member:string|null=null){
- if(backend==='rust')await (engine as RustEngine).openStore('listUnboundTokenNames').brain.insertAccessToken({name,token_hash:hash,revoked_at:revoked,member_id:member});
- else await engine.executeRaw('INSERT INTO access_tokens(name,token_hash,revoked_at,member_id) VALUES($1,$2,$3,$4)',[name,hash,revoked,member]);
+ await engine.executeRaw('INSERT INTO access_tokens(name,token_hash,revoked_at,member_id) VALUES($1,$2,$3,$4)',[name,hash,revoked,member]);
 }
 parityTest('unbound token names are empty before tokens exist',{methods:['listUnboundTokenNames']},async engine=>{
  const names=await engine.listUnboundTokenNames();expect(names).toEqual([]);return names;

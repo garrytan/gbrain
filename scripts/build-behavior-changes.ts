@@ -49,7 +49,7 @@ const markers = (text: string) => [...text.matchAll(MARKER)].map(m => m[1]!);
 export const KINDS = ['breaking', 'action', 'default', 'fix', 'add'] as const;
 export const EXCEPTIONS = ['security', 'data-loss', 'revert', 'owner-approved'] as const;
 /** The rows the repository owner approved to break something with no 14-day notice, one id each. Adding one needs a new approval from the owner. */
-export const OWNER_APPROVED_ROWS: readonly string[] = ['rust_engine_retired_gbra1976'];
+export const OWNER_APPROVED_ROWS: readonly string[] = ['rust_engine_retired_gbra1976', 'rust_engine_code_removed_gbra1976'];
 const FRONT_KEYS = ['kind', 'exception', 'deprecation'];
 
 /** A notice fragment: optional front matter (kind, exception, deprecation), then the notice text. `id` is its file name without .md. */

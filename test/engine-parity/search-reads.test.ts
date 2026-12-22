@@ -5,8 +5,7 @@
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: each read returns the same answer on every engine arm (PGLite
- *    always; Postgres with DATABASE_URL; a Rust arm later through
- *    test/engine-parity/harness.ts): supersede probe and slugs, alias canonical
+ *    always; Postgres with DATABASE_URL): supersede probe and slugs, alias canonical
  *    refs, collapse facts, bare-slug suffix lookup, generated pages, live page
  *    ids, ranking links, SQL cosines and the six onboarding counts.
  *  - Regression: an engine whose supersede, alias, collapse, demotion or
@@ -26,7 +25,6 @@ import { testBackends } from '../helpers/test-backends.ts';
 import { chunk, seedPage } from './chunk-fixtures.ts';
 import { structuralExactLookup } from '../../src/core/search/exact-lookup.ts';
 import { hybridSearch, _resetSupersedeProbeForTests } from '../../src/core/search/hybrid.ts';
-import { namedRefusalOf } from '../../src/core/rust-engine/errors.ts';
 
 const { parityTest } = parityArms(testBackends());
 
@@ -104,7 +102,7 @@ describe('engine parity: search reads', () => {
   parityTest(
     'supersedingPageSlugs: a read that cannot run rejects instead of answering an empty map; an edge written after an empty answer is seen at once',
     { methods: ['putPage', 'addLink', 'hasSupersedeEdges', 'supersedingPageSlugs'] },
-    async (engine, backend) => {
+    async (engine) => {
       const canon = await put(engine, 'notes/canon');
       const stale = await put(engine, 'notes/stale');
       const probeBefore = await engine.hasSupersedeEdges();
@@ -118,10 +116,6 @@ describe('engine parity: search reads', () => {
       expect(seen).toEqual(['notes/stale<notes/canon']);
       const failure = await engine.supersedingPageSlugs([canon.id, 1.5]).then(() => null, (e: unknown) => e);
       expect(failure).toBeInstanceOf(Error);
-      // The Rust arm stops here on its typed refusal of a non-integer page id (rust-engine/store-members/link-queries.ts bigintIds,
-      // the links member area): a rejection, not an empty map. A real statement timeout cannot be injected from TypeScript on
-      // that arm, so the arm-level proof is that it rejects rather than answers.
-      if (backend === 'rust') throw failure;
       return { probeBefore, emptyBefore, probeAfter, seen, rejected: true };
     },
   );
@@ -217,7 +211,7 @@ describe('engine parity: search reads', () => {
   parityTest(
     'aliasCanonicalRefs: an explicit empty sourceIds array keeps the SQL master output while Rust refuses its unmodelled empty scope',
     { methods: ['putPage', 'updateSlug', 'aliasCanonicalRefs'] },
-    async (engine, backend) => {
+    async (engine) => {
       await put(engine, 'concepts/before');
       await engine.updateSlug('concepts/before', 'concepts/after');
       const refs = [{ slug: 'concepts/after', source_id: 'default' }];
@@ -226,10 +220,6 @@ describe('engine parity: search reads', () => {
         expect(output).toEqual(['default::concepts/after']);
         return output;
       } catch (error) {
-        if (backend === 'rust') {
-          expect(error).toMatchObject({ code: 'engine_capability_missing' });
-          expect(namedRefusalOf(error)).toBe('empty_source_scope');
-        }
         throw error;
       }
     },

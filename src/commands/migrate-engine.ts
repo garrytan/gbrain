@@ -992,7 +992,7 @@ function reportLoopRowFailures(tables: Record<string, MigrateSimpleTableResult>,
 
 export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]): Promise<void> {
   const opts = parseArgs(args);
-  const sourceKind = sqlEngineKind(sourceEngine.kind, 'gbrain migrate'); // SQL on both sides: a Rust source refuses before any read.
+  const sourceKind = sqlEngineKind(sourceEngine.kind, 'gbrain migrate'); // SQL on both sides: an engine without SQL refuses before any read.
   await assertWindowsGraduationPlatform(sourceEngine, opts);
   const migration = { from: sourceKind, to: opts.targetEngine };
   await assertMigrationSeesEveryRow(sourceEngine, { side: 'source', ...migration });

@@ -1,7 +1,6 @@
 /** Contract: sync validation selects matching open worktree requests and excludes other worktrees. */
 import { expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import type { RustEngine } from '../../src/core/rust-engine.ts';
 import type { WriteRequestGroupInsert } from '../../src/core/engine-sql/persistence-journal.ts';
 import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
@@ -9,16 +8,9 @@ const { parityTest } = parityArms(testBackends());
 const id = '50000000-0000-4000-8000-000000000001';
 const other = '50000000-0000-4000-8000-000000000002';
 async function seed(engine: BrainEngine, backend: string) {
-  const incarnation = backend === 'rust'
-    ? (await (engine as RustEngine).openStore('insertWriteRequestGroup').brain.readSourceState('default')).incarnation
-    : (await engine.readSourceMembership('default'))!.incarnation;
-  if (backend === 'rust') {
-    const brain = (engine as RustEngine).openStore('insertWriteRequestGroup').brain;
-    await brain.insertWorktree({ id }); await brain.insertWorktree({ id: other }); await brain.lockPersistenceCounters(['checkpoint-fixture']);
-  } else {
-    await engine.executeRaw('INSERT INTO persistence_worktrees(id) VALUES($1::uuid),($2::uuid)', [id, other]);
-    await engine.lockPersistenceCounters(['checkpoint-fixture']);
-  }
+  const incarnation = (await engine.readSourceMembership('default'))!.incarnation;
+  await engine.executeRaw('INSERT INTO persistence_worktrees(id) VALUES($1::uuid),($2::uuid)', [id, other]);
+  await engine.lockPersistenceCounters(['checkpoint-fixture']);
   const group = (worktreeId: string, requestId: string): WriteRequestGroupInsert => ({ principalKind: 'local_cli', principalId: 'checkpoint-fixture', operation: 'submit_job', sourceId: 'default', sourceIncarnation: incarnation,
     worktreeId, topologyGeneration: null, authority: {}, admitterVersion: 'fixture', admitterHostId: null, counterKeys: ['checkpoint-fixture'], items: [{ requestId, pageId: null, slug: `notes/${requestId}`, digest: 'fixture', intent: { kind: 'managed_sync_import', runId: 'fixture-run', index: 2 }, intentBytes: 1, terminalReservation: 1, clientRequestId: null }] });
   const [matching] = await engine.insertWriteRequestGroup(group(id, '51000000-0000-4000-8000-000000000001'));

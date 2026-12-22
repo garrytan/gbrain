@@ -6,8 +6,7 @@
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: building, replacing and sweeping a segmented page gives the
  *    same manifest, texts, chunks, refusals and sweep counts on every engine
- *    arm (PGLite always; Postgres with DATABASE_URL; Rust later through
- *    test/engine-parity/harness.ts).
+ *    arm (PGLite always; Postgres with DATABASE_URL).
  *  - Regression: an engine that publishes a different live generation,
  *    accepts a stale flip, keeps or drops the wrong rows in a sweep, or
  *    loses a derivation watermark: large-page reads and incremental

@@ -5,7 +5,6 @@
  */
 import { expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import type { RustEngine } from '../../src/core/rust-engine.ts';
 import type { WriteRequestGroupInsert } from '../../src/core/engine-sql/persistence-journal.ts';
 import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
@@ -15,13 +14,10 @@ const principal = '00000000-0000-4000-8000-000000000010';
 const request = '00000000-0000-4000-8000-000000000011';
 const worktree = '00000000-0000-4000-8000-000000000012';
 async function seedQueuedRequest(engine: BrainEngine, backend: string) {
-  const source = backend === 'rust'
-    ? await (engine as RustEngine).openStore('insertWriteRequestGroup').brain.readSourceState('default')
-    : await engine.readSourceMembership('default');
-  if (backend === 'rust') await (engine as RustEngine).openStore('insertWriteRequestGroup').brain.lockPersistenceCounters(['journal-positive']);
-  else await engine.lockPersistenceCounters(['journal-positive']);
+  const source = await engine.readSourceMembership('default');
+  await engine.lockPersistenceCounters(['journal-positive']);
   const group: WriteRequestGroupInsert = { principalKind: 'local_cli', principalId: principal, operation: 'put', sourceId: 'default',
-    sourceIncarnation: source.incarnation, worktreeId: null, topologyGeneration: null, authority: { fixture: 'journal-positive' },
+    sourceIncarnation: source!.incarnation, worktreeId: null, topologyGeneration: null, authority: { fixture: 'journal-positive' },
     admitterVersion: 'fixture', admitterHostId: null, counterKeys: ['journal-positive'], items: [{ requestId: request, pageId: null,
       slug: 'notes/journal-positive', digest: 'journal-positive', intent: { claim: 'journal-positive' }, intentBytes: 12, terminalReservation: 100, clientRequestId: null }] };
   return (await engine.insertWriteRequestGroup(group))[0]!;
@@ -55,11 +51,7 @@ parityTest('journal progress, outstanding counts and recovery scans return popul
   methods: ['insertWriteRequestGroup', 'readWriteRequestProgress', 'countOutstandingBySource', 'insertTopologyChange', 'listTopologyRecoveries'],
 }, async (engine, backend) => {
   const queued = await seedQueuedRequest(engine, backend);
-  if (backend === 'rust') {
-    await (engine as RustEngine).openStore('listTopologyRecoveries').brain.insertWorktree({ id: worktree, ownerHostId: principal });
-  } else {
-    await engine.executeRaw('INSERT INTO persistence_worktrees(id,owner_host_id) VALUES ($1::uuid,$2::uuid)', [worktree, principal]);
-  }
+  await engine.executeRaw('INSERT INTO persistence_worktrees(id,owner_host_id) VALUES ($1::uuid,$2::uuid)', [worktree, principal]);
   const topology = await engine.insertTopologyChange({ principalId: principal, requestId: id, digest: 'recovering-fixture', operation: 'remove',
     sourceId: 'default', sourceIncarnation: null, worktreeIds: [worktree], state: 'recovering', recovery: { worktreeId: worktree }, terminalBytes: 20, outcome: null });
   const progress = await engine.readWriteRequestProgress(queued.id);

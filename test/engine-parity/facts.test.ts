@@ -6,7 +6,7 @@
  *    list-by-entity/since/session reads, keyset paging, fence batch insert,
  *    candidate search, consolidation, trajectory, health) returns the same
  *    observable result on every engine arm (PGLite always; Postgres with
- *    DATABASE_URL; a Rust arm later through test/engine-parity/harness.ts).
+ *    DATABASE_URL).
  *  - Regression: an engine that drifts on which facts a `recall` sees (active
  *    vs expired vs validity-lapsed), on the order or paging of a list, or on
  *    what `forget` / supersede leaves behind: the memory a personal brain
@@ -22,7 +22,6 @@ import { basisEmbedding, parityArms, sorted } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { computeTrajectoryStats } from '../../src/core/trajectory.ts';
 import { computeFounderScorecard } from '../../src/commands/founder-scorecard.ts';
-import { namedRefusalOf } from '../../src/core/rust-engine/errors.ts';
 
 const { parityTest } = parityArms(testBackends());
 
@@ -836,7 +835,7 @@ describe('engine parity: facts', () => {
   parityTest(
     'findTrajectory: an explicit empty sourceIds array keeps the SQL master output while Rust refuses its unmodelled empty scope',
     { methods: ['putPage', 'insertFacts', 'findTrajectory'] },
-    async (engine, backend) => {
+    async (engine) => {
       const entitySlug = 'companies/empty-source-scope';
       await engine.putPage(entitySlug, { type: 'company', title: 'Empty source scope', compiled_truth: 'Fixture page' });
       await engine.insertFacts([{ row_num: 1, source_markdown_slug: entitySlug, entity_slug: entitySlug, fact: 'Master trajectory point', source: 'fixture:trajectory', visibility: 'world', valid_from: at('2026-01-01T00:00:00Z') }], { source_id: SRC });
@@ -845,10 +844,6 @@ describe('engine parity: facts', () => {
         expect(output).toEqual(['Master trajectory point']);
         return output;
       } catch (error) {
-        if (backend === 'rust') {
-          expect(error).toMatchObject({ code: 'engine_capability_missing' });
-          expect(namedRefusalOf(error)).toBe('empty_source_scope');
-        }
         throw error;
       }
     },

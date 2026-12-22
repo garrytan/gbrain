@@ -12,7 +12,7 @@ export class DerivedLinkLockBusyError extends Error {
 
 /**
  * Run lock acquisitions inside a bounded Postgres `SET LOCAL lock_timeout` window without
- * running pg_settings/set_config SQL on PGLite or Rust. Honors an already shorter caller
+ * running pg_settings/set_config SQL on PGLite. Honors an already shorter caller
  * lock_timeout, maps SQLSTATE 55P03 to DerivedLinkLockBusyError, and restores the prior
  * lock_timeout on success.
  */
@@ -26,7 +26,6 @@ export async function withDerivedLinkLockTimeout<T>(
   }
   switch (tx.kind) {
     case 'pglite':
-    case 'rust':
       return fn();
     case 'postgres':
       break;
@@ -50,13 +49,12 @@ export async function withDerivedLinkLockTimeout<T>(
   return result;
 }
 
-/** Return `{ lockTimeoutMs }` only on engines that honor a Postgres lock_timeout so Rust/PGLite never receive an unsupported option (#9535). */
+/** Return `{ lockTimeoutMs }` only on engines that honor a Postgres lock_timeout so PGLite never receives an unsupported option (#9535). */
 export function derivedLinkLockTimeoutOpt(kind: BrainEngine['kind'], timeoutMs: number): { lockTimeoutMs?: number } {
   switch (kind) {
     case 'postgres':
       return { lockTimeoutMs: timeoutMs };
     case 'pglite':
-    case 'rust':
       return {};
     default: {
       const unreachable: never = kind;
@@ -65,7 +63,7 @@ export function derivedLinkLockTimeoutOpt(kind: BrainEngine['kind'], timeoutMs: 
   }
 }
 
-/** Bound page-guard acquisition on Postgres without running pg_settings/set_config SQL on PGLite or Rust. */
+/** Bound page-guard acquisition on Postgres without running pg_settings/set_config SQL on PGLite. */
 export async function lockDerivedLinkPages(
   tx: Pick<BrainEngine, 'kind' | 'executeRaw' | 'lockPageKeys'>,
   keys: Parameters<BrainEngine['lockPageKeys']>[0],

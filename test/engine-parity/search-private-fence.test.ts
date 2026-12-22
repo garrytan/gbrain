@@ -19,7 +19,6 @@ import { describe, expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { withEngineScope } from '../../src/core/engine-scope.ts';
 import { noteSchemaVersion } from '../../src/core/migrate-pending.ts';
-import type { RustEngine } from '../../src/core/rust-engine.ts';
 import { LATEST_SCHEMA_VERSION } from '../../src/core/schema-migrations/latest.generated.ts';
 import { parityArms, type ParityBackend } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
@@ -35,11 +34,6 @@ const FENCE = `<!--- gbrain:takes:begin -->\n| # | claim | kind | who | weight |
 /** The default put of the engine's own arm: native and chunking on Rust, the typed put (no chunking) on the SQL arms. */
 async function defaultPut(engine: BrainEngine, backend: ParityBackend): Promise<void> {
   const page = { type: 'note', title: 'Heron Overview', compiled_truth: `heron overview of the marsh\n\n${FENCE}\n`, timeline: '' } as const;
-  if (backend === 'rust') {
-    const own = arms().find((arm) => arm.backend === 'rust')!.engine as unknown as RustEngine;
-    await own.openStore('putPage').brain.putPage(WORLD, page, {});
-    return;
-  }
   await engine.putPage(WORLD, page);
 }
 

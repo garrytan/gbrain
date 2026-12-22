@@ -148,6 +148,13 @@ describe('#2185 acceptance — real usage stays legal', () => {
     expect(findUnknownOpFlag(search, ['needle', '--source', 'y', BOGUS])).toBe(BOGUS);
   });
 
+  test('an unknown option on engine shadow is named by its position, never echoed', () => {
+    for (const args of [['shadow', 'stop', '--sk-secret-token'], ['shadow', 'stop', '--sk-secret-token=/home/alice-example']]) {
+      expect(validateCommandFlags('engine', args)).toBe('(argument 1 of engine shadow stop; it is not shown)');
+    }
+    expect(validateCommandFlags('engine', ['shadow', '--sk-secret-token'])).toBe('(an option of engine shadow; it is not shown)');
+  });
+
   test('--json=<v> is coherent between validator and parser (no positional corruption)', async () => {
     const { parseOpArgs } = await import('../src/cli/main.ts');
     const search = operationsByName.search;

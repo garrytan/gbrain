@@ -142,7 +142,7 @@ function isMissingTableStubError(err: unknown): boolean {
   return /relation\s+"[^"]+"\s+does\s+not\s+exist|no\s+such\s+table/i.test(msg);
 }
 
-/** Byte-order comparison of two strings, as UTF-8 text sorts (the Rust store's order), not UTF-16 code units. */
+/** Byte-order comparison of two strings, as UTF-8 text sorts, not UTF-16 code units. */
 function compareBytes(a: string, b: string): number {
   return Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
 }

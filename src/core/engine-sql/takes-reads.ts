@@ -1,8 +1,7 @@
 /**
- * The small reads that doctor, onboarding, the fact purge, the fence import, the scorecard's MCP count and the take
- * supersession repair made through `executeRaw`: take counts and rows, the pages whose salience weight lags their
- * takes, and whether a source owns unresolved code edges. SQL once for both engines, so a store that is not SQL
- * serves the same members (rust/docs/store/takes-reads.md).
+ * The small reads that doctor, onboarding, the fact purge, the fence import, the scorecard's MCP count and the
+ * take supersession repair made through `executeRaw`: take counts and rows, the pages whose salience weight lags
+ * their takes, and whether a source owns unresolved code edges.
  *
  * Every function takes the engine (or transaction) it runs on. Counts come back as numbers.
  */

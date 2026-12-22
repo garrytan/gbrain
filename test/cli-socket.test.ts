@@ -111,17 +111,6 @@ const NOT_READ_BEHAVIOR = new Set([
   'GBRAIN_PG_ALLOW_MD5_AUTH', 'GBRAIN_FACTS_NON_NAME_TOKENS',
   // Opt-in usage telemetry: only the telemetry client reads these, after a command ends; no read's answer depends on them.
   'GBRAIN_TELEMETRY', 'GBRAIN_TELEMETRY_KEY', 'GBRAIN_TELEMETRY_SOURCE', 'GBRAIN_TELEMETRY_URL', 'GBRAIN_TEST_BLOCK_LIVE_TELEMETRY',
-  // Rust engine addon path: only the addon loader reads it, and no read path calls the loader yet.
-  // Move it to READ_BEHAVIOR_ENV when a brain can be served by the Rust engine.
-  'GBRAIN_RUST_ENGINE_ADDON',
-  // Set by the shadow supervisor for its own child process so the child never shadows (and, as the session nonce, binds the child's asks to it); no caller exports either and no read reads them.
-  'GBRAIN_SHADOW_CHILD', 'GBRAIN_SHADOW_SESSION',
-  // Shadow capture's kill switch only stops recording; an answer never changes.
-  'GBRAIN_SHADOW_CAPTURE',
-  // Read only by the nightly shadow replay, which refuses by name when it is set (the Postgres arm is not in this release).
-  'GBRAIN_SHADOW_REPLAY_POSTGRES_URL',
-  // Read only by `gbrain engine shadow seed` (a local CLI command, never a socket read) to set the seed's time budget.
-  'GBRAIN_SHADOW_SEED_BUDGET_MINUTES',
   'GBRAIN_SCHEMA_AUDIT_VERBOSE', 'GBRAIN_SCHEMA_LOCK_TIMEOUT_SECONDS', 'GBRAIN_SCHEMA_PACK_MAX_BYTES', 'GBRAIN_SCHEMA_PACK_WARN_BYTES',
   'GBRAIN_INITSCHEMA_LOCK_TIMEOUT_SECONDS', 'GBRAIN_INIT_SKIP_EMBED_CHECK', 'GBRAIN_INIT_SKIP_FIRST_RUN', 'GBRAIN_IN_AGENT_SETUP', 'GBRAIN_INTERACTIVE', 'GBRAIN_NON_INTERACTIVE', 'GBRAIN_AGENT_OUTPUT',
   'GBRAIN_BOOTSTRAP_ABORT_AFTER', 'GBRAIN_SEAT', 'GBRAIN_CORE', 'GBRAIN_PRESSURE', 'GBRAIN_CONTEXT_FOLDING', 'GBRAIN_PROMPT_CACHE_MODE', 'GBRAIN_PAYLOAD', 'GBRAIN_DESCRIPTION', 'GBRAIN_HARNESS_MARKER_VALUE',

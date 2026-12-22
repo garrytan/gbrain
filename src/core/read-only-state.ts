@@ -3,7 +3,7 @@
  *
  * Kept separate from read-only-engine.ts so hot/always-loaded modules
  * (engine-scope, statement-deadline, degraded-engine, status, cycle, persistence)
- * never pull in shadow/write-map.ts or shadow/sql-writes.ts at startup, and so
+ * never pull in engine-write-map.ts or sql-writes.ts at startup, and so
  * read-only membership checks never read properties or symbols on arbitrary
  * test doubles or wildcard Proxies.
  */

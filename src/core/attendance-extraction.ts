@@ -51,8 +51,6 @@ const TRANSCRIPT_SLUG_PREFIXES: readonly string[] = [
 
 /**
  * Whether a page may author canonical person --attended--> origin links.
- * Keep in exact parity with is_attendance_origin_page in
- * rust/crates/gbrain-store/src/link_queries.rs.
  */
 export function isAttendanceOriginPage(page: {
   type: string;

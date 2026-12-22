@@ -38,7 +38,6 @@ import { findInvalidParam, normalizeOptionalParams, validateParams } from '../sr
 import { linkEntityIdentity, listEntityIdentities } from '../src/core/entity-identity.ts';
 import { getCachedTraversal, putCachedTraversal, type CacheKey } from '../src/core/code-intel/traversal-cache.ts';
 import { readPageLinksFence } from '../src/core/links-fence.ts';
-import { removeLink as rustStoreMemberRemoveLink } from '../src/core/rust-engine/store-members/links.ts';
 import { prepareManualLinkMutation } from '../src/core/persistence/manual-links.ts';
 import { addGroup, addMember, bindCredential } from '../src/core/access/members.ts';
 import { setOwner } from '../src/core/access/owner.ts';
@@ -184,76 +183,6 @@ describe('strictOptional ParamDef schema & validate-params unit contract', () =>
     }
   });
 
-  test('TS Rust NAPI bridge (store-members/links.ts) preserves independent (linkType, linkSource) dimensions from dispatchToolCall through brain.removeLink', async () => {
-    const calls: Array<{ from: string; to: string; opts: Record<string, unknown> }> = [];
-    const fakeBrain = {
-      listConfigKeys: async () => [],
-      getConfig: async () => null,
-      removeLink: (from: string, to: string, opts: Record<string, unknown>) => {
-        calls.push({ from, to, opts });
-        return 1;
-      },
-    };
-    const fakeEngine = {
-      kind: 'rust',
-      capabilities: new Set(['access_control']),
-      getConfig: async () => null,
-      getAllConfig: async () => ({}),
-      getConfigValues: async () => ({}),
-      listConfigKeys: async () => [],
-      readFolderAccess: async () => ({ enabled: false, rules: [] }),
-      readGuestSourceRow: async () => ({ hidden: false, source_id: null }),
-      readManagedModeRows: async () => [{ enabled: false }],
-      executeRaw: async () => [],
-      removeLink: (from: string, to: string, linkType?: string, linkSource?: string, opts?: { fromSourceId?: string; toSourceId?: string }) =>
-        rustStoreMemberRemoveLink(fakeBrain as never, from, to, linkType, linkSource, opts),
-    } as unknown as BrainEngine;
-
-    const cases: Array<{ args: Record<string, unknown>; expectedType: string | undefined; expectedSource: string | undefined }> = [
-      { args: { link_type: '' }, expectedType: '', expectedSource: undefined },
-      { args: { link_type: '', link_source: 'citation-graph' }, expectedType: '', expectedSource: 'citation-graph' },
-      { args: { link_type: 'works_at' }, expectedType: 'works_at', expectedSource: undefined },
-      { args: { link_type: 'works_at', link_source: 'manual' }, expectedType: 'works_at', expectedSource: 'manual' },
-      { args: { link_source: 'citation-graph' }, expectedType: undefined, expectedSource: 'citation-graph' },
-      { args: {}, expectedType: undefined, expectedSource: undefined },
-    ];
-
-    for (const c of cases) {
-      calls.length = 0;
-      const out = parseDispatch(await dispatchToolCall(
-        fakeEngine,
-        'remove_link',
-        { from: 'people/alice-example', to: 'companies/acme-example', ...c.args },
-        { remote: false, sourceId: 'default' },
-      ));
-      expect(out.isError, JSON.stringify({ c, out })).toBe(false);
-      expect(calls.length).toBe(1);
-      expect(calls[0]!.opts.linkType).toBe(c.expectedType);
-      expect(calls[0]!.opts.linkSource).toBe(c.expectedSource);
-    }
-
-    // Invalid selectors fail closed BEFORE touching the Rust NAPI bridge.
-    for (const bad of [
-      { link_source: '' },
-      { link_type: '', link_source: '' },
-      { link_type: '   ' },
-      { link_source: '   ' },
-      { link_type: null },
-      { link_source: null },
-      { link_type: '', link_source: null },
-    ]) {
-      calls.length = 0;
-      const out = parseDispatch(await dispatchToolCall(
-        fakeEngine,
-        'remove_link',
-        { from: 'people/alice-example', to: 'companies/acme-example', ...bad },
-        { remote: false, sourceId: 'default' },
-      ));
-      expect(out.isError, JSON.stringify(bad)).toBe(true);
-      expect(out.code, JSON.stringify(bad)).toBe('invalid_params');
-      expect(calls.length).toBe(0);
-    }
-  });
 });
 
 for (const backend of testBackends()) {

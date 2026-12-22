@@ -10,9 +10,8 @@ import { reportPersistenceCliError } from './persistence-delegate.ts';
 import { parseRefreshArgs, printRefreshOutcome } from './sources-refresh.ts';
 
 /**
- * A live owner (`gbrain serve` on a PGLite or Rust brain) holds the database and its writer
- * lock; `gbrain sources refresh` runs inside that owner over the local
- * persistence socket instead of waiting on or failing at the lock. Output and
+ * A live owner holds the database and its writer lock; `gbrain sources refresh` runs inside that
+ * owner over the local persistence socket instead of waiting on or failing at the lock. Output and
  * refusals print exactly as a local refresh's do.
  */
 export async function maybeDelegateSourcesRefresh(hostConfig: GBrainConfig | null, args: string[]): Promise<boolean> {

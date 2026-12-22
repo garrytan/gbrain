@@ -120,7 +120,6 @@ describe('Wave 1B strict telemetry & engine isolation guard', () => {
       'src/core/engine.ts',
       'src/core/pglite-engine.ts',
       'src/core/postgres-engine.ts',
-      'src/core/rust-engine/',
       'src/core/schema-migrations/',
       'src/schema',
       'src/mcp/',

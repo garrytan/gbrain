@@ -143,7 +143,7 @@ export function checkedManagedPaths(root: string | null, input: unknown): string
   return paths;
 }
 
-/** `databaseName` is the data directory under `.gbrain` the receipt must name: `brain.pglite` unless a Rust backup reads it. */
+/** `databaseName` is the data directory under `.gbrain` the receipt must name. */
 export function readInstallReceipt(root: string, databaseName = 'brain.pglite'): AgentInstallReceipt | null {
   const path = installReceiptPath(root);
   assertNoSymlinks(path);

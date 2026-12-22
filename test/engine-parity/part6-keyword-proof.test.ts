@@ -3,7 +3,6 @@ import { expect } from 'bun:test';
 import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { chunk, seedPage } from './chunk-fixtures.ts';
-import { RustEngine } from '../../src/core/rust-engine.ts';
 import { BACKFILL_RANGE } from '../../src/core/search-vector-backfill.ts';
 
 const { parityTest } = parityArms(testBackends());
@@ -23,10 +22,6 @@ async function seedPagesBounded(engine: Parameters<typeof seedPage>[0], count: n
 }
 
 async function pageId(engine: Parameters<typeof seedPage>[0], backend: string, slug: string): Promise<number> {
-  if (backend === 'rust') {
-    const snapshot = await (engine as RustEngine).openStore('keyword backfill cursor fixture').brain.readPageSnapshot(slug, { sourceId: 'default' });
-    return Number(snapshot.page.id);
-  }
   return Number((await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug = $1', [slug]))[0]!.id);
 }
 
@@ -63,7 +58,7 @@ parityTest('keyword backfill resumes above a nonzero cursor and advances across 
   await seedPage(engine, { slug: 'notes/cursor-before', input: { type: 'note', title: 'Before cursor', compiled_truth: 'before cursor', timeline: '' } });
   const before = await pageId(engine, backend, 'notes/cursor-before');
   await seedPage(engine, { slug: 'notes/cursor-after', input: { type: 'note', title: 'After cursor', compiled_truth: 'after cursor', timeline: '' } });
-  if (backend !== 'rust') await engine.executeRaw('UPDATE pages SET id = 50001 WHERE slug = $1', ['notes/cursor-after']);
+  await engine.executeRaw('UPDATE pages SET id = 50001 WHERE slug = $1', ['notes/cursor-after']);
   const checkpoint = 'part6-sparse-resume';
   await engine.setConfig(`backfill.${checkpoint}.last_id`, String(before));
   const ticks: number[] = [];
@@ -126,47 +121,9 @@ parityTest('an existing English facts index stays present with populated facts',
   return { state, facts: facts.map(row => row.fact) };
 });
 
-type KeywordRefusal = { code?: unknown; reason?: unknown; message?: unknown };
-type ExpectedKeywordRefusal = { code: unknown; reason: unknown; message: unknown };
-
-const SpanishRefusals = {
-  replaceSearchVectorTriggerFunction: {
-    code: 'engine_capability_missing',
-    reason: 'keyword_search',
-    message: 'This brain\'s engine does not support replaceSearchVectorTriggerFunction (keyword language spanish (the store indexes english only)) yet (it needs the keyword_search capability), so nothing ran.',
-  },
-  ensureFactsKeywordIndex: {
-    code: 'engine_capability_missing',
-    reason: 'keyword_search',
-    message: 'This brain\'s engine does not support ensureFactsKeywordIndex (keyword language spanish (the store indexes english only)) yet (it needs the keyword_search capability), so nothing ran.',
-  },
-} as const;
-
-async function assertSpanishRefusals(runs: ReadonlyArray<() => Promise<unknown>>, expected: ExpectedKeywordRefusal): Promise<never> {
-  const errors = await Promise.all(runs.map(async run => {
-    try {
-      await run();
-      return null;
-    } catch (error) {
-      return error;
-    }
-  }));
-  expect(errors.map(error => {
-    const refusal = error as KeywordRefusal | null;
-    return refusal && { code: refusal.code, reason: refusal.reason, message: refusal.message };
-  })).toEqual(runs.map(() => expected));
-  throw errors[0] ?? new Error('expected exact Spanish keyword refusals for pages and chunks');
-}
-
 parityTest('a Spanish trigger replacement changes SQL pg_proc bodies while the native English-only store refuses it', {
   methods: ['replaceSearchVectorTriggerFunction'],
-}, async (engine, backend) => {
-  if (backend === 'rust') return assertSpanishRefusals([
-    () => engine.replaceSearchVectorTriggerFunction('pages', 'spanish'),
-    () => engine.replaceSearchVectorTriggerFunction('chunks', 'spanish'),
-  ],
-    SpanishRefusals.replaceSearchVectorTriggerFunction,
-  );
+}, async (engine) => {
   await engine.replaceSearchVectorTriggerFunction('pages', 'spanish');
   await engine.replaceSearchVectorTriggerFunction('chunks', 'spanish');
   const triggers = await engine.executeRaw<{ proname: string; prosrc: string }>(
@@ -182,11 +139,7 @@ parityTest('a Spanish trigger replacement changes SQL pg_proc bodies while the n
 
 parityTest('a Spanish facts keyword index is real on SQL engines while the native English-only store refuses it', {
   methods: ['ensureFactsKeywordIndex'],
-}, async (engine, backend) => {
-  if (backend === 'rust') return assertSpanishRefusals([
-    () => engine.ensureFactsKeywordIndex('spanish')],
-    SpanishRefusals.ensureFactsKeywordIndex,
-  );
+}, async (engine) => {
   expect(await engine.ensureFactsKeywordIndex('spanish')).toBe('swapped');
   const [factsIndex] = await engine.executeRaw<{ definition: string }>(
     "SELECT pg_get_indexdef(to_regclass('idx_facts_fts')) AS definition",

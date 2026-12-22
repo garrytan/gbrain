@@ -515,7 +515,6 @@ describe('Relay v2 full-closure canary --v2, startup admission gate, isolation g
       'core/engine-factory.ts',
       'core/pglite-engine.ts',
       'core/postgres-engine.ts',
-      'core/rust-engine/index.ts',
       'core/operations.ts',
       'core/operation-manifest.ts',
       'mcp/dispatch.ts',

@@ -1,9 +1,9 @@
 import type {StoredTimelineRow} from '../engine.ts';
 /**
  * The reads the CLI import and extract paths ran through `executeRaw` before they had typed members
- * (docs/research/rust-cli-executeraw-map.md, "Source lists and source rows", "Guest-source checks", "Extract reads").
- * Each function keeps the statement text its call site ran, so PGLite and Postgres answer exactly as before; a Rust
- * brain answers from its store (rust/crates/gbrain-store/src/cli_reads/import.rs).
+ * (docs/research/rust-cli-executeraw-map.md, "Source lists and source rows", "Guest-source checks", "Extract
+ * reads"). Each function keeps the statement text its call site ran, so PGLite and Postgres answer exactly as
+ * before.
  */
 import type { PageTrustLookup, PageTrustRow, RowTrustLookup, RowTrustRow } from '../engine.ts';
 import { guestSourceSql } from '../guests/note.ts';

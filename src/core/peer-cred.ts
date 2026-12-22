@@ -5,9 +5,8 @@
  * Linux architectures whose SO_PEERCRED constant differs) report unsupported,
  * and the serve then refuses to open the CLI socket at all (fail closed).
  *
- * Shared by the warm CLI socket (src/core/cli-socket/, through its peer-cred.ts re-export) and the Rust engine's
- * owner socket (src/core/rust-engine/owner-ipc/). It lives outside cli-socket/ so a serve with the CLI socket off
- * loads no cli-socket module (test/serve-cli-socket-off.test.ts) even though the owner socket checks peers.
+ * It lives outside cli-socket/ so a serve with the CLI socket off loads no cli-socket module
+ * (test/serve-cli-socket-off.test.ts) even though the owner socket checks peers.
  */
 import type { Socket } from 'node:net';
 

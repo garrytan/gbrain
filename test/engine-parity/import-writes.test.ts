@@ -7,8 +7,7 @@
  *    delete, chunker-version stamp, text seal, in-place chunk moves, the reuse
  *    read, frontmatter tag prune and batched tag add, derived-alias replace,
  *    origin refresh, seal-state read) leaves the same observable rows on every
- *    engine arm (PGLite always; Postgres with DATABASE_URL; a Rust arm later
- *    through test/engine-parity/harness.ts).
+ *    engine arm (PGLite always; Postgres with DATABASE_URL).
  *  - Regression: an engine that clears the text seal on the keep-set delete,
  *    deletes tags an explicit add owns, drops frontmatter aliases with the
  *    derived ones, or crosses sources would corrupt re-imports silently.

@@ -1,8 +1,7 @@
 /**
- * The `access_tokens` insert the legacy-token mint runs, as a typed member (rust/docs/store/access-tokens.md): one
- * token row at grant revision 1. SQL once for both engines, so a store that is not SQL serves the same member.
- * The list, the revokes and the bearer reads are in engine-sql/access-credentials.ts.
- * A column a brain's migrations have not added raises Postgres's undefined-column error (42703) on the SQL engines.
+ * The `access_tokens` insert the legacy-token mint runs, as a typed member: one token row at grant revision 1. The
+ * list, the revokes and the bearer reads are in engine-sql/access-credentials.ts. A column a brain's migrations
+ * have not added raises Postgres's undefined-column error (42703) on the SQL engines.
  */
 import type { BrainEngine } from '../engine.ts';
 

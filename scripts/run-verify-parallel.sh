@@ -83,8 +83,6 @@ CHECKS=(
   "check:orphan-modules"
   # agent contract v1 (A2): generated docs/guides/error-codes.md matches the registry
   "check:error-codes"
-  # internal/docs/designs/rust-engine/status.md matches the Rust member table and status-inputs.json
-  "check:rust-engine-status"
   # #5575 ENG-16: write-gate detector patterns are bounded and window-safe
   "check:write-gate-regex"
   # agent contract v1 scanner (B9): shrink-only per-rule baselines
@@ -217,7 +215,7 @@ CHECKS=(
   # Goal (a) (refactor wave 1): engine SQL only shrinks; baseline
   # scripts/engine-sql-baseline.tsv.
   "check:engine-sql-ratchet"
-  # D6 (docs/designs/RUST_ENGINE.md): raw SQL outside the engines and two-way
+  # D6: raw SQL outside the engines and two-way
   # pglite/postgres branches only fall; baselines scripts/engine-raw-sql-baseline.tsv
   # and scripts/engine-kind-branches-baseline.tsv.
   "check:engine-raw-sql-ratchet"

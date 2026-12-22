@@ -1,4 +1,4 @@
-# Engine-kind branch ratchet baseline (D6, docs/designs/RUST_ENGINE.md "Engine selection"). Enforced by
+# Engine-kind branch ratchet baseline (D6). Enforced by
 # scripts/check-engine-kind-branches.ts via `bun run check:engine-kind-branches` (in verify).
 # Rows: path<TAB>metric<TAB>count[<TAB>note]. Two-way pglite/postgres comparisons per file under src/, outside the engines.
 # Generated from the tree at its own commit (`bun scripts/check-engine-kind-branches.ts --print`).
@@ -44,6 +44,7 @@ src/commands/doctor/checks/schema-function-bodies.ts	kind_compare	1
 src/commands/doctor/checks/schema-health.ts	kind_compare	2
 src/commands/doctor/checks/segmented-storage.ts	kind_compare	1
 src/commands/doctor/checks/session-lane.ts	kind_compare	1
+src/commands/doctor/checks/shadow-leftovers.ts	kind_compare	1	the retired engine's shadow mode installed triggers only in Postgres brains, so only those are read
 src/commands/doctor/checks/vector-plan.ts	kind_compare	1
 src/commands/doctor/checks/verbs-reflex.ts	kind_compare	3
 src/commands/doctor/last-known.ts	kind_compare	1
@@ -168,6 +169,7 @@ src/core/persistence/page-advisories.ts	kind_compare	1
 src/core/persistence/pool-capacity.ts	kind_compare	2
 src/core/persistence/preadmit-cache.ts	kind_compare	1
 src/core/persistence/publication-deadline.ts	kind_compare	2
+src/core/persistence/resident-owner.ts	kind_compare	1	only a PGLite brain has one resident owner process per data directory; it takes a config, not an engine, so there is no capability set to ask
 src/core/persistence/service.ts	kind_compare	3
 src/core/persistence/sync-group.ts	kind_compare	1
 src/core/persistence/sync-pass-fold.ts	kind_compare	1
@@ -219,8 +221,8 @@ src/core/sql-engine-kind.ts	kind_compare	2	came from #9631 (the Rust engine shel
 src/core/statement-deadline.ts	kind_compare	1
 src/core/sync-concurrency.ts	kind_compare	2
 src/core/sync-identity-downgrades.ts	kind_compare	1
+src/core/telemetry/client.ts	kind_compare	2	opt-in telemetry's deployment label (deploymentOf): it names the engine for the report and sends 'unknown' for any other kind, so a third engine never falls into a pglite or postgres branch
 src/core/vector-index.ts	kind_compare	4
 src/core/vector-prewarm.ts	kind_compare	2
 src/mcp/resolve-ipc-binding.ts	kind_compare	1
 src/mcp/status-mode.ts	kind_compare	1
-src/core/telemetry/client.ts	kind_compare	2	opt-in telemetry's deployment label (deploymentOf): it names the engine for the report and sends 'unknown' for any other kind, so a third engine never falls into a pglite or postgres branch

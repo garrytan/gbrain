@@ -417,7 +417,7 @@ async function stressFile(ctx: RunContext, file: string, profile: Profile, first
     const seed = seedBase + index - 1;
     const it = await runIteration(ctx, file, profile, index, seed, database);
     // A file whose every test skips for a known reason is not stressed. On a database arm that never connected, only recorded
-    // skips plus a receipt-checked owning lane (the Rust addon its lane builds, say) explain it; anything else stays a failure.
+    // skips plus a receipt-checked owning lane explain it; anything else stays a failure.
     const unconnected = database && it.databaseActivity === 0;
     const allSkipped = !it.failures.length && index === first && it.executed === 0;
     const reason = !allSkipped ? null : unconnected ? (it.skipped > 0 ? receiptLaneReason(file) : null) : skipReason(file);

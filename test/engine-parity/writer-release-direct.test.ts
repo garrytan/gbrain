@@ -5,18 +5,11 @@
  */
 import { expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import type { RustEngine } from '../../src/core/rust-engine.ts';
 import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 const { parityTest } = parityArms(testBackends());
 const id = '90000000-0000-4000-8000-000000000001';
 async function fixtureStore(engine: BrainEngine, backend: string) {
-  if (backend === 'rust') {
-    const held = await engine.writerReleaseStore();
-    await expect(held.adminLockValue()).rejects.toMatchObject({ code: 'engine_capability_missing' });
-    const rust = engine as RustEngine;
-    Object.defineProperty(rust, 'capabilities', { value: new Set([...rust.capabilities, 'managed_persistence']), configurable: true });
-  }
   return engine.writerReleaseStore();
 }
 parityTest('writer release empty blockers and bindings match the SQL facade', {

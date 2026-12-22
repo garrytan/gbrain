@@ -3,7 +3,7 @@
 These maps describe what TypeScript gbrain does today, so a Rust storage engine
 and, later, a Rust binary can match it. TypeScript gbrain is the reference.
 `garrytan/gbrain-evals` is the parity oracle. The plan of record is
-[docs/designs/RUST_ENGINE.md](../../designs/RUST_ENGINE.md) (PR #9593). The
+[docs/designs/RUST_ENGINE.md](https://github.com/garrytan/gbrain/blob/archive/legacy-rust-engine/internal/docs/designs/RUST_ENGINE.md) (PR #9593). The
 draft in [docs/plans/PLAN.md](../../plans/PLAN.md) is kept as research.
 
 The maps are research only. They describe the code at a pinned commit, not a

@@ -1,6 +1,5 @@
 /**
- * The persistence consumer's idle probe: one SQL implementation for both engines (Rust engine persistence, effect worker
- * lane).
+ * The persistence consumer's idle probe: one SQL implementation for both engines.
  *
  * `consumer.ts` `hasWork` sends one statement that mirrors the selection predicates of every worker a full tick fans out
  * to: a claimable write, a worktree recovery, an expired unpublished claim, a claimable effect, an effect recovery, a

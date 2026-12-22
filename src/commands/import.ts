@@ -58,7 +58,6 @@ import { isEngineCapabilityRefusal } from '../core/engine-capability-refusal.ts'
 import { readPageBodyPolicy } from '../core/page-body/limits.ts';
 import { importSourceRefusal } from './import-source-refusal.ts';
 import { extractImportLinks, importLinksJsonFields, importLinksResultFields, importLinksSummaryLines } from './import-links.ts';
-import { wrapShadowSibling } from '../shadow/state.ts';
 import { errnoCodeOf, errorMessageOf, isConfirmedMissingError, parseGitUnreadableDirs, type UncheckablePath } from './sync/uncheckable.ts';
 import { formatRemovableVolumeTccMessage, handleRemovableVolumeWalkError } from '../core/macos-removable-volume.ts';
 import { assertHostRemovableVolumeReadable, hostMacOsVolumeProbe, rethrowHostRemovableVolumeTcc } from './macos-removable-volume-host.ts';
@@ -810,8 +809,8 @@ export async function runImport(
         if (e !== signal.reason && !(e instanceof Error && e.name === 'AbortError')) throw e;
         return;
       }
-      // An engine that cannot run this import refuses it; that is not this file's failure, so no file is listed as failed and no
-      // ledger row is written for it (the run ends with the refusal, as master's first raw statement ended it on a Rust brain).
+      // An engine that cannot run this import refuses it; that is not this file's failure, so no file is listed as failed and
+      // no ledger row is written for it.
       if (isEngineCapabilityRefusal(e)) throw e;
       // #5600: an accepted managed import still publishing is not a failure; the next run resumes its request.
       if (acceptedPendingReceipt(e)) { skipped++; console.error(`  Pending: ${relativePath} was accepted and is still publishing; rerun to confirm it.`); }
@@ -903,7 +902,7 @@ export async function runImport(
             if (signal?.aborted) break;
             const eng = new PostgresEngine();
             await connectWithRetry(eng, { database_url: databaseUrl, poolSize: workerPoolSize }, { retryConnectTimeout: true });
-            workerEngines.push(wrapShadowSibling(engine, eng)); // shadow mode samples, follows and observes a worker's writes as the primary's
+            workerEngines.push(eng);
           }
 
           // Thread-safe queue: atomic index counter (JS is single-threaded; the
@@ -1183,8 +1182,8 @@ export async function runImport(
       }
       if (row?.local_path && coversRegisteredRoot && !sourceConfigHasRemoteUrl(row.config) && !isGitTracked && !isConnectorManaged) {
         throwIfInterrupted();
-        // A typed member, not raw SQL: an engine that runs no SQL (Rust) would refuse the statement and the catch
-        // below would swallow it, leaving the folder source "never synced".
+        // A typed member, not raw SQL: an engine that runs no SQL would refuse the statement and the catch below
+        // would swallow it, leaving the folder source "never synced".
         await engine.markSourceSynced(sourceId);
       }
     } catch (error) {

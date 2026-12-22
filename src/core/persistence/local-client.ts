@@ -1,4 +1,4 @@
-/** Engine-free CLI routing to the process that already owns a PGLite brain (and, for administration, a Rust brain). */
+/** Engine-free CLI routing to the process that already owns a PGLite brain. */
 import { randomUUID } from 'node:crypto';
 import { hookSessionCwd } from '../session-cwd.ts';
 import { readFileSync } from 'node:fs';
@@ -130,8 +130,7 @@ export async function maybeDelegateLocalAdministration(
   operation: PersistenceAdminOperation, params: Record<string, unknown>, config: GBrainConfig,
   options: { timeoutMs?: number; startupWaitMs?: number } = {},
 ): Promise<LocalDelegationResult> {
-  // A PGLite lock holder, or a Rust serve owner whose engine reports `persistence_journal` and answers its
-  // persistence socket (resident-owner.ts); any other owner leaves the command to the engine path.
+  // The PGLite brain's lock holder; no holder leaves the command to the engine path.
   const owner = await persistenceResidentOwner(config);
   if (!owner) return { handled: false };
   const { holder, socketPath } = owner;

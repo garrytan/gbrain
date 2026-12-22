@@ -6,8 +6,7 @@ import { WRITER_ADMIN_LOCK_KEY } from '../persistence/admin-contract.ts';
  * counter charges of a topology receipt (persistence/topology-receipts.ts).
  *
  * - `writerReleaseStore` (BrainEngine) returns narrow reads and writes with the row shapes those files decide on, so
- *   the blocker texts, the checks and the error texts stay in the persistence files and a Rust brain hands them the
- *   same store over its own records (src/core/rust-engine/store-members/writer-release.ts). Called on a transaction
+ *   the blocker texts, the checks and the error texts stay in the persistence files. Called on a transaction
  *   engine, every call runs in that transaction; called on the engine, each call is its own statement.
  * - `auditPages` is the page read of the activation preview's drift audit (persistence/reconcile-audit.ts).
  * - `addPersistenceCounters` adds non-negative or negative amounts to one counter row's columns; the CHECK (>= 0)

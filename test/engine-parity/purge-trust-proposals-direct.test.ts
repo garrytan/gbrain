@@ -1,16 +1,15 @@
 /** Contract: purge trust cleanup matches page, fact and take references inside exactly one source. */
 import { expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import type { RustEngine } from '../../src/core/rust-engine.ts';
 import { createSource, parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 const { parityTest } = parityArms(testBackends());
 async function seed(engine:BrainEngine,backend:string,sourceId:string,table:'pages'|'facts'|'takes',id:number,action:'confirm'|'lower_page' = 'confirm') {
   const spec = {action,sourceId,target:{table,id},before:{},proposer:'fixture'};
-  return backend === 'rust' ? (engine as RustEngine).openStore('deletePurgedPageTrustProposals').brain.insertTrustProposal(spec) : engine.insertTrustProposal(spec);
+  return engine.insertTrustProposal(spec);
 }
 async function present(engine:BrainEngine,backend:string,id:number) {
-  return backend === 'rust' ? (engine as RustEngine).openStore('deletePurgedPageTrustProposals').brain.getTrustProposal(id) : engine.getTrustProposal(id);
+  return engine.getTrustProposal(id);
 }
 parityTest('purge trust cleanup deletes selected target rows and keeps other sources', {methods:['deletePurgedPageTrustProposals']}, async (engine,backend) => {
   await createSource(engine,backend,'work');

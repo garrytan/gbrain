@@ -14,12 +14,8 @@
  * 2. Fails when: a member drops or adds a predicate, changes a join, a cast, a limit or a column; sends text other than
  *    master's (Postgres text block); or a member's answer type differs from what the caller read before.
  * 3. Existing coverage: test/engine-parity/timeline-reads.test.ts and open-loops.test.ts compare the engines with each
- *    other through the typed members; neither compares a member with the statement master ran, and a Rust engine has no
- *    raw SQL to run master's text. write-misc-sql-pin.test.ts checks fragments of the text, not the rows.
+ *    other through the typed members; neither compares a member with the statement master ran. write-misc-sql-pin.test.ts checks fragments of the text, not the rows.
  * 4. Seam: none. Real engines, the typed members as the "after", `executeRaw` with master's text as the "before".
- *    Rust: listOpenLoops and readEntityOpenLoops are the members Rust serves among these; with
- *    GBRAIN_TEST_RUST_ARM=1 the Rust members are compared with master's text run on a PGLite brain holding the same
- *    loops. The other members are `raw_sql` on Rust and refuse `engine_capability_missing`, so no Rust row is compared.
  *    `open_loops` has no visibility column and master's two loop reads carry no privacy filter (entity-card.ts skips the
  *    read for a world-only caller in JavaScript, `remote ? [] : ...`, a line this move does not touch), so there is no
  *    private row to add; the source-scoped counterparty rows below are the only filter the statements have.
@@ -38,8 +34,7 @@ import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { pageMeta } from './helpers/page-body-fixtures.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { makeFakeSql } from './helpers/fake-postgres-sql.ts';
-import { createSource, resetArm, type ParityArm } from './engine-parity/harness.ts';
-import { openRustBrain, removeBrainDir, rustArmRequested } from './engine-parity/rust-arm.ts';
+import { resetArm, type ParityArm } from './engine-parity/harness.ts';
 
 // ---------------------------------------------------------------- master's statements, verbatim from 33433faa84
 
@@ -569,70 +564,3 @@ for (const kind of testBackends()) {
   });
 }
 
-// ---------------------------------------------------------------- the Rust arm (opt-in): the two loop reads Rust serves
-
-describe.skipIf(!rustArmRequested())('the Rust members before and after: master\'s loop reads on PGLite against Rust', () => {
-  let rust: BrainEngine;
-  let dir: string;
-  let pglite: PGLiteEngine;
-
-  beforeAll(async () => {
-    const opened = await openRustBrain();
-    rust = opened.engine as unknown as BrainEngine;
-    dir = opened.dir;
-    pglite = new PGLiteEngine();
-    await pglite.connect({ engine: 'pglite' } as never);
-    await pglite.initSchema();
-    // The Rust brain takes the loops through its own member; the PGLite brain through the SQL one. Both hold the same loops.
-    await seedLoopsOn(rust, 'rust');
-    await seedLoopsOn(pglite, 'pglite');
-  }, 120_000);
-  afterAll(async () => {
-    await rust.disconnect();
-    removeBrainDir(dir);
-    await pglite.disconnect();
-  });
-
-  /** Source rows through the arm's own path (Rust has no executeRaw). */
-  async function seedLoopsOn(e: BrainEngine, backend: 'rust' | 'pglite'): Promise<void> {
-    await createSource(e, backend, 'work');
-    for (const l of [
-      loop({ dedupKey: 'k1', counterpartySourceId: 'default', lastActivityAt: T2 }),
-      loop({ dedupKey: 'k2', counterpartySourceId: 'work', lastActivityAt: T2, summary: 'in work' }),
-      loop({ dedupKey: 'k3', sourceId: 'work', counterpartyEmail: 'people/alice-example', counterpartySlug: undefined, loopType: 'decision_pending', lastActivityAt: T1 }),
-      loop({ dedupKey: 'k4', sourceId: 'work', lastActivityAt: T3, loopType: 'commitment_owed_by_me' }),
-      loop({ dedupKey: 'k6', lastActivityAt: T2, dueAt: '2026-04-01T00:00:00.000Z', factId: 7 }),
-    ]) await e.upsertOpenLoop(l);
-  }
-
-  test('listOpenLoops on Rust returns the rows master\'s statement returns on PGLite, for every filter and limit', async () => {
-    let nonEmpty = 0;
-    for (const { name, opts } of LIST_CASES) {
-      const o = opts.loopId === -1 ? { ...opts, loopId: Number((await pglite.listOpenLoops({ sourceIds: ['work'], loopType: 'decision_pending' }))[0]!.id) } : opts;
-      const limit = Math.min(Math.max(o.limit ?? 200, 1), 1000);
-      const old = await pglite.executeRaw<Record<string, unknown>>(masterListLoopsSql(limit), masterListBinds(o));
-      const now = await rust.listOpenLoops(o);
-      const strip = (rows: ReadonlyArray<Record<string, unknown>>) => rows.map(({ id, created_at, updated_at, ...r }) => r);
-      if (opts.loopId === -1) continue; // the ids of two brains differ; the id filter is covered by the PGLite and Postgres arms above
-      expect(observe(strip(now) as never, []), name).toEqual(observe(strip(old) as never, []));
-      if (now.length > 0) nonEmpty++;
-    }
-    expect(nonEmpty).toBeGreaterThanOrEqual(LIST_CASES.length - 4);
-  });
-
-  test('readEntityOpenLoops on Rust returns the rows master\'s statement returns on PGLite: its source only, newest first', async () => {
-    for (const [slug, source, limit] of [['people/alice-example', 'default', 10], ['people/alice-example', 'work', 10], ['people/alice-example', 'default', 1], ['people/nobody', 'default', 10]] as const) {
-      const everything = await pglite.executeRaw<Record<string, unknown>>(masterEntityLoopsSql(1000), [slug, source]);
-      const now = await rust.readEntityOpenLoops(slug, source, limit);
-      const byId = (rows: ReadonlyArray<Record<string, unknown>>) => [...rows].sort((a, b) => Number(a.id) - Number(b.id));
-      expect(now.length).toBe(Math.min(limit, everything.length));
-      if (limit >= everything.length) {
-        // Both brains took the same loops in the same order, so their ids match: the same rows master's statement returns.
-        expect(observe(byId(now as never), [])).toEqual(observe(byId(everything), []));
-      } else {
-        // A limit that cuts inside a tie on activity: master left the order to the plan, Rust takes the highest id first.
-        expect(Number(now[0]!.id)).toBe(Math.max(...everything.map(r => Number(r.id))));
-      }
-    }
-  });
-});

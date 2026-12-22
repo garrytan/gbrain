@@ -1,8 +1,7 @@
 /**
  * The decide store (src/core/ai/decide/store.ts): `decide_state` (internal key/value state), `decide_spend` (the
- * third-party spend ledger), `decision_receipts` (one row per decision, aggregate-only reads) and `decide_calibrations`
- * (the qualification runs). SQL once for both engines, so a store that is not SQL serves the same members
- * (rust/docs/store/decide-store.md).
+ * third-party spend ledger), `decision_receipts` (one row per decision, aggregate-only reads) and
+ * `decide_calibrations` (the qualification runs).
  *
  * Every function takes the engine (or transaction) it runs on. Rows come back typed: counts and sums as numbers,
  * timestamps as `Date`s. The 60 s daily-spend cache, the buffered writers and the salt cache stay in store.ts.
@@ -70,9 +69,8 @@ const SPEND_COLUMNS: ReadonlyArray<readonly [string, ColumnKind]> = [
 ];
 
 /**
- * Each row as one value per column: a column the caller left out is null (a NOT NULL column then refuses the row),
- * except the booleans, which default to false. Text columns are text, numbers and booleans keep their type.
- * The SQL insert and the Rust store both start from this, so the two engines read a row the same way.
+ * Each row as one value per column: a column the caller left out is null (a NOT NULL column then refuses the
+ * row), except the booleans, which default to false. Text columns are text, numbers and booleans keep their type.
  */
 function columnValues(columns: ReadonlyArray<readonly [string, ColumnKind]>, rows: readonly object[]): Array<Record<string, Cell>> {
   return rows.map((row) => {

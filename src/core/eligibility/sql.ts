@@ -193,10 +193,9 @@ export function pageHasMarkedTakeSql(alias: string): string {
 }
 
 /**
- * True when a live page returned by a raw snapshot read (`engine.getPage`) is
- * hidden by `needs_rederive`. Uses `livePageIdsAt` (served on PGLite, Postgres,
- * and Rust) for live reads and falls back to `pageAwaitsRederive` when
- * `includeDeleted` is set or `livePageIdsAt` is unavailable on a mock engine.
+ * True when a live page returned by a raw snapshot read (`engine.getPage`) is hidden by
+ * `needs_rederive`. Uses `livePageIdsAt` for live reads and falls back to `pageAwaitsRederive`
+ * when `includeDeleted` is set or `livePageIdsAt` is unavailable on a mock engine.
  */
 export async function isPageHiddenByRederive(
   engine: {

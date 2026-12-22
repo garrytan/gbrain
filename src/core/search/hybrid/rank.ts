@@ -536,7 +536,6 @@ async function expandConversationSiblings(
   let pages: ChunkWindowPage[];
   try {
     pages = await req.engine.getChunkWindows(requests, chunkWindowOpts);
-  // capability-refusal-ok: fail-closed fallback keeps already-authorized primary chunks when Rust engine refuses excludePrivate on getChunkWindows
   } catch { // silent-read-ok: optional sibling expansion degrades fail-closed to 1 chunk/page
     return [];
   }

@@ -495,8 +495,6 @@ export const OPS_CHECK_NAMES: ReadonlySet<string> = new Set([
   'pglite_data_dir',
   // #6573: a local IPC socket path over the platform's AF_UNIX budget (doctor/checks/local-ipc.ts).
   'ipc_socket_path',
-  // Rust engine shadow mode's addon loads (doctor/checks/rust-engine-addon.ts); not_applicable unless shadow mode is on.
-  'rust_engine_addon',
   // db-availability loop: engine-fit + repair-recurrence signals.
   'pglite_scale',
   'db_repair_recurrence',
@@ -549,6 +547,8 @@ export const OPS_CHECK_NAMES: ReadonlySet<string> = new Set([
   'guard_ledger_checks',
   // GST-3032: the owner-only delete triggers that mark rows derived from a removed owner-only origin (v322).
   'owner_only_marks_triggers',
+  // What the retired Rust engine's shadow mode left in a Postgres brain or on this machine (doctor/checks/shadow-leftovers.ts).
+  'shadow_leftovers',
   // A Postgres brain whose server_encoding is not UTF8 (doctor/checks/database-encoding.ts).
   'database_encoding',
   'rls_event_trigger',

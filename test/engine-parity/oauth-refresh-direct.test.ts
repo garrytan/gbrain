@@ -1,19 +1,12 @@
 /** Contract: refresh reads and deletion require exact hash, client and refresh token type. */
 import {expect} from 'bun:test';
 import type {BrainEngine} from '../../src/core/engine.ts';
-import type {RustEngine} from '../../src/core/rust-engine.ts';
 import {parityArms} from './harness.ts';
 import {testBackends} from '../helpers/test-backends.ts';
 const {parityTest}=parityArms(testBackends());
 async function seed(engine:BrainEngine,backend:string){
- if(backend==='rust'){
- const brain=(engine as RustEngine).openStore('readOauthRefreshTokenForUpdate').brain;
- await brain.insertOauthClient({client_id:'fixture-client',client_name:'Fixture'});
- for(const type of ['refresh','access'])await brain.insertOauthToken({token_hash:'fixture-'+type,token_type:type,client_id:'fixture-client',scopes:['read'],expires_at:2000000000,resource:null,created_at:1700000000});
- }else{
  await engine.executeRaw('INSERT INTO oauth_clients(client_id,client_name) VALUES($1,$2)',['fixture-client','Fixture']);
  for(const type of ['refresh','access'])await engine.executeRaw('INSERT INTO oauth_tokens(token_hash,token_type,client_id,scopes,expires_at,created_at) VALUES($1,$2,$3,$4,$5,to_timestamp($6))',['fixture-'+type,type,'fixture-client','{"read"}',2000000000,1700000000]);
- }
 }
 parityTest('refresh tokens round trip with timestamps and exact client scope',{methods:['readOauthRefreshTokenForUpdate']},async(engine,backend)=>{
  await seed(engine,backend);const row=await engine.readOauthRefreshTokenForUpdate('fixture-refresh','fixture-client');

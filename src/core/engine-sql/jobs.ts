@@ -2,9 +2,8 @@
  * Minion job admission: the `minion_jobs` submission statements, SQL once for every engine.
  *
  * `MinionQueue.add` (minions/queue.ts) keeps the policy that runs before and after the statements: validation, the
- * admission policy lookup, the parameter hash, the coalesce audit flush and spend adoption. The statements, and the
- * order they run in inside the transaction, live here, so a store that is not SQL can serve the same member.
- * Rows come back raw; the queue maps them with `rowToMinionJob`.
+ * admission policy lookup, the parameter hash, the coalesce audit flush and spend adoption. Rows come back raw;
+ * the queue maps them with `rowToMinionJob`.
  */
 import { isEngineCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { BrainEngine } from '../engine.ts';
@@ -263,10 +262,9 @@ export async function admitJob(tx: BrainEngine, spec: AdmitJobSpec, policy: Admi
 }
 
 /**
- * One admission inside the caller's engine transaction, as `MinionQueue.add` always opened it: the statements run
- * on the transaction handle the caller's engine yields, so a caller-wrapped engine still observes (and can
- * interleave with) them. An engine without raw SQL (the Rust store) refuses the first statement before anything
- * reads or writes, and its native `admitJob` member then serves the same admission inside this transaction.
+ * One admission inside the caller's engine transaction, as `MinionQueue.add` always opened it: the statements
+ * run on the transaction handle the caller's engine yields, so a caller-wrapped engine still observes (and can
+ * interleave with) them.
  */
 export async function admitJobInTransaction(engine: BrainEngine, spec: AdmitJobSpec, policy: AdmitJobPolicy): Promise<AdmitJobResult> {
   return engine.transaction(async tx => {

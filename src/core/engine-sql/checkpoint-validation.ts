@@ -1,8 +1,7 @@
 /**
  * The managed sync checkpoint's validation reads of `src/core/persistence/checkpoint-validation.ts` (#5762, #6643, #6712): the receipt that
  * blocks a run's checkpoint, the open work that blocks a pass stamp, and the blocking receipts `sync status` lists. One SQL implementation for
- * both SQL engines; the 57014 `checkpoint_validation_timeout` mapping stays with the caller. A Rust brain answers the same rows from its
- * request records (src/core/rust-engine/store-members/checkpoint-validation.ts).
+ * both SQL engines; the 57014 `checkpoint_validation_timeout` mapping stays with the caller.
  *
  * The statement text is in persistence/checkpoint-validation-sql.ts (its `$n` placeholders are hand-numbered), unchanged.
  */

@@ -6,7 +6,7 @@
  *  - Contract: upsertDerivedOriginPark, recordOwedPurgeRows, listOwedPurgeRecords, pruneOwedPurgeRecords,
  *    pruneOriginParkRecords, prunePurgeParkRecords, recordPurgeFailureRecord, markPurgeParksInactive,
  *    listReleasedPurgeOrigins, listRederiveHeldConceptIds and listExpiredPageIds answer the same on every engine arm
- *    (PGLite always; Postgres with DATABASE_URL; the Rust arm with GBRAIN_TEST_RUST_ARM=1).
+ *    (PGLite always; Postgres with DATABASE_URL).
  *  - Regression: an engine that answers one of these differently changes which tombstones a retention purge removes or
  *    keeps, and which parks, owed purges and failure records it keeps.
  *  - Seam: the engine members, called with the arm's engine. Rows are seeded through typed members only (putPage,
@@ -19,7 +19,6 @@ import { describe, expect } from 'bun:test';
 import { createSource, parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import type { RustEngine } from '../../src/core/rust-engine.ts';
 
 const { parityTest } = parityArms(testBackends());
 
@@ -62,7 +61,7 @@ const failKey = (sourceId: string, slug: string, deletedUs: string) => JSON.stri
 describe('engine parity: retention purge members, called directly', () => {
   parityTest('upsertDerivedOriginPark keeps a held request a new park does not name, recordOwedPurgeRows binds it, and the owed records list and prune by tombstone', {
     methods: ['putPage', 'softDeletePage', 'restorePage', 'getPage', 'readOpCheckpointDoc', 'upsertDerivedOriginPark', 'recordOwedPurgeRows', 'listOwedPurgeRecords', 'pruneOwedPurgeRecords'],
-  }, async (engine, backend) => {
+  }, async (engine) => {
     const owed = await put(engine, 'w/owed');
     const back = await put(engine, 'w/back');
     const live = await put(engine, 'w/live');
@@ -92,7 +91,7 @@ describe('engine parity: retention purge members, called directly', () => {
 
   parityTest('pruneOriginParkRecords keeps the parks of tombstones and removes those of live and restored pages', {
     methods: ['putPage', 'softDeletePage', 'restorePage', 'getPage', 'readOpCheckpointDoc', 'upsertDerivedOriginPark', 'pruneOriginParkRecords'],
-  }, async (engine, backend) => {
+  }, async (engine) => {
     const gone = await put(engine, 'k/gone');
     const live = await put(engine, 'k/live');
     const back = await put(engine, 'k/back');
@@ -148,15 +147,14 @@ describe('engine parity: retention purge members, called directly', () => {
 
   parityTest('listRederiveHeldConceptIds lists the concept tombstones whose re-derive mark is at their delete, and no unmarked one', {
     methods: ['putPage', 'softDeletePage', 'getPage', 'listRederiveHeldConceptIds'],
-  }, async (engine, backend) => {
+  }, async (engine) => {
     const ids: Record<string, number> = {};
     ids['e/concept'] = await put(engine, 'e/concept', { synthesized_by: 'synthesize_concepts' }, SRC, 'concept');
     ids['e/unmarked'] = await put(engine, 'e/unmarked', {}, SRC, 'concept');
     ids['e/note'] = await put(engine, 'e/note');
     await engine.softDeletePage('e/concept');
-    const native = backend === 'rust' ? (engine as RustEngine).openStore('listRederiveHeldConceptIds').brain : engine;
-    if (backend === 'rust') await native.markNeedsRederive({ table: 'pages', ids: [String(ids['e/concept'])], sourceId: SRC, requestId: null, reason: 'input_purged', hiddenNow: [String(ids['e/concept'])] });
-    else await native.markNeedsRederive('pages', [String(ids['e/concept'])], SRC, null, 'input_purged', [String(ids['e/concept'])]);
+    const native = engine;
+    await native.markNeedsRederive('pages', [String(ids['e/concept'])], SRC, null, 'input_purged', [String(ids['e/concept'])]);
     await engine.softDeletePage('e/unmarked');
     await engine.softDeletePage('e/note');
     const slugOf = new Map(Object.entries(ids).map(([slug, id]) => [id, slug]));

@@ -25,7 +25,6 @@ import type { AccessMemberRow } from '../../src/core/engine-sql/access-control.t
 import { labelledOnlyFor } from '../../src/core/access/labelled-only.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import type { RustEngine } from '../../src/core/rust-engine.ts';
 
 const { parityTest } = parityArms(testBackends());
 
@@ -34,14 +33,12 @@ const OTHER = { id: 'other-member', displayName: 'Other', email: 'other@example.
 
 /** A fixture no typed member writes: the labelled-only grant. */
 async function setLabelledOnly(engine: BrainEngine, backend: string, id: string, labelled: boolean): Promise<void> {
-  if (backend === 'rust') await (engine as unknown as RustEngine).openStore('setAccessMemberLabelledOnly').brain.setAccessMemberLabelledOnly(id, labelled);
-  else await engine.executeRaw('UPDATE access_members SET labelled_only = $2 WHERE id = $1', [id, labelled]);
+  await engine.executeRaw('UPDATE access_members SET labelled_only = $2 WHERE id = $1', [id, labelled]);
 }
 
 /** A fixture no typed member writes: a trusted system's member link. */
 async function insertLink(engine: BrainEngine, backend: string, system: string, externalId: string, memberId: string): Promise<void> {
-  if (backend === 'rust') await (engine as unknown as RustEngine).openStore('insertAccessMemberLink').brain.insertAccessMemberLink(system, externalId, memberId);
-  else await engine.executeRaw('INSERT INTO access_member_links (system, external_id, member_id) VALUES ($1, $2, $3)', [system, externalId, memberId]);
+  await engine.executeRaw('INSERT INTO access_member_links (system, external_id, member_id) VALUES ($1, $2, $3)', [system, externalId, memberId]);
 }
 
 async function insertToken(engine: BrainEngine, name: string, memberId: string | null, mayActFor: string[] | null): Promise<string> {
@@ -232,14 +229,8 @@ parityTest('readFolderAccess lists the rules the readers meet and every prefix t
   await engine.insertAccessMember(SPEC);
   await createSource(engine, backend, 'other-source');
   const putRule = async (sourceId: string, ruleId: string, readers: string[]) => {
-    if (backend === 'rust') {
-      const brain = (engine as unknown as RustEngine).openStore('putAccessRule').brain;
-      await brain.putAccessPolicyState(sourceId);
-      await brain.putAccessRule({ source_id: sourceId, rule_id: ruleId, prefix: `${ruleId}/`, readable_by: readers, revision: 1 });
-    } else {
-      await engine.executeRaw('INSERT INTO access_policy_state (source_id) VALUES ($1) ON CONFLICT (source_id) DO NOTHING', [sourceId]);
-      await engine.executeRaw(`INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision) VALUES ($1, $2, $3, $4::text[], 1)`, [sourceId, ruleId, `${ruleId}/`, readers]);
-    }
+    await engine.executeRaw('INSERT INTO access_policy_state (source_id) VALUES ($1) ON CONFLICT (source_id) DO NOTHING', [sourceId]);
+    await engine.executeRaw(`INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision) VALUES ($1, $2, $3, $4::text[], 1)`, [sourceId, ruleId, `${ruleId}/`, readers]);
   };
   await putRule('default', 'fixture-rule', ['member:fixture-member', 'group:fixture-a']);
   await putRule('default', 'other-rule', ['member:nobody-member']);

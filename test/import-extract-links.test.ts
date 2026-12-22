@@ -37,7 +37,7 @@ import { extractStaleFromDB } from '../src/commands/extract.ts';
 import { extractManagedStaleLinks } from '../src/core/persistence/links-maintenance.ts';
 import { PersistenceConsumer } from '../src/core/persistence/consumer.ts';
 import { effectiveLinkExtractorWatermark } from '../src/core/link-extraction-watermark.ts';
-import { capabilityMissing } from '../src/core/rust-engine/errors.ts';
+import { capabilityMissing } from '../src/core/engine-capability-errors.ts';
 
 const REPO = fileURLToPath(new URL('..', import.meta.url)).replace(/\/$/, '');
 

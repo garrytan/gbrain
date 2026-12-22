@@ -8,7 +8,6 @@
  */
 import { expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import type { RustEngine } from '../../src/core/rust-engine.ts';
 import type { AdmitJobSpec } from '../../src/core/engine-sql/jobs.ts';
 import { computeParamHash, QueueQuotaExceededError } from '../../src/core/minions/admission.ts';
 import { decideCoalesce } from '../../src/core/minions/idempotency-coalesce.ts';
@@ -20,10 +19,6 @@ const { parityTest } = parityArms(testBackends());
 
 /** Fixture: the job is cancelled, as `gbrain jobs cancel` leaves it. */
 async function cancel(engine: BrainEngine, backend: ParityBackend, id: number): Promise<void> {
-  if (backend === 'rust') {
-    await (engine as RustEngine).openStore('admitJob').brain.cancelJobs([id], { reason: 'fixture', rootStatuses: ['waiting', 'active', 'delayed', 'paused', 'waiting-children'], ownerClientId: null, ownerActor: null });
-    return;
-  }
   await engine.executeRaw("UPDATE minion_jobs SET status = 'cancelled' WHERE id = $1", [id]);
 }
 

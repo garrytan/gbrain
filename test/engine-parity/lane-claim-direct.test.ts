@@ -1,6 +1,5 @@
 /** Contract: lane claim stamps retain request identity; token-fenced interruption charges cannot affect another claim. */
 import { expect } from 'bun:test';
-import type { RustEngine } from '../../src/core/rust-engine.ts';
 import type { WriteRequestGroupInsert } from '../../src/core/engine-sql/persistence-journal.ts';
 import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
@@ -9,8 +8,7 @@ const id = 'e0000000-0000-4000-8000-000000000001';
 const token = 'e0000000-0000-4000-8000-000000000002';
 parityTest('lane claim reads preserve absent rows and released request reclamation refuses missing ids', {
   methods: ['selectClaimableLaneHead', 'reclaimReleasedWrite', 'stampLaneHeadClaim', 'chargeTransientInterruption'],
-}, async (engine, backend) => {
-  if (backend === 'rust') Object.defineProperty(engine, 'capabilities', { value: new Set([...engine.capabilities, 'managed_persistence']), configurable: true });
+}, async (engine) => {
   const spec = { hostId: id, worktreeId: id, run: 'fixture', seenSequence: null, nonce: 'fixture', priority: null };
   expect(await engine.selectClaimableLaneHead(spec)).toBeNull();
   const stamp = { id, token, leaseMs: 1000, phaseJson: '{}' };
@@ -21,17 +19,10 @@ parityTest('lane claim reads preserve absent rows and released request reclamati
 });
 parityTest('lane claim stamps preserve row identity and token-fenced transient charges increment once', {
   methods: ['stampLaneHeadClaim', 'chargeTransientInterruption', 'reclaimReleasedWrite', 'insertWriteRequestGroup'],
-}, async (engine, backend) => {
-  if (backend === 'rust') Object.defineProperty(engine, 'capabilities', { value: new Set([...engine.capabilities, 'managed_persistence']), configurable: true });
+}, async (engine) => {
   let incarnation: string;
-  if (backend === 'rust') {
-    const { brain } = (engine as RustEngine).openStore('insertWriteRequestGroup');
-    incarnation = (await brain.readSourceState('default')).incarnation;
-    await brain.lockPersistenceCounters(['fixture-lane']);
-  } else {
-    incarnation = (await engine.readSourceMembership('default'))!.incarnation;
-    await engine.lockPersistenceCounters(['fixture-lane']);
-  }
+  incarnation = (await engine.readSourceMembership('default'))!.incarnation;
+  await engine.lockPersistenceCounters(['fixture-lane']);
   const group: WriteRequestGroupInsert = { principalKind: 'local_cli', principalId: id, operation: 'put', sourceId: 'default',
     sourceIncarnation: incarnation, worktreeId: null, topologyGeneration: null, authority: { attestedOp: 'fixture' },
     admitterVersion: 'fixture', admitterHostId: null, counterKeys: ['fixture-lane'], items: [{

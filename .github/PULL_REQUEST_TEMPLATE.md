@@ -14,7 +14,7 @@ To help us triage and rebuild your contribution quickly:
 - [ ] Describes what goes wrong for someone using gbrain (1–2 sentences).
 - [ ] Includes a minimal repro or failing test on current `master` (or before/after output for docs or CLI wording).
 - [ ] Version where you saw the problem (`gbrain version`):
-- [ ] Linked issue (open an issue first for `rust/` and storage engines, auth/access/privacy, schema migrations, `.github/`/release/install, dependencies, or large changes): #
+- [ ] Linked issue (open an issue first for `rust-next/` and storage engines, auth/access/privacy, schema migrations, `.github/`/release/install, dependencies, or large changes): #
 - [ ] Uses generic placeholders (`alice-example`, `acme-example`, `fund-a`) with no real personal data, secrets, or private names.
 
 ## What

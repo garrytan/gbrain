@@ -2399,8 +2399,8 @@ async function prepareConnectedDispatch(command: string, args: string[]): Promis
   if (command === 'sync' && !syncOperator && args[0] !== 'trigger') {
     const cfgSync = tryLoadConfig();
     if (await (await import('../commands/sync-persistence-delegate.ts')).maybeDelegateSyncToPersistence(cfgSync, args)) return null;
-    const syncEngine = (await import('../core/persistence/resident-owner.ts')).localBrainEngine(cfgSync);
-    if (syncEngine && await (await import('../commands/sync-delegate.ts')).maybeDelegateSyncToServe(cfgSync!.database_path!, args, syncEngine)) return null;
+    const syncDir = (await import('../core/persistence/resident-owner.ts')).localBrainDir(cfgSync);
+    if (syncDir && await (await import('../commands/sync-delegate.ts')).maybeDelegateSyncToServe(syncDir, args)) return null;
   }
 
   if (command === 'sources' && args[0] === 'refresh' && !hasHelpFlag(args) && await (await import('../commands/sources-refresh-delegate.ts')).maybeDelegateSourcesRefresh(tryLoadConfig(), args.slice(1))) return null;
@@ -2421,8 +2421,8 @@ async function prepareConnectedDispatch(command: string, args: string[]): Promis
   // IPC socket instead (commands/sweep-delegate.ts).
   if (command === 'sweep') {
     const cfgSweep = tryLoadConfig();
-    const sweepEngine = (await import('../core/persistence/resident-owner.ts')).localBrainEngine(cfgSweep);
-    if (sweepEngine && await (await import('../commands/sweep-delegate.ts')).maybeDelegateSweepToServe(cfgSweep!.database_path!, args, sweepEngine)) return null;
+    const sweepDir = (await import('../core/persistence/resident-owner.ts')).localBrainDir(cfgSweep);
+    if (sweepDir && await (await import('../commands/sweep-delegate.ts')).maybeDelegateSweepToServe(sweepDir, args)) return null;
   }
 
   // Thin-client `jobs` dispatch: `list` and `get` route over MCP (v0.32
@@ -2778,7 +2778,7 @@ async function completeEngineStartup(engine: BrainEngine, opts: EngineConnectOpt
       : { status: 'not_needed' as const };
     if (result.status === 'persistent') {
       writeCliNotice(migrationsNotice('Schema migrations are pending: another process attempted them but they did not complete within the retry window (usually transient). If it persists, check `gbrain doctor` for stale advisory locks and `gbrain jobs supervisor status` for crashed migration workers.'));
-    } else if (result.status === 'error' && !(await import('../core/rust-engine/errors.ts')).isCapabilityMissing(result.error)) {
+    } else if (result.status === 'error' && !(await import('../core/engine-capability-errors.ts')).isCapabilityMissing(result.error)) {
       // Non-deadlock error during initSchema. Surface the message and continue;
       // subsequent operations will resurface the real schema error in context.
       // A capability refusal (no migrations to run) is no notice: reads refuse typed.
@@ -2787,7 +2787,7 @@ async function completeEngineStartup(engine: BrainEngine, opts: EngineConnectOpt
     // 'ok', 'not_needed', 'race_resolved' → silent (the common-case outcomes).
   } catch (err) {
     // Last-resort defense in case the helper itself throws unexpectedly.
-    if (!(await import('../core/rust-engine/errors.ts')).isCapabilityMissing(err)) writeCliNotice(migrationsNotice(`Schema probe failed (unexpected): ${(err as Error).message}`));
+    if (!(await import('../core/engine-capability-errors.ts')).isCapabilityMissing(err)) writeCliNotice(migrationsNotice(`Schema probe failed (unexpected): ${(err as Error).message}`));
   }
 
   const pendingUpgrade = await pendingUpgradeMigrationsNotice(engine, dispatchedCommand, VERSION);

@@ -1,13 +1,11 @@
 /** Contract: client deletion preserves the row, and read-shared stamps accept an exact revision or null. */
 import {expect} from 'bun:test';
 import type {BrainEngine} from '../../src/core/engine.ts';
-import type {RustEngine} from '../../src/core/rust-engine.ts';
 import {parityArms} from './harness.ts';
 import {testBackends} from '../helpers/test-backends.ts';
 const {parityTest}=parityArms(testBackends());
 async function seed(engine:BrainEngine,backend:string){
- if(backend==='rust')await (engine as RustEngine).openStore('softDeleteOauthClient').brain.insertOauthClient({client_id:'fixture-client',client_name:'Fixture'});
- else await engine.executeRaw('INSERT INTO oauth_clients(client_id,client_name) VALUES($1,$2)',['fixture-client','Fixture']);
+ await engine.executeRaw('INSERT INTO oauth_clients(client_id,client_name) VALUES($1,$2)',['fixture-client','Fixture']);
 }
 parityTest('client soft deletion preserves the client row and ignores missing IDs',{methods:['softDeleteOauthClient']},async(engine,backend)=>{
  await seed(engine,backend);await engine.softDeleteOauthClient('fixture-client');await engine.softDeleteOauthClient('missing');

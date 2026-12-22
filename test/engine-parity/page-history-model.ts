@@ -165,7 +165,7 @@ export interface ArmCompletenessReport {
   readonly missing: readonly string[];
 }
 
-export const REQUIRED_THREE_BACKENDS = ['pglite', 'postgres', 'rust'] as const;
+export const REQUIRED_BACKENDS = ['pglite', 'postgres'] as const;
 
 export const PR1_SOURCE_ID = 'refbrain-iso';
 
@@ -701,7 +701,7 @@ export function checkCrossArmAgreement(
 
 export function assessArmCompleteness(
   executedBackends: readonly string[],
-  requiredBackends: readonly string[] = REQUIRED_THREE_BACKENDS,
+  requiredBackends: readonly string[] = REQUIRED_BACKENDS,
 ): ArmCompletenessReport {
   const seen = new Set(executedBackends);
   const missing = requiredBackends.filter((backend) => !seen.has(backend));

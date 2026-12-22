@@ -1,12 +1,10 @@
 /**
  * Doctor search-and-knowledge reads: the statements `gbrain doctor` checks (dangling_aliases, type_proliferation,
  * person_title_duplicates, markdown_body_completeness, link_resolution_opportunity, hidden_by_search_policy,
- * image_embedding_coverage, text_projection_readiness, extract_atoms_backlog) ran through `executeRaw`, each with the
- * same text and parameters, on the engine's own `executeRaw`; only their home moved (src/core/onboard/checks.ts,
+ * image_embedding_coverage, text_projection_readiness, extract_atoms_backlog) ran through `executeRaw`, each with
+ * the same text and parameters, on the engine's own `executeRaw`; only their home moved (src/core/onboard/checks.ts,
  * src/commands/doctor/checks/**, src/core/persistence/sync-holds.ts, src/core/page-state/projections.ts,
  * src/core/cycle/extract-atoms.ts). Each variant is one constant statement, so no clause is spliced into SQL.
- * The Rust engine answers the same members from its store records
- * (rust/crates/gbrain-store/src/cli_reads/doctor_search.rs, rust/docs/store/cli-reads-doctor-search.md).
  */
 import type { EngineRawRead } from './cli-reads-ops.ts';
 import { GIT_HOLD_SUMMARY_OP } from './sync-hold-op.ts';

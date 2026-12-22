@@ -1,6 +1,5 @@
 /** Populated three-engine proof for the 6a take-read and salience members. */
 import { expect } from 'bun:test';
-import type { RustEngine } from '../../src/core/rust-engine.ts';
 import { createSource, parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
@@ -15,23 +14,6 @@ const page = (title: string, frontmatter: Record<string, unknown> = {}) => ({
 });
 
 async function seedOffGridTake(engine: Parameters<typeof createSource>[0], backend: Parameters<typeof createSource>[1]): Promise<void> {
-  if (backend === 'rust') {
-    const seedId = 'part6-takes-proof-off-grid';
-    const store = (engine as RustEngine).openStore('part6-takes-proof off-grid fixture');
-    await store.configureSeedFingerprintContext(seedId, 'native-v1');
-    await store.importRelation(seedId, 'pages', [{
-      id: '1000001', source_id: 'default', slug: 'notes/off-grid-seeded', type: 'note', title: 'Off-grid seeded',
-      compiled_truth: 'Off-grid seeded body', timeline: '', frontmatter: '{}', knowledge_revision: '1',
-      created_at: '2026-01-01 00:00:00+00', updated_at: '2026-01-01 00:00:00+00',
-    }]);
-    await store.importRelation(seedId, 'takes', [
-      { id: '1000001', page_id: '1000001', row_num: '1', claim: 'seeded off-grid', kind: 'take', holder: 'fixture-holder',
-        weight: '0.052', active: 't', created_at: '2026-01-01 00:00:00+00', updated_at: '2026-01-01 00:00:00+00' },
-      { id: '1000002', page_id: '1000001', row_num: '2', claim: 'seeded on-grid', kind: 'take', holder: 'fixture-holder',
-        weight: '0.05', active: 't', created_at: '2026-01-01 00:00:00+00', updated_at: '2026-01-01 00:00:00+00' },
-    ]);
-    return;
-  }
   const seeded = await engine.putPage('notes/off-grid-seeded', page('Off-grid seeded'));
   await engine.addTakesBatch([
     { page_id: seeded.id, row_num: 1, claim: 'seeded off-grid', kind: 'take', holder: 'fixture-holder' },

@@ -6,8 +6,7 @@
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: acquiring, renewing, releasing, reading and deleting a lock
  *    lease returns the same observable result on every engine arm (PGLite
- *    always; Postgres with DATABASE_URL; a Rust arm later through
- *    test/engine-parity/harness.ts): who wins a contested lock, when an
+ *    always; Postgres with DATABASE_URL): who wins a contested lock, when an
  *    expired lease can be stolen, and that a stale token never touches a
  *    newer holder's row.
  *  - Regression: an engine that drifts on the steal rules (TTL expiry, the

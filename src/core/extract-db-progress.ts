@@ -1,7 +1,5 @@
 /**
  * Cross-rerun links-walk progress for `gbrain extract all --source db` (#10477).
- * Uses only engine.getConfig/setConfig/unsetConfig so it works identically on PGLite,
- * Postgres, and Rust without any schema migration or raw SQL.
  *
  * Resumability is bound to per-bucket SHA-256 digests of exact `(source_id, slug, knowledge_revision)`
  * tuples plus a full target/config scope fingerprint and 24-hour TTL — never an `updated_at < readAt`

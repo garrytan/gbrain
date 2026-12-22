@@ -1302,12 +1302,11 @@ export async function sweepSegmentStorage(engine: BrainEngine): Promise<void> {
   if (!await readManagedMode(engine)) { await engine.sweepSegments({ expireStagings: true }); return; }
   const owned = await engine.executeRaw<{ source_id: string }>(`SELECT s.source_id FROM persistence_source_bindings s
     JOIN persistence_worktrees w ON w.id=s.worktree_id WHERE w.owner_host_id=$1::uuid AND w.state='active'`, [hostIdFor(engine)]);
-  // Each write declares only its own sources; the native page_body sweep scopes one source, so a Rust brain goes per source.
-  const per = engine.kind === 'rust' ? 1 : SEGMENT_SWEEP_SOURCES_PER_WRITE;
+  const per = SEGMENT_SWEEP_SOURCES_PER_WRITE;
   for (let at = 0; at < owned.length; at += per) {
     const sourceIds = owned.slice(at, at + per).map(row => row.source_id);
     const writes = await segmentWriteScope(engine, sourceIds);
-    await writes(exec => exec.sweepSegments(per === 1 ? { sourceId: sourceIds[0], expireStagings: true } : { sourceIds, expireStagings: true }));
+    await writes(exec => exec.sweepSegments({ sourceIds, expireStagings: true }));
   }
 }
 

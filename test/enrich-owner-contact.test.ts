@@ -8,17 +8,16 @@
  *    page, open loops, one hop from the owner's page, divided by fullness),
  *    the phase's default order (owner-contact only when the owner resolves),
  *    the keyless run (ranks, spends nothing), the daily cost and page caps
- *    across every run in the owner's day, and the Rust store's refusal.
+ *    across every run in the owner's day.
  * 2. Fails when: a page with many old links outranks a page the owner met
  *    this week, an owner conflict or a missing owner page still picks
  *    owner-contact, an explicit order is overridden, a keyless run calls the
  *    enrich core or writes spend, a day of hourly runs spends past either
- *    daily cap, or the Rust store answers owner-contact with another order.
+ *    daily cap.
  * 3. Existing coverage: test/salience-enrich-parity.test.ts pins the other
  *    three orders; test/enrich-cycle-phase.test.ts pins the per-tick caps.
  * 4. Real seams: the engines' listEnrichCandidates, runPhaseEnrichThin with
- *    its enrichCore and clock seams, runEnrich's dry-run output, the Rust
- *    store member.
+ *    its enrichCore and clock seams, runEnrich's dry-run output.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -28,8 +27,6 @@ import { __setChatTransportForTests, resetGateway } from '../src/core/ai/gateway
 import { resolveOwnerContactAnchor } from '../src/core/enrich/owner-contact.ts';
 import { ENRICH_THIN_DAILY_SPEND_KEY, readEnrichThinDailySpend, runPhaseEnrichThin } from '../src/core/cycle/enrich-thin.ts';
 import { runEnrich, type EnrichCoreOpts, type EnrichResult } from '../src/commands/enrich.ts';
-import { listEnrichCandidates as rustListEnrichCandidates } from '../src/core/rust-engine/store-members/stats.ts';
-import type { StoreBrain } from '../src/core/rust-engine/store.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 
@@ -168,7 +165,7 @@ for (const kind of testBackends()) {
       expect(await resolveOwnerContactAnchor(engine)).toEqual({ owner: null, reason: 'owner_conflict' });
       expect(await phaseOrder()).toEqual({ order: 'inbound-links', reason: 'owner_conflict' });
 
-      // An engine with no raw SQL (the Rust engine) cannot list candidates in any order, so the phase skips before any SQL.
+      // An engine with no raw SQL cannot list candidates in any order, so the phase skips before any SQL.
       await engine.unsetConfig('cycle.enrich_thin.order');
       await raw("DELETE FROM pages WHERE slug LIKE 'people/owner-example%'");
       expect(await resolveOwnerContactAnchor(engine)).toEqual({ owner: { slug: 'memory/owner', source_id: 'default' } });
@@ -284,14 +281,3 @@ for (const kind of testBackends()) {
   });
 }
 
-describe('Rust engine store', () => {
-  test('refuses owner-contact with engine_capability_missing and never asks the store', async () => {
-    let asked = false;
-    const brain = { listEnrichCandidates: async () => { asked = true; return []; } } as unknown as StoreBrain;
-    const err = await rustListEnrichCandidates(brain, { types: ['person'], thinThreshold: 500, order: 'owner-contact', limit: 5, ownerSlug: 'memory/owner', ownerSourceId: 'default' })
-      .then(() => null, (e: unknown) => e as { code?: string; message?: string });
-    expect(err?.code).toBe('engine_capability_missing');
-    expect(err?.message).toContain('owner-contact');
-    expect(asked).toBe(false);
-  });
-});

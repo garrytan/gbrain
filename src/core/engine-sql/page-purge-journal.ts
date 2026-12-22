@@ -1,8 +1,7 @@
 /**
  * The journal statements of a page purge's sweep and intent redaction (persistence/intent-redaction.ts): the requests of a
  * slug, the source's sequence ceiling, one keyset chunk of the carrying predicate, the request lock, the effect byte sum, the
- * redaction of one request row and the release of its counters. Each ran through `executeRaw`; SQL once for both engines, so
- * the Rust store serves the same members from its request records (src/core/rust-engine/store-members/page-purge-journal.ts).
+ * redaction of one request row and the release of its counters. Each ran through `executeRaw`; SQL once for both engines.
  *
  * Every function takes the engine (or transaction) it runs on. A chunk's rows come back in sequence order, ids as text.
  */

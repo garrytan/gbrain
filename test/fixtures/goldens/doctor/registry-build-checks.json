@@ -519,6 +519,10 @@
       },
       {
         "category": "ops",
+        "name": "shadow_leftovers"
+      },
+      {
+        "category": "ops",
         "name": "database_encoding"
       },
       {

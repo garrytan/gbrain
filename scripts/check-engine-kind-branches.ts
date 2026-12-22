@@ -1,7 +1,6 @@
 #!/usr/bin/env bun
 /**
- * Engine-kind branch ratchet (D6 of docs/designs/RUST_ENGINE.md, "Engine
- * selection"; docs/ci-guards.md#engine-kind-branches).
+ * Engine-kind branch ratchet (D6; docs/ci-guards.md#engine-kind-branches).
  *
  * A third engine must never fall silently into a two-way `pglite` / `postgres`
  * branch. New code asks a capability question or uses an exhaustive switch
@@ -168,7 +167,7 @@ if (import.meta.main) {
     baselineRel: 'scripts/engine-kind-branches-baseline.tsv',
     anchor: 'docs/ci-guards.md#engine-kind-branches',
     metrics: METRICS,
-    why: 'a third engine must never fall into a two-way pglite/postgres branch; these branches fall, and a raise needs a written reason (D6, docs/designs/RUST_ENGINE.md "Engine selection").',
+    why: 'a third engine must never fall into a two-way pglite/postgres branch; these branches fall, and a raise needs a written reason (D6).',
     riseFix: 'ask a capability question (engine.capabilities) or switch over every engine kind with a default clause whose first statement is a never check on the switched value (`const unreachable: never = kind;`; that switch never counts) instead of comparing with \'pglite\' / \'postgres\'; a moved file carries its row with it in the same PR',
     scan: scanTree,
   }, ROOT, process.argv);

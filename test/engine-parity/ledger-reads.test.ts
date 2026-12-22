@@ -4,7 +4,7 @@
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: the ledger's reads (listLedgerEntries, getLedgerAction, ledgerReport) over agent_action pages written with
  *    putPage return the same entries, order, cursor pages, minutes totals and refusal on every engine arm (PGLite
- *    always; Postgres with DATABASE_URL; the Rust arm with GBRAIN_TEST_RUST_ARM=1).
+ *    always; Postgres with DATABASE_URL).
  *  - Regression: an engine whose slug-ordered listPages (slugPrefix, slugAfter, omitBodies) skips, repeats or reorders
  *    action pages, or whose getPage drops nested frontmatter, would show a different time-saved total or list, or lose
  *    an action on read-back.

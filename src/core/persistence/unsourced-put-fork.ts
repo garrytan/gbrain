@@ -174,7 +174,7 @@ export async function assertUnsourcedPutKeepsSource(ctx: OperationContext, targe
   let slug: string;
   try { slug = validateSlug(p.slug); } catch { return; } // the write path refuses a bad slug with its own message
   const operation = admitted?.operation ?? 'put_page';
-  // An engine without persistence_journal (Rust) has no local-writer grants and no stored requests to consult.
+  // An engine without persistence_journal has no local-writer grants and no stored requests to consult.
   const grant = hasCapability(ctx.engine, 'persistence_journal') ? await localGrant(ctx.engine) : null;
   const covers = (sourceId: string) => grant === null || grant.sourceIds.includes('*') || grant.sourceIds.includes(sourceId);
   if (!covers(target) || (admitted?.targetHasRow === undefined && grant?.slugPrefixes?.length)) return; // the write authority answers these

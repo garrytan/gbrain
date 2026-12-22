@@ -1,10 +1,9 @@
 /**
  * The statements a page write ran through `executeRaw` that belong to no other storage domain: the source-state reads
  * of admission, publication and effect recovery, the shared-skillpack screen, the writer-binding read of ownership,
- * the chronicle retire check, the access-member read of `brainServes`, the credential-holder read of whoami's `shared`,
- * memory-proposal upkeep and the path attach of `sources add`. Each function keeps the statement text its call site
- * ran, so PGLite and Postgres answer exactly as before. The Rust engine has no native method for most of these members
- * yet, so they refuse there (members.ts); `hasNonOwnerAccessHolder` is answered by its store.
+ * the chronicle retire check, the access-member read of `brainServes`, the credential-holder read of whoami's
+ * `shared`, memory-proposal upkeep and the path attach of `sources add`. Each function keeps the statement text its
+ * call site ran, so PGLite and Postgres answer exactly as before.
  */
 import { GUEST_SOURCES_HIDDEN_SQL } from '../guests/note.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';

@@ -913,8 +913,7 @@ export async function expireFactSuperseded(raw: EngineRawRead, factId: number, v
 }
 
 /**
- * Ends an active fact on `today` (a YYYY-MM-DD date, stored as midnight UTC regardless of session TimeZone) and
- * expires it, matching the Rust store. Runs in the caller's transaction.
+ * Runs in the caller's transaction.
  */
 export async function expireFactAtDate(raw: EngineRawRead, factId: number, today: string): Promise<void> {
   await raw(`UPDATE facts SET valid_until = ($1::date::timestamp AT TIME ZONE 'UTC'), expired_at = now()

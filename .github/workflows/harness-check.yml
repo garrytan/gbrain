@@ -88,7 +88,7 @@ jobs:
           # Non-runtime paths formerly under workflow-level paths-ignore (removed because keyless
           # is a required check on master). Keep root-only `[^/]+\.md$` so nested Markdown under
           # `skills/` or `templates/` still runs the full keyless harness check.
-          ignore_re='^(docs/|rust/|rust-next/|internal/|changelog\.d/|behavior-changes\.d/|test/|tests/|spec/|benchmarks/|recipes/|[^/]+\.md$|llms\.txt$|llms-full\.txt$)'
+          ignore_re='^(docs/|rust-next/|internal/|changelog\.d/|behavior-changes\.d/|test/|tests/|spec/|benchmarks/|recipes/|[^/]+\.md$|llms\.txt$|llms-full\.txt$)'
           run=true
           skip_count=0
           reason="non-pull_request event (${EVENT:-unset}); failing open"
@@ -128,7 +128,7 @@ jobs:
           echo "harness-check scope: run=$run ($reason)"
           echo "run=$run" >> "$GITHUB_OUTPUT"
           if [ "$run" = false ]; then
-            echo "::notice::harness-check skipped: $reason (docs/rust/internal/changelog/test/markdown only)"
+            echo "::notice::harness-check skipped: $reason (docs/rust-next/internal/changelog/test/markdown only)"
             {
               echo "## harness-check: skipped (non-runtime paths only)"
               echo

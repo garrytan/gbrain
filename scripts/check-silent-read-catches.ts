@@ -4,8 +4,7 @@
  * "silent-failure class" of docs/research/gbrain-behavior-audit.md).
  *
  * A catch that turns a failed read into an empty answer tells the user "nothing
- * found" or "healthy" when the truth is "I could not look". The Rust engine copies
- * every such answer. This guard counts them per (file, enclosing function) with the
+ * found" or "healthy" when the truth is "I could not look". This guard counts them per (file, enclosing function) with the
  * TypeScript compiler API, over src/**\/*.ts (excluding *.generated.ts and .d.ts),
  * so a new one fails CI and a fixed one deletes its baseline row.
  *
@@ -37,7 +36,7 @@
  *
  * The fix, in order of preference:
  *   1. return a typed degraded marker (DegradedStageEntry, src/core/search/hybrid/degraded.ts), never
- *      the empty value, and call rethrowCapabilityRefusal(err) first so a Rust brain keeps its typed refusal;
+ *      the empty value, and call rethrowCapabilityRefusal(err) first so an engine without raw SQL keeps its typed refusal;
  *   2. in a doctor check, use checkError(name, what, err) (warn plus health unknown);
  *   3. where an empty answer is truly right (a pre-migration "relation does not exist"), catch only that
  *      error and write `// silent-read-ok: <reason>` on the catch line or the line above. An empty
@@ -289,7 +288,7 @@ if (import.meta.main) {
     baselineRel: BASELINE_REL,
     anchor: 'docs/ci-guards.md#silent-read-catches',
     metrics: METRICS,
-    why: 'a catch that turns a failed read into an empty answer (or a Rust capability refusal into a quiet default) reads as "nothing found" or "healthy"; these sites only fall, and the Rust engine copies every one that stays.',
+    why: 'a catch that turns a failed read into an empty answer (or a capability refusal into a quiet default) reads as "nothing found" or "healthy"; these sites only fall.',
     riseFix: riseFix(SILENT_READ_RULES),
     scan: () => scan.counts,
   }, ROOT, process.argv);

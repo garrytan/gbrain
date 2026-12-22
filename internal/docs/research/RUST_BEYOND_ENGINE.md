@@ -1,7 +1,7 @@
 # Which parts of gbrain beyond the storage engine should move to Rust (research only, 2026-11-23)
 
 Measured on master `13812b7780` (v0.60.766.0). Research only: no code changed, nothing here changes
-the plan of record in [RUST_ENGINE.md](../designs/RUST_ENGINE.md). Proposed edits to that plan are in
+the plan of record in [RUST_ENGINE.md](https://github.com/garrytan/gbrain/blob/archive/legacy-rust-engine/internal/docs/designs/RUST_ENGINE.md). Proposed edits to that plan are in
 "Proposed edits to the plan of record" at the end.
 
 ## TL;DR
@@ -256,7 +256,7 @@ Rust engine's own numbers on the same paths, which this page could not measure (
 
 ## Proposed edits to the plan of record
 
-These are proposals for [RUST_ENGINE.md](../designs/RUST_ENGINE.md); this page does not change it.
+These are proposals for [RUST_ENGINE.md](https://github.com/garrytan/gbrain/blob/archive/legacy-rust-engine/internal/docs/designs/RUST_ENGINE.md); this page does not change it.
 
 1. **Performance, "cold open to first `get`":** measure engine open separately from process start.
    On the release binary, process start (0.53 s) hides the engine open (0.16 s on PGLite) that the

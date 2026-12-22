@@ -3,17 +3,6 @@
  * `executeRaw`, each with the same text and parameters, on the engine's own `executeRaw`; only their home moved
  * (src/commands/doctor/checks/**, src/core/persistence/**, src/core/repair/failed-writes.ts). Every statement is copied byte for
  * byte from its caller (test/doctor-persistence-sql.test.ts pins the composed fragments against the helpers they were built from).
- *
- * The Rust engine answers the members from the store (rust/crates/gbrain-store/src/cli_reads/doctor_persistence.rs,
- * rust/docs/store/cli-reads-doctor-per.md) in three ways:
- * - Served: the store keeps `persistence_requests` and `persistence_counters`, so the request and counter reads are answered
- *   from them, with `now()` and `EXTRACT(EPOCH ...)` read off the store clock.
- * - Empty, no writer: the store keeps no `persistence_effects`, `persistence_consumers`, `persistence_worktrees`,
- *   `persistence_source_bindings`, `persistence_host_bindings`, `persistence_worktree_refreshes`, `page_segment_derivation_purges`,
- *   `page_purges`/`fact_purges`/`take_purges` or request link on a page version, and nothing on the engine writes one, so the TypeScript
- *   store member (src/core/rust-engine/store-members/doctor-persistence.ts) answers the empty result without a store call.
- * - Refused: a read the store holds the data for but cannot answer throws the typed capability refusal (TODOS.md, "Rust engine lane 14
- *   follow-ups").
  */
 import type { EngineRawRead } from './cli-reads-ops.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';

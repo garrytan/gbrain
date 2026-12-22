@@ -2,9 +2,6 @@
 import { describe, expect, test } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
-import { RustEngine } from '../src/core/rust-engine.ts';
-import { RUST_ENGINE_MEMBERS } from '../src/core/rust-engine/members.ts';
-import { STORE_MEMBERS } from '../src/core/rust-engine/store-members/index.ts';
 
 const members = [
   'clearConversationPageFacts', 'deleteConversationOutcomeRows', 'expireAndDetachFact',
@@ -31,11 +28,5 @@ for (const member of members) {
         expect(typeof descriptor?.value).toBe('function');
       });
     }
-    test('Rust explicitly classifies and dispatches a concrete store adapter', () => {
-      expect(Reflect.get(RUST_ENGINE_MEMBERS, member)).toBe('implemented');
-      expect(Object.hasOwn(STORE_MEMBERS, member)).toBe(true);
-      expect(typeof Reflect.get(STORE_MEMBERS, member)).toBe('function');
-      expect(typeof Object.getOwnPropertyDescriptor(RustEngine.prototype, member)?.value).toBe('function');
-    });
   });
 }

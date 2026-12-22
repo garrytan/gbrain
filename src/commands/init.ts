@@ -20,7 +20,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import { readPrimaryEmbeddingStores, readStoredEmbeddingIdentity } from '../core/stored-embedding-identity.ts';
 import { deferInitJsonError, flushInitJsonResult, initJsonError, setInitJsonResult, writeDeferredInitJsonError } from './init-json.ts';
 import { deferredEmbeddingHint, firstRunBundle, firstRunJson } from './init-first-run.ts';
-import { keptEngineConfig, reportKeptRustBrain } from './init-existing-engine.ts';
+import { keptEngineConfig, refuseKeptRustBrain } from './init-existing-engine.ts';
 import { keptEmbeddingIdentity, keptEmbeddingNotice, recordInitEmbedding } from './init-embedding-plane.ts';
 import { writeCliNotices } from '../core/interop-notices.ts';
 import { exitCodeForCode } from '../core/error-catalogue.ts';
@@ -117,10 +117,10 @@ async function runInitBranches(args: string[]) {
     return initMigrateOnly({ jsonOutput });
   }
 
-  // An existing rust/pglite config is the engine when no engine flag says otherwise: a Rust brain is reported
-  // and left unchanged (the store is never opened here); --non-interactive routing for a kept local config is split out.
+  // An existing rust/pglite config is the engine when no engine flag says otherwise: a brain on the retired Rust engine
+  // is refused and left unchanged; --non-interactive routing for a kept local config is split out.
   const kept = keptEngineConfig(fileState, isPGLite || isSupabase || !!manualUrl || args.includes('--prefer-postgres'));
-  if (kept?.engine === 'rust') return reportKeptRustBrain(kept, jsonOutput);
+  if (kept?.engine === 'rust') return refuseKeptRustBrain(jsonOutput);
 
   // v0.14: AI provider selection.
   // --embedding-model PROVIDER:MODEL (verbose) or --model PROVIDER (shorthand, picks recipe default)
@@ -194,7 +194,7 @@ async function runInitBranches(args: string[]) {
     case undefined: break; // no config: the routing below is unchanged
     case 'pglite': if (!effectiveEnvDatabaseUrl()) keptPglitePath = keptCfg?.database_path ?? gbrainPath('brain.pglite'); break;
     case 'postgres': keptPostgresUrl = keptCfg?.database_url ?? null; break;
-    case 'rust': break; // a kept Rust brain was reported and returned above
+    case 'rust': break; // refused above
     default: { const unknownEngine: never = keptEngine; void unknownEngine; }
   }
 
@@ -214,7 +214,7 @@ async function runInitBranches(args: string[]) {
       }
     }
 
-    // A kept config here is PGLite (a kept Rust brain returned above): it keeps its database_path unless --path names another.
+    // A kept config here is PGLite: it keeps its database_path unless --path names another.
     const pglitePath = customPath ?? keptPglitePath ?? kept?.database_path ?? null;
     return initPGLite({ jsonOutput, apiKey, customPath: pglitePath, aiOpts, schemaPack, skipEmbedCheck, content });
   }

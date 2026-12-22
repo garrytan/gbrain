@@ -9,7 +9,7 @@
  *   - Fact supersession intervals & atomic CAS expiry (expireFactsByIds + linkSupersededFact)
  *   - Standing rule pages & confirmations (src/core/rules/section.ts)
  *   - Durable fact withdrawal (src/core/facts/withdrawal.ts)
- *   - Zero raw SQL (uses BrainEngine typed methods only -> full PGLite + Postgres + Rust parity)
+ *   - Zero raw SQL
  *   - Zero DB migrations (metadata encoded compatibly in existing facts.context; old clients unaffected)
  *
  * Disabled by default: gated behind memory_moment.rule_resolution (false).

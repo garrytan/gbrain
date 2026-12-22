@@ -6,8 +6,6 @@
  * failure before the harness can classify it as a harmless stopped case.
  */
 import { afterAll, expect } from 'bun:test';
-import type { BrainEngine } from '../../src/core/engine.ts';
-import type { RustEngine } from '../../src/core/rust-engine.ts';
 import { archiveSource, parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
@@ -35,25 +33,17 @@ async function strict<T>(backend: string, name: string, body: () => Promise<T>):
 }
 
 afterAll(() => { for (const backend of selected()) expect(reached.has(`${backend}:replaceOpCheckpointAtVersion`), `${backend}:replaceOpCheckpointAtVersion not reached`).toBe(true); });
-const nativeFixtureBrain = (engine: BrainEngine) =>
-  (engine as unknown as RustEngine).openStore('part7Repair33Fixture').brain;
 
 parityTest('replaceOpCheckpointAtVersion replaces only a matching existing checkpoint version', {
   methods: ['replaceOpCheckpointAtVersion'],
 }, async (engine, backend) => strict(backend, 'replaceOpCheckpointAtVersion', async () => {
   const op = 'repair33';
   const fingerprint = 'versioned-fixture';
-  if (backend === 'rust') {
-    await nativeFixtureBrain(engine).writeOpCheckpointRecords(op, [{ fingerprint, record: { v: 1, keys: ['old'] } }]);
-  } else {
-    // SQL engines have no generic typed checkpoint writer; migrated calls/reads below stay typed.
-    await engine.executeRaw('INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES($1,$2,$3::text::jsonb)', [op, fingerprint, JSON.stringify([{ v: 1, keys: ['old'] }])]);
-  }
+  // SQL engines have no generic typed checkpoint writer; migrated calls/reads below stay typed.
+  await engine.executeRaw('INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES($1,$2,$3::text::jsonb)', [op, fingerprint, JSON.stringify([{ v: 1, keys: ['old'] }])]);
   const replaced = await engine.replaceOpCheckpointAtVersion(op, fingerprint, [{ v: 2, keys: ['new'] }], 1);
   expect(replaced).toBe(true);
-  const readCheckpoint = () => backend === 'rust'
-    ? nativeFixtureBrain(engine).readOpCheckpointKeys(op, fingerprint)
-    : engine.readOpCheckpointKeys(op, fingerprint);
+  const readCheckpoint = () => engine.readOpCheckpointKeys(op, fingerprint);
   expect(await readCheckpoint()).toEqual({ keys: ['{"v": 2, "keys": ["new"]}'], corruptParent: false });
   const mismatched = await engine.replaceOpCheckpointAtVersion(op, fingerprint, [{ v: 3, keys: ['wrong'] }], 1);
   expect(mismatched).toBe(false);

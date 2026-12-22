@@ -1,18 +1,18 @@
 /**
  * Shared fail-closed read-only / no-write guard for BrainEngine instances.
  *
- * Wraps any BrainEngine (PGLite, Postgres, Rust, or test double) in a Proxy
+ * Wraps any BrainEngine (PGLite, Postgres, or test double) in a Proxy
  * that refuses every write, delete, lock, schema/migration, raw SQL mutation,
  * raw handle escape, and unclassified method call with ReadOnlyEngineViolationError.
  *
  * Member classification derives from the CI-enforced engine member catalog
- * (src/shadow/write-map.ts) and raw SQL inspection uses the shared SQL lexer
- * (src/shadow/sql-writes.ts), so newly added write methods fail closed by
+ * (engine-write-map.ts) and raw SQL inspection uses the shared SQL lexer
+ * (sql-writes.ts), so newly added write methods fail closed by
  * default rather than silently mutating state.
  */
 import type { BrainEngine, ReservedConnection, TransactionOptions } from './engine.ts';
-import { memberKind } from '../shadow/write-map.ts';
-import { sqlWrites, tokenizeSql, type SqlToken } from '../shadow/sql-writes.ts';
+import { memberKind } from './engine-write-map.ts';
+import { sqlWrites, tokenizeSql, type SqlToken } from './sql-writes.ts';
 import { registerEngineView, viewedEngine } from './persistence/switches.ts';
 import {
   ReadOnlyEngineViolationError,
@@ -124,8 +124,7 @@ const TRANSACTION_MEMBERS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Members whose name matches a read prefix or READ_ONLY_MEMBERS in write-map.ts
- * (because they do not replicate rows to the shadow follower), yet acquire write
+ * Members engine-write-map.ts calls reads by name, yet acquire write
  * locks or mutate transaction write context and must therefore be blocked in
  * read-only mode.
  */

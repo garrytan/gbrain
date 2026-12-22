@@ -5,20 +5,11 @@
  */
 import { expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import type { RustEngine } from '../../src/core/rust-engine.ts';
 import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 const { parityTest } = parityArms(testBackends());
 const id = 'a0000000-0000-4000-8000-000000000001';
-async function refusal(run: () => Promise<unknown>): Promise<never> {
-  try { await run(); } catch (error) { expect(error).toMatchObject({ code: 'engine_capability_missing' }); throw error; }
-  throw new Error('expected engine_capability_missing');
-}
 async function fixtureStore(engine: BrainEngine, backend: string) {
-  if (backend === 'rust') {
-    const rust = engine as RustEngine;
-    Object.defineProperty(rust, 'capabilities', { value: new Set([...rust.capabilities, 'managed_persistence']), configurable: true });
-  }
   return engine.groupPublishStore();
 }
 parityTest('grouped publication checkpoint CAS retains existing and mismatched records', {
@@ -42,9 +33,8 @@ parityTest('grouped publication checkpoint CAS retains existing and mismatched r
 });
 parityTest('grouped publication store remains held without an internal capability lift', {
   methods: ['groupPublishStore'], requires: 'managed_persistence',
-}, async (engine, backend) => {
+}, async (engine) => {
   const store = await engine.groupPublishStore();
-  if (backend === 'rust') return refusal(() => store.hostBinding(id));
   expect(await store.hostBinding(id)).toEqual([]);
   return [];
 });

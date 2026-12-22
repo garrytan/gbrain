@@ -1,6 +1,5 @@
 /**
- * Managed-worktree admission statements: one SQL implementation for both SQL engines (the Rust store answers the same
- * members from its own keyspace, rust/crates/gbrain-store/src/persistence/worktree_admission.rs).
+ * Managed-worktree admission statements: one SQL implementation for both SQL engines.
  *
  * These are the statements `src/core/persistence/journal.ts` (assertWorktreeAdmission, assertWorktreeNotRefreshing,
  * deferralRoom, heldBehindImport) and `refresh-retry-hint.ts` sent through `executeRaw`. The text is unchanged, written

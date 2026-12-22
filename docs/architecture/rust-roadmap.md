@@ -2,21 +2,21 @@
 
 > **GBrain v1 (live today):** PGLite (local default) and PostgreSQL + `pgvector` remain GBrain's supported production engines with zero live behavior or default changes.
 >
-> **GBrain v2 (architectural north star):** **One native Rust engine everywhere** (`local`, `server`, and `hosted` — one local executable and owner-controlled directory for local users), retiring **both PostgreSQL and PGLite** once all independent evidence bars are satisfied. During transition, PostgreSQL and PGLite remain supported strictly for **comparison, migration, and rollback** with explicit exit conditions; permanent three-engine parity is **not** the destination.
+> **GBrain v2 (architectural north star):** **One native Rust engine everywhere** (`local`, `server`, and `hosted` — one local executable and owner-controlled directory for local users), retiring **both PostgreSQL and PGLite** once all independent evidence bars are satisfied. During transition, PostgreSQL and PGLite remain supported strictly for **comparison, migration, and rollback** with explicit exit conditions; permanent multi-engine parity is **not** the destination.
 
 ## What to install and use today
 
-Do not switch a production brain to either Rust directory yet. Neither Rust track is active by default, and **zero (`0`) existing components are authorized for deletion today**. Both v1 production engines remain fully supported:
+Do not switch a production brain to `rust-next/` yet: it is not active by default. Of GBrain v1's components, only the first Rust engine has been retired; **zero (`0`) PostgreSQL or PGLite components are authorized for deletion today**. Both v1 production engines remain fully supported:
 
 - **Local single-user brain (default, zero keys):** Install GBrain with Bun or the signed release binary ([README quickstart](../../README.md#install), [docs/INSTALL.md](../INSTALL.md)) and run `gbrain setup claude-code` (or `gbrain setup codex` / `gbrain init --pglite --no-embedding`). This uses **PGLite** (embedded PostgreSQL via WebAssembly) with no database server and no API key required for local keyword and graph search.
 - **Large, shared, or hosted brain (10K+ pages, >200K chunks, concurrent agents, or team permissions):** Use **PostgreSQL + `pgvector`** (`gbrain init --prefer-postgres`; see [PostgresEngine setup](../ENGINES.md#postgresengine) and [move from PGLite to Postgres](../guides/move-to-postgres.md)).
 
 ## GBrain v2 architectural north star
 
-GBrain v2 converges on a single storage architecture across every deployment mode rather than maintaining three permanent storage engines:
+GBrain v2 converges on a single storage architecture across every deployment mode rather than maintaining several permanent storage engines:
 
 1. **One native Rust engine everywhere (`local`, `server`, and `hosted`):** Local users run one native executable over an owner-controlled directory with no database server or JavaScript runtime; server and hosted deployments run the same native engine once hosted replication and high availability are independently proven.
-2. **Transitional SQL engines with explicit exit conditions:** Both PostgreSQL and PGLite stay supported during the transition strictly for **comparison, migration, and rollback only**. Permanent three-engine parity is explicitly not the destination — both SQL engines are retired once their independent exit criteria are satisfied.
+2. **Transitional SQL engines with explicit exit conditions:** Both PostgreSQL and PGLite stay supported during the transition strictly for **comparison, migration, and rollback only**. Permanent multi-engine parity is explicitly not the destination — both SQL engines are retired once their independent exit criteria are satisfied.
 3. **Single transactional authority (no blind port of dual authority):** GBrain v2 replaces v1's dual-authority Markdown-versus-SQL reconciliation loops with one transactional authority:
    - **Stable entity IDs** preserved across merges and renames.
    - **Preserved explicit deletion and withdrawal intent** that cannot be silently undone by stale imports or replays.
@@ -27,11 +27,11 @@ GBrain v2 converges on a single storage architecture across every deployment mod
 
 ## Three distinct Rust tracks
 
-GBrain's repository contains two separate Rust workspaces and a concluded research decision about a PostgreSQL accelerator. They are not the same project:
+GBrain's history has one retired Rust engine, a concluded research decision about a PostgreSQL accelerator, and one active Rust workspace. They are not the same project:
 
 | Track | Location | Status | Purpose |
 |---|---|---|---|
-| **Legacy Node-API addon** | [`rust/`](../../rust/README.md) | Experimental, off by default | Earlier `napi-rs` addon loaded by Bun behind `engine: 'rust'` and shadow mode. Requires the Bun runtime and refuses unimplemented `BrainEngine` methods with `engine_capability_missing`. |
+| **First Rust engine (Node-API addon)** | Tag [`archive/legacy-rust-engine`](https://github.com/garrytan/gbrain/tree/archive/legacy-rust-engine/rust) | **Retired December 2026** | Experimental `napi-rs` addon loaded by Bun behind `engine: 'rust'` and shadow mode, off by default. v0.60.881.0 is the last release that carries it. [Export a brain made on it](../guides/recover-old-rust-brain.md). |
 | **PostgreSQL Rust accelerator** | Shelved ([research note](../research/2026-12-15-agent-native-rust-design.md)) | **Permanently shelved** | Evaluated layering a rebuildable Rust search sidecar beside PostgreSQL. Shelved because native PostgreSQL 16 + `pgvector` and SQL lexical tuning beat a sidecar on operational complexity versus end-to-end benefit. |
 | **Native Rust engine (v2 foundation)** | [`rust-next/`](../../rust-next/README.md) | **Active development** | Clean-room, pure-Rust foundation for GBrain v2's single native engine across `local`, `server`, and `hosted` — proving the embeddable library and single local executable (owner-controlled directory, no database server, JS runtime, or API key) first. |
 
@@ -50,7 +50,7 @@ We evaluated adding a rebuildable Rust search accelerator alongside PostgreSQL (
 1. **Embeddable Rust library:** Applications can open a brain in-process with single transactional authority, fail-closed access control, and disposable rebuildable indexes without starting a database server or bundling a JavaScript runtime.
 2. **Single native executable:** A self-contained CLI and local stdio MCP server operating over an owner-controlled directory, with zero Bun, Node.js, database server, or API key dependencies — expanding to `server` and `hosted` topologies only after concurrency, backup/restore, and replication/HA prerequisites are independently proven.
 
-Keeping `rust-next/` isolated from `src/` and legacy `rust/` ensures that current v1 PostgreSQL, PGLite, and CLI users are completely unaffected while the v2 engine is built and verified.
+Keeping `rust-next/` isolated from `src/` ensures that current v1 PostgreSQL, PGLite, and CLI users are completely unaffected while the v2 engine is built and verified.
 
 ## Milestone status (verified 2026-12-17)
 
@@ -63,7 +63,7 @@ Keeping `rust-next/` isolated from `src/` and legacy `rust/` ensures that curren
 
 ### What remains before switching and retirement
 
-**No cutover or retirement date is promised, and `0` components are authorized for deletion today.** PostgreSQL and PGLite remain GBrain v1's supported production engines for live use and, during transition, for comparison, migration, and rollback until the native Rust engine satisfies **all seven independent evidence bars**:
+**No cutover or retirement date is promised for PostgreSQL or PGLite, and `0` of their components are authorized for deletion today.** PostgreSQL and PGLite remain GBrain v1's supported production engines for live use and, during transition, for comparison, migration, and rollback until the native Rust engine satisfies **all seven independent evidence bars**:
 
 1. **Fault injection:** Deterministic crash simulation, dropped/torn writes, page-cache `EIO`, and `SIGKILL` recovery across write and compaction boundaries.
 2. **Concurrent and crash recovery:** Sustained multi-agent concurrency, reader/writer fairness, bounded compaction stalls under load, and clean post-crash reopen without lost acknowledgments.
@@ -82,14 +82,14 @@ Every migration review must answer **"What existing complexity does this allow u
 | **Transitional local engine** | `src/core/pglite-engine.ts` (`3,552` lines) and WASM runtime/mount shims | Local default engine, comparison baseline, migration source, and rollback target | Independent local parity, fault/crash, encrypted backup/restore, controlled Markdown/Git import, privacy, write-preserving rollback, Linux/macOS CI, and real-task local evidence |
 | **Transitional server/hosted engine** | `src/core/postgres-engine.ts` (`3,917` lines), `pgvector`/pooler wiring, and Postgres operational runbooks | Server/hosted production engine, comparison baseline, migration source, and rollback target | All seven independent evidence axes at scale and hosted topologies, including **hosted replication and HA** (currently an open prerequisite) and write-preserving rollback |
 | **SQL migrations & schema chain** | `354` migration files (`14,803` lines) + `src/schema.sql` (`4,067` lines) + `7` migration-runner/registry modules (`4,536` lines) | Sequential SQL DDL migration pipeline and schema projection guards for v1 SQL engines | Both PGLite and PostgreSQL retired, plus independent verification of strictly disposable, rebuildable Rust indexes |
-| **Multi-engine dispatch glue** | `1,049` lines across `src/core/sql-engine-kind.ts`, `src/core/engine-factory.ts`, `src/core/engine-construct.ts`, and multi-engine branches in `src/core/engine-connect.ts` and `src/core/engine-open.ts` | Tri-engine routing, opt-in engine allowlists, and dual-authority SQL reconciliation glue | Both SQL engines retired and active deployments past the verified rollback soak window |
-| **Parity harness vs. retained behavioral oracle** | `test/engine-parity/` (`288` files, `36,690` lines) — **split on exit** (see below) | Cross-engine comparison during transition plus independent correctness regressions | **Retire ONLY** the 3-engine comparison shims once permanent three-engine parity exits; **permanently retain** the independent behavioral oracle and regression cases |
+| **Multi-engine dispatch glue** | `1,049` lines across `src/core/sql-engine-kind.ts`, `src/core/engine-factory.ts`, `src/core/engine-construct.ts`, and multi-engine branches in `src/core/engine-connect.ts` and `src/core/engine-open.ts` | Engine routing and dual-authority SQL reconciliation glue | Both SQL engines retired and active deployments past the verified rollback soak window |
+| **Parity harness vs. retained behavioral oracle** | `test/engine-parity/` (`288` files, `36,690` lines) — **split on exit** (see below) | Cross-engine comparison during transition plus independent correctness regressions | **Retire ONLY** the comparison shims once permanent multi-engine parity exits; **permanently retain** the independent behavioral oracle and regression cases |
 
 ### Explicitly split: what retires vs. what stays in `test/engine-parity/`
 
-Retiring permanent three-engine parity **never** deletes behavioral correctness coverage:
+Retiring permanent multi-engine parity **never** deletes behavioral correctness coverage:
 
-- **Retirable on exit:** Multi-engine comparison runner shims and three-engine adapter glue that only exist to diff PGLite, PostgreSQL, and Rust side-by-side.
+- **Retirable on exit:** Multi-engine comparison runner shims and adapter glue that only exist to diff engines side-by-side.
 - **Permanently retained against the sole native Rust engine:**
   - The **independent behavioral oracle** (`test/engine-parity/page-history-model.ts`, `scripts/persistence/model.ts`, and `scripts/persistence/shrink.ts`, containing zero production engine logic).
   - **Regression cases** covering page history, corrections, explicit deletions, withdrawal enforcement on old snapshots, ACL/privacy boundaries (including direct ACL/policy demotion from public-world visibility across pre-checkpoint WAL-tail and post-checkpoint states), and crash-recovery regressions.
@@ -124,7 +124,6 @@ Local crate benchmarks and synthetic harnesses measure bounded scenarios; they a
   ```
 - **Reproduce PostgreSQL 16 synthetic search-outcome baselines:** Run the isolated Docker PostgreSQL 16 harness in [`scripts/bench/search-outcome-baseline.ts`](../../scripts/bench/search-outcome-baseline.ts) (added in [#12012](https://github.com/garrytan/gbrain/pull/12012)) with `bun scripts/bench/search-outcome-baseline.ts --manage-docker` (requires Docker; see script header for corpus-size and output flags).
 - **Inspect published retrieval and scaling benchmarks:** Full tables, build pins, confidence intervals, cost caveats, and where simpler setups still beat GBrain live in [docs/proof.md](../proof.md) and [garrytan/gbrain-evals](https://github.com/garrytan/gbrain-evals/tree/main/docs/benchmarks).
-- **Reproduce legacy `rust/` addon smoke and simulation checks:** See [`rust/README.md`](../../rust/README.md) (`bun run rust:build`, `bun rust/smoke/run.ts`, and `cargo test -p gbrain-store --test sim`).
 
 ## How to contribute
 
@@ -137,7 +136,7 @@ Storage engines and privacy boundaries are core, security-sensitive areas. Befor
 
 - [README.md](../../README.md) — overview, quickstart, and supported engines
 - [rust-next/README.md](../../rust-next/README.md) — GBrain v2 native Rust workspace architecture and local quickstart
-- [rust/README.md](../../rust/README.md) — legacy experimental Node-API addon (off by default)
+- [docs/guides/recover-old-rust-brain.md](../guides/recover-old-rust-brain.md) — export a brain made on the retired first Rust engine
 - [docs/ENGINES.md](../ENGINES.md) — current v1 PGLite and PostgreSQL + `pgvector` configuration, migration, and transitional status
 - [docs/architecture/system-of-record.md](./system-of-record.md) — current v1 Markdown/DB contract and GBrain v2 single transactional authority target
 - [docs/architecture/topologies.md](./topologies.md) — deployment shapes (`local`, `server`, `hosted`) across v1 and v2

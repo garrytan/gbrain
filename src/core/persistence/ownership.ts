@@ -87,8 +87,8 @@ export async function persistenceEnabledForHealth(engine: BrainEngine): Promise<
   return await managedPersistenceEnabled(engine) || await graduationVerifyInheritsPersistence(engine);
 }
 /**
- * The source's binding as this host sees it (`BrainEngine.getWorktreeBinding`); null when the source has none. An engine
- * that carries the typed member answers it (a Rust brain does); an `executeRaw`-only handle runs the same statement.
+ * The source's binding as this host sees it (`BrainEngine.getWorktreeBinding`); null when the source has none. An
+ * engine that carries the typed member answers it; an `executeRaw`-only handle runs the same statement.
  */
 export async function getWorktreeBinding(engine: SqlEngine | (SqlEngine & Pick<BrainEngine, 'getWorktreeBinding'>), sourceId: string, hostId: string | null = hostIdFor(engine)): Promise<WorktreeBinding | null> {
   if ('getWorktreeBinding' in engine && typeof engine.getWorktreeBinding === 'function') return engine.getWorktreeBinding(sourceId, hostId);

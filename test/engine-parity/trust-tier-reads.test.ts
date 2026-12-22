@@ -5,8 +5,7 @@
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: listPageRefsByIds names each listed page (its type included) by id, deleted pages included, for the GST-687 quoting
  *    reads; listVersionTrustTiers and listVersionReasonWriters are compared with master's statements on the same rows
- *    in test/n3-sql-move-parity.test.ts. The Rust arm (GBRAIN_TEST_RUST_ARM=1) holds these members as raw_sql: each
- *    case ends on the typed refusal.
+ *    in test/n3-sql-move-parity.test.ts.
  *  - Regression: the quoting reads call these members; an engine that drops deleted pages or other sources quotes a
  *    row as the wrong type.
  *  - Why existing coverage misses it: the reads were raw SQL inside their callers, so no engine arm ran them as members.

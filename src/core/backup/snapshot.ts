@@ -10,7 +10,8 @@ import { configDir, type GBrainConfig } from '../config.ts';
 import { LATEST_VERSION } from '../migrate.ts';
 import { backupDumpFailed, sweepStaleRuntimeArtefacts } from './runtime-artefacts.ts';
 import { AgentInstallError, checkedManagedPaths, checkedRoot, confinedPath, privateWrite, readFileConfigState, readInstallReceipt, syncDirectory, type AgentInstallReceipt } from '../agent-install/state.ts';
-import { extractPgliteDump, hashFile, isBackupArchiveFile, readBackupArchive, writeBackupArchive, type ArchiveManifest } from './archive.ts';
+import { rustEngineRetired } from '../retired-rust-engine.ts';
+import { extractPgliteDump, hashFile, isBackupArchiveFile, readBackupArchive, readBackupManifest, writeBackupArchive, type ArchiveManifest } from './archive.ts';
 import { quarantineRestoredExecution, rebaseRestorePath, relativeBackupPath, type RestoreQuarantine } from './quarantine.ts';
 import { quarantineSharedSkillRestore, validateSharedSkillRestoreMode, type SharedSkillRestore, type SharedSkillRestoreOptions } from '../shared-skills/restore.ts';
 import { isPhysicalRootMetadata } from '../persistence/physical-root-record.ts';
@@ -135,6 +136,7 @@ export async function createPgliteBackup(options: { output: string; root?: strin
   if (existsSync(output)) throw new AgentInstallError('backup_exists', 'Backup destination already exists; select a new filename.');
   if (!existsSync(dirname(output))) throw new AgentInstallError('output_parent_missing', 'Create a private backup destination directory first.');
   const state = readFileConfigState(join(root, '.gbrain', 'config.json'));
+  if (state.kind === 'present' && state.config.engine === 'rust') throw rustEngineRetired();
   if (state.kind !== 'present' || state.config.engine !== 'pglite' || state.config.remote_mcp || state.config.database_url) {
     if (state.kind === 'present' && !state.config.remote_mcp && (state.config.engine === 'postgres' || state.config.database_url)) throw postgresBackupRefusal();
     throw new AgentInstallError('pglite_required', 'Full local snapshots require an existing file-configured PGLite brain.');
@@ -229,6 +231,13 @@ function metadataOf(manifest: ArchiveManifest): BackupMetadata {
   return value;
 }
 
+/** True for an archive `gbrain backup create` made of a brain on the retired first Rust engine. Reads its manifest only. */
+function isRetiredRustArchive(archive: string): boolean {
+  try { return readBackupManifest(archive).kind === 'gbrain-rust'; }
+  // silent-read-ok: the restore below reads the same archive and reports what is wrong with it
+  catch { return false; }
+}
+
 /**
  * `purgeMirror` names a copy of the original brain's purge mirror when its root is gone (default:
  * `<original_root>/.gbrain/purge-events.jsonl`); the restore replays the purges recorded there after the archive.
@@ -236,6 +245,7 @@ function metadataOf(manifest: ArchiveManifest): BackupMetadata {
 export async function restorePgliteBackup(options: { archive: string; into: string; purgeMirror?: string } & SharedSkillRestoreOptions): Promise<{ root: string; quarantined_jobs: number;
   reconnect_required: string[]; shared_skills: SharedSkillRestore | null; purge_replay: PurgeReplayResult }> {
   const mode = validateSharedSkillRestoreMode(options);
+  if (isRetiredRustArchive(resolve(options.archive))) throw rustEngineRetired();
   const root = checkedRoot(options.into);
   if (!existsSync(dirname(root))) throw new AgentInstallError('parent_missing', 'Restore parent directory must already exist.');
   // Exclusive mkdir reserves an ABSENT destination. A crash leaves a private

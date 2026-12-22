@@ -42,8 +42,9 @@ export async function intentCarriesPurgedContent(tx: BrainEngine, row: Pick<Writ
   try { parsed = content ? parseMarkdown(content, `${row.slug}.md`, has.activePack ? { activePack: has.activePack } : undefined) : null; } catch { parsed = null; }
   if (parsed) for (const body of [parsed.compiled_truth, parsed.timeline ?? '']) claims.push(...parseFactsFenceFor(body, { slug: row.slug }).facts.map(f => ({ claim: f.claim, subject: row.slug })));
   if (has.facts && claims.length && tx.capabilities?.has('raw_sql') === false) {
-    // An engine without raw SQL (Rust) probes each claim through the typed ledger read: a tombstone of either
-    // visibility, as the statement below matches any visibility. Its completeWriteRow reports no page tombstones.
+    // An engine without raw SQL probes each claim through the typed ledger read: a tombstone of either
+    // visibility, as the statement below matches any visibility. Its completeWriteRow reports no page
+    // tombstones.
     for (const { claim, subject: s } of claims.slice(0, 1000)) {
       for (const visibility of ['world', 'private']) if (await tx.isFactPurged(row.source_id, visibility, claim, s)) return true;
     }

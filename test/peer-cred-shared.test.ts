@@ -1,5 +1,5 @@
 /**
- * src/core/peer-cred.ts, the peer-credential reader the warm CLI socket and the Rust engine's owner socket share:
+ * src/core/peer-cred.ts, the peer-credential reader the warm CLI socket uses:
  * on a real Unix socket pair it reads this process's own uid from the kernel, and it rejects a socket with no fd.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';

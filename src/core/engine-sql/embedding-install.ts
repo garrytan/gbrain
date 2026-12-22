@@ -2,8 +2,7 @@
  * The embedding effect's install path (persistence/effects.ts embedPage, page-state/projections.ts
  * installPageEmbeddings): the completion read, the effect claim check under its row lock, the
  * embedding switch's share lock and one batch of the vector install. Both SQL engines run these
- * statements; the Rust store answers the same members (rust/docs/store/embeddings.md,
- * "Embedding install").
+ * statements.
  */
 import type { SqlExecutor } from './executor.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
@@ -44,7 +43,7 @@ export async function readEmbeddingCompletion(exec: LegacyUnscopedRead, pageId: 
       FROM content_chunks cc JOIN pages p ON p.id=cc.page_id WHERE p.id=${pageId} AND ${generation}`)).rows;
 }
 
-/** lockEffectClaimRow's one statement (a row lock on the effect journal; the shadow write sampler judges it by this text, src/shadow/write-capture.ts). */
+/** lockEffectClaimRow's one statement (a row lock on the effect journal). */
 export const EFFECT_CLAIM_ROW_LOCK_SQL = 'SELECT state,execution_token FROM persistence_effects WHERE id=$1 FOR UPDATE';
 
 /** The effect's state and execution token under its row lock, or null when no effect has the id. */
@@ -63,8 +62,7 @@ export const FACT_EMBEDDING_INSTALL_CONFIG_SQL = "SELECT key, value FROM config 
 
 /**
  * The stored embedding model, dimensions and switch as `{ key: value }` (a key with no row is absent), share-locked
- * until the transaction ends, so none of them can change while fact vectors install (facts/embedding-stale-members.ts
- * installFactEmbeddings; the Rust store's install_fact_embeddings reads the same keys inside its write).
+ * until the transaction ends, so none of them can change while fact vectors install.
  */
 export async function lockFactEmbeddingInstallConfig(exec: SqlExecutor): Promise<Map<string, string>> {
   const rows = await exec.executeRaw<{ key: string; value: string }>(FACT_EMBEDDING_INSTALL_CONFIG_SQL);

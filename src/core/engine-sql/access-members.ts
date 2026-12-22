@@ -1,5 +1,5 @@
 /**
- * Access member and group writes: one SQL implementation for both engines (rust/docs/store/access-members.md).
+ * Access member and group writes: one SQL implementation for both engines.
  *
  * The member commands (access/members.ts) write members, groups and credential bindings through these. The
  * statements are the text the callers sent through `executeRaw` before, in the same order and the same transactions.

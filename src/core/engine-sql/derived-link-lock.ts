@@ -1,7 +1,6 @@
 /**
  * Postgres-only lock_timeout GUC helpers for bounded derived-link page-guard acquisition (#9535).
- * Callers MUST gate on `tx.kind === 'postgres'` before invoking these functions; PGLite and Rust
- * never touch `pg_settings` or `set_config`.
+ * Callers MUST gate on `tx.kind === 'postgres'` before invoking these functions.
  */
 import type { BrainEngine } from '../engine.ts';
 

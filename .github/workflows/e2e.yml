@@ -753,16 +753,25 @@ jobs:
     # #7112: gbrain supports Postgres 15, but PGLite runs 17 and every other
     # Postgres lane 16, so SQL only 16+ parses (IS JSON) shipped green and
     # wedged managed sync on 15. Runs the targeted write, sync, jobs and
-    # migration files of scripts/e2e-postgres15.txt on a pg15 server wherever
-    # the gated E2E jobs run, and gates e2e-status (so e2e-full-suite).
-    name: Postgres 15 compatibility (#7112)
+    # migration files of scripts/e2e-postgres15.txt on a pg15 server and on a
+    # pg17 server (the only native 17 server in CI) wherever the gated E2E
+    # jobs run, and gates e2e-status (so e2e-full-suite).
+    name: Postgres ${{ matrix.postgres }} compatibility (#7112)
     needs: [prepare-e2e]
     if: ${{ needs.prepare-e2e.outputs.reuse != 'true' }}
     runs-on: ubicloud-standard-4-ubuntu-2404
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - postgres: 15
+            image: pgvector/pgvector:pg15
+          - postgres: 17
+            image: pgvector/pgvector:pg17@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
     services:
       postgres:
-        image: pgvector/pgvector:pg15
+        image: ${{ matrix.image }}
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -803,12 +812,14 @@ jobs:
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile
-      - name: Require a Postgres 15 server
+      - name: Require the Postgres version this leg names
         run: |
           version=$(psql "postgresql://postgres:postgres@localhost:5432/gbrain_test" -Atc "SELECT current_setting('server_version_num')::int / 10000")
           echo "server major version: $version"
-          if [ "$version" != 15 ]; then echo "::error::postgres15-compat must run on Postgres 15 (got $version)"; exit 1; fi
-      - name: Run the Postgres 15 list
+          if [ "$version" != "$EXPECTED" ]; then echo "::error::this leg must run on Postgres $EXPECTED (got $version)"; exit 1; fi
+        env:
+          EXPECTED: ${{ matrix.postgres }}
+      - name: Run the compatibility list
         shell: bash
         run: |
           export DATABASE_URL="postgresql://postgres:${PGPASSWORD}@localhost:5432/gbrain_test"
@@ -819,12 +830,12 @@ jobs:
           GBRAIN_TEST_DB: '1'
           GBRAIN_TEST_ALLOW_DATABASE_URL: '1'
           GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
-          GBRAIN_TEST_RECEIPT_LANE: postgres15-compat
+          GBRAIN_TEST_RECEIPT_LANE: postgres${{ matrix.postgres }}-compat
       - name: Upload receipts
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: receipts-postgres15-compat
+          name: receipts-postgres${{ matrix.postgres }}-compat
           path: ${{ runner.temp }}/receipts
           retention-days: 14
           if-no-files-found: warn

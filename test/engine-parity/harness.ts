@@ -2,10 +2,7 @@
  * BrainEngine parity harness: one scenario, every engine arm, same answer.
  *
  * `parityArms(testBackends())` opens one engine per selected backend:
- * PGLite on every run, Postgres too when DATABASE_URL is set, and the Rust
- * engine last when GBRAIN_TEST_RUST_ARM=1 (rust-arm.ts says what it owes
- * each case). The Rust arm slots into `openArm()`/`resetArm()` (the
- * exhaustive switch below): no parity case changes.
+ * PGLite on every run, Postgres too when DATABASE_URL is set.
  *
  * `const { parityTest } = parityArms(testBackends());` then
  * `parityTest(name, { methods }, scenario)` runs `scenario` on each arm in
@@ -16,22 +13,18 @@
  * Scenarios assert engine-independent expectations inline and return only
  * stable, comparable data (no timestamps, no generated ids unless reset
  * makes them deterministic). Assertions go through typed BrainEngine
- * methods, never `executeRaw` (D18: the Rust engine has no SQL dialect).
+ * methods, never `executeRaw`, so a case says nothing about an engine's SQL.
  *
  * A case that needs a capability some arm lacks declares `requires`
- * (arm-capabilities.ts): raw SQL runs on the SQL arms and must be refused by
- * the Rust arm; the Postgres-only schema migration lock runs on Postgres only.
+ * (arm-capabilities.ts): the Postgres-only schema migration lock runs on
+ * Postgres only.
  *
  * `methods` is read statically by `test/engine-parity/coverage.ts` to build
  * `test/engine-parity/coverage.tsv`, so it must be an array literal of
  * string literals.
  */
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import type { RustEngine } from '../../src/core/rust-engine.ts';
-import type { BeliefEventInsertRow } from '../../src/core/engine-sql/belief-ledger.ts';
-import { COVERAGE_KEY } from '../../src/core/belief/keys.ts';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { enableBeliefLedger } from '../../src/core/belief/coverage.ts';
 import type { EngineConfig } from '../../src/core/types.ts';
@@ -41,12 +34,9 @@ import { resetPgliteState, truncateCascade } from '../helpers/reset-pglite.ts';
 import { disposePersistenceConsumer } from '../../src/core/persistence/service.ts';
 import type { TestBackend } from '../helpers/test-backends.ts';
 import { armHas, isCapabilityRefusal, missingCapability, type EngineCapability } from './arm-capabilities.ts';
-import {
-  archiveRustSource, createRustSource, newRustBrain, openRustBrain, refreshRustPageOrigin, DIVERGENCE_NORMALIZERS, readDivergences, removeBrainDir, rustArmRequested, rustMemberCapability, rustRefusal, type DivergenceRow,
-} from './rust-arm.ts';
 
-/** The backends a parity arm can run on: the SQL ones every suite selects, and the opt-in Rust engine. */
-export type ParityBackend = TestBackend | 'rust';
+/** The backends a parity arm can run on. */
+export type ParityBackend = TestBackend;
 
 /** A callable BrainEngine member name. */
 export type EngineMethod = {
@@ -91,41 +81,8 @@ function assertNever(value: never): never {
   throw new Error(`engine-parity: unhandled test backend ${String(value)}`);
 }
 
-/** The Rust arm: a new brain directory per case (reset), removed when the arm closes. */
-async function openRustArm(): Promise<ParityArm> {
-  const opened = await openRustBrain();
-  await opened.engine.initSchema();
-  const dirs = [opened.dir];
-  const arm: ParityArm = {
-    backend: 'rust',
-    engine: opened.engine as unknown as BrainEngine,
-    close: async () => {
-      await arm.engine.disconnect();
-      for (const dir of [...dirs, (arm.engine as unknown as { databasePath: string }).databasePath]) removeBrainDir(dir);
-    },
-    unconnected: () => {
-      const brain = newRustBrain();
-      dirs.push(brain.dir);
-      return { engine: brain.engine as unknown as BrainEngine, config: { engine: 'pglite', database_path: brain.dir } as never };
-    },
-  };
-  return arm;
-}
-
-async function resetRustArm(arm: ParityArm): Promise<void> {
-  const previous = arm.engine as unknown as { databasePath: string };
-  await arm.engine.disconnect();
-  removeBrainDir(previous.databasePath);
-  arm.engine = (await openRustBrain()).engine as unknown as BrainEngine;
-  // Match the initialized SQL arms; fresh-database cases use unconnectedEngine instead.
-  await arm.engine.initSchema();
-  // The brain directories of every reset are removed here; the arm's own list only holds what `unconnected` made.
-}
-
 async function openArm(backend: ParityBackend): Promise<ParityArm> {
   switch (backend) {
-    case 'rust':
-      return openRustArm();
     case 'pglite': {
       const engine = new PGLiteEngine();
       await engine.connect({ engine: 'pglite' } as never);
@@ -173,9 +130,6 @@ async function resetPostgres(engine: BrainEngine): Promise<void> {
 /** Return the arm to an empty brain (default source only). Harness-only SQL: cases never use it. */
 export async function resetArm(arm: ParityArm): Promise<void> {
   switch (arm.backend) {
-    case 'rust':
-      await resetRustArm(arm);
-      return;
     case 'pglite':
       await resetPgliteState(arm.engine as PGLiteEngine);
       return;
@@ -189,14 +143,10 @@ export async function resetArm(arm: ParityArm): Promise<void> {
 
 /**
  * Fixture: register a second source (BrainEngine has no typed "create source"
- * method). Harness-only SQL behind the backend switch; a Rust arm supplies its
- * own path here. Cases call this instead of executeRaw.
+ * method). Harness-only SQL behind the backend switch. Cases call this instead of executeRaw.
  */
 export async function createSource(engine: BrainEngine, backend: ParityBackend, id: string, config: Record<string, unknown> = {}, localPath?: string): Promise<void> {
   switch (backend) {
-    case 'rust':
-      await createRustSource(engine, id, config, localPath);
-      return;
     case 'pglite':
     case 'postgres':
       await engine.executeRaw(
@@ -211,14 +161,10 @@ export async function createSource(engine: BrainEngine, backend: ParityBackend, 
 
 /**
  * Fixture: set a page's `updated_at` to an exact microsecond time (`iso`), for cases that need two pages written in the
- * same millisecond. BrainEngine has no write that takes a page time, so the SQL arms set it with harness-only SQL. The
- * Rust store has no such write either: its arm keeps the microsecond time of each write, so a case writes the pages in
- * the order its stamps put them, and the Rust order matches.
+ * same millisecond. BrainEngine has no write that takes a page time, so this is harness-only SQL.
  */
 export async function stampUpdatedAt(engine: BrainEngine, backend: ParityBackend, sourceId: string, slug: string, iso: string): Promise<void> {
   switch (backend) {
-    case 'rust':
-      return;
     case 'pglite':
     case 'postgres':
       await engine.executeRaw('UPDATE pages SET updated_at = $3::text::timestamptz WHERE source_id = $1 AND slug = $2', [sourceId, slug, iso]);
@@ -231,9 +177,6 @@ export async function stampUpdatedAt(engine: BrainEngine, backend: ParityBackend
 /** Fixture: archive a source (BrainEngine has no typed "archive source"). Harness-only SQL, as in `createSource`. */
 export async function archiveSource(engine: BrainEngine, backend: ParityBackend, id: string): Promise<void> {
   switch (backend) {
-    case 'rust':
-      await archiveRustSource(engine, id);
-      return;
     case 'pglite':
     case 'postgres':
       await engine.executeRaw(`UPDATE sources SET archived = true WHERE id = $1`, [id]);
@@ -244,11 +187,9 @@ export async function archiveSource(engine: BrainEngine, backend: ParityBackend,
 }
 
 /**
- * Fixture: record a live page's file origin, as an importer does. The SQL arms use the typed `refreshPageOrigin`; the Rust
- * engine does not serve that member yet, so its arm writes the same record through the store.
+ * Fixture: record a live page's file origin, as an importer does.
  */
-export async function setPageOrigin(engine: BrainEngine, backend: ParityBackend, slug: string, refresh: { sourceId: string; sourcePath: string; sourceUri?: string | null }): Promise<void> {
-  if (backend === 'rust') return refreshRustPageOrigin(engine, slug, refresh);
+export async function setPageOrigin(engine: BrainEngine, _backend: ParityBackend, slug: string, refresh: { sourceId: string; sourcePath: string; sourceUri?: string | null }): Promise<void> {
   await engine.refreshPageOrigin(slug, refresh);
 }
 
@@ -258,28 +199,6 @@ export async function setPageOrigin(engine: BrainEngine, backend: ParityBackend,
  */
 export async function enableBeliefCoverage(engine: BrainEngine, backend: ParityBackend, sourceId: string): Promise<void> {
   switch (backend) {
-    case 'rust': {
-      // This fixture's caller creates an empty source: no page/subject baseline is needed. Insert the same start and
-      // completion states as the SQL enable path; observation still calls RustEngine.readLedgerSource, not the store.
-      const { brain } = (engine as unknown as RustEngine).openStore('readLedgerSource');
-      const source = await brain.readLedgerSource(sourceId);
-      if (!source) throw new Error(`source not found: ${sourceId}`);
-      expect(await engine.listPages({ sourceId, limit: 1 })).toEqual([]);
-      const run = randomUUID();
-      const mode = await brain.writerReleaseRows({ kind: 'brain_mode' });
-      const rows: BeliefEventInsertRow[] = ['coverage.started', 'coverage.complete'].map((event_type, ord) => ({
-        event_key: randomUUID().replaceAll('-', ''), source_id: sourceId, source_incarnation: source.incarnation,
-        page_lifetime: null, slug: '', subject_kind: 'coverage', subject_key: COVERAGE_KEY, event_type,
-        origin: 'live', trust_tier: 'unknown', writer_tier: null, tier_basis: 'unknown', visibility: 'world',
-        publication_id: randomUUID(), ord, source_time: null, valid_from: null, valid_until: null,
-        value: null, value_hash: null, prior_hash: null, state_hash: '',
-        cause: JSON.stringify({ op: event_type, run, ...(ord ? { certified: mode.enabled, pages: 0 } : {}) }),
-        claim_fp: null, purged: false, redacted_fields: null,
-      }));
-      expect(await brain.insertBeliefEvents(rows)).toBe(2);
-      await brain.markBeliefCommits(rows.map(row => row.publication_id));
-      return;
-    }
     case 'pglite':
     case 'postgres':
       await enableBeliefLedger(engine, sourceId);
@@ -295,17 +214,6 @@ export async function enableBeliefCoverage(engine: BrainEngine, backend: ParityB
  */
 export async function restrictFolder(engine: BrainEngine, backend: ParityBackend, sourceId: string, prefix: string, kind: 'rule' | 'pending'): Promise<void> {
   switch (backend) {
-    case 'rust': {
-      // The store's own writes (no BrainEngine member writes rules): the same rule row the SQL arms insert.
-      const brain = (engine as RustEngine).openStore('restrictFolder').brain;
-      await brain.putAccessPolicyState(sourceId);
-      if (kind === 'rule') {
-        await brain.putAccessRule({ source_id: sourceId, rule_id: 'parity-rule', prefix, readable_by: ['member:parity'], revision: 1 });
-      } else {
-        await brain.putAccessPendingCoverage({ source_id: sourceId, prefix, reason: 'pending' });
-      }
-      return;
-    }
     case 'pglite':
     case 'postgres':
       await engine.executeRaw('INSERT INTO access_policy_state (source_id) VALUES ($1) ON CONFLICT (source_id) DO NOTHING', [sourceId]);
@@ -321,7 +229,7 @@ export async function restrictFolder(engine: BrainEngine, backend: ParityBackend
 }
 
 /** Wrap an engine so every direct method call on the handle is recorded. */
-function recordingEngine(engine: BrainEngine, calls: Set<string>, refusals: unknown[] = []): BrainEngine {
+function recordingEngine(engine: BrainEngine, calls: Set<string>): BrainEngine {
   return new Proxy(engine, {
     get(target, prop, receiver) {
       const value = Reflect.get(target, prop, receiver);
@@ -331,15 +239,9 @@ function recordingEngine(engine: BrainEngine, calls: Set<string>, refusals: unkn
         // The transaction handle is an engine too: record the calls made on it.
         if (prop === 'transaction' && typeof args[0] === 'function') {
           const fn = args[0] as (tx: BrainEngine) => unknown;
-          args = [(tx: BrainEngine) => fn(recordingEngine(tx, calls, refusals)), ...args.slice(1)];
+          args = [(tx: BrainEngine) => fn(recordingEngine(tx, calls)), ...args.slice(1)];
         }
-        const result = (value as (...a: unknown[]) => unknown).apply(target, args);
-        if (!(result instanceof Promise)) return result;
-        // Keep every typed refusal a member raised: a case may catch one and carry on (the Rust arm reads them).
-        return result.catch((error: unknown) => {
-          if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing') refusals.push(error);
-          throw error;
-        });
+        return (value as (...a: unknown[]) => unknown).apply(target, args);
       };
     },
   });
@@ -367,10 +269,8 @@ export interface ParitySuite {
  */
 export function parityArms(backends: readonly TestBackend[]): ParitySuite {
   let arms: ParityArm[] = [];
-  const selected: ParityBackend[] = [...backends, ...(rustArmRequested() ? ['rust' as const] : [])];
+  const selected: ParityBackend[] = [...backends];
   const testFile = callerTestFile(new Error().stack);
-  const tally: RustTally = { compared: 0, refused: 0, diverged: 0 };
-  if (rustArmRequested()) PARITY_TALLIES.set(callerTestFile(new Error().stack), tally);
   const sqlTally = {
     pglite: { served: 0, refused: 0, skipped: 0 },
     postgres: { served: 0, refused: 0, skipped: 0 },
@@ -394,9 +294,6 @@ export function parityArms(backends: readonly TestBackend[]): ParitySuite {
       const counts = sqlTally[backend];
       console.log(`[${backend} arm] ${testFile}: ${counts.served} served, ${counts.refused} typed refusals, ${counts.skipped} capability exclusions`);
     }
-    if (closing.some((arm) => arm.backend === 'rust')) {
-      console.log(`[rust arm] ${testFile}: ${tally.compared} equal to PGLite, ${tally.refused} stopped on a typed refusal, ${tally.diverged} expected divergences`);
-    }
   }, 60_000);
 
   function parityTest<T>(name: string, opts: ParityCaseOpts, scenario: ParityScenario<T>): void {
@@ -406,28 +303,17 @@ export function parityArms(backends: readonly TestBackend[]): ParitySuite {
       for (const arm of arms) {
         await resetArm(arm);
         const calls = new Set<string>();
-        const refusals: unknown[] = [];
         const extra: BrainEngine[] = [];
         const ctx: ParityContext = {
           unconnectedEngine: () => {
             const { engine, config } = arm.unconnected();
             extra.push(engine);
-            return { engine: recordingEngine(engine, calls, refusals), config };
+            return { engine: recordingEngine(engine, calls), config };
           },
         };
         const runs = armHas(arm.backend, opts.requires);
         if (!runs && missingCapability(opts.requires!).kind === 'n/a') {
-          if (arm.backend !== 'rust') sqlTally[arm.backend].skipped++;
-          continue;
-        }
-        if (arm.backend === 'rust') {
-          const divergence = readDivergences().find((row) => row.file === testFile && row.name === name);
-          try {
-            await checkRustArm({ name, opts, run: () => scenario(recordingEngine(arm.engine, calls, refusals), arm.backend, ctx), calls, refusals,
-              reference: results[0], divergence }, tally);
-          } finally {
-            for (const engine of extra) await engine.disconnect().catch(() => undefined);
-          }
+          sqlTally[arm.backend].skipped++;
           continue;
         }
         let value: T;
@@ -463,111 +349,10 @@ export function parityArms(backends: readonly TestBackend[]): ParitySuite {
   return { parityTest, arms: () => arms, resetArm, selected: () => selected };
 }
 
-/**
- * The Rust arm's running tally for the parity file that called `parityArms` (`compared`, `refused`, `diverged`): a
- * file's trailing test pins the counts so a case that silently starts refusing (or comparing) where it did not fails
- * instead of still exiting 0.
- */
-export function rustArmTally(file: string): RustTally {
-  const tally = PARITY_TALLIES.get(file);
-  if (!tally) throw new Error(`rustArmTally: no tally for ${file}; call it after the parity cases of that file registered`);
-  return tally;
-}
-/**
- * The per-file tallies, keyed by the parity file's path, so a file can pin its own counts. `parityArms` records one
- * when it registers the Rust arm.
- */
-const PARITY_TALLIES = new Map<string, RustTally>();
-
-/** `test/engine-parity/x.test.ts`, the parity file that called `parityArms` (read off the stack), as a divergence row names it. */
+/** `test/engine-parity/x.test.ts`, the parity file that called `parityArms` (read off the stack). */
 function callerTestFile(stack: string | undefined): string {
   const found = /test\/engine-parity\/[\w.-]+\.test\.ts/.exec((stack ?? '').split('\n').slice(2).join('\n'));
   return found?.[0] ?? '';
-}
-
-/** What the Rust arm did with each case of one file, printed when the file finishes. */
-export interface RustTally { compared: number; refused: number; diverged: number }
-
-export interface RustCase<T> {
-  name: string;
-  opts: ParityCaseOpts;
-  run: () => Promise<T>;
-  calls: Set<string>;
-  /** The typed refusals the engine raised during the case, including ones the case caught. */
-  refusals: unknown[];
-  /** What the first arm returned: the answer the Rust arm is compared with. */
-  reference: { backend: ParityBackend; value: T } | undefined;
-  divergence: DivergenceRow | undefined;
-}
-
-/**
- * The Rust arm's check for one case (rust-arm.ts). A case has exactly three acceptable outcomes on Rust:
- *  - it ends on the typed refusal of a capability it reaches (a member Rust does not serve, or an option a served
- *    member declines): counted as refused;
- *  - it returns the value the reference arm returned: counted as equal;
- *  - it returns a value that differs from the reference in exactly the way its row in test/rust-expected-divergence/
- *    names (a named normaliser maps both sides to one value, and the raw values must still differ so a stale row
- *    fails): counted as diverged.
- * Anything else fails: a refusal the case caught on its way to some other failure, or to a value, does not make it pass,
- * and a divergence row never excuses a thrown error.
- */
-export async function checkRustArm<T>(c: RustCase<T>, tally: RustTally): Promise<void> {
-  let outcome: { value: T } | { error: unknown };
-  try {
-    outcome = { value: await c.run() };
-  } catch (error) {
-    outcome = { error };
-  }
-  const reached = [...new Set([...c.calls, ...c.opts.methods])];
-  const refusing = reached.filter((m) => rustRefusal(m) !== null);
-  // A refusal is expected from a member Rust does not serve, or from a served member declining one option or input it
-  // does not store (its capability is still the member's own); `requires` adds the capability a case needs.
-  const capabilities = new Set(reached.map((m) => rustMemberCapability(m)).filter((x): x is string => x !== null));
-  if (c.opts.requires !== undefined && !armHas('rust', c.opts.requires)) capabilities.add(c.opts.requires);
-  const refusedBy = (e: unknown) => [...capabilities].some((capability) => isCapabilityRefusal(e, capability as EngineCapability));
-  const caught = c.refusals.filter(refusedBy).length;
-
-  if ('error' in outcome) {
-    // Only the terminal outcome counts: a refusal caught earlier does not excuse a different failure.
-    if (!refusedBy(outcome.error)) {
-      if (outcome.error instanceof Error) {
-        outcome.error.message = `[rust] ${outcome.error.message}${caught > 0 ? ` (the case had caught ${caught} typed refusal(s) before this)` : ''}`;
-      }
-      throw outcome.error;
-    }
-    if (c.divergence) {
-      throw new Error(`[rust] "${c.name}" has a row in test/rust-expected-divergence/ (${c.divergence.reason}) but now stops on a typed refusal; remove the row`);
-    }
-    tally.refused++;
-    return;
-  }
-
-  // It returned. A case that reaches a refusing member, or caught a refusal, must not finish as if nothing happened.
-  expect({ backend: 'rust', case: c.name, reachesRefusingMember: refusing.length > 0 && capabilities.size > 0, caughtRefusals: caught })
-    .toEqual({ backend: 'rust', case: c.name, reachesRefusingMember: false, caughtRefusals: 0 });
-  const missing = c.opts.methods.filter((m) => !c.calls.has(m));
-  expect({ backend: 'rust', declaredButNotCalled: missing }).toEqual({ backend: 'rust', declaredButNotCalled: [] });
-  const reference = c.reference!;
-  let same = true;
-  try {
-    expect({ backend: 'rust', value: outcome.value }).toEqual({ backend: 'rust', value: reference.value });
-  } catch (error) {
-    if (!c.divergence) throw error;
-    same = false;
-  }
-  if (!c.divergence) {
-    tally.compared++;
-    return;
-  }
-  if (same) {
-    throw new Error(`[rust] "${c.name}" has a row in test/rust-expected-divergence/ (${c.divergence.reason}) but now matches ${reference.backend}; remove the row`);
-  }
-  const normalize = DIVERGENCE_NORMALIZERS[c.divergence.normalizer];
-  if (normalize === undefined) throw new Error(`[rust] "${c.name}": the divergence row names the normaliser "${c.divergence.normalizer}", which does not exist`);
-  // Different, but only in what the row names: both sides must agree once that is set aside.
-  expect({ backend: 'rust', case: c.name, normalizedBy: c.divergence.normalizer, value: normalize(outcome.value) })
-    .toEqual({ backend: 'rust', case: c.name, normalizedBy: c.divergence.normalizer, value: normalize(reference.value) });
-  tally.diverged++;
 }
 
 /** Sorted copy, for order-free comparisons. */

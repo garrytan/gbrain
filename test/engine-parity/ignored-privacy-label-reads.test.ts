@@ -15,7 +15,6 @@
  */
 import { expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import type { RustEngine } from '../../src/core/rust-engine.ts';
 import { createSource, parityArms, type ParityBackend } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
@@ -25,15 +24,6 @@ const label = (mark: string, extra: Record<string, unknown> = {}) => ({ type: 'n
 
 /** A folder rule over `prefix` of `sourceId`: SQL rows on the SQL arms, the store's own rule on the Rust arm. */
 async function ruleOver(engine: BrainEngine, backend: ParityBackend, sourceId: string, prefix: string): Promise<void> {
-  if (backend === 'rust') {
-    const brain = (engine as unknown as RustEngine).openStore('restrictFolder').brain as unknown as {
-      putAccessPolicyState(sourceId: string): Promise<void>;
-      putAccessRule(rule: Record<string, unknown>): Promise<void>;
-    };
-    await brain.putAccessPolicyState(sourceId);
-    await brain.putAccessRule({ source_id: sourceId, rule_id: 'parity-rule', prefix, readable_by: ['member:parity'], revision: 1 });
-    return;
-  }
   await engine.executeRaw('INSERT INTO access_policy_state (source_id) VALUES ($1) ON CONFLICT (source_id) DO NOTHING', [sourceId]);
   await engine.executeRaw(`INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision) VALUES ($1, 'parity-rule', $2, ARRAY['member:parity'], 1)`, [sourceId, prefix]);
 }

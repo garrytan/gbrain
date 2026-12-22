@@ -1,7 +1,6 @@
 /**
  * The writes of a derived-origin purge's parks and owed-purge records as typed members (persistence/derived-origin-hold.ts
- * parkDerivedOrigin and recordOwedPurge). Each text is the one its caller sends through `executeRaw`, and the Rust store
- * serves the same members (src/core/rust-engine/store-members/page-purge-holds.ts). Both write op_checkpoints; run them in
+ * parkDerivedOrigin and recordOwedPurge). Each text is the one its caller sends through `executeRaw`. Both write op_checkpoints; run them in
  * the purge transaction.
  */
 import type { BrainEngine } from '../engine.ts';

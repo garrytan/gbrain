@@ -24,12 +24,6 @@ export async function sweepUnsyncableModified(
   plan: Pick<SyncPlan, 'opts' | 'manifest' | 'inScope' | 'isSelectedForRun' | 'syncOpts' | 'modePath'>,
 ): Promise<number> {
   const { opts, manifest, inScope, isSelectedForRun, syncOpts, modePath } = plan;
-  // Delete pages that became un-syncable (modified but filtered out).
-  // v0.20.0 Cathedral II SP-5: resolveSlugForPath picks the right slug shape
-  // (markdown vs code) based on the chunker's classifier, so a Rust file that
-  // became un-syncable (e.g., moved under `.gitignore` or filtered by
-  // strategy=markdown) deletes the actual code-slug page, not a ghost
-  // markdown-slug that never existed.
   //
   // v0.41.13 (#1433): the original cleanup loop deleted EVERY pre-existing
   // page for unsyncable-modified paths, including `log.md`, `schema.md`,

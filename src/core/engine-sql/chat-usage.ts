@@ -66,9 +66,8 @@ const READ_CHAT_USAGE_SQL = `SELECT chat_usage_log.model,
 const num = (value: unknown): number => Number(value ?? 0);
 
 /**
- * The ledger sums per `(model, phase)` in the trailing `days`, and the first
- * ledger time. Cost remains the primary order; the model/phase tie-breaks make
- * formerly unspecified SQL ties deterministic and match the Rust store.
+ * The ledger sums per `(model, phase)` in the trailing `days`, and the first ledger time. Cost
+ * remains the primary order.
  */
 export async function readChatUsage(exec: LegacyUnscopedRead, days: number): Promise<ChatUsageWindow> {
   throwIfRequestAborted();

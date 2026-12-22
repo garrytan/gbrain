@@ -6,9 +6,6 @@
  *  - Contract: the raw-SQL entry points answer the same rows on every SQL
  *    arm (PGLite always; Postgres with DATABASE_URL), see the writes the
  *    typed methods made, and keep their transaction and parameter contract.
- *    Every case declares `requires: 'raw_sql'`, so a Rust arm must refuse
- *    each call with `engine_capability_missing` reason `raw_sql` (D18) and
- *    is never compared on rows (test/engine-parity/arm-capabilities.ts).
  *  - Regression: an engine whose raw read misses a committed typed write,
  *    binds parameters differently, returns numbers as strings, runs a
  *    migration's statements partly, or leaks keywordBoundedRead's read
@@ -24,7 +21,7 @@ import { testBackends } from '../helpers/test-backends.ts';
 import { buildEntityCard } from '../../src/core/verbs/entity-card.ts';
 import { entityLookupFault, FAULT_MESSAGE } from '../helpers/entity-lookup-fault.ts';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
-import { IGNORED_WRITE_MEMBERS, memberKind } from '../../src/shadow/write-map.ts';
+import { IGNORED_WRITE_MEMBERS, memberKind } from '../../src/core/engine-write-map.ts';
 import { withReadDeadline } from '../../src/core/read-deadline.ts';
 
 const { parityTest, arms } = parityArms(testBackends());
@@ -99,18 +96,14 @@ describe('engine parity: raw_sql', () => {
 
   // The `entity` card finds its page with a raw read over `pages` (src/core/verbs/entity-card.ts, arm 2). A read that
   // fails is never a miss: on the SQL arms the card is marked `entity_lookup_failed` (the injected failure stands in
-  // for a timeout or a permission error). The Rust engine serves no raw SQL, so there the real lookup read refuses and the
-  // card ends on the typed `raw_sql` refusal (before: it swallowed the refusal and answered found:false on every Rust
-  // brain). Known stop: the Rust store owns a typed page-row lookup (exact title / slug / slug-suffix with the card's
-  // columns) in its pages store member family (rust/crates/gbrain-store, store-members/pages.ts); until it lands the
-  // card cannot run there.
+  // for a timeout or a permission error).
   parityTest(
-    'entity: a failed page lookup read is marked degraded, never found:false alone (Rust: typed raw_sql refusal)',
+    'entity: a failed page lookup read is marked degraded, never found:false alone',
     { methods: ['putPage', 'executeRaw'], requires: 'raw_sql' },
-    async (engine, backend) => {
+    async (engine) => {
       await engine.putPage('people/alice-example', PAGE('Alice Example', 'Alice Example runs operations at Acme Example.'));
       const card = (e: typeof engine) => buildEntityCard(e, 'default', 'people/alice-example', { remote: false, variants: false });
-      const failing = await card(backend === 'rust' ? engine : entityLookupFault(engine, { arm2: () => new Error(FAULT_MESSAGE) }));
+      const failing = await card(entityLookupFault(engine, { arm2: () => new Error(FAULT_MESSAGE) }));
       const healthy = await card(engine);
       const present = await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE slug = $1', ['people/alice-example']);
       const observed = {
@@ -132,7 +125,7 @@ describe('engine parity: raw_sql', () => {
  * Postgres arm only: a write never travels a read route. PostgresEngine's typed reads run through preparationRead,
  * engineSqlRead and ownRawRead and the abort-aware read getters (writeMiscReads, cliReads); under a read deadline those
  * open BEGIN READ ONLY, so a write routed through one passes every case without a deadline and fails in production under
- * one. (1) No write member (WRITE_MAP, UNMAPPED_WRITE_MEMBERS, IGNORED_WRITE_MEMBERS) enters a read route other than as
+ * one. (1) No write member (WRITE_MEMBERS, UNMAPPED_WRITE_MEMBERS, IGNORED_WRITE_MEMBERS) enters a read route other than as
  * a locking read (`unbounded`). (2) Every read route refuses a write statement on each of its executor's entry points,
  * with and without a read deadline, before it is sent, and still answers a read.
  */

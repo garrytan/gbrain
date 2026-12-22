@@ -367,11 +367,10 @@ export async function fetchFar(
   }
 
   // ---- Step 3: primary path — listPrefixSampledPages ----
-  // Always route through engine.listPrefixSampledPages (keeps Postgres RLS
-  // scoped-read transactions and RustEngine native parity). If a prefix's top
-  // row lands on a nested hard-excluded slug (e.g. atoms/topic/_staging/foo),
-  // add that slug to excludeSlugs and retry only the affected prefixes up to a
-  // bounded cap so active siblings still get picked without raw SQL scans.
+  // Always route through
+  // engine.listPrefixSampledPages. If a prefix's top row lands on a nested hard-excluded slug
+  // (e.g. atoms/topic/_staging/foo), add that slug to excludeSlugs and retry only the affected
+  // prefixes up to a bounded cap so active siblings still get picked without raw SQL scans.
   const primaryRows: DomainBankRow[] = [];
   if (candidatePrefixes.length > 0) {
     let pendingPrefixes = candidatePrefixes;
@@ -401,9 +400,9 @@ export async function fetchFar(
   }
 
   // ---- Step 4: fallback if primary didn't fill M ----
-  // Always route through engine.listCorpusSample (RLS-scoped + RustEngine
-  // native), oversampling and retrying up to 3 bounded rounds when hard-
-  // excluded rows appear so fallback fills M without bypassing the engine API.
+  // Always route through
+  // engine.listCorpusSample, oversampling and retrying up to 3 bounded rounds when hard-excluded
+  // rows appear so fallback fills M without bypassing the engine API.
   const fallbackRows: DomainBankRow[] = [];
   let usedFallback = false;
   if (primaryRows.length < m) {

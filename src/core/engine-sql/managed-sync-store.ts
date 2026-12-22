@@ -5,11 +5,7 @@
  * PGLite and Postgres run that text on the engine's own `executeRaw`, so a statement fault a test injects on the engine
  * reaches it and a transaction-bound engine runs it in its transaction.
  *
- * A Rust brain answers a statement by name from its records (rust/crates/gbrain-store/src/persistence/managed_sync_store.rs),
- * one tagged read call and one tagged write call. Row locks (`FOR UPDATE`, `FOR SHARE`) stay in the SQL text here; on Rust
- * each is a stated guarantee instead (the module doc of managed_sync_store.rs): an explicit transaction is Serialized (it holds
- * the store's writer, so no other commit interleaves with what it read) and, under optimistic transactions, the rows read are
- * in the transaction's read set, so a racing change aborts the commit with `write_conflict`.
+ * Row locks (`FOR UPDATE`, `FOR SHARE`) stay in the SQL text here.
  *
  * Callers use `syncRows(engine, name, params)`: an engine that serves `runSyncStatement` answers it, and an `executeRaw`-only
  * view of one (a test double, a bounded read view) runs the same text.
@@ -160,8 +156,6 @@ export const SYNC_STATEMENTS = {
   lease_fence: { kind: 'read', sql: 'SELECT 1 FROM gbrain_cycle_locks WHERE id=$1 AND acquisition_token=$2::uuid AND ttl_expires_at > now() FOR KEY SHARE' },
   database_now: { kind: 'read', sql: 'SELECT now() AS at' },
   // Managed sync, lane LM slice 2 part B (sync-page-fault.ts, sync-prepare.ts, sync-status.ts, sync-dry-run-writer.ts, sync-stop-class.ts, sync-freshness.ts).
-  // The page and request reads of the page-fault proofs (sync-page-fault.ts pageChangeProof, idempotentDeletionProof): the text of the typed
-  // readPageRevisionWriter and readRevisionWriterRequest (engine-sql/sync-run-reads.ts), kept as statements so that a held Rust brain refuses them as executeRaw did.
   page_revision_writer: { kind: 'read', sql: 'SELECT knowledge_revision::text AS revision, revision_write_request_id::text AS writer FROM pages WHERE id=$1 AND source_id=$2' },
   request_writer: { kind: 'read', sql: `SELECT request_id::text, operation, intent->>'kind' AS kind, state, source_incarnation::text AS incarnation, page_id FROM persistence_requests WHERE id=$1::uuid` },
   page_deleted_revision_writer: { kind: 'read', sql: 'SELECT knowledge_revision::text AS revision, revision_write_request_id::text AS writer, deleted_at IS NOT NULL AS deleted FROM pages WHERE id=$1 AND source_id=$2' },
@@ -180,8 +174,7 @@ export const SYNC_STATEMENTS = {
         WHERE b.source_id=$1 AND r.state<>'committed' AND r.intent->>'kind' IN ('managed_sync_import','managed_sync_delete')) AS admitted_at` },
   source_company_brain: { kind: 'read', sql: "SELECT id FROM sources WHERE id=$1 AND config->'company_brain' IS NOT NULL" },
   source_live_incarnation: { kind: 'read', sql: 'SELECT incarnation::text AS incarnation FROM sources WHERE id=$1 AND archived IS NOT TRUE' },
-  // `syncKnockOnSql('r')` written out (a composed `$1` statement is not allowed here; test/persistence-sync-statements pins the text against it). A Rust brain
-  // takes the predicate's strings (sync-knock-on.ts) as one extra trailing parameter, added by its store member.
+  // `syncKnockOnSql('r')` written out (a composed `$1` statement is not allowed here; test/persistence-sync-statements pins the text against it).
   knock_on_requests: { kind: 'read', sql: `SELECT request_id::text AS request_id FROM persistence_requests r
     WHERE r.request_id::text = ANY($1::text[]) AND COALESCE((r.state IN ('cancelled','failed','conflict') AND r.recovery IS NULL AND NOT COALESCE(r.publication_started,false)
     AND (r.error_detail->>'origin' = 'sync_knock_on'
@@ -380,9 +373,8 @@ export const SYNC_STATEMENTS = {
   blocking_refresh: { kind: 'read', sql: `SELECT id,state FROM persistence_worktree_refreshes
     WHERE worktree_id=$1::uuid AND state IN ('draining','fenced','merged','recovery_required')` },
   // The managed sync's run, waiver, cursor-key, window, lane, drain and fold statements (sync-run.ts, sync-waivers.ts,
-  // sync-cursor-key.ts, sync-window.ts, sync-lanes.ts, sync-drain.ts, sync-pass-fold.ts, noop-kernel.ts). A Rust brain reaches
-  // them only through a company or dry-run cursor, a legacy cursor row a pass retires, a failed entry's hold, a waiver, a
-  // stall probe or a folded stamp; the bulk-group and lane sites (Postgres-only) stay on `executeRaw` in sync-run.ts.
+  // sync-cursor-key.ts, sync-window.ts, sync-lanes.ts, sync-drain.ts, sync-pass-fold.ts, noop-kernel.ts). The bulk-group and
+  // lane sites (Postgres-only) stay on `executeRaw` in sync-run.ts.
   cursor_manifest_insert: { kind: 'write', sql: `INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES($1,$2,$3::text::jsonb) ON CONFLICT DO NOTHING` },
   cursor_insert: { kind: 'write', sql: `INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES($1,$2,$3::text::jsonb) ON CONFLICT DO NOTHING RETURNING fingerprint` },
   cursor_swap: { kind: 'write', sql: `UPDATE op_checkpoints SET completed_keys=$4::text::jsonb,updated_at=now()
@@ -439,10 +431,9 @@ export function runSyncStatement<R>(raw: Pick<BrainEngine, 'executeRaw'>, name: 
 export type SyncExec = Pick<BrainEngine, 'executeRaw'> & Partial<Pick<BrainEngine, 'kind' | 'runSyncStatement'>>;
 
 /**
- * The rows of the named statement. A Rust brain answers by name from its records; every other engine, and every view of one that
- * overrides `executeRaw` (a statement fault a test injects, the preparation's config view, the import reads' batch), sends the
- * statement's text over `executeRaw`, exactly as the caller sent it before the text moved here.
+ * The rows of the named statement, sent as text over `executeRaw`, so a view of an engine that overrides `executeRaw` (a
+ * statement fault a test injects, the preparation's config view, the import reads' batch) sees every one.
  */
 export function syncRows<R = Record<string, unknown>>(exec: SyncExec, name: SyncStatementName, params: readonly unknown[] = [], opts?: SyncStatementOptions): Promise<R[]> {
-  return exec.kind === 'rust' && typeof exec.runSyncStatement === 'function' ? exec.runSyncStatement<R>(name, params, opts) : runSyncStatement<R>(exec, name, params, opts);
+  return runSyncStatement<R>(exec, name, params, opts);
 }

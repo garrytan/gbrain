@@ -2,13 +2,6 @@
  * Non-blocking guard for bare `gbrain sync` (and lock-contended `--source` runs)
  * when a live `gbrain autopilot` daemon is already keeping the brain synced.
  *
- * Fails open on every non-live or uncertain state (no autopilot, dead/foreign PID,
- * stale heartbeat, paused/disabled daemon, mounted brain host-lock check,
- * in-memory test store, sync-disabled source, company-brain source, default-write
- * guard refusal, storage_error on persistence metadata, failed nudge/enqueue,
- * non-CLI programmatic callers, or source-resolution error) so keyless PGLite,
- * classic local brains, Rust brains, CI, programmatic handlers, and explicit
- * overrides keep their existing synchronous behavior unchanged.
  */
 import { existsSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
@@ -40,7 +33,7 @@ import { canonicalFilesystemPath } from '../../core/persistence/root-registry.ts
 import { existingHostIdFor, hostIdFor } from '../../core/persistence/identity.ts';
 import { consumerIdentity, consumerRowProvablyDead, listHostConsumers } from '../../core/persistence/consumer-heartbeat.ts';
 import { inspectLockHolder, type LockHolderInfo } from '../../core/pglite-lock.ts';
-import { localBrainEngine } from '../../core/persistence/resident-owner.ts';
+import { localBrainDir } from '../../core/persistence/resident-owner.ts';
 import { automaticGitPullDisabled } from '../../core/persistence/automatic-sync-policy.ts';
 import { sourceConfigHasRemoteUrl } from '../../core/sources-load.ts';
 import { readChunkerVersion } from '../../core/sync-anchor.ts';
@@ -92,7 +85,6 @@ function isSingleOwnerKind(kind: BrainEngine['kind']): boolean {
     case 'pglite':
       return true;
     case 'postgres':
-    case 'rust':
       return false;
     default: {
       const unreachable: never = kind;
@@ -106,7 +98,6 @@ function isPostgresKind(kind: BrainEngine['kind']): boolean {
     case 'postgres':
       return true;
     case 'pglite':
-    case 'rust':
       return false;
     default: {
       const unreachable: never = kind;
@@ -515,8 +506,8 @@ export async function detectLiveAutopilotForSync(
     };
   }
 
-  // Without raw_sql (e.g., Rust engine), skip raw-SQL DB notifier reads so this
-  // optional guard never triggers an unhandled capability refusal.
+  // Without raw_sql, skip raw-SQL DB notifier reads so this optional guard never triggers an
+  // unhandled capability refusal.
   if (!canReadRawNotifier) return null;
 
   // Secondary check: DB-level live, non-stalled autopilot notifier resident for this source
@@ -657,7 +648,7 @@ export async function maybeHandlePreconnectLiveAutopilotBareSync(
   const explicitBrain = deps.explicitBrain !== undefined ? deps.explicitBrain : getCliOptions().brain;
   const brainId = deps.brainId ?? resolveBrainId(explicitBrain);
   if (brainId !== 'host') return false;
-  if (localBrainEngine(hostConfig) !== 'pglite' || !hostConfig?.database_path) return false;
+  if (!localBrainDir(hostConfig) || !hostConfig?.database_path) return false;
 
   const local = (deps.probeLocal ?? probeLiveAutopilot)();
   if (!local.live) return false;
@@ -814,7 +805,7 @@ export async function maybeHandleLiveAutopilotBareSync(
   deps: LiveAutopilotGuardDeps = {},
 ): Promise<boolean> {
   if (!isBareSyncArgs(args)) return false;
-  // Engines without raw_sql (e.g., Rust) cannot read SQL notifier/source tables; fail open cleanly.
+  // Engines without raw_sql cannot read SQL notifier/source tables; fail open cleanly.
   if (!hasCapability(engine, 'raw_sql')) return false;
 
   // Fail open on source resolution errors (e.g., invalid GBRAIN_SOURCE) so the

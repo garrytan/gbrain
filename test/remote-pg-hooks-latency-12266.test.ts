@@ -25,7 +25,7 @@ import {
   requestTurnContext,
   resolveViaIpc,
 } from '../src/core/context/resolve-ipc.ts';
-import { capabilityMissing } from '../src/core/rust-engine/errors.ts';
+import { capabilityMissing } from '../src/core/engine-capability-errors.ts';
 import {
   appendCheckpointManifest,
   getSessionContextState,
@@ -148,48 +148,6 @@ describe('#12266/#10681: fact list SQL omits embedding column', () => {
     expect(byEntity[0]!.embedding!.length).toBe(1536);
   });
 
-  test('Rust store-member adapter matches SQL by stripping embedding on listFactsSince/Keyset/BySession while keeping listFactsByEntity', async () => {
-    const rustFacts = await import('../src/core/rust-engine/store-members/facts.ts');
-    const rawRow = {
-      id: 1,
-      source_id: 'default',
-      entity_slug: 'people/alice-example',
-      fact: 'Alice leads infrastructure',
-      kind: 'fact',
-      visibility: 'world',
-      notability: 'high',
-      context: null,
-      valid_from: null,
-      valid_until: null,
-      expired_at: null,
-      superseded_by: null,
-      source: 'mcp:remember',
-      source_session: 'sess-rust-1',
-      confidence: 0.9,
-      consolidated_at: null,
-      embedding: [0.5, 0.25, 0.125],
-      embedding_model: 'test-model',
-      embedded_at: '2026-06-01T00:00:00.000Z',
-      created_at: '2026-06-01T00:00:00.000Z',
-    };
-    const fakeBrain = {
-      listFactsSince: async () => [{ ...rawRow }],
-      listFactsKeyset: async () => [{ ...rawRow, created_at_iso: '2026-06-01T00:00:00.000000Z' }],
-      listFactsBySession: async () => [{ ...rawRow }],
-      listFactsByEntity: async () => [{ ...rawRow }],
-    } as never;
-
-    const since = await rustFacts.listFactsSince(fakeBrain, 'default', new Date('2020-01-01T00:00:00Z'));
-    const keyset = await rustFacts.listFactsKeyset(fakeBrain, 'default', null);
-    const bySession = await rustFacts.listFactsBySession(fakeBrain, 'default', 'sess-rust-1');
-    const byEntity = await rustFacts.listFactsByEntity(fakeBrain, 'default', 'people/alice-example');
-
-    expect(since[0]!.embedding).toBeNull();
-    expect(keyset[0]!.embedding).toBeNull();
-    expect(bySession[0]!.embedding).toBeNull();
-    expect(byEntity[0]!.embedding).toBeInstanceOf(Float32Array);
-    expect(Array.from(byEntity[0]!.embedding!)).toEqual([0.5, 0.25, 0.125]);
-  });
 });
 
 describe('#12266: resolve-ipc-binding config snapshot, write-through, and parallel pressure gate', () => {

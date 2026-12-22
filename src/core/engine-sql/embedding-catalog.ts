@@ -4,7 +4,6 @@
  * `embedding` column, and whether a table holds any vector). Each function runs the statement its caller ran through
  * `executeRaw`, with the same text and parameters; only its home moved (embedding-dim-check.ts,
  * stored-embedding-identity.ts, commands/embeddings.ts, init-embedding-plane.ts, doctor/checks/embedding-plane.ts).
- * The Rust engine answers the same members from its per-vector records (rust/crates/gbrain-store/src/embedding_catalog.rs).
  */
 import type { EngineRawRead } from './cli-reads-ops.ts';
 

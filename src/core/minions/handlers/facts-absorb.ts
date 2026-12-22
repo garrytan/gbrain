@@ -529,7 +529,6 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
   };
   return job => withAIAttribution({ effect: 'facts-absorb', job_id: job.id, job_name: job.name,
     ...(typeof job.data.persistence_request_id === 'string' ? { request_id: job.data.persistence_request_id } : {}) },
-    // A job a remote write queued (effect-facts.ts) runs as a remote caller, so a Rust engine client of another process
-    // sends none of its writes to the owner. `remote_write` only ever narrows; a job without it runs as it always did.
+    // `remote_write` only ever narrows; a job without it runs as it always did.
     () => job.data.remote_write === true ? withRemoteCaller(true, () => handle(job)) : handle(job));
 }

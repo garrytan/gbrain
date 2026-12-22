@@ -5,7 +5,7 @@
  *  - Contract: listPurgeClaimFacts, listPurgeClaimTakes, listPurgeSegmentClaims, listQueuedPagePurges,
  *    listPageLinkStreams, insertPageFactPurges, listPageVersionBodiesForPurge, readPurgePageBody, listPageMirrorFacts,
  *    listPageMirrorTakeHashes, countPageCascadeRows, listPageVersionSourcePaths and deletePurgedPageFacts answer the same
- *    on every engine arm (PGLite always; Postgres with DATABASE_URL; the Rust arm with GBRAIN_TEST_RUST_ARM=1) over one
+ *    on every engine arm (PGLite always; Postgres with DATABASE_URL) over one
  *    seeded page with facts (filed on it, extracted from it, an outcome marker, one about another page, one in another
  *    source), takes, links both ways, saved versions and tombstones.
  *  - Regression: an engine that answers one of these differently changes which claims a page purge searches the
@@ -18,7 +18,6 @@ import { describe, expect } from 'bun:test';
 import { createSource, parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import type { BrainEngine, NewFact } from '../../src/core/engine.ts';
-import type { RustEngine } from '../../src/core/rust-engine.ts';
 import { TERMINAL_AUDIT_SOURCE } from '../../src/core/facts/audit-sources.ts';
 
 const { parityTest } = parityArms(testBackends());
@@ -100,7 +99,7 @@ async function seed(engine: BrainEngine, backend: Parameters<typeof createSource
   // Tombstones of two page purges: the page's own, and another slug's. A case that reads none of them leaves them out, so
   // it runs on the Rust arm too (its store keeps no purge tombstones yet).
   if (!purges) return { doomed: doomed.id, keeper: keeper.id };
-  const target = backend === 'rust' ? (engine as RustEngine).openStore('insertPageFactPurges').brain : engine;
+  const target = engine;
   await target.upsertPagePurges({ sourceId: SRC, contentHashes: ['hash-doomed-1', 'hash-doomed-2'], slug: 'notes/doomed', requestId: REQ });
   await target.upsertPagePurges({ sourceId: SRC, contentHashes: ['hash-gone-1'], slug: 'notes/gone', requestId: REQ2 });
   await target.upsertPagePurges({ sourceId: 'other', contentHashes: ['hash-doomed-1'], slug: 'notes/doomed', requestId: null });
@@ -153,8 +152,8 @@ describe('engine parity: page purge members, called directly', () => {
     const sequences: Record<string, string> = {};
     const admit = async (requestId: string, over: { operation?: string; slug?: string; intent?: unknown; sourceId?: string }, name: string) => {
       const sourceId = over.sourceId ?? SRC;
-      const native = backend === 'rust' ? (engine as RustEngine).openStore('listQueuedPagePurges').brain : engine;
-      const source = backend === 'rust' ? await native.readSourceState(sourceId) : await engine.readSourceMembership(sourceId);
+      const native = engine;
+      const source = await engine.readSourceMembership(sourceId);
       await native.lockPersistenceCounters(JOURNAL_KEYS);
       const slug = over.slug ?? 'notes/doomed';
       const row = await native.insertWriteRequest({

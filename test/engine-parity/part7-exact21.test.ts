@@ -53,15 +53,8 @@ const factRow = (text: string, extra: Record<string, unknown> = {}): NewFact =>
   ({ fact: text, entity_slug: 'people/exact21b', source: 'exact21b', kind: 'fact', visibility: 'world', attributed_to: 'user', ...extra });
 async function effectRequest(e: Pick<BrainEngine, 'readSourceMembership' | 'lockPersistenceCounters' | 'insertWriteRequestGroup'>, backend: string, requestId: string): Promise<string> {
   let incarnation: string;
-  if (backend === 'rust') {
-    const rust = e as unknown as { openStore: (reason: string) => { brain: { readSourceState: (id: string) => Promise<{ incarnation: string }>; lockPersistenceCounters: (keys: string[]) => Promise<unknown> } } };
-    const { brain } = rust.openStore('insertWriteRequestGroup');
-    incarnation = (await brain.readSourceState('default')).incarnation;
-    await brain.lockPersistenceCounters([`exact21-${requestId}`]);
-  } else {
-    incarnation = (await e.readSourceMembership('default'))!.incarnation;
-    await e.lockPersistenceCounters([`exact21-${requestId}`]);
-  }
+  incarnation = (await e.readSourceMembership('default'))!.incarnation;
+  await e.lockPersistenceCounters([`exact21-${requestId}`]);
   const [row] = await e.insertWriteRequestGroup({
     principalKind: 'local_cli', principalId: 'exact21', operation: 'put', sourceId: 'default', sourceIncarnation: incarnation,
     worktreeId: null, topologyGeneration: null, authority: { attestedOp: 'exact21' }, admitterVersion: 'exact21', admitterHostId: null,

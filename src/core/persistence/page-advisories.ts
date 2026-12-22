@@ -400,10 +400,10 @@ interface TargetResolutionPolicy {
 }
 
 /**
- * Resolve which extracted internal link targets are visible to the caller using
- * batched metadata-only queries on SQL engines (PGLite/Postgres) and short-circuiting
- * exact lookups on non-SQL engines (Rust store). Returns null when the wall-clock
- * budget expires so committed writes are never delayed.
+ * Resolve which extracted internal link targets are visible to the caller using batched
+ * metadata-only queries on SQL engines (PGLite/Postgres) and short-circuiting exact lookups on
+ * non-SQL engines. Returns null when the wall-clock budget expires so committed writes are never
+ * delayed.
  */
 async function resolveAvailableTargets(
   targets: readonly ExtractedInternalLink[],
@@ -544,7 +544,7 @@ async function resolveAvailableTargets(
       }
     }
   } else {
-    // Non-SQL engine (Rust store) or lineage read: exact getPage with short-circuit per target.
+    // Non-SQL engine or lineage read: exact getPage with short-circuit per target.
     const fetched = new Map<string, Page | null>();
     const matchedPages = new Map<string, Page>();
     for (const item of pending) {

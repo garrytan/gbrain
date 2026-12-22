@@ -1,7 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import type { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { claimCoalescedGitEffects } from '../src/core/persistence/effect-journal.ts';
 import { runPersistenceEffects } from '../src/core/persistence/effects.ts';
 import { runPersistenceAdministration } from '../src/core/persistence/administration.ts';
@@ -10,23 +9,11 @@ import { writerVersionCheck } from '../src/commands/doctor/checks/writer-version
 import { extractorFactsRepair } from '../src/core/repair/extractor-facts.ts';
 import { createReadinessCache, probedReadiness } from '../src/core/readiness.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
-import { requirePostgresTestDatabase } from './helpers/test-backends.ts';
-import { openRustBrain, removeBrainDir, rustArmRequested, type RustBrainDir } from './engine-parity/rust-arm.ts';
-
-const requested = process.env.PART5_RULE409_REACHABLE_PRODUCT === '1';
-if (process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1' && !requested) {
-  throw new Error('Required reachable-product lane needs PART5_RULE409_REACHABLE_PRODUCT=1; refusing to skip');
-}
-const postgresUrl = requested ? requirePostgresTestDatabase() : null;
-if (requested && !rustArmRequested()) throw new Error('PART5_RULE409_REACHABLE_PRODUCT=1 requires GBRAIN_TEST_RUST_ARM=1');
+import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 
 const HOST = '00000000-0000-4000-8000-000000000001';
 const WORKTREE = '00000000-0000-4000-8000-000000000002';
 const scope = { brain_id: 'part5-rule409', source_ids: ['default'] };
-let pglite: PGLiteEngine;
-let postgres: PostgresEngine;
-let closePostgres: () => Promise<void>;
-let rust: RustBrainDir;
 
 async function sqlAssertions(engine: BrainEngine): Promise<void> {
   // A positive limit enters the real exported claim path; no matching worktree keeps SQL's result empty.
@@ -40,55 +27,24 @@ async function sqlAssertions(engine: BrainEngine): Promise<void> {
   expect(readiness).toContainEqual(expect.objectContaining({ capability: 'worker', state: 'ok', reason: 'no_pending_jobs' }));
 }
 
-async function expectRefusal(run: () => Promise<unknown>, member: string): Promise<void> {
-  await expect(run()).rejects.toMatchObject({
-    code: 'engine_capability_missing', reason: 'raw_sql',
-    detail: `member=${member} capability=raw_sql outcome=none written=nothing`,
-  });
-}
+for (const backend of testBackends()) describe(`Rule409 reachable SQL behavior (${backend})`, () => {
+  let engine: BrainEngine;
+  let close: () => Promise<void>;
 
-if (!requested) describe('Rule409 reachable SQL behavior smoke', () => {
   beforeAll(async () => {
-    pglite = new PGLiteEngine();
-    await pglite.connect({});
-    await pglite.initSchema();
-  });
-
-  afterAll(async () => { await pglite?.disconnect(); });
-
-  test('real exported SQL caller paths execute on a fresh PGLite brain', async () => {
-    await sqlAssertions(pglite);
-  }, 60_000);
-});
-
-describe.skipIf(!requested)('Rule409 reachable historical boundaries', () => {
-  beforeAll(async () => {
-    pglite = new PGLiteEngine();
-    await pglite.connect({});
-    await pglite.initSchema();
-    ({ engine: postgres, close: closePostgres } = await isolatedPersistencePostgres(postgresUrl!));
-    rust = await openRustBrain();
+    if (backend === 'postgres') {
+      ({ engine, close } = await isolatedPersistencePostgres(requirePostgresTestDatabase()));
+      return;
+    }
+    engine = new PGLiteEngine();
+    close = () => engine.disconnect();
+    await engine.connect({});
+    await engine.initSchema();
   }, 120_000);
 
-  afterAll(async () => {
-    await pglite?.disconnect();
-    await closePostgres?.();
-    await rust?.engine.disconnect();
-    if (rust) removeBrainDir(rust.dir);
-  });
+  afterAll(async () => { await close?.(); });
 
   test('real SQL caller paths preserve their empty-database master behavior', async () => {
-    await sqlAssertions(pglite);
-    await sqlAssertions(postgres);
-  }, 60_000);
-
-  test('real Rust caller paths name each first historical boundary before SQL or a swallowing catch', async () => {
-    await expectRefusal(() => claimCoalescedGitEffects(rust.engine, HOST, WORKTREE, 1), 'claimCoalescedGitEffects');
-    await expectRefusal(() => runPersistenceEffects(rust.engine, { engine: 'pglite' } as never, { hostId: HOST, limit: 0 }), 'hasRearmableTargets');
-    await expectRefusal(() => runPersistenceAdministration(rust.engine, 'writer_status', {}), 'listWriterVersions');
-    await expectRefusal(() => writerVersionCheck(rust.engine), 'recentWriterVersions');
-    await expectRefusal(() => extractorFactsRepair.plan(rust.engine, scope, null, { apply: false }), 'recentWriterVersions');
-    await expectRefusal(() => readHeldConcepts(rust.engine, true), 'readHeldConceptRows');
-    await expectRefusal(() => probedReadiness(rust.engine, { cache: createReadinessCache() }), 'countWaitingJobs');
+    await sqlAssertions(engine);
   }, 60_000);
 });

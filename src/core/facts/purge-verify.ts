@@ -47,7 +47,6 @@ function isPostgresEngine(engine: BrainEngine): boolean {
     case 'postgres':
       return true;
     case 'pglite':
-    case 'rust':
       return false;
     default: {
       const unreachable: never = kind;

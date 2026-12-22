@@ -153,8 +153,8 @@ export async function stdioMemberIdentity(engine: BrainEngine, registered?: stri
 }
 
 /**
- * An engine the folder access read goes through: its typed readFolderAccess, which every engine serves (a Rust brain
- * without raw SQL) and every persistence SqlEngine view carries.
+ * An engine the folder access read goes through: its typed readFolderAccess, which every engine serves and every
+ * persistence SqlEngine view carries.
  */
 export type FolderAccessEngine = Pick<BrainEngine, 'readFolderAccess'>;
 
@@ -185,8 +185,8 @@ export async function folderAccessForAll(engine: FolderAccessEngine, identities:
 }
 
 /**
- * An engine the audience checks read through: an engine (its typed readMayActFor and readAudiencePrincipals, which a
- * Rust brain serves), or an executeRaw-only handle (a persistence SqlEngine, a test double), which runs the same statements.
+ * An engine the audience checks read through: an engine, or an executeRaw-only handle (a persistence SqlEngine, a test
+ * double), which runs the same statements.
  */
 export type AudienceEngine = Pick<BrainEngine, 'readMayActFor' | 'readAudiencePrincipals'> | Pick<BrainEngine, 'executeRaw'>;
 

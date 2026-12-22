@@ -5,7 +5,6 @@ type Raw = Pick<BrainEngine, 'executeRaw'>;
 /** One relation of the current schema: tables, partitioned and foreign tables are `table`, views and matviews `view`. */
 export interface CatalogRelation { relation: string; kind: 'table' | 'view' }
 
-/** One top-level key tag of the Rust store (rust/crates/gbrain-store/src/keyspaces.rs). */
 export interface CatalogKeyspace {
   tag: string;
   family: string;
@@ -13,7 +12,7 @@ export interface CatalogKeyspace {
   kinds: Array<{ kind: number; name: string }>;
 }
 
-/** What a brain's store is made of: SQL relations, or the Rust store's keyspaces. Never an empty stand-in. */
+/** What a brain's store is made of. Never an empty stand-in. */
 export type CatalogRelations =
   | { store: 'sql'; relations: CatalogRelation[] }
   | { store: 'keyspaces'; formatVersion: number; keyspaces: CatalogKeyspace[] };

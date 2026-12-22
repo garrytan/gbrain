@@ -20,7 +20,7 @@ import { readEdgeResolution } from '../chunkers/symbol-resolver.ts';
 import { classifySink, type SinkKind } from './sinks/index.ts';
 import { codeReadFilter } from './read-scope.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
-import { rethrowCapabilityMissing } from '../rust-engine/errors.ts';
+import { rethrowCapabilityMissing } from '../engine-capability-errors.ts';
 
 export type WalkDirection = 'callers' | 'callees';
 

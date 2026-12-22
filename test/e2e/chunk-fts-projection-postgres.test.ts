@@ -40,7 +40,6 @@ import { engineKeywordPlanProbe, keywordPlanCheck } from '../../src/commands/doc
 import { tryAcquireDbLock } from '../../src/core/db-lock.ts';
 import { withRequestConfigSnapshot } from '../../src/core/config-snapshot.ts';
 import { verifyPagePurge } from '../../src/core/facts/purge-verify.ts';
-import { relationExists as rustRelationExists } from '../../src/core/rust-engine/store-members/purge-receipt.ts';
 import { withReadDeadline } from '../../src/core/read-deadline.ts';
 import { withRequestSignal } from '../../src/core/request-signal.ts';
 import { isGenuineStatementTimeout, KeywordSkippedAfterTimeoutError, KeywordTimeoutNegativeCache, setKeywordTimeoutReruns } from '../../src/core/postgres-engine/keyword-timeout-cache.ts';
@@ -223,14 +222,8 @@ describe('chunk_fts config validation & PGLite no-op', () => {
     }
   }, 60_000);
 
-  test('Pass 2 unit regressions: B1 Rust relationExists, B5 in-tx config peek, B6 ReservedSql savepoint, B9 stale-tolerant routingKey', async () => {
-    // B1 & Pass 2 C1/Opus#9: Rust relationExists retains all pre-existing relations (incl. file_migration_ledger) and excludes only chunk_fts;
+  test('Pass 2 unit regressions: B5 in-tx config peek, B6 ReservedSql savepoint, B9 stale-tolerant routingKey', async () => {
     // GRADUATION_INVENTORY config.rowFilter excludes every CHUNK_FTS_SEED_CONFIG_KEYS entry (incl. reconcile_pass_clean).
-    expect(await rustRelationExists({} as never, 'pages')).toBe(true);
-    expect(await rustRelationExists({} as never, 'facts')).toBe(true);
-    expect(await rustRelationExists({} as never, 'people_promotion_receipts')).toBe(true);
-    expect(await rustRelationExists({} as never, 'file_migration_ledger')).toBe(true);
-    expect(await rustRelationExists({} as never, 'chunk_fts')).toBe(false);
     const cfgInv = GRADUATION_INVENTORY.entries.find(e => e.relation === 'config');
     for (const k of CHUNK_FTS_SEED_CONFIG_KEYS) {
       expect(cfgInv?.rowFilter).toContain(`'${k}'`);

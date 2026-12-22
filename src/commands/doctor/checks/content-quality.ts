@@ -76,8 +76,7 @@ function isPureOversizeWarnEvent(ev: ContentSanityAuditEvent): boolean {
 function needsPreparationConfigView(kind: BrainEngine['kind']): boolean {
   switch (kind) {
     case 'postgres': return true;
-    case 'pglite':
-    case 'rust': return false;
+    case 'pglite': return false;
     default: {
       const unreachable: never = kind;
       return unreachable;

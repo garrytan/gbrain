@@ -1,12 +1,10 @@
 /**
  * A refused engine capability is not a database miss.
  *
- * An engine without a capability (the optional Rust engine serves some
- * storage domains only) refuses the typed method with the operator-protocol
- * code `engine_capability_missing`. Fail-open readers (ranking stages,
- * coaching counts) catch errors so a missing table or a transient failure
- * never breaks the caller; they must let this refusal through, or a search
- * on such an engine would silently rank without the stage and look healthy.
+ * An engine without a capability refuses the typed method with the operator-protocol code
+ * `engine_capability_missing`. Fail-open readers (ranking stages, coaching counts) catch errors so
+ * a missing table or a transient failure never breaks the caller; they must let this refusal
+ * through, or a search on such an engine would silently rank without the stage and look healthy.
  */
 
 const CODE = 'engine_capability_missing';

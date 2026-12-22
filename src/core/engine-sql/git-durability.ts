@@ -8,8 +8,6 @@
  *   left alone and the returned ids are the rows actually queued.
  * - `setHostBindingDurability` records `enabled`, `disabled` or null on one host binding; null when no binding matched.
  *
- * The Rust store answers the same calls from its effect and host-binding records
- * (rust/crates/gbrain-store/src/persistence/git_durability.rs).
  */
 import type { BrainEngine } from '../engine.ts';
 

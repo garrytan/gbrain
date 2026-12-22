@@ -6,8 +6,7 @@
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: every link write, link read, traversal and page-id signal read
  *    returns the same observable result on every engine arm (PGLite always;
- *    Postgres with DATABASE_URL; a Rust arm later through
- *    test/engine-parity/harness.ts).
+ *    Postgres with DATABASE_URL).
  *  - Regression: an engine that drifts on edge dedup, removal counts, link
  *    provenance, traversal order/cycle handling, source isolation, backlink
  *    counts or orphan detection — the graph layer search ranking, `gbrain

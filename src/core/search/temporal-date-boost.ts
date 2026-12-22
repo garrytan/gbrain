@@ -10,10 +10,6 @@
  * months/seasons ("May I...", "Spring Boot"), quoted strings, and duration
  * questions ("how many days ago...").
  *
- * Candidate rescue uses ONLY existing BrainEngine methods (`searchKeyword`,
- * `searchTitles`, `searchVector`), preserving full privacy/source/type/date
- * bounds across PGLite, Postgres, Rust, and repo-less brains with zero
- * migrations and zero raw SQL.
  */
 import { isTimezoneLessIso, toEpochMicros } from './date-bounds.ts';
 import type { SearchOpts, SearchResult } from '../types.ts';
@@ -655,9 +651,8 @@ export async function fetchTemporalDateRescue(
 
   const callerRequestedDateBound = Boolean(searchOpts.afterDate || searchOpts.beforeDate);
   const tasks: Array<Promise<SearchResult[]>> = [];
-  // Auxiliary date rescue injects afterDate/beforeDate even when the caller asked for none;
-  // fail open on engine_capability_missing for those injected bounds (e.g. Rust searchVector),
-  // while still propagating capability refusals when the caller explicitly requested date bounds.
+  // Auxiliary date rescue injects afterDate/beforeDate even when the caller asked for none; fail
+  // open on engine_capability_missing for those injected bounds, while still propagating capability refusals when the caller explicitly requested date bounds.
   const runSafe = (work: Promise<SearchResult[]>, allowCapabilityFailOpen = false): Promise<SearchResult[]> =>
     work.catch((err: unknown) => {
       if (!allowCapabilityFailOpen || callerRequestedDateBound) {
@@ -702,8 +697,7 @@ export async function fetchTemporalDateRescue(
   }
 
   // 3. Date-bounded vector rescue reusing the already-computed query embedding (0 extra embed calls).
-  // Skip on Rust engine where searchVector rejects afterDate/beforeDate by design.
-  if (opts?.queryEmbedding && engine.kind !== 'rust') {
+  if (opts?.queryEmbedding) {
     for (const bw of boundedWindows) {
       const vecOpts: SearchOpts = {
         ...rescueBaseOpts,

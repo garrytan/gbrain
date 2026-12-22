@@ -1,7 +1,7 @@
 /**
- * The page purge's half of the Postgres shadow write capture (src/shadow/capture-hooks.ts owns the rest). It lives outside src/shadow/ so a purge
- * loads no shadow module: with shadow mode off the process loads only src/shadow/state.ts (test/shadow-off-cost.test.ts). A purge with no
- * capture installed costs one catalog read.
+ * The page purge's sweep of the Postgres shadow write capture. Shadow mode went with the first Rust engine, but a brain it ran on can still hold the
+ * capture's triggers and tables until `gbrain engine shadow stop` (src/core/shadow-leftovers.ts), and they keep copying old page text. A purge with
+ * no capture installed costs one catalog read.
  */
 import type { BrainEngine } from '../engine.ts';
 
@@ -22,8 +22,7 @@ async function sweepable(engine: Pick<BrainEngine, 'executeRaw'>): Promise<boole
  * A purge's sweep of the capture (in the purge's own transaction, after the page rows are deleted): every image of the purged pages, their links and
  * projection jobs goes, the old page bodies with them, and one gap row ('purged') makes every sample whose window covers the purge uncomparable
  * (capture_gap), never compared against a before picture with rows missing. Nothing when there is no capture. A role that neither owns the image
- * table nor bypasses row-level security deletes nothing (the insert-only policy lets no role but the owner see a row); its copies go with the
- * 10-minute trim (src/shadow/pg-capture.ts) or at stop; a role refused SELECT or DELETE on the images or INSERT on the gaps skips the sweep. A stop that drops the tables while
+ * table nor bypasses row-level security deletes nothing (the insert-only policy lets no role but the owner see a row); its copies go at stop; a role refused SELECT or DELETE on the images or INSERT on the gaps skips the sweep. A stop that drops the tables while
  * the sweep waits on them fails that purge once (run it again). Returns the images removed.
  */
 export async function scrubCapturedPages(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slugs: readonly string[], pageIds: readonly number[] = []): Promise<number> {

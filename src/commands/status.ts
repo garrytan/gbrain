@@ -390,7 +390,6 @@ function isSharedDatabaseEngine(kind: BrainEngine['kind'] | undefined): boolean 
     case 'pglite':
       return false;
     case 'postgres':
-    case 'rust':
       return true;
     default: {
       const unreachable: never = kind;

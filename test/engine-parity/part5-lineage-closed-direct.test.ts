@@ -1,17 +1,12 @@
 /** Populated regression: global owner-only closure must never expose derived page, fact or wanted-link rows. */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
-import { namedRefusalOf } from '../../src/core/rust-engine/errors.ts';
-import { openRustEngine } from '../../src/core/rust-engine.ts';
 import { withEngineScope } from '../../src/core/engine-scope.ts';
 import { RETRACTION } from '../../src/core/search/retraction-cues.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
-import { markComparisonOnlyEngine, seedInto } from '../helpers/shadow-seed-fixture.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { parityArms } from './harness.ts';
-import { loadRustArmAddon, rustArmRequested } from './rust-arm.ts';
 
 const slug = 'notes/derived-note';
 const query = { sources: ['default'], terms: ['alpha', 'beta'], pats: [null, null],
@@ -22,12 +17,11 @@ const reads: Array<[string, (e: BrainEngine) => Promise<unknown>, unknown]> = [
   ['matchSavedFacts', e => e.matchSavedFacts(query), []],
   ['listUnattributedFacts', e => e.listUnattributedFacts({ sourceIds: ['default'], worldOnly: false,
     excludePrivateProvenance: true, limit: 100, offset: 0 }), []],
-  // Part 6b reader-only members newly exposed to a remote caller (carbon check #3 MUST 1): the same closure hides
-  // their derived rows, and each refuses under its own name on a seeded copy of the marked store.
+  // Reader-only members a remote caller reaches: the same closure hides their derived rows.
   ['readExactSnippetChunks', async e => {
     const page = await e.getPage(slug);
     const rows = await e.readExactSnippetChunks([{ pageId: Number(page?.id), chunkIndex: 0, snippet: 'alpha beta' }], { excludePrivate: true });
-    return rows; // both arms answer: SQL by the closure, Rust by its own named refusal below
+    return rows;
   }, []],
   ['listExactRescanChunks', async e => {
     const page = await e.getPage(slug);
@@ -52,11 +46,8 @@ const reads: Array<[string, (e: BrainEngine) => Promise<unknown>, unknown]> = [
 
 for (const backend of testBackends()) describe(`Part 5 global lineage closure [${backend}]`, () => {
   let primary: BrainEngine;
-  let rust: BrainEngine | undefined;
   let close: () => Promise<void>;
-  let dir: string;
   beforeAll(async () => {
-    dir = mkdtempSync('/var/tmp/part5-lineage-');
     if (backend === 'postgres') {
       const opened = await isolatedPersistencePostgres(process.env.DATABASE_URL!);
       primary = opened.engine; close = opened.close;
@@ -91,27 +82,13 @@ for (const backend of testBackends()) describe(`Part 5 global lineage closure [$
     });
     await primary.executeRaw(`INSERT INTO owner_only_marks (row_table, row_id) VALUES ('*', 'unguarded')`);
     await primary.executeRaw('SELECT gbrain_owner_only_hold()');
-    if (rustArmRequested()) {
-      const addon = await loadRustArmAddon();
-      const { storePath } = await seedInto(primary, addon, dir, backend);
-      rust = openRustEngine({ addon, databasePath: storePath });
-      await rust.connect({ engine: 'pglite', database_path: storePath } as never);
-      markComparisonOnlyEngine(rust);
-    }
   }, 180_000);
   afterAll(async () => {
-    await rust?.disconnect(); await close?.(); if (dir) rmSync(dir, { recursive: true, force: true });
+    await close?.();
   });
-  for (const [member, run, hidden] of reads) test(`${member} hides SQL rows and Rust refuses under its own name`, async () => {
+  for (const [member, run, hidden] of reads) test(`${member} hides its derived rows`, async () => {
     await withEngineScope(primary, async () => {
       expect(await run(primary)).toEqual(hidden);
-      if (rust) {
-        const error = await run(rust).then(() => null, (error: unknown) => error);
-        expect(error).toMatchObject({ code: 'engine_capability_missing' });
-        expect(namedRefusalOf(error)).toBe('owner_only_closed');
-        // The refusal names the real engine member; the case label only tells the two retirement-hop forms apart.
-        expect((error as { detail: string }).detail).toContain(`member=${member.startsWith('readRetirementHop') ? 'readRetirementHop' : member} (`);
-      }
     });
   });
 });

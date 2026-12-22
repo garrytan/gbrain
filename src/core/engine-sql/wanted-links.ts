@@ -1,8 +1,7 @@
 /**
- * Wanted-link writes (src/core/wanted-links.ts): the statements wanted-links-store.ts ran through `executeRaw` before
- * they had typed members (docs/research/rust-cli-executeraw-map.md, "Extract writes"). The text is the text the call
- * sites ran, so PGLite and Postgres answer exactly as before; a Rust brain answers from its store
- * (rust/crates/gbrain-store/src/wanted_links.rs).
+ * Wanted-link writes (src/core/wanted-links.ts): the statements wanted-links-store.ts ran through `executeRaw`
+ * before they had typed members (docs/research/rust-cli-executeraw-map.md, "Extract writes"). The text is the text
+ * the call sites ran, so PGLite and Postgres answer exactly as before.
  */
 import type { WantedLinkRowsReplacement } from '../engine.ts';
 import { executeRawJsonb } from '../sql-query.ts';
