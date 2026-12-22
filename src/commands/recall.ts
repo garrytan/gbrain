@@ -1291,9 +1291,12 @@ export async function runForget(engine: BrainEngine | (() => Promise<BrainEngine
         { fix: { argv: ['gbrain', 'forget', String(id), ...(reason !== undefined ? ['--reason', reason] : []), '--request-id', requestId], consent: [], actor: 'agent',
           requires_exclusive: false, why: `The same forget of fact ${id} without --source, under the same request id.` } });
       const raw = await callRemoteTool(cfg!, 'forget', params, { timeoutMs: 30_000 });
-      const result = unpackToolResult<{ id: string; expired: boolean }>(raw);
+      const { withCommandNotices } = await import('../cli/op-notices.ts');
+      const shown = withCommandNotices('forget', unpackToolResult(raw), json);
+      const result = shown.result as { id: string; expired: boolean };
       if (json) console.log(JSON.stringify(result, null, 2));
       else process.stdout.write(result.expired ? `Forgot fact id=${id}\n` : `Fact id=${id} was already withdrawn\n`);
+      if (shown.stderr) process.stderr.write(shown.stderr);
     } catch (error) {
       if (await reportPersistenceCliError(error, json)) return;
       console.error(error instanceof Error ? error.message : String(error));

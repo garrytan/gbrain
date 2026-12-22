@@ -429,6 +429,10 @@ export function buildAbortController(opts: CallRemoteToolOptions): { signal: Abo
  *   - tool-call errors (tool_error)
  *   - network errors
  */
+let remoteNoticeSink: ((notices: Array<Record<string, unknown>>) => void) | null = null;
+/** #13245: receives the notices of every successful `callRemoteTool` answer. The CLI of a thin client sets it; null stops it. */
+export function onRemoteNotices(sink: typeof remoteNoticeSink): void { remoteNoticeSink = sink; }
+
 export async function callRemoteTool(
   config: GBrainConfig,
   toolName: string,
@@ -486,6 +490,7 @@ export async function callRemoteTool(
           throw new RemoteMcpError('tool_error', `Remote tool ${toolName}: request ${pending.request_id} was accepted and publishes after the worktree refresh.`,
             { mcp_url: remote.mcp_url, code: 'write_pending', write_error: 'write_pending', write_request: pending, request_id: pending.request_id });
         }
+        remoteNoticeSink?.(extractNotices(res));
         return res;
       } finally {
         try { await client.close(); } catch { /* best-effort */ }

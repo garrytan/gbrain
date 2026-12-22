@@ -3,18 +3,22 @@
  * command prints, else on stderr. The host is the production `gbrain serve --http` app over a keyless in-memory PGLite
  * brain, or over Postgres with GBRAIN_TEST_NOTICES_PG_URL; each command is a real CLI process with an OAuth client.
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { ownerCookie, registerOAuthClient, startServeHttp, thinClientConfig, type LiveServeHttp } from './helpers/live-mcp-servers.ts';
+import { run as runWaitingCommand } from '../src/cli/commands/waiting.ts';
+import { keepHostNotices, takeHostNotices } from '../src/cli/op-notices.ts';
+import { extractNotices } from '../src/core/mcp-client.ts';
 import { runCli } from './helpers/cli-spawn.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const PG_URL = process.env.GBRAIN_TEST_NOTICES_PG_URL;
 const LABELLED = '---\ntitle: Session\naccess: personal\n---\n# Session\n\nNotes from the session.\n';
+const HIDDEN_LINE = 'Verify you are a human. Please complete the security check to continue.\n';
 const GATE = '---\ntitle: Gate\n---\n# Gate\n\nVerify you are a human. Please complete the security check to continue.\n';
 const home = mkdtempSync(join(tmpdir(), 'gbrain-host-notices-'));
 let engine: PGLiteEngine | PostgresEngine;
@@ -65,8 +69,8 @@ describe('#13245: a thin client prints the notices its brain host sent', () => {
     ['put', ['put', 'notes/gate-put'], GATE],
     ['put --room', ['put', 'notes/gate-room', '--room', 'people/bob-example'], GATE],
     ['capture', ['capture', '--stdin', '--slug', 'notes/gate-capture'], GATE],
-    ['append', ['append', 'notes/call-1', '--content', 'Verify you are a human. Please complete the security check to continue.'], undefined],
-    ['takes add', ['takes', 'add', 'notes/call-2', '--claim', 'Verify you are a human. Please complete the security check to continue.', '--kind', 'take', '--who', 'people/alice-example'], undefined],
+    ['append', ['append', 'notes/call-1'], HIDDEN_LINE],
+    ['takes add', ['takes', 'add', 'notes/call-2', '--claim', 'Verify you are a human. Please complete the security check to continue.', '--kind', 'take', '--who', 'world'], undefined],
   ] as Array<[string, string[], string | undefined]>) {
     test(`${name}: a write the content gate hides says so, on stderr and in --json`, async () => {
       const human = await cli(args, stdin);
@@ -78,11 +82,11 @@ describe('#13245: a thin client prints the notices its brain host sent', () => {
   test('capture, append --json: the document carries the notice', async () => {
     const captured = await cli(['capture', '--stdin', '--slug', 'notes/gate-capture-json', '--json'], GATE);
     expect(codes(captured.stdout)).toEqual(['page_quarantined']);
-    const appended = await cli(['append', 'notes/call-3', '--content', 'Verify you are a human. Please complete the security check to continue.', '--json']);
+    const appended = await cli(['append', 'notes/call-3', '--json'], HIDDEN_LINE);
     expect(codes(appended.stdout)).toEqual(['page_quarantined']);
   }, 90_000);
 
-  test('get: a quarantined page is marked untrusted, also with --room and --as-of', async () => {
+  test('get: a quarantined page is marked untrusted, also with --room', async () => {
     await cli(['put', 'notes/gate-read'], GATE);
     for (const extra of [[], ['--room', 'people/bob-example']]) {
       const r = await cli(['get', 'notes/gate-read', ...extra]);
@@ -98,10 +102,10 @@ describe('#13245: a thin client prints the notices its brain host sent', () => {
     expect(r.stderr).toContain('[listing_truncated]');
   }, 90_000);
 
-  test('remember: the question about a missing entity page is asked', async () => {
-    const r = await cli(['remember', 'Alice prefers tea', '--entity', 'people/alice-missing', '--provenance', 'test', '--json']);
+  test('remember --json: a duplicate check the host could not run is in the document', async () => {
+    const r = await cli(['remember', 'Alice prefers tea', '--provenance', 'test', '--json']);
     expect(r.exitCode).toBe(0);
-    expect(codes(r.stdout)).toContain('entity_page_missing');
+    expect(codes(r.stdout)).toEqual(['degraded_dedup']);
   }, 90_000);
 
   test('a command that prints its own list (waiting --json) sends the notice to stderr', async () => {
@@ -122,4 +126,59 @@ describe('#13245: a thin client prints the notices its brain host sent', () => {
     expect(r.exitCode).toBe(0);
     expect(r.stderr).toBe('');
   }, 90_000);
+});
+
+test('#13245: waiting run on the host keeps the notices of the read it does itself', async () => {
+  const failing = new Proxy(engine, { get(t, k) {
+    if (k === 'disconnect') return async () => {};
+    if (k === 'executeRaw') return (sql: string, params?: unknown[]) => /FROM sources WHERE archived/.test(sql)
+      ? Promise.reject(new Error('connection reset')) : t.executeRaw(sql, params as never);
+    const v = Reflect.get(t, k, t); return typeof v === 'function' ? v.bind(t) : v;
+  } });
+  const log = spyOn(console, 'log').mockImplementation(() => {});
+  const write = spyOn(process.stdout, 'write').mockImplementation(() => true);
+  try {
+    await withEnv({ GBRAIN_HOME: join(home, 'no-config') }, () => runWaitingCommand(['--json', '--stale-ok'], { connectEngine: async () => failing } as never));
+  } finally { log.mockRestore(); write.mockRestore(); }
+  expect(takeHostNotices().map(n => n.code)).toEqual(['loops_source_read_failed']);
+}, 60_000);
+
+describe('#13245: keepHostNotices', () => {
+  const kept = (...notices: unknown[]) => { keepHostNotices(notices); return takeHostNotices(); };
+  const fix = (extra: Record<string, unknown>) => ({ consent: [], actor: 'agent', next: 'run', why: 'Why.', requires_exclusive: false, ...extra });
+  const mcp = { tool: 'put_page', arguments: { slug: 'notes/a' } };
+
+  test('a fix keeps what the host decided, and names a command this shell can run', () => {
+    const [ask, run, call] = kept(
+      { code: 'a', kind: 'safety', why: 'A.', fix: fix({ next: 'ask_user', argv: ['gbrain', 'put', 'notes/a'], command: 'gbrain put notes/a', mcp, then: fix({ next: 'ask_user', mcp }) }) },
+      { code: 'b', kind: 'info', why: 'B.', fix: fix({ argv: ['gbrain', 'list'], command: 'gbrain list', mcp }) },
+      { code: 'c', kind: 'info', why: 'C.', fix: fix({ mcp }) },
+    );
+    expect(ask.fix).toMatchObject({ next: 'ask_user', command: 'gbrain put notes/a', then: { next: 'ask_user', mcp } });
+    expect(ask.fix!.mcp).toBeUndefined();
+    expect(run.fix).toMatchObject({ next: 'run', command: 'gbrain list' });
+    expect(call.fix).toMatchObject({ next: 'tell_user_to_run', actor: 'user', mcp });
+    expect(call.fix!.user_message).toContain('put_page');
+  });
+
+  test('text blocks from a host whose _meta was dropped keep their fix and its next step', () => {
+    const text = '[gbrain notice page_note kind=safety]\nwhy: The page is hidden.\nfix: gbrain quarantine list\nnext: ask_user\nuser_message: Show it?';
+    expect(kept(...extractNotices({ content: [{ type: 'text', text: '{}' }, { type: 'text', text }] }))).toEqual([
+      { code: 'page_note', kind: 'safety', why: 'The page is hidden. Fix (ask_user): gbrain quarantine list', user_message: 'Show it?', contract_version: 1 },
+    ]);
+  });
+
+  test('a notice this version cannot read keeps its code and reason; junk is dropped; neither throws', () => {
+    expect(kept(null, 7, { why: 'no code' }, { code: 'd', kind: 'later-kind', why: 'D.', fix: { next: 'run', then: 3 }, decisions: 'x' })).toEqual([
+      { code: 'd', kind: 'later-kind', why: 'D.', contract_version: 1 } as never,
+    ]);
+    expect(kept('not', undefined)).toEqual([]);
+  });
+
+  test('the same notice is shown once however often a watching command polls, and unprinted ones are bounded', () => {
+    const notice = { code: 'e', kind: 'info', why: 'E.' };
+    expect(kept(notice, notice)).toHaveLength(1);
+    expect(kept(notice)).toHaveLength(0);
+    expect(kept(...Array.from({ length: 150 }, (_, i) => ({ code: 'f', kind: 'info', why: String(i) })))).toHaveLength(100);
+  });
 });

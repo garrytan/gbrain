@@ -264,6 +264,11 @@ export function deriveNext(a: Action, ctx: RenderContext): Next {
   return 'run';
 }
 
+/** What the user is told about a fix that is only an MCP call, which this command line cannot make. */
+export function relayMessage(call: McpCall): string {
+  return `Call the ${call.tool} tool over MCP with ${JSON.stringify(call.arguments)}; this command line cannot call it.`;
+}
+
 function renderVerify(v: Action['verify'], ctx: RenderContext): RenderedAction['verify'] {
   if (!v) return undefined;
   const mcp = v.mcp && ctx.isCallable(v.mcp.tool, v.mcp.arguments) ? v.mcp : undefined;
@@ -281,7 +286,7 @@ export function renderAction(a: Action, ctx: RenderContext): RenderedAction {
   const mcp = callable ?? relay;
   const actor: Actor = cliOnlyOnMcp ? (ctx.transport === 'http' ? 'host_admin' : 'user') : relay && a.actor === 'agent' ? 'user' : a.actor;
   const effective: Action = { ...a, mcp, actor };
-  const userMessage = a.user_message ?? (relay ? `Call the ${relay.tool} tool over MCP with ${JSON.stringify(relay.arguments)}; this command line cannot call it.` : undefined);
+  const userMessage = a.user_message ?? (relay ? relayMessage(relay) : undefined);
   const verify = renderVerify(a.verify, ctx);
   const remote = { remote: ctx.transport === 'http' };
   const argv = a.argv ? pinRouting(a.argv, ctx.routing, remote) : undefined;

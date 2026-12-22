@@ -65,6 +65,11 @@ export interface NoticeAudience {
   sessionId?: string;
 }
 
+/** Whether a mute list silences this notice: coaching, info and the one muteable ask; never a safety or degraded one. */
+export function noticeMuted(n: Pick<Notice, 'code' | 'kind'>, muted: ReadonlySet<string>): boolean {
+  return (n.kind === 'coaching' || n.kind === 'info' || MUTEABLE_ASK_CODES.has(n.code)) && muted.has(n.code);
+}
+
 export class NoticeLedger {
   private seen = new Map<string, number>();
   private coaching = new Map<string, { count: number; at: number }>();
@@ -120,7 +125,7 @@ export class NoticeLedger {
     const out: Notice[] = [];
     const session = this.session(audience);
     for (const n of notices) {
-      if ((n.kind === 'coaching' || n.kind === 'info' || MUTEABLE_ASK_CODES.has(n.code)) && muted.has(n.code)) continue;
+      if (noticeMuted(n, muted)) continue;
       if (n.escalation && (audience.transport !== 'http' || audience.sessionId)) {
         const key = `${session}|${n.code}|${n.escalation.key}`;
         const { show, mark } = escalate(this.escalations.get(key), n.escalation.level, this.now());

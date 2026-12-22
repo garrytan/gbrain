@@ -58,7 +58,7 @@ function invoker(engine: BrainEngine | (() => Promise<BrainEngine>), source: str
     const { getCliOptions } = await import('../core/cli-options.ts');
     const cli = getCliOptions();
     const delegated = await maybeDelegateLocalOperation('purge_fact', params, cfg, { brain: cli.brain, source, timeoutMs: cli.timeoutMs ?? undefined });
-    if (delegated.handled) return delegated.result as Record<string, unknown>;
+    if (delegated.handled) { (await import('../cli/op-notices.ts')).keepHostNotices(delegated.meta?.gbrain_notices); return delegated.result as Record<string, unknown>; }
     const connected = typeof engine === 'function' ? await engine() : engine;
     const sourceId = await resolveSourceId(connected, source);
     const { operations } = await import('../core/operations.ts');

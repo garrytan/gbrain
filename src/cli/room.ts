@@ -10,7 +10,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import type { Notice } from '../core/agent-output.ts';
 import { assessRoom, readRoomDeclaration, type RoomMeta, type RoomUnknownReason } from '../core/access/room.ts';
 import { currentCallerAccess } from '../core/search/private-visibility.ts';
-import { applyCliOpNotices, captureOpNotice, withRoutedDegradedStamp } from './op-notices.ts';
+import { applyCliOpNotices, captureOpNotice, withRoutedNotices } from './op-notices.ts';
 import { PERSISTENCE_ROOM_MAX_CHARS } from '../core/persistence/ipc.ts';
 
 export interface CliRoomMarked { result: unknown; meta: RoomMeta }
@@ -92,7 +92,7 @@ export async function directWithRoom(engine: BrainEngine, op: string, result: un
 /** The thin-client path: the host's marks (or every item unknown), its stamp, the CLI's own notices when it marked, then the summary. */
 export async function routedWithRoom(op: string, result: unknown, envelopeMeta: Record<string, unknown> | undefined, json: boolean, room: string): Promise<{ result: unknown; stderr?: string }> {
   const { marked, local } = await routedRoom(op, result, envelopeMeta?.room, room);
-  const routed = withRoutedDegradedStamp(op, cliRoomResult(marked, json), envelopeMeta, json);
+  const routed = withRoutedNotices(op, cliRoomResult(marked, json), envelopeMeta, json);
   const own = local ? applyCliOpNotices(routed.result, json, { op, retrieval: null }) : { result: routed.result };
   return { result: own.result, stderr: (routed.stderr ?? '') + (own.stderr ?? '') + (json ? '' : roomSummaryLine(marked.meta)) };
 }
