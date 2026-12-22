@@ -580,16 +580,18 @@ cent of daily headroom.
   the paid attempt in the rolling window and a job queued more than 24 hours
   ago but retried and charged today still counts. Unsettled reservations on
   non-terminal rows count across the 24-hour cutoff.
-- **What a stopped worker holds.** An attempt raises its durable hold before
-  each provider call, to the most its sent calls can cost plus at most $0.10
-  (1% of a cap under $10). A worker that is restarted or dies leaves only the
-  part of that hold it never recorded, as unknown cost for 24 hours from the
-  stop; the next worker continues the job with the rest of the cap. A worker
+- **What a stopped worker holds.** Before each provider call, an attempt's durable
+  hold must cover the most its calls so far and this one can cost. When it does
+  not, the attempt raises it, by at most $0.10 more than that (1% of a cap
+  under $10). The hold does not shrink while the attempt runs. A worker that is
+  restarted or dies leaves the part of its hold it never recorded as spent: the
+  source counts it as unknown cost for 24 hours from the stop, the job counts
+  it for good, and the next worker continues with the rest of the cap. A worker
   whose job or source lock went to another one cannot raise its hold, so it
-  cannot spend past what was already counted. An attempt with an unpriced model or
-  no cap cannot know the most a call may cost, so it holds its whole job cap
-  from the start (register the model's rate with `gbrain pricing set`). So does an
-  attempt interrupted by a release before this rule, until it expires.
+  cannot spend past what was already counted. With an unpriced model, or with no
+  cap, an attempt holds its remaining cap (without one, the default job cap)
+  from the start; register the model's rate with `gbrain pricing set`. An
+  attempt interrupted by a release before this rule holds its cap the same way.
 - **Free models are never capped.** When the configured embedding model costs
   $0 (local inference, or a $0 rate you registered), its attempts hold
   nothing, and a daily or per-job cap that is already used up neither refuses
@@ -627,9 +629,10 @@ cached tokens twice.
 ### Retries of a capped chat call
 
 Under a dollar cap the SDK's hidden retries are off, because every provider
-attempt needs its own reservation. `gateway.chat()` makes them instead: at
-most two more attempts, only for failures the SDK marks retryable (429, 5xx, a
-lost connection), after the provider's `retry-after`, else 2 s and then 4 s.
+attempt needs its own reservation. `gateway.chat()` makes them instead: by
+default at most two more attempts on the same model, only for failures the SDK
+marks retryable (429, 5xx, a lost connection), after the provider's
+`retry-after`, else 2 s and then 4 s.
 
 - Each attempt has its own reservation and is booked once. A failed attempt
   that reports no usage stays charged at its full reservation.
@@ -638,11 +641,12 @@ lost connection), after the provider's `retry-after`, else 2 s and then 4 s.
   UTF-8 byte, plus what the provider adds around the prompt and its tools.
 - When the cap has no room for another attempt, the provider asks for more than
   a minute, the wait passes the call's own timeout, or the provider account is
-  out of credit, the call fails with the provider's error.
-- A call whose highest cost is unknown is sent once: a model without a known
-  price, a `claude-cli` model, `provider_chat_options` that may add input (such
-  as OpenAI `instructions`), or history that refers to content the provider
-  stores (an OpenAI tool loop after its first turn).
+  out of credit, there is no further attempt: the provider's error surfaces, or
+  a configured `chat_fallback_chain` moves on to its next model.
+- A call whose highest cost is unknown gets no further attempt either: a model
+  without a known price, a `claude-cli` model, `provider_chat_options` that may
+  add input (such as OpenAI `instructions`), or history that names content the
+  provider stores, as replies from OpenAI models do.
 - Callers that set `maxRetries` and calls inside a job's spend approval keep
   their own attempt count. Automatic event extraction under its page cap makes
   no such retries; a page tried again later takes a daily slot of its own.
