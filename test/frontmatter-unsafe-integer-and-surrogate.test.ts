@@ -6,7 +6,11 @@ import {
   parseDataFrontmatter,
   stringifyDataFrontmatter,
 } from '../src/core/data-frontmatter.ts';
-import { frontmatterIdentity } from '../src/core/sync-rename-identity.ts';
+import {
+  decideRenameIdentities,
+  explicitIdVeto,
+  frontmatterIdentity,
+} from '../src/core/sync-rename-identity.ts';
 
 describe('frontmatter unsafe integer preservation (#11920)', () => {
   test('keeps integers outside Number.MAX_SAFE_INTEGER as exact strings and quotes them on YAML round-trip', () => {
@@ -34,6 +38,45 @@ describe('frontmatter unsafe integer preservation (#11920)', () => {
     expect(roundTripped.data.neg_id).toBe('-1234567890123456789');
     expect(roundTripped.data.safe_id).toBe(9007199254740991);
     expect(dump({ count: 42 }, { schema: FRONTMATTER_SCHEMA })).toContain('count: 42');
+  });
+
+  test('frontmatterIdentity matches parseDataFrontmatter on unsafe integer ids without float64 collisions or date coercion', () => {
+    const docA = '---\nid: 1234567890123456789\ntitle: Post A\n---\nBody A\n';
+    const docB = '---\nid: 1234567890123456790\ntitle: Post B\n---\nBody B\n';
+    const docNeg = '---\nid: -1234567890123456789\ntitle: Neg\n---\nBody\n';
+    const docDate = '---\nid: 2026-01-01\ntitle: Dated\n---\nBody\n';
+
+    const parsedA = parseDataFrontmatter(docA);
+    const identA = frontmatterIdentity(docA);
+    const identB = frontmatterIdentity(docB);
+    const identNeg = frontmatterIdentity(docNeg);
+    const identDate = frontmatterIdentity(docDate);
+
+    expect(identA.id).toBe('1234567890123456789');
+    expect(identA.id).toBe(String(parsedA.data.id));
+    expect(explicitIdVeto(identA.id, String(parsedA.data.id))).toBe(false);
+    expect(identB.id).toBe('1234567890123456790');
+    expect(identA.id).not.toBe(identB.id);
+    expect(identNeg.id).toBe('-1234567890123456789');
+    expect(identDate.id).toBe('2026-01-01');
+
+    const roundTrippedA = stringifyDataFrontmatter(parsedA.content, parsedA.data);
+    const manifest = { added: [], modified: [], deleted: [], renamed: [{ from: 'notes/a.md', to: 'notes/a-moved.md', similarity: 70 }] };
+    const confirmed = decideRenameIdentities(manifest, {
+      base: () => frontmatterIdentity(docA),
+      target: () => frontmatterIdentity(roundTrippedA),
+      live: [],
+    });
+    expect(confirmed.renamed).toHaveLength(1);
+    expect(confirmed.downgradedRenames ?? []).toHaveLength(0);
+
+    const blockedByCompetitor = decideRenameIdentities(manifest, {
+      base: () => frontmatterIdentity(docA),
+      target: () => frontmatterIdentity(docA),
+      live: [{ slug: 'notes/other', source_path: 'notes/other.md', fm_id: '1234567890123456789', title: 'Other' }],
+    });
+    expect(blockedByCompetitor.renamed).toHaveLength(0);
+    expect(blockedByCompetitor.downgradedRenames?.[0]?.reason).toBe('id_shared');
   });
 });
 
