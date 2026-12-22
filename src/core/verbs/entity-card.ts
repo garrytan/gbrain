@@ -645,8 +645,13 @@ async function assembleCard(
   } = await import('../search/private-visibility.ts');
   const worldOnly = strictWorldOnly ? true : worldOnlyFacts(remote);
   const visibility = worldOnly ? (['world'] as ('private' | 'world')[]) : undefined;
+  let incomplete = false;
+  const orElse = <T>(value: T) => (err: unknown): T => {
+    if (!isEngineCapabilityRefusal(err)) incomplete = true;
+    return value;
+  };
   // Facts saved about this entity may sit under a sibling page or the bare subject slug (siblings.ts).
-  const factSlugs = await factEntitySlugs(engine, sourceId, pageSlug, { excludePrivate }).catch(() => [pageSlug]);
+  const factSlugs = await factEntitySlugs(engine, sourceId, pageSlug, { excludePrivate }).catch(orElse([pageSlug]));
   const inboundPrivacy = (strictWorldOnly
     ? ` AND ${remoteReadFloorSql('f')} AND ${privateLinkOriginFilterFragment('l')}`
     : excludePrivate
@@ -672,11 +677,6 @@ async function assembleCard(
   // links.context sentence, or a count. An edge whose origin page is deleted
   // (or, for an untrusted caller, in another source) is left out the same way.
   let endedFacts = 0;
-  let incomplete = false;
-  const orElse = <T>(value: T) => (err: unknown): T => {
-    if (!isEngineCapabilityRefusal(err)) incomplete = true;
-    return value;
-  };
   const [aka, outLinks, inEdges, backlinkCount, timeline, facts, activeFactCount] = await Promise.all([
     readAka(engine, sourceId, pageSlug),
     engine.getLinks(pageSlug, { ...(remote ? { sourceIds: [sourceId] } : { sourceId }), excludePrivate, temporal: { status: 'all' } }).catch(orElse([])),

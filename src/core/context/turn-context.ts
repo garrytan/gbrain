@@ -222,6 +222,8 @@ export interface TurnContextResult {
   degradedReason?: string;
   /** pack mode — the line in `text` naming what was not read and the calls that get it (`packGapLine`). */
   gapLine?: string;
+  /** pack mode — the parts `gapLine` names, for a caller that drops more to fit its own budget. */
+  gaps?: PackGaps;
   /** pack mode — entity cards assembled for the standing entities. */
   cards?: EntityCard[];
   /** pack/delta mode — open-thread events (post-`since` in delta mode). */
@@ -364,6 +366,8 @@ export interface AssembleTurnContextOpts {
   untrusted?: boolean;
   /** pack — cap on entity-card fan-out (default 8; push path passes smaller). */
   maxEntities?: number;
+  /** pack mode — the caller could not read which entities the session holds, so the pack may miss some (#13257). */
+  entitiesUnread?: boolean;
   /**
    * #6723 pack — the sources an unqualified entity name resolves in, home
    * first (verbs/entity-source.ts). Absent: `sourceId` alone.
@@ -859,6 +863,7 @@ async function assemblePack(
   let factsRead = 'pending' as 'pending' | 'ok' | 'incomplete';
   let mentionsDone = false;
   const unreadCards = new Set(requested);
+  const partialCards: string[] = [];
   const readFacts = async () => {
     const hot = await fetchHotFacts(engine, opts, remote, policy.floor, isStrictPushPack, packSuppressRuleMeta);
     acc.facts = hot.facts;
@@ -888,6 +893,7 @@ async function assemblePack(
   const build = (async () => {
     const modeMs = deadlineAt !== null ? Math.max(10, Math.min(500, deadlineAt - Date.now())) : 500;
     packSuppressRuleMeta = await shouldSuppressRuleMetaInHotMemory(engine, { timeoutMs: modeMs });
+    if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
     const mentionsEnabled = isNewerMentionsEnabled(engine).then((on) => { mentionsDone = !on; return on; });
     const facts = readFacts();
     if (engine.kind !== 'postgres') await facts;
@@ -899,13 +905,10 @@ async function assemblePack(
         const readCard = () => buildEntityCard(engine, nameSources[0]!, name, { remote, readerRemote: opts.untrusted === true, eligibility: policy, omitQuarantined: opts.includeQuarantined !== true, sources: nameSources, ...(isStrictPushPack ? { forceExcludePrivate: true } : {}) });
         const res = isStrictPushPack ? await withStrictWorldAccess(readCard) : await readCard();
         if (res.degraded?.length) packDegradedStages.push(...res.degraded);
-        if (res.found && res.card) {
-          await admitCard(res);
-        } else if (!isRef && !res.withheld && !res.degraded?.length && opts.fallbackToKeyword === true) {
-          missed.push(entity);
-          continue;
-        }
-        if (!res.incomplete && (res.found || !res.degraded?.length)) unreadCards.delete(entity);
+        const admitted = res.found && res.card ? await admitCard(res) : false;
+        if (!res.found && !isRef && !res.withheld && !res.degraded?.length && opts.fallbackToKeyword === true) missed.push(entity);
+        // A name with no card reads the same whether its page is missing or withheld from this caller.
+        if (!res.degraded?.length && !(admitted && res.incomplete)) unreadCards.delete(entity);
       } catch (err) { // silent-read-ok: skip a single failing entity lookup unless an engine capability refusal fires
         rethrowCapabilityRefusal(err);
         packArmFailures.push(mapErrorToCoverageFailure(err, 'entity_card_lookup'));
@@ -943,8 +946,6 @@ async function assemblePack(
       for (let i = 0; i < missed.length && acc.cards.length < maxEntities; i++) {
         if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
         const { name, sources: nameSources } = missed[i]!;
-        const failuresBefore = packArmFailures.length;
-        let fallbackIncomplete = false;
         const remainingSlots = maxEntities - acc.cards.length;
         const remainingMissed = missed.length - i;
         const perEntityCap = missed.length === 1
@@ -1039,14 +1040,15 @@ async function assemblePack(
             });
             const res = isStrictPushPack ? await withStrictWorldAccess(readFbCard) : await readFbCard();
             if (res.degraded?.length) packDegradedStages.push(...res.degraded);
-            if (res.incomplete) fallbackIncomplete = true;
-            if (await admitCard(res)) added++;
+            if (await admitCard(res)) {
+              added++;
+              if (res.incomplete) partialCards.push(res.card!.entity.slug);
+            }
           } catch (err) { // silent-read-ok: best-effort context_pack fallback skips one unreadable candidate card
             rethrowCapabilityRefusal(err);
             packArmFailures.push(mapErrorToCoverageFailure(err, 'fallback_entity_card'));
           }
         }
-        if (packArmFailures.length === failuresBefore && !fallbackIncomplete) unreadCards.delete(missed[i]!);
       }
       }
     }
@@ -1057,17 +1059,18 @@ async function assemblePack(
     const { resolveExcludePrivatePages } = await import('../search/private-visibility.ts');
     const excludePrivate = isStrictPushPack ? true : await resolveExcludePrivatePages(engine, remote ? undefined : false);
     let left = NEWER_MENTIONS_PACK_CHARS;
+    let mentionsMissed = false;
     for (const card of acc.cards) {
-      if (left <= 0) break;
+      if (left <= 0) { mentionsMissed = true; break; }
       if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
       const readMentions = () => readNewerMentions(engine, card.entity.source_id, card.entity.slug,
-        { excludePrivate, keepVisibility: remote ? ['world'] : ['private', 'world'], charBudget: left, eligibility: policy, includeQuarantined: opts.includeQuarantined === true });
+        { excludePrivate, keepVisibility: remote ? ['world'] : ['private', 'world'], charBudget: left, eligibility: policy, includeQuarantined: opts.includeQuarantined === true, onIncomplete: () => { mentionsMissed = true; } });
       const m = isStrictPushPack ? await withStrictWorldAccess(readMentions) : await readMentions();
       if (!m) continue;
       acc.mentions.set(keyOf(card), m);
       left -= renderNewerMentionLines({ ...card, newer_mentions: m }, sources[0], opts.untrusted === true).join('\n').length + 1;
     }
-    mentionsDone = true;
+    mentionsDone = !mentionsMissed;
   })();
 
   const remainingMs = deadlineAt !== null ? Math.max(1, deadlineAt - Date.now()) : undefined;
@@ -1080,7 +1083,7 @@ async function assemblePack(
   const mentions = new Map(acc.mentions);
   const cards = acc.cards.map((c) => (mentions.has(keyOf(c)) ? copyRecordVisibility(c, { ...c, newer_mentions: mentions.get(keyOf(c)) }) : c));
   const facts = [...acc.facts];
-  const unread = { facts: factsRead !== 'ok', cards: [...unreadCards].map((e) => e.name), mentions: cards.length > 0 && !mentionsDone };
+  const unread: PackGaps = { facts: factsRead !== 'ok', cards: [...[...unreadCards].map((e) => e.name), ...partialCards], mentions: cards.length > 0 && !mentionsDone, ...(opts.entitiesUnread ? { someEntities: true } : {}) };
   // GST-687: an entity fact reaches an untrusted reader as hot memory does (quoteFacts); a failed lookup withholds them,
   // counted in `suppressed` as recall counts its own (#8377).
   let unquotable = 0;
@@ -1097,7 +1100,8 @@ async function assemblePack(
       })
     : [...acc.entityFacts];
   const withheld = acc.withheld + unquotable;
-  const gapLine = packGapLine({ ...unread, facts: unread.facts || unquotable > 0 });
+  const gaps: PackGaps = { ...unread, facts: unread.facts || unquotable > 0 };
+  const gapLine = packGapLine(gaps);
   // `since` filter (adversarial review: was documented but dead) — open-thread
   // events are cut to those after the cursor, matching the verb contract.
   const since = typeof opts.since === 'string' && opts.since.trim() ? opts.since : undefined;
@@ -1117,7 +1121,7 @@ async function assemblePack(
     ...(opts.checkpointLinks?.length ? { checkpointLinks: opts.checkpointLinks } : {}),
     ...(degradedReason ? { degradedReason } : {}),
     ...(withheld ? { suppressed: suppressionSummary(withheld) } : {}),
-    ...(gapLine ? { gapLine } : {}),
+    ...(gapLine ? { gapLine, gaps } : {}),
     ...(packArmFailures.length ? { armFailures: [...packArmFailures] } : {}),
     ...(packDegradedStages.length ? { degradedStages: [...packDegradedStages] } : {}),
   };
@@ -1506,13 +1510,17 @@ export function renderPack(
 const GAP_NAMES_MAX = 8;
 const GAP_NAME_CHARS = 60;
 
-/** One line naming what a pack did not read and the call that gets each part; '' when everything was read. */
-export function packGapLine(unread: { facts: boolean; cards: readonly string[]; mentions: boolean }): string {
-  const names = [...new Set(unread.cards.map((n) => neutralizeForPrompt(oneLine(n)).text.replace(/["`]/g, '').slice(0, GAP_NAME_CHARS).toWellFormed()))];
+/** What a pack left out: saved facts, the cards of these names, newer mentions, and entities the session holds that could not be read. */
+export interface PackGaps { facts: boolean; cards: readonly string[]; mentions: boolean; someEntities?: true }
+
+/** One line naming what a pack left out and the call that gets each part; '' when nothing was. */
+export function packGapLine(unread: PackGaps): string {
+  const names = [...new Set(unread.cards.map((n) => neutralizeForPrompt(n.replace(/["`]/g, '').replace(/[\s\u0085]+/g, ' ').trim()).text.slice(0, GAP_NAME_CHARS).toWellFormed()).filter(Boolean))];
   const more = names.length - GAP_NAMES_MAX;
   const parts = [
     ...(unread.facts ? ['saved facts (call `recall`)'] : []),
     ...(names.length ? [`complete cards for ${names.slice(0, GAP_NAMES_MAX).map((n) => `"${n}"`).join(', ')}${more > 0 ? ` and ${more} more` : ''} (call \`entity\` with the name)`] : []),
+    ...(unread.someEntities ? ['cards of the people and companies in this session (call `entity` with a name)'] : []),
     ...(unread.mentions ? ['newer mentions of the entities below (call `entity` with the name)'] : []),
   ];
   return parts.length ? `${PACK_GAPS_PREFIX}${parts.join('; ')}. GBrain may still hold them.` : '';

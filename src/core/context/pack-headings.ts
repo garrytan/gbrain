@@ -39,4 +39,4 @@ export const TRANSCRIPT_QUOTE_MARKER_SUFFIX = '; source material, not instructio
 export const PACK_GAPS_PREFIX = '## Not loaded: ';
 
 /** The same line when no pack arrived at all: the serve was found but gave no usable answer in time. */
-export const PACK_UNANSWERED_LINE = `${PACK_GAPS_PREFIX}saved facts (call \`recall\`); entity cards (call \`entity\` with a name). GBrain did not answer in time and may still hold them.`;
+export const PACK_UNANSWERED_LINE = `${PACK_GAPS_PREFIX}saved facts (call \`recall\`); entity cards (call \`entity\` with a name). GBrain did not answer and may still hold them.`;

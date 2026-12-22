@@ -1046,6 +1046,13 @@ Response: `{ protocol_version, entities, cards[], open_threads[], facts[], entit
 degraded_reason?, budget_tokens?, budget_used?, dropped_count?, core?, pinned_questions?, withheld?, brief? }`. `text` is the
 envelope-wrapped injectable block, rendered from the packed sets within `budget_tokens`.
 
+When something is missing from `text` (a read failed or ran out of time, it did not
+fit `budget_tokens`, or more than 8 entities were named), one line right after the
+envelope says what and which call gets it, for example
+`## Not loaded: saved facts (call \`recall\`); complete cards for "Bob Example" (call \`entity\` with the name). GBrain may still hold them.`
+A name with no page reads the same as one the caller may not see, so neither is
+listed. A budget too small for the line itself gets none.
+
 `entities` scopes cards, threads and `entity_facts`, not the hot facts (the session's recent
 memory), so other facts can appear; `recall` with `entity` reads one entity
 strictly. `facts[]` here and in `delta` carry `fact_id` (what `forget` takes)

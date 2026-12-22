@@ -1046,6 +1046,20 @@ function buildInternalEntries(
   return entries;
 }
 
+/** The parts of a pack that a call gets back once they are trimmed (#13257). */
+const TRIMMED_PARTS: ReadonlyArray<[part: string, keys: readonly string[]]> = [
+  ['saved facts (call `recall`)', ['pack:hot_facts', 'pack:entity_facts']],
+  ['entity cards (call `entity` with a name)', ['pack:entities']],
+  ['newer mentions (call `entity` with a name)', ['pack:newer_mentions']],
+];
+
+/** The trim marker, naming on the same line the facts and cards that were trimmed and the calls that get them. */
+function trimMarkerFor(entries: readonly InternalEntry[]): string {
+  const cut = new Set(entries.filter((e) => (e.kind === 'atomic' ? e.activeText !== e.fullText : e.keepCount < e.totalItems)).map((e) => e.key));
+  const parts = TRIMMED_PARTS.filter(([, keys]) => keys.some((k) => cut.has(k))).map(([part]) => part);
+  return parts.length ? `${SESSION_START_TRIM_MARKER} Not all shown: ${parts.join('; ')}.` : SESSION_START_TRIM_MARKER;
+}
+
 function renderEntriesCandidate(
   activeCoreText: string,
   entries: readonly InternalEntry[],
@@ -1085,9 +1099,10 @@ function renderEntriesCandidate(
   if (chunks.length === 0) return '';
   const outStrings = chunks.map((c) => c.text);
   if (withMarker) {
+    const marker = trimMarkerFor(entries);
     const firstEnvIdx = chunks.findIndex((c) => c.hasEnvelope);
-    if (firstEnvIdx >= 0) outStrings.splice(firstEnvIdx, 0, SESSION_START_TRIM_MARKER);
-    else outStrings.push(SESSION_START_TRIM_MARKER);
+    if (firstEnvIdx >= 0) outStrings.splice(firstEnvIdx, 0, marker);
+    else outStrings.push(marker);
   }
   return outStrings.join('\n\n').toWellFormed();
 }
@@ -1117,7 +1132,9 @@ function fitCoreStage1(
       includeMarker: true, stage1ChangedCore: false, shedBlocks: 0, shedItems: 0, renders: 0,
     };
   }
-  const healthTexts = entries.filter((e) => e.priority === 10).map((e) => e.fullText);
+  const health = entries.filter((e) => e.priority === 10);
+  const healthTexts = health.map((e, i) => (e.envelopeGroupId !== null && health.findIndex((h) => h.envelopeGroupId === e.envelopeGroupId) === i
+    ? `${e.envelopeHeader ?? TURN_CONTEXT_ENVELOPE}\n\n${e.fullText}` : e.fullText));
   let renders = 1;
   const coreAndHealthWithMarker = [coreText, ...healthTexts, SESSION_START_TRIM_MARKER].join('\n\n').toWellFormed();
   if (measure(coreAndHealthWithMarker) <= limit) {

@@ -162,7 +162,7 @@ export function firstSessionPackOutcome(res: SessionStartPackResult): { outcome?
   return pack.degradedReason === 'server_budget' ? { outcome: 'deadline', reason: 'server_budget' } : { outcome: 'unsupported', reason: 'no_sections' };
 }
 
-/** True when a serve was there but gave no pack: it was too slow, still starting, or failed. False without a serve, and for an older one. */
+/** True when this brain has been served but gave no pack: the serve was too slow, starting, failed, or is not running. False when it was never served, and for an older serve. */
 export function sessionStartPackUnanswered(res: SessionStartPackResult): boolean {
   if (res.noServe || res.stale) return false;
   const pack = res.pack;

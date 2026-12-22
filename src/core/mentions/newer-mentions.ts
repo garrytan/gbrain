@@ -67,11 +67,11 @@ export const renderNewerMentionRow = (r: NewerMention): string =>
 
 /**
  * Read one entity's newer mentions, or null when there are none (or the read
- * fails). `excludePrivate` and `keepVisibility` are the card's own policy, so
+ * fails; `onIncomplete` tells a failed or cut read from an empty one). `excludePrivate` and `keepVisibility` are the card's own policy, so
  * a caller never sees a referrer the `entity` card would hide.
  */
 export async function readNewerMentions(engine: BrainEngine, sourceId: string, slug: string,
-  opts: { excludePrivate: boolean; keepVisibility: ('private' | 'world')[]; charBudget?: number; eligibility?: ReadEligibility; includeQuarantined?: boolean }):
+  opts: { excludePrivate: boolean; keepVisibility: ('private' | 'world')[]; charBudget?: number; eligibility?: ReadEligibility; includeQuarantined?: boolean; onIncomplete?: () => void }):
   Promise<NewerMentions | null> {
   try {
     const [page] = await engine.executeRaw<{ d: string | null }>(
@@ -94,9 +94,13 @@ export async function readNewerMentions(engine: BrainEngine, sourceId: string, s
       kept.push(row);
       used += cost;
     }
-    if (!kept.length) return null;
+    if (!kept.length) {
+      if (newer.length) opts.onIncomplete?.();
+      return null;
+    }
     return { since, rows: kept, more: kept.length < newer.length || (truncated && newer.length === rows.length) };
   } catch {
+    opts.onIncomplete?.();
     return null;
   }
 }

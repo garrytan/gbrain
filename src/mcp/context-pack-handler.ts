@@ -253,6 +253,8 @@ export function makeContextPackIpcHandler(
     ]);
     const state = sessionRead?.state ?? null;
     const banked = state?.standing_entities ?? [];
+    // Both null is a failed read, not a session with nothing banked.
+    const entitiesUnread = sessionRead !== null && sessionRead.state === null && sessionRead.checkpointLinks === null;
     const entities = Array.from(new Set([...fromReq, ...fromWindow, ...banked]));
     const firstSections = first?.section ? fitSessionStartSections([first.section]).kept : [];
     const deadlineAt = startedAt + (opts.deadlineMs ?? CONTEXT_PACK_SERVER_BUDGET_MS);
@@ -264,6 +266,7 @@ export function makeContextPackIpcHandler(
       sessionId: sessionId ?? undefined,
       since: state?.last_wake_at ?? undefined,
       maxEntities: PUSH_PACK_MAX_ENTITIES,
+      ...(entitiesUnread ? { entitiesUnread } : {}),
       deadlineAt,
       // #8377 (decision A): injected into a model's context, so hot and entity facts below the owner's tier are quoted.
       untrusted: true,
@@ -306,7 +309,8 @@ export function makeContextPackIpcHandler(
     // an interleaved delta advance is never rewound.
     const upsertPromise = sessionId
       ? upsertSessionContextState(engine, sessionSource, null, sessionId, {
-          standingEntities: entities.slice(0, PUSH_PACK_MAX_ENTITIES * 2),
+          // A failed read must not replace what is banked with the little this request named.
+          ...(entitiesUnread ? {} : { standingEntities: entities.slice(0, PUSH_PACK_MAX_ENTITIES * 2) }),
           ...(result.degradedReason ? {} : { lastWakeAt: new Date().toISOString() }),
         })
       : Promise.resolve(null);
