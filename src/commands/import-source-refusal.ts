@@ -57,9 +57,9 @@ export function incompleteExportRefusal(dir: string): OperationError | null {
   return refusal;
 }
 
-/** The command that deletes the status file and nothing else. */
+/** The command that deletes the status file and nothing else. PowerShell also ends a quoted string at a curly single quote. */
 export function removeMarkerCommand(marker: string, platform: NodeJS.Platform = process.platform): string {
-  return platform === 'win32' ? `Remove-Item -Force -LiteralPath '${marker.replaceAll("'", "''")}'` : `rm -f -- ${shellQuote(marker)}`;
+  return platform === 'win32' ? `Remove-Item -Force -LiteralPath '${marker.replace(/['\u2018-\u201b]/g, '$&$&')}'` : `rm -f -- ${shellQuote(marker)}`;
 }
 
 /** Why `dir` is not known to be whole: its status file is not a completed export's, or could not be read (the errno). Null when it is whole. */

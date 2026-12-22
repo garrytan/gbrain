@@ -16,6 +16,7 @@ import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { collectSyncableFiles, ImportAbortError, runImport } from '../src/commands/import.ts';
+import { removeMarkerCommand } from '../src/commands/import-source-refusal.ts';
 import { _setImportVolumeProbesForTests } from '../src/commands/import-unreadable.ts';
 import { runExport } from '../src/commands/export.ts';
 import { performSync, runSync } from '../src/commands/sync.ts';
@@ -185,6 +186,12 @@ for (const backend of testBackends()) {
         expect((await sync()).status).toBe('synced');
         expect(await stamp()).not.toBe(synced);
       }, 60_000);
+
+      test('the PowerShell removal command keeps every kind of single quote in a folder name inside the path', () => {
+        for (const quote of ["'", '\u2018', '\u2019', '\u201a', '\u201b']) {
+          expect(removeMarkerCommand(`C:\\alice${quote}s notes`, 'win32')).toBe(`Remove-Item -Force -LiteralPath 'C:\\alice${quote}${quote}s notes'`);
+        }
+      });
 
       test('a complete export, a folder without the status file and one file of a partial export still import', async () => {
         const dir = await exported();
