@@ -127,6 +127,7 @@ import { join as joinPath, resolve as resolvePath, sep as pathSep } from 'node:p
 // so a `bun build --compile` binary can serve a PGLite brain (Bun vfs #1340).
 // The embedded `extensions` REPLACE the stock `{ vector, pg_trgm }` imports.
 import { getEmbeddedPgliteOptions, withSharedBuffers } from './pglite-embedded-assets.ts';
+import { durablePgliteOptions, isNewDataDir, preparePgliteDirAfterPowerCut, syncNewDataDir } from './pglite-durability.ts';
 import {
   drainBackgroundWorkBeforeDisconnect,
   backgroundWorkSinkCount,
@@ -787,6 +788,8 @@ export function buildWalRepairNotice(receipt: WalRepairReceipt): string {
     `    Transactions not checkpointed before the corruption may be lost, and`,
     `    indexes are not rebuilt: pages written just before the crash can be`,
     `    missing from vector search while keyword search still finds them.`,
+    `    Notes still in your Markdown folder come back with \`gbrain import <folder>\`;`,
+    `    saves that were only in the database do not.`,
     `    Pre-repair backup: ${receipt.backupPath}`,
     `    Next: rebuild the vector indexes with \`gbrain reindex --vectors\`,`,
     `    then run \`gbrain doctor\` to verify brain integrity.`,
@@ -1096,10 +1099,14 @@ export class PGLiteEngine implements BrainEngine {
     // Embedded WASM/fsBundle/extension assets (Bun vfs #1340). Resolved once
     // here so both the initial create and the WAL-repair retry below share the
     // same compiled modules. Its `extensions` replaces the stock vector/pg_trgm.
-    const embedded = withSharedBuffers(await getEmbeddedPgliteOptions(), config.pglite_shared_buffers);
+    const baseOptions = withSharedBuffers(await getEmbeddedPgliteOptions(), config.pglite_shared_buffers);
+    const embedded = canonicalDir ? durablePgliteOptions(baseOptions) : baseOptions;
+    const newDataDir = canonicalDir !== undefined && isNewDataDir(canonicalDir);
     try {
       if (isLeafSymlink) throw { name: 'ErrnoError', errno: 20 }; // Emscripten NODEFS rejects leaf symlinks (ENOTDIR); fail closed before PGlite.create() with no async swap window
+      if (canonicalDir) preparePgliteDirAfterPowerCut(canonicalDir);
       this._db = this._attachDatabase(await preservingProcessExitCode(() => PGlite.create({ dataDir: canonicalDir, loadDataDir, ...embedded })));
+      if (canonicalDir && newDataDir) syncNewDataDir(canonicalDir);
       if (canonicalDir) this._savedConfig = { ...config, database_path: canonicalDir };
       // Snapshot parity: dumpDataDir bakes the build TimeZone, seeded sources'
       // created_at, and persistence_brain.brain_id into the tar. Re-pin the
