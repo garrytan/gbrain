@@ -24,6 +24,27 @@ export interface RetireFactsResult { retired: number; pages: string[]; failed: n
 /** The backstop session id a connector page's facts are extracted under. */
 export const connectorFactsSession = (sourceId: string, slug: string) => `connector:${sourceId}:${slug}`;
 
+/**
+ * Whether the facts of a page about to be published as `markdown` still stand: messages were only added to it, and it is
+ * longer than one extraction reads, so the coming extraction reads the added text alone (extraction-watermark.ts) and
+ * would not bring back a retired fact. An edited or deleted line, or another visibility, retires them all.
+ */
+export async function factsOutliveUpdate(engine: BrainEngine, input: { sourceId: string; slug: string; relPath: string; markdown: string }): Promise<boolean> {
+  const [{ MAX_TURN_TEXT_CHARS }, { stripProtectedFencesForLlmExtraction }, { parseMarkdown }] = await Promise.all([
+    import('./extract.ts'), import('./durable-coverage.ts'), import('../markdown.ts')]);
+  if (input.markdown.length <= MAX_TURN_TEXT_CHARS) return false;
+  const stored = await engine.getPage(input.slug, { sourceId: input.sourceId });
+  if (!stored || isSegmentedPage(stored)) return false;
+  const incoming = parseMarkdown(input.markdown, input.relPath);
+  if (stored.frontmatter?.visibility !== incoming.frontmatter.visibility) return false;
+  const before = stripProtectedFencesForLlmExtraction(stored.compiled_truth ?? '').trimEnd();
+  const after = stripProtectedFencesForLlmExtraction(incoming.compiled_truth);
+  if (after.length <= MAX_TURN_TEXT_CHARS || after.trimEnd().length <= before.length) return false;
+  const lines = after.split('\n');
+  let from = 0;
+  return before.split('\n').every(line => (from = lines.indexOf(line, from) + 1) > 0);
+}
+
 interface FactRow { id: number; row_num: number | null; source_markdown_slug: string | null; entity_slug: string | null }
 
 export async function retireFactsFromPage(engine: BrainEngine, input: { sourceId: string; slug: string; reason: string; managed: boolean; ctx?: OperationContext }): Promise<RetireFactsResult> {

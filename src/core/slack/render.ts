@@ -11,7 +11,8 @@
  * leading whitespace (the parser trims lines, so an indented anchor-shaped line
  * would otherwise read as a turn), and a continuation line shaped like any builtin chat anchor is escaped too, so
  * pasted lines cannot make another pattern win the parser's scoring. Nothing run-specific is rendered, so an
- * unchanged day renders byte-identical and publishes nothing.
+ * unchanged day renders byte-identical and publishes nothing. The message count is in the frontmatter only: the body
+ * keeps the same beginning as the day grows, so fact extraction reads on from where it stopped (extraction-watermark.ts).
  */
 import { createHash } from 'node:crypto';
 import { dumpFrontmatterYaml } from '../data-frontmatter.ts';
@@ -21,7 +22,7 @@ import type { SlackAccount, SlackChannelInfo, SlackMessage, SlackSkippable, Slac
 
 /** A rendered page larger than this is held, never truncated. */
 export const MAX_SLACK_PAGE_BYTES = 2 * 1024 * 1024;
-/** Bumped when the render changes, so every day in the lookback re-renders once. */
+/** Bumped when a render change must reach unchanged days: every day in the lookback then re-renders once and its facts are extracted again. */
 const RENDER_VERSION = 1;
 
 export class SlackPageTooLargeError extends Error {
@@ -180,7 +181,7 @@ export function renderSlackDay(input: SlackDayInput): string {
     ...(isPrivate ? { visibility: 'private' } : {}),
   };
   const lines = [`# #${inline(channel.name)} ${day}`, '',
-    `**Channel:** #${inline(channel.name)} (${channel.id}) · **Day:** ${day} (${input.timezone}) · **Messages:** ${count}`, '', ...body];
+    `**Channel:** #${inline(channel.name)} (${channel.id}) · **Day:** ${day} (${input.timezone})`, '', ...body];
   const page = `---\n${dumpFrontmatterYaml(frontmatter, { lineWidth: 1000 })}---\n\n${lines.join('\n')}\n`;
   const bytes = Buffer.byteLength(page, 'utf8');
   if (bytes > MAX_SLACK_PAGE_BYTES) throw new SlackPageTooLargeError(bytes);

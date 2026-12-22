@@ -31,7 +31,7 @@ import { atomicWriteFileSync } from '../atomic-write.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
 import { slugifyPath } from '../sync.ts';
 import { assertInlineBody, isSegmentedPage } from '../page-body/page-shape.ts';
-import { connectorFactsSession, retireFactsFromPage } from '../facts/retire.ts';
+import { connectorFactsSession, factsOutliveUpdate, retireFactsFromPage } from '../facts/retire.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from '../persistence/content-author-schema.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFence } from '../facts-fence.ts';
@@ -327,6 +327,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   const { relPath } = page;
   const slug = slugifyPath(relPath);
   let markdown = page.markdown;
+  const factsStay = await factsOutliveUpdate(engine, { sourceId, slug, relPath, markdown });
   let status: 'imported' | 'skipped';
   let created: boolean;
   if (managed) {
@@ -458,6 +459,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   summary.pagesAffected.push(slug);
   if (created) { summary.added++; return 'added'; }
   summary.modified++;
+  if (factsStay) return 'modified';
   const retired = await retireFactsFromPage(engine, { sourceId, slug, reason: page.retireReason, managed: !!managed });
   summary.factsRetired += retired.retired;
   return 'modified';

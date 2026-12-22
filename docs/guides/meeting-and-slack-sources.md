@@ -204,7 +204,11 @@ lines.
 
 A day whose messages changed (an edit, a deletion, a new thread reply inside
 the lookback) is rebuilt whole, and the facts extracted from the old page are
-retired. A day emptied upstream is deleted and its facts are retired. Renaming
+retired. One fact extraction reads up to 8,000 characters. When messages were
+only added to a day longer than that, its facts stay and the next extraction
+reads only the new messages, so the start of the day is not sent to the model
+again. After an edit, a deletion or a new thread reply in such a day, the next
+extraction reads the first 8,000 characters. A day emptied upstream is deleted and its facts are retired. Renaming
 a channel changes the title of pages rebuilt after the rename, never their
 path.
 

@@ -12,7 +12,7 @@ messages: 9
 
 # #general 2026-06-14
 
-**Channel:** #general (CGENERAL01) · **Day:** 2026-06-14 (UTC) · **Messages:** 9
+**Channel:** #general (CGENERAL01) · **Day:** 2026-06-14 (UTC)
 
 **Alice Example** (2026-06-14 9:00 AM): Morning, @Bob Example.
 Second line of the same message.
