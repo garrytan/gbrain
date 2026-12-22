@@ -195,6 +195,12 @@ function loadOneDocument(content: string): unknown {
   const documents: number[] = [];
   /** The line `position` is on, or the one that led to it when only blanks lie between. */
   const lineAt = (position: number) => content.slice(0, position).trimEnd().split(/\r\n|\r|\n/).length;
+  /** Where each `[` or `{` that is still open stands. */
+  const brackets = (input: string) => starts.flatMap(start => {
+    const bracket = /\s*(?:#[^\r\n]*\s+|[&!]\S*\s+)*[[{]/y;
+    bracket.lastIndex = start;
+    return bracket.test(input) ? [bracket.lastIndex - 1] : [];
+  });
   const values: unknown[] = [];
   try {
     loadAll(content, value => { values.push(value); }, {
@@ -224,21 +230,18 @@ function loadOneDocument(content: string): unknown {
         comment.lastIndex = start + text.length;
         const rest = /^["'|>]/.test(text) ? null : comment.exec(state.input);
         if (!rest) return;
-        // Counted from the start of the line, because inside `[ ]` a comma in the quotes has already split the text.
+        // Any same quote mark before and after the `#` counts, without guessing which ones pair up. Seen from the start of
+        // the line or of the `[ ]` around it, because there a comma in the quotes has already split the text.
         const line = Math.max(state.input.lastIndexOf('\n', start - 1), state.input.lastIndexOf('\r', start - 1)) + 1;
-        const quote = openQuote(state.input.slice(line, start) + text);
-        if (quote && rest[0].includes(quote)) refuse('a `#` inside quotes starts a comment here; put the whole value in quotes');
+        const ahead = state.input.slice(Math.min(line, ...brackets(state.input)), start) + text;
+        if (['"', "'"].some(quote => ahead.includes(quote) && rest[0].includes(quote))) refuse('this `#` starts a comment, but there are quotes on both sides of it; put the whole value in quotes, or move the comment to its own line');
       },
     });
   } catch (e) {
     if (!(e instanceof YAMLException)) throw e;
     if (e.reason?.startsWith('unexpected end of the stream')) throw new Error(`line ${lineAt(starts.at(-1) ?? 0)}: the quote or bracket opened here is never closed`);
     // Inside `[ ]` or `{ }` opened on an earlier line, a line holds more than one value and must not be quoted as one.
-    const openedAbove = starts.some(start => {
-      const bracket = /\s*(?:[&!]\S*\s+)*[[{]/y;
-      bracket.lastIndex = start;
-      return bracket.test(content) && e.mark && lineAt(bracket.lastIndex) <= e.mark.line;
-    });
+    const openedAbove = brackets(content).some(at => e.mark && lineAt(at + 1) <= e.mark.line);
     if (openedAbove) throw new Error(whereAndWhy(e));
     throw e;
   }
@@ -254,16 +257,6 @@ function whereAndWhy(e: unknown): string {
     : e.reason === 'unknown escape sequence' ? 'a double-quoted value has a backslash escape YAML does not know; use single quotes for literal text'
     : e.reason?.includes('implicit key') ? 'this line, or the one above it, is not `key: value`' : e.reason;
   return `${e.mark ? `line ${e.mark.line + 1}: ` : ''}${reason}`;
-}
-
-/** The quote still open at the end of an unquoted value; one after a letter is an apostrophe. */
-function openQuote(text: string): string {
-  let open = '';
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i]!;
-    if (open) { if (c === open) open = ''; } else if (c === '"' || (c === "'" && !/[\p{L}\p{N}]/u.test(text[i - 1] ?? ''))) open = c;
-  }
-  return open;
 }
 
 /** Whether the number holds every digit written; a long id would come back rounded and no longer match its page. */
