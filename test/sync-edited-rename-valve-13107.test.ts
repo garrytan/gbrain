@@ -47,14 +47,16 @@ const commit = (root: string) => { git(root, 'add', '-A'); git(root, 'commit', '
 for (const backend of testBackends()) describe(`[${backend}] renames with edits and the mass-delete valve (#13107)`, () => {
   const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
   /** `count` synced notes; `cap` lowers sync.max_deletes so a few deletions trip the valve. */
-  const brain = (count: number, run: (b: { engine: BrainEngine; root: string }) => Promise<void>, cap?: number) => managedBrain(async ({ engine, root }) => {
+  const brain = (count: number, run: (b: { engine: BrainEngine; root: string }) => Promise<void>, cap?: number, sourceDir = '.') => managedBrain(async ({ engine, root: checkout }) => {
+    const root = join(checkout, sourceDir);
     if (cap !== undefined) await engine.setConfig('sync.max_deletes', String(cap));
     await sync(engine, root);
     await run({ engine, root });
-  }, { databaseUrl, setup: ({ root }) => {
+  }, { databaseUrl, sourceDir, setup: ({ root: checkout }) => {
+    const root = join(checkout, sourceDir);
     mkdirSync(join(root, 'notes'), { recursive: true });
     for (let i = 0; i < count; i++) writeFileSync(file(root, `Note${i}.md`), body(i));
-    durableGitRepo(root, ['.']);
+    durableGitRepo(checkout, ['.']);
   } });
 
   test('a whole folder renamed and edited in one commit keeps every page', () => brain(25, async ({ engine, root }) => {
@@ -105,6 +107,25 @@ for (const backend of testBackends()) describe(`[${backend}] renames with edits 
     expect(await sync(engine, root)).toMatchObject({ added: 4, deleted: 0, deletes_withheld: { count: 8 } });
     expect(await ids(engine)).toEqual(expect.arrayContaining(before));
   }, 2), 240_000);
+
+  for (const [where, folder] of [['a hidden folder', '../.trash'], ['an excluded folder', '../drafts'], ["a folder outside the source's root", '../../archive']] as const) {
+    test.each(['as they are', 'with an edit'])(`notes moved to ${where} %s are withheld, alone and beside edited renames`, how => brain(12, async ({ engine, root }) => {
+      await engine.setConfig('sync.exclude', 'drafts/**');
+      const before = await ids(engine);
+      mkdirSync(join(root, 'notes', folder), { recursive: true });
+      const leave = (i: number) => how === 'with an edit' ? move(root, `Note${i}.md`, `${folder}/Note${i}.md`) : renameSync(file(root, `Note${i}.md`), file(root, `${folder}/Note${i}.md`));
+      for (let i = 0; i < 4; i++) leave(i);
+      commit(root);
+      expect(await sync(engine, root)).toMatchObject({ renamed: 0, deleted: 0, deletes_withheld: { count: 4 } });
+      expect(await ids(engine)).toEqual(before);
+
+      for (let i = 4; i < 8; i++) leave(i);
+      for (let i = 8; i < 12; i++) move(root, `Note${i}.md`, `moved-${i}.md`);
+      commit(root);
+      expect(await sync(engine, root)).toMatchObject({ renamed: 4, deleted: 0, deletes_withheld: { count: 8 } });
+      expect(await ids(engine)).toEqual(before);
+    }, 2, 'vault'), 240_000);
+  }
 
   test.each([0, 6])('an edited rename whose new name another page already has still counts as a deletion (%d of 8 at the same slug)', same => brain(8, async ({ engine, root }) => {
     const before = await ids(engine);
