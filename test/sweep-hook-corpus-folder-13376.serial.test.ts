@@ -147,13 +147,32 @@ describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))(
     expect(read).toHaveLength(2);
   }, 60_000);
 
-  test('control: a mounted brain with its own folder never reads the host sessions', async () => {
+  test('control: a mounted brain with its own folder reads only that folder', async () => {
     await endSession('sess-host');
     await engine.setConfig('memory.auto_writeback', 'salient');
     process.env.GBRAIN_BRAIN_ID = 'team';
     expect((await sweep()).corpusIngested).toBe(0);
     expect(read).toEqual([]);
     expect((await buildMemoryWritebackCheck(engine)).details?.corpus_backlog).toMatchObject({ pending: 0 });
+  }, 60_000);
+
+  test('a mounted brain learns only from the folder its own settings name', async () => {
+    await engine.unsetConfig(KEY);
+    await engine.setConfig('memory.auto_writeback', 'salient');
+    await endSession('sess-default');
+    process.env.GBRAIN_BRAIN_ID = 'team';
+    expect((await sweep()).corpusIngested).toBe(0);
+    delete process.env.GBRAIN_BRAIN_ID;
+    writeFileSync(join(tmp, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: join(tmp, '.gbrain', 'brain.pglite'), dream: { synthesize: { session_corpus_dir: mine } } }));
+    await endSession('sess-file');
+    expect(readdirSync(join(mine, 'sourced')).filter(name => name.endsWith('.txt'))).toHaveLength(1);
+    process.env.GBRAIN_BRAIN_ID = 'team';
+    expect((await sweep()).corpusIngested).toBe(0);
+    expect((await cli(['--retry-failed'])).files).toEqual([]);
+    expect((await buildMemoryWritebackCheck(engine)).details?.corpus_backlog).toMatchObject({ pending: 0 });
+    expect(read).toEqual([]);
+    delete process.env.GBRAIN_BRAIN_ID;
+    expect((await sweep()).corpusIngested).toBe(1);
   }, 60_000);
 
   test('the longest-waiting captured sessions go first, ahead of loose transcripts, 20 a pass', async () => {
@@ -242,6 +261,26 @@ describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))(
       expect(existsSync(held + CORPUS_INGESTED_SUFFIX)).toBe(true);
     }, 60_000);
   }
+
+  test("each session is mapped in its own folder when the setting names the hook folder's sourced/", async () => {
+    await twoSources();
+    await engine.setConfig('memory.auto_writeback', 'salient');
+    const inner = join(hooks, 'sourced');
+    const held = [put(spoolPath(hooks, 'sess-outer.txt', '_unresolved')), put(spoolPath(inner, 'sess-inner.txt', '_unresolved'))];
+    await engine.setConfig(KEY, inner);
+    expect((await buildMemoryWritebackCheck(engine)).details!.corpus_source_holds).toEqual({ legacy_unstamped: 0, unresolved: 2, sessions: 2 });
+    expect((await cli(['--assign-corpus', 'second-notes', '--apply'])).assigned_sessions).toEqual(['sess-inner', 'sess-outer']);
+    expect((await sweep()).corpusIngested).toBe(2);
+    expect(held.filter(path => !existsSync(path + CORPUS_INGESTED_SUFFIX))).toEqual([]);
+  }, 60_000);
+
+  test('a backlog too large to look through still makes progress', async () => {
+    for (let i = 0; i < 200; i++) put(spoolPath(hooks, `sess-${String(i).padStart(3, '0')}.txt`), 5);
+    let clock = 0;
+    // Every look at the clock costs 1% of the budget.
+    const report = await runMaintenanceSweep(engine, { sourceId: 'default', capabilities: KEYED, budgetMs: 100_000, now: () => (clock += 1_000) });
+    expect(report.corpusIngested).toBeGreaterThan(0);
+  }, 60_000);
 
   test('doctor counts the waiting sessions and names the ones unread for more than 60 days, never your own files', async () => {
     await engine.setConfig('memory.auto_writeback', 'salient');

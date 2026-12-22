@@ -381,21 +381,29 @@ export interface CorpusSourceHolds {
  * it. Engine-free; `soleSource` is the caller's `SELECT id FROM sources`
  * answer. `includeIngested` also lists sessions the sweep already extracted:
  * dream synthesis holds them too until their source is known (#7805).
- * `otherRoots` are corpus folders listed on their own; the walk stops at them.
+ * `otherRoots` are corpus folders listed on their own: the walk doesn't enter them, and leaves out files in their spool.
  */
 export function listCorpusSourceHolds(corpusDir: string, soleSource: boolean, opts: { includeIngested?: boolean; otherRoots?: readonly string[] } = {}): CorpusSourceHolds {
   const out: CorpusSourceHolds = { legacy_unstamped: 0, unresolved: 0, sessions: [] };
   const spool = corpusSpoolDir(corpusDir);
   const sessions = new Set<string>();
-  const others = new Set((opts.otherRoots ?? []).map(corpusDirIdentity));
+  const otherRoots = new Set((opts.otherRoots ?? []).map(corpusDirIdentity));
+  const otherSpools = new Set((opts.otherRoots ?? []).map(root => corpusDirIdentity(corpusSpoolDir(root))));
   const scan = (dir: string) => {
     let entries: Dirent[];
     try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
     const present = new Set(entries.map(entry => entry.name));
+    const elsewhere = dir !== spool && otherSpools.size > 0 && otherSpools.has(corpusDirIdentity(dir));
+    const closed = dir !== corpusDir && otherRoots.size > 0 && otherRoots.has(corpusDirIdentity(dir));
     const location: CorpusFileLocation = dir === spool ? 'spool' : 'legacy';
     for (const entry of entries) {
       const name = entry.name;
-      if (entry.isDirectory()) { if (pruneDir(name, dir) && !(others.size && others.has(corpusDirIdentity(join(dir, name))))) scan(join(dir, name)); continue; }
+      if (entry.isDirectory()) {
+        const sub = join(dir, name);
+        if (!closed && pruneDir(name, dir) && (sub === spool || !otherRoots.size || !otherRoots.has(corpusDirIdentity(sub)))) scan(sub);
+        continue;
+      }
+      if (elsewhere) continue;
       if (!(name.endsWith('.txt') || name.endsWith('.md')) || (!opts.includeIngested && present.has(name + '.ingested'))) continue;
       const sid = corpusFileSessionId(name);
       const record = readSessionSource(spool, sid);

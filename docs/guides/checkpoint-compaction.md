@@ -131,7 +131,8 @@ the database. So the setting never moves where the hooks write: it adds a folder
 to read. The sweep, `gbrain sweep --retry-failed` and `--assign-corpus`,
 `gbrain doctor` and `gbrain serve` look in the setting's folder and in the
 hooks' folder, each once. Captured sessions in `sourced/` go first, the oldest
-ahead, 20 files a pass. A mounted brain reads only its own folder. Dream
+ahead, 20 files a pass. A mounted brain learns only from
+the session folder its own settings name, and from none when it names none. Dream
 synthesis and `extract_atoms` still read only the setting's folder.
 
 **A folder of your own is safe to name there.** Ending a session deletes old

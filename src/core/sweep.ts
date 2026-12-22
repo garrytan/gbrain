@@ -296,6 +296,7 @@ export async function runMaintenanceSweep(
           sourceId,
           batchLimit,
           overBudget,
+          budgetLeft,
           signal: opts.signal ?? new AbortController().signal,
           capabilities: opts.capabilities,
           now,
@@ -742,7 +743,7 @@ async function writeCorpusSkipSidecar(full: string, skipped: string): Promise<vo
 
 async function runCorpusIngestPass(
   engine: BrainEngine,
-  ctx: PassCtx & {
+  ctx: PassCtx & FreshBudget & {
     signal: AbortSignal;
     capabilities?: CapabilityReport;
     now: () => number;
@@ -758,7 +759,7 @@ async function runCorpusIngestPass(
   const { extractableCorpusText } = await import('./context/ambient-recall-strip.ts');
   const { corpusHoldProbe, resolveCorpusFileSource } = await import('./context/corpus-source.ts');
   const windows = await import('./context/corpus-windows.ts');
-  type Candidate = { root: string; base: string; name: string; location: 'spool' | 'legacy'; label: string; mtimeMs: number };
+  type Candidate = { root: string; base: string; name: string; location: 'spool' | 'legacy'; label: string };
   const captures: Candidate[] = [];
   const loose: Candidate[] = [];
   const deferred: Candidate[] = [];
@@ -782,22 +783,26 @@ async function runCorpusIngestPass(
     const picked = await windows.selectCorpusCandidates(base, txtFiles, entrySet, Infinity, overBudget,
       (full) => windows.corpusFileParked(full, fingerprint, parkedAt));
     skip('already_ingested', picked.alreadyIngested);
-    const candidate = async (name: string): Promise<Candidate> => ({
-      root, base, name, location, label: label(name),
-      mtimeMs: location === 'spool' ? (await stat(join(base, name)).catch(() => null))?.mtimeMs ?? 0 : 0,
-    });
-    for (const name of picked.candidates) (location === 'spool' ? captures : loose).push(await candidate(name));
-    for (const name of picked.deferred) deferred.push(await candidate(name));
+    const candidate = (name: string): Candidate => ({ root, base, name, location, label: label(name) });
+    (location === 'spool' ? captures : loose).push(...picked.candidates.map(candidate));
+    deferred.push(...picked.deferred.map(candidate));
   }
   // Captured sessions first, the longest-waiting first. A file no sweep can extract yet (its source is unknown or gone)
   // takes a place only when nothing extractable wants it, or a folder of them would fill every pass.
-  captures.sort((x, y) => x.mtimeMs - y.mtimeMs);
+  // Looking through a large backlog may use half the budget; what is left then waits behind what was looked at.
+  const mayLook = () => ctx.budgetLeft() > 0.5;
+  const age = new Map<Candidate, number>();
+  for (let i = 0; i < captures.length && mayLook(); i += 64) {
+    await Promise.all(captures.slice(i, i + 64).map(async c => { age.set(c, (await stat(join(c.base, c.name)).catch(() => null))?.mtimeMs ?? Infinity); }));
+  }
+  const waitingSince = (c: Candidate) => age.get(c) ?? Infinity;
+  captures.sort((x, y) => waitingSince(x) < waitingSince(y) ? -1 : waitingSince(x) > waitingSince(y) ? 1 : 0);
   const candidates: Candidate[] = [];
   const held: Candidate[] = [];
   const isHeld = corpusHoldProbe(engine);
   for (const candidate of [...captures, ...loose]) {
     if (candidates.length >= batchLimit) break;
-    const blocked = !overBudget() && await isHeld(candidate.root, candidate.name, candidate.location);
+    const blocked = mayLook() && await isHeld(candidate.root, candidate.name, candidate.location);
     (blocked ? held : candidates).push(candidate);
   }
   candidates.push(...[...deferred, ...held].slice(0, Math.max(0, batchLimit - candidates.length)));

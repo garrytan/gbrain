@@ -6,7 +6,8 @@
  * lane that turns captured sessions into facts therefore looks in both; the setting adds a folder to read and never
  * takes the hooks' folder away.
  *
- * The hooks' folder belongs to the host brain: a mounted brain reads only its own folder.
+ * `config.json`, the hooks and the default folder belong to the host brain. A mounted brain learns only from the folder
+ * its own database names.
  */
 import { isAbsolute, join, relative } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
@@ -27,16 +28,17 @@ function fileSetting(): unknown {
 }
 
 function servesHostBrain(): boolean {
-  // silent-read-ok: when it isn't clear which brain this is, the host's private sessions stay out
+  // silent-read-ok: when it isn't clear which brain this is, none of the host's folders is read
   try { return resolveBrainId(getCliOptions().brain) === HOST_BRAIN_ID; } catch { return false; }
 }
 
 /** The setting's folder, then the folder the session hooks write to when that is another one. */
 export async function sessionCorpusDirs(engine: Pick<BrainEngine, 'getConfig'>): Promise<string[]> {
+  const inDatabase = await engine.getConfig(CORPUS_KEY);
+  if (!servesHostBrain()) return inDatabase && isAbsolute(inDatabase.trim()) ? [inDatabase.trim()] : [];
   const fallback = join(resolveGbrainHome(), 'transcripts', 'corpus');
   const inFile = fileSetting();
-  const configured = resolveCorpusDirValue(await engine.getConfig(CORPUS_KEY), inFile, fallback, isAbsolute);
-  if (!servesHostBrain()) return [configured];
+  const configured = resolveCorpusDirValue(inDatabase, inFile, fallback, isAbsolute);
   const hooks = resolveCorpusDirValue(null, inFile, fallback, isAbsolute);
   return corpusDirIdentity(hooks) === corpusDirIdentity(configured) ? [configured] : [configured, hooks];
 }
@@ -67,12 +69,7 @@ export function corpusScans(roots: readonly string[]): CorpusScan[] {
   return scans;
 }
 
-/**
- * The held files of each root, counted once when one root is inside another: each root's own walk leaves the other out,
- * so a mapping lands in the session records its files are read with.
- */
+/** The held files of each root, each counted once and under the root whose session records its sweep reads. */
 export function heldCorpusSessions(roots: readonly string[], soleSource: boolean): Array<{ root: string; holds: CorpusSourceHolds }> {
-  const spools = new Set(roots.map(root => corpusDirIdentity(corpusSpoolDir(root))));
-  const walked = roots.filter(root => !spools.has(corpusDirIdentity(root)));
-  return walked.map(root => ({ root, holds: listCorpusSourceHolds(root, soleSource, { includeIngested: true, otherRoots: walked.filter(other => other !== root) }) }));
+  return roots.map(root => ({ root, holds: listCorpusSourceHolds(root, soleSource, { includeIngested: true, otherRoots: roots.filter(other => other !== root) }) }));
 }
