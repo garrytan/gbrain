@@ -1198,6 +1198,7 @@ test/st-write-move-parity.test.ts
 test/stale-plan-heal.test.ts
 test/stats-health-source-scope.test.ts
 test/status-snapshot-source-scope.test.ts
+test/stdio-member-status.test.ts
 test/strict-background-writers-gst2492.test.ts
 test/strict-fact-paths-gst2692.test.ts
 test/strict-fallback-refusal-gst2635.test.ts
