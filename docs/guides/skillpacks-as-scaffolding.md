@@ -212,7 +212,10 @@ into gbrain so other clients can scaffold it. Default behavior:
 - Privacy linter scans the harvested files against
   `~/.gbrain/harvest-private-patterns.txt` plus built-in defaults
   (canonical private fork name, common email regex, Slack channel pattern). Any
-  match → rollback (delete the harvested files) and exit non-zero.
+  match → rollback and exit non-zero.
+- Existing files are never replaced, `--overwrite-local` included. Rollback
+  deletes only the files that run wrote and the folders it created, and a run
+  that stops part-way rolls back too.
 - `openclaw.plugin.json` updated with the new slug, sorted. Harvest must preserve
   the top-level OpenClaw-native plugin fields (`id`, `configSchema`, `contracts`)
   because OpenClaw validates those before it can install the package.
