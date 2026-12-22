@@ -1296,6 +1296,7 @@ for (const backend of testBackends()) {
         await gitAsync(root, 'remote', 'set-url', 'origin', `${origRemote}.broken`);
         const snapA = await engine.readPageSnapshot(srcA, { sourceId: 'default' });
         const res = await submitPageMutation(ctx, { operation: 'delete_page', params: { slug: srcA, source_id: 'default', purge: true, request_id: randomUUID(), expected_revision: snapA!.revision } }) as { request_id: string };
+        await disposePersistenceConsumer(engine);
         for (let i = 0; i < 6; i++) {
           await engine.transaction(async tx => {
             await declarePersistenceProtocol(tx);
@@ -1431,5 +1432,129 @@ for (const backend of testBackends()) {
         rmSync(root, { recursive: true, force: true });
       }
     }, 120_000);
+
+    test('unborn-branch absent pin, lock-held beforeUnlink race, fact-purge retention parity, invalid v4 manifest parking, core.fileMode=false, and symlink local_path', async () => {
+      const { mkdtempSync, symlinkSync, chmodSync } = await import('node:fs');
+      const { tmpdir } = await import('node:os');
+      const { isolatedSharedSkillsEngine } = await import('./helpers/shared-skills-engine.ts');
+      const { deletePageThrough } = await import('../src/core/write-through.ts');
+      const { verifyDerivedHeadPinForRemoval } = await import('../src/core/persistence/derived-page-purge-companions.ts');
+      const { commitGitTargets } = await import('../src/core/persistence/effect-git.ts');
+      const { importFromContent } = await import('../src/core/import-file.ts');
+      const root = mkdtempSync(join(tmpdir(), 'gbrain-micro-13108-'));
+      const { engine, close: cleanup } = await isolatedSharedSkillsEngine(databaseUrl);
+      try {
+        // 1. Astra Blocking #1: unborn branch records absent headPin so a later first commit with unimported D v2 is NEVER removed
+        const unbornDir = join(root, 'unborn-repo');
+        mkdirSync(join(unbornDir, 'notes'), { recursive: true });
+        await gitAsync(unbornDir, 'init', '-b', 'main');
+        await gitAsync(unbornDir, 'config', 'user.email', 'test@example.com');
+        await gitAsync(unbornDir, 'config', 'user.name', 'Test');
+        const dPath = join(unbornDir, 'notes/derived.md');
+        const v1 = md('Derived', 'reflection', 'Unborn v1.');
+        writeFileSync(dPath, v1);
+        await importFromContent(engine, 'notes/derived', v1, { noEmbed: true, sourceId: 'default', sourcePath: 'notes/derived.md' });
+        const dSnap = (await engine.readPageSnapshot('notes/derived', { sourceId: 'default' }))!;
+        const unbornPin = await verifyDerivedHeadPinForRemoval(
+          engine, dSnap,
+          { root: unbornDir, path: dPath, expectedBeforeHash: 'present', content: null },
+          'notes/derived.md', 'source-root',
+        );
+        expect(unbornPin.allow).toBe(true);
+        if (!unbornPin.allow) throw new Error('expected allow');
+        expect(unbornPin.headPin).toEqual({ mode: 'absent', head_blob_before: 'absent' });
+        // Now first commit adds unimported v2 and worktree copy is absent: commitGitTargets MUST refuse removal
+        writeFileSync(dPath, md('Derived', 'reflection', 'Unimported first commit v2.'));
+        await gitAsync(unbornDir, 'add', 'notes/derived.md');
+        await gitAsync(unbornDir, 'commit', '-m', 'first commit with unimported v2');
+        rmSync(dPath);
+        const results = await commitGitTargets(
+          unbornDir, ['notes/derived.md'], undefined, undefined, undefined,
+          new Map([['notes/derived.md', null]]), undefined,
+          new Map([['notes/derived.md', unbornPin.headPin!]]),
+        );
+        expect(results.get('notes/derived.md')).toBeInstanceOf(Error);
+        expect(await gitAsync(unbornDir, 'ls-tree', '-r', '--name-only', 'HEAD')).toContain('notes/derived.md');
+
+        // 2. Astra #10 + Opus N4: deletePageThrough beforeUnlink runs inside lock & rejects concurrent HEAD change; symlink local_path resolves via canonicalPath
+        const linkTarget = join(root, 'real-repo');
+        const linkPath = join(root, 'sym-repo');
+        mkdirSync(join(linkTarget, 'notes'), { recursive: true });
+        symlinkSync(linkTarget, linkPath);
+        const fPath = join(linkTarget, 'notes/race.md');
+        writeFileSync(fPath, v1);
+        durableGitRepo(linkTarget, ['.']);
+        const raceRes = await deletePageThrough(engine, 'notes/race', {
+          sourceId: 'default',
+          target: { ok: true, scanRoot: linkPath, writeRoot: linkTarget, filePath: join(linkPath, 'notes/race.md'), sourcePathToBind: 'notes/race.md' },
+          expectedFileBytes: v1,
+          beforeUnlink: async () => false,
+        });
+        expect(raceRes.removed).toBe(false);
+        expect(raceRes.skipped).toBe('file_changed');
+        expect(existsSync(fPath)).toBe(true);
+
+        // 3. Opus N3: core.fileMode=false allows chmod-changed file matching HEAD bytes
+        await gitAsync(linkTarget, 'config', 'core.fileMode', 'false');
+        chmodSync(fPath, 0o777);
+        await importFromContent(engine, 'notes/race', v1, { noEmbed: true, sourceId: 'default', sourcePath: 'notes/race.md' });
+        const raceSnap = (await engine.readPageSnapshot('notes/race', { sourceId: 'default' }))!;
+        const fmCheck = await verifyDerivedHeadPinForRemoval(
+          engine, raceSnap,
+          { root: linkTarget, path: fPath, expectedBeforeHash: 'present', content: null },
+          'notes/race.md', 'source-root',
+        );
+        expect(fmCheck.allow).toBe(true);
+
+        // 4. Opus N1: fact-purge hidden row (reason = 'purge:tok') is NOT classified as page-purge cascade
+        const { checkCascadeRetentionHeadPin } = await import('../src/core/persistence/derived-page-purge-companions.ts');
+        await engine.softDeletePage('notes/race', { sourceId: 'default' });
+        const [delRow] = await engine.executeRaw<{ id: number; deleted_at: string }>(
+          `SELECT id, deleted_at FROM pages WHERE source_id='default' AND slug='notes/race'`,
+        );
+        await engine.executeRaw(
+          `INSERT INTO needs_rederive (derived_table, derived_id, reason, marked_at) VALUES ('pages', $1, 'purge:fact-tok', $2::timestamptz)
+           ON CONFLICT (derived_table, derived_id) DO UPDATE SET reason = EXCLUDED.reason, marked_at = EXCLUDED.marked_at`,
+          [String(delRow!.id), delRow!.deleted_at],
+        );
+        const delSnap = (await engine.readPageSnapshot('notes/race', { sourceId: 'default', includeDeleted: true }))!;
+        const cascadeCheck = await checkCascadeRetentionHeadPin(
+          engine,
+          { source_id: 'default', slug: 'notes/race' } as never,
+          delSnap,
+          { root: linkTarget, path: fPath, expectedBeforeHash: 'present', content: null },
+        );
+        expect(cascadeCheck).toEqual({ isCascade: false, allowRemoval: false });
+
+      } finally {
+        await cleanup();
+        rmSync(root, { recursive: true, force: true });
+      }
+    }, 120_000);
+
+    test('invalid v4 withdrawal manifest fails 5x and parks cleanly instead of throwing out of failure handler', () => managedBrain(async ({ engine, ctx, root }) => {
+      durableGitRepo(root, ['.']);
+      await submitPageMutation(ctx, {
+        operation: 'put_page',
+        params: { slug: 'notes/bad-v4', content: md('Bad V4', 'note', 'Initial.'), source_id: 'default', request_id: randomUUID() },
+      });
+      await disposePersistenceConsumer(engine);
+      const [eff] = await engine.executeRaw<{ id: number | string }>(`SELECT id FROM persistence_effects WHERE kind = 'git' ORDER BY id DESC LIMIT 1`);
+      await engine.transaction(async tx => {
+        await declarePersistenceProtocol(tx);
+        await tx.executeRaw(
+          `UPDATE persistence_effects SET state = 'queued', attempts = 4, next_attempt_at = now() - interval '1 minute', execution_token = NULL, claim_expires_at = NULL, data = $2::text::jsonb WHERE id = $1`,
+          [eff!.id, JSON.stringify({ version: 4, target_failures: 4, slug: 'notes/bad-v4', relative_path: 'notes/bad-v4.md' })],
+        );
+      });
+      await runPersistenceEffects(engine, { engine: engine.kind, embedding_disabled: true }, { hostId: localHostId(), limit: 5 });
+      const [parkedRow] = await engine.executeRaw<{ state: string; data: { parked?: Array<{ slug?: string; error_code: string }> } }>(
+        `SELECT state, data FROM persistence_effects WHERE id = $1`,
+        [eff!.id],
+      );
+      expect(parkedRow?.state).toBe('failed');
+      expect(parkedRow?.data?.parked?.[0]?.error_code).toBe('withdrawal_provenance');
+      expect(parkedRow?.data?.parked?.[0]?.slug).toBeUndefined();
+    }, { databaseUrl }), 120_000);
   });
 }

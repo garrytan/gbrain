@@ -7,7 +7,7 @@ import { insideGitCheckout } from '../hardened-git.ts';
 import { bodyUnread } from '../page-body/page-shape.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import type { GitHeadPin } from './effect-model.ts';
-import { blobBytes, headCommitStatus, lsFilesEol, lsTreeEntry } from './pending-import.ts';
+import { blobBytes, headCommitStatus, lsFilesEol, lsTreeEntry, readCoreFileMode } from './pending-import.ts';
 import { streamRegularFileDigests } from './drift-classify.ts';
 import { derivedRowsFrom } from '../facts/derivation-inputs.ts';
 import { assertDerivedPagePurgeGitConsumers, readReferencedPageDerivationInputs } from '../facts/derived-page-purge.ts';
@@ -47,7 +47,9 @@ export async function verifyDerivedHeadPinForRemoval(
   if (status.status === 'unborn') {
     if (absentOnDisk) return { allow: false };
     const idx = await lsFilesEol(dFile.root, relPath);
-    return idx !== null && idx.length === 0 ? { allow: true } : { allow: false };
+    return idx !== null && idx.length === 0
+      ? { allow: true, headPin: { mode: 'absent', head_blob_before: 'absent' } }
+      : { allow: false };
   }
   const [headEntry, idxEntries] = await Promise.all([
     lsTreeEntry(dFile.root, status.sha, relPath),
@@ -64,10 +66,14 @@ export async function verifyDerivedHeadPinForRemoval(
   }
   let streamed: Awaited<ReturnType<typeof streamRegularFileDigests>> | null = null;
   if (!absentOnDisk) {
-    streamed = await streamRegularFileDigests(dFile.root, dFile.path);
+    const [sRes, fileModeTrusted] = await Promise.all([
+      streamRegularFileDigests(dFile.root, dFile.path),
+      readCoreFileMode(dFile.root),
+    ]);
+    streamed = sRes;
     if (!streamed.ok) return { allow: false };
     const diskMode = streamed.localExec ? '100755' : '100644';
-    if (diskMode !== headEntry.mode) return { allow: false };
+    if (fileModeTrusted && diskMode !== headEntry.mode) return { allow: false };
   }
   if (bodyUnread(dSnap.page)) {
     if (absentOnDisk || !streamed?.ok) return { allow: false };
@@ -102,8 +108,7 @@ async function readCascadeHiddenState(
 ): Promise<{ isCascade: boolean; unremoved: boolean }> {
   const rows = await exec.executeRaw<{ unremoved: boolean }>(
     `SELECT (
-        n.reason LIKE 'page purge%'
-        AND n.reason NOT LIKE '%:file_removed%'
+        n.reason NOT LIKE '%:file_removed%'
         AND NOT EXISTS (SELECT 1 FROM persistence_requests l WHERE l.source_id=$1 AND l.slug=$2 AND l.state='committed'
           AND l.operation IN ('restore_page', 'delete_page') AND l.completed_at > p.deleted_at)
         AND NOT EXISTS (SELECT 1 FROM persistence_effects e JOIN persistence_requests r ON r.id=e.request_id
@@ -113,7 +118,7 @@ async function readCascadeHiddenState(
       ) AS unremoved
       FROM pages p
       JOIN needs_rederive n ON n.derived_table='pages' AND n.derived_id=p.id::text AND n.marked_at=p.deleted_at
-      WHERE p.id=$3 AND p.deleted_at IS NOT NULL AND NOT ${syncDeleteOrigin('p')}
+      WHERE p.id=$3 AND p.deleted_at IS NOT NULL AND n.reason LIKE 'page purge%' AND NOT ${syncDeleteOrigin('p')}
       LIMIT 1`,
     [sourceId, slug, pageId],
   );

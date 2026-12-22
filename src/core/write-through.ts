@@ -687,7 +687,7 @@ export interface DeleteThroughResult {
 export async function deletePageThrough(
   engine: BrainEngine,
   slug: string,
-  opts: { sourceId?: string; logger?: WriteThroughLogger; target?: PageWriteTarget; expectedFileBytes?: string; deferCommit?: boolean } = {},
+  opts: { sourceId?: string; logger?: WriteThroughLogger; target?: PageWriteTarget; expectedFileBytes?: string; deferCommit?: boolean; beforeUnlink?: () => Promise<boolean> | boolean } = {},
 ): Promise<DeleteThroughResult> {
   const sourceId = opts.sourceId ?? 'default';
   try {
@@ -709,6 +709,9 @@ export async function deletePageThrough(
       return { removed: false, path: filePath, skipped: 'file_not_present' };
     }
     if (opts.expectedFileBytes !== undefined && readFileSync(filePath, 'utf-8') !== opts.expectedFileBytes) {
+      return { removed: false, path: filePath, skipped: 'file_changed' };
+    }
+    if (opts.beforeUnlink && !(await opts.beforeUnlink())) {
       return { removed: false, path: filePath, skipped: 'file_changed' };
     }
 

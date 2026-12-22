@@ -920,14 +920,19 @@ export function deletePagePurgeHooks(engine: BrainEngine, row: WriteRequest, pre
                   if (claimants.length) continue;
                   const { relative: relPath, sep: pathSep } = await import('node:path');
                   const { verifyDerivedHeadPinForRemoval } = await import('./derived-page-purge-companions.ts');
-                  const relToRoot = relPath(claimRoot, hidden.writeTarget.filePath).split(pathSep).join('/');
-                  const headCheck = await verifyDerivedHeadPinForRemoval(
+                  const relToRoot = relPath(claimRoot, canonicalPath).split(pathSep).join('/');
+                  const verifyHeadUnderLock = async () => (await verifyDerivedHeadPinForRemoval(
                     engine, post,
-                    { root: claimRoot, path: hidden.writeTarget.filePath, expectedBeforeHash: 'disk-present', content: null },
+                    { root: claimRoot, path: canonicalPath, expectedBeforeHash: 'disk-present', content: null },
                     relToRoot, mode,
-                  );
-                  if (!headCheck.allow) continue;
-                  await deletePageThrough(engine, hidden.slug, { sourceId: row.source_id, target: hidden.writeTarget, expectedFileBytes: file.expectedFileBytes });
+                  )).allow;
+                  if (!(await verifyHeadUnderLock())) continue;
+                  await deletePageThrough(engine, hidden.slug, {
+                    sourceId: row.source_id,
+                    target: hidden.writeTarget,
+                    expectedFileBytes: file.expectedFileBytes,
+                    beforeUnlink: verifyHeadUnderLock,
+                  });
                 } catch (err) { // silent-read-ok: post-commit best-effort unmanaged disk mirror leaves the committed DB purge intact
                   rethrowCapabilityRefusal(err);
                 }

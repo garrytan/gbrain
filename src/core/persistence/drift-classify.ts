@@ -1177,6 +1177,14 @@ export async function refreshExpectedHeadPinUnderLock(
   const streamed = await streamRegularFileDigests(file.root, file.path, signal);
   if (!streamed.ok) return { ok: false, reason: streamed.reason };
   if (streamed.sha256 !== file.expectedBeforeHash) return { ok: false, reason: 'disk_changed_before_pin_refresh' };
+  if (pin.mode === 'absent') {
+    const status = await headCommitStatus(file.root, signal);
+    if (status.status === 'unborn') {
+      const idx = await lsFilesEol(file.root, relToRoot, signal);
+      if (idx === null || idx.length > 0) return { ok: false, reason: idx === null ? 'index_unreadable_before_publish' : 'index_staged_before_publish' };
+      return { ok: true, pin };
+    }
+  }
   const inspected = await inspectGitPathAsync(file.root, relToRoot, { sha1: streamed.gitSha1, sha256: streamed.gitSha256 }, streamed.localExec, signal);
   // Reject unsafe Git states (staged_only_diff, unmerged_stage, mode_mismatch, etc.); allow only pending-create absent_in_head with no conflicting staged index.
   if (inspected.kind === 'unsafe_git_state') {
