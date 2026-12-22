@@ -901,7 +901,7 @@ src/core/cycle/extract-atoms.ts#discoverExtractablePages	capability_refusal_swal
 src/core/cycle/extract-atoms.ts#resolveExtractAtomsModelWithSource	catch_empty	1
 src/core/cycle/extract-atoms.ts#resolveExtractableTypes	catch_empty	1
 src/core/cycle/extract-atoms.ts#resolvePageDiscoveryLimit	catch_empty	1
-src/core/cycle/extract-atoms.ts#runPhaseExtractAtoms	catch_empty	2
+src/core/cycle/extract-atoms.ts#runPhaseExtractAtoms	catch_empty	1
 src/core/cycle/extract-atoms.ts#runPhaseExtractAtoms>recordItemFailureCount	capability_refusal_swallowed	1
 src/core/cycle/extract-atoms.ts#tombstonedTranscriptsForHashes	capability_refusal_swallowed	1
 src/core/cycle/filing-rules.ts#loadFromCandidates	catch_empty	1
