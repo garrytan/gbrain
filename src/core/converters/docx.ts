@@ -820,7 +820,7 @@ export class DocxConverter implements DocumentConverter {
     const rels = parseOoxmlRelationships(zip, 'word/_rels/document.xml.rels', limits);
     const numOrdered = parseNumberingKinds(zip, limits);
     const stylesPath = resolvePartByType(rels, 'word', '/styles', 'word/styles.xml');
-    const styles = readAuxiliaryPart(zip, stylesPath, limits, { nodeShare: 0.5 });
+    const styles = readAuxiliaryPart(zip, stylesPath, limits, { budgetShare: 0.5 });
     const styleLevels = styles.status === 'ok' ? readHeadingLevels(styles.root) : new Map<string, number>();
     const writer = new BoundedMarkdownWriter({ maxBytes: limits.maxOutputBytes, onOverflow: 'truncate' });
     const state = createTraversalState();
@@ -992,7 +992,7 @@ export class DocxConverter implements DocumentConverter {
     if (state.depthLimitHit && !writer.truncated) {
       writer.markTruncated('nesting_depth_limit');
     }
-    if (styles.status === 'over_budget') writer.markTruncated('xml_node_limit (heading styles)');
+    if (styles.status === 'over_budget') writer.markTruncated('xml_budget (heading styles)');
 
     const finished = writer.finish();
     return {

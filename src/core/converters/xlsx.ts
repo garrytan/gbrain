@@ -157,7 +157,7 @@ export class XlsxConverter implements DocumentConverter {
     const sharedStrings = readSharedStrings(zip, limits);
     const stylesPath = resolvePartByType(rels, 'xl', '/styles', 'xl/styles.xml');
     const styles = readAuxiliaryPart(zip, stylesPath, limits, {
-      nodeShare: 0.5,
+      budgetShare: 0.5,
       stopBefore: { parent: 'styleSheet', child: 'cellStyles' },
     });
     const cellFormats = styles.status === 'ok' ? readXlsxCellFormats(styles.root) : [];
@@ -293,7 +293,7 @@ export class XlsxConverter implements DocumentConverter {
       }
     }
 
-    if (styles.status === 'over_budget') writer.markTruncated('xml_node_limit (number formats)');
+    if (styles.status === 'over_budget') writer.markTruncated('xml_budget (number formats)');
 
     const finished = writer.finish();
     return {

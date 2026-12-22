@@ -164,7 +164,7 @@ describe('XLSX dates, times, durations and percentages', () => {
     });
     const result = await convert(bytes, 'data.xlsx', { maxXmlNodes: 1_000 });
     expect(result.truncated).toBe(true);
-    expect(result.truncatedReason).toBe('xml_node_limit (number formats)');
+    expect(result.truncatedReason).toBe('xml_budget (number formats)');
     expect(result.markdown).toContain('| 46098 |');
     expect(result.markdown).toContain('| 12 |');
   });
@@ -323,6 +323,22 @@ describe('PPTX SmartArt', () => {
     }
   });
 
+  test('a deck stops at the output limit instead of reading, and being refused for, the slides after it', async () => {
+    const filler = Array.from({ length: 12 }, (_, i) => textShape(`${i} `.padEnd(100, 'x'), i + 1)).join('');
+    const huge = Array.from({ length: 200 }, (_, i) => textShape(`late ${i}`, i + 1)).join('');
+    for (const frame of ['', smartArtFrame('rIdD1')]) {
+      const { markdown, truncated, truncatedReason } = await convert(buildSyntheticPptx({
+        slides: [
+          { id: 1, slideXml: slideXml('First', filler + frame), diagrams: [{ relId: 'rIdD1', dataXml: dataModel(point('1', 'Kept')) }] },
+          { id: 2, slideXml: slideXml('Later', huge) },
+        ],
+      }), 'long.pptx', { maxOutputBytes: 1_024, maxXmlNodes: 500 });
+      expect(truncated).toBe(true);
+      expect(truncatedReason).toBe('output_byte_limit');
+      expect(markdown).toContain('## Slide 1: First');
+    }
+  });
+
   test('a diagram over the remaining XML budget is reported, and later slides survive', async () => {
     const big = dataModel(Array.from({ length: 200 }, (_, i) => point(String(i), `Item ${i}`)).join(''));
     const small = dataModel(point('1', 'Small diagram'));
@@ -333,7 +349,7 @@ describe('PPTX SmartArt', () => {
       ],
     }), 'big.pptx', { maxXmlNodes: 300 });
     expect(truncated).toBe(true);
-    expect(truncatedReason).toBe('xml_node_limit (SmartArt)');
+    expect(truncatedReason).toBe('xml_budget (SmartArt)');
     expect(markdown).toContain('## Slide 2: Later\n\n- Small diagram');
   });
 });
@@ -397,7 +413,7 @@ describe('DOCX localized heading styles', () => {
     const { markdown, truncated, truncatedReason } = await convert(
       docxWithStyles(styles, styled('Heading1', 'Known id') + styled('x1', 'Body text')), 'plan.docx', { maxXmlNodes: 1_000 });
     expect(truncated).toBe(true);
-    expect(truncatedReason).toBe('xml_node_limit (heading styles)');
+    expect(truncatedReason).toBe('xml_budget (heading styles)');
     expect(bodyLines(markdown)).toEqual(['# Known id', 'Body text']);
   });
 });

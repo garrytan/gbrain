@@ -107,20 +107,23 @@ function countXmlElements(raw: Buffer, end: number): number {
 
 /**
  * Reads a part that gives meaning to the main content (styles, a diagram) without letting it use up
- * the XML budget the content itself needs: a part with more than `nodeShare` of the remaining nodes is
- * reported as `over_budget`, which the caller must surface as truncation. Malformed XML stays terminal.
+ * the XML budget the content itself needs: a part larger than `budgetShare` of what remains is reported
+ * as `over_budget`, which the caller must surface as truncation. Malformed XML stays terminal.
  */
 export function readAuxiliaryPart(
   zip: SafeZipReader,
   path: string,
   limits: ConversionBudgetLimits,
-  opts: { readonly nodeShare: number; readonly stopBefore?: { parent: string; child: string } },
+  opts: { readonly budgetShare: number; readonly stopBefore?: { parent: string; child: string } },
 ): AuxiliaryPart {
   const raw = zip.readEntryIfPresent(path);
   if (!raw) return { status: 'absent' };
-  const remaining = currentConversionBudget()?.remainingXmlNodes() ?? limits.maxXmlNodes;
+  const budget = currentConversionBudget();
+  const nodesLeft = budget?.remainingXmlNodes() ?? limits.maxXmlNodes;
+  const textBytesLeft = limits.maxXmlTextBytes - (budget?.xmlTextBytes ?? 0);
   const stopAt = opts.stopBefore ? raw.indexOf(`<${opts.stopBefore.child}`) : -1;
-  if (countXmlElements(raw, stopAt === -1 ? raw.length : stopAt) > remaining * opts.nodeShare) {
+  const end = stopAt === -1 ? raw.length : stopAt;
+  if (end > textBytesLeft * opts.budgetShare || countXmlElements(raw, end) > nodesLeft * opts.budgetShare) {
     return { status: 'over_budget' };
   }
   const root = parseXmlSafe(raw, limits, opts.stopBefore

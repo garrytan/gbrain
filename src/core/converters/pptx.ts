@@ -37,15 +37,15 @@ interface SlideBlock {
   readonly order: number;
   lines?: readonly string[];
   readonly rows?: readonly string[][];
-  /** Relationship id of a SmartArt data part, whose text is read once every slide is. */
+  /** Relationship id of a SmartArt data part, whose text is read after the slides. */
   readonly diagramRelId?: string;
 }
 
 interface SlideContent {
   readonly dir: string;
   readonly rels: ReadonlyMap<string, OoxmlRelationship>;
-  readonly blocks: SlideBlock[];
-  readonly notes: readonly string[];
+  readonly blocks: readonly SlideBlock[];
+  notes: readonly string[];
 }
 
 function readOffset(xfrm: XmlElement | undefined): { x: number; y: number } {
@@ -218,7 +218,7 @@ function readNotesText(
 }
 
 /**
- * Fills in the text of every SmartArt block. Runs after all slides are read, so diagrams only use the
+ * Fills in the text of every SmartArt block. Runs after the slides are read, so diagrams only use the
  * XML budget the slides left. Returns why some diagram text is missing, if any is.
  */
 function resolveDiagrams(
@@ -226,19 +226,77 @@ function resolveDiagrams(
   slides: readonly SlideContent[],
   limits: ConversionBudgetLimits,
 ): string | undefined {
+  const read = new Map<string, readonly string[] | string>();
   let incomplete: string | undefined;
   for (const { dir, rels, blocks } of slides) {
     for (const block of blocks) {
       if (block.diagramRelId === undefined) continue;
       currentConversionBudget()?.check();
       const rel = rels.get(block.diagramRelId);
-      const path = rel && !rel.external ? resolveOoxmlInternalTarget(dir, rel.target) : null;
-      const part = path ? readAuxiliaryPart(zip, path, limits, { nodeShare: 1 }) : { status: 'absent' as const };
-      if (part.status === 'ok') block.lines = renderSmartArtLines(part.root, extractTxBodyLines);
-      else incomplete ??= part.status === 'absent' ? 'missing_part (SmartArt)' : 'xml_node_limit (SmartArt)';
+      const path = (rel && !rel.external ? resolveOoxmlInternalTarget(dir, rel.target) : null) ?? '';
+      let result = read.get(path);
+      if (result === undefined) {
+        const part = readAuxiliaryPart(zip, path, limits, { budgetShare: 1 });
+        if (part.status === 'ok') result = renderSmartArtLines(part.root, extractTxBodyLines);
+        else result = part.status === 'absent' ? 'missing_part (SmartArt)' : 'xml_budget (SmartArt)';
+        read.set(path, result);
+      }
+      if (typeof result === 'string') incomplete ??= result;
+      else block.lines = result;
     }
   }
   return incomplete;
+}
+
+function renderSlideBlocks(
+  writer: BoundedMarkdownWriter,
+  blocks: readonly SlideBlock[],
+  slideNumber: number,
+): void {
+  const titleIdx = blocks.findIndex((b) => b.kind === 'title');
+  const titleText =
+    titleIdx !== -1
+      ? (blocks[titleIdx]!.lines ?? []).join(' ').replace(/^- /, '').trim()
+      : '';
+
+  const heading = titleText ? `## Slide ${slideNumber}: ${titleText}` : `## Slide ${slideNumber}`;
+  if (!writer.appendLine(heading)) return;
+  if (!writer.appendLine()) return;
+
+  for (let i = 0; i < blocks.length; i++) {
+    if (writer.truncated) return;
+    if (i === titleIdx) continue;
+    const block = blocks[i]!;
+    if (block.kind === 'table' && block.rows && block.rows.length > 0) {
+      const maxCols = Math.max(...block.rows.map((r) => r.length));
+      const pad = (r: string[]) => {
+        const o = r.slice(0, maxCols);
+        while (o.length < maxCols) o.push('');
+        return o;
+      };
+      if (!writer.appendTableRow(pad(block.rows[0]!))) return;
+      if (!writer.appendLine(`| ${Array.from({ length: maxCols }, () => '---').join(' | ')} |`)) return;
+      for (let r = 1; r < block.rows.length; r++) {
+        if (!writer.appendTableRow(pad(block.rows[r]!))) break;
+      }
+      writer.appendLine();
+    } else if (block.lines && block.lines.length > 0) {
+      for (const line of block.lines) {
+        if (!writer.appendLine(line)) break;
+      }
+      writer.appendLine();
+    }
+  }
+}
+
+function renderSlideNotes(writer: BoundedMarkdownWriter, notes: readonly string[]): void {
+  if (writer.truncated || notes.length === 0) return;
+  if (writer.appendLine('### Speaker Notes') && writer.appendLine()) {
+    for (const line of notes) {
+      if (!writer.appendLine(line)) break;
+    }
+    writer.appendLine();
+  }
 }
 
 export class PptxConverter implements DocumentConverter {
@@ -272,13 +330,16 @@ export class PptxConverter implements DocumentConverter {
 
     const title = readOoxmlCoreTitle(zip, limits);
     const rels = parseOoxmlRelationships(zip, 'ppt/_rels/presentation.xml.rels', limits);
-    const writer = new BoundedMarkdownWriter({ maxBytes: limits.maxOutputBytes, onOverflow: 'truncate' });
+    const newWriter = () =>
+      new BoundedMarkdownWriter({ maxBytes: limits.maxOutputBytes, onOverflow: 'truncate' });
+    let writer = newWriter();
 
     const slideNodes = findChildren(sldIdLst, 'sldId');
     const slides: SlideContent[] = [];
 
     for (const sldId of slideNodes) {
       currentConversionBudget()?.check();
+      if (writer.truncated) break;
 
       const rId = getRelIdAttr(sldId);
       const rel = rId ? rels.get(rId) : undefined;
@@ -304,69 +365,32 @@ export class PptxConverter implements DocumentConverter {
       const dir = slash === -1 ? '' : slidePath.slice(0, slash);
       const relsPath = `${dir ? `${dir}/` : ''}_rels/${slidePath.slice(slash + 1)}.rels`;
       const slideRels = parseOoxmlRelationships(zip, relsPath, limits);
-      slides.push({ dir, rels: slideRels, blocks, notes: readNotesText(zip, dir, slideRels, limits) });
-    }
-
-    const incompleteReason = resolveDiagrams(zip, slides, limits);
-
-    let slideCount = 0;
-    for (const { blocks, notes } of slides) {
-      currentConversionBudget()?.check();
-      if (writer.truncated) break;
-      slideCount++;
-
-      const titleIdx = blocks.findIndex((b) => b.kind === 'title');
-      const titleText =
-        titleIdx !== -1
-          ? (blocks[titleIdx]!.lines ?? []).join(' ').replace(/^- /, '').trim()
-          : '';
-
-      const heading = titleText ? `## Slide ${slideCount}: ${titleText}` : `## Slide ${slideCount}`;
-      if (!writer.appendLine(heading)) break;
-      if (!writer.appendLine()) break;
-
-      for (let i = 0; i < blocks.length; i++) {
-        if (writer.truncated) break;
-        if (i === titleIdx) continue;
-        const block = blocks[i]!;
-        if (block.kind === 'table' && block.rows && block.rows.length > 0) {
-          const maxCols = Math.max(...block.rows.map((r) => r.length));
-          const pad = (r: string[]) => {
-            const o = r.slice(0, maxCols);
-            while (o.length < maxCols) o.push('');
-            return o;
-          };
-          if (!writer.appendTableRow(pad(block.rows[0]!))) break;
-          if (!writer.appendLine(`| ${Array.from({ length: maxCols }, () => '---').join(' | ')} |`)) break;
-          for (let r = 1; r < block.rows.length; r++) {
-            if (!writer.appendTableRow(pad(block.rows[r]!))) break;
-          }
-          writer.appendLine();
-        } else if (block.lines && block.lines.length > 0) {
-          for (const line of block.lines) {
-            if (!writer.appendLine(line)) break;
-          }
-          writer.appendLine();
-        }
-      }
-
+      const slide: SlideContent = { dir, rels: slideRels, blocks, notes: [] };
+      slides.push(slide);
+      renderSlideBlocks(writer, blocks, slides.length);
       if (!writer.truncated) {
-        if (notes.length > 0) {
-          if (writer.appendLine('### Speaker Notes') && writer.appendLine()) {
-            for (const line of notes) {
-              if (!writer.appendLine(line)) break;
-            }
-            writer.appendLine();
-          }
-        }
+        slide.notes = readNotesText(zip, dir, slideRels, limits);
+        renderSlideNotes(writer, slide.notes);
       }
     }
 
+    // Diagram text comes from what the slides left of the budget, then takes its place on the slides.
+    let incompleteReason: string | undefined;
+    if (slides.some(({ blocks }) => blocks.some((b) => b.diagramRelId !== undefined))) {
+      incompleteReason = resolveDiagrams(zip, slides, limits);
+      const slidesTruncatedReason = writer.truncatedReason;
+      writer = newWriter();
+      for (let i = 0; i < slides.length && !writer.truncated; i++) {
+        renderSlideBlocks(writer, slides[i]!.blocks, i + 1);
+        renderSlideNotes(writer, slides[i]!.notes);
+      }
+      if (slidesTruncatedReason) writer.markTruncated(slidesTruncatedReason);
+    }
     if (incompleteReason) writer.markTruncated(incompleteReason);
 
     const finished = writer.finish();
     return {
-      markdown: slideCount > 0 && finished.markdown ? finished.markdown : '*(Empty presentation.)*',
+      markdown: slides.length > 0 && finished.markdown ? finished.markdown : '*(Empty presentation.)*',
       ...(title ? { title } : {}),
       converterId: this.id,
       convertedFrom: MIME_PPTX,
